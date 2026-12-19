@@ -13,7 +13,8 @@ import { createStore, useSelect } from "./store";
 import { AppContext, chatOf, type Route, type UiApp, useApp } from "./app";
 import { Banner, Button, PageHeader } from "../frontend/components";
 import { createClient, type TokenStore, webConnector } from "./client";
-import { Frame, PagesBar, routeFor } from "./frame";
+import { Frame, PagesBar, routeFor, Transport } from "./frame";
+import { RpeDaemonProvider } from "./rph/use-rpe-daemon";
 import type { PageEntry } from "./page-entry";
 import { PAGES } from "./page-list";
 import { once } from "./kept/host-file";
@@ -199,11 +200,12 @@ function WebShell(props: { sessions: Sessions }) {
   const disabled = (item: PageEntry): boolean => !signedIn || (item.needsChat && target === null);
   const go = (id: string): void => app.go(routeFor(id, target));
   return (
-    <div class="lre rpe rpe-web">
+    <RpeDaemonProvider client={app.client}><div class="lre rpe rpe-web">
       <header class="rpe-web-top">
         <span class="rpe-web-brand">RPE</span>
         <PagesBar place="top" current={current} disabled={disabled} go={go} />
         <span class="rpe-web-chat">{name ?? ""}</span>
+        {signedIn && <Transport />}
         {signedIn ? (
           <Button
             size="sm"
@@ -230,11 +232,11 @@ function WebShell(props: { sessions: Sessions }) {
             }}
           />
         ) : (
-          <Frame route={route} />
+          <Frame route={current === "chats" ? { ...route, chat: target } : route} />
         )}
       </main>
       {signedIn ? <PagesBar place="foot" current={current} disabled={disabled} go={go} /> : null}
-    </div>
+    </div></RpeDaemonProvider>
   );
 }
 

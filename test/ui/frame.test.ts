@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { h } from "preact";
 import type { ExtensionStatusReply, MissingPermissionShown } from "../../src/shared/api";
-import { ExtensionNotice, type ExtensionWord, RoadLine } from "../../src/ui/frame";
+import { UpdatesNotice, ExtensionNotice, type ExtensionWord, RoadLine } from "../../src/ui/frame";
 import { expand, press, textOf } from "./vnodes";
 
 const NOT_HEARD = "RPE has not heard from its extension in Lumiverse since it started.";
@@ -66,4 +66,18 @@ describe("the road line", () => {
     expect(text).toContain("Not connected to RPE");
     expect(text).not.toContain("could not be reached");
   });
+});
+
+test("the updates pill offers review and a separate session dismissal", () => {
+  const events: string[] = [];
+  const pill = (waiting: number) => expand(h(UpdatesNotice, {
+    waiting, onList: () => events.push("list"), dismiss: () => events.push("hide"),
+  }));
+  expect(textOf(pill(0))).toBe("");
+  expect(textOf(pill(1))).toBe("1 updated file to review ·Review×");
+  const tree = pill(3);
+  expect(textOf(tree)).toBe("3 updated files to review ·Review×");
+  press(tree, "Review");
+  press(tree, "×");
+  expect(events).toEqual(["list", "hide"]);
 });

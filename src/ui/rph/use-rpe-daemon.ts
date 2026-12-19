@@ -2,7 +2,7 @@
 // RPH owns link recovery and the transcript, including gaps across a drawer nap.
 import { createContext, h, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { createTranscriptHandle, type CatalogClient, type SessionClient } from "rp-harness/client";
+import { type CatalogClient, type SessionClient } from "rp-harness/client";
 import { applyThemeVars, RPH_UI_CSS } from "rp-harness/ui";
 import type { RpeClient } from "../client";
 import { createStore, useSelect } from "../store";
@@ -61,6 +61,8 @@ export function useDeskTheme() {
       if (observer) {
         if (doc.body) observer.observe(doc.body);
         if (el.parentElement) observer.observe(el.parentElement);
+        const notices = el.closest(".rpe-web-main")?.querySelector(".rpe-notices");
+        if (notices) observer.observe(notices);
       }
       win?.addEventListener("resize", fitWeb);
       fitWeb();
@@ -76,7 +78,7 @@ export function useDeskTheme() {
       // Leave room for the host heading on session and job detail routes.
       // A Bootstrap embedded partway down a page scrolls under the same bar.
       const heading = el.closest("[data-job-open], [data-page=sessions], .gathering") ? inset : 0;
-      const available = panel.clientHeight - Math.max(above - 24, barHeight) - heading;
+      const available = panel.clientHeight - Math.max(above, barHeight) - heading - 12;
       el.style.setProperty("--desk-room", available + "px");
     };
     const observer = new ResizeObserver(fit);
@@ -106,6 +108,25 @@ export function useRpeDaemon(client: RpeClient, needed = true) {
   }, [active, needed, shared?.start]);
   return { ...shared, active, catalog: active ? shared?.catalog : undefined,
     direct: shared?.direct ?? false, retry: shared?.retry ?? client.reconnect };
+}
+
+// Only follow a catalog already requested by a visible page. The shell's
+// indicator must also reflect a blocked WebSocket upgrade on a direct road.
+export function useRoad(phase: string) {
+  const daemon = useContext(Daemon);
+  const catalog = daemon?.catalog;
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    if (!catalog) return;
+    let status = catalog.getSnapshot().status;
+    return catalog.subscribe(() => {
+      const next = catalog.getSnapshot().status;
+      if (status !== next) { status = next; redraw(n => n + 1); }
+    });
+  }, [catalog]);
+  if (phase !== "direct" && phase !== "relay") return "Reconnecting";
+  if (daemon?.problem || (catalog && catalog.getSnapshot().status !== "live")) return "Reconnecting";
+  return phase === "relay" || daemon?.direct === false ? "Relay" : "Direct";
 }
 
 function useConnection(client: RpeClient, connect = connectRpeDaemon) {
@@ -193,44 +214,4 @@ export function acquireSession(catalog: CatalogClient, id: string) {
     sessions.delete(id);
     void hold.opening.then(session => session.close()).catch(() => undefined);
   } };
-}
-
-// Keep the kit's transcript (and its paging cursors) across road and visibility
-// changes. Only the currently selected session may serve a page to this handle.
-export function useConversation(catalog: CatalogClient | undefined, id?: string) {
-  const [opened, set] = useState<{ catalog: CatalogClient; id: string; client?: SessionClient; error?: string }>();
-  const prior = useRef<ReturnType<typeof conversation> | undefined>(undefined);
-  useEffect(() => {
-    if (!id || id !== prior.current?.id) prior.current = undefined;
-    if (!catalog || !id) return;
-    let disposed = false;
-    let release: (() => void) | undefined;
-    const hold = acquireSession(catalog, id);
-    void hold.opening.then(session => {
-      if (disposed) return;
-      const view = session.getSnapshot().view;
-      if (prior.current?.root !== view.conversation.id) prior.current = conversation(id, session);
-      const held = prior.current;
-      held.source = session;
-      const sync = () => held.transcript.merge(session.getSnapshot().view);
-      const off = session.subscribe(sync);
-      sync();
-      release = () => { off(); held.source = undefined; };
-      set({ id, catalog, client: { ...session, transcript: held.transcript } });
-    }).catch(error => { if (!disposed) set({ id, catalog, error: errorWords(error) }); });
-    return () => { disposed = true; release?.(); hold.release(); set(undefined); };
-  }, [catalog, id]);
-  return catalog && opened?.catalog === catalog && opened.id === id ? opened : undefined;
-}
-
-function conversation(id: string, session: SessionClient) {
-  const view = session.getSnapshot().view;
-  const held: { id: string; root: typeof view.conversation.id; source?: SessionClient; transcript: ReturnType<typeof createTranscriptHandle> } = {
-    id, root: view.conversation.id, source: session as SessionClient | undefined,
-    transcript: createTranscriptHandle((query, limit) => {
-      if (!held.source) throw Error("Session paused.");
-      return held.source.entries({ ...query, limit });
-    }, view),
-  };
-  return held;
 }

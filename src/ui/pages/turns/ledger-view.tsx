@@ -19,7 +19,8 @@ import { HaltedOffer, type HaltedOfferProps } from "../../halted";
 import { applyRecord, EMPTY_HISTORY, runsOf } from "../../live/types";
 import type { NoticeLines } from "../../notice-words";
 import { AgentTree } from "./history";
-import { clock, counted, duration, num, usageCostWords, when } from "../../words";
+import { TURN_KIND_WORDS } from "../../live/turn-words";
+import { cut, counted, duration, num, usageCostWords, when } from "../../words";
 import type { SettleShown } from "./index";
 
 /** State of one piece's on-demand trace read. */
@@ -31,6 +32,7 @@ export interface PieceTraceState {
 
 export interface LedgerTurnViewProps {
   ledger: TurnLedgerReply;
+  number?: number;
   now: number;
   liveStatus?: TurnLiveState | null;
   notices?: NoticeLines;
@@ -396,12 +398,11 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="turn" data-turn={ledger.turn} data-ledger-view="yes">
       <PageHeader
-        title={`Turn ${ledger.turn}`}
+        title={`Turn${props.number ? ` #${props.number}` : ""} · ${TURN_KIND_WORDS[ledger.message.kind]} · ${when(ledger.message.received)}`}
         subtitle={
           <span class="lre-inline">
             <Badge tone={badgeTone}>{badgeLabel}</Badge>
-            <span>{when(ledger.message.received)}</span>
-            {ledger.message.id !== null ? <span class="lre-id">message {ledger.message.id}</span> : null}
+            <span>{cut(ledger.outline.beats[0]?.firstLine || ledger.message.text || ledger.parts[0]?.writerWords || "", 180)}</span>
           </span>
         }
         onBack={props.onBack}
@@ -429,8 +430,8 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
               </Button>
             ) : null}
             {props.settle !== undefined ? (
-              <Button size="sm" busy={props.settle.shown.busy} disabled={props.settle.running} title="Begins what this turn still owes." onClick={props.settle.onSettle}>
-                Record now
+              <Button size="sm" busy={props.settle.shown.busy} disabled={props.settle.running} title="Completes outstanding work without adding a chat message." onClick={props.settle.onSettle}>
+                Run Pending Updates
               </Button>
             ) : null}
             {hasOwedActive && props.onStopOwed !== undefined ? (
@@ -444,13 +445,19 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
               </Button>
             ) : props.onRead !== undefined ? (
               <Button size="sm" variant="ghost" onClick={props.onRead}>
-                Read again
+                Refresh
               </Button>
             ) : null}
           </span>
         }
       />
 
+      {props.settle && <small>Run Pending Updates completes outstanding work without adding a chat message.</small>}
+      <details class="rpe-meta"><summary>Technical IDs</summary>
+        <div>Turn {ledger.turn}</div>
+        {ledger.message.id && <div>Message {ledger.message.id}</div>}
+        {ledger.message.target && <div>Target {ledger.message.target}</div>}
+      </details>
       {/* Top banner 1: while the reply waits (§5.2) */}
       {waiting.primary === null ? null : (
         <Banner tone="info" icon="pulse" title="Waiting on">
@@ -462,14 +469,12 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </div>
         </Banner>
       )}
-
       {/* Top banner 2: definitions from an earlier build (§5.2 / 4.62) */}
       {ledger.wholeFiles.length === 0 ? null : (
         <Banner tone="warn" icon="alert" title="Files from an earlier build">
           <span data-turn-whole-files>{`This build's shape is not in force in this chat: ${ledger.wholeFiles.join(", ")} run on files from an earlier build. Nothing this build is held to can be read from this turn.`}</span>
         </Banner>
       )}
-
       {/* Top banner 3: engine lane switched off at Never (§5.2 / notices.md engine_off_page) */}
       {!ledger.engineOff && ledger.enginePermission !== "never" ? null : (
         <Banner tone="warn" icon="alert" title="Engine lane off">
@@ -531,7 +536,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           <HaltedOffer {...props.halted} />
         </Banner>
       )}
-
       {/* 1. Waiting on */}
       {waiting.primary === null ? null : (
         <Section id="waiting-on" title="Waiting on">
@@ -541,7 +545,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           ))}
         </Section>
       )}
-
       {/* 2. The message */}
       {!hasMessage ? null : (
         <Section id="the-message" title="The message">
@@ -550,12 +553,10 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
             Kind: {ledger.message.kind}
             {ledger.message.whole ? " · asked whole" : ""}
             {ledger.message.workflow !== null ? ` · workflow: ${ledger.message.workflow}` : ""}
-            {ledger.message.target !== null ? ` · target: ${ledger.message.target}` : ""}
             {ledger.message.feedback !== null ? ` · feedback: ${ledger.message.feedback}` : ""}
           </p>
         </Section>
       )}
-
       {/* 3. The outline */}
       {ledger.outline.beats.length === 0 ? null : (
         <Section id="the-outline" title="The outline">
@@ -578,7 +579,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 4. Work */}
       {ledger.pieces.length === 0 ? null : (
         <Section id="work" title="Work">
@@ -625,7 +625,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 5. The reply */}
       {ledger.parts.length === 0 ? null : (
         <Section id="the-reply" title="The reply">
@@ -638,7 +637,7 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
                   <p class="rpe-line">
                     <strong>{`${part.part}, by ${by}`}</strong>
                     {" · "}
-                    <span>{part.releasedAt !== null ? `out at ${clock(part.releasedAt)}` : "not out yet"}</span>
+                    <span>{part.releasedAt !== null ? `out at ${when(part.releasedAt)}` : "not out yet"}</span>
                     {tables.length > 0 ? tables.map((t) => <span key={t}>{` · Played at ${t}`}</span>) : null}
                   </p>
                   {part.playedForUser !== null && part.playedForUser !== "" ? (
@@ -651,7 +650,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 6. Improvised */}
       {ledger.improvised.length === 0 ? null : (
         <Section id="improvised" title="Improvised">
@@ -671,7 +669,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 7. Trials */}
       {ledger.trials.length === 0 ? null : (
         <Section id="trials" title="Trials">
@@ -693,7 +690,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 8. Promises */}
       {ledger.promises.length === 0 ? null : (
         <Section id="promises" title="Promises">
@@ -717,7 +713,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 9. Owed */}
       {ledger.owed.length === 0 && ledger.objections.length === 0 ? null : (
         <Section id="owed" title="Owed">
@@ -746,7 +741,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 10. What landed otherwise */}
       {ledger.landedOtherwise.length === 0 ? null : (
         <Section id="what-landed-otherwise" title="What landed otherwise">
@@ -759,7 +753,6 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 11. Said to each person */}
       {speechByPerson.size === 0 ? null : (
         <Section id="said-to-each-person" title="Said to each person">
@@ -781,20 +774,18 @@ export function LedgerTurnView(props: LedgerTurnViewProps) {
           </ul>
         </Section>
       )}
-
       {/* 12. Written over a later turn */}
       {ledger.overwrittenLater.length === 0 ? null : (
         <Section id="written-over-a-later-turn" title="Written over a later turn">
           <ul class="rpe-plain lre-stack" data-overwritten-later>
             {ledger.overwrittenLater.map((item, idx) => (
               <li key={idx} class="rpe-entry">
-                <p class="rpe-line">{`${item.who} wrote over what turn ${item.turn} had set: ${item.what}`}</p>
+                <p class="rpe-line">{`${item.who} replaced a later value for ${item.what}`}</p><details><summary>Technical IDs</summary>Turn {item.turn}</details>
               </li>
             ))}
           </ul>
         </Section>
       )}
-
       {/* 13. The engine's faults */}
       {ledger.faults.length === 0 ? null : (
         <Section id="the-engines-faults" title="The engine's faults">

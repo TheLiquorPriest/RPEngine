@@ -7,7 +7,7 @@ export function AssistantPage({ chat, at }: { chat: string | null; at?: readonly
   const app = useApp();
   const id = at?.[0] === "new" ? undefined : at?.[0];
   const scope = !chat || at?.[1] === "none" ? "none" : "chat";
-  return <RphChatDesk key={chat} chat={chat} scopeFilter={scope} kindFilter="assistant" evidence
+  return <RphChatDesk key={chat} chat={chat} scopeFilter={scope} kindFilter="assistant" mode="assistant" evidence
     initialSessionId={id} onSelect={(selected, filter) => app.go({
       page: "assistant", chat, at: [selected || "new", filter],
     })} />;

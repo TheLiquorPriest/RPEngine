@@ -43,7 +43,7 @@ const changeOf = (tree: unknown, label: string, event: unknown): void => {
 describe("the session panel", () => {
   test("says who plays the character and where its session stands, its window against its model's, what waits for it and its last work, its last words behind a press", () => {
     const { tree, text } = view({ session: SESSION, lineOn: true, offscreen: { "offscreen.principals.together": "played", "offscreen.principals.alone": "told" } });
-    expect(text).toContain("Its own session plays it: character:char-odile.");
+    expect(text).toContain("Individual Inner Voice");
     expect(text).toContain("idle: open, and nothing for it to do now");
     expect(text).toContain("definition character · tier principal · lane cast");
     expect(text).toContain("Its window holds 12,400 of the 200,000 tokens its model takes (6%).");
@@ -66,7 +66,7 @@ describe("the session panel", () => {
 
   test("a supporting character is played by its group's ensemble; a parked principal rests; an extra has no session, and only its off-screen play to set", () => {
     const ensemble = view({ session: { ...SESSION, key: "ensemble:the-mill", settings: { ...SESSION.settings, group: "The Mill" } } }, "supporting");
-    expect(ensemble.text).toContain("Its group's ensemble plays it, with the others of the group The Mill: ensemble:the-mill.");
+    expect(ensemble.text).toContain("Shared Inner Voice · The Mill");
     expect(elements(ensemble.tree).some((e) => e.props["data-parked"] !== undefined)).toBe(false);
     const stale = view({ session: { ...SESSION, key: "ensemble:the-mill", settings: { ...SESSION.settings, group: "The Mill", parked: true } } }, "supporting");
     changeOf(stale.tree, "Clear the old parking mark", { currentTarget: { checked: false } });

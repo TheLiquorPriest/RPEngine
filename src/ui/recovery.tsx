@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Button, Row } from "../frontend/components";
 import { permitted } from "../shared/recovery";
 import { RECOVERY_LIFE_MS, type RecoveryIntent, type RecoveryLink, type RecoveryResult } from "../shared/recovery-wire";
+import { useRoad } from "./rph/use-rpe-daemon";
 import { useApp } from "./app";
 import { recoveryWords as words } from "./recovery-words";
 import { createStore, type Store, useSelect } from "./store";
@@ -13,17 +14,10 @@ const noSubscriptions = createStore("attached" as const);
 
 export const RecoveryOpen = createContext<{ open(): void; ordinary?(timeout: number): Promise<boolean> } | null>(null);
 export const RECOVERY_CSS = `
-.rpe-recovery-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);flex-wrap:wrap;font-size:var(--lre-fs-sm)}
-.rpe-recovery-compact{display:none}
-@container drawer (width < 680px){
- .rpe-recovery-strip{flex-wrap:nowrap}
- .rpe-recovery-strip>span:first-child{display:none}
- .rpe-recovery-strip>.rpe-recovery-compact{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- .rpe-recovery-compact[data-warning]{color:var(--lre-warn)}
- .rpe-recovery-strip>.lre-btn{flex:none}
- .rpe-drawer-bar:has([data-recovery-strip])~.rpe-notices>[data-road],
- .rpe-drawer-bar:has([data-recovery-strip])~.rpe-notices:has(>[data-road]:only-child){display:none}
-}
+.rpe-recovery-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--lre-s2);flex-wrap:nowrap;font-size:var(--lre-fs-sm)}
+.rpe-recovery-strip .rpe-recovery-compact{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rpe-recovery-compact[data-warning]{color:var(--lre-warn)}
+.rpe .rpe-recovery-strip>.lre-btn{flex:none;min-height:28px;padding-block:0}
 .rpe-recovery-sheet{background:var(--lre-surface);color:var(--lre-fg);border:1px solid var(--lre-border);border-radius:var(--lre-radius);width:min(92vw,28rem);max-height:85dvh;padding:var(--lre-s4);box-sizing:border-box;overflow:auto}
 .rpe-recovery-sheet::backdrop{background:rgba(0,0,0,.5)}
 .rpe-recovery-actions{display:flex;flex-wrap:wrap;gap:var(--lre-s2);justify-content:flex-end}
@@ -230,11 +224,10 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   }, [connected, pending, fresh, shown, road]);
   const running = connected && reachable === road && !state && !pending && result?.kind !== "outcome";
   const service = pending ? words.receipt : state && fresh ? words.state[state.service] : running ? words.state.running : intent ? words.intent[intent] : words.unknown;
-  const compact = connected ? `${connection === "direct" ? words.direct : words.relay} · ${service}` : words.connection[connection];
+  const compact = `${useRoad(connection)} · ${service}`;
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>
-        <span>{words.link} · {words.connection[connection]} · {words.runtime} · {state && fresh ? words.state[state.service] + " · " + duration(age) + " " + words.ago : running ? words.state.running : words.unknown}{pending ? " · " + words.receipt : result?.kind === "outcome" ? " · " + phase : ""}</span>
         <span class="rpe-recovery-compact" data-warning={healthy ? undefined : "yes"}>{compact}</span>
         <Button size="sm" onClick={(e) => open(e.currentTarget as HTMLElement)}>{words.open}</Button>
       </div>

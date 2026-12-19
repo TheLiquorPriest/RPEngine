@@ -218,7 +218,7 @@ export function StandingActions(props: StandingActionsProps) {
       <div class="lre-inline rpe-wrap">
         {session.characterId !== undefined && props.onOpenCharacter !== undefined ? (
           <Button size="sm" variant="ghost" onClick={() => props.onOpenCharacter?.(session.characterId!)} data-sheet-link={session.characterId}>
-            {name}
+            View Cast Sheet
           </Button>
         ) : (
           <strong>{name}</strong>
@@ -241,10 +241,10 @@ export function StandingActions(props: StandingActionsProps) {
             }
           }}
         >
-          Speak to it
+          Speak to character
         </Button>
         <Button size="sm" variant="ghost" busy={busy === "tidy"} onClick={askTidy}>
-          Ask it to put itself in order
+          Tidy memory
         </Button>
         <Button size="sm" variant="ghost" onClick={openLetGo}>
           Let go…

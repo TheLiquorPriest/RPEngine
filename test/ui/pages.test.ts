@@ -252,7 +252,7 @@ describe("the Turns page", () => {
     expect(text).toContain("Lumiverse refused the swipe: a content processor would not take it");
     expect(text).toContain("She shakes her head and walks on.");
     expect(text).toContain("1 later change no longer applies on it");
-    expect(text).toContain("Turn turn-31: cast.write in the story, about Wren");
+    expect(text).toContain("cast.write in the story, about Wren");
     expect(text).toContain("Told what the turn was and what it is now: character:wren.");
   });
 
@@ -260,9 +260,11 @@ describe("the Turns page", () => {
     const unplayed = CHATS.chats.find((c) => !c.played);
     if (unplayed === undefined) throw new Error("the recorded chats hold no unplayed chat");
     const opened: string[] = [];
-    const list = expand(h(ChatsView, { chats: CHATS.chats, problem: null, onOpen: (chat) => opened.push(chat), onPlay: () => undefined, onRead: () => undefined }));
+    const list = expand(h(ChatsView, { chats: CHATS.chats, current: unplayed.id, problem: null, onOpen: (chat) => opened.push(chat), onPlay: () => undefined, onRead: () => undefined }));
     const row = elements(list).find((e) => e.props["data-chat"] === unplayed.id);
-    expect(textOf(row?.props.children)).toBe(`${unplayed.name}Imported, not played on RPE yet`);
+    expect(textOf(row?.props.children)).toBe("Open");
+    expect(textOf(list)).toContain("CurrentImported, not played on RPE yet");
+    expect(textOf(list)).toContain("Last activity");
     (row?.props.onClick as () => void)();
     expect(opened).toEqual([unplayed.id]);
     const text = textOf(expand(h(TurnsView, { turns: [], more: false, loading: false, problem: null, onOpen: () => undefined, onMore: () => undefined })));

@@ -74,8 +74,9 @@ export function RevisionReport(props: { revision: RevisionShown }) {
           <ul class="rpe-reports" data-revision-not-applied>
             {revision.notApplied.map((item) => (
               <li key={item.change}>
-                Turn {item.turn}: {item.op} in the {item.lane}
+                {item.op} in the {item.lane}
                 {item.about.length === 0 ? "" : `, about ${item.about.join(", ")}`}
+                <details><summary>Technical IDs</summary>Turn {item.turn}</details>
               </li>
             ))}
           </ul>

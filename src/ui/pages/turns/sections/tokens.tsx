@@ -34,7 +34,7 @@ function Tokens(props: { turn: TurnReply }) {
               </span>
             }
             v={<span class="lre-num">{counted(job.usage.calls, "call")}</span>}
-            sub={`${tokenWords(job.usage)}${weighs === undefined ? "" : ` · weighs ${num(weighs)}`}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
+            sub={`${tokenWords(job.usage)}${weighs === undefined ? "" : ` · ${num(weighs)} weighted tokens`}${job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}`}
           />
         );
       })}

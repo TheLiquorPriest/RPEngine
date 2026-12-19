@@ -67,15 +67,15 @@ export function EvidencePicker({ client, chat, pins, update }: {
   // The kit owns the input and draft. Mount only our own controls through
   // a Preact portal in the current desk’s composer, with a toolbar fallback.
   const composer = pins.length && anchor.current?.closest(".rpe-rph-desk")?.querySelector<HTMLElement>('[data-rph="composer"]');
-  const chips = pins.length > 0 && <div class="rpe-pinned" aria-label="Pinned evidence">
+  const chips = pins.length > 0 && <div class="rpe-pinned" aria-label="Pinned context">
       {pins.map(item => <button key={citation(item)} aria-label={"Remove " + label(item)}
         onClick={() => update(pins.filter(other => other !== item))}>{label(item)} ×</button>)}
     </div>;
   return <>
     {composer ? createPortal(chips, composer) : chips}
-    <button ref={anchor} aria-expanded={open} onClick={() => toggle(!open)}>Evidence</button>
-    {open && <div class="rpe-pins">
-      <strong>Pin records to your message</strong>
+    <button ref={anchor} aria-expanded={open} onClick={() => toggle(!open)}>Pin Context</button>
+    {open && <div class="rpe-pins" role="dialog" aria-label="Pin Context">
+      <strong>Pin Context</strong>
       {error && <p role="alert">{error}</p>}
       {!items && !error && "Reading records…"}
       {items?.length === 0 && "No records available."}

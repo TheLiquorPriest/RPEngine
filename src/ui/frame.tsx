@@ -7,11 +7,12 @@
 // shown, and where to compare the builds (`PageFailed`).
 
 import { Component, type ComponentChildren } from "preact";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon, type IconName } from "./icons";
 import { createStore, useSelect } from "./store";
 import { LIVE_USER, type ExtensionStatusReply, type FileUpdatesReply, type MissingPermissionShown } from "../shared/api";
-import { RpeDaemonProvider } from "./rph/use-rpe-daemon";
+import { useRoad } from "./rph/use-rpe-daemon";
+import { BootstrapPart } from "./pages/jobs/bootstrap";
 import { AppContext, drawerClient, type Route, useApp } from "./app";
 import { Badge, Banner, Button, Disclosure, Empty } from "../frontend/components";
 import { type ClientState, NoSuchRoute, type RpeClient } from "./client";
@@ -24,6 +25,7 @@ import { errorWords, num } from "./words";
 
 /** Where a page's navigation entry goes, for the chat the page is on: a page that is about a chat, or can show one's own levels, takes it. */
 export function routeFor(id: string, chat: string | null, pages: readonly PageEntry[] = PAGES): Route {
+  if (id === "bootstrap") return { page: "jobs", chat, at: ["~bootstrap"] };
   const page = pages.find((entry) => entry.id === id);
   return page?.needsChat === true || page?.withChat === true ? { page: id, chat } : { page: id };
 }
@@ -58,15 +60,14 @@ function roomFor(list: HTMLElement, upward: boolean): number {
   return Math.max(0, Math.floor(upward ? at.bottom - top : bottom - at.top));
 }
 
-/**
- * A shell's bar of pages. Where room is short (at the foot of the web shell at phone width, atop the
- * drawer, and across the top of the web shell where its every page would not fit) it keeps the pages
- * used most, then More, which opens a list of the rest and shows as current while one of them is. The
- * top bar holds every page, and the width rule in styles.ts decides whether the rest or More shows.
- * Choosing a page, More again, Escape (which gives More the focus back), a tap anywhere else or another
- * page coming up closes the list. The list is no taller than the room it has (`roomFor`, which the
- * style rule reads as `--rpe-more-room`) and scrolls within it, so on a phone its last pages are reached.
- */
+// UX §3.1. Bootstrap is a deep link to the same control as Jobs.
+const groups = [
+  ["World & Story", ["world", "cast", "story", "lore", "places", "quests", "build"]],
+  ["Agents & Sessions", ["agents", "sessions", "jobs", "bootstrap"]],
+  ["Workspace & Rules", ["files", "prompt", "rules", "settings", "connections"]],
+  ["System & Storage", ["usage", "storage", "runtime", "migration", "chats"]],
+] as const;
+
 export function PagesBar(props: PagesBarProps) {
   const { place, current } = props;
   const [open, setOpen] = useState(false);
@@ -77,13 +78,23 @@ export function PagesBar(props: PagesBarProps) {
   useLayoutEffect(() => {
     const list = listed.current;
     if (!open || list === null) return;
-    const fit = (): void => list.style.setProperty("--rpe-more-room", `${roomFor(list, place === "foot")}px`);
+    const end = () => {
+      if (list.scrollHeight <= list.clientHeight + list.scrollTop + 1) list.setAttribute("data-end", "");
+      else list.removeAttribute("data-end");
+    };
+    const fit = () => {
+      list.style.setProperty("--rpe-more-room", `${roomFor(list, place === "foot")}px`);
+      end();
+    };
+    list.addEventListener("scroll", end);
     fit();
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    return () => { window.removeEventListener("resize", fit); list.removeEventListener("scroll", end); };
   }, [open, place]);
   const items = (props.pages ?? PAGES).filter((item) => item.shells.includes(place === "drawer" ? "drawer" : "web"));
-  const rest = items.filter((item) => !item.often);
+  const jobs = items.find(item => item.id === "jobs");
+  if (jobs) items.push({ ...jobs, id: "bootstrap", title: "Bootstrap" });
+  const rest = items.filter(item => !item.often || item.id === "world" || item.id === "chats");
   const go = (id: string): void => {
     setOpen(false);
     props.go(id);
@@ -99,9 +110,9 @@ export function PagesBar(props: PagesBarProps) {
       </>
     );
   const entries = items
-    .filter((item) => place === "top" || item.often)
+    .filter((item) => !rest.includes(item))
     .map((item) => (
-      <button key={item.id} type="button" class={item.often ? undefined : "rpe-spare"} aria-current={item.id === current ? "page" : undefined} disabled={props.disabled(item)} onClick={() => go(item.id)}>
+      <button key={item.id} type="button" aria-current={item.id === current ? "page" : undefined} disabled={props.disabled(item)} onClick={() => go(item.id)}>
         {face(item.icon, item.title)}
       </button>
     ));
@@ -114,12 +125,16 @@ export function PagesBar(props: PagesBarProps) {
     <>
       <div class="rpe-more-away" onClick={() => setOpen(false)} />
       <div ref={listed} id={listId} class="rpe-more-list" role="group" aria-label="More pages">
-        {rest.map((item) => (
+        {groups.map(([label, ids]) => {
+          const links = rest.filter(item => (ids as readonly string[]).includes(item.id))
+            .sort((a, b) => (ids as readonly string[]).indexOf(a.id) - (ids as readonly string[]).indexOf(b.id));
+          return links.length ? <><strong>{label}</strong>{links.map(item => (
           <button key={item.id} type="button" aria-current={item.id === current ? "page" : undefined} disabled={props.disabled(item)} onClick={() => go(item.id)}>
             <Icon name={item.icon} size={16} />
             <span>{item.title}</span>
           </button>
-        ))}
+        ))}</> : null;
+        })}
       </div>
     </>
   ) : null;
@@ -154,6 +169,7 @@ export function PagesBar(props: PagesBarProps) {
 export function PageFor(props: { route: Route; pages?: readonly PageEntry[] }) {
   const app = useApp();
   const { route } = props;
+  if (route.page === "jobs" && route.at?.[0] === "~bootstrap") return <BootstrapPart chat={route.chat ?? null} />;
   const entry = (props.pages ?? PAGES).find((page) => page.id === route.page);
   if (entry === undefined) {
     return (
@@ -324,30 +340,16 @@ export function lackedBy(word: ExtensionWord): readonly MissingPermissionShown[]
   return word.own ?? word.rpe?.missing ?? [];
 }
 
-/**
- * What an update left waiting (D58), above every page until nothing waits: how many shipped files it changed that the user keeps
- * a copy of his own of, that his copies stand as he left them, and the way to the list of them, where each is taken or kept.
- * Nothing while none waits. `onList` is null on the list itself.
- */
-export function UpdatesNotice(props: { waiting: number; moved?: number; settings?: number; onList: (() => void) | null }) {
-  const { onList } = props;
-  const moved = props.moved ?? 0;
-  const settings = props.settings ?? 0;
-  if (props.waiting === 0 && settings === 0) return null;
-  const one = props.waiting === 1;
-  // The copies of shipped files that moved to a new name are counted among those changed; his settings that name such files beside them.
-  const movedWords = moved === 0 ? "" : one ? "; it moved to a new name" : moved === props.waiting ? "; all of them moved to new names" : `; ${num(moved)} of them moved to a new name`;
-  const settingsWords = settings === 1 ? "the settings of one of your configs name a shipped file that moved to a new name" : `the settings of ${num(settings)} of your configs name shipped files that moved to new names`;
-  const files = props.waiting === 0 ? "" : `${one ? "An update changed a shipped file you keep your own copy of" : `An update changed ${num(props.waiting)} shipped files you keep your own copy of`}${movedWords}`;
-  const title = settings === 0 ? files : files === "" ? `${settingsWords.charAt(0).toUpperCase()}${settingsWords.slice(1)}` : `${files}; ${settingsWords}`;
-  return (
-    <Banner tone="warn" icon="alert" title={title} {...(onList === null ? {} : { actions: <Button onClick={onList}>{props.waiting + settings === 1 ? "See it" : "See them"}</Button> })}>
-      <span data-updates-waiting={props.waiting}>
-        {props.waiting === 0 ? "" : `${one ? "Your copy stands as you left it" : "Your copies stand as you left them"}, so what the update brought does not reach your agents until you take it.`}
-        {settings === 0 ? "" : `${props.waiting === 0 ? "" : " "}Settings that name a file that moved no longer reach it under its new name until you carry them.`}
-      </span>
-    </Banner>
-  );
+/** UX §3.1. A dismissal is local to this browser session and this set of changes. */
+export function UpdatesNotice(props: { waiting: number; moved?: number; settings?: number; onList: (() => void) | null; dismiss?(): void }) {
+  const { waiting, settings = 0, moved = 0, onList } = props;
+  if ((!waiting && !settings) || !onList) return null;
+  return <div class="rpe-update" data-updates-waiting={waiting}
+    title={`Your copies are unchanged. ${moved} renamed files · ${settings} settings to review`}>
+    <span>{waiting ? `${num(waiting)} updated file${waiting === 1 ? "" : "s"}` : `${num(settings)} changed setting${settings === 1 ? "" : "s"}`} to review ·</span>
+    <button onClick={onList}>Review</button>
+    {props.dismiss && <button aria-label="Dismiss for this session" onClick={props.dismiss}>×</button>}
+  </div>;
 }
 
 /**
@@ -391,6 +393,14 @@ export function DrawerPages({ route, pages }: PageProps) {
     <DrawerTab key={page} route={place} pages={pages} active={visible && page === route.page} />)}</>;
 }
 
+export function Transport() {
+  const { client, shell } = useApp();
+  const phase = useSelect(client.state, s => s.phase);
+  const road = useRoad(phase);
+  if (phase === "failed" && shell === "drawer") return <button onClick={() => client.reconnect()}>Retry connection</button>;
+  return <span class="rpe-transport" role="status">{road}</span>;
+}
+
 export function Frame(props: PageProps & { activeChat?: string | null }) {
   const app = useApp();
   const state = useSelect(app.client.state, (s) => s);
@@ -418,20 +428,18 @@ export function Frame(props: PageProps & { activeChat?: string | null }) {
     <>
       <div class="lre-stack rpe-notices">
         <Caught at={at} shown={() => null}>
-          {/* The web app is always on the direct road (plan §4.3): it says its road only while it is not on it. */}
-          {app.shell === "web" && state.phase === "direct" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
+          {/* Recovery and the web failure notice retain their retry actions. */}
+          {state.phase !== "failed" || app.shell === "drawer" ? null : <RoadLine state={state} onRetry={() => app.client.reconnect()} />}
           {blocked ? null : notice}
           {blocked || updates === null ? null : <UpdatesWaiting updates={updates} onList={listing ? null : () => app.go({ page: "files", chat: props.route.chat ?? null, at: [UPDATES_VIEW] })} />}
         </Caught>
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>
-          <RpeDaemonProvider client={app.client}>
             {app.shell === "drawer" ? <DrawerPages key={JSON.stringify(props.activeChat)} {...props} /> :
               <Caught at={at} shown={(error, again) => <PageFailed error={error} route={props.route} onAgain={again} />}>
                 <PageFor {...props} />
               </Caught>}
-          </RpeDaemonProvider>
         </div>
         {blocked ? (
           <div class="rpe-frame-block" role="alert">
@@ -448,7 +456,16 @@ export function Frame(props: PageProps & { activeChat?: string | null }) {
 /** The notice of what an update left waiting, from the list as read: drawn under the notices' `Caught`, so nothing in it takes the frame down. */
 function UpdatesWaiting(props: { updates: FileUpdatesReply; onList: (() => void) | null }) {
   const { updates } = props;
-  return <UpdatesNotice waiting={updates.waiting} moved={movedWaiting(updates)} settings={updates.settings.length} onList={props.onList} />;
+  const key = "rpe:updates-dismissed";
+  const [hidden, hide] = useState(() => {
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  });
+  const signature = useMemo(() => JSON.stringify([updates.waiting, updates.files.map(f => [f.hash, f.at, f.settled !== null]), updates.settings.length]), [updates]);
+  if (signature === hidden) return null;
+  return <UpdatesNotice dismiss={() => {
+    hide(signature);
+    try { sessionStorage.setItem(key, signature); } catch { /* Memory only. */ }
+  }} waiting={updates.waiting} moved={movedWaiting(updates)} settings={updates.settings.length} onList={props.onList} />;
 }
 
 /**

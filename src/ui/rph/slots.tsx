@@ -13,8 +13,8 @@ type Client = Pick<RpeClient, "rawJson">;
 
 function changesOf(receipt: Receipt) {
   const rows = new Map<number, Worded>();
-  for (const change of receipt.changes ?? []) rows.set(change, { change });
-  for (const row of receipt.worded ?? []) rows.set(row.change, row);
+  if (Array.isArray(receipt.changes)) for (const change of receipt.changes) rows.set(change, { change });
+  if (Array.isArray(receipt.worded)) for (const row of receipt.worded) if (row) rows.set(row.change, row);
   return [...rows.values()].filter(row => Number.isSafeInteger(row.change) && row.change > 0);
 }
 
@@ -84,31 +84,38 @@ function Preview({ item }: { item: PendingApproval }) {
   </div>;
 }
 
-function Tool({ entry, client }: { entry: EntryRecord; client: Client }) {
+// The kit suppresses paired result rows. Return null at the slot boundary
+// for ordinary tools so its native call + result rendering still runs.
+function cards(client: Client, entry: EntryRecord, name: string) {
   const message = entry.model?.[0];
   const result = message?.role === "toolResult" ? message : undefined;
-  const calls = message?.role === "assistant" ? message.content.filter(part => part.type === "toolCall") : [];
-  const name = result?.toolName ?? (calls.map(call => call.name).join(", ") || "Tool");
-  // Pi persists details on the toolResult message. Nested code mode calls
-  // contribute a receipt each. Carried entries can hold the details directly.
-  const details = (result?.details ?? (entry as { details?: unknown }).details ?? entry.data) as
-    { receipt?: Receipt; receipts?: Receipt[]; summary?: string } | undefined;
-  const receipts = [details?.receipt, ...(details?.receipts ?? [])].filter((r): r is Receipt => !!r && !!changesOf(r).length);
-  if (receipts.length) return <>{receipts.map((receipt, i) =>
-    <ChangeReceipt key={i} {...{ receipt, name, client }} />)}</>;
-  const roll = trial(details);
-  if (roll) return <TrialCard result={roll} />;
-  const text = result?.content.find(block => block.type === "text")?.text;
-  const words = details?.summary || calls.map(call => summary(call.arguments)).join(" · ")
-    || (text && !/^\s*[{[]/.test(text) ? cut(text, 320) : "No recorded changes.");
-  return <details class="tool"><summary>{name}{result?.isError ? " · Error" : ""}</summary>{words}</details>;
+  const data = result?.details ?? (entry as { details?: unknown }).details ?? entry.data;
+  if (!isRecord(data)) return [];
+  const receipts = [data.receipt, ...Array.isArray(data.receipts) ? data.receipts : []];
+  const cards: ComponentChildren[] = [];
+  for (const receipt of receipts) {
+    if (!isRecord(receipt) || !(Array.isArray(receipt.changes) || Array.isArray(receipt.worded))) continue;
+    if (changesOf(receipt).length) cards.push(<ChangeReceipt key={entry.id + ":" + cards.length}
+      receipt={receipt} name={result?.toolName || name} client={client} />);
+  }
+  const roll = trial(data);
+  if (roll) cards.push(<TrialCard key={entry.id + ":trial"} result={roll} />);
+  return cards;
 }
 
-export function rpeSlots(client: Client, chat: string | null, direct: boolean, extra?: ComponentChildren): RphUiSlots<ComponentChildren> {
+export function rpeSlots(client: Client, extra?: ComponentChildren): RphUiSlots<ComponentChildren> {
   return {
-    renderToolCard: entry => <Tool key={entry.id} entry={entry} client={client} />,
+    renderToolCard(entry, _session, pairedResults) {
+      const message = entry.model?.[0];
+      const calls = message?.role === "assistant" ? message.content.filter(part => part.type === "toolCall") : [];
+      const found = cards(client, entry, calls.map(c => c.name).join(", ") || "Tool");
+      for (const call of calls) {
+        const result = pairedResults?.get(call.id);
+        if (result) found.push(...cards(client, result, call.name));
+      }
+      return found.length ? found : null;
+    },
     renderApprovalPreview: item => <Preview item={item} />,
-    renderHeaderBadges: () => <div class="rpe-rph-badges"><span>{chat ? "Chat" : "No chat"}</span>
-      <span>{direct ? "Direct" : "Relay"}</span>{extra && <span>{extra}</span>}</div>,
+    renderHeaderBadges: () => extra ?? null,
   };
 }

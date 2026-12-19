@@ -200,7 +200,7 @@ describe("a turn that stopped and was gone on with", () => {
     const turn: TurnReply = { ...stopped, message: null };
     const props: TurnViewProps = { turn, runs: [], problem: null, now: T0, folder: NO_FOLDER, onBack: () => undefined, onLive: () => undefined, onRead: () => undefined, onOpenFile: () => undefined, onOpenRequest: () => undefined, onCloseFile: () => undefined };
     const drawn = (over: Partial<TurnViewProps>) => textOf(expand(h(TurnView, { ...props, ...over }), new Map([[HaltedOffer, () => null]])));
-    expect(drawn({ halted: { halted, chat: "chat-1", client: { call: async () => Promise.reject(new Error("not called")) } } })).toContain("message msg-0408");
+    expect(drawn({ halted: { halted, chat: "chat-1", client: { call: async () => Promise.reject(new Error("not called")) } } })).toContain("Message msg-0408");
     expect(drawn({})).toContain("no message");
   });
 

@@ -4,8 +4,7 @@
 // each file opened on demand; kept up to date while it runs. The Turn page is a list of sections
 // (`TURN_SECTIONS`): what later lanes add (the prompt by slice, the changes in each lane, perceptions)
 // are sections of their own in that list. Both pages offer Settle
-// now, the Turn page on the newest turn of the chat's path, which is the turn the settle route takes:
-// the Author settles an edit then, and nothing is written to the chat. A revision's attempt is named in the list as a revision of the
+// now on the newest turn. A revision’s attempt is named in the list as a revision of the
 // turn it revises, with what he asked and what came of it (`revision.tsx`).
 
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -65,7 +64,7 @@ export function turnKindWords(turn: { kind: TurnRow["kind"]; runs: readonly { ki
  * run of the turn: after one run's own tokens (`ofAll` false) it says so.
  */
 export function weighsWords(turn: Pick<TurnRow, "weighted">, ofAll = true): string {
-  return turn.weighted === null ? "" : ofAll ? ` · weighs ${num(turn.weighted.runs)}` : ` · all its runs weigh ${num(turn.weighted.runs)}`;
+  return turn.weighted === null ? "" : ` · ${num(turn.weighted.runs)} weighted tokens${ofAll ? "" : " across all runs"}`;
 }
 
 /**
@@ -80,7 +79,7 @@ export function jobsWords(turn: Pick<TurnRow, "jobs" | "weighted">): string | nu
   for (const job of jobs) all = addUsage(all, job.usage);
   const going = jobs.filter((job) => job.ended === undefined).length;
   const weighed = weighted === null ? [] : jobs.flatMap((job) => weighted.jobs[job.id] ?? []);
-  const weighs = weighed.length === 0 ? "" : ` · ${jobs.length === 1 ? "weighs" : "weigh"} ${num(weighed.reduce((sum, each) => sum + each, 0))}`;
+  const weighs = weighed.length === 0 ? "" : ` · ${num(weighed.reduce((sum, each) => sum + each, 0))} weighted tokens`;
   const money = all.calls > 0 || all.cost !== undefined ? ` · ${usageCostWords(all)}` : "";
   return `${jobs.length === 1 ? "The job" : `The ${num(jobs.length)} jobs`} it started${going === 0 ? "" : `, ${going === jobs.length ? "not ended yet" : `${num(going)} not ended yet`}`}: ${counted(all.calls, "call")} · ${tokenWords(all)}${weighs}${money}`;
 }
@@ -205,12 +204,12 @@ export async function newestOnPath(client: Pick<RpeClient, "call">, chat: string
   }
 }
 
-/** Record now: the button, disabled while a run of the chat goes on, and what came of the last press (4.01-tasks §5.2). */
+/** Run Pending Updates: the button, disabled while a run of the chat goes on, and what came of the last press (4.01-tasks §5.2). */
 export function SettleControl(props: { shown: SettleShown; running: boolean; onSettle(): void }) {
   return (
-    <Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "Begins what this turn still owes."} onClick={props.onSettle}>
-      Record now
-    </Button>
+    <span class="lre-stack"><Button size="sm" busy={props.shown.busy} disabled={props.running} title={props.running ? "A run of this chat is going on." : "Completes outstanding work without adding a chat message."} onClick={props.onSettle}>
+      Run Pending Updates
+    </Button><small>Completes outstanding work without adding a chat message.</small></span>
   );
 }
 
@@ -229,7 +228,7 @@ export function SettleNotice(props: { shown: SettleShown; onOpen?(turn: string):
   return (
     <Banner tone="info" icon="check" title="A settle run began" actions={open === undefined ? undefined : <Button onClick={() => open(started.turn)}>Watch it</Button>}>
       <span>
-        Run {started.run} on turn {started.turn}. It writes nothing to the chat.
+        No chat message will be added. <details><summary>Technical IDs</summary>Run {started.run} · Turn {started.turn}</details>
       </span>
     </Banner>
   );
@@ -565,12 +564,12 @@ export function TurnView(props: TurnViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="turn" data-turn={turn.id}>
       <PageHeader
-        title={`${turnKindWords(turn)}, ${when(turn.timings.received)}`}
+        title={`${turnKindWords(turn)} · ${when(turn.timings.received)}`}
         subtitle={
           <span class="lre-inline">
             <span class={`lre-badge ${status.tone}`}>{status.words}</span>
             {turn.onPath ? null : <span class="lre-badge">off the path</span>}
-            {message !== null ? <span class="lre-id">message {message}</span> : turn.status === "running" || turn.timings.released !== null ? <span>not tied to a message yet</span> : <span>no message</span>}
+            {message !== null ? <details><summary>Technical IDs</summary>Turn {turn.id} · Message {message}</details> : turn.status === "running" || turn.timings.released !== null ? <span>not tied to a message yet</span> : <span>no message</span>}
           </span>
         }
         onBack={props.onBack}
@@ -584,7 +583,7 @@ export function TurnView(props: TurnViewProps) {
               </Button>
             ) : (
               <Button size="sm" variant="ghost" onClick={props.onRead}>
-                Read again
+                Refresh
               </Button>
             )}
           </>
@@ -674,7 +673,8 @@ export function TurnPage(props: { chat: string; turn: string }) {
     setSteerStatus(null);
     return onChatChange(app.client, chat, () => setReads((n) => n + 1));
   }, [chat, turn]);
-
+  const ordinal = useRead(() => app.client.call("GET /api/v1/chats/:chat/state/overview", { chat },
+    { query: { turn, tokens: 0 } }).then(replyOf), [chat, turn]);
   const ledgerRead = useRead(
     async () => replyOf(await app.client.call("GET /api/v1/chats/:chat/turns/:turn/ledger", { chat, turn })),
     [chat, turn, reads],
@@ -866,7 +866,7 @@ export function TurnPage(props: { chat: string; turn: string }) {
   const canRecordNow = newest?.id === turn || ledger.owed.some((o) => o.status === "open");
   return (
     <LedgerTurnView
-      ledger={ledger}
+      ledger={ledger} number={ordinal.value?.turn === ledger.turn ? ordinal.value.n : undefined}
       now={now}
       liveStatus={liveStatus.value}
       notices={notices}

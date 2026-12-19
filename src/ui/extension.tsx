@@ -22,7 +22,8 @@ import { chatPlay } from "./chat/chat-play";
 import { CHAT_FRAME_CSS } from "./chat/styles";
 import type { KeptChunk } from "./kept/chunk-api";
 import { importHostFile, once } from "./kept/host-file";
-import { Frame, PagesBar, routeFor } from "./frame";
+import { Frame, PagesBar, routeFor, Transport } from "./frame";
+import { RpeDaemonProvider } from "./rph/use-rpe-daemon";
 import { type LumiverseContext, type LumiverseHost, lumiverseHost } from "../frontend/host";
 import { createGuard } from "./guard";
 import { browserDeps, type RelayChannel, type RoadDeps } from "./roads";
@@ -125,7 +126,7 @@ function DrawerShell(props: { shown: Store<boolean>; active: Readable<string | n
     lastChat.current = active;
     visited.current.clear();
   }
-  if (route.chat === undefined || route.chat === active) visited.current.set(route.page, route);
+  if (route.chat === undefined || route.chat === active) visited.current.set(route.at?.[0] === "~bootstrap" ? "bootstrap" : route.page, route);
   const root = useRef<HTMLDivElement>(null);
   // Pinned and detached tabs can be visible even when the main drawer is closed.
   const { seen, visible } = useSeen(root, props.shown);
@@ -134,16 +135,17 @@ function DrawerShell(props: { shown: Store<boolean>; active: Readable<string | n
   const trigger = useRef<(() => void) | null>(null);
   useEffect(() => (root.current === null ? undefined : stickToPanel(root.current)), []);
   return (
-    <div ref={root} class="lre rpe rpe-drawer">
+    <RpeDaemonProvider client={app.client}><div ref={root} class="lre rpe rpe-drawer">
       <div class="rpe-drawer-bar">
+        {visible && !recovery && <Transport />}
         {visible && recovery && <RecoveryStrip link={recovery} trigger={trigger} requested={props.requested} onOrdinary={setOrdinary} />}
-        <PagesBar place="drawer" current={route.page} disabled={() => false} go={(id) => app.go(visited.current.get(id) ?? routeFor(id, active))} />
+        <PagesBar place="drawer" current={route.at?.[0] === "~bootstrap" ? "bootstrap" : route.page} disabled={() => false} go={(id) => app.go(id === "chats" ? { page: id, chat: active } : visited.current.get(id) ?? routeFor(id, active))} />
       </div>
       {seen ? <RecoveryOpen.Provider value={recovery ? {
         open: () => trigger.current?.(),
         ordinary: visible && ordinary ? (timeout) => recovery.ordinary(timeout) : undefined,
       } : null}><Frame route={route} activeChat={active} /></RecoveryOpen.Provider> : null}
-    </div>
+    </div></RpeDaemonProvider>
   );
 }
 

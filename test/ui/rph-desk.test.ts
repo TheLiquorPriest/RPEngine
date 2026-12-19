@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import { h, render } from "preact";
 import { act } from "preact/test-utils";
 import { connectRphDaemon, type EntryRecord, type PendingApproval, type SessionSnapshot, type SessionSummary } from "rp-harness/client";
+import { useConversationRead } from "rp-harness/ui";
+import { CHAT } from "./recorded";
 import { previewLink } from "../../dev/preview/ui/mock-rph";
 import { handTimers } from "./kept/bed";
 import type { RelayChannel } from "../../src/ui/roads";
@@ -12,7 +14,7 @@ import type { PageEntry } from "../../src/ui/page-entry";
 import { useEffect } from "preact/hooks";
 import { createClient, extensionConnector, type RpeClient } from "../../src/ui/client";
 import { createStore } from "../../src/ui/store";
-import { inScope, sessionQuery } from "../../src/ui/rph/desk";
+import { inScope, RphChatDesk, sessionQuery, threadTitle } from "../../src/ui/rph/desk";
 import { rpeSlots } from "../../src/ui/rph/slots";
 import { RpeDaemonProvider, useRpeDaemon } from "../../src/ui/rph/use-rpe-daemon";
 import { openPage } from "./kept/dom";
@@ -29,13 +31,19 @@ test("a worded receipt undoes once and the preview identifies the affected recor
       return await reply.promise as T;
     },
   };
-  const slots = rpeSlots(client, "bay", true);
+  const slots = rpeSlots(client);
   const session = {} as SessionSnapshot;
   const receipt = { changes: [7], worded: [{ change: 7, op: "rename", words: "Named the lighthouse" }] };
   const entry = { id: 3, model: [{ role: "toolResult", toolName: "places", details: { receipt } }] } as unknown as EntryRecord;
+  const call = { id: 2, model: [{ role: "assistant", content: [{ type: "toolCall", id: "a", name: "places" }] }] } as unknown as EntryRecord;
+  expect(slots.renderToolCard!(call, session, new Map())).toBeNull();
+  expect(slots.renderToolCard!({ ...entry, model: [] }, session)).toBeNull();
+  expect(slots.renderHeaderBadges!(session)).toBeNull();
+  const roll = { ...entry, model: [], data: { trial: { roll: 12, target: 11, margin: 1, outcome: "Hit" } } } as unknown as EntryRecord;
+  expect(slots.renderToolCard!(call, session, new Map([["a", roll]]))).toBeTruthy();
   const approval = { tool: "write", args: { path: "places/beacon", name: "West light" } } as PendingApproval;
   try {
-    await act(() => render(h("div", null, slots.renderToolCard!(entry, session), slots.renderApprovalPreview!(approval, session)), root));
+    await act(() => render(h("div", null, slots.renderToolCard!(call, session, new Map([["a", entry]])), slots.renderApprovalPreview!(approval, session)), root));
     expect(root.textContent).toContain("It changed: places");
     expect(root.textContent).toContain("Named the lighthouse");
     expect(root.textContent).toContain("change #7");
@@ -59,6 +67,7 @@ test("the assistant scopes both the request and the selected session", () => {
   const here: SessionSummary = { scope: { chat: "bay" }, kind: "assistant", id: "one",
     title: "Harbor", createdAt: 1, updatedAt: 1, archived: false };
   const free = { ...here, scope: {} };
+  expect(threadTitle({ ...here, title: "talk-173ab42c-3290-4123-a5a9-ae22bdef8171" })).toMatch(/^Assistant Thread · \d\d\/\d\d\/\d{4}$/);
   expect(inScope(here, "bay", "chat", "assistant")).toBeTrue();
   expect(inScope(here, "port", "chat", "assistant")).toBeFalse();
   expect(inScope(here, "bay", "none", "assistant")).toBeFalse();
@@ -130,4 +139,64 @@ test("twenty drawer switches retain one catalog and six mounted pages, then clos
   expect(timers.waiting()).toBe(0);
   expect(closed).toBe(1);
   expect(signals[0]?.aborted).toBeTrue();
+});
+
+test("the library and New remain usable through a stalled and failed passive open", async () => {
+  const dom = openPage();
+  const root = document.body;
+  const client = { state: createStore({ phase: "direct" }), rphTransport: async () => ({}) } as unknown as RpeClient;
+  const failure = Promise.withResolvers<never>();
+  let reads = 0, workers = 0;
+  async function connect({ signal }: { signal?: AbortSignal }) {
+    const catalog = await connectRphDaemon({ signal, openLink: previewLink });
+    return { ...catalog, openSession: async () => { workers++; throw Error("Unexpected worker"); },
+      readConversation: async () => { reads++; return failure.promise; } };
+  }
+  try {
+    await act(() => render(h(AppContext.Provider, { value: { client } as UiApp },
+      h(RpeDaemonProvider, { client, connect }, h(RphChatDesk, {
+        kindFilter: "assistant", mode: "assistant", scopeFilter: "chat", chat: CHAT,
+      }))), root));
+    for (let i = 0; i < 15 && !reads; i++) await act(async () => { await Bun.sleep(1); });
+    expect(reads).toBe(1);
+    const library = dom.document.querySelector("nav")!;
+    expect(library.textContent).toContain("The missing tide tables");
+    expect(library.textContent).toContain("This ChatGeneral");
+    await act(async () => { failure.reject(Error("rph.session(private): did not become live")); await Bun.sleep(0); });
+    expect(root.textContent).toContain("This conversation could not be opened.");
+    expect(root.textContent).not.toContain("rph.session(");
+    expect(dom.document.querySelector("nav")).toBe(library);
+    expect(library.textContent).toContain("+ New");
+    await act(() => Array.from(library.querySelectorAll("button")).find(b => b.textContent === "The missing tide tables")!.click());
+    await act(async () => { await Bun.sleep(1); });
+    expect(reads).toBe(2);
+    expect(workers).toBe(0);
+  } finally { await act(() => render(null, root)); dom.close(); }
+});
+
+test("the Chord reader opens without a worker and acquires one on the first send", async () => {
+  const dom = openPage();
+  const catalog = await connectRphDaemon({ openLink: previewLink });
+  let opens = 0;
+  const source = { ...catalog, openSession: (id: string) => { opens++; return catalog.openSession(id); } };
+  let current: ReturnType<typeof useConversationRead>["client"];
+  function Reader() {
+    current = useConversationRead(source, "lamp-" + CHAT).client;
+    return null;
+  }
+  try {
+    await act(() => render(h(Reader, null), document.body));
+    for (let i = 0; i < 15 && !current; i++) await act(async () => { await Bun.sleep(1); });
+    expect(current!.getSnapshot().contextInventory.tokens).toBeGreaterThan(0);
+    expect(current!.isReadOnly).toBeTrue();
+    expect(opens).toBe(0);
+    const sent = await current!.submit({ text: "Keep the light burning." });
+    expect(sent.conversationId).toBe(current!.getSnapshot().view.conversation.id);
+    expect(current!.isReadOnly).toBeFalse();
+    expect(opens).toBe(1);
+  } finally {
+    await act(() => render(null, document.body));
+    dom.close();
+    await catalog.close();
+  }
 });

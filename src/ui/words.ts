@@ -51,9 +51,11 @@ export function clock(at: number): string {
   return new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-/** A moment with its day: "12 Nov 2026, 20:15". */
+const wallTime = new Intl.DateTimeFormat("en-US", {
+  month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+});
 export function when(at: number): string {
-  return new Date(at).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  return wallTime.format(at).replace(/\s/g, " ");
 }
 
 /** Tokens in and out: "12,345 in (8,000 cached) · 456 out (120 reasoning)". */
@@ -93,7 +95,7 @@ export function usageCostWords(usage: Usage, options?: { preBuild?: boolean; cut
       ? "provider-billed"
       : cost.billed !== undefined && cost.billed > 0
         ? `${num(cost.billed)} of ${num(usage.calls)} provider-billed`
-        : "reckoned";
+        : "estimated";
   const excl = cost.unpriced !== undefined && cost.unpriced > 0 ? `, excl. ${counted(cost.unpriced, "unpriced call")}` : "";
   return `${atLeast}${usd(cost.total)} (uncached ${usd(uncached)}, cached ${usd(cached)} · ${provenance}${excl})`;
 }
@@ -110,10 +112,10 @@ export function breakdownCostWords(cost: CostBreakdown): string {
   const split = `uncached ${usd(cost.uncached ?? 0)}, cached ${usd(cost.cached ?? 0)}`;
   const source =
     cost.billed.calls > 0 && cost.reckoned.calls > 0
-      ? ` · provider-billed ${usd(cost.billed.total)} (${counted(cost.billed.calls, "call")}), reckoned ${usd(cost.reckoned.total)} (${counted(cost.reckoned.calls, "call")})`
+      ? ` · provider-billed ${usd(cost.billed.total)} (${counted(cost.billed.calls, "call")}), estimated ${usd(cost.reckoned.total)} (${counted(cost.reckoned.calls, "call")})`
       : cost.billed.calls > 0
         ? " · provider-billed"
-        : " · reckoned";
+        : " · estimated";
   const notes: string[] = [];
   if (cost.unpricedCalls > 0) notes.push(counted(cost.unpricedCalls, "unpriced call"));
   if (cost.preBuildCalls > 0) notes.push(counted(cost.preBuildCalls, "pre-build call"));

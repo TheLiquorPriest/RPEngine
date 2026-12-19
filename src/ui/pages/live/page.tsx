@@ -1,14 +1,16 @@
 // 4.1.1 PLAN §§2B, 4. One story session and one actor selection across
 // the gathering. A saved-turn link opens review, never today's controls.
-import { useEffect, useState } from "preact/hooks";
-import { useCatalogSnapshot, useSessionSnapshot } from "rp-harness/ui";
-import type { ActorSummary, CatalogClient, SessionClient, SessionSummary } from "rp-harness/client";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { useCatalogSnapshot, useConversationRead, useSessionSnapshot } from "rp-harness/ui";
+import type { CatalogClient, ReadPlaneSessionClient, SessionSummary } from "rp-harness/client";
 import { useApp } from "../../app";
-import type { RpeClient } from "../../client";
-import { useCatalogRevision, useConversation, useRpeDaemon } from "../../rph/use-rpe-daemon";
+import { useRead } from "../../reading";
+import { useCastNames } from "../../rph/actors";
+import { replyOf, type RpeClient } from "../../client";
+import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import { RphChatDesk } from "../../rph/desk";
 import { errorWords } from "../../words";
-import { Stage, actorName } from "../../live/stage";
+import { Stage, actorName, Perspectives, audience } from "../../live/stage";
 import { Decisions, Outline, Sidecar } from "../../live/outline";
 import { CompanyReview, Review } from "../../live/review";
 
@@ -17,45 +19,61 @@ type Mode = typeof modes[number];
 
 type Selection = { chosen?: string; select(id: string): void };
 
-function Company({ session, chat, mode, direct, revision, chosen, select }: Selection & {
-  session: SessionClient; chat: string; mode: Mode; direct: boolean; revision: number;
+function Company({ session, catalog, chat, mode, revision, chosen, select }: Selection & {
+  session: ReadPlaneSessionClient; catalog: CatalogClient; chat: string; mode: Mode; revision: number;
 }) {
   const snapshot = useSessionSnapshot(session);
-  const actors = snapshot.actors.filter(actor => actor.id !== "lead");
-  const actor = actors.find(a => a.id === (chosen ?? "director")) ?? (!chosen ? actors[0] : undefined);
+  const [stage, choose] = useState("");
+  const { client } = useApp();
+  const names = useCastNames(chat, true);
+  const scene = useRead(() => client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { query: { count: 1 } }).then(replyOf),
+    [chat, revision]);
+  const activity = useRead(() => client.call("GET /api/v1/chats/:chat/activity", { chat }, { query: { limit: 1 } }).then(replyOf),
+    [chat, revision]);
+  const running = activity.value?.active.find(a => a.what === "turn");
+  const recorded = scene.value?.turns.at(-1);
+  const turn = running?.turn ?? recorded?.turn;
+  const actors = snapshot.actors.filter(a => a.id !== "lead").map(a => ({ ...a, name: actorName(a, names) }));
+  const actor = actors.find(a => a.id === (chosen ?? "referee")) ?? (!chosen ? actors[0] : undefined);
   const author = actors.find(a => a.id === "author");
   const director = actors.find(a => a.id === "director");
-  if (snapshot.status !== "live") return <p role="status">The company is {snapshot.status}.</p>;
+  const stages = snapshot.rooms.filter(r => r.members.some(id => audience(r, id) === "public"));
+  const room = stages.find(r => r.id === stage) ?? stages[0];
+  const people = recorded?.people;
+  const previous = useRef(revision);
+  useEffect(() => {
+    const changed = previous.current !== revision;
+    previous.current = revision;
+    if (!session.isReadOnly) return;
+    if (running?.sessionId === snapshot.id) void session.ensureLive().catch(() => undefined);
+    else if (changed) void session.refreshRead().then(read => {
+      if (read?.activeRun) return session.ensureLive();
+    }).catch(() => undefined);
+  }, [session, revision, running?.sessionId]);
+  if (snapshot.status !== "live") return null;
+  if (mode === "Turn Review") return <CompanyReview session={session} names={names} />;
   return <>
+    <div class="g-status">{running ? running.state === "working" ? "Running" : running.state === "paused" ? "Paused" : "Waiting"
+      : activity.problem ? "Status unavailable" : !activity.value ? "Checking status…" : activity.value.runs[0]?.state === "ended" ? "Settled" : "Idle"}</div>
+    {mode !== "Outline & Draft" && <Perspectives actors={actors} room={room} people={people} chosen={actor?.id} select={select} />}
     {(mode === "Tabletop" || mode === "Campfire Stage") && <Decisions {...{ session, snapshot }} />}
-    {mode !== "Outline & Draft" && <div class="g-roster" role="group" aria-label="View as">
-      <small>View as</small>
-      {actors.map(a => <button key={a.id} aria-pressed={actor === a} onClick={() => select(a.id)}>{actorName(a)}</button>)}
-    </div>}
-    {mode === "Outline & Draft" ? <Outline session={session} snapshot={snapshot} author={author} /> :
+    {mode === "Outline & Draft" ? <Outline {...{ session, snapshot, author, chat, turn, revision }} /> :
       !actor ? <p role="status">Waiting for the company.</p> :
-      <Scene key={JSON.stringify([actor.id, actor.conversationId])} {...{ actor, session, chat, direct, mode, revision }}
-        director={director} author={author} />}
+      mode === "Sidecar" ? <Sidecar key={actor.id} {...{ actor, session }} /> :
+      <Stage key={JSON.stringify([actor.id, actor.conversationId])} {...{ actor, session, catalog, names, chat, revision, director, author,
+        stage, choose, turn, people }} table={mode === "Tabletop"} />}
   </>;
 }
 
-function Scene({ actor, session, chat, direct, mode, revision, director, author }: {
-  actor: ActorSummary; session: SessionClient; chat: string; direct: boolean; mode: Mode;
-  revision: number; director?: ActorSummary; author?: ActorSummary;
-}) {
-  if (mode === "Sidecar") return <Sidecar {...{ actor, session, chat, direct }} />;
-  return <Stage {...{ actor, session, chat, revision, director, author }} table={mode === "Tabletop"} />;
-}
-
-function Gathering({ catalog, chat, direct, mode, revision, chosen, select }: Selection & {
-  catalog: CatalogClient; chat: string; direct: boolean; mode: Mode; revision?: number;
+function Gathering({ catalog, chat, mode, revision, chosen, select }: Selection & {
+  catalog: CatalogClient; chat: string; mode: Mode; revision?: number;
 }) {
   const { client } = useApp();
   const { status } = useCatalogSnapshot(catalog);
   const stories = useCatalogRevision(catalog, "story", chat);
   const [result, set] = useState<{ catalog: CatalogClient; id?: string; user?: string; error?: string }>();
   const current = result?.catalog === catalog ? result : undefined;
-  const opened = useConversation(catalog, current?.id);
+  const opened = useConversationRead(catalog, current?.id);
   useEffect(() => {
     if (status !== "live") return;
     const request = new AbortController();
@@ -70,23 +88,21 @@ function Gathering({ catalog, chat, direct, mode, revision, chosen, select }: Se
     void find().catch(error => { if (!signal.aborted) set({ catalog, error: errorWords(error) }); });
     return () => request.abort();
   }, [catalog, client, chat, stories, status]);
-  if (mode === "Turn Review") return opened?.client ? <CompanyReview session={opened.client} /> : null;
   const error = current?.error || opened?.error;
   if (error) return <p role="alert">{error}</p>;
-  if (status !== "live") return <p role="status">Company connection · {status}</p>;
+  if (status !== "live") return null;
   if (current && !current.id) return <p>The stage opens when this chat starts a story turn.</p>;
   if (!opened?.client || revision === undefined) return <p role="status">Opening the company…</p>;
-  return <Company key={current?.id} {...{ session: opened.client, chat, direct, revision, mode, chosen, select }} />;
+  return <Company key={current?.id} {...{ session: opened.client, chat, catalog, revision, mode, chosen, select }} />;
 }
 
 // Subscribe before reading the projected scene. A gap needs one new slice,
 // even if it arrives with a burst of changes to that same scene.
-export function useSceneRevision(client: RpeClient, chat: string, mode: Mode, active: boolean) {
-  const [observed, observe] = useState<Mode>();
+export function useSceneRevision(client: RpeClient, chat: string, active: boolean) {
+  const [observed, observe] = useState<string>();
   const [revision, refresh] = useState(0);
-  const projected = mode === "Tabletop" || mode === "Turn Review";
   useEffect(() => {
-    if (!projected || !active) { observe(undefined); return; }
+    if (!active) { observe(undefined); return; }
     let attached = false;
     let seq = -1;
     let pending: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +113,7 @@ export function useSceneRevision(client: RpeClient, chat: string, mode: Mode, ac
       seq = -1;
       if (attached) changed();
       attached = true;
-      observe(mode);
+      observe(chat);
     };
     const off = client.follow(chat, {
       events(events, missed) {
@@ -105,7 +121,7 @@ export function useSceneRevision(client: RpeClient, chat: string, mode: Mode, ac
         for (const event of events) {
           if (event.chat !== chat || event.seq <= seq) continue;
           seq = event.seq;
-          if (event.kind === "state" || mode === "Turn Review" && event.kind === "trace" &&
+          if (event.kind === "state" || event.kind === "trace" &&
             ["run_started", "run_ended", "turn_settled"].includes(event.data.event.kind)) changed();
         }
       },
@@ -118,8 +134,8 @@ export function useSceneRevision(client: RpeClient, chat: string, mode: Mode, ac
       },
     });
     return () => { clearTimeout(pending); off(); };
-  }, [client, chat, mode, active]);
-  return !projected || (active && observed === mode) ? revision : undefined;
+  }, [client, chat, active]);
+  return active && observed === chat ? revision : undefined;
 }
 
 function Live({ chat, turn }: { chat: string; turn?: string }) {
@@ -127,16 +143,15 @@ function Live({ chat, turn }: { chat: string; turn?: string }) {
   const daemon = useRpeDaemon(client);
   const [chosen, select] = useState<string>();
   const [mode, choose] = useState<Mode>(turn ? "Turn Review" : modes[0]);
-  const revision = useSceneRevision(client, chat, mode, daemon.active);
+  const revision = useSceneRevision(client, chat, daemon.active);
   return <>
     <header class="g-head">
       <h1>Live</h1>
       <nav aria-label="Gathering">{modes.map(label => <button key={label} aria-pressed={mode === label}
         onClick={() => choose(label)}>{label}</button>)}</nav>
-      <small>{daemon.catalog ? daemon.direct ? "Direct" : "Relay" : "Connecting"}</small>
     </header>
     {daemon.problem && <p role="alert">{daemon.problem} <button onClick={daemon.retry}>Retry</button></p>}
-    {daemon.catalog && <Gathering {...{ chat, mode, revision, chosen, select }} direct={daemon.direct} catalog={daemon.catalog} />}
+    {daemon.catalog && revision !== undefined && <Gathering {...{ chat, mode, revision, chosen, select }} catalog={daemon.catalog} />}
     {mode === "Turn Review" && revision !== undefined && <Review chat={chat} turn={turn} revision={revision} />}
     <footer>{(["turns", "sessions", "jobs"] as const).map(page =>
       <button onClick={() => go({ page, chat })}>{page[0].toUpperCase() + page.slice(1)}</button>)}</footer>
@@ -147,7 +162,7 @@ export function LivePage({ chat, at = [] }: { chat: string | null; at?: readonly
   const { go } = useApp();
   const turn = at[0] === "turn" ? at[1] : undefined;
   return <div class="rpe-page gathering" data-page="live">
-    {at[0] === "talk" && at[1] ? <RphChatDesk chat={chat} kindFilter="assistant" scopeFilter={chat ? "chat" : "none"}
+    {at[0] === "talk" && at[1] ? <RphChatDesk chat={chat} kindFilter="assistant" mode="assistant" scopeFilter={chat ? "chat" : "none"}
       initialSessionId={at[1]} evidence /> : chat ? <Live key={JSON.stringify([chat, turn])} {...{ chat, turn }} /> :
       <><h1>Live</h1><p>Open a chat to join its company.</p>
         <button onClick={() => go({ page: "jobs", chat: null })}>Global jobs</button></>}

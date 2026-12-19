@@ -1,15 +1,17 @@
 // PLAN §§2A, 4. Actor Studio reads one scoped catalog page. RPE's scene
 // edits, measurements and housekeeping are separate, user-opened operations.
 import { useState } from "preact/hooks";
-import type { CatalogClient, SessionSummary } from "rp-harness/client";
+import { useChildSession, useConversationRead } from "rp-harness/ui";
+import type { ActorSummary, CatalogClient, RphSessionClient, SessionSummary } from "rp-harness/client";
 import type { HousekeepingReply, SessionShown } from "../../../shared/api";
 import { sessionDisplayName, standingRoleOf } from "../../../shared/session-name";
-import { Button, PageHeader } from "../../../frontend/components";
+import { Badge, Button, PageHeader } from "../../../frontend/components";
 import { useApp } from "../../app";
 import { replyOf } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
-import { RphChatDesk } from "../../rph/desk";
+import { actorLabel, castKey, humanName, useCastNames } from "../../rph/actors";
+import { RphChatDesk, threadTitle } from "../../rph/desk";
 import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import { useUiSetting } from "../../ui-settings";
 import { errorWords, when } from "../../words";
@@ -28,25 +30,49 @@ export function studioPage(catalog: CatalogClient, chat: string, kind: Kind, lim
   return catalog.listSessions({ kind, scope: { chat }, archived: false, limit, before });
 }
 
-/** A catalog row links directly to its Pi session. No holding or actor read. */
-export function StandingSessionCard({ row, open }: { row: SessionSummary; open(id: string): void }) {
+export function standingLabel(row: SessionSummary, names?: ReadonlyMap<string, string>) {
+  const key = castKey(row.scope.key || row.id);
+  const role = key.startsWith("character:") ? "Character" : key.startsWith("ensemble:") ? "Ensemble" : "Company";
+  const label = actorLabel(key, names, role === "Company" && row.scope.key ? undefined : row.title);
+  return { label, role, key };
+}
+
+export function StandingSessionCard({ row, open, names }: {
+  row: SessionSummary; open(id: string): void; names?: ReadonlyMap<string, string>;
+}) {
+  const { label, role } = standingLabel(row, names);
   return <li class="lre-listrow">
     <button class="lre-listrow-hit" onClick={() => open(row.id)}>
-      <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">
-        {sessionDisplayName({ ...row.scope, displayName: row.scope.key ? undefined : row.title })}</strong>
-        <span class="lre-listrow-sub">{when(row.updatedAt)}</span></span></span>
+      <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">{label}</strong>
+        <span class="lre-listrow-sub">{when(row.updatedAt)}</span></span><Badge>{role}</Badge></span>
     </button>
   </li>;
+}
+
+// A story owns its cast as child conversations. Do not create a second
+// standing session when the selected identity already has a seat there.
+async function company(catalog: CatalogClient, chat: string) {
+  const [story] = await studioPage(catalog, chat, "story", 1);
+  if (story?.scope.chat !== chat || story.kind !== "story") return;
+  const actors = await catalog.readActors({ id: story.id });
+  return { story, actors: actors.filter(a => a.id !== "lead" && a.standing !== false) };
 }
 
 function Library({ chat, catalog, open }: { chat: string; catalog: CatalogClient; open(id: string): void }) {
   const [kind, choose] = useState<Kind>("standing");
   const [before, older] = useState<Before>();
+  const [extra, showMore] = useState(0);
   const limit = useUiSetting("rowsAtOnce");
   const revision = useCatalogRevision(catalog, kind, chat);
+  const { go } = useApp();
+  const names = useCastNames(chat, kind === "standing");
+  const actors = useRead(kind === "standing" && !before ? () => company(catalog, chat) : null, [catalog, chat, revision]);
+  const seats = kind === "standing" && !before ? actors.value?.actors : undefined;
   const page = useRead(() => studioPage(catalog, chat, kind, limit, before), [catalog, chat, kind, limit, before, revision]);
   const rows = page.value?.filter(row => row.kind === kind && row.scope.chat === chat);
   const last = rows?.at(-1);
+  const current = new Set(seats?.map(a => a.id));
+  const earlier = rows?.filter(row => row.scope.key && current.has(row.scope.key));
   return <>
     <div class="lre-inline rpe-wrap" role="group" aria-label="Session kind">
       {(Object.keys(titles) as Kind[]).map(k => <Button key={k} current={kind === k}
@@ -54,15 +80,26 @@ function Library({ chat, catalog, open }: { chat: string; catalog: CatalogClient
     </div>
     {page.problem && <p role="alert">{page.problem}</p>}
     {page.loading ? <p role="status">Reading sessions…</p> : <ul class="rpe-plain lre-list">
-      {rows?.map(row => row.kind === "standing" ? <StandingSessionCard key={row.id} row={row} open={open} /> :
+      {rows?.filter(row => !row.scope.key || !current.has(row.scope.key)).map(row => row.kind === "standing" ? <StandingSessionCard key={row.id} row={row} open={open} names={names} /> :
         <li key={row.id} class="lre-listrow">
         <button class="lre-listrow-hit" onClick={() => open(row.id)}>
           <span class="lre-listrow-content"><span class="lre-listrow-text"><strong class="lre-listrow-title">
-            {row.title || sessionDisplayName(row.scope)}</strong>
+            {row.kind === "assistant" ? threadTitle(row) : row.title || sessionDisplayName(row.scope)}</strong>
             <span class="lre-listrow-sub">{when(row.updatedAt)}</span></span></span>
         </button>
       </li>)}
-      {!page.problem && !rows?.length && <li>No {titles[kind].toLowerCase()} sessions here.</li>}
+      {seats?.slice(0, limit + extra).map(a => <li key={a.id} class="lre-listrow">
+        <button class="lre-listrow-hit" onClick={() => go({ page: "sessions", chat, at: ["actor", a.id, a.id.split(":")[0]] })}>
+          <span class="lre-listrow-content"><strong class="lre-listrow-title">{actorLabel(a.id, names, a.name)}</strong>
+          <Badge>{a.id.startsWith("character:") ? "Character" : a.id.startsWith("ensemble:") ? "Ensemble" : "Company"}</Badge></span>
+        </button>
+      </li>)}
+      {seats && seats.length > limit + extra && <li><Button onClick={() => showMore(n => n + limit)}>More actors</Button></li>}
+      {!!earlier?.length && <li><details><summary>Earlier standing sessions ({earlier.length})</summary>
+        <ul class="rpe-plain">{earlier.map(row => <StandingSessionCard key={row.id} row={row} open={open} names={names} />)}</ul>
+      </details></li>}
+      {actors.problem && <li role="alert">{actors.problem}</li>}
+      {!page.problem && !rows?.length && !seats?.length && <li>No {titles[kind].toLowerCase()} sessions here.</li>}
     </ul>}
     <div class="lre-inline">
       {before && <Button onClick={() => older(undefined)}>Newest</Button>}
@@ -120,13 +157,16 @@ function Actors({ chat }: { chat: string }) {
   </div>;
 }
 
-function Management({ chat, actor }: { chat: string; actor: string }) {
+function Management({ chat, actor, session, name }: { chat: string; actor: string; session: string; name: string }) {
   const app = useApp();
-  const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/sessions/standing", { chat }).then(replyOf), [chat, actor]);
-  const current = read.value?.sessions.find(s => s.key === actor);
-  return current ? <ul class="rpe-plain"><StandingActions chat={chat} session={current} onChanged={read.again}
+  const [open, show] = useState(false);
+  const read = useRead(!open ? null : () => app.client.call("GET /api/v1/chats/:chat/sessions/standing", { chat }).then(replyOf), [chat, actor]);
+  const current = read.value?.sessions.find(s => s.key === actor && s.session === session);
+  return <details onToggle={e => show(e.currentTarget.open)}><summary>Standing actions · {name}</summary>
+    {current ? <ul class="rpe-plain"><StandingActions chat={chat} session={{ ...current, displayName: name }} onChanged={read.again}
     onOpenCharacter={id => app.go({ page: "cast", chat, at: [id] })} /></ul>
-    : <p>{read.problem ?? (read.loading ? "Reading controls…" : "No standing controls for this actor.")}</p>;
+    : <p>{read.problem ?? (read.loading ? "Reading controls…" : "No standing controls for this actor.")}</p>}
+  </details>;
 }
 
 function ChatSessions({ chat, at }: { chat: string; at?: readonly string[] }) {
@@ -138,10 +178,10 @@ function ChatSessions({ chat, at }: { chat: string; at?: readonly string[] }) {
   const go = (id?: string) => app.go({ page: "sessions", chat, at: id ? [id] : [] });
   const tools = ["Open actor", "Scene records", "Housekeeping", "Measurements"];
   return <div class="lre-stack rpe-page" data-page="sessions">
-    <PageHeader title="Actor Studio" {...(at?.length ? { onBack: () => go(), backLabel: "all sessions" } : {})} />
+    <PageHeader title="Sessions" {...(at?.length ? { onBack: () => go(), backLabel: "all sessions" } : {})} />
     {problem && <p role="alert">{problem} <button onClick={retry}>Retry</button></p>}
     {actor || id ? <Selected key={JSON.stringify(at)} {...{ catalog, chat, actor, id, definition: at?.[2], go }} />
-      : catalog ? <Library {...{ chat, catalog }} open={go} /> : !problem && <p>Opening Studio…</p>}
+      : catalog ? <Library {...{ chat, catalog }} open={go} /> : !problem && <p>Opening sessions…</p>}
     <div class="lre-inline rpe-wrap">{tools.map(name => <Button key={name} size="sm" variant="ghost"
       current={tool === name} onClick={() => select(tool === name ? undefined : name)}>{name}</Button>)}</div>
     {tool === "Open actor" && <Actors chat={chat} />}
@@ -154,25 +194,46 @@ function ChatSessions({ chat, at }: { chat: string; at?: readonly string[] }) {
 function Selected({ chat, catalog, actor, definition, id, go }: {
   chat: string; catalog?: CatalogClient; actor?: string; definition?: string; id?: string; go(id: string): void;
 }) {
-  const [manage, toggle] = useState(false);
   const limit = useUiSetting("rowsAtOnce");
-  const read = useRead<SessionSummary | undefined>(!catalog ? null : async () => {
-    if (actor) return (await catalog.listSessions({ kind: "standing", scope: { chat, keyPrefix: actor }, archived: false, limit }))
-      .find(row => row.scope.key === actor && row.scope.chat === chat);
-    return id ? await catalog.getSession({ id }) ?? undefined : undefined;
+  const names = useCastNames(chat, !!catalog);
+  const read = useRead<{ row?: SessionSummary; seat?: ActorSummary }>(!catalog ? null : async () => {
+    if (actor) {
+      const current = await company(catalog, chat);
+      const seat = current?.actors.find(a => a.id === actor);
+      if (seat) return { row: current!.story, seat };
+      const rows = await catalog.listSessions({ kind: "standing", scope: { chat, keyPrefix: actor }, archived: false, limit });
+      return { row: rows.find(row => row.scope.key === actor && row.scope.chat === chat) };
+    }
+    return { row: id ? await catalog.getSession({ id }) ?? undefined : undefined };
   }, [catalog, id, actor, chat, limit]);
   if (read.problem) return <p role="alert">{read.problem}</p>;
   if (!catalog || read.loading) return <p>Opening session…</p>;
-  const row = read.value;
+  const { row, seat } = read.value ?? {};
   if (!row && (!actor || !definition) || row && row.scope.chat !== chat) return <p>This session is unavailable in this chat.</p>;
-  const key = row?.scope.key ?? actor;
-  const target = key && definition ? { key, definition, name: sessionDisplayName({ key, definition }) } : undefined;
+  const key = actor ?? (row?.kind === "standing" ? row.scope.key ?? row.id : undefined);
+  const name = seat ? actorLabel(seat.id, names, seat.name) : row?.kind === "standing" ? standingLabel(row, names).label
+    : key ? actorLabel(key, names) : undefined;
+  const target = key && definition && name ? { key, definition, name } : undefined;
   return <>
-    <RphChatDesk chat={chat} kindFilter={row?.kind === "chat" ? "all" : row?.kind ?? "standing"} scopeFilter="chat"
-      initialSessionId={row?.id} initialRow={row ?? undefined} actor={target} onSelect={go} />
-    {key && <Button onClick={() => toggle(!manage)}>Standing controls</Button>}
-    {key && manage && <Management chat={chat} actor={key} />}
+    {key && row && name && <Management chat={chat} actor={key} session={row.id} name={name} />}
+    {seat && row && name ? <InnerVoice catalog={catalog} session={row.id} seat={seat} title={name} /> :
+      <RphChatDesk chat={chat} kindFilter={row?.kind === "chat" ? "all" : row?.kind ?? "standing"} scopeFilter="chat"
+        mode={row?.kind === "assistant" ? "assistant" : "actor"} speakerName={row?.kind === "assistant" ? undefined : name || humanName(row?.title) || "Story"}
+        initialSessionId={row?.id} initialRow={row} actor={target} onSelect={go} />}
   </>;
+}
+
+function InnerVoice({ catalog, session, seat, title }: { catalog: CatalogClient; session: string; seat: ActorSummary; title: string }) {
+  const opened = useConversationRead(catalog, session);
+  if (opened.error) return <p role="alert">{opened.error}</p>;
+  if (!opened.client) return <p>Opening Inner Voice…</p>;
+  return <Voice parent={opened.client} seat={seat} title={title} />;
+}
+
+function Voice({ parent, seat, title }: { parent: RphSessionClient; seat: ActorSummary; title: string }) {
+  const child = useChildSession(parent, seat.conversationId);
+  if (child?.error) return <p role="alert">{child.error}</p>;
+  return child?.value ? <RphChatDesk conversation={child.value} title={title} /> : <p>Opening Inner Voice…</p>;
 }
 
 /** The page: a chat's sessions with the measurement below them, or with no chat open the measurement alone (its reports are the user's, not a chat's). */

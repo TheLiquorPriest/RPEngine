@@ -55,8 +55,8 @@ export function MapView({ table }: { table: Table }) {
 }
 
 const visible = createStore(true);
-export function Tabletop({ chat, revision, stage }: {
-  chat: string; revision: number; stage: ComponentChildren;
+export function Tabletop({ chat, revision, stage, people }: {
+  chat: string; revision: number; stage: ComponentChildren; people?: StagePerson[];
 }) {
   const { client } = useApp();
   const active = useSelect(client.visible ?? visible, shown => shown);
@@ -82,11 +82,9 @@ export function Tabletop({ chat, revision, stage }: {
         const record = replyOf(await client.call("GET /api/v1/chats/:chat/places/:place", { chat, place }, { signal }));
         if (!signal.aborted) show(old => ({ ...old, name: record.name, place: record }));
       }).catch(report);
-    void client.call("GET /api/v1/chats/:chat/perceptions", { chat }, { signal, query: { count: 1 } }).then(replyOf)
-      .then(result => { if (!signal.aborted) show(old => ({ ...old, people: result.turns.at(-1)?.people })); }).catch(report);
     return () => owner.abort();
   }, [client, chat, revision, active]);
   return <div class="g-columns"><div class="g-stack">
-    {problem && <p role="alert">{problem}</p>}<MapView table={table} />
+    {problem && <p role="alert">{problem}</p>}<MapView table={{ ...table, people }} />
   </div><div class="g-stack">{stage}</div></div>;
 }

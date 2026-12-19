@@ -1,4 +1,4 @@
-// Keep every drawer tab and More in one horizontally scrollable row.
+// Keep every drawer tab and More in one row without scrolling.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { render } from "preact";
@@ -21,7 +21,7 @@ function rule(selector: string): Record<string, string> {
 }
 
 describe("the drawer's row of pages", () => {
-  test("lays every tab, More among them, in a single row that scrolls within the drawer", async () => {
+  test("lays every tab, More among them, in a single row that fits within the drawer", async () => {
     const root = page.document.createElement("div");
     await act(() => render(<PagesBar place="drawer" current="world" disabled={() => false} go={() => undefined} />, root as unknown as HTMLElement));
     const nav = root.querySelector("nav") as PageElement;
@@ -31,7 +31,9 @@ describe("the drawer's row of pages", () => {
     const tabs = row.children.map((el) => el.textContent.trim());
     expect(tabs.at(-1)).toBe("More");
     expect(tabs.length).toBeGreaterThan(5);
-    expect(rule(".rpe-drawer-nav>.lre-tabs")).toMatchObject({ "flex-wrap": "nowrap", "overflow-x": "auto" });
+    expect(rule(".rpe-drawer-nav>.lre-tabs")).toMatchObject({ "flex-wrap": "nowrap" });
+    expect(rule(".rpe .rpe-drawer-nav>.lre-tabs>button")).toMatchObject({ "min-width": "0", "white-space": "nowrap" });
+    expect(rule(".rpe-more-list")["overflow-y"]).toBe("auto");
     expect(rule(".rpe-drawer-nav")["min-width"]).toBe("0");
     await act(() => render(null, root as unknown as HTMLElement));
   });

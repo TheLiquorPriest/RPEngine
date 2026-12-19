@@ -23,6 +23,8 @@ function view(shown: Partial<CastShown>, money?: (party: string) => string, sess
   const tree = expand(
     h(CastView, {
       shown: { ...NO_CAST, loading: false, ...shown },
+      onVoice: (key, definition) => pressed.push(["voice", key, definition]),
+      onTurn: turn => pressed.push(["turn", turn]),
       onOpen: (id, at) => pressed.push(at === undefined ? ["open", id] : ["open", id, at]),
       onClose: () => pressed.push("close"),
       onStrike: (ask) => pressed.push(ask),
@@ -71,7 +73,7 @@ describe("the Cast page", () => {
     expect(text).toContain("Odile Holt");
     expect(text).toContain("principal, pinned by you");
     expect(text).toContain("Runs the ferry, owes nobody.");
-    expect(text).toContain("carried by the migration, and played on RPE · mind 1 (1 struck) · memories 2 · knowledge 1 · perceptions 1 · carried mind files 2 (1 filed) · 1 perception the agent that plays it has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
+    expect(text).toContain("Imported · Played on RPE · mind 1 (1 struck) · memories 2 · knowledge 1 · perceptions 1 · carried mind files 2 (1 filed) · 1 perception the agent that plays it has not taken in, the oldest of message 4 (2 turns ago) · never dreamt");
     expect(text).toContain("Tobin Reede");
     expect(text).toContain("not cast");
     expect(text).toContain("nothing written yet");
@@ -242,13 +244,13 @@ describe("the Cast page", () => {
     expect(text).toContain(MARKUP);
     expect(elements(tree).some((e) => e.type === "b")).toBe(false);
     const files = section(tree, "notes");
-    expect(files).toContain("Mind files the migration carried (2)");
+    expect(files).toContain("Imported mind files (2)");
     expect(files).toContain("core.md");
     expect(files).toContain("not filed yet");
     expect(elements(entry(tree, "file-1")?.props.children).find((e) => e.type === "pre")?.props.children).toBe(CARRIED_FILE);
     expect(textOf(entry(tree, "file-1")?.props.children)).toContain("filed");
-    expect(section(tree, "knows")).toContain("Of turn turn-6, message 10");
-    expect(section(tree, "castings")).toContain("turn turn-2, message 3 · by migration · carried by the migration");
+    expect(section(tree, "knows")).toContain("Perceived at Message 10");
+    expect(section(tree, "castings")).toContain("Message 3 · Imported");
     expect(section(tree, "lore")).toContain("Odile Holt");
     expect(elements(tree).some((e) => e.type === "input" && e.props.value === "her looks and her trade")).toBe(true);
   });
@@ -543,6 +545,9 @@ describe("the Cast page", () => {
     const none = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: null } } }, money);
     expect(section(none.tree, "owns")).toContain("is none of the world's people yet, so no money is kept for them");
     expect(asked).toEqual([]);
+    const resolved = view({ list: CAST, open: ODILE.id, character: { ...RICH, character: { ...RICH.character, person: null } } }, money);
+    expect(section(resolved.tree, "owns")).toContain("a ferry pole");
+    expect(section(resolved.tree, "owns")).not.toContain("no money is kept");
     const one = view({ list: CAST, open: ODILE.id, character: { ...ODILE_RECORD, character: { ...ODILE_RECORD.character, person: "odile_holt" } } }, money);
     expect(textOf(elements(one.tree).find((e) => e.props["data-money"] === true)?.props.children)).toBe("Moneythe money of odile_holt");
     expect(asked).toEqual(["odile_holt"]);
@@ -641,7 +646,7 @@ describe("the Cast page", () => {
     expect(section(shown.tree, "looks")).toContain("How they look: not written yet.");
     expect(section(shown.tree, "session")).toBe("Their sessionthe session panel");
     expect(sessions).toEqual([[ODILE.id, "supporting", true]]);
-    for (const words of ["Their past", "What they know", "What they own", "The lore bound to them", "The notes kept on them"]) press(shown.tree, words);
+    for (const words of ["Their past", "What they know", "Material reality", "The lore bound to them", "The notes kept on them"]) press(shown.tree, words);
     expect(shown.pressed).toEqual([
       ["draft", "add.past", true],
       ["draft", "add.knows", true],
@@ -730,4 +735,19 @@ describe("the Cast page", () => {
     reader.edit({ what: "casting", body: { as: "supporting", pin: false, group: null } });
     expect(asked.at(-1)).toMatchObject({ key: "POST /api/v1/chats/:chat/cast/:character/casting", body: { as: "supporting", pin: false, group: null } });
   });
+});
+
+test("a character's lens links their own voice and distinguishes withdrawn secrets", () => {
+  const entry = ODILE_RECORD.knowledge.items[0]!;
+  const knowledge = { ...ODILE_RECORD.knowledge, before: 0, after: 0, items: [
+    { ...entry, fields: { secret: "bell", text: "The bell has cracked." }, struck: false },
+    { ...entry, fields: { secret: "glass", text: "The glass was sold." }, struck: true },
+  ] };
+  const { tree, text, pressed } = view({ list: CAST, open: ODILE.id, character: { ...RICH, knowledge } });
+  expect(text).toContain("Character Subjective Lens");
+  expect(text).toContain("Known · 1");
+  expect(text).toContain("Unknown · 1 withdrawn");
+  expect(text).not.toMatch(/mem-\d+/);
+  press(tree, "Open Inner Voice");
+  expect(pressed).toEqual([["voice", "character:" + ODILE.id, "character"]]);
 });

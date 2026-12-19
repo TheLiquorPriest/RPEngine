@@ -9,7 +9,7 @@
 import type { AgentUse, CallShown, JobUse, TurnReply, TurnUseReply } from "../../../../shared/api";
 import { Badge, Disclosure, Row } from "../../../../frontend/components";
 import { cachedCostOf, uncachedCostOf } from "../../../../shared/usage-sum";
-import { clock, counted, duration, num, tokenWords, usageCostWords, usd, when } from "../../../words";
+import { counted, duration, num, tokenWords, usageCostWords, usd, when } from "../../../words";
 import { JOB_STATE_WORDS } from "../../jobs/words";
 import { operationWords, partWords, SENT_FROM_WORDS, spentLine, tokensLine, WeightsNote } from "../../usage/words";
 import type { TurnSection } from "../types";
@@ -32,7 +32,7 @@ function callMoneyWords(call: CallShown): string {
   if (!call.costKnown) return "Pre-build (cost not recorded)";
   if (call.cost === null) return "Unpriced (cost not recorded)";
   const atLeast = call.cutShort ? "at least " : "";
-  const source = call.cost.totalFromProvider === true ? "provider-billed" : "reckoned";
+  const source = call.cost.totalFromProvider === true ? "provider-billed" : "estimated";
   return `${atLeast}${usd(call.cost.total)} (uncached ${usd(uncachedCostOf(call.cost))}, cached ${usd(cachedCostOf(call.cost))} · ${source})`;
 }
 
@@ -63,7 +63,7 @@ function CallLine(props: { call: CallShown; released: number | null }) {
           {call.purpose === null ? "" : `, for ${call.purpose}`}
         </span>
         <span class="lre-num">
-          {clock(call.started)}, {duration(call.ended - call.started)}
+          {when(call.started)}, {duration(call.ended - call.started)}
         </span>
         <span>
           {call.model} on {call.connection}
@@ -86,7 +86,7 @@ function CallLine(props: { call: CallShown; released: number | null }) {
         )}
       </span>
       <span class="rpe-meta lre-num">
-        {tokens} · weighs {num(call.weighted)} · {callMoneyWords(call)}
+        {tokens} · {num(call.weighted)} weighted tokens · {callMoneyWords(call)}
         {call.cache === null ? "" : ` · ${ASKED_WORDS[call.cache.asked]}`}
         {call.sinceLast === null ? "" : ` · ${duration(call.sinceLast)} after its last request ended`} · ended: {call.stop}
       </span>
@@ -127,7 +127,7 @@ function WindowLine(props: { change: AgentUse["window"][number] }) {
         <span>
           {WINDOW_WORDS[change.action]} {things === "" ? "nothing by name" : things}
         </span>
-        <span class="lre-num">{clock(change.at)}</span>
+        <span class="lre-num">{when(change.at)}</span>
       </span>
       <span class="rpe-meta lre-num">
         spares {num(change.spared)} tokens on each later call · took {num(change.once)} once, on its next call (by RPH's own estimate)
@@ -160,7 +160,7 @@ function AgentCalls(props: { agent: AgentUse; released: number | null }) {
         <ul class="rpe-use-sent" data-sent>
           {agent.sent.map((start) => (
             <li key={start.at} class="rpe-meta">
-              Handed as it started, {clock(start.at)}: {start.items.map((item) => `${item.name} ${num(item.tokens)} (${SENT_FROM_WORDS[item.from]})`).join(" · ")}; {num(start.items.reduce((sum, item) => sum + item.tokens, 0))} tokens in all, by RPH's own estimate.
+              Handed as it started, {when(start.at)}: {start.items.map((item) => `${item.name} ${num(item.tokens)} (${SENT_FROM_WORDS[item.from]})`).join(" · ")}; {num(start.items.reduce((sum, item) => sum + item.tokens, 0))} tokens in all, by RPH's own estimate.
             </li>
           ))}
         </ul>

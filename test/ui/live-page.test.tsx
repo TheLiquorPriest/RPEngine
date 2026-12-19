@@ -8,7 +8,7 @@ import type { PlaceRecord, StagePerson, TurnLedgerReply } from "../../src/shared
 import { previewLink } from "../../dev/preview/ui/mock-rph";
 import { Outline, Draft } from "../../src/ui/live/outline";
 import { Ledger } from "../../src/ui/live/review";
-import { audience, direct, Stage } from "../../src/ui/live/stage";
+import { audience, direct, perspectives, ruling, Stage } from "../../src/ui/live/stage";
 import { MapView, Tabletop } from "../../src/ui/live/tabletop";
 import { AppContext, type UiApp } from "../../src/ui/app";
 import { useSceneRevision } from "../../src/ui/pages/live/page";
@@ -50,6 +50,9 @@ test("a mounted stage releases the whisper when the reader changes and never exp
     expect(session.getSnapshot().rooms.map(r => r.id)).not.toContain("play/director/referee");
     await mount(director);
     expect(root.textContent).toContain("Spot the cut");
+    expect(root.textContent).toContain("Private whisper · Members only");
+    expect(root.textContent).toContain("Director & Referee");
+    expect(root.textContent).toContain("In character · Table speech");
     expect(root.textContent).toContain("The ferryman is still out of sight.");
     expect(root.textContent).toContain("Let the fog lift");
     expect(root.textContent).toContain("Complete");
@@ -129,6 +132,9 @@ test("structured GM receipts show the roll, signed margin and target", () => {
   const result = trial({ receipt: { trial: { roll: 12, target: 14, margin: -2, outcome: "Miss" } } });
   expect(textOf(expand(<TrialCard result={result!} />))).toContain("12GM trial · MissTarget 14 · Margin -2");
   expect(trial({ receipt: { summary: "12 against 14" } })).toBeUndefined();
+  const message = { id: 1, at: 123, roomId: "play/quay", text: JSON.stringify({ trial: result }) };
+  for (const actorId of ["gm", "director", "referee"]) expect(ruling({ ...message, actorId })).toEqual(result);
+  expect(ruling({ ...message, actorId: "character:pilot" })).toBeUndefined();
 });
 
 test("Tabletop waits for a follow, coalesces scene changes and sleeps when hidden", async () => {
@@ -148,7 +154,7 @@ test("Tabletop waits for a follow, coalesces scene changes and sleeps when hidde
     },
   } as unknown as RpeClient;
   function Scene({ active }: { active: boolean }) {
-    const revision = useSceneRevision(client, CHAT, "Tabletop", active);
+    const revision = useSceneRevision(client, CHAT, active);
     return revision === undefined ? null : <Tabletop chat={CHAT} revision={revision} stage={null} />;
   }
   const mount = (active: boolean) => act(() => render(
@@ -159,19 +165,19 @@ test("Tabletop waits for a follow, coalesces scene changes and sleeps when hidde
     expect(reads).toHaveLength(0);
     await act(() => follow!.attached!());
     await act(async () => { await Bun.sleep(0); });
-    expect(reads).toEqual(["story", "perceptions", ":place"]);
+    expect(reads).toEqual(["story", ":place"]);
     follow!.events([{ ...state, chat: "elsewhere" }, { chat: CHAT, at: 2, seq: 2, kind: "reply", data: { run: "r", from: 0, text: "A line" } }], null);
     await act(async () => { await Bun.sleep(100); });
-    expect(reads).toHaveLength(3);
+    expect(reads).toHaveLength(2);
     follow!.events([{ ...state, seq: 3 }, { ...state, seq: 4 }, { ...state, seq: 4 }], null);
     await act(async () => { await Bun.sleep(100); });
     await act(async () => { await Bun.sleep(0); });
-    expect(reads).toHaveLength(6);
+    expect(reads).toHaveLength(4);
     follow!.events([{ ...state, seq: 5 }], null);
     await mount(false);
     expect(follow).toBeUndefined();
     await act(async () => { await Bun.sleep(100); });
-    expect(reads).toHaveLength(6);
+    expect(reads).toHaveLength(4);
   } finally { await act(() => render(null, document.body)); page.close(); }
 });
 
@@ -222,4 +228,19 @@ test("evidence joins only its writer’s submission and clears only after acknow
   await pending;
   expect(pins.get(1)).toEqual([newer]);
   expect(pins.get(2)).toEqual([item]);
+});
+
+test("only five named people on this stage lead the perspective list", () => {
+  const cast = Array.from({ length: 28 }, (_, i) => ({ id: "character:c-" + i, name: "Sailor " + i, conversationId: 10 + i }));
+  const actors = [director, author, { ...director, id: "referee" }, ...cast];
+  const stage = room("play/harbor", cast.map(a => a.id));
+  const people: StagePerson[] = cast.slice(4, 11).map(a => ({ name: a.name, character: a.id.slice(10),
+    casting: "principal", perceptions: [], untaken: [], files: [] }));
+  const shown = perspectives(actors, stage, people);
+  expect(shown.primary).toEqual(cast.slice(4, 9));
+  expect(shown.referee?.id).toBe("referee");
+  expect(shown.more).toContain(director);
+  expect(shown.more).toContain(cast[0]);
+  expect([shown.onStage, shown.inWorld, shown.more.length]).toEqual([7, 28, 25]);
+  expect(perspectives(actors, stage, []).primary).toEqual([]);
 });

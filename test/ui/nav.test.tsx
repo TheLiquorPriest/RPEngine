@@ -1,9 +1,4 @@
-// The shells' bars of pages, drawn as a browser would draw them: at the foot of the web shell at phone
-// width and atop the drawer, each keeps the pages a player uses most and every other page is one tap
-// behind More; across the top of the web shell every page is there, and those not used most give way to
-// More where the bar has no room for them. More shows as current while the page shown is behind it, and
-// its list closes on a choice, on More again, on Escape, on a tap elsewhere, and when another page comes up.
-
+// UX §3.1. Both shells use the same primary navigation and grouped menu.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { render } from "preact";
 import { act } from "preact/test-utils";
@@ -60,9 +55,9 @@ async function drawn(place: BarPlace, current: string, disabled: PagesBarProps["
 const pagesOf = (shell: Shell): PageEntry[] => PAGES.filter((item) => item.shells.includes(shell));
 
 describe("the bars of pages", () => {
-  test("at the foot of the web shell at phone width, the chats and each chat's own pages stay in the bar, and every page is reached with a tap or two", async () => {
+  test("at the foot of the web shell at phone width, primary pages stay in the bar, and every page is reached with a tap or two", async () => {
     const bar = await drawn("foot", "live");
-    expect(bar.bar()).toEqual(["Chats", "Assistant", "Live", "Turns", "World", "GM", "Play", "More"]);
+    expect(bar.bar()).toEqual(["Assistant", "Live", "Turns", "GM", "Play", "More"]);
     for (const item of pagesOf("web")) {
       await bar.tap(item.title);
       expect(bar.list()).toBeNull();
@@ -73,25 +68,24 @@ describe("the bars of pages", () => {
 
   test("atop the drawer, each chat's own pages stay in the bar, and every page of the drawer is reached with a tap or two", async () => {
     const bar = await drawn("drawer", "live");
-    expect(bar.bar()).toEqual(["Assistant", "Live", "Turns", "World", "GM", "Play", "More"]);
+    expect(bar.bar()).toEqual(["Assistant", "Live", "Turns", "GM", "Play", "More"]);
     for (const item of pagesOf("drawer")) await bar.tap(item.title);
     expect(bar.gone).toEqual(pagesOf("drawer").map((item) => item.id));
     await bar.close();
   });
 
-  test("across the top of the web shell every page is in the bar; those that give way where it has no room are the ones More lists, and each is reached there", async () => {
+  test("More groups the secondary pages in reading order, including the Bootstrap section of Jobs", async () => {
     const bar = await drawn("top", "chats");
-    expect(bar.bar()).toEqual([...pagesOf("web").map((item) => item.title), "More"]);
-    const spare = bar.entries().filter((el) => el.className === "rpe-spare");
     await act(() => bar.more().click());
-    expect(bar.list()?.children.map(words)).toEqual(spare.map(words));
+    expect(bar.list()?.children.map(words)).toEqual([
+      "World & Story", "World", "Cast", "Story", "Lore", "Places", "Quests", "Build",
+      "Agents & Sessions", "Agents", "Sessions", "Jobs", "Bootstrap",
+      "Workspace & Rules", "Files", "Prompt", "Rules", "Settings", "Connections",
+      "System & Storage", "Usage", "Storage", "Runtime", "Migration", "Chats",
+    ]);
     await act(() => bar.more().click());
-    // Where the width rule hides them, each is a tap on More and one in its list.
-    for (const title of spare.map(words)) {
-      await act(() => bar.more().click());
-      await act(() => (bar.list()?.children.find((el) => words(el) === title) as PageElement).click());
-    }
-    expect(bar.gone).toEqual(pagesOf("web").filter((item) => !item.often).map((item) => item.id));
+    await bar.tap("Bootstrap");
+    expect(bar.gone).toEqual(["bootstrap"]);
     await bar.close();
   });
 
@@ -107,9 +101,9 @@ describe("the bars of pages", () => {
         ?.children.filter((el) => el.getAttribute("aria-current") === "page")
         .map(words),
     ).toEqual(["Settings"]);
-    await bar.redraw("world");
+    await bar.redraw("live");
     expect(bar.more().getAttribute("aria-current")).toBeNull();
-    expect(bar.entries().find((el) => el.getAttribute("aria-current") === "page")?.textContent).toBe("World");
+    expect(bar.entries().find((el) => el.getAttribute("aria-current") === "page")?.textContent).toBe("Live");
     await bar.close();
   });
 
@@ -144,9 +138,9 @@ describe("the bars of pages", () => {
 
   test("with no chat to show, the web shell's chat pages are there and cannot be pressed, and so are the chat's pages behind More while the rest can be; signed out, More cannot be pressed either", async () => {
     const bar = await drawn("foot", "chats", (item) => item.needsChat);
-    expect(bar.entries().filter((el) => el.disabled).map(words)).toEqual(["Turns", "World", "GM", "Play"]);
+    expect(bar.entries().filter((el) => el.disabled).map(words)).toEqual(["Turns", "GM", "Play"]);
     await act(() => bar.more().click());
-    expect(bar.list()?.children.filter((el) => el.disabled).map(words)).toEqual(["Cast", "Prompt", "Story", "Places", "Quests", "Lore"]);
+    expect(bar.list()?.children.filter((el) => el.disabled).map(words)).toEqual(["World", "Cast", "Story", "Lore", "Places", "Quests", "Prompt"]);
     await act(() => bar.more().click());
     for (const title of ["Turns", "Settings"]) await bar.tap(title);
     expect(bar.gone).toEqual(["settings"]);

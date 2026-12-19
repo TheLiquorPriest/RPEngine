@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow } from "../../shared/api";
+import { replyOf } from "../client";
 import { useApp } from "../app";
 import { Badge, Banner, Button, Empty, PageHeader } from "../../frontend/components";
 import { errorWords, when } from "../words";
@@ -11,6 +12,8 @@ import { type JobsReader, type JobsShown, JobsView, NO_JOBS, readJobs } from "./
 import type { PageEntry } from "../page-entry";
 
 export interface ChatsViewProps {
+  current?: string | null;
+  counts?: boolean;
   chats: readonly ChatRow[] | null;
   problem: string | null;
   onOpen(chat: string): void;
@@ -40,23 +43,16 @@ export function ChatsView(props: ChatsViewProps) {
         <div class="lre-section flush">
           <ul class="lre-section-body lre-rowlist">
             {props.chats.map((chat) => (
-              <li key={chat.id} class="lre-listrow">
-                <button type="button" class="lre-listrow-hit" onClick={() => props.onOpen(chat.id)} data-chat={chat.id}>
-                  <span class="lre-listrow-content">
-                    <span class="lre-listrow-text">
-                      <span class="lre-listrow-title">{chat.name}</span>
-                      <span class="lre-listrow-sub">{chat.lastTurnAt === null ? "Imported, not played on RPE yet" : `Last turn ${when(chat.lastTurnAt)}`}</span>
-                    </span>
-                    {chat.running ? <Badge tone="accent">running</Badge> : null}
-                  </span>
-                </button>
-                {chat.world === false ? null : (
-                  <div class="lre-inline">
-                    <Button size="sm" variant="ghost" title={`Play ${chat.name}`} onClick={() => props.onPlay(chat.id)}>
-                      Play
-                    </Button>
-                  </div>
-                )}
+              <li key={chat.id} class="lre-listrow rpe-chat-row" aria-current={props.current === chat.id || undefined}>
+                <span class="lre-listrow-text">
+                  <span class="lre-listrow-title">{chat.name} {props.current === chat.id && <Badge tone="accent">Current</Badge>}
+                    {chat.running && <Badge tone="accent">Running</Badge>}</span>
+                  <span class="lre-listrow-sub">{chat.lastTurnAt === null ? "Imported, not played on RPE yet" : <>
+                    {props.counts && <PathCount key={chat.lastTurnAt} chat={chat.id} />}Last activity {when(chat.lastTurnAt)}
+                  </>}</span>
+                </span>
+                <button type="button" class="lre-btn" onClick={() => props.onOpen(chat.id)} data-chat={chat.id}>Open</button>
+                {chat.world && <Button size="sm" variant="primary" title={`Play ${chat.name}`} onClick={() => props.onPlay(chat.id)}>Play</Button>}
               </li>
             ))}
           </ul>
@@ -67,7 +63,31 @@ export function ChatsView(props: ChatsViewProps) {
   );
 }
 
-export function ChatsPage() {
+// ChatRow omits the path length. Read only the visible, played rows and
+// discard in-flight reads on scroll. The overview's n excludes other swipes.
+function PathCount({ chat }: { chat: string }) {
+  const { client } = useApp();
+  const ref = useRef<HTMLSpanElement>(null);
+  const [count, set] = useState<number>();
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver !== "function") return;
+    let request: AbortController | undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) { request?.abort(); request = undefined; return; }
+      if (request) return;
+      request = new AbortController();
+      const { signal } = request;
+      void client.call("GET /api/v1/chats/:chat/state/overview", { chat }, { query: { tokens: 0 }, signal, singleAttempt: true }).then(replyOf)
+        .then(({ n }) => { if (!signal.aborted) { set(n); observer.disconnect(); } })
+        .catch(() => { if (!signal.aborted) observer.disconnect(); });
+    });
+    observer.observe(ref.current);
+    return () => { observer.disconnect(); request?.abort(); };
+  }, [chat, client]);
+  return <span ref={ref}>{count !== undefined && `${count} turn${count === 1 ? "" : "s"} on path · `}</span>;
+}
+
+export function ChatsPage({ current }: { current?: string | null }) {
   const app = useApp();
   const [state, setState] = useState<{ chats: ChatRow[] | null; problem: string | null; reads: number }>({ chats: null, problem: null, reads: 0 });
   useEffect(() => {
@@ -94,7 +114,7 @@ export function ChatsPage() {
   }, [state.reads]);
   return (
     <ChatsView
-      chats={state.chats}
+      current={current} counts chats={state.chats}
       problem={state.problem}
       onOpen={(chat) => app.go({ page: "live", chat })}
       onPlay={(chat) => app.go({ page: "play", chat })}
@@ -104,4 +124,4 @@ export function ChatsPage() {
   );
 }
 
-export const entry: PageEntry = { id: "chats", title: "Chats", icon: "message", shells: ["web"], needsChat: false, often: true, order: 10, render: () => <ChatsPage /> };
+export const entry: PageEntry = { id: "chats", title: "Chats", icon: "message", shells: ["web", "drawer"], needsChat: false, often: true, order: 10, render: route => <ChatsPage current={route.chat} /> };

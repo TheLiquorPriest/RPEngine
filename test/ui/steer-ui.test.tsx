@@ -10,7 +10,7 @@ import { HaltedOffer } from "../../src/ui/halted";
 import { StandingActions } from "../../src/ui/pages/sessions/standing";
 import { LedgerTurnView } from "../../src/ui/pages/turns/ledger-view";
 import { openPage, PageEvent, type PageElement } from "./kept/dom";
-import { expand, textOf } from "./vnodes";
+import { elements, expand, textOf } from "./vnodes";
 
 const CHAT = "chat-lantern";
 const TURN = "turn-42";
@@ -227,7 +227,8 @@ describe("StandingActions urgent default", () => {
         root as unknown as Element,
       );
 
-      findButton(root, "Speak to it").click();
+      expect(root.textContent).toContain("Tidy memory");
+      findButton(root, "Speak to character").click();
       await flush();
 
       const checkboxes = root.querySelectorAll('input[type="checkbox"]');
@@ -253,4 +254,17 @@ describe("StandingActions urgent default", () => {
       page.close();
     }
   });
+});
+
+test("turn headings use the path number and a human summary, leaving identifiers closed", () => {
+  const ledger = minimalLedger();
+  ledger.message.target = "target-opaque";
+  const tree = expand(h(LedgerTurnView, { ledger, number: 42, now: 2_000, onBack: () => undefined }));
+  const text = textOf(tree);
+  expect(text).toMatch(/Turn #42 · New reply · \d\d\/\d\d\/\d{4}, \d{1,2}:\d\d [AP]M/);
+  expect(text).toContain("I open the hatch.");
+  const ids = elements(tree).find(e => e.type === "details" && textOf(e.props.children).startsWith("Technical IDs"))!;
+  expect(ids.props.open).toBeFalsy();
+  expect(textOf(ids.props.children)).toContain("Target target-opaque");
+  expect(text.split("Technical IDs")[0]).not.toContain(TURN);
 });

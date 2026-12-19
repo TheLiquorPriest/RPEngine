@@ -1,7 +1,7 @@
 import type { TurnReply } from "../../../../shared/api";
 import { Row } from "../../../../frontend/components";
 import { momentsOf, spansOf } from "../../../turn-model";
-import { clock, duration } from "../../../words";
+import { when, duration } from "../../../words";
 import type { TurnSection } from "../types";
 
 function Timings(props: { turn: TurnReply }) {
@@ -12,7 +12,7 @@ function Timings(props: { turn: TurnReply }) {
       {props.turn.runs.length > 1 ? <p class="rpe-meta">Of its latest run.</p> : null}
       <div>
         {moments.map((m) => (
-          <Row key={m.label} k={m.label} v={<span class="lre-num">{clock(m.at)}</span>} sub={m.since === null ? undefined : `${duration(m.since)} after the moment before`} />
+          <Row key={m.label} k={m.label} v={<span class="lre-num">{when(m.at)}</span>} sub={m.since === null ? undefined : `${duration(m.since)} after the moment before`} />
         ))}
       </div>
       {spans.length === 0 ? null : (

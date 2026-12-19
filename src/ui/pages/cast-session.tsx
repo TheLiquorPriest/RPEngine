@@ -5,7 +5,11 @@
 // own press through the route that keeps it, and the panel reads again after each write and when the chat's live view says it changed.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CastingAsk, CastRole, JsonValue, OffscreenMode } from "../../shared/api";
+import type { EntryCardProps, WriteShown } from "../records";
+import { Fields } from "../records";
+import { replyOf } from "../client";
+import { useRead } from "../reading";
+import type { CharacterReply, KnowledgeItems, CastingAsk, CastRole, JsonValue, OffscreenMode } from "../../shared/api";
 import { Badge, Banner, Button, Disclosure, Meter, Pre } from "../../frontend/components";
 import { useApp } from "../app";
 import type { RpeClient } from "../client";
@@ -176,8 +180,8 @@ function valueWords(value: JsonValue | undefined): string {
 
 /** Who plays the character, in a line: its own session, or its group's ensemble. */
 export function playedWords(session: SessionReply): string {
-  if (session.key.startsWith("ensemble:")) return `Its group's ensemble plays it, with the others of ${session.settings.group === null ? "its group" : `the group ${session.settings.group}`}: ${session.key}.`;
-  return `Its own session plays it: ${session.key}.`;
+  if (session.key.startsWith("ensemble:")) return `Shared Inner Voice · ${session.settings.group || "Ensemble"}`;
+  return "Individual Inner Voice";
 }
 
 /** The window as a line: how much it holds against what its model takes. */
@@ -372,7 +376,91 @@ export function SessionPanel(props: { chat: string; character: string; casting: 
   }, [chat, character, casting, pinned]);
   const actor = shown.session;
   return <>
-    {actor && casting !== "extra" && <Button onClick={() => app.go({ page: "sessions", chat, at: ["actor", actor.key, actor.definition] })}>Open in Studio</Button>}
+    {actor && casting !== "extra" && <Button onClick={() => app.go({ page: "sessions", chat, at: ["actor", actor.key, actor.definition] })}>Open Inner Voice</Button>}
     <SessionView shown={shown} casting={casting} onWrite={(write) => reader.current?.write(write)} onGroup={(group) => reader.current?.typeGroup(group)} />
   </>;
+}
+
+// UX §3.5. Keep actions bound to the original write, even where a record
+// came from an earlier build or its turn has since left the current path.
+export function WriteSource({ write, open }: {
+  write: Omit<WriteShown, "wrote">; open?(turn: string): void;
+}) {
+  const { message, turn, imported, by } = write;
+  const label = message !== null ? "Message " + message : turn ? "Source turn" : "Your edit";
+  return <span class="rpe-meta">
+    {turn && open ? <Button size="sm" variant="ghost" onClick={() => open(turn)}>{label}</Button> : label}
+    {imported ? " · Imported" : by && by !== "player" ? " · " + by : ""}
+  </span>;
+}
+
+function recordFields(fields: EntryCardProps["fields"]) {
+  const clean = (value: JsonValue): JsonValue => typeof value === "string" ? value.replace(/\bmem-(\d+)\b/g, "Memory #$1")
+    : Array.isArray(value) ? value.map(clean) : value && typeof value === "object" ? recordFields(value) : value;
+  return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, clean(value)]));
+}
+
+export function CastEntry(props: EntryCardProps & { open?(turn: string): void }) {
+  const { id, title, marks, struck, more, first, fields, writes, open } = props;
+  return <li class="rpe-entry lre-stack" data-entry={id} data-struck={struck ? "true" : undefined}>
+    <div class="lre-spread rpe-wrap">
+      <span class="lre-inline rpe-wrap"><strong class={struck ? "rpe-struck" : ""}>{title}</strong>{marks}
+        {struck && <Badge tone="neg">struck</Badge>}</span>
+      <Button size="sm" variant="ghost" busy={props.busy} onClick={() => props.onStrike({ id, struck: !struck })}>
+        {struck ? "Take back the strike" : "Strike"}
+      </Button>
+    </div>
+    <div class={struck ? "rpe-struck" : undefined}><Fields fields={recordFields(fields)} /></div>
+    {more}
+    <WriteSource write={first} open={open} />
+    {writes.length > 1 && <Disclosure summary={`Revision history (${writes.length})`}>
+      {writes.map((w, i) => <div key={i}><WriteSource write={w} open={open} /><Fields fields={recordFields(w.wrote)} /></div>)}
+    </Disclosure>}
+  </li>;
+}
+
+// Only explicit holdings and withdrawals count. Missing pages and unmentioned
+// secrets are never evidence that a character does not know something.
+export function SecretLens({ knowledge }: { knowledge: KnowledgeItems }) {
+  const known = new Map<string, string>();
+  const withdrawn = new Map<string, string>();
+  for (const row of [...knowledge.items, ...knowledge.carried]) {
+    const { secret, text } = row.fields;
+    if (typeof secret !== "string") continue;
+    const list = "struck" in row && row.struck ? withdrawn : known;
+    list.set(secret, typeof text === "string" && text.trim() ? text : secret);
+  }
+  for (const key of known.keys()) withdrawn.delete(key);
+  const partial = knowledge.before + knowledge.after > 0;
+  return <div class="lre-stack" data-secrets>
+    <strong>Known vs. Unknown Secrets</strong>
+    <span>Known · {known.size}</span>
+    {[...known].map(([key, text]) => <p key={key}>{text}</p>)}
+    <details><summary>Unknown · {partial ? "Incomplete record" : withdrawn.size + " withdrawn"}</summary>
+      <p>Only withdrawn knowledge is listed here. Unrecorded secrets cannot be classified.</p>
+      {partial ? <p>More knowledge entries are outside this page.</p> :
+        [...withdrawn].map(([key, text]) => <p key={key}>{text}</p>)}
+    </details>
+  </div>;
+}
+
+export function MaterialReality({ record }: { record: CharacterReply }) {
+  const { chat, turn, game, character } = record;
+  const { client } = useApp();
+  const at = typeof game?.ref === "string" ? game.ref : character.person ? "entity:" + character.person : undefined;
+  const read = useRead(!at ? null : () => client.call("GET /api/v1/chats/:chat/state/systems", { chat },
+    { query: { at, turn: turn ?? undefined } }).then(replyOf), [chat, at, turn, record]);
+  const systems = read.value?.at === at ? read.value?.systems : undefined;
+  return <div class="lre-stack" data-material>
+    {read.problem && <p role="alert">{read.problem}</p>}
+    {(["orgs", "economy", "gear"] as const).map(kind => {
+      const system = systems?.find(s => s.system === kind);
+      if (kind === "gear" && !system) return null;
+      return <div key={kind} class="lre-stack"><strong>{kind === "orgs" ? "Org Roles" : kind === "economy" ? "Finances" : "Gear"}</strong>
+        {!system?.sections.length && <span class="rpe-meta">{read.loading ? "Reading…" : !at ? "No linked person" : read.problem ? "Unavailable" : "None recorded"}</span>}
+        {system?.sections.map(section => <div><span class="rpe-caption">{section.title}</span>
+          {section.rows.map(row => <p>{row.label} · {row.value}{row.note && " · " + row.note}</p>)}</div>)}
+      </div>;
+    })}
+  </div>;
 }
