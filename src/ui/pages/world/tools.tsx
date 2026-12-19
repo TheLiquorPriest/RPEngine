@@ -2,6 +2,9 @@
 // history by turn, change or remove it as his own edit (with its Undo), add a value or a fact to a level,
 // and read the level's typed systems. The page fills the parts' slots with these (parts.tsx).
 
+import { recordLabel } from "../../records";
+import { Skeleton } from "../../../frontend/skeleton";
+import { wallTime } from "../../../frontend/format";
 import { createContext } from "preact";
 import { useContext, useState } from "preact/hooks";
 import type { DueShown, EditOpAsk, FactPrecision, LevelNode, TapReply, TurnId } from "../../../shared/api";
@@ -11,7 +14,7 @@ import { marksWords, PRECISIONS } from "../../marks";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
 import type { ValueChangeShown } from "../../../shared/api";
-import { errorWords, when } from "../../words";
+import { errorWords } from "../../words";
 import { readHistory, readSystems, sendEdit, sendUndo } from "./read";
 
 /**
@@ -20,7 +23,7 @@ import { readHistory, readSystems, sendEdit, sendUndo } from "./read";
  */
 export const EditReality = createContext<string | null>(null);
 
-/** One change of a value's history: its turn, lane, who, what it left, and how exact and sure; a fact says which later exact record settled it. */
+/** One change of a value's history: its turn, lane, who, what it left, and how exact and sure; a fact says when a later record settled it. */
 function ChangeLine(props: { change: ValueChangeShown }) {
   const { change } = props;
   return (
@@ -31,8 +34,8 @@ function ChangeLine(props: { change: ValueChangeShown }) {
       </p>
       <p class="rpe-meta">
         {marksWords(change)}
-        {change.by === null ? "" : `, by ${change.by}`} · {when(change.at)}
-        {change.settledBy === null ? "" : ` · settled by the exact record of turn ${change.settledBy}`}
+        {change.by === null ? "" : `, by ${recordLabel(change.by, "a character")}`} · {wallTime(change.at)}
+        {change.settledBy === null ? "" : " · settled by a later turn"}
       </p>
       {change.reports.length === 0 ? null : (
         <ul class="rpe-reports">
@@ -63,7 +66,7 @@ export function History(props: { chat: string; at: string; part: string; turn: T
           <span>{list.problem}</span>
         </Banner>
       )}
-      {list.items.length === 0 ? list.loading ? <p class="lre-muted rpe-line">Reading its history…</p> : list.problem === null ? <p class="rpe-meta">Nothing on the path wrote it.</p> : null : (
+      {list.items.length === 0 ? list.loading ? <Skeleton label="Loading its history" /> : list.problem === null ? <p class="rpe-meta">Nothing on the path wrote it.</p> : null : (
         <ul class="rpe-plain lre-stack">
           {list.items.map((change) => (
             <ChangeLine key={change.id} change={change} />
@@ -252,7 +255,7 @@ export function Systems(props: { chat: string; level: string; turn: TurnId | nul
           <span>{read.problem}</span>
         </Banner>
       )}
-      {read.value === null ? read.loading ? <p class="lre-muted rpe-line">Reading the systems…</p> : null : systems.length === 0 ? <p class="rpe-meta">No game system keeps anything at this level.</p> : null}
+      {read.value === null ? read.loading ? <Skeleton label="Loading the systems" /> : null : systems.length === 0 ? <p class="rpe-meta">No game system keeps anything at this level.</p> : null}
       {systems.map((system) => (
         <div key={system.system} class="lre-stack" data-system={system.system}>
           <span class="lre-inline">

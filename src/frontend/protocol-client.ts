@@ -62,6 +62,8 @@ function isReviewCard(value: unknown): value is ReviewCardView {
 }
 
 export interface SyncState {
+  /** Build reads just the attachment. Null means no world, undefined means still unknown. */
+  buildWorld?: string | null;
   chatId: ChatId | null;
   rev: number | null;
   view: StateView | null;

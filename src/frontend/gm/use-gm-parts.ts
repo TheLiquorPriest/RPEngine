@@ -84,6 +84,12 @@ export function useGmParts(app: App, chatId: string, revealed: boolean, parts: r
     if (!revealed || !kept) return;
     const next = gmReload(seen.current, gmKey, status, hold);
     if (next === "none") return;
+    // On first attachment the initial part reads already target this head. A later
+    // change still invalidates all held parts, including those of closed tabs.
+    if (seen.current === "" && gmKey) {
+      seen.current = gmKey;
+      return;
+    }
     if (seen.current !== null) kept.moved();
     if (next === "hold") {
       holding.current = true;
@@ -102,7 +108,7 @@ export function useGmParts(app: App, chatId: string, revealed: boolean, parts: r
   const kept = cache.current;
   return {
     gm: kept?.view(want) ?? null,
-    reloadKey: seen.current ?? "",
+    reloadKey: kept?.key || seen.current || "",
     held: holding.current && (kept?.staleIn(want) ?? false),
     load: async () => {
       const loading = cache.current;

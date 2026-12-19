@@ -120,8 +120,16 @@ export class WorldService {
   // ---------------------------------------------------------------- worlds and revisions
 
   /** His worlds, by name. */
-  list(user: UserId): Promise<WorldIndex[]> {
-    return this.worlds.list(user);
+  async list(user: UserId) {
+    const rows = await this.deps.store.user(user).worlds.cards();
+    return rows.flatMap((row) => {
+      const index = WorldStore.indexOf(row.world, row.body);
+      return index === null ? [] : [{
+        ...index, editedAt: row.edited, activeChats: row.active,
+        ...(row.entities === null ? {} : { entityCount: row.entities }),
+        ...(row.places === null ? {} : { placeCount: row.places }),
+      }];
+    }).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   /** The starter worlds a new world can be made from. */

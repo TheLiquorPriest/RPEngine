@@ -7,6 +7,7 @@
 // touched opens in the tree), and what is not yet sure, sourced or applied; the rest of the world in outline
 // is kept closed. It reads everything, secrets included.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { type ComponentChildren, Fragment } from "preact";
 import { useState } from "preact/hooks";
 import type { BuildFurtherPlaceShown, CheckBooksReply, FactSource, JsonValue, TurnId, WorldOverviewReply, WorldPromiseShown, WorldStateLine, WorldStateSections } from "../../../shared/api";
@@ -16,7 +17,6 @@ import { SOURCE_WORDS } from "../../marks";
 import { useRead } from "../../reading";
 import { counted, duration, errorWords, num } from "../../words";
 import { leavePlaceBuildFurther, readBuildFurther, readOverview, readWorldPromises, startCheckBooks, startDeliverPromises, startPlaceBuildFurther } from "./read";
-
 type Fields = WorldStateLine["fields"];
 type Plain = { [key: string]: JsonValue };
 
@@ -171,7 +171,7 @@ function ValueLine(props: { fields: Fields }) {
   const f = props.fields;
   const key = text(f, "key") ?? "";
   const from = f.from;
-  const origin = [text(f, "system") === null ? null : `kept by the ${text(f, "system")} system`, isObject(from) ? (from.world === true ? "from the world" : `from ${plain(from.name ?? from.ref)}`) : null].filter((w): w is string => w !== null);
+  const origin = [text(f, "system") === null ? null : `kept by the ${text(f, "system")} system`, isObject(from) ? (from.world === true ? "from the world" : `from ${plain(from.name ?? "a parent record")}`) : null].filter((w): w is string => w !== null);
   const how = [
     origin.join(", "),
     on(f, "paused") ? "the clock is paused for this scene" : "",
@@ -315,7 +315,7 @@ function Leaf(props: { line: WorldStateLine; actions: OverviewActions }) {
         <div class="lre-stack" data-line={kind}>
           <div class="lre-spread">
             <p class="rpe-line">
-              <Badge>{text(f, "kind") ?? "quest"}</Badge> <span class="rpe-strong">{text(f, "label") ?? id ?? ""}</span>
+              <Badge>{text(f, "kind") ?? "quest"}</Badge> <span class="rpe-strong">{text(f, "label") ?? "Untitled quest"}</span>
               {bits.length === 0 ? null : `: ${bits.join(", ")}`}
               {markBits(f).length === 0 ? null : <span class="rpe-meta"> ({markBits(f).join(", ")})</span>}
             </p>
@@ -334,7 +334,7 @@ function Leaf(props: { line: WorldStateLine; actions: OverviewActions }) {
       const bits = [text(f, "state"), text(f, "stakes") === null ? null : `at stake: ${text(f, "stakes")}`, names.length === 0 ? null : names.join(", ")].filter((w): w is string => w !== null);
       return (
         <p class="rpe-line" data-line={kind}>
-          <Badge>{text(f, "kind") ?? "thread"}</Badge> {text(f, "text") ?? text(f, "id") ?? ""} {on(f, "hot") ? <Badge tone="warn">hot</Badge> : null}
+          <Badge>{text(f, "kind") ?? "thread"}</Badge> {text(f, "text") ?? "Untitled thread"} {on(f, "hot") ? <Badge tone="warn">hot</Badge> : null}
           {bits.length === 0 ? null : <span class="rpe-meta"> ({bits.join(" · ")})</span>}
         </p>
       );
@@ -443,7 +443,7 @@ function LevelHead(props: { line: WorldStateLine; actions: OverviewActions }) {
   const { line, actions } = props;
   const f = line.fields;
   const ref = text(f, "ref");
-  const title = text(f, "name") ?? LEVEL_TITLES[line.kind] ?? text(f, "id") ?? kindWords(line.kind);
+  const title = text(f, "name") ?? LEVEL_TITLES[line.kind] ?? kindWords(line.kind);
   const what = text(f, "what") ?? LEVEL_BADGES[line.kind] ?? null;
   const flags = [on(f, "worn") ? "worn" : null, on(f, "equipped") ? "equipped" : null, on(f, "on") ? "on it" : null].filter((w): w is string => w !== null);
   const beneath = reflectionWords(f);
@@ -464,7 +464,7 @@ function LevelHead(props: { line: WorldStateLine; actions: OverviewActions }) {
               Details
             </Button>
             <Button size="sm" variant="ghost" onClick={() => actions.onLevel(ref)}>
-              In Tree
+              In Hierarchy
             </Button>
           </span>
         )}
@@ -554,7 +554,7 @@ export function nowOf(sections: WorldStateSections): Now | null {
   const weather = levels.map((n) => valueUnder(n, "weather")).find((v) => v !== null) ?? null;
   if (scene === undefined && time === null && weather === null) return null;
   return {
-    scene: scene === undefined ? null : { name: text(scene.line.fields, "name") ?? text(scene.line.fields, "id") ?? "", ref: text(scene.line.fields, "ref") },
+    scene: scene === undefined ? null : { name: text(scene.line.fields, "name") ?? "Current location", ref: text(scene.line.fields, "ref") },
     time: time === null ? null : plain(time.value),
     paused: time !== null && on(time, "paused"),
     weather: weather === null ? null : plain(weather.value),
@@ -587,7 +587,7 @@ function NowBlock(props: { now: Now; actions: OverviewActions }) {
             <p class="rpe-line">Scene: {scene.name}</p>
             {scene.ref === null ? null : (
               <Button size="sm" variant="ghost" onClick={() => props.actions.onLevel(scene.ref as string)}>
-                In Tree
+                In Hierarchy
               </Button>
             )}
           </div>
@@ -623,7 +623,7 @@ export function OverviewView(props: OverviewViewProps) {
           <span>{props.problem}</span>
         </Banner>
       )}
-      {read === null ? props.loading ? <p class="lre-muted rpe-line">Reading the world state…</p> : null : null}
+      {read === null ? props.loading ? <Skeleton label="Loading the world state" /> : null : null}
       {read === null ? null : read.missing !== null ? (
         <p class="rpe-line" data-missing={read.missing}>
           {MISSING_WORDS[read.missing]}
@@ -631,7 +631,7 @@ export function OverviewView(props: OverviewViewProps) {
       ) : (
         <>
           <p class="rpe-meta" data-overview-turn>
-            {read.head ? `At the chat's head, after turn ${read.n}.` : `As it stood after turn ${read.n}.`} {`The sections after Here took ${num(read.tokens)} of the ${num(read.budget)} tokens they may.`}
+            {read.head ? `At the latest scene, after turn ${read.n}.` : `As it stood after turn ${read.n}.`} {`The sections after Here took ${num(read.tokens)} of the ${num(read.budget)} tokens they may.`}
           </p>
           {read.sinceEdits > 0 ? (
             <p class="rpe-line" data-since-edits>
@@ -667,21 +667,21 @@ export function CheckBooksControl(props: { busy: boolean; started: CheckBooksRep
   return (
     <section class="lre-section" data-section="check-books">
       <div class="lre-section-head">
-        <h3 class="lre-section-title">Books</h3>
+        <h3 class="lre-section-title">Financial Ledgers</h3>
         <Button size="sm" variant="secondary" disabled={props.busy} onClick={props.onStart}>
-          {props.busy ? "Starting…" : "Check the books"}
+          {props.busy ? "Starting…" : "Check ledgers"}
         </Button>
       </div>
       <div class="lre-section-body lre-stack">
         <p class="rpe-meta">{CHECK_BOOKS_ABOUT}</p>
         {props.problem === null ? null : (
-          <Banner tone="neg" icon="alert" title="The books could not be checked">
+          <Banner tone="neg" icon="alert" title="The ledgers could not be checked">
             <span>{props.problem}</span>
           </Banner>
         )}
         {props.started === null ? null : (
           <p class="rpe-line" data-check-books-job={props.started.job.id}>
-            Clerk job {props.started.job.id} started ({props.started.job.state}).
+            Clerk job started ({props.started.job.state}).
           </p>
         )}
       </div>
@@ -716,7 +716,7 @@ export function CheckBooksSection(props: { chat: string }) {
 export function worldPromiseLine(p: WorldPromiseShown, now: number): string {
   const settled = p.settled.length > 0 ? p.settled.join("; ") : "none";
   const owed = p.owed.length > 0 ? p.owed.join(", ") : "none";
-  const turn = p.n > 0 ? String(p.n) : p.turn || "?";
+  const turn = p.n > 0 ? String(p.n) : "unknown";
   const elapsed = duration(Math.max(0, now - p.at));
   return `${p.name}: settled, ${settled}; owed, ${owed}; made on turn ${turn}, outstanding for ${elapsed}`;
 }
@@ -786,7 +786,7 @@ export function WorldPromisesSection(props: { chat: string }) {
     startDeliverPromises(app.client, props.chat, { name: ref }).then(
       (res) => {
         const job = res.jobs[0];
-        setNotice(job === undefined ? "No Promise was started." : `Clerk job ${job.id} started (${job.state}).`);
+        setNotice(job === undefined ? "No Promise was started." : `Clerk job started (${job.state}).`);
         setBusyRef(null);
         setReads((n) => n + 1);
       },
@@ -869,7 +869,7 @@ export function BuildFurtherSection(props: { chat: string }) {
           res.held
             ? `Held until the turn playing in ${res.place.name} releases its reply.`
             : res.job !== null
-              ? `Clerk job ${res.job.id} started (${res.job.state}).`
+              ? `Clerk job started (${res.job.state}).`
               : "Started.",
         );
         setBusyRef(null);

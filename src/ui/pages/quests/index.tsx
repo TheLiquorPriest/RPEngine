@@ -2,12 +2,12 @@
 // records with only what each quest lets him see. The records are read a page at a time; the journal shows while no quest is open. Both are read
 // again when the chat's live view says a run began or ended or the state changed.
 
-import { useEffect, useState } from "preact/hooks";
+import { Skeleton } from "../../../frontend/skeleton";
 import type { QuestRecordRow } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { replyOf } from "../../client";
-import { onChatChange } from "../../live/chat-refresh";
+import { LiveRecords } from "../../records";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
@@ -37,12 +37,16 @@ export function QuestLine(props: { quest: QuestRecordRow; open: boolean; onOpen(
   );
 }
 
-export function QuestsPage(props: { chat: string; at: readonly string[] | undefined }) {
+type QuestsProps = { chat: string; at: readonly string[] | undefined };
+
+export function QuestsPage(props: QuestsProps) {
+  return <LiveRecords key={props.chat} chat={props.chat} label="Loading quests" render={stamp => <QuestsRecords {...props} stamp={stamp} />} />;
+}
+
+function QuestsRecords(props: QuestsProps & { stamp: number }) {
   const app = useApp();
-  const { chat } = props;
+  const { chat, stamp } = props;
   const perPage = useUiSetting("rowsAtOnce");
-  const [stamp, setStamp] = useState(0);
-  useEffect(() => onChatChange(app.client, chat, () => setStamp((n) => n + 1)), [chat]);
   const journal = useRead(() => app.client.call("GET /api/v1/chats/:chat/journal", { chat }).then(replyOf), [chat, stamp]);
   const list = usePaged(
     (cursor) => app.client.call("GET /api/v1/chats/:chat/quests", { chat }, { query: { limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }),
@@ -52,14 +56,14 @@ export function QuestsPage(props: { chat: string; at: readonly string[] | undefi
   const go = (to: string | null): void => app.go({ page: "quests", chat, at: to === null ? [] : [to] });
   return (
     <div class="lre-stack rpe-page" data-page="quests">
-      <PageHeader title="Quests" subtitle="The quests as the Author keeps them, and what you see of them in your journal." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all quests" })} />
+      <PageHeader title="Quests" subtitle="Author Lens · Compare quest records with what the player can see in the journal." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all quests" })} />
       {id !== null ? null : <JournalView journal={journal.value} loading={journal.loading} problem={journal.problem} />}
       <div class="rpe-files-split" data-open={id === null ? "no" : "yes"}>
         <div class="rpe-files-browser lre-stack">
           {list.problem === null ? null : <p class="rpe-line" data-problem>{list.problem}</p>}
-          {list.items.length === 0 && !list.loading && list.problem === null ? (
-            <Empty icon="checklist" title="No quest">
-              <span>The record holds no quest of this chat yet.</span>
+          {list.items.length === 0 ? list.loading ? <Skeleton label="Loading quests" /> : list.problem !== null ? null : (
+            <Empty icon="checklist" title="No quests yet">
+              <span>Quests will appear here when they enter the story.</span>
             </Empty>
           ) : (
             <Section id="records" title="The Author's records">

@@ -2,6 +2,8 @@
 // who and where, its stakes and rewards, how it is shown to the player, where it came from, how it closed, and its history: each write made to it, in
 // the order made, with the turn that made it.
 
+import { recordLabel } from "../../records";
+import { Skeleton } from "../../../frontend/skeleton";
 import type { QuestRecord, QuestRecordRow } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Row, Section } from "../../../frontend/components";
@@ -21,7 +23,7 @@ export function shownWords(shown: QuestRecordRow["shown"], visibility: QuestReco
 
 function Refs(props: { label: string; refs: readonly string[] }) {
   if (props.refs.length === 0) return null;
-  return <Row k={props.label} v={<span class="rpe-meta">{props.refs.join(", ")}</span>} />;
+  return <Row k={props.label} v={<span class="rpe-meta">{props.refs.map(ref => recordLabel(ref, "Linked record")).join(", ")}</span>} />;
 }
 
 export function QuestRecordView(props: { record: QuestRecord; onTurn?: (turn: string) => void }) {
@@ -43,7 +45,7 @@ export function QuestRecordView(props: { record: QuestRecord; onTurn?: (turn: st
         {quest.why === null ? null : <Row k="Why it matters" v={quest.why} />}
         {quest.stakes === null ? null : <Row k="What is at stake" v={quest.stakes} />}
         {quest.rewards === null ? null : <Row k="What it may give" v={quest.rewards} />}
-        {quest.thread === null ? null : <Row k="Its thread" v={quest.thread} />}
+        {quest.thread === null ? null : <Row k="Its thread" v={recordLabel(quest.thread, "Linked story thread")} />}
         <Refs label="Who it involves" refs={quest.who} />
         <Refs label="Where" refs={quest.where} />
         <Refs label="What it involves" refs={quest.things} />
@@ -60,17 +62,17 @@ export function QuestRecordView(props: { record: QuestRecord; onTurn?: (turn: st
               <li key={i} class="rpe-entry lre-stack" data-op={entry.op}>
                 <p class="rpe-line">
                   <strong>{entry.op}</strong>
-                  {entry.by === null ? "" : ` · ${entry.by}`}
+                  {entry.by === null ? "" : ` · ${recordLabel(entry.by, "a character")}`}
                   {entry.turn !== null && props.onTurn !== undefined ? (
                     <>
                       {" · "}
                       <Button size="sm" variant="ghost" onClick={() => props.onTurn?.(entry.turn as string)}>
-                        its turn
+                        Open turn
                       </Button>
                     </>
                   ) : null}
                 </p>
-                {entry.value === null || entry.value === undefined ? null : <p class="rpe-pre rpe-meta">{JSON.stringify(entry.value)}</p>}
+                {entry.value === null || entry.value === undefined ? null : <p class="rpe-pre rpe-meta">{JSON.stringify(entry.value, (_, value) => typeof value === "string" ? recordLabel(value, "Linked record") : value)}</p>}
               </li>
             ))}
           </ol>
@@ -91,7 +93,7 @@ export function QuestOpen(props: { chat: string; quest: string; stamp: number; o
           <span>{record.problem}</span>
         </Banner>
       )}
-      {record.value === null ? record.loading ? <p class="lre-muted rpe-line">Reading the quest…</p> : null : <QuestRecordView record={record.value} onTurn={props.onTurn} />}
+      {record.value === null ? record.loading ? <Skeleton label="Loading the quest" /> : null : <QuestRecordView record={record.value} onTurn={props.onTurn} />}
     </div>
   );
 }

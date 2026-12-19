@@ -11,7 +11,7 @@ import { type IndexingShown, loreMatches, LoreView, type LoreViewProps } from ".
 import { kindChoices } from "../../src/ui/pages/lore/entry-lines";
 import { readIndex, startIndexing } from "../../src/ui/pages/lore/read";
 import { askingClient, settle } from "./asking";
-import { expand, press, textOf } from "./vnodes";
+import { elements, expand, press, textOf } from "./vnodes";
 
 const row = (n: number, over: Partial<LoreIndexRow> = {}): LoreIndexRow => ({ id: `e-${n}`, title: `Entry ${n}`, source: "The Book", book: "b1", keys: [`key${n}`], size: 100 + n, activation: ["keyword"], revision: "r", kind: "place", line: `Line ${n}`, defines: [{ what: "place", aspect: "town" }], related: [], fields: {}, indexed: true, stale: false, edited: [], links: [], ...over });
 
@@ -39,6 +39,17 @@ function view(over: Partial<LoreViewProps> = {}) {
 }
 
 describe("the Lore page", () => {
+  test("the author sees placeholders before an empty index and no database keys on entries", () => {
+    const index = { items: [], more: false, loading: true, problem: null };
+    const pending = view({ index, status: null, overlays: null });
+    expect(elements(pending.tree).filter(e => e.props["aria-busy"] === "true")).toHaveLength(3);
+    expect(pending.text).not.toContain("No lore");
+    expect(view({ index: { ...index, loading: false } }).text).toContain("No lore in this chat");
+    const loaded = view({ index: { ...index, loading: false, items: [row(1, { id: "m-1176" })] } });
+    expect(loaded.text).toContain("Author Lens");
+    expect(loaded.text).not.toContain("m-1176");
+  });
+
   test("a 60-entry book lists 60 entries with kinds and what each defines", () => {
     const { text } = view();
     expect(text.match(/Defines: place \(town\)/g)?.length).toBe(60);
@@ -118,7 +129,7 @@ describe("proposals, writes and the projection", () => {
   });
 
   test("what an Apply now did is said in words", () => {
-    expect(refreshedWords({ on: false, book: null, written: false, removed: "bk" })).toContain("taken away");
+    expect(refreshedWords({ on: false, book: null, written: false, removed: "bk" })).toContain("removed");
     expect(refreshedWords({ on: true, book: "bk", written: true, removed: null })).toContain("written again");
   });
 });

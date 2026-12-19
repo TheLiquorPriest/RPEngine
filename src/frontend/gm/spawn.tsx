@@ -1,4 +1,4 @@
-// GM → People → Spawn (DESIGN §7, §8): someone or something new in the chat's world, as the GM's own edit with its Undo: its
+// GM → Entities → Create Person or Item (DESIGN §7, §8): someone or something new in the chat's world, as the GM's own edit with its Undo: its
 // kind, its name, its tier, where it starts and whether it lives its own day. What is left as the world gives it (the tier, its
 // own day) is not sent, so the engine fills it as a spawn in play is filled.
 
@@ -42,7 +42,7 @@ export function SpawnSection(props: { editor: Editor; spawned?(name: string): vo
   const places = form.place === "" || found.some((p) => p.id === form.place) ? found : [...editor.gm.places.filter((p) => p.id === form.place), ...found];
   const set = (patch: Partial<SpawnForm>) => setForm({ ...form, ...patch });
   return (
-    <Section title="Spawn">
+    <Section title="New person or item">
       <span class="lre-field-help">Someone or something new in this chat's world. It is your own edit: its Undo takes it away again.</span>
       <Field label="Kind" for={ids.kind}>
         <select id={ids.kind} class="lre-input" value={form.kind} onChange={(event) => set({ kind: event.currentTarget.value })}>
@@ -99,7 +99,7 @@ export function SpawnSection(props: { editor: Editor; spawned?(name: string): vo
           });
         }}
       >
-        Spawn
+        Create
       </Button>
     </Section>
   );

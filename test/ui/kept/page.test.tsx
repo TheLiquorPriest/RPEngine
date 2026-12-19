@@ -84,6 +84,10 @@ describe("the Build page", () => {
     const names = (): string[] => root.querySelectorAll(".lre-build-world-name").map(words);
     await until("the worlds", () => names().length === 2);
     expect(names().sort()).toEqual(["Fernwick", "Mossbank"]);
+    for (const card of root.querySelectorAll(".lre-build-world-open")) {
+      expect(words(card)).toMatch(/Last edited \d{2}\/\d{2}\/\d{4} · \d+ entit(?:ies|y) · \d+ places? · 0 active chats/);
+    }
+    expect(rpe.asked.some(a => a.key.endsWith("/state"))).toBe(false);
     expect(page.document.head.querySelectorAll("style")).toHaveLength(1);
 
     root

@@ -42,3 +42,11 @@ export function humanize(id: string): string {
   const words = id.replace(/[_.]+/g, " ").trim();
   return words.length === 0 ? id : words[0]?.toUpperCase() + words.slice(1);
 }
+
+/** A real-world timestamp (UX §2). In-world clocks keep their own calendars and wording. */
+const wallClock = new Intl.DateTimeFormat("en-US", {
+  month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true,
+});
+export function wallTime(at: number): string {
+  return wallClock.format(at).replace(/\s+/g, " ");
+}

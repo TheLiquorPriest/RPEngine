@@ -123,20 +123,24 @@ describe("what the pages send and ask where realities are concerned", () => {
   });
 
   test("a chat of one reality makes no request for its realities from the World, GM or Map page", async () => {
+    const bed = await makeBed();
     const page = openPage();
     try {
-      const bed = await makeBed();
       await bed.plays("modern_slice_of_life");
       const state = await bed.state();
       expect("realities" in state).toBe(false);
       const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
       if (parts === undefined) throw new Error("RPE serves no GM parts route");
       const asked: string[] = [];
+      const pages: Record<string, string>[] = [];
       const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string> }): Promise<unknown> => {
         asked.push(key);
         if (key === "GET /api/v1/settings") return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
         if (key === "GET /api/v1/chats/:chat/state") return JSON.parse(JSON.stringify(state));
-        if (key === "GET /api/v1/chats/:chat/gm/parts/:part") return JSON.parse(JSON.stringify(await callRoute(parts, { params, query: options?.query ?? {}, user: USER })));
+        if (key === "GET /api/v1/chats/:chat/gm/parts/:part") {
+          if (params.part === "roster" || params.part === "entities" && !options?.query?.ids) pages.push({ part: params.part, ...options?.query });
+          return JSON.parse(JSON.stringify(await callRoute(parts, { params, query: options?.query ?? {}, user: USER })));
+        }
         if (key === "GET /api/v1/chats/:chat/turns") return { turns: [], more: false };
         if (key === "GET /api/v1/chats/:chat/world") return worldAt("world", 1);
         throw new RpeError(404, `No route ${key}.`);
@@ -156,13 +160,31 @@ describe("what the pages send and ask where realities are concerned", () => {
       });
       // The GM view has read the chat's state and its people; the World page its turns and its tree.
       await until("the GM view's people", () => root.querySelector("[data-lre-gm-people]") !== null);
+      await until("a bounded entity read", () => pages.length > 0);
+      expect(pages).toEqual([{ part: "entities", limit: "50", includeGone: "false" }]);
+      expect(root.textContent).toContain("GM Objective Lens");
       expect(asked).toContain("GET /api/v1/chats/:chat/turns");
       expect(asked.filter((key) => key === "GET /api/v1/chats/:chat/realities")).toEqual([]);
       expect(realities).toEqual([]);
       await act(() => render(null, root as unknown as HTMLElement));
     } finally {
       page.close();
+      await bed.close();
     }
+  });
+
+  test("the lean things list and on-demand pickers use separate reads in the selected reality", async () => {
+    const asked: unknown[] = [];
+    const client = { call: (async (key, _params, options) => {
+      asked.push([key, options?.query]);
+      return {};
+    }) as RpeClient["call"] };
+    const ctx = { client, chat: () => PLAYED, world: () => "port", reality: () => "r2", looking: () => true };
+    const request = { type: "lre.things", scope: "gm", chatId: PLAYED, op: "list" } as const;
+    await thingsCalls.serve(request, ctx);
+    expect(asked).toEqual([["GET /api/v1/chats/:chat/gm/things", { reality: "r2" }]]);
+    await thingsCalls.serve({ ...request, picks: true }, ctx);
+    expect(asked[1]).toEqual(["GET /api/v1/chats/:chat/gm/things/picks", { reality: "r2" }]);
   });
 
   test("Keep in the world is neither read nor sent while the GM view looks into another reality than the scene's", async () => {

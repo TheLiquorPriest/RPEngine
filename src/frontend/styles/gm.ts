@@ -8,6 +8,12 @@
 export const GM_CSS = `
 .lre-drawer[data-lre-mode=gm]>.lre-mode-body{padding-bottom:0}
 .lre-gm{flex:1;display:flex;flex-direction:column;min-width:0}
+.lre-gm[data-lre-kept-gm]{container-type:inline-size}
+.lre-gm[data-lre-kept-gm]>.lre-tabs{flex-wrap:wrap;overflow:visible;gap:var(--lre-s1)}
+.lre-gm[data-lre-kept-gm]>.lre-tabs>button{padding-inline:var(--lre-s2);min-height:var(--lre-tap)}
+@container (max-width:405px){
+.lre-gm[data-lre-kept-gm]>.lre-tabs>button{flex:1 0 21%}
+}
 .lre-gm-body{flex:1;display:flex;flex-direction:column;gap:var(--lre-s3);min-width:0;padding-bottom:var(--lre-s5)}
 .lre-gm .lre-section-body,.lre-gm-time .lre-section-body{display:flex;flex-direction:column;gap:var(--lre-s3)}
 .lre-gm .lre-card+.lre-card{margin-top:0}

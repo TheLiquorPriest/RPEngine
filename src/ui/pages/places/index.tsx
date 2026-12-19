@@ -2,12 +2,13 @@
 // (`places/<place>`, and `places/<place>/<turn>` for the place as it stood at a turn) shows its record in nine parts and its grid with everyone and
 // everything on it (`record.tsx`, `grid.tsx`). The list sits beside the place open at desktop width and gives way to it, with Back, on a phone.
 
-import { useEffect, useState } from "preact/hooks";
+import { Skeleton } from "../../../frontend/skeleton";
+import { useState } from "preact/hooks";
 import type { PlaceRow } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Button, Empty, PageHeader, Section } from "../../../frontend/components";
 import { replyOf } from "../../client";
-import { onChatChange } from "../../live/chat-refresh";
+import { LiveRecords } from "../../records";
 import type { PageEntry } from "../../page-entry";
 import { usePaged } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
@@ -42,28 +43,28 @@ function PlaceLine(props: { place: PlaceRow; open: boolean; onOpen(): void }) {
   );
 }
 
-export function PlacesPage(props: { chat: string; at: readonly string[] | undefined }) {
+type PlacesProps = { chat: string; at: readonly string[] | undefined };
+
+export function PlacesPage(props: PlacesProps) {
+  return <LiveRecords key={props.chat} chat={props.chat} label="Loading places" render={stamp => <PlacesRecords {...props} stamp={stamp} />} />;
+}
+
+function PlacesRecords(props: PlacesProps & { stamp: number }) {
   const app = useApp();
-  const { chat } = props;
+  const { chat, stamp } = props;
   const perPage = useUiSetting("rowsAtOnce");
-  const [stamp, setStamp] = useState(0);
   const [query, setQuery] = useState("");
-  useEffect(() => onChatChange(app.client, chat, () => setStamp((n) => n + 1)), [chat]);
   const list = usePaged(
     (cursor) => app.client.call("GET /api/v1/chats/:chat/places", { chat }, { query: { limit: perPage, ...(cursor === undefined ? {} : { cursor }) } }).then(replyOf),
     [chat, stamp],
   );
-  // A search looks across every place, so while one is typed the pages not yet read are read on.
-  useEffect(() => {
-    if (query.trim() !== "" && list.more && !list.loading && list.problem === null) list.older();
-  }, [query, list.more, list.loading, list.items.length]);
   const id = props.at?.[0] ?? null;
   const turn = props.at?.[1] ?? null;
   const go = (to: string | null, at: string | null = null): void => app.go({ page: "places", chat, at: to === null ? [] : at === null ? [to] : [to, at] });
   const rows = list.items.filter((row) => placeMatches(row, query));
   return (
     <div class="lre-stack rpe-page" data-page="places">
-      <PageHeader title="Places" subtitle="Every place of this chat, its record and its map." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all places" })} />
+      <PageHeader title="Places" subtitle="Author Lens · Explore the places, records and maps in this chat." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all places" })} />
       <div class="rpe-files-split" data-open={id === null ? "no" : "yes"}>
         <div class="rpe-files-browser lre-stack">
           <label class="lre-field">
@@ -71,13 +72,13 @@ export function PlacesPage(props: { chat: string; at: readonly string[] | undefi
             <input class="lre-input" type="search" value={query} placeholder="a name, a kind, the place it is in" onInput={(e) => setQuery((e.currentTarget as HTMLInputElement).value)} />
           </label>
           {list.problem === null ? null : <p class="rpe-line" data-problem>{list.problem}</p>}
-          {list.items.length === 0 && !list.loading && list.problem === null ? (
-            <Empty icon="map" title="No place">
-              <span>The chat's world holds no place yet, and none has been made in play.</span>
+          {list.items.length === 0 ? list.loading ? <Skeleton label="Loading places" /> : list.problem !== null ? null : (
+            <Empty icon="map" title="No places yet">
+              <span>Places from the world and the story will appear here.</span>
             </Empty>
           ) : (
             <Section id="places" title={counted(list.items.length, "place")}>
-              {rows.length === 0 && list.items.length > 0 ? <p class="lre-muted rpe-line">{list.more ? "Nothing among the places read so far; reading on." : "No place matches."}</p> : null}
+              {rows.length === 0 && list.items.length > 0 ? <p class="lre-muted rpe-line">{list.more ? "No matches yet. Load more places to keep looking." : "No place matches."}</p> : null}
               <ul class="lre-list" data-places>
                 {rows.map((p) => (
                   <PlaceLine key={p.place} place={p} open={id === p.place} onOpen={() => go(p.place)} />

@@ -65,9 +65,9 @@ const NO_PROBLEMS: ReadonlyMap<string, "error" | "warning"> = new Map();
  * it couldn't be read; `set` takes an answer another request gave (Leave it, Keep in the world). A
  * read of something else shows nothing of the last one's.
  */
-function useGmThings(chatId: string, read: GmThingsRead | null, reloadKey: string): { body: ThingsBody | null; failed: boolean; set(body: ThingsBody): void } {
+function useGmThings(chatId: string, read: (GmThingsRead & { picks?: true }) | null, reloadKey: string): { body: ThingsBody | null; failed: boolean; set(body: ThingsBody): void } {
   const app = useApp();
-  const key = read ? JSON.stringify(read) : "";
+  const key = read ? JSON.stringify([chatId, read, reloadKey]) : "";
   const [state, setState] = useState<{ key: string; body: ThingsBody | null; failed: boolean }>({ key: "", body: null, failed: false });
   useEffect(() => {
     if (!read) return;
@@ -779,7 +779,7 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
   const selection = useSelection();
   const [bulk, setBulk] = useState<BulkSheet | null>(null);
   const [adding, setAdding] = useState(false);
-  // The world's clock as the HUD reads it: how long the bulk bar's loans and grants run.
+  const needsPick = adding || (bulk !== null && ["move", "put", "hand", "own", "use"].includes(bulk));
   const clock = useSelect(app.sync, (s) => s.view?.hud?.clock.minutes ?? null);
   const words = query.trim();
   useEffect(() => {
@@ -814,7 +814,6 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
   const ownersOpen = owners ?? new Set([editor.gm.entities.find((e) => e.pov)?.id ?? ""]);
   const results = found && found.words === words ? found.ids.flatMap((id) => rows.get(id) ?? []) : null;
   const pov = editor.gm.entities.find((e) => e.pov);
-  // While choosing, a row's tap picks it; the bar's Select all takes what the list shows now. Tidy up's cards are no list to choose from.
   const listing = words !== "" || view !== "tidy";
   const choosing = selection.on && listing;
   const picked = choosing ? new Set(selection.ids) : undefined;
@@ -822,11 +821,11 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
   const shown = words !== "" ? (results ?? []).map((r) => r.id) : view === "here" ? hereAt.flatMap((s) => [...treeIds(s.room), ...treeIds(s.lying), ...treeIds(s.people)]) : view === "place" ? sections.flatMap((s) => treeIds(s.nodes)) : (list?.owners ?? []).filter((g) => ownersOpen.has(g.owner?.id ?? "")).flatMap((g) => [...g.on, ...g.home, ...g.away]);
   const chosen = selection.ids.flatMap((id) => rows.get(id) ?? []);
   const one = chosen.length === 1 ? chosen[0] : undefined;
-  const pick = list?.pick ?? null;
+  const choices = useGmThings(chatId, needsPick ? { op: "list", picks: true } : null, editor.reloadKey);
+  const pick = choices.body?.pick;
   const chosenIds = new Set(chosen.map((r) => r.id));
   const loans = bulkLoans(clock);
   const closeBulk = () => setBulk(null);
-  /** One bulk change as edits of at most `engine.maxEditOps` operations each, with one Undo; its sheet closes once any applied. */
   const change = (next: BulkChange): void => {
     const edit = bulkEdit(next, chosen);
     if (!edit) {
@@ -852,7 +851,7 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
               {choosing ? "Done" : "Select"}
             </Button>
           ) : null}
-          <Button size="sm" icon="plus" label="Add a thing" title="Add a thing to this chat" disabled={!pick} onClick={() => setAdding(true)}>
+          <Button size="sm" icon="plus" label="Add a thing" title="Add a thing to this chat" disabled={!list} onClick={() => setAdding(true)}>
             Add
           </Button>
         </div>
@@ -908,6 +907,7 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
         )}
         {choosing ? <ThingsBulkBar selection={selection} all={[...rows.keys()]} shown={shown} rows={chosen} editor={editor} onSheet={setBulk} /> : null}
       </div>
+      {needsPick && !pick && <div role="status">{choices.failed ? "Could not load choices." : "Loading choices…"} <Button onClick={() => { closeBulk(); setAdding(false); }}>Cancel</Button></div>}
       {bulk === "move" && pick ? <WhereSheet title="Move to" choices={pick.where.filter((c) => c.is === "place")} value={null} size={biggest(chosen)} onClose={closeBulk} onPick={(next) => next && "choice" in next && change({ do: "move", to: { place: next.choice.id }, words: `at ${next.choice.name}` })} /> : null}
       {bulk === "put" && pick ? <WhereSheet title="Put in" choices={pick.where.filter((c) => c.is === "thing" && !chosenIds.has(c.id) && !c.path.some((s) => chosenIds.has(s.id)))} value={null} size={biggest(chosen)} empty="Nothing picked" onClose={closeBulk} onPick={(next) => next && "choice" in next && change({ do: "move", to: { in: next.choice.id }, words: `in ${next.choice.name}` })} /> : null}
       {bulk === "hand" && pick ? (
@@ -935,7 +935,7 @@ export function ThingsSection(props: { editor: BulkEditor; chatId: string }) {
       ) : null}
       {bulk === "remove" ? <RemoveSheet rows={chosen} busy={editor.busy} onClose={closeBulk} onRemove={() => change({ do: "remove" })} /> : null}
       {adding && pick ? <GmAddThing chatId={chatId} pick={pick} here={here?.here ?? null} editor={editor} onClose={() => setAdding(false)} /> : null}
-      {page ? <GmThingPage key={page.thing} chatId={chatId} id={page.thing} editor={editor} backLabel="Things" onBack={pages.back} onOpen={(id) => (isThingKind(editor.gm.kinds, editor.gm.entities.find((e) => e.id === id)?.kind ?? "") ? openThing(id) : openPerson(id))} /> : null}
+      {page ? <GmThingPage key={page.thing} chatId={chatId} id={page.thing} editor={editor} backLabel="Things" onBack={pages.back} onOpen={(id) => (rows.has(id) ? openThing(id) : openPerson(id))} /> : null}
     </div>
   );
 }
@@ -1356,7 +1356,7 @@ export function GmThingPage(props: { chatId: string; id: EntityId; editor: BulkE
   const gm = body?.gm ?? null;
   const pick = body?.pick ?? null;
   const row = page?.row ?? null;
-  const name = row?.name ?? entity?.name ?? id;
+  const name = row?.name ?? entity?.name ?? "Item";
   const close = () => setSheet(null);
   /** One edit from a sheet: the sheet closes once it applied. */
   const send = (ops: EditOp[], done: string) => void editor.edit(ops, done).then((ok) => ok && close());

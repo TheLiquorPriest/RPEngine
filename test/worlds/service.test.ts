@@ -13,6 +13,27 @@ async function serviceOn(limits?: () => Partial<import("../../src/worlds/limits"
 }
 
 describe("the world service", () => {
+  test("world cards count the effective draft and only this user's active chats", async () => {
+    const { bed, service } = await serviceOn();
+    try {
+      const { world, revision } = await service.create(USER, "Old Port", "fantasy_town");
+      const places = Object.keys(world.places).length;
+      const entities = Object.keys(world.entities).length;
+      const card = async () => (await service.list(USER))[0];
+      expect(await card()).toMatchObject({ entityCount: entities, placeCount: places, activeChats: 0, editedAt: expect.any(Number) });
+      await bed.writes.run(() => bed.store.user(USER).createChat({ id: "scene", world: world.id, revision }));
+      await service.draft(USER, world.id, { op: "remove", collection: "places", id: Object.keys(world.places)[0]! });
+      expect(await card()).toMatchObject({ entityCount: entities, placeCount: places - 1, activeChats: 1 });
+      await service.draft(USER, world.id, { op: "discard" });
+      expect(await card()).toMatchObject({ placeCount: places, activeChats: 1 });
+      await bed.writes.run(() => bed.store.user(USER).deleteChat("scene"));
+      expect(await card()).toMatchObject({ activeChats: 0 });
+      expect(await service.list(OTHER)).toEqual([]);
+    } finally {
+      await bed.close();
+    }
+  });
+
   test("a world made from a starter is edited part by part, committed, exported and imported again through the service alone", async () => {
     const { bed, service } = await serviceOn();
     try {

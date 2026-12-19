@@ -4,6 +4,7 @@
 // that asks the world's own search (the one the Author's `world_search` runs) in their place; and a row opens the
 // detail of the thing (`detail.tsx`), or its level in the tree. It reads everything, secrets included.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useRef, useState } from "preact/hooks";
 import type { WorldKindRow, WorldSearchReply } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Seg, type SegOption } from "../../../frontend/components";
@@ -83,7 +84,7 @@ function KindRowView(props: { row: WorldKindRow; kind: KindTab; onDetail(target:
           </Button>
           {kind === "quests" ? null : (
             <Button size="sm" variant="ghost" onClick={() => props.onTree(row.ref)}>
-              In Tree
+              In Hierarchy
             </Button>
           )}
         </span>
@@ -187,7 +188,7 @@ export function BrowseView(props: BrowseViewProps) {
           )}
           {list.items.length === 0 ? (
             list.loading ? (
-              <p class="lre-muted rpe-line">Reading the {label}…</p>
+              <Skeleton label="Loading results" />
             ) : list.problem === null ? (
               <p class="rpe-meta" data-empty>{narrowing(props.filter) === 0 ? `The world holds no ${label}.` : `None of the ${label} fits the filters.`}</p>
             ) : null
@@ -242,7 +243,7 @@ export function BrowseView(props: BrowseViewProps) {
                         </Button>
                         {hit.kind === "quest" ? null : (
                           <Button size="sm" variant="ghost" onClick={() => props.onTree(hit.ref)}>
-                            In Tree
+                            In Hierarchy
                           </Button>
                         )}
                       </span>

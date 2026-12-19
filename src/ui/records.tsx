@@ -3,11 +3,26 @@
 // strikes it or takes its strike back. What an agent, the player or a migration wrote is shown as text.
 
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import { Skeleton } from "../frontend/skeleton";
+import { useApp } from "./app";
+import { onChatChange } from "./live/chat-refresh";
 import type { JsonObject, JsonValue } from "rp-harness/contracts";
 import { Badge, Banner, Button, Disclosure, Pre } from "../frontend/components";
 import { Written } from "./markdown";
-import { errorWords, json } from "./words";
+import { errorWords } from "./words";
+
+/** Begin the first read once the live subscription is attached. A refused subscription
+ * still permits a one-time read, as on Turns. Later resets refresh the mounted record. */
+export function LiveRecords(props: { chat: string; label: string; render(stamp: number, refresh: () => void): ComponentChildren }) {
+  const { client } = useApp();
+  const [stamp, setStamp] = useState(0);
+  const refresh = () => setStamp(n => n + 1);
+  useEffect(() => onChatChange({
+    follow: (chat, listener) => client.follow(chat, { ...listener, refused: () => setStamp(n => n || 1) }),
+  }, props.chat, refresh), [client, props.chat]);
+  return stamp ? <>{props.render(stamp, refresh)}</> : <Skeleton label={props.label} />;
+}
 
 /** One write of an entry, as both records keep it. */
 export interface WriteShown {
@@ -19,10 +34,25 @@ export interface WriteShown {
   wrote: JsonObject;
 }
 
-/** Where a write was made: its turn, that turn's reply on the path, who made it, and whether a migration carried it. */
+/** Where a write was made: its turn, that turn's reply on the path, and who made it. */
 export function writeWords(w: Omit<WriteShown, "wrote">): string {
-  const at = w.turn === null ? "your own change, of no turn" : w.message === null ? `turn ${w.turn}, on no path` : `turn ${w.turn}, message ${w.message}`;
-  return [at, w.by === null ? null : `by ${w.by}`, w.imported ? "carried by the migration" : null].filter((part) => part !== null).join(" · ");
+  const at = w.turn === null ? "your own change" : w.message === null ? "an earlier turn" : `message ${w.message}`;
+  return w.by === null ? at : `${at} · by ${recordLabel(w.by, "a character")}`;
+}
+
+/** Never turn internal record keys into labels. User-written prose remains intact. */
+export function recordLabel(value: string, fallback: string): string {
+  return /^(?:(?:[a-z-]+:)?(?:m|mem|(?:st-)?character-c)-\d+|(?:[\w-]+[-:])?[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(value) ? fallback : value;
+}
+
+/** Show prose and nested record links without exposing storage keys as their names. */
+function recordText(value: JsonValue): string {
+  return JSON.stringify(value, (_, item) => typeof item === "string" ? recordLabel(item, "Linked record") : item, 2);
+}
+
+function Source({ write, onTurn }: { write: EntryCardProps["first"]; onTurn?: EntryCardProps["onTurn"] }) {
+  const turn = write.turn;
+  return <>{writeWords(write)} {turn && onTurn && <Button size="sm" onClick={() => onTurn(turn)}>Open turn</Button>}</>;
 }
 
 /** An entry's fields, each by its name, its value as it was written. */
@@ -34,7 +64,7 @@ export function Fields(props: { fields: JsonObject }) {
       {names.map((name) => {
         const value = props.fields[name] as JsonValue;
         // Text as it was written; anything else as JSON.
-        const text = typeof value === "string" ? value : json(value);
+        const text = typeof value === "string" ? recordLabel(value, "Linked record") : recordText(value);
         return (
           <div key={name} class="rpe-field">
             <dt>{name}</dt>
@@ -60,6 +90,7 @@ export interface EntryCardProps {
   marks?: ComponentChildren;
   fields: JsonObject;
   first: Omit<WriteShown, "wrote">;
+  onTurn?(turn: string): void;
   struck: boolean;
   writes: readonly WriteShown[];
   /** Below the fields: a carried file's text, a perception's turn. */
@@ -90,14 +121,14 @@ export function EntryCard(props: EntryCardProps) {
       </div>
       {props.onCorrect === undefined ? null : <Correction id={props.id} fields={props.fields} onCorrect={props.onCorrect} />}
       {props.more}
-      <p class="rpe-meta">First written at {writeWords(props.first)}</p>
+      <p class="rpe-meta">Source · <Source write={props.first} onTurn={props.onTurn} /></p>
       {props.writes.length < 2 ? null : (
         <Disclosure summary={`Its ${props.writes.length} writes`}>
           <ol class="lre-stack rpe-plain">
             {props.writes.map((w, i) => (
               <li key={i} class="lre-stack">
-                <span class="rpe-meta">{writeWords(w)}</span>
-                <Pre text={json(w.wrote)} />
+                <span class="rpe-meta"><Source write={w} onTurn={props.onTurn} /></span>
+                <Pre text={recordText(w.wrote)} />
               </li>
             ))}
           </ol>

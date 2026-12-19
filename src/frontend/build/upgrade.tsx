@@ -10,7 +10,8 @@ import type { WorldId } from "../../shared/ids";
 import type { EntityUpgradePick } from "../../shared/ledger";
 import type { WorldChatInfo } from "../../shared/protocol";
 import type { UpgradeChange, UpgradePreview } from "../../shared/upgrade";
-import { useApp, useView } from "../app";
+import { useApp } from "../app";
+import { useSelect } from "../../ui/store";
 import { Badge, Button, List, ListRow, Section, Seg, useBusy } from "../components";
 import { ActionRow, ActionRows, GmCard } from "../gm/ui";
 import { upgradeRequest } from "../requests";
@@ -113,7 +114,7 @@ export function UpgradePanel(props: { chatId: string; preview: UpgradePreview; o
  */
 export function WorldChatsSection(props: { worldId: WorldId }) {
   const app = useApp();
-  const open = useView();
+  const open = useSelect(app.sync, state => state.chatId);
   const [chats, setChats] = useState<WorldChatInfo[] | null>(null);
   const [sheet, setSheet] = useState<{ chat: string; preview: UpgradePreview } | null>(null);
   const [undo, setUndo] = useState<Record<string, string>>({});
@@ -150,7 +151,7 @@ export function WorldChatsSection(props: { worldId: WorldId }) {
               subtitle={chat.reason ?? (chat.behind ? `Plays revision ${(chat.revision ?? "").slice(0, 8)}; the world has a newer one` : `Plays revision ${(chat.revision ?? "").slice(0, 8)}, the world's latest`)}
               badge={
                 <>
-                  {open?.chatId === chat.chatId ? <Badge tone="accent">This chat</Badge> : null}
+                  {open === chat.chatId ? <Badge tone="accent">This chat</Badge> : null}
                   {chat.behind ? <Badge tone="warn">Behind</Badge> : null}
                 </>
               }

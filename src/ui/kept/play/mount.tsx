@@ -1,5 +1,5 @@
 // The Play view (plan §14, "What happens to today's UI"): today's play panels, kept as they are and
-// reading RPE. For one chat: today's HUD strip on top, then today's Play (`frontend/play/play.tsx`),
+// reading RPE. For one chat: today's Play (`frontend/play/play.tsx`),
 // which lays out every panel the chat's state holds as today's drawer did, each through its pack's
 // own component: a bar of destinations, each destination's panels as tabs, Now as the hub. The App is
 // the one the kept views share (`../app.ts`): the state is RPE's (`../chat-state.ts`), the taps go to
@@ -16,7 +16,7 @@ import { render } from "preact";
 import { AppContext as TodayContext, type Overlays, useApp as useToday } from "../../../frontend/app";
 import { Banner, Toasts } from "../../../frontend/components";
 import { setCurrency } from "../../../frontend/format";
-import { Hud } from "../../../frontend/hud";
+import { Skeleton } from "../../../frontend/skeleton";
 import { createOverlays, type OverlaySet } from "../../../frontend/overlays";
 import { Play } from "../../../frontend/play/play";
 import { createStore, type Readable, useSelect } from "../../store";
@@ -43,10 +43,7 @@ export interface PlayMount {
   sheets?(): Overlays | null;
 }
 
-/** The floating pill reports its size to the float widget it lives in; here the page lays the strip out, so the size goes nowhere. */
-function laidOutByPage(): void {}
-
-/** What the page shows of the chat: why its state could not be read, what the page says once, then the HUD strip (a world's) and Play. */
+/** What the page shows of the chat: why its state could not be read, what the page says once, then Play and its scene card. */
 function PlayBody(props: { said: Readable<readonly string[]> }) {
   const sync = useSelect(useToday().sync, (state) => state);
   const { view, failed } = sync;
@@ -60,17 +57,10 @@ function PlayBody(props: { said: Readable<readonly string[]> }) {
       <Said said={props.said} />
       {view === null ? (
         failed === null ? (
-          <p class="lre-muted rpe-line">Reading the chat's state…</p>
+          <Skeleton label="Loading scene" />
         ) : null
       ) : (
-        <>
-          {view.status === "not_world" ? null : (
-            <div class="rpe-play-hud">
-              <Hud resize={laidOutByPage} />
-            </div>
-          )}
-          <Play />
-        </>
+        <Play />
       )}
     </div>
   );

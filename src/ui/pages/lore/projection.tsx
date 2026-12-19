@@ -3,6 +3,7 @@
 // `lore.projection`, written at the chat's level; "Apply now" makes or rewrites the book from the path as it stands, or takes
 // the one made away when it is off. His own books are never touched.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useState } from "preact/hooks";
 import type { LoreProjectionRefreshed } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -12,8 +13,8 @@ import { errorWords } from "../../words";
 
 /** What an Apply now did, in words. */
 export function refreshedWords(r: LoreProjectionRefreshed): string {
-  if (!r.on) return r.removed === null ? "It is off, and there was no book to take away." : `It is off: the book ${r.removed} was taken away.`;
-  return r.written ? `The book ${r.book ?? ""} was written again from the path as it stands.` : `The book ${r.book ?? ""} already held what the path says.`;
+  if (!r.on) return r.removed === null ? "It is off, and there was no book to take away." : "It is off. The book was removed.";
+  return r.written ? `The book was written again from the path as it stands.` : `The book already held what the path says.`;
 }
 
 export function ProjectionSection(props: { chat: string }) {
@@ -56,9 +57,9 @@ export function ProjectionSection(props: { chat: string }) {
           <span>{state.problem}</span>
         </Banner>
       )}
-      {state.value === null ? null : (
+      {state.value === null ? state.loading ? <Skeleton label="Loading projection settings" /> : null : (
         <p class="rpe-line" data-projection={on ? "on" : "off"}>
-          <Badge tone={on ? "pos" : undefined}>{on ? "on" : "off"}</Badge> {state.value.book === null ? "No book is made yet." : `Its book in Lumiverse: ${state.value.book}.`}
+          <Badge tone={on ? "pos" : undefined}>{on ? "on" : "off"}</Badge> {state.value.book === null ? "No book is made yet." : "The book is in Lumiverse."}
         </p>
       )}
       <div class="lre-inline rpe-wrap">

@@ -15,7 +15,7 @@ import { playAt, pushSheet, useApp } from "../app";
 import { Avatar, Badge, Empty, IconButton, List, ListRow, Section, useBusy } from "../components";
 import { FixEditor } from "../fix-editor";
 import { formatMinutes, humanize } from "../format";
-import { cashText } from "../hud";
+import { cashText, Hud } from "../hud";
 import type { IconName } from "../../ui/icons";
 import { Icon } from "../../ui/icons";
 import type { PanelDef, PanelProps } from "../registry";
@@ -90,6 +90,7 @@ function SceneCard(props: { state: StateView }) {
   if (!hud && !scene) {
     return (
       <section class="lre-play-scene">
+        <span class="lre-field-help">Player Lens</span>
         <Empty icon="compass" title="No scene yet">
           Where you are shows here once the world has a scene.
         </Empty>
@@ -136,6 +137,10 @@ function SceneCard(props: { state: StateView }) {
   const cash = hud ? cashText(hud.cash) : null;
   return (
     <section ref={card} class="lre-play-scene" aria-label="Where you are">
+      <div class="rpe-play-hud">
+        <span class="lre-field-help">Player Lens</span>
+        <Hud scene />
+      </div>
       {hud && fixing === "time" && editor ? (
         editor
       ) : hud ? (

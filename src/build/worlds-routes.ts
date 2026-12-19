@@ -33,18 +33,27 @@ const lintIssue = shape.named(
 );
 const lintList = shape.list(lintIssue);
 
+const indexFields = {
+  id: field(T, "The world's id."),
+  name: field(T, "Its name."),
+  head: field(T, "Its head revision."),
+  loreBookId: field(shape.nullable(T), "The World Info book an earlier build kept for it; null for none."),
+  revisions: field(shape.list(T), "Every revision, oldest first."),
+  draftVersion: opt(N, "The count of its working copy while no draft is stored."),
+};
 const worldIndex = shape.named(
   "WorldIndexRow",
   "One of his worlds: its id and name, its head revision and every revision, and where its working copy's count stands.",
-  shape.object({
-    id: field(T, "The world's id."),
-    name: field(T, "Its name."),
-    head: field(T, "Its head revision."),
-    loreBookId: field(shape.nullable(T), "The World Info book an earlier build kept for it; null for none."),
-    revisions: field(shape.list(T), "Every revision, oldest first."),
-    draftVersion: opt(N, "The count of its working copy while no draft is stored."),
-  }),
+  shape.object(indexFields),
 );
+// DELETE returns the original index. Only the list includes the optional card metadata.
+const worldSummary = shape.named("WorldIndexSummaryRow", "A world with its current working copy counts and active chats.", shape.object({
+  ...indexFields,
+  editedAt: opt(N, "Last edit in milliseconds since 1970."),
+  entityCount: opt(N, "Entities in the working copy."),
+  placeCount: opt(N, "Places in the working copy."),
+  activeChats: opt(N, "Chats currently playing this world."),
+}));
 
 const revisionNote = shape.named(
   "WorldRevisionNote",
@@ -186,7 +195,7 @@ function by(body: { base: string | null; version?: number }): { base: string | n
 /** `bodyBytes` is `worlds.maxBodyBytes`: the largest body a route that takes one answers. */
 export function worldsRoutes(service: WorldService, bodyBytes: number) {
   return [
-    route({ method: "GET", path: WORLDS_PATH, access: "page", group: "worlds", does: "His worlds, by name.", reply: shape.object({ worlds: shape.list(worldIndex) }), handle: async ({ user }) => ({ worlds: await service.list(user) }) }),
+    route({ method: "GET", path: WORLDS_PATH, access: "page", group: "worlds", does: "His worlds, by name.", reply: shape.object({ worlds: shape.list(worldSummary) }), handle: async ({ user }) => ({ worlds: await service.list(user) }) }),
     route({
       method: "GET",
       path: `${WORLDS_PATH}/templates`,

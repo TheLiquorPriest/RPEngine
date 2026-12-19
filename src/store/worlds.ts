@@ -191,7 +191,7 @@ export class UserWorlds {
     const had = (await this.part(world, file)) !== null;
     await this.db.run(
       `INSERT INTO world_part ("user", world, file, bytes, sha256, version, created) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT ("user", world, file) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, version = excluded.version`,
+       ON CONFLICT ("user", world, file) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, version = excluded.version, edited = excluded.created`,
       [this.user, world, file, bytes, sha256Of(bytes), version, this.now()],
     );
     return !had;
@@ -255,6 +255,30 @@ export class UserWorlds {
 
   async index(world: WorldId): Promise<Uint8Array | null> {
     return (await this.part(world, "index.json"))?.bytes ?? null;
+  }
+
+  /** One snapshot of the user's world cards. Match the working copy only while newer than
+   * the index's discard counter. An older installation may have only the revision note's time. */
+  async cards() {
+    return this.db.all<{ world: string; body: string; edited: number; entities: number | null; places: number | null; active: number }>(
+      `WITH cards AS MATERIALIZED (
+        SELECT world, public.rpe_try_jsonb(convert_from(bytes, 'UTF8')) AS idx, created, edited
+        FROM world_part WHERE "user" = $1 AND file = 'index.json'
+      ), playing AS (
+        SELECT world, count(*) AS active FROM chat WHERE "user" = $1 AND deleted IS NULL AND world IS NOT NULL GROUP BY world
+      )
+      SELECT c.world, c.idx::text AS body, coalesce(p.active, 0) AS active,
+        greatest(c.edited, coalesce(d.edited, d.created), coalesce(h.summary[3], r.created, c.created)) AS edited,
+        coalesce(d.summary[1], r.summary[1]) AS entities, coalesce(d.summary[2], r.summary[2]) AS places
+      FROM cards c
+      LEFT JOIN playing p ON p.world = c.world
+      LEFT JOIN world_part r ON r."user" = $1 AND r.world = c.world AND r.file = 'rev/' || (c.idx->>'head') || '.json'
+      LEFT JOIN world_part h ON h."user" = $1 AND h.world = c.world AND h.file = 'history.json'
+      LEFT JOIN world_part d ON d."user" = $1 AND d.world = c.world AND d.file = 'draft.json'
+        AND d.version > CASE WHEN jsonb_typeof(c.idx->'draftVersion') = 'number' THEN (c.idx->>'draftVersion')::numeric ELSE 0 END
+      WHERE jsonb_typeof(c.idx->'head') = 'string'`,
+      [this.user],
+    );
   }
 
   async worlds(): Promise<WorldId[]> {
@@ -504,7 +528,7 @@ export async function moveWorldFiles(
     }
     await db.run(
       `INSERT INTO world_part ("user", world, file, bytes, sha256, version, created) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT ("user", world, file) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, version = excluded.version`,
+       ON CONFLICT ("user", world, file) DO UPDATE SET bytes = excluded.bytes, sha256 = excluded.sha256, version = excluded.version, edited = excluded.created`,
       [f.user, f.world, f.file, f.bytes, f.sha256, version, options.now],
     );
     const keptRow = await db.get<{ bytes: Uint8Array }>(

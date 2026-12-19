@@ -6,6 +6,7 @@
 // person. A quest is no level of the tree: its record is the Quests page's, so the detail names it and goes there.
 // It reads everything, secrets included.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { LevelNode, TurnId, WorldKindRow, WorldReply } from "../../../shared/api";
@@ -101,7 +102,7 @@ function Ways(props: { target: DetailTarget; kind: KindTab | null; actions: Deta
         </Button>
       ) : (
         <Button size="sm" onClick={() => actions.onLevel(target.ref)}>
-          In Tree
+          In Hierarchy
         </Button>
       )}
       {kind === "places" ? (
@@ -127,7 +128,7 @@ function Ways(props: { target: DetailTarget; kind: KindTab | null; actions: Deta
 export function DetailView(props: DetailViewProps) {
   const { target, node, kind, actions } = props;
   const { row } = target;
-  const title = node?.name ?? target.name ?? idOf(target.ref);
+  const title = node?.name ?? target.name ?? "Record details";
   const what = node?.what ?? row?.what ?? null;
   const apart = node === null ? [] : node.facts.filter((fact) => !node.values.some((line) => line.key === fact.key));
   const up = node?.parent ?? row?.where ?? null;
@@ -164,7 +165,6 @@ export function DetailView(props: DetailViewProps) {
           </span>
         </div>
         <div class="lre-section-body lre-stack">
-          <code class="lre-id rpe-meta">{target.ref}</code>
           {node?.promise == null ? null : (
             <Banner tone="warn" icon="alert" title="Promised, not yet built">
               <span data-node-promise>
@@ -191,7 +191,7 @@ export function DetailView(props: DetailViewProps) {
       {kind === "quests" ? (
         <p class="rpe-meta" data-quest>A quest's record is kept on the Quests page: its objectives, stages and journal.</p>
       ) : node === null ? (
-        props.loading ? <p class="lre-muted rpe-line">Reading it…</p> : null
+        props.loading ? <Skeleton label="Loading it" /> : null
       ) : (
         <>
           <section class="lre-section" data-section="values">
@@ -223,7 +223,7 @@ export function DetailView(props: DetailViewProps) {
                   <li key={child.ref} class="rpe-entry" data-ref={child.ref}>
                     <div class="lre-spread">
                       <span class="lre-inline rpe-wrap">
-                        <span class="rpe-strong">{child.name ?? idOf(child.ref)}</span>
+                        <span class="rpe-strong">{child.name ?? "Unnamed record"}</span>
                         {child.what === null ? null : <Badge>{child.what}</Badge>}
                       </span>
                       <Button size="sm" onClick={() => props.onOpen({ ref: child.ref, name: child.name, kind: null, row: null })}>

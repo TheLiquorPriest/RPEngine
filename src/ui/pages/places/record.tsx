@@ -3,6 +3,9 @@
 // changed there since, with the beat of each; its features; who and what is here; its ways; who may enter and the doors; its history; and who
 // knows of it. A list a part keeps short says how many it leaves out. Its grid, with everyone and everything on it, is the page's own pane.
 
+import { recordLabel } from "../../records";
+import { Skeleton } from "../../../frontend/skeleton";
+import { wallTime } from "../../../frontend/format";
 import { useState } from "preact/hooks";
 import type { PlaceBase, PlaceFactRow, PlaceRecord } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -11,7 +14,7 @@ import { RecordBindings } from "../../bindings";
 import { replyOf } from "../../client";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, errorWords, when } from "../../words";
+import { counted, errorWords } from "../../words";
 import { GridPane } from "./grid";
 
 /** How many a part leaves out, in words; nothing where it leaves none. */
@@ -27,7 +30,7 @@ export function factMeta(f: PlaceFactRow): string {
     f.precision === null ? null : f.precision,
     f.standing === null ? null : f.standing,
     f.source === null ? null : `from ${f.source}`,
-    f.by === null ? null : `by ${f.by}`,
+    f.by === null ? null : `by ${recordLabel(f.by, "a character")}`,
   ]
     .filter((part): part is string => part !== null)
     .join(" · ");
@@ -46,7 +49,7 @@ function Facts(props: { items: readonly PlaceFactRow[]; onTurn(turn: string): vo
             {f.beat === null ? null : (
               <>
                 {" · the beat: "}
-                {f.beat.text ?? f.beat.id}
+                {f.beat.text ?? "Related story beat"}
                 {f.beat.message === null ? "" : ` (message ${f.beat.message})`}
               </>
             )}{" "}
@@ -63,7 +66,7 @@ function Facts(props: { items: readonly PlaceFactRow[]; onTurn(turn: string): vo
 const BASE_WORDS = (base: PlaceBase): string => {
   if (base.text === null) return "No words stand for the place yet.";
   if (base.world) return `These are the world's own words for it${base.revision === null ? "" : `, at revision ${base.revision}`}; no base was written.`;
-  return `Written ${base.by === null ? "" : `by ${base.by} `}${base.turn === null ? "as your own change after the newest reply" : "in a turn"}.`;
+  return `Written ${base.by === null ? "" : `by ${recordLabel(base.by, "a character")} `}${base.turn === null ? "as your own change after the newest reply" : "in a turn"}.`;
 };
 
 function BasePart(props: { chat: string; record: PlaceRecord; onChanged(): void }) {
@@ -145,7 +148,7 @@ export function PlaceOpen(props: PlaceOpenProps) {
   const r = record.value;
   if (r === null) {
     return record.problem === null ? (
-      <p class="lre-muted rpe-line">Reading the place…</p>
+      <Skeleton label="Loading the place" />
     ) : (
       <Banner tone="neg" icon="alert" title="The place could not be read">
         <span data-problem>{record.problem}</span>
@@ -156,7 +159,7 @@ export function PlaceOpen(props: PlaceOpenProps) {
   return (
     <div class="lre-stack" data-place={r.place}>
       <p class="rpe-line">
-        <Badge>{r.kind}</Badge> {r.made ? <Badge tone="accent" title="Play made it; the world's document does not have it">made in play</Badge> : <Badge>the world's own</Badge>} {r.grid ? <Badge>has a grid</Badge> : null} {r.promise != null ? <Badge tone="warn">promised</Badge> : null} <code class="lre-id">{r.ref}</code>
+        <Badge>{r.kind}</Badge> {r.made ? <Badge tone="accent" title="Play made it; the world's document does not have it">made in play</Badge> : <Badge>the world's own</Badge>} {r.grid ? <Badge>has a grid</Badge> : null} {r.promise != null ? <Badge tone="warn">promised</Badge> : null}
         {r.parent === null ? null : (
           <>
             {" in "}
@@ -179,7 +182,7 @@ export function PlaceOpen(props: PlaceOpenProps) {
           <option value="">at the chat's newest turn</option>
           {(turns.value?.turns ?? []).map((t) => (
             <option key={t.id} value={t.id}>
-              at the turn of {when(t.timings.received)}
+              at the turn of {wallTime(t.timings.received)}
             </option>
           ))}
         </select>
@@ -289,7 +292,7 @@ export function PlaceOpen(props: PlaceOpenProps) {
         <ul class="rpe-plain lre-stack" data-history>
           {r.history.items.map((h) => (
             <li key={h.beat} class="rpe-entry" data-beat={h.beat}>
-              <p class="rpe-line">{h.text ?? h.beat}</p>
+              <p class="rpe-line">{h.text ?? "Story beat"}</p>
               <p class="rpe-meta">
                 {h.message === null ? "not on the chat's path" : `message ${h.message}`}{" "}
                 <Button size="sm" variant="ghost" onClick={() => props.onOpenTurn(h.turn)}>

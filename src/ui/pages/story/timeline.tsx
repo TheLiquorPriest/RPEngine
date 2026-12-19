@@ -2,6 +2,7 @@
 // the prose it stands for (the chat's own messages, read for the page's beats), so the Author's understanding is checked against the chat
 // itself. Each item can be struck, or corrected, as his own change.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useEffect, useState } from "preact/hooks";
 import type { ChatMessageShown, StoryItemRow, StoryTimelineRow } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -30,7 +31,7 @@ export function Prose(props: { row: StoryTimelineRow; messages: ReadonlyMap<stri
         return (
           <li key={m.id} class="lre-stack" data-message={m.number}>
             <span class="rpe-caption">{message === undefined ? `Message ${m.number}` : `Message ${m.number} · ${message.name}${message.hidden === true ? " · hidden" : ""}`}</span>
-            {message === undefined ? <span class="lre-muted rpe-meta">Reading it…</span> : <p class="rpe-pre prose">{message.text}</p>}
+            {message === undefined ? <Skeleton label="Loading message" /> : <p class="rpe-pre prose">{message.text}</p>}
           </li>
         );
       })}
@@ -72,6 +73,7 @@ export function TimelineSection(props: { chat: string; current: { chapter: strin
   const hold = (item: StoryItemRow): void => setChanged((held) => new Map(held).set(item.id, item));
   const actions = {
     busy,
+    onTurn: (turn: string) => app.go({ page: "turns", chat, at: [turn] }),
     onStrike: (ask: StrikeAsk) => {
       if (busy !== null) return;
       setBusy(ask.id);
@@ -106,7 +108,7 @@ export function TimelineSection(props: { chat: string; current: { chapter: strin
           <span>{list.problem}</span>
         </Banner>
       )}
-      {rows.length === 0 && !list.loading && list.problem === null ? (
+      {rows.length === 0 ? list.loading ? <Skeleton label="Loading timeline" /> : list.problem ? null : (
         <p class="lre-muted rpe-line">No chapter, scene or beat is recorded yet.</p>
       ) : (
         <ol class="lre-stack rpe-plain" data-timeline>
@@ -125,7 +127,7 @@ export function TimelineSection(props: { chat: string; current: { chapter: strin
           Later in the chat
         </Button>
       ) : null}
-      <p class="rpe-meta">{counted(rows.length, "item")} read, in the chat's order.</p>
+      {rows.length > 0 && <p class="rpe-meta">{counted(rows.length, "item")} read, in the chat's order.</p>}
     </Section>
   );
 }

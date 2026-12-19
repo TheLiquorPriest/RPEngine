@@ -11,6 +11,8 @@ import type { EditOp } from "../../../src/shared/edit-ops";
 import type { GmView, StateView } from "../../../src/shared/state-view";
 import { createStore } from "../../../src/ui/store";
 import type { GmPageSection, GmSectionView } from "../../../src/ui/kept/gm/section";
+import { rosterEntity } from "../../../src/shared/gm-parts";
+import { section as entities } from "../../../src/ui/kept/gm/people";
 import { section as edits } from "../../../src/ui/kept/gm/edits";
 import { section as routines } from "../../../src/ui/kept/gm/routines";
 import { section as story } from "../../../src/ui/kept/gm/story";
@@ -35,7 +37,7 @@ function button(root: PageElement, text: string): PageElement {
 
 /** Waits, as a person does, until `check` holds. */
 async function until(what: string, check: () => boolean): Promise<void> {
-  for (let tries = 0; tries < 100; tries++) {
+  for (let tries = 0; tries < 250; tries++) {
     await act(() => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 2);
@@ -100,6 +102,41 @@ async function draw(section: GmPageSection, gm: Partial<GmView>, view: Partial<S
   });
   return rig;
 }
+
+test("Entities pages by cursor, resets on search and keeps each person or item reachable", async () => {
+  const rig = await draw(entities, { entities: [], places: [], kinds: [], tiers: [] }, {}, ask => {
+    const second = !!ask.after || !!ask.q;
+    const entity = rosterEntity({ id: second ? "second" : "first", kind: "person", tier: "main", place: null, person: true, name: second ? "Robin" : "Sage" });
+    return { part: "entities", key: "current", value: [entity], next: second ? null : "first" };
+  });
+  const { root, requests } = rig;
+  try {
+    await until("the first page", () => words(root).includes("Sage"));
+    expect(words(root)).toContain("Create Person or Item");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ part: "entities", limit: 50, includeGone: false });
+    await act(() => button(root, "Load more").click());
+    await until("the next page", () => words(root).includes("Robin"));
+    expect(words(root).indexOf("Sage")).toBeLessThan(words(root).indexOf("Robin"));
+    expect(words(root)).toContain("Sage");
+    expect(requests[1]?.after).toBe("first");
+    const search = root.querySelectorAll("input").find(input => input.getAttribute("aria-label") === "Search by name")!;
+    await act(() => {
+      search.value = "Robin";
+      search.dispatchEvent(new PageEvent("input"));
+    });
+    await until("filtered results", () => requests.some(r => r.q === "Robin") && !words(root).includes("Sage") && words(root).includes("Robin"));
+    expect(requests.at(-1)?.after).toBeUndefined();
+    expect(words(root)).not.toContain("Sage");
+    await act(() => button(root, "Things").click());
+    expect(words(root)).not.toContain("Robin");
+    await act(() => button(root, "All").click());
+    expect(words(root)).toContain("Robin");
+  } finally {
+    await act(() => render(null, root as unknown as HTMLElement));
+    root.remove();
+  }
+});
 
 describe("GM → Story", () => {
   const tracks: GmView["tracks"] = [

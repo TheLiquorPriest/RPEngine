@@ -252,8 +252,10 @@ export class WorldStore {
   }
 
   async index(worldId: WorldId, userId: UserId): Promise<WorldIndex | null> {
-    const text = await this.backing.read(userId, checkWorld(worldId), "index.json");
-    const raw = text === null ? null : (JSON.parse(text) as unknown);
+    return WorldStore.indexOf(worldId, await this.backing.read(userId, checkWorld(worldId), "index.json"));
+  }
+  static indexOf(worldId: WorldId, text: string | null): WorldIndex | null {
+    const raw: unknown = text && JSON.parse(text);
     if (!isRecord(raw) || typeof raw.head !== "string") return null;
     const draftVersion = typeof raw.draftVersion === "number" && Number.isSafeInteger(raw.draftVersion) && raw.draftVersion > 0 ? raw.draftVersion : 0;
     return {
@@ -265,11 +267,9 @@ export class WorldStore {
       ...(draftVersion > 0 ? { draftVersion } : {}),
     };
   }
-
   async list(userId: UserId): Promise<WorldIndex[]> {
-    const ids = await this.backing.worlds(userId);
     const out: WorldIndex[] = [];
-    for (const id of ids) {
+    for (const id of await this.backing.worlds(userId)) {
       const index = await this.index(id, userId);
       if (index) out.push(index);
     }

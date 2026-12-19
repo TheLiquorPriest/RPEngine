@@ -53,6 +53,7 @@ export const calls: CallFile = {
     const { client } = ctx;
     switch (request.op) {
       case "list":
+        if (request.picks) return (await client.call("GET /api/v1/chats/:chat/gm/things/picks", { chat }, { query: realityOf(ctx) })) as unknown as Body;
         return (await client.call("GET /api/v1/chats/:chat/gm/things", { chat }, { query: realityOf(ctx) })) as unknown as Body;
       case "types": {
         const catalog = (await client.call("GET /api/v1/chats/:chat/things/types", { chat })) as unknown as { types: NonNullable<Body["types"]> };

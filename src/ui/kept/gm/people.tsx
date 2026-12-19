@@ -1,15 +1,17 @@
-// GM → People (plan §14, the GM view; DESIGN §7, §8): everyone and everything in the chat's world, secrets and the removed included,
-// found by a search and a kind; what the player claimed into being, to find and remove; Spawn; and one opened (the page's address
+// GM → Entities (plan §14, the GM view; DESIGN §7, §8): everyone and everything in the chat's world, secrets and the removed included,
+// found by a search and a kind; what the player claimed into being, to find and remove; Create Person or Item; and one opened (the page's address
 // names it) on its own page (`EntityPage`): its fields, sheet, place, relations, simulation, life, classes and tags, and Remove or
 // Restore, each Save one edit with its Undo.
 
-import { useEffect, useState } from "preact/hooks";
-import { Banner, Button, Disclosure, Empty, Field, List, ListRow, SearchField, Section, Seg, type SegOption } from "../../../frontend/components";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Banner, Button, Disclosure, Field, List, ListRow, SearchField, Section, Seg, type SegOption } from "../../../frontend/components";
 import { claimedThings, findEntities, nameOf } from "../../../frontend/gm/editor";
 import { EntityBadges, EntityPage } from "../../../frontend/gm/entity";
-import { thinEntity } from "../../../frontend/gm/parts";
+import { useApp } from "../../../frontend/app";
+import { useGmParts } from "../../../frontend/gm/use-gm-parts";
+import { Skeleton } from "../../../frontend/skeleton";
+import { usePaged, useRead } from "../../reading";
 import { SpawnSection } from "../../../frontend/gm/spawn";
-import { GM_ROSTER } from "../../../shared/gm-parts";
 import type { GmEntity } from "../../../shared/state-view";
 import type { GmPageSection, GmSectionView } from "./section";
 
@@ -19,23 +21,69 @@ type Who = "people" | "things" | "all";
 const WHO: readonly SegOption<Who>[] = [
   { value: "people", label: "People" },
   { value: "things", label: "Things" },
-  { value: "all", label: "Everyone and everything" },
+  { value: "all", label: "All" },
 ];
 
-/** One opened by the address: its full entry asked for while it shows, Loading… until it lands. */
-function Opened(props: GmSectionView & { entity: string }) {
+/** Unkeyed reads are slim. Only an opened entity gets a full entry. */
+function useRoster(props: GmSectionView, query: string, kind: string, includeGone: boolean, searchOnly = false) {
+  const app = useApp();
+  const [q, search] = useState(query.trim());
+  useEffect(() => {
+    if (query.trim() === q) return;
+    const timer = setTimeout(() => search(query.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [query, q]);
+  const paging = useRef(false);
+  const page = usePaged(searchOnly && !q ? null : async after => {
+    paging.current = after !== undefined;
+    const reply = await app.request({ type: "lre.gm.part", chatId: props.chat, part: "entities",
+      limit: 50, after, includeGone, q, kind: kind || undefined });
+    if (!reply || reply.same || reply.part !== "entities" || !("next" in reply) ||
+        (reply.next !== null && typeof reply.next !== "string")) throw Error("Could not load entities.");
+    // Keep the visible rows in place when the next slice arrives.
+    return { items: findEntities(reply.value, q, ""), next: reply.next };
+  }, [props.chat, props.editor.reloadKey, q, kind, includeGone]);
+  return { ...page, retry: paging.current ? page.older : page.again, loading: page.loading || query.trim() !== q };
+}
+
+function More({ page }: { page: ReturnType<typeof useRoster> }) {
+  if (page.loading) return <Skeleton label="Loading entities" />;
+  if (page.problem) return <Banner tone="warn" title={page.problem} actions={<Button onClick={page.retry}>Retry</Button>} />;
+  return page.more ? <Button onClick={page.older}>Load more</Button> : null;
+}
+
+/** The editor's reference pickers can reach entities beyond the list's current page. */
+function Opened(props: GmSectionView & { entity: string; loaded: readonly GmEntity[] }) {
+  const app = useApp();
   const { editor, entity: id } = props;
-  useEffect(() => editor.need({ entities: [id] }), [id]);
-  const entity = editor.gm.entities.find((e) => e.id === id);
-  if (entity === undefined) {
-    return (
-      <Banner tone="warn" icon="alert" title="Not in this chat's world" actions={<Button onClick={() => props.open(null)}>Back to People</Button>}>
-        <span>{`Nothing in this chat's world has the id ${id}.`}</span>
-      </Banner>
-    );
+  const [query, setQuery] = useState("");
+  const choices = useRoster(props, query, "", false, true);
+  const detail = useGmParts(app, props.chat, true, ["lifeStates", "domains", "classifications", "relationTypes"], editor.reloadKey, "idle");
+  const read = useRead(async () => {
+    const reply = await app.request({ type: "lre.gm.part", chatId: props.chat, part: "entities", ids: [id] });
+    if (!reply || reply.same || reply.part !== "entities") throw Error("Could not load this entry.");
+    return reply.value.find(e => e.id === id) ?? null;
+  }, [props.chat, id, editor.reloadKey]);
+  const entity = read.value;
+  if (!entity) {
+    if (read.loading) return <Skeleton label="Loading entry" />;
+    return <Banner tone="warn" title={read.problem ?? "This entry is no longer in the world."}
+      actions={<Button onClick={() => props.open(null)}>Back to Entities</Button>} />;
   }
-  if (thinEntity(entity)) return <Empty icon="hourglass">{`Reading ${entity.name}…`}</Empty>;
-  return <EntityPage key={entity.id} entity={entity} editor={editor} onBack={() => props.open(null)} />;
+  if (!detail.gm) return <Skeleton label="Loading editor choices" />;
+  const { lifeStates, domains, classifications, relationTypes } = detail.gm;
+  const entries = new Map([...props.loaded, ...choices.items, entity].map(e => [e.id, e]));
+  const gm = { ...editor.gm, lifeStates, domains, classifications, relationTypes, entities: Array.from(entries.values()) };
+  return (
+    <div class="lre-stack">
+      <Disclosure summary="Find more people or items for the editor">
+        <SearchField label="Search for choices" value={query} onInput={setQuery} />
+        {query && !choices.loading && <p class="lre-field-help">{choices.items.length} matches added to the fields below.</p>}
+        <More page={choices} />
+      </Disclosure>
+      <EntityPage entity={entity} editor={{ ...editor, gm }} onBack={() => props.open(null)} />
+    </div>
+  );
 }
 
 /** Where one is, as a row says it: one who travelled from this reality is away from where they stood (the row's badge names the reality they went to), else held, at a place, or nowhere. */
@@ -47,20 +95,22 @@ function whereOf(props: GmSectionView, entity: GmEntity): string {
 }
 
 function People(props: GmSectionView) {
-  const { editor } = props;
+  const [gone, setGone] = useState(false);
   const [query, setQuery] = useState("");
   const [who, setWho] = useState<Who>("people");
   const [kind, setKind] = useState("");
-  if (props.id !== null) return <Opened {...props} entity={props.id} />;
+  const page = useRoster(props, query, kind, gone);
+  const loaded = [...page.items, ...props.editor.gm.entities.filter(e => !page.items.some(row => row.id === e.id))];
+  if (props.id !== null) return <Opened key={props.id} {...props} entity={props.id} loaded={loaded} />;
+  const editor = { ...props.editor, gm: { ...props.editor.gm, entities: loaded } };
   const label = (id: string): string => editor.gm.kinds.find((k) => k.id === id)?.label ?? id;
   const tier = (id: string): string => editor.gm.tiers.find((t) => t.id === id)?.label ?? id;
-  const group = editor.gm.entities.filter((e) => who === "all" || e.person === (who === "people"));
-  const kinds = [...new Set(group.map((e) => e.kind))].sort((a, b) => label(a).localeCompare(label(b)));
-  const found = findEntities(group, query, kinds.includes(kind) ? kind : "");
-  const claimed = claimedThings(editor.gm);
+  const found = page.items.filter((e) => who === "all" || e.person === (who === "people"));
+  const kinds = editor.gm.kinds.map(k => k.id).sort((a, b) => label(a).localeCompare(label(b)));
+  const claimed = claimedThings({ ...editor.gm, entities: [...page.items] });
   return (
     <div class="lre-stack" data-lre-gm-people>
-      <Disclosure summary="Spawn someone or something">
+      <Disclosure summary="Create Person or Item">
         <SpawnSection
           editor={editor}
           spawned={(name) => {
@@ -80,9 +130,9 @@ function People(props: GmSectionView) {
           </List>
         </Section>
       )}
-      <Section title="Everyone in the world">
+      <Section title="World directory">
         <Seg<Who> label="Show" value={who} options={WHO} onChange={setWho} />
-        <SearchField label="Search by name" placeholder="Search by name" value={query} status={`${found.length} found`} onInput={setQuery} />
+        <SearchField label="Search by name" placeholder="Search by name" value={query} status={page.loading ? undefined : `${found.length} shown`} onInput={setQuery} />
         <Field label="Kind">
           <select class="lre-input" aria-label="Kind" value={kinds.includes(kind) ? kind : ""} onChange={(event) => setKind(event.currentTarget.value)}>
             <option value="">Every kind</option>
@@ -93,15 +143,19 @@ function People(props: GmSectionView) {
             ))}
           </select>
         </Field>
-        {found.length === 0 ? (
-          <p class="lre-gm-none">{query.trim() === "" ? "None." : "Nothing by that name."}</p>
+        <label class="lre-inline">
+          <input type="checkbox" checked={gone} onChange={event => setGone(event.currentTarget.checked)} /> Include removed
+        </label>
+        {found.length === 0 ? page.loading || page.problem ? null : (
+          <p class="lre-gm-none">{page.more ? "No matches on these pages yet." : "No matching entries."}</p>
         ) : (
           <List>
             {found.map((e) => (
-              <ListRow key={e.id} row={e.id} id={e.id} title={e.name} subtitle={`${label(e.kind)} · ${tier(e.tier)} · ${whereOf(props, e)}`} badge={<EntityBadges entity={e} />} chevron onClick={() => props.open(e.id)} />
+              <ListRow key={e.id} row={e.id} id={e.id} title={e.name} subtitle={`${label(e.kind)} · ${tier(e.tier)} · ${whereOf({ ...props, editor }, e)}`} badge={<EntityBadges entity={e} />} chevron onClick={() => props.open(e.id)} />
             ))}
           </List>
         )}
+        <More page={page} />
       </Section>
     </div>
   );
@@ -109,8 +163,8 @@ function People(props: GmSectionView) {
 
 export const section: GmPageSection = {
   id: "people",
-  title: "People",
+  title: "Entities",
   order: 10,
-  parts: [GM_ROSTER, "kinds", "tiers", "lifeStates", "domains", "classifications", "places", "relationTypes"],
+  parts: ["kinds", "tiers", "places"],
   component: People,
 };

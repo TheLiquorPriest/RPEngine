@@ -5,10 +5,43 @@ import { describe, expect, test } from "bun:test";
 import type { MapPieceShown, PlaceRow, TreeHook } from "../../src/shared/api";
 import { namesRecord } from "../../src/ui/bindings";
 import { legendWords, scaleWords, standing } from "../../src/ui/pages/places/grid";
-import { placeMatches } from "../../src/ui/pages/places";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import type { LiveListener } from "../../src/ui/client";
+import { openPage } from "./kept/dom";
+import { PlacesPage, placeMatches } from "../../src/ui/pages/places";
 import { hookStanding, timeoutOf } from "../../src/ui/pages/rules/hooks";
 
 const piece = (id: string, square: number[], over: Partial<MapPieceShown> = {}): MapPieceShown => ({ id, name: id, kind: "person", square, ...over });
+
+test("Places waits for the chat once, shows a skeleton, then reports a confirmed empty page", async () => {
+  const page = openPage();
+  const root = page.document.createElement("div") as unknown as HTMLElement;
+  const answer = Promise.withResolvers<{ items: PlaceRow[]; next: null }>();
+  let reads = 0;
+  let listener: LiveListener;
+  const app = { client: {
+    follow(_: string, live: LiveListener) { listener = live; return () => {}; },
+    call() { reads++; return answer.promise; },
+  } } as unknown as UiApp;
+  try {
+    await act(() => render(h(AppContext.Provider, { value: app }, h(PlacesPage, { chat: "port", at: undefined })), root));
+    expect(reads).toBe(0);
+    await act(() => listener.reset());
+    expect(reads).toBe(1);
+    expect(root.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(root.textContent).not.toMatch(/0 places|No places yet|Reading/i);
+    await act(async () => { answer.resolve({ items: [], next: null }); await answer.promise; });
+    expect(root.textContent).toContain("No places yet");
+    expect(root.querySelector('[aria-busy="true"]')).toBeNull();
+    await act(() => listener.reset());
+    expect(reads).toBe(2);
+  } finally {
+    await act(() => render(null, root));
+    page.close();
+  }
+});
 
 describe("a place's grid", () => {
   test("a piece covering two squares by two stands on each, and who shares a square is listed together", () => {

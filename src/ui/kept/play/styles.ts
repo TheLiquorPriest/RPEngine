@@ -24,7 +24,7 @@ import { VISUAL_EDITORS_CSS } from "../../../frontend/styles/visual-editors";
 
 /**
  * The page's own: the column Play is drawn in, with no gutter for chat heads (today's drawer measures
- * them; these pages have none), and the HUD strip as a bar across the top rather than a floating pill:
+ * them; these pages have none), and world details and activity in the scene card:
  * where the page is narrower than its values (the drawer, whatever the window's width), they wrap to
  * another line instead of running into each other. In the web shell Play's sticky bars keep clear of
  * the shell's own: the sub-tabs below its top bar, one tap high and padded above and below, and at its
@@ -33,6 +33,8 @@ import { VISUAL_EDITORS_CSS } from "../../../frontend/styles/visual-editors";
 const OWN_CSS = `
 .rpe-play,.rpe-play-body{--lre-gutter-l:0px;--lre-gutter-r:0px;flex:1;display:flex;flex-direction:column;gap:var(--lre-s3);min-width:0}
 .rpe-play-hud{display:flex;min-width:0}
+.lre-play-scene>.rpe-play-hud{align-items:center;gap:var(--lre-s2);flex-wrap:wrap}
+.lre-play-scene>.rpe-play-hud>.lre-hud{background:none;border:0;justify-content:flex-end;padding:0;min-height:var(--lre-tap)}
 .rpe-play-hud>.lre-hud{flex:1;flex-wrap:wrap;min-width:0;min-height:var(--lre-tap-lg);height:auto;border-radius:var(--lre-r-xl);box-shadow:none}
 .rpe-play-hud>.lre-hud>*{flex:none;max-width:100%}
 .rpe-play-hud>.lre-hud>button{white-space:normal;text-align:left}

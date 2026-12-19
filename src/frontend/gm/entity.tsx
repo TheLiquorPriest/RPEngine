@@ -1,4 +1,4 @@
-// GM → People → one entity (DESIGN §7, §8), a person or a thing as the GM edits it whole (a thing's own
+// GM → Entities → one entry (DESIGN §7, §8), a person or a thing as the GM edits it whole (a thing's own
 // page is the World page's things browser, ITEMS-SPEC §10.2): its fields as its kind types them (references
 // picked by name, bounds, locks, worked-out values read-only), its designed sheet, where it is and
 // what holds it, its relations, how deeply it is simulated, its life state and who knows it, its
@@ -506,7 +506,7 @@ export function Life(props: { entity: GmEntity; editor: Editor }) {
   const op = lifeEditOp(entity, to, tell);
   const name = (id: string): string => {
     const known = editor.gm.entities.find((e) => e.id === id);
-    return known?.pov ? "You" : (known?.name ?? id);
+    return known?.pov ? "You" : (known?.name ?? "Another character");
   };
   const others = editor.gm.entities.filter((e) => e.id !== entity.id && !e.gone && !tell.includes(e.id));
   const { everyone, aware, unaware } = entity.life;
@@ -586,7 +586,7 @@ export function EntityPage(props: { entity: GmEntity; editor: Editor; onBack(): 
           <IdText id={entity.id} />
         </>
       }
-      backLabel="People"
+      backLabel="Entities"
       onBack={props.onBack}
     >
       <div class="lre-gm-entity" data-lre-gm-entity={entity.id}>

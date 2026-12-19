@@ -57,13 +57,17 @@ const SECOND = await recordedView({ at: LATER });
 const NOT_SERVED = "RPE does not play this from a panel yet.";
 
 describe("the Play page", () => {
-  test("mounts on the chat's state: today's HUD with its values on top, and a panel for every pack the state holds, each through its pack's own component", async () => {
+  test("mounts on the chat's state: one scene card with the player's values, and a panel for every pack the state holds, each through its pack's own component", async () => {
     const rpe = recordedRpe(CHAT, FIRST);
     rpe.answer = (_route, message) => refused(message.reqId, NOT_SERVED);
     const root = await open(rpe, handTimers());
     await until("the HUD", () => root.querySelector(".rpe-play-hud .lre-hud") !== null);
-    const hud = words(root.querySelector(".lre-hud"));
-    for (const value of hudValues(FIRST)) expect(hud).toContain(value);
+    const scene = words(root.querySelector(".lre-play-scene"));
+    expect(scene).toContain("Player Lens");
+    for (const value of hudValues(FIRST)) {
+      expect(scene.split(value)).toHaveLength(2);
+      expect(words(root.querySelector(".lre-hud"))).not.toContain(value);
+    }
 
     const shown = new Set<string>();
     const look = (): void => {
@@ -98,11 +102,11 @@ describe("the Play page", () => {
     const root = await open(rpe, handTimers());
     const [time] = hudValues(FIRST);
     const [later] = hudValues(SECOND);
-    await until("the first state's time", () => words(root.querySelector(".lre-hud")).includes(time as string));
+    await until("the first state's time", () => words(root.querySelector(".lre-play-scene")).includes(time as string));
     rpe.state = SECOND;
     rpe.publish([{ kind: "state", data: {} }]);
-    await until("the newer state's time", () => words(root.querySelector(".lre-hud")).includes(later as string));
-    expect(words(root.querySelector(".lre-hud"))).not.toContain(time as string);
+    await until("the newer state's time", () => words(root.querySelector(".lre-play-scene")).includes(later as string));
+    expect(words(root.querySelector(".lre-play-scene"))).not.toContain(time as string);
     await leave(root);
   });
 

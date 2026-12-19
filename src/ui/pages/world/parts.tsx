@@ -2,6 +2,7 @@
 // the change that last wrote it, the facts recorded under a value's key beside it (never in its place), and
 // the slots the page fills with what has state of its own (a value's history and edit, a level's systems).
 
+import { recordLabel } from "../../records";
 import type { ComponentChildren } from "preact";
 import type { LevelFact, LevelKind, LevelMark, LevelNode, LevelValue } from "../../../shared/api";
 import { Badge, Button, Row } from "../../../frontend/components";
@@ -19,7 +20,7 @@ export function markWords(mark: Pick<LevelMark, "n" | "precision" | "standing" |
 /** Where a value comes from, and the change that last wrote it. */
 function sourceWords(line: LevelValue): string {
   const { from } = line;
-  const where = from?.system !== undefined ? `kept by the ${from.system} system` : from?.ref !== undefined ? `inherited from ${from.name ?? from.ref}` : "its own";
+  const where = from?.system !== undefined ? `kept by the ${from.system} system` : from?.ref !== undefined ? `inherited from ${from.name ?? "a parent record"}` : "its own";
   return line.mark === undefined ? where : `${where}; ${markWords(line.mark)}`;
 }
 
@@ -40,7 +41,7 @@ export function FactLine(props: { fact: LevelFact; below?: ComponentChildren }) 
   return (
     <div class="lre-stack" data-fact={fact.id}>
       <p class="rpe-line rpe-fact">
-        <Badge tone="gm">fact</Badge> {fact.key}: {fact.value} <span class="rpe-meta">({fact.by === null ? markWords(fact) : `${markWords(fact)}, by ${fact.by}`})</span>
+        <Badge tone="gm">fact</Badge> {fact.key}: {fact.value} <span class="rpe-meta">({fact.by === null ? markWords(fact) : `${markWords(fact)}, by ${recordLabel(fact.by, "a character")}`})</span>
       </p>
       {props.below}
     </div>
@@ -101,7 +102,6 @@ function NodeBox(props: { node: LevelNode; root: boolean; hidden: number; slots:
         </span>
       </div>
       <div class="lre-section-body">
-        <code class="lre-id rpe-meta">{node.ref}</code>
         <ReflectionLine node={node} />
         {node.values.length === 0 ? null : (
           <div>
@@ -162,7 +162,7 @@ export function AwayFrom(props: { levels: readonly LevelNode[]; onOpen(ref: stri
       {props.levels.map((level) => (
         <div key={level.ref} class="lre-spread" data-away={level.ref}>
           <span class="lre-inline rpe-wrap">
-            <span class="rpe-strong">{level.name ?? level.ref}</span>
+            <span class="rpe-strong">{level.name ?? "Unnamed record"}</span>
             <Badge tone="warn">{`away in ${level.away ?? ""}`}</Badge>
           </span>
           <Button size="sm" variant="ghost" onClick={() => props.onOpen(level.ref)}>

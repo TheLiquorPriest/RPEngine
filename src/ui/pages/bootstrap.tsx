@@ -1,4 +1,4 @@
-// The bootstrap (plan §12) as the pages offer it. On a chat's Story page: the six facts of "done
+// The bootstrap (plan §12) as the pages offer it. On a chat's Story page: the record health summary of "done
 // enough" as the route gives them, each with its counts, or "not known" in the page's words for why;
 // no verdict on any of them, since whether the record is done enough is the bootstrap skill's to say;
 // the start as it stands before any press (whether the skill is in force, the token limit at which a
@@ -11,6 +11,8 @@
 // of them, with which started and which were refused, and why. Nothing starts by itself, and nothing
 // polls: the pages read again when the live view says a job changed.
 
+import { Skeleton } from "../../frontend/skeleton";
+import { wallTime } from "../../frontend/format";
 import { useCatalogRevision, useRpeDaemon } from "../rph/use-rpe-daemon";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -19,14 +21,14 @@ import { type UiApp, useApp } from "../app";
 import { Badge, Banner, Button, Row, Section } from "../../frontend/components";
 import type { RpeClient } from "../client";
 import { Written } from "../markdown";
-import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords, when } from "../words";
+import { counted, errorWords, limitCount, limitName, num, tokenWords, usageCostWords } from "../words";
 import { numberWords } from "./settings/model";
 import { useSettingView } from "./settings/names";
 import { JOB_STATE_WORDS } from "./jobs";
 import type { JobRef } from "./jobs/follow";
 import { RphChatDesk } from "../rph/desk";
 import { logAt } from "./runtime/logs";
-import { ChatLabel, type ChatNames, NO_NAMES, useChatNames } from "./chat-names";
+import { ChatName, type ChatNames, NO_NAMES, useChatNames } from "./chat-names";
 
 /** What he asks of a start: how much to relive (null: as the skill decides), and his own token limit for the job (null: the setting's). */
 export interface StartChoice {
@@ -79,10 +81,12 @@ export function readBootstrap(client: Pick<RpeClient, "call">, chat: string, onC
     shown = { ...shown, ...next };
     onChange(shown);
   };
+  let latest = 0;
   const read = (): void => {
+    const mine = ++latest;
     Promise.all([client.call("GET /api/v1/chats/:chat/bootstrap", { chat }), client.call("GET /api/v1/chats/:chat/bootstrap/jobs", { chat }, { query: {} })]).then(
-      ([answer, page]) => show({ chat: answer, jobs: page.items, next: page.next, loading: false, problem: null }),
-      (error: unknown) => show({ loading: false, problem: errorWords(error) }),
+      ([answer, page]) => { if (mine === latest) show({ chat: answer, jobs: page.items, next: page.next, loading: false, problem: null }); },
+      (error: unknown) => { if (mine === latest) show({ loading: false, problem: errorWords(error) }); },
     );
   };
   read();
@@ -206,11 +210,12 @@ function openLog(app: UiApp, chat: string, job?: string): void {
   app.go({ page: "runtime", chat, at: logAt(job === undefined ? { chat, level: "warn" } : { chat, job }) });
 }
 
-/** The six facts, each with its counts or why it is not known; none says whether it holds. One whose records could not be read leads to RPE's log (`onLog`), where the failure is. */
+/** Record health summary, each with its counts or why it is not known; none says whether it holds. One whose records could not be read leads to RPE's log (`onLog`), where the failure is. */
 export function FactsView(props: { facts: DoneEnoughShown; onLog?(): void }) {
   const { onLog } = props;
   return (
     <div class="lre-stack" data-facts="true">
+      <h3 class="lre-section-title">Record Health Summary</h3>
       {factLines(props.facts).map(({ id, title, fact, lines }) => (
         <div key={id} class="lre-stack" data-fact={id}>
           <Row k={title} v={fact.known ? null : <Badge>not known</Badge>} />
@@ -244,12 +249,12 @@ function JobLine(props: { job: BootstrapJobShown; onOpen(): void }) {
   return (
     <li class="rpe-entry lre-stack" data-job={job.id}>
       <div class="lre-inline rpe-wrap">
-        <Button size="sm" onClick={props.onOpen}>Open in Studio · {job.id}</Button>
+        <Button size="sm" onClick={props.onOpen}>Open in Studio</Button>
         {state === null ? <Badge>no longer held by the harness</Badge> : <Badge tone={state.tone}>{state.words}</Badge>}
       </div>
       <span class="rpe-meta">
         Relive: {job.relive ?? "as the skill decides"} · asks you at {num(job.tokenLimit)} tokens sent and written
-        {view === null ? "" : ` · started ${when(view.started)}${view.ended === undefined ? "" : `, ended ${when(view.ended)}`} · ${tokenWords(view.usage)}${view.usage.calls > 0 || view.usage.cost !== undefined ? ` · ${usageCostWords(view.usage)}` : ""}`}
+        {view === null ? "" : ` · started ${wallTime(view.started)}${view.ended === undefined ? "" : `, ended ${wallTime(view.ended)}`} · ${tokenWords(view.usage)}${view.usage.calls > 0 || view.usage.cost !== undefined ? ` · ${usageCostWords(view.usage)}` : ""}`}
       </span>
       {view?.limit === undefined ? null : (
         <span class="rpe-meta">
@@ -331,7 +336,7 @@ export function StartForm(props: { start: BootstrapStartShown; underWay: readonl
       {limit === undefined ? <p class="rpe-meta">A token limit is a whole number above 0.</p> : null}
       {underWay.length === 0 ? null : (
         <p class="rpe-meta">
-          Under way already: {underWay.map((j) => `job ${j.id}, ${j.view === null ? "not held" : JOB_STATE_WORDS[j.view.state].words}`).join("; ")}. Another start begins a second job beside it.
+          Under way already: {underWay.map((j) => `${j.view === null ? "not held" : JOB_STATE_WORDS[j.view.state].words}`).join("; ")}. Another start begins a second job beside it.
         </p>
       )}
       {asked === undefined ? (
@@ -367,7 +372,7 @@ export function StartForm(props: { start: BootstrapStartShown; underWay: readonl
   );
 }
 
-/** A job held at its token limit: what it reached and spent and how that is counted, what its agent last wrote, the six facts now, and his two answers. Given for the Jobs page and the Migration page too. */
+/** A job held at its token limit: what it reached and spent and how that is counted, what its agent last wrote, the record health summary now, and his two answers. Given for the Jobs page and the Migration page too. */
 export function QuestionView(props: { question: BootstrapQuestion; chat: string; busy: boolean; onAnswer(word: AnswerWord): void }) {
   const { question: q } = props;
   const app = useApp();
@@ -375,7 +380,7 @@ export function QuestionView(props: { question: BootstrapQuestion; chat: string;
   const more = wholeOf(typed);
   return (
     <div class="lre-stack" data-question={q.job}>
-      <Banner tone="warn" icon="alert" title={`Job ${q.job} reached its limit and waits for your word`}>
+      <Banner tone="warn" icon="alert" title={"This job reached its limit and needs your decision"}>
         <span>
           It asked at {num(q.at)} tokens, having counted {num(q.tokens)} (tokens sent and written by all its agents, a cached token as {q.cachedWeight} of one). Spent: {tokenWords(q.usage)}{q.usage.calls > 0 || q.usage.cost !== undefined ? ` · ${usageCostWords(q.usage)}` : ""}.
         </span>
@@ -414,7 +419,7 @@ export interface BootstrapViewProps {
   onOlder(): void;
 }
 
-/** The chat's bootstrap: the six facts, the start, the questions of jobs that wait, and its jobs a page at a time. */
+/** The chat's bootstrap: the record health summary, the start, the questions of jobs that wait, and its jobs a page at a time. */
 export function BootstrapView(props: BootstrapViewProps) {
   const { shown } = props;
   const app = useApp();
@@ -425,7 +430,7 @@ export function BootstrapView(props: BootstrapViewProps) {
   useEffect(() => open(undefined), [shown.started?.id, answer?.chat]);
   return (
     <Section id="bootstrap" title="Bootstrap">
-      <p class="rpe-meta">A job the Author leads, to build this chat's record from its past. The six facts say how far the record stands; nothing starts one but you.</p>
+      <p class="rpe-meta">The Author can build a story record from this chat’s history. You decide when to start.</p>
       {shown.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The bootstrap could not be read">
           <span>{shown.problem}</span>
@@ -439,7 +444,7 @@ export function BootstrapView(props: BootstrapViewProps) {
       {active && <BootstrapDesk job={active} />}
       {answer === null ? (
         shown.loading ? (
-          <p class="lre-muted rpe-line">Reading the six facts…</p>
+          <Skeleton label="Loading the record health summary" />
         ) : null
       ) : (
         <>
@@ -487,7 +492,7 @@ function CarriedChat(props: { studio(job: JobRef): void; item: CarriedBootstrap;
   return (
     <li class="rpe-entry lre-stack" data-carried={item.chat}>
       <div class="lre-inline rpe-wrap">
-        <ChatLabel chat={item.chat} name={props.name} {...(props.onOpen === undefined ? {} : { onOpen: props.onOpen })} />
+        <ChatName chat={item.chat} name={props.name && props.name !== item.chat ? props.name : "Untitled chat"} {...(props.onOpen === undefined ? {} : { onOpen: props.onOpen })} />
         <Badge>{CARRIED_WORDS[item.state]}</Badge>
         {item.job && <Button size="sm" onClick={() => props.studio(bootstrapJob(item.chat, item.job!))}>Open in Studio</Button>}
         {item.job?.view?.limit === undefined ? null : <span class="rpe-meta">{`ended at its limit on ${limitName(item.job.view.limit)}`}</span>}
@@ -495,7 +500,7 @@ function CarriedChat(props: { studio(job: JobRef): void; item: CarriedBootstrap;
       {item.job?.view?.report === undefined ? null : <Written text={item.job.view.report} />}
       {item.question === null ? null : <QuestionView question={item.question} chat={item.chat} busy={props.busy} onAnswer={(word) => props.onAnswer(item.question!.job, word)} />}
       {open ? (
-        <StartForm start={item.start} underWay={underWay} busy={props.busy} label={`Start a bootstrap job for ${props.name ?? item.chat}`} chat={item.chat} onStart={props.onStart} />
+        <StartForm start={item.start} underWay={underWay} busy={props.busy} label={`Start a bootstrap job for ${props.name ?? "this chat"}`} chat={item.chat} onStart={props.onStart} />
       ) : (
         <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
           Start one for this chat
@@ -545,7 +550,7 @@ export function CarriedOffer() {
     set({ busy: true, said: null, followed: null });
     app.client.call("POST /api/v1/chats/:chat/bootstrap", { chat }, { body: startBody(choice) }).then(
       (job) => {
-        set({ busy: false, followed: { id: job.id, chat, view: job }, said: `Started job ${job.id} for ${names(chat) ?? chat}.` });
+        set({ busy: false, followed: { id: job.id, chat, view: job }, said: `Started a job for ${names(chat) ?? "this chat"}.` });
         setStamp((n) => n + 1);
       },
       (error: unknown) => set({ busy: false, said: errorWords(error) }),
@@ -583,7 +588,7 @@ export function OfferView(props: { shown: OfferShown; names?: ChatNames; open?(c
   const active = picked ?? shown.followed;
   const first = shown.items[0];
   let body: ComponentChildren;
-  if (shown.loading) body = <p class="lre-muted rpe-line">Reading the carried chats…</p>;
+  if (shown.loading) body = <Skeleton label="Loading the carried chats" />;
   else if (shown.items.length === 0) body = <p class="lre-muted rpe-line">The last migration carried no chat.</p>;
   else
     body = (
@@ -615,11 +620,11 @@ export function OfferView(props: { shown: OfferShown; names?: ChatNames; open?(c
         <div class="lre-stack" data-batch="true">
           <span class="rpe-caption">Started ({shown.batch.started.length})</span>
           {shown.batch.started.map((s) => (
-            <Row key={s.chat} k={<ChatLabel chat={s.chat} name={names(s.chat)} {...(props.open === undefined ? {} : { onOpen: props.open })} />} v={`job ${s.job.id}, ${JOB_STATE_WORDS[shown.items.find((i) => i.chat === s.chat && i.job?.id === s.job.id)?.job?.view?.state ?? s.job.state].words}`} />
+            <Row key={s.chat} k={<ChatName chat={s.chat} name={names(s.chat) ?? "Untitled chat"} {...(props.open === undefined ? {} : { onOpen: props.open })} />} v={`${JOB_STATE_WORDS[shown.items.find((i) => i.chat === s.chat && i.job?.id === s.job.id)?.job?.view?.state ?? s.job.state].words}`} />
           ))}
           <span class="rpe-caption">Refused ({shown.batch.refused.length})</span>
           {shown.batch.refused.map((r) => (
-            <Row key={r.chat} k={<ChatLabel chat={r.chat} name={names(r.chat)} {...(props.open === undefined ? {} : { onOpen: props.open })} />} v={r.why} />
+            <Row key={r.chat} k={<ChatName chat={r.chat} name={names(r.chat) ?? "Untitled chat"} {...(props.open === undefined ? {} : { onOpen: props.open })} />} v={r.why} />
           ))}
         </div>
       )}

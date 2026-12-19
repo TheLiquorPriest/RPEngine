@@ -186,6 +186,7 @@ export function keptApp(deps: KeptDeps): Kept {
       for (const event of events) transport.live(event);
     },
     picked,
+    deps.mode,
   );
   stops.push(() => state.stop());
   const client = new KeptClient(transport, { timers: clock }, state);

@@ -3,6 +3,7 @@
 // words; where the grid comes from, and, for one that is the chat's own, "Keep in the world", which copies it into the world's draft. A person or
 // thing picked and then a square tapped moves it there: a correction of his own, applied at once, with its Undo.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useState } from "preact/hooks";
 import type { JsonValue, MapGridReply, MapKept, MapPieceShown, MapWrote } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -174,7 +175,7 @@ export function GridPane(props: { chat: string; place: string; turn: string | nu
       </Banner>
     );
   }
-  if (g === null) return <p class="lre-muted rpe-line">Reading its grid…</p>;
+  if (g === null) return <Skeleton label="Loading its grid" />;
   return (
     <div class="lre-stack" data-grid={g.grid}>
       <p class="rpe-line" data-grid-from>
@@ -233,10 +234,10 @@ export function GridPane(props: { chat: string; place: string; turn: string | nu
       {kept === null ? null : (
         <Banner tone="info" icon="check" title={kept.draft.written ? `Kept in the world's draft, version ${kept.draft.version}` : "Nothing was written to the world's draft"}>
           <span data-kept>
-            {kept.kept.maps.length === 0 ? "" : `Maps kept: ${kept.kept.maps.join(", ")}. `}
-            {kept.kept.places.length === 0 ? "" : `Places kept: ${kept.kept.places.join(", ")}. `}
-            {kept.kept.paths.length === 0 ? "" : `Paths kept: ${kept.kept.paths.join(", ")}. `}
-            {kept.skipped.length === 0 ? "" : `Left: ${kept.skipped.map((s) => `${s.id} (${s.code === "not_changed" ? "the chat did not change it" : s.code === "in_draft_already" ? "the draft has it already" : "it has no map"})`).join(", ")}.`}
+            {kept.kept.maps.length === 0 ? "" : `Maps kept: ${kept.kept.maps.length}. `}
+            {kept.kept.places.length === 0 ? "" : `Places kept: ${kept.kept.places.length}. `}
+            {kept.kept.paths.length === 0 ? "" : `Paths kept: ${kept.kept.paths.length}. `}
+            {kept.skipped.length === 0 ? "" : `Skipped ${kept.skipped.length} (${[...new Set(kept.skipped.map(s => s.code === "not_changed" ? "unchanged" : s.code === "in_draft_already" ? "already in the draft" : "no map"))].join(", ")}).`}
           </span>
         </Banner>
       )}

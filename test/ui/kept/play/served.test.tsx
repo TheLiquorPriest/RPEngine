@@ -45,7 +45,7 @@ function timeOf(view: StateView): string {
   return view.hud.clock.label;
 }
 
-const hud = (root: PageElement): string => words(root.querySelector(".rpe-play-hud .lre-hud"));
+const hud = (root: PageElement): string => words(root.querySelector(".lre-play-scene"));
 
 /** RPE with the world "Fernwick" made in Build and `chat` playing it. */
 async function playing(chat: string): Promise<ServedRpe> {

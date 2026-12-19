@@ -115,7 +115,7 @@ export function noticeStands(notice: EditNotice, gm: Pick<GmView, "edits">): boo
 /** An entity's or place's name, the id when neither has one, "—" for none. */
 export function nameOf(gm: Pick<GmView, "entities" | "places">, id: string | null): string {
   if (id === null) return "—";
-  return gm.entities.find((e) => e.id === id)?.name ?? gm.places.find((p) => p.id === id)?.name ?? id;
+  return gm.entities.find((e) => e.id === id)?.name ?? gm.places.find((p) => p.id === id)?.name ?? "another record";
 }
 
 /**

@@ -3,6 +3,7 @@
 // and over nothing already recorded, with the Undo its answer names; the claims and the check rules can go back to what the
 // world says. What a change does and does not do is said where it is made.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useState } from "preact/hooks";
 import type { OwnAnswer, OwnAsk, OwnValues } from "../../../shared/api";
 import { BANDS, DOMAIN_LABEL, DOMAINS, LEVEL_LABEL, type Level } from "../../../shared/ids";
@@ -196,7 +197,7 @@ export function OwnValuesSection(props: { chat: string }) {
           </Banner>
         )}
         {values === null ? (
-          read.loading ? <p class="lre-muted rpe-line">Reading what this chat plays by…</p> : null
+          read.loading ? <Skeleton label="Loading what this chat plays by" /> : null
         ) : !values.world ? (
           <p class="rpe-meta" data-own="no-world">This chat plays no world, so there is nothing to set here.</p>
         ) : (

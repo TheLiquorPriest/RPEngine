@@ -10,6 +10,7 @@
 // another swipe lists the later changes that no longer apply. Its address is a level and a value
 // (`at: [level, key]`), so a link from a panel lands there, in the tree.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DueReply, LevelNode, TurnRow, WorldReply } from "../../../shared/api";
@@ -117,7 +118,7 @@ export function WorldView(props: WorldViewProps) {
   const parent = root?.parent ?? null;
   return (
     <div class="lre-stack rpe-page" data-page="world">
-      <PageHeader title="World" subtitle="This chat's world as one tree: any level, to any depth." />
+      <PageHeader title="World" subtitle="Author Lens · Explore the world from regions down to individual records." />
       {props.bar}
       {props.own}
       <NotApplied read={props.notApplied ?? null} />
@@ -174,7 +175,7 @@ export function WorldView(props: WorldViewProps) {
         </Banner>
       )}
       <DueSection read={props.due ?? null} />
-      {root === undefined ? props.loading ? <p class="lre-muted rpe-line">Reading the world…</p> : null : <NodeTree node={root} byRef={byRef} root query={query} slots={props.slots ?? {}} onQuery={props.onQuery} />}
+      {root === undefined ? props.loading ? <Skeleton label="Loading the world" /> : null : <NodeTree node={root} byRef={byRef} root query={query} slots={props.slots ?? {}} onQuery={props.onQuery} />}
       {props.slots?.things === undefined ? null : <div data-slot="things">{props.slots.things}</div>}
     </div>
   );
@@ -184,7 +185,7 @@ export function WorldView(props: WorldViewProps) {
 export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; children?: ComponentChildren }) {
   return (
     <div class="lre-stack rpe-page" data-page="world">
-      <PageHeader title="World" subtitle={props.subtitle} />
+      <PageHeader title="World" subtitle={`Author Lens · ${props.subtitle}`} />
       {props.bar}
       {props.children}
     </div>
@@ -192,7 +193,7 @@ export function WorldFrame(props: { subtitle: string; bar: ComponentChildren; ch
 }
 
 const VIEW_SUBTITLES: Readonly<Record<Exclude<WorldViewId, "tree">, string>> = {
-  overview: "What stands in this chat's world now, as the Author is given it.",
+  overview: "The scene, its surroundings and what is coming due.",
   browse: "Its people, places, things, groups, records and quests: look one up, or open it.",
   given: "The world state as the Author was given it at the start of a turn, as text.",
   between: "What changed in the world between two turns.",

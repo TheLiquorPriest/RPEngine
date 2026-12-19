@@ -23,14 +23,14 @@ export type GmEngineTab = "world" | "places" | "things" | "story" | "chat";
 /**
  * What each of the engine's tabs reads, `edits` besides: World's list the roster, with what its
  * pages, Spawn, the Fight and Change selected pick from and name; Places the places, named with the
- * roster; Things the roster, the kinds and places, and the relation types a thing's Advanced edits;
+ * roster; Things the kinds and places, and the relation types a thing's Advanced edits;
  * Story the tracks; This chat the edits and the writes refused or held. None reads `minds`: RPE keeps
  * the characters' minds in the cast record, and the GM view's part of them is refused.
  */
 export const GM_TAB_PARTS: Readonly<Record<GmEngineTab, readonly GmReadPart[]>> = Object.freeze({
   world: [GM_ROSTER, "kinds", "tiers", "lifeStates", "domains", "classifications", "places", "relationTypes", "encounter", "routineRoles"],
   places: ["places", GM_ROSTER],
-  things: [GM_ROSTER, "kinds", "places", "relationTypes"],
+  things: ["kinds", "places", "relationTypes"],
   story: ["tracks"],
   chat: ["edits", "refused", "held"],
 });
@@ -267,7 +267,10 @@ export class GmParts {
   private entitiesOf(want: GmWant, prev: GmView | null): GmEntity[] {
     const whole = (this.kept.get("entities")?.value as GmEntity[] | undefined) ?? EMPTY.entities;
     const roster = this.kept.get(GM_ROSTER)?.value as GmRosterEntry[] | undefined;
-    if (want.parts.includes("entities") || roster === undefined) return whole;
+    if (want.parts.includes("entities")) return whole;
+    if (!want.parts.includes(GM_ROSTER) || roster === undefined) {
+      return (want.entities ?? []).flatMap(id => (this.kept.get(`${ENTITY}${id}`)?.value as GmEntity | null | undefined) ?? []);
+    }
     const needed = new Set(want.entities ?? []);
     const list = roster.map((entry) => (needed.has(entry.id) ? (this.kept.get(`${ENTITY}${entry.id}`)?.value as GmEntity | null | undefined) : null) ?? thinOf(entry));
     // The list as it was when each of its entities is: the view needn't change for it.

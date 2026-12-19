@@ -1,4 +1,4 @@
-// The bootstrap on the pages: on a chat's Story page, the six facts of "done enough" as the route gives
+// The bootstrap on the pages: on a chat's Story page, the record health summary of "done enough" as the route gives
 // them (each with its counts, or not known with the page's words for why), with no verdict on any of
 // them, since whether the record is done enough is the bootstrap skill's to say. The start with its
 // limit and caps, the question of a job that asks, the jobs a page at a time and the Migration page's
@@ -19,8 +19,10 @@ function view() {
 const fact = (tree: unknown, id: string): string => textOf(elements(tree).find((e) => e.props["data-fact"] === id)?.props.children);
 
 describe("the bootstrap on a chat's page", () => {
-  test("the six facts in the skill's order, each with its counts, or not known in the page's words; none says whether it holds", () => {
-    const { tree } = view();
+  test("the record health summary in the skill's order, each with its counts, or not known in the page's words; none says whether it holds", () => {
+    const { tree, text } = view();
+    expect(text).toContain("Record Health Summary");
+    expect(text).not.toMatch(/the six facts/i);
     expect(elements(tree).flatMap((e) => (typeof e.props["data-fact"] === "string" ? [e.props["data-fact"]] : []))).toEqual(["lore", "history", "cast", "story", "horizon", "principals"]);
     expect(fact(tree, "lore")).toBe("The lore index12 entries, 12 indexed as they stand, 0 indexed at an earlier revision");
     expect(fact(tree, "history")).toBe("The history the window leaves outnot knownIts records could not be read; RPE's log says what failed.");

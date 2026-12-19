@@ -41,7 +41,7 @@ export interface HudSize {
 }
 
 /** The HUD pill; `waiting` is what it says while the chat's world cannot be drawn yet (RPE gets it ready, or works it out), in place of its values or beside them. */
-export function Hud(props: { resize(size: HudSize): void; waiting?: string | null }) {
+export function Hud(props: { resize?(size: HudSize): void; scene?: boolean; waiting?: string | null }) {
   const app = useApp();
   const failed = useSelect(app.sync, state => state.failed);
   const waiting = props.waiting ?? failed;
@@ -59,11 +59,11 @@ export function Hud(props: { resize(size: HudSize): void; waiting?: string | nul
 
   useEffect(() => {
     const target = open ? pop.current : pill.current;
-    if (!target) return;
+    if (!target || !props.resize) return;
     const measure = () => {
       const width = open ? Math.min(360, viewport.width - 24) : Math.ceil(target.scrollWidth) + 2;
       const height = open ? Math.min(Math.ceil(target.scrollHeight) + 2, viewport.height - 80) : 44;
-      props.resize({ width, height });
+      props.resize?.({ width, height });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -110,58 +110,64 @@ export function Hud(props: { resize(size: HudSize): void; waiting?: string | nul
   const show = () => setOpen(true);
   return (
     <div ref={pill} class="lre-hud" data-lre-hud={mode} role="toolbar" aria-label="World status">
-      <button type="button" aria-haspopup="dialog" onClick={show} aria-label={`Time ${clockText(hud)}${hud.clock.paused ? ", clock paused" : ""}`}>
-        <Icon name={hud.clock.paused ? "pause" : "clock"} size={16} />
-        <span class="lre-num">{clockText(hud)}</span>
-      </button>
-      {mode === "full" ? (
-        <>
-          {hud.reality ? (
-            <>
-              <span class="sep" />
-              <button type="button" aria-haspopup="dialog" aria-label={`Reality ${hud.reality.name}`} onClick={show}>
-                <Icon name="globe" size={16} />
-                {hud.reality.name}
-              </button>
-            </>
-          ) : null}
-          {hud.place ? (
-            <>
-              <span class="sep" />
-              <button type="button" aria-haspopup="dialog" onClick={show}>
-                <Icon name="pin" size={16} />
-                {hud.place.name}
-              </button>
-            </>
-          ) : null}
-          {hud.weather ? (
-            <>
-              <span class="sep" />
-              <button type="button" aria-haspopup="dialog" aria-label={`Weather ${hud.weather}`} onClick={show}>
-                <Icon name="cloud" size={16} />
-                {hud.weather}
-              </button>
-            </>
-          ) : null}
-          {cash ? (
-            <>
-              <span class="sep" />
-              <button type="button" class="lre-num" aria-haspopup="dialog" aria-label={`Cash ${cash}`} onClick={show}>
-                <Icon name="wallet" size={16} />
-                {cash}
-              </button>
-            </>
-          ) : null}
-          {Object.keys(hud.fixes).length > 0 ? (
-            <button type="button" aria-haspopup="dialog" aria-label="Fix a value" title="Fix a value" onClick={show}>
-              <Icon name="edit" size={16} />
-            </button>
-          ) : null}
-        </>
+      {props.scene ? (
+        <button type="button" aria-haspopup="dialog" onClick={show}><Icon name="globe" size={16} />{hud.reality?.name ?? "World details"}</button>
       ) : (
-        <button type="button" aria-haspopup="dialog" aria-label="Show place, weather and cash" title="Show place, weather and cash" onClick={show}>
-          <Icon name="chevron-down" size={16} />
-        </button>
+        <>
+          <button type="button" aria-haspopup="dialog" onClick={show} aria-label={`Time ${clockText(hud)}${hud.clock.paused ? ", clock paused" : ""}`}>
+            <Icon name={hud.clock.paused ? "pause" : "clock"} size={16} />
+            <span class="lre-num">{clockText(hud)}</span>
+          </button>
+          {mode === "full" ? (
+            <>
+              {hud.reality ? (
+                <>
+                  <span class="sep" />
+                  <button type="button" aria-haspopup="dialog" aria-label={`Reality ${hud.reality.name}`} onClick={show}>
+                    <Icon name="globe" size={16} />
+                    {hud.reality.name}
+                  </button>
+                </>
+              ) : null}
+              {hud.place ? (
+                <>
+                  <span class="sep" />
+                  <button type="button" aria-haspopup="dialog" onClick={show}>
+                    <Icon name="pin" size={16} />
+                    {hud.place.name}
+                  </button>
+                </>
+              ) : null}
+              {hud.weather ? (
+                <>
+                  <span class="sep" />
+                  <button type="button" aria-haspopup="dialog" aria-label={`Weather ${hud.weather}`} onClick={show}>
+                    <Icon name="cloud" size={16} />
+                    {hud.weather}
+                  </button>
+                </>
+              ) : null}
+              {cash ? (
+                <>
+                  <span class="sep" />
+                  <button type="button" class="lre-num" aria-haspopup="dialog" aria-label={`Cash ${cash}`} onClick={show}>
+                    <Icon name="wallet" size={16} />
+                    {cash}
+                  </button>
+                </>
+              ) : null}
+              {Object.keys(hud.fixes).length > 0 ? (
+                <button type="button" aria-haspopup="dialog" aria-label="Fix a value" title="Fix a value" onClick={show}>
+                  <Icon name="edit" size={16} />
+                </button>
+              ) : null}
+            </>
+          ) : (
+            <button type="button" aria-haspopup="dialog" aria-label="Show place, weather and cash" title="Show place, weather and cash" onClick={show}>
+              <Icon name="chevron-down" size={16} />
+            </button>
+          )}
+        </>
       )}
       {waiting !== null && !activity ? (
         <span role="status" aria-live="polite">

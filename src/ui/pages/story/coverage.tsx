@@ -5,6 +5,7 @@
 // in Lumiverse past the chat's `history.hide` threshold (plan 3.2.1 item 11): how many and which, the setting in words, a hide going on or
 // the last one that failed, what he showed again himself, and Unhide all with what it did and what it cannot do.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import { useState } from "preact/hooks";
 import type { HistoryHidden, HistoryUnhidden, StoryCoverage } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -82,7 +83,7 @@ export function CoverageSection(props: { chat: string; stamp: number }) {
           <span>{read.problem}</span>
         </Banner>
       )}
-      {read.value === null ? read.problem === null ? <p class="lre-muted rpe-line">Reading what the record covers…</p> : null : <CoverageView coverage={read.value} shownAtOnce={perPage} more={more} onMore={() => setMore((n) => n + 1)} />}
+      {read.value === null ? read.problem === null ? <Skeleton label="Loading what the record covers" /> : null : <CoverageView coverage={read.value} shownAtOnce={perPage} more={more} onMore={() => setMore((n) => n + 1)} />}
     </Section>
   );
 }
@@ -163,7 +164,7 @@ export function HiddenByRpeSection(props: { chat: string; stamp: number }) {
           <span>{read.problem}</span>
         </Banner>
       )}
-      {read.value === null ? read.problem === null ? <p class="lre-muted rpe-line">Reading what RPE hid…</p> : null : <HiddenByRpeView status={read.value} busy={busy} outcome={outcome} onUnhide={unhide} />}
+      {read.value === null ? read.problem === null ? <Skeleton label="Loading what RPE hid" /> : null : <HiddenByRpeView status={read.value} busy={busy} outcome={outcome} onUnhide={unhide} />}
     </Section>
   );
 }
@@ -180,7 +181,7 @@ export function SoFarSection(props: { chat: string; stamp: number }) {
         </Banner>
       )}
       {so === null ? (
-        read.problem === null ? <p class="lre-muted rpe-line">Working it out…</p> : null
+        read.problem === null ? <Skeleton label="Loading story so far" /> : null
       ) : (
         <div class="lre-stack" data-so-far>
           <p class="rpe-meta">

@@ -116,19 +116,20 @@ describe("the App kept for Build and Play", () => {
     kept.stop();
   });
 
-  test("the open chat's view follows the chat the page names", async () => {
+  test("Build follows only the named chat’s attachment and never reads the scene", async () => {
     const chat = createStore<string | null>("c1");
-    const read: string[] = [];
-    const call = (async (key: string, params: { chat: string }) => {
-      if (key === "GET /api/v1/chats/:chat/state") read.push(params.chat);
-      return { status: "not_world" } as unknown;
+    const read: unknown[] = [];
+    const call = (async (key: string, _params: unknown, options: { query: { chat: string } }) => {
+      read.push([key, options.query]);
+      return { chats: options.query.chat === "c1" ? [{ chat: "c1", world: "w1" }] : [] };
     }) as RpeClient["call"];
     const kept = keptApp({ client: { call, ...quiet }, chat, mode: "build", host: host(), timers: handTimers(), settings: () => SETTINGS });
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(kept.app.sync.get().chatId).toBe("c1");
+    expect(kept.app.sync.get()).toMatchObject({ chatId: "c1", buildWorld: "w1", view: null });
     chat.set("c2");
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect({ chat: kept.app.sync.get().chatId, read }).toEqual({ chat: "c2", read: ["c1", "c2"] });
+    expect(kept.app.sync.get()).toMatchObject({ chatId: "c2", buildWorld: null });
+    expect(read).toEqual(["c1", "c2"].map(chat => ["GET /api/v1/worlds/chats", { chat, limit: "1" }]));
     chat.set(null);
     expect(kept.app.sync.get()).toMatchObject({ chatId: null, view: null });
     kept.stop();

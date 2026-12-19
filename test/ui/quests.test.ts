@@ -18,11 +18,14 @@ describe("the Quests page", () => {
     expect(shown).toContain("met, where it stands now".replace(", where it stands now", ""));
     expect(shown).toContain("She found the rope.");
     expect(shown).toContain("ring is done");
-    expect(shown).toContain("its turn");
+    expect(shown).toContain("Open turn");
     expect(shownWords(null, "secret")).toBe("as the quest's own visibility says: a secret");
   });
 
   test("a secret quest is absent from the journal; one seen by stages shows its name and stages only", () => {
+    const pending = expand(h(JournalView, { journal: null, loading: true, problem: null }));
+    expect(elements(pending).some(e => e.props["aria-label"] === "Loading the journal")).toBe(true);
+    expect(textOf(pending)).not.toContain("no quest");
     const journal: Journal = { chat: "c1", turn: null, open: 1, quests: [seen("The bell", { whole: false, objective: null, stages: [stage("find", { state: "met", why: "She found it." })] })] };
     const tree = expand(h(JournalView, { journal, loading: false, problem: null }));
     const shown = textOf(tree);

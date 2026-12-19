@@ -2,19 +2,21 @@
 // scenes and beats in the chat's order, each beat beside the prose it stands for), what the record covers of the whole chat, the story so far
 // as the Author is given it, and the story model's parts, the
 // horizon and the futures. Each list gives the newest of it, as many as the story's own bound allows, and reads further back by the route's own
-// paging; what the record no longer holds leaves the page at the next read. Every item can be struck, or corrected, as his own change. Above the
-// record, the chat's bootstrap (bootstrap.tsx): the six facts, its jobs, and the way to start one. The page reads when it opens and when the
+// paging; what the record no longer holds leaves the page at the next read. Every item can be struck, or corrected, as his own change. Alongside the
+// record, the chat's bootstrap (bootstrap.tsx): the record health summary, its jobs, and the way to start one. The page reads when it opens and when the
 // chat's live view says a run began or ended, or the state changed.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { StoryItemRow, StoryItems, StoryPartName, StoryReply, StoryStrikeReply } from "../../../shared/api";
+import type { StoryItemRow, StoryItems, StoryPartName, StoryReply, StoryStrikeReply, WorldPromisesReply } from "../../../shared/api";
 import { useApp } from "../../app";
-import { Banner, PageHeader, Row, Section } from "../../../frontend/components";
+import { Banner, Button, PageHeader, Row, Section } from "../../../frontend/components";
 import { replyOf, type RpeClient } from "../../client";
-import { onChatChange } from "../../live/chat-refresh";
 import type { PageEntry } from "../../page-entry";
-import type { CorrectAsk, StrikeAsk } from "../../records";
+import { LiveRecords, type CorrectAsk, type StrikeAsk } from "../../records";
+import { type Reading, useRead } from "../../reading";
+import { readWorldPromises } from "../world/read";
 import { errorWords } from "../../words";
 import { type BootstrapReader, type BootstrapShown, BootstrapView, type BootstrapViewProps, NO_BOOTSTRAP, readBootstrap } from "../bootstrap";
 import { CoverageSection, HiddenByRpeSection, SoFarSection } from "./coverage";
@@ -105,7 +107,7 @@ export function readStory(client: Pick<RpeClient, "call">, chat: string, onChang
           while (mine === reading && alive && (shown.lists?.[part].items.length ?? want) < want && (await older(part))) continue;
         }
       },
-      (error: unknown) => show({ loading: false, problem: errorWords(error) }),
+      (error: unknown) => { if (mine === reading) show({ loading: false, problem: errorWords(error) }); },
     );
   };
   /** An item as it stands now, in place, so what was read further back stays. */
@@ -158,17 +160,20 @@ export function readStory(client: Pick<RpeClient, "call">, chat: string, onChang
 
 export interface StoryViewProps {
   shown: StoryShown;
+  promises?: Reading<WorldPromisesReply>;
+  onTurn?(turn: string): void;
+  onRefresh?(): void;
   onFurther(part: StoryListPart): void;
   onStrike(ask: StrikeAsk): void;
   onCorrect?(ask: CorrectAsk): Promise<string[]>;
-  /** The chat's bootstrap, drawn above the record it builds. */
+  /** The chat's bootstrap, drawn alongside the record it builds. */
   bootstrap?: BootstrapViewProps;
   /** What comes before the story model's parts: the timeline, what the record covers, the story so far. */
   before?: ComponentChildren;
 }
 
 function Item(props: StoryViewProps & { item: StoryItemRow }) {
-  return <StoryItemCard item={props.item} busy={props.shown.striking} onStrike={props.onStrike} onCorrect={props.onCorrect} />;
+  return <StoryItemCard item={props.item} onTurn={props.onTurn} busy={props.shown.striking} onStrike={props.onStrike} onCorrect={props.onCorrect} />;
 }
 
 /** The button that reads a list further back, while it has older items. */
@@ -202,12 +207,38 @@ function ListSection(props: StoryViewProps & { part: StoryListPart; id: string; 
   );
 }
 
+/** The forward record shares the editable future list with the story reader. A promise
+ * failure must leave the timeline and the other two sources readable. */
+function Course(props: StoryViewProps & { answer: StoryReply }) {
+  const { answer, promises } = props;
+  return (
+    <Section id="horizon" title="Story Horizon / Author Course">
+      {answer.horizon.length === 0 ? (
+        <p class="lre-muted rpe-line">There are no plans on the horizon yet.</p>
+      ) : answer.horizon.map((h, i) => (
+        <Row key={i} k={h.name ?? (h.at === h.ref ? "Unnamed location" : h.at)}
+          v={h.depth === "full" ? "In full" : `${h.depth} ${h.depth === 1 ? "level" : "levels"} deep`} />
+      ))}
+      {promises && <>
+        <h4 class="rpe-caption">Active promises</h4>
+        {promises.problem && <Banner tone="warn" title="Could not load promises" actions={<Button onClick={promises.again}>Retry</Button>}>{promises.problem}</Banner>}
+        {!promises.value ? promises.loading && <Skeleton label="Loading promises" /> :
+          promises.value.promises.length === 0 ? <p class="lre-muted rpe-line">No promises are outstanding.</p> :
+          promises.value.promises.map(p => <Row key={p.ref} k={p.name} v={p.owed.join(", ") || p.what}
+            sub={p.waitingConfirm ? "Awaiting confirmation" : p.begun ? "In progress" : "Pending"} />)}
+      </>}
+      <ListSection {...props} part="future" id="futures" title="Futures" none="No future events have been drafted yet." />
+    </Section>
+  );
+}
+
 export function StoryView(props: StoryViewProps) {
   const { shown } = props;
   const { answer, lists } = shown;
   return (
     <div class="lre-stack rpe-page" data-page="story">
-      <PageHeader title="Story" subtitle={answer?.now == null ? "The story record of this chat, as the Author keeps it." : `Story time now: ${answer.now}`} />
+      <PageHeader title="Story" subtitle={answer?.now == null ? "Author Lens · Plans and story records" : `Author Lens · Story time now · ${answer.now}`}
+        actions={props.onRefresh && <Button size="sm" disabled={shown.loading} onClick={props.onRefresh}>Refresh</Button>} />
       {shown.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The story record could not be read">
           <span>{shown.problem}</span>
@@ -219,13 +250,10 @@ export function StoryView(props: StoryViewProps) {
         </Banner>
       )}
       {shown.struck === null ? null : <Banner tone="info" icon="check" title={!shown.struck.answer.changed ? "Nothing changed: it already stood so" : shown.struck.ask.struck ? "Struck" : "Its strike was taken back"} />}
-      {props.bootstrap === undefined ? null : <BootstrapView {...props.bootstrap} />}
+      {answer && lists ? <Course {...props} answer={answer} /> : shown.loading && <Skeleton label="Loading the story record" />}
       {props.before}
-      {answer === null || lists === null ? (
-        shown.loading ? (
-          <p class="lre-muted rpe-line">Reading the story record…</p>
-        ) : null
-      ) : (
+      {props.bootstrap && <BootstrapView {...props.bootstrap} />}
+      {answer && lists && (
         <>
           <Section id="premise" title="Premise">
             {answer.model.premise === null ? (
@@ -242,14 +270,6 @@ export function StoryView(props: StoryViewProps) {
           <ListSection {...props} part="canon" id="canon" title="Canon" none="None recorded." />
           <ListSection {...props} part="retcon" id="retcons" title="Retcons" none="None recorded." />
           <ListSection {...props} part="record" id="records" title="The Author's records" none="None recorded." />
-          <Section id="horizon" title={`Horizon (${answer.horizon.length})`}>
-            {answer.horizon.length === 0 ? (
-              <p class="lre-muted rpe-line">Nothing is on the horizon.</p>
-            ) : (
-              answer.horizon.map((h, i) => <Row key={i} k={h.at} v={h.name ?? "names no place or thing in the world now"} sub={h.depth === "full" ? "shown in full" : `shown ${h.depth} ${h.depth === 1 ? "level" : "levels"} deep`} />)
-            )}
-          </Section>
-          <ListSection {...props} part="future" id="futures" title="Futures" none="None drafted." />
         </>
       )}
     </div>
@@ -257,11 +277,16 @@ export function StoryView(props: StoryViewProps) {
 }
 
 export function StoryPage(props: { chat: string }) {
+  return <LiveRecords key={props.chat} chat={props.chat} label="Loading story"
+    render={(stamp, refresh) => <StoryRecords chat={props.chat} stamp={stamp} refresh={refresh} />} />;
+}
+
+function StoryRecords({ chat, stamp, refresh }: { chat: string; stamp: number; refresh(): void }) {
   const app = useApp();
-  const { chat } = props;
   const [shown, setShown] = useState<StoryShown>(NO_STORY);
   const [bootstrap, setBootstrap] = useState<BootstrapShown>(NO_BOOTSTRAP);
-  const [stamp, setStamp] = useState(0);
+  const last = useRef(stamp);
+  const promises = useRead(() => readWorldPromises(app.client, chat), [chat, stamp]);
   const reader = useRef<StoryReader | null>(null);
   const starter = useRef<BootstrapReader | null>(null);
   useEffect(() => {
@@ -271,24 +296,26 @@ export function StoryPage(props: { chat: string }) {
     const facts = readBootstrap(app.client, chat, setBootstrap);
     reader.current = reading;
     starter.current = facts;
-    // A run of the chat that begins or ends, or a change of its state (a correction of his, here or on another open page), may have written the record and moved the facts: all are read again.
-    const off = onChatChange(app.client, chat, () => {
-      reading.refresh();
-      facts.refresh();
-      setStamp((n) => n + 1);
-    });
     return () => {
-      off();
       reading.stop();
       facts.stop();
       reader.current = null;
       starter.current = null;
     };
   }, [chat]);
+  useEffect(() => {
+    if (stamp === last.current) return;
+    last.current = stamp;
+    reader.current?.refresh();
+    starter.current?.refresh();
+  }, [stamp]);
   const current = shown.answer?.current ?? { chapter: null, scene: null };
   return (
     <StoryView
       shown={shown}
+      promises={promises}
+      onTurn={turn => app.go({ page: "turns", chat, at: [turn] })}
+      onRefresh={refresh}
       onFurther={(part) => reader.current?.further(part)}
       onStrike={(ask) => reader.current?.strike(ask)}
       onCorrect={(ask) => reader.current?.correct(ask) ?? Promise.resolve([])}

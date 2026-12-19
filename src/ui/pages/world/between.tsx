@@ -4,6 +4,8 @@
 // with its turn, who made it, whether it applies at the later turn, and for each part of the level it wrote a way
 // into that value's history. A level opens in the tree. It reads everything, secrets included.
 
+import { recordLabel } from "../../records";
+import { Skeleton } from "../../../frontend/skeleton";
 import type { ComponentChildren } from "preact";
 import type { BetweenChange, TurnId, TurnRow, WorldBetweenReply } from "../../../shared/api";
 import { Badge, Banner, Button } from "../../../frontend/components";
@@ -79,7 +81,7 @@ export function BetweenView(props: BetweenViewProps) {
           <label class="lre-field" data-pick="to">
             <span class="label">To</span>
             <select class="lre-input" value={props.to ?? ""} onChange={(event) => props.onTo(event.currentTarget.value === "" ? null : event.currentTarget.value)}>
-              <option value="">The chat's head, with your edits since</option>
+              <option value="">Latest (Current Scene)</option>
               {turns.map((turn) => (
                 <option key={turn.id} value={turn.id}>
                   {turnWords(turn)}
@@ -94,16 +96,16 @@ export function BetweenView(props: BetweenViewProps) {
           <span>{props.problem}</span>
         </Banner>
       )}
-      {read === null ? props.loading ? <p class="lre-muted rpe-line">Reading the changes…</p> : null : (
+      {read === null ? props.loading ? <Skeleton label="Loading the changes" /> : null : (
         <>
-          <p class="rpe-meta" data-between-span>{`From turn ${read.from.n} to ${read.to.head ? `the chat's head, after turn ${read.to.n}` : `turn ${read.to.n}`}.`}</p>
+          <p class="rpe-meta" data-between-span>{`From turn ${read.from.n} to ${read.to.head ? `the latest scene, after turn ${read.to.n}` : `turn ${read.to.n}`}.`}</p>
           {read.rows.length === 0 ? <p class="rpe-line" data-empty>Nothing changed between them.</p> : null}
           {read.rows.map((row) => (
             <section key={row.ref} class="lre-section" data-level={row.ref}>
               <div class="lre-section-head">
                 <h3 class="lre-section-title">{row.name}</h3>
                 <Button size="sm" variant="ghost" onClick={() => props.onLevel(row.ref)}>
-                  In Tree
+                  In Hierarchy
                 </Button>
               </div>
               <ul class="lre-section-body rpe-plain lre-stack">
@@ -118,7 +120,7 @@ export function BetweenView(props: BetweenViewProps) {
                       {changeWords(change)}
                       {change.applied ? null : <Badge tone="warn">not applied</Badge>}
                     </p>
-                    <p class="rpe-meta">{[whenWords(change), `${change.lane} lane`, change.by === null ? null : `by ${change.by}`].filter((w) => w !== null).join(" · ")}</p>
+                    <p class="rpe-meta">{[whenWords(change), `${change.lane} lane`, change.by === null ? null : `by ${recordLabel(change.by, "a character")}`].filter((w) => w !== null).join(" · ")}</p>
                     {change.parts.map((part) => (
                       <div key={part} data-part={part}>
                         {props.history?.(row.ref, part, history)}

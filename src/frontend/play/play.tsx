@@ -18,6 +18,7 @@ import type { IconName } from "../../ui/icons";
 import type { PanelDef } from "../registry";
 import { useSelect } from "../../ui/store";
 import type { UiCatalog } from "../ui-registry";
+import { Hud } from "../hud";
 import { publishBarHeight } from "../bar-height";
 
 /** Core panels always show; a pack's panel shows once its view model is in the state (a null one is none, as the Encounter's between fights). */
@@ -139,6 +140,7 @@ export function Play() {
         app.ui.update(popSheet);
       }}
     >
+      {!hub || depth > 0 ? <div class="rpe-play-hud"><Hud /></div> : null}
       <div class="lre-play-main" data-lre-dest={dest?.id} hidden={play.stack.length > 0}>
         {dest && tabs ? (
           <div class="lre-play-tabs">

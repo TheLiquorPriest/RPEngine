@@ -7,6 +7,7 @@
 import { useEffect, useId } from "preact/hooks";
 import { useApp as useToday } from "../../../frontend/app";
 import { Empty, IdsSurface, Tabs, tabPanel } from "../../../frontend/components";
+import { Skeleton } from "../../../frontend/skeleton";
 import { useGmFocus } from "../../../frontend/gm/ui";
 import { RealityNames } from "../../../frontend/gm/entity";
 import type { RealitiesHeld } from "../../../shared/state-view";
@@ -50,7 +51,7 @@ function GmBody(props: { mount: GmMount; limits: Limits | null; section: GmPageS
       <div class="lre-stack" {...tabPanel(panel, section.id)}>
         {notice}
         {editor === null || gm === null ? (
-          <Empty icon="hourglass">{`Reading this chat's ${section.title.toLowerCase()}…`}</Empty>
+          <Skeleton label={`Loading ${section.title}`} />
         ) : (
           <Section key={section.id} chat={mount.chat} editor={editor} gm={gm} id={place.section === section.id ? place.id : null} open={(id) => go(section.id, id)} go={go} page={mount.open} />
         )}

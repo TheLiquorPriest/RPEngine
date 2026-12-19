@@ -3,13 +3,15 @@
 // entry's change made stale is refused in the route's own words and stays on the page, said so. Under them every write RPE made to
 // his lore, newest first, each put back on his word after a question that says what that does. Nothing here writes by itself.
 
+import { Skeleton } from "../../../frontend/skeleton";
+import { wallTime } from "../../../frontend/format";
 import { useState } from "preact/hooks";
 import type { LoreProposal, LoreWrite } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import { usePaged } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, errorWords, when } from "../../words";
+import { counted, errorWords } from "../../words";
 
 const REFUSED_WORDS: Readonly<Record<NonNullable<LoreProposal["refused"]>, string>> = {
   changed: "the entry changed after the draft was made",
@@ -19,8 +21,8 @@ const REFUSED_WORDS: Readonly<Record<NonNullable<LoreProposal["refused"]>, strin
 
 /** What a proposal is, in a line. */
 export function proposalWords(p: LoreProposal): string {
-  const what = p.target === null ? `a new entry${p.title === null ? "" : ` “${p.title}”`}${p.book === null ? "" : ` for the book ${p.book}`}` : `an edit of the entry ${p.target}`;
-  return `${p.agent} drafted ${what}${p.world === null ? "" : ` in the world ${p.world}`}`;
+  const what = p.target === null ? `a new entry${p.title === null ? "" : ` “${p.title}”`}` : "an edit to an existing entry";
+  return `${p.agent} drafted ${what}${p.world === null ? "" : " in your world"}`;
 }
 
 /** The body an approval sends: only what he changed of the draft, so an unedited approval sends nothing of the draft's own. */
@@ -74,8 +76,8 @@ function ProposalCard(props: { p: LoreProposal; onDecided(done: ProposalDecided)
         <strong>{proposalWords(p)}</strong> <Badge tone={p.status === "open" ? "warn" : p.status === "approved" ? "pos" : undefined}>{p.status}</Badge>
       </p>
       <p class="rpe-meta">
-        {when(p.created)}
-        {p.decided === null ? "" : ` · decided ${when(p.decided)}`}
+        {wallTime(p.created)}
+        {p.decided === null ? "" : ` · decided ${wallTime(p.decided)}`}
         {p.turn === null ? "" : " · from "}
         {p.turn === null ? null : (
           <Button size="sm" variant="ghost" onClick={() => props.onTurn(p.turn as string)}>
@@ -190,7 +192,7 @@ export function ProposalsSection(props: { chat: string; onTurn(turn: string): vo
           <span>{list.problem}</span>
         </Banner>
       )}
-      {shown.length === 0 && !list.loading && list.problem === null ? (
+      {shown.length === 0 ? list.loading ? <Skeleton label="Loading proposals" /> : list.problem ? null : (
         <p class="lre-muted rpe-line" data-proposals-none>{decided ? "Nothing approved yet." : "No proposal is waiting."}</p>
       ) : (
         <ul class="rpe-plain lre-stack" data-proposals>
@@ -243,12 +245,12 @@ function WriteCard(props: { w: LoreWrite; onPutBack(done: { write: LoreWrite; of
       },
     );
   };
-  const kind = w.kind === "create" ? "made an entry" : w.kind === "edit" ? "changed an entry" : `put write ${w.of} back`;
+  const kind = w.kind === "create" ? "made an entry" : w.kind === "edit" ? "changed an entry" : "restored an earlier entry";
   return (
     <li class="rpe-entry lre-stack" data-write={w.id}>
       <p class="rpe-line">
-        <strong>{kind}</strong> <span class="rpe-meta">{w.world === null ? `in your book` : `in your world ${w.world}`} · {w.entry} · {when(w.at)}</span>
-        {w.putBack === null ? null : <Badge>put back by write {w.putBack}</Badge>}
+        <strong>{kind}</strong> <span class="rpe-meta">{w.world === null ? `in your book` : "in your world"} · {w.after?.comment || w.before?.comment || "Untitled entry"} · {wallTime(w.at)}</span>
+        {w.putBack === null ? null : <Badge>restored</Badge>}
       </p>
       <details class="lre-disclosure">
         <summary>
@@ -303,7 +305,7 @@ export function WritesSection(props: { reload: number }) {
           <span>{list.problem}</span>
         </Banner>
       )}
-      {items.length === 0 && !list.loading && list.problem === null ? (
+      {items.length === 0 ? list.loading ? <Skeleton label="Loading lore changes" /> : list.problem ? null : (
         <p class="lre-muted rpe-line" data-writes-none>RPE has written nothing to your lore.</p>
       ) : (
         <ul class="rpe-plain lre-stack" data-writes>

@@ -19,12 +19,13 @@ import type { WorldCollection, WorldPart } from "../../shared/world";
 import { placeCapsOf, playedKinds, type KindDef, type WorldDoc, type WorldIndex } from "../../shared/world";
 import type { BuildRoute, EntityGroup } from "../app";
 import { LorePinsKept } from "./lore-pins";
-import { useApp, useUi, useView } from "../app";
+import { useApp, useUi } from "../app";
 import { Badge, Banner, Button, Empty, Field, IconButton, IdText, JsonView, List, ListRow, PageHeader, SaveBar, Section, useBusy } from "../components";
 import { humanize } from "../format";
 import { Icon } from "../../ui/icons";
 import type { EditorProps } from "../registry";
 import { scrollParent } from "../scroll";
+import { WorldSummary } from "./world-summary";
 import { useSelect } from "../../ui/store";
 import { tierGroups } from "../batch";
 import { PickBox, SelectBar, useSelection } from "../multi-select";
@@ -273,7 +274,7 @@ interface ImportReview {
 
 function Worlds() {
   const app = useApp();
-  const view = useView();
+  const view = useSelect(app.sync, state => state);
   const [worlds, setWorlds] = useState<WorldIndex[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [review, setReview] = useState<ImportReview | null>(null);
@@ -319,6 +320,7 @@ function Worlds() {
     });
   return (
     <div class="lre-build-page" data-lre-section="build">
+      {view.failed && <Banner tone="warn" title="Could not check the open chat" actions={<Button onClick={() => app.client.retry()}>Retry</Button>}>{view.failed}</Banner>}
       {adding ? (
         <PageHeader title="New world" subtitle="Start from a template, or bring one in" onBack={() => setAdding(false)} backLabel="Worlds" />
       ) : (
@@ -372,15 +374,7 @@ function Worlds() {
           {worlds.map((world) => (
             <div key={world.id} class="lre-build-world" role="listitem">
               <button type="button" class="lre-build-world-open" onClick={() => go(app, { view: "world", worldId: world.id })}>
-                <span class="lre-build-tile">
-                  <Icon name="globe" />
-                </span>
-                <span class="lre-build-world-text">
-                  <span class="lre-build-world-name">{world.name}</span>
-                  <span class="lre-build-note">{world.revisions.length === 1 ? "1 revision" : `${world.revisions.length} revisions`}</span>
-                  <IdText id={world.id} />
-                </span>
-                {view?.worldId === world.id ? <Badge tone="accent">This chat</Badge> : null}
+                <WorldSummary world={world} current={view.buildWorld === world.id} />
               </button>
               <OverflowMenu
                 label={`More for ${world.name}`}
@@ -507,7 +501,7 @@ function NewWorld(props: { importing: boolean; onImport(): void }) {
 function WorldHome() {
   const app = useApp();
   const draft = useSelect(app.drafts, (d) => d);
-  const view = useView();
+  const view = useSelect(app.sync, state => state);
   const jobs = useSelect(jobStore, (all) => all);
   const [busy, run] = useBusy();
   // The World row says when this build ships newer data tables than the draft has (Build → World → Data updates).
@@ -557,7 +551,7 @@ function WorldHome() {
             const job = jobs[`${draft.worldId}:${kind}`];
             return <ListRow key={kind} icon={JOB_INFO[kind].icon} title={JOB_INFO[kind].title} subtitle={JOB_INFO[kind].hint} badge={job ? <JobStatusBadge status={job.status} /> : undefined} chevron onClick={() => go(app, { view: "job", worldId: draft.worldId, kind })} />;
           })}
-          {view && view.status === "not_world" ? (
+          {view.chatId !== null && view.buildWorld === null ? (
             <ListRow
               icon="link"
               title="Attach to this chat"
@@ -566,7 +560,7 @@ function WorldHome() {
               onClick={() =>
                 run(async () => {
                   if (!(await app.host.confirm("Attach world", `Attach “${doc.name}” to the open chat?`, "info", "Attach"))) return;
-                  if (await app.request({ type: "lre.world", op: "attach", worldId: draft.worldId, chatId: view.chatId })) void app.client.open(view.chatId);
+                  if (await app.request({ type: "lre.world", op: "attach", worldId: draft.worldId, chatId: view.chatId! })) void app.client.open(view.chatId!);
                 })
               }
             />

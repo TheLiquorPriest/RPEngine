@@ -2,6 +2,7 @@
 // see: the whole quest, or only its name and the stages named, or nothing, and a quest that shows him nothing is absent, with no count. The route
 // gives only what he may see; the stage's condition is left to the record.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import type { Journal, JournalQuestRow, QuestStageRow } from "../../../shared/api";
 import { Badge, Banner, Row, Section } from "../../../frontend/components";
 import { counted } from "../../words";
@@ -78,14 +79,14 @@ function JournalQuest(props: { quest: JournalQuestRow }) {
 export function JournalView(props: { journal: Journal | null; loading: boolean; problem: string | null }) {
   const { journal } = props;
   return (
-    <Section id="journal" title="What you see in your journal">
+    <Section id="journal" title="Player Lens · Your journal">
       {props.problem === null ? null : (
         <Banner tone="neg" icon="alert" title="The journal could not be read">
           <span>{props.problem}</span>
         </Banner>
       )}
       {journal === null ? (
-        props.loading ? <p class="lre-muted rpe-line">Reading the journal…</p> : null
+        props.loading ? <Skeleton label="Loading the journal" /> : null
       ) : journal.quests.length === 0 ? (
         <p class="lre-muted rpe-line" data-journal-none>Your journal holds no quest yet.</p>
       ) : (

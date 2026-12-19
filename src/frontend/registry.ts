@@ -17,7 +17,10 @@ import type { FieldDef, WorldCurrency, WorldDoc } from "../shared/world";
 import type { GmNeed } from "./gm/parts";
 
 /** Requests without the envelope fields; `send` adds `lre` and `reqId`. */
-export type RequestBody = FrontendToBackend extends infer R ? (R extends FrontendToBackend ? Omit<R, "lre" | "reqId"> : never) : never;
+type ReadOptions<R> = R extends { type: "lre.gm.part" }
+  ? { limit?: number; after?: string; includeGone?: boolean; q?: string }
+  : R extends { type: "lre.things"; scope: "gm"; op: "list" } ? { picks?: true } : unknown;
+export type RequestBody = FrontendToBackend extends infer R ? (R extends FrontendToBackend ? Omit<R, "lre" | "reqId"> & ReadOptions<R> : never) : never;
 
 /** Sends a request and resolves with its result or error. */
 export type Send = (request: RequestBody) => Promise<ResultMessage | ErrorMessage>;

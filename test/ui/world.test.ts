@@ -14,7 +14,7 @@ import { BrowseView, type BrowseViewProps } from "../../src/ui/pages/world/brows
 import { BetweenView, type BetweenViewProps, changeWords } from "../../src/ui/pages/world/between";
 import { type DetailActions, DetailView, type DetailViewProps, HistoryToggle } from "../../src/ui/pages/world/detail";
 import { GivenView, NOT_KEPT, readGivenOf } from "../../src/ui/pages/world/given";
-import { MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
+import { CheckBooksControl, MISSING_WORDS, OverviewView, type OverviewViewProps } from "../../src/ui/pages/world/overview";
 import { NO_FILTER } from "../../src/ui/pages/world/read";
 import { settle } from "./asking";
 import { openPage, PageEvent, type PageElement } from "./kept/dom";
@@ -105,6 +105,11 @@ describe("the World page", () => {
 
   test("for a chat no turn of which RPE has played (one a migration imported), it says its world is shown as it stands now, in place of the turns to see it at", () => {
     const none = "No turn of this chat has been played on RPE yet, so its world is shown as it stands now.";
+    const picker = worldView(worldAt("world", 1));
+    expect(picker.text).toContain("Author Lens");
+    expect(picker.text).toContain("Latest (Current Scene)");
+    expect(picker.text).toMatch(/\d{2}\/\d{2}\/\d{4}, \d{1,2}:\d{2} [AP]M/);
+    expect(textOf(expand(h(CheckBooksControl, { busy: false, started: null, problem: null, onStart() {} })))).toContain("Financial Ledgers");
     const unplayed = worldView(worldAt("world", 1), { turns: [] });
     expect(unplayed.text).toContain(none);
     expect(elements(unplayed.tree).some((e) => e.type === "select")).toBe(false);
@@ -237,14 +242,14 @@ describe("the World page's Overview", () => {
 
   test("the sections are drawn as rows of their kinds, in order, with the clock and the scene above them and the edits since the newest turn counted", () => {
     const { tree, text } = overview(OVERVIEW);
-    expect(text).toContain("At the chat's head, after turn 31.");
+    expect(text).toContain("At the latest scene, after turn 31.");
     expect(text).toContain("The sections after Here took 412 of the 16,000 tokens they may.");
     expect(elements(tree).find((e) => "data-since-edits" in e.props && textOf(e.props.children).includes("2 edits of yours since turn 31"))).toBeDefined();
     expect(elements(tree).filter((e) => typeof e.props["data-section"] === "string").map((e) => e.props["data-section"])).toEqual(["now", "here", "above", "due", "passed", "open", "changed", "unsettled", "outline"]);
     // The clock and the sky, and the scene's place, found in the lines.
     expect(textOf(elements(tree).find((e) => e.props["data-now"] === "time")?.props.children)).toBe("Sat 14 Sep 1912, 9:40 PM · the clock is paused for this scene");
     expect(textOf(elements(tree).find((e) => e.props["data-now"] === "weather")?.props.children)).toBe("Weather: north wind, sleet");
-    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "scene")?.props.children)).toBe("Scene: The Lamp RoomIn Tree");
+    expect(textOf(elements(tree).find((e) => e.props["data-now"] === "scene")?.props.children)).toBe("Scene: The Lamp RoomIn Hierarchy");
     // Here: who is at hand, what they do and what they hold, each value with where it comes from.
     const here = textOf(elements(tree).find((e) => e.props["data-section"] === "here")?.props.children);
     expect(here).toContain("2 people (Ash, Moira Vell) · 1 thing · 1 due, the soonest in 30 minutes (arrival)");
@@ -278,7 +283,7 @@ describe("the World page's Overview", () => {
   test("a level opens in the tree or in its detail, a level a changed line names opens by the ref beside its name, and a quest opens on the Quests page", () => {
     const { tree, calls } = overview(OVERVIEW);
     const level = line(tree, "level_entity").find((e) => e.props["data-ref"] === "entity:moira");
-    const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    const inTree = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "In Hierarchy");
     (inTree?.props.onClick as () => void)();
     const details = elements(level?.props.children).find((e) => e.type === "button" && textOf(e.props.children) === "Details");
     (details?.props.onClick as () => void)();
@@ -311,7 +316,7 @@ describe("the World page's Overview", () => {
     const none = overview({ ...OVERVIEW, turn: null, n: 0, sections: {}, tokens: 0, missing: "no_turn" });
     expect(none.text).toBe(MISSING_WORDS.no_turn);
     expect(overview({ ...OVERVIEW, sections: {}, missing: "no_layout" }).text).toContain("layout is switched off for this chat");
-    expect(overview(null, { loading: true }).text).toContain("Reading the world state…");
+    expect(elements(overview(null, { loading: true }).tree).some(e => e.props["aria-label"] === "Loading the world state")).toBe(true);
     expect(banners(overview(null, { problem: "Chat chat-calder has no turn turn-9." }).tree)).toMatchObject([{ title: "The world state could not be read", text: expect.stringContaining("Chat chat-calder has no turn turn-9.") }]);
   });
 });
@@ -336,7 +341,7 @@ describe("the World page's bar of views", () => {
       });
       await act(() => settle());
       const bar = () => root.querySelectorAll(".lre-seg").find((e) => e.getAttribute("aria-label") === "Views of the world")?.querySelectorAll("button") ?? [];
-      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "true"], ["Browse", "false"], ["Tree", "false"], ["As given", "false"], ["Between", "false"]]);
+      expect(bar().map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Overview", "true"], ["Browse", "false"], ["Hierarchy", "false"], ["Prompt Snapshot", "false"], ["Compare Turns", "false"]]);
       expect(root.querySelectorAll('[data-view="overview"]')).toHaveLength(1);
       expect(root.textContent).toContain("The failing lamp");
       expect(root.querySelectorAll("h2").map((e) => e.textContent)).toEqual(["World"]);
@@ -407,7 +412,7 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(text).toContain("in The lamp room");
     press(tree, "More");
     inRow(tree, "entity:moira", "Details")?.();
-    inRow(tree, "entity:moira", "In Tree")?.();
+    inRow(tree, "entity:moira", "In Hierarchy")?.();
     expect(calls).toEqual(["more", "detail entity:moira people", "tree entity:moira"]);
     const last = browse({ list: { items: PEOPLE_LAST.items, total: 3, more: false, loading: false, problem: null, onMore: () => undefined } });
     expect(last.text).toContain("gone");
@@ -417,7 +422,7 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(quests.text).toContain("1 quest");
     expect(quests.text).toContain("open");
     expect(quests.text).toContain("stage: Asked");
-    expect(inRow(quests.tree, "quest:lamp-fault", "In Tree")).toBeUndefined();
+    expect(inRow(quests.tree, "quest:lamp-fault", "In Hierarchy")).toBeUndefined();
     expect(browse({ list: { items: [], total: 0, more: false, loading: false, problem: null, onMore: () => undefined } }).text).toContain("The world holds no people.");
     expect(browse({ filter: { ...NO_FILTER, here: true }, list: { items: NO_PEOPLE.items, total: 0, more: false, loading: false, problem: null, onMore: () => undefined } }).text).toContain("None of the people fits the filters.");
   });
@@ -444,7 +449,7 @@ describe("the World page's Browse and the detail of a thing", () => {
     press(tree, "Show the 1 more match");
     inRow(tree, "place:lamp-room", "Details")?.();
     inRow(tree, "quest:lamp-fault", "Details")?.();
-    expect(inRow(tree, "quest:lamp-fault", "In Tree")).toBeUndefined();
+    expect(inRow(tree, "quest:lamp-fault", "In Hierarchy")).toBeUndefined();
     const form = elements(tree).find((e) => e.props["data-search"] !== undefined);
     (form?.props.onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault: () => undefined });
     press(tree, "Clear");
@@ -485,7 +490,7 @@ describe("the World page's Browse and the detail of a thing", () => {
     expect(elements(tree).some((e) => e.props["data-systems"] === "yes")).toBe(true);
     expect(elements(tree).filter((e) => e.type === "li").map((e) => e.props["data-ref"])).toEqual(["entity:moira", "entity:logbook"]);
     press(tree, "On the Places page");
-    press(tree, "In Tree");
+    press(tree, "In Hierarchy");
     press(tree, "All places");
     press(tree, "In place:calder-point");
     const holds = elements(elements(tree).find((e) => e.props["data-ref"] === "entity:moira")?.props.children).find((e) => e.type === "button");
@@ -621,7 +626,7 @@ describe("the World page's Between", () => {
 
   test("the changes are grouped by level, each worded by its kind with its turn and maker, each part opening its value's history and each level opening in the tree", () => {
     const { tree, text, calls } = between();
-    expect(text).toContain("From turn 28 to the chat's head, after turn 31.");
+    expect(text).toContain("From turn 28 to the latest scene, after turn 31.");
     expect(elements(tree).filter((e) => typeof e.props["data-level"] === "string").map((e) => e.props["data-level"])).toEqual(["place:lamp-room", "world"]);
     expect(elements(tree).filter((e) => typeof e.props["data-change"] === "string").map((e) => textOf(e.props.children))).toEqual([
       "set lamp to darkturn 30 · story lane · by authorHistory",
@@ -629,7 +634,7 @@ describe("the World page's Between", () => {
       "clock: to: 120before turn 31 · engine lane",
     ]);
     expect(elements(tree).filter((e) => typeof e.props["data-history"] === "string").map((e) => e.props["data-history"])).toEqual(["place:lamp-room lamp null", "place:lamp-room glass null"]);
-    const levels = elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "In Tree");
+    const levels = elements(tree).filter((e) => e.type === "button" && textOf(e.props.children) === "In Hierarchy");
     (levels[1]?.props.onClick as () => void)();
     expect(calls).toEqual(["level world"]);
     expect(changeWords({ op: "store.note", value: { at: "world", text: "the bell is cracked" }, parts: [] })).toBe("wrote a note: the bell is cracked");
@@ -657,6 +662,6 @@ describe("the World page's Between", () => {
     expect(between({ read: { ...BETWEEN, rows: [] } }).text).toContain("Nothing changed between them.");
     expect(between({ read: null, turns: [] }).text).toContain("nothing to compare");
     expect(banners(between({ read: null, problem: "Turn turn-9 is not on the path chat chat-calder shows now." }).tree)).toMatchObject([{ title: "The changes could not be read" }]);
-    expect(between({ read: null, loading: true }).text).toContain("Reading the changes…");
+    expect(elements(between({ read: null, loading: true }).tree).some(e => e.props["aria-label"] === "Loading the changes")).toBe(true);
   });
 });

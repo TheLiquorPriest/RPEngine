@@ -8,6 +8,7 @@ import type { ComponentChildren } from "preact";
 import { h } from "preact";
 import type { StoryStrikeReply } from "../../src/shared/api";
 import { PAGES } from "../../src/ui/page-list";
+import { Fields, writeWords } from "../../src/ui/records";
 import { NO_STORY, listsOf, readStory, type StoryShown, StoryView } from "../../src/ui/pages/story";
 import { CoverageView, hiddenIn, needsEye } from "../../src/ui/pages/story/coverage";
 import { missingIds, Prose } from "../../src/ui/pages/story/timeline";
@@ -24,6 +25,8 @@ function view(shown: Partial<StoryShown>, before?: ComponentChildren) {
       onFurther: (part) => pressed.push(["further", part]),
       onStrike: (ask) => pressed.push(ask),
       before,
+      promises: { value: { promises: [{ ref: "place:harbor", id: "harbor", name: "The harbor", what: "place", owed: ["A quay"], settled: [], turn: "turn-5", n: 5, at: 1, stands: [], begun: true, waitingConfirm: false }] }, problem: null, loading: false, again() {} },
+      onTurn: turn => pressed.push(turn),
     }),
   );
   return { tree, text: textOf(tree), pressed };
@@ -32,13 +35,29 @@ function view(shown: Partial<StoryShown>, before?: ComponentChildren) {
 const section = (tree: unknown, id: string): string => textOf(elements(tree).find((e) => e.props["data-section"] === id)?.props.children);
 
 describe("the Story page", () => {
+  test("message provenance and linked references keep storage keys out of the story", () => {
+    const turn = "5e48122b-ade1-4561-8900-fe4a4e219db7";
+    expect(writeWords({ turn, message: 8, by: "m-1176", imported: true })).toBe("message 8 · by a character");
+    const text = textOf(expand(h(Fields, { fields: { source: "mem-1234", links: [turn, "character:m-1176"], title: "A ferry crossing" } })));
+    expect(text).toContain("A ferry crossing");
+    expect(text).not.toMatch(/m-1176|mem-1234|5e48122b/);
+  });
+
   test("what the Author keeps of the story shows as the page opens: the timeline and what covers it, the model, the horizon and the futures", () => {
     const open = view({}, h("p", { "data-timeline-slot": true }, "THE TIMELINE"));
     expect(open.text).not.toContain("Spoilers are hidden");
     expect(open.text).toContain("THE TIMELINE");
+    expect(open.text).toContain("Author Lens");
+    expect(open.text).toContain("Story Horizon / Author Course");
+    expect(open.text.indexOf("A quay")).toBeLessThan(open.text.indexOf("THE TIMELINE"));
+    expect(open.text).toContain("Active promises");
+    expect(open.text).toContain("The harbor");
+    expect(open.text).toContain("A quay");
+    expect(open.text).not.toContain("turn-5");
+    expect(open.text).toContain("Open turn");
     expect(section(open.tree, "threads")).toContain(THREAD);
     expect(section(open.tree, "premise")).toContain("A river town and the one ferry across it.");
-    expect(section(open.tree, "horizon")).toContain("the reeve's hallshown 1 level deepThe Reeve's Hall");
+    expect(section(open.tree, "horizon")).toContain("The Reeve's Hall1 level deep");
     expect(section(open.tree, "horizon")).toContain("a storm upriver");
     expect(section(open.tree, "futures")).toContain("The reeve is found out at the spring fair.");
     expect(section(open.tree, "arcs")).toContain("None recorded.");
@@ -120,10 +139,11 @@ describe("the timeline's prose and what the record covers", () => {
   test("a beat shows the text of its messages beside it, and only the messages not yet read are asked for", () => {
     const held = new Map([["m1", message("m1", "Odile takes the ferry out in a storm.") as never]]);
     expect(missingIds([row("bt-1", ["m1", "m2"]), row("bt-2", ["m2", "m3"])], held)).toEqual(["m2", "m3"]);
-    const text = textOf(expand(h(Prose, { row: row("bt-1", ["m1", "m2"]), messages: held })));
+    const tree = expand(h(Prose, { row: row("bt-1", ["m1", "m2"]), messages: held }));
+    const text = textOf(tree);
     expect(text).toContain("Message 0 · Odile");
     expect(text).toContain("Odile takes the ferry out in a storm.");
-    expect(text).toContain("Reading it…");
+    expect(elements(tree).some(e => e.props["aria-busy"] === "true")).toBe(true);
   });
 
   test("a stretch left uncovered or with beats and no summary is listed, with its hidden messages; one covered and summarized is not", () => {

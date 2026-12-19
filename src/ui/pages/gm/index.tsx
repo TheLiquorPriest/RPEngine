@@ -1,5 +1,5 @@
 // GM (plan §14, the GM view): the chat as the GM sees it, secrets included, and the controls that change it, each change his own
-// edit with its Undo: People (everyone and everything, one opened whole, Spawn, what the player claimed), and every other section
+// edit with its Undo: Entities (everyone and everything, one opened whole, creation, what the player claimed), and every other section
 // the kept chunk lists (`src/ui/kept/gm/`). It mounts the GM view from the kept
 // chunk (`kept/gm/mount.tsx`) through the kept slot, as the World page mounts its things browser. Its address is a section and an
 // id within it (`at: [section, id]`), so a link lands on one person, party or track; the view's own moves go into the address.
@@ -57,7 +57,7 @@ export function GmPage(props: { chat: string; at?: readonly string[] }) {
   useEffect(() => names.set(new Map(realities.map((r) => [r.id, r.name]))), [realities]);
   return (
     <div class="lre-stack rpe-page" data-page="gm">
-      <PageHeader title="GM" subtitle="This chat as the GM sees it, secrets included, and everything you can change in it." />
+      <PageHeader title="GM" subtitle="GM Objective Lens · See and edit the whole world, including secrets." />
       <RealityPicker offered={realities} look={look} onPick={(id) => setPicked(id)} />
       <LookingNote look={look} onScene={() => setPicked(null)} />
       <div class="rpe-play rpe-kept-gm">

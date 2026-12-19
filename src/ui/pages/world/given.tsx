@@ -3,6 +3,7 @@
 // turn on the chat's path when none). A turn whose folder was pruned no longer holds it, and the page says so in a
 // line. The text is the layout's own words, secrets included.
 
+import { Skeleton } from "../../../frontend/skeleton";
 import type { TurnId, TurnRow } from "../../../shared/api";
 import { Banner, Pre } from "../../../frontend/components";
 import { useApp } from "../../app";
@@ -38,7 +39,7 @@ export function GivenView(props: GivenViewProps) {
           <span>{props.problem}</span>
         </Banner>
       )}
-      {read === null ? props.loading ? <p class="lre-muted rpe-line">Reading the turn's world state…</p> : null : read.kept ? <Pre text={read.text} /> : <p class="rpe-line" data-not-kept>{NOT_KEPT}</p>}
+      {read === null ? props.loading ? <Skeleton label="Loading the turn's world state" /> : null : read.kept ? <Pre text={read.text} /> : <p class="rpe-line" data-not-kept>{NOT_KEPT}</p>}
     </div>
   );
 }

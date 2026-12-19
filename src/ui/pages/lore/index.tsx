@@ -3,8 +3,10 @@
 // it is bound to; entries no run has indexed yet shown by title and keys; "Index now", naming the connection the
 // indexing runs on; and where this chat's story moved past an entry, each overlay with its turn.
 
+import { recordLabel } from "../../records";
+import { Skeleton } from "../../../frontend/skeleton";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import type { LoreIndexRow, LoreIndexStatus, LoreOverlays } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, Empty, PageHeader, Row, Section } from "../../../frontend/components";
@@ -31,6 +33,7 @@ export function loreMatches(row: LoreIndexRow, query: string): boolean {
 
 /** Where indexing stands, in a line: the entries, those not indexed as they stand now, and how many of those were indexed at an earlier revision and have changed since. */
 export function indexWords(status: LoreIndexStatus): string {
+  if (status.entries === 0) return "There is no lore to index yet.";
   const entries = counted(status.entries, "entry", "entries");
   if (status.unindexed === 0) return `${entries}; every one is indexed.`;
   const now = `${status.unindexed} not indexed as ${status.unindexed === 1 ? "it stands" : "they stand"} now`;
@@ -51,7 +54,7 @@ function EntryLine(props: { row: LoreIndexRow; edit?: ((row: LoreIndexRow) => Co
   const how = row.activation.length === 0 ? "never by itself" : row.activation.map((a) => ACTIVATION_WORDS[a] ?? a).join(", ");
   return (
     <li class="lre-stack rpe-entry" data-entry={row.id}>
-      <Row k={row.title} v={row.source} sub={`${row.id} · ${counted(row.size, "character")} · ${how}`} />
+      <Row k={row.title} v={row.source} sub={`${counted(row.size, "character")} · ${how}`} />
       {row.kind === null && row.line === null ? null : (
         <p class="rpe-line" data-line>
           {row.kind === null ? null : <Badge>{row.kind}</Badge>} {row.line ?? ""}
@@ -81,7 +84,7 @@ function EntryLine(props: { row: LoreIndexRow; edit?: ((row: LoreIndexRow) => Co
       {row.related.length === 0 ? null : <p class="rpe-meta">Related: {row.related.join(", ")}</p>}
       {row.links.length === 0 ? null : (
         <p class="rpe-meta" data-links>
-          Bound to: {row.links.map((l) => `${l.record}${l.linked ? "" : " (not found)"}, ${l.aspect}, by ${BY_WORDS[l.by] ?? l.by}`).join("; ")}
+          Bound to: {row.links.map((l) => `${recordLabel(l.record, "Linked record")}${l.linked ? "" : " (not found)"}, ${l.aspect}, by ${BY_WORDS[l.by] ?? l.by}`).join("; ")}
         </p>
       )}
       {props.edit === undefined ? null : (
@@ -135,7 +138,7 @@ export function LoreView(props: LoreViewProps) {
   const rows = index.items.filter((row) => loreMatches(row, props.query));
   return (
     <div class="lre-stack rpe-page" data-page="lore">
-      <PageHeader title="Lore" subtitle="Your books and the world's own lore, as RPE understands them." />
+      <PageHeader title="Lore" subtitle="Author Lens · Explore this chat’s books and world lore." />
       {props.top}
       <Section title="Indexing" id="indexing">
         {props.statusProblem === null ? null : (
@@ -143,7 +146,7 @@ export function LoreView(props: LoreViewProps) {
             <span>{props.statusProblem}</span>
           </Banner>
         )}
-        {status === null ? null : (
+        {status === null ? props.statusProblem ? null : <Skeleton label="Loading indexing status" /> : (
           <div class="lre-stack" data-status>
             <p class="rpe-line">{indexWords(status)}</p>
             <p class="rpe-meta" data-connection>
@@ -154,7 +157,7 @@ export function LoreView(props: LoreViewProps) {
           </div>
         )}
         <div class="lre-inline rpe-wrap">
-          <Button busy={props.indexing.busy} disabled={status?.connection === null} onClick={props.onIndex}>
+          <Button busy={props.indexing.busy} disabled={!status?.connection || !status.entries} onClick={props.onIndex}>
             Index now
           </Button>
           {props.indexing.job === null ? null : <JobFollow job={{ id: props.indexing.job, chat: props.chat }} what="The indexing job" onEnded={props.onIndexEnded} />}
@@ -175,12 +178,12 @@ export function LoreView(props: LoreViewProps) {
             <span>{index.problem}</span>
           </Banner>
         )}
-        {index.items.length === 0 && !index.loading && index.problem === null ? (
+        {index.items.length === 0 && index.loading ? <Skeleton label="Loading lore entries" /> : index.items.length === 0 && index.problem === null ? (
           <Empty icon="book" title="No lore in this chat">
             <span>The books attached to the chat and the world's own lore show here.</span>
           </Empty>
         ) : null}
-        {rows.length === 0 && index.items.length > 0 ? <p class="lre-muted rpe-line">{index.more ? "Nothing among the entries read so far; reading on." : "No entry matches."}</p> : null}
+        {rows.length === 0 && index.items.length > 0 ? <p class="lre-muted rpe-line">{index.more ? "No matches yet. Load more entries to keep looking." : "No entry matches."}</p> : null}
         <ul class="rpe-plain lre-stack" data-entries>
           {rows.map((row) => (
             <EntryLine key={row.id} row={row} edit={props.edit} bindings={props.bindings} again={{ busy: props.indexing.busy, disabled: status?.connection === null, press: props.onIndex }} />
@@ -198,13 +201,13 @@ export function LoreView(props: LoreViewProps) {
             <span>{props.overlaysProblem}</span>
           </Banner>
         )}
-        {props.overlays === null ? null : props.overlays.overlays.length === 0 ? (
+        {props.overlays === null ? props.overlaysProblem ? null : <Skeleton label="Loading lore updates" /> : props.overlays.overlays.length === 0 ? (
           <p class="lre-muted rpe-line">No entry has been moved past on this chat's path.</p>
         ) : (
           <ul class="rpe-plain lre-stack" data-overlays>
             {props.overlays.overlays.map((o) => (
               <li key={o.id} class="lre-stack rpe-entry" data-overlay={o.id}>
-                <Row k={o.title ?? o.entry} v={`turn ${o.turn}`} sub={o.by === null ? undefined : `by ${o.by}${o.agent === null ? "" : `, the agent ${o.agent}`}`} />
+                <Row k={o.title ?? "Untitled entry"} v={`turn ${o.turn}`} sub={o.by === null ? undefined : `by ${recordLabel(o.by, "a character")}${o.agent === null ? "" : `, the agent ${o.agent}`}`} />
                 <p class="rpe-line">{o.note}</p>
                 <Button size="sm" variant="ghost" onClick={() => props.onTurn(o.turnId)}>
                   Open turn {o.turn}
@@ -234,10 +237,6 @@ export function LorePage(props: { chat: string }) {
   // The rows as the page shows them (an entry just changed by hand over the row read), and the kinds the chat's index holds: the whole index's by the status, and those of the rows shown.
   const shown = index.items.map((row) => edited.get(row.id) ?? row);
   const kinds = [...new Set([...(status.value?.kinds ?? []), ...shown.flatMap((row) => (row.kind === null ? [] : [row.kind]))])];
-  // A search looks across every entry, so while one is typed the pages not yet read are read on.
-  useEffect(() => {
-    if (query.trim() !== "" && index.more && !index.loading && index.problem === null) index.older();
-  }, [query, index.more, index.loading, index.items.length]);
   return (
     <LoreView
       index={{ ...index, items: shown }}

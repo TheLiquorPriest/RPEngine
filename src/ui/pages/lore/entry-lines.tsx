@@ -111,7 +111,7 @@ export function EntryLines(props: EntryLinesProps) {
           {row.related.map((id) => (
             <li key={id} class="lre-inline rpe-wrap" data-related={id}>
               <span class="rpe-line">
-                {props.titles.get(id) ?? <span class="lre-muted">an entry not read yet</span>} <code class="lre-id">{id}</code>
+                {props.titles.get(id) ?? <span class="lre-muted">an entry not read yet</span>}
               </span>
               <Button size="sm" variant="ghost" busy={busy === `off ${id}`} disabled={busy !== null} onClick={() => send(`off ${id}`, { related: row.related.filter((r) => r !== id) }, `${id} is no longer related to ${row.title}; the list is yours and a run that indexes the entry again leaves it.`)}>
                 Take it off

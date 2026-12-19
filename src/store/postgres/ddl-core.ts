@@ -440,6 +440,26 @@ $$;`,
   value TEXT NOT NULL,
   PRIMARY KEY ("user", node, kind)
 )`,
+  // Build's world list reads these small projections, never the revision or draft bytes. PostgreSQL
+  // computes them on writes, on SQLite import, and once for existing rows when the column is added.
+  `CREATE OR REPLACE FUNCTION public.rpe_world_counts(part TEXT, body BYTEA) RETURNS BIGINT[]
+LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+DECLARE
+  doc JSONB;
+BEGIN
+  IF part <> 'draft.json' AND part <> 'history.json' AND part NOT LIKE 'rev/%' THEN RETURN NULL; END IF;
+  doc := public.rpe_try_jsonb(convert_from(body, 'UTF8'));
+  IF part = 'history.json' THEN RETURN ARRAY[NULL, NULL, (doc->'notes'->-1->>'at')::bigint]; END IF;
+  IF part = 'draft.json' THEN doc := doc->'doc'; END IF;
+  IF jsonb_typeof(doc->'entities') = 'object' AND jsonb_typeof(doc->'places') = 'object' THEN
+    RETURN ARRAY[(SELECT count(*) FROM jsonb_object_keys(doc->'entities')),
+                 (SELECT count(*) FROM jsonb_object_keys(doc->'places'))];
+  END IF;
+  RETURN NULL;
+EXCEPTION WHEN data_exception THEN
+  RETURN NULL;
+END;
+$$`,
   `CREATE TABLE IF NOT EXISTS world_part (
   "user" TEXT NOT NULL,
   world TEXT NOT NULL,
@@ -497,6 +517,10 @@ $$;`,
   `CREATE INDEX IF NOT EXISTS turn_created ON turn ("user", created)`,
   `CREATE INDEX IF NOT EXISTS turn_message ON turn ("user", chat, message)`,
   `CREATE INDEX IF NOT EXISTS turn_parent ON turn ("user", parent)`,
+  `ALTER TABLE world_part ADD COLUMN IF NOT EXISTS edited BIGINT,
+    ADD COLUMN IF NOT EXISTS summary BIGINT[] GENERATED ALWAYS AS (public.rpe_world_counts(file, bytes)) STORED`,
+  `CREATE INDEX IF NOT EXISTS chat_active_world ON chat ("user", world) WHERE deleted IS NULL AND world IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS world_list ON world_part ("user", world) WHERE file = 'index.json'`,
   `CREATE INDEX IF NOT EXISTS world_part_file ON world_part (file)`,
   `CREATE TABLE IF NOT EXISTS rpe_pg_migration_import (
   source_kind TEXT NOT NULL,

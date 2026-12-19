@@ -3,6 +3,8 @@
 // chat changed (`lre.routine`). The legacy `lre.gm` whole-view 16-route fan-out is retired: each tab fetches only its active parts.
 
 import type { RequestBody } from "../../../frontend/registry";
+import { rosterEntity } from "../../../shared/gm-parts";
+import type { GmRosterEntry } from "../../../shared/state-view";
 import type { ResultBodies } from "../../../shared/protocol";
 import type { CallContext, CallFile, ServedBody } from "../client";
 import { realityOf, Refusal } from "../client";
@@ -14,11 +16,20 @@ async function part(ctx: CallContext, request: Of<"lre.gm.part">): Promise<Resul
     ...(request.id !== undefined ? { id: request.id } : {}),
     ...(request.ids !== undefined ? { ids: request.ids.join(",") } : {}),
     ...(request.kind !== undefined ? { kind: request.kind } : {}),
+    ...(request.limit !== undefined ? { limit: String(request.limit) } : {}),
+    ...(request.after !== undefined ? { after: request.after } : {}),
+    ...(request.includeGone !== undefined ? { includeGone: String(request.includeGone) } : {}),
+    ...(request.q ? { q: request.q } : {}),
     ...(request.since !== undefined ? { since: request.since } : {}),
     ...(request.bytes === true ? { bytes: "true" } : {}),
     ...realityOf(ctx),
   };
-  return (await ctx.client.call("GET /api/v1/chats/:chat/gm/parts/:part", { chat: request.chatId, part: request.part }, { query })) as unknown as ResultBodies["lre.gm.part"];
+  const reply = await ctx.client.call("GET /api/v1/chats/:chat/gm/parts/:part", { chat: request.chatId, part: request.part }, { query });
+  if (request.part === "entities" && request.limit !== undefined) {
+    const page = reply as unknown as { part: "entities"; key: string; id: null; value: GmRosterEntry[]; next: string | null };
+    return { ...page, value: page.value.map(rosterEntity) };
+  }
+  return reply as unknown as ResultBodies["lre.gm.part"];
 }
 
 async function routine(ctx: CallContext, request: Of<"lre.routine">): Promise<ResultBodies["lre.routine"]> {

@@ -7,7 +7,7 @@
 
 import type { ComponentChildren, VNode } from "preact";
 import { render } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { AppContext as TodayContext, useApp as useToday } from "../../frontend/app";
 import { chunks } from "../../frontend/batch";
 import { Toasts, useBusy } from "../../frontend/components";
@@ -66,6 +66,10 @@ export function useKeptEditor(chat: string, limits: Limits | null, parts: readon
   const busy = sending || looking || !limits;
   const read = parts.includes("edits") ? parts : [...parts, "edits" as const];
   const page = useGmParts(app, chat, true, read, view === null ? "" : (view.gmKey ?? gmReloadKey(view)), view?.status ?? "idle");
+  // A paged picker may not contain the player. Its place, party and controls still
+  // need to work no matter which page is open.
+  const pov = !parts.includes("roster") && parts.includes("places") ? view?.hud?.fixes.place?.entity : undefined;
+  useEffect(() => pov ? page.need({ entities: [pov] }) : undefined, [chat, pov]);
   if (page.gm === null) return { editor: null, gm: null, notice: null, page };
   const commit = (sendAll: (send: (ops: EditOp[]) => Promise<boolean>) => Promise<{ applied: number; of: number }>, done?: (count: number) => string) => {
     bounds();

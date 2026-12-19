@@ -30,6 +30,7 @@ export function spanWords(item: Pick<StoryItemRow, "from" | "to">): string | nul
 export interface ItemActions {
   /** The id of the item a strike or a correction is out for now; null for none. */
   busy: string | null;
+  onTurn?(turn: string): void;
   onStrike(ask: StrikeAsk): void;
   onCorrect?(ask: CorrectAsk): Promise<string[]>;
 }
@@ -50,6 +51,7 @@ export function StoryItemCard(props: ItemActions & { item: StoryItemRow; current
       }
       fields={item.fields}
       first={item}
+      onTurn={props.onTurn}
       struck={item.struck}
       writes={item.writes}
       busy={props.busy === item.id}
