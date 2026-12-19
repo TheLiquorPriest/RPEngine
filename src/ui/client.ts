@@ -12,7 +12,7 @@ import { createStore, type Readable } from "./store";
 import { ANSWER_GONE_STATUS, ANSWER_STATUS, ANSWERS_PATH, type ApiRoutes, JOINED_STATUS, type JoinedAnswer, type LiveEvent, type MissingPermissionShown } from "../shared/api";
 import { isRecord } from "../shared/json";
 import { type PreparingShown, preparingOf } from "../shared/preparing";
-import { type Credential, directRoad, type LiveUpdate, probeDirect, type RelayChannel, relayRoad, type Road, type RoadAnswer, type RoadDeps, SESSION_PATH, STATUS_PATH, type StartFacts, type Timers } from "./roads";
+import { type Credential, directRoad, onForeground, type LiveUpdate, probeDirect, type RelayChannel, relayRoad, type Road, type RoadAnswer, type RoadDeps, SESSION_PATH, STATUS_PATH, type StartFacts, type Timers } from "./roads";
 import { createUiSettings, type UiSettings } from "./ui-settings";
 import { errorWords } from "./words";
 
@@ -117,6 +117,8 @@ export type PageItem<K extends PagedKey> = ApiRoutes[K]["reply"] extends { items
 
 /** Whoever follows a chat. */
 export interface LiveListener {
+  /** While hidden, remember an invalidation without running any body reads. */
+  retain?: boolean;
   /** The chat's events, in order; `missed` names the numbers the hub dropped before them. */
   events(events: readonly LiveEvent[], missed: { from: number; to: number } | null): void;
   /** A follow was acknowledged. Listeners that omit this use reset for both notifications. */
@@ -131,6 +133,8 @@ export interface LiveListener {
 
 export interface RpeClient {
   readonly state: Readable<ClientState>;
+  /** Stable across HTTP upgrades, replaced when the authenticated connection ends. */
+  lifetime?(): AbortSignal;
   readonly visible?: Readable<boolean>;
   readonly pageSettings?: UiSettings["values"];
   /** The road can answer before live subscriptions are restored. This
@@ -664,7 +668,7 @@ export function createClient(connector: Connector): RpeClient {
    * left undrawn is drawn without a reload.
    */
   function lost(connection: Connection, error: RpeError): void {
-    if (closed || road !== connection.road) return;
+    if (closed || globalThis.document?.hidden || road !== connection.road) return;
     drop();
     const failed = Promise.reject(error);
     failed.catch(() => undefined);
@@ -681,6 +685,7 @@ export function createClient(connector: Connector): RpeClient {
     if (pending) return pending;
     const probes = (async () => {
       for (let i = 0; i < 2 && !closed && road === connection.road; i++) {
+        if (globalThis.document?.hidden) return true;
         const controller = new AbortController();
         const timer = connector.timers.setTimeout(() => controller.abort(), connector.settings.values.get().probeMs);
         try {
@@ -710,9 +715,9 @@ export function createClient(connector: Connector): RpeClient {
       if (!answer.status) throw new RpeError(0, "RPE did not answer.");
     } catch (error) {
       options?.signal?.throwIfAborted();
-      if (!(error instanceof RpeError) || error.status !== 0 || closed || road !== connection.road || await healthy(connection)) throw error;
+      if (!(error instanceof RpeError) || error.status !== 0 || closed || globalThis.document?.hidden || road !== connection.road || await healthy(connection)) throw error;
       options?.signal?.throwIfAborted();
-      if (closed || road !== connection.road) throw error;
+      if (closed || globalThis.document?.hidden || road !== connection.road) throw error;
       if (method !== "GET" || options?.signal || options?.singleAttempt || !connector.canSwitch || connection.road.kind !== "direct") {
         lost(connection, error);
         throw error;
@@ -819,6 +824,7 @@ export function createClient(connector: Connector): RpeClient {
       }
       return readAnswer(await reading, asked) as Answer<typeof key>;
     },
+    lifetime: () => lifetime.signal,
     async rphTransport() {
       const connection = await connect();
       if (closed || connection.road !== road) throw new RpeError(0, "The connection changed.");
@@ -875,6 +881,7 @@ export function createClient(connector: Connector): RpeClient {
     },
     close() {
       closed = true;
+      stopWake();
       connector.timers.clearTimeout(again);
       drop();
       listeners.clear();
@@ -882,6 +889,14 @@ export function createClient(connector: Connector): RpeClient {
       connector.close();
     },
   };
+  const stopWake = onForeground(() => {
+    if (closed) return;
+    if (state.get().phase === "failed") return client.reconnect();
+    if (!road || !current) return;
+    void current.then(async connection => {
+      if (road === connection.road && !await healthy(connection)) lost(connection, new RpeError(0, "RPE did not answer."));
+    }, () => undefined);
+  });
   return client;
 }
 
@@ -1040,7 +1055,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     let probing = false;
     const retry = async () => {
       pending = null;
-      if (closed || signal.aborted || !facts) return;
+      if (closed || signal.aborted || globalThis.document?.hidden || !facts) return;
       probing = true;
       try {
         const next = await direct(facts, [], signal);
@@ -1061,10 +1076,17 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
     };
     const unload = deps.afterLoad?.(loaded);
     if (!deps.afterLoad) loaded();
+    const stopWake = onForeground(() => {
+      if (!ready || probing || signal.aborted) return;
+      timers.clearTimeout(pending);
+      pending = null;
+      schedule(0);
+    });
     const unwatch = shown?.subscribe(visible => { if (ready && visible) schedule(Math.max(0, due - timers.now())); });
     return () => {
       controller.abort();
       unload?.();
+      stopWake();
       unwatch?.();
       timers.clearTimeout(pending);
     };
@@ -1081,7 +1103,7 @@ export function extensionConnector(channel: RelayChannel, deps: RoadDeps, settin
       const next = await direct(got, tried);
       if (next) return next;
       const why = tried.length === 0 ? "RPE gave no address this page could try directly." : `This page could not reach RPE directly (${tried.join("; ")}).`;
-      return { road: relayRoad(channel), credential, state: { phase: "relay", why }, ...(tried.length ? { watchDirect } : {}) };
+      return { relay: () => relayRoad(channel), road: relayRoad(channel), credential, state: { phase: "relay", why }, ...(tried.length ? { watchDirect } : {}) };
     },
     close() {
       closed = true;

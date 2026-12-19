@@ -33,7 +33,7 @@ async function edits(): Promise<{ bed: Bed; root: PageElement; listeners: LiveLi
   const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
   if (parts === undefined) throw new Error("RPE serves no GM parts route");
   const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string> }): Promise<unknown> => {
-    if (key === "GET /api/v1/settings") return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
+    if (key === "GET /api/v1/settings/values") return { values: { "engine.maxEditOps": 64, "taps.maxThingsPerFix": 50 }, meta: { "things.maxTidyFindings": { takes: { least: 1 } } } };
     if (key === "GET /api/v1/chats/:chat/state") return JSON.parse(JSON.stringify(await bed.state({}, USER, params.chat)));
     if (key === "GET /api/v1/chats/:chat/gm/parts/:part") return JSON.parse(JSON.stringify(await callRoute(parts, { params, query: options?.query ?? {}, user: USER })));
     if (key === "GET /api/v1/chats/:chat/turns") return { turns: [], next: null };

@@ -48,9 +48,9 @@ async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc, settings
   const asked: { key: string; query: unknown }[] = [];
   const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string>; body?: unknown }): Promise<unknown> => {
     asked.push({ key, query: options?.query });
-    if (key === "GET /api/v1/settings") {
+    if (key === "GET /api/v1/settings/values") {
       if (settingsReady) await settingsReady;
-      return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
+      return { values: { "engine.maxEditOps": 64, "taps.maxThingsPerFix": 50 }, meta: { "things.maxTidyFindings": { takes: { least: 1 } } } };
     }
     if (key === "POST /api/v1/chats/:chat/taps") {
       const taps = playRoutes(bed.service).find(r => r.path === "/api/v1/chats/:chat/taps");
@@ -92,7 +92,9 @@ describe("the GM view's Entities, Money and Orgs", () => {
       await until("Entities before settings", () => row(root, "danny_okafor") !== null);
       await act(() => row(root, "danny_okafor")?.click());
       await until("Danny's page before settings", () => remove() !== undefined);
-      expect(rpe.asked.filter(a => a.key === "GET /api/v1/settings")).toHaveLength(1);
+      expect(rpe.asked.filter(a => a.key.includes("/settings"))).toEqual([{
+        key: "GET /api/v1/settings/values", query: { chat: CHAT, under: "engine.maxEditOps,taps.maxThingsPerFix,things.maxTidyFindings", meta: true },
+      }]);
       expect(remove()?.disabled).toBe(true);
       await act(() => remove()?.click());
       expect(rpe.asked.some(a => a.key.endsWith("/taps"))).toBe(false);

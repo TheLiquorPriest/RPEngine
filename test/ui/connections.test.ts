@@ -76,7 +76,7 @@ describe("the Connections page", () => {
     const chosen = (select: string): unknown[] => elements(elements(tree).find((e) => e.type === "select" && e.props.name === select)?.props.children).filter((e) => e.type === "option" && e.props.selected === true).map((e) => e.props.value);
     expect([chosen("provider"), chosen("auth"), chosen("effort")]).toEqual([["deepseek"], ["key"], ["high"]]);
     // The user's own limits for its model start as they are set.
-    expect([inputs.find((e) => e.props.name === "contextWindow")?.props.defaultValue, inputs.find((e) => e.props.name === "maxTokens")?.props.defaultValue]).toEqual(["64000", ""]);
+    expect([inputs.find((e) => e.props.name === "contextWindow")?.props.value, inputs.find((e) => e.props.name === "maxTokens")?.props.value]).toEqual(["64000", "8192"]);
     const typed = { name: "Flash", provider: "deepseek", auth: "key", model: "deepseek-v4-flash", effort: "max", baseUrl: "", api: "", retries: "4", contextWindow: "64000", maxTokens: "" };
     // A save replaces the connection whole: what the form shows starts as it is, and goes as the form leaves it.
     const kept = draftOf(entries({ ...typed, key: "" }), KEYED);
@@ -139,7 +139,7 @@ describe("the Connections page", () => {
     expect(elements(view({ tests: { "c-flash": { busy: false, tested: { ...tested, limits: { contextWindow: null, maxTokens: null, pictures: null, audio: null, video: null, cost: null, asked: ["contextWindow", "maxTokens", "pictures"] } }, problem: null } } }).tree).some((e) => e.props["data-offer"] === "limits")).toBe(false);
     // The form opens with the figures filled in, says nothing is written until saved, and saving sends them as the connection's model's own.
     const form = view({ action: { kind: "form", id: "c-flash", fill: { contextWindow: 1_000_000, maxTokens: 384_000 } } });
-    const field = (name: string) => elements(form.tree).find((e) => e.type === "input" && e.props.name === name)?.props.defaultValue;
+    const field = (name: string) => elements(form.tree).find((e) => e.type === "input" && e.props.name === name)?.props.value;
     expect([field("contextWindow"), field("maxTokens")]).toEqual(["1000000", "384000"]);
     expect(elements(form.tree).some((e) => e.props["data-filled"] === "true")).toBe(true);
     expect(form.asked).toEqual([]);
@@ -171,7 +171,7 @@ describe("the Connections page", () => {
     const own: ConnectionShown = { ...KEYED, retries: 4, messageThreads: true };
     const form = view({ list: { ...LIST, connections: [own, SIGNED] }, action: { kind: "form", id: "c-flash" } });
     const input = (name: string) => elements(form.tree).find((e) => e.type === "input" && e.props.name === name)?.props;
-    expect([input("retries")?.defaultValue, input("messageThreads")?.defaultChecked, input("serialTools")?.defaultChecked, input("contextWindow")?.defaultValue]).toEqual(["4", true, false, "64000"]);
+    expect([input("retries")?.defaultValue, input("messageThreads")?.defaultChecked, input("serialTools")?.defaultChecked, input("contextWindow")?.value]).toEqual(["4", true, false, "64000"]);
     // Each says its default where it is left empty or unticked: Appendix D.1's two tries again, and message threads off.
     expect(form.text).toContain("Left empty, the number in");
     expect(form.text).toContain("Message threads: off unless ticked (Appendix D.1)");
@@ -309,6 +309,55 @@ describe("the Connections page", () => {
 });
 
 describe("a connection that signs in", () => {
+  test("a saved connection hides the new sign-in hint and accepts only explicit price and media overrides", () => {
+    const form = view({ action: { kind: "form", id: SIGNED.id } });
+    expect(form.text).not.toContain("Save the connection, then sign in");
+    const priced = draftOf(Object.entries({ model: "beacon", pictures: "no", costInput: "2.5", costOutput: "15" }), null);
+    expect(priced.connection.limits).toEqual({ beacon: { pictures: false, cost: { input: 2.5, output: 15 } } });
+    const keyed = view({ action: { kind: "form", id: KEYED.id } });
+    expect(keyed.text).toContain("Unknown — please enter");
+    expect(elements(keyed.tree).find(e => e.props.name === "maxTokens")?.props["data-inherited"]).toBe(true);
+  });
+
+  test("a provider can ask for a choice and a secret, wait for authorization, and return its own failure", async () => {
+    const { client, asked } = askingClient();
+    const steps = signInSteps(signInCalls(client));
+    const state = { provider: "studio", signedIn: false, until: null, ended: null, flow: "flow-a" };
+    const start = steps.start("studio", NO_SIGNIN);
+    asked.at(-1)?.answer({ flow: state.flow, paste: null, note: "", url: "", step: "prompt", stepId: "one",
+      prompt: { id: "access", kind: "select", message: "Choose access", options: [{ value: "team", label: "Team" }] } });
+    const first = await start;
+    const finish = steps.finish("studio", first, "team");
+    expect(asked.at(-1)?.body).toEqual({ flow: state.flow, stepId: "one", code: "team" });
+    asked.at(-1)?.answer({ ...state, step: "prompt", stepId: "two", prompt: { id: "pin", kind: "secret", message: "Team PIN" } });
+    const second = await finish;
+    const panel = expand(h(SignInPanel, { name: "Studio", shown: second, onStart() {}, onCode() {}, onFinish() {}, onCancel() {}, onOut() {} }));
+    expect(elements(panel).some(e => e.type === "input" && e.props.type === "password")).toBeTrue();
+    const wait = steps.finish("studio", { ...second, code: "sample" }, "sample");
+    expect(asked.at(-1)?.body).toEqual({ flow: state.flow, stepId: "two", code: "sample" });
+    asked.at(-1)?.answer({ ...state, step: "progress", stepId: "three", note: "Checking" });
+    const pending = await wait;
+    expect(pending.code).toBe("");
+    expect(pending.problem).toBeNull();
+    const next = steps.poll("studio", pending);
+    asked.at(-1)?.answer({ ...state, step: "device_code", stepId: "four", code: "BLUE", url: "https://provider.example" });
+    const device = await next;
+    expect(device.flow?.code).toBe("BLUE");
+    const last = steps.poll("studio", device);
+    asked.at(-1)?.answer({ ...state, flow: null, step: "error", note: "Access expired" });
+    expect((await last).problem).toBe("Access expired");
+  });
+
+  test("a provider that finishes immediately shows the saved sign-in", async () => {
+    const { client, asked } = askingClient();
+    const start = signInSteps(signInCalls(client)).start("studio", NO_SIGNIN);
+    asked[0]?.answer({ flow: "signed", paste: null, note: "", url: "", step: "done" });
+    await settle();
+    expect(asked[1]?.key).toBe("GET /api/v1/connections/:id/signin");
+    asked[1]?.answer({ provider: "studio", signedIn: true, until: null, ended: null, flow: null, step: "done" });
+    expect(await start).toMatchObject({ flow: null, state: { signedIn: true }, problem: null });
+  });
+
   test("its paste-code flow is started, finished with what he pastes, and shown signed in until when", async () => {
     const { client, asked } = askingClient();
     const steps = signInSteps(signInCalls(client));

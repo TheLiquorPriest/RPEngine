@@ -116,12 +116,9 @@ describe("Connections PicturesSection", () => {
 
     const app = fakeUiApp({
       call: async (key, params, options) => {
-        if (key === "GET /api/v1/settings") {
-          return {
-            chat: null,
-            files: [],
-            settings: Object.entries(currentSettings).map(([k, v]) => ({ key: k, value: v, from: v === null ? null : "global", file: null, default: null, none: "none", unset: null, orNone: true, takes: { type: "text" }, takesWords: "text", name: k, about: k, advice: [], passed: null, levels: ["global"], joined: false, perConnection: false, set: [] })),
-          };
+        if (key === "GET /api/v1/settings/values") {
+          expect(options?.query).toEqual({ under: "pictures." });
+          return { values: currentSettings, facts: [] };
         }
         if (key === "GET /api/v1/connections/:id/models") {
           expect(params.id).toBe("c-art");

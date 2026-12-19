@@ -126,9 +126,9 @@ describe("ModelPicker and EffortSelect", () => {
     await act(() => render(null, root as unknown as HTMLElement));
   });
 
-  test("EffortSelect keeps every effort selectable while annotating unsupported ones with a hint", async () => {
+  test("EffortSelect offers supported efforts and retains a saved choice", async () => {
     const root = page.document.createElement("div") as PageElement;
-    let chosen = "";
+    let chosen = "max";
     await act(() => {
       render(
         <EffortSelect
@@ -148,7 +148,7 @@ describe("ModelPicker and EffortSelect", () => {
       label: o.textContent,
       disabled: (o as unknown as HTMLOptionElement).disabled,
     }));
-    expect(options.map((o) => o.value)).toEqual(["", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(options.map((o) => o.value)).toEqual(["", "low", "high", "max"]);
     expect(options.every((o) => !o.disabled)).toBe(true);
     expect(options.find((o) => o.value === "low")?.label).toBe("low");
     expect(options.find((o) => o.value === "max")?.label).toContain("not listed for this model");
@@ -172,8 +172,8 @@ describe("ModelPicker and EffortSelect", () => {
             ],
           };
         }
-        if (key === "GET /api/v1/settings") {
-          return { chat: null, sections: [], files: [], settings: [], facts: [], unread: [] };
+        if (key === "GET /api/v1/settings/values") {
+          return { values: {}, facts: [], meta: {} };
         }
         throw new Error(`Unexpected route: ${key}`);
       },

@@ -15,6 +15,7 @@ import { Badge, Banner, Button, SearchField, Section } from "../../../frontend/c
 import type { AgentsHandedReply, ConnectionShown, SettingView, WholeFileSplitPreview } from "../../../shared/api";
 import { overMark } from "../../../shared/tool-mark";
 import { AppContext } from "../../app";
+import { useRead } from "../../reading";
 import { EffortSelect, effortsForModel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { counted, errorWords, LEVEL_WORDS, num } from "../../words";
 import { DRAW_RIGHT_WORDS, drawRightOf } from "../../../shared/picture-failures";
@@ -184,7 +185,16 @@ export function AgentsTable(props: AgentsTableProps) {
   const where = props.chat === null ? "global" : level;
   const models = [...new Set(props.connections.flatMap((c) => (c.model === undefined ? [] : [c.model])))].sort();
   const fallbackModels: ModelPickerModel[] = models.map((id) => ({ id, name: id }));
-  const bulkConnection = held.connection.startsWith("set:") ? held.connection.slice(4) : "default";
+  const selected = agents.filter(a => chosen.has(a.name));
+  const sameConnection = selected[0]?.runsOn.connection?.id;
+  const common = selected.every(a => a.runsOn.connection?.id === sameConnection) ? sameConnection : undefined;
+  const bulkConnection = held.connection.startsWith("set:") ? held.connection.slice(4) : held.connection === "leave" && common || "default";
+  const current = selected[0]?.runsOn.model;
+  const inherited = held.model === "none"
+    ? props.connections.find(c => bulkConnection === "default" ? c.default : c.name === bulkConnection || c.id === bulkConnection)?.model
+    : held.model === "leave" && selected.every(a => a.runsOn.model === current) ? current : null;
+  const catalog = useRead(!pickerClient || !inherited || !names.length ? null : () =>
+    pickerClient.call("GET /api/v1/connections/:id/models", { id: bulkConnection }, { query: { of: "chat" } }), [bulkConnection]);
   const choose = (picked: readonly string[], on: boolean): void =>
     setChosen((was) => {
       const next = new Set(was);
@@ -360,7 +370,7 @@ export function AgentsTable(props: AgentsTableProps) {
                     { value: "none", label: CONNECTION_OWN },
                     { value: "back", label: BACK_WORDS.effort },
                   ]}
-                  supported={held.model === "name" ? effortsForModel(loadedModels, model) : null}
+                  supported={held.model === "name" ? effortsForModel(loadedModels, model) : effortsForModel(catalog.value?.models ?? [], inherited || "")}
                   onChange={(next) => setHeld({ ...held, effort: next })}
                 />
               </label>

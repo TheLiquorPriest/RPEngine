@@ -5,7 +5,7 @@
 // whether a change is for every chat or for this chat alone. The settings set for one connection or one agent at a time are a table,
 // a row for each. The install's facts, and what waits for the server's command line, are listed under Server and service.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Badge, Banner, Button, Disclosure, PageHeader, SearchField } from "../../../frontend/components";
 import type { ExternalEntry, LayerLevel, LoreBooks, SettingsReply, SettingView, SwitchEntry } from "../../../shared/api";
 import type { JsonValue } from "../../../shared/json";
@@ -14,10 +14,10 @@ import { useRead } from "../../reading";
 import type { RpeClient } from "../../client";
 import type { ModelPickerClient, ModelPurpose } from "../../model-picker";
 import type { PageEntry } from "../../page-entry";
-import { useUiSettings } from "../../ui-settings";
+import { useUiSetting, useUiSettings } from "../../ui-settings";
 import { errorWords, LEVEL_WORDS } from "../../words";
 import { LevelBar } from "./levelbar";
-import { type ChangeLevel, isChanged, type SectionShown, sectionsOf, settingMatches } from "./model";
+import { type ChangeLevel, indexSetting, isChanged, type SectionShown, sectionsOf, settingMatches } from "./model";
 import { linkedProse, type RowActions, SettingRow } from "./row";
 import { SettingsTable } from "./table";
 import { type McpSignInActions, useMcpSignIn } from "./mcp-signin";
@@ -34,10 +34,52 @@ export interface SettingsCalls {
   carry?(level?: LayerLevel, key?: string): Promise<SettingsReply>;
 }
 
+// Concurrent editors in one shell can ask for the same level. Only share
+// reads in flight. Layer values, permissions and named rows can change.
+const reads = new WeakMap<object, Map<string | null, Promise<SettingsReply>>>();
+type Definition = Pick<SettingView, "name" | "about" | "group" | "section" | "unit">;
+const definitions = new WeakMap<object, Map<string, Definition>>();
+const grouped = new WeakMap<SettingsReply, SectionShown[]>();
+
+function layout(reply: SettingsReply) {
+  let known = grouped.get(reply);
+  if (!known) {
+    known = sectionsOf(reply.sections, reply.settings);
+    grouped.set(reply, known);
+  }
+  return known;
+}
+
+function readSettings(client: Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "state" | "lifetime">>, chat: string | null) {
+  const scope = client.lifetime?.() ?? client.state ?? client;
+  const pending = reads.get(scope) ?? new Map<string | null, Promise<SettingsReply>>();
+  reads.set(scope, pending);
+  const current = pending.get(chat);
+  if (current) return current;
+  const read = client.call("GET /api/v1/settings", {}, { query: chat === null ? {} : { chat } }).then(reply => {
+    // Reuse the static, normalized search text across chats. The actual
+    // levels, advice and named choices always come from this chat's reply.
+    const previous = definitions.get(scope);
+    const next = new Map<string, Definition>();
+    for (const row of reply.settings) {
+      const old = next.get(row.pattern) ?? previous?.get(row.pattern);
+      const { name, about, group, section, unit } = row;
+      const definition = old && name === old.name && about === old.about && group === old.group && section === old.section && unit === old.unit
+        ? old : { name, about, group, section, unit };
+      next.set(row.pattern, definition);
+      indexSetting(row, definition);
+    }
+    definitions.set(scope, next);
+    return reply;
+  }).finally(() => pending.delete(chat));
+  pending.set(chat, read);
+  return read;
+}
+
 /** The calls for `chat` (null: the levels every chat shares). */
 export function settingsCalls(client: Pick<RpeClient, "call">, chat: string | null): SettingsCalls {
   return {
-    read: () => client.call("GET /api/v1/settings", {}, { query: chat === null ? {} : { chat } }),
+    read: () => readSettings(client, chat),
     write: (level, key, value, none) => client.call("PUT /api/v1/settings", {}, { body: { level, chat, key, value, none } }),
     carry: (level, key) => client.call("POST /api/v1/settings/carry", {}, { body: { chat, ...(level !== undefined ? { level } : {}), ...(key !== undefined ? { key } : {}) } }),
   };
@@ -157,7 +199,23 @@ const SERVER_SECTION = "Server and service";
 const STREAM_HOLD_NOTE = "With streaming off, a reply that takes longer than the hold arrives by Go on, on the turn's page.";
 const STREAM_HOLD_KEYS: ReadonlySet<string> = new Set(["reply.wholeHoldSeconds", "reply.releaseParts", "lumiverse.reply.holdSeconds"]);
 
+function displayOf(reply: SettingsReply | null, query: string, changed: boolean, section: string | null, key: string | null, offset: number, size: number) {
+  const all = reply ? layout(reply) : [];
+  const filtering = !!query.trim() || changed;
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = filtering && reply ? reply.settings.filter(s => settingMatches(s, words) && (!changed || isChanged(s))) : [];
+  const start = offset < matches.length ? offset : 0;
+  const found = reply && filtering ? sectionsOf(reply.sections, matches.slice(start, start + size)) : [];
+  const target = section ?? (key && reply?.settings.find(s => s.key === key)?.section);
+  const current = all.find(s => s.title === target) ?? all[0];
+  return { all, found, current, count: matches.length, start, size, filtering, changedCount: all.reduce((n, s) => n + s.changed, 0) };
+}
+
 export interface SettingsViewProps extends RowActions {
+  display?: ReturnType<typeof displayOf>;
+  onPage?(offset: number): void;
+  openGroup?(title: string): boolean;
+  toggleGroup?(title: string): void;
   /** Optional RPE client for loading models in model-name settings. */
   client?: ModelPickerClient;
   chat: string | null;
@@ -216,8 +274,14 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
       ) : null}
       {section.groups.map((group) => (
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
-          <h4 class="rpe-set-grouptitle">{group.title}</h4>
-          {group.table !== null ? (
+          <h4 class="rpe-set-grouptitle">
+            {!props.openGroup ? group.title : (
+              <button type="button" class="lre-btn ghost sm" aria-expanded={props.openGroup(group.title)} onClick={() => props.toggleGroup?.(group.title)}>
+                {props.openGroup(group.title) ? "▾ " : "▸ "}{group.title} ({group.settings.length})
+              </button>
+            )}
+          </h4>
+          {props.openGroup && !props.openGroup(group.title) ? null : group.table !== null ? (
             <SettingsTable prose={prose} settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} client={props.client} modelContext={modelContext} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
@@ -293,19 +357,14 @@ export function SettingsView(props: SettingsViewProps) {
   const { shown } = props;
   const reply = shown.reply;
   const searching = props.query.trim() !== "";
-  const filtering = searching || props.changedOnly;
-  const all = reply === null ? [] : sectionsOf(reply.sections, reply.settings);
-  const shownSettings = reply === null ? [] : reply.settings.filter((s) => settingMatches(s, props.query) && (!props.changedOnly || isChanged(s)));
-  const found = reply === null ? [] : sectionsOf(reply.sections, shownSettings);
-  const changedCount = reply === null ? 0 : reply.settings.filter(isChanged).length;
-  const holding = props.openKey === null ? undefined : reply?.settings.find((s) => s.key === props.openKey)?.section;
-  const current = all.find((s) => s.title === (props.section ?? holding)) ?? all[0];
+  const { all, found, current, count, start, size, filtering, changedCount } = props.display ??
+    displayOf(reply, props.query, props.changedOnly, props.section, props.openKey, 0, Infinity);
   return (
     <div class="lre-stack rpe-page rpe-set-page" data-page="settings" data-chat={props.chat ?? undefined}>
       <PageHeader title="Settings" subtitle={props.chat === null ? "What RPE and its agents run under. A change here is for every chat; open a chat to make one for it alone." : "What RPE and its agents run under in this chat."} />
       {props.chat === null ? null : <LevelBar level={props.level} onLevel={props.onLevel} />}
       <div class="rpe-set-tools">
-        <SearchField value={props.query} label="Find a setting" placeholder="Find a setting by what it does" status={searching ? `${shownSettings.length} found` : undefined} onInput={props.onQuery} />
+        <SearchField value={props.query} label="Find a setting" placeholder="Find a setting by what it does" status={searching ? `${count} found` : undefined} onInput={props.onQuery} />
         <button type="button" class="rpe-set-filter" aria-pressed={props.changedOnly} onClick={() => props.onChangedOnly(!props.changedOnly)}>
           Changed <Badge tone={changedCount > 0 ? "accent" : "neutral"}>{String(changedCount)}</Badge>
         </button>
@@ -359,7 +418,14 @@ export function SettingsView(props: SettingsViewProps) {
           )}
           {filtering ? (
             <div class="lre-stack rpe-set-body">
-              <p class="rpe-meta">{shownSettings.length === 0 ? (props.changedOnly && !searching ? "Nothing differs from what was shipped." : "No setting matches that.") : `${shownSettings.length} ${shownSettings.length === 1 ? "setting" : "settings"}${props.changedOnly ? " changed" : ""}${searching ? " found" : ""}.`}</p>
+              <p class="rpe-meta">{count === 0 ? (props.changedOnly && !searching ? "Nothing differs from what was shipped." : "No setting matches that.") : `${count} ${count === 1 ? "setting" : "settings"}${props.changedOnly ? " changed" : ""}${searching ? " found" : ""}.`}</p>
+              {count > size && (
+                <div class="lre-inline">
+                  <Button size="sm" disabled={!start} onClick={() => props.onPage?.(start - size)}>Previous</Button>
+                  <span>{start + 1}–{Math.min(start + size, count)} of {count}</span>
+                  <Button size="sm" disabled={start + size >= count} onClick={() => props.onPage?.(start + size)}>Next</Button>
+                </div>
+              )}
               {found.map((section) => (
                 <SectionBody key={section.title} {...props} shownSection={section} />
               ))}
@@ -395,31 +461,56 @@ export function SettingsPage(props: { chat: string | null; at?: readonly string[
   const [changedOnly, setChangedOnly] = useState(false);
   const [section, setSection] = useState<string | null>(null);
   const openKey = props.at?.[0] ?? null;
+  const size = useUiSetting("rowsAtOnce");
+  const [offset, setOffset] = useState(0);
+  const [opened, setOpened] = useState(() => new Map<string, boolean>());
+  const display = useMemo(() => displayOf(shown.reply, query, changedOnly, section, openKey, offset, size),
+    [shown.reply, query, changedOnly, section, openKey, offset, size]);
+  const current = display.current;
+  const groupKey = (title: string) => `${current?.title}\0${title}`;
+  const initial = current?.groups.find(group => group.settings.some(row => row.key === openKey)) ?? current?.groups[0];
+  const openGroup = (title: string) => opened.get(groupKey(title)) ?? (initial?.title === title);
+  const visible = display.filtering ? display.found : current ? [current] : [];
+  const fields = visible.flatMap(s => s.groups.flatMap(g => display.filtering || openGroup(g.title) ? g.settings : []));
+  const server = visible.some(s => s.title === SERVER_SECTION);
+  const needConnections = fields.some(s => NAMES[s.key] === "connections" || /\.<(definition|selector)>\.connection$/.test(s.pattern));
+  const needAgents = fields.some(s => NAMES[s.key] === "definitions");
   const [reloadExternal, setReloadExternal] = useState(0);
-  const switches = useRead(() => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), [reloadExternal]);
-  const external = useRead(() => app.client.call("GET /api/v1/external", {}, { query: chat === null ? {} : { chat } }).then((got) => got.entries), [chat, reloadExternal]);
+  const switches = useRead(!server ? null : () => app.client.call("GET /api/v1/switches", {}).then((got) => got.switches), [reloadExternal]);
+  const external = useRead(!server ? null : () => app.client.call("GET /api/v1/external", {}, { query: chat === null ? {} : { chat } }).then((got) => got.entries), [chat, reloadExternal]);
   const mcpSignIn = useMcpSignIn(external.value, () => setReloadExternal((n) => n + 1));
-  const connections = useRead(() => app.client.call("GET /api/v1/connections", {}).then((got) => got.connections.map((c) => c.name)), []);
-  const definitions = useRead(() => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }).then((got) => got.agents.map((a) => a.name)), [chat]);
+  const connections = useRead(!needConnections ? null : () => app.client.call("GET /api/v1/connections", {}).then((got) => got.connections.map((c) => c.name)), []);
+  const definitions = useRead(!needAgents ? null : () => app.client.call("GET /api/v1/agents", {}, { query: chat === null ? {} : { chat } }).then((got) => got.agents.map((a) => a.name)), [chat]);
   // His books are the choice `lore.books` is made from; with no chat open there are none to choose among.
-  const books = useRead(chat === null ? null : () => app.client.call("GET /api/v1/chats/:chat/lore/books", { chat }), [chat]);
+  const books = useRead(chat === null || !fields.some(s => s.key === "lore.books") ? null : () => app.client.call("GET /api/v1/chats/:chat/lore/books", { chat }), [chat]);
   useEffect(() => setLevel("global"), [chat]);
+  useEffect(() => {
+    if (!openKey) return;
+    setSection(null);
+    setOpened(new Map());
+    setQuery("");
+    setChangedOnly(false);
+  }, [openKey]);
   // The setting the address names is brought into view once the settings are read.
   useEffect(() => {
     if (openKey === null || shown.reply === null) return;
     globalThis.document?.querySelector(`[data-setting="${CSS.escape(openKey)}"]`)?.scrollIntoView({ block: "center" });
-  }, [openKey, shown.reply === null]);
+  }, [openKey, shown.reply === null, current?.title, display.filtering, opened]);
   return (
     <SettingsView
+      display={display}
+      onPage={setOffset}
+      openGroup={display.filtering ? undefined : openGroup}
+      toggleGroup={title => setOpened(new Map(opened).set(groupKey(title), !openGroup(title)))}
       client={app.client}
       chat={chat}
       shown={shown}
       level={level}
       onLevel={setLevel}
       query={query}
-      onQuery={setQuery}
+      onQuery={value => { setQuery(value); setOffset(0); }}
       changedOnly={changedOnly}
-      onChangedOnly={setChangedOnly}
+      onChangedOnly={value => { setChangedOnly(value); setOffset(0); }}
       section={section}
       onSection={setSection}
       openKey={openKey}

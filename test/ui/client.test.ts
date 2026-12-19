@@ -554,7 +554,34 @@ describe("a chat's live updates", () => {
     expect(signals.every(signal => signal.aborted)).toBe(true);
   });
 
-  test("hiding cancels drawer reads, retires old routes and resumes the visible chat only", async () => {
+  test("a suspended browser drops only the failed GET, then probes the same road on resume", async () => {
+    const was = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const doc = Object.assign(new EventTarget(), { hidden: false });
+    Object.defineProperty(globalThis, "document", { value: doc, configurable: true });
+    const { deps, fetched } = browser(async url => {
+      if (doc.hidden) throw new DOMException("Suspended", "AbortError");
+      return rpeStatus(url);
+    });
+    const client = createClient(webConnector(ADDRESS, { get: () => "one", set() {} }, deps));
+    try {
+      const original = await client.rphTransport();
+      doc.hidden = true;
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await expect(client.rawJson("GET", "/api/v1/slow")).rejects.toMatchObject({ status: 0 });
+      expect(fetched).toHaveLength(1);
+      doc.hidden = false;
+      doc.dispatchEvent(new Event("visibilitychange"));
+      await settle();
+      expect(fetched[1]?.url).toEndWith("/api/v1/status");
+      expect((await client.rphTransport()).road).toBe(original.road);
+    } finally {
+      client.close();
+      if (was) Object.defineProperty(globalThis, "document", was);
+      else Reflect.deleteProperty(globalThis, "document");
+    }
+  });
+
+  test("hiding preserves drawer reads, retires old routes and resumes the visible chat only", async () => {
     const { deps, fetched } = browser(async () => new Promise(() => {}));
     const client = track(createClient(webConnector(ADDRESS, { get: () => "one", set() {} }, deps)));
     const visible = createStore(true);
@@ -572,9 +599,12 @@ describe("a chat's live updates", () => {
     expect(clock.pending).toBe(0);
     expect(fetched[0]?.init.signal?.aborted).toBe(false);
     visibility.update(false);
-    clock.advance(150);
+    clock.advance(2499);
+    expect(visible.get()).toBeTrue();
+    clock.advance(1);
     visibility.stop();
-    expect(fetched[0]?.init.signal?.aborted).toBe(true);
+    expect(visible.get()).toBeFalse();
+    expect(fetched[0]?.init.signal?.aborted).toBe(false);
     await settle();
     route.set({ page: "turns", chat: "river" });
     expect(await old).toMatchObject({ name: "AbortError" });

@@ -29,13 +29,15 @@ export function numberWords(value: number, unit: string | null): string {
   return said;
 }
 
+type ValueDescription = Pick<SettingView, "unit" | "none"> & Partial<Pick<SettingView, "unset" | "values">>;
+
 /** What a value of none means for a setting: what holds unset where nothing sets it and that differs, else what `~` means. */
-export function noneWords(s: SettingView, set: boolean): string {
-  return !set && s.unset !== null ? s.unset : (s.none ?? "none");
+export function noneWords(s: ValueDescription, set: boolean): string {
+  return !set && s.unset != null ? s.unset : (s.none ?? "none");
 }
 
 /** A value as the page says it: on or off, a number in its unit, a list item by item, a table entry by entry, and no value as what it means. */
-export function valueWords(s: SettingView, value: JsonValue, set = true): string {
+export function valueWords(s: ValueDescription, value: JsonValue, set = true): string {
   if (value === null) return noneWords(s, set);
   if (typeof value === "boolean") return value ? "On" : "Off";
   if (typeof value === "number") return numberWords(value, s.unit);
@@ -108,12 +110,25 @@ export function adviceFor(advice: readonly Advice[], value: JsonValue | undefine
 
 // ---------------------------------------------------------------- finding
 
-/** Whether a setting matches what he typed: every word of it is in its name, what it does, its group, section, unit, key or what it is set for. */
-export function settingMatches(s: SettingView, query: string): boolean {
-  const words = query.toLowerCase().split(/\s+/).filter((w) => w !== "");
-  if (words.length === 0) return true;
-  const hay = `${s.name} ${s.about} ${s.group} ${s.section} ${s.unit ?? ""} ${s.key} ${s.setFor?.name ?? ""}`.toLowerCase();
-  return words.every((w) => hay.includes(w));
+type Description = Pick<SettingView, "name" | "about" | "group" | "section" | "unit">;
+const descriptions = new WeakMap<Description, string>();
+const search = new WeakMap<SettingView, string>();
+
+export function indexSetting(row: SettingView, definition: Description) {
+  const { name, about, group, section, unit } = definition;
+  const text = descriptions.get(definition) ?? `${name} ${about} ${group} ${section} ${unit ?? ""}`.toLowerCase();
+  descriptions.set(definition, text);
+  const hay = text + ` ${row.key} ${row.setFor?.name ?? ""}`.toLowerCase();
+  search.set(row, hay);
+  return hay;
+}
+
+/** Each word occurs in the setting's description, key or named row. */
+export function settingMatches(s: SettingView, query: string | readonly string[]): boolean {
+  const words = typeof query === "string" ? query.toLowerCase().split(/\s+/).filter(Boolean) : query;
+  if (!words.length) return true;
+  const hay = search.get(s) ?? indexSetting(s, s);
+  return words.every(w => hay.includes(w));
 }
 
 export interface GroupShown {

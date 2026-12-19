@@ -14,7 +14,7 @@ import type { PageEntry } from "../../src/ui/page-entry";
 import { useEffect } from "preact/hooks";
 import { createClient, extensionConnector, type RpeClient } from "../../src/ui/client";
 import { createStore } from "../../src/ui/store";
-import { inScope, RphChatDesk, sessionQuery, threadTitle } from "../../src/ui/rph/desk";
+import { inScope, RphChatDesk, sessionQuery, sharedModelList, threadTitle } from "../../src/ui/rph/desk";
 import { rpeSlots } from "../../src/ui/rph/slots";
 import { RpeDaemonProvider, useRpeDaemon } from "../../src/ui/rph/use-rpe-daemon";
 import { openPage } from "./kept/dom";
@@ -114,6 +114,20 @@ test("the assistant scopes both the request and the selected session", () => {
   expect(sessionQuery("assistant", "bay", "none", 12).scope).toEqual({ chatNone: true });
 });
 
+test("the composer and transcript share a failed lookup and can retry", async () => {
+  let reads = 0;
+  const list = sharedModelList(async () => {
+    if (!reads++) throw Error("offline");
+    return [];
+  });
+  const first = list();
+  expect(list()).toBe(first);
+  await expect(first).rejects.toThrow("offline");
+  expect(await list()).toEqual([]);
+  expect(await list()).toEqual([]);
+  expect(reads).toBe(2);
+});
+
 test("twenty drawer switches retain one catalog and six mounted pages, then close once", async () => {
   const dom = openPage();
   const visible = createStore(true);
@@ -161,6 +175,8 @@ test("twenty drawer switches retain one catalog and six mounted pages, then clos
       expect(document.body.textContent).toContain("Ready " + page);
     }
     await act(() => visible.set(false));
+    expect(document.body.textContent).toContain("Ready assistant");
+    expect(document.body.textContent).not.toContain("Paused");
     expect(mounted).toBe(6);
     expect(signals).toHaveLength(1);
     expect(links).toBe(1);

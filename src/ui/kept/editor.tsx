@@ -25,7 +25,7 @@ import { createStore, useSelect } from "../store";
 import { keptApp } from "./app";
 import { CATALOG } from "./catalog";
 import type { PlayMount } from "./play/mount";
-import { PLAY_CSS } from "./play/styles";
+import { usePlayStyle } from "./play/styles";
 
 export type Limits = BulkEditor["limits"];
 
@@ -36,14 +36,15 @@ export function withEditorGm(editor: BulkEditor, gm: BulkEditor["gm"]): BulkEdit
 
 /** The bounds as RPE's settings give them for the chat: one edit's operations, one move's things, and the fewest a Tidy up run shows. */
 export async function limitsOf(client: Pick<RpeClient, "call">, chat: string): Promise<Limits> {
-  const read = await client.call("GET /api/v1/settings", {}, { query: { chat } });
-  const of = (key: string) => read.settings.find((s) => s.key === key);
+  const read = await client.call("GET /api/v1/settings/values", {}, {
+    query: { chat, under: "engine.maxEditOps,taps.maxThingsPerFix,things.maxTidyFindings", meta: true },
+  });
   const whole = (key: string): number => {
-    const value = of(key)?.value;
+    const value = read.values[key];
     if (typeof value !== "number") throw new Error(`RPE gave no value for ${key}.`);
     return value;
   };
-  const takes = of("things.maxTidyFindings")?.takes;
+  const takes = read.meta?.["things.maxTidyFindings"]?.takes;
   const least = (takes !== undefined && "least" in takes ? takes.least : undefined) ?? 1;
   return { editOps: whole("engine.maxEditOps"), thingsMost: whole("taps.maxThingsPerFix"), tidyRunLeast: least };
 }
@@ -65,19 +66,23 @@ export interface KeptEditor {
 export function useKeptEditor(chat: string, limits: Limits | null, parts: readonly GmReadPart[], looking = false): KeptEditor {
   const app = useToday();
   const view = useSelect(app.sync, (s) => s.view);
+  const changes = useSelect(app.sync, s => s.stateChanges ?? 0);
   const [notice, setNotice] = useState<EditNotice | null>(null);
   const [sending, run] = useBusy();
   // Busy while an edit is sent, and all the while the view looks into another reality: the GM's controls offer nothing while busy.
-  const busy = sending || looking || !limits;
+  const busy = sending || looking;
   const read = parts.includes("edits") ? parts : [...parts, "edits" as const];
-  const page = useGmParts(app, chat, true, read, view === null ? "" : (view.gmKey ?? gmReloadKey(view)), view?.status ?? "idle");
+  const page = useGmParts(app, chat, true, read, view === null ? "" : (view.gmKey ?? `${changes}:${gmReloadKey(view)}`), view?.status ?? "idle");
   // A paged picker may not contain the player. Its place, party and controls still
   // need to work no matter which page is open.
   const pov = !parts.includes("roster") && parts.includes("places") ? view?.hud?.fixes.place?.entity : undefined;
   useEffect(() => pov ? page.need({ entities: [pov] }) : undefined, [chat, pov]);
   if (page.gm === null) return { editor: null, gm: null, notice: null, page };
   const commit = (sendAll: (send: (ops: EditOp[]) => Promise<boolean>) => Promise<{ applied: number; of: number }>, done?: (count: number) => string) => {
-    bounds();
+    if (!limits) {
+      app.toast("The chat’s edit settings are still loading. Try again when they arrive.");
+      return Promise.resolve({ applied: 0, of: 0 });
+    }
     const { promise, resolve } = Promise.withResolvers<{ applied: number; of: number }>();
     run(async () => {
       const sent = await sendEdits(sendAll, (ops) => app.request(editRequest(chat, ops)));
@@ -111,7 +116,7 @@ export function useKeptEditor(chat: string, limits: Limits | null, parts: readon
   const editor: BulkEditor = {
     gm: page.gm,
     currency: view?.currency ?? DEFAULT_CURRENCY,
-    busy,
+    busy: busy || !limits,
     looking,
     reloadKey: page.reloadKey,
     need: page.need,
@@ -147,7 +152,7 @@ export type KeptEditorMount = PlayMount & { reality?: string | null };
 /** Start the selected section and its limits together. Only edits need limits. */
 export function mountKept(root: HTMLElement, mount: KeptEditorMount, failed: string, view: (limits: Limits | null) => ComponentChildren): () => void {
   let live = true;
-  const removeStyle = mount.host.addStyle(PLAY_CSS);
+  const removeStyle = usePlayStyle(mount.host);
   const owned = mount.shared ? undefined : keptApp({ ...mount, chat: createStore<string | null>(mount.chat), mode: "play", catalog: CATALOG });
   const app = { ...(mount.shared ?? owned!).app, catalog: CATALOG };
   const offCurrency = app.sync.subscribe(held => setCurrency(held.view?.currency ?? null));
@@ -159,7 +164,7 @@ export function mountKept(root: HTMLElement, mount: KeptEditorMount, failed: str
   };
   draw(null);
   void limitsOf(mount.client, mount.chat).then(draw, (error: unknown) => {
-    if (live) render(<p class="lre-muted rpe-line">{`${failed}: ${error instanceof Error ? error.message : String(error)}`}</p>, root);
+    if (live) app.toast(`${failed}: ${error instanceof Error ? error.message : String(error)}`);
   });
   return () => {
     live = false;

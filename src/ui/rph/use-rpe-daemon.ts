@@ -4,6 +4,7 @@ import { createContext, h, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type CatalogClient, type SessionClient } from "rp-harness/client";
 import { applyThemeVars, RPH_UI_CSS } from "rp-harness/ui";
+import { onForeground, RESUME_MS } from "../roads";
 import type { RpeClient } from "../client";
 import { createStore, useSelect } from "../store";
 import { scrollParent } from "../../frontend/scroll";
@@ -106,7 +107,7 @@ export function useRpeDaemon(client: RpeClient, needed = true) {
   useLayoutEffect(() => {
     if (active && needed) shared?.start(true);
   }, [active, needed, shared?.start]);
-  return { ...shared, active, catalog: active ? shared?.catalog : undefined,
+  return { ...shared, active, catalog: shared?.catalog,
     direct: shared?.direct ?? false, retry: shared?.retry ?? client.reconnect };
 }
 
@@ -124,48 +125,91 @@ export function useRoad(phase: string) {
       if (status !== next) { status = next; redraw(n => n + 1); }
     });
   }, [catalog]);
-  if (phase !== "direct" && phase !== "relay") return "Reconnecting";
-  if (daemon?.problem || (catalog && catalog.getSnapshot().status !== "live")) return "Reconnecting";
-  return phase === "relay" || daemon?.direct === false ? "Relay" : "Direct";
+  const current = phase !== "direct" && phase !== "relay" || daemon?.problem || (catalog && catalog.getSnapshot().status !== "live")
+    ? "Reconnecting" : phase === "relay" || daemon?.direct === false ? "Relay" : "Direct";
+  return useResumeLabel(current, current !== "Reconnecting");
+}
+
+// Retain a previously verified label during the foreground grace period.
+// This never supplies authority to a control or extends a signed observation.
+export function useResumeLabel(label: string, good: boolean) {
+  const previous = useRef<string | undefined>(undefined);
+  const [checking, check] = useState(false);
+  useLayoutEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const doc = globalThis.document;
+    const pause = () => {
+      if (!doc?.hidden) return;
+      clearTimeout(timer);
+      check(true);
+    };
+    doc?.addEventListener?.("visibilitychange", pause);
+    const off = onForeground(() => {
+      check(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => check(false), RESUME_MS);
+    });
+    return () => { off(); clearTimeout(timer); doc?.removeEventListener?.("visibilitychange", pause); };
+  }, []);
+  if (good) previous.current = label;
+  else if (!checking && !globalThis.document?.hidden) previous.current = undefined;
+  return previous.current ?? label;
 }
 
 function useConnection(client: RpeClient, connect = connectRpeDaemon) {
   const road = useSelect(client.state, state => state);
-  // Runtime and the update path must work even before a daemon is available.
-  // Acquire once on first demand and retain it for the rest of this shell.
+  const lifetime = client.lifetime?.();
+  const signedOut = road.phase === "signed-out";
+  const available = road.phase === "direct" || road.phase === "relay";
+  // Acquire once per authenticated lifetime. An HTTP road upgrade is not a
+  // change to the authenticated session and does not close its Chord link.
   const [started, start] = useState(false);
   const [attempt, retry] = useState(0);
-  const [result, set] = useState<{ catalog?: CatalogClient; direct?: boolean; problem?: string; road: typeof road }>();
+  const [result, set] = useState<{ catalog?: CatalogClient; direct?: boolean; problem?: string; lifetime?: AbortSignal; client: RpeClient }>();
   useEffect(() => {
-    if (!started) return;
-    if (road.phase === "idle") client.connect();
-    if (road.phase !== "direct" && road.phase !== "relay") return;
+    if (started && road.phase === "idle") client.connect();
+  }, [started, road.phase, client]);
+  useEffect(() => {
+    if (!started || !available) return;
     const controller = new AbortController();
     const { signal } = controller;
     let opened: CatalogClient | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closeLink: (() => void) | undefined;
+    let probe: ReturnType<typeof setTimeout> | undefined;
+    const wake = onForeground(() => {
+      if (!opened || probe !== undefined || opened.getSnapshot().status !== "live") return;
+      const link = closeLink;
+      const stale = () => {
+        if (!signal.aborted && !globalThis.document?.hidden && link === closeLink) link?.();
+      };
+      probe = setTimeout(stale, RESUME_MS);
+      void opened.listSessions({ limit: 1 }).catch(stale).finally(() => {
+        clearTimeout(probe);
+        probe = undefined;
+      });
+    });
     async function start() {
       const transport = await client.rphTransport();
       signal.throwIfAborted();
       let direct = road.phase === "direct";
-      const catalog = await connect({ ...transport, signal, onRoad: kind => { direct = kind === "direct"; } });
+      const catalog = await connect({ ...transport, signal, onLink: close => { closeLink = close; }, onRoad: kind => { direct = kind === "direct"; } });
       if (signal.aborted) return catalog.close();
       opened = catalog;
-      set({ catalog, direct, road });
+      set({ catalog, direct, lifetime, client });
     }
     void start().catch(error => {
       if (signal.aborted) return;
-      set({ problem: errorWords(error), road });
-      timer = setTimeout(() => retry(n => n + 1), 2000);
+      set({ problem: errorWords(error), lifetime, client });
     });
     async function dispose() {
-      clearTimeout(timer);
+      wake();
+      clearTimeout(probe);
       controller.abort();
       await opened?.close();
     }
     return () => { void dispose().catch(() => undefined); };
-  }, [client, road, attempt, connect, started]);
-  const current = result?.road === road ? result : undefined;
+  }, [client, available, lifetime, attempt, connect, started]);
+  const current = !signedOut && result?.client === client && result.lifetime === lifetime ? result : undefined;
   return {
     start, catalog: current?.catalog, direct: current?.direct ?? road.phase === "direct",
     problem: road.phase === "failed" ? road.error : current?.problem,

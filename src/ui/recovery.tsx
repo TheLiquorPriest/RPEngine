@@ -3,13 +3,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Button, Row } from "../frontend/components";
 import { permitted } from "../shared/recovery";
 import { RECOVERY_LIFE_MS, type RecoveryIntent, type RecoveryLink, type RecoveryResult } from "../shared/recovery-wire";
-import { useRoad } from "./rph/use-rpe-daemon";
+import { useResumeLabel, useRoad } from "./rph/use-rpe-daemon";
 import { useApp } from "./app";
 import { recoveryWords as words } from "./recovery-words";
 import { createStore, type Store, useSelect } from "./store";
 import { useUiSetting } from "./ui-settings";
 import { duration } from "./words";
 
+const alwaysVisible = createStore(true);
 const noSubscriptions = createStore("attached" as const);
 
 export const RecoveryOpen = createContext<{ open(): void; ordinary?(timeout: number): Promise<boolean> } | null>(null);
@@ -36,6 +37,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   onOrdinary?(available: boolean): void;
 }) {
   const { client, timers } = useApp();
+  const visible = useSelect(client.visible ?? alwaysVisible, value => value);
   const phaseOfRoad = useSelect(client.state, (s) => s.phase);
   const follows = useSelect(client.subscriptions ?? noSubscriptions, (s) => s);
   const connection = phaseOfRoad !== "direct" && phaseOfRoad !== "relay" ? phaseOfRoad :
@@ -57,18 +59,14 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   const attempt = useRef<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const ask = (op: RecoveryIntent, rejoin = false) => {
-    if (active.current) return;
+    if (active.current || op === "status" && client.visible?.get() === false) return;
     const read = statusRead.current;
     const before = read.reconnects;
     read.failed = false;
     const controller = new AbortController();
     active.current = controller;
     setIntent(op);
-    // The document channel can still be opening. Keep the independent
-    // status check available during an outage, but bound a lost first read.
-    const wait = op === "status" && !shown && !link.pending()
-      ? Math.min(timeout, poll, 500) : timeout;
-    void link.ask(op, wait, controller.signal).then((answer) => {
+    void link.ask(op, timeout, controller.signal).then((answer) => {
       if (controller.signal.aborted) return;
       active.current = null;
       const at = timers.now();
@@ -158,7 +156,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
     return () => sheet?.close?.();
   }, [shown]);
   useEffect(() => {
-    if (intent) return;
+    if (!visible || intent) return;
     const read = statusRead.current;
     if (read.failed && read.delay) {
       const timer = timers.setTimeout(() => {
@@ -176,7 +174,14 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
       else if (status && at >= refreshAt.current) ask("status");
     }, polling ? poll : Math.min(tick, status ? Math.max(1, refreshAt.current - now) : RECOVERY_LIFE_MS));
     return () => timers.clearTimeout(timer);
-  }, [shown, waiting, intent, result, now, poll, tick]);
+  }, [visible, shown, waiting, intent, result, now, poll, tick]);
+
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const at = timers.now();
+    setNow(at);
+    if (result?.kind === "status" && at >= refreshAt.current && !link.pending()) ask("status");
+  }, [visible]);
 
   const challenge = result?.kind === "prepared" ? result.challenge : null;
   const state = result?.kind === "status" ? result.observed : challenge?.observed;
@@ -213,7 +218,7 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
   // Only signed observations above can enable a recovery action.
   const [reachable, mark] = useState<typeof road>();
   useEffect(() => {
-    if (!connected || pending || fresh || shown || result?.kind === "outcome") return;
+    if (!visible || !connected || pending || fresh || shown || result?.kind === "outcome") return;
     const request = new AbortController();
     const timer = timers.setTimeout(() => {
       void client.call("GET /api/v1/status", {}, { signal: request.signal, singleAttempt: true })
@@ -221,10 +226,11 @@ export function RecoveryStrip({ link, trigger, requested, onOrdinary }: {
         .catch(() => undefined);
     }, Math.min(250, poll));
     return () => { timers.clearTimeout(timer); request.abort(); };
-  }, [connected, pending, fresh, shown, road]);
+  }, [visible, connected, pending, fresh, shown, road]);
   const running = connected && reachable === road && !state && !pending && result?.kind !== "outcome";
   const service = pending ? words.receipt : state && fresh ? words.state[state.service] : running ? words.state.running : intent ? words.intent[intent] : words.unknown;
-  const compact = `${useRoad(connection)} · ${service}`;
+  const label = useResumeLabel(service, !!pending || !!(state && fresh) || running || !!shown);
+  const compact = `${useRoad(connection)} · ${label}`;
   return (
     <>
       <div class="rpe-recovery-strip" data-recovery-strip>

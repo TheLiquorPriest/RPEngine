@@ -72,9 +72,9 @@ async function world(request: Of<"lre.world">, ctx: CallContext): Promise<Result
     }
     case "limits": {
       // The sizes Build's "Change the selected" writes its patch in: `engine.maxEditOps` operations at a time, never more than one patch of a draft may carry; and the longest note a commit keeps.
-      const read = await call("GET /api/v1/settings", {});
+      const read = await call("GET /api/v1/settings/values", {}, { query: { under: "engine.maxEditOps,worlds.maxPatchOps,worlds.noteChars" } });
       const whole = (key: string): number => {
-        const value = read.settings.find((s) => s.key === key)?.value;
+        const value = read.values[key];
         if (typeof value !== "number") throw new Refusal("internal", `RPE gave no value for ${key}.`);
         return value;
       };

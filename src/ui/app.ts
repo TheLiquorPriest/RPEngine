@@ -9,7 +9,7 @@ import type { RpeClient } from "./client";
 import type { Overlays } from "../frontend/app";
 import type { KeptChunk } from "./kept/chunk-api";
 import type { KeptHost } from "./kept/host";
-import type { Timers } from "./roads";
+import { RESUME_MS, type Timers } from "./roads";
 import { useUiSetting, useUiSettings } from "./ui-settings";
 
 /** The web shell, served by RPE at `/ui/`, or the drawer in Lumiverse. */
@@ -64,7 +64,7 @@ export function drawerVisibility(shown: Store<boolean>, timers: Timers) {
         stop();
         if (!shown.get()) shown.set(true);
       } else if (shown.get() && hide === undefined) {
-        hide = timers.setTimeout(() => { hide = undefined; shown.set(false); }, 150);
+        hide = timers.setTimeout(() => { hide = undefined; shown.set(false); }, RESUME_MS);
       }
     },
     stop,
@@ -74,15 +74,15 @@ export function drawerVisibility(shown: Store<boolean>, timers: Timers) {
 // Keep the page and its edits mounted. Only drawer reads and follows sleep.
 // The chat surfaces keep the underlying client, including any shared activity
 // read they still need. Never repeat a mutation when the pane reappears.
-export function drawerClient(client: RpeClient, visible: Readable<boolean>, route: Readable<Route>): RpeClient {
+export function drawerClient(client: RpeClient, visible: Readable<boolean>, route?: Readable<Route>): RpeClient {
   const closed = new AbortController();
   let stint = new AbortController();
-  const off = visible.subscribe(shown => {
-    if (shown) stint = new AbortController();
-    else stint.abort();
+  const off = route?.subscribe(() => {
+    stint.abort();
+    stint = new AbortController();
   });
   async function read<T>(request: (signal: AbortSignal) => Promise<T>, owner?: AbortSignal): Promise<T> {
-    const place = route.get();
+    const place = route?.get();
     for (;;) {
       closed.signal.throwIfAborted();
       owner?.throwIfAborted();
@@ -90,15 +90,15 @@ export function drawerClient(client: RpeClient, visible: Readable<boolean>, rout
         const { promise, resolve } = Promise.withResolvers<void>();
         const cancel = () => resolve();
         const wake = visible.subscribe(cancel);
-        const moved = route.subscribe(cancel);
+        const moved = route?.subscribe(cancel);
         closed.signal.addEventListener("abort", cancel);
         owner?.addEventListener("abort", cancel);
         await promise;
         wake();
-        moved();
+        moved?.();
         closed.signal.removeEventListener("abort", cancel);
         owner?.removeEventListener("abort", cancel);
-        if (place !== route.get()) throw new DOMException("Page changed", "AbortError");
+        if (place !== route?.get()) throw new DOMException("Page changed", "AbortError");
         continue;
       }
       const current = stint.signal;
@@ -108,7 +108,8 @@ export function drawerClient(client: RpeClient, visible: Readable<boolean>, rout
         signal.throwIfAborted();
         return answer;
       } catch (error) {
-        if (!current.aborted || place !== route.get()) throw error;
+        if (current.aborted || visible.get() || owner?.aborted || place !== route?.get()) throw error;
+        if (!(error instanceof Error && (error.name === "AbortError" || "status" in error && error.status === 0))) throw error;
       }
     }
   }
@@ -126,6 +127,39 @@ export function drawerClient(client: RpeClient, visible: Readable<boolean>, rout
     raw: (path, owner) => read(signal => client.raw(path, signal), owner),
     rawBytes: (path, owner) => read(signal => client.rawBytes(path, signal), owner),
     follow(chat, listener) {
+      if (listener.retain) {
+        let dirty = false, failure: string | undefined;
+        const leave = client.follow(chat, {
+          retain: true,
+          attached() {
+            failure = undefined;
+            if (!visible.get()) dirty = true;
+            else (listener.attached ?? listener.reset)();
+          },
+          events(events, missed) {
+            if (visible.get()) listener.events(events, missed);
+            else dirty = true;
+          },
+          reset() {
+            failure = undefined;
+            if (visible.get()) listener.reset();
+            else dirty = true;
+          },
+          suspended(reason) { dirty = false; listener.suspended?.(reason); },
+          refused(words) {
+            if (visible.get()) listener.refused(words);
+            else failure = words;
+          },
+        });
+        const stop = visible.subscribe(shown => {
+          if (!shown) return;
+          if (failure) listener.refused(failure);
+          else if (dirty) listener.reset();
+          dirty = false;
+          failure = undefined;
+        });
+        return () => { stop(); leave(); };
+      }
       let leave: (() => void) | undefined;
       const update = (shown: boolean) => {
         if (shown) leave = client.follow(chat, listener);
@@ -142,7 +176,7 @@ export function drawerClient(client: RpeClient, visible: Readable<boolean>, rout
     onReset(listener) {
       return client.onReset(() => { if (visible.get()) listener(); });
     },
-    close() { off(); closed.abort(); stint.abort(); },
+    close() { off?.(); closed.abort(); stint.abort(); },
   };
 }
 

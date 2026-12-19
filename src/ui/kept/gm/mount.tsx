@@ -4,7 +4,7 @@
 // Where it stands (a section, an id in it) is the page's address: the page moves it in `place` and the view moves `place` back, as
 // Build's inner place moves. A link from a GM view to a character's page (`gmOpen`) opens them in People.
 
-import { useEffect, useId } from "preact/hooks";
+import { useEffect, useId, useRef } from "preact/hooks";
 import { useApp as useToday } from "../../../frontend/app";
 import { Empty, IdsSurface, Tabs, tabPanel } from "../../../frontend/components";
 import { Skeleton } from "../../../frontend/skeleton";
@@ -44,17 +44,22 @@ function GmBody(props: { mount: GmMount; limits: Limits | null; section: GmPageS
   const panel = useId();
   const go = (to: string, id: string | null = null) => mount.place.set({ section: to, id });
   useGmFocus((entity) => go("people", entity));
+  // Keep the last rendered section while another is reading its own parts.
+  // Inactive sections retain local selection and drafts without observing new heads.
+  const visited = useRef(new Map<string, import("preact").VNode>());
   const Section = section.component;
+  if (editor && gm) visited.current.set(section.id,
+    <Section chat={mount.chat} editor={editor} gm={gm} id={place.section === section.id ? place.id : null} open={(id) => go(section.id, id)} go={go} page={mount.open} />,
+  );
   return (
     <div class="lre-stack lre-gm" data-lre-kept-gm={mount.chat} data-lre-gm-section={section.id}>
       <Tabs value={section.id} tabs={GM_SECTIONS.map((s) => ({ id: s.id, label: s.title }))} onChange={(id) => go(id)} label="GM sections" panelId={panel} />
       <div class="lre-stack" {...tabPanel(panel, section.id)}>
         {notice}
-        {editor === null || gm === null ? (
-          <Skeleton label={`Loading ${section.title}`} />
-        ) : (
-          <Section key={section.id} chat={mount.chat} editor={editor} gm={gm} id={place.section === section.id ? place.id : null} open={(id) => go(section.id, id)} go={go} page={mount.open} />
-        )}
+        {editor === null || gm === null ? <Skeleton label={`Loading ${section.title}`} /> : null}
+        {[...visited.current].map(([id, body]) => (
+          <div key={id} hidden={id !== section.id || !editor || !gm}>{body}</div>
+        ))}
       </div>
     </div>
   );

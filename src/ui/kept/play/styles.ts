@@ -47,3 +47,18 @@ const OWN_CSS = `
 
 /** Today's areas Play draws with (CHAT holds the HUD, today's toasts and money fields), then the page's own. */
 export const PLAY_CSS = [SHELL_CSS, CHAT_CSS, TODAY_PLAY_CSS, PACKS_ME_CSS, PACKS_MONEY_CSS, PACKS_WORLD_CSS, GM_CSS, MINDS_CSS, ROUTINES_GM_CSS, SELECT_CSS, SETTINGS_CSS, FORMS_CSS, CHARACTER_CSS, THINGS_CSS, VISUAL_EDITORS_CSS, OWN_CSS].join("\n");
+
+// Play, the GM editors and the chat sheets share the document's style host.
+const sheets = new WeakMap<Document, { users: number; remove(): void }>();
+export function usePlayStyle(host: Pick<import("../host").KeptHost, "addStyle">): () => void {
+  const doc = document;
+  const held = sheets.get(doc) ?? { users: 0, remove: host.addStyle(PLAY_CSS) };
+  sheets.set(doc, held);
+  held.users++;
+  return () => {
+    if (--held.users === 0) {
+      held.remove();
+      sheets.delete(doc);
+    }
+  };
+}

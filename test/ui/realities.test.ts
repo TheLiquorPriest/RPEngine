@@ -135,7 +135,7 @@ describe("what the pages send and ask where realities are concerned", () => {
       const pages: Record<string, string>[] = [];
       const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string> }): Promise<unknown> => {
         asked.push(key);
-        if (key === "GET /api/v1/settings") return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
+        if (key === "GET /api/v1/settings/values") return { values: { "engine.maxEditOps": 64, "taps.maxThingsPerFix": 50 }, meta: { "things.maxTidyFindings": { takes: { least: 1 } } } };
         if (key === "GET /api/v1/chats/:chat/state") return JSON.parse(JSON.stringify(state));
         if (key === "GET /api/v1/chats/:chat/gm/parts/:part") {
           if (params.part === "roster" || params.part === "entities" && !options?.query?.ids) pages.push({ part: params.part, ...options?.query });

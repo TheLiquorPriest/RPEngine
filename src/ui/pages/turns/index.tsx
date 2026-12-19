@@ -196,7 +196,7 @@ export function settleNow(client: Pick<RpeClient, "call">, chat: string, onChang
 /** The newest turn on the chat's path, the one Settle now settles, read at once; null where the chat has no turn of its own on its path. */
 export async function newestOnPath(client: Pick<RpeClient, "call">, chat: string): Promise<Pick<TurnRow, "id" | "status"> | null> {
   try {
-    const turn = replyOf(await client.call("GET /api/v1/chats/:chat/newest", { chat }));
+    const turn = replyOf(await client.call("GET /api/v1/chats/:chat/newest", { chat }, { query: { trace: "none" } }));
     return { id: turn.id, status: turn.status };
   } catch (error) {
     if (error instanceof RpeError && error.status === 404) return null;
@@ -463,7 +463,7 @@ export function TurnsPage(props: { chat: string }) {
       reading.refresh();
       jobsReading?.refresh();
       setChanges((n) => n + 1);
-    });
+    }, true);
     return () => {
       off();
       reading?.stop();

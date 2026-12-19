@@ -50,7 +50,7 @@ function Company({ session, catalog, chat, mode, revision, chosen, select }: Sel
       if (read?.activeRun) return session.ensureLive();
     }).catch(() => undefined);
   }, [session, revision, running?.sessionId]);
-  if (snapshot.status !== "live") return null;
+
   if (mode === "Turn Review") return <CompanyReview session={session} names={names} />;
   return <>
     <div class="g-status">{running ? running.state === "working" ? "Running" : running.state === "paused" ? "Paused" : "Waiting"
@@ -65,17 +65,17 @@ function Company({ session, catalog, chat, mode, revision, chosen, select }: Sel
   </>;
 }
 
-function Gathering({ catalog, chat, mode, revision, chosen, select }: Selection & {
-  catalog: CatalogClient; chat: string; mode: Mode; revision?: number;
+function Gathering({ catalog, chat, active, mode, revision, chosen, select }: Selection & {
+  catalog: CatalogClient; chat: string; active: boolean; mode: Mode; revision?: number;
 }) {
   const { client } = useApp();
   const { status } = useCatalogSnapshot(catalog);
   const stories = useCatalogRevision(catalog, "story", chat);
-  const [result, set] = useState<{ catalog: CatalogClient; id?: string; user?: string; error?: string }>();
+  const [result, set] = useState<{ catalog: CatalogClient; id?: string; user?: string; error?: string; stories?: string }>();
   const current = result?.catalog === catalog ? result : undefined;
   const opened = useConversationRead(catalog, current?.id);
   useEffect(() => {
-    if (status !== "live") return;
+    if (!active || status !== "live" || current && current.stories === stories && !current.error) return;
     const request = new AbortController();
     const { signal } = request;
     async function find() {
@@ -83,14 +83,14 @@ function Gathering({ catalog, chat, mode, revision, chosen, select }: Selection 
       const valid = (row: SessionSummary) => row.kind === "story" && !row.archived &&
         row.scope.user === user && row.scope.chat === chat;
       const row = (await catalog!.listSessions({ kind: "story", scope: { user, chat }, archived: false, limit: 1 })).find(valid);
-      if (!signal.aborted) set({ catalog, user, id: row?.id });
+      if (!signal.aborted) set({ catalog, user, id: row?.id, stories });
     }
     void find().catch(error => { if (!signal.aborted) set({ catalog, error: errorWords(error) }); });
     return () => request.abort();
-  }, [catalog, client, chat, stories, status]);
+  }, [catalog, client, chat, stories, status, active]);
   const error = current?.error || opened?.error;
   if (error) return <p role="alert">{error}</p>;
-  if (status !== "live") return null;
+  if (!current && status !== "live") return null;
   if (current && !current.id) return <p>The stage opens when this chat starts a story turn.</p>;
   if (!opened?.client || revision === undefined) return <p role="status">Opening the company…</p>;
   return <Company key={current?.id} {...{ session: opened.client, chat, catalog, revision, mode, chosen, select }} />;
@@ -101,21 +101,26 @@ function Gathering({ catalog, chat, mode, revision, chosen, select }: Selection 
 export function useSceneRevision(client: RpeClient, chat: string, active: boolean) {
   const [observed, observe] = useState<string>();
   const [revision, refresh] = useState(0);
+  const follow = !!client.visible || active;
   useEffect(() => {
-    if (!active) { observe(undefined); return; }
+    if (!follow) return;
     let attached = false;
+    let interrupted = false;
     let seq = -1;
     let pending: ReturnType<typeof setTimeout> | undefined;
     const changed = () => {
       if (attached && !pending) pending = setTimeout(() => { pending = undefined; refresh(n => n + 1); }, 80);
     };
-    const start = () => {
-      seq = -1;
-      if (attached) changed();
+    const start = (gap: boolean) => {
+      const catchUp = interrupted || gap && attached;
+      if (gap || interrupted) seq = -1;
       attached = true;
+      interrupted = false;
       observe(chat);
+      if (catchUp) changed();
     };
     const off = client.follow(chat, {
+      retain: true,
       events(events, missed) {
         if (missed) changed();
         for (const event of events) {
@@ -125,17 +130,17 @@ export function useSceneRevision(client: RpeClient, chat: string, active: boolea
             ["run_started", "run_ended", "turn_settled"].includes(event.data.event.kind)) changed();
         }
       },
-      attached: start, reset: start, refused: start,
+      attached: () => start(false), reset: () => start(true), refused: () => start(true),
       suspended() {
         clearTimeout(pending);
         pending = undefined;
+        interrupted = attached || interrupted;
         attached = false;
-        observe(undefined);
       },
     });
     return () => { clearTimeout(pending); off(); };
-  }, [client, chat, active]);
-  return active && observed === chat ? revision : undefined;
+  }, [client, chat, follow]);
+  return observed === chat ? revision : undefined;
 }
 
 function Live({ chat, turn }: { chat: string; turn?: string }) {
@@ -151,7 +156,7 @@ function Live({ chat, turn }: { chat: string; turn?: string }) {
         onClick={() => choose(label)}>{label}</button>)}</nav>
     </header>
     {daemon.problem && <p role="alert">{daemon.problem} <button onClick={daemon.retry}>Retry</button></p>}
-    {daemon.catalog && revision !== undefined && <Gathering {...{ chat, mode, revision, chosen, select }} catalog={daemon.catalog} />}
+    {daemon.catalog && revision !== undefined && <Gathering active={daemon.active} {...{ chat, mode, revision, chosen, select }} catalog={daemon.catalog} />}
     {mode === "Turn Review" && revision !== undefined && <Review chat={chat} turn={turn} revision={revision} />}
     <footer>{(["turns", "sessions", "jobs"] as const).map(page =>
       <button onClick={() => go({ page, chat })}>{page[0].toUpperCase() + page.slice(1)}</button>)}</footer>

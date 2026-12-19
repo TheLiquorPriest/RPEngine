@@ -8,7 +8,7 @@
 // kept, and never go in an address: an address is kept in the history, bookmarked and shared.
 
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { createStore, useSelect } from "./store";
 import { AppContext, chatOf, type Route, type UiApp, useApp } from "./app";
 import { Banner, Button, PageHeader } from "../frontend/components";
@@ -198,7 +198,10 @@ function WebShell(props: { sessions: Sessions }) {
   const current = route.page;
   const target = chat ?? lastChat;
   const disabled = (item: PageEntry): boolean => !signedIn || (item.needsChat && target === null);
-  const go = (id: string): void => app.go(routeFor(id, target));
+  const visited = useRef(new Map<string, Route>());
+  if (!signedIn || chat && chat !== lastChat) visited.current.clear();
+  if (signedIn) visited.current.set(current, route);
+  const go = (id: string): void => app.go(id === "chats" ? routeFor(id, target) : visited.current.get(id) ?? routeFor(id, target));
   return (
     <RpeDaemonProvider client={app.client}><div class="lre rpe rpe-web">
       <header class="rpe-web-top">
@@ -232,7 +235,7 @@ function WebShell(props: { sessions: Sessions }) {
             }}
           />
         ) : (
-          <Frame route={current === "chats" ? { ...route, chat: target } : route} />
+          <Frame activeChat={target} route={current === "chats" ? { ...route, chat: target } : route} />
         )}
       </main>
       {signedIn ? <PagesBar place="foot" current={current} disabled={disabled} go={go} /> : null}

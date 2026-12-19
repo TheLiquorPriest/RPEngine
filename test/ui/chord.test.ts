@@ -55,7 +55,6 @@ test("a multi-window Chord frame survives token renewal and unrelated chat reset
   });
   try {
     link.onClose(() => { closes++; });
-    via.reset();
     via.reset("switched");
     const echo = Promise.withResolvers<Uint8Array>();
     link.onMessage(echo.resolve);
@@ -67,11 +66,35 @@ test("a multi-window Chord frame survives token renewal and unrelated chat reset
     expect(via.stats().events).toBeGreaterThan(6);
     expect(via.stats().largest).toBeLessThan(256 * 1024);
     expect(via.stats().outstanding).toBe(3);
-    via.reset("rph-chord:sample");
+    via.reset();
     expect(closes).toBe(1);
     expect(via.stats().following).toBeUndefined();
   } finally { link.close(); via.road.close(); }
 });
+
+test("one refused send and a lost acknowledgement recover in order without repeating the command", async () => {
+  let sends = 0, acks = 0, delivered = 0;
+  const via = relay(link => link.onMessage(bytes => { delivered++; link.send(bytes); }));
+  const request = via.road.request;
+  via.road.request = async (method, path, text, token) => {
+    const frame = JSON.parse(text!).frame;
+    if (frame?.startsWith(":ack:")) {
+      if (++acks === 1) throw new DOMException("Suspended", "AbortError");
+    } else if (frame && ++sends === 1) return { status: 429, text: "Busy" };
+    return request(method, path, text, token);
+  };
+  const link = await createRelayChordLink(via.road, () => "current", "sample");
+  try {
+    const answer = Promise.withResolvers<Uint8Array>();
+    link.onMessage(answer.resolve);
+    link.send(new Uint8Array([7]));
+    expect(await answer.promise).toEqual(new Uint8Array([7]));
+    for (let n = 0; acks < 2 && n < 60; n++) await Bun.sleep(50);
+    expect({ sends, acks, delivered }).toEqual({ sends: 2, acks: 2, delivered: 1 });
+    via.reset("rph-chord:sample");
+    expect(via.stats().following).toBeUndefined();
+  } finally { link.close(); via.road.close(); }
+}, 8000);
 
 for (const mode of ["ready", "blocked", "quiet", "closed"]) {
   test("a " + mode + " Direct upgrade selects the working catalog within two seconds", async () => {

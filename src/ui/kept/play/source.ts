@@ -29,9 +29,10 @@ export interface ChatState extends Readable<SyncState> {
 type StateRead = { now: Promise<StateView>; cancel: AbortController; readers: number };
 const FLIGHTS = new WeakMap<object, Map<string, StateRead>>();
 
-function stateRead(client: Pick<RpeClient, "call">, chat: string, reality: string | null, signal: AbortSignal) {
-  let flights = FLIGHTS.get(client);
-  if (!flights) FLIGHTS.set(client, flights = new Map());
+function stateRead(client: Pick<RpeClient, "call"> & Partial<Pick<RpeClient, "state">>, chat: string, reality: string | null, signal: AbortSignal) {
+  const scope = client.state ?? client;
+  let flights = FLIGHTS.get(scope);
+  if (!flights) FLIGHTS.set(scope, flights = new Map());
   const key = JSON.stringify([chat, reality]);
   let flight = flights.get(key);
   const forget = () => { if (flights.get(key) === flight) flights.delete(key); };
@@ -93,6 +94,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
   let ready = false;
   let version = 0;
   let lastEvent = 0;
+  let stateChanges = 0;
   let release: number | undefined;
   let marker: AbortController | undefined;
   let target: Target | undefined;
@@ -157,6 +159,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
     }
     const { signal } = (reading = new AbortController());
     const mine = version;
+    const changes = stateChanges;
     if (base) state.update(held => ({ ...held, status: "resyncing" }));
     const done = (view: StateView | null, error?: unknown): void => {
       if (!alive || signal.aborted) return;
@@ -185,7 +188,7 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
           stateProblem = errorWords(error);
           discard();
         }
-        state.update(held => ({ ...held, status: base ? "live" : "closed" }));
+        state.update(held => ({ ...held, stateChanges: changes, status: base ? "live" : "closed" }));
       }
       if (again) {
         again = false;
@@ -334,7 +337,10 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
       publish();
       if (released) tie();
     }
-    if (reload) read();
+    if (reload) {
+      stateChanges++;
+      read();
+    }
   }
 
   function suspend(words?: string) {
@@ -355,31 +361,36 @@ export function chatState(client: Pick<RpeClient, "call" | "follow" | "pageSetti
   }
 
   const unfollow = client.follow(chat, {
+    retain: true,
+    attached() { if (!attached) reset(); },
     events: receive,
     suspended(reason) {
       if (reason === "disconnected") base = null;
       suspend();
     },
     refused: suspend,
-    reset() {
-      if (!alive) return;
-      attached = true;
-      reading?.abort();
-      reading = undefined;
-      again = false;
-      version++;
-      lastEvent = 0;
-      ready = false;
-      refused = null;
-      pending?.abort();
-      pending = null;
-      catchUp();
-      // Let the other observers leave the old state read before joining
-      // the replacement after a reset on the same client.
-      const mine = version;
-      queueMicrotask(() => { if (mine === version && !reading) read(); });
-    },
+    reset,
   });
+
+  function reset() {
+    if (!alive) return;
+    if (base) stateChanges++;
+    attached = true;
+    reading?.abort();
+    reading = undefined;
+    again = false;
+    version++;
+    lastEvent = 0;
+    ready = false;
+    refused = null;
+    pending?.abort();
+    pending = null;
+    catchUp();
+    // Let the other observers leave the old state read before joining
+    // the replacement after a reset on the same client.
+    const mine = version;
+    queueMicrotask(() => { if (mine === version && !reading) read(); });
+  }
 
   return {
     get: () => state.get(),

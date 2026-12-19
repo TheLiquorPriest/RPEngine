@@ -361,7 +361,7 @@ export function UpdatesNotice(props: { waiting: number; moved?: number; settings
  */
 type PageProps = { route: Route; pages?: readonly PageEntry[] };
 
-function DrawerTab({ route, pages, active }: PageProps & { active: boolean }) {
+function DrawerTab({ route, pages, active, selected }: PageProps & { active: boolean; selected: boolean }) {
   const app = useApp();
   const [tab] = useState(() => {
     const visible = createStore(active);
@@ -374,7 +374,7 @@ function DrawerTab({ route, pages, active }: PageProps & { active: boolean }) {
     tab.visible.set(active);
   }, [active, route]);
   useLayoutEffect(() => () => tab.app.client.close(), []);
-  return <div style={{ display: active ? "contents" : "none" }}>
+  return <div data-active-tab={selected ? route.page : undefined} hidden={!selected} style={{ display: selected ? "contents" : "none" }}>
     <AppContext.Provider value={tab.app}>
       <Caught at={JSON.stringify(route)} retry={active} shown={(error, again) => active ? <PageFailed error={error} route={route} onAgain={again} /> : null}>
         <PageFor route={route} pages={pages} />
@@ -387,10 +387,17 @@ const visiblePage = createStore(true);
 export function DrawerPages({ route, pages }: PageProps) {
   const app = useApp();
   const visible = useSelect(app.client.visible ?? visiblePage, value => value);
+  const [foreground, setForeground] = useState(!globalThis.document?.hidden);
+  useLayoutEffect(() => {
+    const doc = globalThis.document;
+    const update = () => setForeground(!doc?.hidden);
+    doc?.addEventListener?.("visibilitychange", update);
+    return () => doc?.removeEventListener?.("visibilitychange", update);
+  }, []);
   const visited = useRef(new Map<string, Route>());
   visited.current.set(route.page, route);
   return <>{[...visited.current].map(([page, place]) =>
-    <DrawerTab key={page} route={place} pages={pages} active={visible && page === route.page} />)}</>;
+    <DrawerTab key={page} route={place} pages={pages} selected={page === route.page} active={foreground && visible && page === route.page} />)}</>;
 }
 
 export function Transport() {
@@ -436,10 +443,7 @@ export function Frame(props: PageProps & { activeChat?: string | null }) {
       </div>
       <div class="rpe-frame" data-blocked={blocked ? "yes" : "no"}>
         <div class="rpe-frame-page" aria-hidden={blocked ? "true" : undefined} {...(blocked ? { inert: true } : {})}>
-            {app.shell === "drawer" ? <DrawerPages key={JSON.stringify(props.activeChat)} {...props} /> :
-              <Caught at={at} shown={(error, again) => <PageFailed error={error} route={props.route} onAgain={again} />}>
-                <PageFor {...props} />
-              </Caught>}
+          <DrawerPages key={JSON.stringify(props.activeChat)} {...props} />
         </div>
         {blocked ? (
           <div class="rpe-frame-block" role="alert">

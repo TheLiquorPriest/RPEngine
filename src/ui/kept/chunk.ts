@@ -13,12 +13,12 @@ import { mountEditor } from "./code-editor/mount";
 import { mountGm } from "./gm/mount";
 import { mountMoney } from "./money";
 import { mountPlay } from "./play/mount";
-import { PLAY_CSS } from "./play/styles";
+import { usePlayStyle } from "./play/styles";
 import { mountThings } from "./things";
 
 /** The sheets draw with today's Play areas, which the chat's frame does not carry; they are added with the sheets and taken away with them. */
 const createSheets: KeptChunk["createSheets"] = (app, host) => {
-  const removeStyle = host.addStyle(PLAY_CSS);
+  const removeStyle = usePlayStyle(host);
   const sheets = createOverlays({ ...app, catalog: CATALOG }, host);
   return {
     ...sheets,

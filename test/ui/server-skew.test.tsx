@@ -555,8 +555,9 @@ test("the compact strip stays on the first handshake, unknown relay, running rel
   let reads = 0;
   const link: RecoveryLink = {
     pending: () => false, cancel() {}, async ordinary() { return false; },
-    async ask(op) {
+    async ask(op, timeout) {
       expect(op).toBe("status");
+      expect(timeout).toBeGreaterThan(500);
       if (++reads < 3) return { kind: "error", reason: "monitor" };
       return { kind: "status", verified: true, observed: {
         service: "running", heartbeat: "advancing", readiness: "ready", work: "idle", action: "restart",

@@ -11,7 +11,7 @@ import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, Empty, Pre, Row, Section } from "../../../frontend/components";
 import { usePaged, useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { counted, duration, errorWords, LEVEL_WORDS, num, when } from "../../words";
+import { counted, duration, errorWords, num, when } from "../../words";
 import { CARRY_MODES, CARRY_WORDS } from "./carry";
 
 /** The figures a mode's block shows, in the order shown, each with what it is counted in. */
@@ -155,9 +155,10 @@ export function MeasurementSection(props: { chat: string | null }) {
   const [picked, setPicked] = useState<string | null>(null);
   const shownId = picked ?? list.items[0]?.id ?? null;
   const report = useRead(shownId === null ? null : () => app.client.call("GET /api/v1/sessions/measurements/:id", { id: shownId }), [shownId]);
-  const settings = useRead(() => app.client.call("GET /api/v1/settings", {}, { query: chat === null ? {} : { chat } }), [chat]);
-  const carry = settings.value?.settings.find((s) => s.key === "sessions.carry");
-  const inForce: CarryMode = carry?.value === "records" || carry?.value === "nothing" ? carry.value : "continuing";
+  const settings = useRead(() => app.client.call("GET /api/v1/settings/values", {}, { query: { under: "sessions.carry", ...(chat === null ? {} : { chat }) } }), [chat]);
+  const carry = settings.value?.values["sessions.carry"];
+  const own = settings.value?.own?.["sessions.carry"];
+  const inForce: CarryMode = carry === "records" || carry === "nothing" ? carry : "continuing";
   const [level, setLevel] = useState<Level>("global");
   const [busy, setBusy] = useState<CarryMode | null>(null);
   const [said, setSaid] = useState<string | null>(null);
@@ -186,7 +187,7 @@ export function MeasurementSection(props: { chat: string | null }) {
       <div class="lre-stack rpe-measure" data-measurement>
         <p class="rpe-meta" data-carry-in-force>
           In force now: {CARRY_WORDS[inForce].name}
-          {carry?.from == null ? ", the shipped default" : `, set at ${LEVEL_WORDS[carry.from].toLowerCase()} level`}. The default changes only when you press it below; a report that arrives changes nothing.
+          {own === undefined ? "" : ", set for this chat"}. The default changes only when you press it below; a report that arrives changes nothing.
         </p>
         {list.problem === null ? null : <p class="rpe-line" data-measurement-problem>{list.problem}</p>}
         {settings.problem === null ? null : <p class="rpe-line">{settings.problem}</p>}
@@ -221,7 +222,7 @@ export function MeasurementSection(props: { chat: string | null }) {
                 </Button>
               )}
               {CARRY_MODES.map((m) => (
-                <Button key={m} size="sm" busy={busy === m} disabled={m === inForce && carry?.from === atLevel} onClick={() => makeDefault(m)}>
+                <Button key={m} size="sm" busy={busy === m} disabled={atLevel === "chat" && own === m} onClick={() => makeDefault(m)}>
                   {CARRY_WORDS[m].name}
                 </Button>
               ))}

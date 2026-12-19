@@ -10,7 +10,7 @@
 import { wallTime as when, Skeleton } from "../usage/presentation";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BackupShown, ChatKeepingReply, ChatStorageRow, EarlierStoreKept, SettingView, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
+import type { BackupShown, ChatKeepingReply, ChatStorageRow, EarlierStoreKept, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
 import { DatabasePanel } from "./database";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Row, Section } from "../../../frontend/components";
@@ -19,13 +19,13 @@ import { useUiSetting } from "../../ui-settings";
 import { bytesWords, counted } from "../../words";
 import { type CompactShown, type MakingBackup, NO_STORAGE, type PruneShown, type StorageControl, storageCalls, storageControl, type StorageShown } from "./model";
 import { valueWords } from "../settings/model";
-import { useSettingMap } from "../settings/names";
+import { type SettingNameInfo, useSettingMap } from "../settings/names";
 import { skippedWords } from "../../../shared/backup-words";
 
 export { NO_STORAGE, storageCalls, storageControl } from "./model";
 export type { StorageShown } from "./model";
 
-function KeptWords(props: { row: StorageKindRow; setting: SettingView | undefined; onSetting(key: string): void }) {
+function KeptWords(props: { row: StorageKindRow; setting: SettingNameInfo | undefined; onSetting(key: string): void }) {
   const { kept } = props.row;
   const { setting } = props;
   if (kept.by === "never") return <span>RPE never removes it</span>;
@@ -67,7 +67,7 @@ function LastTidy(props: { run: TidyRun | null }) {
   );
 }
 
-function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string, SettingView> | null; onSetting(key: string): void; onPrune(ask: StoragePruneAsk, title: string): void }) {
+function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string, SettingNameInfo> | null; onSetting(key: string): void; onPrune(ask: StoragePruneAsk, title: string): void }) {
   const { kinds, kindsProblem } = props.shown;
   return (
     <Section title="What RPE keeps" id="kinds">
@@ -517,7 +517,7 @@ export interface StorageViewProps {
   database?: ComponentChildren;
   shown: StorageShown;
   /** The settings by key, as the Settings page declares them: the kinds that a setting decides name it and say its value as it reads now. Null until read. */
-  settings?: ReadonlyMap<string, SettingView> | null;
+  settings?: ReadonlyMap<string, SettingNameInfo> | null;
   onSetting(key: string): void;
   onMore(): void;
   onNotes(chat: string | null): void;
@@ -619,7 +619,7 @@ export function StorageView(props: StorageViewProps) {
 export function StoragePage(props: { backup?: boolean }) {
   const app = useApp();
   const [shown, setShown] = useState<StorageShown>(NO_STORAGE);
-  const settings = useSettingMap();
+  const settings = useSettingMap(shown.kinds?.kinds.flatMap(({ kept }) => kept.by === "setting" ? [kept.setting] : []).join(",") ?? "");
   const [control, setControl] = useState<StorageControl | null>(null);
   const perPage = useUiSetting("chatsAtATime");
   const limit = useRef(perPage);

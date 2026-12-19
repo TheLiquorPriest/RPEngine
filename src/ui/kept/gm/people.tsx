@@ -101,8 +101,8 @@ function People(props: GmSectionView) {
   const [who, setWho] = useState<Who>("people");
   const [kind, setKind] = useState("");
   const page = useRoster(props, query, kind, gone);
-  const loaded = [...page.items, ...props.editor.gm.entities.filter(e => !page.items.some(row => row.id === e.id))];
-  if (props.id !== null) return <Opened key={props.id} {...props} entity={props.id} loaded={loaded} />;
+  const listed = new Set(page.items.map(row => row.id));
+  const loaded = [...page.items, ...props.editor.gm.entities.filter(e => !listed.has(e.id))];
   const editor = withEditorGm(props.editor, { ...props.editor.gm, entities: loaded });
   const label = (id: string): string => editor.gm.kinds.find((k) => k.id === id)?.label ?? id;
   const tier = (id: string): string => editor.gm.tiers.find((t) => t.id === id)?.label ?? id;
@@ -110,7 +110,9 @@ function People(props: GmSectionView) {
   const kinds = editor.gm.kinds.map(k => k.id).sort((a, b) => label(a).localeCompare(label(b)));
   const claimed = claimedThings({ ...editor.gm, entities: [...page.items] });
   return (
-    <div class="lre-stack" data-lre-gm-people>
+    <>
+    {props.id !== null && <Opened key={props.id} {...props} entity={props.id} loaded={loaded} />}
+    <div class="lre-stack" data-lre-gm-people style={props.id === null ? undefined : { display: "none" }}>
       <Disclosure summary="Create Person or Item">
         <SpawnSection
           editor={editor}
@@ -159,6 +161,7 @@ function People(props: GmSectionView) {
         <More page={page} />
       </Section>
     </div>
+    </>
   );
 }
 

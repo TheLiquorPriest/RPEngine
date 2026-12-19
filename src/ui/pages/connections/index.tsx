@@ -7,16 +7,16 @@
 import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ConnectionAuth, ConnectionShown, ConnectionsShown, ConnectionTested, Effort, ModelLimit, ModelLimits, ModelLimitsEntry, ProviderOffer, SaveConnection } from "../../../shared/api";
+import type { ConnectionAuth, ConnectionShown, ConnectionsShown, ConnectionTested, ModelLimit, ModelLimits, ModelLimitsEntry, ProviderOffer, SaveConnection } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/components";
 import type { RpeClient } from "../../client";
 import type { PageEntry } from "../../page-entry";
 import { duration, errorWords, num } from "../../words";
-import { clearModelPickerCache, EffortSelect, effortsForModel, type ModelDraft, modelOptionLabel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
+import { ALL_EFFORTS, clearModelPickerCache, EffortSelect, effortsForModel, type ModelDraft, modelOptionLabel, ModelPicker, type ModelPickerClient, type ModelPickerModel } from "../../model-picker";
 import { SettingName } from "../settings/names";
-import { PriceFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pricing";
-import { NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
+import { type Changes, connectionFields, LimitFields, priceFieldsFor, priceOverrideOf, PriceShown } from "./pricing";
+import { polls, sameStep, NO_SIGNIN, SignInPanel, type SignInShown, signInCalls, signInSteps } from "./signin";
 import { FORM_WORDS, formKey, NO_TAG_STATE, type ReplyForm, startedState, TagCheckShown, type TagCheckState } from "./tags";
 import { WebSearchSection } from "./web";
 import { PicturesSection } from "./pictures";
@@ -37,9 +37,6 @@ export function limitsWords(limits: ModelLimits | null, problem: string | null =
   });
   return [one("Context window", limits?.contextWindow), one("Longest reply", limits?.maxTokens), ...media].join(" · ");
 }
-
-/** Every effort a connection may think at, as RPH's contract names them. */
-export const EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Form field prefix for a provider's non-secret settings (`ProviderOffer.settings`). */
 export const SETTING_PREFIX = "setting:";
@@ -105,7 +102,7 @@ export function draftOf(form: Iterable<readonly [string, FormDataEntryValue]>, w
     api: text("api"),
     ...(settingsOut === undefined ? {} : { settings: settingsOut }),
     model: text("model"),
-    effort: EFFORTS.find((e) => e === effort) ?? null,
+    effort: ALL_EFFORTS.find((e) => e === effort) ?? null,
     // The connection's own values, as the form shows them: a box left empty or unticked clears it, and the setting or the default holds.
     serialTools: field.get("serialTools") === "on" ? true : null,
     messageThreads: field.get("messageThreads") === "on" ? true : null,
@@ -130,16 +127,13 @@ function limitsOf(field: ReadonlyMap<string, string>, model: string | null, was:
     };
     const contextWindow = typed("contextWindow");
     const maxTokens = typed("maxTokens");
-    // Whether it takes pictures is no field of the form: an entry's own stays as it was.
-    const pictures = own[model]?.pictures;
     const cost = priceOverrideOf(field);
     const entry: ModelLimitsEntry = {
-      ...(pictures === undefined ? {} : { pictures }),
       ...(contextWindow === undefined ? {} : { contextWindow }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
       ...(cost === undefined ? {} : { cost }),
     };
-    for (const part of MEDIA) {
+    for (const part of ["pictures", ...MEDIA] as const) {
       const said = field.get(part);
       if (said === "yes" || said === "no") entry[part] = said === "yes";
     }
@@ -150,10 +144,10 @@ function limitsOf(field: ReadonlyMap<string, string>, model: string | null, was:
 }
 
 /** The model fields' values for `model`: the user's own entry for it on the connection, else empty (for audio and video, not said). */
-export function limitFieldsFor(was: ConnectionShown | null, model: string): { contextWindow: string; maxTokens: string; audio: string; video: string; costInput: string; costOutput: string; costCacheRead: string; costCacheWrite: string } {
+export function limitFieldsFor(was: ConnectionShown | null, model: string): { contextWindow: string; maxTokens: string; pictures: string; audio: string; video: string; costInput: string; costOutput: string; costCacheRead: string; costCacheWrite: string } {
   const entry = model === "" ? undefined : was?.limits?.[model];
   const said = (takes: boolean | undefined): string => (takes === undefined ? "" : takes ? "yes" : "no");
-  return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), audio: said(entry?.audio), video: said(entry?.video), ...priceFieldsFor(was, model) };
+  return { contextWindow: String(entry?.contextWindow ?? ""), maxTokens: String(entry?.maxTokens ?? ""), pictures: said(entry?.pictures), audio: said(entry?.audio), video: said(entry?.video), ...priceFieldsFor(was, model) };
 }
 
 const REPLY_SOURCES = { override: "your override", provider: "provider", catalog: "catalogue" };
@@ -166,8 +160,8 @@ function replyLength(model: ModelPickerModel | undefined): string {
 }
 
 /** The override box belongs to the selected id, even when it was typed by hand. */
-function replyPreview(model: ModelPickerModel | undefined, override: string | undefined, saved: number | undefined): string {
-  if (override === undefined) return replyLength(model);
+function replyPreview(model: ModelPickerModel | undefined, override: string | null | undefined, saved: number | undefined): string {
+  if (override === undefined) return saved !== undefined ? `${num(saved)} tokens (your override)` : replyLength(model);
   if (!override) return saved !== undefined || model?.maxReplySource === "override" ? "Override removed on save. The new limit is not known yet." : replyLength(model);
   const tokens = Number(override);
   if (!Number.isSafeInteger(tokens) || tokens < 1) return "Enter a positive whole number of tokens.";
@@ -178,8 +172,12 @@ function replyPreview(model: ModelPickerModel | undefined, override: string | un
 interface Preview {
   revision: number;
   invalidate(): void;
-  override: string | undefined;
-  setOverride(value: string | undefined): void;
+  models: readonly ModelPickerModel[];
+  setModels(models: readonly ModelPickerModel[]): void;
+  currentModel: string;
+  setCurrentModel(model: string): void;
+  edits: Changes;
+  update(changes: Changes): void;
 }
 
 /** Live Model + Effort fields for `ConnectionForm` when a client is available: tracks loaded models so Effort shows supported-efforts advice. */
@@ -189,12 +187,11 @@ function ConnectionFormModelAndEffortLive(props: {
   draft: ModelDraft | null;
   preview: Preview;
   readDraft(btn: HTMLButtonElement | null): ModelDraft | null;
-  onSyncLimits(modelValue: string, target: HTMLInputElement | null | undefined): void;
 }) {
   const { was } = props;
-  const [models, setModels] = useState<readonly ModelPickerModel[]>([]);
-  const [currentModel, setCurrentModel] = useState(was?.model ?? "");
+  const { models, setModels, currentModel, setCurrentModel, edits } = props.preview;
   const supported = effortsForModel(models, currentModel);
+  const [effort, setEffort] = useState<string>(was?.effort ?? "");
   const selected = models.find((model) => model.id === currentModel.trim());
   return (
     <>
@@ -210,19 +207,16 @@ function ConnectionFormModelAndEffortLive(props: {
           defaultValue={was?.model ?? ""}
           ariaLabel="Model"
           onModelsLoaded={setModels}
-          onInput={(value, _picked, target) => {
-            setCurrentModel(value);
-            if (value.trim() !== currentModel.trim()) props.onSyncLimits(value, target);
-          }}
+          onInput={setCurrentModel}
         />
         <span class="lre-field-help">For an agent whose definition names none.</span>
         <span class="lre-field-help" role="status" id="connection-reply-length" data-reply-length>
-          {currentModel.trim() ? `Longest reply · ${replyPreview(selected, props.preview.override, was?.limits?.[currentModel.trim()]?.maxTokens)}` : null}
+          {currentModel.trim() ? `Longest reply · ${replyPreview(selected, edits.maxTokens, was?.limits?.[currentModel.trim()]?.maxTokens)}` : null}
         </span>
       </div>
       <label class="lre-field">
         <span class="label">Thinking effort</span>
-        <EffortSelect name="effort" defaultValue={was?.effort ?? ""} emptyLabel="The model's own" supported={supported} />
+        <EffortSelect name="effort" value={effort} onChange={setEffort} emptyLabel="The model's own" supported={supported} />
         <span class="lre-field-help">For an agent whose definition names none.</span>
       </label>
     </>
@@ -244,17 +238,24 @@ interface ConnectionFormProps {
 
 function LiveConnectionForm(props: ConnectionFormProps) {
   const [revision, setRevision] = useState(0);
-  const [override, setOverride] = useState(() => {
-    const initial = props.action.fill?.maxTokens ?? props.was?.limits?.[props.was.model ?? ""]?.maxTokens;
-    return initial === undefined ? undefined : String(initial);
-  });
-  return <ConnectionForm {...props} preview={{ revision, invalidate: () => setRevision((n) => n + 1), override, setOverride }} />;
+  const [models, setModels] = useState<readonly ModelPickerModel[]>([]);
+  const [currentModel, select] = useState(props.was?.model ?? "");
+  const [edits, setEdits] = useState<Changes>({});
+  const setCurrentModel = (model: string) => {
+    if (model.trim() !== currentModel.trim()) setEdits({});
+    select(model);
+  };
+  return <ConnectionForm {...props} preview={{ revision, invalidate: () => setRevision(n => n + 1),
+    currentModel, setCurrentModel, models, setModels, edits, update: changes => setEdits(old => ({ ...old, ...changes })) }} />;
 }
 
 function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
   const { was, action, preview } = props;
-  const fill = action.fill;
-  const start = limitFieldsFor(was, was?.model ?? "");
+  const model = preview?.currentModel.trim() ?? was?.model ?? "";
+  const fill = model === (was?.model ?? "") ? action.fill : undefined;
+  const start = limitFieldsFor(was, model);
+  if (fill?.maxTokens != null) start.maxTokens = String(fill.maxTokens);
+  if (fill?.contextWindow != null) start.contextWindow = String(fill.contextWindow);
   const query = action.providerQuery ?? "";
   const matching = filterProviders(props.providers, query);
   const requested = action.provider ?? was?.provider;
@@ -266,6 +267,8 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
   const allowedAuth: readonly ConnectionAuth[] = offer !== null && offer.auth.length > 0 ? offer.auth : (Object.keys(AUTH_WORDS) as ConnectionAuth[]);
   const rawAuth = action.auth ?? was?.auth ?? allowedAuth[0] ?? "key";
   const chosenAuth: ConnectionAuth = allowedAuth.includes(rawAuth) ? rawAuth : (allowedAuth[0] ?? "key");
+  const selected = preview?.models.find(choice => choice.id === model);
+  const active = selected?.limits ?? (!preview?.revision && was?.model === model && was.provider === chosenProvider && was.auth === chosenAuth ? was.limitsInForce : null);
   const noProviderMatch = query.trim() !== "" && matching.length === 0;
   const missingSavedProvider = was !== null && offer === null && query.trim() === "";
   const capabilities = offer === null ? "" : providerWords(offer);
@@ -306,9 +309,8 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
   const syncLimitsForModel = (value: string, target: HTMLInputElement | null | undefined): void => {
     // The limit and pricing fields are for the model named here: another model's figures are not carried over to it.
     const fields = limitFieldsFor(was, value.trim());
-    preview?.setOverride(fields.maxTokens || undefined);
     const form = target?.form ?? (target?.closest?.("form") as HTMLFormElement | null | undefined);
-    for (const name of ["contextWindow", "maxTokens", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
+    for (const name of ["contextWindow", "maxTokens", "pictures", ...MEDIA, "costInput", "costOutput", "costCacheRead", "costCacheWrite"] as const) {
       const field =
         (form?.elements?.namedItem?.(name) as HTMLInputElement | HTMLSelectElement | null | undefined) ??
         (form?.querySelector?.(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null | undefined);
@@ -321,7 +323,7 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
       data-form={was?.id ?? "new"}
       onSubmit={(event) => {
         event.preventDefault();
-        props.onSave(draftOf(new FormData(event.currentTarget), was));
+        props.onSave(draftOf(connectionFields(event.currentTarget), was));
       }}
     >
       <div class="lre-section-head">
@@ -417,7 +419,7 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
             ))
           : null}
         {props.client && preview ? (
-          <ConnectionFormModelAndEffortLive client={props.client} preview={preview} was={was} draft={baseDraft} readDraft={readLiveDraft} onSyncLimits={syncLimitsForModel} />
+          <ConnectionFormModelAndEffortLive client={props.client} preview={preview} was={was} draft={baseDraft} readDraft={readLiveDraft} />
         ) : (
           <>
             <div class="lre-field">
@@ -484,35 +486,8 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
           <input name="serialTools" type="checkbox" defaultChecked={was?.serialTools === true} />
           <span>One tool call per answer: off unless ticked, for a model that takes only one at a time.</span>
         </label>
-        <label class="lre-field">
-          <span class="label">Context window</span>
-          <input name="contextWindow" class="lre-input" type="number" inputMode="numeric" defaultValue={fill?.contextWindow === undefined ? start.contextWindow : String(fill.contextWindow)} autoComplete="off" />
-          <span class="lre-field-help">In tokens, for its model, in place of the figure RPH would use. Leave it empty to use that figure.</span>
-        </label>
-        <label class="lre-field">
-          <span class="label">Longest reply</span>
-          <input name="maxTokens" min={1} aria-describedby={preview ? "connection-reply-length" : undefined} onInput={(event) => preview?.setOverride(event.currentTarget.value)} class="lre-input" type="number" inputMode="numeric" defaultValue={fill?.maxTokens === undefined ? start.maxTokens : String(fill.maxTokens)} autoComplete="off" />
-          <span class="lre-field-help">In tokens, for its model, in place of the figure RPH would use. Leave it empty to use that figure.</span>
-        </label>
-        {MEDIA.map((part) => (
-          <label key={part} class="lre-field">
-            <span class="label">{`Takes ${part}`}</span>
-            <select name={part} class="lre-input">
-              <option value="" selected={start[part] === ""}>
-                As its server reports
-              </option>
-              <option value="yes" selected={start[part] === "yes"}>
-                Yes
-              </option>
-              <option value="no" selected={start[part] === "no"}>
-                No
-              </option>
-            </select>
-            <span class="lre-field-help">{`Whether its model takes ${part} in a request passed through to it: one that carries ${part === "audio" ? "audio" : "a video"} it takes none of is refused before anything is sent. Not said by you or its server, it is sent.`}</span>
-          </label>
-        ))}
-        {fill === undefined ? null : <p class="rpe-meta" data-filled="true">The two limits are filled in from the test. Save to take them as this connection's own; nothing is written until you do.</p>}
-        <PriceFields start={start} activeCost={was?.limitsInForce?.cost ?? null} />
+        <LimitFields key={model} active={active} start={start} edits={preview?.edits ?? {}} update={changes => preview?.update(changes)} />
+        {fill && <p class="rpe-meta" data-filled="true">The limits came from the test. Save to use them for this model.</p>}
         {chosenAuth === "key" ? (
           <>
             <label class="lre-field">
@@ -527,7 +502,7 @@ function ConnectionForm(props: ConnectionFormProps & { preview?: Preview }) {
               </label>
             ) : null}
           </>
-        ) : chosenAuth === "signin" ? (
+        ) : chosenAuth === "signin" && was === null ? (
           <p class="rpe-meta" data-signin-hint>
             Save the connection, then sign in to its provider from its panel below.
           </p>
@@ -786,8 +761,14 @@ export function ConnectionsPage() {
   const readAgain = (): void => {
     app.client.call("GET /api/v1/connections", {}).then(setList, () => undefined);
   };
-  const revision = useCatalogRevision(useRpeDaemon(app.client).catalog, "job");
-  useEffect(() => { if (revision) readAgain(); }, [revision]);
+  const { catalog, active } = useRpeDaemon(app.client);
+  const revision = useCatalogRevision(catalog, "job");
+  const seen = useRef(revision);
+  useEffect(() => {
+    if (!active) return;
+    if (seen.current && revision && seen.current !== revision) readAgain();
+    seen.current = revision;
+  }, [revision, active]);
   const checkTags = (id: string): void => {
     setTagStates((now) => ({ ...now, [id]: { ...NO_TAG_STATE, busy: true } }));
     app.client.call("POST /api/v1/connections/:id/tag-check", { id }).then(
@@ -826,21 +807,14 @@ export function ConnectionsPage() {
       readFor.current.add(c.id);
       signInSteps(signInCalls(app.client))
         .read(c.id)
-        .then((shown) => setSignins((now) => ({ ...now, [c.id]: shown })));
+        .then((shown) => setSignins((now) => now[c.id] ? now : { ...now, [c.id]: shown }));
     }
   }, [list]);
-  // Flows that can finish by themselves (`paste === null` device codes, and `paste === "address"` where the browser runs on this machine) are polled until they complete or end.
-  const pollingKey = Object.entries(signins)
-    .filter(([, s]) => s.flow !== null && (s.flow.paste === null || s.flow.paste === "address"))
-    .map(([id, s]) => `${id}:${s.flow?.flow ?? ""}`)
-    .sort()
-    .join(",");
+  const targets = Object.entries(signins).flatMap(([id, s]) =>
+    active && !s.busy && polls(s.flow) ? [{ id, flow: s.flow }] : []);
+  const pollingKey = JSON.stringify(targets.map(({ id, flow }) => [id, flow?.flow, flow?.step, flow?.stepId]));
   useEffect(() => {
-    if (pollingKey === "") return;
-    const targets = pollingKey.split(",").map((pair) => {
-      const at = pair.indexOf(":");
-      return { id: pair.slice(0, at), flow: pair.slice(at + 1) };
-    });
+    if (!targets.length) return;
     let alive = true;
     let inFlight = false;
     const tick = async (): Promise<void> => {
@@ -851,15 +825,15 @@ export function ConnectionsPage() {
         for (const target of targets) {
           if (!alive) return;
           const current = signinsRef.current[target.id];
-          if (current === undefined || current.flow?.flow !== target.flow || current.busy) continue;
+          if (current === undefined || !sameStep(current.flow, target.flow) || current.busy) continue;
           const next = await api.poll(target.id, current);
           if (!alive) return;
           let signedInNow = false;
           setSignins((now) => {
             const latest = now[target.id];
-            if (latest === undefined || latest.flow?.flow !== target.flow) return now;
+            if (latest === undefined || latest.busy || !sameStep(latest.flow, target.flow)) return now;
             if (next.flow === null && next.state?.signedIn === true) signedInNow = true;
-            return { ...now, [target.id]: next.flow === null ? next : { ...next, code: latest.code } };
+            return { ...now, [target.id]: sameStep(next.flow, latest.flow) ? { ...next, code: latest.code } : next };
           });
           if (signedInNow) readAgain();
         }
@@ -898,7 +872,7 @@ export function ConnectionsPage() {
     setSignins((now) => ({ ...now, [id]: { ...was, busy: true } }));
     run(was).then(async (next) => {
       setSignins((now) => ({ ...now, [id]: next }));
-      if (reread) await app.client.call("GET /api/v1/connections", {}).then(setList, () => undefined);
+      if (reread && !next.flow) await app.client.call("GET /api/v1/connections", {}).then(setList, () => undefined);
     });
   };
   return (
@@ -926,7 +900,7 @@ export function ConnectionsPage() {
       tests={tests}
       signIn={(id) => ({
         shown: signins[id],
-        start: (key) => signAct(key, (was) => steps.start(key, was)),
+        start: (key) => signAct(key, (was) => steps.start(key, was), true),
         code: (key, code) => setSignins((now) => ({ ...now, [key]: { ...(now[key] ?? NO_SIGNIN), code } })),
         finish: (key, code) => signAct(key, (was) => steps.finish(key, was, code), true),
         cancel: (key) => signAct(key, (was) => steps.cancel(key, was)),

@@ -48,7 +48,7 @@ export function recoveryPage(page: Page, browser: Browser = {
     return { id: receipt.id, worker: receipt.worker, expires: receipt.expires };
   }
 
-  async function preflight(signal: AbortSignal) {
+  async function verifyHost(signal: AbortSignal) {
     if (!safeKey(installation) || !/^[\w-]+$/.test(installation)) return { reason: "routing" } as const;
     const get = async (path: string): Promise<unknown> => {
       const res = await browser.fetch(path, { method: "GET", credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store", signal });
@@ -76,6 +76,34 @@ export function recoveryPage(page: Page, browser: Browser = {
     const address = await recoveryAddress(subject, matches[0].scope, matches[0].publicKey);
     const slot = ["rpe", "recovery", subject, matches[0].scope, matches[0].publicKey].join(":");
     return { manifest, address, slot, user, session: login.session.id } as const;
+  }
+
+  // Share only overlapping reads in this document. Never reuse a previous
+  // account, manifest or session check for a prepared operation.
+  let checking: { controller: AbortController; read: ReturnType<typeof verifyHost>; users: number } | undefined;
+  async function preflight(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!checking) {
+      const controller = new AbortController();
+      const read = verifyHost(controller.signal).finally(() => {
+        if (checking?.controller === controller) checking = undefined;
+      });
+      checking = { controller, read, users: 0 };
+    }
+    const flight = checking;
+    flight.users++;
+    const cancelled = Promise.withResolvers<never>();
+    const cancel = () => cancelled.reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await Promise.race([flight.read, cancelled.promise]);
+    } finally {
+      signal.removeEventListener("abort", cancel);
+      if (!--flight.users && checking === flight) {
+        checking = undefined;
+        flight.controller.abort();
+      }
+    }
   }
 
   return {
@@ -116,7 +144,7 @@ export function recoveryPage(page: Page, browser: Browser = {
         if (signal.aborted) return failure("stale");
         let command: RecoveryCommand;
         const expected = intent === "prepare" ? before?.route : intent === "confirm" ? offer?.challenge.route : undefined;
-        const check = await preflight(controller.signal);
+        const check = await (intent === "status" ? preflight : verifyHost)(controller.signal);
         if (controller.signal.aborted) return failure("stale");
         if (expected && check.user && check.user !== expected.user) return failure("authentication");
         if (check.reason) {

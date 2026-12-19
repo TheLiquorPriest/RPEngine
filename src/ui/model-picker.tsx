@@ -7,7 +7,7 @@
 // and clicking "Load models" invalidates that entry and fetches fresh models from RPE.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ConnectionAuth, ConnectionModelsAsk, Effort } from "../shared/api";
+import type { ConnectionAuth, ConnectionModelsAsk, Effort, ModelChoice } from "../shared/api";
 import type { RpeClient } from "./client";
 import { errorWords } from "./words";
 
@@ -29,6 +29,7 @@ export interface ModelPickerModel {
   id: string;
   name: string;
   efforts?: readonly Effort[];
+  limits?: ModelChoice["limits"];
   maxReply?: number;
   maxReplySource?: "override" | "provider" | "catalog";
 }
@@ -44,7 +45,7 @@ export type ModelPickerFetcher = (request: {
   includeKey: boolean;
 }) => Promise<readonly ModelPickerModel[]>;
 
-/** All thinking efforts in RPE's canonical order (no hard caps: every effort stays selectable). */
+/** All thinking efforts in RPE's canonical order for custom models. */
 export const ALL_EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Per-session in-memory cache of loaded models keyed by connection/draft signature and purpose. */
@@ -83,9 +84,9 @@ export function modelOptionLabel(model: ModelPickerModel): string {
   return model.name !== "" && model.name !== model.id ? `${model.name} (${model.id})` : model.id;
 }
 
-/** Formats an effort option label, annotating levels the selected model did not list without blocking them. */
+/** Formats an effort option label, marking a saved level the selected model did not list. */
 export function effortOptionLabel(effort: Effort, supported?: readonly Effort[] | null): string {
-  if (supported === undefined || supported === null || supported.length === 0) return effort;
+  if (supported == null) return effort;
   return supported.includes(effort) ? effort : `${effort} (not listed for this model)`;
 }
 
@@ -100,7 +101,7 @@ export function effortsForModel(models: readonly ModelPickerModel[], modelId: st
   const trimmed = modelId.trim();
   if (trimmed === "") return null;
   const found = models.find((m) => m.id === trimmed);
-  return found?.efforts !== undefined && found.efforts.length > 0 ? found.efforts : null;
+  return found?.efforts ?? null;
 }
 
 export interface EffortSelectProps {
@@ -117,7 +118,7 @@ export interface EffortSelectProps {
   extraSuffixOptions?: readonly { value: string; label: string }[];
   /** Prefix prepended to each effort's option value (e.g. `"set:"`). */
   valuePrefix?: string;
-  /** Efforts reported by the selected model: annotates unlisted ones without blocking selection. */
+  /** Efforts reported by the selected model: absent only when the list is unknown. */
   supported?: readonly Effort[] | null;
   disabled?: boolean;
   ariaLabel?: string;
@@ -125,7 +126,7 @@ export interface EffortSelectProps {
   onChange?: (value: string) => void;
 }
 
-/** Accessible `<select>` offering all `ALL_EFFORTS` plus an optional supported-efforts hint. */
+/** Accessible `<select>` offering supported efforts and retaining a previously saved value. */
 export function EffortSelect(props: EffortSelectProps) {
   const prefix = props.valuePrefix ?? "";
   const controlled = props.value !== undefined;
@@ -152,7 +153,7 @@ export function EffortSelect(props: EffortSelectProps) {
             {props.emptyLabel}
           </option>
         )}
-        {ALL_EFFORTS.map((effort) => {
+        {ALL_EFFORTS.filter((effort) => props.supported == null || props.supported.includes(effort) || current === prefix + effort).map((effort) => {
           const val = `${prefix}${effort}`;
           return (
             <option key={effort} value={val} selected={!controlled ? current === val : undefined}>

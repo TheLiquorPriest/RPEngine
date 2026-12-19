@@ -2,62 +2,49 @@
 // value means come from the settings route, read once for the page's client; the value in force never does (a page that shows one reads it).
 
 import { useEffect, useState } from "preact/hooks";
-import type { SettingView } from "../../../shared/api";
+import type { SettingsValues } from "../../../shared/api";
 import { useApp } from "../../app";
 import type { RpeClient } from "../../client";
 
-const held = new WeakMap<object, Promise<ReadonlyMap<string, SettingView>>>();
+export type SettingNameInfo = NonNullable<SettingsValues["meta"]>[string];
+type Names = ReadonlyMap<string, SettingNameInfo>;
 
-/** The settings by key, read once for `client`; read again if the read failed. */
-function settingsByKey(client: Pick<RpeClient, "call">): Promise<ReadonlyMap<string, SettingView>> {
-  const kept = held.get(client);
-  if (kept !== undefined) return kept;
-  const read = client.call("GET /api/v1/settings", {}).then(
-    (reply) => new Map(reply.settings.map((s) => [s.key, s] as const)),
+// All the tabs of one authenticated shell share its state store, even though each
+// has a different visibility-aware client. Never keep values or another user's data.
+const held = new WeakMap<object, Map<string, Promise<Names>>>();
+
+function settingsByKey(client: RpeClient, under: string): Promise<Names> {
+  const scope = client.lifetime?.() ?? client.state ?? client;
+  const names = held.get(scope) ?? new Map<string, Promise<Names>>();
+  held.set(scope, names);
+  const cached = names.get(under);
+  if (cached) return cached;
+  const read = client.call("GET /api/v1/settings/values", {}, { query: { under, meta: true } }).then(
+    (reply) => new Map(Object.entries(reply.meta ?? {})),
     (error: unknown) => {
-      held.delete(client);
+      names.delete(under);
       throw error;
     },
   );
-  held.set(client, read);
+  names.set(under, read);
   return read;
 }
 
-/** The setting `key` as the Settings page declares it; undefined until it is read, and where no setting has the key. */
-export function useSettingView(key: string): SettingView | undefined {
-  const app = useApp();
-  const [view, setView] = useState<SettingView | undefined>(undefined);
-  useEffect(() => {
-    let alive = true;
-    settingsByKey(app.client).then(
-      (all) => {
-        if (alive) setView(all.get(key));
-      },
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
-  }, [key]);
-  return view;
+export function useSettingView(key: string): SettingNameInfo | undefined {
+  return useSettingMap(key.slice(0, key.indexOf(".") + 1) || key)?.get(key);
 }
 
-/** Every setting as the Settings page declares it, by key; null until it is read: for a page that draws its lines from plain props and so names several settings at once. */
-export function useSettingMap(): ReadonlyMap<string, SettingView> | null {
-  const app = useApp();
-  const [all, setAll] = useState<ReadonlyMap<string, SettingView> | null>(null);
+export function useSettingMap(under: string): Names | null {
+  const { client } = useApp();
+  const [all, setAll] = useState<Names | null>(null);
   useEffect(() => {
+    if (!under) return;
     let alive = true;
-    settingsByKey(app.client).then(
-      (read) => {
-        if (alive) setAll(read);
-      },
-      () => undefined,
-    );
-    return () => {
-      alive = false;
-    };
-  }, []);
+    settingsByKey(client, under).then((read) => {
+      if (alive) setAll(read);
+    }, () => undefined);
+    return () => { alive = false; };
+  }, [client, under]);
   return all;
 }
 

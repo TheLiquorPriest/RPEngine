@@ -140,7 +140,7 @@ const OWN_CSS = `
 .rpe-picks{border:0;margin:0;padding:0;min-width:0}
 .rpe-pick-box{max-height:min(40vh,320px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--lre-hairline);border-radius:var(--lre-r-sm);padding:var(--lre-s2);min-width:0}
 .rpe-limit{flex:1 1 10em;min-width:9em}
-.rpe-web-main:has(.rpe-rph-desk){max-width:none}
+.rpe-web-main:has([data-active-tab] .rpe-rph-desk){max-width:none}
 .rpe-measure{container-type:inline-size;min-width:0}
 .rpe-measure-modes{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--lre-s3);min-width:0}
 .rpe-measure-mode{min-width:0;padding:var(--lre-s3);border:1px solid var(--lre-hairline);border-radius:var(--lre-r-lg)}

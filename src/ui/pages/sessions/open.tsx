@@ -104,9 +104,9 @@ export function SessionOpen(props: SessionOpenProps) {
   const app = useApp();
   const { chat, session } = props;
   const [mode, setMode] = useState<CarryMode | null>(null);
-  const settings = useRead(() => app.client.call("GET /api/v1/settings", {}, { query: { chat } }), [chat]);
+  const settings = useRead(() => app.client.call("GET /api/v1/settings/values", {}, { query: { chat, under: "sessions.carry" } }), [chat]);
   const inForce = ((): CarryMode => {
-    const value = settings.value?.settings.find((s) => s.key === "sessions.carry")?.value;
+    const value = settings.value?.values["sessions.carry"];
     return value === "records" || value === "nothing" ? value : "continuing";
   })();
   const shownMode = mode ?? inForce;

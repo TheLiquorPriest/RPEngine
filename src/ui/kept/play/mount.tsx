@@ -26,7 +26,7 @@ import { keptApp, type ToastSettings } from "../app";
 import { CATALOG } from "../catalog";
 import type { KeptHost } from "../host";
 import { Said } from "../said";
-import { PLAY_CSS } from "./styles";
+import { usePlayStyle } from "./styles";
 
 export interface PlayMount {
   shared?: Pick<import("../app").Kept, "app" | "said">;
@@ -68,7 +68,7 @@ function PlayBody(props: { said: Readable<readonly string[]> }) {
 
 /** Puts today's Play for `mount.chat` in `root`; the returned function takes it away with all it started. */
 export function mountPlay(root: HTMLElement, mount: PlayMount): () => void {
-  const removeStyle = mount.host.addStyle(PLAY_CSS);
+  const removeStyle = usePlayStyle(mount.host);
   // The page's own sheets, over its view: made when one is first opened where the shell has none for the chat.
   let own: OverlaySet | null = null;
   const made = (): OverlaySet => (own ??= createOverlays(kept.app, mount.host));

@@ -97,7 +97,12 @@ function useSeen(el: { current: HTMLElement | null }, shown: Store<boolean>) {
     let onScreen = false;
     const doc = target.ownerDocument ?? document;
     const visibility = drawerVisibility(shown, timers);
-    const update = () => visibility.update(onScreen && !doc.hidden);
+    const update = () => {
+      if (doc.hidden) {
+        visibility.stop();
+        shown.set(false);
+      } else visibility.update(onScreen);
+    };
     const observer = new IntersectionObserver((entries) => {
       const entry = entries.at(-1);
       onScreen = !!entry?.isIntersecting && entry.intersectionRatio > 0;
@@ -137,8 +142,8 @@ function DrawerShell(props: { shown: Store<boolean>; active: Readable<string | n
   return (
     <RpeDaemonProvider client={app.client}><div ref={root} class="lre rpe rpe-drawer">
       <div class="rpe-drawer-bar">
-        {visible && !recovery && <Transport />}
-        {visible && recovery && <RecoveryStrip link={recovery} trigger={trigger} requested={props.requested} onOrdinary={setOrdinary} />}
+        {seen && !recovery && <Transport />}
+        {seen && recovery && <RecoveryStrip link={recovery} trigger={trigger} requested={props.requested} onOrdinary={setOrdinary} />}
         <PagesBar place="drawer" current={route.at?.[0] === "~bootstrap" ? "bootstrap" : route.page} disabled={() => false} go={(id) => app.go(id === "chats" ? { page: id, chat: active } : visited.current.get(id) ?? routeFor(id, active))} />
       </div>
       {seen ? <RecoveryOpen.Provider value={recovery ? {
@@ -191,7 +196,7 @@ export function mount(shell: ShellMount, deps: RoadDeps = browserDeps()): Mounte
     requested.set(origin);
   } : undefined;
   const env: FrameEnv = { openRecovery, client, chat: active, open: go, settings, timers: deps.timers, host: chatHost, kept: keptChunk };
-  const drawer = drawerClient(client, shown, route);
+  const drawer = drawerClient(client, shown);
   const app: UiApp = {
     shell: "drawer",
     client: drawer,

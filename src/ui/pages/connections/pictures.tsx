@@ -26,12 +26,12 @@ const CUSTOM_MODEL = "__custom__";
 
 export function PicturesSection(props: { connections: readonly ConnectionShown[]; providers: readonly ProviderOffer[] }) {
   const app = useApp();
-  const settingsRead = useRead(() => app.client.call("GET /api/v1/settings", {}), []);
+  const settingsRead = useRead(() => app.client.call("GET /api/v1/settings/values", {}, { query: { under: "pictures." } }), []);
   const drawable = drawingConnections(props.connections, props.providers);
 
-  const rawConn = settingsRead.value?.settings.find((s) => s.key === "pictures.connection")?.value;
-  const rawModel = settingsRead.value?.settings.find((s) => s.key === "pictures.model")?.value;
-  const rawApi = settingsRead.value?.settings.find((s) => s.key === "pictures.api")?.value;
+  const rawConn = settingsRead.value?.values["pictures.connection"];
+  const rawModel = settingsRead.value?.values["pictures.model"];
+  const rawApi = settingsRead.value?.values["pictures.api"];
 
   const savedConnection = typeof rawConn === "string" ? rawConn : "";
   const savedModel = typeof rawModel === "string" ? rawModel : "";

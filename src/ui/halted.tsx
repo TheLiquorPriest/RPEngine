@@ -76,9 +76,6 @@ export function goOnWords(answer: GoOnReply): string {
   }
 }
 
-/** The efforts a lead can be set to think at. */
-export const EFFORTS: readonly Effort[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
 /** The more of the turn's limits each limit reached takes, and its label. */
 const MORE_FIELDS: readonly (readonly [keyof TurnMore, string])[] = [
   ["calls", "Calls"],
@@ -274,7 +271,7 @@ export function HaltedOffer(props: HaltedOfferProps) {
             <EffortSelect
               value={on.effort}
               emptyLabel={h.lead.effort === undefined ? "as it ran" : `${h.lead.effort}, as it ran`}
-              supported={effortsForModel(loadedModels, on.model)}
+              supported={effortsForModel(loadedModels, on.model.trim() || (on.connection ? connections?.find(c => c.id === on.connection)?.model : h.lead.model) || "")}
               onChange={(next) => setOn({ ...on, effort: next })}
             />
           </label>

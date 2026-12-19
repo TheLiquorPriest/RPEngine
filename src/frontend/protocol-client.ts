@@ -70,6 +70,8 @@ export interface SyncState {
   status: SyncStatus;
   /** Deltas discarded and resyncs sent since `open`, for diagnostics. */
   resyncs: number;
+  /** Explicit state invalidations and gaps on the kept chat stream. */
+  stateChanges?: number;
   /** What the engine is doing for the chat now, or what failed last (`lre.activity`); null when idle. */
   activity: Activity | null;
   /** Whether this Lumiverse stops a generation for the engine run (`lre.hello`'s `canStop`); null until a hello answers. */

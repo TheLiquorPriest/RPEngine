@@ -191,7 +191,8 @@ function ProfileOpen(props: ProfilesSectionProps & { name: string; rows: Readonl
           <EffortSelect
             value={row.effort}
             emptyLabel="not set"
-            supported={effortsForModel(loadedModels, row.model)}
+            supported={effortsForModel(loadedModels, row.model.trim() || props.connections.find(c =>
+              !row.connection || row.connection === "default" ? c.default : c.name === row.connection)?.model || "")}
             onChange={(next) => setRow({ ...row, effort: next })}
           />
         </label>

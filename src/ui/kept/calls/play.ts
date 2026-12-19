@@ -67,12 +67,12 @@ async function choices(ctx: CallContext, chat: string, request: Of<"lre.chat.kno
   if (request.tidy !== undefined) writes.push([CHOICE.tidy, request.tidy]);
   let read = null;
   for (const [key, value] of writes) read = await ctx.client.call("PUT /api/v1/settings", {}, { body: { level: "chat", chat, key, value } });
-  read ??= await ctx.client.call("GET /api/v1/settings", {}, { query: { chat } });
-  const own = (key: string): JsonValue | undefined => read.settings.find((s) => s.key === key)?.set.find((l) => l.level === "chat")?.value;
+  const narrow = read === null ? await ctx.client.call("GET /api/v1/settings/values", {}, { query: { chat, under: Object.values(CHOICE).join(",") } }) : null;
+  const own = (key: string): JsonValue | undefined => narrow ? narrow.own?.[key] : read?.settings.find((s) => s.key === key)?.set.find((l) => l.level === "chat")?.value;
   const tracked = own(CHOICE.tracked);
   const knows = own(CHOICE.knowledge);
   const secrets = own(CHOICE.secrets);
-  const inForce = (key: string): JsonValue | undefined => read.settings.find((s) => s.key === key)?.value;
+  const inForce = (key: string): JsonValue | undefined => narrow ? narrow.values[key] : read?.settings.find((s) => s.key === key)?.value;
   const narrator = knows === undefined && secrets === undefined ? null : ({ knowledge: knows ?? inForce(CHOICE.knowledge), secrets: secrets ?? inForce(CHOICE.secrets) } as NarratorView);
   const tidy = own(CHOICE.tidy);
   return { knowledge: typeof tracked === "boolean" ? tracked : null, narrator, ...(typeof tidy === "boolean" ? { tidy } : {}) };

@@ -99,15 +99,22 @@ export function threadTitle(row: SessionSummary) {
   return isRawMachineTitle(row.title) ? `Assistant Thread · ${formatShortDate(row.createdAt || row.updatedAt)}` : row.title.trim();
 }
 
+export function sharedModelList(read: () => Promise<HostModelInfo[]>) {
+  let request: Promise<HostModelInfo[]> | undefined;
+  return () => request ??= read().catch(error => {
+    request = undefined;
+    throw error;
+  });
+}
+
 // Both the transcript and composer need the same session-scoped model list.
 // Share the lookup, including while the native composer mounts.
 function useModels(session?: RphSessionClient, speaker?: string) {
   const [resolved, set] = useState<{ session: RphSessionClient; models: HostModelInfo[] }>();
   const client = useMemo(() => {
     if (!session) return;
-    let request: Promise<HostModelInfo[]> | undefined;
     const client = { ...session };
-    if (session.listModels) client.listModels = () => request ??= session.listModels!();
+    if (session.listModels) client.listModels = sharedModelList(() => session.listModels!());
     if (!speaker) return client;
     // A standing conversation is one actor's desk. Company rooms and the
     // other participants belong on the actor-filtered stage in Live.
@@ -150,8 +157,9 @@ function useModels(session?: RphSessionClient, speaker?: string) {
 function ActorContext({ client, models }: { client: RphSessionClient; models?: HostModelInfo[] }) {
   const { view, contextInventory: { tokens, capacity } } = useSessionSnapshot(client);
   const model = (view.docs["pi.agent"] as { model?: { modelId?: string; provider?: string } } | undefined)?.model;
-  const selected = models?.find(m => m.modelId === model?.modelId && (m.provider === model?.provider || m.targetProvider === model?.provider));
-  const source = selected?.connectionName || selected?.name || model?.provider;
+  const provider = model?.provider?.replace(/^connection:/, "");
+  const selected = models?.find(m => m.modelId === model?.modelId && (m.provider.replace(/^connection:/, "") === provider || m.targetProvider === provider));
+  const source = [selected?.connectionName, selected?.name, provider].find(name => name && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(name));
   const words = [source, model?.modelId].filter(word => word && word !== "seat");
   if (tokens != null && capacity != null) words.push(`${tokens.toLocaleString("en-US")} / ${capacity.toLocaleString("en-US")} tokens`);
   return words.length ? <small class="rpe-context">{words.join(" · ")}</small> : null;
@@ -219,20 +227,21 @@ function CatalogDesk(props: DeskProps) {
     };
     let last = stamp(), busy = false, closed = false;
     const changed = async () => {
-      if (busy || closed || !reader.isReadOnly || stamp() === last) return;
+      if (busy || closed || client.visible?.get() === false || !reader.isReadOnly || stamp() === last) return;
       busy = true;
       try {
         do {
           last = stamp();
           const read = await reader.refreshRead();
           if (!closed && read?.activeRun) await reader.ensureLive();
-        } while (!closed && reader.isReadOnly && last !== stamp());
+        } while (!closed && client.visible?.get() !== false && reader.isReadOnly && last !== stamp());
       } catch { if (!closed) fail("This conversation could not be refreshed."); }
       finally { busy = false; }
     };
     const off = catalog.subscribe(changed);
-    return () => { closed = true; off(); };
-  }, [catalog, active?.id, opened.client]);
+    const wake = client.visible?.subscribe(visible => { if (visible) void changed(); });
+    return () => { closed = true; off(); wake?.(); };
+  }, [catalog, client, active?.id, opened.client]);
   const problem = daemon.problem || error || (opened.error && "This conversation could not be opened.");
   const locked = !!initial && !assistant;
   const query = sessionQuery(kind, chat, scope, pageSize);
@@ -248,7 +257,7 @@ function CatalogDesk(props: DeskProps) {
   }, [initial, chat, scopeFilter]);
 
   useEffect(() => {
-    if (!catalog) return;
+    if (!catalog || !daemon.active) return;
     const controller = new AbortController();
     const { signal } = controller;
     load(true);
@@ -259,6 +268,7 @@ function CatalogDesk(props: DeskProps) {
       // An explicit selection is a point lookup even beyond the visible page.
       // List older catalog slices on demand only. A sparse slice may be empty.
       const cached = page && page.catalog === catalog && page.revision === revision && page.request === request && page.before === before;
+      if (cached && active && (!id || active.id === id)) { load(false); return; }
       const batch = cached || locked ? [] : await catalog!.listSessions({ ...query, before });
       signal.throwIfAborted();
       const visible = cached ? rows : batch.filter(valid);
@@ -282,7 +292,7 @@ function CatalogDesk(props: DeskProps) {
       if (!signal.aborted) { fail(errorWords(e)); load(false); }
     });
     return () => controller.abort();
-  }, [catalog, client, request, id, locked, actor?.key, before, props.initialRow, revision, attempt]);
+  }, [catalog, client, daemon.active, request, id, locked, actor?.key, before, props.initialRow, revision, attempt]);
 
   function select(target: string, filter = scope) {
     if (filter === scope && !target && !problem) return;

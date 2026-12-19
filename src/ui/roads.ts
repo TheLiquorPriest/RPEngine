@@ -30,6 +30,28 @@ export type LiveUpdate =
   | { type: "refused"; message: string }
   | { type: "ended" };
 
+// CORE §7. A suspended browser can send several resume notifications together.
+export const RESUME_MS = 2500;
+export function onForeground(wake: () => void) {
+  const doc = globalThis.document;
+  const win = globalThis.window;
+  const events = ["pageshow", "focus", "online"];
+  let last = -Infinity;
+  const update = (event: Event) => {
+    if (doc?.hidden) { last = -Infinity; return; }
+    const at = Date.now();
+    if (at - last < RESUME_MS && event.type !== "online") return;
+    last = at;
+    wake();
+  };
+  doc?.addEventListener?.("visibilitychange", update);
+  for (const name of events) win?.addEventListener?.(name, update);
+  return () => {
+    doc?.removeEventListener?.("visibilitychange", update);
+    for (const name of events) win?.removeEventListener?.(name, update);
+  };
+}
+
 /** One answer, its body as text (or raw bytes for binary reads). */
 export interface RoadAnswer {
   status: number;
@@ -386,13 +408,36 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
     }
   }
   const offFresh = credential.onFresh?.(handOver);
+  let resume: unknown;
+  const stopWake = onForeground(() => {
+    if (closed || !followed.size) return;
+    deps.timers.clearTimeout(retry);
+    retry = null;
+    if (!socket) connect();
+    else handOver();
+    // If a frozen socket stopped before the replacement's acknowledged
+    // sequence, promote the replacement and report only actual gaps.
+    const fresh = next;
+    const prior = socket;
+    deps.timers.clearTimeout(resume);
+    resume = deps.timers.setTimeout(() => {
+      if (closed || globalThis.document?.hidden) return;
+      if (fresh && next === fresh) {
+        if (fresh.open) promote(fresh);
+        else { next = null; fresh.handle?.close(); }
+      } else if (prior && prior === socket && !prior.open) {
+        closedUnder(prior);
+        prior.handle?.close();
+      }
+    }, RESUME_MS);
+  });
 
   /** The next try at the socket, after a wait that doubles each time, up to `reconnectMaxMs`. */
   function later(): void {
-    if (closed || followed.size === 0 || retry !== null || renewing) return;
+    if (closed || globalThis.document?.hidden || followed.size === 0 || retry !== null || renewing) return;
     retry = deps.timers.setTimeout(() => {
       retry = null;
-      connect();
+      if (!globalThis.document?.hidden) connect();
     }, delay);
     delay = Math.min(delay * 2, settings.get().reconnectMaxMs);
   }
@@ -507,6 +552,8 @@ export function directRoad(base: string, credential: Credential, deps: RoadDeps,
     close() {
       closed = true;
       offFresh?.();
+      stopWake();
+      deps.timers.clearTimeout(resume);
       deps.timers.clearTimeout(retry);
       retry = null;
       for (const chat of [...waiting.keys()]) settle(chat, new Error("The page closed."));

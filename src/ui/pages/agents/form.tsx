@@ -14,10 +14,11 @@
 
 import type { AgentShown as ListedDefinition } from "../../../shared/api";
 import { useState } from "preact/hooks";
-import type { AgentDetailReply, ConnectionShown, Effort, JsonValue } from "../../../shared/api";
+import type { AgentDetailReply, ConnectionShown, JsonValue } from "../../../shared/api";
 import { useApp } from "../../app";
 import { Banner, Button, Section } from "../../../frontend/components";
-import { ALL_EFFORTS, EffortSelect, ModelPicker } from "../../model-picker";
+import { useRead } from "../../reading";
+import { EffortSelect, effortsForModel, ModelPicker } from "../../model-picker";
 import { useUiSetting } from "../../ui-settings";
 import { errorWords } from "../../words";
 import { filesCalls, readWhole, type WriteLevel, writeLevels } from "../files/model";
@@ -163,8 +164,12 @@ export function AgentForm(props: AgentFormProps) {
   // Single-key YAML writer state
   const [keyFile, setKeyFile] = useState<AgentPartFileKind>("config");
   const [keyName, setKeyName] = useState("");
+  const effortConnection = agent.runsOn.connection?.id ?? "default";
+  const efforts = useRead(keyFile !== "config" || keyName.trim() !== "effort" ? null : () =>
+    app.client.call("GET /api/v1/connections/:id/models", { id: effortConnection }, { query: { of: "chat" } }), [effortConnection]);
   const [keySection, setKeySection] = useState("");
   const [keyValue, setKeyValue] = useState("");
+  const [effort, setEffort] = useState<string>(agent.runsOn.effort ?? "");
   const [keyLevel, setKeyLevel] = useState<WriteLevel>(defaultLevel);
 
   // Copy state
@@ -226,7 +231,7 @@ export function AgentForm(props: AgentFormProps) {
             file: keyFile,
             key: k,
             ...(sec !== "" ? { section: sec } : {}),
-            ...(remove ? { remove: true } : { value: parseSingleKeyValue(keyValue) }),
+            ...(remove ? { remove: true } : { value: parseSingleKeyValue(keyFile === "config" && k === "effort" ? effort : keyValue) }),
           },
         },
       );
@@ -310,14 +315,12 @@ export function AgentForm(props: AgentFormProps) {
             ) : keyFile === "config" && keyName.trim() === "effort" ? (
               <div class="rpe-model-picker" data-effort-picker>
                 <EffortSelect
-                  value={ALL_EFFORTS.includes(keyValue.trim() as Effort) ? keyValue.trim() : ""}
+                  value={effort}
+                  supported={effortsForModel(efforts.value?.models ?? [], agent.runsOn.model ?? "")}
                   emptyLabel="Pick an effort…"
                   ariaLabel="Effort choices"
-                  onChange={(next) => {
-                    if (next !== "") setKeyValue(next);
-                  }}
+                  onChange={setEffort}
                 />
-                <input class="lre-input" value={keyValue} spellcheck={false} placeholder="off, minimal, low, medium, high, xhigh, max" onInput={(e) => setKeyValue((e.currentTarget as HTMLInputElement).value)} />
               </div>
             ) : keyFile === "config" && keyName.trim() === "connection" ? (
               <div class="rpe-model-picker" data-connection-picker>
@@ -357,7 +360,7 @@ export function AgentForm(props: AgentFormProps) {
           </label>
         </div>
         <div class="lre-inline rpe-wrap">
-          <Button size="sm" busy={busy === "key"} onClick={() => writeKey(false)}>
+          <Button size="sm" busy={busy === "key"} disabled={keyFile === "config" && keyName.trim() === "effort" && !effort} onClick={() => writeKey(false)}>
             Write key
           </Button>
           <Button size="sm" variant="ghost" busy={busy === "key"} onClick={() => writeKey(true)}>

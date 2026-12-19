@@ -83,27 +83,16 @@ export function useGmParts(app: App, chatId: string, revealed: boolean, parts: r
     const kept = cache.current;
     if (!revealed || !kept) return;
     const next = gmReload(seen.current, gmKey, status, hold);
-    if (next === "none") return;
-    // On first attachment the initial part reads already target this head. A later
-    // change still invalidates all held parts, including those of closed tabs.
-    if (seen.current === "" && gmKey) {
-      seen.current = gmKey;
-      return;
+    // First attachment supplies the key for the reads already under way.
+    // Opening a section and observing its revision share a single load.
+    if (next !== "none") {
+      if (seen.current !== null && !(seen.current === "" && gmKey)) kept.moved();
+      holding.current = next === "hold" && seen.current !== "";
+      if (!holding.current) seen.current = gmKey;
+      else rerender((n) => n + 1);
     }
-    if (seen.current !== null) kept.moved();
-    if (next === "hold") {
-      holding.current = true;
-      rerender((n) => n + 1);
-      return;
-    }
-    seen.current = gmKey;
-    holding.current = false;
-    void kept.load(wantOf());
-  }, [revealed, chatId, gmKey, status, hold]);
-  // A tab opened: what it reads that isn't kept, and, unless held, what went stale.
-  useEffect(() => {
-    if (revealed) void cache.current?.load(wantOf(), { stale: !holding.current });
-  }, [revealed, chatId, parts.join(",")]);
+    void kept.load(wantOf(), { stale: !holding.current });
+  }, [revealed, chatId, gmKey, status, hold, parts.join(",")]);
   const want = wantOf();
   const kept = cache.current;
   return {

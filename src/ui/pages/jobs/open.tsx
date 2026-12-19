@@ -412,7 +412,7 @@ function JobResumeOn(props: { job: JobView; busy: boolean; onResume(ask: JobResu
             <EffortSelect
               value={on.effort}
               emptyLabel="as it ran"
-              supported={effortsForModel(loadedModels, on.model)}
+              supported={effortsForModel(loadedModels, on.model.trim() || connections.value?.find(c => on.connection ? c.id === on.connection : c.default)?.model || "")}
               onChange={(next) => setOn({ ...on, effort: next })}
             />
           </label>

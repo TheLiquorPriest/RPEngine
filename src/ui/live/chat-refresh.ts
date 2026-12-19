@@ -14,12 +14,20 @@ function turning(event: LiveEvent): boolean {
  * began or ended, the chat's state changed, or the page is told to read afresh (following began, or
  * events were lost on the way). The Cast, Story and Turns pages read again then; nothing polls.
  */
-export function onChatChange(client: Pick<RpeClient, "follow">, chat: string, onChange: () => void): () => void {
+export function onChatChange(client: Pick<RpeClient, "follow">, chat: string, onChange: () => void, startOnAttach = false): () => void {
+  let needsRead = startOnAttach;
+  const refresh = () => {
+    needsRead = false;
+    onChange();
+  };
   return client.follow(chat, {
+    retain: true,
+    suspended() { needsRead = true; },
+    attached() { if (needsRead) refresh(); },
     events(events, missed) {
-      if (missed !== null || events.some((event) => event.kind === "state" || turning(event))) onChange();
+      if (missed !== null || events.some((event) => event.kind === "state" || turning(event))) refresh();
     },
-    reset: onChange,
+    reset: refresh,
     refused: () => undefined,
   });
 }

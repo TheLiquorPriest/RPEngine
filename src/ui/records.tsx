@@ -20,7 +20,7 @@ export function LiveRecords(props: { chat: string; label: string; render(stamp: 
   const refresh = () => setStamp(n => n + 1);
   useEffect(() => onChatChange({
     follow: (chat, listener) => client.follow(chat, { ...listener, refused: () => setStamp(n => n || 1) }),
-  }, props.chat, refresh), [client, props.chat]);
+  }, props.chat, refresh, true), [client, props.chat]);
   return stamp ? <>{props.render(stamp, refresh)}</> : <Skeleton label={props.label} />;
 }
 
