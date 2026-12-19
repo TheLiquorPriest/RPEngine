@@ -14,7 +14,7 @@ import { compose } from "../../src/app/compose";
 import { openRpePostgres } from "../../src/app/postgres";
 import { importSqliteRpeToPostgres, postProcessImportedSessions, readPgMigrationImports } from "../../src/migrate/postgres";
 import { hashJson } from "../../src/shared/hash";
-import { PgTx } from "../../src/store/postgres";
+import { ensureRpePostgresSchema, PgTx } from "../../src/store/postgres";
 import { sha256Of } from "../../src/store/worlds";
 
 async function sha256(file: string): Promise<string> {
@@ -178,6 +178,77 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("imports seconds from SQLite world clocks declared as INTEGER without truncating them", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rpe-pg-clocks-"));
+    try {
+      const sqlitePath = join(dir, "rpe.db");
+      const clock = 13669.383333333333;
+      {
+        using legacy = new Database(sqlitePath, { create: true });
+        legacy.exec(`
+          CREATE TABLE turn (user TEXT, id TEXT, chat TEXT, node TEXT, depth INTEGER, kind TEXT, status TEXT, story_time INTEGER, created INTEGER);
+          CREATE TABLE trial (id INTEGER PRIMARY KEY, user TEXT, turn TEXT, chat TEXT, name TEXT, owner TEXT, who TEXT, status TEXT,
+            seed TEXT, base_upto INTEGER, open_state TEXT, base_state TEXT, at_clock INTEGER, created INTEGER, updated INTEGER);
+          CREATE TABLE store_proj_mark (user TEXT, chat TEXT, node TEXT, reality TEXT, fingerprint TEXT, fold_mark INTEGER,
+            source_mark TEXT, scene INTEGER, clock INTEGER NOT NULL, revision TEXT, context TEXT, tree TEXT, missed TEXT, other_refs TEXT, updated_at INTEGER);
+          CREATE TABLE store_proj_due (user TEXT, chat TEXT, node TEXT, reality TEXT, due_id TEXT, kind TEXT, at_time INTEGER NOT NULL, phase TEXT, doc_json TEXT);
+          INSERT INTO turn VALUES ('u', 't', 'c', 'n', 0, 'normal', 'done', ${clock}, 1);
+          INSERT INTO trial VALUES (1, 'u', 't', 'c', 'bell', 'gm', 'gm', 'open', 'seed', 0, '{}', '{}', ${clock}, 1, 1);
+          INSERT INTO store_proj_mark VALUES ('u', 'c', 'n', 'r', 'fp', 1, 'm', 1, ${clock}, 'rev', '{}', '{}', '{}', '{}', 1);
+          INSERT INTO store_proj_due VALUES ('u', 'c', 'n', 'r', 'elapsed0', 'future', ${clock}, 'elapsed', '{}');
+        `);
+      }
+      const before = await sha256(sqlitePath);
+      const pg = await openTestPgDb();
+      try {
+        const imported = await importSqliteRpeToPostgres({ sqlitePath, db: pg.db });
+        expect(imported).toMatchObject({
+          skipped: false, warnings: [], totalRows: 4, counts: { turn: 1, trial: 1, store_proj_mark: 1, store_proj_due: 1 },
+        });
+        expect(await pg.db.get("SELECT story_time, at_clock, clock, at_time FROM turn, trial, store_proj_mark, store_proj_due")).toEqual({
+          story_time: clock, at_clock: clock, clock, at_time: clock,
+        });
+        expect(await sha256(sqlitePath)).toBe(before);
+      } finally {
+        await pg.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("upgrades existing BIGINT world clocks and skips the alterations on restart", async () => {
+    const pg = await openTestPgDb();
+    try {
+      const { db } = pg;
+      await db.exec(`
+        ALTER TABLE turn ALTER COLUMN story_time TYPE BIGINT;
+        ALTER TABLE trial ALTER COLUMN at_clock TYPE BIGINT;
+        ALTER TABLE store_proj_mark ALTER COLUMN clock TYPE BIGINT;
+        ALTER TABLE store_proj_due ALTER COLUMN at_time TYPE BIGINT;
+        INSERT INTO turn ("user", id, chat, node, depth, kind, status, story_time, created)
+          VALUES ('u', 't', 'c', 'n', 0, 'normal', 'done', 13669, 1);
+      `);
+      await ensureRpePostgresSchema(db);
+      expect(await db.get("SELECT story_time FROM turn")).toEqual({ story_time: 13669 });
+      expect(await db.all(`SELECT table_name, is_nullable FROM information_schema.columns
+        WHERE table_schema = 'public' AND data_type = 'double precision' AND (table_name, column_name) IN
+        (('turn', 'story_time'), ('trial', 'at_clock'), ('store_proj_mark', 'clock'), ('store_proj_due', 'at_time'))
+        ORDER BY table_name`)).toEqual([
+        { table_name: "store_proj_due", is_nullable: "NO" }, { table_name: "store_proj_mark", is_nullable: "NO" },
+        { table_name: "trial", is_nullable: "YES" }, { table_name: "turn", is_nullable: "YES" },
+      ]);
+      await db.tx(async (tx) => {
+        await ensureRpePostgresSchema(tx);
+        expect(await tx.all(`SELECT relation::regclass FROM pg_locks
+          WHERE pid = pg_backend_pid() AND mode = 'AccessExclusiveLock'
+          AND relation IN ('turn'::regclass, 'trial'::regclass, 'store_proj_mark'::regclass, 'store_proj_due'::regclass)`)).toEqual([]);
+      });
+    } finally {
+      await pg.close();
+    }
+  });
 
   test("converts legacy NUL key separators, strips stray text NULs and preserves binary zeros", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rpe-pg-nul-"));

@@ -11,7 +11,7 @@ import { timeDue } from "../../src/store/due";
 import { factStore } from "../../src/store/facts";
 import type { ChangeInput } from "../../src/store/types";
 import { STORY_STORE_AREA } from "../../src/story/fold";
-import { engine, goTo, make, play, POV, testStore, tick, type TestStore } from "./fixtures";
+import { engine, goTo, hashOf, inventedWorld, make, play, POV, testStore, tick, type TestStore } from "./fixtures";
 
 const areas = [STORY_STORE_AREA, CAST_STORE_AREA, QUEST_STORE_AREA];
 const story = (part: string, item: string, value: JsonObject): ChangeInput => ({
@@ -94,6 +94,39 @@ test("cast, scenes, beats, facts, and due items agree with the fold through Undo
     expect(await q.searchEntities("c", { query: "lantern" })).toHaveLength(0);
     await parity(t);
     expect((await s.stateAt(a.id)).state.world.entities.lantern?.fields.gone).toBeUndefined();
+  } finally {
+    await t.close();
+  }
+});
+
+test("turns, trials and live projections keep the exact second a future falls due", async () => {
+  const world = inventedWorld();
+  world.start.at = "2031-03-10T11:49";
+  const t = await testStore({ areas, world });
+  try {
+    const { s, store, revision } = t;
+    const clock = 13669.383333333333;
+    await s.createChat({ id: "c", revision });
+    await play(s, "c", "m1", "Waiting.", 1, [
+      story("future", "f1", { text: "The bell rings", who: [POV], due: clock }),
+    ]);
+    expect(await store.db.get("SELECT at_time FROM store_proj_due WHERE kind = 'future'")).toEqual({ at_time: clock });
+    expect(await s.projections.listDue("c", { after: 13669, before: clock })).toMatchObject([{ at: clock }]);
+
+    const turn = await s.beginTurn({ chat: "c", kind: "normal" });
+    const { state, changes } = await s.addChanges(turn.id, engine(tick(23 / 60)));
+    expect(state.world.clock).toBe(clock);
+    await s.updateTurn(turn.id, { storyTime: state.world.clock });
+    await s.trials.open({
+      turn: turn.id, chat: "c", name: "bell", owner: "gm", who: "gm", seed: "seed-1", baseUpto: changes[0]!.id,
+      openState: state, baseState: state, atClock: state.world.clock, atLabel: "11:49:23", beat: null, purpose: null, isTable: false, now: 2,
+    });
+    await s.tieTurn(turn.id, { message: "m2", hash: hashOf("The bell rings."), date: 2 });
+    expect((await s.turn(turn.id))?.storyTime).toBe(clock);
+    expect((await s.trials.openByName(turn.id, "bell"))?.atClock).toBe(clock);
+    // Read the mark directly, before any query can backfill a missing projection.
+    expect((await store.projections.mark(s.id, "c", turn.node))?.clock).toBe(clock);
+    expect(await s.projections.listDue("c", { before: clock })).toEqual([]);
   } finally {
     await t.close();
   }

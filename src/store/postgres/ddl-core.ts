@@ -278,7 +278,7 @@ $$;`,
   reality TEXT NOT NULL,
   due_id TEXT NOT NULL,
   kind TEXT NOT NULL,
-  at_time BIGINT NOT NULL,
+  at_time DOUBLE PRECISION NOT NULL,
   label TEXT,
   entity_id TEXT,
   phase TEXT NOT NULL,
@@ -315,7 +315,7 @@ $$;`,
   fold_mark BIGINT NOT NULL,
   source_mark TEXT NOT NULL,
   scene BIGINT NOT NULL,
-  clock BIGINT NOT NULL,
+  clock DOUBLE PRECISION NOT NULL,
   revision TEXT NOT NULL,
   context TEXT NOT NULL,
   tree TEXT NOT NULL,
@@ -394,7 +394,7 @@ $$;`,
   base_upto BIGINT NOT NULL,
   open_state TEXT NOT NULL,
   base_state TEXT NOT NULL,
-  at_clock BIGINT,
+  at_clock DOUBLE PRECISION,
   at_label TEXT,
   beat TEXT,
   purpose TEXT,
@@ -422,7 +422,7 @@ $$;`,
   status TEXT NOT NULL,
   edited TEXT,
   intent TEXT,
-  story_time BIGINT,
+  story_time DOUBLE PRECISION,
   timings TEXT,
   tokens_in BIGINT,
   tokens_out BIGINT,
@@ -440,6 +440,26 @@ $$;`,
   value TEXT NOT NULL,
   PRIMARY KEY ("user", node, kind)
 )`,
+  // World clocks count minutes down to the second. Only older BIGINT columns need a
+  // rewrite, so subsequent schema checks never take ALTER locks on these tables.
+  `DO $$
+DECLARE
+  target RECORD;
+BEGIN
+  FOR target IN
+    SELECT attrelid::regclass AS tbl, attname AS col FROM pg_attribute
+    WHERE atttypid = 'bigint'::regtype AND (attrelid, attname) IN (
+      ('store_proj_due'::regclass, 'at_time'),
+      ('store_proj_mark'::regclass, 'clock'),
+      ('trial'::regclass, 'at_clock'),
+      ('turn'::regclass, 'story_time')
+    )
+  LOOP
+    EXECUTE format('ALTER TABLE %s ALTER COLUMN %I TYPE DOUBLE PRECISION USING %I::double precision',
+                   target.tbl, target.col, target.col);
+  END LOOP;
+END;
+$$`,
   // Build's world list reads these small projections, never the revision or draft bytes. PostgreSQL
   // computes them on writes, on SQLite import, and once for existing rows when the column is added.
   `CREATE OR REPLACE FUNCTION public.rpe_world_counts(part TEXT, body BYTEA) RETURNS BIGINT[]
