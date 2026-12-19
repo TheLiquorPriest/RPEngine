@@ -1,0 +1,278 @@
+// CORE §8.1, API ch. 6. Index committed literals, rank only eligible rows, then fuse independent lists.
+import type { TransactionSql } from "postgres";
+import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
+import type { OntologicalLayer } from "../../kernel/types";
+import { atomic, allowed, invalid, lineage, noHiddenTwin, pageSize, viewer, type Db, type MembraneAcl, type WikiScope } from "./scope";
+
+export interface Embedding {
+  modelSlug: string;
+  values: readonly number[];
+}
+export interface SearchChunk {
+  chunkId?: string;
+  worldId: string;
+  branchId: string;
+  realityId: string;
+  turnSeq: number;
+  worldClockMs: number;
+  layer: OntologicalLayer;
+  sourceKind: "prose" | "dialogue" | "beat" | "receipt" | "wiki" | "blueprint" | "memory";
+  sourceId: string;
+  placeId?: string;
+  speakerId?: string;
+  entityIds?: readonly string[];
+  blueprintId?: string;
+  membraneAcl: MembraneAcl;
+  titleOrHandle?: string;
+  bodyText: string;
+  embedding?: Embedding;
+}
+function partition(e: Embedding) {
+  const dims = e.values.length;
+  const name = `rpe_search_vec_${e.modelSlug}_${dims}`;
+  if (!dims || dims > 4000 || !/^[a-z0-9_-]+$/.test(e.modelSlug) || name.length > 58 ||
+    !e.values.every(n => Number.isFinite(n) && Math.abs(n) <= 65504) || !e.values.some(n => Math.abs(n) >= 6e-8)) {
+    invalid("Invalid embedding.");
+  }
+  return name;
+}
+
+export async function writeChunks(tx: TransactionSql, chunks: readonly SearchChunk[]) {
+  const partitions = new Map<string, { e: Embedding; rows: { id: string; emb: string }[] }>();
+  const rows = chunks.map(c => {
+    const id = c.chunkId ?? crypto.randomUUID();
+    if (c.embedding) {
+      const key = partition(c.embedding);
+      if (!partitions.has(key)) partitions.set(key, { e: c.embedding, rows: [] });
+      partitions.get(key)!.rows.push({ id, emb: JSON.stringify(c.embedding.values) });
+    }
+    const { embedding, ...fields } = c;
+    return { ...fields, chunkId: id };
+  });
+  const data = JSON.stringify(rows);
+  if (Buffer.byteLength(data) > 4 * 1024 * 1024) invalid("Index batch is too large.");
+  // A replacement also invalidates embeddings in other model partitions via ON DELETE CASCADE.
+  if (chunks.some(c => c.chunkId)) {
+    await tx`delete from rpe_v5.rpe_search_chunk c using jsonb_array_elements(${data}::text::jsonb) d
+      where c.chunk_id=(d->>'chunkId')::uuid and c.world_id=d->>'worldId'
+        and c.branch_id=d->>'branchId' and c.reality_id=d->>'realityId'`;
+  }
+  await tx`insert into rpe_v5.rpe_search_chunk (chunk_id,world_id,branch_id,reality_id,turn_seq,
+      world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,blueprint_id,
+      membrane_acl,title_or_handle,body_text)
+    select (d->>'chunkId')::uuid,d->>'worldId',d->>'branchId',d->>'realityId',(d->>'turnSeq')::bigint,
+      (d->>'worldClockMs')::float8,(d->>'layer')::smallint,d->>'sourceKind',d->>'sourceId',
+      d->>'placeId',d->>'speakerId',array(select jsonb_array_elements_text(d->'entityIds')),
+      d->>'blueprintId',d->'membraneAcl',coalesce(d->>'titleOrHandle',''),d->>'bodyText'
+    from jsonb_array_elements(${data}::text::jsonb) d`;
+  for (const { e, rows } of partitions.values()) {
+    const table = await ensureHalfvecPartitionTable(tx, e.modelSlug, e.values.length);
+    if (table) await tx`insert into rpe_v5.${tx(table)}(chunk_id,emb)
+      select id,emb::halfvec from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) d(id uuid,emb text)`;
+  }
+  return rows.map(r => r.chunkId);
+}
+
+export async function indexSearchChunksBatch(sql: Db, chunks: readonly SearchChunk[]) {
+  return atomic(sql, async tx => {
+    const ids: string[] = [];
+    let batch: SearchChunk[] = [], bytes = 0;
+    for (const c of chunks) {
+      const size = Buffer.byteLength(JSON.stringify(c)) + 72;
+      if (size > 4 * 1024 * 1024) invalid("Chunk is too large.");
+      if (bytes + size > 4 * 1024 * 1024) {
+        ids.push(...await writeChunks(tx, batch));
+        batch = [];
+        bytes = 0;
+      }
+      batch.push(c);
+      bytes += size;
+    }
+    if (batch.length) ids.push(...await writeChunks(tx, batch));
+    return ids;
+  });
+}
+export async function indexSearchChunk(sql: Db, chunk: SearchChunk) {
+  return (await indexSearchChunksBatch(sql, [chunk]))[0];
+}
+
+export interface SearchAsk {
+  query: string;
+  layers?: readonly OntologicalLayer[];
+  fromTurnSeq?: number;
+  toTurnSeq?: number;
+  asOfTurnSeq?: number;
+  fromClockMs?: number;
+  toClockMs?: number;
+  placeSubtreeId?: string;
+  speakerIds?: readonly string[];
+  entityIds?: readonly string[];
+  blueprintId?: string;
+  branchScope?: "current" | "all";
+  queryEmbedding?: Embedding;
+  limit?: number;
+  lens?: "omniscient" | "spoiler_safe" | "character";
+  characterSeatId?: string;
+}
+export interface SearchHit {
+  chunkId: string;
+  sourceKind: SearchChunk["sourceKind"];
+  sourceId: string;
+  titleOrHandle: string;
+  bodyText: string;
+  branchId: string;
+  layer: OntologicalLayer;
+  turnSeq: number;
+  worldClockMs: number;
+  score: number;
+  ranks: Record<string, number>;
+  receiptIds: string[];
+  witnessIds: string[];
+  receiptDiffs?: { receiptId: string; opKind: string; before: unknown; after: unknown }[];
+}
+
+function places(sql: Db, s: WikiScope, q: SearchAsk) {
+  // Current reads use the spatial pointer. Rewind resolves parents before following edges.
+  const edges = q.asOfTurnSeq == null
+    ? sql`select entity_id,coalesce(parent_entity_id,place_id) parent from rpe_v5.rpe_kernel_head_ptr
+      where world_id=${s.worldId} and branch_id=${s.branchId} and reality_id=${s.realityId}
+        and kind='place' and not deleted`
+    : sql`select entity_id,coalesce(physical_parent->>'parentEntityId',physical_parent->>'hostEntityId',
+        physical_parent->>'surfaceEntityId',physical_parent#>>'{pose,placeId}') parent from (
+        select distinct on (entity_id) entity_id,physical_parent,deleted,kind
+        from lineage l join rpe_v5.rpe_entity_rev r on r.branch_id=l.branch_id and r.turn_seq<=l.cap
+        where r.world_id=${s.worldId} and r.reality_id=${s.realityId}
+        order by entity_id,hop desc,turn_seq desc) p where not deleted and kind='place'`;
+  return sql`, edges as (${edges}), subtree(id) as (
+    select ${q.placeSubtreeId!}::text union select e.entity_id from subtree t join edges e on e.parent=t.id
+  )`;
+}
+
+// A global ANN top-K followed by an ACL filter loses valid neighbors and leaks hidden rows.
+// Only a fully eligible partition may use the approximate HNSW ordering. For a mixed partition
+// compute exact cosine on the authorized join, without ever visiting hidden rows for scoring.
+function dense(sql: Db, table: string, e: Embedding, k: number, open: boolean) {
+  const query = JSON.stringify(e.values);
+  return sql`authorized as materialized (
+      select c.chunk_id,v.emb from eligible c cross join lateral (
+        select emb from rpe_v5.${sql(table)} d where d.chunk_id=c.chunk_id limit 1
+      ) v
+    ), complete as (
+      select ${open} and not exists(select 1 from rpe_v5.${sql(table)} v
+        where not exists(select 1 from authorized a where a.chunk_id=v.chunk_id)) ok
+    ), ann as materialized (
+      select chunk_id,emb <=> ${query}::halfvec distance from rpe_v5.${sql(table)}
+        where (select ok from complete) order by emb <=> ${query}::halfvec limit ${k}
+    ), nearest as (
+      select chunk_id,distance from ann
+      union all
+      (select chunk_id,emb <=> ${query}::halfvec distance from authorized
+        where (select count(*) from ann)<${k} and chunk_id not in (select chunk_id from ann)
+        order by distance,chunk_id limit ${k})
+    ), semantic as (select chunk_id,row_number() over(order by distance,chunk_id) pos from nearest order by pos limit ${k}),`;
+}
+
+export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
+  const v = viewer(s, q.lens, q.characterSeatId);
+  if (q.layers?.includes(4) && !v.omniscient) {
+    viewer(s, "omniscient");
+    invalid("Choose the omniscient lens for horizons.");
+  }
+  const limit = pageSize(q.limit, 50), k = limit * 4;
+  const term = q.query.trim(), all = q.branchScope === "all";
+  const e = q.queryEmbedding;
+  const table = e && partition(e);
+  // ensureHalfvecPartitionTable already performed the RPH capability probe at index time.
+  // A read must neither install an extension nor create a missing model table.
+  const vector = table && (await sql`select to_regclass(${'rpe_v5."' + table + '"'}) is not null
+    and to_regtype('halfvec') is not null as ready`)[0].ready;
+  const modalitiesUsed = ["lexical_trgm", ...(vector ? ["semantic"] : []), "coordinates", "causal_graph"];
+  const items = await sql<SearchHit[]>`with recursive ${lineage(sql, s, v, q.asOfTurnSeq, all)}
+    ${q.placeSubtreeId ? places(sql, s, q) : sql``},
+    eligible as not materialized (
+      select c.* from lineage l join rpe_v5.rpe_search_chunk c
+        on c.branch_id=l.branch_id and c.turn_seq<=l.cap
+      where c.world_id=${s.worldId} and c.reality_id=${s.realityId}
+        and ${allowed(sql, sql`c.membrane_acl`, v)}
+        and c.layer=any(${[...(q.layers ?? (v.omniscient ? [1, 2, 3, 4] : [1, 2, 3]))]}::smallint[])
+        ${v.omniscient ? sql`` : sql`and (c.layer<>3 or c.membrane_acl->'knownSeatIds' ? ${v.seat})`}
+        ${q.fromTurnSeq == null ? sql`` : sql`and c.turn_seq>=${q.fromTurnSeq}`}
+        ${q.toTurnSeq == null ? sql`` : sql`and c.turn_seq<=${q.toTurnSeq}`}
+        ${q.fromClockMs == null ? sql`` : sql`and c.world_clock_ms>=${q.fromClockMs}`}
+        ${q.toClockMs == null ? sql`` : sql`and c.world_clock_ms<=${q.toClockMs}`}
+        ${q.speakerIds ? sql`and c.speaker_id=any(${[...q.speakerIds]}::text[])` : sql``}
+        ${q.entityIds ? sql`and c.entity_ids && ${[...q.entityIds]}::text[]` : sql``}
+        ${q.blueprintId ? sql`and c.blueprint_id=${q.blueprintId}` : sql``}
+        ${q.placeSubtreeId ? sql`and c.place_id in (select id from subtree)` : sql``}
+        and (c.source_kind<>'receipt' or not exists (
+          select 1 from rpe_v5.rpe_kernel_receipt r where r.receipt_id=c.chunk_id and r.superseded_by_receipt_id is not null))
+        and (c.source_kind<>'wiki' or not exists (
+          select 1 from lineage x join rpe_v5.rpe_wiki_article a on a.branch_id=x.branch_id
+          where a.world_id=c.world_id and a.slug=c.source_id and (${!all} or x.branch_id=c.branch_id)
+          and (x.hop>l.hop or (x.hop=l.hop and a.turn_seq>c.turn_seq))
+          and exists(select 1 from rpe_v5.rpe_kernel_receipt r where r.world_id=a.world_id
+            and r.branch_id=a.branch_id and r.reality_id=c.reality_id and r.turn_seq<=x.cap
+            and (x.hop>l.hop or r.turn_seq>c.turn_seq) and r.op_kind='wiki.article'
+            and r.after_slice->>'slug'=a.slug)))
+        and (not (c.membrane_acl ? 'digests') or ${noHiddenTwin(sql, sql`c.membrane_acl->'digests'`, v)})
+    ), matches as materialized (
+      select chunk_id,tsv_en,tsv_simple,title_or_handle from eligible
+      where ${term}<>'' and (tsv_en @@ plainto_tsquery('english',${term})
+        or tsv_simple @@ plainto_tsquery('simple',${term}) or title_or_handle %> ${term})
+    ), lexical as (
+      select chunk_id,row_number() over(order by
+        (ts_rank_cd(tsv_en,plainto_tsquery('english',${term})) +
+         ts_rank_cd(tsv_simple,plainto_tsquery('simple',${term})) +
+         word_similarity(${term},title_or_handle)) desc,chunk_id) pos
+      from matches order by pos limit ${k}
+    ), ${vector ? dense(sql, table!, e!, k, v.omniscient) : sql``}
+    seeds as (
+      select chunk_id from lexical ${vector ? sql`union select chunk_id from semantic` : sql``}
+    ), coordinates as (
+      select chunk_id,row_number() over(order by turn_seq desc,world_clock_ms desc,chunk_id) pos
+      from eligible where ${!term && !vector} or chunk_id in (select chunk_id from seeds)
+      order by pos limit ${k}
+    ), links as materialized (
+      select c.chunk_id,r.receipt_id,i.actor_id from coordinates m join rpe_v5.rpe_search_chunk c using(chunk_id)
+      join rpe_v5.rpe_kernel_receipt r on r.world_id=c.world_id and r.branch_id=c.branch_id
+        and r.reality_id=c.reality_id and r.turn_seq=c.turn_seq and r.superseded_by_receipt_id is null
+        and (r.target_entity_ids && c.entity_ids or r.receipt_id::text=c.source_id)
+        and r.op_kind not like 'wiki.%'
+      left join rpe_v5.rpe_cast_sensory_inbox i on i.source_receipt_id=r.receipt_id and i.branch_id=r.branch_id
+        and i.reality_id=r.reality_id and i.turn_seq=r.turn_seq and (${v.omniscient} or i.actor_id=${v.seat})
+      ${v.omniscient ? sql`` : sql`left join rpe_v5.rpe_search_chunk projection on projection.chunk_id=r.receipt_id
+      where i.actor_id=${v.seat}
+        and (projection.chunk_id is null or (projection.layer in (1,2)
+          and ${allowed(sql, sql`projection.membrane_acl`, v)}))
+        and (not (r.after_slice ? 'membraneAcl') or ${allowed(sql, sql`(r.after_slice->'membraneAcl')`, v)})`}
+    ), expanded as (
+      select * from links
+      union
+      select c.chunk_id,l.receipt_id,l.actor_id from links l
+      join eligible c on c.chunk_id=l.receipt_id and c.source_kind='receipt'
+    ), graph as (
+      select chunk_id,row_number() over(order by count(*) desc,chunk_id) pos,
+        array_agg(distinct receipt_id::text) receipts,
+        array_remove(array_agg(distinct actor_id),null) witnesses from expanded group by chunk_id
+    ), votes as (
+      select chunk_id,pos,'lexical_trgm' mode from lexical
+      ${vector ? sql`union all select chunk_id,pos,'semantic' from semantic` : sql``}
+      union all select chunk_id,pos,'coordinates' from coordinates
+      union all select chunk_id,pos,'causal_graph' from graph
+    ), fused as (
+      select chunk_id,sum(1.0::float8/(60+pos)) score,jsonb_object_agg(mode,pos) ranks
+      from votes group by chunk_id order by score desc,chunk_id limit ${limit}
+    )
+    select chunk_id as "chunkId",c.source_kind as "sourceKind",c.source_id as "sourceId",
+      left(c.title_or_handle,128) as "titleOrHandle",left(c.body_text,640) as "bodyText",
+      c.branch_id as "branchId",c.layer,c.turn_seq::float8 as "turnSeq",c.world_clock_ms as "worldClockMs",
+      ${v.omniscient ? sql`array(select json_build_object('receiptId',r.receipt_id,'opKind',r.op_kind,
+          'before',r.before_slice,'after',r.after_slice) from rpe_v5.rpe_kernel_receipt r
+        where r.receipt_id=any(g.receipts[1:2]::uuid[])
+          and octet_length(r.before_slice::text)+octet_length(r.after_slice::text)<=512
+        order by r.receipt_id limit 2) as "receiptDiffs",` : sql``}
+      f.score,f.ranks,coalesce(g.receipts[1:16],'{}') as "receiptIds",coalesce(g.witnesses[1:16],'{}') as "witnessIds"
+    from fused f join rpe_v5.rpe_search_chunk c using(chunk_id) left join graph g using(chunk_id)
+    order by f.score desc,chunk_id limit ${limit}`;
+  return { items, modalitiesUsed };
+}
