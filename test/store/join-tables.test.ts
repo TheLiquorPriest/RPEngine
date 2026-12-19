@@ -54,7 +54,7 @@ const FATES: Readonly<Record<string, Readonly<Record<string, Fate>>>> = {
   // A snapshot's parts go with the last snapshot that names them; none names a turn.
   snapshot_part: { user: "none", hash: "none", body: "none", refs: "none" },
   fold_mark: { user: "none", chat: "none", mark: "none" },
-  world_part: { user: "none", world: "none", file: "none", bytes: "none", sha256: "none", version: "none", created: "none" },
+  world_part: { user: "none", world: "none", file: "none", bytes: "none", sha256: "none", version: "none", created: "none", edited: "none", summary: "none" },
   // A job's record keeps the turn that started it as RPH's record names it (`value`'s scope): the join leaves the record as it was.
   job: { user: "none", id: "none", started: "none", chat: "none", turn: "none", state: "none", value: "none", ended: "none" },
   reply_reason: { user: "none", chat: "none", message: "none", why: "none" },

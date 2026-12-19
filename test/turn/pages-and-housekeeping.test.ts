@@ -295,11 +295,12 @@ describe("2. Turn page ledger view (§5.2, §6.1, 4.87 cut-short estimate)", () 
     expect(drawn).toContain("Wren Hale was told: The rope slipped before she reached it.");
     expect(drawn).toContain("Wren Hale");
     expect(drawn).toContain("The director: You stand on Gull Jetty as Ash calls out.");
-    expect(drawn).toContain("The Clerk wrote over what turn turn-100 had set: jetty lantern oil level");
+    expect(drawn).toContain("The Clerk replaced a later value for jetty lantern oil level");
+    expect(drawn).toContain("Turn turn-100");
     expect(drawn).toContain("world_apply.stage");
 
     // Presses
-    for (const press of ["Stop", "Pause", "Go on", "Record now", "Stop what is owed"]) {
+    for (const press of ["Stop", "Pause", "Go on", "Run Pending Updates", "Stop what is owed"]) {
       expect(drawn).toContain(press);
     }
 
