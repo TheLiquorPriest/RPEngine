@@ -267,12 +267,13 @@ function modelLimits(c: Pick<Stored, "provider" | "model" | "limits" | "reported
     : remote?.[key] != null ? { tokens: remote[key], from: "connection" as const } : null;
   const media = (key: "pictures" | "video" | "audio") => own?.[key] != null ? { takes: own[key], from: "user" as const }
     : remote?.[key] != null ? { takes: remote[key], from: "connection" as const } : null;
-  const cost = own?.cost ?? catalog?.cost ?? remote?.cost;
+  const baseCost = catalog?.cost ?? remote?.cost;
+  const cost = own?.cost ? { ...baseCost, ...own.cost } : baseCost;
   const limits: ModelLimits = {
     contextWindow: figure("contextWindow"), maxTokens: figure("maxTokens"),
     pictures: own?.pictures == null && catalog ? { takes: catalog.input.includes("image"), from: "pi" } : media("pictures"),
     audio: media("audio"), video: media("video"),
-    cost: cost ? { cacheRead: 0, cacheWrite: 0, ...cost, from: own?.cost ? "user" : catalog ? "pi" : "connection" } : null, asked: [],
+    cost: cost ? { cacheRead: 0, cacheWrite: 0, ...cost, from: own?.cost ? "user" : catalog?.cost ? "pi" : "connection" } : null, asked: [],
   };
   for (const key of ["contextWindow", "maxTokens", "pictures"] as const) if (!limits[key]) limits.asked.push(key);
   return limits;
@@ -636,7 +637,7 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
       const saved = c?.provider === provider && c.baseUrl === baseUrl ? c : undefined;
       const names = new Map<string, string>(), available = new Map<string, AnyModel>();
       const purpose = of === "picture" ? "image" : of;
-      const sameAuth = saved && (!draft?.auth || draft.auth === saved.auth) && draft?.key === undefined;
+      const sameAuth = saved && !d.waiting.has(saved.id) && (!draft?.auth || draft.auth === saved.auth) && draft?.key === undefined;
       const offer = pi.getProvider(provider);
       if (purpose !== "embedding") {
         let models: readonly AnyModel[] = pi.getModelsOfType(purpose, provider);
@@ -644,7 +645,7 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
           const signal = AbortSignal.timeout(5000);
           const key = draft?.key ?? (sameAuth && saved.auth === "key" ? d.secrets.keys[saved.id] : undefined);
           let credential: Credential | undefined = key ? { type: "api_key", key } : undefined;
-          if (sameAuth && saved.auth === "signin" && d.secrets.signins[provider]) {
+          if (!baseUrl && sameAuth && saved.auth === "signin" && d.secrets.signins[provider]) {
             await authFor(app, d, saved);
             credential = (await connectionDocuments(app, user)).secrets.signins[provider];
           }
@@ -665,7 +666,7 @@ export function modelsApi(app: App, providers: Parameters<typeof pi.setProvider>
       }
       const reported = { ...saved?.reported };
       if (baseUrl) {
-        const auth = sameAuth ? (await authFor(app, d, saved)).auth : undefined;
+        const auth = sameAuth ? (await authFor(app, d, saved).catch(() => undefined))?.auth : undefined;
         const remote = await remoteModels(baseUrl, { headers: auth?.headers, apiKey: draft?.key ?? auth?.apiKey });
         for (const [id, name] of remote.names) names.set(id, name ?? names.get(id) ?? id);
         for (const [id, entry] of remote.reports) reported[id] = { ...reported[id], ...entry };

@@ -6,7 +6,8 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ModelLimits } from "../../src/shared/host-contracts";
 import { type ConnectionShown, type ConnectionsShown, type ConnectionTested, connectionRoutes } from "../../src/app";
-import { openTurnBed, type TurnBed } from "../turn/bed";
+import type { ConnectionModelsReply } from "../../src/shared/api";
+import { openTurnBed, type TurnBed, USER } from "../turn/bed";
 import { bearer, makeBed, makeKey, NO_TAG_CHECKS, testModelLayer } from "./helpers";
 
 const KEY = "sk-invented-stand-in-key-9q8w7e6r";
@@ -20,11 +21,12 @@ afterEach(async () => {
 });
 
 /** An OpenAI-compatible provider: it refuses the key as OpenAI does, showing its first and last characters, and in its words the whole key once more; or answers in a stream, naming its model. */
-function provider(mode: { refuse: boolean }): string {
+function provider(mode: { refuse: boolean; requests?: Headers[] }): string {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
+      mode.requests?.push(request.headers);
       const key = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
       if (mode.refuse) return Response.json({ error: { message: `Incorrect API key provided: ${key.slice(0, 6)}${"*".repeat(20)}${key.slice(-4)}. You can find your key in your account. (Sent: ${key})`, type: "invalid_request_error", code: "invalid_api_key" } }, { status: 401 });
       if (request.url.endsWith("/models")) return Response.json({ data: [
@@ -48,7 +50,11 @@ test("a connection is shown with its model's limits, the user's override first, 
   beds.push(b);
   const override: Pick<ModelLimits, "contextWindow" | "maxTokens"> = { contextWindow: { tokens: 32_000, from: "user" }, maxTokens: { tokens: 2_000, from: "user" } };
 
-  const made = await b.page<ConnectionShown & { error?: string }>("POST", "/api/v1/connections", { connection: { name: "Stand-in", provider: "openai-compatible", auth: "key", baseUrl, model: MODEL, limits: { [MODEL]: { contextWindow: 32_000, maxTokens: 2_000 } } }, key: KEY });
+  const cost = { input: 3, output: 5 };
+  const limits = { [MODEL]: { contextWindow: 32_000, maxTokens: 2_000, cost }, "gpt-6.3-astra": { cost } };
+  const made = await b.page<ConnectionShown & { error?: string }>("POST", "/api/v1/connections", {
+    connection: { name: "Stand-in", provider: "openai-compatible", auth: "key", baseUrl, model: MODEL, limits }, key: KEY,
+  });
   expect(made.body.error).toBeUndefined();
   expect(made.body).toMatchObject({ key: { set: true }, limitsInForce: override });
   const listed = await b.page<ConnectionsShown>("GET", "/api/v1/connections");
@@ -65,18 +71,46 @@ test("a connection is shown with its model's limits, the user's override first, 
   mode.refuse = false;
   const answered = await b.page<ConnectionTested>("POST", `/api/v1/connections/${made.body.id}/test`);
   expect(answered.body).toMatchObject({ ok: true, model: MODEL, limits: { ...override, audio: { takes: true }, asked: [] } });
-  type Choices = import("../../src/shared/api").ConnectionModelsReply;
-  const saved = await b.page<Choices>("GET", `/api/v1/connections/${made.body.id}/models`);
-  const draft = await b.page<Choices>("POST", "/api/v1/connections/models", { provider: "openai-compatible", baseUrl });
-  expect(saved.body.models.find(m => m.id === MODEL)?.limits).toMatchObject(override);
+  const saved = await b.page<ConnectionModelsReply>("GET", `/api/v1/connections/${made.body.id}/models`);
+  const draft = await b.page<ConnectionModelsReply>("POST", "/api/v1/connections/models", { provider: "openai-compatible", baseUrl });
+  expect(saved.body.models.find(m => m.id === MODEL)?.limits).toMatchObject({
+    ...override, cost: { ...cost, cacheRead: 1, cacheWrite: 0, from: "user" },
+  });
+  const catalog = draft.body.models.find(m => m.id === "gpt-6.3-astra")?.limits?.cost;
+  expect(catalog).toMatchObject({ from: "pi", cacheRead: expect.any(Number), tiers: expect.any(Array) });
+  expect(saved.body.models.find(m => m.id === "gpt-6.3-astra")?.limits?.cost).toEqual({ ...catalog!, ...cost, from: "user" });
   expect(draft.body.models.find(m => m.id === MODEL)?.limits).toMatchObject({
     contextWindow: { tokens: 12345, from: "connection" }, maxTokens: { tokens: 2345, from: "connection" },
     pictures: { takes: true }, audio: { takes: true }, video: { takes: false }, asked: [],
-    cost: { input: 2, output: 4, cacheRead: 1 },
+    cost: { input: 2, output: 4, cacheRead: 1, from: "connection" },
   });
   expect(draft.body.models.find(m => m.id === "gpt-6.3-astra")).toMatchObject({
     name: "Local alias", efforts: expect.arrayContaining(["xhigh"]), limits: { contextWindow: { from: "pi" }, asked: [] },
   });
+});
+
+test("saved connections can list public models without sending unapproved keys or requiring a sign-in", async () => {
+  const requests: Headers[] = [];
+  const baseUrl = provider({ refuse: false, requests });
+  const b = await openTurnBed({ answers: [] });
+  beds.push(b);
+  await b.app.models.saveConnections({ user: USER }, { v: 1, default: "waiting", connections: [
+    { id: "waiting", name: "Waiting", provider: "openai-compatible", auth: "key", baseUrl, headers: ["X-Proxy-Token"] },
+    { id: "unsigned", name: "Unsigned", provider: "openai", auth: "signin", baseUrl },
+  ] });
+  await b.app.models.saveSecrets({ user: USER }, { v: 1, keys: { waiting: KEY }, headers: { waiting: { "X-Proxy-Token": KEY } } });
+  const listed = await b.page<ConnectionsShown>("GET", "/api/v1/connections");
+  expect(listed.body.connections.find(c => c.id === "waiting")?.key).toEqual({ set: true, waiting: true });
+  for (const id of ["waiting", "unsigned"]) {
+    const reply = await b.page<ConnectionModelsReply>("GET", `/api/v1/connections/${id}/models`);
+    expect(reply.status).toBe(200);
+    expect(reply.body.models.some(m => m.id === MODEL)).toBe(true);
+  }
+  expect(requests).toHaveLength(2);
+  for (const headers of requests) {
+    expect(headers.has("authorization")).toBe(false);
+    expect(headers.has("x-proxy-token")).toBe(false);
+  }
 });
 
 test("a catalogue that throws shows its reason, not 'no limit known', and is logged", async () => {
