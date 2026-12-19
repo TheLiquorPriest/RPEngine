@@ -894,7 +894,7 @@ One part of the GM view of the chat at its head (everything, secrets included): 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `part` |
-| Query | `id` (may be left out): `string`, One entity, party or organization, by its id or name<br>`ids` (may be left out): `string`, Several, by their ids, joined by commas<br>`kind` (may be left out): `string`, Only those of this kind or one extending it<br>`since` (may be left out): `string`, The key of the answer held<br>`bytes` (may be left out): `string`, `true`: the outline tells each part's bytes<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
+| Query | `id` (may be left out): `string`, One entity, party or organization, by its id or name<br>`ids` (may be left out): `string`, Several, by their ids, joined by commas<br>`kind` (may be left out): `string`, Only those of this kind or one extending it<br>`limit` (may be left out): `string`, Maximum entities/roster entries (default 50, max 200)<br>`after` (may be left out): `string`, Cursor entity id to continue after (exclusive)<br>`cursor` (may be left out): `string`, Alias for after<br>`includeGone` (may be left out): `string`, `true` to include gone entities; excluded by default<br>`q` (may be left out): `string`, Case-insensitive substring filter over entity id and name<br>`since` (may be left out): `string`, The key of the answer held<br>`bytes` (may be left out): `string`, `true`: the outline tells each part's bytes<br>`reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -915,14 +915,14 @@ A person's things as the GM reads them, with the pickers.
 
 ### `GET /api/v1/chats/:chat/gm/things`
 
-GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs.
+GM → Things' lean list of the chat at its head (omitting `pick` unless `includePicks=true`; fetch pickers from `/gm/things/picks`).
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat` |
-| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's<br>`includePicks` (may be left out): `string`, `true` to include the full `pick` map |
 | Body | none |
 | Reply | `JsonValue` |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
@@ -936,6 +936,20 @@ A thing's page as the GM reads it: the page, the pickers, and what the GM's adds
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `chat`, `entity` |
+| Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
+| Body | none |
+| Reply | `JsonValue` |
+| The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
+
+### `GET /api/v1/chats/:chat/gm/things/picks`
+
+GM → Things' transfer and holder pickers at the chat's head: places, people, containers and parties.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `chat` |
 | Query | `reality` (may be left out): `string`, A reality the chat holds, by its id: the world as it is there, which the page only looks at. Left out, the scene's |
 | Body | none |
 | Reply | `JsonValue` |
@@ -3106,16 +3120,16 @@ Undo a change and its atomic unit once.
 
 ### `GET /api/v1/rph/sessions`
 
-List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat.
+List embedded RPH sessions owned by the caller, supporting ?chat=none, ?chat=<id>, ?kind=..., ?archived=..., ?before=<cursor>, and ?limit=...
 
 | | |
 |---|---|
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `chat` (may be left out): `string`<br>`kind` (may be left out): `"chat" | "assistant" | "job" | "story" | "standing"`<br>`archived` (may be left out): `boolean`<br>`limit` (may be left out): `number` |
+| Query | `chat` (may be left out): `string`<br>`kind` (may be left out): `"chat" | "assistant" | "job" | "story" | "standing"`<br>`archived` (may be left out): `boolean`<br>`before` (may be left out): `string`<br>`limit` (may be left out): `number` |
 | Body | none |
-| Reply | `{ sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[] }` |
+| Reply | `{ sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[]; next?: string }` |
 
 ### `POST /api/v1/rph/sessions`
 
@@ -3129,6 +3143,32 @@ Create a new session in RPE's embedded RPH catalog.
 | Query | none |
 | Body | `{ kind?: "chat" | "assistant" | "job" | "story" | "standing"; title?: string; scope?: { [key: string]: string } }` |
 | Reply | `{ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number }` |
+
+### `GET /api/v1/rph/sessions/:id/read`
+
+Worker-free Read-Plane snapshot of a session conversation (entries, actors, rooms, approvals, questions, context inventory; 0 SessionWorker spawns).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `conversationId` (may be left out): `number`<br>`limit` (may be left out): `number`<br>`minEntryId` (may be left out): `number`<br>`maxEntryId` (may be left out): `number`<br>`order` (may be left out): `"ascending" | "descending"` |
+| Body | none |
+| Reply | `{ session: { id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number }; conversationId: number; view: JsonValue; entries: JsonValue; hasEarlier: boolean; taskGraph: JsonValue; actors: JsonValue; rooms: JsonValue; pendingApprovals: JsonValue; pendingQuestions: JsonValue; contextInventory: JsonValue; activeRun: boolean; provenance?: JsonValue }` |
+
+### `GET /api/v1/rph/sessions/:id/window`
+
+Worker-free Read-Plane context window inventory for a session (0 SessionWorker spawns).
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | `id` |
+| Query | `conversationId` (may be left out): `number` |
+| Body | none |
+| Reply | `{ items: JsonValue; tokens?: number; capacity?: number }` |
 
 ### `GET /api/v1/sessions/measurements`
 
@@ -3506,6 +3546,7 @@ One job whole, as RPH keeps it, without its run's work: what a page shows of a j
 | Query | `generation` (may be left out): `string`<br>`rev` (may be left out): `string`<br>`session` (may be left out): `string`<br>`chat` (may be left out): `string`<br>`turn` (may be left out): [`TurnId`](#turnid) |
 | Body | none |
 | Reply | `{ job: JobView; observation: { job: string; scope: RunScope; press: { generation: string; rev: string; chat: string | null; epoch: string; attempt: string; turn?: string; run?: string } } | null; lastCallError: string | null }` |
+| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `POST /api/v1/jobs/:job/release`
 
@@ -4628,7 +4669,7 @@ Every thing of the draft as a chat would start from it, with its size, where it 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | `world` |
-| Query | none |
+| Query | `includePicks` (may be left out): `string`, `false` to omit the `pick` map from the list payload |
 | Body | none |
 | Reply | `JsonValue` |
 
@@ -4693,7 +4734,7 @@ The chats that play one of his worlds (one world's, or one chat), each with its 
 | Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
 | Body limit | takes no body |
 | Params | none |
-| Query | `world` (may be left out): `string`, Only the chats that play this world<br>`chat` (may be left out): `string`, Only this chat, if it plays a world |
+| Query | `world` (may be left out): `string`, Only the chats that play this world<br>`chat` (may be left out): `string`, Only this chat, if it plays a world<br>`limit` (may be left out): `string`, Optional maximum number of summary chat rows to return |
 | Body | none |
 | Reply | `{ chats: WorldChat[] }` |
 
@@ -5462,6 +5503,19 @@ Whose the page's credential is, what it is (a session, which is renewed while a 
 | Body | none |
 | Reply | [`SessionReply`](#sessionreply) |
 
+### `GET /api/v1/status/storage`
+
+PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports.
+
+| | |
+|---|---|
+| Access | page: a page of the Lumiverse user this RPE belongs to (a page token or the web UI's token), or the server's own command line on its socket |
+| Body limit | takes no body |
+| Params | none |
+| Query | none |
+| Body | none |
+| Reply | [`StorageStatus`](#storagestatus) |
+
 ### `GET /api/v1/switches`
 
 Every thing that runs a command or calls out that the page's own user has listed and a file of theirs names now, and whether it waits, is on or is off, with what it runs or calls, or the address its connection's key would go to. A thing whose file is gone is not listed, and is there again, as it was switched, when a file names it again. Only rpe allow and rpe deny on the server switch one; no page can.
@@ -5805,7 +5859,6 @@ Read the head or one section at an exact window revision.
 | Body | none |
 | Reply | [`PaneSelection`](#paneselection) |
 | The chat | not taken on: a chat RPE does not hold is answered as an untouched one reads, and nothing of it is made |
-| Also answers | status 409, [`JoinedAnswer`](#joinedanswer): the turn is joined to another, and the turn it joined is the one to ask for |
 
 ### `GET /api/v1/chats/:chat/windows/:window`
 
@@ -14199,6 +14252,23 @@ export interface StorageReply {
   database: number;
   /** What the database takes beyond the chats' rows: the installation's own tables, and what no chat owns. The chats' rows and this add up to the database. */
   rest?: number;
+}
+```
+
+### `StorageStatus`
+
+PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports.
+
+```ts
+export interface StorageStatus {
+  mode: "local" | "external";
+  status: "starting" | "healthy" | "degraded" | "closed";
+  pgVersion?: string;
+  transport: "unix-socket" | "tcp";
+  database: string;
+  binSource?: "env" | "system" | "portable";
+  message?: string;
+  imports: { sourceKind: string; sourcePath: string; sourceSha256: string; sourceBytes: number; importedAt: number; elapsedMs: number; status: string; counts: { [key: string]: number }; warnings: string[] }[];
 }
 ```
 

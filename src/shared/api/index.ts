@@ -5402,6 +5402,18 @@ export interface StorageReply {
   rest?: number;
 }
 
+/** PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports. */
+export interface StorageStatus {
+  mode: "local" | "external";
+  status: "starting" | "healthy" | "degraded" | "closed";
+  pgVersion?: string;
+  transport: "unix-socket" | "tcp";
+  database: string;
+  binSource?: "env" | "system" | "portable";
+  message?: string;
+  imports: { sourceKind: string; sourcePath: string; sourceSha256: string; sourceBytes: number; importedAt: number; elapsedMs: number; status: string; counts: { [key: string]: number }; warnings: string[] }[];
+}
+
 /** An item of the record, by id, and the fields of it to correct, each as the item shows it (a message by its number, a time as the page shows it, names as a list): the player's own words, written as his own change after the chat's newest reply. */
 export interface StoryCorrectAsk {
   id: string;
@@ -7649,7 +7661,7 @@ export interface ApiRoutes {
   /** One part of the GM view of the chat at its head (everything, secrets included): one of the view's parts, the roster, or the outline of them all; with `id`, of the entities, money or organizations that one (by id or name), with `ids` those, with `kind` those of the kind. With `since` the key of an answer held: `same` while the head is still there. */
   "GET /api/v1/chats/:chat/gm/parts/:part": {
     params: { chat: string; part: string };
-    query: { id?: string; ids?: string; kind?: string; since?: string; bytes?: string; reality?: string };
+    query: { id?: string; ids?: string; kind?: string; limit?: string; after?: string; cursor?: string; includeGone?: string; q?: string; since?: string; bytes?: string; reality?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -7666,10 +7678,10 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** GM → Things' list of the chat at its head: each thing with who has it and where, where the player character is, and why each thing someone has is theirs. */
+  /** GM → Things' lean list of the chat at its head (omitting `pick` unless `includePicks=true`; fetch pickers from `/gm/things/picks`). */
   "GET /api/v1/chats/:chat/gm/things": {
     params: { chat: string };
-    query: { reality?: string };
+    query: { reality?: string; includePicks?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -7679,6 +7691,16 @@ export interface ApiRoutes {
   /** A thing's page as the GM reads it: the page, the pickers, and what the GM's adds (its rest, why it is had, its history in this chat over the path's events, its findings). */
   "GET /api/v1/chats/:chat/gm/things/:entity": {
     params: { chat: string; entity: string };
+    query: { reality?: string };
+    body: undefined;
+    reply: JsonValue;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** GM → Things' transfer and holder pickers at the chat's head: places, people, containers and parties. */
+  "GET /api/v1/chats/:chat/gm/things/picks": {
+    params: { chat: string };
     query: { reality?: string };
     body: undefined;
     reply: JsonValue;
@@ -9184,7 +9206,7 @@ export interface ApiRoutes {
     reply: PaneSelection;
     paged: false;
     long: false;
-    joined: true;
+    joined: false;
   };
   /** Read the head or one section at an exact window revision. */
   "GET /api/v1/chats/:chat/windows/:window": {
@@ -9924,7 +9946,7 @@ export interface ApiRoutes {
     reply: { job: JobView; observation: { job: string; scope: RunScope; press: { generation: string; rev: string; chat: string | null; epoch: string; attempt: string; turn?: string; run?: string } } | null; lastCallError: string | null };
     paged: false;
     long: false;
-    joined: false;
+    joined: true;
   };
   /** Lets go a job he held while it waited, or one he paused while it ran. */
   "POST /api/v1/jobs/:job/release": {
@@ -10286,12 +10308,12 @@ export interface ApiRoutes {
     long: false;
     joined: false;
   };
-  /** List embedded RPH sessions, supporting ?chat=none for chatless sessions or ?chat=<id> for a specific chat. */
+  /** List embedded RPH sessions owned by the caller, supporting ?chat=none, ?chat=<id>, ?kind=..., ?archived=..., ?before=<cursor>, and ?limit=... */
   "GET /api/v1/rph/sessions": {
     params: Record<string, never>;
-    query: { chat?: string; kind?: "chat" | "assistant" | "job" | "story" | "standing"; archived?: boolean; limit?: number };
+    query: { chat?: string; kind?: "chat" | "assistant" | "job" | "story" | "standing"; archived?: boolean; before?: string; limit?: number };
     body: undefined;
-    reply: { sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[] };
+    reply: { sessions: ({ id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number })[]; next?: string };
     paged: false;
     long: false;
     joined: false;
@@ -10302,6 +10324,26 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: { kind?: "chat" | "assistant" | "job" | "story" | "standing"; title?: string; scope?: { [key: string]: string } };
     reply: { id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Worker-free Read-Plane snapshot of a session conversation (entries, actors, rooms, approvals, questions, context inventory; 0 SessionWorker spawns). */
+  "GET /api/v1/rph/sessions/:id/read": {
+    params: { id: string };
+    query: { conversationId?: number; limit?: number; minEntryId?: number; maxEntryId?: number; order?: "ascending" | "descending" };
+    body: undefined;
+    reply: { session: { id: string; kind: "chat" | "assistant" | "job" | "story" | "standing"; title: string; scope: { [key: string]: string }; archived: boolean; createdAt: number; updatedAt: number; conversationId?: number }; conversationId: number; view: JsonValue; entries: JsonValue; hasEarlier: boolean; taskGraph: JsonValue; actors: JsonValue; rooms: JsonValue; pendingApprovals: JsonValue; pendingQuestions: JsonValue; contextInventory: JsonValue; activeRun: boolean; provenance?: JsonValue };
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** Worker-free Read-Plane context window inventory for a session (0 SessionWorker spawns). */
+  "GET /api/v1/rph/sessions/:id/window": {
+    params: { id: string };
+    query: { conversationId?: number };
+    body: undefined;
+    reply: { items: JsonValue; tokens?: number; capacity?: number };
     paged: false;
     long: false;
     joined: false;
@@ -10632,6 +10674,16 @@ export interface ApiRoutes {
     query: Record<string, never>;
     body: undefined;
     reply: SessionReply;
+    paged: false;
+    long: false;
+    joined: false;
+  };
+  /** PostgreSQL storage health, cluster transport, and any recorded one-way SQLite migration imports. */
+  "GET /api/v1/status/storage": {
+    params: Record<string, never>;
+    query: Record<string, never>;
+    body: undefined;
+    reply: StorageStatus;
     paged: false;
     long: false;
     joined: false;
@@ -11019,7 +11071,7 @@ export interface ApiRoutes {
   /** Every thing of the draft as a chat would start from it, with its size, where it is and whose it is, and the same by owner. A draft whose calendar or start does not read is refused naming which. */
   "GET /api/v1/worlds/:world/things": {
     params: { world: string };
-    query: Record<string, never>;
+    query: { includePicks?: string };
     body: undefined;
     reply: JsonValue;
     paged: false;
@@ -11069,7 +11121,7 @@ export interface ApiRoutes {
   /** The chats that play one of his worlds (one world's, or one chat), each with its name, the revision it plays and whether that is behind the world's head. */
   "GET /api/v1/worlds/chats": {
     params: Record<string, never>;
-    query: { world?: string; chat?: string };
+    query: { world?: string; chat?: string; limit?: string };
     body: undefined;
     reply: { chats: WorldChat[] };
     paged: false;
