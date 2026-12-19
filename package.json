@@ -27,7 +27,7 @@
     "lumiverse-spindle-types": "0.6.81",
     "postgres": "4.3.0",
     "preact": "11.0.1",
-    "rp-harness": "file:../../../rpharness/.worktrees/team-rpe-4-1-1-3",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#d9ae646262ffc95accf70dc97f4384e1d7d2ee42",
     "typescript": "7.0.2",
     "ws": "8.23.0"
   },
