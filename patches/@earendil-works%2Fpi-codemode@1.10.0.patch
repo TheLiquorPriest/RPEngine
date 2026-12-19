@@ -1,10 +1,3 @@
-diff --git a/dist/runtime/prelude-source.d.ts b/dist/runtime/prelude-source.d.ts
---- a/dist/runtime/prelude-source.d.ts
-+++ b/dist/runtime/prelude-source.d.ts
-@@ -51,2 +51,3 @@
- export declare const MAX_OUTPUT_ITEMS = 100000;
-+export declare const MAX_VALUE_DEPTH = 790;
- export declare const PRELUDE_SOURCE: string;
 diff --git a/dist/runtime/prelude-source.js b/dist/runtime/prelude-source.js
 --- a/dist/runtime/prelude-source.js
 +++ b/dist/runtime/prelude-source.js
@@ -23,22 +16,23 @@ diff --git a/dist/runtime/prelude-source.js b/dist/runtime/prelude-source.js
 -		return value === undefined ? undefined : stringify(value);
 +		return value === undefined ? undefined : shallow(stringify(value));
  	}
-@@ -192,6 +198,6 @@
+@@ -192,8 +198,5 @@
  		if (typeof value === "number") return String(value);
 -		try {
 -			const json = stringify(value);
 -			return json === undefined ? String(value) : json;
 -		} catch {
+-			return String(value);
+-		}
 +		let json;
 +		try { json = stringify(value); } catch { return String(value); }
 +		return json === undefined ? String(value) : shallow(json);
-+		if (false) {
- 			return String(value);
-@@ -400,2 +406,3 @@
+ 	}
+@@ -400,2 +403,3 @@
  		}
 +		shallow(json);
  		if (json.length > ${MAX_STORE_VALUE_CHARS}) {
-@@ -469,2 +476,3 @@
+@@ -469,2 +473,3 @@
  		}
 +		if (rendered.length > ${MAX_VALUE_DEPTH} * 2 && typeof value === "object" && value !== null) shallow(rendered);
  		output("text", rendered);

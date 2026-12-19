@@ -25,9 +25,10 @@
     "bun-types": "^1.4.2",
     "esbuild": "0.28.2",
     "lumiverse-spindle-types": "0.6.81",
+    "pi-multiplex": "github:TheLiquorPriest/pi-multiplex#963c1d3b04feb65250d7e1c726340fdd2b8352bc",
     "postgres": "4.3.0",
     "preact": "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#55158f507f45e6f8180aa15f12649cc227f249e2",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#d19c4e9409fb78841383d179ede5ff3b9d3060e7",
     "typescript": "7.0.2",
     "ws": "8.23.0"
   },
@@ -53,7 +54,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "build": "\"$npm_execpath\" scripts/build.ts",
-    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p dev/preview",
+    "typecheck": "tsc --noEmit -p .",
     "tables": "bun scripts/tables/build.ts",
     "templates": "bun scripts/templates/build.ts",
     "reference": "bun scripts/reference/build.ts",

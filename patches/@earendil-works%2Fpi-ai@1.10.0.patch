@@ -72,9 +72,9 @@ diff --git a/dist/api/simple-options.js b/dist/api/simple-options.js
 -    }
 +export function clampMaxTokensToContext(model, context, maxTokens, m) {
 +    if (model.contextWindow <= 0) return Math.max(MIN_MAX_TOKENS, maxTokens);
++    const est = estimateContextTokens(context);
 +    const cpt = model.estimate?.charsPerToken;
-+    const raw = estimateContextTokens(context).tokens;
-+    const input = cpt && cpt > 0 ? Math.ceil(raw * (3.5 / cpt)) : raw;
++    const input = est.usageTokens + (cpt && cpt > 0 ? Math.ceil(est.trailingTokens * (3.5 / cpt)) : est.trailingTokens);
 +    const tok = m?.tokens ?? CONTEXT_SAFETY_TOKENS, sh = m?.share ?? CONTEXT_SAFETY_RATIO, lr = m?.leastReply ?? MIN_OUTPUT_WITH_RATIO_MARGIN;
 +    let room = model.contextWindow - input - Math.max(tok, Math.ceil(input * sh));
 +    if (room < lr) room = Math.min(lr, model.contextWindow - input - tok);
