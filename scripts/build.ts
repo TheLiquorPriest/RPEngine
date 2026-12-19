@@ -121,9 +121,9 @@ async function assemble(out: string, id: string, pages: boolean) {
     [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
   ]) cpSync(from, join(out, to), { recursive: true });
 
-  for (const kind of ["terminal", "blueprint"]) {
+  for (const kind of ["actor", "terminal", "blueprint"]) {
     const entry = "src/supervisor/pools/" + kind + "-worker-entry.ts";
-    if (existsSync(join(ROOT, entry))) await bundle(entry, workers, kind + "-worker.js", id);
+    if (existsSync(join(ROOT, entry))) await bundle(entry, workers, kind + "-worker-entry.js", id);
   }
   if (pages && existsSync(join(ROOT, STUDIO))) await bundle(STUDIO, join(out, "ui"), "index.html", id);
   if (existsSync(join(ROOT, MAIN))) {

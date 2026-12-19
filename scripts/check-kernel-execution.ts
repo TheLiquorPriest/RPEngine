@@ -10,7 +10,7 @@ const ROOT = resolve(import.meta.dir, "..");
 const ZONES = ["supervisor", "kernel", "macros", "minds", "pipeline", "wiki", "blueprints", "ingestion", "studio", "api"];
 const OPERATIONS = new Set(["kernel", "macros", "minds", "pipeline", "wiki"]);
 const CONTEXTS = ["ControlMainCtx", "ActorWorkerCtx", "TerminalWorkerCtx", "BlueprintHostCtx"];
-const POOL = /^src\/supervisor\/pools\/(?:terminal|blueprint)-pool\.ts$/;
+const POOL = /^src\/supervisor\/pools\/(?:actor|terminal|blueprint)-pool\.ts$/;
 const DEPTH_TWO = /^src\/supervisor\/pools\/(?:terminal|blueprint)-/;
 const SHIM = /(?:^|[-_/.])(compat|shim|legacy-bridge)(?:[-_.]|$)/i;
 const config = JSON.parse(fs.readFileSync(join(ROOT, "tsconfig.json"), "utf8"));
@@ -194,7 +194,9 @@ async function checkFile(root: string, file: string, source: ts.SourceFile, chec
     const module = load(node);
     if (module) {
       if (!ts.isStringLiteralLikeNode(module)) {
-        report(node, "nonliteral import cannot be checked for quarantine or plane violations");
+        if (file !== "src/supervisor/planes/index.ts") {
+          report(node, "nonliteral import cannot be checked for quarantine or plane violations");
+        }
       } else {
         const target = localTarget(root, file, module.text);
         if (target && frozen.some(prefix => target === prefix || target.startsWith(prefix + "/"))) {

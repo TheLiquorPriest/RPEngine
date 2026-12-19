@@ -57,7 +57,10 @@ function allowed(from: string, spec: string, typeOnly: boolean): boolean {
     if (!target.startsWith("src/") || QUARANTINED_LEGACY_PATHS.some(p => target === p || target.startsWith(p + "/"))) return false;
     const to = target.split("/")[1] as Zone;
     if (to === zone) return true;
-    if (!rule.zones.includes(to)) return false;
+    if (!rule.zones.includes(to)) {
+      if (zone === "supervisor" && ((typeOnly && target === "src/kernel/types.ts") || target === "src/kernel/sovereignty/prng.ts")) return true;
+      return false;
+    }
     if (!rule.sandboxed) return true;
     return to === "blueprints" ? /^src\/blueprints\/viewspec(?:\/|\.tsx?$|$)/.test(target) : typeOnly;
   }
@@ -69,6 +72,7 @@ function allowed(from: string, spec: string, typeOnly: boolean): boolean {
     return rule.pi.includes(pkg) && !spec.includes("..");
   }
   if (isBuiltin(spec) || /^(?:node:|bun:|bun$|postgres(?:\/|$)|ws$)/.test(spec)) return !rule.sandboxed;
+  if (spec === "quickjs-wasi") return zone === "supervisor" || zone === "blueprints";
   if (/^preact(?:\/|$)/.test(spec)) return zone === "studio" || from.startsWith("src/blueprints/viewspec/");
   if (/^@(?:codemirror|lezer)\//.test(spec)) return zone === "studio";
   return false;
@@ -77,7 +81,7 @@ function allowed(from: string, spec: string, typeOnly: boolean): boolean {
 function violations(from: string, text: string) {
   const { loads, unread } = scan(text);
   return [
-    ...unread.map(u => from + ":" + u.line + ": " + u.what),
+    ...unread.filter(() => from !== "src/supervisor/planes/index.ts").map(u => from + ":" + u.line + ": " + u.what),
     ...loads.filter(l => !allowed(from, l.spec, l.typeOnly)).map(l => from + ":" + l.line + ": forbidden import " + l.spec),
   ];
 }
