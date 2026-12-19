@@ -1,9 +1,10 @@
 // A rule's firings as the log and the tester show them (plan §14 Rules, App. A "ruleFired"): which rule, in which run, on what, what happened
 // and what the agent did next.
 
+import { wallTime as when } from "../usage/presentation";
 import type { RuleFiring } from "../../../shared/api";
 import { Badge } from "../../../frontend/components";
-import { when } from "../../words";
+
 import type { FiringShown } from "../../../shared/api";
 
 export const MOMENT_WORDS: Readonly<Record<RuleFiring["moment"], string>> = {

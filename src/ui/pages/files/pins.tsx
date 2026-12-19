@@ -25,12 +25,13 @@ function PinForm(props: PinActions & { path: string; chat: string | null; agents
   const { pinning } = props;
   const level: PinLevel = pinning.level ?? (props.chat === null ? "global" : "chat");
   const choices = (props.agents ?? []).filter((a) => !props.taken.includes(a));
-  const chosen = props.agents === null ? typedNames(pinning.typed) : pinning.agents.filter((a) => choices.includes(a));
+  const chosen = !props.agents?.length ? typedNames(pinning.typed) : pinning.agents.filter((a) => choices.includes(a));
   const tick = (name: string, on: boolean): void => props.onPinning({ ...pinning, agents: on ? [...pinning.agents, name] : pinning.agents.filter((a) => a !== name) });
   return (
     <div class="lre-stack" data-pin-form>
-      {props.agents === null ? (
+      {!props.agents?.length ? (
         <label class="lre-field">
+          <span role="status" class="rpe-meta">{props.agents === null ? "Loading agents…" : "No agent list available. You can enter a name below."}</span>
           <span class="label">Pin it for (names, separated by commas)</span>
           <input class="lre-input" type="text" value={pinning.typed} autoComplete="off" spellcheck={false} onInput={(event) => props.onPinning({ ...pinning, typed: (event.currentTarget as HTMLInputElement).value })} />
         </label>
@@ -61,7 +62,7 @@ function PinForm(props: PinActions & { path: string; chat: string | null; agents
           </select>
         </label>
       )}
-      {props.agents !== null && choices.length === 0 ? null : (
+      {props.agents !== null && props.agents.length > 0 && choices.length === 0 ? null : (
         <Button size="sm" busy={props.busy} disabled={chosen.length === 0} onClick={() => props.onPin(props.path, level, chosen, true)}>
           {chosen.length === 0 ? "Pin" : `Pin it for ${listWords(chosen)}`}
         </Button>
@@ -75,7 +76,7 @@ export function PinPanel(props: PinActions & { entry: TreeFileRow; chat: string 
   const pins = props.entry.pinnedFor ?? [];
   return (
     <div class="lre-stack" data-pins>
-      {pins.length === 0 ? (
+      {pins.length === 0 && !props.agents?.length ? null : pins.length === 0 ? (
         <p class="rpe-meta">Pinned for no agent.</p>
       ) : (
         <ul class="rpe-plain lre-stack">

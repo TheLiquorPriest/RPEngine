@@ -10,7 +10,8 @@ import type { ExternalEntry, ServerSignInStart, ServerSignInState, SwitchEntry }
 import { EXTERNAL_SIGNIN_CALLBACK_PATH } from "../../../shared/external";
 import { useApp } from "../../app";
 import type { ClientState, RpeClient } from "../../client";
-import { errorWords, when } from "../../words";
+import { errorWords } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 
 const SWITCH_STATE_WORDS: Readonly<Record<SwitchEntry["state"], string>> = { waiting: "waiting for you", on: "on", off: "off" };
 

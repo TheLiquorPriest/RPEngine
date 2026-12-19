@@ -13,7 +13,25 @@ import type { ModelPickerClient, ModelPurpose } from "../../model-picker";
 import { SettingControl } from "./controls";
 import { adviceFor, type ChangeLevel, isChanged, LEVEL_ORDER, levelFor, SET_AT_WORDS, shippedValue, startingValue, valueWords, wayBack } from "./model";
 
+type RelatedPage = "connections" | "agents" | "files" | "storage";
+
+export function linkedProse(text: string, chat: string | null, go: (page: RelatedPage) => void) {
+  return text.split(/\b(Connections|Agents|Files|Storage)\b/g).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const page = part.toLowerCase() as RelatedPage;
+    const href = page === "connections" || chat === null ? `#/${page}` : `#/chats/${encodeURIComponent(chat)}/${page}`;
+    return (
+      <a key={index} href={href} style={{ color: "var(--lre-accent-text)", textDecoration: "underline" }} onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        go(page);
+      }}>{part}</a>
+    );
+  });
+}
+
 export interface RowActions {
+  prose?: (text: string) => ReturnType<typeof linkedProse>;
   /** Writes `key` at `level`: a value, or `~` with `none`. */
   onWrite(key: string, level: LayerLevel, value: JsonValue, none: boolean): void;
   /** Takes the key away at `level`, so what a farther level sets, or the default, holds. */
@@ -69,7 +87,7 @@ export function SettingRow(props: SettingRowProps) {
         {s.from !== null && s.from !== "shipped" ? <Badge>{`Set ${SET_AT_WORDS[s.from]}`}</Badge> : null}
       </div>
       {props.aside === undefined ? null : <p class="rpe-line" data-aside>{props.aside}</p>}
-      <p class="rpe-set-about">{s.about}</p>
+      <p class="rpe-set-about">{props.prose?.(s.about) ?? s.about}</p>
       {/* A cell of a table keeps its control's state per setting: a change of cell starts afresh. */}
       <div class="rpe-set-control" key={`${s.key}:${level}:${JSON.stringify(start)}`}>
         <SettingControl setting={s} start={start} busy={busy} onWrite={(value) => props.onWrite(s.key, level, value, false)} onNone={() => props.onWrite(s.key, level, null, true)} onDraft={setDraft} choices={props.choices} books={props.books} client={props.client} modelContext={props.modelContext} />

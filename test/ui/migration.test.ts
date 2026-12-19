@@ -21,16 +21,20 @@ const section = (tree: unknown, id: string): string => textOf(elements(tree).fin
 describe("the Migration page", () => {
   test("before any run it offers the rehearsal over the folders it reads, and shows the swap's steps and going back's with the permissions", () => {
     const { tree } = view(NOT_RUN);
-    expect(section(tree, "rehearsal")).toContain("Start a rehearsal");
+    expect(section(tree, "rehearsal")).toContain("Preview migration");
     expect(section(tree, "rehearsal")).toContain("/srv/home/.config/lumiah");
-    expect(section(tree, "run")).toContain("No real run of the migration has been made in this data folder yet.");
+    expect(section(tree, "run")).toContain("No migration has run in this folder yet.");
     for (const step of NOT_RUN.swap) expect(section(tree, "swap")).toContain(step);
     for (const step of NOT_RUN.goingBack.steps) expect(section(tree, "going-back")).toContain(step);
   });
 
   test("after a run: the run in brief, the backup with whether it is still there, what is waiting on the user, and every permission to approve again", () => {
     const { tree } = view(MIGRATED);
-    expect(section(tree, "run")).toContain("every row balances");
+    expect(section(tree, "run")).toContain("All items accounted for");
+    expect(section(tree, "run")).toMatch(/\d{2}\/\d{2}\/\d{4}, \d{1,2}:\d{2} [AP]M/);
+    const failed = view({ ...MIGRATED, rehearsal: { state: "failed", why: "initdb failed on SELECT * FROM pg_stat_database" } });
+    expect(failed.text).toContain("A database step needs review");
+    expect(failed.text).not.toMatch(/initdb|pg_stat|SELECT|lumiverse\.db/i);
     expect(section(tree, "backup")).toBe(`The backupWhere/srv/rpe/backups/before-migration.tarSize46.1 MBSHA-256${MIGRATED.backup?.sha256}Still there, at that sizeyes`);
     expect(section(view({ ...MIGRATED, backup: { ...(MIGRATED.backup ?? { path: "", bytes: 0, sha256: "" }), present: false } }).tree, "backup")).toContain("Still there, at that sizeno");
     const waiting = section(tree, "waiting");
@@ -40,7 +44,7 @@ describe("the Migration page", () => {
     expect(waiting).not.toContain("undefined");
     // A done line is struck; the chats still off RPE head the page, with the step that is his.
     expect(elements(tree).find((e) => e.props["data-waiting"] === "agent" && e.props["data-done"] === "true")).toBeDefined();
-    expect(section(tree, "off-rpe")).toContain("choose one of RPE's connections for it");
+    expect(section(tree, "off-rpe")).toContain("Choose an RPE connection for this chat in Lumiverse.");
     expect(elements(tree).findIndex((e) => e.props["data-section"] === "off-rpe")).toBeLessThan(elements(tree).findIndex((e) => e.props["data-section"] === "rehearsal"));
     const permissions = elements(tree).find((e) => e.props["data-permissions"] === "true");
     expect(elements(permissions?.props.children).filter((e) => e.type === "code").map((e) => textOf(e.props.children))).toEqual(MIGRATED.goingBack.permissions);

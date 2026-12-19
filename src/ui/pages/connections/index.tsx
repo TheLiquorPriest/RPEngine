@@ -33,7 +33,7 @@ export function limitsWords(limits: ModelLimits | null, problem: string | null =
   const one = (label: string, limit: ModelLimit | null | undefined): string => (limit === null || limit === undefined ? `${label}: not known` : `${label}: ${num(limit.tokens)} tokens, ${FROM_WORDS[limit.from]}`);
   const media = MEDIA.map((part) => {
     const said = limits?.[part];
-    return said === null || said === undefined ? `${MEDIA_WORDS[part]}: not said, so it is sent` : `${MEDIA_WORDS[part]}: ${said.takes ? "taken" : "not taken"}, ${FROM_WORDS[said.from]}`;
+    return said === null || said === undefined ? `${MEDIA_WORDS[part]}: Default (sent)` : `${MEDIA_WORDS[part]}: ${said.takes ? "taken" : "not taken"}, ${FROM_WORDS[said.from]}`;
   });
   return [one("Context window", limits?.contextWindow), one("Longest reply", limits?.maxTokens), ...media].join(" · ");
 }
@@ -679,7 +679,7 @@ function ConnectionRow(props: { view: ConnectionShown; offer: ProviderOffer | nu
         <p class="rpe-meta" data-limits={view.id}>{`${limitsWords(view.limitsInForce, view.limitsProblem ?? null)}.`}</p>
         <PriceShown id={view.id} cost={view.limitsInForce?.cost} problem={view.limitsProblem ?? null} />
         {action.kind === "remove" && action.id === view.id ? (
-          <div class="lre-inline rpe-wrap">
+          <div key="confirm" class="lre-inline rpe-wrap" role="group" aria-label={`Confirm removal of ${view.name}`}>
             <span>Remove {view.name}?</span>
             <Button size="sm" variant="danger" onClick={() => props.onRemove(view.id)}>
               Remove it
@@ -698,11 +698,11 @@ function ConnectionRow(props: { view: ConnectionShown; offer: ProviderOffer | nu
             <Button size="sm" variant="ghost" onClick={() => props.onAction({ kind: "form", id: view.id })}>
               Change
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => props.onAction({ kind: "remove", id: view.id })}>
-              Remove
-            </Button>
             <Button size="sm" variant="ghost" busy={props.test?.busy === true} onClick={() => props.onTest(view.id)}>
               Test it
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => props.onAction({ kind: "remove", id: view.id })}>
+              Remove
             </Button>
           </div>
         )}

@@ -8,11 +8,11 @@ import { NO_FILES, startOf, addressOf } from "../../../src/ui/pages/files";
 import { listed, openFile, row, view } from "./bed";
 import { importedTarget, KINDS, ownWordingOf, viewPathAt } from "../../../src/ui/pages/files/kinds";
 import { fileKindOf } from "../../../src/ui/pages/files/open";
-import { filesControl, type FilesShown } from "../../../src/ui/pages/files/model";
+import { filesControl, readWhole, type FilesShown } from "../../../src/ui/pages/files/model";
 import { standingOf, unreadIn } from "../../../src/ui/pages/files/standing";
 import { askingClient, settle } from "../asking";
 import { RpeError } from "../../../src/ui/client";
-import { elements, press } from "../vnodes";
+import { elements, press, textOf } from "../vnodes";
 import { filesCalls } from "../../../src/ui/pages/files";
 
 describe("the Files page", () => {
@@ -44,12 +44,22 @@ describe("the Files page", () => {
     expect(read).toMatchObject({ query: { offset: 0, length: 10 } });
     read?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, hash: "h1", editable: true, text: "0123456789", from: 0, to: 10, more: true });
     await settle();
+    expect(asked.filter(a => a.key === "GET /api/v1/files/*")).toHaveLength(1);
+    expect(asked.filter(a => a.key === "GET /api/v1/agents")).toHaveLength(1);
+    control.save();
+    expect(asked.some(a => a.key === "PUT /api/v1/files/*")).toBe(false);
     control.piece();
     const next = asked.filter((a) => a.key === "GET /api/v1/files/*").at(-1);
     expect(next).toMatchObject({ query: { offset: 10, length: 10 } });
     next?.answer({ path: "@global/TURN.md", level: "global", kind: "yours", bytes: 25, hash: "h1", editable: true, text: "abcdefghij", from: 10, to: 20, more: true });
     await settle();
-    expect(last.open?.file?.text).toBe("0123456789abcdefghij");
+    expect(last.open?.file?.text).toBe("0123456789");
+    expect(last.open?.piece).toBe(true);
+    const end = asked.filter(a => a.key === "GET /api/v1/files/*").at(-1);
+    expect(end?.query).toMatchObject({ offset: 20 });
+    end?.answer({ path: "@global/TURN.md", bytes: 25, hash: "h1", text: "12345", from: 20, to: 25, more: false });
+    await settle();
+    expect(last.open?.file).toMatchObject({ text: "0123456789abcdefghij12345", more: false });
     control.stop();
   });
 
@@ -167,4 +177,36 @@ describe("the Files page", () => {
     expect(last.refusal).toEqual({ at: "make", words: "sessions is not yours to change: RPE makes it again." });
     control.stop();
   });
+});
+
+test("an empty or loading agent list never claims universal pins, and a preview is labelled and read-only", () => {
+  const path = "@global/rules/example.md";
+  const open = openFile(path);
+  open.file = { ...open.file!, bytes: 131072, to: 65536, more: true };
+  const folder: TreeListed = { path: "@global", level: "global", name: "@global", folder: true, entry: null };
+  for (const agents of [null, [], ["guide"]]) {
+    const page = view({ agents, open, browse: { ...NO_FILES.browse, loading: false, items: [folder, listed(row(path))] } });
+    expect(page.text).not.toContain("pinned for every agent");
+    expect(page.text).toContain(agents === null ? "Loading agents" : agents.length ? "Pinned for no agent." : "No agent list available");
+    expect(page.text).toContain("Showing first 64 KB of 128 KB ·");
+    expect(page.text).toContain("Load full file");
+    const nodes = elements(page.tree);
+    expect(nodes.find(n => n.props["data-editor"] !== undefined)?.props["data-readonly"]).toBe("true");
+    const root = nodes.find(n => n.props["data-folder"] === "@global");
+    expect(textOf(root?.props.children).match(/Yours/g)).toHaveLength(1);
+    expect(nodes.find(n => n.props["data-row-actions"])?.props.style).toMatchObject({ whiteSpace: "nowrap", flexWrap: "nowrap" });
+  }
+});
+
+test("full text preserves split characters and rejects changes between byte ranges", async () => {
+  const original = "abc🌙 café";
+  const bytes = new TextEncoder().encode(original);
+  const file = openFile("notes.md").file!;
+  const read = async (_path: string, from: number, length: number) => {
+    const to = Math.min(bytes.length, from + length);
+    return { ...file, from, to, bytes: bytes.length, more: to < bytes.length, text: new TextDecoder().decode(bytes.slice(from, to)) };
+  };
+  for (const length of [1, 4, 5, 6]) expect(await readWhole({ read }, file.path, length)).toBe(original);
+  const preview = await read(file.path, 0, 4);
+  await expect(readWhole({ read }, file.path, 4, { ...preview, hash: "older" })).rejects.toThrow("file changed");
 });

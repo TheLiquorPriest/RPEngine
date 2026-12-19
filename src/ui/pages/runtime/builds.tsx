@@ -8,12 +8,13 @@
 // while it is open, and the web key, which has no end unless a setting gives it one. The drawer's page token is renewed by the extension as it
 // runs out, so its end is nothing the player acts on, and the drawer does not show it.
 
+import { wallTime as when } from "../usage/presentation";
 import type { ComponentChildren } from "preact";
 import type { BuildsReply, BuildsStatus, RestartState, SessionReply, UpdateStage } from "../../../shared/api";
 import { Badge, Banner, Button, Row, Section, type Tone } from "../../../frontend/components";
 import type { RpeClient } from "../../client";
 import type { Timers } from "../../roads";
-import { errorWords, when } from "../../words";
+import { errorWords } from "../../words";
 import { sameIdentity, compareVersions } from "../../../shared/build-identity";
 import { buildWords as words } from "./build-words";
 import { History, type HistoryReader } from "./history";

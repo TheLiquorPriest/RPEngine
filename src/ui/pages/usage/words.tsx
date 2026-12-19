@@ -81,7 +81,7 @@ export function tokensLine(of: TokensCounted): string {
 
 /** What a set of calls spent, in a line: its calls, its tokens, what they weigh, and what they cost. */
 export function spentLine(spent: CallsSpent): string {
-  return `${counted(spent.calls, "call")} · ${tokensLine(spent)} · weighs ${num(spent.weighted)} · ${breakdownCostWords(spent.cost)}`;
+  return `${counted(spent.calls, "call")} · ${tokensLine(spent)} · ${num(spent.weighted)} weighted tokens · ${breakdownCostWords(spent.cost)}`;
 }
 
 /** A share of a whole, in whole percents: "37%", "<1%" for a little, "" where the whole is nothing. */
@@ -118,7 +118,7 @@ export function WeightsNote(props: { weights: UsageWeightsShown; onOpenSetting?:
   return (
     <div class="lre-stack rpe-use-weights" data-weights>
       <p class="rpe-meta rpe-line">
-        What tokens weigh: a token sent fresh counts 1, {four(weights)}. The weights are your settings, shipped as the terms of one provider: other providers' terms differ, and a connection can have weights of its own. It is tokens weighed, never money.
+        With your current weights, a token sent fresh counts 1, {four(weights)}. These weights compare token use. Other providers' terms differ, so you can adjust weights by connection. Costs are shown separately.
       </p>
       {weights.connections.map((own) => (
         <p key={own.connection} class="rpe-meta rpe-line" data-weights-of={own.connection}>

@@ -18,7 +18,7 @@ import { useUiSettings } from "../../ui-settings";
 import { errorWords, LEVEL_WORDS } from "../../words";
 import { LevelBar } from "./levelbar";
 import { type ChangeLevel, isChanged, type SectionShown, sectionsOf, settingMatches } from "./model";
-import { type RowActions, SettingRow } from "./row";
+import { linkedProse, type RowActions, SettingRow } from "./row";
 import { SettingsTable } from "./table";
 import { type McpSignInActions, useMcpSignIn } from "./mcp-signin";
 import { WaitingSection } from "./waiting";
@@ -183,11 +183,12 @@ export interface SettingsViewProps extends RowActions {
   external?: readonly ExternalEntry[] | null;
   externalProblem?: string | null;
   mcpSignIn?: McpSignInActions | null;
-  onGo(page: "connections" | "agents" | "cast"): void;
+  onGo(page: "connections" | "agents" | "cast" | "files" | "storage"): void;
 }
 
 function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) {
   const section = props.shownSection;
+  const prose = (text: string) => linkedProse(text, props.chat, props.onGo);
   // The profiles a file sets, which `profile` is chosen among; a connection an agent or a profile's row runs on, among his and `default`.
   const allSettings = props.shown.reply?.settings ?? [];
   const profiles = [...new Set(allSettings.flatMap((s) => (s.setFor?.kind === "profile" && s.setFor.names?.[0] !== undefined ? [s.setFor.names[0]] : [])))];
@@ -204,29 +205,24 @@ function SectionBody(props: SettingsViewProps & { shownSection: SectionShown }) 
     <section class="rpe-set-section" data-section={section.title}>
       <div class="rpe-set-sectionhead">
         <h3 class="lre-section-title">{section.title}</h3>
-        <p class="rpe-meta">{section.about}</p>
+        <p class="rpe-meta">{prose(section.about)}</p>
       </div>
       {section.title === "Agents" ? (
-        <p class="rpe-line rpe-meta">
-          Each agent's connection, model, effort and limits are also on its page, and many agents and profiles are set at once there.{" "}
-          <Button size="sm" variant="ghost" onClick={() => props.onGo("agents")}>
-            Agents
-          </Button>{" "}
-          A model's window and longest reply are its connection's.{" "}
-          <Button size="sm" variant="ghost" onClick={() => props.onGo("connections")}>
-            Connections
-          </Button>
-        </p>
+        <p class="rpe-line rpe-meta">{prose("Set models, effort and limits together in Agents. Manage model windows and reply lengths in Connections.")}</p>
+      ) : section.title === "Files and storage" ? (
+        <p class="rpe-line rpe-meta">{prose("Open Files to edit guidance or Storage to check space and make a backup.")}</p>
+      ) : section.title === "Connections and model calls" ? (
+        <p class="rpe-line rpe-meta">{prose("Manage providers and test reply formats in Connections.")}</p>
       ) : null}
       {section.groups.map((group) => (
         <div key={group.title} class="rpe-set-group" data-group={group.title}>
           <h4 class="rpe-set-grouptitle">{group.title}</h4>
           {group.table !== null ? (
-            <SettingsTable settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} client={props.client} modelContext={modelContext} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
+            <SettingsTable prose={prose} settings={group.settings} kind={group.table} level={props.level} busy={props.shown.busy} refusal={props.shown.refusal} choices={choices} books={props.books} client={props.client} modelContext={modelContext} openKey={props.openKey} unread={unread} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} {...(group.table === "standing" && props.chat !== null ? { onCast: () => props.onGo("cast") } : {})} />
           ) : (
             <ul class="rpe-plain rpe-set-rows">
               {group.settings.map((s) => (
-                <SettingRow key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} client={props.client} modelContext={modelContext(s)} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
+                <SettingRow prose={prose} key={s.key} setting={s} level={props.level} busy={props.shown.busy} refusal={refusalOf(s.key)} choices={choices(s)} books={props.books} client={props.client} modelContext={modelContext(s)} opened={props.openKey === s.key} {...(STREAM_HOLD_KEYS.has(s.key) ? { aside: STREAM_HOLD_NOTE } : {})} unread={unread.filter((u) => u.key === s.key)} onWrite={props.onWrite} onTakeAway={props.onTakeAway} {...(props.onCarry !== undefined ? { onCarry: props.onCarry } : {})} />
               ))}
             </ul>
           )}

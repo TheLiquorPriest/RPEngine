@@ -7,7 +7,8 @@
 import type { SignInStart, SignInState } from "../../../shared/api";
 import type { RpeClient } from "../../client";
 import { Banner, Button } from "../../../frontend/components";
-import { errorWords, when } from "../../words";
+import { errorWords } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 
 /** What the page knows of one connection's sign-in: where it stands, the flow it opened, and what it is doing or why it could not. */
 export interface SignInShown {

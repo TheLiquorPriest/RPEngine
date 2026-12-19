@@ -186,7 +186,7 @@ export function HandedView(props: HandedViewProps) {
       ) : (
         <>
           <p class="rpe-line" data-handed-total={handed.total}>
-            Before it does anything it is handed <strong>{counted(handed.total, "token")}</strong>: its opening block, {counted(handed.opening.tokens, "token")}, and its tools, {counted(handed.tools.tokens, "token")}.{" "}
+            <strong>{counted(handed.total, "token")}</strong>{` (${num(handed.opening.tokens)} prompt · ${num(handed.tools.tokens)} tools) `}
             <span class="rpe-meta">{props.chat === null ? "As a new chat would hand it." : "In this chat, as a run starting now would hand it."} Counted as a call counts them.</span>
           </p>
           {handed.kept === undefined ? null : (
@@ -240,13 +240,12 @@ export function HandedView(props: HandedViewProps) {
           </ul>
           <p class="rpe-meta" data-handed-list data-held={mark.held}>
             {`Its list whole: ${counted(handed.tools.list.length, "tool")}, ${counted(handed.tools.tokens, "token")}, all of it sent with every call. `}
-            {mark.left.names.length === 0
-              ? `All of it counts against your mark: ${num(mark.held)} of the ${num(handed.tools.most)} you allow (`
-              : `The tools that write the reply (${mark.left.names.join(", ")}), ${counted(mark.left.tokens, "token")}, do not count against your mark, since every lead holds them; the rest counts: ${num(mark.held)} of the ${num(handed.tools.most)} you allow (`}
+            {mark.left.names.length ? `Reply tools (${mark.left.names.join(", ")}) are excluded from the budget (${counted(mark.left.tokens, "token")}). ` : ""}
+            {`Tool budget: ${num(mark.held)} / ${counted(handed.tools.most, "token")} (`}
             <SettingName settingKey="tools.fixedTokens" />
             {" on the Settings page). "}
-            {over > 0 ? <Badge tone="warn">{`${num(over)} over`}</Badge> : null}
-            {over > 0 ? " It is marked here and refused nothing: it is sent whole." : ""}
+            {over > 0 ? <Badge tone="warn">{`Tools over budget (+${counted(over, "token")})`}</Badge> : null}
+            {over > 0 ? " All tools are still sent." : ""}
           </p>
           <p class="rpe-meta" data-reached>
             {!agent.tools.includes("tool_search")

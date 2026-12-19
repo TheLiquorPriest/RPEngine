@@ -1,10 +1,11 @@
 // Whether a connection keeps the reply's tags (plan §18.1): the newest check it had (kept in so many of so many turns, on which model, when),
-// the reply form it gets, whether the check set it, a control that sets the form for it (the setting the Settings page writes), and "Check the tags",
+// the reply form it gets, whether the check set it, a control that sets the form for it (the setting the Settings page writes), and "Test Format",
 // which starts the check as a job. RPH's refusal of the job (jobs off, no model, the part missing) is worded here, not hidden.
 
+import { wallTime as when } from "../usage/presentation";
 import type { ConnectionShown, TagCheck, TagCheckStarted } from "../../../shared/api";
 import { Badge, Button } from "../../../frontend/components";
-import { when } from "../../words";
+
 import { JobFollow } from "../jobs/follow";
 import { refusalWords } from "../jobs/words";
 
@@ -20,7 +21,7 @@ export const NO_TAG_STATE: TagCheckState = { busy: false, job: null, refusal: nu
 
 export type ReplyForm = TagCheck["form"];
 
-export const FORM_WORDS: Readonly<Record<ReplyForm, string>> = { tags: "tags", "two-step": "two steps" };
+export const FORM_WORDS: Readonly<Record<ReplyForm, string>> = { tags: "Streaming Tags", "two-step": "Two-Step" };
 
 /** The settings key that holds one connection's reply form. */
 export function formKey(connection: string): string {
@@ -29,7 +30,7 @@ export function formKey(connection: string): string {
 
 /** What a check found, in a line; none was made when `check` is null. */
 export function tagCheckWords(check: TagCheck | null | undefined): string {
-  if (check === null || check === undefined) return "Its tags have not been checked.";
+  if (check === null || check === undefined) return "Run a test to check which format works with this model.";
   return `It kept the tags in ${check.kept} of ${check.tried} turns (${check.needed} needed), on ${check.model}, ${when(check.at)}: its reply form is ${FORM_WORDS[check.form]}${check.set ? ", and the check set that for it" : ", and the check did not set it"}.`;
 }
 
@@ -44,18 +45,20 @@ export function TagCheckShown(props: { view: ConnectionShown; state: TagCheckSta
   const check = view.tagCheck ?? null;
   return (
     <div class="lre-stack" data-tag-check={view.id}>
+      <strong>Reply Format: Streaming Tags vs. Two-Step</strong>
+      <span class="rpe-meta">Choose Streaming Tags if the model keeps the tags in its replies. Use Two-Step if it drops them.</span>
       <p class="rpe-meta" data-tag-words>
         {check === null ? <Badge>not checked</Badge> : <Badge tone={check.form === "tags" ? "pos" : "warn"}>{FORM_WORDS[check.form]}</Badge>} {tagCheckWords(check)}
       </p>
       <div class="lre-inline rpe-wrap">
         <Button size="sm" variant="ghost" busy={state.busy} onClick={() => props.onCheck(view.id)}>
-          Check the tags
+          Test Format
         </Button>
         <Button size="sm" variant="ghost" onClick={() => props.onForm(view.id, "tags")}>
-          Use tags
+          Streaming Tags
         </Button>
         <Button size="sm" variant="ghost" onClick={() => props.onForm(view.id, "two-step")}>
-          Use two steps
+          Two-Step
         </Button>
       </div>
       {state.job === null ? null : (

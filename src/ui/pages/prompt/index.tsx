@@ -18,7 +18,7 @@ import { type NoticeLines, useNoticeLines } from "../../notice-words";
 import type { PageEntry } from "../../page-entry";
 import { usePaged, useRead } from "../../reading";
 import type { PromptShown, PromptTurnShown } from "../../../shared/api";
-import { clock } from "../../words";
+import { Skeleton, wallTime } from "../usage/presentation";
 import { MapAgain } from "./map-again";
 import { readPrompt, readPromptHistory } from "./read";
 import { ClippedNote, FrontLine, NoticeList, OldBlocks, SliceCard, type SliceSlots, ThinkingBackNote, Unclaimed } from "./slices";
@@ -46,7 +46,7 @@ function HistoryLine(props: { entry: PromptTurnShown; lines: NoticeLines; curren
     <li class="rpe-entry" data-prompt-turn={entry.turn}>
       <div class="lre-spread">
         <span class="rpe-strong">
-          {entry.n === null ? "A turn no longer on the path" : `Turn ${entry.n}`} · {clock(entry.at)}
+          {entry.n === null ? "A turn no longer on the path" : `Turn ${entry.n}`} · {wallTime(entry.at)}
         </span>
         <span class="lre-inline">
           <Button size="sm" variant="ghost" current={props.current} onClick={props.onPick}>
@@ -76,10 +76,10 @@ export function PromptView(props: PromptViewProps) {
       )}
       {shown === null ? (
         props.loading ? (
-          <p class="lre-muted rpe-line">Reading the prompt…</p>
+          <Skeleton label="Loading prompt" />
         ) : props.problem === null ? (
-          <Empty icon="list" title="No prompt kept yet">
-            <span>RPE keeps the prompt of each turn it plays. This chat has none kept yet: its parts show here after its next turn on RPE.</span>
+          <Empty icon="list" title="No saved prompt yet">
+            <span>The prompt and its parts will appear here after the next turn in this chat.</span>
           </Empty>
         ) : null
       ) : (
@@ -137,9 +137,9 @@ export function PromptView(props: PromptViewProps) {
         )}
         {props.history.items.length === 0 ? (
           props.history.loading ? (
-            <p class="lre-muted rpe-line">Reading the notices…</p>
+            <Skeleton label="Loading prompt history" />
           ) : props.history.problem === null ? (
-            <p class="rpe-meta">No turn has laid out a prompt yet.</p>
+            <p class="rpe-meta">There are no earlier prompts to show.</p>
           ) : null
         ) : (
           <ul class="rpe-plain lre-stack">

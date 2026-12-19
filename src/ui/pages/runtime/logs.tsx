@@ -2,9 +2,10 @@
 // area, chat, turn and job; a line opens whole with the chat, turn and job it names. The filter is part of the page's
 // address (`runtime/log/job/<id>/area/bootstrap`), so the Jobs page and the Turn page link to the log of one job or turn.
 
+import { wallTime as when } from "../usage/presentation";
 import type { ServiceLog } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Section } from "../../../frontend/components";
-import { clock, counted, when } from "../../words";
+import { counted } from "../../words";
 
 export type LogLevel = ServiceLog["lines"][number]["level"];
 export type LogLine = ServiceLog["lines"][number];
@@ -57,7 +58,7 @@ function Line(props: { line: LogLine; onTurn(chat: string, turn: string): void; 
       <Disclosure
         summary={
           <span class="rpe-log-head">
-            <Badge tone={LEVEL_TONE[line.level]}>{line.level}</Badge> <span class="rpe-meta">{clock(line.at)}</span>
+            <Badge tone={LEVEL_TONE[line.level]}>{line.level}</Badge> <span class="rpe-meta">{when(line.at)}</span>
             {line.area === null ? null : <span class="rpe-meta"> {line.area}</span>} <span class="rpe-log-text">{line.message}</span>
           </span>
         }

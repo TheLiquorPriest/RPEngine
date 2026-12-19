@@ -4,7 +4,7 @@
 
 import type { ExternalEntry, SwitchEntry } from "../../../shared/api";
 import { Badge, Section } from "../../../frontend/components";
-import { when } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 import { allowCommand, type McpSignInActions, McpSignInPanel, NO_MCP_SIGNIN } from "./mcp-signin";
 
 const STATE_WORDS: Readonly<Record<SwitchEntry["state"], string>> = { waiting: "waiting for you", on: "on", off: "off" };

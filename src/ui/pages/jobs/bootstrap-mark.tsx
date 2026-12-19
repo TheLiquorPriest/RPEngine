@@ -3,6 +3,7 @@
 
 import type { JobRow, JobView } from "../../../shared/api";
 import { Badge, Disclosure, Pre } from "../../../frontend/components";
+import { wallTime } from "../usage/presentation";
 import { cut, num } from "../../words";
 
 /** The attachment a bootstrap job is given by name, which marks it as one. */
@@ -16,6 +17,17 @@ export function isBootstrapJob(job: Pick<JobRow, "attach">): boolean {
 /** A job's brief in a list: the start of what it was asked, cut at `chars`; a bootstrap job's, the skill's whole text, by what it is. */
 export function briefLine(job: Pick<JobRow, "attach" | "brief">, chars: number): string {
   return isBootstrapJob(job) ? "the bootstrap skill's text" : cut(job.brief, chars);
+}
+
+/** Keep generated identifiers out of headings, even for imported jobs with an ID in the brief. */
+export function jobLabel(text: string): string {
+  return text.replace(/\b(?:job-)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/gi, "").replace(/\s+/g, " ").trim();
+}
+
+// Inventory rows carry the brief. The open record can also name the start's purpose.
+export function jobTitle(job: JobRow & Pick<JobView, "for">, chars: number): string {
+  const purpose = isBootstrapJob(job) ? "Bootstrap" : jobLabel(job.for ?? "") || jobLabel(job.brief);
+  return `${jobLabel(job.agent) || "Agent"} · ${cut(purpose, chars) || "Background work"} · ${wallTime(job.started)}`;
 }
 
 /** A bootstrap job's mark in the list and, where it has one, the token limit at which it asks. */

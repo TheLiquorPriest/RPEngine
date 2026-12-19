@@ -5,6 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SettingView } from "../../../src/shared/api";
 import { settingsCalls, settingsControl, type SettingsShown } from "../../../src/ui/pages/settings";
+import { linkedProse } from "../../../src/ui/pages/settings/row";
+import { elements } from "../vnodes";
 import { sectionsOf } from "../../../src/ui/pages/settings/model";
 import { hashOf, routeOfHash } from "../../../src/ui/web";
 import { askingClient, settle } from "../asking";
@@ -47,4 +49,12 @@ describe("the Settings page", () => {
     expect(sectionsOf(listed, [stray]).map((s) => [s.title, s.about, s.count])).toEqual([["Other", "Settings no section names yet.", 1]]);
     expect(sectionsOf(listed.slice(0, 1), [stray]).map((s) => [s.title, s.about, s.count])).toEqual([["Other", "Settings no section names yet.", 1]]);
   });
+});
+
+test("inline page references have usable addresses and route an ordinary click inside the shell", () => {
+  const opened: string[] = [];
+  const links = elements(linkedProse("Open Connections, Agents, Files or Storage.", CHAT, page => opened.push(page))).filter(n => n.type === "a");
+  expect(links.map(n => n.props.href)).toEqual(["#/connections", ...["agents", "files", "storage"].map(page => `#/chats/${CHAT}/${page}`)]);
+  for (const link of links) (link.props.onClick as (event: unknown) => void)({ preventDefault() {} });
+  expect(opened).toEqual(["connections", "agents", "files", "storage"]);
 });

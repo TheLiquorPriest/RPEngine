@@ -5,6 +5,7 @@
 // that other providers' terms differ. Below, the press that reads in what was played before each call was kept as a row.
 // One page for both shells: the tables lay themselves out by the room they have (`figures.tsx`).
 
+import { wallTime as when, Skeleton } from "../usage/presentation";
 import { useState } from "preact/hooks";
 import type { CallsSpent, CostBreakdown, UsageReadInReply, UsageReply } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -13,7 +14,7 @@ import { Banner, Button, Empty, PageHeader, Row, Section, Seg } from "../../../f
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
-import { breakdownCostWords, counted, errorWords, num, usageCostWords, usd, when } from "../../words";
+import { breakdownCostWords, counted, errorWords, num, usageCostWords, usd } from "../../words";
 import { type FigureColumn, type FigureRow, Figures } from "./figures";
 import { changeWords, operationWords, partWords, shareWords, WeightsNote } from "./words";
 
@@ -96,7 +97,7 @@ const SPENT_COLUMNS: readonly FigureColumn[] = [
   { id: "cacheRead", head: "Read from cache" },
   { id: "cacheWrite", head: "Written to cache" },
   { id: "output", head: "Out" },
-  { id: "weighted", head: "Weighs" },
+  { id: "weighted", head: "Weighted Tokens" },
   { id: "cost", head: "Cost" },
   { id: "uncachedCost", head: "Uncached" },
   { id: "cachedCost", head: "Cached" },
@@ -114,7 +115,7 @@ function cellCost(cost: CostBreakdown, calls: number): [string, string, string] 
   const atLeast = cost.cutShortCalls > 0 ? "at least " : "";
   const provenance =
     cost.billed.calls > 0 && cost.reckoned.calls > 0
-      ? ` (billed ${usd(cost.billed.total)}, reckoned ${usd(cost.reckoned.total)})`
+      ? ` (billed ${usd(cost.billed.total)}, estimated ${usd(cost.reckoned.total)})`
       : cost.billed.calls > 0
         ? " (billed)"
         : "";
@@ -189,7 +190,7 @@ export function moversWords(rows: readonly { name: string; now: number; before: 
 
 function SpentTable(props: { of: string; first: string; rows: readonly Cut[]; total: CallsSpent; against: boolean }) {
   const { rows, against } = props;
-  const movers = against ? moversWords(rows.map((row) => ({ name: row.name, now: row.spent.weighted, before: row.before?.weighted ?? 0 })), "weighed") : null;
+  const movers = against ? moversWords(rows.map((row) => ({ name: row.name, now: row.spent.weighted, before: row.before?.weighted ?? 0 })), "weighted tokens") : null;
   const figures: FigureRow[] = rows.map((row) => ({
     id: row.key,
     name: row.name,
@@ -313,7 +314,7 @@ function ReadIn(props: { shown: ReadInShown; kept: UsageReply["kept"] | undefine
           </span>
         )}
       </div>
-      {reading ? <p class="lre-muted rpe-line">Reading the kept traces…</p> : null}
+      {reading ? <Skeleton label="Loading saved calls" /> : null}
       {problem === null ? null : (
         <Banner tone="neg" icon="alert" title="They could not be read in">
           <span>{problem}</span>
@@ -341,10 +342,10 @@ export function UsageView(props: UsageViewProps) {
     <div class="lre-stack rpe-page" data-page="usage" aria-busy={props.loading ? "true" : undefined}>
       <PageHeader
         title="Usage"
-        subtitle="Where the money and tokens went: cost, tokens, and what they weigh."
+        subtitle="Compare costs and token use across agents, chats and days."
         actions={
           <Button size="sm" variant="ghost" onClick={props.onAgain}>
-            Read again
+            Refresh
           </Button>
         }
       />
@@ -381,7 +382,7 @@ export function UsageView(props: UsageViewProps) {
         </Banner>
       )}
       {now === null || shown === null ? (
-        props.problem === null ? <p class="lre-muted rpe-line">Reading the usage…</p> : null
+        props.problem === null ? <Skeleton label="Loading usage" /> : null
       ) : (
         <>
           <p class="rpe-meta rpe-line" data-span-words>
@@ -403,7 +404,7 @@ export function UsageView(props: UsageViewProps) {
                   sub={`${num(now.total.cacheRead)} read from the provider's cache and ${num(now.total.cacheWrite)} written to it${now.total.cacheWriteLong === 0 ? "" : ` (${num(now.total.cacheWriteLong)} for its long lifetime)`}, both among them.`}
                 />
                 <Whole of="output" k="Tokens written" now={now.total.output} before={was?.total.output ?? null} {...(now.total.reasoning === 0 ? {} : { sub: `${num(now.total.reasoning)} of them reasoning.` })} />
-                <Whole of="weighted" k="Weighs" now={now.total.weighted} before={was?.total.weighted ?? null} />
+                <Whole of="weighted" k="Weighted Tokens" now={now.total.weighted} before={was?.total.weighted ?? null} />
                 <Row
                   k="Cost"
                   v={
@@ -416,7 +417,7 @@ export function UsageView(props: UsageViewProps) {
                     </span>
                   }
                   sub={[
-                    breakdownCostWords(now.total.cost),
+                    breakdownCostWords(now.total.cost).replaceAll("reckoned", "estimated"),
                     was !== null && now.total.cost.total !== null && was.total.cost.total !== null
                       ? `Against the span before: ${now.total.cost.total - was.total.cost.total >= 0 ? "+" : "−"}${usd(Math.abs(now.total.cost.total - was.total.cost.total))}.`
                       : null,
@@ -432,7 +433,7 @@ export function UsageView(props: UsageViewProps) {
                         {now.embeddings.cost === undefined ? "Unpriced" : usd(now.embeddings.cost.total)}
                       </span>
                     }
-                    sub={`${counted(now.embeddings.calls, "call")} · ${num(now.embeddings.input)} in · ${usageCostWords(now.embeddings)}`}
+                    sub={`${counted(now.embeddings.calls, "call")} · ${num(now.embeddings.input)} in · ${usageCostWords(now.embeddings).replaceAll("reckoned", "estimated")}`}
                   />
                 )}
                 <WeightsNote weights={now.weights} onOpenSetting={props.onOpenSetting} />
@@ -452,7 +453,7 @@ export function UsageView(props: UsageViewProps) {
                 </Section>
               )}
               <Section id="by-day" title="By day">
-                <SpentTable of="days" first="Day" total={now.total} against={false} rows={cutOf(now.byDay, null, (item) => item.day, (item) => item.day)} />
+                <SpentTable of="days" first="Day" total={now.total} against={false} rows={cutOf(now.byDay, null, (item) => item.day, (item) => item.day.replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$2/$3/$1"))} />
               </Section>
             </>
           )}

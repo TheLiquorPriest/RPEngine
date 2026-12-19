@@ -2,6 +2,7 @@
 // runs it and why not (switched off in a `stack.off` list, replaced by a nearer file's hook of its name, waiting for the server's `rpe allow`), its file's text
 // edited and saved as his at a level, and the hook switched off and on in its `stack.off` list. Only the server's command line switches a command on; no page can.
 
+import { Skeleton } from "../usage/presentation";
 import { useState } from "preact/hooks";
 import type { HookEvent, LayerLevel, TreeFileRow, TreeHook } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -137,33 +138,35 @@ export function HooksList(props: { rows: readonly HookRow[]; broken: readonly Tr
           </ul>
         </Banner>
       ))}
-      {rows.length === 0 && !props.loading && props.problem === null && props.broken.length === 0 ? <p class="lre-muted rpe-line" data-hooks-none>No hooks file names a hook.</p> : null}
-      {props.loading && props.rows.length === 0 ? <p class="lre-muted rpe-line">Reading the hooks…</p> : null}
-      <ul class="lre-list" data-hooks>
-        {rows.map((row) => {
-          const standing = hookStanding(row);
-          const open = props.open !== null && props.open.hook === row.hook;
-          return (
-            <li key={`${row.file.path}:${row.hook.name}`} class="lre-listrow">
-              <button type="button" class="lre-listrow-hit" onClick={() => props.onOpen(row)} data-hook-line={row.hook.name} aria-current={open ? "page" : undefined}>
-                <span class="lre-listrow-content">
-                  <span class="lre-listrow-text">
-                    <span class="lre-listrow-title">{row.hook.name}</span>
-                    <span class="lre-listrow-sub">
-                      {HOOK_WORDS[row.hook.on]}
-                      {standing.inForce ? "" : ` · ${standing.words}`}
+      {rows.length === 0 && !props.loading && props.problem === null && props.broken.length === 0 ? <p class="lre-muted rpe-line" data-hooks-none>No hooks configured.</p> : null}
+      {props.loading && props.rows.length === 0 ? <Skeleton label="Loading hooks" /> : null}
+      {rows.length > 0 && (
+        <ul class="lre-list" data-hooks>
+          {rows.map((row) => {
+            const standing = hookStanding(row);
+            const open = props.open !== null && props.open.hook === row.hook;
+            return (
+              <li key={`${row.file.path}:${row.hook.name}`} class="lre-listrow">
+                <button type="button" class="lre-listrow-hit" onClick={() => props.onOpen(row)} data-hook-line={row.hook.name} aria-current={open ? "page" : undefined}>
+                  <span class="lre-listrow-content">
+                    <span class="lre-listrow-text">
+                      <span class="lre-listrow-title">{row.hook.name}</span>
+                      <span class="lre-listrow-sub">
+                        {HOOK_WORDS[row.hook.on]}
+                        {standing.inForce ? "" : ` · ${standing.words}`}
+                      </span>
+                    </span>
+                    <span class="lre-inline">
+                      <Badge>{LEVEL_WORDS[row.file.level]}</Badge>
+                      <Badge tone={standing.inForce ? "pos" : "warn"}>{standing.inForce ? "in force" : row.hook.state === "waiting" ? "waiting" : "not in force"}</Badge>
                     </span>
                   </span>
-                  <span class="lre-inline">
-                    <Badge>{LEVEL_WORDS[row.file.level]}</Badge>
-                    <Badge tone={standing.inForce ? "pos" : "warn"}>{standing.inForce ? "in force" : row.hook.state === "waiting" ? "waiting" : "not in force"}</Badge>
-                  </span>
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {props.stopped ? <p class="rpe-meta">The search for hooks files ran out of its time before it had looked everywhere; some hooks may be missing.</p> : null}
     </Section>
   );
@@ -289,7 +292,7 @@ export function HookOpen(props: { chat: string | null; row: HookRow; onChanged()
         </p>
         {text.problem === null ? null : <p class="rpe-line">{text.problem}</p>}
         {text.value === null ? (
-          text.problem === null ? <p class="lre-muted rpe-line">Reading its file…</p> : null
+          text.problem === null ? <Skeleton label="Loading hook file" /> : null
         ) : whole ? (
           <>
             <textarea class="lre-input rpe-editor" value={shown} spellcheck={false} onInput={(e) => setDraft((e.currentTarget as HTMLTextAreaElement).value)} aria-label="The hooks file" />

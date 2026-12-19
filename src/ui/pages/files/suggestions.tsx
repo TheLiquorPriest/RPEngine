@@ -3,7 +3,7 @@
 
 import type { SuggestionShown } from "../../../shared/api";
 import { Banner, Button, Section } from "../../../frontend/components";
-import { when } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 import type { FilesShown, WriteLevel } from "./model";
 import { SUGGESTION_LEVELS, suggestedLevel } from "./model";
 import { DiffLines, WRITE_WORDS } from "./open";

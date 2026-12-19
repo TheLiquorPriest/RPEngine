@@ -7,15 +7,16 @@
 
 import { describe, expect, test } from "bun:test";
 import { h, render } from "preact";
-import { openPage } from "./kept/dom";
+import { act } from "preact/test-utils";
+import { openPage, PageEvent } from "./kept/dom";
 import type { AgentShown as ListedDefinition, RegisteredTool } from "../../src/shared/api";
 import type { AgentDetailReply, Handed } from "../../src/shared/api";
-import { beforeFirstTurnRows, BeforeFirstTurnSummary, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
+import { CarryReport, beforeFirstTurnRows, BeforeFirstTurnSummary, sortedAgents, toolStanding } from "../../src/ui/pages/agents";
 import { ADD_OWN_WORDS_HINT, ADD_OWN_WORDS_TITLE, AgentWordsView, parseSingleKeyValue, REPLACE_OURS_HINT, REPLACE_OURS_TITLE } from "../../src/ui/pages/agents/form";
 import { HandedView, type HandedViewProps, levelOfPath, reachedFamilies, toolPlaces } from "../../src/ui/pages/agents/handed";
 import { AgentInspectorView, FAMILY_STATE_WORDS, generalRunWords, LAID_STATE_WORDS, RIGHT_LABELS, RIGHT_STATE_WORDS, SKILL_STATE_WORDS, TOOL_STATE_WORDS } from "../../src/ui/pages/agents/inspector";
 import { chosenWrites, fieldWords, levelsWords, profileNameProblem, sourceWords } from "../../src/ui/pages/agents/profiles";
-import { agentGroups } from "../../src/ui/pages/agents/table";
+import { agentGroups, AgentsTable } from "../../src/ui/pages/agents/table";
 import { SettingName } from "../../src/ui/pages/settings/names";
 import { elements, expand, press, type Stand, textOf } from "./vnodes";
 
@@ -337,9 +338,9 @@ describe("what an agent is handed", () => {
   test("its parts in order with their sizes, its tools against what he allows, what its search reaches, the briefing's parts not counted, and its open session", () => {
     const { tree, text, done } = view();
     expect(elements(tree).filter((e) => e.props["data-handed-part"] !== undefined).map((e) => e.props["data-handed-part"])).toEqual(["agents/arbiter", "prompts/reply-contract", "workflows/swipe"]);
-    expect(text).toContain("Before it does anything it is handed 2,400 tokens");
+    expect(text).toContain("2,400 tokens (1,200 prompt · 1,200 tools)");
     expect(text).toContain("3,200 characters, 1,000 tokens");
-    expect(text).toContain("200 over");
+    expect(text).toContain("Tools over budget (+200 tokens)");
     expect(text).toContain("ledger_add ledger not registered");
     expect(text).toContain("it reaches the rest of dice (1), map (1).");
     expect(text).toContain("Out of its reach: inbox.");
@@ -363,10 +364,10 @@ describe("what an agent is handed", () => {
     });
     const under = view({ handed: { ...HANDED, tools: tools(1000) } });
     expect(under.text).toContain("Its list whole: 3 tools, 1,200 tokens, all of it sent with every call.");
-    expect(under.text).toContain("The tools that write the reply (write_reply, reply_release), 500 tokens, do not count against your mark, since every lead holds them; the rest counts: 700 of the 1,000 you allow");
+    expect(under.text).toContain("Reply tools (write_reply, reply_release) are excluded from the budget (500 tokens). Tool budget: 700 / 1,000 tokens");
     expect(under.text).not.toContain(" over");
     const past = view({ handed: { ...HANDED, tools: tools(600) } });
-    expect(past.text).toContain("100 over");
+    expect(past.text).toContain("Tools over budget (+100 tokens)");
   });
 
   test("a prompt part and a tool's description are offered as his own; another part is not", () => {
@@ -394,4 +395,35 @@ describe("what an agent is handed", () => {
     expect([levelOfPath("tools/roll.md"), levelOfPath("@global/.tools/roll.md")]).toEqual(["chat", "global"]);
     expect(reachedFamilies(listed("x", { tools: ["roll"] }), REGISTERED)).toEqual([]);
   });
+});
+
+test("the carry report opens on request and bulk edits only appear with a selection", async () => {
+  const page = openPage();
+  const root = page.document.body;
+  const mount = root as unknown as HTMLElement;
+  try {
+    const diffs = Array.from({ length: 65 }, (_, id) => ({ id, chat: null, at: 123, agent: "guide", key: "tools", scenario: "Opening", before: ["lookup"], now: ["roll"], seen: false }));
+    await act(() => render(h(CarryReport, { report: { chat: null, diffs } }), mount));
+    expect(root.textContent).toContain("Update carry report: 65 items · View details");
+    expect(root.querySelector("li")).toBeNull();
+    await act(() => root.querySelector("button")!.click());
+    expect(root.querySelectorAll("li")).toHaveLength(65);
+    await act(() => root.querySelectorAll("button")[1]!.click());
+    expect(root.textContent).toBe("");
+    const row = { agent: "guide", total: 12450, opening: 9893, tools: 2557, held: 2200 };
+    await act(() => render(h(AgentsTable, { agents: [listed("guide")], chat: null, settings: [], connections: [], open: null, waits: () => null,
+      handed: { most: 2000, rows: new Map([["guide", row]]) }, onOpen() {}, onWrite: async () => [] }), mount));
+    expect(root.textContent).toContain("12,450 tokens (9,893 prompt · 2,557 tools)");
+    expect(root.textContent).toContain("Tool budget: 2,200 / 2,000 tokens");
+    expect(root.textContent).toContain("Tools over budget (+200 tokens)");
+    const choose = () => act(() => void root.querySelector("[data-agent-row] input")!.dispatchEvent(new PageEvent("change")));
+    expect(root.querySelector("[data-bulk]")).toBeNull();
+    await choose();
+    expect(root.querySelector("[data-bulk]")).not.toBeNull();
+    await choose();
+    expect(root.querySelector("[data-bulk]")).toBeNull();
+  } finally {
+    await act(() => render(null, mount));
+    page.close();
+  }
 });

@@ -7,7 +7,8 @@
 import type { LayerLevel, ApplyNowReply, DiffRow, FilePinAsk, FileSplitReply, FileSplitsReply, FileSwitchAsk, FilePins, FileUpdate, FileUpdateApplied, FileUpdateHow, FileUpdatesApplyAllReply, FileUpdatesReply, FileVersionRow, FileVersionsReply, FileWrittenReply, MovedSettings, MoveProblem, SettledFile, StackReply, SuggestionAcceptedReply, SuggestionDismissedReply, SuggestionsReply, SuggestionShown, TreeDiffReply, TreeFileReply, TreeFileRow, TreeListed, TreeListedReply, VersionedFilesReply, WholeFileSplitPreview, WholeFileSplitResult } from "../../../shared/api";
 import { RpeError, type RpeClient } from "../../client";
 import { filesUpdatesOf, inViewOf, updateKey } from "../../updates";
-import { bytesWords, errorWords, when } from "../../words";
+import { bytesWords, errorWords } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 
 export type { DiffRow };
 
@@ -41,6 +42,7 @@ export function folderOf(path: string): string {
 export interface FilesCalls {
   /** The chat the calls are for; null: the shipped level and yours alone. */
   readonly chat: string | null;
+  agents(): Promise<string[]>;
   /** One folder's entries a page at a time, or (with `search`) every level searched by name and by text. */
   folder(folder: string, search: string | null, after: string | undefined, limit: number): Promise<TreeListedReply>;
   /** A piece of a file: `length` bytes from byte `offset`. */
@@ -94,6 +96,7 @@ export function filesCalls(client: Pick<RpeClient, "call"> & Partial<Pick<RpeCli
   const body = chat === null ? {} : { chat };
   return {
     chat,
+    agents: async () => (await client.call("GET /api/v1/agents", {}, { query })).agents.map(a => a.name).sort(),
     folder: (folder, search, after, limit) => client.call("GET /api/v1/files-list", {}, { query: { ...query, ...(search === null ? { folder } : { search }), limit, ...(after === undefined ? {} : { after }) } }),
     read: (path, offset, length) => client.call("GET /api/v1/files/*", { "*": path }, { query: { ...query, offset, length } }),
     diff: (path) => client.call("GET /api/v1/files-diff/*", { "*": path }, { query }),
@@ -170,14 +173,22 @@ export function bodySize(level: WriteLevel, text: string, chat: string | null): 
   return new TextEncoder().encode(JSON.stringify({ level, text, ...(chat === null ? {} : { chat }) })).length;
 }
 
-/** A file's text read whole: its pieces, one after another, from the first. */
-export async function readWhole(calls: Pick<FilesCalls, "read">, path: string, piece: number): Promise<string> {
-  let text = "";
-  for (let from = 0; ; ) {
-    const got = await calls.read(path, from, piece);
-    text += got.text;
-    if (got.more !== true) return text;
-    from = got.to ?? from + piece;
+/** Read one revision only. The bytes route decodes each range separately, so retry a split UTF-8 character from its first byte. */
+export async function readWhole(calls: Pick<FilesCalls, "read">, path: string, piece: number, preview?: TreeFileReply, current = () => true): Promise<string> {
+  const first = preview ?? await calls.read(path, 0, piece);
+  const parts: string[] = [];
+  let from = 0, page = first, retrying = false;
+  while (true) {
+    if (!current() || page.hash !== first.hash || (page.from ?? from) !== from) throw new Error("This file changed. Reopen it to refresh the preview.");
+    if (!page.more) return parts.join("") + page.text;
+    const split = page.text.endsWith("\uFFFD");
+    const text = split ? page.text.slice(0, -1) : page.text;
+    const to = split ? from + new TextEncoder().encode(text).length : page.to;
+    if (to === undefined || to < from || (to === from && (!split || retrying))) throw new Error("The next part of the file could not be read.");
+    parts.push(text);
+    retrying = to === from;
+    page = await calls.read(path, to, retrying ? Math.max(4, piece) : piece);
+    from = to;
   }
 }
 
@@ -528,7 +539,7 @@ export function afterOf(lines: readonly DiffRow[]): string {
 
 /**
  * The page's state over its calls: the folder and the open suggestions at once, and again after each change RPE
- * makes; each file opened as a tab, a piece at a time (a file he can change is read to its end, so the editor holds all of it). A
+ * makes; each file opened as a tab, a piece at a time (the full file is loaded on request before editing). A
  * tab's answer that comes after it was closed is let go, and so is all that comes back once `stop()` is called (the page has
  * left, or moved to another chat). His own files that stand behind shipped files an update changed are read with them, and again
  * after each change; `elsewhere` is told of one whose merge is to be settled and that another chat's view holds, so the page goes there.
@@ -586,14 +597,7 @@ export function filesControl(
       (error: unknown) => show({ ...shown, suggestions: { ...shown.suggestions, problem: errorWords(error) } }),
     );
   };
-  const readAgents = (): void => {
-    // The definitions of each level the view holds, merged by name: the shipped and the global level keep theirs in `.agents`, a character's and a chat's in `agents`. A chat's two stand only with a chat open; one with no folder yet is read as empty.
-    const levels = ["@shipped/.agents", "@global/.agents", ...(calls.chat === null ? [] : ["@character/agents", "agents"])];
-    Promise.all(levels.map((folder) => calls.folder(folder, null, undefined, 1000).then((got) => got.items, () => [] as TreeListed[]))).then((lists) => {
-      const names = lists.flat().flatMap((item) => (item.entry?.item?.startsWith("agents/") === true ? [item.entry.item.slice("agents/".length)] : []));
-      show({ ...shown, agents: [...new Set(names)].sort() });
-    });
-  };
+  let agentsRequested = false;
   /** Reads a folder opened in place: its first page, or the page after `after`. What it held stays while it is read. */
   const readTree = (path: string, after: string | undefined): void => {
     const held = shown.tree[path];
@@ -644,31 +648,25 @@ export function filesControl(
     if (shown.versioned !== null) readVersioned();
     if (shown.updates.files !== null) readUpdates();
   };
-  /** Reads the next piece of the tab's file and puts it behind what is read; whether it was read. */
-  const pieceOf = async (id: number): Promise<boolean> => {
-    const now = tabOf(id);
-    if (now === undefined || now.file === null || now.piece || now.file.more !== true) return false;
-    const from = now.file.to ?? 0;
-    change(id, () => ({ piece: true }));
+  /** Keep the preview read-only until the whole file is ready, and update the editor just once. */
+  const readOn = async (id: number): Promise<void> => {
+    const tab = tabOf(id);
+    if (!tab?.file?.more || tab.piece) return;
+    const current = () => alive && tabOf(id)?.file === tab.file;
+    change(id, () => ({ piece: true, problem: null }));
     try {
-      const next = await calls.read(now.path, from, limits().bytes);
-      change(id, (held) => {
-        const file = held.file === null ? next : { ...held.file, text: held.file.text + next.text, to: next.to, more: next.more };
-        // Nothing of his is in the editor before the file has been read to its end: it is shown read only until then.
-        return { piece: false, file, draft: { ...held.draft, text: file.text }, saved: file.text, revision: held.revision + 1 };
-      });
-      return true;
+      const text = await readWhole(calls, tab.path, limits().bytes, tab.file, current);
+      const file = { ...tab.file, text, to: tab.file.bytes, more: false };
+      change(id, held => ({ piece: false, file, draft: { ...held.draft, text }, saved: text, revision: held.revision + 1 }));
     } catch (error) {
-      change(id, () => ({ piece: false, problem: errorWords(error) }));
-      return false;
+      change(id, () => ({ piece: false, problem: current() ? errorWords(error) : null }));
     }
   };
-  const changeable = (file: TreeFileReply): boolean => file.editable || file.level === "shipped";
-  /** The pieces of a file he can change are read on until the file is whole, so that the editor holds all of it. */
-  const readOn = async (id: number): Promise<void> => {
-    for (let held = tabOf(id)?.file; held != null && held.more === true && changeable(held); held = tabOf(id)?.file) if (!(await pieceOf(id))) return;
-  };
   const openFile = (path: string, folder: boolean): void => {
+    if (!agentsRequested) {
+      agentsRequested = true;
+      calls.agents().then(agents => show({ ...shown, agents }), () => show({ ...shown, agents: [] }));
+    }
     if (folder && folderOf(path) !== shown.browse.folder && shown.browse.search === "") read(folderOf(path), "", undefined);
     const held = shown.tabs.find((t) => t.path === path);
     if (held !== undefined) {
@@ -684,7 +682,6 @@ export function filesControl(
     calls.read(path, 0, limits().bytes).then(
       (file) => {
         change(id, (now) => ({ file, draft: { ...now.draft, text: file.text }, saved: file.text, hash: file.hash, revision: now.revision + 1 }));
-        void readOn(id);
       },
       (error: unknown) => change(id, () => ({ problem: errorWords(error) })),
     );
@@ -846,7 +843,6 @@ export function filesControl(
   };
   read(start.search === undefined ? start.folder : "", start.search ?? "", undefined);
   readSuggestions();
-  readAgents();
   calls.bodyLimit().then((limit) => show({ ...shown, uploadLimit: limit }));
   if (start.updates === true) updates({ viewing: true });
   readUpdates();
@@ -886,7 +882,7 @@ export function filesControl(
     keepOpen: () => show({ ...shown, closing: null }),
     piece() {
       const now = active();
-      if (now !== null) void pieceOf(now.id);
+      if (now !== null) void readOn(now.id);
     },
     mode(mode) {
       const now = active();
@@ -899,7 +895,7 @@ export function filesControl(
     },
     save() {
       const now = active();
-      if (now !== null) saveTab(now.id, now.draft.text, now.hash ?? undefined);
+      if (now?.file && !now.file.more) saveTab(now.id, now.draft.text, now.hash ?? undefined);
     },
     keepMine() {
       const now = active();

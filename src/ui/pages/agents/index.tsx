@@ -7,7 +7,7 @@
 // (`agents/~skills`): how each skill stands before each agent, changed in place or for a row, a column or the agents chosen at once.
 
 import type { AgentShown as ListedDefinition } from "../../../shared/api";
-import type { FileUpdate, WholeFileSplitPreview } from "../../../shared/api";
+import type { CarryReportReply, FileUpdate, WholeFileSplitPreview } from "../../../shared/api";
 import { useState } from "preact/hooks";
 import { useApp } from "../../app";
 import { Banner, Button, Empty, PageHeader, Section } from "../../../frontend/components";
@@ -15,7 +15,8 @@ import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
 import { useSelect } from "../../store";
 import { inViewOf, UPDATES_VIEW, updatesWatch } from "../../updates";
-import { errorWords } from "../../words";
+import { Skeleton } from "../usage/presentation";
+import { counted, errorWords } from "../../words";
 import { WholeFileSplitItem } from "../files/updates";
 import { useSettings } from "../settings";
 import { AgentOpen } from "./open";
@@ -163,17 +164,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
           <span>{agents.problem}</span>
         </Banner>
       )}
-      {carryReport.value === null || carryReport.value.diffs.length === 0 ? null : (
-        <Banner tone="warn" icon="alert" title={`The update moved your settings for each agent into that agent's own files. ${carryReport.value.diffs.length} did not come out the same.`}>
-          <ul class="rpe-plain lre-stack" data-carry-report>
-            {carryReport.value.diffs.map((d) => (
-              <li key={d.id} class="rpe-line">
-                {`${d.agent}, ${d.scenario}: ${d.key} was ${carryValueWords(d.before)} and is now ${carryValueWords(d.now)}.`}
-              </li>
-            ))}
-          </ul>
-        </Banner>
-      )}
+      {carryReport.value?.chat === chat && carryReport.value.diffs.length ? <CarryReport report={carryReport.value} /> : null}
       {skillsOpen ? (
         <AgentSkills
           chat={chat}
@@ -199,7 +190,7 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
       ) : (
         <div class="rpe-files-split" data-open={open === null ? "no" : "yes"}>
           <div class="rpe-files-browser lre-stack">
-            {list.length === 0 && !agents.loading && agents.problem === null ? (
+            {agents.value === null ? (agents.problem ? null : <Skeleton label="Loading agents" />) : list.length === 0 ? (
               <Empty icon="user" title="No definition">
                 <span>No agent definition is in force.</span>
               </Empty>
@@ -226,7 +217,6 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
                 />
               </>
             )}
-            {agents.loading && agents.value === null ? <p class="lre-muted rpe-line">Reading the definitions…</p> : null}
           </div>
           {name === null ? null : (
             <div class="lre-stack rpe-open-session">
@@ -317,3 +307,38 @@ export function AgentsPage(props: { chat: string | null; at: readonly string[] |
 }
 
 export const entry: PageEntry = { id: "agents", title: "Agents", icon: "users", shells: ["web", "drawer"], needsChat: false, withChat: true, often: false, order: 57, render: (route) => <AgentsPage chat={route.chat ?? null} at={route.at} /> };
+
+// Dismiss only this update in this tab. A new report must still be visible.
+export function CarryReport({ report }: { report: CarryReportReply }) {
+  const { chat, diffs } = report;
+  const id = JSON.stringify(["rpe.carry", chat, diffs[0]?.at, diffs[0]?.id, diffs.length]);
+  const [dismissed, setDismissed] = useState<string>();
+  const [expanded, setExpanded] = useState<string>();
+  try {
+    if (sessionStorage.getItem(id)) return null;
+  } catch { /* Storage can be unavailable inside the drawer. */ }
+  if (!diffs.length || dismissed === id) return null;
+  const open = expanded === id;
+  return (
+    <div data-carry-report class="lre-stack">
+      <div class="lre-inline" style={{ borderRadius: "1rem", background: "var(--lre-accent-soft)", width: "fit-content", maxWidth: "100%" }}>
+        <button type="button" class="lre-btn ghost small" style={{ fontSize: "var(--lre-fs-sm)", paddingInline: "0.5rem" }} aria-expanded={open} onClick={() => setExpanded(open ? undefined : id)}>
+          {`Update carry report: ${counted(diffs.length, "item")} · ${open ? "Hide details" : "View details"}`}
+        </button>
+        <button type="button" class="lre-btn ghost small" aria-label="Dismiss update carry report for this session" onClick={() => {
+          setDismissed(id);
+          try { sessionStorage.setItem(id, "1"); } catch { /* Keep the in-memory dismissal. */ }
+        }}>×</button>
+      </div>
+      {open ? (
+        <ul class="rpe-plain lre-stack" style={{ maxHeight: "40vh", overflow: "auto", overflowWrap: "anywhere" }}>
+          {diffs.map((d) => (
+            <li key={d.id} class="rpe-line">
+              {`${d.agent}, ${d.scenario}: ${d.key} was ${carryValueWords(d.before)} and is now ${carryValueWords(d.now)}.`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

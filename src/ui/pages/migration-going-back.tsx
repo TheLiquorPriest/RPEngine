@@ -5,6 +5,7 @@
 // press that removes that book and its attachments: what the press will remove is shown before, what it removed after. The
 // regex scripts are never offered.
 
+import { Skeleton, wallTime } from "./usage/presentation";
 import { useState } from "preact/hooks";
 import type { EngineBookRemoved, EngineBookShown, JsonValue } from "../../shared/api";
 import { useApp } from "../app";
@@ -27,6 +28,15 @@ function leftWords(left: JsonValue | null): string[] {
   ];
   if (scheduler !== null && typeof scheduler === "object" && !Array.isArray(scheduler)) lines.push(`${counted(typeof scheduler.listed === "number" ? scheduler.listed : 0, "origin")} on the scheduler's exclusions, ${typeof scheduler.engine === "number" ? scheduler.engine : 0} of them the engine's address`);
   return lines;
+}
+
+// The original diagnostic stays in the saved report. The page can show the
+// user what needs attention without exposing a query, a stack or a database path.
+export function migrationWords(text: string): string {
+  if (/\b(?:sqlite\w*|postgres\w*|initdb|pg_\w+|sql(?:state)?|psql|[\w.-]+\.db(?:-wal|-shm)?)\b|\b(?:select .*? from|insert into|alter table|create table|delete from|update \S+ set)\b/i.test(text)) {
+    return "A database step needs review.";
+  }
+  return text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g, wallTime);
 }
 
 function BookLine(props: { book: EngineBookShown; done: EngineBookRemoved | null; onRemoved: (done: EngineBookRemoved) => void }) {
@@ -59,7 +69,7 @@ function BookLine(props: { book: EngineBookShown; done: EngineBookRemoved | null
       {b.chats.length === 0 ? null : <p class="rpe-meta">{b.chats.map((c) => c.name).join(", ")}</p>}
       {d !== null ? (
         <p class="rpe-line" data-removed={d.removed ? "true" : "false"}>
-          {d.removed ? `Removed, and taken out of ${counted(d.detached.length, "chat")}.` : d.failed === null ? `Lumiverse holds it no longer; taken out of ${counted(d.detached.length, "chat")}.` : `Not removed: ${d.failed}. Taken out of ${counted(d.detached.length, "chat")} before it stopped; press again to finish.`}
+          {d.removed ? `Removed, and taken out of ${counted(d.detached.length, "chat")}.` : d.failed === null ? `Lumiverse holds it no longer; taken out of ${counted(d.detached.length, "chat")}.` : `Not removed: ${migrationWords(d.failed)}. Taken out of ${counted(d.detached.length, "chat")} before it stopped; press again to finish.`}
         </p>
       ) : null}
       {d?.removed === true ? null : asking ? (
@@ -82,7 +92,7 @@ function BookLine(props: { book: EngineBookShown; done: EngineBookRemoved | null
           Remove this book…
         </Button>
       )}
-      {problem === null ? null : <p class="lre-muted rpe-line">{problem}</p>}
+      {problem === null ? null : <p class="lre-muted rpe-line">{migrationWords(problem)}</p>}
     </li>
   );
 }
@@ -97,10 +107,10 @@ export function GoingBack() {
   const shown = read.value;
   if (shown === null) {
     return read.problem === null ? (
-      <p class="lre-muted rpe-line">Reading going back…</p>
+      <Skeleton label="Loading recovery steps" />
     ) : (
       <Banner tone="neg" icon="alert" title="Going back could not be read">
-        <span>{read.problem}</span>
+        <span>{migrationWords(read.problem)}</span>
       </Banner>
     );
   }
@@ -122,14 +132,15 @@ export function GoingBack() {
   const left = leftWords(shown.lumiverse);
   return (
     <div class="lre-stack" data-going-back="true">
+      {!shown.steps.length && <p class="rpe-meta">No recovery steps are listed.</p>}
       <ul class="lre-stack rpe-plain">
         {shown.steps.map((step, i) => (
           <li key={i} class="rpe-line">
-            {step}
+            {migrationWords(step)}
           </li>
         ))}
       </ul>
-      <p class="rpe-meta">The permissions the previous build asks for, to approve again ({shown.permissions.length}):</p>
+      <p class="rpe-meta">{shown.permissions.length ? `Permissions to approve again (${shown.permissions.length})` : "No permissions to approve again."}</p>
       <ul class="rpe-files" data-permissions="true">
         {shown.permissions.map((p) => (
           <li key={p}>
@@ -149,7 +160,7 @@ export function GoingBack() {
       )}
       {shown.said !== null ? (
         <p class="rpe-line" data-said="true">
-          You said you will not go back ({new Date(shown.said).toLocaleString()}). Going back's steps still hold; what you remove below is gone from Lumiverse.
+          You said you will not go back ({wallTime(shown.said)}). Going back's steps still hold; what you remove below is gone from Lumiverse.
         </p>
       ) : asking ? (
         <div class="lre-stack" data-confirm="true">
@@ -168,7 +179,7 @@ export function GoingBack() {
           I will not go back…
         </Button>
       )}
-      {problem === null ? null : <p class="lre-muted rpe-line">{problem}</p>}
+      {problem === null ? null : <p class="lre-muted rpe-line">{migrationWords(problem)}</p>}
       {shown.said === null ? null : shown.books === null ? (
         <p class="lre-muted rpe-line">{shown.booksWhy ?? "No engine book is listed."}</p>
       ) : shown.books.length === 0 ? (

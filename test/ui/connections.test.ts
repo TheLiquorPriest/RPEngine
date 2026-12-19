@@ -94,6 +94,7 @@ describe("the Connections page", () => {
   test("removing asks first, and RPE's refusal is shown in its words, in the form when one is open", () => {
     const listed = view();
     const removes = elements(listed.tree).filter((e) => e.type === "button" && textOf(e.props.children) === "Remove");
+    expect(removes[1]?.props.class).toContain("danger");
     (removes[1]?.props.onClick as () => void)();
     expect(listed.asked).toEqual([{ kind: "remove", id: "c-studio" }]);
     const asking = view({ action: { kind: "remove", id: "c-studio" } });
@@ -108,13 +109,13 @@ describe("the Connections page", () => {
 
   test("each connection shows its model's limits and where each comes from; a test says how long it took and which model answered, or the provider's words", async () => {
     const listed = view();
-    expect(textOf(elements(listed.tree).find((e) => e.props["data-limits"] === "c-flash")?.props.children)).toBe("Context window: 64,000 tokens, yours · Longest reply: 8,192 tokens, as pi lists it · Audio: not said, so it is sent · Video: not said, so it is sent.");
-    expect(textOf(elements(listed.tree).find((e) => e.props["data-limits"] === "c-studio")?.props.children)).toBe("Context window: not known · Longest reply: not known · Audio: not said, so it is sent · Video: not said, so it is sent.");
+    expect(textOf(elements(listed.tree).find((e) => e.props["data-limits"] === "c-flash")?.props.children)).toBe("Context window: 64,000 tokens, yours · Longest reply: 8,192 tokens, as pi lists it · Audio: Default (sent) · Video: Default (sent).");
+    expect(textOf(elements(listed.tree).find((e) => e.props["data-limits"] === "c-studio")?.props.children)).toBe("Context window: not known · Longest reply: not known · Audio: Default (sent) · Video: Default (sent).");
     const flash = elements(listed.tree).find((e) => e.props["data-connection"] === "c-flash");
     press(flash, "Test it");
     expect(listed.asked).toEqual([{ test: "c-flash" }]);
     const answered = view({ tests: { "c-flash": { busy: false, tested: { ok: true, ms: 840, model: "deepseek-v4-flash", limits: { contextWindow: { tokens: 128_000, from: "pi" }, maxTokens: null, pictures: null, audio: null, video: null, cost: null, asked: ["maxTokens", "pictures"] } }, problem: null } } });
-    expect(answered.text).toContain(`It answered in ${duration(840)}, as deepseek-v4-flash. Context window: 128,000 tokens, as pi lists it · Longest reply: not known · Audio: not said, so it is sent · Video: not said, so it is sent.`);
+    expect(answered.text).toContain(`It answered in ${duration(840)}, as deepseek-v4-flash. Context window: 128,000 tokens, as pi lists it · Longest reply: not known · Audio: Default (sent) · Video: Default (sent).`);
     const refused = view({ tests: { "c-studio": { busy: false, tested: { ok: false, ms: 120, error: "401: the key (the key) is not valid.", limits: null }, problem: null } } });
     expect(banners(refused.tree)).toEqual([{ title: "It did not answer", text: `It did not answer401: the key (the key) is not valid. (${duration(120)})` }]);
     // The test calls its route for the connection; RPE's own refusal is said in its words.
@@ -163,7 +164,7 @@ describe("the Connections page", () => {
   test("limits that could not be read say why, apart from limits nobody knows", () => {
     const unread = view({ list: { ...LIST, connections: [{ ...KEYED, limitsInForce: null, limitsProblem: "The model catalogue could not be read: its file is not JSON." }] } });
     expect(textOf(elements(unread.tree).find((e) => e.props["data-limits"] === "c-flash")?.props.children)).toBe("Its limits could not be read: The model catalogue could not be read: its file is not JSON.");
-    expect(limitsWords(null)).toBe("Context window: not known · Longest reply: not known · Audio: not said, so it is sent · Video: not said, so it is sent");
+    expect(limitsWords(null)).toBe("Context window: not known · Longest reply: not known · Audio: Default (sent) · Video: Default (sent)");
   });
 
   test("the form shows and saves retries, message threads and serial tools, and the model's figures he enters", () => {
@@ -460,4 +461,13 @@ describe("a connection that signs in", () => {
     expect(elements(formView.tree).some((e) => e.type === "button" && textOf(e.props.children) === "Clear price override")).toBe(true);
     expect(formView.text).not.toMatch(/draws?\s+pictures|picture\s+size/i);
   });
+});
+
+test("the reply format choices and test keep their distinct operations", () => {
+  const actions: string[] = [];
+  const page = view({ tags: { states: {}, onCheck: id => actions.push(id), onForm: (id, form) => actions.push(id + "/" + form) } });
+  const panel = elements(page.tree).find(e => e.props["data-tag-check"] === KEYED.id);
+  expect(textOf(panel?.props.children)).toContain("Reply Format: Streaming Tags vs. Two-Step");
+  for (const label of ["Test Format", "Streaming Tags", "Two-Step"]) press(panel, label);
+  expect(actions).toEqual(["c-flash", "c-flash/tags", "c-flash/two-step"]);
 });

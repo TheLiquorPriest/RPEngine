@@ -192,21 +192,25 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
     const opened = browser.tree[item.path];
     return (
       <li class="rpe-file" data-folder={item.path}>
-        <div class="lre-inline rpe-wrap">
+        <div class="lre-inline" style={{ flexWrap: "nowrap" }}>
           <Button size="sm" variant="ghost" title={opened === undefined ? "Show what is in it" : "Shut it"} onClick={() => browser.onExpand(item.path)}>
             {opened === undefined ? "▸" : "▾"}
           </Button>
-          <Button size="sm" variant="ghost" onClick={() => browser.onFolder(item.path)}>
-            {`${item.path.startsWith("@") && !item.path.includes("/") ? crumbWords(item.path) : item.name}/`}
-          </Button>
-          <Badge>{LEVEL_WORDS[item.level]}</Badge>
-          {item.path === "workspace" ? <Badge tone="accent">lasting workspace</Badge> : null}
-          {deletable(item) ? (
-            <Button size="sm" variant="ghost" title={`Delete ${item.path}`} onClick={() => browser.onRemoveFolder(item.path, false)}>
-              Delete
+          <div class="lre-inline rpe-wrap" style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>
+            <Button size="sm" variant="ghost" onClick={() => browser.onFolder(item.path)}>
+              {`${LEVEL_OF[item.path] ? crumbWords(item.path) : item.name}/`}
             </Button>
-          ) : null}
-          {toggle}
+            {LEVEL_OF[item.path] ? null : <Badge>{LEVEL_WORDS[item.level]}</Badge>}
+            {item.path === "workspace" ? <Badge tone="accent">lasting workspace</Badge> : null}
+          </div>
+          <span class="lre-inline" data-row-actions style={{ flexShrink: 0, flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+            {deletable(item) ? (
+              <Button size="sm" variant="ghost" title={`Delete ${item.path}`} onClick={() => browser.onRemoveFolder(item.path, false)}>
+                Delete
+              </Button>
+            ) : null}
+            {toggle}
+          </span>
         </div>
         {note === null ? null : <p class="rpe-meta" data-explains={item.path}>{note}</p>}
         {rowPanel}
@@ -233,28 +237,26 @@ function Entry(props: { item: TreeListed; unread: boolean; browser: BrowserProps
   const kind = entry === null ? null : fileKindOf(item.path, entry);
   return (
     <li class="rpe-file" data-file={item.path}>
-      <div class="lre-inline rpe-wrap">
-        {database !== null ? (
-          <span class="rpe-strong">{item.name}</span>
-        ) : (
-          <Button size="sm" variant="ghost" current={browser.openPath === item.path} onClick={() => browser.onOpen(item.path)}>
-            {item.name}
-          </Button>
-        )}
-        {kind === null ? null : <Badge {...(kind.about === null ? {} : { title: kind.about })}>{kind.words}</Badge>}
-        {wordingOf === null ? null : <Badge>for {wordingOf}</Badge>}
-        {standing === null || database !== null ? null : <Badge tone={standing.tone}>{standing.words}</Badge>}
-        {entry === null || entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
-        {entry === null ? null : <span class="rpe-meta">{bytesWords(entry.bytes)}</span>}
-        {database === null ? null : (
-          <>
-            <span class="rpe-meta" data-database>read on the Sessions page</span>
-            <Button size="sm" variant="ghost" onClick={() => browser.onSessions(database)}>
-              The session
+      <div class="lre-inline" style={{ flexWrap: "nowrap" }}>
+        <div class="lre-inline rpe-wrap" style={{ minWidth: 0, flex: 1, overflowWrap: "anywhere" }}>
+          {database !== null ? (
+            <span class="rpe-strong">{item.name}</span>
+          ) : (
+            <Button size="sm" variant="ghost" current={browser.openPath === item.path} onClick={() => browser.onOpen(item.path)}>
+              {item.name}
             </Button>
-          </>
-        )}
-        {toggle}
+          )}
+          {kind === null ? null : <Badge {...(kind.about === null ? {} : { title: kind.about })}>{kind.words}</Badge>}
+          {wordingOf === null ? null : <Badge>for {wordingOf}</Badge>}
+          {standing === null || database !== null ? null : <Badge tone={standing.tone}>{standing.words}</Badge>}
+          {entry === null || entry.defaultChanged === null ? null : <Badge tone="warn">the default changed</Badge>}
+          {entry === null ? null : <span class="rpe-meta">{bytesWords(entry.bytes)}</span>}
+          {database !== null && <span class="rpe-meta" data-database>read on the Sessions page</span>}
+        </div>
+        <span class="lre-inline" data-row-actions style={{ flexShrink: 0, flexWrap: "nowrap", whiteSpace: "nowrap" }}>
+          {database !== null && <Button size="sm" variant="ghost" onClick={() => browser.onSessions(database)}>The session</Button>}
+          {toggle}
+        </span>
       </div>
       {rowPanel}
     </li>

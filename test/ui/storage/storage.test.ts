@@ -2,8 +2,12 @@
 // time, and a prune told first: the dry run says what would go, and the prune takes exactly that plan.
 
 import { describe, expect, test } from "bun:test";
-import { h } from "preact";
-import type { ChatKeepingReply, SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { AppContext, type UiApp } from "../../../src/ui/app";
+import { openPage } from "../kept/dom";
+import { DatabasePanel, DatabaseView } from "../../../src/ui/pages/storage/database";
+import type { StorageStatus, ChatKeepingReply, SettingView, StorageKindsReply, StoragePruneReply, StorageReply } from "../../../src/shared/api";
 import { NO_STORAGE, StorageView, type StorageViewProps, storageCalls, storageControl, type StorageShown } from "../../../src/ui/pages/storage";
 import { askingClient, settle } from "../asking";
 import { elements, expand, press, textOf } from "../vnodes";
@@ -115,7 +119,7 @@ describe("the Storage page", () => {
     control.askBackup();
     asked.find((a) => a.key === "GET /api/v1/backups/next")?.answer({ name: "rpe-backup-20261117T120000Z.tar", database: 5_000_000, files: 40, bytes: 120_000, skipped: [] });
     await settle();
-    expect(view({ making: last.making }).text).toContain("This would make one archive, rpe-backup-20261117T120000Z.tar, in the backups folder: the database (up to");
+    expect(view({ making: last.making }).text).toContain("This would make one archive, rpe-backup-20261117T120000Z.tar, in the backups folder: the database and");
     expect(view({ making: last.making }).text).toContain("40 files of the tree");
     control.makeBackup();
     asked.find((a) => a.key === "POST /api/v1/backups")?.answer({ name: "rpe-backup-20261117T120000Z.tar", path: "/data/backups/rpe-backup-20261117T120000Z.tar", bytes: 4_000_000, files: 40, sha256: "ab", skipped: [] });
@@ -238,4 +242,56 @@ describe("the Storage page", () => {
     press(page.tree, "Prune carried earlier databases");
     expect(page.calls).toEqual(["compact:c1", "prune:earlier-stores"]);
   });
+});
+
+test("Storage and Runtime show database health, size and import counts without diagnostics", () => {
+  const receipt = { sourceKind: "rpe", sourcePath: "old-private-path", sourceSha256: "hash", sourceBytes: 888, elapsedMs: 9, importedAt: 1765502400000, status: "imported", counts: { chat: 3, turn: 8750, job: 8 }, warnings: ["pg_stat"] };
+  let backups = 0;
+  const panel = (mode: StorageStatus["mode"], status: StorageStatus["status"], imports = [receipt]) =>
+    expand(h(DatabaseView, { status: { mode, status, imports, message: "initdb SELECT", database: "pg_internal", transport: "tcp" },
+      failed: false, bytes: 1048576, sizeFailed: false, onRefresh() {}, onBackup() { backups++; } }));
+  const local = panel("local", "healthy");
+  const text = textOf(local);
+  expect(text).toContain("Database: Local PostgreSQL (Healthy)");
+  expect(text).toContain("Database size: 1.0 MB");
+  expect(text).toContain("Imported from previous SQLite database");
+  expect(text).toContain("3 chats · 8,750 turns · 8 jobs");
+  expect(text).not.toMatch(/pg_|initdb|SELECT|old-private-path/);
+  press(local, "Make a backup");
+  expect(backups).toBe(1);
+  expect(textOf(panel("external", "healthy", []))).toContain("External PostgreSQL (Connected)");
+  expect(textOf(panel("external", "degraded"))).toContain("Needs attention");
+  expect(textOf(panel("local", "starting", []))).not.toContain("No previous");
+  expect(textOf(panel("local", "closed"))).toContain("Disconnected");
+});
+
+test("Runtime reads health on mount and reconnect, and measures the database only on request", async () => {
+  const page = openPage();
+  const root = page.document.body;
+  const mount = root as unknown as HTMLElement;
+  const { client, asked } = askingClient();
+  const resets = new Set<() => void>();
+  const app = { client: { ...client, onReset(fn: () => void) { resets.add(fn); return () => resets.delete(fn); } } } as unknown as UiApp;
+  try {
+    await act(() => render(h(AppContext.Provider, { value: app }, h(DatabasePanel, { onBackup() {} })), mount));
+    expect(asked.map(a => a.key)).toEqual(["GET /api/v1/status/storage"]);
+    asked[0]?.answer({ mode: "external", status: "healthy", imports: [] });
+    await act(settle);
+    expect(root.textContent).toContain("External PostgreSQL (Connected)");
+    await act(() => resets.forEach(reset => reset()));
+    expect(asked[1]?.key).toBe("GET /api/v1/status/storage");
+    asked[1]?.fail(new Error("pg_stat"));
+    await act(settle);
+    expect(root.textContent).toContain("Database status is unavailable");
+    expect(root.textContent).not.toContain("pg_stat");
+    await act(() => root.querySelectorAll("button").find(b => b.textContent === "Show database size")!.click());
+    expect(asked[2]).toMatchObject({ key: "GET /api/v1/storage", query: { limit: 1 } });
+    asked[2]?.answer({ ...CHATS([], null), database: 1048576 });
+    await act(settle);
+    expect(root.textContent).toContain("Database size: 1.0 MB");
+  } finally {
+    await act(() => render(null, mount));
+    page.close();
+  }
+  expect(resets.size).toBe(0);
 });

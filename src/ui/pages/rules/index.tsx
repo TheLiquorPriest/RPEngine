@@ -16,6 +16,7 @@ import { useUiSetting } from "../../ui-settings";
 import type { FactShown, RuleView } from "../../../shared/api";
 import { counted, errorWords, LEVEL_WORDS } from "../../words";
 import { filesCalls } from "../files/model";
+import { Skeleton } from "../usage/presentation";
 import { WaitingSection } from "../settings/waiting";
 import { FiringLine } from "./firings";
 import { ruleFileOf, whereWords } from "./header";
@@ -186,7 +187,7 @@ function LogPart(props: { chat: string; rule: string | null; onRule(rule: string
           <span>{list.problem}</span>
         </Banner>
       )}
-      {list.items.length === 0 && !list.loading && list.problem === null ? (
+      {list.loading && !list.items.length ? <Skeleton label="Loading rule activity" /> : list.items.length === 0 && !list.loading && list.problem === null ? (
         <p class="lre-muted rpe-line" data-log-none>No rule has fired{props.rule === null ? "" : ` for ${props.rule}`} yet.</p>
       ) : (
         <ul class="rpe-plain lre-stack" data-log>
@@ -280,26 +281,27 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
               </Banner>
             )}
             <ChosenBar chat={chat} chosen={list.filter((r) => chosen.has(r.name) && switchable(r))} onSwitched={switchedMany} onClear={() => setChosen(new Set())} />
-            {list.length === 0 && !rules.loading && rules.problem === null ? (
-              <Empty icon="scroll" title="No rule">
-                <span>No rule is in the stack of this chat.</span>
+            {rules.value === null ? (rules.loading ? <Skeleton label="Loading rules" /> : null) : !list.length ? (
+              <Empty icon="scroll" title="No rules yet">
+                <span>Add a rule in Files to see it here.</span>
               </Empty>
             ) : (
-              <ul class="lre-list" data-rules>
-                {list.map((r) => (
-                  <RuleLine key={`${r.level}:${r.path}`} rule={r} fields={heads.value?.get(r.path) ?? null} open={open?.name === r.name} chosen={chosen.has(r.name)} onOpen={() => go([r.name])} onChoose={(on) => choose(r.name, on)} />
-                ))}
-              </ul>
+              <>
+                <ul class="lre-list" data-rules>
+                  {list.map((r) => (
+                    <RuleLine key={`${r.level}:${r.path}`} rule={r} fields={heads.value?.get(r.path) ?? null} open={open?.name === r.name} chosen={chosen.has(r.name)} onOpen={() => go([r.name])} onChoose={(on) => choose(r.name, on)} />
+                  ))}
+                </ul>
+                <p class="rpe-meta">{list.filter((r) => r.inForce).length} of {counted(list.length, "rule")} in force.</p>
+              </>
             )}
-            {rules.loading && rules.value === null ? <p class="lre-muted rpe-line">Reading the rules…</p> : null}
-            <p class="rpe-meta">{counted(list.filter((r) => r.inForce).length, "rule")} in force of {list.length}.</p>
             <HooksList rows={hooks.value?.rows ?? []} broken={hooks.value?.broken ?? []} loading={hooks.loading} problem={hooks.problem} stopped={hooks.value?.stopped ?? false} open={openHook} onOpen={(row) => go(hookAddress(row))} />
-            <WaitingSection switches={waiting} problem={switches.problem} />
+            {switches.loading && !switches.value ? <Skeleton label="Loading permissions" /> : <WaitingSection switches={waiting} problem={switches.problem} />}
           </div>
           {view === null ? null : view === HOOKS ? (
             <div class="lre-stack rpe-open-session">
               {openHook === null ? (
-                <p class="lre-muted rpe-line">{hooks.loading ? "Reading the hooks…" : "No hook of that name is in this stack."}</p>
+                hooks.loading ? <Skeleton label="Loading hook" /> : <p class="lre-muted rpe-line">No matching hook found.</p>
               ) : (
                 <HookOpen key={`${openHook.file.path}:${openHook.hook.name}`} chat={chat} row={openHook} onChanged={() => setChanged((n) => n + 1)} onFile={(path) => app.go({ page: "files", chat, at: [path] })} />
               )}
@@ -307,7 +309,7 @@ export function RulesPage(props: { chat: string | null; at: readonly string[] | 
           ) : (
             <div class="lre-stack rpe-open-session">
               {open === null ? (
-                <p class="lre-muted rpe-line">{rules.loading ? "Reading the rules…" : "No rule of that name is in this stack."}</p>
+                rules.loading ? <Skeleton label="Loading rule" /> : <p class="lre-muted rpe-line">No matching rule found.</p>
               ) : (
                 <RuleOpen
                   key={`${open.level}:${open.path}`}

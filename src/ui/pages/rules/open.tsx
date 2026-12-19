@@ -4,6 +4,7 @@
 // force, its file opened on Files, switched on and off for this chat or every chat, its own firings, and the tester that runs it as its file
 // stands against a past turn of the chat, writing nothing. Every refusal is shown in RPE's words.
 
+import { wallTime as when, Skeleton } from "../usage/presentation";
 import { useState } from "preact/hooks";
 import type { RuleTest, TurnRow } from "../../../shared/api";
 import { useApp } from "../../app";
@@ -12,7 +13,7 @@ import { replyOf } from "../../client";
 import { useRead } from "../../reading";
 import { useUiSetting } from "../../ui-settings";
 import type { RuleView } from "../../../shared/api";
-import { counted, errorWords, LEVEL_WORDS, when } from "../../words";
+import { counted, errorWords, LEVEL_WORDS } from "../../words";
 import { guidanceFolder } from "../files/kinds";
 import { filesCalls, type WriteLevel, writeLevels } from "../files/model";
 import { FiringLine } from "./firings";
@@ -177,7 +178,7 @@ function ForWhomPart(props: { chat: string | null; rule: RuleView; busy: boolean
           <span>Every agent</span>
         </label>
         {definitions.problem === null ? null : <p class="rpe-line">The agents could not be read: {definitions.problem}</p>}
-        {definitions.value === null && definitions.problem === null ? <p class="lre-muted rpe-line">Reading the agents…</p> : null}
+        {definitions.value === null && definitions.problem === null ? <Skeleton label="Loading agents" /> : null}
         {inForce.map((d) => box(d.name, null))}
         {named.map((a) => box(a, "(no definition of it is in force)"))}
       </div>
@@ -322,7 +323,7 @@ export function RuleOpen(props: RuleOpenProps) {
       <Section id="text" title="Its text">
         {file.problem === null ? null : <p class="rpe-line">{file.problem}</p>}
         {file.value === null ? (
-          file.problem === null ? <p class="lre-muted rpe-line">Reading its file…</p> : null
+          file.problem === null ? <Skeleton label="Loading rule file" /> : null
         ) : whole ? (
           <>
             <textarea class="lre-input rpe-editor" value={text} spellcheck={false} onInput={(e) => setDraft((e.currentTarget as HTMLTextAreaElement).value)} aria-label="The rule's file" />

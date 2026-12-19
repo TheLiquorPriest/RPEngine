@@ -3,7 +3,8 @@
 // that is there has its versions beside its own text when it is open.
 
 import { Badge, Banner, Button, Pre } from "../../../frontend/components";
-import { bytesWords, counted, when } from "../../words";
+import { bytesWords, counted } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 import type { VersionedShown } from "./model";
 
 export interface VersionedActions {

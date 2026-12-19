@@ -8,6 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { BuildsStatus, SessionReply, UpdateRoom } from "../../../shared/api";
 import { type Route, useApp } from "../../app";
+import { DatabasePanel } from "../storage/database";
 import { Banner, PageHeader } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useRead } from "../../reading";
@@ -33,6 +34,7 @@ export interface RuntimeViewProps {
   names: { session: string; webKey: string };
   /** How RPE runs. */
   service?: ComponentChildren;
+  database?: ComponentChildren;
   /** The sections the service's routes give after the builds: the log and the timings. */
   children?: ComponentChildren;
   /** The drawer's known build ID, even where a stamp is unavailable. */
@@ -43,6 +45,7 @@ export function RuntimeView(props: RuntimeViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="runtime">
       <PageHeader title="Runtime" subtitle="How RPE runs, and which build." />
+      {props.database}
       <SkewLine shown={props.builds} build={props.build} />
       <BuildsView shown={props.builds} build={props.build} onUpdate={props.onUpdate} reader={props.reader} />
       {props.service}
@@ -202,7 +205,7 @@ export function RuntimePage(props: { route?: Route }) {
   // Where the newest update stands, stage by stage: the service (and the room an update needs) is read again each time it moves.
   const update = JSON.stringify([builds.reply?.started, (builds.updated ?? builds.reply?.builds ?? null)?.update?.stages.map((s) => `${s.stage} ${s.state}`) ?? []]);
   return (
-    <RuntimeView builds={builds} reader={reader} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
+    <RuntimeView database={<DatabasePanel key={restarted} onBackup={() => app.go({ page: "storage", chat: route.chat ?? null, at: ["backup"] })} />} builds={builds} reader={reader} onUpdate={() => reader?.update()} session={session} names={names} {...(app.build === undefined ? {} : { build: app.build })} service={<ServicePart update={update} onBack={() => setRestarted((n) => n + 1)} />}>
       <LogPart route={route} reload={restarted} />
       <TimingsPart chat={route.chat ?? null} />
     </RuntimeView>

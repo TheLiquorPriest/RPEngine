@@ -91,11 +91,11 @@ function HandedCell(props: { handed: HandedRows | null; agent: string }) {
   return (
     <td data-field="handed" data-total={row.total}>
       <span class="lre-stack">
-        <span>{counted(row.total, "token")}</span>
-        <span class="rpe-meta">{`${num(row.opening)} opening · ${num(row.tools)} tools`}</span>
-        {row.held === row.tools ? null : <span class="rpe-meta" data-held={row.held}>{`${num(row.held)} of the tools count against your mark; the ${num(row.tools - row.held)} of the reply's tools do not`}</span>}
-        {over > 0 ? <Badge tone="warn" title={`What counts of its tools passes the ${num(most ?? 0)} you allow; nothing is refused.`}>{`tools ${num(over)} over`}</Badge> : null}
-        {row.kept === undefined || (row.kept.opening === row.opening && row.kept.tools === row.tools) ? null : <span class="rpe-meta">{`its open session sends ${num(row.kept.opening + row.kept.tools)}`}</span>}
+        <span>{`${counted(row.total, "token")} (${num(row.opening)} prompt · ${num(row.tools)} tools)`}</span>
+        {most === null ? null : <span class="rpe-meta" data-held={row.held}>{`Tool budget: ${num(row.held)} / ${counted(most, "token")}`}</span>}
+        {row.held === row.tools ? null : <span class="rpe-meta">{`Excludes ${counted(row.tools - row.held, "token")} for reply tools.`}</span>}
+        {over > 0 ? <Badge tone="warn">{`Tools over budget (+${counted(over, "token")})`}</Badge> : null}
+        {row.kept === undefined || (row.kept.opening === row.opening && row.kept.tools === row.tools) ? null : <span class="rpe-meta">{`Open session: ${counted(row.kept.opening + row.kept.tools, "token")}`}</span>}
       </span>
     </td>
   );
@@ -217,20 +217,6 @@ export function AgentsTable(props: AgentsTableProps) {
   return (
     <div class="lre-stack" data-agents-table>
       <SearchField value={query} label="Find an agent" placeholder="Find an agent by its name, tier, lane, connection, model or effort" status={query.trim() === "" ? undefined : `${shown.length} shown`} onInput={setQuery} />
-      <p class="rpe-line rpe-meta lre-inline" data-chosen>
-        <span>{`${names.length} of ${agents.length} chosen.`}</span>
-        <Button size="sm" variant="ghost" disabled={names.length === agents.length} onClick={() => choose(agents.map((a) => a.name), true)}>
-          Choose all
-        </Button>
-        {query.trim() === "" ? null : (
-          <Button size="sm" variant="ghost" disabled={allShown} onClick={() => choose(shown.map((a) => a.name), true)}>
-            Choose those shown
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" disabled={names.length === 0} onClick={() => setChosen(new Set())}>
-          Choose none
-        </Button>
-      </p>
       <div class="rpe-set-tablewrap">
         <table class="rpe-set-table" data-agents>
           <thead>
@@ -242,7 +228,7 @@ export function AgentsTable(props: AgentsTableProps) {
                 </label>
               </th>
               <th scope="col" title="What it is handed before it does anything: its opening block and its tools">
-                Handed
+                Tokens
               </th>
               {FIELDS.map((f) => (
                 <th key={f} scope="col">
@@ -307,88 +293,106 @@ export function AgentsTable(props: AgentsTableProps) {
         </table>
       </div>
       {shown.length === 0 && agents.length > 0 ? <p class="lre-muted rpe-line">No agent matches that.</p> : null}
-      <Section id="bulk" title={names.length === 0 ? "Change the chosen agents" : `Change ${names.length === 1 ? names[0] : `${names.length} agents`}`}>
-        {props.chat === null ? <p class="rpe-meta">A change here is for every chat; open a chat to make one for its character or for it alone.</p> : <LevelBar level={level} onLevel={setLevel} />}
-        <div class="lre-inline rpe-wrap" data-bulk>
-          <label class="lre-field">
-            <span class="label">Connection</span>
-            <select class="lre-input" value={held.connection} onChange={(e) => setHeld({ ...held, connection: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="leave">as it is</option>
-              <option value="set:default">your default connection</option>
-              {props.connections.map((c) => (
-                <option key={c.id} value={`set:${c.name}`}>
-                  {c.name}
-                  {c.model === undefined ? "" : ` · ${c.model}`}
-                </option>
-              ))}
-              <option value="back">{BACK_WORDS.connection}</option>
-            </select>
-          </label>
-          <label class="lre-field">
-            <span class="label">Model</span>
-            <select class="lre-input" value={held.model} onChange={(e) => setHeld({ ...held, model: (e.currentTarget as HTMLSelectElement).value })}>
-              <option value="leave">as it is</option>
-              <option value="name">this one…</option>
-              <option value="none">{CONNECTION_OWN}</option>
-              <option value="back">{BACK_WORDS.model}</option>
-            </select>
-          </label>
-          {held.model === "name" ? (
-            <div class="lre-field">
-              <span class="label">Its id</span>
-              <ModelPicker
-                client={pickerClient}
-                connection={bulkConnection}
-                useDefaultWhenEmpty
-                value={model}
-                ariaLabel="Model id"
-                fallbackModels={fallbackModels}
-                onModelsLoaded={setLoadedModels}
-                onInput={(next) => setModel(next)}
-              />
+      {names.length === 0 ? null : (
+        <div class="lre-stack" data-bulk-panel>
+          <p class="rpe-line rpe-meta lre-inline" data-chosen>
+            <span>{`${names.length} of ${agents.length} chosen.`}</span>
+            <Button size="sm" variant="ghost" disabled={names.length === agents.length} onClick={() => choose(agents.map((a) => a.name), true)}>
+              Choose all
+            </Button>
+            {query.trim() === "" ? null : (
+              <Button size="sm" variant="ghost" disabled={allShown} onClick={() => choose(shown.map((a) => a.name), true)}>
+                Choose those shown
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setChosen(new Set())}>
+              Choose none
+            </Button>
+          </p>
+          <Section id="bulk" title={`Change ${names.length === 1 ? names[0] : `${names.length} agents`}`}>
+            {props.chat === null ? <p class="rpe-meta">A change here is for every chat; open a chat to make one for its character or for it alone.</p> : <LevelBar level={level} onLevel={setLevel} />}
+            <div class="lre-inline rpe-wrap" data-bulk>
+              <label class="lre-field">
+                <span class="label">Connection</span>
+                <select class="lre-input" value={held.connection} onChange={(e) => setHeld({ ...held, connection: (e.currentTarget as HTMLSelectElement).value })}>
+                  <option value="leave">as it is</option>
+                  <option value="set:default">your default connection</option>
+                  {props.connections.map((c) => (
+                    <option key={c.id} value={`set:${c.name}`}>
+                      {c.name}
+                      {c.model === undefined ? "" : ` · ${c.model}`}
+                    </option>
+                  ))}
+                  <option value="back">{BACK_WORDS.connection}</option>
+                </select>
+              </label>
+              <label class="lre-field">
+                <span class="label">Model</span>
+                <select class="lre-input" value={held.model} onChange={(e) => setHeld({ ...held, model: (e.currentTarget as HTMLSelectElement).value })}>
+                  <option value="leave">as it is</option>
+                  <option value="name">this one…</option>
+                  <option value="none">{CONNECTION_OWN}</option>
+                  <option value="back">{BACK_WORDS.model}</option>
+                </select>
+              </label>
+              {held.model === "name" ? (
+                <div class="lre-field">
+                  <span class="label">Its id</span>
+                  <ModelPicker
+                    client={pickerClient}
+                    connection={bulkConnection}
+                    useDefaultWhenEmpty
+                    value={model}
+                    ariaLabel="Model id"
+                    fallbackModels={fallbackModels}
+                    onModelsLoaded={setLoadedModels}
+                    onInput={(next) => setModel(next)}
+                  />
+                </div>
+              ) : null}
+              <label class="lre-field">
+                <span class="label">Effort</span>
+                <EffortSelect
+                  value={held.effort}
+                  valuePrefix="set:"
+                  extraPrefixOptions={[{ value: "leave", label: "as it is" }]}
+                  extraSuffixOptions={[
+                    { value: "none", label: CONNECTION_OWN },
+                    { value: "back", label: BACK_WORDS.effort },
+                  ]}
+                  supported={held.model === "name" ? effortsForModel(loadedModels, model) : null}
+                  onChange={(next) => setHeld({ ...held, effort: next })}
+                />
+              </label>
             </div>
-          ) : null}
-          <label class="lre-field">
-            <span class="label">Effort</span>
-            <EffortSelect
-              value={held.effort}
-              valuePrefix="set:"
-              extraPrefixOptions={[{ value: "leave", label: "as it is" }]}
-              extraSuffixOptions={[
-                { value: "none", label: CONNECTION_OWN },
-                { value: "back", label: BACK_WORDS.effort },
-              ]}
-              supported={held.model === "name" ? effortsForModel(loadedModels, model) : null}
-              onChange={(next) => setHeld({ ...held, effort: next })}
-            />
-          </label>
+            <div class="lre-inline rpe-wrap">
+              <Button busy={busy === "set"} disabled={!anything || (busy !== null && busy !== "set")} onClick={() => press("set")}>
+                {`Set for ${names.length === 1 ? names[0] : `${names.length} agents`}`}
+              </Button>
+              <Button variant="ghost" busy={busy === "back"} disabled={busy !== null && busy !== "back"} onClick={() => press("back")}>
+                Back to what the profile and definition say
+              </Button>
+            </div>
+          </Section>
         </div>
-        <div class="lre-inline rpe-wrap">
-          <Button busy={busy === "set"} disabled={names.length === 0 || !anything || (busy !== null && busy !== "set")} onClick={() => press("set")}>
-            {names.length === 0 ? "Choose agents first" : `Set for ${names.length === 1 ? names[0] : `${names.length} agents`}`}
-          </Button>
-          <Button variant="ghost" busy={busy === "back"} disabled={names.length === 0 || (busy !== null && busy !== "back")} onClick={() => press("back")}>
-            Back to what the profile and definition say
-          </Button>
-        </div>
-        {said === null ? null : (
-          <Banner tone="info" icon="check" title="Done">
-            <span class="lre-stack" data-said>
-              <span>{said.lead}</span>
-              {said.lines.map((line) => (
-                <span key={line} data-changed-line>
-                  {line}
-                </span>
-              ))}
-            </span>
-          </Banner>
-        )}
-        {problem === null ? null : (
-          <Banner tone="neg" icon="alert" title="Nothing was written">
-            <span data-problem>{problem}</span>
-          </Banner>
-        )}
-      </Section>
+      )}
+      {said === null ? null : (
+        <Banner tone="info" icon="check" title="Done">
+          <span class="lre-stack" data-said>
+            <span>{said.lead}</span>
+            {said.lines.map((line) => (
+              <span key={line} data-changed-line>
+                {line}
+              </span>
+            ))}
+          </span>
+        </Banner>
+      )}
+      {problem === null ? null : (
+        <Banner tone="neg" icon="alert" title="Nothing was written">
+          <span data-problem>{problem}</span>
+        </Banner>
+      )}
     </div>
   );
 }

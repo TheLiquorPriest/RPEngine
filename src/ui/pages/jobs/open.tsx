@@ -9,11 +9,13 @@ import { jobEnded, jobTarget, type JobWatched, observeRecord } from "./record";
 import { issueJob, jobControls, type JobControls, observedJob, jobOutcome, jobReceipt, type JobPress, jobPress, sameJob } from "./actions";
 import { useJobRead, useJobRequest } from "./requests";
 import { Written } from "../../markdown";
-import { limitCount, limitName, num, tokenWords, usageCostWords, when } from "../../words";
+import { limitCount, limitName, num, tokenWords, usageCostWords } from "../../words";
+import { wallTime as when } from "../usage/presentation";
+import { useUiSetting } from "../../ui-settings";
 import { CallsLine } from "../run-usage";
 import { BootstrapAsk } from "./bootstrap";
 import { JobChanges, JobTold } from "./changes";
-import { BootstrapBrief, isBootstrapJob } from "./bootstrap-mark";
+import { BootstrapBrief, isBootstrapJob, jobTitle } from "./bootstrap-mark";
 import { jobScope, cancellable, JOB_STATE_WORDS, stoppedByWords } from "./words";
 import { LIMIT_FIELDS, limitsOf } from "./start";
 import { POINT_NOTE, pointWords } from "../../halted";
@@ -202,8 +204,11 @@ function JobShown(props: Shown) {
   const state = JOB_STATE_WORDS[job.state];
   const stopped = stoppedByWords(job);
   const callLimit = job.limits?.calls ?? null;
+  const chars = useUiSetting("briefChars");
   return (
     <div class="lre-stack" data-job-open={job.id}>
+      <strong>{jobTitle(job, chars)}</strong>
+      <details class="rpe-meta"><summary>Technical details</summary>Job ID: <code>{job.id}</code></details>
       <RphChatDesk chat={job.scope.chat ?? null} scopeFilter={job.scope.chat ? "chat" : "none"}
         kindFilter={bootstrap ? "bootstrap" : "job"} initialSessionId={props.record.session?.id || job.scope.session || job.id}
         initialRow={props.record.session} badges={state.words}

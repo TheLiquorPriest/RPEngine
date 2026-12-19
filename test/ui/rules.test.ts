@@ -1,10 +1,14 @@
 // The Rules page: a rule's header said in words, why a rule is not in force in RPH's own word, the list's order, and the facts' and firings' lines.
 
 import { describe, expect, test } from "bun:test";
-import { h } from "preact";
+import { act } from "preact/test-utils";
+import { openPage } from "./kept/dom";
+import { askingClient, settle } from "./asking";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { h, render } from "preact";
 import { FiringLine, thenWords } from "../../src/ui/pages/rules/firings";
 import { namesOf, ruleFileOf, triggerWords, whereWords, withAgents } from "../../src/ui/pages/rules/header";
-import { sortedRules, whyWords } from "../../src/ui/pages/rules";
+import { RulesPage, sortedRules, whyWords } from "../../src/ui/pages/rules";
 import type { RuleView } from "../../src/shared/api";
 import { expand, textOf } from "./vnodes";
 
@@ -59,4 +63,23 @@ describe("the list", () => {
     expect(line).toContain("a testament to");
     expect(line).toContain("Then it wrote on.");
   });
+});
+
+test("the rules list waits for its answer before showing an empty state and never shows a zero denominator", async () => {
+  const page = openPage();
+  const root = page.document.body;
+  const mount = root as unknown as HTMLElement;
+  const { client, asked } = askingClient();
+  try {
+    await act(() => render(h(AppContext.Provider, { value: { client } as unknown as UiApp }, h(RulesPage, { chat: null, at: undefined })), mount));
+    expect(root.querySelector("[data-skeleton]")).not.toBeNull();
+    expect(root.textContent).not.toMatch(/No rules yet|0 rules in force/);
+    asked.find(a => a.key === "GET /api/v1/rules")!.answer({ rules: [] });
+    await act(settle);
+    expect(root.textContent).toContain("No rules yet");
+    expect(root.textContent).not.toContain("in force of 0");
+  } finally {
+    await act(() => render(null, mount));
+    page.close();
+  }
 });

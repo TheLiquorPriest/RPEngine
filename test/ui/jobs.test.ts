@@ -152,7 +152,7 @@ describe("the jobs, on RPE's own job routes", () => {
     read.reader.stop();
     expect(read.shown().jobs?.map((j) => j.id)).toEqual(["job-run", "job-old"]);
     const { tree, row } = view(read.shown());
-    expect(textOf(row("job-run")?.props.children)).toContain("keeperrunningIts page on JobsCancelIndex the lore that changed.");
+    expect(textOf(row("job-run")?.props.children)).toContain("keeperActiveIts page on JobsCancelIndex the lore that changed.");
     expect(buttons(row("job-run"))).toEqual(["Its page on Jobs", "Cancel"]);
     expect(buttons(row("job-old"))).toEqual(["Its page on Jobs"]);
     expect(textOf(row("job-old")?.props.children)).toContain("Started by the author");

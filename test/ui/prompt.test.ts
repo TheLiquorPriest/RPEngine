@@ -128,3 +128,10 @@ describe("the Prompt page's edits", () => {
     }
   });
 });
+
+test("prompt and history show placeholders before their separate empty states", () => {
+  const reading = view({ shown: null, loading: true, history: { loading: true, items: [], problem: null, more: false, onOlder() {} } });
+  expect(elements(reading).filter(n => n.props["data-skeleton"])).toHaveLength(2);
+  expect(textOf(reading)).not.toContain("No saved prompt");
+  expect(textOf(view({ shown: null }))).toContain("No saved prompt yet");
+});

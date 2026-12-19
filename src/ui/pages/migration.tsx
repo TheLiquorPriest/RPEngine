@@ -17,7 +17,8 @@ import { type PagedReading, usePaged, useRead } from "../reading";
 import { bytesWords, counted, errorWords } from "../words";
 import { CarriedOffer } from "./bootstrap";
 import { JobFollowLine, type JobRef, useJobFollow } from "./jobs/follow";
-import { GoingBack } from "./migration-going-back";
+import { Skeleton, wallTime } from "./usage/presentation";
+import { GoingBack, migrationWords } from "./migration-going-back";
 import { ChatLabel, ChatName, type ChatNames, NO_NAMES, useChatNames } from "./chat-names";
 
 /** Which report the lists read: the last real run's, or the rehearsal started from this page. */
@@ -36,7 +37,7 @@ const REASONS: Readonly<Record<string, string>> = {
 
 /** One thing waiting on the user, in words, with the chat it is about (where it is about one) set apart: what comes before its name, the chat, and what follows it. */
 function waitingSplit(w: WaitingOnUser): { before: string; chat: string | null; after: string } {
-  const plain = (words: string) => ({ before: words, chat: null, after: "" });
+  const plain = (words: string) => ({ before: migrationWords(words), chat: null, after: "" });
   const about = (chat: string, after: string) => ({ before: "Chat ", chat, after });
   switch (w.kind) {
     case "guidance":
@@ -72,17 +73,15 @@ export function waitingWords(w: WaitingOnUser, name: ChatNames = NO_NAMES): stri
 
 /** Where a chat that was off RPE stands now, in words after its name: what it is pinned to, whether that is one of RPE's connections, which one is active for you where it is pinned to none, whether RPE has played it, and what puts it on RPE where it is not. */
 export function offRpeWords(o: OffRpeShown): string {
-  const played = o.played ? " RPE has played it." : "";
-  const choose = "In Lumiverse, choose one of RPE's connections for it, and it is on RPE.";
+  const played = o.played ? " RPE has played this chat." : "";
+  const choose = "Choose an RPE connection for this chat in Lumiverse.";
   if (o.pinned !== null) {
-    const name = o.pinnedName ?? o.pinned;
-    return o.done ? `pinned to ${name}, one of RPE's connections: it is on RPE.${played}` : `pinned to ${name}, which is not one of RPE's connections: it is off RPE. ${choose}${played}`;
+    const name = o.pinnedName ? " (" + o.pinnedName + ")" : "";
+    return (o.done ? "Pinned to an RPE connection" + name + "." : "Pinned to another connection" + name + ". " + choose) + played;
   }
-  if (o.active === null) return `pinned to no connection, so it follows the connection active for you; none is selected that RPE can read, so it can't say whether that is one of RPE's. ${choose}${played}`;
-  const name = o.active.name ?? o.active.id;
-  return o.active.rpe
-    ? `pinned to no connection, so it follows the connection active for you, ${name}, which is one of RPE's: it is on RPE for as long as that stays so.${played}`
-    : `pinned to no connection, so it follows the connection active for you, ${name}, which is not one of RPE's: it is off RPE. ${choose} Or make one of RPE's connections the one active for you.${played}`;
+  if (o.active === null) return "RPE cannot see an active connection. " + choose + played;
+  const name = o.active.name ? " (" + o.active.name + ")" : "";
+  return (o.active.rpe ? "Using your active RPE connection" + name + "." : "Your active connection" + name + " is outside RPE. " + choose + " You can also change your active connection.") + played;
 }
 
 /** A press on the waiting list: its words, busy while it runs, and what came of it. */
@@ -107,7 +106,7 @@ function Press(props: { label: string; kind?: "primary" | "danger" | "ghost"; ru
       }}>
         {props.label}
       </Button>
-      {said === null ? null : <span class="rpe-meta">{said}</span>}
+      {said === null ? null : <span class="rpe-meta">{migrationWords(said)}</span>}
     </>
   );
 }
@@ -117,14 +116,14 @@ function StagedRequests(props: { chat: string; onDone(): void }) {
   const app = useApp();
   const read = useRead(() => app.client.call("GET /api/v1/chats/:chat/requests", { chat: props.chat }), [props.chat]);
   const held = (read.value?.requests ?? []).filter((r) => r.id.startsWith("carried:") && r.turn === null);
-  if (read.problem !== null) return <p class="rpe-line">{read.problem}</p>;
-  if (read.value === null) return <p class="lre-muted rpe-line">Reading what waits for the next message…</p>;
+  if (read.problem !== null) return <p class="rpe-line">{migrationWords(read.problem)}</p>;
+  if (read.value === null) return <Skeleton label="Loading what waits for the next message" />;
   if (held.length === 0) return <p class="lre-muted rpe-line">Nothing carried waits for the next message now.</p>;
   return (
     <ul class="lre-stack rpe-plain">
       {held.map((r) => (
         <li key={r.id} class="lre-inline">
-          <span class="rpe-line">{`Held since ${new Date(r.at).toISOString()}`}</span>
+          <span class="rpe-line">{`Held since ${wallTime(r.at)}`}</span>
           <Press label="Keep it for my next message" run={async () => "Kept: it goes with your next message."} />
           <Press
             label="Drop it"
@@ -148,7 +147,7 @@ function PickConnection(props: { agent: string; onDone(): void }) {
   const read = useRead(() => app.client.call("GET /api/v1/connections", {}), []);
   const [chosen, setChosen] = useState<string>("");
   const list = read.value?.connections ?? [];
-  if (read.value === null) return <span class="lre-muted rpe-meta">{read.problem ?? "Reading RPE's connections…"}</span>;
+  if (read.value === null) return <span class="lre-muted rpe-meta">{read.problem ? migrationWords(read.problem) : <Skeleton label="Loading connections" />}</span>;
   if (list.length === 0) return <span class="rpe-meta">RPE has no connection yet: add one on the Connections page.</span>;
   return (
     <span class="lre-inline">
@@ -263,7 +262,7 @@ function WaitingLine(props: { w: WaitingOnUser; given: MigrationReply["given"]; 
           const job = await app.client.call("POST /api/v1/chats/:chat/bootstrap", { chat: w.chat }, { body: {} });
           setFiling({ id: job.id, chat: w.chat, view: job });
           props.onDone();
-          return `Started job ${job.id}: the offer below follows it, and starts the rest at once.`;
+          return "Filing started. Follow its progress below.";
         }}
       />
     );
@@ -289,25 +288,25 @@ function SummaryView(props: { summary: MigrationSummaryShown; onSave(): void; sa
   const s = props.summary;
   return (
     <div class="lre-stack">
-      <Row k="Read at" v={s.at} />
+      <Row k="Read at" v={wallTime(s.at)} />
       {s.disowned.length === 0 ? null : (
         <div class="lre-stack" data-notice="no-runtime">
           {s.disowned.map((line, i) => (
             <p key={i} class="rpe-line">
-              {line}
+              {migrationWords(line)}
             </p>
           ))}
         </div>
       )}
-      <Row k={s.mode === "real run" ? "What did not balance" : "The real run"} v={s.refusals.length === 0 ? (s.mode === "real run" ? "every row balances" : "may start") : counted(s.refusals.length, "reason it won't start", "reasons it won't start")} />
+      <Row k={s.mode === "real run" ? "Transfer check" : "Ready to migrate"} v={s.refusals.length === 0 ? (s.mode === "real run" ? "All items accounted for" : "may start") : counted(s.refusals.length, "reason it won't start", "reasons it won't start")} />
       {s.refusals.length === 0 ? null : (
         <ul class="rpe-reports">
           {s.refusals.map((r, i) => (
-            <li key={i}>{r}</li>
+            <li key={i}>{migrationWords(r)}</li>
           ))}
         </ul>
       )}
-      <Row k="Found" v={`${counted(s.counts.items, "thing")} in ${counted(s.counts.rows, "row")}, ${counted(s.counts.chats, "chat")}`} sub={`${s.counts.notClassified} found, not classified; ${s.counts.unreadable} could not be read; ${s.counts.differences} difference(s) from the previous build's fold; ${s.counts.offRpe} chat(s) still off RPE`} />
+      <Row k="Found" v={`${counted(s.counts.items, "item")} in ${counted(s.counts.rows, "category", "categories")}, ${counted(s.counts.chats, "chat")}`} sub={`${s.counts.notClassified} unclassified · ${s.counts.unreadable} unreadable · ${counted(s.counts.differences, "difference")} from the previous build · ${counted(s.counts.offRpe, "chat")} outside RPE`} />
       <Row k="Disk" v={`${bytesWords(s.disk.total)} in all`} sub={`the backup ${bytesWords(s.disk.backup)}, the import ${bytesWords(s.disk.import)}${s.disk.free === null ? "" : `; ${bytesWords(s.disk.free)} free`}`} />
       {s.backup === null ? null : <Row k="Backup" v={s.backup.path} sub={<code class="rpe-hash">{s.backup.sha256}</code>} />}
       <div class="lre-inline">
@@ -333,10 +332,10 @@ function PagedList<T>(props: { read: PagedReading<T>; empty: string; item(item: 
     <div class="lre-stack">
       {read.problem === null ? null : (
         <Banner tone="neg" icon="alert" title={`The ${props.label} could not be read`}>
-          <span>{read.problem}</span>
+          <span>{migrationWords(read.problem)}</span>
         </Banner>
       )}
-      {read.items.length === 0 && !read.loading ? <p class="lre-muted rpe-line">{props.empty}</p> : <ul class="lre-stack rpe-plain">{read.items.map((item) => props.item(item))}</ul>}
+      {read.items.length === 0 && read.loading ? <Skeleton label={`Loading ${props.label}`} /> : !read.items.length && !read.problem ? <p class="lre-muted rpe-line">{props.empty}</p> : <ul class="lre-stack rpe-plain">{read.items.map((item) => props.item(item))}</ul>}
       {read.more ? (
         <Button size="sm" busy={read.loading} onClick={read.older}>
           More {props.label}
@@ -352,11 +351,11 @@ function RowLine(props: { row: MigrationRowShown }) {
   const inside = r.inside as { count?: number; unit?: string; ends?: { carried: number; attached: number; archived: number } } | null;
   return (
     <li class="lre-stack rpe-entry" data-row={r.row}>
-      <span class="rpe-strong">{r.what}</span>
-      <p class="rpe-line">{r.found === "not read" ? `Not read: ${r.why ?? ""}` : `${c.found} found = ${c.carried} carried + ${c.attached} attached + ${c.archived} archived${c.backup > 0 ? ` + ${c.backup} kept in the backup only` : ""} (${bytesWords(r.bytes)})`}</p>
+      <span class="rpe-strong">{migrationWords(r.what)}</span>
+      <p class="rpe-line">{r.found === "not read" ? `Not read: ${migrationWords(r.why ?? "")}` : `${c.found} found = ${c.carried} carried + ${c.attached} attached + ${c.archived} archived${c.backup > 0 ? ` + ${c.backup} kept in the backup only` : ""} (${bytesWords(r.bytes)})`}</p>
       {inside === null || inside.count === undefined ? null : <p class="rpe-meta">{`Inside other rows' things: ${inside.count} ${inside.unit ?? ""}${inside.ends === undefined ? "" : ` = ${inside.ends.carried} carried + ${inside.ends.attached} attached + ${inside.ends.archived} archived`}`}</p>}
-      {r.stranded === null ? null : <p class="rpe-line rpe-neg">{`${r.stranded.count} with no place: ${r.stranded.why.join("; ")}`}</p>}
-      {r.landed === null ? null : <p class="rpe-meta">{r.landed}</p>}
+      {r.stranded === null ? null : <p class="rpe-line rpe-neg">{`${r.stranded.count} with no place: ${r.stranded.why.map(migrationWords).join(" · ")}`}</p>}
+      {r.landed === null ? null : <p class="rpe-meta">{migrationWords(r.landed)}</p>}
     </li>
   );
 }
@@ -365,7 +364,7 @@ function DifferenceLine(props: { d: FoldDifference }) {
   const d = props.d;
   return (
     <li>
-      {d.kept ? "differs" : "differs (not kept: the turn is the chat it was made from's)"} at {d.at === "head" ? "the head" : `message ${d.at.message}, swipe ${d.at.swipe}`}: {d.values.join(", ")}
+      {d.kept ? "differs" : "differs (not kept: the turn is the chat it was made from's)"} at {d.at === "head" ? "the head" : `message ${d.at.message}, swipe ${d.at.swipe}`}: {d.values.map(migrationWords).join(", ")}
     </li>
   );
 }
@@ -374,7 +373,7 @@ function DifferenceLine(props: { d: FoldDifference }) {
 function Differences(props: { of: Of; chat: string }) {
   const app = useApp();
   const read = usePaged<FoldDifference>((cursor) => app.client.call("GET /api/v1/migration/:of/chats/:chat/differences", { of: props.of, chat: props.chat }, { query: cursor === undefined ? {} : { cursor } }), [props.of, props.chat]);
-  return <PagedList read={read} label="differences" empty="It matched the previous build's fold everywhere." item={(d) => <DifferenceLine key={`${d.turn}${d.at === "head" ? "" : `${d.at.message}:${d.at.swipe}`}`} d={d} />} />;
+  return <PagedList read={read} label="differences" empty="This chat matches the previous version." item={(d) => <DifferenceLine key={`${d.turn}${d.at === "head" ? "" : `${d.at.message}:${d.at.swipe}`}`} d={d} />} />;
 }
 
 /** One chat by its name in Lumiverse: what came of it, its check, and the one step that puts it on RPE where it is still off it. */
@@ -391,7 +390,7 @@ function ChatLine(props: { chat: MigrationChatShown; of: Of; names: ChatNames; o
         {c.outcome === null ? null : <Badge tone={imported ? (clean ? "pos" : "warn") : undefined}>{c.outcome}</Badge>}
       </div>
       <p class="rpe-line">{`${counted(c.turns, "turn")} over ${counted(c.replies, "reply", "replies")}${c.engine === null ? "" : ` on the ${c.engine} engine`}${c.journal === null ? "" : `; journal ${c.journal}`}`}</p>
-      {c.why === null ? null : <p class="rpe-meta">{c.why}</p>}
+      {c.why === null ? null : <p class="rpe-meta">{migrationWords(c.why)}</p>}
       {m === null || c.check === null ? null : (
         <p class="rpe-line">
           {counted(c.imported, "turn")} imported · matched at the head: {m.head ? "yes" : "no"}, at {m.swipes} of {m.of} swipes
@@ -405,7 +404,7 @@ function ChatLine(props: { chat: MigrationChatShown; of: Of; names: ChatNames; o
       )}
       {c.offRpe === null ? null : (
         <p class="rpe-line" data-off-rpe={c.offRpe.done ? "on" : "off"}>
-          {`When the run read it, this chat was off RPE. Now it is ${offRpeWords(c.offRpe)}`}
+          {`This chat used another connection during migration. ${offRpeWords(c.offRpe)}`}
         </p>
       )}
       {c.check !== null && c.check.differences > 0 ? (
@@ -436,11 +435,11 @@ function ItemLine(props: { item: MigrationItemShown }) {
   const i = props.item;
   return (
     <li class="lre-stack rpe-entry">
-      <span class="rpe-line">{`${i.where}: ${i.path}`}</span>
+      <span class="rpe-line">{migrationWords(`${i.where}: ${i.path}`)}</span>
       <p class="rpe-meta">
-        {i.row === null ? "found, not classified" : `${i.row}, ${i.fate ?? ""}`} · {bytesWords(i.bytes)} · <code class="rpe-hash">{i.sha256}</code>
+        {i.row === null ? "found, not classified" : migrationWords(`${i.row}, ${i.fate ?? ""}`)} · {bytesWords(i.bytes)} · <code class="rpe-hash">{i.sha256}</code>
       </p>
-      {i.note === undefined ? null : <p class="rpe-meta">{i.note}</p>}
+      {i.note === undefined ? null : <p class="rpe-meta">{migrationWords(i.note)}</p>}
     </li>
   );
 }
@@ -459,7 +458,7 @@ function Items(props: { of: Of }) {
       <Button size="sm" variant="ghost" current={only} onClick={() => setOnly(!only)}>
         Only what was found, not classified
       </Button>
-      <PagedList read={read} label="things" empty="Nothing found here." item={(i) => <ItemLine key={`${i.where}: ${i.path}`} item={i} />} />
+      <PagedList read={read} label="things" empty="Nothing found here." item={(i) => <ItemLine key={migrationWords(`${i.where}: ${i.path}`)} item={i} />} />
     </div>
   );
 }
@@ -473,7 +472,7 @@ function Rows(props: { of: Of }) {
 function PrintedText(props: { of: Of }) {
   const app = useApp();
   const read = useRead(() => app.client.call("GET /api/v1/migration/:of/text", { of: props.of }), [props.of]);
-  return read.problem !== null ? <p class="rpe-line">{read.problem}</p> : read.value === null ? <p class="lre-muted rpe-line">Reading the printed report…</p> : <Pre text={read.value.text} />;
+  return read.problem !== null ? <p class="rpe-line">{migrationWords(read.problem)}</p> : read.value === null ? <Skeleton label="Loading the printed report" /> : <Pre text={read.value.text.split("\n").map(migrationWords).join("\n")} />;
 }
 
 /** A chat's record of why a run could not carry it, as RPE's data folder keeps it, read once it is opened: the file it is in, and the record whole. */
@@ -489,12 +488,14 @@ function FailureRecord(props: { chat: string }) {
 function RecordRead(props: { chat: string }) {
   const app = useApp();
   const read = useRead(() => app.client.call("GET /api/v1/migration/chats/:chat/failure", { chat: props.chat }), [props.chat]);
-  if (read.problem !== null) return <p class="rpe-line">{read.problem}</p>;
-  if (read.value === null) return <p class="lre-muted rpe-line">Reading the record…</p>;
+  if (read.problem !== null) return <p class="rpe-line">{migrationWords(read.problem)}</p>;
+  if (read.value === null) return <Skeleton label="Loading the record" />;
   return (
     <>
       <p class="rpe-meta">{read.value.path}</p>
-      <Pre text={JSON.stringify(read.value.failure, null, 2)} />
+      <Row k="When" v={wallTime(read.value.failure.at)} />
+      <Row k="Step" v={{ read: "Reading the chat", fold: "Rebuilding the chat", store: "Saving the chat", check: "Checking the result" }[read.value.failure.stage]} />
+      <p>{migrationWords(read.value.failure.error.message)}</p>
     </>
   );
 }
@@ -503,7 +504,7 @@ function RecordRead(props: { chat: string }) {
 function ReportLists(props: { of: Of; names: ChatNames; open(chat: string): void }) {
   return (
     <>
-      <Section title="Rows" id="rows">
+      <Section title="Transfer by category" id="rows">
         <Rows of={props.of} />
       </Section>
       <Section title="Chats" id="chats">
@@ -552,16 +553,16 @@ export function MigrationView(props: {
   const both = shown.run !== null && rehearsal.state === "ready";
   return (
     <div class="lre-stack rpe-page" data-page="migration">
-      <PageHeader title="Migration" subtitle="A rehearsal over the previous build's data, the last real run, what waits on you, the switch and going back." />
+      <PageHeader title="Migration" subtitle="Preview the import, review the latest migration and check what needs your attention." />
       {shown.notCarried === null || shown.notCarried.chats.length === 0 ? null : (
-        <Banner tone="neg" icon="alert" title={shown.notCarried.head}>
+        <Banner tone="neg" icon="alert" title={migrationWords(shown.notCarried.head)}>
           <ul class="lre-stack rpe-plain" data-not-carried="">
             {shown.notCarried.chats.map((c) => (
               <li key={c.chat} class="rpe-line" data-chat={c.chat}>
-                <span class="rpe-strong">{c.line}</span>
+                <span class="rpe-strong">{migrationWords(c.line)}</span>
                 {c.lines.map((line) => (
                   <p key={line} class="rpe-meta">
-                    {line}
+                    {migrationWords(line)}
                   </p>
                 ))}
                 {c.record === null || props.record === undefined ? null : props.record(c.chat)}
@@ -575,21 +576,21 @@ export function MigrationView(props: {
           <ul class="lre-stack rpe-plain" data-carried-now="">
             {shown.notCarried.carried.map((c) => (
               <li key={c.chat} class="rpe-line" data-chat={c.chat}>
-                {c.line}
+                {migrationWords(c.line)}
               </li>
             ))}
           </ul>
         </Banner>
       )}
       {shown.offRpe.length === 0 ? null : (
-        <Section title={`Chats still off RPE (${shown.offRpe.filter((c) => !c.done).length})`} id="off-rpe">
-          <p class="rpe-meta">Each chat was on the previous build and was on none of RPE's connections when the run read it, and each line says where it stands now. A chat pinned to another connection is off RPE until you choose one of RPE's connections for it in Lumiverse. A chat pinned to none follows the connection active for you, so it is on RPE while that is one of RPE's. RPE changes nothing in your chats.</p>
+        <Section title={`Chats to reconnect (${shown.offRpe.filter((c) => !c.done).length})`} id="off-rpe">
+          <p class="rpe-meta">These chats used another connection during migration. Chats without a pinned connection follow your active connection.</p>
           <ul class="lre-stack rpe-plain">
             {shown.offRpe.map((c) => {
               const line = (
                 <>
                   <ChatLabel chat={c.chat} name={names(c.chat)} {...(props.open === undefined ? {} : { onOpen: props.open })} />
-                  {`: ${offRpeWords(c)}`}
+                  <span>{offRpeWords(c)}</span>
                 </>
               );
               return (
@@ -601,38 +602,38 @@ export function MigrationView(props: {
           </ul>
         </Section>
       )}
-      <Section title="A rehearsal" id="rehearsal">
-        <p class="rpe-meta">Reads the previous build's data as rpe migrate --rehearse does. It writes nothing: not the previous build's data, not RPE's database. Its report is held here until the next one, or until RPE stops.</p>
+      <Section title="Preview before importing" id="rehearsal">
+        <p class="rpe-meta">Check what will transfer without changing your data. The preview is available until you run another preview or RPE stops.</p>
         <label class="lre-stack">
-          <span class="rpe-meta">Lumiverse's data folder (the one holding lumiverse.db)</span>
+          <span class="rpe-meta">Lumiverse's data folder</span>
           <input class="lre-input" value={lumiverse} placeholder="the folder" onInput={(event) => props.onFolder((event.currentTarget as HTMLInputElement).value)} />
         </label>
         {shown.sources.runtime === null ? <p class="rpe-meta">No runtime of the previous build is read.</p> : <p class="rpe-meta">{`The previous runtime is read from ${shown.sources.runtime.configDir} and ${shown.sources.runtime.dataDir}.`}</p>}
         <Button busy={props.starting || rehearsal.state === "running"} onClick={() => props.onRehearse(lumiverse.trim() === "" ? null : lumiverse.trim())}>
-          Start a rehearsal
+          Preview migration
         </Button>
-        {props.said === null ? null : <p class="rpe-line">{props.said}</p>}
-        {rehearsal.state === "running" ? <p class="lre-muted rpe-line">Reading the previous build's data…</p> : null}
-        {rehearsal.state === "failed" ? <p class="rpe-line">{`The last rehearsal stopped: ${rehearsal.why}`}</p> : null}
+        {props.said === null ? null : <p class="rpe-line">{migrationWords(props.said)}</p>}
+        {rehearsal.state === "running" ? <Skeleton label="Loading the previous build's data" /> : null}
+        {rehearsal.state === "failed" ? <p class="rpe-line">{`Preview stopped: ${migrationWords(rehearsal.why)}`}</p> : null}
         {rehearsal.state === "ready" ? <SummaryView summary={rehearsal.summary} saving={props.saving === "rehearsal"} onSave={() => props.onSave("rehearsal")} /> : null}
       </Section>
-      <Section title="The last real run" id="run">
-        {shown.run === null ? <p class="rpe-line">No real run of the migration has been made in this data folder yet.</p> : <SummaryView summary={shown.run} saving={props.saving === "run"} onSave={() => props.onSave("run")} />}
+      <Section title="Latest migration" id="run">
+        {shown.run === null ? <p class="rpe-line">No migration has run in this folder yet.</p> : <SummaryView summary={shown.run} saving={props.saving === "run"} onSave={() => props.onSave("run")} />}
       </Section>
       {both ? (
         <div class="lre-inline" data-of={props.of}>
           <Button size="sm" variant="ghost" current={props.of === "run"} onClick={() => props.onOf("run")}>
-            Read the last real run
+            View latest migration
           </Button>
           <Button size="sm" variant="ghost" current={props.of === "rehearsal"} onClick={() => props.onOf("rehearsal")}>
-            Read the rehearsal
+            View preview
           </Button>
         </div>
       ) : null}
       {props.lists}
       <Section title="The backup" id="backup">
         {shown.backup === null ? (
-          <p class="lre-muted rpe-line">No real run has taken a backup yet.</p>
+          <p class="lre-muted rpe-line">No migration backup yet.</p>
         ) : (
           <>
             <Row k="Where" v={shown.backup.path} />
@@ -660,22 +661,22 @@ export function MigrationView(props: {
         )}
         {props.offer}
       </Section>
-      <Section title="The switch" id="swap">
+      <Section title="Switch to this build" id="swap">
         <ul class="lre-stack rpe-plain">
           {shown.swap.map((step, i) => (
             <li key={i} class="rpe-line">
-              {step}
+              {migrationWords(step)}
             </li>
           ))}
         </ul>
       </Section>
-      <Section title="Going back" id="going-back">
+      <Section title="Return to the previous build" id="going-back">
         {props.goingBack ?? (
           <>
             <ul class="lre-stack rpe-plain">
               {shown.goingBack.steps.map((step, i) => (
                 <li key={i} class="rpe-line">
-                  {step}
+                  {migrationWords(step)}
                 </li>
               ))}
             </ul>
@@ -708,12 +709,12 @@ export function MigrationPage() {
   if (shown === null) {
     return (
       <div class="lre-stack rpe-page" data-page="migration">
-        <PageHeader title="Migration" subtitle="A rehearsal over the previous build's data, the last real run, what waits on you, the switch and going back." />
+        <PageHeader title="Migration" subtitle="Preview the import, review the latest migration and check what needs your attention." />
         {summary.problem === null ? (
-          <p class="lre-muted rpe-line">Reading the migration's summary…</p>
+          <Skeleton label="Loading the migration's summary" />
         ) : (
           <Banner tone="neg" icon="alert" title="The migration's summary could not be read">
-            <span>{summary.problem}</span>
+            <span>{migrationWords(summary.problem)}</span>
           </Banner>
         )}
       </div>

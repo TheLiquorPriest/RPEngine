@@ -13,7 +13,8 @@ import { useState } from "preact/hooks";
 import type { FileUpdate, MovedSettings, MoveProblem, SettledFile, WholeFileSplitPreview } from "../../../shared/api";
 import { Badge, Banner, Button, Disclosure, Empty } from "../../../frontend/components";
 import { inViewOf, updateKey } from "../../updates";
-import { counted, when } from "../../words";
+import { counted } from "../../words";
+import { wallTime as when } from "../usage/presentation";
 import { appliesCleanly, type UpdateDone, type UpdatePress, type UpdatesShown, type WriteLevel } from "./model";
 import { DiffLines } from "./open";
 

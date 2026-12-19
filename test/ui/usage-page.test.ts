@@ -1,7 +1,7 @@
 // Where the tokens went, as the pages show it (plan §4 "The pages show"), drawn from what the routes themselves answer over rows
 // written from an invented turn's trace (`test/turn/usage-rig.ts`): the Usage page in both shells (a span in all and by agent, by
 // what the calls were for and by part, each with what it weighs, set against the span before so that what grew and what shrank
-// shows; the weights with the word that other providers' terms differ; never money); a weight changed in the settings changing the
+// shows; the weights with the word that Other providers' terms differ; never money); a weight changed in the settings changing the
 // weighted figure at the next read; the press that reads in what was played before, with how long rows are kept beside it; the
 // Turn page's section, a turn's calls by agent and by part, with a call after the reply and a cold write
 // marked, and the job it started with its own use; the turn's line with its jobs beside it; and the preview's stand-in answers,
@@ -104,6 +104,7 @@ async function drawn(p: UsagePages, shell: Shell, chat: string | null = CHAT) {
   await act(() => {
     render(h(AppContext.Provider, { value: app }, h(PageFor, { route: routeFor("usage", chat) })), root as unknown as HTMLElement);
   });
+  expect(root.querySelectorAll("*").some(el => el.getAttribute("aria-label") === "Loading usage")).toBe(true);
   /** Lets the page's reads, and the reads they lead to, come back. */
   const read = async (): Promise<void> => {
     while (true) {
@@ -188,8 +189,11 @@ describe("the Usage page, in both shells, from the routes", () => {
       for (const part of ["its opening block", "the chat's prompt: lore", "the briefing: world-state", "tool results: delegate", "given by name: story:brief", "its brief"]) expect(text).toContain(part);
       // The weights, and that they are one provider's terms; unpriced calls show "Unpriced", never "$0.00".
       expect(text).toContain("a token sent fresh counts 1, one read from the provider's cache 0.1, one written to it 1.25 (2 where its call asked the cache's long lifetime), and one the model wrote 5");
-      expect(text).toContain("other providers' terms differ");
-      expect(text).toContain("It is tokens weighed, never money.");
+      expect(text).toContain("Other providers' terms differ");
+      expect(text).toContain("Costs are shown separately.");
+      expect(text).toContain("Weighted Tokens");
+      expect(text).toContain("Refresh");
+      expect(text).toMatch(/\d{2}\/\d{2}\/\d{4}, \d{1,2}:\d{2} [AP]M/);
       expect(text).toContain("Unpriced");
       expect(text).not.toContain("$0.00");
       expect(text).not.toMatch(/spend less|fewer calls|too many/i);
@@ -218,7 +222,7 @@ describe("the Usage page, in both shells, from the routes", () => {
     expect(changeWords(32_720, 37_770)).toBe("−5,050 (−13%)");
     expect(changeWords(100_000, 100_500)).toBe("−500 (under 1%)");
     // By agent: the Author and the GM spent the same, the place agent is new, and the historian's job is gone.
-    expect(shown.marked("data-movers").map((el) => [el.getAttribute("data-movers"), el.textContent])).toContainEqual(["agents", "Grew most: place, +1,450 weighed. Shrank most: historian, −6,500 weighed."]);
+    expect(shown.marked("data-movers").map((el) => [el.getAttribute("data-movers"), el.textContent])).toContainEqual(["agents", "Grew most: place, +1,450 weighted tokens. Shrank most: historian, −6,500 weighted tokens."]);
     expect(shown.row("agents", "author").against).toBe("the same");
     expect(shown.row("agents", "place").against).toBe("new (+1,450)");
     expect(shown.row("agents", "historian")).toEqual({ calls: "0", input: "0", cacheRead: "0", cacheWrite: "0", output: "0", weighted: "0", cost: "", uncachedCost: "", cachedCost: "", share: "", against: "gone (−6,500)" });
@@ -248,7 +252,7 @@ describe("the Usage page, in both shells, from the routes", () => {
     expect(shown.row("agents", "author").weighted).toBe("48,540");
     // A token the model wrote weighed 1 in place of 5: the eight calls wrote 3,550 tokens.
     p.config.text = "usage:\n  weights:\n    output: 1\n";
-    await shown.press("Read again");
+    await shown.press("Refresh");
     expect(shown.whole("weighted")).toBe((70_490 - 4 * 3_550).toLocaleString("en"));
     expect(shown.row("agents", "author").weighted).toBe((48_540 - 4 * 1_500).toLocaleString("en"));
     expect(shown.text()).toContain("and one the model wrote 1.");
@@ -257,7 +261,7 @@ describe("the Usage page, in both shells, from the routes", () => {
     // A connection's own weights are named beside every connection's, and weigh its calls.
     p.connections.push({ id: "harbor-id", name: "conn-harbor" });
     p.config.text = "connections:\n  harbor-id:\n    usage:\n      weights:\n        output: 0\n";
-    await shown.press("Read again");
+    await shown.press("Refresh");
     expect(shown.text()).toContain("On conn-harbor: one read from the provider's cache 0.1, one written to it 1.25 (2 where its call asked the cache's long lifetime), and one the model wrote 0.");
     expect(shown.whole("weighted")).toBe((70_490 - 5 * 3_550).toLocaleString("en"));
     // The weights open in Settings.
@@ -283,7 +287,7 @@ describe("the Usage page, in both shells, from the routes", () => {
     expect(shown.text()).toContain("3 calls of the 11 here carry their totals alone: read in from traces kept before requests were told by part. The parts below are of the other 8.");
     // Where rows are kept for a number of days alone, the setting's name and its value stand beside the press.
     p.config.text = "usage:\n  rowsKeptDays: 30\n";
-    await shown.press("Read again");
+    await shown.press("Refresh");
     expect(shown.marked("data-kept").map((el) => el.textContent)).toEqual(["Rows of model calls kept: 30 days. Rows of calls older than that, read in now, are removed at the next turn's end."]);
     await shown.press("Read them in");
     expect(shown.text()).toContain("Nothing was left to read in");
@@ -360,14 +364,14 @@ describe("where a turn's tokens went, on the Turn page", () => {
     expect(text).toContain("The jobs it started, each with its own use");
     expect(text).toContain("Job: historian");
     expect(text).toContain("Tally the tide tables.");
-    // The turn's own runs together, the weights, and that other providers' terms differ; weighed tokens remain weighed tokens (never money), while unpriced cost never renders "$0.00".
+    // The turn's own runs together, the weights, and that Other providers' terms differ; weighed tokens remain weighed tokens (never money), while unpriced cost never renders "$0.00".
     expect(text).toContain(`Its own runs, every agent together${tokensWeighed(3, { input: 22_800, cacheRead: 8_200, cacheWrite: 9_100, cacheWriteLong: 9_100, output: 1_350, reasoning: 120 }, 31_270)} · Unpriced model (no cost recorded)31,270`);
-    expect(text).toContain("other providers' terms differ");
-    expect(text).toContain("It is tokens weighed, never money.");
+    expect(text).toContain("Other providers' terms differ");
+    expect(text).toContain("Costs are shown separately.");
     expect(text).not.toContain("$0.00");
     expect(textOf(elements(tree).find((e) => e.props["data-weighs"] !== undefined)?.props.children)).toBe("31,270");
     expect(text).toContain("The jobs its runs started, each with its own use, which is not among the turn's.");
-    expect(text).toContain("done2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)1 call");
+    expect(text).toContain("Completed2,500 in · 800 out · weighs 6,500 · Unpriced (cost not recorded)1 call");
   });
 
   test("a turn none of whose calls is kept says so, and one whose rows were read in says each call carries its totals alone", async () => {
@@ -403,7 +407,7 @@ describe("where a turn's tokens went, on the Turn page", () => {
 
 /** An agent's line: its calls, its tokens, and what they weigh, as the pages word a sum. */
 function tokensWeighed(calls: number, tokens: TokensCounted, weighs: number): string {
-  return `${calls} ${calls === 1 ? "call" : "calls"} · ${tokensLine(tokens)} · weighs ${weighs.toLocaleString("en")}`;
+  return `${calls} ${calls === 1 ? "call" : "calls"} · ${tokensLine(tokens)} · ${weighs.toLocaleString("en")} weighted tokens`;
 }
 
 describe("the preview's stand-in answers", () => {
@@ -459,10 +463,10 @@ describe("the preview's stand-in answers", () => {
     const text = shown.text();
     expect(shown.whole("cost")).toBe("at least $0.0329");
     expect(shown.whole("embeddings")).toBe("$0.00015");
-    expect(text).toContain("provider-billed $0.02 (1 call), reckoned $0.0129 (2 calls)");
+    expect(text).toContain("provider-billed $0.02 (1 call), estimated $0.0129 (2 calls)");
     expect(text).toContain("uncached $0.0306, cached $0.0023");
     expect(text).toContain("Model answer share across 1 call: $0.0030.");
-    expect(text).toContain("It is tokens weighed, never money.");
+    expect(text).toContain("Costs are shown separately.");
     expect(shown.row("agents", "author").uncachedCost).toBe("$0.0306");
     expect(shown.row("agents", "author").cachedCost).toBe("$0.002325");
     await shown.close();

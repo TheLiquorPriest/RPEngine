@@ -7,9 +7,10 @@ import { Badge, Banner, Button, Empty, PageHeader } from "../../../frontend/comp
 import { readJobs, NO_JOBS, type JobsReader, type JobsShown } from "./inventory";
 import type { JobControls } from "./actions";
 import { useUiSetting } from "../../ui-settings";
-import { counted, tokenWords, usageCostWords, when } from "../../words";
+import { counted, tokenWords, usageCostWords } from "../../words";
+import { Skeleton, wallTime } from "../usage/presentation";
 import { BootstrapPart } from "./bootstrap";
-import { BootstrapMark, briefLine, isBootstrapJob } from "./bootstrap-mark";
+import { BootstrapMark, jobLabel, jobTitle, isBootstrapJob } from "./bootstrap-mark";
 import type { SessionSummary } from "rp-harness/client";
 import { RphChatDesk, sessionQuery } from "../../rph/desk";
 import { useCatalogRevision, useRpeDaemon } from "../../rph/use-rpe-daemon";
@@ -40,9 +41,9 @@ function JobLine(props: { job: JobRow; session?: SessionSummary; withChat: boole
       <button type="button" class="lre-listrow-hit" onClick={props.onOpen} data-job-line={job.id}>
         <span class="lre-listrow-content">
           <span class="lre-listrow-text">
-            <span class="lre-listrow-title">{job.agent}</span>
+            <span class="lre-listrow-title" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}>{jobTitle(job, briefChars)}</span>
             <span class="lre-listrow-sub">
-              {briefLine(job, briefChars)} · {when(job.started)} · {counted(job.usage.calls, "call")} · {tokenWords(job.usage)}
+              {counted(job.usage.calls, "call")} · {tokenWords(job.usage)}
               {job.usage.calls > 0 || job.usage.cost !== undefined ? ` · ${usageCostWords(job.usage)}` : ""}
               {props.withChat ? " · " + jobScope(chatOfJob(job)) : ""}
             </span>
@@ -68,6 +69,8 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
   const [jobs, setJobs] = useState<JobsShown>(NO_JOBS);
   const reader = useRef<JobsReader | undefined>(undefined);
   const id = props.at?.[0] ?? null;
+  const [starting, setStarting] = useState(false);
+  const chats = useJobRead(id ? null : signal => app.client.call("GET /api/v1/chats", {}, { signal, singleAttempt: true }), [id]);
   const selected = everyChat ? null : chat;
   const daemon = useRpeDaemon(app.client);
   const source = id ? undefined : daemon.catalog;
@@ -75,11 +78,11 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
   const previous = useRef(revision);
   useEffect(() => {
     setJobs(NO_JOBS);
-    if (!source) return;
+    if (id) return;
     reader.current = readJobs(app.client, selected, setJobs, { limit: perPage, state: state ?? undefined, controls: props.controls });
     previous.current = revision;
     return () => { reader.current?.stop(); reader.current = undefined; };
-  }, [app.client, source, selected, perPage, state, props.controls]);
+  }, [app.client, id, selected, perPage, state, props.controls]);
   useEffect(() => {
     if (previous.current !== revision) reader.current?.refresh();
     previous.current = revision;
@@ -100,7 +103,8 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
   return (
     <div class="lre-stack rpe-page" data-page="jobs">
       {daemon.problem && <p role="alert">{daemon.problem} <button onClick={daemon.retry}>Retry</button></p>}
-      <PageHeader title="Jobs" subtitle="Every job, with its work and what it spent." {...(id === null ? {} : { onBack: () => go(null), backLabel: "all jobs" })} />
+      <PageHeader title={id ? "Job details" : "Active & Recent Jobs"}
+        {...(id ? { onBack: () => go(null), backLabel: "all jobs" } : { actions: <Button size="sm" onClick={() => setStarting(true)}>+ Start a Job</Button> })} />
       {id && props.at?.[1] === "session" ? <RphChatDesk key={id} initialSessionId={id} kindFilter="job" chat={chat}
         scopeFilter={chat ? "chat" : "all"} /> : id ? (
           <div class="lre-stack rpe-open-session">
@@ -117,22 +121,19 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
           </div>
       ) : (
         <div class="rpe-files-browser lre-stack">
-          <StartSection key={chat} chat={chat} onStarted={job => go(job.id)} />
-          <SwitchesSection key={chat} chat={chat} reload={stamp} onChanged={pressed} />
-          <BootstrapPart chat={chat} />
           <div class="lre-inline rpe-wrap">
             {chat === null ? null : (
               <>
                 <Button size="sm" variant="ghost" current={!everyChat} onClick={() => setEveryChat(false)}>
-                  This chat's
+                  This chat
                 </Button>
                 <Button size="sm" variant="ghost" current={everyChat} onClick={() => setEveryChat(true)}>
-                  Every chat's
+                  All chats
                 </Button>
               </>
             )}
             <label class="lre-field">
-              <span class="label">Where it stands</span>
+              <span class="label">Status</span>
               <select class="lre-input" value={state ?? ""} onChange={(e) => setState(((e.currentTarget as HTMLSelectElement).value || null) as JobState | null)}>
                 <option value="">any</option>
                 {STATES.map((s) => (
@@ -149,21 +150,33 @@ export function JobsPage(props: { controls?: JobControls; chat: string | null; a
             </Banner>
           )}
           {catalog.problem && <p role="alert">{catalog.problem}</p>}
-          {other.map(row => <Button key={row.id} onClick={() => openSession(row)}>{row.title || row.id}</Button>)}
-          {!other.length && !catalog.loading && listed.length === 0 && !jobs.loading && jobs.problem === null ? (
-            <Empty icon="briefcase" title="No job">
-              <span>No job of yours stands here.</span>
+          {jobs.loading && jobs.jobs === null ? <Skeleton label="Loading jobs" /> : null}
+          {!other.length && !catalog.loading && !catalog.problem && listed.length === 0 && !jobs.loading && jobs.problem === null ? (
+            <Empty icon="briefcase" title="No jobs here yet">
+              <span>Start a job or change the filters to see other work.</span>
             </Empty>
           ) : (
-            <ul class="lre-list" data-jobs>
+            <ul class="lre-list rpe-plain" data-jobs>
               {listed.map((job) => (
                 <JobLine key={job.id} job={job} withChat={everyChat} onOpen={() => go(job.id)}
                   session={sessions.get(job.scope.session) ?? sessions.get(job.id)} onSession={openSession} />
               ))}
             </ul>
           )}
+          {other.map(row => (
+            <Button key={row.id} onClick={() => openSession(row)}>
+              {`Job · ${row.title && row.title !== row.id && row.title !== row.scope.job && row.title !== row.scope.legacyId ? jobLabel(row.title) || "Saved work" : "Saved work"} · ${wallTime(row.updatedAt)}`}
+            </Button>
+          ))}
           {jobs.first ? <Button onClick={jobs.first}>all jobs</Button> : null}
           {jobs.next ? <Button onClick={jobs.next}>More jobs</Button> : null}
+          <SwitchesSection key={chat} chat={chat} reload={stamp} onChanged={pressed} />
+          <BootstrapPart chat={chat} chats={chats.value} problem={chats.problem} />
+          {starting && <StartSection key={chat} chat={chat} chats={chats.value} problem={chats.problem} onClose={() => setStarting(false)}
+            onStarted={job => {
+              setStarting(false);
+              app.go({ page: "jobs", chat: chatOfJob(job), at: [job.id] });
+            }} />}
         </div>
       )}
     </div>

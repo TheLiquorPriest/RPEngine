@@ -90,6 +90,7 @@ export function SettingsTable(props: SettingsTableProps) {
         <div class="lre-stack rpe-set-cellopen">
           <ul class="rpe-plain">
             <SettingRow
+              prose={props.prose}
               setting={opened}
               title={`${opened.setFor?.name ?? ""} · ${opened.name}`}
               level={props.level}
@@ -116,7 +117,7 @@ export function SettingsTable(props: SettingsTableProps) {
         <ul class="rpe-plain lre-stack">
           {columns.map((c) => (
             <li key={c.pattern} class="rpe-line">
-              <strong>{c.name}</strong>: {c.about}
+              <strong>{c.name}</strong>: {props.prose?.(c.about) ?? c.about}
             </li>
           ))}
         </ul>

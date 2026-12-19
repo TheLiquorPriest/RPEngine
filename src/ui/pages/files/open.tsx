@@ -5,11 +5,12 @@
 // again, and a file compared with the default (side by side, or line by line) and with each change an update made to it, and with each earlier
 // version of it, any of which can be restored as a new save.
 
+import { wallTime as when } from "../usage/presentation";
 import type { ComponentChildren } from "preact";
 import type { DiffRow, LayerLevel, TreeFileRow } from "../../../shared/api";
 import { Badge, Banner, Button, Pre } from "../../../frontend/components";
 import { languageOf } from "../../kept/code-editor/types";
-import { bytesWords, counted, LEVEL_WORDS, problemWords, when } from "../../words";
+import { bytesWords, counted, LEVEL_WORDS, problemWords } from "../../words";
 import { EditorHost } from "./editor";
 import type { FilesShown, OpenFile, WriteLevel } from "./model";
 import { placesMarked, unsaved, writeLevels } from "./model";
@@ -192,7 +193,7 @@ export function readOnlyWhy(open: OpenFile, entry: TreeFileRow | undefined): str
     const where = entry?.editedOn === undefined || entry.editedOn === null ? "" : `; what it shows is edited on the ${entry.editedOn} page`;
     return file.kind === "generated" ? `Read only: RPE generates this file, so it cannot be changed here${where}.` : "Read only: RPE does not let this file be changed.";
   }
-  return file.more === true ? "Reading the rest of the file: it can be changed once all of it is here." : null;
+  return file.more === true ? "Load the full file to edit it." : null;
 }
 
 /** A file's earlier versions, each with when it was kept and its size, to compare with the text or to restore as a new save. */
@@ -306,7 +307,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
               {conflict.problem === null ? null : <span class="rpe-line">{conflict.problem}</span>}
             </Banner>
           )}
-          {open.problem !== null ? (
+          {open.problem !== null && !file ? (
             <Banner tone="neg" icon="alert" title="The file could not be read">
               <span>{open.problem}</span>
             </Banner>
@@ -319,8 +320,14 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
                   <p class="rpe-meta">
                     {LEVEL_WORDS[file.level]} · {kind.words} · {bytesWords(file.bytes)}
                     {file.lines === undefined ? "" : ` · ${counted(file.lines, "line")}`}
-                    {file.more === true ? ` · ${bytesWords(file.to ?? 0)} read` : ""}
                   </p>
+                  {file.more ? (
+                    <div class="lre-inline rpe-wrap" data-preview>
+                      {open.problem && <span role="alert">{open.problem}</span>}
+                      <span>{`Showing first ${bytesWords(file.to ?? 0).replace(".0 ", " ")} of ${bytesWords(file.bytes).replace(".0 ", " ")} ·`}</span>
+                      <Button size="sm" busy={open.piece} disabled={shown.busy} onClick={props.onPiece}>Load full file</Button>
+                    </div>
+                  ) : null}
                   {why === null ? null : (
                     <p class="rpe-line" data-read-only>
                       {why}
@@ -386,11 +393,6 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
               />
               {file === null ? null : (
                 <>
-                  {file.more === true && !changeable ? (
-                    <Button size="sm" busy={open.piece} onClick={props.onPiece}>
-                      Read on
-                    </Button>
-                  ) : null}
                   {open.compare === null ? null : (
                     <div class="lre-inline rpe-wrap" data-comparing={open.compare.kind}>
                       <span class="rpe-meta">{open.compare.problem === null ? (open.compare.text === null ? "Reading it to compare…" : `Beside your text: ${open.compare.label}.`) : open.compare.problem}</span>
@@ -446,7 +448,7 @@ export function OpenPanel(props: OpenActions & { chat: string | null; shown: Fil
             </div>
           )}
           {open.mode !== "delete" && switchable && entry !== undefined && entry.off ? <OffWhere entry={entry} chat={props.chat} /> : null}
-          {open.versions === null ? null : <VersionsList versions={open.versions} busy={shown.busy} onCompare={props.onCompareVersion} onRestore={props.onRestore} />}
+          {open.versions === null ? null : <VersionsList versions={open.versions} busy={shown.busy || open.piece} onCompare={props.onCompareVersion} onRestore={props.onRestore} />}
           {open.diff === null ? null : <DiffShown diff={open.diff} onCompareUpdate={props.onCompareUpdate} />}
         </div>
         <aside class="lre-stack rpe-open-side" data-rph>

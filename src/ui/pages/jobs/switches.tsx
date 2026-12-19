@@ -1,9 +1,10 @@
 // The switches over all jobs and the limits in force (plan §13.5, R-38, R-73): "Switch jobs off" (no job starts, by an agent's call or from the page;
-// those waiting keep waiting) and "Hold jobs" (those running are held at their agents' next call and none starts, until he lets them go), his own
+// those waiting keep waiting) and "Pause jobs" (those running are held at their agents' next call and none starts, until he lets them go), his own
 // stop; and the limits in force, each as the Settings page's own row for it (its name, its value in words with its unit, the control
 // that changes it) with the use it is held against beside it where one is counted.
 
 import { useEffect, useState } from "preact/hooks";
+import { Skeleton } from "../usage/presentation";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Section } from "../../../frontend/components";
 import type { JobLimitShown, SettingView } from "../../../shared/api";
@@ -56,20 +57,20 @@ export function SwitchesSection(props: { chat: string | null; reload: number; on
   return (
     <Section id="switches" title="All jobs">
       {state.problem === null ? null : <p class="rpe-line">{state.problem}</p>}
-      {now === null ? null : (
+      {now === null ? (state.loading ? <Skeleton label="Loading job controls" /> : null) : (
         <>
           <p class="rpe-line" data-switch-state>
-            <Badge tone={now.off ? "warn" : "pos"}>{now.off ? "switched off" : "switched on"}</Badge> <Badge tone={now.held ? "warn" : undefined}>{now.held ? "held" : "not held"}</Badge>
+            <Badge tone={now.off || now.held ? "warn" : "pos"}>{now.off ? "Off" : now.held ? "Paused" : "Active"}</Badge>
           </p>
           <div class="lre-inline rpe-wrap">
             <Button size="sm" busy={busy} onClick={() => press({ off: !now.off })}>
               {now.off ? "Switch jobs on" : "Switch jobs off"}
             </Button>
             <Button size="sm" variant="ghost" busy={busy} onClick={() => press({ held: !now.held })}>
-              {now.held ? "Let jobs go" : "Hold jobs"}
+              {now.held ? "Resume jobs" : "Pause jobs"}
             </Button>
           </div>
-          <p class="rpe-meta">Off: no job starts, by an agent's call or from here; those waiting keep waiting. Held: those running stop at their agent's next call and none starts, until you let them go.</p>
+          <p class="rpe-meta">Switching jobs off prevents new starts. Pausing also stops running jobs before their next call. Resume to continue.</p>
           <div class="rpe-set-group" data-limits>
             <h4 class="rpe-set-grouptitle">Limits on jobs</h4>
             {props.chat === null ? null : <LevelBar level={level} onLevel={setLevel} />}
@@ -78,7 +79,7 @@ export function SwitchesSection(props: { chat: string | null; reload: number; on
                 <span>{shown.problem}</span>
               </Banner>
             )}
-            {shown.reply === null && shown.loading ? <p class="lre-muted rpe-line">Reading the limits…</p> : null}
+            {shown.reply === null && shown.loading ? <Skeleton label="Loading job limits" /> : null}
             <ul class="rpe-plain rpe-set-rows">
               {now.limits.flatMap((l) => {
                 const s = shown.reply?.settings.find((it) => it.key === l.key);

@@ -5,15 +5,15 @@ import type { Tone } from "../../../frontend/components";
 
 /** How a job stands, as a badge says it. A job RPH kept as interrupted was stopped by RPE's stop or a restart, and can be resumed: the line of who stopped it says which. */
 export const JOB_STATE_WORDS: Readonly<Record<JobState, { words: string; tone?: Tone }>> = {
-  queued: { words: "queued", tone: "accent" },
-  held: { words: "held", tone: "warn" },
-  running: { words: "running", tone: "accent" },
-  asking: { words: "asking whether to go on", tone: "accent" },
-  done: { words: "done", tone: "pos" },
-  failed: { words: "failed", tone: "neg" },
-  cancelled: { words: "cancelled", tone: "warn" },
-  "off-path": { words: "off the path", tone: "warn" },
-  interrupted: { words: "stopped", tone: "warn" },
+  queued: { words: "Queued", tone: "accent" },
+  held: { words: "Paused", tone: "warn" },
+  running: { words: "Active", tone: "accent" },
+  asking: { words: "Awaiting approval", tone: "accent" },
+  done: { words: "Completed", tone: "pos" },
+  failed: { words: "Failed", tone: "neg" },
+  cancelled: { words: "Cancelled", tone: "warn" },
+  "off-path": { words: "Off the path", tone: "warn" },
+  interrupted: { words: "Interrupted", tone: "warn" },
 };
 
 /** Whether a Cancel can do anything: the job has not ended (waiting, held, running, or asking). */

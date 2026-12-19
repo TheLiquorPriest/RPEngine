@@ -4,10 +4,11 @@
 // says so; and the lines only the server's own command line runs, to copy. Everything is in the route's words; nothing
 // here decides whether RPE may restart.
 
+import { wallTime as when } from "../usage/presentation";
 import type { ComponentChildren } from "preact";
 import type { BuildsStatus, KeptCount, MemoryFigures, MemoryFreed, RestartState, ServiceHow, ServiceMemory } from "../../../shared/api";
 import { Badge, Banner, Button, Row, Section } from "../../../frontend/components";
-import { bytesWords, counted, duration, when } from "../../words";
+import { bytesWords, counted, duration } from "../../words";
 import type { RpeClient } from "../../client";
 import type { Timers } from "../../roads";
 import { recoveryWords } from "../../recovery-words";

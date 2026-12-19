@@ -7,7 +7,15 @@ import { catalogRevision } from "../../src/ui/rph/use-rpe-daemon";
 import type { CatalogClient } from "rp-harness/client";
 import { controlsOf } from "../../src/ui/pages/jobs/open";
 import { listedJobs } from "../../src/ui/pages/jobs/page";
-import { limitsOf } from "../../src/ui/pages/jobs/start";
+import { h, render } from "preact";
+import { act } from "preact/test-utils";
+import { openPage, PageEvent } from "./kept/dom";
+import { CHATS } from "./recorded";
+import { askingClient, settle } from "./asking";
+import { AppContext, type UiApp } from "../../src/ui/app";
+import { jobTitle } from "../../src/ui/pages/jobs/bootstrap-mark";
+import { JOB_STATE_WORDS } from "../../src/ui/pages/jobs/words";
+import { StartSection, limitsOf } from "../../src/ui/pages/jobs/start";
 
 const job = (id: string, state: JobView["state"], chat: string | null = "c1", over: Partial<JobView> = {}): JobView =>
   ({ id, agent: "historian", brief: "Read the past.", state, scope: chat === null ? { user: "u", session: "s" } : { user: "u", chat, session: "s" }, startedBy: "user", started: 1, usage: { calls: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }, ...over });
@@ -107,4 +115,48 @@ describe("guarded job replies", () => {
     expect(jobPress(pinned, "on", { ...observed, generation: "g2" })).toBeUndefined();
     expect(jobPress(pinned, "on", { ...observed, rev: "other" })).toBeUndefined();
   });
+});
+
+test("job headings use purpose or brief and a local timestamp, with separate state badges", () => {
+  const row = job("technical-id", "done", "c1", { started: new Date(2026, 0, 3, 17, 6).getTime() });
+  expect(jobTitle(row, 80)).toBe("historian · Read the past. · 01/03/2026, 5:06 PM");
+  expect(jobTitle({ ...row, for: "Review" }, 80)).toBe("historian · Review · 01/03/2026, 5:06 PM");
+  const id = "6a27b83e-cdee-4807-b515-5dc0b19d9b64";
+  expect(jobTitle({ ...row, agent: id, brief: "job-" + id }, 80)).toBe("Agent · Background work · 01/03/2026, 5:06 PM");
+  expect([JOB_STATE_WORDS.running, JOB_STATE_WORDS.held, JOB_STATE_WORDS.done, JOB_STATE_WORDS.failed].map(s => s.words)).toEqual(["Active", "Paused", "Completed", "Failed"]);
+});
+
+test("the launch dialog filters chat context and loads only the selected chat with optional limits closed", async () => {
+  const page = openPage();
+  const root = page.document.body;
+  const mount = root as unknown as HTMLElement;
+  const { client, asked } = askingClient();
+  const create = page.document.createElementNS.bind(page.document);
+  page.document.createElementNS = (ns, name) => {
+    const node = create(ns, name);
+    if (name === "dialog") Object.assign(node, { showModal() { node.setAttribute("open", ""); }, close() { node.removeAttribute("open"); } });
+    return node;
+  };
+  try {
+    const app = { client, timers: { setTimeout, clearTimeout } } as unknown as UiApp;
+    await act(() => render(h(AppContext.Provider, { value: app }, h(StartSection, { chat: null, chats: CHATS, problem: null, onClose() {}, onStarted() {} })), mount));
+    expect(root.querySelector("dialog")?.hasAttribute("open")).toBe(true);
+    expect(root.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(root.querySelector("summary")?.textContent).toBe("Optional Limits");
+    expect(asked).toHaveLength(0);
+    const search = root.querySelector("input")!;
+    search.value = "orchard";
+    await act(() => void search.dispatchEvent(new PageEvent("input")));
+    const chats = root.querySelector("select")!;
+    expect(chats.textContent).toContain("orchard");
+    expect(chats.textContent).not.toContain(CHATS.chats[0]!.name);
+    chats.value = "chat-orchard";
+    await act(() => void chats.dispatchEvent(new PageEvent("change")));
+    await act(settle);
+    expect(asked.map(a => a.key)).toEqual(["GET /api/v1/agents", "GET /api/v1/chats/:chat/given"]);
+    expect(asked[1]?.params).toEqual({ chat: "chat-orchard" });
+  } finally {
+    await act(() => render(null, mount));
+    page.close();
+  }
 });

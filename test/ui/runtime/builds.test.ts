@@ -9,7 +9,7 @@ import type { BuildsStatus } from "../../../src/shared/api";
 import { type BuildsShown, BuildsView, NO_BUILDS, readBuilds, readSession, updateAnswer } from "../../../src/ui/pages/runtime/builds";
 import { buildWords } from "../../../src/ui/pages/runtime/build-words";
 import { RuntimeView } from "../../../src/ui/pages/runtime";
-import { when } from "../../../src/ui/words";
+import { wallTime as when } from "../../../src/ui/pages/usage/presentation";
 import { askingClient, settle } from "../asking";
 import { AGREE, buildsReply as reply, NEWER } from "../bootstrap-recorded";
 import { banners, elements, expand, press, textOf } from "../vnodes";

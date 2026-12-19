@@ -7,13 +7,16 @@
 // scenes' and its own shared windows, each with a press of its own); the backups and copies of the database; and
 // pruning, told first exactly what will go and what stays, then taken on his yes. What RPE refuses is shown in its words.
 
+import { wallTime as when, Skeleton } from "../usage/presentation";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { BackupShown, ChatKeepingReply, ChatStorageRow, EarlierStoreKept, SettingView, StandingKept, StorageKindRow, StoragePruneAsk, TidyRun, WindowKept } from "../../../shared/api";
+import { DatabasePanel } from "./database";
 import { useApp } from "../../app";
 import { Badge, Banner, Button, Disclosure, PageHeader, Row, Section } from "../../../frontend/components";
 import type { PageEntry } from "../../page-entry";
 import { useUiSetting } from "../../ui-settings";
-import { bytesWords, counted, when } from "../../words";
+import { bytesWords, counted } from "../../words";
 import { type CompactShown, type MakingBackup, NO_STORAGE, type PruneShown, type StorageControl, storageCalls, storageControl, type StorageShown } from "./model";
 import { valueWords } from "../settings/model";
 import { useSettingMap } from "../settings/names";
@@ -75,7 +78,7 @@ function KindsSection(props: { shown: StorageShown; settings: ReadonlyMap<string
       )}
       {kinds === null ? (
         kindsProblem === null ? (
-          <p class="lre-muted rpe-line">Reading what RPE keeps…</p>
+          <Skeleton label="Loading retention settings" />
         ) : null
       ) : (
         <div class="lre-stack" data-kinds>
@@ -260,7 +263,7 @@ function KeepingSection(props: { chat: string; folder: string; keeping: ChatKeep
       )}
       {keeping === null ? (
         props.problem === null ? (
-          <p class="lre-muted rpe-line">Reading what it keeps…</p>
+          <Skeleton label="Loading chat storage" />
         ) : null
       ) : (
         <div class="lre-stack" data-keeping={props.chat}>
@@ -471,7 +474,7 @@ function BackupQuestion(props: { making: MakingBackup; onMake(): void; onDismiss
           ) : null
         ) : (
           <span>
-            This would make one archive, {plan.name}, in the backups folder: the database (up to {bytesWords(plan.database)}) and {counted(plan.files, "file")} of the tree, {bytesWords(plan.bytes)}.
+            This would make one archive, {plan.name}, in the backups folder: the database and {counted(plan.files, "file")} of the tree, {bytesWords(plan.bytes)}.
           </span>
         )}
         <div class="lre-inline">
@@ -511,6 +514,7 @@ function BackupsSection(props: { backups: readonly BackupShown[]; onPrune(ask: S
 }
 
 export interface StorageViewProps {
+  database?: ComponentChildren;
   shown: StorageShown;
   /** The settings by key, as the Settings page declares them: the kinds that a setting decides name it and say its value as it reads now. Null until read. */
   settings?: ReadonlyMap<string, SettingView> | null;
@@ -535,12 +539,13 @@ export function StorageView(props: StorageViewProps) {
   return (
     <div class="lre-stack rpe-page" data-page="storage">
       <PageHeader title="Storage" subtitle="What RPE keeps, how much, and for how long." />
+      {props.database}
       {shown.prune === null ? null : <PruneQuestion prune={shown.prune} onConfirm={props.onConfirm} onDismiss={props.onDismiss} />}
       {shown.making === null ? null : <BackupQuestion making={shown.making} onMake={props.onMakeBackup} onDismiss={props.onDismissBackup} />}
       <KindsSection shown={shown} settings={props.settings ?? null} onSetting={props.onSetting} onPrune={props.onPrune} />
       <Section title="Everything" id="totals">
         {totals === null ? (
-          <p class="lre-muted rpe-line">Reading what the tree takes…</p>
+          <Skeleton label="Loading storage totals" />
         ) : (
           <div>
             <Row k="Your own level" v={bytesWords(totals.global)} sub={`${bytesWords(totals.globalNotes)} of it notes every chat's agents read`} />
@@ -580,7 +585,7 @@ export function StorageView(props: StorageViewProps) {
           )}
           {shown.notes === null ? (
             shown.notesProblem === null ? (
-              <p class="lre-muted rpe-line">Reading its notes…</p>
+              <Skeleton label="Loading notes" />
             ) : null
           ) : (
             <div class="lre-stack" data-notes>
@@ -611,7 +616,7 @@ export function StorageView(props: StorageViewProps) {
   );
 }
 
-export function StoragePage() {
+export function StoragePage(props: { backup?: boolean }) {
   const app = useApp();
   const [shown, setShown] = useState<StorageShown>(NO_STORAGE);
   const settings = useSettingMap();
@@ -624,8 +629,12 @@ export function StoragePage() {
     setControl(made);
     return () => made.stop();
   }, []);
+  useEffect(() => {
+    if (props.backup) control?.askBackup();
+  }, [control, props.backup]);
   return (
     <StorageView
+      database={<DatabasePanel inventory={{ bytes: shown.chats?.database, failed: shown.problem !== null }} onBackup={() => control?.askBackup()} />}
       shown={shown}
       settings={settings}
       onSetting={(key) => app.go({ page: "settings", chat: app.route.get().chat ?? null, at: [key] })}
@@ -644,4 +653,4 @@ export function StoragePage() {
   );
 }
 
-export const entry: PageEntry = { id: "storage", title: "Storage", icon: "box", shells: ["web", "drawer"], needsChat: false, withChat: true, often: false, order: 120, render: () => <StoragePage /> };
+export const entry: PageEntry = { id: "storage", title: "Storage", icon: "box", shells: ["web", "drawer"], needsChat: false, withChat: true, often: false, order: 120, render: route => <StoragePage backup={route.at?.[0] === "backup"} /> };
