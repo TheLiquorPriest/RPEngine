@@ -1,4 +1,4 @@
-// The GM view's Money and Orgs sections, mounted from the kept chunk as the GM page mounts them, over RPE's own GM parts route run in
+// The GM view's Entities, Money and Orgs sections, mounted from the kept chunk as the GM page mounts them, over RPE's own GM parts route run in
 // this process on a starter world with no turn yet (test/play/bed.ts): Whose money lists the parties and one opens its money with the
 // GM's controls, its money read by id; Orgs lists the organizations and one opens its page with the GM's tabs (Money drawing the same
 // hub) and who may do what there; leaving takes all of it away. And Cast → Money, mounted as the Cast page mounts it: a character's
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "preact/test-utils";
 import { shippedTexts } from "../../../src/iface/index";
 import { gmRoutes } from "../../../src/play/gm-read";
+import { playRoutes } from "../../../src/play/routes";
 import { TAP_DEFAULTS } from "../../../src/play/settings";
 import { MAP_DEFAULTS } from "../../../src/shared/map-config";
 import { type RpeClient, RpeError } from "../../../src/ui/client";
@@ -22,7 +23,7 @@ import { CHAT, makeBed, USER } from "../../play/bed";
 import type { WorldDoc } from "../../../src/shared/world";
 import { handTimers } from "./bed";
 import { openPage, type Page, type PageElement } from "./dom";
-import { until, words } from "./play/mount";
+import { button, until, words } from "./play/mount";
 
 let page: Page;
 beforeAll(() => {
@@ -39,15 +40,23 @@ interface GmRpe {
 }
 
 /** RPE as the GM view reaches it: the settings it bounds its edits by, the chat's state, its world (as `world` makes it), and the GM's parts, each as the route answers. */
-async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc): Promise<GmRpe> {
+async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc, settingsReady?: Promise<void>): Promise<GmRpe> {
   const bed = await makeBed();
   const { doc } = await bed.plays("modern_slice_of_life");
   const parts = gmRoutes({ store: bed.store, settings: async () => ({ dueItems: 50, editOps: 64, taps: TAP_DEFAULTS, map: MAP_DEFAULTS }), texts: () => shippedTexts(), writeChatSetting: async () => {} }).find((r) => r.path === "/api/v1/chats/:chat/gm/parts/:part");
   if (parts === undefined) throw new Error("RPE serves no GM parts route");
   const asked: { key: string; query: unknown }[] = [];
-  const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string> }): Promise<unknown> => {
+  const call = async (key: string, params: Record<string, string>, options?: { query?: Record<string, string>; body?: unknown }): Promise<unknown> => {
     asked.push({ key, query: options?.query });
-    if (key === "GET /api/v1/settings") return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
+    if (key === "GET /api/v1/settings") {
+      if (settingsReady) await settingsReady;
+      return { settings: [{ key: "engine.maxEditOps", value: 64 }, { key: "taps.maxThingsPerFix", value: 50 }, { key: "things.maxTidyFindings", value: 20, takes: { least: 1 } }] };
+    }
+    if (key === "POST /api/v1/chats/:chat/taps") {
+      const taps = playRoutes(bed.service).find(r => r.path === "/api/v1/chats/:chat/taps");
+      if (!taps) throw new Error("RPE serves no taps route");
+      return callRoute(taps, { params, body: options?.body, user: USER });
+    }
     if (key === "GET /api/v1/chats/:chat/state") return JSON.parse(JSON.stringify(await bed.state({}, USER, params.chat)));
     if (key === "GET /api/v1/chats/:chat/gm/parts/:part") return JSON.parse(JSON.stringify(await callRoute(parts, { params, query: options?.query ?? {}, user: USER })));
     if (key === "GET /api/v1/chats/:chat/turns") return { turns: [], next: null };
@@ -64,12 +73,42 @@ async function gmRpe(world: (doc: WorldDoc) => WorldDoc = (doc) => doc): Promise
 
 const row = (root: PageElement, id: string): PageElement | null => root.querySelector(`[data-lre-row="${id}"] button`);
 
-describe("the GM view's Money and Orgs", () => {
-  test("GM borrows the chat follower and starts Money while settings are pending", async () => {
-    const rpe = await gmRpe();
+describe("the GM view's Entities, Money and Orgs", () => {
+  test("Entities opens a person before settings arrive and enables edits only once they do", async () => {
+    const limits = Promise.withResolvers<void>();
+    const rpe = await gmRpe(undefined, limits.promise);
     const root = page.document.createElement("div");
     page.document.body.append(root);
+    const place = createStore<GmPlace>({ section: null, id: null });
+    const remove = () => root.querySelectorAll('[data-lre-gm-entity="danny_okafor"] button').find(b => words(b) === "Remove from the world");
+    let stop!: () => void;
+    try {
+      await act(() => {
+        stop = mountGm(root as unknown as HTMLElement, { client: rpe.client, chat: CHAT, host: webHost({ revokeMs: () => 1000 }),
+          timers: handTimers(), settings: () => ({ toastsShown: 3, errorToastMs: 1000, toastMs: 1000 }), openBuild() {}, open() {}, place });
+      });
+      await until("the first Entities page", () => words(root).includes("Load more"));
+      await act(() => button(root, "Load more").click());
+      await until("Entities before settings", () => row(root, "danny_okafor") !== null);
+      await act(() => row(root, "danny_okafor")?.click());
+      await until("Danny's page before settings", () => remove() !== undefined);
+      expect(rpe.asked.filter(a => a.key === "GET /api/v1/settings")).toHaveLength(1);
+      expect(remove()?.disabled).toBe(true);
+      await act(() => remove()?.click());
+      expect(rpe.asked.some(a => a.key.endsWith("/taps"))).toBe(false);
+      limits.resolve();
+      await until("edits enabled", () => remove()?.disabled === false);
+      await act(() => remove()?.click());
+      await until("Undo for the edit", () => words(root.querySelector("[data-lre-gm-notice]")).includes("Undo"));
+      expect(rpe.asked.filter(a => a.key.endsWith("/taps"))).toHaveLength(1);
+    } finally { limits.resolve(); stop?.(); root.remove(); }
+  });
+
+  test("GM borrows the chat follower and starts Money while settings are pending", async () => {
     const limits = Promise.withResolvers<void>();
+    const rpe = await gmRpe(undefined, limits.promise);
+    const root = page.document.createElement("div");
+    page.document.body.append(root);
     const timers = handTimers();
     const host = webHost({ revokeMs: () => 1000 });
     const settings = () => ({ toastsShown: 3, errorToastMs: 1000, toastMs: 1000 });
@@ -77,10 +116,7 @@ describe("the GM view's Money and Orgs", () => {
     const place = createStore<GmPlace>({ section: "money", id: null });
     const client: GmRpe["client"] = {
       follow() { throw Error("Second chat follower"); },
-      call: (async (...args: Parameters<RpeClient["call"]>) => {
-        if (args[0] === "GET /api/v1/settings") await limits.promise;
-        return rpe.client.call(...args);
-      }) as RpeClient["call"],
+      call: rpe.client.call,
     };
     let stop!: () => void;
     try {

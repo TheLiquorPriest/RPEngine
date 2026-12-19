@@ -13,6 +13,7 @@ import { Skeleton } from "../../../frontend/skeleton";
 import { usePaged, useRead } from "../../reading";
 import { SpawnSection } from "../../../frontend/gm/spawn";
 import type { GmEntity } from "../../../shared/state-view";
+import { withEditorGm } from "../editor";
 import type { GmPageSection, GmSectionView } from "./section";
 
 /** Which of the roster the list shows. */
@@ -81,7 +82,7 @@ function Opened(props: GmSectionView & { entity: string; loaded: readonly GmEnti
         {query && !choices.loading && <p class="lre-field-help">{choices.items.length} matches added to the fields below.</p>}
         <More page={choices} />
       </Disclosure>
-      <EntityPage entity={entity} editor={{ ...editor, gm }} onBack={() => props.open(null)} />
+      <EntityPage entity={entity} editor={withEditorGm(editor, gm)} onBack={() => props.open(null)} />
     </div>
   );
 }
@@ -102,7 +103,7 @@ function People(props: GmSectionView) {
   const page = useRoster(props, query, kind, gone);
   const loaded = [...page.items, ...props.editor.gm.entities.filter(e => !page.items.some(row => row.id === e.id))];
   if (props.id !== null) return <Opened key={props.id} {...props} entity={props.id} loaded={loaded} />;
-  const editor = { ...props.editor, gm: { ...props.editor.gm, entities: loaded } };
+  const editor = withEditorGm(props.editor, { ...props.editor.gm, entities: loaded });
   const label = (id: string): string => editor.gm.kinds.find((k) => k.id === id)?.label ?? id;
   const tier = (id: string): string => editor.gm.tiers.find((t) => t.id === id)?.label ?? id;
   const found = page.items.filter((e) => who === "all" || e.person === (who === "people"));

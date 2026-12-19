@@ -29,6 +29,11 @@ import { PLAY_CSS } from "./play/styles";
 
 export type Limits = BulkEditor["limits"];
 
+/** Give a section its own GM view without reading the editor's lazy limits while settings load. */
+export function withEditorGm(editor: BulkEditor, gm: BulkEditor["gm"]): BulkEditor {
+  return Object.create(editor, { gm: { value: gm, enumerable: true } });
+}
+
 /** The bounds as RPE's settings give them for the chat: one edit's operations, one move's things, and the fewest a Tidy up run shows. */
 export async function limitsOf(client: Pick<RpeClient, "call">, chat: string): Promise<Limits> {
   const read = await client.call("GET /api/v1/settings", {}, { query: { chat } });
