@@ -116,7 +116,7 @@ function wordingOf(store: Store): string {
  * (`worded`: the wording and the words). Throws the store's `JoinedTurnError` for a joined turn.
  */
 async function lineKey(s: UserStore, turn: string, words: string, wording: string): Promise<{ mark: string; held: string; worded: string }> {
-  const worded = `${wording}\u0000${words}`;
+  const worded = `${wording}\u001f${words}`;
   const mark = await turnMark(s, turn);
   return { mark, held: `${mark}\u0000${worded}`, worded };
 }

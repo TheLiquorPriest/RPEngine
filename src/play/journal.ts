@@ -81,7 +81,7 @@ function wordingOf(store: Store): string {
  */
 async function noteAt(s: UserStore, entry: PathEntry, words: JournalWords, wording: string): Promise<{ mark: string; held: string; worded: string } | null> {
   if (entry.turn === null) return null;
-  const worded = `${wording}\u0000${entry.message}\u0000${words.key}`;
+  const worded = `${wording}\u001f${entry.message}\u001f${words.key}`;
   try {
     const mark = await turnMark(s, entry.turn);
     return { mark, held: `${mark}\u0000${worded}`, worded };
