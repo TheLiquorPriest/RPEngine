@@ -9,7 +9,7 @@ import * as manager from "../../src/app/recovery/manager";
 import { serveCommand } from "../../src/app/commands/serve";
 import { monitorFile, monitorUnit } from "../../src/app/recovery/manager";
 import { exclusive, expectReturn, finishReturn, acquire, returning } from "../../src/app/recovery/operation";
-import { journal, transition } from "../../src/app/recovery/unit-transition";
+import { journal, transition, verifyCandidate } from "../../src/app/recovery/unit-transition";
 import { target, pulseFile } from "../../src/app/recovery/runtime";
 import { install, type Driver, reserveStarts, planSwap, repairInstallation, type PlannedSwap } from "../../src/app/recovery/unit-install";
 import { loadConfig, dataPaths } from "../../src/app/config";
@@ -22,8 +22,8 @@ import { appRoutes, BUILDS_PATH, CHANGELOG_PATH, STATUS_PATH } from "../../src/a
 import { Answers } from "../../src/app/answers";
 import { RouteTable } from "../../src/app/routes";
 import { callRoute } from "./call";
-import { appCopyPlaces, BEFORE_START, checkedTree, copyUpdate, copyBuild, installCopy, LEGACY_START } from "../../src/app/app-copy";
-import { PREVIOUS_START_HASH } from "../../src/app/recovery/unit-prestart";
+import { appCopyPlaces, BEFORE_START, checkedTree, copyUpdate, copyBuild, installCopy, LEGACY_START, managedStart } from "../../src/app/app-copy";
+import { PREVIOUS_START_HASH, PREVIOUS_START_HASHES } from "../../src/app/recovery/unit-prestart";
 import { sha256, statedHash, STATEMENT_FILE, statementOf, statementText, verifyBuild } from "../../src/app/build-statement";
 import * as statements from "../../src/app/build-statement";
 import { effective, replaceUnit, managedSwap, micros, verifyRuntime, commandMatches } from "../../src/app/recovery/unit";
@@ -1045,11 +1045,13 @@ describe("RPE's own copy takes a new build", () => {
     }
   });
 
-  // Reconstruct the shipped .00–.02 script (SHA-256 = PREVIOUS_START_HASH) without keeping a second copy of it.
-  const previousStart = BEFORE_START.replace("const gid = process.getgid();\n", "")
-    .replace(/    const okMode = [^]*?check\(okMode\);/, "    check((Number(s.uid) === owner || s.uid === 0n) && !(s.mode & 0o022n));")
+  // Work backwards from the current script and check each version against its shipped hash.
+  const camelliaStart = BEFORE_START.replace(
+    /const priorHashes = .*;\n  check\(!t\.previous \|\| script === t\.pre \|\| priorHashes\.has\(sha\(t\.pre\)\)\);/,
+    `check(!t.previous || script === t.pre || sha(t.pre) === "${statedHash(LEGACY_START)}" || sha(t.pre) === "${PREVIOUS_START_HASH}");`,
+  );
+  const balboStart = camelliaStart
     .replace(/\nfunction readSchemaVersion\(dbPath\) \{[^]*?\nfunction manager\(t\) \{/, "\nfunction manager(t) {")
-    .replace(` || sha(t.pre) === "${PREVIOUS_START_HASH}"`, "")
     .replace(/const lock = join\(data, "\.service", "lock\.pid"\);[^]*?if \(t\?\.kind === "update"\) reserve\(\);/, [
       "const lock = join(data, \".service\", \"lock.db\");",
       "// A persisted intention is not a delegation after its writer has gone.",
@@ -1092,6 +1094,20 @@ describe("RPE's own copy takes a new build", () => {
     .replace("    if (t?.candidate) assertNoSchemaDowngrade(current, t.candidate.build, t.candidate.schemaVersion);\n", "")
     .replace("  assertNoSchemaDowngrade(good, m?.from, m?.schemaVersion);\n", "")
     .replace("  if (t.original) assertNoSchemaDowngrade(stat(current) && stamp(current) === t.originalStamp ? current : good, t.original.build, t.original.schemaVersion);\n", "");
+  const previousStart = balboStart.replace("const gid = process.getgid();\n", "")
+    .replace(/    const okMode = [^]*?check\(okMode\);/, "    check((Number(s.uid) === owner || s.uid === 0n) && !(s.mode & 0o022n));")
+    .replace(` || sha(t.pre) === "${PREVIOUS_START_HASH}"`, "");
+
+  test("managed pre-start recognizes only the exact current and shipped scripts", () => {
+    expect(statedHash(previousStart)).toBe(PREVIOUS_START_HASHES[0]);
+    expect(statedHash(balboStart)).toBe(PREVIOUS_START_HASHES[1]);
+    expect(statedHash(camelliaStart)).toBe(PREVIOUS_START_HASHES[2]);
+    for (const script of [BEFORE_START, previousStart, balboStart, camelliaStart]) {
+      expect(managedStart(script)).toBeTrue();
+      expect(managedStart(script + " ")).toBeFalse();
+    }
+    expect(managedStart(LEGACY_START)).toBeFalse();
+  });
 
   test("a service refresh replaces only the exact previous pre-start even on the same build", async () => {
     const { p, request, d, actions, text, service } = await replacement();
@@ -1109,40 +1125,95 @@ describe("RPE's own copy takes a new build", () => {
     expect(await current()).toContain("old1");
   });
 
-  test("a failed managed Update restores the exact previous pre-start", async () => {
+  test.each([
+    ["previous", previousStart],
+    ["balbo", balboStart],
+  ] as const)("a failed managed Update restores the exact %s pre-start", async (_, script) => {
     const { p, swap, prestart } = await managed();
-    await writeFile(p.beforeStart, previousStart);
+    await writeFile(p.beforeStart, script);
     await exclusive(data, "update", () => swap());
     expect(await readFile(p.beforeStart, "utf8")).toBe(BEFORE_START);
     await writeFile(join(p.current, "rpe.js"), "// damaged");
     await prestart();
-    expect(await readFile(p.beforeStart, "utf8")).toBe(previousStart);
+    expect(await readFile(p.beforeStart, "utf8")).toBe(script);
     expect(await current()).toContain("old1");
+    expect(transition(data)).toBeNull();
+    expect(await Bun.file(p.swapped).exists()).toBeFalse();
   });
 
-  test.each(["current", "previous"])("one owner confirms an Update begun by the %s build under the return reservation", async updater => {
-    const { hash, copy, swap, prestart, request, d, service, config, fields, p } = await replacement();
+  test("a recognized pre-start cannot stand in for a different journaled candidate", async () => {
+    const { p, swap } = await managed();
+    await exclusive(data, "update", () => swap());
+    const t = transition(data)!;
+    await writeFile(p.beforeStart, balboStart);
+    await expect(verifyCandidate(data, t)).rejects.toThrow("Cannot verify");
+    await expect(verifyCandidate(data, { ...t, candidatePreHash: undefined })).rejects.toThrow("Cannot verify");
+  });
+
+  test("pre-start rejects a modified prior script before spending a start", async () => {
+    const { p, swap, prestart } = await managed();
+    await exclusive(data, "update", () => swap());
+    await writeFile(journal(data), JSON.stringify({ ...transition(data), pre: balboStart + " " }));
+    await prestart("Unsafe service transition.");
+    expect(await Bun.file(p.swapped).json()).toMatchObject({ starts: 0 });
+    expect(() => transition(data)).toThrow("Cannot verify");
+  });
+
+  test.each([
+    ["current", BEFORE_START, statedHash(BEFORE_START)],
+    ["previous", previousStart, undefined],
+    ["balbo", balboStart, PREVIOUS_START_HASHES[1]],
+    ["camellia", camelliaStart, PREVIOUS_START_HASHES[2]],
+  ] as const)("one owner confirms an Update begun by the %s build under the return reservation", async (updater, script, candidatePreHash) => {
+    const { hash, copy, swap, prestart, request, d, service, config, fields, p, starts, text, bun, processOf } = await replacement();
     const prior = await Bun.file(pulseFile(data)).json();
     await exclusive(data, "update", async () => {
       await expectReturn(data, prior, "new2", hash, await copy.installed());
       await swap();
     });
-    // The outgoing updater wrote both the journal and the script on disk (and held the legacy lock.db).
-    if (updater === "previous") {
-      await writeFile(p.beforeStart, previousStart);
-      await writeFile(journal(data), JSON.stringify({ ...transition(data), pre: previousStart, candidatePreHash: undefined }));
-      await writeFile(join(data, ".service", "lock.db"), "");
+    // Reproduce the journal, script and lock file left by the outgoing updater.
+    if (updater !== "current") {
+      await writeFile(p.beforeStart, script);
+      await writeFile(journal(data), JSON.stringify({ ...transition(data), pre: script, candidatePreHash }));
     }
-    await prestart();
-    const pulse = { boot: "0".padStart(32, "d"), invocation: "e".repeat(32), pid: process.pid, sequence: 2, target: target(config), build: "new2" };
-    fields.InvocationID = pulse.invocation;
-    await finishReturn(data, pulse, hash, async handoff => {
-      await expect(acquire(data, "recovery")).rejects.toThrow();
-      await copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal });
+    if (updater === "previous" || updater === "balbo") await writeFile(join(data, ".service", "lock.db"), "");
+    const pending = transition(data)!;
+    expect(pending.pre).toBe(script);
+    expect(pending.candidatePreHash).toBe(candidatePreHash);
+
+    async function confirm(build: string, hash: string, invocation: string) {
+      await prestart();
+      starts.push(await current());
+      const pulse = { boot: String(starts.length).padStart(32, "d"), invocation, pid: process.pid, sequence: 2, target: target(config), build };
+      fields.InvocationID = invocation;
+      await writeFile(pulseFile(data), JSON.stringify(pulse));
+      await finishReturn(data, pulse, hash, async handoff => {
+        await expect(acquire(data, "recovery")).rejects.toThrow();
+        await verifyRuntime(d.ctl, service, text, data, bun);
+        await copy.cameUp({ handoff, d, service, config: request.config, pulse, hash, signal: new AbortController().signal });
+      });
+      expect(transition(data)).toBeNull();
+      expect(await Bun.file(p.swapped).exists()).toBeFalse();
+      expect(await Bun.file(returning(data)).exists()).toBeFalse();
+      (await acquire(data, "recovery")).release();
+      return pulse;
+    }
+    const pulse = await confirm("new2", hash, "e".repeat(32));
+    expect(await readFile(p.beforeStart, "utf8")).toBe(script);
+    if (updater !== "balbo" && updater !== "camellia") return;
+
+    // The next Update runs on the new runtime with the outgoing script still installed.
+    const facts = { from: "new2", to: "new3", keep: 1, hash: await build("new3") };
+    await exclusive(data, "update", async () => {
+      expect(await copy.fetch(facts.hash)).toEqual({ build: facts.to });
+      const plan = await planSwap(d.ctl, service, text, data, bun, facts, pulse, 20000, processOf, 60001);
+      await expectReturn(data, pulse, facts.to, facts.hash, hash);
+      await managedSwap(d.ctl, service, text, data, bun, () => copy.swapIn(facts.from, facts.to, facts.keep, facts.hash), facts, processOf, 60001, plan);
     });
-    expect(transition(data)).toBeNull();
-    expect(await Bun.file(p.swapped).exists()).toBeFalse();
-    (await acquire(data, "recovery")).release();
+    expect(transition(data)).toMatchObject({ pre: script, candidatePreHash: statedHash(BEFORE_START) });
+    expect(await readFile(p.beforeStart, "utf8")).toBe(BEFORE_START);
+    await confirm(facts.to, facts.hash, "f".repeat(32));
+    expect(await readFile(p.beforeStart, "utf8")).toBe(BEFORE_START);
   });
 
   test("an earlier installation needs an explicit local stop, then bootstrap verifies a fresh boot and retires the previous script", async () => {

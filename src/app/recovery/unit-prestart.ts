@@ -4,6 +4,13 @@
 // SHA-256 of the managed script shipped in 3.2.2.5.00 through .02.
 export const PREVIOUS_START_HASH = "1ed9a93600bb125e614495c2f7fdb606c5b4703d2ad2ad708c17ecbdc602a923";
 
+// Each shipped updater can leave its own script in place for the incoming runtime.
+export const PREVIOUS_START_HASHES = [
+  PREVIOUS_START_HASH,
+  "8fd6799c8ad330f3051ada051a3f731e3fe9466ea98af8dcc6bbd94cd3311c25",
+  "f8c8d1d4503a82d1f2c696f3cb266edd03a363096a21868e28093df08286f8d9",
+] as const;
+
 export function preStart(legacyHash: string) {
   return String.raw`import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -180,7 +187,8 @@ check(/^[1-9]\d*$/.test(tries) && Number.isSafeInteger(+tries));
 if (t) {
   check(t.kind === "update" || t.kind === "install" || t.kind === "migration");
   const script = read(join(app, "before-start.mjs"));
-  check(!t.previous || script === t.pre || sha(t.pre) === "${legacyHash}" || sha(t.pre) === "${PREVIOUS_START_HASH}");
+  const priorHashes = new Set(${JSON.stringify([legacyHash, ...PREVIOUS_START_HASHES])});
+  check(!t.previous || script === t.pre || priorHashes.has(sha(t.pre)));
   // Only the switch owner may spend a start on the uncommitted data.
   // Never start a fallback over a migration's still-published account.
   if (t.cutover && t.phase !== "returning") {

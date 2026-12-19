@@ -19,7 +19,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isRecord } from "../shared/json";
 import { readStatement, statedHash, statedNames, STATEMENT_FILE, verifyBuild } from "./build-statement";
 import { ownerOnlyFolder, readText, writeWhole } from "./disk";
-import { preStart, PREVIOUS_START_HASH } from "./recovery/unit-prestart";
+import { preStart, PREVIOUS_START_HASHES } from "./recovery/unit-prestart";
 import type { CopyUpdate } from "./update";
 
 /** The app file in a build's folder. */
@@ -88,7 +88,7 @@ export const BEFORE_START = preStart(statedHash(LEGACY_START));
 
 /** An earlier updater can still own the handoff when this build first boots. */
 export function managedStart(script: string | null | undefined): boolean {
-  return script === BEFORE_START || (typeof script === "string" && statedHash(script) === PREVIOUS_START_HASH);
+  return script === BEFORE_START || (typeof script === "string" && (PREVIOUS_START_HASHES as readonly string[]).includes(statedHash(script)));
 }
 
 // Validate names before verifyBuild reads anything named by the statement.

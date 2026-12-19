@@ -366,7 +366,7 @@ export function installationStamps(data: string) {
     source: fragment(p.source)!.stamp, pre: fragment(p.beforeStart)!.stamp };
 }
 
-// Only the previous updater wrote a journal without a candidate script hash.
+// Only the 3.2.2.5.00-.02 updater wrote a journal without a candidate script hash.
 function candidateStart(t: Transition, script: string | null | undefined) {
   const hash = t.candidatePreHash === undefined ? PREVIOUS_START_HASH : t.candidatePreHash;
   return script && managedStart(script) && statedHash(script) === hash;
