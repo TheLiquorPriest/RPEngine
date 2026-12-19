@@ -1,0 +1,6 @@
+tools:
+  - file_read
+  - file_write
+restrictions:
+  file_read: { scope: source_and_staging }
+  file_write: { scope: staging }

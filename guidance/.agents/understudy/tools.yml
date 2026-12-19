@@ -1,0 +1,13 @@
+tools:
+  - recall
+  - say
+  - listen
+  - whisper_bid
+  - desk_read
+  - desk_write
+  - cast_objection
+  - write_reply
+  - bp_invoke
+restrictions:
+  write_reply: { mode: line, trusted: true }
+  bp_invoke: { audience: pov_actor }

@@ -35,6 +35,8 @@
     "test/ingestion/**/*",
     "test/studio/**/*",
     "test/api/**/*",
+    "test/guidance/texts.test.ts",
+    "test/guidance/rpe-v5-tools.ts",
     "test/helpers/pg-v5.ts",
     "test/preload.ts",
     "test/standalone-boundaries.test.ts",

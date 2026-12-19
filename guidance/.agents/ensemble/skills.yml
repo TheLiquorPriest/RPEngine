@@ -1,2 +1,4 @@
-# Skill standing for a supporting group.
-# Inherits `voice: "always"` and `verse: "listed"` from `_tier.cast/skills.yml`, and `"*": "off"` from `_all/skills.yml`.
+skills:
+  voice: always
+  verse: listed
+  player-agency: listed

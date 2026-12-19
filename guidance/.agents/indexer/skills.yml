@@ -1,3 +1,0 @@
-# Loads no skill: its system prompt says how each lore entry is indexed.
-skills:
-  "*": "off"

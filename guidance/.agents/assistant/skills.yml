@@ -1,13 +1,22 @@
-# Its own rpe-* skills and the story's craft skills are listed so the Assistant loads whichever fits what the user asks.
-# Turn-running skills (the outline, the table, life off stage, other realities, turn passes) and a character's voice stay off.
 skills:
-  "*": "listed"        # Overrides _all/skills.yml so Assistant and craft skills are listed for skill_load.
-  outline: "off"       # Planning a turn's outline belongs to the Author and the company.
-  table: "off"         # Running a played table belongs to the director's referees.
-  offscreen: "off"     # Life off stage belongs to the director and its referees.
-  realities: "off"     # Alternate realities belong to Simulation.
-  long-input: "off"    # Splitting a long player message belongs to the Author.
-  scene-end: "off"     # Closing a scene belongs to the company's turn flow.
-  chapter-pass: "off"  # Chapter passes belong to the keeper.
-  bootstrap: "off"     # Bootstrapping a chat's records belongs to the Author's bootstrap job.
-  voice: "off"         # A character's voice belongs to played cast sessions and the telling.
+  studio/rpe-bootstrap: listed
+  studio/rpe-build: listed
+  studio/rpe-characters: listed
+  studio/rpe-files: listed
+  studio/rpe-lore-import: listed
+  studio/rpe-revise: listed
+  studio/rpe-rules-hooks: listed
+  studio/rpe-tuning: listed
+  studio/bootstrap: listed
+  research: listed
+  player-agency: listed
+  worldbuilding: listed
+  lore-proposals: listed
+  prose-craft: listed
+  voice: listed
+  casting: listed
+  theme: listed
+  story-arcs: listed
+  premise: listed
+  continuity: listed
+  realities: listed

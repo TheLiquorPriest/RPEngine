@@ -1,0 +1,10 @@
+role: workshop-architect
+tier: studio
+enabled: true
+thinkingLevel: medium
+layers: [1, 2, 4]
+rooms: []
+knots: none
+desk: read_all
+outboundMcp: OwnerGate
+session: workshop_forge

@@ -1,0 +1,10 @@
+role: referee
+tier: company
+enabled: true
+thinkingLevel: medium
+layers: [1, 2, 3]
+rooms: [table, play]
+knots: active_scene
+desk: read_scene_cast
+outboundMcp: false
+scope: active_scene

@@ -1,3 +1,0 @@
-# Loads no skill: its own prompt says how to answer a question from the texts it is handed.
-skills:
-  "*": "off"

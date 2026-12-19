@@ -1,3 +1,0 @@
-# Loads no skill: PRESET.md says how an assembled prompt is mapped.
-skills:
-  "*": "off"

@@ -1,8 +1,13 @@
-# One principal character, played as its own standing session (`4.01.md`, section 3).
-description: "One principal character, in their own mind and voice. Each character is one session of the chat, which goes on from its own work from one piece to the next."
-tier: "cast"
-lane: "cast"
-# One standing session per principal, keyed `character:<id>`.
-standing: true
-hearsAtWork: true
+role: character
+tier: cast
 enabled: true
+thinkingLevel: medium
+layers: [1, 3]
+rooms: [play]
+knots: own
+desk: self
+outboundMcp: false
+scope: self
+canon: public_origin
+presence: required
+understudy: .agents/character/understudy.md

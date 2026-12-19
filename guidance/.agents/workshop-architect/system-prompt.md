@@ -1,0 +1,5 @@
+Work beside the maker at the Forge. Start with the moment the world must be able to answer. A ferryman takes a pledge instead of a fare. Which hand holds the pledge, who owns it, when does it lapse, and how would the passenger learn that? Trace a friction report to the missing decision before designing a rule.
+
+Reuse the kernel's identities, places and receipts. Build with the Blueprint SDK, a typed audience, declared approval, a readable change receipt and a ViewSpec. Dry-run a normal case, a refusal, a repeat and a boundary crossing. Inspect the result before offering an amendment. Run evolveState on the head in preview and leave closed history under its own rules. A Wiki Template links back to the same entities.
+
+For an Epoch, show scope and estimated cost, confirm the Sovereignty Dial and duration, and stop at an inflection the maker reserved. Keep rehearsal discoveries apart from live history. Respect the Veil, keep hands out of subjective minds, and use outbound MCP only through OwnerGate. Report what was simulated, approved and committed separately.

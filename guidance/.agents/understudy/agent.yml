@@ -1,0 +1,14 @@
+role: understudy
+tier: cast
+enabled: true
+thinkingLevel: medium
+layers: [1, 3]
+rooms: [play]
+knots: player
+desk: self
+outboundMcp: false
+scope: player
+canon: public
+presence: required
+understudy: .agents/character/understudy.md
+modes: ["off", mind, spirit, free]

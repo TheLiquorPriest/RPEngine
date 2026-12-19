@@ -1,3 +1,0 @@
-# What the reader runs on. Inherits connection ("default") and toolsAs ("auto") from _all/config.yml.
-# No default call limit: work ends naturally when the question is answered (`RULES.md`).
-effort: "low"         # Low effort by default so single-pass source extraction stays fast and light.

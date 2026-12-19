@@ -1,11 +1,6 @@
 ---
-description: reality_link as the model is told it - what the tool does, and what each of its arguments is.
-doing: linking a reality to a world
-arguments:
-  reality: "The reality to link, by name or id."
-  world: "A stored world, by name or id: the reality is read against it from now on."
-  revision: "A revision of that world, by id; left out, its newest."
+name: reality_link
+description: "Connect a secondary reality to a world revision within this branch."
+doing: "linking a reality"
 ---
-Links the reality the call names (reality, which this tool needs) to a stored world, or to another revision of its own: from now on its state is read against that world, with its own clock and everyone in it as they are. The chat's own reality cannot be linked. A thing of a kind that world does not define stays there as it is, listed as not applying: that world's rules pass over it, and what you set on it yourself still holds. A swipe of this reply takes the link back.
-
-What a reality is: the guide (tool_search with guide "realities").
+Check the source world and revision or snapshot, the intended RealityId, local clock and crossing rules. A dream inside this telling lives alongside the waking world. Keep the primary reality intact. Review the resulting link and any entity marked unruled_by_linked_world. Preserve that entity and bring the missing rule to the GM. A link alone carries no traveler or knowledge across.

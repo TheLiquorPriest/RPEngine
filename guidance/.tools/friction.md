@@ -1,9 +1,10 @@
 ---
-description: friction as the model is told it - saying where the engine was in the story's way, and what each of its arguments is.
-doing: reporting a fault of the engine
+name: friction
+description: "Record a concrete obstacle so the Workshop can review a remedy."
+doing: "recording an obstacle"
 arguments:
-  surface: "What was in the way: a tool, an operation, a view or a record, by its name."
-  needed: "What the story needed of it."
-  instead: "What you had to do in its place: the calls it took, or what could not be held at all."
+  surface: "Where the obstacle occurred."
+  needed: "The exact operation or distinction the work required."
+  instead: "What happened, including any work still open."
 ---
-Records, on the turn's ledger, a place where the engine was in the story's way: recording something took several calls where one should do, or the engine could not hold what the story told. It changes nothing in the world and asks nothing of anyone. The turn's page lists each under "The engine's faults", so that the engine is mended there and not worked around in play.
+Describe the decision you could not carry through. Give the smallest example that shows the difference, stripped of private material. A ledger can represent a sale but have no way to return a pledge. Say where the pledge really stands. A report can seed an amendment. It does not apply one.

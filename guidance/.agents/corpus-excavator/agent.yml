@@ -1,0 +1,12 @@
+role: corpus-excavator
+tier: studio
+enabled: true
+thinkingLevel: medium
+layers: [SourceCorpus, Staging]
+rooms: []
+knots: none
+desk: staging
+outboundMcp: false
+session: ingestion
+scope: staging
+plane: worker-terminal

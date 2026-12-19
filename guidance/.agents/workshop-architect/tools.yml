@@ -1,0 +1,15 @@
+tools:
+  - bp_invoke
+  - wiki_edit
+  - canon_check
+  - world_graph_query
+  - macro_eval
+  - lore_propose
+  - friction
+  - window
+  - tool_search
+  - file_read
+  - file_write
+restrictions:
+  bp_invoke: { audience: workshop_architect }
+  file_write: { scope: workshop }

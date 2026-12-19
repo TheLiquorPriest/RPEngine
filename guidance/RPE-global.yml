@@ -1,41 +1,49 @@
-# What is in force, and when, as RPE ships it.
-#
-# This is the shipped copy. Your own RPE-global.yml, and each chat's RPE.yml, are read after it:
-# what they say wins. Nothing here is an instruction to an agent. It only says which agent leads
-# and which of the instruction files are read.
-
+schema: rpe_v5
 turn:
-  # The agent that leads a turn: the name of a definition under agents/. As shipped, the Author.
   lead: author
-
+  pacing: reply_first_stream_early
+  autoMendOnFault: false
+story:
+  from: everyone
+  newest: normal
 stack:
-  # Instruction files that are read at every level that has one, the farther level first, instead of
-  # the nearest one alone. As shipped: a character's AGENTS.md and a chat's AGENTS.md both apply.
-  layered:
-    - AGENTS
-
-  # Instruction files added to the Author's start for a situation of a turn (its kind, such as swipe
-  # or delete, or what happened since), each situation with its list: a line for each, which the
-  # Author opens. They are read with TURN.md, not in place of it. Add a file, several, or none. Nothing ships here: a workflow names the situations it
-  # is handed for in its own header (workflows/swipe.md, workflows/delete.md).
-  added: {}
-
-  # Files switched off, by name: an instruction file by its own name (WORLD), anything else by its
-  # folder and name (rules/perceptions-owed). "Delete" on a shipped file in the Files page writes
-  # its name here, in your own copy of this file. Nothing ships switched off.
+  layered: [AGENTS]
   off: []
-
-# How many of a chat's newest turn folders are kept whole. Each older one keeps its turn.json,
-# its output/ and its transcripts/, and lets go of the rest.
-retention:
-  turnFolders: 50
-
-# The tokens an agent's fixed list of tools should come to, the tools that write the reply left out.
-tools:
-  fixedTokens: 10000
-
-# How many tables off stage play at one time. As shipped, one: what a turn owes after its reply (the
-# keeper's work, the Clerk's and their helpers'), a historian's, an indexer's or a take-in job still
-# runs beside it, up to jobs.atOnce.
-offscreen:
-  atOnce: 1
+  added: {}
+promptSlots:
+  WORLD_LAW: 1
+  CRAFT_VOICE: 1
+  SCENE_FRAME: 2
+  ACTIVE_CANON: 2
+  PERSONA: 2
+  DIRECTOR_NOTE: 2
+  "OUTLET:*": 2
+  POST_HISTORY_CRAFT: 3
+# Role, tool schemas and active static Blueprint fragments precede these slots in Zone 0.
+# A null pair leaves the user's connection and model in force. Bind both IDs together
+# in an override to switch providers. Apply the whole profile only on user selection.
+profiles:
+  fast-rehearsal:
+    author: { connectionId: null, modelId: null, effort: medium }
+    narrator: { connectionId: null, modelId: null, effort: medium }
+    gm: { connectionId: null, modelId: null, effort: medium }
+    principal_cast: { connectionId: null, modelId: null, effort: medium }
+    ensemble: { connectionId: null, modelId: null, effort: low }
+    salience_gate: { connectionId: null, modelId: null, effort: low }
+    excavator: { connectionId: null, modelId: null, effort: medium }
+  balanced-chapter:
+    author: { connectionId: null, modelId: null, effort: high }
+    narrator: { connectionId: null, modelId: null, effort: high }
+    gm: { connectionId: null, modelId: null, effort: high }
+    principal_cast: { connectionId: null, modelId: null, effort: high }
+    ensemble: { connectionId: null, modelId: null, effort: medium }
+    salience_gate: { connectionId: null, modelId: null, effort: low }
+    excavator: { connectionId: null, modelId: null, effort: high }
+  max-literary:
+    author: { connectionId: null, modelId: null, effort: max }
+    narrator: { connectionId: null, modelId: null, effort: max }
+    gm: { connectionId: null, modelId: null, effort: xhigh }
+    principal_cast: { connectionId: null, modelId: null, effort: max }
+    ensemble: { connectionId: null, modelId: null, effort: xhigh }
+    salience_gate: { connectionId: null, modelId: null, effort: medium }
+    excavator: { connectionId: null, modelId: null, effort: xhigh }

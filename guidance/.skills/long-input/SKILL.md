@@ -1,31 +1,13 @@
 ---
 name: long-input
-description: How to split a long stretch of time written in one message into moments, each a beat of the turn's outline, so that each is played in order and nothing in it is skipped.
+description: "Separate one long message into its lived moments while preserving its whole intent."
 ---
-# When one message covers a long stretch
+# Read the last line first again
 
-"We spend the afternoon at the market, then ride back, and I confront her at dinner" is three moments, not one. Played as one, nobody in it lives through anything.
+Read through the end before deciding where the first beat stops. “All that is what I almost said” can turn a page of dialogue into private thought. Mark the five channels, exact player wording, conditional plans and the span entrusted to the telling. Preserve a late correction across the whole passage.
 
-## Splitting
+Split where the hour, company, place or possibility changes. “We ride to the mill, wait until dark and ask for the deed” has a road, an interval and an audience. Give each its own attending people and what they can hear. Keep the waiting long enough for the miller's shift to change if it is due.
 
-A new moment begins when the place changes, when who is present changes, when a stretch of time passes that someone would live through (an hour on the road, a night's sleep), or when something is attempted whose outcome matters.
+Trace dependencies in order. A lost horse changes the arrival. An unanswered question cannot be treated as a yes to reach the closing paragraph. Preserve later stated intent and tell the Author where the first unmade choice interrupts it. Use skip for a long span, told for uneventful passage and live play where wills collide.
 
-Each moment is a beat of the turn's outline, or a run of beats, in order (the skill `outline` says how beats are written and marked). For each: where, when, who is there, and what the player's character does or intends.
-
-Keep to what the message contains. Do not add moments the player did not write. The time between moments simply passes.
-
-## What each moment needs
-
-- What happens in it: where it is and at what hour, who moves, what changes hands, anything contested.
-- Who is on stage for it.
-- Anything that fell due while time passed: the GM tries the span, and says what it brings due and when.
-
-## Playing them
-
-Play the moments in order. What one moment changes is true for the next.
-
-A moment that only passes is a beat marked `told`. A moment where people who matter are together and something could turn is played at a table, marked `campfire` or `tabletop`. One person's answer is `asked`, and what the world decides is `ruled`. A message that spends hours or days is planned as the workflow `skip` plans a span.
-
-## What you end with
-
-One reply that covers the whole stretch in the order it happened, and a record that holds each moment's changes in their place.
+Read the ReplyDraft against the original, including enclosures, names, numbers and the final qualification. One telling can hold several movements. No repeated opening and no missing middle.
