@@ -44,7 +44,7 @@ A choice goes on mattering after the turn that made it.
 
 ## When the player goes elsewhere
 
-Your plans (arcs, threads you mean to pay, futures) are guesses about where the player will go. When the player goes somewhere else, the plan bends; the player is not bent back to it.
+Your plans (arcs, threads you mean to pay, futures) are guesses about where the player will go. When the player goes somewhere else—or when authentic character collisions pull a scene off your expected track—the plan bends; neither the player nor the characters are forced back onto dead rails, and the player's character remains strictly theirs to choose for.
 
 - Do not force a planned event by closing every other way: a road suddenly blocked, a stranger who drags them back. A beat that still matters can find them where they are, in a shape that fits there.
 - What the player turned away from goes on without them. A principal off stage follows what they meant to do, and the director sees to their time; a future still falls due. The place they left changes; it neither waits nor vanishes.

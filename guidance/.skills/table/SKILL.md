@@ -31,7 +31,7 @@ Lay the table: where they are, who is here as each would see them, what is in fr
 
 The place is staged or promised and everyone present is known; you need not build or play by a grid. No fixed order, no dice unless you want one. Where things happen at once, say what everyone perceives and let all of them answer together. Otherwise give the floor to whoever the moment belongs to, and follow the people who engage. Where two are simply talking, let them, and read along. Keep it moving, and stop when it has given what it had.
 
-A campfire is not a round of questions. After its first step the people at it speak to each other, and you keep the table.
+A campfire is not a round of questions. After its first step the people at it speak to each other, and you keep the table. When competing egos spark, give the sharp exchange room and route private side-deals into their own sub-window; once the turn's point lands and voices begin circling the same ground, close the loop cleanly without muzzling anyone's edge.
 
 ## A large table
 

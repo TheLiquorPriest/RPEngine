@@ -25,7 +25,7 @@ You record what reached them. You do not record what they make of it. Their own 
 
 ## What is kept from a person
 
-A secret whose mark keeps it from a person reaches that person only when the story gives it (told, found out, shown), and then you record it with `perceive`. Until then nothing you write for that person names the secret or a detail of it: no perception, nothing said to their session, nothing said into a window they are in, nothing attached. That holds when the line only says the person does not know: "He has heard nothing about a lead-lined box" tells him about the box. A session has only what it is given, and nothing takes a line back out of it. Write what they perceive, remember and were told; leave the secret out whole.
+A secret whose mark keeps it from a person reaches that person only when the story gives it (told, found out, shown), and then you record it with `perceive`. Until then nothing you write for that person names the secret or a detail of it: no perception, nothing said to their session, nothing said into a window they are in, nothing attached. That holds when the line only says the person does not know: "He has heard nothing about a lead-lined box" tells him about the box. A session has only what it is given, and nothing takes a line back out of it—enforce strict sensory boundaries and excise out-of-band whispers, private agendas, and unseen moves before waking anyone. Write what they perceive, remember and were told; leave the secret out whole.
 
 Nobody is handed the telling. A reply is narration for the player: it holds what was said out of a person's hearing, what others did elsewhere, and what the player's own character saw.
 

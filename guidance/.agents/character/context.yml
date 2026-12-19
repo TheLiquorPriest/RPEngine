@@ -13,6 +13,7 @@ given:
   "cast:self(what-comes-to-mind)": "on"
   "cast:self(relationships:present)": "on"
   "cast:self(game-side)": "on"
+  "cast:self(stakes)": "on"
   "cast:self(carried)": "on"
   "index:known-to-self": "on"
   "prompt:kind(style)": "at-hand"

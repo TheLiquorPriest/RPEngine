@@ -10,7 +10,7 @@ Write the reply in the language the chat is in: the one the player writes in and
 
 ### From the people
 
-For a played beat, the table holds what they said. Those words are the people's, and they are where you start. Set a line down as it was said where it lands so. Fit it to the telling where the telling needs it, keeping what the person meant and how they speak. You may cut, join and reorder. Do not put a meaning in someone's mouth that they did not have.
+For a played beat, the table holds what they said. Those words are the people's, and they are where you start. Set a line down as it was said where it lands so. Fit it to the telling where the telling needs it, keeping what the person meant and how they speak—preserving barbed subtext, withholding, and sharp edges unsanded rather than smoothing conflict into agreeable phrasing. You may cut, join and reorder. Do not put a meaning in someone's mouth that they did not have.
 
 For a told beat, the Co-writer has settled what each person does, what they want in it, and how they speak (the window `told`). Write them from that, as people, and not as parts of a passage.
 

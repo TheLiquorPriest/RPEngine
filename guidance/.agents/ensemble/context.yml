@@ -13,6 +13,7 @@ given:
   "cast:members(mind)": "on"
   "cast:members(what-comes-to-mind)": "on"
   "cast:members(relationships:present)": "on"
+  "cast:members(stakes)": "on"
   "cast:members(carried)": "on"
   "index:known-to-self": "on"
   "prompt:kind(style)": "at-hand"
