@@ -1,18 +1,26 @@
 // W2. Exercise both import orders against the embedded harness's PostgreSQL schema.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import * as fs from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionCatalog } from "rp-harness";
 import { makeBed } from "../app/helpers";
+import { openTestPgDb } from "../helpers/pg-test";
+import { inventedWorld } from "../store/fixtures";
 import { compose } from "../../src/app/compose";
 import { openRpePostgres } from "../../src/app/postgres";
 import { importSqliteRpeToPostgres, postProcessImportedSessions, readPgMigrationImports } from "../../src/migrate/postgres";
+import { hashJson } from "../../src/shared/hash";
+import { PgTx } from "../../src/store/postgres";
+import { sha256Of } from "../../src/store/worlds";
 
-function sha256(file: string): string {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
+async function sha256(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
 }
 
 function seedLegacyRpeSqlite(legacy: Database): void {
@@ -87,7 +95,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       );
       legacy.close();
 
-      const beforeHash = sha256(sqlitePath);
+      const beforeHash = await sha256(sqlitePath);
 
       // 2. Boot a real zero-DBA PostgreSQL cluster and apply all 134 RPE tables.
       const rt = await openRpePostgres({ dataDir: dir });
@@ -124,7 +132,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
         expect(first.autoTitledSessions).toBe(1);
 
         // Verify rpe.db was NEVER modified (byte-for-byte SHA-256 identical).
-        expect(sha256(sqlitePath)).toBe(beforeHash);
+        expect(await sha256(sqlitePath)).toBe(beforeHash);
 
         // Verify BIGSERIAL sequence sync: next insert into `change` gets id > 42!
         const insertedChange = await rt.db.get<{ id: number }>(
@@ -170,6 +178,63 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+  test("hashes rpe.db in 1 MiB chunks and imports large world revisions in 4 MiB batches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rpe-pg-parts-"));
+    try {
+      const sqlitePath = join(dir, "rpe.db");
+      const world = inventedWorld();
+      world.entities[world.pov].fields.description = "é".repeat(790_000);
+      const parts = Array.from({ length: 4 }, (_, i) => {
+        const doc = { ...world, name: `Revision ${i}` };
+        const bytes = Buffer.from(JSON.stringify(doc));
+        return { file: `rev/${hashJson(doc)}.json`, bytes, sha256: sha256Of(bytes) };
+      });
+      expect(parts.reduce((sum, part) => sum + part.bytes.byteLength, 0)).toBeGreaterThan(7 * 1024 * 1024);
+      {
+        using legacy = new Database(sqlitePath, { create: true });
+        legacy.exec(`CREATE TABLE world_part (user TEXT, world TEXT, file TEXT, bytes BLOB, sha256 TEXT,
+          version INTEGER, created INTEGER, PRIMARY KEY (user, world, file))`);
+        for (const part of parts) {
+          legacy.run("INSERT INTO world_part VALUES ('u1', ?, ?, ?, ?, 0, 100)", [world.id, part.file, part.bytes, part.sha256]);
+        }
+      }
+      const expected = await sha256(sqlitePath);
+      const pg = await openTestPgDb();
+      try {
+        using reads = spyOn(fs, "readSync");
+        using writes = spyOn(PgTx.prototype, "run");
+        const imported = await importSqliteRpeToPostgres({ sqlitePath, db: pg.db });
+        expect(imported).toMatchObject({
+          skipped: false, warnings: [], counts: { world_part: 4 }, totalRows: 4,
+          sourceSha256: expected, sourceBytes: fs.statSync(sqlitePath).size,
+        });
+        expect(reads.mock.calls.length).toBeGreaterThan(7);
+        expect(new Set(reads.mock.calls.map(([, buffer]) => buffer)).size).toBe(1);
+        expect(reads.mock.calls[0][1].byteLength).toBe(1024 * 1024);
+        const batches = writes.mock.calls.filter(([sql]) => sql.startsWith("INSERT INTO world_part "));
+        expect(batches).toHaveLength(2);
+        for (const [, params] of batches) {
+          const blobs = Object.values(params!).filter(value => value instanceof Uint8Array);
+          expect(blobs).toHaveLength(2);
+          expect(blobs.reduce((sum, blob) => sum + blob.byteLength, 0)).toBeLessThanOrEqual(4 * 1024 * 1024);
+        }
+        for (const part of parts) {
+          const row = await pg.db.get<{ bytes: Uint8Array; sha256: string; entities: number; places: number }>(
+            "SELECT bytes, sha256, summary[1] AS entities, summary[2] AS places FROM world_part WHERE file = $1", [part.file],
+          );
+          expect(part.bytes.equals(row!.bytes)).toBeTrue();
+          expect(row!.sha256).toBe(part.sha256);
+          expect(row!.entities).toBe(Object.keys(world.entities).length);
+          expect(row!.places).toBe(Object.keys(world.places).length);
+        }
+      } finally {
+        await pg.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("default startup canonicalizes the legacy index that RPH imports after rpe.db", async () => {
     const bed = await makeBed();
     try {
@@ -187,7 +252,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
           [key, key, JSON.stringify({ user: "u1", chat: "chat-1", key }), join(dir, key, "session.sqlite"), updated]);
       }
       db.close();
-      const before = sha256(index);
+      const before = await sha256(index);
       const composed = compose();
       const app = await bed.open({ areas: composed.areas });
       const catalog = composed.rph()!.daemon.catalog;
@@ -195,7 +260,7 @@ describe("RPE PostgreSQL schema and non-destructive SQLite importer (W2)", () =>
       expect((await catalog.getSession("bram-holloway"))?.archived).toBeTrue();
       await app.close();
       expect(app.settled).toBeTrue();
-      expect(sha256(index)).toBe(before);
+      expect(await sha256(index)).toBe(before);
     } finally {
       await bed.remove();
     }

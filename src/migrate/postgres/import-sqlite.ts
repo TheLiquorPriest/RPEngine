@@ -5,7 +5,7 @@
 
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 import { isRecord } from "../../shared/json";
 import {
@@ -55,11 +55,23 @@ export interface PgMigrationImportRecord {
 const RAW_TITLE_RE = /^(?:talk|chat|session|assistant|thread|standing|actor|room|conv|conversation|run|job|work|item)[-_]?[0-9a-f-]{6,}$/i;
 const CHILD_FK_TABLES = new Set(["dependency_choice", "effect_receipt"]);
 const BATCH_ROWS = 400;
+const BATCH_BYTES = 4 * 1024 * 1024;
 
 function sha256File(path: string): { sha256: string; bytes: number } {
-  const bytes = statSync(path).size;
   const hash = createHash("sha256");
-  hash.update(readFileSync(path));
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  let bytes = 0;
+  const fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+      bytes += n;
+    }
+  } finally {
+    closeSync(fd);
+  }
   return { sha256: hash.digest("hex"), bytes };
 }
 
@@ -108,38 +120,49 @@ function normalizePgValue(value: unknown, pgType: string): PgParam {
   return String(value);
 }
 
-async function importTableBatch(
+async function importTable(
   tx: PgTx,
   table: string,
   columns: readonly string[],
   colTypes: ReadonlyMap<string, string>,
-  rows: readonly Record<string, unknown>[],
-): Promise<number> {
-  if (rows.length === 0) return 0;
+  rows: Iterable<Record<string, unknown>>,
+): Promise<number | undefined> {
   const qTable = quotePgIdent(table);
   const qCols = columns.map(quotePgIdent).join(", ");
   // Keep total bind parameters safely below PostgreSQL's 65,535 parameter limit.
-  const maxRows = Math.max(1, Math.min(BATCH_ROWS, Math.floor(60_000 / Math.max(1, columns.length))));
-  let inserted = 0;
-  for (let offset = 0; offset < rows.length; offset += maxRows) {
-    const slice = rows.slice(offset, offset + maxRows);
-    const values: PgParam[] = [];
-    const tuples: string[] = [];
-    let p = 1;
-    for (const row of slice) {
-      const placeholders: string[] = [];
-      for (const col of columns) {
-        placeholders.push(`$${p++}`);
-        values.push(normalizePgValue(row[col], colTypes.get(col) ?? "text"));
-      }
-      tuples.push(`(${placeholders.join(", ")})`);
-    }
+  const maxRows = Math.min(BATCH_ROWS, Math.floor(60_000 / columns.length));
+  const batch: PgParam[][] = [];
+  let batchBytes = 0;
+  // An empty source has no count. A nonempty one can insert zero rows on conflicts.
+  let inserted: number | undefined;
+  async function flush(): Promise<void> {
+    let p = 0;
+    const tuples = batch.map(row => `(${row.map(() => `$${++p}`).join(", ")})`);
     const res = await tx.run(
       `INSERT INTO ${qTable} (${qCols}) VALUES ${tuples.join(", ")} ON CONFLICT DO NOTHING`,
-      values,
+      batch.flat(),
     );
-    inserted += res.changes;
+    inserted = (inserted ?? 0) + res.changes;
+    batch.length = 0;
+    batchBytes = 0;
   }
+
+  for (const row of rows) {
+    const values: PgParam[] = [];
+    let rowBytes = columns.length * 4; // Length prefix for each parameter.
+    for (const col of columns) {
+      const value = normalizePgValue(row[col], colTypes.get(col) ?? "text");
+      values.push(value);
+      rowBytes += value instanceof Uint8Array ? value.byteLength
+        : typeof value === "string" ? Buffer.byteLength(value, "utf8") : 16;
+    }
+    if (batch.length && batchBytes + rowBytes > BATCH_BYTES) await flush();
+    batch.push(values);
+    batchBytes += rowBytes;
+    // Send an oversized row on its own before reading the next one.
+    if (batch.length >= maxRows || batchBytes >= BATCH_BYTES) await flush();
+  }
+  if (batch.length) await flush();
   return inserted;
 }
 
@@ -281,7 +304,7 @@ export async function postProcessImportedSessions(
 
 /**
  * Performs a non-destructive, idempotent one-way import of a legacy `rpe.db` SQLite file
- * into PostgreSQL. Restarts skip re-import in `< 1 ms` once the file SHA-256 is recorded.
+ * into PostgreSQL. Restarts skip re-import when the file SHA-256 matches the recorded digest.
  */
 export async function importSqliteRpeToPostgres(options: SqliteImportOptions): Promise<SqliteImportReport> {
   const started = performance.now();
@@ -339,13 +362,6 @@ export async function importSqliteRpeToPostgres(options: SqliteImportOptions): P
   let totalRows = 0;
 
   try {
-    const sqliteTables = reader
-      .query<{ name: string }, []>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-      )
-      .all()
-      .map((r) => r.name);
-
     const pgColRows = await options.db.all<{ table_name: string; column_name: string; data_type: string }>(
       "SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'",
     );
@@ -359,30 +375,36 @@ export async function importSqliteRpeToPostgres(options: SqliteImportOptions): P
       map.set(r.column_name, r.data_type);
     }
 
-    const tablesToImport = orderImportTables(sqliteTables.filter((t) => pgColsByTable.has(t)));
+    const sqliteTables = reader.query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    );
+    const tablesToImport: string[] = [];
+    for (const { name } of sqliteTables.iterate()) {
+      if (pgColsByTable.has(name)) tablesToImport.push(name);
+    }
+    const sqliteCols = reader.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)");
 
     const post = await options.db.tx(async (tx) => {
-      for (const table of tablesToImport) {
+      for (const table of orderImportTables(tablesToImport)) {
         const pgColMap = pgColsByTable.get(table)!;
-        const sqliteCols = reader
-          .query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)")
-          .all(table)
-          .map((c) => c.name);
-        const sharedCols = sqliteCols.filter((c) => pgColMap.has(c));
+        const sharedCols: string[] = [];
+        for (const { name } of sqliteCols.iterate(table)) {
+          if (pgColMap.has(name)) sharedCols.push(name);
+        }
         if (sharedCols.length === 0) continue;
 
         const qSqliteTable = `"${table.replace(/"/g, '""')}"`;
         const qSqliteCols = sharedCols.map((c) => `"${c.replace(/"/g, '""')}"`).join(", ");
-        let rows: Record<string, unknown>[];
+        let rows: Iterable<Record<string, unknown>>;
         try {
-          rows = reader.query<Record<string, unknown>, []>(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).all();
+          rows = reader.query<Record<string, unknown>, []>(`SELECT ${qSqliteCols} FROM ${qSqliteTable}`).iterate();
         } catch (error) {
           warnings.push(`Skipped table ${table}: ${error instanceof Error ? error.message : String(error)}`);
           continue;
         }
-        if (rows.length === 0) continue;
-
-        const inserted = await importTableBatch(tx, table, sharedCols, pgColMap, rows);
+        // A cursor failure after a flush must roll back the import and its marker.
+        const inserted = await importTable(tx, table, sharedCols, pgColMap, rows);
+        if (inserted === undefined) continue;
         counts[table] = inserted;
         totalRows += inserted;
       }
