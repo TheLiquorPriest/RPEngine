@@ -1,0 +1,85 @@
+// API §§1–7, 11–12 and UX §§3, 6. A shell may supply its existing branch watch.
+// Paths are relative to /api/v1. Perspective reads never reuse the referee response.
+import type { CastObjection, KeysetPageReply, ReplyDraftPart, SeatTier, UnderstudyMode } from "../../kernel/types";
+import type { EntityHead } from "../../kernel/cow/read";
+import { SignInRequired, StudioError, studioRequests } from "../workshop/http";
+
+export type StageRoute = "campfire" | "map" | "conservation" | "epistemics" | "cast" | "story" | "quests" | "gm" | "turns" | "actors";
+export interface StagePostureProps {
+  worldId: string;
+  branchId: string;
+  subRoute?: string;
+  focusId?: string;
+  onNavigate(route: StageRoute, focusId?: string): void;
+  onStepIntoSeat(seatId: string, displayName: string): void;
+  client?: StageClient;
+}
+export interface StageClient {
+  get<T>(path: string, signal: AbortSignal, viewerSeatId?: string): Promise<T>;
+  write<T>(path: string, body: object, signal?: AbortSignal, method?: string): Promise<T>;
+  watch?(worldId: string, branchId: string, refresh: () => void): () => void;
+}
+export const enc = encodeURIComponent;
+export function query(path: string, fields: Record<string, string | number | undefined>) {
+  const values = new URLSearchParams();
+  for (const [name, value] of Object.entries(fields)) if (value != null && value !== "") values.set(name, String(value));
+  return path + (values.size ? "?" + values : "");
+}
+export function createHttpStageClient(): StageClient {
+  const http = studioRequests("");
+  return {
+    write: http.write,
+    async get<T>(path: string, signal: AbortSignal, viewerSeatId?: string) {
+      if (!viewerSeatId) return await http.get<T>(path, signal);
+      const res = await fetch("/api/v1" + path, { credentials: "same-origin", signal,
+        headers: { "X-Rpe-Veil": "down", "X-Rpe-Step-Into-Seat": viewerSeatId } });
+      if (res.status === 401) throw new SignInRequired();
+      const value = await res.json();
+      if (!res.ok) throw new StudioError(value.error);
+      return value as T;
+    },
+  };
+}
+
+export type Page<T> = KeysetPageReply<T>;
+export type Person = EntityHead & {
+  seatId?: string; seatTier: SeatTier; ensembleGroupId?: string; understudyMode?: UnderstudyMode;
+  pendingObjectionCount?: number; portraitMediaSha256?: string;
+};
+export type Beat = {
+  beatIndex: number; proseLiteral: string; placeId?: string; realityId: string;
+  speakerSpans: { speakerEntityId: string; start: number; end: number }[];
+};
+export type Turn = {
+  turnSeq: number; workflowKind: string; createdAt?: number; activeTakeId: string;
+  turnId?: string; messageId?: string; beats: Beat[]; rulingAnswer?: string;
+};
+export type Perspective = { seatId: string; displayName: string; actorId?: string };
+export type SceneLine = {
+  displayName: string; text: string; turnSeq?: number; beatIndex?: number;
+  private?: boolean; participants?: Perspective[];
+  trial?: { notation: string; modifiers: string[]; outcome: string; total: number };
+};
+export type CampfireScene = {
+  working: boolean; turnSeq: number; onStage: Perspective[]; castCount: number;
+  company: Perspective[]; lines: SceneLine[];
+  objections?: Omit<CastObjection, "disposition">[];
+  draft?: { locked: boolean; revision: number; outline: string[]; amendments: string[];
+    obligations: string[]; parts: ReplyDraftPart[] };
+};
+export type Edit = { receiptId: string; summary: string; realityId?: string };
+export type Chronicle = Page<Turn> & { headSeq: number; scene?: CampfireScene; gmEdits?: Edit[] };
+export type Actor = Perspective & {
+  role: string; connection: string; model: string; used: number; capacity: number;
+  paused: boolean; working: boolean;
+};
+export type Mutation = {
+  headSeq?: number; realityId?: string; receiptId?: string; wordedSummary?: string;
+  ok?: boolean; dryRun?: boolean; paused?: boolean; aborted?: boolean; status?: string;
+};
+export type ContextEntry = { id: string; kind: string; role: string; preview: string; tokens: number; dropped: boolean };
+export type Interruption = {
+  artifactId: string; preservedRequestId?: string; reason?: string;
+  seatFault?: { seatId: string; displayName: string };
+  completedParts?: { partName: string; prose: string }[];
+};

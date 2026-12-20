@@ -1,0 +1,171 @@
+/* UX §§1–2, 6, 10–11. Shared voice tokens keep the room, private channels,
+   editable plans and witness cards legible in all eight Studio palettes. */
+.st-stage {
+  width: min(100%, 1200px);
+  margin-inline: auto;
+  padding: 0 clamp(12px, 2vw, 28px) calc(40px + var(--safe-bottom));
+  gap: var(--space-5);
+  overflow-wrap: anywhere;
+}
+.st-stage > section { gap: var(--space-4); }
+.st-stage button { overflow-wrap: anywhere; }
+.st-stage .st-heading > :first-child { margin-inline-end: auto; }
+.st-stage h2 { font-size: var(--text-2xl); }
+.st-stage h3 { text-wrap: balance; }
+.st-stage label:not(.row) {
+  display: grid; gap: var(--space-1); color: var(--fg-muted); font-size: var(--text-sm);
+}
+.st-stage textarea {
+  resize: vertical;
+  min-height: var(--tap-min);
+  display: block;
+  width: 100%;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  font: var(--text-base)/var(--leading-ui) var(--font-ui);
+}
+.st-stage :is(input[type="number"],input[type="color"]) { width: 8rem; }
+.st-stage :is(input,select,textarea) { max-width: 100%; }
+.st-stage progress { width: 100%; accent-color: var(--accent); }
+.st-stage details > summary { display: flex; align-items: center; gap: 8px; }
+.st-stage details > summary::before { content: "▸"; color: var(--accent); }
+.st-stage details[open] > summary { margin-bottom: 12px; }
+.st-stage details[open] > summary::before { content: "▾"; }
+.st-stage .st-ids summary { background: none; border-color: transparent; color: var(--fg-muted); }
+.st-ids code { display: block; font: var(--text-xs)/1.6 var(--font-mono); white-space: pre-wrap; }
+.st-nav, .st-perspectives, .st-segments { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.st-nav {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.st-nav button, .st-perspectives button, .st-segments button {
+  padding-inline: 12px; font-weight: 600;
+}
+.st-nav button:not([aria-current]), .st-segments button:not([aria-pressed=true]) {
+  background: transparent; border-color: transparent; color: var(--fg-muted);
+}
+.st-perspectives { gap: var(--space-2); }
+.st-perspectives button { border-radius: var(--radius-pill); }
+.st-perspectives .eyebrow { margin-right: 6px; }
+.st-picks { overflow: auto; max-height: 50dvh; }
+.st-picks button { text-align: left; }
+.st-split, .st-halves {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1.8fr) minmax(280px, 1fr);
+  gap: var(--space-6);
+}
+.st-halves { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-4); }
+.st-panel, .st-identity {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+}
+.st-panel .st-panel { background: var(--bg-elevated); }
+.st-notice {
+  position: sticky; top: calc(var(--bar-height) + var(--safe-top)); z-index: 4;
+  background: var(--bg-elevated); color: var(--tone-pos);
+  padding: 8px 12px; border-inline-start: 4px solid; box-shadow: var(--shadow-popover);
+}
+.st-notice strong { margin-right: auto; }
+.st-stage .st-prose {
+  font: var(--text-prose)/var(--leading-prose) var(--font-editorial);
+  white-space: pre-wrap;
+  max-width: min(100%, var(--measure-prose));
+  text-align: start;
+}
+.st-stage .st-speech {
+  background: transparent; border-color: transparent; padding: 4px 0;
+}
+.st-line { border-left: 3px solid var(--accent); padding: 8px 16px; gap: 4px; }
+.st-line > strong { color: var(--speaker, var(--accent)); font-size: var(--text-sm); }
+.st-whisper { padding-block: 14px; background: var(--bg-surface); border-color: var(--tone-info); }
+.st-whisper .pill { color: var(--tone-info); }
+.st-trial { color: var(--tone-warn); border-block: 1px solid var(--border-subtle); padding-block: 12px; }
+.st-building { display: grid; grid-template-columns: minmax(72px, 12%) 1fr; gap: 12px; align-items: start; }
+.st-floors {
+  display: grid; align-content: start; gap: 4px;
+  position: sticky; top: calc(var(--bar-height) + var(--safe-top) + 8px);
+  max-height: 68dvh; overflow-y: auto;
+  padding: 4px; scrollbar-width: thin; overscroll-behavior: contain;
+}
+.st-floors button { padding-inline: 6px; }
+.st-stage input[aria-label="Find an entity"] { width: 16rem; }
+.st-stage .st-director { position: sticky; top: calc(var(--bar-height) + var(--safe-top) + 12px); }
+.st-stage:has(.st-notice) .st-director { top: calc(var(--bar-height) + var(--safe-top) + 96px); }
+.st-stage .st-director h3 { margin-right: auto; }
+.st-map {
+  display: block;
+  width: 100%;
+  height: clamp(280px, 53dvh, 560px);
+  touch-action: none;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-control);
+  background: var(--bg-elevated);
+  user-select: none;
+}
+.st-map [role=button] { cursor: pointer; }
+.st-map [data-token] { cursor: grab; }
+.st-map text:not([fill]) { fill: var(--fg-primary); paint-order: stroke; stroke: var(--bg-elevated); stroke-width: .085; }
+.st-overlay > * { vector-effect: non-scaling-stroke; stroke-width: 2px; }
+.st-overlay circle { fill: none; stroke: var(--tone-info); }
+.st-legend { font-size: var(--text-sm); gap: 12px; }
+.st-legend > span:not(:first-child)::before {
+  display: inline-block; content: ""; width: 20px; vertical-align: middle;
+  border-block-start: 2px solid var(--tone-info); margin-right: 6px;
+}
+.st-legend > span:nth-child(3)::before { border-block-start-style: dashed; }
+.st-right { text-align: start; }
+.st-trail button { border-radius: var(--radius-pill); }
+.st-witnesses { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,260px),1fr)); gap: 12px; align-items: start; }
+.st-witnesses [data-match=true] { box-shadow: inset 0 0 0 2px var(--accent); }
+.st-memory { border-top: 1px solid var(--border-subtle); padding-top: var(--space-3); }
+.st-portrait {
+  width: 64px; height: 64px; object-fit: cover; border-radius: 50%;
+  display: grid; place-items: center; font: var(--text-xl) var(--font-editorial);
+  background: var(--accent); color: var(--fg-on-accent);
+}
+.st-identity .row { gap: var(--space-4); }
+.st-identity .row > button:last-child { margin-inline-start: auto; }
+.st-turns { grid-template-columns: minmax(250px, 1fr) minmax(0,2fr); }
+.st-turn-index { max-height: 52dvh; padding: 4px; overflow-y: auto; }
+.st-turn-index > button { text-align: start; font-weight: 600; padding: 12px; }
+.st-turn-index span { display: block; margin-top: 4px; font-weight: 400; }
+.st-stage .studio-placeholder > div {
+  min-height: 44px; border-radius: var(--radius-sm);
+  background: linear-gradient(110deg, var(--bg-surface), var(--bg-elevated), var(--bg-surface));
+  background-size: 200% 100%; animation: st-loading 1.4s ease infinite;
+}
+.st-stage .studio-placeholder > div:last-child { min-height: 112px; }
+@keyframes st-loading { to { background-position: -200% 0; } }
+@media (max-width: 1023px) {
+  .st-split { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .st-stage .st-director { position: static; }
+  .st-turn-index { max-height: 24dvh; }
+  .st-stage .st-nav button { padding-inline: 8px; }
+}
+@media (max-width: 767px) {
+  .st-stage { gap: 12px; }
+  .st-stage h2 { font-size: var(--text-xl); }
+  .st-stage .st-halves { grid-template-columns: minmax(0,1fr); }
+  .st-stage .st-witnesses { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px; }
+  .st-witnesses > article { flex: 0 0 91%; scroll-snap-align: start; }
+  .st-stage .st-panel { padding: 12px; }
+  .st-stage .st-nav, .st-stage .st-perspectives, .st-stage .st-segments {
+    flex-wrap: nowrap; overflow-x: auto; padding: 6px 20px 6px 4px;
+    mask-image: linear-gradient(to right,black calc(100% - 20px),transparent);
+  }
+  .st-stage :is(.st-nav,.st-perspectives,.st-segments) > * { flex: 0 0 auto; }
+  .st-stage :is(.st-nav,.st-perspectives,.st-segments) button { white-space: normal; max-width: 80%; }
+  .st-map { height: 40dvh; }
+  .st-building { grid-template-columns: 58px minmax(0,1fr); gap: 6px; }
+  .st-identity .row > button:last-child { margin-inline-start: 0; }
+  .st-stage :is(select,input,textarea) { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-stage .studio-placeholder > div { animation: none; }
+}
