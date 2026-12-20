@@ -50,6 +50,7 @@ function verbAt(active: Active[], q: BlueprintInvocation) {
   const verb = m?.bundle.verbs.find(v=>v.name===q.verb);
   if (!m || m.granularity==="off" || !verb) throw new Error("Inactive Blueprint verb");
   if (verb.audience!==q.audience) throw Object.assign(new Error("Verb not available to this viewer"),{status:403,code:"seat_forbidden"});
+  if (m.pausedVerbs.includes(verb.name)) throw new Error("Cannot run a paused verb. Resume the action in the Workshop first.");
   if (!compile(verb.inputSchema).check(q.args)) throw new TypeError("Invalid verb arguments");
   const policy = Object.hasOwn(m.verbApprovalPolicies,q.verb) ? m.verbApprovalPolicies[q.verb] : verb.approvalPolicy;
   return { m,verb,policy };
@@ -166,7 +167,8 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, active: Active
   const wordedStep = root?.verb.wordedStepTemplate ? render(root.verb.wordedStepTemplate) : wordedPreview;
   const result = { ok:true as const,dryRun,output,wordedStep,wordedPreview,estimatedCascadeCalls:hookCalls,rolls,
     hookCalls,hookOrder:calls.slice(root ? 1 : 0).map(d=>d.blueprintId+"."+d.hookOrVerb),salienceSignals:effects.signals,
-    beforeAfterDiff:{ before:{},after:{} } as {before:Delta;after:Delta},headSeq:c.seq,receiptId:undefined as string|undefined };
+    beforeAfterDiff:{ before:{},after:{},entityLabels:{} } as {before:Delta;after:Delta;entityLabels:Record<string,string>},
+    headSeq:c.seq,receiptId:undefined as string|undefined };
   if (!calls.length) {
     if (dryRun) await tx.rollback();
     return result;
@@ -175,7 +177,9 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, active: Active
   await mutate(tx,{ ...q,expectedHeadSeq:c.seq,blueprintId:calls[0].blueprintId,blueprintSemver:calls[0].semver },op,
     async (inner,cut,receiptId)=>{
       const {before,after,targetEntityIds,beforeAfterDiff} = await effects.project(inner,receiptId,clockMs);
-      result.beforeAfterDiff = beforeAfterDiff;
+      const touched = new Set(targetEntityIds);
+      result.beforeAfterDiff = {...beforeAfterDiff,entityLabels:Object.fromEntries(effects.snapshot.entities
+        .filter(e=>touched.has(e.entityId)).map(e=>[e.entityId,e.canonicalName]))};
       if (!dryRun) {
         result.headSeq = cut.seq;
         result.receiptId = receiptId;

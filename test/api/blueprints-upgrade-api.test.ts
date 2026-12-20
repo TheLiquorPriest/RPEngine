@@ -1,18 +1,18 @@
 // CORE §§3.3, 5–7, 9, 13.1 and 14.1, API §§2–7, 11 and 12. Real PG, worker arenas, Pi sessions and Chrome-facing responses.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp,rm } from "node:fs/promises";
+import { mkdir,mkdtemp,rm,writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { contentText,fauxAssistantMessage,fauxProvider } from "@earendil-works/pi-ai";
 import { obj,int,str } from "@earendil-works/pi-schema";
 import { HostToolsContract } from "rp-harness/contracts";
-import { createRphModels,openRoomClient,openSessionClient } from "rp-harness";
+import { createCredentialStore,createRphModels,openRoomClient,openSessionClient } from "rp-harness";
 import { createRpeV5Server } from "../../src/api";
 import { runOfflineV4Migration } from "../../src/kernel";
-import { readState,readCut } from "../../src/kernel/cow/read";
+import { readState,readCut,realityAt } from "../../src/kernel/cow/read";
 import { listTier1Slots } from "../../src/minds/tiers";
-import { ALL_FIRST_PARTY_BLUEPRINTS,readBlueprintComponents,readBlueprintMounts,mountBlueprintOp,
+import { ALL_FIRST_PARTY_BLUEPRINTS,STARTER_WORLD_MANIFESTS,readBlueprintComponents,readBlueprintMounts,mountBlueprintOp,
   type BlueprintBundle, type BlueprintHookSpec } from "../../src/blueprints";
 import { runPhaseA0Barrier } from "../../src/pipeline/phase-a";
 import { runPhaseB1Settlement } from "../../src/pipeline/phase-b1";
@@ -53,6 +53,143 @@ beforeAll(async()=>{
 },30000);
 afterAll(async()=>{await app?.close();await rm(dataDir,{recursive:true,force:true});});
 
+const garden:BlueprintBundle={id:"orchard",semver:"1.2.3-beta.1+review",title:"Orchard",description:"Fruit on each tree.",
+  guidanceFragments:[],defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
+  components:[{componentId:"fruit",schema:obj({appleCount:int(),tree_note:str()})}],archetypes:[],relations:[],viewSpecs:[],
+  verbs:[{name:"pick",title:"Pick fruit",description:"Pick one apple.",audience:"gm_steward",approvalPolicy:"auto",
+    inputSchema:obj({entityId:str()}),outputSchema:int(),
+    handlerSource:'const count=(bp.component(args.entityId,"fruit")?.appleCount ?? 0)+1; return {output:count,componentWrites:[{entityId:args.entityId,componentId:"fruit",data:{appleCount:count,tree_note:"Ripe"}}]};'}],
+  hooks:[]};
+
+test("offline Forge drafts typed fields, executable actions, hooks and bound panels without replacing the description",async()=>{
+  const {w,b,scope,config,verb}=await start();
+  const path="/workshop/blueprints/orchard/draft-change";
+  const instruction="Add an integer field pearCount to fruit and add a verb named harvest and add an onEvent hook named basket and add a MetricRow for appleCount";
+  const edit=await api(w+path,"POST",{bundle:garden,instruction});
+  expect(edit).toMatchObject({source:"deterministic_ast",validation:{valid:true},
+    bundle:{semver:"1.2.4",description:garden.description}});
+  expect(edit.bundle.components[0].schema.properties.pearCount.type).toBe("integer");
+  expect(edit.bundle.verbs[1]).toMatchObject({name:"harvest",approvalPolicy:"preview_before_commit"});
+  expect(edit.bundle.hooks[0]).toMatchObject({event:"onEvent",hookId:"basket"});
+  expect(edit.bundle.viewSpecs[0]).toMatchObject({nodes:[{type:"MetricRow",items:[{label:"Apple Count"}]}],
+    bindings:[{componentId:"fruit",path:"appleCount"}]});
+  const extra=await api(b+path,"POST",{bundle:garden,instruction:"Add an Apple Weight field to fruit; add a Callout for tree_note; "+
+    "add a KeyValueList for appleCount; add an onClockTick hook named ripen; add an onTurnClose hook named collect"});
+  expect(extra.bundle.components[0].schema.properties.appleWeight.type).toBe("number");
+  expect(extra.bundle.viewSpecs.map((p:any)=>[p.nodes[0].type,p.bindings[0].path])).toEqual([
+    ["Callout","tree_note"],["KeyValueList","appleCount"]]);
+  const ticks=[{events:[{type:"onClockTick",entityId:"kit",scheduleId:"ripen",periodKey:"day-one"},{type:"onTurnClose",entityId:"kit"}]}];
+  const run=await api(b+"/workshop/blueprints/orchard/sandbox-run","POST",{bundle:extra.bundle,ticks});
+  expect(run.beforeAfterDiff.map((r:any)=>r.field)).toContainAllValues(["ripen","collect"]);
+  const broken={...garden,verbs:[{...garden.verbs[0],handlerSource:"return ("}]};
+  await api(b+"/blueprints/orchard/config","PATCH",{bundle:broken},owner,422);
+  expect(await readBlueprintMounts(app.pg.sql,{...scope,blueprintId:garden.id})).toHaveLength(0);
+  const trial=await api(b+"/workshop/blueprints/orchard/sandbox-run","POST",{bundle:edit.bundle,ticks:1,
+    invocations:[{tick:1,verb:"harvest",args:{entityId:"kit"}}]});
+  expect(trial.ticks[0].hookCalls).toBe(1);
+  expect(trial.beforeAfterDiff.map((d:any)=>[d.field,d.after])).toEqual([["harvest",1],["basket",1]]);
+  const installed=await config("orchard",{bundle:edit.bundle});
+  expect(installed.mounted).toBeTrue();
+  await verb("orchard","pick",{entityId:"kit"});
+  const panel=await api(b+"/viewspecs/gm.desk.panel?blueprintId=orchard&entityId=kit");
+  expect(panel.items[0].nodes[0].items[0]).toEqual({label:"Apple Count",value:1});
+  const next=await api(b+path,"POST",{instruction:"Set tracking to simulation and change the verb harvest to owner confirm; set hard stop before release"});
+  expect(next.bundle).toMatchObject({defaultGranularity:"simulation",defaultRuleBindingPolicy:"hard_stop_before_release",semver:"1.2.5"});
+  expect(next.bundle.verbs[1].approvalPolicy).toBe("owner_confirm");
+  expect((await api(b+path,"POST",{instruction},await player(b),403)).error.code).toBe("seat_forbidden");
+  expect((await api(b+path,"POST",{instruction:"Add a field",bundle:{...garden,id:"other"}},owner,422)).error.code).toBe("schema_invalid");
+},20000);
+
+test("Workshop Architect uses the branch RPH actor and compiles its proposal before returning the draft",async()=>{
+  const provider="openai-compatible",modelId="local-architect";
+  const requests:any[]=[];
+  await using endpoint=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+    const body=await req.json();
+    requests.push(body);
+    const proposal={...garden,semver:"1.3.0",defaultGranularity:"simulation"};
+    if (requests.length>1) proposal.verbs=[{...garden.verbs[0],handlerSource:"return ("}];
+    const chunk=(delta:object,finish_reason:string|null)=>"data: "+JSON.stringify({id:"chatcmpl-local",object:"chat.completion.chunk",
+      created:1,model:modelId,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+    return new Response(chunk({role:"assistant",content:JSON.stringify(proposal)},null)+chunk({},"stop")+"data: [DONE]\n\n",
+      {headers:{"content-type":"text/event-stream"}});
+  }});
+  const credentials=createCredentialStore();
+  await credentials.modify(provider,async()=>({type:"api_key",key:crypto.randomUUID()}));
+  const models=createRphModels({credentials}),native=models.getProvider(provider)!;
+  const model={id:modelId,name:"Local Architect",provider,baseUrl:endpoint.url.origin+"/v1",api:"openai-completions" as const,
+    reasoning:false,input:["text" as const],contextWindow:128000,maxTokens:16000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+  models.setProvider({...native,getModels:()=>[model],getAllModels:()=>[model]});
+  await using server=await createRpeV5Server({dataDir:join(dataDir,"architect"),databaseUrl:"",port:0,ownerKey,
+    models:{models,chat:{provider,modelId}}});
+  const {worldId}=await api("/worlds","POST",{starterId:"modern_slice_of_life"},owner,200,server.url);
+  const path="/worlds/"+worldId+"/branches/main/workshop/blueprints/orchard/draft-change";
+  const ask={bundle:garden,instruction:"Give each tree a simulated harvest."};
+  expect(await api(path,"POST",ask,owner,200,server.url)).toMatchObject({source:"architect",validation:{valid:true},
+    bundle:{semver:"1.3.0",defaultGranularity:"simulation"}});
+  expect(requests).toHaveLength(1);
+  expect(JSON.stringify(requests[0].messages)).toContain(ask.instruction);
+  const cut=await readCut(server.pg.sql,{worldId,branchId:worldId+":main"});
+  const client=await openSessionClient(server.daemon.hostInstance,cut.rphSessionId);
+  try {
+    expect(client.getSnapshot().actors).toContainEqual(expect.objectContaining({id:"workshop-architect",name:"Workshop Architect"}));
+  } finally {await client.close();}
+  expect((await api(path,"POST",ask,owner,422,server.url)).error.code).toBe("schema_invalid");
+},30000);
+
+test("first install is one reversible receipt, followed by named field diffs, field overrides and immutable history",async()=>{
+  const {b,scope,verb}=await start(),{sql}=app.pg;
+  const forge=b+"/workshop/blueprints/orchard",input={bundle:garden};
+  const preview=await api(forge+"/evolve-preview","POST",input);
+  expect(preview).toMatchObject({vOld:"unmounted",vNew:garden.semver,changes:[],diffs:[],closedTurnsFrozenThrough:preview.headSeq});
+  const install={...input,expectedHeadSeq:preview.headSeq,oldVersion:preview.oldVersion};
+  const first=await api(forge+"/evolve-commit","POST",install);
+  expect(first.headSeq).toBe(preview.headSeq+1);
+  expect(first.receiptId).toBeString();
+  await api(forge+"/evolve-commit","POST",install,owner,409);
+  const undone=await api(b+"/receipts/"+first.receiptId+"/undo","POST",{expectedHeadSeq:first.headSeq});
+  expect(await readBlueprintMounts(sql,{...scope,blueprintId:"orchard"})).toHaveLength(0);
+  const active=await api(forge+"/evolve-commit","POST",{...install,expectedHeadSeq:undone.headSeq});
+  const args={entityId:"kit"},request={ticks:1,invocations:[{tick:1,verb:"pick",args}]};
+  const sandbox=()=>api(forge+"/sandbox-run","POST",request);
+  const dry=await sandbox();
+  expect(BigInt(dry.seed)).toBeGreaterThan(0n);
+  expect((await sandbox()).seed).toBe(dry.seed);
+  expect((await readCut(sql,scope)).headSeq).toBe(active.headSeq);
+  const row={entityId:"kit",label:"Kit Larch",field:"appleCount",fieldLabel:"Apple Count",before:"None",after:1};
+  expect(dry.beforeAfterDiff).toContainEqual(expect.objectContaining(row));
+  const live=await verb("orchard","pick",args);
+  expect(live.beforeAfterDiff).toEqual(dry.beforeAfterDiff);
+  expect(live.beforeAfterDiff).toContainEqual(expect.objectContaining({field:"tree_note",fieldLabel:"Tree note",after:"Ripe"}));
+  const bundle={...garden,semver:"2.0.0",evolveState:'return {fruit:{appleCount:5,tree_note:"fall_harvest"}};'};
+  const amendment=await api(forge+"/evolve-preview","POST",{bundle});
+  expect(amendment.changes).toContainEqual(expect.objectContaining({...row,before:1,after:5}));
+  const note={entityId:"kit",field:"tree_note",after:"Fall harvest"};
+  expect(amendment.changes).toContainEqual(expect.objectContaining(note));
+  const committed=await api(forge+"/evolve-commit","POST",{bundle,expectedHeadSeq:live.headSeq,oldVersion:garden.semver,
+    overrides:[{entityId:"kit",field:"appleCount",value:9},{entityId:note.entityId,field:note.field,value:note.after}]});
+  expect(committed.changes).toContainEqual(expect.objectContaining({...row,before:1,after:9}));
+  const records=(asOfTurnSeq?:number)=>readBlueprintComponents(sql,{...scope,blueprintId:"orchard",asOfTurnSeq});
+  expect((await records())[0].data).toEqual({appleCount:9,tree_note:"fall_harvest"});
+  expect((await records(live.headSeq))[0].data).toEqual({appleCount:1,tree_note:"Ripe"});
+},20000);
+
+test("attached books are discovered asynchronously, expose only metadata and import by selection",async()=>{
+  const {scope}=await start();
+  const dirs=["lorebooks","world-books"].map(name=>join(dataDir,name));
+  try {
+    await Promise.all(dirs.map(dir=>mkdir(dir,{recursive:true})));
+    const book={id:"harbor",name:"Harbor notes",entries:[{id:"tides",content:"Flood at dawn."}]};
+    await writeFile(join(dirs[0],"notes.json"),JSON.stringify(book));
+    await writeFile(join(dirs[0],"broken.json"),"{");
+    await writeFile(join(dirs[1],"walking.JSON"),JSON.stringify({world_book:{name:"Paths",entries:{}}}));
+    const report=await api("/upgrade/report");
+    expect(report.lorebooks).toEqual([{id:"harbor",title:"Harbor notes"},{id:"Paths",title:"Paths"}]);
+    const path="/upgrade/import-lorebooks";
+    expect(await api(path,"POST",{worldId:scope.worldId,lorebookIds:["harbor"]})).toMatchObject({importedCollections:1,articles:1});
+    await api(path,"POST",{worldId:scope.worldId,lorebookIds:["absent"]},owner,404);
+  } finally {await Promise.all(dirs.map(dir=>rm(dir,{recursive:true,force:true})));}
+},20000);
+
 test("starters, mounted catalog, configuration, versioned views, guarded previews, Workshop and Upgrade",async()=>{
   expect((await api("/worlds/starters")).map((m:any)=>m.starterId).sort()).toEqual(["fantasy_town","modern_slice_of_life","mystery_manor"]);
   const {w,b,scope,config,verb}=await start(),seat=await player(b);
@@ -64,7 +201,8 @@ test("starters, mounted catalog, configuration, versioned views, guarded preview
     cursor=page.nextCursor;
   } while (cursor);
   expect(items.map(x=>x.blueprintId).sort()).toEqual(ALL_FIRST_PARTY_BLUEPRINTS.map(b=>b.id).sort());
-  expect(items.filter(x=>x.mounted)).toHaveLength(3);
+  const starter=STARTER_WORLD_MANIFESTS.find(m=>m.starterId==="modern_slice_of_life")!;
+  expect(items.filter(x=>x.mounted).map(x=>x.blueprintId).sort()).toEqual([...starter.blueprintIds].sort());
   const before=app.supervisor.resources()["worker-blueprint"].completed;
   const slot=b+"/viewspecs/play.pov.folio";
   expect((await api(slot,"GET",undefined,seat)).items.length).toBeGreaterThan(0);
@@ -75,10 +213,12 @@ test("starters, mounted catalog, configuration, versioned views, guarded preview
   expect(mounted.mounted).toBeTrue();
   const tick=await config("economy",{hook:{hookOrVerb:"payday_tick",paused:true}});
   expect(tick.pausedHooks).toEqual(["payday_tick"]);
+  const accounts=()=>readBlueprintComponents(app.pg.sql,{...scope,blueprintId:"economy"});
+  const original=await accounts();
   const preview=await verb("economy","record_spend",spend,{dryRun:true});
   expect(preview).toMatchObject({dryRun:true,headSeq:tick.headSeq});
   expect(preview.beforeAfterDiff.length).toBeGreaterThan(0);
-  expect(await readBlueprintComponents(app.pg.sql,{...scope,blueprintId:"economy"})).toHaveLength(0);
+  expect(await accounts()).toEqual(original);
   const live=await verb("economy","record_spend",spend);
   expect(live.receiptId).toBeString();
   expect(await verb("economy","record_spend",spend,{expectedHeadSeq:tick.headSeq},409)).toHaveProperty("error");
@@ -99,6 +239,13 @@ test("starters, mounted catalog, configuration, versioned views, guarded preview
   const friction=await api(b+"/friction","POST",{actorSeat:"GM",turnSeq:1,surface:"The garage",needed:"Spare parts",instead:"Borrowed parts"});
   const seeded=await api(forge+"/seed-from-friction","POST",{frictionIds:[friction.frictionId]});
   expect(seeded.rule.description).toBe("Spare parts");
+  const seedPath=forge+"/"+seeded.bundle.id;
+  const check=await api(seedPath+"/evolve-preview","POST",{bundle:seeded.bundle});
+  expect(check.oldVersion).toBe("unmounted");
+  const saved=await api(seedPath+"/evolve-commit","POST",{bundle:seeded.bundle,expectedHeadSeq:check.headSeq,oldVersion:"unmounted"});
+  expect(saved.receiptId).toBeString();
+  expect((await verb(seeded.bundle.id,"record",{entityId:"kit",note:"A hinge."},
+    {expectedHeadSeq:saved.headSeq,dryRun:false})).beforeAfterDiff).toMatchObject([{label:"Kit Larch",field:"note",after:"A hinge."}]);
   const report=await api("/upgrade/report");
   expect(report).toMatchObject({worlds:1,status:"completed",centDrift:0});
   expect(report.tables.length).toBeGreaterThan(1);
@@ -167,12 +314,16 @@ test("MCP scoped discovery changes on mount, configuration and amendment, read-o
     const names=(await rpc("tools/list")).tools.map((t:any)=>t.name);
     expect(names).toContain("bp.economy.record_spend");
     expect(names).not.toContain("bp.economy.set_opening_baseline");
+    const accounts=()=>readBlueprintComponents(app.pg.sql,{...scope,blueprintId:"economy"});
+    const original=await accounts();
     expect(JSON.stringify(await rpc("tools/call",{name:"bp.economy.record_spend",arguments:spend}))).toContain("dryRun");
-    expect(await readBlueprintComponents(app.pg.sql,{...scope,blueprintId:"economy"})).toHaveLength(0);
+    expect(await accounts()).toEqual(original);
     const update=await config("sheets",{granularity:"simulation"});
     expect(await next()).toContain("notifications/tools/list_changed");
     const bundle={...JSON.parse(update.source),semver:"1.0.1"};
     await api(w+"/workshop/blueprints/sheets/evolve-commit","POST",{bundle,expectedHeadSeq:update.headSeq});
+    expect(await next()).toContain("notifications/tools/list_changed");
+    await config(garden.id,{bundle:garden});
     expect(await next()).toContain("notifications/tools/list_changed");
     expect((await fetch(url,{method:"DELETE",headers})).status).toBe(204);
     await api("/integrations/mcp-grants/"+grant.grantId,"DELETE");
@@ -206,6 +357,7 @@ test("Active training, traits and charter powers reach the right actor alongside
   const {b,scope,config,verb}=await start();
   await config("d20");
   await config("orgs");
+  const founder=await readState(app.pg.sql,await readCut(app.pg.sql,scope),"kit");
   await api(b+"/entities","POST",{entityId:"club",kind:"organization",canonicalName:"Waterfront club"});
   const charter={entityId:"club",orgType:"crew",quorumPercent:50,signatoryThreshold:1,agendas:[],
     seats:[{seatId:"chair",title:"Chair",rank:1,holderEntityId:"kit",authorities:["sign"]}],memberships:[]};
@@ -218,7 +370,7 @@ test("Active training, traits and charter powers reach the right actor alongside
   const sheet=await verb("sheets","set_sheet_fields",{entityId:"kit",traitBlocks:[{id:"patience",title:"Patient",summary:"Steady hands."}]});
   const {head}=await runPhaseA0Barrier(app.pg.sql,{...scope,actorIds:["kit"],expectedHeadSeq:sheet.headSeq});
   const state=await material(app.pg.sql,{...scope,actorIds:["kit","marin"]},head);
-  expect(state.competence("character:kit")).toMatchObject({authorityGrants:["org:club:sign"],
+  expect(state.competence("character:kit")).toMatchObject({authorityGrants:[...founder!.competence!.authorityGrants,"org:club:sign"],
     domains:{sailing:{tier:"expert"},patience:{source:"blueprint"},"Engine repair":{source:"tier0_bio"}}});
   expect(state.competence("character:marin")?.authorityGrants).toEqual([]);
   expect(await verb("gear-rules","swap_outfit",{entityId:"kit",outfitId:"work",storageEntityId:"wardrobe"}))
@@ -232,8 +384,9 @@ test("Cast life lands on metric waypoints, weather changes live Portal clarity a
   await config("weather");
   const hearing=async()=>(await api(b+"/places/shop/sensory-envelope?focusActorId=kit")).zones.find((z:any)=>z.actorId==="jules");
   expect((await hearing()).sensoryClarity).toBe("clear");
+  const clock=(await realityAt(sql,await readCut(sql,scope)))!.clockEpochMs;
   await verb("weather","set_weather",{entityId:"shop",condition:"storm",
-    stagedCourse:[{atClockMs:3600000,condition:"clear",temperatureC:19,windKph:4}]});
+    stagedCourse:[{atClockMs:clock+3600000,condition:"clear",temperatureC:19,windKph:4}]});
   expect((await hearing()).sensoryClarity).toBe("muffled");
   await verb("calendar-culture","configure_calendar",{entityId:"shop",kind:"gregorian",observerEntityIds:["marin","kit"]});
   expect(await verb("weather","read_sky",{entityId:"kit"})).toMatchObject({dryRun:true,output:{condition:"storm"}});
@@ -250,8 +403,11 @@ test("Cast life lands on metric waypoints, weather changes live Portal clarity a
   expect(turn.phaseB1Status).toBe("settled");
   expect((await hearing()).sensoryClarity).toBe("clear");
   expect((await runPhaseB1Settlement(sql,{...scope,turnSeq:turn.turnSeq})).ticks).toBe(0);
-  const periods=await sql`select schedule_id from rpe_v5.rpe_blueprint_tick_ledger where branch_id=${scope.branchId} order by 1`;
-  expect(periods.map(p=>p.schedule_id)).toEqual(["castlife_hourly","weather_step"]);
+  const periods=await sql`select schedule_id,entity_id from rpe_v5.rpe_blueprint_tick_ledger where branch_id=${scope.branchId}
+    order by 1,2 limit 201`;
+  const routines=await readBlueprintComponents(sql,{...scope,blueprintId:"castlife",componentId:"routineAgenda"});
+  expect(periods.map(p=>[p.schedule_id,p.entity_id])).toEqual([
+    ...routines.map(r=>["castlife_hourly",r.entityId]),["weather_step","shop"]]);
 },20000);
 
 test("speech through a closed door alerts a silent witness without granting access to the words",async()=>{
@@ -354,7 +510,7 @@ test("B1 reaches the configured calendar day, pays once and puts the overdue ren
 },20000);
 
 test("a guest budget fault rolls back prior hook writes, pauses the offender, preserves prose and resumes salience",async()=>{
-  const {b,scope,verb}=await start(),{sql,connectionUrl}=app.pg;
+  const {b,scope,verb,config}=await start(),{sql,connectionUrl}=app.pg;
   const hook=(hookId:string,event:BlueprintHookSpec["event"],handlerSource:string):BlueprintHookSpec=>
     ({hookId,event,priority:0,minGranularity:"narrative",handlerSource});
   const bundle:BlueprintBundle={id:"garden",semver:"1.0.0",title:"Garden",description:"Crop growth",guidanceFragments:[],
@@ -369,6 +525,11 @@ test("a guest budget fault rolls back prior hook writes, pauses the offender, pr
   await app.supervisor.dispatch(mountBlueprintOp,{...scope,connectionUrl,actorSeat:"GM",bundle});
   expect((await verb("garden","stall",{entityId:"kit"},{},422)).error).toMatchObject({code:"blueprint_budget_fault",
     details:{rollbackConfirmed:true,hookOrVerb:"stall"}});
+  const pause=(paused:boolean)=>config("garden",{hook:{hookOrVerb:"stall",paused}});
+  expect((await pause(true)).pausedVerbs).toEqual(["stall"]);
+  expect((await verb("garden","stall",{entityId:"kit"},{},422)).error.message).toContain("paused");
+  expect((await pause(false)).pausedVerbs).toEqual([]);
+  expect((await verb("garden","stall",{entityId:"kit"},{},422)).error.code).toBe("blueprint_budget_fault");
   const send=async()=>{
     const {headSeq}=await readCut(sql,scope);
     return await api(b+"/turns/send","POST",{expectedHeadSeq:headSeq,channels:{speech:"Keep the apples."}});

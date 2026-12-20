@@ -6,7 +6,7 @@ import { atomic, effective, lineage, pageSize, readCut, type Cut, type Database,
 import { blueprintRows, captureBlueprintDeltas, type BlueprintDelta } from "../../kernel/cow/projections";
 import { HeadSeqConflictError, lockBranch, mutate, type WriteRequest } from "../../kernel/cow/write";
 import { compile } from "@earendil-works/pi-schema";
-import { defineBlueprint, BlueprintConfigSchema, type BlueprintConfig, type BlueprintArchetype, type BlueprintBundle } from "./schema";
+import { BlueprintConfigSchema, type BlueprintConfig, type BlueprintArchetype, type BlueprintBundle } from "./schema";
 import { topologicalRanks, type BlueprintExecutor } from "./runtime";
 import { validateBlueprintBundle } from "../forge/validate";
 
@@ -32,6 +32,18 @@ export interface BlueprintComponent {
 }
 export type StoredArchetype = BlueprintArchetype & { blueprintId: string };
 
+// A colon cannot occur in a hook ID. Historical rows and Undo images therefore
+// keep their existing meaning while both pause sets travel in the same receipt.
+const verbPrefix = "verb:";
+function pauses(entries: string[]) {
+  const pausedHooks: string[] = [], pausedVerbs: string[] = [];
+  for (const name of entries) {
+    if (name.startsWith(verbPrefix)) pausedVerbs.push(name.slice(verbPrefix.length));
+    else pausedHooks.push(name);
+  }
+  return {pausedHooks,pausedVerbs};
+}
+
 export async function mountsAt(sql: Database, c: Cut, blueprintId?: string): Promise<BlueprintMount[]> {
   const rows = await sql`WITH m AS (SELECT * FROM (${blueprintRows(sql,c,"mount",{ blueprintId })}) p
       ORDER BY blueprint_id LIMIT 201), sized AS (
@@ -42,7 +54,7 @@ export async function mountsAt(sql: Database, c: Cut, blueprintId?: string): Pro
   return rows.map(p => ({
     blueprintId:p.blueprint_id, turnSeq:Number(p.turn_seq), semver:p.semver, granularity:p.granularity,
     ruleBindingPolicy:p.rule_binding_policy, verbApprovalPolicies:p.verb_approval_policies,
-    pausedHooks:p.paused_hooks, enabled:p.enabled, bundle:p.bundle, updatedAt:Number(p.updated_at),
+    ...pauses(p.paused_hooks), enabled:p.enabled, bundle:p.bundle, updatedAt:Number(p.updated_at),
   }));
 }
 export function atReadCut<T>(sql:Database,q:Scope,fn:(tx:TransactionSql,c:Cut)=>Promise<T>):Promise<T> {
@@ -103,10 +115,10 @@ export async function readBlueprintTick(sql: Database, q: Scope & TickKey) {
 export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[]) {
   if (entityIds.length>200) throw new RangeError("Select a smaller entity slice");
   const entities = await sql`WITH page AS (
-      SELECT entity_id,state_json FROM (${effective(sql,c)}) e WHERE NOT deleted AND entity_id=ANY(${entityIds}::text[]) LIMIT 200
+      SELECT entity_id,canonical_name,state_json FROM (${effective(sql,c)}) e WHERE NOT deleted AND entity_id=ANY(${entityIds}::text[]) LIMIT 200
     ), sized AS (
       SELECT *,sum(octet_length(state_json::text)) OVER (ORDER BY entity_id) AS bytes FROM page
-    ) SELECT CASE WHEN bytes<=4194304 THEN state_json END AS state FROM sized ORDER BY entity_id LIMIT 200`;
+    ) SELECT canonical_name,CASE WHEN bytes<=4194304 THEN state_json END AS state FROM sized ORDER BY entity_id LIMIT 200`;
   if (entities.some(r=>!r.state)) throw new RangeError("Entity snapshot exceeds worker budget");
   const relations = await sql`WITH l AS (${lineage(sql,c)}), latest AS (
     SELECT DISTINCT ON (relation_id) e.* FROM l JOIN rpe_v5.rpe_entity_relation e USING(branch_id)
@@ -119,23 +131,25 @@ export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[]) {
   const components = await componentsAt(sql,c,{ entityIds });
   if (components.length===200 && (await componentsAt(sql,c,{ entityIds,limit:1,cursor:componentCursor(components[199]) })).length)
     throw new RangeError("Select a smaller component slice");
-  return { entities:entities.map(r=>r.state as EntityState), relations:[...relations],
+  return { entities:entities.map(r=>({...r.state,canonicalName:r.canonical_name}) as EntityState), relations:[...relations],
     components, archetypes:await archetypesAt(sql,c,{}) };
 }
 export function componentCursor(row: BlueprintComponent) {
   return [row.realityId,row.entityId,row.blueprintId,row.componentId];
 }
 
-export function mountDelta(m: BlueprintMount, seq: number): BlueprintDelta<"mount"> {
+export function mountDelta(m: Omit<BlueprintMount,"pausedVerbs"> & Pick<BlueprintConfig,"pausedVerbs">, seq: number): BlueprintDelta<"mount"> {
+  const pausedVerbs = m.pausedVerbs ?? [];
   if (m.bundle) {
     if (m.pausedHooks.some(id=>!m.bundle!.hooks.some(h=>h.hookId===id)) ||
-        Object.keys(m.verbApprovalPolicies).some(id=>!m.bundle!.verbs.some(v=>v.name===id))) {
-      throw new Error("Unknown hook or verb");
+        [...pausedVerbs,...Object.keys(m.verbApprovalPolicies)].some(id=>!m.bundle!.verbs.some(v=>v.name===id))) {
+      throw new Error("Invalid hook or verb");
     }
   }
   return { kind:"mount",key:{ blueprint_id:m.blueprintId },value:{
     semver:m.semver,turn_seq:seq,granularity:m.granularity,rule_binding_policy:m.ruleBindingPolicy,
-    verb_approval_policies:m.verbApprovalPolicies,paused_hooks:m.pausedHooks,enabled:m.enabled,bundle_jsonb:m.bundle,updated_at:Date.now(),
+    verb_approval_policies:m.verbApprovalPolicies,paused_hooks:[...m.pausedHooks,...pausedVerbs.map(id=>verbPrefix+id)],
+    enabled:m.enabled,bundle_jsonb:m.bundle,updated_at:Date.now(),
   } };
 }
 export function archetypeDelta(b: BlueprintBundle, a: BlueprintArchetype): BlueprintDelta<"archetype"> {
@@ -163,22 +177,33 @@ export async function persistDeltas(tx: TransactionSql, c: Cut, q: BlueprintWrit
     targetEntityIds:edits.flatMap(d=>"entity_id" in d.key ? [d.key.entity_id] : []),
   }));
 }
+export async function planMount(c: Cut, all: BlueprintMount[], q: BlueprintWrite & { bundle: BlueprintBundle; config?: BlueprintConfig },
+  executor: BlueprintExecutor) {
+  const b = q.bundle;
+  if (!configValidator.check(q.config ?? {})) throw new Error("Invalid Blueprint config");
+  const prior = all.find(m=>m.blueprintId===b.id);
+  if (prior?.bundle && prior.semver!==b.semver) throw new Error("Use a rule amendment to change versions");
+  const peers = all.flatMap(m=>m.bundle && m.blueprintId!==b.id ? [m.bundle] : []);
+  try {
+    await validateBlueprintBundle(b,executor,peers,q.signal);
+  } catch (cause) {
+    q.signal?.throwIfAborted();
+    throw new TypeError("Invalid Blueprint. "+(cause instanceof Error ? cause.message : String(cause)),{cause});
+  }
+  const mount: BlueprintMount = { blueprintId:b.id,semver:b.semver,bundle:b,turnSeq:c.seq+1,updatedAt:Date.now(),
+    granularity:prior?.granularity ?? b.defaultGranularity,ruleBindingPolicy:prior?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
+    verbApprovalPolicies:prior?.verbApprovalPolicies ?? {},pausedHooks:prior?.pausedHooks ?? [],
+    pausedVerbs:prior?.pausedVerbs ?? [],enabled:prior?.enabled ?? true,...q.config };
+  topologicalRanks(all.flatMap(p=>p.blueprintId!==b.id && p.bundle && p.enabled ? [p.bundle] : [])
+    .concat(mount.enabled ? [b] : []));
+  return [mountDelta(mount,c.seq+1),...b.archetypes.map(a=>archetypeDelta(b,a))];
+}
 export async function mountBlueprint(sql: Database, q: BlueprintWrite & { bundle: BlueprintBundle; config?: BlueprintConfig },
   executor: BlueprintExecutor) {
   return atomic(sql,async tx=>{
-    const c = await lockedCut(tx,q), all = await mountsAt(tx,c), b = defineBlueprint(q.bundle);
-    if (!configValidator.check(q.config ?? {})) throw new Error("Invalid Blueprint config");
-    const prior = all.find(m=>m.blueprintId===b.id);
-    if (prior?.bundle && prior.semver!==b.semver) throw new Error("Use a rule amendment to change versions");
-    const peers = all.flatMap(m=>m.bundle && m.blueprintId!==b.id ? [m.bundle] : []);
-    await validateBlueprintBundle(b,executor,peers,q.signal);
-    const mount: BlueprintMount = { blueprintId:b.id,semver:b.semver,bundle:b,turnSeq:c.seq+1,updatedAt:Date.now(),
-      granularity:prior?.granularity ?? b.defaultGranularity,ruleBindingPolicy:prior?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
-      verbApprovalPolicies:prior?.verbApprovalPolicies ?? {},pausedHooks:prior?.pausedHooks ?? [],enabled:prior?.enabled ?? true,
-      ...q.config };
-    topologicalRanks(all.flatMap(p=>p.blueprintId!==b.id && p.bundle && p.enabled ? [p.bundle] : [])
-      .concat(mount.enabled ? [b] : []));
-    return await persistDeltas(tx,c,q,b,"blueprint.mount",[mountDelta(mount,c.seq+1),...b.archetypes.map(a=>archetypeDelta(b,a))]);
+    const c = await lockedCut(tx,q);
+    const edits = await planMount(c,await mountsAt(tx,c),q,executor);
+    return await persistDeltas(tx,c,q,q.bundle,"blueprint.mount",edits);
   });
 }
 export async function configureBlueprint(sql: Database, q: BlueprintWrite & { blueprintId: string; config: BlueprintConfig }) {
