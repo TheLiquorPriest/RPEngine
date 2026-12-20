@@ -1,45 +1,157 @@
-// API §12.4. Foreground service, local bootstrap and deterministic build identity.
-import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { parseArgs } from "node:util";
-import { ownerKey } from "../auth";
-import { createRpeV5Server } from "./index";
+// API §§11, 12.4 and CORE §13.3. The CLI and Studio share the owner,
+// recovery operations, connection registry and worker distribution.
+import { chmod, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { TrackedTimerRegistry } from "../../supervisor";
+import { runRpeCli, type RpeCliDeps } from "../cli/rpe-cli";
+import { apiClient, flags, segment, streams } from "../cli/io";
+import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
+import { exclusive, readOptional, startServer } from "../cli/local";
+import { checkUpdateOp, createBackupOp, restoreBackupOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
+import { localRequest, socketDirectory } from "./socket";
+import { syncGrants, withStorage } from "./control";
+import { createRpeV5Server, createSupervisor } from "./index";
 export { turnScene } from "./history";
 export { apiActor, apiTerminal } from "./operations";
-
-async function run() {
-  const [cmd, ...args] = process.argv.slice(2);
-  if (cmd === "version" || cmd === "--version") {
-    console.log(`rpe ${process.env.LRE_BUILD_ID ?? "dev"}`);
-    return;
-  }
-  const usage = "rpe serve [--data <dir>] [--port <n>] [--host <h>] [--ui-dir <dir>] | key [--data <dir>] | version";
-  if (cmd === "help" || cmd === "--help") return console.log(usage);
-  let values;
-  try {
-    const string = { type: "string" } as const;
-    values = parseArgs({ args, options: { data: string, host: string, port: string, "ui-dir": string } }).values;
-    if (cmd !== "serve" && cmd !== "key" || cmd === "key" && Object.keys(values).some(k => k !== "data") ||
-      values.port !== undefined && (!/^\d+$/.test(values.port) || Number(values.port) > 65535)) throw new Error(usage);
-  } catch {
-    console.error(usage);
-    process.exitCode = 2;
-    return;
-  }
-  const dataDir = resolve(values.data ?? process.env.RPE_DATA ?? resolve(homedir(), ".local/share/rpe"));
-  if (cmd === "key") return console.log(await ownerKey(dataDir));
-  const server = await createRpeV5Server({ dataDir, host: values.host, uiDir: values["ui-dir"],
-    port: values.port === undefined ? undefined : Number(values.port) });
-  console.log("Listening at " + server.url);
-  const stop = () => { void server.close().catch(fail); };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
-}
-function fail(error: unknown) {
-  console.error(error instanceof Error ? error.message : "The service could not start or close.");
-  process.exitCode = 1;
-}
 export { branchBaseSnapshot, fitVaultImage, solveActorSensoryEnvelope, solveSensoryEnvelope } from "../../kernel";
 export { editWikiArticleOp, previewWorldUpgradeOp, applyWorldUpgradeOp } from "../../wiki";
 export { createRpeV5Server };
-if (Bun.isMainThread && import.meta.main) await run().catch(fail);
+
+const database = process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
+const active = (dir:string)=>hasSocket(socketDirectory(dir));
+async function client(dir:string) {
+  const url = process.env.RPE_URL || (await localRequest(dir)).url;
+  const key = process.env.RPE_TOKEN || (!process.env.RPE_URL ? (await readOptional(join(dir,"owner-key.txt")))?.trim() : undefined);
+  return apiClient({},url,key);
+}
+function shutdown(stop:()=>Promise<void>) {
+  const finish=()=>{
+    process.off("SIGTERM",finish);
+    process.off("SIGINT",finish);
+    void stop().catch(e=>{console.error(e);process.exitCode=1;});
+  };
+  process.once("SIGTERM",finish);
+  process.once("SIGINT",finish);
+}
+
+// The monitor uses the lifecycle CLI's status/stop protocol. Its child owns
+// command.sock, PostgreSQL and all recovery actions, even during a restart.
+async function monitor(q:Lifecycle) {
+  const {dataDir} = q;
+  await mkdir(dataDir,{recursive:true,mode:0o700});
+  const unix = join(dataDir,"monitor.sock");
+  const timers = new TrackedTimerRegistry();
+  let child:Bun.Subprocess|undefined,stopping=false,failures=0;
+  function launch() {
+    const start = Date.now();
+    child=Bun.spawn([process.execPath,process.argv[1],"serve","--data",dataDir,
+      ...q.port==null ? [] : ["--port",String(q.port)],...q.host ? ["--host",q.host] : [],
+      ...q.uiDir ? ["--ui-dir",q.uiDir] : []],{stdout:"inherit",stderr:"inherit",
+      onExit() {
+        child=undefined;
+        if (stopping) return;
+        failures=Date.now()-start>60000 ? 0 : failures+1;
+        timers.scheduleTimeout(launch,Math.min(30000,500*2**failures));
+      }});
+  }
+  async function stop() {
+    stopping=true;
+    timers.clearAll();
+    child?.kill("SIGTERM");
+    await child?.exited;
+    void listener.stop(false).catch(e=>console.error(e));
+  }
+  const listener=Bun.serve({unix,async fetch(req,server) {
+    if (req.headers.has("origin")) return new Response(null,{status:403});
+    const path=new URL(req.url).pathname;
+    if (req.method==="GET" && path==="/status") return Response.json({monitor:true,failures,
+      ...await localRequest(dataDir).catch(()=>({ready:false}))});
+    if (req.method==="POST" && path==="/stop") {
+      server.timeout(req,0);
+      await stop();
+      return Response.json({stopped:true});
+    }
+    return new Response(null,{status:404});
+  }});
+  try {
+    await chmod(unix,0o600);
+    if (await Bun.file(join(dataDir,"app/update.json")).exists()) {
+      const kernel=createSupervisor();
+      try { await kernel.dispatch(resumeUpdateOp,{dataDir}); } finally { await kernel.close(); }
+    }
+    shutdown(stop);
+    if (process.env.RPE_MANAGED_UNIT!=="1") launch();
+  } catch (e) { await listener.stop(true); throw e; }
+}
+async function storage<T>(dir:string,run:Parameters<typeof withStorage<T>>[2]) {
+  return exclusive(dir,async ()=>{
+    const running=await Bun.file(join(dir,"pg/data/postmaster.pid")).exists();
+    const url=running ? (await Bun.file(join(dir,"pg/connection.json")).json()).connectionUrl : database;
+    if (running && !url) throw Error("Wait until PostgreSQL is ready.");
+    return withStorage<T>(dir,url,run);
+  });
+}
+const deps:RpeCliDeps={
+  async serve(q) {
+    if (q.monitor) return monitor(q);
+    const runtime=await startServer(q);
+    shutdown(runtime.close);
+    console.log("Listening at "+runtime.url);
+  },
+  up,
+  async down(q) {
+    if (q.systemd || await hasSocket(q.dataDir,true)) return down(q);
+    const {pid}=await localRequest(q.dataDir);
+    if (!Number.isSafeInteger(pid) || pid<2) throw Error("No local service to stop.");
+    process.kill(pid,"SIGTERM");
+    const deadline=Date.now()+60000;
+    for (;;) {
+      try { process.kill(pid,0); } catch (e) {
+        if ((e as NodeJS.ErrnoException).code==="ESRCH") return {stopped:true};
+        throw e;
+      }
+      if (Date.now()>deadline) throw Error("Shutdown is still in progress.");
+      await Bun.sleep(100);
+    }
+  },
+  async status({dataDir}) {
+    if (!process.env.RPE_URL) return localRequest(dataDir);
+    return (await client(dataDir)).json("/status");
+  },
+  async connection({dataDir,action,id}) {
+    const base="/connections"+(id?"/"+segment(id):""), http=await client(dataDir);
+    return action==="test" ? http.json(base+"/test","POST",{}) : http.json(base,action==="remove"?"DELETE":"GET");
+  },
+  backup:({dataDir,out})=>storage(dataDir,(kernel,connectionUrl)=>
+    kernel.dispatch(createBackupOp,{dataDir,path:out,connectionUrl})),
+  async restore({dataDir,file}) {
+    if (await active(dataDir)) return localRequest(dataDir,{operation:"restore",path:file});
+    return storage(dataDir,(kernel,connectionUrl)=>kernel.dispatch(restoreBackupOp,{dataDir,path:file,connectionUrl}));
+  },
+  async update({dataDir,channel="release",check}) {
+    if (!check && await active(dataDir)) return localRequest(dataDir,{operation:"update",channel});
+    const kernel=createSupervisor();
+    try {
+      return check ? await kernel.dispatch(checkUpdateOp,{dataDir,channel}) :
+        await kernel.dispatch(stageAndApplyUpdateOp,{dataDir,channel});
+    } finally { await kernel.close(); }
+  },
+};
+if (Bun.isMainThread && import.meta.main) {
+  const args=process.argv.slice(2);
+  if (args[0]==="unit-prestart") args[0]="check";
+  const amend=args[0]==="allow" || args[0]==="deny";
+  let record="";
+  const code=await runRpeCli(args,amend ? {...deps,stdout:s=>{record+=s;}} : deps);
+  process.exitCode=code;
+  if (amend && !code) {
+    const {args:items,has,value}=flags(args.slice(1),["data"],["list","recovery"]);
+    const dir=streams(deps).data(value.data);
+    const kind=has("recovery") ? "recovery" : items[0];
+    if (kind && (database || await Bun.file(join(dir,"pg/data/PG_VERSION")).exists())) {
+      const fingerprint=args[0]==="allow" ? items[1] || kind : undefined;
+      await storage(dir,async (_kernel,_url,sql)=>syncGrants(sql,dir,{kind,fingerprint}));
+    }
+    process.stdout.write(record);
+  }
+}

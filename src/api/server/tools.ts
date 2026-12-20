@@ -20,6 +20,7 @@ import { BlueprintAudienceSchema } from "../../blueprints";
 import { ApiFault } from "./wire";
 import { invoke as invokeVerb } from "./blueprint";
 import { scope } from "./template";
+import { systemToolAccess, systemToolDefinitions } from "../system";
 import { execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
 import type { Providers } from "./providers";
@@ -84,9 +85,12 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     definitions.push({ name,description:doc.description,inputSchema,replay:"unsafe" });
   }
   async function invoke(call:HostToolCall,signal:AbortSignal) {
-    const d=daemon(),summary=await d.catalog.getSession(call.sessionId),{worldId:w,branchId:b}=summary?.scope ?? {};
+    const d=daemon(),summary=await d.catalog.getSession(call.sessionId);
+    const systemAccess=summary?.kind==="assistant" || summary?.kind==="job" ?
+      await systemToolAccess(d.pg.sql,d.catalog,call,definitions.find(spec=>spec.name===call.tool) ?? denied()) : undefined;
+    const {worldId:w,branchId:b}=systemAccess ?? summary?.scope ?? {};
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
-    const name=call.tool,role=roleFor(call.actorId),args=call.args;
+    const name=call.tool,role=systemAccess ? "Assistant" : roleFor(call.actorId),args=call.args;
     const actorId=call.actorId.replace(/^(character|ensemble|understudy):/,"");
     const actor=role==="Principal Character" || role==="Ensemble" || role==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
@@ -94,7 +98,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:{ authenticated:true,principalKind:"owner",
         allowedPostures:["play"],veilPolicy:actor ? "down" : "open",seatId:actor ? actorId : undefined } };
     const h=await head(c,{});
-    if (h.cut.rphSessionId!==call.sessionId) denied();
+    if (!systemAccess && h.cut.rphSessionId!==call.sessionId) denied();
     const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId };
     const self=actor && await selfRow(c.sql,mind);
     if (name==="bp_invoke") {
@@ -192,7 +196,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     }
   }
   return {
-    async definitions() { return definitions; },
+    async definitions({sessionId}) { return systemToolDefinitions(daemon().catalog,sessionId,definitions); },
     async invoke(call,ctx) {
       const output=await invoke(call,ctx.abortSignal ?? new AbortController().signal);
       return { text:JSON.stringify(output) };

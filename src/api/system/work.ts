@@ -9,7 +9,7 @@ import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { defineAsyncOp } from "../../supervisor";
 import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, slice, wire,
   type Context, type Route } from "../server/wire";
-import { system } from "./schema";
+import { opsRoute } from "./schema";
 import { fileRequestOp } from "./files";
 
 const scope = oneOf(["story","general"]);
@@ -37,7 +37,7 @@ function threadInfo(row:Record<string,unknown>) {
   return {...wire(row),sessionId:row.thread_id};
 }
 const threads:Route[] = [
-  system("GET",base,obj({...list,...context,scope:opt(scope)}),async ({sql},q)=>{
+  opsRoute("GET",base,obj({...list,...context,scope:opt(scope)}),async ({sql},q)=>{
     const [at,last] = after(q.cursor),limit = q.limit ?? 50;
     if (q.branchId && !q.worldId) invalid();
     const rows = await sql`select * from rpe_v5.rpe_system_assistant_thread where (updated_at,thread_id)<(${at},${last})
@@ -47,7 +47,7 @@ const threads:Route[] = [
       order by updated_at desc,thread_id desc limit ${limit+1}`;
     return slice(rows.map(r=>wire({...r,session_id:r.thread_id})),limit,r=>r.updatedAt+":"+r.sessionId,0,"r1");
   }),
-  system("POST",base,threadAsk,async (c,q)=>{
+  opsRoute("POST",base,threadAsk,async (c,q)=>{
     const location = await address(c,q),catalog = c.owner!.daemon.catalog;
     const session = await catalog.createSession({kind:"assistant",title:q.title ?? "Assistant",
       scope:{...location,scope:q.scope}});
@@ -57,9 +57,9 @@ const threads:Route[] = [
           ${JSON.stringify(q.pinnedContext ?? [])}::text::jsonb,${session.createdAt},${session.updatedAt}) returning *`));
     } catch (error) { await catalog.deleteSession(session.id);throw error; }
   }),
-  system("GET",thread,empty,async ({sql,params})=>threadInfo(one(await sql`select * from rpe_v5.rpe_system_assistant_thread
+  opsRoute("GET",thread,empty,async ({sql,params})=>threadInfo(one(await sql`select * from rpe_v5.rpe_system_assistant_thread
     where thread_id=${params.threadId} limit 1`))),
-  system("PATCH",thread,obj({title:opt(label),pinnedContext:opt(pinnedContext)}),async (c,q)=>{
+  opsRoute("PATCH",thread,obj({title:opt(label),pinnedContext:opt(pinnedContext)}),async (c,q)=>{
     if (!q.title && !q.pinnedContext) invalid();
     const {threadId} = c.params;
     return await c.sql.begin(async tx=>{
@@ -71,7 +71,7 @@ const threads:Route[] = [
       return threadInfo(row);
     });
   }),
-  system("DELETE",thread,empty,async ({sql,params:{threadId},owner})=>sql.begin(async tx=>{
+  opsRoute("DELETE",thread,empty,async ({sql,params:{threadId},owner})=>sql.begin(async tx=>{
     one(await tx`delete from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId} returning thread_id`);
     await owner!.daemon.workers.stop(threadId,BACKGROUND_CONTEXT);
     if (!await owner!.daemon.catalog.deleteSession(threadId)) missing();
@@ -241,7 +241,7 @@ export const undoJobOp = defineAsyncOp({
   },
 });
 export const workRoutes:Route[] = [...threads,
-  system("GET","/jobs",obj({...list,...context}),async ({sql},q)=>{
+  opsRoute("GET","/jobs",obj({...list,...context}),async ({sql},q)=>{
     const [at,last] = after(q.cursor),limit = q.limit ?? 50;
     if (q.branchId && !q.worldId) invalid();
     const rows = await sql`select j.*,s.status as submission_status from rpe_v5.rpe_system_job j
@@ -254,9 +254,9 @@ export const workRoutes:Route[] = [...threads,
       ({done:"done",unanswered:"paused"} as Record<string,string>)[r.submission_status] ?? r.status : r.status}));
     return slice(items,limit,r=>r.updatedAt+":"+r.jobId,0,"r1");
   }),
-  system("POST","/jobs",start,launch),
-  ...(["cancel","resume","retry"] as const).map(action=>system("POST","/jobs/:jobId/"+action,empty,c=>control(c,action))),
-  system("POST","/jobs/:jobId/undo",obj({expectedHeadSeq:opt(seq)}),curryUndo),
+  opsRoute("POST","/jobs",start,launch),
+  ...(["cancel","resume","retry"] as const).map(action=>opsRoute("POST","/jobs/:jobId/"+action,empty,c=>control(c,action))),
+  opsRoute("POST","/jobs/:jobId/undo",obj({expectedHeadSeq:opt(seq)}),curryUndo),
 ];
 async function curryUndo(c:Context,q:{expectedHeadSeq?:number}) {
   const jobId = c.params.jobId;

@@ -2,9 +2,9 @@
 // Only the new entries participate. Validate the complete stage before publishing it.
 import { dlopen } from "bun:ffi";
 import {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
-  renameSync, rmSync, statSync,
-} from "node:fs";
+  copyFile, cp, mkdir, mkdtemp, readFile, realpath,
+  rename, rm, stat,
+} from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json";
@@ -13,6 +13,7 @@ const ROOT = resolve(import.meta.dir, "..");
 const DIST = join(ROOT, "dist");
 const STAGE = join(DIST, ".next");
 const HARNESS = join(ROOT, "node_modules/rp-harness");
+const CLI = "src/api/cli/lumirpengine-cli.ts";
 const MAIN = "src/api/server/main.ts";
 // Worker requests carry the declaring module's import.meta.url. After bundling
 // that URL names rpe.js. Keep all operation barrels visible to the worker
@@ -24,19 +25,30 @@ const workerExports = `
   export * from "../../minds";
   export * from "../../pipeline";
   export * from "../../wiki";
+  export * from "../../ingestion";
+  export * from "../../kernel/backups";
+  export * from "../../kernel/update";
+  export { fileRequestOp, mediaProviderOp, undoJobOp } from "../system";
 `;
 const STUDIO = "src/studio/index.html";
 const ASSETS = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm"];
 const SINGLETONS = ["preact", "@earendil-works/chord", "@earendil-works/pi-durable",
   "@earendil-works/pi-schema", "@earendil-works/pi-telemetry"];
 
-// check-legacy-freeze --check-config holds these exclusions to the independent freeze list.
-const config = JSON.parse(readFileSync(join(ROOT, "tsconfig.json"), "utf8"));
-const frozen: string[] = config.exclude.filter((p: string) => p.startsWith("src/"));
+// Keep rejecting these import roots after the files and tsconfig exclusions disappear.
+export const TOMBSTONED_LEGACY_PATHS = ["src/turn", "src/cast", "src/iface", "src/packs", "src/migrate", "src/adapter", "src/ext", "src/frontend", "src/ui", "src/store", "src/engine", "src/places", "src/quests", "src/lore", "src/secrecy", "src/story", "src/worlds", "src/build", "src/play", "src/company", "src/agents", "src/assistant", "src/tree", "src/search", "src/worker", "src/app", "src/cli", "src/shared", "src/spindle-augment.ts"] as const;
+
+async function exists(path:string) {
+  try { await stat(path); return true; }
+  catch (e) {
+    if (["ENOENT","ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return false;
+    throw e;
+  }
+}
 
 function rejectFrozen(path: string, importer: string) {
   const rel = relative(ROOT, path).split(sep).join("/").replace(/^src\/spindle-augment(?:\.js)?$/, "src/spindle-augment.ts");
-  if (frozen.some(prefix => rel === prefix || rel.startsWith(prefix + "/"))) {
+  if (TOMBSTONED_LEGACY_PATHS.some(prefix => rel === prefix || rel.startsWith(prefix + "/"))) {
     throw new Error("quarantined legacy import: " + rel + " from " + importer);
   }
 }
@@ -44,7 +56,7 @@ function rejectFrozen(path: string, importer: string) {
 export const LEGACY_POISON_PLUGIN: Bun.BunPlugin = {
   name: "rpe-legacy-poison",
   setup(build) {
-    build.onResolve({ filter: /^(?:[./#]|file:|src\/|lumi-rp-engine\/)/ }, ({ path, importer }) => {
+    build.onResolve({ filter: /^(?:[./#]|file:|src\/|lumi-rp-engine\/)/ }, async ({ path, importer }) => {
       const spec = path.startsWith("file:") ? fileURLToPath(path) : path.split(/[?#]/, 1)[0] || path;
       const base = spec.startsWith("src/") ? ROOT : dirname(resolve(ROOT, importer));
       // Test even missing targets, including references after tombstone removal.
@@ -56,15 +68,15 @@ export const LEGACY_POISON_PLUGIN: Bun.BunPlugin = {
         return; // Bun handles missing modules, CSS URLs and virtual inputs.
       }
       rejectFrozen(resolved, importer);
-      if (existsSync(resolved)) rejectFrozen(realpathSync(resolved), importer);
+      if (await exists(resolved)) rejectFrozen(await realpath(resolved), importer);
     });
   },
 };
 
-function singleton(spec: string) {
+async function singleton(spec: string) {
   const path = Bun.resolveSync(spec, ROOT);
   if (!path.startsWith(join(ROOT, "node_modules") + sep) &&
-      !path.startsWith(realpathSync(join(ROOT, "node_modules")) + sep)) {
+      !path.startsWith(await realpath(join(ROOT, "node_modules")) + sep)) {
     throw new Error("outside RPE node_modules: " + spec + " resolved to " + path);
   }
   return path;
@@ -74,7 +86,7 @@ export const SINGLETON_PLUGIN: Bun.BunPlugin = {
   name: "rpe-singletons",
   setup(build) {
     build.onResolve({ filter: new RegExp("^(" + SINGLETONS.join("|") + ")(/|$)") },
-      ({ path }) => ({ path: singleton(path) }));
+      async ({ path }) => ({ path: await singleton(path) }));
   },
 };
 
@@ -82,8 +94,8 @@ const plugins = [LEGACY_POISON_PLUGIN, SINGLETON_PLUGIN];
 
 // Exercise the actual plugin chain even before the first application entry lands.
 async function checkPlugins() {
-  for (const spec of [...SINGLETONS, "preact/hooks"]) singleton(spec);
-  const probes = frozen.map(prefix => prefix.endsWith(".ts") ? prefix : prefix + "/probe.ts");
+  for (const spec of [...SINGLETONS, "preact/hooks"]) await singleton(spec);
+  const probes = TOMBSTONED_LEGACY_PATHS.map(prefix => prefix.endsWith(".ts") ? prefix : prefix + "/probe.ts");
   const entry = "rpe-quarantine-check.ts";
   const source = probes.map(p => "import " + JSON.stringify("./" + p) + ";").join("\n");
   const result = await Bun.build({ entrypoints: [entry], files: { [entry]: source }, target: "bun", plugins, throw: false });
@@ -93,57 +105,60 @@ async function checkPlugins() {
   }
 }
 
-function buildId() {
-  if (!existsSync(join(ROOT, ".git"))) return "unversioned";
+async function buildId() {
+  if (!await exists(join(ROOT, ".git"))) return "unversioned";
   const git = Bun.spawnSync(["git", "rev-parse", "--short=8", "HEAD"], { cwd: ROOT });
   if (git.exitCode !== 0) throw new Error(git.stderr.toString());
   return git.stdout.toString().trim();
 }
 
 async function bundle(entry: string, outdir: string, name: string, id: string) {
-  const beside = entry === MAIN ? "./" : "../";
+  const executable = entry === MAIN || entry === CLI;
+  const beside = executable ? "./" : "../";
   const result = await Bun.build({
     entrypoints: [join(ROOT, entry)], outdir, plugins,
     // The HTML template also serves the isolated component showcase. Ship the full Studio entry.
-    ...(entry === STUDIO && { files: { [join(ROOT,entry)]:readFileSync(join(ROOT,entry),"utf8")
+    ...(entry === STUDIO && { files: { [join(ROOT,entry)]:(await readFile(join(ROOT,entry),"utf8"))
       .replace("./showcase/main.tsx","./shell/main.tsx") } }),
     // Keep main.ts the entrypoint so its import.meta.main guard stays intact.
-    ...(entry === MAIN && { files: { [join(ROOT, entry)]: readFileSync(join(ROOT, entry), "utf8") + workerExports } }),
+    ...(executable && { files: { [join(ROOT, entry)]: await readFile(join(ROOT, entry), "utf8") + workerExports } }),
     jsx: { runtime: "automatic", importSource: "preact", development: false },
     define: {
       "process.env.LRE_BUILD_ID": JSON.stringify(id),
       "process.env.RPH_GUIDANCE_DIR": JSON.stringify(beside + "guidance-harness/"),
     },
     ...(entry === STUDIO
-      ? { target: "browser", root: join(ROOT,"src/studio"), minify: true, splitting: true }
-      : { target: "bun", naming: name, ignoreDCEAnnotations: true }),
+      ? { target: "browser", root: join(ROOT,"src/studio"), minify: true, splitting: true, naming:{asset:"[name].[ext]"} }
+      : { target: entry.endsWith(".tsx") ? "browser" : "bun", naming: name, ignoreDCEAnnotations: true }),
     throw: false,
   });
-  if (!result.success || !existsSync(join(outdir, name))) {
+  if (!result.success || !await exists(join(outdir, name))) {
     throw new Error("failed to bundle " + entry + "\n" + result.logs.join("\n"));
   }
 }
 
 export async function bundleServer(out: string, id: string) {
   const workers = join(out, "workers");
-  mkdirSync(workers, { recursive: true });
+  await mkdir(workers, { recursive: true });
   for (const name of ASSETS) {
     const from = join(HARNESS, "dist/workers", name);
-    if (!statSync(from).size) throw new Error("empty worker asset: " + from);
-    copyFileSync(from, join(workers, name));
+    if (!(await stat(from)).size) throw new Error("empty worker asset: " + from);
+    await copyFile(from, join(workers, name));
   }
   for (const kind of ["actor", "terminal", "blueprint"]) {
     const entry = "src/supervisor/pools/" + kind + "-worker-entry.ts";
     await bundle(entry, workers, kind + "-worker-entry.js", id);
   }
-  if (existsSync(join(ROOT, MAIN))) {
-    await bundle(MAIN, out, "rpe.js", id);
-    const version = Bun.spawnSync([process.execPath, join(out, "rpe.js"), "--version"], { cwd: out });
-    if (version.exitCode !== 0 || version.stdout.toString().trim() !== "rpe " + id) {
-      throw new Error("expected rpe " + id + " from --version, got " + version.stdout + version.stderr);
-    }
-  } else {
-    console.log(MAIN + " is absent. Validated plugins and staged assets without rpe.js.");
+  const sums: Record<string,string> = {};
+  for (const file of Array.from(new Bun.Glob("*").scanSync(workers)).sort()) {
+    sums[file] = Bun.SHA256.hash(await Bun.file(join(workers,file)).arrayBuffer(),"hex");
+  }
+  await Bun.write(join(workers,"sha256.json"), JSON.stringify(sums));
+  for (const [entry,name] of [[MAIN,"rpe"],[CLI,"lumirpengine"]]) {
+    await bundle(entry, out, name + ".js", id);
+    const version = Bun.spawnSync([process.execPath, join(out, name + ".js"), "--version"], { cwd: out });
+    if (version.exitCode !== 0 || version.stdout.toString().trim() !== name + " " + id)
+      throw new Error("Unexpected " + name + " version: " + version.stdout + version.stderr);
   }
 }
 
@@ -152,8 +167,14 @@ async function assemble(out: string, id: string, pages: boolean) {
   for (const [from, to] of [
     [join(ROOT, "guidance"), "guidance"], [join(HARNESS, "guidance"), "guidance-harness"],
     [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
-  ]) cpSync(from, join(out, to), { recursive: true });
-  if (pages && existsSync(join(ROOT, STUDIO))) await bundle(STUDIO, join(out, "ui"), "index.html", id);
+  ]) await cp(from, join(out, to), { recursive: true });
+  if (pages) {
+    for (const name of ["backend","frontend","widget"]) {
+      await bundle("src/studio/hud/" + name + (name === "backend" ? ".ts" : ".tsx"), out, name + ".js", id);
+    }
+    await bundle(STUDIO, join(out, "ui"), "index.html", id);
+    await copyFile(join(ROOT,"src/studio/manifest.webmanifest"), join(out,"ui/manifest.webmanifest"));
+  }
 }
 
 // Ordinary rename cannot replace a nonempty directory. Lift the completed tree
@@ -183,27 +204,27 @@ function exchange(next: string) {
 async function main(args: string[]) {
   for (const arg of args) if (!["--no-pages", "--require-app"].includes(arg)) throw new Error("unknown option " + arg);
   if (!Bun.semver.satisfies(Bun.version, pkg.engines.bun)) throw new Error("need Bun " + pkg.engines.bun);
-  if (args.includes("--require-app") && !existsSync(join(ROOT, MAIN))) throw new Error("missing " + MAIN);
-  const id = buildId();
+  if (args.includes("--require-app") && !await exists(join(ROOT, MAIN))) throw new Error("missing " + MAIN);
+  const id = await buildId();
   await checkPlugins();
-  mkdirSync(DIST, { recursive: true });
-  mkdirSync(STAGE); // Exclusive until exchange. A concurrent build must not remove this stage.
+  await mkdir(DIST, { recursive: true });
+  await mkdir(STAGE); // Exclusive until exchange. A concurrent build must not remove this stage.
   let published = false;
   try {
     const out = join(STAGE, "output");
     await assemble(out, id, !args.includes("--no-pages"));
-    mkdirSync(join(ROOT, ".scratch"), { recursive: true });
-    const scratch = mkdtempSync(join(ROOT, ".scratch/dist-"));
+    await mkdir(join(ROOT, ".scratch"), { recursive: true });
+    const scratch = await mkdtemp(join(ROOT, ".scratch/dist-"));
     try {
       const next = join(scratch, "next");
-      renameSync(out, next);
+      await rename(out, next);
       if (exchange(next) !== 0) throw new Error("could not atomically exchange dist with " + next);
       published = true;
     } finally {
-      rmSync(scratch, { recursive: true, force: true });
+      await rm(scratch, { recursive: true, force: true });
     }
   } finally {
-    if (!published) rmSync(STAGE, { recursive: true, force: true });
+    if (!published) await rm(STAGE, { recursive: true, force: true });
   }
   console.log("build " + id + " OK");
 }

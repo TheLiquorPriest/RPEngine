@@ -8,7 +8,7 @@ import type { TransactionSql } from "postgres";
 import { BoundedLru } from "../../supervisor";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { branch, empty, id, invalid, key, label, missing, one, page, slice, wire, type Context, type Route } from "../server/wire";
-import { system } from "./schema";
+import { opsRoute } from "./schema";
 
 const roles = Object.entries(SEAT_EPISTEMIC_MATRIX).map(([name,seat])=>({
   name,seat,role:name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"),
@@ -83,7 +83,7 @@ const slot = obj({id,slot:id,zone:oneOf([0,1,2,3]),content:str(),role:opt(oneOf(
 const note = obj({scope:oneOf(["scene","chapter","branch"]),text:str()});
 const studio = obj({slots:arr(slot)});
 const preview = obj({seatId:opt(id),turnSeq:opt(int({minimum:0}))});
-function prompt(slots:Static<typeof slot>[],director?:Static<typeof note>,seat="author") {
+function compileProfile(slots:Static<typeof slot>[],director?:Static<typeof note>,seat="author") {
   const blocks:PromptZoneBlock[] = slots.map(s=>({...s,role:s.role ?? "system",
     volatility:s.volatility ?? (["static","session_stable","working_set","volatile"] as const)[s.zone]}));
   if (new Set(blocks.map(s=>s.id)).size!==blocks.length) invalid();
@@ -95,8 +95,8 @@ function prompt(slots:Static<typeof slot>[],director?:Static<typeof note>,seat="
 }
 function diagnostics(data:{slots:Static<typeof slot>[];previous?:Static<typeof slot>[];note?:Static<typeof note>;
   previous_note?:Static<typeof note>},seat?:string) {
-  const compiled = prompt(data.slots,data.note,seat);
-  const before = data.previous && prompt(data.previous,data.previous_note,seat);
+  const compiled = compileProfile(data.slots,data.note,seat);
+  const before = data.previous && compileProfile(data.previous,data.previous_note,seat);
   const change = before && diffPromptZoneBreakdowns(before,compiled);
   const body = (p:typeof compiled,zone:number)=>Buffer.from(p.blocks.filter(b=>b.zone===zone).map(b=>b.content).join(""));
   let firstDivergentByte:number|undefined;
@@ -151,8 +151,8 @@ async function shippedProfiles(c:Context) {
 }
 const profiles = "/profiles/:profileId";
 export const companyRoutes:Route[] = [
-  system("GET","/agents",empty,agents),
-  system("PATCH","/agents/:role",agent,async (c,{roles:more,...patch})=>{
+  opsRoute("GET","/agents",empty,agents),
+  opsRoute("PATCH","/agents/:role",agent,async (c,{roles:more,...patch})=>{
     if (!Object.keys(patch).length || !!patch.connectionId!==!!patch.modelId) invalid();
     const selected = new Set([c.params.role,...more ?? []].map(roleName));
     await c.sql.begin(async tx=>{
@@ -160,20 +160,20 @@ export const companyRoutes:Route[] = [
     });
     return await agents(c);
   }),
-  system("GET","/profiles",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>{
+  opsRoute("GET","/profiles",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>{
     const {sql} = c,limit = q.limit ?? 50;
     const rows = await sql`select * from rpe_v5.rpe_system_profile where profile_id collate "C">${q.cursor ?? ""}
       order by profile_id collate "C" limit ${limit+1}`;
     const defaults = (await shippedProfiles(c)).filter(p=>p.profileId>(q.cursor ?? ""));
     return slice([...rows.map(wire),...defaults].sort((a,b)=>a.profileId<b.profileId?-1:1),limit,r=>r.profileId,0,"r1");
   }),
-  system("POST","/profiles",profile,save),
-  system("PUT",profiles,profile,save),
-  system("DELETE",profiles,empty,async ({sql,params})=>sql.begin(async tx=>{
+  opsRoute("POST","/profiles",profile,save),
+  opsRoute("PUT",profiles,profile,save),
+  opsRoute("DELETE",profiles,empty,async ({sql,params})=>sql.begin(async tx=>{
     await tx`update rpe_v5.rpe_system_agent_config set profile_id=null where profile_id=${params.profileId}`;
     return wire(one(await tx`delete from rpe_v5.rpe_system_profile where profile_id=${params.profileId} returning profile_id`));
   })),
-  system("POST",profiles+"/apply",empty,async c=>{
+  opsRoute("POST",profiles+"/apply",empty,async c=>{
     const {sql,params:{profileId}} = c;
     const source = profileId.startsWith("guidance:") ? (await shippedProfiles(c)).find(p=>p.profileId===profileId) : undefined;
     return await sql.begin(async tx=>{
@@ -190,13 +190,13 @@ export const companyRoutes:Route[] = [
       return {profileId,applied:roles.length};
     });
   }),
-  system("GET",branch+"/prompt-studio",preview,inspect),
-  system("PUT",branch+"/prompt-studio",studio,(c,q)=>{prompt(q.slots);return edit(c,q);}),
-  system("GET",branch+"/prompts/preview",preview,inspect),
-  system("GET",branch+"/director-note",empty,async ({sql,w,b})=>{
+  opsRoute("GET",branch+"/prompt-studio",preview,inspect),
+  opsRoute("PUT",branch+"/prompt-studio",studio,(c,q)=>{compileProfile(q.slots);return edit(c,q);}),
+  opsRoute("GET",branch+"/prompts/preview",preview,inspect),
+  opsRoute("GET",branch+"/director-note",empty,async ({sql,w,b})=>{
     const [row] = await sql`select note from rpe_v5.rpe_system_prompt_config where world_id=${w} and branch_id=${b} limit 1`;
     return row?.note ?? {scope:"scene",text:""};
   }),
-  system("PUT",branch+"/director-note",note,edit),
-  system("PUT",branch+"/prompts/directors-note",note,edit),
+  opsRoute("PUT",branch+"/director-note",note,edit),
+  opsRoute("PUT",branch+"/prompts/directors-note",note,edit),
 ];

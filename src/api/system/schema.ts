@@ -93,7 +93,7 @@ export function ensureSystemOpsSchema(sql:Sql,connectionUrl?:string) {
 
 // Main receives the authenticated owner and dispatches terminal work explicitly.
 // The generic worker request intentionally does not contain the owner's daemon.
-export function system<I>(method:string,path:string,schema:Schema<I>,run:(c:Context,q:I)=>Promise<unknown>) {
+export function opsRoute<I>(method:string,path:string,schema:Schema<I>,run:(c:Context,q:I)=>Promise<unknown>) {
   return route(method,path,"owner",schema,async (c,q)=>{
     await ensureSystemOpsSchema(c.sql,c.connectionUrl);
     return await run(c,q);

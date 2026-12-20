@@ -5,7 +5,7 @@ import { bool, int, map, obj, oneOf, opt, str, unknown, type Static } from "@ear
 import { configureBlueprint, lockedCut, mountsAt, readBlueprintMounts } from "../../blueprints/sdk/store";
 import { ApiFault, branch, branchKey, id, invalid, key, label, missing, one, page, seq, slice, wire,
   type Context, type Route } from "../server/wire";
-import { ensureSystemOpsSchema, system } from "./schema";
+import { ensureSystemOpsSchema, opsRoute } from "./schema";
 import { fileRequestOp } from "./files";
 
 const kind = oneOf(["code-mode","mcp-command","acp-local-app","web-search","recovery"]);
@@ -107,19 +107,19 @@ async function changeRule(c:Context,q:Static<typeof patch>) {
     updated_at=${Date.now()} where rule_id=${ruleId} returning *`));
 }
 export const ruleRoutes:Route[] = [
-  system("GET","/runtime/consents",obj({...list,kind:opt(kind)}),async ({sql},q)=>{
+  opsRoute("GET","/runtime/consents",obj({...list,kind:opt(kind)}),async ({sql},q)=>{
     const limit = q.limit ?? 50;
     const rows = await sql`select * from rpe_v5.rpe_system_consent where kind||':'||fingerprint>${q.cursor ?? ""}
       ${q.kind ? sql`and kind=${q.kind}` : sql``} order by kind,fingerprint limit ${limit+1}`;
     return slice(rows.map(wire),limit,r=>r.kind+":"+r.fingerprint,0,"r1");
   }),
-  ...["POST","DELETE"].map(method=>system(method,"/runtime/consents",grant,async ({sql},q)=>{
+  ...["POST","DELETE"].map(method=>opsRoute(method,"/runtime/consents",grant,async ({sql},q)=>{
     const [row] = await sql`update rpe_v5.rpe_system_consent set enabled=${method==="POST"}
       where kind=${q.kind} and fingerprint=${q.fingerprint} returning *`;
     if (!row) throw required();
     return wire(row);
   })),
-  system("POST","/rules",obj({...scope,name:label,priority:opt(int()),enabled:opt(bool()),triggerFacts:facts,
+  opsRoute("POST","/rules",obj({...scope,name:label,priority:opt(int()),enabled:opt(bool()),triggerFacts:facts,
     kind:opt(oneOf(["guidance","code-mode"])),fingerprint:opt(id)}),async ({sql},q)=>{
     if (q.branchId && !q.worldId || q.kind==="code-mode" && !q.fingerprint) invalid();
     const branch = q.branchId ? branchKey(q.worldId!,q.branchId) : "";
@@ -127,8 +127,8 @@ export const ruleRoutes:Route[] = [
       ${q.priority ?? 0},${JSON.stringify(q.triggerFacts)}::text::jsonb,${q.kind ?? "guidance"},${q.worldId ?? ""},
       ${branch},${q.fingerprint ?? null},${Date.now()}) returning *`));
   }),
-  system("PATCH","/rules/:ruleId",patch,changeRule),
-  system("GET","/rules",obj({...scope,...list}),async (c,q)=>{
+  opsRoute("PATCH","/rules/:ruleId",patch,changeRule),
+  opsRoute("GET","/rules",obj({...scope,...list}),async (c,q)=>{
     if (q.branchId && !q.worldId) invalid();
     const {sql} = c,limit = q.limit ?? 50,w = q.worldId ?? "",b = q.branchId ? branchKey(w,q.branchId) : "";
     const [priority,after] = q.cursor?.split("/",2) ?? ["2147483647",""];
@@ -155,6 +155,6 @@ export const ruleRoutes:Route[] = [
     items.sort((a,b)=>b.priority-a.priority || (a.ruleId<b.ruleId ? -1 : 1));
     return slice(items,limit,r=>r.priority+"/"+r.ruleId,0,"r1");
   }),
-  system("GET","/rules/firing-log",history,firingLog),
-  system("GET",branch+"/firing-log",history,firingLog),
+  opsRoute("GET","/rules/firing-log",history,firingLog),
+  opsRoute("GET",branch+"/firing-log",history,firingLog),
 ];

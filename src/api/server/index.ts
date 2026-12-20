@@ -6,10 +6,15 @@ import { createRphDaemon, ensurePostgresConnection, formatChordError, type RphDa
 import { runOfflineV4Migration } from "../../kernel";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
+import { ensureAcpSchema, resolveConnectionModel } from "../acp";
+import { closeAcp } from "../acp/driver";
+import { cancelSignIns } from "../acp/signin";
+import { ensureSystemOpsSchema } from "../system";
+import { commandOwner, syncGrants } from "./control";
 import { authentication, authorizeRequest, ownerKey } from "../auth";
 import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
-import { branchKey, bytes, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
+import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
 import { createProviders, type ModelSelection } from "./providers";
 import { hostTools } from "./tools";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
@@ -39,7 +44,7 @@ async function studio(dir: string, url: URL) {
   let file = await realpath(join(root, ...path)).catch(() => undefined);
   if (!file && !path.at(-1)?.includes(".")) file = await realpath(join(root, "index.html")).catch(missing);
   if (!file || !file.startsWith(root + sep) || !(await stat(file)).isFile()) missing();
-  return new Response(Bun.file(file));
+  return new Response(Bun.file(file), suffix.endsWith(".webmanifest") ? {headers:{"content-type":"application/manifest+json"}} : {});
 }
 async function pgBin() {
   const target = (process.arch === "arm64" ? "aarch64" : "x86_64") + (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
@@ -77,21 +82,38 @@ async function migrateV4(pg: Awaited<ReturnType<typeof ensurePostgresConnection>
   }
 }
 
-export async function createRpeV5Server(options: RpeV5Options) {
+export function createRpeV5Server(options: RpeV5Options) {
+  return commandOwner(options, startRuntime);
+}
+
+export function createSupervisor() {
+  const entry = (plane:string)=>new URL("./workers/" + plane + "-worker-entry.js",import.meta.url);
+  return new KernelSupervisor(source ? {} : {
+    actors: { maxActors: 4, idleTtlMs: 60000, heartbeatMs: 5000, maxRssMiB: 512, workerUrl: entry("actor") },
+    terminal: { workerUrl: entry("terminal") }, blueprint: { workerUrl: entry("blueprint") },
+  });
+}
+
+async function startRuntime(options:RpeV5Options) {
   const { dataDir, databaseUrl, port = 7891, host = "127.0.0.1", services = {} } = options;
   const uiDir = options.uiDir ?? resolve(import.meta.dir, source ? "../../../dist/ui" : "ui");
   const log = (e: unknown) => (options.log ?? console.error)(formatChordError(e));
   const secret = await ownerKey(dataDir, options.ownerKey);
   const pg = await ensurePostgresConnection({ dataDir, databaseUrl, pgBinDir: await pgBin(), pgCacheDir: join(dataDir, "pg-bin") });
   let kernel: KernelSupervisor | undefined, rph: RphDaemonHandle | undefined, bridge: Awaited<ReturnType<typeof chordBridge>> | undefined;
-  const entry = (plane: string) => new URL("./workers/" + plane + "-worker-entry.js", import.meta.url);
   let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
-  const close = () => closing ??= (async () => {
-    remote?.close();
-    const stop = http?.stop(true);
+  const lifetime=new AbortController();
+  const close = (drain=false) => closing ??= (async () => {
+    // Recovery can originate on this listener. Keep that request alive for
+    // the socket's response while the successor opens on the original port.
+    lifetime.abort();
+    const stop = http?.stop(!drain);
+    if (drain) void stop?.catch(log);
+    await remote?.[Symbol.asyncDispose]().catch(log);
+    if (rph) { cancelSignIns(rph); await closeAcp(rph).catch(log); }
     try { await bridge?.close(); } finally {
-      try { await stop; } finally {
+      try { if (!drain) await stop; } finally {
         try { await kernel?.close(); } finally {
           try { await rph?.close(); } finally { await pg.close(); }
         }
@@ -100,19 +122,32 @@ export async function createRpeV5Server(options: RpeV5Options) {
   })();
   try {
     const pgvector = await ensureRpeV5Schema(pg.sql);
-    const supervisor = kernel = new KernelSupervisor(source ? {} : {
-      actors: { maxActors: 4, idleTtlMs: 60000, heartbeatMs: 5000, maxRssMiB: 512, workerUrl: entry("actor") },
-      terminal: { workerUrl: entry("terminal") }, blueprint: { workerUrl: entry("blueprint") },
-    });
+    await ensureSystemOpsSchema(pg.sql,pg.connectionUrl);
+    await syncGrants(pg.sql,dataDir);
+    await ensureAcpSchema(pg.sql);
+    const supervisor = kernel = createSupervisor();
     await migrateV4(pg, supervisor, dataDir);
     const providers = await createProviders(options.models);
     const tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     const daemon = rph = await createRphDaemon({ dataDir,pg,listen:false,onError:log,hostTools:tools,
-      hostModels:providers.hostModels,hostGuidance:providers.hostGuidance,
+      hostModels:{...providers.hostModels,async resolve(ask,ctx) {
+        // Only the daemon's HostModels facet receives signed-in transport
+        // options. A saved connection ID takes precedence over catalog names.
+        const {provider,modelId,sessionId}=ask;
+        if (!(await pg.sql`select 1 from rpe_v5.rpe_connection where id=${provider} limit 1`).length)
+          return providers.hostModels.resolve(ask,ctx);
+        const session=await rph!.catalog.getSession(sessionId);
+        if (!session || session.archived) return null;
+        return resolveConnectionModel({sql:pg.sql,connectionUrl:pg.connectionUrl,supervisor,
+          owner:{dataDir,daemon:rph!,kernel:supervisor,providers},params:{},session:sessionId,
+          w:session.scope.worldId,b:session.scope.branchId,signal:ctx.abortSignal ? AbortSignal.any([lifetime.signal,ctx.abortSignal]) : lifetime.signal,
+          viewer:{authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["system"]}},
+          provider,modelId);
+      }},hostGuidance:providers.hostGuidance,
       ...!source && { workerMode:"prebuilt",workerBundlePath:resolve(import.meta.dir,"workers/rph-worker.js") } });
     await daemon.migrateLegacy();
     const chord = bridge = await chordBridge(daemon, log);
-    const auth = authentication(pg.sql, secret, chord.disconnect);
+    const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
     async function fetch(req: Request, server: Bun.Server<Viewer>) {
       const url = new URL(req.url), path = url.pathname, method = req.method;
@@ -158,13 +193,19 @@ export async function createRpeV5Server(options: RpeV5Options) {
         missing();
       }
       const { route, params } = found;
-      const input = await readInput(req, url);
-      authorizeRequest(viewer, route.access, params, input);
+      const upload = method==="POST" && route.path==="/worlds/import" &&
+        req.headers.get("content-type")?.split(";")[0].trim()==="application/octet-stream";
+      const input = upload ? {} : await readInput(req, url);
+      // Play requests only the fixed reading preferences without query parameters.
+      const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
+      if (reading) input.keys = ["font","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
+        .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
+      authorizeRequest(viewer, reading ? "play" : route.access, params, input);
       for (const [name, value] of Object.entries(params)) {
         if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
       }
-      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal);
+      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined);
       if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
       if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
         inbound.changed(branchKey(params.worldId,params.branchId ?? String(input.branchId ?? "main")));
@@ -173,7 +214,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
       return data instanceof Response ? data : json(data);
     }
     const listener = http = Bun.serve<Viewer>({
-      hostname: host, port, websocket: chord.websocket, maxRequestBodySize: bytes,
+      hostname: host, port, websocket: chord.websocket, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       async fetch(req, server) {
         const result = await fetch(req, server).catch(e => req.signal.aborted ? new Response(null,{status:499}) : failure(e, log));
         if (result) for (const [name, value] of Object.entries(security)) {

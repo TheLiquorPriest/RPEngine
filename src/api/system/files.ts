@@ -7,7 +7,7 @@ import { createPostgresPool } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { BoundedLru, defineAsyncOp } from "../../supervisor";
 import { branchKey, conflict, id, invalid, missing, page, slice, type Context, type Route } from "../server/wire";
-import { system } from "./schema";
+import { opsRoute } from "./schema";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 
 export const layers = ["shipped","user_global","world","branch"] as const;
@@ -224,16 +224,16 @@ const pins = { ...scope,path:file };
 const pinRoles = Object.keys(SEAT_EPISTEMIC_MATRIX).map(name=>
   name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"));
 export const fileRoutes:Route[] = [
-  system("GET","/files",list,(c,q)=>run(c,"list",q)),
-  system("GET","/files/content",read,(c,q)=>run(c,"read",q)),
-  system("PUT","/files/content",write,(c,q)=>run(c,"write",q)),
-  system("DELETE","/files/content",deleteAsk(),(c,q)=>run(c,"delete",q)),
-  system("GET","/files/pins",obj(pins),async ({sql},q)=>{
+  opsRoute("GET","/files",list,(c,q)=>run(c,"list",q)),
+  opsRoute("GET","/files/content",read,(c,q)=>run(c,"read",q)),
+  opsRoute("PUT","/files/content",write,(c,q)=>run(c,"write",q)),
+  opsRoute("DELETE","/files/content",deleteAsk(),(c,q)=>run(c,"delete",q)),
+  opsRoute("GET","/files/pins",obj(pins),async ({sql},q)=>{
     const {w,b} = location(q);
     const [r] = await sql`select roles from rpe_v5.rpe_system_file_pin where world_id=${w} and branch_id=${b} and path=${q.path} limit 1`;
     return {path:q.path,roles:r?.roles ?? []};
   }),
-  system("PUT","/files/pins",obj({...pins,roles:arr(id)}),async ({sql},q)=>{
+  opsRoute("PUT","/files/pins",obj({...pins,roles:arr(id)}),async ({sql},q)=>{
     const {w,b} = location(q),roles = [...new Set(q.roles)];
     if (roles.some(role=>!pinRoles.includes(role))) invalid("Choose an installed seat role.");
     await sql`insert into rpe_v5.rpe_system_file_pin values(${w},${b},${q.path},${roles})
@@ -241,7 +241,7 @@ export const fileRoutes:Route[] = [
     return {path:q.path,roles};
   }),
   ...["updates","conflicts"].flatMap(name=>[
-    system("GET","/files/"+name,list,(c,q)=>run(c,"updates",q)),
-    system("POST","/files/"+name+"/resolve",merge,(c,q)=>run(c,"merge",q)),
+    opsRoute("GET","/files/"+name,list,(c,q)=>run(c,"updates",q)),
+    opsRoute("POST","/files/"+name+"/resolve",merge,(c,q)=>run(c,"merge",q)),
   ]),
 ];

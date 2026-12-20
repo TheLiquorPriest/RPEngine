@@ -12,9 +12,14 @@ type Entity = {
   standing: string; state_json: Record<string, unknown>; physical_parent?: Record<string, unknown>;
 };
 interface Slice { article?: Article; entity?: Entity }
-function trunk(s: WikiScope) {
-  if (s.branchId === "main") invalid("Choose a story branch.");
-  return { ...s, branchId: "main" };
+async function trunk(sql: Db, s: WikiScope) {
+  const [row] = await sql`select branch_id from rpe_v5.rpe_branch where world_id=${s.worldId}
+    and branch_id in (${s.worldId + ":main"},'main') and parent_branch_id is null
+    order by branch_id=${s.worldId + ":main"} desc limit 1`;
+  if (!row) missing();
+  // A proposal can promote an established fact on the main branch itself.
+  // Only the world upgrade diff needs two distinct branches.
+  return { ...s, branchId: String(row.branch_id) };
 }
 async function world(sql: Db, s: WikiScope, expected?: number) {
   const [row] = await sql`select canon_rev from rpe_v5.rpe_world where world_id=${s.worldId} limit 1
@@ -65,8 +70,8 @@ async function promoteEntity(tx: TransactionSql, s: WikiScope, at: Stamp, e: Ent
 
 export async function createCanonProposal(sql: Db, s: WikiScope, input: { slug?: string; entityId?: string; expectedCanonRev: number }) {
   requireOwner(s);
-  const main = trunk(s);
   return atomic(sql, async tx => {
+    const main = await trunk(tx, s);
     const [branch] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId}
       and branch_id=${s.branchId} and disposition<>'discarded' limit 1 for share`;
     if (!branch) missing();
@@ -98,8 +103,8 @@ export async function listCanonProposals(sql: Db, s: WikiScope, status: "pending
 }
 export function resolveCanonProposal(sql: Db, s: WikiScope, input: { proposalId: string; decision: "approve" | "reject"; expectedCanonRev: number }) {
   requireOwner(s);
-  const main = trunk(s);
   return atomic(sql, async tx => {
+    const main = await trunk(tx, s);
     const approve = input.decision === "approve";
     if (!approve && input.decision !== "reject") invalid("Invalid decision.");
     const at = approve ? await advance(tx, main, {}) : undefined;
@@ -132,7 +137,8 @@ interface Difference {
 }
 
 async function differences(sql: Db, s: WikiScope, after: string, limit: number) {
-  const v = requireOwner(s, true), main = trunk(s);
+  const v = requireOwner(s, true), main = await trunk(sql, s);
+  if (s.branchId === main.branchId) invalid("Choose a story branch.");
   // Do not expose even a slug, count, or comparison status for a masked side of the diff.
   return sql<Difference[]>`with ${lineage(sql, s, v)},
     played as (${revisions(sql, s)}), people as (${entities(sql, s)}),
@@ -176,8 +182,8 @@ export function previewWorldUpgrade(sql: Db, s: WikiScope, after = "", limit = 5
 export function applyWorldUpgrade(sql: Db, s: WikiScope, input: Edit & {
   expectedHeadSeq: number; expectedCanonRev: number; choices: readonly UpgradeChoice[]; after?: string;
 }) {
-  const main = trunk(s);
   return atomic(sql, async tx => {
+    const main = await trunk(tx, s);
     const at = await advance(tx, s, input, true);
     const rev = await world(tx, s, input.expectedCanonRev);
     const changes = await differences(tx, s, input.after ?? "", 200);

@@ -3,11 +3,19 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { TrackedTimerRegistry } from "../src/supervisor/ipc";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { createHost, webSocketLink, binaryCodec } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 const entry=join(import.meta.dir,"../dist/rpe.js");
+for (const file of ["rpe.js","lumirpengine.js","backend.js","frontend.js","widget.js","ui/manifest.webmanifest"])
+  assert(Bun.file(join(import.meta.dir,"../dist",file)).size>0,file);
+for (const cli of ["rpe","lumirpengine"]) {
+  const child=Bun.spawn([process.execPath,join(import.meta.dir,"../dist/"+cli+".js"),"--version"]);
+  assert.equal(await child.exited,0);
+  assert.match(await new Response(child.stdout).text(),new RegExp("^"+cli+" [a-f0-9]+\\s*$"));
+}
 const { createRpeV5Server }=await import(entry) as typeof import("../src/api");
 
 const dataDir = await mkdtemp(join(tmpdir(),"rpe-v5-start-"));
@@ -66,6 +74,11 @@ try {
     assert.equal(first.daemon.pg,first.pg);
     assert.match(first.pg.pgVersion ?? "",/^17\./);
     const key = await Bun.file(join(dataDir,"owner-key.txt")).text();
+    const manifest=await fetch(first.url+"/ui/manifest.webmanifest");
+    assert.equal(manifest.headers.get("content-type"),"application/manifest+json");
+    assert.equal((await manifest.json()).start_url,"/ui/");
+    const busy=await fetch("http://localhost/api/v1/command/busy",{unix:first.commandPath});
+    assert.equal((await busy.json()).busy,0);
     const times: number[] = [];
     loop.enable();
     for (let i = 0;i < 65;i++) {
@@ -81,6 +94,10 @@ try {
     worldId = (await request("/worlds","POST",owner,{ title:"Harbor" })).data.worldId;
     assert.equal((await request("/worlds","GET",owner)).data[0].worldId,worldId);
     const world = "/worlds/"+worldId, branch = world+"/branches/main";
+    const workers=Object.keys(first.daemon.workers.state());
+    assert.deepEqual((await request(branch+"/actors","GET",owner)).data.items,[]);
+    assert.deepEqual(Object.keys(first.daemon.workers.state()),workers);
+    await request("/runtime/resources/tasks/absent/cancel","POST",owner,{},404);
     await request(branch+"/places","POST",owner,{ placeId:"deck",canonicalName:"Deck" });
     await request(branch+"/entities","POST",owner,{ entityId:"pilot",kind:"person",canonicalName:"Pilot",
       pose:{ placeId:"deck",realityId:"r1" } });
@@ -89,7 +106,24 @@ try {
       base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
     assert.equal(media.width,1);
     assert.match(media.thumbSha256,/^[a-f0-9]{64}$/);
+    const pair=(await request("/hud/pair","POST",owner,{worldId,branchId:"main",seatId:"pilot"})).data;
+    async function warm(path:string,limit:number,headers:Headers) {
+      const times:number[]=[];
+      for (let i=0;i<15;i++) {
+        const before=performance.now();
+        await request(path,"GET",headers);
+        if (i>=2) times.push(performance.now()-before);
+      }
+      const median=times.sort((a,b)=>a-b)[6];
+      console.log(path+" p50 "+median.toFixed(3)+" ms");
+      assert(median<limit,path+" exceeded "+limit+" ms");
+    }
+    await warm("/settings/values",5,owner);
+    await warm("/usage",15,owner);
+    await warm("/hud/state",5,{authorization:"Bearer "+pair.token});
     const invite = (await request(branch+"/invites","POST",owner,{ seatId:"pilot",label:"Pilot" })).data;
+    assert.deepEqual(Object.keys((await request("/auth/join/"+invite.token)).data).sort(),
+      ["branchLabel","label","seatName","worldTitle"]);
     assert.equal(invite.joinUrl,"#/join/"+invite.token);
     const player = (await request("/auth/join/"+invite.token,"POST")).headers;
     for (const path of ["/runtime/resources",branch+"/wiki/articles?lens=omniscient"]) {
@@ -139,7 +173,18 @@ try {
       subprotocols:["rpe.chord","rpe.token."+key],signal:AbortSignal.timeout(5000) });
     try {
       assert.equal(client.getSnapshot().status,"live");
-      assert(client.getSnapshot().sessions.length > 0);
+      const row=client.getSnapshot().sessions.find(s=>s.scope.worldId===worldId);
+      assert(row);
+      const session=await client.openSession(row.id);
+      try { await session.ensureActor({id:"character:pilot",name:"Pilot",standing:true}); }
+      finally { await session.close(); }
+      await first.daemon.workers.stop(row.id,ctx);
+      const list=(await request(branch+"/actors","GET",owner)).data.items;
+      const pilot=list.find((item:{seatId:string})=>item.seatId==="character:pilot");
+      assert(pilot && pilot.displayName==="Pilot" && typeof pilot.used==="number" && typeof pilot.capacity==="number");
+      const window=await request(branch+"/actors/character:pilot/window","POST",owner,{action:"read"});
+      assert(Array.isArray(window.data.items));
+      assert(!Object.hasOwn(first.daemon.workers.state(),row.id));
     } finally { await client.close(); }
     const linkId = crypto.randomUUID();
     const relay=async (op:string)=>(await request("/rph/chord","POST",owner,{ op,linkId })).data;
@@ -148,6 +193,17 @@ try {
     assert.equal(binaryCodec.decode(Buffer.from(hello,"base64")).kind,"hello");
     assert.equal((await relay("close")).linkId,linkId);
     console.log("Direct Chord owner open, owner Veil down, seat_player and HTTP relay passed.");
+    const bundle=await fetch(first.url+"/api/v1"+world+"/export?includeChronicle=true",{headers:owner});
+    assert.equal(bundle.status,200);
+    const restored=await fetch(first.url+"/api/v1/worlds/import",{method:"POST",
+      headers:{...owner,"content-type":"application/octet-stream"},body:await bundle.arrayBuffer()});
+    assert.equal(restored.status,200);
+    const copy=await restored.json();
+    assert(copy.worldId && copy.worldId!==worldId);
+    const intake=await request(world+"/ingestion/jobs","POST",owner,{sources:[
+      {kind:"novels",authority:"authoritative_canon",content:"Fact: Dock = oak"}]});
+    assert.equal(intake.data.status,"preflight");
+    console.log("Read the inactive standing seat, imported a binary world and ran ingestion preflight.");
     await Bun.sleep(15);
   } finally { loop.disable(); await first.close(); }
   stopped(pid);
@@ -166,7 +222,8 @@ try {
     ready.reject(new Error("CLI closed before listening"));
   })();
   const errors=new Response(proc.stderr).text();
-  const timer=setTimeout(()=>ready.reject(new Error("CLI startup timed out")),30000);
+  using timers=new TrackedTimerRegistry();
+  const timer=timers.scheduleTimeout(()=>ready.reject(new Error("CLI startup timed out")),30000);
   let warm:number;
   try {
     const origin=await ready.promise;
@@ -178,7 +235,7 @@ try {
     assert((await request("/worlds","GET",{ authorization:"Bearer "+key })).data.some((row:any)=>row.worldId===worldId));
     assert.equal((await request("/status")).data.storage.status,"healthy");
   } finally {
-    clearTimeout(timer);
+    timers.cancel(timer);
     proc.kill("SIGTERM");
     const code=await proc.exited;
     await output;
