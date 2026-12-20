@@ -7,7 +7,7 @@ import { createGuidanceResolver, guidanceText, parseFrontmatter, parseYaml, rend
 import { API } from "typescript/unstable/async";
 import * as ts from "typescript/unstable/ast";
 import {
-  BLUEPRINT_SKILLS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
+  BLUEPRINT_SKILLS, CANONICAL_11_BLUEPRINT_IDS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
   CORE_SKILLS, RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES, STUDIO_SKILLS,
 } from "./rpe-v5-tools";
 
@@ -23,8 +23,8 @@ function inventory(pattern: string, cwd = GUIDANCE_ROOT) {
 const files = inventory("**/*");
 const read = (path: string) => readFileSync(resolve(GUIDANCE_ROOT, path), "utf8");
 const all = files.map(path => path + "\n" + read(path)).join("\n");
-const exact = (folder: string, expected: string[]) =>
-  expect(files.filter(path => path.startsWith(folder + "/"))).toEqual(expected.map(path => folder + "/" + path).sort());
+const exact = (folder: string, expected: string[], paths = files) =>
+  expect(paths.filter(path => path.startsWith(folder + "/"))).toEqual(expected.map(path => folder + "/" + path).sort());
 
 function includes(path: string, ...phrases: string[]) {
   const body = read(path);
@@ -63,10 +63,11 @@ test("each RPE tool has exactly one guide, and built-ins come from RPH", () => {
 });
 
 const listed = [...CORE_SKILLS, ...STUDIO_SKILLS.map(name => "studio/" + name)];
+const fragments = ".skills/blueprints/fragments";
 test("40 distinct craft guides, with active Blueprint fragments outside standing skill lists", () => {
   expect(new Set(CANONICAL_40_SKILLS).size).toBe(40);
   const paths = [...listed, ...Object.keys(BLUEPRINT_SKILLS).map(name => "blueprints/" + name)];
-  exact(".skills", paths.map(path => path + "/SKILL.md"));
+  exact(".skills", paths.map(path => path + "/SKILL.md"), files.filter(path => !path.startsWith(fragments + "/")));
   const bodies = new Set<string>();
   for (const path of paths) {
     const { body, header } = document(".skills/" + path + "/SKILL.md");
@@ -87,6 +88,39 @@ test("40 distinct craft guides, with active Blueprint fragments outside standing
   includes(".skills/verse/SKILL.md", "scansion", "Invent no facts");
   includes(".skills/studio/bootstrap/SKILL.md", "AttendanceGraph", "RumorTransmissionGraph");
   includes(".skills/studio/rpe-rules-hooks/SKILL.md", "evolveState", "BlueprintBudgetFault");
+});
+
+test("11 active Blueprints each supply separate actor and steward guidanceFragments", () => {
+  expect(new Set(CANONICAL_11_BLUEPRINT_IDS).size).toBe(11);
+  exact(fragments, CANONICAL_11_BLUEPRINT_IDS.flatMap(id => [id + "-actor.md", id + "-steward.md"]));
+  const bodies = new Set<string>();
+  // Keep audience IDs, tool commands and Blueprint verbs out of actor prose, including the cue.
+  const commands = /\b(?:\w+_\w+|bp\.\w+|adjudicat\w*|set the dc|advance the clock|make a ruling)\b/i;
+  const backstage = /\b(?:gm|steward|author|workshop|blueprint|layer[\s\p{Pd}]*4|living horizons?|worldclock|competenceenvelope|trialcard)\b/iu;
+  for (const blueprint of CANONICAL_11_BLUEPRINT_IDS) {
+    for (const role of ["actor", "steward"]) {
+      const actor = role === "actor";
+      const fragmentId = blueprint + "-" + role;
+      const markdownPath = fragments + "/" + fragmentId + ".md";
+      const { header, body } = document(markdownPath);
+      expect(header, markdownPath).toEqual({
+        name: fragmentId, description: expect.stringMatching(/^[^.!?\n]+ [^.!?\n]+[.!?]$/),
+        blueprint, fragmentId, audiences: actor ? ["pov_actor"] : ["gm_steward", "author_horizon", "workshop_architect"],
+        loadCondition: "scene_entity_present", markdownPath,
+      });
+      if (actor) {
+        const text = header.description + "\n" + body;
+        expect(text, markdownPath).not.toMatch(commands);
+        expect(text, markdownPath).not.toMatch(backstage);
+      }
+      const prose = body.replace(/^#.*$/gm, "").trim().split(/\s+/);
+      expect(prose.length, fragmentId).toBeGreaterThanOrEqual(actor ? 60 : 90);
+      bodies.add(prose.join(" "));
+    }
+  }
+  expect(bodies.size).toBe(22);
+  includes(".tools/bp_invoke.md", "schema", "audience", "granularity", "approvalPolicy", "pov_actor",
+    "acting identity", "read-only", "trial preview", "approved commit", "receipt", "BlueprintBudgetFault", "rollbackConfirmed");
 });
 
 type Role = typeof CANONICAL_16_ROLES[number];
@@ -286,6 +320,11 @@ test("shipped prose contains no retired host or tool language, scaffolding or sp
   expect(files.filter(path => [retired, unwanted].some(pattern => pattern.test(path + "\n" + read(path))))).toEqual([]);
 });
 
+test("guidance carries no game or publisher names", () => {
+  const names = /\b(?:d\s*(?:&|and|n)\s*d|dungeons\s*(?:&|and)\s*dragons|pathfinder|paizo|wizards of the coast|wotc|gurps|fate|shadowrun|call of cthulhu|blades in the dark|pbta|powered by the apocalypse|spheres of power)\b/i;
+  expect(files.filter(path => names.test((path + "\n" + read(path)).replace(/[\s_-]+/g, " ")))).toEqual([]);
+});
+
 test("private vocabulary stays out of guidance and its checks, including linked worktrees", () => {
   if (!existsSync(resolve(project, ".git"))) return;
   const git = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"], { cwd: project });
@@ -349,8 +388,8 @@ function promptLines(source: ts.SourceFile) {
   return [...findings];
 }
 
-test("active kernel, macros, minds, pipeline, wiki and API have no embedded model prompts", async () => {
-  const active = inventory("src/{kernel,macros,minds,pipeline,wiki,api}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", project);
+test("active kernel, macros, minds, pipeline, wiki, Blueprints and API have no embedded model prompts", async () => {
+  const active = inventory("src/{kernel,macros,minds,pipeline,wiki,blueprints,api}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", project);
   // A virtual source exercises the detector even on a branch awaiting its first
   // source merge. TypeScript 7 parses just these files, without a dependency walk.
   const config = resolve(project, "tsconfig.guidance.json");
