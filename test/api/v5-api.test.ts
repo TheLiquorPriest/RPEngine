@@ -11,6 +11,7 @@ import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-
 import { openSessionClient, seatId } from "rp-harness";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 import { createRpeV5Server, BranchWatch } from "../../src/api";
+import { effectiveRequestUrl } from "../../src/api/server";
 import { sceneReceipts } from "../../src/api/server/scene";
 import { branchBaseSnapshot, createWorld } from "../../src/kernel/cow";
 import { effective, readCut } from "../../src/kernel/cow/read";
@@ -26,6 +27,10 @@ const start = () => createRpeV5Server({ dataDir,uiDir: join(dataDir,"ui"),ownerK
 let server: Awaited<ReturnType<typeof start>>;
 type Headers = Record<string,string>;
 const ws = () => server.url.replace("http","ws")+"/api/v1/rph/chord-ws";
+const BunSocket = WebSocket as unknown as new (url:string,options:Bun.WebSocketOptions) => WebSocket;
+const proxy = { host:"rpe.example.test",origin:"https://rpe.example.test" };
+const forwarded = { ...proxy,"x-forwarded-proto":"https" };
+const proxies: [string,Headers][] = [["with X-Forwarded-Proto",forwarded],["with Host and Origin alone",proxy]];
 async function api(path: string,method = "GET",body?: unknown,headers: Headers = owner,status = 200) {
   const response = await fetch(server.url+"/api/v1"+path,{ method,body:JSON.stringify(body),headers:{ "content-type":"application/json",...headers } });
   const data = await response.json() as any;
@@ -36,11 +41,13 @@ async function api(path: string,method = "GET",body?: unknown,headers: Headers =
   }
   return data;
 }
-async function login(path = "/auth/signin",input: unknown = { key }) {
-  const r = await fetch(server.url+"/api/v1"+path,{ method:"POST",headers:{ "content-type":"application/json" },body:JSON.stringify(input) });
+async function login(path = "/auth/signin",input: unknown = { key },httpsProxy?: Headers) {
+  const r = await fetch(server.url+"/api/v1"+path,{ method:"POST",headers:{ "content-type":"application/json",...httpsProxy },
+    body:JSON.stringify(input) });
   expect(r.status).toBe(200);
   const set = r.headers.get("set-cookie")!;
   expect(set).toMatch(/rpe_sid=.+HttpOnly; SameSite=Lax/);
+  expect(set.includes("; Secure")).toBe(!!httpsProxy);
   return { cookie:set.split(";")[0],"x-rpe-csrf":r.headers.get("x-rpe-csrf")! };
 }
 async function world() {
@@ -88,6 +95,59 @@ test("owner cookies require CSRF, survive reads and stop immediately at signout 
   expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
   expect(await page.text()).toContain("Harbor");
 });
+
+test("only a loopback peer can supply a public authority or promote a same-host HTTPS origin",() => {
+  const internal = "http://internal.test:7872/mcp?branchId=main#here";
+  const effective = (address:string,headers:Headers,url=internal) =>
+    effectiveRequestUrl(new Request(url,{headers}),{ requestIP:() => ({address}) }).href;
+  const standard = { forwarded:'proto=https;host="rpe.example.test"' };
+  const xForwarded = { "x-forwarded-host":"rpe.example.test:443, internal.test","x-forwarded-proto":"HTTPS, http" };
+  for (const peer of ["192.168.1.50","203.0.113.10","::ffff:192.168.1.50","2001:db8::1"]) {
+    for (const headers of [standard,xForwarded,{origin:"https://internal.test:7872"}])
+      expect(effective(peer,headers)).toBe(internal);
+  }
+  for (const peer of ["127.0.0.1","127.1.2.3","::1","::ffff:127.0.0.1"]) {
+    for (const headers of [standard,xForwarded])
+      expect(effective(peer,headers)).toBe("https://rpe.example.test/mcp?branchId=main#here");
+  }
+  const request = new Request(internal,{headers:standard});
+  expect(effectiveRequestUrl(request).origin).toBe(proxy.origin);
+  expect(effectiveRequestUrl(request,{requestIP:()=>null}).origin).toBe(proxy.origin);
+  expect(effective("::1",{...xForwarded,forwarded:'for="a,b";Proto="HTTPS";HOST="[::1]:8443", proto=http'}))
+    .toBe("https://[::1]:8443/mcp?branchId=main#here");
+  expect(effective("::1",{...xForwarded,forwarded:"proto=http;host=rpe.example.test:80"}))
+    .toBe("http://rpe.example.test/mcp?branchId=main#here");
+  for (const host of ["evil.test/x","a@evil.test","evil.test?q=1","evil.test#f","evil.test\\x","bad host",
+    "bad\thost","bad\x7fhost","host:65536","[::1"])
+    expect(effective("::1",{"x-forwarded-host":host})).toBe(internal);
+  expect(effective("::1",{"x-forwarded-proto":"ftp"})).toBe(internal);
+  expect(effective("::1",proxy,"http://rpe.example.test:443/")).toBe(proxy.origin+"/");
+  for (const origin of [proxy.origin+"/path",proxy.origin+":8443","null","not an origin"])
+    expect(effective("::1",{origin},"http://rpe.example.test/")).toBe("http://rpe.example.test/");
+  expect(effective("::1",{forwarded:"proto=http",origin:"http://rpe.example.test"},proxy.origin)).toBe(proxy.origin+"/");
+});
+
+for (const [mode,headers] of proxies) test("HTTPS proxy supports secure sessions and Chord "+mode,async () => {
+  const session = { ...headers,...await login("/auth/signin",{key},headers) };
+  const {worldId} = await api("/worlds","POST",{title:"North shore"},session);
+  await api("/worlds","POST",{title:"Wrong origin"},{...session,origin:"https://evil.example.test"},403);
+  if (headers["x-forwarded-proto"])
+    await api("/auth/signin","POST",{key},{...headers,origin:"http://rpe.example.test"},403);
+  const socket = new BunSocket(ws(),{headers:{...headers,cookie:session.cookie}});
+  try {
+    const client = await connectRphDaemon({openLink:()=>webSocketLink(socket),reconnect:false,signal:AbortSignal.timeout(5000)});
+    try {
+      expect(socket.readyState).toBe(WebSocket.OPEN);
+      expect((await client.listSessions({limit:50})).some(s=>s.scope.worldId===worldId)).toBeTrue();
+    } finally { await client.close(); }
+  } finally { socket.close(); }
+  const {token} = await api("/worlds/"+worldId+"/branches/main/invites","POST",{seatId:"scout",label:"Lookout"},session);
+  const player = await login("/auth/join/"+token,{},headers);
+  await api("/auth/signout","POST",{},{...headers,...player});
+  const out = await fetch(server.url+"/api/v1/auth/signout",{method:"POST",headers:session});
+  expect(out.status).toBe(200);
+  expect(out.headers.get("set-cookie")).toMatch(/^rpe_sid=;.*Max-Age=0; Secure/);
+},testLimitMs);
 
 test("seat grants bind every surface and revoke the held watch, HTTP session, invite and relay",async () => {
   const { path,b,worldId } = await world(), { player,grantId,token } = await invite(b);
@@ -600,7 +660,7 @@ test("both Chord roads carry a real catalog call, even with small relay segments
 
 test("a single owner cookie socket multiplexes the catalog and a live watch through another tab's write",async () => {
   const { b,worldId } = await world(),headers = await login();
-  const socket = new (WebSocket as unknown as new (url:string,options:Bun.WebSocketOptions) => WebSocket)(ws(), { headers: { cookie:headers.cookie } });
+  const socket = new BunSocket(ws(), { headers: { cookie:headers.cookie } });
   const host = createHost({ onError:error => { throw error; } });
   await host.load([],ctx);
   host.connect(webSocketLink(socket),{ principal:{ kind:"server" } },ctx);
@@ -617,15 +677,16 @@ test("a single owner cookie socket multiplexes the catalog and a live watch thro
   } finally { await host.close(ctx); socket.close(); }
 });
 
-test("MCP initializes, retains the authenticated principal and disposes its native session",async () => {
+const mcpCases: [string,Headers][] = [["directly",{}],...proxies];
+for (const [mode,via] of mcpCases) test("MCP initializes, retains the principal and disposes its session "+mode,async () => {
   const endpoint = server.url+"/mcp";
-  expect((await fetch(endpoint)).status).toBe(401);
-  const init = await fetch(endpoint,{ method:"POST",headers:{ ...owner,"content-type":"application/json" },
+  expect((await fetch(endpoint,{headers:via})).status).toBe(401);
+  const init = await fetch(endpoint,{ method:"POST",headers:{ ...via,...owner,"content-type":"application/json" },
     body:JSON.stringify({ jsonrpc:"2.0",id:1,method:"initialize",params:{ protocolVersion:"2025-11-25",
       capabilities:{},clientInfo:{name:"test",version:"1"} } }) });
   expect(init.status).toBe(200);
   expect(await init.json()).toMatchObject({ id:1,result:{protocolVersion:"2025-11-25"} });
-  const headers = { ...owner,"mcp-protocol-version":"2025-11-25","mcp-session-id":init.headers.get("mcp-session-id")! };
+  const headers = { ...via,...owner,"mcp-protocol-version":"2025-11-25","mcp-session-id":init.headers.get("mcp-session-id")! };
   expect((await fetch(endpoint,{ headers })).status).toBe(405);
   expect((await fetch(endpoint,{ headers,method:"DELETE" })).status).toBe(204);
   expect((await fetch(endpoint,{ headers,method:"DELETE" })).status).toBe(404);

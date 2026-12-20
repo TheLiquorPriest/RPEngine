@@ -128,15 +128,21 @@ async function writer() {
   console.log(n);
 }
 
-async function owner(key: string) {
-  const response = await fetch(api+"/auth/signin",{method:"POST",headers:{"content-type":"application/json"},
+function signIn(key: string, proxy?: Record<string,string>) {
+  return fetch(api+"/auth/signin",{method:"POST",headers:{...proxy,"content-type":"application/json"},
     body:JSON.stringify({key}),signal:AbortSignal.timeout(5000)});
+}
+
+async function owner(key: string, proxy?: Record<string,string>) {
+  const response = await signIn(key,proxy);
   assert.equal(response.status,200,"Sign in with the migrated owner key");
   const session = await response.json();
   assert.equal(session.principalKind,"owner");
-  const cookie = response.headers.get("set-cookie")?.split(";")[0];
+  const set = response.headers.get("set-cookie");
+  if (proxy) assert(set?.includes("; Secure"),"Missing Secure on the HTTPS session cookie");
+  const cookie = set?.split(";")[0];
   assert(cookie && session.csrfToken);
-  const headers = {cookie,"x-rpe-csrf":session.csrfToken,"content-type":"application/json"};
+  const headers = {...proxy,cookie,"x-rpe-csrf":session.csrfToken,"content-type":"application/json"};
   async function request(path: string, method = "GET", body?: unknown) {
     const reply = await fetch(api+path,{method,body:JSON.stringify(body),signal:AbortSignal.timeout(15000),headers});
     if (reply.status!==200) throw Error(method+" "+path+" HTTP "+reply.status+" "+await reply.text());
@@ -327,6 +333,17 @@ async function verify() {
     const {activeWorkers} = await json("/status");
     assert.equal(warmTerminal,0);
     assert.equal(activeWorkers,0);
+    const proxy = {host:"rpe.example.test",origin:"https://rpe.example.test"};
+    const forwarded = {...proxy,"x-forwarded-proto":"https"};
+    for (const [title,headers] of [["Island at dawn",forwarded],["Island at dusk",proxy]] as const) {
+      const client = await owner(key,headers);
+      assert.equal((await client.json("/worlds/island","PATCH",{title})).title,title);
+      assert.equal((await client.json("/auth/signout","POST",{})).authenticated,false);
+      const denied = await signIn(key,{...headers,origin:"https://evil.example.test"});
+      assert.equal(denied.status,403,"Reject cross-origin sign-in");
+    }
+    const downgrade = await signIn(key,{...forwarded,origin:"http://rpe.example.test"});
+    assert.equal(downgrade.status,403,"Reject HTTP origin on an HTTPS proxy");
     return {warmTerminal,activeWorkers};
   });
   console.log("verify-linux-runtime OK",JSON.stringify({build,arch:process.arch,bun,uid,gid,umask:"0002",

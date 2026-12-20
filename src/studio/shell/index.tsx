@@ -109,7 +109,8 @@ function SignIn({done}:{done:()=>void}) {
       const result=await fetch("/api/v1/auth/signin",{method:"POST",headers:{"content-type":"application/json"},
         body:JSON.stringify({key:new FormData(form).get("key")})});
       if (result.ok) { form.reset(); done(); return; }
-      if (result.status === 401 || result.status === 403) return set("Check your owner key and try again.");
+      if (result.status === 401) return set("Check your owner key and try again.");
+      if (result.status === 403) return set("Sign-in was blocked by an origin or proxy mismatch. Check your server address and try again.");
     } catch { /* Keep the form available for retry. */ }
     set("Couldn’t reach Studio. Check your connection and try again.");
   }}>

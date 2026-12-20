@@ -41,6 +41,65 @@ const security = {
   "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store",
 };
+
+// API §§1, 12. Read only the first proxy's element. A quoted extension
+// value can contain commas or semicolons without starting another field.
+function firstForwarded(value: string) {
+  const pair = /\s*([^=,;"\s]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^,;"\s]+))\s*([;,]|$)/y;
+  const fields: { proto?: string; host?: string } = {};
+  for (let match; (match = pair.exec(value));) {
+    const key = match[1].toLowerCase();
+    if (key === "proto" || key === "host") fields[key] ??= match[2] ?? match[3];
+    if (match[4] !== ";") break;
+  }
+  return fields;
+}
+
+function forwardedProtocol(value?: string) {
+  const proto = value?.toLowerCase();
+  if (proto === "http" || proto === "https") return proto;
+}
+
+function forwardedAuthority(protocol: string, host?: string) {
+  if (!host || /[/\\@?#\s\x00-\x1f\x7f",;]|:$/.test(host)) return;
+  try {
+    const parsed = new URL(protocol + "//" + host);
+    if (parsed.hostname && !parsed.username && !parsed.password && parsed.pathname === "/" && !parsed.search && !parsed.hash)
+      return parsed;
+  } catch { /* Ignore a malformed authority and keep the original host. */ }
+}
+
+export function effectiveRequestUrl(
+  req: Request,
+  server?: { requestIP?: (req: Request) => { address: string } | null },
+): URL {
+  const url = new URL(req.url);
+  const peer = server?.requestIP?.(req)?.address;
+  if (peer != null && !/^(?:127(?:\.\d{1,3}){3}|::1|::ffff:127(?:\.\d{1,3}){3})$/i.test(peer)) return url;
+
+  const forwarded = req.headers.get("forwarded");
+  const fields = forwarded ? firstForwarded(forwarded) : {};
+  const first = (name: string) => req.headers.get(name)?.split(",", 1)[0].trim();
+  const proto = forwardedProtocol(fields.proto) ?? forwardedProtocol(first("x-forwarded-proto"));
+  if (proto === "https") url.protocol = "https:";
+  const authority = forwardedAuthority(url.protocol, fields.host)
+    ?? forwardedAuthority(url.protocol, first("x-forwarded-host"));
+  if (authority) {
+    url.hostname = authority.hostname;
+    url.port = authority.port;
+  }
+
+  // A minimal TLS terminator may preserve only Host. Origin can confirm
+  // HTTPS for that exact authority, never supply a different host or port.
+  const origin = req.headers.get("origin");
+  if (url.protocol === "http:" && origin?.startsWith("https://")) {
+    const parsed = URL.parse(origin);
+    if (parsed?.origin === origin && parsed.protocol === "https:" &&
+      (parsed.host === url.host || !parsed.port && url.host === parsed.hostname + ":443")) url.protocol = "https:";
+  }
+  return url;
+}
+
 async function studio(dir: string, url: URL) {
   if (url.pathname === "/" || url.pathname === "/ui") return new Response(null, { status: 302, headers: { location: "/ui/" } });
   const suffix = url.pathname.slice(4).replace(/\/$/, "");
@@ -214,7 +273,7 @@ async function startRuntime(options:RpeV5Options) {
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
     async function fetch(req: Request, server: Bun.Server<Viewer>) {
-      const url = new URL(req.url), path = url.pathname, method = req.method;
+      const url = effectiveRequestUrl(req, server), path = url.pathname, method = req.method;
       if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/"))) return studio(uiDir, url);
       const origin = req.headers.get("origin");
       if (origin && origin !== url.origin) denied();
@@ -231,7 +290,7 @@ async function startRuntime(options:RpeV5Options) {
       }
       if (path === "/mcp") {
         if (method==="GET") server.timeout(req,0);
-        return inbound.handle(req);
+        return inbound.handle(url.href === req.url ? req : new Request(url.href, req));
       }
       if (!path.startsWith("/api/v1/")) missing();
       const parts = pathParts(path.slice(7));
