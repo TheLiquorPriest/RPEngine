@@ -28,6 +28,7 @@ export interface ChronicleItem {
 export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const { worldId, branchId, beforeTurnSeq, afterTurnSeq, limit = 50 } = ask;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw problem("schema_invalid");
+  const singleTurnBytes = 2_097_152;
   const order = afterTurnSeq === undefined ? sql`DESC` : sql`ASC`;
   const seat = ask.viewerSeatId ?? "";
   const open = !!ask.veilOpen && ask.viewerSeatId === undefined;
@@ -87,20 +88,21 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       FROM selected t JOIN rpe_v5.rpe_chronicle_take a ON a.world_id=${worldId} AND a.branch_id=t.branch_id
         AND a.turn_seq=t.turn_seq AND a.take_id=t.active_take_id
     ), sized AS (
-      SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes FROM view
+      SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes,
+        row_number() OVER (ORDER BY turn_seq ${order}) AS rn FROM view
     )
     SELECT head_seq::float8 AS head,active_reality_id AS reality,
       coalesce((SELECT max(last.turn_seq) FROM lineage l CROSS JOIN LATERAL (
         SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
         ORDER BY c.turn_seq DESC LIMIT 1) last),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
-      CASE WHEN bytes<260000 THEN payload END AS item, bytes::float8 AS size
+      CASE WHEN bytes<260000 OR (rn=1 AND bytes<${singleTurnBytes}) THEN payload END AS item, bytes::float8 AS size
     FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id)
     LEFT JOIN sized ON true ORDER BY turn_seq ${order} LIMIT ${limit + 1}`;
   if (!rows.length) throw problem("not_found",404);
   const active = rows[0].reality;
   if (seat && !visibleIds.length && ask.realityId != null && ask.realityId !== active) throw problem("not_found",404);
   const realityId = ask.realityId ?? (visibleIds.length && !visibleIds.includes(active) ? visibleIds[0] : active);
-  if (rows[0].size >= 260000) throw problem("page_too_large",413);
+  if (rows[0].size >= singleTurnBytes) throw problem("page_too_large",413);
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;
   return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId, contextHorizonTurnSeq: rows[0].horizon };

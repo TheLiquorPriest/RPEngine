@@ -21,6 +21,7 @@ import { compileMacro } from "../../src/macros/parser/cache";
 import { compileWikiArticle } from "../../src/wiki/compiler";
 import { hybridSearch, indexSearchChunk } from "../../src/wiki/search";
 import { listTier1Slots, memoryTimeline } from "../../src/minds/tiers";
+import { readChronicleWindow } from "../../src/pipeline/situations";
 import { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../src/kernel/migrate";
 
 afterAll(closeV5TestPgCluster);
@@ -318,6 +319,61 @@ test("combined boot preserves SQLite binary parts, bracketed prose and a turn-wi
     expect(changes[1]).toMatchObject({take_id:"b",active_take_id:"b",receipt_id:shared,receipt_ids:[shared],
       after_slice:{value:"[note] Watch the gate",context:"{later",path:"[entry]"}});
   } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("4.1.1 story summaries survive as receipts without crowding the latest Chronicle turn",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db;
+  await seed(sql);
+  await sql`INSERT INTO old.store_proj_story
+    SELECT 'owner','b1','n','r1','summary-'||i,'beat',NULL,'open',i+1,i+1,NULL,
+      jsonb_build_object('part','beat','fields',jsonb_build_object('text',repeat('The tide rose. ',60),
+        'who',jsonb_build_array('pilot'),'message','msg-'||i))::text FROM generate_series(1,300) i`;
+  await sql`INSERT INTO old.store_proj_story VALUES
+    ('owner','b1','n','r1','empty','beat',NULL,'open',302,302,NULL,'{"fields":{"prose":""}}'),
+    ('owner','b1','n','r1','number','beat',NULL,'open',303,303,NULL,'{"fields":{"prose":42}}')`;
+  const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,sourceSchema:"old"});
+  expect(report.errorMessage).toBeNull();
+  const [summaries] = await sql`SELECT count(DISTINCT s.item_id)::int AS kept FROM old.store_proj_story s
+    JOIN rpe_v5.rpe_kernel_receipt r ON r.after_slice->'story'=s.doc_json::jsonb
+    WHERE s.item_id LIKE 'summary-%' AND r.op_kind='v4.story' AND r.branch_id=${key.branchId}`;
+  expect(summaries.kept).toBe(300);
+  const page = await readChronicleWindow(sql,key);
+  expect(page.items.map(t => t.beats.map(b => b.proseLiteral))).toEqual([[literal,"The bell."]]);
+  const beats = await sql`SELECT part_name FROM rpe_v5.rpe_chronicle_beat WHERE branch_id=${key.branchId}
+    AND turn_seq=1 ORDER BY take_id,beat_index LIMIT 4`;
+  expect(beats.map(b => b.part_name)).toEqual(["reply","reply","event"]);
+  const dataDir = await mkdtemp(join(tmpdir(),"upgrade-")), ownerKey = crypto.randomUUID();
+  try {
+    await using app = await createRpeV5Server({dataDir,databaseUrl:connectionUrl,ownerKey,port:0});
+    const response = await fetch(app.url+"/api/v1/worlds/island/branches/b1/chronicle?limit=32",
+      {headers:{authorization:"Bearer "+ownerKey}});
+    expect(response.status).toBe(200);
+    expect((await response.json()).items[0].beats).toEqual(page.items[0].beats);
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("large migrated chapters page alone in both directions and stop at two MiB",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db;
+  await sql`CREATE TABLE public.chat(id text PRIMARY KEY,world text)`;
+  await sql`INSERT INTO public.chat VALUES ('b1','island')`;
+  await sql`CREATE TABLE public.turn(id text PRIMARY KEY,chat text,depth int,text text)`;
+  await sql`INSERT INTO public.turn VALUES ('first','b1',0,repeat('é',65000)),('second','b1',1,repeat('é',65000)),
+    ('chapter','b1',2,repeat('é',1048000)),('oversize','b1',3,repeat('é',1048576))`;
+  expect((await supervisor.dispatch(runOfflineV4Migration,{connectionUrl})).errorMessage).toBeNull();
+  const first = await readChronicleWindow(sql,{...key,afterTurnSeq:0});
+  expect(first.items.map(t => t.turnSeq)).toEqual([1]);
+  expect(first.nextCursor).toBe("1");
+  for (const seek of [{beforeTurnSeq:4},{afterTurnSeq:2}]) {
+    const page = await readChronicleWindow(sql,{...key,...seek});
+    expect(page.items.map(t => t.turnSeq)).toEqual([3]);
+    expect(page.items[0].beats[0].proseLiteral.length).toBe(1048000);
+    expect(page.nextCursor).toBe("3");
+  }
+  await expect(readChronicleWindow(sql,key)).rejects.toMatchObject({code:"page_too_large",status:413});
 },30_000);
 
 test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money and post-boot minds",async () => {
