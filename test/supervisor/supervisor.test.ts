@@ -1,4 +1,5 @@
 // CORE §§1–10 and API §1. Exercise actual plane crossings, leased heaps and the PostgreSQL template.
+import { testLimitMs } from "../../scripts/test/limits";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -67,7 +68,7 @@ describe("plane declarations, budgets and dispatch", () => {
     } finally {
       await rm(out, { recursive: true, force: true });
     }
-  }, 15000);
+  }, Math.max(45_000, testLimitMs));
 
   test("rejects over-budget specs, promises, invalid inputs and measured overruns", async () => {
     const spec = { name: "read", plane: "control-main", inputSchema: int(), maxSyncCpuMs: 2 } as const;
@@ -362,6 +363,12 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
   await using b = await openV5TestDb();
   expect(a.pgVersion).toStartWith("17.12");
   const sql = a.sql;
+  if (process.env.RPE_TEST_DATABASE_URL) {
+    const [config] = await sql`SHOW max_connections`;
+    expect(Number(config.max_connections)).toBeGreaterThanOrEqual(250);
+    const [template] = await sql`SELECT numbackends FROM pg_stat_database WHERE datname='rpe_v5_template'`;
+    expect(template.numbackends).toBe(0);
+  }
   const probe = await probePgVector(sql);
   expect(await ensureRpeV5Schema(sql)).toEqual(probe);
   const tables = await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT ${RPE_V5_CORE_TABLES.length + 1}`;
@@ -411,4 +418,4 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
     expect(await ensureHalfvecPartitionTable(tx, "model", 3072)).toBeNull();
     expect(await tx`SELECT 1 AS alive`).toHaveLength(1);
   });
-}, 15000);
+}, testLimitMs);

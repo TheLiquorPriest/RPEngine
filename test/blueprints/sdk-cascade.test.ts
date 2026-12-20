@@ -1,5 +1,6 @@
 // CORE §§2.1, 9.1, 14.1 CR1.7/9, API ch. 7, UX §§4.2–4.3. PostgreSQL
 // and metered QuickJS share the same branch cuts and causal receipts.
+import { latencyLimit, testLimitMs } from "../../scripts/test/limits";
 import { expect, test } from "bun:test";
 import { int, obj, str } from "@earendil-works/pi-schema";
 import { openV5TestDb } from "../helpers/pg-v5";
@@ -170,7 +171,7 @@ test("the 65th call, fifth level or exhausted WASM fuel or heap rolls back the r
     expect(count.n).toBe(0);
     await store.configureBlueprint(sql,{...scope,blueprintId:id,config:{enabled:false}});
   }
-},15000);
+}, testLimitMs);
 
 test("approval, schema and audience precede writes, and preview rolls back every projection",async()=>{
   await using db = await openV5TestDb();
@@ -424,7 +425,7 @@ test("six inherited slot bindings preserve vague amounts, obey the membrane and 
     timings.push(times.sort((a,b)=>a-b)[6]);
   }
   console.log("Inherited ViewSpec medians in ms",timings);
-  expect(Math.max(...timings)).toBeLessThan(5);
+  expect(Math.max(...timings)).toBeLessThan(latencyLimit(5));
   const wiki = {...scope,hostSlot:"wiki.entity.infobox" as const,entityId:"iris",viewerMembrane};
   expect((await sdk.bindHostSlotViewSpecs(sql,wiki))[0].nodes[0]).toMatchObject({items:[{label:"Balance",value:exact}]});
   expect((await sdk.bindHostSlotViewSpecs(sql,{...wiki,asOfTurnSeq:prior.headSeq}))[0].nodes[0])

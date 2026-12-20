@@ -1,4 +1,6 @@
 // CORE §§3.3, 5–7, 9, 13.1 and 14.1, API §§2–7, 11 and 12. Real PG, worker arenas, Pi sessions and Chrome-facing responses.
+import { testLimitMs } from "../../scripts/test/limits";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir,mkdtemp,rm,writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -43,14 +45,14 @@ async function player(b:string) {
 }
 const spend={entityId:"kit",description:"Lunch",amount:{kind:"vague",prose:"Most of the week’s pay",band:"heavy"}};
 beforeAll(async()=>{
-  app=await createRpeV5Server({dataDir,databaseUrl:"",port:0,ownerKey});
+  app=await createRpeV5Server({dataDir,databaseUrl: await createTestServerDatabaseUrl(),port:0,ownerKey});
   const {sql,connectionUrl}=app.pg;
   expect(app.pg.pgVersion).toStartWith("17.");
   await sql`create schema old`;
   await sql`create table old.world(id text primary key,name text)`;
   await sql`insert into old.world values ('before','Crossing')`;
   expect((await app.supervisor.dispatch(runOfflineV4Migration,{connectionUrl,sourceSchema:"old"})).status).toBe("completed");
-},30000);
+}, testLimitMs);
 afterAll(async()=>{await app?.close();await rm(dataDir,{recursive:true,force:true});});
 
 const garden:BlueprintBundle={id:"orchard",semver:"1.2.3-beta.1+review",title:"Orchard",description:"Fruit on each tree.",
@@ -98,7 +100,7 @@ test("offline Forge drafts typed fields, executable actions, hooks and bound pan
   expect(next.bundle.verbs[1].approvalPolicy).toBe("owner_confirm");
   expect((await api(b+path,"POST",{instruction},await player(b),403)).error.code).toBe("seat_forbidden");
   expect((await api(b+path,"POST",{instruction:"Add a field",bundle:{...garden,id:"other"}},owner,422)).error.code).toBe("schema_invalid");
-},20000);
+}, testLimitMs);
 
 test("Workshop Architect uses the branch RPH actor and compiles its proposal before returning the draft",async()=>{
   const provider="openai-compatible",modelId="local-architect";
@@ -119,7 +121,7 @@ test("Workshop Architect uses the branch RPH actor and compiles its proposal bef
   const model={id:modelId,name:"Local Architect",provider,baseUrl:endpoint.url.origin+"/v1",api:"openai-completions" as const,
     reasoning:false,input:["text" as const],contextWindow:128000,maxTokens:16000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
   models.setProvider({...native,getModels:()=>[model],getAllModels:()=>[model]});
-  await using server=await createRpeV5Server({dataDir:join(dataDir,"architect"),databaseUrl:"",port:0,ownerKey,
+  await using server=await createRpeV5Server({dataDir:join(dataDir,"architect"),databaseUrl: await createTestServerDatabaseUrl(),port:0,ownerKey,
     models:{models,chat:{provider,modelId}}});
   const {worldId}=await api("/worlds","POST",{starterId:"modern_slice_of_life"},owner,200,server.url);
   const path="/worlds/"+worldId+"/branches/main/workshop/blueprints/orchard/draft-change";
@@ -134,7 +136,7 @@ test("Workshop Architect uses the branch RPH actor and compiles its proposal bef
     expect(client.getSnapshot().actors).toContainEqual(expect.objectContaining({id:"workshop-architect",name:"Workshop Architect"}));
   } finally {await client.close();}
   expect((await api(path,"POST",ask,owner,422,server.url)).error.code).toBe("schema_invalid");
-},30000);
+}, testLimitMs);
 
 test("first install is one reversible receipt, followed by named field diffs, field overrides and immutable history",async()=>{
   const {b,scope,verb}=await start(),{sql}=app.pg;
@@ -171,7 +173,7 @@ test("first install is one reversible receipt, followed by named field diffs, fi
   const records=(asOfTurnSeq?:number)=>readBlueprintComponents(sql,{...scope,blueprintId:"orchard",asOfTurnSeq});
   expect((await records())[0].data).toEqual({appleCount:9,tree_note:"fall_harvest"});
   expect((await records(live.headSeq))[0].data).toEqual({appleCount:1,tree_note:"Ripe"});
-},20000);
+}, testLimitMs);
 
 test("attached books are discovered asynchronously, expose only metadata and import by selection",async()=>{
   const {scope}=await start();
@@ -188,7 +190,7 @@ test("attached books are discovered asynchronously, expose only metadata and imp
     expect(await api(path,"POST",{worldId:scope.worldId,lorebookIds:["harbor"]})).toMatchObject({importedCollections:1,articles:1});
     await api(path,"POST",{worldId:scope.worldId,lorebookIds:["absent"]},owner,404);
   } finally {await Promise.all(dirs.map(dir=>rm(dir,{recursive:true,force:true})));}
-},20000);
+}, testLimitMs);
 
 test("starters, mounted catalog, configuration, versioned views, guarded previews, Workshop and Upgrade",async()=>{
   expect((await api("/worlds/starters")).map((m:any)=>m.starterId).sort()).toEqual(["fantasy_town","modern_slice_of_life","mystery_manor"]);
@@ -254,7 +256,7 @@ test("starters, mounted catalog, configuration, versioned views, guarded preview
     lorebookIds:["manual"],lorebooks:[{id:"manual",name:"Repairs",entries:[{id:"hinge",content:"Oil the hinges."}]}]}))
     .toMatchObject({importedCollections:1,articles:1});
   expect(await api("/upgrade/crystallize-minds","POST",{worldId:scope.worldId})).toMatchObject({upgradedCast:0});
-},30000);
+}, testLimitMs);
 
 test("all host definitions and authenticated Blueprint audiences, actor identity and inspection verbs",async()=>{
   const {scope,config,verb}=await start();
@@ -281,7 +283,7 @@ test("all host definitions and authenticated Blueprint audiences, actor identity
     expect((await invoke("assistant","set_weather","shop")).dryRun).toBeTrue();
     expect((await invoke("gm","set_weather","shop")).receiptId).toBeString();
   } finally {await client.close();tools.release();}
-},20000);
+}, testLimitMs);
 
 test("MCP scoped discovery changes on mount, configuration and amendment, read-only calls never post",async()=>{
   const {w,scope,config}=await start();
@@ -351,7 +353,7 @@ test("MCP scoped discovery changes on mount, configuration and amendment, read-o
     expect(await api("/integrations/pending-requests")).toHaveLength(0);
   }
   expect((await fetch(url,{method:"DELETE",headers})).status).toBe(204);
-},20000);
+}, testLimitMs);
 
 test("Active training, traits and charter powers reach the right actor alongside their biography",async()=>{
   const {b,scope,config,verb}=await start();
@@ -375,7 +377,7 @@ test("Active training, traits and charter powers reach the right actor alongside
   expect(state.competence("character:marin")?.authorityGrants).toEqual([]);
   expect(await verb("gear-rules","swap_outfit",{entityId:"kit",outfitId:"work",storageEntityId:"wardrobe"}))
     .toMatchObject({output:{activeOutfitId:"work"}});
-},20000);
+}, testLimitMs);
 
 test("Cast life lands on metric waypoints, weather changes live Portal clarity and B1 settles a period once",async()=>{
   const {b,scope,config,verb}=await start(),{sql}=app.pg;
@@ -408,14 +410,14 @@ test("Cast life lands on metric waypoints, weather changes live Portal clarity a
   const routines=await readBlueprintComponents(sql,{...scope,blueprintId:"castlife",componentId:"routineAgenda"});
   expect(periods.map(p=>[p.schedule_id,p.entity_id])).toEqual([
     ...routines.map(r=>["castlife_hourly",r.entityId]),["weather_step","shop"]]);
-},20000);
+}, testLimitMs);
 
 test("speech through a closed door alerts a silent witness without granting access to the words",async()=>{
   const stake="I must catch anyone conspiring after closing.";
   const models=createRphModels(),gate=fauxProvider();
   models.setProvider(gate.provider);
   const {provider,id:modelId}=gate.getModel();
-  await using server=await createRpeV5Server({dataDir:join(dataDir,"door"),databaseUrl:"",port:0,ownerKey,
+  await using server=await createRpeV5Server({dataDir:join(dataDir,"door"),databaseUrl: await createTestServerDatabaseUrl(),port:0,ownerKey,
     models:{models,salience:{provider,modelId,instructions:await Bun.file("guidance/.prompts/salience-gate.md").text(),noMatch:"Unrelated"}}});
   expect(server.pg.pgVersion).toStartWith("17.");
   const request=(path:string,method="GET",body?:unknown,seat?:string)=>api(path,method,body,
@@ -478,7 +480,7 @@ test("speech through a closed door alerts a silent witness without granting acce
   const path=child+"/chronicle?afterTurnSeq=0&limit=1";
   expect((await request(path,"GET",undefined,"marin")).items[0].beats[0].proseLiteral).toBe(first.beats[0].proseLiteral);
   expect(JSON.stringify(await request(path,"GET",undefined,"jules"))).not.toContain(first.beats[0].proseLiteral);
-},20000);
+}, testLimitMs);
 
 test("B1 reaches the configured calendar day, pays once and puts the overdue rent in the debtor’s mind",async()=>{
   const {b,scope,config,verb}=await start(),{sql}=app.pg;
@@ -507,7 +509,7 @@ test("B1 reaches the configured calendar day, pays once and puts the overdue ren
     postedPeriods:[{flowId:"salary",periodKey:cal.output.nextPeriodKey}]});
   expect((await listTier1Slots(sql,{...scope,actorId:"kit"})).filter(s=>s.sourceBlueprintId==="economy"))
     .toMatchObject([{kind:"material_pressure",text:"Payment overdue"}]);
-},20000);
+}, testLimitMs);
 
 test("a guest budget fault rolls back prior hook writes, pauses the offender, preserves prose and resumes salience",async()=>{
   const {b,scope,verb,config}=await start(),{sql,connectionUrl}=app.pg;
@@ -545,4 +547,4 @@ test("a guest budget fault rolls back prior hook writes, pauses the offender, pr
   const slots=await listTier1Slots(sql,{...scope,actorId:"kit"});
   expect(slots.filter(s=>s.sourceBlueprintId==="garden")).toMatchObject([{kind:"material_pressure",text:"The crop is ready."}]);
   expect(slots.length).toBeLessThanOrEqual(12);
-},30000);
+}, testLimitMs);

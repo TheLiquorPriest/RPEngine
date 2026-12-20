@@ -8,6 +8,8 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json";
+import { packageIdentity, stageIdentity } from "./build-identity";
+import { scanRuntimeStage } from "./install-scan";
 
 const ROOT = resolve(import.meta.dir, "..");
 const DIST = join(ROOT, "dist");
@@ -105,9 +107,8 @@ async function checkPlugins() {
   }
 }
 
-async function buildId() {
-  if (!await exists(join(ROOT, ".git"))) return "unversioned";
-  const git = Bun.spawnSync(["git", "rev-parse", "--short=8", "HEAD"], { cwd: ROOT });
+function revision(...args: string[]) {
+  const git = Bun.spawnSync(["git", "rev-parse", ...args], { cwd: ROOT });
   if (git.exitCode !== 0) throw new Error(git.stderr.toString());
   return git.stdout.toString().trim();
 }
@@ -121,7 +122,7 @@ async function bundle(entry: string, outdir: string, name: string, id: string) {
     ...(entry === STUDIO && { files: { [join(ROOT,entry)]:(await readFile(join(ROOT,entry),"utf8"))
       .replace("./showcase/main.tsx","./shell/main.tsx") } }),
     // Keep main.ts the entrypoint so its import.meta.main guard stays intact.
-    ...(executable && { files: { [join(ROOT, entry)]: await readFile(join(ROOT, entry), "utf8") + workerExports } }),
+    ...(entry === MAIN && { files: { [join(ROOT, entry)]: await readFile(join(ROOT, entry), "utf8") + workerExports } }),
     jsx: { runtime: "automatic", importSource: "preact", development: false },
     define: {
       "process.env.LRE_BUILD_ID": JSON.stringify(id),
@@ -205,14 +206,21 @@ async function main(args: string[]) {
   for (const arg of args) if (!["--no-pages", "--require-app"].includes(arg)) throw new Error("unknown option " + arg);
   if (!Bun.semver.satisfies(Bun.version, pkg.engines.bun)) throw new Error("need Bun " + pkg.engines.bun);
   if (args.includes("--require-app") && !await exists(join(ROOT, MAIN))) throw new Error("missing " + MAIN);
-  const id = await buildId();
+  const commit = await exists(join(ROOT, ".git")) ? revision("HEAD") : null;
+  const id = commit ? revision("--short=8", commit) : "unversioned";
+  const proof = process.env.RPE_RELEASE_PROVENANCE;
+  const identity = proof === undefined ? undefined : await packageIdentity(ROOT, id, commit, proof);
   await checkPlugins();
   await mkdir(DIST, { recursive: true });
   await mkdir(STAGE); // Exclusive until exchange. A concurrent build must not remove this stage.
   let published = false;
   try {
     const out = join(STAGE, "output");
-    await assemble(out, id, !args.includes("--no-pages"));
+    const pages = !args.includes("--no-pages");
+    await assemble(out, id, pages);
+    if (identity) stageIdentity(out, identity);
+    const hits = scanRuntimeStage(out, pages);
+    if (hits.length) throw new Error(hits.map(hit => hit.what + " near " + hit.near).join("\n"));
     await mkdir(join(ROOT, ".scratch"), { recursive: true });
     const scratch = await mkdtemp(join(ROOT, ".scratch/dist-"));
     try {

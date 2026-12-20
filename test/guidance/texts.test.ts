@@ -43,6 +43,12 @@ function fields(value: unknown): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value));
 }
 
+test("the connection and persona probes have exactly five active guides", () => {
+  const probes = ["capabilities.md", "connection.md", "format.md", "lowball.md", "persona.md"];
+  exact("probes", probes);
+  for (const name of probes) document("probes/" + name);
+});
+
 test("each RPE tool has exactly one guide, and built-ins come from RPH", () => {
   expect(new Set(RPE_V5_TOOL_NAMES).size).toBe(28);
   exact(".tools", RPE_V5_TOOL_NAMES.map(name => name + ".md"));
@@ -388,8 +394,8 @@ function promptLines(source: ts.SourceFile) {
   return [...findings];
 }
 
-test("active kernel, macros, minds, pipeline, wiki, Blueprints and API have no embedded model prompts", async () => {
-  const active = inventory("src/{kernel,macros,minds,pipeline,wiki,blueprints,api}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", project);
+test("supervisor, kernel, macros, minds, pipeline, wiki, Blueprints, ingestion and API have no embedded model prompts", async () => {
+  const active = inventory("src/{supervisor,kernel,macros,minds,pipeline,wiki,blueprints,ingestion,api}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}", project);
   // A virtual source exercises the detector even on a branch awaiting its first
   // source merge. TypeScript 7 parses just these files, without a dependency walk.
   const config = resolve(project, "tsconfig.guidance.json");

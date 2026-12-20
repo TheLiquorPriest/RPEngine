@@ -25,6 +25,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
 import { withTestDatabase } from "./postgres";
+import { suiteWorkers } from "./limits";
 import { changedSince, GLOBAL_INPUTS, readRepo, readTimings, selectTests, type Pick } from "./select";
 import { TIMEOUT_MS, judge, readKnown, runAll, summarize, testFiles } from "../test-all";
 
@@ -97,13 +98,13 @@ function changedWorkers(cores: number): number {
 
 /** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), using the shared-host worker budget uniformly across all changed-test runs. */
 async function bunTest(label: string, files: readonly string[], extra: readonly string[]): Promise<Done> {
-  const workers = changedWorkers(availableParallelism());
   if (!files.length) throw new Error("No active test files");
+  const workers = Math.min(files.length, changedWorkers(availableParallelism()));
   const timings = existsSync(join(ROOT, TIMINGS)) ? [`--timings=${TIMINGS}`] : [];
   return withTestDatabase(true, database => exec(
     label,
     [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, ...timings, ...extra, ...files.map(f => "./" + f)],
-    { env: { ...database, RPE_TEST_LIMIT_MS: String(TIMEOUT_MS) } },
+    { env: { ...database, RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), RPE_TEST_PARALLEL: workers > 1 ? "1" : "0" } },
   ));
 }
 
@@ -120,7 +121,7 @@ function checks(): Promise<Done[]> {
 /** Every test file through the per-file runner, each in a process of its own as `bun run test` runs them, judged as the gate judges them (its known failures reported with their owners), with that run's summary. */
 async function suite(extra: readonly string[]): Promise<Done> {
   const started = performance.now();
-  const judged = judge(await runAll({ jobs: Math.max(1, availableParallelism() - 2), files: testFiles(ROOT), bun: extra }), { known: readKnown(ROOT) });
+  const judged = judge(await runAll({ jobs: suiteWorkers(availableParallelism()), files: testFiles(ROOT), bun: extra }), { known: readKnown(ROOT) });
   for (const line of summarize(judged)) console.log(line);
   return { label: `tests: every test file, each in a process of its own (${judged.run.first.length})`, ok: judged.ok, ms: performance.now() - started, out: "" };
 }
@@ -219,7 +220,8 @@ async function main(): Promise<boolean> {
       if (!files.length) throw new Error("No active test files");
       rmSync(join(ROOT, TIMINGS), { force: true });
       return (await withTestDatabase(true, env => exec("timings",
-        [bun, "test", `--timings=${TIMINGS}`, "--update-timings", ...files.map(f => "./" + f)], { env }))).ok;
+        [bun, "test", `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, "--update-timings", ...files.map(f => "./" + f)],
+        { env: { ...env, RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), RPE_TEST_PARALLEL: "0" } }))).ok;
     }
     case "release": {
       if (args.list) {
