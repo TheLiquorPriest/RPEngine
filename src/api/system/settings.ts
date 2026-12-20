@@ -1,0 +1,141 @@
+// API §§1.3, 11 and CORE §§1.2, 6.3. Index overrides by scope and key. Read
+// usage directly from the Pi call receipts captured with each take by Phase A.
+import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
+import { SETTINGS, checkSettingValue } from "rp-harness/helpers";
+import type { Sql } from "postgres";
+import { branchKey, id, invalid, page, slice, type Context, type Route } from "../server/wire";
+import { system } from "./schema";
+
+const natural = int({minimum:0});
+const positive = num({exclusiveMinimum:0});
+const collection = arr(unknown());
+function setting(key:string,label:string,value:unknown,schema:Schema<unknown>,unit?:string) {
+  return {key,label,default:value,section:key.split(".")[0],unit,schema,validator:compile(schema)};
+}
+const registry = [
+  setting("ui.reading.font","Reading font","serif",str({minLength:1})),
+  setting("ui.reading.fontSize","Text size",18,positive,"px"),
+  setting("ui.reading.lineHeight","Line spacing",1.6,positive),
+  setting("ui.reading.measure","Line width",68,positive,"ch"),
+  setting("ui.reading.dialogueIntensity","Dialogue color strength",1,num({minimum:0,maximum:1})),
+  setting("ui.reading.theme","Reading theme","system",oneOf(["light","dark","system"])),
+  setting("ui.reading.speakerColors","Speaker colors",true,bool()),
+  setting("ui.presentationRules","Display transforms",[],collection),
+  setting("ui.composerSnippets","Composer snippets",[],collection),
+  setting("turn.pacing","Reply pacing","reply_first_stream_early",oneOf(["reply_first_stream_early","full_table_before_release"])),
+  setting("turn.autoMendOnFault","Mend interrupted turns",false,bool()),
+  setting("story.from","Story source","everyone",oneOf(["everyone","replies"])),
+  setting("story.newest","Newest input","normal",oneOf(["normal","directive","leave_out"])),
+
+  setting("retention.keepBackups","Backups to retain",6,int({minimum:1}),"backups"),
+  setting("retention.days","Keep expired sessions and older backups for",30,natural,"days"),
+  ...SETTINGS.map(def=>({
+    ...def,key:"rph."+def.key,label:def.name ?? def.key,section:def.key.startsWith("calls.")?"retry":"rph",
+    validator:{check:(value:unknown)=>value!==undefined && checkSettingValue(def,value as typeof def.default).ok},
+  })),
+];
+const byKey = Object.fromEntries(registry.map(s=>[s.key,s]));
+const scope = {scope:opt(oneOf(["global","world","branch"])),worldId:opt(id),branchId:opt(id)};
+type Scope = {scope?:string;worldId?:string;branchId?:string};
+function address(q:Scope) {
+  const scope = q.scope ?? (q.branchId ? "branch" : q.worldId ? "world" : "global");
+  if (scope!=="global" && !q.worldId || scope==="branch" && !q.branchId) invalid();
+  const w = scope==="global" ? "" : q.worldId!,b = scope==="branch" ? branchKey(w,q.branchId!) : "";
+  return {scope,w,b};
+}
+export async function readSystemSettings(sql:Sql,q:Scope,keys:string[]) {
+  if (keys.some(key=>!Object.hasOwn(byKey,key))) invalid("Choose a listed setting.");
+  const {scope,w,b} = address(q);
+  const rows = await sql`select distinct on (key) key,scope,value from rpe_v5.rpe_system_setting
+    where (scope,world_id,branch_id) in (('global','',''),('world',${w},''),('branch',${w},${b}))
+      and key=any(${keys}::text[])
+    order by key,case scope when 'branch' then 0 when 'world' then 1 else 2 end limit ${keys.length}`;
+  const values = Object.fromEntries(keys.map(k=>[k,byKey[k].default]));
+  for (const r of rows) values[r.key] = r.value;
+  const sources = Object.fromEntries(rows.map(r=>[r.key,r.scope]));
+  return {scope,values,sources};
+}
+const yes = union([bool(),oneOf(["true","false"])]);
+const get = obj({...scope,q:opt(str()),changed:opt(yes)});
+const put = obj({...scope,key:opt(str()),value:opt(unknown()),values:opt(map(unknown())),resetToDefault:opt(union([bool(),arr(str())]))});
+async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean}) {
+  const {scope,values,sources} = await readSystemSettings(c.sql,q,Object.keys(byKey));
+  const items = registry.filter(s=>!q.q || (s.key+" "+s.label+" "+s.section+("about" in s ? " "+s.about : "")).toLowerCase().includes(q.q.toLowerCase()))
+    .map(({validator,...s})=>({...s,value:values[s.key],source:sources[s.key] ?? "default",
+      changed:JSON.stringify(values[s.key])!==JSON.stringify(s.default)}))
+    .filter(s=>String(q.changed)!=="true" || s.changed);
+  return {scope,items};
+}
+const range = union([natural,str({pattern:"^[0-9]+$"})]);
+export const settingsRoutes:Route[] = [
+  system("GET","/settings",get,search),
+  system("GET","/settings/registry",get,search),
+  system("GET","/settings/values",obj({...scope,keys:opt(str()),key:opt(str())}),async ({sql},q)=>{
+    const keys = (q.keys ?? q.key ?? "").split(",").filter(Boolean);
+    if (!keys.length) invalid("Choose the settings to read.");
+    return await readSystemSettings(sql,q,keys);
+  }),
+  system("PUT","/settings/values",put,async ({sql},q)=>{
+    const {scope,w,b} = address(q);
+    const pairs = q.key ? [[q.key,q.value] as const] : Object.entries(q.values ?? {});
+    const resets = q.resetToDefault===true ? pairs.map(([key])=>key) : q.resetToDefault || [];
+    const keys = [...new Set([...resets,...pairs.map(([key])=>key)])];
+    if (!keys.length || q.key && q.values || keys.some(k=>!Object.hasOwn(byKey,k))) invalid();
+    await sql.begin(async tx=>{
+      for (const [key,value] of pairs) {
+        if (resets.includes(key)) continue;
+        if (!byKey[key].validator.check(value)) invalid();
+        await tx`insert into rpe_v5.rpe_system_setting values(${scope},${w},${b},${key},${JSON.stringify(value)}::text::jsonb)
+          on conflict(scope,world_id,branch_id,key) do update set value=excluded.value`;
+      }
+      if (resets.length) await tx`delete from rpe_v5.rpe_system_setting where scope=${scope} and world_id=${w}
+        and branch_id=${b} and key=any(${resets}::text[])`;
+    });
+    return await readSystemSettings(sql,q,keys);
+  }),
+  system("GET","/usage",obj({worldId:opt(id),seatRole:opt(str()),connectionId:opt(str()),modelId:opt(str()),
+    from:opt(range),to:opt(range),limit:page.limit,cursor:page.cursor}),async ({sql},q)=>{
+    const end = Number(q.to ?? Date.now()+1),start = Number(q.from ?? end-30*86400000),limit = q.limit ?? 50;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start) invalid();
+    const rows = await sql`with calls as (
+      select to_char(to_timestamp(k.created_at/1000.0) at time zone 'UTC','YYYY-MM-DD') as day,k.world_id,
+        coalesce(c->>'seatRole',c->>'seatId') seat,coalesce(c->>'connectionId',c->>'provider') conn,c->>'modelId' model,
+        coalesce(c->>'transport'='acp' or c->>'driver'='acp' or c->>'provider'='antigravity',false) acp,
+        c,coalesce(c->'usage',c) u
+      from rpe_v5.rpe_chronicle_take k cross join lateral jsonb_array_elements(k.provenance->'calls') c
+      where k.provenance ? 'calls' and k.created_at>=${start} and k.created_at<${end}
+        ${q.worldId ? sql`and k.world_id=${q.worldId}` : sql``}
+    ), grouped as (
+      select day,world_id as "worldId",seat as "seatRole",conn as "connectionId",model as "modelId",
+        case when acp then 'Tracked in Antigravity' else 'direct' end lane,
+        count(*)::int calls,sum((c->>'weightedTokens')::float8) as "weightedTokens",
+        sum(coalesce(u->>'input',u->>'inputTokens')::float8) as input,
+        sum(coalesce(u->>'output',u->>'outputTokens')::float8) as output,
+        sum(coalesce(u->>'cacheRead',u->>'cacheReadTokens')::float8) as "cacheRead",
+        sum(coalesce(u->>'cacheWrite',u->>'cacheWriteTokens')::float8) as "cacheWrite",
+        sum(coalesce(u->>'reasoning',u->>'reasoningTokens')::float8) as reasoning,
+        case when not acp then sum(coalesce(c->>'costUsd',u#>>'{cost,total}',u->>'costUsd')::float8) end as "costUsd",
+        avg((c->>'cacheHitRatio')::float8)*100 as "cacheHitPercent",
+        jsonb_build_array(
+          avg((c#>>'{breakdown,0,cacheHitRatio}')::float8)*100,
+          avg((c#>>'{breakdown,1,cacheHitRatio}')::float8)*100,
+          avg((c#>>'{breakdown,2,cacheHitRatio}')::float8)*100,
+          avg((c#>>'{breakdown,3,cacheHitRatio}')::float8)*100) as "zoneCacheHitPercent",
+        jsonb_build_array(
+          sum((c#>>'{breakdown,0,estimatedTokens}')::float8),
+          sum((c#>>'{breakdown,1,estimatedTokens}')::float8),
+          sum((c#>>'{breakdown,2,estimatedTokens}')::float8),
+          sum((c#>>'{breakdown,3,estimatedTokens}')::float8)) as "zoneEstimatedTokens",
+        count(*) filter(where c->>'source'='providerBilled')::int as "billedCalls",
+        count(*) filter(where c->>'source'='estimated')::int as "estimatedCalls",
+        jsonb_build_array(day,world_id,seat,conn,model,acp)::text as position
+      from calls where true
+        ${q.seatRole ? sql`and seat=${q.seatRole}` : sql``}
+        ${q.connectionId ? sql`and conn=${q.connectionId}` : sql``}
+        ${q.modelId ? sql`and model=${q.modelId}` : sql``}
+      group by day,world_id,seat,conn,model,acp)
+      select * from grouped ${q.cursor ? sql`where position<${q.cursor}` : sql``}
+      order by position desc limit ${limit+1}`;
+    return slice(rows,limit,r=>r.position,0,"r1");
+  }),
+];
