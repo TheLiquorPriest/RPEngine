@@ -69,7 +69,7 @@ function Outline({ draft }: { draft?: CampfireScene["draft"] }) {
 function TrialCard({ trial }: { trial: NonNullable<SceneLine["trial"]> }) {
   return <div class="st-trial row"><strong>Trial · {human(trial.notation)}</strong>
     {trial.modifiers.map(m => <span>{human(m)}</span>)}<strong>{trial.total}</strong>
-    <span class="pill">{human(trial.outcome)}</span></div>;
+    {trial.outcome !== String(trial.total) && <span class="pill">{human(trial.outcome)}</span>}</div>;
 }
 
 function Dialogue({ line, viewer, color, canvas }: { canvas: string; line: SceneLine; viewer?: Perspective; color?: string }) {
@@ -86,7 +86,7 @@ function Dialogue({ line, viewer, color, canvas }: { canvas: string; line: Scene
     {!viewer && line.turnSeq != null && line.beatIndex != null ?
       <button class="st-prose st-speech" title="Inspect what each character heard"
         onClick={() => go("epistemics", line.turnSeq + ":" + line.beatIndex)}>{human(line.text, "Inspect beat")}</button> :
-      <p class="st-prose">{human(line.text, "")}</p>}
+      line.text !== line.trial?.notation && <p class="st-prose">{human(line.text, "")}</p>}
   </article>;
 }
 function released(turn: Turn, cast: readonly Person[]): SceneLine[] {

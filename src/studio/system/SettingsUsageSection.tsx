@@ -88,7 +88,7 @@ export function SettingsSection({ client, story }: SectionProps) {
 export type Usage = {
   day: string; worldId: string; worldTitle?: string; seatRole: string; connectionId: string; modelId: string;
   lane: string; calls: number; weightedTokens?: number; costUsd?: number; cacheHitPercent?: number;
-  zoneHitPercent?: (number | null)[]; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
+  zoneCacheHitPercent?: (number | null)[]; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
 };
 const raw = { input: "Input", cacheRead: "Cache Read", cacheWrite: "Cache Write", output: "Output", reasoning: "Reasoning" };
 const metric = (value?: number | null) => value == null ? "—" : count(value);
@@ -104,7 +104,7 @@ function Ledger({ row }: { row: Usage }) {
         {row.costUsd != null && <small>{row.costUsd.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6})}</small>}
       </td>
       <td>{row.cacheHitPercent == null ? "Not measured" : metric(row.cacheHitPercent) + "%"}
-        {row.zoneHitPercent?.map((value,i) => <p>Zone {i} · {value == null ? "—" : metric(value) + "%"}</p>)}</td>
+        {row.zoneCacheHitPercent?.map((value,i) => <p>Zone {i} · {value == null ? "—" : metric(value) + "%"}</p>)}</td>
     </>}
   </tr>;
 }

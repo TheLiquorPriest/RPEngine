@@ -89,7 +89,7 @@ function History({ scope, http, path, id, done }: {
     <Badges active={run.activePlay} forged={run.forgedSovereignty} />
     <h3>History · {run.step} of {run.totalSteps}</h3>
     <progress class="epoch-dial" max={run.totalSteps} value={run.step} />
-    <p role="status">{words(run.status, "Epoch")} · Reserves {run.state.reserves} · Trust {run.state.trust}</p>
+    <p role="status">{words(run.status, "Epoch").replace(/^./, c => c.toUpperCase())} · Reserves {run.state.reserves} · Trust {run.state.trust}</p>
     {read.error && <ReadStatus {...read} label="Live progress" />}
     {(action.error || pause.error) && <p role="alert">{explain(action.error ?? pause.error)}</p>}
     {run.status === "interrupted" && interrupt && <article class="workshop-sheet stack inflection">

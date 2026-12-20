@@ -107,6 +107,10 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     switch (path) {
       case "/worlds": return json([{worldId:"harbor", title:"The windward crossing"}]);
       case "/worlds/harbor/branches": return json([{branchId:"winter", label:"Winter crossing", disposition:"live"}]);
+      case "/connections/tts/synthesize": return new Response(Buffer.from(
+        "UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSAAAABAQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eXw==", "base64"), {
+        headers: { "content-type": "audio/wav", "x-cache": "hit" },
+      });
       case "/connections": return json(connections);
       case "/connections/tern/models":
         if (params.has("cursor")) return json({models:[{modelId:"Swan",name:"Swan",source:"provider",
@@ -130,7 +134,8 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
         return json({grantId:uuid,token:"private-fixture"});
       case "/integrations/mcp-grants/" + uuid: grant = undefined; return json({grantId:uuid});
       case "/integrations/pending-requests": return json(approved ? [] : [{requestId:uuid, sourceLabel:"Map editor",
-        wordedPreview:"Move the mooring to the west bank.", beforeAfterDiff:[{ field:"home_port",before:"East",after:"West" }]}]);
+        worldId:"harbor", branchId:"harbor:winter", branchLabel:"Winter crossing",
+        wordedPreview:"Send a new turn in winter.", beforeAfterDiff:[{ field:"home_port",before:"East",after:"West" }]}]);
       case "/integrations/pending-requests/" + uuid + "/approve": approved = true; return json({status:"approved"});
       case "/agents": return json({items:names.map((name,i) => ({ role:name.toLowerCase().replaceAll(" ","-"), name, enabled:true,
         tier:i<7?"company":"story",desk:i<7?"write_all":"read_only",layer:"shipped",promptTokens:9893,toolTokens:2557,
@@ -168,7 +173,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
         return json({values:{[settings.key]:settings.value},sources:{}});
       case "/usage": return page(["direct","Tracked in Antigravity"].map(lane => ({lane,worldId:uuid,worldTitle:"Windward",
         seatRole:"workshop_architect",modelId:"Tern",day:"2026-10-09",calls:4,weightedTokens:12450,cacheHitPercent:84,
-        zoneHitPercent:[100,88,64,2],input:9893,cacheRead:128,cacheWrite:46,output:2557,reasoning:125})));
+        zoneCacheHitPercent:[100,88,64,2],input:9893,cacheRead:128,cacheWrite:46,output:2557,reasoning:125})));
       case "/status": return json({storage:{mode:"local"}});
       case "/storage": return json({healthy:true,pgVersion:"17",pgvector:{enabled:true},byteSize:54321000,
         categories:[{category:"turns",count:23000,bytes:1300000,oldest:at}]});
@@ -387,7 +392,14 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await input("input[name=output]", "7");
     await click("Use model and rates");
     expect(writes.at(-1)?.body).toEqual({modelId:"Tern",prices:{Tern:{output:7}}});
+    await click("Voice / TTS Provider");
+    await input("details[open] textarea[rows='3']", "Read the ferry schedule.");
+    await click("Synthesize speech");
+    await has("Reused saved audio.");
+    await wait("document.querySelector('audio')?.src.startsWith('blob:')");
+    await wait("document.querySelector('audio').duration===32/8000");
     await route("integrations", "Before · East");
+    await has("Send a new turn in Winter crossing.");
     await has("Pending External Requests");
     await has("Before · East");
     await has("After · West");
@@ -453,7 +465,11 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await has("New Shipped");
     await click("Auto-Merge Clean");
     await has("Both versions changed near line 1");
-    await input(".sys-card textarea","A cold late morning at the quay.");
+    await click("Use shipped");
+    await wait("document.querySelector('.cm-content').innerText.includes('Late morning')");
+    await evaluate("document.querySelector('.cm-content').focus();document.execCommand('selectAll')");
+    await send("Input.insertText", { text:"A cold late morning at the quay." });
+    await frame();
     await click("Apply Merged");
     await has("No updates match");
     expect(writes.at(-1)?.body).toMatchObject({action:"apply_merged",expectedRevision:"first",content:"A cold late morning at the quay."});

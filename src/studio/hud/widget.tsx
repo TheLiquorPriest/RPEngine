@@ -2,7 +2,8 @@
 // and the in-page widget. The drawer owns its activation handle.
 import { render } from "preact";
 import { useState } from "preact/hooks";
-import { hudFeed, spindleClient, surface, useFeed, useMode, type HudFeed, type SpindleContext } from "./client";
+import { useMode } from "../tokens";
+import { hudFeed, spindleClient, surface, useFeed, type HudFeed, type SpindleContext } from "./client";
 import { settlement, StudioLink } from "./HudApp";
 
 export function Widget({ feed, toggle }: { feed: HudFeed; toggle: () => Promise<void> }) {

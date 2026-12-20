@@ -52,7 +52,10 @@ function Identity({ subject, person, world }: { subject: Subject; person?: Perso
       {ensemble && world.ensembleGroupId && <button disabled={busy} onClick={promote}>Promote Ensemble → Principal</button>}
       {world.understudyMode != null && <label>Understudy Mode<select disabled={busy} value={world.understudyMode}
         onChange={e => void configure({ understudyMode: e.currentTarget.value })}>
-        {["off","mind","spirit","free"].map(mode => <option value={mode}>{title(mode)}</option>)}
+        <option value="off">Off</option>
+        <option value="spirit">Protect Intent</option>
+        <option value="mind">Full Takeover</option>
+        {world.understudyMode === "free" && <option value="free">Delegated play</option>}
       </select></label>}
       <label>Speaker Dialogue Color<input type="color" disabled={busy} value={person?.speakerColor}
         onChange={e => void configure({ speakerColor: e.currentTarget.value })} /></label>
@@ -91,7 +94,7 @@ function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
   const { tier3, competence } = now;
   return <div class="st-split">
     <section class="stack">
-      <h3>Geological Self</h3>
+      <h3>Core Convictions &amp; Self</h3>
       <p class="st-prose">{[tier3?.ideal, tier3?.voiceFingerprint, ...tier3?.coreConvictions ?? [],
         ...tier3?.scarsAndTraumas ?? [], ...tier3?.instinctiveReflexes ?? []].filter(Boolean).map(t => human(t)).join(" · ") ||
           "This character has no recorded convictions yet."}</p>
@@ -180,7 +183,7 @@ function Desk({ root }: { root: string }) {
   }
   if (!read.data) return <Status read={read} label="Private notes" />;
   return <article class="st-panel stack">
-    <h3>Private Desk (D49)</h3><small>Unsent letters &amp; journals · Private to this character</small>
+    <h3>Private Desk</h3><small>Unsent letters &amp; journals · Private to this character</small>
     <div class="row">
       {read.data.items.map(note => <button disabled={!!draft} aria-pressed={file === note.docPath}
         onClick={() => select(note.docPath)}>{human(note.docPath,"Private note")} · {note.bytes} bytes</button>)}
@@ -209,7 +212,7 @@ function Memories({ subject, timeline, navigation }: { subject: Subject; timelin
       title(m.retention) === filter || title(m.provenance.fidelityState) === filter));
   return <section class="stack">
     <small>Key lived experiences that shaped them, linked to source receipts</small>
-    <Segments items={["Timeline", "Private Desk (D49)"]} current={tab} change={see} />
+    <Segments items={["Timeline", "Private Desk"]} current={tab} change={see} />
     {tab === "Timeline" ? <>
       <input type="search" placeholder="Search this page of memories" aria-label="Search memories" value={q} onInput={e => find(e.currentTarget.value)} />
       <Segments items={["All","Core","Scar","Oath","Secret","Vivid","Faded","Warped","Imported","Pending Reflection"]}

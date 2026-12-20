@@ -51,6 +51,7 @@ function Comparison({ left, right, path, http, close }: {
 
 interface Pack { moduleId: string; label: string; enabled: boolean; estimatedTokens: number }
 function CreatePack({ base, http, done, close }: { base: string; http: Http; done(): void; close(): void }) {
+  const [gravity, setGravity] = useState("0.5");
   const shelves = useRead(signal => http.get<{ title: string; collectionId: string }[]>(
     base + "/wiki/collections?limit=200", signal), [base]);
   const rules = useRead(signal => http.get<KeysetPageReply<Blueprint>>(base + "/blueprints", signal), [base]);
@@ -66,7 +67,7 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
           await http.write(base + "/branch-modules", {
             collectionId: f.get("collection"), label: f.get("label"), toneOverlay: { tone: f.get("tone") },
             blueprintActivation: blueprint ? { [blueprint]: true } : undefined,
-            sovereigntyPreset: { master: Number(f.get("gravity")) },
+            sovereigntyPreset: { master: Number(gravity) },
           });
           done();
         });
@@ -80,7 +81,7 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
           <option value="">No change</option>
           {rules.data.items.map(b => <option value={b.blueprintId}>{words(b.title, "World rule")}</option>)}
         </select></label> : <ReadStatus {...rules} label="Blueprints" />}
-        <label class="stack">Sovereignty preset<select name="gravity" value="0.5">
+        <label class="stack">Sovereignty preset<select name="gravity" value={gravity} onChange={e => setGravity(e.currentTarget.value)}>
           <option value="0">Cold World</option><option value="0.5">Plausible Drama</option><option value="1">Story First</option>
         </select></label>
         {save.error && <p role="alert">{explain(save.error)}</p>}

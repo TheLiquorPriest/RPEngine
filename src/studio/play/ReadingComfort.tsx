@@ -6,26 +6,27 @@ import { useAction } from "../workshop/state";
 import type { Ink, Mode } from "../tokens";
 
 export interface Reading {
-  font: "editorial" | "ui" | "dyslexia";
+  font: "editorial" | "serif" | "ui" | "dyslexia";
   size: number;
   leading: number;
   measure: number;
   ink: Ink;
   portraits: boolean;
-  mode: Mode | "world";
+  mode: Mode | "world" | "system";
   presentation: { parchment: boolean; redactions: boolean };
 }
-export interface Snippet { label: string; text: string }
+export interface Snippet { id: string; label: string; text: string }
 export type Settings = Record<string, unknown>;
 export const initialReading: Reading = {
-  font: "editorial", size: 17, leading: 1.72, measure: 68, ink: "subtle", mode: "world",
-  portraits: false, presentation: { parchment: false, redactions: false },
+  font: "editorial", size: 16, leading: 1.65, measure: 66, ink: "subtle", mode: "world",
+  portraits: true, presentation: { parchment: true, redactions: true },
 };
 
+// Keep the comfortable slider range while preserving wider values saved in System.
 const sliders = [
-  ["size", "Font size", 14, 24, 1, "px"],
-  ["leading", "Line height", 1.45, 2, 0.01, ""],
-  ["measure", "Measure", 58, 80, 1, "ch"],
+  { key: "size", label: "Font size", min: 14, max: 24, step: 1, unit: "px", bounds: [13, 24] },
+  { key: "leading", label: "Line height", min: 1.45, max: 2, step: 0.01, unit: "", bounds: [1.2, 2.2] },
+  { key: "measure", label: "Measure", min: 58, max: 80, step: 1, unit: "ch", bounds: [52, 82] },
 ] as const;
 
 export function readComfort(values: Settings): Reading {
@@ -34,16 +35,18 @@ export function readComfort(values: Settings): Reading {
     const value = values["ui.reading." + key] as T;
     return options.includes(value) ? value : fallback;
   };
-  for (const [key, , min, max] of sliders) {
+  for (const { key, bounds: [min, max] } of sliders) {
     const n = values["ui.reading." + key];
     if (typeof n === "number" && n >= min && n <= max) reading[key] = n;
   }
-  reading.font = pick("font", ["editorial", "ui", "dyslexia"], reading.font);
+  reading.font = pick("font", ["editorial", "serif", "ui", "dyslexia"], reading.font);
   reading.ink = pick("ink", ["off", "subtle", "vivid"], reading.ink);
-  reading.mode = pick("mode", ["world", "light", "dark"], reading.mode);
-  reading.portraits = values["ui.reading.portraits"] === true;
+  reading.mode = pick("mode", ["world", "light", "dark", "system"], reading.mode);
+  const portraits = values["ui.reading.portraits"];
+  if (typeof portraits === "boolean") reading.portraits = portraits;
   const rules = values["ui.presentationRules"] as Partial<Reading["presentation"]> | undefined;
-  reading.presentation = { parchment: rules?.parchment === true, redactions: rules?.redactions === true };
+  if (typeof rules?.parchment === "boolean" && typeof rules.redactions === "boolean")
+    reading.presentation = { parchment: rules.parchment, redactions: rules.redactions };
   return reading;
 }
 
@@ -64,18 +67,18 @@ export function ReadingComfort({ reading, save, close }: {
       });
     }}>
       <label>Font family<select value={draft.font} onChange={e => change("font", e.currentTarget.value as Reading["font"])}>
-        <option value="editorial">Editorial Serif</option><option value="ui">Clean Sans</option>
+        <option value="editorial">Editorial Serif</option><option value="serif">Classic Serif</option><option value="ui">Clean Sans</option>
         <option value="dyslexia">Dyslexia-Friendly</option>
       </select></label>
-      {sliders.map(([key, label, min, max, step, unit]) =>
+      {sliders.map(({ key, label, min, max, step, unit }) =>
         <label key={key}>{label} · {draft[key]}{unit}
-          <input type="range" min={min} max={max} step={step} value={draft[key]} onInput={e => change(key, e.currentTarget.valueAsNumber)} />
+          <input type="range" min={Math.min(min, reading[key])} max={Math.max(max, reading[key])} step={step} value={draft[key]} onInput={e => change(key, e.currentTarget.valueAsNumber)} />
         </label>)}
       <label>Dialogue color<select value={draft.ink} onChange={e => change("ink", e.currentTarget.value as Ink)}>
         <option value="off">Off</option><option value="subtle">Subtle</option><option value="vivid">Vivid</option>
       </select></label>
-      <label>Surface Voice<select value={draft.mode} onChange={e => change("mode", e.currentTarget.value as Reading["mode"])}>
-        <option value="world">Follow world</option><option value="light">Light</option><option value="dark">Dark</option>
+      <label>Color mode<select value={draft.mode} onChange={e => change("mode", e.currentTarget.value as Reading["mode"])}>
+        <option value="world">Follow world</option><option value="light">Light</option><option value="dark">Dark</option><option value="system">Follow system</option>
       </select></label>
       <label class="row"><input type="checkbox" checked={draft.portraits}
         onChange={e => change("portraits", e.currentTarget.checked)} />Speaker portraits</label>

@@ -5,18 +5,19 @@ import type { CatalogClient } from "rp-harness/client";
 import { ShowcaseApp } from "../showcase/ShowcaseApp";
 import { Dialog } from "../components";
 import { FirstRunOnboarding, TableJoinScreen, WorldLibrary, type World, type Branch } from "../library";
-import { PlayPosture, type ChroniclePage } from "../play";
+import type { CampfireScene } from "../stage/client";
+import { createHttpPlayClient, PlayPosture, type ChroniclePage } from "../play";
 import { restoreAnchor, saveAnchor } from "../play/window";
 import { createHttpStageClient, StagePosture, type StageClient } from "../stage";
 import { LivingWikiPosture } from "../wiki";
-import { WorkshopPosture } from "../workshop";
+import { SculptingChat, WorkshopPosture } from "../workshop";
 import { AssistantDesk, AssistantDrawer } from "../assistant";
 import { SystemPosture } from "../system";
 import { createHudClient, HudApp, hudFeed } from "../hud";
 import "../hud/hud.css";
 import { createHttpUpgradeClient, UpgradeCard, type BookSelection } from "../upgrade";
 import { ReadStatus, useRead } from "../workshop/state";
-import { SignInRequired, studioRequests, words } from "../workshop/http";
+import { StudioError, SignInRequired, studioRequests, words } from "../workshop/http";
 import { Omnibar, Shortcuts } from "./Omnibar";
 import { headers, transport, type Transport, type Identity } from "./transport";
 import "./shell.css";
@@ -28,7 +29,7 @@ const http=studioRequests("");
 interface Session { sessionId:string;principalKind:"owner"|"seat_player";worldId?:string;branchId?:string;seatId?:string;csrfToken:string }
 type Seat={id:string;name:string};
 type Modal="peek"|"search"|"find"|"keys"|"more"|"seats"|"branches"|"assistant";
-type WindowPage=ChroniclePage & {viewerSeatId?:string};
+type WindowPage=ChroniclePage & {viewerSeatId?:string;rphSessionId?:string;scene?:CampfireScene};
 function parts(hash:string) {
   try {return hash.slice(2).split("?")[0].split("/").map(decodeURIComponent);}
   catch {return [];}
@@ -151,6 +152,7 @@ function useLiveStory(base:string,identity:Identity,catalog:CatalogClient|undefi
   const key=JSON.stringify([base,identity.seatId,identity.down]);
   const [state,set]=useState<{key:string;page?:WindowPage;initial?:WindowPage;error?:unknown}>();
   const primed=useRef("");
+  const reload=useRef<()=>void>(undefined);
   useEffect(()=>{
     if (!base) return;
     const controller=new AbortController(),{signal}=controller;
@@ -176,12 +178,13 @@ function useLiveStory(base:string,identity:Identity,catalog:CatalogClient|undefi
       })().catch(error=>{ if (!signal.aborted) set(old=>old?.key===key && old.page ? old : {key,error}); })
         .finally(()=>{reading=false;});
     }
+    reload.current=refresh;
     const detach=catalog?.subscribe(refresh);
     if (!catalog || primed.current!==key) refresh();
     document.addEventListener("visibilitychange",refresh,{signal});
-    return ()=>{controller.abort();detach?.();};
+    return ()=>{controller.abort();detach?.();reload.current=undefined;};
   },[key,catalog]);
-  return state?.key===key ? state : undefined;
+  return state?.key===key ? {...state,refresh:()=>reload.current?.()} : undefined;
 }
 function Home({session}:{session:Session}) {
   const first=useRead(signal=>http.get<World[]>("/worlds?limit=1",signal),[]);
@@ -216,13 +219,16 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const [preview,step]=useState<{home:string;seat:Seat;from:string}>();
   const seat=preview?.home===home ? preview.seat : undefined;
   const restricted=player || !!seat;
-  const section=restricted && area!=="wiki" ? "play" : story ? area || "play" : root;
-  const gm=section==="stage" || section==="workshop";
-  const veilOpen=!restricted && (gm || !!home && lifted===home);
-  const identity:Identity={csrfToken:session.csrfToken,down:!!home && !veilOpen,seatId:session.seatId ?? seat?.id};
-  // The owner’s private Desk uses its own sessions. Story reads keep their POV.
-  const desk=!restricted && (modal==="assistant" || section==="assistant");
-  const {catalog,status}=useCatalog(session,desk ? {...identity,down:false} : identity);
+  const destination=restricted && area!=="wiki" ? "play" : story ? area || "play" : root;
+  const gm=destination==="stage" || destination==="workshop";
+  const veilOpen=!restricted && !!home && lifted===home;
+  const needsPeek=!!home && gm && !restricted && !veilOpen;
+  const section=needsPeek ? "play" : destination;
+  const [persona,choosePersona]=useState<{home:string;id:string}>();
+  const selected=persona?.home===home ? persona.id : undefined;
+  const identity:Identity={csrfToken:session.csrfToken,down:!!home && !veilOpen,
+    seatId:session.seatId ?? seat?.id ?? (!veilOpen ? selected : undefined)};
+  const {catalog,status}=useCatalog(session,identity);
   const live=useLiveStory(base,identity,catalog,section==="play");
   const page=live?.page;
   const stage=useMemo<StageClient>(()=>({...createHttpStageClient(),
@@ -252,6 +258,10 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   }
   function exit() { step(undefined);go(preview?.from ?? home+"/play"); }
   function lower() { lift("");if(gm)go(home+"/play"); }
+  function keepDown() {
+    close();
+    if (needsPeek) { retain(undefined);location.replace(home+"/play"); }
+  }
   useEffect(()=>{
     if (!dropped || section!=="workshop" || !fileRoot.current) return;
     const host=fileRoot.current;
@@ -274,7 +284,8 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     if (player && hash.split("?")[0]!==home+"/play" && !hash.startsWith(home+"/wiki")) location.replace(home+"/play");
     if (section==="play") remember(home);
     if (home!==preview?.home) step(undefined);
-    if (home!==lifted) lift("");
+    if (home!==persona?.home) choosePersona(undefined);
+    lift(current=>current===home ? current : "");
     if (story && !restricted) try { localStorage.setItem("studio:"+session.sessionId,hash); } catch { /* Private browsing */ }
     window.scrollTo(0,0);
     close();
@@ -306,7 +317,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     window.addEventListener("keydown",keys);
     return ()=>window.removeEventListener("keydown",keys);
   },[home,modal,preview,restricted,section]);
-  const scope={worldId,branchId,seatId:identity.seatId ?? page?.viewerSeatId,principalKind:session.principalKind,veilOpen,onNavigate:go};
+  const scope={worldId,branchId,seatId:identity.seatId ?? selected ?? page?.viewerSeatId,principalKind:session.principalKind,veilOpen,onNavigate:go};
   useEffect(()=>{document.title=(home ? name+" · " : "")+"RPE Studio";},[home,name]);
   const readerKind=restricted ? "seat_player" : session.principalKind;
   const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,scope.seatId,veilOpen]);
@@ -321,6 +332,27 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const assistant={worldId:worldId || undefined,branchId:branchId || undefined,drafts:drafts.current,onNavigate:go};
   const openStage=(turn:number)=>{if(!restricted)go(home+"/stage/turns/"+turn);};
   const showPlay=section==="play";
+  const pov=useMemo(()=>createHttpPlayClient({...scope,veilOpen:false}),[home,scope.seatId,session.principalKind]);
+  const onStage=page?.scene?.onStage;
+  const needCast=showPlay && !!page && !onStage?.length;
+  const people=useRead(async signal=>{
+    if (!needCast) return;
+    const cast=await pov.get<{items:{entityId:string;canonicalName:string}[]}>("/cast?limit=100",signal);
+    return cast.items.map(a=>({seatId:a.entityId,name:a.canonicalName}));
+  },[pov,needCast]);
+  const personas=onStage?.length ? onStage.map(a=>({seatId:a.seatId,name:a.displayName})) : people.data;
+  const whispers=page?.scene?.lines.filter(line=>line.private && scope.seatId &&
+    line.participants?.some(p=>p.seatId===scope.seatId)).map(line=>({from:line.displayName,text:line.text}));
+  async function whisper(recipient:string,body:string) {
+    const name=recipient.toLocaleLowerCase();
+    const others=personas?.filter(p=>p.seatId!==scope.seatId) ?? [];
+    const exact=others.filter(p=>p.seatId===recipient || p.name.toLocaleLowerCase()===name);
+    const matches=exact.length ? exact : others.filter(p=>p.name.split(/\s+/)[0].toLocaleLowerCase()===name);
+    if (matches.length!==1) throw new StudioError({code:"schema_invalid",message:matches.length ?
+      'More than one person has that name. Use @"Full Name".' : "Choose someone else in this scene."});
+    await pov.write("/whispers",{recipientSeatId:matches[0].seatId,body});
+    live?.refresh();
+  }
   const prior=useRef<typeof scope|undefined>(undefined);
   if (showPlay && page) prior.current=scope;
   const reader=showPlay ? scope : prior.current;
@@ -360,13 +392,20 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     {showPlay && !live && <p role="status" class="wrap">Opening the story…</p>}
     {home && reader && (showPlay ? !!live && jumped===requested : visited===home && !restricted) &&
       <PlayPosture key={jump} {...reader} principalKind={readerKind} active={showPlay} surfaceVoice={world.data?.surfaceVoice}
+        personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !seat ? whisper : undefined}
+        onSeatChange={showPlay && !restricted ? id=>choosePersona({home,id}) : undefined}
         initialPage={showPlay && !restoreAnchor(anchorKey) ? live?.initial : undefined}
         live={showPlay && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,phaseB2Status:latest?.phaseB2Status}:undefined}
         onOpenStage={openStage} onOpenWiki={id=>go(home+"/wiki"+(id?"/"+enc(id):""))}/>}
     {section==="wiki" && home && <main class="wrap shell-page"><LivingWikiPosture {...scope} focusId={sub}/></main>}
     {section==="stage" && !restricted && home && <StagePosture client={stage} worldId={worldId} branchId={branchId} subRoute={sub} focusId={focus}
       onNavigate={(route,id)=>go(home+"/stage/"+route+(id?"/"+enc(id):""))} onStepIntoSeat={enter}/>}
-    {section==="workshop" && !restricted && home && <div ref={fileRoot} class="wrap shell-page"><WorkshopPosture {...scope} subRoute={sub} focusId={focus}/></div>}
+    {section==="workshop" && !restricted && home && <div ref={fileRoot} class="wrap shell-page">
+      <SculptingChat.Provider value={catalog && page?.rphSessionId ?
+        {catalog,sessionId:page.rphSessionId,drafts:drafts.current} : undefined}>
+        <WorkshopPosture {...scope} subRoute={sub} focusId={focus}/>
+      </SculptingChat.Provider>
+    </div>}
     {!restricted && <>
       {!root && <Home session={session}/>}
       {root==="start" && <FirstRunOnboarding onNavigate={go}/>}
@@ -376,9 +415,9 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
         system && <SystemPosture section={w} onNavigate={go} catalog={catalog}/>}
       {modal==="assistant" && (catalog ? <AssistantDrawer {...assistant} catalog={catalog} onClose={close}/> :
         <Dialog title="Assistant" close={close}>Connecting…</Dialog>)}
-      {modal==="peek" && <Dialog title="Peek Behind the Curtain" close={close}>
+      {(needsPeek || modal==="peek") && <Dialog title="Peek Behind the Curtain" close={keepDown}>
         <p>Reveal hidden agendas, objective receipts, and future horizons for this session?</p>
-        <div class="row"><button onClick={close}>Keep Veil down</button>
+        <div class="row"><button onClick={keepDown}>Keep Veil down</button>
           <button class="primary" onClick={()=>{lift(home);close();}}>Lift the curtain</button></div></Dialog>}
       {modal==="seats" && <Dialog title="Step Into Seat" close={close}>
         {!cast.data ? <ReadStatus {...cast} label="Cast"/> : !cast.data.length ? <p>No characters yet.</p> :

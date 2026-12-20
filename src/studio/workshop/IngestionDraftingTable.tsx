@@ -1,16 +1,15 @@
 // UX §§7.1, 7.3, 10–12 and API §9. Only the explicit start/resume verbs
 // authorize excavation. The table observes durable jobs independently of the
 // long terminal request, so pause and cancel never queue behind excavation.
-import { createContext, type ComponentChildren } from "preact";
+import { createContext } from "preact";
 import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { RPH_UI_CSS, RphChat, type RphChatMountOptions } from "rp-harness/ui";
+import { ArchitectChat } from "./SculptingChat";
 import type { KeysetPageReply } from "../../kernel/types";
 import { enc, home, query, worldPath, type StudioScope } from "../wiki/reader";
 import { explain, studioRequests, words } from "./http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "./state";
 import { useMobile } from "./StoryTree";
 
-export const SculptingChat = createContext<RphChatMountOptions<ComponentChildren> | undefined>(undefined);
 export const WorkshopIntakeFiles = createContext<readonly File[]>([]);
 const domains = {
   rules_mechanics: "Rules & Mechanics", world_locations: "World & Locations",
@@ -53,7 +52,10 @@ interface Job {
     rulesMapped: number; conflictsResolved: boolean };
 }
 const pending = (c: Candidate) => c.decision === "pending";
-const conflicts = (t: Tray) => [...t.topExceptions, ...t.items.filter(c => c.conflictSeverity !== "none")].filter(pending);
+function conflicts(t: Tray) {
+  const claims = [...t.topExceptions, ...t.items.filter(c => c.conflictSeverity !== "none")];
+  return [...new Map(claims.filter(pending).map(c => [c.candidateId, c])).values()];
+}
 const locks = (t: Tray) => Math.max(t.conflictCount, conflicts(t).length, Number(t.categoryApprovalLocked));
 function options(labels: Record<string, string>) {
   return Object.entries(labels).map(([key, label]) => <option value={key}>{label}</option>);
@@ -200,7 +202,7 @@ function CandidateCard({ c, review }: { c: Candidate; review: ReviewActions }) {
         <button aria-pressed={held} onClick={() => review.toggle(c)}>{held ? "Return to review" : "Hold"}</button>
         <button onClick={() => adjudicate("reject")}>Reject</button>
         {testimony && <button disabled={!actor} onClick={() =>
-          adjudicate("keep_as_layer3_testimony", { targetActorId: actor })}>Keep as Character Testimony (Layer 3)</button>}
+          adjudicate("keep_as_layer3_testimony", { targetActorId: actor })}>Keep as Character Testimony</button>}
       </>)}
       {["scene", "person", "mind"].includes(c.kind) && scenes.length > 0 && <>
         {scenes.length > 1 && <select aria-label="Scene" value={scene ?? scenes[0].id} onChange={e => pick(e.currentTarget.value)}>
@@ -292,6 +294,7 @@ function Draft({ scope, http, path, badge, visible }: {
   const [revision, advance] = useState(0);
   const control = useAction(), terminal = useAction();
   const streaming = useRef(false);
+  const exceptions = useRef<HTMLDivElement>(null);
   const read = useLive(async signal => {
     const [job, table] = await Promise.all([http.get<Job>(path, signal),
       http.get<Table>(path + "/trays" + query({ reviewDepth: depth }), signal)]);
@@ -349,11 +352,18 @@ function Draft({ scope, http, path, badge, visible }: {
     {read.error && <ReadStatus {...read} label="Live updates" />}
     {(control.error || terminal.error) && <p role="alert">{explain(control.error ?? terminal.error)}</p>}
     {receipt && <p role="status">{receipt}</p>}
-    {unresolved > 0 && <div class="stack contradiction" role="alert" data-tone="neg">
-      <strong>Contradiction Banner · ⚠ {unresolved} {unresolved === 1 ? "conflict" : "conflicts"}</strong>
-      <p>Review the highlighted claims before approving their categories.</p>
-      {trays.flatMap(t => conflicts(t).map(c => <CandidateCard key={c.candidateId} c={c} review={review} />))}
-    </div>}
+    {unresolved > 0 && <>
+      <div class="row contradiction" role="alert" data-tone="warn">
+        <strong>⚠ {unresolved} unresolved {unresolved === 1 ? "conflict" : "conflicts"} · Resolve before approving locked categories</strong>
+        <button onClick={() => {
+          exceptions.current?.focus({ preventScroll: true });
+          exceptions.current?.scrollIntoView({ block: "start" });
+        }}>Jump to conflict</button>
+      </div>
+      <div class="stack draft-conflicts" tabIndex={-1} ref={exceptions}>
+        {trays.flatMap(t => conflicts(t).map(c => <CandidateCard key={c.candidateId} c={c} review={review} />))}
+      </div>
+    </>}
     <section class="stack workshop-sheet">
       <h3>Pre-Flight Scope & Budget</h3>
       <p>{budget.chunkCount} chunks · {budget.detectedPrincipals} principals · {budget.estimatedTokens.toLocaleString()} estimated tokens
@@ -402,7 +412,6 @@ function Draft({ scope, http, path, badge, visible }: {
 export function IngestionDraftingTable(scope: Scope) {
   const http = useMemo(() => studioRequests(""), [scope.worldId]);
   const path = worldPath(scope) + "/ingestion";
-  const chat = useContext(SculptingChat);
   const mobile = useMobile();
   const [pane, tab] = useState(1);
   const [width, size] = useState(38);
@@ -422,11 +431,11 @@ export function IngestionDraftingTable(scope: Scope) {
       <button aria-pressed={!!pane} onClick={() => tab(1)}>Drafting Table ({jobId ? count : sources.length})</button>
     </div>}
     <div class="draft-workspace" style={{ "--chat-width": width + "%" }}>
-      <section class="stack workshop-sheet" hidden={mobile && !!pane}>
+      <section class="stack workshop-sheet sculpting-column" hidden={mobile && !!pane}>
         <h2>Sculpting Chat</h2>
         {!mobile && <label>Chat width <input type="range" min="35" max="42" value={width}
           onInput={e => size(Number(e.currentTarget.value))} /></label>}
-        {chat && (!mobile || !pane) && <><style>{RPH_UI_CSS}</style><RphChat {...chat} title="Sculpting Chat" /></>}
+        {(!mobile || !pane) && <ArchitectChat scope={scope} />}
         {sources.filter(s => s.text).map(s => <blockquote class="take-prose">{words(s.text!, "Draft source")}</blockquote>)}
         <label class="stack">Describe a scene, character or rule
           <textarea rows={5} value={text} onInput={e => write(e.currentTarget.value)} />

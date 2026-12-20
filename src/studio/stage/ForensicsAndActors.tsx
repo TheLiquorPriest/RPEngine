@@ -50,7 +50,7 @@ function AutoMend() {
   const scope = { scope: "branch", worldId, branchId };
   const read = useStageRead<{ values: Record<string,boolean> }>(query("/settings/values", { ...scope, keys: key }));
   return <section class="st-panel stack">
-    <h3>Hands-Off Auto-Mend (D60)</h3>
+    <h3>Hands-Off Auto-Mend</h3>
     {!read.data ? <Status label="Automatic recovery" read={read} /> :
       <label class="row"><input type="checkbox" disabled={busy || read.pending} checked={read.data.values[key] === true}
         onChange={e => void save("/settings/values", { ...scope, values: { [key]: e.currentTarget.checked } },
@@ -73,7 +73,7 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
     {fault.reason && <p>{human(fault.reason,"The previous call was interrupted.")}</p>}
     {completedParts?.map(part => <p class="st-prose"><strong>{title(part.partName)}</strong> · {human(part.prose, "Completed beat")}</p>)}
     {preservedRequestId && <>
-      <h3>Provider Declined This Call (D61)</h3>
+      <h3>Provider Declined This Call</h3>
       <p>The model provider declined this request under its own policy. Your draft is preserved.</p>
       <button aria-expanded={inspect} onClick={() => show(!inspect)}>Inspect Preserved Request</button>
       {inspect && (!request.data ? <Status read={request} label="Preserved request" /> :

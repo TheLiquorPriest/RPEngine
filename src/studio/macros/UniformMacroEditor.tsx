@@ -2,7 +2,7 @@
 // filters symbols and grades diagnostics. Offsets address the exact source sent.
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { CacheZoneRank, MacroAudience, MacroDiagnostic, MacroResult, OutputEncoding, Span } from "../../macros";
-import { CharacterPicker, WithReader, enc, home, query, worldPath, type Reader, type StudioScope } from "../wiki/reader";
+import { CharacterPicker, WithReader, enc, home, query, worldPath, type Person, type Reader, type StudioScope } from "../wiki/reader";
 import { explain, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
 import "./macros.css";
@@ -24,12 +24,21 @@ const families = ["Characters & Aliases", "Scene & World Clock", "Wiki Outlets",
 const ranks = ["Static", "Session stable", "Scene stable", "Volatile"];
 const cleanSymbol = (s: string) => words(s.replace(/^known_name/, "Known name").replace("hidden_from", "hidden from"), "Linked value");
 
+// Decode only the evaluator’s encoding, once, at the text-node boundary.
+const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#91": "[", "#93": "]" };
+export function previewText(text: string, surface: OutputEncoding = "plain_text") {
+  const pattern = surface === "markdown_prose" ? /&(amp|lt|gt|#91|#93);/g :
+    surface === "viewspec_label" ? /&(amp|lt|gt|quot|#39);/g : /&(amp|lt|gt);/g;
+  return text.replace(pattern, (_, key: string) => entities[key]);
+}
+
 export function UniformMacroEditor(p: UniformMacroEditorProps) {
   return <WithReader scope={p}>{reader => <MacroField {...p} reader={reader} />}</WithReader>;
 }
 
 export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
   const { reader, surface = "markdown_prose" } = p;
+  const [people, setPeople] = useState<readonly Person[]>([]);
   const [source, write] = useState(p.template ?? "");
   const [zone, setZone] = useState<CacheZoneRank>(p.cacheZone ?? 2);
   const [audience, select] = useState<MacroAudience>(reader.open ? "omniscient" : "spoiler_safe");
@@ -106,9 +115,18 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
     if (ref.startsWith("bp.")) return { label: "Blueprint", route: "/workshop/blueprints/" + enc(ref.split(".")[1]) };
     return { label: "Character", route: "/stage/cast/" + enc(ref) };
   }
+  const literal = result && previewText(result.resolvedText, surface);
   const blocked = result?.diagnostics.some(d => d.severity === "error");
   useEffect(() => p.onValidity?.(!!result && !blocked), [result, blocked, p.onValidity]);
   const mirror = useRef<HTMLPreElement>(null);
+  const names = new Map<string, string>();
+  for (const person of people) {
+    names.set(person.entityId, person.canonicalName);
+    if (person.humanHandle) names.set(person.humanHandle, person.canonicalName);
+  }
+  function castNames(ids: string) {
+    return ids.split(",").map(id => words(names.get(id.trim()) ?? "", "Selected character")).join(", ");
+  }
   const locks = [...source.matchAll(/(?<!\\)\{\{#secret\b([^{}]*)\}\}/g)];
   const active = (target: MacroAudience) => { select(target); suggest(undefined); inspect(undefined); view(true); };
   return <section class="macro-field stack" aria-label="Macro editor">
@@ -117,11 +135,11 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
       <button type="button" aria-pressed={preview} onClick={() => { view(true); suggest(undefined); }}>Preview As</button>
       {reader.open && <button type="button" aria-pressed={audience === "omniscient"} onClick={() => active("omniscient")}>Omniscient</button>}
       <button type="button" aria-pressed={audience === "spoiler_safe"} onClick={() => active("spoiler_safe")}>Spoiler-Safe</button>
-      {reader.open && <CharacterPicker label="Character" reader={reader} scope={p} selected={character}
+      {reader.open && <CharacterPicker label="Character" reader={reader} scope={p} selected={character} onPeople={setPeople}
         choose={id => active(("character:" + id) as MacroAudience)} />}
     </div>
     <div class="row">
-      <label>@cacheZone <select value={zone} onChange={e => setRank(Number(e.currentTarget.value) as CacheZoneRank)}>
+      <label>Cache zone <select value={zone} onChange={e => setRank(Number(e.currentTarget.value) as CacheZoneRank)}>
         {ranks.map((label, i) => <option value={i}>Zone {i} · {label}</option>)}
       </select></label>
       {result && <span class="pill" data-tone={result.cacheZoneRank > zone ? "warn" : "info"}>
@@ -163,7 +181,7 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
       {locks.map(mark => <div class="secret-frame">
         <button type="button" class="pill" onClick={() => locate({ start: mark.index, end: mark.index + mark[0].length })}>
           🔒 Secret · {Array.from(mark[1].matchAll(/(known|hidden_from)\s*=\s*["']([^"']*)["']/g),
-            m => (m[1] === "known" ? "Known by " : "Hidden from ") + words(m[2], "Selected characters")).join(" · ") || "Check audience"}</button>
+            m => (m[1] === "known" ? "Known by " : "Hidden from ") + castNames(m[2])).join(" · ") || "Check audience"}</button>
       </div>)}
     </div>}
     {source && !result && <ReadStatus {...evaluation} label="Preview" />}
@@ -171,11 +189,11 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
     {promotion.error && <p role="alert">{explain(promotion.error)}</p>}
     {job && <button type="button" onClick={() => p.onNavigate(home(p) + "/workshop/intake/" + enc(job))}>Review field on Drafting Table</button>}
     {preview && result && !blocked && <div class="stack macro-output">
-      <p>{words(result.resolvedText, "No visible text for this audience.")}</p>
+      <p>{words(literal ?? "", "No visible text for this audience.")}</p>
       {result.redactedSpans.filter(s => s.redacted).map(s =>
         <button type="button" class="pill" data-tone="warn" onClick={() => locate(s)}>Hidden in this preview</button>)}
       {p.onInsert && <button type="button" class="primary" disabled={!result.resolvedText} onClick={() =>
-        p.onInsert!(result.resolvedText)}>Insert into draft</button>}
+        p.onInsert!(literal!)}>Insert into draft</button>}
     </div>}
     {result && !blocked && <div class="row">
       {result.sourceChips.map((item, i) => {

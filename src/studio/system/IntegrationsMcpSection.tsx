@@ -13,7 +13,7 @@ export type McpGrant = {
 type Grant = McpGrant;
 type Server = { name: string; target: string; transport: string; approved: boolean; fingerprint: string; toolCount: number };
 type Request = {
-  requestId: string; sourceLabel: string; wordedPreview: string;
+  requestId: string; sourceLabel: string; wordedPreview: string; worldId: string; branchId: string; branchLabel?: string;
   beforeAfterDiff?: { field: string; fieldLabel?: string; label?: string; before: unknown; after: unknown }[];
 };
 const policies = [["read_only", "Read-Only"], ["draft_only", "Draft-Only"], ["confirm_writes", "Confirmed Writes"]] as const;
@@ -150,12 +150,17 @@ function value(v: unknown): string {
 function Review({ client, row, refresh }: { client: StudioClient; row: Request; refresh(): void }) {
   const action = useAction();
   const diffs = row.beforeAfterDiff;
+  const branch = row.branchId?.replace(row.worldId + ":", "");
+  const label = words(row.branchLabel ?? "", "");
+  // Change only the server's turn instruction. Preserve authored text in the proposal and its diff.
+  const preview = label && row.wordedPreview === "Send a new turn in " + branch + "." ?
+    "Send a new turn in " + label + "." : row.wordedPreview;
   return <article class="sys-line stack">
     <h3>{words(row.sourceLabel, "External client")}</h3>
-    <p>{words(row.wordedPreview, "Review this change.")}</p>
+    <p>{words(preview, "Review this change.")}</p>
     {diffs?.length ? diffs.map(d => <div class="stack">
       <strong>{title(d.label ?? d.fieldLabel ?? d.field, "Change")}</strong>
-      <div class="sys-comparison"><p>Before · {value(d.before)}</p><p>After · {value(d.after)}</p></div>
+      <div class="sys-comparison"><p>Before · {value(d.before)}</p><p>After · {value(d.after === row.wordedPreview ? preview : d.after)}</p></div>
     </div>) : <p>The change preview is unavailable. Ask the client for a new request.</p>}
     <details><summary>Technical IDs</summary><pre>{JSON.stringify(diffs, null, 2)}</pre></details>
     <div class="row">{["approve", "deny"].map(choice => <button class={choice === "approve" ? "primary" : ""}

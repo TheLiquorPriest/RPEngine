@@ -130,7 +130,7 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     }
     if (path === "chronicle") {
       perspectives.push(request.headers.get("x-rpe-step-into-seat"));
-      return json({ ...page([turn]), headSeq: 1234, scene: withScene ? { ...scene, working } : undefined, gmEdits: [{ receiptId: uuid, summary: "Placed the key." }] });
+      return json({ ...page([turn]), headSeq: 1234, scene: withScene ? { ...scene, working } : undefined, gmEdits: [{ receiptId: "29ab814d-20d1-46d7-a85a-59ceb14a14f0", summary: "Placed the key." }] });
     }
     if (path === "cast") return json(page(searchParams.has("placeId") ? people.slice(0,7) :
       people.filter(p => p.canonicalName.toLowerCase().includes(searchParams.get("q")?.toLowerCase() ?? ""))));
@@ -325,13 +325,16 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await click("Undo");
     await has("Change undone");
     expect(sent.at(-1)?.path).toBe("receipts/" + uuid + "/undo");
-    await visit("Epistemics","Upcoming Horizons (Layer 4)");
-    for (const s of ["Layer 1","Layer 2","Layer 3","Heard · Waiting to Reflect","Alerted Mid-Scene","Consolidated",
+    await visit("Epistemics","Upcoming Horizons");
+    for (const s of ["What Really Happened","What Was Recorded","What Each Character Believes","Heard · Waiting to Reflect","Alerted Mid-Scene","Consolidated",
       "Out of Earshot","Dramatic Irony","Self-Rationalized","Unverified Drift","Possible Future — Unknown to Cast"]) await has(s);
     await click("The keeper barred the door.");
     expect(await evaluate("document.querySelectorAll('.st-witnesses [data-match=true]').length")).toBe(3);
     await visit("Cast","Accept Growth");
     await has("Understudy Mode");
+    await has("Core Convictions & Self");
+    expect(await evaluate(`[...document.querySelectorAll('select option')].filter(o=>["off","spirit","mind"].includes(o.value))
+      .map(o=>[o.value,o.textContent])`)).toEqual([["off","Off"],["spirit","Protect Intent"],["mind","Full Takeover"]]);
     await click("Step Into Seat");
     expect(await evaluate("document.title")).toBe("Lida");
     await click("Promote Ensemble → Principal");
@@ -349,7 +352,8 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await click("What They Remember");
     await has("Warped from");
     await has("Pending Reflection");
-    await click("Private Desk (D49)");
+    expect(await evaluate(text)).not.toContain("(D49)");
+    await click("Private Desk");
     await click("Watch.md · 15 bytes");
     await wait("document.querySelector('textarea')?.value==='A private page.'");
     await input("textarea","# Private watch");
@@ -379,6 +383,7 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
       await has("Add " + kind.slice(0,-1));
     }
     await visit("GM Desk","Create Person or Item");
+    await has("Placed the key.");
     await has("Mist over the harbor");
     await input('input[type=number]',"10");
     await click("Preview");
@@ -387,8 +392,9 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await click("Advance World Clock");
     await has("World clock advanced");
     expect(sent.at(-1)?.body).toMatchObject({ dryRun: false, realityId: "r1", elapsedMs: 600000, expectedHeadSeq: 1234 });
-    await visit("Turns","Hands-Off Auto-Mend (D60)");
-    for (const s of ["Provider Declined This Call (D61)", "Run Pending Updates","1,300 weighted tokens","provider-billed",
+    await visit("Turns","Hands-Off Auto-Mend");
+    expect(await evaluate(text)).not.toMatch(/\(D6[01]\)/);
+    for (const s of ["Provider Declined This Call", "Run Pending Updates","1,300 weighted tokens","provider-billed",
       "Re-Authenticate in Antigravity & Retry Seat","Swap Seat Connection","Technical IDs"]) await has(s);
     expect(await evaluate(text)).toMatch(/Turn #1190 · Scene · 02\/10\/2026, \d+:\d{2} [AP]M/);
     expect(await evaluate("document.querySelector('.st-ids').open")).toBe(false);

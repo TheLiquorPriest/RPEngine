@@ -194,7 +194,7 @@ export function FiveChannelComposer(props: Props) {
           {commands.map(c => <button key={c} onClick={() => quick(c)}>{c}</button>)}
         </div></fieldset>
         {!!snippets.length && <fieldset><legend>Quick Snippets</legend>
-          <div class="row">{snippets.map((s, i) => <button key={i} onClick={() => insert(s.text)}>{words(s.label, "Insert snippet")}</button>)}</div>
+          <div class="row">{snippets.map(s => <button key={s.id} onClick={() => insert(s.text)}>{words(s.label, "Insert snippet")}</button>)}</div>
         </fieldset>}
         {owner && <label class="stack">Attach an image<input type="file" accept="image/png,image/jpeg,image/gif,image/webp"
           disabled={upload.busy} onChange={e => {

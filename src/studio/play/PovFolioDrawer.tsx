@@ -5,6 +5,7 @@ import type { KeysetPageReply } from "../../kernel/types";
 import type { Args } from "../../blueprints/viewspec";
 import { Dialog, ViewSpecRenderer, type Receipt, type ViewHost } from "../components";
 import type { BoundView, ChangeReceipt } from "../workshop/client";
+import { placeTitle } from "../tokens";
 import { words } from "../workshop/http";
 import { PageButtons, ReadStatus, usePages, useRead } from "../workshop/state";
 import { encode, type Persona, type PlayClient, type PlayPostureProps } from "./client";
@@ -46,11 +47,13 @@ function Location(props: Props) {
   const persona = personas.find(p => p.seatId === seatId);
   const site = useRead(async signal => {
     if (!person?.placeId) return;
-    const [places, nearby] = await Promise.all([
+    const [places, nearby, scenes] = await Promise.all([
       client.get<KeysetPageReply<Person>>("/places?limit=100", signal),
       client.get<KeysetPageReply<Person>>("/entities?placeId=" + encode(person.placeId), signal),
+      client.get<{ realityId: string; label: string }[]>("/realities?limit=100", signal).catch(() => []),
     ]);
-    return { place: places.items.find(x => x.entityId === person.placeId),
+    const scene = scenes.find(r => r.realityId === places.realityId);
+    return { place: placeTitle(places.items.find(x => x.entityId === person.placeId)?.canonicalName, scene?.label),
       nearby: nearby.items.filter(n => n.entityId !== seatId) };
   }, [client, person, head]);
   return <section class="stack">
@@ -62,7 +65,7 @@ function Location(props: Props) {
     {!cast.data ? <ReadStatus label="Character" {...cast} /> : !person?.placeId ?
       <p>No location has been revealed for this character.</p> : !site.data ? <ReadStatus label="Location" {...site} /> : <>
         <span class="eyebrow">Location</span>
-        <h3>{words(site.data.place?.canonicalName ?? "", "Current scene")}</h3>
+        <h3>{words(site.data.place ?? "", "Current scene")}</h3>
         {site.data.nearby.length > 0 && <div class="row" aria-label="In this zone">
           {site.data.nearby.map(p => <button key={p.entityId} onClick={() => props.onOpenWiki(p.entityId)}>
             {words(p.canonicalName, "Explore in Wiki")}</button>)}

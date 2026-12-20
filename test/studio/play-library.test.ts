@@ -81,7 +81,7 @@ const entry = `
     asOfTurnSeq:1250, contextHorizonTurnSeq:10, realityId:"r1" };
   const onNavigate=hash=>location.hash=hash;
   window.mount=(surface,live,player=false,initial=true)=>{
-    const scope={worldId:"story",branchId:"main",principalKind:player?"seat_player":"owner",seatId:"rowan",veilOpen:true};
+    const scope={worldId:"story",branchId:"main",principalKind:player?"seat_player":"owner",seatId:"rowan",veilOpen:surface!=="veiled"};
     const props={onNavigate};
     const view=surface==="library"?h(WorldLibrary,props):surface==="start"?h(FirstRunOnboarding,props):
       surface==="join"?h(TableJoinScreen,{...props,inviteToken:"table"}):
@@ -105,7 +105,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
   const submitted = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const folioHeaders: { seat: string | null; veil: string | null }[] = [];
-  let settings: Record<string, unknown> = { "ui.composerSnippets": [{ label: "Board the ferry", text: "I step aboard." }] };
+  let settings: Record<string, unknown> = { "ui.composerSnippets": [{ id: "board", label: "Board the ferry", text: "I step aboard." }] };
   const reply = (items: unknown[]) => Response.json({ items, nextCursor: null, asOfTurnSeq: 1250, realityId: "r1" });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const url = new URL(req.url), path = url.pathname.replace("/api/v1", "");
@@ -123,8 +123,11 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     }
     if (req.method !== "GET") {
       if (req.headers.get("x-rpe-csrf") !== uuid) return new Response(null, { status: 403 });
-      if (path === "/media/upload") {
-        const data = { bytes: (await req.bytes()).length, type: req.headers.get("content-type") };
+      if (path === base + "/media" && req.headers.get("content-type")?.startsWith("multipart/form-data")) {
+        const form = await req.formData();
+        const file = form.get("file") as File;
+        const data = { bytes: file.size, type: file.type, targetKind: form.get("targetKind"), targetId: form.get("targetId"),
+          expectedHeadSeq: form.get("expectedHeadSeq"), membraneVisibility: JSON.parse(String(form.get("membraneVisibility"))) };
         writes.push({ path, data, method: req.method });
         return Response.json({ mediaSha256: "a".repeat(64) });
       }
@@ -135,6 +138,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
         settings = { ...settings, ...data.values };
         return Response.json({ values: settings });
       }
+      if (path.endsWith("/select")) return Response.json({ activeTakeId: "take_3" });
       if (path.endsWith("/send")) {
         submitted.resolve();
         await release.promise;
@@ -173,7 +177,8 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
       return reply([{ title: "Find the missing ferry log", id: uuid }]);
     }
     if (path === base + "/cast") return reply([{ entityId: "rowan", canonicalName: "Rowan Gray", placeId: "landing" }]);
-    if (path === base + "/places") return reply([{ entityId: "landing", canonicalName: "East landing" }]);
+    if (path === base + "/places") return reply([{ entityId: "landing", canonicalName: "F1" }]);
+    if (path === base + "/realities") return Response.json([{ realityId: "r1", label: "East landing · Low tide" }]);
     if (path === base + "/entities") return reply([{ entityId: "boat", canonicalName: "Ferry" }]);
     if (path === base + "/media") return reply([]);
     if (path === base + "/viewspecs/play.pov.folio") return reply([{ blueprintId: "purse", viewSpec: {
@@ -329,8 +334,10 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
       picker.dispatchEvent(new Event("change",{bubbles:true}));
     })()`);
     await has("Ferry.png");
-    expect(writes.find(w => w.path === "/media/upload")?.data.bytes).toBeGreaterThan(48 * 1024);
-    expect(writes.at(-1)?.data).toMatchObject({ targetKind: "chat_attachment", mediaSha256: "a".repeat(64),
+    expect(writes.filter(w => w.path === base + "/media")).toHaveLength(1);
+    expect(writes.at(-1)?.data.bytes).toBeGreaterThan(48 * 1024);
+    expect(writes.at(-1)?.data).toMatchObject({ targetKind: "chat_attachment", targetId: expect.any(String),
+      type: "image/png", expectedHeadSeq: "1300",
       membraneVisibility: { allowSeatIds: ["rowan"] } });
     await click("Done", "dialog");
     await input(editor, "**I know.** (((OOC: Let the storm pass.)))");
@@ -352,15 +359,27 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
       oocMode: "turn_direction", expectedHeadSeq: 1300, attachmentMediaHashes: ["a".repeat(64)],
     });
     await click("Aa");
+    await has("Color mode");
     await input("dialog input[type=range]", "20");
+    await run("const font=document.querySelector('dialog select');font.value='serif';font.dispatchEvent(new Event('change',{bubbles:true}))");
     await inspect("comfort");
     await click("Save Reading Comfort");
     await wait("!" + el("dialog"));
     expect(settings["ui.reading.size"]).toBe(20);
+    const loaded = await run<number>("performance.timeOrigin");
+    const reloaded = Promise.withResolvers<void>();
+    cdp.on("Page.loadEventFired", () => reloaded.resolve());
+    await send("Page.reload");
+    await reloaded.promise;
+    await wait("performance.timeOrigin>" + loaded + " && typeof mount==='function'");
+    await click("Aa");
+    await has("Font size · 20px");
+    expect(await run(el("dialog select") + ".value")).toBe("serif");
+    await click("×", "dialog");
     await click("POV Folio");
     await has("Find the missing ferry log");
     await has("Silver coins");
-    await has("East landing");
+    await has("East landing · F1");
     await inspect("folio");
     expect(folioHeaders).toEqual([{ seat: "rowan", veil: "down" }]);
     await click("×", "dialog");
@@ -381,6 +400,12 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await click("Retry With Fallback Connection");
     await wait("!" + el(".play-notices .callout"));
     expect(writes.at(-1)?.data).toEqual({ action: "fallback_connection_retry", artifactId: "declined", replacementConnectionId: "other" });
+    await run('mount("veiled")');
+    await wait(el(last));
+    await run(el(last) + ".querySelector('[aria-label=\"Next take\"]').click()");
+    await frame();
+    expect(writes.at(-1)?.path).toBe(base + "/turns/1250/takes/take_3/select");
+    expect(reads.some(path => path.includes("/forensics"))).toBe(false);
     await run('mount("play",undefined,true)');
     await wait("!" + el(".play-actions"));
     expect(await run(el(".play-tick"))).toBeNull();

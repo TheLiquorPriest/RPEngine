@@ -18,7 +18,21 @@
 .draft-workspace { display: grid; grid-template-columns: var(--chat-width) minmax(0,1fr); gap: var(--space-5); align-items: start; }
 .draft-workspace [hidden] { display: none; }
 .intake-drop { border: 2px dashed var(--border-control); cursor: pointer; padding: var(--space-6); }
-.contradiction { border-color: var(--tone-neg); border-inline-start-width: var(--space-1); }
+.draft-workspace .contradiction {
+  position: sticky; top: calc(var(--bar-height) + var(--safe-top)); z-index: 3;
+  border-color: var(--tone-warn); border-inline-start-width: var(--space-1);
+  padding: var(--space-2) var(--space-3); font-size: var(--text-sm);
+}
+.contradiction strong { flex: 1 1 12rem; }
+.draft-conflicts { scroll-margin-top: calc(var(--bar-height) + var(--safe-top) + 9rem); }
+.sculpting-column .sculpting-chat { height: clamp(23rem, 50dvh, 40rem); }
+@media (min-width: 768px) {
+  .sculpting-column {
+    position: sticky; top: calc(var(--bar-height) + var(--safe-top) + var(--space-3));
+    max-height: calc(100dvh - var(--bar-height) - var(--safe-top) - var(--safe-bottom) - var(--space-5));
+    overflow-y: auto;
+  }
+}
 .proposal { color: var(--fg-primary); background: var(--bg-canvas); }
 .tray-toggle { flex: 1 1 15rem; text-align: start; }
 .lineage-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(17rem,30%); gap: var(--space-4); align-items: start; }

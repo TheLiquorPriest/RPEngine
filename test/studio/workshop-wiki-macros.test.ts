@@ -133,8 +133,8 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await has(secret);
     await has("Mentioned In");
     await inspect("wiki");
-    await click("[[The gates]]");
-    await click("[[ford]]");
+    await click("The gates");
+    await click("The old crossing");
     await has(secret);
     await click("Protected Mystery (Do Not Resolve)");
     await has("🔒");
@@ -142,6 +142,8 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await click("Compare Turns");
     await has("Unchanged");
     await click("Activation Simulator");
+    await click("Wiki Collections");
+    await input('.wiki-card input[type="search"]', "river");
     await click("River settlements · On");
     await has("Stay Active for");
     await input(".wiki-card textarea", "Open the sluice");
@@ -185,7 +187,7 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await wait('!!document.querySelector(\'[role="alert"][data-tone="neg"]\')');
     await inspect("unclosed");
     await input(".macro-field textarea", '{{#secret known="mara" hidden_from="lookout"}}Until dawn{{/secret}}');
-    await has("Hidden from lookout");
+    await has("Hidden from Ferryman");
     await inspect("secret");
     await input(".macro-field textarea", "{{setvar::light::2}}");
     await has("Convert to Blueprint/Scene field");
@@ -198,9 +200,9 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     expect(await run(body)).not.toContain(secret);
     await inspect("preview");
     await click("Edit Template");
-    await input(".macro-field textarea", "{{name(lookout)}}");
+    await input(".macro-field textarea", "Salt & Brass <evening> [east] &amp; {{name(lookout)}}");
     await click("Omniscient");
-    await has("Ferryman");
+    await has("Salt & Brass <evening> [east] &amp; Ferryman");
     await wait('!!document.querySelector(".source-chip button")');
     await run('document.querySelector(".source-chip button").click()');
     await has("Open source");
@@ -226,9 +228,9 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await inspect("rehearsal");
     await size(440);
     await click("Keep Discoveries, Discard Take");
-    await has("Layer 1 · World & Character Truths");
-    await has("Layer 4 · Story Horizons");
-    await has("Layer 2 events and character memories from this rehearsal will be cleanly erased");
+    await has("World & Character Truths");
+    await has("Story Horizons");
+    await has("This will erase the rehearsal’s events and character memories.");
     await inspect("discoveries");
     await input("dialog textarea", "The river rises at dusk.");
     await click("Confirm Discoveries");
@@ -331,7 +333,9 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     if (p === branch + "/wiki/articles/levee") {
       const full = url.searchParams.get("lens") === "omniscient" && req.headers.get("X-Rpe-Veil") === "open";
       return json({ slug: "levee", title: "The levee", asOfTurnSeq: 1199, entityId: "lookout", backlinks: [],
-        timeline: [], markdown: (full ? secret : "Visible to Mara") + "\n" + story.repeat(8) });
+        timeline: [], markdown: (full ? secret : "Visible to Mara") + "\n" + story.repeat(8),
+        compare: url.searchParams.has("compareTurnSeq") ? { title: "The levee", asOfTurnSeq: 1198,
+          markdown: "Water &amp; wind &lt;on the levee&gt;" } : undefined });
     }
     if (p === branch + "/viewspecs/wiki.entity.infobox") return page([{ blueprintId: id,
       viewSpec: { hostSlot: "wiki.entity.infobox", nodes: [{ type: "MetricRow", items: [{ label: "Sluices open", value: 3 }] }] } }]);
@@ -364,7 +368,9 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     await click("Pause");
     expect(requests.find(r => r.path === path + "/start")?.data).toEqual({ spendCapUsd: 12 });
     await click("Resume");
-    await has("Contradiction Banner");
+    await has("1 unresolved conflict · Resolve before approving locked categories");
+    await click("Jump to conflict");
+    expect(await evaluate('document.activeElement.classList.contains("draft-conflicts")')).toBe(true);
     await has("⚠ 1 conflict");
     expect(await evaluate('document.querySelectorAll(".tray-toggle").length')).toBe(5);
     const locked = '[...document.querySelectorAll("button")].filter(b=>b.textContent==="Approve Category").at(-1).disabled';
@@ -376,7 +382,7 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     await size(440);
     await has("Drafting Table (3)");
     await inspect("intake");
-    await click("Keep as Character Testimony (Layer 3)");
+    await click("Keep as Character Testimony");
     await wait("!" + locked);
     expect(requests.find(r => r.path.endsWith("/adjudicate"))?.data).toEqual({
       action: "keep_as_layer3_testimony", targetActorId: "lookout",
@@ -438,6 +444,7 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     await click("Start Epoch");
     await has("Inflection Interrupt");
     await evaluate('document.body.dataset.mode="dark"');
+    await has("Interrupted · Reserves");
     await inspect("interrupt");
     await evaluate('document.body.dataset.mode="light"');
     expect(requests.find(r => r.path === epoch + "/start")?.data).toMatchObject({
@@ -454,6 +461,10 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     await has("Sluices open");
     await has(secret);
     await inspect("infobox");
+    await click("Compare Turns");
+    await has("Changed");
+    await has("Water & wind <on the levee>");
+    await click("Compare Turns");
     await input(".living-wiki select", "lookout");
     await has("Visible to Mara");
     expect(await evaluate(body)).not.toContain(secret);

@@ -123,6 +123,13 @@
 .sys-code .cm-editor { max-height: 54dvh; border: 1px solid var(--border-control); }
 .sys-code .cm-gutters, .sys-code .cm-tooltip { color: var(--fg-primary); background: var(--bg-surface); }
 .sys-code .cm-content { caret-color: var(--fg-primary); }
+.sys-code .cm-editor .cm-deletedChunk .cm-chunkButtons {
+  position: static; display: flex; flex-wrap: wrap; gap: var(--space-2); padding-block: var(--space-2);
+}
+.sys-code .cm-editor .cm-chunkButtons button {
+  margin: 0; color: var(--fg-primary); background: var(--bg-elevated); border: 1px solid var(--border-control);
+}
+.sys audio { max-width: 100%; }
 .sys-code .cm-focused { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sys [draggable=true] > button { justify-self: end; }
 .sys [draggable=true] > .row > strong { cursor: grab; }

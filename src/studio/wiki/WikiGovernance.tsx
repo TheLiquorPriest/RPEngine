@@ -28,7 +28,7 @@ export function WikiGovernance({ base, lens, refresh }: { base: string; lens: Le
     {!inbox.data ? <ReadStatus {...inbox} label="Proposals" /> : !inbox.data.length ?
       <p>No branch changes awaiting approval.</p> : inbox.data.map(p => <article class="stack wiki-card">
         <strong>{name(p.before)} → {name(p.after)}</strong>
-        <div class="row">Turn {p.turnSeq} · Layer 1
+        <div class="row">Turn {p.turnSeq} · World canon
           {["Approve", "Reject"].map(label => <button disabled={action.busy} onClick={() =>
             void action.run(async () => {
               await lens.post(base + "/canon-proposals/" + enc(p.proposalId) + "/" + label.toLowerCase(),

@@ -45,7 +45,8 @@ export function encodeOutput(text: string, encoding: OutputEncoding) {
     let replacement: string;
     if (c === "<") replacement = "&lt;";
     else if (c === ">") replacement = "&gt;";
-    else if (c === "&" && (label || markdown)) replacement = "&amp;";
+    // Keep literal entity spellings distinct from generated escapes in text-only previews.
+    else if (c === "&" && (label || markdown || /^&(amp|lt|gt);/.test(text.slice(i, i + 5)))) replacement = "&amp;";
     else if (label && c === '"') replacement = "&quot;";
     else if (label && c === "'") replacement = "&#39;";
     else if (label && (c === "\r" || c === "\n" || c === "\t")) replacement = " ";
