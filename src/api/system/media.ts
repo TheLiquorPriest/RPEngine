@@ -7,7 +7,7 @@ import { storeMediaAsset } from "../../kernel/media";
 import { defineAsyncOp } from "../../supervisor";
 import { ApiFault, branch, id, invalid, label, one, type Context, type Route } from "../server/wire";
 import { requireSystemConsent } from "./rules";
-import { system } from "./schema";
+import { opsRoute } from "./schema";
 
 const config = obj({connectionId:id,url:str(),modelId:opt(label),voice:opt(label)});
 const validate = compile(config);
@@ -113,8 +113,8 @@ async function synthesize(c:Context,q:Static<typeof speech>) {
   }});
 }
 export const mediaRoutes:Route[] = [
-  system("POST","/connections/web/search",search,research),
-  system("POST",branch+"/media/web-search",search,research),
-  system("POST","/connections/tts/synthesize",speech,synthesize),
-  system("POST",branch+"/media/tts",speech,synthesize),
+  opsRoute("POST","/connections/web/search",search,research),
+  opsRoute("POST",branch+"/media/web-search",search,research),
+  opsRoute("POST","/connections/tts/synthesize",speech,synthesize),
+  opsRoute("POST",branch+"/media/tts",speech,synthesize),
 ];

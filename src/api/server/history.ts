@@ -63,7 +63,7 @@ async function window(c:Context,q:Static<typeof windowAsk>) {
       limit ${placed.reduce((n,t)=>n+t.beats.length,0)}`;
     for (const row of rows) readable.add(`${row.turn_seq}:${row.active_take_id}:${row.beat_index}`);
   }
-  return { ...data,items:data.items.map(({ workflow,rulingAnswer,...item })=>({
+  return { ...data,viewerSeatId:c.viewer.seatId,items:data.items.map(({ workflow,rulingAnswer,...item })=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r && (open || !b.placeId ||
       readable.has(`${item.turnSeq}:${item.activeTakeId}:${b.beatIndex}`))),workflowKind:workflow,...open && { rulingAnswer } })) };
 }

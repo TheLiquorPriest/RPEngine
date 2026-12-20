@@ -1,0 +1,9 @@
+{
+  "name": "RPE Studio",
+  "short_name": "Studio",
+  "start_url": "/ui/",
+  "scope": "/ui/",
+  "display": "standalone",
+  "theme_color": "#F7F3EA",
+  "background_color": "#F7F3EA"
+}

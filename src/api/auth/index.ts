@@ -61,8 +61,19 @@ const pair = compile(obj({ worldId: id, branchId: id, seatId: opt(id), registrat
 const none = compile(empty);
 const device = compile(obj({ deviceLabel: opt(label) }));
 
-export function authentication(sql: Sql, secret: string, disconnect: (scope: Partial<Viewer>) => void) {
-  const digest = hash(secret);
+export function authentication(sql: Sql, secret: string, disconnect: (scope: Partial<Viewer>) => void, dataDir:string) {
+  async function accepts(key:string) {
+    const candidate = hash(key);
+    const primary = (await readFile(join(dataDir,"owner-key.txt"),"utf8")).trim();
+    if (primary && equals(candidate,hash(primary))) return true;
+    const extra = await readFile(join(dataDir,"owner-keys.json"),"utf8").catch((e:NodeJS.ErrnoException)=>{
+      if (e.code !== "ENOENT") throw e;
+    });
+    if (!extra) return false;
+    const {version,keys} = JSON.parse(extra);
+    return version === 1 && Array.isArray(keys) && keys.some(k=>typeof k?.sha256==="string" &&
+      k.id===k.sha256.slice(0,16) && /^[a-f0-9]{64}$/.test(k.sha256) && equals(candidate,k.sha256));
+  }
   const csrf = (token: string) => createHmac("sha256", secret).update(token).digest("base64url");
   const cookie = (url: URL, token: string, age: number) =>
     `${sid}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(age / 1000)}${url.protocol === "https:" ? "; Secure" : ""}`;
@@ -88,11 +99,14 @@ export function authentication(sql: Sql, secret: string, disconnect: (scope: Par
     if (auth && !bearer) required();
     const token = bearer ?? h.get("cookie")?.match(/(?:^|;\s*)rpe_sid=([^;]+)/)?.[1];
     if (!token) required();
-    const step = h.get("x-rpe-step-into-seat"), veil = h.get("x-rpe-veil");
+    const offers = ws ? h.get("sec-websocket-protocol")?.split(",").map(v=>v.trim()) : undefined;
+    const seat = offers?.find(v=>v.startsWith("rpe.seat."));
+    const step = h.get("x-rpe-step-into-seat") ?? (seat ? Buffer.from(seat.slice(9),"base64url").toString() : null);
+    const veil = h.get("x-rpe-veil") ?? (offers?.includes("rpe.down") ? "down" : null);
     if (step !== null && !checkId(step) || veil !== null && veil !== "down" && veil !== "open") invalid();
     const owner: Viewer = { ...bootstrap, veilPolicy: step || veil === "down" ? "down" : "open",
       ...(step && { seatId: step }) };
-    if (bearer && equals(digest, hash(bearer))) return { viewer: owner };
+    if (bearer && await accepts(bearer)) return { viewer: owner };
     const now = Date.now();
     const [r] = await sql`select s.session_id,s.csrf_sha256,s.principal_kind,s.expires_at,s.grant_id,s.world_id,s.branch_id,s.seat_id,
       s.last_seen_at,g.expires_at as grant_expiry from rpe_v5.rpe_auth_session s
@@ -123,8 +137,21 @@ export function authentication(sql: Sql, secret: string, disconnect: (scope: Par
     if (path === "/auth/signin" && method === "POST") {
       if (!signin.check(input) || (input.key && input.ownerKey)) invalid();
       const value = input.key ?? input.ownerKey ?? req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
-      if (!value || !equals(hash(value), digest)) required();
+      if (!value || !await accepts(value)) required();
       return issue(url, "owner", input.deviceLabel ?? "Browser");
+    }
+    if (join && method === "GET") {
+      if (!none.check(input)) invalid();
+      const [row] = await sql`select w.title,b.label as branch_label,g.label,
+        coalesce(p.human_handle,p.canonical_name,g.label) as seat_name
+        from rpe_v5.rpe_seat_grant g join rpe_v5.rpe_world w using(world_id)
+        join rpe_v5.rpe_branch b using(world_id,branch_id)
+        left join rpe_v5.rpe_kernel_head_ptr p on p.branch_id=g.branch_id and p.reality_id=b.active_reality_id
+          and p.entity_id=g.seat_id and not p.deleted
+        where g.token_sha256=${hash(join.token)} and g.revoked_at is null and g.allowed_posture='table_player'
+          and (g.expires_at is null or g.expires_at>${Date.now()}) and b.disposition='live' and not w.archived limit 1`;
+      if (!row) missing();
+      return json({worldTitle:row.title,branchLabel:row.branch_label,seatName:row.seat_name,label:row.label});
     }
     if (join && method === "POST") {
       if (!device.check(input)) invalid();
@@ -138,7 +165,7 @@ export function authentication(sql: Sql, secret: string, disconnect: (scope: Par
     if (path === "/hud/pair" && method === "POST") {
       if (!pair.check(input)) invalid();
       if (input.registrationSecret !== undefined) {
-        if (!equals(hash(input.registrationSecret), digest)) required();
+        if (!await accepts(input.registrationSecret)) required();
       } else authorizeRequest((await authenticate(req)).viewer, "owner", {}, input);
       const b = branchKey(input.worldId, input.branchId);
       one(await sql`select 1 from rpe_v5.rpe_branch where world_id=${input.worldId} and branch_id=${b} and disposition='live'`);

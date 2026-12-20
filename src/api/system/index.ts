@@ -12,8 +12,9 @@ import { initSessionLineage } from "pi-multiplex";
 import { createBackupOp, duplicateWorldOp, exportChronicleOp, exportWorldBundleOp, importWorldBundleOp,
   listBackupsOp, storageStatusOp, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
 import { channelSchema, checkUpdateOp, readRuntimeLogsOp } from "../../kernel/update";
+import { socketDirectory } from "../server/socket";
 import { branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
-import { ensureSystemOpsSchema, system } from "./schema";
+import { ensureSystemOpsSchema, opsRoute } from "./schema";
 import { fileRoutes } from "./files";
 import { companyRoutes } from "./company";
 import { workRoutes } from "./work";
@@ -104,23 +105,23 @@ export async function importWorldRequest(c:Context,request:Request) {
   return await upload(c,request,{});
 }
 const portable:Route[] = [
-  system("POST",world+"/duplicate",obj({...target,...selection}),async (c,q)=>{
+  opsRoute("POST",world+"/duplicate",obj({...target,...selection}),async (c,q)=>{
     const result = await c.supervisor.dispatch(duplicateWorldOp,{...base(c),worldId:c.w,...select(q),
       newWorldId:q.newWorldId,title:q.title},{signal:c.signal});
     return await initialize(c,result);
   }),
-  system("POST","/worlds/import",obj({...target,data:str({minLength:1,pattern:"^[a-zA-Z0-9+/]+=*$"})}),
+  opsRoute("POST","/worlds/import",obj({...target,data:str({minLength:1,pattern:"^[a-zA-Z0-9+/]+=*$"})}),
     (c,{data,...q})=>upload(c,Buffer.from(data,"base64"),q)),
   ...["GET","POST"].flatMap(method=>[
-    system(method,world+"/export",obj(selection),(c,q)=>download(c,"rpe-world","application/octet-stream",
+    opsRoute(method,world+"/export",obj(selection),(c,q)=>download(c,"rpe-world","application/octet-stream",
       path=>c.supervisor.dispatch(exportWorldBundleOp,{...base(c),worldId:c.w,path,...select(q)},{signal:c.signal}))),
-    system(method,branch+"/chronicle/export",chronicle,manuscript),
+    opsRoute(method,branch+"/chronicle/export",chronicle,manuscript),
   ]),
 ];
 
 async function recovery(c:Context,q:RecoveryAction) {
   await requireSystemConsent(c.sql,"recovery","recovery");
-  const path = join(c.owner!.dataDir,"command.sock");
+  const path = join(socketDirectory(c.owner!.dataDir),"command.sock");
   return await fetch("http://localhost/_local/recovery",{unix:path,method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify(q),signal:c.signal,redirect:"error"});
 }
@@ -129,37 +130,37 @@ async function check(c:Context,q:Static<typeof channel>) {
   return await c.supervisor.dispatch(checkUpdateOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal});
 }
 const operations:Route[] = [
-  system("GET","/storage",empty,status),
-  system("GET","/storage/status",empty,status),
-  system("POST","/storage/tidy",obj({dryRun:bool(),keepBackups:opt(int({minimum:1})),beforeMs:opt(seq)}),async (c,q)=>{
+  opsRoute("GET","/storage",empty,status),
+  opsRoute("GET","/storage/status",empty,status),
+  opsRoute("POST","/storage/tidy",obj({dryRun:bool(),keepBackups:opt(int({minimum:1})),beforeMs:opt(seq)}),async (c,q)=>{
     const {values} = await readSystemSettings(c.sql,{},["retention.days","retention.keepBackups"]);
     return await c.supervisor.dispatch(storageTidyOp,{...base(c),dryRun:q.dryRun,
       beforeMs:q.beforeMs ?? Math.max(0,Date.now()-Number(values["retention.days"])*86400000),
       keepBackups:q.keepBackups ?? Number(values["retention.keepBackups"])},{signal:c.signal});
   }),
-  system("GET","/backups",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>
+  opsRoute("GET","/backups",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>
     c.supervisor.dispatch(listBackupsOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal})),
-  system("POST","/backups",empty,async c=>{
+  opsRoute("POST","/backups",empty,async c=>{
     const {path,...result} = await c.supervisor.dispatch(createBackupOp,base(c),{signal:c.signal});
     return result;
   }),
-  system("POST","/backups/:id/restore",empty,async c=>{
+  opsRoute("POST","/backups/:id/restore",empty,async c=>{
     const id = c.params.id;
     await c.supervisor.dispatch(verifyBackupOp,{dataDir:c.owner!.dataDir,id},{signal:c.signal});
     return await recovery(c,{operation:"restore",id});
   }),
-  system("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(id),area:opt(id),
+  opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(id),area:opt(id),
     turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)}),async (c,q)=>
     c.supervisor.dispatch(readRuntimeLogsOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal})),
-  system("GET","/runtime/update",channel,check),
-  system("POST","/runtime/update",obj({channel:channelSchema,expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
+  opsRoute("GET","/runtime/update",channel,check),
+  opsRoute("POST","/runtime/update",obj({channel:channelSchema,expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
     (c,{action,...q})=>action==="apply" ? recovery(c,{operation:"update",...q}) : check(c,q)),
-  system("GET","/runtime/update/status",empty,async c=>{
+  opsRoute("GET","/runtime/update/status",empty,async c=>{
     const file = Bun.file(join(c.owner!.dataDir,"app","update.json"));
     return await file.exists() ? await file.json() : {stage:"idle"};
   }),
-  system("POST","/runtime/update/apply",channel,(c,q)=>recovery(c,{operation:"update",...q})),
-  system("POST","/runtime/restart",empty,c=>recovery(c,{operation:"restart"})),
+  opsRoute("POST","/runtime/update/apply",channel,(c,q)=>recovery(c,{operation:"update",...q})),
+  opsRoute("POST","/runtime/restart",empty,c=>recovery(c,{operation:"restart"})),
 ];
 export const systemOpsRoutes:Route[] = [
   ...portable,...workRoutes,...companyRoutes,...fileRoutes,...ruleRoutes,...settingsRoutes,...operations,...mediaRoutes,

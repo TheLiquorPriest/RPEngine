@@ -136,7 +136,20 @@ export async function readInput(request: Request, url: URL, relay = false) {
       && /^\d+$/.test(value) ? Number(value) : value;
   }
   if (request.method === "GET" || !request.body) return input;
-  const data = await request.bytes();
+  const limit = relay ? bytes : 65536;
+  if (Number(request.headers.get("content-length")) > limit) invalid();
+  const reader = request.body.getReader(), chunks:Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) { await reader.cancel(); invalid(); }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  const data = Buffer.concat(chunks,size);
   if (!data.length) return input;
   if (data.length > (relay ? bytes : 65536) || request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") invalid();
   try {

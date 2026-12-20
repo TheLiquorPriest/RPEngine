@@ -4,7 +4,7 @@ import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, union, unknown
 import { SETTINGS, checkSettingValue } from "rp-harness/helpers";
 import type { Sql } from "postgres";
 import { branchKey, id, invalid, page, slice, type Context, type Route } from "../server/wire";
-import { system } from "./schema";
+import { opsRoute } from "./schema";
 
 const natural = int({minimum:0});
 const positive = num({exclusiveMinimum:0});
@@ -68,14 +68,14 @@ async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean}) {
 }
 const range = union([natural,str({pattern:"^[0-9]+$"})]);
 export const settingsRoutes:Route[] = [
-  system("GET","/settings",get,search),
-  system("GET","/settings/registry",get,search),
-  system("GET","/settings/values",obj({...scope,keys:opt(str()),key:opt(str())}),async ({sql},q)=>{
+  opsRoute("GET","/settings",get,search),
+  opsRoute("GET","/settings/registry",get,search),
+  opsRoute("GET","/settings/values",obj({...scope,keys:opt(str()),key:opt(str())}),async ({sql},q)=>{
     const keys = (q.keys ?? q.key ?? "").split(",").filter(Boolean);
     if (!keys.length) invalid("Choose the settings to read.");
     return await readSystemSettings(sql,q,keys);
   }),
-  system("PUT","/settings/values",put,async ({sql},q)=>{
+  opsRoute("PUT","/settings/values",put,async ({sql},q)=>{
     const {scope,w,b} = address(q);
     const pairs = q.key ? [[q.key,q.value] as const] : Object.entries(q.values ?? {});
     const resets = q.resetToDefault===true ? pairs.map(([key])=>key) : q.resetToDefault || [];
@@ -93,7 +93,7 @@ export const settingsRoutes:Route[] = [
     });
     return await readSystemSettings(sql,q,keys);
   }),
-  system("GET","/usage",obj({worldId:opt(id),seatRole:opt(str()),connectionId:opt(str()),modelId:opt(str()),
+  opsRoute("GET","/usage",obj({worldId:opt(id),seatRole:opt(str()),connectionId:opt(str()),modelId:opt(str()),
     from:opt(range),to:opt(range),limit:page.limit,cursor:page.cursor}),async ({sql},q)=>{
     const end = Number(q.to ?? Date.now()+1),start = Number(q.from ?? end-30*86400000),limit = q.limit ?? 50;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start) invalid();

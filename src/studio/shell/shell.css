@@ -38,3 +38,85 @@
   }
   .studio-nav a { font-size: var(--text-sm); }
 }
+
+/* UX §§3.3–3.5, 10. The chrome owns safe areas. Play scrolls its own page. */
+.shell-page { padding-block: var(--space-4) var(--space-6); }
+.shell-gate { display: grid; justify-items: center; align-items: start; padding: min(18vh, 160px) 18px; }
+.shell-login { width: min(100%, 420px); border: 1px solid var(--border-subtle); border-radius: 14px;
+  background: var(--bg-elevated); padding: clamp(20px, 4vw, 36px); gap: 20px; }
+.shell-login h1, .shell-login p { margin: 0; }
+.shell-login p { color: var(--fg-muted); font-size: 14px; }
+.shell-login input { width: 100%; }
+.studio.shell { --bar-height: 52px; --tabs: 0px; --ribbon: 0px; padding-bottom: var(--tabs); }
+.shell > header.shell-bar {
+  display: flex; position: sticky; top: 0; align-items: center; gap: 10px; z-index: 7;
+  height: calc(var(--bar-height) + var(--safe-top)); padding: var(--safe-top) 16px 0;
+  background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); font-size: 14px;
+}
+.shell-place, .shell-tabs, .shell-end, .shell-actions {
+  display: flex; align-items: center; gap: 4px; min-width: 0;
+}
+.shell-bar :is(a,button), .shell-tabs a {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  color: var(--fg-primary); text-decoration: none; border: 0; background: transparent;
+  font-size: inherit; font-weight: 600; white-space: nowrap; padding: 0 9px; border-radius: 6px;
+}
+.shell-bar :is(a,button):hover, .shell-bar [aria-current] { color: var(--accent); background: var(--bg-elevated); }
+.shell-bar [aria-current] { box-shadow: inset 0 -3px var(--accent); }
+.shell-place { flex: 0 1 auto; }
+.shell-place :is(a,button) { display: block; line-height: 44px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell-place a { max-width: 15vw; font: 700 17px/44px Georgia,serif; color: var(--accent); }
+.shell-place button { max-width: 11vw; }
+.shell-tabs, .shell-end { flex: none; }
+.shell-end { margin-left: auto; }
+.shell-bar kbd { font: 12px system-ui; border: 1px solid var(--border-control); border-radius: 4px; padding: 2px 4px; }
+.shell-bar .shell-lift { background: #ffdf97; color: #573300; }
+.shell-phase { padding: 4px 8px; border-radius: 16px; font-size: 12px; background: var(--bg-canvas); }
+.shell-transport { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 12px; }
+.shell-transport::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--tone-pos); }
+.shell-transport[data-state="Relay"]::before { background: var(--tone-info); }
+.shell-transport:is([data-state="Offline"],[data-state="Reconnecting…"])::before { background: var(--tone-warn); }
+.shell-bar .shell-more { display: none; }
+.shell .play { height: calc(100dvh - var(--bar-height) - var(--safe-top) - var(--tabs) - var(--ribbon)); }
+.shell.seat-preview { --ribbon: 44px; }
+.seat-preview::after { position: fixed; inset: 0; content: ""; border: 3px solid var(--tone-info); pointer-events: none; z-index: 12; }
+.shell-ribbon { width: 100%; background: var(--tone-info); color: var(--fg-on-accent); font-size: 13px;
+  position: sticky; top: calc(var(--bar-height) + var(--safe-top)); border-radius: 0; z-index: 5; }
+.shell-keys { display: grid; grid-template-columns: auto 1fr; gap: 12px; }
+.shell-keys dt { color: var(--accent); font-weight: 600; }
+.shell-keys dd { margin: 0; }
+.shell-results { padding: 0; list-style: none; }
+.shell-results a { display: grid; gap: 4px; padding-block: 12px; border-bottom: 1px solid var(--border-subtle);
+  color: var(--fg-primary); text-decoration: none; overflow-wrap: anywhere; }
+.shell-results strong { color: var(--accent); }
+@media (max-width: 1399px) {
+  .shell-end button span, .shell-transport span { display: none; }
+}
+@media (min-width: 1180px) {
+  .shell-bar .shell-lift span { display: inline; }
+}
+@media (max-width: 1100px) {
+  .shell > header.shell-bar { gap: 4px; padding-inline: 6px; font-size: 13px; }
+  .shell-bar :is(button,a) { padding-inline: 5px; }
+  .shell-bar kbd { display: none; }
+  .shell-phase { font-size: 11px; max-width: 64px; line-height: 1.15; }
+  .shell-place a { font-size: 14px; }
+}
+@media (max-width: 767px) {
+  .studio.shell { --bar-height: 48px; }
+  .shell.in-story { --tabs: calc(56px + var(--safe-bottom)); }
+  .shell-tabs { position: fixed; inset: auto 0 0; height: var(--tabs); background: var(--bg-surface);
+    padding: 0 4px var(--safe-bottom); border-top: 1px solid var(--border-subtle); justify-content: space-evenly; gap: 0; }
+  .shell-tabs :is(a,button) { flex: 1; padding: 0 3px; }
+  .shell-tabs [aria-current] { box-shadow: inset 0 3px var(--accent); }
+  .shell-place { flex: 1; gap: 0; }
+  .shell-place :is(a,button) { max-width: 55%; }
+  .shell-place button { max-width: 45%; }
+  .shell.in-story .shell-actions, .shell-bar .shell-account { display: none; }
+  .shell-bar .shell-more { display: inline-flex; }
+  .shell-end { padding-right: 6px; }
+  .shell-end.lifted .shell-phase { display: none; }
+  .shell-phase { max-width: 68px; line-height: 1.15; }
+  .shell-bar .shell-lift { max-width: 64px; line-height: 1.15; white-space: normal; }
+  .shell-login { margin-block: 12px; }
+}

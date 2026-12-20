@@ -41,6 +41,8 @@ class SeatCatalog extends McpActionRegistry {
   }
 }
 
+const faultMessage = { changed: "Seat configuration changed.", failed: "The seat could not finish the turn." } as const;
+
 export function seatFault(f:AcpSeatFault) {
   return new ApiFault("seat_fault","The connected app stopped responding. Reconnect or swap this seat.",
     {seatId:f.seatId,code:f.code,message:f.message,retryable:true});
@@ -175,14 +177,14 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
           const snapshot=await jail(runDir!);
           if (!probe && (escape || catalog.violation || snapshot.mode!==0o700 || snapshot.entries.length ||
             p.modelId && p.modelId!==result.provenance.model)) {
-            await onFault({seatId,code:"execution_error",retryable:true,message:"Seat configuration changed.",at:Date.now()});
+            await onFault({seatId,code:"execution_error",retryable:true,message:faultMessage.changed,at:Date.now()});
             await close();
             throw seatFault(fault!);
           }
           return {...result,text:output,escape,violation:catalog.violation,jail:{...snapshot,tools:catalog.listed ?? []}};
         } catch(e) {
           if (!fault && !probe && !closing) {
-            await onFault({seatId,code:"execution_error",retryable:true,message:"The seat could not finish the turn.",at:Date.now()});
+            await onFault({seatId,code:"execution_error",retryable:true,message:faultMessage.failed,at:Date.now()});
           }
           if (fault) throw seatFault(fault);
           throw e;

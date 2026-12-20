@@ -5,6 +5,12 @@ import { createSession } from "@earendil-works/pi-durable";
 import { initSessionLineage } from "pi-multiplex";
 import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import { STARTER_WORLD_MANIFESTS } from "../../blueprints";
+import { ingestionEpochRoutes } from "../routes/ingestion-epoch";
+import { importWorldRequest, systemOpsRoutes } from "../system";
+import { connectionsAcpRoutes } from "../acp";
+import { hudRoutes } from "../hud";
+import { pov } from "./blueprint";
+import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { history } from "./history";
@@ -12,9 +18,9 @@ import { stage } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
-import { branch, branchKey, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
+import { branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -82,9 +88,9 @@ export function lookup(method: string, parts: string[]) {
 }
 export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervisor, providers:import('./providers').Providers,
   dataDir:string, services: RpeV5ServiceHooks,
-  route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal) {
+  route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal, upload?: Request) {
   const { path, method, plane } = route;
-  const input = route.parse(raw) as Record<string, unknown>;
+  const input = upload ? {} : route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
   const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
     embedQuery: services.embedQuery ?? providers.embedding?.embedQuery,
@@ -93,6 +99,10 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       w, b, viewer: { ...viewer },
     }, { signal }),
   };
+  if (route.path===branch+"/chronicle" && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
+    c.viewer=viewer={...viewer,seatId:await pov(c,(await head(c,{})).cut)};
+  }
+  if (upload) return importWorldRequest(c,upload);
   const hook = services.operations?.[method + " /api/v1" + path] ??
     (path.endsWith("/macros/evaluate") ? services.evaluateMacros : path.endsWith("/macros/autocomplete") ? services.autocompleteMacros :
       path.endsWith("/search") ? services.search : path.endsWith("/simulate-activation") ? services.simulateActivation : undefined);
