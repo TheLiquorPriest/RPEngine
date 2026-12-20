@@ -1,6 +1,9 @@
 // CORE §§2, 5 and 13.1. A v4 depth is zero-based. Preserve competing takes
 // at that depth and resolve the selected one from the chat's visible path.
-import { jsonOrText, parse, put, receipt, rows, sha, type Doc, type Scope } from "./staging";
+import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
+import { milliseconds, type LumiverseReader, type Telling } from "./lumiverse-reader";
+import { unref } from "./spatial";
+import { jsonOrText, parse, put, receipt, rows, sha, uuid, type Doc, type Scope, type Tx } from "./staging";
 
 function optionalJson(value: any) {
   if (typeof value !== "string" || !/^\s*[\[{]/.test(value)) return value;
@@ -9,7 +12,7 @@ function optionalJson(value: any) {
 
 interface Take { d: Doc; id: string; initial: boolean }
 
-async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, primary: boolean) {
+async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, primary: boolean, selected = false) {
   const {tx} = c;
   const key = {world_id:c.world,branch_id:c.branch,turn_seq:c.seq,take_id:takeId};
   const ids: string[] = [];
@@ -29,14 +32,18 @@ async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, p
   await put(tx,"chronicle_take",{...key,swipe_mode:d.swipe_mode ?? (initial ? "initial":"another_telling"),
     starred:!!d.starred,regeneration_feedback:d.feedback,prng_seed:d.prng_seed ?? BigInt("0x"+sha(takeId).slice(0,16)).toString(),
     provenance:{...optionalJson(d.provenance),stateSeq:c.seq,seat:turn.kind,legacyId:turn.id,
-      message:turn.message,swipeDate:d.swipe_date,status:turn.status,parent:turn.parent},created_at:d.created ?? c.created});
+      message:turn.message,swipeDate:d.swipe_date ?? (primary ? turn.swipe_date : undefined),status:turn.status,parent:turn.parent,
+      ...(turn.intent!=null && {authorIntent:turn.intent}),v4Selected:selected,
+      ...(turn.player_input_raw?.trim() && {v4PlayerInput:true})},created_at:d.created ?? c.created});
   let index = 0;
   async function beat(v: Doc) {
     const refs = optionalJson(v.receipt_ids ?? v.receiptIds);
     const beatIndex = v.beat_index ?? v.beatIndex ?? index;
     index = Number(beatIndex)+1;
+    const place = v.place_id ?? v.placeId ?? v.place ?? turn.place_id ?? turn.placeId ?? turn.place;
     await put(tx,"chronicle_beat",{...key,beat_index:beatIndex,part_name:v.part_name ?? v.partName ?? "reply",
-      reality_id:v.reality_id ?? v.reality ?? c.reality,place_id:v.place_id ?? v.placeId,
+      reality_id:v.reality_id ?? v.reality ?? turn.reality_id ?? turn.reality ?? c.reality,
+      place_id:typeof place==="string" ? unref(place) : undefined,
       world_clock_ms:v.world_clock_ms ?? c.clock,prose_literal:v.prose_literal ?? v.proseLiteral ?? v.prose ?? v.text ?? "",
       speaker_spans:optionalJson(v.speaker_spans ?? v.speakerSpans) ?? [],
       receipt_ids:refs?.map((r: string) => legacy.get(String(r)) ?? r) ?? ids});
@@ -44,14 +51,14 @@ async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, p
   const embedded = optionalJson(d.beats);
   if (embedded?.length) for (const entry of embedded) await beat(entry);
   else {
-    let found = false;
     for await (const {d:entry} of rows(tx,tx`t='beat' AND coalesce(d->>'turn',d->>'turn_id')=${turn.id}
         AND coalesce(d->>'take_id',${takeId}::text)=${takeId}`,c.sample)) {
       await beat(entry);
-      found = true;
     }
-    if (!found) await beat(d);
   }
+  if (!index) await beat(turn.kind==="user" && d===turn ? {...d,text:null} : d);
+  else await tx`UPDATE pg_temp.rpe_chronicle_take SET provenance=provenance || '{"v4ExplicitParts":true}'
+    WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${c.seq} AND take_id=${takeId}`;
 }
 
 export async function chronicle(c: Scope, path: Doc[]) {
@@ -83,16 +90,16 @@ export async function chronicle(c: Scope, path: Doc[]) {
     }
     if (first) await take(turn);
     if (!primary) throw new Error("Missing selected take");
-    await writeTake(at,turn,primary,true);
     const active = primary.id;
-    const selected = chosen.has(turn.id) || turn.node===c.node || !!turn.active ||
+    const selected = chosen.has(turn.id) || turn.node===c.node || !!turn.active || !!primary.d.active || turn.active_take_id!=null ||
       !!(await tx`SELECT 1 FROM v4_input WHERE t='store_proj_turn' AND b=${c.sourceBranch} AND d->>'turn'=${turn.id} LIMIT 1`).length;
+    await writeTake(at,turn,primary,true,selected);
     const status = turn.status==="open" ? "pending" : ["failed","faulted"].includes(turn.status) ? "faulted" : "settled";
     await tx`INSERT INTO pg_temp.rpe_chronicle_turn
       (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
        phase_b1_status,phase_b2_status,created_at)
       VALUES(${c.world},${c.branch},${seq},${active},${turn.workflow_kind ?? "line"},${turn.situations ?? []}::text[],
-        ${turn.player_input_raw ?? turn.intent ?? (turn.kind==="user" ? turn.text : null)},
+        ${turn.player_input_raw?.trim() ? turn.player_input_raw : turn.kind==="user" ? turn.text : null},
         ${JSON.stringify(optionalJson(turn.player_channels) ?? null)}::text::jsonb,${status},${status},${at.created})
       ON CONFLICT(world_id,branch_id,turn_seq) DO UPDATE SET active_take_id=excluded.active_take_id,
         player_input_raw=excluded.player_input_raw,player_channels=excluded.player_channels,
@@ -103,4 +110,248 @@ export async function chronicle(c: Scope, path: Doc[]) {
     SELECT 1 FROM pg_temp.rpe_chronicle_take k WHERE k.branch_id=t.branch_id AND k.turn_seq=t.turn_seq
       AND k.take_id=t.active_take_id LIMIT 1) LIMIT 1`;
   if (broken.length) throw new Error("Missing selected take");
+}
+
+// One indexed working set per branch. The same pass runs against the unpublished
+// candidate and against old migrated takes before the server starts accepting work.
+type Schema = "pg_temp" | "rpe_v5";
+export async function prepareProse(tx: Tx) {
+  await tx`CREATE TEMP TABLE v4_telling (
+    seq bigint, id text, message text, swipe_date text, active boolean, selected boolean,
+    preferred boolean, idx integer, reply text, player text, place text, PRIMARY KEY(seq,id)
+  ) ON COMMIT DROP`;
+  await tx`CREATE INDEX ON v4_telling(message,seq,id)`;
+  await tx`CREATE TEMP TABLE v4_origin (id text PRIMARY KEY,intent text,player text,selected boolean,place text) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_original (LIKE rpe_v5.rpe_chronicle_beat INCLUDING INDEXES) ON COMMIT DROP`;
+}
+
+async function speakers(c: Scope, schema: Schema, reality: string, pov?: string) {
+  const {tx} = c, people: CastSpeaker[] = [];
+  let cursor = "", place: string|undefined;
+  // v4 projection-specific attributes are retained under attributes.legacyV4.
+  // Read names and positions only, never hydrate an actor's whole document.
+  for (;;) {
+    const page = await tx`WITH RECURSIVE path AS (
+      SELECT branch_id,parent_branch_id,fork_turn_seq,head_seq cap,0 depth FROM ${tx.identifier(schema,"rpe_branch")}
+        WHERE world_id=${c.world} AND branch_id=${c.branch}
+      UNION ALL SELECT p.branch_id,p.parent_branch_id,p.fork_turn_seq,least(b.cap,b.fork_turn_seq),b.depth+1
+        FROM path b JOIN ${tx.identifier(schema,"rpe_branch")} p ON p.world_id=${c.world} AND p.branch_id=b.parent_branch_id
+    ), visible AS (
+      SELECT DISTINCT ON (h.entity_id) h.* FROM path JOIN ${tx.identifier(schema,"rpe_kernel_head_ptr")} h USING(branch_id)
+      WHERE h.reality_id=${reality} AND h.world_id=${c.world} AND h.entity_id>${cursor} AND h.turn_seq<=cap
+      ORDER BY h.entity_id,depth
+    )
+    SELECT h.entity_id,coalesce(e.state_json#>>'{attributes,legacyV4,canonicalName}',h.canonical_name) canonical_name,h.place_id,
+      coalesce(h.human_handle,e.human_handle,e.state_json->>'humanHandle',e.state_json#>>'{attributes,humanHandle}',
+        e.state_json#>>'{attributes,legacyV4,humanHandle}',e.state_json#>>'{attributes,legacyV4,human_handle}') AS handle,
+      coalesce(e.speaker_color,e.state_json->>'speakerColor',e.state_json#>>'{attributes,speakerColor}',
+        e.state_json#>>'{attributes,legacyV4,speakerColor}',e.state_json#>>'{attributes,legacyV4,speaker_color}') AS color,
+      coalesce(e.state_json#>>'{attributes,pov}',e.state_json#>>'{attributes,legacyV4,pov}') AS pov
+      FROM visible h JOIN ${tx.identifier(schema,"rpe_entity_rev")} e USING(world_id,branch_id,reality_id,entity_id,turn_seq)
+      WHERE h.kind='person' AND NOT h.deleted ORDER BY h.entity_id LIMIT 200`;
+    for (const p of page) {
+      cursor = p.entity_id;
+      people.push({entityId:cursor,canonicalName:p.canonical_name,humanHandle:p.handle,speakerColor:p.color});
+      if (p.entity_id===pov) place = p.place_id;
+      else if (p.pov==="true") place ??= p.place_id;
+    }
+    c.sample();
+    if (page.length<200) return {people,place};
+  }
+}
+
+function dateMatch(msg: Telling, value: number, claimed: Map<number,string>) {
+  const index = (test: (date: number) => boolean) => msg.dates.findIndex((date,i) =>
+    i<msg.swipes.length && !claimed.has(i) && date!=null && test(date));
+  const exact = index(date => date===value || date*1000===value || date===value*1000);
+  return exact>=0 ? exact : index(date => Math.floor(milliseconds(date)/1000)===Math.floor(milliseconds(value)/1000));
+}
+
+async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: string|null) {
+  const {tx} = c, takes = tx.identifier(schema,"rpe_chronicle_take");
+  const claimed = new Map<number,string>();
+  let lead: Doc|undefined;
+  // Reserve every dated match before any undated row can consume its swipe.
+  // Prefer the active take on a collision (old messages can have identical dates).
+  for (const byDate of [true,false]) {
+    let after: Doc|undefined;
+    for (;;) {
+      const page = await tx`SELECT seq,id,swipe_date,active,selected,place FROM v4_telling
+        WHERE message=${msg.id} AND idx IS NULL ${byDate ? tx`AND swipe_date IS NOT NULL` : tx``}
+        ${after ? tx`AND (NOT active,seq,id)>(${!after.active},${after.seq},${after.id})` : tx``}
+        ORDER BY active DESC,seq,id LIMIT 200`;
+      for (const t of page) {
+        after = t;
+        if (!lead || (t.active && !lead.active)) lead = t;
+        const idx = byDate ? dateMatch(msg,Number(t.swipe_date),claimed) :
+          t.active && msg.active>=0 && !claimed.has(msg.active) ? msg.active :
+          msg.swipes.findIndex((_,i) => !claimed.has(i));
+        if (idx<0) {
+          if (!byDate && player) await tx`UPDATE v4_telling SET player=${player} WHERE seq=${t.seq} AND id=${t.id}`;
+          continue;
+        }
+        claimed.set(idx,t.id);
+        await tx`UPDATE v4_telling SET idx=${idx},reply=${msg.swipes[idx]},player=${player}
+          WHERE seq=${t.seq} AND id=${t.id}`;
+        await tx`UPDATE ${takes} SET provenance=provenance || jsonb_build_object('swipeIndex',${idx}::int)
+          WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${t.seq} AND take_id=${t.id}`;
+      }
+      if (page.length<200) break;
+      c.sample();
+    }
+  }
+  if (!lead) return false;
+  const seq = Number(lead.seq);
+  for (const [idx,reply] of msg.swipes.entries()) {
+    if (claimed.has(idx)) continue;
+    const id = uuid("v4-lumi-swipe",c.world,c.branch,msg.id,idx), swipeDate = msg.dates[idx] ?? null;
+    const provenance = {stateSeq:seq,message:msg.id,swipeIndex:idx,swipeDate,source:"lumiverse_swipe"};
+    await tx`INSERT INTO ${takes} (world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+      VALUES (${c.world},${c.branch},${seq},${id},${idx===0 ? "initial":"another_telling"},
+        ${BigInt("0x"+sha(id).slice(0,16)).toString()},${tx.json(provenance)},
+        ${milliseconds(swipeDate) || msg.sent || c.created}) ON CONFLICT DO NOTHING`;
+    await tx`INSERT INTO v4_telling(seq,id,message,active,idx,reply,player,place)
+      VALUES(${seq},${id},${msg.id},false,${idx},${reply},${player},${lead.place})`;
+    claimed.set(idx,id);
+    c.sample();
+  }
+  const active = claimed.get(msg.active);
+  if (lead.active && !lead.selected && active && active!==lead.id) {
+    await tx`UPDATE ${tx.identifier(schema,"rpe_chronicle_turn")} t SET active_take_id=${active}
+      WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${seq} AND active_take_id=${lead.id}
+        AND EXISTS (SELECT 1 FROM v4_telling WHERE seq=${seq} AND id=${active} LIMIT 1)`;
+  }
+  return true;
+}
+
+async function greeting(c: Scope, schema: Schema, text: string) {
+  const {tx} = c;
+  await tx`INSERT INTO ${tx.identifier(schema,"rpe_world_opening")} AS o
+    (world_id,opening_id,label,mode_preset,prose_template)
+    SELECT world_id,'default',title,'play',${text} FROM ${tx.identifier(schema,"rpe_world")} WHERE world_id=${c.world} LIMIT 1
+    ON CONFLICT(world_id,opening_id) DO UPDATE SET prose_template=excluded.prose_template
+    WHERE btrim(o.prose_template)=''`;
+  const id = uuid("v4-lumi-opening",c.world,c.branch);
+  const [created] = await tx`INSERT INTO ${tx.identifier(schema,"rpe_chronicle_turn")}
+    (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,phase_b1_status,phase_b2_status,created_at)
+    SELECT ${c.world},${c.branch},1,${id},'line','{}','settled','settled',${c.created}
+    WHERE NOT EXISTS (SELECT 1 FROM ${tx.identifier(schema,"rpe_chronicle_turn")}
+      WHERE world_id=${c.world} AND branch_id=${c.branch} LIMIT 1) LIMIT 1 RETURNING turn_seq`;
+  if (!created) return;
+  await tx`INSERT INTO ${tx.identifier(schema,"rpe_chronicle_take")}
+    (world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+    VALUES (${c.world},${c.branch},1,${id},'initial',${BigInt("0x"+sha(id).slice(0,16)).toString()},
+      '{"stateSeq":1,"source":"lumiverse_opening"}',${c.created})`;
+  await tx`INSERT INTO v4_telling(seq,id,active) VALUES(1,${id},true)`;
+  await tx`UPDATE ${tx.identifier(schema,"rpe_branch")} SET head_seq=greatest(head_seq,1)
+    WHERE world_id=${c.world} AND branch_id=${c.branch}`;
+  c.seq = Math.max(c.seq,1);
+}
+
+export async function completeChronicle(c: Scope, schema: Schema, lumi?: LumiverseReader, pov?: string) {
+  const {tx} = c, turns = tx.identifier(schema,"rpe_chronicle_turn"), takes = tx.identifier(schema,"rpe_chronicle_take");
+  const beats = tx.identifier(schema,"rpe_chronicle_beat");
+  const branch = tx`world_id=${c.world} AND branch_id=${c.branch}`;
+  await tx`TRUNCATE v4_telling,v4_original`;
+  await tx`INSERT INTO v4_telling(seq,id,message,swipe_date,active,selected,preferred,place)
+    SELECT turn_seq,k.take_id,k.provenance->>'message',k.provenance->>'swipeDate',t.active_take_id=k.take_id,
+      k.provenance->>'v4Selected'='true',k.provenance->>'v4PlayerInput'='true',o.place
+      FROM ${takes} k JOIN ${turns} t USING(world_id,branch_id,turn_seq)
+      LEFT JOIN v4_origin o ON o.id=coalesce(k.provenance->>'legacyId',k.take_id)
+      WHERE ${branch} AND (k.provenance ? 'legacyId' OR k.provenance->>'message' IS NOT NULL)
+        AND k.provenance->>'source' IS DISTINCT FROM 'lumiverse_swipe'`;
+  let opening = "";
+  if (lumi) {
+    let input: string[] = [];
+    for (const msg of lumi.messages(c.sourceBranch)) {
+      c.sample();
+      if (msg.user) {
+        if (msg.text.trim()) input.push(msg.text);
+      } else if (await matchMessage(c,schema,msg,input.length ? input.join("\n\n") : null)) input = [];
+      else if (msg.index===0 && msg.text.trim()) opening = msg.text;
+    }
+  }
+  // The world template and the rendered beat have separate ownership. A
+  // curated template must survive even when this branch began differently.
+  if (opening) await greeting(c,schema,opening);
+  if (!(await tx`SELECT 1 FROM v4_telling LIMIT 1`).length) return;
+  await tx`UPDATE ${turns} t SET player_input_raw=CASE
+      WHEN m.preferred AND nullif(btrim(o.player),'') IS NOT NULL AND o.player IS DISTINCT FROM k.provenance->>'authorIntent'
+        AND k.provenance->>'seat' IS DISTINCT FROM 'user' THEN o.player
+      WHEN m.preferred AND nullif(btrim(t.player_input_raw),'') IS NOT NULL
+        AND t.player_input_raw IS DISTINCT FROM k.provenance->>'authorIntent' THEN t.player_input_raw
+      WHEN m.player IS NOT NULL THEN m.player
+      WHEN o.player IS NOT NULL AND o.player IS DISTINCT FROM k.provenance->>'authorIntent' THEN o.player
+      WHEN t.player_input_raw=k.provenance->>'authorIntent' THEN NULL ELSE t.player_input_raw END
+    FROM v4_telling m JOIN ${takes} k ON k.world_id=${c.world} AND k.branch_id=${c.branch}
+      AND k.turn_seq=m.seq AND k.take_id=m.id
+    LEFT JOIN v4_origin o ON o.id=coalesce(k.provenance->>'legacyId',k.take_id)
+    WHERE t.world_id=${c.world} AND t.branch_id=${c.branch} AND t.turn_seq=m.seq AND m.active`;
+  // Hold original beats on the PG side so arbitrary explicit part lists can
+  // be reindexed without collisions, loss of receipt IDs or a whole-chat read.
+  await tx`WITH original AS (
+    DELETE FROM ${beats} b USING v4_telling m WHERE b.world_id=${c.world} AND b.branch_id=${c.branch}
+      AND b.turn_seq=m.seq AND b.take_id=m.id RETURNING b.*
+    ) INSERT INTO v4_original SELECT * FROM original`;
+  let cast = await speakers(c,schema,c.reality,pov);
+  let reality = c.reality;
+  let after: Doc|undefined;
+  for (;;) {
+    const [t] = await tx`SELECT m.*,t.player_input_raw,coalesce(b.reality_id,${c.reality}) AS reality,
+        b.place_id,coalesce(b.world_clock_ms,0) AS clock,k.provenance->>'seat' AS seat,
+        k.provenance->>'authorIntent' AS intent,k.provenance->>'v4ExplicitParts'='true' AS explicit
+      FROM v4_telling m JOIN ${turns} t ON t.world_id=${c.world} AND t.branch_id=${c.branch} AND t.turn_seq=m.seq
+      JOIN ${takes} k ON (k.world_id,k.branch_id,k.turn_seq,k.take_id)=(t.world_id,t.branch_id,t.turn_seq,m.id)
+      LEFT JOIN LATERAL (SELECT reality_id,place_id,world_clock_ms FROM v4_original
+        WHERE ${branch} AND turn_seq=m.seq AND take_id=coalesce(
+          (SELECT id FROM v4_telling WHERE seq=m.seq AND active AND message=m.message LIMIT 1),m.id)
+        ORDER BY beat_index LIMIT 1) b ON true
+      ${after ? tx`WHERE (seq,id)>(${after.seq},${after.id})` : tx``} ORDER BY seq,id LIMIT 1`;
+    if (!t) return;
+    after = t;
+    let index = 0;
+    const key = tx`${branch} AND turn_seq=${t.seq} AND take_id=${t.id}`;
+    async function emit(name: string, raw: string, old?: Doc) {
+      const rid = old?.reality_id ?? t.reality;
+      if (rid!==reality) {
+        cast = await speakers(c,schema,rid,rid===c.reality ? pov : undefined);
+        reality = rid;
+      }
+      const {proseLiteral,speakerSpans} = sanitizeProseAndExtractSpeakers(raw,cast.people);
+      const spans = old?.speaker_spans?.length && old.prose_literal===proseLiteral ? old.speaker_spans : speakerSpans;
+      await tx`INSERT INTO ${beats} (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,
+          world_clock_ms,prose_literal,speaker_spans,receipt_ids)
+        VALUES(${c.world},${c.branch},${t.seq},${t.id},${index},${name},${rid},
+          ${old?.place_id ?? t.place_id ?? (t.place && unref(t.place)) ?? cast.place ?? null},${old?.world_clock_ms ?? t.clock},
+          ${proseLiteral},${JSON.stringify(spans)}::text::jsonb,${old?.receipt_ids ?? []}::uuid[])`;
+      if (old?.receipt_ids?.length && old.beat_index!==index)
+        await tx`UPDATE ${tx.identifier(schema,"rpe_kernel_receipt")} SET beat_index=${index}
+          WHERE ${key} AND op_kind='v4.change' AND beat_index=${old.beat_index}
+            AND receipt_id=ANY(${old.receipt_ids}::uuid[])`;
+      index++;
+      c.sample();
+    }
+    // Explicit v4 parts keep their own content and links. Reserve the two
+    // leading positions even when just one of those parts was already present.
+    const [intro] = await tx`SELECT * FROM v4_original WHERE ${key} AND part_name='opening' ORDER BY beat_index LIMIT 1`;
+    const [action] = await tx`SELECT * FROM v4_original WHERE ${key} AND part_name='player-action' ORDER BY beat_index LIMIT 1`;
+    if (intro || (Number(t.seq)===1 && opening)) await emit("opening",intro?.prose_literal || opening,intro);
+    const player = action?.prose_literal && action.prose_literal!==t.intent ? action.prose_literal : t.player_input_raw;
+    if (player?.trim() || action?.receipt_ids.length) await emit("player-action",player ?? "",action);
+    let last = -1, replied = false;
+    for (;;) {
+      const [old] = await tx`SELECT * FROM v4_original WHERE ${key} AND beat_index>${last} ORDER BY beat_index LIMIT 1`;
+      if (!old) break;
+      last = old.beat_index;
+      if (last===intro?.beat_index || last===action?.beat_index) continue;
+      let text = old.prose_literal;
+      if (old.part_name==="reply") {
+        if (!replied && t.reply!=null && (!text || (schema==="pg_temp" && !t.explicit))) text = t.reply;
+        replied = true;
+        if (t.seat==="user" && (!text || text===player) && !old.receipt_ids.length) continue;
+      }
+      await emit(old.part_name,text,old);
+    }
+    if (!replied && t.reply!=null) await emit("reply",t.reply);
+  }
 }

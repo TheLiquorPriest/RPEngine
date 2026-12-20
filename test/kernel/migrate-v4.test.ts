@@ -10,6 +10,8 @@ import { closeV5TestPgCluster, createTestServerDatabaseUrl, openV5TestDb } from 
 import { ensurePostgresConnection, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
 import { testPgBin } from "../../scripts/test/postgres";
 import { resolveConnectionModel } from "../../src/api/acp";
+import { migrateV4SystemState } from "../../src/api/server/v4-state";
+import { ensureSystemOpsSchema } from "../../src/api/system";
 import { createProviders } from "../../src/api/server/providers";
 import { changeKeys, keys } from "../../src/api/cli/local";
 import { createRpeV5Server } from "../../src/api";
@@ -661,4 +663,138 @@ test("world_book activation, links, closed secret twins and Wiki reader visibili
   const visible = await compileWikiArticle(sql,scope,{slugOrHandle:"port"});
   expect(visible.markdown).toContain("See");
   expect(visible.markdown).not.toContain("Brass seal");
+},30_000);
+
+test("Lumiverse prose, speakers, player actions and all swipes survive cutover and a single boot repair",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db;
+  const dataDir = await mkdtemp(join(tmpdir(),"prose-")), path = join(dataDir,"lumiverse.db");
+  const ownerKey = crypto.randomUUID();
+  const start = () => createRpeV5Server({dataDir,databaseUrl:connectionUrl,ownerKey,port:0});
+  const intent = "Wants: backstage note", player = "I wave.\n\nI wait.";
+  try {
+    await sql.unsafe(`CREATE TABLE public.world(id text PRIMARY KEY,name text,doc_json text);
+      INSERT INTO public.world VALUES ('island','Island','{"pov":"sailor","entities":{"sailor":{"kind":"person","name":"Tess",
+        "fields":{"speakerColor":"#369","place":"deck"}}}}');
+      CREATE TABLE public.chat(id text PRIMARY KEY,world text,created bigint,path text);
+      INSERT INTO public.chat VALUES ('b1','island',100,'[{"turn":"first"}]'),('b2','island',101,'[]');
+      CREATE TABLE public.turn(id text PRIMARY KEY,chat text,depth int,kind text,message text,
+        swipe_date bigint,text text,intent text,created bigint);
+      INSERT INTO public.turn VALUES ('first','b1',0,'reply','msg',1700000002000,NULL,'Wants: backstage note',200),
+        ('alt','b1',1,'reply','later',NULL,NULL,'Private',300),('dated','b1',1,'reply','later',1700000004,NULL,NULL,350);
+      CREATE TABLE public.store_proj_mark(chat text PRIMARY KEY,node text,reality text,scene int,span text);
+      INSERT INTO public.store_proj_mark VALUES ('b1','~','r1',1,'{"turn":"dated","place":"place:pier"}');
+      CREATE TABLE public.change(id text PRIMARY KEY,turn text,value text);
+      INSERT INTO public.change VALUES ('spot','first','{}')`).simple();
+    await writeFile(join(dataDir,"config.json"),JSON.stringify({lumiverse:{database:"lumiverse.db"}}));
+    {
+      using source = new Database(path,{create:true});
+      source.exec(`CREATE TABLE chats(id text PRIMARY KEY,name text,updated_at integer);
+        INSERT INTO chats VALUES ('b1','  Night watch  ',1700000010),('b2','Dawn',1699999999000);
+        CREATE TABLE messages(id text PRIMARY KEY,chat_id text,index_in_chat integer,is_user integer,
+          content text,swipes text,swipe_id integer,send_date integer,swipe_dates text,UNIQUE(chat_id,index_in_chat));
+        INSERT INTO messages VALUES
+          ('open','b1',0,0,'Start','["Start","The bell rings."]',1,1700000000,NULL),
+          ('first-user','b1',1,1,'Old','["Old","I wave."]',1,1700000001,NULL),
+          ('next-user','b1',2,1,'I wait.','[broken',0,1700000001,NULL),
+          ('msg','b1',3,0,'One','["One","<think>hidden</think><font color=#369>Two</font>","Three"]',
+            0,1700000001,'[1700000001,1700000002,1700000003]'),
+          ('later','b1',4,0,'Last','["Before","Other","Last"]',2,1700000004,'[1700000004000,1700000005,1700000006]'),
+          ('solo','b2',0,0,'The sun rises.','[]',0,1699999999,NULL)`);
+    }
+    async function verify(label = "Night watch") {
+      const branches = await sql`SELECT label,updated_at::text,head_seq::int FROM rpe_v5.rpe_branch ORDER BY updated_at DESC`;
+      expect([...branches]).toEqual([{label,updated_at:"1700000010000",head_seq:2},
+        {label:"Dawn",updated_at:"1699999999000",head_seq:1}]);
+      expect((await sql`SELECT DISTINCT label FROM rpe_v5.rpe_reality WHERE reality_id='r1'`).map(r=>r.label)).toEqual(["Main timeline"]);
+      expect((await sql`SELECT prose_template FROM rpe_v5.rpe_world_opening LIMIT 1`)[0].prose_template).toBe("The bell rings.");
+      const turns = await sql`SELECT active_take_id,player_input_raw FROM rpe_v5.rpe_chronicle_turn
+        WHERE branch_id='island:b1' ORDER BY turn_seq`;
+      expect([...turns]).toEqual([{active_take_id:"first",player_input_raw:player},{active_take_id:"alt",player_input_raw:null}]);
+      const takes = await sql`SELECT take_id,provenance,prose_literal,place_id FROM rpe_v5.rpe_chronicle_take
+        JOIN rpe_v5.rpe_chronicle_beat USING(world_id,branch_id,turn_seq,take_id)
+        WHERE part_name='reply' ORDER BY turn_seq,provenance->'swipeIndex'`;
+      expect(takes.map(t=>t.prose_literal)).toEqual(["One","Two","Three","Before","Other","Last"]);
+      expect(takes[1]).toMatchObject({take_id:"first",provenance:{authorIntent:intent,swipeIndex:1}});
+      expect(takes[0].provenance).toMatchObject({source:"lumiverse_swipe",message:"msg",swipeIndex:0});
+      expect(takes[3]).toMatchObject({take_id:"dated",place_id:"pier"});
+      const beats = await sql`SELECT beat_index,part_name,place_id,prose_literal,speaker_spans,receipt_ids
+        FROM rpe_v5.rpe_chronicle_beat WHERE take_id='first' ORDER BY beat_index`;
+      expect(beats.map(b=>[b.beat_index,b.part_name,b.place_id,b.prose_literal])).toEqual([
+        [0,"opening","deck","The bell rings."],[1,"player-action","deck",player],[2,"reply","deck","Two"]]);
+      expect(beats[2].speaker_spans).toEqual([{start:0,end:3,speakerEntityId:"sailor",speakerColor:"#369"}]);
+      expect(beats[2].receipt_ids).toHaveLength(1);
+      expect((await sql`SELECT beat_index FROM rpe_v5.rpe_kernel_receipt WHERE op_kind='v4.change'`)[0].beat_index).toBe(2);
+      const solo = await sql`SELECT part_name,prose_literal FROM rpe_v5.rpe_chronicle_beat WHERE branch_id='island:b2'`;
+      expect([...solo]).toEqual([{part_name:"opening",prose_literal:"The sun rises."}]);
+    }
+    const digest = async (suffix="") => hash(await Bun.file(path+suffix).bytes());
+    const before = await digest();
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,dataDir});
+    expect(report.errorMessage).toBeNull();
+    expect(report.peakRssBytes).toBeLessThan(cap);
+    await verify();
+    expect(await digest()).toBe(before);
+    expect((await readdir(dataDir)).filter(n=>n.startsWith("lumiverse.db-"))).toEqual([]);
+
+    // Reproduce the pre-prose cutover, including intent in the player field,
+    // a previously provisioned timestamp and a completed system import.
+    await ensureSystemOpsSchema(sql);
+    await sql`INSERT INTO rpe_v5.rpe_system_setting VALUES ('global','','','migration.v4.system','true'::jsonb)`;
+    await sql.unsafe(`DELETE FROM rpe_v5.rpe_chronicle_beat WHERE part_name<>'reply'
+        OR take_id NOT IN ('first','alt','dated');
+      DELETE FROM rpe_v5.rpe_chronicle_take WHERE provenance ? 'source';
+      DELETE FROM rpe_v5.rpe_chronicle_turn WHERE branch_id='island:b2';
+      UPDATE rpe_v5.rpe_chronicle_turn SET player_input_raw=CASE WHEN turn_seq=1 THEN 'Wants: backstage note' ELSE 'Private' END;
+      UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance-'authorIntent'-'v4Selected'-'swipeIndex';
+      UPDATE rpe_v5.rpe_chronicle_beat SET prose_literal='',beat_index=0,speaker_spans='[]',place_id=NULL;
+      UPDATE rpe_v5.rpe_kernel_receipt SET beat_index=0 WHERE op_kind='v4.change';
+      UPDATE rpe_v5.rpe_reality SET label='r1';
+      UPDATE rpe_v5.rpe_world_opening SET prose_template='';
+      UPDATE rpe_v5.rpe_branch SET label=split_part(branch_id,':',2),updated_at=1900000000000,
+        head_seq=CASE WHEN branch_id='island:b2' THEN 0 ELSE 2 END`).simple();
+    using live = new Database(path);
+    live.exec("PRAGMA journal_mode=WAL; UPDATE chats SET name='Watch at dusk' WHERE id='b1'");
+    const fingerprints = () => Promise.all(["","-wal","-shm"].map(digest));
+    const sourceHashes = await fingerprints();
+    await using app = await start();
+    await verify("Watch at dusk");
+    expect(await fingerprints()).toEqual(sourceHashes);
+    await app.close();
+    await using again = await start();
+    expect(again.supervisor.resources()["worker-terminal"]?.completed ?? 0).toBe(0);
+    await verify("Watch at dusk");
+    expect(await fingerprints()).toEqual(sourceHashes);
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("absent messages retry from SQLite legacy intent and let the selected Lumiverse swipe win",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db, dataDir = await mkdtemp(join(tmpdir(),"prose-retry-"));
+  const sqlitePath = join(dataDir,"rpe.db"), lumiverseSqlitePath = join(dataDir,"lumiverse.db");
+  try {
+    using lumi = new Database(lumiverseSqlitePath,{create:true});
+    lumi.exec("CREATE TABLE chats(id TEXT,name TEXT,updated_at INT); INSERT INTO chats VALUES ('b1','Lighthouse',2)");
+    {
+      using legacy = new Database(sqlitePath,{create:true});
+      legacy.exec(`CREATE TABLE chat(id TEXT PRIMARY KEY,world TEXT); INSERT INTO chat VALUES ('b1','island');
+        CREATE TABLE turn(id TEXT PRIMARY KEY,chat TEXT,depth INT,swipe_date INT,message TEXT,intent TEXT,created INT);
+        INSERT INTO turn VALUES ('t','b1',0,1,'opening','Private',1700000030000)`);
+    }
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,sqlitePath,lumiverseSqlitePath});
+    expect(report.errorMessage).toBeNull();
+    expect((await sql`SELECT player_input_raw FROM rpe_v5.rpe_chronicle_turn`)[0].player_input_raw).toBeNull();
+    await sql`UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance-'authorIntent'`;
+    await sql`UPDATE rpe_v5.rpe_chronicle_turn SET player_input_raw='Private'`;
+    lumi.exec(`CREATE TABLE messages(id,chat_id,index_in_chat,is_user,content,swipes,swipe_id,send_date,swipe_dates);
+      INSERT INTO messages VALUES ('opening','b1',0,0,'Blue','["Red","Blue"]',1,2,'[1,2]')`);
+    await ensureSystemOpsSchema(sql);
+    await writeFile(join(dataDir,"config.json"),JSON.stringify({lumiverse:{database:lumiverseSqlitePath}}));
+    await migrateV4SystemState(sql,dataDir);
+    const page = await readChronicleWindow(sql,key);
+    expect(page.items[0].beats.map(b=>b.proseLiteral)).toEqual(["Blue"]);
+    expect((await sql`SELECT updated_at::text FROM rpe_v5.rpe_branch`)[0].updated_at).toBe("1700000030000");
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
 },30_000);

@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT, createRphDaemon, formatChordError, openPostgresStor
   type Context, type HostModelInfo, type RphDaemonHandle } from "rp-harness";
 import { AgentDoc, createSession, ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import { runOfflineV4Migration } from "../../kernel";
+import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { ensureAcpSchema, resolveConnectionModel } from "../acp";
@@ -72,9 +73,10 @@ async function migrateV4(pg: Awaited<ReturnType<typeof localPg>>, supervisor: Ke
   });
   if (source && !source.isFile()) throw new Error("Expected a regular rpe.db file for the 4.1.1 migration");
   if (!hasPg && !source) return;
+  const lumiverseSqlitePath = await configuredLumiverse(dataDir);
   const report = await supervisor.dispatch(runOfflineV4Migration, {
     connectionUrl, dataDir, sourceKind: hasPg ? source ? "combined" : "pg_v4" : "sqlite_v4",
-    ...(source && { sqlitePath }),
+    ...(source && { sqlitePath }), ...(lumiverseSqlitePath && {lumiverseSqlitePath}),
   });
   if (report.status !== "completed" || !report.schemaPointerFlipped) {
     throw new Error("4.1.1 migration to rpe_v5 failed: " + (report.errorMessage ?? "schema cutover incomplete"));
@@ -174,7 +176,7 @@ async function startRuntime(options:RpeV5Options) {
     await ensureAcpSchema(pg.sql);
     const supervisor = kernel = createSupervisor();
     await migrateV4(pg, supervisor, dataDir);
-    await migrateV4SystemState(pg.sql, dataDir);
+    await migrateV4SystemState(pg.sql, dataDir, { supervisor,connectionUrl:pg.connectionUrl });
     const providers = await createProviders(options.models);
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     // RPH asks for listModels and defaultModel together on worker start.

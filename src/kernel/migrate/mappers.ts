@@ -2,7 +2,8 @@
 // revision and head projection of each reality, never an arbitrary cache row.
 import { cast } from "./cast";
 import { prepareHead } from "./snapshots";
-import { chronicle } from "./chronicle";
+import { chronicle, completeChronicle, prepareProse } from "./chronicle";
+import { oldTurns, type LumiverseReader } from "./lumiverse-reader";
 import { component, packEntity } from "./packs";
 import { entity, floorPlan, relation, unref } from "./spatial";
 import { jsonOrText, parse, put, receipt, rows, uuid, type Doc, type Scope, type Tx } from "./staging";
@@ -145,7 +146,8 @@ async function realities(c: Scope, revision: string | undefined, doc: Doc) {
       const source = ref?.id ?? c.world;
       const rev = ref?.revision ?? mark?.d.revision ?? revision;
       await put(tx,"reality",{world_id:c.world,branch_id:c.branch,reality_id:id,
-        label:context.reality?.name ?? mark?.d.name ?? id,source_kind:source ? "world_revision":"blank_pocket",
+        label:context.reality?.name ?? mark?.d.name ?? (id==="r1" ? "Main timeline" : id),
+        source_kind:source ? "world_revision":"blank_pocket",
         source_world_id:source,source_revision_id:rev,clock_epoch_ms:clock,active_scene:id===c.reality});
       if (id===c.reality) c.clock = clock;
       const base = id==="r1" && source===c.world && rev===revision ? doc :
@@ -159,8 +161,9 @@ async function realities(c: Scope, revision: string | undefined, doc: Doc) {
   }
 }
 
-export async function mapV4(tx: Tx, sample: () => void) {
+export async function mapV4(tx: Tx, sample: () => void, lumi?: LumiverseReader) {
   await catalog(tx);
+  await prepareProse(tx);
   for (;;) {
     const [row] = await tx`SELECT b.*,p.branch_id parent_id,p.world_id,p.head_seq,p.lineage_path,p.ancestry,p.fork_turn_seq,p.base_snapshot_id
       FROM v4_branch b LEFT JOIN v4_branch parent ON parent.id=b.parent
@@ -190,7 +193,9 @@ export async function mapV4(tx: Tx, sample: () => void) {
         (b<>${row.id} AND d->>'id'=ANY(${path.map(p => p.turn).filter(Boolean)}::text[])))`;
     const fork = row.parent ? Number(d.fork_turn_seq ?? inherited.seq ?? row.head_seq) : null;
     if (fork!==null && fork>Number(row.head_seq)) throw new Error("Invalid fork cutoff");
-    const [turns] = await tx`SELECT max(coalesce((d->>'turn_seq')::bigint,(d->>'seq')::bigint,(d->>'depth')::bigint+1)) AS seq
+    const chat = lumi?.chat(row.id);
+    const [turns] = await tx`SELECT max(coalesce((d->>'turn_seq')::bigint,(d->>'seq')::bigint,(d->>'depth')::bigint+1)) AS seq,
+      max((d->>'created')::bigint) AS latest
       FROM v4_input WHERE t='turn' AND b=${row.id}`;
     const seq = Math.max(fork ?? 0,Number(d.head_seq ?? 0),Number(turns.seq ?? 0));
     const node = d.head ?? "~";
@@ -204,8 +209,9 @@ export async function mapV4(tx: Tx, sample: () => void) {
       .filter(s => s.fromSeq<=fork!).map(s => ({...s,maxSeq:Math.min(s.maxSeq,fork!)})) : [];
     await put(tx,"branch",{world_id:world,branch_id:branch,parent_branch_id:row.parent_id,fork_turn_seq:fork,
       lineage_path:lineage,ancestry,base_snapshot_id:row.base_snapshot_id,disposition:d.deleted ? "archived":"live",
-      label:d.label ?? d.name ?? row.id,head_seq:seq,active_reality_id:reality,sovereignty_profile:profile,
-      rph_session_id:d.rph_session_id ?? uuid("session",world,row.id),created_at:created,updated_at:created});
+      label:chat?.name ?? d.label ?? d.name ?? row.id,head_seq:seq,active_reality_id:reality,sovereignty_profile:profile,
+      rph_session_id:d.rph_session_id ?? uuid("session",world,row.id),created_at:created,
+      updated_at:Math.max(created,Number(turns.latest ?? 0),chat?.updatedAt ?? 0)});
     // v4 files carry no seat grants. Preserve the filename in the owner's
     // gallery on each root. Forks inherit the attachment at the opening cut.
     if (!row.parent) for await (const {d:file} of rows(tx,tx`t IN ('world_file','world_part')
@@ -226,6 +232,9 @@ export async function mapV4(tx: Tx, sample: () => void) {
     ) UPDATE pg_temp.rpe_kernel_head_ptr e SET place_id=p.place_id FROM located p
       WHERE e.branch_id=${c.branch} AND e.reality_id=p.reality_id AND e.entity_id=p.entity_id
       AND e.parent_entity_id IS NOT NULL AND e.place_id IS DISTINCT FROM p.place_id`;
+    await tx`TRUNCATE v4_origin`;
+    await placeMarks(tx,row.id,"candidate");
+    await completeChronicle(c,"pg_temp",lumi,typeof doc.pov==="string" ? unref(doc.pov) : undefined);
     await cast(c);
     if (ancestry.length>8 || (row.base_snapshot_id && (await tx`SELECT 1 FROM pg_temp.rpe_branch_snapshot
       WHERE snapshot_id=${row.base_snapshot_id} AND at_turn_seq>${fork} LIMIT 1`).length)) await checkpoint(c);
@@ -233,4 +242,94 @@ export async function mapV4(tx: Tx, sample: () => void) {
     sample();
   }
   if ((await tx`SELECT 1 FROM v4_branch WHERE target IS NULL LIMIT 1`).length) throw new Error("Missing or cyclic branch parent");
+}
+
+// v4's elapsed projection records the starting POV place for each turn.
+// Restrict the read to the scene, since pocket realities have separate marks.
+async function placeMarks(tx: Tx, chat: string, source: "candidate"|"public") {
+  const marks = source==="candidate"
+    ? tx`d->>'span' AS span FROM v4_input WHERE t='store_proj_mark' AND b=${chat} AND d->>'scene' IN ('true','1')`
+    : tx`span FROM public.store_proj_mark WHERE chat=${chat} AND scene::text IN ('1','true')`;
+  await tx`WITH marks AS (SELECT ${marks}), spans AS (
+      SELECT CASE WHEN pg_input_is_valid(span,'jsonb') THEN span::jsonb END AS d FROM marks WHERE span IS NOT NULL)
+    INSERT INTO v4_origin(id,place) SELECT d->>'turn',min(d->>'place') FROM spans
+      WHERE d->>'turn' IS NOT NULL AND jsonb_typeof(d->'place')='string'
+      GROUP BY d->>'turn' HAVING count(DISTINCT d->>'place')=1
+    ON CONFLICT(id) DO UPDATE SET place=coalesce(v4_origin.place,excluded.place)`;
+}
+
+// A boot repair owns only legacy turns. Reuse their IDs and receipts so that
+// subsequent v5 turns, bookmarks, revisions and the branch head stay intact.
+export async function repairBranches(tx: Tx, dataDir: string, lumi: LumiverseReader, sample: () => void) {
+  const [source] = await tx`SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.turn')
+      AND attname='chat' LIMIT 1) AS turns,
+    EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.store_proj_mark')
+      AND attname='span' LIMIT 1) AS spans,
+    to_regclass('public.world_part') IS NOT NULL AS parts,to_regclass('public.world') IS NOT NULL AS worlds,
+    to_regclass('public.chat') IS NOT NULL AS chats,to_regclass('public.store_proj_turn') IS NOT NULL AS projected`;
+  using sqlite = source.turns ? undefined : await oldTurns(dataDir);
+  await prepareProse(tx);
+  let world = "", branch = "";
+  for (;;) {
+    const [b] = await tx`SELECT world_id,branch_id,created_at,head_seq,active_reality_id FROM rpe_v5.rpe_branch b
+      WHERE (world_id,branch_id)>(${world},${branch}) AND (label IN (split_part(branch_id,':',2),branch_id)
+        OR EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_beat r JOIN rpe_v5.rpe_chronicle_take k
+          USING(world_id,branch_id,turn_seq,take_id)
+          WHERE world_id=b.world_id AND branch_id=b.branch_id AND r.prose_literal=''
+            AND k.provenance->>'message' IS NOT NULL LIMIT 1))
+      ORDER BY world_id,branch_id LIMIT 1 FOR UPDATE`;
+    if (!b) break;
+    sample();
+    world = b.world_id;
+    branch = b.branch_id;
+    let sourceBranch = branch.startsWith(world+":") ? branch.slice(world.length+1) : branch;
+    let chat = lumi.chat(sourceBranch);
+    if (!chat && sourceBranch!==branch) {
+      sourceBranch = branch;
+      chat = lumi.chat(sourceBranch);
+    }
+    if (!chat) continue;
+    await tx`TRUNCATE v4_origin`;
+    const [head] = source.chats ? await tx`SELECT to_jsonb(c)->>'head' AS node,to_jsonb(c)->>'revision' AS revision
+      FROM public.chat c WHERE id=${sourceBranch} LIMIT 1` : [];
+    if (source.turns) {
+      const chosen = source.chats ? tx`SELECT value->>'turn' AS id FROM public.chat c
+        CROSS JOIN LATERAL (SELECT to_jsonb(c)->>'path' AS path) saved
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN pg_input_is_valid(saved.path,'jsonb')
+          THEN CASE WHEN jsonb_typeof(saved.path::jsonb)='array' THEN saved.path::jsonb END END) WHERE c.id=${sourceBranch}`
+        : tx`SELECT null::text AS id WHERE false`;
+      await tx`WITH chosen AS (${chosen}) INSERT INTO v4_origin SELECT l.id,d->>'intent',
+          coalesce(d->>'player_input_raw',CASE WHEN d->>'kind'='user' THEN d->>'text' END),
+          d->>'active' IN ('1','true') OR d->>'active_take_id' IS NOT NULL OR d->>'node'=${head?.node ?? null}
+          OR l.id IN (SELECT id FROM chosen)
+          ${source.projected ? tx`OR EXISTS (SELECT 1 FROM public.store_proj_turn p
+            WHERE p.chat=${sourceBranch} AND p.turn=l.id LIMIT 1)` : tx``},
+          coalesce(d->>'place_id',d->>'placeId',d->>'place')
+        FROM public.turn l CROSS JOIN LATERAL (SELECT to_jsonb(l) AS d) doc
+        WHERE l.chat=${sourceBranch} ON CONFLICT DO NOTHING`;
+    } else if (sqlite) {
+      for (const t of sqlite.read(sourceBranch)) {
+        await tx`INSERT INTO v4_origin VALUES (${t.id},${t.intent},${t.player ?? null},${t.selected},${t.place}) ON CONFLICT DO NOTHING`;
+        sample();
+      }
+    }
+    if (source.spans) await placeMarks(tx,sourceBranch,"public");
+    await tx`UPDATE rpe_v5.rpe_chronicle_take k SET provenance=jsonb_strip_nulls(jsonb_build_object(
+        'authorIntent',o.intent,'v4PlayerInput',nullif(btrim(o.player),'') IS NOT NULL,'v4Selected',o.selected)) || k.provenance
+      FROM v4_origin o WHERE k.world_id=${world} AND k.branch_id=${branch}
+        AND coalesce(k.provenance->>'legacyId',k.take_id)=o.id`;
+    await tx`UPDATE rpe_v5.rpe_branch SET label=coalesce(${chat.name ?? null},label),
+      updated_at=greatest(created_at,${chat.updatedAt},
+        (SELECT max(created_at) FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${world} AND branch_id=${branch}),
+        (SELECT max(created_at) FROM rpe_v5.rpe_chronicle_take WHERE world_id=${world} AND branch_id=${branch}
+          AND provenance->>'source' IS DISTINCT FROM 'lumiverse_swipe'))
+      WHERE world_id=${world} AND branch_id=${branch}`;
+    const [doc] = source.parts ? await tx`SELECT convert_from(bytes,'UTF8')::jsonb->>'pov' AS pov
+      FROM public.world_part WHERE world=${world} AND file=${head?.revision ? "rev/"+head.revision+".json" : "draft.json"} LIMIT 1`
+      : source.worlds ? await tx`SELECT (to_jsonb(w)->>'doc_json')::jsonb->>'pov' AS pov
+        FROM public.world w WHERE to_jsonb(w)->>'id'=${world} LIMIT 1` : [];
+    await completeChronicle({tx,sample,world,branch,sourceBranch,seq:Number(b.head_seq),node:"",clock:0,
+      reality:b.active_reality_id,created:Number(b.created_at)},"rpe_v5",lumi,doc?.pov && unref(doc.pov));
+  }
+  await sqlite?.verify();
 }
