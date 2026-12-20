@@ -14,7 +14,7 @@ export const seatPrompt: SeatPrompt = { roleGuidance: "Voice", guidanceFragments
 export async function companyGuidance() {
   const mount: BlueprintMount = {
     blueprintId:"weather", semver:weatherBlueprint.semver, turnSeq:1, updatedAt:1, enabled:true,
-    granularity:"detailed", ruleBindingPolicy:"log_and_reconcile", pausedHooks:[], verbApprovalPolicies:{},
+    granularity:"detailed", ruleBindingPolicy:"log_and_reconcile", pausedHooks:[], pausedVerbs: [], verbApprovalPolicies:{},
     bundle:{ ...weatherBlueprint, guidanceFragments:[
       { ...weatherBlueprint.guidanceFragments[1], audiences:["author_horizon"], loadCondition:"always_when_active" },
       { ...d20Blueprint.guidanceFragments[1], audiences:["gm_steward"], loadCondition:"scene_entity_present" },

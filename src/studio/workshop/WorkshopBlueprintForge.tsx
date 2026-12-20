@@ -55,6 +55,15 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   const pages = usePages();
   const list = useRead(signal => client.listBlueprints(pages.cursor, signal), [client, pages.cursor]);
   const [selected, select] = useState(initialBlueprintId);
+  // Source bundles can fill the response budget before the last mounted
+  // rule. Follow the server's cursors only for an explicit target.
+  const [seeking, seek] = useState(initialBlueprintId);
+  const looking = seeking && list.data && !list.data.items.some(r => r.blueprintId === seeking);
+  useEffect(() => {
+    if (!seeking || !list.data) return;
+    if (looking && list.data.nextCursor) pages.move(list.data.nextCursor);
+    else seek(undefined);
+  }, [list.data, seeking]);
   const [roster, toggle] = useState(() => typeof window === "undefined" || window.matchMedia("(min-width: 1024px)").matches);
   useEffect(() => {
     const desktop = window.matchMedia("(min-width: 1024px)");
@@ -66,8 +75,12 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   const [notes, showNotes] = useState(false);
   const [review, setReview] = useState<Review>();
   const [saved, store] = useState(new Map<string, Blueprint>());
-  function setSaved(value?: Blueprint) {
-    store(previous => value ? new Map(previous).set(value.blueprintId, value) : new Map());
+  function setSaved(value: Blueprint) {
+    store(previous => new Map(previous).set(value.blueprintId, value));
+  }
+  // Keep local rules that don't exist on the server yet when changing pages.
+  function clearCache() {
+    store(previous => new Map([...previous].filter(([id, item]) => !item.mounted && editors.has(id))));
   }
   const [editors, setEditors] = useState(new Map<string, ReturnType<typeof beginDraft>>());
   const [pending, setPending] = useState<{ rule: Blueprint; draft: BlueprintDraft }>();
@@ -75,8 +88,14 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   const [failure, setFailure] = useState<{ id: string; error: unknown }>();
   const saving = useRef(false);
   const panel = useRef<HTMLElement>(null);
-  const entries = list.data?.items.map(item => saved.get(item.blueprintId) ?? item);
-  const find = (id: string) => saved.get(id) ?? entries?.find(item => item.blueprintId === id);
+  const entries = list.data?.items.map(item => {
+    const cached = saved.get(item.blueprintId);
+    return cached && (cached.mounted || !item.mounted) ? cached : item;
+  });
+  if (entries) for (const item of saved.values()) {
+    if (!entries.some(row => row.blueprintId === item.blueprintId)) entries.push(item);
+  }
+  const find = (id: string) => entries?.find(item => item.blueprintId === id) ?? saved.get(id);
   const rule = selected ? find(selected) : entries?.[0];
   const editor = useMemo(() => rule && depth === "View Blueprint Code"
     ? editors.get(rule.blueprintId) ?? beginDraft(rule) : undefined, [rule, depth, editors]);
@@ -96,9 +115,13 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   }
 
   function focus() {
-    requestAnimationFrame(() => panel.current?.focus());
+    requestAnimationFrame(() => {
+      panel.current?.focus({ preventScroll: true });
+      panel.current?.scrollIntoView({ block: "start" });
+    });
   }
   function open(target: Blueprint, next: Depth) {
+    seek(undefined);
     select(target.blueprintId);
     choose(next);
     showNotes(false);
@@ -154,29 +177,38 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
     <div class="forge-layout" data-roster={String(!review && roster)}>
       {!review && <aside class="stack forge-library">
         <div class="row"><h3>Blueprints</h3>
-          <button class="ghost" disabled={updating} onClick={() => { setSaved(undefined); list.refresh(); }}>Refresh</button>
+          <button class="ghost" disabled={updating} onClick={() => { clearCache(); list.refresh(); }}>Refresh</button>
         </div>
-        {entries && <BlueprintRoster rules={entries} selected={notes ? undefined : rule?.blueprintId}
+        {!seeking && entries && <BlueprintRoster rules={entries} selected={notes ? undefined : rule?.blueprintId}
           onSelect={item => open(item, "Writer")} />}
-        {list.data && <PageButtons previous={pages.previous} next={list.data.nextCursor}
-          move={cursor => { setSaved(undefined); select(undefined); choose("Writer"); pages.move(cursor); }} />}
+        {!seeking && list.data && <PageButtons previous={pages.previous} next={list.data.nextCursor}
+          move={cursor => { clearCache(); select(undefined); choose("Writer"); pages.move(cursor); }} />}
       </aside>}
       <section class="stack forge-content" tabIndex={-1} ref={panel}>
-        {review ? <RuleAmendmentPreview {...review} client={client} actions={actions}
-          onBack={() => { setReview(undefined); focus(); }} onDone={() => {
+        {review ? <RuleAmendmentPreview {...review} client={client} actions={actions} installed={rule}
+          onChange={() => {
+            store(previous => {
+              const next = new Map(previous);
+              next.delete(review.draft.blueprintId);
+              return next;
+            });
+            pages.reset();
+            seek(review.draft.blueprintId);
+            list.refresh();
+          }}
+          onBack={() => { setReview(undefined); focus(); }} onDone={removed => {
             setEditors(previous => {
               const next = new Map(previous);
               next.delete(review.draft.blueprintId);
               return next;
             });
-            setSaved(undefined);
+            if (removed || (!rule && !seeking)) select(undefined);
             setReview(undefined);
             choose("Writer");
-            list.refresh();
             focus();
           }} /> :
           notes ? <FrictionSeedPanel client={client} onDraft={({ rule, draft }) => receive(rule, draft)} /> :
-          !list.data ? <ReadStatus {...list} label="Blueprints" /> :
+          !list.data || seeking ? <ReadStatus {...list} label="Blueprints" /> :
           !rule && selected ? <div class="empty stack"><p>This rule is unavailable on this page.</p>
             <button onClick={() => { select(undefined); toggle(true); }}>Browse blueprints</button>
           </div> :
@@ -187,7 +219,7 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
           <>
             <div class="row forge-name"><h2>{title}</h2>
               <span class="pill">v{words(rule.semver, "Unknown")}</span>
-              <small>{rule.mounted ? "Mounted" : "Available"}</small>
+              <small>{rule.mounted ? rule.granularity === "off" ? "Off" : "Active" : "Available"}</small>
             </div>
             <p class="forge-summary">{words(rule.summary, "Review how this rule shapes play.")}</p>
             <nav class="forge-depth row" aria-label="Rule detail">
@@ -197,8 +229,10 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
               <Writer key={rule.blueprintId} rule={rule} host={host} onDraft={draft => receive(rule, draft)} />
               <MountedView key={rule.blueprintId} rule={rule} {...common} />
             </> : depth === "How this rule works" ? <>
-              <BlueprintControls rule={rule} key={rule.blueprintId} busy={updating} onUpdate={change =>
-                update(rule.blueprintId, change).catch(error => setFailure({ id: rule.blueprintId, error }))} />
+              <details open class="forge-settings"><summary>Rule settings and approvals</summary>
+                <BlueprintControls rule={rule} key={rule.blueprintId} busy={updating} onUpdate={change =>
+                  update(rule.blueprintId, change).catch(error => setFailure({ id: rule.blueprintId, error }))} />
+              </details>
               {failure?.id === rule.blueprintId && <ForgeError actions={actions} error={failure.error} />}
               <DryRunSandbox rule={rule} client={client} key={rule.blueprintId} actions={actions} />
             </> : editor && <BlueprintWorkbench key={rule.blueprintId} rule={rule} {...common}

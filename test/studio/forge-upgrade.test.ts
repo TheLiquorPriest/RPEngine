@@ -4,6 +4,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createRpeV5Server } from "../../src/api";
+import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../src/blueprints";
 import { launchChrome } from "../../scripts/proof/browser/chrome";
 import { validateViewSpec, VIEW_SPEC_HOST_SLOTS, type ViewSpecDocument } from "../../src/blueprints/viewspec";
 import { auditHumanCopy, VOICES } from "../../src/studio/tokens";
@@ -61,7 +63,7 @@ const entry = `
     openBlueprint(id) { location.hash = "blueprints/" + id; },
     openEntity(id) { location.hash = "wiki/" + id; },
     openReceipt(id) { location.hash = "receipts/" + id; },
-    page(cursor) { location.hash = "page/" + cursor; },
+
     illustration(id) { return h("img", { alt: "", src: "/api/v1/media/" + id }); },
     moveToken(id, room, x, y) {
       const token = document.querySelector("[data-token='" + id + "']");
@@ -71,7 +73,7 @@ const entry = `
   };
   function mount() {
     const client = createHttpWorkshopClient("", "strait", location.hash === "#spring" ? "spring" : "winter");
-    render(h(Fragment, null, h(WorkshopBlueprintForge, {client,host}), h(UpgradeCard, {client:upgrade})), document.querySelector("main"));
+    render(h(Fragment, null, h(WorkshopBlueprintForge, {client,host:{...host, page:client.getViewSpecs}}), h(UpgradeCard, {client:upgrade})), document.querySelector("main"));
   }
   addEventListener("hashchange", mount);
   mount();
@@ -85,6 +87,66 @@ test("a limit is presented as rolled back only on explicit confirmation", () => 
   expect(budgetFault(error(false))).toBeUndefined();
   expect(budgetFault(new Error())).toBeUndefined();
 });
+
+test("BlueprintWorkbench accepts the real panel and action cards for every first-party rule", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "studio-cards-")), ownerKey = crypto.randomUUID();
+  const uiDir = join(dataDir, "ui");
+  try {
+    const build = await Bun.build({ entrypoints: ["src/studio/shell/main.tsx"], outdir: uiDir, target: "browser",
+      jsx: { importSource: "preact", runtime: "automatic" } });
+    expect(build.success).toBe(true);
+    await Bun.write(join(uiDir, "index.html"), '<link rel="stylesheet" href="main.css"><div id="studio"></div><script type="module" src="main.js"></script>');
+    await using app = await createRpeV5Server({ dataDir, uiDir, databaseUrl: "", port: 0, ownerKey });
+    const headers = { "content-type": "application/json", authorization: "Bearer " + ownerKey };
+    const api = app.url + "/api/v1";
+    const world = await fetch(api + "/worlds", { method: "POST", headers,
+      body: JSON.stringify({ starterId: "modern_slice_of_life" }) });
+    const { worldId, branchId } = await world.json() as { worldId: string; branchId: string };
+    const path = api + "/worlds/" + worldId + "/branches/" + branchId + "/blueprints";
+    const items: Blueprint[] = [];
+    let cursor: string | null = null;
+    do {
+      const roster = await fetch(path + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""), { headers });
+      const page = await roster.json() as { items: Blueprint[]; nextCursor: string | null };
+      items.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(items.map(r => r.blueprintId).sort()).toEqual(ALL_FIRST_PARTY_BLUEPRINTS.map(b => b.id).sort());
+    expect(items).toHaveLength(11);
+    const chrome = await launchChrome();
+    try {
+      const { cdp } = chrome;
+      const target = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+      const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { ...target, flatten: true });
+      await cdp.send("Network.enable", {}, sessionId);
+      await cdp.send("Network.setExtraHTTPHeaders", { headers }, sessionId);
+      await cdp.send("Page.navigate", { url: app.url + "/ui/#/w/" + worldId + "/b/" + branchId + "/workshop/blueprints" }, sessionId);
+      for (const card of items) {
+        const { result, exceptionDetails } = await cdp.send<{ result: { value: unknown }; exceptionDetails?: unknown }>(
+          "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {
+            const wait = () => new Promise(done => requestAnimationFrame(done));
+            const find = () => [...document.querySelectorAll(".forge-roster strong")].find(el => el.textContent === ${JSON.stringify(card.title)});
+            for (let n=0; n<150 && !find(); n++) {
+              const next = [...document.querySelectorAll(".forge-library button")].find(b => b.textContent === "Next");
+              if (next) next.click();
+              await wait();
+            }
+            find().click();
+            await wait();
+            document.querySelector(".forge-depth button:last-child").click();
+            await wait();
+            const editor = document.querySelector('[aria-label="Blueprint Workbench"]');
+            return {
+              valid: editor.innerText.includes("Panel checks passed") && !editor.innerText.includes("This view needs attention"),
+              errors: [...editor.querySelectorAll('[role="status"] [data-tone="warn"],[role="alert"]')].map(el => el.innerText)
+            };
+          })()` }, sessionId);
+        expect(exceptionDetails, card.title).toBeUndefined();
+        expect(result.value, card.title).toEqual({ valid: true, errors: [] });
+      }
+    } finally { await chrome.close(); }
+  } finally { rmSync(dataDir, { recursive: true, force: true }); }
+}, 30000);
 
 test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes", async () => {
   const build = await Bun.build({ entrypoints: ["forge.tsx"], files: { "forge.tsx": entry },
@@ -166,7 +228,8 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
         after += scenario.invocations.filter(v => v.tick === i + 1).reduce((sum, v) => sum + Number(v.args.count), 0);
         return { tick: i + 1, summary: "The orchard holds " + after + " baskets." };
       });
-      return Response.json({ outcomes, seed, beforeAfterDiff: [{ entityId: seed, label: "North bank", field: "Pears", before: pears, after }] });
+      return Response.json({ outcomes, seed, beforeAfterDiff: [{ entityId: seed, label: "North bank", field: "pearCount", before: pears, after },
+        { entityId: "south_bank", field: "fruit_stock", before: 8, after: 9 }] });
     }
     if (path === forge + "/harvest/evolve-preview") return Response.json({
       blueprintId: data.blueprintId, oldVersion: current.semver, newVersion: data.semver, headSeq: head, realityId: "r1",
@@ -249,6 +312,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
         "\\n" + [...document.querySelectorAll("[aria-label],[title]")]
         .map(el=>el.getAttribute("aria-label") || el.title).join("\\n")`);
       expect(auditHumanCopy(rendered)).toEqual([]);
+      expect(rendered).not.toMatch(/\b(?:QuickJS|ViewSpec|JSON|SAVEPOINT|WASM)\b/i);
       expect(rendered).not.toContain(report.tables[0].sha256);
       expect(await evaluate("document.documentElement.scrollWidth")).toBe(width);
       expect(await evaluate(`Array.from(document.querySelectorAll("button, input, select, summary, textarea, [role=button]"))
@@ -295,7 +359,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await click("Crystallize Legacy Minds");
     await has("Cast members upgraded · 54");
     expect(minds).toBe(54);
-    await click("Download Checksum Report (JSON)");
+    await click("Download Checksum Report");
     for (let i = 0; i < 100 && !downloaded; i++) await Bun.sleep(20);
     expect(downloaded).toBe(true);
     const file = Bun.file(join(downloads, "migration-checksum-report.json"));
@@ -334,10 +398,15 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await input(".forge-sandbox label:nth-child(2) input", "12");
     await click("Run simulation");
     await has("The orchard holds 5 baskets.");
+    await has("Pear count");
+    await has("South bank");
+    await has("Fruit stock");
+    expect(await evaluate('document.querySelector(".forge-sandbox code").textContent')).toContain(seed);
     expect(lastScenario).toEqual({ ticks: 3, clockAdvanceMs: 43200000, invocations: [{ tick: 1, verb: grow, args: { count: 2 } }] });
     expect(await evaluate(text)).toContain("Canon untouched");
     expect(pears).toBe(3);
     await matrix(".forge-sandbox");
+    await click("Simulation settings");
     await input(".forge-sandbox input", "6");
     await click("Run simulation");
     await has("your scene prose is intact.");
@@ -346,7 +415,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await has("Rule paused.");
     expect(current.hooks[0].paused).toBe(true);
     await click("Open in Blueprint Forge");
-    await has("QuickJS compiled");
+    await has("Rule compiled");
     await click("How this rule works");
     await click("Resume Seasonal growth");
     await wait('!document.body.innerText.includes("Resume Seasonal growth")');
@@ -359,23 +428,23 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await click("Seed Blueprint Fix From Friction");
     await has(notes.join(" "));
     expect(seeded).toBe(1);
-    await has("QuickJS compiled");
+    await has("Rule compiled");
     const code = ".forge-code textarea", json = ".forge-code label:nth-child(2) textarea";
     await evaluate('document.querySelector(".forge-code summary").click()');
     expect(await evaluate('document.querySelector(".forge-code textarea").value')).toContain("+ 3");
     await matrix(".forge-code");
     await input(code, "function (");
-    await has("Check the QuickJS source");
+    await has("Check the rule logic");
     await input(code, rule.source.replace("+ 1", "+ 3"));
     await input(json, "{");
-    await has("Check the JSON");
+    await has("Check the panel layout");
     const doc = JSON.stringify(rule.viewSpecs[0]);
     await input(json, doc.replace("Autumn yield", "autumn_yield"));
     await has("Use a readable name");
     expect(await evaluate(text)).not.toContain("Preview Rule Update");
     await input(json, doc);
     await has("Panel checks passed");
-    await has("QuickJS compiled");
+    await has("Rule compiled");
     await evaluate('document.querySelector(".forge-code summary").click()');
     for (const [i, slot] of VIEW_SPEC_HOST_SLOTS.entries()) {
       await input(".forge-panel-picker select", slot);
@@ -383,7 +452,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     }
     await matrix(".forge-panel-picker");
     await click("Preview Rule Update");
-    await has("Closed turns 1–#1,190 stay frozen at v1.0.0");
+    await has("Closed turns 1–1,190 stay frozen at v1.0.0");
     await input(".forge-amend select", "custom");
     await input(".forge-amend input", "");
     expect(await evaluate("document.querySelector('.forge-amend .primary').disabled")).toBe(true);
@@ -403,7 +472,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await has("Try early blossom");
     await input(".forge-ask textarea", "Protect two more trees in spring.");
     await click("Draft change");
-    await has("QuickJS compiled");
+    await has("Rule compiled");
     expect(await evaluate(text)).toContain("Protect two more trees");
     await click("Writer");
     await input(".forge-ask textarea", "Move the spring harvest.");

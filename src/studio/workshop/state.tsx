@@ -76,6 +76,6 @@ export function PageButtons({ previous, next, move }: {
 
 export function usePages() {
   const [cursors, set] = useState<string[]>([]);
-  return { cursor: cursors.at(-1), previous: !!cursors.length,
+  return { cursor: cursors.at(-1), previous: !!cursors.length, reset: () => set([]),
     move: (cursor?: string) => set(cursor ? [...cursors, cursor] : cursors.slice(0, -1)) };
 }

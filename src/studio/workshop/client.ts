@@ -16,6 +16,7 @@ export interface BlueprintDraft {
   source: string;
   viewSpecs: readonly ViewSpecDocument[];
   description?: string;
+  proposal?: { summary: string; validation: { valid: boolean } };
 }
 export interface Blueprint extends BlueprintDraft, BlueprintConfig {
   title: string;
@@ -23,7 +24,7 @@ export interface Blueprint extends BlueprintDraft, BlueprintConfig {
   mounted: boolean;
   clauses: readonly string[];
   hooks: readonly { id: string; label: string; paused: boolean }[];
-  verbs: readonly { verb: string; label: string; audience: BlueprintAudience; defaults?: Args }[];
+  verbs: readonly { verb: string; label: string; audience: BlueprintAudience; paused?: boolean; defaults?: Args }[];
   bestiary: readonly { title: string; summary: string; traits: readonly { label: string; value: DisplayValue }[] }[];
 }
 export type ConfigChange = Partial<BlueprintConfig> & { hook?: { hookOrVerb: string; paused: boolean } };
@@ -55,8 +56,11 @@ export interface SandboxScenario {
 }
 export interface EntityDiff {
   entityId: string;
-  label: string;
+  label?: string;
   field: string;
+  fieldLabel?: string;
+  componentId?: string;
+  realityId?: string;
   before: DisplayValue;
   after: DisplayValue;
 }
@@ -94,16 +98,18 @@ export interface EvolutionCommit {
 
 // The owning Studio shell supplies navigation, preview-only map and ledger interactions,
 // and its Workshop Architect conversation. No model instructions originate in Studio.
-export interface ForgeHost extends Pick<ViewHost, "openEntity" | "openReceipt" | "illustration" | "moveToken" | "page"> {
+export interface ForgeHost extends Pick<ViewHost, "openEntity" | "openReceipt" | "illustration" | "moveToken"> {
+  page: WorkshopForgeClient["getViewSpecs"];
   describeChange(rule: Blueprint, description: string): Promise<BlueprintDraft>;
   openBlueprint(blueprintId: string): void;
 }
 export interface WorkshopForgeClient {
   listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint>>;
   updateConfig(bpId: string, change: ConfigChange): Promise<Blueprint>;
-  getViewSpecs(slot: HostSlot, cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<BoundView>>;
+  getViewSpecs(slot: HostSlot, cursor?: string, signal?: AbortSignal, blueprintId?: string): Promise<KeysetPageReply<BoundView>>;
   invokeVerb(bpId: string, verb: string, input: { args: Args; dryRun?: boolean; expectedHeadSeq?: number },
     signal?: AbortSignal): Promise<VerbPreview | ChangeReceipt>;
+  draftChange(rule: Blueprint, instruction: string): Promise<BlueprintDraft>;
   validateBlueprint(draft: BlueprintDraft, signal?: AbortSignal): Promise<BlueprintValidation>;
   runSandbox(bpId: string, scenario: SandboxScenario, signal?: AbortSignal): Promise<SandboxResult>;
   previewEvolution(bpId: string, draft: BlueprintDraft, signal?: AbortSignal): Promise<EvolutionPreview>;
@@ -123,9 +129,31 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
   return {
     listBlueprints: (cursor, signal) => http.get(blueprints + page(cursor), signal),
     updateConfig: (bpId, change) => http.write(blueprints + "/" + id(bpId) + "/config", change, undefined, "PATCH"),
-    getViewSpecs: (slot, cursor, signal) => http.get(branch + "/viewspecs/" + id(slot) + page(cursor), signal),
+    getViewSpecs: (slot, cursor, signal, blueprintId) => {
+      const query = new URLSearchParams();
+      if (cursor) query.set("cursor", cursor);
+      if (blueprintId) query.set("blueprintId", blueprintId);
+      return http.get(branch + "/viewspecs/" + id(slot) + (query.size ? "?" + query : ""), signal);
+    },
     invokeVerb: (bpId, verb, input, signal) =>
       http.write(blueprints + "/" + id(bpId) + "/verbs/" + id(verb) + "/invoke", input, signal),
+    async draftChange(rule, instruction) {
+      const { bundle, summary, validation } = await http.write<{
+        bundle: { id: string; semver: string; description: string; viewSpecs: ViewSpecDocument[] };
+        summary: string; validation: { valid: boolean };
+      }>(forge + "/" + id(rule.blueprintId) + "/draft-change", { instruction, bundle: JSON.parse(rule.source) });
+      if (!validation.valid || bundle.id !== rule.blueprintId) throw Error("Invalid rule draft");
+      const panels = new Map<HostSlot, ViewSpecDocument>();
+      for (const { hostSlot, nodes } of bundle.viewSpecs) {
+        const existing = panels.get(hostSlot);
+        if (existing) existing.nodes.push(...nodes);
+        else panels.set(hostSlot, { hostSlot, nodes: [...nodes] });
+      }
+      return {
+        blueprintId: bundle.id, semver: bundle.semver, description: bundle.description,
+        source: JSON.stringify(bundle, null, 2), viewSpecs: [...panels.values()], proposal: { summary, validation },
+      };
+    },
     validateBlueprint: (draft, signal) => http.write(forge + "/validate", draft, signal),
     runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/sandbox-run", scenario, signal),
     previewEvolution: (bpId, draft, signal) => http.write(forge + "/" + id(bpId) + "/evolve-preview", draft, signal),

@@ -8,7 +8,7 @@ const levels: Record<BlueprintGranularity, string> = {
   off: "Off", narrative: "Story Cues", detailed: "Tracked Details", simulation: "Full Simulation",
 };
 function health(rule: Blueprint) {
-  const paused = rule.hooks.filter(h => h.paused).length;
+  const paused = rule.hooks.filter(h => h.paused).length + rule.verbs.filter(v => v.paused).length;
   return !rule.mounted ? "Available" : paused ? paused + (paused === 1 ? " check paused" : " checks paused")
     : rule.granularity === "off" ? "Off" : "Active";
 }
@@ -21,7 +21,7 @@ export function BlueprintRoster({ rules, selected, onSelect }: {
       onClick={() => onSelect(rule)}>
       <strong>{words(rule.title, "World rule")}</strong>
       <span>v{words(rule.semver, "Unknown")} · {rule.bestiary.length} {rule.bestiary.length === 1 ? "stencil" : "stencils"}</span>
-      <span class="forge-health" data-tone={rule.hooks.some(h => h.paused) ? "warn" :
+      <span class="forge-health" data-tone={rule.hooks.some(h => h.paused) || rule.verbs.some(v => v.paused) ? "warn" :
         rule.mounted && rule.granularity !== "off" ? "pos" : undefined}>{health(rule)}</span>
     </button>)}
   </nav>;
@@ -62,6 +62,10 @@ export function BlueprintControls({ rule, busy, onUpdate }: {
           </select>
         </label>)}
       </fieldset>}
+      {rule.verbs.filter(v => v.paused).map(v => <button key={v.verb}
+        onClick={() => onUpdate({ hook: { hookOrVerb: v.verb, paused: false } })}>
+        Resume {words(v.label, "paused action")}
+      </button>)}
       {rule.hooks.filter(h => h.paused).map(h => <button key={h.id}
         onClick={() => onUpdate({ hook: { hookOrVerb: h.id, paused: false } })}>
         Resume {words(h.label, "paused check")}
