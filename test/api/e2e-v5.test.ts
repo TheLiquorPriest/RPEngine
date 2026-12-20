@@ -5,9 +5,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRpeV5Server } from "../../src/api";
-import { secretDigest } from "../../src/macros";
-import { proposeTier3Growth } from "../../src/minds";
-import { activateBeatCanon, indexSearchChunk, manualRule } from "../../src/wiki";
+import { secretDigest } from "../../src/macros/secrets/twins";
+import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/minds/membrane";
+import { proposeTier3Growth } from "../../src/minds/growth";
+import { activateBeatCanon } from "../../src/wiki/activation";
+import { indexSearchChunk } from "../../src/wiki/search";
+import { manualRule } from "../../src/wiki/compiler";
 
 const dataDir = await mkdtemp(join(tmpdir(),"v5-e2e-"));
 const ownerKey = crypto.randomUUID(), owner = { authorization:"Bearer "+ownerKey };
@@ -101,7 +104,7 @@ test("authoring previews, marked articles, normalized twins, rewind, immutable p
   expect(reading[3].sourceChips[0].sourceRef).toBe("wiki:coast");
   for (const markdownTemplate of ['{{#secret known="ash"}}open','{{#secret known=ash}}hidden{{/secret}}'])
     await request(articles+"/coast",{ markdownTemplate },owner,422,"PATCH");
-  expect((await request(branch+"/chronicle")).asOfTurnSeq).toBe(saved.headSeq);
+  expect((await request(branch+"/chronicle")).headSeq).toBe(saved.headSeq);
   const symbols = macros+"/autocomplete?branchId=main&surface=plain_text&prefix=";
   const groups = (await request(symbols,undefined,player)).groups;
   expect(groups).toHaveLength(5);
@@ -192,7 +195,7 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
   expect(zones.map((z:any) => [z.actorId,z.clarity,z.effectiveDb,z.sightlineCone.visible])).toEqual([
     ["ivy","clear",62,true],["elm","muffled",32,false],["fir","out_of_earshot",20,true],
   ]);
-  const seq = (await request(branch+"/chronicle")).asOfTurnSeq;
+  const seq = (await request(branch+"/chronicle")).headSeq;
   const ruling = await request(send,{ expectedHeadSeq:seq,rawInput:"(((OOC)))" });
   expect(ruling).toMatchObject({ clockAdvanceMs:0,beats:[],workflowKind:"ruling" });
   const rawInput = '**"Echo" lantern** [farther] <thinking>discard</thinking><font color="#369">“Echo”</font> (((OOC: quiet)))';
@@ -206,10 +209,10 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
   expect(heard.receiptIds).toEqual([turn.receiptId]);
   expect(heard.witnessIds).toEqual(["ivy"]);
   expect(heard.receiptDiffs).toBeUndefined();
-  expect((await request(envelope+"focusTurnSeq="+turn.turnSeq+"&focusBeatIndex=1")).zones).toEqual(zones);
-  expect((await request(actor+"/encode-now",{})).encoded).toBe(1);
+  expect((await request(envelope+"focusTurnSeq="+turn.turnSeq+"&focusBeatIndex=0")).zones).toEqual(zones);
+  expect((await request(actor+"/encode-now",{})).encoded).toBe(0);
   const proposal = await proposeTier3Growth(server.pg.sql,{ worldId,branchId,actorId:"ivy",callerRole:"Keeper",
-    field:"conviction",turnSeq:turn.turnSeq,proposedText:"Listen",justification:"Echo",supportingMemoryIds:[] });
+    field:"conviction",turnSeq:turn.headSeq,proposedText:"Listen",justification:"Echo",supportingMemoryIds:[] });
   const open = await request(actor+"/mind?blindScope=all_tracked");
   expect(open.rightNow.pendingGrowthProposals[0].proposalId).toBe(proposal.proposalId);
   expect(open.whatTheyKnow.blindTo).toBeArray();
@@ -224,8 +227,57 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
   expect((await request(actor+"/mind")).rightNow.tier3.coreConvictions).toEqual(["Listen"]);
   expect((await request(actor+"/mind",undefined,down,403)).error.code).toBe("veil_locked");
   expect((await request(branch+"/cast/ash/mind",undefined,player,403)).error.code).toBe("seat_forbidden");
-  const aside = await request(send,{ expectedHeadSeq:(await request(branch+"/chronicle")).asOfTurnSeq,
+  const aside = await request(send,{ expectedHeadSeq:(await request(branch+"/chronicle")).headSeq,
     rawInput:'**ash**\n"North"' },player);
   expect(aside.beats[0].speakerSpans[0].speakerEntityId).toBe("ivy");
-  expect((await request(actor+"/desk/notes",undefined,player,403)).error.code).toBe("membrane_forbidden");
+  await request(actor+"/desk/notes",{ contentMd:"Keep watch." },player,200,"PUT");
+  expect((await request(actor+"/desk",undefined,player)).items[0].docPath).toBe("notes");
+  expect((await request(actor+"/desk/notes",undefined,player)).contentMd).toBe("Keep watch.");
+  expect((await request(branch+"/cast/ash/desk/notes",undefined,player,403)).error.code).toBe("membrane_forbidden");
+  await request(actor+"/desk/notes",{},player,200,"DELETE");
+  await request(actor+"/desk/notes",undefined,player,404);
 },12000);
+
+test("selective B2, forked minds, swipe and continuation survive independent branch edits",async ()=>{
+  const { world,branch,branchId,worldId,player,realityId }=await table();
+  await request(branch+"/places",{ placeId:"cove",canonicalName:"Cove" });
+  for (const entityId of ["ivy","ash"]) await request(branch+"/entities",{ entityId,kind:"person",
+    canonicalName:entityId,pose:{ placeId:"cove",realityId } });
+  const desk="/cast/ash/desk/log",mind="/cast/ash/mind",turn=branch+"/turns/1";
+  const initial=await request(branch+desk,{ contentMd:"Before" },owner,200,"PUT");
+  const {sql}=server.pg,key={ worldId,branchId,actorId:"ash",realityId };
+  const earlier=await enqueueSensoryReceipt(sql,{ ...key,turnSeq:0,beatIndex:0,clarity:"clear",perceivedText:"Earlier" });
+  const answer=await request(branch+"/turns/send",{ expectedHeadSeq:initial.headSeq,channels:{ speech:"Hail the ferry" } },player);
+  expect(answer).toMatchObject({ turnSeq:1,settlement:"settled",phaseB1Status:"settled",phaseB2Status:"settled" });
+  expect((await listPendingSensoryReceipts(sql,key)).map(r=>r.sensoryId)).toEqual([earlier.sensoryId]);
+  expect((await request(branch+mind)).whatTheyRemember.items[0].subjectiveText).toContain("Hail the ferry");
+  const fork=await request(world+"/branches",{ parentBranchId:"main",label:"A different night" });
+  const child=world+"/branches/"+fork.branchId;
+  await request(branch+desk,{ contentMd:"After" },owner,200,"PUT");
+  expect((await request(child+desk)).contentMd).toBe("Before");
+  expect((await request(child+mind)).whatTheyRemember.items[0].subjectiveText).toContain("Hail the ferry");
+  await request(branch+"/entities/ivy",{ canonicalName:"Ivy" },owner,200,"PATCH");
+  const article=await request(branch+"/wiki/articles",{ slug:"boat",title:"Boat",markdownTemplate:"Outer bank" });
+  const swipe=await request(turn+"/swipe",{ mode:"afresh",expectedHeadSeq:article.headSeq });
+  expect(swipe.takeId).not.toBe(answer.takeId);
+  const continuation=await request(turn+"/continue",{ expectedHeadSeq:(await request(branch+"/chronicle")).headSeq });
+  expect(continuation.settlement).toBe("settled");
+  expect((await request(branch+"/chronicle")).items[0].turnSeq).toBe(1);
+  expect((await request(branch+desk)).contentMd).toBe("After");
+},45000);
+
+test("deleting the latest turn rolls back its mind and later private desk revisions",async ()=>{
+  const { branch,player,realityId }=await table();
+  await request(branch+"/places",{ placeId:"jetty",canonicalName:"Jetty" });
+  for (const entityId of ["ivy","ash"]) await request(branch+"/entities",{ entityId,kind:"person",
+    canonicalName:entityId,pose:{ placeId:"jetty",realityId } });
+  const desk=branch+"/cast/ash/desk/log",mind=branch+"/cast/ash/mind";
+  const before=await request(desk,{ contentMd:"First" },owner,200,"PUT");
+  await request(branch+"/turns/send",{ channels:{ speech:"Wait" },expectedHeadSeq:before.headSeq },player);
+  expect((await request(mind)).whatTheyRemember.items.length).toBe(1);
+  const after=await request(desk,{ contentMd:"Second" },owner,200,"PUT");
+  const drop=await request(branch+"/turns/1",{ expectedHeadSeq:after.headSeq },owner,200,"DELETE");
+  expect(drop.headSeq).toBe(before.headSeq);
+  expect((await request(desk)).contentMd).toBe("First");
+  expect((await request(mind)).whatTheyRemember.items).toHaveLength(0);
+},20000);

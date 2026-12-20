@@ -16,7 +16,7 @@ type Subjective = Pick<Reflection,"sensoryId" | "subjectiveText"> &
   Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge">>;
 
 async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string, seq: number,
-  actorId: string, page: Waiting[], reflected?: readonly Subjective[] | void) {
+  actorId: string, page: Waiting[], stateSeq: number, reflected?: readonly Subjective[] | void) {
   const key = { worldId: ref.worldId, branchId: ref.branchId, actorId };
   const slots = await listTier1Slots(tx,key);
   const self = await getTier3Self(tx,key);
@@ -26,7 +26,7 @@ async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string
   const reflections = new Map(reflected?.map(r => [r.sensoryId,r]));
   if (reflected && (reflections.size !== page.length || reflected.length !== page.length ||
     reflected.some(r => !byId.has(r.sensoryId)))) throw problem("membrane_forbidden",403);
-  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: seq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
+  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: stateSeq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
     encode(perceptions: readonly Perception[]): Reflection[] {
       return perceptions.map(p => {
         const source = byId.get(p.sensoryId);
@@ -94,7 +94,7 @@ export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: s
       ORDER BY i.actor_id,i.turn_seq,i.beat_index,i.sensory_id LIMIT 200 FOR UPDATE OF i`;
     intersectionMs += performance.now() - start;
     for (const [actorId,page] of Map.groupBy(rows,row => row.actorId)) {
-      const encoded = await encodeActor(tx,ref,reality,seq,actorId,page);
+      const encoded = await encodeActor(tx,ref,reality,seq,actorId,page,stateSeq);
       if (encoded !== page.length) throw problem("head_seq_conflict",409);
       sensory += encoded;
     }
@@ -137,6 +137,7 @@ export async function runPhaseB2Consolidation(sql: Sql, ref: TurnRef & { takeId?
 
 async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks, take: Awaited<ReturnType<typeof takeAt>>) {
   const { worldId, branchId, turnSeq } = ref;
+  const stateSeq = take.provenance.stateSeq ?? turnSeq;
   const stage = "post_release_b2" as const;
   const { take_id: takeId, provenance: { realityId } } = take;
   const ensureActive = async (tx: TransactionSql) => {
@@ -151,12 +152,33 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
     const indexed = await sql.begin(async tx => {
       if (!await ensureActive(tx)) return null;
       await clearBeatIndex(tx, ref);
-      const rows = await tx`INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,turn_seq,
+      // A receipt and its beat have one audience even while asynchronous embedding
+      // is running. Only the speaker and witnesses of the full text can search it.
+      const rows = await tx`WITH audience AS MATERIALIZED (
+        SELECT b.*,coalesce(r.after_slice->'membraneAcl',
+          CASE WHEN b.place_id IS NULL AND heard.total=0 THEN '{"visibility":"public"}'::jsonb
+          ELSE jsonb_build_object('visibility','restricted','knownSeatIds',
+            coalesce(heard.seats,'{}'::text[]) || ARRAY(SELECT DISTINCT s->>'speakerEntityId'
+              FROM jsonb_array_elements(b.speaker_spans) s) ||
+            CASE WHEN b.part_name='player-action' THEN r.target_entity_ids ELSE '{}'::text[] END) END) AS acl
+        FROM (${beatSlice(tx, ref, turnSeq, takeId)}) b
+        JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=b.receipt_ids[1] AND r.branch_id=b.branch_id
+        CROSS JOIN LATERAL (
+          SELECT count(*) AS total,array_agg(DISTINCT i.actor_id) FILTER (
+            WHERE i.clarity IN ('clear','visual_only') AND i.perceived_text=b.prose_literal) AS seats
+          FROM rpe_v5.rpe_cast_sensory_inbox i WHERE i.branch_id=b.branch_id AND i.reality_id=b.reality_id
+            AND i.turn_seq=b.turn_seq AND i.source_receipt_id=r.receipt_id LIMIT 1
+        ) heard
+      ), evidence AS (
+        UPDATE rpe_v5.rpe_search_chunk c SET membrane_acl=a.acl FROM audience a
+        WHERE c.world_id=a.world_id AND c.branch_id=a.branch_id AND c.chunk_id=a.receipt_ids[1]
+          AND c.source_kind='receipt' AND a.acl->>'visibility'<>'public'
+      ) INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,turn_seq,
         world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,membrane_acl,body_text)
         SELECT gen_random_uuid(),world_id,branch_id,reality_id,turn_seq,world_clock_ms,2,'beat',
           take_id || ':' || beat_index,place_id,speaker_spans->0->>'speakerEntityId',
           ARRAY(SELECT DISTINCT s->>'speakerEntityId' FROM jsonb_array_elements(speaker_spans) s),
-          '{"visibility":"public"}'::jsonb,prose_literal FROM (${beatSlice(tx, ref, turnSeq, takeId)}) b`;
+          acl,prose_literal FROM audience`;
       return rows.count;
     });
     if (indexed === null) return { stage, status: "settled" as const, indexed: 0 };
@@ -177,7 +199,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
           const answers = await hooks.reflect(rows.map(({ sensoryId,actorId,perceivedText }) => ({ sensoryId,actorId,perceivedText })));
           reflected += await sql.begin(async tx => {
             if (!await ensureActive(tx)) return 0;
-            return await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,answers);
+            return await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,stateSeq,answers);
           });
         }
         if (page.length < 100) break;
@@ -198,7 +220,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
     await hooks.digest?.({ ...ref, takeId });
     return await sql.begin(async tx => {
       if (!await ensureActive(tx)) return { stage, status: "settled" as const, indexed: 0 };
-      const counts = await consolidate(tx, ref, realityId, turnSeq);
+      const counts = await consolidate(tx, ref, realityId, turnSeq, undefined, stateSeq);
       await tx`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b2_status='settled'
         WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
       return { stage, status: "settled" as const, indexed, ...counts, sensory: reflected + counts.sensory };

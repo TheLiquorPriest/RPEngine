@@ -222,7 +222,7 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
     if (!open || !dry || !valid || change.receipt) return;
     const controller = new AbortController();
     const { signal } = controller;
-    host.preview(node, args, signal).then(summary => {
+    void host.preview(node, args, signal).then(summary => {
       if (!signal.aborted) setTrial({ inputs: args, summary });
     }).catch(() => {
       if (!signal.aborted) setTrial({ inputs: args });

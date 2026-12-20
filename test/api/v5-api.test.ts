@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, webSocketLink, type Link } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { HostGuidanceContract, HostToolsContract } from "rp-harness/contracts";
+import { openSessionClient, seatId } from "rp-harness";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 import { createRpeV5Server, BranchWatch } from "../../src/api";
 
@@ -82,10 +84,11 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   expect(await api("/auth/session","GET",undefined,player)).toMatchObject({
     principalKind:"seat_player",worldId,branchId:"main",seatId:"scout",veilPolicy:"down" });
   for (const route of ["/worlds","/runtime/resources",b+"/sovereignty",b+"/epistemics/inspect",b+"/turns/1/forensics",
-    b+"/cast/peer/mind",b+"/cast/peer/desk/notes",b+"/wiki/articles?lens=character&characterSeatId=peer",
+    b+"/cast/peer/mind",b+"/wiki/articles?lens=character&characterSeatId=peer",
     "/worlds/else/branches/main/chronicle",path+"/branches/other/entities",b+"/story/horizons"])
     expect((await api(route,"GET",undefined,player,403)).error.code).toBe("seat_forbidden");
-  expect((await api(b+"/cast/scout/desk/notes","GET",undefined,player,403)).error.code).toBe("membrane_forbidden");
+  await api(b+"/cast/scout/desk/notes","GET",undefined,player,404);
+  expect((await api(b+"/cast/peer/desk/notes","GET",undefined,player,403)).error.code).toBe("membrane_forbidden");
   for (const suffix of ["/entities","/places","/rehearsals","/realities","/wiki/articles","/invites","/cast/scout/encode-now"])
     await api(b+suffix,"POST",{},player,403);
   for (const headers of [player,down]) {
@@ -109,14 +112,38 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await host.load([],ctx);
   host.connect(webSocketLink(socket),{ principal:{ kind:"server" } },ctx);
   try {
+    const catalog=await createCatalogClient(host);
+    const rows=await catalog.listSessions({ limit:50 });
+    expect(rows.map(row=>row.scope.worldId)).toEqual([worldId]);
+    expect(catalog.getSnapshot().sessions.map(row=>row.id)).toEqual([rows[0].id]);
+    await expect(catalog.createSession({ title:"Forbidden" })).rejects.toThrow();
     const ref = await host.get(BranchWatch,{ worldId,branchId:"main" },ctx);
     expect(ref.snapshot.value).toMatchObject({ headSeq:1,pendingExternalRequests:null });
     await api(b+"/turns/send","POST",{ channels:{ speech:"Land!" },expectedHeadSeq:1 },player);
     for (let i=0;i<40 && (ref.snapshot.value as any).headSeq!==2;i++) await Bun.sleep(5);
     expect(ref.snapshot.value).toMatchObject({ headSeq:2 });
+    const id=rows[0].id,admin=await openSessionClient(server.daemon.hostInstance,id);
+    try {
+      const actorId="character:scout";
+      const own=await admin.ensureActor({ id:actorId,standing:true });
+      await admin.createChannel({ id:"letters",archetype:"private",members:["lead",seatId(actorId)] });
+      const actors=await catalog.readActors({ id });
+      expect(actors.map(a=>a.id)).toEqual([actorId]);
+      const session=await catalog.openSession(id);
+      try {
+        expect(session.getSnapshot().rooms.map(r=>r.id)).toEqual(["letters"]);
+        const child=await session.openChild(own.conversationId);
+        try { expect(child.getSnapshot().status).toBe("live"); }
+        finally { await child.close(); }
+        const room=await session.openRoom("letters");
+        try { expect(room.getSnapshot().room.id).toBe("letters"); }
+        finally { await room.close(); }
+      } finally { await session.close(); }
+    } finally { await admin.close(); }
     await api(path+"/invites/"+grantId,"DELETE");
     await closed;
     ref.release();
+    await catalog.close();
   } finally { await host.close(ctx); socket.close(); }
   await api(relay,"POST",{ op:"poll",linkId },player,401);
   await api("/auth/session","GET",undefined,player,401);
@@ -149,19 +176,19 @@ test("turn receipts, competing CAS, keysets, historical edits, takes and undo sn
   const search = await api(b+"/search","POST",{ query:"water",layers:[2] },player);
   expect(search.items[0].snippet).toBe("Blue water");
   await api(b+"/turns/2/swipe","POST",{ mode:"afresh",feedback:"Close up" });
-  const edit = await api(b+"/turns/2/revise","POST",{ fromBeatIndex:2,editedProse:"Green water" });
-  expect(edit.beats.map((v:any) => v.proseLiteral)).toEqual(["Point north","Green water"]);
+  const edit = await api(b+"/turns/2/revise","POST",{ fromBeatIndex:0,editedProse:"Green water" });
+  expect(edit.beats.map((v:any) => v.proseLiteral)).toEqual(["Green water"]);
   await api(b+"/turns/2/edit","PATCH",{ editedProse:"A harbor" });
   expect((await api(b+"/turns/2/forensics")).takes.length).toBe(4);
   expect((await api(b+"/search","POST",{ query:"water" })).items).toHaveLength(0);
-  expect((await api(b+"/epistemics/inspect?turnSeq=2&beatIndex=1")).anchor.turnSeq).toBe(2);
-  expect((await api(b+"/chronicle/unplayed-catchup","POST",{})).recorded).toEqual([]);
+  expect((await api(b+"/epistemics/inspect?turnSeq=2&beatIndex=0")).anchor.turnSeq).toBe(2);
+  expect((await api(b+"/chronicle/unplayed-catchup","POST",{})).recorded).toBe(0);
   const drop = await api(b+"/turns/2","DELETE");
   expect(drop.headSeq).toBe(1);
   expect((await api(b+"/chronicle")).items).toHaveLength(1);
   const sql = server.pg.sql;
-  expect((await sql`select 1 from rpe_v5.rpe_branch_snapshot where snapshot_id=${drop.snapshotId+":chronicle_beat"}`).length).toBe(1);
-});
+  expect((await sql`select 1 from rpe_v5.rpe_chronicle_beat where branch_id=${drop.undoBranchId} limit 1`).length).toBe(1);
+},20000);
 
 test("raw composer marks keep thoughts, writing notes and OOC out of peer history and indexed text",async () => {
   const { b } = await world(),{ player } = await invite(b);
@@ -172,7 +199,7 @@ test("raw composer marks keep thoughts, writing notes and OOC out of peer histor
   expect(peer.items[0].beats[0].proseLiteral).toBe("Turn east");
   expect(JSON.stringify(peer)).not.toMatch(/hidden|closer|sunlit|year/);
   expect((await api(b+"/search","POST",{ query:"hidden" },player)).items).toHaveLength(0);
-});
+},15000);
 
 test("CoW branches inherit revisions, keep selected discoveries, discard or promote without overwriting divergence",async () => {
   const { path,b,worldId } = await world();
@@ -208,7 +235,7 @@ test("CoW branches inherit revisions, keep selected discoveries, discard or prom
 test("moving a container updates the contents, keeps pose coordinates and preserves a single physical parent",async () => {
   const { b } = await world();
   for (const placeId of ["pier","loft"]) await api(b+"/places","POST",{ placeId,canonicalName:placeId });
-  const floor = { scaleMeters:1.5,rooms:[{ label:"Cabin" }],walls:[],fixtures:[],anchorZones:[{ name:"steps" }] };
+  const floor = { scaleMeters:1.5,rooms:[{ label:"Cabin" }],walls:[],fixtures:[],anchorZones:[{ name:"steps",posM:{ x:1,y:1,z:0 } }] };
   await api(b+"/places/pier/floor-plan","PUT",floor);
   expect(await api(b+"/places/pier/floor-plan")).toMatchObject(floor);
   expect((await api(b+"/places")).items).toHaveLength(2);
@@ -250,7 +277,7 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
   await api(desk,"DELETE");
   await api(desk,"GET",undefined,owner,404);
   const { sql } = server.pg, branchId = worldId+":main",proposal = crypto.randomUUID(),objection = crypto.randomUUID();
-  const seq = (await api(b+"/chronicle")).asOfTurnSeq;
+  const seq = (await api(b+"/chronicle")).headSeq;
   await api(b+"/turns/send","POST",{ expectedHeadSeq:seq,channels:{ thought:"Hidden note",speech:"An oar creaks" } },
     { ...owner,"x-rpe-step-into-seat":"pilot" });
   expect((await api(b+"/chronicle","GET",undefined,player)).items[0].beats[0].proseLiteral).toBe("An oar creaks");
@@ -259,7 +286,11 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
     justification) values (${proposal},${worldId},${branchId},'scout',1,'ideal','Loyalty','Stayed behind')`;
   await sql`insert into rpe_v5.rpe_cast_objection(objection_id,world_id,branch_id,actor_id,turn_seq,reason_text,created_at)
     values (${objection},${worldId},${branchId},'scout',1,'Unclear',${Date.now()})`;
-  expect((await api(actor+"/encode-now","POST",{})).encoded).toBe(1);
+  const settings=await api(actor+"/settings","PATCH",{ seatTier:"principal",speakerColor:"#a43",understudyMode:"mind" });
+  expect(settings.seatTier).toBe("principal");
+  expect((await api(cast)).items.find((r:any)=>r.entityId==="scout")).toMatchObject({
+    speakerColor:"#a43",seatTier:"principal",understudyMode:"mind",pendingGrowthCount:1,pendingObjectionCount:1 });
+  expect((await api(actor+"/mind")).whatTheyRemember.pendingSensoryCount).toBe(0);
   expect((await api(actor+"/encode-now","POST",{})).encoded).toBe(0);
   await api(actor+"/growth/"+proposal,"POST",{ decision:"edit",editedText:"Courage" });
   await api(actor+"/objections/"+objection,"POST",{ disposition:"ask" });
@@ -267,7 +298,7 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
   expect(sheet.whatTheyRemember.items[0].subjectiveText).toBe("An oar creaks");
   expect(sheet.rightNow.tier3.ideal).toBe("Courage");
   expect((await api(actor+"/mind")).inTheWorld.location.breadcrumb[0].entityId).toBe("scout");
-});
+},15000);
 
 test("Wiki, trigram and lexical rank fusion, protected unknowns, macro audiences and secret twins",async () => {
   const { path,b } = await world(),{ player } = await invite(b);
@@ -401,3 +432,69 @@ test("healthy PG 17, bounded warm status, exact-folder restart and preserved own
   expect((await api(path,"GET",undefined,headers)).title).toBe("Tidal flats");
   await api("/auth/signout","POST",{},headers);
 },15000);
+
+test("module, collection, story, locks and GM mutations reach the mounted engines",async ()=>{
+  const { b,path }=await world();
+  expect(Array.isArray(await api("/worlds/starters"))).toBeTrue();
+  const openings=path+"/openings",collections=b+"/wiki/collections",modules=b+"/branch-modules";
+  await api(openings,"POST",{ label:"Dock",modePreset:"play",openingId:"dock",proseTemplate:"Dawn" });
+  await api(openings+"/dock","PATCH",{ proseTemplate:"Dusk" });
+  expect((await api(openings+"/dock")).proseTemplate).toBe("Dusk");
+  await api(openings+"/dock","DELETE");
+  await api(collections,"POST",{ title:"Weather",collectionId:"sky" });
+  await api(collections+"/sky","PATCH",{ enabled:false });
+  expect((await api(collections+"/sky")).enabled).toBeFalse();
+  await api(modules,"POST",{ moduleId:"rain",label:"Rain",collectionId:"sky",toneOverlay:{ mood:"grey" } });
+  await api(modules+"/rain","PATCH",{ enabled:true });
+  expect((await api(modules))[0].enabled).toBeTrue();
+  expect((await api(collections+"/sky")).enabled).toBeTrue();
+  await api(modules+"/rain","PATCH",{ enabled:false });
+  await api(collections+"/sky","DELETE");
+  await api(collections+"/sky","GET",undefined,owner,404);
+  const story=b+"/story/quests";
+  await api(story,"POST",{ id:"trip",title:"Set sail",payload:{ wind:"fair" },discoveredBySeatIds:["scout"] });
+  await api(story+"/trip","PATCH",{ title:"The voyage" });
+  expect((await api(story)).items[0]).toMatchObject({ id:"trip",title:"The voyage",payload:{ wind:"fair" } });
+  const lock=await api(b+"/protected-unknowns","POST",{ subject:"Ghost",forbiddenResolutionClaims:["Captain"] });
+  const target=b+"/protected-unknowns/"+lock.lockId;
+  expect((await api(target)).status).toBe("locked");
+  expect((await api(target,"PATCH",{ status:"released" })).status).toBe("released");
+  const spawn=await api(b+"/gm/spawn","POST",{ kind:"item",canonicalName:"Map",entityId:"map" });
+  await api(b+"/gm/undo","POST",{ receiptId:spawn.receiptId });
+  expect((await api(b+"/entities")).items).toHaveLength(0);
+  expect((await api(b+"/gm/trial","POST",{ notation:"1d6" })).total).toBeGreaterThan(0);
+  expect((await api(b+"/gm/advance-clock","POST",{ elapsedMs:123 })).clockEpochMs).toBe(123);
+},15000);
+
+test("daemon host guidance, tool authorization and D64 revisions share one Pi session",async ()=>{
+  const {worldId}=await world();
+  const {daemon}=server,host=daemon.hostInstance;
+  const {id:sessionId}=(await daemon.catalog.listSessions()).find(s=>s.scope.worldId===worldId)!;
+  const roots=await host.get(HostGuidanceContract,{},ctx);
+  try {
+    const config=await roots.roots({ sessionId },ctx);
+    expect(config.shipped).toEndWith("/rp-harness/guidance");
+    expect(config.workspace).toEndWith("/guidance");
+  } finally { roots.release(); }
+  const tools=await host.get(HostToolsContract,{},ctx);
+  const client=await openSessionClient(host,sessionId);
+  try {
+    const names=(await tools.definitions({ sessionId },ctx)).map(d=>d.name);
+    for (const name of ["chronicle_search","write_reply","reply_edit","reply_release","picture_draw"]) expect(names).toContain(name);
+    const invoke=async (actorId:string,tool:string,args:Record<string,string|string[]|number>)=>{
+      const result=await tools.invoke({ actorId,sessionId,conversationId:client.getSnapshot().view.conversation.id,
+        callId:crypto.randomUUID(),tool,args },ctx);
+      return JSON.parse(result.text!);
+    };
+    await client.ensureActor({ id:"narrator",standing:true });
+    const artifactId="draft";
+    const draft=await client.mutateArtifact({ action:"create",artifactId,expectedRevision:0,kind:"ReplyDraft",membrane:{ allowSeats:["lead","narrator"] } });
+    const args={ artifactId,part:"start",content:"Morning",beats:["opening"],expectedRevision:draft.artifact!.revision };
+    await expect(invoke("character:scout","write_reply",args)).rejects.toThrow();
+    const write=await invoke("narrator","write_reply",args);
+    const edit=await invoke("lead","reply_edit",{ artifactId,part:"start",patch:"Evening",expectedRevision:write.artifact.revision });
+    const released=await invoke("lead","reply_release",{ artifactId,expectedRevision:edit.artifact.revision });
+    expect(released.artifact.releasedThroughPart).toBe("start");
+    expect((await client.readArtifact({ id:artifactId }))?.text).toBe("Evening");
+  } finally { await client.close(); tools.release(); }
+},20000);

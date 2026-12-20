@@ -1,11 +1,19 @@
 // API §§6, 8. Filter visibility in SQL before ranking, and render Wiki text through the same evaluator as previews.
-import { arr, int, num, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
-import { canonActivationRuleSchema, macroSurfaceSchema, ontologicalLayerSchema } from "../../kernel/types";
-import { compileMacro, type MacroAudience } from "../../macros";
-import { compileWikiArticle, curateActivatedCanon, hybridSearch, manualRule, simulateBeatActivation, upsertWikiArticle } from "../../wiki";
-import { currentArticle, revisions, visibleDoc } from "../../wiki/compiler/articles";
+import { arr, bool, map, int, num, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
+import { canonActivationRuleSchema, sovereigntyProfileSchema, macroSurfaceSchema, ontologicalLayerSchema } from "../../kernel/types";
+import type { MacroAudience } from "../../macros";
+import { compileMacro } from "../../macros/parser/cache";
+import { hybridSearch } from "../../wiki/search";
+import { compileWikiArticle, manualRule, upsertWikiArticle } from "../../wiki/compiler";
+import { simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
+import { createProtectedUnknown, releaseProtectedUnknown } from "../../kernel/entities";
+import { listWikiTemplates, instantiateWikiTemplate } from "../../wiki/templates";
+import { listWikiCollections, upsertWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
+import { previewWorldUpgrade, applyWorldUpgrade, listCanonProposals, resolveCanonProposal } from "../../wiki/proposals";
+import { advance, receipt } from "../../wiki/search/scope";
+import { deleteWikiArticle, currentArticle, revisions, visibleDoc } from "../../wiki/compiler/articles";
 import { lineage, viewer } from "../../wiki/search/scope";
-import { branch, commit, head, id, invalid, key, label, missing, one, page, revision, route, seq,
+import { branch, ref, write, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, world, type Context, type Route } from "../server/wire";
 import { autocomplete, preview, scope } from "../server/template";
 
@@ -89,6 +97,14 @@ async function activation(c: Context, q: Static<typeof simulate>) {
     estimatedTokens: result.activated.reduce((sum, a) => sum + a.estimatedTokens, 0) };
 }
 
+const collections = branch+"/wiki/collections",modules = branch+"/branch-modules",templates = branch+"/wiki/templates";
+const list = obj({ limit:page.limit,cursor:page.cursor,realityId:opt(id) });
+const collection = { ...revision,enabled:opt(bool()),activationRule:opt(canonActivationRuleSchema) };
+async function getCollection(c: Context,q:{ realityId?:string }) {
+  const { sql,params } = c,s = scope(c,await head(c,q));
+  return one(await sql`with ${lineage(sql,s,viewer(s))} select * from (${collectionView(sql,s)}) view
+    where collection_id=${params.collectionId} limit 1`);
+}
 export const library: Route[] = [
   route("POST",branch+"/search","play",search,find,"main"),
   route("GET",articles,"play",read,wiki),
@@ -98,14 +114,68 @@ export const library: Route[] = [
   route("GET",locks,"owner",obj({ cursor:page.cursor,limit:page.limit }),async ({ sql,w,b },q) =>
     (await sql`select * from rpe_v5.rpe_protected_unknown where world_id=${w} and (branch_id=${b} or branch_id is null)
       and lock_id>${q.cursor ?? ""} order by lock_id limit ${q.limit ?? 50}`).map(wire)),
+  route("GET",locks+"/:lockId","owner",obj({}),async ({sql,w,b,params})=>wire(one(await sql`select * from
+    rpe_v5.rpe_protected_unknown where world_id=${w} and (branch_id=${b} or branch_id is null) and lock_id=${params.lockId} limit 1`))),
   route("POST",locks,"owner",obj({ ...revision,subject:label,scopeTags:opt(arr(id)),forbiddenResolutionClaims:opt(arr(label)) }),
-    (c,q) => commit(c,q,"protect",async ({ tx }) => {
-      const row = one(await tx`insert into rpe_v5.rpe_protected_unknown
-        (lock_id,world_id,branch_id,subject,scope_tags,forbidden_resolution_claims,locked_by,created_at)
-        values (${key()},${c.w},${c.b},${q.subject},${q.scopeTags ?? []}::text[],${q.forbiddenResolutionClaims ?? []}::text[],'owner',${Date.now()})
-        returning *`);
-      return { after:wire(row),summary:"Protected an unknown." };
-    })),
+    async (c,q)=>{
+      const lock = { ...ref(c),lockId:key(),subject:q.subject,scopeTags:q.scopeTags ?? [],
+        forbiddenResolutionClaims:q.forbiddenResolutionClaims ?? [],lockedBy:"owner" as const };
+      return { ...lock,status:"locked",branchId:shortId(c.b),...await createProtectedUnknown(c.sql,{ ...await write(c,q),lock }) };
+    }),
+  route("PATCH",locks+"/:lockId","owner",obj({ ...revision,status:oneOf(["released"]) }),async (c,q)=>
+    ({ ...await releaseProtectedUnknown(c.sql,{ ...await write(c,q),lockId:c.params.lockId }),status:q.status,lockId:c.params.lockId })),
+  route("DELETE",articles+"/:slug","owner",obj(revision),async (c,q)=>{
+    const result = await deleteWikiArticle(c.sql,scope(c,await head(c,q)),{ ...q,slug:c.params.slug });
+    return { ...result,headSeq:result.turnSeq };
+  }),
+  route("GET",collections,"owner",list,async (c,q)=>await listWikiCollections(c.sql,scope(c,await head(c,q)),q.cursor,q.limit)),
+  route("GET",collections+"/:collectionId","owner",obj({ realityId:opt(id) }),async (c,q)=>wire(await getCollection(c,q))),
+  route("POST",collections,"owner",obj({ ...collection,collectionId:opt(id),title:label }),async (c,q)=>{
+    const input = { ...q,collectionId:q.collectionId ?? key(),enabled:q.enabled ?? true };
+    return { ...input,headSeq:await upsertWikiCollection(c.sql,scope(c,await head(c,q)),input) };
+  }),
+  route("PATCH",collections+"/:collectionId","owner",obj({ ...collection,title:opt(label) }),async (c,q)=>{
+    const h = await head(c,q),old = await getCollection(c,q);
+    const input = { collectionId:c.params.collectionId,title:q.title ?? old.title,enabled:q.enabled ?? old.enabled,
+      activationRule:q.activationRule ?? old.activation_rule ?? undefined };
+    return { ...input,headSeq:await upsertWikiCollection(c.sql,scope(c,h),{ ...input,expectedHeadSeq:q.expectedHeadSeq ?? h.n }) };
+  }),
+  route("DELETE",collections+"/:collectionId","owner",obj(revision),async (c,q)=>{
+    const s = scope(c,await head(c,q)),collectionId = c.params.collectionId;
+    return await c.sql.begin(async tx=>{
+      const at = await advance(tx,s,q);
+      const [old] = await tx`delete from rpe_v5.rpe_wiki_collection where world_id=${c.w} and branch_id=${c.b}
+        and collection_id=${collectionId} returning *`;
+      if (!old) missing();
+      await receipt(tx,s,at,"wiki.collection.delete",{ record:old },{ collectionId });
+      return { collectionId,deleted:true,headSeq:at.seq };
+    });
+  }),
+  route("GET",modules,"owner",list,async (c,q)=>await listBranchModules(c.sql,scope(c,await head(c,q)),q.cursor,q.limit)),
+  route("POST",modules,"owner",obj({ ...revision,moduleId:opt(id),label,collectionId:id,toneOverlay:opt(map(str())),
+    blueprintActivation:opt(map(bool())),sovereigntyPreset:opt(sovereigntyProfileSchema) }),async (c,q)=>{
+    const input = { ...q,moduleId:q.moduleId ?? key(),toneOverlay:q.toneOverlay ?? {} };
+    return { ...input,headSeq:await upsertBranchModule(c.sql,scope(c,await head(c,q)),input) };
+  }),
+  route("PATCH",modules+"/:moduleId","owner",obj({ ...revision,enabled:bool() }),async (c,q)=>{
+    const result = await toggleBranchModule(c.sql,scope(c,await head(c,q)),{ ...q,moduleId:c.params.moduleId });
+    return { ...result,headSeq:result.turnSeq };
+  }),
+  route("GET",templates,"owner",list,async (c,q)=>await listWikiTemplates(c.sql,scope(c,await head(c,q)),q.cursor,q.limit)),
+  route("POST",templates+"/:templateId/instantiate","owner",obj({ ...revision,slugPrefix:id,title:label,handlePrefix:id,
+    firstNumber:opt(seq),entityId:id,entityBindings:opt(map(id)),collectionId:opt(id) }),async (c,q)=>{
+    const result = await instantiateWikiTemplate(c.sql,scope(c,await head(c,q)),{ ...q,templateId:c.params.templateId });
+    return { ...result,headSeq:result.turnSeq };
+  }),
+  route("GET",branch+"/canon-proposals","owner",obj({ status:opt(oneOf(["pending","approved","rejected"])),
+    realityId:opt(id),limit:page.limit }),async (c,q)=>await listCanonProposals(c.sql,scope(c,await head(c,q)),q.status,q.limit)),
+  ...(["approve","reject"] as const).map(decision=>route("POST",branch+"/canon-proposals/:proposalId/"+decision,
+    "owner",obj({ realityId:opt(id),expectedCanonRev:seq }),async (c,q)=>await resolveCanonProposal(c.sql,scope(c,await head(c,q)),
+      { ...q,proposalId:c.params.proposalId,decision }))),
+  route("GET",branch+"/world-upgrade-preview","owner",list,async (c,q)=>await previewWorldUpgrade(c.sql,scope(c,await head(c,q)),q.cursor,q.limit),"terminal"),
+  route("POST",branch+"/world-upgrade-apply","owner",obj({ realityId:opt(id),expectedHeadSeq:seq,expectedCanonRev:seq,
+    after:opt(id),choices:arr(obj({ kind:oneOf(["article","entity"]),id,choice:oneOf(["keep_played","pull_world_edit"]) })) }),
+    async (c,q)=>await applyWorldUpgrade(c.sql,scope(c,await head(c,q)),q),"terminal"),
   route("POST",branch+"/wiki/simulate-activation","simulate",simulate,activation,"main"),
   route("POST",macros+"/evaluate","play",evaluate,preview,"main"),
   route("GET",macros+"/autocomplete","play",obj({ ...context,prefix:str({ maxLength:128 }) }),autocomplete),

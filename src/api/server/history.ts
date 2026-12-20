@@ -1,156 +1,248 @@
-// API §§2.4 and 3. Preserve individual takes, truncate from a recoverable snapshot, and settle rehearsal deltas.
-import { arr, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
-import { randomBytes } from "node:crypto";
-import type { TransactionSql } from "postgres";
-import { writeChunks } from "../../wiki/search";
-import type { SpeakerSpan } from "../../pipeline/prose";
-import { writeArticle, manualRule } from "../../wiki/compiler/articles";
-import { scope } from "./template";
-import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
-import { branch, branchKey, conflict, empty, head, id, invalid, key, label, one, route, seq,
-  type Change, type Context } from "./wire";
+// API §3 and CORE §6.2. Pi owns the session, release fence and recovery journal.
+// Keep the branch actor's scene reads separate from the resident daemon handle.
+import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { createPostgresPool, openSessionClient, type RphDaemonHandle } from "rp-harness";
+import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema, turnWorkflowKindSchema } from "../../kernel/types";
+import { getEntityHead } from "../../kernel/entities";
+import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
+import { parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
+import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost } from "../../pipeline/phase-a";
+import { beatSlice, lockBranch, takeAt } from "../../pipeline/phase-a/store";
+import { runPhaseB1Settlement } from "../../pipeline/phase-b1";
+import { runPhaseB2Consolidation } from "../../pipeline/phase-b2";
+import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
+  readTurnForensics, runUnplayedCatchup, selectTake, settleStages, starTake, type SituationAction } from "../../pipeline/situations";
+import { envelope } from "../routes/world-cast-wiki";
+import { branch, conflict, denied, head, id, invalid, key, label, missing, one, page, ref, route, seq, wire,
+  type Context, type Route } from "./wire";
 
-type Take = {
-  turn: number; takeId: string; mode: string; clock: number; feedback?: string; seed?: string;
-  provenance: Record<string, any>;
-  beats: { beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId?: string; worldClockMs?: number }[];
-};
-export async function writeTake({ w, b }: Context, { tx, r, receiptId }: Change, take: Take) {
-  const { turn, takeId, mode, beats, provenance } = take;
-  const seed = take.seed ?? randomBytes(8).readBigUInt64LE().toString();
-  const visible = beats.length > 0 && !beats[0].placeId && provenance.newestInputMode === "normal";
-  await tx`insert into rpe_v5.rpe_chronicle_take values
-    (${w},${b},${turn},${takeId},${mode},${take.feedback ?? null},false,${turn - 1},${seed},
-     ${tx.json({ ...provenance, public: visible, realityId: r })},${Date.now()})`;
-  for (const beat of beats) {
-    const { beatIndex, proseLiteral, speakerSpans } = beat;
-    if (/<\/?font\b/i.test(proseLiteral)) invalid("Use plain text for a beat.");
-    const clock = beat.worldClockMs ?? take.clock, place = beat.placeId ?? null;
-    await tx`insert into rpe_v5.rpe_chronicle_beat values
-      (${w},${b},${turn},${takeId},${beatIndex},'prose',${r},${place},${clock},${proseLiteral},
-       ${tx.json(speakerSpans)},array[${receiptId}::uuid])`;
-  }
-  if (beats.length) await writeChunks(tx, beats.map(beat => ({
-    worldId: w, branchId: b, realityId: r, turnSeq: turn, worldClockMs: beat.worldClockMs ?? take.clock,
-    layer: 2, sourceKind: "beat", sourceId: takeId + ":" + beat.beatIndex, placeId: beat.placeId,
-    speakerId: beat.speakerSpans[0]?.speakerEntityId, entityIds: beat.speakerSpans.map(span => span.speakerEntityId),
-    membraneAcl: { visibility: visible ? "public" : "restricted", knownSeatIds: provenance.seatIds ?? [provenance.seat] },
-    bodyText: beat.proseLiteral,
-  })));
+const chronicle=branch+"/chronicle",turns=branch+"/turns",turn=turns+"/:turnSeq",takes=turn+"/takes";
+const revision={ expectedHeadSeq:opt(seq) };
+const send=obj({ rawInput:opt(str()),channels:opt(fiveChannelInputSchema),expectedHeadSeq:seq,
+  oocMode:opt(oneOf(["turn_direction","pure_ruling"])),newestInputMode:opt(newestInputModeSchema),
+  workflowOverride:opt(turnWorkflowKindSchema),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
+  attachmentMediaHashes:opt(arr(str({ pattern:"^[a-f0-9]{64}$" }))),advanceMs:opt(num({minimum:0})),
+  outline:opt(arr(label)),lineActorId:opt(id) });
+const windowAsk=obj({ realityId:opt(id),cursor:page.cursor,beforeTurnSeq:opt(seq),afterTurnSeq:opt(seq),limit:opt(int({minimum:1,maximum:100})) });
+const recover=obj({ artifactId:id,action:oneOf(["retry_beat","continue_from_here","switch_model_retry","auto_mend",
+  "fallback_connection_retry","retry_seat","swap_seat_connection"]),autoMendOnFault:opt(bool()),seatId:opt(id),
+  replacementConnectionId:opt(id),modelId:opt(str()) });
+const target=(c:Context)=>({ ...ref(c),turnSeq:Number(c.params.turnSeq) });
+const expected=async (c:Context,q:{expectedHeadSeq?:number})=>q.expectedHeadSeq ?? (await head(c,{})).n;
+async function window(c:Context,q:Static<typeof windowAsk>) {
+  if (q.cursor != null && (q.beforeTurnSeq!=null || q.afterTurnSeq!=null || !/^[1-9]\d*$/.test(q.cursor) ||
+    !Number.isSafeInteger(Number(q.cursor)))) invalid();
+  const open=c.viewer.veilPolicy==="open",h=await head(c,q);
+  if (!["live","rehearsal"].includes(h.cut.disposition)) missing();
+  const data=await readChronicleWindow(c.sql,{ ...ref(c),...q,beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,
+    veilOpen:open,viewerSeatId:c.viewer.seatId });
+  return { ...data,items:data.items.map(({ workflow,rulingAnswer,...item })=>({
+    ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && { rulingAnswer } })) };
 }
 
-const tables = RPE_V5_CORE_TABLES.filter(t => !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset"].includes(t));
-export async function clearBranch(tx: TransactionSql, w: string, b?: string) {
-  for (const table of tables) {
-    const name = tx.identifier("rpe_v5",table);
-    if (b) await tx`delete from ${name} where branch_id=${b}`;
-    else if (["rpe_blueprint_tick_ledger","rpe_cast_sensory_inbox","rpe_cast_tier3_self","rpe_cast_private_desk"].includes(table))
-      await tx`delete from ${name} where branch_id in (select branch_id from rpe_v5.rpe_branch where world_id=${w})`;
-    else await tx`delete from ${name} where world_id=${w}`;
-  }
-}
-
-export async function truncate(c: Context, q: { expectedHeadSeq?: number }) {
-  const { sql, w, b } = c, turn = Number(c.params.turnSeq), back = turn - 1, snapshotId = key();
-  return sql.begin(async tx => {
-    await tx`select pg_advisory_xact_lock(hashtext(${w + ":" + b}))`;
-    const h = await head(c, {}, tx);
-    if (q.expectedHeadSeq != null && q.expectedHeadSeq !== h.n) conflict();
-    one(await tx`select 1 from rpe_v5.rpe_chronicle_turn where world_id=${w} and branch_id=${b} and turn_seq=${turn}`);
-    if ((await tx`select 1 from rpe_v5.rpe_branch where world_id=${w} and parent_branch_id=${b} and fork_turn_seq>=${turn}
-      and disposition not in ('promoted','discarded') limit 1`).length) conflict();
-    // Store removed rows in PostgreSQL, without loading a long history into JS.
-    const removed = ["chronicle_beat","chronicle_take","chronicle_turn","entity_rev","kernel_receipt","cast_tier2_memory",
-      "cast_sensory_inbox","growth_proposal","cast_objection","engine_friction","search_chunk","entity_relation","portal",
-      "place_floor_plan","wiki_article","story_horizon","wiki_activation_state","blueprint_component","canon_proposal",
-      "cast_tier1_slot","cast_tier3_self","cast_private_desk","media_binding"];
-    for (const table of removed) {
-      const field = table === "media_binding" ? "created_at_turn_seq" :
-        ["cast_tier1_slot","cast_tier3_self","cast_private_desk"].includes(table) ? "updated_at_turn_seq" : "turn_seq";
-      await tx`with gone as (delete from ${tx.identifier("rpe_v5","rpe_" + table)}
-        where branch_id=${b} and ${tx.identifier(field)}>=${turn} returning *), saved as
-        (select jsonb_agg(gone) as data from gone) insert into rpe_v5.rpe_branch_snapshot
-        select ${snapshotId + ":" + table},${w},${b},${h.n},data,pg_column_size(data),${Date.now()} from saved where data is not null`;
+// Read only the actor's current scene. This operation also authenticates attachment bindings before a draft starts.
+export const turnScene=defineAsyncOp({
+  name:"api.turnScene",plane:"worker-actor",moduleUrl:import.meta.url,
+  inputSchema:obj({ db:str(),worldId:id,branchId:str(),seatId:opt(id),open:bool(),input:send }),
+  timeoutMs:30000,memoryBudgetMiB:128,maxInputBytes:262144,
+  async fn(ctx,{db,worldId:w,branchId:b,seatId,open,input}) {
+    await using sql=createPostgresPool(db,{max:1});
+    const scope={worldId:w,branchId:b};
+    const current=await sql.begin(tx=>lockBranch(tx,scope,input.expectedHeadSeq));
+    const actor=seatId && await getEntityHead(sql,{ ...scope,entityId:seatId,realityId:current.realityId });
+    const placeId=actor && actor.placeId || undefined;
+    const cast=actor ? [{ entityId:actor.entityId,canonicalName:actor.canonicalName,
+      humanHandle:actor.humanHandle,speakerColor:actor.speakerColor }] : [];
+    const hashes=[...new Set(input.attachmentMediaHashes ?? [])];
+    if (hashes.length) {
+      const { listMediaBindingsForSeat }=await import("../../kernel/media");
+      for (let offset=0;offset<hashes.length;offset+=32) {
+        const batch=hashes.slice(offset,offset+32);
+        const found=await Promise.all(batch.map(mediaSha256=>{
+          const ask={ ...scope,mediaSha256,viewerSeatId:seatId,veilState:open ? "open" as const : "down" as const,limit:1 };
+          return listMediaBindingsForSeat(sql,ask);
+        }));
+        if (found.some((rows,i)=>rows[0]?.mediaSha256!==batch[i])) missing();
+      }
     }
-    await tx`delete from rpe_v5.rpe_kernel_head_ptr where branch_id=${b} and turn_seq>=${turn}`;
-    await tx`insert into rpe_v5.rpe_kernel_head_ptr select distinct on(reality_id,entity_id)
-      world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,canonical_name,human_handle,standing,
-      physical_parent#>>'{pose,placeId}',coalesce(physical_parent->>'parentEntityId',physical_parent->>'surfaceEntityId',
-      physical_parent->>'hostEntityId'),physical_parent->>'mode',deleted from rpe_v5.rpe_entity_rev
-      where world_id=${w} and branch_id=${b} order by reality_id,entity_id,turn_seq desc on conflict do nothing`;
-    await tx`update rpe_v5.rpe_reality r set clock_epoch_ms=coalesce((select world_clock_ms from rpe_v5.rpe_kernel_receipt k
-      where k.world_id=${w} and k.branch_id=${b} and k.reality_id=r.reality_id order by turn_seq desc limit 1),0)
-      where world_id=${w} and branch_id=${b}`;
-    one(await tx`update rpe_v5.rpe_branch set head_seq=${back},context_horizon_turn_seq=least(context_horizon_turn_seq,${back}),
-      updated_at=${Date.now()} where world_id=${w} and branch_id=${b} and head_seq=${h.n} returning branch_id`);
-    return { headSeq: back, snapshotId };
+    const clean=(text:string)=>sanitizeProseAndExtractSpeakers(text,cast).proseLiteral;
+    const rawInput=input.rawInput && clean(input.rawInput);
+    const channels=input.channels && Object.fromEntries(Object.entries(input.channels).map(([k,v])=>[k,clean(v)]));
+    const parsed=parseFiveChannelInput(rawInput,channels,input.oocMode,input.newestInputMode ??
+      (current.storySource==="replies" ? "directive" : "normal"));
+    if (!rawInput?.trim() && !Object.values(parsed.channels).some(v=>v.trim()) && !hashes.length) invalid();
+    const parts:Beat[]=[];
+    if (parsed.diegeticText && input.workflowOverride!=="line") {
+      await using worker=new KernelSupervisor();
+      const heard=placeId && seatId ? await envelope({ sql,w,b,params:{placeId},signal:ctx.signal,connectionUrl:db,
+        supervisor:worker,runSync:worker.runSync.bind(worker),viewer:{
+          principalKind:"owner",authenticated:true,veilPolicy:"open",allowedPostures:["play"] } },{focusActorId:seatId}) : undefined;
+      for (const name of ["action","speech"] as const) {
+        const text=parsed.channels[name];
+        if (!text?.trim()) continue;
+        const witnesses:NonNullable<Beat["witnesses"]>[number][]=[];
+        for (const z of heard?.zones ?? []) {
+          if (!z.actorId || (name==="speech" ? z.sensoryClarity!=="clear" : !z.visible)) continue;
+          witnesses.push({ actorId:z.actorId,perceivedText:text,clarity:name==="speech" ? "clear" : "visual_only" });
+        }
+        const prose=name==="speech" && seatId && actor ? '<span speaker="'+seatId+'">'+text+"</span>" : text;
+        parts.push({ partName:"player-"+name,authorSeatId:"lead",prose,placeId,witnesses,entityIds:seatId ? [seatId] : [] });
+      }
+    }
+    return { rawInput,channels,cast,parts,placeId,clock:current.clock,lastTurnSeq:current.lastTurnSeq };
+  },
+});
+
+const running=new WeakMap<RphDaemonHandle,Set<string>>();
+async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:Static<typeof recover>) {
+  const { daemon,providers }=c.owner!;
+  const active=running.get(daemon) ?? new Set<string>();
+  if (active.has(c.b)) conflict();
+  running.set(daemon,active);
+  active.add(c.b);
+  try {
+    const model=retry ? providers.retryModel(retry) : providers.model;
+    await using host=await createRphTurnHost(c.sql,{ ...ref(c),daemon,model,
+      context:withAbortSignal(c.signal,BACKGROUND_CONTEXT) });
+    if (host.salience && providers.transport) host.salience.transport=providers.transport;
+    c.session=host.multiplex.id;
+    return await fn(host);
+  } finally { active.delete(c.b); }
+}
+async function result(c:Context,turnSeq:number,settlement:unknown,start?:number) {
+  const {sql}=c;
+  const view=await window(c,{ beforeTurnSeq:turnSeq+1,limit:1 });
+  const item=one(view.items);
+  if (item.turnSeq!==turnSeq) missing();
+  const [first]=await sql`select receipt_ids[1] as id from (${beatSlice(sql,ref(c),turnSeq,item.activeTakeId)}) b
+    order by beat_index limit 1`;
+  const take=await takeAt(sql,{ ...ref(c),turnSeq });
+  const worldClockMs=take.provenance.endClock;
+  return { ...item,headSeq:view.headSeq,takeId:item.activeTakeId,receiptId:first?.id,worldClockMs,
+    clockAdvanceMs:worldClockMs-(start ?? take.provenance.startClock),settlement:(settlement as {status:string}).status };
+}
+async function play(c:Context,host:RphTurnHost,action:SituationAction,start?:number) {
+  const output=await dispatchTurnSituation(c.sql,host,action,c.owner!.providers.consolidation(c));
+  if (output && typeof output==="object" && "settlement" in output) {
+    return await result(c,output.turnSeq,await output.settlement,start);
+  }
+  return output;
+}
+// Keep the input parts in Pi's interruption checkpoint alongside the submitted
+// channels. Recovery counts only completed narrator parts towards the outline.
+function includeInput(host:RphTurnHost,parts:readonly Beat[]) {
+  const generate=host.play;
+  host.play=async function* (plan) {
+    const skip=plan.recovery?.nextBeat ?? 0;
+    for (const part of parts.slice(skip)) yield part;
+    const recovery=plan.recovery && { ...plan.recovery,nextBeat:Math.max(0,skip-parts.length) };
+    for await (const part of await generate({ ...plan,recovery })) yield part;
+  };
+}
+async function submit(c:Context,q:Static<typeof send>) {
+  if (c.viewer.principalKind==="seat_player" && (q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs!=null)) denied();
+  const scene=await c.supervisor.dispatch(turnScene,{ ...ref(c),db:c.connectionUrl,input:q,
+    seatId:c.viewer.seatId,open:c.viewer.veilPolicy==="open" },{ actorKey:c.b,signal:c.signal });
+  return await withHost(c,async host=>{
+    includeInput(host,scene.parts);
+    const input={ ...ref(c),...q,playerParts:scene.parts,rawInput:scene.rawInput,channels:scene.channels,cast:scene.cast,advanceMs:q.advanceMs ?? 1000,
+      actorIds:c.viewer.seatId ? [c.viewer.seatId] : [],placeIds:scene.placeId ? [scene.placeId] : [] };
+    return await play(c,host,q.prefillPrefix ? { situation:"prefill",input:{ ...input,prefillPrefix:q.prefillPrefix } } :
+      { situation:"new",input },scene.clock);
   });
 }
-
-const discovery = union([label,obj({ title: label, text: str(), slug: opt(id) })]);
-const discoveries = obj({ layer1Truths: opt(arr(discovery)), layer4Horizons: opt(arr(discovery)) });
-async function settle(c: Context, mode: string, q: Static<typeof discoveries>) {
-  const { w, b, sql } = c, child = branchKey(w,c.params.rehearsalId);
-  return sql.begin(async tx => {
-    for (const name of [b,child]) await tx`select pg_advisory_xact_lock(hashtext(${w + ":" + name}))`;
-    const h = await head(c, {}, tx);
-    const source = one(await tx`select * from rpe_v5.rpe_branch where world_id=${w} and branch_id=${child}
-      and parent_branch_id=${b} and disposition='rehearsal' for update`);
-    if ((await tx`select 1 from rpe_v5.rpe_branch where world_id=${w} and parent_branch_id=${child}
-      and disposition in ('live','archived','rehearsal') limit 1`).length) conflict();
-    const promote = mode === "promote", disposition = promote ? "promoted" : "discarded";
-    let n = h.n;
-    if (promote) {
-      if (h.n !== Number(source.fork_turn_seq)) conflict();
-      n = Number(source.head_seq);
-      const replace: Record<string,string[]> = {
-        rpe_reality: ["reality_id"], rpe_kernel_head_ptr: ["reality_id","entity_id"], rpe_wiki_article: ["slug"],
-        rpe_cast_private_desk: ["actor_id","doc_path"], rpe_cast_tier3_self: ["actor_id"],
-        rpe_cast_tier1_slot: ["actor_id","slot_id"], rpe_wiki_backlink: ["from_slug"],
-        rpe_secret_twin_hash: ["source_ref"], rpe_blueprint_component: ["reality_id","blueprint_id","component_id","entity_id"],
-      };
-      for (const table of tables) {
-        const name = tx.identifier("rpe_v5",table);
-        if (replace[table]) {
-          const cols = replace[table].map(k => tx.identifier(k));
-          await tx`delete from ${name} where branch_id=${b} and (${tx`,`.join(cols)}) in
-            (select ${tx`,`.join(cols)} from ${name} where branch_id=${child})`;
-        }
-        await tx`update ${name} set branch_id=${b} where branch_id=${child}`;
-      }
-      await tx`update rpe_v5.rpe_branch set active_reality_id=${source.active_reality_id},
-        sovereignty_profile=${tx.json(source.sovereignty_profile)} where world_id=${w} and branch_id=${b}`;
-    } else {
-      if (mode === "keep-discoveries") {
-        const truths = q.layer1Truths ?? [], horizons = q.layer4Horizons ?? [];
-        if (!truths.length && !horizons.length) invalid("Select discoveries to keep.");
-        n++;
-        for (const t of truths) {
-          const a = typeof t === "string" ? { title: t, text: t } : t;
-          await writeArticle(tx, scope(c, h), { seq: n, clock: h.clock, take: key(), sovereignty: h.sovereignty, now: Date.now() },
-            { slug: a.slug ?? key(), title: a.title, markdownTemplate: a.text, layer: 1, membraneAcl: { visibility: "secret" },
-              activationRule: { ...manualRule, audienceLayers: ["gm"] } }, false, true);
-        }
-        for (const t of horizons) await tx`insert into rpe_v5.rpe_story_horizon
-          (world_id,branch_id,reality_id,horizon_id,turn_seq,kind,title,payload_jsonb)
-          values (${w},${b},${h.r},${key()},${n},'horizon',${typeof t === "string" ? t : t.title},
-            ${tx.json({ text: typeof t === "string" ? t : t.text })})`;
-        await tx`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,
-          actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at) values
-          (${key()},${w},${b},${h.r},${n},${key()},${h.clock},'owner',${mode},'{}',${tx.json(q)},
-          'Kept rehearsal discoveries.',${tx.json(h.sovereignty)},${Date.now()})`;
-      }
-      await clearBranch(tx, w, child);
-    }
-    await tx`update rpe_v5.rpe_branch set disposition=${disposition},updated_at=${Date.now()} where world_id=${w} and branch_id=${child}`;
-    one(await tx`update rpe_v5.rpe_branch set head_seq=${n},updated_at=${Date.now()} where world_id=${w}
-      and branch_id=${b} and head_seq=${h.n} returning branch_id`);
-    return { disposition, headSeq:n, archiveSessions:[source.rph_session_id] };
-  });
+async function control(c:Context,command:string,q:{ text?:string;requestId?:string;submissionId?:number;whenBusy?:"steer"|"followUp" }) {
+  const h=await c.sql.begin(tx=>lockBranch(tx,ref(c)));
+  const active=running.get(c.owner!.daemon)?.has(c.b);
+  if (target(c).turnSeq!==h.lastTurnSeq+(active ? 1 : 0)) conflict();
+  const client=await openSessionClient(c.owner!.daemon.hostInstance,h.sessionId,BACKGROUND_CONTEXT,()=>ref(c));
+  try {
+    const actor=client.getSnapshot().actors.find(a=>a.id==="narrator");
+    if (!actor) missing();
+    const child=await client.openChild(actor.conversationId);
+    try {
+      if (command==="steer") return await child.submit({ text:q.text!,requestId:q.requestId ?? key(),whenBusy:q.whenBusy ?? "steer",onAbort:"keep" });
+      if (command==="resume") return await child.continueRun({ requestId:q.requestId ?? key() });
+      return { [command==="pause" ? "paused" : "aborted"]:await child.abort({ submissionId:q.submissionId }) };
+    } finally { await child.close(); }
+  } finally { await client.close(); }
 }
-const path = branch + "/rehearsals/:rehearsalId/";
-export const resolveRehearsal = [
-  route("POST",path+"promote","owner",empty,c => settle(c,"promote",{})),
-  route("POST",path+"discard","owner",empty,c => settle(c,"discard",{}),"main"),
-  route("POST",path+"keep-discoveries","owner",discoveries,(c,q) => settle(c,"keep-discoveries",q)),
+
+export const history:Route[]=[
+  route("GET",chronicle,"play",windowAsk,window),
+  route("POST",turns+"/send","play",send,submit,"main"),
+  route("POST",turn+"/swipe","owner",obj({ ...revision,mode:swipeModeSchema,feedback:opt(str()) }),async (c,q)=>
+    await withHost(c,async host=>await play(c,host,{ situation:"swipe",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q),
+      play:async plan=>({ beats:[await host.retell(target(c),{ operation:"swipe",feedback:plan.feedback,seed:plan.seed,
+        outcomes:plan.outcomes })],outcomes:plan.outcomes }) } })),"main"),
+  route("POST",turn+"/revise","owner",obj({ ...revision,fromBeatIndex:opt(seq),instructions:opt(str()),editedProse:opt(str()),previewOnly:opt(bool()) }),
+    async (c,q)=>await withHost(c,async host=>await play(c,host,{ situation:"revise",input:{ ...target(c),...q,
+      expectedHeadSeq:await expected(c,q),write:async (instructions,fromBeatIndex)=>
+        [await host.retell(target(c),{ operation:"revise",feedback:[instructions],fromBeatIndex })] } })),"main"),
+  route("PATCH",turn+"/edit","owner",obj({ ...revision,fromBeatIndex:opt(seq),editedProse:str({minLength:1}) }),async (c,q)=>
+    await withHost(c,async host=>await play(c,host,{ situation:"edited",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q) } })),"main"),
+  route("POST",turn+"/continue","owner",obj({ ...revision,advanceMs:opt(num({minimum:0})) }),async (c,q)=>
+    await withHost(c,async host=>await play(c,host,{ situation:"continue",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q) },
+      narrate:async preceding=>await host.retell(target(c),{ operation:"continue",preceding }) })),"main"),
+  route("POST",turn+"/impersonate","owner",obj({ actorId:id,intent:label }),async (c,q)=>
+    await withHost(c,async host=>{
+      if ((await window(c,{ limit:1 })).asOfTurnSeq!==target(c).turnSeq) conflict();
+      return await play(c,host,{ situation:"impersonate",input:{ ...ref(c),...q },
+        understudy:async (mode,intent)=>await host.impersonate(q.actorId,mode,intent) });
+    }),"main"),
+  route("POST",turn+"/steer","owner",obj({ text:label,whenBusy:opt(oneOf(["steer","followUp"])),requestId:opt(id) }),
+    (c,q)=>control(c,"steer",q),"main"),
+  ...["pause","resume","abort"].map(cmd=>route("POST",turn+"/"+cmd,"owner",obj({ requestId:opt(id),submissionId:opt(seq) }),
+    (c,q)=>control(c,cmd,q),"main")),
+  route("POST",turn+"/recover","owner",recover,async (c,q)=>await withHost(c,async host=>{
+    const saved=await host.rph!.client.readArtifact({ id:"interruption-"+q.artifactId });
+    const journal=saved?.text && JSON.parse(saved.text);
+    if (journal?.worldId!==c.w || journal.branchId!==c.b || journal.turnSeq!==target(c).turnSeq) missing();
+    if (journal.checkpoint) {
+      const {input}=JSON.parse(journal.checkpoint);
+      if (input.worldId!==c.w || input.branchId!==c.b) denied();
+      if (input.playerParts) includeInput(host,input.playerParts);
+    }
+    const output=await recoverPhaseA1Turn(c.sql,host,q);
+    return await result(c,output.turnSeq,await settleStages(c.sql,host,c.owner!.providers.consolidation(c)));
+  },q),"main"),
+  route("POST",turn+"/run-pending-updates","owner",obj({}),async c=>{
+    const input=target(c),b1=await runPhaseB1Settlement(c.sql,input);
+    if (b1.status==="faulted") return b1;
+    return await runPhaseB2Consolidation(c.sql,input,c.owner!.providers.consolidation(c));
+  },"main"),
+  route("POST",chronicle+"/unplayed-catchup","owner",obj({ fromTurnSeq:opt(seq),toTurnSeq:opt(seq),...revision }),async (c,q)=>{
+    const h=await c.sql.begin(tx=>lockBranch(tx,ref(c),q.expectedHeadSeq));
+    const first=q.fromTurnSeq ?? 1,last=q.toTurnSeq ?? h.lastTurnSeq;
+    if (!first || last>h.lastTurnSeq) invalid();
+    const count=await runUnplayedCatchup(c.sql,{ ...ref(c),turnSeq:first,toTurnSeq:last },async beat=>({
+      summary:beat.prose_literal,entities:[...new Set(beat.speaker_spans.map(s=>s.speakerEntityId))],
+      witnesses:beat.speaker_spans.map(s=>({ actorId:s.speakerEntityId,clarity:"clear",perceivedText:beat.prose_literal.slice(s.start,s.end) })),
+    }));
+    return { recorded:count };
+  }),
+  route("GET",turn+"/forensics","owner",obj({ limit:page.limit,beforeReceiptId:opt(id) }),async (c,q)=>{
+    const {sql,w,b}=c,t=target(c),report=await readTurnForensics(sql,{ ...t,...q });
+    const takes=await sql`select take_id,starred,swipe_mode,created_at from rpe_v5.rpe_chronicle_take
+      where world_id=${w} and branch_id=${b} and turn_seq=${t.turnSeq} order by created_at,take_id limit ${q.limit ?? 100}`;
+    return { ...report,takes:takes.map(wire) };
+  }),
+  route("GET",takes+"/compare","owner",obj({ left:id,right:id }),async (c,q)=>await compareTakes(c.sql,{ ...target(c),...q })),
+  route("POST",takes+"/:takeId/select","owner",obj(revision),async (c,q)=>
+    await selectTake(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q),takeId:c.params.takeId })),
+  route("POST",takes+"/:takeId/star","owner",obj({ starred:bool() }),async (c,q)=>
+    ({ starred:await starTake(c.sql,{ ...target(c),takeId:c.params.takeId,starred:q.starred }) }),"main"),
+  route("POST",takes+"/prune-unstarred","owner",obj({ confirmed:bool() }),async (c,q)=>
+    ({ pruned:await pruneUnstarredTakes(c.sql,{ ...target(c),...q }) })),
+  route("PUT",turn+"/bookmark","owner",obj({ bookmarked:bool(),chapterTitle:opt(label) }),async ({sql,w,b,params},q)=>
+    wire(one(await sql`update rpe_v5.rpe_chronicle_turn set bookmarked=${q.bookmarked},chapter_title=coalesce(${q.chapterTitle ?? null},chapter_title)
+      where world_id=${w} and branch_id=${b} and turn_seq=${Number(params.turnSeq)} returning turn_seq,bookmarked,chapter_title`)),"main"),
+  route("PUT",chronicle+"/context-horizon","owner",obj({ contextHorizonTurnSeq:seq }),async (c,q)=>await c.sql.begin(async tx=>{
+    const h=await lockBranch(tx,ref(c));
+    if (q.contextHorizonTurnSeq>h.lastTurnSeq) invalid();
+    await tx`update rpe_v5.rpe_branch set context_horizon_turn_seq=${q.contextHorizonTurnSeq} where world_id=${c.w} and branch_id=${c.b}`;
+    return q;
+  }),"main"),
+  route("DELETE",turn,"owner",obj(revision),async (c,q)=>await deleteTurnFromSeq(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q) })),
 ];

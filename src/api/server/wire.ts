@@ -1,6 +1,9 @@
 // API §§1.3–1.4. Match before authorizing, validate before dispatch and keep errors on the wire plain.
 import { compile, int, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { makeApiError, type ApiErrorCode, type AuthPrincipal } from "../../kernel/types";
+import { readCut, realityAt, type Database } from "../../kernel/cow/read";
+import { advance, type WriteRequest } from "../../kernel/cow/write";
+import { canSeatObserveReality } from "../../kernel/realities";
 import type { Sql, TransactionSql } from "postgres";
 
 export const world = "/worlds/:worldId";
@@ -19,6 +22,10 @@ export type Params = Record<string, string>;
 export type Viewer = AuthPrincipal & { sessionId?: string; grantId?: string; expiresAt?: number };
 export interface Context {
   sql: Sql;
+  connectionUrl: string;
+  supervisor: Pick<import("../../supervisor").KernelSupervisor,"dispatch">;
+  owner?: { dataDir:string; daemon: import("rp-harness").RphDaemonHandle; kernel: import("../../supervisor").KernelSupervisor;
+    providers: import("./providers").Providers };
   embedQuery?: (context: Context, query: string) => Promise<import("../../wiki").Embedding | undefined>;
   macroBatch?: (input: import("../../macros").MacroEvaluateRequest) => Promise<unknown>;
   runSync?: import("../../supervisor").KernelSupervisor["runSync"];
@@ -35,13 +42,14 @@ export type Route = {
   method: string;
   access: Access;
   plane: "actor" | "terminal" | "main";
+  schema: Schema<unknown>;
   parse: (input: unknown) => unknown;
   run: (c: Context, input: unknown) => Promise<unknown>;
 };
 export function route<I>(method: string, path: string, access: Access, schema: Schema<I>,
   run: (c: Context, input: I) => Promise<unknown>, plane: Route["plane"] = method === "GET" ? "main" : "actor"): Route {
   const validator = compile(schema);
-  return { method, path, access, plane, parse(input) {
+  return { method, path, access, plane, schema, parse(input) {
     if (!validator.check(input)) invalid();
     return input;
   }, run: (c, input) => run(c, input as I) };
@@ -77,7 +85,12 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
     seat_fault: 502, internal_fault: 500 };
   // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
-  if (["ApiFault", "WikiError", "SeatForbiddenError", "HeadSeqConflictError", "VeilLockedError",
+  if (fault?.name === "Error" && Object.hasOwn(status,fault.code)) {
+    const interrupted = error as { artifactId?: string; turnSeq?: number };
+    return failure(new ApiFault(fault.code, fault.code === "head_seq_conflict" ? "This branch changed. Refresh it and try again."
+      : "The operation could not be completed.",interrupted.artifactId ? { artifactId:interrupted.artifactId,turnSeq:interrupted.turnSeq } : undefined),log);
+  }
+  if (["ApiFault", "ProtectedUnknownLockedError", "WikiError", "SeatForbiddenError", "HeadSeqConflictError", "VeilLockedError",
     "MembraneForbiddenError", "MacroAudienceError"].includes(fault?.name) && Object.hasOwn(status, fault.code)) {
     return Response.json(makeApiError(fault.code, fault.message, fault.details), { status: status[fault.code] });
   }
@@ -85,6 +98,11 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     "Missing growth target", "Missing geological self"].includes(fault.message)) {
     return failure(new ApiFault("not_found", "We couldn’t find that record."), log);
   }
+  if (/not found$|^Missing (branch|causal anchor|geological self)/i.test(fault?.message)) return failure(new ApiFault("not_found","We couldn’t find that record."),log);
+  if (/^Invalid |^Cannot |^Ambiguous |^Not a |^Missing |cycle|capacity|exceeds|^No reversible|^Wrong |^Insufficient |^Place |^Physical |^Unknown reality|^Select a discovery|^Establish first/i.test(fault?.message))
+    return failure(new ApiFault("schema_invalid","Check the values in this request."),log);
+  if (/^Branch id already|^Identity already|^Receipt has downstream/.test(fault?.message))
+    return failure(new ApiFault("head_seq_conflict","That change conflicts with an existing record."),log);
   if (String(fault?.code) === "23505") return failure(new ApiFault("head_seq_conflict", "That record already exists."), log);
   if (/^(22|23)/.test(fault?.code)) return failure(new ApiFault("schema_invalid", "Check the values in this request."), log);
   log(error);
@@ -150,48 +168,31 @@ export function slice<T>(items: T[], limit: number, cursor: (item: T) => string,
   return { items: items.slice(0, size), nextCursor: items.length > size ? cursor(items[size - 1]) : null, asOfTurnSeq, realityId };
 }
 
-type Db = Sql | TransactionSql;
-export async function head({ sql, w, b, viewer }: Context, input: { realityId?: string; asOfTurnSeq?: number }, db: Db = sql) {
-  const [row] = await db`select b.head_seq,b.ancestry,b.sovereignty_profile,b.context_horizon_turn_seq,b.active_reality_id,
-    r.reality_id,r.clock_epoch_ms,r.clock_rate_ratio from rpe_v5.rpe_branch b join rpe_v5.rpe_reality r using(world_id,branch_id)
-    where b.world_id=${w} and b.branch_id=${b} and b.disposition not in ('discarded','promoted')
-      and r.reality_id=coalesce(${input.realityId ?? null},b.active_reality_id)
-      and (${viewer.veilPolicy === "open"} or r.reality_id=b.active_reality_id or exists
-        (select 1 from rpe_v5.rpe_cast_sensory_inbox i where i.branch_id=b.branch_id and i.actor_id=${viewer.seatId ?? null}
-          and i.reality_id=r.reality_id and i.turn_seq<=coalesce(${input.asOfTurnSeq ?? null},b.head_seq))) limit 1`;
-  if (!row) missing();
-  const n = Number(row.head_seq), at = input.asOfTurnSeq ?? n;
-  if (at > n) invalid("Choose a turn on this branch.");
-  const lineage: { branchId: string; maxSeq: number }[] = [...row.ancestry, { branchId: b, maxSeq: at }];
-  return { n, at, lineage, r: String(row.reality_id), clock: Number(row.clock_epoch_ms), rate: Number(row.clock_rate_ratio),
-    sovereignty: row.sovereignty_profile, horizon: Number(row.context_horizon_turn_seq) };
+export const ref = (c: Context) => ({ worldId:c.w,branchId:c.b });
+export async function head(c: Context, input: { realityId?: string; asOfTurnSeq?: number }, db: Database = c.sql) {
+  const cut = await readCut(db, { ...ref(c), realityId:input.realityId, asOfTurnSeq:input.asOfTurnSeq });
+  if (cut.disposition === "promoted") missing();
+  if (c.viewer.veilPolicy !== "open" && cut.realityId !== cut.activeRealityId &&
+    (!c.viewer.seatId || !await canSeatObserveReality(db,{ ...ref(c), realityId:cut.realityId,viewerSeatId:c.viewer.seatId }))) missing();
+  const reality = await realityAt(db,cut) ?? missing();
+  return { cut, reality, n:cut.headSeq, at:cut.seq, r:cut.realityId, clock:reality.clockEpochMs, rate:reality.clockRateRatio };
 }
 export type Head = Awaited<ReturnType<typeof head>>;
-export function ancestry(db: Db, h: Head) {
-  return db`select elem->>'branchId' as bid,least((elem->>'maxSeq')::bigint,${h.at}) as cap,ord
-    from jsonb_array_elements(${db.json(h.lineage)}) with ordinality l(elem,ord)`;
+export async function write(c: Context, q: { expectedHeadSeq?: number; realityId?: string }): Promise<WriteRequest> {
+  const h = await head(c,q);
+  if (q.expectedHeadSeq != null && h.n !== q.expectedHeadSeq) conflict();
+  return { ...ref(c),realityId:h.r,expectedHeadSeq:h.n,actorSeat:c.viewer.seatId ?? "owner",signal:c.signal,
+    supervisor:c.supervisor,connectionUrl:c.connectionUrl };
 }
-export interface Change extends Head { tx: TransactionSql; receiptId: string }
-export async function commit(c: Context, input: { expectedHeadSeq?: number; realityId?: string }, op: string,
-  apply: (change: Change) => Promise<{ before?: unknown; after: Record<string, any>; targets?: string[];
-    place?: string; takeId?: string; clock?: number; summary: string }>) {
-  const { sql, w, b, viewer } = c;
-  return sql.begin(async tx => {
-    await tx`select pg_advisory_xact_lock(hashtext(${w + ":" + b}))`;
-    const h = await head(c, input, tx);
-    if (input.expectedHeadSeq !== undefined && input.expectedHeadSeq !== h.n) conflict();
-    const n = h.n + 1, receiptId = key();
-    const rows = await tx`update rpe_v5.rpe_branch set head_seq=${n},updated_at=${Date.now()}
-      where world_id=${w} and branch_id=${b} and head_seq=${h.n} and disposition in ('live','rehearsal') returning head_seq`;
-    if (!rows.length) conflict();
-    const result = await apply({ ...h, n, tx, receiptId });
-    await tx`insert into rpe_v5.rpe_kernel_receipt
-      (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,actor_seat,op_kind,
-       target_entity_ids,target_place_id,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-      values (${receiptId},${w},${b},${h.r},${n},${result.takeId ?? receiptId},${result.clock ?? h.clock},
-        ${viewer.seatId ?? "owner"},${op},${result.targets ?? []},${result.place ?? null},
-        ${tx.json((result.before ?? {}) as never)},${tx.json(result.after)},${result.summary},${tx.json(h.sovereignty)},${Date.now()})`;
+
+// Minds own versioned receipts. Advance the branch once, in their transaction.
+export async function change<T>(c: Context, q: { expectedHeadSeq?: number; realityId?: string },
+  apply: (tx: TransactionSql, turnSeq: number, realityId: string) => Promise<T>) {
+  const request = await write(c,q);
+  return await c.sql.begin(async tx => {
+    const cut = await advance(tx,request);
+    const result = await apply(tx,cut.headSeq,cut.realityId);
     c.signal.throwIfAborted();
-    return { ...result.after, receiptId, headSeq: n };
+    return { ...result, headSeq:cut.headSeq };
   });
 }

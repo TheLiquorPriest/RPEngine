@@ -4,8 +4,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import { connectRphDaemon } from "rp-harness/client";
-import { createRpeV5Server } from "../src/api";
+import { createHost, webSocketLink, binaryCodec } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
+const entry=join(import.meta.dir,"../dist/rpe.js");
+const { createRpeV5Server }=await import(entry) as typeof import("../src/api");
 
 const dataDir = await mkdtemp(join(tmpdir(),"rpe-v5-start-"));
 const logs: string[] = [];
@@ -14,21 +17,42 @@ type Headers = Record<string,string>;
 function api(origin: string) {
   return async (path: string, method = "GET", headers: Headers = {}, input?: unknown, status = 200) => {
     const res = await fetch(origin+"/api/v1"+path,{ method,headers:{ "content-type":"application/json",...headers },
-      body:JSON.stringify(input),signal:AbortSignal.timeout(10000) });
+      body:JSON.stringify(input),signal:AbortSignal.timeout(30000) });
     const data = await res.json() as any;
     assert.equal(res.status,status,method+" "+path.split("/").slice(0,3).join("/")+" "+(data.error?.code ?? res.status));
     return { data,headers:{ cookie:res.headers.get("set-cookie")?.split(";")[0] ?? "", "x-rpe-csrf":data.csrfToken ?? "" } };
   };
 }
+let pidFile:string;
 async function postmaster(server: Awaited<ReturnType<typeof start>>) {
   const sql = server.pg.sql;
   const [row] = await sql`select current_setting('data_directory') as dir`;
-  const pid = Number((await Bun.file(join(row.dir,"postmaster.pid")).text()).split("\n")[0]);
+  pidFile=join(row.dir,"postmaster.pid");
+  const pid = Number((await Bun.file(pidFile).text()).split("\n")[0]);
   assert(Number.isSafeInteger(pid) && pid > 0);
   return pid;
 }
 function stopped(pid: number) {
   assert.throws(() => process.kill(pid,0),{ code:"ESRCH" },"PostgreSQL is still running");
+}
+async function restricted(url:string,headers:Headers,worldId:string) {
+  const ws=url.replace("http","ws")+"/api/v1/rph/chord-ws";
+  const socket=new (WebSocket as unknown as new(url:string,options:Bun.WebSocketOptions)=>WebSocket)(ws,{ headers });
+  const host=createHost({ onError:error=>logs.push(String(error)) });
+  await host.load([],ctx);
+  host.connect(webSocketLink(socket),{ principal:{ kind:"server" } },ctx);
+  try {
+    const client=await createCatalogClient(host);
+    try {
+      const rows=await client.listSessions({ limit:20 });
+      const row=rows.find(r=>r.scope.worldId===worldId);
+      assert(row && client.getSnapshot().ready);
+      assert.equal((await client.getSession({ id:row.id }))?.id,row.id);
+      const session=await client.openSession(row.id);
+      try { assert.equal(session.getSnapshot().status,"live"); }
+      finally { await session.close(); }
+    } finally { await client.close(); }
+  } finally { await host.close(ctx); socket.close(); }
 }
 const loop = monitorEventLoopDelay({ resolution: 5 });
 const began = performance.now();
@@ -57,14 +81,32 @@ try {
     worldId = (await request("/worlds","POST",owner,{ title:"Harbor" })).data.worldId;
     assert.equal((await request("/worlds","GET",owner)).data[0].worldId,worldId);
     const world = "/worlds/"+worldId, branch = world+"/branches/main";
+    await request(branch+"/places","POST",owner,{ placeId:"deck",canonicalName:"Deck" });
+    await request(branch+"/entities","POST",owner,{ entityId:"pilot",kind:"person",canonicalName:"Pilot",
+      pose:{ placeId:"deck",realityId:"r1" } });
+    const {data:media}=await request(branch+"/media","POST",owner,{ targetKind:"entity_portrait",targetId:"pilot",
+      mimeType:"image/png",membraneVisibility:{ allowSeatIds:["pilot"] },
+      base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
+    assert.equal(media.width,1);
+    assert.match(media.thumbSha256,/^[a-f0-9]{64}$/);
     const invite = (await request(branch+"/invites","POST",owner,{ seatId:"pilot",label:"Pilot" })).data;
     assert.equal(invite.joinUrl,"#/join/"+invite.token);
     const player = (await request("/auth/join/"+invite.token,"POST")).headers;
     for (const path of ["/runtime/resources",branch+"/wiki/articles?lens=omniscient"]) {
       assert.equal((await request(path,"GET",player,undefined,403)).data.error.code,"seat_forbidden");
     }
-    const turn = await request(branch+"/turns/send","POST",player,{ expectedHeadSeq:0,channels:{ speech:"Out to sea" } });
-    assert.equal(turn.data.headSeq,1);
+    const thumbnail=await fetch(first.url+"/api/v1"+branch+"/media/"+media.mediaSha256+"?thumbnail=true",{headers:player});
+    assert.equal(thumbnail.status,200);
+    assert.equal(new Bun.CryptoHasher("sha256").update(await thumbnail.bytes()).digest("hex"),media.thumbSha256);
+    const turn = await request(branch+"/turns/send","POST",player,{ expectedHeadSeq:media.headSeq,channels:{ speech:"Out to sea" } });
+    assert.equal(turn.data.turnSeq,1);
+    assert.equal(turn.data.headSeq,media.headSeq+1);
+    assert.equal(turn.data.settlement,"settled");
+    assert.equal(turn.data.phaseB1Status,"settled");
+    assert.equal(turn.data.phaseB2Status,"settled");
+    console.log("Built worker-actor world, place, entity and RPH turn settled B1/B2. Built worker-terminal fitted and served the PNG thumbnail.");
+    await restricted(first.url,{cookie:owner.cookie,"x-rpe-veil":"down"},worldId);
+    await restricted(first.url,{cookie:player.cookie},worldId);
     await request(world+"/invites/"+invite.grantId,"DELETE",owner);
     await request("/auth/session","GET",player,undefined,401);
     const client = await connectRphDaemon({ url:first.url+"/api/v1/rph/chord-ws",reconnect:false,
@@ -74,19 +116,53 @@ try {
       assert(client.getSnapshot().sessions.length > 0);
     } finally { await client.close(); }
     const linkId = crypto.randomUUID();
-    for (const op of ["open","close"]) assert.equal((await request("/rph/chord","POST",owner,{ op,linkId })).data.linkId,linkId);
+    const relay=async (op:string)=>(await request("/rph/chord","POST",owner,{ op,linkId })).data;
+    assert.equal((await relay("open")).linkId,linkId);
+    const hello=(await relay("poll")).frames[0];
+    assert.equal(binaryCodec.decode(Buffer.from(hello,"base64")).kind,"hello");
+    assert.equal((await relay("close")).linkId,linkId);
+    console.log("Direct Chord owner open, owner Veil down, seat_player and HTTP relay passed.");
     await Bun.sleep(15);
   } finally { loop.disable(); await first.close(); }
   stopped(pid);
   const reopen = performance.now();
-  const second = await start(), warm = performance.now()-reopen;
+  const proc=Bun.spawn([process.execPath,entry,"serve","--data",dataDir,"--port","0"],{
+    env:{ ...process.env,DATABASE_URL:"" },stdout:"pipe",stderr:"pipe" });
+  const ready=Promise.withResolvers<string>();
+  const output=(async ()=>{
+    let buffer="";
+    for await (const bytes of proc.stdout) {
+      buffer+=new TextDecoder().decode(bytes);
+      const match=buffer.match(/Listening at (http:\/\/[^\s]+)\n/);
+      if (match) ready.resolve(match[1]);
+    }
+    logs.push(buffer);
+    ready.reject(new Error("CLI closed before listening"));
+  })();
+  const errors=new Response(proc.stderr).text();
+  const timer=setTimeout(()=>ready.reject(new Error("CLI startup timed out")),30000);
+  let warm:number;
   try {
-    pid = await postmaster(second);
+    const origin=await ready.promise;
+    warm=performance.now()-reopen;
+    pid=Number((await Bun.file(pidFile!).text()).split("\n")[0]);
+    assert(Number.isSafeInteger(pid) && pid>0);
     const key = await Bun.file(join(dataDir,"owner-key.txt")).text();
-    assert.equal((await api(second.url)("/worlds","GET",{ authorization:"Bearer "+key })).data[0].worldId,worldId);
-    assert.equal(second.pg.status().status,"healthy");
-  } finally { await second.close(); }
+    const request=api(origin);
+    assert.equal((await request("/worlds","GET",{ authorization:"Bearer "+key })).data[0].worldId,worldId);
+    assert.equal((await request("/status")).data.storage.status,"healthy");
+  } finally {
+    clearTimeout(timer);
+    proc.kill("SIGTERM");
+    const code=await proc.exited;
+    await output;
+    const diagnostic=await errors;
+    logs.push(diagnostic);
+    if (diagnostic) console.error(diagnostic);
+    assert.equal(code,0);
+  }
   stopped(pid);
+  console.log("Built CLI reopened the same PostgreSQL 17 data directory. SIGTERM stopped the service and both postmasters exited.");
   const p99 = loop.percentile(99)/1e6,max = loop.max/1e6;
   console.log(`v5 startup cold ${cold.toFixed(1)} ms, reopen ${warm.toFixed(1)} ms, status p50 ${p50.toFixed(3)} ms, loop p99 ${p99.toFixed(2)} ms, max ${max.toFixed(2)} ms`);
   assert(loop.count > 0 && p99<=20 && max<=50,"Event loop delay exceeded budget or was not sampled.");

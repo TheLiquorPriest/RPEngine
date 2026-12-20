@@ -4,12 +4,14 @@ import { createPostgresPool, BACKGROUND_CONTEXT, CatalogContract, openPostgresSt
 import { createSession } from "@earendil-works/pi-durable";
 import { initSessionLineage } from "pi-multiplex";
 import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
+import { history } from "./history";
+import { stage } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { branch, branchKey, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...worlds, ...graph, ...library];
+export const routes: Route[] = [...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -32,7 +34,7 @@ function declare(plane: "worker-actor" | "worker-terminal") {
       const batch = plane === "worker-terminal" && route.path === world + "/macros/evaluate";
       if (!batch && "worker-" + route.plane !== plane) invalid();
       await using sql = createPostgresPool(db, { max: 1 });
-      return await route.run({ sql, params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
+      return await route.run({ sql,connectionUrl:db,supervisor:{ dispatch:ctx.dispatch },params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
     },
   });
 }
@@ -42,7 +44,7 @@ export const apiTerminal = declare("worker-terminal");
 async function provision(c: Context, daemon: RphDaemonHandle, input: Record<string, unknown>, path: string) {
   if (path === "/worlds") {
     const { id } = await daemon.catalog.createSession({ kind: "branch", title: String(input.title),
-      scope: { worldId: c.w, branchId: "main" } });
+      scope: { worldId: c.w, branchId: branchKey(c.w,"main") } });
     try {
       const storage = await openPostgresStorage(c.sql, id, { ownsPool: false });
       const writer = createSession(storage);
@@ -62,7 +64,7 @@ async function provision(c: Context, daemon: RphDaemonHandle, input: Record<stri
     const child = await catalog.createSession({ parentSessionId: row.rph_session_id, fork: { mode: "cow",
       disposition: rehearsal ? "rehearsal" : "live", label: String(input.label ?? "Rehearsal") } }, BACKGROUND_CONTEXT);
     try {
-      await daemon.catalog.updateSession(child.id,{ scope:{ worldId:c.w,branchId:rehearsal ? c.params.rehearsalId : String(input.branchId) } });
+      await daemon.catalog.updateSession(child.id,{ scope:{ worldId:c.w,branchId:branchKey(c.w,rehearsal ? c.params.rehearsalId : String(input.branchId)) } });
       return child.id;
     } catch (error) { await daemon.catalog.deleteSession(child.id); throw error; }
   } finally { catalog.release(); }
@@ -75,13 +77,14 @@ export function lookup(method: string, parts: string[]) {
     if (params) return { route, params };
   }
 }
-export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervisor, services: RpeV5ServiceHooks,
+export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervisor, providers:import('./providers').Providers,
+  dataDir:string, services: RpeV5ServiceHooks,
   route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal) {
   const { path, method, plane } = route;
   const input = route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
-  const c: Context = { sql: daemon.pg.sql, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
-    embedQuery: services.embedQuery,
+  const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
+    embedQuery: services.embedQuery ?? providers.embedding?.embedQuery,
     macroBatch: ask => supervisor.dispatch(apiTerminal, {
       db: daemon.pg.connectionUrl, path: world + "/macros/evaluate", method: "POST", params, input: { ...ask },
       w, b, viewer: { ...viewer },
@@ -101,7 +104,7 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
     const result = plane === "main" ? await route.run(c,input) : await supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
       { db: daemon.pg.connectionUrl, method, path, params, input, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
-    if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && !create) {
+    if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };
       for (const id of archiveSessions) {
         await daemon.workers.stop(id,BACKGROUND_CONTEXT);

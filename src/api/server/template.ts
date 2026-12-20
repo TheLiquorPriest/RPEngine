@@ -1,12 +1,21 @@
 // API §§6, 8 and CORE §4. Bind a PostgreSQL projection to the authenticated branch
 // before running authoring previews. The wire surface selects output encoding.
 import { defineSyncOp, TRANSFERABLE_THRESHOLD_BYTES, type ControlMainCtx } from "../../supervisor";
-import { compileMacro, defineMacroOperations, evaluateMacroForAudiences, getMacroAutocomplete,
-  type MacroEvaluateRequest, type MacroSymbol } from "../../macros";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { defineMacroOperations, type MacroEvalContext, type MacroResolver, type MacroEvaluateRequest, type MacroSymbol } from "../../macros";
+import { compileMacro } from "../../macros/parser/cache";
+import { evaluateMacroForAudiences, getMacroAutocomplete } from "../../macros/evaluator/preview";
 import { entities, macroContext, projection } from "../../wiki/compiler/projection";
 import { revisions, visibleDoc } from "../../wiki/compiler/articles";
 import { allowed, lineage, viewer, type WikiScope } from "../../wiki/search/scope";
 import { head, type Context, type Head } from "./wire";
+
+const snapshot = new AsyncLocalStorage<{ context: MacroEvalContext; resolver: MacroResolver }>();
+const { evaluate } = defineMacroOperations<ControlMainCtx>(defineSyncOp, () => {
+  const value = snapshot.getStore();
+  if (!value) throw new Error("Missing authenticated macro projection");
+  return value;
+});
 
 export function scope(c: Context, h: Head): WikiScope {
   return { worldId: c.w, branchId: c.b, realityId: h.r,
@@ -29,8 +38,7 @@ export async function preview(c: Context, q: MacroEvaluateRequest) {
   const resolver = await projection(c.sql, s, v, h.at, [q.template], [...seats]);
   const context = { ...ctx, surface: "composer_snippet" as const, outputEncoding: q.surface, cacheZone: q.cacheZone };
   if (!c.runSync) return { results: evaluateMacroForAudiences(q.template, context, q.audiences, resolver) };
-  const { evaluate } = defineMacroOperations<ControlMainCtx>(defineSyncOp, () => ({ context, resolver }));
-  try { return { results: c.runSync(evaluate, { ...pinned, branchId: c.b }) }; }
+  try { return { results: snapshot.run({ context, resolver }, () => c.runSync!(evaluate, { ...pinned, branchId: c.b })) }; }
   catch (error) {
     if (!c.macroBatch || !(error instanceof Error) ||
       (error.message !== "macros.evaluate exceeded maxSyncCpuMs" && error.name !== "TimeoutError")) throw error;
@@ -46,7 +54,7 @@ export async function autocomplete(c: Context, q: { prefix: string; asOfTurnSeq?
     docs as (${revisions(sql, s)}), symbols as (
       (select 'Characters & Aliases' as category,'name('||entity_id||')' symbol from people
         where not deleted and kind='person' and (${v.omniscient} or entity_id=${v.seat}
-          or state_json->>'public'='true' or state_json->'knownBySeatIds' ? ${v.seat})
+          or state_json->'attributes'->>'public'='true' or state_json->'attributes'->'knownBySeatIds' ? ${v.seat})
           and starts_with('name('||lower(entity_id)||')',${prefix}) order by entity_id limit 200)
       union all
       (select 'Wiki Outlets','outlet::'||slug from docs where ${visibleDoc(sql, v)}

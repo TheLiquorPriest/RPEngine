@@ -200,7 +200,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     const rows = matches(["self", "pov"].includes(ref) ? ctx.viewerSeatId : ref);
     const p = rows[0];
     if (rows.length === 1 && (omniscient(ctx) || ctx.viewerSeatId === p.entity_id ||
-      p.state_json.public === true || p.state_json.knownBySeatIds?.includes(ctx.viewerSeatId))) return p;
+      p.state_json.attributes?.public === true || p.state_json.attributes?.knownBySeatIds?.includes(ctx.viewerSeatId))) return p;
   }
   function time(format?: string) {
     if (!Number.isFinite(clock)) return;

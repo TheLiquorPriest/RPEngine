@@ -8,6 +8,7 @@ import type { RphDaemonHandle } from "rp-harness";
 import { BoundedLru, TrackedTimerRegistry } from "../../supervisor";
 import { branchKey, bytes, denied, id, invalid, json, missing, one, type Viewer } from "../server/wire";
 
+import { scopedAccess } from "./access";
 import { ServerKind } from "rp-harness/contracts";
 export const BranchWatch = remote("rpe.branch.watch", {
   version: 1, params: { worldId: str(), branchId: str() }, hostAddress: () => ServerKind({}), state: { snapshot: unknown() },
@@ -77,9 +78,8 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
   const report = await watch.load([{ name: "rpe.branch", facet }], ctx);
   if (report.failed.length) throw new Error("Branch watch did not load.");
 
-  // The daemon's catalog and configuration contracts are administrative. A restricted
-  // principal can hold only its own branch watch, never an unfiltered RPH facet.
   class Road implements Link {
+    readonly access?:ReturnType<typeof scopedAccess>;
     readonly queue: Buffer[] = [];
     readonly partial: Buffer[] = [];
     size = 0;
@@ -102,6 +102,7 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
       const principal: Principal = { kind: viewer.principalKind, seatId: viewer.seatId ?? null,
         worldId: viewer.worldId ?? null, branchId: viewer.branchId ?? null, veilState: viewer.veilPolicy,
         sessionId: viewer.sessionId ?? null, grantId: viewer.grantId ?? null };
+      if (viewer.veilPolicy==="down") this.access=scopedAccess(daemon,viewer);
       daemon.acceptLink(this, principal);
       watch.accept({
         send: frame => this.forward(frame, true),
@@ -115,13 +116,18 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
       // A revocation can commit between the HTTP authentication read and registration above.
       if (!this.viewer.sessionId) return;
       const sql = daemon.pg.sql;
-      const rows = await sql`select 1 from rpe_v5.rpe_auth_session where session_id=${this.viewer.sessionId}
-        and revoked_at is null and expires_at>${Date.now()}`;
-      if (!rows.length) this.close();
+      const [session] = await sql`select b.rph_session_id from rpe_v5.rpe_auth_session s
+        left join rpe_v5.rpe_branch b on b.world_id=s.world_id and b.branch_id=s.branch_id and b.disposition in ('live','rehearsal')
+        where s.session_id=${this.viewer.sessionId} and s.revoked_at is null and s.expires_at>${Date.now()} limit 1`;
+      if (!session || this.viewer.worldId && !session.rph_session_id) return this.close();
+      if (this.viewer.worldId) await this.access?.bind(session.rph_session_id);
     }
     onMessage(fn: (data: Uint8Array) => void) { if (!this.closed) this.listener = fn; }
     onClose(fn: () => void) { if (this.closed) fn(); else this.finish = fn; }
-    send(data: Uint8Array) { this.forward(data, false); }
+    send(data: Uint8Array) {
+      try { this.forward(this.access?.outbound(data) ?? data,false); }
+      catch { this.close(); }
+    }
     forward(data: Uint8Array, local: boolean) {
       if (this.closed) return;
       const { kind } = binaryCodec.decode(data);
@@ -137,7 +143,7 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
     }
     receive(frame: Uint8Array) {
       if (this.closed || (this.pending += frame.length) > queueLimit) { this.close(); return; }
-      this.tail = this.tail.then(() => {
+      this.tail = this.tail.then(async () => {
         this.pending -= frame.length;
         if (this.closed) return;
         if (this.viewer.expiresAt && this.viewer.expiresAt <= Date.now()) return this.close();
@@ -150,15 +156,24 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
         if (msg.kind === "hold") {
           if (this.holds.has(msg.hold) || this.holds.size >= 512) return this.close();
           const local = msg.address.kind === "rph.server" && msg.type === "rpe.branch.watch";
-          if (this.viewer.veilPolicy === "down" && !local) return this.close();
+          if (msg.principal) return this.close();
           this.holds.set(msg.hold,local);
         }
         const local = msg.kind === "ack" && msg.events == null ? this.credits.shift()
           : "hold" in msg && this.holds.get(msg.hold);
         if (msg.kind === "release") this.holds.delete(msg.hold);
         if (local) this.watchReceive?.(frame);
-        else if (this.viewer.veilPolicy === "open") this.listener?.(frame);
-        else this.close();
+        else if (this.access) {
+          try {
+            const checked=await this.access.accept(msg);
+            if (!this.closed) this.listener?.(checked);
+          } catch {
+            const error={kind:"plugin" as const,code:"seat_forbidden",message:"Access to this facet is restricted."};
+            if (msg.kind==="call") this.forward(binaryCodec.encode({kind:"error",call:msg.call,error}),false);
+            else if (msg.kind==="hold") this.forward(binaryCodec.encode({kind:"failed",hold:msg.hold,cause:{kind:"denied",error}}),false);
+            else this.close();
+          }
+        } else this.listener?.(frame);
       }).catch(() => this.close());
       return this.tail;
     }

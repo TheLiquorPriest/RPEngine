@@ -44,10 +44,8 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
   if (access === "owner" || access === "open") refuse();
   if (access === "mind" && params.actorId !== viewer.seatId) refuse();
   if (access === "desk" && params.actorId !== viewer.seatId) {
-    if (player) denied();
     throw new ApiFault("membrane_forbidden", "Only this character can open their private desk.");
   }
-  if (access === "desk" && player) throw new ApiFault("membrane_forbidden", "A player can’t open a character’s private desk.");
   if (input.lens === "omniscient" || input.branchScope === "all" ||
     input.lens === "character" && (!viewer.seatId || input.characterSeatId !== viewer.seatId) ||
     input.characterSeatId && input.characterSeatId !== viewer.seatId ||

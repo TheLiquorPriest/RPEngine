@@ -1,14 +1,12 @@
 // CORE ch. 8 and API chs. 2, 6. Public Wiki and hybrid retrieval surface.
 export {
-  hybridSearch, indexSearchChunk,
   type SearchAsk, type SearchChunk, type SearchHit, type Embedding
 } from "./search";
 export {
   WikiError, SeatForbiddenError, VeilLockedError, HeadSeqConflictError,
   type WikiScope, type MembraneAcl
 } from "./search/scope";
-export { compileWikiArticle, upsertWikiArticle, manualRule } from "./compiler";
-export { activateBeatCanon, simulateBeatActivation, curateActivatedCanon } from "./activation";
+export { manualRule } from "./compiler";
 export type * from "./compiler";
 export type * from "./activation";
 export type * from "./templates";

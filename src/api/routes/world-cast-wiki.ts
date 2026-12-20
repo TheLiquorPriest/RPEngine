@@ -1,17 +1,33 @@
 // API §§4–5, 12.3. Physical graph, cast memories, personal desks and the spoiler-safe companion view.
-import { arr, bool, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
-import { solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
-import { consolidateSensoryInbox, readFourLensMindSheet, resolveCastObjection, resolveGrowthProposal } from "../../minds";
+import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
+import { bindMediaAsset } from "../../kernel/media";
+import { upsertEntity } from "../../kernel/entities";
+import { advance } from "../../kernel/cow/write";
+import { effective, lineage, readState, type EntityState } from "../../kernel/cow/read";
+import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
+import { getPlaceFloorPlan, listPlaceSubtree, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
+import { transferPhysicalEntity } from "../../kernel/conservation";
+import { cognitiveProvenanceSchema, memoryRetentionSchema, seatTierSchema, understudyModeSchema } from "../../kernel/types";
+import { consolidateSensoryInbox, readFourLensMindSheet, inspectEpistemicDivergence } from "../../minds/membrane";
+import { resolveCastObjection, resolveGrowthProposal } from "../../minds/growth";
+import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePrivateDeskDoc } from "../../minds/desk";
+import { promoteEnsembleToPrincipal } from "../../minds/ensemble";
+import { selfRow, listTier1Slots, upsertTier1Slot, upsertTier3Self, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
+import { recordChanges } from "../../minds/tiers/access";
+import { takeAt } from "../../pipeline/phase-a/store";
 import { scope } from "../server/template";
-import { ancestry, branch, commit, empty, head, id, invalid, key, label, missing, one, page, revision, route, seq,
+import { ref, write, change, branch, conflict, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   slice, wire, type Context, type Route } from "../server/wire";
-import { ask, conservation, createEntity, createPlace, entity, list, patchEntity, revisions, save } from "../server/entities";
+import { ask, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
 
 const entities = branch + "/entities", item = entities + "/:entityId", places = branch + "/places", place = places + "/:placeId";
 const portal = branch + "/portals", cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
 const shapes = arr(map(unknown()));
-const floor = obj({ ...revision, scaleMeters: oneOf([0.74,1,1.5,3]), rooms: shapes, walls: shapes, fixtures: shapes, anchorZones: shapes });
+const xy = obj({ x:num(),y:num() });
+const floor = obj({ ...revision, scaleMeters: oneOf([0.74,1,1.5,3]), rooms: shapes, walls:arr(obj({ from:xy,to:xy })), fixtures: shapes,
+  anchorZones:arr(obj({ name:label,posM:obj({ x:num(),y:num(),z:num() }),portalId:opt(id) })) });
 const fields = { ...revision, kind: opt(crossRealityPortalKindSchema), fromRealityId: opt(id), toRealityId: opt(id),
   bidirectional: opt(bool()), transitRuleBlueprint: opt(id) };
 const create = obj({ ...fields, portalId: opt(id), fromPlaceId: id, toPlaceId: id, permeability: portalPermeabilitySchema });
@@ -19,44 +35,38 @@ const patch = obj({ ...fields, fromPlaceId: opt(id), toPlaceId: opt(id), permeab
 const focus = obj({ realityId: opt(id), focusActorId: opt(id), focusTurnSeq: opt(seq), focusBeatIndex: opt(seq) });
 const mindAsk = obj({ ...page, blindScope: opt(oneOf(["in_scene","all_tracked"])) });
 
-async function writePortal(c: Context, q: Static<typeof create> | Static<typeof patch>, deleted = false) {
-  const { w,b,params } = c, portalId = params.portalId ?? ("portalId" in q && q.portalId || key());
-  return commit(c,q,"portal",async h => {
-    const { tx,r,n } = h;
-    const [old] = await tx`select p.* from (${ancestry(tx,h)}) l join rpe_v5.rpe_portal p on p.branch_id=l.bid and p.turn_seq<=l.cap
-      where world_id=${w} and portal_id=${portalId} order by ord desc,turn_seq desc limit 1`;
-    if (params.portalId && (!old || old.deleted)) missing();
-    if (!params.portalId && old && !old.deleted) invalid();
-    const from = q.fromPlaceId ?? old.from_place_id, to = q.toPlaceId ?? old.to_place_id;
-    const left = q.fromRealityId ?? old?.from_reality_id ?? r, right = q.toRealityId ?? old?.to_reality_id ?? r;
-    const kind = q.kind ?? old?.kind ?? null;
-    if (left !== right && !kind || from === to && left === right) invalid();
-    if (!deleted) {
-      await entity(c,{ ...h,r: left },from,"place",tx);
-      await entity(c,{ ...h,r: right },to,"place",tx);
-    }
-    const row = one(await tx`insert into rpe_v5.rpe_portal values
-      (${w},${b},${portalId},${n},${left},${from},${right},${to},${kind},${q.bidirectional ?? old?.bidirectional ?? true},
-       ${tx.json(q.permeability ?? old.permeability)},${q.transitRuleBlueprint ?? old?.transit_rule_blueprint ?? null},${deleted}) returning *`);
-    return { before: old, after: wire(row), place: from, summary: deleted ? "Closed a passage." : "Changed a passage." };
-  });
-}
 
-async function envelope(c: Context, q: Static<typeof focus>) {
+async function writePortal(c: Context, q: Static<typeof create> | Static<typeof patch>) {
+  const portalId = c.params.portalId ?? ("portalId" in q && q.portalId || key());
+  const wr = await write(c,q), h = await head(c,q), old = await portalAt(c.sql,h.cut,portalId);
+  if (c.params.portalId && !old) missing();
+  if (!c.params.portalId && old) conflict();
+  const { expectedHeadSeq,realityId,...fields } = q;
+  const p = { ...old,...fields,portalId,fromRealityId:q.fromRealityId ?? old?.fromRealityId ?? h.r,
+    toRealityId:q.toRealityId ?? old?.toRealityId ?? h.r,bidirectional:q.bidirectional ?? old?.bidirectional ?? true,
+    fromPlaceId:q.fromPlaceId ?? old!.fromPlaceId,toPlaceId:q.toPlaceId ?? old!.toPlaceId,
+    permeability:q.permeability ?? old!.permeability };
+  const result = p.fromRealityId === p.toRealityId ? await upsertPortal(c.sql,{ ...wr,portal:p }) :
+    await createCrossRealityPortal(c.sql,{ ...wr,portal:{ ...p,kind:p.kind ?? invalid() } });
+  return { ...p,...result };
+}
+const poseOf = (e:EntityState) => e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined;
+export async function envelope(c: Context, q: Static<typeof focus>) {
   const { sql,w,b,params,runSync } = c, origin = params.placeId;
   if (!runSync) throw new Error("Sensory reads require the control plane.");
   if (q.focusActorId ? q.focusTurnSeq != null || q.focusBeatIndex != null : q.focusTurnSeq == null || q.focusBeatIndex == null) invalid();
-  const h = await head(c,{ ...q,asOfTurnSeq:q.focusTurnSeq });
+  const take = q.focusTurnSeq == null ? undefined : await takeAt(sql,{ ...ref(c),turnSeq:q.focusTurnSeq });
+  const h = await head(c,{ ...q,asOfTurnSeq:take?.provenance.stateSeq });
   await entity(c,h,origin,"place");
   const actorId = q.focusActorId ?? one(await sql`select coalesce(a.speaker_spans->0->>'speakerEntityId',
     k.provenance->>'seat') actor from rpe_v5.rpe_chronicle_beat a join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id,turn_seq)
     join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq,take_id)
     where world_id=${w} and branch_id=${b} and reality_id=${h.r} and turn_seq=${q.focusTurnSeq!}
-      and beat_index=${q.focusBeatIndex!} and a.take_id=t.active_take_id and place_id=${origin}`).actor;
-  const source = (await entity(c,h,actorId,"person")).physical_parent?.pose;
+      and beat_index=${q.focusBeatIndex!} and a.take_id=t.active_take_id and place_id=${origin} limit 1`).actor;
+  const source = poseOf(await entity(c,h,actorId,"person"));
   if (source?.placeId !== origin) invalid("Select someone in this place.");
-  const paths = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${ancestry(sql,h)}) l
-    join rpe_v5.rpe_portal p on p.branch_id=l.bid and p.turn_seq<=l.cap where world_id=${w}
+  const paths = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${lineage(sql,h.cut)}) l
+    join rpe_v5.rpe_portal p on p.branch_id=l.branch_id and p.turn_seq<=l.max_seq where p.world_id=${w}
     order by portal_id,ord desc,turn_seq desc), edges as (
       select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p from portals where not deleted
       union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability from portals where bidirectional and not deleted),
@@ -64,16 +74,13 @@ async function envelope(c: Context, q: Static<typeof focus>) {
       union all select z,y,passages||jsonb_build_array(p),hops+1 from reach join edges on a=reality_id and x=place_id
       where hops<2 and (z,y)<>(${h.r},${origin}))
     select * from reach order by hops,place_id,reality_id limit 201`;
-  const [floor] = await sql`select walls from (${ancestry(sql,h)}) l join rpe_v5.rpe_place_floor_plan f
-    on f.branch_id=l.bid and f.turn_seq<=l.cap where world_id=${w} and reality_id=${h.r} and place_id=${origin}
-    order by ord desc,turn_seq desc limit 1`;
-  const walls = floor?.walls.flatMap(({ from, to }: Record<string, any>) =>
-    [from?.x,from?.y,to?.x,to?.y].every(Number.isFinite) ? [{ from:{ x:from.x,y:from.y },to:{ x:to.x,y:to.y } }] : []);
-  const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${revisions(sql,w,h)}) e
+  const walls = (await getPlaceFloorPlan(sql,{ ...ref(c),placeId:origin,realityId:h.r,asOfTurnSeq:h.at }))?.walls;
+  const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${effective(sql,h.cut)}) e
     where kind='person' and not deleted and entity_id<>${actorId}
       and physical_parent#>>'{pose,placeId}'=any(${paths.map(p => p.place_id)}::text[]) order by entity_id limit 201`;
   function solve(listener: SensoryInput["listener"], portals: SensoryInput["portals"]) {
-    const result = runSync!(solveSensoryEnvelope,{ source, listener, portals, voice:"normal_speech", ...(walls && { walls }) });
+    const input:SensoryInput = { source:source!,listener,portals,voice:"normal_speech",...(walls && { walls }) };
+    const result = Bun.isMainThread ? runSync!(solveSensoryEnvelope,input) : runSync!(solveActorSensoryEnvelope,input);
     return { ...result, visible:result.lineOfSight, sensoryClarity:result.clarity,
       clarity:result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot" };
   }
@@ -102,112 +109,170 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
   const { pendingGrowthProposals, ...now } = sheet.rightNow;
   const { blindTo, ...knowledge } = sheet.whatTheyKnow;
   const { pendingSensoryCount, ...timeline } = sheet.whatTheyRemember;
-  const [self] = await sql`select case when ${open} then payload_jsonb
-      else jsonb_strip_nulls(jsonb_build_object('ideal',payload_jsonb->'ideal')) end payload_jsonb
-    from rpe_v5.rpe_cast_tier3_self
-    where branch_id=${b} and actor_id=${actorId} and updated_at_turn_seq<=${h.at}`;
+  const self = (await selfRow(sql,{ ...ref(c),actorId,asOfTurnSeq:h.at }))?.payloadJsonb;
   return {
-    actorId, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...self.payload_jsonb }, slots:now.tier1Slots, competence:now.competenceEnvelope,
+    actorId, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...(open ? self : { ideal:self.ideal }) }, slots:now.tier1Slots, competence:now.competenceEnvelope,
       ...(open && { growth:pendingGrowthProposals, pendingGrowthProposals }) },
     whatTheyRemember:{ ...timeline,pendingCount:pendingSensoryCount,pendingSensoryCount },
     whatTheyKnow:{ ...knowledge,...(open && { blindTo }),facts:timeline.items.map(m => ({ memoryId:m.memoryId,
       text:m.subjectiveText,basis:m.provenance.fidelityState === "warped" ? "warped" : m.provenance.epistemicChain.mode })) },
-    inTheWorld:{ ...sheet.inTheWorld, pose:person.physical_parent?.pose, inventory:sheet.inTheWorld.carriedItems,
+    inTheWorld:{ ...sheet.inTheWorld, pose:poseOf(person), inventory:sheet.inTheWorld.carriedItems,
       ...(open && { location:await conservation(c,h,actorId) }) },
   };
 }
 
-async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: number }) {
-  const { b,params: { actorId: a,docPath: d } } = c;
-  return commit(c,q,"desk",async h => {
-    const { tx,n } = h;
-    await entity(c,h,a,"person",tx);
-    const [old] = await tx`select * from rpe_v5.rpe_cast_private_desk where branch_id=${b} and actor_id=${a} and doc_path=${d}`;
-    if (q.contentMd === undefined) {
-      if (!old) missing();
-      await tx`delete from rpe_v5.rpe_cast_private_desk where branch_id=${b} and actor_id=${a} and doc_path=${d}`;
-    } else {
-      await tx`insert into rpe_v5.rpe_cast_private_desk values (${b},${a},${d},${q.contentMd},${n})
-        on conflict(branch_id,actor_id,doc_path) do update set content_md=excluded.content_md,updated_at_turn_seq=excluded.updated_at_turn_seq`;
+
+function access(c: Context) {
+  return { ...ref(c),actorId:c.params.actorId,callerPrincipal:{ ...c.viewer,branchId:c.b },veilState:c.viewer.veilPolicy };
+}
+function author(c: Context) {
+  return { ...ref(c),actorId:c.params.actorId,callerRole:"Author" as const,explicitShowrunnerEdit:true };
+}
+async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: number; realityId?:string }) {
+  await entity(c,await head(c,q),c.params.actorId,"person");
+  return await change(c,q,async (tx,turnSeq)=>{
+    const args = { ...access(c),turnSeq,docPath:c.params.docPath };
+    if (q.contentMd != null) return await writePrivateDeskDoc(tx,{ ...args,contentMd:q.contentMd });
+    if (!await deletePrivateDeskDoc(tx,args)) missing();
+    return { docPath:args.docPath,deleted:true };
+  });
+}
+const settings=obj({ ...revision,seatTier:opt(seatTierSchema),ensembleGroupId:opt(id),speakerColor:opt(label),
+  understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
+  portraitMediaSha256:opt(str({ pattern:"^[a-f0-9]{64}$" })),expressionMedia:opt(map(str({ pattern:"^[a-f0-9]{64}$" }))) });
+async function configure(c:Context,q:Static<typeof settings>) {
+  const request=await write(c,q),h=await head(c,q),actorId=c.params.actorId;
+  const person=await readState(c.sql,h.cut,actorId);
+  if (person?.kind!=="person") missing();
+  const media=Object.entries(q.expressionMedia ?? {}).map(([expressionTag,mediaSha256])=>({ expressionTag,mediaSha256 }));
+  if (q.portraitMediaSha256) media.push({ expressionTag:"",mediaSha256:q.portraitMediaSha256 });
+  return await c.sql.begin(async tx=>{
+    let headSeq=request.expectedHeadSeq;
+    if (q.speakerColor!=null)
+      headSeq=(await upsertEntity(tx,{ ...request,entity:{ ...person,speakerColor:q.speakerColor } })).headSeq;
+    const bindings:string[]=[];
+    for (const { expressionTag,mediaSha256 } of media) {
+      const bound=await bindMediaAsset(tx,{ ...request,expectedHeadSeq:headSeq,binding:{ mediaSha256,targetId:actorId,
+        targetKind:expressionTag ? "entity_expression" : "entity_portrait",expressionTag:expressionTag || undefined,
+        membraneVisibility:{ allowSeatIds:[actorId] } } });
+      headSeq=bound.headSeq;
+      bindings.push(bound.bindingId);
     }
-    return { before: old, after: { actorId: a, docPath: d, contentMd: q.contentMd, deleted: q.contentMd === undefined },
-      summary: "Updated a private desk." };
+    if (headSeq===request.expectedHeadSeq) headSeq=(await advance(tx,request)).headSeq;
+    const self=(await selfRow(tx,author(c)) ?? missing()).payloadJsonb;
+    const next=await upsertTier3Self(tx,{ ...author(c),...q,turnSeq:headSeq,self:{ ...self,ideal:q.ideal ?? self.ideal,
+      voiceFingerprint:q.voiceFingerprint ?? self.voiceFingerprint } });
+    return { ...next,speakerColor:q.speakerColor ?? person.speakerColor,headSeq,bindings };
   });
 }
 
+async function moved(c: Context, result: { headSeq:number;realityId:string;receiptId:string }) {
+  return { ...await entity(c,await head(c,{ realityId:result.realityId,asOfTurnSeq:result.headSeq }),c.params.entityId),...result };
+}
 export const graph: Route[] = [
   route("GET",entities,"play",ask,list),
   route("POST",entities,"owner",createEntity,save),
   route("PATCH",item,"owner",patchEntity,save),
   route("GET",item+"/conservation","owner",obj(page),async (c,q) => conservation(c,await head(c,q),c.params.entityId)),
-  route("POST",item+"/transfer","owner",union([obj({ ...revision,physicalParent: physicalParentEdgeSchema }),physicalParentEdgeSchema]),
-    (c,q) => save(c,"mode" in q ? { physicalParent: q } : q)),
-  route("PUT",item+"/pose","owner",union([obj({ ...revision,pose: poseSchema }),poseSchema]),
-    (c,q) => save(c,"pose" in q ? q : { realityId: q.realityId,pose: q })),
-  route("GET",places,"play",ask,(c,q) => list(c,{ ...q,kind: "place" })),
-  route("POST",places,"owner",createPlace,(c,q) => save(c,q,"place")),
-  route("PATCH",place,"owner",patchEntity,(c,q) => save(c,q,"place")),
-  route("GET",place+"/floor-plan","owner",obj({ realityId: opt(id),asOfTurnSeq: opt(seq) }),async (c,q) => {
-    const { sql,w,params } = c,h = await head(c,q);
-    return wire(one(await sql`select p.* from (${ancestry(sql,h)}) l join rpe_v5.rpe_place_floor_plan p on branch_id=l.bid and turn_seq<=cap
-      where world_id=${w} and reality_id=${h.r} and place_id=${params.placeId} order by ord desc,turn_seq desc limit 1`));
+  route("POST",item+"/transfer","owner",union([obj({ ...revision,physicalParent:physicalParentEdgeSchema,portalId:opt(id) }),
+    obj({ ...revision,portalId:id }),physicalParentEdgeSchema]),async (c,input)=>{
+    const q = "mode" in input ? { physicalParent:input } : input;
+    const wr = { ...await write(c,q),entityId:c.params.entityId };
+    if (!("physicalParent" in q)) return await transitCrossReality(c.sql,{ ...wr,portalId:q.portalId });
+    return await moved(c,await transferPhysicalEntity(c.sql,{ ...wr,...q }));
   }),
-  route("PUT",place+"/floor-plan","owner",floor,(c,q) => commit(c,q,"floor",async h => {
-    const { tx,n,r } = h, p = c.params.placeId;
-    await entity(c,h,p,"place",tx);
-    const row = one(await tx`insert into rpe_v5.rpe_place_floor_plan values (${c.w},${c.b},${r},${p},${n},${q.scaleMeters},
-      ${tx.json(q.rooms as never)},${tx.json(q.walls as never)},${tx.json(q.fixtures as never)},${tx.json(q.anchorZones as never)}) returning *`);
-    return { after: wire(row), place: p, summary: "Saved a floor plan." };
-  })),
+  route("PUT",item+"/pose","owner",union([obj({ ...revision,pose:poseSchema,portalId:opt(id) }),poseSchema]),async (c,input)=>{
+    const q = "pose" in input ? input : { realityId:input.realityId,pose:input };
+    return await moved(c,await setEntityPose(c.sql,{ ...q,...await write(c,q),entityId:c.params.entityId }));
+  }),
+  route("GET",places,"play",ask,(c,q)=>list(c,{ ...q,kind:"place" })),
+  route("GET",place,"owner",obj(page),async (c,q)=>{
+    const placeId = c.params.placeId,h = await head(c,q);
+    return { ...await entity(c,h,placeId,"place"),placeId,
+      subtree:await listPlaceSubtree(c.sql,{ ...ref(c),...q,placeId,asOfTurnSeq:h.at }) };
+  }),
+  route("POST",places,"owner",createPlace,(c,q)=>save(c,q,"place")),
+  route("PATCH",place,"owner",patchEntity,(c,q)=>save(c,q,"place")),
+  route("GET",place+"/floor-plan","owner",obj({ realityId:opt(id),asOfTurnSeq:opt(seq) }),async (c,q)=>
+    await getPlaceFloorPlan(c.sql,{ ...ref(c),...q,placeId:c.params.placeId }) ?? missing()),
+  route("PUT",place+"/floor-plan","owner",floor,async (c,q)=>{
+    const { expectedHeadSeq,realityId,...plan } = q,placeId = c.params.placeId;
+    return { placeId,...plan,...await savePlaceFloorPlan(c.sql,{ ...await write(c,q),placeId,plan }) };
+  }),
   route("POST",portal,"owner",create,writePortal),
   route("PATCH",portal+"/:portalId","owner",patch,writePortal),
-  route("DELETE",portal+"/:portalId","owner",obj(revision),(c,q) => writePortal(c,q,true)),
+  route("DELETE",portal+"/:portalId","owner",obj(revision),async (c,q)=>
+    await deletePortal(c.sql,{ ...await write(c,q),portalId:c.params.portalId })),
   route("GET",place+"/sensory-envelope","owner",focus,envelope),
-  route("GET",cast,"play",ask,(c,q) => list(c,{ ...q,kind: "person" },true)),
+  route("GET",cast,"play",ask,(c,q)=>list(c,{ ...q,kind:"person" },true)),
   route("GET",actor+"/mind","mind",mindAsk,mind),
-  route("GET",desk,"desk",empty,async ({ sql,b,params }) => wire(one(await sql`select actor_id,doc_path,content_md,updated_at_turn_seq
-    from rpe_v5.rpe_cast_private_desk where branch_id=${b} and actor_id=${params.actorId} and doc_path=${params.docPath}`))),
-  route("PUT",desk,"desk",obj({ expectedHeadSeq: opt(seq),contentMd: str() }),writeDesk),
-  route("DELETE",desk,"desk",obj({ expectedHeadSeq: opt(seq) }),writeDesk),
-  route("POST",actor+"/encode-now","owner",obj(revision),(c,q) => commit(c,q,"encode",async h => {
-    const { tx,r,clock } = h,a = c.params.actorId;
-    await entity(c,h,a,"person",tx);
-    const encoded = await consolidateSensoryInbox(tx,{ worldId:c.w,branchId:c.b,actorId:a,realityId:r,
-      callerRole:"Keeper",throughTurnSeq:h.at,encode:rows => rows.map(row => ({
-        sensoryId:row.sensoryId,subjectiveText:row.perceivedText,agendaLens:a,emotionalCharge:0,retention:"ephemeral",
-        confidence:row.clarity === "clear" ? "certain" : "suspects",worldClockMs:clock,
-      })) });
-    return { after: { encoded }, targets: [a], summary: "Consolidated waiting impressions." };
-  })),
-  route("POST",actor+"/growth/:proposalId","owner",obj({ ...revision,decision: oneOf(["accept","edit","strike"]),
-    editedText: opt(label),reason: opt(label) }),(c,q) => commit(c,q,"growth",async ({ tx,n }) => {
-    if ((q.decision === "edit") !== !!q.editedText) invalid();
-    const a = c.params.actorId;
-    const row = await resolveGrowthProposal(tx,{ ...q,worldId:c.w,branchId:c.b,actorId:a,turnSeq:n,
-      callerRole:"Author",explicitShowrunnerEdit:true,proposalId:c.params.proposalId });
-    return { after: { ...row, reason:q.reason }, targets: [a], summary: "Reviewed a change of character." };
-  })),
-  route("POST",actor+"/objections/:objectionId","owner",obj({ ...revision,disposition: oneOf(["kept","ask","revise"]) }),
-    (c,q) => commit(c,q,"objection",async ({ tx }) => {
-      const row = await resolveCastObjection(tx,{ worldId:c.w,branchId:c.b,actorId:c.params.actorId,
-        callerRole:"Author",objectionId:c.params.objectionId,disposition:q.disposition });
-      return { after: { ...row }, targets: [c.params.actorId], summary: "Resolved an objection." };
+  route("GET",actor+"/desk","desk",obj(page),async (c,q)=>{
+    const h = await head(c,q),limit = q.limit ?? 50;
+    const items = await listPrivateDeskDocs(c.sql,{ ...access(c),asOfTurnSeq:h.at,afterPath:q.cursor,limit });
+    return { items,asOfTurnSeq:h.at,nextCursor:items.length===limit ? items.at(-1)!.docPath : null };
+  }),
+  route("GET",desk,"desk",obj({ asOfTurnSeq:opt(seq) }),async (c,q)=>
+    await readPrivateDeskDoc(c.sql,{ ...access(c),...q,docPath:c.params.docPath }) ?? missing()),
+  route("PUT",desk,"desk",obj({ ...revision,contentMd:str() }),writeDesk),
+  route("DELETE",desk,"desk",obj(revision),writeDesk),
+  route("POST",cast+"/ensembles/:groupId/members/:memberEntityId/promote","owner",obj(revision),(c,q)=>
+    change(c,q,async (tx,turnSeq)=>await promoteEnsembleToPrincipal(tx,{ ...ref(c),turnSeq,
+      groupId:c.params.groupId,memberEntityId:c.params.memberEntityId }))),
+  route("PATCH",actor+"/settings","owner",settings,configure),
+  route("PATCH",actor+"/tier1/:slotId","owner",obj({ ...revision,slotIndex:opt(int({ minimum:1,maximum:12 })),
+    kind:opt(oneOf(["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure","active_plan"])),text:label }),
+    (c,q)=>change(c,q,async (tx,updatedAtTurnSeq)=>{
+      const slotId = c.params.slotId,old = (await listTier1Slots(tx,author(c))).find(x=>x.slotId===slotId);
+      const slot = { ...old,slotId,updatedAtTurnSeq,text:q.text,slotIndex:q.slotIndex ?? old?.slotIndex ?? invalid(),
+        kind:q.kind ?? old?.kind ?? invalid() };
+      await upsertTier1Slot(tx,{ ...author(c),...slot });
+      return slot;
     })),
-  route("GET",branch+"/epistemics/inspect","owner",obj({ receiptId: opt(id),turnSeq: opt(seq),beatIndex: opt(seq) }),
-    async ({ sql,w,b },q) => {
+  route("PATCH",actor+"/memories/:memoryId","owner",obj({ ...revision,subjectiveText:label,provenance:opt(cognitiveProvenanceSchema),
+    emotionalCharge:opt(num()),retention:opt(memoryRetentionSchema),entityRefs:opt(arr(id)),placeId:opt(id) }),
+    async (c,q)=>{
+      const h = await head(c,q),memoryId = c.params.memoryId,actorId = c.params.actorId;
+      return await change(c,q,async (tx,turnSeq)=>{
+        const [row] = await tx`with ${memories(tx,ref(c))} select ${memoryColumns(tx)} from memories
+          where actor_id=${actorId} and memory_id=${memoryId} limit 1`;
+        if (!row) return await recordTier2Memory(tx,{ ...author(c),...q,memoryId,turnSeq,worldClockMs:h.clock,
+          provenance:q.provenance ?? missing(),retention:q.retention ?? "ephemeral",emotionalCharge:q.emotionalCharge ?? 0 });
+        const { subjectiveText,provenance } = livedMemory(row);
+        if (q.retention || q.emotionalCharge != null || q.entityRefs || q.placeId ||
+          q.provenance && JSON.stringify(q.provenance.sourceReceiptIds)!==JSON.stringify(provenance.sourceReceiptIds)) invalid();
+        const next = { subjectiveText:q.subjectiveText,provenance:q.provenance ?? provenance };
+        await recordChanges(tx,author(c),"memory",turnSeq,[{ id:memoryId,actorId,previous:{ subjectiveText,provenance },next }]);
+        return { actorId,memoryId,...next };
+      });
+    }),
+  route("POST",actor+"/encode-now","owner",obj(revision),async (c,q)=>{
+    const h = await head(c,q),actorId = c.params.actorId;
+    await entity(c,h,actorId,"person");
+    return await change(c,q,async (tx,turnSeq,realityId)=>{
+      const slots = await listTier1Slots(tx,author(c)),self = (await selfRow(tx,author(c)))?.payloadJsonb;
+      const lens = (slots.find(x=>x.kind==="active_want") ?? slots[0])?.text || self?.coreConvictions[0] || self?.voiceFingerprint;
+      const encoded = await consolidateSensoryInbox(tx,{ ...ref(c),actorId,realityId,turnSeq,callerRole:"Keeper",
+        throughTurnSeq:h.at,encode:rows=>rows.map(row=>({ sensoryId:row.sensoryId,
+          subjectiveText:lens ? lens+"\n"+row.perceivedText : row.perceivedText,agendaLens:lens || actorId,
+          emotionalCharge:0,retention:"ephemeral",confidence:row.clarity==="clear" ? "certain" : "suspects",worldClockMs:h.clock })) });
+      return { encoded };
+    });
+  }),
+  route("POST",actor+"/growth/:proposalId","owner",obj({ ...revision,decision:oneOf(["accept","edit","strike"]),
+    editedText:opt(label),reason:opt(label) }),(c,q)=>change(c,q,async (tx,turnSeq)=>{
+    if ((q.decision==="edit")!==!!q.editedText) invalid();
+    return await resolveGrowthProposal(tx,{ ...author(c),...q,turnSeq,proposalId:c.params.proposalId });
+  })),
+  route("POST",actor+"/objections/:objectionId","owner",obj({ ...revision,disposition:oneOf(["kept","ask","revise"]) }),
+    (c,q)=>change(c,q,async (tx,turnSeq)=>await resolveCastObjection(tx,{ ...author(c),...q,turnSeq,objectionId:c.params.objectionId }))),
+  route("GET",branch+"/epistemics/inspect","owner",obj({ receiptId:opt(id),turnSeq:opt(seq),beatIndex:opt(seq),realityId:opt(id) }),
+    async (c,q)=>{
       if (q.receiptId ? q.turnSeq != null || q.beatIndex != null : q.turnSeq == null || q.beatIndex == null) invalid();
-      const receipt = one(await sql`select * from rpe_v5.rpe_kernel_receipt where world_id=${w} and branch_id=${b} and
-        ${q.receiptId ? sql`receipt_id=${q.receiptId}` : sql`turn_seq=${q.turnSeq!} and beat_index in (0,${q.beatIndex!})`}
-        order by beat_index desc limit 1`);
-      const witnesses = await sql`select * from rpe_v5.rpe_cast_sensory_inbox where branch_id=${b}
-        and source_receipt_id=${receipt.receipt_id} and beat_index=coalesce(${q.beatIndex ?? null},beat_index) limit 200`;
-      const horizons = await sql`select * from rpe_v5.rpe_story_horizon where branch_id=${b} and reality_id=${receipt.reality_id}
-        and turn_seq<=${receipt.turn_seq} and not deleted order by turn_seq desc limit 50`;
-      return { anchor: wire(receipt), witnesses: witnesses.map(wire), horizons: horizons.map(wire) };
+      return await inspectEpistemicDivergence(c.sql,{ ...access(c),realityId:q.realityId,...q.receiptId ?
+        { receiptId:q.receiptId } : { turnSeq:q.turnSeq!,beatIndex:q.beatIndex! } });
     }),
   route("GET","/hud/state","hud",obj({ worldId: opt(id),branchId: opt(id) }),async (c,q) => {
     const { sql,b,w,viewer } = c, h = await head(c,{}), seat = viewer.seatId ?? "";
-    const scene = one(await sql`select label,clock_epoch_ms from rpe_v5.rpe_reality where world_id=${w} and branch_id=${b} and reality_id=${h.r}`);
     const [live] = await sql`select turn_seq,phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
       where world_id=${w} and branch_id=${b} order by turn_seq desc limit 1`;
     const quests = await sql`select horizon_id,title from (select distinct on(horizon_id) * from rpe_v5.rpe_story_horizon
@@ -216,7 +281,7 @@ export const graph: Route[] = [
     const folio = await sql`select blueprint_id,data_jsonb->'viewSpec' as view_spec from rpe_v5.rpe_blueprint_component
       where branch_id=${b} and entity_id=${seat} and reality_id=${h.r} and data_jsonb#>>'{viewSpec,hostSlot}'='play.pov.folio'
       and data_jsonb->>'public'='true' limit 50`;
-    return { now: wire(scene), headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio: folio.map(wire),
+    return { now:{ label:h.reality.label,clockEpochMs:h.clock }, headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio: folio.map(wire),
       studioUrl: "#/w/"+w+"/b/"+(viewer.branchId ?? q.branchId ?? "main")+"/play" };
   }),
 ];

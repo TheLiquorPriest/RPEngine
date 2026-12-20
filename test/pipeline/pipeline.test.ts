@@ -110,7 +110,12 @@ test("production releases edited parts before later play, records media and fric
   const b2 = await runPhaseB2Consolidation(sql, turn, {
     reflect: async rows => { hooks.push(rows[0].perceivedText);
       return [{ sensoryId: rows[0].sensoryId, subjectiveText: "A gust, perhaps." }]; },
-    embed: async rows => { hooks.push(String(rows.length)); },
+    embed: async rows => {
+      hooks.push(String(rows.length));
+      const restricted = await sql`SELECT membrane_acl FROM rpe_v5.rpe_search_chunk
+        WHERE body_text LIKE 'Wind.%' AND source_kind IN ('beat','receipt') LIMIT 2`;
+      expect(restricted.map(row=>row.membrane_acl)).toEqual(Array(2).fill({ visibility:"restricted",knownSeatIds:[] }));
+    },
   });
   const [memory] = await sql`SELECT * FROM rpe_v5.rpe_cast_tier2_memory WHERE actor_id='reed' LIMIT 1`;
   expect(memory.subjective_text).toBe("A gust, perhaps.");
@@ -683,8 +688,10 @@ test("deleting a turn restores private state, Wiki twins and the complete parent
       ["mind.desk",{ actorId:"reed",docPath:"extra",previous:null }],
     ] as const) await receipt(tx,turn,{ actor:"Keeper",kind,summary:kind,clock:1000,realityId:"r1",before });
   });
-  await upsertTier3Self(sql,{ ...mind,self:{ ...self,voiceFingerprint:"changed" },turnSeq:1 });
-  await upsertTier1Slot(sql,{ ...mind,slotId:"want",slotIndex:1,kind:"active_want",text:"Leave",updatedAtTurnSeq:1 });
+  // Independent mind writes use the branch revision, while the take receipts
+  // above are stamped with the literary turn number.
+  await upsertTier3Self(sql,{ ...mind,self:{ ...self,voiceFingerprint:"changed" },turnSeq:turn.headSeq });
+  await upsertTier1Slot(sql,{ ...mind,slotId:"want",slotIndex:1,kind:"active_want",text:"Leave",updatedAtTurnSeq:turn.headSeq });
   await sql`INSERT INTO rpe_v5.rpe_cast_private_desk VALUES ('east','reed','note','New',1),('east','reed','extra','New',1)`;
   await proposeTier3Growth(sql,{ ...proposal,field:"conviction",proposedText:"Stay." });
   await raiseCastObjection(sql,{ ...mind,turnSeq:1,beatIndex:0,reason:"Impossible" });

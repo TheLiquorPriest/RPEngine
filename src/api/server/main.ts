@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ownerKey } from "../auth";
 import { createRpeV5Server } from "./index";
+export { turnScene } from "./history";
 export { apiActor, apiTerminal } from "./operations";
 
 async function run() {
@@ -38,7 +39,7 @@ function fail(error: unknown) {
   console.error(error instanceof Error ? error.message : "The service could not start or close.");
   process.exitCode = 1;
 }
-// Bundle each plane with the same operation registry as its exports. Bun workers do not expose self.name.
-export async function startActor() { await import("../../supervisor/pools/actor-worker-entry"); }
-export async function startTerminal() { await import("../../supervisor/pools/terminal-worker-entry"); }
+export { branchBaseSnapshot, fitVaultImage, solveActorSensoryEnvelope, solveSensoryEnvelope } from "../../kernel";
+export { editWikiArticleOp, previewWorldUpgradeOp, applyWorldUpgradeOp } from "../../wiki";
+export { createRpeV5Server };
 if (Bun.isMainThread && import.meta.main) await run().catch(fail);
