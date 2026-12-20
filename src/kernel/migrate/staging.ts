@@ -1,6 +1,7 @@
 // CORE §§2, 5 and 13. Keep the source spool and independently typed candidate tables
 // in the worker transaction. Only bounded pages and fixed-size hashes leave PostgreSQL.
 import { createHash } from "node:crypto";
+import { open } from "node:fs/promises";
 import type { TransactionSql } from "postgres";
 import type { Fragment } from "postgres";
 
@@ -8,6 +9,16 @@ export type Tx = TransactionSql;
 export type Doc = Record<string, any>;
 export const budget = 4 * 1024 * 1024;
 export const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
+export async function hashFile(path: string, sample: () => void) {
+  await using file = await open(path,"r");
+  const hash = createHash("sha256"), chunk = Buffer.alloc(1024*1024);
+  for (;;) {
+    const { bytesRead } = await file.read(chunk,0,chunk.length,null);
+    if (!bytesRead) return hash.digest("hex");
+    hash.update(chunk.subarray(0,bytesRead));
+    sample();
+  }
+}
 export function uuid(...parts: unknown[]) {
   const hex = sha(JSON.stringify(parts));
   return `${hex.slice(0,8)}-${hex.slice(8,12)}-5${hex.slice(13,16)}-a${hex.slice(17,20)}-${hex.slice(20,32)}`;
@@ -19,11 +30,16 @@ export function ident(name: string) {
 export function parse(value: any) {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
+// Several v4 text fields hold either a serialized object/array or literal prose.
+export function jsonOrText(value: any) {
+  if (typeof value !== "string" || !/^\s*[\[{]/.test(value)) return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
 export const tables = [
   "world","world_opening","branch","reality","branch_snapshot","kernel_receipt","entity_rev","kernel_head_ptr",
   "entity_relation","place_floor_plan","portal","chronicle_turn","chronicle_take","chronicle_beat",
   "cast_tier1_slot","cast_tier2_memory","cast_tier3_self","cast_private_desk","cast_sensory_inbox",
-  "blueprint_mount","blueprint_component",
+  "blueprint_mount","blueprint_component","media_asset","media_binding",
 ] as const;
 
 export function recognized(t: string) {
@@ -174,7 +190,7 @@ export async function publish(tx: Tx, fail: boolean, digests: TableDigest[], sam
 }
 
 export interface Scope {
-  tx: Tx; sample: () => void; world: string; branch: string; reality: string;
+  tx: Tx; sample: () => void; world: string; sourceBranch: string; branch: string; reality: string;
   seq: number; node: string; clock: number; created: number;
 }
 export function scope(c: Scope) {

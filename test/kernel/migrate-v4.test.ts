@@ -7,18 +7,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { closeV5TestPgCluster, openV5TestDb } from "../helpers/pg-v5";
+import { createRpeV5Server } from "../../src/api";
 import { KernelSupervisor } from "../../src/supervisor";
 import { createWorld, resolveEntitiesAsOf } from "../../src/kernel/cow";
 import { getPlaceFloorPlan } from "../../src/kernel/spatial";
 import { kernelValidators } from "../../src/kernel/types";
 import { compileMacro } from "../../src/macros/parser/cache";
 import { compileWikiArticle } from "../../src/wiki/compiler";
+import { hybridSearch, indexSearchChunk } from "../../src/wiki/search";
 import { listTier1Slots, memoryTimeline } from "../../src/minds/tiers";
 import { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../src/kernel/migrate";
 
 afterAll(closeV5TestPgCluster);
 type Sql = Awaited<ReturnType<typeof openV5TestDb>>["sql"];
-const key = {worldId:"island",branchId:"b1"};
+const key = {worldId:"island",branchId:"island:b1"};
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const cap = 512*1024*1024;
 const literal = "  “The tide.”\r\n\tThe clock struck.\n";
@@ -78,7 +80,7 @@ async function seed(sql: Sql) {
     await sql`INSERT INTO old.world_part VALUES('owner','island',${file},${bytes},${hash(bytes)},1,1)`;
   }
   const maps = Object.fromEntries(poses.map((pos,i) => ["plan"+i,{
-    id:"plan"+i,format:"lre-map-v1",scope:"floor"+i,cellMeters:1.5,z:pos.z,
+    id:"plan"+i,format:"lre-map-v1",scope:"floor"+i,cellMeters:i===19 ? 2.8 : 1.5,z:pos.z,
     layout:["#.+","iZ."],legend:{"#":"wall",".":"floor","+":{door:true,place:"room"+i},i:{item:"box"},Z:{zone:"landing"}},
     links:[{from:"floor"+i,to:"floor"+(i+1),traversal:"closed",visual:"tinted",acoustic:{attenuationDb:9}}],
   }]));
@@ -109,6 +111,101 @@ async function seed(sql: Sql) {
   };
   await sql`INSERT INTO old.store_proj_cast VALUES('owner','b1','n','r1','pilot','Pilot','p0','floor0',${JSON.stringify(cast)})`;
 }
+
+test("boot refuses a bad PG asset, then migrates once and serves the verified original and upgrade report",async () => {
+  await using db = await openV5TestDb();
+  const {sql,connectionUrl} = db;
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+  const digest = hash(png);
+  await sql`CREATE TABLE public.world(id text PRIMARY KEY,name text,doc_json text)`;
+  await sql`INSERT INTO public.world VALUES ('island','Island','{"accounts":{"purse":875}}')`;
+  await sql`CREATE TABLE public.world_file("user" text,world text,file text,bytes bytea,sha256 text,PRIMARY KEY("user",world,file))`;
+  await sql`INSERT INTO public.world_file VALUES ('owner','island','map.bin',${png},${"0".repeat(64)})`;
+  const dataDir = await mkdtemp(join(tmpdir(),"upgrade-")), ownerKey = crypto.randomUUID();
+  const start = () => createRpeV5Server({dataDir,databaseUrl:connectionUrl,ownerKey,port:0});
+  try {
+    await expect(start()).rejects.toThrow(/4\.1\.1 migration.*SHA-256 mismatch/);
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_world LIMIT 1`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_media_asset LIMIT 1`).toHaveLength(0);
+    expect(await readdir(join(dataDir,"media"))).toEqual([]);
+    expect((await sql`SELECT bytes FROM public.world_file LIMIT 1`)[0].bytes).toEqual(png);
+    await sql`UPDATE public.world_file SET sha256=${digest}`;
+    const headers = {authorization:"Bearer "+ownerKey};
+    await using app = await start();
+    const report = await fetch(app.url+"/api/v1/upgrade/report",{headers});
+    expect(report.status).toBe(200);
+    expect(await report.json()).toMatchObject({sourceKind:"pg_v4",status:"completed",schemaPointerFlipped:true,
+      centDrift:0,totalCentsSource:875,totalCentsTarget:875,sourceUntouched:true});
+    const [asset] = await sql`SELECT media_sha256,mime_type,byte_size::int,width,height,storage_rel_path
+      FROM rpe_v5.rpe_media_asset LIMIT 1`;
+    expect(asset).toEqual({media_sha256:digest,mime_type:"image/png",byte_size:png.length,width:1,height:1,
+      storage_rel_path:"media/"+digest});
+    const url = "/api/v1/worlds/island/branches/main/media/"+digest;
+    expect((await fetch(app.url+url,{headers:{...headers,"x-rpe-veil":"down"}})).status).toBe(404);
+    const bytes = await fetch(app.url+url,{headers});
+    expect(bytes.status).toBe(200);
+    expect(Buffer.from(await bytes.bytes())).toEqual(png);
+    await app.close();
+    await using reopened = await start();
+    expect(reopened.supervisor.resources()["worker-terminal"]?.completed ?? 0).toBe(0);
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped LIMIT 2`).toHaveLength(1);
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("combined boot preserves SQLite binary parts, bracketed prose and a turn-wide UUID on the selected swipe",async () => {
+  await using db = await openV5TestDb();
+  const {sql,connectionUrl} = db;
+  await sql`CREATE TABLE public.chat(id text PRIMARY KEY,world text)`;
+  await sql`INSERT INTO public.chat VALUES ('b1','island')`;
+  const dataDir = await mkdtemp(join(tmpdir(),"upgrade-")), path = join(dataDir,"rpe.db");
+  const bytes = Buffer.alloc(4*1024*1024+7,0x89);
+  bytes.set([0,255,1,2],bytes.length-4);
+  const digest = hash(bytes), shared = crypto.randomUUID(), explicit = crypto.randomUUID();
+  try {
+    {
+      using source = new Database(path,{create:true});
+      source.run("CREATE TABLE chat(id text PRIMARY KEY,world text)");
+      source.run("INSERT INTO chat VALUES ('b1','island')");
+      source.run("CREATE TABLE world_part(world text,file text,bytes blob,sha256 text,PRIMARY KEY(world,file))");
+      source.run("INSERT INTO world_part VALUES ('island','chart.bin',?,?)",[bytes,digest]);
+      source.run("CREATE TABLE turn(id text PRIMARY KEY,chat text,depth int)");
+      source.run("INSERT INTO turn VALUES ('story','b1',0)");
+      source.run("CREATE TABLE swipe(id text PRIMARY KEY,turn text,active int,text text)");
+      source.run("INSERT INTO swipe VALUES ('a','story',0,'Earlier'),('b','story',1,'Selected')");
+      source.run("CREATE TABLE turn_change(id text PRIMARY KEY,turn text,take_id text,receipt_id text,value text,context text,path text)");
+      source.run("INSERT INTO turn_change VALUES ('one','story',NULL,?,'[note] Watch the gate','{later','[entry]'),"+
+        "('two','story','a',?,'{attic}',NULL,NULL)",[shared,explicit]);
+    }
+    const before = hash(await Bun.file(path).bytes());
+    await sql`CREATE TABLE public.rpe_pg_migration_import(source_kind text,source_path text,source_sha256 text,
+      status text,counts text,imported_at bigint,PRIMARY KEY(source_kind,source_path))`;
+    await sql`INSERT INTO public.rpe_pg_migration_import VALUES ('rpe.db',${path},${before},'imported','{"chat":1}',1)`;
+    const ownerKey = crypto.randomUUID(), headers = {authorization:"Bearer "+ownerKey};
+    await using app = await createRpeV5Server({dataDir,databaseUrl:connectionUrl,port:0,ownerKey});
+    const report = await app.supervisor.runAsync(readMigrationReport,{connectionUrl});
+    expect(report).toMatchObject({sourceKind:"combined",status:"completed",schemaPointerFlipped:true,
+      summary:{sqliteSha256:before,branches:1}});
+    expect(report!.peakRssBytes).toBeLessThanOrEqual(cap);
+    const [asset] = await sql`SELECT media_sha256,byte_size::int,mime_type,storage_rel_path FROM rpe_v5.rpe_media_asset LIMIT 1`;
+    expect(asset).toMatchObject({media_sha256:digest,byte_size:bytes.length,mime_type:"application/octet-stream"});
+    expect(hash(await Bun.file(join(dataDir,asset.storage_rel_path)).bytes())).toBe(digest);
+    const base = app.url+"/api/v1/worlds/island/branches";
+    const branches = await (await fetch(base,{headers})).json() as {branchId:string}[];
+    expect(branches.map(b => b.branchId)).toEqual(["b1"]);
+    const url = base+"/"+branches[0].branchId;
+    expect((await fetch(url+"/realities",{headers})).status).toBe(200);
+    const attachment = await fetch(url+"/media/"+digest,{headers});
+    expect(attachment.status).toBe(200);
+    expect(hash(await attachment.bytes())).toBe(digest);
+    const changes = await sql`SELECT k.take_id,k.receipt_id,k.after_slice,b.receipt_ids,t.active_take_id
+      FROM rpe_v5.rpe_kernel_receipt k JOIN rpe_v5.rpe_chronicle_beat b USING(world_id,branch_id,turn_seq,take_id)
+      JOIN rpe_v5.rpe_chronicle_turn t USING(world_id,branch_id,turn_seq) WHERE k.op_kind='v4.change' ORDER BY k.take_id LIMIT 3`;
+    expect(changes).toHaveLength(2);
+    expect(changes[0]).toMatchObject({take_id:"a",receipt_id:explicit,receipt_ids:[explicit],after_slice:{value:"{attic}"}});
+    expect(changes[1]).toMatchObject({take_id:"b",active_take_id:"b",receipt_id:shared,receipt_ids:[shared],
+      after_slice:{value:"[note] Watch the gate",context:"{later",path:"[entry]"}});
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
 
 test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money and post-boot minds",async () => {
   await using db = await openV5TestDb();
@@ -150,7 +247,7 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect((await sql`SELECT 1 FROM rpe_v5.rpe_chronicle_take LIMIT 3`)).toHaveLength(2);
   expect((await sql`SELECT 1 FROM old.migration_put LIMIT 266`)).toHaveLength(265);
   expect((await sql`SELECT 1 FROM rpe_v5.rpe_reality WHERE reality_id='r2' LIMIT 1`)).toHaveLength(1);
-  const leaf = {...key,branchId:"b35",realityId:"r1"};
+  const leaf = {...key,branchId:"island:b35",realityId:"r1"};
   const people = await resolveEntitiesAsOf(sql,{...leaf,kind:"person",limit:30});
   expect(people).toHaveLength(21);
   for (const person of people) {
@@ -162,6 +259,10 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(plan).toMatchObject({scaleMeters:1.5,fixtures:[{item:"box"}],rooms:[{id:"room20"}]});
   expect(plan?.walls).toHaveLength(1);
   expect(plan?.anchorZones.find(z => z.name==="landing")?.posM).toEqual({x:1.5,y:1.5,z:70});
+  const snapped = await getPlaceFloorPlan(sql,{...leaf,placeId:"floor19"});
+  expect(snapped).toMatchObject({scaleMeters:3,walls:[{from:{x:0,y:0},to:{x:3,y:0}}],
+    rooms:[{posM:{x:6,y:0}}],fixtures:[{posM:{x:0,y:3}}]});
+  expect(snapped?.anchorZones.find(z => z.name==="landing")?.posM).toEqual({x:3,y:3,z:66.5});
   const [portal] = await sql`SELECT permeability FROM rpe_v5.rpe_portal WHERE to_place_id='floor1' LIMIT 1`;
   expect(portal.permeability).toMatchObject({traversal:{state:"closed"},visual:{state:"tinted"},acoustic:{attenuationDb:9}});
   const rows = await sql`SELECT * FROM rpe_v5.rpe_blueprint_component WHERE blueprint_id='economy' LIMIT 50`;
@@ -189,6 +290,15 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(self.payload_jsonb).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"],
     standingGraph:{p1:{trust:0.8,summary:"Old friends"}}});
   expect((await supervisor.dispatch(crystallizeLegacyMinds,{...key,connectionUrl})).processedActors).toBe(0);
+  // Leave the scene. Only the migrated witness or an actor placed there can search it.
+  await sql`UPDATE rpe_v5.rpe_branch SET active_reality_id='r2' WHERE branch_id=${key.branchId}`;
+  await indexSearchChunk(sql,{...key,realityId:"r1",turnSeq:1,worldClockMs:0,layer:2,sourceKind:"beat",
+    sourceId:"event",bodyText:"The bell.",membraneAcl:{visibility:"public"}});
+  for (const seatId of ["character:pilot","ensemble:pilot","understudy:pilot","understudy:p0","character:other"]) {
+    const hits = await hybridSearch(sql,{...key,realityId:"r1",principal:{...key,authenticated:true,
+      principalKind:"seat_player",seatId,veilPolicy:"down",allowedPostures:["table_player"]}},{query:"bell"});
+    expect(hits.items).toHaveLength(seatId==="character:other" ? 0 : 1);
+  }
 },60_000);
 
 test("SQLite is immutable, streams large reads, and converts composite keys without writing WAL sidecars",async () => {

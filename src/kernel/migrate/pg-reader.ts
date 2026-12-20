@@ -1,8 +1,9 @@
 // CORE §13.1. The v4 database and staging share a repeatable-read snapshot.
 // Materialize the byte window on the server so large bytea never crosses IPC as hex.
 import { budget, ident, recognized, startInput, type TableDigest, type Tx } from "./staging";
+import type { MigrationMedia } from "./media";
 
-export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[], sample: () => void) {
+export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[], sample: () => void, media: MigrationMedia) {
   if (schema === "rpe_v5" || schema.startsWith("pg_")) throw new Error("Invalid v4 schema");
   let last = "", found = 0;
   for (;;) {
@@ -21,10 +22,14 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       const cols = pk.map(k => ident(k.attname)).join(",");
       const world = t === "world_file" || t === "world_part";
       const doc = world
-        ? `jsonb_build_object('user',s."user",'world',s.world,'file',s.file,'sha256',s.sha256,
-            'bytes',CASE WHEN s.file LIKE '%.json' THEN convert_from(s.bytes,'UTF8') END,
-            'valid',encode(sha256(s.bytes),'hex')=s.sha256)`
+        ? `jsonb_build_object('user',s."user",'world',s.world,'file',s.file,'sha256',s.sha256) ||
+            CASE WHEN lower(s.file) LIKE '%.json'
+            THEN jsonb_build_object('bytes',convert_from(s.bytes,'UTF8'),'valid',encode(sha256(s.bytes),'hex')=s.sha256)
+            ELSE jsonb_build_object('byte_size',octet_length(s.bytes)) END`
         : "to_jsonb(s)";
+      const asset = world ? ",payload->>'file' AS asset_file,payload->>'byte_size' AS asset_size,payload->>'sha256' AS asset_hash" : "";
+      const chunk = `SELECT substring(bytes FROM $1::int FOR $2::int) AS fragment FROM ${table}
+        WHERE (${cols})=(${pk.map((_,i) => "$"+(i+3)).join(",")}) LIMIT 1`;
       let cursor: string[] = [];
       for (;;) {
         const where = cursor.length ? `WHERE (${cols}) > (${cursor.map((_,i) => "$"+(i+2)).join(",")})` : "";
@@ -35,8 +40,16 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
           bounded AS (SELECT *,sum(bytes) OVER(ORDER BY ${cols}) AS running FROM sized),
           batch AS MATERIALIZED (SELECT * FROM bounded WHERE running<=${budget} OR running=bytes ORDER BY ${cols} LIMIT 250),
           copied AS (INSERT INTO v4_input(t,d) SELECT $1,payload FROM batch ORDER BY ${cols} LIMIT 250 RETURNING n)
-          SELECT ${cols},sha256(convert_to(payload::text,'UTF8')) AS input_sha FROM batch ORDER BY ${cols} LIMIT 250`, [t,...cursor]);
+          SELECT ${cols}${asset},sha256(convert_to(payload::text,'UTF8')) AS input_sha FROM batch ORDER BY ${cols} LIMIT 250`, [t,...cursor]);
         if (!window.length) break;
+        if (world) for (const row of window) {
+          if (row.asset_size==null) continue;
+          const key = pk.map(k => row[k.attname]);
+          await media.add(tx,row.asset_file,Number(row.asset_size),row.asset_hash,async (offset,length) => {
+            const [part] = await tx.unsafe(chunk,[offset+1,length,...key]);
+            return part.fragment;
+          });
+        }
         ledger.add(window);
         const tail = window[window.length-1];
         cursor = pk.map(k => String(tail[k.attname]));

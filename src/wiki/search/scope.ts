@@ -68,6 +68,7 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
   }
   // Resolve the winning person at each cut before testing placement. A newer
   // tombstone or removed ensemble membership must shadow the old grant.
+  const actor = v.seat.replace(/^(character|ensemble|understudy):/, "");
   const placement = sql`placed as materialized (
     select reality_id from (
       select distinct on (p.reality_id,p.entity_id) p.reality_id,p.entity_id,r.state_json,r.physical_parent,r.deleted
@@ -79,7 +80,7 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
         order by e.turn_seq desc limit 1
       ) r where ${!!v.seat} and p.kind='person' order by p.reality_id,p.entity_id,x.hop desc
     ) person where not deleted
-      and (entity_id=regexp_replace(${v.seat},'^(character|ensemble):','') or state_json->'seatIds' ? ${v.seat})
+      and (entity_id=${actor} or state_json->'seatIds' ? ${v.seat})
       and (state_json->>'presence' in ('present','away') or physical_parent is not null)
   )`;
   // Checkpointing moves the frozen ancestry into the snapshot. Both placement
@@ -107,7 +108,7 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
         join rpe_v5.rpe_kernel_receipt k on k.receipt_id=i.source_receipt_id and k.world_id=${s.worldId}
           and k.branch_id=i.branch_id and k.reality_id=i.reality_id and k.turn_seq<=x.cap
           and k.superseded_by_receipt_id is null
-        where i.actor_id=${v.seat} and i.reality_id=${s.realityId})
+        where i.actor_id=${actor} and i.reality_id=${s.realityId})
   ), twins as materialized (
     select h.norm_sha256,h.known_seat_ids,h.hidden_from_seat_ids
     from lineage l join rpe_v5.rpe_secret_twin_hash h on h.branch_id=l.branch_id and h.world_id=${s.worldId}

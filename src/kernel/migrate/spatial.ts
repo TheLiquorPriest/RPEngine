@@ -87,7 +87,7 @@ export async function floorPlan(c: Scope, key: string, map: Doc) {
   const place = map.scope ?? map.placeId ?? map.place_id ?? key, id = map.id ?? key;
   const meters = Number(map.cellMeters ?? map.scaleMeters ?? map.scale_meters ?? 1);
   if (!(meters>0 && Number.isFinite(meters))) throw new Error("Invalid floor plan scale");
-  const scale = [0.74,1,1.5,3].includes(meters) ? meters : 1;
+  const scale = [0.74,1,1.5,3].reduce((best,v) => Math.abs(v-meters)<Math.abs(best-meters) ? v : best);
   const rooms = [...(map.rooms ?? map.places ?? [])], walls = [...(map.walls ?? [])];
   const fixtures = [...(map.fixtures ?? [])], anchors = [...(map.anchorZones ?? map.anchor_zones ?? [])];
   const names = new Set(anchors.map(z => z.name));
@@ -99,13 +99,13 @@ export async function floorPlan(c: Scope, key: string, map: Doc) {
       anchors.push({name,posM,portalId});
     }
   };
-  const point = (x: number,y: number) => ({x:x*meters,y:y*meters,z:map.z ?? 0});
+  const point = (x: number,y: number) => ({x:x*scale,y:y*scale,z:map.z ?? 0});
   for (const p of map.places ?? []) if (p.at) anchor(p.name ?? p.id,point(p.at[0],p.at[1]));
   for (const [y,line] of (map.layout ?? []).entries()) {
     for (const [x,token] of [...line].entries()) {
       const cell = map.legend?.[token] ?? token, posM = point(x,y);
       if (cell==="wall" || cell==="#" || cell.blocked) {
-        walls.push({from:{x:posM.x,y:posM.y},to:{x:posM.x+meters,y:posM.y}});
+        walls.push({from:{x:posM.x,y:posM.y},to:{x:posM.x+scale,y:posM.y}});
       }
       if (cell.item || cell.terrain) fixtures.push({...cell,posM});
       if (cell.zone) anchor(cell.zone,posM);

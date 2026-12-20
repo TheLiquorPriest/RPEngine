@@ -5,13 +5,13 @@ import { prepareHead } from "./snapshots";
 import { chronicle } from "./chronicle";
 import { component, packEntity } from "./packs";
 import { entity, floorPlan, relation, unref } from "./spatial";
-import { parse, put, receipt, rows, uuid, type Doc, type Scope, type Tx } from "./staging";
+import { jsonOrText, parse, put, receipt, rows, uuid, type Doc, type Scope, type Tx } from "./staging";
 
 async function catalog(tx: Tx) {
   await tx`CREATE TEMP TABLE v4_money(branch text,reality text,kind text,id text,amount numeric,
     PRIMARY KEY(branch,reality,kind,id)) ON COMMIT DROP`;
   await tx`CREATE TEMP TABLE v4_world(id text PRIMARY KEY,meta jsonb) ON COMMIT DROP`;
-  await tx`CREATE TEMP TABLE v4_branch(id text PRIMARY KEY,parent text,world text,doc jsonb,done bool DEFAULT false) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_branch(id text PRIMARY KEY,parent text,world text,doc jsonb,target text UNIQUE) ON COMMIT DROP`;
   const [source] = await tx`SELECT count(*) AS n FROM v4_input WHERE t IN ('world','world_file','world_part','chat','branch')`;
   await tx`INSERT INTO v4_world SELECT DISTINCT ON (w) w,meta FROM (
     SELECT coalesce(d->>'id',d->>'world_id') w,d meta,0 priority FROM v4_input WHERE t='world'
@@ -25,7 +25,7 @@ async function catalog(tx: Tx) {
   await tx`INSERT INTO v4_branch(id,world,doc) SELECT id||':main',id,'{}' FROM v4_world w
     WHERE NOT EXISTS (SELECT 1 FROM v4_branch b WHERE b.world=w.id LIMIT 1) LIMIT ${source.n}`;
   if (!(await tx`SELECT 1 FROM v4_branch LIMIT 1`).length) throw new Error("No migratable worlds or chats");
-  await tx`CREATE INDEX ON v4_branch(done,id)`;
+  await tx`CREATE INDEX ON v4_branch(id) WHERE target IS NULL`;
 }
 
 async function worldDoc(tx: Tx, id: string, revision: string | undefined, meta: Doc) {
@@ -73,7 +73,7 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
   const packs = {...doc.packs,...current.packs};
   const balances: Doc = Object.assign(Object.create(null),doc.accounts,current.accounts);
   const seen = new Set<string>();
-  const at = tx`b=${c.branch} AND rid=${c.reality} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  const at = tx`b=${c.sourceBranch} AND rid=${c.reality} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
   async function project(id: string, value: Doc) {
     const base = doc.entities?.[id] ?? doc.places?.[id] ?? {};
     const where = packs.space?.where?.[id] ?? {};
@@ -126,7 +126,7 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
 
 async function realities(c: Scope, revision: string | undefined, doc: Doc) {
   const {tx} = c;
-  const at = tx`b=${c.branch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  const at = tx`b=${c.sourceBranch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
   let cursor = "";
   for (;;) {
     const ids = await tx`SELECT DISTINCT id FROM (SELECT 'r1' AS id UNION ALL
@@ -138,7 +138,7 @@ async function realities(c: Scope, revision: string | undefined, doc: Doc) {
       const [mark] = await tx`SELECT d FROM v4_input WHERE ${at} AND t IN ('store_proj_mark','reality')
         AND CASE WHEN t='reality' THEN coalesce(d->>'id',rid) ELSE rid END=${id}
         ORDER BY (t='store_proj_mark') DESC LIMIT 1`;
-      const context = parse(mark?.d.context ?? {}), ref = context.reality?.world;
+      const context = jsonOrText(mark?.d.context ?? {}), ref = context.reality?.world;
       const clock = mark?.d.clock_epoch_ms ?? Number(mark?.d.clock ?? context.world?.clock ?? 0)*60000;
       const source = ref?.id ?? c.world;
       const rev = ref?.revision ?? mark?.d.revision ?? revision;
@@ -160,16 +160,20 @@ async function realities(c: Scope, revision: string | undefined, doc: Doc) {
 export async function mapV4(tx: Tx, sample: () => void) {
   await catalog(tx);
   for (;;) {
-    const [row] = await tx`SELECT b.*,p.world_id,p.head_seq,p.lineage_path,p.ancestry,p.fork_turn_seq,p.base_snapshot_id
-      FROM v4_branch b LEFT JOIN pg_temp.rpe_branch p ON p.branch_id=b.parent
-      WHERE NOT b.done AND (b.parent IS NULL OR p.branch_id IS NOT NULL) ORDER BY b.id LIMIT 1`;
+    const [row] = await tx`SELECT b.*,p.branch_id parent_id,p.world_id,p.head_seq,p.lineage_path,p.ancestry,p.fork_turn_seq,p.base_snapshot_id
+      FROM v4_branch b LEFT JOIN v4_branch parent ON parent.id=b.parent
+      LEFT JOIN pg_temp.rpe_branch p ON p.branch_id=parent.target
+      WHERE b.target IS NULL AND (b.parent IS NULL OR p.branch_id IS NOT NULL) ORDER BY b.id LIMIT 1`;
     if (!row) break;
-    const d = row.doc, world = row.world ?? row.world_id ?? "chat:"+row.id;
+    // API ch. 2. The wire uses a short label but every durable branch key
+    // starts with its world. Keep the original chat id for v4 lookups only.
+    const d = row.doc, world = row.world ?? row.world_id ?? uuid("world",row.id);
+    const branch = row.id.startsWith(world+":") ? row.id : world+":"+row.id;
     if (row.parent && row.world_id!==world) throw new Error("Cross-world branch parent");
     const [w] = await tx`SELECT meta FROM v4_world WHERE id=${world} LIMIT 1`;
     const meta = w?.meta ?? {}, revision = d.revision ?? meta.head;
     const doc = await worldDoc(tx,world,revision,meta);
-    const title = meta.name ?? meta.title ?? doc.name ?? d.name ?? world;
+    const title = meta.name ?? meta.title ?? doc.name ?? d.name ?? row.world ?? row.world_id ?? "chat:"+row.id;
     const created = Number(d.created ?? meta.created ?? 0), profile = {master:0.5};
     if (!(await tx`SELECT 1 FROM pg_temp.rpe_world WHERE world_id=${world} LIMIT 1`).length) {
       await put(tx,"world",{world_id:world,title,forged_sovereignty:profile,default_sovereignty:profile,
@@ -177,7 +181,8 @@ export async function mapV4(tx: Tx, sample: () => void) {
       await put(tx,"world_opening",{world_id:world,opening_id:"default",label:title,mode_preset:"play",
         prose_template:doc.opening?.prose ?? meta.prose_template ?? "",initial_place_id:doc.opening?.place});
     }
-    const path: Doc[] = parse(d.path ?? []);
+    const savedPath = jsonOrText(d.path);
+    const path: Doc[] = Array.isArray(savedPath) ? savedPath : [];
     const [inherited] = await tx`SELECT max((d->>'depth')::bigint+1) AS seq FROM v4_input WHERE t='turn'
       AND ((b=${row.parent} AND d->>'message'=${d.source_message ?? null}) OR
         (b<>${row.id} AND d->>'id'=ANY(${path.map(p => p.turn).filter(Boolean)}::text[])))`;
@@ -191,14 +196,24 @@ export async function mapV4(tx: Tx, sample: () => void) {
     const [scene] = await tx`SELECT rid FROM v4_input WHERE t='store_proj_mark' AND b=${row.id}
       AND d->>'node'=${node} AND d->>'scene' IN ('1','true') LIMIT 1`;
     const reality = scene?.rid ?? d.active_reality_id ?? "r1";
-    const c: Scope = {tx,sample,world,branch:row.id,seq,node,reality,clock:0,created};
-    const lineage = (row.lineage_path ? row.lineage_path+"." : "")+"b"+Buffer.from(row.id).toString("hex");
-    const ancestry = row.parent ? [...row.ancestry,{branchId:row.parent,fromSeq:Number(row.fork_turn_seq ?? 0),maxSeq:fork}]
+    const c: Scope = {tx,sample,world,sourceBranch:row.id,branch,seq,node,reality,clock:0,created};
+    const lineage = (row.lineage_path ? row.lineage_path+"." : "")+"b"+Buffer.from(branch).toString("hex");
+    const ancestry = row.parent ? [...row.ancestry,{branchId:row.parent_id,fromSeq:Number(row.fork_turn_seq ?? 0),maxSeq:fork}]
       .filter(s => s.fromSeq<=fork!).map(s => ({...s,maxSeq:Math.min(s.maxSeq,fork!)})) : [];
-    await put(tx,"branch",{world_id:world,branch_id:row.id,parent_branch_id:row.parent,fork_turn_seq:fork,
+    await put(tx,"branch",{world_id:world,branch_id:branch,parent_branch_id:row.parent_id,fork_turn_seq:fork,
       lineage_path:lineage,ancestry,base_snapshot_id:row.base_snapshot_id,disposition:d.deleted ? "archived":"live",
       label:d.label ?? d.name ?? row.id,head_seq:seq,active_reality_id:reality,sovereignty_profile:profile,
       rph_session_id:d.rph_session_id ?? uuid("session",world,row.id),created_at:created,updated_at:created});
+    // v4 files carry no seat grants. Preserve the filename in the owner's
+    // gallery on each root. Forks inherit the attachment at the opening cut.
+    if (!row.parent) for await (const {d:file} of rows(tx,tx`t IN ('world_file','world_part')
+      AND d->>'world'=${world} AND d->>'byte_size' IS NOT NULL`,sample)) {
+      const id = uuid("media",world,branch,file.file,file.sha256);
+      await tx`INSERT INTO pg_temp.rpe_media_binding
+        (binding_id,world_id,branch_id,media_sha256,target_kind,target_id,membrane_visibility,created_at_turn_seq)
+        VALUES(${id},${world},${branch},${file.sha256},'chat_attachment',${file.file},'{}',0)
+        ON CONFLICT(binding_id) DO NOTHING`;
+    }
     await chronicle(c,path);
     await realities(c,revision,doc);
     await tx`WITH RECURSIVE located AS (
@@ -212,8 +227,8 @@ export async function mapV4(tx: Tx, sample: () => void) {
     await cast(c);
     if (ancestry.length>8 || (row.base_snapshot_id && (await tx`SELECT 1 FROM pg_temp.rpe_branch_snapshot
       WHERE snapshot_id=${row.base_snapshot_id} AND at_turn_seq>${fork} LIMIT 1`).length)) await checkpoint(c);
-    await tx`UPDATE v4_branch SET done=true WHERE id=${row.id}`;
+    await tx`UPDATE v4_branch SET target=${branch} WHERE id=${row.id}`;
     sample();
   }
-  if ((await tx`SELECT 1 FROM v4_branch WHERE NOT done LIMIT 1`).length) throw new Error("Missing or cyclic branch parent");
+  if ((await tx`SELECT 1 FROM v4_branch WHERE target IS NULL LIMIT 1`).length) throw new Error("Missing or cyclic branch parent");
 }

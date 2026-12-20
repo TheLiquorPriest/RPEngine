@@ -128,10 +128,6 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
 
 export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owner"]>,authenticate:(req:Request)=>Promise<{viewer:Viewer}>) {
   const {sql,connectionUrl}=daemon.pg;
-  await sql`create table if not exists rpe_v5.rpe_mcp_grant(
-    grant_id uuid primary key,token_sha256 text not null unique,world_id text not null,branch_id text not null,
-    seat_role text not null,seat_id text,write_policy text not null,label text not null,created_at bigint not null,revoked_at bigint,
-    foreign key (world_id,branch_id) references rpe_v5.rpe_branch(world_id,branch_id) on delete cascade)`;
   let handler:ReturnType<typeof createMcpHttpHandler>|undefined;
   const timers=new TrackedTimerRegistry();
   const streams=new Set<{branch:string;principal:string;id:string;send:()=>void;close:()=>void}>();

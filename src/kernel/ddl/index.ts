@@ -17,7 +17,7 @@ export const RPE_V5_CORE_TABLES = [
   "rpe_portal", "rpe_place_floor_plan", "rpe_wiki_collection",
   "rpe_wiki_template", "rpe_branch_module", "rpe_canon_proposal",
   "rpe_story_horizon", "rpe_wiki_activation_state",
-  "rpe_blueprint_mount", "rpe_migration_report",
+  "rpe_blueprint_mount", "rpe_migration_report", "rpe_mcp_grant",
 ] as const;
 
 const ddl = `
@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_receipt (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rpe_receipt_branch_turn_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, turn_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_receipt_branch_op_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, op_kind);
 CREATE INDEX IF NOT EXISTS rpe_receipt_entities_gin ON rpe_v5.rpe_kernel_receipt USING GIN (target_entity_ids);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_rev (
@@ -316,6 +317,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
   started_at BIGINT NOT NULL,
   completed_at BIGINT
 );
+CREATE INDEX IF NOT EXISTS rpe_migration_latest ON rpe_v5.rpe_migration_report (schema_pointer_flipped DESC, started_at DESC, migration_id DESC);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_component (
   world_id TEXT NOT NULL,
@@ -469,6 +471,20 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_archetype (
   default_components JSONB NOT NULL,
   competence_tags TEXT[] NOT NULL DEFAULT '{}',
   PRIMARY KEY (world_id, branch_id, blueprint_id, archetype_id)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_mcp_grant (
+  grant_id UUID PRIMARY KEY,
+  token_sha256 TEXT NOT NULL UNIQUE,
+  world_id TEXT NOT NULL,
+  branch_id TEXT NOT NULL,
+  seat_role TEXT NOT NULL,
+  seat_id TEXT,
+  write_policy TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  revoked_at BIGINT,
+  FOREIGN KEY (world_id, branch_id) REFERENCES rpe_v5.rpe_branch(world_id, branch_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_pending_external_request (
