@@ -3,7 +3,6 @@
 import { Database } from "bun:sqlite";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { jsonOrText } from "./staging";
 
 export async function configuredLumiverse(dataDir?: string) {
@@ -52,47 +51,50 @@ export class SourceUnavailable extends Error {
   constructor() { super("Lumiverse history was unavailable or changed while being read. Will retry on a later boot."); }
 }
 
-async function stamp(path: string) {
-  const files = await Promise.all(["","-wal","-journal"].map(async suffix => {
-    try {
-      const s = await stat(path+suffix,{bigint:true});
-      if (!s.isFile() || (suffix==="-journal" && s.size)) throw new SourceUnavailable();
-      return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(":");
-    } catch (error) {
-      if (suffix && (error as NodeJS.ErrnoException).code==="ENOENT") return "";
-      throw new SourceUnavailable();
-    }
-  }));
-  return files;
+async function sourceFile(path: string) {
+  const file = await stat(path,{bigint:true});
+  if (!file.isFile()) throw new SourceUnavailable();
+  try {
+    if ((await stat(path+"-journal")).size>0) throw new SourceUnavailable();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw new SourceUnavailable();
+  }
+  return file;
+}
+
+function closeSource(db: Database) {
+  try { db.run("ROLLBACK"); } catch { /* BEGIN may have failed. */ }
+  db.close();
 }
 
 async function openSource(path: string, queries: string[]) {
   let db: Database|undefined;
   try {
     path = await realpath(path);
-    const before = await stamp(path);
-    // Do not let SQLite create a missing WAL on a writable directory.
-    const header = await Bun.file(path).slice(0,20).bytes();
-    if (header[18]===2 && !before[1]) throw new SourceUnavailable();
-    // unix-none implements no file locks. SQLite's connection-local exclusive
-    // mode on this VFS keeps the WAL index in heap instead of mapping -shm.
-    // Check the source stamp before accepting this lock-free snapshot.
-    db = new Database(pathToFileURL(path).href+"?mode=ro&vfs=unix-none",{readonly:true});
-    db.run("PRAGMA locking_mode=EXCLUSIVE");
+    const before = await sourceFile(path);
+    db = new Database(path,{readonly:true});
+    db.run("PRAGMA busy_timeout=5000");
     db.run("PRAGMA query_only=ON");
     if (db.query<{query_only:number},[]>("PRAGMA query_only").get()?.query_only!==1) throw new SourceUnavailable();
     db.run("BEGIN");
+    // BEGIN is deferred. Pin the read mark before the first chat or metadata
+    // lookup, so later commits can extend the WAL without changing our view.
+    const probe = db.query("SELECT 1 FROM sqlite_schema LIMIT 1");
+    probe.get();
     for (const query of queries) db.query(query);
     return {
       db,
       async verify() {
-        const after = await stamp(path);
-        if (after.some((s,i) => s!==before[i])) throw new SourceUnavailable();
+        try {
+          const after = await sourceFile(path);
+          if (before.dev!==after.dev || before.ino!==after.ino) throw new SourceUnavailable();
+          probe.get();
+        } catch { throw new SourceUnavailable(); }
       },
-      [Symbol.dispose]() { this.db.close(); },
+      [Symbol.dispose]() { closeSource(this.db); },
     };
   } catch {
-    db?.close();
+    if (db) closeSource(db);
     console.warn(new SourceUnavailable().message);
   }
 }

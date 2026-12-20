@@ -1,20 +1,62 @@
-// CORE §13.1. Use SQLite's immutable URI in addition to a read-only handle.
-// Never recover a journal, create a shared-memory file, or ignore uncheckpointed data.
-import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { stat } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+// CORE §13.1. Stream one SQLite snapshot, including uncheckpointed WAL frames.
+// The old PG import receipt identifies the main file alone.
+import { constants, Database, type SQLQueryBindings } from "bun:sqlite";
+import { realpath, stat } from "node:fs/promises";
 import { budget, hashFile, ident, jsonOrText, recognized, sha, startInput, type TableDigest, type InputLedger, type Doc, type Tx } from "./staging";
 import type { MigrationMedia } from "./media";
 
-export async function fileHash(path: string, sample: () => void) {
-  for (const suffix of ["-wal","-journal"]) {
-    try {
-      if ((await stat(path+suffix)).size) throw new Error("SQLite source has an outstanding journal");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
+async function sidecarSize(path: string) {
+  try { return (await stat(path)).size; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+}
+
+export async function fileHash(path: string, sample: () => void) {
+  if (await sidecarSize(path+"-journal")) throw new Error("SQLite source has an outstanding journal");
   return hashFile(path,sample);
+}
+
+function closeSnapshot(db: Database) {
+  try { db.run("ROLLBACK"); } catch { /* BEGIN may have failed. */ }
+  db.close();
+}
+
+function snapshot(path: string, temporaryIndex: boolean) {
+  const db = temporaryIndex
+    ? new Database(path,{readwrite:true,create:false,safeIntegers:true})
+    : new Database(path,{readonly:true,safeIntegers:true});
+  try {
+    db.run("PRAGMA busy_timeout=5000");
+    db.run("PRAGMA query_only=ON");
+    // Bun returns integer pragma values as bigint with safeIntegers enabled.
+    if (Number(db.query<{query_only:bigint},[]>("PRAGMA query_only").get()?.query_only)!==1)
+      throw new Error("SQLite source is not query-only");
+    if (temporaryIndex) {
+      db.run("PRAGMA wal_autocheckpoint=0");
+      if (db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL,new Int32Array([0,0]))!==0)
+        throw new Error("Cannot disable persistent WAL for SQLite source");
+    }
+    db.run("BEGIN");
+    db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+    return { db, [Symbol.dispose]() { closeSnapshot(db); } };
+  } catch (error) {
+    closeSnapshot(db);
+    throw error;
+  }
+}
+
+async function openSnapshot(path: string, walSize?: number) {
+  try { return snapshot(path,false); }
+  catch (error) {
+    // Some VFSes need a writable handle to initialize an empty WAL index.
+    // Never allow such a handle to recover a journal or checkpoint live frames.
+    if ((error as NodeJS.ErrnoException).code!=="SQLITE_CANTOPEN" || walSize ||
+        (await Bun.file(path).slice(0,20).bytes())[18]!==2 ||
+        await sidecarSize(path+"-journal") || await sidecarSize(path+"-wal") ||
+        await sidecarSize(path+"-shm")!==undefined) throw error;
+    return snapshot(path,true);
+  }
 }
 
 function clean(value: any, key: string): any {
@@ -57,10 +99,22 @@ async function importedTables(tx: Tx, digest: string) {
 
 export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], sample: () => void,
   media: MigrationMedia, combined: boolean) {
+  path = await realpath(path);
   const before = await fileHash(path,sample);
   const imported = combined && await importedTables(tx,before);
-  using db = new Database(pathToFileURL(path).href+"?mode=ro&immutable=1",{ readonly:true, safeIntegers:true });
-  db.run("PRAGMA query_only=ON");
+  const wal = path+"-wal", walSize = await sidecarSize(wal);
+  const walBefore = walSize===undefined ? undefined : await hashFile(wal,sample);
+  {
+    using source = await openSnapshot(path,walSize);
+    await readTables(source.db,tx,digests,sample,media,imported);
+  }
+  if (walBefore===undefined ? await sidecarSize(wal) : walBefore!==await hashFile(wal,sample))
+    throw new Error("SQLite WAL changed during migration");
+  return before;
+}
+
+async function readTables(db: Database, tx: Tx, digests: TableDigest[], sample: () => void,
+  media: MigrationMedia, imported: Record<string,number>|undefined|false) {
   let last = "", found = 0;
   for (;;) {
     const tables = db.query<{name:string},[string]>(
@@ -133,5 +187,4 @@ export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], s
     if (tables.length < 200) break;
   }
   if (!found) throw new Error("No v4 tables found in SQLite");
-  return before;
 }

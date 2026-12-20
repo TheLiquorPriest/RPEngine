@@ -25,6 +25,7 @@ import { hybridSearch, indexSearchChunk } from "../../src/wiki/search";
 import { listTier1Slots, memoryTimeline } from "../../src/minds/tiers";
 import { readChronicleWindow } from "../../src/pipeline/situations";
 import { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../src/kernel/migrate";
+import { LumiverseReader, SourceUnavailable } from "../../src/kernel/migrate/lumiverse-reader";
 
 afterAll(closeV5TestPgCluster);
 type Sql = Awaited<ReturnType<typeof openV5TestDb>>["sql"];
@@ -764,7 +765,8 @@ test("Lumiverse prose, speakers, player actions and all swipes survive cutover a
         head_seq=CASE WHEN branch_id='island:b2' THEN 0 ELSE 2 END`).simple();
     using live = new Database(path);
     live.exec("PRAGMA journal_mode=WAL; UPDATE chats SET name='Watch at dusk' WHERE id='b1'");
-    const fingerprints = () => Promise.all(["","-wal","-shm"].map(digest));
+    // POSIX readers register their snapshot in the shared-memory WAL index.
+    const fingerprints = () => Promise.all(["","-wal"].map(digest));
     const sourceHashes = await fingerprints();
     await using app = await start();
     await verify("Watch at dusk");
@@ -775,6 +777,92 @@ test("Lumiverse prose, speakers, player actions and all swipes survive cutover a
     await verify("Watch at dusk");
     expect(await fingerprints()).toEqual(sourceHashes);
   } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("SQLite constructors across src use filesystem paths on Linux",async () => {
+  const root = join(import.meta.dir,"../../src"), hits: string[] = [];
+  for await (const file of new Bun.Glob("**/*.{ts,tsx,js,jsx,mts,mjs,cts,cjs}").scan({cwd:root,dot:true})) {
+    if (/\bnew\s+Database\s*\([^)]*(?:pathToFileURL|file:)/.test(await Bun.file(join(root,file)).text())) hits.push(file);
+  }
+  expect(hits).toEqual([]);
+});
+
+test("Lumiverse pins the snapshot before the first chat lookup and rejects a rollback journal",async () => {
+  const root = await mkdtemp(join(tmpdir(),"wal-snapshot-")), path = join(root,"story #1.db");
+  try {
+    using live = new Database(path,{create:true});
+    live.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE chats(id TEXT PRIMARY KEY,name TEXT,updated_at INTEGER);
+      INSERT INTO chats VALUES ('dock','Dusk',1);
+      CREATE TABLE messages(id,chat_id,index_in_chat,is_user,content,swipes,swipe_id,send_date,swipe_dates);
+      INSERT INTO messages VALUES ('open','dock',0,0,'Good evening.',NULL,0,1,NULL)`);
+    {
+      using reader = await LumiverseReader.open(path);
+      live.exec("UPDATE chats SET name='Dawn'; UPDATE messages SET content='Good morning.'");
+      expect(reader!.chat("dock")?.name).toBe("Dusk");
+      expect([...reader!.messages("dock")].map(m=>m.text)).toEqual(["Good evening."]);
+      await reader!.verify();
+      await writeFile(path+"-journal","outstanding");
+      await expect(reader!.verify()).rejects.toBeInstanceOf(SourceUnavailable);
+      await rm(path+"-journal");
+    }
+    expect(live.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({busy:0});
+    using fresh = await LumiverseReader.open(path);
+    expect(fresh!.chat("dock")?.name).toBe("Dawn");
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("combined migration reads uncheckpointed turns while live Lumiverse keeps committing",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db, root = await mkdtemp(join(tmpdir(),"live-wal-"));
+  const sqlitePath = join(root,"rpe.db"), lumiverseSqlitePath = join(root,"lumiverse.db");
+  const fingerprints = () => Promise.all(["","-wal"].map(async s => hash(await Bun.file(sqlitePath+s).bytes())));
+  try {
+    await sql.unsafe(`CREATE TABLE public.world(id text PRIMARY KEY,name text);
+      INSERT INTO public.world VALUES ('island','Island');
+      CREATE TABLE public.chat(id text PRIMARY KEY,world text);
+      INSERT INTO public.chat VALUES ('b1','island');
+      CREATE TABLE public.turn(id text PRIMARY KEY,chat text,depth int,kind text,message text,intent text);
+      INSERT INTO public.turn VALUES ('first','b1',0,'reply','msg1','Private intent one')`).simple();
+    using legacy = new Database(sqlitePath,{create:true});
+    legacy.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+      CREATE TABLE turn(id text PRIMARY KEY,chat text,depth int,kind text,message text,intent text);
+      PRAGMA wal_checkpoint(TRUNCATE);
+      INSERT INTO turn VALUES ('second','b1',1,'reply','msg2','Private intent two')`);
+    expect((await stat(sqlitePath+"-wal")).size).toBeGreaterThan(32);
+    const before = await fingerprints();
+    using live = new Database(lumiverseSqlitePath,{create:true});
+    live.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+      CREATE TABLE chats(id TEXT PRIMARY KEY,name TEXT,updated_at INT);
+      INSERT INTO chats VALUES ('b1','Lantern Watch',1700000010);
+      CREATE TABLE messages(id TEXT PRIMARY KEY,chat_id,index_in_chat,is_user,content,swipes,swipe_id,send_date,swipe_dates);
+      INSERT INTO messages VALUES
+        ('open','b1',0,0,'The bell rings.',NULL,0,1,NULL),
+        ('u1','b1',1,1,'I wave.',NULL,0,2,NULL),
+        ('msg1','b1',2,0,'A nod.','["A smile.","A nod."]',1,3,NULL),
+        ('u2','b1',3,1,'I wait.',NULL,0,4,NULL),
+        ('msg2','b1',4,0,'Dusk.','["Dusk.","Night."]',0,5,NULL)`);
+    let writes = 0;
+    const timer = setInterval(() => live.run("INSERT INTO chats VALUES (?,'Live',?)",["other-"+(++writes),Date.now()]),2);
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,sourceKind:"combined",sqlitePath,
+      lumiverseSqlitePath}).finally(() => clearInterval(timer));
+    expect(report).toMatchObject({status:"completed",schemaPointerFlipped:true,errorMessage:null,sourceKind:"combined",
+      summary:{turns:2,sourceUntouched:true,sqliteSha256:before[0]}});
+    expect(await fingerprints()).toEqual(before);
+    expect(live.query("SELECT count(*) AS n FROM chats WHERE id LIKE 'other-%'").get()).toEqual({n:writes});
+    expect(live.query("SELECT 1 FROM chats WHERE updated_at>? AND updated_at<? LIMIT 1")
+      .get(report.startedAt,report.completedAt)).toBeTruthy();
+    expect((await sql`SELECT label FROM rpe_v5.rpe_branch`).map(b=>b.label)).toEqual(["Lantern Watch"]);
+    const page = await readChronicleWindow(sql,{...key,afterTurnSeq:0});
+    expect(page.items.map(t=>t.beats.map(b=>b.proseLiteral))).toEqual([
+      ["The bell rings.","I wave.","A nod."],["I wait.","Dusk."]]);
+    const beats = await sql`SELECT part_name,prose_literal,player_input_raw FROM rpe_v5.rpe_chronicle_beat
+      JOIN rpe_v5.rpe_chronicle_turn USING(world_id,branch_id,turn_seq) ORDER BY turn_seq,prose_literal`;
+    expect(beats.filter(b=>b.part_name==="reply").map(b=>b.prose_literal)).toEqual(["A nod.","A smile.","Dusk.","Night."]);
+    expect(beats.filter(b=>b.part_name==="player-action").map(b=>b.prose_literal)).toEqual(["I wave.","I wave.","I wait.","I wait."]);
+    expect(JSON.stringify(beats)).not.toContain("Private intent");
+  } finally { await rm(root,{recursive:true,force:true}); }
 },30_000);
 
 test("absent messages retry from SQLite legacy intent and let the selected Lumiverse swipe win",async () => {
