@@ -65,6 +65,7 @@ export function spindleClient(ctx: SpindleContext) {
   }
   return {
     read: (pairing?: Pairing) => send<Snapshot>(pairing ? "pair" : "read", { pairing }),
+    update: () => send<string>("update"),
     ask: (question: string, turn: number, link: string) => send<Answer>("ask", { question, turn, link }),
     toggle: (open: boolean) => send<void>(open ? "close" : "open"),
     close: () => lifetime.abort(),
@@ -73,7 +74,7 @@ export function spindleClient(ctx: SpindleContext) {
 
 export interface FeedState {
   snapshot?: Snapshot;
-  status: "connecting" | "direct" | "offline" | "pair";
+  status: "connecting" | "direct" | "offline" | "pair" | "skew";
   rejected?: boolean;
 }
 export function hudFeed(client: Companion, initial?: Snapshot) {
@@ -99,7 +100,10 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
       clearTimeout(grace);
       publish({ status: "direct", snapshot });
     }, error => {
-      if (error?.message === "pair" || input) {
+      if (error?.message === "skew") {
+        clearTimeout(grace);
+        publish({ status: "skew" });
+      } else if (error?.message === "pair" || input) {
         clearTimeout(grace);
         publish({ status: "pair", rejected: !!input });
       }
@@ -136,7 +140,8 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
       window.removeEventListener("pageshow", wake);
     };
   }
-  return { current: () => state, refresh, subscribe, ask: client.ask.bind(client) };
+  return { current: () => state, refresh, subscribe, ask: client.ask.bind(client),
+    update: () => client.update?.() ?? Promise.reject(Error("unavailable")) };
 }
 export type HudFeed = ReturnType<typeof hudFeed>;
 export function useFeed(feed: HudFeed, visible = true) {

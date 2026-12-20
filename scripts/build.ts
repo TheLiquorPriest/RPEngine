@@ -113,7 +113,7 @@ function revision(...args: string[]) {
   return git.stdout.toString().trim();
 }
 
-async function bundle(entry: string, outdir: string, name: string, id: string) {
+async function bundle(entry: string, outdir: string, name: string, id: string, statedHash?: string) {
   const executable = entry === MAIN || entry === CLI;
   const beside = executable ? "./" : "../";
   const result = await Bun.build({
@@ -126,6 +126,7 @@ async function bundle(entry: string, outdir: string, name: string, id: string) {
     jsx: { runtime: "automatic", importSource: "preact", development: false },
     define: {
       "process.env.LRE_BUILD_ID": JSON.stringify(id),
+      ...(statedHash && { "process.env.RPE_STATED_HASH": JSON.stringify(statedHash) }),
       "process.env.RPH_GUIDANCE_DIR": JSON.stringify(beside + "guidance-harness/"),
     },
     ...(entry === STUDIO
@@ -163,19 +164,37 @@ export async function bundleServer(out: string, id: string) {
   }
 }
 
-async function assemble(out: string, id: string, pages: boolean) {
+export async function assemble(out: string, id: string, pages: boolean, identity?: Awaited<ReturnType<typeof packageIdentity>>) {
   await bundleServer(out, id);
   for (const [from, to] of [
     [join(ROOT, "guidance"), "guidance"], [join(HARNESS, "guidance"), "guidance-harness"],
     [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
-  ]) await cp(from, join(out, to), { recursive: true });
+  ]) await cp(from, join(out, to), { recursive: true, filter: path => !path.endsWith(sep + ".DS_Store") });
   if (pages) {
-    for (const name of ["backend","frontend","widget"]) {
-      await bundle("src/studio/hud/" + name + (name === "backend" ? ".ts" : ".tsx"), out, name + ".js", id);
-    }
     await bundle(STUDIO, join(out, "ui"), "index.html", id);
     await copyFile(join(ROOT,"src/studio/manifest.webmanifest"), join(out,"ui/manifest.webmanifest"));
   }
+  if (identity) stageIdentity(out, identity);
+  const statedHash = await statement(out, id);
+  if (pages) for (const name of ["backend", "frontend", "widget"]) {
+    await bundle("src/studio/hud/" + name + (name === "backend" ? ".ts" : ".tsx"), out, name + ".js", id, statedHash);
+  }
+}
+
+// CORE §13.3. The installed updater copies exactly these roots. Include the
+// staged identity, but keep the extension that announces the digest outside it.
+async function statement(out: string, build: string) {
+  const paths = ["rpe.js"];
+  for (const dir of ["guidance", "guidance-harness", "ui", "workers"]) {
+    for await (const path of new Bun.Glob("**/*").scan({ cwd: join(out, dir), dot: true, onlyFiles: true })) {
+      paths.push(dir + "/" + path.split(sep).join("/"));
+    }
+  }
+  const files: Record<string, string> = {};
+  for (const path of paths.sort()) files[path] = Bun.SHA256.hash(await readFile(join(out, path)), "hex");
+  const text = JSON.stringify({ build, schemaVersion: 50, files }, null, 2) + "\n";
+  await Bun.write(join(out, "rpe.files.json"), text);
+  return Bun.SHA256.hash(text, "hex");
 }
 
 // Ordinary rename cannot replace a nonempty directory. Lift the completed tree
@@ -217,8 +236,7 @@ async function main(args: string[]) {
   try {
     const out = join(STAGE, "output");
     const pages = !args.includes("--no-pages");
-    await assemble(out, id, pages);
-    if (identity) stageIdentity(out, identity);
+    await assemble(out, id, pages, identity);
     const hits = scanRuntimeStage(out, pages);
     if (hits.length) throw new Error(hits.map(hit => hit.what + " near " + hit.near).join("\n"));
     await mkdir(join(ROOT, ".scratch"), { recursive: true });

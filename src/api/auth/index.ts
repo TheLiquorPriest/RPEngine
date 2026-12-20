@@ -57,7 +57,7 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
 
 const signin = compile(obj({ ownerKey: opt(str()), key: opt(str()), deviceLabel: opt(label) }));
 const invite = compile(obj({ seatId: id, label, expiresInHours: opt(num({ exclusiveMinimum: 0, maximum: 24 * 3650 })) }));
-const pair = compile(obj({ worldId: id, branchId: id, seatId: opt(id), registrationSecret: opt(str()) }));
+const pair = compile(obj({ worldId: opt(str()), branchId: opt(str()), seatId: opt(id), registrationSecret: opt(str()) }));
 const none = compile(empty);
 const device = compile(obj({ deviceLabel: opt(label) }));
 
@@ -167,9 +167,16 @@ export function authentication(sql: Sql, secret: string, disconnect: (scope: Par
       if (input.registrationSecret !== undefined) {
         if (!await accepts(input.registrationSecret)) required();
       } else authorizeRequest((await authenticate(req)).viewer, "owner", {}, input);
-      const b = branchKey(input.worldId, input.branchId);
-      one(await sql`select 1 from rpe_v5.rpe_branch where world_id=${input.worldId} and branch_id=${b} and disposition='live'`);
-      return issue(url, "hud_companion", "Companion", { world_id: input.worldId, branch_id: b, seat_id: input.seatId });
+      const {worldId,branchId} = input;
+      if (!worldId && !branchId && input.registrationSecret) {
+        const live = one(await sql<{world_id:string;branch_id:string}[]>`select world_id,branch_id from rpe_v5.rpe_branch
+          where disposition='live' order by updated_at desc,branch_id asc limit 1`);
+        return issue(url, "hud_companion", "Companion", { ...live, seat_id: input.seatId });
+      }
+      if (!checkId(worldId) || !checkId(branchId)) invalid();
+      const b = branchKey(worldId, branchId);
+      one(await sql`select 1 from rpe_v5.rpe_branch where world_id=${worldId} and branch_id=${b} and disposition='live'`);
+      return issue(url, "hud_companion", "Companion", { world_id: worldId, branch_id: b, seat_id: input.seatId });
     }
     const { viewer, csrfToken } = await authenticate(req);
     if (!mint && !none.check(input)) invalid();

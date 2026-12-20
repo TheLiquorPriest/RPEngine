@@ -9,6 +9,8 @@ const kind=oneOf(["api_key","oauth","openai_compatible","bedrock","antigravity_a
 const rate=opt(num({minimum:0}));
 export const pricing=obj({input:rate,output:rate,cacheRead:rate,cacheWrite:rate});
 const fields={modelId:opt(label),baseUrl:opt(label),pricing:opt(pricing),prices:opt(map(pricing)),
+  api:opt(oneOf(["openai-completions","openai-responses","anthropic-messages"])),effort:opt(id),
+  limits:opt(map(obj({contextWindow:rate,maxTokens:rate,supportsImages:opt(bool())}))),
   replyFormat:opt(oneOf(["streaming_tags","two_step"])),audioMode:opt(oneOf(["default","sent","off"])),
   harnessVersion:opt(label),binaryPath:opt(label)};
 const credentials={apiKey:opt(str({minLength:1})),env:opt(map(str()))};

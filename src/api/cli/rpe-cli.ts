@@ -16,7 +16,7 @@ export interface RpeCliDeps extends CliIo {
   up?: Service<Lifecycle>;
   down?: Service<Lifecycle>;
   status?: Service<{}>;
-  check?: Service<{}>;
+  check?: Service<{into?:string;within?:number}>;
   backup?: Service<{out:string}>;
   restore?: Service<{file:string}>;
   update?: Service<{channel?:"alpha"|"beta"|"release"; check:boolean}>;
@@ -26,7 +26,7 @@ const help = [
   "Usage: rpe <command> [--data <folder>]",
   "  serve [--host <host>] [--port <n>] [--ui-dir <dir>] [--monitor]",
   "  up [--systemd] [--port <n>] | down [--systemd]",
-  "  status [--json] | check [--json]",
+  "  status [--json] | check [--json] [--into <dir>] [--within <sec>]",
   "  key [create | list | revoke <id>]",
   "  allow [<capability> [fingerprint] | --list | --recovery]",
   "  deny <capability> | switches",
@@ -42,7 +42,7 @@ function parse(argv: string[]) {
   const [cmd,...rest] = argv;
   const options: Record<string,[string[],string[]]> = {
     serve: [["port","host","ui-dir"],["monitor"]], up: [["port"],["systemd"]], down: [[],["systemd"]],
-    status: [[],["json"]], check: [[],["json"]], key: [[],[]], allow: [[],["list","recovery"]],
+    status: [[],["json"]], check: [["into","within"],["json"]], key: [[],[]], allow: [[],["list","recovery"]],
     deny: [[],[]], switches: [[],[]], backup: [["out"],[]], restore: [[],[]],
     update: [["channel"],["check"]], connection: [[],[]], migrate: [[],[]],
   };
@@ -54,6 +54,7 @@ function parse(argv: string[]) {
   if ((cmd==="allow" || cmd==="deny") && action &&
     !["code-mode","mcp-command","acp-local-app","web-search","recovery"].includes(action)) throw new Usage(help);
   if (value.port && (!/^\d+$/.test(value.port) || Number(value.port) > 65535)) throw new Usage(help);
+  if (value.within && (!/^[1-9]\d*$/.test(value.within) || !Number.isSafeInteger(Number(value.within)*1000))) throw new Usage(help);
   if (channel && channel !== "alpha" && channel !== "beta" && channel !== "release") throw new Usage(help);
   if (args.some(s => !s.trim())) throw new Usage(help);
   function validArguments() {
@@ -82,7 +83,7 @@ async function run(argv:string[], deps:RpeCliDeps) {
   const {cmd,args,has,value,channel} = parse(argv);
   const dataDir = data(value.data);
   const [action,id] = args;
-  const databaseUrl = deps.databaseUrl ?? env.RPH_DATABASE_URL ?? env.DATABASE_URL;
+  const databaseUrl = deps.databaseUrl ?? env.RPE_DATABASE_URL ?? env.RPH_DATABASE_URL ?? env.DATABASE_URL;
   const config: Lifecycle = {dataDir, databaseUrl, port:value.port ? Number(value.port) : undefined,
     host:value.host, uiDir:value["ui-dir"], monitor:has("monitor"),systemd:has("systemd")};
   async function http() {
@@ -105,7 +106,10 @@ async function run(argv:string[], deps:RpeCliDeps) {
       case "up": return (deps.up ?? up)(config);
       case "down": return (deps.down ?? down)(config);
       case "status": return deps.status ? deps.status({dataDir}) : status();
-      case "check": return deps.check ? deps.check({dataDir}) : checkInstallation(dataDir,databaseUrl,deps.workerDigests);
+      case "check": {
+        const options = {into:value.into,within:value.within ? Number(value.within) : undefined};
+        return deps.check ? deps.check({dataDir,...options}) : checkInstallation(dataDir,databaseUrl,deps.workerDigests,options);
+      }
       case "key": return changeKeys(dataDir,action,id);
       case "allow": case "deny": case "switches": return consent(dataDir,cmd,has("recovery") ? "recovery" : action,id);
       case "migrate": return { message:"RPE automatically migrates to rpe_v5 on boot.",

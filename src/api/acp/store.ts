@@ -29,7 +29,7 @@ export async function ensureAcpSchema(sql:Sql) {
 }
 
 type Secret = { credential?:Credential; deviceId?:string };
-type Document = {
+type SecretsDocument = Record<string,unknown> & {
   connections?:Record<string,Secret>;
   mcpServers?:Record<string,McpConnection>;
 };
@@ -48,26 +48,30 @@ async function readPrivate<T>(path:string):Promise<T|undefined> {
   finally { await file.close(); }
 }
 export function readSecrets(c:Context) {
-  return readPrivate<Document>(join(c.owner!.dataDir,"secrets.json"));
+  return readPrivate<SecretsDocument>(join(c.owner!.dataDir,"secrets.json"));
 }
-export async function updateSecrets<T>(c:Context,fn:(d:Document,tx:TransactionSql)=>Promise<T>) {
-  const path=join(c.owner!.dataDir,"secrets.json");
+export function updateSecrets<T>(c:Context,fn:(d:SecretsDocument,tx:TransactionSql)=>Promise<T>) {
+  return c.sql.begin(tx=>editSecrets(tx,c.owner!.dataDir,doc=>fn(doc,tx)));
+}
+export async function editSecrets<T>(tx:TransactionSql,dataDir:string,fn:(d:SecretsDocument)=>Promise<T>) {
+  const path=join(dataDir,"secrets.json");
   // Also serializes token rotation with simultaneous settings edits from other owners of this database.
-  return c.sql.begin(async tx=>{
-    await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.secrets.json'))`;
-    const doc=await readSecrets(c) ?? {};
-    const result=await fn(doc,tx);
-    const temp=path+"."+key();
-    const file=await open(temp,"wx",0o600);
+  await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.secrets.json'))`;
+  const doc=await readPrivate<SecretsDocument>(path) ?? {};
+  const previous=JSON.stringify(doc);
+  const result=await fn(doc);
+  const text=JSON.stringify(doc);
+  if (previous===text) return result;
+  const temp=path+"."+key();
+  const file=await open(temp,"wx",0o600);
+  try {
     try {
-      try {
-        await file.writeFile(JSON.stringify(doc));
-        await file.sync();
-      } finally {await file.close();}
-      await rename(temp,path);
-    } finally {await rm(temp,{force:true});}
-    return result;
-  });
+      await file.writeFile(text);
+      await file.sync();
+    } finally {await file.close();}
+    await rename(temp,path);
+  } finally {await rm(temp,{force:true});}
+  return result;
 }
 export function credentials(c:Context,id:string,provider:string,revision:string):CredentialStore {
   const check=(name:string)=>{ if (name!==provider) invalid(); };

@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { int, obj, str } from "@earendil-works/pi-schema";
 import { launchChrome } from "../../scripts/proof/browser/chrome";
 import { frontendInstallScan, installScan } from "../../scripts/install-scan";
+import { assemble } from "../../scripts/build";
 import { createRpeV5Server } from "../../src/api/server";
 import { createHudClient, type Pairing } from "../../src/studio/hud/proxy";
 import { auditHumanCopy } from "../../src/studio/tokens";
@@ -16,6 +17,9 @@ import type { BlueprintBundle } from "../../src/blueprints";
 
 const root = await mkdtemp(join(tmpdir(),"companion-"));
 const dataDir = join(root,"server"), uiDir = join(root,"ui");
+const dist = join(root,"dist"), buildId = "efab2190";
+let stage:Promise<void>|undefined;
+const distribution = () => stage ??= assemble(dist,buildId,true);
 const ownerKey = crypto.randomUUID();
 const binding: Pairing = { worldId:"",branchId:"main",seatId:"pilot",registrationSecret:ownerKey };
 let server: Awaited<ReturnType<typeof createRpeV5Server>>;
@@ -73,21 +77,31 @@ afterAll(async () => {
   finally { await rm(root,{recursive:true,force:true}); }
 },20000);
 
-test("Lumiverse accepts the bundled companion worker, drawer and widget", async () => {
-  for (const entry of ["backend.ts", "frontend.tsx", "widget.tsx"]) {
-    const backend = entry === "backend.ts";
-    const build = await Bun.build({
-      entrypoints: [resolve(import.meta.dir, "../../src/studio/hud", entry)],
-      target: backend ? "bun" : "browser", ignoreDCEAnnotations: true,
-    });
-    expect(build.success, build.logs.join("\n")).toBeTrue();
-    const scan = backend ? installScan : frontendInstallScan;
-    expect(scan(await build.outputs[0].text()), entry).toEqual([]);
+test("Lumiverse accepts the companion bundles and the updater can verify every covered byte", async () => {
+  await distribution();
+  const text = await readFile(join(dist,"rpe.files.json"),"utf8");
+  const statement = JSON.parse(text);
+  expect(statement).toMatchObject({schemaVersion:50,build:buildId});
+  const paths = [];
+  for await (const name of new Bun.Glob("**/*").scan({cwd:dist,dot:true,onlyFiles:true})) {
+    if (/^(?:rpe\.js$|(?:guidance|guidance-harness|ui|workers)\/)/.test(name)) paths.push(name);
   }
-});
+  expect(Object.keys(statement.files)).toEqual(paths.sort());
+  for (const name of paths) {
+    expect(name).not.toEndWith(".DS_Store");
+    expect(statement.files[name],name).toBe(Bun.SHA256.hash(await readFile(join(dist,name)),"hex"));
+  }
+  for (const entry of ["backend.js","frontend.js","widget.js"]) {
+    const code = await readFile(join(dist,entry),"utf8");
+    if (entry==="backend.js") expect(code).toContain(Bun.SHA256.hash(text,"hex"));
+    expect((entry==="backend.js" ? installScan : frontendInstallScan)(code),entry).toEqual([]);
+  }
+},30000);
 
 test("HUD reads only the paired point of view and settled scene over HTTP",async () => {
   const {studioBase,...input} = binding;
+  await api("/hud/pair","POST",{registrationSecret:"wrong"},ownerKey,401);
+  await api("/hud/pair","POST",{registrationSecret:ownerKey,worldId:binding.worldId},ownerKey,422);
   const pair = await api("/hud/pair","POST",input);
   expect(pair.principalKind).toBe("hud_companion");
   const t = pair.token;
@@ -310,10 +324,11 @@ test("MCP carries a scoped session from initialize through tools/list and tools/
 },15000);
 
 test("the drawer and widget share the paired story in Chrome, including reload and reconnection",async () => {
+  await distribution();
+  const hash = Bun.SHA256.hash(await readFile(join(dist,"rpe.files.json")),"hex");
   const entry = resolve(import.meta.dir,"hud-browser.ts");
   const build = await Bun.build({entrypoints:[entry],target:"browser",format:"iife",files:{[entry]:`
     import {setup} from "../../src/studio/hud/frontend";
-    import {spindleBackendHelper} from "../../src/studio/hud/proxy";
     const replies = new Set(), listeners = new Set();
     window.messageIds = [];
     const tab = {open:true,tabId:"story"};
@@ -324,15 +339,52 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       listeners.forEach(callback => callback(tab));
     }
     let receive;
-    const dispose = spindleBackendHelper({
+    const reg = {base:location.origin,key:${JSON.stringify(ownerKey)},relay:"relay",connections:["story"]};
+    const manual = !window.pairing && !window.legacy;
+    window.requests = [];
+    window.register = () => receive({rpe:"register",registration:reg},"other","relay");
+    window.spindle = {
+      enclave:{async get(){return window.pairing && JSON.stringify(window.pairing);}},
+      userStorage:{
+        async getJson(path,{userId}) {return manual ? null : reg;},
+        async setJson(path,value,{userId}) {window.saved={path,userId,confirmed:value.confirmed,match:value.key===reg.key};}
+      },
       onFrontendMessage(fn) { receive = fn; return () => { receive = undefined; }; },
-      sendToFrontend(reply) { replies.forEach(fn => fn(reply)); },
+      sendToFrontend(reply,userId,scope) {
+        if (reply.rpe) window.registered={reply,userId,scope};
+        replies.forEach(fn => fn(reply));
+      },
       async cors(url,options) {
-        const response = await fetch(url,options);
+        const {pathname,origin} = new URL(url), {headers,method,body} = options;
+        if (origin!==(manual ? "http://127.0.0.1:7891" : location.origin)) throw Error("Incorrect custom port");
+        if (window.legacy) {
+          const path = pathname.slice(7), user = headers["x-rpe-user"];
+          const json = (value,status=200)=>({status,body:JSON.stringify(value)});
+          if (path.startsWith("/ext/") && (headers.authorization!=="Bearer "+reg.key || !user || method!=="POST"))
+            return json({},401);
+          window.requests.push({path,user,data:body && path.startsWith("/ext/") ? JSON.parse(body) : undefined});
+          if (path==="/ext/confirm") return json({rpe:"confirmed",user,relay:"relay"});
+          if (path==="/ext/arrived") {
+            if (user==="reader" && window.requests.filter(r=>r.path===path).length===1)
+              return json({taken:false,user,hash:JSON.parse(body).hash,retryAfterMs:1},409);
+            return json({taken:true});
+          }
+          if (path==="/status" && method==="GET") return json({name:"rpe",version:"abcde123"});
+          if (path==="/ext/start") return json({build:"abcde123",token:"page"});
+          if (path===(window.shipped ? "/update" : "/status/builds/restart") && method==="POST" && headers.authorization==="Bearer page")
+            return json({restart:"by hand"});
+          return json({},404);
+        }
+        if (pathname.endsWith("/hud/pair") && !window.pairing) {
+          const input=JSON.parse(body);
+          window.automatic = input.worldId==="" && input.branchId==="" && input.registrationSecret===reg.key;
+        }
+        const response = await fetch(manual ? url.replace(origin,location.origin) : url,options);
         return {status:response.status,body:await response.text()};
       },
       ui:{closeDrawer:() => toggle(false)}
-    },location.origin,async () => window.pairing);
+    };
+    const {teardown:dispose} = require(${JSON.stringify(join(dist,"backend.js"))});
     const unmount = setup({
       sendToBackend(msg) { window.messageIds.push(msg.id); receive(msg,"reader","browser"); },
       onBackendMessage(fn) {replies.add(fn);return () => replies.delete(fn);},
@@ -373,13 +425,15 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       const {data} = await cdp.send<{data:string}>("Page.captureScreenshot",{format:"png"},sessionId);
       await writeFile(join(process.env.RPE_HUD_SCREENSHOTS,name+".png"),Buffer.from(data,"base64"));
     }
-    async function load(reload=false, automatic=true) {
+    async function load(reload=false, automatic=true, legacy=false) {
       const {promise,resolve} = Promise.withResolvers<void>();
       const off = cdp.on("Page.loadEventFired",(_,id) => {if(id === sessionId) resolve();});
       await (reload ? send("Page.reload") : send("Page.navigate",{url:server.url+"/ui/"}));
       await promise;
       off();
-      await evaluate("window.pairing=" + JSON.stringify(automatic ? binding : null) + ";\n" + await build.outputs[0].text() + "\ntrue");
+      await evaluate("window.legacy=" + legacy + "; window.pairing=" + JSON.stringify(automatic ? binding : null) + ";\n" +
+        await build.outputs[0].text() + "\ntrue");
+      if (legacy) return until('hud.querySelector("h2")?.textContent==="Finish updating RPE"');
       if (!automatic) {
         await until('hud.querySelector("input[name=key]")');
         await screenshot("pair");
@@ -396,7 +450,8 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     const url = (await createHudClient(server.url,fetch,binding).read()).studioUrl;
     await load();
     const frame = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))";
-    for (const [width,height,deviceScaleFactor] of [[1280,800,2],[768,1024,2],[440,956,3],[356,800,2]]) {
+    const screens = [[1280,800,2],[768,1024,2],[440,956,3],[356,800,2]];
+    for (const [width,height,deviceScaleFactor] of screens) {
       await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor,mobile:false});
       await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-color-scheme",value:width===356 ? "dark" : "light"}]});
       await evaluate(frame);
@@ -450,6 +505,34 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await screenshot("offline");
     await network(false);
     await until('hud.querySelector(".direct")');
+    await load(true,false,true);
+    await until('requests.filter(r=>r.path==="/ext/arrived").length===2');
+    expect(await evaluate('requests.filter(r=>r.path==="/ext/arrived").map(r=>r.data)')).toEqual([{hash},{hash}]);
+    await evaluate("register()");
+    await until('window.registered && requests.some(r=>r.path==="/ext/arrived" && r.user==="other")');
+    expect(await evaluate("saved")).toEqual({path:"rpe/registration.json",userId:"other",confirmed:true,match:true});
+    expect(await evaluate("registered")).toEqual({reply:{rpe:"registered",missing:[],build:buildId},
+      userId:"other",scope:{frontendSessionId:"relay"}});
+    expect(await evaluate('requests.filter(r=>r.user==="other")')).toEqual([
+      {path:"/ext/confirm",user:"other",data:{relay:"relay",connections:["story"]}},
+      {path:"/ext/arrived",user:"other",data:{hash}}]);
+    for (const [width,height,deviceScaleFactor] of screens) {
+      await send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor,mobile:false});
+      await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-color-scheme",value:width===356 ? "dark" : "light"}]});
+      await evaluate(frame);
+      await screenshot("skew-"+width);
+    }
+    expect(await evaluate('hud.querySelector("button").textContent')).toBe("Update now");
+    await evaluate('hud.querySelector("button").click()');
+    await until('hud.querySelector("[role=status]")?.textContent.includes("RPE was started by hand — run rpe-restart to switch builds")');
+    expect(await evaluate("requests.slice(-2).map(r=>r.path)")).toEqual(["/ext/start","/status/builds/restart"]);
+    await screenshot("manual");
+    await evaluate('window.shipped=true; hud.querySelector("button").click()');
+    await until('requests.at(-1).path==="/update"');
+    expect(await evaluate("requests.slice(-3).map(r=>r.path)")).toEqual(["/ext/start","/status/builds/restart","/update"]);
+    await evaluate('window.legacy=false; window.dispatchEvent(new Event("online"));true');
+    await until('window.automatic && hud.querySelector(".direct") && badge.querySelector("a")');
+    expect(await evaluate('badge.querySelector("a").href')).toEqual(url);
     await evaluate("dispose()");
   } finally { await chrome.close(); }
 },30000);
