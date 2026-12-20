@@ -1,0 +1,462 @@
+// CORE §§1–2, 11, 13.2–3 and API §§2–3, 10–11. Exercise real PG 17, leases and local files.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionCatalog } from "rp-harness";
+import { KernelSupervisor } from "../../src/supervisor";
+import { createWorld } from "../../src/kernel/cow";
+import { storeMediaAsset } from "../../src/kernel/media";
+import { createBackupOp,verifyBackupOp,restoreBackupOp,listBackupsOp,storageStatusOp,storageTidyOp,
+  duplicateWorldOp,exportChronicleOp,exportWorldBundleOp,importWorldBundleOp } from "../../src/kernel/backups";
+import { openV5TestDb,closeV5TestPgCluster } from "../helpers/pg-v5";
+
+const dataDir = await mkdtemp(join(tmpdir(),"ops-"));
+const kernel = new KernelSupervisor();
+const world = { worldId:"isle",branchId:"isle:main" };
+let db:Awaited<ReturnType<typeof openV5TestDb>>,base:{connectionUrl:string;dataDir:string};
+beforeAll(async()=>{
+  db = await openV5TestDb();
+  base = { connectionUrl:db.connectionUrl,dataDir };
+  await Promise.all([ensureSystemOpsSchema(db.sql),ensureSystemOpsSchema(db.sql,db.connectionUrl)]);
+  const {sql} = db;
+  const catalog = await SessionCatalog.open(dataDir,{databaseUrl:db.connectionUrl});
+  try {
+    const session = await catalog.createSession({kind:"branch",title:"Tide",scope:world});
+    await createWorld(sql,{...world,title:"Tide & Mist",rphSessionId:session.id});
+  } finally { await catalog.close(); }
+  await sql`update rpe_v5.rpe_branch set head_seq=1 where world_id='isle'`;
+  await sql`insert into rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
+    player_input_raw,phase_b1_status,phase_b2_status,chapter_title,created_at)
+    values('isle','isle:main',1,'t','scene','{}','private','settled','settled','Landfall',1)`;
+  await sql`insert into rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+    values('isle','isle:main',1,'t','initial',18446744073709551615,'{"stateSeq":1}',1)`;
+  await sql`insert into rpe_v5.rpe_chronicle_beat(world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,world_clock_ms,prose_literal)
+    values('isle','isle:main',1,'t',0,'a','r1',0,'Dawn < September. 🌅')`;
+},30000);
+afterAll(async()=>{
+  await kernel.close();
+  await closeV5TestPgCluster();
+  await rm(dataDir,{force:true,recursive:true});
+});
+
+test("online PG snapshot, harness, media and overrides restore only after validation",async()=>{
+  const {sql} = db;
+  const file = join(dataDir,"files","notes.md"),text = "Fog.\n".repeat(50000);
+  await mkdir(join(dataDir,"files"),{recursive:true});
+  await writeFile(file,text);
+  const audio = new Uint8Array([5,7,0,255]);
+  const asset = await storeMediaAsset(sql,{dataDir,supervisor:kernel,mimeType:"audio/mpeg",bytes:audio});
+  const media = join(dataDir,"media",asset.mediaSha256);
+  const saved = await kernel.dispatch(createBackupOp,base);
+  expect(await kernel.dispatch(verifyBackupOp,{dataDir,id:saved.id})).toMatchObject({verified:true,sha256:saved.sha256});
+  expect((await kernel.dispatch(listBackupsOp,{dataDir})).items[0].id).toBe(saved.id);
+  const bytes = Bun.gunzipSync(await readFile(saved.path));
+  bytes[bytes.length-1] ^= 1;
+  const path = join(dataDir,"broken.rpe-backup");
+  await writeFile(path,Bun.gzipSync(bytes));
+  await sql`update rpe_v5.rpe_world set title='Changed' where world_id='isle'`;
+  await writeFile(file,"later");
+  await rm(media);
+  await expect(kernel.dispatch(restoreBackupOp,{...base,path})).rejects.toThrow("checksum");
+  expect(await readFile(file,"utf8")).toBe("later");
+  expect((await sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Changed");
+  expect((await kernel.dispatch(restoreBackupOp,{...base,id:saved.id})).restored).toBeGreaterThan(40);
+  expect(await readFile(file,"utf8")).toBe(text);
+  expect(new Uint8Array(await readFile(media))).toEqual(audio);
+  expect((await sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Tide & Mist");
+  expect((await kernel.dispatch(storageStatusOp,base)).pgVersion).toStartWith("17.");
+  await kernel.dispatch(createBackupOp,base);
+  const plan = {...base,keepBackups:1,beforeMs:Date.now()+1000};
+  for (const dryRun of [true,false]) expect((await kernel.dispatch(storageTidyOp,{...plan,dryRun})).backups).toBe(1);
+  expect((await kernel.dispatch(listBackupsOp,{dataDir})).items.length).toBe(1);
+},30000);
+
+test("portable world, duplicate, sanitized takes and literary exports",async()=>{
+  const {sql,connectionUrl} = db;
+  const path = join(dataDir,"test.rpe-world");
+  await sql`insert into rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+    values('isle','isle:main',1,'revised','partial_revise',18446744073709551615,
+      '{"stateSeq":1,"prefix":{"takeId":"t","before":1}}',2)`;
+  await sql`insert into rpe_v5.rpe_chronicle_beat(world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,world_clock_ms,prose_literal)
+    select 'isle','isle:main',1,'revised',i,'b','r1',0,'Wake '||i from generate_series(1,37) i limit 37`;
+  await sql`update rpe_v5.rpe_chronicle_turn set active_take_id='revised' where world_id='isle' and turn_seq=1`;
+  await kernel.dispatch(exportWorldBundleOp,{...base,worldId:"isle",includeChronicle:true,path});
+  const copy = await kernel.dispatch(importWorldBundleOp,{...base,path,newWorldId:"copy"});
+  expect(copy.title).toBe("Tide & Mist");
+  expect((await sql`select t.player_input_raw,k.prng_seed::text as seed from rpe_v5.rpe_chronicle_turn t
+    join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq) where t.world_id='copy' limit 1`)[0])
+    .toMatchObject({player_input_raw:null,seed:"18446744073709551615"});
+  const blank = await kernel.dispatch(duplicateWorldOp,{...base,worldId:"isle",title:"New start"});
+  expect(await sql`select 1 from rpe_v5.rpe_chronicle_turn where world_id=${blank.worldId} limit 1`).toHaveLength(0);
+  for (const format of ["markdown","epub","json"] as const) {
+    const path = join(dataDir,"story."+format);
+    await kernel.dispatch(exportChronicleOp,{connectionUrl,worldId:"copy",branchId:"copy:main",path,format});
+    const content = await readFile(path,"utf8");
+    if (format==="epub") {
+      const unzip = Bun.spawn(["unzip","-t",path],{stdout:"pipe"});
+      const report = await new Response(unzip.stdout).text();
+      expect(await unzip.exited,report).toBe(0);
+      expect(content).toContain("Dawn &lt; September.");
+      expect(content).toContain("application/epub+zip");
+    } else if (format==="markdown") expect(content).toContain("## Landfall\n\nDawn < September.");
+    else {
+      const {beats} = JSON.parse(content);
+      expect(beats).toHaveLength(38);
+      expect(beats[0].beatIndex).toBe(0);
+      expect(beats.at(-1).proseLiteral).toBe("Wake 37");
+    }
+  }
+},30000);
+
+import { generateKeyPairSync, sign, createHash } from "node:crypto";
+import { readlink, stat, symlink } from "node:fs/promises";
+import { checkUpdateOp,stageAndApplyUpdateOp,readSystemdUnitSpecsOp } from "../../src/kernel/update";
+import { startSystemMonitor } from "../../src/api/system/command-socket";
+
+test("signed stage, validation, atomic flip, unhealthy candidate and recovery",async()=>{
+  const app = join(dataDir,"app");
+  await mkdir(join(app,"releases","old"),{recursive:true});
+  await symlink("releases/old",join(app,"current"));
+  const {privateKey,publicKey} = generateKeyPairSync("ed25519");
+  await writeFile(join(app,"update-public.pem"),publicKey.export({type:"spki",format:"pem"}));
+  const script = "if(process.argv[2]!=='unit-prestart'||process.argv[3]!=='--data')process.exit(1)";
+  let version = "good",bad = false;
+  const observed:string[] = [];
+  const server = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path==="/rpe.js") return new Response(script);
+    if (path==="/health") {
+      const v = (await readlink(join(app,"current"))).split("/").at(-1);
+      observed.push(v!);
+      return Response.json({version:v,ready:v!=="broken"});
+    }
+    const payload = JSON.stringify({channel:"alpha",version,files:[{path:"dist/rpe.js",size:script.length,
+      url:"/rpe.js",sha256:createHash("sha256").update(script).digest("hex")}]});
+    return Response.json({payload,signature:sign(null,Buffer.from(bad ? "wrong" : payload),privateKey).toString("base64")});
+  }});
+  try {
+    const q = {dataDir,manifestUrl:server.url.href,channel:"alpha" as const,healthUrl:server.url.origin+"/health",startupMs:300};
+    bad = true;
+    await expect(kernel.dispatch(checkUpdateOp,q)).rejects.toThrow("signature");
+    bad = false;
+    expect((await kernel.dispatch(checkUpdateOp,q)).version).toBe("good");
+    expect((await kernel.dispatch(stageAndApplyUpdateOp,q)).stage).toBe("healthy");
+    version = "broken";
+    expect(await kernel.dispatch(stageAndApplyUpdateOp,q)).toMatchObject({stage:"rolled_back",version:"good"});
+    expect(observed).toContain("broken");
+    expect((await kernel.dispatch(stageAndApplyUpdateOp,q)).stage).toBe("rolled_back");
+    expect(await readlink(join(app,"current"))).toBe("releases/good");
+    const units = await kernel.dispatch(readSystemdUnitSpecsOp,{dataDir});
+    expect(units.service.content).toContain("ExecStartPre=");
+    expect(units.monitor.content).toContain("serve --monitor");
+  } finally { await server.stop(true); }
+},15000);
+
+test("the owner socket reports real busy state and serializes recovery",async()=>{
+  const saved = await kernel.dispatch(createBackupOp,base);
+  let busy = 1;
+  const open = ()=>SessionCatalog.open(dataDir,{databaseUrl:db.connectionUrl});
+  let catalog:SessionCatalog|undefined = await open();
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(async()=>{await catalog?.close();});
+  await using socket = await startSystemMonitor({...base,supervisor:kernel,busy:()=>busy,
+    status:()=>({ready:!!catalog,version:"good"}),
+    async drain() {await catalog!.close();catalog=undefined;},
+    async restart() {catalog=await open();},
+  });
+  expect((await stat(socket.path)).mode&0o777).toBe(0o600);
+  const get = (path:string,body?:object)=>fetch("http://localhost"+path,{unix:socket.path,method:body?"POST":"GET",
+    headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  expect(await (await get("/api/v1/command/busy")).json()).toMatchObject({busy:1});
+  expect(await (await get("/_local/recovery")).json()).toMatchObject({ready:true});
+  expect(await (await get("/api/v1/status")).json()).toMatchObject({version:"good"});
+  const q = {operation:"restore",id:saved.id};
+  await db.sql`update rpe_v5.rpe_world set title='Recent' where world_id='isle'`;
+  expect((await get("/_local/recovery",q)).status).toBe(409);
+  busy = 0;
+  const r = await get("/_local/recovery",q);
+  expect(r.status).toBe(200);
+  expect((await r.json() as any).restored).toBeGreaterThan(40);
+  expect((await catalog.sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Tide & Mist");
+},20000);
+
+import { describe } from "bun:test";
+import { configFingerprint, createCredentialStore, createRphModels, openSessionClient } from "rp-harness";
+import { createRpeV5Server } from "../../src/api/server";
+import { routes } from "../../src/api/server/operations";
+import { commitKernelMutation } from "../../src/kernel/cow";
+import { systemOpsRoutes, ensureSystemOpsSchema, setSystemConsent, recordSystemFiring, webSearchConnection, systemToolDefinitions, systemToolAccess } from "../../src/api/system";
+
+describe("authenticated System API",()=>{
+  const token = crypto.randomUUID(),prefix = "/worlds/isle/branches/main";
+  let server:Awaited<ReturnType<typeof createRpeV5Server>>;
+  const additions = systemOpsRoutes.filter(r=>!routes.includes(r));
+  beforeAll(async()=>{
+    routes.unshift(...additions);
+    server = await createRpeV5Server({dataDir,databaseUrl:db.connectionUrl,port:0,ownerKey:token});
+  },30000);
+  afterAll(async()=>{
+    for (const r of additions) routes.splice(routes.indexOf(r),1);
+    await server?.close();
+  });
+  function request(path:string,method="GET",body?:object) {
+    return fetch(server.url+"/api/v1"+path,{method,headers:{authorization:"Bearer "+token,"content-type":"application/json"},
+      body:body===undefined ? undefined : JSON.stringify(body)});
+  }
+  async function api(path:string,method="GET",body?:object) {
+    const response = await request(path,method,body);
+    const data = await response.json();
+    if (!response.ok) throw new Error(method+" "+path+" "+response.status+" "+JSON.stringify(data));
+    return data as Record<string,any>;
+  }
+  test("all sixteen seats, a single profile transaction, and Unicode prompt break offsets",async()=>{
+    const preset = (await api("/profiles")).items.find((p:any)=>p.profileId==="guidance:balanced-chapter");
+    expect((await api("/profiles/"+preset.profileId+"/apply","POST")).applied).toBe(16);
+    const binding = {modelId:"lit",connectionId:"leaf",effort:"high"};
+    const p = await api("/profiles","POST",{name:"Read",bindings:{default:binding,editor:{...binding,modelId:"proof"}}});
+    expect((await api("/profiles/"+p.profileId+"/apply","POST")).applied).toBe(16);
+    const {items} = await api("/agents");
+    expect(items.length).toBe(16);
+    expect(items.every((i:any)=>i.profileId===p.profileId && i.modelId===(i.role==="editor"?"proof":"lit"))).toBeTrue();
+    const slots = ["Once","⚓b","Rain","Now"].map((content,zone)=>({id:"i"+zone,slot:"slot"+zone,zone,content}));
+    const first = await api(prefix+"/prompt-studio","PUT",{slots});
+    expect(first.zones.map((z:any)=>z.sha256)).toEqual(slots.map(s=>createHash("sha256").update(s.content).digest("hex")));
+    slots[1].content = "⚓c";
+    await api(prefix+"/prompt-studio","PUT",{slots});
+    const {prefixBreak} = await api(prefix+"/prompts/preview");
+    expect(prefixBreak).toMatchObject({zone:1,firstDivergentByte:3});
+    await api(prefix+"/prompts/directors-note","PUT",{text:"Wait.",scope:"scene"});
+    expect(await api(prefix+"/director-note")).toEqual({text:"Wait.",scope:"scene"});
+  });
+  test("file overlays inherit by scope, pin seats, page UTF-8 and reconcile divergent edits",async()=>{
+    const path = "ALL-AGENTS.md";
+    const shipped = (await api("/files/content?path="+path+"&layer=shipped&full=true")).content;
+    expect((await request("/files/content","PUT",{layer:"shipped",path,content:"change"})).status).toBe(422);
+    expect((await request("/files/content?path=../VERSION")).status).toBe(422);
+    const scope = {worldId:"isle",branchId:"main"},where = "?path="+path+"&worldId=isle&branchId=main";
+    for (const layer of ["user_global","world","branch"]) {
+      const content = layer==="branch" ? "first\nbefore\nlast\n" : layer;
+      await api("/files/content","PUT",{...scope,path,layer,content});
+      expect((await api("/files/content"+where)).content).toBe(content);
+    }
+    await api("/files/pins","PUT",{...scope,path,roles:["author","keeper"]});
+    expect((await api("/files/pins"+where)).roles).toEqual(["author","keeper"]);
+    expect((await api("/files?worldId=isle&branchId=main&q=ALL-AGENTS.md")).items.filter((i:any)=>i.path===path)).toHaveLength(4);
+    const previous = "prior\n"+shipped;
+    await db.sql`update rpe_v5.rpe_system_file set previous_shipped=${previous},content=${previous+"after\n"}
+      where path=${path} and layer='branch'`;
+    expect((await api("/files/updates?worldId=isle&branchId=main")).items[0].previousShipped).toBe(previous);
+    const merge = {...scope,path,layer:"branch",action:"auto_merge"};
+    expect((await api("/files/updates/resolve","POST",merge)).content).toBe(shipped+"after\n");
+    await db.sql`update rpe_v5.rpe_system_file set previous_shipped='before',content='mine'
+      where path=${path} and layer='branch'`;
+    expect((await api("/files/conflicts/resolve","POST",merge)).conflict).toBeTrue();
+    await api("/files/conflicts/resolve","POST",{...merge,action:"take_shipped"});
+    expect((await api("/files/content"+where)).content).toBe("world");
+    expect((await api("/files/content?path="+path+"&layer=shipped&full=true")).content).toBe(shipped);
+    const long = "x".repeat(65535)+"⚓.";
+    await db.sql`update rpe_v5.rpe_system_file set content=${long} where layer='world' and path=${path}`;
+    const part = await api("/files/content"+where);
+    expect(part.nextOffset).toBe(65535);
+    expect((await api("/files/content"+where+"&offset="+part.nextOffset)).content).toBe("⚓.");
+    expect((await api("/files/content"+where+"&full=true")).content).toBe(long);
+  },20000);
+  test("Assistant metadata stays passive, scoped and bound to a native session",async()=>{
+    const before = Object.keys(server.daemon.workers.state());
+    const path = "/assistant/threads";
+    const story = await api(path,"POST",{scope:"story",worldId:"isle",branchId:"main",title:"Waves",pinnedContext:["Tide"]});
+    const other = await api(path,"POST",{scope:"general"});
+    expect((await api(path+"?scope=story&worldId=isle")).items).toHaveLength(1);
+    expect((await api(path+"/"+story.threadId)).pinnedContext).toEqual(["Tide"]);
+    await api(path+"/"+story.threadId,"PATCH",{title:"Wind"});
+    expect((await server.daemon.catalog.getSession(story.threadId))?.title).toBe("Wind");
+    expect(Object.keys(server.daemon.workers.state())).toEqual(before);
+    await api(path+"/"+other.threadId,"DELETE");
+    expect(await server.daemon.catalog.getSession(other.threadId)).toBeFalsy();
+  });
+  test("rule history and local grant identity are preserved across browser suspension",async()=>{
+    const grant = {kind:"code-mode" as const,fingerprint:"abc"};
+    expect((await request("/runtime/consents","POST",grant)).status).toBe(403);
+    const rule = await api("/rules","POST",{...grant,name:"Chime",triggerFacts:{hour:1}});
+    expect((await api("/rules")).items.find((r:any)=>r.ruleId===rule.ruleId).needsConsent).toBeTrue();
+    await setSystemConsent(db.sql,grant.kind,grant.fingerprint,true);
+    expect((await api("/rules")).items.find((r:any)=>r.ruleId===rule.ruleId).needsConsent).toBeFalse();
+    const fire = ()=>db.sql.begin(tx=>recordSystemFiring(tx,{ruleId:rule.ruleId,...world,
+      turnSeq:1,entityId:"watch",triggerFacts:{hour:1},outcome:"rang"}));
+    await fire();
+    expect((await api("/rules/"+rule.ruleId,"PATCH",{enabled:false})).enabled).toBeFalse();
+    await expect(fire()).rejects.toThrow();
+    expect((await api("/rules/firing-log?ruleId="+rule.ruleId)).items[0].outcome).toBe("rang");
+    expect((await api(prefix+"/firing-log?turnSeq=1&entityId=watch")).items[0].triggerFacts).toMatchObject({hour:1});
+    expect((await api("/runtime/consents","DELETE",grant)).enabled).toBeFalse();
+    expect((await api("/runtime/consents","POST",grant)).enabled).toBeTrue();
+    await setSystemConsent(db.sql,grant.kind,grant.fingerprint,false);
+    expect((await api("/runtime/consents")).items).toHaveLength(0);
+  },15000);
+  test("group Undo rejects stale heads and reverses dependent job receipts atomically",async()=>{
+    const jobId = crypto.randomUUID(),{sql} = db;
+    const job = await server.daemon.catalog.createSession({kind:"job",title:"Bell",
+      scope:{...world,jobId,askFirst:"true",spoilerScope:"open"}});
+    await sql`insert into rpe_v5.rpe_system_job values(${jobId},${job.id},'isle','isle:main','Bell','open',true,
+      'active','request',null,1,2)`;
+    const [spec] = await systemToolDefinitions(server.daemon.catalog,job.id,[{name:"wiki_edit",description:"Wiki",
+      inputSchema:{type:"object"}}]);
+    expect(spec.requiresApproval).toBeTrue();
+    const call = {sessionId:job.id,actorId:"assistant",tool:"wiki_edit",args:{},conversationId:1,callId:"ask"};
+    await expect(systemToolAccess(sql,server.daemon.catalog,call,spec)).rejects.toThrow();
+    const scope = await systemToolAccess(sql,server.daemon.catalog,{...call,approved:true},spec);
+    expect(scope).toMatchObject({...world,takeId:jobId});
+    await sql`update rpe_v5.rpe_system_job set status='done' where job_id=${jobId}`;
+    const story = {kind:"thread" as const,horizonId:"bell",title:"A bell"};
+    const q = {...world,takeId:scope!.takeId,realityId:"r1",actorSeat:"assistant"};
+    await commitKernelMutation(sql,{...q,expectedHeadSeq:1,opKind:"story.create",story});
+    await commitKernelMutation(sql,{...q,expectedHeadSeq:2,opKind:"story.update",story:{...story,title:"Echo"}});
+    const path = "/jobs/"+jobId+"/undo";
+    expect((await request(path,"POST",{expectedHeadSeq:2})).status).toBe(409);
+    // A blocked older member rolls back the successful inverse of the newer one.
+    await sql`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,
+      actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
+      values(gen_random_uuid(),'isle','isle:main','r1',1,${jobId},0,'assistant','note','{}','{}','Bell','{}',1)`;
+    expect((await request(path,"POST",{expectedHeadSeq:3})).status).toBe(422);
+    expect((await sql`select head_seq from rpe_v5.rpe_branch where branch_id='isle:main' limit 1`)[0].head_seq).toEqual("3");
+    await sql`delete from rpe_v5.rpe_kernel_receipt where take_id=${jobId} and op_kind='note'`;
+    expect((await api(path,"POST",{expectedHeadSeq:3})).undone).toBe(2);
+    expect((await api("/jobs")).items[0].status).toBe("undone");
+    expect((await sql`select deleted from rpe_v5.rpe_story_horizon where branch_id='isle:main' and horizon_id='bell'
+      order by turn_seq desc limit 1`)[0].deleted).toBeTrue();
+  });
+  test("scoped overrides, resets and indexed direct and ACP telemetry stay inside warm read budgets",async()=>{
+    const key = "ui.reading.fontSize",where = {worldId:"isle",branchId:"main"};
+    await api("/settings/values","PUT",{key,value:20});
+    await api("/settings/values","PUT",{worldId:"isle",key,value:24});
+    expect((await api("/settings/values","PUT",{...where,key,value:26})).values[key]).toBe(26);
+    expect((await api("/settings/values","PUT",{...where,key,resetToDefault:true})).values[key]).toBe(24);
+    expect((await request("/settings/values","PUT",{key,value:-1})).status).toBe(422);
+    const direct = {seatId:"author",connectionId:"garden",modelId:"leaf",weightedTokens:170,cacheHitRatio:0.75,
+      source:"providerBilled",breakdown:[1,1,0.5,0].map((cacheHitRatio,zone)=>({zone,cacheHitRatio,estimatedTokens:30})),
+      usage:{input:100,output:30,cacheRead:70,cost:{total:0.25}}};
+    const calls = [direct,{...direct,seatId:"gm",transport:"acp"}];
+    await db.sql`update rpe_v5.rpe_chronicle_take set created_at=${Date.now()},
+      provenance=provenance||jsonb_build_object('calls',${JSON.stringify(calls)}::text::jsonb) where world_id='isle'`;
+    const usage = await api("/usage");
+    expect(usage.items.find((r:any)=>r.seatRole==="author")).toMatchObject({calls:2,weightedTokens:340,cacheHitPercent:75,costUsd:0.5});
+    expect(usage.items.find((r:any)=>r.seatRole==="gm")).toMatchObject({lane:"Tracked in Antigravity",costUsd:null,
+      zoneCacheHitPercent:[100,100,50,0],zoneEstimatedTokens:[60,60,60,60],billedCalls:2});
+    expect((await api(prefix+"/prompts/preview")).cacheHitRatio).toBe(0.75);
+    for (const [path,ms] of [["/settings/registry",50],["/settings/values?worldId=isle&branchId=main&keys="+key,5],
+      ["/usage",15]] as const) {
+      await api(path);
+      const samples:number[] = [];
+      for (let i=0;i<15;i++) {
+        const start = performance.now();
+        const result = await api(path);
+        samples.push(performance.now()-start);
+        if (path.includes("values")) expect(result.values[key]).toBe(24);
+      }
+      const p90 = samples.sort((a,b)=>a-b)[13];
+      console.log(path.split("?")[0],"warm HTTP p90",p90.toFixed(2),"ms");
+      expect(p90).toBeLessThan(ms);
+    }
+  });
+  test("gated research preserves provenance and concurrent speech is synthesized once",async()=>{
+    let searches = 0,voices = 0;
+    const audio = new Uint8Array([73,68,51,0,1]);
+    await using endpoint = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+      const body = await req.json() as Record<string,string>;
+      if (body.query) {
+        searches++;
+        return Response.json({results:[{url:"https://example.com/tide",title:"Chart",snippet:body.query}]});
+      }
+      voices++;
+      return new Response(audio,{headers:{"content-type":"audio/mpeg"}});
+    }});
+    const webSearch = {connectionId:"chart",url:endpoint.url.href};
+    const tts = {connectionId:"speaker",url:endpoint.url.href,voice:"alba",modelId:"read"};
+    await writeFile(join(dataDir,"config.json"),JSON.stringify({webSearch,tts}));
+    const requestBody = {query:"Tides"};
+    const path = "/connections/web/search";
+    expect((await request(path,"POST",requestBody)).status).toBe(403);
+    expect(searches).toBe(0);
+    const fp = configFingerprint(webSearchConnection(webSearch));
+    await setSystemConsent(db.sql,"web-search",fp,true);
+    const results = await api(prefix+"/media/web-search","POST",requestBody);
+    expect(results.provenance).toMatchObject({...requestBody,fingerprint:fp});
+    expect(results.items[0].title).toBe("Chart");
+    await setSystemConsent(db.sql,"web-search",fp,false);
+    expect((await request(path,"POST",requestBody)).status).toBe(403);
+    expect(searches).toBe(1);
+    const responses = await Promise.all(["/connections/tts/synthesize",prefix+"/media/tts"].map(p=>request(p,"POST",{text:"Rain."})));
+    for (const r of responses) {
+      expect(r.status).toBe(200);
+      expect(await r.bytes()).toEqual(audio);
+    }
+    expect(voices).toBe(1);
+    const sha = createHash("sha256").update(audio).digest("hex");
+    expect(responses[0].headers.get("x-media-sha256")).toBe(sha);
+    expect((await db.sql`select mime_type from rpe_v5.rpe_media_asset where media_sha256=${sha} limit 1`)[0].mime_type).toBe("audio/mpeg");
+  },10000);
+  test("start a native Assistant job with a local provider and read its durable completion",async()=>{
+    const provider = "openai-compatible",modelId = "local-desk";
+    const requests:unknown[] = [];
+    await using endpoint = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+      requests.push(await req.json());
+      const part = (delta:object,finish_reason:string|null)=>"data: "+JSON.stringify({id:"one",object:"chat.completion.chunk",
+        created:1,model:modelId,choices:[{index:0,delta,finish_reason}]})+"\n\n";
+      return new Response(part({role:"assistant",content:"One tide."},null)+part({},"stop")+"data: [DONE]\n\n",
+        {headers:{"content-type":"text/event-stream"}});
+    }});
+    const credentials = createCredentialStore();
+    await credentials.modify(provider,async()=>({type:"api_key",key:crypto.randomUUID()}));
+    const models = createRphModels({credentials}),native = models.getProvider(provider)!;
+    const model = {id:modelId,name:"Local",provider,baseUrl:endpoint.url.origin+"/v1",api:"openai-completions" as const,
+      reasoning:false,input:["text" as const],contextWindow:128000,maxTokens:16000,cost:{input:0,output:0,cacheRead:0,cacheWrite:0}};
+    models.setProvider({...native,getModels:()=>[model],getAllModels:()=>[model]});
+    const other = await openV5TestDb();
+    await using running = await createRpeV5Server({dataDir:join(dataDir,"jobs"),ownerKey:token,databaseUrl:other.connectionUrl,
+      port:0,models:{models,chat:{provider,modelId}}});
+    const job = {spoilerScope:"general",askFirst:true,purpose:"Count the tides."};
+    const headers = {authorization:"Bearer "+token,"content-type":"application/json"};
+    const jobs = running.url+"/api/v1/jobs";
+    const launch = await fetch(jobs,{method:"POST",headers,body:JSON.stringify(job)});
+    const started = await launch.json() as any;
+    expect(launch.status,JSON.stringify(started)).toBe(200);
+    const root = await openSessionClient(running.daemon.hostInstance,started.sessionId);
+    try {
+      const actor = root.getSnapshot().actors.find(a=>a.id==="assistant")!;
+      const client = await root.openChild(actor.conversationId);
+      try {
+        const done = Promise.withResolvers<void>();
+        const observe = ()=>{
+          if (client.getSnapshot().view.entries.some(e=>e.kind==="pi.assistant")) done.resolve();
+        };
+        const stop = client.subscribe(observe);
+        try {observe();await done.promise;} finally {stop();}
+        expect(JSON.stringify(requests)).toContain(job.purpose);
+        expect(requests.length).toBe(1);
+        expect((await (await fetch(jobs,{headers})).json() as any).items[0]).toMatchObject({...job,sessionId:started.sessionId});
+      } finally {await client.close();}
+    } finally {await root.close();}
+  },20000);
+  test("HTTP attachment export and import create an independent native branch",async()=>{
+    const file = await request("/worlds/isle/export?includeChronicle=true");
+    expect(file.headers.get("content-disposition")).toContain(".rpe-world");
+    const bytes = await file.bytes();
+    const imported = await api("/worlds/import","POST",{newWorldId:"beach",data:Buffer.from(bytes).toString("base64")});
+    expect(imported.worldId).toBe("beach");
+    const copy = await api("/worlds/isle/duplicate","POST",{title:"Driftwood"});
+    expect(copy.title).toBe("Driftwood");
+    const story = await request("/worlds/beach/branches/main/chronicle/export?format=markdown");
+    expect(await story.text()).toContain("Dawn < September.");
+    expect((await api("/storage/status")).categories.find((x:any)=>x.category==="media").count).toBeGreaterThan(0);
+    expect((await api("/storage/tidy","POST",{dryRun:true})).dryRun).toBeTrue();
+    const saved = await api("/backups","POST");
+    expect(saved.path).toBeUndefined();
+    expect((await api("/backups")).items[0].id).toBe(saved.id);
+    expect((await api("/runtime/update/status")).stage).toBe("rolled_back");
+    await writeFile(join(dataDir,"runtime.jsonl"),[1,2,3].map(turnSeq=>JSON.stringify({area:"play",turnSeq})).join("\n")+"\n");
+    const logs = await api("/runtime/logs?area=play&limit=2");
+    expect(logs.items.map((r:any)=>r.turnSeq)).toEqual([3,2]);
+    expect((await api("/runtime/logs?cursor="+logs.nextCursor)).items).toEqual([{area:"play",turnSeq:1}]);
+  },20000);
+});
