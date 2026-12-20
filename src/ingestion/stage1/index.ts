@@ -15,6 +15,7 @@ const json=(s:string)=>{
 const body=(d:Fields)=>d.text ?? d.mes ?? d.content ?? d.prose_literal ?? d.prose ?? d.message;
 const color=(values:unknown,name:string)=>{
   const value=typeof values==="string" ? values : (values as Fields)?.[name] ?? (values as Fields)?.[Identity.key(name)];
+  if (typeof value==="string" && /^#[\da-f]{3}$/i.test(value)) return value.replace(/[\da-f]/gi,digit=>digit+digit);
   if (typeof value==="string" && /^#[\da-f]{6}$/i.test(value)) return value;
 };
 const secret='{{#secret known="owner" hidden_from="owner"}}';
@@ -54,19 +55,19 @@ function convert(text:string) {
     cursor=n.end;
   }
   template+=marked.slice(cursor);
-  literal=literal.replace(/<\/?font\b[^>]*>/gi,"").replace(/\*\*[\s\S]*?(?:\*\*|$)/g,"").trim();
+  literal=literal.replace(/<\/?font\b[^>]*>/gi,"").trim();
   return {template,literal,fields,outlets,secret:ast.hasSecrets};
 }
 
 // Split only at public boundaries. In particular, never let a blank line,
 // chapter heading or the chunk budget reopen a secret in the next passage.
 function* manuscript(raw:string) {
-  let start=0,depth=0,comment=false,emphasis=false;
-  const delimiters=/\{\{[\s\S]*?(?:\}\}|$)|\*\*|\n\r?\n|\f|^(?:[#]{1,6}[ \t]+|chapter[ \t]+|[ \t]*scene[ \t]*:)/gim;
+  let start=0,depth=0,comment=false;
+  const delimiters=/\{\{[\s\S]*?(?:\}\}|$)|\n\r?\n|\f|^(?:[#]{1,6}[ \t]+|chapter[ \t]+|[ \t]*scene[ \t]*:)/gim;
   for (const match of raw.matchAll(delimiters)) {
     const i=match.index,tag=match[0],end=i+tag.length;
-    const heading=!tag.startsWith("{{") && tag!=="**" && !tag.startsWith("\n") && tag!=="\f";
-    if (!depth && !comment && !emphasis) {
+    const heading=!tag.startsWith("{{") && !tag.startsWith("\n") && tag!=="\f";
+    if (!depth && !comment) {
       while (i-start>8192) {
         let pos=start+8192;
         if (/[\uD800-\uDBFF]/.test(raw[pos-1])) pos--;
@@ -83,15 +84,15 @@ function* manuscript(raw:string) {
       else if (/^\{\{\s*\/\/\s*(?:end\s*secret|\/secret)\s*\}\}$/i.test(tag)) comment=false;
       else if (/^\{\{-?\s*#secret/.test(tag)) depth++;
       else if (/^\{\{-?\s*\/secret/.test(tag)) depth=Math.max(0,depth-1);
-    } else if (tag==="**") emphasis=!emphasis;
-    if (!depth && !comment && !emphasis && !heading && (end-start>=8192 || !tag.startsWith("{{") && tag!=="**")) {
+    }
+    if (!depth && !comment && !heading && (end-start>=8192 || !tag.startsWith("{{"))) {
       yield raw.slice(start,end);
       start=end;
     }
     if (end-start>131072) invalid("Split long protected passages at a public boundary.");
   }
   while (start<raw.length) {
-    let pos=depth || comment || emphasis ? raw.length : Math.min(start+8192,raw.length);
+    let pos=depth || comment ? raw.length : Math.min(start+8192,raw.length);
     if (pos<raw.length && /[\uD800-\uDBFF]/.test(raw[pos-1])) pos--;
     yield raw.slice(start,pos);
     start=pos;
@@ -147,8 +148,9 @@ export class SourceParser {
       const name=d.name ?? d.speaker ?? d.actorId ?? source.actorId;
       const text=body(d);
       if (typeof text!=="string") return invalid("A chat message needs text.");
-      return {...convert(text),name,actorId:d.actorId ?? source.actorId,
-        speakerColor:name && color(d.memory_font_colors ?? source.memory_font_colors,name),
+      const visible=convert(text.replace(/\*\*[\s\S]*?\*\*/g,""));
+      return {...visible,chat:true,name,actorId:d.actorId ?? source.actorId,
+        speakerColor:name && color(d.speakerColor ?? d.memory_font_colors ?? source.memory_font_colors,name),
         witnesses:Identity.people(d.witnesses ?? d.attendance ?? d.present ?? d.participants ?? (name ? [name]:[])),
         explicitAttendance:[d.witnesses,d.attendance,d.present,d.participants].some(v=>v!=null),
         place:d.place ?? d.location,clockMs:d.worldClockMs,sceneId:d.sceneId ?? d.id,rumors:d.rumors ?? [],
@@ -182,8 +184,10 @@ export class SourceParser {
       if (!binary) invalid("Upload the SQLite database as base64.");
       for (const {table,row} of binary!.database()) {
         const passage=JSON.stringify(row), d:Fields=row;
-        const projection=typeof body(d)==="string" ? chat(d) :
-          table==="character" && d.name ? {card:d,name:d.name,actorId:d.id} : {...convert(passage),record:d};
+        const text=body(d);
+        const projection=typeof text==="string" && /^(chat|turn|swipe|take|beat)$/.test(table) ? chat(d) :
+          table==="character" && d.name ? {card:d,name:d.name,actorId:d.id} :
+          {...convert(typeof text==="string" ? text:passage),record:d};
         yield chunk(passage,0,{...projection,table},table+" "+row._row);
       }
     } else if (kind==="stat_sheet_csv_json" && !/^\s*[\[{]/.test(raw)) {
@@ -203,7 +207,7 @@ export class SourceParser {
         const card=d.data ?? d;
         if (kind==="character_card_v2_v3") {
           if (!card.name || (d.spec && !["chara_card_v2","chara_card_v3"].includes(d.spec))) invalid("Check the character card version and name.");
-          const colors=card.memory_font_colors ?? card.extensions?.memory_font_colors ?? d.memory_font_colors ?? source.memory_font_colors;
+          const colors=card.speakerColor ?? card.memory_font_colors ?? card.extensions?.memory_font_colors ?? d.memory_font_colors ?? source.memory_font_colors;
           const dossier=convert([card.description,card.personality,card.scenario].filter(Boolean).join("\n"));
           const greetings=[card.first_mes,...(card.alternate_greetings ?? [])].filter(Boolean).map(convert);
           yield chunk(raw,0,{...dossier,name:card.name,actorId:source.actorId ?? card.actorId,

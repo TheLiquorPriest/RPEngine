@@ -1,6 +1,6 @@
 // CORE §§1.3, 3.3, 9.1, 10.2, CR2.7 and API §9. One atomic historical
 // interval per checkpoint. A paused run holds neither a worker nor a branch lock.
-import { arr, int, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, int, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
 import type { Sql, Row, TransactionSql } from "postgres";
 import { defineAsyncOp } from "../../supervisor";
@@ -12,9 +12,10 @@ import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../../kerne
 import { componentsAt, mountsAt } from "../../blueprints/sdk/store";
 import { applySovereigntyGravity, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { runBlueprintHooks, type BlueprintExecutor, type BlueprintEvent } from "../../blueprints";
+import { bindings, ModelExtractor, SpendLimit } from "../model";
 import { Draft } from "../trays/store";
 import { Minds } from "../crystallize";
-import { IntakeError, spend, type Citation } from "../stage1/model";
+import { IntakeError, spend, type Citation, type Mind } from "../stage1/model";
 
 const positive=int({minimum:1,maximum:Number.MAX_SAFE_INTEGER});
 const id=str({minLength:1,maxLength:128});
@@ -23,7 +24,7 @@ const duration=union([positive,str({minLength:1,maxLength:64}),obj({
   amount:opt(positive),unit:opt(oneOf(["years","months","days"])),
 })]);
 export const epochConfig=obj({
-  durationSpec:duration,sovereigntyGravity:opt(num({minimum:0,maximum:1})),
+  useDeterministicOnly:opt(bool()),durationSpec:duration,sovereigntyGravity:opt(num({minimum:0,maximum:1})),
   sovereigntyScope:opt(oneOf(["epoch_only","set_live_default"])),spendCapUsd:opt(spend),
   actorIds:opt(arr(id,{uniqueItems:true})),expectedHeadSeq:opt(int({minimum:0})),
   supplyThreshold:opt(spend),culturalThreshold:opt(spend),
@@ -59,7 +60,7 @@ function profile(q:EpochConfig) {
   return {epoch:true,steps,stepMs:days*86400000/steps,durationSpec:d,sovereigntyGravity:master,
     sovereigntyScope:q.sovereigntyScope ?? "epoch_only",forgedSovereignty:{master},
     supplyThreshold:q.supplyThreshold ?? 20,culturalThreshold:q.culturalThreshold ?? 15,
-    spendCapUsd:q.spendCapUsd ?? null,estimatedCalls:0,estimatedTokens:0,estimatedCostUsdBand:[0,0],chunkCount:steps};
+    spendCapUsd:q.spendCapUsd ?? null,useDeterministicOnly:q.useDeterministicOnly ?? false,chunkCount:steps};
 }
 
 // Supply and trust carry forward. The same draw at a higher mercy setting
@@ -87,7 +88,7 @@ function interval(r:Row,actor?:Founding) {
 }
 
 export class EpochForge {
-  constructor(readonly scope:Scope) {}
+  constructor(readonly scope:Scope,readonly model?:ModelExtractor) {}
   async preflight(db:Database,q:EpochConfig) {
     const cut=await readCut(db,this.scope);
     if (cut.disposition!=="live" || q.expectedHeadSeq!=null && q.expectedHeadSeq!==cut.seq) IntakeError.stale();
@@ -107,15 +108,18 @@ export class EpochForge {
       actors.push(...roster);
     }
     const h=(await realityAt(db,cut)) ?? IntakeError.missing();
-    return {...profile(q),actors,detectedPrincipals:actors.length,activePlay:cut.sovereigntyProfile,
+    const p=profile(q);
+    const estimate=ModelExtractor.estimate(q.useDeterministicOnly ? undefined:this.model,0,Math.min(p.steps,actors.length),p.steps*48,true);
+    return {...p,...estimate,actors,detectedPrincipals:actors.length,activePlay:cut.sovereigntyProfile,
       baseSeq:cut.seq,realityId:cut.realityId,initialClockMs:h.clockEpochMs};
   }
 
   async get(db:Database,runId:string,lock=false) {
     const {worldId,branchId}=this.scope;
-    const [r]=await db`SELECT r.*,b.sovereignty_profile active FROM rpe_v5.rpe_epoch_run r
+    const [r]=await db`SELECT r.*,b.sovereignty_profile active,j.spent_usd,j.pause_reason FROM rpe_v5.rpe_epoch_run r
       JOIN rpe_v5.rpe_branch b USING(world_id,branch_id)
-      WHERE world_id=${worldId} AND branch_id=${branchId} AND run_id=${runId} LIMIT 1 ${lock ? db`FOR UPDATE OF r`:db``}`;
+      JOIN rpe_v5.rpe_ingestion_job j ON j.job_id=r.job_id
+      WHERE r.world_id=${worldId} AND r.branch_id=${branchId} AND run_id=${runId} LIMIT 1 ${lock ? db`FOR UPDATE OF r`:db``}`;
     return r ?? IntakeError.missing();
   }
   async status(db:Database,runId:string) {
@@ -123,15 +127,15 @@ export class EpochForge {
     return {runId,status:r.status,step:r.step,totalSteps:r.config.steps,headSeq:Number(r.head_seq),
       clockMs:r.clock_ms,activePlay:r.active,forgedSovereignty:r.config.forgedSovereignty,
       sovereigntyScope:r.config.sovereigntyScope,preflight:r.config,interrupt:r.interrupt,
-      state:r.state,updatedAt:Number(r.updated_at),spentUsd:0};
+      state:r.state,updatedAt:Number(r.updated_at),spentUsd:Number(r.spent_usd),pauseReason:r.pause_reason};
   }
-  async start(sql:Sql,q:EpochConfig,signal:AbortSignal,executor:BlueprintExecutor) {
+  async start(sql:Sql,q:EpochConfig,signal:AbortSignal,executor:BlueprintExecutor,estimate?:Static<typeof forecast>) {
     const id=crypto.randomUUID(),{worldId,branchId}=this.scope;
     await sql.begin(async tx=>{
       await lockBranch(tx,this.scope);
-      const c=await this.preflight(tx,q), now=Date.now();
+      const c={...await this.preflight(tx,q),...estimate}, now=Date.now();
       const [open]=await tx`SELECT 1 FROM rpe_v5.rpe_epoch_run WHERE world_id=${worldId}
-        AND branch_id=${branchId} AND status<>'completed' LIMIT 1`;
+        AND branch_id=${branchId} AND status NOT IN ('completed','cancelled') LIMIT 1`;
       if (open) IntakeError.stale();
       await tx`INSERT INTO rpe_v5.rpe_ingestion_job(job_id,world_id,branch_id,reality_id,base_seq,status,stage,
         preflight,spend_cap_usd,created_at,updated_at)
@@ -145,21 +149,27 @@ export class EpochForge {
     return await this.burst(sql,id,signal,executor);
   }
 
-  async pause(sql:Sql,id:string) {
+  async pause(sql:Sql,id:string,status:"paused"|"cancelled"="paused",reason?:string) {
     await sql.begin(async tx=>{
       const r=await this.get(tx,id,true);
       if (!["running","interrupted","paused"].includes(r.status)) IntakeError.stale();
-      await tx`UPDATE rpe_v5.rpe_epoch_run SET status='paused',updated_at=${Date.now()} WHERE run_id=${id}`;
+      await tx`UPDATE rpe_v5.rpe_epoch_run SET status=${status},updated_at=${Date.now()} WHERE run_id=${id}`;
+      await tx`UPDATE rpe_v5.rpe_ingestion_job SET status=${status},generation=generation+1,
+        pause_reason=${reason ?? null},updated_at=${Date.now()} WHERE job_id=${id}`;
     });
     return await this.status(sql,id);
   }
   async resume(sql:Sql,id:string,signal:AbortSignal,executor:BlueprintExecutor,answer?:Answer,
-    fork?:{branchId:string;sessionId:string}) {
+    fork?:{branchId:string;sessionId:string},cap?:number) {
     await sql.begin(async tx=>{
       const r=await this.get(tx,id,true);
+      if (cap!=null && cap<Number(r.spent_usd)) IntakeError.invalid("Check the remaining budget.");
+      await tx`UPDATE rpe_v5.rpe_ingestion_job SET status=${fork ? "paused":"running"},generation=generation+1,
+        pause_reason=NULL,spend_cap_usd=coalesce(${cap ?? null},spend_cap_usd),updated_at=${Date.now()} WHERE job_id=${id}`;
       if (!answer) {
         if (r.status!=="paused" && !(r.status==="running" && Date.now()-Number(r.updated_at)>30000)) IntakeError.stale();
-        await tx`UPDATE rpe_v5.rpe_epoch_run SET status=${r.interrupt ? "interrupted":"running"},updated_at=${Date.now()}
+        await tx`UPDATE rpe_v5.rpe_epoch_run SET status=${r.interrupt ? "interrupted":"running"},
+          config=${json(tx,{...r.config,spendCapUsd:cap ?? r.config.spendCapUsd})},updated_at=${Date.now()}
           WHERE run_id=${id}`;
         return;
       }
@@ -184,15 +194,61 @@ export class EpochForge {
       while (await sql.begin(async tx=>{
         signal.throwIfAborted();
         const r=await this.get(tx,id,true);
-        if (r.status!=="running") return false;
+        if (r.status!=="running" || r.step===r.config.steps && !r.state.steering) return false;
         await this.tick(tx,r,signal,executor);
         return true;
       })) signal.throwIfAborted();
       return await this.status(sql,id);
     } catch (error) {
-      await sql`UPDATE rpe_v5.rpe_epoch_run SET status='paused',updated_at=${Date.now()} WHERE run_id=${id} AND status='running'`;
+      if ((await this.get(sql,id)).status==="running") await this.pause(sql,id,"paused","interrupted");
       throw error;
     }
+  }
+
+  // The blueprint plane has released the branch. Only the terminal worker
+  // makes paid calls. Reacquire the fence once to publish the entire roster.
+  async settle(sql:Sql,id:string,signal:AbortSignal) {
+    const draft=new Draft(this.scope.worldId,id);
+    const initial=await draft.get(sql);
+    const run=await this.get(sql,id);
+    if (initial.status!=="running" || run.status!=="running" || run.step!==run.config.steps || run.state.steering)
+      return this.status(sql,id);
+    try {
+      const model=ModelExtractor.bind(this.model,initial);
+      const heads=new Minds(id);
+      const minds:{mind:Mind;citation:Citation}[]=[];
+      let cursor="";
+      for (;;) {
+        const actors=await sql<(Founding & {citation:Citation})[]>`SELECT actor_id,name,citation FROM rpe_v5.rpe_ingestion_actor
+          WHERE job_id=${id} AND actor_id>${cursor} ORDER BY actor_id LIMIT 4`;
+        if (!actors.length) break;
+        const batch=await heads.batch(sql,actors,signal,model);
+        minds.push(...batch.map((mind,i)=>({mind,citation:actors[i].citation})));
+        cursor=actors.at(-1)!.actor_id;
+      }
+      await sql.begin(async tx=>{
+        const r=await this.get(tx,id,true);
+        const j=await draft.get(tx,true);
+        if (r.status!=="running" || j.generation!==initial.generation) return;
+        await lockBranch(tx,this.scope);
+        const head=Number(r.head_seq);
+        if ((await readCut(tx,this.scope)).seq!==head) IntakeError.stale();
+        for (const {mind,citation} of minds) {
+          signal.throwIfAborted();
+          await draft.add(tx,j,[{kind:"mind",actorId:mind.actorId,payload:mind,citation,authority:"story_transcript"}]);
+          await Minds.persist(tx,this.scope,head,mind,new Map(mind.tier2.map(m=>[m.sceneId,m.sceneId])));
+        }
+        await tx`UPDATE rpe_v5.rpe_epoch_run SET status='completed',updated_at=${Date.now()} WHERE run_id=${id}`;
+        await tx`UPDATE rpe_v5.rpe_ingestion_job SET status='committed',stage=5,updated_at=${Date.now()} WHERE job_id=${id}`;
+      });
+    } catch (error) {
+      const j=await draft.get(sql);
+      if (j.generation!==initial.generation) return this.status(sql,id);
+      const result=await this.pause(sql,id,"paused",error instanceof SpendLimit ? "spend_cap":"interrupted");
+      if (error instanceof SpendLimit) return result;
+      throw error;
+    }
+    return this.status(sql,id);
   }
 
   private async tick(tx:TransactionSql,r:Row,signal:AbortSignal,executor:BlueprintExecutor) {
@@ -203,25 +259,15 @@ export class EpochForge {
     if (cut.seq!==head) IntakeError.stale();
     const actors:Founding[]=c.actors;
     const settling=r.step===c.steps;
-    if (settling && !r.state.steering) {
-      for (let i=0;i<actors.length;i+=4) {
-        const batch=await new Minds(id).batch(tx,actors.slice(i,i+4),signal);
-        for (const mind of batch) if (mind.tier2.length)
-          await Minds.persist(tx,key,head,mind,new Map(mind.tier2.map(m=>[m.sceneId,m.sceneId])));
-      }
-      await tx`UPDATE rpe_v5.rpe_epoch_run SET status='completed',updated_at=${Date.now()} WHERE run_id=${id}`;
-      await tx`UPDATE rpe_v5.rpe_ingestion_job SET status='committed',stage=5,updated_at=${Date.now()} WHERE job_id=${id}`;
-      return;
-    }
     const h=(await realityAt(tx,cut)) ?? IntakeError.missing();
     const actor=actors[(settling ? r.step-1:r.step)%actors.length],event=interval(r,actor);
     const clockMs=c.initialClockMs+event.step*c.stepMs;
     const witnesses=actor ? [actor.actor_id]:[];
     const live=!r.step && c.sovereigntyScope==="set_live_default";
     const profile={...cut.sovereigntyProfile,master:c.sovereigntyGravity};
-    if (!r.step) {
+    if (live) {
       await tx`UPDATE rpe_v5.rpe_world SET forged_sovereignty=${json(tx,c.forgedSovereignty)},
-        default_sovereignty=CASE WHEN ${live} THEN ${json(tx,profile)} ELSE default_sovereignty END,
+        default_sovereignty=${json(tx,profile)},
         updated_at=${Date.now()} WHERE world_id=${worldId}`;
     }
     // Calendar guests own local dates, holidays and pay periods. Include
@@ -252,6 +298,8 @@ export class EpochForge {
       clockMs,entityIds:[...ids],events},executor);
     if (!hooks.ok) throw new IntakeError("blueprint_budget_fault","Resolve the Blueprint fault before continuing.");
     const citation:Citation={sourceId:id,chapterOrMsg:String(event.step),byteRange:[0,Buffer.byteLength(event.text)]};
+    if (actor) await tx`INSERT INTO rpe_v5.rpe_ingestion_actor VALUES(${id},${actor.actor_id},${actor.name},
+      ${json(tx,citation)}) ON CONFLICT DO NOTHING`;
     const [receiptId]=await new Draft(worldId,id).add(tx,{world_id:worldId,branch_id:branchId},[{
       kind:"scene",authority:"authoritative_canon",citation,payload:{witnesses,text:event.text,clockMs,rumors:[]},
     }]);
@@ -279,15 +327,26 @@ export class EpochForge {
   }
 }
 
+const forecast=obj({estimatedCalls:int(),estimatedTokens:int(),estimatedCostUsdBand:arr(num()),
+  modelPlan:opt(str()),excavation:bool(),crystallization:bool()});
+export const epochPreviewOp=defineAsyncOp({
+  plane:"worker-terminal",name:"ingestion.epochPreview",moduleUrl:import.meta.url,
+  memoryBudgetMiB:128,maxInputBytes:262144,timeoutMs:30000,
+  inputSchema:obj({connectionUrl:str(),worldId:id,branchId:str(),config:epochConfig,models:opt(bindings)}),
+  async fn(_ctx,{connectionUrl,worldId,branchId,config,models}) {
+    await using sql=createPostgresPool(connectionUrl,{max:1});
+    return await new EpochForge({worldId,branchId},await ModelExtractor.load(sql,models)).preflight(sql,config);
+  },
+});
 export const epochOp=defineAsyncOp({
   plane:"worker-blueprint",name:"ingestion.epoch",moduleUrl:import.meta.url,
   memoryBudgetMiB:32,maxInputBytes:262144,timeoutMs:30000,
   inputSchema:obj({connectionUrl:str(),worldId:id,branchId:str(),config:opt(epochConfig),runId:opt(id),
-    answer:opt(epochResponse),fork:opt(obj({branchId:str(),sessionId:str()}))}),
-  async fn(ctx,{connectionUrl,worldId,branchId,config,runId,answer,fork}) {
+    estimate:opt(forecast),spendCapUsd:opt(spend),answer:opt(epochResponse),fork:opt(obj({branchId:str(),sessionId:str()}))}),
+  async fn(ctx,{connectionUrl,worldId,branchId,config,runId,answer,fork,estimate,spendCapUsd}) {
     await using sql=createPostgresPool(connectionUrl,{max:1});
     const forge=new EpochForge({worldId,branchId});
-    return config ? await forge.start(sql,config,ctx.signal,{execute:ctx.guard}) :
-      await forge.resume(sql,runId ?? IntakeError.missing(),ctx.signal,{execute:ctx.guard},answer,fork);
+    return config ? await forge.start(sql,config,ctx.signal,{execute:ctx.guard},estimate) :
+      await forge.resume(sql,runId ?? IntakeError.missing(),ctx.signal,{execute:ctx.guard},answer,fork,spendCapUsd);
   },
 });

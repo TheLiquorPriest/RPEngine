@@ -634,6 +634,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_charge (
   job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
   request_id TEXT NOT NULL, reserved_usd NUMERIC NOT NULL, PRIMARY KEY(job_id,request_id)
 );
+ALTER TABLE rpe_v5.rpe_ingestion_charge ADD COLUMN IF NOT EXISTS result JSONB;
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_upload (
   world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world ON DELETE CASCADE,
   upload_id TEXT NOT NULL, part INTEGER NOT NULL, content TEXT NOT NULL,
@@ -693,12 +694,25 @@ CREATE INDEX IF NOT EXISTS rpe_ingestion_life ON rpe_v5.rpe_ingestion_edge (job_
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_epoch_run (
   run_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
   job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
-  config JSONB NOT NULL, status TEXT NOT NULL CHECK(status IN ('running','paused','interrupted','completed')),
+  config JSONB NOT NULL, status TEXT NOT NULL CHECK(status IN ('running','paused','interrupted','completed','cancelled')),
   step INTEGER NOT NULL, head_seq BIGINT NOT NULL, clock_ms DOUBLE PRECISION NOT NULL,
   state JSONB NOT NULL, interrupt JSONB, updated_at BIGINT NOT NULL,
   FOREIGN KEY(world_id,branch_id) REFERENCES rpe_v5.rpe_branch ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS rpe_epoch_branch ON rpe_v5.rpe_epoch_run (world_id,branch_id) WHERE status<>'completed';
+DO $epoch$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='rpe_v5.rpe_epoch_run'::regclass
+    AND conname='rpe_epoch_run_status_check' AND pg_get_constraintdef(oid) NOT LIKE '%cancelled%' LIMIT 1) THEN
+    ALTER TABLE rpe_v5.rpe_epoch_run DROP CONSTRAINT rpe_epoch_run_status_check,
+      ADD CONSTRAINT rpe_epoch_run_status_check CHECK(status IN ('running','paused','interrupted','completed','cancelled'));
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('rpe_v5.rpe_epoch_branch')
+    AND pg_get_expr(indpred,indrelid) NOT LIKE '%cancelled%' LIMIT 1) THEN
+    DROP INDEX rpe_v5.rpe_epoch_branch;
+  END IF;
+END $epoch$;
+CREATE UNIQUE INDEX IF NOT EXISTS rpe_epoch_branch ON rpe_v5.rpe_epoch_run (world_id,branch_id)
+  WHERE status NOT IN ('completed','cancelled');
 `;
 
 function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promise<T>) {

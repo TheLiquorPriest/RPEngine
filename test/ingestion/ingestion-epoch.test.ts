@@ -1,16 +1,18 @@
 // CORE §§4–5, 9–10, CR2.4/CR2.7 and API §9. Real PostgreSQL 17, Chord
 // CoW sessions and QuickJS guests. No live provider or external service.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { crc32, deflateRawSync } from "node:zlib";
-import { mkdtemp, rm } from "node:fs/promises";
+import { crc32, deflateRawSync, deflateSync } from "node:zlib";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRphDaemon, type RphDaemonHandle } from "rp-harness";
+import { createRpeV5Server } from "../../src/api";
+import type { RphDaemonHandle } from "rp-harness";
 import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
-import { IngestionJobs, Minds, Review, parseSourceOp, domains, type Source, type Fields } from "../../src/ingestion";
+import { IngestionJobs, Minds, Review, parseSourceOp, domains, type Source, type Fields, type Evidence } from "../../src/ingestion";
 import { KernelSupervisor } from "../../src/supervisor";
 import { mountFirstPartyOp, invokeBlueprintVerbOp, readBlueprintComponents } from "../../src/blueprints";
 import { branch, readCut, readState } from "../../src/kernel/cow/read";
+import { listTier1Slots, selfRow } from "../../src/minds/tiers";
 import { applySovereigntyGravity } from "../../src/kernel/sovereignty/prng";
 import { ingestionEpochRoutes } from "../../src/api/routes/ingestion-epoch";
 import { ApiFault, match, failure, json, pathParts, type Context } from "../../src/api/server/wire";
@@ -20,13 +22,23 @@ import { execute, lookup } from "../../src/api/server/operations";
 const scope={worldId:"shoals",branchId:"shoals:main"};
 const owner={authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["workshop"]} as const;
 const signal=new AbortController().signal;
-const kernel=new KernelSupervisor();
+const ownerKey=crypto.randomUUID();
+let app:Awaited<ReturnType<typeof createRpeV5Server>>,kernel:KernelSupervisor;
 let db:Awaited<ReturnType<typeof openV5TestDb>>, daemon:RphDaemonHandle,context:Context,dataDir:string;
 const jobs="/ingestion/jobs",epoch="/branches/main/epoch";
 beforeAll(async()=>{
   db=await openV5TestDb();
+  // Reopen an earlier database through normal server startup. A cancelled
+  // epoch must pass both the upgraded constraint and the partial index.
+  await db.sql`ALTER TABLE rpe_v5.rpe_epoch_run DROP CONSTRAINT rpe_epoch_run_status_check,
+    ADD CONSTRAINT rpe_epoch_run_status_check CHECK(status IN ('running','paused','interrupted','completed'))`;
+  await db.sql`DROP INDEX rpe_v5.rpe_epoch_branch`;
+  await db.sql`CREATE UNIQUE INDEX rpe_epoch_branch ON rpe_v5.rpe_epoch_run(world_id,branch_id) WHERE status<>'completed'`;
+  await db.sql`ALTER TABLE rpe_v5.rpe_ingestion_charge DROP COLUMN result`;
   dataDir=await mkdtemp(join(tmpdir(),"intake-"));
-  daemon=await createRphDaemon({dataDir,databaseUrl:db.connectionUrl,listen:false});
+  app=await createRpeV5Server({dataDir,databaseUrl:db.connectionUrl,port:0,ownerKey});
+  kernel=app.supervisor;
+  daemon=app.daemon;
   const providers=await createProviders();
   const world=lookup("POST",["worlds"])!;
   await execute(daemon,kernel,providers,dataDir,{},world.route,{worldId:scope.worldId},owner,
@@ -35,15 +47,13 @@ beforeAll(async()=>{
     viewer:owner,params:{},w:scope.worldId,b:scope.branchId,signal};
 },30000);
 afterAll(async()=>{
-  try { await kernel.close(); } finally {
-    try { await daemon?.close(); } finally {
-      try { await closeV5TestPgCluster(); } finally { if (dataDir) await rm(dataDir,{recursive:true,force:true}); }
-    }
+  try { await app?.close(); } finally {
+    try { await closeV5TestPgCluster(); } finally { if (dataDir) await rm(dataDir,{recursive:true,force:true}); }
   }
 },30000);
 
-// The central route list is joined in Wave 2. Exercise these actual parsers,
-// handlers, fault mapper and wire size guard without mutating that registry.
+// Direct route tests inspect typed errors and staged state. HTTP tests below
+// exercise the server registry, authentication and worker dispatch.
 async function api(suffix:string,input:Fields={},method="POST"):Promise<any> {
   const parts=pathParts("/worlds/"+scope.worldId+suffix);
   for (const r of ingestionEpochRoutes) {
@@ -58,16 +68,19 @@ async function api(suffix:string,input:Fields={},method="POST"):Promise<any> {
 const get=(path:string,q?:Fields)=>api(path,q,"GET");
 const card={spec:"chara_card_v3",data:{name:"Iris",description:"A lantern keeper.",first_mes:"The tide turned.",
   alternate_greetings:["The lantern glows.","The bell is quiet."],extensions:{memory_font_colors:{Iris:"#123abc"}}}};
-function png(data:object,key:string) {
-  const field=Buffer.from(key+"\0"+Buffer.from(JSON.stringify(data)).toString("base64"));
+function png(data:object,key:string,type="tEXt",compressed=false) {
+  const text=Buffer.from(Buffer.from(JSON.stringify(data)).toString("base64"));
+  const flags=type==="iTXt" ? Buffer.concat([Buffer.from([Number(compressed),0]),Buffer.from("en\0card\0")]):
+    type==="zTXt" ? Buffer.from([0]):Buffer.alloc(0);
+  const field=Buffer.concat([Buffer.from(key+"\0"),flags,compressed ? deflateSync(text):text]);
   const length=Buffer.alloc(4);
   length.writeUInt32BE(field.length);
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),length,Buffer.from("tEXt"),field,Buffer.alloc(4)]).toString("base64");
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),length,Buffer.from(type),field,Buffer.alloc(4)]).toString("base64");
 }
 function book() {
   const files={"META-INF/container.xml":'<container><rootfile full-path="story.opf"/></container>',
-    "story.opf":'<manifest><item id="a" href="page.xhtml"/></manifest><spine><itemref idref="a"/></spine>',
-    "page.xhtml":"<html><body><p>Ash &amp; smoke.</p></body></html>"};
+    "story.opf":'<manifest><item id="a" href="page.xhtml?part=1#title"/></manifest><spine><itemref idref="a"/></spine>',
+    "page.xhtml":"<html><body><p>Ash &AMP; &LT;smoke&GT; &QUOT;&APOS; **rise**</p></body></html>"};
   const blocks:Buffer[]=[],directory:Buffer[]=[];
   let offset=0;
   for (const [path,text] of Object.entries(files)) {
@@ -106,25 +119,33 @@ const sources:Source[]=[
   {kind:"novels",authority:"authoritative_canon",content:"Fact: Hill = basalt\nThread: Find a boat\n{{setvar::salt::3}}{{getvar::salt}}"},
   {kind:"novels",authority:"unreliable_testimony",actorId:"pax",content:"Claim: Hill = glass"},
   {kind:"lumiverse_world_book",authority:"authoritative_canon",content:{world_book:{name:"Harbors",
-    entries:[{title:"Beacon",keys:["signal"],content:"A tower. {{outlet::beacon}} {{// Secret fog}}" }]}}},
+    entries:[{title:"Beacon",keys:["signal"],content:"A **tower**. {{outlet::beacon}} {{// Secret fog}}" }]}}},
   {kind:"stat_sheet_csv_json",authority:"rules_mechanics",content:"name,str,dex,trade\nIris,14,12,8\n"},
 ];
 
 test("terminal decodes both PNG keys, closed secrets, variables, colors, outlets and cited chat",async()=>{
   expect(db.pgVersion).toStartWith("17.");
-  expect(ingestionEpochRoutes).toHaveLength(19);
+  expect(ingestionEpochRoutes).toHaveLength(21);
   const parse=(source:Source)=>kernel.dispatch(parseSourceOp,{source,sourceId:"pages"},{signal});
   for (const [key,spec] of [["chara","chara_card_v2"],["ccv3","chara_card_v3"]]) {
     const [c]=await parse({...sources[0],name:"card.png",content:png({...card,spec},key)});
     expect(c.converted.card.greetings).toHaveLength(3);
     expect(c.converted.card.speakerColor).toBe("#123abc");
   }
+  for (const [type,compressed] of [["zTXt",true],["iTXt",false],["iTXt",true]] as const) {
+    const [c]=await parse({...sources[0],name:"card.png",content:png(card,"ccv3",type,compressed)});
+    expect(c.converted.card.greetings).toHaveLength(3);
+  }
+  const [message]=await parse({...sources[1],content:JSON.stringify({name:"Rain",mes:"**hidden** heard **unfinished",
+    memory_font_colors:{Rain:"#abc"}})});
+  expect(message.converted).toMatchObject({speakerColor:"#aabbcc",literal:"heard **unfinished"});
   const [worldBook]=await parse(sources[4]);
   expect(worldBook.converted.article.promptSlot).toBe("OUTLET:beacon");
   expect(worldBook.converted.article.markdownTemplate).toContain("{{#secret ");
+  expect(worldBook.converted.literal).toContain("**tower**");
   expect(worldBook.converted.literal).not.toContain("fog");
   const [epub]=await parse({...sources[2],name:"chapter.epub",content:book()});
-  expect(epub.converted.literal).toBe("Ash & smoke.");
+  expect(epub.converted.literal).toBe("Ash & <smoke> \"' **rise**");
   const raw='{"rows": [ {"name": "Œn"}, { "name" : "Sol", "coins": 5 } ]}';
   const stats=await parse({...sources[5],content:raw});
   expect(Buffer.from(raw).subarray(...stats[1].citation.byteRange).toString()).toBe('{ "name" : "Sol", "coins": 5 }');
@@ -140,30 +161,6 @@ test("terminal decodes both PNG keys, closed secrets, variables, colors, outlets
   const lines=await parse(sources[1]);
   expect(Buffer.from(chat).subarray(...lines[1].citation.byteRange).toString()).toBe(chat.split("\n")[1]);
 });
-
-test("a spend ceiling and generation fence survive a pause during a paid batch",async()=>{
-  const gate=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
-  const calls:string[]=[];
-  const jobs=new IngestionJobs(db.sql,signal,{maxCostUsd:0.5,async excavate(chunk,{requestId}) {
-    calls.push(requestId);
-    started.resolve();
-    await gate.promise;
-    return {places:[chunk.passage]};
-  }});
-  const j=await jobs.create(scope,[{...sources[2],content:"Harbor"}],0);
-  const control=(a:"start"|"pause"|"resume"|"cancel",cap?:number)=>jobs.control(scope.worldId,j.jobId,a,cap);
-  expect(j.preflight).toMatchObject({chunkCount:1,estimatedCalls:1,estimatedCostUsdBand:[0,0.5]});
-  expect((await control("start")).pauseReason).toBe("spend_cap");
-  expect(calls).toHaveLength(0);
-  const advancing=control("resume",0.5);
-  await started.promise;
-  try { expect((await control("pause")).status).toBe("paused"); } finally { gate.resolve(); }
-  expect((await advancing).checkpoint).toBe(0);
-  expect((await control("resume")).spentUsd).toBe(0.5);
-  expect(new Set(calls).size).toBe(1);
-  expect((await control("cancel")).status).toBe("cancelled");
-  await expect(control("resume")).rejects.toThrow();
-},10000);
 
 test("PG stages 1–5, SQL witness boundary, conflict triage, live rehearsal and atomic publication",async()=>{
   const {sql}=db;
@@ -191,6 +188,9 @@ test("PG stages 1–5, SQL witness boundary, conflict triage, live rehearsal and
   expect(deep.tier2[0]).toMatchObject({retention:"oath",provenance:{fidelityState:"vivid"}});
   const trays=(await get(path+"/trays",{reviewDepth:"express"})).trays;
   expect(trays).toHaveLength(5);
+  const draft=trays.find((t:Fields)=>t.category==="rules_mechanics").items.find((i:Fields)=>i.kind==="mechanics");
+  expect(draft.payload.blueprintDraft).toMatchObject({id:expect.stringMatching(/^imported-/),
+    components:[{componentId:"rules"}],verbs:[{name:"set_rules"}]});
   const tray=trays.find((t:Fields)=>t.category==="open_threads_conflicts");
   expect(tray).toMatchObject({conflictCount:1,categoryApprovalLocked:true});
   const [c]=tray.topExceptions;
@@ -220,12 +220,41 @@ test("PG stages 1–5, SQL witness boundary, conflict triage, live rehearsal and
   expect((await readState(sql,cut,"iris"))?.speakerColor).toBe("#123abc");
   expect((await readState(sql,cut,"field:salt"))?.attributes?.field).toMatchObject({value:3});
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_world_opening LIMIT 4`).toHaveLength(3);
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_component WHERE entity_id='iris' LIMIT 4`).toHaveLength(2);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_component WHERE entity_id='iris' LIMIT 4`).toHaveLength(3);
   const memories=await sql`SELECT * FROM rpe_v5.rpe_cast_tier2_memory WHERE actor_id='pax' LIMIT 20`;
   expect(memories.find(m=>m.subjective_text.includes("glass"))?.provenance.syntheticOrigin).toBe("ingested_testimony");
   expect(JSON.stringify(memories)).not.toContain("silver");
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_wiki_article WHERE markdown_template LIKE '%glass%' LIMIT 1`).toHaveLength(0);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE worded_summary LIKE '%glass%' LIMIT 1`).toHaveLength(0);
+  const [commit]=await sql`SELECT before_slice FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${result.commitReceiptId} LIMIT 1`;
+  const {revisions,ingestion:b}=commit.before_slice;
+  expect(revisions.find((r:Fields)=>r.entity.entityId==="iris").entity.deleted).toBeTrue();
+  expect(b).toMatchObject({jobId:j.jobId,sceneTurnSeqs:[result.headSeq]});
+  expect(b.mindActorIds.sort()).toEqual(["iris","june","pax"]);
+  expect(b.memoryIds).toHaveLength(5);
+  expect(b.sensoryIds).toHaveLength(4);
+  expect(b.collections.every((v:Fields)=>!v.existed)).toBeTrue();
+  const tables=["world_opening","wiki_article","wiki_collection","wiki_backlink","secret_twin_hash","search_chunk",
+    "cast_tier1_slot","cast_tier2_memory","cast_tier3_self","cast_sensory_inbox","blueprint_component","blueprint_mount"];
+  const exists=async (t:string)=>(await sql`SELECT 1 FROM ${sql.identifier("rpe_v5","rpe_"+t)} LIMIT 1`).length;
+  for (const t of tables) if (t!=="wiki_backlink") expect(await exists(t),t).toBe(1);
+  const url="/worlds/"+scope.worldId+path;
+  await http(url+"/undo",{expectedHeadSeq:j.asOfTurnSeq},409);
+  expect((await get(path)).status).toBe("committed");
+  const undo=await http(url+"/undo",{expectedHeadSeq:result.headSeq});
+  expect((await get(path)).status).toBe("review");
+  expect(undo.headSeq).toBe(result.headSeq+1);
+  const reverted=await readCut(sql,scope);
+  for (const r of revisions) expect(await readState(sql,reverted,r.entity.entityId)).toBeUndefined();
+  for (const t of tables) expect(await exists(t),t).toBe(0);
+  expect(await listTier1Slots(sql,{...scope,actorId:"iris"})).toEqual([]);
+  expect(await selfRow(sql,{...scope,actorId:"iris"})).toBeUndefined();
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE take_id=${j.jobId}
+    AND superseded_by_receipt_id IS DISTINCT FROM ${undo.receiptId} LIMIT 1`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${undo.receiptId} AND op_kind='undo' LIMIT 1`)
+    .toHaveLength(1);
+  await http(url+"/undo",{},409);
+  expect((await http(url+"/commit",{expectedHeadSeq:undo.headSeq})).commitReceiptId).not.toBe(result.commitReceiptId);
 },30000);
 
 async function founder() {
@@ -237,12 +266,57 @@ async function founder() {
   await api(setup+"/commit");
 }
 
+test("Undo restores an existing character, collection, prior self and occupied working slots",async()=>{
+  await founder();
+  const {sql}=db,actor={...scope,actorId:"finch"};
+  const read=async()=>({
+    entity:await readState(sql,await readCut(sql,scope),actor.actorId),slots:await listTier1Slots(sql,actor),
+    self:await selfRow(sql,actor),memories:await sql`SELECT memory_id FROM rpe_v5.rpe_cast_tier2_memory
+      WHERE branch_id=${scope.branchId} AND actor_id='finch' ORDER BY memory_id LIMIT 20`,
+  });
+  const before=await read();
+  const [collection]=await sql`INSERT INTO rpe_v5.rpe_wiki_collection
+    (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at)
+    VALUES(${scope.worldId},${scope.branchId},'tide','Tide',false,'{}',1) RETURNING *`;
+  const {jobId}=await api(jobs,{sources:[
+    {...sources[1],content:JSON.stringify({name:"Finch",mes:"I swore to watch the tide.",memory_font_colors:{Finch:"#abc"}})},
+    {...sources[4],content:{name:"Tide",entries:[{slug:"buoy",content:"A [[buoy]]"}]}},
+    {...sources[5],content:{name:"Finch",tideTable:[{hour:4,depth:2}],licensed:true}},
+    {...sources[2],content:"Unknown: far beacon"},
+  ]});
+  const path=jobs+"/"+jobId;
+  await api(path+"/start");
+  for (const category of domains) await api(path+"/approve-category",{category});
+  const result=await api(path+"/commit");
+  const changed=await read();
+  expect(changed.entity?.speakerColor).toBe("#aabbcc");
+  expect(changed.slots.length).toBe(before.slots.length+1);
+  expect(changed.self).not.toEqual(before.self);
+  expect(changed.memories.length).toBe(before.memories.length+1);
+  const [slice]=await sql`SELECT before_slice->'ingestion' AS b FROM rpe_v5.rpe_kernel_receipt
+    WHERE receipt_id=${result.commitReceiptId} LIMIT 1`;
+  expect(slice.b.collections).toEqual([{collectionId:"tide",existed:true}]);
+  expect(slice.b.tier3Keys[0].previousRow.actor_id).toBe("finch");
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE subject='far beacon' LIMIT 1`).toHaveLength(1);
+  await api(path+"/undo");
+  expect(await read()).toEqual(before);
+  expect([...await sql`SELECT * FROM rpe_v5.rpe_wiki_collection WHERE collection_id='tide' LIMIT 2`]).toEqual([collection]);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_wiki_backlink WHERE from_slug='buoy' LIMIT 1`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE subject='far beacon' LIMIT 1`).toHaveLength(0);
+},15000);
+
 test("Epoch checkpoints distinguish forged gravity, cultural and economic interrupts and live default",async()=>{
   const {sql}=db;
   await founder();
   const q={durationSpec:{amount:2,unit:"months"},sovereigntyScope:"epoch_only",supplyThreshold:0,
     spendCapUsd:0,actorIds:["finch"]};
   const before=(await branch(sql,scope)).sovereigntyProfile;
+  const worldDefault=async ()=>(await sql`SELECT forged_sovereignty FROM rpe_v5.rpe_world
+    WHERE world_id=${scope.worldId} LIMIT 1`)[0].forged_sovereignty;
+  const initial=await worldDefault();
+  const abandoned=await api(epoch+"/start",q);
+  expect((await http("/worlds/"+scope.worldId+epoch+"/"+abandoned.runId+"/cancel")).status).toBe("cancelled");
+  expect((await get(jobs+"/"+abandoned.runId)).status).toBe("cancelled");
   expect((await api(epoch+"/preflight",q)).sovereigntyGravity).toBe(0.5);
   const r=await api(epoch+"/start",{...q,sovereigntyGravity:0});
   const {runId}=r,path=epoch+"/"+runId;
@@ -250,7 +324,7 @@ test("Epoch checkpoints distinguish forged gravity, cultural and economic interr
     forgedSovereignty:{master:0},activePlay:before});
   expect((await api(epoch+"/pause",{runId})).status).toBe("paused");
   const first=await get(jobs,{limit:1});
-  expect(first.items[0]).toMatchObject({jobId:runId,preflight:{epoch:true}});
+  expect(first.items[0]).toMatchObject({jobId:runId,status:"paused",preflight:{epoch:true}});
   expect((await get(jobs,{limit:1,cursor:first.nextCursor})).items[0].jobId).not.toBe(runId);
   expect((await api(epoch+"/resume",{runId})).status).toBe("interrupted");
   const zoom=await api(path+"/interrupt",{action:"zoom_in_rehearse",step:1});
@@ -260,6 +334,7 @@ test("Epoch checkpoints distinguish forged gravity, cultural and economic interr
   const done=await api(path+"/interrupt",{action:"let_world_decide",step:2});
   expect(done.status).toBe("completed");
   expect((await get(path)).activePlay).toEqual(before);
+  expect(await worldDefault()).toEqual(initial);
   expect((await branch(sql,scope)).sovereigntyProfile).toEqual(before);
   const receipts=await sql`SELECT receipt_id,after_slice,sovereignty_snapshot FROM rpe_v5.rpe_kernel_receipt
     WHERE take_id=${runId} AND op_kind='macro_epoch' ORDER BY turn_seq LIMIT 3`;
@@ -277,6 +352,7 @@ test("Epoch checkpoints distinguish forged gravity, cultural and economic interr
     supplyThreshold:1000,culturalThreshold:0});
   expect(other.interrupt.kind).toBe("cultural_turning_point");
   expect((await branch(sql,scope)).sovereigntyProfile.master).toBe(1);
+  expect((await worldDefault()).master).toBe(1);
   const steer=epoch+"/"+other.runId+"/interrupt";
   expect((await api(steer,{action:"steer_continue",step:1,steering:{reserveDelta:100,trustDelta:5}})).step).toBe(2);
   expect((await api(steer,{action:"let_world_decide",step:2})).status).toBe("completed");
@@ -300,30 +376,6 @@ test("Epoch advances a mounted calendar in QuickJS and settles final steering wi
   const [projection]=await readBlueprintComponents(db.sql,{...scope,blueprintId:"calendar-culture",componentId:"clockProjection"});
   expect(projection.data).toMatchObject({clockMs:end.clockMs});
 },15000);
-
-test("the provider wakes once per actor and sees only that actor’s SQL evidence",async()=>{
-  const seen=new Map<string,string>();
-  const worker=new IngestionJobs(db.sql,signal,{maxCostUsd:0.125,async crystallize({actorId,evidence}) {
-    expect(seen.has(actorId)).toBeFalse();
-    seen.set(actorId,JSON.stringify(evidence));
-    return {actorId,tier1:evidence.map((e,i)=>({slotId:"seen-"+i,kind:"scene_read",text:e.text})),
-      tier2:evidence.map(e=>({sceneId:e.sceneId,worldClockMs:e.clockMs,retention:"scar",emotionalCharge:0.8,
-        subjectiveText:e.text,provenance:{sourceReceiptIds:[e.sceneId],agendaLens:e.text,confidence:"suspects",
-          epistemicChain:{mode:e.mode,hops:e.hops,...(e.sourceActorId && {sourceSeatId:e.sourceActorId})},
-          fidelityState:"settled"}})),tier3:{coreConvictions:[],instinctiveReflexes:[],scarsAndTraumas:evidence.map(e=>e.text),
-        voiceFingerprint:evidence[0].text,originLensIds:[],standingGraph:{}}};
-  }});
-  const j=await worker.create(scope,[sources[1]],0.375);
-  expect(j.preflight.estimatedCalls).toBe(3);
-  expect(seen.size).toBe(0);
-  expect((await worker.control(scope.worldId,j.jobId,"start")).spentUsd).toBe(0.375);
-  expect(seen.size).toBe(3);
-  expect(seen.get("pax")).toContain("deliberate");
-  expect(seen.get("pax")).not.toMatch(/silver|hidden signal/);
-  expect(seen.get("iris")).not.toMatch(/amber|deliberate|hidden signal/);
-  expect(seen.get("june")).not.toMatch(/door|silver|amber/);
-  await worker.control(scope.worldId,j.jobId,"cancel");
-});
 
 test("chronological causes link earlier receipts and pin impossible dependencies",async()=>{
   const content=[
@@ -399,7 +451,9 @@ test("a rejected scene reopens affected approvals, and exceptions page separatel
   expect(pinned.sort()).toEqual(["causal_break","hard_contradiction","protected_unknown_clash"]);
   expect(new Set(normal).size).toBe(3);
   await review.adjudicate(sql,normal[0],{action:"accept"});
-  expect((await review.trays(sql,{category})).trays[0].reviewDepth).toBe("exhaustive");
+  const learned=await review.trays(sql,{category});
+  expect(learned.trays[0].reviewDepth).toBe("exhaustive");
+  expect(learned.reviewDepth).toBe("exhaustive");
   await api(path+"/cancel");
 });
 
@@ -430,7 +484,134 @@ test("all stat components are trialed, and a late duplicate Wiki write rolls bac
     WHERE entity_id IN ('lantern','ward','nera') ORDER BY blueprint_id LIMIT 6`;
   expect(rows.map(r=>r.blueprint_id)).toEqual(["d20","economy","gear-rules","orgs","sheets"]);
   const invalid=jobs+"/"+(await api(jobs,{sources:[{...sources[5],content:{name:"Shore",orgType:"invalid"}}]})).jobId;
-  await expect(api(invalid+"/start")).rejects.toThrow();
+  const problem=await api(invalid+"/start").catch(e=>e);
+  expect(problem).toBeInstanceOf(Error);
   expect(await get(invalid)).toMatchObject({status:"paused",stage:3});
   await api(invalid+"/cancel");
+},30000);
+
+async function http(path:string,body:Fields={},status=200,method="POST") {
+  const reply=await fetch(app.url+"/api/v1"+path,{method,headers:{authorization:"Bearer "+ownerKey,
+    "content-type":"application/json"},body:JSON.stringify(body)});
+  const result=await reply.json();
+  expect(reply.status,path+" "+JSON.stringify(result.error)).toBe(status);
+  return result;
+}
+
+test("HTTP paid excavation, SQL-sliced minds, checkpoint replay, refresh, relive and Epoch",async()=>{
+  const {sql}=db;
+  const root="/worlds/"+scope.worldId;
+  const drop=(q:Fields={})=>http(root+jobs,{sources:[sources[1]],...q});
+  const malformed=await drop({sources:[{...sources[2],content:"Stats: {broken"}]});
+  await http(root+jobs+"/"+malformed.jobId+"/start",{},422);
+  const offline=await drop();
+  expect(offline.preflight).toMatchObject({estimatedCalls:0,estimatedCostUsdBand:[0,0]});
+  expect((await http(root+jobs+"/"+offline.jobId+"/start")).spentUsd).toBe(0);
+  const calls:Fields[]=[],secret=crypto.randomUUID();
+  const first=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const provider=Bun.serve({port:0,hostname:"127.0.0.1",async fetch(req) {
+    if (!req.url.endsWith("/chat/completions") || req.headers.get("authorization")!=="Bearer "+secret)
+      return new Response(null,{status:403});
+    const {model,messages,response_format}=await req.json();
+    const input=JSON.parse(messages.at(-1).content);
+    calls.push({...input,model,schema:response_format?.json_schema?.name,system:messages[0].content});
+    if (calls.length===1) { first.resolve(); await release.promise; }
+    const {actorId,evidence}=input as {actorId:string;evidence:Evidence[]};
+    const output=evidence ? {actorId,tier1:[{slotId:"stake",kind:"scene_read",text:evidence[0].text}],
+      tier2:evidence.map(e=>({sceneId:e.sceneId,worldClockMs:e.clockMs,retention:"scar",emotionalCharge:0.8,
+        subjectiveText:e.text,provenance:{sourceReceiptIds:[e.sceneId],agendaLens:e.text,confidence:"suspects",
+          epistemicChain:{mode:e.mode,hops:e.hops,...(e.sourceActorId && {sourceSeatId:e.sourceActorId})},fidelityState:"settled"}})),
+      tier3:{coreConvictions:[],instinctiveReflexes:[],scarsAndTraumas:evidence.map(e=>e.text),
+        voiceFingerprint:evidence[0].text,originLensIds:[],standingGraph:{}}} :
+      input.kind==="novels" ? {people:[{name:"Nell"},{name:"Oak"}],
+        events:[{sceneId:"wake",text:input.passage},{sceneId:"wake2",text:"Quiet tide",causedBySceneId:"wake"}],
+        attendanceGraph:[{sceneId:"wake",witnesses:["Nell"]},{sceneId:"wake2",witnesses:["Oak"]}],
+        rumorTransmissionGraph:[{sceneId:"wake",from:"Nell",to:"Oak",message:"A wave",spin:"In haste",hops:1}],
+        claims:[{subject:"Tide",value:"low"},{subject:"Tide",value:"high"}]} :
+      {places:["Moon Pier"],events:[{sceneId:input.name,text:input.passage}],
+        attendanceGraph:[{sceneId:input.name,witnesses:["June"]}],openThreads:["The boat is missing"]};
+    const send=(delta:object,finish_reason:string|null)=>"data: "+JSON.stringify({id:"chatcmpl-ready",created:12345,model,
+      object:"chat.completion.chunk",choices:[{index:0,delta,finish_reason}],
+      usage:{prompt_tokens:200,completion_tokens:300,total_tokens:500}})+"\n\n";
+    return new Response(send({role:"assistant",content:JSON.stringify(output)},null)+send({},"stop")+"data: [DONE]\n\n",
+      {headers:{"content-type":"text/event-stream"}});
+  }});
+  try {
+    const connection=await http("/connections",{kind:"openai_compatible",label:"Local",modelId:"local-test",
+      baseUrl:provider.url.origin+"/v1",apiKey:secret,pricing:{input:1,output:2}});
+    expect((await stat(join(dataDir,"secrets.json"))).mode & 0o777).toBe(0o600);
+    const free=await drop({useDeterministicOnly:true});
+    expect(free.preflight.estimatedCalls).toBe(0);
+    expect((await http(root+jobs+"/"+free.jobId+"/start")).spentUsd).toBe(0);
+    const fallback=await drop();
+    expect(fallback.preflight.estimatedCalls).toBe(6);
+    await http(root+jobs+"/"+fallback.jobId+"/cancel");
+    await http("/agents/corpus-excavator",{connectionId:connection.id,modelId:"local-test"},200,"PATCH");
+    await http("/agents/character",{connectionId:connection.id,modelId:"local-test"},200,"PATCH");
+    const job=await drop({spendCapUsd:0});
+    const path=root+jobs+"/"+job.jobId;
+    expect(job.preflight.estimatedCalls).toBe(6);
+    expect(job.preflight.estimatedCostUsdBand[1]).toBeGreaterThan(0);
+    expect(job.preflight.estimatedTokens).toBeGreaterThan(0);
+    expect(JSON.stringify(job)).not.toContain(secret);
+    expect((await http(path+"/start")).pauseReason).toBe("spend_cap");
+    expect(calls).toHaveLength(0);
+    const advancing=http(path+"/resume",{spendCapUsd:2});
+    try {
+      await Promise.race([first.promise,advancing]);
+      expect((await http(path+"/pause")).status).toBe("paused");
+    } finally { release.resolve(); }
+    expect((await advancing).checkpoint).toBe(0);
+    const complete=await http(path+"/resume");
+    expect(complete.status).toBe("review");
+    expect(complete.spentUsd).toBeCloseTo(6*0.0008,6);
+    expect(calls).toHaveLength(6);
+    const seen=(id:string)=>calls.filter(c=>c.evidence && c.actorId===id);
+    expect(seen("iris")).toHaveLength(1);
+    expect(JSON.stringify(seen("iris")[0].evidence)).not.toMatch(/amber|deliberate|hidden signal/);
+    expect(JSON.stringify(seen("pax")[0].evidence)).toContain("deliberate");
+    expect(JSON.stringify(seen("pax")[0].evidence)).not.toMatch(/silver|hidden signal/);
+    expect(JSON.stringify(seen("june")[0].evidence)).not.toMatch(/silver|amber|door/);
+    expect(seen("june")[0].system).toContain("Perceptual Membrane");
+    expect(calls[0].system).toContain("SourceCorpus");
+    expect(calls[0].schema).toBe("excavate");
+    expect(seen("iris")[0].schema).toBe("crystallize");
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_ingestion_candidate WHERE job_id=${job.jobId}
+      AND kind='place' AND payload->>'name'='Moon Pier' LIMIT 1`).toHaveLength(1);
+    const sceneId=seen("iris")[0].evidence[0].sceneId;
+    const requestId=crypto.randomUUID(),request={sceneId,actorId:"iris",requestId};
+    await http(path+"/relive-scene",{...request,actorId:"june"},403);
+    const deep=await http(path+"/relive-scene",request);
+    expect(await http(path+"/relive-scene",request)).toEqual(deep);
+    expect(calls).toHaveLength(7);
+    expect(await sql`SELECT request_id FROM rpe_v5.rpe_ingestion_charge
+      WHERE job_id=${job.jobId} AND request_id=${requestId} LIMIT 2`).toHaveLength(1);
+    await http(path+"/candidates/"+sceneId+"/adjudicate",{action:"edit",editedPayload:{text:"A new key."}});
+    expect(seen("iris").at(-1)!.evidence[0].text).toBe("A new key.");
+    await http(path+"/cancel");
+    const book=await drop({sources:[{...sources[2],content:"The **wake** broke."}]});
+    const bookPath=root+jobs+"/"+book.jobId;
+    expect((await http(bookPath+"/start")).status).toBe("review");
+    expect(seen("nell")[0].evidence.map((e:Evidence)=>e.text)).toEqual(["The **wake** broke."]);
+    expect(seen("oak")[0].evidence.map((e:Evidence)=>e.text)).toEqual(["A wave","Quiet tide"]);
+    expect(seen("oak")[0].evidence[0]).toMatchObject({mode:"rumor",spin:"In haste",sourceActorId:"nell"});
+    const conflicts=await sql`SELECT conflict_severity FROM rpe_v5.rpe_ingestion_candidate
+      WHERE job_id=${book.jobId} AND conflict_severity<>'none' LIMIT 3`;
+    expect(conflicts.map(c=>c.conflict_severity)).toEqual(["hard_contradiction"]);
+    await http(bookPath+"/cancel");
+    await founder();
+    const q={durationSpec:"1 day",actorIds:["finch"],supplyThreshold:0};
+    expect((await http(root+epoch+"/preflight",q)).estimatedCalls).toBe(1);
+    const run=await http(root+epoch+"/start",{...q,spendCapUsd:0});
+    const paused=await http(root+epoch+"/"+run.runId+"/interrupt",{action:"let_world_decide"});
+    expect(paused).toMatchObject({status:"paused",pauseReason:"spend_cap",spentUsd:0});
+    const end=await http(root+epoch+"/resume",{runId:run.runId,spendCapUsd:2});
+    expect(end.headSeq).toBe(paused.headSeq);
+    expect(end.status).toBe("completed");
+    expect(end.spentUsd).toBeGreaterThan(0);
+    const [event]=await new Minds(run.runId).slice(sql,"finch");
+    await http(root+jobs+"/"+run.runId+"/relive-scene",{actorId:"finch",sceneId:event.sceneId});
+    expect(seen("finch").at(-1)!.reliveSceneId).toBe(event.sceneId);
+    expect(connection.id).toBeString();
+  } finally { release.resolve(); await provider.stop(true); }
 },30000);
