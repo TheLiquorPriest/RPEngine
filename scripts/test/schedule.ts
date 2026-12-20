@@ -4,6 +4,7 @@
 const deadlines = new Set([
   "test/blueprints/sdk-cascade.test.ts", // inline QuickJS guard
   "test/pipeline/creative-rehearsal-2.test.ts", // first chapter release and HTTP fork
+  "test/supervisor/supervisor.test.ts", // inline QuickJS guard and worker-bundle timing
 ]);
 const sourceCheck = (file: string) => /^test\/(guidance\/|macros\/|standalone-boundaries\.)/.test(file);
 const browser = (file: string) => file.startsWith("test/studio/") || file === "test/api/hud-cli.test.ts";
@@ -16,9 +17,10 @@ export async function schedule(files: string[], workers: number, run: (file: str
     while (files.length || active.size) {
       while (files.length && active.size < workers) {
         const measuring = [...active.keys()].some(file => deadlines.has(file));
+        const busyHeavy = [...active.keys()].some(file => !sourceCheck(file));
         const chrome = [...active.keys()].some(browser);
-        let i = files.findIndex(file => deadlines.has(file));
-        if (i < 0) i = files.findIndex(file => measuring ? sourceCheck(file) : !chrome || !browser(file));
+        let i = !measuring && !busyHeavy ? files.findIndex(file => deadlines.has(file)) : -1;
+        if (i < 0) i = files.findIndex(file => measuring ? sourceCheck(file) : (!deadlines.has(file) && (!chrome || !browser(file))));
         if (i < 0) break;
         const [file] = files.splice(i, 1);
         active.set(file, run(file).finally(() => active.delete(file)));
