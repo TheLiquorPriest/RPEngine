@@ -115,12 +115,12 @@ button, input, select, summary {
 }
 button, select, summary { cursor: pointer; transition: background var(--dur-fast) var(--ease-out); }
 button:disabled { opacity: .65; cursor: default; }
-button:hover:not(:disabled, [aria-pressed="true"], [aria-checked="true"], .primary), summary:hover {
+button:hover:not(:disabled, [aria-pressed="true"], [aria-checked="true"], [aria-current="page"], .primary), summary:hover {
   border-color: var(--accent); color: var(--accent); background: var(--bg-surface);
 }
 :focus-visible { outline: 2px solid transparent; box-shadow: var(--focus-ring); position: relative; z-index: 2; }
 svg [role="button"]:focus-visible { outline-color: var(--accent); }
-button.primary, button[aria-pressed="true"], button[aria-checked="true"] {
+button.primary, button[aria-pressed="true"], button[aria-checked="true"], button[aria-current="page"], a[aria-current="page"] {
   background: var(--accent); color: var(--fg-on-accent); border-color: var(--accent);
 }
 button.danger { color: var(--tone-neg); border-color: currentColor; }
@@ -146,7 +146,7 @@ header {
 .edition { margin-right: auto; padding-left: var(--space-3); border-left: 1px solid var(--border-control); margin-left: 4px; }
 .filters { padding-block: var(--space-4); border-bottom: 1px solid var(--border-subtle); }
 .filters button { border-radius: var(--radius-pill); }
-.filters button:not([aria-pressed="true"]) { border-color: transparent; background: transparent; }
+.filters button:not([aria-pressed="true"], [aria-current="page"]) { border-color: transparent; background: transparent; }
 .scene { display: grid; grid-template-columns: 1.1fr 1fr; align-items: center; gap: var(--space-8); padding-block: var(--space-8); }
 .eyebrow { font-size: var(--text-xs); font-weight: 700; letter-spacing: .13em; text-transform: uppercase; color: var(--accent); }
 .scene h1 { margin: var(--space-2) 0 var(--space-4); }

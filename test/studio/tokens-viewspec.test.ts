@@ -82,11 +82,13 @@ test("six complete documents exercise exactly the locked 17 primitives and the p
 
 test("raw labels and executable content are rejected even in collapsed and nested nodes", () => {
   const uuid = "12345678-1234-1234-1234-123456789abc";
+  const folio = showcaseDocuments.flatMap(d => d.nodes).find(n => n.type === "FolioCard")!;
   const nested = (child: unknown) => ({ type: "Accordion", summary: "Show notes", children: [child] });
   for (const label of ["soil_fertility", "soilFertility", uuid, "talk-" + uuid, "Turn " + uuid, "mem-20736"]) {
     expect(mount(nested({ ...metric, items: [{ label, value: 1 }] })).ok).toBe(false);
     expect(mount({ ...mini, columns: [{ ...mini.columns[0], label }, ...mini.columns.slice(1)] }).ok).toBe(false);
     expect(mount({ type: "EmptyNotice", title: label, body: "Nothing here yet." }).ok).toBe(false);
+    expect(mount({ ...folio, cards: [{ ...folio.cards[0], subtitle: label }] }).errors.join()).toContain("readable name");
   }
   for (const body of ["<script", "<style>", "<font color=red>", "<b>hi</b>", "onLoad=alert(1)", "JAVASCRIPT:go()", "color: red"]) {
     expect(mount(nested({ type: "Callout", title: "A note", tone: "info", body })).ok).toBe(false);
@@ -222,6 +224,15 @@ test("mounted showcase copy, 44px taps, overflow, virtual scrolling, preview, co
     await evaluate("document.querySelector('summary').click()");
     await evaluate(frame);
     expect(await evaluate<string>("document.body.innerText")).not.toContain("12 crowns for passage");
+    const accent = await evaluate<string>("getComputedStyle(document.querySelector('.filters [aria-pressed=true]')).backgroundColor");
+    expect(await evaluate<string[]>(`["button", "a"].map(tag => {
+      const page = document.createElement(tag);
+      page.setAttribute("aria-current", "page");
+      document.querySelector(".filters").append(page);
+      const background = getComputedStyle(page).backgroundColor;
+      page.remove();
+      return background;
+    })`)).toEqual([accent, accent]);
     await click("Atlas");
     expect(await evaluate<number>("document.querySelectorAll('.zone').length")).toBe(3);
     await click("Floor Plan");
@@ -229,6 +240,7 @@ test("mounted showcase copy, 44px taps, overflow, virtual scrolling, preview, co
     await click("F2");
     await click("Nell");
     expect(await evaluate<string>("document.querySelector('dialog').innerText")).toContain("Galley");
+    expect(await evaluate<string>("document.querySelector('.legend span[data-tone=warn]')?.textContent")).toContain("◢ Sightline");
     await evaluate("document.querySelector('dialog button').click()");
     await evaluate(frame);
     expect(await evaluate<number>("document.querySelectorAll('.person[aria-pressed=true]').length")).toBe(1);

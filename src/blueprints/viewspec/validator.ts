@@ -10,7 +10,7 @@ import { auditHumanCopy } from "./human-copy";
 const documentValidator = compile(ViewSpecDocumentSchema);
 const executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\bon\w+\s*=|@import\b|url\s*\(|[{}]\s*[-\w]+\s*:/i;
 const inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
-const primary = /^(?:title|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|kindBadge|aliasUsed)$/;
+const primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|kindBadge|aliasUsed)$/;
 const keyName = /\b[a-z][a-z0-9]*[A-Z]\w*\b/;
 
 export function isPlainViewText(text: string) {

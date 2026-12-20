@@ -208,7 +208,7 @@ export function ParcelMap({ node }: { node: Parcel }) {
   const panel = selected && <Inspector title={selected.label} close={() => desktop ? clear() : show(false)}>
     <p>{rooms.find(r => r.id === selected.parcelId)?.label} · {selected.anchorZone}</p>
     {node.focusOverlay && <div class="stack legend">
-      <span>◢ Sightline · {node.focusOverlay.sightMeters} m</span>
+      <span data-tone="warn">◢ Sightline · {node.focusOverlay.sightMeters} m</span>
       <span>— Clear speech · {node.focusOverlay.clearMeters} m</span>
       <span>┄ Muffled speech · {node.focusOverlay.muffledMeters} m</span>
     </div>}
