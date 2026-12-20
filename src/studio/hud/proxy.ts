@@ -1,0 +1,182 @@
+// API §§1.4, 12.3 and UX §3.3. Spindle owns the loopback road. A caller
+// chooses a story at pairing, never an HTTP target, method, header or path.
+import type { Voice } from "../tokens";
+
+export interface Pairing {
+  worldId: string;
+  branchId: string;
+  seatId?: string;
+  registrationSecret: string;
+  studioBase?: string;
+}
+export interface Snapshot {
+  now: { label: string; clockEpochMs: number };
+  headSeq: number;
+  live: { turnSeq: number; phaseB1Status: string; phaseB2Status: string } | null;
+  quests: { title: string }[];
+  folio: { viewSpec: unknown }[];
+  studioUrl: string;
+  cast?: {
+    worldTitle: string; branchLabel: string; voice: Voice; place: string | null;
+    items: { name: string }[]; headSeq: number;
+  };
+}
+export interface Answer {
+  answer: string;
+  provenance?: { connection: string; model: string; effort: string; time: number; thinking?: string };
+}
+export interface Companion {
+  read(pairing?: Pairing): Promise<Snapshot>;
+  ask(question: string, expectedHeadSeq: number, studioUrl: string): Promise<Answer>;
+}
+type Send = (url: string, options: { method: string; headers: Record<string,string>; body?: string }) => Promise<Response>;
+export const localRpe = "http://127.0.0.1:7891";
+const identifier = /^[a-zA-Z0-9_@.:-]{1,128}$/;
+export function playLink(link: string, turn: number) {
+  const url = new URL(link, typeof location === "undefined" ? localRpe : location.href);
+  if (!/^https?:$/.test(url.protocol) || url.username || url.password || !Number.isSafeInteger(turn) || turn < 0 ||
+    !/^#\/w\/[\w@.:-]+\/b\/[\w@.:-]+\/play(?:\?turn=\d+)?$/.test(url.hash)) throw Error("Check your Studio link.");
+  url.search = "";
+  url.hash = url.hash.split("?")[0] + "?turn=" + turn;
+  return url.href;
+}
+
+export function parsePairing(address: string, seatId: string, registrationSecret: string): Pairing {
+  const url = new URL(playLink(address, 0));
+  const [, , worldId, , branchId] = url.hash.split("/");
+  if (!identifier.test(worldId) || !identifier.test(branchId) || (seatId && !identifier.test(seatId)) ||
+    !registrationSecret.trim()) throw Error("Check your pairing details.");
+  url.hash = "";
+  return { worldId, branchId, seatId: seatId || undefined, registrationSecret: registrationSecret.trim(), studioBase: url.href };
+}
+
+export function createHudClient(base: string, send: Send = (url, options) => fetch(url, {
+  ...options, credentials: "omit", redirect: "error", cache: "no-store",
+}), initial?: Pairing): Companion {
+  const endpoint = new URL("/api/v1/hud/", base).href;
+  let scope = initial;
+  let token: string | undefined;
+  let expiresAt = 0;
+  let castAvailable = true;
+  let pending: Promise<Snapshot> | undefined;
+  async function exchange(input: Pairing) {
+    const { worldId, branchId, seatId, registrationSecret } = input;
+    const res = await send(endpoint + "pair", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ worldId, branchId, seatId, registrationSecret }) });
+    if (!res.ok) throw Error("pair");
+    const reply = await res.json();
+    if (reply.principalKind !== "hud_companion" || reply.worldId !== worldId || reply.branchId !== branchId ||
+      reply.seatId !== seatId || !reply.token || !(reply.expiresAt > Date.now())) throw Error("pair");
+    scope = input;
+    token = reply.token;
+    expiresAt = reply.expiresAt;
+    castAvailable = true;
+  }
+  function request(path: string, body?: object) {
+    const headers = { authorization: "Bearer " + token, "x-rpe-veil": "down", "content-type": "application/json" };
+    return send(endpoint + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body) });
+  }
+  function link(turn: number) {
+    return playLink((scope!.studioBase ?? new URL("/ui/", base).href) +
+      "#/w/" + scope!.worldId + "/b/" + scope!.branchId + "/play", turn);
+  }
+  async function readCast(query: string) {
+    // A server with just pairing and state can deny unregistered routes.
+    // Probe once per token and avoid repeating a failed optional read.
+    if (!castAvailable) return;
+    const response = await request("cast" + query);
+    if (response.status === 403 || response.status === 404) castAvailable = false;
+    if (response.ok) return await response.json();
+  }
+  async function snapshot(input?: Pairing) {
+    if (!input && !scope) throw Error("pair");
+    if (input || !token || expiresAt <= Date.now()) await exchange(input ?? scope!);
+    const { worldId, branchId } = scope!;
+    const query = "?" + new URLSearchParams({ worldId, branchId });
+    const [state, cast] = await Promise.all([request("state" + query), readCast(query).catch(() => undefined)]);
+    if (state.status === 401 || state.status === 403) {
+      token = undefined;
+      scope = undefined;
+      throw Error("pair");
+    }
+    if (!state.ok) throw Error("offline");
+    const data: Snapshot = await state.json();
+    if (data.studioUrl.split("?")[0] !== "#/w/" + worldId + "/b/" + branchId + "/play") throw Error("pair");
+    return { ...data, studioUrl: link(data.headSeq), cast: cast?.headSeq === data.headSeq ? cast : undefined };
+  }
+  return {
+    read(input) {
+      if (pending && input) return pending.catch(() => undefined).then(() => this.read(input));
+      return pending ??= snapshot(input).finally(() => { pending = undefined; });
+    },
+    async ask(question, expectedHeadSeq, studioUrl) {
+      if (!scope || studioUrl !== link(expectedHeadSeq)) throw Error("pair");
+      if (!token || expiresAt <= Date.now()) await exchange(scope);
+      const response = await request("assistant/ask", { question, expectedHeadSeq });
+      if (!response.ok) throw Error(response.status === 409 ? "changed" : "unavailable");
+      return await response.json();
+    },
+  };
+}
+
+export interface SpindleBackend {
+  cors(url: string, options: Parameters<Send>[1]): Promise<unknown>;
+  onFrontendMessage(fn: (data: unknown, userId: string, sessionId?: string) => void): () => void;
+  sendToFrontend(data: unknown, userId: string, options?: { frontendSessionId: string }): void;
+  ui: {
+    getDrawerTabs(scope: { userId: string }): Promise<{ id: string; extensionId?: string; tabName: string }[]>;
+    openDrawerTab(tab: string, scope: { userId: string }): Promise<void>;
+    closeDrawer(scope: { userId: string }): Promise<void>;
+  };
+}
+export const tabTitle = "Story Companion";
+export const channel = "rpe.companion";
+type Message = { channel: string; id: string; action: string; pairing?: Pairing; question?: string; turn?: number; link?: string };
+
+// Registration secrets and short-lived tokens stay in the worker. On restart
+// a host may supply its previously provisioned per-user registration.
+export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
+  registration?: (userId: string) => Promise<Pairing | undefined>) {
+  const clients = new Map<string, Promise<Companion>>();
+  const send: Send = async (url, options) => {
+    const reply = await host.cors(url, options) as { status: number; body: string };
+    return new Response(reply.body, { status: reply.status });
+  };
+  async function handle(msg: Message, userId: string) {
+    if (msg.action === "close") return host.ui.closeDrawer({ userId });
+    if (msg.action === "open") {
+      const tabs = await host.ui.getDrawerTabs({ userId });
+      const tab = tabs.find(t => t.extensionId === "lumi_rp_engine" && t.tabName === tabTitle);
+      if (!tab) throw Error("unavailable");
+      return host.ui.openDrawerTab(tab.id, { userId });
+    }
+    let client = clients.get(userId);
+    if (!client) {
+      client = Promise.resolve().then(() => registration?.(userId)).catch(() => undefined)
+        .then(data => createHudClient(base, send, data));
+      if (clients.size >= 64) clients.delete(clients.keys().next().value!);
+      clients.set(userId, client);
+    }
+    if (msg.action === "read") return (await client).read();
+    if (msg.action === "pair" && msg.pairing) {
+      const { worldId, branchId, seatId, registrationSecret, studioBase } = msg.pairing;
+      if (typeof studioBase !== "string" || studioBase.length > 2048 || typeof registrationSecret !== "string" ||
+        registrationSecret.length > 4096 || typeof worldId !== "string" || typeof branchId !== "string" ||
+        (seatId != null && typeof seatId !== "string")) throw Error("pair");
+      const binding = parsePairing(studioBase + "#/w/" + worldId + "/b/" + branchId + "/play", seatId ?? "", registrationSecret);
+      return (await client).read(binding);
+    }
+    if (msg.action === "ask" && typeof msg.question === "string" && typeof msg.turn === "number" && typeof msg.link === "string")
+      return (await client).ask(msg.question, msg.turn, msg.link);
+    throw Error("unavailable");
+  }
+  const stop = host.onFrontendMessage((data, userId, frontendSessionId) => {
+    const msg = data as Message;
+    if (!userId || msg?.channel !== channel || typeof msg.id !== "string" || msg.id.length > 128) return;
+    const reply = (payload: object) => host.sendToFrontend({ channel, id: msg.id, ...payload }, userId,
+      frontendSessionId ? { frontendSessionId } : undefined);
+    void handle(msg, userId).then(value => reply({ value }), error =>
+      reply({ error: ["pair","changed","unavailable"].includes(error?.message) ? error.message : "offline" }));
+  });
+  return () => { stop(); clients.clear(); };
+}

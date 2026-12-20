@@ -1,0 +1,45 @@
+/* UX §§2, 3.3 and 11. A one-column reading surface inside the Spindle shadow root. */
+:host { display: block; inline-size: 100%; min-width: 0; }
+:host([hidden]) { display: none; }
+:host > div { display: contents; }
+.hud, .hud-widget { width: 100%; font-size: var(--text-sm); }
+.hud { max-width: 440px; min-height: 100%; margin: auto; padding-bottom: var(--safe-bottom); }
+.hud-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.hud header { height: 44px; padding: 0 var(--space-3); }
+.hud header strong, .hud-widget button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hud header strong { margin-right: auto; }
+.hud-road { flex: 0 0 8px; height: 8px; border-radius: 50%; border: 1px solid var(--fg-muted); }
+.hud-road.direct { background: var(--tone-info); border: 0; }
+.hud-road.offline { background: var(--tone-warn); border: 0; }
+.hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
+  color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
+.hud nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+  margin: var(--space-3); border-radius: var(--radius-md); background: var(--bg-surface); padding: var(--space-1); }
+.hud nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+.hud-body { padding: var(--space-4); gap: var(--space-5); }
+.hud h1 { font-size: var(--text-xl); }
+.hud h2 { font-size: var(--text-lg); }
+.hud-body > section + section { border-top: 1px solid var(--border-subtle); padding-top: var(--space-4); }
+.hud time { font-variant-numeric: tabular-nums; color: var(--fg-muted); }
+.hud-pill { padding: var(--space-1) var(--space-2); border-radius: var(--radius-pill);
+  background: var(--bg-surface); font-weight: 550; font-size: var(--text-sm); }
+.hud-hint { color: var(--fg-muted); }
+.hud ul { margin: 0; padding-inline-start: var(--space-5); }
+.hud li { margin-bottom: var(--space-2); line-height: 1.45; }
+.hud li::marker { color: var(--accent); }
+.hud footer, .hud > .hud-hint { padding: var(--space-2) var(--space-4); background: var(--bg-surface); }
+.hud textarea, .hud input { display: block; margin-top: var(--space-2); width: 100%; padding: var(--space-3);
+  border: 1px solid var(--border-control); border-radius: var(--radius-md); resize: vertical;
+  font: var(--text-base)/var(--leading-ui) var(--font-ui); color: var(--fg-primary); background: var(--bg-elevated); }
+.hud-reply { background: var(--bg-elevated); padding: var(--space-3); border-radius: var(--radius-md); }
+.hud-reply p { white-space: pre-wrap; }
+.hud-loading { padding: var(--space-4); }
+.hud-loading i { height: 88px; background: var(--bg-surface); border-radius: var(--radius-md); }
+.hud-loading i:first-child { height: 44px; }
+.hud .metrics, .hud .plates:not(.carousel), .hud .split, .hud .spatial { grid-template-columns: minmax(0,1fr); }
+.hud .metrics { grid-auto-flow: row; }
+.hud textarea::placeholder { color: var(--fg-muted); opacity: 1; }
+.hud button.primary:disabled { opacity: 1; background: var(--bg-surface); border-color: var(--border-control); color: var(--fg-muted); }
+.hud .view { container-type: inline-size; }
+.hud-widget { padding: 2px var(--space-3) 2px 2px; border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
+.hud-widget button { flex: 1; }
