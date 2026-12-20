@@ -256,10 +256,10 @@ export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
     { hostSlot: "gm.desk.panel", specId: "schedule", title: "Off-stage plans", audiences: ["gm_steward"],
       nodes: [
         { type: "VerbForm", title: "Follow schedule", triggerLabel: "Follow schedule", submitLabel: "Apply",
-          audience: "gm_steward", verb: "bp.castlife.settle_waypoint", inputSchemaRef: "settle_waypoint", previewMode: "dry_run",
+          audience: "gm_steward", verb: "settle_waypoint", inputSchemaRef: "settle_waypoint", previewMode: "dry_run",
           fields: [{ kind: "text", key: "entityId", label: "Person", required: true }] },
         { type: "VerbForm", title: "Edit routine", triggerLabel: "Edit routine", submitLabel: "Save routine",
-          audience: "gm_steward", verb: "bp.castlife.set_routine", inputSchemaRef: "set_routine", previewMode: "dry_run",
+          audience: "gm_steward", verb: "set_routine", inputSchemaRef: "set_routine", previewMode: "dry_run",
           defaults: { anchorZone: "entrance", priority: 3 }, fields: [
             { kind: "text", key: "entityId", label: "Person", required: true },
             { kind: "text", key: "routineId", label: "Routine reference", required: true },

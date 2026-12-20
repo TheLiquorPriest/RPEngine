@@ -32,6 +32,7 @@ function calendar(c) {
     if (!lengths[f.month-1] || f.day>lengths[f.month-1]) throw Error("Festival outside the calendar");
   }
   const payDays = [...c.payDays ?? [1,15]].sort((a,b)=>a-b);
+  const scheduleId = c.scheduleId ?? "payday_1_15";
   if ((c.payCycle === "custom" && !c.payDays) || (c.payCycle === "1st_and_15th" && c.payDays)
       || payDays.some(d=>!lengths.some(n=>d<=n))) throw Error("Invalid pay cycle");
 
@@ -83,7 +84,11 @@ function calendar(c) {
   }
   function payDate(index) {
     const paid = shift ? openDay(index,shift) : index;
-    return {periodKey:date(index).key, paid, dateKey:date(paid).key};
+    // Every calendar targets the same economy hook. Namespace its ledger
+    // key by schedule while keeping the actual (adjusted) date separate.
+    const nominal = date(index).key;
+    const periodKey = scheduleId === "payday_1_15" ? nominal : scheduleId+":"+nominal;
+    return {periodKey, paid, dateKey:date(paid).key};
   }
   function nearest(index,direction) {
     let cursor = index;
@@ -122,8 +127,7 @@ function calendar(c) {
       for (const d of payDays) if (d>=m.day && d<=m.length && first+d-1<=last) {
         const {periodKey,paid,dateKey} = payDate(first+d-1);
         periodKeys.push(periodKey);
-        const data = {calendarEntityId:entityId, dateKey, dueClockMs:paid*dayMs-offset,
-          scheduleId:c.scheduleId ?? "payday_1_15"};
+        const data = {calendarEntityId:entityId, dateKey, dueClockMs:paid*dayMs-offset, scheduleId};
         events.push({type:"calendar.payday",entityId,periodKey,scheduleId:data.scheduleId,data});
         for (const target of c.paydayEntityIds ?? [entityId]) {
           events.push({type:"onClockTick",entityId:target,scheduleId:"payday_1_15",periodKey,data});

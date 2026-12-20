@@ -15,6 +15,12 @@ import {
 import { castlifeBlueprint as cast } from "../../src/blueprints/packs/castlife";
 import { weatherBlueprint as weather, computeWeatherPortalPermeability } from "../../src/blueprints/packs/weather";
 import { vehiclesBlueprint as vehicles } from "../../src/blueprints/packs/vehicles";
+import { ALL_FIRST_PARTY_BLUEPRINTS, buildCustomForgeStarter, instantiateStarterWorld, readBlueprintTick } from "../../src/blueprints";
+import { listTier1Slots } from "../../src/minds/tiers";
+import { runPhaseA1Turn } from "../../src/pipeline/phase-a";
+import { runPhaseB1Settlement } from "../../src/pipeline/phase-b1";
+import { fixture, narrator } from "../pipeline/fixture";
+import { seatPrompt } from "./seat";
 
 const scope = { worldId: "port", branchId: "day", actorSeat: "GM" };
 const hour = 3_600_000;
@@ -203,6 +209,45 @@ const crew = [vehicleId,actor,"cabin"];
 const approved = { approved: true,entityIds: crew };
 const driver = { entityId: actor, vehicleId, seatId: "wheel" };
 const ride = { entityIds: [vehicleId,actor] };
+
+test("A.1 preserves the scene prefix and B1 applies daily wear with independent needs and driver alerts",async () => {
+  await using f = await fixture();
+  await using pool = new BlueprintWorkerPool();
+  const { sql } = f, host = await f.openHost("weekend");
+  const customStarter = buildCustomForgeStarter({baseStarterId:"modern_slice_of_life"});
+  const boat = customStarter.initialComponents.find(c=>c.componentId==="vehicleSpec")!;
+  boat.data = { ...boat.data as object, status:"underway", fuelCurrent:1, maintenanceIntegrity:14 };
+  const main = await instantiateStarterWorld(sql,{ worldId:"lake", starterId:customStarter.starterId,
+    customStarter, availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS, rphSessionId:"weekend" });
+  const ref = { worldId:main.worldId, branchId:main.branchId }, actorId = main.povEntityId;
+  const turn = await runPhaseA1Turn(sql,{ ...ref, expectedHeadSeq:main.headSeq, advanceMs:24*hour,
+    actorIds:[actorId], entityIds:[boat.entityId] },{ ...host,blueprintExecutor:pool,play(plan) {
+      const guidanceFragments = plan.guidanceFor("Director");
+      expect(guidanceFragments.length).toBeGreaterThan(1);
+      const {prompt} = plan.preparePrompt("Director",{ ...seatPrompt,guidanceFragments });
+      const blocks = prompt.blocks.filter(b=>b.slot==="blueprint");
+      expect(blocks.map(b=>b.content)).toEqual(guidanceFragments);
+      expect(blocks.every(b=>b.zone===2)).toBeTrue();
+      return [narrator("The boat drifted.")];
+    } });
+  const settled = await runPhaseB1Settlement(sql,turn,pool);
+  expect(settled).toMatchObject({ status:"settled", ticks:4 });
+  expect(settled.elapsedMs).toBeLessThan(500);
+  expect((await runPhaseB1Settlement(sql,turn,pool)).ticks).toBe(0);
+  const key = { ...ref,blueprintId:"vehicles",entityId:boat.entityId };
+  expect(await readBlueprintTick(sql,{ ...key,scheduleId:"vehicle_daily",periodKey:"day-"+Math.floor(turn.worldClockMs/(24*hour)) }))
+    .toMatchObject({clockMs:turn.worldClockMs});
+  const spec = async ()=>(await readBlueprintComponents(sql,{ ...key,componentId:"vehicleSpec" }))[0].data;
+  expect(await spec()).toMatchObject({maintenanceIntegrity:13.9});
+  const slots = await listTier1Slots(sql,{ ...ref,actorId });
+  expect(slots.map(s=>s.sourceBlueprintId).sort()).toEqual(["castlife","castlife","vehicles","vehicles"]);
+  expect(new Set(slots.map(s=>s.text)).size).toBe(4);
+  const service = (args:object)=>invokeBlueprintVerb(sql,{ ...ref,blueprintId:"vehicles",actorSeat:"GM",
+    audience:"gm_steward",approved:true,verb:"service_or_seize",args:{entityId:boat.entityId,...args} },pool);
+  await expect(service({action:"repair",amount:0.5})).rejects.toThrow();
+  expect((await service({action:"seize"})).ok).toBeTrue();
+  expect(await spec()).toMatchObject({status:"stopped",keyHolderEntityIds:[]});
+});
 
 test("real mobile frame carries driver, passenger and nested cargo through preview, transit, Undo and disembarkation",async () => {
   await using db = await openV5TestDb();

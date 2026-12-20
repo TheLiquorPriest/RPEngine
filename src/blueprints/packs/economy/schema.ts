@@ -29,8 +29,9 @@ const lease = obj({
 });
 const structure = { ...ownership, holdings: arr(holding), properties: arr(property), leases: arr(lease) };
 export const holdingStructure = obj({ ...structure, ownershipDisplay: text, holdingsDisplay: text });
-const accountKind = oneOf(["checking", "savings", "cash_wallet", "trust_account", "credit_line",
-  "loan", "note", "revenue", "expense", "equity"]);
+export const accountKinds = ["checking", "savings", "cash_wallet", "trust_account", "credit_line",
+  "loan", "note", "revenue", "expense", "equity"] as const;
+const accountKind = oneOf(accountKinds);
 const accountFields = {
   accountId: text, kind: accountKind, balanceMinorUnits: money, ownerEntityId: opt(text), orgId: opt(text),
 };

@@ -6,7 +6,7 @@ import { defineBlueprint, text, type BlueprintBundle } from "../../sdk/schema";
 const positive = num({ exclusiveMinimum: 0 });
 const nonnegative = num({ minimum: 0 });
 const role = oneOf(["driver","crew","passenger"]);
-const status = oneOf(["parked","underway","disabled","seized"]);
+const status = oneOf(["parked","underway","disabled","seized","stopped"]);
 const vehicleSpec = obj({
   vehicleKind: oneOf(["car","carriage","boat","ship","aircraft","wagon","motorcycle","train_car"]),
   interiorPlaceId: text, currentExteriorPlaceId: text,
@@ -19,10 +19,11 @@ const vehicleSpec = obj({
   fuelPerKm: opt(positive), wearPerKm: opt(positive),
 });
 const balance = { status, fuelCurrent: nonnegative, maintenanceIntegrity: nonnegative };
+const amount = num({ minimum: 1 });
 const service = union([
   obj({ entityId: text, action: lit("purchase"), buyerEntityId: text, vehicleSpec: opt(vehicleSpec), note: opt(text) }),
-  obj({ entityId: text, action: oneOf(["refuel","repair"]), amount: opt(positive), note: opt(text) }),
-  obj({ entityId: text, action: lit("damage"), amount: positive, note: opt(text) }),
+  obj({ entityId: text, action: oneOf(["refuel","repair"]), amount: opt(amount), note: opt(text) }),
+  obj({ entityId: text, action: lit("damage"), amount, note: opt(text) }),
   obj({ entityId: text, action: lit("seize"), note: opt(text) }),
 ]);
 const landing = { anchorZone: opt(text), defaultPosM: opt(obj({ x: num(), y: num(), z: num() })) };
@@ -52,7 +53,7 @@ function passenger() {
   return e;
 }
 function access(spec, seat, actor) {
-  if (spec.status === "seized" || spec.status === "underway") throw Error("Vehicle unavailable");
+  if (["seized","stopped","underway"].includes(spec.status)) throw Error("Vehicle unavailable");
   if (spec.accessPolicy === "unlocked" || spec.keyHolderEntityIds.includes(actor.entityId)) return;
   if (spec.accessPolicy === "key_required" && seat.role === "passenger" &&
       spec.seats.some(s => s.role === "driver" && spec.keyHolderEntityIds.includes(s.occupantEntityId))) return;
@@ -133,12 +134,12 @@ function serviceVehicle() {
     spec.status = spec.maintenanceIntegrity > 0 ? "parked" : "disabled";
     summary = "Purchase recorded for " + bp.entity(buyerEntityId).canonicalName;
   } else if (action === "seize") {
-    spec.status = "seized";
+    spec.status = before.status === "underway" ? "stopped" : "seized";
     spec.keyHolderEntityIds = [];
     summary = "Vehicle seized and keys withdrawn";
   } else if (action === "damage") {
     spec.maintenanceIntegrity = Math.max(0,spec.maintenanceIntegrity - amount);
-    if (!spec.maintenanceIntegrity && spec.status !== "seized") spec.status = "disabled";
+    if (!spec.maintenanceIntegrity && !["seized","stopped"].includes(spec.status)) spec.status = "disabled";
     summary = "Damage recorded";
   } else if (action === "repair") {
     spec.maintenanceIntegrity = Math.min(100,spec.maintenanceIntegrity + (amount ?? 100));
@@ -189,9 +190,12 @@ function maintain() {
   if (!spec || !bp.entity(id)?.aliveOrIntact || !["parked","underway"].includes(spec.status))
     return { output: { serviced: false } };
   const v = requireVehicle(id);
-  const drain = spec.fuelType === "electric" && spec.status === "parked" ? spec.fuelCapacity * 0.005 : 0;
+  // B1 coalesces a long skip into one settlement at the closing day.
+  const days = event.data?.elapsedDays ?? 1;
+  if (!Number.isSafeInteger(days) || days < 1) throw Error("Invalid maintenance interval");
+  const drain = spec.fuelType === "electric" && spec.status === "parked" ? days * spec.fuelCapacity * 0.005 : 0;
   const next = { ...spec, fuelCurrent: Math.max(0,spec.fuelCurrent-drain),
-    maintenanceIntegrity: Math.max(0,spec.maintenanceIntegrity-0.1) };
+    maintenanceIntegrity: Math.max(0,spec.maintenanceIntegrity-days*0.1) };
   if (!next.maintenanceIntegrity) next.status = "disabled";
   const salienceSignals = [];
   const contacts = new Set([...spec.seats.map(s => s.occupantEntityId),...spec.keyHolderEntityIds]);
@@ -262,18 +266,18 @@ export const vehiclesBlueprint: BlueprintBundle = defineBlueprint({
     { hostSlot: "gm.desk.panel", specId: "journeys", title: "Journeys and upkeep", audiences: ["gm_steward"],
       nodes: [
         { type: "VerbForm", title: "Plan a journey", triggerLabel: "Plan a journey", submitLabel: "Travel",
-          audience: "gm_steward", verb: "bp.vehicles.transit_vehicle", inputSchemaRef: "transit_vehicle", previewMode: "dry_run",
+          audience: "gm_steward", verb: "transit_vehicle", inputSchemaRef: "transit_vehicle", previewMode: "dry_run",
           fields: [
             { kind: "text", key: "entityId", label: "Vehicle", required: true },
             { kind: "text", key: "destinationPlaceId", label: "Destination", required: true },
             { kind: "number", key: "distanceKm", label: "Distance in kilometres", min: 0, required: true },
           ] },
         { type: "VerbForm", title: "Service vehicle", triggerLabel: "Service vehicle", submitLabel: "Apply",
-          audience: "gm_steward", verb: "bp.vehicles.service_or_seize", inputSchemaRef: "service_or_seize", previewMode: "dry_run",
+          audience: "gm_steward", verb: "service_or_seize", inputSchemaRef: "service_or_seize", previewMode: "dry_run",
           defaults: { action: "refuel" }, fields: [
             { kind: "text", key: "entityId", label: "Vehicle", required: true },
             { kind: "enum", key: "action", label: "Action", options: ["refuel","repair","damage"], required: true },
-            { kind: "number", key: "amount", label: "Amount", min: 0, required: true },
+            { kind: "number", key: "amount", label: "Amount", min: 1, required: true },
           ] },
       ] },
   ],

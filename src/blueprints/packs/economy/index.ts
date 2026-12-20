@@ -82,7 +82,7 @@ export const economyBlueprint: BlueprintBundle = defineBlueprint({
           verb: "set_opening_baseline", audience: "gm_steward", inputSchemaRef: "bp.economy.set_opening_baseline",
           fields: [{ kind: "text", key: "entityId", label: "Account group", required: true },
             { kind: "text", key: "accountId", label: "Account", required: true },
-            { kind: "enum", key: "kind", label: "Account type", options: ["checking", "savings", "loan", "note", "equity"], required: true },
+            { kind: "enum", key: "kind", label: "Account type", options: [...schema.accountKinds], required: true },
             { kind: "text", key: "currency", label: "Currency", required: true },
             { kind: "number", key: "balanceMinorUnits", label: "Opening balance in minor units", step: 1, required: true }],
           previewMode: "dry_run", submitLabel: "Save opening balance" },

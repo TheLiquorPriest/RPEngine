@@ -110,7 +110,13 @@ test("agendas, quorum, shared powers, reassignment and owner-confirmed retiremen
   expect((await verb(orgs, "check_authority", check)).output).toEqual({ authorized: true, delegated: true });
   expect((await verb(orgs, "check_authority", check, { clockMs: mid })).output).toMatchObject({ authorized: false });
   await verb(orgs, "assign_seat", { ...seat, seatId: "clerk" });
-  await verb(orgs, "assign_seat", { ...seat, holderEntityId: "lane" });
+  const office = { entityId: seat.entityId, seatId: seat.seatId };
+  expect((await verb(orgs, "assign_seat", { ...seat, holderEntityId: "lane" })).output)
+    .toMatchObject({ holderEntityId: "lane", delegatedToEntityId: "fin", delegationUntilClockMs: mid });
+  expect(await grants("fin")).toContain("org:mill:disburse");
+  expect((await verb(orgs, "assign_seat", { ...office, delegationUntilClockMs: mid + 1 })).output)
+    .toMatchObject({ delegatedToEntityId: "fin", delegationUntilClockMs: mid + 1 });
+  await verb(orgs, "assign_seat", { ...office, removeDelegation: true });
   expect(await grants("fin")).toEqual([]);
   expect(await grants("mara")).toEqual(["org:mill:signatory", "org:mill:approve"]);
   expect(await component("lane", "memberStanding")).toMatchObject({ seats: [{ seatId: "chief", rank: 2 }] });
@@ -155,7 +161,9 @@ test("authorized-user cards cannot bypass signatory powers, expiry, limits or re
   const frozen = await verb(economy, "reconcile_account_group", { entityId: "mill", cards: [{ ...card, frozen: true }] });
   expect(frozen.salienceSignals.map(s => s.actorId)).toEqual(["mara", "fin"]);
   await expect(spend("fin")).rejects.toThrow("frozen");
-  await verb(orgs, "assign_seat", { ...seat, holderEntityId: "lane" });
+  expect((await verb(orgs, "assign_seat", { ...seat, holderEntityId: "lane" }, { clockMs: mid })).output)
+    .toMatchObject({ delegatedToEntityId: "fin", delegationUntilClockMs: mid });
+  await expect(spend("fin", mid)).rejects.toThrow("authority");
   await expect(spend("mara")).rejects.toThrow("authority");
 });
 
@@ -357,6 +365,31 @@ test("the 1st and 15th settle once across calendar ticks, direct paydays, a CoW 
   }
   expect(await sdk.bindHostSlotViewSpecs(sql, { ...scope, hostSlot: "gm.desk.panel", entityId,
     viewerMembrane: { ...viewerMembrane, veilState: "down" } })).toEqual([]);
+});
+
+test("two custom schedules reaching the same account on the same date post independently and retry once", async () => {
+  await using db = await openV5TestDb();
+  await using pool = new BlueprintWorkerPool();
+  const { verb, component, tick } = await mount(db.sql, pool);
+  const entityId = "mara", schedules = ["weekly", "bonus"];
+  const calendars = ["town", "mill"];
+  await verb(economy, "set_opening_baseline", { entityId, currency:"USD",
+    accounts:[cash,{accountId:"income",kind:"revenue",balanceMinorUnits:0}],
+    flows:schedules.map(scheduleId=>({scheduleId,flowId:scheduleId,kind:"allowance",active:true,
+      payerAccountId:"income",payeeAccountId:"bank",amountMinorUnits:250})) });
+  for (const [i,id] of calendars.entries()) await verb(calendar, "configure_calendar", {
+    entityId:id, kind:"gregorian", payCycle:"custom", payDays:[1], scheduleId:schedules[i], paydayEntityIds:[entityId],
+  });
+  const events = calendars.map(id=>({type:"onClockTick",entityId:id,scheduleId:"calendar_day",periodKey:"march"}));
+  expect((await tick(events,march)).hookCalls).toBe(4);
+  expect((await tick(events,march)).hookCalls).toBe(0);
+  for (const scheduleId of schedules) {
+    const key = { ...scope,blueprintId:"economy",entityId,scheduleId:"payday_1_15",periodKey:scheduleId+":2026-03-01" };
+    expect(await sdk.readBlueprintTick(db.sql,key)).toBeDefined();
+    expect((await verb(economy,"run_payday_cycle",{entityId,scheduleId,periodKey:"2026-03-01"})).output)
+      .toMatchObject({posted:[],skipped:[scheduleId]});
+  }
+  expect(await component(entityId,"financialBook")).toMatchObject({accounts:[{balanceMinorUnits:50500},{balanceMinorUnits:500}]});
 });
 
 test("direct payday, scheduled retry and a baseline reset keep completed flow identities", async () => {
