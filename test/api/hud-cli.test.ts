@@ -1,6 +1,6 @@
 // CORE §§1, 12.4, API §§12.2–12.4 and UX §§1–3. Real PG 17, HTTP,
 // QuickJS and Chrome exercise the same companion and command entry points.
-import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,7 +41,7 @@ async function api(path:string, method="GET", body?:unknown, token=ownerKey, sta
 }
 beforeAll(async () => {
   await mkdir(uiDir);
-  server = await createRpeV5Server({dataDir,uiDir,port:0,databaseUrl:process.env.RPE_TEST_DATABASE_URL ? (await openV5TestDb()).connectionUrl : "",ownerKey});
+  server = await createRpeV5Server({dataDir,uiDir,port:0,databaseUrl:await createTestServerDatabaseUrl(),ownerKey});
   expect(server.pg.pgVersion).toStartWith("17.");
   binding.studioBase = server.url + "/ui/";
   binding.worldId = (await api("/worlds","POST",{title:"The Lantern Coast"})).worldId;
@@ -70,7 +70,7 @@ beforeAll(async () => {
 },30000);
 afterAll(async () => {
   try { await server?.close(); }
-  finally { await closeV5TestPgCluster();await rm(root,{recursive:true,force:true}); }
+  finally { await rm(root,{recursive:true,force:true}); }
 },20000);
 
 test("Lumiverse accepts the bundled companion worker, drawer and widget", async () => {
@@ -167,9 +167,8 @@ function capture(env:Record<string,string>, stdin?: CliIo["stdin"]) {
   const io:CliIo = {env,stdin,stdout:text => {out += text;},stderr:text => {error += text;}};
   return {io,out:() => out,error:() => error};
 }
-let offlineUrl:string|undefined;
-async function admin(args:string[], expected=0, dir=dataDir, online=false) {
-  const c = capture({RPE_DATA:dir,...dir===dataDir ? {DATABASE_URL:server.pg.connectionUrl} : offlineUrl ? {DATABASE_URL:offlineUrl} : {},...online && {RPE_URL:server.url,RPE_TOKEN:ownerKey}});
+async function admin(args:string[], expected=0, dir=dataDir, online=false, databaseUrl=dir===dataDir ? server.pg.connectionUrl : "") {
+  const c = capture({RPE_DATA:dir,...databaseUrl && {DATABASE_URL:databaseUrl},...online && {RPE_URL:server.url,RPE_TOKEN:ownerKey}});
   const code = await runRpeCli(args,c.io);
   expect(code,args.join(" ") + " " + c.error() + (code ? c.out() : "")).toBe(expected);
   return c.out();
@@ -215,17 +214,18 @@ test("offline backups reproduce bytes and reject damaged archives before replaci
   await mkdir(join(dir,"files"),{recursive:true});
   const file = join(dir,"files","map");
   await writeFile(file,"sail ⛵".repeat(50000));
-  if (process.env.RPE_TEST_DATABASE_URL) offlineUrl=(await openV5TestDb()).connectionUrl;
-  await admin(["allow","code-mode"],0,dir);
-  for (const out of [first,second]) await admin(["backup","--out",out],0,dir);
+  const databaseUrl = await createTestServerDatabaseUrl();
+  const offline = (args:string[], expected=0) => admin(args,expected,dir,false,databaseUrl);
+  await offline(["allow","code-mode"]);
+  for (const out of [first,second]) await offline(["backup","--out",out]);
   const bytes = await readFile(first);
   expect(bytes.equals(await readFile(second))).toBeTrue();
   bytes[0] ^= 17;
   await writeFile(second,bytes);
   await writeFile(file,"retained");
-  await admin(["restore",second],1,dir);
+  await offline(["restore",second],1);
   expect(await readFile(file,"utf8")).toBe("retained");
-  await admin(["restore",first],0,dir);
+  await offline(["restore",first]);
   expect((await readFile(file,"utf8")).length).toBe("sail ⛵".length * 50000);
   await admin(["backup","--out",second],1);
 },30000);

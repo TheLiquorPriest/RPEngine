@@ -3,48 +3,78 @@ import { useMemo, useState } from "preact/hooks";
 import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, title,
   useAction, useGet, usePages, words, WorldPicker, type Page, type SectionProps } from "./controls";
 
+type Field = { enum?: string[]; type?: string; minimum?: number; maximum?: number };
 type Setting = {
   key: string; label: string; section: string; unit?: string; advice?: string; value: unknown; default: unknown;
-  changed: boolean; source: string; schema: { enum?: string[]; type?: string; minimum?: number; maximum?: number };
+  changed: boolean; source: string; schema?: Field & { anyOf?: Field[] }; orNone?: boolean; none?: string;
 };
 const scopes: Record<string,string> = { global: "Global", world: "This World", branch: "This Story" };
 const sectionLabels: Record<string,string> = { ui: "Reading & display", rph: "Context & tools" };
-const display = (value: unknown) => typeof value === "boolean" ? value ? "On" : "Off" :
-  Array.isArray(value) ? value.length + " entries" : words(String(value), "Custom");
+const presentation = { parchment: "Frame letters", redactions: "Cover marked redactions" };
+type Rules = Record<keyof typeof presentation, boolean>;
+const ruleKeys = Object.keys(presentation) as (keyof Rules)[];
+function draft(key: string, value: unknown): string | Rules {
+  if (value == null) return "";
+  if (key === "ui.presentationRules" && typeof value === "object" &&
+    "parchment" in value && typeof value.parchment === "boolean" && "redactions" in value && typeof value.redactions === "boolean") {
+    return { parchment: value.parchment, redactions: value.redactions };
+  }
+  return typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
+}
+function display(item: Setting) {
+  const value = item.default;
+  if (value == null) return title(item.none ?? "None");
+  if (typeof value === "boolean") return value ? "On" : "Off";
+  if (Array.isArray(value)) return value.length + " entries";
+  const fields = draft(item.key, value);
+  if (typeof fields === "object") return ruleKeys.map(k => presentation[k] + (fields[k] ? " on" : " off")).join(", ");
+  return words(fields, "Custom");
+}
 type Address = { scope: string; worldId?: string; branchId?: string };
 
 function SettingRow({ item, address, client, record }: SectionProps & { item: Setting; address: Address; record(item: Setting): void }) {
-  const [input, change] = useState(() => Array.isArray(item.value) ? JSON.stringify(item.value, null, 2) : String(item.value));
+  const [input, change] = useState(() => draft(item.key, item.value));
   const action = useAction();
   const label = words(item.label, "Setting");
-  const { schema, key } = item;
-  const numeric = typeof item.default === "number";
-  const structured = Array.isArray(item.default);
-  const toggle = typeof item.default === "boolean";
+  const { key, orNone } = item;
+  const schema = item.schema?.anyOf?.find(s => s.type !== "null") ?? item.schema ?? {};
+  const numeric = schema.type === "integer" || schema.type === "number" || typeof item.default === "number";
+  const structured = schema.type === "array" || schema.type === "object" || (item.default != null && typeof item.default === "object");
+  const toggle = schema.type === "boolean" || typeof item.default === "boolean";
+  const none = orNone ? title(item.none ?? "None") : undefined;
+  const options = schema.enum?.map(v => [v, title(v)] as const);
+  if (none) options?.unshift(["", none]);
   function save(reset: boolean) {
     return action.run(async () => {
-      const value = reset ? undefined : structured ? JSON.parse(input) : numeric ? Number(input) : toggle ? input === "true" : input;
+      const value = reset ? undefined : typeof input === "object" ? input : orNone && input === "" ? null :
+        structured ? JSON.parse(input) : numeric ? Number(input) : toggle ? input === "true" : input;
       const response = await client.write<{ values: Record<string, unknown>; sources: Record<string, string> }>(
         "/settings/values", { ...address, key, value, resetToDefault: reset }, undefined, "PUT");
       const result = response.values[key];
       record({ ...item, value: result, changed: JSON.stringify(result) !== JSON.stringify(item.default), source: response.sources[key] ?? "default" });
-      change(structured ? JSON.stringify(result,null,2) : String(result));
+      change(draft(key, result));
     });
   }
   return <form class="sys-line stack" onSubmit={e => { e.preventDefault(); void save(false); }}>
     <div class="row">
-      {schema.enum ? <Choice label={label} value={input} onChange={change} options={schema.enum.map(v => [v, title(v)])} /> :
+      {typeof input === "object" ? <div role="group" aria-label={label}>
+        <strong>{label}</strong>
+        {ruleKeys.map(k => <Checks key={k} label={presentation[k]} selected={input[k]} change={v => change({ ...input, [k]: v })} />)}
+      </div> : options ? <Choice label={label} value={input} onChange={change} options={options} /> :
         toggle ? <Checks label={label} selected={input === "true"} change={v => change(String(v))} /> :
         <label>{label}{structured ? <textarea value={input} rows={5} onInput={e => change(e.currentTarget.value)} /> :
           numeric ? <input value={input} type="number" step={schema.type === "integer" ? 1 : "any"} min={schema.minimum}
-            max={schema.maximum} required onInput={e => change(e.currentTarget.value)} /> :
-            <input value={input} required onInput={e => change(e.currentTarget.value)} />}</label>}
-      <button disabled={action.busy} class="primary">Save</button>
-      <button type="button" disabled={action.busy} onClick={() => save(true)}>Reset to Default</button>
+            max={schema.maximum} required={!orNone} placeholder={none} onInput={e => change(e.currentTarget.value)} /> :
+            <input value={input} required={!orNone} placeholder={none} onInput={e => change(e.currentTarget.value)} />}</label>}
+      <div class="row">
+        <button disabled={action.busy} class="primary">Save</button>
+        <button type="button" disabled={action.busy} onClick={() => save(true)}>Reset to Default</button>
+      </div>
     </div>
-    <small>Default · {display(item.default)} {item.unit && words(item.unit,"")} · {scopes[item.source] ?? "Shipped"}
+    <small>Default · {display(item)} {item.unit && words(item.unit,"")} · {scopes[item.source] ?? "Shipped"}
       {item.advice && " · " + words(item.advice, "")}</small>
-    <Problem error={action.error} />
+    {structured && action.error instanceof SyntaxError ? <p role="alert">Check the brackets, commas and quotation marks.</p> :
+      <Problem error={action.error} />}
   </form>;
 }
 
