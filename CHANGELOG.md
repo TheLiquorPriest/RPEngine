@@ -2,6 +2,20 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.4.02 "Drogo" (alpha), 20 Dec 2026
+
+Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.
+
+### Mended
+
+- Fixed Studio sign-in, authenticated saves, live WebSocket connections, and `/mcp` failing with `403` when RPE runs behind a local HTTPS reverse proxy: RPE now recognizes the public HTTPS scheme and host from trusted loopback proxy headers (`Forwarded`, `X-Forwarded-Proto`, `X-Forwarded-Host`) as well as minimal loopback proxies that preserve `Host` without forwarded headers, while continuing to reject cross-origin requests, `https` to `http` downgrades, and forwarded headers from non-loopback peers.
+- Fixed browser session cookies (`rpe_sid`) omitting the `Secure` attribute behind HTTPS reverse proxies on sign-in, table join, and sign-out.
+- Distinguished sign-in `403` origin/proxy mismatch errors from `401` invalid owner key errors on the Studio sign-in screen so connection mismatches show a clear diagnostic message instead of blaming the owner key.
+
+### Changed
+
+- Extended the mandatory Linux container runtime gate (`scripts/verify-linux-runtime.ts`) to verify HTTPS reverse-proxy sign-in, `Secure` session cookies, authenticated mutations, and cross-origin/downgrade rejections both with and without `X-Forwarded-Proto`.
+
 ## 4.1.1.4.01 "Drogo" (alpha), 20 Dec 2026
 
 Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.
