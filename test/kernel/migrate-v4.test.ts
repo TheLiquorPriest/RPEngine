@@ -594,6 +594,30 @@ test("combined sources carry an exact-head multipart SQLite snapshot over a PG w
   } finally { await rm(root,{recursive:true,force:true}); }
 },30_000);
 
+test("v4 due counts require slot and next rows even when elapsed rows remain",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db;
+  await sql`CREATE TABLE chat(id text PRIMARY KEY,head text)`;
+  await sql`INSERT INTO chat VALUES ('a','head')`;
+  await sql`CREATE TABLE store_proj_mark(chat text,node text,reality text,due_count bigint,PRIMARY KEY(chat,node,reality))`;
+  await sql`INSERT INTO store_proj_mark VALUES ('a','head','r1',2)`;
+  await sql`CREATE TABLE store_proj_due(chat text,node text,reality text,due_id text,phase text,
+    PRIMARY KEY(chat,node,reality,due_id))`;
+  await sql`INSERT INTO store_proj_due VALUES
+    ('a','head','r1','slot0','slot'),('a','head','r1','next0','next'),
+    ('a','head','r1','elapsed0','elapsed'),('a','head','r1','elapsed1','elapsed')`;
+  for (const phase of ["slot","next"]) {
+    await sql`DELETE FROM store_proj_due WHERE phase=${phase}`;
+    const result = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl});
+    expect(result).toMatchObject({status:"aborted",schemaPointerFlipped:false,errorMessage:"Incomplete v4 due projection"});
+    await sql`INSERT INTO store_proj_due VALUES ('a','head','r1',${phase+"0"},${phase})`;
+  }
+  const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl});
+  expect(report).toMatchObject({status:"completed",schemaPointerFlipped:true,errorMessage:null});
+  expect(report.tableDigests.find(d => d.table==="pg_v4.store_proj_due")).toMatchObject({sourceCount:4,targetCount:4});
+},30_000);
+
 test("a projected source count mismatch aborts before the pointer can change",async () => {
   await using db = await openV5TestDb();
   await using supervisor = new KernelSupervisor();

@@ -20,8 +20,10 @@ async function validateMarks(tx: Tx, b: string, node: string) {
       for (const [name,expected] of [["entity",m.entities],["relation",m.relations],["cast",m.actors],
         ["story",m.stories],["due",m.dues]]) {
         if (expected==null) continue;
+        // v4 stored elapsed rows alongside slot and next, but omitted them from due_count.
         const [count] = await tx`SELECT count(*) AS n FROM v4_input WHERE t=${"store_proj_"+name}
-          AND b=${b} AND rid=${m.rid} AND d->>'node'=${node}`;
+          AND b=${b} AND rid=${m.rid} AND d->>'node'=${node}
+          ${name==="due" ? tx`AND coalesce(d->>'phase','') <> 'elapsed'` : tx``}`;
         if (Number(count.n)!==Number(expected)) throw new Error("Incomplete v4 "+name+" projection");
       }
     }
