@@ -3,6 +3,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, readFile, readlink, rename, rm, statfs, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { arr, compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
@@ -21,7 +22,20 @@ const ask = obj({...control,channel:channelSchema,manifestUrl:opt(str()),expecte
 type Ask = Static<typeof ask>;
 type Control = Static<ReturnType<typeof controlSchema>>;
 function controlSchema() { return obj(control); }
-const digest = (s:string)=>createHash("sha256").update(s).digest("hex").slice(0,12);
+const digest = (s:string)=>createHash("sha256").update(s).digest("hex").slice(0,16);
+export function socketDirectory(dir:string) {
+  const data=resolve(dir);
+  return Buffer.byteLength(join(data,"command.sock"))<=96 ? data : join(tmpdir(),"rpe-"+digest(data));
+}
+export async function activeChannel(dataDir:string):Promise<Static<typeof channelSchema>> {
+  for (const name of ["config.json","app/update.json"]) {
+    const file=Bun.file(join(dataDir,name));
+    if (!await file.exists()) continue;
+    const state=await file.json(),channel=state?.update?.channel ?? state?.updateChannel ?? state?.channel;
+    if (channel!=null && compile(channelSchema).check(channel)) return channel;
+  }
+  return "alpha";
+}
 const instance = (q:Control)=>q.instance ?? digest(resolve(q.dataDir));
 const home = (q:Control)=>resolve(q.dataDir,"app");
 function safeUrl(raw:string,base?:string) {
@@ -107,7 +121,7 @@ async function healthy(q:Control,id:string,signal:AbortSignal) {
   while (!combined.aborted) {
     try {
       const r = await fetch(q.healthUrl ? safeUrl(q.healthUrl) : "http://localhost/api/v1/status",{
-        ...!q.healthUrl && {unix:join(q.dataDir,"command.sock")},signal:combined,redirect:"error",
+        ...!q.healthUrl && {unix:join(socketDirectory(q.dataDir),"command.sock")},signal:combined,redirect:"error",
       });
       const data = await r.json() as {ready?:boolean;version?:string};
       if (r.ok && data.ready && data.version===id) return;
@@ -121,9 +135,10 @@ async function rollback(q:Control,signal:AbortSignal) {
   const app = home(q),previous = await release(app,"previous");
   if (!previous) throw new Error("Missing known good release");
   await flip(app,"current",previous);
-  await journal(app,{stage:"rolling_back",version:previous});
+  const channel=await activeChannel(q.dataDir);
+  await journal(app,{stage:"rolling_back",version:previous,channel});
   await healthy(q,previous,signal);
-  const status = {stage:"rolled_back",version:previous};
+  const status = {stage:"rolled_back",version:previous,channel};
   await journal(app,status);
   return status;
 }
@@ -167,7 +182,7 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
       const tmp = await mkdtemp(join(root,".stage-")),dest = join(root,version);
       let stage = "downloading";
       try {
-        await journal(app,{stage,version,current});
+        await journal(app,{stage,version,current,channel:q.channel});
         for (const f of files) {
           const path = join(tmp,f.path), sha = createHash("sha256");
           await mkdir(dirname(path),{recursive:true,mode:0o700});
@@ -184,7 +199,7 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
           if (size!==f.size || sha.digest("hex")!==f.sha256) throw new Error("Invalid release checksum");
         }
         stage = "unit-prestart";
-        await journal(app,{stage,version,current});
+        await journal(app,{stage,version,current,channel:q.channel});
         await command([process.execPath,join(tmp,"dist/rpe.js"),"unit-prestart","--data",q.dataDir],signal);
         // A previously tried version can be staged again. Never replace a
         // live or known-good tree with a different build under the same name.
@@ -206,18 +221,18 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
         }
         await flip(app,"previous",current);
         stage = "starting";
-        await journal(app,{stage,version,current});
+        await journal(app,{stage,version,current,channel:q.channel});
         await flip(app,"current",version);
         try {
           await healthy(q,version,signal);
-          await journal(app,{stage:"healthy",version,current});
+          await journal(app,{stage:"healthy",version,current,channel:q.channel});
         } catch {
           stage = "rolling_back";
           return await rollback(q,new AbortController().signal);
         }
         return {stage:"healthy",version,previous:current};
       } catch (error) {
-        await journal(app,{stage:"failed",failedAt:stage,version,current:await release(app,"current")});
+        await journal(app,{stage:"failed",failedAt:stage,version,channel:q.channel,current:await release(app,"current")});
         throw error;
       } finally { await rm(tmp,{recursive:true,force:true}); }
     });
@@ -225,8 +240,10 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
 });
 export const readSystemdUnitSpecsOp = defineAsyncOp({
   ...terminal,name:"readSystemdUnitSpecs",inputSchema:obj({dataDir:str(),instance:opt(version),bunPath:opt(str())}),
-  async fn(_,q) {
-    const id = instance(q),hash = digest(resolve(q.dataDir));
+  async fn(_,q) { return systemdUnits(q); },
+});
+export function systemdUnits(q:Control & {bunPath?:string;port?:number}) {
+    const id = instance(q);
     const quote = (s:string)=>{
       if (/[\n\r\0]/.test(s)) throw new Error("Invalid unit path");
       return JSON.stringify(s.replaceAll("%","%%").replaceAll("$","$$"));
@@ -234,18 +251,16 @@ export const readSystemdUnitSpecsOp = defineAsyncOp({
     const prefix = quote(q.bunPath ?? process.execPath)+" "+quote(join(home(q),"current/dist/rpe.js"));
     const data = " --data "+quote(resolve(q.dataDir));
     const unit = (monitor:boolean)=>"[Unit]\nDescription="+(monitor ? "RPE monitor" : "RPE")+" "+id+
-      "\nAfter=network.target\n[Service]\nType=simple\nUMask=0077\n"+
+      "\nAfter=network.target\n[Service]\nType=simple\nEnvironment=RPE_MANAGED_UNIT=1\nTimeoutStopSec=infinity\nUMask=0077\n"+
       (monitor ? "" : "ExecStartPre="+prefix+" unit-prestart"+data+"\n")+
-      "ExecStart="+prefix+" serve"+(monitor ? " --monitor" : "")+data+
+      "ExecStart="+prefix+" serve"+(monitor ? " --monitor" : "")+data+(q.port==null ? "" : " --port "+q.port)+
       "\nRestart=on-failure\n[Install]\nWantedBy=default.target\n";
     return {service:{name:"rpe-"+id+".service",content:unit(false)},
-      monitor:{name:"rpe-monitor-"+hash+".service",content:unit(true)}};
-  },
-});
-export const readRuntimeLogsOp = defineAsyncOp({
-  ...terminal,name:"readRuntimeLogs",inputSchema:obj({dataDir:str(),limit:opt(int({minimum:1,maximum:200})),
-    cursor:opt(str({pattern:"^[0-9]+$"})),level:opt(str()),area:opt(str()),worldId:opt(str()),jobId:opt(str()),turnSeq:opt(int())}),
-  async fn({signal},{dataDir,cursor,limit=50,...filters}) {
+      monitor:{name:"rpe-monitor-"+id+".service",content:unit(true)}};
+}
+export async function readRuntimeLogs(signal:AbortSignal,{dataDir,cursor,limit=50,...filters}:{
+    dataDir:string;cursor?:string;limit?:number;level?:string;area?:string;worldId?:string;jobId?:string;turnSeq?:number}) {
+    if (cursor && !/^\d+$/.test(cursor)) throw new Error("Invalid log cursor");
     const file = join(dataDir,"runtime.jsonl");
     const items:Record<string,unknown>[] = [];
     if (!(await Bun.file(file).exists())) return {items,nextCursor:null};
@@ -272,8 +287,7 @@ export const readRuntimeLogsOp = defineAsyncOp({
     }
     if (at===data.length && end>0) throw new Error("Invalid log record size");
     return {items,nextCursor:at+start ? String(at+start) : null};
-  },
-});
+}
 
 // After a monitor crash a symlink can have moved before the success journal
 // was flushed. Recheck that exact candidate or finish the recorded rollback.
@@ -289,13 +303,13 @@ export const resumeUpdateOp = defineAsyncOp({
       if (state.stage==="starting" && state.version && state.version===current) {
         try {
           await healthy(q,current,signal);
-          const status = {stage:"healthy",version:current,previous:state.current};
+          const status = {stage:"healthy",version:current,previous:state.current,channel:await activeChannel(q.dataDir)};
           await journal(app,status);
           return status;
         } catch { return await rollback(q,new AbortController().signal); }
       }
       if (["downloading","unit-prestart","starting"].includes(state.stage)) {
-        const status = {stage:"interrupted",version:state.version,current};
+        const status = {stage:"interrupted",version:state.version,current,channel:await activeChannel(q.dataDir)};
         await journal(app,status);
         return status;
       }

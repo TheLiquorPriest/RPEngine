@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { apiClient, flags, segment, streams, Usage, writeDownload, type CliIo } from "./io";
 import { changeKeys, checkInstallation, consent, databaseCheck, readOptional } from "./local";
 import { command, down, hasSocket, serve, up, type Lifecycle } from "./lifecycle";
+import { activeChannel } from "../../kernel/update";
 import { offlineBackup, offlineRestore } from "./archive";
 
 type Service<Q> = (options: Q & { dataDir:string }) => Promise<unknown>;
@@ -50,6 +51,8 @@ function parse(argv: string[]) {
   const {args,value,has} = flags(rest,["data",...strings],booleans);
   const [action] = args;
   const channel = value.channel;
+  if ((cmd==="allow" || cmd==="deny") && action &&
+    !["code-mode","mcp-command","acp-local-app","web-search","recovery"].includes(action)) throw new Usage(help);
   if (value.port && (!/^\d+$/.test(value.port) || Number(value.port) > 65535)) throw new Usage(help);
   if (channel && channel !== "alpha" && channel !== "beta" && channel !== "release") throw new Usage(help);
   if (args.some(s => !s.trim())) throw new Usage(help);
@@ -111,33 +114,27 @@ async function run(argv:string[], deps:RpeCliDeps) {
         const out = resolve(value.out ?? "rpe-" + Date.now() + ".rpe-backup");
         if (deps.backup) return deps.backup({dataDir,out});
         if (!env.RPE_URL && !await hasSocket(dataDir)) {
-          if (databaseUrl) throw Error("Use the running server for a backup of an external database.");
-          return offlineBackup({dataDir,out});
+          return offlineBackup({dataDir,out,databaseUrl});
         }
-        const response = await (await http()).request("/backups","POST",{});
-        if (response.headers.get("content-type")?.includes("application/json")) {
-          const { id,backupId } = await response.json();
-          return writeDownload(await (await http()).request("/backups/" + segment(backupId ?? id)),out);
-        }
-        return writeDownload(response,out);
+        const client=await http();
+        const {id}=await client.json("/backups","POST",{});
+        return writeDownload(await client.request("/backups/"+segment(id)+"/download"),out);
       }
       case "restore": {
         const file = resolve(action);
         if (deps.restore) return deps.restore({dataDir,file});
         if (env.RPE_URL || await hasSocket(dataDir)) {
           const client = await http();
-          const saved = await client.json("/backups","POST",Bun.file(file));
-          return client.json("/backups/" + segment(saved.backupId ?? saved.id) + "/restore","POST",{});
+          return client.json("/backups/restore","POST",Bun.file(file));
         }
-        if (databaseUrl) throw Error("Use the running server to restore an external database.");
-        return offlineRestore({dataDir,file});
+        return offlineRestore({dataDir,file,databaseUrl});
       }
       case "update": {
         const check = has("check");
-        if (deps.update) return deps.update({dataDir,channel,check});
+        if (deps.update && !env.RPE_URL) return deps.update({dataDir,channel:channel ?? await activeChannel(dataDir),check});
         const client = await http();
         return check ? client.json("/runtime/update" + (channel ? "?channel=" + channel : "")) :
-          client.json("/runtime/update","POST",{channel});
+          client.json("/runtime/update","POST",{channel,action:"apply"});
       }
       case "connection": {
         if (deps.connection) return deps.connection({dataDir, action:(action ?? "list") as "list"|"remove"|"test",id});

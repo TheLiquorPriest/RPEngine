@@ -1,12 +1,13 @@
 // API §§3, 6. Bind images only after the vault fit, and resolve the Stage and player journal at the same cut.
-import { arr, bool, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMediaAsset } from "../../kernel/media";
+import { mutate } from "../../kernel/cow/write";
 import { storyRevisions } from "../../kernel/cow/read";
 import { commitKernelMutation, undoKernelReceipt, type StoryHorizon } from "../../kernel/cow";
 import { advanceRealityClock } from "../../kernel/realities";
 import { deriveDeterministicSeed, rollDiceNotation, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { createEntity, save } from "../server/entities";
-import { branch, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
+import { branch, denied, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
   shortId, slice, wire, write, type Context, type Route } from "../server/wire";
 
 const media = branch+"/media", pictures = branch+"/pictures";
@@ -17,16 +18,51 @@ const upload = obj({ ...fields,targetKind:oneOf(["entity_portrait","entity_expre
   base64:opt(str({ minLength:1,pattern:"^[A-Za-z0-9+/]+={0,2}$" })) });
 const draw = obj({ ...fields,prompt:label });
 const viewer = (c:Context)=>({ ...ref(c),viewerSeatId:c.viewer.seatId,veilState:c.viewer.veilPolicy });
-async function bind(c:Context,q:Static<typeof upload> | Static<typeof draw>) {
+const checkUpload=compile(upload);
+export async function uploadMedia(c:Context,request:Request) {
+  if (c.viewer.principalKind!=="owner" || !request.body) denied();
+  const max=128*1024*1024;
+  if (Number(request.headers.get("content-length"))>max) invalid();
+  let size=0;
+  const stream=request.body.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+    transform(bytes,controller) { if ((size+=bytes.length)>max) invalid(); controller.enqueue(bytes); },
+  }));
+  const type=request.headers.get("content-type") ?? "";
+  const input=new Response(stream,{headers:{"content-type":type}});
+  let file:Blob;
+  const fields:Record<string,unknown>={targetKind:"chat_attachment",targetId:key()};
+  if (type.toLowerCase().startsWith("multipart/form-data")) {
+    const form=await input.formData().catch(()=>invalid());
+    const item=form.get("file");
+    if (!(item instanceof Blob) || form.getAll("file").length!==1) invalid();
+    file=item;
+    for (const [name,value] of form) {
+      if (name==="file") continue;
+      if (typeof value!=="string" || !["targetId","targetKind","expectedHeadSeq","membraneVisibility","expressionTag"].includes(name)) invalid();
+      try { fields[name]=name==="expectedHeadSeq" || name==="membraneVisibility" ? JSON.parse(value) : value; }
+      catch { invalid(); }
+    }
+  } else file=await input.blob();
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  const magic=Buffer.from(bytes.subarray(0,12));
+  const mimeType=magic.subarray(0,8).equals(Buffer.from("89504e470d0a1a0a","hex")) ? "image/png" :
+    magic[0]===255 && magic[1]===216 ? "image/jpeg" : magic.toString("ascii",0,3)==="GIF" ? "image/gif" :
+    magic.toString("ascii",0,4)==="RIFF" && magic.toString("ascii",8,12)==="WEBP" ? "image/webp" : invalid();
+  if (!checkUpload.check(fields)) invalid();
+  return bind(c,fields,{bytes,mimeType});
+}
+async function bind(c:Context,q:Static<typeof upload> | Static<typeof draw>,binary?:{bytes:Uint8Array;mimeType:string}) {
+  if (c.viewer.veilPolicy==="down" && (!("targetKind" in q) || !["chat_attachment","turn_picture"].includes(q.targetKind)
+    || q.mediaSha256 || q.pictureLedgerState)) denied();
   const request = await write(c,q);
-  const image = "prompt" in q ? await c.owner!.providers.draw(q.prompt,c.signal) : q.base64 && q.mimeType && !q.mediaSha256 ?
-    { bytes:Buffer.from(q.base64,"base64"),mimeType:q.mimeType } : undefined;
+  const image = binary ?? ("prompt" in q ? await c.owner!.providers.draw(q.prompt,c.signal) : q.base64 && q.mimeType && !q.mediaSha256 ?
+    { bytes:Buffer.from(q.base64,"base64"),mimeType:q.mimeType } : undefined);
   const asset = image ? await storeMediaAsset(c.sql,{ dataDir:c.owner!.dataDir,supervisor:c.owner!.kernel,signal:c.signal,...image }) :
     "mediaSha256" in q && q.mediaSha256 && !q.base64 && !q.mimeType ? { mediaSha256:q.mediaSha256 } : invalid();
   const result = await bindMediaAsset(c.sql,{ ...request,binding:{ mediaSha256:asset.mediaSha256,
     targetKind:"targetKind" in q ? q.targetKind : "turn_picture",targetId:q.targetId,
     expressionTag:"expressionTag" in q ? q.expressionTag : undefined,
-    pictureLedgerState:q.pictureLedgerState ?? ("prompt" in q ? "kept" : undefined),membraneVisibility:q.membraneVisibility ?? {} } });
+    pictureLedgerState:q.pictureLedgerState ?? ("prompt" in q ? "kept" : undefined),membraneVisibility:q.membraneVisibility ?? (c.viewer.veilPolicy==="down" ? c.viewer.seatId ? {allowSeatIds:[c.viewer.seatId]} : {public:true} : {}) } });
   return { ...asset,...result };
 }
 const mediaList = obj({ ...page,targetId:opt(id) });
@@ -74,7 +110,7 @@ const storyRoutes = (["arc","thread","horizon","quest"] as const).flatMap(kind=>
 export const stage:Route[]=[
   ...storyRoutes,
   route("GET",branch+"/play/quests","play",storyPage(),(c,q)=>readStory(c,q,"quest",true)),
-  route("POST",media,"owner",upload,bind,"main"),
+  route("POST",media,"simulate",upload,bind,"main"),
   route("GET",media,"play",mediaList,gallery),
   route("GET",media+"/:sha256","play",obj({ thumbnail:opt(oneOf(["true","false","1","0"])) }),async (c,q)=>{
     const image=await readMediaAssetBytes(c.sql,{ ...viewer(c),mediaSha256:c.params.sha256,signal:c.signal,
@@ -97,7 +133,9 @@ export const stage:Route[]=[
   route("POST",branch+"/gm/spawn","owner",createEntity,save),
   route("POST",branch+"/gm/trial","owner",obj({ ...revision,notation:label,callIndex:opt(seq) }),async (c,q)=>{
     const wr=await write(c,q),seed=deriveDeterministicSeed(c.b,wr.expectedHeadSeq,q.notation,q.callIndex);
-    return { seed:String(seed),notation:q.notation,total:rollDiceNotation(new Xoshiro128StarStar(seed),q.notation) };
+    const trial={seed:String(seed),notation:q.notation,total:rollDiceNotation(new Xoshiro128StarStar(seed),q.notation)};
+    const receipt=await mutate(c.sql,{...wr,actorSeat:"GM",wordedSummary:q.notation},"trial.roll",async()=>({after:{trial}}));
+    return {...trial,...receipt};
   }),
   route("POST",branch+"/gm/advance-clock","owner",obj({ ...revision,elapsedMs:num({minimum:0}),dryRun:opt(bool()) }),async (c,q)=>{
     const h=await head(c,q),wr=await write(c,{ ...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n });

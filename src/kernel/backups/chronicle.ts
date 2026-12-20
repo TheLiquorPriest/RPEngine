@@ -23,7 +23,7 @@ const html = (title:string)=>preamble+'<html xmlns="http://www.w3.org/1999/xhtml
 // a portable world. An inactive ending never travels with an inherited prefix.
 export class LiteraryBeats {
   constructor(private tx:TransactionSql,private worldId:string,private signal:AbortSignal) {}
-  async *rows(cut?:Cut,from=0,to=Number.MAX_SAFE_INTEGER) {
+  async *rows(cut?:Cut,from=0,to=Number.MAX_SAFE_INTEGER,only?:string) {
     const {tx,worldId,signal} = this;
     let branch = "",turn = from,beat = -1;
     for (;;) {
@@ -35,7 +35,7 @@ export class LiteraryBeats {
           and k.take_id=t.active_take_id and coalesce((k.provenance->>'stateSeq')::bigint,t.turn_seq)<=l.max_seq
           order by t.turn_seq limit 32) t order by t.turn_seq,l.ord desc limit 32` :
         tx`select * from rpe_v5.rpe_chronicle_turn where world_id=${worldId}
-          and (branch_id,turn_seq)>=(${branch},${turn}) order by branch_id,turn_seq limit 32`;
+          ${only ? tx`and branch_id=${only}` : tx``} and (branch_id,turn_seq)>=(${branch},${turn}) order by branch_id,turn_seq limit 32`;
       const page = await tx`with turns as materialized (${turns})
         select t.branch_id,t.turn_seq,t.chapter_title,b.beat_index,
           (to_jsonb(b)||jsonb_build_object('take_id',t.active_take_id,'receipt_ids','[]'::jsonb))::text body

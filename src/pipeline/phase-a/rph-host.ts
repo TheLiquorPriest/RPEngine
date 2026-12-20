@@ -18,6 +18,10 @@ export interface RphTurnHost extends TurnHost, AsyncDisposable {
   impersonate: (actorId: string, mode: "spirit" | "free", intent: string) => Promise<string>;
 }
 export interface RphHostOptions extends BranchRef {
+  external?: {
+    bound(actor:string):boolean;
+    speak(host:RphTurnHost,actor:string,text:string,plan?:Deliberation):Promise<string>;
+  };
   daemon: RphDaemonHandle;
   context?: Context;
   model?: Model;
@@ -119,7 +123,12 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       const clock = new Date(plan.endClock).toISOString();
       return plan.outline?.length ? plan.outline : [opening || [scene.title,clock].join(" · ")];
     };
-    const speak = async (actor: string, text: string, requestId: string) => {
+    const bound = (actor:string)=>options.external?.bound(actor);
+    const speak = async (actor: string, text: string, requestId: string, plan?:Deliberation) => {
+      if (options.external?.bound(actor)) {
+        if (actor!==author && actor!==narrator) await ensure(actor);
+        return await options.external.speak(host,actor,text,plan);
+      }
       const { conversationId } = actor === narrator ? writer : await ensure(actor);
       const child = await client.openChild(conversationId);
       try {
@@ -147,21 +156,22 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         await options.onRelease?.(part,artifact);
       },
       async *play(plan) {
-        const actor = plan.workflow === "line" ? "character:" + plan.lineActorId : narrator;
-        if (actor !== narrator) await ensure(actor);
-        if (!model && options.offline) {
+        const actor = plan.workflow === "line" ? "character:" + plan.lineActorId :
+          bound(author) && !bound(narrator) ? author : narrator;
+        const live = model || bound(actor);
+        if (!live && options.offline) {
           for await (const beat of await options.offline(plan)) {
             yield beat;
           }
           return;
         }
-        const parts = model ? plan.outline?.length ? plan.outline : [undefined] : offline(plan);
+        const parts = live ? plan.outline?.length ? plan.outline : [undefined] : offline(plan);
         for (let i = plan.recovery?.nextBeat ?? 0; i < parts.length; i++) {
-          const prose = model ? await speak(actor, JSON.stringify({
-            ...plan.inputFor(actor === narrator ? "Narrator" : "Principal Character"), outline: parts[i],
+          const prose = live ? await speak(actor, JSON.stringify({
+            ...plan.inputFor(actor === narrator ? "Narrator" : actor===author ? "Author" : "Principal Character"), outline: parts[i],
             guidanceFragments:plan.guidanceFor(actor),competence:plan.competenceFor(actor),
             worldClockMs: plan.endClock, prefix: i === 0 ? plan.prefix : undefined, outcomes: plan.outcomes,
-          }), plan.takeId + "/" + i) : parts[i]!;
+          }), plan.takeId + "/" + i,plan) : parts[i]!;
           const beat = { authorSeatId: actor, partName: String(i), prose };
           yield { ...beat,...await options.observe?.(plan,beat) };
         }
@@ -173,7 +183,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index=${change.fromBeatIndex ?? 0} LIMIT 1`;
         if (!anchor) throw problem("not_found",404);
         const id = crypto.randomUUID();
-        const prose = model ? await speak(narrator,JSON.stringify({ ...change,
+        const prose = model || bound(narrator) ? await speak(narrator,JSON.stringify({ ...change,
           original: anchor.prose_literal, worldClockMs:prior.provenance.endClock }),id)
           : [scene.title,anchor.place_id,new Date(prior.provenance.endClock).toISOString(),
             change.feedback?.at(-1),change.operation,ref.turnSeq].filter(Boolean).join(" · ");
@@ -183,14 +193,14 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       },
       async impersonate(actorId,mode,intent) {
         const actor = "character:" + actorId;
-        const prose = model ? await speak(actor,JSON.stringify({ mode,intent }),crypto.randomUUID())
+        const prose = model || bound(actor) ? await speak(actor,JSON.stringify({ mode,intent }),crypto.randomUUID())
           : [actorId,intent].join(" — ");
         if (await claim(prose) !== "clear") throw problem("protected_unknown_locked",409);
         return prose;
       },
       verifyLine: options.verifyLine ?? (async prose => (await claim(prose)) === "clear"),
       async ruling(query) {
-        const answer = model ? await speak("gm",query,crypto.randomUUID()) : [scene.title,query,await claim(query)].join(" · ");
+        const answer = model || bound("gm") ? await speak("gm",query,crypto.randomUUID()) : [scene.title,query,await claim(query)].join(" · ");
         if (await claim(answer) !== "clear") throw problem("protected_unknown_locked",409);
         return { answer };
       },

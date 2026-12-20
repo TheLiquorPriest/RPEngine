@@ -3,11 +3,14 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connectRphDaemon } from "rp-harness/client";
+import { runRpeCli } from "../../src/api/cli";
 import { SessionCatalog } from "rp-harness";
+import { ensureAcpSchema } from "../../src/api/acp/store";
 import { KernelSupervisor } from "../../src/supervisor";
-import { createWorld } from "../../src/kernel/cow";
+import { createBranch, createWorld } from "../../src/kernel/cow";
 import { storeMediaAsset } from "../../src/kernel/media";
-import { createBackupOp,verifyBackupOp,restoreBackupOp,listBackupsOp,storageStatusOp,storageTidyOp,
+import { createBackupOp,verifyBackupOp,restoreBackupOp,listBackups,storageStatus,storageTidyOp,
   duplicateWorldOp,exportChronicleOp,exportWorldBundleOp,importWorldBundleOp } from "../../src/kernel/backups";
 import { openV5TestDb,closeV5TestPgCluster } from "../helpers/pg-v5";
 
@@ -48,9 +51,19 @@ test("online PG snapshot, harness, media and overrides restore only after valida
   const audio = new Uint8Array([5,7,0,255]);
   const asset = await storeMediaAsset(sql,{dataDir,supervisor:kernel,mimeType:"audio/mpeg",bytes:audio});
   const media = join(dataDir,"media",asset.mediaSha256);
+  await ensureAcpSchema(sql);
+  await sql`insert into rpe_v5.rpe_connection values('z','{}',gen_random_uuid(),null),('a','{}',gen_random_uuid(),'z')`;
+  await sql`insert into rpe_v5.rpe_ingestion_job(job_id,world_id,branch_id,reality_id,base_seq,status,stage,preflight,created_at,updated_at)
+    values('batch','isle','isle:main','r1',1,'review',5,'{}',1,1)`;
+  await sql`insert into rpe_v5.rpe_ingestion_charge values('batch','request',1)`;
+  await sql`insert into rpe_v5.rpe_ingestion_source values('batch',0,'source','owner','text','Sea','{}','{}')`;
+  await sql`insert into rpe_v5.rpe_epoch_run(run_id,world_id,branch_id,job_id,config,status,step,head_seq,clock_ms,state,updated_at)
+    values('epoch','isle','isle:main','batch','{}','completed',1,1,0,'{}',1)`;
   const saved = await kernel.dispatch(createBackupOp,base);
+  await sql`delete from rpe_v5.rpe_ingestion_job where job_id='batch'`;
+  await sql`delete from rpe_v5.rpe_connection where id='z'`;
   expect(await kernel.dispatch(verifyBackupOp,{dataDir,id:saved.id})).toMatchObject({verified:true,sha256:saved.sha256});
-  expect((await kernel.dispatch(listBackupsOp,{dataDir})).items[0].id).toBe(saved.id);
+  expect((await listBackups({dataDir})).items[0].id).toBe(saved.id);
   const bytes = Bun.gunzipSync(await readFile(saved.path));
   bytes[bytes.length-1] ^= 1;
   const path = join(dataDir,"broken.rpe-backup");
@@ -62,14 +75,18 @@ test("online PG snapshot, harness, media and overrides restore only after valida
   expect(await readFile(file,"utf8")).toBe("later");
   expect((await sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Changed");
   expect((await kernel.dispatch(restoreBackupOp,{...base,id:saved.id})).restored).toBeGreaterThan(40);
+  expect((await sql`select fallback_connection_id from rpe_v5.rpe_connection where id='a' limit 1`)[0].fallback_connection_id).toBe("z");
+  expect((await sql`select passage from rpe_v5.rpe_ingestion_job join rpe_v5.rpe_epoch_run using(job_id)
+    join rpe_v5.rpe_ingestion_source using(job_id) join rpe_v5.rpe_ingestion_charge using(job_id) where job_id='batch' limit 1`)[0].passage).toBe("Sea");
+  await sql`delete from rpe_v5.rpe_connection where id in ('a','z')`;
   expect(await readFile(file,"utf8")).toBe(text);
   expect(new Uint8Array(await readFile(media))).toEqual(audio);
   expect((await sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Tide & Mist");
-  expect((await kernel.dispatch(storageStatusOp,base)).pgVersion).toStartWith("17.");
+  expect((await storageStatus(sql,base)).pgVersion).toStartWith("17.");
   await kernel.dispatch(createBackupOp,base);
   const plan = {...base,keepBackups:1,beforeMs:Date.now()+1000};
   for (const dryRun of [true,false]) expect((await kernel.dispatch(storageTidyOp,{...plan,dryRun})).backups).toBe(1);
-  expect((await kernel.dispatch(listBackupsOp,{dataDir})).items.length).toBe(1);
+  expect((await listBackups({dataDir})).items.length).toBe(1);
 },30000);
 
 test("portable world, duplicate, sanitized takes and literary exports",async()=>{
@@ -81,13 +98,25 @@ test("portable world, duplicate, sanitized takes and literary exports",async()=>
   await sql`insert into rpe_v5.rpe_chronicle_beat(world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,world_clock_ms,prose_literal)
     select 'isle','isle:main',1,'revised',i,'b','r1',0,'Wake '||i from generate_series(1,37) i limit 37`;
   await sql`update rpe_v5.rpe_chronicle_turn set active_take_id='revised' where world_id='isle' and turn_seq=1`;
-  await kernel.dispatch(exportWorldBundleOp,{...base,worldId:"isle",includeChronicle:true,path});
+  const asset = await storeMediaAsset(sql,{dataDir,supervisor:kernel,mimeType:"audio/mpeg",bytes:new Uint8Array([7,6,3])});
+  await sql`insert into rpe_v5.rpe_media_binding(binding_id,world_id,branch_id,media_sha256,target_kind,target_id,membrane_visibility,created_at_turn_seq)
+    values(gen_random_uuid(),'isle','isle:main',${asset.mediaSha256},'chat_attachment','t','{"public":true}',1)`;
+  await createBranch(sql,{worldId:"isle",parentBranchId:"isle:main",branchId:"isle:side",label:"Side",rphSessionId:crypto.randomUUID()});
+  await sql`insert into rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
+    phase_b1_status,phase_b2_status,created_at) values('isle','isle:side',1,'away','scene','{}','settled','settled',2)`;
+  await kernel.dispatch(exportWorldBundleOp,{...base,worldId:"isle",includeChronicle:true,includeBranches:false,path});
+  await rm(join(dataDir,"media",asset.mediaSha256));
   const copy = await kernel.dispatch(importWorldBundleOp,{...base,path,newWorldId:"copy"});
   expect(copy.title).toBe("Tide & Mist");
+  expect(copy.branches).toBe(1);
+  expect(await sql`select 1 from rpe_v5.rpe_chronicle_turn where world_id='copy' and branch_id='copy:side' limit 1`).toHaveLength(0);
+  expect([...await readFile(join(dataDir,"media",asset.mediaSha256))]).toEqual([7,6,3]);
   expect((await sql`select t.player_input_raw,k.prng_seed::text as seed from rpe_v5.rpe_chronicle_turn t
     join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq) where t.world_id='copy' limit 1`)[0])
     .toMatchObject({player_input_raw:null,seed:"18446744073709551615"});
   const blank = await kernel.dispatch(duplicateWorldOp,{...base,worldId:"isle",title:"New start"});
+  expect(await sql`select 1 from rpe_v5.rpe_media_binding where world_id in ('copy',${blank.worldId})
+    and media_sha256=${asset.mediaSha256} limit 2`).toHaveLength(2);
   expect(await sql`select 1 from rpe_v5.rpe_chronicle_turn where world_id=${blank.worldId} limit 1`).toHaveLength(0);
   for (const format of ["markdown","epub","json"] as const) {
     const path = join(dataDir,"story."+format);
@@ -150,6 +179,9 @@ test("signed stage, validation, atomic flip, unhealthy candidate and recovery",a
     const units = await kernel.dispatch(readSystemdUnitSpecsOp,{dataDir});
     expect(units.service.content).toContain("ExecStartPre=");
     expect(units.monitor.content).toContain("serve --monitor");
+    expect(units.monitor.content).not.toContain("Requires=");
+    expect(units.service.content).toContain("/app/current/dist/rpe.js");
+    expect(units.service.name).toBe("rpe-"+createHash("sha256").update(dataDir).digest("hex").slice(0,16)+".service");
   } finally { await server.stop(true); }
 },15000);
 
@@ -185,6 +217,8 @@ import { describe } from "bun:test";
 import { configFingerprint, createCredentialStore, createRphModels, openSessionClient } from "rp-harness";
 import { createRpeV5Server } from "../../src/api/server";
 import { routes } from "../../src/api/server/operations";
+import { memories } from "../../src/minds/tiers";
+import { mutate } from "../../src/kernel/cow/write";
 import { commitKernelMutation } from "../../src/kernel/cow";
 import { systemOpsRoutes, ensureSystemOpsSchema, setSystemConsent, recordSystemFiring, webSearchConnection, systemToolDefinitions, systemToolAccess } from "../../src/api/system";
 
@@ -210,6 +244,14 @@ describe("authenticated System API",()=>{
     if (!response.ok) throw new Error(method+" "+path+" "+response.status+" "+JSON.stringify(data));
     return data as Record<string,any>;
   }
+  test("passive storage, logs, backups and Chronicle leave all workers asleep",async()=>{
+    const resources=()=>server.supervisor.resources();
+    const before=resources();
+    for (const path of ["/storage","/backups","/runtime/logs","/rules","/files","/files/content?path=ALL-AGENTS.md",prefix+"/chronicle"]) await api(path);
+    for (const name of ["worker-terminal","worker-actor"] as const)
+      expect(resources()[name]?.spawned).toBe(before[name]?.spawned);
+    expect(Object.keys(server.daemon.workers.state())).toHaveLength(0);
+  });
   test("all sixteen seats, a single profile transaction, and Unicode prompt break offsets",async()=>{
     const preset = (await api("/profiles")).items.find((p:any)=>p.profileId==="guidance:balanced-chapter");
     expect((await api("/profiles/"+preset.profileId+"/apply","POST")).applied).toBe(16);
@@ -272,9 +314,19 @@ describe("authenticated System API",()=>{
     await api(path+"/"+story.threadId,"PATCH",{title:"Wind"});
     expect((await server.daemon.catalog.getSession(story.threadId))?.title).toBe("Wind");
     expect(Object.keys(server.daemon.workers.state())).toEqual(before);
+    const desk=await connectRphDaemon({url:server.url.replace(/^http/,"ws")+"/api/v1/rph/chord-ws",
+      subprotocols:["rpe.chord","rpe.down","rpe.token."+token],reconnect:false,signal:AbortSignal.timeout(5000)});
+    try {
+      expect((await desk.listSessions({limit:50})).some(s=>s.id===story.threadId)).toBeTrue();
+      expect((await desk.readConversation({id:story.threadId}))?.session.id).toBe(story.threadId);
+      const session=await desk.openSession(story.threadId);
+      try { expect(session.getSnapshot().rooms).toEqual([]); }
+      finally { await session.close(); }
+      expect((await desk.getSession({id:story.threadId}))?.kind).toBe("assistant");
+    } finally { await desk.close(); }
     await api(path+"/"+other.threadId,"DELETE");
     expect(await server.daemon.catalog.getSession(other.threadId)).toBeFalsy();
-  });
+  },12000);
   test("rule history and local grant identity are preserved across browser suspension",async()=>{
     const grant = {kind:"code-mode" as const,fingerprint:"abc"};
     expect((await request("/runtime/consents","POST",grant)).status).toBe(403);
@@ -326,7 +378,50 @@ describe("authenticated System API",()=>{
     expect((await sql`select deleted from rpe_v5.rpe_story_horizon where branch_id='isle:main' and horizon_id='bell'
       order by turn_seq desc limit 1`)[0].deleted).toBeTrue();
   });
+  test("memory actions project reversible branch revisions over immutable testimony",async()=>{
+    const {sql}=db,id=crypto.randomUUID(),path=prefix+"/cast/sailor/memories/"+id;
+    await sql`insert into rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,
+      subjective_text,emotional_charge,retention,provenance)
+      values(${id},'isle','isle:main','sailor',1,0,'A lantern',0.6,'scar','{"confidence":"certain","epistemicChain":{"hops":0}}')`;
+    const projection=async()=> (await sql`with ${memories(sql,world,"sailor")}
+      select retention from memories where memory_id=${id} limit 1`)[0]?.retention;
+    for (const action of ["hide_secret","strike"]) {
+      const change=await api(path,"PATCH",{action});
+      expect(await projection()).toBe(action==="strike" ? undefined : "secret");
+      expect((await sql`select retention from rpe_v5.rpe_cast_tier2_memory where memory_id=${id} limit 1`)[0].retention).toBe("scar");
+      await api(prefix+"/receipts/"+change.receiptId+"/undo","POST",{expectedHeadSeq:change.headSeq});
+      expect(await projection()).toBe("scar");
+    }
+  });
+  test("receipt Undo restores the ingestion preimage and returns the batch to review",async()=>{
+    const {sql}=db,jobId="coast",actorId="pilot",slotKey="lamp";
+    const expectedHeadSeq=(await api(prefix+"/chronicle")).headSeq;
+    const batch=await mutate(sql,{...world,expectedHeadSeq,takeId:jobId,actorSeat:"owner"},"ingestion.commit",async(tx,c)=>{
+      await tx`insert into rpe_v5.rpe_ingestion_job(job_id,world_id,branch_id,reality_id,base_seq,status,stage,preflight,created_at,updated_at)
+        values(${jobId},'isle','isle:main','r1',${expectedHeadSeq},'committed',5,'{}',1,1)`;
+      await tx`insert into rpe_v5.rpe_world_opening(world_id,opening_id,label,mode_preset,prose_template)
+        values('isle','quay','Quay','play','Dawn')`;
+      await tx`insert into rpe_v5.rpe_cast_tier1_slot values('isle','isle:main',${actorId},${slotKey},1,'scene_read','After',null,${c.seq})`;
+      await tx`insert into rpe_v5.rpe_cast_tier3_self(branch_id,actor_id,seat_tier,payload_jsonb,updated_at_turn_seq)
+        values('isle:main',${actorId},'principal','{}',${c.seq})`;
+      return {before:{ingestion:{jobId,openings:["quay"],articles:[],collections:[],mindActorIds:[actorId],
+        memoryIds:[],sensoryIds:[],sceneTurnSeqs:[],tier3Keys:[{actorId,itemId:"pilot",previousRow:null}],
+        tier1Keys:[{actorId,slotKey,previousRow:{slot_index:1,kind:"scene_read",text_vernacular:"Before",updated_at_turn_seq:1}}]}},after:{}};
+    });
+    await api(prefix+"/receipts/"+batch.receiptId+"/undo","POST",{expectedHeadSeq:batch.headSeq});
+    expect((await sql`select status,text_vernacular from rpe_v5.rpe_ingestion_job j
+      join rpe_v5.rpe_cast_tier1_slot s using(world_id,branch_id) where job_id=${jobId} and actor_id=${actorId} limit 1`)[0])
+      .toMatchObject({status:"review",text_vernacular:"Before"});
+    expect(await sql`select 1 from rpe_v5.rpe_world_opening where world_id='isle' and opening_id='quay' limit 1`).toHaveLength(0);
+    expect(await sql`select 1 from rpe_v5.rpe_cast_tier3_self where branch_id='isle:main' and actor_id=${actorId} limit 1`).toHaveLength(0);
+  });
   test("scoped overrides, resets and indexed direct and ACP telemetry stay inside warm read budgets",async()=>{
+    const values={"ui.reading.font":"dyslexia","ui.reading.size":21,"ui.reading.leading":1.75,"ui.reading.measure":72,
+      "ui.reading.ink":"vivid","ui.reading.mode":"light","ui.reading.portraits":false,
+      "ui.presentationRules":{parchment:false,redactions:true},"ui.composerSnippets":[{id:"sea",label:"Sea",text:"Surf."}]};
+    expect((await api("/settings/values","PUT",{values})).values).toEqual(values);
+    expect((await api("/settings/values")).values).toMatchObject(values);
+    expect((await request("/settings/values","PUT",{key:"ui.reading.size",value:25})).status).toBe(422);
     const key = "ui.reading.fontSize",where = {worldId:"isle",branchId:"main"};
     await api("/settings/values","PUT",{key,value:20});
     await api("/settings/values","PUT",{worldId:"isle",key,value:24});
@@ -459,4 +554,31 @@ describe("authenticated System API",()=>{
     expect(logs.items.map((r:any)=>r.turnSeq)).toEqual([3,2]);
     expect((await api("/runtime/logs?cursor="+logs.nextCursor)).items).toEqual([{area:"play",turnSeq:1}]);
   },20000);
+  test("the running CLI downloads a verified archive, recovers by upload and by id, and reopens the port",async()=>{
+    const {sql}=db;
+    await setSystemConsent(sql,"recovery","recovery",true);
+    const file=join(dataDir,"round.rpe-backup");
+    const online={RPE_DATA:dataDir,RPE_TOKEN:token,RPE_URL:server.url};
+    const cli=async(env:Record<string,string>,...args:string[])=>{
+      let errors="";
+      const code=await runRpeCli(args,{env,
+        stdout:()=>{},stderr:text=>{errors+=text;}});
+      expect(code,errors).toBe(0);
+    };
+    await cli(online,"backup","--out",file);
+    expect((await kernel.dispatch(verifyBackupOp,{dataDir,path:file})).verified).toBeTrue();
+    const {id}=(await api("/backups")).items[0];
+    await using stopped=await openV5TestDb();
+    const offline={RPE_DATA:join(dataDir,"detached"),DATABASE_URL:stopped.connectionUrl};
+    await cli(offline,"restore",file);
+    const rebound=join(dataDir,"offline.rpe-backup");
+    await cli(offline,"backup","--out",rebound);
+    for (const source of ["upload","id"]) {
+      await sql`update rpe_v5.rpe_world set title='Blizzard' where world_id='isle'`;
+      if (source==="upload") await cli(online,"restore",rebound);
+      else expect((await api("/backups/restore","POST",{id})).restored).toBeGreaterThan(40);
+      expect((await sql`select title from rpe_v5.rpe_world where world_id='isle' limit 1`)[0].title).toBe("Tide & Mist");
+      expect((await api("/status")).ready).toBeTrue();
+    }
+  },30000);
 });

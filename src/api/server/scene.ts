@@ -1,0 +1,158 @@
+// CORE §§5–7 and API §§1.4,3. Only a whisper write holds a session. Scene
+// reads use the frozen branch cut and Pi's persisted multiplex projections.
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { createSession } from "@earendil-works/pi-durable";
+import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
+import { actorIdOf, openPostgresStorage, openSessionClient, seatId } from "rp-harness";
+import { createHash } from "node:crypto";
+import { effective } from "../../kernel/cow/read";
+import { lineage, transition } from "../../minds/tiers/access";
+import { denied, head, invalid, missing, ref, type Context, type Head } from "./wire";
+import { pov } from "./blueprint";
+
+type Perspective={seatId:string;actorId?:string;displayName:string};
+type Line={displayName:string;text:string;turnSeq?:number;beatIndex?:number;private?:true;participants?:Perspective[];
+  trial?:{notation:string;modifiers:string[];outcome:string;total:number}};
+type Turn={turnSeq:number;activeTakeId:string;rulingAnswer?:string|null;beats:{
+  placeId:string|null;beatIndex:number;proseLiteral:string;speakerSpans:{speakerEntityId:string}[];
+}[]};
+
+async function cast(c:Context,h:Head,here?:string|null) {
+  const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
+  const names=await sql`with people as materialized (
+    select e.entity_id,e.place_id,e.state_json->>'presence' as presence,
+      left(coalesce(${open ? sql`null::text` : sql`(select a->>'alias' from jsonb_array_elements(e.state_json->'aliases')
+        with ordinality as aliases(a,i) where (a->'knownBySeatIds' ? ${seat} or a->>'knownByScope'='public')
+        and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
+        and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
+        order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1)`},e.canonical_name),256) as name
+    from (${effective(sql,h.cut)}) e where not e.deleted and e.kind='person'
+      and (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+        or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
+    order by (e.entity_id=${seat}) desc,e.entity_id limit 201)
+    select *,coalesce((select place_id from people where entity_id=${seat} limit 1),${here ?? null}::text) as here
+      from people limit 200`;
+  const people=names.map(r=>({seatId:String(r.entity_id),actorId:String(r.entity_id),displayName:String(r.name)}));
+  const onStage=people.filter((_,i)=>names[i].presence!=="away" && (!names[i].here || names[i].place_id===names[i].here));
+  return {people,onStage};
+}
+
+export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) {
+  const h=await head(c,{}),id=h.cut.rphSessionId,daemon=c.owner!.daemon;
+  const from=c.viewer.seatId ?? await pov(c,h.cut);
+  if (!from && c.viewer.principalKind!=="owner") denied();
+  if (from===q.recipientSeatId) invalid();
+  const {onStage}=await cast({...c,viewer:{...c.viewer,seatId:from}},h);
+  if (!onStage.some(p=>p.seatId===q.recipientSeatId)) missing();
+  const sender=from ? "character:"+from : "lead",recipient="character:"+q.recipientSeatId;
+  const members=[seatId(sender),seatId(recipient)].sort();
+  const roomId="whisper/"+createHash("sha256").update(JSON.stringify([h.r,...members])).digest("hex");
+  const client=await openSessionClient(daemon.hostInstance,id,withAbortSignal(c.signal,BACKGROUND_CONTEXT),()=>ref(c));
+  try {
+    for (const actor of [sender,recipient]) if (actor!=="lead")
+      await client.ensureActor({id:actor,name:actor,standing:true});
+    const existing=(await client.listRoomsForActor({actorId:sender})).find(r=>r.id===roomId);
+    const state=existing ?? await client.createChannel({id:roomId,archetype:"private",members});
+    const room=await client.openRoom(roomId);
+    try {
+      if (state.archetype!=="private" || state.members.length!==2 || !members.every(m=>state.members.includes(m))) denied();
+      const sent=await room.postMessage({actorId:sender,to:recipient,text:q.body,delivery:"passive"});
+      return {messageId:sent.id,roomId,headSeq:h.n};
+    } finally { await room.close(); }
+  } finally { await client.close(); }
+}
+
+async function whispers(c:Context,h:Head,people:Perspective[]) {
+  const {sql}=c,open=c.viewer.veilPolicy==="open",id=h.cut.rphSessionId;
+  const viewer=c.viewer.seatId ? seatId("character:"+c.viewer.seatId) : "lead";
+  const names=new Map<string,Perspective>(people.map(p=>[seatId("character:"+p.seatId),p]));
+  names.set("lead",{seatId:"lead",displayName:"Author"});
+  // Messages are immutable Pi documents. Check the addressed sender/recipient
+  // pair before projecting any text, including when a room has changed members.
+  const rows=await sql`with recent as materialized (
+    select id from rph_documents where session_id=${id} and scope_kind='session' and owner_id=0 and kind='mux.message'
+      and retired_at is null order by id desc limit 100)
+    select m->>'fromSeatId' sender,m->'toSeatIds' recipients,m->>'channelId' room,
+      left(coalesce(m#>>'{payload,text}',m->>'payload'),4096) body from recent
+    cross join lateral (select content::jsonb m from rph_document_revisions where session_id=${id} and document_id=recent.id
+      and kind='base' order by seq desc limit 1) v where m->>'channelId' like 'whisper/%'
+      and (${open} or m->>'fromSeatId'=${viewer} or m->'toSeatIds' ? ${viewer})
+    order by recent.id desc limit 20`;
+  const lines:Line[]=[];
+  for (const row of rows.reverse()) {
+    if (row.recipients?.length!==1) continue;
+    const members=[row.sender,row.recipients[0]].sort();
+    if (row.room!=="whisper/"+createHash("sha256").update(JSON.stringify([h.r,...members])).digest("hex")) continue;
+    const participants=members.map(m=>names.get(m) ?? {seatId:actorIdOf(m).replace(/^character:/,""),displayName:"Unknown"});
+    lines.push({private:true,participants,displayName:names.get(row.sender)?.displayName ?? "Unknown",text:row.body});
+  }
+  return lines;
+}
+
+async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
+  const {sql}=c,id=h.cut.rphSessionId;
+  const [latest]=await sql`select key_value from rph_documents where session_id=${id} and kind='mux.artifact'
+    and scope_kind='session' and owner_id=0 and retired_at is null and key_value like 'reply-%' order by id desc limit 1`;
+  const key=working ? latest?.key_value : turn && "reply-"+turn.activeTakeId;
+  if (!key || !latest) return;
+  const reader=createSession(await openPostgresStorage(sql,id,{ownsPool:false}));
+  const ctx=withAbortSignal(c.signal,BACKGROUND_CONTEXT);
+  try {
+    const doc=await reader.snapshot(MuxArtifactDocFamily,key,ctx);
+    if (!doc || doc.kind!=="ReplyDraft") return;
+    const outlineId="outline-"+key.slice(6);
+    const outline=await reader.snapshot(MuxArtifactDocFamily,outlineId,ctx);
+    const readParts=async (name:string,order:readonly string[])=>Promise.all(order.slice(0,32).map(p=>
+      reader.snapshot(MuxArtifactPartDocFamily,name+":"+p,ctx)));
+    const [prose,plan,notes]=await Promise.all([readParts(key,doc.partOrder),readParts(outlineId,outline?.partOrder ?? []),
+      sql`select d.kind,r.content::jsonb state from rph_documents d cross join lateral (
+        select content from rph_document_revisions where session_id=${id} and document_id=d.id and kind='base'
+        order by seq desc limit 1) r where d.session_id=${id} and d.retired_at is null and (
+          (d.kind='mux.index' and d.key_value like ${"amend:"+key+":%"}) or d.kind='rph.workflow.obligations')
+        order by d.id desc limit 32`]);
+    const release=doc.partOrder.indexOf(doc.releasedThroughPart ?? "");
+    return {locked:doc.locked,revision:doc.revision,outline:plan.flatMap(p=>p ? [p.content] : []),
+      amendments:notes.flatMap(n=>n.state.reason ? [n.state.reason] : []),
+      obligations:notes.flatMap(n=>n.state.required?.map((r:{id:string})=>r.id) ?? []),
+      parts:prose.flatMap((p,i)=>p ? [{partName:p.partId,orderIndex:i,authorSeatId:p.authorSeatId,
+        beatIds:p.metadata?.beatIds ?? [],status:i<=release ? "released" : p.revision>1 ? "edited" : "ready",
+        prose:p.content,speakerSpans:turn?.beats.find(b=>b.beatIndex===i)?.speakerSpans ?? [],revision:p.revision}] : [])};
+  } finally {await reader.close(BACKGROUND_CONTEXT);}
+}
+
+export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
+  const {sql}=c,open=c.viewer.veilPolicy==="open" && c.viewer.principalKind==="owner";
+  const here=turn?.beats.findLast(b=>b.placeId)?.placeId;
+  const [{people,onStage},receipts,objections,artifact,actors]=await Promise.all([
+    cast(c,h,here),
+    sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:h.at})}, recent as materialized (
+      select r.* from lineage l join rpe_v5.rpe_kernel_receipt r on r.world_id=l.wid and r.branch_id=l.bid
+      and r.turn_seq<=l.cap where r.reality_id=${h.r} and r.superseded_by_receipt_id is null
+      order by r.turn_seq desc,r.created_at desc limit 100)
+      select receipt_id,actor_seat,op_kind,left(worded_summary,512) summary,reality_id,
+        coalesce(after_slice->'trial',after_slice) trial from recent
+      where (${open} and lower(actor_seat) in ('gm','steward') or
+        ((op_kind in ('trial.roll','blueprint.trial','after_slice.trial') or after_slice ? 'trial')
+        and (${open} or not (after_slice ? 'membraneAcl') or after_slice#>>'{membraneAcl,visibility}'='public'
+          or after_slice#>'{membraneAcl,knownSeatIds}' ? ${c.viewer.seatId ?? ""})))
+      order by turn_seq desc,created_at desc limit 20`,
+    open ? sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:h.at})}
+      select o.objection_id as "objectionId",o.actor_id as "actorId",o.turn_seq||':'||o.beat_index as "beatId",
+        left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid
+        and o.branch_id=l.bid and o.turn_seq<=l.cap ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
+      where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.turn_seq desc,o.beat_index desc limit 20` : [],
+    open ? draft(c,h,turn,working) : undefined,
+    open ? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId) : [],
+  ]);
+  const lines:Line[]=turn?.beats.map(b=>({displayName:people.find(p=>p.actorId===b.speakerSpans[0]?.speakerEntityId)?.displayName ?? "Narrator",
+    text:b.proseLiteral,beatIndex:b.beatIndex,turnSeq:turn.turnSeq})) ?? [];
+  if (turn?.rulingAnswer) lines.push({displayName:"Referee",text:turn.rulingAnswer});
+  for (const {trial:t} of [...receipts].reverse()) if (typeof t?.notation==="string" && Number.isFinite(t.total))
+    lines.push({displayName:"Referee",text:t.notation,trial:{notation:t.notation,modifiers:Array.isArray(t.modifiers) ?
+      t.modifiers.map(String) : [],outcome:String(t.outcome ?? t.total),total:t.total}});
+  lines.push(...await whispers(c,h,people));
+  const company=actors.filter(a=>!a.id.includes(":")).slice(0,32).map(a=>({seatId:a.id,displayName:a.name}));
+  const gmEdits=open ? receipts.filter(r=>["gm","steward"].includes(r.actor_seat.toLowerCase())).map(r=>
+    ({receiptId:r.receipt_id,summary:r.summary,realityId:r.reality_id})) : [];
+  return {gmEdits,scene:{working,turnSeq:turn?.turnSeq ?? 0,onStage,castCount:people.length,company,lines,objections,draft:artifact}};
+}

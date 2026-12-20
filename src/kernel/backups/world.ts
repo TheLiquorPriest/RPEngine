@@ -1,7 +1,7 @@
 // CORE §§2.1, 13.2 and API §2. A portable world is a positive list of public
 // projections. Never copy private minds, credentials, raw input or session history.
 import { createReadStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
@@ -23,11 +23,12 @@ const importAsk = obj({...to,path:str()});
 const base = ["world","world_opening","branch","reality","branch_snapshot","entity_rev","kernel_head_ptr",
   "entity_relation","portal","place_floor_plan","wiki_collection","wiki_template","wiki_article","wiki_backlink",
   "branch_module","blueprint_mount","blueprint_component","blueprint_archetype","protected_unknown","search_chunk"];
+const media = ["media_asset","media_binding"];
 const literary = ["chronicle_turn","chronicle_take","chronicle_beat"];
 
 async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, signal:AbortSignal) {
   if (part==="chronicle_beat") {
-    for await (const row of new LiteraryBeats(tx,q.worldId,signal).rows()) yield Buffer.from(row.body+"\n");
+    for await (const row of new LiteraryBeats(tx,q.worldId,signal).rows(undefined,0,undefined,q.includeBranches ? undefined : q.worldId+":main")) yield Buffer.from(row.body+"\n");
     return;
   }
   const table = tx.identifier("rpe_v5","rpe_"+part);
@@ -49,9 +50,11 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, s
     const page = await tx`with candidates as materialized (
       select (to_jsonb(t)-'tsv_en'-'tsv_simple'||${clean})::text as body
       from ${table} t ${last ? tx`cross join jsonb_populate_record(null::${table},${last}::text::jsonb) p` : tx``}
-      where t.world_id=${q.worldId}
+      where ${part==="media_asset" ? tx`exists(select 1 from rpe_v5.rpe_media_binding b
+        where b.media_sha256=t.media_sha256 and b.world_id=${q.worldId}
+        ${q.includeBranches ? tx`` : tx`and b.branch_id=${q.worldId+":main"}`})` : tx`t.world_id=${q.worldId}`}
       ${last ? tx`and (${key("t")})>(${key("p")})` : tx``}
-      ${part==="world" || part==="world_opening" || q.includeBranches || chronicle ? tx`` :
+      ${part==="world" || part==="world_opening" || q.includeBranches || part==="media_asset" ? tx`` :
         tx`and (t.branch_id=${q.worldId+":main"} or t.branch_id is null)`}
       ${part==="search_chunk" ? tx`and (t.layer=1 or (${chronicle} and t.source_kind in ('prose','beat','dialogue')))` : tx``}
       ${part==="chronicle_take" ? tx`and exists(select 1 from rpe_v5.rpe_chronicle_turn z
@@ -69,9 +72,25 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, s
 }
 async function* bundle(tx:TransactionSql,q:Static<typeof exportAsk>, signal:AbortSignal):AsyncGenerator<Entry> {
   if (!(await tx`select 1 from rpe_v5.rpe_world where world_id=${q.worldId} limit 1`).length) throw new Error("World not found");
-  yield { name:"world/manifest",data:[Buffer.from(JSON.stringify({worldId:q.worldId,chronicle:!!q.includeChronicle}))] };
-  for (const part of [...base,...q.includeChronicle ? literary : []]) {
+  yield { name:"world/manifest",data:[Buffer.from(JSON.stringify({worldId:q.worldId,chronicle:!!q.includeChronicle,media:true}))] };
+  for (const part of [...base,...media,...q.includeChronicle ? literary : []]) {
     yield {name:"world/"+part,data:rows(tx,q,part,signal)};
+  }
+  let after = "";
+  for (;;) {
+    const page = await tx`select distinct h.sha from rpe_v5.rpe_media_binding b
+      join rpe_v5.rpe_media_asset a using(media_sha256)
+      cross join lateral (values(a.media_sha256),(a.thumb_sha256)) h(sha)
+      where b.world_id=${q.worldId} ${q.includeBranches ? tx`` : tx`and b.branch_id=${q.worldId+":main"}`}
+      and h.sha>${after} order by h.sha limit 200`;
+    if (!page.length) return;
+    for (const {sha} of page) {
+      if (!/^[a-f0-9]{64}$/.test(sha)) throw new Error("Invalid asset hash");
+      const file = join(q.dataDir,"media",sha);
+      if (!(await lstat(file)).isFile()) throw new Error("Invalid media file");
+      yield {name:"media/"+sha,data:createReadStream(file,{signal})};
+      after=sha;
+    }
   }
 }
 async function save(q:Static<typeof exportAsk>,signal:AbortSignal) {
@@ -88,9 +107,9 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
   const path = (name:string)=>join(archive.root,"world",name);
   const manifest = Bun.file(path("manifest"));
   if (manifest.size>1024) throw new Error("Invalid world manifest");
-  const {worldId:source,chronicle} = await manifest.json();
-  const parts = [...base,...chronicle ? literary : []];
-  if (typeof source!=="string" || !source || parts.length+1!==archive.entries) throw new Error("Invalid world manifest");
+  const {worldId:source,chronicle,media:hasMedia} = await manifest.json();
+  const parts = [...base,...hasMedia ? media : [],...chronicle ? literary : []];
+  if (typeof source!=="string" || !source) throw new Error("Invalid world manifest");
   const worldId = q.newWorldId ?? crypto.randomUUID();
   const branch = (b:string)=>{
     if (typeof b!=="string" || !b.startsWith(source+":") || !/^[a-zA-Z0-9_@.:-]{1,128}$/.test(b.slice(source.length+1)))
@@ -102,6 +121,9 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
   try {
     return await catalog.sql.begin(async tx=>{
       let title:string|undefined;
+      await tx`create temporary table imported_media(sha text primary key,original boolean) on commit drop`;
+      if (hasMedia) await mkdir(join(q.dataDir,"media"),{mode:0o700,recursive:true});
+      let blobs=0;
       for (const part of parts) {
         const table = tx.identifier("rpe_v5","rpe_"+part);
         const columns = await tx`select attname from pg_attribute where attrelid=${"rpe_v5.rpe_"+part}::regclass
@@ -112,6 +134,32 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           signal.throwIfAborted();
           if (Buffer.byteLength(text)>4194304) throw new Error("Invalid world entry size");
           const r = JSON.parse(text);
+          if (part==="media_asset") {
+            for (const sha of [r.media_sha256,r.thumb_sha256]) {
+              if (sha==null && sha!==r.media_sha256) continue;
+              if (typeof sha!=="string" || !/^[a-f0-9]{64}$/.test(sha)) throw new Error("Invalid media hash");
+              const file=join(archive.root,"media",sha),dest=join(q.dataDir,"media",sha);
+              const original=sha===r.media_sha256;
+              if (original && (await lstat(file)).size!==r.byte_size) throw new Error("Invalid asset length");
+              const added=await tx`insert into imported_media values(${sha},${original}) on conflict do nothing returning sha`;
+              if (!added.length) {
+                if (original) await tx`update imported_media set original=true where sha=${sha}`;
+                continue;
+              }
+              blobs++;
+              try { await link(file,dest); }
+              catch (error) {
+                if ((error as NodeJS.ErrnoException).code!=="EEXIST" || !(await lstat(dest)).isFile()) throw error;
+                const digest=createHash("sha256");
+                for await (const chunk of createReadStream(dest,{signal})) digest.update(chunk);
+                if (digest.digest("hex")!==sha) throw new Error("Invalid existing media");
+              }
+            }
+            await tx`insert into rpe_v5.rpe_media_asset select * from jsonb_populate_record(
+              null::rpe_v5.rpe_media_asset,${text}::text::jsonb||jsonb_build_object('storage_rel_path',${"media/"+r.media_sha256}::text))
+              limit 1 on conflict(media_sha256) do nothing`;
+            continue;
+          }
           if (r.world_id!==source) throw new Error("Invalid world scope");
           // Preserve native JSON numbers (including 64-bit PRNG seeds) in PostgreSQL.
           const patch:Record<string,unknown> = {world_id:worldId};
@@ -143,6 +191,11 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           }
           if (part==="reality" && r.source_world_id===source) patch.source_world_id = worldId;
           if (part==="reality" && r.linked_world_id===source) patch.linked_world_id = worldId;
+          if (part==="media_binding") {
+            if (!(await tx`select 1 from imported_media where original and sha=${r.media_sha256} limit 1`).length)
+              throw new Error("Missing asset in world");
+            patch.binding_id = unique(worldId,r.binding_id);
+          }
           if (part==="protected_unknown") patch.lock_id = unique(worldId,r.lock_id);
           if (part==="search_chunk") patch.chunk_id = unique(worldId,r.chunk_id);
           if (part==="chronicle_turn") Object.assign(patch,{player_input_raw:null,player_channels:null});
@@ -152,7 +205,7 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
             from jsonb_populate_record(null::${table},${text}::text::jsonb || ${JSON.stringify(patch)}::text::jsonb) limit 1`;
         }
       }
-      if (!title || !sessions.length || !(await tx`select 1 from rpe_v5.rpe_branch
+      if (parts.length+1+blobs!==archive.entries || !title || !sessions.length || !(await tx`select 1 from rpe_v5.rpe_branch
         where world_id=${worldId} and branch_id=${worldId+":main"} limit 1`).length) throw new Error("Invalid world root");
       signal.throwIfAborted();
       return {worldId,title,branches:sessions.length,sha256:archive.sha256};

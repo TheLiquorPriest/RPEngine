@@ -8,7 +8,7 @@ import { CatalogContract, SessionContract, ConversationContract, RoomContract } 
 import { branchKey, denied, type Viewer } from "../server/wire";
 
 type Frame = ReturnType<typeof binaryCodec.decode>;
-type Hold = { id:string;state:string[];methods:string[];values:Map<number,{ raw:unknown;ops:Decoder }> };
+type Hold = { assistant:boolean;id?:string;state:string[];methods:string[];values:Map<number,{ raw:unknown;ops:Decoder }> };
 const facets = [CatalogContract,SessionContract,ConversationContract,RoomContract];
 const utf8 = new TextDecoder("utf-8",{ fatal:true });
 function parse(part:unknown) {
@@ -29,17 +29,19 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
     if (!pinned || pinned.archived || !allowed(pinned)) denied();
   }
   const actor=viewer.seatId && "character:"+viewer.seatId;
-  const allowed=(s:{id:string;scope?:Record<string,string>})=>s?.scope?.worldId && s.scope.branchId &&
+  const assistant=(s:{kind?:string})=>viewer.principalKind==="owner" && s.kind==="assistant";
+  const allowed=(s:{id:string;kind?:string;scope?:Record<string,string>})=>s.kind==="assistant" ? assistant(s) :
+    s?.scope?.worldId && s.scope.branchId &&
     (!viewer.worldId || (s.id===pinned?.id && s.scope.worldId===viewer.worldId && s.scope.branchId===branchKey(viewer.worldId,viewer.branchId!)));
   const mine=(a:{id:string})=>actor && a.id===actor;
   const member=(r:{members:string[]})=>actor && (r.members.includes(actor) || r.members.includes(seatId(actor)));
   const summary=({id,kind,scope,title,createdAt,updatedAt,archived}:any)=>({
-    id,kind,title,createdAt,updatedAt,archived,scope:{ worldId:scope.worldId,branchId:scope.branchId },
+    id,kind,title,createdAt,updatedAt,archived,scope:{ worldId:scope?.worldId,branchId:scope?.branchId },
   });
   async function session(id:string) {
     if (!id || typeof id!=="string") denied();
     const s=await daemon.catalog.getSession(id);
-    if (!s || !allowed(s)) denied();
+    if (!s || s.archived || !allowed(s)) denied();
     return s;
   }
   async function conversation(id:string,n:number) {
@@ -52,26 +54,33 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
       const contract=facets.find(c=>c.name===msg.type);
       if (!contract || msg.principal || msg.version!==contract.version || msg.fingerprint!==contract.fingerprint) denied();
       const params=parse(msg.params);
+      let desk=false;
       if (contract===CatalogContract) {
         if (msg.address.kind!=="rph.server") denied();
       } else {
         const address=msg.address.params as {id:string};
         if (msg.address.kind!=="rph.session" || params.id!==address.id) denied();
-        await session(params.id);
-        if (contract===ConversationContract) await conversation(params.id,params.conversationId);
+        desk=assistant(await session(params.id));
+        if (contract===ConversationContract && !desk) await conversation(params.id,params.conversationId);
         if (contract===RoomContract) {
-          if (!actor) denied();
+          if (desk || !actor) denied();
           const result=await daemon.readPlane.readRooms({ id:params.id,actorId:actor,roomId:params.roomId,limit:1 });
           if (!result.rooms.some(r=>r.id===params.roomId && member(r))) denied();
         }
       }
       // Chord indexes state and method names separately in lexicographic order.
       const names=memberNames(contract);
-      holds.set(msg.hold,{ id:params.id,state:[...names.state].sort(),methods:[...names.methods].sort(),values:new Map() });
+      holds.set(msg.hold,{ assistant:desk,id:contract===CatalogContract ? undefined : params.id,state:[...names.state].sort(),methods:[...names.methods].sort(),values:new Map() });
     } else if (msg.kind==="call") {
       if (calls.size>=512 || calls.has(msg.call) || msg.segments?.length) denied();
       const h=holds.get(msg.hold) ?? denied(),method=h.methods[msg.method],args=parse(msg.args);
-      if (method!=="listSessions" && !h.id) await session(args.id);
+      const desk=h.assistant || method!=="listSessions" && !h.id && assistant(await session(args.id));
+      if (desk) {
+        if (args.limit!==undefined && args.limit>200 || !["getSession","readActors","readConversation","entries",
+          "ping","submit","continueRun","abort","answerApproval","answerQuestion"].includes(method)) denied();
+        calls.set(msg.call,"desk:"+method);
+        return binaryCodec.encode(msg);
+      }
       if (method==="listSessions" && pinned && !args.before && !args.scope && !args.archived &&
           (!args.kind || args.kind===pinned.kind)) {
         // The shared catalog's initial page may have rolled past the seat's
@@ -138,7 +147,7 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
           const raw="value" in m ? parse(m.value) : apply(prior?.raw,ops.decode(parse(m.ops)));
           hold.values.set(m.member,{ raw,ops });
           const name=hold.state[m.member];
-          const filtered=name==="view" && !hold.methods.length ? raw : project(name,raw);
+          const filtered=hold.assistant ? (name==="rooms" ? [] : raw) : name==="view" && !hold.methods.length ? raw : project(name,raw);
           if ("value" in m) m.value=JSON.stringify(filtered);
           else m.ops=JSON.stringify([["r",filtered]]);
         }
@@ -147,7 +156,9 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
       const method=calls.get(msg.call) ?? denied();
       calls.delete(msg.call);
       if (msg.segments?.length) denied();
-      msg.value=JSON.stringify(project(method,parse(msg.value)));
+      const raw=parse(msg.value);
+      msg.value=JSON.stringify(method==="desk:readConversation" && raw ? {...raw,rooms:[]} :
+        method.startsWith("desk:") ? raw : project(method,raw));
     } else if (msg.kind==="error") calls.delete(msg.call);
     return binaryCodec.encode(msg);
   }

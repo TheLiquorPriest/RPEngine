@@ -1,6 +1,6 @@
 // CORE §§11, 13.2–13.3 and API §§2–3, 10–12. Owner routes keep server paths,
 // release channels, target hosts and worker operations separate from document data.
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { link, lstat, mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { createWriteStream } from "node:fs";
@@ -10,8 +10,8 @@ import { BACKGROUND_CONTEXT, openPostgresStorage } from "rp-harness";
 import { createSession } from "@earendil-works/pi-durable";
 import { initSessionLineage } from "pi-multiplex";
 import { createBackupOp, duplicateWorldOp, exportChronicleOp, exportWorldBundleOp, importWorldBundleOp,
-  listBackupsOp, storageStatusOp, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
-import { channelSchema, checkUpdateOp, readRuntimeLogsOp } from "../../kernel/update";
+  listBackups, storageStatus, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
+import { activeChannel, channelSchema, checkUpdateOp, readRuntimeLogs } from "../../kernel/update";
 import { socketDirectory } from "../server/socket";
 import { branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
@@ -37,7 +37,7 @@ const natural = union([seq,str({pattern:"^[0-9]+$"})]);
 const selection = {includeChronicle:opt(flag),includeBranches:opt(flag)};
 const target = {newWorldId:opt(id),title:opt(label)};
 const chronicle = obj({format:oneOf(["markdown","epub","json"]),fromTurnSeq:opt(natural),toTurnSeq:opt(natural)});
-const channel = obj({channel:channelSchema,expectedVersion:opt(id)});
+const channel = obj({channel:opt(channelSchema),expectedVersion:opt(id)});
 const base = (c:Context)=>({connectionUrl:c.connectionUrl,dataDir:c.owner!.dataDir});
 const select = (q:{includeChronicle?:string|boolean;includeBranches?:string|boolean})=>({
   includeChronicle:String(q.includeChronicle)==="true",includeBranches:String(q.includeBranches)==="true",
@@ -91,7 +91,10 @@ async function upload(c:Context,source:Uint8Array|Request,q:{title?:string;newWo
   const dir = await mkdtemp(join(c.owner!.dataDir,".import-"));
   const path = join(dir,"bundle.rpe-world");
   try {
-    if (source instanceof Request) await pipeline(source.body!,createWriteStream(path,{flags:"wx",mode:0o600}),{signal:c.signal});
+    if (source instanceof Request) await pipeline(source.body!,async function* (chunks) {
+      let total=0;
+      for await (const chunk of chunks) { if ((total+=chunk.byteLength)>128*1024*1024) invalid(); yield chunk; }
+    },createWriteStream(path,{flags:"wx",mode:0o600}),{signal:c.signal});
     else await Bun.write(path,source);
     const result = await c.supervisor.dispatch(importWorldBundleOp,{...base(c),path,...q},{signal:c.signal});
     return await initialize(c,result);
@@ -102,6 +105,16 @@ export async function importWorldRequest(c:Context,request:Request) {
   if (!c.viewer.authenticated || c.viewer.principalKind!=="owner" || c.viewer.veilPolicy!=="open") denied();
   if (!request.body || request.method!=="POST" || new URL(request.url).search) invalid();
   await ensureSystemOpsSchema(c.sql,c.connectionUrl);
+  if (new URL(request.url).pathname.endsWith("/backups/restore")) {
+    await requireSystemConsent(c.sql,"recovery","recovery");
+    const dir=await mkdtemp(join(c.owner!.dataDir,".restore-")),path=join(dir,"upload.rpe-backup");
+    try {
+      await pipeline(request.body,createWriteStream(path,{flags:"wx",mode:0o600}),{signal:c.signal});
+      return await recovery(c,{operation:"restore",path});
+    } finally { await rm(dir,{force:true,recursive:true}); }
+  }
+  const limit=128*1024*1024;
+  if (Number(request.headers.get("content-length"))>limit) invalid();
   return await upload(c,request,{});
 }
 const portable:Route[] = [
@@ -125,9 +138,9 @@ async function recovery(c:Context,q:RecoveryAction) {
   return await fetch("http://localhost/_local/recovery",{unix:path,method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify(q),signal:c.signal,redirect:"error"});
 }
-const status = (c:Context)=>c.supervisor.dispatch(storageStatusOp,base(c),{signal:c.signal});
+const status = (c:Context)=>storageStatus(c.sql,base(c));
 async function check(c:Context,q:Static<typeof channel>) {
-  return await c.supervisor.dispatch(checkUpdateOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal});
+  return await c.supervisor.dispatch(checkUpdateOp,{dataDir:c.owner!.dataDir,...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)},{signal:c.signal});
 }
 const operations:Route[] = [
   opsRoute("GET","/storage",empty,status),
@@ -139,11 +152,23 @@ const operations:Route[] = [
       keepBackups:q.keepBackups ?? Number(values["retention.keepBackups"])},{signal:c.signal});
   }),
   opsRoute("GET","/backups",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>
-    c.supervisor.dispatch(listBackupsOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal})),
+    listBackups({dataDir:c.owner!.dataDir,...q})),
   opsRoute("POST","/backups",empty,async c=>{
     const {path,...result} = await c.supervisor.dispatch(createBackupOp,base(c),{signal:c.signal});
     return result;
   }),
+  opsRoute("GET","/backups/:id/download",empty,async c=>{
+    const id=c.params.id,dataDir=c.owner!.dataDir;
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) invalid();
+    return download(c,"rpe-backup","application/gzip",async path=>{
+      await link(join(dataDir,"backups",id+".rpe-backup"),path);
+      const file=await lstat(path);
+      if (!file.isFile()) invalid();
+      await c.supervisor.dispatch(verifyBackupOp,{dataDir,path},{signal:c.signal});
+      return {byteSize:file.size};
+    });
+  }),
+  opsRoute("POST","/backups/restore",obj({id}),async (c,{id})=>recovery(c,{operation:"restore",id})),
   opsRoute("POST","/backups/:id/restore",empty,async c=>{
     const id = c.params.id;
     await c.supervisor.dispatch(verifyBackupOp,{dataDir:c.owner!.dataDir,id},{signal:c.signal});
@@ -151,15 +176,15 @@ const operations:Route[] = [
   }),
   opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(id),area:opt(id),
     turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)}),async (c,q)=>
-    c.supervisor.dispatch(readRuntimeLogsOp,{dataDir:c.owner!.dataDir,...q},{signal:c.signal})),
+    readRuntimeLogs(c.signal,{dataDir:c.owner!.dataDir,...q})),
   opsRoute("GET","/runtime/update",channel,check),
-  opsRoute("POST","/runtime/update",obj({channel:channelSchema,expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
-    (c,{action,...q})=>action==="apply" ? recovery(c,{operation:"update",...q}) : check(c,q)),
+  opsRoute("POST","/runtime/update",obj({channel:opt(channelSchema),expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
+    async (c,{action,...q})=>action==="apply" ? recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)}) : check(c,q)),
   opsRoute("GET","/runtime/update/status",empty,async c=>{
     const file = Bun.file(join(c.owner!.dataDir,"app","update.json"));
     return await file.exists() ? await file.json() : {stage:"idle"};
   }),
-  opsRoute("POST","/runtime/update/apply",channel,(c,q)=>recovery(c,{operation:"update",...q})),
+  opsRoute("POST","/runtime/update/apply",channel,async (c,q)=>recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)})),
   opsRoute("POST","/runtime/restart",empty,c=>recovery(c,{operation:"restart"})),
 ];
 export const systemOpsRoutes:Route[] = [

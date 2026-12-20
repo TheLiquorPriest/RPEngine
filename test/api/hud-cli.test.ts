@@ -1,5 +1,6 @@
 // CORE §§1, 12.4, API §§12.2–12.4 and UX §§1–3. Real PG 17, HTTP,
 // QuickJS and Chrome exercise the same companion and command entry points.
+import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,7 +41,7 @@ async function api(path:string, method="GET", body?:unknown, token=ownerKey, sta
 }
 beforeAll(async () => {
   await mkdir(uiDir);
-  server = await createRpeV5Server({dataDir,uiDir,port:0,databaseUrl:"",ownerKey});
+  server = await createRpeV5Server({dataDir,uiDir,port:0,databaseUrl:process.env.RPE_TEST_DATABASE_URL ? (await openV5TestDb()).connectionUrl : "",ownerKey});
   expect(server.pg.pgVersion).toStartWith("17.");
   binding.studioBase = server.url + "/ui/";
   binding.worldId = (await api("/worlds","POST",{title:"The Lantern Coast"})).worldId;
@@ -69,7 +70,7 @@ beforeAll(async () => {
 },30000);
 afterAll(async () => {
   try { await server?.close(); }
-  finally { await rm(root,{recursive:true,force:true}); }
+  finally { await closeV5TestPgCluster();await rm(root,{recursive:true,force:true}); }
 },20000);
 
 test("Lumiverse accepts the bundled companion worker, drawer and widget", async () => {
@@ -128,13 +129,47 @@ test("HUD reads only the paired point of view and settled scene over HTTP",async
   }
 },15000);
 
+test("Chronicle keeps veiled names, whispers, trials and attachment bindings within each audience",async()=>{
+  const view=(seat:string)=>({"x-rpe-veil":"down","x-rpe-step-into-seat":seat});
+  const read=(seat?:string)=>api(branch+"/chronicle","GET",undefined,ownerKey,200,seat ? view(seat) : {});
+  const open=await read(),pilot=await read("pilot");
+  expect(open.rphSessionId).toBeString();
+  expect(open.scene.draft?.locked).toBeTrue();
+  expect(pilot.rphSessionId).toBeUndefined();
+  expect(pilot.scene.draft).toBeUndefined();
+  expect(pilot.scene.onStage.map((p:any)=>p.displayName)).toEqual(["Sabine","Ivo"]);
+  expect(pilot.items[0].takes[0].takeId).toBe(pilot.items[0].activeTakeId);
+  const body="Meet after sunset.";
+  await api(branch+"/whispers","POST",{recipientSeatId:"mate",body},ownerKey,200,view("pilot"));
+  for (const seat of ["pilot","mate"]) expect((await read(seat)).scene.lines.find((l:any)=>l.private)).toMatchObject({text:body});
+  expect(JSON.stringify(await read("spy"))).not.toContain(body);
+  const trial=await api(branch+"/gm/trial","POST",{notation:"1d6"});
+  expect((await read()).gmEdits[0].receiptId).toBe(trial.receiptId);
+  expect((await read("pilot")).scene.lines.find((l:any)=>l.trial).trial.total).toBe(trial.total);
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64");
+  const form=new FormData();
+  form.set("file",new File([png],"map.png",{type:"image/png"}));
+  form.set("targetKind","chat_attachment");
+  form.set("targetId","chart");
+  form.set("membraneVisibility",JSON.stringify({allowSeatIds:["pilot"]}));
+  form.set("expectedHeadSeq",String(trial.headSeq));
+  for (const data of [form,new Blob([png],{type:"application/octet-stream"})]) {
+    const result=await fetch(server.url+"/api/v1"+branch+"/media",{method:"POST",body:data,
+      headers:{authorization:"Bearer "+ownerKey,...view("pilot")}});
+    const answer=await result.json();
+    expect(result.status,JSON.stringify(answer)).toBe(200);
+    expect(answer.mediaSha256).toHaveLength(64);
+  }
+},15000);
+
 function capture(env:Record<string,string>, stdin?: CliIo["stdin"]) {
   let out = "", error = "";
   const io:CliIo = {env,stdin,stdout:text => {out += text;},stderr:text => {error += text;}};
   return {io,out:() => out,error:() => error};
 }
+let offlineUrl:string|undefined;
 async function admin(args:string[], expected=0, dir=dataDir, online=false) {
-  const c = capture({RPE_DATA:dir,...online && {RPE_URL:server.url,RPE_TOKEN:ownerKey}});
+  const c = capture({RPE_DATA:dir,...dir===dataDir ? {DATABASE_URL:server.pg.connectionUrl} : offlineUrl ? {DATABASE_URL:offlineUrl} : {},...online && {RPE_URL:server.url,RPE_TOKEN:ownerKey}});
   const code = await runRpeCli(args,c.io);
   expect(code,args.join(" ") + " " + c.error() + (code ? c.out() : "")).toBe(expected);
   return c.out();
@@ -143,7 +178,7 @@ test("rpe selects the data folder, protects grants and keys and reports live PG 
   expect(await admin(["--version"])).toStartWith("rpe ");
   expect(await admin(["help"])).toContain("switches");
   for (const args of [["serve","--port","-3"],["up","--port","66000"],["allow","--list","--recovery"],
-    ["deny"],["key","revoke"],["update","--channel","edge"],["restore"],["down","--json"],["unknown"]])
+    ["deny"],["allow","unknown"],["key","revoke"],["update","--channel","edge"],["restore"],["down","--json"],["unknown"]])
     await admin(args,2);
   const folder = join(root,"admin");
   const key = JSON.parse(await admin(["key","create","--data",folder]));
@@ -153,10 +188,10 @@ test("rpe selects the data folder, protects grants and keys and reports live PG 
   expect(await Bun.file(join(folder,"owner-keys.json")).text()).not.toContain(key.key);
   await admin(["key","revoke",key.id],0,folder);
   expect(await admin(["key","list"],0,folder)).not.toContain(key.id);
-  await admin(["allow","mcp","local"],0,folder);
+  await admin(["allow","mcp-command","local"],0,folder);
   await admin(["allow","--recovery"],0,folder);
   expect(JSON.parse(await admin(["switches"],0,folder)).grants).toHaveLength(2);
-  await admin(["deny","mcp"],0,folder);
+  await admin(["deny","mcp-command"],0,folder);
   expect(await admin(["allow","--list"],0,folder)).not.toContain("local");
   for (const name of ["owner-keys.json","owner-key.txt","consents.json"])
     expect((await stat(join(folder,name))).mode & 0o777).toBe(0o600);
@@ -165,6 +200,12 @@ test("rpe selects the data folder, protects grants and keys and reports live PG 
   expect(check.storage).toMatchObject({schema:"rpe_v5",missing:[]});
   expect(check.workers.digests["quickjs.wasm"]).toHaveLength(64);
   expect(await admin(["migrate"])).toContain("automatically");
+  const update=capture({RPE_DATA:folder});
+  for (const channel of ["alpha","beta"]) {
+    if (channel==="beta") await writeFile(join(folder,"config.json"),JSON.stringify({update:{channel}}));
+    expect(await runRpeCli(["update","--check"],{...update.io,update:async q=>({channel:q.channel})})).toBe(0);
+    expect(update.out()).toContain('"channel": "'+channel+'"');
+  }
   await writeFile(join(folder,"config.json"),"bad json");
   expect(JSON.parse(await admin(["check","--json"],1,folder)).ok).toBeFalse();
 },15000);
@@ -174,11 +215,12 @@ test("offline backups reproduce bytes and reject damaged archives before replaci
   await mkdir(join(dir,"files"),{recursive:true});
   const file = join(dir,"files","map");
   await writeFile(file,"sail ⛵".repeat(50000));
-  await admin(["allow","hooks"],0,dir);
+  if (process.env.RPE_TEST_DATABASE_URL) offlineUrl=(await openV5TestDb()).connectionUrl;
+  await admin(["allow","code-mode"],0,dir);
   for (const out of [first,second]) await admin(["backup","--out",out],0,dir);
   const bytes = await readFile(first);
   expect(bytes.equals(await readFile(second))).toBeTrue();
-  bytes[123456] ^= 17;
+  bytes[0] ^= 17;
   await writeFile(second,bytes);
   await writeFile(file,"retained");
   await admin(["restore",second],1,dir);
@@ -186,7 +228,7 @@ test("offline backups reproduce bytes and reject damaged archives before replaci
   await admin(["restore",first],0,dir);
   expect((await readFile(file,"utf8")).length).toBe("sail ⛵".length * 50000);
   await admin(["backup","--out",second],1);
-});
+},30000);
 
 async function lumi(args:string[], expected=0, stdin?:string) {
   const c = capture({RPE_URL:server.url,RPE_TOKEN:ownerKey,RPE_WORLD:binding.worldId},stdin);

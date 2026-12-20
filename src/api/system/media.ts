@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { configFingerprint, createPostgresPool, OwnerGate } from "rp-harness";
 import { storeMediaAsset } from "../../kernel/media";
-import { defineAsyncOp } from "../../supervisor";
+import { BoundedLru, defineAsyncOp } from "../../supervisor";
 import { ApiFault, branch, id, invalid, label, one, type Context, type Route } from "../server/wire";
 import { requireSystemConsent } from "./rules";
 import { opsRoute } from "./schema";
@@ -89,12 +89,17 @@ async function research(c:Context,q:Static<typeof search>) {
   return await c.supervisor.dispatch(mediaProviderOp,{config,kind:"webSearch",text:q.query,limit:q.limit,
     connectionUrl:c.connectionUrl,dataDir:c.owner!.dataDir},{signal:c.signal});
 }
+const generating = new BoundedLru<string,Promise<{mediaSha256:string;mimeType:string;cached:boolean}>>({
+  maxBytes:262144,maxEntries:128,sizeOf:(_,key)=>key.length*2+256,
+});
 async function synthesize(c:Context,q:Static<typeof speech>) {
   const config = await connection(c,"tts",q.connectionId),{dataDir,kernel} = c.owner!;
   const voice = q.voice ?? config.voice;
   const hash = configFingerprint({config,voice,text:q.text});
-  const result = await c.sql.begin(async tx=>{
-    await tx`select pg_advisory_xact_lock(12,hashtext(${hash}))`;
+  const taskKey=dataDir+"/"+hash;
+  const pending=generating.get(taskKey);
+  const work=pending ?? (async()=>{
+    const tx=c.sql;
     const [row] = await tx`select media_sha256,mime_type from rpe_v5.rpe_system_audio
       join rpe_v5.rpe_media_asset using(media_sha256) where request_hash=${hash} limit 1`;
     if (row && await Bun.file(join(dataDir,"media",row.media_sha256)).exists())
@@ -106,9 +111,11 @@ async function synthesize(c:Context,q:Static<typeof speech>) {
     await tx`insert into rpe_v5.rpe_system_audio values(${hash},${asset.mediaSha256},${Date.now()})
       on conflict(request_hash) do update set media_sha256=excluded.media_sha256,created_at=excluded.created_at`;
     return {...asset,cached:false};
-  });
+  })();
+  if (!pending) generating.set(taskKey,work);
+  const result=await work.finally(()=>{if (generating.get(taskKey)===work) generating.delete(taskKey);});
   return new Response(Bun.file(join(dataDir,"media",result.mediaSha256)),{headers:{
-    "content-type":result.mimeType,"x-media-sha256":result.mediaSha256,"x-cache":result.cached ? "hit" : "miss",
+    "content-type":result.mimeType,"x-media-sha256":result.mediaSha256,"x-cache":pending || result.cached ? "hit" : "miss",
     etag:'"'+result.mediaSha256+'"',"cache-control":"private, no-store",
   }});
 }

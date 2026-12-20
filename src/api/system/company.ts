@@ -134,8 +134,8 @@ async function edit(c:Context,data:Static<typeof studio>|Static<typeof note>) {
     select world_id,branch_id,${JSON.stringify(slots ? data.slots : [])}::text::jsonb,
       ${slots ? null : JSON.stringify(data)}::text::jsonb,${Date.now()} from rpe_v5.rpe_branch
       where world_id=${w} and branch_id=${b} limit 1
-    on conflict(world_id,branch_id) do update set previous=rpe_system_prompt_config.slots,previous_note=rpe_system_prompt_config.note,
-      ${slots ? sql`slots=excluded.slots` : sql`note=excluded.note`},updated_at=excluded.updated_at returning *`);
+    on conflict(world_id,branch_id) do update set
+      ${slots ? sql`previous=rpe_system_prompt_config.slots,previous_note=rpe_system_prompt_config.note,slots=excluded.slots` : sql`note=excluded.note`},updated_at=excluded.updated_at returning *`);
   return slots ? diagnostics({...row,slots:row.slots}) : row.note;
 }
 // The bundled selectors are read through the global override. A null pair

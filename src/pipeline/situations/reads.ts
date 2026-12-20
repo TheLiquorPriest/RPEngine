@@ -21,6 +21,7 @@ export interface ChronicleItem {
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
   beats: { beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
     realityId: string; worldClockMs: number }[];
+  takes?: readonly {takeId:string;starred:boolean}[];
   turnPictures: { mediaSha256: string; state: string }[];
 }
 
@@ -61,6 +62,11 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
         'takeCount',(SELECT count(*) FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=${worldId}
           AND k.branch_id=t.branch_id AND k.turn_seq=t.turn_seq AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap),
+        'takes',coalesce((select jsonb_agg(jsonb_build_object('takeId',k.take_id,'starred',k.starred)
+          order by k.created_at,k.take_id) from (select take_id,starred,created_at from rpe_v5.rpe_chronicle_take k
+          where world_id=${worldId} and branch_id=t.branch_id and turn_seq=t.turn_seq
+          and coalesce((provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap
+          order by created_at desc,take_id desc limit 100) k),'[]'),
         'starred',a.starred,'rulingAnswer',a.provenance->>'rulingAnswer',
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,

@@ -9,8 +9,9 @@ import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { defineAsyncOp } from "../../supervisor";
 import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, slice, wire,
   type Context, type Route } from "../server/wire";
+import { assistantBinding, assistantSeat } from "../acp/live";
 import { opsRoute } from "./schema";
-import { fileRequestOp } from "./files";
+import { readScopedFile } from "./files";
 
 const scope = oneOf(["story","general"]);
 const context = {worldId:opt(id),branchId:opt(id)};
@@ -62,21 +63,20 @@ const threads:Route[] = [
   opsRoute("PATCH",thread,obj({title:opt(label),pinnedContext:opt(pinnedContext)}),async (c,q)=>{
     if (!q.title && !q.pinnedContext) invalid();
     const {threadId} = c.params;
-    return await c.sql.begin(async tx=>{
-      const row = one(await tx`update rpe_v5.rpe_system_assistant_thread set updated_at=${Date.now()},
+    const row = one(await c.sql`update rpe_v5.rpe_system_assistant_thread set updated_at=${Date.now()},
         title=coalesce(${q.title ?? null},title),
         pinned_context=coalesce(${q.pinnedContext ? JSON.stringify(q.pinnedContext) : null}::text::jsonb,pinned_context)
         where thread_id=${threadId} returning *`);
-      if (q.title) await c.owner!.daemon.catalog.updateSession(threadId,{title:q.title});
-      return threadInfo(row);
-    });
+    if (q.title) await c.owner!.daemon.catalog.updateSession(threadId,{title:q.title});
+    return threadInfo(row);
   }),
-  opsRoute("DELETE",thread,empty,async ({sql,params:{threadId},owner})=>sql.begin(async tx=>{
-    one(await tx`delete from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId} returning thread_id`);
+  opsRoute("DELETE",thread,empty,async ({sql,params:{threadId},owner})=>{
+    one(await sql`select thread_id from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId} limit 1`);
     await owner!.daemon.workers.stop(threadId,BACKGROUND_CONTEXT);
     if (!await owner!.daemon.catalog.deleteSession(threadId)) missing();
+    await sql`delete from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId}`;
     return {deleted:threadId};
-  })),
+  }),
 ];
 
 // Used by the daemon's HostTools facet at worker initialization and on every
@@ -138,14 +138,25 @@ async function submit(c:Context,row:Record<string,any>,action:"start"|"cancel"|"
   const parent = await openSessionClient(daemon.hostInstance,session.id,BACKGROUND_CONTEXT,()=>session.scope);
   open.defer(()=>parent.close());
   const [agent] = await c.sql`select config from rpe_v5.rpe_system_agent_config where role='assistant' limit 1`;
+  const binding=await assistantBinding(c);
+  if (binding && !row.submission_id) {
+    if (action==="cancel" || action==="resume") conflict();
+    const {text,provenance}=await assistantSeat({...c,w:row.world_id,b:row.branch_id,session:session.id},binding,parent,row.purpose);
+    const id="job-"+row.job_id;
+    if (!parent.getSnapshot().rooms.some(room=>room.id===id))
+      await parent.createChannel({id,archetype:"private",members:["lead","assistant"]});
+    const room=await parent.openRoom(id);
+    open.defer(()=>room.close());
+    await room.postMessage({actorId:"assistant",text,delivery:"passive",to:"lead"});
+    return {status:"done",id:null,answer:text,provenance};
+  }
   const config = agent?.config;
   const model = config?.modelId ? {provider:config.connectionId,modelId:config.modelId} : providers.model;
   let seat = parent.getSnapshot().actors.find(a=>a.id==="assistant");
   if (!seat && (action==="start" || action==="retry" && !row.submission_id)) {
-    const prompt = await c.supervisor.dispatch(fileRequestOp,{connectionUrl:c.connectionUrl,root:providers.workspace,
-      action:"read",input:{path:".agents/assistant/system-prompt.md",full:true,
-        ...row.world_id && {worldId:row.world_id,branchId:row.branch_id.slice(row.world_id.length+1)}}},{signal:c.signal});
-    if (!("off" in prompt) || !prompt.content || prompt.off) invalid("Enable Assistant guidance to start a job.");
+    const prompt = await readScopedFile(c,{path:".agents/assistant/system-prompt.md",full:true,
+        ...row.world_id && {worldId:row.world_id,branchId:row.branch_id.slice(row.world_id.length+1)}});
+    if (!prompt.content || prompt.off) invalid("Enable Assistant guidance to start a job.");
     seat = await parent.ensureActor({id:"assistant",name:"Assistant",standing:true,model,systemPrompt:prompt.content});
   }
   if (!seat) conflict();
@@ -175,26 +186,37 @@ async function launch(c:Context,q:Static<typeof start>) {
   } catch (e) { await catalog.deleteSession(session.id);throw e; }
   try {
     const result = await submit(c,row,"start");
-    return wire(one(await c.sql`update rpe_v5.rpe_system_job set status='active',submission_id=${result.id},updated_at=${Date.now()}
+    const saved=wire(one(await c.sql`update rpe_v5.rpe_system_job set status=${result.status},submission_id=${result.id},updated_at=${Date.now()}
       where job_id=${jobId} returning *`));
+    return "answer" in result ? {...saved,answer:result.answer,provenance:result.provenance} : saved;
   } catch (e) {
     await c.sql`update rpe_v5.rpe_system_job set status='failed',updated_at=${Date.now()} where job_id=${jobId}`;
     throw e;
   }
 }
 async function control(c:Context,action:"cancel"|"retry"|"resume") {
-  return await c.sql.begin(async tx=>{
+  const {row,request}=await c.sql.begin(async tx=>{
     const row = one(await tx`select * from rpe_v5.rpe_system_job where job_id=${c.params.jobId} limit 1 for update`);
     const [submission] = await tx`select status from rph_submissions where session_id=${row.session_id}
       and id=${row.submission_id ?? null} limit 1`;
-    if (row.status==="undone" || row.status==="starting" || submission?.status==="done" && row.status!=="cancelled") conflict();
+    if (row.status==="done" || row.status==="undone" || row.status==="starting" || submission?.status==="done" && row.status!=="cancelled") conflict();
     const busy = submission && ["queued","placed"].includes(submission.status);
     if (action==="cancel" ? !busy : busy || action==="resume" && row.status!=="cancelled" && submission?.status!=="unanswered") conflict();
     const request = row.submission_id ? key() : row.request_id;
-    const result = await submit(c,{...row,request_id:request},action);
-    return wire(one(await tx`update rpe_v5.rpe_system_job set status=${result.status},request_id=${request},
-      submission_id=${result.id},updated_at=${Date.now()} where job_id=${row.job_id} returning *`));
+    await tx`update rpe_v5.rpe_system_job set status='starting',request_id=${request},updated_at=${Date.now()}
+      where job_id=${row.job_id}`;
+    return {row,request};
   });
+  try {
+    const result = await submit(c,{...row,request_id:request},action);
+    return wire(one(await c.sql`update rpe_v5.rpe_system_job set status=${result.status},
+      submission_id=${result.id},updated_at=${Date.now()} where job_id=${row.job_id}
+      and request_id=${request} and status='starting' returning *`));
+  } catch (error) {
+    await c.sql`update rpe_v5.rpe_system_job set status=${row.status},updated_at=${Date.now()}
+      where job_id=${row.job_id} and request_id=${request} and status='starting'`;
+    throw error;
+  }
 }
 export const undoJobOp = defineAsyncOp({
   name:"system.undoJob",moduleUrl:import.meta.url,plane:"worker-actor",timeoutMs:120000,maxInputBytes:65536,memoryBudgetMiB:128,

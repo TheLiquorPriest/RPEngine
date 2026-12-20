@@ -23,7 +23,7 @@ function check(ok: unknown): asserts ok {
 function valid(name: string, kind: Kind) {
   check(name.length && Buffer.byteLength(name) <= 4096 && !/[\\\0-\x1f]/.test(name));
   check(name.split("/").every(p => p && p !== "." && p !== ".."));
-  if (kind === "world") check(/^world\/[a-z_]+$/.test(name));
+  if (kind === "world") check(/^(?:world\/[a-z_]+|media\/[0-9a-f]{64})$/.test(name));
   else check(/^(?:files\/.+|media\/[0-9a-f]{64}|db\/(?:rpe_v5\/[a-z0-9_-]+|public\/rph_[a-z0-9_-]+))$/.test(name));
 }
 

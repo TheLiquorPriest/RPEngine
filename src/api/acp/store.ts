@@ -11,6 +11,7 @@ import { ApiFault, conflict, invalid, key, type Context } from "../server/wire";
 export async function ensureAcpSchema(sql:Sql) {
   await sql.begin(async tx=>{
     await tx`select pg_advisory_xact_lock(hashtext('rpe_v5.rpe_connection'))`;
+    await tx`alter table rpe_v5.rpe_pending_external_request add column if not exists presentation jsonb`;
     await tx`create table if not exists rpe_v5.rpe_connection (
       id text primary key, profile jsonb not null, revision uuid not null,
       fallback_connection_id text references rpe_v5.rpe_connection(id) on delete set null,

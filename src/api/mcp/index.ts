@@ -43,10 +43,11 @@ export const integrations:Route[]=[
     order by created_at desc limit 200`).map(wire)),
   route("DELETE",grants+"/:grantId","owner",empty,async c=>wire(one(await c.sql`update rpe_v5.rpe_mcp_grant
     set revoked_at=${Date.now()} where grant_id=${c.params.grantId} and revoked_at is null returning grant_id`))),
-  route("GET",pending,"owner",empty,async({sql})=>(await sql`select p.request_id,p.world_id,p.branch_id,
+  route("GET",pending,"owner",empty,async({sql})=>(await sql`select p.request_id,p.world_id,p.branch_id,b.label as branch_label,
     p.source_protocol,coalesce(p.presentation->>'client',p.source_label) as source_label,p.action_name,
     p.args_preview || coalesce(p.presentation-'client','{}'::jsonb) as args_preview,p.status,p.created_at
-    from rpe_v5.rpe_pending_external_request p where status='pending' order by created_at,request_id limit 200`).map(row=>{
+    from rpe_v5.rpe_pending_external_request p left join rpe_v5.rpe_branch b using(world_id,branch_id)
+    where p.status='pending' order by p.created_at,p.request_id limit 200`).map(row=>{
       const r=wire(row);
       return {...r,beforeAfterDiff:r.argsPreview.beforeAfterDiff,wordedPreview:r.argsPreview.wordedPreview};
     })),
@@ -132,7 +133,6 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
 export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owner"]>,authenticate:(req:Request)=>Promise<{viewer:Viewer}>) {
   const {sql,connectionUrl}=daemon.pg;
   await ensureAcpSchema(sql);
-  await sql`alter table rpe_v5.rpe_pending_external_request add column if not exists presentation jsonb`;
   await sql`create index if not exists rpe_mcp_request_actor_idx on rpe_v5.rpe_pending_external_request
     (world_id,branch_id,(args_preview->>'actorSeat'),created_at desc)`;
   await sql`create index if not exists rpe_mcp_request_pending_idx on rpe_v5.rpe_pending_external_request

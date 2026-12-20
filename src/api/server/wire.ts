@@ -92,7 +92,9 @@ export function failure(error: unknown, log: (e: unknown) => void) {
   }
   if (["ApiFault", "ProtectedUnknownLockedError", "WikiError", "SeatForbiddenError", "HeadSeqConflictError", "VeilLockedError",
     "MembraneForbiddenError", "MacroAudienceError"].includes(fault?.name) && Object.hasOwn(status, fault.code)) {
-    return Response.json(makeApiError(fault.code, fault.message, fault.details), { status: status[fault.code] });
+    const interrupted = error as {artifactId?:string;turnSeq?:number};
+    return Response.json(makeApiError(fault.code, fault.message, interrupted.artifactId ?
+      {...fault.details,artifactId:interrupted.artifactId,turnSeq:interrupted.turnSeq} : fault.details), { status: status[fault.code] });
   }
   if (fault?.name === "RangeError" && ["No matching pending proposal", "No matching pending objection",
     "Missing growth target", "Missing geological self"].includes(fault.message)) {
@@ -128,7 +130,7 @@ export function match(path: string, parts: string[]): Params | undefined {
   }
   if (pattern.length === parts.length) return params;
 }
-export async function readInput(request: Request, url: URL, relay = false) {
+export async function readInput(request: Request, url: URL, relay = false, limit = relay ? bytes : 65536) {
   const input: Record<string, unknown> = Object.create(null);
   for (const [key, value] of url.searchParams) {
     if (key in input || request.method !== "GET") invalid();
@@ -136,7 +138,6 @@ export async function readInput(request: Request, url: URL, relay = false) {
       && /^\d+$/.test(value) ? Number(value) : value;
   }
   if (request.method === "GET" || !request.body) return input;
-  const limit = relay ? bytes : 65536;
   if (Number(request.headers.get("content-length")) > limit) invalid();
   const reader = request.body.getReader(), chunks:Uint8Array[] = [];
   let size = 0;
@@ -151,7 +152,7 @@ export async function readInput(request: Request, url: URL, relay = false) {
   } finally { reader.releaseLock(); }
   const data = Buffer.concat(chunks,size);
   if (!data.length) return input;
-  if (data.length > (relay ? bytes : 65536) || request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") invalid();
+  if (data.length > limit || request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") invalid();
   try {
     const body = await new Response(data).json();
     if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
