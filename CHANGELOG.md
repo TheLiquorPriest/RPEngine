@@ -2,6 +2,19 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.4.01 "Drogo" (alpha), 20 Dec 2026
+
+Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.
+
+### Mended
+
+- Fixed first-boot `4.1.1` upgrade migration failing on Linux servers with `unable to open database file` by opening `rpe.db` and `lumiverse.db` through plain resolved filesystem paths in strict query-only read-only mode instead of SQLite `file://` URIs.
+- Switched legacy Lumiverse history reads to standard POSIX WAL read snapshots so live Lumiverse activity during migration no longer interrupts historical story prose, swipe, or chat-title import, and allowed `rpe.db` migration to read uncheckpointed WAL frames non-destructively without modifying source files.
+
+### Changed
+
+- Added a mandatory real-Linux container verification gate (`scripts/verify-linux-runtime.ts`) to `scripts/release.sh check` and `scripts/release.sh cut` so every candidate build is verified on Linux (PostgreSQL 17 with `pgvector`, live concurrent SQLite WAL migration, worker planes, clean shutdown, and warm reopen) before it can be cut or published.
+
 ## 4.1.1.4.00 "Drogo" (alpha), 20 Dec 2026
 
 Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.
