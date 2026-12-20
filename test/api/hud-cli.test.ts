@@ -6,6 +6,8 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { int, obj, str } from "@earendil-works/pi-schema";
+import { ALL_PERMISSIONS, isValidPermission } from "lumiverse-spindle-types";
+import manifest from "../../spindle.json";
 import { launchChrome } from "../../scripts/proof/browser/chrome";
 import { frontendInstallScan, installScan } from "../../scripts/install-scan";
 import { assemble } from "../../scripts/build";
@@ -76,6 +78,18 @@ afterAll(async () => {
   try { await server?.close(); }
   finally { await rm(root,{recursive:true,force:true}); }
 },20000);
+
+test("the companion manifest requests only valid Spindle permissions at startup and update", () => {
+  const { permissions } = manifest;
+  expect(permissions).toEqual(["cors_proxy", "ui_panels"]);
+  expect(new Set(permissions).size).toBe(permissions.length);
+  for (const permission of permissions) {
+    expect(isValidPermission(permission) && ALL_PERMISSIONS.includes(permission), permission).toBeTrue();
+  }
+  for (const excluded of ["user_storage", "generation", "interceptor", "generation_parameters"]) {
+    expect(permissions).not.toContain(excluded);
+  }
+});
 
 test("Lumiverse accepts the companion bundles and the updater can verify every covered byte", async () => {
   await distribution();
