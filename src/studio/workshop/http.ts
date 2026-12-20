@@ -2,11 +2,14 @@
 import type { ApiErrorEnvelope, BlueprintBudgetFault } from "../../kernel/types";
 import { auditHumanCopy } from "../tokens";
 
+const jargon = /\b(?:QuickJS|ViewSpec|JSONB?|SAVEPOINT|WASM|BlueprintBudgetFault)\b/i;
 export function words(value: string, fallback: string): string {
   if (typeof value !== "string") return fallback;
   const clean = value.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi, part => part.replaceAll("_", " "));
-  return clean.trim() && !auditHumanCopy(clean).length && !/\b[a-f0-9]{64}\b/i.test(clean) ? clean : fallback;
+  return clean.trim() && !jargon.test(clean) && !auditHumanCopy(clean).length && !/\b[a-f0-9]{64}\b/i.test(clean) ? clean : fallback;
 }
+
+export class SignInRequired extends Error {}
 
 export class StudioError extends Error {
   constructor(readonly error: ApiErrorEnvelope["error"]) {
@@ -15,6 +18,7 @@ export class StudioError extends Error {
 }
 
 export function explain(error: unknown) {
+  if (error instanceof SignInRequired) return "Sign in again to continue.";
   return error instanceof StudioError ? error.message : "Couldn’t confirm the result. Check your connection and refresh before trying again.";
 }
 
@@ -32,7 +36,10 @@ export function studioRequests(baseUrl: string) {
   let session: Promise<string> | undefined;
   async function read<T>(path: string, init: RequestInit): Promise<T> {
     const res = await fetch(root + path, { credentials: "same-origin", ...init });
-    if (res.status === 401 || res.status === 403) session = undefined;
+    if (res.status === 401 || res.status === 403) {
+      session = undefined;
+      throw new SignInRequired();
+    }
     const body = await res.json();
     if (!res.ok) {
       if (typeof body?.error?.message === "string") throw new StudioError(body.error);

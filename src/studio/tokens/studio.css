@@ -70,7 +70,7 @@
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
-  --tap-min: 36px;
+  --tap-min: 44px;
   --bar-height: 52px;
   --gutter: var(--space-8);
   font-size: 16px;

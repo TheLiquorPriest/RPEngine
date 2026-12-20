@@ -22,7 +22,7 @@ export interface MindUpgrade {
 }
 export interface UpgradeClient {
   getReport(signal?: AbortSignal): Promise<UpgradeReport>;
-  importLorebooks(lorebookIds: readonly string[]): Promise<LorebookImport>;
+  importLorebooks(lorebookIds: readonly string[], worldId?: string): Promise<LorebookImport>;
   crystallizeMinds(): Promise<MindUpgrade>;
 }
 
@@ -38,10 +38,17 @@ export function createHttpUpgradeClient(baseUrl: string, selection?: BookSelecti
       const report = await http.get<UpgradeReport>("/upgrade/report", signal);
       return selection ? { ...report, lorebooks: selection.books.map(({ id, title }) => ({ id, title })) } : report;
     },
-    importLorebooks: lorebookIds => http.write("/upgrade/import-lorebooks", selection ? {
-      worldId: selection.worldId, lorebookIds,
-      lorebooks: selection.books.filter(b => lorebookIds.includes(b.id)).map(b => b.data),
-    } : { lorebookIds }),
+    async importLorebooks(lorebookIds, worldId) {
+      if (!selection) return http.write("/upgrade/import-lorebooks", { lorebookIds, worldId });
+      const branches = await http.get<{ branchId: string; disposition: string; parentBranchId?: string }[]>(
+        "/worlds/" + encodeURIComponent(selection.worldId) + "/branches");
+      const roots = branches.filter(b => !b.parentBranchId && b.disposition === "live");
+      if (roots.length !== 1) throw Error("Choose a world with a primary branch.");
+      return http.write("/upgrade/import-lorebooks", {
+        worldId: selection.worldId, branchId: roots[0].branchId, lorebookIds,
+        lorebooks: selection.books.filter(b => lorebookIds.includes(b.id)).map(b => b.data),
+      });
+    },
     crystallizeMinds: () => http.write("/upgrade/crystallize-minds", {}),
   };
 }

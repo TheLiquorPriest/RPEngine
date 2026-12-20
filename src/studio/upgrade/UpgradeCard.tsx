@@ -12,6 +12,17 @@ const metrics = [
 const count = (n: number) => n.toLocaleString("en-US");
 const tableNames = new Map([
   ["world", "Worlds"], ["branch", "Branches"], ["turn", "Turns"], ["blueprint_component", "Blueprint records"],
+  ["cast_binding", "Cast links"], ["character_doc", "Character notes"], ["character", "Characters"],
+  ["change", "Changes"], ["chat", "Chats"], ["migration_put", "Import history"],
+  ["store_proj_cast", "Cast records"], ["store_proj_entity", "People and items"], ["store_proj_mark", "Scene markers"],
+  ["store_proj_relation", "Connections"], ["store_proj_story", "Story records"], ["store_proj_turn", "Turn records"],
+  ["world_part", "World files"], ["world_opening", "Opening scenes"], ["reality", "Realities"],
+  ["branch_snapshot", "Branch snapshots"], ["kernel_receipt", "Change receipts"], ["entity_rev", "Record versions"],
+  ["kernel_head_ptr", "Current records"], ["entity_relation", "Relationships"], ["place_floor_plan", "Floor plans"],
+  ["portal", "Passages"], ["chronicle_turn", "Story turns"], ["chronicle_take", "Alternate takes"],
+  ["chronicle_beat", "Story beats"], ["cast_tier1_slot", "Immediate concerns"], ["cast_tier3_self", "Character identities"],
+  ["cast_private_desk", "Private notes"], ["cast_sensory_inbox", "Observations"], ["blueprint_mount", "Installed rules"],
+  ["media_asset", "Media files"], ["media_binding", "Media links"],
   ["cast_tier2_memory", "Cast memories"], ["floor_plan", "Floor plans"], ["financial_account", "Financial accounts"],
 ]);
 
@@ -35,6 +46,7 @@ function download(report: UpgradeReport) {
 
 function Verification({ report }: { report: UpgradeReport }) {
   const [failed, warn] = useState(false);
+  const [all, expand] = useState(false);
   const { tables, centDrift } = report;
   const verified = (t: typeof tables[number]) => t.verified && t.sourceCount === t.targetCount;
   const passed = tables.filter(verified).length;
@@ -49,37 +61,45 @@ function Verification({ report }: { report: UpgradeReport }) {
       <span data-tone={clean ? "pos" : "warn"}>{clean ? "All tables verified" :
         "Check the report before continuing"}</span>
     </div>
-    <details>
-      <summary>Table verification · {passed} of {tables.length} passed</summary>
-      {tables.length ? <ol class="upgrade-tables">{tables.map((table, i) => {
-        const key = table.table.replace(/^rpe_(v5\.)?(rpe_)?/, "");
-        const name = tableNames.get(key) ?? words(key.replaceAll("_", " "), "Table " + (i + 1));
-        return <li key={table.table}>
-          <div><strong>{name[0].toUpperCase() + name.slice(1)}</strong>
-            <small>Original {count(table.sourceCount)} · Copied {count(table.targetCount)}</small></div>
-          {verified(table) ? <strong data-tone="pos">Verified</strong> : <strong data-tone="warn">Check required</strong>}
-        </li>;
-      })}</ol> : <p class="empty">No table checks were recorded. Review the downloaded report.</p>}
+    <div class="stack upgrade-verification">
       <details>
-        <summary>Technical IDs</summary>
-        {tables.map(table => <p><code>{table.table} · SHA-256 {table.sha256}</code></p>)}
+        <summary>Table verification · {passed} of {tables.length} passed</summary>
+        {tables.length ? <ol class="upgrade-tables">{(all || !clean ? tables : tables.slice(0, 3)).map((table, i) => {
+          const key = table.table.replace(/^(?:pg_v4\.|rpe_(v5\.)?(rpe_)?)/, "");
+          const name = tableNames.get(key) ?? words(key.replaceAll("_", " "), "Table " + (i + 1));
+          return <li key={table.table}>
+            <div><strong>{name[0].toUpperCase() + name.slice(1)}</strong>
+              <small>Original {count(table.sourceCount)} · Copied {count(table.targetCount)}</small></div>
+            {verified(table) ? <strong data-tone="pos">Verified</strong> : <strong data-tone="warn">Check required</strong>}
+          </li>;
+        })}</ol> : <p class="empty">No table checks were recorded. Review the downloaded report.</p>}
+        {clean && tables.length > 3 && <button class="ghost" aria-expanded={all} onClick={() => expand(!all)}>
+          {all ? "Show fewer tables" : "Show all " + tables.length + " tables"}
+        </button>}
+        <details>
+          <summary>Technical IDs</summary>
+          {tables.map(table => <p><code>{table.table} · SHA-256 {table.sha256}</code></p>)}
+        </details>
       </details>
-    </details>
-    <div class="row">
-      <button onClick={() => {
-        try {
-          download(report);
-          warn(false);
-        } catch {
-          warn(true);
-        }
-      }}>Download Checksum Report (JSON)</button>
-      {failed && <p role="alert">The download couldn’t start. Check your browser’s download settings.</p>}
+      <div class="row">
+        <button onClick={() => {
+          try {
+            download(report);
+            warn(false);
+          } catch {
+            warn(true);
+          }
+        }}>Download Checksum Report</button>
+        {failed && <p role="alert">The download couldn’t start. Check your browser’s download settings.</p>}
+      </div>
     </div>
   </>;
 }
 
-function Options({ client, report }: { client: UpgradeClient; report: UpgradeReport }) {
+type CardProps = { client: UpgradeClient; destinations?: { worldId: string; title: string }[] };
+function Options({ client, report, destinations }: CardProps & { report: UpgradeReport }) {
+  const [target, chooseWorld] = useState("");
+  const worldId = destinations?.length === 1 ? destinations[0].worldId : target || undefined;
   const [books, choose] = useState(() => new Set(report.lorebooks.map(book => book.id)));
   const [remaining, setRemaining] = useState(report.lorebooks);
   const [imported, setImported] = useState<LorebookImport>();
@@ -114,8 +134,14 @@ function Options({ client, report }: { client: UpgradeClient; report: UpgradeRep
                 </label>)}
               </fieldset>
             </details>
-            <button disabled={load.busy || !books.size} onClick={() => load.run(async () => {
-              const result = await client.importLorebooks([...books]);
+            {destinations && destinations.length !== 1 && <label class="stack">Destination world
+              <select required disabled={load.busy} value={target} onChange={e => chooseWorld(e.currentTarget.value)}>
+                <option value="" disabled>Choose a world</option>
+                {destinations.map(w => <option value={w.worldId}>{words(w.title, "Untitled world")}</option>)}
+              </select>
+            </label>}
+            <button disabled={load.busy || !books.size || (!!destinations && !worldId)} onClick={() => load.run(async () => {
+              const result = await client.importLorebooks([...books], worldId);
               setImported({
                 importedCollections: (imported?.importedCollections ?? 0) + result.importedCollections,
                 convertedSecretBlocks: (imported?.convertedSecretBlocks ?? 0) + result.convertedSecretBlocks,
@@ -132,7 +158,7 @@ function Options({ client, report }: { client: UpgradeClient; report: UpgradeRep
         <h4>Cast memories</h4>
         {minds ? <p role="status" data-tone="pos">Cast members upgraded · {count(minds.upgradedCast)}</p> :
           <>
-            <p>Organize the memories carried over for {count(report.legacyMinds)} cast members.</p>
+            <p>Organize the memories carried over for {count(report.legacyMinds)} cast {report.legacyMinds === 1 ? "member" : "members"}.</p>
             <button disabled={upgrade.busy} onClick={() => upgrade.run(async () =>
               setMinds(await client.crystallizeMinds()))}>
               {upgrade.busy ? "Updating memories…" : "Crystallize Legacy Minds"}
@@ -144,7 +170,7 @@ function Options({ client, report }: { client: UpgradeClient; report: UpgradeRep
   </section>;
 }
 
-export function UpgradeCard({ client }: { client: UpgradeClient }) {
+export function UpgradeCard({ client, destinations }: CardProps) {
   const report = useRead(signal => client.getReport(signal), [client]);
   return <article class="upgrade-card stack" aria-label="Upgrade report">
     <small class="eyebrow">Upgrade &amp; Migration</small>
@@ -152,7 +178,7 @@ export function UpgradeCard({ client }: { client: UpgradeClient }) {
     {report.data ? <>
       <p class="upgrade-reassurance">Your previous 4.1.1 database remains untouched on disk.</p>
       <Verification report={report.data} />
-      <Options client={client} report={report.data} />
+      <Options client={client} report={report.data} destinations={destinations} />
     </> : <ReadStatus {...report} label="Upgrade report" />}
   </article>;
 }

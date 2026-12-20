@@ -26,6 +26,8 @@
 }
 .forge-roster button[aria-current] .forge-health { color: inherit; }
 .forge-content { gap: var(--space-4); scroll-margin-top: var(--space-4); }
+.forge-content:focus-visible { box-shadow: none; }
+.forge-content:focus-visible :is(.forge-name h2, .forge-amend > h3) { text-decoration: underline; text-decoration-color: var(--accent); }
 .forge-name { align-items: baseline; }
 .forge-summary {
   max-width: var(--measure-prose);
@@ -93,11 +95,11 @@
 .forge-diffs [role="cell"] > div + div { margin-top: var(--space-2); }
 .forge-diffs [role="cell"] { font-variant-numeric: tabular-nums; }
 .forge-diffs [aria-invalid="true"] { border-color: var(--tone-neg); }
-.forge .studio-placeholder > div {
+.studio-placeholder > div {
   min-height: var(--space-12); border-radius: var(--radius-md);
   background: var(--bg-surface); animation: forge-load 1.2s ease-in-out infinite alternate;
 }
-.forge .studio-placeholder > div:last-child { height: 8rem; }
+.studio-placeholder > div:last-child { height: 8rem; }
 @keyframes forge-load { to { opacity: .5; } }
 @media (max-width: 1023px) {
   .forge-layout { grid-template-columns: 1fr; gap: var(--space-4); }
@@ -122,5 +124,5 @@
   .forge-amend > .row button { flex: 1 0 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .forge .studio-placeholder > div { animation: none; }
+  .studio-placeholder > div { animation: none; }
 }
