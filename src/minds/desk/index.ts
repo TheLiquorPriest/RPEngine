@@ -1,60 +1,110 @@
-// CORE §5.2 and API ch. 5. Desk paths are relative to desk/cast/<actorId>/.
-// Authorize before touching even the directory index. Session grants outrank supplied seat hints.
+// CORE §§2.1, 5.2, 7.1 and API ch. 5. Resolve desk authority before any path,
+// listing or content query. A bound player grant always outranks a seat hint.
 import {
-  canInspect, checkTurn, isOwnSeat, MembraneForbiddenError, pageSize,
+  canInspect, checkTurn, isOwnSeat, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges, versions,
   type MindKey, type MindSql, type SeatCaller, type Viewer,
 } from "../tiers/access";
 
-export type DeskAccess = MindKey & SeatCaller & Partial<Viewer>;
+export type DeskAccess = MindKey & SeatCaller & Partial<Viewer> & {
+  who?: string; briefed?: boolean; scene?: boolean; inScene?: boolean;
+};
 
-function authorize(key: DeskAccess) {
-  if (key.callerPrincipal) {
-    const { callerPrincipal, veilState } = key;
-    if (isOwnSeat(callerPrincipal, key) || (veilState && canInspect({ callerPrincipal, veilState }))) return;
-  } else if ((key.actorId && key.callerSeatId === key.actorId)
-    || key.callerRole === "Author" || key.callerRole === "Keeper") return;
+function writable(key: DeskAccess) {
+  const { actorId, callerRole, callerSeatId, callerPrincipal, veilState } = key;
+  if (callerPrincipal) {
+    return isOwnSeat(callerPrincipal, key) || (!callerPrincipal.seatId && veilState === "open"
+      && canInspect({ callerPrincipal, veilState }));
+  }
+  if (callerRole === "Author" || callerRole === "Keeper") return true;
+  if (!actorId) return false;
+  if (callerRole === "Ensemble") return key.who === actorId;
+  return (callerRole === undefined || callerRole === "Principal Character" || callerRole === "Understudy")
+    && (callerSeatId === actorId || callerSeatId === `character:${actorId}`);
+}
+
+export function authorizeWrite(key: DeskAccess) {
+  if (!writable(key)) throw new MembraneForbiddenError();
+}
+
+export function authorizeRead(key: DeskAccess) {
+  if (writable(key)) return;
+  if (!key.callerPrincipal) {
+    switch (key.callerRole) {
+      case "Co-Writer": case "GM": case "Co-GM": case "Clerk": case "Director": case "Workshop Architect": return;
+      case "Narrator": case "Editor": if (key.briefed === true) return; break;
+      case "Referee": if (key.scene === true || key.inScene === true) return; break;
+      case "Assistant": if (key.veilState === "open") return; break;
+    }
+  }
   throw new MembraneForbiddenError();
 }
 
-function authorizeDoc(input: DeskAccess & { docPath: string }) {
-  authorize(input);
-  if (input.docPath.includes("\\") || input.docPath.includes("\0")
-    || input.docPath.split("/").some(part => !part || part === "." || part === "..")) {
+function checkPath(path: string) {
+  if (path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === "..")) {
     throw new TypeError("Invalid desk path");
   }
 }
 
+function documents(sql: MindSql, input: MindKey, path?: string, after = "", limit = 1) {
+  return versions(sql, "desk", sql`${input.actorId}::text`, {
+    source: sql`rpe_v5.rpe_cast_private_desk`, item: sql`p.doc_path`,
+    value: path == null
+      ? sql`jsonb_build_object('bytes',octet_length(p.content_md),'updatedAtTurnSeq',p.updated_at_turn_seq)`
+      : sql`jsonb_build_object('contentMd',p.content_md,'updatedAtTurnSeq',p.updated_at_turn_seq)`,
+  }, limit, path == null ? sql`item>${after}` : sql`item=${path}`);
+}
+
 export async function listPrivateDeskDocs(sql: MindSql, input: DeskAccess & { afterPath?: string; limit?: number }) {
-  authorize(input);
-  const rows = await sql`SELECT doc_path, updated_at_turn_seq, octet_length(content_md) AS bytes
-    FROM rpe_v5.rpe_cast_private_desk WHERE branch_id = ${input.branchId} AND actor_id = ${input.actorId}
-      AND doc_path > ${input.afterPath ?? ""} ORDER BY doc_path LIMIT ${pageSize(input.limit)}`;
-  return rows.map(r => ({ docPath: String(r.doc_path), updatedAtTurnSeq: Number(r.updated_at_turn_seq), bytes: Number(r.bytes) }));
+  authorizeRead(input);
+  const limit = pageSize(input.limit);
+  const rows = await sql`WITH ${lineage(sql, input)}
+    SELECT item, value->>'updatedAtTurnSeq' AS seq,
+      coalesce((value->>'bytes')::int,octet_length(value->>'contentMd')) AS bytes
+    FROM (${documents(sql, input, undefined, input.afterPath, limit)}) docs ORDER BY item LIMIT ${limit}`;
+  return rows.map(r => ({ docPath: String(r.item), updatedAtTurnSeq: Number(r.seq), bytes: Number(r.bytes) }));
 }
 
 export async function readPrivateDeskDoc(sql: MindSql, input: DeskAccess & { docPath: string }) {
-  authorizeDoc(input);
-  const [row] = await sql`SELECT content_md, updated_at_turn_seq FROM rpe_v5.rpe_cast_private_desk
-    WHERE branch_id = ${input.branchId} AND actor_id = ${input.actorId} AND doc_path = ${input.docPath}`;
-  if (row) return { docPath: input.docPath, contentMd: String(row.content_md), updatedAtTurnSeq: Number(row.updated_at_turn_seq) };
+  authorizeRead(input);
+  checkPath(input.docPath);
+  const [row] = await sql`WITH ${lineage(sql, input)} ${documents(sql, input, input.docPath)}`;
+  if (row) return { docPath: input.docPath, contentMd: String(row.value.contentMd), updatedAtTurnSeq: Number(row.value.updatedAtTurnSeq) };
+}
+
+async function deskValue(sql: MindSql, input: DeskAccess & { docPath: string }) {
+  const doc = await readPrivateDeskDoc(sql, input);
+  return doc ? { contentMd: doc.contentMd, updatedAtTurnSeq: doc.updatedAtTurnSeq } : null;
 }
 
 export async function writePrivateDeskDoc(sql: MindSql, input: DeskAccess & {
   docPath: string; contentMd: string; turnSeq: number;
 }) {
-  authorizeDoc(input);
+  authorizeWrite(input);
+  checkPath(input.docPath);
   checkTurn(input.turnSeq);
   const { branchId, actorId, docPath, contentMd, turnSeq } = input;
-  await sql`INSERT INTO rpe_v5.rpe_cast_private_desk (branch_id, actor_id, doc_path, content_md, updated_at_turn_seq)
-    VALUES (${branchId}, ${actorId}, ${docPath}, ${contentMd}, ${turnSeq})
-    ON CONFLICT (branch_id, actor_id, doc_path) DO UPDATE SET content_md = excluded.content_md,
-      updated_at_turn_seq = excluded.updated_at_turn_seq`;
-  return { docPath, contentMd, updatedAtTurnSeq: turnSeq };
+  return await onBranch(sql, input, async tx => {
+    const previous = await deskValue(tx, input);
+    const next = { contentMd, updatedAtTurnSeq: turnSeq };
+    await tx`INSERT INTO rpe_v5.rpe_cast_private_desk (branch_id, actor_id, doc_path, content_md, updated_at_turn_seq)
+      VALUES (${branchId}, ${actorId}, ${docPath}, ${contentMd}, ${turnSeq})
+      ON CONFLICT (branch_id, actor_id, doc_path) DO UPDATE SET content_md = excluded.content_md,
+        updated_at_turn_seq = excluded.updated_at_turn_seq`;
+    await recordChanges(tx, input, "desk", turnSeq, [{ actorId, docPath, previous, next }]);
+    return { docPath, ...next };
+  });
 }
 
-export async function deletePrivateDeskDoc(sql: MindSql, input: DeskAccess & { docPath: string }) {
-  authorizeDoc(input);
-  const deleted = await sql`DELETE FROM rpe_v5.rpe_cast_private_desk
-    WHERE branch_id = ${input.branchId} AND actor_id = ${input.actorId} AND doc_path = ${input.docPath}`;
-  return deleted.count === 1;
+export async function deletePrivateDeskDoc(sql: MindSql, input: DeskAccess & { docPath: string; turnSeq?: number }) {
+  authorizeWrite(input);
+  checkPath(input.docPath);
+  return await onBranch(sql, input, async (tx, head) => {
+    const previous = await deskValue(tx, input);
+    if (!previous) return false;
+    const { actorId, docPath } = input;
+    await tx`DELETE FROM rpe_v5.rpe_cast_private_desk
+      WHERE branch_id = ${input.branchId} AND actor_id = ${actorId} AND doc_path = ${docPath}`;
+    await recordChanges(tx, input, "desk", input.turnSeq ?? head, [{ actorId, docPath, previous, next: null }]);
+    return true;
+  });
 }

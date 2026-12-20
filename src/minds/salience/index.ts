@@ -1,18 +1,61 @@
 // CORE §5.2, CR1.2–3. One stateless Pi decision for a beat's silent witnesses.
 // Each answer selects an ordinal in its own row. No provider text enters a seat or the audit log.
-import type { ClassifierContext, ClassifierResult, ModelsClassifierOptions } from "@earendil-works/pi-ai";
-import { perception, sensoryColumns, type Perception } from "../membrane";
+import { contentText, type Api, type ClassifierApi, type ClassifierContext, type ClassifierModel,
+  type ClassifierResult, type Model, type Models, type ModelsClassifierOptions, type ModelsSimpleStreamOptions,
+} from "@earendil-works/pi-ai";
+import { compile, lit, map, obj, oneOf, str, union, type Static } from "@earendil-works/pi-schema";
+import { claimSensory, perception, sensory, sensoryColumns, type Perception } from "../membrane";
+import { slotVersions } from "../tiers";
 import type { MindSql } from "../tiers/access";
 
 type Witness = { receipt: Perception; activeTier1Stakes: string[] };
 type Wake = { reason: "directly_addressed" | "stake"; receipt: Perception };
+export const salienceDecisionSchema = union([
+  obj({ decision: oneOf(["ignore", "store_only"]) }),
+  obj({ decision: lit("wake_mid_scene"), stake: str({ pattern: "^s[0-9]+$" }) }),
+]);
+export type SalienceDecision = Static<typeof salienceDecisionSchema>;
+const batchSchema = obj({ decisions: map(salienceDecisionSchema) });
+const batchValidator = compile(batchSchema);
 
-// Bound to the configured RphModels.classify and classifier model by the worker.
-// Both pieces of wording come from guidance.
 export interface SalienceTransport {
-  classify: (context: ClassifierContext, options: ModelsClassifierOptions) => Promise<ClassifierResult>;
+  classify: (context: ClassifierContext, options: ModelsClassifierOptions) =>
+    Promise<ClassifierResult | Static<typeof batchSchema>>;
   instructions: string;
   noMatch: string;
+}
+
+// Resolve auth and effort through the host's configured Pi collection. Each
+// completion receives only this beat and the response schema, never a transcript.
+export function createPiSalienceTransport(config: {
+  models: Pick<Models, "completeSimple" | "classify">;
+  model: Model<Api> | ClassifierModel<ClassifierApi>;
+  instructions: string; noMatch: string; reasoning?: ModelsSimpleStreamOptions["reasoning"];
+}): SalienceTransport {
+  const { models, model, instructions, noMatch, reasoning } = config;
+  return { instructions, noMatch, async classify(context, { signal }) {
+    signal?.throwIfAborted();
+    if (model.type === "classifier") return await models.classify(model, context, { signal });
+    const reply = await models.completeSimple(model, {
+      systemPrompt: instructions, messages: [{ role: "user", timestamp: Date.now(),
+        content: JSON.stringify({ ...context, responseSchema: batchSchema }) }],
+    }, { signal, reasoning });
+    signal?.throwIfAborted();
+    if (reply.stopReason !== "stop") throw new Error(reply.errorMessage ?? reply.stopReason);
+    let output: unknown;
+    try { output = JSON.parse(contentText(reply.content)); }
+    catch { throw new TypeError("Invalid salience JSON"); }
+    if (!batchValidator.check(output) || Object.keys(output.decisions).length !== Object.keys(context.questions).length) {
+      throw new TypeError("Invalid salience response");
+    }
+    for (const [id, question] of Object.entries(context.questions)) {
+      const decision = output.decisions[id];
+      if (!decision || (decision.decision === "wake_mid_scene" && !Object.hasOwn(question.criteria, decision.stake))) {
+        throw new TypeError("Invalid salience witness or stake");
+      }
+    }
+    return output;
+  } };
 }
 
 function words(text: string) {
@@ -47,6 +90,14 @@ async function classifyBatch(silent: Witness[], transport?: SalienceTransport, s
   });
   const result = await transport.classify({ questions, state }, { signal });
   signal?.throwIfAborted();
+  if ("decisions" in result) return silent.map((w, i) => {
+    const choice = result.decisions[`w${i}`];
+    // Neither quiet decision can erase a waiting perception (CORE §5.2 Tier C).
+    if (choice.decision !== "wake_mid_scene") return -1;
+    const index = w.activeTier1Stakes.findIndex((_, j) => choice.stake === `s${j}`);
+    if (index < 0) throw new TypeError("Invalid salience decision");
+    return index;
+  });
   if (result.stopReason !== "stop") throw new Error(result.errorMessage ?? result.stopReason);
   return silent.map((w, i) => {
     const answer = result.answers[`w${i}`];
@@ -66,14 +117,13 @@ export async function runSalienceGate(sql: MindSql, input: {
 }): Promise<Wake[]> {
   input.signal?.throwIfAborted();
   const { worldId, branchId, realityId, turnSeq, beatIndex, sensoryIds } = input;
-  const rows = await sql`SELECT ${sensoryColumns(sql)}, ARRAY(
-      SELECT text_vernacular FROM rpe_v5.rpe_cast_tier1_slot s
-      WHERE s.world_id = ${worldId} AND s.branch_id = i.branch_id AND s.actor_id = i.actor_id
-      ORDER BY slot_index LIMIT 12
-    ) AS stakes FROM rpe_v5.rpe_cast_sensory_inbox i
-    WHERE i.branch_id = ${branchId} AND i.reality_id = ${realityId} AND i.turn_seq = ${turnSeq}
-      AND i.beat_index = ${beatIndex} AND i.encoding_state = 'heard_waiting'
-      AND i.sensory_id = ANY(${sensoryIds}::uuid[]) ORDER BY actor_id, sensory_id`;
+  const rows = await sql`WITH ${sensory(sql, input)}
+    SELECT ${sensoryColumns(sql)}, ARRAY(
+      SELECT value->>'textVernacular' FROM (${slotVersions(sql, sql`i.actor_id`)}) s ORDER BY item::int LIMIT 12
+    ) AS stakes FROM sensory i
+    WHERE i.reality_id=${realityId} AND i.turn_seq=${turnSeq} AND i.beat_index=${beatIndex}
+      AND i.encoding_state='heard_waiting' AND i.sensory_id=ANY(${sensoryIds}::uuid[])
+    ORDER BY actor_id,sensory_id LIMIT ${sensoryIds.length}`;
   const direct = new Set(input.directlyAddressedActorIds);
   const addressed: Witness[] = [], silent: Witness[] = [];
   for (const row of rows) {
@@ -84,22 +134,16 @@ export async function runSalienceGate(sql: MindSql, input: {
     const selected = group.flatMap((w, i) => {
       const index = matches?.[i];
       return index === -1 ? [] : [{
-        id: w.receipt.sensoryId, actor: w.receipt.actorId,
-        stake: index == null ? null : w.activeTier1Stakes[index],
+        sensoryId: w.receipt.sensoryId, actorId: w.receipt.actorId,
+        trippedStakeTelemetry: index == null ? undefined : w.activeTier1Stakes[index],
       }];
     });
     if (!selected.length) return;
     input.signal?.throwIfAborted();
-    const changed = await sql`UPDATE rpe_v5.rpe_cast_sensory_inbox i
-      SET encoding_state = 'alerted_mid_scene', tripped_stake_telemetry = chosen.stake
-      FROM jsonb_to_recordset(${sql.json(selected)}::jsonb) chosen(id uuid, actor text, stake text)
-      WHERE i.sensory_id = chosen.id AND i.actor_id = chosen.actor AND i.branch_id = ${branchId}
-        AND i.reality_id = ${realityId} AND i.turn_seq = ${turnSeq} AND i.beat_index = ${beatIndex}
-        AND i.encoding_state = 'heard_waiting' RETURNING ${sensoryColumns(sql)}`;
-    await Promise.all(changed.map(row => {
-      const receipt = perception(row);
+    const changed = await claimSensory(sql, input, selected, "alerted_mid_scene");
+    await Promise.all(changed.map(async receipt => {
       woken.push({ reason, receipt });
-      return input.wake(receipt);
+      await input.wake(receipt);
     }));
   }
   await alert(addressed, "directly_addressed");

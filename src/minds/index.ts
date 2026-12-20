@@ -1,17 +1,11 @@
-// CORE ch. 5 and API ch. 5. Worker persistence primitives and passive mind queries.
+// CORE §§1.3, 5, 7.1 and API ch. 5. Declare supervised operations at the host boundary.
+export { mindOperations } from "./ops";
 export { MembraneForbiddenError, SeatForbiddenError, type MindSql, type MindKey, type SeatCaller } from "./tiers/access";
-export {
-  upsertTier1Slot, listTier1Slots, deleteTier1Slot, recordTier2Memory, applyMemoryDecay,
-  warpTier2Memory, findMemoriesByReceiptId, recallMemories, getTier3Self, upsertTier3Self,
-  updateStanding, serializeTier3Self, type WorkingSlot, type MemoryInput, type LivedMemory,
-  type GeologicalCore, type SelfInput, type Tier3State,
-} from "./tiers";
-export {
-  enqueueSensoryReceipt, listPendingSensoryReceipts, markSensoryAlerted, consolidateSensoryInbox,
-  routeChannel1Thought, checkUnderstudyAction, readFourLensMindSheet, inspectEpistemicDivergence,
-  type Perception, type Reflection, type SheetInput,
-} from "./membrane";
-export * from "./salience";
-export * from "./ensemble";
-export * from "./desk";
-export * from "./growth";
+export type { WorkingSlot, MemoryInput, LivedMemory, GeologicalCore, SelfInput, Tier3State, MemoryPage } from "./tiers";
+export type { Perception, Reflection, SheetInput } from "./membrane";
+export type { DeskAccess } from "./desk";
+export { salienceDecisionSchema, type SalienceDecision, type SalienceTransport } from "./salience";
+
+// Stage 1 callers in world-cast-wiki and e2e-v5 still compose inside existing transactions.
+export { consolidateSensoryInbox, readFourLensMindSheet } from "./membrane";
+export { proposeTier3Growth, resolveCastObjection, resolveGrowthProposal } from "./growth";
