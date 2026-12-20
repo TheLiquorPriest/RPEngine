@@ -364,9 +364,9 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
   const sql = a.sql;
   const probe = await probePgVector(sql);
   expect(await ensureRpeV5Schema(sql)).toEqual(probe);
-  const tables = await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT 42`;
+  const tables = await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT ${RPE_V5_CORE_TABLES.length + 1}`;
   expect(tables.map(t => t.tablename)).toEqual([...RPE_V5_CORE_TABLES].sort());
-  expect(tables).toHaveLength(41);
+  expect(tables).toHaveLength(RPE_V5_CORE_TABLES.length);
   const indexes = await sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT 100`;
   const expectedIndexes = [
     "rpe_branch_tree_idx", "rpe_receipt_branch_turn_idx", "rpe_receipt_entities_gin",
