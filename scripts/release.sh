@@ -204,7 +204,8 @@ EOF
     cd "$V"
     "$BUN" install --frozen-lockfile >/dev/null
     for g in api settings reference tables; do "$BUN" run "$g" >/dev/null; done
-    [ -z "$(git status --porcelain)" ] || { git status --short >&2; die "the generated documents are not current: run the four generators and commit"; }
+    "$BUN" scripts/operations.ts --check >/dev/null
+    [ -z "$(git status --porcelain)" ] || { git status --short >&2; die "the generated documents are not current: run the five generators and commit"; }
     # The typecheck's own exit says nothing here (dev/preview is outside the build and may fail it), so its
     # lines are read: any error outside dev/preview refuses the build. It must have run to be believed.
     "$BUN" x tsc --version >/dev/null || die "the typecheck did not run"
@@ -213,6 +214,11 @@ EOF
     [ -z "$faults" ] || { printf '%s\n' "$faults" | head -20 >&2; die "src does not typecheck"; }
     # Both builds must verify the installed Harness against its own annotated tag.
     # The sibling checkout may already be on the next version.
+    rph_repo="${RPH_REPO:-$ROOT/../rpharness}"
+    if [ ! -d "$rph_repo/.git" ] && [ ! -f "$rph_repo/.git" ]; then
+      main_root="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+      if [ -d "$main_root/../rpharness" ]; then rph_repo="$main_root/../rpharness"; fi
+    fi
     RPE_RELEASE_PROVENANCE="$("$BUN" -e '
       import { execFileSync } from "node:child_process";
       import { parseChangelog, tagOf } from "./scripts/build-identity";
@@ -224,7 +230,7 @@ EOF
         "rev-parse", "--verify", "refs/tags/" + tag + suffix], { encoding: "utf8" }).trim();
       const harness = { version: head.version, type: head.type, tag, tagObject: resolve(""), tagCommit: resolve("^{commit}") };
       console.log(JSON.stringify({ version, type, commit, repository, harness }));
-    ' "$version" "$type" "$src" "${RPH_REPO:-$ROOT/../rpharness}")"
+    ' "$version" "$type" "$src" "$rph_repo")"
     export RPE_RELEASE_PROVENANCE
     "$BUN" run build >/dev/null
     [ "$("$BUN" dist/rpe.js --version | head -1)" = "rpe $id" ] || die "the build does not say rpe $id"
