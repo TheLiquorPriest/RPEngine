@@ -1,12 +1,16 @@
 // CORE §§4.1–4.4, 8.2 and API §§6, 8. Collect the references in the AST first.
 // PostgreSQL reads a bounded batch per expansion depth. Evaluation itself stays synchronous.
 import { resolveKnownName } from "../../kernel/entities";
-import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
+import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
+import { kernelValidators } from "../../kernel/types";
 import {
-  compileMacro, MAX_AST_NODES, MAX_DEPTH, MAX_EXPANDED_BYTES, MAX_WIKI_DEPTH, normalizeSecretText, secretDigest, SecretTwinIndex,
-  type MacroEvalContext, type MacroResolver, type MacroValue, type Predicate, type TemplateNode,
+  MAX_AST_NODES, MAX_DEPTH, MAX_EXPANDED_BYTES, MAX_WIKI_DEPTH,
+  type MacroEvalContext, type MacroResolver, type Predicate, type TemplateNode,
 } from "../../macros";
+import { compileMacro } from "../../macros/parser/cache";
+import { normalizeSecretText, secretDigest, SecretTwinIndex } from "../../macros/secrets/twins";
 import { omniscient } from "../../macros/evaluator/context";
+import { formatMacroValue } from "../../macros/evaluator/render";
 import { allowed, invalid, lineage, noHiddenTwin, type Db, type Viewer, type WikiScope } from "../search/scope";
 import { revisions, visibleDoc } from "./articles";
 
@@ -166,7 +170,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     }
   }
   const worldNeeded = clockNeeded || [...paths].some(p => p.startsWith("world.") || p === "clock") || ids.size;
-  const bp = [...paths].filter(p => p.startsWith("bp.")).map(p => p.split(".")[1]);
+  const bp = [...paths].map(p => p.split(".")).filter(p => p[0] === "bp" && p.length === 4 && p[3] !== "membraneAcl");
   const [people, world, components] = await Promise.all([
     ids.size ? sql`with ${cut}, snapshot as (${entities(sql, s, [...ids])})
       select * from snapshot where not deleted limit 201` : [],
@@ -178,7 +182,9 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
        where r.reality_id=${s.realityId} limit 1` : [],
     bp.length ? sql`with ${cut}, current as (select distinct on (blueprint_id,component_id,entity_id) c.*
       from lineage l join rpe_v5.rpe_blueprint_component c on c.branch_id=l.branch_id and c.turn_seq<=l.cap
-      where world_id=${s.worldId} and reality_id=${s.realityId} and blueprint_id=any(${bp}::text[])
+      where world_id=${s.worldId} and reality_id=${s.realityId}
+        and (blueprint_id,component_id) in (select * from unnest(
+          ${bp.map(p => p[1])}::text[],${bp.map(p => p[2])}::text[]) limit ${bp.length})
       order by blueprint_id,component_id,entity_id,hop desc,turn_seq desc)
       select * from current where ${allowed(sql, sql`(data_jsonb->'membraneAcl')`, v)} limit 201` : [],
   ]);
@@ -204,16 +210,25 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     if (format === "weekday") return date.toLocaleDateString("en", { weekday: "long", timeZone: "UTC" });
     return clock;
   }
-  function binding(value: MacroValue | undefined, sourceRef?: string) {
-    if (value != null && ["string","number","boolean"].includes(typeof value)) return { visibility: "public" as const, value, sourceRef };
+  function binding(value: unknown, sourceRef?: string) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean" ||
+      kernelValidators.scalarAmount.check(value)) return { visibility: "public" as const, value, sourceRef };
   }
   function permits(acl: Row | undefined, lens: Viewer) {
     return lens.omniscient || (acl?.visibility === "public" || acl?.knownSeatIds?.includes(lens.seat))
       && !acl?.hiddenFromSeatIds?.includes(lens.seat);
   }
+  // The prose of a visible amount may itself be a copy of a marked secret.
+  for (const [, blueprint, component, field] of bp) {
+    for (const c of components) {
+      if (c.blueprint_id !== blueprint || c.component_id !== component) continue;
+      const value = binding(c.data_jsonb[field])?.value;
+      if (value !== undefined) candidate(formatMacroValue(value));
+    }
+  }
   const secretTwins = await projectedTwins(sql, s, v, seq, candidates);
   return {
-    secretTwins, createPrng: seed => new Xoshiro128StarStar(seed),
+    secretTwins,
     resolveSeats(name) {
       const rows = matches(name);
       // A seat can be named in guidance before the corresponding cast entity is created.
@@ -222,10 +237,11 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     },
     lookup(scope, q, ctx) {
       if (scope === "blueprint" && q.kind === "path" && q.path.startsWith("bp.")) {
-        const [, blueprint, component, field] = q.path.split(".");
+        const [, blueprint, component, field, extra] = q.path.split(".");
+        if (!field || extra || field === "membraneAcl") return;
         const rows = components.filter(c => c.blueprint_id === blueprint && c.component_id === component &&
           permits(c.data_jsonb.membraneAcl, { seat: ctx.viewerSeatId, omniscient: omniscient(ctx) }));
-        if (rows.length === 1 && field !== "membraneAcl" && Object.hasOwn(rows[0].data_jsonb, field))
+        if (rows.length === 1 && Object.hasOwn(rows[0].data_jsonb, field))
           return binding(rows[0].data_jsonb[field], q.path);
       }
       if (scope !== "world") return;

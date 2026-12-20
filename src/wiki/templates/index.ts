@@ -50,7 +50,7 @@ export async function getWikiTemplate(sql: Db, s: WikiScope, templateId: string)
   const builtin = builtins.find(t => t.templateId === templateId);
   if (builtin) return structuredClone(builtin);
   const [found] = await sql<WikiTemplate[]>`select template_id as "templateId",title,articles
-    from rpe_v5.rpe_wiki_template where world_id=${s.worldId} and branch_id=${s.branchId} and template_id=${templateId}`;
+    from rpe_v5.rpe_wiki_template where world_id=${s.worldId} and branch_id=${s.branchId} and template_id=${templateId} limit 1`;
   return found ?? missing();
 }
 export async function upsertWikiTemplate(sql: Db, s: WikiScope, t: WikiTemplate) {

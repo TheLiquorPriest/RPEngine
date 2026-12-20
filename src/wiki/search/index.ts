@@ -3,11 +3,9 @@ import type { TransactionSql } from "postgres";
 import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
 import type { OntologicalLayer } from "../../kernel/types";
 import { atomic, allowed, invalid, lineage, noHiddenTwin, pageSize, viewer, type Db, type MembraneAcl, type WikiScope } from "./scope";
+import { partition, type Embedding } from "./embed";
+export { createPiEmbeddingDriver, type Embedding } from "./embed";
 
-export interface Embedding {
-  modelSlug: string;
-  values: readonly number[];
-}
 export interface SearchChunk {
   chunkId?: string;
   worldId: string;
@@ -26,15 +24,6 @@ export interface SearchChunk {
   titleOrHandle?: string;
   bodyText: string;
   embedding?: Embedding;
-}
-function partition(e: Embedding) {
-  const dims = e.values.length;
-  const name = `rpe_search_vec_${e.modelSlug}_${dims}`;
-  if (!dims || dims > 4000 || !/^[a-z0-9_-]+$/.test(e.modelSlug) || name.length > 58 ||
-    !e.values.every(n => Number.isFinite(n) && Math.abs(n) <= 65504) || !e.values.some(n => Math.abs(n) >= 6e-8)) {
-    invalid("Invalid embedding.");
-  }
-  return name;
 }
 
 export async function writeChunks(tx: TransactionSql, chunks: readonly SearchChunk[]) {
@@ -64,11 +53,12 @@ export async function writeChunks(tx: TransactionSql, chunks: readonly SearchChu
       (d->>'worldClockMs')::float8,(d->>'layer')::smallint,d->>'sourceKind',d->>'sourceId',
       d->>'placeId',d->>'speakerId',array(select jsonb_array_elements_text(d->'entityIds')),
       d->>'blueprintId',d->'membraneAcl',coalesce(d->>'titleOrHandle',''),d->>'bodyText'
-    from jsonb_array_elements(${data}::text::jsonb) d`;
+    from jsonb_array_elements(${data}::text::jsonb) d limit ${rows.length}`;
   for (const { e, rows } of partitions.values()) {
     const table = await ensureHalfvecPartitionTable(tx, e.modelSlug, e.values.length);
     if (table) await tx`insert into rpe_v5.${tx(table)}(chunk_id,emb)
-      select id,emb::halfvec from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) d(id uuid,emb text)`;
+      select id,emb::halfvec from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) d(id uuid,emb text)
+      limit ${rows.length}`;
   }
   return rows.map(r => r.chunkId);
 }
@@ -149,27 +139,30 @@ function places(sql: Db, s: WikiScope, q: SearchAsk) {
   )`;
 }
 
-// A global ANN top-K followed by an ACL filter loses valid neighbors and leaks hidden rows.
-// Only a fully eligible partition may use the approximate HNSW ordering. For a mixed partition
-// compute exact cosine on the authorized join, without ever visiting hidden rows for scoring.
-function dense(sql: Db, table: string, e: Embedding, k: number, open: boolean) {
+// HNSW supplies candidates only. The bounded join removes hidden neighbors before assigning
+// any rank. A zero LIMIT skips the fallback scan entirely on a full authorized page.
+function dense(sql: Db, table: string, e: Embedding, k: number) {
   const query = JSON.stringify(e.values);
-  return sql`authorized as materialized (
+  return sql`ann as materialized (
+      select chunk_id,emb <=> ${query}::halfvec distance from rpe_v5.${sql(table)}
+      order by emb <=> ${query}::halfvec limit ${k * 4}
+    ), candidates as materialized (
+      select a.chunk_id,a.distance from ann a join eligible c using(chunk_id)
+      order by a.distance,a.chunk_id limit ${k}
+    ), authorized as not materialized (
       select c.chunk_id,v.emb from eligible c cross join lateral (
         select emb from rpe_v5.${sql(table)} d where d.chunk_id=c.chunk_id limit 1
       ) v
-    ), complete as (
-      select ${open} and not exists(select 1 from rpe_v5.${sql(table)} v
-        where not exists(select 1 from authorized a where a.chunk_id=v.chunk_id)) ok
-    ), ann as materialized (
-      select chunk_id,emb <=> ${query}::halfvec distance from rpe_v5.${sql(table)}
-        where (select ok from complete) order by emb <=> ${query}::halfvec limit ${k}
+      where not exists (select 1 from candidates a where a.chunk_id=c.chunk_id)
+    ), exact as materialized (
+      select chunk_id,emb <=> ${query}::halfvec distance from authorized
+      order by distance,chunk_id limit (
+        select case when count(*) = ${k} then 0
+          when exists(select 1 from authorized limit 1) then ${k}::int else 0 end from candidates
+      )
     ), nearest as (
-      select chunk_id,distance from ann
-      union all
-      (select chunk_id,emb <=> ${query}::halfvec distance from authorized
-        where (select count(*) from ann)<${k} and chunk_id not in (select chunk_id from ann)
-        order by distance,chunk_id limit ${k})
+      select * from candidates union all select * from exact
+      order by distance,chunk_id limit ${k}
     ), semantic as (select chunk_id,row_number() over(order by distance,chunk_id) pos from nearest order by pos limit ${k}),`;
 }
 
@@ -186,12 +179,7 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
   const term = q.query.trim(), all = q.branchScope === "all";
   const e = q.queryEmbedding;
   const table = e && partition(e);
-  // ensureHalfvecPartitionTable already performed the RPH capability probe at index time.
-  // A read must neither install an extension nor create a missing model table.
-  const vector = table && (await sql`select to_regclass(${'rpe_v5."' + table + '"'}) is not null
-    and to_regtype('halfvec') is not null as ready`)[0].ready;
-  const modalitiesUsed = ["lexical_trgm", ...(vector ? ["semantic"] : []), "coordinates", "causal_graph"];
-  const items = await sql<SearchHit[]>`with recursive ${lineage(sql, s, v, q.asOfTurnSeq, all)}
+  const search = (sql: Db, vector: boolean) => sql<SearchHit[]>`with recursive ${lineage(sql, s, v, q.asOfTurnSeq, all)}
     ${q.placeSubtreeId ? places(sql, s, q) : sql``},
     eligible as not materialized (
       select c.* from lineage l join rpe_v5.rpe_search_chunk c
@@ -229,7 +217,7 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
          ts_rank_cd(tsv_simple,plainto_tsquery('simple',${term})) +
          word_similarity(${term},title_or_handle)) desc,chunk_id) pos
       from matches order by pos limit ${k}
-    ), ${vector ? dense(sql, table!, e!, k, v.omniscient) : sql``}
+    ), ${vector ? dense(sql, table!, e!, k) : sql``}
     seeds as (
       select chunk_id from lexical ${vector ? sql`union select chunk_id from semantic` : sql``}
     ), coordinates as (
@@ -280,6 +268,17 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
     ${cursor ? sql`where f.score<${Number(cursor[1])}::float8 or
       (f.score=${Number(cursor[1])}::float8 and f.chunk_id>${cursor[2]}::uuid)` : sql``}
     order by f.score desc,chunk_id limit ${limit + 1}`;
+  // A read never installs pgvector or creates a partition. Allow the index to continue
+  // beyond its default 40 neighbors, without changing another request's session settings.
+  const { items, vector } = table ? await atomic(sql, async tx => {
+    const [probe] = await tx`select to_regclass(${'rpe_v5."' + table + '"'}) is not null
+      and to_regtype('halfvec') is not null as ready, current_setting('hnsw.iterative_scan',true) as prior`;
+    if (probe.ready) await tx`set local hnsw.iterative_scan = 'strict_order'`;
+    const items = await search(tx, probe.ready);
+    if (probe.ready && "savepoint" in sql) await tx`select set_config('hnsw.iterative_scan',${probe.prior},true)`;
+    return { items, vector: !!probe.ready };
+  }) : { items: await search(sql, false), vector: false };
+  const modalitiesUsed = ["lexical_trgm", ...(vector ? ["semantic"] : []), "coordinates", "causal_graph"];
   const last = items[limit - 1];
   const nextCursor = items.length > limit ? last.score + "/" + last.chunkId : null;
   return { items: items.slice(0, limit), modalitiesUsed, nextCursor };

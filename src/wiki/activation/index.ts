@@ -237,7 +237,7 @@ async function run(sql: Db, s: WikiScope, beat: BeatAsk, persist: boolean, allAu
         sticky_until_clock_ms,cooldown_until_turn_seq,scene_id)
       select ${s.worldId},${s.branchId},${s.realityId},${seat},slug,${beat.turnSeq},start,until,clock,cooldown,scene
       from jsonb_to_recordset(${JSON.stringify(states)}::text::jsonb)
-        x(slug text,start bigint,until bigint,clock float8,cooldown bigint,scene text)`;
+        x(slug text,start bigint,until bigint,clock float8,cooldown bigint,scene text) limit ${states.length}`;
   }
   return {
     activated, zone2Tokens: activated.reduce((sum, a) => sum + (a.cacheZone === 2 ? a.estimatedTokens : 0), 0),
@@ -253,7 +253,7 @@ export function activateBeatCanon(sql: Db, s: WikiScope, beat: BeatAsk) {
   return atomic(sql, async tx => {
     await tx`select pg_advisory_xact_lock(hashtext(${s.worldId + ":" + s.branchId}))`;
     const [b] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId}
-      and branch_id=${s.branchId} and disposition<>'discarded'`;
+      and branch_id=${s.branchId} and disposition<>'discarded' limit 1`;
     if (!b || ![beat.turnSeq, beat.turnSeq - 1].includes(Number(b.head_seq))) throw new HeadSeqConflictError();
     return run(tx, s, beat, true);
   });

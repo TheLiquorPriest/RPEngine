@@ -1,17 +1,19 @@
 // CORE ch. 8 and API chs. 2, 6. Public Wiki and hybrid retrieval surface.
 export {
-  hybridSearch, indexSearchChunk, indexSearchChunksBatch,
+  hybridSearch, indexSearchChunk,
   type SearchAsk, type SearchChunk, type SearchHit, type Embedding
 } from "./search";
 export {
   WikiError, SeatForbiddenError, VeilLockedError, HeadSeqConflictError,
   type WikiScope, type MembraneAcl
 } from "./search/scope";
-export * from "./compiler";
-export * from "./activation";
-export * from "./templates";
-export * from "./modules";
-export * from "./proposals";
+export { compileWikiArticle, upsertWikiArticle, manualRule } from "./compiler";
+export { activateBeatCanon, simulateBeatActivation, curateActivatedCanon } from "./activation";
+export type * from "./compiler";
+export type * from "./activation";
+export type * from "./templates";
+export type * from "./modules";
+export type * from "./proposals";
 export type { CanonActivationRule, SecondaryKeyLogic } from "../kernel/types";
 
 // CORE §1.3. Bind the existing pool and pure evaluator on the read plane. A principal is

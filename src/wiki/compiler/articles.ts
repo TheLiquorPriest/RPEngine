@@ -110,10 +110,11 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     and from_slug=${a.slug}`;
   await tx`delete from rpe_v5.rpe_secret_twin_hash where world_id=${s.worldId} and branch_id=${s.branchId}
     and source_ref=${ref}`;
-  if (parts.some(p => p.links.length)) {
+  const links = parts.flatMap(p => p.links);
+  if (links.length) {
     await tx`insert into rpe_v5.rpe_wiki_backlink (world_id,branch_id,from_slug,to_slug,section_anchor)
       select distinct ${s.worldId}::text,${s.branchId}::text,${a.slug}::text,e->>'target',e->>'section'
-      from jsonb_array_elements(${JSON.stringify(parts.flatMap(p => p.links))}::text::jsonb) e`;
+      from jsonb_array_elements(${JSON.stringify(links)}::text::jsonb) e limit ${links.length}`;
   }
   if (secrets.length) {
     // SecretTwinIndex has already intersected all gates for each digest and source.
@@ -123,7 +124,8 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     }));
     await tx`insert into rpe_v5.rpe_secret_twin_hash
       select ${s.worldId},${s.branchId},hash,known,hidden,${ref}
-      from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb) r(hash text,known text[],hidden text[])`;
+      from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb) r(hash text,known text[],hidden text[])
+      limit ${records.length}`;
   }
   if (!deleted) {
     const rows = parts.length ? parts : [{ acl, text: "", digests: [] }];

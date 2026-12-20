@@ -1,5 +1,5 @@
 // Core logic §4.1 and authoring §8. Offsets are UTF-16 ranges in the original source.
-export const GRAMMAR_VERSION = 1;
+export const GRAMMAR_VERSION = 2;
 export const MAX_AST_NODES = 512;
 export const MAX_EXPANDED_BYTES = 131_072;
 export const MAX_DEPTH = 8;
@@ -71,7 +71,7 @@ export type Expression =
   | { kind: "path"; path: string }
   | { kind: "call"; name: "name" | "known_name" | "pronoun" | "clock"; args: string[] }
   | { kind: "outlet" | "wiki"; key: string; label?: string }
-  | { kind: "roll"; count: number; sides: number; offset: number }
+  | { kind: "roll"; count: number; sides: number; keepHighest?: number; offset: number }
   | { kind: "random" | "pick"; choices: string[] };
 
 export interface SecretNode extends Span {

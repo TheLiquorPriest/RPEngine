@@ -1,34 +1,24 @@
 // Core §§4.3, 7.1, 9.1. All reads are synchronous projections of the supplied branch,
 // reality, turn and authenticated seat. Never give a template a host object or function.
+import type { MacroEvalContext as KernelContext, PrincipalKind, ScalarAmount } from "../../kernel/types";
 import type { Span, MacroDiagnostic, Expression } from "../parser/ast";
 import type { CacheZoneRank, MacroSurface } from "../zones";
 import type { SecretTwinIndex } from "../secrets/twins";
-import type { SeededPrng } from "./random";
 
-export type OutputEncoding = "markdown_prose" | "plain_text" | "viewspec_label";
+export type { ScalarAmount };
+export type OutputEncoding = KernelContext["surface"];
 export type MacroAudience = "omniscient" | "spoiler_safe" | `character:${string}`;
-export interface MacroEvalContext {
-  readonly worldId: string;
-  readonly branchId: string;
-  readonly realityId: string;
-  readonly asOfTurnSeq: number;
-  readonly viewerSeatId: string;
-  readonly viewerRole: string;
-  readonly veilState: "down" | "open";
-  readonly cacheZone?: CacheZoneRank;
+// The host distinguishes where expansion is allowed from how to encode the result.
+// A preview can also run as a human principal or a selected audience.
+export interface MacroEvalContext extends Omit<KernelContext, "surface" | "viewerRole"> {
+  readonly viewerRole: KernelContext["viewerRole"] | PrincipalKind | "Showrunner" | "omniscient" | "character";
   readonly surface: MacroSurface;
   readonly outputEncoding: OutputEncoding;
   /** Retain navigation edges in a Wiki document. Unlabelled sections still transclude. */
   readonly preserveWikiLinks?: boolean;
-  readonly prngSeed: bigint;
-  readonly maxDepth: 8;
   readonly maxWikiTransclusionDepth: 4;
   readonly maxExpandedBytes: 131_072;
 }
-
-export type ScalarAmount =
-  | { readonly kind: "exact"; readonly value: number; readonly unit: string; readonly minorUnits?: number }
-  | { readonly kind: "vague"; readonly prose: string; readonly band: "trivial" | "modest" | "significant" | "heavy" | "ruinous" };
 
 export type MacroValue = string | number | boolean | ScalarAmount;
 export type MacroScope = "local" | "caller" | "scene" | "blueprint" | "world";
@@ -61,7 +51,6 @@ export interface MacroResolver {
   knowsSecret?(normSha256: string, ctx: MacroEvalContext): boolean;
   heldSecrets?(ctx: MacroEvalContext): ReadonlyMap<string, number>;
   readonly secretTwins?: SecretTwinIndex;
-  createPrng?(seed: bigint): SeededPrng;
   // Provide a prefix-indexed, seat-filtered projection in this resolver's world/branch.
   autocomplete?(query: Lens & { prefix: string; surface: MacroSurface; limit: number }): Iterable<MacroSymbol>;
 }
@@ -81,8 +70,13 @@ export interface MacroResult {
   diagnostics: MacroDiagnostic[];
 }
 
+const omniscientRoles: readonly Lens["viewerRole"][] = [
+  "omniscient", "owner", "Showrunner", "Author", "Co-Writer", "GM", "Co-GM", "Keeper",
+  "Director", "Assistant", "Workshop Architect",
+];
+
 export function omniscient(lens: Lens): boolean {
-  return lens.veilState === "open" && ["omniscient", "owner", "GM", "Author", "Showrunner"].includes(lens.viewerRole);
+  return lens.veilState === "open" && omniscientRoles.includes(lens.viewerRole);
 }
 
 export function visible(visibility: Visibility, lens: Lens): boolean {

@@ -17,7 +17,7 @@ function trunk(s: WikiScope) {
   return { ...s, branchId: "main" };
 }
 async function world(sql: Db, s: WikiScope, expected?: number) {
-  const [row] = await sql`select canon_rev from rpe_v5.rpe_world where world_id=${s.worldId}
+  const [row] = await sql`select canon_rev from rpe_v5.rpe_world where world_id=${s.worldId} limit 1
     ${expected != null ? sql`for update` : sql``}`;
   if (!row) missing();
   const rev = Number(row.canon_rev);
@@ -68,7 +68,7 @@ export async function createCanonProposal(sql: Db, s: WikiScope, input: { slug?:
   const main = trunk(s);
   return atomic(sql, async tx => {
     const [branch] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId}
-      and branch_id=${s.branchId} and disposition<>'discarded' for share`;
+      and branch_id=${s.branchId} and disposition<>'discarded' limit 1 for share`;
     if (!branch) missing();
     const expected = await world(tx, s, input.expectedCanonRev);
     const after: Slice = {}, before: Slice = {};
@@ -167,7 +167,7 @@ export function previewWorldUpgrade(sql: Db, s: WikiScope, after = "", limit = 5
   requireOwner(s, true);
   return atomic(sql, async tx => {
     const canonRev = await world(tx, s);
-    const [b] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId} and branch_id=${s.branchId}`;
+    const [b] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId} and branch_id=${s.branchId} limit 1`;
     if (!b) missing();
     const changes = await differences(tx, s, after, limit);
     return { canonRev, headSeq: Number(b.head_seq), changes };

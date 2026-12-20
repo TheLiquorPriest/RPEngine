@@ -1,6 +1,9 @@
 // CORE §§4.1–4.4, 8.2. Extract Wiki edges and secret ranges at edit time. Only the visible
 // fragments go to the uniform macro evaluator, including for the activation simulator.
-import { compileMacro, evaluateMacro, secretDigest, SecretTwinIndex, type MacroResult } from "../../macros";
+import type { MacroResult } from "../../macros";
+import { compileMacro } from "../../macros/parser/cache";
+import { evaluateMacro } from "../../macros/evaluator/evaluate";
+import { secretDigest, SecretTwinIndex } from "../../macros/secrets/twins";
 import { macroContext, projection } from "./projection";
 import type { MacroEvalContext } from "../../kernel/types";
 import { invalid, type Db, type MembraneAcl, type Viewer, type WikiScope } from "../search/scope";
