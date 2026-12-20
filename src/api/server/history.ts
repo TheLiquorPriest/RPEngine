@@ -1,4 +1,4 @@
-// API §3 and CORE §6.2. Pi owns the session, release fence and recovery journal.
+// API §§1.4, 3 and CORE §§3.3, 5.2, 6.2. Pi owns the session, release fence and recovery journal.
 // Keep the branch actor's scene reads separate from the resident daemon handle.
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -7,10 +7,13 @@ import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swip
 import { executeBlueprintGuestOp } from "../../blueprints";
 import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
+import { lineage } from "../../minds/tiers/access";
+import { allowed, viewer } from "../../wiki/search/scope";
+import { scope } from "./template";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
 import { parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
-import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost } from "../../pipeline/phase-a";
-import { beatSlice, lockBranch, takeAt } from "../../pipeline/phase-a/store";
+import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
+import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn } from "../../pipeline/phase-a/store";
 import { runPhaseB1Settlement } from "../../pipeline/phase-b1";
 import { runPhaseB2Consolidation } from "../../pipeline/phase-b2";
 import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
@@ -39,8 +42,36 @@ async function window(c:Context,q:Static<typeof windowAsk>) {
   if (!["live","rehearsal"].includes(h.cut.disposition)) missing();
   const data=await readChronicleWindow(c.sql,{ ...ref(c),...q,beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,
     veilOpen:open,viewerSeatId:c.viewer.seatId });
+  // Use the B2 full-text audience for placed speech (CORE §8.1). Resolve sparse
+  // prefixes on this page. A localized take can retain an ancestor's receipt.
+  const placed=open ? [] : data.items.filter(t=>t.beats.some(b=>b.placeId && b.realityId===h.r));
+  const readable=new Set<string>();
+  if (placed.length) {
+    const {sql,w}=c,v=viewer(scope(c,h));
+    const beats=storedBeats(sql,{worldId:w,branchId:sql`t.branch_id`},sql`t.turn_seq`,sql`t.active_take_id`);
+    const rows=await sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:data.headSeq})}, chosen as (
+        select distinct on (c.turn_seq) c.branch_id,c.turn_seq,c.active_take_id
+        from lineage l join rpe_v5.rpe_chronicle_turn c on ${visibleTurn(sql)}
+        where c.turn_seq=any(${placed.map(t=>t.turnSeq)}::bigint[]) order by c.turn_seq,l.hop desc)
+      select t.turn_seq,t.active_take_id,b.beat_index from chosen t cross join lateral (${beats}) b
+      where b.reality_id=${h.r} and b.place_id is not null and (b.part_name<>'player-speech' or exists (
+        select 1 from lineage l join rpe_v5.rpe_search_chunk s on s.branch_id=l.bid and s.turn_seq<=l.cap
+        where s.world_id=${w} and s.reality_id=b.reality_id and s.turn_seq=t.turn_seq
+          and ((s.source_kind='beat' and s.branch_id=t.branch_id and s.source_id=b.take_id||':'||b.beat_index)
+            or (s.source_kind='receipt' and s.chunk_id=b.receipt_ids[1]))
+          and ${allowed(sql,sql`s.membrane_acl`,v)}))
+      limit ${placed.reduce((n,t)=>n+t.beats.length,0)}`;
+    for (const row of rows) readable.add(`${row.turn_seq}:${row.active_take_id}:${row.beat_index}`);
+  }
   return { ...data,items:data.items.map(({ workflow,rulingAnswer,...item })=>({
-    ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && { rulingAnswer } })) };
+    ...item,beats:item.beats.filter(b=>b.realityId===h.r && (open || !b.placeId ||
+      readable.has(`${item.turnSeq}:${item.activeTakeId}:${b.beatIndex}`))),workflowKind:workflow,...open && { rulingAnswer } })) };
+}
+
+function filteredSpeech(clarity:Exclude<Witness["clarity"],"clear">,speaker?:string) {
+  if (clarity==="visual_only") return `${speaker || "Someone"} speaks out of earshot.`;
+  if (speaker) return `${speaker} speaks, but the words are ${clarity}.`;
+  return clarity==="indistinct" ? "Indistinct speech carries from nearby." : "Muffled speech carries from nearby.";
 }
 
 // Read only the actor's current scene. This operation also authenticates attachment bindings before a draft starts.
@@ -83,12 +114,29 @@ export const turnScene=defineAsyncOp({
       for (const name of ["action","speech"] as const) {
         const text=parsed.channels[name];
         if (!text?.trim()) continue;
-        const witnesses:NonNullable<Beat["witnesses"]>[number][]=[];
-        for (const z of heard?.zones ?? []) {
-          if (!z.actorId || (name==="speech" ? z.sensoryClarity!=="clear" : !z.visible)) continue;
-          witnesses.push({ actorId:z.actorId,perceivedText:text,clarity:name==="speech" ? "clear" : "visual_only" });
-        }
         const prose=name==="speech" && seatId && actor ? '<span speaker="'+seatId+'">'+text+"</span>" : text;
+        const witnesses:Witness[]=[];
+        let literal:string|undefined;
+        for (const {actorId,sensoryClarity:clarity,visible} of heard?.zones ?? []) {
+          if (!actorId) continue;
+          if (name==="action") {
+            if (visible) witnesses.push({actorId,perceivedText:text,clarity:"visual_only"});
+            continue;
+          }
+          if (!clarity || clarity==="inaudible") continue;
+          if (clarity==="clear") {
+            witnesses.push({actorId,perceivedText:text,clarity});
+            continue;
+          }
+          let perceivedText=filteredSpeech(clarity,visible ? cast[0]?.canonicalName : undefined);
+          // B2 grants visible actions by exact equality. A spoken line matching
+          // the visual cue, including any draft prefix, must never grant access.
+          if (clarity==="visual_only") {
+            literal??=clean((!parts.length && input.prefillPrefix ? clean(input.prefillPrefix) : "")+prose);
+            if (perceivedText===literal) perceivedText="Someone is speaking beyond earshot.";
+          }
+          witnesses.push({actorId,clarity,perceivedText});
+        }
         parts.push({ partName:"player-"+name,authorSeatId:"lead",prose,placeId,witnesses,entityIds:seatId ? [seatId] : [] });
       }
     }

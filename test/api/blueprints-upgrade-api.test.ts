@@ -1,12 +1,13 @@
-// CORE §§6, 7, 9 and 13.1, API §§2, 7, 11 and 12. Real PG, worker arenas, Pi sessions and Chrome-facing responses.
+// CORE §§3.3, 5–7, 9, 13.1 and 14.1, API §§2–7, 11 and 12. Real PG, worker arenas, Pi sessions and Chrome-facing responses.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { contentText,fauxAssistantMessage,fauxProvider } from "@earendil-works/pi-ai";
 import { obj,int,str } from "@earendil-works/pi-schema";
 import { HostToolsContract } from "rp-harness/contracts";
-import { openSessionClient } from "rp-harness";
+import { createRphModels,openRoomClient,openSessionClient } from "rp-harness";
 import { createRpeV5Server } from "../../src/api";
 import { runOfflineV4Migration } from "../../src/kernel";
 import { readState,readCut } from "../../src/kernel/cow/read";
@@ -21,8 +22,8 @@ import { RPE_V5_TOOL_NAMES,RPH_BUILTIN_TOOL_NAMES } from "../guidance/rpe-v5-too
 const dataDir=await mkdtemp(join(tmpdir(),"forge-")),ownerKey=crypto.randomUUID();
 const owner={authorization:"Bearer "+ownerKey};
 let app:Awaited<ReturnType<typeof createRpeV5Server>>;
-async function api(path:string,method="GET",input?:unknown,headers:Record<string,string>=owner,status=200) {
-  const r=await fetch(app.url+"/api/v1"+path,{method,headers:{...headers,"content-type":"application/json"},body:JSON.stringify(input)});
+async function api(path:string,method="GET",input?:unknown,headers:Record<string,string>=owner,status=200,url=app.url) {
+  const r=await fetch(url+"/api/v1"+path,{method,headers:{...headers,"content-type":"application/json"},body:JSON.stringify(input)});
   const data=await r.json() as any;
   expect(r.status,path+" "+JSON.stringify(data.error)).toBe(status);
   return data;
@@ -251,6 +252,76 @@ test("Cast life lands on metric waypoints, weather changes live Portal clarity a
   expect((await runPhaseB1Settlement(sql,{...scope,turnSeq:turn.turnSeq})).ticks).toBe(0);
   const periods=await sql`select schedule_id from rpe_v5.rpe_blueprint_tick_ledger where branch_id=${scope.branchId} order by 1`;
   expect(periods.map(p=>p.schedule_id)).toEqual(["castlife_hourly","weather_step"]);
+},20000);
+
+test("speech through a closed door alerts a silent witness without granting access to the words",async()=>{
+  const stake="I must catch anyone conspiring after closing.";
+  const models=createRphModels(),gate=fauxProvider();
+  models.setProvider(gate.provider);
+  const {provider,id:modelId}=gate.getModel();
+  await using server=await createRpeV5Server({dataDir:join(dataDir,"door"),databaseUrl:"",port:0,ownerKey,
+    models:{models,salience:{provider,modelId,instructions:await Bun.file("guidance/.prompts/salience-gate.md").text(),noMatch:"Unrelated"}}});
+  expect(server.pg.pgVersion).toStartWith("17.");
+  const request=(path:string,method="GET",body?:unknown,seat?:string)=>api(path,method,body,
+    seat ? {...owner,"x-rpe-step-into-seat":seat} : owner,200,server.url);
+  const {worldId}=await request("/worlds","POST",{starterId:"modern_slice_of_life"});
+  const b="/worlds/"+worldId+"/branches/main",scope={worldId,branchId:worldId+":main"},{sql}=server.pg;
+  await request(b+"/cast/jules/tier1/watch","PATCH",{kind:"acute_fear",slotIndex:1,text:stake});
+  type Hearing={seatId:string;perceivedText:string;clarity:string;activeTier1Stakes:string[]};
+  const cues:string[]=[];
+  for (const [speaker,speech,posture,visual,clarity,cue] of [
+    ["kit","Divert copper shipments.","ear_to_door","opaque","muffled","Muffled speech carries from nearby."],
+    ["marin","Shred duplicate ledgers.","standing","opaque","inaudible",undefined],
+    ["kit","Cancel weekend deliveries.","ear_to_door","clear","muffled","Kit Larch speaks, but the words are muffled."],
+    ["marin","Conceal forged invoices.","standing","clear","visual_only","Marin West speaks out of earshot."],
+    ["kit","Kit Larch speaks out of earshot.","standing","clear","visual_only","Someone is speaking beyond earshot."],
+  ] as const) {
+    const listener=speaker==="kit" ? "marin" : "kit";
+    await request(b+"/entities/jules/pose","PUT",{placeId:"office",realityId:"r1",posM:{x:3.5,y:1.6,z:0},posture});
+    const {headSeq}=await request(b+"/portals/passage","PATCH",{permeability:{traversal:{state:"closed"},
+      visual:{state:visual},acoustic:{attenuationDb:45,muffleThresholdDb:38,inaudibleThresholdDb:24}}});
+    const hearings:Hearing[]=[];
+    gate.setResponses([context=>{
+      const {state}:{state:Record<string,Hearing>}=JSON.parse(contentText(context.messages.at(-1)!.content));
+      hearings.push(...Object.values(state));
+      const decisions=Object.fromEntries(Object.entries(state).map(([key,row])=>[key,
+        row.seatId==="jules" && row.activeTier1Stakes.includes(stake) && row.perceivedText===cue
+          ? {decision:"wake_mid_scene",stake:"s0"} : {decision:"store_only"}]));
+      return fauxAssistantMessage(JSON.stringify({decisions}));
+    }]);
+    const turn=await request(b+"/turns/send","POST",{expectedHeadSeq:headSeq,channels:{speech}},speaker);
+    expect(turn.beats[0].proseLiteral).toBe(speech);
+    expect(turn.beats[0].speakerSpans[0].speakerEntityId).toBe(speaker);
+    expect(hearings.filter(h=>h.seatId==="jules")).toEqual(cue ?
+      [{seatId:"jules",perceivedText:cue,clarity,activeTier1Stakes:[stake]}] : []);
+    expect(hearings).toContainEqual({seatId:listener,perceivedText:speech,clarity:"clear",activeTier1Stakes:[]});
+    const inbox=await sql`select perceived_text,clarity,encoding_state,tripped_stake_telemetry from rpe_v5.rpe_cast_sensory_inbox
+      where branch_id=${scope.branchId} and actor_id='jules' and source_receipt_id=${turn.receiptId}`;
+    expect([...inbox]).toEqual(cue ?
+      [{perceived_text:cue,clarity,encoding_state:"alerted_mid_scene",tripped_stake_telemetry:stake}] : []);
+    if (cue) cues.push(cue);
+    const chunks=await sql`select source_kind,membrane_acl from rpe_v5.rpe_search_chunk where branch_id=${scope.branchId}
+      and turn_seq=${turn.turnSeq} and body_text=${speech} order by source_kind`;
+    expect(chunks.map(c=>c.source_kind)).toEqual(["beat","receipt"]);
+    for (const c of chunks) expect(c.membrane_acl).toEqual({visibility:"restricted",knownSeatIds:[listener,speaker]});
+    const query={query:speech.split(" ")[1]};
+    expect((await request(b+"/search","POST",query,"jules")).items).toEqual([]);
+    expect((await request(b+"/search","POST",query,listener)).items[0].snippet).toBe(speech);
+    expect(JSON.stringify(await request(b+"/chronicle","GET",undefined,"jules"))).not.toContain(speech);
+    expect((await request(b+"/chronicle","GET",undefined,listener)).items[0].beats[0].proseLiteral).toBe(speech);
+  }
+  const room=await openRoomClient(server.daemon.hostInstance,(await readCut(sql,scope)).rphSessionId,"perception/jules");
+  try {
+    expect((await room.listMessages()).map(m=>m.text)).toEqual(cues);
+  } finally {await room.close();}
+  // Starring an inherited take copies the beat but retains its original receipt.
+  const branches="/worlds/"+worldId+"/branches";
+  const child=branches+"/"+(await request(branches,"POST",{parentBranchId:"main",label:"After closing"})).branchId;
+  const [first]=(await request(child+"/chronicle?afterTurnSeq=0&limit=1")).items;
+  await request(child+"/turns/"+first.turnSeq+"/takes/"+first.activeTakeId+"/star","POST",{starred:true});
+  const path=child+"/chronicle?afterTurnSeq=0&limit=1";
+  expect((await request(path,"GET",undefined,"marin")).items[0].beats[0].proseLiteral).toBe(first.beats[0].proseLiteral);
+  expect(JSON.stringify(await request(path,"GET",undefined,"jules"))).not.toContain(first.beats[0].proseLiteral);
 },20000);
 
 test("B1 reaches the configured calendar day, pays once and puts the overdue rent in the debtor’s mind",async()=>{
