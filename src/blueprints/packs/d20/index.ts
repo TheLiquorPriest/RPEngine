@@ -4,8 +4,10 @@ import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-sc
 import { defineBlueprint, text, type BlueprintBundle } from "../../sdk/schema";
 import { bind, castAudiences, form, rules, training, verb } from "../sheets/authoring";
 
-const ability = oneOf(["might", "agility", "stamina", "reason", "intuition", "presence"]);
-const save = oneOf(["fortitude", "reflex", "will"]);
+const abilities = ["might", "agility", "stamina", "reason", "intuition", "presence"] as const;
+const saves = ["fortitude", "reflex", "will"] as const;
+const ability = oneOf(abilities);
+const save = oneOf(saves);
 const fields = {
   abilities: obj({ might: int(), agility: int(), stamina: int(), reason: int(), intuition: int(), presence: int() }),
   skills: map(obj({ rank: int({ minimum: 0 }), ability, misc: int() })),
@@ -25,7 +27,6 @@ const card = obj({
 });
 const roll = verb("roll_trial", "Roll a trial", "Ability, skill or saving throw against a difficulty.", "pov_actor",
   trial, card, "rollTrial");
-const choices = (names: string[]) => names.map(id => ({ id, label: id[0].toUpperCase() + id.slice(1) }));
 
 export const d20Blueprint: BlueprintBundle = defineBlueprint({
   ...rules("d20", "Trials and training", "Ability scores, skills, saving throws and the odds of a trial."),
@@ -52,8 +53,8 @@ export const d20Blueprint: BlueprintBundle = defineBlueprint({
     { hostSlot: "play.pov.folio", specId: "attempt", title: "Trials", audiences: ["pov_actor"],
       nodes: [form(roll, [
         { key: "skill", kind: "text", label: "Skill" },
-        { key: "ability", kind: "entity", label: "Ability", options: choices(["might","agility","stamina","reason","intuition","presence"]) },
-        { key: "save", kind: "entity", label: "Saving throw", options: choices(["fortitude","reflex","will"]) },
+        { key: "ability", kind: "enum", label: "Ability", options: [...abilities] },
+        { key: "save", kind: "enum", label: "Saving throw", options: [...saves] },
         { key: "dc", kind: "number", label: "Difficulty", required: true, step: 1 },
         { key: "advantage", kind: "toggle", label: "Advantage" },
         { key: "disadvantage", kind: "toggle", label: "Disadvantage" },

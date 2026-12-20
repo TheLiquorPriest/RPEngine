@@ -123,7 +123,8 @@ function shift(b,id,delta,year) {
 }
 function post(b,debitAccountId,creditAccountId,amountMinorUnits,reference,description,clockMs,periodKey) {
   if (debitAccountId===creditAccountId || minor(amountMinorUnits)<=0) throw Error("Invalid posting");
-  const year = periodKey && /^-?\d+-\d+-\d+$/.test(periodKey) ? parseInt(periodKey,10) : new Date(clockMs).getUTCFullYear();
+  const nominal = periodKey?.split(":").at(-1);
+  const year = nominal && /^-?\d+-\d+-\d+$/.test(nominal) ? parseInt(nominal,10) : new Date(clockMs).getUTCFullYear();
   shift(b,debitAccountId,amountMinorUnits,year);
   shift(b,creditAccountId,-amountMinorUnits,year);
   b.ledger.push({reference,debitAccountId,creditAccountId,amountMinorUnits,clockMs,description,periodKey});

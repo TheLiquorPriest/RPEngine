@@ -174,6 +174,7 @@ function swap() {
   for (const id of replaced) {
     if (incoming.has(id)) continue;
     if (!carried(id, entityId)) throw new Error("Missing outfit piece");
+    accessible(id, actor);
     if (storageEntityId) moves.set(id, { mode: "inside", parentEntityId: storageEntityId, slot: "wardrobe" });
     else {
       const pose = actor.physicalParent?.pose;

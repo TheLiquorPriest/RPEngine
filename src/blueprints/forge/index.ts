@@ -1,7 +1,7 @@
 // API ch. 7, UX §§4.2–4.3. The host sees only bound data for its active
 // membrane. Neither guest code nor other panel definitions travel on GET.
 import { obj, str } from "@earendil-works/pi-schema";
-import { atomic, type Cut, readState, type Database, type Scope } from "../../kernel/cow/read";
+import { atomic, type Cut, effective, readState, type Database, type Scope } from "../../kernel/cow/read";
 import { atReadCut } from "../sdk/store";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type HostSlot } from "../viewspec";
@@ -33,17 +33,34 @@ export async function bindHostSlotViewSpecs(sql: Database, q: HostSlotQuery) {
 }
 
 async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintAudience[]) {
-  const { hostSlot,entityId,blueprintId } = q;
+  const { hostSlot,entityId,blueprintId,viewerMembrane:viewer } = q;
+  const discover = !entityId && (hostSlot==="world.atlas.lens" || hostSlot==="gm.desk.panel");
+  const permitted = viewer.visibleEntityIds ?? (audiences.every(a=>a==="pov_actor")
+    ? viewer.povEntityId ? [viewer.povEntityId] : [] : undefined);
+  const entityIds = entityId ? [entityId] : discover ? permitted : [];
+  // Keep the componentsAt slice in SQL. Scope it to this panel's bindings
+  // before the limit so e.g. localSky observers cannot hide weatherState.
+  const parts = blueprintRows(sql,c,"component",{blueprintId,entityIds});
+  const candidates = discover ? sql`SELECT p.*,e.kind FROM (
+      SELECT entity_id,blueprint_id,component_id,data_jsonb FROM (${parts}) part
+      WHERE part.blueprint_id=m.blueprint_id AND (part.component_id=ANY(ARRAY(
+        SELECT link->>'componentId' FROM jsonb_array_elements(v.spec->'bindings') link
+      )) OR (v.spec ? 'entityKindFilter' AND coalesce(jsonb_array_length(v.spec->'bindings'),0)=0))
+      ORDER BY component_id,entity_id LIMIT 50
+    ) p JOIN (${effective(sql,c)}) e USING(entity_id) WHERE NOT e.deleted` : parts;
   const rows = await sql`WITH mounts AS (${blueprintRows(sql,c,"mount",{ blueprintId })}),
-    parts AS (${blueprintRows(sql,c,"component",{ blueprintId,entityIds:entityId ? [entityId] : [] })}),
     panels AS (
       SELECT m.blueprint_id,m.semver,v.spec,
         (SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.bundle_jsonb->'verbs') verb) verbs,
         (SELECT jsonb_object_agg(p.component_id,CASE WHEN EXISTS (
           SELECT 1 FROM jsonb_array_elements(v.spec->'bindings') link WHERE link->>'componentId'=p.component_id LIMIT 1
         ) THEN p.data_jsonb ELSE 'true'::jsonb END)
-          FROM parts p JOIN jsonb_array_elements(m.bundle_jsonb->'components') field ON field->>'componentId'=p.component_id
-          WHERE p.blueprint_id=m.blueprint_id AND (NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[])) AS data
+          FROM (${candidates}) p JOIN jsonb_array_elements(m.bundle_jsonb->'components') field ON field->>'componentId'=p.component_id
+          WHERE p.blueprint_id=m.blueprint_id AND (NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[])
+          ${discover ? sql`AND (NOT v.spec ? 'entityKindFilter' OR p.kind=v.spec->>'entityKindFilter')
+            GROUP BY p.entity_id,p.kind
+            HAVING array_agg(p.component_id) @> ARRAY(SELECT link->>'componentId' FROM jsonb_array_elements(v.spec->'bindings') link)
+            ORDER BY (p.entity_id=${c.worldId}) DESC,(p.kind='place') DESC,p.entity_id LIMIT 1` : sql``}) AS data
       FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m.bundle_jsonb->'viewSpecs') WITH ORDINALITY v(spec,i)
       WHERE m.enabled AND m.granularity<>'off' AND v.spec->>'hostSlot'=${hostSlot}
         AND v.spec->'audiences' ?| ${audiences}::text[]
@@ -56,7 +73,7 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
   const kind = entityId && rows.some(r=>r.spec.entityKindFilter) ? (await readState(sql,c,entityId))?.kind : undefined;
   return rows.flatMap(row=>{
     const spec: BlueprintViewSpecTemplate = row.spec;
-    if ((spec.entityKindFilter && spec.entityKindFilter!==kind) ||
+    if ((spec.entityKindFilter && (discover ? !row.data : spec.entityKindFilter!==kind)) ||
         (!row.data && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot))) return [];
     for (const binding of spec.bindings ?? []) {
       if (!row.data || !Object.hasOwn(row.data,binding.componentId)) return [];

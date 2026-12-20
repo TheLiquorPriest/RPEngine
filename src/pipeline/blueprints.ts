@@ -2,32 +2,43 @@
 import type { TransactionSql } from "postgres";
 import { BlueprintWorkerPool } from "../supervisor";
 import { readBlueprintComponents, readBlueprintMounts, runBlueprintHooks, type BlueprintExecutor,
-  type BlueprintEvent, type BlueprintSuccess, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
+  type BlueprintEvent, type BlueprintMount, type BlueprintSuccess, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
 import { blueprintRows } from "../kernel/cow/projections";
 import { readCut, effective, type Database } from "../kernel/cow/read";
 import type { CompetenceEnvelope } from "../kernel/types";
-import { listTier1Slots, upsertTier1Slot } from "../minds/tiers";
+import { listTier1Slots, upsertTier1Slot, type WorkingSlot } from "../minds/tiers";
 import { loadBlueprintGuidance } from "./zones";
 import type { BranchRef, BranchHead } from "./phase-a/store";
 import type { Intersection } from "./phase-b2";
 
-export async function writePressures(tx:TransactionSql,ref:BranchRef,result:BlueprintSuccess) {
-  if (result.dryRun) return;
-  for (const {actorId,blueprintId,text} of result.salienceSignals) {
+export async function writePressures(tx:TransactionSql,ref:BranchRef,result:BlueprintSuccess,mounts?:BlueprintMount[]) {
+  if (result.dryRun || !result.salienceSignals.length) return;
+  const bundles = new Map((mounts ?? await readBlueprintMounts(tx,ref)).map(m=>[m.blueprintId,m.bundle]));
+  const byActor = new Map<string,WorkingSlot[]>();
+  for (const {actorId,blueprintId,emitterId,text} of result.salienceSignals) {
     const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const};
-    const slots=await listTier1Slots(tx,key);
-    const same=slots.find(s=>s.sourceBlueprintId===blueprintId);
-    const free=Array.from({length:12},(_,i)=>i+1).find(i=>!slots.some(s=>s.slotIndex===i));
-    const slotIndex=same?.slotIndex ?? free ?? slots.sort((a,b)=>a.updatedAtTurnSeq-b.updatedAtTurnSeq)[0].slotIndex;
-    await upsertTier1Slot(tx,{...key,slotId:same?.slotId ?? crypto.randomUUID(),slotIndex,kind:"material_pressure",
+    const slots = byActor.get(actorId) ?? await listTier1Slots(tx,key);
+    const emitters = bundles.get(blueprintId)?.salienceEmitters;
+    const capacity = emitters?.find(e=>e.emitterId===emitterId)?.maxSlotsPerActor ?? 1;
+    // SDK identifiers exclude colons. Keep the source ID intact for readers,
+    // and reclaim old UUID slots only when their emitter is unambiguous.
+    const prefix = "pressure:"+blueprintId+":"+emitterId+":";
+    slots.sort((a,b)=>a.updatedAtTurnSeq-b.updatedAtTurnSeq);
+    const owned = slots.filter(s=>s.kind==="material_pressure" && s.sourceBlueprintId===blueprintId &&
+      (s.slotId.startsWith(prefix) || (emitters?.length ?? 0)<=1 && !s.slotId.startsWith("pressure:")));
+    const match = owned.find(s=>s.text===text);
+    const free = Array.from({length:12},(_,i)=>i+1).find(i=>!slots.some(s=>s.slotIndex===i));
+    const slotIndex = match?.slotIndex ?? (owned.length>=capacity ? owned[0].slotIndex : free ?? slots[0].slotIndex);
+    const next = await upsertTier1Slot(tx,{...key,slotId:prefix+slotIndex,slotIndex,kind:"material_pressure",
       text,sourceBlueprintId:blueprintId,updatedAtTurnSeq:result.headSeq});
+    byActor.set(actorId,[...slots.filter(s=>s.slotIndex!==slotIndex),next]);
   }
 }
 
-export async function cascade(tx:TransactionSql,q:HookInvocation,executor?:BlueprintExecutor) {
+export async function cascade(tx:TransactionSql,q:HookInvocation,executor?:BlueprintExecutor,mounts?:BlueprintMount[]) {
   await using pool=executor ? undefined : new BlueprintWorkerPool();
   const result=await runBlueprintHooks(tx,{...q,pauseOnFault:true},executor ?? pool!);
-  if (result.ok) await writePressures(tx,q,result);
+  if (result.ok) await writePressures(tx,q,result,mounts);
   const faults:BlueprintBudgetFault[]=!result.ok && result.fault ? [result.fault] : [];
   const deltas=result.ok ? result.beforeAfterDiff.after.blueprints ?? [] : [];
   return {faults,headSeq:result.ok ? result.headSeq : (await readCut(tx,q)).seq,

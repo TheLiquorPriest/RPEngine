@@ -70,6 +70,24 @@ async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executo
     for (const {data} of books) for (const a of (data as {accounts:{ownerEntityId?:string}[]}).accounts)
       if (a.ownerEntityId) ids.add(a.ownerEntityId);
   }
+  const startDay = Math.floor(startClock/86400000), endDay = Math.floor(endClock/86400000);
+  if (endDay > startDay && active.some(m=>m.blueprintId==="vehicles" && m.granularity==="simulation")) {
+    const cut = await readCut(tx,scope);
+    const vehicles = await tx`select v.entity_id,v.data_jsonb->'seats' as seats,v.data_jsonb->'keyHolderEntityIds' as holders
+      from (${blueprintRows(tx,cut,"component",{blueprintId:"vehicles",componentId:"vehicleSpec"})}) v
+      join (${effective(tx,cut)}) e using(entity_id)
+      where not e.deleted and e.kind='vehicle' and e.state_json->>'aliveOrIntact'='true'
+        and v.data_jsonb->>'status' in ('parked','underway')
+      order by v.entity_id limit 201`;
+    for (const {entity_id:entityId,seats,holders} of vehicles) {
+      ids.add(entityId);
+      for (const id of holders) ids.add(id);
+      for (const seat of seats) if (seat.occupantEntityId) ids.add(seat.occupantEntityId);
+      if (!events.some(e=>e.entityId===entityId && e.scheduleId==="vehicle_daily"))
+        events.push({type:"onClockTick",scheduleId:"vehicle_daily",entityId,periodKey:"day-"+endDay,
+          data:{elapsedDays:endDay-startDay}});
+    }
+  }
   for (const m of active) {
     const componentId=({castlife:"routineAgenda",weather:"weatherState",combat:"combatEncounter"} as Record<string,string>)[m.blueprintId];
     if (!componentId) continue;
@@ -105,7 +123,7 @@ async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executo
         and place_id=any(${places}::text[]) order by entity_id limit 201`;
       for (const row of occupants) ids.add(row.entity_id);
     }
-    const result=await cascade(tx,{...scope,actorSeat:"Clerk",clockMs:endClock,events,entityIds:[...ids]},executor);
+    const result=await cascade(tx,{...scope,actorSeat:"Clerk",clockMs:endClock,events,entityIds:[...ids]},executor,active);
     ticks+=result.ticks;
     for (const id of result.changed) ids.add(id);
     if (result.faults.length) await tx`update rpe_v5.rpe_chronicle_take set provenance=jsonb_set(provenance,'{turnFaults}',

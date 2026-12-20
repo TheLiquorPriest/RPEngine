@@ -88,10 +88,10 @@ function save(input,old,next,affected,withAgendas) {
   }
   return {output:c,componentWrites,authorityGrants,horizonUpdates:withAgendas ? horizons(org,old,c) : []};
 }
-function validateSeat(bp,s,now) {
+function validateSeat(bp,s,now,retainDelegation=false) {
   if (s.delegatedToEntityId && (!s.holderEntityId || s.holderEntityId===s.delegatedToEntityId))
     throw Error("Delegation needs a different holder and delegate");
-  if (s.delegationUntilClockMs!==undefined && (!s.delegatedToEntityId || s.delegationUntilClockMs<=now))
+  if (s.delegationUntilClockMs!==undefined && (!s.delegatedToEntityId || !retainDelegation && s.delegationUntilClockMs<=now))
     throw Error("Invalid delegation term");
   for (const person of [s.holderEntityId,s.delegatedToEntityId])
     if (person && !bp.entity(person)?.aliveOrIntact) throw Error("Select a living appointee");
@@ -118,11 +118,14 @@ function assign(input) {
   const {args:a,bp,clockMs} = input;
   const c = active(bp,a.entityId);
   const old = c.seats.find(s=>s.seatId===a.seatId);
-  if (!old || !(a.holderEntityId || a.delegatedToEntityId || a.removeDelegation) ||
-    a.removeDelegation && a.delegatedToEntityId) throw Error("Invalid appointment");
+  const changesTerm = a.delegationUntilClockMs !== undefined;
+  if (!old || !(a.holderEntityId || a.delegatedToEntityId || changesTerm || a.removeDelegation) ||
+    a.removeDelegation && (a.delegatedToEntityId || changesTerm)) throw Error("Invalid appointment");
   const updated = {...old,holderEntityId:a.holderEntityId ?? old.holderEntityId,
-    delegatedToEntityId:a.delegatedToEntityId,delegationUntilClockMs:a.delegationUntilClockMs};
-  validateSeat(bp,updated,clockMs);
+    delegatedToEntityId:a.removeDelegation ? undefined : a.delegatedToEntityId ?? old.delegatedToEntityId,
+    delegationUntilClockMs:a.removeDelegation ? undefined : a.delegationUntilClockMs ?? old.delegationUntilClockMs};
+  // An expired appointment remains in the charter without granting powers.
+  validateSeat(bp,updated,clockMs,!changesTerm && !a.delegatedToEntityId);
   const seats = c.seats.map(s=>s===old ? updated : s);
   return {...save(input,c,{...c,seats},[old,updated],false),output:updated};
 }

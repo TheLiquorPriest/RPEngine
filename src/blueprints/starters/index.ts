@@ -46,6 +46,10 @@ function select(m: StarterWorldManifest, registry: readonly BlueprintBundle[]) {
 // additional training or limitations alongside the chosen backgrounds.
 function founders(m: StarterWorldManifest) {
   const people = new Set(m.initialEntities.filter(e => e.kind === "person").map(e => e.entityId));
+  // The initial standing and the competence envelope must agree before
+  // the first seat runs. The mount validates these rows in this transaction.
+  const standing = new Map(m.initialComponents.filter(c=>c.blueprintId==="orgs" && c.componentId==="memberStanding")
+    .map(c=>[c.entityId, (c.data as { authorities: string[] }).authorities]));
   const byActor = new Map<string, StarterWorldManifest["originLenses"]>();
   for (const lens of m.originLenses) {
     const list = byActor.get(lens.entityId) ?? [];
@@ -59,7 +63,8 @@ function founders(m: StarterWorldManifest) {
     const domains = Object.fromEntries(origins.map(l => [l.title,
       { tier: "competent" as const, source: "tier0_bio" as const, basis: l.background }]));
     return { ...e, attributes: { ...e.attributes, originLenses: origins, pov: entityId === m.povEntityId },
-      competence: { hardLimitations: [], authorityGrants: [], ...competence, entityId,
+      competence: { hardLimitations: [], ...competence, entityId,
+        authorityGrants: [...new Set([...(competence?.authorityGrants ?? []), ...(standing.get(entityId) ?? [])])],
         backgroundLensIds: [...new Set([...(competence?.backgroundLensIds ?? []), ...origins.map(l => l.lensId)])],
         domains: { ...domains, ...competence?.domains } } };
   });

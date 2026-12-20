@@ -43,9 +43,7 @@ const weatherState = obj({
 });
 const steward = ["gm_steward", "author_horizon", "workshop_architect"] as const;
 
-const guestSource = `
-const permeabilityFor = ${computeWeatherPortalPermeability.toString()};
-const conditions = {
+export const weatherConditions = {
   clear:      [0, "clear", 20000, "The air is still and the horizon sharp."],
   overcast:   [0, "clear", 12000, "An even grey light flattens the shadows."],
   fog:        [0, "obscured", 35, "Fog blurs the edges of everything nearby."],
@@ -54,7 +52,10 @@ const conditions = {
   storm:      [22, "obscured", 60, "A roar of wind and rain drowns out voices."],
   snow:       [6, "tinted", 150, "Snow softens the sound of footsteps."],
   gale:       [22, "tinted", 500, "The wind tears at every sound."]
-};
+} as const;
+const guestSource = `
+const permeabilityFor = ${computeWeatherPortalPermeability.toString()};
+const conditions = ${JSON.stringify(weatherConditions)};
 function sensory(sky) {
   const [ambientNoiseDb,visualModifier,visibilityMeters,sensorySummary] = conditions[sky.condition];
   return { ...sky, ambientNoiseDb, visualModifier, visibilityMeters, sensorySummary };

@@ -179,7 +179,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     startClock: clock, endClock: clock + delta, recovery,
     outcomes: recovery?.outcomes ?? {},turnFaults,guidanceFor:resources.fragments,competenceFor:resources.competence,
     preparePrompt(seatId, input, options) {
-      const prompt = compileSeatPrompt({...input,guidanceFragments:[...new Set([...input.guidanceFragments,...resources.fragments(seatId)])],
+      const prompt = compileSeatPrompt({...input,guidanceFragments:[...input.guidanceFragments,...resources.fragments.zoned(seatId)],
         competence:resources.competence(seatId) ?? input.competence},options,previous.get(seatId));
       return { prompt, async recordUsage(usage) {
         const snapshot = await recordSeatPrompt(host.context.telemetry,sessionId,seatId,prompt,usage.cacheHitRatio);
@@ -214,7 +214,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       if (resources.mounts.some(m=>m.bundle!.hooks.some(h=>["beforeEvent","onEvent"].includes(h.event) &&
         !m.pausedHooks.includes(h.hookId) && (!h.eventFilter || events.some(e=>e.type===h.eventFilter))))) {
         const applied=await sql.begin(tx=>cascade(tx,{...ref,realityId,actorSeat:"GM",clockMs:clock,seed,expectedHeadSeq,
-          events,entityIds:resources.entityIds,signal:host.context.abortSignal},host.blueprintExecutor));
+          events,entityIds:resources.entityIds,signal:host.context.abortSignal},host.blueprintExecutor,resources.mounts));
         if (expectedHeadSeq!==applied.headSeq && host.refreshScene)
           input={...input,...await host.refreshScene(applied.headSeq)};
         expectedHeadSeq=applied.headSeq;

@@ -79,8 +79,12 @@ function recordSpend(input) {
 
 function cycle(input,entityId,periodKey,scheduleId,now) {
   const b = readBook(input.bp,entityId);
+  // Direct retries and earlier books may use the bare nominal date.
+  const prefix = scheduleId==="payday_1_15" ? "" : scheduleId+":";
+  if (prefix && !periodKey.startsWith(prefix)) periodKey = prefix+periodKey;
+  const samePeriod = p=>p.periodKey===periodKey || p.periodKey===periodKey.slice(prefix.length);
   const output = {periodKey,posted:[],skipped:[],overdue:[],transferredMinorUnits:0};
-  const posted = new Set(b.postedPeriods.filter(p=>p.periodKey===periodKey).map(p=>p.flowId));
+  const posted = new Set(b.postedPeriods.filter(samePeriod).map(p=>p.flowId));
   for (const f of b.flows) {
     const {flowId,amountMinorUnits} = f;
     if (!f.active || f.scheduleId!==scheduleId) continue;
@@ -96,7 +100,7 @@ function cycle(input,entityId,periodKey,scheduleId,now) {
       continue;
     }
     const due = {flowId,periodKey};
-    const same = d=>d.flowId===flowId && d.periodKey===periodKey;
+    const same = d=>d.flowId===flowId && samePeriod(d);
     if (liquid.includes(payer.kind) && payer.balanceMinorUnits<amountMinorUnits) {
       output.overdue.push(flowId);
       if (!b.arrears.some(same)) b.arrears.push(due);

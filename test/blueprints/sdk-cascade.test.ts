@@ -10,6 +10,8 @@ import { readState, readCut, storyRevisions, type Database, type EntityState } f
 import { defineBlueprint, type BlueprintBundle, type BlueprintHookSpec } from "../../src/blueprints/sdk/schema";
 import * as sdk from "../../src/blueprints";
 import { deleteTurnFromSeq } from "../../src/pipeline/situations/truncate";
+import { cascade } from "../../src/pipeline/blueprints";
+import { listTier1Slots, upsertTier1Slot } from "../../src/minds/tiers";
 import * as store from "../../src/blueprints/sdk/store";
 import { runBlueprintHooks, invokeBlueprintVerb } from "../../src/blueprints/sdk/cascade";
 
@@ -57,6 +59,31 @@ function success<T extends {ok:boolean}>(r:T):Extract<T,{ok:true}> {
   if (!r.ok) throw new Error(JSON.stringify(r));
   return r as Extract<T,{ok:true}>;
 }
+
+test("pressures refresh and replace the oldest slot of their own emitter even at twelve slots",async()=>{
+  await using db = await openV5TestDb();
+  const {sql} = db;
+  await using pool = new BlueprintWorkerPool();
+  await seed(sql);
+  const bundle = garden({
+    salienceEmitters:[{emitterId:"heat",maxSlotsPerActor:2},{emitterId:"thirst",maxSlotsPerActor:1}],
+    hooks:[hook("alerts","return { salienceSignals:event.data };")],
+  });
+  await store.mountBlueprint(sql,{...scope,bundle},pool);
+  const actor = {...scope,actorId:"iris"};
+  for (let i=1;i<=9;i++) await upsertTier1Slot(sql,{...actor,callerRole:"Keeper",slotId:"plan"+i,
+    slotIndex:i,kind:"active_plan",text:"Plant row "+i,updatedAtTurnSeq:1});
+  const heat = (text:string)=>({emitterId:"heat",actorId:"iris",text});
+  const emit = (...data:ReturnType<typeof heat>[])=>sql.begin(tx=>cascade(tx,{...scope,
+    events:[{type:"gardening",entityId:"iris",data}]},pool));
+  await emit(heat("Sweating"),heat("Sunburn"),{...heat("Dry mouth"),emitterId:"thirst"});
+  await emit(heat("Sweating"));
+  await emit(heat("Dizzy"));
+  const slots = await listTier1Slots(sql,actor);
+  expect(slots).toHaveLength(12);
+  expect(slots.filter(s=>s.kind==="active_plan")).toHaveLength(9);
+  expect(slots.filter(s=>s.sourceBlueprintId==="garden").map(s=>s.text)).toEqual(["Sweating","Dizzy","Dry mouth"]);
+});
 
 test("forked components, mounts, stencils and period ledger retain their cuts through parent edits and Undo",async()=>{
   await using db = await openV5TestDb();

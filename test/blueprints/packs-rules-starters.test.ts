@@ -8,7 +8,7 @@ import { readCut, readState } from "../../src/kernel/cow/read";
 import { getPlaceFloorPlan, portalAt, setEntityPose } from "../../src/kernel/spatial";
 import { fencedImproviseEntity } from "../../src/kernel/entities";
 import { inspectConservation } from "../../src/kernel/conservation";
-import { RULES_TACTICS_BLUEPRINTS as packs, combatBlueprint, d20Blueprint } from "../../src/blueprints/packs";
+import { ALL_FIRST_PARTY_BLUEPRINTS as packs, combatBlueprint, d20Blueprint, sheetsBlueprint } from "../../src/blueprints/packs";
 import { STARTER_WORLD_MANIFESTS as starters, buildCustomForgeStarter, instantiateStarterWorld } from "../../src/blueprints/starters";
 import { bindValue, validatePanel } from "../../src/blueprints/forge/validate";
 import * as sdk from "../../src/blueprints";
@@ -31,9 +31,10 @@ async function entity(sql: Database, id = entityId) {
   return (await readState(sql, await readCut(sql, scope), id))!;
 }
 
-test("the five bundles validate on the worker and only the intended presentation fields can bind", async () => {
+test("all eleven bundles validate, forms name local verbs and only presentation fields can bind", async () => {
   await using pool = new BlueprintWorkerPool();
-  expect(packs.map(p => p.id)).toEqual(["d20", "combat", "sheets", "travel-tactics", "gear-rules"]);
+  expect(packs).toHaveLength(11);
+  expect(new Set(starters.flatMap(m=>m.blueprintIds))).toEqual(new Set(packs.map(b=>b.id)));
   for (const b of packs) {
     const { valid, creativeExports } = await sdk.validateBlueprintBundle(b, pool, packs);
     expect(valid).toBe(true);
@@ -41,9 +42,16 @@ test("the five bundles validate on the worker and only the intended presentation
     expect(b.guidanceFragments.map(f => f.markdownPath)).toEqual(["actor","steward"].map(role =>
       ".skills/blueprints/fragments/" + b.id + "-" + role + ".md"));
     for (const h of b.hooks) expect(h.event === "onClockTick").toBe(!!h.scheduleId);
+    function checkForms(value: unknown) {
+      if (!value || typeof value !== "object") return;
+      if ("type" in value && value.type === "VerbForm")
+        expect("verb" in value && b.verbs.some(v=>v.name === value.verb)).toBe(true);
+      for (const child of Object.values(value)) checkForms(child);
+    }
+    checkForms(b.viewSpecs);
   }
   expect(d20Blueprint.competenceContributors).toEqual(["d20.skills"]);
-  expect(packs[2].competenceContributors).toEqual(["sheets.traits"]);
+  expect(sheetsBlueprint.competenceContributors).toEqual(["sheets.traits"]);
   expect(() => sdk.defineBlueprint({ ...d20Blueprint, id: "bad.id" })).toThrow();
   const panel = structuredClone(d20Blueprint.viewSpecs[0]);
   expect(() => bindValue(panel.nodes, "0.items.0.label", "Private")).toThrow();
@@ -248,6 +256,10 @@ test("outfit changes and Undo move one edge per item, count nested contents and 
   const gear = (verb: string, args: object) => invoke("gear-rules", verb, { entityId, ...args }, { entityIds });
   const swap = () => gear("swap_outfit", { outfitId: "work", storageEntityId: "wardrobe" });
   const inspect = (entityId: string) => inspectConservation(sql, { ...scope, entityId });
+  const locked = await commitKernelMutation(sql,{ ...scope, expectedHeadSeq:headSeq+1, opKind:"equipment",
+    entities:[{ ...await entity(sql,"coat"), attributes:{locked:true} }] });
+  await expect(swap()).rejects.toThrow("Equipment unavailable");
+  await undoKernelReceipt(sql,{ ...scope,expectedHeadSeq:locked.headSeq,receiptId:locked.receiptId });
   expect((await gear("lint_loadout", {})).output).toMatchObject({ valid: true, currentMassKg: 1, currentVolumeL: 3 });
   const change = await swap();
   expect(change.output).toMatchObject({ activeOutfitId: "work", readyItemIds: ["tool"], currentMassKg: 18,
@@ -288,12 +300,28 @@ test("outfit changes and Undo move one edge per item, count nested contents and 
   expect((await branch(sql, scope)).headSeq).toBe(stowed.headSeq);
 });
 
-test("each starter persists a complete opening and binds the viewpoint folio on control-main without a VM", async () => {
+test("every opening date agrees with its mounted calendar for the viewpoint", async () => {
+  await using db = await openV5TestDb();
+  await using pool = new BlueprintWorkerPool();
+  for (const m of starters) {
+    const worldId = m.starterId, entityId = m.povEntityId, calendarEntityId = m.openings[0].initialPlaceId!;
+    const { branchId } = await instantiateStarterWorld(db.sql, { worldId, starterId: worldId,
+      rphSessionId: worldId + "-date", availableBlueprints: packs });
+    const result = await sdk.invokeBlueprintVerb(db.sql, { worldId, branchId, actorSeat:"character:"+entityId,
+      blueprintId:"calendar-culture", audience:"pov_actor", verb:"project_date", dryRun:true,
+      entityIds:[entityId,calendarEntityId], args:{entityId,calendarEntityId} }, pool);
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    const opening = m.initialComponents.find(c=>c.entityId===entityId && c.componentId==="clockProjection");
+    expect(result.output).toEqual(opening?.data);
+  }
+});
+
+test("each starter persists its opening and binds folio, Atlas and GM panels on control-main without a VM", async () => {
   await using db = await openV5TestDb();
   const { sql } = db;
   await using supervisor = new KernelSupervisor();
   const op = sdk.defineBlueprintReadOperations(sql).bindHostSlotViewSpecs;
-  const medians: number[] = [];
+  const medians: Record<string, number> = {};
   expect(starters.map(m => m.starterId)).toEqual(["fantasy_town", "modern_slice_of_life", "mystery_manor"]);
   for (const m of starters) {
     const worldId = m.starterId, branchId = worldId + ":main", rphSessionId = worldId + "-session";
@@ -305,7 +333,7 @@ test("each starter persists a complete opening and binds the viewpoint folio on 
       JOIN rpe_v5.rpe_reality r USING(world_id) WHERE world_id=${worldId} AND branch_id=${branchId} AND reality_id='r1'`;
     expect(world).toEqual({ title: m.title, surface_voice: m.surfaceVoice, active_scene: true });
     const scenes = await sql`SELECT opening_id AS "openingId",label,mode_preset AS "modePreset",
-      prose_template AS "proseTemplate",initial_place_id AS "initialPlaceId",sort_order AS "sortOrder"
+      prose_template AS "proseTemplate",initial_place_id AS "initialPlaceId",initial_clock_ms AS "initialClockMs",sort_order AS "sortOrder"
       FROM rpe_v5.rpe_world_opening WHERE world_id=${worldId} ORDER BY sort_order`;
     expect([...scenes]).toEqual(m.openings);
     const cut = await readCut(sql, q);
@@ -326,20 +354,42 @@ test("each starter persists a complete opening and binds the viewpoint folio on 
     const components = await sdk.readBlueprintComponents(sql, q);
     expect(components).toHaveLength(m.initialComponents.length);
     for (const c of m.initialComponents) expect(components).toContainEqual(expect.objectContaining(c));
-    const read = (entityId = m.povEntityId) => supervisor.runAsync(op, { ...q, entityId, hostSlot: "play.pov.folio",
-      viewerMembrane: { ...viewerMembrane, povEntityId: m.povEntityId } });
-    const times: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      const start = performance.now();
-      const rows = await read();
-      times.push(performance.now() - start);
-      expect([...new Set(rows.map(p => p.blueprintId))].sort()).toEqual([...m.blueprintIds].sort());
+    const pov = { ...viewerMembrane, povEntityId: m.povEntityId };
+    const gm = { audiences: ["gm_steward"] as sdk.BlueprintAudience[], veilState: "open" as const };
+    const rendered = new Set<string>();
+    for (const hostSlot of ["play.pov.folio", "world.atlas.lens", "gm.desk.panel"] as const) {
+      const folio = hostSlot === "play.pov.folio";
+      const request = { ...q, hostSlot, entityId: folio ? m.povEntityId : undefined, viewerMembrane: folio ? pov : gm };
+      const times: number[] = [];
+      const rows = await supervisor.runAsync(op, request);
+      for (let i = 0; i < 11; i++) {
+        const start = performance.now();
+        const next = await supervisor.runAsync(op, request);
+        times.push(performance.now() - start);
+        expect(next).toEqual(rows);
+      }
+      medians[worldId + " " + hostSlot] = times.sort((a,b)=>a-b)[5];
+      const ids = rows.map(r=>r.specId);
+      const expected = folio ? ["today", "myDay", "outside", "reach", "personal", "load"] :
+        hostSlot==="world.atlas.lens" ? ["localCalendar", "localWeather", "terrain"] : ["governance", "schedule"];
+      if (m.blueprintIds.includes("economy") && hostSlot!=="world.atlas.lens") expected.push(folio ? "wallet" : "accounts");
+      expect(ids).toEqual(expect.arrayContaining(expected));
+      for (const row of rows) {
+        rendered.add(row.blueprintId);
+        expect(row.nodes.length).toBeGreaterThan(0);
+        expect(JSON.stringify(row.nodes)).not.toMatch(/"Unknown"|"Uncounted"|"No observation yet"/);
+      }
     }
-    expect(await read(m.originLenses[1].entityId)).toEqual([]);
-    medians.push(times.sort((a, b) => a - b)[6]);
+    expect(rendered).toEqual(new Set(m.blueprintIds));
+    expect(await supervisor.runAsync(op,{ ...q, hostSlot:"play.pov.folio", entityId:m.originLenses[1].entityId,
+      viewerMembrane:pov })).toEqual([]);
+    const atlas = { ...q, hostSlot:"world.atlas.lens" as const, blueprintId:"weather", viewerMembrane:gm };
+    expect((await supervisor.runAsync(op,atlas))[0].specId).toBe("localWeather");
+    expect(await supervisor.runAsync(op,{ ...atlas,viewerMembrane:{ ...gm,visibleEntityIds:[m.povEntityId] } })).toEqual([]);
+    expect(await supervisor.runAsync(op,{ ...atlas,entityId:m.povEntityId })).toEqual([]);
   }
-  console.log("Starter folio medians in ms", medians);
-  expect(Math.max(...medians)).toBeLessThan(5);
+  console.log("Starter ViewSpec medians in ms", medians);
+  expect(Math.max(...Object.values(medians))).toBeLessThan(5);
   expect(supervisor.resources()["worker-blueprint"].completed).toBe(0);
 });
 

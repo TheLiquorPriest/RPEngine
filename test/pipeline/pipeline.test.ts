@@ -18,7 +18,8 @@ import { runPhaseA0Barrier, runPhaseA1Turn, drainSettlement, recoverPhaseA1Turn,
 import { runPhaseB1Settlement } from "../../src/pipeline/phase-b1";
 import { runPhaseB2Consolidation } from "../../src/pipeline/phase-b2";
 import { parseFiveChannelInput, inputForSeat, sanitizeProseAndExtractSpeakers } from "../../src/pipeline/prose";
-import { compileSeatPrompt, type SeatPrompt } from "../../src/pipeline/zones";
+import { compileSeatPrompt } from "../../src/pipeline/zones";
+import { companyGuidance, seatPrompt } from "../blueprints/seat";
 import { runAcpPersonaIsolationProbe, assertAcpSeatAllowed, assertSeatRoomAllowed,
   assertSeatToolAllowed, assertSeatLayerAllowed, SEAT_EPISTEMIC_MATRIX } from "../../src/pipeline/seats";
 import { dispatchTurnSituation, registerPipelineReads, readChronicleWindow, readTurnForensics, compareTakes, selectTake,
@@ -141,21 +142,25 @@ test("A.1 keeps Channel 1 private and pure OOC is a ruling even with a contrary 
   expect(await f.sql`SELECT * FROM rpe_v5.rpe_chronicle_beat`).toHaveLength(0);
 });
 
-test("clean Markdown, semantic color offsets and four monotonic prompt zones with exact break", () => {
+test("clean Markdown, semantic color offsets and four monotonic prompt zones with exact break", async () => {
   const clean = sanitizeProseAndExtractSpeakers('⚓ <thinking>test<internal>hidden</internal></thinking><font color="#369">“Here.”</font>',cast);
   expect(clean.proseLiteral).toBe("⚓ “Here.”");
   const span = clean.speakerSpans[0];
   expect(clean.proseLiteral.slice(span.start,span.end)).toBe("“Here.”");
   expect(span).toMatchObject({ speakerColor: "#369",speakerEntityId: "reed" });
   expect(Object.isFrozen(span)).toBe(true);
-  const input: SeatPrompt = { roleGuidance: "Voice", guidanceFragments: ["Sails"], toolSchemas: ["say"],
-    identity: { originLens: "Sea", tier3Self: "Steady" }, sceneFrame: "Inn", topology: "Pier", digests: ["Day"],
-    wiki: [{ id: "law",promptSlot: "WORLD_LAW",content: "Tradition" },
-      { id: "crowd",promptSlot: "OUTLET:local",content: "Crew" },
-      { id: "tone",promptSlot: "POST_HISTORY_CRAFT",content: "Hint" }],
-    tier1Slots: Array(20).fill("Want"), tier2Memories: Array(20).fill("Yesterday"), worldClockMs: 12,
-    sensoryReceipts: ["Bell"], newestBeat: "Now" };
-  const first = compileSeatPrompt(input,{ provider: "anthropic" });
+  const input = seatPrompt, first = compileSeatPrompt(input,{ provider: "anthropic" });
+  const { active,scene,search } = await companyGuidance();
+  expect(active("Co-Writer")).toEqual(active("Author"));
+  expect(active("Author")).toHaveLength(1);
+  expect(first.blocks.filter(b=>b.zone===0).map(b=>b.slot)).toEqual(["role","tools"]);
+  const toggle = (load:typeof active,seat:string) => compileSeatPrompt({ ...input,
+    guidanceFragments:[...input.guidanceFragments,...load.zoned(seat)] },{},first).prefixBreak?.zone;
+  expect(toggle(active,"Co-Writer")).toBe(1);
+  for (const load of [scene,search]) for (const seat of ["Director","Referee"]) {
+    expect(load(seat)).toEqual(load("GM"));
+    expect(toggle(load,seat)).toBe(2);
+  }
   expect(first.breakdown.map(b => b.cacheBreakpointApplied)).toEqual([true,true,true,false]);
   expect(first.blocks.filter(b => b.slot === "tier1")).toHaveLength(12);
   expect(first.blocks.filter(b => b.slot === "tier2")).toHaveLength(8);
@@ -430,7 +435,6 @@ test("Continue From Here finishes the very same partially released artifact with
   expect(released).toEqual(["First.","Last."]);
   expect((await readChronicleWindow(f.sql,branch)).items[0].beats.map(b => b.proseLiteral)).toEqual(released);
 });
-
 
 test("a failed picture binding rolls back the whole Chronicle commit and retry keeps the locked draft", async () => {
   await using f = await fixture();

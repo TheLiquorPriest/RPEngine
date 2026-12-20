@@ -133,14 +133,6 @@ async function restoreBlueprints(tx: TransactionSql, ref: TurnRef, undo: string,
             AND t.turn_seq>=${turnSeq} AND t.take_id=r.take_id LIMIT 1))
         AND r.op_kind IN ('blueprint.verb','blueprint.hook','blueprint.tick','blueprint.evolve',
           'blueprint.mount','blueprint.archetype','undo')
-      UNION ALL
-      SELECT coalesce((t.provenance->>'stateSeq')::bigint,r.turn_seq),r.created_at,r.receipt_id,
-        jsonb_build_object('kind','component','key',jsonb_build_object('blueprint_id',r.blueprint_id,
-          'entity_id',r.target_entity_ids[1],'reality_id',r.reality_id,'component_id',r.before_slice->>'componentId'),
-          'value',CASE WHEN jsonb_typeof(r.before_slice->'data')<>'null' THEN
-            jsonb_build_object('turn_seq',${stateSeq-1}::bigint,'semver',r.blueprint_semver,'data_jsonb',r.before_slice->'data') END)
-      FROM rpe_v5.rpe_kernel_receipt r LEFT JOIN rpe_v5.rpe_chronicle_take t USING(world_id,branch_id,turn_seq,take_id)
-      WHERE r.world_id=${worldId} AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq} AND r.op_kind='onClockTick'
     ), earliest AS (
       SELECT DISTINCT ON (k) k,entry FROM changes CROSS JOIN LATERAL
         (SELECT jsonb_build_array(entry->'kind',entry->'key') AS k) sort
@@ -152,9 +144,6 @@ async function restoreBlueprints(tx: TransactionSql, ref: TurnRef, undo: string,
     await applyBlueprintDeltas(tx,ref,page.map(p => p.entry),undo);
     cursor = page.at(-1)!.cursor;
   }
-  await tx`UPDATE rpe_v5.rpe_blueprint_tick_ledger l SET branch_id=${undo}
-    FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=l.receipt_id AND r.world_id=${worldId}
-      AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq} AND r.op_kind='onClockTick'`;
 }
 
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {
