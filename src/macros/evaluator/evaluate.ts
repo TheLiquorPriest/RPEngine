@@ -264,6 +264,10 @@ class Evaluation {
 
   private expression(node: Extract<TemplateNode, { kind: "expression" }>, frame: Frame, span: Span, marked: boolean) {
     const { expr, pipes } = node;
+    if (this.ctx.preserveWikiLinks && expr.kind === "wiki" && frame.ast.source.startsWith("[[", node.start)
+      && (expr.label !== undefined || !expr.key.includes("#"))) {
+      return this.filterTwins(frame.ast.source.slice(node.start, node.end), span, marked);
+    }
     let value: MacroValue | undefined, sourceRef: string | undefined;
     if ("choices" in expr || expr.kind === "roll") {
       value = this.draws.draw(expr, frame.ast.hash, node.start);

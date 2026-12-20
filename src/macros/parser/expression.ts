@@ -93,7 +93,7 @@ export class ExpressionReader {
     while (!this.done) {
       const key = this.identifier();
       const values = key === "known" ? known : key === "hidden_from" ? hiddenFrom : this.fail();
-      if (!this.accept("=")) this.fail();
+      if (values.length || !this.accept("=")) this.fail();
       for (const item of this.string().split(",")) {
         this.fuel.take();
         if (!item.trim()) this.fail();
@@ -154,15 +154,24 @@ export class ExpressionReader {
       return { kind: "roll", count, sides, offset };
     }
     if (name !== "pick" && name !== "random") this.fail("ERR_MACRO_UNKNOWN");
+    return this.choices(name, false);
+  }
+
+  private choices(name: "pick" | "random", call: boolean): Expression {
     const choices: string[] = [];
     // Tight bars separate choices. A spaced bar before a filter starts the pipe chain.
     while (!this.done) {
       this.skip();
-      const value = this.quoted ? this.string() : this.until("|");
+      const value = this.quoted ? this.string() : this.until(call ? ",)" : "|");
       if (!value) this.fail();
       this.fuel.take();
       choices.push(value);
       this.skip();
+      if (call) {
+        if (this.accept(")")) return { kind: name, choices };
+        this.require(",");
+        continue;
+      }
       if (this.char !== "|") break;
       if (ws(this.text[this.i - 1]) && ws(this.text[this.i + 1])) {
         let j = this.i + 1;
@@ -173,7 +182,7 @@ export class ExpressionReader {
       this.i++;
       if (this.done) this.fail();
     }
-    if (!choices.length) this.fail();
+    if (call || !choices.length) this.fail();
     return { kind: name, choices };
   }
 
@@ -182,6 +191,17 @@ export class ExpressionReader {
     this.skip();
     if (this.accept("::")) return this.colon(name);
     if (this.char !== "(") return { kind: "path", path: this.path(name) };
+    if (name === "roll") {
+      const dice = new ExpressionReader(this.args(["notation"])[0], this.span, this.fuel);
+      const expr = dice.colon(name);
+      dice.skip();
+      if (!dice.done) this.fail();
+      return expr;
+    }
+    if (name === "pick" || name === "random") {
+      this.require("(");
+      return this.choices(name, true);
+    }
     if (name === "clock") return { kind: "call", name, args: this.args(["format"], true) };
     if (name === "name" || name === "known_name") return { kind: "call", name, args: this.args(["entity"]) };
     if (name === "pronoun") {

@@ -316,6 +316,7 @@ function promptLines(source: ts.SourceFile) {
   }
   const examined = new Set<string>();
   function visit(node: ts.Node, writing = false) {
+    if (ts.isThrowStatement(node)) writing = false;
     if (writing && ts.isIdentifier(node) && !examined.has(node.text)) {
       const init = constants.get(node.text);
       if (init && node.parent && (!ts.isPropertyAssignment(node.parent) || node.parent.name !== node)
@@ -363,6 +364,7 @@ test("active kernel, macros, minds, pipeline, wiki and API have no embedded mode
       'const msg = { role: "system", content: [{ text: "three four" }] };',
       'const instructions = `${name} five six`;',
       'const part = "seven eight";',
+      'function compileSeatPrompt() { throw new RangeError("Tier 3 exceeds the live seat budget"); }',
       'const SYSTEM_PROMPT_TEXT = [part].join("");',
     ].join("\n")],
   ]);

@@ -2,6 +2,10 @@
 import { arr, obj, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { randomBytes } from "node:crypto";
 import type { TransactionSql } from "postgres";
+import { writeChunks } from "../../wiki/search";
+import type { SpeakerSpan } from "../../pipeline/prose";
+import { writeArticle, manualRule } from "../../wiki/compiler/articles";
+import { scope } from "./template";
 import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
 import { branch, branchKey, conflict, empty, head, id, invalid, key, label, one, route, seq,
   type Change, type Context } from "./wire";
@@ -9,7 +13,7 @@ import { branch, branchKey, conflict, empty, head, id, invalid, key, label, one,
 type Take = {
   turn: number; takeId: string; mode: string; clock: number; feedback?: string; seed?: string;
   provenance: Record<string, any>;
-  beats: { beatIndex: number; proseLiteral: string; speakerSpans: any[]; placeId?: string; worldClockMs?: number }[];
+  beats: { beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId?: string; worldClockMs?: number }[];
 };
 export async function writeTake({ w, b }: Context, { tx, r, receiptId }: Change, take: Take) {
   const { turn, takeId, mode, beats, provenance } = take;
@@ -25,11 +29,14 @@ export async function writeTake({ w, b }: Context, { tx, r, receiptId }: Change,
     await tx`insert into rpe_v5.rpe_chronicle_beat values
       (${w},${b},${turn},${takeId},${beatIndex},'prose',${r},${place},${clock},${proseLiteral},
        ${tx.json(speakerSpans)},array[${receiptId}::uuid])`;
-    await tx`insert into rpe_v5.rpe_search_chunk
-      (chunk_id,world_id,branch_id,reality_id,turn_seq,world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,membrane_acl,body_text)
-      values (${key()},${w},${b},${r},${turn},${clock},2,'beat',${takeId + ":" + beatIndex},${place},
-        ${speakerSpans[0]?.speakerEntityId ?? null},${tx.json({ public: visible, seatIds: provenance.seatIds ?? [provenance.seat] })},${proseLiteral})`;
   }
+  if (beats.length) await writeChunks(tx, beats.map(beat => ({
+    worldId: w, branchId: b, realityId: r, turnSeq: turn, worldClockMs: beat.worldClockMs ?? take.clock,
+    layer: 2, sourceKind: "beat", sourceId: takeId + ":" + beat.beatIndex, placeId: beat.placeId,
+    speakerId: beat.speakerSpans[0]?.speakerEntityId, entityIds: beat.speakerSpans.map(span => span.speakerEntityId),
+    membraneAcl: { visibility: visible ? "public" : "restricted", knownSeatIds: provenance.seatIds ?? [provenance.seat] },
+    bodyText: beat.proseLiteral,
+  })));
 }
 
 const tables = RPE_V5_CORE_TABLES.filter(t => !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset"].includes(t));
@@ -120,8 +127,9 @@ async function settle(c: Context, mode: string, q: Static<typeof discoveries>) {
         n++;
         for (const t of truths) {
           const a = typeof t === "string" ? { title: t, text: t } : t;
-          await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,title,markdown_template,activation_rule,turn_seq,updated_at)
-            values (${w},${b},${a.slug ?? key()},${a.title},${a.text},'{"mode":"manual"}',${n},${Date.now()})`;
+          await writeArticle(tx, scope(c, h), { seq: n, clock: h.clock, take: key(), sovereignty: h.sovereignty, now: Date.now() },
+            { slug: a.slug ?? key(), title: a.title, markdownTemplate: a.text, layer: 1, membraneAcl: { visibility: "secret" },
+              activationRule: { ...manualRule, audienceLayers: ["gm"] } }, false, true);
         }
         for (const t of horizons) await tx`insert into rpe_v5.rpe_story_horizon
           (world_id,branch_id,reality_id,horizon_id,turn_seq,kind,title,payload_jsonb)

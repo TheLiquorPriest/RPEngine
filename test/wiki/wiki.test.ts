@@ -93,6 +93,10 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   await timing("HNSW partition", 15, () => hybridSearch(sql, main, ask));
   const before = await hybridSearch(sql, player, ask);
   expect(before.modalitiesUsed).toEqual(["lexical_trgm", "semantic", "coordinates", "causal_graph"]);
+  const first = await hybridSearch(sql, player, { ...ask, limit: 1 });
+  const next = await hybridSearch(sql, player, { ...ask, cursor: first.nextCursor!, limit: 4 });
+  expect([...first.items, ...next.items]).toEqual(before.items.slice(0, 5));
+  await expect(hybridSearch(sql, player, { ...ask, cursor: "NaN/0" })).rejects.toThrow();
   expect(before.items[0].sourceId).toBe("a");
   expect(before.items[0].score).toBeCloseTo(3 / 61, 10);
   expect((await sql`select 1 from pg_indexes where schemaname='rpe_v5' and tablename='rpe_search_vec_trial-vec_3'
@@ -112,6 +116,17 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   expect(three.modalitiesUsed).toEqual(["lexical_trgm", "coordinates", "causal_graph"]);
   expect(three.items.map(c => c.sourceId)).toEqual(["a"]);
   expect((await hybridSearch(sql, down, { query: "run", asOfTurnSeq: 3 })).items).toHaveLength(0);
+  // The newer hit ranks second lexically and first by coordinates. Both
+  // hits have the same RRF score, so only the ascending UUID breaks the tie.
+  const tied = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
+  await indexSearchChunksBatch(sql, tied.map((chunkId, i) => ({
+    ...chunk, chunkId, embedding: undefined, turnSeq: 5 + i, bodyText: "quartz",
+  })));
+  const page = await hybridSearch(sql, player, { query: "quartz", limit: 1 });
+  const tail = await hybridSearch(sql, player, { query: "quartz", cursor: page.nextCursor!, limit: 1 });
+  expect([page.items[0].chunkId, tail.items[0].chunkId]).toEqual(tied);
+  expect(tail.items[0].score).toBe(page.items[0].score);
+  expect(tail.nextCursor).toBeNull();
   await sql`drop extension vector cascade`;
   expect((await hybridSearch(sql, down, ask)).modalitiesUsed).toEqual(three.modalitiesUsed);
 });

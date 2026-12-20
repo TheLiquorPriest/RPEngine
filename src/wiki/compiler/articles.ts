@@ -6,7 +6,8 @@ import {
   advance, allowed, atomic, invalid, lineage, noHiddenTwin, receipt, requireOwner, WikiError,
   type Db, type Edit, type MembraneAcl, type Stamp, type Viewer, type WikiScope
 } from "../search/scope";
-import { literal, parseMarkup, publicAcl } from "./markup";
+import { projectedTwins } from "./projection";
+import { digest, literal, parseMarkup, publicAcl } from "./markup";
 
 export interface Article {
   slug: string;
@@ -83,11 +84,11 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
         and w.turn_seq<=l.cap limit 1`;
     if (collision) invalid("Handle already in use.");
   }
-  const { parts, secrets } = parseMarkup(deleted ? "" : a.markdownTemplate, acl);
+  const { parts, secrets } = await parseMarkup(tx, s, at.seq, deleted ? "" : a.markdownTemplate, acl);
   const doc = {
     slug: a.slug, title: a.title, entityId: a.entityId, collectionId: a.collectionId,
     humanHandle: a.humanHandle, markdownTemplate: deleted ? "" : a.markdownTemplate, activationRule: rule,
-    layer: a.layer ?? (s.branchId === "main" ? 1 : 2), membraneAcl: acl, parts, secrets, deleted
+    layer: a.layer ?? ((s.branchId === "main" || s.branchId === s.worldId + ":main") ? 1 : 2), membraneAcl: acl, parts, secrets, deleted
   };
   if (!deleted) {
     const [locked] = await tx`select 1 from rpe_v5.rpe_protected_unknown u,
@@ -115,18 +116,10 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
       from jsonb_array_elements(${JSON.stringify(parts.flatMap(p => p.links))}::text::jsonb) e`;
   }
   if (secrets.length) {
-    // Duplicate marked prose inherits the intersection of grantees and union of exclusions.
-    const hashes = new Map<string, { known?: readonly string[]; hidden: Set<string> }>();
-    for (const { hash, acl } of secrets) {
-      const prev = hashes.get(hash);
-      const grant = acl.visibility === "public" ? undefined : acl.knownSeatIds ?? [];
-      const known = !grant ? prev?.known : !prev?.known ? grant : grant.filter(id => prev.known!.includes(id));
-      hashes.set(hash, { known, hidden: new Set([...(prev?.hidden ?? []), ...acl.hiddenFromSeatIds ?? []]) });
-    }
-    // No grantees after intersection means deny all (both arrays empty). Keeping exclusions
-    // in that case would turn the restriction into an open hidden_from-only rule.
-    const records = Array.from(hashes, ([hash, r]) => ({
-      hash, known: r.known ?? [], hidden: r.known?.length === 0 ? [] : [...r.hidden]
+    // SecretTwinIndex has already intersected all gates for each digest and source.
+    const records = secrets.map(({ hash, acl }) => ({
+      hash, known: acl.knownSeatIds ?? [], hidden: acl.visibility === "public" || acl.knownSeatIds?.length
+        ? acl.hiddenFromSeatIds ?? [] : [],
     }));
     await tx`insert into rpe_v5.rpe_secret_twin_hash
       select ${s.worldId},${s.branchId},hash,known,hidden,${ref}
@@ -134,10 +127,14 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
   }
   if (!deleted) {
     const rows = parts.length ? parts : [{ acl, text: "", digests: [] }];
+    const twins = await projectedTwins(tx, s, requireOwner(s, true), at.seq,
+      new Map(rows.map(p => [digest(p.text), p.text])));
     await writeChunks(tx, rows.map((p, i) => ({
       chunkId: i ? undefined : receiptId, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
       turnSeq: at.seq, worldClockMs: at.clock, layer: doc.layer, sourceKind: "wiki", sourceId: a.slug,
-      entityIds: a.entityId ? [a.entityId] : [], membraneAcl: { ...p.acl, digests: p.digests },
+      entityIds: a.entityId ? [a.entityId] : [], membraneAcl: {
+        ...p.acl, digests: [...new Set([...p.digests, ...Array.from(twins.matches(p.text), m => m.record.normSha256)])],
+      },
       titleOrHandle: [a.title, a.humanHandle].filter(Boolean).join(" "), bodyText: literal(p.text),
     })));
   }
@@ -148,7 +145,7 @@ export async function upsertWikiArticle(sql: Db, s: WikiScope, a: Article & Edit
   return atomic(sql, async tx => {
     const at = await advance(tx, s, a);
     const result = await writeArticle(tx, s, at, a);
-    if (s.branchId === "main" && a.layer !== 2) {
+    if ((s.branchId === "main" || s.branchId === s.worldId + ":main") && a.layer !== 2) {
       await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${s.worldId}`;
     }
     return result;
@@ -159,7 +156,7 @@ export async function deleteWikiArticle(sql: Db, s: WikiScope, a: Edit & { slug:
     const at = await advance(tx, s, a);
     const current = await currentArticle(tx, s, a.slug);
     if (!current) invalid("Unknown article.");
-    if (s.branchId === "main" && current.layer === 1) {
+    if ((s.branchId === "main" || s.branchId === s.worldId + ":main") && current.layer === 1) {
       await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${s.worldId}`;
     }
     return writeArticle(tx, s, at, current, true);

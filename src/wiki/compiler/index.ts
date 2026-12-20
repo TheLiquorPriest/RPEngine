@@ -7,7 +7,7 @@ import {
 } from "../search/scope";
 import { writeChunks } from "../search";
 import { revisions, visibleDoc, visibleText } from "./articles";
-import { linksOf, literal, render, type MacroEvaluator } from "./markup";
+import { linksOf, literal, renderer, type MacroEvaluator } from "./markup";
 
 export { upsertWikiArticle, deleteWikiArticle, manualRule, type Article } from "./articles";
 export type { WikiLink, MacroEvaluator } from "./markup";
@@ -29,6 +29,7 @@ async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: num
         where w.world_id=a.world_id and w.slug=a.slug and w.human_handle=${key}))`)}),
     target as materialized (
       select slug,doc->>'title' title,doc->>'entityId' entity_id,doc->>'humanHandle' handle,
+        ${v.omniscient ? sql`doc->'activationRule' rule,doc->>'markdownTemplate' template,doc->>'collectionId' collection,branch_id,` : sql``}
         ${visibleText(sql, v)} body,turn_seq
       from candidates where (slug=${key} or doc->>'humanHandle'=${key}) and ${visibleDoc(sql, v)}
       order by (slug=${key}) desc,hop desc,slug limit 1
@@ -72,7 +73,7 @@ async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: num
       select u.lock_id,u.subject,
         case when u.released_at_turn_seq>coalesce(l.cap,(select cut from branches)) then 'locked' else u.status end status
       from rpe_v5.rpe_protected_unknown u left join lineage l on l.branch_id=u.branch_id
-      join target t on (u.subject in (t.slug,t.entity_id) or u.scope_tags && array[t.slug,t.entity_id])
+      join target t on (u.subject in (t.slug,t.title,t.entity_id) or u.scope_tags && array[t.slug,t.entity_id])
       where u.world_id=${s.worldId} and (u.branch_id is null or l.branch_id is not null)
         and not exists (
           select 1 from rpe_v5.rpe_kernel_receipt k where k.world_id=u.world_id and k.branch_id=u.branch_id
@@ -88,9 +89,12 @@ async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: num
       order by relation_id,hop desc,r.turn_seq desc
     )
     select t.*,(select cut::float8 from branches) cut,
-      array(select slug from mentions m where exists(select 1 from
-        regexp_matches(m.body,'\\[\\[([^]#|]+)','g') z where trim(z[1]) in (t.slug,t.title,t.handle))
-        order by slug limit 100) backlinks,
+      array(select json_build_object('slug',m.slug,'title',m.title,'sectionAnchor',a.anchor)
+        from mentions m cross join lateral (
+          select distinct coalesce(trim(z[2]),'') anchor
+          from regexp_matches(m.body,'\\[\\[([^]#|]+)(?:#([^]|]*))?','g') z
+          where trim(z[1]) in (t.slug,t.title,t.handle)
+        ) a order by m.slug,a.anchor limit 100) backlinks,
       array(select row_to_json(tl) from timeline tl) timeline,
       array(select distinct c.source_id from lineage l join rpe_v5.rpe_wiki_backlink b on b.branch_id=l.branch_id
         join rpe_v5.rpe_search_chunk c on c.chunk_id=case when b.from_slug like 'receipt:%'
@@ -107,14 +111,19 @@ async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: num
         where not deleted and (${v.omniscient} or visibility='public') limit 100) relations
     from target t limit 1`;
   if (!row) return null;
-  const markdown = render(s, v, row.slug, row.cut, row.body, ask.macroEvaluator);
+  const render = await renderer(sql, s, v, row.cut, [row.body], ask.macroEvaluator);
+  const result = render(row.slug, row.body), markdown = result.resolvedText;
   const timeline: { turnSeq: number; receiptId: string; summary: string; worldClockMs: number; entityIds: string[] }[] = row.timeline;
+  const backlinkDetails = row.backlinks as { slug: string; title: string; sectionAnchor: string }[];
   return {
+    ...result, turnSeq: Number(row.turn_seq),
+    ...(v.omniscient && { worldId: s.worldId, branchId: row.branch_id, collectionId: row.collection,
+      markdownTemplate: row.template, activationRule: row.rule }),
     slug: row.slug as string, title: row.title as string, humanHandle: row.handle as string | null,
     entityId: row.entity_id as string | null, asOfTurnSeq: row.cut as number, markdown,
-    links: linksOf(markdown), backlinks: row.backlinks as string[], timeline,
+    links: linksOf(markdown), backlinkDetails, backlinks: [...new Set(backlinkDetails.map(link => link.slug))], timeline,
     receiptMentions: row.receipt_mentions as string[],
-    protectedUnknowns: row.locks as Pick<ProtectedUnknownLock, "lockId" | "subject" | "status">[],
+    protectedUnknowns: (v.omniscient ? row.locks : []) as Pick<ProtectedUnknownLock, "lockId" | "subject" | "status">[],
     relationships: row.relations as { type: string; from: string; to: string }[],
     infobox: {
       slot: "wiki.entity.infobox" as const, entityId: row.entity_id as string | null,
@@ -127,10 +136,10 @@ export async function compileWikiArticle(sql: Db, s: WikiScope, ask: CompileAsk)
   const v = viewer(s, ask.lens ?? "spoiler_safe", ask.characterSeatId);
   const current = await read(sql, s, v, ask, ask.asOfTurnSeq);
   if (!current) missing();
-  if (ask.compareTurnSeq == null) return { ...current, turnDiff: undefined };
+  if (ask.compareTurnSeq == null) return { ...current, comparison: undefined, turnDiff: undefined };
   const other = await read(sql, s, v, { ...ask, slugOrHandle: current.slug }, ask.compareTurnSeq);
   return {
-    ...current, turnDiff: {
+    ...current, comparison: other, turnDiff: {
       fromTurnSeq: ask.compareTurnSeq, toTurnSeq: current.asOfTurnSeq,
       before: other?.markdown ?? null, after: current.markdown,
       changed: other?.markdown !== current.markdown,

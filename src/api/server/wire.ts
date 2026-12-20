@@ -19,6 +19,9 @@ export type Params = Record<string, string>;
 export type Viewer = AuthPrincipal & { sessionId?: string; grantId?: string; expiresAt?: number };
 export interface Context {
   sql: Sql;
+  embedQuery?: (context: Context, query: string) => Promise<import("../../wiki").Embedding | undefined>;
+  macroBatch?: (input: import("../../macros").MacroEvaluateRequest) => Promise<unknown>;
+  runSync?: import("../../supervisor").KernelSupervisor["runSync"];
   params: Params;
   viewer: Viewer;
   signal: AbortSignal;
@@ -26,7 +29,7 @@ export interface Context {
   b: string;
   session?: string;
 }
-export type Access = "open" | "play" | "mind" | "desk" | "owner" | "session" | "hud";
+export type Access = "simulate" | "open" | "play" | "mind" | "desk" | "owner" | "session" | "hud";
 export type Route = {
   path: string;
   method: string;
@@ -73,8 +76,14 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     owner_consent_required: 403, not_found: 404, head_seq_conflict: 409, protected_unknown_locked: 409,
     conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
     seat_fault: 502, internal_fault: 500 };
-  if (fault?.name === "ApiFault" && Object.hasOwn(status, fault.code)) {
+  // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
+  if (["ApiFault", "WikiError", "SeatForbiddenError", "HeadSeqConflictError", "VeilLockedError",
+    "MembraneForbiddenError", "MacroAudienceError"].includes(fault?.name) && Object.hasOwn(status, fault.code)) {
     return Response.json(makeApiError(fault.code, fault.message, fault.details), { status: status[fault.code] });
+  }
+  if (fault?.name === "RangeError" && ["No matching pending proposal", "No matching pending objection",
+    "Missing growth target", "Missing geological self"].includes(fault.message)) {
+    return failure(new ApiFault("not_found", "We couldn’t find that record."), log);
   }
   if (String(fault?.code) === "23505") return failure(new ApiFault("head_seq_conflict", "That record already exists."), log);
   if (/^(22|23)/.test(fault?.code)) return failure(new ApiFault("schema_invalid", "Check the values in this request."), log);

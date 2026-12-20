@@ -1,9 +1,12 @@
 // API §§4–5, 12.3. Physical graph, cast memories, personal desks and the spoiler-safe companion view.
 import { arr, bool, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
+import { solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
+import { consolidateSensoryInbox, readFourLensMindSheet, resolveCastObjection, resolveGrowthProposal } from "../../minds";
+import { scope } from "../server/template";
 import { ancestry, branch, commit, empty, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   slice, wire, type Context, type Route } from "../server/wire";
-import { ask, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
+import { ask, conservation, createEntity, createPlace, entity, list, patchEntity, revisions, save } from "../server/entities";
 
 const entities = branch + "/entities", item = entities + "/:entityId", places = branch + "/places", place = places + "/:placeId";
 const portal = branch + "/portals", cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
@@ -40,66 +43,78 @@ async function writePortal(c: Context, q: Static<typeof create> | Static<typeof 
 }
 
 async function envelope(c: Context, q: Static<typeof focus>) {
-  const { sql,w,b,params } = c, h = await head(c,q), origin = params.placeId;
+  const { sql,w,b,params,runSync } = c, origin = params.placeId;
+  if (!runSync) throw new Error("Sensory reads require the control plane.");
   if (q.focusActorId ? q.focusTurnSeq != null || q.focusBeatIndex != null : q.focusTurnSeq == null || q.focusBeatIndex == null) invalid();
+  const h = await head(c,{ ...q,asOfTurnSeq:q.focusTurnSeq });
   await entity(c,h,origin,"place");
-  if (q.focusActorId) {
-    const row = await entity(c,h,q.focusActorId,"person");
-    if (row.physical_parent?.pose?.placeId !== origin) invalid("Select someone in this place.");
-  } else {
-    one(await sql`select 1 from rpe_v5.rpe_chronicle_beat a join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id,turn_seq)
-      where world_id=${w} and branch_id=${b} and reality_id=${h.r} and turn_seq=${q.focusTurnSeq!}
-        and beat_index=${q.focusBeatIndex!} and a.take_id=t.active_take_id and place_id=${origin}`);
-  }
-  const rows = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${ancestry(sql,h)}) l
+  const actorId = q.focusActorId ?? one(await sql`select coalesce(a.speaker_spans->0->>'speakerEntityId',
+    k.provenance->>'seat') actor from rpe_v5.rpe_chronicle_beat a join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id,turn_seq)
+    join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq,take_id)
+    where world_id=${w} and branch_id=${b} and reality_id=${h.r} and turn_seq=${q.focusTurnSeq!}
+      and beat_index=${q.focusBeatIndex!} and a.take_id=t.active_take_id and place_id=${origin}`).actor;
+  const source = (await entity(c,h,actorId,"person")).physical_parent?.pose;
+  if (source?.placeId !== origin) invalid("Select someone in this place.");
+  const paths = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${ancestry(sql,h)}) l
     join rpe_v5.rpe_portal p on p.branch_id=l.bid and p.turn_seq<=l.cap where world_id=${w}
     order by portal_id,ord desc,turn_seq desc), edges as (
       select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p from portals where not deleted
       union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability from portals where bidirectional and not deleted),
-    reach(reality_id,place_id,db,sight,hops) as (select ${h.r}::text,${origin}::text,62::float8,true,0
-      union all select z,y,db-(p#>>'{acoustic,attenuationDb}')::float8,sight and p#>>'{visual,state}' in ('clear','tinted'),hops+1
-        from reach join edges on a=reality_id and x=place_id where hops<2)
-    select reality_id,place_id,max(db) as effective_db,bool_or(sight) as visible,min(hops) as hops
-      from reach group by reality_id,place_id order by hops,place_id limit 200`;
-  return { focus: q, zones: rows.map(r => ({ ...wire(r), clarity: r.effective_db>=38 ? "clear" :
-    r.effective_db>=24 ? "muffled" : "out_of_earshot" })) };
+    reach(reality_id,place_id,passages,hops) as (select ${h.r}::text,${origin}::text,'[]'::jsonb,0
+      union all select z,y,passages||jsonb_build_array(p),hops+1 from reach join edges on a=reality_id and x=place_id
+      where hops<2 and (z,y)<>(${h.r},${origin}))
+    select * from reach order by hops,place_id,reality_id limit 201`;
+  const [floor] = await sql`select walls from (${ancestry(sql,h)}) l join rpe_v5.rpe_place_floor_plan f
+    on f.branch_id=l.bid and f.turn_seq<=l.cap where world_id=${w} and reality_id=${h.r} and place_id=${origin}
+    order by ord desc,turn_seq desc limit 1`;
+  const walls = floor?.walls.flatMap(({ from, to }: Record<string, any>) =>
+    [from?.x,from?.y,to?.x,to?.y].every(Number.isFinite) ? [{ from:{ x:from.x,y:from.y },to:{ x:to.x,y:to.y } }] : []);
+  const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${revisions(sql,w,h)}) e
+    where kind='person' and not deleted and entity_id<>${actorId}
+      and physical_parent#>>'{pose,placeId}'=any(${paths.map(p => p.place_id)}::text[]) order by entity_id limit 201`;
+  function solve(listener: SensoryInput["listener"], portals: SensoryInput["portals"]) {
+    const result = runSync!(solveSensoryEnvelope,{ source, listener, portals, voice:"normal_speech", ...(walls && { walls }) });
+    return { ...result, visible:result.lineOfSight, sensoryClarity:result.clarity,
+      clarity:result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot" };
+  }
+  const zones = new Map<string, ReturnType<typeof solve> & { realityId:string; placeId:string; hops:number; actorId?:string }>();
+  for (const path of paths.slice(0,200)) {
+    const { reality_id:realityId, place_id:placeId, hops, passages } = path;
+    const present = listeners.slice(0,200).filter(p => p.pose.realityId === realityId && p.pose.placeId === placeId);
+    const points = present.length ? present : [{ entity_id:undefined,pose:{ realityId,placeId,...source.anchorZone && { anchorZone:source.anchorZone } } }];
+    for (const p of points) {
+      const id = JSON.stringify([realityId,placeId,p.entity_id]);
+      const reading = solve(p.pose,passages), old = zones.get(id);
+      if (old && (old.effectiveDb ?? -Infinity) >= (reading.effectiveDb ?? -Infinity)) {
+        old.visible ||= reading.visible;
+      } else zones.set(id,{ ...reading,realityId,placeId,hops,actorId:p.entity_id,visible:reading.visible || !!old?.visible });
+    }
+  }
+  return { focus:q,zones:[...zones.values()],partial:paths.length>200 || listeners.length>200 };
 }
 
 async function mind(c: Context, q: Static<typeof mindAsk>) {
-  const { sql,b,params,viewer } = c, a = params.actorId, h = await head(c,q), limit = q.limit ?? 50;
-  const person = await entity(c,h,a,"person");
-  const cursor = q.cursor?.split("/");
-  if (cursor && (cursor.length !== 2 || !/^\d+$/.test(cursor[0]))) invalid();
-  const [self,slots,memories,waiting,growth,inventory] = await Promise.all([
-    sql`select * from rpe_v5.rpe_cast_tier3_self where branch_id=${b} and actor_id=${a} and updated_at_turn_seq<=${h.at}`,
-    sql`select * from rpe_v5.rpe_cast_tier1_slot where branch_id=${b} and actor_id=${a} and updated_at_turn_seq<=${h.at}
-      order by slot_index limit 12`,
-    sql`select memory_id,turn_seq,world_clock_ms,subjective_text,retention,provenance,emotional_charge
-      from (${ancestry(sql,h)}) l join rpe_v5.rpe_cast_tier2_memory m on m.branch_id=l.bid and turn_seq<=l.cap
-      where actor_id=${a} and (turn_seq,memory_id)<(${cursor?.[0] ?? h.at+1},${cursor?.[1] ?? "00000000-0000-0000-0000-000000000000"}::uuid)
-      order by turn_seq desc,memory_id desc limit ${limit+1}`,
-    sql`select count(*)::int as count from rpe_v5.rpe_cast_sensory_inbox where branch_id=${b} and actor_id=${a}
-      and turn_seq<=${h.at} and encoding_state<>'consolidated'`,
-    sql`select * from rpe_v5.rpe_growth_proposal where branch_id=${b} and actor_id=${a}
-      and turn_seq<=${h.at} and status='pending' limit 50`,
-    sql`select entity_id,canonical_name from rpe_v5.rpe_kernel_head_ptr where branch_id=${b} and parent_entity_id=${a}
-      and reality_id=${h.r} and turn_seq<=${h.at} and not deleted limit 200`,
-  ]);
-  const timeline = slice(memories.map(wire),limit,m => m.turnSeq+"/"+m.memoryId,h.at,h.r);
-  const open = viewer.veilPolicy === "open";
-  const blind = open ? await sql`select k.receipt_id,k.worded_summary from rpe_v5.rpe_kernel_receipt k
-    where k.world_id=${c.w} and k.branch_id=${b} and k.reality_id=${h.r} and turn_seq<=${h.at}
-      and (${q.blindScope === "all_tracked"} or target_place_id=${person.physical_parent?.pose?.placeId ?? null})
-      and not exists(select 1 from rpe_v5.rpe_cast_sensory_inbox i where i.branch_id=${b} and i.actor_id=${a}
-        and i.source_receipt_id=k.receipt_id) order by turn_seq desc limit 50` : [];
-  return { actorId: a, rightNow: { tier3: self[0]?.payload_jsonb, slots: slots.map(wire), growth: open ? growth.map(wire) : undefined,
-      competence: person.state_json.competence },
-    whatTheyRemember: { ...timeline, pendingCount: waiting[0].count },
-    whatTheyKnow: { facts: timeline.items.map(r => ({ memoryId: r.memoryId, text: r.subjectiveText,
-      basis: r.provenance.fidelityState === "warped" ? "warped" : r.provenance.epistemicChain?.mode })),
-      blindTo: open ? blind.map(wire) : undefined },
-    inTheWorld: { pose: person.physical_parent?.pose, inventory: inventory.map(wire),
-      ...(open && { location: await conservation(c,h,a) }) } };
+  const { sql,b,params,viewer } = c, actorId = params.actorId, h = await head(c,q), s = scope(c,h);
+  const person = await entity(c,h,actorId,"person"), open = viewer.veilPolicy === "open";
+  if (q.cursor != null && (!/^\d+\/[0-9a-f-]{36}$/.test(q.cursor) || !Number.isSafeInteger(Number(q.cursor.split("/")[0])))) invalid();
+  const sheet = await readFourLensMindSheet(sql,{ ...q, worldId:c.w,branchId:b,realityId:h.r,actorId,
+    callerPrincipal:s.principal,veilState:viewer.veilPolicy });
+  const { pendingGrowthProposals, ...now } = sheet.rightNow;
+  const { blindTo, ...knowledge } = sheet.whatTheyKnow;
+  const { pendingSensoryCount, ...timeline } = sheet.whatTheyRemember;
+  const [self] = await sql`select case when ${open} then payload_jsonb
+      else jsonb_strip_nulls(jsonb_build_object('ideal',payload_jsonb->'ideal')) end payload_jsonb
+    from rpe_v5.rpe_cast_tier3_self
+    where branch_id=${b} and actor_id=${actorId} and updated_at_turn_seq<=${h.at}`;
+  return {
+    actorId, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...self.payload_jsonb }, slots:now.tier1Slots, competence:now.competenceEnvelope,
+      ...(open && { growth:pendingGrowthProposals, pendingGrowthProposals }) },
+    whatTheyRemember:{ ...timeline,pendingCount:pendingSensoryCount,pendingSensoryCount },
+    whatTheyKnow:{ ...knowledge,...(open && { blindTo }),facts:timeline.items.map(m => ({ memoryId:m.memoryId,
+      text:m.subjectiveText,basis:m.provenance.fidelityState === "warped" ? "warped" : m.provenance.epistemicChain.mode })) },
+    inTheWorld:{ ...sheet.inTheWorld, pose:person.physical_parent?.pose, inventory:sheet.inTheWorld.carriedItems,
+      ...(open && { location:await conservation(c,h,actorId) }) },
+  };
 }
 
 async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: number }) {
@@ -157,34 +172,26 @@ export const graph: Route[] = [
   route("POST",actor+"/encode-now","owner",obj(revision),(c,q) => commit(c,q,"encode",async h => {
     const { tx,r,clock } = h,a = c.params.actorId;
     await entity(c,h,a,"person",tx);
-    const rows = await tx`with selected as (update rpe_v5.rpe_cast_sensory_inbox set encoding_state='consolidated'
-      where branch_id=${c.b} and actor_id=${a} and reality_id=${r} and encoding_state='heard_waiting' returning *)
-      insert into rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,subjective_text,
-        emotional_charge,retention,source_receipt_ids,provenance)
-      select gen_random_uuid(),${c.w},branch_id,actor_id,turn_seq,${clock},perceived_text,0,'ephemeral',
-        array_remove(array[source_receipt_id],null),jsonb_build_object('sourceReceiptIds',array_remove(array[source_receipt_id],null),
-        'agendaLens',actor_id,'epistemicChain',jsonb_build_object('mode','firsthand','hops',0),
-        'confidence',case when clarity='clear' then 'certain' else 'suspects' end,'fidelityState','vivid')
-      from selected returning memory_id`;
-    return { after: { encoded: rows.length }, targets: [a], summary: "Consolidated waiting impressions." };
+    const encoded = await consolidateSensoryInbox(tx,{ worldId:c.w,branchId:c.b,actorId:a,realityId:r,
+      callerRole:"Keeper",throughTurnSeq:h.at,encode:rows => rows.map(row => ({
+        sensoryId:row.sensoryId,subjectiveText:row.perceivedText,agendaLens:a,emotionalCharge:0,retention:"ephemeral",
+        confidence:row.clarity === "clear" ? "certain" : "suspects",worldClockMs:clock,
+      })) });
+    return { after: { encoded }, targets: [a], summary: "Consolidated waiting impressions." };
   })),
   route("POST",actor+"/growth/:proposalId","owner",obj({ ...revision,decision: oneOf(["accept","edit","strike"]),
     editedText: opt(label),reason: opt(label) }),(c,q) => commit(c,q,"growth",async ({ tx,n }) => {
     if ((q.decision === "edit") !== !!q.editedText) invalid();
-    const a = c.params.actorId, status = { accept: "accepted", edit: "edited", strike: "struck" }[q.decision];
-    const row = one(await tx`update rpe_v5.rpe_growth_proposal set status=${status},resolved_at=${Date.now()},
-      resolved_text=case when ${status}='struck' then null else coalesce(${q.editedText ?? null},proposed_text) end
-      where branch_id=${c.b} and actor_id=${a} and proposal_id=${c.params.proposalId} and status='pending' returning *`);
-    if (q.decision !== "strike") one(await tx`update rpe_v5.rpe_cast_tier3_self set updated_at_turn_seq=${n},
-      payload_jsonb=jsonb_set(payload_jsonb,array[${row.target_pillar}::text],to_jsonb(${row.resolved_text}::text))
-      where branch_id=${c.b} and actor_id=${a} returning actor_id`);
-    return { after: { ...wire(row), reason: q.reason }, targets: [a], summary: "Reviewed a change of character." };
+    const a = c.params.actorId;
+    const row = await resolveGrowthProposal(tx,{ ...q,worldId:c.w,branchId:c.b,actorId:a,turnSeq:n,
+      callerRole:"Author",explicitShowrunnerEdit:true,proposalId:c.params.proposalId });
+    return { after: { ...row, reason:q.reason }, targets: [a], summary: "Reviewed a change of character." };
   })),
   route("POST",actor+"/objections/:objectionId","owner",obj({ ...revision,disposition: oneOf(["kept","ask","revise"]) }),
     (c,q) => commit(c,q,"objection",async ({ tx }) => {
-      const row = one(await tx`update rpe_v5.rpe_cast_objection set disposition=${q.disposition} where branch_id=${c.b}
-        and actor_id=${c.params.actorId} and objection_id=${c.params.objectionId} and disposition='pending' returning *`);
-      return { after: wire(row), targets: [c.params.actorId], summary: "Resolved an objection." };
+      const row = await resolveCastObjection(tx,{ worldId:c.w,branchId:c.b,actorId:c.params.actorId,
+        callerRole:"Author",objectionId:c.params.objectionId,disposition:q.disposition });
+      return { after: { ...row }, targets: [c.params.actorId], summary: "Resolved an objection." };
     })),
   route("GET",branch+"/epistemics/inspect","owner",obj({ receiptId: opt(id),turnSeq: opt(seq),beatIndex: opt(seq) }),
     async ({ sql,w,b },q) => {

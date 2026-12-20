@@ -111,6 +111,7 @@ export interface SearchAsk {
   branchScope?: "current" | "all";
   queryEmbedding?: Embedding;
   limit?: number;
+  cursor?: string;
   lens?: "omniscient" | "spoiler_safe" | "character";
   characterSeatId?: string;
 }
@@ -178,7 +179,10 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
     viewer(s, "omniscient");
     invalid("Choose the omniscient lens for horizons.");
   }
-  const limit = pageSize(q.limit, 50), k = limit * 4;
+  // The candidate pool and ranks must not change when the caller resizes a page.
+  const limit = pageSize(q.limit, 50), k = 200;
+  const cursor = q.cursor?.match(/^(\d+(?:\.\d+)?(?:e[-+]?\d+)?)\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/);
+  if (q.cursor != null && (!cursor || !Number.isFinite(Number(cursor[1])))) invalid("Invalid search cursor.");
   const term = q.query.trim(), all = q.branchScope === "all";
   const e = q.queryEmbedding;
   const table = e && partition(e);
@@ -260,8 +264,8 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
       union all select chunk_id,pos,'coordinates' from coordinates
       union all select chunk_id,pos,'causal_graph' from graph
     ), fused as (
-      select chunk_id,sum(1.0::float8/(60+pos)) score,jsonb_object_agg(mode,pos) ranks
-      from votes group by chunk_id order by score desc,chunk_id limit ${limit}
+      select chunk_id,sum(1.0::float8/(60+pos) order by mode) score,jsonb_object_agg(mode,pos) ranks
+      from votes group by chunk_id
     )
     select chunk_id as "chunkId",c.source_kind as "sourceKind",c.source_id as "sourceId",
       left(c.title_or_handle,128) as "titleOrHandle",left(c.body_text,640) as "bodyText",
@@ -273,6 +277,10 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         order by r.receipt_id limit 2) as "receiptDiffs",` : sql``}
       f.score,f.ranks,coalesce(g.receipts[1:16],'{}') as "receiptIds",coalesce(g.witnesses[1:16],'{}') as "witnessIds"
     from fused f join rpe_v5.rpe_search_chunk c using(chunk_id) left join graph g using(chunk_id)
-    order by f.score desc,chunk_id limit ${limit}`;
-  return { items, modalitiesUsed };
+    ${cursor ? sql`where f.score<${Number(cursor[1])}::float8 or
+      (f.score=${Number(cursor[1])}::float8 and f.chunk_id>${cursor[2]}::uuid)` : sql``}
+    order by f.score desc,chunk_id limit ${limit + 1}`;
+  const last = items[limit - 1];
+  const nextCursor = items.length > limit ? last.score + "/" + last.chunkId : null;
+  return { items: items.slice(0, limit), modalitiesUsed, nextCursor };
 }

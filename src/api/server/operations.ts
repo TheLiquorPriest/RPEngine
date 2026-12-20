@@ -15,6 +15,7 @@ export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
   autocompleteMacros?: RpeV5Operation;
   search?: RpeV5Operation;
+  embedQuery?: Context["embedQuery"];
   simulateActivation?: RpeV5Operation;
   // Keys are the canonical METHOD /api/v1/.../:param templates. All checks run before a service is called.
   operations?: Readonly<Record<string, RpeV5Operation>>;
@@ -28,7 +29,8 @@ function declare(plane: "worker-actor" | "worker-terminal") {
     memoryBudgetMiB: 128, timeoutMs: 30000, maxInputBytes: 256 * 1024,
     async fn(ctx, { db, path, method, params, viewer, w, b, input, session }) {
       const route = routes.find(r => r.path === path && r.method === method) ?? missing();
-      if ("worker-" + route.plane !== plane) invalid();
+      const batch = plane === "worker-terminal" && route.path === world + "/macros/evaluate";
+      if (!batch && "worker-" + route.plane !== plane) invalid();
       await using sql = createPostgresPool(db, { max: 1 });
       return await route.run({ sql, params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
     },
@@ -78,7 +80,13 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   const { path, method, plane } = route;
   const input = route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
-  const c: Context = { sql: daemon.pg.sql, w, b, viewer, params, signal };
+  const c: Context = { sql: daemon.pg.sql, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
+    embedQuery: services.embedQuery,
+    macroBatch: ask => supervisor.dispatch(apiTerminal, {
+      db: daemon.pg.connectionUrl, path: world + "/macros/evaluate", method: "POST", params, input: { ...ask },
+      w, b, viewer: { ...viewer },
+    }, { signal }),
+  };
   const hook = services.operations?.[method + " /api/v1" + path] ??
     (path.endsWith("/macros/evaluate") ? services.evaluateMacros : path.endsWith("/macros/autocomplete") ? services.autocompleteMacros :
       path.endsWith("/search") ? services.search : path.endsWith("/simulate-activation") ? services.simulateActivation : undefined);

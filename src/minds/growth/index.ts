@@ -20,7 +20,12 @@ type Proposal = Tier3GrowthProposal & Evidence & {
 function proposal(row: Record<string, any>): Proposal {
   // The TEXT justification holds the structured rationale. The UUID[] column
   // is exclusively for causal receipt IDs, never memory IDs.
-  const evidence: Evidence & { decisionReason?: string } = JSON.parse(row.justification);
+  let evidence: Evidence & { decisionReason?: string };
+  try { evidence = JSON.parse(row.justification); }
+  catch { evidence = { justification: row.justification, supportingMemoryIds: [] }; }
+  if (!Array.isArray(evidence?.supportingMemoryIds) || typeof evidence.justification !== "string") {
+    evidence = { justification: row.justification, supportingMemoryIds: [] };
+  }
   return {
     ...evidence, proposalId: row.proposal_id, actorId: row.actor_id, field: row.target_pillar,
     proposedText: row.proposed_text, proposedAtTurnSeq: Number(row.turn_seq),
@@ -78,7 +83,8 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
     const [row] = await tx`UPDATE rpe_v5.rpe_growth_proposal
       SET status = ${decision === "strike" ? "struck" : decision === "edit" ? "edited" : "accepted"},
         resolved_text = CASE WHEN ${decision === "strike"} THEN NULL ELSE coalesce(${editedText ?? null}, proposed_text) END,
-        resolved_at = ${turnSeq}, justification = (justification::jsonb || ${tx.json({ decisionReason: reason })}::jsonb)::text
+        resolved_at = ${turnSeq}, justification = ((case when justification is json object
+          then justification::jsonb else jsonb_build_object('justification', justification, 'supportingMemoryIds', '[]'::jsonb) end) || ${tx.json({ decisionReason: reason })}::jsonb)::text
       WHERE world_id = ${worldId} AND branch_id = ${branchId} AND actor_id = ${actorId}
         AND proposal_id = ${proposalId} AND turn_seq <= ${turnSeq} AND status = 'pending' RETURNING *`;
     if (!row) throw new RangeError("No matching pending proposal");
@@ -92,8 +98,9 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
       const patch = tx.json({ summary: resolvedText, updatedAtTurnSeq: turnSeq });
       change = tx`jsonb_set(payload_jsonb, ARRAY['standingGraph', ${targetEntityId}::text],
         (payload_jsonb->'standingGraph'->${targetEntityId}::text) || ${patch}::jsonb)`;
-    } else if (field === "voice_shift") {
-      change = tx`jsonb_set(payload_jsonb, '{voiceFingerprint}', to_jsonb(${resolvedText}::text))`;
+    } else if (field === "voice_shift" || row.target_pillar === "ideal") {
+      const key = field === "voice_shift" ? "voiceFingerprint" : "ideal";
+      change = tx`jsonb_set(payload_jsonb, ARRAY[${key}::text], to_jsonb(${resolvedText}::text))`;
     } else {
       const pillar = { conviction: "coreConvictions", trauma: "scarsAndTraumas", reflex: "instinctiveReflexes" }[field];
       change = tx`jsonb_set(payload_jsonb, ARRAY[${pillar}::text],

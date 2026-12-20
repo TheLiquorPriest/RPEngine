@@ -4,6 +4,8 @@ import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, sove
   swipeModeSchema, turnWorkflowKindSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
 import { ancestry, branch, branchKey, commit, conflict, empty, head, id, invalid, key, label, missing, one,
   page, revision, route, seq, shortId, slice, wire, world, type Context, type Route } from "../server/wire";
+import { parseFiveChannelInput, sanitizeProseAndExtractSpeakers, type CastSpeaker, type SpeakerSpan } from "../../pipeline/prose";
+import { revisions } from "../server/entities";
 import { clearBranch, resolveRehearsal, truncate, writeTake } from "../server/history";
 
 const worldFields = { surfaceVoice: opt(worldSurfaceVoiceSchema), defaultSovereignty: opt(sovereigntyProfileSchema) };
@@ -54,37 +56,63 @@ async function fork(c: Context, q: Static<typeof forkAsk> | Static<typeof rehear
   });
 }
 
-// CORE §6.2. Parse raw composer text only when the shell hasn't supplied structured channels.
-// An unfinished private marker consumes the remaining input, so no fragment can become a public beat.
-function parseChannels(raw: string) {
-  const out: Partial<Record<keyof Static<typeof fiveChannelInputSchema>,string>> = {};
-  const append = (field: keyof typeof out,text: string) => {
-    if (text.trim()) out[field] = [out[field],text.trim()].filter(Boolean).join(" ");
-  };
-  const marks = /\*\*|\[|\(\(\(OOC:|"/gi;
-  let start = 0;
-  for (let token; (token = marks.exec(raw));) {
-    append("action",raw.slice(start,token.index));
-    const kind = token[0] === "**" ? "thought" : token[0] === "[" ? "proseGuidance" : token[0] === '"' ? "speech" : "ooc";
-    const end = { thought:"**",proseGuidance:"]",speech:'"',ooc:")))" }[kind];
-    const stop = raw.indexOf(end,marks.lastIndex);
-    append(kind,raw.slice(marks.lastIndex,stop < 0 ? raw.length : stop));
-    if (stop === -1) return out;
-    start = marks.lastIndex = stop + end.length;
+async function speakers(c: Context, q: { realityId?: string }, text: string): Promise<CastSpeaker[]> {
+  if (!/[<"“]/.test(text)) return [];
+  const { sql, w, viewer } = c, h = await head(c,q), seat = viewer.seatId ?? "";
+  const rows = await sql`select entity_id,canonical_name,human_handle,speaker_color from (${revisions(sql,w,h)}) e
+    where kind='person' and not deleted and (${viewer.veilPolicy === "open"} or entity_id=${seat}
+      or state_json->>'public'='true' or state_json->'knownBySeatIds' ? ${seat})
+      and (strpos(${text},entity_id)>0 or strpos(${text},canonical_name)>0 or strpos(${text},human_handle)>0
+        or strpos(lower(${text}),lower(speaker_color))>0)
+    order by entity_id limit 201`;
+  if (rows.length > 200) invalid("Too many speakers in this passage.");
+  return rows.map(r => ({ entityId:r.entity_id,canonicalName:r.canonical_name,humanHandle:r.human_handle,speakerColor:r.speaker_color }));
+}
+
+function clean(text: string, cast: CastSpeaker[]) {
+  // Only explicit attribution is authoritative here. The cast was selected from
+  // matching input, which can also include a name used solely in private thought.
+  try { return sanitizeProseAndExtractSpeakers(text,cast,false); }
+  catch (e) {
+    if (e instanceof TypeError) invalid(e.message);
+    throw e;
   }
-  append("action",raw.slice(start));
-  return out;
 }
 
 async function submit(c: Context, q: Static<typeof send>) {
-  const raw = q.rawInput?.trim();
-  const channels = q.channels ?? parseChannels(raw ?? "");
-  const pure = q.oocMode === "pure_ruling" || q.workflowOverride === "ruling" ||
-    !!channels.ooc && !channels.speech && !channels.action && !channels.thought && !channels.proseGuidance && !q.oocMode;
-  if (pure && !(channels.ooc?.trim() || raw)) invalid("Enter a question or ruling.");
-  const visible = q.newestInputMode && q.newestInputMode !== "normal" ? [] : [channels.action,channels.speech];
-  const prose = [q.prefillPrefix, ...visible].filter((s): s is string => !!s?.trim());
-  if (!pure && !prose.length && !Object.values(channels).some(v => v.trim()) && !raw && !q.attachmentMediaHashes?.length) invalid();
+  const cast = await speakers(c,q,[q.rawInput,q.prefillPrefix,q.channels?.action,q.channels?.speech].join("\n"));
+  const input = clean(q.rawInput ?? "",cast), raw = input.proseLiteral;
+  const parsed = parseFiveChannelInput(raw,q.channels,q.workflowOverride === "ruling" ? "pure_ruling" : q.oocMode,q.newestInputMode);
+  const channels = { ...parsed.channels }, pure = parsed.oocMode === "pure_ruling";
+  if (pure && !(channels.ooc?.trim() || raw.trim())) invalid("Enter a question or ruling.");
+  const prose: { proseLiteral:string; speakerSpans:SpeakerSpan[] }[] = [];
+  if (q.prefillPrefix && !pure) {
+    const prefix = clean(q.prefillPrefix,cast);
+    if (prefix.proseLiteral.trim()) prose.push({ ...prefix,speakerSpans:[...prefix.speakerSpans] });
+  }
+  const spans = { speech:[] as SpeakerSpan[],action:[] as SpeakerSpan[] };
+  let cursor = 0;
+  for (const range of parsed.visibleRanges) {
+    while (input.speakerSpans[cursor]?.end <= range.start) cursor++;
+    for (let i = cursor; input.speakerSpans[i]?.start < range.end; i++) {
+      const span = input.speakerSpans[i], shift = range.channelStart - range.start;
+      spans[range.key].push({ ...span,start:Math.max(span.start,range.start)+shift,end:Math.min(span.end,range.end)+shift });
+    }
+  }
+  for (const kind of ["action","speech"] as const) {
+    if (q.channels?.[kind] != null) {
+      const result = clean(q.channels[kind],cast);
+      channels[kind] = result.proseLiteral;
+      spans[kind] = [...result.speakerSpans];
+    }
+    const proseLiteral = channels[kind], speakerSpans = spans[kind];
+    if (parsed.diegeticText && proseLiteral?.trim()) {
+      if (kind === "speech" && !speakerSpans.length)
+        speakerSpans.push({ start:0,end:proseLiteral.length,speakerEntityId:c.viewer.seatId ?? "owner" });
+      prose.push({ proseLiteral,speakerSpans });
+    }
+  }
+  if (!pure && !prose.length && !Object.values(channels).some(v => v.trim()) && !raw.trim() && !q.attachmentMediaHashes?.length) invalid();
   return commit(c, q, pure ? "ruling" : "send", async state => {
     const { tx, n, r, receiptId } = state, { w, b } = c, takeId = key(), now = Date.now();
     const workflow = pure ? "ruling" : q.workflowOverride ?? (channels.speech && !channels.action ? "line" : "scene");
@@ -109,8 +137,7 @@ async function submit(c: Context, q: Static<typeof send>) {
     const witnesses = place ? await tx`select entity_id from rpe_v5.rpe_kernel_head_ptr where branch_id=${b}
       and reality_id=${r} and kind='person' and place_id=${place} and not deleted and entity_id<>${seat}
       order by entity_id limit 200` : [];
-    const beats = pure ? [] : prose.map((proseLiteral, i) => ({ proseLiteral, beatIndex: i + 1, placeId:place,
-      speakerSpans: proseLiteral === channels.speech ? [{ start: 0, end: proseLiteral.length, speakerEntityId: seat }] : [] }));
+    const beats = prose.map((beat,i) => ({ ...beat,beatIndex:i+1,placeId:place }));
     await writeTake(c, state, { turn: n, takeId, mode: "initial", beats, clock, provenance: {
       seat, seatIds:[seat,...witnesses.map(w => w.entity_id)], newestInputMode: q.newestInputMode ?? "normal", pacingPolicy: q.pacingPolicy ?? "reply_first_stream_early",
       attachmentMediaHashes: q.attachmentMediaHashes ?? [], oocMode: pure ? "pure_ruling" : "turn_direction" } });
@@ -122,7 +149,8 @@ async function submit(c: Context, q: Static<typeof send>) {
         where world_id=${w} and branch_id=${b} and turn_seq=${n} and take_id=${takeId}`;
     }
     if (!pure) await tx`update rpe_v5.rpe_reality set clock_epoch_ms=${clock} where world_id=${w} and branch_id=${b} and reality_id=${r}`;
-    return { takeId, clock, place, before: { worldClockMs: state.clock }, after: { turnSeq: n, takeId, workflowKind: workflow,
+    const targets = [...new Set(beats.flatMap(beat => beat.speakerSpans.map(span => span.speakerEntityId)))];
+    return { takeId, clock, place, targets, before: { worldClockMs: state.clock }, after: { turnSeq: n, takeId, workflowKind: workflow,
       worldClockMs: clock, clockAdvanceMs: clock - state.clock, beats, ...(pure && { ruling: channels.ooc ?? raw }) },
       summary: pure ? "Recorded a ruling." : "Recorded a turn." };
   });
@@ -143,10 +171,12 @@ async function retell(c: Context, q: Edit, op: "edit" | "revise" | "swipe") {
   if (from > old.length) invalid();
   const mode = "mode" in q ? q.mode : "fromBeatIndex" in q && q.fromBeatIndex ? "partial_revise" : "historical_revise";
   const feedback = "mode" in q ? q.feedback : "instructions" in q ? q.instructions : undefined;
-  const replacement = "editedProse" in q ? q.editedProse : undefined;
+  const edited = "editedProse" in q && q.editedProse ? clean(q.editedProse,await speakers(c,q,q.editedProse)) : undefined;
+  const replacement = edited?.proseLiteral;
+  if (edited && !replacement?.trim()) invalid();
   const beats = old.slice(0, replacement ? from : undefined).map((v, i) => ({
     beatIndex: i + 1, proseLiteral: replacement && i + 1 === from ? replacement : v.prose_literal,
-    speakerSpans: replacement && i + 1 === from ? [] : v.speaker_spans, placeId: v.place_id, worldClockMs: v.world_clock_ms }));
+    speakerSpans: edited && i + 1 === from ? [...edited.speakerSpans] : v.speaker_spans, placeId: v.place_id, worldClockMs: v.world_clock_ms }));
   if ("previewOnly" in q && q.previewOnly) return { turnSeq: turn, fromBeatIndex: from, previous, beats, headSeq: h.n };
   return commit(c, { ...q, expectedHeadSeq: q.expectedHeadSeq ?? h.n }, op, async state => {
     const { tx } = state, takeId = key();
@@ -318,7 +348,7 @@ export const worlds: Route[] = [
         order by turn_seq limit 200 for update), indexed as (
         insert into rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,turn_seq,world_clock_ms,layer,source_kind,
           source_id,membrane_acl,body_text) select gen_random_uuid(),world_id,branch_id,reality_id,turn_seq,world_clock_ms,2,
-          'beat',take_id||':'||beat_index,'{"public":false}',prose_literal from pending join rpe_v5.rpe_chronicle_turn using(turn_seq)
+          'beat',take_id||':'||beat_index,'{"visibility":"secret"}',prose_literal from pending join rpe_v5.rpe_chronicle_turn using(turn_seq)
           join rpe_v5.rpe_chronicle_beat using(world_id,branch_id,turn_seq) where world_id=${c.w} and branch_id=${c.b}
           and take_id=active_take_id and reality_id=${r})
         update rpe_v5.rpe_chronicle_turn set phase_b1_status='settled',phase_b2_status='pending',situations=array_append(situations,'unplayed')

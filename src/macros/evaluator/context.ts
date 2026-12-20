@@ -18,6 +18,8 @@ export interface MacroEvalContext {
   readonly cacheZone?: CacheZoneRank;
   readonly surface: MacroSurface;
   readonly outputEncoding: OutputEncoding;
+  /** Retain navigation edges in a Wiki document. Unlabelled sections still transclude. */
+  readonly preserveWikiLinks?: boolean;
   readonly prngSeed: bigint;
   readonly maxDepth: 8;
   readonly maxWikiTransclusionDepth: 4;

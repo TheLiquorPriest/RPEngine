@@ -175,6 +175,7 @@ test("malformed, unknown, ambiguous and unclosed marks stay closed, even with re
   for (const [source, code] of [
     ['{{#secret known="Bob"}}sealed{{/secret}}', "ERR_SECRET_MARK_AMBIGUOUS"],
     ['{{#secret known="Missing"}}sealed{{/secret}}', "ERR_SECRET_MARK_MALFORMED"],
+    ['{{#secret known="A" known="B"}}sealed{{/secret}}', "ERR_SECRET_MARK_MALFORMED"],
     ['{{#secret known=A}}sealed{{/secret}}', "ERR_SECRET_MARK_MALFORMED"],
     ['{{#secret known = "A"}}sealed{{/secret}}', "ERR_SECRET_MARK_MALFORMED"],
     ['{{#secret known="A,"}}sealed{{/secret}}', "ERR_SECRET_MARK_MALFORMED"],
@@ -301,6 +302,12 @@ test("xoshiro128** matches the state vector, carries a take and varies on reseed
   expect(new Set(draws.map(d => d[0])).size).toBe(1);
   expect(new Set(draws.map(d => d[1])).size).toBeGreaterThan(1);
   expect(draws.every(([, , n]) => Number(n) >= 5 && Number(n) <= 15)).toBeTrue();
+  const calls = '{{pick("red, blue", "green")}}:{{random("x","y")}}:{{roll("2d6+3")}}';
+  expect(render(calls).resolvedText).toMatch(/^(red, blue|green):[xy]:([5-9]|1[0-5])$/);
+  expect(render(calls).resolvedText).toBe(render(calls).resolvedText);
+  for (const bad of ['roll("2d6junk")', 'random("a",)', 'pick()', 'pick("one"']) {
+    expect(codes(render("{{" + bad + "}}"))).toContain("ERR_MACRO_SYNTAX");
+  }
   expect(codes(render("{{roll::99999999d6}}"))).toContain("ERR_MACRO_AST_LIMIT");
 });
 

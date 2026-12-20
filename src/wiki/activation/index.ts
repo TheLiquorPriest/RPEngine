@@ -3,7 +3,7 @@
 import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import type { CanonActivationRule as Rule } from "../../kernel/types";
 import { revisions, visibleDoc, visibleText } from "../compiler/articles";
-import { linksOf, render, type MacroEvaluator } from "../compiler/markup";
+import { linksOf, renderer, type MacroEvaluator } from "../compiler/markup";
 import { collectionView } from "../modules";
 import { hybridSearch, type Embedding } from "../search";
 import {
@@ -56,6 +56,7 @@ export interface ActiveArticle {
   trigger: Trigger;
   promptSlot: Rule["promptSlot"];
   cacheZone: PromptCacheZone;
+  public: boolean;
   estimatedTokens: number;
   depth: number;
 }
@@ -155,23 +156,24 @@ async function select(sql: Db, s: WikiScope, beat: BeatAsk, rows: Candidate[], s
             and r.receipt_id=any(${ids}::uuid[]) and r.superseded_by_receipt_id is null
         ) select receipt_id,${visibleText(sql, v)} body from docs where ${visibleDoc(sql, v)} limit 200`;
       if (bodies.length !== ids.length) throw new HeadSeqConflictError();
+      const render = await renderer(sql, s, v, beat.turnSeq, bodies.map(row => row.body), beat.macroEvaluator);
       for (const row of bodies) {
         const c = byId.get(row.receipt_id)!;
-        c.body = render(s, v, c.slug, beat.turnSeq, row.body, beat.macroEvaluator);
+        c.body = render(c.slug, row.body).resolvedText;
       }
     }
     for (const [c, trigger] of candidates) {
       const promptSlot = c.rule.promptSlot;
       chosen.set(c.slug, {
         slug: c.slug, title: c.title, markdown: c.body, trigger, depth, promptSlot,
-        cacheZone: promptCacheZone(promptSlot), estimatedTokens: estimatedTokens(c.body)
+        public: c.rule.audienceLayers.includes("public_cast"), cacheZone: promptCacheZone(promptSlot), estimatedTokens: estimatedTokens(c.body)
       });
     }
   }
   return [...chosen.values()];
 }
 
-async function run(sql: Db, s: WikiScope, beat: BeatAsk, persist: boolean) {
+async function run(sql: Db, s: WikiScope, beat: BeatAsk, persist: boolean, allAudiences = false) {
   const v = viewer(s), seat = v.seat || "owner";
   const audience = !v.omniscient ? "public_cast" : beat.audience ?? "company";
   const rows: Candidate[] = [], excluded: string[] = [];
@@ -193,7 +195,8 @@ async function run(sql: Db, s: WikiScope, beat: BeatAsk, persist: boolean) {
         from latest a left join collections c on c.collection_id=a.doc->>'collectionId'
         where coalesce(c.enabled,true) and not (doc->>'deleted')::boolean
       ), catalog as (
-        select *, (${visibleDoc(sql, v)} and rule->'audienceLayers' ? ${audience}) permitted
+        select *, (${visibleDoc(sql, v)} and (${v.omniscient && allAudiences}
+          or rule->'audienceLayers' ? ${audience})) permitted
         from rules order by slug limit 200
       )
       select a.slug,permitted,case when permitted then doc->>'title' end title,
@@ -242,8 +245,8 @@ async function run(sql: Db, s: WikiScope, beat: BeatAsk, persist: boolean) {
   };
 }
 
-export function simulateBeatActivation(sql: Db, s: WikiScope, beat: BeatAsk) {
-  return run(sql, s, beat, false);
+export function simulateBeatActivation(sql: Db, s: WikiScope, beat: BeatAsk & { allAudiences?: boolean }) {
+  return run(sql, s, beat, false, beat.allAudiences);
 }
 export function activateBeatCanon(sql: Db, s: WikiScope, beat: BeatAsk) {
   requireOwner(s, true);

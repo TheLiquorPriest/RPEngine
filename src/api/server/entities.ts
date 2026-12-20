@@ -119,7 +119,10 @@ export async function save(c: Context, q: Edit, kind?: string) {
       update rpe_v5.rpe_kernel_head_ptr set place_id=${place ?? null} where branch_id=${b} and reality_id=${r}
         and parent_entity_id in (select id from children)`;
     if (type === "person" && !deleted) await tx`insert into rpe_v5.rpe_cast_tier3_self
-      (branch_id,actor_id,seat_tier,payload_jsonb,updated_at_turn_seq) values (${b},${entityId},'extra',${tx.json(state.tier3 ?? {})},${n})
+      (branch_id,actor_id,seat_tier,payload_jsonb,updated_at_turn_seq) values (${b},${entityId},'extra',${tx.json({
+        voiceFingerprint: "", coreConvictions: [], scarsAndTraumas: [], instinctiveReflexes: [],
+        originLensIds: [], standingGraph: {}, ...state.tier3,
+      })},${n})
       on conflict do nothing`;
     return { after: { ...wire(row), state, ...(type === "place" && { placeId: entityId }) },
       before: old, targets: [entityId], place, summary: deleted ? "Retracted a record." : "Saved a record." };

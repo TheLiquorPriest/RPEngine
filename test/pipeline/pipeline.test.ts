@@ -132,6 +132,13 @@ test("A.1 keeps Channel 1 private and pure OOC is a ruling even with a contrary 
   const parsed = parseFiveChannelInput('**"Not yet."** "Go!" moves [Close POV] (((OOC: faster)))');
   expect(parsed.thought).toEqual({ text: '"Not yet."', firewalledToPov: true });
   expect(parsed.oocMode).toBe("turn_direction");
+  for (const marker of ["**", "[", "(((OOC:"]) {
+    const unfinished = parseFiveChannelInput('moves ' + marker + 'aloud "also private"');
+    expect(inputForSeat(unfinished, "Ensemble")).toEqual({ story: "moves" });
+  }
+  const repeated = '**"Echo"** “Echo” "Again"';
+  expect(parseFiveChannelInput(repeated).visibleRanges.map(r => [repeated.slice(r.start, r.end),r.channelStart]))
+    .toEqual([["Echo",0],["Again",5]]);
   expect(parseFiveChannelInput("(((OOC)))").oocMode).toBe("pure_ruling");
   expect(inputForSeat(parsed,"Ensemble")).toEqual({ story: '"Go!" moves' });
   expect(inputForSeat(parsed,"Narrator",true).thought).toBe('"Not yet."');

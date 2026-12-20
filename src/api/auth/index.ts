@@ -35,7 +35,7 @@ export async function ownerKey(dataDir: string, initial?: string) {
 export function authorizeRequest(viewer: Viewer, access: Access, params: Params, input: Record<string, unknown>) {
   const player = viewer.principalKind === "seat_player";
   if (viewer.principalKind === "hud_companion" && access !== "hud" && access !== "session") denied();
-  if (player && (access === "owner" || access === "hud" || access === "open")) denied();
+  if (player && (access === "simulate" || access === "owner" || access === "hud" || access === "open")) denied();
   for (const field of ["worldId", "branchId"] as const) {
     if (viewer[field] && [params[field], input[field]].some(v => v !== undefined && v !== viewer[field])) denied();
   }
