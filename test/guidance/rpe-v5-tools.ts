@@ -1,4 +1,4 @@
-// Shipped surface for CORE-LOGIC-SPEC §§6.2, 7 and 11. Keep independent of the
+// Shipped surface for CORE-LOGIC-SPEC §§6.2, 7, 9 and 11. Keep independent of the
 // files on disk so deleting both a grant and a reference still fails the gate.
 export const RPE_V5_TOOL_NAMES = [
   "chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "recall", "canon_check",
@@ -25,6 +25,11 @@ export const BLUEPRINT_SKILLS = {
   vehicles: ["vehicles"],
   weather: ["weather"],
 } as const;
+
+export const CANONICAL_11_BLUEPRINT_IDS = [
+  "economy", "orgs", "castlife", "d20", "combat", "vehicles", "weather", "sheets",
+  "calendar-culture", "travel-tactics", "gear-rules",
+] as const;
 
 export const STUDIO_SKILLS = [
   "bootstrap", "rpe-bootstrap", "rpe-build", "rpe-characters", "rpe-files", "rpe-lore-import", "rpe-revise",
