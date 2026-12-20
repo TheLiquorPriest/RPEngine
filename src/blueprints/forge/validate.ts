@@ -19,8 +19,11 @@ export function lookupPath(source: unknown, path: string): unknown {
 export function bindValue(nodes: ViewNode[], target: string, value: unknown) {
   const parts = target.split("."), key = parts.pop()!;
   const parent = lookupPath(nodes,parts.join("."));
+  const dial = parent && typeof parent === "object" && "type" in parent && parent.type === "CycleDial"
+    && ["segments","currentPhaseLabel","nextThresholdLabel"].includes(key);
+  const strip = key === "label" && parts.at(-2) === "badges" && lookupPath(nodes,[...parts.slice(0,-2),"type"].join(".")) === "BadgeStrip";
   if (!parent || typeof parent !== "object" || !Object.hasOwn(parent,key) ||
-    !/^(?:value|delta|body|current|max|filled|vagueText|subtitle|note|summary|text|after|before)$/.test(key) &&
+    !dial && !strip && !/^(?:value|delta|body|current|max|filled|vagueText|subtitle|note|summary|text|after|before)$/.test(key) &&
     (parts.at(-1)!=="cells" && parts.at(-1)!=="metrics")) throw new TypeError("Invalid display binding");
   (parent as Record<string,unknown>)[key] = value;
 }
