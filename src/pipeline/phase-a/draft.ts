@@ -1,27 +1,34 @@
 // CORE §6.2, RPH §§2.2, 8.2. Each released prefix is observable in its own durable Pi commit.
 import type { Context } from "@earendil-works/chord/context";
-import type { Session, Tx } from "@earendil-works/pi-durable";
+import type { Session, Tx, JsonObject } from "@earendil-works/pi-durable";
 import { drainStage, mutateMuxArtifact, postChannelMessage, requireLocked, requireSignOff, MuxArtifactDocFamily,
-  type MuxArtifactAction, type MuxArtifactDoc } from "pi-multiplex";
-import { seatId, type Multiplex } from "rp-harness";
+  type MuxFamily, type MuxArtifactAction, type MuxArtifactDoc } from "pi-multiplex";
+import { seatId, type Multiplex, type SessionClient, type RoomClient } from "rp-harness";
 import type { PacingPolicy, ReplyDraftPart, TurnWorkflowKind } from "../../kernel/types";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { problem, type Beat, type TakeRef } from "./store";
 
 export interface DraftHost {
-  session: Pick<Session, "commit" | "snapshot">;
+  session: Partial<Pick<Session,"commit">> & {
+    snapshot<T extends JsonObject>(token: MuxFamily<T>, key: string, ctx: Context): Promise<Readonly<T> | undefined>;
+  };
   context: Context;
-  multiplex: Pick<Multiplex, "id" | "bind">;
+  multiplex: Pick<Multiplex, "id"> & Partial<Pick<Multiplex,"bind">>;
   author: string;
   clerk: string;
   keeper: string;
   company: string;
+  narrator?: string;
+  rph?: { client: SessionClient; room: RoomClient };
+  checkProse?: (prose: string) => Promise<void>;
   editor?: (part: ReplyDraftPart) => Promise<string>;
   onRelease?: (part: ReplyDraftPart, artifact: MuxArtifactDoc) => void | Promise<void>;
 }
 export function onSession<T>(host: DraftHost, work: (tx: Tx) => Promise<T>) {
+  const { bind } = host.multiplex;
+  if (!host.session.commit || !bind) throw problem("seat_forbidden",403);
   return host.session.commit(async tx => {
-    await host.multiplex.bind(tx, host.context);
+    await bind(tx, host.context);
     return work(tx);
   }, host.context);
 }
@@ -29,10 +36,11 @@ export function onSession<T>(host: DraftHost, work: (tx: Tx) => Promise<T>) {
 type Action<A = MuxArtifactAction> = A extends MuxArtifactAction ? Omit<A, "artifactId" | "expectedRevision"> : never;
 export function artifactWriter(host: DraftHost, artifactId: string, revision = 0) {
   return async (action: Action) => {
-    const result = await onSession(host, tx => mutateMuxArtifact(tx, { ...action, artifactId, expectedRevision: revision }));
-    if (!result.ok) throw Object.assign(problem(result.error, 409), { artifactId, result });
+    const input = { ...action, artifactId, expectedRevision: revision };
+    const result = host.rph ? await host.rph.client.mutateArtifact(input) : await onSession(host, tx => mutateMuxArtifact(tx,input));
+    if (!result.ok || !result.artifact) throw Object.assign(problem("error" in result && result.error || "invalid_artifact", 409), { artifactId, result });
     revision = result.artifact.revision;
-    return result;
+    return { ...result, artifact: result.artifact };
   };
 }
 
@@ -78,7 +86,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   const cast = opts.cast ?? [];
   const clean = (s: string) => sanitizeProseAndExtractSpeakers(s, cast);
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
-    membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
+    membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
   const early = opts.pacing !== "full_table_before_release";
   const names = new Set(parts.map(p => p.partName));
@@ -88,8 +96,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     if (!partName.trim() || names.has(partName)) throw problem("duplicate_part");
     if (prior && prior.partOrder[parts.length] && prior.partOrder[parts.length] !== partName)
       throw problem("head_seq_conflict",409);
-    if ((opts.workflow === "scene" && parts.length >= 2) ||
-      (opts.workflow === "line" && (parts.length || authorSeatId !== opts.lineSeat))) throw problem("invalid_workflow");
+    if (opts.workflow === "line" && (parts.length || authorSeatId !== opts.lineSeat)) throw problem("invalid_workflow");
     names.add(partName);
     const prefix = !parts.length && opts.prefix ? clean(opts.prefix).proseLiteral : "";
     let literal = clean(prefix + beat.prose);
@@ -110,6 +117,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
           speakerSpans: literal.speakerSpans };
       }
     }
+    await host.checkProse?.(part.prose);
     if (opts.workflow === "line" && !await opts.verifyLine?.(part.prose)) throw problem("line_review_required");
     result.push({ ...beat, ...literal, prose: part.prose, beatId: beatIds[0], partRevision: part.revision });
     parts.push(part);
@@ -132,14 +140,25 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
 
 export async function stageSettlement(host: DraftHost, ref: TakeRef) {
   const { worldId,branchId,turnSeq,takeId } = ref;
+  const stages = [["post_release_b1", host.clerk], ["post_release_b2", host.keeper]] as const;
+  if (host.rph) {
+    for (const [stage, to] of stages) await host.rph.room.postMessage({ actorId: host.author, to,
+      delivery: "staged", stage, text: JSON.stringify({ worldId,branchId,turnSeq,takeId }) });
+    return;
+  }
   await onSession(host, async tx => {
-    for (const [stage, recipient] of [["post_release_b1", host.clerk], ["post_release_b2", host.keeper]]) {
+    for (const [stage, recipient] of stages) {
       await postChannelMessage(tx, { channelId: host.company, fromSeatId: host.author,
         toSeatIds: [recipient], delivery: "staged", stage, payload: { worldId,branchId,turnSeq,takeId } });
     }
   });
 }
 
-export function drainSettlement(host: DraftHost, stage: "post_release_b1" | "post_release_b2") {
-  return onSession(host, tx => drainStage(tx, { stage, seatIds: [stage === "post_release_b1" ? host.clerk : host.keeper] }));
+export async function drainSettlement(host: DraftHost, stage: "post_release_b1" | "post_release_b2") {
+  const seatIds = [stage === "post_release_b1" ? host.clerk : host.keeper];
+  if (host.rph) {
+    const batch = await host.rph.client.drainStage({ stage,seatIds });
+    return batch.map(m => ({ ...m, payload: typeof m.payload === "string" ? JSON.parse(m.payload) as unknown : m.payload }));
+  }
+  return await onSession(host,tx => drainStage(tx,{ stage,seatIds }));
 }

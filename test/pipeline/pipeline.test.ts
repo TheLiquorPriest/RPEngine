@@ -4,18 +4,27 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession } from "@earendil-works/pi-durable";
 import { bindLineage, createChannel, initSessionLineage, MuxArtifactDocFamily, MuxArtifactPartDocFamily,
   MuxSeatsDocToken, registerSeat } from "pi-multiplex";
-import { openPostgresStorage } from "rp-harness";
+import { openPostgresStorage, parseYaml } from "rp-harness";
 import { openV5TestDb } from "../helpers/pg-v5";
 import { KernelSupervisor } from "../../src/supervisor";
-import type { TurnSituation } from "../../src/kernel/types";
-import { runPhaseA0Barrier, runPhaseA1Turn, drainSettlement, runPhaseB1Settlement, runPhaseB2Consolidation,
-  parseFiveChannelInput, inputForSeat, sanitizeProseAndExtractSpeakers, compileSeatPrompt, type SeatPrompt,
-  runAcpPersonaIsolationProbe, assertAcpSeatAllowed, assertSeatRoomAllowed,
-  assertSeatToolAllowed, assertSeatLayerAllowed, SEAT_EPISTEMIC_MATRIX,
-  dispatchTurnSituation, registerPipelineReads, readChronicleWindow, readTurnForensics, compareTakes, selectTake,
+import { RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES } from "../guidance/rpe-v5-tools";
+import { getTier3Self, upsertTier3Self, upsertTier1Slot } from "../../src/minds/tiers";
+import { proposeTier3Growth, raiseCastObjection } from "../../src/minds/growth";
+import { commitKernelMutation, type EntityState } from "../../src/kernel/cow";
+import { upsertWikiArticle } from "../../src/wiki/compiler";
+import { receipt } from "../../src/pipeline/phase-a/store";
+import type { SeatRole, TurnSituation } from "../../src/kernel/types";
+import { runPhaseA0Barrier, runPhaseA1Turn, drainSettlement, recoverPhaseA1Turn,
+  type TurnInput, type TurnHost, type Beat } from "../../src/pipeline/phase-a";
+import { runPhaseB1Settlement } from "../../src/pipeline/phase-b1";
+import { runPhaseB2Consolidation } from "../../src/pipeline/phase-b2";
+import { parseFiveChannelInput, inputForSeat, sanitizeProseAndExtractSpeakers } from "../../src/pipeline/prose";
+import { compileSeatPrompt, type SeatPrompt } from "../../src/pipeline/zones";
+import { runAcpPersonaIsolationProbe, assertAcpSeatAllowed, assertSeatRoomAllowed,
+  assertSeatToolAllowed, assertSeatLayerAllowed, SEAT_EPISTEMIC_MATRIX } from "../../src/pipeline/seats";
+import { dispatchTurnSituation, registerPipelineReads, readChronicleWindow, readTurnForensics, compareTakes, selectTake,
   starTake, pruneUnstarredTakes, reviseTurn, swipeTurn, runUnplayedCatchup, deleteTurnFromSeq,
-  recoverTurn, recordInterruptedTurn, recoverPhaseA1Turn, type SituationAction, type TurnInput,
-  type TurnHost, type Beat } from "../../src/pipeline";
+  recoverTurn, recordInterruptedTurn, type SituationAction } from "../../src/pipeline/situations";
 
 const branch = { worldId: "isles", branchId: "east" };
 const start = { ...branch, expectedHeadSeq: 0 };
@@ -73,7 +82,7 @@ test("production releases edited parts before later play, records media and fric
     expect((await session.snapshot(MuxArtifactDocFamily, plan.outlineId!, host.context))?.locked).toBe(true);
     yield { ...narrator("Reed: \"Listen.\""), mode: "campfire" };
     order.push("last played");
-    yield { ...narrator("Wind.", "wind"), witnesses: [{ actorId: "reed", clarity: "muffled", perceivedText: "Wind" }] };
+    yield { ...narrator("Wind. [[pier#bell|Bell]]", "wind"), entityIds: ["reed"], witnesses: [{ actorId: "reed", clarity: "muffled", perceivedText: "Wind" }] };
   }, editor: async part => part.prose.replace("Listen", "Hush"),
   async onRelease(part, doc) {
     order.push(part.partName);
@@ -93,14 +102,19 @@ test("production releases edited parts before later play, records media and fric
   expect(b1).toMatchObject({ status: "settled", ticks: 1, articles: 1 });
   expect(b1.elapsedMs).toBeLessThan(500);
   expect((await runPhaseB1Settlement(sql, turn)).ticks).toBe(0);
-  expect((await sql`SELECT to_slug,section_anchor FROM rpe_v5.rpe_wiki_backlink`)[0])
+  expect((await sql`SELECT to_slug,section_anchor FROM rpe_v5.rpe_wiki_backlink WHERE from_slug LIKE 'receipt:%' LIMIT 1`)[0])
     .toMatchObject({ to_slug: "pier", section_anchor: "bell" });
+  expect((await sql`SELECT updated_at::int AS stamp FROM rpe_v5.rpe_wiki_article WHERE slug='reed' LIMIT 1`)[0].stamp).toBe(0);
   expect(await drainSettlement(host,"post_release_b2")).toHaveLength(1);
   const hooks: string[] = [];
   const b2 = await runPhaseB2Consolidation(sql, turn, {
-    reflect: async rows => { hooks.push(rows[0].perceivedText); },
+    reflect: async rows => { hooks.push(rows[0].perceivedText);
+      return [{ sensoryId: rows[0].sensoryId, subjectiveText: "A gust, perhaps." }]; },
     embed: async rows => { hooks.push(String(rows.length)); },
   });
+  const [memory] = await sql`SELECT * FROM rpe_v5.rpe_cast_tier2_memory WHERE actor_id='reed' LIMIT 1`;
+  expect(memory.subjective_text).toBe("A gust, perhaps.");
+  expect(memory.provenance).toMatchObject({ sourceReceiptIds: memory.source_receipt_ids, confidence: "suspects" });
   expect(hooks).toEqual(["Wind", "2"]);
   expect(b2).toMatchObject({ indexed: 2, sensory: 1, status: "settled" });
   expect((await sql`SELECT body_text FROM rpe_v5.rpe_search_chunk WHERE body_text LIKE 'Reed%'`)[0].body_text).toContain("Hush");
@@ -122,6 +136,11 @@ test("prior B1 drains, adjacency, actor and inspected entity settle selectively 
   console.log("A.0 SQL ms", barrier.intersectionMs, "total ms", barrier.elapsedMs);
   expect(barrier).toMatchObject({ promises: 2, sensory: 2 });
   expect(barrier.intersectionMs).toBeLessThan(5);
+  const [stored] = await sql`SELECT m.source_receipt_ids,m.provenance,i.source_receipt_id FROM rpe_v5.rpe_cast_tier2_memory m
+    JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.actor_id=m.actor_id AND i.branch_id=m.branch_id
+    WHERE m.actor_id='reed' LIMIT 1`;
+  expect(stored.source_receipt_ids).toEqual([stored.source_receipt_id]);
+  expect(stored.provenance.sourceReceiptIds).toEqual(stored.source_receipt_ids);
   expect((await sql`SELECT actor_id FROM rpe_v5.rpe_cast_sensory_inbox WHERE encoding_state='heard_waiting'`)
     .map(r => r.actor_id)).toEqual(["fin"]);
   expect(await runPhaseB2Consolidation(sql, first)).toMatchObject({ promises: 1, sensory: 1 });
@@ -184,13 +203,13 @@ test("clean Markdown, semantic color offsets and four monotonic prompt zones wit
 test("16 role ceilings and the three ACP cases fail closed", async () => {
   expect(Object.keys(SEAT_EPISTEMIC_MATRIX)).toHaveLength(16);
   for (const role of ["character","ensemble","understudy"] as const) {
-    for (const tool of ["world_graph_query","epistemic_query","mcp:mail","desk"]) {
+    for (const tool of ["world_graph_query","epistemic_query","mcp:mail","desk_read"]) {
       expect(() => assertSeatToolAllowed(role,tool,{ actorId: "reed", who: "reed", member: true,
         targetActorId: "jay", understudy: "free" })).toThrow("membrane_forbidden");
     }
     expect(() => assertSeatLayerAllowed(role,4)).toThrow("membrane_forbidden");
   }
-  assertSeatToolAllowed("character:reed","desk",{ targetActorId: "reed" });
+  assertSeatToolAllowed("character:reed","desk_read",{ targetActorId: "reed" });
   expect(() => assertSeatRoomAllowed("character:reed","knot",{ member:false })).toThrow("membrane_forbidden");
   expect(() => assertSeatLayerAllowed("Narrator",3)).toThrow("membrane_forbidden");
   assertSeatLayerAllowed("Narrator",3,{ briefed:true });
@@ -199,7 +218,7 @@ test("16 role ceilings and the three ACP cases fail closed", async () => {
   const id = { connectionId: "alpha",harnessVersion: "1",modelId: "writer" };
   const probe = async (intro = "Aye.", offer = "No. Double it.", mode = 0o700) =>
     runAcpPersonaIsolationProbe(async test => ({ text: test === "persona" ? intro : test === "lowball" ? offer : "Here.",
-      speaker: "Reed", jail: { mode,entries: [],transport: "unix",tools: ["pov_actor"] },
+      speaker: "Reed", jail: { mode,entries: [],transport: "unix",tools: ["pov_actor.move", "cast_objection", "desk_read"] },
       provenance: Object.freeze({ provider: "acp/Example",model: id.modelId,effort: "high",timestamp: 1800000000000 }) }),id);
   expect((await probe()).provenance).toMatch(/^Reed · ACP\/Example · writer · high · \d\d\/\d\d\/\d{4}, \d+:\d\d [AP]M$/);
   assertAcpSeatAllowed("Narrator",id,true);
@@ -351,7 +370,7 @@ test("all 20 situation transitions use the same branch and enforce player and gr
   const [proposal] = await sql`INSERT INTO rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,turn_seq,
     target_pillar,proposed_text,justification) VALUES(gen_random_uuid(),'isles','east','reed',10,'conviction','Trust','Evidence')
     RETURNING proposal_id`;
-  const accept = { ...branch,decision:"accept" as const,proposalId:proposal.proposal_id };
+  const accept = { ...branch,actorId:"reed",decision:"accept" as const,proposalId:proposal.proposal_id };
   await expect(dispatch({ situation:"growth",input:accept })).rejects.toThrow("seat_forbidden");
   expect(await dispatch({ situation:"growth",input:{ ...accept,decidedBy:"Author" } })).toBe("accepted");
   expect((await sql`SELECT payload_jsonb FROM rpe_v5.rpe_cast_tier3_self`)[0].payload_jsonb.coreConvictions).toEqual(["Trust"]);
@@ -415,7 +434,7 @@ test("faults roll back only B1 and never undo released prose", async () => {
   await expect(runPhaseB2Consolidation(sql,released,{ embed:async () => { throw new Error("offline"); } })).rejects.toThrow("offline");
   expect((await readChronicleWindow(sql,branch)).items[0].phaseB2Status).toBe("faulted");
   expect((await runPhaseB2Consolidation(sql,released)).status).toBe("settled");
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_search_chunk`).toHaveLength(1);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_search_chunk WHERE source_kind='beat' LIMIT 2`).toHaveLength(1);
 });
 
 test("Continue From Here finishes the very same partially released artifact without replaying a table", async () => {
@@ -527,4 +546,156 @@ test("per-seat prompt receipts survive to the next turn and measure warm Chronic
   expect(report.calls[0].breakdown).toHaveLength(4);
   expect(t1-t0).toBeLessThan(15);
   expect(t2-t1).toBeLessThan(15);
+});
+
+test("every shipped seat grants exactly its own tools from the canonical 34", async () => {
+  const roles = Object.keys(SEAT_EPISTEMIC_MATRIX) as SeatRole[];
+  const names = [...RPE_V5_TOOL_NAMES, ...RPH_BUILTIN_TOOL_NAMES];
+  const found = new Set<SeatRole>();
+  for await (const path of new Bun.Glob("*/tools.yml").scan("guidance/.agents")) {
+    const role = roles.find(r => (r === "Principal Character" ? "character" : r.toLowerCase().replaceAll(" ","-"))
+      === path.split("/")[0])!;
+    const { tools, restrictions } = parseYaml(await Bun.file("guidance/.agents/" + path).text()) as
+      { tools: string[]; restrictions?: { bp_invoke?: { audience?: string } } };
+    found.add(role);
+    expect([...SEAT_EPISTEMIC_MATRIX[role].tools].sort()).toEqual(tools.toSorted());
+    for (const tool of names) {
+      const check = () => assertSeatToolAllowed(role,tool,{ actorId: "reed", who: "reed", targetActorId: "reed",
+        present: true, member: true, scene: true, briefed: true, veilOpen: true, assigned: true, ownerApproved: true,
+        understudy: "free", workflow: "line", trusted: true, audience: restrictions?.bp_invoke?.audience });
+      if (tools.includes(tool)) check();
+      else expect(check).toThrow(expect.objectContaining({ code: "membrane_forbidden", status: 403 }));
+    }
+  }
+  expect(found.size).toBe(16);
+});
+
+const mind = { ...branch, actorId:"reed", callerRole:"Keeper" as const };
+const self = { voiceFingerprint:"quiet",coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],originLensIds:[],
+  standingGraph:{ jay:{ targetEntityId:"jay", trust:0.5, affection:0, leverage:"a debt", summary:"uneasy", updatedAtTurnSeq:0 } } };
+const proposal = { ...mind,turnSeq:1,justification:"The crossing",supportingMemoryIds:[] };
+const wiki = { ...branch,realityId:"r1",principal:{ authenticated:true, principalKind:"owner" as const,
+  allowedPostures:[], veilPolicy:"open" as const } };
+function entity(entityId: string, kind: EntityState["kind"], physicalParent?: EntityState["physicalParent"]): EntityState {
+  return { entityId,kind,canonicalName:entityId,aliases:[],standing:"provisional",aliveOrIntact:true,createdAtTurnSeq:1,
+    pronouns:{ subj:"they",obj:"them",poss:"their",refl:"themself" },...(physicalParent && { physicalParent }) };
+}
+const write = { ...branch,actorSeat:"GM",opKind:"place" };
+
+test("Growth delegates all three pillar shapes and the edited decision to Minds",async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
+  await runPhaseA1Turn(sql,start,host);
+  const proposals = await Promise.all([
+    proposeTier3Growth(sql,{ ...proposal,field:"conviction",proposedText:"Stay." }),
+    proposeTier3Growth(sql,{ ...proposal,field:"voice_shift",proposedText:"loud" }),
+    proposeTier3Growth(sql,{ ...proposal,field:"standing_shift",targetEntityId:"jay",proposedText:"friends" }),
+    proposeTier3Growth(sql,{ ...proposal,field:"trauma",proposedText:"struck" }),
+  ]);
+  const input = { ...branch,actorId:"reed" };
+  expect(await dispatchTurnSituation(sql,host,{ situation:"growth",input })).toHaveLength(4);
+  for (const [i,{ proposalId }] of proposals.entries()) {
+    await dispatchTurnSituation(sql,host,{ situation:"growth",input:{ ...input,proposalId,
+      decidedBy:i % 2 ? "Showrunner" : "Author",decision:i === 1 ? "edit" : i === 3 ? "strike" : "accept",
+      editedText:i === 1 ? "clear" : undefined } });
+  }
+  expect(await getTier3Self(sql,mind)).toMatchObject({ voiceFingerprint:"clear",coreConvictions:["Stay."],
+    scarsAndTraumas:[],standingGraph:{ jay:{ summary:"friends",trust:0.5 } },pendingGrowthProposals:[] });
+});
+
+test("a one-beat edit in a three-beat scene keeps the last beat and its exact memory",async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
+  const first = await runPhaseA1Turn(sql,start,{ ...host, play:() => ["A","B","C"].map(prose => ({
+    ...narrator(prose,prose), witnesses:[{ actorId:"reed",clarity:"clear" as const,perceivedText:prose }] })) });
+  expect(first.workflow).toBe("scene");
+  await runPhaseB1Settlement(sql,first);
+  await runPhaseB2Consolidation(sql,first);
+  const memory = async () => await sql`SELECT m.memory_id,m.source_receipt_ids,m.subjective_text,m.provenance
+    FROM rpe_v5.rpe_cast_tier2_memory m JOIN rpe_v5.rpe_chronicle_beat b ON b.receipt_ids=m.source_receipt_ids
+    WHERE b.beat_index=2 AND b.take_id=${first.takeId} LIMIT 1`;
+  const [kept] = await memory();
+  expect(kept.provenance.agendaLens).toBe("quiet");
+  const edited = await reviseTurn(sql,{ ...branch,turnSeq:1,expectedHeadSeq:1,fromBeatIndex:1,editedProse:"New." });
+  expect(edited).toMatchObject({ dropped:1 });
+  expect((await readChronicleWindow(sql,branch)).items[0].beats.map(b=>b.proseLiteral)).toEqual(["A","New.","C"]);
+  expect((await memory())[0]).toEqual(kept);
+});
+
+test("entity and wiki changes advance CAS independently of swipe, continue, settlement and historical counts",async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  await runPhaseA1Turn(sql,start,host);
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:1,entities:[entity("pier","place")] });
+  await upsertWikiArticle(sql,wiki,{ slug:"port",title:"Port",markdownTemplate:"Salt.",expectedHeadSeq:2 });
+  const ref = { ...branch,turnSeq:1,expectedHeadSeq:3 };
+  expect((await runPhaseA0Barrier(sql,ref)).head.lastTurnSeq).toBe(1);
+  expect((await readChronicleWindow(sql,branch)).items[0].phaseB1Status).toBe("settled");
+  const stale = { ...ref,expectedHeadSeq:2 };
+  const narrate = async () => narrator("The sea.","sea");
+  const swipe = { mode:"another_telling" as const,play:async () => ({ beats:[narrator("Waves.")] }) };
+  const conflict = expect.objectContaining({ status:409,code:"head_seq_conflict" });
+  await expect(swipeTurn(sql,{ ...stale,...swipe })).rejects.toThrow(conflict);
+  await expect(dispatchTurnSituation(sql,host,{ situation:"continue",input:stale,narrate })).rejects.toThrow(conflict);
+  expect(await swipeTurn(sql,{ ...ref,...swipe })).toMatchObject({ turnSeq:1 });
+  const joined = await dispatchTurnSituation(sql,host,{ situation:"continue",input:ref,narrate });
+  if (!joined || typeof joined !== "object" || !("settlement" in joined)) throw Error("missing settlement");
+  expect(await joined.settlement).toMatchObject({ status:"settled" });
+  expect(await reviseTurn(sql,{ ...ref,previewOnly:true })).toMatchObject({ historical:false,downstreamTurns:0 });
+  expect(await runPhaseA1Turn(sql,ref,host)).toMatchObject({ turnSeq:2,headSeq:4 });
+  expect(await reviseTurn(sql,{ ...ref,expectedHeadSeq:4,previewOnly:true })).toMatchObject({ historical:true,downstreamTurns:1 });
+});
+
+test("deleting a turn restores private state, Wiki twins and the complete parent chain without removing world setup",async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  const carrier = (placeId: string) => entity("reed","person",{ mode:"at_place",pose:{ placeId,realityId:"r1" } });
+  const bag = entity("bag","container",{ mode:"inside",parentEntityId:"reed" });
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:0,entities:[entity("pier","place"),entity("inn","place"),
+    carrier("pier"),bag,entity("pin","item",{ mode:"upon",surfaceEntityId:"bag" }),
+    entity("gem","item",{ mode:"part_of",hostEntityId:"pin" })] });
+  const page = { slug:"ship",title:"Ship",markdownTemplate:'{{#secret known="reed"}}Old wreck{{/secret}}' };
+  await upsertWikiArticle(sql,wiki,{ ...page,expectedHeadSeq:1 });
+  const twin = async () => await sql`SELECT norm_sha256,known_seat_ids FROM rpe_v5.rpe_secret_twin_hash
+    WHERE branch_id='east' ORDER BY norm_sha256 LIMIT 10`;
+  const before = await twin();
+  expect(before).toHaveLength(1);
+  const turn = await dispatchTurnSituation(sql,host,{ situation:"no-premise",input:{ ...start,expectedHeadSeq:2 },
+    open:async () => ({ premise:"Tide",contract:"Stay",places:["pier"] }) });
+  if (!turn || typeof turn !== "object" || !("settlement" in turn) || !("artifact" in turn)) throw Error("missing turn");
+  expect(turn.turnSeq).toBe(1);
+  await turn.settlement;
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:3,entities:[carrier("inn"),bag] });
+  await upsertWikiArticle(sql,wiki,{ ...page,expectedHeadSeq:4,markdownTemplate:'{{#secret known="jay"}}New wreck{{/secret}}' });
+  expect(await twin()).not.toEqual(before);
+  await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
+  await upsertTier1Slot(sql,{ ...mind,slotId:"wish",slotIndex:1,kind:"active_want",text:"Wait",
+    sourceBlueprintId:"weather",updatedAtTurnSeq:0 });
+  const previous = { seatTier:"principal",castLineTrusted:false,understudyMode:"off",payloadJsonb:self,updatedAtTurnSeq:0 };
+  await sql.begin(async tx => {
+    for (const [kind,before] of [
+      ["mind.tier3",{ actorId:"reed",previous }],
+      ["mind.tier1",{ actorId:"reed",slotId:"want",slotIndex:1,previous:{ slotId:"wish",kind:"active_want",
+        textVernacular:"Wait",updatedAtTurnSeq:0,sourceBlueprintId:"weather" } }],
+      ["mind.desk",{ actorId:"reed",docPath:"note",previous:{ contentMd:"Old",updatedAtTurnSeq:0 } }],
+      ["mind.desk",{ actorId:"reed",docPath:"extra",previous:null }],
+    ] as const) await receipt(tx,turn,{ actor:"Keeper",kind,summary:kind,clock:1000,realityId:"r1",before });
+  });
+  await upsertTier3Self(sql,{ ...mind,self:{ ...self,voiceFingerprint:"changed" },turnSeq:1 });
+  await upsertTier1Slot(sql,{ ...mind,slotId:"want",slotIndex:1,kind:"active_want",text:"Leave",updatedAtTurnSeq:1 });
+  await sql`INSERT INTO rpe_v5.rpe_cast_private_desk VALUES ('east','reed','note','New',1),('east','reed','extra','New',1)`;
+  await proposeTier3Growth(sql,{ ...proposal,field:"conviction",proposedText:"Stay." });
+  await raiseCastObjection(sql,{ ...mind,turnSeq:1,beatIndex:0,reason:"Impossible" });
+  expect(await deleteTurnFromSeq(sql,{ ...branch,turnSeq:1,expectedHeadSeq:5 })).toMatchObject({ headSeq:2 });
+  expect((await getTier3Self(sql,mind))?.voiceFingerprint).toBe("quiet");
+  expect([...await sql`SELECT slot_id,text_vernacular,source_blueprint_id FROM rpe_v5.rpe_cast_tier1_slot
+    WHERE branch_id='east' LIMIT 12`]).toMatchObject([{ slot_id:"wish",text_vernacular:"Wait",source_blueprint_id:"weather" }]);
+  expect([...await sql`SELECT content_md FROM rpe_v5.rpe_cast_private_desk WHERE branch_id='east' LIMIT 2`]).toEqual([{ content_md:"Old" }]);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_growth_proposal WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_objection WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
+  expect(await twin()).toEqual(before);
+  expect((await sql`SELECT place_id FROM rpe_v5.rpe_kernel_head_ptr WHERE branch_id='east'
+    AND entity_id IN ('reed','bag','pin','gem') LIMIT 4`).map(r=>r.place_id)).toEqual(["pier","pier","pier","pier"]);
 });

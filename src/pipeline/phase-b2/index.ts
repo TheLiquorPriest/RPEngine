@@ -1,5 +1,7 @@
 // CORE §§5.2, 6.1 and 8.1. Index only the selected literary slice. Heavy work runs outside the branch lock.
 import type { Sql, TransactionSql } from "postgres";
+import { consolidateSensoryInbox, type Perception, type Reflection } from "../../minds/membrane";
+import { getTier3Self, listTier1Slots } from "../../minds/tiers";
 import { BoundedLru } from "../../supervisor";
 import { beatSlice, lockBranch, problem, takeAt, type BranchRef, type TurnRef } from "../phase-a/store";
 
@@ -9,24 +11,57 @@ export interface Intersection {
   entityIds?: string[];
 }
 
+interface Waiting { sensoryId: string; actorId: string; perceivedText: string; clock: number }
+type Subjective = Pick<Reflection,"sensoryId" | "subjectiveText"> &
+  Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge">>;
+
+async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string, seq: number,
+  actorId: string, page: Waiting[], reflected?: readonly Subjective[] | void) {
+  const key = { worldId: ref.worldId, branchId: ref.branchId, actorId };
+  const slots = await listTier1Slots(tx,key);
+  const self = await getTier3Self(tx,key);
+  const lens = slots.find(s => s.kind === "active_want")?.text || slots[0]?.text ||
+    self?.coreConvictions[0] || self?.voiceFingerprint;
+  const byId = new Map(page.map(row => [row.sensoryId,row]));
+  const reflections = new Map(reflected?.map(r => [r.sensoryId,r]));
+  if (reflected && (reflections.size !== page.length || reflected.length !== page.length ||
+    reflected.some(r => !byId.has(r.sensoryId)))) throw problem("membrane_forbidden",403);
+  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: seq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
+    encode(perceptions: readonly Perception[]): Reflection[] {
+      return perceptions.map(p => {
+        const source = byId.get(p.sensoryId);
+        if (!source || source.perceivedText !== p.perceivedText) throw problem("head_seq_conflict",409);
+        const answer = reflections.get(p.sensoryId);
+        return { sensoryId: p.sensoryId, worldClockMs: source.clock,
+          subjectiveText: answer?.subjectiveText ?? (lens ? lens + "\n" + p.perceivedText : p.perceivedText),
+          agendaLens: answer?.agendaLens ?? (lens || actorId), emotionalCharge: answer?.emotionalCharge ?? 0,
+          confidence: answer?.confidence ?? (p.clarity === "clear" ? "certain" : "suspects"),
+          retention: answer?.retention ?? "ephemeral" };
+      });
+    } };
+  return await consolidateSensoryInbox(tx,input);
+}
+
 // Promises are Layer-2 receipts. A delivery supersedes exactly one open promise.
 // Missing intersection means B2 may finish the disjoint remainder of its own turn.
-export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: string, seq: number, scope?: Intersection) {
+export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: string, seq: number, scope?: Intersection, stateSeq = seq) {
   const { worldId, branchId } = ref;
+  const started = performance.now();
   const places = scope?.placeIds ?? [], actors = scope?.actorIds ?? [];
   const targets = [...actors, ...(scope?.entityIds ?? [])];
-  if (scope && !places.length && !targets.length) return { sensory: 0, promises: 0 };
-  const [result] = await tx<{ sensory: number; promises: number }[]>`
-    WITH adjacent AS (
+  if (scope && !places.length && !targets.length) return { sensory: 0, promises: 0, intersectionMs: 0 };
+  const adjacent = tx`
       SELECT unnest(${places}::text[]) AS place_id
       UNION
       SELECT CASE WHEN p.from_place_id=ANY(${places}::text[]) THEN p.to_place_id ELSE p.from_place_id END
       FROM rpe_v5.rpe_portal p WHERE p.world_id=${worldId} AND p.branch_id=${branchId}
-        AND p.from_reality_id=${reality} AND p.to_reality_id=${reality} AND p.turn_seq<=${seq} AND NOT p.deleted
+        AND p.from_reality_id=${reality} AND p.to_reality_id=${reality} AND p.turn_seq<=${stateSeq} AND NOT p.deleted
         AND (p.from_place_id=ANY(${places}::text[]) OR (p.bidirectional AND p.to_place_id=ANY(${places}::text[])))
         AND NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_portal n WHERE n.world_id=p.world_id AND n.branch_id=p.branch_id
-          AND n.portal_id=p.portal_id AND n.turn_seq>p.turn_seq AND n.turn_seq<=${seq})
-    ), pending AS MATERIALIZED (
+          AND n.portal_id=p.portal_id AND n.turn_seq>p.turn_seq AND n.turn_seq<=${stateSeq})
+    `;
+  const [result] = await tx<{ promises: number }[]>`
+    WITH adjacent AS (${adjacent}), pending AS MATERIALIZED (
       SELECT r.*,gen_random_uuid() AS delivery_id FROM rpe_v5.rpe_kernel_receipt r
       WHERE r.world_id=${worldId} AND r.branch_id=${branchId} AND r.reality_id=${reality}
         AND r.op_kind='promise' AND r.superseded_by_receipt_id IS NULL AND r.turn_seq<=${seq}
@@ -42,17 +77,30 @@ export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: s
     ), settled AS (
       UPDATE rpe_v5.rpe_kernel_receipt r SET superseded_by_receipt_id=p.delivery_id FROM pending p
       WHERE r.receipt_id=p.receipt_id RETURNING r.receipt_id
-    ), encoded AS (
-      UPDATE rpe_v5.rpe_cast_sensory_inbox i SET encoding_state='consolidated'
+    ) SELECT count(*)::int AS promises FROM settled LIMIT 1`;
+  let sensory = 0, intersectionMs = performance.now() - started;
+  for (;;) {
+    const start = performance.now();
+    const rows = await tx<Waiting[]>`WITH adjacent AS (${adjacent})
+      SELECT i.sensory_id AS "sensoryId",i.actor_id AS "actorId",i.perceived_text AS "perceivedText",
+        coalesce(r.world_clock_ms,h.clock_epoch_ms)::float8 AS clock
+      FROM rpe_v5.rpe_cast_sensory_inbox i JOIN rpe_v5.rpe_reality h
+        ON h.world_id=${worldId} AND h.branch_id=i.branch_id AND h.reality_id=i.reality_id
+      LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=i.source_receipt_id AND r.world_id=h.world_id
+        AND r.branch_id=i.branch_id AND r.reality_id=i.reality_id
       WHERE i.branch_id=${branchId} AND i.reality_id=${reality} AND i.turn_seq<=${seq} AND i.encoding_state='heard_waiting'
-        AND ${scope ? tx`(i.actor_id=ANY(${actors}::text[]) OR EXISTS (
-          SELECT 1 FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=i.source_receipt_id
-            AND r.world_id=${worldId} AND r.branch_id=i.branch_id AND r.reality_id=i.reality_id
-            AND (r.target_place_id IN (SELECT place_id FROM adjacent) OR r.target_entity_ids && ${targets}::text[])))`
-          : tx`i.turn_seq=${seq}`}
-      RETURNING sensory_id
-    ) SELECT (SELECT count(*)::int FROM encoded) AS sensory,(SELECT count(*)::int FROM settled) AS promises`;
-  return result;
+        AND ${scope ? tx`(i.actor_id=ANY(${actors}::text[]) OR r.target_place_id IN (SELECT place_id FROM adjacent)
+          OR r.target_entity_ids && ${targets}::text[])` : tx`i.turn_seq=${seq}`}
+      ORDER BY i.actor_id,i.turn_seq,i.beat_index,i.sensory_id LIMIT 200 FOR UPDATE OF i`;
+    intersectionMs += performance.now() - start;
+    for (const [actorId,page] of Map.groupBy(rows,row => row.actorId)) {
+      const encoded = await encodeActor(tx,ref,reality,seq,actorId,page);
+      if (encoded !== page.length) throw problem("head_seq_conflict",409);
+      sensory += encoded;
+    }
+    if (rows.length < 200) break;
+  }
+  return { sensory, promises: result.promises, intersectionMs };
 }
 
 export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
@@ -61,7 +109,7 @@ export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
 }
 
 export interface ConsolidationHooks {
-  reflect?: (receipts: readonly { sensoryId: string; actorId: string; perceivedText: string }[]) => Promise<void>;
+  reflect?: (receipts: readonly { sensoryId: string; actorId: string; perceivedText: string }[]) => Promise<void | readonly Subjective[]>;
   embed?: (chunks: readonly { chunkId: string; text: string }[]) => Promise<void>;
   digest?: (ref: TurnRef & { takeId: string }) => Promise<void>;
 }
@@ -114,23 +162,25 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
     if (indexed === null) return { stage, status: "settled" as const, indexed: 0 };
     let reflected = 0;
     if (hooks.reflect) {
-      let cursor: string | null = null;
       for (;;) {
-        const page: { sensoryId: string; actorId: string; perceivedText: string }[] = await sql`
-          SELECT sensory_id AS "sensoryId",actor_id AS "actorId",perceived_text AS "perceivedText"
-          FROM rpe_v5.rpe_cast_sensory_inbox WHERE branch_id=${branchId} AND reality_id=${realityId}
-            AND turn_seq=${turnSeq} AND encoding_state='heard_waiting'
-            AND (${cursor}::uuid IS NULL OR sensory_id>${cursor}::uuid) ORDER BY sensory_id LIMIT 100`;
+        const page = await sql<Waiting[]>`
+          SELECT i.sensory_id AS "sensoryId",i.actor_id AS "actorId",i.perceived_text AS "perceivedText",
+            coalesce(r.world_clock_ms,${take.provenance.endClock})::float8 AS clock
+          FROM rpe_v5.rpe_cast_sensory_inbox i LEFT JOIN rpe_v5.rpe_kernel_receipt r
+            ON r.receipt_id=i.source_receipt_id AND r.world_id=${worldId} AND r.branch_id=i.branch_id
+            AND r.reality_id=i.reality_id
+          WHERE i.branch_id=${branchId} AND i.reality_id=${realityId}
+            AND i.turn_seq=${turnSeq} AND i.encoding_state='heard_waiting'
+          ORDER BY i.actor_id,i.sensory_id LIMIT 100`;
         if (!page.length) break;
-        await hooks.reflect(page);
-        reflected += await sql.begin(async tx => {
-          if (!await ensureActive(tx)) return 0;
-          const result = await tx`UPDATE rpe_v5.rpe_cast_sensory_inbox SET encoding_state='consolidated'
-            WHERE branch_id=${branchId} AND reality_id=${realityId} AND turn_seq=${turnSeq}
-              AND sensory_id=ANY(${page.map(r => r.sensoryId)}::uuid[]) AND encoding_state='heard_waiting'`;
-          return result.count;
-        });
-        cursor = page.at(-1)!.sensoryId;
+        for (const [actorId,rows] of Map.groupBy(page,row => row.actorId)) {
+          const answers = await hooks.reflect(rows.map(({ sensoryId,actorId,perceivedText }) => ({ sensoryId,actorId,perceivedText })));
+          reflected += await sql.begin(async tx => {
+            if (!await ensureActive(tx)) return 0;
+            return await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,answers);
+          });
+        }
+        if (page.length < 100) break;
       }
     }
     if (hooks.embed) {
