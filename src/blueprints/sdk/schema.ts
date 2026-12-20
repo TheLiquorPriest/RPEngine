@@ -59,7 +59,8 @@ const creative = {
     markdownPath: str({ pattern: "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\]+\\.md$" }),
   })),
   salienceEmitters: opt(arr(obj({ emitterId: id, maxSlotsPerActor: int({ minimum: 1, maximum: 12 }) }))),
-  competenceContributors: opt(identifiers), bestiaryTables: opt(arr(obj({ tableId: id, schemaRef: text }))),
+  competenceContributors: opt(arr(str({ pattern: "^[a-zA-Z][a-zA-Z0-9_.-]*$" }), { uniqueItems: true })),
+  bestiaryTables: opt(arr(obj({ tableId: id, schemaRef: text }))),
 };
 export const BlueprintCreativeExportsSchema = obj({ ...creative, viewSpecs: arr(obj({ hostSlot, specAstRef: text })) });
 type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
