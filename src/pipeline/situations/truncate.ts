@@ -1,5 +1,6 @@
 // CORE §§2.1, 6.2, API ch. 3. Move the discarded suffix to an archived CoW branch for undo.
 // Descendants that still need that history retain it. The live branch can reuse the sequence.
+import { applyBlueprintDeltas, type BlueprintDelta } from "../../kernel/cow/projections";
 import { effective, readCut } from "../../kernel/cow/read";
 import type { Sql, TransactionSql } from "postgres";
 import { json, lockBranch, problem, setClock, takeAt, type TurnRef } from "../phase-a/store";
@@ -116,6 +117,46 @@ async function restoreWiki(tx: TransactionSql,{ worldId,branchId }: TurnRef,undo
         doc->'activationRule',turn_seq,created_at FROM prior`;
 }
 
+// CORE §9.1. A suffix can contain repeated writes, amendments, and their Undo.
+// Use the first local preimage per physical key, and keep the displaced rows
+// on the archived branch so descendants still see the original timeline.
+async function restoreBlueprints(tx: TransactionSql, ref: TurnRef, undo: string, stateSeq: number) {
+  const { worldId, branchId, turnSeq } = ref;
+  let cursor: unknown = null;
+  for (;;) {
+    const page: { entry: BlueprintDelta; cursor: unknown }[] = await tx`WITH changes AS (
+      SELECT r.turn_seq,r.created_at,r.receipt_id,d AS entry
+      FROM rpe_v5.rpe_kernel_receipt r CROSS JOIN LATERAL jsonb_array_elements(r.before_slice->'blueprints') d
+      WHERE r.world_id=${worldId} AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq}
+        AND (r.turn_seq>=${stateSeq} OR EXISTS (
+          SELECT 1 FROM rpe_v5.rpe_chronicle_take t WHERE t.world_id=r.world_id AND t.branch_id=r.branch_id
+            AND t.turn_seq>=${turnSeq} AND t.take_id=r.take_id LIMIT 1))
+        AND r.op_kind IN ('blueprint.verb','blueprint.hook','blueprint.tick','blueprint.evolve',
+          'blueprint.mount','blueprint.archetype','undo')
+      UNION ALL
+      SELECT coalesce((t.provenance->>'stateSeq')::bigint,r.turn_seq),r.created_at,r.receipt_id,
+        jsonb_build_object('kind','component','key',jsonb_build_object('blueprint_id',r.blueprint_id,
+          'entity_id',r.target_entity_ids[1],'reality_id',r.reality_id,'component_id',r.before_slice->>'componentId'),
+          'value',CASE WHEN jsonb_typeof(r.before_slice->'data')<>'null' THEN
+            jsonb_build_object('turn_seq',${stateSeq-1}::bigint,'semver',r.blueprint_semver,'data_jsonb',r.before_slice->'data') END)
+      FROM rpe_v5.rpe_kernel_receipt r LEFT JOIN rpe_v5.rpe_chronicle_take t USING(world_id,branch_id,turn_seq,take_id)
+      WHERE r.world_id=${worldId} AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq} AND r.op_kind='onClockTick'
+    ), earliest AS (
+      SELECT DISTINCT ON (k) k,entry FROM changes CROSS JOIN LATERAL
+        (SELECT jsonb_build_array(entry->'kind',entry->'key') AS k) sort
+      WHERE ${cursor == null ? tx`true` : tx`k>${json(tx,cursor)}`} ORDER BY k,turn_seq,created_at,receipt_id LIMIT 100
+    ), sized AS (
+      SELECT *,sum(octet_length(entry::text)) OVER (ORDER BY k) AS bytes FROM earliest
+    ) SELECT k AS cursor,entry FROM sized WHERE bytes<=4194304 OR bytes=octet_length(entry::text) ORDER BY k LIMIT 100`;
+    if (!page.length) break;
+    await applyBlueprintDeltas(tx,ref,page.map(p => p.entry),undo);
+    cursor = page.at(-1)!.cursor;
+  }
+  await tx`UPDATE rpe_v5.rpe_blueprint_tick_ledger l SET branch_id=${undo}
+    FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=l.receipt_id AND r.world_id=${worldId}
+      AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq} AND r.op_kind='onClockTick'`;
+}
+
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {
   const { worldId, branchId, turnSeq } = ref;
   if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) throw problem("schema_invalid");
@@ -149,24 +190,7 @@ export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadS
       WHERE b.world_id=${worldId} AND b.branch_id<>${undoBranchId}
         AND b.ancestry @> ${json(tx,[{branchId}])}`;
     await restoreMinds(tx,ref,undoBranchId,stateSeq);
-    // Reverse the first posting for each affected component, including creation.
-    for (let offset = 0; ; offset += 100) {
-      const postings = await tx`SELECT DISTINCT ON (blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id)
-          blueprint_id,target_entity_ids[1] AS entity,reality_id,before_slice AS old
-        FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${branchId}
-          AND turn_seq>=${turnSeq} AND op_kind='onClockTick'
-        ORDER BY blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id,turn_seq,created_at LIMIT 100 OFFSET ${offset}`;
-      for (const p of postings) {
-        const match = tx`branch_id=${branchId} AND reality_id=${p.reality_id} AND blueprint_id=${p.blueprint_id}
-          AND entity_id=${p.entity} AND component_id=${p.old.componentId}`;
-        if (p.old.data == null) await tx`DELETE FROM rpe_v5.rpe_blueprint_component WHERE ${match}`;
-        else await tx`UPDATE rpe_v5.rpe_blueprint_component SET data_jsonb=${json(tx,p.old.data)},turn_seq=${headSeq} WHERE ${match}`;
-      }
-      if (postings.length < 100) break;
-    }
-    await tx`UPDATE rpe_v5.rpe_blueprint_tick_ledger l SET branch_id=${undoBranchId}
-      FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=l.receipt_id AND r.world_id=${worldId}
-        AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq}`;
+    await restoreBlueprints(tx,ref,undoBranchId,stateSeq);
     const suffix = tx`world_id=${worldId} AND branch_id=${branchId} AND turn_seq>=${turnSeq}`;
     const physical = tx`world_id=${worldId} AND branch_id=${branchId} AND turn_seq>=${stateSeq}`;
     // Independent edits are dated by branch revision. Only take-owned events

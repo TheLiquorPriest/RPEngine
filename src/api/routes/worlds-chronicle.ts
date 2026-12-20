@@ -13,7 +13,8 @@ import { branch, branchKey, conflict, empty, head, id, invalid, key, label, miss
   seq, shortId, wire, world, write, type Context, type Route } from "../server/wire";
 import type { TransactionSql } from "postgres";
 
-const tables = RPE_V5_CORE_TABLES.filter(t => !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset"].includes(t));
+const tables = RPE_V5_CORE_TABLES.filter(t =>
+  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report"].includes(t));
 async function clearBranch(tx: TransactionSql, w: string, b?: string) {
   for (const table of tables) {
     const name = tx.identifier("rpe_v5",table);

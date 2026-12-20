@@ -17,6 +17,7 @@ export const RPE_V5_CORE_TABLES = [
   "rpe_portal", "rpe_place_floor_plan", "rpe_wiki_collection",
   "rpe_wiki_template", "rpe_branch_module", "rpe_canon_proposal",
   "rpe_story_horizon", "rpe_wiki_activation_state",
+  "rpe_blueprint_mount", "rpe_migration_report",
 ] as const;
 
 const ddl = `
@@ -285,6 +286,35 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_secret_twin_hash (
   hidden_from_seat_ids TEXT[] NOT NULL,
   source_ref TEXT NOT NULL,
   PRIMARY KEY (world_id, branch_id, norm_sha256, source_ref)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_mount (
+  world_id TEXT NOT NULL,
+  branch_id TEXT NOT NULL,
+  blueprint_id TEXT NOT NULL,
+  turn_seq BIGINT NOT NULL,
+  semver TEXT NOT NULL,
+  granularity TEXT NOT NULL CHECK (granularity IN ('off','narrative','detailed','simulation')),
+  rule_binding_policy TEXT NOT NULL DEFAULT 'log_and_reconcile' CHECK (rule_binding_policy IN ('log_and_reconcile','hard_stop_before_release')),
+  verb_approval_policies JSONB NOT NULL DEFAULT '{}'::jsonb,
+  paused_hooks TEXT[] NOT NULL DEFAULT '{}',
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  bundle_jsonb JSONB,
+  updated_at BIGINT NOT NULL,
+  PRIMARY KEY (world_id, branch_id, blueprint_id)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
+  migration_id TEXT PRIMARY KEY,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('pg_v4','sqlite_v4','combined')),
+  status TEXT NOT NULL CHECK (status IN ('running','verified','aborted','completed')),
+  schema_pointer_flipped BOOLEAN NOT NULL DEFAULT FALSE,
+  peak_rss_bytes BIGINT NOT NULL DEFAULT 0,
+  table_digests_jsonb JSONB NOT NULL DEFAULT '[]'::jsonb,
+  summary_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
+  error_message TEXT,
+  started_at BIGINT NOT NULL,
+  completed_at BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_component (

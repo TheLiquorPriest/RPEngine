@@ -1,0 +1,105 @@
+// API ch. 7, UX §§4.2–4.3. The host sees only bound data for its active
+// membrane. Neither guest code nor other panel definitions travel on GET.
+import { obj, str } from "@earendil-works/pi-schema";
+import { atomic, type Cut, readState, type Database, type Scope } from "../../kernel/cow/read";
+import { atReadCut } from "../sdk/store";
+import { blueprintRows } from "../../kernel/cow/projections";
+import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type HostSlot } from "../viewspec";
+import { defineBlueprint, type BlueprintViewSpecTemplate } from "../sdk/schema";
+import { bindValue, lookupPath, validatePanel } from "./validate";
+export { validateBlueprintBundle } from "./validate";
+
+export interface HostSlotQuery extends Scope {
+  hostSlot: HostSlot;
+  entityId?: string;
+  blueprintId?: string;
+  viewerMembrane: {
+    audiences: readonly BlueprintAudience[];
+    veilState: "down" | "open";
+    povEntityId?: string;
+    visibleEntityIds?: readonly string[];
+  };
+}
+
+export async function bindHostSlotViewSpecs(sql: Database, q: HostSlotQuery) {
+  const {hostSlot,viewerMembrane:viewer,entityId} = q;
+  const audiences = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot].filter(a=>viewer.audiences.includes(a)
+    && (a==="pov_actor" || viewer.veilState==="open"));
+  if (!audiences.length || (hostSlot==="play.pov.folio" && (!entityId || viewer.povEntityId!==entityId)) ||
+    (entityId && viewer.visibleEntityIds && !viewer.visibleEntityIds.includes(entityId)) ||
+    (entityId && audiences.every(a=>a==="pov_actor") && viewer.povEntityId!==entityId &&
+      !viewer.visibleEntityIds?.includes(entityId))) return [];
+  return atReadCut(sql,q,(tx,c)=>bindPanel(tx,c,q,audiences));
+}
+
+async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintAudience[]) {
+  const { hostSlot,entityId,blueprintId } = q;
+  const rows = await sql`WITH mounts AS (${blueprintRows(sql,c,"mount",{ blueprintId })}),
+    parts AS (${blueprintRows(sql,c,"component",{ blueprintId,entityIds:entityId ? [entityId] : [] })}),
+    panels AS (
+      SELECT m.blueprint_id,m.semver,v.spec,
+        (SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.bundle_jsonb->'verbs') verb) verbs,
+        (SELECT jsonb_object_agg(p.component_id,CASE WHEN EXISTS (
+          SELECT 1 FROM jsonb_array_elements(v.spec->'bindings') link WHERE link->>'componentId'=p.component_id LIMIT 1
+        ) THEN p.data_jsonb ELSE 'true'::jsonb END)
+          FROM parts p JOIN jsonb_array_elements(m.bundle_jsonb->'components') field ON field->>'componentId'=p.component_id
+          WHERE p.blueprint_id=m.blueprint_id AND (NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[])) AS data
+      FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m.bundle_jsonb->'viewSpecs') WITH ORDINALITY v(spec,i)
+      WHERE m.enabled AND m.granularity<>'off' AND v.spec->>'hostSlot'=${hostSlot}
+        AND v.spec->'audiences' ?| ${audiences}::text[]
+      ORDER BY m.blueprint_id,v.i LIMIT 201
+    ), sized AS (SELECT *,sum(octet_length(to_jsonb(panels)::text)) OVER () AS bytes FROM panels)
+    SELECT blueprint_id,semver,CASE WHEN bytes<=262144 THEN spec END AS spec,
+      CASE WHEN bytes<=262144 THEN data END AS data,CASE WHEN bytes<=262144 THEN verbs END AS verbs
+    FROM sized LIMIT 201`;
+  if (rows.length>200 || rows.some(r=>!r.spec)) throw new RangeError("Select a smaller panel");
+  const kind = entityId && rows.some(r=>r.spec.entityKindFilter) ? (await readState(sql,c,entityId))?.kind : undefined;
+  return rows.flatMap(row=>{
+    const spec: BlueprintViewSpecTemplate = row.spec;
+    if ((spec.entityKindFilter && spec.entityKindFilter!==kind) ||
+        (!row.data && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot))) return [];
+    for (const binding of spec.bindings ?? []) {
+      if (!row.data || !Object.hasOwn(row.data,binding.componentId)) return [];
+      const value = lookupPath(row.data[binding.componentId],binding.path);
+      if (value===undefined) return [];
+      bindValue(spec.nodes,binding.target,value);
+    }
+    const verbs = row.verbs ?? {};
+    for (const name of Object.keys(verbs)) verbs["bp."+row.blueprint_id+"."+name] = verbs[name];
+    validatePanel(spec,verbs,spec.audiences.filter(a=>audiences.includes(a)));
+    return [{ blueprintId:row.blueprint_id as string, semver:row.semver as string,
+      specId:spec.specId,hostSlot,title:spec.title,nodes:spec.nodes }];
+  });
+}
+
+export async function seedBlueprintFromFriction(sql: Database, q: Scope & { frictionIds: string[]; title?: string }) {
+  const ids = [...new Set(q.frictionIds)];
+  if (!ids.length || ids.length>200 || q.asOfTurnSeq!=null) throw new RangeError("Select up to 200 live entries");
+  return atomic(sql,async tx=>{
+    const rows = await tx`SELECT friction_id,summary FROM rpe_v5.rpe_engine_friction
+      WHERE world_id=${q.worldId} AND branch_id=${q.branchId} AND friction_id=ANY(${ids}::uuid[])
+        AND seeded_blueprint_draft_id IS NULL ORDER BY created_at,friction_id LIMIT ${ids.length} FOR UPDATE`;
+    if (rows.length!==ids.length) throw new Error("Missing or already linked friction entry");
+    const id = "draft" + crypto.randomUUID().replaceAll("-","");
+    const title = q.title ?? "Rulings";
+    const description = rows.map(r=>r.summary).join("\n");
+    const eventType = id + ".ruling";
+    const ruling = obj({ note:str({pattern:"\\S"}) });
+    const bundle = defineBlueprint({
+      id,semver:"1.0.0",title,description,defaultGranularity:"narrative",defaultRuleBindingPolicy:"log_and_reconcile",
+      components:[{componentId:"ruling",schema:ruling,audiences:["gm_steward"]}],
+      relations:[],archetypes:[],guidanceFragments:[],
+      verbs:[{ name:"record",title,description,approvalPolicy:"preview_before_commit",audience:"gm_steward",
+        inputSchema:obj({entityId:str({minLength:1}),note:str({pattern:"\\S"})}),outputSchema:ruling,
+        handlerSource:'return { output:{note:args.note}, emitEvents:[{type:'+JSON.stringify(eventType)+',entityId:args.entityId,data:{note:args.note}}] };' }],
+      hooks:[{hookId:"recordRuling",event:"onEvent",eventFilter:eventType,priority:0,minGranularity:"narrative",
+        handlerSource:'return { componentWrites:[{componentId:"ruling",entityId:event.entityId,data:event.data}] };'}],
+      viewSpecs:[{hostSlot:"gm.desk.panel",specId:"rulings",title,audiences:["gm_steward"],
+        nodes:[{type:"Callout",tone:"info",title,body:title}],bindings:[{target:"0.body",componentId:"ruling",path:"note"}]}],
+    });
+    validatePanel(bundle.viewSpecs[0],{record:"gm_steward"});
+    await tx`UPDATE rpe_v5.rpe_engine_friction SET seeded_blueprint_draft_id=${id}
+      WHERE world_id=${q.worldId} AND branch_id=${q.branchId} AND friction_id=ANY(${ids}::uuid[])`;
+    return bundle;
+  });
+}
