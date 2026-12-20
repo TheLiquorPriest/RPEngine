@@ -1,5 +1,11 @@
 // API §12.2 and CORE §12. RPH owns the protocol, version, principal-bound sessions and cancellation.
 // A request sees one branch catalog. Changes invalidate discovery without mutating an in-flight registry.
+import { closeAcp } from "../acp/driver";
+import { cancelSignIns } from "../acp/signin";
+import { ensureAcpSchema } from "../acp/store";
+import { outbound, closeOutbound } from "./outbound";
+import { actorDiff, park, resolveRequest, type Scope } from "./approval";
+import { registerDomains } from "./domains";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { obj, oneOf, opt } from "@earendil-works/pi-schema";
@@ -20,9 +26,10 @@ const roles:Partial<Record<SeatRole,BlueprintAudience>>={
   Clerk:"gm_steward",Author:"author_horizon","Workshop Architect":"workshop_architect",Assistant:"gm_steward",
 };
 export const integrations:Route[]=[
+  ...outbound,
   route("POST",grants,"owner",obj({worldId:id,branchId:opt(id),seatId:opt(id),seatRole:seatRoleSchema,
     label,writePolicy:opt(policy),write_policy:opt(policy)}),async(c,q)=>{
-    if (!roles[q.seatRole] || roles[q.seatRole]==="pov_actor" && !q.seatId) invalid();
+    if (roles[q.seatRole]==="pov_actor" && !q.seatId || q.writePolicy && q.write_policy && q.writePolicy!==q.write_policy) invalid();
     const token=randomBytes(32).toString("base64url"),grantId=key();
     one(await c.sql`insert into rpe_v5.rpe_mcp_grant
       (grant_id,token_sha256,world_id,branch_id,seat_role,seat_id,write_policy,label,created_at)
@@ -36,17 +43,16 @@ export const integrations:Route[]=[
     order by created_at desc limit 200`).map(wire)),
   route("DELETE",grants+"/:grantId","owner",empty,async c=>wire(one(await c.sql`update rpe_v5.rpe_mcp_grant
     set revoked_at=${Date.now()} where grant_id=${c.params.grantId} and revoked_at is null returning grant_id`))),
-  route("GET",pending,"owner",empty,async({sql})=>(await sql`select * from rpe_v5.rpe_pending_external_request
-    where status='pending' order by created_at,request_id limit 200`).map(wire)),
-  ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,async c=>{
-    const [r]=await c.sql`update rpe_v5.rpe_pending_external_request set status=${action==="approve" ? "approved":"denied"},
-      resolved_at=${Date.now()} where request_id=${c.params.requestId} and status='pending' returning *`;
-    if (!r) missing();
-    return {requestId:r.request_id,status:r.status};
-  })),
+  route("GET",pending,"owner",empty,async({sql})=>(await sql`select p.request_id,p.world_id,p.branch_id,
+    p.source_protocol,coalesce(p.presentation->>'client',p.source_label) as source_label,p.action_name,
+    p.args_preview || coalesce(p.presentation-'client','{}'::jsonb) as args_preview,p.status,p.created_at
+    from rpe_v5.rpe_pending_external_request p where status='pending' order by created_at,request_id limit 200`).map(row=>{
+      const r=wire(row);
+      return {...r,beforeAfterDiff:r.argsPreview.beforeAfterDiff,wordedPreview:r.argsPreview.wordedPreview};
+    })),
+  ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,c=>resolveRequest(c,action==="approve"))),
 ];
 
-type Scope={context:Context;principal:string;role?:SeatRole;writePolicy?:string};
 type Registry=InstanceType<typeof McpActionRegistry>;
 const current=new AsyncLocalStorage<Registry>();
 class Discovery extends McpDispatcher {
@@ -62,7 +68,7 @@ const active=(c:Context)=>readBlueprintMounts(c.sql,{worldId:c.w,branchId:c.b}).
 function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
   const {context:c,principal,role,writePolicy}=scope;
   const audience=role && roles[role];
-  const tools=mounts.flatMap(m=>m.bundle!.verbs.filter(v=>!audience || v.audience===audience)
+  const tools=mounts.flatMap(m=>m.bundle!.verbs.filter(v=>(!role || audience && v.audience===audience) && !m.pausedVerbs.includes(v.name))
     .map(v=>({m,v,name:m.blueprintId+"."+v.name})));
   const permitted=mounts.filter(m=>tools.some(t=>t.m===m));
   const state={worldId:c.w,branchId:shortId(c.b),seatRole:role ?? "owner",writePolicy,
@@ -81,6 +87,7 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
       return m && {...pin,text:m.bundle!.description,mimeType:"text/plain"};
     },
   },64);
+  registerDomains(registry,scope);
   registry.registerDomainActions("bp",tools.map(({m,v,name})=>{
     const approvalPolicy=m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
     const read=inspections.has(v.name);
@@ -91,30 +98,26 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
         const ask={blueprintId:m.blueprintId,verb:v.name,args};
         const access={seat:principal,audience,expectedPolicy:approvalPolicy};
         try {
-          if (!read && approvalPolicy==="owner_confirm" && writePolicy!=="read_only" && writePolicy!=="draft_only") {
-            const response=await invoke(context,ask,access);
-            return mcpResult(response.ok ? response : {...response,status:"pending"});
-          }
-          if (!read && writePolicy==="confirm_writes") {
+          if (!read && (writePolicy==="confirm_writes" || !writePolicy && approvalPolicy==="owner_confirm")) {
             const preview=await invoke(context,{...ask,dryRun:true},access);
             if (!preview.ok) return mcpResult(preview);
-            const action="bp."+name;
-            const match={args,headSeq:preview.headSeq,actorSeat:principal,semver:m.semver,realityId:preview.realityId};
-            const row=await c.sql.begin(async tx=>{
-              await tx`select pg_advisory_xact_lock(hashtext(${c.b+principal+name}))`;
-              const [found]=await tx`select request_id,status from rpe_v5.rpe_pending_external_request where
-                world_id=${c.w} and branch_id=${c.b} and action_name=${action} and source_protocol='mcp'
-                and args_preview @> ${tx.json(match as never)} and args_preview->'args'=${tx.json(args as never)}
-                order by created_at desc limit 1 for update`;
-              if (found) return found;
-              return one(await tx`insert into rpe_v5.rpe_pending_external_request
-                (request_id,world_id,branch_id,source_protocol,source_label,action_name,args_preview,created_at)
-                values (${key()},${c.w},${c.b},'mcp',${m.bundle!.title},${action},
-                  ${tx.json({...match,beforeAfterDiff:preview.beforeAfterDiff,wordedPreview:preview.wordedPreview} as never)},${Date.now()})
-                returning request_id,status`);
-            });
+            const proposed={...ask,expectedHeadSeq:preview.headSeq,realityId:preview.realityId};
+            const fields=c.viewer.principalKind==="seat_player"
+              ? await actorDiff(context,principal,proposed,v.inputSchema.properties) : preview.beforeAfterDiff;
+            const display={wordedPreview:preview.wordedPreview || v.title,
+              beforeAfterDiff:fields.length ? fields :
+                [{field:v.title,before:"Through turn "+preview.headSeq,after:preview.wordedPreview || v.title}]};
+            if (approvalPolicy==="owner_confirm") {
+              const response=await invoke(context,proposed,access);
+              if (!("pending" in response)) return mcpResult(response);
+              await c.sql`update rpe_v5.rpe_pending_external_request set presentation=
+                ${c.sql.json({...display,...scope.client && {client:scope.client}} as never)} where request_id=${response.requestId} and status='pending'`;
+              return mcpResult({...response,status:"pending",wordedPreview:display.wordedPreview});
+            }
+            const row=await park(scope,"bp."+name,{args,headSeq:preview.headSeq,semver:m.semver,realityId:preview.realityId,
+              approvalPolicy},display);
             if (row.status!=="approved") return mcpResult({requestId:row.request_id,status:row.status,...preview});
-            return mcpResult(await invoke(context,{...ask,expectedHeadSeq:preview.headSeq},{...access,approved:true}));
+            return mcpResult(await invoke(context,proposed,{...access,approved:true}));
           }
           return mcpResult(await invoke(context,{...ask,dryRun:!!writePolicy || approvalPolicy!=="auto"},access));
         } catch (e) {
@@ -128,6 +131,12 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
 
 export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owner"]>,authenticate:(req:Request)=>Promise<{viewer:Viewer}>) {
   const {sql,connectionUrl}=daemon.pg;
+  await ensureAcpSchema(sql);
+  await sql`alter table rpe_v5.rpe_pending_external_request add column if not exists presentation jsonb`;
+  await sql`create index if not exists rpe_mcp_request_actor_idx on rpe_v5.rpe_pending_external_request
+    (world_id,branch_id,(args_preview->>'actorSeat'),created_at desc)`;
+  await sql`create index if not exists rpe_mcp_request_pending_idx on rpe_v5.rpe_pending_external_request
+    (created_at,request_id) where status='pending'`;
   let handler:ReturnType<typeof createMcpHttpHandler>|undefined;
   const timers=new TrackedTimerRegistry();
   const streams=new Set<{branch:string;principal:string;id:string;send:()=>void;close:()=>void}>();
@@ -138,7 +147,7 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
       where g.token_sha256=${digest(token)} and g.revoked_at is null and b.disposition='live' limit 1`;
     const role=grant?.seat_role as SeatRole|undefined;
     const viewer:Viewer=grant ? {authenticated:true,principalKind:roles[role!]==="pov_actor" ? "seat_player":"owner",
-      seatId:grant.seat_id ?? undefined,veilPolicy:roles[role!]==="pov_actor" ? "down":"open",allowedPostures:["play"]} :
+      worldId:grant.world_id,branchId:shortId(grant.branch_id),seatId:roles[role!]==="pov_actor" ? grant.seat_id : undefined,veilPolicy:roles[role!]==="pov_actor" ? "down":"open",allowedPostures:["play"]} :
       (await authenticate(request)).viewer;
     if (!grant && (viewer.principalKind!=="owner" || viewer.veilPolicy!=="open")) denied();
     const params=new URL(request.url).searchParams;
@@ -150,8 +159,8 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
     const w=row.world_id,b=row.branch_id;
     if (world && w!==world || branch && b!==branchKey(w,branch)) denied();
     const principal=grant?.grant_id ?? viewer.sessionId ?? "owner";
-    const c:Context={sql,connectionUrl,owner,supervisor:owner.kernel,viewer,w,b,params:{worldId:w,branchId:shortId(b)},signal:request.signal};
-    const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy},await active(c));
+    const c:Context={sql,connectionUrl,owner,supervisor:owner.kernel,viewer,w,b,params:{worldId:w,branchId:shortId(b)},signal:request.signal,embedQuery:owner.providers.embedding?.embedQuery};
+    const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy,client:grant?.label},await active(c));
     handler ??=createMcpHttpHandler(new Discovery(registry));
     const reply=await current.run(registry,()=>handler!(request,principal+"@"+b));
     const id=request.headers.get("mcp-session-id");
@@ -175,7 +184,18 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
       cancel(){cancel();},
     }),{headers:{"content-type":"text/event-stream","cache-control":"no-store"}});
   }
+  // The server's synchronous close hook must revoke transports before the
+  // listener stops. Async owners can also wait for process-group reaping.
+  let cleanup:Promise<PromiseSettledResult<unknown>[]>|undefined;
+  function close() {
+    if (cleanup) return;
+    cancelSignIns(daemon);
+    cleanup=Promise.allSettled([closeOutbound(daemon),closeAcp(daemon)]);
+    for (const s of streams) s.close();
+    handler?.close();
+    timers[Symbol.dispose]();
+  }
   return {handle,changed(branch:string){for (const s of streams) if (s.branch===branch) s.send();},
     revoke(id:string){for (const s of streams) if (s.principal===id) s.close();},
-    close(){for (const s of streams) s.close();handler?.close();timers[Symbol.dispose]();}};
+    close,async [Symbol.asyncDispose](){close();await cleanup;}};
 }
