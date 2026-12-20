@@ -51,7 +51,7 @@
   border-inline-start: 3px double var(--border-control); padding-inline: var(--space-4);
 }
 .play-redacted { color: var(--fg-primary); background: currentColor; }
-.play-quote { border-inline-start: 2px solid; padding-inline-start: 2px; }
+.play-quote { border-inline-start: 2px solid; padding-inline-start: 6px; }
 .play-speaker {
   color: var(--speaker); font: 600 var(--text-xs)/1.4 var(--font-ui);
   letter-spacing: .02em; margin-inline-end: 4px;
@@ -71,7 +71,8 @@
   position: absolute; inset: 0 auto auto -30px; width: 44px; height: 44px; padding: 0;
   background: transparent; border: none; z-index: 1;
 }
-.play-tick::before { content: ""; display: block; height: 16px; width: 2px; background: var(--border-subtle); margin-left: 12px; }
+.play-tick::before { content: ""; display: block; height: 16px; width: 2px; background: var(--border-subtle); margin-left: 12px; opacity: .45; }
+.play-beat:hover .play-tick::before, .play-beat:focus-within .play-tick::before, .play-tick[aria-expanded="true"]::before { opacity: 1; }
 .play .play-tick:hover:not(:disabled), .play-tick:focus-visible { background: transparent; }
 .play-tick[aria-expanded="true"]::before, .play-tick:focus-visible::before { background: var(--accent); }
 .play-beat-menu {

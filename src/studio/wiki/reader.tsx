@@ -3,7 +3,7 @@
 // retires the whole projection, including suggestions and unfinished reads.
 import { Dialog } from "../components";
 import type { ComponentChildren } from "preact";
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo } from "preact/hooks";
 import type { AuthPrincipal, KeysetPageReply, PrincipalKind } from "../../kernel/types";
 import { SignInRequired, StudioError, studioRequests, words } from "../workshop/http";
 import { PageButtons, ReadStatus, usePages, useRead } from "../workshop/state";
@@ -73,13 +73,15 @@ export function WithReader({ scope, children }: { scope: StudioScope; children(r
   return <div key={key}>{children(reader)}</div>;
 }
 
-export type Person = { entityId: string; canonicalName: string };
-export function CharacterPicker({ scope, reader, selected, choose, label }: {
+export type Person = { entityId: string; canonicalName: string; humanHandle?: string };
+export function CharacterPicker({ scope, reader, selected, choose, label, onPeople }: {
+  onPeople?(people: readonly Person[]): void;
   scope: StudioScope; reader: Reader; selected?: string; choose(id: string): void; label: string;
 }) {
   const pages = usePages();
   const cast = useRead(signal => reader.lens(true).get<KeysetPageReply<Person>>(
     branchPath(scope) + "/cast" + query({ limit: 100, cursor: pages.cursor }), signal), [reader, pages.cursor]);
+  useEffect(() => { if (cast.data) onPeople?.(cast.data.items); }, [cast.data, onPeople]);
   if (!cast.data) return <ReadStatus {...cast} label="Cast" />;
   if (!cast.data.items.length && !pages.previous) return <small>{label} · No cast yet</small>;
   return <div class="row">

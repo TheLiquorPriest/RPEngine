@@ -1,6 +1,7 @@
 // UX §§8, 9.6, 11, API §11. Read bounded pages, edit complete overrides and reconcile shipped changes explicitly.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { unifiedMergeView } from "@codemirror/merge";
 import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
 import { autocompletion, completionKeymap, type CompletionSource } from "@codemirror/autocomplete";
 import { markdown } from "@codemirror/lang-markdown";
@@ -122,6 +123,30 @@ function Content({ client, story, file, refresh }: SectionProps & { file: FileIn
   </article>;
 }
 
+function CombinedFile({ update, change }: { update: Update; change(value: string): void }) {
+  const root = useRef<HTMLDivElement>(null);
+  const { mine, newShipped } = update;
+  useEffect(() => {
+    const editor = new EditorView({ parent: root.current!, doc: mine, extensions: [
+      history(), lineNumbers(), EditorView.lineWrapping, keymap.of([...defaultKeymap, ...historyKeymap]),
+      EditorView.contentAttributes.of({ "aria-label": "Combined file" }),
+      unifiedMergeView({
+        original: newShipped ?? "",
+        mergeControls(type, apply) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = type === "reject" ? "Use shipped" : "Keep edit";
+          button.onclick = apply;
+          return button;
+        },
+      }),
+      EditorView.updateListener.of(event => { if (event.docChanged) change(event.state.doc.toString()); }),
+    ] });
+    return () => editor.destroy();
+  }, [mine, newShipped, change]);
+  return <div class="sys-code" ref={root} />;
+}
+
 function Merge({ client, story, update, refresh }: SectionProps & { update: Update; refresh(): void }) {
   const { path, layer, previousShipped, mine, newShipped, revision } = update;
   const [content, edit] = useState(mine);
@@ -143,7 +168,9 @@ function Merge({ client, story, update, refresh }: SectionProps & { update: Upda
       <pre>{text ?? "File absent"}</pre>
     </section>)}</div>
     {line && <p role="alert">Both versions changed near line {line}. Edit the combined file below.</p>}
-    <label>Combined file<textarea rows={8} value={content} onInput={e => edit(e.currentTarget.value)} /></label>
+    <h4>Combined file</h4>
+    <small>Compare your edits with the new shipped file. Apply Merged saves your choices.</small>
+    <CombinedFile update={update} change={edit} />
     <fieldset disabled={save.busy}><div class="row">
       <button onClick={() => resolve("auto_merge")}>Auto-Merge Clean</button>
       <button class="danger" onClick={() => choose(true)}>Take Shipped</button>

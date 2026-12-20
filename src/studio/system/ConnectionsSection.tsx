@@ -1,5 +1,6 @@
 // UX §§9.10, 12.1, API §11.8 and CONTRACT §4. Keep provider secrets write-only and let Pi describe each model.
 import { useEffect, useState } from "preact/hooks";
+import { SignInRequired, StudioError } from "../workshop/http";
 import { Action, branch, Choice, StoryPicker, count, Dialog, effort, id, PageButtons, Problem, query, ReadStatus, stamp, title, useAction, useGet, usePages,
   words, type SectionProps, type StudioClient } from "./controls";
 
@@ -280,6 +281,16 @@ export function ConnectionsSection({ client, story, baseUrl }: SectionProps) {
   </>;
 }
 
+function AudioPreview({ audio }: { audio: Blob }) {
+  const [url, show] = useState<string>();
+  useEffect(() => {
+    const src = URL.createObjectURL(audio);
+    show(src);
+    return () => URL.revokeObjectURL(src);
+  }, [audio]);
+  return <audio aria-label="Synthesized speech" controls src={url} />;
+}
+
 function ServiceTools({ client, story, baseUrl = "" }: SectionProps) {
   const [target, pick] = useState(story);
   const [open, show] = useState(false);
@@ -289,7 +300,7 @@ function ServiceTools({ client, story, baseUrl = "" }: SectionProps) {
   const [prompt, edit] = useState("");
   const [turn, choose] = useState("");
   const [picture, set] = useState<string>();
-  const [spoken, hear] = useState<{ cached: boolean; mediaSha256: string }>();
+  const [spoken, hear] = useState<{ cached: boolean; audio: Blob }>();
   const [search, results] = useState<{ items: { url: string; title: string; snippet: string }[]; provenance: { retrievedAt: number } }>();
   const media = (hash: string) => baseUrl.replace(/\/+$/, "") + "/api/v1" + branch(target!) + "/media/" + id(hash);
   return <>
@@ -327,8 +338,23 @@ function ServiceTools({ client, story, baseUrl = "" }: SectionProps) {
         <label>Text to read aloud<textarea rows={3} value={text} onInput={e => write(e.currentTarget.value)} /></label>
         <Action disabled={!text.trim()} perform={async () => {
           hear(undefined);
-          hear(await client.write<NonNullable<typeof spoken>>("/connections/tts/synthesize", { text, voice: voice || undefined }));
+          const { csrfToken } = await client.get<{ csrfToken: string }>("/auth/session");
+          if (!csrfToken) throw new SignInRequired();
+          const response = await fetch(baseUrl.replace(/\/+$/, "") + "/api/v1/connections/tts/synthesize", {
+            method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-rpe-csrf": csrfToken },
+            body: JSON.stringify({ text, voice: voice || undefined }),
+          });
+          if (response.status === 401 || response.status === 403) throw new SignInRequired();
+          const type = response.headers.get("content-type") ?? "";
+          if (!response.ok || !type.startsWith("audio/")) {
+            const error = type.includes("json") && (await response.json()).error;
+            if (error?.message) throw new StudioError(error);
+            throw Error("Speech unavailable");
+          }
+          const audio = new Blob([await response.arrayBuffer()], { type });
+          hear({ cached: response.headers.get("x-cache") === "hit", audio });
         }}>Synthesize speech</Action>
+        {spoken && <AudioPreview audio={spoken.audio} />}
         {spoken && <p role="status">{spoken.cached ? "Reused saved audio." : "Saved audio to the media vault."}</p>}
       </div>
     </details>

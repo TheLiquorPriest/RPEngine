@@ -6,7 +6,7 @@ import { ViewSpecRenderer, type ViewHost } from "../components";
 import type { BoundView, ChangeReceipt, VerbPreview } from "../workshop/client";
 import { explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
-import { MacroField } from "../macros/UniformMacroEditor";
+import { MacroField, previewText } from "../macros/UniformMacroEditor";
 import { WikiActivationSimulator, ActivationControls, type Collection } from "./WikiActivationSimulator";
 import { WikiGovernance } from "./WikiGovernance";
 import { WithReader, ReceiptInspector, CharacterPicker, branchPath, enc, home, query, type Reader, type Person, type Lens, type StudioScope } from "./reader";
@@ -18,23 +18,25 @@ interface Article extends Link {
   collectionId?: string; activationRule?: CanonActivationRule;
   backlinks: (Link & { sectionAnchor: string })[]; timeline: { turnSeq: number; summary: string }[];
   protectedUnknowns?: { lockId: string; status: string; subject: string }[];
-  turnDiff?: { fromTurnSeq: number; changed: boolean; before: string | null; after: string };
+  compare?: Pick<Article, "title" | "asOfTurnSeq" | "markdown"> | null;
 }
 interface Context {
   base: string; scope: StudioScope; reader: Reader; lens: Lens; head: number;
+  titles: ReadonlyMap<string, string>;
   open(slug: string): void; refresh(slug?: string): void;
 }
 const turn = (n: number) => "Turn #" + n.toLocaleString("en-US");
-function Prose({ text, open }: { text: string; open(slug: string): void }) {
-  return <div class="wiki-prose">{text.split(/\r?\n/).filter(Boolean).map(line => {
+function Prose({ text, ctx }: { text: string; ctx: Context }) {
+  return <div class="wiki-prose">{previewText(text).split(/\r?\n/).filter(Boolean).map(line => {
     const Tag = /^#{1,6} /.test(line) ? "h3" : line.startsWith("> ") ? "blockquote" : "p";
     return <Tag>{line.replace(/^(#{1,6}|>) /, "").split(/(\[\[[^\]]+\]\]|\*\*[^*]+\*\*)/g).map(part => {
       if (!part) return null;
       if (part.startsWith("**")) return <strong>{words(part.slice(2, -2), "Reference")}</strong>;
       if (!part.startsWith("[[")) return part.trim() ? words(part, "Restricted passage") : part;
       const [path, label] = part.slice(2, -2).split("|");
-      return <button class="wiki-ref" onClick={() => open(path.split("#")[0])}>
-        [[{words(label ?? path, "Linked article")}]]</button>;
+      const slug = path.split("#")[0].trim();
+      return <button class="wiki-ref" onClick={() => ctx.open(slug)}>
+        {words(label ?? ctx.titles.get(slug) ?? slug.replaceAll("-", " "), "Linked article")}</button>;
     })}</Tag>;
   })}</div>;
 }
@@ -126,6 +128,7 @@ function Templates({ base, lens, head, refresh }: Context) {
 function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
   const [source, change] = useState(article?.markdownTemplate ?? "");
   const [rule, save] = useState(article?.activationRule);
+  const [collection, group] = useState(article?.collectionId ?? "");
   const [valid, validate] = useState(false);
   const { lens, base, scope, reader, head, refresh } = ctx;
   const collections = useRead(signal => lens.get<Collection[]>(base + "/wiki/collections?limit=200", signal), [base]);
@@ -139,14 +142,14 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
     void action.run(async () => {
       await lens.post(base + "/wiki/articles" + (article ? "/" + enc(slug) : ""), {
         slug: article ? undefined : slug, title: fields.get("title"), markdownTemplate: source, activationRule: rule,
-        collectionId: fields.get("collection") || undefined, expectedHeadSeq: head,
+        collectionId: collection || undefined, expectedHeadSeq: head,
       }, undefined, article ? "PATCH" : "POST");
       refresh(slug);
     });
   }}>
     <label>Title <input required name="title" defaultValue={article?.title} /></label>
     {!article && <label>Short handle <input required name="slug" pattern={"[a-zA-Z0-9.\\-]+"} /></label>}
-    {collections.data ? <label>Collection <select name="collection" value={article?.collectionId ?? ""}>
+    {collections.data ? <label>Collection <select name="collection" value={collection} onChange={e => group(e.currentTarget.value)}>
       {!article?.collectionId && <option value="">Independent article</option>}
       {collections.data.map(c => <option value={c.collectionId}>{words(c.title, "Collection")}</option>)}
     </select></label> : <ReadStatus {...collections} label="Collections" />}
@@ -172,7 +175,8 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
   const a = read.data;
   if (!a) return <ReadStatus {...read} label="Article" />;
   const lock = lens.full && a.protectedUnknowns?.find(l => l.status === "locked");
-  const diff = a.turnDiff;
+  const before = a.compare;
+  const changed = before?.markdown !== a.markdown || before?.title !== a.title;
   return <div class="stack">
     <div class="row">
       <h2>{words(a.title, "Wiki article")}</h2>
@@ -189,21 +193,21 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
     </div>
     {action.error && <p role="alert">{explain(action.error)}</p>}
     {edit && lens.full && at === head && <EditArticle ctx={ctx} article={a} />}
-    {diff && <div class="wiki-card">
-      <h3>{turn(diff.fromTurnSeq)} → {turn(at)} · {diff.changed ? "Changed" : "Unchanged"}</h3>
-      {diff.changed && <div class="split">
-        <section><strong>Before</strong>{diff.before == null ? <p>No earlier article.</p> : <Prose text={diff.before} open={open} />}</section>
-        <section><strong>After</strong><Prose text={diff.after} open={open} /></section>
+    {compare != null && <div class="wiki-card">
+      <h3>{turn(before?.asOfTurnSeq ?? compare)} → {turn(at)} · {changed ? "Changed" : "Unchanged"}</h3>
+      {changed && <div class="split">
+        <section><strong>Before</strong>{before ? <><h4>{words(before.title, "Article")}</h4><Prose text={before.markdown} ctx={ctx} /></> : <p>No earlier article.</p>}</section>
+        <section><strong>After</strong><h4>{words(a.title, "Article")}</h4><Prose text={a.markdown} ctx={ctx} /></section>
       </div>}
     </div>}
     <div class="wiki-body">
       {a.entityId && (lens.full || lens.step === a.entityId) &&
         <Infobox {...ctx} at={at} entityId={a.entityId} realityId={realityId} />}
       <article class="stack">
-        <Prose text={a.markdown} open={open} />
+        <Prose text={a.markdown} ctx={ctx} />
         <h3>Mentioned In</h3>
-        <div class="row">{a.backlinks.length ? a.backlinks.map(l => <button onClick={() => open(l.slug)}>
-          [[{words(l.title, "Backlink")}]] {words(l.sectionAnchor, "")}</button>) : <small>No backlinks at this turn.</small>}</div>
+        <div class="row">{a.backlinks.length ? a.backlinks.map(l => <button class="pill" onClick={() => open(l.slug)}>
+          {words(l.title, "Backlink")} {words(l.sectionAnchor, "")}</button>) : <small>No backlinks at this turn.</small>}</div>
         {a.timeline.length > 0 && <details><summary>Article timeline</summary>
           {a.timeline.map(m => <p>{turn(m.turnSeq)} · {words(m.summary, "Story event")}</p>)}</details>}
       </article>
@@ -236,7 +240,7 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
     if (id) open(id);
     pages.reset(); travel(undefined); versus(undefined); latest.refresh();
   }
-  const ctx = { base, reader, scope: p, lens, head, open, refresh };
+  const ctx = { base, reader, scope: p, lens, head, open, refresh, titles: new Map(data?.items.map(a => [a.slug, a.title])) };
   const current = slug ?? data?.items[0]?.slug;
   const tabs = { read: "Articles", ...(reader.owner && { collections: "Activation Simulator" }),
     ...(lens.full && { create: "New Article", templates: "Dossier Templates", governance: "Canon Proposals" }) };

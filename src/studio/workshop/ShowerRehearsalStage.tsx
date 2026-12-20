@@ -14,7 +14,9 @@ const verbs = {
   "keep-discoveries": "Keep Discoveries, Discard Take",
   discard: "Discard Rehearsal",
 };
-const buckets = ["Layer 1 · World & Character Truths", "Layer 4 · Story Horizons"];
+const buckets = ["World & Character Truths", "Story Horizons"];
+
+const distance = (n: number) => n + (n === 1 ? " turn" : " turns") + " since the fork";
 
 function SettlementDialog({ take, action, finish, close }: {
   take: Branch; action: Settlement; finish(data: object): Promise<void>; close(): void;
@@ -25,7 +27,7 @@ function SettlementDialog({ take, action, finish, close }: {
   const save = useAction();
   const entries = notes.map((text, i) => checked[i] ? text.split("\n").map(s => s.trim()).filter(Boolean) : []);
   return <Dialog title={verbs[action]} busy={save.busy} close={close}>
-    <p>{words(take.label, "Rehearsal")} · {take.headSeq - (take.forkTurnSeq ?? 0)} turns since the fork</p>
+    <p>{words(take.label, "Rehearsal")} · {distance(take.headSeq - (take.forkTurnSeq ?? 0))}</p>
     {keep ? <>
       <p>Write one discovery per line. Only the checked groups will carry over.</p>
       {buckets.map((title, i) => <section class="stack" key={title}>
@@ -36,7 +38,7 @@ function SettlementDialog({ take, action, finish, close }: {
           edit(notes.map((text, j) => i === j ? value : text));
         }} />
       </section>)}
-      <p data-tone="neg">Layer 2 events and character memories from this rehearsal will be cleanly erased.</p>
+      <p data-tone="neg">This will erase the rehearsal’s events and character memories.</p>
     </> : <p>{action === "discard" ? "Discard the take and its discoveries permanently?" :
       "Make the events and memories of Take B part of the parent story?"}</p>}
     {save.error && <p role="alert">{explain(save.error)}</p>}
@@ -112,7 +114,7 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
       <button onClick={() => scope.onNavigate(home(scope, id) + "/play")}>Play Take B</button>
       <button onClick={read.refresh}>Refresh</button>
     </div>
-    <small>Scope · One private branch · {take.headSeq - fork} turns since the fork</small>
+    <small>Scope · One private branch · {distance(take.headSeq - fork)}</small>
     {mobile && <div class="row segments">{labels.map((label, i) =>
       <button aria-pressed={pane === i} onClick={() => switchTo(i)}>{label}</button>)}</div>}
     {(!mobile || pane === 2) && <DeltaStrip diff={diff} />}

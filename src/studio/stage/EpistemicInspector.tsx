@@ -66,12 +66,12 @@ export function EpistemicInspector() {
       <Empty>No beats recorded yet. Choose a spoken line in Campfire to compare what each person heard.</Empty> :
       !data ? <Status read={report} label="Witness accounts" /> : <>
         <div class="st-halves">
-          <section class="st-panel stack"><h3>What Really Happened (Layer 1)</h3>
+          <section class="st-panel stack"><h3>What Really Happened</h3>
             <p class="st-prose">{human(data.anchor.text, "Review the recorded changes.")}</p>
             <div class="row"><button onClick={() => go("turns", String(data.anchor.turnSeq))}>Turn #{data.anchor.turnSeq}</button>
               {data.anchor.placeId && <button onClick={() => go("map", data.anchor.placeId)}>Open Map</button>}</div>
           </section>
-          <section class="st-panel stack"><h3>What Was Recorded (Layer 2)</h3>
+          <section class="st-panel stack"><h3>What Was Recorded</h3>
             {!data.anchor.hookChain.length && <p>This beat has no recorded changes.</p>}
             {data.anchor.hookChain.map(r => <button aria-pressed={highlight === r.receiptId}
               onClick={() => set(highlight === r.receiptId ? undefined : r.receiptId)}>
@@ -79,7 +79,7 @@ export function EpistemicInspector() {
             </button>)}
           </section>
         </div>
-        <h3>What Each Character Believes (Layer 3)</h3>
+        <h3>What Each Character Believes</h3>
         {!data.witnesses.length && <p>No witness accounts have been recorded.</p>}
         <div class="st-witnesses">{data.witnesses.map(w => <article class="st-panel stack"
           data-match={!!highlight && (highlight === w.sourceReceiptId || w.memories.some(m => m.provenance.sourceReceiptIds.includes(highlight)))}
@@ -95,7 +95,7 @@ export function EpistemicInspector() {
             name(m.provenance.epistemicChain.sourceSeatId) : undefined} />)}
         </article>)}</div>
         <small>Out of Earshot / Unaware · {data.outOfEarshotActorIds.map(name).join(", ") || "No other witnesses recorded"}</small>
-        {data.horizon && <aside class="st-panel stack"><h3>Upcoming Horizons (Layer 4)</h3>
+        {data.horizon && <aside class="st-panel stack"><h3>Upcoming Horizons</h3>
           <span class="pill" data-tone="warn">Possible Future — Unknown to Cast</span>
           {data.horizon.map(h => <p>{human(h.title,"Untitled horizon")}</p>)}
           {!data.horizon.length && <button onClick={() => go("story")}>Plan a horizon</button>}

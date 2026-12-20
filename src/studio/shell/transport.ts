@@ -87,7 +87,7 @@ function link(identity:Identity,connected:(route:Transport)=>void):Link & { wake
     socket?.close();
     void exchange("open").then(()=>ready("relay")).catch(close);
   }
-  timer=setTimeout(fallback,1800);
+  timer=setTimeout(fallback,1200);
   try {
     const url=new URL("/api/v1/rph/chord-ws",location.href);
     url.protocol=location.protocol==="https:"?"wss:":"ws:";

@@ -106,7 +106,6 @@ export interface PlayClient {
   write<T>(path: string, body: object, signal?: AbortSignal, method?: string): Promise<T>;
   settings: ReturnType<typeof studioRequests>;
   media(hash: string, thumb: boolean, signal: AbortSignal): Promise<Blob>;
-  upload?(file: File): Promise<{ mediaSha256: string }>;
   exportChapter(query: URLSearchParams): Promise<Blob>;
   fork(label: string, forkTurnSeq: number): Promise<{ branchId: string }>;
 }
@@ -147,8 +146,8 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
       throw error;
     }));
     if (!csrfToken) throw new SignInRequired();
-    const response = await request(path, { method, signal, body: body instanceof File ? body : JSON.stringify(body),
-      headers: { "content-type": body instanceof File ? body.type : "application/json", "x-rpe-csrf": csrfToken } });
+    const response = await request(path, { method, signal, body: body instanceof FormData ? body : JSON.stringify(body),
+      headers: { ...!(body instanceof FormData) && { "content-type": "application/json" }, "x-rpe-csrf": csrfToken } });
     return await response.json() as T;
   }
   return {
@@ -157,7 +156,6 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
       return await (await request(branch + path, { signal })).json() as T;
     },
     write: (path, body, signal, method) => write(branch + path, body, signal, method),
-    upload: file => write("/media/upload", file),
     async media(hash, thumb, signal) {
       return (await request(branch + "/media/" + encode(hash) + (thumb ? "?thumbnail=true" : ""), { signal })).blob();
     },

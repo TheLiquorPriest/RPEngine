@@ -24,6 +24,7 @@
   display: grid; gap: var(--space-3);
 }
 .wiki-prose blockquote { border-inline-start: 3px solid var(--accent); padding-inline-start: var(--space-4); }
+.wiki-collections { width: 100%; max-height: 12rem; overflow-y: auto; }
 .wiki-prose .wiki-ref { background: transparent; color: var(--accent); border: none; padding-inline: 0; font: inherit; }
 .wiki-prose .wiki-ref:hover { text-decoration: underline; }
 @media (max-width: 900px) {

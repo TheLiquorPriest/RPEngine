@@ -135,11 +135,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const busy = action.busy;
   const view = revision !== undefined ? "revise" : branch ? "branch" : panel;
   const beat = turn.beats[revision ?? index];
-  const takeList = useRead(async signal => {
-    if (!expanded || turn.takeCount <= 1 || turn.takes || !host.open) return;
-    return client.get<{ takes: Take[] }>(path + "/forensics?limit=200", signal);
-  }, [client, turn, expanded, host.open]);
-  const takes = turn.takes ?? takeList.data?.takes;
+  const takes = turn.takes;
   const active = takes?.findIndex(t => t.takeId === turn.activeTakeId) ?? -1;
   const prune = takes?.filter(t => !t.starred && t.takeId !== turn.activeTakeId).length;
   function dismiss() {
@@ -194,11 +190,10 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       {(expanded || turn.takeCount > 1) && <button aria-pressed={turn.starred} disabled={busy} onClick={() =>
         change(() => client.write(path + "/takes/" + encode(turn.activeTakeId) + "/star", { starred: !turn.starred }))}>
         {turn.starred ? "★ Starred" : "★ Star"}</button>}
-      {turn.takeCount > 1 && active >= 0 && <button onClick={() => show("compare")}>State Changes</button>}
+      {host.open && turn.takeCount > 1 && active >= 0 && <button onClick={() => show("compare")}>State Changes</button>}
     </div>
     {expanded && <div class="stack">
-      {turn.takeCount > 1 && active < 0 && (host.open ? <ReadStatus label="Takes" {...takeList} /> :
-        <p>Take details are unavailable with the current Veil.</p>)}
+      {turn.takeCount > 1 && active < 0 && <p>Take details are unavailable.</p>}
       {current && <div class="stack">
         <label class="stack">What to Change<input value={feedback} onInput={e => {
           const text = e.currentTarget.value;
@@ -211,7 +206,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         </div>
       </div>}
       <div class="row">
-        {active >= 0 && turn.takeCount > 1 && <>
+        {host.open && active >= 0 && turn.takeCount > 1 && <>
           <button onClick={() => show("compare")}>Compare Takes</button>
           {prune && takes?.length === turn.takeCount ? <button class="danger" onClick={() => show("prune")}>Prune Unstarred</button> : null}
         </>}

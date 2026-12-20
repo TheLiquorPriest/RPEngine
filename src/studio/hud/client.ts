@@ -31,19 +31,6 @@ export function surface(root: HTMLElement) {
   return mount;
 }
 
-export function useMode() {
-  const query = "(prefers-color-scheme: dark)";
-  const [dark, setDark] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
-  useEffect(() => {
-    if (typeof matchMedia !== "function") return;
-    const media = matchMedia(query);
-    const change = () => setDark(media.matches);
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
-  return dark ? "dark" : "light";
-}
-
 // Spindle also runs over plain HTTP on a LAN. Set the UUID v4 version and variant here.
 function messageId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));

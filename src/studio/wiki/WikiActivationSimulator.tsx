@@ -108,10 +108,15 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
   base: string; lens: Lens; open(slug: string): void; refresh(): void; head: number;
 }) {
   const pages = usePages();
-  const path = base + "/wiki/collections";
-  const list = useRead(signal => lens.full ? lens.get<Collection[]>(path + query({ cursor: pages.cursor, limit: 50 }), signal) :
-    Promise.resolve([]), [base, lens.full, pages.cursor, head]);
   const [editing, edit] = useState<string>();
+  const [filter, narrow] = useState("");
+  const [expanded, expand] = useState(false);
+  const path = base + "/wiki/collections";
+  const browse = lens.full && (expanded || editing !== undefined);
+  const list = useRead(signal => browse ?
+    lens.get<Collection[]>(path + query({ cursor: pages.cursor, limit: 50 }), signal) : Promise.resolve([]),
+    [base, browse, pages.cursor, head]);
+  const shown = list.data?.filter(c => c.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const change = useAction();
   const [beat, set] = useState("");
   const [present, include] = useState<string[]>([]);
@@ -123,13 +128,19 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
   const excluded = result?.membraneExcludedSlugs;
   return <section class="stack wiki-card">
     {lens.full && <>
-      <h3>Wiki Collections</h3>
-      {!list.data ? <ReadStatus {...list} label="Collections" /> : <div class="row">
-        {list.data.map(c => <button aria-pressed={editing === c.collectionId}
-          onClick={() => edit(c.collectionId)}>{words(c.title, "Collection")} · {c.enabled ? "On" : "Off"}</button>)}
-        <PageButtons {...pages} next={list.data.length === 50 ? list.data.at(-1)!.collectionId : null} />
-        <button onClick={() => edit("")}>New Collection</button>
-      </div>}
+      <details onToggle={e => expand(e.currentTarget.open)}>
+        <summary>Wiki Collections</summary>
+        <label>Filter this page <input type="search" value={filter} onInput={e => narrow(e.currentTarget.value)} /></label>
+        {!list.data ? <ReadStatus {...list} label="Collections" /> : <div class="row">
+          <div class="row wiki-collections">
+            {!shown?.length && <small>No matching collections on this page.</small>}
+            {shown?.map(c => <button key={c.collectionId} aria-pressed={editing === c.collectionId}
+              onClick={() => edit(c.collectionId)}>{words(c.title, "Collection")} · {c.enabled ? "On" : "Off"}</button>)}
+          </div>
+          <PageButtons {...pages} next={list.data.length === 50 ? list.data.at(-1)!.collectionId : null} />
+          <button onClick={() => edit("")}>New Collection</button>
+        </div>}
+      </details>
       {editing !== undefined && list.data && (!editing || list.data.some(c => c.collectionId === editing)) &&
         <CollectionForm base={base} lens={lens} key={editing} item={list.data.find(c => c.collectionId === editing)} busy={change.busy}
           save={fields => void change.run(async () => {

@@ -121,6 +121,16 @@ test("BlueprintWorkbench accepts the real panel and action cards for every first
       await cdp.send("Network.enable", {}, sessionId);
       await cdp.send("Network.setExtraHTTPHeaders", { headers }, sessionId);
       await cdp.send("Page.navigate", { url: app.url + "/ui/#/w/" + worldId + "/b/" + branchId + "/workshop/blueprints" }, sessionId);
+      const gate = await cdp.send<{ result: { value: boolean } }>("Runtime.evaluate", {
+        awaitPromise: true, returnByValue: true, expression: `(async () => {
+          for (let i=0; i<150 && !document.querySelector("dialog[open]"); i++) await new Promise(requestAnimationFrame);
+          const dialog = document.querySelector("dialog[open]");
+          if (!dialog?.innerText.includes("Peek Behind the Curtain") || document.querySelector(".forge-roster")) return false;
+          [...dialog.querySelectorAll("button")].find(b => b.textContent === "Lift the curtain").click();
+          return true;
+        })()`,
+      }, sessionId);
+      expect(gate.result.value).toBe(true);
       for (const card of items) {
         const { result, exceptionDetails } = await cdp.send<{ result: { value: unknown }; exceptionDetails?: unknown }>(
           "Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => {

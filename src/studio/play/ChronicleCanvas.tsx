@@ -234,7 +234,7 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     }
   }, [live?.parts, later]);
 
-  return <div class="play-canvas" style={{ "--play-family": "var(--font-" + canvas.reading.font + ")",
+  return <div class="play-canvas" style={{ "--play-family": canvas.reading.font === "serif" ? "serif" : "var(--font-" + canvas.reading.font + ")",
     "--play-size": canvas.reading.size + "px", "--play-leading": canvas.reading.leading,
     "--play-measure": canvas.reading.measure + "ch" }}>
     <div class="play-scroll" ref={container} role="feed" aria-label="Chronicle" onScroll={() => {

@@ -3,8 +3,8 @@
 import { useRef, useState } from "preact/hooks";
 import { validateViewSpec, type MountScope } from "../../blueprints/viewspec";
 import { ViewSpecRenderer, type ViewHost } from "../components";
-import { auditHumanCopy } from "../tokens";
-import { type HudFeed, useFeed, useMode } from "./client";
+import { auditHumanCopy, placeTitle, useMode } from "../tokens";
+import { type HudFeed, useFeed } from "./client";
 import { parsePairing, playLink, type Answer, type Snapshot } from "./proxy";
 
 function human(value: string | undefined, fallback = "") {
@@ -68,7 +68,7 @@ function Now({ snapshot }: { snapshot: Snapshot }) {
     <section class="hud-scene stack">
       <div class="hud-line"><span class="eyebrow">Current scene</span>
         <time title="Story time">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}</time></div>
-      <h1>{human(cast?.place ?? now.label, "Your story")}</h1>
+      <h1>{human(placeTitle(human(cast?.place ?? undefined), human(now.label)), "Your story")}</h1>
       {!!names.length && <div class="row" aria-label="On stage">
         {names.slice(0, 5).map(name => <span class="hud-pill">{name}</span>)}
         {names.length > 5 && <details><summary>More people ({names.length - 5})</summary>
