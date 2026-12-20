@@ -11,12 +11,13 @@ import { createProtectedUnknown, upsertEntity } from "../../kernel/entities";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../../kernel/entities/locks";
 import { manualRule, writeArticle } from "../../wiki/compiler/articles";
 import { receipt, requireOwner, type WikiScope, type Stamp } from "../../wiki/search/scope";
-import type { BlueprintExecutor } from "../../blueprints";
+import type { BlueprintBundle, BlueprintExecutor } from "../../blueprints";
 import type { AuthPrincipal } from "../../kernel/types";
 import { compileMacro } from "../../macros/parser/cache";
 import { Identity, IntakeError, type Fields, type ProposalKind, type Mind } from "../stage1/model";
 import { StatCompiler } from "../stage1/mechanics";
 import { Minds } from "../crystallize";
+import { capturePublication, IngestionSlice } from "./undo";
 import { Draft } from "./store";
 
 async function* approved(tx:TransactionSql,job:string,kinds:ProposalKind[]) {
@@ -54,46 +55,59 @@ async function putEntity(tx:TransactionSql,cut:Cut,row:Row,head:number) {
     actorSeat:"owner",entity,wordedSummary:name});
 }
 
-async function wiki(tx:TransactionSql,s:WikiScope,stamp:Stamp,p:Fields) {
-  if (p.collectionId) {
+async function wiki(tx:TransactionSql,s:WikiScope,stamp:Stamp,slice:IngestionSlice,seen:Set<string>,p:Fields) {
+  if (p.collectionId && !seen.has(p.collectionId)) {
+    seen.add(p.collectionId);
     const [record]=await tx`INSERT INTO rpe_v5.rpe_wiki_collection
       (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at)
       VALUES(${s.worldId},${s.branchId},${p.collectionId},${p.collectionTitle ?? p.collectionId},true,
         ${json(tx,p.activationRule ?? manualRule)},${stamp.now}) ON CONFLICT DO NOTHING RETURNING *`;
-    if (record) await receipt(tx,s,stamp,"wiki.collection",null,{record});
+    const collection={collectionId:p.collectionId,existed:!record};
+    slice.collections.push(collection);
+    if (record) await receipt(tx,s,stamp,"wiki.collection",collection,{record});
   }
-  await writeArticle(tx,s,stamp,{slug:p.slug,title:p.title,entityId:p.entityId,collectionId:p.collectionId,
+  const [old]=await tx`SELECT to_jsonb(a) AS previous FROM rpe_v5.rpe_wiki_article a
+    WHERE world_id=${s.worldId} AND branch_id=${s.branchId} AND slug=${p.slug} LIMIT 1 FOR UPDATE`;
+  const {receiptId}=await writeArticle(tx,s,stamp,{slug:p.slug,title:p.title,entityId:p.entityId,collectionId:p.collectionId,
     markdownTemplate:p.markdownTemplate,layer:1,activationRule:p.activationRule ?? {...manualRule,
       promptSlot:p.promptSlot ?? manualRule.promptSlot}},false,true);
+  slice.articles.push({slug:p.slug,previousRev:old?.previous.turn_seq ?? null});
+  await tx`UPDATE rpe_v5.rpe_kernel_receipt SET before_slice=${json(tx,{slug:p.slug,previousRow:old?.previous ?? null})}
+    WHERE receipt_id=${receiptId}`;
 }
 
 export class Publication extends Draft {
   async commit(sql:Sql,principal:AuthPrincipal,executor:BlueprintExecutor,signal:AbortSignal,expectedHeadSeq?:number) {
     return await sql.begin(async tx=>{
+      const initial=await this.get(tx);
+      await lockBranch(tx,{worldId:this.worldId,branchId:initial.branch_id});
       const j=await this.get(tx,true);
       const key={worldId:this.worldId,branchId:j.branch_id,realityId:j.reality_id};
       const s={...key,principal};
       requireOwner(s);
-      if (j.status==="committed") return {jobId:this.jobId,headSeq:j.scorecard.headSeq,readinessScorecard:j.scorecard};
+      if (j.preflight.epoch) IntakeError.stale();
+      if (j.status==="committed") return {jobId:this.jobId,headSeq:j.scorecard.headSeq,
+        commitReceiptId:j.scorecard.commitReceiptId,readinessScorecard:j.scorecard};
       if (j.status!=="review") IntakeError.stale();
       const [remaining]=await tx`SELECT coalesce(sum(conflicts),0)::int AS conflicts,coalesce(sum(pending),0)::int AS pending
         FROM rpe_v5.rpe_ingestion_tray WHERE job_id=${this.jobId} LIMIT 1`;
       if (remaining.conflicts) throw new IntakeError("conflicts_unresolved","Resolve the remaining conflicts before committing.");
       if (remaining.pending) IntakeError.invalid("Review the remaining proposals before committing.");
-      await lockBranch(tx,key);
       await tx`SELECT pg_advisory_xact_lock(2,hashtext(${this.worldId}))`;
       let cut=await readCut(tx,key);
       if (cut.disposition!=="live" || cut.seq!==Number(j.base_seq) || expectedHeadSeq!=null && cut.seq!==expectedHeadSeq)
         IntakeError.stale();
       const clock=(await realityAt(tx,cut))?.clockEpochMs ?? IntakeError.missing();
       let head=cut.seq;
+      const slice=new IngestionSlice(this.jobId),collections=new Set<string>(),scenes=new Map<string,string>();
       const request=()=>({...key,expectedHeadSeq:head,actorSeat:"owner",takeId:this.jobId,signal});
       const counts={entities:0,openings:0,articles:0,statBlocks:0,memories:0,testimonies:0,scenes:0,threads:0,locks:0};
-      const mounts=new Set<string>();
+      const mounts=new Set<string>(),drafts=new Map<string,BlueprintBundle>();
       for await (const r of approved(tx,this.jobId,["mechanics"])) {
+        if (r.payload.blueprintDraft) drafts.set(r.payload.blueprintDraft.id,r.payload.blueprintDraft);
         for (const field of r.payload.components) mounts.add(field.blueprintId);
       }
-      if (mounts.size) head=await StatCompiler.install(tx,cut,executor,signal,[...mounts]);
+      if (mounts.size) head=await StatCompiler.install(tx,cut,executor,signal,[...mounts],drafts);
       for await (const row of approved(tx,this.jobId,["unknown"])) {
         head=(await createProtectedUnknown(tx,{...request(),lock:{lockId:row.candidate_id,worldId:key.worldId,
           branchId:key.branchId,subject:row.payload.subject,scopeTags:[],forbiddenResolutionClaims:[],lockedBy:"ingestion"}})).headSeq;
@@ -125,7 +139,8 @@ export class Publication extends Draft {
         if (row.decision==="keep_as_layer3_testimony") {
           if ((await readState(tx,cut,row.target_actor_id))?.kind!=="person")
             IntakeError.invalid("Approve the character before importing their testimony.");
-          await Minds.testimony(tx,key,row.target_actor_id,head,clock,p.text,row.citation,this.jobId);
+          const memory=await Minds.testimony(tx,key,row.target_actor_id,head,clock,p.text,row.citation,this.jobId);
+          slice.memoryIds.push(memory.memoryId);
           counts.testimonies++;
           continue;
         }
@@ -134,22 +149,25 @@ export class Publication extends Draft {
         if (row.kind==="opening") {
           await createOpening(tx,{worldId:this.worldId,openingId:row.candidate_id,label:p.label,proseTemplate:p.proseTemplate,
             modePreset:p.modePreset,sortOrder:p.sortOrder});
+          slice.openings.push(row.candidate_id);
           counts.openings++;
         } else if (row.kind==="scene") {
-          if (p.sourceReceiptIds?.length) {
-            const [cause]=await tx`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${p.sourceReceiptIds[0]}
-              AND world_id=${key.worldId} AND branch_id=${key.branchId} AND take_id=${this.jobId} LIMIT 1`;
-            if (!cause) IntakeError.invalid("Approve the cited cause before importing its consequences.");
-          }
-          const after={...p,citation:row.citation,membraneAcl:{visibility:"restricted",knownSeatIds:p.witnesses}};
+          const sourceReceiptIds=p.sourceReceiptIds?.map((id:string)=>scenes.get(id) ??
+            IntakeError.invalid("Approve the cited cause before importing its consequences."));
+          // A recommit keeps the prior, superseded event's immutable receipt.
+          const [old]=await tx`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${row.candidate_id} LIMIT 1`;
+          const eventId=old ? crypto.randomUUID():row.candidate_id;
+          scenes.set(row.candidate_id,eventId);
+          if (!counts.scenes) slice.sceneTurnSeqs.push(head);
+          const after={...p,sourceReceiptIds,citation:row.citation,membraneAcl:{visibility:"restricted",knownSeatIds:p.witnesses}};
           await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
             (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,beat_index,world_clock_ms,actor_seat,op_kind,
               target_entity_ids,target_place_id,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-            VALUES(${row.candidate_id},${key.worldId},${key.branchId},${key.realityId},${head},${this.jobId},
+            VALUES(${eventId},${key.worldId},${key.branchId},${key.realityId},${head},${this.jobId},
               ${counts.scenes++},${p.clockMs},'owner','ingestion.scene',${p.witnesses}::text[],
-              ${p.place ? Identity.key(p.place):null},'{}',${json(tx,after)},${p.text},${json(tx,stamp.sovereignty)},${stamp.now})`;
+              ${p.place ? Identity.key(p.place):null},${json(tx,{jobId:this.jobId,candidateId:row.candidate_id})},${json(tx,after)},${p.text},${json(tx,stamp.sovereignty)},${stamp.now})`;
         } else {
-          await wiki(tx,s,stamp,row.kind==="wiki" ? p : {slug:"claim-"+row.candidate_id,
+          await wiki(tx,s,stamp,slice,collections,row.kind==="wiki" ? p : {slug:"claim-"+row.candidate_id,
             title:p.subject ?? row.citation.chapterOrMsg,markdownTemplate:p.text});
           counts.articles++;
         }
@@ -159,10 +177,7 @@ export class Publication extends Draft {
         signal.throwIfAborted();
         const m:Mind=row.payload;
         if ((await readState(tx,cut,m.actorId))?.kind!=="person") IntakeError.invalid("Approve the character before importing their mind.");
-        const sources=await tx`SELECT candidate_id AS id FROM rpe_v5.rpe_ingestion_candidate
-          WHERE job_id=${this.jobId} AND candidate_id=ANY(${m.tier2.map(e=>e.sceneId)}::text[]) AND kind='scene'
-            AND decision IN ('accept','edit') LIMIT 20`;
-        await Minds.persist(tx,key,head,m,new Map(sources.map(r=>[r.id,r.id])));
+        await Minds.persist(tx,key,head,m,scenes,slice);
         counts.memories+=m.tier2.length;
         if (m.tier2.length) grounded++;
         total++;
@@ -172,11 +187,14 @@ export class Publication extends Draft {
       const scorecard={worldReady:counts.entities+counts.openings+counts.articles+counts.scenes>0,
         castMindsGrounded:{grounded,total},rulesMapped:counts.statBlocks,conflictsResolved:remaining.conflicts===0,
         counts,headSeq:head,canonRev:Number(world.canon_rev)};
-      await receipt(tx,s,stamp,"ingestion.commit",null,{jobId:this.jobId,scorecard});
-      await tx`UPDATE rpe_v5.rpe_ingestion_job SET status='committed',scorecard=${json(tx,scorecard)},updated_at=${stamp.now}
+      const before=await capturePublication(tx,cut,Number(j.base_seq),slice);
+      const commitReceiptId=await receipt(tx,s,stamp,"ingestion.commit",before,{jobId:this.jobId,scorecard},
+        before.revisions.map(r=>r.entity.entityId));
+      const readinessScorecard={...scorecard,commitReceiptId};
+      await tx`UPDATE rpe_v5.rpe_ingestion_job SET status='committed',scorecard=${json(tx,readinessScorecard)},updated_at=${stamp.now}
         WHERE job_id=${this.jobId}`;
       signal.throwIfAborted();
-      return {jobId:this.jobId,headSeq:head,readinessScorecard:scorecard};
+      return {jobId:this.jobId,headSeq:head,commitReceiptId,readinessScorecard};
     });
   }
 

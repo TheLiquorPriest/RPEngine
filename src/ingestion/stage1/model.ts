@@ -43,18 +43,12 @@ export interface Mind {
 }
 export interface Extraction {
   people?:{name:string; actorId?:string; aliases?:(string|EraAlias)[]}[];
+  events?:{sceneId:string;text:string;place?:string;clockMs?:number;causedBySceneId?:string}[];
+  attendanceGraph?:AttendanceGraph[];
+  rumorTransmissionGraph?:(RumorTransmissionGraph & {sceneId:string})[];
   places?:string[]; witnesses?:string[]; rumors?:RumorTransmissionGraph[];
   claims?:{subject:string; value:string; actorId?:string; severity?:Severity}[];
   openThreads?:string[]; protectedUnknowns?:string[]; stats?:Fields[];
-}
-export interface Meter {
-  signal:AbortSignal; requestId:string; maxCostUsd:number;
-}
-export interface Extractors {
-  // A provider must enforce this upper bound and deduplicate by requestId.
-  maxCostUsd:number;
-  excavate?:(chunk:Chunk,meter:Meter)=>Promise<Extraction>;
-  crystallize?:(input:{actorId:string; evidence:Evidence[]; reliveSceneId?:string},meter:Meter)=>Promise<Mind>;
 }
 export type ProposalKind="person"|"place"|"opening"|"wiki"|"scene"|"claim"|"thread"|"unknown"|"mechanics"|"field"|"mind";
 export interface Proposal {

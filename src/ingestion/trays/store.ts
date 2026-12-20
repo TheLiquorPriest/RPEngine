@@ -55,12 +55,15 @@ export class Draft {
         const prior=await tx`SELECT candidate_id,citation,payload->>'clockMs' AS clock FROM rpe_v5.rpe_ingestion_candidate
           WHERE job_id=${job} AND kind='scene' AND payload->>'sourceSceneId'=${String(p.payload.causedBySceneId)}
           ORDER BY ordinal LIMIT 2`;
+        const earlier=page.filter(v=>v.kind==="scene" && v.payload.sourceSceneId===p.payload.causedBySceneId);
+        for (const v of earlier) prior.push({candidate_id:v.candidate_id,citation:v.citation,clock:v.payload.clockMs});
         if (prior.length!==1 || Number(prior[0].clock)>p.payload.clockMs) {
           severity="causal_break";
           for (const s of prior) conflicts.push({candidateId:s.candidate_id,citation:s.citation});
         } else {
           p.payload.sourceReceiptIds=[prior[0].candidate_id];
-          await tx`UPDATE rpe_v5.rpe_ingestion_candidate SET causal_dependents_count=causal_dependents_count+1
+          if (earlier.length) earlier[0].dependents++;
+          else await tx`UPDATE rpe_v5.rpe_ingestion_candidate SET causal_dependents_count=causal_dependents_count+1
             WHERE job_id=${job} AND candidate_id=${prior[0].candidate_id}`;
         }
       }

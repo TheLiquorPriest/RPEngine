@@ -1,6 +1,6 @@
 // CORE §§4, 10.1 and API §9. Decode binary containers on the terminal plane.
 // No archive member is written to disk. Read the EPUB's declared spine in order.
-import { inflateRawSync } from "node:zlib";
+import { inflateRawSync, inflateSync } from "node:zlib";
 import { posix } from "node:path";
 import { Database } from "bun:sqlite";
 import { recognized, ident } from "../../kernel/migrate/staging";
@@ -8,8 +8,8 @@ import { recognized, ident } from "../../kernel/migrate/staging";
 function invalid(): never { throw new RangeError("Invalid or unsupported source container"); }
 const utf8 = new TextDecoder("utf-8",{ fatal:true });
 const xml = (s:string) => s.replace(/&(amp|quot|apos|lt|gt|nbsp|#x[\da-f]+|#\d+);/gi, (_,name:string) =>
-  ({ amp:"&",quot:'"',apos:"'",lt:"<",gt:">",nbsp:" " } as Record<string,string>)[name] ??
-  String.fromCodePoint(name[1]==="x" ? parseInt(name.slice(2),16) : Number(name.slice(1))));
+  ({ amp:"&",quot:'"',apos:"'",lt:"<",gt:">",nbsp:" " } as Record<string,string>)[name.toLowerCase()] ??
+  String.fromCodePoint(name[1].toLowerCase()==="x" ? parseInt(name.slice(2),16) : Number(name.slice(1))));
 function attr(tag:string, name:string) {
   return xml(tag.match(new RegExp("\\s"+name+"\\s*=\\s*['\"]([^'\"]*)['\"]","i"))?.[1] ?? "");
 }
@@ -82,11 +82,23 @@ export class SourceContainer {
       if (end+4>b.length) invalid();
       const type=b.toString("ascii",i+4,i+8);
       if (type==="IEND") break;
-      if (type==="tEXt") {
-        const field=b.toString("latin1",i+8,end);
-        const sep=field.indexOf("\0"), key=field.slice(0,sep);
+      if (["tEXt","zTXt","iTXt"].includes(type)) {
+        const field=b.subarray(i+8,end),sep=field.indexOf(0);
+        const key=field.toString("latin1",0,sep);
         if (sep>0 && (key==="chara" || key==="ccv3")) {
-          card=utf8.decode(Buffer.from(field.slice(sep+1),"base64"));
+          let start=sep+1;
+          const flag=type==="iTXt" ? field[start++]:Number(type==="zTXt");
+          if (flag!==0 && flag!==1 || type!=="tEXt" && field[start++]!==0) invalid();
+          if (type==="iTXt") {
+            for (let n=0;n<2;n++) {
+              const zero=field.indexOf(0,start);
+              if (zero<0) invalid();
+              start=zero+1;
+            }
+          }
+          const data=field.subarray(start);
+          const raw=utf8.decode(flag ? inflateSync(data,{maxOutputLength:32*1024*1024}):data);
+          card=raw.trimStart().startsWith("{") ? raw:utf8.decode(Buffer.from(raw,"base64"));
           if (key==="ccv3") break;
         }
       }
@@ -124,7 +136,7 @@ export class SourceContainer {
     const chapters:string[]=[];
     for (const [tag] of opf.matchAll(/<itemref\b[^>]*>/gi)) {
       const href=items.get(attr(tag,"idref")) ?? invalid();
-      const page=read(posix.join(posix.dirname(index),decodeURIComponent(href.split("#")[0])));
+      const page=read(posix.join(posix.dirname(index),decodeURIComponent(href.split(/[?#]/)[0])));
       const body=page.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1] ?? page;
       chapters.push(xml(body.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,"")
         .replace(/<(?:br\b[^>]*|\/(?:p|div|h[1-6]|li))>/gi,"\n").replace(/<[^>]+>/g,"")).trim());

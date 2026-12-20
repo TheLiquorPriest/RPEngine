@@ -1,10 +1,10 @@
 // CORE §§4.2, 5 and 10.1. Structural excavation never infers attendance
 // from a mention. A reported message and its spin are separate from the event.
-import { mapParallel } from "pi-multiplex";
+import { batch, type ModelExtractor } from "../model";
 import { compileMacro } from "../../macros/parser/cache";
 import { kernelValidators } from "../../kernel/types";
 import { StatCompiler } from "../stage1/mechanics";
-import { Identity, IntakeError, type Chunk, type Extraction, type Extractors, type Fields,
+import { Identity, IntakeError, type Chunk, type Extraction, type Fields,
   type Proposal, type RumorTransmissionGraph } from "../stage1/model";
 
 function aliases(raw:unknown) {
@@ -14,13 +14,13 @@ function aliases(raw:unknown) {
     return alias;
   });
 }
-function safeLiteral(s:string) {
-  return compileMacro(s).nodes.flatMap(n=>n.kind==="text" ? [n.value]:[]).join("")
-    .replace(/\*\*[\s\S]*?(?:\*\*|$)/g,"").replace(/<\/?font\b[^>]*>/gi,"").trim();
+function safeLiteral(s:string,chat:boolean) {
+  return compileMacro(chat ? s.replace(/\*\*[\s\S]*?\*\*/g,""):s).nodes.flatMap(n=>n.kind==="text" ? [n.value]:[]).join("")
+    .replace(/<\/?font\b[^>]*>/gi,"").trim();
 }
-function rumor(d:Fields):RumorTransmissionGraph {
+function rumor(d:Fields,chat:boolean):RumorTransmissionGraph {
   const {from,to,hops=1}=d;
-  const message=safeLiteral(d.message ?? d.text ?? ""), spin=safeLiteral(d.spin ?? "");
+  const message=safeLiteral(d.message ?? d.text ?? "",chat), spin=safeLiteral(d.spin ?? "",chat);
   if (!from || !to || !message || !Number.isSafeInteger(hops) || hops<1) IntakeError.invalid("Check the reported message and its speakers.");
   return {from,to,hops,message,spin};
 }
@@ -59,11 +59,13 @@ function excavate(chunk:Chunk,extra:Extraction) {
   }
   for (const p of extra.people ?? []) person(p.name,p.actorId,{aliases:aliases(p.aliases)});
   for (const name of extra.places ?? []) place(name);
+  const events=extra.events ?? [];
   const witnesses=new Set<string>();
-  const attend=(name:string)=>witnesses.add(ids.get(name) ?? person(name));
+  const identify=(name:string)=>ids.get(name) ?? (people.has(name) ? name:person(name));
+  const attend=(name:string)=>witnesses.add(identify(name));
   for (const name of [...d.witnesses ?? [],...d.explicitAttendance ? []:extra.witnesses ?? []]) attend(name);
   let location=d.place,cause=d.causedBySceneId;
-  const rumors:RumorTransmissionGraph[]=[...d.rumors ?? [],...extra.rumors ?? []].map(rumor);
+  const rumors:RumorTransmissionGraph[]=[...d.rumors ?? [],...extra.rumors ?? []].map(r=>rumor(r,d.chat));
   const claims:NonNullable<Extraction["claims"]>=[...d.claims ?? [],...extra.claims ?? []];
   const spans=new Map<object,Chunk["citation"]>();
   let start=0;
@@ -71,22 +73,29 @@ function excavate(chunk:Chunk,extra:Extraction) {
   const unknowns:string[]=[...d.protectedUnknowns ?? [],...extra.protectedUnknowns ?? []];
   const narrative:string[]=[];
   if (!d.article && !d.stats && !d.card) for (const raw of String(d.literal ?? "").split(/\r?\n/)) {
-    const line=raw.replace(/^\s*(?:[#*>-]+\s*)?/,"").trim();
+    const line=raw.replace(/^\s*(?:[#>-]+\s*|\*(?!\*)\s+)?/,"").trim();
     if (!line) continue;
     const tag=line.match(/^(present|attendance|witnesses|cast|character|person|place|location|scene|rumou?r|claim|fact|canon|promise|open thread|thread|horizon|protected unknown|unknown|stats?|cause)\s*:\s*(.+)$/i);
     const field=tag?.[1].toLowerCase(), value=tag?.[2] ?? line;
-    if (field==="present" || field==="attendance" || field==="witnesses") Identity.people(value).forEach(attend);
+    if (field==="present" || field==="attendance" || field==="witnesses") {
+      if (!d.explicitAttendance) Identity.people(value).forEach(attend);
+    }
     else if (field==="cast" || field==="person" || field==="character") {
       const [name,...aka]=value.split(/\s+(?:aka|alias(?:es)?[:=]?)\s+|\s*\|\s*/i);
       person(name,undefined,{aliases:aliases(aka.flatMap(Identity.people))});
     } else if (field==="place" || field==="location") location=value;
     else if (field==="promise" || field==="thread" || field==="open thread" || field==="horizon") threads.push(value);
     else if (field==="protected unknown" || field==="unknown") unknowns.push(value);
-    else if (field==="stats" || field==="stat") mechanics(JSON.parse(value));
+    else if (field==="stats" || field==="stat") {
+      let row;
+      try { row=JSON.parse(value); } catch { return IntakeError.invalid("Check the JSON in the stat block."); }
+      if (!row || typeof row!=="object" || Array.isArray(row)) IntakeError.invalid("Supply a stat block.");
+      mechanics(row);
+    }
     else {
       const report=value.match(/^(.+?)\s+(?:told|->|→)\s+([^:]+):\s*(.+?)(?:\s*\|\s*(?:spin:?\s*)?(.+))?$/i);
       const fact=value.match(/^(.+?)\s*(?:=|\bis\b|\bwas\b|:)\s*(.+?)\.?$/i);
-      if (report) rumors.push(rumor({from:report[1],to:report[2],message:report[3],spin:report[4]}));
+      if (report) rumors.push(rumor({from:report[1],to:report[2],message:report[3],spin:report[4]},d.chat));
       else if (field==="cause") cause=value;
       else if (["claim","fact","canon"].includes(field ?? "") || fact && !field && !d.name &&
           (authority==="authoritative_canon" || authority==="unreliable_testimony")) {
@@ -113,15 +122,31 @@ function excavate(chunk:Chunk,extra:Extraction) {
   }
   if (location) place(location);
   for (const r of rumors) {
-    r.from=ids.get(r.from) ?? person(r.from);
-    r.to=ids.get(r.to) ?? person(r.to);
+    r.from=identify(r.from);
+    r.to=identify(r.to);
   }
-  for (const [actorId,p] of people) add("person",p,{actorId});
   const text=narrative.join("\n");
   if (text && authority==="unreliable_testimony") {
     add("claim",{text,actorId:d.actorId},{actorId:d.actorId,subject:text,value:text,severity:"soft"});
+  } else if (events.length && !d.stats && !d.card && !d.article) {
+    const eventIds=new Set(events.map(e=>e.sceneId));
+    if (eventIds.size!==events.length || [...extra.attendanceGraph ?? [],...extra.rumorTransmissionGraph ?? []]
+      .some(edge=>!eventIds.has(edge.sceneId))) IntakeError.invalid("An attendance record needs a unique event.");
+    for (const event of events) {
+      const roster=extra.attendanceGraph?.find(a=>a.sceneId===event.sceneId);
+      const present=d.explicitAttendance ? [...witnesses]:roster ? roster.witnesses.map(identify):events.length===1 ? [...witnesses]:[];
+      const reports=(extra.rumorTransmissionGraph ?? []).filter(a=>a.sceneId===event.sceneId).map(a=>{
+        const report=rumor(a,d.chat);
+        return {...report,from:identify(report.from),to:identify(report.to)};
+      });
+      if (event===events[0]) reports.push(...rumors);
+      if (event.place) place(event.place);
+      add("scene",{chat:d.chat,text:safeLiteral(event.text,d.chat),place:event.place ?? location,clockMs:event.clockMs ?? d.clockMs ?? chunk.ordinal,
+        sourceSceneId:event.sceneId,causedBySceneId:event.causedBySceneId ?? cause,witnesses:[...new Set(present)],rumors:reports},
+        {dependents:present.length+reports.length});
+    }
   } else if (text || rumors.length) {
-    add("scene",{text,place:location,clockMs:d.clockMs ?? chunk.ordinal,sourceSceneId:d.sceneId ?? citation.chapterOrMsg,
+    add("scene",{chat:d.chat,text,place:location,clockMs:d.clockMs ?? chunk.ordinal,sourceSceneId:d.sceneId ?? citation.chapterOrMsg,
       causedBySceneId:cause,witnesses:[...witnesses],rumors},{dependents:witnesses.size+rumors.length});
   } else if (cause!=null) {
     add("claim",{text:String(cause)},{subject:"cause:"+cause,value:String(cause),severity:"causal_break"});
@@ -133,16 +158,15 @@ function excavate(chunk:Chunk,extra:Extraction) {
     add("wiki",{slug:"entry-"+citation.sourceId+"-"+chunk.ordinal,title:citation.chapterOrMsg,markdownTemplate,
       collectionId:outlet ? Identity.key(outlet):citation.sourceId,promptSlot:outlet ? "OUTLET:"+outlet:"ACTIVE_CANON"});
   }
+  for (const [actorId,p] of people) add("person",p,{actorId});
   return out;
 }
 
 export class Excavation {
-  static async batch(jobId:string,rows:Chunk[],signal:AbortSignal,hooks?:Extractors) {
-    return await mapParallel(rows,async (chunk,_,s)=>{
-      const extra=hooks?.excavate ? await hooks.excavate(structuredClone(chunk),{
-        requestId:jobId+":chunk:"+chunk.ordinal,maxCostUsd:hooks.maxCostUsd,signal:s,
-      }) : {};
+  static async batch(jobId:string,rows:Chunk[],signal:AbortSignal,model?:ModelExtractor) {
+    return await batch(rows,signal,async (chunk,s)=>{
+      const extra=model ? await model.excavate(chunk,jobId+":chunk:"+chunk.ordinal,s) : {};
       return excavate(chunk,extra);
-    },{maxConcurrency:4,signal});
+    });
   }
 }

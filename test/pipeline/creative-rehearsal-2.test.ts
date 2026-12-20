@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, defineExtension, defineTask, Harness } from "@earendil-works/pi-durable";
 import { bindLineage, createChannel, initSessionLineage, registerSeat, waitForMessages, MuxBarrierDocFamily, SeatFaultSignal, type SeatFaultRecord } from "pi-multiplex";
+import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
 import { createRpeV5Server } from "../../src/api";
 import { connection } from "../../src/api/acp/connections";
 import { createProviders } from "../../src/api/server/providers";
@@ -37,14 +38,17 @@ import { entity, narrator, cast } from "./fixture";
 const dataDir=await mkdtemp(join(tmpdir(),"cr2-")),ownerKey=crypto.randomUUID();
 let app:Awaited<ReturnType<typeof createRpeV5Server>>, context:Context;
 beforeAll(async()=>{
-  app=await createRpeV5Server({dataDir,databaseUrl:"",port:0,ownerKey});
+  const db=await openV5TestDb();
+  app=await createRpeV5Server({dataDir,databaseUrl:db.connectionUrl,port:0,ownerKey});
   expect(app.pg.pgVersion).toStartWith("17.");
   context={sql:app.pg.sql,connectionUrl:app.pg.connectionUrl,supervisor:app.supervisor,params:{},w:"",b:"",
     signal:new AbortController().signal,viewer:{authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["system"]},
     owner:{dataDir,daemon:app.daemon,kernel:app.supervisor,providers:await createProviders()}};
 },30000);
 afterAll(async()=>{
-  try { await app?.close(); } finally { await rm(dataDir,{recursive:true,force:true}); }
+  try { await app?.close(); } finally {
+    try { await closeV5TestPgCluster(); } finally { await rm(dataDir,{recursive:true,force:true}); }
+  }
 },30000);
 async function api(path:string,method="GET",data?:unknown,status=200) {
   const r=await fetch(app.url+"/api/v1"+path,{method,headers:{authorization:"Bearer "+ownerKey,

@@ -1,22 +1,26 @@
 // CORE §§1.3, 10.1 and API §9. The terminal worker owns the corpus and
 // bounded excavation batches. Each checkpoint and its effects commit together.
-import { obj, str, arr, opt } from "@earendil-works/pi-schema";
-import { createPostgresPool } from "rp-harness";
+import { obj, str, arr, opt, bool, union, oneOf, lit, map, unknown } from "@earendil-works/pi-schema";
+import { createPostgresPool, tokens } from "rp-harness";
 import type { Row, Sql, TransactionSql } from "postgres";
 import { defineAsyncOp } from "../supervisor";
 import { json, readCut } from "../kernel/cow/read";
 import { SourceParser } from "./stage1";
-import { sourceSchema, spend, IntakeError, Identity, type Chunk, type Extractors, type Source, type Proposal } from "./stage1/model";
+import { sourceSchema, spend, IntakeError, Identity, type Chunk, type Source, type Proposal } from "./stage1/model";
 import { StatCompiler } from "./stage1/mechanics";
 import { Excavation } from "./excavate";
 import { Minds } from "./crystallize";
+import { ModelExtractor, SpendLimit, bindings } from "./model";
+import { EpochForge } from "./epoch";
 import { Review } from "./trays";
 import { Draft } from "./trays/store";
 
 export { parseSourceOp } from "./stage1";
 export * from "./stage1/model";
+export { ModelExtractor, type Bindings } from "./model";
 export { Review, Minds };
-export { EpochForge, epochOp, epochConfig, epochResponse, type EpochConfig } from "./epoch";
+export { EpochForge, epochPreviewOp, epochOp, epochConfig, epochResponse, type EpochConfig } from "./epoch";
+export { undoIngestionCommit } from "./trays/undo";
 export { Publication, rehearsalOp } from "./trays/commit";
 export type { Decision } from "./trays";
 
@@ -24,9 +28,7 @@ export interface JobKey {worldId:string;branchId:string}
 type Command="start"|"resume"|"pause"|"cancel";
 const block=4;
 export class IngestionJobs {
-  constructor(readonly sql:Sql,readonly signal:AbortSignal,readonly hooks?:Extractors) {
-    if (hooks && (!(hooks.maxCostUsd>=0) || !Number.isFinite(hooks.maxCostUsd))) IntakeError.invalid("Check the extraction budget.");
-  }
+  constructor(readonly sql:Sql,readonly signal:AbortSignal,readonly model?:ModelExtractor) {}
   async upload(worldId:string,part:number,content:string,uploadId=crypto.randomUUID() as string) {
     const sql=this.sql;
     await sql`INSERT INTO rpe_v5.rpe_ingestion_upload VALUES(${worldId},${uploadId},${part},${content})
@@ -57,7 +59,7 @@ export class IngestionJobs {
     return {...s,content:parts.join("")};
   }
 
-  async create(scope:JobKey,sources:Source[],cap?:number) {
+  async create(scope:JobKey,sources:Source[],cap?:number,useDeterministicOnly=false) {
     if (!sources.length || cap!=null && !(cap>=0)) IntakeError.invalid("Check the sources and budget.");
     return await this.sql.begin(async tx=>{
       const cut=await readCut(tx,scope);
@@ -96,19 +98,16 @@ export class IngestionJobs {
           if (d.outlets?.length || d.article) artifacts.add("promptSlot");
           if (d.fields?.length) artifacts.add("fields");
           if (d.card?.greetings?.length) artifacts.add("openings");
-          tokenCount+=Math.ceil(Buffer.byteLength(c.passage)/3.5);
+          tokenCount+=tokens(Buffer.byteLength(c.passage));
           bytes+=Buffer.byteLength(JSON.stringify(c));
           page.push(c);
           if (page.length>=64 || bytes>=2*1024*1024) await flush();
         }
       }
       await flush();
-      const estimatedCalls=(this.hooks?.excavate ? chunkCount:0)+(this.hooks?.crystallize ? detected.size:0);
-      const estimatedTokens=tokenCount+estimatedCalls*1024;
-      const preflight={chunkCount,detectedPrincipals:detected.size,tokenCount,estimatedCalls,estimatedTokens,
-        estimatedCostUsdBand:[0,estimatedCalls*(this.hooks?.maxCostUsd ?? 0)],detectedArtifacts:[...artifacts],
-        spendCapUsd:cap ?? null,maxCostUsd:this.hooks?.maxCostUsd ?? 0,
-        excavation:!!this.hooks?.excavate,crystallization:!!this.hooks?.crystallize};
+      const preflight={chunkCount,detectedPrincipals:detected.size,tokenCount,
+        ...ModelExtractor.estimate(useDeterministicOnly ? undefined:this.model,chunkCount,detected.size,tokenCount),
+        detectedArtifacts:[...artifacts],spendCapUsd:cap ?? null,useDeterministicOnly};
       const [row]=await tx`UPDATE rpe_v5.rpe_ingestion_job SET preflight=${json(tx,preflight)}
         WHERE job_id=${jobId} RETURNING *`;
       return Draft.describe(row);
@@ -141,9 +140,7 @@ export class IngestionJobs {
         action==="pause" && !["running","preflight"].includes(j.status)) IntakeError.stale();
       if (cap!=null && (cap<Number(j.spent_usd) || !Number.isFinite(cap))) IntakeError.invalid("Check the remaining budget.");
       const run=action==="start" || action==="resume";
-      if (run && (j.preflight.maxCostUsd!==(this.hooks?.maxCostUsd ?? 0) ||
-        j.preflight.excavation!==!!this.hooks?.excavate || j.preflight.crystallization!==!!this.hooks?.crystallize))
-        IntakeError.invalid("Resume with the same extraction configuration.");
+      if (run) ModelExtractor.bind(this.model,j);
       const status=run ? "running":action==="pause" ? "paused":"cancelled";
       const [updated]=await tx`UPDATE rpe_v5.rpe_ingestion_job SET generation=generation+1,
         status=${status},stage=greatest(stage,${run ? 2:1}),pause_reason=NULL,updated_at=${Date.now()},
@@ -151,25 +148,22 @@ export class IngestionJobs {
       return updated;
     });
     if (initial.status!=="running") return Draft.describe(initial);
+    const model=ModelExtractor.bind(this.model,initial);
     const current=(j:Row)=>j.status==="running" && j.generation===initial.generation;
     try {
       let j=initial;
       while (current(j)) {
         this.signal.throwIfAborted();
         const checkpoint=Number(j.checkpoint);
-        const actors=j.stage===4 ? await sql<{actor_id:string;name:string;citation:Chunk["citation"];has_evidence:boolean}[]>`
-          SELECT actor_id,name,citation,EXISTS(SELECT 1 FROM rpe_v5.rpe_ingestion_edge e
-            WHERE e.job_id=a.job_id AND e.actor_id=a.actor_id LIMIT 1) AS has_evidence
+        const actors=j.stage===4 ? await sql<{actor_id:string;name:string;citation:Chunk["citation"] }[]>`
+          SELECT actor_id,name,citation
           FROM rpe_v5.rpe_ingestion_actor a WHERE job_id=${jobId}
           AND actor_id>${j.actor_cursor} ORDER BY actor_id LIMIT ${block}` : [];
         const chunks=j.stage===2 ? await sql<Chunk[]>`SELECT ordinal,authority,kind,passage,citation,converted
           FROM rpe_v5.rpe_ingestion_source WHERE job_id=${jobId} AND ordinal>${checkpoint}
           ORDER BY ordinal LIMIT ${block}` : [];
-        const bills=this.hooks?.excavate ? chunks.map(c=>jobId+":chunk:"+c.ordinal):[];
-        if (this.hooks?.crystallize) bills.push(...actors.filter(a=>a.has_evidence).map(a=>jobId+":actor:"+a.actor_id+":life"));
-        if (bills.length && !await this.reserve(draft,initial.generation,bills)) break;
-        const pages=await Excavation.batch(jobId,chunks,this.signal,this.hooks);
-        const minds=await new Minds(jobId).batch(sql,actors,this.signal,this.hooks);
+        const pages=await Excavation.batch(jobId,chunks,this.signal,model);
+        const minds=await new Minds(jobId).batch(sql,actors,this.signal,model);
         j=await sql.begin(async tx=>{
           const locked=await draft.get(tx,true);
           if (!current(locked)) return locked;
@@ -201,40 +195,39 @@ export class IngestionJobs {
       }
       return await this.status(worldId,jobId);
     } catch (error) {
-      await sql`UPDATE rpe_v5.rpe_ingestion_job SET status='paused',pause_reason='interrupted',updated_at=${Date.now()}
+      await sql`UPDATE rpe_v5.rpe_ingestion_job SET status='paused',pause_reason=${error instanceof SpendLimit ? "spend_cap":"interrupted"},updated_at=${Date.now()}
         WHERE job_id=${jobId} AND generation=${initial.generation} AND status='running'`;
+      const latest=await this.status(worldId,jobId);
+      if (error instanceof SpendLimit || latest.status==="cancelled" || latest.status==="paused" && !latest.pauseReason)
+        return latest;
       throw error;
     }
   }
-
-  private async reserve(draft:Draft,generation:number,requests:string[]) {
-    return await this.sql.begin(async tx=>{
-      const j=await draft.get(tx,true);
-      if (j.generation!==generation || j.status!=="running") return false;
-      const price=this.hooks!.maxCostUsd;
-      const [cost]=await tx`SELECT count(*)::int n FROM unnest(${requests}::text[]) r WHERE NOT EXISTS
-        (SELECT 1 FROM rpe_v5.rpe_ingestion_charge WHERE job_id=${j.job_id} AND request_id=r LIMIT 1) LIMIT 1`;
-      const [updated]=await tx`UPDATE rpe_v5.rpe_ingestion_job SET spent_usd=spent_usd+${price}::numeric*${cost.n}
-        WHERE job_id=${j.job_id} AND (spend_cap_usd IS NULL OR spent_usd+${price}::numeric*${cost.n}<=spend_cap_usd)
-        RETURNING job_id`;
-      if (!updated) {
-        await tx`UPDATE rpe_v5.rpe_ingestion_job SET status='paused',pause_reason='spend_cap',updated_at=${Date.now()}
-          WHERE job_id=${j.job_id}`;
-        return false;
-      }
-      await tx`INSERT INTO rpe_v5.rpe_ingestion_charge SELECT ${j.job_id},r,${price} FROM unnest(${requests}::text[]) r
-        LIMIT ${requests.length} ON CONFLICT DO NOTHING`;
-      return true;
-    });
-  }
 }
 
-export const preflightOp=defineAsyncOp({
-  name:"ingestion.preflight",plane:"worker-terminal",moduleUrl:import.meta.url,
-  inputSchema:obj({worldId:str(),branchId:str(),connectionUrl:str(),sources:arr(sourceSchema,{minItems:1}),spendCapUsd:opt(spend)}),
-  memoryBudgetMiB:128,maxInputBytes:4194304,timeoutMs:30000,
-  async fn(ctx,q) {
-    await using sql=createPostgresPool(q.connectionUrl,{max:1});
-    return await new IngestionJobs(sql,ctx.signal).create(q,q.sources,q.spendCapUsd);
+// Supervisor IPC carries resolved targets only. The browser cannot supply
+// credentials or choose the worker module, workspace or connection URL.
+export const decision=obj({action:oneOf(["accept","edit","reject","keep_as_layer3_testimony"]),
+  editedPayload:opt(map(unknown())),targetActorId:opt(str({pattern:"^[a-zA-Z0-9_@.:-]{1,128}$"}))});
+export const ingestionOp=defineAsyncOp({
+  name:"ingestion.run",plane:"worker-terminal",moduleUrl:import.meta.url,
+  inputSchema:obj({worldId:str(),branchId:str(),connectionUrl:str(),models:opt(bindings),request:union([
+    obj({action:lit("create"),sources:arr(sourceSchema,{minItems:1}),spendCapUsd:opt(spend),useDeterministicOnly:opt(bool())}),
+    obj({action:oneOf(["start","resume"]),jobId:str(),spendCapUsd:opt(spend)}),
+    obj({action:lit("relive"),jobId:str(),sceneId:str(),actorId:str(),requestId:opt(str())}),
+    obj({action:lit("adjudicate"),jobId:str(),candidateId:str(),decision}),
+    obj({action:lit("settle"),jobId:str()}),
+  ])}),
+  memoryBudgetMiB:128,maxInputBytes:4194304,timeoutMs:300000,
+  async fn(ctx,{worldId,branchId,connectionUrl,models,request:q}) {
+    await using sql=createPostgresPool(connectionUrl,{max:4});
+    const model=await ModelExtractor.load(sql,models);
+    const jobs=new IngestionJobs(sql,ctx.signal,model);
+    if (q.action==="create") return await jobs.create({worldId,branchId},q.sources,q.spendCapUsd,q.useDeterministicOnly);
+    if (q.action==="settle") return await new EpochForge({worldId,branchId},model).settle(sql,q.jobId,ctx.signal);
+    const review=new Review(worldId,q.jobId,model);
+    if (q.action==="relive") return await review.relive(sql,q.actorId,q.sceneId,ctx.signal,q.requestId);
+    if (q.action==="adjudicate") return await review.adjudicate(sql,q.candidateId,q.decision,ctx.signal);
+    return await jobs.control(worldId,q.jobId,q.action,q.spendCapUsd);
   },
 });
