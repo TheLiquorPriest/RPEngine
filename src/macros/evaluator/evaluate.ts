@@ -69,7 +69,7 @@ class Evaluation {
   private readonly warned = new Set<string>();
 
   constructor(private ctx: MacroEvalContext, private resolver: MacroResolver) {
-    this.draws = new Draws(ctx, resolver);
+    this.draws = new Draws(ctx);
     this.maxBytes = Math.min(ctx.maxExpandedBytes, MAX_EXPANDED_BYTES);
   }
 

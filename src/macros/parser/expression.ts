@@ -145,13 +145,15 @@ export class ExpressionReader {
       return { kind: name, key };
     }
     if (name === "roll") {
-      const count = this.integer();
+      const count = this.char === "d" ? 1 : this.integer();
       this.require("d");
       const sides = this.integer();
+      const keepHighest = this.accept("kh") ? this.integer() : count;
       this.skip();
       const offset = this.accept("+") ? this.integer() : this.accept("-") ? -this.integer() : 0;
-      if (!count || !sides || sides > 2 ** 32 || !Number.isSafeInteger(count * sides + Math.abs(offset))) this.fail();
-      return { kind: "roll", count, sides, offset };
+      if (!keepHighest || keepHighest > count || !sides || sides > 2 ** 32 ||
+        !Number.isSafeInteger(count * sides + Math.abs(offset))) this.fail();
+      return { kind: "roll", count, sides, offset, ...(keepHighest < count && { keepHighest }) };
     }
     if (name !== "pick" && name !== "random") this.fail("ERR_MACRO_UNKNOWN");
     return this.choices(name, false);

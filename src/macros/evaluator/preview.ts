@@ -51,7 +51,7 @@ export interface AutocompleteAsk {
   surface: MacroSurface;
   veilState: Lens["veilState"];
   viewerSeatId: string;
-  viewerRole?: string;
+  viewerRole?: Lens["viewerRole"];
   resolver: Pick<MacroResolver, "autocomplete">;
 }
 

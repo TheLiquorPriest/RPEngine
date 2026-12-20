@@ -5,9 +5,9 @@ import {
   allowed, atomic, invalid, lineage, missing, requireOwner, viewer,
   type Db, type MembraneAcl, type Viewer, type WikiScope
 } from "../search/scope";
-import { writeChunks } from "../search";
+import { indexSearchChunksBatch } from "../search";
 import { revisions, visibleDoc, visibleText } from "./articles";
-import { linksOf, literal, renderer, type MacroEvaluator } from "./markup";
+import { linksOf, literal, renderer, type MacroEvaluator, type WikiLink } from "./markup";
 
 export { upsertWikiArticle, deleteWikiArticle, manualRule, type Article } from "./articles";
 export type { WikiLink, MacroEvaluator } from "./markup";
@@ -175,35 +175,52 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
         select entity_id,jsonb_agg(to_jsonb(b) order by blueprint_id,component_id) components
         from rpe_v5.rpe_blueprint_component b where world_id=${s.worldId} and branch_id=${s.branchId}
           and reality_id=${s.realityId} and entity_id=any(${ids}::text[]) and turn_seq=${change.turnSeq}
-        group by entity_id
+        group by entity_id limit ${ids.length}
       ) c cross join lateral (
         select * from rpe_v5.rpe_kernel_receipt r where world_id=${s.worldId} and branch_id=${s.branchId}
           and reality_id=${s.realityId} and turn_seq=${change.turnSeq} and target_entity_ids @> array[c.entity_id]
           and superseded_by_receipt_id is null and op_kind not like 'wiki.%'
           ${change.takeId ? tx`and take_id=${change.takeId}` : tx``}
         order by beat_index desc,receipt_id limit 1
-      ) k on conflict(receipt_id) do nothing`;
-    const rows = await tx`select receipt_id,world_clock_ms,target_place_id,target_entity_ids,blueprint_id,
-        after_slice->'membraneAcl' acl,worded_summary from rpe_v5.rpe_kernel_receipt r
-      where world_id=${s.worldId} and branch_id=${s.branchId} and reality_id=${s.realityId}
-        and turn_seq=${change.turnSeq} and target_entity_ids && ${ids}::text[]
-        and superseded_by_receipt_id is null and op_kind not like 'wiki.%'
-        ${change.takeId ? tx`and take_id=${change.takeId}` : tx``}
-      order by beat_index,receipt_id`;
-    if (rows.length) {
-      await writeChunks(tx, rows.map(r => ({
-        chunkId: r.receipt_id, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
-        turnSeq: change.turnSeq, worldClockMs: r.world_clock_ms, layer: 2, sourceKind: "receipt", sourceId: r.receipt_id,
-        placeId: r.target_place_id, entityIds: r.target_entity_ids, blueprintId: r.blueprint_id,
-        membraneAcl: change.receiptAcl?.[r.receipt_id] ?? r.acl ?? { visibility: "secret" },
-        bodyText: literal(r.worded_summary),
-      })));
-      const links = rows.flatMap(r => linksOf(literal(r.worded_summary)).map(l => ({ ...l, source: "receipt:" + r.receipt_id })));
+      ) k limit ${ids.length} on conflict(receipt_id) do nothing`;
+    const receiptIds: string[] = [], backlinks: WikiLink[] = [];
+    const pageSize = 200;
+    let cursor: { beat: number; id: string } | undefined;
+    while (ids.length) {
+      const rows = await tx`select receipt_id,beat_index,world_clock_ms,target_place_id,target_entity_ids,blueprint_id,
+          after_slice->'membraneAcl' acl,worded_summary from rpe_v5.rpe_kernel_receipt r
+        where world_id=${s.worldId} and branch_id=${s.branchId} and reality_id=${s.realityId}
+          and turn_seq=${change.turnSeq} and target_entity_ids && ${ids}::text[]
+          and superseded_by_receipt_id is null and op_kind not like 'wiki.%'
+          ${change.takeId ? tx`and take_id=${change.takeId}` : tx``}
+          ${cursor ? tx`and (beat_index,receipt_id)>(${cursor.beat},${cursor.id}::uuid)` : tx``}
+        order by beat_index,receipt_id limit ${pageSize}`;
+      if (!rows.length) break;
+      const links: (WikiLink & { source: string })[] = [];
+      const chunks = rows.map(r => {
+        const bodyText = literal(r.worded_summary);
+        receiptIds.push(r.receipt_id);
+        for (const link of linksOf(bodyText)) {
+          backlinks.push(link);
+          links.push({ ...link, source: "receipt:" + r.receipt_id });
+        }
+        return {
+          chunkId: r.receipt_id, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
+          turnSeq: change.turnSeq, worldClockMs: r.world_clock_ms, layer: 2, sourceKind: "receipt", sourceId: r.receipt_id,
+          placeId: r.target_place_id, entityIds: r.target_entity_ids, blueprintId: r.blueprint_id,
+          membraneAcl: change.receiptAcl?.[r.receipt_id] ?? r.acl ?? { visibility: "secret" }, bodyText,
+        } as const;
+      });
+      await indexSearchChunksBatch(tx, chunks);
       await tx`delete from rpe_v5.rpe_wiki_backlink where world_id=${s.worldId} and branch_id=${s.branchId}
         and from_slug=any(${rows.map(r => "receipt:" + r.receipt_id)}::text[])`;
       if (links.length) await tx`insert into rpe_v5.rpe_wiki_backlink
         select distinct ${s.worldId}::text,${s.branchId}::text,source,target,section
-        from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb) x(source text,target text,section text)`;
+        from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb) x(source text,target text,section text)
+        limit ${links.length}`;
+      if (rows.length < pageSize) break;
+      const last = rows.at(-1)!;
+      cursor = { beat: last.beat_index, id: last.receipt_id };
     }
     for (const lock of change.locks ?? []) {
       if (!kernelValidators.protectedUnknownLock.check(lock) || lock.worldId !== s.worldId ||
@@ -211,7 +228,7 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
         invalid("Invalid mystery lock.");
       }
       const [previous] = await tx`select * from rpe_v5.rpe_protected_unknown where lock_id=${lock.lockId}
-        and world_id=${s.worldId} and branch_id=${s.branchId} for update`;
+        and world_id=${s.worldId} and branch_id=${s.branchId} limit 1 for update`;
       if (!previous && lock.status === "released") invalid("Unknown mystery.");
       const result = await tx`insert into rpe_v5.rpe_protected_unknown (lock_id,world_id,branch_id,subject,scope_tags,
         forbidden_resolution_claims,locked_by,status,released_at_turn_seq,created_at)
@@ -230,9 +247,9 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
               order by beat_index desc limit 1),0),
             ${s.principal.seatId ?? "owner"},'wiki.lock',${JSON.stringify(previous ?? null)}::text::jsonb,
             ${JSON.stringify(lock)}::text::jsonb,'wiki.lock',b.sovereignty_profile,${Date.now()}
-          from rpe_v5.rpe_branch b where b.world_id=${s.worldId} and b.branch_id=${s.branchId}`;
+          from rpe_v5.rpe_branch b where b.world_id=${s.worldId} and b.branch_id=${s.branchId} limit 1`;
       }
     }
-    return { entityIds: ids, receiptIds: rows.map(r => String(r.receipt_id)), backlinks: rows.flatMap(r => linksOf(literal(r.worded_summary))) };
+    return { entityIds: ids, receiptIds, backlinks };
   });
 }

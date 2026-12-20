@@ -1,5 +1,6 @@
 // Core §§1.3, 4.1. Cache syntax only. Bindings, visibility and PRNG state belong to one evaluation.
 import { createHash } from "node:crypto";
+import { BoundedLru } from "../../supervisor/lru";
 import { GRAMMAR_VERSION, type MacroAst } from "./ast";
 import { parseTemplate } from "./template";
 
@@ -22,43 +23,27 @@ function freezeAndWeigh(value: unknown): number {
 export const AST_CACHE_LIMITS = Object.freeze({ maxEntries: 4096, maxBytes: 16_777_216 });
 
 export class MacroAstCache {
-  readonly #entries = new Map<string, { ast: MacroAst; bytes: number }>();
-  #bytes = 0;
-  readonly #maxEntries: number;
-  readonly #maxBytes: number;
+  readonly #entries: BoundedLru<string, MacroAst>;
 
   constructor({ maxEntries, maxBytes }: { maxEntries: number; maxBytes: number } = AST_CACHE_LIMITS) {
     if (!Number.isSafeInteger(maxEntries) || !Number.isSafeInteger(maxBytes) || maxEntries < 1 || maxBytes < 1)
       throw new RangeError("Invalid AST cache bounds");
-    this.#maxEntries = Math.min(maxEntries, AST_CACHE_LIMITS.maxEntries);
-    this.#maxBytes = Math.min(maxBytes, AST_CACHE_LIMITS.maxBytes);
+    this.#entries = new BoundedLru({
+      maxEntries: Math.min(maxEntries, AST_CACHE_LIMITS.maxEntries),
+      maxBytes: Math.min(maxBytes, AST_CACHE_LIMITS.maxBytes),
+      sizeOf: ast => 320 + freezeAndWeigh(ast),
+    });
   }
 
-  get size() { return this.#entries.size; }
-  get bytes() { return this.#bytes; }
+  get size() { return this.#entries.stats().entries; }
+  get bytes() { return this.#entries.stats().bytes; }
 
   compile(source: string): MacroAst {
     const hash = sha256(source), key = GRAMMAR_VERSION + ":" + hash;
     const hit = this.#entries.get(key);
-    if (hit) {
-      this.#entries.delete(key);
-      if (hit.ast.source === source) {
-        this.#entries.set(key, hit);
-        return hit.ast;
-      }
-      this.#bytes -= hit.bytes;
-    }
+    if (hit?.source === source) return hit;
     const ast = parseTemplate(source, hash);
-    const bytes = 320 + freezeAndWeigh(ast);
-    if (bytes <= this.#maxBytes) {
-      while (this.size >= this.#maxEntries || this.bytes + bytes > this.#maxBytes) {
-        const oldest = this.#entries.keys().next().value!;
-        this.#bytes -= this.#entries.get(oldest)!.bytes;
-        this.#entries.delete(oldest);
-      }
-      this.#entries.set(key, { ast, bytes });
-      this.#bytes += bytes;
-    }
+    this.#entries.set(key, ast);
     return ast;
   }
 }

@@ -2,14 +2,19 @@
 import { expect, test } from "bun:test";
 import { compile } from "@earendil-works/pi-schema";
 import { createHash } from "node:crypto";
+import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../src/kernel/sovereignty/prng";
 import {
   ALLOWED_MACRO_SURFACES, AST_CACHE_LIMITS, AUTOCOMPLETE_GROUPS, FORBIDDEN_MACRO_SURFACES,
-  MacroAstCache, MacroAudienceError, MacroSurfaceForbiddenError, SecretTwinIndex, Xoshiro128StarStar,
-  analyzeCacheZone, assertMacroSurfaceAllowed, compileMacro, evaluateMacro, evaluateMacroForAudiences,
-  getMacroAutocomplete, macroAutocompleteQuerySchema, macroEvaluateRequestSchema, macroEvaluateResponseSchema,
-  normalizeSecretText, secretDigest, type MacroBinding, type MacroEvalContext, type MacroResolver,
+  MacroAstCache, MacroAudienceError, MacroSurfaceForbiddenError, SecretTwinIndex,
+  macroAutocompleteQuerySchema, macroEvaluateRequestSchema, macroEvaluateResponseSchema,
+  type MacroBinding, type MacroEvalContext, type MacroResolver,
   type MacroScope, type MacroSymbol, type MacroValue, type Visibility,
 } from "../../src/macros";
+import { analyzeCacheZone, assertMacroSurfaceAllowed } from "../../src/macros/zones";
+import { compileMacro } from "../../src/macros/parser/cache";
+import { evaluateMacro } from "../../src/macros/evaluator/evaluate";
+import { evaluateMacroForAudiences, getMacroAutocomplete } from "../../src/macros/evaluator/preview";
+import { normalizeSecretText, secretDigest } from "../../src/macros/secrets/twins";
 
 const ctx: MacroEvalContext = {
   worldId: "w", branchId: "b", realityId: "r1", asOfTurnSeq: 21, viewerSeatId: "a",
@@ -18,7 +23,7 @@ const ctx: MacroEvalContext = {
   maxDepth: 8, maxWikiTransclusionDepth: 4, maxExpandedBytes: 131_072,
 };
 const open = { ...ctx, veilState: "open" } as const;
-const player = { ...open, viewerRole: "seat_player" };
+const player = { ...open, viewerRole: "seat_player" } as const;
 const registry = new Map([["A", ["a"]], ["B", ["b"]], ["C", ["c"]], ["Bob", ["b", "c"]]]);
 
 class Projection implements MacroResolver {
@@ -290,9 +295,23 @@ test("static zones include dormant branches and predicates. Nested live content 
   expect(render("{{outlet::static/law}}", ctx, r).cacheZoneRank).toBe(3);
 });
 
-test("xoshiro128** matches the state vector, carries a take and varies on reseed. Pick sticks across calls", () => {
-  const rng = new Xoshiro128StarStar(1n | (2n << 32n) | (3n << 64n) | (4n << 96n));
-  expect([rng.nextUint32(), rng.nextUint32(), rng.nextUint32()]).toEqual([11520, 0, 5927040]);
+test("the kernel supplies every draw, including omitted counts and highest dice", () => {
+  for (const [source, count, sides, keep, offset] of [
+    ["{{roll::d20}}", 1, 20, 1, 0], ['{{roll("d20")}}', 1, 20, 1, 0],
+    ["{{roll::d20+3}}", 1, 20, 1, 3], ["{{roll::2d6}}", 2, 6, 2, 0],
+    ["{{roll::2d6-1}}", 2, 6, 2, -1], ["{{roll::3d8kh2}}", 3, 8, 2, 0],
+  ] as const) {
+    const key = compileMacro(source).hash + ":0";
+    const rng = new Xoshiro128StarStar(deriveDeterministicSeed(String(ctx.prngSeed), ctx.asOfTurnSeq, key, 0));
+    const dice = Array.from({ length: count }, () => rng.nextInt(1, sides)).sort((a, b) => b - a);
+    const expected = dice.slice(0, keep).reduce<number>((sum, die) => sum + die, offset);
+    expect(render(source).resolvedText).toBe(String(expected));
+  }
+  for (const invalid of ["0d6", "d0", "2d8kh0", "2d8kh3", "3d8kh", "d20.5"])
+    expect(codes(render("{{roll::" + invalid + "}}"))).toContain("ERR_MACRO_SYNTAX");
+});
+
+test("xoshiro128** carries a take and varies on reseed. Pick sticks across calls", () => {
   const r = fixture().put("world", "outlet::draw", "{{pick::oak|pine|ash}}:{{random::x|y|z}}:{{roll::2d6+3}}");
   const source = Array(8).fill("{{outlet::draw}}").join(",");
   const original = render(source, ctx, r).resolvedText;
@@ -305,6 +324,7 @@ test("xoshiro128** matches the state vector, carries a take and varies on reseed
   const calls = '{{pick("red, blue", "green")}}:{{random("x","y")}}:{{roll("2d6+3")}}';
   expect(render(calls).resolvedText).toMatch(/^(red, blue|green):[xy]:([5-9]|1[0-5])$/);
   expect(render(calls).resolvedText).toBe(render(calls).resolvedText);
+  expect(render(calls, { ...ctx, branchId: "carry" }).resolvedText).toBe(render(calls).resolvedText);
   for (const bad of ['roll("2d6junk")', 'random("a",)', 'pick()', 'pick("one"']) {
     expect(codes(render("{{" + bad + "}}"))).toContain("ERR_MACRO_SYNTAX");
   }
@@ -320,6 +340,19 @@ test("surface guard rejects immutable history and executable formats before look
     expect(() => assertMacroSurfaceAllowed(surface)).toThrow(MacroSurfaceForbiddenError);
   }
   expect(r.reads).toBe(0);
+});
+
+test("only omniscient roles with an open Veil see other seats' secrets and horizons", () => {
+  const r = fixture().put("world", "world.arc", "horizon", "layer4");
+  const source = '{{#secret known="B"}}sealed{{/secret}}{{world.arc}}';
+  for (const viewerRole of ["omniscient", "owner", "Showrunner", "Author", "GM", "Co-Writer", "Director",
+    "Keeper", "Co-GM", "Assistant", "Workshop Architect"] as const) {
+    expect(render(source, { ...open, viewerRole }, r).resolvedText).toBe("sealedhorizon");
+    expect(render(source, { ...ctx, viewerRole }, r).resolvedText).toBe("");
+  }
+  for (const viewerRole of ["Narrator", "Editor", "Clerk", "Referee", "Principal Character", "Ensemble",
+    "Understudy", "Corpus Excavator", "seat_player", "hud_companion", "character"] as const)
+    expect(render(source, { ...open, viewerRole }, r).resolvedText).toBe("");
 });
 
 test("all lenses are authorized before lookup. Hidden and absent symbols yield identical inspector results", () => {
@@ -394,6 +427,13 @@ test("frozen syntax, LRU recency and byte ceilings, AST, recursion and UTF-8 exp
   cache.compile("x".repeat(30_000));
   expect(cache.size).toBe(2);
   expect(cache.bytes).toBeLessThanOrEqual(2048 * 8);
+  const tiny = new MacroAstCache({ maxEntries: 3, maxBytes: cache.bytes });
+  const first = tiny.compile("a"), second = tiny.compile("b");
+  expect(tiny.compile("a")).toBe(first);
+  tiny.compile("c");
+  expect(tiny.size).toBe(2);
+  expect(tiny.compile("a")).toBe(first);
+  expect(tiny.compile("b")).not.toBe(second);
   expect(codes(render("{{pov.name}}".repeat(513)))).toContain("ERR_MACRO_AST_LIMIT");
   expect(codes(render("{{#if true}}".repeat(20)))).toContain("ERR_MACRO_RECURSION_LIMIT");
   expect(render("é".repeat(65_536)).resolvedText).toHaveLength(65_536);
