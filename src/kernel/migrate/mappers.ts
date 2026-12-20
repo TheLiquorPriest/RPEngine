@@ -1,0 +1,219 @@
+// CORE §§2, 5, 9.2 and 13.1. Visit parents before children. Use the selected
+// revision and head projection of each reality, never an arbitrary cache row.
+import { cast } from "./cast";
+import { prepareHead } from "./snapshots";
+import { chronicle } from "./chronicle";
+import { component, packEntity } from "./packs";
+import { entity, floorPlan, relation, unref } from "./spatial";
+import { parse, put, receipt, rows, uuid, type Doc, type Scope, type Tx } from "./staging";
+
+async function catalog(tx: Tx) {
+  await tx`CREATE TEMP TABLE v4_money(branch text,reality text,kind text,id text,amount numeric,
+    PRIMARY KEY(branch,reality,kind,id)) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_world(id text PRIMARY KEY,meta jsonb) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_branch(id text PRIMARY KEY,parent text,world text,doc jsonb,done bool DEFAULT false) ON COMMIT DROP`;
+  const [source] = await tx`SELECT count(*) AS n FROM v4_input WHERE t IN ('world','world_file','world_part','chat','branch')`;
+  await tx`INSERT INTO v4_world SELECT DISTINCT ON (w) w,meta FROM (
+    SELECT coalesce(d->>'id',d->>'world_id') w,d meta,0 priority FROM v4_input WHERE t='world'
+    UNION ALL SELECT d->>'world',CASE WHEN d->>'file'='index.json' THEN (d->>'bytes')::jsonb ELSE '{}'::jsonb END,
+      CASE WHEN d->>'file'='index.json' THEN 1 ELSE 2 END FROM v4_input WHERE t IN ('world_part','world_file')
+    ) worlds ORDER BY w,priority LIMIT ${source.n}`;
+  await tx`INSERT INTO v4_branch(id,parent,world,doc)
+    SELECT coalesce(d->>'id',d->>'branch_id'),coalesce(d->>'source_chat',d->>'parent_branch_id',d->>'parent'),
+      coalesce(d->>'world',d->>'world_id'),d FROM v4_input WHERE t IN ('chat','branch') LIMIT ${source.n}`;
+  await tx`INSERT INTO v4_world SELECT DISTINCT world,'{}'::jsonb FROM v4_branch WHERE world IS NOT NULL LIMIT ${source.n} ON CONFLICT DO NOTHING`;
+  await tx`INSERT INTO v4_branch(id,world,doc) SELECT id||':main',id,'{}' FROM v4_world w
+    WHERE NOT EXISTS (SELECT 1 FROM v4_branch b WHERE b.world=w.id LIMIT 1) LIMIT ${source.n}`;
+  if (!(await tx`SELECT 1 FROM v4_branch LIMIT 1`).length) throw new Error("No migratable worlds or chats");
+  await tx`CREATE INDEX ON v4_branch(done,id)`;
+}
+
+async function worldDoc(tx: Tx, id: string, revision: string | undefined, meta: Doc) {
+  const file = revision ? "rev/"+revision+".json" : "draft.json";
+  const [part] = await tx`SELECT d->>'bytes' AS body FROM v4_input WHERE t IN ('world_part','world_file')
+    AND d->>'world'=${id} AND d->>'file'=${file} ORDER BY (t='world_part') DESC LIMIT 1`;
+  const raw = parse(part?.body ?? meta.doc_json ?? meta.doc ?? meta);
+  return raw.doc ?? raw;
+}
+
+// A checkpoint carries the same immutable directory as the CoW reader: capped
+// slices for non-entity domains and the winning revision keys with resolved places.
+async function checkpoint(c: Scope) {
+  const {tx} = c, id = uuid("checkpoint",c.world,c.branch,c.seq);
+  await tx`WITH RECURSIVE path AS (
+      SELECT branch_id,parent_branch_id,fork_turn_seq,head_seq cap,0 depth FROM pg_temp.rpe_branch
+        WHERE world_id=${c.world} AND branch_id=${c.branch}
+      UNION ALL SELECT b.branch_id,b.parent_branch_id,b.fork_turn_seq,least(p.cap,p.fork_turn_seq),p.depth+1
+        FROM path p JOIN pg_temp.rpe_branch b ON b.branch_id=p.parent_branch_id AND b.world_id=${c.world}
+    ), visible AS (
+      SELECT DISTINCT ON (e.reality_id,e.entity_id) e.* FROM path p JOIN pg_temp.rpe_kernel_head_ptr e USING(branch_id)
+        WHERE e.turn_seq<=p.cap AND NOT e.deleted ORDER BY e.reality_id,e.entity_id,p.depth
+    ), places AS (
+      SELECT reality_id,entity_id,place_id FROM visible WHERE parent_entity_id IS NULL
+      UNION ALL SELECT e.reality_id,e.entity_id,p.place_id FROM places p JOIN visible e
+        ON p.entity_id=e.parent_entity_id AND p.reality_id=e.reality_id
+    ), doc AS (SELECT jsonb_build_object('keys',coalesce((SELECT jsonb_agg(jsonb_build_array(
+      branch_id,e.reality_id,e.entity_id,turn_seq,receipt_id,coalesce(p.place_id,e.place_id),kind,
+      standing,canonical_name,human_handle,parent_entity_id) ORDER BY e.reality_id,e.entity_id)
+      FROM visible e LEFT JOIN places p USING(reality_id,entity_id)),'[]'::jsonb),
+      'slices',(SELECT jsonb_agg(jsonb_build_object('branchId',branch_id,'fromSeq',coalesce(fork_turn_seq,0),
+      'maxSeq',cap) ORDER BY depth DESC) FROM path WHERE coalesce(fork_turn_seq,0)<=cap)) AS payload)
+    INSERT INTO pg_temp.rpe_branch_snapshot(snapshot_id,world_id,branch_id,at_turn_seq,payload_jsonb,byte_size,created_at)
+      SELECT ${id},${c.world},${c.branch},${c.seq},payload,octet_length(payload::text),${c.created} FROM doc LIMIT 1`;
+  await tx`UPDATE pg_temp.rpe_branch SET ancestry='[]',base_snapshot_id=${id}
+    WHERE branch_id=${c.branch} AND world_id=${c.world}`;
+}
+
+function entries(group: Doc | undefined): [string,Doc][] {
+  return Array.isArray(group) ? group.map(v => [v.id,v]) : Object.entries(group ?? {});
+}
+
+async function domain(c: Scope, doc: Doc, current: Doc) {
+  const {tx} = c;
+  const packs = {...doc.packs,...current.packs};
+  const balances: Doc = Object.assign(Object.create(null),doc.accounts,current.accounts);
+  const seen = new Set<string>();
+  const at = tx`b=${c.branch} AND rid=${c.reality} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  async function project(id: string, value: Doc) {
+    const base = doc.entities?.[id] ?? doc.places?.[id] ?? {};
+    const where = packs.space?.where?.[id] ?? {};
+    await entity(c,id,value,where,base);
+    await packEntity(c,id,value,balances[id]);
+    delete balances[id];
+    c.sample();
+  }
+  for await (const {d} of rows(tx,tx`${at} AND t IN ('store_proj_entity','entity')`,c.sample)) {
+    const id = unref(d.id ?? d.entity_id);
+    const {doc_json,search_text,provenance,...header} = d;
+    await project(id,{...header,...parse(doc_json ?? {}),provenance:parse(provenance)});
+    if (doc.entities?.[id] || doc.places?.[id] || current.entities?.[id] || current.places?.[id]) seen.add(id);
+  }
+  for (const [id,d] of entries({...doc.places,...current.places})) if (!seen.has(id)) await project(id,{...d,kind:"place"});
+  for (const [id,d] of entries({...doc.entities,...current.entities})) if (!seen.has(id)) await project(id,d);
+  for (const [id,value] of Object.entries(balances)) await packEntity(c,id,{kind:"account"},value as number);
+  for await (const {d} of rows(tx,tx`${at} AND t='store_proj_relation'`,c.sample)) {
+    await relation(c,d.id,d.from_id,d.to_id,d.kind,parse(d.doc_json));
+  }
+  for (const [pack,data] of Object.entries(packs)) {
+    await component(c,pack,"pack",c.world,data as Doc);
+  }
+  for await (const {t,d} of rows(tx,tx`${at} AND (t='pack_record' OR t LIKE 'economy!_%' ESCAPE '!')`,c.sample)) {
+    const pack = d.pack ?? d.blueprint_id ?? "economy", kind = d.kind ?? d.component_id ?? t.slice(8);
+    const id = d.entity_id ?? d.id, data = parse(d.data_json ?? d.doc_json ?? d);
+    if (pack==="economy") await packEntity(c,id,{...data,kind,pack});
+    else await component(c,pack,kind,id,data);
+  }
+  for (const [id,map] of entries({...doc.maps,...current.maps})) {
+    await floorPlan(c,id,map);
+    c.sample();
+  }
+  for await (const {d} of rows(tx,tx`${at} AND t='floor_plan'`,c.sample)) await floorPlan(c,d.id,parse(d.doc_json ?? d));
+  for await (const {d} of rows(tx,tx`${at} AND t='store_proj_story'`,c.sample)) {
+    const story = parse(d.doc_json);
+    const rid = await receipt(c,"v4.story",d.item_id,{story});
+    if (d.kind!=="beat") continue;
+    const f = story.fields ?? story;
+    const [take] = await tx`SELECT turn_seq,active_take_id FROM pg_temp.rpe_chronicle_turn
+      WHERE branch_id=${c.branch} AND turn_seq<=${f.turnSeq ?? c.seq} ORDER BY turn_seq DESC LIMIT 1`;
+    if (!take) continue;
+    const [idx] = await tx`SELECT coalesce(max(beat_index),-1)+1 AS n FROM pg_temp.rpe_chronicle_beat
+      WHERE branch_id=${c.branch} AND turn_seq=${take.turn_seq} AND take_id=${take.active_take_id}`;
+    await put(tx,"chronicle_beat",{world_id:c.world,branch_id:c.branch,turn_seq:take.turn_seq,take_id:take.active_take_id,
+      beat_index:idx.n,part_name:d.item_id,reality_id:c.reality,place_id:f.place,world_clock_ms:c.clock,
+      prose_literal:f.prose ?? f.text ?? f.description ?? "",speaker_spans:f.speakerSpans ?? [],receipt_ids:[rid]});
+  }
+}
+
+async function realities(c: Scope, revision: string | undefined, doc: Doc) {
+  const {tx} = c;
+  const at = tx`b=${c.branch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  let cursor = "";
+  for (;;) {
+    const ids = await tx`SELECT DISTINCT id FROM (SELECT 'r1' AS id UNION ALL
+      SELECT CASE WHEN t='reality' THEN coalesce(d->>'id',rid) ELSE rid END
+      FROM v4_input WHERE ${at}) r WHERE id>${cursor} ORDER BY id LIMIT 250`;
+    if (!ids.length) return;
+    for (const {id} of ids) {
+      cursor = id;
+      const [mark] = await tx`SELECT d FROM v4_input WHERE ${at} AND t IN ('store_proj_mark','reality')
+        AND CASE WHEN t='reality' THEN coalesce(d->>'id',rid) ELSE rid END=${id}
+        ORDER BY (t='store_proj_mark') DESC LIMIT 1`;
+      const context = parse(mark?.d.context ?? {}), ref = context.reality?.world;
+      const clock = mark?.d.clock_epoch_ms ?? Number(mark?.d.clock ?? context.world?.clock ?? 0)*60000;
+      const source = ref?.id ?? c.world;
+      const rev = ref?.revision ?? mark?.d.revision ?? revision;
+      await put(tx,"reality",{world_id:c.world,branch_id:c.branch,reality_id:id,
+        label:context.reality?.name ?? mark?.d.name ?? id,source_kind:source ? "world_revision":"blank_pocket",
+        source_world_id:source,source_revision_id:rev,clock_epoch_ms:clock,active_scene:id===c.reality});
+      if (id===c.reality) c.clock = clock;
+      const base = id==="r1" && source===c.world && rev===revision ? doc :
+        ref || rev ? await worldDoc(tx,source,rev,{}) : {};
+      const [parent] = await tx`SELECT parent_branch_id FROM pg_temp.rpe_branch WHERE world_id=${c.world}
+        AND branch_id=${c.branch} LIMIT 1`;
+      // A bare fork inherits the frozen parent. Reapplying authored defaults
+      // would erase a parent's measured positions and posted account balances.
+      await domain({...c,reality:id,clock},parent.parent_branch_id && !mark ? {} : base,context.world ?? {});
+    }
+  }
+}
+
+export async function mapV4(tx: Tx, sample: () => void) {
+  await catalog(tx);
+  for (;;) {
+    const [row] = await tx`SELECT b.*,p.world_id,p.head_seq,p.lineage_path,p.ancestry,p.fork_turn_seq,p.base_snapshot_id
+      FROM v4_branch b LEFT JOIN pg_temp.rpe_branch p ON p.branch_id=b.parent
+      WHERE NOT b.done AND (b.parent IS NULL OR p.branch_id IS NOT NULL) ORDER BY b.id LIMIT 1`;
+    if (!row) break;
+    const d = row.doc, world = row.world ?? row.world_id ?? "chat:"+row.id;
+    if (row.parent && row.world_id!==world) throw new Error("Cross-world branch parent");
+    const [w] = await tx`SELECT meta FROM v4_world WHERE id=${world} LIMIT 1`;
+    const meta = w?.meta ?? {}, revision = d.revision ?? meta.head;
+    const doc = await worldDoc(tx,world,revision,meta);
+    const title = meta.name ?? meta.title ?? doc.name ?? d.name ?? world;
+    const created = Number(d.created ?? meta.created ?? 0), profile = {master:0.5};
+    if (!(await tx`SELECT 1 FROM pg_temp.rpe_world WHERE world_id=${world} LIMIT 1`).length) {
+      await put(tx,"world",{world_id:world,title,forged_sovereignty:profile,default_sovereignty:profile,
+        created_at:created,updated_at:created});
+      await put(tx,"world_opening",{world_id:world,opening_id:"default",label:title,mode_preset:"play",
+        prose_template:doc.opening?.prose ?? meta.prose_template ?? "",initial_place_id:doc.opening?.place});
+    }
+    const path: Doc[] = parse(d.path ?? []);
+    const [inherited] = await tx`SELECT max((d->>'depth')::bigint+1) AS seq FROM v4_input WHERE t='turn'
+      AND ((b=${row.parent} AND d->>'message'=${d.source_message ?? null}) OR
+        (b<>${row.id} AND d->>'id'=ANY(${path.map(p => p.turn).filter(Boolean)}::text[])))`;
+    const fork = row.parent ? Number(d.fork_turn_seq ?? inherited.seq ?? row.head_seq) : null;
+    if (fork!==null && fork>Number(row.head_seq)) throw new Error("Invalid fork cutoff");
+    const [turns] = await tx`SELECT max(coalesce((d->>'turn_seq')::bigint,(d->>'seq')::bigint,(d->>'depth')::bigint+1)) AS seq
+      FROM v4_input WHERE t='turn' AND b=${row.id}`;
+    const seq = Math.max(fork ?? 0,Number(d.head_seq ?? 0),Number(turns.seq ?? 0));
+    const node = d.head ?? "~";
+    await prepareHead(tx,row.id,node,sample);
+    const [scene] = await tx`SELECT rid FROM v4_input WHERE t='store_proj_mark' AND b=${row.id}
+      AND d->>'node'=${node} AND d->>'scene' IN ('1','true') LIMIT 1`;
+    const reality = scene?.rid ?? d.active_reality_id ?? "r1";
+    const c: Scope = {tx,sample,world,branch:row.id,seq,node,reality,clock:0,created};
+    const lineage = (row.lineage_path ? row.lineage_path+"." : "")+"b"+Buffer.from(row.id).toString("hex");
+    const ancestry = row.parent ? [...row.ancestry,{branchId:row.parent,fromSeq:Number(row.fork_turn_seq ?? 0),maxSeq:fork}]
+      .filter(s => s.fromSeq<=fork!).map(s => ({...s,maxSeq:Math.min(s.maxSeq,fork!)})) : [];
+    await put(tx,"branch",{world_id:world,branch_id:row.id,parent_branch_id:row.parent,fork_turn_seq:fork,
+      lineage_path:lineage,ancestry,base_snapshot_id:row.base_snapshot_id,disposition:d.deleted ? "archived":"live",
+      label:d.label ?? d.name ?? row.id,head_seq:seq,active_reality_id:reality,sovereignty_profile:profile,
+      rph_session_id:d.rph_session_id ?? uuid("session",world,row.id),created_at:created,updated_at:created});
+    await chronicle(c,path);
+    await realities(c,revision,doc);
+    await tx`WITH RECURSIVE located AS (
+      SELECT entity_id,reality_id,place_id FROM pg_temp.rpe_kernel_head_ptr
+        WHERE branch_id=${c.branch} AND parent_entity_id IS NULL AND place_id IS NOT NULL
+      UNION ALL SELECT e.entity_id,e.reality_id,p.place_id FROM located p JOIN pg_temp.rpe_kernel_head_ptr e
+        ON e.parent_entity_id=p.entity_id AND e.reality_id=p.reality_id WHERE e.branch_id=${c.branch}
+    ) UPDATE pg_temp.rpe_kernel_head_ptr e SET place_id=p.place_id FROM located p
+      WHERE e.branch_id=${c.branch} AND e.reality_id=p.reality_id AND e.entity_id=p.entity_id
+      AND e.parent_entity_id IS NOT NULL AND e.place_id IS DISTINCT FROM p.place_id`;
+    await cast(c);
+    if (ancestry.length>8 || (row.base_snapshot_id && (await tx`SELECT 1 FROM pg_temp.rpe_branch_snapshot
+      WHERE snapshot_id=${row.base_snapshot_id} AND at_turn_seq>${fork} LIMIT 1`).length)) await checkpoint(c);
+    await tx`UPDATE v4_branch SET done=true WHERE id=${row.id}`;
+    sample();
+  }
+  if ((await tx`SELECT 1 FROM v4_branch WHERE NOT done LIMIT 1`).length) throw new Error("Missing or cyclic branch parent");
+}
