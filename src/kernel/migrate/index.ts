@@ -2,14 +2,16 @@
 // candidate and its pointer. Rollback to the savepoint leaves only a failure report.
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
+import type { Sql } from "postgres";
 import { dirname } from "node:path";
 import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { ensureRpeV5Schema } from "../ddl";
 import { indexInput, publish, setup, type TableDigest, type Doc } from "./staging";
 import { fileHash, readSqlite } from "./sqlite-reader";
+import { configuredLumiverse, LumiverseReader, SourceUnavailable } from "./lumiverse-reader";
 import { readPostgres } from "./pg-reader";
 import { MigrationMedia } from "./media";
-import { mapV4 } from "./mappers";
+import { mapV4, repairBranches } from "./mappers";
 import { checkMoney } from "./packs";
 
 export { importLorebooksToWiki } from "./lorebooks";
@@ -37,7 +39,7 @@ export const runOfflineV4Migration = defineAsyncOp({
   name:"runOfflineV4Migration",plane:"worker-terminal",moduleUrl:import.meta.url,
   timeoutMs:3_600_000,memoryBudgetMiB:512,maxInputBytes:64*1024,
   inputSchema:obj({connectionUrl:str(),sourceKind:opt(oneOf(["pg_v4","sqlite_v4","combined"])),
-    sqlitePath:opt(str()),sourceSchema:opt(str()),dataDir:opt(str()),simulateChecksumMismatch:opt(bool())}),
+    sqlitePath:opt(str()),lumiverseSqlitePath:opt(str()),sourceSchema:opt(str()),dataDir:opt(str()),simulateChecksumMismatch:opt(bool())}),
   async fn(ctx,q): Promise<MigrationReport> {
     const kind = q.sourceKind ?? (q.sqlitePath ? "sqlite_v4":"pg_v4");
     const migrationId = crypto.randomUUID(), start = Date.now();
@@ -75,7 +77,18 @@ export const runOfflineV4Migration = defineAsyncOp({
               kind==="combined" && (q.sourceSchema ?? "public")==="public");
           }
           await indexInput(work);
-          await mapV4(work,sample);
+          using lumi = await LumiverseReader.open(q.lumiverseSqlitePath ?? await configuredLumiverse(q.dataDir));
+          if (!lumi) await mapV4(work,sample);
+          else try {
+            await work.savepoint(async candidate => {
+              await mapV4(candidate,sample,lumi);
+              await lumi.verify();
+            });
+          } catch (error) {
+            if (!(error instanceof SourceUnavailable)) throw error;
+            console.warn(error.message);
+            await mapV4(work,sample);
+          }
           await publish(work,!!q.simulateChecksumMismatch,tableDigests,sample);
           const count = (t: string) => tableDigests.find(d => d.table==="rpe_"+t)!.targetCount;
           Object.assign(summary,{worlds:count("world"),branches:count("branch"),turns:count("chronicle_turn"),
@@ -114,5 +127,40 @@ export const readMigrationReport = defineAsyncOp({
     const [row] = await sql`SELECT * FROM rpe_v5.rpe_migration_report WHERE status<>'running'
       ORDER BY schema_pointer_flipped DESC,started_at DESC,migration_id DESC LIMIT 1`;
     return row ? report(row) : null;
+  },
+});
+
+export const proseMarker = "migration.v4.lumiverse_prose_v1";
+export async function repairV4Prose(sql: Sql, dataDir: string, path: string, signal?: AbortSignal) {
+  using lumi = await LumiverseReader.open(path);
+  if (!lumi) return false;
+  try {
+    return await sql.begin(async tx => {
+      // Serialize simultaneous boots. An interruption or a changing SQLite
+      // source rolls the marker back together with every branch and beat.
+      const [first] = await tx`INSERT INTO rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+        VALUES ('global','','',${proseMarker},'true'::jsonb) ON CONFLICT DO NOTHING RETURNING key`;
+      if (!first) return false;
+      await repairBranches(tx,dataDir,lumi,() => {
+        signal?.throwIfAborted();
+        if (process.memoryUsage().rss>512*1024*1024) throw new Error("Migration exceeded 512 MiB RSS");
+      });
+      await lumi.verify();
+      return true;
+    });
+  } catch (error) {
+    if (!(error instanceof SourceUnavailable)) throw error;
+    console.warn(error.message);
+    return false;
+  }
+}
+
+export const backfillV4Prose = defineAsyncOp({
+  name:"backfillV4Prose",plane:"worker-terminal",moduleUrl:import.meta.url,
+  timeoutMs:3_600_000,memoryBudgetMiB:512,maxInputBytes:64*1024,
+  inputSchema:obj({connectionUrl:str(),dataDir:str(),lumiverseSqlitePath:str()}),
+  async fn(ctx,q) {
+    await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
+    return await repairV4Prose(pool.value,q.dataDir,q.lumiverseSqlitePath,ctx.signal);
   },
 });

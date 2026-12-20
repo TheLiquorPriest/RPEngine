@@ -9,4 +9,4 @@ export { ProtectedUnknownLockedError, type Affordance } from "./entities";
 export { solveSensoryEnvelope, solveActorSensoryEnvelope, type ParcelMap, type Portal, type SensoryInput } from "./spatial";
 export { fitVaultImage, type MediaAsset, type MediaBinding } from "./media";
 
-export { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "./migrate";
+export { runOfflineV4Migration, backfillV4Prose, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "./migrate";

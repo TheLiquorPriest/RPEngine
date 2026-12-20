@@ -4,6 +4,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Sql, TransactionSql } from "postgres";
+import type { KernelSupervisor } from "../../supervisor";
+import { backfillV4Prose, proseMarker, repairV4Prose } from "../../kernel/migrate";
+import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { profile, type Profile } from "../acp/connections";
 import { editSecrets } from "../acp/store";
@@ -180,8 +183,11 @@ async function importKeys(tx:TransactionSql,dataDir:string) {
   if (existing.length) await privateWrite(join(dataDir,"owner-keys.json"),JSON.stringify({version:1,keys:existing}));
 }
 
-export async function migrateV4SystemState(sql:Sql,dataDir:string) {
+export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supervisor:KernelSupervisor;connectionUrl:string}) {
   await sql.begin(async tx=>{
+    const [labels] = await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values('global','','','migration.v4.timeline','true'::jsonb) on conflict do nothing returning key`;
+    if (labels) await tx`update rpe_v5.rpe_reality set label='Main timeline' where reality_id='r1' and label='r1'`;
     // This row serializes the crossing and only becomes visible on commit.
     // File writes can survive an interrupted transaction and merge by ID on retry.
     const [first] = await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
@@ -193,4 +199,12 @@ export async function migrateV4SystemState(sql:Sql,dataDir:string) {
     await importCompany(tx,dataDir,files);
     await importKeys(tx,dataDir);
   });
+  // A restored installation may already have the system marker. A missing
+  // source can appear on a later boot, so only mark a successful import.
+  if ((await sql`select 1 from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
+      and key=${proseMarker} limit 1`).length) return;
+  const lumiverseSqlitePath = await configuredLumiverse(dataDir);
+  if (!lumiverseSqlitePath) return;
+  if (runtime) await runtime.supervisor.dispatch(backfillV4Prose,{connectionUrl:runtime.connectionUrl,dataDir,lumiverseSqlitePath});
+  else await repairV4Prose(sql,dataDir,lumiverseSqlitePath);
 }

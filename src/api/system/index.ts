@@ -98,7 +98,7 @@ export async function provisionBranchSessions(daemon:RphDaemonHandle,worldId?:st
             await writer.commit(tx=>initSessionLineage(tx,{sessionId,disposition:row.disposition}),BACKGROUND_CONTEXT);
         } finally { await writer.close(BACKGROUND_CONTEXT); }
         if (created) {
-          const updated=await sql`update rpe_v5.rpe_branch set rph_session_id=${sessionId},updated_at=${Date.now()}
+          const updated=await sql`update rpe_v5.rpe_branch set rph_session_id=${sessionId}
             where world_id=${row.world_id} and branch_id=${row.branch_id} and rph_session_id=${row.rph_session_id}
               and disposition=${row.disposition} returning branch_id`;
           linked=updated.length>0;
