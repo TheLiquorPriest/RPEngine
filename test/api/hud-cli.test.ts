@@ -439,13 +439,13 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       const {data} = await cdp.send<{data:string}>("Page.captureScreenshot",{format:"png"},sessionId);
       await writeFile(join(process.env.RPE_HUD_SCREENSHOTS,name+".png"),Buffer.from(data,"base64"));
     }
-    async function load(reload=false, automatic=true, legacy=false) {
+    async function load(reload=false, automatic=true, legacy=false, pairing=binding) {
       const {promise,resolve} = Promise.withResolvers<void>();
       const off = cdp.on("Page.loadEventFired",(_,id) => {if(id === sessionId) resolve();});
       await (reload ? send("Page.reload") : send("Page.navigate",{url:server.url+"/ui/"}));
       await promise;
       off();
-      await evaluate("window.legacy=" + legacy + "; window.pairing=" + JSON.stringify(automatic ? binding : null) + ";\n" +
+      await evaluate("window.legacy=" + legacy + "; window.pairing=" + JSON.stringify(automatic ? pairing : null) + ";\n" +
         await build.outputs[0].text() + "\ntrue");
       if (legacy) return until('hud.querySelector("h2")?.textContent==="Finish updating RPE"');
       if (!automatic) {
@@ -470,7 +470,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       await send("Emulation.setEmulatedMedia",{features:[{name:"prefers-color-scheme",value:width===356 ? "dark" : "light"}]});
       await evaluate(frame);
       const text = await evaluate<string>('hud.querySelector("main").innerText + badge.querySelector("aside").innerText');
-      expect(text).toContain("Saltwater Quay");
+      expect(await evaluate('hud.querySelector("h1").textContent')).toBe("Saltwater Quay");
       expect(text).toContain("Safe crossings");
       expect(text).toContain("Open Full Studio ↗");
       expect(text).not.toContain("Unseen visitor");
@@ -548,5 +548,20 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await until('window.automatic && hud.querySelector(".direct") && badge.querySelector("a")');
     expect(await evaluate('badge.querySelector("a").href')).toEqual(url);
     await evaluate("dispose()");
+    const {worldId} = await api("/worlds","POST",{title:"Quiet shore"});
+    const {sql} = server.pg;
+    for (const [label,branchLabel,worldTitle,expected] of [
+      ["r1","The crossing","Quiet shore","The crossing"], ["r2","r1","r2","Current scene"],
+      ["Main timeline","r2","Quiet shore","Quiet shore"], ["Sunset","The crossing","Quiet shore","Sunset"],
+    ]) {
+      await sql`update rpe_v5.rpe_reality set label=${label} where world_id=${worldId}`;
+      await sql`update rpe_v5.rpe_branch set label=${branchLabel} where world_id=${worldId}`;
+      await sql`update rpe_v5.rpe_world set title=${worldTitle} where world_id=${worldId}`;
+      await load(true,true,false,{...binding,worldId,seatId:undefined});
+      expect(await evaluate('hud.querySelector("h1").textContent')).toBe(expected);
+      expect(await evaluate<string>('hud.querySelector("header strong").title')).not.toMatch(/\br\d+\b/);
+      if (label==="r2") await screenshot("fallback");
+      await evaluate("dispose()");
+    }
   } finally { await chrome.close(); }
 },30000);

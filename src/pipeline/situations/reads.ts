@@ -40,13 +40,23 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
     : sql`b.reality_id=(SELECT active_reality_id FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id) LIMIT 1)`;
   // Filter before the page limit, latest-turn seek and byte budget. A hidden child
   // take still shadows its ancestor. Sparse prefixes count, and beatless rulings stay.
-  const eligible = !seat ? visibleTurn(sql) : sql`${visibleTurn(sql)}
+  // Keep the take check correlated to one indexed turn. Before the first
+  // ANALYZE a flattened semi-join can rescan the branch for each candidate.
+  const visible = sql`c.world_id=l.wid AND c.branch_id=l.bid AND c.turn_seq<=l.cap AND (SELECT ${visibleTurn(sql)})`;
+  const eligible = !seat ? visible : sql`${visible}
     AND NOT EXISTS (
       SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
         ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
     AND (SELECT coalesce(bool_or(${beatVisible}),true) FROM (
       ${storedBeats(sql,{ worldId,branchId:sql`c.branch_id` },sql`c.turn_seq`,sql`c.active_take_id`)}
     ) b)`;
+  // The newest page already contains the last visible turn. For a cursor
+  // page, seek it separately using the same nonnegative key range.
+  const latest = beforeTurnSeq == null && afterTurnSeq == null
+    ? sql`SELECT max(turn_seq) FROM selected`
+    : sql`SELECT max(last.turn_seq) FROM lineage l CROSS JOIN LATERAL (
+        SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible} AND c.turn_seq > -1
+        ORDER BY c.turn_seq DESC LIMIT 1) last`;
   const rows = await sql<{ head: number; latest: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
     WITH ${lineage(sql,{worldId,branchId})}, candidates AS (
       SELECT page.*,l.hop,l.cap FROM lineage l CROSS JOIN LATERAL (
@@ -61,13 +71,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
     ), view AS MATERIALIZED (
       SELECT t.turn_seq,jsonb_build_object('turnSeq',t.turn_seq,'workflow',t.workflow_kind,'activeTakeId',t.active_take_id,
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
-        'takeCount',(SELECT count(*) FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=${worldId}
-          AND k.branch_id=t.branch_id AND k.turn_seq=t.turn_seq AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap),
-        'takes',coalesce((select jsonb_agg(jsonb_build_object('takeId',k.take_id,'starred',k.starred)
-          order by k.created_at,k.take_id) from (select take_id,starred,created_at from rpe_v5.rpe_chronicle_take k
-          where world_id=${worldId} and branch_id=t.branch_id and turn_seq=t.turn_seq
-          and coalesce((provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap
-          order by created_at desc,take_id desc limit 100) k),'[]'),
+        'takeCount',siblings.total,'takes',siblings.takes,
         'starred',a.starred,'rulingAnswer',a.provenance->>'rulingAnswer',
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
@@ -87,14 +91,21 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
           ORDER BY m.binding_id LIMIT 200) p),'[]')) AS payload
       FROM selected t JOIN rpe_v5.rpe_chronicle_take a ON a.world_id=${worldId} AND a.branch_id=t.branch_id
         AND a.turn_seq=t.turn_seq AND a.take_id=t.active_take_id
+      CROSS JOIN LATERAL (
+        SELECT max(k.total) AS total,jsonb_agg(jsonb_build_object('takeId',k.take_id,'starred',k.starred)
+          ORDER BY k.created_at,k.take_id) AS takes FROM (
+          SELECT take_id,starred,created_at,count(*) OVER () AS total FROM rpe_v5.rpe_chronicle_take
+          WHERE world_id=${worldId} AND branch_id=t.branch_id AND turn_seq=t.turn_seq
+            AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=t.cap
+          ORDER BY created_at DESC,take_id DESC LIMIT 100
+        ) k
+      ) siblings
     ), sized AS (
       SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes,
         row_number() OVER (ORDER BY turn_seq ${order}) AS rn FROM view
     )
     SELECT head_seq::float8 AS head,active_reality_id AS reality,
-      coalesce((SELECT max(last.turn_seq) FROM lineage l CROSS JOIN LATERAL (
-        SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
-        ORDER BY c.turn_seq DESC LIMIT 1) last),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
+      coalesce((${latest}),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
       CASE WHEN bytes<260000 OR (rn=1 AND bytes<${singleTurnBytes}) THEN payload END AS item, bytes::float8 AS size
     FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id)
     LEFT JOIN sized ON true ORDER BY turn_seq ${order} LIMIT ${limit + 1}`;

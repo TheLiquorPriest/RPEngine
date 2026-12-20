@@ -11,7 +11,9 @@ import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-
 import { openSessionClient, seatId } from "rp-harness";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 import { createRpeV5Server, BranchWatch } from "../../src/api";
+import { sceneReceipts } from "../../src/api/server/scene";
 import { branchBaseSnapshot, createWorld } from "../../src/kernel/cow";
+import { effective, readCut } from "../../src/kernel/cow/read";
 import { readFourLensMindSheet } from "../../src/minds/membrane";
 import { readChronicleWindow } from "../../src/pipeline/situations";
 import { hybridSearch } from "../../src/wiki/search";
@@ -164,6 +166,55 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await api("/worlds","GET",undefined,hud,403);
   await api(b+"/entities","GET",undefined,hud,403);
 }, testLimitMs);
+
+test("Chronicle seeks people and recent receipts and resolves a missing scene location without exposing private handles",async () => {
+  const {worldId,b}=await world(),branchId=worldId+":main",{sql}=server.pg;
+  await api(b+"/turns/send","POST",{expectedHeadSeq:0,channels:{action:"Wave to the crew."}});
+  await sql`with seeded as (
+    insert into rpe_v5.rpe_entity_rev(world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+      canonical_name,human_handle,standing,state_json,physical_parent)
+    select ${worldId},${branchId},'r1','crew'||i,1,gen_random_uuid(),case when i<=90 then 'person' else 'item' end,
+      case when i<=3 then 'Rae Moss' else 'Sailor '||i end,case when i=1 then 'Scout' end,'established',
+      jsonb_build_object('attributes',jsonb_build_object('pov',i=1,'public',true,'retired',i=3),
+        'humanHandle',case when i=2 then 'Pilot' end,
+        'presence',case i when 4 then 'away' when 5 then 'present' when 6 then 'on_stage' end),
+      jsonb_build_object('pose',jsonb_build_object('placeId',case when i<=4 then 'pier' when i in (5,7) then 'hill' end))
+    from generate_series(1,1880) i returning *)
+    insert into rpe_v5.rpe_kernel_head_ptr(world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+      canonical_name,human_handle,standing,place_id)
+    select world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,canonical_name,human_handle,standing,
+      physical_parent#>>'{pose,placeId}' from seeded`;
+  await sql`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
+    select gen_random_uuid(),${worldId},${branchId},'r1',1,'first',i,'lead','observe','{}','{}','A note','{}',i
+    from generate_series(1,4000) i`;
+  await sql`analyze rpe_v5.rpe_kernel_receipt,rpe_v5.rpe_kernel_head_ptr,rpe_v5.rpe_entity_rev`;
+  const cut=await readCut(sql,{worldId,branchId});
+  for (const scope of [cut,await readCut(sql,{worldId,branchId,asOfTurnSeq:1})]) {
+    const kinds=await sql`select kind,count(*)::int as n from (${effective(sql,scope,{kind:"person"})}) e group by kind`;
+    expect([...kinds]).toEqual([{kind:"person",n:90}]);
+  }
+  const castPlan=await sql`explain (analyze,timing off) ${effective(sql,cut,{kind:"person"})}`;
+  expect(JSON.stringify(castPlan)).toContain("rpe_head_ptr_kind_idx");
+  const receiptPlan=await sql`explain (analyze,timing off) ${sceneReceipts(sql,cut,true,"")}`;
+  expect(JSON.stringify(receiptPlan)).toContain("rpe_receipt_branch_reality_turn_idx");
+  await sql`insert into rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+    select ${worldId},${branchId},1,'alternate'||i,'another_telling',i,jsonb_build_object('stateSeq',case when i=106 then 2 else 1 end),i
+    from generate_series(1,106) i`;
+  const page=await api(b+"/chronicle?limit=50");
+  expect(page.items[0].takeCount).toBe(106);
+  expect(page.items[0].takes).toHaveLength(100);
+  expect(page.items[0].takes[0].takeId).toBe("alternate7");
+  expect(page.items[0].beats[0].placeId).toBeNull();
+  expect(page.scene.onStage.map((p:any)=>p.displayName)).toEqual(["Rae Moss (Scout)","Rae Moss (Pilot)"]);
+  const seated=await api(b+"/chronicle","GET",undefined,{...down,"x-rpe-step-into-seat":"crew1"});
+  expect(seated.scene.onStage.map((p:any)=>p.displayName)).toEqual(["Rae Moss (1)","Rae Moss (2)"]);
+  const stage=async ()=>(await api(b+"/chronicle")).scene.onStage.map((p:any)=>p.seatId);
+  await sql`update rpe_v5.rpe_kernel_head_ptr set place_id=null where branch_id=${branchId} and entity_id='crew1'`;
+  expect(await stage()).toEqual(["crew5","crew7"]);
+  await sql`update rpe_v5.rpe_kernel_head_ptr set place_id=null where branch_id=${branchId} and entity_id='crew5'`;
+  expect(await stage()).toEqual(["crew5","crew6"]);
+},testLimitMs);
 
 test("G1 keeps an active dream invisible to a player who stayed at the pier",async () => {
   const { b,path,worldId } = await world(), { player } = await invite(b), { sql } = server.pg;

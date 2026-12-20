@@ -5,6 +5,7 @@ import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { actorIdOf, openPostgresStorage, openSessionClient, seatId } from "rp-harness";
 import { createHash } from "node:crypto";
+import { auditHumanCopy } from "../../blueprints/viewspec/human-copy";
 import { effective } from "../../kernel/cow/read";
 import { lineage, transition } from "../../minds/tiers/access";
 import { denied, head, invalid, missing, ref, type Context, type Head } from "./wire";
@@ -17,23 +18,55 @@ type Turn={turnSeq:number;activeTakeId:string;rulingAnswer?:string|null;beats:{
   placeId:string|null;beatIndex:number;proseLiteral:string;speakerSpans:{speakerEntityId:string}[];
 }[]};
 
-async function cast(c:Context,h:Head,here?:string|null) {
+async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
   const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
-  const names=await sql`with people as materialized (
-    select e.entity_id,e.place_id,e.state_json->>'presence' as presence,
+  // Resolve the location once, but defer the seat's alias lookups until
+  // after the visible cast has been ordered and limited.
+  const names=await sql`with people as not materialized (
+    select e.entity_id,e.place_id,e.turn_seq,e.state_json->>'presence' as presence,
+      e.entity_id ~ '_ret$' or e.standing in ('retired','archived') or e.state_json#>>'{attributes,retired}'='true'
+        or e.state_json#>>'{attributes,archived}'='true' as retired,
+      case when ${open} then left(coalesce(nullif(e.human_handle,''),e.state_json->>'humanHandle'),48) end as handle,
       left(coalesce(${open ? sql`null::text` : sql`(select a->>'alias' from jsonb_array_elements(e.state_json->'aliases')
         with ordinality as aliases(a,i) where (a->'knownBySeatIds' ? ${seat} or a->>'knownByScope'='public')
         and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
         and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
         order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1)`},e.canonical_name),256) as name
-    from (${effective(sql,h.cut)}) e where not e.deleted and e.kind='person'
-      and (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+    from (${effective(sql,h.cut,{kind:"person"})}) e
+    where (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
         or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
-    order by (e.entity_id=${seat}) desc,e.entity_id limit 201)
-    select *,coalesce((select place_id from people where entity_id=${seat} limit 1),${here ?? null}::text) as here
-      from people limit 200`;
-  const people=names.map(r=>({seatId:String(r.entity_id),actorId:String(r.entity_id),displayName:String(r.name)}));
-  const onStage=people.filter((_,i)=>names[i].presence!=="away" && (!names[i].here || names[i].place_id===names[i].here));
+  ), focus as materialized (
+    select coalesce((select place_id from people where entity_id=${povId ?? ""}
+        and retired is not true and presence is distinct from 'away' limit 1),${here ?? null}::text,
+      (select place_id from people where retired is not true and place_id is not null
+        and presence in ('present','on_stage') order by turn_seq desc,entity_id limit 1)) as here
+  )
+    select entity_id,name,handle,retired is not true and presence is distinct from 'away'
+      and case when here is null then coalesce(presence in ('present','on_stage'),false)
+        else place_id is not distinct from here end as on_stage
+    from people cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
+  // Qualify only visible names. A private handle must never undo a cover
+  // identity, and an existing name may itself look like a qualified name.
+  const used=new Set<string>(),duplicates=new Set<string>();
+  for (const {name} of names) {
+    if (used.has(name)) duplicates.add(name);
+    used.add(name);
+  }
+  const ordinal=new Map<string,number>();
+  const people=names.map(({entity_id,name,handle})=>{
+    let displayName=name;
+    if (duplicates.has(name)) {
+      const tag=handle?.trim();
+      let n=ordinal.get(name) ?? 0;
+      if (tag && tag!==name && tag!==entity_id && /^[\p{L}][\p{L}\p{N} .’'-]*$/u.test(tag) && !auditHumanCopy(tag).length)
+        displayName=name+" ("+tag+")";
+      while (used.has(displayName)) displayName=name+" ("+(++n)+")";
+      ordinal.set(name,n);
+      used.add(displayName);
+    }
+    return {seatId:String(entity_id),actorId:String(entity_id),displayName:String(displayName)};
+  });
+  const onStage=people.filter((_,i)=>names[i].on_stage);
   return {people,onStage};
 }
 
@@ -91,10 +124,15 @@ async function whispers(c:Context,h:Head,people:Perspective[]) {
 
 async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
   const {sql}=c,id=h.cut.rphSessionId;
+  if (!working && !turn) return;
+  // A settled turn already names its artifact. Seek the exact family key
+  // even when a migrated session has no draft for that take.
   const [latest]=await sql`select key_value from rph_documents where session_id=${id} and kind='mux.artifact'
-    and scope_kind='session' and owner_id=0 and retired_at is null and key_value like 'reply-%' order by id desc limit 1`;
-  const key=working ? latest?.key_value : turn && "reply-"+turn.activeTakeId;
-  if (!key || !latest) return;
+    and scope_kind='session' and owner_id=0 and family=1 and retired_at is null
+    ${working ? sql`and key_value like 'reply-%' order by id desc` : sql`and key_value=${"reply-"+turn!.activeTakeId}`}
+    limit 1`;
+  if (!latest) return;
+  const key=latest.key_value;
   const reader=createSession(await openPostgresStorage(sql,id,{ownsPool:false}));
   const ctx=withAbortSignal(c.signal,BACKGROUND_CONTEXT);
   try {
@@ -105,11 +143,14 @@ async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
     const readParts=async (name:string,order:readonly string[])=>Promise.all(order.slice(0,32).map(p=>
       reader.snapshot(MuxArtifactPartDocFamily,name+":"+p,ctx)));
     const [prose,plan,notes]=await Promise.all([readParts(key,doc.partOrder),readParts(outlineId,outline?.partOrder ?? []),
-      sql`select d.kind,r.content::jsonb state from rph_documents d cross join lateral (
+      sql`select d.kind,r.content::jsonb state from (
+        select id,kind from rph_documents where session_id=${id} and retired_at is null and (
+          (kind='mux.index' and scope_kind='session' and owner_id=0 and family=1
+            and starts_with(key_value,${"amend:"+key+":"})) or kind='rph.workflow.obligations')
+        order by id desc limit 32
+      ) d cross join lateral (
         select content from rph_document_revisions where session_id=${id} and document_id=d.id and kind='base'
-        order by seq desc limit 1) r where d.session_id=${id} and d.retired_at is null and (
-          (d.kind='mux.index' and d.key_value like ${"amend:"+key+":%"}) or d.kind='rph.workflow.obligations')
-        order by d.id desc limit 32`]);
+        order by seq desc limit 1) r order by d.id desc limit 32`]);
     const release=doc.partOrder.indexOf(doc.releasedThroughPart ?? "");
     return {locked:doc.locked,revision:doc.revision,outline:plan.flatMap(p=>p ? [p.content] : []),
       amendments:notes.flatMap(n=>n.state.reason ? [n.state.reason] : []),
@@ -120,22 +161,32 @@ async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
   } finally {await reader.close(BACKGROUND_CONTEXT);}
 }
 
+export function sceneReceipts(sql:Context["sql"],cut:Head["cut"],open:boolean,seat:string) {
+  // Seek each frozen slice before merging. Only its newest 100 receipts
+  // can contribute to the newest 100 across the whole lineage.
+  return sql`with ${lineage(sql,{worldId:cut.worldId,branchId:cut.branchId,asOfTurnSeq:cut.seq})}, recent as materialized (
+    select slice.* from lineage l cross join lateral (
+      select receipt_id,actor_seat,op_kind,worded_summary,reality_id,after_slice,turn_seq,created_at
+      from rpe_v5.rpe_kernel_receipt r where r.world_id=l.wid and r.branch_id=l.bid
+        and r.turn_seq<=l.cap and r.reality_id=${cut.realityId} and r.superseded_by_receipt_id is null
+      order by r.turn_seq desc,r.created_at desc limit 100
+    ) slice order by turn_seq desc,created_at desc limit 100)
+    select receipt_id,actor_seat,op_kind,left(worded_summary,512) summary,reality_id,
+      coalesce(after_slice->'trial',after_slice) trial from recent
+    where (${open} and lower(actor_seat) in ('gm','steward') or
+      ((op_kind in ('trial.roll','blueprint.trial','after_slice.trial') or after_slice ? 'trial')
+      and (${open} or not (after_slice ? 'membraneAcl') or after_slice#>>'{membraneAcl,visibility}'='public'
+        or after_slice#>'{membraneAcl,knownSeatIds}' ? ${seat})))
+    order by turn_seq desc,created_at desc limit 20`;
+}
+
 export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
   const {sql}=c,open=c.viewer.veilPolicy==="open" && c.viewer.principalKind==="owner";
   const here=turn?.beats.findLast(b=>b.placeId)?.placeId;
+  const povId=c.viewer.seatId ?? (here ? undefined : await pov(c,h.cut));
   const [{people,onStage},receipts,objections,artifact,actors]=await Promise.all([
-    cast(c,h,here),
-    sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:h.at})}, recent as materialized (
-      select r.* from lineage l join rpe_v5.rpe_kernel_receipt r on r.world_id=l.wid and r.branch_id=l.bid
-      and r.turn_seq<=l.cap where r.reality_id=${h.r} and r.superseded_by_receipt_id is null
-      order by r.turn_seq desc,r.created_at desc limit 100)
-      select receipt_id,actor_seat,op_kind,left(worded_summary,512) summary,reality_id,
-        coalesce(after_slice->'trial',after_slice) trial from recent
-      where (${open} and lower(actor_seat) in ('gm','steward') or
-        ((op_kind in ('trial.roll','blueprint.trial','after_slice.trial') or after_slice ? 'trial')
-        and (${open} or not (after_slice ? 'membraneAcl') or after_slice#>>'{membraneAcl,visibility}'='public'
-          or after_slice#>'{membraneAcl,knownSeatIds}' ? ${c.viewer.seatId ?? ""})))
-      order by turn_seq desc,created_at desc limit 20`,
+    cast(c,h,here,povId),
+    sceneReceipts(sql,h.cut,open,c.viewer.seatId ?? ""),
     open ? sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:h.at})}
       select o.objection_id as "objectionId",o.actor_id as "actorId",o.turn_seq||':'||o.beat_index as "beatId",
         left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid

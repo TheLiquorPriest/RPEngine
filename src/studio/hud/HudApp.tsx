@@ -10,6 +10,10 @@ import { parsePairing, playLink, type Answer, type Snapshot } from "./proxy";
 function human(value: string | undefined, fallback = "") {
   return value && !value.includes("{{") && !auditHumanCopy(value).length ? value : fallback;
 }
+function heading(value?: string | null) {
+  const label = human(value?.trim());
+  return /^r\d+$/.test(label) ? "" : label;
+}
 export function settlement(snapshot?: Snapshot) {
   if (!snapshot) return "Connecting…";
   if (!snapshot.live) return "Idle";
@@ -64,11 +68,14 @@ function Now({ snapshot }: { snapshot: Snapshot }) {
   const { now, cast, quests } = snapshot;
   const names = cast?.items.map(i => human(i.name)).filter(Boolean) ?? [];
   const clock = new Date(now.clockEpochMs);
+  const scene = heading(now.label);
+  const title = placeTitle(heading(cast?.place), scene === "Main timeline" ? "" : scene)
+    || heading(cast?.branchLabel) || heading(cast?.worldTitle) || "Current scene";
   return <div class="hud-body stack">
     <section class="hud-scene stack">
       <div class="hud-line"><span class="eyebrow">Current scene</span>
         <time title="Story time">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}</time></div>
-      <h1>{human(placeTitle(human(cast?.place ?? undefined), human(now.label)), "Your story")}</h1>
+      <h1>{title}</h1>
       {!!names.length && <div class="row" aria-label="On stage">
         {names.slice(0, 5).map(name => <span class="hud-pill">{name}</span>)}
         {names.length > 5 && <details><summary>More people ({names.length - 5})</summary>
@@ -186,8 +193,8 @@ export function HudApp({ feed, visible }: HudProps) {
   const { snapshot, status, rejected } = useFeed(feed, visible);
   const [tab, select] = useState("Now");
   const cast = snapshot?.cast;
-  const title = human(cast?.worldTitle, human(snapshot?.now.label, "Story Companion"));
-  const branch = human(cast?.branchLabel, "Story");
+  const title = heading(cast?.worldTitle) || heading(snapshot?.now.label) || "Story Companion";
+  const branch = heading(cast?.branchLabel) || "Story";
   return <main class="hud" data-voice={cast?.voice ?? "parchment"} data-mode={useMode()}>
     <header class="hud-line">
       <strong title={title + " · " + branch}>{title}{snapshot && " · " + branch}</strong>

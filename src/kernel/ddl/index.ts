@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_receipt (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rpe_receipt_branch_turn_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, turn_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_receipt_branch_reality_turn_idx ON rpe_v5.rpe_kernel_receipt
+  (world_id, branch_id, reality_id, turn_seq DESC, created_at DESC) WHERE superseded_by_receipt_id IS NULL;
 CREATE INDEX IF NOT EXISTS rpe_receipt_branch_op_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, op_kind);
 CREATE INDEX IF NOT EXISTS rpe_receipt_entities_gin ON rpe_v5.rpe_kernel_receipt USING GIN (target_entity_ids);
 
@@ -213,6 +215,10 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_chronicle_beat (
   receipt_ids UUID[] NOT NULL DEFAULT '{}',
   PRIMARY KEY (world_id, branch_id, turn_seq, take_id, beat_index)
 );
+-- Sparse prefix joins resolve the branch from a preceding take. Before
+-- statistics are available, seek the turn even without that branch key.
+CREATE INDEX IF NOT EXISTS rpe_take_world_turn_idx ON rpe_v5.rpe_chronicle_take (world_id, turn_seq);
+CREATE INDEX IF NOT EXISTS rpe_beat_world_turn_idx ON rpe_v5.rpe_chronicle_beat (world_id, turn_seq);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_tier1_slot (
   world_id TEXT NOT NULL,
@@ -372,6 +378,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_binding (
   membrane_visibility JSONB NOT NULL,
   created_at_turn_seq BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS rpe_media_turn_picture_idx ON rpe_v5.rpe_media_binding
+  (target_id, world_id, branch_id, binding_id) WHERE target_kind='turn_picture';
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_grant (
   grant_id TEXT PRIMARY KEY,

@@ -141,9 +141,11 @@ export async function readCut(sql: Database, q: Scope) {
   return c;
 }
 
-// Checkpoints store only revision keys. For live forks the local pointer slice
-// shadows inherited keys before any predicate (including deleted) is evaluated.
-export function effective(sql: Database, c: Cut, allRealities = false, onlyId?: string) {
+// Kind is immutable across revisions (capture in write.ts). Kind queries seek
+// live pointers, but a fork's tombstones must still shadow its inherited keys.
+export function effective(sql: Database, c: Cut, filter: boolean | { kind?: EntityKind } = false, onlyId?: string) {
+  const allRealities = filter === true;
+  const kind = typeof filter === "object" ? filter.kind : undefined;
   const reality = allRealities ? sql`` : sql`AND r.reality_id=${c.realityId}`;
   const entity = onlyId == null ? sql`` : sql`AND r.entity_id=${onlyId}`;
   const local = sql`SELECT p.reality_id,p.entity_id,p.turn_seq,p.receipt_id,p.kind,p.canonical_name,p.human_handle,
@@ -154,6 +156,7 @@ export function effective(sql: Database, c: Cut, allRealities = false, onlyId?: 
     JOIN LATERAL (SELECT state_json,physical_parent,branch_id FROM rpe_v5.rpe_entity_rev r WHERE r.world_id=p.world_id AND r.branch_id=${c.parentBranchId ? sql`k.branch_id` : sql`p.branch_id`}
       AND r.reality_id=p.reality_id AND r.entity_id=p.entity_id AND r.turn_seq=p.turn_seq LIMIT 1) r ON true
     WHERE p.branch_id=${c.branchId} AND p.world_id=${c.worldId}
+      ${kind ? sql`AND p.kind=${kind} AND NOT p.deleted` : sql``}
       ${allRealities ? sql`` : sql`AND p.reality_id=${c.realityId}`}
       ${onlyId == null ? sql`` : sql`AND p.entity_id=${onlyId}`}`;
   if (!c.historical && !c.parentBranchId) return local;
@@ -166,6 +169,7 @@ export function effective(sql: Database, c: Cut, allRealities = false, onlyId?: 
       SELECT DISTINCT ON (r.entity_id,r.reality_id) r.* FROM (
         SELECT rev.*,l.ord FROM lineage l JOIN rpe_v5.rpe_entity_rev rev ON rev.world_id=${c.worldId}
           AND rev.branch_id=l.branch_id AND rev.turn_seq<=l.max_seq
+          ${kind ? sql`AND rev.kind=${kind}` : sql``}
           ${c.baseSnapshotId ? sql`AND rev.turn_seq>(SELECT at_turn_seq FROM rpe_v5.rpe_branch_snapshot
             WHERE snapshot_id=${c.baseSnapshotId})` : sql``}
         ${c.baseSnapshotId ? sql`UNION ALL
@@ -173,6 +177,7 @@ export function effective(sql: Database, c: Cut, allRealities = false, onlyId?: 
             LATERAL jsonb_array_elements(s.payload_jsonb->'keys') AS j
             JOIN rpe_v5.rpe_entity_rev rev ON rev.world_id=${c.worldId} AND rev.branch_id=j->>0
               AND rev.reality_id=j->>1 AND rev.entity_id=j->>2 AND rev.turn_seq=(j->>3)::bigint
+              ${kind ? sql`AND rev.kind=${kind}` : sql``}
           WHERE s.snapshot_id=${c.baseSnapshotId} AND s.world_id=${c.worldId}` : sql``}
       ) r WHERE true ${reality} ${entity}
       ORDER BY r.entity_id,r.reality_id,r.ord DESC,r.turn_seq DESC
@@ -180,8 +185,11 @@ export function effective(sql: Database, c: Cut, allRealities = false, onlyId?: 
       physical_parent#>>'{pose,placeId}' AS place_id,
       COALESCE(physical_parent->>'parentEntityId',physical_parent->>'surfaceEntityId',physical_parent->>'hostEntityId')
         AS parent_entity_id,physical_parent->>'mode' AS parent_mode,state_json,physical_parent,branch_id AS source_branch
-      FROM ranked`;
+      FROM ranked ${kind ? sql`WHERE NOT deleted` : sql``}`;
   if (c.historical) return inherited;
+  if (kind) return sql`${local} UNION ALL SELECT i.* FROM (${inherited}) i
+    WHERE NOT EXISTS (SELECT FROM rpe_v5.rpe_kernel_head_ptr p WHERE p.world_id=${c.worldId}
+      AND p.branch_id=${c.branchId} AND p.reality_id=i.reality_id AND p.entity_id=i.entity_id)`;
   return sql`WITH own AS (${local}) SELECT * FROM own UNION ALL SELECT i.* FROM (${inherited}) i
     WHERE NOT EXISTS (SELECT FROM own o WHERE o.entity_id=i.entity_id AND o.reality_id=i.reality_id)`;
 }

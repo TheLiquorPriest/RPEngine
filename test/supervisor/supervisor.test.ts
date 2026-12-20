@@ -376,8 +376,9 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
   expect(tables).toHaveLength(RPE_V5_CORE_TABLES.length);
   const expectedIndexes = [
     "rpe_mcp_grant_token_sha256_key", "rpe_migration_latest", "rpe_receipt_branch_op_idx",
-    "rpe_branch_tree_idx", "rpe_receipt_branch_turn_idx", "rpe_receipt_entities_gin",
-    "rpe_head_ptr_place_idx", "rpe_head_ptr_kind_idx", "rpe_tier2_receipts_gin",
+    "rpe_branch_tree_idx", "rpe_receipt_branch_turn_idx", "rpe_receipt_branch_reality_turn_idx", "rpe_receipt_entities_gin",
+    "rpe_head_ptr_place_idx", "rpe_head_ptr_kind_idx", "rpe_media_turn_picture_idx", "rpe_tier2_receipts_gin",
+    "rpe_take_world_turn_idx", "rpe_beat_world_turn_idx",
     "rpe_tier2_actor_turn_idx", "rpe_tier2_tsv_gin", "rpe_sensory_inbox_pending_idx",
     "rpe_bp_comp_gin", "rpe_wiki_entity_idx", "rpe_wiki_backlink_to_idx",
     "rpe_search_tsv_en_gin", "rpe_search_tsv_simple_gin", "rpe_search_trgm_gin",
