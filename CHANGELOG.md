@@ -2,6 +2,33 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.4.00 "Drogo" (alpha), 20 Dec 2026
+
+Carries RPH 2.1.1.13.00 "Tighfield" on Pi 1.10.0.
+
+### Added
+
+- **Standalone RPE Studio** across four postures (**Play**, **Stage**, **Workshop**, and **System**), paired with a lightweight 356px **Lumiverse Companion HUD** (`Now · Live · Assistant` with a direct link into Full Studio) and mobile-ready responsive layouts from desktop to phone.
+- **Persistent World Simulation & Copy-on-Write Story Branching:** Every turn runs against a dedicated PostgreSQL 17 world state with undoable change receipts, physical conservation of items and places, multi-floor metric maps with sightline and acoustic overlays, instant story forks, and **Shower Rehearsals** where you can test alternative scenes and either promote a take, keep only discovered world truths and story horizons without altering character memories, or discard the rehearsal cleanly.
+- **Living Character Minds & Perceptual Membrane:** Characters keep private three-tier minds (active pressures, memories with sensory and rumor provenance, and long-term convictions and scars), a private desk notebook, independent stakes, understudy modes for your player character, and strict visibility boundaries so characters only know what they witnessed or were told.
+- **Editorial Play Reader & Multi-Channel Composer:** Smooth virtualized reading across thousand-turn stories, progressive chapter streaming, **Another Telling** (keeping dice and world outcomes) vs. **Replay Afresh**, partial beat revisions and historical forks, a five-channel composer (Action, Speech, Private Inner Thought, Director Cue, and instant or steering OOC), and Reading Comfort themes across four World Surface Voices.
+- **Living World Wiki & Uniform Macro Editor:** Veil-bound **Omniscient**, **Spoiler-Safe**, and **As Known By** lenses, **As of Turn** time-travel and comparison, bidirectional backlinks, Protected Mysteries, Dossier templates, an activation simulator for testing what lore loads on the current beat, canon promotion proposals, and a shared macro editor with visual secret locks and live multi-audience previews.
+- **Universal Ingestion Pipeline & Epoch History Forge:** Import manuscripts, chat transcripts, character cards, lore books, and tables with an upfront scope and budget preview, attendance-sliced character crystallization, and a five-tray review table that pins contradictions and lets you keep conflicting claims as character testimony—or forge a world's history from nothing with the **World Sovereignty** dial and interactive inflection interrupts.
+- **Programmable World Blueprints:** Sandboxed, deterministic world-system modules (dice, character sheets, economy, organizations, gear, calendar, weather, factions, rumors, combat, and mystery) with dry-run sandboxing and live rule amendments, plus custom view panels across Play, Stage, and Wiki.
+- **Connections, External Tools & Connected Local App Support:** Direct provider connections with live model capabilities and step-based sign-in, outbound and inbound `/mcp` integrations with human consent queues, a **Local Connected App (ACP)** driver gated by a three-case persona and isolation probe, and the companion `rpe` and `lumirpengine` command-line tools.
+- **Streaming Backups, Portable World Archives & Dual-Unit Updates:** Online snapshot backups with verification and restore, portable `.rpe-world` export and import, Markdown/EPUB/JSON chronicle export, and self-updating service management with automatic rollback.
+
+### Changed
+
+- Rebuilt RPE from the ground up onto a four-plane PostgreSQL 17 and harness architecture, retiring all legacy SQLite-era source modules, prompt-interceptor shims, and compatibility wrappers.
+- Slimmed the Lumiverse extension manifest to `cors_proxy` and `ui_panels` only—RPE no longer intercepts or rewrites Lumiverse chat generation prompts.
+- Replaced all generated documentation (`docs/api.md`, `docs/settings.md`, `docs/REFERENCE.md`, and `docs/operations.md`) with the new Studio, World Kernel, Blueprint, and System specifications.
+
+### To know before you update
+
+- This build introduces the standalone RPE Studio architecture and PostgreSQL 17 world schema. Existing installations are preserved non-destructively; review any upgrade summary from the Library welcome banner after updating.
+- Because the Lumiverse extension now acts purely as a lightweight companion drawer, open **Full Studio** from the drawer or directly in your browser for full Play, Stage, Workshop, and System controls.
+
 ## 4.1.1.3.02 "Camellia" (alpha), 19 Dec 2026
 
 Carries RPH 2.1.1.12.01 "Nobottle" on Pi 1.10.0.

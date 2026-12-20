@@ -7,9 +7,6 @@
   "homepage": "https://github.com/TheLiquorPriest/LumiRPEngine",
   "description": "Persistent world simulation and roleplay engine for Lumiverse.",
   "permissions": [
-    "interceptor",
-    "generation_parameters",
-    "generation",
     "cors_proxy",
     "ui_panels"
   ],

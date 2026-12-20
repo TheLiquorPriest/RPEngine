@@ -34,7 +34,7 @@
   },
   "exports": {
     "./schemas/lre-world-v1.schema.json": "./schemas/lre-world-v1.schema.json",
-    "./schemas/lre-map-v1.schema.json": "./src/shared/lre-map-v1.schema.json"
+    "./schemas/lre-map-v1.schema.json": "./schemas/lre-map-v1.schema.json"
   },
   "bin": {
     "lumirpengine": "dist/lumirpengine.js",
@@ -56,7 +56,7 @@
     "build": "\"$npm_execpath\" scripts/build.ts",
     "typecheck": "tsc --noEmit -p .",
     "tables": "bun scripts/tables/build.ts",
-    "templates": "bun scripts/templates/build.ts",
+    "templates": "bun scripts/tables/build.ts",
     "reference": "bun scripts/reference/build.ts",
     "api": "bun scripts/api/generate.ts",
     "settings": "bun scripts/settings/generate.ts",

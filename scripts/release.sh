@@ -215,8 +215,7 @@ EOF
     # The sibling checkout may already be on the next version.
     RPE_RELEASE_PROVENANCE="$("$BUN" -e '
       import { execFileSync } from "node:child_process";
-      import { parseChangelog } from "./scripts/build-identity";
-      import { tagOf } from "./src/shared/build-identity";
+      import { parseChangelog, tagOf } from "./scripts/build-identity";
       const [, version, type, commit, repository] = process.argv;
       const read = name => Bun.file("node_modules/rp-harness/" + name);
       const [head] = parseChangelog(await read("CHANGELOG.md").text(), await read("names.json").json());
