@@ -1,0 +1,100 @@
+// CORE §§1.3, 9.1, API ch. 7. Dispatchable server-owned exports. The
+// control plane keeps its pooled reader. Guests only run on a worker arena.
+import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, unknown, type Schema } from "@earendil-works/pi-schema";
+import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
+import type { Database } from "../kernel/cow/read";
+import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
+import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
+import { configureBlueprint, mountBlueprint } from "./sdk/store";
+import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
+import { runBlueprintCodemodeBatch } from "./sdk/codemode";
+import type { BlueprintExecutor } from "./sdk/runtime";
+import { runBlueprintSandbox } from "./sandbox";
+import { commitBlueprintEvolution, previewBlueprintEvolution } from "./evolve";
+import { bindHostSlotViewSpecs, seedBlueprintFromFriction, validateBlueprintBundle } from "./forge";
+
+export * from "./viewspec";
+export * from "./sdk/schema";
+export type { ScalarAmount } from "../kernel/types";
+export { topologicalRanks, type BlueprintExecutor } from "./sdk/runtime";
+export {
+  configureBlueprint, mountBlueprint, readBlueprintArchetypes, readBlueprintComponents, readBlueprintMounts,
+  readBlueprintTick, writeBlueprintArchetype, type BlueprintWrite, type BlueprintMount,
+  type BlueprintComponent, type ComponentQuery, type StoredArchetype, type TickKey,
+} from "./sdk/store";
+export { invokeBlueprintVerb, runBlueprintHooks, type BlueprintInvocation, type BlueprintSuccess,
+  type CascadeOptions, type HookInvocation } from "./sdk/cascade";
+export * from "./sdk/codemode";
+export * from "./evolve";
+export * from "./sandbox";
+export * from "./forge";
+
+const scope = {worldId:text,branchId:text,realityId:opt(text)};
+const nonnegative = int({minimum:0});
+const write = { ...scope,connectionUrl:text,expectedHeadSeq:opt(nonnegative),actorSeat:text,
+  takeId:opt(text),beatIndex:opt(nonnegative) };
+const selection = {entityIds:opt(arr(text,{uniqueItems:true})),seed:opt(bigint())};
+const options = { ...write,...selection,clockMs:opt(num()),dryRun:opt(bool()),pauseOnFault:opt(bool()) };
+const verb = { blueprintId:id,verb:id,args:unknown() };
+const approval = {approved:opt(bool()),approvalRequestId:opt(text)};
+const evolution = { ...write,bundle:BlueprintBundleSchema,entityOverrides:opt(map(map(unknown()))),seed:opt(bigint()) };
+const actor = "worker-actor";
+const worker = "worker-blueprint";
+const limits = {moduleUrl:import.meta.url,timeoutMs:30000,memoryBudgetMiB:32,maxInputBytes:4194304};
+
+function operation<P extends typeof actor | typeof worker,I extends {connectionUrl:string},O>(
+  name:string,plane:P,inputSchema:Schema<I>,
+  run:(sql:Database,q:Omit<I,"connectionUrl"> & {signal:AbortSignal},executor:BlueprintExecutor)=>Promise<O>) {
+  return defineAsyncOp({
+    ...limits,name,plane,inputSchema,
+    async fn(ctx,{connectionUrl,...request}) {
+      const { createPostgresPool } = await import("rp-harness");
+      await using pool = new AsyncDisposableHandle(createPostgresPool(connectionUrl,{max:1}),sql=>sql.end({timeout:1}));
+      return run(pool.value,{...request,signal:ctx.signal},{inline:ctx.plane===actor,execute:ctx.guard});
+    },
+  });
+}
+
+export const blueprintCreativeExportsOp = defineSyncOp({
+  name:"blueprint.creativeExports",plane:worker,moduleUrl:import.meta.url,maxSyncCpuMs:50,
+  inputSchema:BlueprintBundleSchema,fn:(_,bundle)=>creativeExports(bundle),
+});
+export const validateBlueprintOp = defineAsyncOp({
+  ...limits,name:"blueprint.validate",plane:worker,
+  inputSchema:obj({bundle:BlueprintBundleSchema,peers:opt(arr(BlueprintBundleSchema))}),
+  fn:(ctx,q)=>validateBlueprintBundle(q.bundle,{execute:ctx.guard},q.peers,ctx.signal),
+});
+export const mountBlueprintOp = operation("blueprint.mount",worker,
+  obj({...write,bundle:BlueprintBundleSchema,config:opt(config)}),mountBlueprint);
+export const configureBlueprintOp = operation("blueprint.configure",actor,
+  obj({...write,blueprintId:id,config}),configureBlueprint);
+export const invokeBlueprintVerbOp = operation("blueprint.verb",worker,
+  obj({...options,...verb,...approval,audience:BlueprintAudienceSchema}),invokeBlueprintVerb);
+const hooks = obj({...options,events:arr(BlueprintEventSchema)});
+export const blueprintHooksOp = operation("blueprint.hooks",worker,hooks,runBlueprintHooks);
+export const blueprintGuardOp = operation("blueprint.guard",actor,hooks,runBlueprintHooks);
+export const previewBlueprintEvolutionOp = operation("blueprint.evolve.preview",worker,obj(evolution),previewBlueprintEvolution);
+export const commitBlueprintEvolutionOp = operation("blueprint.evolve.commit",worker,
+  obj({...evolution,expectedHeadSeq:nonnegative}),commitBlueprintEvolution);
+export const seedBlueprintFromFrictionOp = operation("blueprint.friction",actor,
+  obj({...scope,connectionUrl:text,frictionIds:arr(text),title:opt(text)}),seedBlueprintFromFriction);
+export const blueprintSandboxOp = operation("blueprint.sandbox",worker,
+  obj({...write,...selection,bundle:opt(BlueprintBundleSchema),ticks:arr(obj({
+    clockAdvanceMs:opt(num({minimum:0})),events:opt(arr(BlueprintEventSchema)),
+    verbs:opt(arr(obj({...verb,audience:BlueprintAudienceSchema,entityIds:selection.entityIds}))),
+  }))}),runBlueprintSandbox);
+export const blueprintCodemodeBatchOp = operation("blueprint.batch",worker,
+  obj({...options,audience:BlueprintAudienceSchema,runId:text,approved:approval.approved,
+    calls:arr(obj({...verb,callSeq:opt(nonnegative),approvalRequestId:approval.approvalRequestId}))}),runBlueprintCodemodeBatch);
+
+export function defineBlueprintReadOperations(sql:Database) {
+  return {
+    bindHostSlotViewSpecs:defineAsyncOp({
+      ...limits,name:"blueprint.viewspecs",plane:"control-main",maxInputBytes:262144,
+      inputSchema:obj({...scope,asOfTurnSeq:opt(nonnegative),hostSlot:oneOf(VIEW_SPEC_HOST_SLOTS),entityId:opt(text),
+        blueprintId:opt(id),viewerMembrane:obj({audiences:arr(BlueprintAudienceSchema),veilState:oneOf(["open","down"]),
+          povEntityId:opt(text),visibleEntityIds:opt(arr(text))})}),
+      fn:(_,q)=>bindHostSlotViewSpecs(sql,q),
+    }),
+  };
+}

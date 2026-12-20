@@ -45,9 +45,10 @@ export async function advance(tx: TransactionSql, q: WriteRequest) {
 }
 interface Change {
   before?: Delta; after: Delta; targetEntityIds?: string[]; targetPlaceId?: string;
-  supersedes?: string; clockMs?: number;
+  supersedes?: string; clockMs?: number; wordedSummary?: string;
+  blueprintId?: string; blueprintSemver?: string;
 }
-type Build = (tx: TransactionSql, cut: Cut) => Promise<Change>;
+type Build = (tx: TransactionSql, cut: Cut, receiptId: string) => Promise<Change>;
 export const revision = (cut: Cut, entity: EntityState): Revision => ({ realityId: cut.realityId, entity });
 
 function validate(state: EntityState) {
@@ -86,7 +87,7 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
   });
 }
 
-export async function mutate(sql: Database, q: WriteRequest, opKind: string, build: Build): Promise<MutationResult> {
+export async function mutate(sql: Database, q: WriteRequest, opKind: string, build: Build, journalId?: string): Promise<MutationResult> {
   const dispatch = snapshotWorker(sql, q);
   const { result, compact } = await atomic(sql, async tx => {
     q.signal?.throwIfAborted();
@@ -96,7 +97,8 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
     await tx`SELECT ${lock ? tx`pg_advisory_xact_lock` : tx`pg_advisory_xact_lock_shared`}(2,hashtext(${q.worldId}))`;
     const h = await realityAt(tx, c);
     if (!h) throw new Error("Unknown reality");
-    const change = await build(tx, c);
+    const id = journalId ?? crypto.randomUUID(), n = c.headSeq;
+    const change = await build(tx, c, id);
     const { after, before = {}, supersedes } = change;
     if (q.sourceReceiptIds?.length) {
       const ids = [...new Set(q.sourceReceiptIds)];
@@ -116,18 +118,17 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       const tags = Array.isArray(scopeTags) ? scopeTags.filter(tag => typeof tag === "string") : [];
       const check = await checkProtectedUnknowns(tx, { ...c, scopeTags: [...q.scopeTags ?? [], ...tags],
         proposedName: after.story?.title,
-        claimSummary: [typeof summary === "string" ? summary : "", q.claimSummary, q.wordedSummary, JSON.stringify(after)].join(" ") });
+        claimSummary: [typeof summary === "string" ? summary : "", q.claimSummary, change.wordedSummary ?? q.wordedSummary, JSON.stringify(after)].join(" ") });
       if (check.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(check.lockId);
     }
-    const id = crypto.randomUUID(), n = c.headSeq;
     if (Buffer.byteLength(JSON.stringify([before, after])) > 4 * 1024 * 1024) throw new RangeError("Receipt too large");
     await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
       beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
       worded_summary,sovereignty_snapshot,blueprint_id,blueprint_semver,created_at)
       VALUES(${id},${c.worldId},${c.branchId},${c.realityId},${n},${q.takeId ?? id},${q.beatIndex ?? 0},
         ${change.clockMs ?? h.clockEpochMs},${q.actorSeat},${opKind},${ids},${change.targetPlaceId ?? null},
-        ${json(tx, before)},${json(tx, after)},${q.wordedSummary ?? opKind},${json(tx, c.sovereigntyProfile)},
-        ${q.blueprintId ?? null},${q.blueprintSemver ?? null},${Date.now()})`;
+        ${json(tx, before)},${json(tx, after)},${change.wordedSummary ?? q.wordedSummary ?? opKind},${json(tx, c.sovereigntyProfile)},
+        ${change.blueprintId ?? q.blueprintId ?? null},${change.blueprintSemver ?? q.blueprintSemver ?? null},${Date.now()})`;
     if (revs.length) await projectPhysicalChanges(tx, c, revs, id);
     await applyProjections(tx, c, after);
     if (supersedes) await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=${id}
@@ -185,22 +186,33 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
       AND world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}
       AND superseded_by_receipt_id IS NULL LIMIT 1 FOR UPDATE`;
     if (!r || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
+    const effects = r.after_slice as Delta;
+    const blueprints = effects.blueprints?.map(({kind,key})=>({kind,key})) ?? [];
+    const portals = (effects.portals ?? (effects.portal ? [effects.portal] : [])).map(p=>p.portalId);
+    const horizons = (effects.horizons ?? (effects.story ? [effects.story] : [])).map(h=>h.horizonId);
     const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_tier2_memory
         WHERE source_receipt_ids @> ARRAY[${q.receiptId}::uuid])
       OR EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${c.worldId} AND k.branch_id=${c.branchId}
         AND k.turn_seq>${r.turn_seq} AND k.superseded_by_receipt_id IS NULL AND (
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}
-          OR k.after_slice->'portal'->>'portalId'=${r.after_slice.portal?.portalId ?? null}
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(k.after_slice->'portals',jsonb_build_array(k.after_slice->'portal'))) b
+            WHERE b->>'portalId'=ANY(${portals}::text[]))
           OR k.after_slice->'lock'->>'lockId'=${r.after_slice.lock?.lockId ?? null}
-          OR (k.reality_id=${r.reality_id} AND k.after_slice->'story'->>'horizonId'=${r.after_slice.story?.horizonId ?? null})
           OR (${!!r.after_slice.sovereignty} AND (k.after_slice ? 'sovereignty' OR
             (k.op_kind='wiki.toggle' AND k.before_slice->'profile' IS DISTINCT FROM k.after_slice->'profile')))
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(${json(tx,blueprints)}) a
+            CROSS JOIN jsonb_array_elements(k.after_slice->'blueprints') b
+            WHERE a->'key'->>'blueprint_id'=b->'key'->>'blueprint_id'
+              AND (a->>'kind'='mount' OR b->>'kind'='mount' OR (a->>'kind'=b->>'kind' AND a->'key'=b->'key')))
+          OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(k.after_slice->'horizons',jsonb_build_array(k.after_slice->'story'))) b
+            WHERE k.reality_id=${r.reality_id} AND b->>'horizonId'=ANY(${horizons}::text[]))
           OR k.target_place_id=${r.target_place_id}
           OR EXISTS (SELECT FROM jsonb_array_elements(${json(tx, r.after_slice.realities ?? [])}) h
             WHERE h->>'realityId'=k.reality_id OR EXISTS (SELECT FROM jsonb_array_elements(k.after_slice->'realities') later
               WHERE later->>'realityId'=h->>'realityId')))) LIMIT 1`;
     if (dependent) throw new Error("Receipt has downstream effects");
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
+      blueprintId: r.blueprint_id, blueprintSemver: r.blueprint_semver,
       targetPlaceId: r.target_place_id, supersedes: q.receiptId };
   });
 }

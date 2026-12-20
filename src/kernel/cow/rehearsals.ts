@@ -28,6 +28,7 @@ const append = ["rpe_chronicle_turn", "rpe_chronicle_take", "rpe_chronicle_beat"
   "rpe_cast_objection", "rpe_engine_friction", "rpe_search_chunk", "rpe_canon_proposal", "rpe_wiki_activation_state",
   "rpe_protected_unknown", "rpe_blueprint_tick_ledger"];
 const projections: Record<string, string[]> = {
+  rpe_blueprint_mount: ["blueprint_id"],
   rpe_kernel_head_ptr: ["reality_id", "entity_id"], rpe_reality: ["reality_id"],
   rpe_cast_tier1_slot: ["actor_id", "slot_id"], rpe_cast_tier3_self: ["actor_id"],
   rpe_cast_private_desk: ["actor_id", "doc_path"], rpe_blueprint_component: ["reality_id","blueprint_id","component_id","entity_id"],

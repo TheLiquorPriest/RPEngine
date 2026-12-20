@@ -1,9 +1,9 @@
 // CORE §2.1 and §3.3. Typed reversible projections shared by commits and Undo.
 import type { TransactionSql } from "postgres";
-import type { KernelRelation, RealityHeader, ProtectedUnknownLock, SovereigntyProfile } from "../types";
+import type { BlueprintGranularity, RuleBindingPolicy, KernelRelation, RealityHeader, ProtectedUnknownLock, SovereigntyProfile } from "../types";
 import type { ParcelMap, Portal } from "../spatial";
 import type { MediaBinding } from "../media";
-import { json, type Cut, type EntityState } from "./read";
+import { json, lineage, type Database, type Cut, type EntityState } from "./read";
 
 export interface Revision { realityId: string; entity: EntityState }
 export interface StoryHorizon {
@@ -15,7 +15,158 @@ export interface StoryHorizon {
   discoveredBySeatIds: string[];
   deleted: boolean;
 }
+// CORE §§2.1, 9.1. Keep an inherited preimage's owner as well as its exact
+// value. Undo reveals that parent, or restores its row after rehearsal promotion.
+type Id = { blueprint_id: string };
+type Projection<K, V> = { key: Id & K; value: V | null; inheritedFrom?: string };
+type BlueprintTables = {
+  mount: Projection<{}, {
+    turn_seq: number; semver: string; granularity: BlueprintGranularity; rule_binding_policy: RuleBindingPolicy;
+    verb_approval_policies: Record<string, "auto" | "preview_before_commit" | "owner_confirm">;
+    paused_hooks: string[]; enabled: boolean; updated_at: number; bundle_jsonb: object | null;
+  }>;
+  component: Projection<{ reality_id: string; component_id: string; entity_id: string }, {
+    turn_seq: number; semver: string; data_jsonb: unknown;
+  }>;
+  archetype: Projection<{ archetype_id: string }, {
+    label: string; entity_kind: string; default_components: Record<string, unknown>; competence_tags: string[];
+  }>;
+  tick: Projection<{ reality_id: string; schedule_id: string; entity_id: string; period_key: string }, {
+    receipt_id: string; settled_at_clock_ms: number;
+  }>;
+};
+export type BlueprintKind = keyof BlueprintTables;
+export type BlueprintDelta<K extends BlueprintKind = BlueprintKind> = {
+  [T in K]: { kind: T } & BlueprintTables[T]
+}[K];
+
+const projections = {
+  mount: { keys: ["blueprint_id"], columns: ["turn_seq","semver","granularity","rule_binding_policy",
+    "verb_approval_policies","paused_hooks","enabled","updated_at","bundle_jsonb"] },
+  component: { keys: ["blueprint_id","reality_id","component_id","entity_id"], columns: ["turn_seq","semver","data_jsonb"] },
+  archetype: { keys: ["blueprint_id","archetype_id"], columns: ["label","entity_kind","default_components","competence_tags"] },
+  tick: { keys: ["blueprint_id","reality_id","schedule_id","entity_id","period_key"], columns: ["receipt_id","settled_at_clock_ms"] },
+};
+function table(sql: Database, kind: BlueprintKind) {
+  return sql.identifier("rpe_v5", "rpe_blueprint_" + (kind === "tick" ? "tick_ledger" : kind));
+}
+function columns(sql: Database, names: string[], alias: string) {
+  return names.map(k => sql`${sql.identifier(alias,k)}`).reduce((a,b) => sql`${a},${b}`);
+}
+
+// Seek the first mutation after each frozen slice. Include rows removed by Undo,
+// and suppress creations before ranking. Filtering only the current table would
+// lose the old key on deletion and expose a later parent value after an edit.
+export function blueprintRows(sql: Database, c: Cut, kind: BlueprintKind, filter: {
+  blueprintId?: string; entityIds?: readonly string[]; componentId?: string;
+  archetypeId?: string; periodKey?: string; scheduleId?: string; allRealities?: boolean;
+} = {}) {
+  const { keys } = projections[kind], name = table(sql,kind);
+  const scoped = kind === "tick" || kind === "component";
+  const match = sql`${kind === "tick" ? sql`` : sql`AND p.world_id=${c.worldId}`}
+    ${scoped && !filter.allRealities ? sql`AND p.reality_id=${c.realityId}` : sql``}
+    ${filter.blueprintId ? sql`AND p.blueprint_id=${filter.blueprintId}` : sql``}
+    ${filter.entityIds ? sql`AND p.entity_id=ANY(${[...filter.entityIds]}::text[])` : sql``}
+    ${filter.componentId ? sql`AND p.component_id=${filter.componentId}` : sql``}
+    ${filter.archetypeId ? sql`AND p.archetype_id=${filter.archetypeId}` : sql``}
+    ${filter.periodKey ? sql`AND p.period_key=${filter.periodKey}` : sql``}
+    ${filter.scheduleId ? sql`AND p.schedule_id=${filter.scheduleId}` : sql``}`;
+  const local = sql`SELECT p.*, l.ord FROM slices l JOIN ${name} p USING(branch_id) WHERE true ${match}
+    ${kind === "component" || kind === "mount" ? sql`AND p.turn_seq<=l.max_seq` : sql``}`;
+  const prior = c.historical || c.parentBranchId || c.baseSnapshotId;
+  const sort = columns(sql,keys,"v");
+  return sql`WITH slices AS (${lineage(sql,c)}) ${prior ? sql`, old AS MATERIALIZED (
+    SELECT DISTINCT ON (l.branch_id,d->'key') p AS record,l.branch_id,l.ord,
+      (d->'value'='null'::jsonb OR (d ? 'inheritedFrom' AND d->>'inheritedFrom'<>l.branch_id)) AS absent
+    FROM slices l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=${c.worldId} AND r.branch_id=l.branch_id
+      AND r.turn_seq>l.max_seq AND r.before_slice ? 'blueprints'
+      ${filter.entityIds ? sql`AND r.target_entity_ids && ${[...filter.entityIds]}::text[]` : sql``}
+    CROSS JOIN LATERAL jsonb_array_elements(r.before_slice->'blueprints') d
+    CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, (d->'key') ||
+      coalesce(nullif(d->'value','null'::jsonb),'{}') || jsonb_build_object('world_id',r.world_id,'branch_id',l.branch_id)) p
+    WHERE d->>'kind'=${kind} ${match}
+    ORDER BY l.branch_id,d->'key',r.turn_seq,r.created_at,r.receipt_id
+  )` : sql``}
+  SELECT DISTINCT ON (${sort}) v.* FROM (
+    ${local}
+    ${prior ? sql`AND NOT EXISTS (SELECT 1 FROM old o WHERE o.branch_id=p.branch_id AND
+        (${keys.map(k=>sql`(o.record).${sql(k)}`).reduce((a,b)=>sql`${a},${b}`)})=(${columns(sql,keys,"p")}))
+      UNION ALL SELECT (o.record).*,o.ord FROM old o WHERE NOT o.absent` : sql``}
+  ) v ORDER BY ${sort},v.ord DESC`;
+}
+
+function byKind(changes: BlueprintDelta[]) {
+  const groups = new Map<BlueprintKind, BlueprintDelta[]>();
+  for (const d of changes) {
+    if (!groups.has(d.kind)) groups.set(d.kind, []);
+    groups.get(d.kind)!.push(d);
+  }
+  return groups;
+}
+
+function matching(sql: Database, kind: BlueprintKind) {
+  return projections[kind].keys.map(k => sql`p.${sql(k)}=s.${sql(k)}`).reduce((a,b) => sql`${a} AND ${b}`);
+}
+
+// Read the visible preimage for previews, and the local preimage for storage.
+// Each changed table takes one bounded query, even on a multi-entity amendment.
+export async function captureBlueprintDeltas(tx: TransactionSql, c: Cut, changes: BlueprintDelta[]) {
+  const local: BlueprintDelta[] = [], visible: BlueprintDelta[] = [], after: BlueprintDelta[] = [];
+  for (const [kind, entries] of byKind(changes)) {
+    const { keys } = projections[kind];
+    const ids = [...new Set(entries.map(d=>d.key.blueprint_id))];
+    const entityIds = [...new Set(entries.flatMap(d=>"entity_id" in d.key ? [d.key.entity_id] : []))];
+    const filter = { allRealities:true,blueprintId:ids.length===1 ? ids[0] : undefined,
+      entityIds:entityIds.length ? entityIds : undefined };
+    const rows = await tx`WITH requested AS (
+        SELECT key,ord FROM jsonb_array_elements(${json(tx,entries.map(d => d.key))}) WITH ORDINALITY j(key,ord)
+      ) SELECT j.ord,p.branch_id,to_jsonb(p)-${[...keys,"ord","world_id","branch_id"]}::text[] AS value
+        FROM requested j CROSS JOIN LATERAL jsonb_populate_record(NULL::${table(tx,kind)},j.key) s
+        LEFT JOIN (${blueprintRows(tx,c,kind,filter)}) p ON ${matching(tx,kind)}
+        ORDER BY j.ord LIMIT ${entries.length}`;
+    for (const row of rows) {
+      const d = entries[Number(row.ord) - 1];
+      after.push(d);
+      local.push({ ...d, value:row.value,
+        ...(row.branch_id && row.branch_id!==c.branchId ? {inheritedFrom:row.branch_id} : {}) });
+      visible.push({ ...d, value: row.value });
+    }
+  }
+  return { local, visible, after };
+}
+
+export async function applyBlueprintDeltas(tx: TransactionSql, c: Pick<Cut,"worldId" | "branchId">,
+  changes: BlueprintDelta[], archiveBranchId?: string) {
+  for (const [kind, entries] of byKind(changes)) {
+    const name = table(tx,kind);
+    const { keys, columns: fields } = projections[kind];
+    const all = [...(kind === "tick" ? [] : ["world_id"]), "branch_id", ...keys, ...fields];
+    // jsonb_populate_record maps a JSON null to SQL NULL. A nullable
+    // component schema still stores a present JSON value in this column.
+    const value = (k:string)=>k==="data_jsonb" ? tx`coalesce(s.data_jsonb,'null'::jsonb)` : tx`s.${tx(k)}`;
+    const source = tx`SELECT s.*,
+      (j->'value'='null'::jsonb OR (j ? 'inheritedFrom' AND j->>'inheritedFrom'<>s.branch_id)) AS absent
+      FROM jsonb_array_elements(${json(tx,entries)}) j
+      CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, (j->'key') ||
+        coalesce(nullif(j->'value','null'::jsonb),'{}') ||
+        jsonb_build_object('world_id',${c.worldId}::text,'branch_id',${c.branchId}::text)) s`;
+    const match = tx`p.branch_id=s.branch_id AND ${matching(tx,kind)}`;
+    if (archiveBranchId) {
+      await tx`UPDATE ${name} p SET branch_id=${archiveBranchId} FROM (${source}) s WHERE ${match}`;
+    }
+    await tx`MERGE INTO ${name} p USING (${source}) s ON ${match}
+      WHEN MATCHED AND s.absent THEN DELETE
+      WHEN MATCHED THEN UPDATE SET ${fields.map(k=>tx`${tx(k)}=${value(k)}`).reduce((a,b)=>tx`${a},${b}`)}
+      WHEN NOT MATCHED AND NOT s.absent THEN INSERT (${all.map(k=>tx`${tx(k)}`).reduce((a,b)=>tx`${a},${b}`)})
+        VALUES (${all.map(value).reduce((a,b)=>tx`${a},${b}`)})`;
+  }
+}
+
 export interface Delta {
+  blueprints?: BlueprintDelta[];
+  blueprintCalls?: { blueprintId: string; semver: string; hookOrVerb: string; seed: string; envelope: object }[];
+  journal?: { runId: string; callSeq: number; toolName: string; argsDigest: string; result: unknown };
+
   sourceReceiptIds?: string[];
   revisions?: Revision[];
   relations?: (KernelRelation & { deleted?: boolean })[];
@@ -24,12 +175,17 @@ export interface Delta {
   realities?: (RealityHeader & { deleted?: boolean })[];
   binding?: MediaBinding & { deleted?: boolean };
   story?: StoryHorizon;
+  horizons?: StoryHorizon[];
+  portals?: Portal[];
   sovereignty?: SovereigntyProfile;
   lock?: ProtectedUnknownLock;
   proposal?: { proposalId: string; entityId: string; remove?: boolean };
 }
 export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta) {
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
+  if (d.blueprints?.length) await applyBlueprintDeltas(tx,c,d.blueprints);
+  for (const story of d.horizons ?? []) await applyProjections(tx,c,{ story });
+  for (const portal of d.portals ?? []) await applyProjections(tx,c,{ portal });
   if (d.story) {
     const s = d.story;
     await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,turn_seq,kind,
