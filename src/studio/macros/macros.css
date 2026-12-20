@@ -1,0 +1,26 @@
+/* UX ch. 8. A shared text measure keeps the tinted token spans behind
+   the native editor in sync when wrapping, zooming and scrolling. */
+.macro-field, .macro-input { position: relative; }
+.macro-field :is(button, select, label) { max-width: 100%; }
+.macro-sheet { position: relative; display: grid; background: var(--bg-canvas); border-radius: var(--radius-md); }
+.macro-field .macro-sheet :is(textarea, pre) {
+  font: var(--text-base)/1.6 var(--font-mono); margin: 0; tab-size: 4; width: 100%;
+  white-space: pre-wrap; overflow-wrap: break-word; border: 1px solid transparent;
+  padding: var(--space-3); border-radius: var(--radius-md); background: transparent;
+}
+.macro-field .macro-sheet pre { position: absolute; inset: 0; color: transparent; pointer-events: none; overflow: hidden; }
+.macro-sheet pre [data-text]::before { content: attr(data-text); }
+.macro-sheet mark { background: color-mix(in srgb, var(--tone-info) 18%, transparent); color: transparent; }
+.macro-field .macro-sheet textarea { position: relative; color: var(--fg-primary); border-color: var(--border-control); resize: vertical; }
+.macro-choices {
+  padding: var(--space-3); border-radius: var(--radius-md); background: var(--bg-elevated);
+  border: 1px solid var(--border-control); box-shadow: var(--shadow-popover); max-height: min(42dvh, 24rem); overflow: auto;
+}
+.macro-choices h4 { margin-block: var(--space-2); }
+.macro-choices button { width: 100%; text-align: start; border-color: transparent; }
+.macro-choices [aria-selected="true"] { background: var(--accent); color: var(--fg-on-accent); }
+.macro-diagnostic, .secret-frame { padding: var(--space-3); border: 1px solid currentColor; border-radius: var(--radius-md); }
+.secret-frame { color: var(--tone-info); }
+.macro-diagnostic { background: color-mix(in srgb, currentColor 6%, var(--bg-elevated)); }
+.macro-output { white-space: pre-wrap; font: var(--text-prose)/var(--leading-prose) var(--font-editorial); }
+.source-chip [role="status"] { background: var(--bg-elevated); box-shadow: var(--shadow-popover); padding: var(--space-2); }
