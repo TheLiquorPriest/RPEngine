@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { createRphDaemon, ensurePostgresConnection, formatChordError, type RphDaemonHandle } from "rp-harness";
+import { runOfflineV4Migration } from "../../kernel";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { authentication, authorizeRequest, ownerKey } from "../auth";
@@ -46,6 +47,36 @@ async function pgBin() {
   return process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join(path, "postgres")).exists() ? path : undefined);
 }
 
+// CORE §13.1. The worker rechecks the cutover under its migration lock. A warm
+// boot never opens the legacy sources, even after the last world was removed.
+async function migrateV4(pg: Awaited<ReturnType<typeof ensurePostgresConnection>>, supervisor: KernelSupervisor, dataDir: string) {
+  const { sql, connectionUrl } = pg;
+  const [state] = await sql`SELECT EXISTS (SELECT 1 FROM rpe_v5.rpe_world LIMIT 1)
+    OR EXISTS (SELECT 1 FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped = true LIMIT 1) AS ready`;
+  if (state.ready) return;
+  // A 4.1.1 world saved before its first chat can live entirely in world_part.
+  const [legacy] = await sql`SELECT to_regclass('public.world') IS NOT NULL AS has_world,
+    to_regclass('public.chat') IS NOT NULL AS has_chat,
+    to_regclass('public.world_part') IS NOT NULL AS has_part, to_regclass('public.world_file') IS NOT NULL AS has_file`;
+  const hasPg = (legacy.has_world && (await sql`SELECT 1 FROM public.world LIMIT 1`).length > 0)
+    || (legacy.has_chat && (await sql`SELECT 1 FROM public.chat LIMIT 1`).length > 0)
+    || (legacy.has_part && (await sql`SELECT 1 FROM public.world_part LIMIT 1`).length > 0)
+    || (legacy.has_file && (await sql`SELECT 1 FROM public.world_file LIMIT 1`).length > 0);
+  const sqlitePath = join(dataDir, "rpe.db");
+  const source = await stat(sqlitePath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (source && !source.isFile()) throw new Error("Expected a regular rpe.db file for the 4.1.1 migration");
+  if (!hasPg && !source) return;
+  const report = await supervisor.dispatch(runOfflineV4Migration, {
+    connectionUrl, dataDir, sourceKind: hasPg ? source ? "combined" : "pg_v4" : "sqlite_v4",
+    ...(source && { sqlitePath }),
+  });
+  if (report.status !== "completed" || !report.schemaPointerFlipped) {
+    throw new Error("4.1.1 migration to rpe_v5 failed: " + (report.errorMessage ?? "schema cutover incomplete"));
+  }
+}
+
 export async function createRpeV5Server(options: RpeV5Options) {
   const { dataDir, databaseUrl, port = 7891, host = "127.0.0.1", services = {} } = options;
   const uiDir = options.uiDir ?? resolve(import.meta.dir, source ? "../../../dist/ui" : "ui");
@@ -73,6 +104,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
       actors: { maxActors: 4, idleTtlMs: 60000, heartbeatMs: 5000, maxRssMiB: 512, workerUrl: entry("actor") },
       terminal: { workerUrl: entry("terminal") }, blueprint: { workerUrl: entry("blueprint") },
     });
+    await migrateV4(pg, supervisor, dataDir);
     const providers = await createProviders(options.models);
     const tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     const daemon = rph = await createRphDaemon({ dataDir,pg,listen:false,onError:log,hostTools:tools,

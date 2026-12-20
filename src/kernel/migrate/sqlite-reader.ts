@@ -1,10 +1,10 @@
 // CORE §13.1. Use SQLite's immutable URI in addition to a read-only handle.
 // Never recover a journal, create a shared-memory file, or ignore uncheckpointed data.
-import { Database } from "bun:sqlite";
-import { open, stat } from "node:fs/promises";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { createHash } from "node:crypto";
-import { budget, ident, recognized, sha, startInput, type TableDigest, type InputLedger, type Doc, type Tx } from "./staging";
+import { budget, hashFile, ident, jsonOrText, recognized, sha, startInput, type TableDigest, type InputLedger, type Doc, type Tx } from "./staging";
+import type { MigrationMedia } from "./media";
 
 export async function fileHash(path: string, sample: () => void) {
   for (const suffix of ["-wal","-journal"]) {
@@ -14,14 +14,7 @@ export async function fileHash(path: string, sample: () => void) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  await using file = await open(path,"r");
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1024*1024);
-  for (;;) {
-    const { bytesRead } = await file.read(chunk,0,chunk.length,null);
-    if (!bytesRead) return hash.digest("hex");
-    hash.update(chunk.subarray(0,bytesRead));
-    sample();
-  }
+  return hashFile(path,sample);
 }
 
 function clean(value: any, key: string): any {
@@ -31,8 +24,9 @@ function clean(value: any, key: string): any {
   }
   if (typeof value === "string") {
     const composite = /(^|_)(key|id|what|node|path|ref|chat|turn|world|name_key)$/.test(key);
-    if (/^(doc_json|context|value|bytes|path|fields|data_json|speaker_spans)$/.test(key) && /^\s*[\[{]/.test(value)) {
-      return JSON.stringify(clean(JSON.parse(value.replaceAll("\0","\\u0000")), ""));
+    if (/^(doc_json|context|value|bytes|path|fields|data_json|speaker_spans)$/.test(key)) {
+      const parsed = jsonOrText(value.replaceAll("\0","\\u0000"));
+      if (typeof parsed !== "string") return JSON.stringify(clean(parsed, ""));
     }
     return value.replaceAll("\0",composite ? "\x1f" : "");
   }
@@ -50,8 +44,21 @@ async function spool(tx: Tx, table: string, batch: string[], ledger: InputLedger
     SELECT sha256(convert_to(value::text,'UTF8')) AS input_sha FROM page ORDER BY ord LIMIT 250`);
 }
 
-export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], sample: () => void) {
+// 4.1.1 leaves the original SQLite file in place after its PG import. Only an
+// exact, completed receipt can establish which tables PG already superseded.
+async function importedTables(tx: Tx, digest: string) {
+  const [receipt] = await tx`SELECT to_regclass('public.rpe_pg_migration_import') IS NOT NULL AS present`;
+  if (!receipt.present) return;
+  const [row] = await tx`SELECT counts::jsonb AS tables FROM public.rpe_pg_migration_import
+    WHERE source_kind='rpe.db' AND status='imported' AND source_sha256=${digest}
+    ORDER BY imported_at DESC LIMIT 1`;
+  return row?.tables;
+}
+
+export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], sample: () => void,
+  media: MigrationMedia, combined: boolean) {
   const before = await fileHash(path,sample);
+  const imported = combined && await importedTables(tx,before);
   using db = new Database(pathToFileURL(path).href+"?mode=ro&immutable=1",{ readonly:true, safeIntegers:true });
   db.run("PRAGMA query_only=ON");
   let last = "", found = 0;
@@ -62,18 +69,36 @@ export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], s
       last = t;
       if (!recognized(t)) continue;
       found++;
+      if (imported && Object.hasOwn(imported,t) && digests.some(d => d.table==="pg_v4."+t)) continue;
       const ledger = await startInput(tx,"sqlite_v4."+t);
       const cols = db.query<{name:string;pk:bigint},[string]>(
         "SELECT name,pk FROM pragma_table_info(?) ORDER BY pk LIMIT 200").all(t);
-      const keys = cols.filter(c => c.pk).map(c => ident(c.name)).join(",") || "rowid";
-      const stmt = db.query<Doc,[number]>(`SELECT * FROM ${ident(t)} ORDER BY ${keys} LIMIT ?`);
+      const primary = cols.filter(c => c.pk).map(c => c.name);
+      const pk = primary.length ? primary : ["rowid"], keys = pk.map(ident).join(",");
+      const world = t==="world_file" || t==="world_part";
+      // Keep binary bodies out of SQLite's JS row conversion, including the
+      // single-row case. Fetch each slice by the same immutable primary key.
+      const projection = world ? [
+        ...cols.filter(c => c.name!=="bytes").map(c => ident(c.name)),
+        ...(primary.length ? [] : ["rowid"]),
+        "CASE WHEN lower(file) LIKE '%.json' THEN bytes END AS bytes",
+        "CASE WHEN lower(file) NOT LIKE '%.json' THEN length(bytes) END AS byte_size",
+      ].join(",") : "*";
+      using chunk = world ? db.prepare<{fragment:Uint8Array},SQLQueryBindings[]>(`SELECT substr(bytes,?,?) AS fragment
+        FROM ${ident(t)} WHERE (${keys})=(${pk.map(() => "?").join(",")}) LIMIT 1`) : undefined;
+      using stmt = db.prepare<Doc,[number]>(`SELECT ${projection} FROM ${ident(t)} ORDER BY ${keys} LIMIT ?`);
       // One streaming VM, no OFFSET rescans. The count is the immutable upper bound.
       const count = db.query<{n:bigint},[]>(`SELECT count(*) AS n FROM ${ident(t)}`).get()!.n;
       let batch: string[] = [], bytes = 2, seen = 0;
       for (const row of stmt.iterate(Number(count))) {
-        if (row.bytes instanceof Uint8Array) {
+        if (chunk && row.byte_size!=null) {
+          const key = pk.map(k => row[k]);
+          await media.add(tx,row.file,Number(row.byte_size),row.sha256,
+            (offset,length) => chunk.get(offset+1,length,...key)!.fragment);
+          delete row.bytes;
+        } else if (row.bytes instanceof Uint8Array) {
           if (row.sha256 && row.sha256 !== sha(row.bytes)) throw new Error("World part SHA-256 mismatch");
-          row.bytes = row.file?.endsWith(".json") ? new TextDecoder("utf-8",{fatal:true}).decode(row.bytes) : null;
+          row.bytes = new TextDecoder("utf-8",{fatal:true}).decode(row.bytes);
         }
         const data = JSON.stringify(clean(row,"")), size = Buffer.byteLength(data)+1;
         if (batch.length === 250 || bytes+size > budget) {

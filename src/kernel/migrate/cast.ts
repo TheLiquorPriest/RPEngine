@@ -105,18 +105,18 @@ async function actor(c: Scope, id: string, name: string, doc: Doc) {
 
 export async function cast(c: Scope) {
   const {tx} = c;
-  const projection = tx`t='store_proj_cast' AND b=${c.branch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  const projection = tx`t='store_proj_cast' AND b=${c.sourceBranch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
   let last = "";
   for (;;) {
     const ids = await tx`SELECT DISTINCT coalesce(d->>'character_id',d->>'actor_id',d->>'id') AS actor
-      FROM v4_input WHERE ((${projection}) OR (b=${c.branch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')))
+      FROM v4_input WHERE ((${projection}) OR (b=${c.sourceBranch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')))
       AND coalesce(d->>'character_id',d->>'actor_id',d->>'id')>${last} ORDER BY actor LIMIT 250`;
     if (!ids.length) return;
     for (const {actor:id} of ids) {
       last = id;
       const doc: Doc = Object.create(null);
       let name = id;
-      for await (const {d,t} of rows(tx,tx`b=${c.branch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')
+      for await (const {d,t} of rows(tx,tx`b=${c.sourceBranch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')
         AND coalesce(d->>'character_id',d->>'actor_id',d->>'id')=${id}`,c.sample)) {
         name = d.name ?? name;
         if (t!=="character") {
@@ -125,9 +125,9 @@ export async function cast(c: Scope) {
           else (doc[part] ??= []).push(value);
         }
       }
-      for await (const {d} of rows(tx,tx`t='character_doc' AND d->>'character'=${id} AND (b IS NULL OR b=${c.branch})
+      for await (const {d} of rows(tx,tx`t='character_doc' AND d->>'character'=${id} AND (b IS NULL OR b=${c.sourceBranch})
         AND NOT EXISTS (SELECT 1 FROM v4_input x WHERE x.t='character_doc' AND x.d->>'character'=${id}
-        AND (x.b IS NULL OR x.b=${c.branch}) AND x.d->>'part'=v4_input.d->>'part'
+        AND (x.b IS NULL OR x.b=${c.sourceBranch}) AND x.d->>'part'=v4_input.d->>'part'
         AND (x.d->>'id')::bigint>(v4_input.d->>'id')::bigint LIMIT 1)`,c.sample)) {
         doc[d.part] = d.text;
       }
@@ -137,9 +137,9 @@ export async function cast(c: Scope) {
         name = d.name ?? name;
         Object.assign(doc,parse(d.doc_json));
       }
-      for await (const {d} of rows(tx,tx`t='note_version' AND b=${c.branch} AND d->>'agent'=${id}
+      for await (const {d} of rows(tx,tx`t='note_version' AND b=${c.sourceBranch} AND d->>'agent'=${id}
         AND coalesce(d->>'dropped','0')='0' AND NOT EXISTS (SELECT 1 FROM v4_input x WHERE x.t='note_version'
-          AND x.b=${c.branch} AND x.d->>'agent'=${id} AND x.d->>'path'=v4_input.d->>'path'
+          AND x.b=${c.sourceBranch} AND x.d->>'agent'=${id} AND x.d->>'path'=v4_input.d->>'path'
           AND (x.d->>'id')::bigint>(v4_input.d->>'id')::bigint LIMIT 1)`,c.sample)) {
         (doc.desk ??= {})[d.path] = d.text ?? d.after;
       }

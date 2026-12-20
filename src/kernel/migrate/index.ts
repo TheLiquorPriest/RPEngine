@@ -2,48 +2,19 @@
 // candidate and its pointer. Rollback to the savepoint leaves only a failure report.
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
+import { dirname } from "node:path";
 import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { ensureRpeV5Schema } from "../ddl";
 import { indexInput, publish, setup, type TableDigest, type Doc } from "./staging";
 import { fileHash, readSqlite } from "./sqlite-reader";
 import { readPostgres } from "./pg-reader";
+import { MigrationMedia } from "./media";
 import { mapV4 } from "./mappers";
 import { checkMoney } from "./packs";
 
 export { importLorebooksToWiki } from "./lorebooks";
 export { crystallizeLegacyMinds } from "./crystallize";
 export type { TableDigest } from "./staging";
-
-const ddl = `
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
-  migration_id TEXT PRIMARY KEY,
-  source_kind TEXT NOT NULL CHECK (source_kind IN ('pg_v4','sqlite_v4','combined')),
-  status TEXT NOT NULL CHECK (status IN ('running','verified','aborted','completed')),
-  schema_pointer_flipped BOOLEAN NOT NULL DEFAULT FALSE,
-  peak_rss_bytes BIGINT NOT NULL DEFAULT 0,
-  table_digests_jsonb JSONB NOT NULL DEFAULT '[]'::jsonb,
-  summary_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
-  error_message TEXT,
-  started_at BIGINT NOT NULL,
-  completed_at BIGINT
-);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_mount (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  blueprint_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  semver TEXT NOT NULL,
-  granularity TEXT NOT NULL CHECK (granularity IN ('off','narrative','detailed','simulation')),
-  rule_binding_policy TEXT NOT NULL DEFAULT 'log_and_reconcile' CHECK (rule_binding_policy IN ('log_and_reconcile','hard_stop_before_release')),
-  verb_approval_policies JSONB NOT NULL DEFAULT '{}'::jsonb,
-  paused_hooks TEXT[] NOT NULL DEFAULT '{}',
-  enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  bundle_jsonb JSONB,
-  updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, blueprint_id)
-);
-CREATE INDEX IF NOT EXISTS rpe_migration_latest ON rpe_v5.rpe_migration_report(schema_pointer_flipped DESC,started_at DESC,migration_id DESC);
-`;
 
 export interface MigrationReport {
   migrationId: string; sourceKind: "pg_v4" | "sqlite_v4" | "combined";
@@ -66,7 +37,7 @@ export const runOfflineV4Migration = defineAsyncOp({
   name:"runOfflineV4Migration",plane:"worker-terminal",moduleUrl:import.meta.url,
   timeoutMs:3_600_000,memoryBudgetMiB:512,maxInputBytes:64*1024,
   inputSchema:obj({connectionUrl:str(),sourceKind:opt(oneOf(["pg_v4","sqlite_v4","combined"])),
-    sqlitePath:opt(str()),sourceSchema:opt(str()),simulateChecksumMismatch:opt(bool())}),
+    sqlitePath:opt(str()),sourceSchema:opt(str()),dataDir:opt(str()),simulateChecksumMismatch:opt(bool())}),
   async fn(ctx,q): Promise<MigrationReport> {
     const kind = q.sourceKind ?? (q.sqlitePath ? "sqlite_v4":"pg_v4");
     const migrationId = crypto.randomUUID(), start = Date.now();
@@ -82,7 +53,6 @@ export const runOfflineV4Migration = defineAsyncOp({
     await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
     const sql = pool.value;
     await ensureRpeV5Schema(sql);
-    await sql.unsafe(ddl).simple();
     return await sql.begin("isolation level repeatable read",async tx => {
       const [lock] = await tx`SELECT pg_try_advisory_xact_lock(7245013) AS acquired LIMIT 1`;
       if (!lock.acquired) throw new Error("Another migration is already running");
@@ -97,10 +67,12 @@ export const runOfflineV4Migration = defineAsyncOp({
           sample();
           if ((await work`SELECT 1 FROM rpe_v5.rpe_world LIMIT 1`).length) throw new Error("Migration requires a fresh v5 schema");
           await setup(work);
-          if (kind!=="sqlite_v4") await readPostgres(work,q.sourceSchema ?? "public",tableDigests,sample);
+          await using media = new MigrationMedia(q.dataDir ?? (q.sqlitePath && dirname(q.sqlitePath)),sample);
+          if (kind!=="sqlite_v4") await readPostgres(work,q.sourceSchema ?? "public",tableDigests,sample,media);
           if (kind!=="pg_v4") {
             if (!q.sqlitePath) throw new Error("Missing SQLite source path");
-            summary.sqliteSha256 = await readSqlite(work,q.sqlitePath,tableDigests,sample);
+            summary.sqliteSha256 = await readSqlite(work,q.sqlitePath,tableDigests,sample,media,
+              kind==="combined" && (q.sourceSchema ?? "public")==="public");
           }
           await indexInput(work);
           await mapV4(work,sample);
@@ -113,6 +85,7 @@ export const runOfflineV4Migration = defineAsyncOp({
             summary.sourceUntouched = false;
             throw new Error("SQLite source changed during migration");
           }
+          await media.install(work);
           sample();
           await work`UPDATE rpe_v5.rpe_migration_report SET status='verified' WHERE migration_id=${migrationId}`;
         });

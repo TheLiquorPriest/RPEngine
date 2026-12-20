@@ -1,25 +1,28 @@
 // CORE §§2, 5 and 13.1. A v4 depth is zero-based. Preserve competing takes
 // at that depth and resolve the selected one from the chat's visible path.
-import { parse, put, receipt, rows, sha, type Doc, type Scope } from "./staging";
+import { jsonOrText, parse, put, receipt, rows, sha, type Doc, type Scope } from "./staging";
 
 function optionalJson(value: any) {
   if (typeof value !== "string" || !/^\s*[\[{]/.test(value)) return value;
   return parse(value);
 }
 
-async function writeTake(c: Scope, turn: Doc, d: Doc, takeId: string, initial: boolean) {
+interface Take { d: Doc; id: string; initial: boolean }
+
+async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, primary: boolean) {
   const {tx} = c;
   const key = {world_id:c.world,branch_id:c.branch,turn_seq:c.seq,take_id:takeId};
   const ids: string[] = [];
   const legacy = new Map<string,string>();
   for await (const {d:change,n} of rows(tx,tx`t IN ('turn_change','change')
     AND coalesce(d->>'turn',d->>'turn_id')=${turn.id}
-    AND (b IS NULL OR b=${c.branch}) AND coalesce(d->>'take_id',${takeId}::text)=${takeId}`,c.sample)) {
+    AND (b IS NULL OR b=${c.sourceBranch})
+    AND (d->>'take_id'=${takeId} OR (${primary} AND d->>'take_id' IS NULL))`,c.sample)) {
     const cid = String(change.id ?? n);
     const original = change.receipt_id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(change.receipt_id)
       ? change.receipt_id : undefined;
     const rid = await receipt({...c,reality:change.reality ?? c.reality},"v4.change",cid,
-      {...change,value:optionalJson(change.value)},[],takeId,Number(change.beat_index ?? 0),original);
+      {...change,value:jsonOrText(change.value)},[],takeId,Number(change.beat_index ?? 0),original);
     legacy.set(cid,rid);
     ids.push(rid);
   }
@@ -54,18 +57,23 @@ async function writeTake(c: Scope, turn: Doc, d: Doc, takeId: string, initial: b
 export async function chronicle(c: Scope, path: Doc[]) {
   const {tx} = c;
   const chosen = new Set(path.map(p => p.turn));
-  for await (const {d:turn} of rows(tx,tx`t='turn' AND b=${c.branch}`,c.sample)) {
+  for await (const {d:turn} of rows(tx,tx`t='turn' AND b=${c.sourceBranch}`,c.sample)) {
     const seq = Number(turn.turn_seq ?? turn.seq ?? Number(turn.depth)+1);
     if (!Number.isSafeInteger(seq) || seq<0) throw new Error("Invalid v4 turn depth");
     const sibling = (await tx`SELECT 1 FROM pg_temp.rpe_chronicle_turn WHERE world_id=${c.world}
       AND branch_id=${c.branch} AND turn_seq=${seq} LIMIT 1`).length>0;
     const at = {...c,seq,clock:Number(turn.story_time ?? 0)*60_000,created:turn.created ?? c.created};
-    let active = turn.active_take_id ?? turn.id;
+    // A later swipe may carry the active flag. Hold just the current winner
+    // until that is settled so a turn-wide change keeps its original UUID once.
+    let primary: Take | undefined;
     let first = true;
     async function take(d: Doc) {
       const id = String(d.take_id ?? d.id);
-      if (d.active || (first && !turn.active_take_id)) active = id;
-      await writeTake(at,turn,d,id,first && !sibling);
+      const entry = {d,id,initial:first && !sibling};
+      if (d.active || (!primary && (turn.active_take_id == null || id===String(turn.active_take_id)))) {
+        if (primary) await writeTake(at,turn,primary,false);
+        primary = entry;
+      } else await writeTake(at,turn,entry,false);
       first = false;
     }
     const takes = optionalJson(turn.takes ?? turn.swipes);
@@ -74,8 +82,11 @@ export async function chronicle(c: Scope, path: Doc[]) {
       await take(d);
     }
     if (first) await take(turn);
+    if (!primary) throw new Error("Missing selected take");
+    await writeTake(at,turn,primary,true);
+    const active = primary.id;
     const selected = chosen.has(turn.id) || turn.node===c.node || !!turn.active ||
-      !!(await tx`SELECT 1 FROM v4_input WHERE t='store_proj_turn' AND b=${c.branch} AND d->>'turn'=${turn.id} LIMIT 1`).length;
+      !!(await tx`SELECT 1 FROM v4_input WHERE t='store_proj_turn' AND b=${c.sourceBranch} AND d->>'turn'=${turn.id} LIMIT 1`).length;
     const status = turn.status==="open" ? "pending" : ["failed","faulted"].includes(turn.status) ? "faulted" : "settled";
     await tx`INSERT INTO pg_temp.rpe_chronicle_turn
       (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
