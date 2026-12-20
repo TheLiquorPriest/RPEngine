@@ -165,7 +165,12 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
   requireOwner(s);
   return atomic(sql, async tx => {
     const ids = [...new Set(change.changedEntityIds)];
-    const cut = await readCut(tx,{...s,asOfTurnSeq:change.turnSeq});
+    // B1 can see the turn's receipts before the branch head advances. Extend
+    // only the local slice in that case, keeping historical retries at their cut.
+    const head = await readCut(tx, { ...s, asOfTurnSeq: undefined });
+    const cut = change.turnSeq <= head.headSeq
+      ? await readCut(tx, { ...s, asOfTurnSeq: change.turnSeq })
+      : { ...head, seq: change.turnSeq };
     // A component table is a head projection. Preserve only this turn's changed bindings for
     // slider reads after subsequent overwrites. Retries identify the same entity/take projection.
     await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,

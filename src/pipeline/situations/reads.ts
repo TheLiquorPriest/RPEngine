@@ -1,13 +1,15 @@
-// CORE §§1.3, 2.1, 6.2 and API §§1.3–4, 3. Read selected takes directly on the read plane.
+// CORE §§1.3, 2.1, 3.2, 6.2 and API §§1.3–4, 3. Read selected takes directly on the read plane.
 import type { Sql } from "postgres";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import type { TurnWorkflowKind } from "../../kernel/types";
+import { listRealitiesForSeat } from "../../kernel/realities";
 import { lineage } from "../../minds/tiers/access";
 import type { SpeakerSpan } from "../prose";
 import { storedBeats, problem, promiseSuccessor, turnAt, visibleTurn, type BranchRef, type TurnRef } from "../phase-a/store";
 
 interface WindowAsk extends BranchRef {
+  realityId?: string;
   beforeTurnSeq?: number;
   afterTurnSeq?: number;
   limit?: number;
@@ -28,11 +30,26 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const order = afterTurnSeq === undefined ? sql`DESC` : sql`ASC`;
   const seat = ask.viewerSeatId ?? "";
   const open = !!ask.veilOpen && ask.viewerSeatId === undefined;
+  const seen = !open && seat ? await listRealitiesForSeat(sql,{ worldId,branchId,viewerSeatId:seat,limit:200 }) : [];
+  const visibleIds = seen.map(r => r.realityId);
+  if (visibleIds.length && ask.realityId != null && !visibleIds.includes(ask.realityId)) throw problem("not_found",404);
+  const beatVisible = !seat ? sql`true` : visibleIds.length
+    ? sql`b.reality_id=ANY(${ask.realityId == null ? visibleIds : [ask.realityId]}::text[])`
+    : sql`b.reality_id=(SELECT active_reality_id FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id) LIMIT 1)`;
+  // Filter before the page limit, latest-turn seek and byte budget. A hidden child
+  // take still shadows its ancestor. Sparse prefixes count, and beatless rulings stay.
+  const eligible = !seat ? visibleTurn(sql) : sql`${visibleTurn(sql)}
+    AND NOT EXISTS (
+      SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
+        ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
+    AND (SELECT coalesce(bool_or(${beatVisible}),true) FROM (
+      ${storedBeats(sql,{ worldId,branchId:sql`c.branch_id` },sql`c.turn_seq`,sql`c.active_take_id`)}
+    ) b)`;
   const rows = await sql<{ head: number; latest: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
     WITH ${lineage(sql,{worldId,branchId})}, candidates AS (
       SELECT page.*,l.hop,l.cap FROM lineage l CROSS JOIN LATERAL (
         SELECT c.turn_seq,c.branch_id,c.active_take_id,c.workflow_kind,c.phase_b1_status,c.phase_b2_status,c.bookmarked
-        FROM rpe_v5.rpe_chronicle_turn c WHERE ${visibleTurn(sql)}
+        FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
           AND c.turn_seq<coalesce(${beforeTurnSeq ?? null}::bigint,9223372036854775807)
           AND c.turn_seq>${afterTurnSeq ?? -1}
         ORDER BY c.turn_seq ${order} LIMIT ${limit + 1}
@@ -48,7 +65,8 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'realityId',b.reality_id) ORDER BY b.beat_index)
-          FROM (${storedBeats(sql, { worldId, branchId: sql`t.branch_id` },sql`t.turn_seq`,sql`t.active_take_id`)}) b),'[]'),
+          FROM (${storedBeats(sql, { worldId, branchId: sql`t.branch_id` },sql`t.turn_seq`,sql`t.active_take_id`)}) b
+          WHERE ${beatVisible}),'[]'),
         'turnPictures',coalesce((SELECT jsonb_agg(jsonb_build_object('mediaSha256',p.media_sha256,
           'state',p.picture_ledger_state) ORDER BY p.binding_id) FROM (
           SELECT m.binding_id,m.media_sha256,m.picture_ledger_state
@@ -67,16 +85,19 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
     )
     SELECT head_seq::float8 AS head,active_reality_id AS reality,
       coalesce((SELECT max(last.turn_seq) FROM lineage l CROSS JOIN LATERAL (
-        SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${visibleTurn(sql)}
+        SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
         ORDER BY c.turn_seq DESC LIMIT 1) last),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
       CASE WHEN bytes<260000 THEN payload END AS item, bytes::float8 AS size
     FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id)
     LEFT JOIN sized ON true ORDER BY turn_seq ${order} LIMIT ${limit + 1}`;
   if (!rows.length) throw problem("not_found",404);
+  const active = rows[0].reality;
+  if (seat && !visibleIds.length && ask.realityId != null && ask.realityId !== active) throw problem("not_found",404);
+  const realityId = ask.realityId ?? (visibleIds.length && !visibleIds.includes(active) ? visibleIds[0] : active);
   if (rows[0].size >= 260000) throw problem("page_too_large",413);
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;
-  return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId: rows[0].reality, contextHorizonTurnSeq: rows[0].horizon };
+  return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId, contextHorizonTurnSeq: rows[0].horizon };
 }
 
 export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string }) {
@@ -140,7 +161,7 @@ export function pipelineReads(sql: Sql,
     chronicle: defineAsyncOp({
       ...budgets, name: "pipeline.chronicle", plane: "control-main", inputSchema: obj({
         ...branch, beforeTurnSeq: opt(seq), afterTurnSeq: opt(seq), limit: opt(int({ minimum:1, maximum:100 })),
-        viewerSeatId: opt(str()), veilOpen: opt(bool()),
+        viewerSeatId: opt(str()), veilOpen: opt(bool()), realityId: opt(str()),
       }),
       fn: async (_,ask) => readChronicleWindow(sql,ask),
     }),

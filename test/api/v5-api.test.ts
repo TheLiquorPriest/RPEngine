@@ -1,4 +1,4 @@
-// API §§1–6, 8, 12. All requests cross Bun's listener and the isolated PostgreSQL 17 cluster.
+// API §§1–8, 12 and CORE §14.1. Requests cross Bun's listener and the isolated PostgreSQL 17 cluster.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,10 @@ import { HostGuidanceContract, HostToolsContract } from "rp-harness/contracts";
 import { openSessionClient, seatId } from "rp-harness";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 import { createRpeV5Server, BranchWatch } from "../../src/api";
+import { branchBaseSnapshot } from "../../src/kernel/cow";
+import { readFourLensMindSheet } from "../../src/minds/membrane";
+import { readChronicleWindow } from "../../src/pipeline/situations";
+import { hybridSearch } from "../../src/wiki/search";
 
 const dataDir = await mkdtemp(join(tmpdir(),"v5-api-"));
 const key = crypto.randomUUID(), owner = { authorization: "Bearer "+key }, down = { ...owner,"x-rpe-veil":"down" };
@@ -156,6 +160,85 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await api("/worlds","GET",undefined,hud,403);
   await api(b+"/entities","GET",undefined,hud,403);
 },12000);
+
+test("G1 keeps an active dream invisible to a player who stayed at the pier",async () => {
+  const { b,path,worldId } = await world(), { player } = await invite(b), { sql } = server.pg;
+  expect(server.pg.pgVersion).toStartWith("17.");
+  const scope = { worldId,branchId:worldId+":main" };
+  const ruling = await api(b+"/turns/send","POST",{ expectedHeadSeq:0,rawInput:"What time?",oocMode:"pure_ruling" });
+  const waking = await api(b+"/turns/send","POST",{ expectedHeadSeq:ruling.headSeq,channels:{ speech:"Copper beacon" } });
+  await api(b+"/places","POST",{ placeId:"pier",canonicalName:"Pier" });
+  for (const entityId of ["pilot","scout"]) await api(b+"/entities","POST",{
+    entityId,kind:"person",canonicalName:entityId,pose:{ realityId:"r1",placeId:"pier" },
+  });
+  await api(b+"/realities","POST",{ realityId:"r2",label:"Dream",activeScene:true,clockRateRatio:4 });
+  await api(b+"/places","POST",{ realityId:"r2",placeId:"spire",canonicalName:"Spire",public:true });
+  const gate = await api(b+"/portals","POST",{ kind:"dream",realityId:"r1",fromRealityId:"r1",fromPlaceId:"pier",
+    toRealityId:"r2",toPlaceId:"spire",permeability:{ traversal:{ state:"open" },visual:{ state:"opaque" },
+      acoustic:{ attenuationDb:45,muffleThresholdDb:38,inaudibleThresholdDb:24 } } });
+  const moved = await api(b+"/entities/pilot/transfer","POST",{ realityId:"r1",portalId:gate.portalId });
+  const dream = await api(b+"/turns/send","POST",{ expectedHeadSeq:moved.headSeq,advanceMs:1000,channels:{ speech:"Opaline beacon" } });
+  expect(dream.beats[0]).toMatchObject({ realityId:"r2",proseLiteral:"Opaline beacon" });
+  expect(await api(b+"/realities")).toMatchObject([{ activeScene:false },{ activeScene:true,clockRateRatio:4,clockEpochMs:4000 }]);
+  const pilot = { ...owner,"x-rpe-step-into-seat":"pilot" };
+  expect(await api(b+"/realities","GET",undefined,pilot)).toMatchObject([
+    { realityId:"r1",activeScene:false },{ realityId:"r2",activeScene:true },
+  ]);
+  expect(await api(b+"/realities?limit=1","GET",undefined,pilot)).toMatchObject([{ realityId:"r1",activeScene:false }]);
+  expect((await api(b+"/entities","GET",undefined,pilot)).realityId).toBe("r2");
+  const traveller = { ...scope,viewerSeatId:"pilot" };
+  expect((await readChronicleWindow(sql,traveller)).items.map(t=>t.turnSeq)).toEqual([dream.turnSeq,waking.turnSeq,ruling.turnSeq]);
+  expect((await readChronicleWindow(sql,{ ...traveller,realityId:"r1" })).items.map(t=>t.turnSeq)).toEqual([waking.turnSeq,ruling.turnSeq]);
+
+  const hidden = (data:unknown) => expect(JSON.stringify(data)).not.toMatch(/"r2"|Opaline|Spire|Dream/);
+  const get = async (path:string,status=200) => {
+    const data = await api(b+path,"GET",undefined,player,status);
+    hidden(data);
+    return data;
+  };
+  expect(await get("/realities")).toMatchObject([{ realityId:"r1",activeScene:true }]);
+  expect(await get("/realities?cursor=r1")).toEqual([]);
+  const principal = { ...await api("/auth/session","GET",undefined,player),branchId:scope.branchId };
+  const mind = { ...scope,actorId:"scout",callerPrincipal:principal,veilState:"down" as const };
+  const window = { ...scope,viewerSeatId:"scout" };
+  for (const realityId of [undefined,"r1"]) {
+    const query = realityId ? "?realityId="+realityId : "";
+    expect(await get("/entities"+query)).toMatchObject({ realityId:"r1",items:[{ entityId:"scout",placeId:"pier" }] });
+    expect((await get("/viewspecs/play.pov.folio"+query)).realityId).toBe("r1");
+    for (const sheet of [await get("/cast/scout/mind"+query),await readFourLensMindSheet(sql,{ ...mind,realityId })]) {
+      hidden(sheet);
+      expect(sheet.whatTheyRemember.realityId).toBe("r1");
+      expect(sheet.inTheWorld).toMatchObject({ realityId:"r1",placeId:"pier" });
+    }
+    for (const page of [await get("/chronicle"+query),await readChronicleWindow(sql,{ ...window,realityId })]) {
+      hidden(page);
+      expect(page).toMatchObject({ realityId:"r1",asOfTurnSeq:waking.turnSeq,nextCursor:null,items:[
+        { turnSeq:waking.turnSeq,beats:waking.beats },{ turnSeq:ruling.turnSeq,beats:[] },
+      ] });
+    }
+  }
+  expect(await get("/chronicle?limit=1")).toMatchObject({ items:[{ turnSeq:waking.turnSeq }],nextCursor:String(waking.turnSeq) });
+  expect((await get("/chronicle?afterTurnSeq="+waking.turnSeq)).items).toEqual([]);
+  for (const path of ["/chronicle","/entities","/cast/scout/mind","/viewspecs/play.pov.folio"])
+    expect((await get(path+"?realityId=r2",404)).error.code).toBe("not_found");
+  await expect(readFourLensMindSheet(sql,{ ...mind,realityId:"r2" })).rejects.toMatchObject({ code:"seat_forbidden" });
+  await expect(readChronicleWindow(sql,{ ...window,realityId:"r2" })).rejects.toMatchObject({ code:"not_found" });
+
+  // Both public lines are indexed. The scout has no sensory receipt to establish a visit.
+  expect(await sql`select 1 from rpe_v5.rpe_cast_sensory_inbox where branch_id=${scope.branchId} and actor_id='scout' limit 1`).toHaveLength(0);
+  const search = b+"/search", ask = { query:"beacon" };
+  expect((await api(search,"POST",ask)).items[0].snippet).toBe("Opaline beacon");
+  const found = await api(search,"POST",ask,player);
+  hidden(found);
+  expect(found).toMatchObject({ realityId:"r1",items:[{ snippet:"Copper beacon" }] });
+  hidden(await api(search,"POST",{ ...ask,realityId:"r2" },player,404));
+  expect((await hybridSearch(sql,{ ...scope,principal,realityId:"r2" },ask)).items).toEqual([]);
+
+  const fork = await api(path+"/branches","POST",{ parentBranchId:"main",label:"Later" });
+  const child = path+"/branches/"+fork.branchId, guest = await invite(child);
+  await server.supervisor.dispatch(branchBaseSnapshot,{ worldId,branchId:worldId+":"+fork.branchId,connectionUrl:server.pg.connectionUrl });
+  expect(await api(child+"/search","POST",ask,guest.player)).toMatchObject({ realityId:"r1",items:[{ snippet:"Copper beacon" }] });
+},20000);
 
 test("turn receipts, competing CAS, keysets, historical edits, takes and undo snapshot persist",async () => {
   const { b } = await world();
