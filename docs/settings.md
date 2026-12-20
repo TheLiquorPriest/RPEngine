@@ -68,12 +68,17 @@ Use `GET /api/v1/settings/registry` to find a setting. Read specific keys with `
 
 | Setting | Key | Default | Accepts |
 | --- | --- | --- | --- |
-| Composer snippets | `ui.composerSnippets` | `[]` | List |
-| Display transforms | `ui.presentationRules` | `[]` | List |
+| Composer snippets | `ui.composerSnippets` | `[]` | List of objects with `id` (Text), `label` (Text), `text` (Text) |
+| Display transforms | `ui.presentationRules` | `{"parchment":true,"redactions":true}` | Object with `parchment` (Boolean), `redactions` (Boolean) |
 | Dialogue color strength | `ui.reading.dialogueIntensity` | `1` | Number from 0 to 1 inclusive |
-| Reading font | `ui.reading.font` | `"serif"` | Nonempty text |
-| Text size | `ui.reading.fontSize` | `18` | Number > 0 (px) |
-| Line spacing | `ui.reading.lineHeight` | `1.6` | Number > 0 |
-| Line width | `ui.reading.measure` | `68` | Number > 0 (ch) |
+| Reading font | `ui.reading.font` | `"editorial"` | `editorial`, `serif`, `ui`, `dyslexia` |
+| Text size | `ui.reading.fontSize` | `16` | Number > 0 (px) |
+| Dialogue ink | `ui.reading.ink` | `"subtle"` | `off`, `subtle`, `vivid` |
+| Line spacing | `ui.reading.leading` | `1.65` | Number from 1.2 to 2.2 inclusive |
+| Line spacing | `ui.reading.lineHeight` | `1.65` | Number > 0 |
+| Line width | `ui.reading.measure` | `66` | Number from 52 to 82 inclusive (ch) |
+| Reading mode | `ui.reading.mode` | `"world"` | `world`, `light`, `dark`, `system` |
+| Show portraits | `ui.reading.portraits` | `true` | Boolean |
+| Text size | `ui.reading.size` | `16` | Number from 13 to 24 inclusive (px) |
 | Speaker colors | `ui.reading.speakerColors` | `true` | Boolean |
 | Reading theme | `ui.reading.theme` | `"system"` | `light`, `dark`, `system` |
