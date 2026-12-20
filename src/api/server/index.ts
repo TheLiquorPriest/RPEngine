@@ -33,7 +33,7 @@ export interface RpeV5Options {
 const version = process.env.LRE_BUILD_ID ?? "dev";
 const source = import.meta.url.endsWith(".ts");
 const security = {
-  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store",
 };
 async function studio(dir: string, url: URL) {
@@ -128,7 +128,7 @@ async function startRuntime(options:RpeV5Options) {
     const supervisor = kernel = createSupervisor();
     await migrateV4(pg, supervisor, dataDir);
     const providers = await createProviders(options.models);
-    const tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
+    const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     const daemon = rph = await createRphDaemon({ dataDir,pg,listen:false,onError:log,hostTools:tools,
       hostModels:{...providers.hostModels,async resolve(ask,ctx) {
         // Only the daemon's HostModels facet receives signed-in transport
@@ -193,12 +193,18 @@ async function startRuntime(options:RpeV5Options) {
         missing();
       }
       const { route, params } = found;
-      const upload = method==="POST" && route.path==="/worlds/import" &&
-        req.headers.get("content-type")?.split(";")[0].trim()==="application/octet-stream";
-      const input = upload ? {} : await readInput(req, url);
+      const type=req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      const media=route.path.endsWith("/media"),bundle=route.path==="/worlds/import";
+      const upload = method==="POST" && (bundle || media || route.path==="/backups/restore") &&
+        (type==="application/octet-stream" || type==="application/gzip" || media && (type==="multipart/form-data" || type?.startsWith("image/")));
+      if (upload && url.search) invalid();
+      if (upload || bundle || route.path.startsWith("/backups") || route.path.endsWith("/turns/send"))
+        server.timeout(req,0);
+      if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{});
+      const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536);
       // Play requests only the fixed reading preferences without query parameters.
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
-      if (reading) input.keys = ["font","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
+      if (reading) input.keys = ["font","size","leading","ink","mode","portraits","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
       authorizeRequest(viewer, reading ? "play" : route.access, params, input);
       for (const [name, value] of Object.entries(params)) {

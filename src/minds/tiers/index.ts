@@ -149,30 +149,31 @@ export function memories(sql: MindSql, key: BranchCut, actorId?: string) {
   const source = sql`FROM lineage l JOIN rpe_v5.rpe_cast_tier2_memory m
     ON m.world_id=l.wid AND m.branch_id=l.bid AND m.turn_seq<=l.cap`;
   const fields = sql`m.memory_id,m.world_id,${key.branchId}::text AS branch_id,m.actor_id,m.turn_seq,
-    m.world_clock_ms,m.emotional_charge,m.retention,m.source_receipt_ids,m.entity_refs,m.place_id`;
+    m.world_clock_ms,m.emotional_charge,m.source_receipt_ids,m.entity_refs,m.place_id`;
   if (actorId == null) return sql`${lineage(sql, key)}, memories AS NOT MATERIALIZED (
-    SELECT ${fields},coalesce(revision.state->>'subjectiveText',m.subjective_text) AS subjective_text,
+    SELECT ${fields},coalesce(revision.state->>'retention',m.retention) as retention,coalesce(revision.state->>'subjectiveText',m.subjective_text) AS subjective_text,
       coalesce(revision.state->'provenance',m.provenance) AS provenance ${source}
     ${transition(sql, "memory", sql`m.memory_id`, sql`m.actor_id`)}
+    WHERE revision.state->>'struck' IS DISTINCT FROM 'true'
   )`;
   // Search unmodified text directly through the generated tsvector GIN. Only
   // changed memories need a new vector, and their superseded words cannot match.
   return sql`${lineage(sql, key)}, changed AS MATERIALIZED (
     ${revisions(sql, "memory", sql`${actorId}`)}
   ), memories AS NOT MATERIALIZED (
-    SELECT ${fields},m.subjective_text,m.provenance,m.tsv_en ${source}
+    SELECT ${fields},m.retention,m.subjective_text,m.provenance,m.tsv_en ${source}
     WHERE m.actor_id=${actorId} AND NOT EXISTS (SELECT FROM changed WHERE id=m.memory_id LIMIT 1)
     UNION ALL
-    SELECT ${fields},c.state->>'subjectiveText',c.state->'provenance',to_tsvector('english',c.state->>'subjectiveText')
-    ${source} JOIN changed c ON c.id=m.memory_id WHERE m.actor_id=${actorId}
+    SELECT ${fields},coalesce(c.state->>'retention',m.retention),c.state->>'subjectiveText',c.state->'provenance',to_tsvector('english',c.state->>'subjectiveText')
+    ${source} JOIN changed c ON c.id=m.memory_id WHERE m.actor_id=${actorId} AND c.state->>'struck' IS DISTINCT FROM 'true'
   )`;
 }
 
 async function reviseMemories(tx: TransactionSql, key: MindWrite & { turnSeq: number }, changes: {
   memory: LivedMemory; next: { provenance: CognitiveProvenance; subjectiveText: string };
 }[]) {
-  const revisions = changes.map(({ memory: { memoryId, actorId, provenance, subjectiveText }, next }) => ({
-    id: memoryId, actorId, previous: { provenance, subjectiveText }, next,
+  const revisions = changes.map(({ memory: { memoryId, actorId, provenance, subjectiveText, retention }, next }) => ({
+    id: memoryId, actorId, previous: { provenance, subjectiveText, retention }, next: { ...next, retention },
   }));
   await recordChanges(tx, key, "memory", key.turnSeq, revisions);
   await tx`UPDATE rpe_v5.rpe_cast_tier2_memory m

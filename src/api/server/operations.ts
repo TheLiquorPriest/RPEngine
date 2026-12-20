@@ -8,13 +8,14 @@ import { STARTER_WORLD_MANIFESTS } from "../../blueprints";
 import { ingestionEpochRoutes } from "../routes/ingestion-epoch";
 import { importWorldRequest, systemOpsRoutes } from "../system";
 import { connectionsAcpRoutes } from "../acp";
+import { assistantBinding, askHud } from "../acp/live";
 import { hudRoutes } from "../hud";
 import { pov } from "./blueprint";
 import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { history } from "./history";
-import { stage } from "../routes/stage";
+import { stage, uploadMedia } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
@@ -99,10 +100,14 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       w, b, viewer: { ...viewer },
     }, { signal }),
   };
-  if (route.path===branch+"/chronicle" && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
+  if ([branch+"/chronicle",branch+"/media",branch+"/media/:sha256",branch+"/pictures",branch+"/whispers"].includes(route.path) && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
     c.viewer=viewer={...viewer,seatId:await pov(c,(await head(c,{})).cut)};
   }
-  if (upload) return importWorldRequest(c,upload);
+  if (path==="/hud/assistant/ask") {
+    const binding=await assistantBinding(c);
+    if (binding) return await askHud(c,input,binding);
+  }
+  if (upload) return path===branch+"/media" ? uploadMedia(c,upload) : importWorldRequest(c,upload);
   const hook = services.operations?.[method + " /api/v1" + path] ??
     (path.endsWith("/macros/evaluate") ? services.evaluateMacros : path.endsWith("/macros/autocomplete") ? services.autocompleteMacros :
       path.endsWith("/search") ? services.search : path.endsWith("/simulate-activation") ? services.simulateActivation : undefined);

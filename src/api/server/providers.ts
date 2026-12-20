@@ -74,5 +74,5 @@ export async function createProviders(config: ModelSelection = {}) {
     if (result.stopReason!=="stop" || !output) throw new ApiFault("provider_policy_refusal","The provider returned no picture.");
     return { bytes:Buffer.from(output.data,"base64"),mimeType:output.mimeType };
   }
-  return { workspace,hostGuidance,hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
+  return { tools:undefined as RphDaemonOptions["hostTools"],workspace,hostGuidance,hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
 }

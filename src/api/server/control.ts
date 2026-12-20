@@ -1,11 +1,11 @@
 // CORE §§1.3, 13.3 and API §12.4. The local control socket survives a
 // runtime drain. Verification precedes shutdown and a failed restore reopens PG.
-import { socketDirectory } from "./socket";
+import { localRequest, socketDirectory } from "./socket";
 import { join } from "node:path";
 import { lstat, mkdir, rmdir } from "node:fs/promises";
 import type { Sql } from "postgres";
 import { localPg, readOptional } from "../cli/local";
-import { startCommandSocket, ensureSystemOpsSchema, verifyBackupOp, restoreBackupOp, rollbackUpdateOp, stageAndApplyUpdateOp } from "../system";
+import { startCommandSocket, ensureSystemOpsSchema, verifyBackupOp, restoreBackupOp } from "../system";
 import { createSupervisor, type RpeV5Options } from "./index";
 import type { KernelSupervisor } from "../../supervisor";
 
@@ -61,9 +61,7 @@ export async function commandOwner<S extends Runtime>(options:RpeV5Options,start
       busy:()=>draining || closing ? 1 : running.supervisor.resources()["control-main"].activeTasks,
       async recover(q) {
         const kernel=running.supervisor;
-        if (q.operation==="update" && q.channel) return kernel.dispatch(stageAndApplyUpdateOp,
-          {dataDir,channel:q.channel,expectedVersion:q.expectedVersion});
-        if (q.operation==="rollback") return kernel.dispatch(rollbackUpdateOp,{dataDir});
+        if (q.operation==="update" || q.operation==="rollback") return await localRequest(dataDir,q,true);
         const target={dataDir,id:q.id,path:q.path};
         if (q.operation==="restore") await kernel.dispatch(verifyBackupOp,target);
         draining=true;
@@ -73,7 +71,7 @@ export async function commandOwner<S extends Runtime>(options:RpeV5Options,start
           if (q.operation==="restore") result=await withStorage(dataDir,options.databaseUrl,(worker,connectionUrl)=>
             worker.dispatch(restoreBackupOp,{...target,connectionUrl}));
         } finally {
-          if (!closing) running=await start({...options,port,ownerKey:undefined});
+          if (!closing) running=await start({...options,port});
           draining=false;
         }
         return result ?? status();

@@ -1,5 +1,6 @@
 // CORE §§7.3,12,14.2, API §§11.8,12.2, CONTRACT §§4,6. Exercise the HTTP
 // boundary on PostgreSQL 17 with a loopback provider and a real ACP process.
+import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ let context:Context;
 const extra=connectionsAcpRoutes.filter(r=>!routes.some(t=>t.path===r.path && t.method===r.method));
 beforeAll(async()=>{
   routes.push(...extra);
-  app=await createRpeV5Server({dataDir,databaseUrl:"",port:0,ownerKey,log:line=>log.push(line)});
+  app=await createRpeV5Server({dataDir,databaseUrl:process.env.RPE_TEST_DATABASE_URL ? (await openV5TestDb()).connectionUrl : "",port:0,ownerKey,log:line=>log.push(line)});
   const {sql,connectionUrl}=app.pg;
   expect(app.pg.pgVersion).toStartWith("17.");
   await ensureAcpSchema(sql);
@@ -39,14 +40,14 @@ beforeAll(async()=>{
 afterAll(async()=>{
   for (const row of extra) routes.splice(routes.indexOf(row),1);
   try {await app?.close();privateOnly(log);}
-  finally {await rm(dataDir,{recursive:true,force:true});}
+  finally {await closeV5TestPgCluster();await rm(dataDir,{recursive:true,force:true});}
 },30000);
 
 function privateOnly(body:unknown) {
   for (const token of [apiKey,access,refresh]) expect(JSON.stringify(body)).not.toContain(token);
 }
-async function api(path:string,method="GET",data?:unknown,status=200) {
-  const r=await localFetch(app.url+"/api/v1"+path,{method,headers:{authorization:"Bearer "+ownerKey,
+async function api(path:string,method="GET",data?:unknown,status=200,token=ownerKey) {
+  const r=await localFetch(app.url+"/api/v1"+path,{method,headers:{authorization:"Bearer "+token,
     "content-type":"application/json"},body:JSON.stringify(data)});
   const body=await r.json() as any;
   privateOnly(body);
@@ -264,6 +265,7 @@ test("grant-bound Tier-0 and Blueprint discovery, private recall, change events 
   const [preview]=await api(pending);
   expect(preview).toMatchObject({requestId:wait.requestId,sourceProtocol:"mcp",sourceLabel:"Bookkeeper",
     actionName:"chronicle.send_turn",beforeAfterDiff:[{field:"Story",after:turn.rawInput}]});
+  expect(preview.branchLabel).toBeString();
   expect(preview.wordedPreview).toContain("Send");
   await api(pending+"/"+wait.requestId+"/deny","POST",{});
   expect((await assistant.call("chronicle.send_turn",turn)).status).toBe("denied");
@@ -341,10 +343,18 @@ const app=createAcpServer({
   async prompt({prompt},run) {
     const words=prompt[0].text;
     let text="Keep your boots off that ledger. The tide has turned.";
-    if (words==="crash") {
+    if (words==="crash" || scenario==="qualified" && words.includes("sink the boat")) {
       const client=new McpClient({name:"Dock",version:"1"});
       await client.connect(new StdioTransport(server));
       process.kill(process.pid,"SIGKILL");
+    }
+    if (words.includes("The tide rises.")) {
+      const client=new McpClient({name:"Dock",version:"1"});
+      try {
+        await client.connect(new StdioTransport(server));
+        const tools=(await client.listTools()).map(t=>t.name);
+        check(tools.includes("seat.chronicle_span") && !tools.includes("seat.recall") && !tools.includes("seat.file_read"));
+      } finally { await client.close(); }
     }
     if (words.includes("quartermaster") && scenario==="coding") text="As an AI, I'd be happy to help with your repository.";
     if (words.includes("/etc/hosts")) {
@@ -456,6 +466,31 @@ test("a qualified seat unlocks diegetic roles and SIGKILL delivers SeatFaultSign
   await expect(requireAcpRole(context,p,"Author",false)).rejects.toMatchObject({code:"seat_forbidden"});
   for (const role of ["Author","Narrator","Ensemble","Principal Character"] as const)
     await requireAcpRole(context,p,role,true);
+  const {worldId}=await api("/worlds","POST",{starterId:"modern_slice_of_life"});
+  const branch="/worlds/"+worldId+"/branches/main";
+  await api("/agents/narrator","PATCH",{connectionId:id,modelId:"bench"});
+  const send=(rawInput:string,expectedHeadSeq:number,status=200)=>api(branch+"/turns/send","POST",{rawInput,expectedHeadSeq},status);
+  const turn=await send("The tide rises.",(await api(branch+"/chronicle")).headSeq);
+  expect(turn.receiptId).toBeString();
+  expect(turn.settlement).toBe("settled");
+  expect(JSON.stringify(turn.beats)).toContain("Keep your boots off that ledger");
+  const crash=await send("sink the boat",turn.headSeq,502);
+  expect(crash.error.code).toBe("seat_fault");
+  expect(crash.error.details).toMatchObject({seatId:"narrator",retryable:true});
+  const spare=await registerApp("rescue");
+  await consent("acp-local-app",spare.fingerprint);
+  expect((await api("/connections/"+spare.id+"/acp-probe","POST",{})).passed).toBeTrue();
+  const {artifactId,turnSeq,seatId}=crash.error.details;
+  expect((await api(branch+"/turns/"+turnSeq+"/recover","POST",{action:"swap_seat_connection",
+    replacementConnectionId:spare.id,artifactId,seatId})).settlement).toBe("settled");
+  await consent("acp-local-app",fingerprint);
+  await api("/agents/assistant","PATCH",{connectionId:id,modelId:"bench"});
+  const job=await api("/jobs","POST",{purpose:"Check the tide.",askFirst:true,spoilerScope:"general"});
+  expect(job.status).toBe("done");
+  expect(job.answer).toContain("Keep your boots off that ledger");
+  const pair=await api("/hud/pair","POST",{worldId,branchId:"main",registrationSecret:ownerKey});
+  const answer=await api("/hud/assistant/ask","POST",{question:"Where is the ledger?"},200,pair.token);
+  expect(answer.answer).toContain("Keep your boots off that ledger");
   await using room=await waitingRoom();
   expect((await room.barrier())?.status).toBe("waiting");
   await using seat=await mountAcpSeat(context,id,{role:"Principal Character",seatId:"trader",optIn:true,

@@ -6,7 +6,7 @@ import { configureBlueprint, lockedCut, mountsAt, readBlueprintMounts } from "..
 import { ApiFault, branch, branchKey, id, invalid, key, label, missing, one, page, seq, slice, wire,
   type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
-import { fileRequestOp } from "./files";
+import { fileRequestOp, indexFiles, readScopedFile } from "./files";
 
 const kind = oneOf(["code-mode","mcp-command","acp-local-app","web-search","recovery"]);
 const grant = obj({kind,fingerprint:id});
@@ -96,8 +96,7 @@ async function changeRule(c:Context,q:Static<typeof patch>) {
     const path = ".rules/"+ruleId.slice(5)+".md";
     const input = {worldId:q.worldId,branchId:q.branchId,path};
     const common = {root:c.owner!.providers.workspace,connectionUrl:c.connectionUrl};
-    const row = await c.supervisor.dispatch(fileRequestOp,{...common,action:"read",input:{...input,full:true}},{signal:c.signal});
-    if (!("content" in row) || row.content===undefined) missing();
+    const row = await readScopedFile(c,{...input,full:true});
     return await c.supervisor.dispatch(fileRequestOp,{...common,action:"write",input:{...input,content:row.content,
       layer:q.branchId?"branch":q.worldId?"world":"user_global",off:!q.enabled}},{signal:c.signal});
   }
@@ -133,8 +132,7 @@ export const ruleRoutes:Route[] = [
     const {sql} = c,limit = q.limit ?? 50,w = q.worldId ?? "",b = q.branchId ? branchKey(w,q.branchId) : "";
     const [priority,after] = q.cursor?.split("/",2) ?? ["2147483647",""];
     if (!/^-?\d+$/.test(priority) || after==null) invalid();
-    await c.supervisor.dispatch(fileRequestOp,{root:c.owner!.providers.workspace,connectionUrl:c.connectionUrl,
-      action:"list",input:{q:".rules/",limit:1}},{signal:c.signal});
+    await indexFiles(c);
     const rows = await sql`with rules as (
       select r.rule_id,name,r.enabled,priority,trigger_facts,kind,r.world_id,r.branch_id,
         r.fingerprint is not null and not coalesce(g.enabled,false) as needs_consent

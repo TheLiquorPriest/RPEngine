@@ -35,18 +35,18 @@ async function journal(host: DraftHost, artifactId: string) {
   };
 }
 
-export async function recordInterruptedTurn(host: DraftHost, input: Interruption) {
+export async function recordInterruptedTurn(host: DraftHost, input: Interruption,reported=false) {
   const { seatFault, outcomes, checkpoint, ...ref } = input;
   if (host.rph) {
     const { saved,save } = await journal(host,ref.artifactId);
     if (saved && saved.takeId !== input.takeId) throw problem("head_seq_conflict",409);
-    if (seatFault) await host.rph.client.reportSeatFault(seatFault);
+    if (seatFault && !reported) await host.rph.client.reportSeatFault(seatFault);
     await save({ autoMends:0, running:false, completed:false, ...saved, ...ref, outcomes: JSON.stringify(outcomes),
       ...(checkpoint && { checkpoint:JSON.stringify(checkpoint) }), ...(seatFault && { seatId:seatFault.seatId }) });
     return;
   }
   await onSession({ ...host,context: withoutAbortSignal(host.context) }, async tx => {
-    if (seatFault) await reportSeatFault(tx,seatFault);
+    if (seatFault && !reported) await reportSeatFault(tx,seatFault);
     const current = await tx.doc(Interruptions,ref.artifactId,{ ...ref, outcomes: JSON.stringify(outcomes),
       ...(seatFault && { seatId: seatFault.seatId }), autoMends: 0, running: false, completed: false });
     if (current.takeId !== input.takeId) throw problem("head_seq_conflict",409);

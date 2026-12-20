@@ -5,6 +5,8 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { createPostgresPool, openSessionClient, type RphDaemonHandle } from "rp-harness";
 import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema, turnWorkflowKindSchema } from "../../kernel/types";
 import { executeBlueprintGuestOp } from "../../blueprints";
+import { projectScene, whisper } from "./scene";
+import { liveSeats } from "../acp/live";
 import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
 import { lineage } from "../../minds/tiers/access";
@@ -31,11 +33,11 @@ const send=obj({ rawInput:opt(str()),channels:opt(fiveChannelInputSchema),expect
   outline:opt(arr(label)),lineActorId:opt(id) });
 const windowAsk=obj({ realityId:opt(id),cursor:page.cursor,beforeTurnSeq:opt(seq),afterTurnSeq:opt(seq),limit:opt(int({minimum:1,maximum:100})) });
 const recover=obj({ artifactId:id,action:oneOf(["retry_beat","continue_from_here","switch_model_retry","auto_mend",
-  "fallback_connection_retry","retry_seat","swap_seat_connection"]),autoMendOnFault:opt(bool()),seatId:opt(id),
+  "fallback_connection_retry","retry_seat","swap_seat_connection"]),autoMendOnFault:opt(bool()),seatId:opt(str({minLength:1,maxLength:512,pattern:"^[a-zA-Z0-9_@.:-]+$|^actor%(?:[a-zA-Z0-9_.-]|%[0-9A-F]{2})+$"})),
   replacementConnectionId:opt(id),modelId:opt(str()) });
 const target=(c:Context)=>({ ...ref(c),turnSeq:Number(c.params.turnSeq) });
 const expected=async (c:Context,q:{expectedHeadSeq?:number})=>q.expectedHeadSeq ?? (await head(c,{})).n;
-async function window(c:Context,q:Static<typeof windowAsk>) {
+async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   if (q.cursor != null && (q.beforeTurnSeq!=null || q.afterTurnSeq!=null || !/^[1-9]\d*$/.test(q.cursor) ||
     !Number.isSafeInteger(Number(q.cursor)))) invalid();
   const open=c.viewer.veilPolicy==="open",h=await head(c,q);
@@ -63,9 +65,26 @@ async function window(c:Context,q:Static<typeof windowAsk>) {
       limit ${placed.reduce((n,t)=>n+t.beats.length,0)}`;
     for (const row of rows) readable.add(`${row.turn_seq}:${row.active_take_id}:${row.beat_index}`);
   }
-  return { ...data,viewerSeatId:c.viewer.seatId,items:data.items.map(({ workflow,rulingAnswer,...item })=>({
+  const items=data.items.map(({ workflow,rulingAnswer,...item })=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r && (open || !b.placeId ||
-      readable.has(`${item.turnSeq}:${item.activeTakeId}:${b.beatIndex}`))),workflowKind:workflow,...open && { rulingAnswer } })) };
+      readable.has(`${item.turnSeq}:${item.activeTakeId}:${b.beatIndex}`))),workflowKind:workflow,...open && { rulingAnswer } }));
+  const page={...data,viewerSeatId:c.viewer.seatId,items};
+  if (!includeScene) return page;
+  const latest=q.afterTurnSeq==null ? items[0] : items.at(-1);
+  const projection=await projectScene(c,h,latest,!!running.get(c.owner!.daemon)?.has(c.b));
+  const result={...page,...projection,...open && c.viewer.principalKind==="owner" && {rphSessionId:h.cut.rphSessionId}};
+  // Preserve the turn cursor and avoid repeatedly serializing a long scene.
+  const {scene}=result;
+  const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
+  let excess=bytes(result)-256*1024;
+  if (excess>0 && scene.draft) {
+    excess-=bytes(scene.draft);
+    scene.draft=undefined;
+  }
+  for (const rows of [scene.lines,scene.objections,result.gmEdits,scene.company,scene.onStage]) {
+    while (excess>0 && rows.length) excess-=bytes(rows.pop());
+  }
+  return result;
 }
 
 function filteredSpeech(clarity:Exclude<Witness["clarity"],"clear">,speaker?:string) {
@@ -152,8 +171,10 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:St
   running.set(daemon,active);
   active.add(c.b);
   try {
-    const model=retry ? providers.retryModel(retry) : providers.model;
-    await using host=await createRphTurnHost(c.sql,{ ...ref(c),daemon,model,
+    const external=await liveSeats(c,retry);
+    const swap=retry?.action==="swap_seat_connection" && retry.seatId && external.bound(retry.seatId);
+    const model=retry && !swap ? providers.retryModel(retry) : providers.model;
+    await using host=await createRphTurnHost(c.sql,{ ...ref(c),daemon,model,external,
       context:withAbortSignal(c.signal,BACKGROUND_CONTEXT) });
     if (host.salience && providers.transport) host.salience.transport=providers.transport;
     host.blueprintExecutor={execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})};
@@ -164,7 +185,7 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:St
 }
 async function result(c:Context,turnSeq:number,settlement:unknown,start?:number) {
   const {sql}=c;
-  const view=await window(c,{ beforeTurnSeq:turnSeq+1,limit:1 });
+  const view=await window(c,{ beforeTurnSeq:turnSeq+1,limit:1 },false);
   const item=one(view.items);
   if (item.turnSeq!==turnSeq) missing();
   const [first]=await sql`select receipt_ids[1] as id from (${beatSlice(sql,ref(c),turnSeq,item.activeTakeId)}) b
@@ -230,6 +251,7 @@ async function control(c:Context,command:string,q:{ text?:string;requestId?:stri
 }
 
 export const history:Route[]=[
+  route("POST",branch+"/whispers","play",obj({recipientSeatId:id,body:str({minLength:1,maxLength:4096,pattern:"\\S"})}),whisper,"main"),
   route("GET",chronicle,"play",windowAsk,window),
   route("POST",turns+"/send","play",send,submit,"main"),
   route("POST",turn+"/swipe","owner",obj({ ...revision,mode:swipeModeSchema,feedback:opt(str()) }),async (c,q)=>
@@ -247,7 +269,7 @@ export const history:Route[]=[
       narrate:async preceding=>await host.retell(target(c),{ operation:"continue",preceding }) })),"main"),
   route("POST",turn+"/impersonate","owner",obj({ actorId:id,intent:label }),async (c,q)=>
     await withHost(c,async host=>{
-      if ((await window(c,{ limit:1 })).asOfTurnSeq!==target(c).turnSeq) conflict();
+      if ((await window(c,{ limit:1 },false)).asOfTurnSeq!==target(c).turnSeq) conflict();
       return await play(c,host,{ situation:"impersonate",input:{ ...ref(c),...q },
         understudy:async (mode,intent)=>await host.impersonate(q.actorId,mode,intent) });
     }),"main"),
@@ -289,9 +311,9 @@ export const history:Route[]=[
     return { ...report,takes:takes.map(wire) };
   }),
   route("GET",takes+"/compare","owner",obj({ left:id,right:id }),async (c,q)=>await compareTakes(c.sql,{ ...target(c),...q })),
-  route("POST",takes+"/:takeId/select","owner",obj(revision),async (c,q)=>
+  route("POST",takes+"/:takeId/select","simulate",obj(revision),async (c,q)=>
     await selectTake(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q),takeId:c.params.takeId })),
-  route("POST",takes+"/:takeId/star","owner",obj({ starred:bool() }),async (c,q)=>
+  route("POST",takes+"/:takeId/star","simulate",obj({ starred:bool() }),async (c,q)=>
     ({ starred:await starTake(c.sql,{ ...target(c),takeId:c.params.takeId,starred:q.starred }) }),"main"),
   route("POST",takes+"/prune-unstarred","owner",obj({ confirmed:bool() }),async (c,q)=>
     ({ pruned:await pruneUnstarredTakes(c.sql,{ ...target(c),...q }) })),

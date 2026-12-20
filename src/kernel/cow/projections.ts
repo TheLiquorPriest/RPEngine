@@ -162,7 +162,95 @@ export async function applyBlueprintDeltas(tx: TransactionSql, c: Pick<Cut,"worl
   }
 }
 
+// CORE §10.1. The publication receipt owns the complete inverse. The kernel
+// knows projection keys and prior values, never an extractor or tray service.
+type Prior={actorId:string;previousRow?:object|null};
+export interface IngestionDelta {
+  jobId:string;
+  openings:string[];
+  articles:{slug:string;previousRev:number|null}[];
+  collections:{collectionId:string;existed:boolean}[];
+  mindActorIds:string[];
+  memoryIds:string[];
+  sensoryIds:string[];
+  tier1Keys:(Prior & {slotKey:string})[];
+  tier3Keys:(Prior & {itemId:string})[];
+  sceneTurnSeqs:number[];
+}
+async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptId:string) {
+  const {worldId:w,branchId:b,headSeq:n}=c,turn=n-1;
+  const [job]=await tx`select base_seq from rpe_v5.rpe_ingestion_job where job_id=${d.jobId}
+    and world_id=${w} and branch_id=${b} and reality_id=${c.realityId} and status='committed'
+    and not (preflight ? 'epoch') limit 1 for update`;
+  if (!job || c.disposition!=="live") throw new Error("No reversible ingestion job");
+  const scope=tx`world_id=${w} and branch_id=${b}`;
+  const slugs=d.articles.map(a=>a.slug);
+  await tx`delete from rpe_v5.rpe_world_opening where world_id=${w} and opening_id=any(${d.openings}::text[])`;
+  await tx`delete from rpe_v5.rpe_wiki_backlink where ${scope} and from_slug=any(${slugs}::text[])`;
+  await tx`delete from rpe_v5.rpe_search_chunk where ${scope} and turn_seq=${turn}
+    and source_kind='wiki' and source_id=any(${slugs}::text[])`;
+  await tx`delete from rpe_v5.rpe_secret_twin_hash where ${scope} and source_ref=any(${slugs.map(k=>"wiki:"+k)}::text[])`;
+  await tx`delete from rpe_v5.rpe_wiki_article where ${scope} and turn_seq=${turn} and slug=any(${slugs}::text[])`;
+  const prior=d.articles.filter(a=>a.previousRev!=null).map(a=>a.slug);
+  if (prior.length) await tx`insert into rpe_v5.rpe_wiki_article
+    select (jsonb_populate_record(null::rpe_v5.rpe_wiki_article,before_slice->'previousRow')).*
+    from rpe_v5.rpe_kernel_receipt where ${scope} and take_id=${d.jobId} and turn_seq=${turn}
+      and op_kind='wiki.article' and after_slice->>'slug'=any(${prior}::text[]) limit ${prior.length}`;
+  await tx`delete from rpe_v5.rpe_wiki_collection where ${scope}
+    and collection_id=any(${d.collections.filter(a=>!a.existed).map(a=>a.collectionId)}::text[])`;
+  await tx`delete from rpe_v5.rpe_cast_tier2_memory where ${scope} and memory_id=any(${d.memoryIds}::uuid[])`;
+  await tx`delete from rpe_v5.rpe_cast_sensory_inbox where branch_id=${b} and sensory_id=any(${d.sensoryIds}::uuid[])`;
+  const slots=new Map(d.tier1Keys.map(k=>[JSON.stringify([k.actorId,k.slotKey]),k]));
+  const selves=new Map(d.tier3Keys.map(k=>[k.actorId,k]));
+  let cursor="00000000-0000-0000-0000-000000000000";
+  for (;;) {
+    const rows=await tx`select receipt_id,before_slice,target_entity_ids from rpe_v5.rpe_kernel_receipt where ${scope}
+      and op_kind='ingestion.mind' and take_id=${d.jobId} and receipt_id>${cursor} and turn_seq>${job.base_seq}
+      and turn_seq<=${turn} and superseded_by_receipt_id is null order by receipt_id limit 32`;
+    if (!rows.length) break;
+    for (const row of rows) {
+      cursor=row.receipt_id;
+      const prev=row.before_slice.ingestion ?? row.before_slice;
+      const actorId=prev.actorId ?? row.target_entity_ids[0];
+      const prior=prev.previousRow ?? prev.tier3;
+      for (const k of prev.tier3Keys ?? (actorId && prior ? [{actorId,previousRow:prior}] : [])) {
+        if (selves.get(k.actorId)?.previousRow===undefined) selves.set(k.actorId,k);
+      }
+      for (const k of prev.tier1Keys ?? []) {
+        const key=JSON.stringify([k.actorId,k.slotKey]);
+        if (slots.get(key)?.previousRow===undefined) slots.set(key,k);
+      }
+    }
+  }
+  const keys=[...slots.values()];
+  await tx`delete from rpe_v5.rpe_cast_tier1_slot s using jsonb_to_recordset(${json(tx,keys)})
+    k("actorId" text,"slotKey" text) where s.world_id=${w} and s.branch_id=${b} and s.actor_id=k."actorId" and s.slot_id=k."slotKey"`;
+  await tx`delete from rpe_v5.rpe_cast_tier3_self where branch_id=${b}
+    and (actor_id=any(${[...selves.keys()]}::text[]) or updated_at_turn_seq=${turn} and actor_id=any(${d.mindActorIds}::text[]))`;
+  const oldSlots=keys.flatMap(k=>k.previousRow ? [{...k.previousRow,world_id:w,branch_id:b,actor_id:k.actorId,slot_id:k.slotKey}] : []);
+  const oldSelves=[...selves.values()].flatMap(k=>k.previousRow ? [{...k.previousRow,branch_id:b,actor_id:k.actorId}] : []);
+  if (oldSlots.length) await tx`insert into rpe_v5.rpe_cast_tier1_slot select * from
+    jsonb_populate_recordset(null::rpe_v5.rpe_cast_tier1_slot,${json(tx,oldSlots)}) limit ${oldSlots.length}`;
+  if (oldSelves.length) await tx`insert into rpe_v5.rpe_cast_tier3_self select * from
+    jsonb_populate_recordset(null::rpe_v5.rpe_cast_tier3_self,${json(tx,oldSelves)}) limit ${oldSelves.length}`;
+  for (const table of ["rpe_chronicle_beat","rpe_chronicle_take","rpe_chronicle_turn"]) {
+    if (d.sceneTurnSeqs.length) await tx`delete from ${tx.identifier("rpe_v5",table)} where ${scope}
+      and turn_seq=any(${d.sceneTurnSeqs}::bigint[])`;
+  }
+  await tx`delete from rpe_v5.rpe_protected_unknown u using rpe_v5.rpe_ingestion_candidate r
+    where u.world_id=${w} and u.branch_id=${b} and u.lock_id=r.candidate_id and u.locked_by='ingestion'
+      and r.job_id=${d.jobId} and r.kind='unknown'`;
+  await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=${receiptId} where ${scope}
+    and turn_seq>${job.base_seq} and turn_seq<=${turn} and take_id=${d.jobId} and superseded_by_receipt_id is null`;
+  await tx`update rpe_v5.rpe_ingestion_job set status='review',base_seq=${n},generation=generation+1,
+    scorecard=null,updated_at=${Date.now()} where job_id=${d.jobId}`;
+  await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${Date.now()} where world_id=${w}`;
+}
+
 export interface Delta {
+  ingestion?: IngestionDelta;
+  memory?: {id:string;actorId:string;previous:object;next:object};
+  trial?: { notation:string;total:number;seed:string };
   blueprints?: BlueprintDelta[];
   blueprintCalls?: { blueprintId: string; semver: string; hookOrVerb: string; seed: string; envelope: object }[];
   journal?: { runId: string; callSeq: number; toolName: string; argsDigest: string; result: unknown };
@@ -181,8 +269,20 @@ export interface Delta {
   lock?: ProtectedUnknownLock;
   proposal?: { proposalId: string; entityId: string; remove?: boolean };
 }
-export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta) {
+export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, receiptId?:string) {
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
+  if (d.ingestion) {
+    if (!receiptId) throw new Error("Missing undo receipt");
+    await undoPublication(tx,c,d.ingestion,receiptId);
+  }
+  if (d.memory) {
+    const {id,actorId,next,previous}=d.memory;
+    await tx`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+      world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
+      select gen_random_uuid(),world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,actor_seat,'mind.memory',
+        target_entity_ids,${json(tx,{id,actorId,previous})},${json(tx,{id,actorId,next})},'mind.memory',sovereignty_snapshot,created_at
+      from rpe_v5.rpe_kernel_receipt where receipt_id=${receiptId!} limit 1`;
+  }
   if (d.blueprints?.length) await applyBlueprintDeltas(tx,c,d.blueprints);
   for (const story of d.horizons ?? []) await applyProjections(tx,c,{ story });
   for (const portal of d.portals ?? []) await applyProjections(tx,c,{ portal });

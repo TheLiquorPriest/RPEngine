@@ -2,10 +2,10 @@
 // sparse overrides, a frozen shipped preimage and a line-based three-way merge.
 import { join } from "node:path";
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { arr, bool, int, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
-import { BoundedLru, defineAsyncOp } from "../../supervisor";
+import { defineAsyncOp } from "../../supervisor";
 import { branchKey, conflict, id, invalid, missing, page, slice, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
@@ -86,7 +86,7 @@ export function mergeFile(previous:string,mine:string,shipped:string) {
   return {conflict:false,content:output.join("")+source.slice(pos).join("")};
 }
 
-const indexed = new BoundedLru<string,Promise<void>>({maxBytes:65536,maxEntries:16,sizeOf:(_,k)=>k.length*2+256});
+const indexed = new WeakMap<Sql,Promise<void>>();
 async function shipped(tx:TransactionSql,root:string,name:string) {
   if (name.split("/").some(part=>!part || part===".." || part===".") || name.includes("\\")) invalid();
   const dest = join(root,name);
@@ -104,17 +104,18 @@ async function shipped(tx:TransactionSql,root:string,name:string) {
     do update set content=excluded.content,updated_at=excluded.updated_at
     where rpe_system_file.content is distinct from excluded.content`;
 }
-async function index(sql:Sql,root:string,connection:string) {
-  const key = connection+"\n"+root;
-  const known = indexed.get(key);
+export async function indexFiles(c:Context) {
+  const {sql}=c;
+  const known = indexed.get(sql);
   if (known) return await known;
   const task = sql.begin(async tx=>{
+    const root=await realpath(c.owner!.providers.workspace);
     await tx`select pg_advisory_xact_lock(7245012)`;
     await tx`delete from rpe_v5.rpe_system_file where layer='shipped'`;
     for await (const name of new Bun.Glob("**/*").scan({cwd:root,dot:true,onlyFiles:true,followSymlinks:false}))
       await shipped(tx,root,name);
-  }).catch(e=>{indexed.delete(key);throw e;});
-  indexed.set(key,task);
+  }).catch(e=>{indexed.delete(sql);throw e;});
+  indexed.set(sql,task);
   await task;
 }
 function location(q:{worldId?:string;branchId?:string;layer?:Layer}) {
@@ -184,48 +185,63 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
   return await getFile(tx,q);
 }
 function deleteAsk() { return obj({...path,layer,expectedRevision:opt(id)}); }
+async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
+  await indexFiles(c);
+  return c.sql.begin(async tx=>{
+    c.signal.throwIfAborted();
+    const limit=q.limit ?? 50;
+    const rows = await tx`select f.layer,f.path,f.off,octet_length(f.content) as "byteSize",md5(f.content) revision,
+      f.layer<>'shipped' and f.previous_shipped is distinct from s.content as "updateAvailable"
+      ${updates ? tx`,f.previous_shipped as "previousShipped",f.content mine,s.content as "newShipped"` : tx``}
+      from rpe_v5.rpe_system_file f left join rpe_v5.rpe_system_file s on s.layer='shipped' and s.path=f.path
+      where ${visible(tx,q)} and f.path||':'||f.layer>${q.cursor ?? ""}
+      ${q.q ? tx`and (f.path||' '||f.content) ilike ${"%"+q.q+"%"}` : tx``}
+      ${updates ? tx`and f.layer<>'shipped' and f.previous_shipped is distinct from s.content` : tx``}
+      order by f.path||':'||f.layer limit ${limit+1}`;
+    return slice(rows,limit,r=>r.path+":"+r.layer,0,"r1");
+  });
+}
+export async function readScopedFile(c:Context,q:FileAsk) {
+  const dir=await realpath(c.owner!.providers.workspace);
+  return c.sql.begin(async tx=>{
+    c.signal.throwIfAborted();
+    await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${q.path}))`;
+    await shipped(tx,dir,q.path);
+    return getFile(tx,q);
+  });
+}
 export const fileRequestOp = defineAsyncOp({
   name:"system.files",moduleUrl:import.meta.url,plane:"worker-terminal",timeoutMs:30000,maxInputBytes:256*1024,memoryBudgetMiB:128,
-  inputSchema:obj({connectionUrl:str(),root:str(),action:str(),input:map(unknown())}),
+  inputSchema:obj({connectionUrl:str(),root:str(),action:oneOf(["write","delete","merge"]),input:map(unknown())}),
   async fn({signal},{connectionUrl,root,action,input}) {
     const dir = await realpath(root);
     await using sql = createPostgresPool(connectionUrl,{max:1});
-    if (action==="list" || action==="updates") await index(sql,dir,connectionUrl);
     return await sql.begin(async tx=>{
       await tx`select pg_advisory_xact_lock_shared(7245013)`;
       signal.throwIfAborted();
-      if (action==="list" || action==="updates") {
-        const q = input as Static<typeof list>,limit = q.limit ?? 50,updates = action==="updates";
-        const rows = await tx`select f.layer,f.path,f.off,octet_length(f.content) as "byteSize",md5(f.content) revision,
-          f.layer<>'shipped' and f.previous_shipped is distinct from s.content as "updateAvailable"
-          ${updates ? tx`,f.previous_shipped as "previousShipped",f.content mine,s.content as "newShipped"` : tx``}
-          from rpe_v5.rpe_system_file f left join rpe_v5.rpe_system_file s on s.layer='shipped' and s.path=f.path
-          where ${visible(tx,q)} and f.path||':'||f.layer>${q.cursor ?? ""}
-          ${q.q ? tx`and (f.path||' '||f.content) ilike ${"%"+q.q+"%"}` : tx``}
-          ${updates ? tx`and f.layer<>'shipped' and f.previous_shipped is distinct from s.content` : tx``}
-          order by f.path||':'||f.layer limit ${limit+1}`;
-        return slice(rows,limit,r=>r.path+":"+r.layer,0,"r1");
-      }
+      const schema=action==="write" ? write : action==="delete" ? deleteAsk() : merge;
       const q = input as FileAsk;
+      if (!compile(schema).check(q)) invalid();
       await tx`select pg_advisory_xact_lock(11,hashtext(${q.path}))`;
       await shipped(tx,dir,q.path);
-      if (action==="read") return await getFile(tx,q);
       return await update(tx,input as Static<typeof write>);
     });
   },
 });
-async function run(c:Context,action:string,input:Record<string,unknown>) {
-  const result = await c.supervisor.dispatch(fileRequestOp,{connectionUrl:c.connectionUrl,root:c.owner!.providers.workspace,
+async function run(c:Context,action:"write"|"delete"|"merge",input:Record<string,unknown>) {
+  return await c.supervisor.dispatch(fileRequestOp,{connectionUrl:c.connectionUrl,root:c.owner!.providers.workspace,
     action,input},{signal:c.signal});
-  if (action==="read" && String(input.full)==="true") return Response.json(result);
-  return result;
 }
 const pins = { ...scope,path:file };
 const pinRoles = Object.keys(SEAT_EPISTEMIC_MATRIX).map(name=>
   name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"));
 export const fileRoutes:Route[] = [
-  opsRoute("GET","/files",list,(c,q)=>run(c,"list",q)),
-  opsRoute("GET","/files/content",read,(c,q)=>run(c,"read",q)),
+  opsRoute("GET","/files",list,(c,q)=>listFiles(c,q)),
+  opsRoute("GET","/files/content",read,async(c,q)=>{
+    const result=await readScopedFile(c,q);
+    return String(q.full)==="true" ? Response.json(result) : result;
+  }),
   opsRoute("PUT","/files/content",write,(c,q)=>run(c,"write",q)),
   opsRoute("DELETE","/files/content",deleteAsk(),(c,q)=>run(c,"delete",q)),
   opsRoute("GET","/files/pins",obj(pins),async ({sql},q)=>{
@@ -241,7 +257,7 @@ export const fileRoutes:Route[] = [
     return {path:q.path,roles};
   }),
   ...["updates","conflicts"].flatMap(name=>[
-    opsRoute("GET","/files/"+name,list,(c,q)=>run(c,"updates",q)),
+    opsRoute("GET","/files/"+name,list,(c,q)=>listFiles(c,q,true)),
     opsRoute("POST","/files/"+name+"/resolve",merge,(c,q)=>run(c,"merge",q)),
   ]),
 ];

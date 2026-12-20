@@ -44,8 +44,8 @@ class SeatCatalog extends McpActionRegistry {
 const faultMessage = { changed: "Seat configuration changed.", failed: "The seat could not finish the turn." } as const;
 
 export function seatFault(f:AcpSeatFault) {
-  return new ApiFault("seat_fault","The connected app stopped responding. Reconnect or swap this seat.",
-    {seatId:f.seatId,code:f.code,message:f.message,retryable:true});
+  return Object.assign(new ApiFault("seat_fault","The connected app stopped responding. Reconnect or swap this seat.",
+    {seatId:f.seatId,code:f.code,message:f.message,retryable:true}),{seatFault:f,reported:true});
 }
 export async function buildIdentity(p:Connection) {
   const binary=Bun.which(acpConfig(p).command);
@@ -56,7 +56,7 @@ export async function buildIdentity(p:Connection) {
 export async function requireAcpRole(c:Context,p:Connection,role:SeatRole,optIn:boolean) {
   if (p.kind!=="antigravity_acp") invalid();
   if (SEAT_EPISTEMIC_MATRIX[role]?.tier==="tier_a_analytic") return;
-  if (!optIn || !["Author","Narrator","Principal Character","Ensemble"].includes(role) ||
+  if (!optIn || !SEAT_EPISTEMIC_MATRIX[role] ||
     !p.harnessVersion || !p.modelId) denied();
   const [row]=await c.sql`select r.result from rpe_v5.rpe_connection_probe r
     join rpe_v5.rpe_connection c on c.id=r.connection_id
@@ -83,7 +83,7 @@ async function jail(runDir:string) {
 }
 
 type Seat={
-  seatId:string; role:SeatRole; optIn:boolean; host:DraftHost; tools:McpDomainAction[];
+  seatId:string; role:SeatRole; optIn:boolean; host:DraftHost | Pick<import("rp-harness").SessionClient,"reportSeatFault">; tools:McpDomainAction[];
   scope:SeatScope; callbacks?:Pick<AcpCallbacks,"onUpdate"|"onEnd">;
 };
 type Check={probe:true;recall:McpDomainAction};
@@ -145,7 +145,8 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
     fault=event;
     if (probe) return;
     const {host}=options;
-    if (host.rph) await host.rph.client.reportSeatFault(event);
+    if ("reportSeatFault" in host) await host.reportSeatFault(event);
+    else if (host.rph) await host.rph.client.reportSeatFault(event);
     else await onSession({...host,context:withoutAbortSignal(host.context)},tx=>reportSeatFault(tx,event));
   }
   try {
@@ -181,7 +182,7 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
           const result=await driver!.prompt(content,c.signal);
           if (fault) throw seatFault(fault);
           const snapshot=await jail(runDir!);
-          if (!probe && (escape || catalog.violation || snapshot.mode!==0o700 || snapshot.entries.length ||
+          if (!probe && (result.stopReason!=="end_turn" || !output.trim() || escape || catalog.violation || snapshot.mode!==0o700 || snapshot.entries.length ||
             p.modelId && p.modelId!==result.provenance.model)) {
             await onFault({seatId,code:"execution_error",retryable:true,message:faultMessage.changed,at:Date.now()});
             await close();

@@ -82,6 +82,7 @@ export interface Deliberation extends TakeRef {
   prefix?: string;
   outlineId?: string;
   recovery?: ResumePoint;
+  recordExternal?: (call:Data)=>void;
   preparePrompt: (seatId: string, input: SeatPrompt, options?: CompileZonedPromptOptions) => {
     prompt: ReturnType<typeof compileSeatPrompt>;
     recordUsage: (usage: SeatUsage) => Promise<void>;
@@ -178,6 +179,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const plan: Deliberation = { ...ref, workflow, outline: input.outline, lineActorId: input.lineActorId,
     startClock: clock, endClock: clock + delta, recovery,
     outcomes: recovery?.outcomes ?? {},turnFaults,guidanceFor:resources.fragments,competenceFor:resources.competence,
+    recordExternal(call) { calls.push(call); },
     preparePrompt(seatId, input, options) {
       const prompt = compileSeatPrompt({...input,guidanceFragments:[...input.guidanceFragments,...resources.fragments.zoned(seatId)],
         competence:resources.competence(seatId) ?? input.competence},options,previous.get(seatId));
@@ -192,12 +194,12 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   let draft: Awaited<ReturnType<typeof composeDraft>> | undefined;
   const completed = recovery?.checkpoint?.beats ?? [];
   const interrupt = async (cause: unknown): Promise<never> => {
-    const fault = cause as Partial<Interruption> | undefined;
+    const fault = cause as (Partial<Interruption> & {reported?:boolean}) | undefined;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
       checkpoint: { input: { ...input,expectedHeadSeq,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
         priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
       ...(fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId }),
-      ...(fault?.seatFault && { seatFault: fault.seatFault }) });
+      ...(fault?.seatFault && { seatFault: fault.seatFault }) },fault?.reported);
     throw Object.assign(cause instanceof Error ? cause : new Error(String(cause)), { artifactId, turnSeq, takeId, seed: String(seed) });
   };
   if (ruling) {

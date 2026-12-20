@@ -8,20 +8,26 @@ import { opsRoute } from "./schema";
 
 const natural = int({minimum:0});
 const positive = num({exclusiveMinimum:0});
-const collection = arr(unknown());
+const aliases:Record<string,string> = {"ui.reading.fontSize":"ui.reading.size","ui.reading.lineHeight":"ui.reading.leading"};
+const family = (key:string)=>[key,...Object.entries(aliases).flatMap(([a,k])=>key===a ? [k] : key===k ? [a] : [])];
 function setting(key:string,label:string,value:unknown,schema:Schema<unknown>,unit?:string) {
   return {key,label,default:value,section:key.split(".")[0],unit,schema,validator:compile(schema)};
 }
 const registry = [
-  setting("ui.reading.font","Reading font","serif",str({minLength:1})),
-  setting("ui.reading.fontSize","Text size",18,positive,"px"),
-  setting("ui.reading.lineHeight","Line spacing",1.6,positive),
-  setting("ui.reading.measure","Line width",68,positive,"ch"),
+  setting("ui.reading.font","Reading font","editorial",oneOf(["editorial","serif","ui","dyslexia"])),
+  setting("ui.reading.size","Text size",16,num({minimum:13,maximum:24}),"px"),
+  setting("ui.reading.leading","Line spacing",1.65,num({minimum:1.2,maximum:2.2})),
+  setting("ui.reading.fontSize","Text size",16,positive,"px"),
+  setting("ui.reading.lineHeight","Line spacing",1.65,positive),
+  setting("ui.reading.measure","Line width",66,num({minimum:52,maximum:82}),"ch"),
+  setting("ui.reading.ink","Dialogue ink","subtle",oneOf(["off","subtle","vivid"])),
+  setting("ui.reading.mode","Reading mode","world",oneOf(["world","light","dark","system"])),
+  setting("ui.reading.portraits","Show portraits",true,bool()),
   setting("ui.reading.dialogueIntensity","Dialogue color strength",1,num({minimum:0,maximum:1})),
   setting("ui.reading.theme","Reading theme","system",oneOf(["light","dark","system"])),
   setting("ui.reading.speakerColors","Speaker colors",true,bool()),
-  setting("ui.presentationRules","Display transforms",[],collection),
-  setting("ui.composerSnippets","Composer snippets",[],collection),
+  setting("ui.presentationRules","Display transforms",{parchment:true,redactions:true},obj({parchment:bool(),redactions:bool()})),
+  setting("ui.composerSnippets","Composer snippets",[],arr(obj({id:str(),label:str(),text:str()}))),
   setting("turn.pacing","Reply pacing","reply_first_stream_early",oneOf(["reply_first_stream_early","full_table_before_release"])),
   setting("turn.autoMendOnFault","Mend interrupted turns",false,bool()),
   setting("story.from","Story source","everyone",oneOf(["everyone","replies"])),
@@ -46,13 +52,21 @@ function address(q:Scope) {
 export async function readSystemSettings(sql:Sql,q:Scope,keys:string[]) {
   if (keys.some(key=>!Object.hasOwn(byKey,key))) invalid("Choose a listed setting.");
   const {scope,w,b} = address(q);
+  const lookup = [...new Set(keys.flatMap(family))];
   const rows = await sql`select distinct on (key) key,scope,value from rpe_v5.rpe_system_setting
     where (scope,world_id,branch_id) in (('global','',''),('world',${w},''),('branch',${w},${b}))
-      and key=any(${keys}::text[])
-    order by key,case scope when 'branch' then 0 when 'world' then 1 else 2 end limit ${keys.length}`;
+      and key=any(${lookup}::text[])
+    order by key,case scope when 'branch' then 0 when 'world' then 1 else 2 end limit ${lookup.length}`;
   const values = Object.fromEntries(keys.map(k=>[k,byKey[k].default]));
-  for (const r of rows) values[r.key] = r.value;
-  const sources = Object.fromEntries(rows.map(r=>[r.key,r.scope]));
+  const sources:Record<string,string>={};
+  for (const key of keys) {
+    const names=family(key),priority=["branch","world","global"];
+    const r=rows.filter(r=>names.includes(r.key)).sort((a,b)=>priority.indexOf(a.scope)-priority.indexOf(b.scope))[0];
+    if (!r) continue;
+    const value = key==="ui.reading.size" ? Math.max(13,Math.min(24,r.value)) :
+      key==="ui.reading.leading" ? Math.max(1.2,Math.min(2.2,r.value)) : r.value;
+    if (byKey[key].validator.check(value)) { values[key]=value; sources[key]=r.scope; }
+  }
   return {scope,values,sources};
 }
 const yes = union([bool(),oneOf(["true","false"])]);
@@ -85,11 +99,14 @@ export const settingsRoutes:Route[] = [
       for (const [key,value] of pairs) {
         if (resets.includes(key)) continue;
         if (!byKey[key].validator.check(value)) invalid();
+        const alias=family(key)[1];
+        if (alias) await tx`delete from rpe_v5.rpe_system_setting where scope=${scope} and world_id=${w}
+          and branch_id=${b} and key=${alias}`;
         await tx`insert into rpe_v5.rpe_system_setting values(${scope},${w},${b},${key},${JSON.stringify(value)}::text::jsonb)
           on conflict(scope,world_id,branch_id,key) do update set value=excluded.value`;
       }
       if (resets.length) await tx`delete from rpe_v5.rpe_system_setting where scope=${scope} and world_id=${w}
-        and branch_id=${b} and key=any(${resets}::text[])`;
+        and branch_id=${b} and key=any(${resets.flatMap(family)}::text[])`;
     });
     return await readSystemSettings(sql,q,keys);
   }),

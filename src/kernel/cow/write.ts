@@ -130,7 +130,7 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
         ${json(tx, before)},${json(tx, after)},${change.wordedSummary ?? q.wordedSummary ?? opKind},${json(tx, c.sovereigntyProfile)},
         ${change.blueprintId ?? q.blueprintId ?? null},${change.blueprintSemver ?? q.blueprintSemver ?? null},${Date.now()})`;
     if (revs.length) await projectPhysicalChanges(tx, c, revs, id);
-    await applyProjections(tx, c, after);
+    await applyProjections(tx, c, after,id);
     if (supersedes) await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=${id}
       WHERE receipt_id=${supersedes} AND world_id=${c.worldId} AND branch_id=${c.branchId}`;
     // A turn can emit several receipts. Probe at most 5,001 index entries,
@@ -186,12 +186,16 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
       AND world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}
       AND superseded_by_receipt_id IS NULL LIMIT 1 FOR UPDATE`;
     if (!r || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
+    const publication:Delta["ingestion"]=r.before_slice.ingestion;
+    if (publication && (r.op_kind!=="ingestion.commit" || publication.jobId!==r.take_id ||
+      Number(r.turn_seq)!==q.expectedHeadSeq)) throw new Error("Receipt has downstream effects");
     const effects = r.after_slice as Delta;
     const blueprints = effects.blueprints?.map(({kind,key})=>({kind,key})) ?? [];
     const portals = (effects.portals ?? (effects.portal ? [effects.portal] : [])).map(p=>p.portalId);
     const horizons = (effects.horizons ?? (effects.story ? [effects.story] : [])).map(h=>h.horizonId);
     const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_tier2_memory
-        WHERE source_receipt_ids @> ARRAY[${q.receiptId}::uuid])
+        WHERE source_receipt_ids @> ARRAY[${q.receiptId}::uuid]
+          AND NOT (branch_id=${c.branchId} AND memory_id=ANY(${publication?.memoryIds ?? []}::uuid[])))
       OR EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${c.worldId} AND k.branch_id=${c.branchId}
         AND k.turn_seq>${r.turn_seq} AND k.superseded_by_receipt_id IS NULL AND (
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}

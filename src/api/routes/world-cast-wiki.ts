@@ -5,7 +5,7 @@ import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabil
 import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
 import { bindMediaAsset } from "../../kernel/media";
 import { upsertEntity } from "../../kernel/entities";
-import { advance } from "../../kernel/cow/write";
+import { advance, mutate } from "../../kernel/cow/write";
 import { effective, lineage, readCut, readState, storyRevisions, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, listPlaceSubtree, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
@@ -258,20 +258,37 @@ export const graph: Route[] = [
       await upsertTier1Slot(tx,{ ...author(c),...slot });
       return slot;
     })),
-  route("PATCH",actor+"/memories/:memoryId","owner",obj({ ...revision,subjectiveText:label,provenance:opt(cognitiveProvenanceSchema),
+  route("PATCH",actor+"/memories/:memoryId","owner",obj({ ...revision,action:opt(oneOf(["hide_secret","strike"])),subjectiveText:opt(label),provenance:opt(cognitiveProvenanceSchema),
     emotionalCharge:opt(num()),retention:opt(memoryRetentionSchema),entityRefs:opt(arr(id)),placeId:opt(id) }),
     async (c,q)=>{
       const h = await head(c,q),memoryId = c.params.memoryId,actorId = c.params.actorId;
+      if (q.action) {
+        if (q.provenance || q.retention || q.emotionalCharge!=null || q.entityRefs || q.placeId) invalid();
+        const request=await write(c,{...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
+        const result=await mutate(c.sql,request,"memory."+q.action,async tx=>{
+          const [row]=await tx`with ${memories(tx,ref(c),actorId)} select ${memoryColumns(tx)} from memories
+            where actor_id=${actorId} and memory_id=${memoryId} limit 1`;
+          if (!row) missing();
+          const {subjectiveText,provenance,retention}=livedMemory(row);
+          if (q.subjectiveText!==undefined && q.subjectiveText!==subjectiveText) conflict();
+          const previous={subjectiveText,provenance,retention},next=q.action==="strike" ? {...previous,struck:true} :
+            {...previous,retention:"secret"};
+          const memory={id:memoryId,actorId,previous,next};
+          return {targetEntityIds:[actorId],before:{memory:{...memory,previous:next,next:previous}},after:{memory}};
+        });
+        return {...result,actorId,memoryId,action:q.action};
+      }
+      const text=q.subjectiveText ?? invalid();
       return await change(c,q,async (tx,turnSeq)=>{
         const [row] = await tx`with ${memories(tx,ref(c))} select ${memoryColumns(tx)} from memories
           where actor_id=${actorId} and memory_id=${memoryId} limit 1`;
-        if (!row) return await recordTier2Memory(tx,{ ...author(c),...q,memoryId,turnSeq,worldClockMs:h.clock,
+        if (!row) return await recordTier2Memory(tx,{ ...author(c),...q,subjectiveText:text,memoryId,turnSeq,worldClockMs:h.clock,
           provenance:q.provenance ?? missing(),retention:q.retention ?? "ephemeral",emotionalCharge:q.emotionalCharge ?? 0 });
         const { subjectiveText,provenance } = livedMemory(row);
         if (q.retention || q.emotionalCharge != null || q.entityRefs || q.placeId ||
           q.provenance && JSON.stringify(q.provenance.sourceReceiptIds)!==JSON.stringify(provenance.sourceReceiptIds)) invalid();
-        const next = { subjectiveText:q.subjectiveText,provenance:q.provenance ?? provenance };
-        await recordChanges(tx,author(c),"memory",turnSeq,[{ id:memoryId,actorId,previous:{ subjectiveText,provenance },next }]);
+        const next = { subjectiveText:text,provenance:q.provenance ?? provenance,retention:row.retention };
+        await recordChanges(tx,author(c),"memory",turnSeq,[{ id:memoryId,actorId,previous:{ subjectiveText,provenance,retention:row.retention },next }]);
         return { actorId,memoryId,...next };
       });
     }),
