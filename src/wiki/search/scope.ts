@@ -66,19 +66,42 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
     viewer(s, "omniscient");
     throw new VeilLockedError();
   }
+  // Resolve the winning person at each cut before testing placement. A newer
+  // tombstone or removed ensemble membership must shadow the old grant.
+  const placement = sql`placed as materialized (
+    select reality_id from (
+      select distinct on (p.reality_id,p.entity_id) p.reality_id,p.entity_id,r.state_json,r.physical_parent,r.deleted
+      from slices x join rpe_v5.rpe_kernel_head_ptr p on p.world_id=${s.worldId} and p.branch_id=x.branch_id
+      cross join lateral (
+        select e.state_json,e.physical_parent,e.deleted from rpe_v5.rpe_entity_rev e
+        where e.world_id=p.world_id and e.branch_id=p.branch_id and e.reality_id=p.reality_id
+          and e.entity_id=p.entity_id and e.turn_seq<=x.cap
+        order by e.turn_seq desc limit 1
+      ) r where ${!!v.seat} and p.kind='person' order by p.reality_id,p.entity_id,x.hop desc
+    ) person where not deleted
+      and (entity_id=regexp_replace(${v.seat},'^(character|ensemble):','') or state_json->'seatIds' ? ${v.seat})
+      and (state_json->>'presence' in ('present','away') or physical_parent is not null)
+  )`;
+  // Checkpointing moves the frozen ancestry into the snapshot. Both placement
+  // and search must keep using those slices after the live directory is trimmed.
   return sql`branches as (
-    select b.*, least(b.head_seq, ${asOf ?? null}::bigint) cut
-    from rpe_v5.rpe_branch b where b.world_id=${s.worldId} and b.disposition <> 'discarded'
+    select b.*, least(b.head_seq, ${asOf ?? null}::bigint) cut,
+      coalesce(base.payload_jsonb->'slices','[]'::jsonb) || b.ancestry as sources
+    from rpe_v5.rpe_branch b left join rpe_v5.rpe_branch_snapshot base
+      on not ${all} and base.world_id=b.world_id and base.snapshot_id=b.base_snapshot_id
+    where b.world_id=${s.worldId} and b.disposition <> 'discarded'
       and (${all} or b.branch_id=${s.branchId})
   ), slices as (
-    select b.branch_id, b.cut cap, (jsonb_array_length(b.ancestry)+1)::bigint hop from branches b
+    select b.branch_id, b.cut cap, (jsonb_array_length(b.sources)+1)::bigint hop from branches b
     union all
-    select e->>'branchId', least((e->>'maxSeq')::bigint, b.cut), n
-    from branches b, jsonb_array_elements(b.ancestry) with ordinality a(e,n)
+    select e->>'branchId', max(least((e->>'maxSeq')::bigint, b.cut)), max(n)
+    from branches b, jsonb_array_elements(b.sources) with ordinality a(e,n)
     where not ${all} and coalesce((e->>'fromSeq')::bigint,0)<=b.cut and e->>'branchId'<>b.branch_id
-  ), lineage as materialized (
+    group by e->>'branchId'
+  ), ${placement}, lineage as materialized (
     select * from slices where ${v.omniscient}
-      or exists (select 1 from branches where active_reality_id=${s.realityId})
+      or exists (select 1 from placed where reality_id=${s.realityId})
+      or (not exists (select 1 from placed) and exists (select 1 from branches where active_reality_id=${s.realityId}))
       or exists (select 1 from slices x join rpe_v5.rpe_cast_sensory_inbox i
         on i.branch_id=x.branch_id and i.turn_seq<=x.cap
         join rpe_v5.rpe_kernel_receipt k on k.receipt_id=i.source_receipt_id and k.world_id=${s.worldId}

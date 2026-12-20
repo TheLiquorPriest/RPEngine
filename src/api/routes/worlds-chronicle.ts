@@ -160,10 +160,12 @@ export const worlds: Route[] = [
     const { sql,viewer } = c,h = await head(c,{}), limit = q.limit ?? 50;
     if (viewer.veilPolicy === "open") return (await sql`select header from (${headers(sql,h.cut)}) r
       where reality_id>${q.cursor ?? ""} order by reality_id limit ${limit}`).map(r=>({ ...r.header,branchId:shortId(c.b) }));
-    const seen = await listRealitiesForSeat(sql,{ ...ref(c),...q,viewerSeatId:viewer.seatId ?? "" });
-    return [...new Map([h.reality,...seen].map(r=>[r.realityId,r])).values()].filter(r=>r.realityId>(q.cursor ?? ""))
-      .sort((a,b)=>a.realityId.localeCompare(b.realityId)).slice(0,limit)
-      .map(({realityId,label,clockEpochMs,activeScene})=>({ realityId,label,clockEpochMs,activeScene }));
+    // Reuse the first page from head. A one-row page need not be the seat's only reality.
+    const seen = viewer.seatId && q.cursor && h.seen.length === 200
+      ? await listRealitiesForSeat(sql,{ ...ref(c),...q,viewerSeatId:viewer.seatId }) : h.seen;
+    const visible = seen.length ? seen : [h.reality];
+    return visible.filter(r=>r.realityId>(q.cursor ?? "")).slice(0,limit)
+      .map(({realityId,label,clockEpochMs,activeScene})=>({ realityId,label,clockEpochMs,activeScene:h.seen.length <= 1 || activeScene }));
   }),
   route("POST",branch+"/realities","owner",obj({ ...revision,label,sourceKind:opt(oneOf(["world_revision","turn_snapshot_copy","blank_pocket"])),
     sourceWorldId:opt(id),sourceRevisionId:opt(id),sourceTurnSeq:opt(seq),clockEpochMs:opt(num()),clockRateRatio:opt(num({minimum:0})),

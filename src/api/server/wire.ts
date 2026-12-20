@@ -1,9 +1,9 @@
-// API §§1.3–1.4. Match before authorizing, validate before dispatch and keep errors on the wire plain.
+// API §§1.3–1.4, CORE §3.2. Match before authorizing, validate before dispatch and keep errors on the wire plain.
 import { compile, int, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { makeApiError, type ApiErrorCode, type AuthPrincipal } from "../../kernel/types";
 import { readCut, realityAt, type Database } from "../../kernel/cow/read";
 import { advance, type WriteRequest } from "../../kernel/cow/write";
-import { canSeatObserveReality } from "../../kernel/realities";
+import { listRealitiesForSeat } from "../../kernel/realities";
 import type { Sql, TransactionSql } from "postgres";
 
 export const world = "/worlds/:worldId";
@@ -172,10 +172,17 @@ export const ref = (c: Context) => ({ worldId:c.w,branchId:c.b });
 export async function head(c: Context, input: { realityId?: string; asOfTurnSeq?: number }, db: Database = c.sql) {
   const cut = await readCut(db, { ...ref(c), realityId:input.realityId, asOfTurnSeq:input.asOfTurnSeq });
   if (cut.disposition === "promoted") missing();
-  if (c.viewer.veilPolicy !== "open" && cut.realityId !== cut.activeRealityId &&
-    (!c.viewer.seatId || !await canSeatObserveReality(db,{ ...ref(c), realityId:cut.realityId,viewerSeatId:c.viewer.seatId }))) missing();
-  const reality = await realityAt(db,cut) ?? missing();
-  return { cut, reality, n:cut.headSeq, at:cut.seq, r:cut.realityId, clock:reality.clockEpochMs, rate:reality.clockRateRatio };
+  const down = c.viewer.veilPolicy !== "open";
+  const seen = down && c.viewer.seatId ? await listRealitiesForSeat(db,{
+    ...ref(c),asOfTurnSeq:input.asOfTurnSeq,viewerSeatId:c.viewer.seatId,limit:200,
+  }) : [];
+  // A placed seat can default to the focal scene only if it has seen it.
+  const target = seen.find(r => r.realityId === (input.realityId ?? cut.activeRealityId));
+  if (seen.length && input.realityId != null && !target) missing();
+  if (down && !seen.length && cut.realityId !== cut.activeRealityId) missing();
+  const reality = target ?? seen[0] ?? await realityAt(db,cut) ?? missing();
+  cut.realityId = reality.realityId;
+  return { cut, reality, seen, n:cut.headSeq, at:cut.seq, r:cut.realityId, clock:reality.clockEpochMs, rate:reality.clockRateRatio };
 }
 export type Head = Awaited<ReturnType<typeof head>>;
 export async function write(c: Context, q: { expectedHeadSeq?: number; realityId?: string }): Promise<WriteRequest> {

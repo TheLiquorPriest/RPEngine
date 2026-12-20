@@ -1,8 +1,9 @@
-// API §§1.3–1.4, 5 and UX §§6.4–6.5. Pre-projected, seat-gated inspection.
+// API §§1.3–1.4, 5, CORE §3.2 and UX §§6.4–6.5. Pre-projected, seat-gated inspection.
 // The Inspector is an owner surface. Its anchors, missing witnesses and telemetry
 // must never be joined into the character's prompt or recall tool.
 import type { Fragment } from "postgres";
 import { sensory } from "./index";
+import { listRealitiesForSeat } from "../../kernel/realities";
 import { kernelValidators, type CompetenceEnvelope } from "../../kernel/types";
 import {
   getTier3Self, listTier1Slots, livedMemory, memories as memoryCut, memoryColumns, memoryTimeline, serializeTier3Self,
@@ -132,9 +133,17 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
   const [branch] = await sql`SELECT active_reality_id, head_seq FROM rpe_v5.rpe_branch
     WHERE world_id = ${worldId} AND branch_id = ${branchId} AND disposition<>'discarded' LIMIT 1`;
   if (!branch) throw new RangeError("Missing branch");
-  const realityId: string = inspect && input.realityId != null ? input.realityId : branch.active_reality_id;
   const asOfTurnSeq = Math.min(input.asOfTurnSeq ?? Number(branch.head_seq), Number(branch.head_seq));
   const key = { worldId, branchId, actorId, asOfTurnSeq };
+  let realityId: string = input.realityId ?? branch.active_reality_id;
+  if (!inspect) {
+    const seen = await listRealitiesForSeat(sql, { worldId, branchId, asOfTurnSeq, viewerSeatId: actorId, limit: 200 });
+    if (!seen.length && realityId !== branch.active_reality_id) throw new SeatForbiddenError();
+    if (seen.length && !seen.some(r => r.realityId === realityId)) {
+      if (input.realityId != null) throw new SeatForbiddenError();
+      realityId = seen[0].realityId;
+    }
+  }
   // Independent cursors, but only one first-page read when the lenses coincide.
   const [self, slots, timeline, knowledge, physical, counts] = await Promise.all([
     getTier3Self(sql, key), listTier1Slots(sql, key), memoryTimeline(sql, { ...input, asOfTurnSeq }),

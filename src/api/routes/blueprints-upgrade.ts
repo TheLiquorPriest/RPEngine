@@ -2,7 +2,6 @@
 import { arr, bool, compile, int, map, num, obj, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { blueprintGranularitySchema,ruleBindingPolicySchema } from "../../kernel/types";
 import { readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../kernel";
-import { readCut } from "../../kernel/cow/read";
 import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MANIFESTS,
   BlueprintAudienceSchema, BlueprintBundleSchema, BlueprintEventSchema, ViewSpecDocumentSchema,
   VIEW_SPEC_HOST_SLOTS, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
@@ -172,8 +171,7 @@ export const blueprints:Route[]=[
     if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) missing();
     const down=c.viewer.principalKind==="seat_player" || c.viewer.veilPolicy!=="open";
     if (down && (!c.viewer.seatId || slot==="gm.desk.panel" || q.entityId && q.entityId!==c.viewer.seatId)) denied();
-    const cut=await readCut(c.sql,{...ref(c),asOfTurnSeq:q.asOfTurnSeq,realityId:q.realityId});
-    if (down && cut.realityId!==cut.activeRealityId) denied();
+    const {cut}=await head(c,{asOfTurnSeq:q.asOfTurnSeq,realityId:q.realityId});
     const entityId=q.entityId ?? await pov(c,cut);
     const views=await bindHostSlotViewSpecs(c.sql,{...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,
       asOfTurnSeq:cut.seq,realityId:cut.realityId,viewerMembrane:{veilState:down ? "down" : "open",povEntityId:entityId,
