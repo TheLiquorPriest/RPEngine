@@ -3,9 +3,7 @@
 // mappings.ts, and returns the row; `check` enforces cross-field invariants after all rows exist.
 // Values are not typed here: validate.ts checks every row against its columns.
 
-import { isRecord } from "../../src/shared/json";
-import type { JsonObject, JsonValue } from "../../src/shared/json";
-import type { TableRow } from "../../src/shared/tables";
+import { isRecord, type JsonObject, type JsonValue, type TableRow } from "./types";
 import type { Report } from "./issues";
 import { SIZES } from "./mappings";
 import type { Fields, SourceNode } from "./source";

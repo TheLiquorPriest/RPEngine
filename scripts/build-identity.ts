@@ -1,13 +1,123 @@
-// Offline packaging (§5.8). Only a release supplies independently checked tag evidence.
-// Verify the installed source before importing the public contract. Never load candidate code.
+// Offline release identity and history (Overhaul §10.3). Authenticate the installed
+// harness and its annotated tag before loading its public contract.
+import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import {
-  compareVersions, decodeBuild, isChannel, isHarnessIdentity, tagOf, validDate, validName, versionParts,
-  type BuildRead, type ChangeEntry, type History, type Section,
-} from "../src/shared/build-identity";
-import { isRecord } from "../src/shared/json";
-import { manifestName, pinProblems, WHOLE_COMMIT } from "./proof/gate/pin";
+
+const WHOLE_COMMIT = /^[0-9a-f]{40}$/;
+
+function manifestName(manifest: unknown) {
+  if (!isRecord(manifest) || !isRecord(manifest.devDependencies)) return null;
+  const name = manifest.devDependencies["rp-harness"];
+  if (typeof name !== "string") return null;
+  return { name, commit: /#([0-9a-f]+)$/.exec(name)?.[1] };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const v of Object.values(value)) deepFreeze(v);
+  return value;
+}
+
+const CHANNELS = ["alpha", "beta", "rc", "stable"];
+export type Channel = "alpha" | "beta" | "rc" | "stable";
+export type Version = Readonly<{ version: string; type: Channel }>;
+export type NamedBuild = Version & Readonly<{ commit: string; series: string; release: string; build: string }>;
+export type HarnessIdentity = NamedBuild & Readonly<{ tag: string }>;
+export type BuildIdentity = NamedBuild & Readonly<{ harness: HarnessIdentity }>;
+export type Section = Readonly<{ kind: "added" | "changed" | "mended" | "upgrade" | "host" | "text"; text: string }>;
+export type ChangeEntry = Version & Readonly<{ build: string; date: string; sections: readonly Section[] }>;
+export type History = readonly ChangeEntry[];
+type Identified = Readonly<{ state: "verified"; id: string; identity: BuildIdentity }>;
+type Unavailable = Readonly<{ state: "unknown" | "unverified"; id: string | null }>;
+export type MatchedBuild = Identified & Readonly<{ engine: History; harness: History }>;
+export type BuildRead = MatchedBuild | Unavailable;
+
+export function versionParts(version: string): number[] | null {
+  if (!/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.[1-9]\d*\.\d{2}$/.test(version)) return null;
+  const parts = version.split(".").map(Number);
+  return parts.every(Number.isSafeInteger) ? parts : null;
+}
+
+export function isChannel(value: unknown): value is Channel {
+  return typeof value === "string" && CHANNELS.includes(value);
+}
+
+export function tagOf({ version, type }: Version): string {
+  return "v" + version + (type === "stable" ? "" : "-" + type);
+}
+
+export function compareVersions(a: Version, b: Version): number | null {
+  const left = versionParts(a.version);
+  const right = versionParts(b.version);
+  if (!left || !right || !isChannel(a.type) || !isChannel(b.type)) return null;
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return Math.sign(left[i] - right[i]);
+  return Math.sign(CHANNELS.indexOf(a.type) - CHANNELS.indexOf(b.type));
+}
+
+export function validName(value: unknown): value is string {
+  return typeof value === "string" && value.trim() === value && /^[\p{L}\p{M} '-]+$/u.test(value) && /\p{L}/u.test(value);
+}
+
+export function validDate(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})$/.exec(value);
+  if (!match) return false;
+  const month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(match[2]);
+  return month >= 0 && Number(match[1]) > 0 && Number(match[1]) <= new Date(Date.UTC(Number(match[3]), month + 1, 0)).getUTCDate();
+}
+
+function named(value: unknown): value is NamedBuild {
+  return isRecord(value) && typeof value.version === "string" && versionParts(value.version) !== null &&
+    isChannel(value.type) && typeof value.commit === "string" && /^[a-f0-9]{40}$/.test(value.commit) &&
+    validName(value.series) && validName(value.release) && validName(value.build);
+}
+
+export function isHarnessIdentity(value: unknown): value is HarnessIdentity {
+  return named(value) && Object.keys(value).length === 7 && "tag" in value && value.tag === tagOf(value);
+}
+
+export function isChangeEntry(value: unknown): value is ChangeEntry {
+  return isRecord(value) && Object.keys(value).length === 5 && typeof value.version === "string" &&
+    versionParts(value.version) !== null && isChannel(value.type) && validDate(value.date) && validName(value.build) &&
+    Array.isArray(value.sections) && value.sections.length > 0 && value.sections.every((part: unknown) =>
+      isRecord(part) && Object.keys(part).length === 2 && typeof part.kind === "string" &&
+      ["added", "changed", "mended", "upgrade", "host", "text"].includes(part.kind) &&
+      typeof part.text === "string" && part.text.trim() !== "");
+}
+
+function history(value: unknown, current: NamedBuild): value is History {
+  if (!Array.isArray(value) || !value.every(isChangeEntry) || !value.length) return false;
+  return value[0].build === current.build && compareVersions(value[0], current) === 0 &&
+    value.every((item, i) => i === 0 || compareVersions(value[i - 1], item) === 1);
+}
+
+/** The header alone permits a pages/server comparison. Decoding does not authenticate its source. */
+export function decodeHeader(value: unknown, id: string): Identified | Unavailable {
+  if (isRecord(value) && value.state === "verified" && value.id === id && /^[a-f0-9]{8,40}$/.test(id)) {
+    const identity = value.identity;
+    if (named(identity) && Object.keys(identity).length === 7 && identity.commit.startsWith(id) &&
+        "harness" in identity && isHarnessIdentity(identity.harness)) {
+      return deepFreeze({ state: "verified", id, identity: { ...identity, harness: identity.harness } });
+    }
+  }
+  return Object.freeze({ state: "unverified", id });
+}
+
+/** Decode only after checking the statement or from the application's own stamp. */
+export function decodeBuild(value: unknown, id: string): BuildRead {
+  const header = decodeHeader(value, id);
+  if (header.state !== "verified") return header;
+  if (!isRecord(value) || !history(value.engine, header.identity) || !history(value.harness, header.identity.harness)) {
+    return Object.freeze({ state: "unverified", id });
+  }
+  return deepFreeze({ ...header, engine: value.engine, harness: value.harness });
+}
 
 function read(root: string, file: string): string {
   const path = join(root, file);
@@ -99,7 +209,7 @@ function git(repo: string, ...args: string[]): string {
   return result.stdout.toString().trimEnd();
 }
 
-function verifySource(root: string, repo: string, commit: string, tag: string, tagObject: string) {
+export function verifySource(root: string, repo: string, commit: string, tag: string, tagObject: string) {
   const installed = join(root, "node_modules", "rp-harness");
   if (realpathSync(installed) !== installed || !lstatSync(installed).isDirectory() ||
       !isAbsolute(repo) || realpathSync(repo).startsWith(installed)) throw new Error("rp-harness installation");
@@ -110,21 +220,38 @@ function verifySource(root: string, repo: string, commit: string, tag: string, t
     throw new Error("rp-harness tag");
   }
 
-  // pinProblems compares every tracked blob. Also exclude links, checkouts and extra files
-  // (including untracked modules that could win resolution before a tracked file).
-  const expected = new Set(git(repo, "ls-tree", "-rz", "--name-only", commit).split("\0"));
-  expected.add(".bun-tag");
+  // A matching install label is insufficient. Check each file against its Git
+  // blob, including ancillary files, and reject links, omissions and extras.
+  const expected = new Map<string, string>();
+  for (const entry of git(repo, "ls-tree", "-rz", commit).split("\0")) {
+    if (!entry) continue;
+    const match = /^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s.exec(entry);
+    if (!match) throw new Error("rp-harness tree");
+    expected.set(match[2], match[1]);
+  }
+  const seen = new Set<string>();
   for (const file of readdirSync(installed, { recursive: true, withFileTypes: true })) {
     if (file.isDirectory()) continue;
-    if (!file.isFile() || !expected.has(relative(installed, join(file.parentPath, file.name)))) {
-      throw new Error("rp-harness contents");
-    }
+    const absolute = join(file.parentPath, file.name);
+    const name = relative(installed, absolute).replaceAll("\\", "/");
+    if (!file.isFile()) throw new Error("rp-harness contents");
+    if (name === ".bun-tag") continue;
+    const blob = expected.get(name);
+    if (!blob) throw new Error("rp-harness contents");
+    const bytes = readFileSync(absolute);
+    const actual = createHash("sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex");
+    if (actual !== blob) throw new Error("rp-harness source: " + name);
+    seen.add(name);
   }
-  if (read(installed, ".bun-tag").trim() !== "TheLiquorPriest-RPHarness-" + commit.slice(0, 7) ||
-      pinProblems(root, repo, "after-publishing").length) throw new Error("rp-harness source");
+  if (seen.size !== expected.size ||
+      read(installed, ".bun-tag").trim() !== "TheLiquorPriest-RPHarness-" + commit.slice(0, 7)) {
+    throw new Error("rp-harness source");
+  }
   const pkg = JSON.parse(read(installed, "package.json"));
-  const path = join(installed, pkg.exports["./contracts"]);
-  if (!expected.has(relative(installed, path)) || Bun.resolveSync("rp-harness/contracts", import.meta.dir) !== path ||
+  const entry = pkg.exports["./contracts"];
+  const path = join(installed, typeof entry === "string" ? entry : entry.default);
+  if (!seen.has(relative(installed, path).replaceAll("\\", "/")) ||
+      Bun.resolveSync("rp-harness/contracts", import.meta.dir) !== path ||
       Bun.resolveSync("rp-harness/package.json", import.meta.dir) !== join(installed, "package.json")) {
     throw new Error("rp-harness contract resolution");
   }

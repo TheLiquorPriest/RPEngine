@@ -1,9 +1,7 @@
 // Validation of mappings and built rows: column types, units, ordered bands, references.
 // Everything reports through `Report`; nothing throws, so one build surfaces every problem.
 
-import { isRecord } from "../../src/shared/json";
-import type { JsonValue } from "../../src/shared/json";
-import type { ColumnDef, TableMapping, TableRow, TableUnit } from "../../src/shared/tables";
+import { isRecord, type JsonValue, type ColumnDef, type TableMapping, type TableRow, type TableUnit } from "./types";
 import type { Issue, Report, Where } from "./issues";
 
 /** Units whose values are whole numbers (money is integer cents; electricity may be decimal cents). */

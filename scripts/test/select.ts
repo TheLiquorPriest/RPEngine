@@ -6,12 +6,7 @@
 //     of its own area that reach it through their imports, then every other test that reaches it;
 //   - any other file (a doc, a template, a table) picks the code that names it, and goes on from
 //     there as that code would.
-// The suite's import graph is dense: almost every test reaches the engine through the packs, and
-// every fake-host test reaches the whole backend through the rig. So the changed tests, the tests
-// named after a changed module and the tests that read a changed file always run, and the rest are
-// taken nearest first, then cheapest first, while their recorded time fits the budget. A hub such as
-// `src/backend/runtime.ts` or `test/support/rig.ts` therefore runs its nearest and cheapest tests,
-// not every test that reaches it.
+// Changed files and direct tests run first, then callers by distance and cost.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -59,34 +54,26 @@ export const GLOBAL_INPUTS: Readonly<Record<string, true>> = { "bunfig.toml": tr
 export const isTest = (file: string): boolean => file.startsWith("test/") && /\.test\.tsx?$/.test(file);
 const isCode = (file: string): boolean => /\.tsx?$/.test(file) && !file.endsWith(".d.ts");
 
-/** The test directories of a module's own area, where its other tests live. */
+/** During the freeze the project include list names the living source and
+ * tests. Removing the freeze removes this restriction, including for new zones. */
+export function activeFiles(root: string): (file: string) => boolean {
+  if (!existsSync(join(root, "scripts/legacy-freeze-manifest.json"))) return () => true;
+  const config = JSON.parse(readFileSync(join(root, "tsconfig.json"), "utf8"));
+  const includes = (config.include as string[]).map(pattern => new Bun.Glob(pattern));
+  return file => !/^(src|test)\//.test(file) || includes.some(glob => glob.match(file));
+}
+
 export function areaOf(file: string): string[] {
-  const parts = file.split("/");
-  const [top, dir, sub] = parts;
-  if (top === "src") {
-    if (dir === "engine" && sub === "ledger") return ["test/ledger/", "test/engine/"];
-    if (dir === "worker") return ["test/backend/"];
-    if (dir === "packs") {
-      if (parts.length === 3) return ["test/packs/"];
-      if (sub === "starters") return ["test/packs/templates/"];
-      return parts[3] === "ui" ? [`test/packs/${sub}/`, "test/frontend/"] : [`test/packs/${sub}/`];
-    }
-    return parts.length > 2 && dir ? [`test/${dir}/`] : [];
-  }
-  if (top === "scripts" && dir) return dir === "reference" ? ["test/docs/"] : dir === "test" ? ["test/scripts/"] : [`test/packs/${dir}/`];
-  if (top === "dev") return ["test/frontend/"];
-  // A test's own helpers (test/packs/economy/work-world.ts) belong to their directory; the shared
-  // ones in test/support/ belong to every area, so they have none of their own.
-  if (top === "test" && dir !== "support" && parts.length > 2) return [`${dirname(file)}/`];
+  const [top, dir, sub] = file.split("/");
+  if (top === "src" && sub) return [`test/${dir}/`];
+  if (top === "scripts") return ["test/scripts/"];
+  if (top === "test" && sub && dir !== "helpers") return [dirname(file) + "/"];
   return [];
 }
 
-/** The name a module's own test carries: `skip.ts` → `skip`, a pack's `core/index.ts` → the pack. */
 function stem(file: string): string | null {
   const name = basename(file).replace(/\.tsx?$/, "");
-  if (name !== "index") return name;
-  const parents = dirname(file).split("/").filter((p) => p !== "core" && p !== "ui");
-  return parents.length > 1 ? (parents.at(-1) ?? null) : null;
+  return name === "index" ? basename(dirname(file)) : name;
 }
 
 /**
@@ -136,7 +123,7 @@ export function selectTests(repo: Repo, changed: readonly string[], options: Opt
     const own = stem(module);
     const area = areaOf(module);
     // Within the module's area: a `build.ts` of the templates is not the tables' `build.test.ts`.
-    const named = own === null ? [] : tests.filter((t) => basename(t) === `${own}.test.ts` && t !== module && (area.length === 0 || area.some((a) => t.startsWith(a))));
+    const named = own === null ? [] : tests.filter((t) => basename(t).replace(/\.test\.tsx?$/, "") === own && t !== module && (area.length === 0 || area.some((a) => t.startsWith(a))));
     for (const t of named) {
       must.set(t, must.get(t) ?? `named after ${module}${reason}`);
       found = true;
@@ -219,15 +206,17 @@ export function changedSince(root: string, base: string): { since: string; files
   const [since] = git(root, ["merge-base", base, "HEAD"]);
   if (!since) throw new Error(`no merge base with ${base}`);
   const files = [...git(root, ["diff", "--name-only", "--no-renames", since]), ...git(root, ["ls-files", "--others", "--exclude-standard"])];
-  return { since, files: [...new Set(files)].sort() };
+  return { since, files: [...new Set(files)].filter(activeFiles(root)).sort() };
 }
 
 /** The repository's files and their runtime imports, as the working tree has them. */
 export function readRepo(root: string): Repo {
-  const files = [...new Set([...git(root, ["ls-files"]), ...git(root, ["ls-files", "--others", "--exclude-standard"])])].filter((f) => existsSync(join(root, f))).sort();
+  const files = [...new Set([...git(root, ["ls-files"]), ...git(root, ["ls-files", "--others", "--exclude-standard"])])].filter(activeFiles(root)).filter((f) => existsSync(join(root, f))).sort();
   const known = new Set(files);
   const ts = new Bun.Transpiler({ loader: "ts" });
-  const tsx = new Bun.Transpiler({ loader: "tsx" });
+  // This is an import scan. Classic JSX preserves relative imports and avoids
+  // Bun throwing on a valid key after a spread when scanning Studio files.
+  const tsx = new Bun.Transpiler({ loader: "tsx", tsconfig: { compilerOptions: { jsx: "react" } } });
   const resolve = (from: string, spec: string): string | null => {
     if (!spec.startsWith(".")) return null;
     const target = normalize(join(dirname(from), spec));

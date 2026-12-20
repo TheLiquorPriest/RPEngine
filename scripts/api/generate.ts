@@ -1,60 +1,63 @@
-// `bun run api` (plan §4.4 l.308): the route table read as the app composes it, every area mounted over a
-// data folder of the generator's own and nothing listening, and from it the generated types
-// (`src/shared/api/index.ts`) and the API reference (`docs/api.md`) written (render.ts). The test that
-// holds the committed files to the table reads it the same way.
+// API §§1, 9, 11–12. Collect the exported tables even while their
+// registrations move into the main dispatcher. No listener or database.
+import { join } from "node:path";
+import * as operations from "../../src/api/server/operations";
+import * as ingestion from "../../src/api/routes/ingestion-epoch";
+import * as system from "../../src/api/system";
+import * as acp from "../../src/api/acp";
+import * as hud from "../../src/api/hud";
+import * as auth from "../../src/api/auth";
+import * as chord from "../../src/api/chord";
+import * as mcp from "../../src/api/mcp";
+import { branch, world, type Route } from "../../src/api/server/wire";
+import { by, document, ROOT } from "../reference/markdown";
+import { renderReference, type Endpoint } from "./render";
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { type Area, dataPaths, lineLog, openApp } from "../../src/app";
-import { compose } from "../../src/app/compose";
-import { configOf } from "../../src/app/config";
-import { renderReference, renderTypes, type Table } from "./render";
-
-const ROOT = resolve(import.meta.dir, "../..");
-export const TYPES_FILE = join(ROOT, "src/shared/api/index.ts");
 export const REFERENCE_FILE = join(ROOT, "docs/api.md");
 
-/** An area that reached for Lumiverse while it mounted would stop the generator here, rather than reach a network. */
-function noLumiverse(): never {
-  throw new Error("The API generator reaches no Lumiverse, and an area asked for it while it mounted.");
-}
+// Authentication and the protocol handshakes run before Route lookup in
+// server/index.ts and auth/index.ts. They never enter a worker dispatcher.
+const direct: [string, string, string][] = [
+  ["GET", "/status", "public"],
+  ["POST", "/auth/signin", "owner key"],
+  ["POST", "/auth/join/:token", "invitation"],
+  ["GET", "/auth/session", "session"],
+  ["POST", "/auth/signout", "session"],
+  ["GET", "/auth/sessions", "owner"],
+  ["DELETE", "/auth/sessions/:sessionId", "owner"],
+  ["POST", branch + "/invites", "owner"],
+  ["DELETE", world + "/invites/:grantId", "owner"],
+  ["POST", "/hud/pair", "registration secret or owner"],
+  ["GET", "/runtime/resources", "owner"],
+  ["GET", "/rph/chord-ws", "play"],
+  ["POST", "/rph/chord", "play"],
+];
+const planes = { main: "control-main", actor: "worker-actor", terminal: "worker-terminal", blueprint: "worker-blueprint" };
 
-/**
- * The table as RPE composes it, with `extra` areas mounted after RPE's own: the app opened over an
- * empty data folder of its own, a user named, nothing listening, and closed and removed after.
- */
-export async function readTable(extra: readonly Area[] = []): Promise<Table> {
-  const root = await mkdtemp(join(tmpdir(), "rpe-api-"));
-  try {
-    const composition = compose({ fetch: async () => noLumiverse(), open: noLumiverse, sleep: async () => noLumiverse() });
-    const app = await openApp({
-      paths: dataPaths(join(root, "data")),
-      config: configOf({ port: 0, lumiverse: { url: "http://127.0.0.1:9", user: "api-reader" } }, {}, "the API generator's config"),
-      version: "api",
-      areas: [...composition.areas, ...extra],
-      ui: null,
-      log: lineLog(() => undefined),
-    });
-    try {
-      return { routes: app.routes.list(), kinds: app.live.kinds, socket: app.live.socket, bodyBytes: app.config.server.bodyBytes, providerBodyBytes: app.config.server.providerBodyBytes };
-    } finally {
-      await app.close();
-    }
-  } finally {
-    await rm(root, { recursive: true, force: true });
+export function readTable() {
+  const entries = new Map<string, Endpoint>();
+  function add(method: string, path: string, access: string, plane: string) {
+    if (!path.startsWith("/") || !method || !access || !plane) throw new Error("Invalid route " + method + " " + path);
+    const full = path.startsWith("/api/v1/") || path === "/mcp" ? path : "/api/v1" + path;
+    const key = method + " " + full;
+    const existing = entries.get(key);
+    if (existing && (existing.access !== access || existing.plane !== plane)) throw new Error("Conflicting declarations for " + key);
+    entries.set(key, { method, path: full, access, plane });
   }
+  for (const mod of [operations, ingestion, system, acp, hud, auth, chord, mcp]) {
+    for (const value of Object.values(mod)) {
+      if (!Array.isArray(value) || !value.some(item => item && typeof item === "object" && "method" in item && "path" in item)) continue;
+      for (const route of value as Route[]) add(route.method, route.path, route.access, planes[route.plane]);
+    }
+  }
+  if (!entries.size) throw new Error("No route tables found");
+  for (const [method, path, access] of direct) add(method, path, access, "control-main");
+  for (const method of ["GET", "POST", "DELETE"]) add(method, "/mcp", "MCP grant or owner bearer", "control-main");
+  return by([...entries.values()], r => r.path + " " + r.method);
 }
 
-/** The generated types and the API reference, as the table holds them now. */
-export async function generateApi(extra: readonly Area[] = []): Promise<{ types: string; reference: string }> {
-  const table = await readTable(extra);
-  return { types: renderTypes(table), reference: renderReference(table) };
+export function generateApi() {
+  return renderReference(readTable(), chord.BranchWatch.name);
 }
 
-if (import.meta.main) {
-  const { types, reference } = await generateApi();
-  await writeFile(TYPES_FILE, types);
-  await writeFile(REFERENCE_FILE, reference);
-  console.log(`Wrote ${TYPES_FILE.slice(ROOT.length + 1)} and ${REFERENCE_FILE.slice(ROOT.length + 1)} from the route table.`);
-}
+if (import.meta.main) document(REFERENCE_FILE, generateApi());

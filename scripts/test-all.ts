@@ -86,7 +86,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
-import { isTest, readTimings } from "./test/select";
+import { withTestDatabase } from "./test/postgres";
+import { activeFiles, isTest, readTimings } from "./test/select";
 
 const ROOT = resolve(import.meta.dir, "..");
 const TIMINGS = "test/timings-all.json";
@@ -149,7 +150,7 @@ export interface AllRun {
 
 /** Every test file under `root`'s test/, as `bun test` finds them there. */
 export function testFiles(root: string): string[] {
-  return [...new Bun.Glob("test/**/*.test.{ts,tsx}").scanSync({ cwd: root })].map((file) => file.split("\\").join("/")).filter(isTest).sort();
+  return [...new Bun.Glob("test/**/*.test.{ts,tsx}").scanSync({ cwd: root })].map((file) => file.split("\\").join("/")).filter(isTest).filter(activeFiles(root)).sort();
 }
 
 /** A failing file the suite knows of, with the package that fixes it, that package's wave, and why it fails. */
@@ -348,7 +349,7 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
   const root = options.root ?? ROOT;
   const loadBefore = loadavg()[0] ?? 0;
   const timings = readTimings(join(root, TIMINGS));
-  const files = [...(options.files ?? testFiles(root))];
+  const files = options.files ? options.files.filter(activeFiles(root)) : testFiles(root);
   // A file the record doesn't hold yet runs at the record's middle time, until a recording times it.
   const recorded = [...timings.values()].sort((a, b) => a - b);
   const middle = recorded[Math.floor(recorded.length / 2)] ?? 0;
@@ -356,35 +357,29 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
   const queue = files.sort((a, b) => (timings.get(b) ?? middle) - (timings.get(a) ?? middle) || a.localeCompare(b));
   const of = queue.length;
   const scratch = mkdtempSync(join(tmpdir(), "rpe-suite-"));
-  let sharedPg: { connectionUrl: string; close(): Promise<void> } | null = null;
   let n = 0;
   const testLimitMs = options.testLimitMs ?? TIMEOUT_MS;
   const host = options.host ?? findHost(root);
   const bun = options.bun ?? [];
   try {
-    if (root === ROOT && !process.env.RPE_TEST_DATABASE_URL && of > 0) {
-      const { ensurePostgresConnection } = await import("rp-harness");
-      const pgRoot = join(scratch, "pg-shared");
-      mkdirSync(pgRoot, { recursive: true });
-      sharedPg = await ensurePostgresConnection({ dataDir: pgRoot, databaseName: "postgres", maxConnections: 250 });
-    }
-    const baseEnv = { ...fileEnv(testLimitMs, host), ...(sharedPg ? { RPE_TEST_DATABASE_URL: sharedPg.connectionUrl } : {}) };
-    const run = (file: string): Promise<FileRun> => runFile(root, file, { bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, env: baseEnv, scratch, n: ++n });
-    const started = performance.now();
-    const first: FileRun[] = [];
-    const worker = async (): Promise<void> => {
-      for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-        const done = await run(file);
-        first.push(done);
-        options.heard?.(done, first.length, of);
-      }
-    };
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, of)) }, worker));
-    const alone: FileRun[] = [];
-    for (const done of first) if (!done.ok) alone.push(await run(done.file));
-    return { root, jobs: options.jobs, cores: availableParallelism(), host, filtered: filtering(bun), untimed, load: { before: loadBefore, after: loadavg()[0] ?? 0 }, ms: performance.now() - started, first, alone };
+    return await withTestDatabase(root === ROOT && of > 0, async env => {
+      const baseEnv = { ...fileEnv(testLimitMs, host), ...env };
+      const run = (file: string): Promise<FileRun> => runFile(root, file, { bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, env: baseEnv, scratch, n: ++n });
+      const started = performance.now();
+      const first: FileRun[] = [];
+      const worker = async (): Promise<void> => {
+        for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+          const done = await run(file);
+          first.push(done);
+          options.heard?.(done, first.length, of);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, of)) }, worker));
+      const alone: FileRun[] = [];
+      for (const done of first) if (!done.ok) alone.push(await run(done.file));
+      return { root, jobs: options.jobs, cores: availableParallelism(), host, filtered: filtering(bun), untimed, load: { before: loadBefore, after: loadavg()[0] ?? 0 }, ms: performance.now() - started, first, alone };
+    });
   } finally {
-    if (sharedPg) await sharedPg.close().catch(() => {});
     rmSync(scratch, { recursive: true, force: true });
   }
 }
@@ -457,8 +452,10 @@ export function judge(run: AllRun, options: { budgetMs?: number | null; known?: 
  */
 export async function strike(root: string, named: readonly string[] = []): Promise<{ struck: KnownFailure[]; kept: KnownFailure[] }> {
   const known = readKnown(root);
+  if (!known.failures.length) return { struck: [], kept: [] };
+  const active = activeFiles(root);
   const suite = new Set(testFiles(root));
-  const asked = named.length === 0 ? known.failures : known.failures.filter((e) => named.includes(e.file));
+  const asked = known.failures.filter(e => active(e.file) && (!named.length || named.includes(e.file)));
   const run = await runAll({ root, jobs: 1, files: asked.map((e) => e.file).filter((file) => suite.has(file)) });
   const passing = new Set(run.first.filter((r) => r.ok).map((r) => r.file));
   const struck = asked.filter((e) => !suite.has(e.file) || passing.has(e.file));

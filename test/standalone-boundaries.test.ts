@@ -2,16 +2,24 @@
 // Studio sandbox, named package entries and the executable quarantine gates.
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { LEGACY_POISON_PLUGIN, SINGLETON_PLUGIN } from "../scripts/build";
 import { checkExecution } from "../scripts/check-kernel-execution";
-import { QUARANTINED_LEGACY_PATHS } from "../scripts/check-legacy-freeze";
 import { resolveSpec, scan } from "./removal/imports";
 
 const ROOT = resolve(import.meta.dir, "..");
+const hasFreeze = existsSync(join(ROOT, "scripts/legacy-freeze-manifest.json"));
+const TOMBSTONED_LEGACY_PATHS = [
+  "src/turn", "src/cast", "src/iface", "src/packs", "src/migrate", "src/adapter", "src/ext",
+  "src/frontend", "src/ui", "src/store", "src/engine", "src/places", "src/quests", "src/lore",
+  "src/secrecy", "src/story", "src/worlds", "src/build", "src/play", "src/company", "src/agents",
+  "src/assistant", "src/tree", "src/search", "src/worker", "src/app", "src/cli", "src/shared",
+  "src/spindle-augment.ts",
+] as const;
+
 type Zone = "supervisor" | "kernel" | "macros" | "minds" | "pipeline" | "wiki" | "blueprints" | "ingestion" | "studio" | "api";
 
 interface Rule {
@@ -54,7 +62,7 @@ function allowed(from: string, spec: string, typeOnly: boolean): boolean {
   const rule = RULES[zone];
   if (spec.startsWith(".")) {
     const target = resolveSpec(from, spec.split(/[?#]/)[0], p => statSync(join(ROOT, p), { throwIfNoEntry: false })?.isFile() === true, ROOT);
-    if (!target.startsWith("src/") || QUARANTINED_LEGACY_PATHS.some(p => target === p || target.startsWith(p + "/"))) return false;
+    if (!target.startsWith("src/") || TOMBSTONED_LEGACY_PATHS.some(p => target === p || target.startsWith(p + "/"))) return false;
     const to = target.split("/")[1] as Zone;
     if (to === zone) return true;
     if (!rule.zones.includes(to)) {
@@ -96,11 +104,24 @@ test("every active import stays in the ten-zone graph", () => {
 });
 
 test("no zone imports frozen code and only authorized zones use named package entries", () => {
-  const config = JSON.parse(readFileSync(join(ROOT, "tsconfig.json"), "utf8"));
-  expect(config.exclude.filter((p: string) => p.startsWith("src/"))).toEqual([...QUARANTINED_LEGACY_PATHS]);
+  if (hasFreeze) {
+    const config = JSON.parse(readFileSync(join(ROOT, "tsconfig.json"), "utf8"));
+    expect(config.exclude.filter((p: string) => p.startsWith("src/"))).toEqual([...TOMBSTONED_LEGACY_PATHS]);
+  } else {
+    for (const path of TOMBSTONED_LEGACY_PATHS) expect(existsSync(join(ROOT, path))).toBe(false);
+  }
+  // Ask TypeScript to expand include/exclude, including broad globs and extended configs.
+  const result = Bun.spawnSync([join(ROOT, "node_modules/.bin/tsc"), "-p", ".", "--showConfig"], { cwd: ROOT });
+  expect(result.exitCode).toBe(0);
+  const files = new Set<string>(JSON.parse(result.stdout.toString()).files.map((p: string) => resolve(ROOT, p)));
+  for (const zone of Object.keys(RULES)) {
+    const active = [...new Bun.Glob(`src/${zone}/**/*.{ts,tsx}`).scanSync({ cwd: ROOT })];
+    expect(active.length).toBeGreaterThan(0);
+    expect(active.filter(p => !files.has(join(ROOT, p)))).toEqual([]);
+  }
   for (const zone of Object.keys(RULES) as Zone[]) {
     const from = "src/" + zone + "/check.ts";
-    for (const prefix of QUARANTINED_LEGACY_PATHS) expect(allowed(from, "../../" + prefix, true)).toBe(false);
+    for (const prefix of TOMBSTONED_LEGACY_PATHS) expect(allowed(from, "../../" + prefix, true)).toBe(false);
     for (const entry of HARNESS) expect(allowed(from, entry, false)).toBe(!!RULES[zone].harness || (zone === "studio" && UI.includes(entry)));
     for (const entry of MULTIPLEX) expect(allowed(from, entry, false)).toBe(!!RULES[zone].multiplex);
   }
@@ -136,6 +157,12 @@ test("Bun rejects frozen imports, re-exports and lazy loads while resolving sing
     expect(result.success).toBe(false);
     expect(result.logs.map(l => l.message).join("\n")).toContain("quarantined legacy import:");
   }
+  for (const path of TOMBSTONED_LEGACY_PATHS) {
+    const target = path.endsWith(".ts") ? path : path + "/probe.ts";
+    const denied = await bundle(`import "./${target}";`);
+    expect(denied.success).toBe(false);
+    expect(denied.logs.map(log => log.message).join("\n")).toContain("quarantined legacy import: " + target + " ");
+  }
   const ok = await bundle('export { h } from "preact"; export { useState } from "preact/hooks";');
   expect(ok.logs.filter(l => l.level === "error")).toEqual([]);
   expect(ok.success).toBe(true);
@@ -155,13 +182,33 @@ function put(root: string, path: string, text: string) {
   writeFileSync(join(root, path), text);
 }
 
+test("the manifest detects a partial tombstone and reports all active source violations", () => scratch(async root => {
+  const check = () => Bun.spawnSync([process.execPath, join(ROOT, "scripts/check-plan-manifest.ts"), root]);
+  for (const zone of Object.keys(RULES)) put(root, "src/" + zone + "/index.ts", "export const zone = " + JSON.stringify(zone));
+  expect(check().exitCode).toBe(0);
+  for (const path of TOMBSTONED_LEGACY_PATHS) put(root, path.endsWith(".ts") ? path : path + "/index.ts", "export {}");
+  const partial = check();
+  expect(partial.exitCode).toBe(1);
+  for (const path of TOMBSTONED_LEGACY_PATHS) expect(partial.stderr.toString()).toContain("Tombstoned path present: " + path + "\n");
+  put(root, "scripts/legacy-freeze-manifest.json", "{}");
+  expect(check().exitCode).toBe(0);
+  put(root, "src/studio/client-shim.tsx", 'fetch("/chord");\n' + "\n".repeat(800));
+  put(root, "src/kernel/db-compat.ts", "export const start = process.env.RPH_START");
+  put(root, "src/api/legacy-bridge.ts", "export const state = { pendingApprovals: [], pendingQuestions: [] }");
+  rmSync(join(root, "src/minds/index.ts"));
+  const problems = check();
+  expect(problems.exitCode).toBe(1);
+  for (const issue of ["client-shim.tsx", "db-compat.ts", "legacy-bridge.ts", "801 lines", "chord-ws", "RPH_START",
+    "pendingApprovals", "pendingQuestions", "src/minds must contain"]) expect(problems.stderr.toString()).toContain(issue);
+}));
+
 test("the active zones pass the execution gate", async () => {
   const { checked, violations } = await checkExecution(ROOT);
   expect(checked).toBeGreaterThan(0);
   expect(violations).toEqual([]);
 }, 15000);
 
-test("the frozen source tree matches the legacy manifest", () => {
+if (hasFreeze) test("the frozen source tree matches the legacy manifest", () => {
   const run = Bun.spawnSync([process.execPath, "scripts/check-legacy-freeze.ts"], { cwd: ROOT });
   expect(run.stderr.toString()).toBe("");
   expect(run.exitCode).toBe(0);
@@ -169,11 +216,15 @@ test("the frozen source tree matches the legacy manifest", () => {
 });
 
 test("the execution AST reports every prohibited class with a source line", () => scratch(async root => {
+  // The execution checker takes its freeze list from tsconfig. After removal,
+  // the permanent import graph and poison plugin above enforce these edges.
   const cases = [
-    ["kernel/bad.ts", 'import type { Item } from "../store/state";', "quarantined"],
-    ["api/lazy.ts", 'void import("../cast/entry");', "quarantined"],
-    ["minds/index.ts", 'export * from "../shared";', "quarantined"],
-    ["wiki/type.ts", 'type A = import("../spindle-augment.js").A;', "quarantined"],
+    ...(hasFreeze ? [
+      ["kernel/bad.ts", 'import type { Item } from "../store/state";', "quarantined"],
+      ["api/lazy.ts", 'void import("../cast/entry");', "quarantined"],
+      ["minds/index.ts", 'export * from "../shared";', "quarantined"],
+      ["wiki/type.ts", 'type A = import("../spindle-augment.js").A;', "quarantined"],
+    ] : []),
     ["macros/op.ts", "export function op(ctx: ControlMainCtx) { return ctx.plane; }", "exported Tier-0"],
     ["minds/op.ts", "const op = (ctx: ActorWorkerCtx) => ctx.signal; export { op as run };", "exported Tier-0"],
     ["kernel/op.ts", "export default (ctx: TerminalWorkerCtx) => ctx.signal;", "exported Tier-0"],
@@ -273,13 +324,13 @@ test("registered ops, local helpers, immutable lookups, tracked timers and pool 
   expect(await checkExecution(root)).toEqual({ checked: 6, violations: [] });
 }));
 
-test("freeze is deterministic and detects modified, deleted and added files", () => scratch(async root => {
+if (hasFreeze) test("freeze is deterministic and detects modified, deleted and added files", () => scratch(async root => {
   const script = "scripts/check-legacy-freeze.ts";
   const manifest = join(root, "scripts/legacy-freeze-manifest.json");
   mkdirSync(join(root, "scripts"));
   copyFileSync(join(ROOT, script), join(root, script));
   const run = (...args: string[]) => Bun.spawnSync([process.execPath, script, ...args], { cwd: root });
-  put(root, "tsconfig.json", JSON.stringify({ exclude: QUARANTINED_LEGACY_PATHS.slice(1), include: ["src/*/future.ts"] }));
+  put(root, "tsconfig.json", JSON.stringify({ exclude: TOMBSTONED_LEGACY_PATHS.slice(1), include: ["src/*/future.ts"] }));
   const config = run("--check-config");
   expect(config.exitCode).toBe(1);
   expect(config.stderr.toString()).toContain("missing exclude: src/turn");

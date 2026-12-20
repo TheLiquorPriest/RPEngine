@@ -2,8 +2,7 @@
 // tracks which source fields a row builder consumed, so a field nobody maps fails the build
 // instead of being dropped silently.
 
-import { isRecord } from "../../src/shared/json";
-import type { JsonObject, JsonValue } from "../../src/shared/json";
+import { isRecord, type JsonObject, type JsonValue } from "./types";
 import type { Report, Rule } from "./issues";
 
 export interface SourceNode {

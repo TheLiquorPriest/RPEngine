@@ -2,13 +2,13 @@
 // at release. The gate, every test file each in a process of its own, is `bun run test`
 // (scripts/test-all.ts).
 //
-//   bun scripts/test/run.ts               the tests for what changed since the branch left main, and in the working tree
-//   bun scripts/test/run.ts --check       both typechecks and the generated files' checks, then those tests (`bun run check`)
+//   bun scripts/test/run.ts               the tests for what changed since the preceding published patch, and in the working tree
+//   bun scripts/test/run.ts --check       typecheck, manifest and generator checks, then those tests (`bun run check`)
 //   bun scripts/test/run.ts --release     the release gate: the checks, then every test file through the per-file runner
 //   bun scripts/test/run.ts --timings     records test/timings.json again (every test file, one after another in one process)
 //   bun scripts/test/run.ts <test files>  these files
 //
-//   --base <ref>      compare with <ref> instead of main (HEAD: only what isn't committed yet)
+//   --base <ref>      compare with <ref> instead of the preceding patch (HEAD: only what isn't committed yet)
 //   --budget <s>      seconds of recorded test time for the tests taken nearest first (default 60)
 //   --list            print the selection and stop; with --release, every test file the per-file runner runs
 //   -- <args>         passed on to `bun test` (`-t <pattern>`, `--bail`)
@@ -21,10 +21,11 @@
 // test/timings-all.json (`bun run test:timings`), of each file's whole process.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
-import { changedSince, isTest, readRepo, readTimings, selectTests, type Pick } from "./select";
+import { withTestDatabase } from "./postgres";
+import { changedSince, GLOBAL_INPUTS, readRepo, readTimings, selectTests, type Pick } from "./select";
 import { TIMEOUT_MS, judge, readKnown, runAll, summarize, testFiles } from "../test-all";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -40,7 +41,7 @@ interface Args {
 }
 
 function parse(argv: readonly string[]): Args {
-  const args: Args = { mode: "changed", base: "main", budget: 60, list: false, files: [], bun: [] };
+  const args: Args = { mode: "changed", base: "", budget: 60, list: false, files: [], bun: [] };
   const value = (i: number, flag: string): string => {
     const v = argv[i + 1];
     if (v === undefined) throw new Error(`${flag} needs a value`);
@@ -87,7 +88,6 @@ function exec(label: string, cmd: readonly string[], options: { quiet?: boolean;
 }
 
 const bun = process.execPath;
-const tsc = join(ROOT, "node_modules/.bin/tsc");
 
 /** Changed-test worker budget on a shared host: one worker per six logical CPUs to leave room for inner child processes and `openApp` worker threads, while keeping two beside workers wherever the prior half-core budget supported two. */
 function changedWorkers(cores: number): number {
@@ -96,35 +96,24 @@ function changedWorkers(cores: number): number {
 }
 
 /** The tests in one `bun test` process; each file is told the per-test limit Bun is given, as the gate tells it (`RPE_TEST_LIMIT_MS`), using the shared-host worker budget uniformly across all changed-test runs. */
-async function bunTest(label: string, files: readonly string[], extra: readonly string[], env: Record<string, string> = {}): Promise<Done> {
+async function bunTest(label: string, files: readonly string[], extra: readonly string[]): Promise<Done> {
   const workers = changedWorkers(availableParallelism());
-  let pgScratch: string | null = null;
-  let sharedPg: { connectionUrl: string; close(): Promise<void> } | null = null;
-  try {
-    if (!process.env.RPE_TEST_DATABASE_URL && !env.RPE_TEST_DATABASE_URL && files.length > 0) {
-      const { ensurePostgresConnection } = await import("rp-harness");
-      pgScratch = mkdtempSync(join(tmpdir(), "rpe-check-pg-"));
-      sharedPg = await ensurePostgresConnection({ dataDir: pgScratch, databaseName: "postgres", maxConnections: 150 });
-    }
-    return await exec(
-      label,
-      [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, `--timings=${TIMINGS}`, ...extra, ...files.map((f) => `./${f}`)],
-      { env: { RPE_TEST_LIMIT_MS: String(TIMEOUT_MS), ...(sharedPg ? { RPE_TEST_DATABASE_URL: sharedPg.connectionUrl } : {}), ...env } },
-    );
-  } finally {
-    if (sharedPg) await sharedPg.close().catch(() => {});
-    if (pgScratch) rmSync(pgScratch, { recursive: true, force: true });
-  }
+  if (!files.length) throw new Error("No active test files");
+  const timings = existsSync(join(ROOT, TIMINGS)) ? [`--timings=${TIMINGS}`] : [];
+  return withTestDatabase(true, database => exec(
+    label,
+    [bun, "test", `--parallel=${workers}`, `--timeout=${TIMEOUT_MS}`, ...timings, ...extra, ...files.map(f => "./" + f)],
+    { env: { ...database, RPE_TEST_LIMIT_MS: String(TIMEOUT_MS) } },
+  ));
 }
 
-/** Both typechecks and the generated files: the static half of `--check` and of the release gate. */
+/** Run the same static checks against the active project before tests and at release. */
 function checks(): Promise<Done[]> {
   return Promise.all([
-    exec("typecheck: src, test and scripts", [tsc, "--noEmit", "-p", "."], { quiet: true }),
-    exec("typecheck: dev/preview", [tsc, "--noEmit", "-p", "dev/preview"], { quiet: true }),
-    exec("docs/REFERENCE.md is current", [bun, "scripts/reference/build.ts", "--check"], { quiet: true }),
-    exec("the starter worlds are current", [bun, "scripts/templates/build.ts", "--check"], { quiet: true }),
-    exec("the starter templates validate", [bun, "validate.ts"], { quiet: true, cwd: join(ROOT, "data-src/templates") }),
+    exec("typecheck", [bun, "run", "typecheck"], { quiet: true }),
+    exec("source manifest", [bun, "scripts/check-plan-manifest.ts"], { quiet: true }),
+    ...["api/generate", "settings/generate", "reference/build", "tables/build", "operations"].map(script =>
+      exec("check " + script, [bun, "scripts/" + script + ".ts", "--check"], { quiet: true })),
   ]);
 }
 
@@ -164,13 +153,27 @@ function describe(changed: readonly string[], since: string, base: string, run: 
   if (uncovered.length > 0) console.log(`No test reaches: ${uncovered.join(", ")}`);
 }
 
+/** PM §3. On the first cut of a release there may be no same-release tag. */
+function previousPatch() {
+  const release = readFileSync(join(ROOT, "VERSION"), "utf8").trim().split(".").slice(0, 3).join(".");
+  const tag = Bun.spawnSync(["git", "describe", "--abbrev=0", "--tags", "--match", "v" + release + ".*"], { cwd: ROOT });
+  return tag.exitCode === 0 ? tag.stdout.toString().trim() : "main";
+}
+
 async function targeted(args: Args): Promise<Done | null> {
-  const { since, files: changed } = changedSince(ROOT, args.base);
+  const base = args.base || previousPatch();
+  const { since, files: changed } = changedSince(ROOT, base);
+  if (changed.some(file => Object.hasOwn(GLOBAL_INPUTS, file))) {
+    const files = testFiles(ROOT);
+    describe(changed, since, base, [], [], [], true, false);
+    if (!args.list) return bunTest("tests: every active test file", files, args.bun);
+    for (const file of files) console.log(file);
+    return null;
+  }
   const timings = readTimings(join(ROOT, TIMINGS));
   const selection = selectTests(readRepo(ROOT), changed, { timings, budget: args.budget * 1000, releaseOnly: [] });
-  describe(changed, since, args.base, selection.run, selection.left, selection.uncovered, selection.all, args.list);
+  describe(changed, since, base, selection.run, selection.left, selection.uncovered, selection.all, args.list);
   if (args.list) return null;
-  if (selection.all) return bunTest("tests: every test file", [], args.bun);
   if (selection.run.length === 0) {
     console.log("Nothing to run.");
     return null;
@@ -188,19 +191,35 @@ async function main(): Promise<boolean> {
       return done?.ok ?? true;
     }
     case "files": {
-      const missing = args.files.filter((f) => !isTest(f));
-      if (missing.length > 0) throw new Error(`not test files: ${missing.join(", ")}`);
+      const active = new Set(testFiles(ROOT));
+      const missing = args.files.filter(f => !active.has(f));
+      if (missing.length > 0) throw new Error(`not active test files: ${missing.join(", ")}`);
+      if (args.list) {
+        for (const file of args.files) console.log(file);
+        return true;
+      }
       return (await bunTest("tests", args.files, args.bun)).ok;
     }
     case "check": {
+      if (args.list) {
+        await targeted(args);
+        return true;
+      }
       const steps = await checks();
       const tests = await targeted(args);
       return report("Checks before a commit", tests ? [...steps, tests] : steps, started);
     }
     case "timings": {
       // One file after another in one process, as plain `bun test` runs them, so a file's time is its own and not a share of the machine's.
+      const files = testFiles(ROOT);
+      if (args.list) {
+        for (const file of files) console.log(file);
+        return true;
+      }
+      if (!files.length) throw new Error("No active test files");
       rmSync(join(ROOT, TIMINGS), { force: true });
-      return (await exec("timings", [bun, "test", `--timings=${TIMINGS}`, "--update-timings"])).ok;
+      return (await withTestDatabase(true, env => exec("timings",
+        [bun, "test", `--timings=${TIMINGS}`, "--update-timings", ...files.map(f => "./" + f)], { env }))).ok;
     }
     case "release": {
       if (args.list) {
