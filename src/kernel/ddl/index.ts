@@ -610,6 +610,91 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_activation_state (
 CREATE INDEX IF NOT EXISTS rpe_search_scope_idx ON rpe_v5.rpe_search_chunk (world_id, branch_id, reality_id, turn_seq DESC);
 CREATE INDEX IF NOT EXISTS rpe_wiki_handle_idx ON rpe_v5.rpe_wiki_article (world_id, branch_id, human_handle);
 CREATE INDEX IF NOT EXISTS rpe_world_list_idx ON rpe_v5.rpe_world (archived, updated_at DESC, world_id);
+
+-- CORE §10, API §9. A job owns its staging rows. Branch deletion cascades even
+-- when the corpus or a half-completed excavation was never committed.
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_job (
+  job_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  reality_id TEXT NOT NULL, base_seq BIGINT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('preflight','running','paused','cancelled','review','committed')),
+  stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 5),
+  preflight JSONB NOT NULL, spend_cap_usd NUMERIC, spent_usd NUMERIC NOT NULL DEFAULT 0,
+  checkpoint INTEGER NOT NULL DEFAULT 0, actor_cursor TEXT NOT NULL DEFAULT '',
+  generation INTEGER NOT NULL DEFAULT 0, pause_reason TEXT, scorecard JSONB,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+  FOREIGN KEY (world_id,branch_id) REFERENCES rpe_v5.rpe_branch ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_jobs ON rpe_v5.rpe_ingestion_job
+  (world_id,((status='running') AND (preflight ? 'epoch')) DESC,created_at DESC,job_id DESC);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_charge (
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  request_id TEXT NOT NULL, reserved_usd NUMERIC NOT NULL, PRIMARY KEY(job_id,request_id)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_upload (
+  world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world ON DELETE CASCADE,
+  upload_id TEXT NOT NULL, part INTEGER NOT NULL, content TEXT NOT NULL,
+  PRIMARY KEY(world_id,upload_id,part)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_source (
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL, source_id TEXT NOT NULL, authority TEXT NOT NULL,
+  kind TEXT NOT NULL, passage TEXT NOT NULL, citation JSONB NOT NULL, converted JSONB NOT NULL,
+  PRIMARY KEY(job_id,ordinal)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_candidate (
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  candidate_id TEXT NOT NULL, ordinal BIGINT GENERATED ALWAYS AS IDENTITY,
+  category TEXT NOT NULL, kind TEXT NOT NULL, payload JSONB NOT NULL, citation JSONB NOT NULL,
+  authority TEXT NOT NULL, confidence DOUBLE PRECISION NOT NULL CHECK(confidence BETWEEN 0 AND 1),
+  causal_dependents_count INTEGER NOT NULL DEFAULT 0, conflict_severity TEXT NOT NULL DEFAULT 'none'
+    CHECK(conflict_severity IN ('none','soft','hard_contradiction','causal_break','protected_unknown_clash')),
+  conflict_score DOUBLE PRECISION NOT NULL DEFAULT 0, conflicts JSONB NOT NULL DEFAULT '[]',
+  subject_key TEXT, claim_value TEXT, actor_id TEXT,
+  decision TEXT NOT NULL DEFAULT 'pending' CHECK(decision IN ('pending','accept','edit','reject','keep_as_layer3_testimony')),
+  target_actor_id TEXT, PRIMARY KEY(job_id,candidate_id)
+);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_category ON rpe_v5.rpe_ingestion_candidate (job_id,category,ordinal);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_clean ON rpe_v5.rpe_ingestion_candidate (job_id,category,ordinal)
+  WHERE conflict_severity='none' OR decision<>'pending';
+CREATE INDEX IF NOT EXISTS rpe_ingestion_exceptions ON rpe_v5.rpe_ingestion_candidate (job_id,category,ordinal)
+  WHERE conflict_severity<>'none' AND decision='pending';
+CREATE INDEX IF NOT EXISTS rpe_ingestion_pair ON rpe_v5.rpe_ingestion_candidate (job_id,subject_key,ordinal) WHERE subject_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rpe_ingestion_kind ON rpe_v5.rpe_ingestion_candidate (job_id,kind,ordinal);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_scene ON rpe_v5.rpe_ingestion_candidate
+  (job_id,(payload->>'sourceSceneId'),ordinal) WHERE kind='scene';
+CREATE INDEX IF NOT EXISTS rpe_ingestion_order ON rpe_v5.rpe_ingestion_candidate (job_id,ordinal);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_person ON rpe_v5.rpe_ingestion_candidate (job_id,actor_id,kind,ordinal);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_tray (
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  category TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,
+  conflicts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(job_id,category)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_domain_pref (
+  world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world ON DELETE CASCADE, category TEXT NOT NULL,
+  review_depth TEXT NOT NULL CHECK(review_depth IN ('express','balanced','exhaustive')),
+  PRIMARY KEY(world_id,category)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_actor (
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  actor_id TEXT NOT NULL, name TEXT NOT NULL, citation JSONB NOT NULL, PRIMARY KEY(job_id,actor_id)
+);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_edge (
+  job_id TEXT NOT NULL, scene_id TEXT NOT NULL, actor_id TEXT NOT NULL, ordinal BIGINT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('firsthand','rumor')), source_actor_id TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL, spin TEXT NOT NULL, hops INTEGER NOT NULL,
+  PRIMARY KEY(job_id,scene_id,actor_id,mode,source_actor_id),
+  FOREIGN KEY(job_id,scene_id) REFERENCES rpe_v5.rpe_ingestion_candidate ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS rpe_ingestion_life ON rpe_v5.rpe_ingestion_edge (job_id,actor_id,ordinal DESC);
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_epoch_run (
+  run_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  job_id TEXT NOT NULL REFERENCES rpe_v5.rpe_ingestion_job ON DELETE CASCADE,
+  config JSONB NOT NULL, status TEXT NOT NULL CHECK(status IN ('running','paused','interrupted','completed')),
+  step INTEGER NOT NULL, head_seq BIGINT NOT NULL, clock_ms DOUBLE PRECISION NOT NULL,
+  state JSONB NOT NULL, interrupt JSONB, updated_at BIGINT NOT NULL,
+  FOREIGN KEY(world_id,branch_id) REFERENCES rpe_v5.rpe_branch ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS rpe_epoch_branch ON rpe_v5.rpe_epoch_run (world_id,branch_id) WHERE status<>'completed';
 `;
 
 function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promise<T>) {
