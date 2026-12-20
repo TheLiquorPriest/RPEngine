@@ -50,9 +50,7 @@ export function parsePairing(address: string, seatId: string, registrationSecret
   return { worldId, branchId, seatId: seatId || undefined, registrationSecret: registrationSecret.trim(), studioBase: url.href };
 }
 
-export function createHudClient(base: string, send: Send = (url, options) => fetch(url, {
-  ...options, credentials: "omit", redirect: "error", cache: "no-store",
-}), initial?: Pairing): Companion {
+export function createHudClient(base: string, send: Send, initial?: Pairing): Companion {
   const endpoint = new URL("/api/v1/hud/", base).href;
   let scope = initial;
   let token: string | undefined;

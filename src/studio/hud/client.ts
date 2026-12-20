@@ -44,11 +44,20 @@ export function useMode() {
   return dark ? "dark" : "light";
 }
 
+// Spindle also runs over plain HTTP on a LAN. Set the UUID v4 version and variant here.
+function messageId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 export function spindleClient(ctx: SpindleContext) {
   const lifetime = new AbortController();
   function send<T>(action: string, content: object = {}) {
     return new Promise<T>((resolve, reject) => {
-      const id = crypto.randomUUID();
+      const id = messageId();
       const abort = () => { finish(); reject(Error("offline")); };
       const timer = setTimeout(abort, 30000);
       const finish = () => {
