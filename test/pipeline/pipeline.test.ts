@@ -142,6 +142,37 @@ test("A.1 keeps Channel 1 private and pure OOC is a ruling even with a contrary 
   expect(await f.sql`SELECT * FROM rpe_v5.rpe_chronicle_beat`).toHaveLength(0);
 });
 
+test("a missing attribute quote ends at the tag and keeps each speaker's UTF-16 range", () => {
+  const first = '<font color="#369>“Here.”</font>';
+  const reed = { start: 0, end: 7, speakerEntityId: "reed", speakerColor: "#369" };
+  expect(sanitizeProseAndExtractSpeakers(first, cast, false)).toEqual({ proseLiteral: "“Here.”", speakerSpans: [reed] });
+  const people = [...cast, { entityId: "jay", canonicalName: "Jay", speakerColor: "#abc" }];
+  const next = first + ' 🌊 <font color="#abc">Next</font> <voice speaker="Reed">Last</voice>';
+  expect(sanitizeProseAndExtractSpeakers(next, people)).toEqual({
+    proseLiteral: "“Here.” 🌊 Next Last",
+    speakerSpans: [reed, { start: 11, end: 15, speakerEntityId: "jay", speakerColor: "#abc" },
+      { ...reed, start: 16, end: 20 }],
+  });
+  expect(sanitizeProseAndExtractSpeakers('A<font color="#abc\nB<font\ncolor="#369">C</font>', people))
+    .toEqual({ proseLiteral: "A\nBC", speakerSpans: [{ ...reed, start: 3, end: 4 }] });
+});
+
+test("live prose rejects split tags and suppresses hidden subtrees through their close or EOF", () => {
+  for (const split of ["<scr<script>ipt>", "<<font>font>", "<ana<b></b>lysis>"]) {
+    expect(() => sanitizeProseAndExtractSpeakers(split, cast)).toThrow(new TypeError("Unsafe prose markup"));
+  }
+  for (const tag of ["thinking", "think", "internal", "analysis", "reasoning", "script", "style"]) {
+    const raw = `A<${tag} title="unfinished/><font color=#369>private</font></${tag}>B<${tag}>private`;
+    expect(sanitizeProseAndExtractSpeakers(raw, cast)).toEqual({ proseLiteral: "AB", speakerSpans: [] });
+  }
+});
+
+test("unmatched quotes leave later dialogue and explicit speaker ranges in order", () => {
+  const raw = 'Reed: "Say \\"yes\\"."\n<font color="#369">🌊</font>\n"Unfinished\nReed said, “Go.”';
+  const { proseLiteral, speakerSpans } = sanitizeProseAndExtractSpeakers(raw, cast, false);
+  expect(speakerSpans.map(s => proseLiteral.slice(s.start, s.end))).toEqual(['"Say \\"yes\\"."', "🌊", "“Go.”"]);
+});
+
 test("clean Markdown, semantic color offsets and four monotonic prompt zones with exact break", async () => {
   const clean = sanitizeProseAndExtractSpeakers('⚓ <thinking>test<internal>hidden</internal></thinking><font color="#369">“Here.”</font>',cast);
   expect(clean.proseLiteral).toBe("⚓ “Here.”");

@@ -698,9 +698,11 @@ test("Lumiverse prose, speakers, player actions and all swipes survive cutover a
           ('open','b1',0,0,'Start','["Start","The bell rings."]',1,1700000000,NULL),
           ('first-user','b1',1,1,'Old','["Old","I wave."]',1,1700000001,NULL),
           ('next-user','b1',2,1,'I wait.','[broken',0,1700000001,NULL),
-          ('msg','b1',3,0,'One','["One","<think>hidden</think><font color=#369>Two</font>","Three"]',
+          ('msg','b1',3,0,'One',json_array('One <font color="#369>🌊</font> away.',
+            '<think>hidden</think><font color=#369>Two</font>','Three<thinking'),
             0,1700000001,'[1700000001,1700000002,1700000003]'),
-          ('later','b1',4,0,'Last','["Before","Other","Last"]',2,1700000004,'[1700000004000,1700000005,1700000006]'),
+          ('later','b1',4,0,'Last',json_array('Before<script','Other <<font>font> <font color=#369>🌊</font> here.','Last<font color="#123'),
+            2,1700000004,'[1700000004000,1700000005,1700000006]'),
           ('solo','b2',0,0,'The sun rises.','[]',0,1699999999,NULL)`);
     }
     async function verify(label = "Night watch") {
@@ -712,10 +714,15 @@ test("Lumiverse prose, speakers, player actions and all swipes survive cutover a
       const turns = await sql`SELECT active_take_id,player_input_raw FROM rpe_v5.rpe_chronicle_turn
         WHERE branch_id='island:b1' ORDER BY turn_seq`;
       expect([...turns]).toEqual([{active_take_id:"first",player_input_raw:player},{active_take_id:"alt",player_input_raw:null}]);
-      const takes = await sql`SELECT take_id,provenance,prose_literal,place_id FROM rpe_v5.rpe_chronicle_take
+      const takes = await sql`SELECT take_id,provenance,prose_literal,speaker_spans,place_id FROM rpe_v5.rpe_chronicle_take
         JOIN rpe_v5.rpe_chronicle_beat USING(world_id,branch_id,turn_seq,take_id)
         WHERE part_name='reply' ORDER BY turn_seq,provenance->'swipeIndex'`;
-      expect(takes.map(t=>t.prose_literal)).toEqual(["One","Two","Three","Before","Other","Last"]);
+      expect(takes.map(t=>t.prose_literal)).toEqual(["One 🌊 away.","Two","Three","Before","Other ‹font> 🌊 here.","Last"]);
+      const sailor = {speakerEntityId:"sailor",speakerColor:"#369"};
+      expect(takes[0].speaker_spans).toEqual([{...sailor,start:4,end:6}]);
+      expect(takes[4].speaker_spans).toEqual([{...sailor,start:13,end:15}]);
+      for (const beat of await sql`SELECT prose_literal FROM rpe_v5.rpe_chronicle_beat`)
+        expect(beat.prose_literal).not.toMatch(/<\s*(?:\/\s*)?(?:font|thinking|internal|analysis|script)\b/i);
       expect(takes[1]).toMatchObject({take_id:"first",provenance:{authorIntent:intent,swipeIndex:1}});
       expect(takes[0].provenance).toMatchObject({source:"lumiverse_swipe",message:"msg",swipeIndex:0});
       expect(takes[3]).toMatchObject({take_id:"dated",place_id:"pier"});
@@ -732,6 +739,7 @@ test("Lumiverse prose, speakers, player actions and all swipes survive cutover a
     const digest = async (suffix="") => hash(await Bun.file(path+suffix).bytes());
     const before = await digest();
     const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,dataDir});
+    expect(report.status).toBe("completed");
     expect(report.errorMessage).toBeNull();
     expect(report.peakRssBytes).toBeLessThan(cap);
     await verify();

@@ -317,7 +317,7 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
         cast = await speakers(c,schema,rid,rid===c.reality ? pov : undefined);
         reality = rid;
       }
-      const {proseLiteral,speakerSpans} = sanitizeProseAndExtractSpeakers(raw,cast.people);
+      const {proseLiteral,speakerSpans} = sanitizeProseAndExtractSpeakers(raw,cast.people,true,{recoverMalformedMarkup:true});
       const spans = old?.speaker_spans?.length && old.prose_literal===proseLiteral ? old.speaker_spans : speakerSpans;
       await tx`INSERT INTO ${beats} (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,
           world_clock_ms,prose_literal,speaker_spans,receipt_ids)
