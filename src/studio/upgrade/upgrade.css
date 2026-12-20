@@ -1,0 +1,47 @@
+/* UX-SPEC §§2, 9.15 and 11. Keep the original and copied counts together at every width. */
+.upgrade-card {
+  gap: var(--space-4); padding: var(--space-6); margin-block: var(--space-4);
+  background: var(--bg-elevated); border-radius: var(--radius-lg); border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card); overflow-wrap: anywhere;
+}
+.upgrade-card h2 { font-size: var(--text-2xl); }
+.upgrade-reassurance {
+  font: var(--text-prose)/var(--leading-prose) var(--font-editorial);
+  border-inline-start: var(--space-1) solid var(--tone-pos); padding-inline-start: var(--space-3);
+}
+.upgrade-metrics {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1px;
+  background: var(--border-subtle); border-radius: var(--radius-md); overflow: hidden;
+}
+.upgrade-metrics > div { display: flex; flex-direction: column; justify-content: space-between;
+  gap: var(--space-1); padding: var(--space-3); background: var(--bg-surface); }
+.upgrade-metrics dd { font: 600 var(--text-xl)/1.2 var(--font-editorial); font-variant-numeric: tabular-nums; }
+.upgrade-tables { padding: 0; list-style: none; }
+.upgrade-tables li {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--border-subtle);
+}
+.upgrade-tables small { display: block; }
+.upgrade-card code { font: var(--text-sm)/var(--leading-ui) var(--font-mono); }
+.upgrade-options { border-top: 1px solid var(--border-subtle); padding-top: var(--space-5); }
+.upgrade-options > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: var(--space-4); }
+.upgrade-options section { background: var(--bg-surface); border-radius: var(--radius-md); padding: var(--space-4); }
+.upgrade-options label { cursor: pointer; flex-wrap: nowrap; }
+.upgrade-options input { flex: none; margin: 0; }
+.upgrade-card .studio-placeholder > div {
+  background: var(--bg-surface); height: var(--space-12); border-radius: var(--radius-md);
+  animation: upgrade-load 1.2s ease-in-out infinite alternate;
+}
+.upgrade-card .studio-placeholder > div:nth-child(2) { height: 7rem; }
+@keyframes upgrade-load { to { opacity: .5; } }
+@media (max-width: 1023px) {
+  .upgrade-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .upgrade-card { padding: var(--space-4); gap: var(--space-3); }
+  .upgrade-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .upgrade-card button { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .upgrade-card .studio-placeholder > div { animation: none; }
+}

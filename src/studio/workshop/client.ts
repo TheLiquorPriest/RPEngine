@@ -1,0 +1,138 @@
+// API-SPEC ch. 3, 7 and CORE-LOGIC-SPEC §9.1. The branch is fixed for a client's lifetime.
+import type { BlueprintGranularity, KeysetPageReply, RuleBindingPolicy } from "../../kernel/types";
+import type { Args, BlueprintAudience, DisplayValue, HostSlot, ViewSpecDocument } from "../../blueprints/viewspec";
+import type { ViewHost } from "../components";
+import { studioRequests } from "./http";
+
+export type ApprovalPolicy = "auto" | "preview_before_commit" | "owner_confirm";
+export interface BlueprintConfig {
+  granularity: BlueprintGranularity;
+  ruleBindingPolicy: RuleBindingPolicy;
+  approvalPolicy: Record<string, ApprovalPolicy>;
+}
+export interface BlueprintDraft {
+  blueprintId: string;
+  semver: string;
+  source: string;
+  viewSpecs: readonly ViewSpecDocument[];
+  description?: string;
+}
+export interface Blueprint extends BlueprintDraft, BlueprintConfig {
+  title: string;
+  summary: string;
+  mounted: boolean;
+  clauses: readonly string[];
+  hooks: readonly { id: string; label: string; paused: boolean }[];
+  verbs: readonly { verb: string; label: string; audience: BlueprintAudience; defaults?: Args }[];
+  bestiary: readonly { title: string; summary: string; traits: readonly { label: string; value: DisplayValue }[] }[];
+}
+export type ConfigChange = Partial<BlueprintConfig> & { hook?: { hookOrVerb: string; paused: boolean } };
+export interface BoundView {
+  blueprintId: string;
+  viewSpec: ViewSpecDocument;
+}
+export interface FrictionNote {
+  frictionId: string;
+  turnSeq: number;
+  summary: string;
+  blueprintId?: string | null;
+  detailsJsonb: { surface: string; needed: string; instead: string };
+  seededBlueprintDraftId?: string | null;
+}
+export interface FrictionSeed {
+  rule: Blueprint;
+  draft: BlueprintDraft;
+}
+export interface BlueprintValidation {
+  compiled: boolean;
+  errors: readonly string[];
+}
+export interface SandboxScenario {
+  ticks: number;
+  clockAdvanceMs: number;
+  invocations: readonly { tick: number; verb: string; args: Args }[];
+  draft?: BlueprintDraft;
+}
+export interface EntityDiff {
+  entityId: string;
+  label: string;
+  field: string;
+  before: DisplayValue;
+  after: DisplayValue;
+}
+export interface SandboxResult {
+  seed: string;
+  outcomes: readonly { tick: number; summary: string }[];
+  beforeAfterDiff: readonly EntityDiff[];
+}
+export interface VerbPreview {
+  beforeAfterDiff: readonly EntityDiff[];
+  wordedPreview: string;
+  estimatedCascadeCalls: number;
+}
+export interface ChangeReceipt {
+  receiptId: string;
+  headSeq: number;
+  realityId: string;
+  wordedSummary: string;
+}
+export interface EvolutionPreview {
+  blueprintId: string;
+  oldVersion: string;
+  newVersion: string;
+  headSeq: number;
+  realityId: string;
+  changes: readonly EntityDiff[];
+}
+export interface EvolutionCommit {
+  draft: BlueprintDraft;
+  oldVersion: string;
+  expectedHeadSeq: number;
+  realityId: string;
+  overrides: readonly { entityId: string; field: string; value: DisplayValue }[];
+}
+
+// The owning Studio shell supplies navigation, preview-only map and ledger interactions,
+// and its Workshop Architect conversation. No model instructions originate in Studio.
+export interface ForgeHost extends Pick<ViewHost, "openEntity" | "openReceipt" | "illustration" | "moveToken" | "page"> {
+  describeChange(rule: Blueprint, description: string): Promise<BlueprintDraft>;
+  openBlueprint(blueprintId: string): void;
+}
+export interface WorkshopForgeClient {
+  listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint>>;
+  updateConfig(bpId: string, change: ConfigChange): Promise<Blueprint>;
+  getViewSpecs(slot: HostSlot, cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<BoundView>>;
+  invokeVerb(bpId: string, verb: string, input: { args: Args; dryRun?: boolean; expectedHeadSeq?: number },
+    signal?: AbortSignal): Promise<VerbPreview | ChangeReceipt>;
+  validateBlueprint(draft: BlueprintDraft, signal?: AbortSignal): Promise<BlueprintValidation>;
+  runSandbox(bpId: string, scenario: SandboxScenario, signal?: AbortSignal): Promise<SandboxResult>;
+  previewEvolution(bpId: string, draft: BlueprintDraft, signal?: AbortSignal): Promise<EvolutionPreview>;
+  commitEvolution(bpId: string, change: EvolutionCommit): Promise<ChangeReceipt>;
+  undoReceipt(receipt: ChangeReceipt): Promise<{ receiptId: string; headSeq: number; realityId: string }>;
+  listFriction(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<FrictionNote>>;
+  seedFromFriction(frictionIds: readonly string[]): Promise<FrictionSeed>;
+}
+
+export function createHttpWorkshopClient(baseUrl: string, worldId: string, branchId: string): WorkshopForgeClient {
+  const http = studioRequests(baseUrl);
+  const id = encodeURIComponent;
+  const branch = "/worlds/" + id(worldId) + "/branches/" + id(branchId);
+  const blueprints = branch + "/blueprints";
+  const forge = branch + "/workshop/blueprints";
+  const page = (cursor?: string) => cursor ? "?cursor=" + id(cursor) : "";
+  return {
+    listBlueprints: (cursor, signal) => http.get(blueprints + page(cursor), signal),
+    updateConfig: (bpId, change) => http.write(blueprints + "/" + id(bpId) + "/config", change, undefined, "PATCH"),
+    getViewSpecs: (slot, cursor, signal) => http.get(branch + "/viewspecs/" + id(slot) + page(cursor), signal),
+    invokeVerb: (bpId, verb, input, signal) =>
+      http.write(blueprints + "/" + id(bpId) + "/verbs/" + id(verb) + "/invoke", input, signal),
+    validateBlueprint: (draft, signal) => http.write(forge + "/validate", draft, signal),
+    runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/sandbox-run", scenario, signal),
+    previewEvolution: (bpId, draft, signal) => http.write(forge + "/" + id(bpId) + "/evolve-preview", draft, signal),
+    commitEvolution: (bpId, change) => http.write(forge + "/" + id(bpId) + "/evolve-commit", change),
+    undoReceipt: ({ receiptId, headSeq, realityId }) => http.write(branch + "/receipts/" + id(receiptId) + "/undo",
+      { expectedHeadSeq: headSeq, realityId }),
+    listFriction: (cursor, signal) => http.get(branch + "/friction" + page(cursor), signal),
+    seedFromFriction: frictionIds => http.write(forge + "/seed-from-friction", { frictionIds }),
+  };
+}
