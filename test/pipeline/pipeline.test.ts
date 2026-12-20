@@ -1,21 +1,20 @@
 // CORE §§5.2, 6–7, API ch. 3 and RPH §§2–3. Real branch, multiplex and projected read paths.
 import { expect, test } from "bun:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createSession } from "@earendil-works/pi-durable";
-import { bindLineage, createChannel, initSessionLineage, MuxArtifactDocFamily, MuxArtifactPartDocFamily,
-  MuxSeatsDocToken, registerSeat } from "pi-multiplex";
-import { openPostgresStorage, parseYaml } from "rp-harness";
-import { openV5TestDb } from "../helpers/pg-v5";
+import { MuxArtifactDocFamily, MuxArtifactPartDocFamily, MuxSeatsDocToken } from "pi-multiplex";
+import { parseYaml } from "rp-harness";
+import { branch, start, cast, narrator, fixture, mind, self, proposal, wiki, write, entity } from "./fixture";
 import { KernelSupervisor } from "../../src/supervisor";
 import { RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES } from "../guidance/rpe-v5-tools";
-import { getTier3Self, upsertTier3Self, upsertTier1Slot } from "../../src/minds/tiers";
-import { proposeTier3Growth, raiseCastObjection } from "../../src/minds/growth";
-import { commitKernelMutation, type EntityState } from "../../src/kernel/cow";
+import { getTier3Self, upsertTier3Self, upsertTier1Slot, recordTier2Memory, applyMemoryDecay, warpTier2Memory } from "../../src/minds/tiers";
+import { proposeTier3Growth, raiseCastObjection, resolveCastObjection } from "../../src/minds/growth";
+import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/minds/membrane";
+import { commitKernelMutation, createBranch, createRehearsalFork, undoKernelReceipt } from "../../src/kernel/cow";
+import { bindMediaAsset } from "../../src/kernel/media";
 import { upsertWikiArticle } from "../../src/wiki/compiler";
 import { receipt } from "../../src/pipeline/phase-a/store";
 import type { SeatRole, TurnSituation } from "../../src/kernel/types";
 import { runPhaseA0Barrier, runPhaseA1Turn, drainSettlement, recoverPhaseA1Turn,
-  type TurnInput, type TurnHost, type Beat } from "../../src/pipeline/phase-a";
+  type TurnInput, type TurnHost } from "../../src/pipeline/phase-a";
 import { runPhaseB1Settlement } from "../../src/pipeline/phase-b1";
 import { runPhaseB2Consolidation } from "../../src/pipeline/phase-b2";
 import { parseFiveChannelInput, inputForSeat, sanitizeProseAndExtractSpeakers } from "../../src/pipeline/prose";
@@ -23,46 +22,8 @@ import { compileSeatPrompt, type SeatPrompt } from "../../src/pipeline/zones";
 import { runAcpPersonaIsolationProbe, assertAcpSeatAllowed, assertSeatRoomAllowed,
   assertSeatToolAllowed, assertSeatLayerAllowed, SEAT_EPISTEMIC_MATRIX } from "../../src/pipeline/seats";
 import { dispatchTurnSituation, registerPipelineReads, readChronicleWindow, readTurnForensics, compareTakes, selectTake,
-  starTake, pruneUnstarredTakes, reviseTurn, swipeTurn, runUnplayedCatchup, deleteTurnFromSeq,
+  starTake, pruneUnstarredTakes, reviseTurn, editTurnProse, swipeTurn, runUnplayedCatchup, deleteTurnFromSeq,
   recoverTurn, recordInterruptedTurn, type SituationAction } from "../../src/pipeline/situations";
-
-const branch = { worldId: "isles", branchId: "east" };
-const start = { ...branch, expectedHeadSeq: 0 };
-const narrator = (prose: string, partName = "dock"): Beat => ({ prose, partName, authorSeatId: "narrator", placeId: "pier" });
-const cast = [{ canonicalName: "Reed", entityId: "reed", speakerColor: "#369" }];
-async function fixture() {
-  const db = await openV5TestDb();
-  const { sql } = db;
-  try {
-    await sql`INSERT INTO rpe_v5.rpe_world(world_id,title,forged_sovereignty,default_sovereignty,created_at,updated_at)
-      VALUES('isles','Isles','{}','{}',1,1)`;
-    await sql`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,lineage_path,disposition,label,sovereignty_profile,rph_session_id,created_at,updated_at)
-      VALUES('isles','east','east','live','East','{"master":0.5}','room',1,1)`;
-    await sql`INSERT INTO rpe_v5.rpe_reality(world_id,branch_id,reality_id,label,source_kind,source_world_id,clock_epoch_ms)
-      VALUES('isles','east','r1','Here','world_revision','isles',1000)`;
-    const storage = await openPostgresStorage(sql, "room");
-    const session = createSession(storage);
-    await session.commit(async tx => {
-      await initSessionLineage(tx, { sessionId: "room" });
-      const members = ["author", "keeper", "clerk", "narrator"];
-      for (const id of members) await registerSeat(tx, { id, name: id, kind: "pi_agent" });
-      await createChannel(tx, { id: "company", archetype: "backstage", members });
-    }, BACKGROUND_CONTEXT);
-    const host: TurnHost = {
-      session, context: BACKGROUND_CONTEXT, author: "author", keeper: "keeper", clerk: "clerk", company: "company",
-      multiplex: { id: "room", async bind(tx, ctx) { await bindLineage(tx, storage, ctx); } },
-      async canonCheck(plan) {
-        const [lock] = await sql`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE world_id=${plan.worldId}
-          AND status='locked' AND subject=${plan.prefix ?? ""} LIMIT 1`;
-        return lock ? "LOCKED_UNKNOWN" : "clear";
-      },
-      play: plan => [narrator(`At ${plan.endClock}, the bell rang.`)],
-    };
-    return { sql, host, session, async [Symbol.asyncDispose]() {
-      try { await session.close(BACKGROUND_CONTEXT); } finally { await db.close(); }
-    } };
-  } catch (error) { await db.close(); throw error; }
-}
 
 test("production releases edited parts before later play, records media and friction, settles ticks and indexes beats", async () => {
   await using f = await fixture();
@@ -575,18 +536,6 @@ test("every shipped seat grants exactly its own tools from the canonical 34", as
   expect(found.size).toBe(16);
 });
 
-const mind = { ...branch, actorId:"reed", callerRole:"Keeper" as const };
-const self = { voiceFingerprint:"quiet",coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],originLensIds:[],
-  standingGraph:{ jay:{ targetEntityId:"jay", trust:0.5, affection:0, leverage:"a debt", summary:"uneasy", updatedAtTurnSeq:0 } } };
-const proposal = { ...mind,turnSeq:1,justification:"The crossing",supportingMemoryIds:[] };
-const wiki = { ...branch,realityId:"r1",principal:{ authenticated:true, principalKind:"owner" as const,
-  allowedPostures:[], veilPolicy:"open" as const } };
-function entity(entityId: string, kind: EntityState["kind"], physicalParent?: EntityState["physicalParent"]): EntityState {
-  return { entityId,kind,canonicalName:entityId,aliases:[],standing:"provisional",aliveOrIntact:true,createdAtTurnSeq:1,
-    pronouns:{ subj:"they",obj:"them",poss:"their",refl:"themself" },...(physicalParent && { physicalParent }) };
-}
-const write = { ...branch,actorSeat:"GM",opKind:"place" };
-
 test("Growth delegates all three pillar shapes and the edited decision to Minds",async () => {
   await using f = await fixture();
   const { sql,host } = f;
@@ -706,3 +655,141 @@ test("deleting a turn restores private state, Wiki twins and the complete parent
   expect((await sql`SELECT place_id FROM rpe_v5.rpe_kernel_head_ptr WHERE branch_id='east'
     AND entity_id IN ('reed','bag','pin','gem') LIMIT 4`).map(r=>r.place_id)).toEqual(["pier","pier","pier","pier"]);
 });
+
+test("turn pictures follow the binding revision, seat grants and undo on parent and child", async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  const { takeId } = await runPhaseA1Turn(sql,start,host);
+  await sql`INSERT INTO rpe_v5.rpe_media_asset VALUES('abc','image/png',1,1,1,NULL,'abc',1)`;
+  const pictures = async (branchId:string,viewerSeatId?:string,veilOpen=false) =>
+    (await readChronicleWindow(sql,{ ...branch,branchId,viewerSeatId,veilOpen })).items[0].turnPictures;
+  for (const [branchId,head] of [["east",1],["west",4]] as const) {
+    const key = { ...write,branchId };
+    await commitKernelMutation(sql,{ ...key,expectedHeadSeq:head,entities:[entity(branchId,"place")] });
+    await upsertWikiArticle(sql,{ ...wiki,branchId },{ slug:branchId,title:branchId,markdownTemplate:"Salt.",expectedHeadSeq:head+1 });
+    const binding = { mediaSha256:"abc",targetKind:"turn_picture" as const,targetId:takeId,pictureLedgerState:"kept" as const };
+    const change = await bindMediaAsset(sql,{ ...key,expectedHeadSeq:head+2,binding:{ ...binding,
+      membraneVisibility:{ allowSeatIds:["reed","jay"],denySeatIds:["jay"] } } });
+    const count = branchId==="east" ? 1 : 2;
+    expect(await pictures(branchId,"reed")).toEqual(Array(count).fill({ mediaSha256:"abc",state:"kept" }));
+    expect(await pictures(branchId,undefined,true)).toHaveLength(count);
+    expect(await pictures(branchId,"jay",true)).toEqual([]);
+    expect(await pictures(branchId,"fin")).toEqual([]);
+    if (branchId==="east") await createBranch(sql,{ worldId:branch.worldId,parentBranchId:branchId,
+      branchId:"west",label:"West",rphSessionId:"west" });
+    const undo = await undoKernelReceipt(sql,{ ...key,receiptId:change.receiptId,expectedHeadSeq:change.headSeq });
+    expect(await pictures(branchId,"reed")).toHaveLength(count-1);
+    await bindMediaAsset(sql,{ ...key,expectedHeadSeq:undo.headSeq,binding:{ ...binding,
+      membraneVisibility:{ public:true,denySeatIds:["jay"] } } });
+    expect(await pictures(branchId,"jay")).toEqual([]);
+    expect(await pictures(branchId,"fin")).toHaveLength(1);
+  }
+});
+
+test("deleting turn two restores the first preimages of hearing, decay, warp and objection resolution",async () => {
+  await using f = await fixture();
+  const { sql,host } = f;
+  await runPhaseA1Turn(sql,start,{ ...host,play:()=>[{ ...narrator("Ring."),
+    witnesses:[{ actorId:"reed",clarity:"clear",perceivedText:"Ring." }] }] });
+  const waiting = await listPendingSensoryReceipts(sql,mind);
+  expect(waiting).toHaveLength(1);
+  const { objectionId } = await raiseCastObjection(sql,{ ...mind,turnSeq:1,beatIndex:0,reason:"Too far" });
+  const original = await recordTier2Memory(sql,{ ...mind,turnSeq:1,worldClockMs:1000,subjectiveText:"Fog.",
+    emotionalCharge:0.2,retention:"ephemeral",provenance:{ sourceReceiptIds:[],syntheticOrigin:"inference",
+      agendaLens:"Watch",epistemicChain:{ mode:"inferred",hops:0 },fidelityState:"vivid",confidence:"suspects" } });
+  await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:1 },host);
+  const next = { ...branch,expectedHeadSeq:2 };
+  expect((await runPhaseA0Barrier(sql,{ ...next,actorIds:["reed"] })).sensory).toBe(1);
+  expect(await applyMemoryDecay(sql,{ ...mind,turnSeq:2,settleAfterTurns:1,fadeAfterTurns:3 })).toBe(1);
+  await warpTier2Memory(sql,{ ...mind,turnSeq:2,memoryId:original.memoryId,subjectiveText:"Smoke.",driftReason:"Fear" });
+  await resolveCastObjection(sql,{ ...mind,callerRole:"Author",turnSeq:2,objectionId,disposition:"kept" });
+  const state = async () => await sql`SELECT m.subjective_text,m.emotional_charge,m.retention,m.provenance,
+      i.encoding_state,o.disposition FROM rpe_v5.rpe_cast_tier2_memory m
+      JOIN rpe_v5.rpe_cast_sensory_inbox i USING(branch_id,actor_id)
+      JOIN rpe_v5.rpe_cast_objection o USING(branch_id,actor_id) WHERE m.branch_id='east' ORDER BY m.turn_seq LIMIT 3`;
+  const changed = await state();
+  expect(changed).toHaveLength(2);
+  expect(changed[0]).toMatchObject({ subjective_text:"Smoke.",encoding_state:"consolidated",disposition:"kept" });
+  await deleteTurnFromSeq(sql,{ ...next,turnSeq:2 });
+  expect([...await state()]).toEqual([{ subjective_text:original.subjectiveText,provenance:original.provenance,
+    emotional_charge:original.emotionalCharge,retention:original.retention,encoding_state:"heard_waiting",disposition:"pending" }]);
+  expect(await listPendingSensoryReceipts(sql,mind)).toEqual(waiting);
+});
+
+for (const [kind,fork] of [["fork",createBranch],["Shower Rehearsal",createRehearsalFork]] as const) {
+  test(kind+" inherits the cast, adjacent promises, hearing and evidence, and isolates each edit",async () => {
+    await using f = await fixture();
+    const { sql,host } = f;
+    await upsertTier3Self(sql,{ ...mind,self,turnSeq:0,understudyMode:"spirit" });
+    await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','east','gate',0,'r1','inn','r1','pier',NULL,true,'{}',NULL,false)`;
+    const first = await runPhaseA1Turn(sql,{ ...start,
+      promises:[{ placeId:"pier",entityIds:[],summary:"Rain",delivery:{ wet:true } }],
+      friction:[{ actor:"author",surface:"sky",needed:"rain",instead:"wind" }] },
+    { ...host,play:()=>[narrator("A","a"),{ ...narrator("B","b"),
+      witnesses:[{ actorId:"reed",clarity:"clear",perceivedText:"B" }] }] });
+    await commitKernelMutation(sql,{ ...write,expectedHeadSeq:1,entities:[entity("pier","place")] });
+    await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:2 },host);
+    const parent = await readTurnForensics(sql,first);
+    const original = await readChronicleWindow(sql,branch);
+    const hearing = await listPendingSensoryReceipts(sql,mind);
+    expect(hearing).toHaveLength(1);
+    for (const branchId of ["revise","swipe","edit","join"]) {
+      const ref = { ...branch,branchId,turnSeq:1,expectedHeadSeq:2 };
+      await fork(sql,{ worldId:branch.worldId,branchId,parentBranchId:branch.branchId,label:branchId,
+        rphSessionId:branchId,forkTurnSeq:2 });
+      const child = await f.openHost(branchId);
+      expect(await readTurnForensics(sql,ref)).toEqual(parent);
+      await expect(readTurnForensics(sql,{ ...ref,turnSeq:2 })).rejects.toThrow("not_found");
+      expect((await readChronicleWindow(sql,ref)).items).toEqual([original.items[1]]);
+      if (branchId==="revise") {
+        const action = { situation:"impersonate" as const,input:{ ...ref,actorId:"reed",intent:"Go" },
+          understudy:async (mode:string,intent:string)=>[mode,intent].join(" ") };
+        await expect(dispatchTurnSituation(sql,host,action)).rejects.toThrow("not_found");
+        expect(await dispatchTurnSituation(sql,child,action)).toMatchObject({ playedBy:"understudy",prose:"spirit Go" });
+        await enqueueSensoryReceipt(sql,{ branchId,actorId:"jay",turnSeq:1,beatIndex:0,realityId:"r1",
+          perceivedText:"Waves",clarity:"clear" });
+        const scope = { ...ref,placeIds:["inn"],actorIds:["jay"] };
+        const barrier = await runPhaseA0Barrier(sql,scope,branchId);
+        expect(barrier).toMatchObject({ sensory:2,promises:1 });
+        expect(await runPhaseA0Barrier(sql,scope,branchId)).toMatchObject({ sensory:0,promises:0 });
+        expect(await listPendingSensoryReceipts(sql,{ ...mind,branchId })).toEqual([]);
+        expect([...await sql`SELECT actor_id,world_clock_ms FROM rpe_v5.rpe_cast_tier2_memory
+          WHERE branch_id=${branchId} ORDER BY actor_id LIMIT 3`]).toMatchObject([
+          { actor_id:"jay",world_clock_ms:barrier.head.clock },{ actor_id:"reed" }]);
+        const { receipts } = await readTurnForensics(sql,ref);
+        const delivered = receipts.find((r:{ op_kind:string })=>r.op_kind==="promise_delivery");
+        expect(receipts).toContainEqual(expect.objectContaining({ op_kind:"promise",superseded_by_receipt_id:delivered.receipt_id }));
+        await reviseTurn(sql,{ ...ref,fromBeatIndex:1,replacement:[narrator("X")] });
+      } else if (branchId==="swipe") {
+        await swipeTurn(sql,{ ...ref,mode:"another_telling",play:async plan=>{
+          expect(await plan.readAttempt(first.takeId)).toHaveLength(2);
+          return { beats:[narrator("X")] };
+        } });
+        expect((await runPhaseA0Barrier(sql,{ ...ref,actorIds:["reed"] })).sensory).toBe(0);
+      } else if (branchId==="edit") {
+        await editTurnProse(sql,{ ...ref,editedProse:"X",fromBeatIndex:0 });
+      } else {
+        const result = await dispatchTurnSituation(sql,child,{ situation:"continue",input:ref,narrate:async ()=>narrator("X") });
+        if (!result || typeof result!=="object" || !("settlement" in result)) throw Error("missing settlement");
+        expect(await result.settlement).toMatchObject({ status:"settled" });
+      }
+      const [turn] = (await readChronicleWindow(sql,ref)).items;
+      expect(turn.beats.map(b=>b.proseLiteral)).toEqual(branchId==="revise" ? ["A","X"] :
+        branchId==="swipe" ? ["X"] : branchId==="edit" ? ["X","B"] : ["A","B","X"]);
+      expect((await readTurnForensics(sql,ref)).takeId).toBe(turn.activeTakeId);
+      expect(turn.takeCount).toBe(branchId==="join" ? 1 : 2);
+      expect(await readTurnForensics(sql,first)).toEqual(parent);
+      expect(await readChronicleWindow(sql,branch)).toEqual(original);
+      expect(await listPendingSensoryReceipts(sql,mind)).toEqual(hearing);
+      expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_tier2_memory WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
+    }
+    // The parent's later claim and delivery cannot close an earlier cut.
+    expect(await runPhaseA0Barrier(sql,{ ...branch,expectedHeadSeq:3,placeIds:["inn"] })).toMatchObject({ sensory:1,promises:1 });
+    const cut = { ...branch,branchId:"early",turnSeq:1,expectedHeadSeq:2 };
+    await fork(sql,{ ...cut,parentBranchId:"east",label:"Early",rphSessionId:"early",forkTurnSeq:2 });
+    expect(await readTurnForensics(sql,cut)).toEqual(parent);
+    await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','early','gate',2,'r1','inn','r1','pier',NULL,true,'{}',NULL,true)`;
+    expect(await runPhaseA0Barrier(sql,{ ...cut,placeIds:["inn"] })).toMatchObject({ sensory:0,promises:0 });
+    expect(await runPhaseA0Barrier(sql,{ ...cut,placeIds:["pier"] })).toMatchObject({ sensory:1,promises:1 });
+  });
+}

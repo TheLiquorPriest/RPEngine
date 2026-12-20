@@ -1,7 +1,7 @@
 // CORE §§6.1, 8.2 and 9.1. SQL-only post-release settlement, including restart drain at A.0.
 import type { Sql, TransactionSql } from "postgres";
 import { projectTurnToWikiPhaseB1 } from "../../wiki/compiler";
-import { json, lockBranch, problem, receipt, takeAt, type BranchHead, type Schedule, type TakeRef, type TurnRef } from "../phase-a/store";
+import { json, localizeTurn, lockBranch, problem, receipt, takeAt, type BranchHead, type Schedule, type TakeRef, type TurnRef } from "../phase-a/store";
 
 async function tick(tx: TransactionSql, ref: TakeRef, realityId: string, clock: number, job: Schedule) {
   const id = crypto.randomUUID();
@@ -33,6 +33,7 @@ export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: Branc
   const stage = "post_release_b1" as const;
   if (take.phase_b1_status === "settled") return { stage, status: "settled" as const, ticks: 0, articles: 0 };
   if (head.lastTurnSeq !== ref.turnSeq) throw problem("head_seq_conflict", 409);
+  await localizeTurn(tx,ref,take);
   const target = { ...ref, takeId: take.take_id };
   const { realityId, endClock, schedules = [], changedEntities = [] } = take.provenance;
   try {

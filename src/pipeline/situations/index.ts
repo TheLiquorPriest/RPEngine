@@ -3,9 +3,10 @@ import type { Sql } from "postgres";
 import { compile, int, obj, str } from "@earendil-works/pi-schema";
 import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
+import { selfRow } from "../../minds/tiers";
 import { drainSettlement, runPhaseA1Turn, type TurnInput, type TurnHost } from "../phase-a";
 import { stageSettlement } from "../phase-a/draft";
-import { beatSlice, json, lockBranch, problem, setClock, storeBeat, takeAt,
+import { beatSlice, json, localizeTurn, lockBranch, problem, setClock, storeBeat, takeAt,
   type Beat, type BranchRef, type Data, type TurnRef } from "../phase-a/store";
 import { runPhaseB1Settlement } from "../phase-b1";
 import { runPhaseB2Consolidation, type ConsolidationHooks } from "../phase-b2";
@@ -62,6 +63,8 @@ async function joinReply(sql: Sql, host: TurnHost, action: Extract<Editorial,{ s
     const head = await lockBranch(tx,input,input.expectedHeadSeq);
     if (head.lastTurnSeq !== turnSeq || head.lastTurnRevision !== (old.provenance.revision ?? 0) ||
       head.lastTurnActiveTake !== ref.takeId || head.sessionId !== host.multiplex.id) throw problem("head_seq_conflict",409);
+    if (head.lastTurnBranchId !== old.branch_id) throw problem("head_seq_conflict",409);
+    await localizeTurn(tx,input,old);
     const clock = head.clock + (input.advanceMs ?? 0) * head.rate;
     await storeBeat(tx,ref,{ ...beat, prose: clean.proseLiteral },index,clock,head.realityId,clean.speakerSpans,"joined");
     await setClock(tx,ref,head.realityId,clock);
@@ -191,12 +194,14 @@ export async function dispatchTurnSituation(sql: Sql, host: TurnHost, action: Si
     case "growth": return growth(sql,action.input);
     case "impersonate": {
       const { actorId, intent, branchId, worldId } = action.input;
-      const [row] = await sql`SELECT s.understudy_mode AS mode FROM rpe_v5.rpe_cast_tier3_self s
-        JOIN rpe_v5.rpe_branch b USING(branch_id) WHERE b.world_id=${worldId} AND b.branch_id=${branchId}
-          AND b.rph_session_id=${host.multiplex.id} AND s.actor_id=${actorId} LIMIT 1`;
+      const [bound] = await sql`SELECT 1 FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}
+        AND rph_session_id=${host.multiplex.id} AND disposition IN ('live','rehearsal') LIMIT 1`;
+      if (!bound) throw problem("not_found",404);
+      const row = await selfRow(sql,{ worldId,branchId,actorId });
       if (!row) throw problem("not_found",404);
-      if (row.mode === "off" || row.mode === "mind") return { parked: true, actorId };
-      return { playedBy: "understudy", actorId, prose: await action.understudy(row.mode,intent) };
+      const mode = row.understudyMode;
+      if (mode === "off" || mode === "mind") return { parked: true, actorId };
+      return { playedBy: "understudy", actorId, prose: await action.understudy(mode,intent) };
     }
   }
 }

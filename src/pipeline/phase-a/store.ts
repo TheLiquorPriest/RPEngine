@@ -2,6 +2,7 @@
 import type { Sql, TransactionSql, Fragment } from "postgres";
 import { branch, realityAt, scopeAt } from "../../kernel/cow/read";
 import type { BeatExecutionMode, TurnWorkflowKind } from "../../kernel/types";
+import { lineage } from "../../minds/tiers/access";
 import type { SpeakerSpan } from "../prose";
 
 export interface BranchRef { worldId: string; branchId: string }
@@ -24,7 +25,7 @@ export function json(tx: DB, value: unknown) {
 export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHeadSeq?: number) {
   const { worldId, branchId } = ref;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${worldId + ":" + branchId}))`;
-  const [head] = await tx<BranchHead[]>`
+  const [head] = await tx<BranchHead[]>`WITH ${lineage(tx,ref)}
     SELECT b.head_seq::float8 AS "headSeq", b.active_reality_id AS "realityId", b.rph_session_id AS "sessionId",
       b.story_source_mode AS "storySource", r.clock_epoch_ms AS clock, r.clock_rate_ratio AS rate,
       coalesce(t.turn_seq,0)::float8 AS "lastTurnSeq",t.branch_id AS "lastTurnBranchId",
@@ -32,18 +33,13 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
       coalesce((k.provenance->>'revision')::int,0) AS "lastTurnRevision"
     FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_reality r
       ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
-    LEFT JOIN rpe_v5.rpe_branch_snapshot snapshot ON snapshot.snapshot_id=b.base_snapshot_id
     LEFT JOIN LATERAL (
-      SELECT latest.* FROM jsonb_array_elements(coalesce(snapshot.payload_jsonb->'slices','[]') || b.ancestry ||
-        jsonb_build_object('branchId',b.branch_id,'maxSeq',b.head_seq)) WITH ORDINALITY p(slice,ord)
+      SELECT latest.* FROM lineage l
       CROSS JOIN LATERAL (
         SELECT c.branch_id,c.turn_seq,c.active_take_id,c.phase_b1_status FROM rpe_v5.rpe_chronicle_turn c
-        WHERE c.world_id=b.world_id AND c.branch_id=slice->>'branchId' AND c.turn_seq<=(slice->>'maxSeq')::bigint
-          AND (c.branch_id=b.branch_id OR EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take v
-            WHERE v.world_id=c.world_id AND v.branch_id=c.branch_id AND v.turn_seq=c.turn_seq AND v.take_id=c.active_take_id
-              AND coalesce((v.provenance->>'stateSeq')::bigint,v.turn_seq)<=(slice->>'maxSeq')::bigint))
-        ORDER BY turn_seq DESC LIMIT 1
-      ) latest ORDER BY latest.turn_seq DESC,ord DESC LIMIT 1
+        WHERE ${visibleTurn(tx)}
+        ORDER BY c.turn_seq DESC LIMIT 1
+      ) latest ORDER BY latest.turn_seq DESC,l.hop DESC LIMIT 1
     ) t ON true
     LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=b.world_id AND k.branch_id=t.branch_id
       AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
@@ -95,34 +91,120 @@ export interface TakeState {
   feedback?: string[];
 }
 export interface Take {
+  branch_id: string; cap: string;
   take_id: string; active_take_id: string; workflow_kind: TurnWorkflowKind; provenance: TakeState;
   prng_seed: string; pre_release_watermark_seq: string | null; regeneration_feedback: string | null;
   phase_b1_status: string; phase_b2_status: string;
 }
+// Literary turns and world revisions advance independently. A parent's next
+// turn can have a low literary number even though it happened after the fork.
+export function visibleTurn(sql: DB) {
+  return sql`c.world_id=l.wid AND c.branch_id=l.bid AND c.turn_seq<=l.cap AND EXISTS (
+    SELECT 1 FROM rpe_v5.rpe_chronicle_take v WHERE v.world_id=c.world_id AND v.branch_id=c.branch_id
+      AND v.turn_seq=c.turn_seq AND v.take_id=c.active_take_id
+      AND coalesce((v.provenance->>'stateSeq')::bigint,v.turn_seq)<=l.cap LIMIT 1)`;
+}
+
+export function turnAt(sql: DB, ref: TurnRef) {
+  return sql`${lineage(sql,ref)}, chosen AS (
+    SELECT c.*,l.cap FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
+    WHERE c.turn_seq=${ref.turnSeq} ORDER BY l.hop DESC LIMIT 1
+  )`;
+}
+
+// A promise remains on its original turn. Its fulfillment can happen on a
+// descendant, or on the parent after this branch's cut. Resolve that pointer
+// identically for the barrier and the forensic view (receipt r, slice l).
+export function promiseSuccessor(sql: DB, ref: BranchRef) {
+  return sql`CASE WHEN r.branch_id=${ref.branchId} THEN r.superseded_by_receipt_id ELSE (
+    SELECT done.receipt_id FROM lineage d JOIN rpe_v5.rpe_kernel_receipt done
+      ON done.world_id=d.wid AND done.branch_id=d.bid AND done.turn_seq=r.turn_seq
+    WHERE d.hop>=l.hop AND (done.receipt_id=r.superseded_by_receipt_id OR
+      (done.op_kind='promise_delivery' AND done.before_slice->>'promiseReceiptId'=r.receipt_id::text))
+      AND coalesce((done.before_slice->>'stateSeq')::bigint,done.turn_seq)<=d.cap
+    ORDER BY d.hop DESC,done.receipt_id LIMIT 1
+  ) END`;
+}
+
 export async function takeAt(sql: DB, ref: TurnRef, takeId?: string) {
-  const [take] = await sql<Take[]>`SELECT k.take_id,t.active_take_id,t.workflow_kind,k.provenance,k.prng_seed::text,
+  const [take] = await sql<Take[]>`WITH ${turnAt(sql,ref)}
+    SELECT t.branch_id,t.cap,k.take_id,t.active_take_id,t.workflow_kind,k.provenance,k.prng_seed::text,
       k.pre_release_watermark_seq,k.regeneration_feedback,t.phase_b1_status,t.phase_b2_status
-    FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k USING (world_id,branch_id,turn_seq)
-    WHERE t.world_id=${ref.worldId} AND t.branch_id=${ref.branchId} AND t.turn_seq=${ref.turnSeq}
-      AND k.take_id=coalesce(${takeId ?? null},t.active_take_id) LIMIT 1`;
+    FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING (world_id,branch_id,turn_seq)
+    WHERE k.take_id=coalesce(${takeId ?? null},t.active_take_id)
+      AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap LIMIT 1`;
   if (!take) throw problem("not_found", 404);
   return take;
 }
 
+// Called only inside the child's locked write, after rechecking the take.
+// Preserve every attempt and its sparse prefix links. Evidence UUIDs continue
+// to name the original immutable receipts, never copies owned by the child.
+export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take) {
+  const { worldId, branchId, turnSeq } = ref;
+  if (take.branch_id === branchId) return;
+  const source = tx`world_id=${worldId} AND branch_id=${take.branch_id} AND turn_seq=${turnSeq}`;
+  const copied = await tx`INSERT INTO rpe_v5.rpe_chronicle_turn
+    (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
+      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at)
+    SELECT world_id,${branchId},turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
+      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at
+    FROM rpe_v5.rpe_chronicle_turn t WHERE ${source} AND active_take_id=${take.active_take_id}
+      AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE ${source} AND k.take_id=t.active_take_id
+        AND coalesce((k.provenance->>'revision')::int,0)=${take.provenance.revision ?? 0} LIMIT 1 FOR SHARE)
+    LIMIT 1 FOR SHARE`;
+  if (!copied.count) throw problem("head_seq_conflict",409);
+  let after: string | null = null;
+  for (;;) {
+    const [page]: { take_id: string; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_take
+      (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_release_watermark_seq,
+        prng_seed,provenance,created_at)
+      SELECT world_id,${branchId},turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_release_watermark_seq,
+        prng_seed,provenance,created_at FROM rpe_v5.rpe_chronicle_take WHERE ${source}
+        AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=${take.cap}
+        AND (${after}::text IS NULL OR take_id>${after}) ORDER BY take_id LIMIT 200 RETURNING take_id)
+      SELECT take_id,count(*) OVER()::int AS size FROM copied ORDER BY take_id DESC LIMIT 1`;
+    if (!page || page.size < 200) break;
+    after = page.take_id;
+  }
+  let last: { take_id: string; beat_index: number } | undefined;
+  for (;;) {
+    const [page]: { take_id: string; beat_index: number; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_beat
+      (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,prose_literal,
+        speaker_spans,receipt_ids)
+      SELECT world_id,${branchId},turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,prose_literal,
+        speaker_spans,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
+        AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=b.world_id AND k.branch_id=${branchId}
+          AND k.turn_seq=b.turn_seq AND k.take_id=b.take_id LIMIT 1)
+        ${last ? tx`AND (take_id,beat_index)>(${last.take_id},${last.beat_index})` : tx``}
+      ORDER BY take_id,beat_index LIMIT 200 RETURNING take_id,beat_index)
+      SELECT take_id,beat_index,count(*) OVER()::int AS size FROM copied ORDER BY take_id DESC,beat_index DESC LIMIT 1`;
+    if (!page || page.size < 200) break;
+    last = page;
+  }
+}
+
+export function beatSlice(sql: DB, ref: BranchRef, turn: number, take: string) {
+  const source = sql`(WITH ${turnAt(sql,{ ...ref,turnSeq:turn })} SELECT t.branch_id FROM chosen t
+    JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
+    WHERE k.take_id=${take} AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap LIMIT 1)`;
+  return storedBeats(sql,{ worldId:ref.worldId,branchId:source },turn,take);
+}
+
 // A fork stores one exclusive boundary. Descending bounds avoid revisiting any
 // inherited beat. The same SQL resolves the active view, indexing and comparison.
-export function beatSlice(sql: DB, ref: { worldId: string; branchId: string | Fragment }, turn: number | Fragment,
+export function storedBeats(sql: DB, ref: { worldId: string; branchId: string | Fragment }, turn: number | Fragment,
   take: string | Fragment) {
   return sql`WITH RECURSIVE parts AS (
-    SELECT k.take_id, k.provenance->'prefix' AS base, 2147483647 AS stop
+    SELECT k.branch_id,k.take_id,k.provenance->'prefix' AS base,2147483647 AS stop
     FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=${ref.worldId} AND k.branch_id=${ref.branchId}
       AND k.turn_seq=${turn} AND k.take_id=${take}
     UNION ALL
-    SELECT k.take_id,k.provenance->'prefix',least(p.stop,(p.base->>'before')::int)
-    FROM parts p JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=${ref.worldId} AND k.branch_id=${ref.branchId}
+    SELECT k.branch_id,k.take_id,k.provenance->'prefix',least(p.stop,(p.base->>'before')::int)
+    FROM parts p JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=${ref.worldId} AND k.branch_id=p.branch_id
       AND k.turn_seq=${turn} AND k.take_id=p.base->>'takeId'
   ) SELECT b.* FROM parts p JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id=${ref.worldId}
-    AND b.branch_id=${ref.branchId} AND b.turn_seq=${turn} AND b.take_id=p.take_id AND b.beat_index<p.stop
+    AND b.branch_id=p.branch_id AND b.turn_seq=${turn} AND b.take_id=p.take_id AND b.beat_index<p.stop
     AND b.beat_index>=coalesce((p.base->>'before')::int,0)`;
 }
 
