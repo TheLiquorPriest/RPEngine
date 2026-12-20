@@ -1,0 +1,33 @@
+/* UX §§2, 7.4 and 11. Give the article a reading measure, with its bound
+   panel before the prose on narrow screens and in the right rail otherwise. */
+.living-wiki { max-width: 86rem; margin-inline: auto; }
+.wiki-card {
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-lg);
+  background: var(--bg-elevated); padding: var(--space-4); box-shadow: var(--shadow-card);
+}
+.living-wiki :is(input, select, textarea, label, button) { max-width: 100%; }
+.living-wiki .wiki-card label:has(input[type="checkbox"],input[type="number"]) {
+  display: flex; gap: var(--space-2); align-items: center;
+}
+.living-wiki input[type="number"] { width: 5rem; }
+.living-wiki input[type="range"] { vertical-align: middle; accent-color: var(--accent); }
+.living-wiki textarea {
+  background: var(--bg-canvas); color: inherit; font: inherit; border: 1px solid var(--border-control);
+  border-radius: var(--radius-md); padding: var(--space-3); resize: vertical;
+}
+.wiki-body { display: grid; align-items: start; gap: var(--space-5); }
+.wiki-body > article { grid-area: 1 / 1; }
+.wiki-rail { grid-area: 1 / 2; }
+.wiki-body:has(.wiki-rail) { grid-template-columns: minmax(0, 1fr) minmax(18rem, 32%); }
+.wiki-prose {
+  max-width: var(--measure-prose); font: var(--text-prose)/var(--leading-prose) var(--font-editorial);
+  display: grid; gap: var(--space-3);
+}
+.wiki-prose blockquote { border-inline-start: 3px solid var(--accent); padding-inline-start: var(--space-4); }
+.wiki-prose .wiki-ref { background: transparent; color: var(--accent); border: none; padding-inline: 0; font: inherit; }
+.wiki-prose .wiki-ref:hover { text-decoration: underline; }
+@media (max-width: 900px) {
+  .wiki-body:has(.wiki-rail) { grid-template-columns: minmax(0, 1fr); }
+  .wiki-body > article, .wiki-rail { grid-area: auto; }
+  .wiki-card { padding: var(--space-3); }
+}

@@ -1,0 +1,65 @@
+/* UX §§2, 7.1–7.5, 10–12. Keep the active work and the decision it needs
+   together. The graph becomes a disclosure list before its labels get tight. */
+.workshop-posture { max-width: 100rem; margin-inline: auto; }
+.workshop-posture > nav { padding-block-end: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
+.workshop-page, .rehearsal-stage { padding-block: var(--space-3) calc(var(--space-6) + var(--safe-bottom)); }
+.workshop-sheet, .proposal, .contradiction, .intake-drop {
+  background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg);
+  padding: var(--space-4); align-content: start; box-shadow: var(--shadow-card);
+}
+.workshop-page label, .workshop-page select { max-width: 100%; }
+.workshop-page input[type="range"] { vertical-align: middle; }
+.workshop-page input[type="number"] { width: 8rem; }
+.workshop-page fieldset.row { padding: 0; border: 0; }
+.workshop-page textarea, .rehearsal-stage textarea {
+  resize: vertical; font: inherit; background: var(--bg-canvas); color: inherit;
+  border: 1px solid var(--border-control); padding: var(--space-3); border-radius: var(--radius-md);
+}
+.draft-workspace { display: grid; grid-template-columns: var(--chat-width) minmax(0,1fr); gap: var(--space-5); align-items: start; }
+.draft-workspace [hidden] { display: none; }
+.intake-drop { border: 2px dashed var(--border-control); cursor: pointer; padding: var(--space-6); }
+.contradiction { border-color: var(--tone-neg); border-inline-start-width: var(--space-1); }
+.proposal { color: var(--fg-primary); background: var(--bg-canvas); }
+.tray-toggle { flex: 1 1 15rem; text-align: start; }
+.lineage-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(17rem,30%); gap: var(--space-4); align-items: start; }
+.family-tree {
+  position: relative; overflow: auto; max-height: 65dvh; padding-inline-end: var(--space-2);
+  border-block: 1px solid var(--border-subtle); scrollbar-gutter: stable;
+}
+.family-tree svg { position: absolute; top: 0; left: 0; pointer-events: none; }
+.family-tree path { stroke-width: 2px; stroke: var(--border-control); fill: none; }
+.family-tree circle { stroke: var(--bg-canvas); stroke-width: 2px; fill: var(--accent); }
+.tree-node { display: flex; align-items: center; position: relative; gap: var(--space-2); }
+.tree-node .branch-name { flex: 1; min-height: 60px; display: grid; align-content: center; gap: var(--space-1); text-align: start; }
+.branch-name :is(strong,span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.branch-name span { font-size: var(--text-xs); }
+.branch-name[data-match="false"]:not([aria-pressed="true"]) { background: transparent; color: var(--fg-muted); }
+.branch-compare { padding: var(--space-4); }
+.cause-strip { display: grid; grid-template-columns: repeat(4,1fr); gap: var(--space-2); }
+.cause-strip > div { background: var(--bg-surface); border-radius: var(--radius-md); padding: var(--space-3); }
+.cause-strip dd { font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.rehearsal-stage { border: 2px dashed var(--tone-info); border-radius: var(--radius-lg); padding: var(--space-4); }
+.rehearsal-ribbon {
+  position: sticky; top: calc(var(--safe-top) + var(--bar-height)); z-index: 2; color: var(--tone-info);
+  background: var(--bg-elevated); font-weight: 650; padding: var(--space-3); border-bottom: 2px solid;
+}
+.take-prose { white-space: pre-wrap; font: var(--text-prose)/var(--leading-prose) var(--font-editorial); max-width: var(--measure-prose); }
+.segments button { flex: 1; }
+.epoch-dial { accent-color: var(--accent); width: 100%; padding-inline: 0; }
+.epoch-scope label, .workshop-page label:has(input[type="checkbox"]) { display: flex; gap: var(--space-2); align-items: center; }
+.epoch-scope { border-inline-start: 4px solid var(--accent); padding-inline-start: var(--space-3); }
+.inflection { border-color: var(--tone-warn); }
+@media (max-width: 960px) {
+  .lineage-layout { grid-template-columns: minmax(0, 1fr); }
+  .family-tree { max-height: 50dvh; }
+}
+@media (max-width: 767px) {
+  .draft-workspace { grid-template-columns: minmax(0, 1fr); }
+  .cause-strip { grid-template-columns: repeat(2,1fr); }
+  .workshop-sheet, .proposal, .contradiction, .intake-drop, .rehearsal-stage { padding: var(--space-3); }
+  .family-tree { padding-inline: 0; scrollbar-gutter: auto; }
+  .segments button { padding-inline: var(--space-1); }
+  .rehearsal-ribbon { top: var(--safe-top); }
+  .workshop-posture > nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.budget-band { white-space: nowrap; }
