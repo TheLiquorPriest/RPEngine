@@ -113,6 +113,8 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
     const rid = await receipt(c,"v4.story",d.item_id,{story});
     if (d.kind!=="beat") continue;
     const f = story.fields ?? story;
+    // Story desk summaries also use the beat kind. Only reply prose belongs on a take.
+    if (typeof f.prose !== "string" || f.prose.length === 0) continue;
     const [take] = await tx`SELECT turn_seq,active_take_id FROM pg_temp.rpe_chronicle_turn
       WHERE branch_id=${c.branch} AND turn_seq<=${f.turnSeq ?? c.seq} ORDER BY turn_seq DESC LIMIT 1`;
     if (!take) continue;
@@ -120,7 +122,7 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
       WHERE branch_id=${c.branch} AND turn_seq=${take.turn_seq} AND take_id=${take.active_take_id}`;
     await put(tx,"chronicle_beat",{world_id:c.world,branch_id:c.branch,turn_seq:take.turn_seq,take_id:take.active_take_id,
       beat_index:idx.n,part_name:d.item_id,reality_id:c.reality,place_id:f.place,world_clock_ms:c.clock,
-      prose_literal:f.prose ?? f.text ?? f.description ?? "",speaker_spans:f.speakerSpans ?? [],receipt_ids:[rid]});
+      prose_literal:f.prose,speaker_spans:f.speakerSpans ?? [],receipt_ids:[rid]});
   }
 }
 
