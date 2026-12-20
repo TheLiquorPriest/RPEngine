@@ -8,7 +8,8 @@
   "description": "Persistent world simulation and roleplay engine for Lumiverse.",
   "permissions": [
     "cors_proxy",
-    "ui_panels"
+    "ui_panels",
+    "user_storage"
   ],
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
