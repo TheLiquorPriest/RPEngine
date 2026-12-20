@@ -2,8 +2,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Session, Tx, JsonObject } from "@earendil-works/pi-durable";
 import { drainStage, mutateMuxArtifact, postChannelMessage, requireLocked, requireSignOff, MuxArtifactDocFamily,
-  type MuxFamily, type MuxArtifactAction, type MuxArtifactDoc } from "pi-multiplex";
-import { seatId, type Multiplex, type SessionClient, type RoomClient } from "rp-harness";
+  MuxArtifactPartDocFamily, type MuxFamily, type MuxArtifactAction, type MuxArtifactDoc, type MuxArtifactPartDoc } from "pi-multiplex";
+import { actorIdOf, seatId, type Multiplex, type SessionClient, type RoomClient } from "rp-harness";
 import type { PacingPolicy, ReplyDraftPart, TurnWorkflowKind } from "../../kernel/types";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { problem, type Beat, type TakeRef } from "./store";
@@ -35,13 +35,20 @@ export function onSession<T>(host: DraftHost, work: (tx: Tx) => Promise<T>) {
 
 type Action<A = MuxArtifactAction> = A extends MuxArtifactAction ? Omit<A, "artifactId" | "expectedRevision"> : never;
 export function artifactWriter(host: DraftHost, artifactId: string, revision = 0) {
-  return async (action: Action) => {
+  async function write(action: Action) {
     const input = { ...action, artifactId, expectedRevision: revision };
     const result = host.rph ? await host.rph.client.mutateArtifact(input) : await onSession(host, tx => mutateMuxArtifact(tx,input));
     if (!result.ok || !result.artifact) throw Object.assign(problem("error" in result && result.error || "invalid_artifact", 409), { artifactId, result });
     revision = result.artifact.revision;
     return { ...result, artifact: result.artifact };
+  }
+  write.sync = (live: MuxArtifactDoc) => {
+    if (live.locked) throw problem("head_seq_conflict",409);
+    if (live.revision <= revision) return false;
+    revision = live.revision;
+    return true;
   };
+  return write;
 }
 
 export async function lockOutline(host: DraftHost, id: string, outline: readonly string[]) {
@@ -90,7 +97,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
   const early = opts.pacing !== "full_table_before_release";
   const names = new Set(parts.map(p => p.partName));
-  for await (const beat of beats) {
+  async function append(beat: Beat, authored?: Readonly<MuxArtifactPartDoc>) {
     host.context.abortSignal?.throwIfAborted();
     const { partName, authorSeatId } = beat;
     if (!partName.trim() || names.has(partName)) throw problem("duplicate_part");
@@ -101,21 +108,22 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     const prefix = !parts.length && opts.prefix ? clean(opts.prefix).proseLiteral : "";
     let literal = clean(prefix + beat.prose);
     if (!literal.proseLiteral.trim()) throw problem("empty_part");
-    const beatIds = [beat.beatId ?? crypto.randomUUID()];
-    const saved = await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
-      content: literal.proseLiteral, metadata: { beatIds } });
+    const links = authored?.metadata?.beatIds;
+    const beatIds = Array.isArray(links) && links.length && links.every((id): id is string => typeof id === "string" && !!id.trim())
+      ? links : [beat.beatId ?? crypto.randomUUID()];
+    const saved = authored ?? (await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
+      content: literal.proseLiteral, metadata: { beatIds } })).part!;
     let part: ReplyDraftPart = { partName, orderIndex: parts.length, authorSeatId, beatIds, status: "ready",
-      revision: saved.part!.revision, prose: literal.proseLiteral, speakerSpans: literal.speakerSpans };
-    if (host.editor && opts.workflow !== "line") {
-      const next = await host.editor(part);
-      if (next !== part.prose) {
-        literal = clean(next);
-        if (!literal.proseLiteral.startsWith(prefix) || !literal.proseLiteral.trim()) throw problem("invalid_edit");
-        const edited = await edit({ action: "editPart", partId: partName, expectedPartRevision: part.revision,
-          content: literal.proseLiteral });
-        part = { ...part, revision: edited.part!.revision, status: "edited", prose: literal.proseLiteral,
-          speakerSpans: literal.speakerSpans };
-      }
+      revision: saved.revision, prose: literal.proseLiteral, speakerSpans: literal.speakerSpans };
+    const next = host.editor && opts.workflow !== "line" ? await host.editor(part) : part.prose;
+    // Recovery compares the checkpoint with the stored part, including any prefill or hygiene changes.
+    if (next !== part.prose || saved.content !== part.prose) {
+      if (next !== part.prose) literal = clean(next);
+      if (!literal.proseLiteral.startsWith(prefix) || !literal.proseLiteral.trim()) throw problem("invalid_edit");
+      const edited = await edit({ action: "editPart", partId: partName, expectedPartRevision: part.revision,
+        content: literal.proseLiteral });
+      part = { ...part, revision: edited.part!.revision, status: "edited", prose: literal.proseLiteral,
+        speakerSpans: literal.speakerSpans };
     }
     await host.checkProse?.(part.prose);
     if (opts.workflow === "line" && !await opts.verifyLine?.(part.prose)) throw problem("line_review_required");
@@ -125,6 +133,20 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       const { artifact } = await edit({ action: "releaseThrough", partId: partName });
       await host.onRelease?.({ ...part, status: "released" }, artifact);
     }
+  }
+  for await (const beat of beats) {
+    // During play a seat can write several parts and return only a backstage handoff.
+    const live = host.rph && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
+    if (live && edit.sync(live)) {
+      const authoredIds = live.partOrder.filter(p => !names.has(p));
+      for (const partName of authoredIds) {
+        const part = await host.session.snapshot(MuxArtifactPartDocFamily,id + ":" + partName,host.context);
+        if (!part) throw problem("head_seq_conflict",409);
+        await append({ partName, prose:part.content, authorSeatId:part.authorSeatId ? actorIdOf(part.authorSeatId) : beat.authorSeatId },part);
+      }
+      if (authoredIds.length) continue;
+    }
+    await append(beat);
   }
   if (!parts.length) throw problem("empty_reply");
   if (prior && parts.length < prior.partOrder.length) throw problem("incomplete_reply");
