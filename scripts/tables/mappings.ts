@@ -1,13 +1,13 @@
 // One `TableMapping` per pinned table (ARCHITECTURE §6): which `data-src` file and path feeds it,
 // and the typed, unit-carrying column contract its rows must satisfy. `rows.ts` holds the row
-// builders; `build.ts` joins the two, validates, and writes `src/packs/<pack>/core/tables/`.
+// builders; `build.ts` joins the two and validates every mapped row.
 //
 // Column rules the build enforces (validate.ts):
 // - money columns are integer cents (`int`, or a `band` of integers); `cents_per_kwh` may be fractional;
 // - a column whose name ends in a unit suffix (`_cents`, `_pct`, `_g`, `_h`, …) declares that unit;
 // - `unit` on a `list` is the unit of its elements; `band` members all share the column's unit.
 
-import type { ColumnDef, TableMapping, TableUnit } from "../../src/shared/tables";
+import { type ColumnDef, type TableMapping, type TableUnit } from "./types";
 
 /** The default data pack (D26) these tables ship as. */
 export const DATA_PACK = "modern-us";

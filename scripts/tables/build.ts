@@ -1,23 +1,9 @@
-// Builds the pinned Modern US data tables from `data-src/us/*.json` (ARCHITECTURE §6, D26).
-//
-//   bun scripts/tables/build.ts          (package script: `bun run tables`)
-//
-// Each mapping in mappings.ts selects records from one source file; each row builder in rows.ts
-// shapes them into the declared columns; validate.ts checks types, units, bands and references;
-// the table's revision is `hashJson({schema, columns, rows})`. Output goes to
-// `src/packs/<pack>/core/tables/modern-us/<table>.json`, generated and committed. Nothing in
-// `src/` imports `data-src/`. Each pack's `shipped.json` beside its tables keeps every revision
-// each of them has shipped as (`ShippedRevision`): a table whose revision changes has the change
-// recorded against the committed file it replaces, so a world's copy of an earlier one can be told
-// apart from a copy the world changed (Data updates).
-
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { hashJson } from "../../src/shared/hash";
-import { isRecord } from "../../src/shared/json";
-import type { JsonObject, JsonValue } from "../../src/shared/json";
-import type { DataTable, ShippedRevision, TableMapping, TableRow, TableSource } from "../../src/shared/tables";
-import { columnPrints, isDataTable, rowPrints, shippedDelta, tableRevision } from "../../src/shared/tables";
+// Overhaul §10.3. Validate source mappings, raw templates and playable
+// starter manifests in memory. Both normal and --check runs are read-only.
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { isRecord, type DataTable, type JsonObject, type JsonValue, type TableMapping, type TableRow, type TableSource } from "./types";
+import { checkStarters, checkTemplates } from "./starters";
 import { TableBuildError, reporter } from "./issues";
 import type { Issue, Report } from "./issues";
 import { DATA_PACK, LABELS, MAPPINGS } from "./mappings";
@@ -117,7 +103,7 @@ function buildRows(mapping: TableMapping, spec: RowSpec, file: JsonObject, repor
 
 /**
  * Builds and validates every mapped table. Throws one `TableBuildError` listing every finding;
- * otherwise returns the tables in mapping order with their revisions.
+ * otherwise returns the tables in mapping order.
  */
 export function buildTables(sources: Sources, mappings: readonly TableMapping[] = MAPPINGS): DataTable[] {
   const issues: Issue[] = [];
@@ -157,87 +143,29 @@ export function buildTables(sources: Sources, mappings: readonly TableMapping[] 
   return built.map(({ mapping, source, rows }) => {
     const columns = structuredClone(mapping.columns);
     const { schema } = mapping;
-    return { id: mapping.table, pack: mapping.pack, schema, revision: hashJson({ schema, columns, rows }), label: LABELS[mapping.table] ?? mapping.table, source, columns, rows };
+    return { id: mapping.table, pack: mapping.pack, schema, label: LABELS[mapping.table] ?? mapping.table, source, columns, rows };
   });
 }
 
-/** Stable text for a table: header fields, then one line per column and one per row. */
-export function serializeTable(table: DataTable): string {
-  const block = (name: string, entries: Record<string, unknown>, last: boolean): string[] => {
-    const keys = Object.keys(entries);
-    return [
-      `  ${JSON.stringify(name)}: {`,
-      ...keys.map((key, index) => `    ${JSON.stringify(key)}: ${JSON.stringify(entries[key])}${index < keys.length - 1 ? "," : ""}`),
-      last ? "  }" : "  },",
-    ];
-  };
-  const head = (["id", "pack", "schema", "revision", "label"] as const).map((key) => `  ${JSON.stringify(key)}: ${JSON.stringify(table[key])},`);
-  return ["{", ...head, `  "source": ${JSON.stringify(table.source)},`, ...block("columns", table.columns, false), ...block("rows", table.rows, true), "}", ""].join("\n");
+function main() {
+  const sources = readSources();
+  const templates: string[] = [];
+  for (const file of [...new Bun.Glob("**/*.json").scanSync({ cwd: DATA_DIR })].sort()) {
+    if (file.startsWith("templates/")) templates.push(file);
+    else if (!Object.hasOwn(sources, file)) throw new Error("No mapping for data-src/" + file);
+  }
+  const tables = buildTables(sources);
+  const rows = tables.reduce((n, t) => n + Object.keys(t.rows).length, 0);
+  checkTemplates(DATA_DIR, templates);
+  const starters = checkStarters();
+  console.log(`Validated ${tables.length} tables (${rows} rows), ${templates.length} templates and ${starters} starter worlds.`);
 }
 
-/** `src/packs/<pack>/core/tables/modern-us/<table>.json`, the table named without its pack prefix. */
-export function outputPath(table: DataTable): string {
-  return join(ROOT, "src", "packs", table.pack, "core", "tables", DATA_PACK, `${table.id.slice(table.pack.length + 1)}.json`);
-}
-
-/** `src/packs/<pack>/core/tables/modern-us/shipped.json`: every revision each of the pack's tables has shipped as, by table. */
-export function shippedPath(pack: string): string {
-  return join(ROOT, "src", "packs", pack, "core", "tables", DATA_PACK, "shipped.json");
-}
-
-/** A revision's history entry without what the next one changes: its revision and its columns' prints. */
-function shippedEntry(table: DataTable): ShippedRevision {
-  return { revision: tableRevision(table), columns: Object.fromEntries(columnPrints(table.columns)) };
-}
-
-/**
- * A table's shipped history once `table` is built (`previous`: the committed table it replaces, if
- * any). A table whose revision is the history's last keeps it as it is; otherwise the last revision,
- * the committed one, gets what the new build changes in it, and the new revision goes last. A history
- * that doesn't end at the committed table is refused, since what changed since it can't be told:
- * restore both from one commit and build again.
- */
-export function recordShipped(history: readonly ShippedRevision[], previous: DataTable | null, table: DataTable): ShippedRevision[] {
-  const last = history[history.length - 1];
-  if (last?.revision === table.revision) return [...history];
-  const was = previous ? tableRevision(previous) : null;
-  if (last && last.revision !== was) throw new Error(`${table.id}: its shipped history ends at revision ${last.revision}, but the committed table is ${was ?? "missing"}; restore both from one commit and build again`);
-  if (!previous || was === table.revision) return [...history, shippedEntry(table)];
-  return [...history.slice(0, -1), { ...(last ?? shippedEntry(previous)), ...shippedDelta(rowPrints(previous.rows), rowPrints(table.rows)) }, shippedEntry(table)];
-}
-
-/** Stable text for a pack's shipped histories: each table's revisions, oldest first. */
-export function serializeShipped(histories: Readonly<Record<string, readonly ShippedRevision[]>>): string {
-  return `${JSON.stringify(histories, null, 2)}\n`;
-}
-
-function main(): void {
+if (import.meta.main) {
   try {
-    const tables = buildTables(readSources());
-    // Every history first, so a history out of step with its table stops the build before anything is written.
-    const shipped = new Map<string, Record<string, ShippedRevision[]>>();
-    for (const table of tables) {
-      const historyPath = shippedPath(table.pack);
-      const tablePath = outputPath(table);
-      const kept: unknown = existsSync(historyPath) ? JSON.parse(readFileSync(historyPath, "utf8")) : null;
-      const previous: unknown = existsSync(tablePath) ? JSON.parse(readFileSync(tablePath, "utf8")) : null;
-      const before = isRecord(kept) && Array.isArray(kept[table.id]) ? (kept[table.id] as ShippedRevision[]) : [];
-      const pack = shipped.get(table.pack) ?? {};
-      pack[table.id] = recordShipped(before, isDataTable(previous) ? previous : null, table);
-      shipped.set(table.pack, pack);
-    }
-    for (const table of tables) {
-      const path = outputPath(table);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, serializeTable(table));
-      console.log(`${table.id.padEnd(22)} ${String(Object.keys(table.rows).length).padStart(4)} rows  ${table.revision}`);
-    }
-    for (const [pack, histories] of shipped) writeFileSync(shippedPath(pack), serializeShipped(histories));
+    main();
   } catch (error) {
-    if (!(error instanceof TableBuildError)) throw error;
-    console.error(error.message);
-    process.exit(1);
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
   }
 }
-
-if (import.meta.main) main();
