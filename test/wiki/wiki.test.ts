@@ -1,4 +1,5 @@
 // CORE §§8.1–8.4, API ch. 6. Real private PostgreSQL 17 branches and viewer cuts.
+import { latencyLimit } from "../../scripts/test/limits";
 import { afterAll, expect, test } from "bun:test";
 import { createRphModels, openaiCompatibleProvider, probePgVector } from "rp-harness";
 import { closeV5TestPgCluster, openV5TestDb } from "../helpers/pg-v5";
@@ -66,7 +67,7 @@ async function timing(label: string, ms: number, run: () => Promise<unknown>) {
   samples.sort((a, b) => a - b);
   const p95 = samples[28];
   console.log(label, "first", cold.toFixed(2), "p50", samples[14].toFixed(2), "p95", p95.toFixed(2), "ms (30 warm)");
-  expect(p95).toBeLessThan(ms);
+  expect(p95).toBeLessThan(latencyLimit(ms));
 }
 
 // Explain the actual bound search, including the mixed-seat predicates and the RRF consumers.

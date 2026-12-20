@@ -1,4 +1,5 @@
 // CORE §9 and CR1.7–8, API Ch. 7, UX §4. Metered QuickJS on real PG 17.
+import { latencyLimit } from "../../scripts/test/limits";
 import { expect, test } from "bun:test";
 import { openV5TestDb } from "../helpers/pg-v5";
 import { BlueprintWorkerPool, KernelSupervisor } from "../../src/supervisor";
@@ -356,7 +357,7 @@ test("the 1st and 15th settle once across calendar ticks, direct paydays, a CoW 
     timings[hostSlot] = times.sort((a,b) => a-b)[5];
   }
   console.log("Inherited panel medians (ms)", timings);
-  expect(Math.max(...Object.values(timings))).toBeLessThan(5);
+  expect(Math.max(...Object.values(timings))).toBeLessThan(latencyLimit(5));
   const folio = await sdk.bindHostSlotViewSpecs(sql, { ...scope, viewerMembrane, entityId, hostSlot: "play.pov.folio" });
   expect(folio[1].nodes[0]).toMatchObject({ items: [{ value: "29.40 USD" }, { value: vague }] });
   for (const hostSlot of ["gm.desk.panel", "wiki.entity.infobox"] as const) {

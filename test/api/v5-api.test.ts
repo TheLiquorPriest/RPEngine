@@ -1,4 +1,6 @@
 // API §§1–8, 12 and CORE §14.1. Requests cross Bun's listener and the isolated PostgreSQL 17 cluster.
+import { latencyLimit, testLimitMs } from "../../scripts/test/limits";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,7 +19,8 @@ import { hybridSearch } from "../../src/wiki/search";
 const dataDir = await mkdtemp(join(tmpdir(),"v5-api-"));
 const key = crypto.randomUUID(), owner = { authorization: "Bearer "+key }, down = { ...owner,"x-rpe-veil":"down" };
 const logs: string[] = [];
-const start = () => createRpeV5Server({ dataDir,uiDir: join(dataDir,"ui"),ownerKey:key,databaseUrl:"",port:0,log(s) { logs.push(s); console.error(s); } });
+let databaseUrl: string;
+const start = () => createRpeV5Server({ dataDir,uiDir: join(dataDir,"ui"),ownerKey:key,databaseUrl,port:0,log(s) { logs.push(s); console.error(s); } });
 let server: Awaited<ReturnType<typeof start>>;
 type Headers = Record<string,string>;
 const ws = () => server.url.replace("http","ws")+"/api/v1/rph/chord-ws";
@@ -52,12 +55,13 @@ async function invite(b: string) {
 beforeAll(async () => {
   await mkdir(join(dataDir,"ui"));
   await writeFile(join(dataDir,"ui","index.html"),"<!doctype html><title>Harbor</title>");
+  databaseUrl = await createTestServerDatabaseUrl();
   server = await start();
-},20000);
+}, testLimitMs);
 afterAll(async () => {
   try { await server?.close(); } finally { await rm(dataDir,{ recursive:true,force:true }); }
   expect(logs.join(" ")).not.toMatch(/\[object Object\]|E2BIG/);
-},20000);
+}, testLimitMs);
 
 test("owner cookies require CSRF, survive reads and stop immediately at signout or device revocation",async () => {
   expect((await stat(join(dataDir,"owner-key.txt"))).mode & 0o777).toBe(0o600);
@@ -159,7 +163,7 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await api("/hud/state?worldId=other","GET",undefined,hud,403);
   await api("/worlds","GET",undefined,hud,403);
   await api(b+"/entities","GET",undefined,hud,403);
-},12000);
+}, testLimitMs);
 
 test("G1 keeps an active dream invisible to a player who stayed at the pier",async () => {
   const { b,path,worldId } = await world(), { player } = await invite(b), { sql } = server.pg;
@@ -238,7 +242,7 @@ test("G1 keeps an active dream invisible to a player who stayed at the pier",asy
   const child = path+"/branches/"+fork.branchId, guest = await invite(child);
   await server.supervisor.dispatch(branchBaseSnapshot,{ worldId,branchId:worldId+":"+fork.branchId,connectionUrl:server.pg.connectionUrl });
   expect(await api(child+"/search","POST",ask,guest.player)).toMatchObject({ realityId:"r1",items:[{ snippet:"Copper beacon" }] });
-},20000);
+}, testLimitMs);
 
 test("turn receipts, competing CAS, keysets, historical edits, takes and undo snapshot persist",async () => {
   const { b } = await world();
@@ -271,7 +275,7 @@ test("turn receipts, competing CAS, keysets, historical edits, takes and undo sn
   expect((await api(b+"/chronicle")).items).toHaveLength(1);
   const sql = server.pg.sql;
   expect((await sql`select 1 from rpe_v5.rpe_chronicle_beat where branch_id=${drop.undoBranchId} limit 1`).length).toBe(1);
-},20000);
+}, testLimitMs);
 
 test("raw composer marks keep thoughts, writing notes and OOC out of peer history and indexed text",async () => {
   const { b } = await world(),{ player } = await invite(b);
@@ -282,7 +286,7 @@ test("raw composer marks keep thoughts, writing notes and OOC out of peer histor
   expect(peer.items[0].beats[0].proseLiteral).toBe("Turn east");
   expect(JSON.stringify(peer)).not.toMatch(/hidden|closer|sunlit|year/);
   expect((await api(b+"/search","POST",{ query:"hidden" },player)).items).toHaveLength(0);
-},15000);
+}, testLimitMs);
 
 test("CoW branches inherit revisions, keep selected discoveries, discard or promote without overwriting divergence",async () => {
   const { path,b,worldId } = await world();
@@ -313,7 +317,7 @@ test("CoW branches inherit revisions, keep selected discoveries, discard or prom
   expect((await api(b+"/wiki/articles")).items[0].title).toBe("Dawn");
   await api(path,"DELETE",{ confirmationToken:worldId });
   await api(path,"GET",undefined,owner,404);
-},15000);
+}, testLimitMs);
 
 test("a fork keeps the active beat, live turn, clock and seat-visible quests and folio at its cut",async () => {
   const { path,b,worldId }=await world(), { player }=await invite(b);
@@ -360,7 +364,7 @@ test("a fork keeps the active beat, live turn, clock and seat-visible quests and
   await api(child+"/gm/undo","POST",{ receiptId:hidden.receiptId });
   expect((await hud()).quests).toEqual(state.quests);
   expect((await api(b+quests+"/trip")).title).toBe("Return home");
-},20000);
+}, testLimitMs);
 
 test("locked story claims roll back and receipt Undo reverses the quest and sovereignty profile independently",async () => {
   const { b }=await world(), quests=b+"/story/quests", dial=b+"/sovereignty";
@@ -390,7 +394,7 @@ test("locked story claims roll back and receipt Undo reverses the quest and sove
   expect(await api(dial)).toMatchObject(profile);
   await undo(edited.receiptId);
   expect(await api(dial)).toEqual(original);
-},15000);
+}, testLimitMs);
 
 test("moving a container updates the contents, keeps pose coordinates and preserves a single physical parent",async () => {
   const { b } = await world();
@@ -458,7 +462,7 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
   expect(sheet.whatTheyRemember.items[0].subjectiveText).toBe("An oar creaks");
   expect(sheet.rightNow.tier3.ideal).toBe("Courage");
   expect((await api(actor+"/mind")).inTheWorld.location.breadcrumb[0].entityId).toBe("scout");
-},15000);
+}, testLimitMs);
 
 test("Wiki, trigram and lexical rank fusion, protected unknowns, macro audiences and secret twins",async () => {
   const { path,b } = await world(),{ player } = await invite(b);
@@ -541,7 +545,7 @@ test("both Chord roads carry a real catalog call, even with small relay segments
     await tail;
     await relay("close");
   }
-},10000);
+}, testLimitMs);
 
 test("a single owner cookie socket multiplexes the catalog and a live watch through another tab's write",async () => {
   const { b,worldId } = await world(),headers = await login();
@@ -586,12 +590,12 @@ test("healthy PG 17, bounded warm status, exact-folder restart and preserved own
     await (await fetch(server.url+"/api/v1/status")).text();
     times.push(performance.now()-now);
   }
-  expect(times.sort((a,b) => a-b)[20]).toBeLessThan(2);
+  expect(times.sort((a,b) => a-b)[20]).toBeLessThan(latencyLimit(2));
   await server.close();
   server = await start();
   expect((await api(path,"GET",undefined,headers)).title).toBe("Tidal flats");
   await api("/auth/signout","POST",{},headers);
-},15000);
+}, testLimitMs);
 
 test("module, collection, story, locks and GM mutations reach the mounted engines",async ()=>{
   const { b,path }=await world();
@@ -624,7 +628,7 @@ test("module, collection, story, locks and GM mutations reach the mounted engine
   expect((await api(b+"/entities")).items).toHaveLength(0);
   expect((await api(b+"/gm/trial","POST",{ notation:"1d6" })).total).toBeGreaterThan(0);
   expect((await api(b+"/gm/advance-clock","POST",{ elapsedMs:123 })).clockEpochMs).toBe(123);
-},15000);
+}, testLimitMs);
 
 test("daemon host guidance, tool authorization and D64 revisions share one Pi session",async ()=>{
   const {worldId}=await world();
@@ -657,4 +661,4 @@ test("daemon host guidance, tool authorization and D64 revisions share one Pi se
     expect(released.artifact.releasedThroughPart).toBe("start");
     expect((await client.readArtifact({ id:artifactId }))?.text).toBe("Evening");
   } finally { await client.close(); tools.release(); }
-},20000);
+}, testLimitMs);

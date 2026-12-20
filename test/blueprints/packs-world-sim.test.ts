@@ -1,5 +1,6 @@
 // CORE §§3.3, 9.1–9.2, 14.1 and UX §4. Exercise the mounted packs on
 // committed PG cuts, including the real sensory solver and the UI read plane.
+import { latencyLimit } from "../../scripts/test/limits";
 import { expect, test } from "bun:test";
 import { openV5TestDb } from "../helpers/pg-v5";
 import { BlueprintWorkerPool, KernelSupervisor } from "../../src/supervisor";
@@ -364,6 +365,6 @@ test("all exports validate and five populated slots bind on control-main in unde
     timings[slot] = times.sort((a,b) => a-b)[5];
   }
   console.log("World simulation ViewSpec medians (ms)",timings);
-  expect(Math.max(...Object.values(timings))).toBeLessThan(5);
+  expect(Math.max(...Object.values(timings))).toBeLessThan(latencyLimit(5));
   expect(await bindHostSlotViewSpecs(sql,query("play.pov.folio","porter"))).toEqual([]);
 });

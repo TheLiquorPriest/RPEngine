@@ -1,5 +1,7 @@
 // Milestone A, API §§1, 3–6, 8. Exercise the default server, built Studio and PostgreSQL
 // projections through authenticated HTTP, using a local embedding fixture for vector search.
+import { testLimitMs } from "../../scripts/test/limits";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,16 +20,16 @@ const down = { ...owner,"x-rpe-veil":"down" };
 type Headers = Record<string,string>;
 let server: Awaited<ReturnType<typeof createRpeV5Server>>;
 beforeAll(async () => {
-  server = await createRpeV5Server({ dataDir,ownerKey,port:0,databaseUrl:"",services:{
+  server = await createRpeV5Server({ dataDir,ownerKey,port:0,databaseUrl: await createTestServerDatabaseUrl(),services:{
     async embedQuery(_context,query) {
       if (query === "sea") return { modelSlug:"chart",values:[1,0,0] };
     },
   } });
-},20000);
+}, testLimitMs);
 afterAll(async () => {
   try { await server?.close(); }
   finally { await rm(dataDir,{ recursive:true,force:true }); }
-},20000);
+}, testLimitMs);
 
 async function request(path: string, body?: unknown, headers: Headers = owner, status = 200, method = body ? "POST" : "GET") {
   const response = await fetch(server.url+"/api/v1"+path,{
@@ -124,7 +126,7 @@ test("authoring previews, marked articles, normalized twins, rewind, immutable p
   expect(compare.markdown).toContain("Bronze");
   expect(compare).toMatchObject({ slug:"coast",title:"Coast",asOfTurnSeq:saved.headSeq });
   expect((await evaluate("Bronze sundial")).results[2].resolvedText).toBe("Bronze sundial");
-},12000);
+}, testLimitMs);
 
 test("RRF, HNSW and absent embeddings, Wiki sections and beat simulation share all three lenses",async () => {
   const { worldId,branchId,realityId,branch,player } = await table();
@@ -178,7 +180,7 @@ test("RRF, HNSW and absent embeddings, Wiki sections and beat simulation share a
   expect((await request(simulation,{ sampleText:"" })).activated[0].trigger).toBe("sticky_linger");
   await request(branch+"/turns/send",{ expectedHeadSeq:saved.headSeq,rawInput:"Wait." });
   expect((await request(simulation,{ sampleText:"drift" })).activated).toEqual([]);
-},12000);
+}, testLimitMs);
 
 test("portal paths, five-channel turns and four-lens memories respect the authenticated seat",async () => {
   const { worldId,branchId,branch,player } = await table();
@@ -236,7 +238,7 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
   expect((await request(branch+"/cast/ash/desk/notes",undefined,player,403)).error.code).toBe("membrane_forbidden");
   await request(actor+"/desk/notes",{},player,200,"DELETE");
   await request(actor+"/desk/notes",undefined,player,404);
-},12000);
+}, testLimitMs);
 
 test("selective B2, forked minds, swipe and continuation survive independent branch edits",async ()=>{
   const { world,branch,branchId,worldId,player,realityId }=await table();
@@ -280,4 +282,4 @@ test("deleting the latest turn rolls back its mind and later private desk revisi
   expect(drop.headSeq).toBe(before.headSeq);
   expect((await request(desk)).contentMd).toBe("First");
   expect((await request(mind)).whatTheyRemember.items).toHaveLength(0);
-},20000);
+}, testLimitMs);

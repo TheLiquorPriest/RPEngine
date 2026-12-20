@@ -1,7 +1,7 @@
 // `bun run test`, the gate, and `bun run test:all`, the same run (plan §17.5: "whole suites in both
 // repos, each file in its own process"): every test file under test/, each in a process of its own,
-// as `bun test <file>` runs it alone, n at a time: by default the machine's cores less two, and never
-// more than its cores, so each file has a core to itself. The slowest start first, by their times in
+// as `bun test <file>` runs it alone. Budget three cores per file by default for the Bun process,
+// its actors or browser, and PostgreSQL. Available work goes slowest first by
 // test/timings-all.json, so no long file is left running by itself at the end. A file the record
 // doesn't hold yet (a lane added it since the last recording) runs at the record's middle time and
 // is named in the summary as not yet timed, until `--record` times it, as the lead's check does at a
@@ -21,7 +21,7 @@
 // "well under ten minutes"), beside the machine's load average when the run began and when it ended.
 // The bar is a measure to report, not a test of the code: a run over it says so plainly, with that
 // load, and the verdict and the exit code are the code's alone. A recording's time is not set
-// against the bar: it runs fewer files at once on purpose.
+// against the bar.
 //
 // Each file is given a temporary folder of its own as TMPDIR, inside the run's own, so what a file
 // leaves in the system's temporary folder is found and named with the file that left it: after its
@@ -39,10 +39,8 @@
 // Every skipped test is listed with its reason. Bun gives a skip no reason of its own, so a test that
 // may be skipped says why at the end of its name while it is skipped, `(skipped: <why>)`; one that
 // gives none is a defect that fails the run. (In a run filtered by `-t` or `--only`, Bun counts the
-// tests left out as skipped, so skips are not judged there.) Two tests run Lumiverse's own macro
-// engine, from the checkout `LRE_HOST_REPO` names: each file is given the Lumiverse checkout this one
-// sits in, the nearest folder above it that holds the engine, unless the environment names one
-// (empty, for none); the summary says which, or that none was found and those tests skip.
+// tests left out as skipped, so skips are not judged there.) A host checkout
+// supplied via LRE_HOST_REPO is reported separately from actual skips.
 //
 // The suite's known failures are data, test/proof/suites/known.json: each failing file with the
 // package that fixes it and that package's wave, and what files are known to leave in the temporary
@@ -56,9 +54,8 @@
 // nor any other file git keeps. A pattern no file matched in a run is named too; leftovers come only
 // when a run fails, so a pattern is taken off by hand.
 //
-// The gate runs the repository's own typecheck beside the files (`bun run typecheck`: here both
-// projects, the preview's among them) and fails when it fails, printing what it said; a recording and
-// a filtered run leave it out. Each run of the gate also writes what it came to, file by file, as
+// A whole gate runs bun run typecheck beside the files and reports its failures.
+// A recording or filtered run leaves it out. Each run of the gate also writes what it came to, file by file, as
 // data to .cache/suite.json (which git ignores), for the checks that read the last whole-suite run.
 //
 //   bun scripts/test-all.ts [files at once] [-- <bun test arguments>]   the gate
@@ -67,6 +64,7 @@
 //   bun scripts/test-all.ts --busy <test file> [-- <bun test arguments>] that file with every core busy
 //   bun scripts/test-all.ts --strike [listed test files]                 strikes those of them that pass now off the known list
 //
+//   --workers <n>     files to run at once (also accepted as a positional number)
 //   --budget <s>      the bar, in seconds (default `BUDGET_S`); the owner changes it here
 //   --root <folder>   runs the suite of another folder's test/ instead (the runner's own tests run their
 //                     fixture suites so)
@@ -75,9 +73,8 @@
 // each file's `bun test`, as `-t <pattern>` does; a file none of whose tests the pattern names runs
 // nothing, and that fails nothing.
 //
-// `--record` runs every file a third of the cores at a time, so each runs as it would alone, and
-// writes each one's time, its whole process's, to test/timings-all.json, which this run's order
-// reads. `bun run check` (scripts/test/run.ts) budgets the tests it picks by a recording of its own,
+// `--record` uses the gate's worker budget and writes whole-process durations
+// to test/timings-all.json for the next run. `bun run check` (scripts/test/run.ts) budgets the tests it picks by a recording of its own,
 // test/timings.json (`bun scripts/test/run.ts --timings`): each file's time in one `bun test` process
 // that runs them one after another, without the starting and loading a process of its own spends,
 // which is most of most files' time here. The two are kept apart, so neither run reads times in the
@@ -87,6 +84,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { withTestDatabase } from "./test/postgres";
+import { suiteWorkers } from "./test/limits";
+import { schedule } from "./test/schedule";
 import { activeFiles, isTest, readTimings } from "./test/select";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -99,7 +98,7 @@ const suiteScratch = () => mkdtempSync(join(tmpdir(), "t-"));
 export const TIMEOUT_MS = 30_000;
 /** How long one file may run before it is stopped as one that never finished: the slowest file takes about a minute and a quarter alone, and a few times that with every core busy. */
 export const FILE_LIMIT_MS = 10 * 60_000;
-/** The bar the gate's wall time is set against: plan §17.5 asks for both suites "finishing in well under ten minutes", read as at most six on the lead's machine, its cores less two at a time (PlanGates-1). A measure the summary reports with the machine's load, never a failure of the code. `--budget <s>` changes it. */
+/** The bar the gate's wall time is set against: plan §17.5 asks for both suites "finishing in well under ten minutes", read as at most six on the lead's machine. A measure the summary reports with the machine's load, never a failure of the code. `--budget <s>` changes it. */
 export const BUDGET_S = 360;
 
 /** One file's run: whether it passed, its tests passed and failed, and what failed between its tests. */
@@ -336,14 +335,14 @@ function hostLine(root: string, host: Host): string {
     host.path !== null
       ? `${relative(root, host.path) || "."}, ${host.given ? "as LRE_HOST_REPO gives it" : "the Lumiverse checkout this one sits in (LRE_HOST_REPO)"}.`
       : host.given
-        ? "LRE_HOST_REPO is set empty, so they skip."
-        : "no Lumiverse checkout above this one, so they skip (set LRE_HOST_REPO to one).";
-  return `Lumiverse's own macro engine, for the tests that run it: ${where}`;
+        ? "LRE_HOST_REPO is empty."
+        : "no checkout configured.";
+  return `Lumiverse host: ${where}`;
 }
 
 /**
  * Runs `files` (all of `root`'s test files when not given), `jobs` at a time, the slowest by
- * `root`'s test/timings-all.json first and the files it doesn't list before them; then each file
+ * `root`'s test/timings-all.json first within resource classes; then each file
  * that failed, again, alone. `bun`: what each file's `bun test` is given too; `limitMs`: how long a
  * file may run (`FILE_LIMIT_MS`). `heard` hears each file's first run as it ends.
  */
@@ -366,17 +365,18 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
   try {
     return await withTestDatabase(root === ROOT && of > 0, async env => {
       const baseEnv = { ...fileEnv(testLimitMs, host), ...env };
-      const run = (file: string): Promise<FileRun> => runFile(root, file, { bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, env: baseEnv, scratch, n: ++n });
+      const workers = Math.max(1, Math.min(options.jobs, of));
+      const run = (file: string, parallel = false): Promise<FileRun> => runFile(root, file, {
+        bun, limitMs: options.limitMs ?? FILE_LIMIT_MS, testLimitMs, scratch, n: ++n,
+        env: { ...baseEnv, RPE_TEST_PARALLEL: parallel ? "1" : "0" },
+      });
       const started = performance.now();
       const first: FileRun[] = [];
-      const worker = async (): Promise<void> => {
-        for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
-          const done = await run(file);
-          first.push(done);
-          options.heard?.(done, first.length, of);
-        }
-      };
-      await Promise.all(Array.from({ length: Math.max(1, Math.min(options.jobs, of)) }, worker));
+      await schedule(queue, workers, async file => {
+        const done = await run(file, workers > 1);
+        first.push(done);
+        options.heard?.(done, first.length, of);
+      });
       const alone: FileRun[] = [];
       for (const done of first) if (!done.ok) alone.push(await run(done.file));
       return { root, jobs: options.jobs, cores: availableParallelism(), host, filtered: filtering(bun), untimed, load: { before: loadBefore, after: loadavg()[0] ?? 0 }, ms: performance.now() - started, first, alone };
@@ -521,8 +521,9 @@ export function summarize(judged: Judged): string[] {
   const lines = [
     "",
     `Every test file, each in a process of its own: ${plural(run.first.length, "file")}, ${plural(last.reduce((sum, r) => sum + r.passed, 0), "test")} passed.`,
-    `Time: ${duration(run.ms)}, on ${run.jobs} of the machine's ${run.cores} cores (a file on each): ${bar}`,
-    `Load: the machine's load average was ${run.load.before.toFixed(1)} when the run began and ${run.load.after.toFixed(1)} when it ended, on ${run.cores} cores, ${Math.max(0, run.cores - run.jobs)} of them left to other work.`,
+    `First pass: ${run.first.filter(r => r.ok).length}/${run.first.length} files passed, ${run.alone.length} retries, ${judged.skips.length} skips, ${run.first.filter(r => r.left.length).length} files with temporary data left. Not yet timed: ${run.untimed.length}.`,
+    `Time: ${duration(run.ms)}, ${run.jobs} workers on ${run.cores} cores: ${bar}`,
+    `Load: the machine's load average was ${run.load.before.toFixed(1)} when the run began and ${run.load.after.toFixed(1)} when it ended.`,
     hostLine(run.root, run.host),
     judged.typecheck === null ? "Typecheck (bun run typecheck): not run in this run." : `Typecheck (bun run typecheck): ${judged.typecheck.ok ? "passed" : "failed"} in ${(judged.typecheck.ms / 1000).toFixed(1)} s${judged.typecheck.ok ? "." : ":"}`,
     ...(judged.typecheck?.ok === false ? judged.typecheck.out.split("\n").map((line) => `    ${line}`) : []),
@@ -671,6 +672,10 @@ export function parseArgs(argv: readonly string[]): Args | null {
     if (a === "--record" || a === "--list" || a === "--strike") {
       if (args.mode !== "gate") return null;
       args.mode = a === "--record" ? "record" : a === "--list" ? "list" : "strike";
+    } else if (a === "--workers") {
+      const count = argv[++i];
+      if (args.jobs !== null || !count || !/^[1-9]\d*$/.test(count)) return null;
+      args.jobs = Number(count);
     } else if (a === "--root" || a === "--budget" || a === "--busy") {
       const value = argv[++i];
       if (value === undefined) return null;
@@ -695,7 +700,7 @@ export function parseArgs(argv: readonly string[]): Args | null {
   return args;
 }
 
-const USAGE = "usage: bun scripts/test-all.ts [files at once] [--budget <s>] [--root <folder>] [-- <bun test arguments>]   (--list names the files; --record [files at once] records each file's time; --busy <test file> runs it with every core busy; --strike [listed test files] takes off the known list those that pass now, every listed file when none is named)";
+const USAGE = "usage: bun scripts/test-all.ts [--workers <n>] [--budget <s>] [--root <folder>] [-- <bun test arguments>]   (--list names the files; --record [files at once] records each file's time; --busy <test file> runs it with every core busy; --strike [listed test files] takes off the known list those that pass now, every listed file when none is named)";
 
 async function main(argv: readonly string[]): Promise<number> {
   const cores = availableParallelism();
@@ -737,10 +742,10 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   const { bun } = args;
   const record = args.mode === "record";
-  const asked = args.jobs ?? (record ? Math.floor(cores / 3) : cores - 2);
+  const asked = args.jobs ?? suiteWorkers(cores);
   const jobs = Math.max(1, Math.min(asked, cores));
   if (asked > cores) console.log(`${asked} at once is more than this machine's ${cores} cores: running ${jobs}, so each file has a core.`);
-  console.log(`${files.length} test files, ${jobs} at a time, the slowest first${bun.length > 0 ? `, each given ${bun.join(" ")}` : ""}${record ? `; each one's time goes to ${TIMINGS}` : ""}.`);
+  console.log(`${files.length} test files, ${jobs} at a time, the slowest eligible first${bun.length > 0 ? `, each given ${bun.join(" ")}` : ""}${record ? `; each one's time goes to ${TIMINGS}` : ""}.`);
   const host = findHost(root);
   console.log(hostLine(root, host));
   const started = performance.now();

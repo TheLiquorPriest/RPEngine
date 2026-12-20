@@ -371,12 +371,15 @@ export function runtimeScan(file: string, js: string, manifest: ReadonlySet<stri
   return hits;
 }
 
-export function scanRuntimeStage(dir: string): ScanHit[] {
+export function scanRuntimeStage(dir: string, pages = true): ScanHit[] {
   const manifest = new Set(new Bun.Glob("**/*").scanSync({ cwd: dir, dot: true, onlyFiles: true }));
-  const bundles = ["rpe.js", "workers/rph-worker.js", "workers/codemode-worker.js", "workers/pi-images-worker.js", "lumirpengine.js"];
+  const bundles = ["rpe.js", "workers/rph-worker.js", "workers/codemode-worker.js", "workers/pi-images-worker.js",
+    "workers/actor-worker-entry.js", "workers/terminal-worker-entry.js", "workers/blueprint-worker-entry.js", "lumirpengine.js"];
   const read = (file: string) => readFileSync(posix.join(dir, file), "utf8");
+  const runtime = bundles.flatMap(file => runtimeScan(file, read(file), manifest));
+  if (!pages) return runtime;
   return [
-    ...bundles.flatMap(file => runtimeScan(file, read(file), manifest)),
+    ...runtime,
     ...installScan(read("backend.js")),
     ...frontendInstallScan(read("frontend.js")),
     ...frontendInstallScan(read("widget.js")),

@@ -1,19 +1,15 @@
-// CORE §2.2 and RPH §7.2. One private PG 17 template per process, never a user's DATABASE_URL.
+// CORE §2.2 and RPH §7.2. Clone the runner's PG 17 template, or own one for a direct bun test.
 import { mkdtemp, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPostgresPool, ensurePostgresConnection } from "rp-harness";
-import { ensureRpeV5Schema } from "../../src/kernel/ddl";
+import { createTestTemplate, TEMPLATE, testDatabaseUrl, testPgBin } from "../../scripts/test/postgres";
 
 async function privateAdmin() {
-  const target = `${process.arch === "arm64" ? "aarch64" : "x86_64"}-${process.platform === "darwin" ? "apple-darwin" : "unknown-linux-gnu"}`;
-  const cached = join(homedir(), ".local", "share", "rpe", "pg-bin", `17.12.0-${target}`, "bin");
-  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN ||
-    (await Bun.file(join(cached, "postgres")).exists() ? cached : undefined);
   const root = await mkdtemp(join(tmpdir(), "v5-pg-"));
   try {
     const admin = await ensurePostgresConnection({
-      dataDir: root, databaseUrl: "", databaseName: "postgres", pgBinDir, pgCacheDir: join(root, "pg-bin"),
+      dataDir: root, databaseUrl: "", databaseName: "postgres", maxConnections: 1, pgBinDir: testPgBin(), pgCacheDir: join(root, "pg-bin"),
     });
     if (!admin.pgVersion?.startsWith("17.12")) {
       await admin.close();
@@ -33,7 +29,7 @@ async function privateAdmin() {
 }
 
 async function sharedAdmin(connectionUrl: string) {
-  const sql = createPostgresPool(connectionUrl, { max: 2 });
+  const sql = createPostgresPool(connectionUrl, { max: 1 });
   const close = () => sql.end({ timeout: 1 });
   try {
     const [row] = await sql<{ version: string }[]>`SELECT current_setting('server_version') AS version`;
@@ -48,29 +44,11 @@ async function sharedAdmin(connectionUrl: string) {
 async function start() {
   const external = process.env.RPE_TEST_DATABASE_URL?.trim();
   const admin = external ? await sharedAdmin(external) : await privateAdmin();
-  const { sql } = admin;
-  const template = external ? `rpe_v5_tpl_${process.pid}_${crypto.randomUUID().replaceAll("-", "")}` : "rpe_v5_template";
-  const prefix = external ? `v5_test_${process.pid}_` : "v5_test_";
-  function urlFor(name: string) {
-    const url = new URL(admin.connectionUrl);
-    url.pathname = "/" + name;
-    return url.href;
-  }
-  let created = false;
-  async function close() {
-    try {
-      if (external && created) await sql`DROP DATABASE ${sql.identifier(template)} WITH (FORCE)`;
-    } finally { await admin.close(); }
-  }
   try {
-    await sql`CREATE DATABASE ${sql.identifier(template)}`;
-    created = true;
-    const pool = createPostgresPool(urlFor(template), { max: 1 });
-    try { await ensureRpeV5Schema(pool); }
-    finally { await pool.end(); }
-    return { admin, template, prefix, urlFor, clients: new Set<() => Promise<void>>(), close };
+    if (!external) await createTestTemplate(admin.sql, admin.connectionUrl);
+    return { admin, clients: new Set<() => Promise<void>>() };
   } catch (error) {
-    await close();
+    await admin.close();
     throw error;
   }
 }
@@ -78,13 +56,13 @@ async function start() {
 let shared: ReturnType<typeof start> | undefined;
 let seq = 0;
 
-export async function openV5TestDb(options: { maxConnections?: number } = {}) {
-  const { admin, template, prefix, urlFor, clients } = await (shared ??= start());
-  const database = `${prefix}${++seq}`;
-  const connectionUrl = urlFor(database);
+async function cloneDatabase() {
+  const { admin, clients } = await (shared ??= start());
+  const database = `v5_test_${process.pid}_${++seq}`;
+  const connectionUrl = testDatabaseUrl(admin.connectionUrl, database);
   const { sql: control } = admin;
   // Register cleanup before awaiting the clone, and only drop a database we created.
-  const created = control`CREATE DATABASE ${control.identifier(database)} TEMPLATE ${control.identifier(template)}`;
+  const created = control`CREATE DATABASE ${control.identifier(database)} TEMPLATE ${control.identifier(TEMPLATE)}`;
   let pool: ReturnType<typeof createPostgresPool> | undefined;
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
@@ -99,24 +77,45 @@ export async function openV5TestDb(options: { maxConnections?: number } = {}) {
   clients.add(close);
   try {
     await created;
-    pool = createPostgresPool(connectionUrl, { max: options.maxConnections ?? 6 });
-    return { sql: pool, database, connectionUrl, pgVersion: admin.pgVersion, close, [Symbol.asyncDispose]: close };
+    return {
+      database, connectionUrl, pgVersion: admin.pgVersion, close, [Symbol.asyncDispose]: close,
+      connect(max: number) {
+        return pool ??= createPostgresPool(connectionUrl, { max });
+      },
+    };
   } catch (error) {
     await close();
     throw error;
   }
 }
 
+export async function openV5TestDb(options: { maxConnections?: number } = {}) {
+  const { connect, ...db } = await cloneDatabase();
+  try {
+    return { ...db, sql: connect(options.maxConnections ?? 6) };
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+
+// The server owns its connections. The preload's afterAll drops the clone,
+// keeping its URL valid across server restarts within the fixture.
+export async function createTestServerDatabaseUrl(): Promise<string> {
+  if (!process.env.RPE_TEST_DATABASE_URL?.trim()) return "";
+  return (await cloneDatabase()).connectionUrl;
+}
+
 export async function closeV5TestPgCluster() {
   if (!shared) return;
   const current = shared;
   shared = undefined;
-  const { clients, close } = await current;
+  const { clients, admin } = await current;
   try {
     const results = await Promise.allSettled([...clients].map(dispose => dispose()));
     const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, "Failed to close test databases");
   } finally {
-    await close();
+    await admin.close();
   }
 }

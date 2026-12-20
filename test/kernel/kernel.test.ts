@@ -1,4 +1,5 @@
 // CORE chs. 2–3 and §10.2. Real PostgreSQL causal cuts, conservation, discovery and visibility.
+import { latencyLimit } from "../../scripts/test/limits";
 import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -50,7 +51,7 @@ test("head pointer room read on 252 entities, bounded cuts, historical shadowing
     expect(result.length).toBe(10);
   }
   console.log("head_ptr median ms (10 of 252)", median(times), "p95", times[30]);
-  expect(median(times)).toBeLessThan(1.5);
+  expect(median(times)).toBeLessThan(latencyLimit(1.5));
   await cow.createBranch(sql, fork("frozen"));
   const page = await entities.listEntitiesHead(sql, { ...key, limit: 200 });
   expect(page.items).toHaveLength(200);
@@ -69,7 +70,7 @@ test("head pointer room read on 252 entities, bounded cuts, historical shadowing
     parent = id;
   }
   console.log("fork median ms", median(forks), "max", forks[9]);
-  expect(median(forks)).toBeLessThan(5);
+  expect(median(forks)).toBeLessThan(latencyLimit(5));
   expect(await cow.resolveEntitiesAsOf(sql, { ...query, branchId: parent })).toHaveLength(0);
   const branchTimes: number[] = [];
   for (let i = 0; i < 24; i++) {
@@ -79,7 +80,7 @@ test("head pointer room read on 252 entities, bounded cuts, historical shadowing
     expect(batch.length).toBe(10);
   }
   console.log("forked head_ptr median ms (10 of 252)", median(branchTimes), "p95", branchTimes[18]);
-  expect(median(branchTimes)).toBeLessThan(1.5);
+  expect(median(branchTimes)).toBeLessThan(latencyLimit(1.5));
   for (const seq of [1, 4, 9, 10, 11]) {
     expect(await cow.resolveEntitiesAsOf(sql, { ...query, branchId: parent, asOfTurnSeq: seq })).toHaveLength(11 - seq);
   }
@@ -97,7 +98,7 @@ test("head pointer room read on 252 entities, bounded cuts, historical shadowing
     expect(batch.length).toBe(10);
   }
   console.log("diverged head_ptr median ms (10 of 252)", median(frozenTimes), "p95", frozenTimes[18]);
-  expect(median(frozenTimes)).toBeLessThan(1.5);
+  expect(median(frozenTimes)).toBeLessThan(latencyLimit(1.5));
   expect(await cow.compareBranches(sql, { ...key, left: "main", right: parent })).toMatchObject({ entity: 10 });
   const [snap] = await sql`SELECT byte_size FROM rpe_v5.rpe_branch_snapshot`;
   expect(Number(snap.byte_size)).toBeLessThan(3_000_000);
@@ -247,7 +248,7 @@ test("one focus, two portal hops, independent sight and acoustic thresholds", as
   expect(hear({ source: { ...base.source, posM: { x: 0, y: 0, z: 0 } },
     listener: { ...base.listener, posM: { x: 6, y: 8, z: 0 } } }).effectiveDb).toBe(18);
   console.log("supervised solver ms median", median(times), "max", Math.max(...times));
-  expect(Math.max(...times)).toBeLessThan(5);
+  expect(Math.max(...times)).toBeLessThan(latencyLimit(5));
 });
 
 test("inspection pages through deep containment to the final pose without losing the outer rollup", async () => {

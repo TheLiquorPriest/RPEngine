@@ -1,5 +1,6 @@
 // CORE §§3.3, 9.1–9.2, API chs. 2, 7 and UX §4. Exercise real first-party
 // mounts, guest calls and read projections on the same PostgreSQL cuts.
+import { latencyLimit } from "../../scripts/test/limits";
 import { expect, test } from "bun:test";
 import { BlueprintWorkerPool, KernelSupervisor } from "../../src/supervisor";
 import { openV5TestDb } from "../helpers/pg-v5";
@@ -389,7 +390,7 @@ test("each starter persists its opening and binds folio, Atlas and GM panels on 
     expect(await supervisor.runAsync(op,{ ...atlas,entityId:m.povEntityId })).toEqual([]);
   }
   console.log("Starter ViewSpec medians in ms", medians);
-  expect(Math.max(...Object.values(medians))).toBeLessThan(5);
+  expect(Math.max(...Object.values(medians))).toBeLessThan(latencyLimit(5));
   expect(supervisor.resources()["worker-blueprint"].completed).toBe(0);
 });
 

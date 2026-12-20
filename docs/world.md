@@ -1,23 +1,36 @@
 # Worlds in RPE
 
-A world is the setting a chat plays in: its places, people, belongings, money, rules and calendar, kept by RPE and changed as the story goes. A chat does not need one: a chat with no world plays on a blank world (see [How behaviour lives in files](behaviour.md#prompt-parts)). With one, RPE settles what rules should settle (prices, travel times, dice odds, who is where) and the agents spend their effort on the story.
+Think of a world as the place your stories share. It holds the cast, places, rules and openings. A **branch** is one path through that world. A **take** is a particular telling of a turn. Start a new branch to see what happens if a decision changes. Start a new world when you want an independent setting.
 
-## What a world is
+## Choose your starting point
 
-- A world is one document in the format `lre-world-v1`: collections keyed by id (`kinds`, `relations`, `entities`, `places`, `routes`, `maps`, `rules`, `actions`, `checks`, `schedules`, `tracks`, `tables`, `lore` and more) and single parts (`calendar`, `time`, `start`, `pov`, `currency`, `pins`).
-- Each commit makes an immutable **revision**, named by the hash of its content; the newest is the world's **head**. A chat plays the revision it was started on, so committing changes no chat that is playing. RPE keeps every revision in its database.
-- What is in a world, and how it changes as the story goes, is the engine's: the **packs** each add their own kinds, fields, effects and formula functions. RPE ships `calendar`, `space`, `economy`, `gear`, `vehicles`, `weather`, `relationships`, `castlife`, `sheets`, `story`, `combat`, `minds` and `orgs` beside the engine itself, with starter worlds to begin from. Every kind, field, effect, function, action and lint code is listed in the [reference](REFERENCE.md).
-- The parts that compute something (an action's requirements, a check's modifier, a derived field, a rule's condition, a quest stage's way forward) are formulas in one small, safe language: [Expressions](EXPRESSIONS.md). [Recipes](RECIPES.md) are small worlds that each show one thing working end to end.
+| You have… | Begin in the Library |
+|---|---|
+| A few minutes to explore | Pick a starter and open **Play**. |
+| A book, chat, lorebook or character sheet | Choose **Import Existing Story or World** or drop the sources there. Give the new world a title. |
+| A setting you want to build over time | Choose **Forge World From Nothing** to open Epoch Forge. |
+| A playable world archive | Follow the [world import instructions](migration.md#move-one-world). |
 
-## Building a world: the Build page
+Each starter has more than one opening. In **The Last Sack of Flour**, try the trouble at the mill first, then start a branch from another opening in the Library. Notice which people and places they share.
 
-**Build** is the page for it, in the drawer tab and in the web app: the worlds RPE keeps, each opened, edited (the map editor among them), checked and committed as a new revision. RPE checks a world as you edit and lists what is wrong with it before a commit. Build also has model jobs that read, index, refine, describe a map or propose routines for a world: each runs as an agent that proposes and holds no tool that writes, so you apply what you want ([how they are worded](behaviour.md#agent-definitions)); and lore and secrecy tools for the books a world reads. **Attach** gives the open chat a world.
+## Bring in a story
 
-Worlds you had in the previous build are carried by the migration into Build (see [Moving from the previous build](migration.md)).
+1. Open **Workshop → Drafting & Intake**. Check the source list. You can also write notes in **Sculpting Chat** and choose **Send to Drafting Table**.
+2. Choose **Review Scope & Budget**. Check the material you are about to send for processing, the estimated cost and the optional spend cap. Remove anything you want kept out of the import.
+3. Choose **Start Excavation**. You can **Pause** and **Resume**. When the draft is ready, pick the review depth that suits the material.
+4. Compare proposed claims with their sources. Resolve highlighted contradictions before approving the affected categories. If two people use the same nickname, check which person each occurrence refers to.
+5. Check the **Readiness Scorecard**. **Rehearse First Beat** lets you check the opening. Choose **Commit to Canon** when you want the approved material in the story.
 
-## Playing in a world
+Importing material is an authoring decision. Existing installations follow a separate [upgrade process](migration.md).
 
-- On the **Play** page, a chat with no world shows the world picker, and Build has the same **Attach**: it gives the chat a world from Build, and the chat plays its head revision from then on.
-- The **World** page shows the world's state as one tree at the chat's head or at any turn, with where each value comes from; the **Places** page shows each place and its grid with everyone and everything on it, and **Quests** the quests and the journal. The **Cast** and **Story** pages show the people and the story record RPE keeps beside it.
-- The Author reads the world state at the start of each turn, and changes it only through the engine's operations ([The engine's operations](operations.md)); each change is recorded with the turn that made it, so a swipe, an edit or a branch rewinds the world with the story.
-- A tap on Play that manages something (taking a thing off, paying, moving the clock) is your own change, kept on the chat's newest turn with an **Undo**. The HUD, the composer's world actions and the map sheet in the chat do the same from Lumiverse's own chat.
+## Give the world a past
+
+In **Workshop → Epoch Forge**, choose how far to advance and how closely to follow what happens. Check the domains involved and choose **Review Epoch Budget** before **Start Epoch**. When an event needs attention, you can **Zoom In & Rehearse**, **Let the World Decide** or give direction with **Steer & Keep Rolling**. Check the clock before returning to Play.
+
+## Keep facts and rules separate
+
+Use **Wiki** for prose about a person, place or event. A collection can group related articles. Test a sample beat with the people actually present and inspect which articles it activates. Check the spoiler-safe view as well as the author’s view, especially when a title or alias could give away a secret.
+
+A **Blueprint** adds structure the world can act on. An economy might track a purse. A travel rule might consult a route and what someone carries. Under **Workshop → Blueprints**, inspect the installed rules, try changes in the sandbox, then read the proposed changes to existing records before applying an update. Keep a record of the receipt if you need to undo the change.
+
+Use **Macro Lab** to check how names and values read for different audiences. See [macros](EXPRESSIONS.md) and [worked examples](RECIPES.md). The [Blueprint reference](REFERENCE.md) lists the shipped rules.

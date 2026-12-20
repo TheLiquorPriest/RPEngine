@@ -1,4 +1,6 @@
 // CORE §§3, 5, 6, 9, 13.1 and 14.1. Rehearse ten live branches through the offline RPH host.
+import { testLimitMs } from "../../scripts/test/limits";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,12 +38,12 @@ const dataDir = await mkdtemp(join(tmpdir(),"rehearsal-"));
 let app: Awaited<ReturnType<typeof createRpeV5Server>>;
 const executor: BlueprintExecutor = { execute:(call,opts) => app.supervisor.dispatch(executeBlueprintGuestOp,call,opts) };
 beforeAll(async () => {
-  app = await createRpeV5Server({ dataDir, databaseUrl:"", port:0, ownerKey });
+  app = await createRpeV5Server({ dataDir, databaseUrl: await createTestServerDatabaseUrl(), port:0, ownerKey });
   expect(app.pg.pgVersion).toStartWith("17.");
-}, 30000);
+}, testLimitMs);
 afterAll(async () => {
   try { await app?.close(); } finally { await rm(dataDir,{ recursive:true, force:true }); }
-}, 30000);
+}, testLimitMs);
 
 async function api(path:string, method="GET", body?:object, headers:Record<string,string>=owner, status=200) {
   const res = await fetch(app.url+"/api/v1"+path,{ method,headers:{...headers,"content-type":"application/json"},
@@ -235,7 +237,7 @@ test("CR1.1 — Channel 1 stays with the human PC and peers cannot open private 
   }
   await expect(tool("a","epistemic_query",{factOrReceiptId:turn.receiptId})).rejects.toThrow();
   await expect(tool("b","desk_read",{actorId:"pc",docPath:"note.md"})).rejects.toThrow();
-},30000);
+}, testLimitMs);
 
 function passage(loss=0) {
   return {traversal:{state:loss ? "closed" : "open"},visual:{state:loss ? "opaque" : "clear"},
@@ -288,7 +290,7 @@ test("CR1.2 — Rain and a solid door filter speech before a silent witness wake
     expect(receipt.clarity).toBe("muffled");
     expect(receipt.perceivedText.trim().length).toBeGreaterThan(0);
   }
-},30000);
+}, testLimitMs);
 
 test("CR1.3 — A casual fact becomes one firsthand memory through the listener’s agenda", async () => {
   const {sql,scope,stake,send,inbox,tool} = await scene();
@@ -308,7 +310,7 @@ test("CR1.3 — A casual fact becomes one firsthand memory through the listener�
   expect(recalled).toEqual(memories);
   expect(JSON.stringify(recalled)).not.toMatch(/"p-[^"]*"\s*:\s*\[/);
   expect(JSON.stringify(recalled).split(fact)).toHaveLength(2);
-},30000);
+}, testLimitMs);
 
 test("CR1.4 — A betrayal scar survives routine decay and a settled memory can warp without drift", async () => {
   const {sql,mind,send,stake,inbox,head,tool} = await scene();
@@ -383,7 +385,7 @@ test("CR1.5 — Understudy intent governs a confrontation and an offstage object
   expect(objection).toMatchObject({actorId:"guard",turnSeq,beatIndex:0,reason:conviction,disposition:"pending"});
   expect(await listCastObjections(sql,{...mind("guard"),pendingOnly:true})).toEqual([objection]);
   expect(await history()).toEqual(saved);
-},30000);
+}, testLimitMs);
 
 test("CR1.6 — Disjoint ensemble rooms stay separate through lossless principal promotion", async () => {
   const {sql,b,scope,send,mind,tool} = await scene({hall:["pc","m1"],shed:["peer","m2"]});
@@ -408,7 +410,7 @@ test("CR1.6 — Disjoint ensemble rooms stay separate through lossless principal
   expect(await tool("m1","recall",{query:"sapphire"})).toEqual([left.tier2.items[1]]);
   expect(await tool("m1","desk_read",{actorId:"m1",docPath:"notes.md"})).toEqual(doc);
   expect(await member("m2")).toEqual(right);
-},30000);
+}, testLimitMs);
 
 async function mount(scope:BranchKey,hooks:BlueprintHookSpec[],dependencies:string[] = []) {
   const bundle:BlueprintBundle = {id:"leases",title:"Agrarian Leases",semver:"1.0.0",description:"Track overdue rent periods.",
@@ -495,7 +497,7 @@ test("CR1.7 — Estimates, semimonthly wages, rent pressure and charter authorit
   const pressure = (id:string) => listTier1Slots(sql,mind(id)).then(rows=>rows.filter(s=>s.sourceBlueprintId==="economy"));
   expect(await pressure("pc")).toMatchObject([{kind:"material_pressure",text:"Payment overdue"}]);
   expect(await pressure("peer")).toEqual([]);
-},30000);
+}, testLimitMs);
 
 test("CR1.9 — A runaway guest rolls back its writes while the GM preserves live dialogue", async () => {
   const {sql,b,scope,send,inbox} = await scene();
@@ -526,7 +528,7 @@ test("CR1.9 — A runaway guest rolls back its writes while the GM preserves liv
   const retry = await send('"I will wait."');
   expect((await api(b+"/turns/"+retry.turnSeq+"/forensics")).turnFaults).toEqual([]);
   expect(await component(scope,"dues","leases")).toEqual({count:1});
-},30000);
+}, testLimitMs);
 
 test("CR1.10 — Only the traveler carries memories from the faster reality", async () => {
   const {sql,scope,b,head,send,player,mind,tool} = await scene();
@@ -591,4 +593,4 @@ test("CR1.10 — Only the traveler carries memories from the faster reality", as
     {realityId:"r2",activeScene:false,clockRateRatio:4,clockEpochMs:55000}]);
   await checkPeer("after");
   expect(leaks).toEqual([]);
-},30000);
+}, testLimitMs);
