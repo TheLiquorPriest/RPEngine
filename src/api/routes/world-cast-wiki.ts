@@ -5,7 +5,7 @@ import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } fr
 import { bindMediaAsset } from "../../kernel/media";
 import { upsertEntity } from "../../kernel/entities";
 import { advance } from "../../kernel/cow/write";
-import { effective, lineage, readState, type EntityState } from "../../kernel/cow/read";
+import { effective, lineage, readCut, readState, storyRevisions, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, listPlaceSubtree, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
 import { transferPhysicalEntity } from "../../kernel/conservation";
@@ -16,7 +16,7 @@ import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePri
 import { promoteEnsembleToPrincipal } from "../../minds/ensemble";
 import { selfRow, listTier1Slots, upsertTier1Slot, upsertTier3Self, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
 import { recordChanges } from "../../minds/tiers/access";
-import { takeAt } from "../../pipeline/phase-a/store";
+import { beatSlice } from "../../pipeline/phase-a/store";
 import { scope } from "../server/template";
 import { ref, write, change, branch, conflict, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   slice, wire, type Context, type Route } from "../server/wire";
@@ -51,18 +51,28 @@ async function writePortal(c: Context, q: Static<typeof create> | Static<typeof 
   return { ...p,...result };
 }
 const poseOf = (e:EntityState) => e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined;
+
+async function focusBeat(c: Context, turnSeq: number, beatIndex: number) {
+  const { sql,w,params } = c, cut = await readCut(sql,ref(c));
+  // Select the turn first. A missing beat on a newer take must never fall
+  // through to a different version of that turn on an ancestor.
+  const turn = visibleTurn(sql,cut,turnSeq);
+  const beats = beatSlice(sql,{ worldId:w,branchId:sql`t.branch_id` },turnSeq,sql`t.active_take_id`);
+  return one(await sql`select coalesce(a.speaker_spans->0->>'speakerEntityId',t.seat) actor,
+      t.state_seq::float8 as state_seq,a.reality_id
+    from (${turn}) t cross join lateral (${beats}) a
+    where a.beat_index=${beatIndex} and a.place_id=${params.placeId} limit 1`);
+}
+
 export async function envelope(c: Context, q: Static<typeof focus>) {
-  const { sql,w,b,params,runSync } = c, origin = params.placeId;
+  const { sql,w,params,runSync } = c, origin = params.placeId;
   if (!runSync) throw new Error("Sensory reads require the control plane.");
   if (q.focusActorId ? q.focusTurnSeq != null || q.focusBeatIndex != null : q.focusTurnSeq == null || q.focusBeatIndex == null) invalid();
-  const take = q.focusTurnSeq == null ? undefined : await takeAt(sql,{ ...ref(c),turnSeq:q.focusTurnSeq });
-  const h = await head(c,{ ...q,asOfTurnSeq:take?.provenance.stateSeq });
+  const beat = q.focusTurnSeq == null ? undefined : await focusBeat(c,q.focusTurnSeq,q.focusBeatIndex!);
+  const h = await head(c,{ ...q,asOfTurnSeq:beat?.state_seq ?? undefined });
+  if (beat && beat.reality_id !== h.r) missing();
   await entity(c,h,origin,"place");
-  const actorId = q.focusActorId ?? one(await sql`select coalesce(a.speaker_spans->0->>'speakerEntityId',
-    k.provenance->>'seat') actor from rpe_v5.rpe_chronicle_beat a join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id,turn_seq)
-    join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq,take_id)
-    where world_id=${w} and branch_id=${b} and reality_id=${h.r} and turn_seq=${q.focusTurnSeq!}
-      and beat_index=${q.focusBeatIndex!} and a.take_id=t.active_take_id and place_id=${origin} limit 1`).actor;
+  const actorId = q.focusActorId ?? beat?.actor ?? missing();
   const source = poseOf(await entity(c,h,actorId,"person"));
   if (source?.placeId !== origin) invalid("Select someone in this place.");
   const paths = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${lineage(sql,h.cut)}) l
@@ -272,15 +282,19 @@ export const graph: Route[] = [
         { receiptId:q.receiptId } : { turnSeq:q.turnSeq!,beatIndex:q.beatIndex! } });
     }),
   route("GET","/hud/state","hud",obj({ worldId: opt(id),branchId: opt(id) }),async (c,q) => {
-    const { sql,b,w,viewer } = c, h = await head(c,{}), seat = viewer.seatId ?? "";
-    const [live] = await sql`select turn_seq,phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
-      where world_id=${w} and branch_id=${b} order by turn_seq desc limit 1`;
-    const quests = await sql`select horizon_id,title from (select distinct on(horizon_id) * from rpe_v5.rpe_story_horizon
-      where world_id=${w} and branch_id=${b} and reality_id=${h.r} and kind='quest' and turn_seq<=${h.at}
-      order by horizon_id,turn_seq desc) t where ${seat}=any(discovered_by_seat_ids) and not deleted limit 50`;
-    const folio = await sql`select blueprint_id,data_jsonb->'viewSpec' as view_spec from rpe_v5.rpe_blueprint_component
-      where branch_id=${b} and entity_id=${seat} and reality_id=${h.r} and data_jsonb#>>'{viewSpec,hostSlot}'='play.pov.folio'
-      and data_jsonb->>'public'='true' limit 50`;
+    const { sql,w,viewer } = c, h = await head(c,{}), seat = viewer.seatId ?? "";
+    const [[live],quests,folio] = await Promise.all([
+      sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
+      sql`select horizon_id,title from (${storyRevisions(sql,h.cut)}) t
+        where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids) order by horizon_id limit 50`,
+      sql`select blueprint_id,data_jsonb->'viewSpec' as view_spec from (
+          select distinct on (blueprint_id,component_id) blueprint_id,component_id,data_jsonb
+          from (${lineage(sql,h.cut)}) l join rpe_v5.rpe_blueprint_component p using(branch_id)
+          where p.world_id=${w} and p.entity_id=${seat} and p.reality_id=${h.r} and p.turn_seq<=l.max_seq
+          order by blueprint_id,component_id,l.ord desc,p.turn_seq desc
+        ) current where data_jsonb#>>'{viewSpec,hostSlot}'='play.pov.folio' and data_jsonb->>'public'='true'
+        order by blueprint_id,component_id limit 50`,
+    ]);
     return { now:{ label:h.reality.label,clockEpochMs:h.clock }, headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio: folio.map(wire),
       studioUrl: "#/w/"+w+"/b/"+(viewer.branchId ?? q.branchId ?? "main")+"/play" };
   }),

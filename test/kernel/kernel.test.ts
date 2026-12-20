@@ -118,6 +118,43 @@ test("Undo appends a reversal, preserves history and refuses downstream memories
   await expect(cow.undoKernelReceipt(sql, { ...write(3), receiptId: undo.receiptId })).rejects.toThrow("downstream");
 });
 
+test("story and sovereignty receipts capture the inherited preimage and reverse on the writing branch", async () => {
+  await using db = await openV5TestDb();
+  const { sql } = db;
+  const original = { master: 0.4, domainOverrides: { coincidenceAndTiming: 0.2 } };
+  await cow.createWorld(sql, { ...key, title: "Garden", rphSessionId: "garden", defaultSovereignty: original });
+  const story = { horizonId: "bell", kind: "thread" as const, title: "A distant bell", payload: { count: 2 },
+    dueClockMs: 3.25, discoveredBySeatIds: ["watch"] };
+  const first = await cow.commitKernelMutation(sql, { ...write(0), opKind: "story.create", story });
+  await cow.createBranch(sql, fork("east"));
+  await cow.undoKernelReceipt(sql, { ...write(1), receiptId: first.receiptId });
+  const edit = await cow.commitKernelMutation(sql, { ...write(1, "east"), opKind: "story.update",
+    story: { ...story, title: "The chime", payload: { pitch: "low" }, discoveredBySeatIds: [] } });
+  expect(edit.story?.payload).toEqual({ count: 2, pitch: "low" });
+  const sovereignty = { master: 1 };
+  const dial = await cow.commitKernelMutation(sql, { ...write(2, "east"), opKind: "sovereignty", sovereignty });
+  expect((await cow.branch(sql, fork("east"))).sovereigntyProfile).toEqual(sovereignty);
+  const [receipt] = await sql`SELECT before_slice,after_slice FROM rpe_v5.rpe_kernel_receipt
+    WHERE receipt_id=${dial.receiptId} LIMIT 1`;
+  expect(receipt).toEqual({ before_slice: { sovereignty: original }, after_slice: { sovereignty } });
+  await cow.undoKernelReceipt(sql, { ...write(3, "east"), receiptId: dial.receiptId });
+  expect((await cow.branch(sql, fork("east"))).sovereigntyProfile).toEqual(original);
+  await cow.undoKernelReceipt(sql, { ...write(4, "east"), receiptId: edit.receiptId });
+  const rows = await sql`SELECT branch_id,title,payload_jsonb,due_clock_ms,discovered_by_seat_ids,deleted
+    FROM rpe_v5.rpe_story_horizon WHERE world_id='sample' AND horizon_id='bell'
+      AND (branch_id,turn_seq) IN (('east',5),('main',2)) ORDER BY branch_id LIMIT 2`;
+  expect(rows[0]).toEqual({ branch_id: "east", title: story.title, payload_jsonb: story.payload,
+    due_clock_ms: 3.25, discovered_by_seat_ids: ["watch"], deleted: false });
+  expect(rows[1]).toMatchObject({ branch_id: "main", deleted: true });
+  const newer = await cow.commitKernelMutation(sql, { ...write(2), opKind: "story.create", story });
+  await cow.commitKernelMutation(sql, { ...write(3), opKind: "story.update", story: { ...story, title: "Echo" } });
+  await expect(cow.undoKernelReceipt(sql, { ...write(4), receiptId: newer.receiptId })).rejects.toThrow("downstream");
+  const prior = await cow.commitKernelMutation(sql, { ...write(4), opKind: "sovereignty", sovereignty });
+  await cow.commitKernelMutation(sql, { ...write(5), opKind: "sovereignty", sovereignty: { master: 0 } });
+  await expect(cow.undoKernelReceipt(sql, { ...write(6), receiptId: prior.receiptId })).rejects.toThrow("downstream");
+  expect((await cow.branch(sql, key)).headSeq).toBe(6);
+});
+
 async function remember(sql: k.Database, branch: string, receiptId: string) {
   await sql`INSERT INTO rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,
     subjective_text,emotional_charge,retention,source_receipt_ids,provenance)

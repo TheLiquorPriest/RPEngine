@@ -10,6 +10,7 @@ export { branch, resolveEntitiesAsOf, type BranchHeader, type BranchKey, type Sc
   type EntityQuery, type EntityState, type EntityHead, type PlaceLevel } from "./read";
 export { commitKernelMutation, HeadSeqConflictError, undoKernelReceipt, type KernelMutation,
   type WriteRequest, type MutationResult } from "./write";
+export type { StoryHorizon } from "./projections";
 export { promoteRehearsalToCanon, keepDiscoveriesAndDiscardTake, discardRehearsal } from "./rehearsals";
 
 // Several projections key on branch_id without world_id. Reserve a globally

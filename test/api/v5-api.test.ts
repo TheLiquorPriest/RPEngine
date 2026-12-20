@@ -232,6 +232,83 @@ test("CoW branches inherit revisions, keep selected discoveries, discard or prom
   await api(path,"GET",undefined,owner,404);
 },15000);
 
+test("a fork keeps the active beat, live turn, clock and seat-visible quests and folio at its cut",async () => {
+  const { path,b,worldId }=await world(), { player }=await invite(b);
+  await api(b+"/places","POST",{ placeId:"dock",canonicalName:"Dock" });
+  for (const entityId of ["scout","guide"]) await api(b+"/entities","POST",{
+    entityId,kind:"person",canonicalName:entityId,pose:{ realityId:"r1",placeId:"dock" },
+  });
+  const quests="/story/quests";
+  await api(b+quests,"POST",{ title:"Find the key",discoveredBySeatIds:["guide"] });
+  const trip=await api(b+quests,"POST",{ id:"trip",title:"Cross the bay",discoveredBySeatIds:["scout"] });
+  const turn=await api(b+"/turns/send","POST",{ expectedHeadSeq:trip.headSeq,channels:{ action:"Wave",speech:"Ready?" } },player);
+  expect(turn.turnSeq).toBe(1);
+  const { sql }=server.pg;
+  const viewSpec={ hostSlot:"play.pov.folio",audience:"pov_actor" };
+  async function component(branchId:string,seq:number,visible:boolean) {
+    await sql`insert into rpe_v5.rpe_blueprint_component
+      (world_id,branch_id,reality_id,blueprint_id,component_id,entity_id,turn_seq,semver,data_jsonb)
+      values (${worldId},${worldId+":"+branchId},'r1','sheets','chart','scout',${seq},'1.0.0',${sql.json({ public:visible,viewSpec })})`;
+  }
+  await component("main",turn.headSeq,true);
+  const fork=await api(path+"/branches","POST",{ parentBranchId:"main",label:"Night crossing" });
+  const child=path+"/branches/"+fork.branchId;
+  const pair=await api("/hud/pair","POST",{ worldId,branchId:fork.branchId,seatId:"scout" });
+  const hud=async ()=>await api("/hud/state","GET",undefined,{ authorization:"Bearer "+pair.token });
+  const focus="/places/dock/sensory-envelope?focusTurnSeq=1&focusBeatIndex=1";
+  const { zones }=await api(b+"/places/dock/sensory-envelope?focusActorId=scout");
+  expect(zones[0].actorId).toBe("guide");
+  expect((await api(child+focus)).zones).toEqual(zones);
+  const rehearsal=await api(child+"/rehearsals","POST",{});
+  expect((await api(path+"/branches/"+rehearsal.rehearsalId+focus)).zones).toEqual(zones);
+  await api(child+"/rehearsals/"+rehearsal.rehearsalId+"/discard","POST",{});
+  const later=await api(b+quests+"/trip","PATCH",{ title:"Return home" });
+  await api(b+"/turns/send","POST",{ expectedHeadSeq:later.headSeq,channels:{ action:"Point",speech:"Land!" } },player);
+  await api(child+focus.replace("Seq=1","Seq=2"),"GET",undefined,owner,404);
+  expect((await api(child+quests+"/trip")).title).toBe(trip.title);
+  const state=await hud();
+  expect(state.live).toEqual({ turnSeq:1,phaseB1Status:"settled",phaseB2Status:"settled" });
+  expect(state.quests).toEqual([{ horizonId:"trip",title:trip.title }]);
+  expect(state.folio).toEqual([{ blueprintId:"sheets",viewSpec }]);
+  expect(state.now).toEqual({ label:"Tidal flats",clockEpochMs:turn.worldClockMs });
+  const hidden=await api(child+quests+"/trip","PATCH",{ discoveredBySeatIds:[] });
+  await component(fork.branchId,hidden.headSeq,false);
+  expect(await hud()).toMatchObject({ quests:[],folio:[] });
+  await api(child+"/gm/undo","POST",{ receiptId:hidden.receiptId });
+  expect((await hud()).quests).toEqual(state.quests);
+  expect((await api(b+quests+"/trip")).title).toBe("Return home");
+},20000);
+
+test("locked story claims roll back and receipt Undo reverses the quest and sovereignty profile independently",async () => {
+  const { b }=await world(), quests=b+"/story/quests", dial=b+"/sovereignty";
+  const original=await api(dial);
+  const lock=await api(b+"/protected-unknowns","POST",{
+    subject:"Who rang the bell?",scopeTags:["ringer"],forbiddenResolutionClaims:["The keeper rang it"],
+  });
+  const rejected=await api(quests,"POST",{ title:"The keeper rang it" },owner,409);
+  expect(rejected.error.code).toBe("protected_unknown_locked");
+  const quest=await api(quests,"POST",{ title:"Climb the tower",expectedHeadSeq:lock.headSeq });
+  expect(quest.receiptId).toBeString();
+  await api(quests,"POST",{ id:quest.id,title:"Duplicate" },owner,409);
+  await api(quests+"/missing","PATCH",{ title:"Missing" },owner,404);
+  for (const payload of [{ summary:"The keeper\nrang it" },{ scopeTags:["ringer"] }]) {
+    const patch=await api(quests+"/"+quest.id,"PATCH",{ payload },owner,409);
+    expect(patch.error.code).toBe("protected_unknown_locked");
+  }
+  const profile={ master:0.75,domainOverrides:{ logisticalPacing:0.25 } };
+  const edited=await api(dial,"PUT",profile);
+  expect(edited.sovereigntyProfile).toEqual(profile);
+  expect(edited.receiptId).toBeString();
+  expect(edited.headSeq).toBe(quest.headSeq+1);
+  const undo=async (id:string)=>await api(b+"/receipts/"+id+"/undo","POST",{});
+  await undo(quest.receiptId);
+  expect((await api(quests)).items).toEqual([]);
+  expect((await api(quests+"?asOfTurnSeq="+quest.headSeq)).items[0].id).toBe(quest.id);
+  expect(await api(dial)).toMatchObject(profile);
+  await undo(edited.receiptId);
+  expect(await api(dial)).toEqual(original);
+},15000);
+
 test("moving a container updates the contents, keeps pose coordinates and preserves a single physical parent",async () => {
   const { b } = await world();
   for (const placeId of ["pier","loft"]) await api(b+"/places","POST",{ placeId,canonicalName:placeId });

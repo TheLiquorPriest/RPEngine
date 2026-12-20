@@ -1,22 +1,28 @@
 // CORE §2.1, §3.1 and §3.3. One lock, CAS and causal receipt for a complete mutation.
 import type { TransactionSql } from "postgres";
 import { materializeBranchSnapshot, snapshotWorker, type SnapshotOptions } from "./index";
-import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, type Scope, type EntityState, type Cut, type Database } from "./read";
-import { applyProjections, type Delta, type Revision } from "./projections";
+import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
+  type Scope, type EntityState, type Cut, type Database } from "./read";
+import { applyProjections, type Delta, type Revision, type StoryHorizon } from "./projections";
 import { projectPhysicalChanges } from "../conservation";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
-import { kernelValidators } from "../types";
+import { kernelValidators, type SovereigntyProfile } from "../types";
 
 export interface WriteRequest extends Omit<Scope, "asOfTurnSeq">, SnapshotOptions {
   expectedHeadSeq: number; actorSeat: string; takeId?: string; beatIndex?: number;
   wordedSummary?: string; blueprintId?: string; blueprintSemver?: string;
   scopeTags?: string[]; claimSummary?: string; sourceReceiptIds?: string[]; signal?: AbortSignal;
 }
-export interface KernelMutation extends WriteRequest {
-  opKind: string; entities: EntityState[]; targetPlaceId?: string;
-}
+type StoryEdit = Pick<StoryHorizon, "horizonId" | "kind"> &
+  Partial<Pick<StoryHorizon, "title" | "payload" | "dueClockMs" | "discoveredBySeatIds">>;
+export type KernelMutation = WriteRequest & (
+  | { opKind: string; entities: EntityState[]; targetPlaceId?: string }
+  | { opKind: "story.create" | "story.update"; story: StoryEdit }
+  | { opKind: "sovereignty"; sovereignty: SovereigntyProfile }
+);
 export interface MutationResult {
   receiptId: string; turnSeq: number; headSeq: number; realityId: string;
+  story?: StoryHorizon;
 }
 export class HeadSeqConflictError extends Error {
   readonly status = 409;
@@ -103,9 +109,14 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
     const revs = after.revisions ?? [];
     if (revs.length) before.revisions = await capture(tx, c, revs);
     const ids = [...new Set([...(change.targetEntityIds ?? []), ...revs.map(v => v.entity.entityId)])];
-    if (!after.lock) {
-      const check = await checkProtectedUnknowns(tx, { ...c, scopeTags: q.scopeTags,
-        claimSummary: [q.claimSummary, q.wordedSummary, JSON.stringify(after)].join(" ") });
+    if (!after.lock && !after.story?.deleted) {
+      // Check the complete proposed text under the world fence, including
+      // inherited fields on a partial edit and facts restored by Undo.
+      const { summary, scopeTags } = after.story?.payload ?? {};
+      const tags = Array.isArray(scopeTags) ? scopeTags.filter(tag => typeof tag === "string") : [];
+      const check = await checkProtectedUnknowns(tx, { ...c, scopeTags: [...q.scopeTags ?? [], ...tags],
+        proposedName: after.story?.title,
+        claimSummary: [typeof summary === "string" ? summary : "", q.claimSummary, q.wordedSummary, JSON.stringify(after)].join(" ") });
       if (check.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(check.lockId);
     }
     const id = crypto.randomUUID(), n = c.headSeq;
@@ -129,15 +140,41 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       ORDER BY turn_seq DESC OFFSET 5000 LIMIT 1`;
     if (due && !dispatch) await materializeBranchSnapshot(tx, c, q.signal);
     q.signal?.throwIfAborted();
-    return { result: { receiptId: id, headSeq: n, turnSeq: n, realityId: c.realityId }, compact: !!due };
+    return { result: { receiptId: id, headSeq: n, turnSeq: n, realityId: c.realityId,
+      ...(after.story && { story: after.story }) }, compact: !!due };
   });
   if (compact && dispatch) await dispatch(q, result.headSeq, result.receiptId);
   return result;
 }
 
-export function commitKernelMutation(sql: Database, q: KernelMutation) {
+async function storyChange(tx: TransactionSql, c: Cut, edit: StoryEdit, create: boolean): Promise<Change> {
+  const { horizonId, kind } = edit;
+  if (!horizonId) throw new Error("Missing horizon id");
+  const [old] = await tx<StoryHorizon[]>`SELECT horizon_id AS "horizonId",kind,title,payload_jsonb AS payload,
+      due_clock_ms AS "dueClockMs",discovered_by_seat_ids AS "discoveredBySeatIds",deleted
+    FROM (${storyRevisions(tx, c, { horizonId })}) current WHERE NOT deleted LIMIT 1`;
+  if (create && old) throw new Error("Identity already in use");
+  if (!create && old?.kind !== kind) throw new Error("Story record not found");
+  const title = edit.title ?? old?.title;
+  if (!title?.trim()) throw new Error("Invalid story title");
+  const story: StoryHorizon = { horizonId, kind, title, payload: { ...old?.payload, ...edit.payload },
+    dueClockMs: edit.dueClockMs ?? old?.dueClockMs ?? null,
+    discoveredBySeatIds: edit.discoveredBySeatIds ?? old?.discoveredBySeatIds ?? [], deleted: false };
+  return { before: { story: old ?? { ...story, deleted: true } }, after: { story } };
+}
+
+export async function commitKernelMutation(sql: Database, q: KernelMutation) {
+  if ("story" in q) {
+    return await mutate(sql, q, q.opKind, async (tx, c) => await storyChange(tx, c, q.story, q.opKind === "story.create"));
+  }
+  if ("sovereignty" in q) {
+    if (!kernelValidators.sovereigntyProfile.check(q.sovereignty)) throw new RangeError("Invalid sovereignty");
+    return await mutate(sql, q, q.opKind, async (_, c) => ({
+      before: { sovereignty: c.sovereigntyProfile }, after: { sovereignty: q.sovereignty },
+    }));
+  }
   if (!q.entities.length) throw new Error("Missing entity changes");
-  return mutate(sql, q, q.opKind, async (_, c) => ({
+  return await mutate(sql, q, q.opKind, async (_, c) => ({
     after: { revisions: q.entities.map(entity => revision(c, entity)) }, targetPlaceId: q.targetPlaceId,
   }));
 }
@@ -155,10 +192,13 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}
           OR k.after_slice->'portal'->>'portalId'=${r.after_slice.portal?.portalId ?? null}
           OR k.after_slice->'lock'->>'lockId'=${r.after_slice.lock?.lockId ?? null}
+          OR (k.reality_id=${r.reality_id} AND k.after_slice->'story'->>'horizonId'=${r.after_slice.story?.horizonId ?? null})
+          OR (${!!r.after_slice.sovereignty} AND (k.after_slice ? 'sovereignty' OR
+            (k.op_kind='wiki.toggle' AND k.before_slice->'profile' IS DISTINCT FROM k.after_slice->'profile')))
           OR k.target_place_id=${r.target_place_id}
           OR EXISTS (SELECT FROM jsonb_array_elements(${json(tx, r.after_slice.realities ?? [])}) h
             WHERE h->>'realityId'=k.reality_id OR EXISTS (SELECT FROM jsonb_array_elements(k.after_slice->'realities') later
-              WHERE later->>'realityId'=h->>'realityId'))))`;
+              WHERE later->>'realityId'=h->>'realityId')))) LIMIT 1`;
     if (dependent) throw new Error("Receipt has downstream effects");
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
       targetPlaceId: r.target_place_id, supersedes: q.receiptId };

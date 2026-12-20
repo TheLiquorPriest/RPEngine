@@ -1,11 +1,20 @@
 // CORE §2.1 and §3.3. Typed reversible projections shared by commits and Undo.
 import type { TransactionSql } from "postgres";
-import type { KernelRelation, RealityHeader, ProtectedUnknownLock } from "../types";
+import type { KernelRelation, RealityHeader, ProtectedUnknownLock, SovereigntyProfile } from "../types";
 import type { ParcelMap, Portal } from "../spatial";
 import type { MediaBinding } from "../media";
 import { json, type Cut, type EntityState } from "./read";
 
 export interface Revision { realityId: string; entity: EntityState }
+export interface StoryHorizon {
+  horizonId: string;
+  kind: "arc" | "thread" | "horizon" | "quest";
+  title: string;
+  payload: Record<string, unknown>;
+  dueClockMs: number | null;
+  discoveredBySeatIds: string[];
+  deleted: boolean;
+}
 export interface Delta {
   sourceReceiptIds?: string[];
   revisions?: Revision[];
@@ -14,11 +23,24 @@ export interface Delta {
   floor?: { placeId: string; plan: ParcelMap | null };
   realities?: (RealityHeader & { deleted?: boolean })[];
   binding?: MediaBinding & { deleted?: boolean };
+  story?: StoryHorizon;
+  sovereignty?: SovereigntyProfile;
   lock?: ProtectedUnknownLock;
   proposal?: { proposalId: string; entityId: string; remove?: boolean };
 }
 export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta) {
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
+  if (d.story) {
+    const s = d.story;
+    await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,turn_seq,kind,
+      title,payload_jsonb,due_clock_ms,discovered_by_seat_ids,deleted)
+      VALUES(${w},${b},${r},${s.horizonId},${n},${s.kind},${s.title},${json(tx, s.payload)},
+        ${s.dueClockMs},${s.discoveredBySeatIds}::text[],${s.deleted})`;
+  }
+  if (d.sovereignty) {
+    await tx`UPDATE rpe_v5.rpe_branch SET sovereignty_profile=${json(tx, d.sovereignty)}
+      WHERE world_id=${w} AND branch_id=${b}`;
+  }
   for (const e of d.relations ?? []) {
     await tx`INSERT INTO rpe_v5.rpe_entity_relation(world_id,branch_id,reality_id,relation_id,turn_seq,type,
       from_entity_id,to_entity_id,attributes,valid_from_clock_ms,valid_until_clock_ms,visibility,deleted)

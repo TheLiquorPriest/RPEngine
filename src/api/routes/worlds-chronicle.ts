@@ -1,7 +1,7 @@
 // API ch. 2 and CORE §§2.1, 3.2, 10.2. Bind short public branch names to the kernel's durable keys.
 import { arr, bool, int, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
-import { branch as readBranch, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
+import { branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
 import { headers } from "../../kernel/cow/read";
 import { createReality, updateReality, listRealitiesForSeat } from "../../kernel/realities";
@@ -9,7 +9,7 @@ import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
 import { writeArticle } from "../../wiki/compiler/articles";
 import { scope } from "../server/template";
 import { manualRule } from "../../wiki/compiler";
-import { branch, branchKey, change, conflict, empty, head, id, invalid, key, label, missing, one, page, ref, revision, route,
+import { branch, branchKey, conflict, empty, head, id, invalid, key, label, missing, one, page, ref, revision, route,
   seq, shortId, wire, world, write, type Context, type Route } from "../server/wire";
 import type { TransactionSql } from "postgres";
 
@@ -188,9 +188,10 @@ export const worlds: Route[] = [
       where world_id=${w} and branch_id=${b} limit 1`);
     return { ...r.sovereignty_profile, forgedSovereignty: r.forged_sovereignty };
   }),
-  route("PUT",branch+"/sovereignty","owner",sovereigntyProfileSchema,async (c,q) => await change(c,{},async tx =>
-    one(await tx`update rpe_v5.rpe_branch set sovereignty_profile=${tx.json(q)}
-      where world_id=${c.w} and branch_id=${c.b} returning (sovereignty_profile->>'master')::float8 master`)),"main"),
+  route("PUT",branch+"/sovereignty","owner",sovereigntyProfileSchema,async (c,q) => ({
+    master:q.master,sovereigntyProfile:q,
+    ...await commitKernelMutation(c.sql,{ ...await write(c,{}),opKind:"sovereignty",sovereignty:q }),
+  }),"main"),
   route("POST",branch+"/rehearsals","owner",rehearsal,fork,"main"),
   route("GET",take+"/diff","owner",empty,async c => await compareBranches(c.sql,{ worldId:c.w,left:c.b,right:(await rehearsalHead(c)).branchId })),
   route("POST",take+"/promote","owner",empty,async c => await settle(c,"promote")),

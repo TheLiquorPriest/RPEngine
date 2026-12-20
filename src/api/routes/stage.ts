@@ -1,13 +1,13 @@
 // API §§3, 6. Bind images only after the vault fit, and resolve the Stage and player journal at the same cut.
 import { arr, bool, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMediaAsset } from "../../kernel/media";
-import { lineage } from "../../kernel/cow/read";
-import { undoKernelReceipt } from "../../kernel/cow/write";
+import { storyRevisions } from "../../kernel/cow/read";
+import { commitKernelMutation, undoKernelReceipt, type StoryHorizon } from "../../kernel/cow";
 import { advanceRealityClock } from "../../kernel/realities";
 import { deriveDeterministicSeed, rollDiceNotation, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { createEntity, save } from "../server/entities";
-import { branch, change, conflict, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
-  slice, wire, write, type Context, type Route } from "../server/wire";
+import { branch, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
+  shortId, slice, wire, write, type Context, type Route } from "../server/wire";
 
 const media = branch+"/media", pictures = branch+"/pictures";
 const visibility = obj({ public:opt(bool()),allowSeatIds:opt(arr(id)),denySeatIds:opt(arr(id)) });
@@ -39,14 +39,12 @@ async function gallery(c:Context,q:Static<typeof mediaList>,picturesOnly=false) 
 
 const story = { ...revision,payload:opt(map(unknown())),dueClockMs:opt(num()),discoveredBySeatIds:opt(arr(id)) };
 const create = obj({ ...story,id:opt(id),title:label }),patch = obj({ ...story,title:opt(label) });
-type Kind = "arc"|"thread"|"horizon"|"quest";
+type Kind = StoryHorizon["kind"];
 async function readStory(c:Context,q:Static<ReturnType<typeof storyPage>>,kind:Kind,journal=false) {
-  const {sql,w,params}=c,h=await head(c,q),limit=q.limit ?? 50;
-  const rows=await sql`with l as (${lineage(sql,h.cut)}), current as (
-    select distinct on(horizon_id) t.* from rpe_v5.rpe_story_horizon t join l using(branch_id)
-    where world_id=${w} and reality_id=${h.r} and turn_seq<=l.max_seq and horizon_id>${q.cursor ?? ""}
-      ${params.id ? sql`and horizon_id=${params.id}` : sql``} order by horizon_id,ord desc,turn_seq desc)
-    select ${journal ? sql`horizon_id,title,due_clock_ms,turn_seq` : sql`*`} from current where kind=${kind} and not deleted
+  const {sql,params}=c,h=await head(c,q),limit=q.limit ?? 50;
+  const rows=await sql`select ${journal ? sql`horizon_id,title,due_clock_ms,turn_seq` : sql`*`}
+    from (${storyRevisions(sql,h.cut,{ cursor:q.cursor,horizonId:params.id })}) current
+    where kind=${kind} and not deleted
     ${journal ? sql`and ${c.viewer.seatId ?? ""}=any(discovered_by_seat_ids)` : sql``}
     order by horizon_id limit ${limit+1}`;
   const items=rows.map(x=>({ ...wire(x),id:x.horizon_id,payload:x.payload_jsonb,title:x.title,
@@ -55,18 +53,13 @@ async function readStory(c:Context,q:Static<ReturnType<typeof storyPage>>,kind:K
 }
 const storyPage=()=>obj(page);
 async function saveStory(c:Context,q:Static<typeof create> | Static<typeof patch>,kind:Kind) {
-  const h=await head(c,q),horizonId=c.params.id ?? ("id" in q && q.id || key());
-  const [old]=(await readStory({ ...c,params:{ ...c.params,id:horizonId } },{ realityId:h.r,asOfTurnSeq:h.at },kind)).items;
-  if (c.params.id && !old) missing();
-  if (!c.params.id && old) conflict();
-  return await change(c,{ ...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n },async (tx,turnSeq,realityId)=>{
-    const row=one(await tx`insert into rpe_v5.rpe_story_horizon
-      (world_id,branch_id,reality_id,horizon_id,turn_seq,kind,title,payload_jsonb,due_clock_ms,discovered_by_seat_ids)
-      values (${c.w},${c.b},${realityId},${horizonId},${turnSeq},${kind},${q.title ?? old.title},
-        ${tx.json({ ...old?.payload,...q.payload })},${q.dueClockMs ?? old?.dueClockMs ?? null},
-        ${q.discoveredBySeatIds ?? old?.discoveredBySeatIds ?? []}::text[]) returning *`);
-    return { ...wire(row),id:horizonId,payload:row.payload_jsonb };
+  const horizonId=c.params.id ?? ("id" in q && q.id || key());
+  // The kernel checks the merged story against protected unknowns under the same lock as the receipt.
+  const { story: saved, ...receipt } = await commitKernelMutation(c.sql,{
+    ...await write(c,q), opKind:c.params.id ? "story.update" : "story.create",
+    story:{ horizonId,kind,title:q.title,payload:q.payload,dueClockMs:q.dueClockMs,discoveredBySeatIds:q.discoveredBySeatIds },
   });
+  return { ...saved,...receipt,worldId:c.w,branchId:shortId(c.b),id:horizonId,payloadJsonb:saved?.payload };
 }
 const storyRoutes = (["arc","thread","horizon","quest"] as const).flatMap(kind=>{
   const path=branch+"/story/"+kind+"s";

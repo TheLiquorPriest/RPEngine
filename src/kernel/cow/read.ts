@@ -1,5 +1,5 @@
 // CORE §2.1, §3.2–3.3 and API §1.3, 4. Read frozen branch cuts, never a parent's moving head.
-import type { Sql, TransactionSql, Row } from "postgres";
+import type { Sql, TransactionSql, Row, Fragment } from "postgres";
 import type { RealityHeader, CompetenceEnvelope, EntityKind, EntityStanding, KernelEntity, PhysicalParentEdge,
   PhysicalScalars, KeysetPageAsk, KeysetPageReply, SovereigntyProfile } from "../types";
 
@@ -74,6 +74,34 @@ export function lineage(sql: Database, cut: Cut) {
         ${json(sql, [...cut.ancestry, { branchId: cut.branchId, fromSeq: cut.forkTurnSeq ?? 0, maxSeq: cut.seq }])}
       ) WITH ORDINALITY AS t(elem,ord) WHERE (elem->>'fromSeq')::bigint <= ${cut.seq}
       GROUP BY elem->>'branchId'`;
+}
+
+// A literary turn can be numbered well below the branch revision that
+// committed it. Use the turn key for the seek and the take for the cutoff.
+function turnInSlice(sql: Database, worldId: string, branchId: Fragment, stop: Fragment, turnSeq?: number) {
+  return sql`SELECT t.branch_id,t.turn_seq,t.active_take_id,t.phase_b1_status,t.phase_b2_status,
+      k.provenance->>'seat' AS seat,(k.provenance->>'stateSeq')::bigint AS state_seq
+    FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
+    WHERE t.world_id=${worldId} AND t.branch_id=${branchId} AND t.turn_seq<=${stop}
+      ${turnSeq == null ? sql`` : sql`AND t.turn_seq=${turnSeq}`}
+      AND k.take_id=t.active_take_id AND coalesce((k.provenance->>'stateSeq')::bigint,t.turn_seq)<=${stop}
+    ORDER BY t.turn_seq DESC LIMIT 1`;
+}
+
+export function visibleTurn(sql: Database, c: Cut, turnSeq?: number) {
+  return sql`SELECT candidate.* FROM (${lineage(sql, c)}) l CROSS JOIN LATERAL (
+      ${turnInSlice(sql, c.worldId, sql`l.branch_id`, sql`l.max_seq`, turnSeq)}
+    ) candidate ORDER BY candidate.turn_seq DESC,l.ord DESC LIMIT 1`;
+}
+
+// Resolve a horizon before filtering on kind, deletion or discovery. A child
+// revision can withdraw a quest from a seat without revealing the old one.
+export function storyRevisions(sql: Database, c: Cut, query: { cursor?: string; horizonId?: string } = {}) {
+  return sql`SELECT DISTINCT ON (h.horizon_id) h.*
+    FROM (${lineage(sql, c)}) l JOIN rpe_v5.rpe_story_horizon h USING(branch_id)
+    WHERE h.world_id=${c.worldId} AND h.reality_id=${c.realityId} AND h.turn_seq<=l.max_seq
+      ${query.horizonId ? sql`AND h.horizon_id=${query.horizonId}` : sql`AND h.horizon_id>${query.cursor ?? ""}`}
+    ORDER BY h.horizon_id,l.ord DESC,h.turn_seq DESC`;
 }
 
 // If time precedes this checkpoint, use the directory of the last checkpoint
@@ -306,8 +334,9 @@ export async function readState(sql: Database, cut: Cut, entityId: string): Prom
 }
 
 export function headers(sql: Database, c: Cut) {
-  // Each reality edit carries the preimage. An ancestor's first subsequent
-  // edit therefore freezes the old value without copying every reality on fork.
+  // Reality edits carry their preimage in receipts. A played turn advances
+  // the active clock directly, so its startClock wins if it happened first.
+  // Seek just past the last visible turn only when the source has moved.
   return sql`WITH l AS (${lineage(sql, c)}), candidates AS (
       SELECT DISTINCT ON (h.reality_id) h.reality_id,h.branch_id,l.max_seq,h.label,h.source_kind,h.source_world_id,
         h.source_revision_id,h.source_turn_seq,h.clock_epoch_ms,h.clock_rate_ratio,h.active_scene,h.linked_world_id
@@ -317,12 +346,26 @@ export function headers(sql: Database, c: Cut) {
         'realityId',h.reality_id,'label',h.label,'sourceKind',h.source_kind,'sourceWorldId',h.source_world_id,
         'sourceRevisionId',h.source_revision_id,'sourceTurnSeq',h.source_turn_seq,'clockEpochMs',h.clock_epoch_ms,
         'clockRateRatio',h.clock_rate_ratio,'activeScene',h.active_scene,'linkedWorldId',h.linked_world_id)))
+        || CASE WHEN next_turn.reality_id=h.reality_id AND next_turn.start_clock IS NOT NULL
+              AND (prior.turn_seq IS NULL OR next_turn.state_seq<prior.turn_seq)
+            THEN jsonb_build_object('clockEpochMs',next_turn.start_clock) ELSE '{}'::jsonb END
         || jsonb_build_object('worldId',${c.worldId}::text,'branchId',${c.branchId}::text) AS header
       FROM candidates h LEFT JOIN LATERAL (
-        SELECT value FROM rpe_v5.rpe_kernel_receipt k, jsonb_array_elements(k.before_slice->'realities')
+        SELECT value,k.turn_seq FROM rpe_v5.rpe_kernel_receipt k, jsonb_array_elements(k.before_slice->'realities')
         WHERE k.world_id=${c.worldId} AND k.branch_id=h.branch_id AND k.turn_seq>h.max_seq
           AND value->>'realityId'=h.reality_id ORDER BY k.turn_seq LIMIT 1
-      ) prior ON true WHERE prior.value->>'deleted' IS DISTINCT FROM 'true'`;
+      ) prior ON true LEFT JOIN LATERAL (
+        SELECT k.provenance->>'realityId' AS reality_id,(k.provenance->>'startClock')::float8 AS start_clock,
+          (k.provenance->>'stateSeq')::bigint AS state_seq
+        FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
+        WHERE t.world_id=${c.worldId} AND t.branch_id=h.branch_id AND k.take_id=t.active_take_id
+          AND h.max_seq<(SELECT head_seq FROM rpe_v5.rpe_branch
+            WHERE world_id=${c.worldId} AND branch_id=h.branch_id LIMIT 1)
+          AND t.turn_seq>coalesce((SELECT turn_seq FROM (
+            ${turnInSlice(sql, c.worldId, sql`h.branch_id`, sql`h.max_seq`)}
+          ) last_visible LIMIT 1),0)
+        ORDER BY t.turn_seq LIMIT 1
+      ) next_turn ON true WHERE prior.value->>'deleted' IS DISTINCT FROM 'true'`;
 }
 export async function activeAt(sql: Database, c: Cut): Promise<string> {
   const [active] = await sql`SELECT reality_id FROM (${headers(sql, c)}) h WHERE header->'activeScene'='true'::jsonb LIMIT 1`;
