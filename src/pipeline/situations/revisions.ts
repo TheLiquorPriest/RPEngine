@@ -2,8 +2,9 @@
 import type { Sql, TransactionSql } from "postgres";
 import { kernelValidators, type SwipeMode } from "../../kernel/types";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
+import { lineage } from "../../minds/tiers/access";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
-import { beatSlice, insertTake, lockBranch, problem, receipt, setClock, storeBeat, takeAt, witness,
+import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
 import { clearBeatIndex } from "../phase-b2";
 
@@ -36,14 +37,15 @@ async function checkBase(tx: TransactionSql, ref: EditRef, prior: Take, latest =
   const current = await takeAt(tx,ref);
   if (current.take_id !== prior.take_id || current.provenance.revision !== prior.provenance.revision)
     throw problem("head_seq_conflict",409);
+  await localizeTurn(tx,ref,current);
   return head;
 }
 
 async function position(tx: TransactionSql, ref: TurnRef, lastTurnSeq: number) {
   if (ref.turnSeq === lastTurnSeq) return { historical: false, downstreamTurns: 0 };
-  const [row] = await tx`SELECT count(*)::int AS n FROM rpe_v5.rpe_chronicle_turn
-    WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}
-      AND turn_seq>${ref.turnSeq} AND turn_seq<=${lastTurnSeq} LIMIT 1`;
+  const [row] = await tx`WITH ${lineage(tx,ref)} SELECT count(DISTINCT c.turn_seq)::int AS n
+    FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(tx)}
+    WHERE c.turn_seq>${ref.turnSeq} AND c.turn_seq<=${lastTurnSeq} LIMIT 1`;
   return { historical: ref.turnSeq < lastTurnSeq, downstreamTurns: row.n as number };
 }
 
@@ -57,10 +59,13 @@ async function activate(tx: TransactionSql, target: TakeRef, situation: string, 
   if (turnSeq < head) {
     // Repoint each downstream causal link to the selected predecessor. Existing
     // rolls and prose remain authoritative. Invalidate in-flight B2 snapshots.
-    await tx`WITH links AS (
-      SELECT t.turn_seq,t.active_take_id,lag(t.active_take_id) OVER(ORDER BY t.turn_seq) AS previous
-      FROM rpe_v5.rpe_chronicle_turn t WHERE t.world_id=${worldId} AND t.branch_id=${branchId}
-        AND t.turn_seq BETWEEN ${turnSeq} AND ${head}
+    await tx`WITH ${lineage(tx,target)}, selected AS (
+      SELECT DISTINCT ON (c.turn_seq) c.turn_seq,c.active_take_id
+      FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(tx)}
+      WHERE c.turn_seq BETWEEN ${turnSeq} AND ${head} ORDER BY c.turn_seq,l.hop DESC LIMIT ${head-turnSeq+1}
+    ), links AS (
+      SELECT turn_seq,active_take_id,lag(active_take_id) OVER(ORDER BY turn_seq) AS previous
+      FROM selected ORDER BY turn_seq LIMIT ${head-turnSeq+1}
     ) UPDATE rpe_v5.rpe_chronicle_take k SET provenance=k.provenance || jsonb_build_object(
         'previousTakeId',links.previous,'rebasedFrom',${turnSeq}::bigint,'revision',coalesce((k.provenance->>'revision')::int,0)+1)
       FROM links WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.turn_seq=links.turn_seq
@@ -90,8 +95,9 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
   const { worldId, branchId, turnSeq, takeId } = ref;
   // Only a changed, formerly observed beat gets a passive turn:lived update.
   // Never upgrade a muffled witness to the full prose of the replacement.
-  const dropped = await tx<{ receipt_id: string }[]>`
-    WITH old AS (${beatSlice(tx,ref,turnSeq,previous.take_id)}), current AS (${beatSlice(tx,ref,turnSeq,takeId)}),
+  // The statement snapshot sees the original witnesses before removedLocal.
+  const [dropped] = await tx<{ ids: string[] | null }[]>`
+    WITH ${lineage(tx,ref)}, old AS (${storedBeats(tx,ref,turnSeq,previous.take_id)}), current AS (${storedBeats(tx,ref,turnSeq,takeId)}),
     delta AS MATERIALIZED (
       SELECT o.*,c.receipt_ids[1] AS replacement,c.prose_literal AS prose,gen_random_uuid() AS drop_id
       FROM old o LEFT JOIN current c USING(beat_index)
@@ -103,10 +109,13 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
         'Keeper','revision_drop',jsonb_build_object('receiptIds',d.receipt_ids),
         jsonb_build_object('replacement',d.replacement,'wake',false),d.part_name,b.sovereignty_profile,${Date.now()}
       FROM delta d JOIN rpe_v5.rpe_branch b USING(world_id,branch_id)
-    ), removed AS (
+    ), removedLocal AS (
       DELETE FROM rpe_v5.rpe_cast_sensory_inbox i USING delta d
       WHERE i.branch_id=d.branch_id AND i.turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
-      RETURNING i.actor_id,i.reality_id,i.beat_index,i.clarity,i.perceived_text
+    ), removed AS (
+      SELECT i.actor_id,i.reality_id,i.beat_index,i.clarity,i.perceived_text
+      FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.branch_id=l.bid AND i.turn_seq<=l.cap
+        JOIN delta d ON i.turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
     ), notices AS (
       INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
         beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,
@@ -123,12 +132,14 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
         d.replacement,r.clarity,d.prose,'heard_waiting'
       FROM removed r JOIN delta d USING(beat_index)
       WHERE r.clarity='clear' AND r.perceived_text=d.prose_literal AND d.prose IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_cast_sensory_inbox i WHERE i.branch_id=${branchId}
-        AND i.actor_id=r.actor_id AND i.source_receipt_id=d.replacement)
-    ) UPDATE rpe_v5.rpe_kernel_receipt k SET superseded_by_receipt_id=d.drop_id
+        AND NOT EXISTS (SELECT 1 FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i
+          ON i.branch_id=l.bid AND i.turn_seq<=l.cap
+          WHERE i.actor_id=r.actor_id AND i.source_receipt_id=d.replacement LIMIT 1)
+    ), superseded AS (
+      UPDATE rpe_v5.rpe_kernel_receipt k SET superseded_by_receipt_id=d.drop_id
       FROM delta d WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.receipt_id=ANY(d.receipt_ids)
-      RETURNING k.receipt_id`;
-  const retired = dropped.map(r => r.receipt_id);
+    ) SELECT array_agg(id) AS ids FROM delta d,unnest(d.receipt_ids) id LIMIT 1`;
+  const retired = dropped.ids ?? [];
   await detachMemories(tx, ref, retired);
   if (retired.length) {
     await tx`DELETE FROM rpe_v5.rpe_search_chunk WHERE world_id=${worldId} AND branch_id=${branchId}
@@ -137,9 +148,10 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
       AND from_slug=ANY(${retired.map(id=>"receipt:" + id)}::text[])`;
   }
   await tx`UPDATE rpe_v5.rpe_kernel_receipt r SET superseded_by_receipt_id=NULL
-    FROM (${beatSlice(tx,ref,turnSeq,takeId)}) b WHERE b.beat_index>=${from}
+    FROM (${storedBeats(tx,ref,turnSeq,takeId)}) b WHERE b.beat_index>=${from}
+      AND r.world_id=${worldId} AND r.branch_id=${branchId}
       AND r.receipt_id=ANY(b.receipt_ids) AND r.superseded_by_receipt_id IS NOT NULL`;
-  return dropped.length;
+  return retired.length;
 }
 
 async function writeSuffix(tx: TransactionSql, ref: TakeRef, prior: Take, from: number,
@@ -171,7 +183,8 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   for (;;) {
     const last = attempts.at(-1);
     const page = await sql<Attempt[]>`SELECT take_id,regeneration_feedback,created_at FROM rpe_v5.rpe_chronicle_take
-      WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}
+      WHERE world_id=${worldId} AND branch_id=${previous.branch_id} AND turn_seq=${turnSeq}
+        AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=${previous.cap}
         ${last ? sql`AND (created_at,take_id)>(${last.created_at},${last.take_id})` : sql``}
       ORDER BY created_at,take_id LIMIT 100`;
     attempts.push(...page);
@@ -183,7 +196,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     priorAttempts: attempts.map(t => t.take_id), baseTurnSeq: carry ? Number(previous.pre_release_watermark_seq) : turnSeq-1,
     async readAttempt(id, after = -1) {
       if (!attempts.some(t => t.take_id === id)) throw problem("not_found",404);
-      return sql<{ beatIndex: number; prose: string }[]>`SELECT beat_index AS "beatIndex",prose_literal AS prose
+      return await sql<{ beatIndex: number; prose: string }[]>`SELECT beat_index AS "beatIndex",prose_literal AS prose
         FROM (${beatSlice(sql,ask,turnSeq,id)}) b WHERE beat_index>${after} ORDER BY beat_index LIMIT 100`;
     },
     ...(carry ? { outcomes: structuredClone(previous.provenance.outcomes), outlineId: previous.provenance.outlineId }
@@ -242,7 +255,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
         (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,
           prose_literal,speaker_spans,receipt_ids)
         SELECT world_id,branch_id,turn_seq,${ref.takeId},beat_index,part_name,reality_id,place_id,world_clock_ms,
-          prose_literal,speaker_spans,receipt_ids FROM (${beatSlice(tx,ref,turnSeq,old.take_id)}) b
+          prose_literal,speaker_spans,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,old.take_id)}) b
         WHERE beat_index>${from} ORDER BY beat_index`;
     }
     const dropped = await syncLived(tx,ref,old,from);
@@ -262,6 +275,7 @@ export async function selectTake(sql: Sql, ask: TakeRef & { expectedHeadSeq: num
     const selected = await takeAt(tx,ask,ask.takeId);
     const prior = await takeAt(tx,ask);
     if (selected.take_id !== prior.take_id) {
+      await localizeTurn(tx,ask,prior);
       await syncLived(tx,ask,prior,0);
       await activate(tx,ask,historical ? "earlier" : "swipe",downstreamTurns ? head.lastTurnSeq : ask.turnSeq);
       if (!historical && selected.provenance.endClock !== prior.provenance.endClock)
@@ -274,6 +288,7 @@ export async function selectTake(sql: Sql, ask: TakeRef & { expectedHeadSeq: num
 export async function starTake(sql: Sql, ask: TakeRef & { starred: boolean }) {
   return sql.begin(async tx => {
     await lockBranch(tx,ask);
+    await localizeTurn(tx,ask,await takeAt(tx,ask));
     const [result] = await tx`UPDATE rpe_v5.rpe_chronicle_take SET starred=${ask.starred} WHERE world_id=${ask.worldId}
       AND branch_id=${ask.branchId} AND turn_seq=${ask.turnSeq} AND take_id=${ask.takeId} RETURNING starred`;
     if (!result) throw problem("not_found",404);
@@ -286,7 +301,9 @@ export async function pruneUnstarredTakes(sql: Sql, ref: TurnRef & { confirmed: 
   const { worldId, branchId, turnSeq } = ref;
   return sql.begin(async tx => {
     await lockBranch(tx,ref);
-    const { take_id: active } = await takeAt(tx,ref);
+    const take = await takeAt(tx,ref);
+    await localizeTurn(tx,ref,take);
+    const active = take.take_id;
     // Flatten only the surviving sparse overlays at explicit prune time.
     for (;;) {
       const keep = await tx`SELECT take_id FROM rpe_v5.rpe_chronicle_take WHERE world_id=${worldId} AND branch_id=${branchId}
@@ -295,7 +312,7 @@ export async function pruneUnstarredTakes(sql: Sql, ref: TurnRef & { confirmed: 
       for (const k of keep) {
         await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
           SELECT world_id,branch_id,turn_seq,${k.take_id},beat_index,part_name,reality_id,place_id,world_clock_ms,
-            prose_literal,speaker_spans,receipt_ids FROM (${beatSlice(tx,ref,turnSeq,k.take_id)}) b
+            prose_literal,speaker_spans,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,k.take_id)}) b
           WHERE b.take_id<>${k.take_id}`;
         await tx`UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance-'prefix'
           WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${k.take_id}`;
@@ -330,7 +347,9 @@ export async function runUnplayedCatchup(sql: Sql, ref: TurnRef & { toTurnSeq?: 
         const detail = await extract(beat,turnSeq);
         count += await sql.begin(async tx => {
           await lockBranch(tx,turn);
-          if ((await takeAt(tx,turn)).take_id !== prior.take_id) throw problem("head_seq_conflict",409);
+          const current = await takeAt(tx,turn);
+          if (current.take_id !== prior.take_id) throw problem("head_seq_conflict",409);
+          await localizeTurn(tx,turn,current);
           const id = crypto.randomUUID();
           const updated = await tx`UPDATE rpe_v5.rpe_chronicle_beat SET receipt_ids=ARRAY[${id}::uuid]
             WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} AND turn_seq=${turnSeq}

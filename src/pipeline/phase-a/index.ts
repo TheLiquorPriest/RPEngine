@@ -27,7 +27,7 @@ export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId
       const prior = await settleLocked(tx, { ...input, turnSeq: head.lastTurnSeq }, head);
       if (prior.status === "faulted") return { fault: prior.error };
     }
-    const counts = await consolidate(tx, input, head.realityId, head.lastTurnSeq, input, head.headSeq);
+    const counts = await consolidate(tx, input, head.realityId, head.lastTurnSeq, input, head.headSeq, head.clock);
     return { ...counts, head };
   });
   if (!("head" in result)) throw Object.assign(problem("conflicts_unresolved", 409), { cause: result.fault });

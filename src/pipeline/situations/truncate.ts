@@ -9,6 +9,40 @@ import { detachMemories } from "./revisions";
 // means the branch had no override. A Tier 3 row without evidence of creation
 // is never guessed to be new just because its timestamp falls in the suffix.
 async function restoreMinds(tx: TransactionSql, { worldId,branchId,turnSeq }: TurnRef, undo: string, stateSeq: number) {
+  const discarded = tx`r.world_id=${worldId} AND r.branch_id=${branchId}
+    AND (r.turn_seq>=${stateSeq} OR (r.turn_seq>=${turnSeq} AND EXISTS (
+      SELECT 1 FROM rpe_v5.rpe_chronicle_take t WHERE t.world_id=r.world_id AND t.branch_id=r.branch_id
+        AND t.turn_seq>=${turnSeq} AND t.take_id=r.take_id LIMIT 1)))`;
+  // These UUIDs name occurrences, not one slot per character. An inherited
+  // occurrence has no local projection to roll back, only the suffix receipt.
+  let cursor: { op_kind: string; id: string } | undefined;
+  for (;;) {
+    const [page]: { op_kind: string; id: string; size: number }[] = await tx`WITH first AS MATERIALIZED (
+        SELECT DISTINCT ON (op_kind,before_slice->>'id') op_kind,(before_slice->>'id')::uuid AS id,
+          before_slice->>'actorId' AS actor,before_slice->'previous' AS prior
+        FROM rpe_v5.rpe_kernel_receipt r WHERE ${discarded}
+          AND op_kind IN ('mind.sensory','mind.memory','mind.objection')
+          ${cursor ? tx`AND (op_kind,before_slice->>'id')>(${cursor.op_kind},${cursor.id})` : tx``}
+        ORDER BY op_kind,before_slice->>'id',turn_seq,created_at,receipt_id LIMIT 200
+      ), perceptions AS (
+        UPDATE rpe_v5.rpe_cast_sensory_inbox i SET encoding_state=f.prior->>'encodingState',
+          tripped_stake_telemetry=f.prior->>'trippedStakeTelemetry'
+        FROM first f WHERE f.op_kind='mind.sensory' AND i.sensory_id=f.id AND i.actor_id=f.actor
+          AND i.branch_id=${branchId} AND i.turn_seq<${turnSeq}
+      ), memories AS (
+        UPDATE rpe_v5.rpe_cast_tier2_memory m SET subjective_text=f.prior->>'subjectiveText',provenance=f.prior->'provenance',
+          emotional_charge=coalesce((f.prior->>'emotionalCharge')::float8,m.emotional_charge),
+          retention=coalesce(f.prior->>'retention',m.retention)
+        FROM first f WHERE f.op_kind='mind.memory' AND m.memory_id=f.id AND m.actor_id=f.actor
+          AND m.world_id=${worldId} AND m.branch_id=${branchId} AND m.turn_seq<${stateSeq}
+      ), objections AS (
+        UPDATE rpe_v5.rpe_cast_objection o SET disposition=f.prior->>'disposition'
+        FROM first f WHERE f.op_kind='mind.objection' AND o.objection_id=f.id AND o.actor_id=f.actor
+          AND o.world_id=${worldId} AND o.branch_id=${branchId} AND o.turn_seq<${turnSeq}
+      ) SELECT op_kind,id::text,count(*) OVER()::int AS size FROM first ORDER BY op_kind DESC,id::text DESC LIMIT 1`;
+    if (!page || page.size < 200) break;
+    cursor = page;
+  }
   const changes = tx`WITH mutations AS (
     SELECT CASE WHEN op_kind='desk' THEN 'mind.desk' ELSE op_kind END AS kind,
       coalesce(before_slice->>'actorId',after_slice->>'actorId',before_slice->>'actor_id') AS actor,
@@ -18,11 +52,8 @@ async function restoreMinds(tx: TransactionSql, { worldId,branchId,turnSeq }: Tu
       CASE WHEN op_kind='desk' AND before_slice ? 'content_md' THEN
         jsonb_build_object('contentMd',before_slice->>'content_md','updatedAtTurnSeq',before_slice->'updated_at_turn_seq')
         ELSE before_slice->'previous' END AS prior, turn_seq,created_at,receipt_id
-    FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${branchId}
+    FROM rpe_v5.rpe_kernel_receipt r WHERE ${discarded}
       AND op_kind IN ('mind.tier1','mind.tier3','mind.desk','desk')
-      AND (turn_seq>=${stateSeq} OR (turn_seq>=${turnSeq} AND take_id IN (
-        SELECT take_id FROM rpe_v5.rpe_chronicle_take
-        WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq>=${turnSeq})))
     ), first AS (
       SELECT DISTINCT ON (kind,actor,key) * FROM mutations
       ORDER BY kind,actor,key,turn_seq,created_at,receipt_id
