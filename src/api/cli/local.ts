@@ -4,7 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { ensurePostgresConnection } from "rp-harness";
+import { createPostgresPool, ensurePostgresConnection } from "rp-harness";
+import type { Sql } from "postgres";
 import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
 import { ownerKey } from "../auth";
 import { createRpeV5Server, type RpeV5Options } from "../server";
@@ -41,7 +42,7 @@ export async function readOptional(path: string) {
   try { return await readFile(path, "utf8"); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
 }
-async function readObject(dir: string, name: string) {
+export async function readObject(dir: string, name: string) {
   const text = await readOptional(join(dir, name));
   if (text === undefined) return;
   try {
@@ -50,7 +51,7 @@ async function readObject(dir: string, name: string) {
   } catch { /* Report the file name without including its contents. */ }
   throw Error("Check the JSON object in " + name + ".");
 }
-async function keys(dir: string): Promise<OwnerRecord[]> {
+export async function keys(dir: string): Promise<OwnerRecord[]> {
   const file = await readObject(dir, "owner-keys.json");
   if (!file) return [];
   if (file.version !== 1 || !Array.isArray(file.keys) || !file.keys.every((k: OwnerRecord) =>
@@ -105,13 +106,27 @@ export function consent(dir: string, action: string, capability?: string, finger
   });
 }
 
-export async function localPg(dataDir: string, databaseUrl = "") {
+export async function localPg(dataDir: string, databaseUrl = "", maxConnections = 2) {
   const platform = (process.arch === "arm64" ? "aarch64" : "x86_64") +
     (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
   const cached = join(homedir(), ".local/share/rpe/pg-bin", "17.12.0-" + platform, "bin");
   const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN ||
     (await Bun.file(join(cached, "postgres")).exists() ? cached : undefined);
-  return ensurePostgresConnection({ dataDir, databaseUrl, pgBinDir, pgCacheDir: join(dataDir, "pg-bin"), maxConnections: 2 });
+  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir: join(dataDir, "pg-bin"), maxConnections };
+  // The 4.1.1 installation owns "rpe". Earlier standalone v5 installations
+  // used the harness default "rph". Never bootstrap over a populated sibling.
+  const existing = !databaseUrl && await Bun.file(join(dataDir,"pg/data/PG_VERSION")).exists();
+  const pg = await ensurePostgresConnection({ ...options, databaseName: "rpe" });
+  if (!existing) return pg;
+  try {
+    const [other] = await pg.sql`select 1 from pg_database where datname='rph'
+      and to_regnamespace('rpe_v5') is null and to_regclass('public.migration') is null
+      and to_regclass('public.world') is null and to_regclass('public.chat') is null
+      and to_regclass('public.page_token') is null limit 1`;
+    if (!other) return pg;
+  } catch (e) { await pg.close(); throw e; }
+  await pg.close();
+  return ensurePostgresConnection({ ...options, databaseName: "rph" });
 }
 
 export async function databaseCheck(dataDir: string, databaseUrl?: string, migration = false) {
@@ -121,27 +136,59 @@ export async function databaseCheck(dataDir: string, databaseUrl?: string, migra
   return exclusive(dataDir, () => inspect(dataDir,undefined,migration));
 }
 
-async function inspect(dataDir: string, databaseUrl: string | undefined, migration: boolean) {
-  if (!databaseUrl) {
-    const connection = await readObject(dataDir, "pg/connection.json");
-    if (await Bun.file(join(dataDir, "pg/data/postmaster.pid")).exists()) {
-      if (!connection?.connectionUrl) throw Error("Wait until PostgreSQL is ready.");
-      databaseUrl = connection.connectionUrl;
-    }
-  }
-  const pg = await localPg(dataDir, databaseUrl);
+async function runningDatabase(dataDir: string) {
+  const pid = await readOptional(join(dataDir,"pg/data/postmaster.pid"));
+  if (!pid) return;
+  const [processId,,,port,socket] = pid.split(/\r?\n/);
+  if (!Number.isSafeInteger(+processId) || +processId <= 1) throw Error("Check postmaster.pid.");
+  try { process.kill(+processId, 0); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code === "ESRCH") return; throw e; }
+  const connection = await readObject(dataDir,"pg/connection.json");
+  if (connection?.connectionUrl) return String(connection.connectionUrl);
+  if (!Number.isInteger(+port) || +port < 1 || +port > 65535) throw Error("Wait until PostgreSQL is ready.");
+  const url = new URL("postgres://rph@127.0.0.1:" + port + "/postgres");
+  if (socket?.startsWith("/")) url.searchParams.set("host",socket.trim());
+  const admin = createPostgresPool(url.href,{max:1});
   try {
-    const { sql } = pg;
-    const rows = await sql`select table_name from information_schema.tables
-      where table_schema='rpe_v5' and table_name=any(${[...RPE_V5_CORE_TABLES]}::text[]) limit ${RPE_V5_CORE_TABLES.length}`;
-    const names = new Set(rows.map(row => row.table_name));
-    const missing = RPE_V5_CORE_TABLES.filter(t => !names.has(t));
-    const reports = migration && names.has("rpe_migration_report") ?
-      await sql`select migration_id,source_kind,status,schema_pointer_flipped,started_at,completed_at,error_message
-        from rpe_v5.rpe_migration_report order by started_at desc,migration_id desc limit 10` : undefined;
-    return { schema: "rpe_v5", version: pg.pgVersion, missing, reports,
-      ok: !missing.length && pg.pgVersion?.startsWith("17.") === true && reports?.[0]?.status !== "aborted" };
-  } finally { await pg.close(); }
+    const [db] = await admin`select datname from pg_database where datname in ('rpe','rph') order by datname limit 1`;
+    if (!db) throw Error("Wait until PostgreSQL is ready.");
+    url.pathname = "/" + db.datname;
+    return url.href;
+  } finally { await admin.end(); }
+}
+
+async function inspect(dataDir: string, databaseUrl: string | undefined, migration: boolean) {
+  const url = databaseUrl || await runningDatabase(dataDir);
+  // Attaching to a live installation must neither take ownership nor run
+  // the harness's optional CREATE EXTENSION probe in the source database.
+  if (url) {
+    const sql = createPostgresPool(url,{max:1});
+    try {
+      const [row] = await sql`show server_version`;
+      return await inspectSchema(sql,row.server_version,dataDir,migration);
+    } finally { await sql.end(); }
+  }
+  const pg = await localPg(dataDir);
+  try { return await inspectSchema(pg.sql,pg.pgVersion,dataDir,migration); }
+  finally { await pg.close(); }
+}
+
+async function inspectSchema(sql:Sql, version:string|undefined, dataDir:string, migration:boolean) {
+  const rows = await sql`select table_name from information_schema.tables
+    where table_schema='rpe_v5' and table_name=any(${[...RPE_V5_CORE_TABLES]}::text[]) limit ${RPE_V5_CORE_TABLES.length}`;
+  const names = new Set(rows.map(row => row.table_name));
+  if (!names.size && version?.startsWith("17.")) {
+    const [old] = await sql`select to_regnamespace('rpe_v5') is null or to_regclass('public.world') is not null
+      or to_regclass('public.chat') is not null or to_regclass('public.migration') is not null as ready`;
+    if (old.ready || await Bun.file(join(dataDir,"rpe.db")).exists())
+      return { schema:"rpe_v5", version, status:"Awaiting 4.1.1 -> rpe_v5 boot migration", missing:[], ok:true };
+  }
+  const missing = RPE_V5_CORE_TABLES.filter(t => !names.has(t));
+  const reports = migration && names.has("rpe_migration_report") ?
+    await sql`select migration_id,source_kind,status,schema_pointer_flipped,started_at,completed_at,error_message
+      from rpe_v5.rpe_migration_report order by started_at desc,migration_id desc limit 10` : undefined;
+  return { schema: "rpe_v5", version, missing, reports,
+    ok: !missing.length && version?.startsWith("17.") === true && reports?.[0]?.status !== "aborted" };
 }
 
 async function assets(expected?: Record<string,string>) {
@@ -163,7 +210,10 @@ async function assets(expected?: Record<string,string>) {
   return { digests, manifestVerified: !!manifest };
 }
 
-export async function checkInstallation(dataDir: string, databaseUrl?: string, digests?: Record<string,string>) {
+export async function checkInstallation(dataDir: string, databaseUrl?: string, digests?: Record<string,string>,
+  {into,within}: {into?:string;within?:number} = {}) {
+  const started = performance.now();
+  if (into && !(await stat(into)).isDirectory()) throw Error("Choose a check directory.");
   const files: Record<string,string> = {};
   const errors: string[] = [];
   async function check<T>(fn: () => Promise<T>) {
@@ -182,5 +232,6 @@ export async function checkInstallation(dataDir: string, databaseUrl?: string, d
   }
   const storage = await check(() => databaseCheck(dataDir,databaseUrl));
   const workers = await check(() => assets(digests));
+  if (within && performance.now() - started > within * 1000) errors.push("Installation check exceeded its time budget.");
   return { ok: storage?.ok === true && !errors.length, files, storage, workers, errors };
 }

@@ -1,8 +1,7 @@
 // API §§1, 11–12. Single owner for the shared kernel, daemon, Chord links and PG cluster.
-import { realpath, stat } from "node:fs/promises";
+import { realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { homedir } from "node:os";
-import { createRphDaemon, ensurePostgresConnection, formatChordError, type RphDaemonHandle } from "rp-harness";
+import { createRphDaemon, formatChordError, type RphDaemonHandle } from "rp-harness";
 import { runOfflineV4Migration } from "../../kernel";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
@@ -11,6 +10,8 @@ import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureSystemOpsSchema } from "../system";
 import { commandOwner, syncGrants } from "./control";
+import { localPg, privateWrite, readObject } from "../cli/local";
+import { migrateV4SystemState } from "./v4-state";
 import { authentication, authorizeRequest, ownerKey } from "../auth";
 import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
@@ -46,15 +47,10 @@ async function studio(dir: string, url: URL) {
   if (!file || !file.startsWith(root + sep) || !(await stat(file)).isFile()) missing();
   return new Response(Bun.file(file), suffix.endsWith(".webmanifest") ? {headers:{"content-type":"application/manifest+json"}} : {});
 }
-async function pgBin() {
-  const target = (process.arch === "arm64" ? "aarch64" : "x86_64") + (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
-  const path = join(homedir(), ".local/share/rpe/pg-bin", "17.12.0-" + target, "bin");
-  return process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || (await Bun.file(join(path, "postgres")).exists() ? path : undefined);
-}
 
 // CORE §13.1. The worker rechecks the cutover under its migration lock. A warm
 // boot never opens the legacy sources, even after the last world was removed.
-async function migrateV4(pg: Awaited<ReturnType<typeof ensurePostgresConnection>>, supervisor: KernelSupervisor, dataDir: string) {
+async function migrateV4(pg: Awaited<ReturnType<typeof localPg>>, supervisor: KernelSupervisor, dataDir: string) {
   const { sql, connectionUrl } = pg;
   const [state] = await sql`SELECT EXISTS (SELECT 1 FROM rpe_v5.rpe_world LIMIT 1)
     OR EXISTS (SELECT 1 FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped = true LIMIT 1) AS ready`;
@@ -82,8 +78,27 @@ async function migrateV4(pg: Awaited<ReturnType<typeof ensurePostgresConnection>
   }
 }
 
-export function createRpeV5Server(options: RpeV5Options) {
-  return commandOwner(options, startRuntime);
+export async function createRpeV5Server(options: RpeV5Options) {
+  // Leave the recovery copy in place until both the HTTP listener and
+  // command socket have bound successfully.
+  const runtime = await commandOwner(options, startRuntime);
+  const { dataDir } = options;
+  try {
+    if (runtime.pg.mode === "local" && await Bun.file(join(dataDir,"pg/data/PG_VERSION")).exists()) {
+      const info = source ? undefined : await readObject(join(import.meta.dir,"ui/_runtime"),"identity.json");
+      const build = info?.state === "verified" && info.id === version && info.identity?.commit?.startsWith(version)
+        ? info.identity.version : "4.1.1.4.00";
+      await privateWrite(join(dataDir,"pg/schema-state.json"),JSON.stringify({schemaVersion:50,build}));
+    }
+    const app = join(dataDir,"app");
+    await rm(join(app,"swapped.json"),{force:true});
+    await rm(join(app,"transition.json"),{force:true});
+    await rm(join(app,"previous-good"),{recursive:true,force:true});
+    return runtime;
+  } catch (error) {
+    await runtime.close();
+    throw error;
+  }
 }
 
 export function createSupervisor() {
@@ -95,11 +110,15 @@ export function createSupervisor() {
 }
 
 async function startRuntime(options:RpeV5Options) {
-  const { dataDir, databaseUrl, port = 7891, host = "127.0.0.1", services = {} } = options;
+  const { dataDir, services = {} } = options;
+  const cfg = options.port === undefined || options.host === undefined ? await readObject(dataDir,"config.json") : undefined;
+  const port = options.port ?? (Number.isInteger(cfg?.port) && cfg.port > 0 && cfg.port <= 65535 ? cfg.port : 7891);
+  const host = options.host ?? ((typeof cfg?.address === "string" && cfg.address.trim()) || "127.0.0.1");
+  const databaseUrl = options.databaseUrl ?? process.env.RPE_DATABASE_URL ?? process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
   const uiDir = options.uiDir ?? resolve(import.meta.dir, source ? "../../../dist/ui" : "ui");
   const log = (e: unknown) => (options.log ?? console.error)(formatChordError(e));
   const secret = await ownerKey(dataDir, options.ownerKey);
-  const pg = await ensurePostgresConnection({ dataDir, databaseUrl, pgBinDir: await pgBin(), pgCacheDir: join(dataDir, "pg-bin") });
+  const pg = await localPg(dataDir, databaseUrl, 16);
   let kernel: KernelSupervisor | undefined, rph: RphDaemonHandle | undefined, bridge: Awaited<ReturnType<typeof chordBridge>> | undefined;
   let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
@@ -127,6 +146,7 @@ async function startRuntime(options:RpeV5Options) {
     await ensureAcpSchema(pg.sql);
     const supervisor = kernel = createSupervisor();
     await migrateV4(pg, supervisor, dataDir);
+    await migrateV4SystemState(pg.sql, dataDir);
     const providers = await createProviders(options.models);
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     const daemon = rph = await createRphDaemon({ dataDir,pg,listen:false,onError:log,hostTools:tools,

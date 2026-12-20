@@ -159,6 +159,28 @@ function Pair({ feed, rejected }: { feed: HudFeed; rejected?: boolean }) {
     <button class="primary">Pair with Studio</button>
   </form>;
 }
+function Update({ feed }: { feed: HudFeed }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  async function restart() {
+    setBusy(true);
+    try {
+      const state = await feed.update();
+      setNote(state === "by hand" ? "RPE was started by hand — run rpe-restart to switch builds" :
+        state === "waiting" ? "RPE will restart when the current work finishes." :
+        state === "restarting" ? "RPE is restarting…" : "The update isn’t ready yet. Try again shortly.");
+    } catch { setNote("Couldn’t confirm the restart. Check RPE and try again."); }
+    finally { setBusy(false); }
+  }
+  return <section class="hud-body stack">
+    <article class="hud-reply stack">
+      <h2>Finish updating RPE</h2>
+      <p>The new Story Companion is installed. Restart RPE to finish switching onto this build.</p>
+      <button class="primary" disabled={busy} onClick={() => void restart()}>Update now</button>
+      {note && <p role="status">{note}</p>}
+    </article>
+  </section>;
+}
 export interface HudProps { feed: HudFeed; visible?: boolean }
 export function HudApp({ feed, visible }: HudProps) {
   const { snapshot, status, rejected } = useFeed(feed, visible);
@@ -182,7 +204,7 @@ export function HudApp({ feed, visible }: HudProps) {
       <div hidden={tab !== "Live"}><Live snapshot={snapshot} /></div>
       <div hidden={tab !== "Assistant"}><Assistant key={snapshot.studioUrl.split("?")[0]} feed={feed} snapshot={snapshot} /></div>
       <footer class="hud-line"><small>Spoiler-safe view</small><button class="ghost" onClick={() => void feed.refresh()}>Refresh</button></footer>
-    </> : status === "pair" ? <Pair feed={feed} rejected={rejected} /> :
+    </> : status === "skew" ? <Update feed={feed} /> : status === "pair" ? <Pair feed={feed} rejected={rejected} /> :
       <div class="hud-loading stack" aria-busy="true" aria-label="Connecting"><i /><i /><i /></div>}
   </main>;
 }

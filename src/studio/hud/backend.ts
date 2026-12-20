@@ -6,4 +6,4 @@ declare const spindle: SpindleBackend & { enclave: { get(key: string, userId: st
 export const teardown = spindleBackendHelper(spindle, localRpe, async userId => {
   const registration = await spindle.enclave.get("rpe.hud", userId);
   if (registration) return JSON.parse(registration) as Pairing;
-});
+}, { build: process.env.LRE_BUILD_ID ?? "dev", hash: process.env.RPE_STATED_HASH });

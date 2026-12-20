@@ -2,11 +2,16 @@
 // committed CoW and Wiki readers, and a byte-for-byte read-only SQLite source.
 import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { closeV5TestPgCluster, openV5TestDb } from "../helpers/pg-v5";
+import { closeV5TestPgCluster, createTestServerDatabaseUrl, openV5TestDb } from "../helpers/pg-v5";
+import { ensurePostgresConnection, OPENAI_COMPATIBLE_PROVIDER } from "rp-harness";
+import { testPgBin } from "../../scripts/test/postgres";
+import { resolveConnectionModel } from "../../src/api/acp";
+import { createProviders } from "../../src/api/server/providers";
+import { changeKeys, keys } from "../../src/api/cli/local";
 import { createRpeV5Server } from "../../src/api";
 import { KernelSupervisor } from "../../src/supervisor";
 import { createWorld, resolveEntitiesAsOf } from "../../src/kernel/cow";
@@ -111,6 +116,114 @@ async function seed(sql: Sql) {
   };
   await sql`INSERT INTO old.store_proj_cast VALUES('owner','b1','n','r1','pilot','Pilot','p0','floor0',${JSON.stringify(cast)})`;
 }
+
+test("4.1.1 checks the running cluster before swap, then carries the installation forward once",async () => {
+  const dataDir = await mkdtemp(join(tmpdir(),"cross-")), databaseUrl = await createTestServerDatabaseUrl();
+  const path = (name:string)=>join(dataDir,name);
+  const put = (name:string,text:string)=>Bun.write(path(name),text,{createPath:true});
+  const gateway = "https://gateway.example.test", model = "agy/lantern";
+  const web = crypto.randomUUID(), extension = crypto.randomUUID();
+  const webHash = hash(Buffer.from(web)), extHash = hash(Buffer.from(extension));
+  const signin = {type:"oauth",access:crypto.randomUUID(),refresh:crypto.randomUUID(),expires:Date.now()+60000};
+  const parts = {models:{owner:{keys:{north:"ocean",south:"forest"},signins:{"openai-codex":signin},headers:{},places:{}}}};
+  const start = ()=>createRpeV5Server({dataDir,databaseUrl});
+  try {
+    const pg = await ensurePostgresConnection({dataDir,databaseUrl,databaseName:"rpe",pgBinDir:testPgBin()});
+    try {
+      const {sql} = pg;
+      // A shared runner supplies a disposable clone of the initialized template.
+      if (databaseUrl) await sql`drop schema rpe_v5 cascade`;
+      await sql`create table public.world(id text primary key,name text,doc_json text)`;
+      await sql`insert into public.world values ('island','Island','{}')`;
+      await sql`create table public.page_token(hash text primary key,kind text,made bigint,expires bigint)`;
+      await sql`insert into public.page_token values (${webHash},'web',17,null),(${extHash},'extension',18,${Date.now()+60000}),
+        (${"a".repeat(64)},'web',19,20),('bad','extension',21,null),(${"d".repeat(64)},'page',22,null)`;
+      const into = path("check");
+      await mkdir(into);
+      const check = async ()=>{
+        const cli = await Bun.file("dist/rpe.js").exists() ? "dist/rpe.js" : "src/api/server/main.ts";
+        const proc = Bun.spawn([process.execPath,cli,"check","--data",dataDir,"--into",into,"--within","119"],{
+          env:{...process.env,RPE_DATABASE_URL:databaseUrl,RPH_DATABASE_URL:databaseUrl,DATABASE_URL:databaseUrl},
+          stdout:"pipe",stderr:"pipe"});
+        const [code,out,err] = await Promise.all([proc.exited,new Response(proc.stdout).text(),new Response(proc.stderr).text()]);
+        expect(code,out+err).toBe(0);
+        expect(out).toContain("Awaiting 4.1.1 -> rpe_v5 boot migration");
+        expect((await sql`select to_regnamespace('rpe_v5') as target`)[0].target).toBeNull();
+      };
+      await check();
+      if (!databaseUrl) { await rm(path("pg/connection.json")); await check(); }
+    } finally { await pg.close(); }
+    for (const name of ["swapped.json","transition.json","previous-good/rpe.js"]) await put("app/"+name,"{}");
+    await writeFile(path("secrets.json"),JSON.stringify({v:1,parts}),{mode:0o600});
+    await put("files/RPE-global.yml",Bun.YAML.stringify({models:{owner:{default:"north",connections:[
+      {id:"north",provider:"openai-compatible",api:"openai-responses",baseUrl:gateway+"/v1",model:"lantern"},
+      {id:"south",name:"Southern sky",provider:"anthropic-compatible",baseUrl:gateway,model,effort:"medium",
+        limits:{[model]:{contextWindow:{tokens:1048576},maxTokens:8192,pictures:{takes:true},cost:{input:1,output:4}},
+          "agy/extra":{contextWindow:1024,supportsImages:false}}},
+      {id:"west",provider:"openai-codex",auth:"signin",model:"codex"},
+    ]}}}));
+    await put("files/.agents/author/config.yml","connection: Southern sky\nsampling: {temperature: 0.7}\nlimits: {tokens: 8192}");
+    await put("files/.profiles/claude/profile.yml","name: Night");
+    await put("files/.profiles/claude/assistant/config.yml","connection: south\neffort: low");
+    for (const name of ["ALL-AGENTS.md",".rules/tide.md",".agents/author/notes.md","chats/old.md","defaults/old.md"])
+      await put("files/"+name,literal);
+    const reserve = Bun.serve({hostname:"127.0.0.1",port:0,fetch:()=>new Response(null,{status:404})});
+    const port = reserve.port!;
+    try {
+      expect(port).not.toBe(7891);
+      await put("config.json",JSON.stringify({address:" 127.0.0.1 ",port}));
+      await expect(start()).rejects.toThrow(/port|listen|EADDRINUSE/i);
+      for (const name of ["swapped.json","transition.json","previous-good/rpe.js"])
+        expect(await Bun.file(path("app/"+name)).text()).toBe("{}");
+      expect(await Bun.file(path("pg/schema-state.json")).exists()).toBeFalse();
+    } finally { await reserve.stop(true); }
+    await using app = await start();
+    expect(app.port).toBe(port);
+    expect(app.host).toBe("127.0.0.1");
+    expect(await readdir(path("app"))).toEqual([]);
+    if (!databaseUrl) {
+      expect(await Bun.file(path("pg/schema-state.json")).json()).toEqual({schemaVersion:50,build:"4.1.1.4.00"});
+      expect((await stat(path("pg/schema-state.json"))).mode & 0o777).toBe(0o600);
+    }
+    const {sql,connectionUrl} = app.pg;
+    const rows = await sql`select id,profile from rpe_v5.rpe_connection order by id limit 4`;
+    expect(rows.map(r=>r.profile)).toMatchObject([
+      {provider:OPENAI_COMPATIBLE_PROVIDER,kind:"openai_compatible",api:"openai-responses",baseUrl:gateway+"/v1"},
+      {provider:"anthropic",kind:"api_key",api:"anthropic-messages",baseUrl:gateway,prices:{[model]:{input:1,output:4}}},
+      {provider:"openai-codex",kind:"oauth"}]);
+    const agents = await sql`select role,config from rpe_v5.rpe_system_agent_config where role in ('author','keeper') order by role`;
+    expect(agents.map(a=>a.config)).toEqual([{connectionId:"south",modelId:model,effort:"medium",sampling:{temperature:0.7},limits:{tokens:8192}},
+      {connectionId:"north",modelId:"lantern",effort:"high"}]);
+    expect((await sql`select name,bindings from rpe_v5.rpe_system_profile where profile_id='claude'`)[0])
+      .toMatchObject({name:"Night",bindings:{assistant:{connectionId:"south",modelId:model,effort:"low"}}});
+    const files = await sql`select path,content from rpe_v5.rpe_system_file where layer='user_global' limit 10`;
+    expect(files.map(f=>f.path).sort()).toEqual([".agents/author/notes.md",".rules/tide.md","ALL-AGENTS.md","RPE-global.yml"]);
+    expect(files.find(f=>f.path==="ALL-AGENTS.md")?.content).toBe(literal);
+    expect((await keys(dataDir)).map(k=>k.sha256).sort()).toEqual([webHash,extHash].sort());
+    const api = app.url+"/api/v1", headers = {authorization:"Bearer "+web,"content-type":"application/json"};
+    const list = await fetch(api+"/connections/south/models?live=false&limit=200",{headers});
+    expect((await list.json()).models.map((m:{id:string})=>m.id)).toContain("agy/extra");
+    const resolved = await resolveConnectionModel({sql,connectionUrl,supervisor:app.supervisor,w:"island",b:"island:main",
+      owner:{dataDir,daemon:app.daemon,kernel:app.supervisor,providers:await createProviders()},signal:new AbortController().signal,
+      viewer:{authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["system"]},params:{}},"south",model);
+    expect(resolved).toMatchObject({modelId:model,api:"anthropic-messages",baseUrl:gateway,
+      contextWindow:1048576,maxTokens:8192,supportsImages:true});
+    const pair = await fetch(api+"/hud/pair",{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({registrationSecret:extension})});
+    expect(await pair.json()).toMatchObject({worldId:"island",branchId:"main",principalKind:"hud_companion"});
+    expect((await fetch(api+"/connections/north",{method:"PATCH",headers,body:JSON.stringify({apiKey:"updated"})})).ok).toBeTrue();
+    expect(await Bun.file(path("secrets.json")).json()).toMatchObject({v:1,parts,connections:{
+      north:{credential:{type:"api_key",key:"updated"}},south:{credential:{type:"api_key",key:"forest"}},west:{credential:signin}}});
+    expect((await stat(path("secrets.json"))).mode & 0o777).toBe(0o600);
+    await app.close();
+    await changeKeys(dataDir,"revoke",webHash.slice(0,16));
+    await put("files/RPE-global.yml","models: [");
+    await using reopened = await start();
+    expect(reopened.port).toBe(port);
+    expect((await keys(dataDir)).map(k=>k.sha256)).toEqual([extHash]);
+    expect((await reopened.pg.sql`select count(*)::int as n from public.page_token`)[0].n).toBe(5);
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30000);
 
 test("boot refuses a bad PG asset, then migrates once and serves the verified original and upgrade report",async () => {
   await using db = await openV5TestDb();

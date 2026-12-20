@@ -77,17 +77,20 @@ async function remote(c:Context,p:Profile,models:Awaited<ReturnType<typeof port>
 function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,baseUrl?:string) {
   const caps=object(live?.limits);
   const modalities=live?.input ?? object(live?.architecture).input_modalities;
-  const inputs=Array.isArray(modalities) ? modalities : pi?.input ?? ["text"];
+  const saved=p.limits?.[modelId];
+  const inputs=Array.isArray(modalities) ? modalities : pi?.input;
   const thinkingLevelMap=Object.fromEntries(Object.entries(object(live?.thinkingLevelMap))
     .filter(([,v])=>v===null || typeof v==="string"));
-  const images=inputs.includes("image") || caps.supportsImages===true || live?.supportsImages===true;
+  const images=inputs?.includes("image") || caps.supportsImages===true || live?.supportsImages===true ||
+    (!inputs && caps.supportsImages==null && live?.supportsImages==null && saved?.supportsImages===true);
   const own=p.prices?.[modelId] ?? (p.modelId && p.modelId!==modelId ? undefined : p.pricing);
   const price={...pi?.cost,...rates(live?.cost ?? live?.pricing),...own};
-  const contextWindow=number(live?.contextWindow ?? live?.context_length ?? caps.contextWindow) ?? pi?.contextWindow;
-  const maxTokens=number(live?.maxOutputTokens ?? live?.maxTokens ?? caps.maxOutputTokens) ?? pi?.maxTokens;
+  const contextWindow=number(live?.contextWindow ?? live?.context_length ?? caps.contextWindow) ?? pi?.contextWindow ?? saved?.contextWindow;
+  const maxTokens=number(live?.maxOutputTokens ?? live?.maxTokens ?? caps.maxOutputTokens ?? caps.maxTokens) ?? pi?.maxTokens ?? saved?.maxTokens;
   const model:CatalogModel={
     ...pi,id:modelId,name:typeof live?.name==="string" ? live.name.slice(0,512) : pi?.name ?? modelId,
-    provider:p.provider,api:p.kind==="openai_compatible" ? "openai-completions" : pi?.api ?? "openai-completions",
+    provider:p.provider,api:p.api ?? (p.kind==="openai_compatible" ? "openai-completions" :
+      pi?.api ?? (p.provider==="anthropic" ? "anthropic-messages" : "openai-completions")),
     baseUrl:p.baseUrl ?? pi?.baseUrl ?? baseUrl ?? invalid(),contextWindow:contextWindow ?? 0,maxTokens:maxTokens ?? 0,
     input:images ? ["text","image"] : ["text"],
     thinkingLevelMap:{...pi?.thinkingLevelMap,...thinkingLevelMap},
@@ -96,8 +99,8 @@ function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,baseUrl?:str
   };
   const efforts=getSupportedThinkingLevels(model);
   const limits={contextWindow,maxOutputTokens:maxTokens,supportsImages:images,
-    supportsAudio:inputs.includes("audio") || caps.supportsAudio===true || live?.supportsAudio===true,
-    supportsVideo:inputs.includes("video") || caps.supportsVideo===true || live?.supportsVideo===true};
+    supportsAudio:inputs?.includes("audio") || caps.supportsAudio===true || live?.supportsAudio===true,
+    supportsVideo:inputs?.includes("video") || caps.supportsVideo===true || live?.supportsVideo===true};
   const summary={id:modelId,modelId,name:model.name,provider:p.provider,efforts,limits,cost:price,pricing:price,
     source:own ? "override" : live ? "provider":"catalog"};
   return {model,summary};
@@ -133,7 +136,10 @@ export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiK
     } catch { c.signal.throwIfAborted();unavailable=true; }
   }
   const ids=new Set([...catalog.keys(),...reported.keys()]);
-  if (p.modelId && p.kind==="openai_compatible") ids.add(p.modelId);
+  if (p.kind==="openai_compatible" || p.kind==="api_key" && p.baseUrl) {
+    if (p.modelId) ids.add(p.modelId);
+    for (const id of Object.keys(p.limits ?? {})) ids.add(id);
+  }
   const items:ReturnType<typeof merge>["summary"][]=[];
   let size=1024,nextCursor:string|null=null;
   if (page.cursor && !ids.has(page.cursor)) invalid("Refresh the model list.");
@@ -154,7 +160,7 @@ async function resolved(c:Context,p:Connection,modelId:string) {
   if (p.kind==="antigravity_acp") invalid();
   const models=await port(c,p);
   const pi=models.getModel(p.provider,modelId);
-  if (!pi && p.kind!=="openai_compatible") missing();
+  if (!pi && p.kind!=="openai_compatible" && !p.baseUrl) missing();
   const {model}=merge(p,modelId,pi);
   const entry=p.kind==="bedrock" || p.kind==="api_key"
     ? await credentials(c,p.id,p.provider,p.revision).read(p.provider) : undefined;

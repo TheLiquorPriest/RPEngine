@@ -28,6 +28,7 @@ export interface Answer {
 export interface Companion {
   read(pairing?: Pairing): Promise<Snapshot>;
   ask(question: string, expectedHeadSeq: number, studioUrl: string): Promise<Answer>;
+  update?(): Promise<string>;
 }
 type Send = (url: string, options: { method: string; headers: Record<string,string>; body?: string }) => Promise<Response>;
 export const localRpe = "http://127.0.0.1:7891";
@@ -63,9 +64,12 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
       body: JSON.stringify({ worldId, branchId, seatId, registrationSecret }) });
     if (!res.ok) throw Error("pair");
     const reply = await res.json();
-    if (reply.principalKind !== "hud_companion" || reply.worldId !== worldId || reply.branchId !== branchId ||
+    const automatic = !worldId && !branchId;
+    if (reply.principalKind !== "hud_companion" || typeof reply.worldId !== "string" || !identifier.test(reply.worldId) ||
+      typeof reply.branchId !== "string" || !identifier.test(reply.branchId) ||
+      (!automatic && (reply.worldId !== worldId || reply.branchId !== branchId)) ||
       reply.seatId !== seatId || !reply.token || !(reply.expiresAt > Date.now())) throw Error("pair");
-    scope = input;
+    scope = { ...input, worldId: reply.worldId, branchId: reply.branchId };
     token = reply.token;
     expiresAt = reply.expiresAt;
     castAvailable = true;
@@ -118,6 +122,10 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
 }
 
 export interface SpindleBackend {
+  userStorage?: {
+    getJson(path: string, options: { userId: string; fallback: null }): Promise<unknown>;
+    setJson(path: string, value: unknown, options: { userId: string }): Promise<void>;
+  };
   cors(url: string, options: Parameters<Send>[1]): Promise<unknown>;
   onFrontendMessage(fn: (data: unknown, userId: string, sessionId?: string) => void): () => void;
   sendToFrontend(data: unknown, userId: string, options?: { frontendSessionId: string }): void;
@@ -130,16 +138,140 @@ export interface SpindleBackend {
 export const tabTitle = "Story Companion";
 export const channel = "rpe.companion";
 type Message = { channel: string; id: string; action: string; pairing?: Pairing; question?: string; turn?: number; link?: string };
+type Registration = { base: string; key: string; relay?: string; connections?: string[] };
+const stored = "rpe/registration.json";
+function address(value: unknown) {
+  const reg = value as Registration;
+  if (typeof reg?.base !== "string" || typeof reg.key !== "string" || !reg.key || /[?#]/.test(reg.base)) return;
+  try {
+    const url = new URL(reg.base);
+    if (!/^https?:$/.test(url.protocol) || url.pathname !== "/" || url.username || url.password ||
+      !/^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/.test(url.hostname)) return;
+    return { ...reg, base: url.origin };
+  } catch { return; }
+}
+
+function extension(send: Send, userId: string, reg: Registration, path: string, data: object) {
+  return send(reg.base + "/api/v1/ext/" + path, { method:"POST", body:JSON.stringify(data),
+    headers:{ "content-type":"application/json", authorization:"Bearer " + reg.key, "x-rpe-user":userId } });
+}
+
+// Only a missing companion route together with a different running build
+// means an update. An absent branch on this build is still a pairing error.
+function upgrading(send: Send, userId: string, reg: Registration, build: string, pairing?: Pairing): Companion {
+  let skew = false, checking: Promise<boolean> | undefined, updating: Promise<string> | undefined;
+  async function start() {
+    const response = await extension(send,userId,reg,"start",{});
+    if (!response.ok) throw Error("unavailable");
+    return response.json();
+  }
+  async function differs() {
+    const info = await send(reg.base + "/api/v1/status",{method:"GET",headers:{}})
+      .then(status=>status.ok ? status.json() : undefined).catch(()=>undefined);
+    const running = info?.build ?? info?.version ?? (await start()).build;
+    return typeof running === "string" && !!running && running !== build;
+  }
+  const client = createHudClient(reg.base,async (url,options)=>{
+    const response = await send(url,options);
+    if (response.status === 404) {
+      checking ??= differs().finally(()=>{ checking = undefined; });
+      if (await checking) { skew = true; throw Error("skew"); }
+    } else if (response.ok) skew = false;
+    return response;
+  },pairing ?? { worldId:"",branchId:"",registrationSecret:reg.key,studioBase:reg.base + "/ui/" });
+  async function restart() {
+    if (!skew) throw Error("unavailable");
+    const {token,build:running} = await start();
+    if (typeof token !== "string" || !token || running === build) throw Error("unavailable");
+    const post = (path: string) => send(reg.base + "/api/v1/" + path,
+      {method:"POST",headers:{authorization:"Bearer " + token}});
+    let result = await post("status/builds/restart");
+    // The published 4.1.1.3.02 page names this action /update. Never replay
+    // it on an ambiguous response or a lost acknowledgement.
+    if (result.status === 404) result = await post("update");
+    if (result.ok) {
+      const {restart} = await result.json();
+      if (["by hand","waiting","restarting","off","none"].includes(restart)) return restart;
+    }
+    throw Error("unavailable");
+  }
+  client.update = () => updating ??= restart().finally(()=>{ updating = undefined; });
+  return client;
+}
+
+type User = {
+  client?: Promise<Companion>;
+  announced?: Registration;
+  retry?: ReturnType<typeof setTimeout>;
+  registering?: Promise<void>;
+};
 
 // Registration secrets and short-lived tokens stay in the worker. On restart
 // a host may supply its previously provisioned per-user registration.
 export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
-  registration?: (userId: string) => Promise<Pairing | undefined>) {
-  const clients = new Map<string, Promise<Companion>>();
+  registration?: (userId: string) => Promise<Pairing | undefined>,
+  { build, hash }: { build: string; hash?: string } = { build:"dev" }) {
+  const users = new Map<string, User>();
+  function state(userId:string) {
+    let user = users.get(userId);
+    if (!user) {
+      if (users.size >= 64) {
+        const first = users.keys().next().value!;
+        clearTimeout(users.get(first)?.retry);
+        users.delete(first);
+      }
+      user = {};
+      users.set(userId,user);
+    }
+    return user;
+  }
   const send: Send = async (url, options) => {
     const reply = await host.cors(url, options) as { status: number; body: string };
-    return new Response(reply.body, { status: reply.status });
+    return new Response(reply.status === 204 ? null : reply.body, { status: reply.status });
   };
+  function announce(user: User, userId: string, reg: Registration) {
+    if (!hash || users.get(userId) !== user ||
+      (user.announced?.base === reg.base && user.announced.key === reg.key)) return;
+    user.announced = reg;
+    clearTimeout(user.retry);
+    const current = () => users.get(userId) === user && user.announced === reg;
+    async function arrived(retry: boolean) {
+      const response = await extension(send,userId,reg,"arrived",{hash});
+      if (!retry || !current() || ![409,503].includes(response.status)) return;
+      const {retryAfterMs,taken,user:owner,hash:digest} = await response.json();
+      if (taken || !current() || (owner != null && owner !== userId) || (digest != null && digest !== hash) ||
+        !Number.isSafeInteger(retryAfterMs) || retryAfterMs < 0 || retryAfterMs > 2147483647) return;
+      user.retry = setTimeout(()=>{
+        if (current()) void arrived(false).catch(()=>undefined);
+      },retryAfterMs);
+    }
+    void arrived(true).catch(()=>{ if (current()) user.announced = undefined; });
+  }
+  async function register(user: User, userId: string, frontendSessionId: string, value: unknown) {
+    const reg = address(value);
+    if (!reg || reg.relay !== frontendSessionId || !host.userStorage ||
+      (reg.connections != null && (!Array.isArray(reg.connections) || !reg.connections.every(c=>typeof c === "string"))))
+      throw Error("refused");
+    const reply = await extension(send,userId,reg,"confirm",{relay:reg.relay,connections:reg.connections ?? []});
+    if (reply.status !== 404) {
+      if (!reply.ok) throw Error("refused");
+      const confirmed = await reply.json();
+      if (confirmed.rpe !== "confirmed" || confirmed.user !== userId || confirmed.relay !== reg.relay) throw Error("refused");
+    }
+    if (users.get(userId) !== user) return;
+    await host.userStorage.setJson(stored,{...value as Registration,confirmed:true},{userId});
+    if (users.get(userId) !== user) return;
+    user.client = undefined;
+    host.sendToFrontend({rpe:"registered",missing:[],build},userId,{frontendSessionId});
+    announce(user,userId,reg);
+  }
+  async function connect(user: User, userId: string) {
+    const reg = address(await host.userStorage?.getJson(stored,{fallback:null,userId}));
+    if (reg) announce(user,userId,reg);
+    const explicit = await registration?.(userId).catch(()=>undefined);
+    const road = reg ?? (explicit && {base,key:explicit.registrationSecret});
+    return road ? upgrading(send,userId,road,build,explicit) : createHudClient(base,send);
+  }
   async function handle(msg: Message, userId: string) {
     if (msg.action === "close") return host.ui.closeDrawer({ userId });
     if (msg.action === "open") {
@@ -148,14 +280,15 @@ export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
       if (!tab) throw Error("unavailable");
       return host.ui.openDrawerTab(tab.id, { userId });
     }
-    let client = clients.get(userId);
-    if (!client) {
-      client = Promise.resolve().then(() => registration?.(userId)).catch(() => undefined)
-        .then(data => createHudClient(base, send, data));
-      if (clients.size >= 64) clients.delete(clients.keys().next().value!);
-      clients.set(userId, client);
-    }
+    const user = state(userId);
+    await user.registering;
+    const client = user.client ??= connect(user,userId).catch(error=>{ user.client = undefined; throw error; });
     if (msg.action === "read") return (await client).read();
+    if (msg.action === "update") {
+      const companion = await client;
+      if (companion.update) return companion.update();
+      throw Error("unavailable");
+    }
     if (msg.action === "pair" && msg.pairing) {
       const { worldId, branchId, seatId, registrationSecret, studioBase } = msg.pairing;
       if (typeof studioBase !== "string" || studioBase.length > 2048 || typeof registrationSecret !== "string" ||
@@ -169,12 +302,26 @@ export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
     throw Error("unavailable");
   }
   const stop = host.onFrontendMessage((data, userId, frontendSessionId) => {
-    const msg = data as Message;
+    const msg = data as Message & {rpe?:string;registration?:unknown};
+    if (userId && msg?.rpe === "register" && frontendSessionId) {
+      const user = state(userId);
+      user.registering = (user.registering ?? Promise.resolve())
+        .then(()=>register(user,userId,frontendSessionId,msg.registration))
+        .catch(()=>{
+          if (users.get(userId) === user)
+            host.sendToFrontend({rpe:"refused",missing:[],why:"RPE could not confirm this registration."},userId,{frontendSessionId});
+        });
+      return;
+    }
     if (!userId || msg?.channel !== channel || typeof msg.id !== "string" || msg.id.length > 128) return;
     const reply = (payload: object) => host.sendToFrontend({ channel, id: msg.id, ...payload }, userId,
       frontendSessionId ? { frontendSessionId } : undefined);
     void handle(msg, userId).then(value => reply({ value }), error =>
-      reply({ error: ["pair","changed","unavailable"].includes(error?.message) ? error.message : "offline" }));
+      reply({ error: ["pair","changed","unavailable","skew"].includes(error?.message) ? error.message : "offline" }));
   });
-  return () => { stop(); clients.clear(); };
+  return () => {
+    stop();
+    for (const user of users.values()) clearTimeout(user.retry);
+    users.clear();
+  };
 }
