@@ -52,7 +52,7 @@ export function branchHeader(row: Row): BranchHeader {
 }
 export async function branch(sql: Database, q: BranchKey) {
   const [row] = await sql`SELECT * FROM rpe_v5.rpe_branch WHERE world_id=${q.worldId}
-    AND branch_id=${q.branchId} AND disposition <> 'discarded'`;
+    AND branch_id=${q.branchId} AND disposition <> 'discarded' LIMIT 1`;
   if (!row) throw new Error("Branch not found");
   return branchHeader(row);
 }
@@ -83,7 +83,7 @@ export async function slicesAt(sql: Database, header: BranchHeader, seq: number)
   let slices = [...header.ancestry, self], base = header.baseSnapshotId;
   if (base) {
     const [row] = await sql`SELECT at_turn_seq, CASE WHEN at_turn_seq > ${seq}
-      THEN payload_jsonb->'slices' END AS earlier FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${base}`;
+      THEN payload_jsonb->'slices' END AS earlier FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${base} LIMIT 1`;
     if (row.earlier) {
       slices = [...row.earlier, ...slices];
       const [previous] = await sql`SELECT snapshot_id, at_turn_seq, branch_id FROM rpe_v5.rpe_branch_snapshot
@@ -197,7 +197,7 @@ function liveFork(sql: Database, c: Cut, q: EntityQuery) {
       AND er.branch_id=k.branch_id AND er.reality_id=${c.realityId} AND er.entity_id=v.entity_id
       AND er.turn_seq=v.turn_seq LIMIT 1) r ON true
     UNION ALL SELECT NULL,NULL,NULL,NULL,NULL,true WHERE (SELECT stale FROM changed)
-    ORDER BY entity_id`;
+    ORDER BY entity_id LIMIT ${pageSize(q.limit) + 1}`;
 }
 
 // A parent has moved past its fork point. Only pointers newer than their
@@ -245,7 +245,7 @@ function divergedFork(sql: Database, c: Cut, q: EntityQuery) {
     FROM page v JOIN rpe_v5.rpe_kernel_receipt k ON k.receipt_id=v.receipt_id
     JOIN LATERAL (SELECT state_json FROM rpe_v5.rpe_entity_rev er WHERE er.world_id=${c.worldId}
       AND er.branch_id=k.branch_id AND er.reality_id=${c.realityId} AND er.entity_id=v.entity_id
-      AND er.turn_seq=v.turn_seq LIMIT 1) r ON true ORDER BY v.entity_id`;
+      AND er.turn_seq=v.turn_seq LIMIT 1) r ON true ORDER BY v.entity_id LIMIT ${pageSize(q.limit) + 1}`;
 }
 
 function filters(sql: Database, q: EntityQuery, transitive = false) {
@@ -259,12 +259,12 @@ function filters(sql: Database, q: EntityQuery, transitive = false) {
 
 // Bound the actual wire payload before the driver parses any JSON. The
 // sentinel row only carries its key, and supplies the continuation cursor.
-function bounded(sql: Database, select: ReturnType<typeof liveFork>) {
+function bounded(sql: Database, limit: number, select: ReturnType<typeof liveFork>) {
   return sql`WITH page AS (${select}), sized AS (
     SELECT *,sum(octet_length(state_json::text)+128+coalesce(octet_length(location),0))
       OVER (ORDER BY entity_id) AS total FROM page
   ) SELECT receipt_id,turn_seq,entity_id,location,stale,
-    CASE WHEN total <= 261120 THEN state_json END AS state_json FROM sized ORDER BY entity_id`;
+    CASE WHEN total <= 261120 THEN state_json END AS state_json FROM sized ORDER BY entity_id LIMIT ${limit + 1}`;
 }
 
 export function entityPage(sql: Database, q: EntityQuery): Promise<KeysetPageReply<EntityHead>> {
@@ -275,10 +275,10 @@ export function entityPage(sql: Database, q: EntityQuery): Promise<KeysetPageRep
 async function readPage(sql: Database, q: EntityQuery): Promise<KeysetPageReply<EntityHead>> {
   const c = await readCut(sql, q);
   const limit = pageSize(q.limit);
-  const fast = c.parentBranchId && !c.historical ? await bounded(sql, liveFork(sql, c, q)) : undefined;
+  const fast = c.parentBranchId && !c.historical ? await bounded(sql, limit, liveFork(sql, c, q)) : undefined;
   const recursive = !!c.parentBranchId || c.historical;
-  const rows = fast ? (fast[0]?.stale ? await bounded(sql, divergedFork(sql, c, q)) : fast)
-    : await bounded(sql, sql`SELECT state_json,receipt_id,turn_seq,entity_id,
+  const rows = fast ? (fast[0]?.stale ? await bounded(sql, limit, divergedFork(sql, c, q)) : fast)
+    : await bounded(sql, limit, sql`SELECT state_json,receipt_id,turn_seq,entity_id,
     ${sql(recursive ? "resolved_place_id" : "place_id")} AS location,false AS stale
     FROM (${located(sql, c)}) v WHERE NOT deleted ${filters(sql, q, recursive)}
     ORDER BY entity_id LIMIT ${limit + 1}`);

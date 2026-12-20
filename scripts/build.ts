@@ -14,6 +14,16 @@ const DIST = join(ROOT, "dist");
 const STAGE = join(DIST, ".next");
 const HARNESS = join(ROOT, "node_modules/rp-harness");
 const MAIN = "src/api/server/main.ts";
+// Worker requests carry the declaring module's import.meta.url. After bundling
+// that URL names rpe.js. Keep all five Tier-0 barrels visible to the worker
+// bootstrap as operations are added, including re-exports from domain files.
+const workerExports = `
+  export * from "../../kernel";
+  export * from "../../macros";
+  export * from "../../minds";
+  export * from "../../pipeline";
+  export * from "../../wiki";
+`;
 const STUDIO = "src/studio/index.html";
 const ASSETS = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm"];
 const SINGLETONS = ["preact", "@earendil-works/chord", "@earendil-works/pi-durable",
@@ -93,6 +103,8 @@ async function bundle(entry: string, outdir: string, name: string, id: string) {
   const beside = entry === MAIN ? "./" : "../";
   const result = await Bun.build({
     entrypoints: [join(ROOT, entry)], outdir, plugins,
+    // Keep main.ts the entrypoint so its import.meta.main guard stays intact.
+    ...(entry === MAIN && { files: { [join(ROOT, entry)]: readFileSync(join(ROOT, entry), "utf8") + workerExports } }),
     jsx: { runtime: "automatic", importSource: "preact", development: false },
     define: {
       "process.env.LRE_BUILD_ID": JSON.stringify(id),
@@ -108,7 +120,7 @@ async function bundle(entry: string, outdir: string, name: string, id: string) {
   }
 }
 
-async function assemble(out: string, id: string, pages: boolean) {
+export async function bundleServer(out: string, id: string) {
   const workers = join(out, "workers");
   mkdirSync(workers, { recursive: true });
   for (const name of ASSETS) {
@@ -116,16 +128,10 @@ async function assemble(out: string, id: string, pages: boolean) {
     if (!statSync(from).size) throw new Error("empty worker asset: " + from);
     copyFileSync(from, join(workers, name));
   }
-  for (const [from, to] of [
-    [join(ROOT, "guidance"), "guidance"], [join(HARNESS, "guidance"), "guidance-harness"],
-    [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
-  ]) cpSync(from, join(out, to), { recursive: true });
-
   for (const kind of ["actor", "terminal", "blueprint"]) {
     const entry = "src/supervisor/pools/" + kind + "-worker-entry.ts";
-    if (existsSync(join(ROOT, entry))) await bundle(entry, workers, kind + "-worker-entry.js", id);
+    await bundle(entry, workers, kind + "-worker-entry.js", id);
   }
-  if (pages && existsSync(join(ROOT, STUDIO))) await bundle(STUDIO, join(out, "ui"), "index.html", id);
   if (existsSync(join(ROOT, MAIN))) {
     await bundle(MAIN, out, "rpe.js", id);
     const version = Bun.spawnSync([process.execPath, join(out, "rpe.js"), "--version"], { cwd: out });
@@ -135,6 +141,15 @@ async function assemble(out: string, id: string, pages: boolean) {
   } else {
     console.log(MAIN + " is absent. Validated plugins and staged assets without rpe.js.");
   }
+}
+
+async function assemble(out: string, id: string, pages: boolean) {
+  await bundleServer(out, id);
+  for (const [from, to] of [
+    [join(ROOT, "guidance"), "guidance"], [join(HARNESS, "guidance"), "guidance-harness"],
+    [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
+  ]) cpSync(from, join(out, to), { recursive: true });
+  if (pages && existsSync(join(ROOT, STUDIO))) await bundle(STUDIO, join(out, "ui"), "index.html", id);
 }
 
 // Ordinary rename cannot replace a nonempty directory. Lift the completed tree

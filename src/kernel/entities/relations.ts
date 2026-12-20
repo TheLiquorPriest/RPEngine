@@ -50,7 +50,7 @@ export function upsertRelation(sql: Database, q: WriteRequest & { relation: Kern
         e.validUntilClockMs != null && e.validUntilClockMs <= e.validFromClockMs) throw new Error("Invalid relation");
     const ids = [...new Set([e.fromEntityId, e.toEntityId])];
     const rows = await tx`SELECT entity_id FROM (${effective(tx, c)}) e
-      WHERE NOT deleted AND entity_id=ANY(${ids}::text[])`;
+      WHERE NOT deleted AND entity_id=ANY(${ids}::text[]) LIMIT ${ids.length}`;
     if (rows.length !== ids.length) throw new Error("Relation endpoint missing");
     const [old] = await relationsAt(tx, c, { relationId: e.relationId });
     return { before: { relations: [old ?? { ...e, deleted: true }] }, after: { relations: [e] },

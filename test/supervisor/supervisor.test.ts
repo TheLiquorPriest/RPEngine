@@ -1,5 +1,10 @@
 // CORE §§1–9 and API §1. Exercise actual plane crossings, leased heaps and the PostgreSQL template.
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { bundleServer } from "../../scripts/build";
 import { int, str } from "@earendil-works/pi-schema";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { probePgVector } from "rp-harness";
@@ -25,6 +30,45 @@ const expected = [42.25, new Xoshiro128StarStar(1n).nextFloat(), "undefined", "u
 const actorLimits = { maxActors: 2, idleTtlMs: 5000, maxRssMiB: 4096, heartbeatMs: 1000 };
 
 describe("plane declarations, budgets and dispatch", () => {
+  test("separate release workers execute rpe.js operations, PostgreSQL writes and both WASM engines", async () => {
+    const out = await mkdtemp(join(tmpdir(), "rpe-planes-"));
+    try {
+      await bundleServer(out, "test");
+      const ops = await import(pathToFileURL(join(out, "rpe.js")).href);
+      const workerUrl = (plane: string) => pathToFileURL(join(out, "workers", plane + "-worker-entry.js"));
+      await using db = await openV5TestDb();
+      await using supervisor = new KernelSupervisor({
+        actors: { ...actorLimits, workerUrl: workerUrl("actor") },
+        terminal: { workerUrl: workerUrl("terminal") }, blueprint: { workerUrl: workerUrl("blueprint") },
+      });
+      const base = { db: db.connectionUrl, w: "island", b: "island:main", method: "POST",
+        viewer: { principalKind: "owner", veilPolicy: "open" } };
+      await supervisor.dispatch(ops.apiTerminal, { ...base, path: "/worlds", params: {},
+        input: { title: "Island" }, session: "island-session" });
+      await supervisor.dispatch(ops.apiActor, { ...base, path: "/worlds/:worldId/branches/:branchId/realities",
+        params: { worldId: base.w, branchId: "main" }, input: { expectedHeadSeq: 0, realityId: "tide", label: "Tide" } },
+        { actorKey: base.b });
+      const [row] = await db.sql`SELECT label FROM rpe_v5.rpe_reality WHERE branch_id=${base.b} AND reality_id='tide'`;
+      expect(row?.label).toBe("Tide");
+      const pose = { realityId: "tide", placeId: "port" };
+      expect(await supervisor.dispatch(ops.solveActorSensoryEnvelope, {
+        source: pose, listener: pose, portals: [], voice: "normal_speech",
+      }, { actorKey: base.b })).toMatchObject({ clarity: "clear" });
+      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      expect(await supervisor.dispatch(ops.fitVaultImage, { bytes: new Uint8Array(Buffer.from(png, "base64")),
+        mimeType: "image/png", maxWidth: 2, maxHeight: 2, maxBytes: 4096, thumbnailSize: 1 }))
+        .toMatchObject({ width: 1, height: 1, thumb: expect.any(Uint8Array) });
+      expect(await supervisor.dispatch(ops.branchBaseSnapshot, {
+        worldId: base.w, branchId: base.b, connectionUrl: db.connectionUrl,
+      })).toMatchObject({ atTurnSeq: 1 });
+      await using actors = new ActorWorkerPool({ ...actorLimits, workerUrl: workerUrl("actor") });
+      await using lease = await actors.lease("guard");
+      expect(await lease.value.guard(guard)).toEqual(expected);
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  }, 15000);
+
   test("rejects over-budget specs, promises, invalid inputs and measured overruns", async () => {
     const spec = { name: "read", plane: "control-main", inputSchema: int(), maxSyncCpuMs: 2 } as const;
     expect(() => defineSyncOp({ ...spec, maxSyncCpuMs: 2.1, fn: () => 1 })).toThrow("maxSyncCpuMs");

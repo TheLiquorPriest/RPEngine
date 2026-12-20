@@ -24,6 +24,7 @@ function verify() {
     symlinkSync(join(ROOT, "node_modules"), join(tree, "node_modules"), "dir");
     const copy = (path: string) => cpSync(join(ROOT, path), join(tree, path), { recursive: true });
     for (const path of ["package.json", "tsconfig.json", "scripts", "guidance", "docs",
+      "test/preload.ts", "test/guidance/texts.test.ts", "test/guidance/rpe-v5-tools.ts",
       "test/removal/imports.ts", "test/standalone-boundaries.test.ts"]) copy(path);
     for (const path of [...ZONES.flatMap(z => ["src/" + z, "test/" + z]), "test/helpers/pg-v5.ts"]) {
       if (existsSync(join(ROOT, path))) copy(path);

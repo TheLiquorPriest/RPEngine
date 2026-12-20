@@ -39,7 +39,7 @@ export function createProtectedUnknown(sql: Database, q: WriteRequest & {
         (lock.branchId !== c.branchId && (lock.branchId !== null || c.disposition === "rehearsal"))) {
       throw new Error("Invalid lock scope");
     }
-    const [exists] = await tx`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE lock_id=${lock.lockId}`;
+    const [exists] = await tx`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE lock_id=${lock.lockId} LIMIT 1`;
     if (exists) throw new Error("Lock already exists");
     return { before: { lock: { ...lock, status: "released" } }, after: { lock } };
   });
@@ -49,7 +49,7 @@ export function releaseProtectedUnknown(sql: Database, q: WriteRequest & { lockI
   return mutate(sql, q, "unknown.release", async (tx, c) => {
     const [row] = await tx`SELECT * FROM rpe_v5.rpe_protected_unknown WHERE lock_id=${q.lockId}
       AND world_id=${c.worldId} AND (branch_id=${c.branchId} OR (branch_id IS NULL AND ${c.disposition !== "rehearsal"}))
-      AND status='locked' FOR UPDATE`;
+      AND status='locked' LIMIT 1 FOR UPDATE`;
     if (!row) throw new Error("Active lock not found");
     const lock: ProtectedUnknownLock = { lockId: q.lockId, worldId: c.worldId, branchId: row.branch_id,
       subject: row.subject, scopeTags: row.scope_tags, forbiddenResolutionClaims: row.forbidden_resolution_claims,

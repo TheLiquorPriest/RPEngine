@@ -1,7 +1,7 @@
 // CORE §2.1 and API ch. 2. Branch headers, checkpoints and divergence over immutable cuts.
 import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
-import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
+import { AsyncDisposableHandle, defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import { kernelValidators, type SovereigntyProfile, type WorldSurfaceVoice } from "../types";
 import { activeAt, atomic, branch, branchHeader, effective, lineage, json, pageSize, scopeAt, slicesAt,
   type Database, type BranchKey, type BranchHeader } from "./read";
@@ -55,12 +55,40 @@ export async function createOpening(sql: Database, q: {
   return q;
 }
 
-interface Fork {
+export interface SnapshotOptions {
+  supervisor?: Pick<KernelSupervisor, "dispatch">;
+  connectionUrl?: string;
+}
+
+export class SnapshotDispatchError extends Error {
+  constructor(readonly committed: BranchKey & { headSeq: number; receiptId?: string }, cause: unknown) {
+    super("The branch change committed, but its base snapshot failed.", { cause });
+    this.name = "SnapshotDispatchError";
+  }
+}
+
+// A worker opens a separate connection. A savepoint is not a commit, and
+// handing it off would wait on our own advisory lock or miss the new branch.
+export function snapshotWorker(sql: Database, { supervisor, connectionUrl }: SnapshotOptions) {
+  if (!supervisor || "savepoint" in sql) return;
+  if (!connectionUrl) throw new Error("A snapshot worker requires a database connection URL");
+  return async ({ worldId, branchId }: BranchKey, headSeq: number, receiptId?: string) => {
+    try {
+      return await supervisor.dispatch(branchBaseSnapshot, { connectionUrl, worldId, branchId });
+    } catch (cause) {
+      // A failed handoff must not invite a replay of an already committed write.
+      throw new SnapshotDispatchError({ worldId, branchId, headSeq, receiptId }, cause);
+    }
+  };
+}
+
+interface Fork extends SnapshotOptions {
   worldId: string; parentBranchId: string; branchId?: string; forkTurnSeq?: number;
   label: string; rphSessionId: string; openingId?: string;
 }
-export function createBranch(sql: Database, q: Fork, disposition: "live" | "rehearsal" = "live") {
-  return atomic(sql, async tx => {
+export async function createBranch(sql: Database, q: Fork, disposition: "live" | "rehearsal" = "live") {
+  const dispatch = snapshotWorker(sql, q);
+  const child = await atomic(sql, async tx => {
     const id = q.branchId ?? crypto.randomUUID(), now = Date.now();
     const parent = await branch(tx, { worldId: q.worldId, branchId: q.parentBranchId });
     if (parent.disposition !== "live") throw new Error("Cannot fork an inactive timeline");
@@ -80,18 +108,25 @@ export function createBranch(sql: Database, q: Fork, disposition: "live" | "rehe
       FROM rpe_v5.rpe_branch WHERE world_id=${q.worldId} AND branch_id=${parent.branchId} AND disposition='live'
       RETURNING *`;
     if (!row) throw new Error("Parent changed");
-    const child = branchHeader(row);
+    const header = branchHeader(row);
+    const child = !dispatch && header.ancestry.length > 8
+      ? { ...header, ancestry: [], baseSnapshotId: (await materializeBranchSnapshot(tx, header)).snapshotId }
+      : header;
     if (q.openingId) {
       const [opening] = await tx`SELECT * FROM rpe_v5.rpe_world_opening
-        WHERE world_id=${q.worldId} AND opening_id=${q.openingId}`;
+        WHERE world_id=${q.worldId} AND opening_id=${q.openingId} LIMIT 1`;
       if (!opening) throw new Error("Opening not found");
       await tx`INSERT INTO rpe_v5.rpe_reality(world_id,branch_id,reality_id,label,source_kind,source_world_id,
         clock_epoch_ms,active_scene) VALUES(${q.worldId},${id},${child.activeRealityId},${opening.label},
         'world_revision',${q.worldId},${opening.initial_clock_ms},true)`;
-      return { ...await compactIfNeeded(tx, child), opening };
+      return { ...child, opening };
     }
-    return compactIfNeeded(tx, child);
+    return child;
   });
+  if (!dispatch || child.ancestry.length <= 8) return child;
+  const snapshot = await dispatch(child, child.headSeq);
+  if (snapshot.atTurnSeq !== child.headSeq) return { ...child, ...await branch(sql, child) };
+  return { ...child, ancestry: [], baseSnapshotId: snapshot.snapshotId };
 }
 export function createRehearsalFork(sql: Database, q: Fork) {
   return createBranch(sql, q, "rehearsal");
@@ -102,14 +137,7 @@ export async function listBranches(sql: Database, q: { worldId: string; cursor?:
   return rows.map(branchHeader);
 }
 
-async function compactIfNeeded(tx: TransactionSql, child: BranchHeader) {
-  if (child.ancestry.length <= 8) return child;
-  await materializeBranchSnapshot(tx, child);
-  return branch(tx, child);
-}
-
-// Materialize on the database plane in the same transaction that crosses
-// the bound. No bulk state payload is transported to or parsed by the caller.
+// Materialize on the database plane. No bulk state payload is transported to the caller.
 async function checkpoint(tx: TransactionSql, header: BranchHeader) {
   const c = scopeAt(header, header), id = crypto.randomUUID();
   const [result] = await tx`WITH RECURSIVE e AS (
@@ -142,15 +170,22 @@ export function materializeBranchSnapshot(sql: Database, q: BranchKey, signal?: 
     signal?.throwIfAborted();
     const h = await branch(tx, q);
     if (h.disposition !== "live" && h.disposition !== "rehearsal") throw new Error("Inactive timeline");
+    // Queued requests may converge on the same committed head. Check again
+    // under the branch lock, excluding inherited checkpoints at that sequence.
+    if (h.baseSnapshotId) {
+      const [existing] = await tx`SELECT byte_size FROM rpe_v5.rpe_branch_snapshot
+        WHERE snapshot_id=${h.baseSnapshotId} AND world_id=${h.worldId}
+          AND branch_id=${h.branchId} AND at_turn_seq=${h.headSeq} LIMIT 1`;
+      if (existing) return { snapshotId: h.baseSnapshotId, byteSize: Number(existing.byte_size), atTurnSeq: h.headSeq };
+    }
     const result = await checkpoint(tx, h);
     signal?.throwIfAborted();
     return result;
   });
 }
 
-// A background job owns one connection and atomically replaces the directory
-// under the same lock as writers. In-flight mutations that hit the hard bound
-// must checkpoint inside their transaction, whose rows a second lease cannot see.
+// After commit a terminal job owns one connection and replaces the directory
+// under the same lock as writers.
 export const branchBaseSnapshot = defineAsyncOp({
   name: "branch_base_snapshot", plane: "worker-terminal", moduleUrl: import.meta.url,
   timeoutMs: 30_000, memoryBudgetMiB: 256, maxInputBytes: 64 * 1024,
@@ -187,6 +222,6 @@ export async function compareBranches(sql: Database, q: { worldId: string; left:
       ORDER BY reality_id,blueprint_id,component_id,entity_id,l.ord DESC)`;
   const rows = await sql`WITH a AS (${side(cuts[0])}), b AS (${side(cuts[1])})
     SELECT domain,count(*)::int AS changed FROM a FULL JOIN b USING(domain,key)
-      WHERE a.state IS DISTINCT FROM b.state GROUP BY domain`;
+      WHERE a.state IS DISTINCT FROM b.state GROUP BY domain LIMIT 4`;
   return Object.fromEntries(rows.map(r => [r.domain, Number(r.changed)]));
 }

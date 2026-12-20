@@ -155,10 +155,23 @@ function put(root: string, path: string, text: string) {
   writeFileSync(join(root, path), text);
 }
 
+test("the active zones pass the execution gate", async () => {
+  const { checked, violations } = await checkExecution(ROOT);
+  expect(checked).toBeGreaterThan(0);
+  expect(violations).toEqual([]);
+}, 15000);
+
+test("the frozen source tree matches the legacy manifest", () => {
+  const run = Bun.spawnSync([process.execPath, "scripts/check-legacy-freeze.ts"], { cwd: ROOT });
+  expect(run.stderr.toString()).toBe("");
+  expect(run.exitCode).toBe(0);
+  expect(run.stdout.toString()).toContain("check-legacy-freeze OK");
+});
+
 test("the execution AST reports every prohibited class with a source line", () => scratch(async root => {
   const cases = [
     ["kernel/bad.ts", 'import type { Item } from "../store/state";', "quarantined"],
-    ["api/lazy.ts", 'import("../cast/entry");', "quarantined"],
+    ["api/lazy.ts", 'void import("../cast/entry");', "quarantined"],
     ["minds/index.ts", 'export * from "../shared";', "quarantined"],
     ["wiki/type.ts", 'type A = import("../spindle-augment.js").A;', "quarantined"],
     ["macros/op.ts", "export function op(ctx: ControlMainCtx) { return ctx.plane; }", "exported Tier-0"],
@@ -167,6 +180,18 @@ test("the execution AST reports every prohibited class with a source line", () =
     ["pipeline/op.ts", "export const op = async (ctx: BlueprintHostCtx) => ctx.plane;", "exported Tier-0"],
     ["wiki/op.ts", "export const op: (ctx: ActorWorkerCtx) => string = ctx => ctx.plane;", "exported Tier-0"],
     ["kernel/alias.ts", 'import type { ControlMainCtx as C } from "../supervisor"; export function run(c: C) { return c.plane; }', "exported Tier-0"],
+    ["kernel/base.ts", 'export const execute = (ctx: ExecCtxBase<"worker-terminal">) => ctx.plane;', "exported Tier-0"],
+    ["kernel/index.ts", "export function loadRows(sql: Database) { return sql.end(); }", "exported Tier-0"],
+    ["wiki/index.ts", "export const read = { plane: 'worker-actor', fn() {} };", "exported Tier-0"],
+    ["macros/index.ts", "export const evaluate = (s: string) => s.toUpperCase();", "exported Tier-0"],
+    ["pipeline/index.ts", "export default async () => 1;", "exported Tier-0"],
+    ["supervisor/abandoned.ts", "async function persist() {} persist();", "floating Promise"],
+    ["api/deferred.ts", "declare const deferWork: () => PromiseLike<number> | undefined; deferWork();", "floating Promise"],
+    ["studio/dropped.ts", "Promise.resolve(1).then(n => n + 1);", "floating Promise"],
+    ["minds/batch.ts", "async function read(sql: Sql) { return sql`SELECT * FROM inbox WHERE actor_id = ${actor}`; }", "unpaged SELECT"],
+    ["pipeline/page.ts", "await tx`WITH page AS (SELECT id FROM items LIMIT 1) SELECT * FROM other`;", "unpaged SELECT"],
+    ["api/list.ts", "await sql`SELECT count(*) FROM items GROUP BY item_id /* LIMIT 1 */`;", "unpaged SELECT"],
+    ["kernel/list.ts", "const results = db`SELECT * FROM t WHERE tag='limit 8'`; await results;", "unpaged SELECT"],
     ["studio/jobs.tsx", 'new Worker("foo");', "raw new Worker"],
     ["api/pool.ts", 'import { Worker as Thread } from "node:worker_threads"; new Thread(url);', "raw new Worker"],
     ["ingestion/timer.ts", "globalThis.setTimeout(f, 5);", "untracked timer"],
@@ -176,6 +201,8 @@ test("the execution AST reports every prohibited class with a source line", () =
     ["api/file.ts", 'const { statSync: stat } = await import("node:fs");', "synchronous FS"],
     ["api/cache.ts", "const cache = new Map(); function write() { cache.set(1, 2); }", "unbounded module cache"],
     ["wiki/cache.ts", "const seen = new Set([1]); seen.add(2);", "unbounded module cache"],
+    ["macros/cache.ts", "class FooCache { #values = new Map() } const memo = new FooCache();", "unbounded module cache"],
+    ["minds/cache.ts", "class Bag { keys; constructor() { this.keys = new Set() } } const keys = new Bag();", "unbounded module cache"],
     ["supervisor/pools/terminal-worker.ts", 'import "./actor-pool.js";', "Depth-2"],
     ["supervisor/pools/blueprint-pool.ts", 'export * from "../../api/routes";', "Depth-2"],
     ["ingestion/read-legacy-bridge.ts", "export const value = 1;", "shim"],
@@ -183,10 +210,40 @@ test("the execution AST reports every prohibited class with a source line", () =
   for (const [file, code] of cases) put(root, "src/" + file, "\n" + code);
   const actual = await checkExecution(root);
   expect(actual.checked).toBe(cases.length);
-  expect(actual.violations).toHaveLength(cases.length);
   for (const [file, , rule] of cases) {
-    expect(actual.violations.some(v => v.startsWith("src/" + file + (rule === "shim" ? ":1: " : ":2: ") + rule))).toBe(true);
+    expect(actual.violations.join("\n")).toContain("src/" + file + (rule === "shim" ? ":1: " : ":2: ") + rule);
   }
+  expect(actual.violations).toHaveLength(cases.length);
+}));
+
+test("zone barrels follow value re-exports and ignore erased exports", () => scratch(async root => {
+  put(root, "src/kernel/domain.ts", "export function transact() {} export class Conflict extends Error {}");
+  put(root, "src/kernel/erased.ts", 'export type { transact } from "./domain";');
+  put(root, "src/kernel/index.ts", [
+    'export type * from "./domain";', 'export { type transact, Conflict } from "./domain";',
+    'export { transact as invoke } from "./domain";', 'export * from "./erased";',
+  ].join("\n"));
+  put(root, "src/wiki/index.ts", 'export * from "../kernel/domain";');
+  put(root, "src/pipeline/index.ts", 'export function listOperations() { return readRows(); }');
+  const { violations } = await checkExecution(root);
+  expect(violations).toHaveLength(3);
+  expect(violations[0]).toMatch(/kernel\/index.ts:3: .*invoke/);
+  expect(violations[1]).toMatch(/pipeline\/index.ts:1: .*listOperations/);
+  expect(violations[2]).toMatch(/wiki\/index.ts:1: .*transact/);
+}));
+
+test("only a complete primary key or a bounded source proves a paged result through a join", () => scratch(async root => {
+  put(root, "src/kernel/ddl/index.ts", "const ddl = `CREATE TABLE records (world text, id text, PRIMARY KEY (world, id));`;");
+  put(root, "src/api/read.ts", [
+    "await sql`SELECT * FROM records WHERE world=${world} AND id=${id} FOR UPDATE`;",
+    "await sql`SELECT * FROM records WHERE world=${world}`;",
+    "await sql`WITH p AS (SELECT id FROM records LIMIT 5) SELECT * FROM p JOIN records r ON r.id=p.id AND r.world=${world}`;",
+    "await sql`WITH p AS (SELECT id FROM records LIMIT 5) SELECT * FROM p JOIN records r ON r.id=p.id`;",
+    "const query = sql`SELECT * FROM records`; await sql`SELECT count(*) FROM (${query}) v`; await query;",
+    "await sql`SELECT count(*) OVER () FROM records`;",
+  ].join("\n"));
+  const { violations } = await checkExecution(root);
+  expect(violations.map(v => v.split(":")[1])).toEqual(["2", "4", "5", "6"]);
 }));
 
 test("registered ops, local helpers, immutable lookups, tracked timers and pool entries pass", () => scratch(async root => {
@@ -197,12 +254,23 @@ test("registered ops, local helpers, immutable lookups, tracked timers and pool 
     "const names = new Set(['a']); function add(names: Set<string>) { names.add('b'); }",
     "const text = 'new Worker(); setTimeout(f, 1);'; // readFileSync()",
     "const timers = new TrackedTimerRegistry(); timers.setTimeout(work, 10);",
+    "class Lookup { weak = new WeakMap(); set = new WeakSet(); bounded = new BoundedLru() } const pool = new Lookup();",
+    "async function run() { await Promise.resolve(); void Promise.resolve(); }",
+    "const partial = sql`SELECT id FROM items`; await sql`WITH page AS (${partial}) SELECT * FROM page LIMIT ${size}`;",
+    "await sql`SELECT count(*)::int AS n, max(rev) FROM items`; await sql`SELECT 1`;",
+    "await sql`SELECT EXISTS(SELECT * FROM items)`; await sql`INSERT INTO kept SELECT * FROM items`;",
+    "await sql`WITH v AS (SELECT * FROM items) SELECT count(*) FROM v`;",
+    "await sql`SELECT * FROM t WHERE id=${id} LIMIT 1 FOR UPDATE`;",
+  ].join("\n"));
+  put(root, "src/kernel/index.ts", [
+    'export * from "./ops";', "export const itemSchema = (s: string) => s;",
+    "export function readOperations() { return { read: defineAsyncOp({ fn: async () => 1 }) }; }",
   ].join("\n"));
   put(root, "src/supervisor/ipc/index.ts", "setInterval(f, 1);");
   put(root, "src/supervisor/pools/terminal-pool.ts", 'new Worker("worker.js");');
   put(root, "src/supervisor/pools/blueprint-pool.ts", 'new Worker("worker.js");');
   put(root, "src/studio/index.tsx", "setTimeout(render, 10);");
-  expect(await checkExecution(root)).toEqual({ checked: 5, violations: [] });
+  expect(await checkExecution(root)).toEqual({ checked: 6, violations: [] });
 }));
 
 test("freeze is deterministic and detects modified, deleted and added files", () => scratch(async root => {
