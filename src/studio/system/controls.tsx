@@ -1,0 +1,196 @@
+// UX §§1, 9–12 and API §§1–2. Shared owner controls, bounded reads and story selection.
+import type { RphCatalogClient } from "rp-harness/client";
+import type { ComponentChildren } from "preact";
+import { useEffect, useMemo, useState } from "preact/hooks";
+import { Dialog } from "../components/interactive-primitives";
+import { explain, studioRequests, words } from "../workshop/http";
+import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
+
+export { Dialog, PageButtons, ReadStatus, explain, useAction, usePages, useRead, words };
+export type StudioClient = ReturnType<typeof studioRequests> & {
+  importWorld?(file: File): Promise<World>;
+  worldExportUrl?(worldId: string, includeHistory: boolean): string;
+};
+export type Story = { worldId: string; branchId: string };
+export type SectionProps = { client: StudioClient; story?: Story; catalog?: RphCatalogClient; baseUrl?: string };
+export type Page<T> = { items: T[]; nextCursor: string | null };
+export const id = encodeURIComponent;
+export const branch = ({ worldId, branchId }: Story) => "/worlds/" + id(worldId) + "/branches/" + id(branchId);
+export const count = (value: number) => value.toLocaleString("en-US");
+export const date = (at: number) => new Date(at).toLocaleDateString("en-US", {
+  year: "numeric", month: "2-digit", day: "2-digit",
+});
+export const stamp = (at: number) => date(at) + ", " + new Date(at).toLocaleTimeString("en-US", {
+  hour: "numeric", minute: "2-digit", hour12: true,
+});
+export const effort = (value: string) => value === "xhigh" ? "XHigh" : value.charAt(0).toUpperCase() + value.slice(1);
+export const title = (label: string, fallback = "Untitled") => effort(words(label, fallback));
+export function query(params: Record<string, string | boolean | number | undefined>) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") search.set(key, String(value));
+  }
+  return search.size ? "?" + search : "";
+}
+
+export function createSystemClient(baseUrl = ""): StudioClient {
+  const http = studioRequests(baseUrl);
+  const base = baseUrl.replace(/\/+$/, "") + "/api/v1/worlds/";
+  return {
+    ...http,
+    worldExportUrl: (worldId, include) => base + id(worldId) + "/export" +
+      query({ includeChronicle: include, includeBranches: include }),
+    async importWorld(file) {
+      const { csrfToken } = await http.get<{ csrfToken: string }>("/auth/session");
+      const response = await fetch(base + "import", { method: "POST", credentials: "same-origin",
+        headers: { "content-type": "application/octet-stream", "x-rpe-csrf": csrfToken }, body: file });
+      if (!response.ok) throw Error("Import failed");
+      return await response.json() as World;
+    },
+  };
+}
+
+export function useClient({ client, baseUrl = "" }: { client?: StudioClient; baseUrl?: string }) {
+  return useMemo(() => client ?? createSystemClient(baseUrl), [client, baseUrl]);
+}
+
+export function useGet<T>(client: StudioClient, path: string, delay = 0) {
+  return useRead(signal => client.get<T>(path, signal), [client, path], delay);
+}
+
+// Only watch while this surface is visible. Keep the last successful sample on a slow or failed refresh.
+export function useWatch<T>(client: StudioClient, path: string, period: number | false) {
+  const [attempt, retry] = useState(0);
+  const [sample, set] = useState<{ path: string; data?: T; error?: unknown }>();
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    let running = false;
+    let started = false;
+    async function read() {
+      if (running || document.hidden || controller.signal.aborted) return;
+      clearTimeout(timer);
+      running = true;
+      started = true;
+      try {
+        const data = await client.get<T>(path, controller.signal);
+        if (!controller.signal.aborted) set({ path, data });
+      } catch (error) {
+        if (!controller.signal.aborted) set(old => ({ path, error, data: old?.path === path ? old.data : undefined }));
+      } finally {
+        running = false;
+        if (period && !controller.signal.aborted) timer = setTimeout(() => void read(), period);
+      }
+    }
+    const resume = () => { if (period || !started) void read(); };
+    void read();
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [client, path, period, attempt]);
+  return { ...(sample?.path === path ? sample : {}), refresh: () => retry(n => n + 1) };
+}
+
+export function Problem({ error }: { error?: unknown }) {
+  return error ? <p role="alert">{explain(error)}</p> : null;
+}
+
+export function Action({ children, perform, confirm, primary, disabled, done }: {
+  children: ComponentChildren; perform(): Promise<unknown>; confirm?: string; primary?: boolean; disabled?: boolean;
+  done?: string;
+}) {
+  const [ask, show] = useState(false);
+  const [message, set] = useState("");
+  const action = useAction();
+  const run = () => action.run(async () => {
+    set("");
+    await perform();
+    show(false);
+    if (done) set(done);
+  });
+  return <>
+    <button type="button" class={confirm ? "danger" : primary ? "primary" : undefined} disabled={disabled || action.busy}
+      onClick={() => confirm ? show(true) : void run()}>{action.busy ? "Working…" : children}</button>
+    {message && <small role="status">{message}</small>}
+    {ask ? <Dialog title={confirm!} busy={action.busy} close={() => show(false)}>
+      <div class="row"><button type="button" disabled={action.busy} onClick={() => show(false)}>Cancel</button>
+        <button type="button" class="danger" disabled={action.busy} onClick={run}>Confirm</button></div>
+      <Problem error={action.error} />
+    </Dialog> : <Problem error={action.error} />}
+  </>;
+}
+
+export function Choice<T extends string>({ label, value, options, onChange, required = false }: {
+  label: string; value: T; options: readonly (readonly [T, string])[]; onChange(value: T): void; required?: boolean;
+}) {
+  return <label>{label}<select value={value} required={required} onChange={e => onChange(e.currentTarget.value as T)}>
+    {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+  </select></label>;
+}
+
+export function Checks({ label, selected, change }: { label: string; selected: boolean; change(value: boolean): void }) {
+  return <label class="row"><input type="checkbox" checked={selected} onChange={e => change(e.currentTarget.checked)} />{label}</label>;
+}
+
+export function Search({ label, value, change }: { label: string; value: string; change(value: string): void }) {
+  return <label>{label}<input type="search" value={value} onInput={e => change(e.currentTarget.value)} /></label>;
+}
+
+export type World = { worldId: string; title: string };
+export function WorldPicker({ client, choose, value }: { client: StudioClient; value: string; choose(id: string): void }) {
+  const pages = usePages();
+  const worlds = useGet<World[]>(client, "/worlds" + query({ cursor: pages.cursor }));
+  if (!worlds.data) return <ReadStatus {...worlds} label="Worlds" />;
+  return <>
+    <Choice label="World" required value={value} onChange={choose}
+      options={[["", "Choose a world"], ...worlds.data.map(w => [w.worldId, words(w.title, "Untitled world")] as const)]} />
+    {!worlds.data.length && <a href="#/worlds">Open the World Library</a>}
+    <PageButtons {...pages} next={worlds.data.length === 50 ? worlds.data.at(-1)!.worldId : null}
+      move={cursor => { choose(""); pages.move(cursor); }} />
+  </>;
+}
+
+function BranchPicker({ client, worldId, choose, value }: {
+  client: StudioClient; worldId: string; value: string; choose(id: string): void;
+}) {
+  const pages = usePages();
+  const branches = useGet<{ branchId: string; label: string; disposition: string }[]>(client,
+    "/worlds/" + id(worldId) + "/branches" + query({ cursor: pages.cursor }));
+  if (!branches.data) return <ReadStatus {...branches} label="Story branches" />;
+  return <>
+    <Choice label="Story branch" required value={value} onChange={choose}
+      options={[["", "Choose a story"], ...branches.data.filter(b => b.disposition === "live")
+        .map(b => [b.branchId, words(b.label, "Story branch")] as const)]} />
+    <PageButtons {...pages} next={branches.data.length === 200 ? branches.data.at(-1)!.branchId : null}
+      move={cursor => { choose(""); pages.move(cursor); }} />
+  </>;
+}
+
+export function StoryPicker({ client, story, choose }: SectionProps & { choose(story?: Story): void }) {
+  const [worldId, select] = useState(story?.worldId ?? "");
+  return <div class="sys-grid">
+    <WorldPicker client={client} value={worldId} choose={value => { select(value); choose(); }} />
+    {worldId && <BranchPicker key={worldId} client={client} worldId={worldId} value={story?.branchId ?? ""}
+      choose={branchId => choose(branchId ? { worldId, branchId } : undefined)} />}
+  </div>;
+}
+
+export function StorySearch({ client, story, add }: SectionProps & { story: Story; add(label: string, chunkId: string): void }) {
+  const [text, set] = useState("");
+  const pages = usePages();
+  const hits = useRead(signal => text.trim() ? client.write<Page<{ snippet: string; chunkId: string }>>(
+    branch(story) + "/search", { query: text.trim(), cursor: pages.cursor, limit: 10 }, signal) : Promise.resolve(undefined),
+    [client, story.worldId, story.branchId, text, pages.cursor], 250);
+  return <>
+    <Search label="Search this story" value={text} change={v => { set(v); pages.reset(); }} />
+    {!!text.trim() && (hits.data ? <>
+      {hits.data.items.map(hit => <button type="button" key={hit.chunkId} onClick={() => add(hit.snippet, hit.chunkId)}>
+        {words(hit.snippet, "Story passage")}</button>)}
+      {!hits.data.items.length && <p>No matching passages. Try a different phrase.</p>}
+      <PageButtons {...pages} next={hits.data.nextCursor} />
+    </> : <ReadStatus {...hits} label="Story passages" />)}
+  </>;
+}

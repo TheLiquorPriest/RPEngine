@@ -1,0 +1,82 @@
+/* UX §§1–2, 9.2 and 11. Give the shared conversation the Studio voice and usable mobile space. */
+.assistant-desk {
+  height: calc(100dvh - var(--bar-height) - var(--safe-top) - var(--safe-bottom));
+  min-height: 0;
+}
+.assistant-chat { height: 100%; min-height: 0; }
+.assistant-desk .rph {
+  color-scheme: inherit;
+  --rph-bg: var(--bg-canvas);
+  --rph-panel: var(--bg-surface);
+  --rph-surface: var(--bg-elevated);
+  --rph-text: var(--fg-primary);
+  --rph-muted: var(--fg-muted);
+  --rph-line: var(--border-subtle);
+  --rph-control: var(--border-control);
+  --rph-accent: var(--accent);
+  --rph-gold: var(--accent);
+  --rph-error: var(--tone-neg);
+  --rph-live: var(--tone-pos);
+  --rph-blue: var(--tone-info);
+  --rph-violet: var(--tone-info);
+  --rph-tint: color-mix(in srgb, var(--accent) 9%, transparent);
+  --rph-bubble: var(--bg-surface);
+  --rph-shadow: var(--shadow-card);
+  --serif: var(--font-editorial);
+  font-family: var(--font-ui);
+}
+.assistant-desk .rph .studio { min-height: 0; padding: 0; overflow: hidden; }
+.assistant-desk .rph button.primary { color: var(--fg-on-accent); background: var(--accent); }
+.assistant-desk .rph :is(button, summary, select) { min-height: var(--tap-min); }
+.assistant-desk .rph .library > .section-title,
+.assistant-desk .rph .chrome .status:not(.working) { display: none; }
+.assistant-desk .rph button.meter[data-tokens] { font-size: 0; gap: 0; }
+.assistant-desk .rph .meter .ring { margin-right: 6px; }
+.assistant-desk .rph .meter[data-tokens]::after { content: attr(data-tokens); font-size: var(--text-xs); }
+.assistant-library { align-content: start; gap: var(--space-2); }
+.assistant-library .row > button { flex: 1; white-space: nowrap; }
+.assistant-desk .assistant-library :is([aria-pressed=true], [aria-current=page]) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-canvas));
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 650;
+}
+.assistant-desk .assistant-library .assistant-link {
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.assistant-desk .rph .assistant-step summary { justify-content: start; color: var(--fg-primary); white-space: normal; }
+.assistant-change {
+  margin-block: var(--space-2);
+  border-inline-start: 3px solid var(--tone-pos);
+  background: var(--bg-elevated);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  color: var(--fg-primary);
+}
+.assistant-change strong { font-size: var(--text-sm); color: var(--tone-pos); }
+.assistant-change p { margin-block: var(--space-2); }
+.assistant-fallback {
+  display: grid;
+  grid-template-columns: min(280px, 40%) 1fr;
+  align-items: start;
+  height: 100%;
+  overflow-y: auto;
+}
+.assistant-fallback > * { padding: var(--space-4); max-height: 100%; overflow: auto; }
+.assistant-drawer > dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 100%);
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: var(--safe-top) 0 var(--safe-bottom);
+}
+.assistant-drawer > dialog > header, .assistant-full { margin-inline: var(--space-4); }
+.assistant-full { color: var(--accent); display: flex; align-items: center; min-height: var(--tap-min); }
+.assistant-drawer .assistant-desk { flex: 1; height: auto; }
+@media (max-width: 767px) {
+  .assistant-fallback { grid-template-columns: 1fr; height: auto; }
+  .assistant-desk .rph .compose-wrap textarea { font-size: var(--text-base); max-height: 32dvh; }
+}

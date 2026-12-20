@@ -1,0 +1,137 @@
+// UX §§9.9, 9.12 and API §11.7, §11.9. Search one scoped registry locally and page measured call usage.
+import { useMemo, useState } from "preact/hooks";
+import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, title,
+  useAction, useGet, usePages, words, WorldPicker, type Page, type SectionProps } from "./controls";
+
+type Setting = {
+  key: string; label: string; section: string; unit?: string; advice?: string; value: unknown; default: unknown;
+  changed: boolean; source: string; schema: { enum?: string[]; type?: string; minimum?: number; maximum?: number };
+};
+const scopes: Record<string,string> = { global: "Global", world: "This World", branch: "This Story" };
+const sectionLabels: Record<string,string> = { ui: "Reading & display", rph: "Context & tools" };
+const display = (value: unknown) => typeof value === "boolean" ? value ? "On" : "Off" :
+  Array.isArray(value) ? value.length + " entries" : words(String(value), "Custom");
+type Address = { scope: string; worldId?: string; branchId?: string };
+
+function SettingRow({ item, address, client, record }: SectionProps & { item: Setting; address: Address; record(item: Setting): void }) {
+  const [input, change] = useState(() => Array.isArray(item.value) ? JSON.stringify(item.value, null, 2) : String(item.value));
+  const action = useAction();
+  const label = words(item.label, "Setting");
+  const { schema, key } = item;
+  const numeric = typeof item.default === "number";
+  const structured = Array.isArray(item.default);
+  const toggle = typeof item.default === "boolean";
+  function save(reset: boolean) {
+    return action.run(async () => {
+      const value = reset ? undefined : structured ? JSON.parse(input) : numeric ? Number(input) : toggle ? input === "true" : input;
+      const response = await client.write<{ values: Record<string, unknown>; sources: Record<string, string> }>(
+        "/settings/values", { ...address, key, value, resetToDefault: reset }, undefined, "PUT");
+      const result = response.values[key];
+      record({ ...item, value: result, changed: JSON.stringify(result) !== JSON.stringify(item.default), source: response.sources[key] ?? "default" });
+      change(structured ? JSON.stringify(result,null,2) : String(result));
+    });
+  }
+  return <form class="sys-line stack" onSubmit={e => { e.preventDefault(); void save(false); }}>
+    <div class="row">
+      {schema.enum ? <Choice label={label} value={input} onChange={change} options={schema.enum.map(v => [v, title(v)])} /> :
+        toggle ? <Checks label={label} selected={input === "true"} change={v => change(String(v))} /> :
+        <label>{label}{structured ? <textarea value={input} rows={5} onInput={e => change(e.currentTarget.value)} /> :
+          numeric ? <input value={input} type="number" step={schema.type === "integer" ? 1 : "any"} min={schema.minimum}
+            max={schema.maximum} required onInput={e => change(e.currentTarget.value)} /> :
+            <input value={input} required onInput={e => change(e.currentTarget.value)} />}</label>}
+      <button disabled={action.busy} class="primary">Save</button>
+      <button type="button" disabled={action.busy} onClick={() => save(true)}>Reset to Default</button>
+    </div>
+    <small>Default · {display(item.default)} {item.unit && words(item.unit,"")} · {scopes[item.source] ?? "Shipped"}
+      {item.advice && " · " + words(item.advice, "")}</small>
+    <Problem error={action.error} />
+  </form>;
+}
+
+function Registry({ client, address }: SectionProps & { address: Address }) {
+  const [text, search] = useState("");
+  const [changed, filter] = useState(false);
+  const registry = useGet<{ items: Setting[] }>(client, "/settings" + query(address));
+  const [updated, change] = useState<Record<string,Setting>>({});
+  const index = useMemo(() => registry.data?.items.map(item => updated[item.key] ?? item).map(row => ({ row,
+    text: [row.label,row.key,row.section,row.unit,row.advice,sectionLabels[row.section]].join(" ").toLowerCase(),
+  })), [registry.data, updated]);
+  if (!index) return <ReadStatus {...registry} label="Settings" />;
+  const rows = index.filter(r => (!changed || r.row.changed) && r.text.includes(text.trim().toLowerCase())).map(r => r.row);
+  return <>
+    <div class="sys-grid">
+      <Search label="Search settings" value={text} change={search} />
+      <Checks label="Changed from default" selected={changed} change={filter} />
+    </div>
+    {!rows.length && <p>No matching settings. Clear the search or change the filter.</p>}
+    {[...Map.groupBy(rows, r => r.section)].map(([section, group]) => <section class="sys-card stack" key={section}>
+      <h2>{sectionLabels[section] ?? title(section)}</h2>
+      {group.map(row => <SettingRow key={row.key} item={row} record={item => change(old => ({ ...old, [item.key]: item }))} {...{ address, client }} />)}
+    </section>)}
+  </>;
+}
+
+export function SettingsSection({ client, story }: SectionProps) {
+  const [scope, choose] = useState("global");
+  const address = { scope, worldId: scope !== "global" ? story?.worldId : undefined,
+    branchId: scope === "branch" ? story?.branchId : undefined };
+  return <>
+    <div class="row">{Object.entries(scopes).map(([key, label]) =>
+      <button key={key} aria-pressed={key === scope} onClick={() => choose(key)}>{label}</button>)}</div>
+    <div class="row">Related · <a href="#/system/connections">Connections</a>
+      <a href="#/system/agents">Agents</a><a href="#/system/files">Files</a></div>
+    {scope !== "global" && !story ? <p>Choose a story above to see these settings.</p> :
+      <Registry key={JSON.stringify(address)} {...{ client, address }} />}
+  </>;
+}
+
+export type Usage = {
+  day: string; worldId: string; worldTitle?: string; seatRole: string; connectionId: string; modelId: string;
+  lane: string; calls: number; weightedTokens?: number; costUsd?: number; cacheHitPercent?: number;
+  zoneHitPercent?: (number | null)[]; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
+};
+const raw = { input: "Input", cacheRead: "Cache Read", cacheWrite: "Cache Write", output: "Output", reasoning: "Reasoning" };
+const metric = (value?: number | null) => value == null ? "—" : count(value);
+
+function Ledger({ row }: { row: Usage }) {
+  const external = row.lane === "Tracked in Antigravity";
+  return <tr>
+    <td>{date(Date.parse(row.day + "T12:00:00"))}<br />{words(row.worldTitle ?? row.worldId, "World")}</td>
+    <td>{title(row.seatRole, "Agent")}<br /><small>{words(row.modelId, "Model")} · {count(row.calls)} calls</small></td>
+    {external ? <td colSpan={2}><strong>Tracked in Antigravity</strong></td> : <>
+      <td><strong>{metric(row.weightedTokens)} weighted tokens</strong>
+        <p>{Object.entries(raw).map(([key,label]) => label + " " + metric(row[key as keyof typeof raw])).join(" · ")}</p>
+        {row.costUsd != null && <small>{row.costUsd.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6})}</small>}
+      </td>
+      <td>{row.cacheHitPercent == null ? "Not measured" : metric(row.cacheHitPercent) + "%"}
+        {row.zoneHitPercent?.map((value,i) => <p>Zone {i} · {value == null ? "—" : metric(value) + "%"}</p>)}</td>
+    </>}
+  </tr>;
+}
+
+export function UsageSection({ client }: SectionProps) {
+  const [days, choose] = useState("30");
+  const [worldId, select] = useState("");
+  const [role, filter] = useState("");
+  const [to, end] = useState(Date.now);
+  const pages = usePages();
+  const read = useGet<Page<Usage>>(client, "/usage" + query({ from: to - Number(days) * 86400000, to, worldId,
+    seatRole: role.trim(), cursor: pages.cursor }), role ? 250 : 0);
+  return <>
+    <h2>Usage &amp; KV-Cache Ledger</h2>
+    <div class="sys-grid">
+      <Choice label="Period" value={days} onChange={v => { choose(v); pages.reset(); }}
+        options={[["1","Last day"],["7","Last 7 days"],["30","Last 30 days"],["90","Last 90 days"]]} />
+      <WorldPicker client={client} value={worldId} choose={v => { select(v); pages.reset(); }} />
+      <Search label="Agent role" value={role} change={v => { filter(v); pages.reset(); }} />
+    </div>
+    <div class="row"><button onClick={() => { end(Date.now()); pages.reset(); }}>Refresh</button></div>
+    {read.data ? <>
+      {!read.data.items.length ? <p>No calls in this period.</p> : <div class="sys-table">
+        <table><thead><tr><th>Day · World</th><th>Agent</th><th>Weighted Tokens &amp; raw usage</th><th>4-Zone KV-Cache Hit Rate</th></tr></thead>
+          <tbody>{read.data.items.map(row => <Ledger row={row} />)}</tbody></table>
+      </div>}
+      <PageButtons {...pages} next={read.data.nextCursor} />
+    </> : <ReadStatus {...read} label="Usage" />}
+  </>;
+}
