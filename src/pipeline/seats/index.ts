@@ -119,13 +119,13 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (toolName === "bp_invoke") {
     const required = name === "Author" ? "author_horizon" : name === "Workshop Architect" ? "workshop_architect" :
       p.knots === "own" ? "pov_actor" : name === "Assistant" ? undefined : "gm_steward";
-    if (required && scope.audience !== required || name === "Assistant" && scope.writing) forbidden();
+    if (required && scope.audience !== required) forbidden();
   }
   if (name === "Assistant" && scope.writing && !scope.ownerApproved) forbidden();
   if (p.knots === "own") {
     checkActor(role, scope);
     if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted)) forbidden();
-    if (name === "Understudy" && scope.understudy === "mind" && !["recall", "listen", "desk_read", "desk_write", "cast_objection"].includes(toolName)) forbidden();
+    if (name === "Understudy" && scope.understudy === "mind" && !["recall", "listen", "desk_read", "desk_write", "cast_objection", "bp_invoke"].includes(toolName)) forbidden();
   }
   if (toolName.startsWith("mcp:")) {
     if (!p.outboundMcp || !scope.ownerApproved) forbidden();

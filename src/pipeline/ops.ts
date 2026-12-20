@@ -43,7 +43,7 @@ export function pipelineOperations(sql: Sql, host: RphTurnHost, hooks: Consolida
     head: defineAsyncOp({ ...execution,name:"pipeline.head",inputSchema:obj(branch),
       fn:async (_,q) => await sql.begin(tx => lockBranch(tx,q)) }),
     barrier: defineAsyncOp({ ...execution,name:"pipeline.barrier",inputSchema:obj({ ...branch,...scope,expectedHeadSeq:seq }),
-      fn:async (_,q) => await runPhaseA0Barrier(sql,q,host.multiplex.id) }),
+      fn:async (_,q) => await runPhaseA0Barrier(sql,q,host.multiplex.id,host.blueprintExecutor) }),
     send: defineAsyncOp({ ...execution,name:"pipeline.send",inputSchema:send,
       fn:async (_,q) => await dispatch(q.prefillPrefix ? { situation:"prefill",input:{ ...q,prefillPrefix:q.prefillPrefix } }
         : { situation:"new",input:q }) }),
@@ -94,7 +94,7 @@ export function pipelineOperations(sql: Sql, host: RphTurnHost, hooks: Consolida
         return { ...result,settlement:await settleStages(sql,host,hooks) };
       } }),
     b1: defineAsyncOp({ ...execution,name:"pipeline.b1",inputSchema:take,
-      fn:async (_,q) => await runPhaseB1Settlement(sql,q) }),
+      fn:async (_,q) => await runPhaseB1Settlement(sql,q,host.blueprintExecutor) }),
     b2: defineAsyncOp({ ...execution,name:"pipeline.b2",inputSchema:take,
       fn:async (_,q) => await runPhaseB2Consolidation(sql,q,hooks) }),
   };

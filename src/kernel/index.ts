@@ -8,3 +8,5 @@ export type * from "./cow";
 export { ProtectedUnknownLockedError, type Affordance } from "./entities";
 export { solveSensoryEnvelope, solveActorSensoryEnvelope, type ParcelMap, type Portal, type SensoryInput } from "./spatial";
 export { fitVaultImage, type MediaAsset, type MediaBinding } from "./media";
+
+export { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "./migrate";

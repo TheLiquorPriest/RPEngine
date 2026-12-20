@@ -75,7 +75,9 @@ const details: Record<string, [string, string]> = {
 };
 const filters = ["", ...Object.keys(slots)] as (HostSlot | "")[];
 
-export function ShowcaseApp() {
+export function ShowcaseApp({ children, forgePath = "#/workshop", section = "Showcase", restricted = false }: {
+  children?: import("preact").ComponentChildren; forgePath?: string; section?: string; restricted?: boolean;
+} = {}) {
   const [{ voice, mode, ink, slot }, set] = useState(preferences);
   const [detail, inspect] = useState("");
   const [receipt, show] = useState<Receipt>();
@@ -87,7 +89,7 @@ export function ShowcaseApp() {
   function change(patch: Partial<ReturnType<typeof preferences>>) {
     const next = { voice, mode, ink, slot, ...patch };
     set(next);
-    location.hash = "#/showcase?" + new URLSearchParams(next).toString();
+    location.hash = (location.hash.split("?")[0] || "#/showcase")+"?" + new URLSearchParams(next).toString();
     if (patch.slot !== undefined) window.scrollTo(0, 0);
   }
   useEffect(() => {
@@ -159,7 +161,7 @@ export function ShowcaseApp() {
   return <div class="studio" data-voice={voice} data-mode={mode}>
     <header><div class="bar wrap">
       <div class="brand"><Compass /><span>RPE Studio</span></div>
-      <span class="edition">Milestone A</span>
+      <span class="edition">{section}</span>
       <label><span>World voice</span><select aria-label="World Surface Voice" value={voice} onChange={e => change({ voice: e.currentTarget.value as Voice })}>
         {Object.entries(VOICES).map(([id, name]) => <option value={id}>{name}</option>)}
       </select></label>
@@ -169,7 +171,12 @@ export function ShowcaseApp() {
         <option value="off">Off</option><option value="subtle">Subtle</option><option value="vivid">Vivid</option>
       </select></label>
     </div></header>
-    <main class="wrap">
+      <nav class="studio-nav wrap" aria-label="Studio">
+        {(restricted ? [["Showcase","#/showcase"]] : [["Showcase","#/showcase"],["Blueprint Forge",forgePath],["Upgrade","#/system/upgrade"]])
+          .map(([title,path])=><a href={path+"?"+new URLSearchParams({voice,mode,ink})}
+            aria-current={section===title ? "page" : undefined}>{title}</a>)}
+      </nav>
+    {children ?? <main class="wrap">
       <nav class="filters" aria-label="Filter the showcase">
         {filters.map(id => <button aria-pressed={slot === id} onClick={() => change({ slot: id })}>
           {id ? slots[id][0] : "All 17 Primitives"}
@@ -193,7 +200,7 @@ export function ShowcaseApp() {
         </div>
         <ViewSpecRenderer document={d} host={host} />
       </section>)}
-    </main>
+    </main>}
     {receipt && <aside class="receipt row" aria-live="polite">
       <div><strong>Change Receipt</strong><p>{receipt.summary}</p>{notice && <p role="alert">{notice}</p>}</div>
       <button onClick={undo} disabled={undoing}>{receipt.undoLabel ?? "Undo"}</button>

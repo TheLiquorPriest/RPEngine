@@ -1,5 +1,6 @@
 // API §§6, 8 and CORE §4. Bind a PostgreSQL projection to the authenticated branch
 // before running authoring previews. The wire surface selects output encoding.
+import { blueprintRows } from "../../kernel/cow/projections";
 import { defineSyncOp, TRANSFERABLE_THRESHOLD_BYTES, type ControlMainCtx } from "../../supervisor";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineMacroOperations, type MacroEvalContext, type MacroResolver, type MacroEvaluateRequest, type MacroSymbol } from "../../macros";
@@ -61,9 +62,7 @@ export async function autocomplete(c: Context, q: { prefix: string; asOfTurnSeq?
         and starts_with('outlet::'||lower(slug),${prefix}) order by slug limit 200)
       union all
       (select distinct 'Blueprint Values','bp.'||blueprint_id||'.'||component_id||'.'||field from (
-         select distinct on (blueprint_id,component_id,entity_id) c.* from lineage l join rpe_v5.rpe_blueprint_component c
-           on c.branch_id=l.branch_id and c.turn_seq<=l.cap where c.world_id=${w} and c.reality_id=${h.r}
-           order by blueprint_id,component_id,entity_id,hop desc,turn_seq desc
+         ${blueprintRows(sql,h.cut,"component")}
        ) bp, lateral jsonb_object_keys(data_jsonb) field where field<>'membraneAcl'
          and ${allowed(sql, sql`(data_jsonb->'membraneAcl')`, v)}
          and starts_with(lower('bp.'||blueprint_id||'.'||component_id||'.'||field),${prefix})

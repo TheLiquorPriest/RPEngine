@@ -1,4 +1,5 @@
 // CORE §3.3 and §7.2. Identity, known aliases, bounded competence, canon checks and provisional triage.
+import { blueprintRows } from "../cow/projections";
 import { kernelValidators, type CompetenceEnvelope, type EraAlias, type KernelEntity } from "../types";
 import { effective, entityPage, lineage, readState, readCut,
   type Database, type Scope, type EntityState, type Cut } from "../cow/read";
@@ -133,9 +134,8 @@ export function fencedImproviseEntity(sql: Database, q: WriteRequest & {
         AND entity_id IS DISTINCT FROM ${e.entityId} LIMIT 1`;
     if (conflict) throw new Error("Already in canon");
     if (e.originBlueprintId) {
-      const [active] = await tx`WITH l AS (${lineage(tx, c)}) SELECT 1 FROM rpe_v5.rpe_blueprint_archetype a
-        JOIN l USING(branch_id) WHERE a.world_id=${c.worldId} AND blueprint_id=${e.originBlueprintId}
-          AND entity_kind=${e.kind} LIMIT 1`;
+      const [active] = await tx`SELECT 1 FROM (${blueprintRows(tx,c,"archetype",{blueprintId:e.originBlueprintId})}) a
+        WHERE entity_kind=${e.kind} LIMIT 1`;
       if (!active) throw new Error("Unknown blueprint archetype");
     }
     const state = old ?? e;

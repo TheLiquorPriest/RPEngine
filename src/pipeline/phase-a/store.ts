@@ -10,6 +10,7 @@ export interface TurnRef extends BranchRef { turnSeq: number }
 export interface TakeRef extends TurnRef { takeId: string }
 export interface BranchHead {
   headSeq: number; realityId: string; clock: number; rate: number; sessionId: string;
+  sovereigntyProfile?: import("../../kernel/types").SovereigntyProfile;
   storySource: "replies" | "everyone"; lastTurnSeq: number; lastTurnBranchId: string | null;
   lastTurnActiveTake: string | null; lastTurnB1Status: string | null; lastTurnRevision: number;
 }
@@ -27,7 +28,7 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
   await tx`SELECT pg_advisory_xact_lock(hashtext(${worldId + ":" + branchId}))`;
   const [head] = await tx<BranchHead[]>`WITH ${lineage(tx,ref)}
     SELECT b.head_seq::float8 AS "headSeq", b.active_reality_id AS "realityId", b.rph_session_id AS "sessionId",
-      b.story_source_mode AS "storySource", r.clock_epoch_ms AS clock, r.clock_rate_ratio AS rate,
+      b.sovereignty_profile AS "sovereigntyProfile",b.story_source_mode AS "storySource", r.clock_epoch_ms AS clock, r.clock_rate_ratio AS rate,
       coalesce(t.turn_seq,0)::float8 AS "lastTurnSeq",t.branch_id AS "lastTurnBranchId",
       t.active_take_id AS "lastTurnActiveTake",t.phase_b1_status AS "lastTurnB1Status",
       coalesce((k.provenance->>'revision')::int,0) AS "lastTurnRevision"
@@ -78,6 +79,7 @@ export interface Schedule {
 }
 export interface TakeState {
   stateSeq?: number;
+  turnFaults?: import("../../kernel/types").BlueprintBudgetFault[];
   realityId: string; startClock: number; endClock: number;
   schedules?: Schedule[]; changedEntities?: string[];
   prefix?: { takeId: string; before: number };

@@ -2,10 +2,10 @@
 // control plane keeps its pooled reader. Guests only run on a worker arena.
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
-import type { Database } from "../kernel/cow/read";
+import { atomic, type Database } from "../kernel/cow/read";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
-import { configureBlueprint, mountBlueprint } from "./sdk/store";
+import { configureBlueprint, mountBlueprint, readBlueprintMounts } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
 import type { BlueprintExecutor } from "./sdk/runtime";
@@ -13,6 +13,11 @@ import { runBlueprintSandbox } from "./sandbox";
 import { commitBlueprintEvolution, previewBlueprintEvolution } from "./evolve";
 import { bindHostSlotViewSpecs, seedBlueprintFromFriction, validateBlueprintBundle } from "./forge";
 
+import { instantiateStarterWorld } from "./starters";
+import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP } from "./packs";
+import { worldSurfaceVoiceSchema } from "../kernel/types";
+export * from "./starters";
+export * from "./packs";
 export * from "./viewspec";
 export * from "./sdk/schema";
 export type { ScalarAmount } from "../kernel/types";
@@ -42,7 +47,7 @@ const actor = "worker-actor";
 const worker = "worker-blueprint";
 const limits = {moduleUrl:import.meta.url,timeoutMs:30000,memoryBudgetMiB:32,maxInputBytes:4194304};
 
-function operation<P extends typeof actor | typeof worker,I extends {connectionUrl:string},O>(
+function operation<P extends "worker-terminal" | typeof actor | typeof worker,I extends {connectionUrl:string},O>(
   name:string,plane:P,inputSchema:Schema<I>,
   run:(sql:Database,q:Omit<I,"connectionUrl"> & {signal:AbortSignal},executor:BlueprintExecutor)=>Promise<O>) {
   return defineAsyncOp({
@@ -50,7 +55,7 @@ function operation<P extends typeof actor | typeof worker,I extends {connectionU
     async fn(ctx,{connectionUrl,...request}) {
       const { createPostgresPool } = await import("rp-harness");
       await using pool = new AsyncDisposableHandle(createPostgresPool(connectionUrl,{max:1}),sql=>sql.end({timeout:1}));
-      return run(pool.value,{...request,signal:ctx.signal},{inline:ctx.plane===actor,execute:ctx.guard});
+      return await run(pool.value,{...request,signal:ctx.signal},{inline:ctx.plane===actor,execute:ctx.guard});
     },
   });
 }
@@ -98,3 +103,31 @@ export function defineBlueprintReadOperations(sql:Database) {
     }),
   };
 }
+
+export const instantiateStarterWorldOp = operation("blueprint.starter","worker-terminal",
+  obj({connectionUrl:text,worldId:text,starterId:text,title:opt(text),surfaceVoice:opt(worldSurfaceVoiceSchema),rphSessionId:text}),
+  (sql,q)=>instantiateStarterWorld(sql,{...q,availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS}));
+
+// Mount prerequisites in the same transaction. A rejected dependency leaves no partial catalog.
+export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({...write,blueprintId:id,config}),
+  (sql,q,executor)=>atomic(sql,async tx=>{
+    const mounted = new Set((await readBlueprintMounts(tx,q)).filter(m=>m.bundle).map(m=>m.blueprintId));
+    let expectedHeadSeq = q.expectedHeadSeq;
+    async function install(key:string) {
+      const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
+      if (!bundle) throw new RangeError("Unknown Blueprint");
+      for (const dep of bundle.dependencies ?? []) if (!mounted.has(dep)) await install(dep);
+      const result = await mountBlueprint(tx,{...q,bundle,expectedHeadSeq,config:key===q.blueprintId ? q.config : {}},executor);
+      expectedHeadSeq=result.headSeq;
+      mounted.add(key);
+      return result;
+    }
+    return await install(q.blueprintId);
+  }));
+
+// A caller already holding the branch lock sends just the metered guest to the VM.
+export const executeBlueprintGuestOp = defineAsyncOp({
+  ...limits,name:"blueprint.guest",plane:worker,
+  inputSchema:obj({blueprintId:text,hookOrVerb:text,source:text,seed:bigint(),worldClockMs:num(),fuel:opt(num()),timeoutMs:opt(num())}),
+  fn:(ctx,q)=>ctx.guard(q),
+});

@@ -1,30 +1,17 @@
 // API ch. 2 and CORE §§2.1, 3.2, 10.2. Bind short public branch names to the kernel's durable keys.
 import { arr, bool, int, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
-import { branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
+import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
 import { headers } from "../../kernel/cow/read";
 import { createReality, updateReality, listRealitiesForSeat } from "../../kernel/realities";
-import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
+import { instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
 import { writeArticle } from "../../wiki/compiler/articles";
 import { scope } from "../server/template";
 import { manualRule } from "../../wiki/compiler";
 import { branch, branchKey, conflict, empty, head, id, invalid, key, label, missing, one, page, ref, revision, route,
   seq, shortId, wire, world, write, type Context, type Route } from "../server/wire";
 import type { TransactionSql } from "postgres";
-
-const tables = RPE_V5_CORE_TABLES.filter(t =>
-  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report"].includes(t));
-async function clearBranch(tx: TransactionSql, w: string, b?: string) {
-  for (const table of tables) {
-    const name = tx.identifier("rpe_v5",table);
-    if (b) await tx`delete from ${name} where branch_id=${b}`;
-    else if (["rpe_blueprint_tick_ledger","rpe_cast_sensory_inbox","rpe_cast_tier3_self","rpe_cast_private_desk"].includes(table))
-      await tx`delete from ${name} where branch_id in (select branch_id from rpe_v5.rpe_branch where world_id=${w})`;
-    else await tx`delete from ${name} where world_id=${w}`;
-  }
-}
-
 
 const worldFields = { surfaceVoice: opt(worldSurfaceVoiceSchema), defaultSovereignty: opt(sovereigntyProfileSchema) };
 const forkAsk = obj({ parentBranchId: id, forkTurnSeq: opt(seq), label, openingId: opt(id), branchId: opt(id) });
@@ -86,11 +73,15 @@ export const worlds: Route[] = [
       where w.world_id>${q.cursor ?? ""} order by w.world_id limit ${q.limit ?? 50}`;
     return rows.map(row => wire({ ...row, openings: row.openings ?? [] }));
   }),
-  route("GET","/worlds/starters","owner",empty,async ({sql}) =>
-    (await sql`select distinct on (archetype_id) archetype_id as starter_id,label,default_components as presets
-      from rpe_v5.rpe_blueprint_archetype where blueprint_id='starters' order by archetype_id,world_id,branch_id limit 200`).map(wire)),
-  route("POST","/worlds","owner",obj({ title:label,...worldFields }),async (c,q) => {
-    const main = await createWorld(c.sql,{ ...q,...ref(c),rphSessionId:c.session! });
+  route("POST","/worlds","owner",obj({ title:opt(label),starterId:opt(id),...worldFields }),async (c,q) => {
+    if (q.starterId) {
+      const starter=STARTER_WORLD_MANIFESTS.find(m=>m.starterId===q.starterId) ?? invalid();
+      const created=await instantiateStarterWorld(c.sql,{ ...q,starterId:q.starterId,worldId:c.w,
+        rphSessionId:c.session!,signal:c.signal,availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS,
+        customStarter:q.defaultSovereignty ? {...starter,defaultSovereignty:q.defaultSovereignty} : undefined });
+      return header(created);
+    }
+    const main = await createWorld(c.sql,{ ...q,title:q.title ?? invalid(),...ref(c),rphSessionId:c.session! });
     return { ...header(main),title:q.title,realityId:main.activeRealityId,surfaceVoice:q.surfaceVoice ?? "parchment" };
   },"terminal"),
   route("GET", world, "owner", empty, async ({ sql, w }) => wire(one(await sql`select * from rpe_v5.rpe_world where world_id=${w} limit 1`))),

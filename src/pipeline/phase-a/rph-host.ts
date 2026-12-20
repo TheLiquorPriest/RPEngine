@@ -159,6 +159,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         for (let i = plan.recovery?.nextBeat ?? 0; i < parts.length; i++) {
           const prose = model ? await speak(actor, JSON.stringify({
             ...plan.inputFor(actor === narrator ? "Narrator" : "Principal Character"), outline: parts[i],
+            guidanceFragments:plan.guidanceFor(actor),competence:plan.competenceFor(actor),
             worldClockMs: plan.endClock, prefix: i === 0 ? plan.prefix : undefined, outcomes: plan.outcomes,
           }), plan.takeId + "/" + i) : parts[i]!;
           const beat = { authorSeatId: actor, partName: String(i), prose };

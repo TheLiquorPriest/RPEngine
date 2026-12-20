@@ -1,33 +1,121 @@
-// CORE §§6.1, 8.2 and 9.1. SQL-only post-release settlement, including restart drain at A.0.
+// CORE §§6.1, 8.2 and 9.1. Model-free post-release settlement, including restart drain at A.0.
 import type { Sql, TransactionSql } from "postgres";
 import { projectTurnToWikiPhaseB1 } from "../../wiki/compiler";
-import { json, localizeTurn, lockBranch, problem, receipt, takeAt, type BranchHead, type Schedule, type TakeRef, type TurnRef } from "../phase-a/store";
+import { json, localizeTurn, lockBranch, problem, takeAt, type BranchHead, type Data, type TakeState, type Schedule, type TakeRef, type TurnRef } from "../phase-a/store";
 
-async function tick(tx: TransactionSql, ref: TakeRef, realityId: string, clock: number, job: Schedule) {
-  const id = crypto.randomUUID();
-  const inserted = await tx`INSERT INTO rpe_v5.rpe_blueprint_tick_ledger
-    (branch_id,reality_id,blueprint_id,schedule_id,entity_id,period_key,receipt_id,settled_at_clock_ms)
-    VALUES (${ref.branchId},${realityId},${job.blueprintId},${job.scheduleId},${job.entityId},${job.periodKey},${id},${clock})
-    ON CONFLICT DO NOTHING`;
-  if (!inserted.count) return 0;
-  const [prior] = await tx`SELECT data_jsonb FROM rpe_v5.rpe_blueprint_component WHERE branch_id=${ref.branchId}
-    AND reality_id=${realityId} AND blueprint_id=${job.blueprintId} AND entity_id=${job.entityId}
-    AND component_id=${job.componentId} LIMIT 1 FOR UPDATE`;
-  const [updated] = await tx`INSERT INTO rpe_v5.rpe_blueprint_component AS c
-    (world_id,branch_id,reality_id,blueprint_id,component_id,entity_id,turn_seq,semver,data_jsonb)
-    VALUES (${ref.worldId},${ref.branchId},${realityId},${job.blueprintId},${job.componentId},${job.entityId},
-      ${ref.turnSeq},${job.semver},${json(tx,job.changes)})
-    ON CONFLICT (branch_id,reality_id,blueprint_id,component_id,entity_id) DO UPDATE SET
-      data_jsonb=c.data_jsonb || excluded.data_jsonb,turn_seq=excluded.turn_seq,semver=excluded.semver
-    RETURNING data_jsonb`;
-  await receipt(tx, ref, { realityId, clock, actor: "Clerk", kind: "onClockTick", summary: job.scheduleId,
-    blueprintId: job.blueprintId, semver: job.semver, entityIds: [job.entityId],
-    before: { componentId: job.componentId, data: prior?.data_jsonb ?? null },
-    after: { componentId: job.componentId, data: updated.data_jsonb, periodKey: job.periodKey } }, id);
+import { readBlueprintMounts,readBlueprintComponents,readBlueprintTick,type BlueprintEvent,type BlueprintExecutor } from "../../blueprints";
+import { blueprintRows, captureBlueprintDeltas } from "../../kernel/cow/projections";
+import { effective, readCut } from "../../kernel/cow/read";
+import { mutate } from "../../kernel/cow/write";
+import { cascade } from "../blueprints";
+
+// A declarative schedule can carry its own posting instead of naming an installed hook.
+// Admit the posting and its period key as one reversible cut, including inherited preimages.
+async function post(tx:TransactionSql,ref:TakeRef,realityId:string,clock:number,job:Schedule) {
+  const {blueprintId,entityId,scheduleId,periodKey,componentId,semver,changes}=job;
+  const scope={...ref,realityId};
+  if (await readBlueprintTick(tx,{...scope,blueprintId,entityId,scheduleId,periodKey})) return 0;
+  const [old]=await readBlueprintComponents(tx,{...scope,blueprintId,entityIds:[entityId],componentId});
+  const cut=await readCut(tx,scope);
+  await mutate(tx,{...scope,actorSeat:"Clerk",expectedHeadSeq:cut.seq,blueprintId,blueprintSemver:semver},"blueprint.tick",
+    async (inner,next,receiptId)=>{
+      const key={blueprint_id:blueprintId,reality_id:realityId,entity_id:entityId};
+      const captured=await captureBlueprintDeltas(inner,cut,[
+        {kind:"component",key:{...key,component_id:componentId},value:{semver,turn_seq:next.seq,data_jsonb:{...old?.data as Data,...changes}}},
+        {kind:"tick",key:{...key,schedule_id:scheduleId,period_key:periodKey},value:{receipt_id:receiptId,settled_at_clock_ms:clock}},
+      ]);
+      return {targetEntityIds:[entityId],clockMs:clock,wordedSummary:scheduleId,before:{blueprints:captured.local},after:{blueprints:captured.after}};
+    });
   return 1;
 }
 
-export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: BranchHead, expectedTake?: string) {
+async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executor?:BlueprintExecutor) {
+  const {realityId,endClock,startClock,schedules=[]}=state;
+  const scope={...ref,realityId};
+  const mounts=await readBlueprintMounts(tx,scope);
+  const active=mounts.filter(m=>m.enabled && m.bundle && m.granularity!=="off");
+  const events:BlueprintEvent[]=[];
+  const ids=new Set([...state.changedEntities ?? [],...schedules.map(s=>s.entityId)]);
+  let ticks=0;
+  for (const job of schedules) {
+    const m=mounts.find(m=>m.blueprintId===job.blueprintId);
+    if (!m) ticks+=await post(tx,ref,realityId,endClock,job);
+    else if (active.includes(m) && m.bundle?.hooks.some(h=>h.scheduleId===job.scheduleId)) {
+      events.push({type:"onClockTick",scheduleId:job.scheduleId,entityId:job.entityId,periodKey:job.periodKey,data:job.changes});
+    }
+  }
+  // Calendar guests own the projection and pay cycle. Select observers and payees
+  // in the same cut so their derived events can post in this one savepoint.
+  if (endClock>startClock && active.some(m=>m.blueprintId==="calendar-culture")) {
+    const cut=await readCut(tx,scope);
+    const days=await tx`with calendars as (
+      select entity_id,data_jsonb,((coalesce((data_jsonb->>'offsetMinutes')::numeric,0)
+        -coalesce((data_jsonb->>'dayStartMinutes')::numeric,0))*60000
+        -coalesce((data_jsonb->>'epochClockMs')::numeric,0)) as shift
+      from (${blueprintRows(tx,cut,"component",{blueprintId:"calendar-culture",componentId:"calendarSystem"})}) p)
+      select entity_id,data_jsonb,floor((${endClock}+shift)/86400000)::text as day from calendars
+      where floor((${startClock}+shift)/86400000)<floor((${endClock}+shift)/86400000)
+        or entity_id=any(${events.filter(e=>e.scheduleId==="calendar_day").map(e=>e.entityId!)}::text[])
+      order by entity_id limit 201`;
+    for (const {entity_id:entityId,data_jsonb:calendar,day} of days) {
+      ids.add(entityId);
+      for (const id of [...calendar.paydayEntityIds ?? [],...calendar.observerEntityIds ?? []]) ids.add(id);
+      if (!events.some(e=>e.entityId===entityId && e.scheduleId==="calendar_day"))
+        events.push({type:"onClockTick",scheduleId:"calendar_day",entityId,periodKey:"day-"+day,
+          data:{fromClockMs:startClock,toClockMs:endClock}});
+    }
+  }
+  if (events.some(e=>e.scheduleId==="payday_1_15" || e.scheduleId==="calendar_day")) {
+    const books=await readBlueprintComponents(tx,{...scope,blueprintId:"economy",componentId:"financialBook",entityIds:[...ids]});
+    for (const {data} of books) for (const a of (data as {accounts:{ownerEntityId?:string}[]}).accounts)
+      if (a.ownerEntityId) ids.add(a.ownerEntityId);
+  }
+  for (const m of active) {
+    const componentId=({castlife:"routineAgenda",weather:"weatherState",combat:"combatEncounter"} as Record<string,string>)[m.blueprintId];
+    if (!componentId) continue;
+    const rows=await readBlueprintComponents(tx,{...scope,blueprintId:m.blueprintId,componentId});
+    for (const {entityId,data} of rows) {
+      if (m.blueprintId==="combat") {
+        if ((data as {active:boolean}).active) ids.add(entityId);
+        continue;
+      }
+      const weather=m.blueprintId==="weather";
+      const scheduleId=weather ? "weather_step" : "castlife_hourly";
+      const scheduled=events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId);
+      const row=data as {stagedCourse?:{atClockMs:number}[];abnormalOverride?:{expiresAtClockMs:number};commitments?:{dueClockMs:number;targetPlaceId:string}[];
+        occasions?:{rsvp:string;startClockMs:number;hostPlaceId:string}[];routines?:{targetPlaceId:string}[]};
+      const hour=Math.floor(endClock/3600000);
+      const due=[...row.stagedCourse?.map(s=>s.atClockMs) ?? [],...row.commitments?.map(s=>s.dueClockMs) ?? [],
+        ...row.occasions?.filter(o=>o.rsvp==="accepted").map(o=>o.startClockMs) ?? [],
+        row.abnormalOverride?.expiresAtClockMs ?? Infinity].filter(t=>t>startClock && t<=endClock);
+      if (!scheduled && !due.length && hour===Math.floor(startClock/3600000)) continue;
+      for (const target of [...row.routines ?? [],...row.commitments ?? []]) ids.add(target.targetPlaceId);
+      for (const invite of row.occasions ?? []) ids.add(invite.hostPlaceId);
+      if (scheduled) continue;
+      ids.add(entityId);
+      events.push({type:"onClockTick",scheduleId,entityId,periodKey:due.length ? "at-"+Math.max(...due) : "hour-"+hour});
+    }
+  }
+  if (active.some(m=>m.bundle!.hooks.some(h=>h.event==="onTurnClose"))) events.push({type:"onTurnClose"});
+  if (events.length) {
+    const places=events.filter(e=>e.scheduleId==="weather_step").map(e=>e.entityId!);
+    if (places.length) {
+      const cut=await readCut(tx,scope);
+      const occupants=await tx`select entity_id from (${effective(tx,cut)}) e where not deleted and kind='person'
+        and place_id=any(${places}::text[]) order by entity_id limit 201`;
+      for (const row of occupants) ids.add(row.entity_id);
+    }
+    const result=await cascade(tx,{...scope,actorSeat:"Clerk",clockMs:endClock,events,entityIds:[...ids]},executor);
+    ticks+=result.ticks;
+    for (const id of result.changed) ids.add(id);
+    if (result.faults.length) await tx`update rpe_v5.rpe_chronicle_take set provenance=jsonb_set(provenance,'{turnFaults}',
+      coalesce(provenance->'turnFaults','[]'::jsonb)||${json(tx,result.faults)})
+      where world_id=${ref.worldId} and branch_id=${ref.branchId} and turn_seq=${ref.turnSeq} and take_id=${ref.takeId}`;
+  }
+  return {ticks,changedEntityIds:[...ids],seq:(await readCut(tx,scope)).seq};
+}
+
+export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: BranchHead, expectedTake?: string, executor?:BlueprintExecutor) {
   const take = await takeAt(tx, ref);
   if (expectedTake && take.take_id !== expectedTake) throw problem("head_seq_conflict", 409);
   const stage = "post_release_b1" as const;
@@ -35,18 +123,19 @@ export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: Branc
   if (head.lastTurnSeq !== ref.turnSeq) throw problem("head_seq_conflict", 409);
   await localizeTurn(tx,ref,take);
   const target = { ...ref, takeId: take.take_id };
-  const { realityId, endClock, schedules = [], changedEntities = [] } = take.provenance;
+  const { realityId } = take.provenance;
   try {
     return await tx.savepoint(async sub => {
-      let ticks = 0;
-      for (const job of schedules) ticks += await tick(sub, target, realityId, endClock, job);
+      const {ticks,changedEntityIds,seq}=await settleHooks(sub,target,take.provenance,executor);
       // The internal projection writes the full index. ACLs on each chunk
       // still govern every reader, and no article content leaves this job.
-      const projection = await projectTurnToWikiPhaseB1(sub, {
+      const scope = {
         worldId: ref.worldId, branchId: ref.branchId, realityId,
-        principal: { authenticated: true, principalKind: "owner", allowedPostures: [], veilPolicy: "open" },
-      }, { turnSeq: ref.turnSeq, takeId: take.take_id,
-        changedEntityIds: [...changedEntities, ...schedules.map(s => s.entityId)] });
+        principal: { authenticated: true as const, principalKind: "owner" as const, allowedPostures: [], veilPolicy: "open" as const },
+      };
+      const project=(turnSeq:number)=>projectTurnToWikiPhaseB1(sub,scope,{turnSeq,takeId:take.take_id,changedEntityIds});
+      const projection=await project(ref.turnSeq);
+      if (seq!==ref.turnSeq && changedEntityIds.length) await project(seq);
       const articles = projection.entityIds.length;
       await sub`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b1_status='settled'
         WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} AND turn_seq=${ref.turnSeq}`;
@@ -59,8 +148,8 @@ export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: Branc
   }
 }
 
-export async function runPhaseB1Settlement(sql: Sql, ref: TurnRef & { takeId?: string }) {
+export async function runPhaseB1Settlement(sql: Sql, ref: TurnRef & { takeId?: string }, executor?:BlueprintExecutor) {
   const start = performance.now();
-  const result = await sql.begin(async tx => settleLocked(tx, ref, await lockBranch(tx, ref), ref.takeId));
+  const result = await sql.begin(async tx => settleLocked(tx, ref, await lockBranch(tx, ref), ref.takeId,executor));
   return { ...result, elapsedMs: performance.now() - start };
 }

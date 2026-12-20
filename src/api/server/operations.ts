@@ -4,6 +4,9 @@ import { createPostgresPool, BACKGROUND_CONTEXT, CatalogContract, openPostgresSt
 import { createSession } from "@earendil-works/pi-durable";
 import { initSessionLineage } from "pi-multiplex";
 import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
+import { STARTER_WORLD_MANIFESTS } from "../../blueprints";
+import { integrations } from "../mcp";
+import { blueprints } from "../routes/blueprints-upgrade";
 import { history } from "./history";
 import { stage } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
@@ -11,7 +14,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { branch, branchKey, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -99,9 +102,16 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
     if (path.endsWith("/rehearsals")) params.rehearsalId = key();
     else input.branchId ??= key();
   }
+  if (create && path === "/worlds") {
+    if (input.starterId) {
+      const starter = STARTER_WORLD_MANIFESTS.find(s=>s.starterId===input.starterId) ?? invalid();
+      input.title ??= starter.title;
+    }
+    if (!input.title) invalid();
+  }
   if (create) c.session = await provision(c, daemon, input, path);
   try {
-    const result = plane === "main" ? await route.run(c,input) : await supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
+    const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) : await supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
       { db: daemon.pg.connectionUrl, method, path, params, input, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
     if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
