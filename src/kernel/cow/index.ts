@@ -1,4 +1,6 @@
 // CORE §2.1 and API ch. 2. Branch headers, checkpoints and divergence over immutable cuts.
+import { blueprintRows } from "./projections";
+import { RPE_V5_CORE_TABLES } from "../ddl";
 import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, type KernelSupervisor } from "../../supervisor";
@@ -219,10 +221,21 @@ export async function compareBranches(sql: Database, q: { worldId: string; left:
       FROM rpe_v5.rpe_chronicle_turn t JOIN l USING(branch_id) WHERE t.turn_seq<=l.max_seq
     UNION ALL (SELECT DISTINCT ON (reality_id,blueprint_id,component_id,entity_id) 'blueprint',
       jsonb_build_array(reality_id,blueprint_id,component_id,entity_id),data_jsonb
-      FROM rpe_v5.rpe_blueprint_component b JOIN l USING(branch_id) WHERE b.turn_seq<=l.max_seq
-      ORDER BY reality_id,blueprint_id,component_id,entity_id,l.ord DESC)`;
+      FROM (${blueprintRows(sql,c,"component",{allRealities:true})}) b)`;
   const rows = await sql`WITH a AS (${side(cuts[0])}), b AS (${side(cuts[1])})
     SELECT domain,count(*)::int AS changed FROM a FULL JOIN b USING(domain,key)
       WHERE a.state IS DISTINCT FROM b.state GROUP BY domain LIMIT 4`;
   return Object.fromEntries(rows.map(r => [r.domain, Number(r.changed)]));
+}
+
+const tables = RPE_V5_CORE_TABLES.filter(t =>
+  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report"].includes(t));
+export async function clearBranch(tx: TransactionSql, w: string, b?: string) {
+  for (const table of tables) {
+    const name = tx.identifier("rpe_v5",table);
+    if (b) await tx`delete from ${name} where branch_id=${b}`;
+    else if (["rpe_blueprint_tick_ledger","rpe_cast_sensory_inbox","rpe_cast_tier3_self","rpe_cast_private_desk"].includes(table))
+      await tx`delete from ${name} where branch_id in (select branch_id from rpe_v5.rpe_branch where world_id=${w})`;
+    else await tx`delete from ${name} where world_id=${w}`;
+  }
 }

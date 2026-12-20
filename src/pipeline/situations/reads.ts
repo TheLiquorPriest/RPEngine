@@ -84,7 +84,7 @@ export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: numbe
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw problem("schema_invalid");
   const [row] = await sql`WITH ${turnAt(sql,ref)}, report AS (
     SELECT jsonb_build_object('takeId',k.take_id,'seed',k.prng_seed::text,'watermark',k.pre_release_watermark_seq,
-      'calls',coalesce(k.provenance->'calls','[]'),'outcomes',k.provenance->'outcomes',
+       'turnFaults',coalesce(k.provenance->'turnFaults','[]'),'calls',coalesce(k.provenance->'calls','[]'),'outcomes',k.provenance->'outcomes',
       'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,
       'receipts',coalesce((SELECT jsonb_agg(page) FROM (
         SELECT receipt_id,op_kind,actor_seat,blueprint_id,before_slice,after_slice,

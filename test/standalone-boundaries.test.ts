@@ -29,7 +29,7 @@ const RULES: Record<Zone, Rule> = {
   macros: { zones: ["supervisor", "kernel"], pi: ["pi-schema"] },
   minds: { zones: ["supervisor", "kernel", "macros"], harness: true, pi: ["pi-schema", "pi-ai", "pi-telemetry"] },
   pipeline: {
-    zones: ["supervisor", "kernel", "macros", "minds", "wiki"], harness: true, multiplex: true,
+    zones: ["supervisor", "kernel", "macros", "minds", "wiki", "blueprints"], harness: true, multiplex: true,
     pi: ["pi-schema", "pi-ai", "pi-durable", "pi-telemetry", "chord"],
   },
   wiki: { zones: ["supervisor", "kernel", "macros"], harness: true, pi: ["pi-schema", "pi-ai"] },

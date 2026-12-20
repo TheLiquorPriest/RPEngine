@@ -1,4 +1,5 @@
 // API §§4–5, 12.3. Physical graph, cast memories, personal desks and the spoiler-safe companion view.
+import { bindHostSlotViewSpecs, computeWeatherPortalPermeability, readBlueprintComponents, readBlueprintMounts } from "../../blueprints";
 import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
 import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
@@ -78,18 +79,37 @@ export async function envelope(c: Context, q: Static<typeof focus>) {
   const paths = await sql`with recursive portals as (select distinct on(portal_id) p.* from (${lineage(sql,h.cut)}) l
     join rpe_v5.rpe_portal p on p.branch_id=l.branch_id and p.turn_seq<=l.max_seq where p.world_id=${w}
     order by portal_id,ord desc,turn_seq desc), edges as (
-      select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p from portals where not deleted
-      union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability from portals where bidirectional and not deleted),
+      select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p,portal_id from portals where not deleted
+      union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability,portal_id from portals where bidirectional and not deleted),
     reach(reality_id,place_id,passages,hops) as (select ${h.r}::text,${origin}::text,'[]'::jsonb,0
-      union all select z,y,passages||jsonb_build_array(p),hops+1 from reach join edges on a=reality_id and x=place_id
+      union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
       where hops<2 and (z,y)<>(${h.r},${origin}))
     select * from reach order by hops,place_id,reality_id limit 201`;
+  const scopeAtFocus={...ref(c),realityId:h.r,asOfTurnSeq:h.at,blueprintId:"weather"};
+  const [mount]=await readBlueprintMounts(sql,scopeAtFocus);
+  type Base=SensoryInput["portals"][number];
+  type Sky=Parameters<typeof computeWeatherPortalPermeability>[1] & {outdoorPortals:{portalId:string;basePermeability:Base}[]};
+  const weather=new Map<string,Sky>();
+  if (mount?.bundle) {
+    const entityIds=[...new Set(paths.filter(p=>p.reality_id===h.r).map(p=>String(p.place_id)))];
+    for (const row of await readBlueprintComponents(sql,{...scopeAtFocus,entityIds,componentId:"weatherState"}))
+      weather.set(row.entityId,row.data as Sky);
+  }
+  const active=mount?.enabled && mount.granularity!=="off";
+  function passage({base,id,from,to}:{base:Base;id:string;from:string;to:string}) {
+    const skies=[weather.get(from),weather.get(to)].filter((s):s is Sky=>!!s);
+    const registered=skies.flatMap(s=>s.outdoorPortals).find(p=>p.portalId===id);
+    const sky=skies.sort((a,b)=>b.ambientNoiseDb-a.ambientNoiseDb || a.visibilityMeters-b.visibilityMeters)[0];
+    const dry=registered?.basePermeability ?? base;
+    return active && sky ? computeWeatherPortalPermeability(dry,sky) : dry;
+  }
   const walls = (await getPlaceFloorPlan(sql,{ ...ref(c),placeId:origin,realityId:h.r,asOfTurnSeq:h.at }))?.walls;
   const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${effective(sql,h.cut)}) e
     where kind='person' and not deleted and entity_id<>${actorId}
       and physical_parent#>>'{pose,placeId}'=any(${paths.map(p => p.place_id)}::text[]) order by entity_id limit 201`;
   function solve(listener: SensoryInput["listener"], portals: SensoryInput["portals"]) {
-    const input:SensoryInput = { source:source!,listener,portals,voice:"normal_speech",...(walls && { walls }) };
+    const local=active && !portals.length ? weather.get(origin) : undefined;
+    const input:SensoryInput = { source:source!,listener,portals,ambientNoiseDb:local?.ambientNoiseDb,visibilityMeters:local?.visibilityMeters,voice:"normal_speech",...(walls && { walls }) };
     const result = Bun.isMainThread ? runSync!(solveSensoryEnvelope,input) : runSync!(solveActorSensoryEnvelope,input);
     return { ...result, visible:result.lineOfSight, sensoryClarity:result.clarity,
       clarity:result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot" };
@@ -101,7 +121,7 @@ export async function envelope(c: Context, q: Static<typeof focus>) {
     const points = present.length ? present : [{ entity_id:undefined,pose:{ realityId,placeId,...source.anchorZone && { anchorZone:source.anchorZone } } }];
     for (const p of points) {
       const id = JSON.stringify([realityId,placeId,p.entity_id]);
-      const reading = solve(p.pose,passages), old = zones.get(id);
+      const reading = solve(p.pose,passages.map(passage)), old = zones.get(id);
       if (old && (old.effectiveDb ?? -Infinity) >= (reading.effectiveDb ?? -Infinity)) {
         old.visible ||= reading.visible;
       } else zones.set(id,{ ...reading,realityId,placeId,hops,actorId:p.entity_id,visible:reading.visible || !!old?.visible });
@@ -283,19 +303,21 @@ export const graph: Route[] = [
     }),
   route("GET","/hud/state","hud",obj({ worldId: opt(id),branchId: opt(id) }),async (c,q) => {
     const { sql,w,viewer } = c, h = await head(c,{}), seat = viewer.seatId ?? "";
-    const [[live],quests,folio] = await Promise.all([
+    const [[live],quests,bound,components] = await Promise.all([
       sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
       sql`select horizon_id,title from (${storyRevisions(sql,h.cut)}) t
         where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids) order by horizon_id limit 50`,
-      sql`select blueprint_id,data_jsonb->'viewSpec' as view_spec from (
-          select distinct on (blueprint_id,component_id) blueprint_id,component_id,data_jsonb
-          from (${lineage(sql,h.cut)}) l join rpe_v5.rpe_blueprint_component p using(branch_id)
-          where p.world_id=${w} and p.entity_id=${seat} and p.reality_id=${h.r} and p.turn_seq<=l.max_seq
-          order by blueprint_id,component_id,l.ord desc,p.turn_seq desc
-        ) current where data_jsonb#>>'{viewSpec,hostSlot}'='play.pov.folio' and data_jsonb->>'public'='true'
-        order by blueprint_id,component_id limit 50`,
+      bindHostSlotViewSpecs(sql,{worldId:w,branchId:c.b,realityId:h.r,entityId:seat,hostSlot:"play.pov.folio",
+        viewerMembrane:{veilState:"down",audiences:["pov_actor"],povEntityId:seat,visibleEntityIds:[seat]}}),
+      readBlueprintComponents(sql,{...ref(c),entityIds:[seat],asOfTurnSeq:h.at,realityId:h.r}),
     ]);
-    return { now:{ label:h.reality.label,clockEpochMs:h.clock }, headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio: folio.map(wire),
+    const folio=[...bound.map(({blueprintId,hostSlot,nodes})=>({blueprintId,viewSpec:{hostSlot,nodes}})),
+      ...components.flatMap(({blueprintId,data})=>{
+        const value=data as {public?:boolean;viewSpec?:{hostSlot:string;audience:string}};
+        return value?.public===true && value.viewSpec?.hostSlot==="play.pov.folio" && value.viewSpec.audience==="pov_actor" &&
+          !bound.some(v=>v.blueprintId===blueprintId) ? [{blueprintId,viewSpec:{hostSlot:value.viewSpec.hostSlot,audience:value.viewSpec.audience}}] : [];
+      })];
+    return { now:{ label:h.reality.label,clockEpochMs:h.clock }, headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio,
       studioUrl: "#/w/"+w+"/b/"+(viewer.branchId ?? q.branchId ?? "main")+"/play" };
   }),
 ];

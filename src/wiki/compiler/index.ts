@@ -1,5 +1,7 @@
 // CORE §§3.1, 8.2 and UX §7.4. Read the selected editorial revision and the entity's
 // projected receipt timeline independently, so settlement never edits an author's text.
+import { blueprintRows } from "../../kernel/cow/projections";
+import { readCut } from "../../kernel/cow/read";
 import { kernelValidators, type ProtectedUnknownLock } from "../../kernel/types";
 import {
   allowed, atomic, invalid, lineage, missing, requireOwner, viewer,
@@ -22,7 +24,7 @@ export interface CompileAsk {
 }
 
 async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: number) {
-  const key = ask.slugOrHandle;
+  const key = ask.slugOrHandle, cut = await readCut(sql,{...s,asOfTurnSeq:seq});
   const [row] = await sql`with ${lineage(sql, s, v, seq)},
     candidates as (${revisions(sql, s, sql`(a.slug=${key} or a.human_handle=${key} or a.turn_seq>l.cap
       or exists (select 1 from lineage y join rpe_v5.rpe_wiki_article w on w.branch_id=y.branch_id
@@ -54,8 +56,8 @@ async function read(sql: Db, s: WikiScope, v: Viewer, ask: CompileAsk, seq?: num
           and k.superseded_by_receipt_id is null)
       order by c.turn_seq desc,c.chunk_id limit 50
     ), component_versions as (
-      select blueprint_id,component_id,data_jsonb,semver,c.turn_seq,hop
-      from lineage l join rpe_v5.rpe_blueprint_component c on c.branch_id=l.branch_id and c.turn_seq<=l.cap
+      select blueprint_id,component_id,data_jsonb,semver,c.turn_seq,ord as hop
+      from (${blueprintRows(sql,cut,"component")}) c
       join target t on t.entity_id=c.entity_id
       where c.world_id=${s.worldId} and c.reality_id=${s.realityId}
       union all
@@ -163,6 +165,7 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
   requireOwner(s);
   return atomic(sql, async tx => {
     const ids = [...new Set(change.changedEntityIds)];
+    const cut = await readCut(tx,{...s,asOfTurnSeq:change.turnSeq});
     // A component table is a head projection. Preserve only this turn's changed bindings for
     // slider reads after subsequent overwrites. Retries identify the same entity/take projection.
     await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
@@ -173,7 +176,7 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
         'wiki.projection',k.sovereignty_snapshot,k.created_at
       from (
         select entity_id,jsonb_agg(to_jsonb(b) order by blueprint_id,component_id) components
-        from rpe_v5.rpe_blueprint_component b where world_id=${s.worldId} and branch_id=${s.branchId}
+        from (${blueprintRows(tx,cut,"component",{entityIds:ids})}) b where branch_id=${s.branchId}
           and reality_id=${s.realityId} and entity_id=any(${ids}::text[]) and turn_seq=${change.turnSeq}
         group by entity_id limit ${ids.length}
       ) c cross join lateral (

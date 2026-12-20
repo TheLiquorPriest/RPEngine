@@ -41,7 +41,7 @@ export type Route = {
   path: string;
   method: string;
   access: Access;
-  plane: "actor" | "terminal" | "main";
+  plane: "actor" | "terminal" | "main" | "blueprint";
   schema: Schema<unknown>;
   parse: (input: unknown) => unknown;
   run: (c: Context, input: unknown) => Promise<unknown>;

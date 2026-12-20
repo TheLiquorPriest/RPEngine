@@ -54,8 +54,10 @@ export async function createRpeV5Server(options: RpeV5Options) {
   const pg = await ensurePostgresConnection({ dataDir, databaseUrl, pgBinDir: await pgBin(), pgCacheDir: join(dataDir, "pg-bin") });
   let kernel: KernelSupervisor | undefined, rph: RphDaemonHandle | undefined, bridge: Awaited<ReturnType<typeof chordBridge>> | undefined;
   const entry = (plane: string) => new URL("./workers/" + plane + "-worker-entry.js", import.meta.url);
+  let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
+    remote?.close();
     const stop = http?.stop(true);
     try { await bridge?.close(); } finally {
       try { await stop; } finally {
@@ -79,6 +81,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
     await daemon.migrateLegacy();
     const chord = bridge = await chordBridge(daemon, log);
     const auth = authentication(pg.sql, secret, chord.disconnect);
+    const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
     async function fetch(req: Request, server: Bun.Server<Viewer>) {
       const url = new URL(req.url), path = url.pathname, method = req.method;
       if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/"))) return studio(uiDir, url);
@@ -93,7 +96,10 @@ export async function createRpeV5Server(options: RpeV5Options) {
         return json({ ok: ready, ready, version, storage: { mode, status, pgVersion, pgvector }, supervisor: {
           activeTasks: resources["control-main"].activeTasks, rssMiB: resources["control-main"].rssMiB }, activeWorkers });
       }
-      if (path === "/mcp") return mcp(req, daemon, (await auth.authenticate(req)).viewer);
+      if (path === "/mcp") {
+        if (method==="GET") server.timeout(req,0);
+        return inbound.handle(req);
+      }
       if (!path.startsWith("/api/v1/")) missing();
       const parts = pathParts(path.slice(7));
       const response = await auth.handle(req, url, parts);
@@ -127,6 +133,9 @@ export async function createRpeV5Server(options: RpeV5Options) {
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
       }
       const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal);
+      if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
+      if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
+        inbound.changed(branchKey(params.worldId,params.branchId ?? String(input.branchId ?? "main")));
       if (method !== "GET" && params.branchId) chord.changed(branchKey(params.worldId, params.branchId));
       if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches")) chord.disconnect(params);
       return data instanceof Response ? data : json(data);
@@ -134,7 +143,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
     const listener = http = Bun.serve<Viewer>({
       hostname: host, port, websocket: chord.websocket, maxRequestBodySize: bytes,
       async fetch(req, server) {
-        const result = await fetch(req, server).catch(e => failure(e, log));
+        const result = await fetch(req, server).catch(e => req.signal.aborted ? new Response(null,{status:499}) : failure(e, log));
         if (result) for (const [name, value] of Object.entries(security)) {
           if (name !== "cache-control" || !result.headers.has(name)) result.headers.set(name, value);
         }

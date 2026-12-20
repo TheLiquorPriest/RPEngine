@@ -4,6 +4,8 @@ import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendi
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createPostgresPool, openSessionClient, type RphDaemonHandle } from "rp-harness";
 import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema, turnWorkflowKindSchema } from "../../kernel/types";
+import { executeBlueprintGuestOp } from "../../blueprints";
+import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
 import { parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
@@ -106,6 +108,8 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:St
     await using host=await createRphTurnHost(c.sql,{ ...ref(c),daemon,model,
       context:withAbortSignal(c.signal,BACKGROUND_CONTEXT) });
     if (host.salience && providers.transport) host.salience.transport=providers.transport;
+    host.blueprintExecutor={execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})};
+    host.guidanceRoot=providers.workspace;
     c.session=host.multiplex.id;
     return await fn(host);
   } finally { active.delete(c.b); }
@@ -142,12 +146,20 @@ function includeInput(host:RphTurnHost,parts:readonly Beat[]) {
 }
 async function submit(c:Context,q:Static<typeof send>) {
   if (c.viewer.principalKind==="seat_player" && (q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs!=null)) denied();
-  const scene=await c.supervisor.dispatch(turnScene,{ ...ref(c),db:c.connectionUrl,input:q,
-    seatId:c.viewer.seatId,open:c.viewer.veilPolicy==="open" },{ actorKey:c.b,signal:c.signal });
+  const seatId=c.viewer.seatId ?? await pov(c,(await head(c,{})).cut);
+  const at=(expectedHeadSeq:number)=>c.supervisor.dispatch(turnScene,{ ...ref(c),db:c.connectionUrl,input:{...q,expectedHeadSeq},
+    seatId,open:c.viewer.veilPolicy==="open" },{ actorKey:c.b,signal:c.signal });
+  const scene=await at(q.expectedHeadSeq);
   return await withHost(c,async host=>{
+    // The barrier can move a speaker or a witness. Checkpoint only the post-settlement parts.
+    host.refreshScene=async seq=>{
+      const next=await at(seq);
+      scene.parts.splice(0,scene.parts.length,...next.parts);
+      return {placeIds:next.placeId ? [next.placeId] : []};
+    };
     includeInput(host,scene.parts);
     const input={ ...ref(c),...q,playerParts:scene.parts,rawInput:scene.rawInput,channels:scene.channels,cast:scene.cast,advanceMs:q.advanceMs ?? 1000,
-      actorIds:c.viewer.seatId ? [c.viewer.seatId] : [],placeIds:scene.placeId ? [scene.placeId] : [] };
+      actorIds:seatId ? [seatId] : [],placeIds:scene.placeId ? [scene.placeId] : [] };
     return await play(c,host,q.prefillPrefix ? { situation:"prefill",input:{ ...input,prefillPrefix:q.prefillPrefix } } :
       { situation:"new",input },scene.clock);
   });

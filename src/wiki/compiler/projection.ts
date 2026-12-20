@@ -1,5 +1,7 @@
 // CORE §§4.1–4.4, 8.2 and API §§6, 8. Collect the references in the AST first.
 // PostgreSQL reads a bounded batch per expansion depth. Evaluation itself stays synchronous.
+import { blueprintRows } from "../../kernel/cow/projections";
+import { readCut } from "../../kernel/cow/read";
 import { resolveKnownName } from "../../kernel/entities";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
 import { kernelValidators } from "../../kernel/types";
@@ -171,6 +173,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
   }
   const worldNeeded = clockNeeded || [...paths].some(p => p.startsWith("world.") || p === "clock") || ids.size;
   const bp = [...paths].map(p => p.split(".")).filter(p => p[0] === "bp" && p.length === 4 && p[3] !== "membraneAcl");
+  const snapshot = bp.length ? await readCut(sql,{...s,asOfTurnSeq:seq}) : undefined;
   const [people, world, components] = await Promise.all([
     ids.size ? sql`with ${cut}, snapshot as (${entities(sql, s, [...ids])})
       select * from snapshot where not deleted limit 201` : [],
@@ -180,12 +183,12 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
          order by hop desc,k.turn_seq desc limit 1),0) end as clock
        from branches b join rpe_v5.rpe_world w using(world_id) join rpe_v5.rpe_reality r using(world_id,branch_id)
        where r.reality_id=${s.realityId} limit 1` : [],
-    bp.length ? sql`with ${cut}, current as (select distinct on (blueprint_id,component_id,entity_id) c.*
-      from lineage l join rpe_v5.rpe_blueprint_component c on c.branch_id=l.branch_id and c.turn_seq<=l.cap
+    snapshot ? sql`with current as (select c.*
+      from (${blueprintRows(sql,snapshot,"component")}) c
       where world_id=${s.worldId} and reality_id=${s.realityId}
         and (blueprint_id,component_id) in (select * from unnest(
           ${bp.map(p => p[1])}::text[],${bp.map(p => p[2])}::text[]) limit ${bp.length})
-      order by blueprint_id,component_id,entity_id,hop desc,turn_seq desc)
+      order by blueprint_id,component_id,entity_id)
       select * from current where ${allowed(sql, sql`(data_jsonb->'membraneAcl')`, v)} limit 201` : [],
   ]);
   if (people.length > 200 || components.length > 200) invalid("Too many references.");

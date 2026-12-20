@@ -7,6 +7,8 @@ import { inputForSeat, parseFiveChannelInput, sanitizeProseAndExtractSpeakers,
   type CastSpeaker, type OocMode, type ParsedInput } from "../prose";
 import { getTier3Self } from "../../minds/tiers";
 import { runSalienceGate } from "../../minds/salience";
+import { cascade,intersect,material } from "../blueprints";
+import type { BlueprintExecutor,BlueprintBudgetFault,BlueprintEvent } from "../../blueprints";
 import { settleLocked } from "../phase-b1";
 import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
 import type { CompileZonedPromptOptions, PromptZoneBreakdown } from "rp-harness";
@@ -18,17 +20,20 @@ import { insertTake, json, lockBranch, problem, receipt, setClock, storeBeat,
 
 export interface BarrierInput extends BranchRef, Intersection { expectedHeadSeq: number }
 
-export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId?: string) {
+export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId?: string, executor?:BlueprintExecutor) {
   const started = performance.now();
   const result = await sql.begin(async tx => {
-    const head = await lockBranch(tx, input, input.expectedHeadSeq);
+    let head = await lockBranch(tx, input, input.expectedHeadSeq);
     if (sessionId !== undefined && head.sessionId !== sessionId) throw problem("seat_forbidden",403);
     if (head.lastTurnBranchId === input.branchId && head.lastTurnB1Status !== "settled") {
-      const prior = await settleLocked(tx, { ...input, turnSeq: head.lastTurnSeq }, head);
+      const prior = await settleLocked(tx, { ...input, turnSeq: head.lastTurnSeq }, head,undefined,executor);
       if (prior.status === "faulted") return { fault: prior.error };
+      head=await lockBranch(tx,input);
     }
+    const settled=await intersect(tx,input,head,executor);
+    if (settled) head=await lockBranch(tx,input);
     const counts = await consolidate(tx, input, head.realityId, head.lastTurnSeq, input, head.headSeq, head.clock);
-    return { ...counts, head };
+    return { ...counts, head,turnFaults:settled?.faults ?? [],waypoints:settled?.changed ?? [] };
   });
   if (!("head" in result)) throw Object.assign(problem("conflicts_unresolved", 409), { cause: result.fault });
   return { ...result, head: result.head, elapsedMs: performance.now() - started };
@@ -50,6 +55,7 @@ export interface TurnInput extends BarrierInput {
   lineActorId?: string;
   outline?: readonly string[];
   cast?: readonly CastSpeaker[];
+  events?: BlueprintEvent[];
   schedules?: Schedule[];
   changedEntities?: string[];
   promises?: { summary: string; placeId?: string; entityIds: string[]; delivery: Data }[];
@@ -70,6 +76,9 @@ export interface Deliberation extends TakeRef {
   startClock: number;
   endClock: number;
   outcomes: Data;
+  turnFaults: BlueprintBudgetFault[];
+  guidanceFor: (seat:string)=>string[];
+  competenceFor: Awaited<ReturnType<typeof material>>["competence"];
   prefix?: string;
   outlineId?: string;
   recovery?: ResumePoint;
@@ -80,6 +89,9 @@ export interface Deliberation extends TakeRef {
   inputFor: (role: Parameters<typeof inputForSeat>[1], alignedPov?: boolean) => ReturnType<typeof inputForSeat>;
 }
 export interface TurnHost extends DraftHost {
+  guidanceRoot?:string;
+  blueprintExecutor?: BlueprintExecutor;
+  refreshScene?: (headSeq:number)=>Promise<{placeIds:string[]}>;
   salience?: Pick<Parameters<typeof runSalienceGate>[1], "transport" | "wake">;
   canonCheck: (plan: Deliberation) => Promise<"clear" | "established" | "LOCKED_UNKNOWN" | "spatial_conflict">;
   beforeEvent?: (plan: Deliberation) => Promise<void>;
@@ -129,11 +141,15 @@ export function recoverPhaseA1Turn(sql: Sql, host: TurnHost, request: RecoveryRe
 }
 
 async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?: ResumePoint) {
-  const { worldId, branchId, expectedHeadSeq } = input;
+  const { worldId, branchId } = input;
+  let {expectedHeadSeq}=input;
   if (!Number.isSafeInteger(expectedHeadSeq) || expectedHeadSeq < 0 ||
     input.pacingPolicy && !kernelValidators.pacingPolicy.check(input.pacingPolicy)) throw problem("schema_invalid");
   const barrier = await runPhaseA0Barrier(sql, input.lineActorId
-    ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id);
+    ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id,host.blueprintExecutor);
+  expectedHeadSeq=barrier.head.headSeq;
+  if (!recovery && expectedHeadSeq!==input.expectedHeadSeq && host.refreshScene)
+    input={...input,...await host.refreshScene(expectedHeadSeq)};
   const { clock, realityId, rate, sessionId } = barrier.head;
   if (host.multiplex.id !== sessionId) throw problem("seat_forbidden", 403);
   const parsed = parseFiveChannelInput(input.rawInput, input.channels, input.oocMode,
@@ -156,11 +172,15 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         AND take_id=${barrier.head.lastTurnActiveTake} LIMIT 1`;
     for (const call of prior?.calls ?? []) previous.set(call.seatId,call.breakdown);
   }
+  const resources=await material(sql,{...input,actorIds:[...input.actorIds ?? [],...input.lineActorId ? [input.lineActorId] : []]},barrier.head,host.guidanceRoot);
+  const savedFaults=recovery?.outcomes.turnFaults as BlueprintBudgetFault[]|undefined;
+  const turnFaults:BlueprintBudgetFault[]=[...savedFaults ?? [],...barrier.turnFaults];
   const plan: Deliberation = { ...ref, workflow, outline: input.outline, lineActorId: input.lineActorId,
     startClock: clock, endClock: clock + delta, recovery,
-    outcomes: recovery?.outcomes ?? {},
+    outcomes: recovery?.outcomes ?? {},turnFaults,guidanceFor:resources.fragments,competenceFor:resources.competence,
     preparePrompt(seatId, input, options) {
-      const prompt = compileSeatPrompt(input,options,previous.get(seatId));
+      const prompt = compileSeatPrompt({...input,guidanceFragments:[...new Set([...input.guidanceFragments,...resources.fragments(seatId)])],
+        competence:resources.competence(seatId) ?? input.competence},options,previous.get(seatId));
       return { prompt, async recordUsage(usage) {
         const snapshot = await recordSeatPrompt(host.context.telemetry,sessionId,seatId,prompt,usage.cacheHitRatio);
         calls.push({ ...snapshot, ...usage });
@@ -174,7 +194,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const interrupt = async (cause: unknown): Promise<never> => {
     const fault = cause as Partial<Interruption> | undefined;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
-      checkpoint: { input: { ...input, workflowOverride: workflow }, beats: completed, calls,
+      checkpoint: { input: { ...input,expectedHeadSeq,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
         priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
       ...(fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId }),
       ...(fault?.seatFault && { seatFault: fault.seatFault }) });
@@ -189,13 +209,32 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     const verdict = await host.canonCheck(plan);
     if (verdict === "LOCKED_UNKNOWN") throw problem("protected_unknown_locked", 409);
     if (verdict !== "clear" && verdict !== "established") throw problem("conflicts_unresolved", 409);
-    if (!recovery) await host.beforeEvent?.(plan);
+    if (!recovery) {
+      const events=input.events ?? [{type:"turn",entityId:input.actorIds?.[0],data:{workflow,placeIds:input.placeIds}}];
+      if (resources.mounts.some(m=>m.bundle!.hooks.some(h=>["beforeEvent","onEvent"].includes(h.event) &&
+        !m.pausedHooks.includes(h.hookId) && (!h.eventFilter || events.some(e=>e.type===h.eventFilter))))) {
+        const applied=await sql.begin(tx=>cascade(tx,{...ref,realityId,actorSeat:"GM",clockMs:clock,seed,expectedHeadSeq,
+          events,entityIds:resources.entityIds,signal:host.context.abortSignal},host.blueprintExecutor));
+        if (expectedHeadSeq!==applied.headSeq && host.refreshScene)
+          input={...input,...await host.refreshScene(applied.headSeq)};
+        expectedHeadSeq=applied.headSeq;
+        turnFaults.push(...applied.faults);
+        barrier.waypoints.push(...applied.changed);
+        plan.outcomes.blueprintHooks=applied.hookOrder;
+      }
+      if (turnFaults.length) {
+        plan.outcomes.turnFaults=turnFaults;
+        if (host.ruling) plan.outcomes.adjudication=(await host.ruling(JSON.stringify({turnFaults,workflow,
+          sovereignty:barrier.head.sovereigntyProfile,guidanceFragments:plan.guidanceFor("GM"),channels:plan.inputFor("GM")}))).answer;
+      }
+      await host.beforeEvent?.(plan);
+    }
     if (workflow === "production") {
       plan.outlineId = recovery ? "outline-" + takeId : (await lockOutline(host, "outline-" + takeId, input.outline ?? [])).id;
     }
     if (workflow === "skip" && !recovery) {
       if (!host.skip) throw problem("missing_skip_pass");
-      plan.outcomes = await host.skip(plan);
+      Object.assign(plan.outcomes,await host.skip(plan));
     }
     if (!recovery && host.resolve) Object.assign(plan.outcomes, await host.resolve(new Xoshiro128StarStar(seed), plan));
     const lockedRevision = recovery?.checkpoint?.lockedRevision;
@@ -208,7 +247,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       return interrupt(cause);
     }
   }
-  const changed = [...new Set([...(input.changedEntities ?? []), ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? []])];
+  const changed = [...new Set([...barrier.waypoints,...(input.changedEntities ?? []), ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? []])];
   const situations = [...new Set([input.situation ?? "new", workflow])];
   const gates: { beatIndex: number; sensoryIds: string[]; directlyAddressedActorIds: string[] }[] = [];
   await sql.begin(async tx => {
@@ -225,7 +264,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       VALUES(${worldId},${branchId},${turnSeq},${takeId},${workflow},${situations},${input.rawInput ?? null},
         ${json(tx,parsed.channels)},'pending','pending',${Date.now()})`;
     await insertTake(tx, ref, "initial", String(seed), turnSeq, { stateSeq: expectedHeadSeq + 1, realityId, startClock: clock, endClock: plan.endClock,
-      outcomes: plan.outcomes, calls, schedules: ruling ? [] : input.schedules, changedEntities: changed,
+      outcomes: plan.outcomes,turnFaults, calls, schedules: ruling ? [] : input.schedules, changedEntities: changed,
       artifactId: draft?.artifact.id, outlineId: plan.outlineId, rulingAnswer: answer?.answer });
     if (answer?.canon) await receipt(tx, ref, { kind: "ruling", actor: host.author, clock, realityId,
       summary: answer.answer, after: answer.canon });
@@ -254,7 +293,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     alerted += (await runSalienceGate(sql, { ...ref, realityId, ...gate, ...host.salience, signal: host.context.abortSignal })).length;
   }
   return { ...ref, headSeq: expectedHeadSeq + 1, alerted, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
-    beats: draft?.beats ?? [], worldClockMs: plan.endClock, prngSeed: String(seed), outcomes: plan.outcomes, barrier };
+    beats: draft?.beats ?? [], worldClockMs: plan.endClock, prngSeed: String(seed), outcomes: plan.outcomes,turnFaults, barrier };
 }
 
 export type { DraftHost } from "./draft";

@@ -114,7 +114,7 @@ export async function settleStages(sql: Sql, host: TurnHost, hooks: Consolidatio
       let status = "faulted";
       try {
         if (stage === "post_release_b1") {
-          const result = await runPhaseB1Settlement(sql,ref);
+          const result = await runPhaseB1Settlement(sql,ref,host.blueprintExecutor);
           if (result.status === "faulted") return result;
         } else await runPhaseB2Consolidation(sql,ref,hooks);
         status = "settled";

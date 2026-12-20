@@ -107,6 +107,32 @@ try {
     console.log("Built worker-actor world, place, entity and RPH turn settled B1/B2. Built worker-terminal fitted and served the PNG thumbnail.");
     await restricted(first.url,{cookie:owner.cookie,"x-rpe-veil":"down"},worldId);
     await restricted(first.url,{cookie:player.cookie},worldId);
+    const starters=(await request("/worlds/starters","GET",owner)).data;
+    assert.deepEqual(starters.map((s:any)=>s.starterId).sort(),["fantasy_town","modern_slice_of_life","mystery_manor"]);
+    const modern=(await request("/worlds","POST",owner,{starterId:"modern_slice_of_life"})).data;
+    const base="/worlds/"+modern.worldId+"/branches/main";
+    assert((await request(base+"/blueprints","GET",owner)).data.items.some((b:any)=>b.mounted));
+    const mount=(await request(base+"/blueprints/economy/config","PATCH",owner,{granularity:"detailed"})).data;
+    const completed=first.supervisor.resources()["worker-blueprint"].completed ?? 0;
+    const spend=(await request(base+"/blueprints/economy/verbs/record_spend/invoke","POST",owner,{
+      expectedHeadSeq:mount.headSeq,args:{entityId:modern.povEntityId,amount:{kind:"vague",band:"modest",prose:"Lunch money"},description:"Lunch"},
+    })).data;
+    assert(spend.receiptId && !spend.dryRun && spend.headSeq===mount.headSeq+1);
+    const samples:number[]=[];
+    const before=first.supervisor.resources()["worker-blueprint"];
+    assert.equal(before.completed,completed+1);
+    for (let i=0;i<26;i++) {
+      const now=performance.now();
+      const folio=(await request(base+"/viewspecs/play.pov.folio?entityId="+modern.povEntityId,"GET",owner)).data;
+      if (i) samples.push(performance.now()-now);
+      assert(folio.items.length);
+    }
+    const median=samples.sort((a,b)=>a-b)[12];
+    assert(median<5,"Folio p50 "+median+" ms");
+    assert.equal(first.supervisor.resources()["worker-blueprint"].completed,before.completed);
+    assert.equal((await request("/upgrade/report","GET",owner)).data.status,"not_run");
+    assert.equal((await request("/upgrade/report","GET",player,undefined,403)).data.error.code,"seat_forbidden");
+    console.log("Built starter, worker spend, upgrade and folio passed. Folio p50",median,"ms");
     await request(world+"/invites/"+invite.grantId,"DELETE",owner);
     await request("/auth/session","GET",player,undefined,401);
     const client = await connectRphDaemon({ url:first.url+"/api/v1/rph/chord-ws",reconnect:false,
@@ -149,7 +175,7 @@ try {
     assert(Number.isSafeInteger(pid) && pid>0);
     const key = await Bun.file(join(dataDir,"owner-key.txt")).text();
     const request=api(origin);
-    assert.equal((await request("/worlds","GET",{ authorization:"Bearer "+key })).data[0].worldId,worldId);
+    assert((await request("/worlds","GET",{ authorization:"Bearer "+key })).data.some((row:any)=>row.worldId===worldId));
     assert.equal((await request("/status")).data.storage.status,"healthy");
   } finally {
     clearTimeout(timer);

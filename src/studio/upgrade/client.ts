@@ -26,11 +26,22 @@ export interface UpgradeClient {
   crystallizeMinds(): Promise<MindUpgrade>;
 }
 
-export function createHttpUpgradeClient(baseUrl: string): UpgradeClient {
+export interface BookSelection {
+  worldId: string;
+  books: readonly { id: string; title: string; data: unknown }[];
+}
+
+export function createHttpUpgradeClient(baseUrl: string, selection?: BookSelection): UpgradeClient {
   const http = studioRequests(baseUrl);
   return {
-    getReport: signal => http.get("/upgrade/report", signal),
-    importLorebooks: lorebookIds => http.write("/upgrade/import-lorebooks", { lorebookIds }),
+    async getReport(signal) {
+      const report = await http.get<UpgradeReport>("/upgrade/report", signal);
+      return selection ? { ...report, lorebooks: selection.books.map(({ id, title }) => ({ id, title })) } : report;
+    },
+    importLorebooks: lorebookIds => http.write("/upgrade/import-lorebooks", selection ? {
+      worldId: selection.worldId, lorebookIds,
+      lorebooks: selection.books.filter(b => lorebookIds.includes(b.id)).map(b => b.data),
+    } : { lorebookIds }),
     crystallizeMinds: () => http.write("/upgrade/crystallize-minds", {}),
   };
 }

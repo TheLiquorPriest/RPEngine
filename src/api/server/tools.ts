@@ -2,7 +2,7 @@
 // Reuse route schemas for shared operations. Private calls use the mind's own caller checks.
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
 import { join } from "node:path";
-import { arr, bool, compile, int, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
@@ -16,6 +16,9 @@ import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/sea
 import { readChronicleWindow, readTurnForensics } from "../../pipeline/situations";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
+import { BlueprintAudienceSchema } from "../../blueprints";
+import { ApiFault } from "./wire";
+import { invoke as invokeVerb } from "./blueprint";
 import { scope } from "./template";
 import { execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
@@ -29,6 +32,7 @@ const paths:Record<string,[string,string,string?]>={
   picture_draw:["POST","/pictures"],trial_roll:["POST","/gm/trial"],clock_advance:["POST","/gm/advance-clock"],
 };
 const custom={
+  bp_invoke:obj({blueprintId:id,verb:id,args:map(unknown()),dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema),expectedHeadSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
   epistemic_query:obj({ factOrReceiptId:id }),
@@ -48,8 +52,9 @@ const custom={
 function roleFor(actor:string):SeatRole {
   if (actor==="lead") return "Author";
   if (actor.startsWith("character:")) return "Principal Character";
+  if (actor.startsWith("understudy:")) return "Understudy";
   if (actor.startsWith("ensemble:")) return "Ensemble";
-  return (Object.keys(SEAT_EPISTEMIC_MATRIX) as SeatRole[]).find(name=>name.toLowerCase().replaceAll(" ","_")===actor) ?? denied();
+  return (Object.keys(SEAT_EPISTEMIC_MATRIX) as SeatRole[]).find(name=>name.toLowerCase().replace(/[ -]/g,"_")===actor.replaceAll("-","_")) ?? denied();
 }
 function read<T>(schema:Schema<T>,args:unknown):T {
   if (!compile(schema).check(args)) invalid();
@@ -82,7 +87,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const d=daemon(),summary=await d.catalog.getSession(call.sessionId),{worldId:w,branchId:b}=summary?.scope ?? {};
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
     const name=call.tool,role=roleFor(call.actorId),args=call.args;
-    const actorId=call.actorId.startsWith("character:") ? call.actorId.slice(10) : call.actorId;
+    const actorId=call.actorId.replace(/^(character|ensemble|understudy):/,"");
     const actor=role==="Principal Character" || role==="Ensemble" || role==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
     const c:Context={ w,b,params,sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,signal,session:call.sessionId,
@@ -92,6 +97,20 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     if (h.cut.rphSessionId!==call.sessionId) denied();
     const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId };
     const self=actor && await selfRow(c.sql,mind);
+    if (name==="bp_invoke") {
+      const q=read(custom.bp_invoke,args);
+      const audience=actor ? "pov_actor" : role==="Author" ? "author_horizon" : role==="Workshop Architect"
+        ? "workshop_architect" : role==="Assistant" ? undefined : "gm_steward";
+      const dryRun=q.dryRun || (role==="Assistant" && !call.approved);
+      assertSeatToolAllowed(role,name,{actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",assigned:role==="Co-GM",
+        audience,understudy:self ? self.understudyMode : undefined,writing:!dryRun,ownerApproved:call.approved});
+      try {
+        return await invokeVerb(c,{...q,dryRun},{seat:call.actorId,audience,approved:call.approved});
+      } catch (error) {
+        if (error instanceof ApiFault && error.code==="blueprint_budget_fault") return {ok:false,fault:error.details};
+        throw error;
+      }
+    }
     const line=actor && name==="write_reply";
     assertSeatToolAllowed(role,name,{ actorId,...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),

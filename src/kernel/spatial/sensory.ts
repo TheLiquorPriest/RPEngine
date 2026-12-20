@@ -9,7 +9,7 @@ const inputSchema = obj({
   source: poseSchema, listener: poseSchema,
   voice: oneOf(["whisper", "low_voice", "normal_speech", "raised_voice", "shout"]),
   portals: arr(portalPermeabilitySchema, { maxItems: 2 }), zoneHops: opt(int({ minimum: 0, maximum: 2 })),
-  ambientNoiseDb: opt(num({ minimum: 0 })), coneDegrees: opt(num({ minimum: 0, maximum: 360 })),
+  visibilityMeters: opt(num({ minimum: 0 })), ambientNoiseDb: opt(num({ minimum: 0 })), coneDegrees: opt(num({ minimum: 0, maximum: 360 })),
   walls: opt(arr(obj({ from: point, to: point }))),
 });
 export type SensoryInput = Static<typeof inputSchema>;
@@ -35,7 +35,7 @@ function solve(input: SensoryInput) {
   const spread = input.coneDegrees ?? (l.facingDeg == null ? 360 : 180);
   const bearing = a && b ? Math.atan2(a.y - b.y, a.x - b.x) * 180 / Math.PI : undefined;
   const angle = bearing == null ? 0 : Math.abs(((bearing - (l.facingDeg ?? 0)) % 360 + 540) % 360 - 180);
-  const lineOfSight = connected && l.posture !== "asleep" && angle <= spread / 2 &&
+  const lineOfSight = connected && (input.visibilityMeters == null || (distanceM ?? 0) <= input.visibilityMeters) && l.posture !== "asleep" && angle <= spread / 2 &&
     !(a && b && occluded(a, b, input.walls)) && portals.every(({ visual: v }) =>
       (v.state === "clear" || v.state === "tinted") && (v.ambientLux ?? 1) > 0 &&
       (v.lineOfSightMaxM == null || (distanceM ?? 0) <= v.lineOfSightMaxM));
