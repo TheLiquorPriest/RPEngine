@@ -132,6 +132,35 @@ test("private credentials, catalog effort and partial rates survive live discove
   } finally {await provider.stop(true);}
 },20000);
 
+test("a saved DeepSeek model outside Pi’s catalog uses the provider endpoint and its own limits",async()=>{
+  const modelId="deepseek-v4-flash",limits={contextWindow:1000000,maxTokens:384000};
+  const {id}=await api("/connections","POST",{kind:"api_key",label:"DeepSeek",provider:"deepseek",apiKey,
+    modelId,limits:{[modelId]:limits}});
+  const path="/connections/"+id;
+  try {
+    expect(await resolveConnectionModel(context,id,modelId)).toMatchObject({modelId,targetProvider:"deepseek",
+      baseUrl:"https://api.deepseek.com",api:"openai-completions",...limits});
+    const {models}=await api(path+"/models?live=false");
+    expect(models.find((m:{id:string})=>m.id===modelId)).toMatchObject({id:modelId,source:"override",
+      limits:{contextWindow:limits.contextWindow,maxOutputTokens:limits.maxTokens}});
+    expect((await api(path+"/test","POST",{modelId:"unconfigured"},404)).error.code).toBe("not_found");
+  } finally {await api(path,"DELETE");}
+});
+
+test("a built-in provider supplies its protocol for IDs saved by name, limits or price alone",async()=>{
+  const {id}=await api("/connections","POST",{kind:"api_key",label:"Google",provider:"google",apiKey,
+    modelId:"new-default",limits:{"new-long":{contextWindow:500000}},prices:{"new-priced":{input:2}}});
+  const path="/connections/"+id;
+  try {
+    const ids=["new-default","new-long","new-priced"];
+    for (const modelId of ids)
+      expect(await resolveConnectionModel(context,id,modelId)).toMatchObject({modelId,api:"google-generative-ai"});
+    const {models}=await api(path+"/models?live=false");
+    expect(models.map((m:{id:string})=>m.id)).toEqual(expect.arrayContaining(ids));
+    await expect(resolveConnectionModel(context,id,"constructor")).rejects.toMatchObject({code:"not_found"});
+  } finally {await api(path,"DELETE");}
+});
+
 test("Pi sign-in steps do not hold HTTP open and reuse the private device id across restarts",async()=>{
   const profile=await api("/connections","POST",{kind:"oauth",provider:"anthropic",label:"Subscription"});
   const path="/connections/"+profile.id+"/signin";

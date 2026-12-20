@@ -74,7 +74,7 @@ async function remote(c:Context,p:Profile,models:Awaited<ReturnType<typeof port>
     ![item.id,item.name].some(x=>typeof x==="string" && auth?.auth.apiKey && auth.source!=="none" && x.includes(auth.auth.apiKey!)));
 }
 
-function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,baseUrl?:string) {
+function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,fallbackBaseUrl?:string,fallbackApi?:Api) {
   const caps=object(live?.limits);
   const modalities=live?.input ?? object(live?.architecture).input_modalities;
   const saved=p.limits?.[modelId];
@@ -90,8 +90,8 @@ function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,baseUrl?:str
   const model:CatalogModel={
     ...pi,id:modelId,name:typeof live?.name==="string" ? live.name.slice(0,512) : pi?.name ?? modelId,
     provider:p.provider,api:p.api ?? (p.kind==="openai_compatible" ? "openai-completions" :
-      pi?.api ?? (p.provider==="anthropic" ? "anthropic-messages" : "openai-completions")),
-    baseUrl:p.baseUrl ?? pi?.baseUrl ?? baseUrl ?? invalid(),contextWindow:contextWindow ?? 0,maxTokens:maxTokens ?? 0,
+      pi?.api ?? fallbackApi ?? (p.provider==="anthropic" ? "anthropic-messages" : "openai-completions")),
+    baseUrl:p.baseUrl ?? pi?.baseUrl ?? fallbackBaseUrl ?? invalid(),contextWindow:contextWindow ?? 0,maxTokens:maxTokens ?? 0,
     input:images ? ["text","image"] : ["text"],
     thinkingLevelMap:{...pi?.thinkingLevelMap,...thinkingLevelMap},
     reasoning:typeof live?.reasoning==="boolean" ? live.reasoning : pi?.reasoning ?? false,
@@ -102,7 +102,7 @@ function merge(p:Profile,modelId:string,pi?:CatalogModel,live?:Item,baseUrl?:str
     supportsAudio:inputs?.includes("audio") || caps.supportsAudio===true || live?.supportsAudio===true,
     supportsVideo:inputs?.includes("video") || caps.supportsVideo===true || live?.supportsVideo===true};
   const summary={id:modelId,modelId,name:model.name,provider:p.provider,efforts,limits,cost:price,pricing:price,
-    source:own ? "override" : live ? "provider":"catalog"};
+    source:own || !pi && !live ? "override" : live ? "provider":"catalog"};
   return {model,summary};
 }
 export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiKey?:string,
@@ -110,7 +110,10 @@ export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiK
   if (p.kind==="antigravity_acp") invalid("Use the connected app to select a model.");
   const models=await port(c,p,apiKey);
   const provider=models.getProvider(p.provider)!;
-  const catalog=new Map(models.getModels(p.provider).map(m=>[m.id,m]));
+  const builtins=models.getModels(p.provider);
+  const fallbackBaseUrl=provider.baseUrl ?? builtins[0]?.baseUrl;
+  const fallbackApi=builtins[0]?.api;
+  const catalog=new Map(builtins.map(m=>[m.id,m]));
   const reported=new Map<string,Item>();
   let unavailable=false;
   if (live) {
@@ -136,9 +139,10 @@ export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiK
     } catch { c.signal.throwIfAborted();unavailable=true; }
   }
   const ids=new Set([...catalog.keys(),...reported.keys()]);
-  if (p.kind==="openai_compatible" || p.kind==="api_key" && p.baseUrl) {
+  if (p.baseUrl || fallbackBaseUrl) {
     if (p.modelId) ids.add(p.modelId);
     for (const id of Object.keys(p.limits ?? {})) ids.add(id);
+    for (const id of Object.keys(p.prices ?? {})) ids.add(id);
   }
   const items:ReturnType<typeof merge>["summary"][]=[];
   let size=1024,nextCursor:string|null=null;
@@ -146,7 +150,7 @@ export async function enumerate(c:Context,p:Profile|Connection,live:boolean,apiK
   let found=!page.cursor;
   for (const modelId of ids) {
     if (!found) {found=page.cursor===modelId;continue;}
-    const row=merge(p,modelId,catalog.get(modelId),reported.get(modelId),provider.baseUrl).summary;
+    const row=merge(p,modelId,catalog.get(modelId),reported.get(modelId),fallbackBaseUrl,fallbackApi).summary;
     size+=Buffer.byteLength(JSON.stringify(row))+1;
     if (size>bytes || page.limit && items.length>=page.limit) {
       nextCursor=items.at(-1)?.modelId ?? invalid();
@@ -160,8 +164,15 @@ async function resolved(c:Context,p:Connection,modelId:string) {
   if (p.kind==="antigravity_acp") invalid();
   const models=await port(c,p);
   const pi=models.getModel(p.provider,modelId);
-  if (!pi && p.kind!=="openai_compatible" && !p.baseUrl) missing();
-  const {model}=merge(p,modelId,pi);
+  const configured=p.modelId===modelId || [p.limits,p.prices].some(entries=>
+    entries && Object.hasOwn(entries,modelId) && entries[modelId]);
+  const provider=models.getProvider(p.provider);
+  // Only borrow transport defaults for a catalog miss, never another model’s traits.
+  const sample=pi ? undefined : models.getModels(p.provider)[0];
+  const fallbackBaseUrl=provider?.baseUrl ?? sample?.baseUrl;
+  const fallbackApi=sample?.api;
+  if (!pi && p.kind!=="openai_compatible" && !p.baseUrl && !(configured && fallbackBaseUrl)) missing();
+  const {model}=merge(p,modelId,pi,undefined,fallbackBaseUrl,fallbackApi);
   const entry=p.kind==="bedrock" || p.kind==="api_key"
     ? await credentials(c,p.id,p.provider,p.revision).read(p.provider) : undefined;
   const env=entry?.type==="api_key" ? entry.env : undefined;
