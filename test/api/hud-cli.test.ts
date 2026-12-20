@@ -6,9 +6,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { int, obj, str } from "@earendil-works/pi-schema";
 import { launchChrome } from "../../scripts/proof/browser/chrome";
+import { frontendInstallScan, installScan } from "../../scripts/install-scan";
 import { createRpeV5Server } from "../../src/api/server";
-import { routes } from "../../src/api/server/operations";
-import { hudRoutes } from "../../src/api/hud";
 import { createHudClient, type Pairing } from "../../src/studio/hud/proxy";
 import { auditHumanCopy } from "../../src/studio/tokens";
 import { runLumirpengineCli, runRpeCli, type CliIo } from "../../src/api/cli";
@@ -39,11 +38,7 @@ async function api(path:string, method="GET", body?:unknown, token=ownerKey, sta
   expect(res.status,path + " " + JSON.stringify(value.error)).toBe(status);
   return value;
 }
-// Until the distribution imports the barrel, install just the missing route
-// objects, through the real router, and remove only those objects afterwards.
-const additions = hudRoutes.filter(r => !routes.some(other => other.path === r.path));
 beforeAll(async () => {
-  routes.push(...additions);
   await mkdir(uiDir);
   server = await createRpeV5Server({dataDir,uiDir,port:0,databaseUrl:"",ownerKey});
   expect(server.pg.pgVersion).toStartWith("17.");
@@ -74,11 +69,21 @@ beforeAll(async () => {
 },30000);
 afterAll(async () => {
   try { await server?.close(); }
-  finally {
-    for (const route of additions) routes.splice(routes.indexOf(route),1);
-    await rm(root,{recursive:true,force:true});
-  }
+  finally { await rm(root,{recursive:true,force:true}); }
 },20000);
+
+test("Lumiverse accepts the bundled companion worker, drawer and widget", async () => {
+  for (const entry of ["backend.ts", "frontend.tsx", "widget.tsx"]) {
+    const backend = entry === "backend.ts";
+    const build = await Bun.build({
+      entrypoints: [resolve(import.meta.dir, "../../src/studio/hud", entry)],
+      target: backend ? "bun" : "browser", ignoreDCEAnnotations: true,
+    });
+    expect(build.success, build.logs.join("\n")).toBeTrue();
+    const scan = backend ? installScan : frontendInstallScan;
+    expect(scan(await build.outputs[0].text()), entry).toEqual([]);
+  }
+});
 
 test("HUD reads only the paired point of view and settled scene over HTTP",async () => {
   const {studioBase,...input} = binding;
@@ -103,7 +108,7 @@ test("HUD reads only the paired point of view and settled scene over HTTP",async
   const reply = await api("/hud/assistant/ask","POST",{question},t);
   expect(reply.answer).toContain("Ivo");
   expect(JSON.stringify([state,cast,reply])).not.toMatch(/Hidden instructions|Unseen visitor|Distant rider|Secret heir/);
-  const client = createHudClient(server.url);
+  const client = createHudClient(server.url, fetch);
   const scene = await client.read(binding);
   expect(scene.studioUrl).toBe(studioBase + state.studioUrl + "?turn=" + state.headSeq);
   expect((await client.ask(question,scene.headSeq,scene.studioUrl)).answer).toBe(reply.answer);
@@ -268,6 +273,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     import {setup} from "../../src/studio/hud/frontend";
     import {spindleBackendHelper} from "../../src/studio/hud/proxy";
     const replies = new Set(), listeners = new Set();
+    window.messageIds = [];
     const tab = {open:true,tabId:"story"};
     const drawer = document.querySelector("#drawer"), widget = document.querySelector("#widget");
     function toggle(open) {
@@ -286,7 +292,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       ui:{closeDrawer:() => toggle(false)}
     },location.origin,async () => window.pairing);
     const unmount = setup({
-      sendToBackend(msg) { receive(msg,"reader","browser"); },
+      sendToBackend(msg) { window.messageIds.push(msg.id); receive(msg,"reader","browser"); },
       onBackendMessage(fn) {replies.add(fn);return () => replies.delete(fn);},
       ui:{
         events:{getDrawerState:() => tab,onDrawerChange(fn) {listeners.add(fn);return () => listeners.delete(fn);}},
@@ -345,7 +351,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await send("Page.enable");
     await send("Network.enable");
     await send("Emulation.setTouchEmulationEnabled",{enabled:true});
-    const url = (await createHudClient(server.url,undefined,binding).read()).studioUrl;
+    const url = (await createHudClient(server.url,fetch,binding).read()).studioUrl;
     await load();
     const frame = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))";
     for (const [width,height,deviceScaleFactor] of [[1280,800,2],[768,1024,2],[440,956,3],[356,800,2]]) {
@@ -389,6 +395,10 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await until("drawer.hidden");
     await evaluate('badge.querySelector("button").click()');
     await until("!drawer.hidden");
+    const ids = await evaluate<string[]>("window.messageIds");
+    expect(ids.length).toBeGreaterThan(1);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))).toBeTrue();
     await load(true,false);
     const network = (offline:boolean) => send("Network.emulateNetworkConditions",
       {offline,latency:0,downloadThroughput:-1,uploadThroughput:-1});
