@@ -3,6 +3,7 @@
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
 import { atomic, type Database } from "../kernel/cow/read";
+import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
 import { configureBlueprint, mountBlueprint, readBlueprintMounts } from "./sdk/store";
@@ -20,6 +21,7 @@ export * from "./starters";
 export * from "./packs";
 export * from "./viewspec";
 export * from "./sdk/schema";
+export { draftBlueprintChangeOp } from "./sdk/draft";
 export type { ScalarAmount } from "../kernel/types";
 export { topologicalRanks, type BlueprintExecutor } from "./sdk/runtime";
 export {
@@ -42,7 +44,8 @@ const selection = {entityIds:opt(arr(text,{uniqueItems:true})),seed:opt(bigint()
 const options = { ...write,...selection,clockMs:opt(num()),dryRun:opt(bool()),pauseOnFault:opt(bool()) };
 const verb = { blueprintId:id,verb:id,args:unknown() };
 const approval = {approved:opt(bool()),approvalRequestId:opt(text)};
-const evolution = { ...write,bundle:BlueprintBundleSchema,entityOverrides:opt(map(map(unknown()))),seed:opt(bigint()) };
+const evolution = { ...write,bundle:BlueprintBundleSchema,oldVersion:opt(text),entityOverrides:opt(map(map(unknown()))),
+  fieldOverrides:opt(arr(obj({entityId:text,field:text,value:unknown()}))),seed:opt(bigint()) };
 const actor = "worker-actor";
 const worker = "worker-blueprint";
 const limits = {moduleUrl:import.meta.url,timeoutMs:30000,memoryBudgetMiB:32,maxInputBytes:4194304};
@@ -87,7 +90,11 @@ export const blueprintSandboxOp = operation("blueprint.sandbox",worker,
   obj({...write,...selection,bundle:opt(BlueprintBundleSchema),ticks:arr(obj({
     clockAdvanceMs:opt(num({minimum:0})),events:opt(arr(BlueprintEventSchema)),
     verbs:opt(arr(obj({...verb,audience:BlueprintAudienceSchema,entityIds:selection.entityIds}))),
-  }))}),runBlueprintSandbox);
+  }))}),async (sql,q,executor)=>{
+    const seed=q.seed ?? deriveDeterministicSeed(q.branchId,q.expectedHeadSeq ?? 0,"sandbox");
+    const result=await runBlueprintSandbox(sql,{...q,seed},executor);
+    return {...result,seed:String(seed)};
+  });
 export const blueprintCodemodeBatchOp = operation("blueprint.batch",worker,
   obj({...options,audience:BlueprintAudienceSchema,runId:text,approved:approval.approved,
     calls:arr(obj({...verb,callSeq:opt(nonnegative),approvalRequestId:approval.approvalRequestId}))}),runBlueprintCodemodeBatch);

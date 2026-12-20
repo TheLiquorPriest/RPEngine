@@ -1,21 +1,94 @@
 // API ch. 7 & 12.2, CORE §7.2. Resolve authority once for the UI, host and outside tools.
-import { invokeBlueprintVerbOp, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience,
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import { openSessionClient, type SessionClient } from "rp-harness";
+import { BlueprintBundleSchema, changedFields, blueprintValue as display, blueprintLabel as human, invokeBlueprintVerbOp, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience, type BlueprintBundle,
   type BlueprintSuccess } from "../../blueprints";
 import { effective, type Cut } from "../../kernel/cow/read";
 import { ApiFault, denied, head, invalid, missing, ref, conflict, type Context } from "./wire";
 
-export const human = (name:string)=>name.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[_-]/g," ").replace(/^./,c=>c.toUpperCase());
-export function display(value:unknown) {
-  return value==null ? "None" : typeof value==="object" ? JSON.stringify(value) : value;
+// Chord owns model execution. Only the returned JSON crosses into the Blueprint
+// worker. Subscribe before submitting so a fast completion cannot be missed.
+async function answer(client:SessionClient,text:string,requestId:string,signal:AbortSignal) {
+  type Live={run?:{inputs:number[]};runFailure?:{inputs:number[]}};
+  const result=Promise.withResolvers<string>();
+  let submission:number|undefined;
+  function observe() {
+    if (submission===undefined) return;
+    const {status,view}=client.getSnapshot();
+    const live=view.docs["pi.live"] as Live|undefined;
+    if (status==="disconnected" || status==="failed" || live?.runFailure?.inputs.includes(submission))
+      return result.reject(new Error("Workshop session interrupted"));
+    if (live?.run?.inputs.includes(submission)) return;
+    const start=view.entries.findLastIndex(e=>e.kind==="pi.user" && e.model?.some(m=>m.role==="user" && m.content===text));
+    if (start<0) return;
+    for (const entry of view.entries.slice(start+1)) {
+      if (entry.kind==="pi.user") break;
+      const reply=entry.model?.find(m=>m.role==="assistant");
+      if (!reply || reply.content.some(part=>part.type==="toolCall")) continue;
+      if (reply.stopReason!=="stop") return result.reject(new Error("Incomplete rule"));
+      return result.resolve(reply.content.map(part=>part.type==="text" ? part.text : "").join(""));
+    }
+  }
+  const stop=client.subscribe(observe);
+  const abort=()=>result.reject(signal.reason);
+  try {
+    signal.throwIfAborted();
+    submission=(await client.submit({text,requestId,whenBusy:"reject",onAbort:"withdraw"})).id;
+    signal.throwIfAborted();
+    signal.addEventListener("abort",abort,{once:true});
+    observe();
+    return await result.promise;
+  } finally {
+    stop();
+    signal.removeEventListener("abort",abort);
+    if (signal.aborted && submission!==undefined) await client.abort({submissionId:submission});
+  }
+}
+
+export async function architectProposal(c:Context,cut:Cut,bundle:BlueprintBundle,instruction:string) {
+  const {daemon,providers}=c.owner!;
+  const model=providers.model,sessionId=cut.rphSessionId;
+  if (!model || /^(?:default|offline|faux|test|mock)$/i.test(model.provider)) return;
+  const scope=ref(c);
+  const session=await daemon.catalog.getSession(sessionId);
+  if (session?.scope.worldId!==c.w || session.scope.branchId!==c.b || session.archived) denied();
+  try {
+    const available=await providers.hostModels.resolve({...model,sessionId,scope},withAbortSignal(c.signal,BACKGROUND_CONTEXT));
+    if (!available || available.api==="faux") return;
+    const systemPrompt=await readFile(join(providers.workspace,".agents/workshop-architect/system-prompt.md"),{encoding:"utf8",signal:c.signal});
+    await using open=new AsyncDisposableStack();
+    const parent=await openSessionClient(daemon.hostInstance,sessionId,BACKGROUND_CONTEXT,()=>scope);
+    open.defer(()=>parent.close());
+    const seat=await parent.ensureActor({id:"workshop-architect",name:"Workshop Architect",standing:true,model,systemPrompt});
+    const client=await parent.openChild(seat.conversationId);
+    open.defer(()=>client.close());
+    await client.configure({model});
+    const requestId=crypto.randomUUID();
+    const text=JSON.stringify({requestId,instruction,bundle,response_format:{type:"json_schema",
+      json_schema:{name:"BlueprintBundle",schema:BlueprintBundleSchema}}});
+    return await answer(client,text,requestId,c.signal);
+  } catch {
+    c.signal.throwIfAborted();
+    throw new ApiFault("seat_fault","The Workshop Architect couldn’t finish this draft. Check the connection and try again.");
+  }
+}
+
+export function fieldRows(entityId:string,label:string,before:Record<string,unknown>,after:Record<string,unknown>) {
+  return changedFields(before,after).map(row=>({
+    entityId,label,entityLabel:label,componentId:row.componentId,field:row.field,fieldLabel:human(row.field),
+    before:display(row.before),after:display(row.after),
+  }));
 }
 export function changes(diff:BlueprintSuccess["beforeAfterDiff"]) {
+  const key=(k:{entity_id:string;blueprint_id:string;component_id:string})=>JSON.stringify([k.entity_id,k.blueprint_id,k.component_id]);
+  const prior=new Map((diff.before.blueprints ?? []).flatMap(item=>
+    item.kind==="component" ? [[key(item.key),item.value?.data_jsonb] as const] : []));
   return (diff.after.blueprints ?? []).flatMap(item=>{
     if (item.kind!=="component") return [];
-    const {entity_id:entityId,component_id:field}=item.key;
-    const prior=diff.before.blueprints?.find(d=>d.kind==="component" && d.key.entity_id===entityId &&
-      d.key.component_id===field && d.key.blueprint_id===item.key.blueprint_id);
-    return [{entityId,label:human(field),field,before:display(prior?.kind==="component" && prior.value?.data_jsonb),
-      after:display(item.value?.data_jsonb)}];
+    const {entity_id:entityId,component_id:component}=item.key;
+    return fieldRows(entityId,diff.entityLabels[entityId],{[component]:prior.get(key(item.key))},{[component]:item.value?.data_jsonb});
   });
 }
 export async function pov(c:Context,cut:Cut) {
@@ -83,6 +156,7 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   const audience=spec.audience;
   if ((restricted && audience!=="pov_actor") || access.audience && access.audience!==audience ||
       q.audience && q.audience!==audience || restricted && q.approvalRequestId) denied();
+  if (mount.pausedVerbs.includes(verb)) invalid("This action is paused. Resume it in the Workshop before trying again.");
   const policy=mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy;
   if (access.expectedPolicy && access.expectedPolicy!==policy) conflict();
   const args={...q.args};

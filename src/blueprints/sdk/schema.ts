@@ -48,7 +48,7 @@ export type BlueprintComponentSpec = Static<typeof BlueprintComponentSpecSchema>
 export type BlueprintRelationSpec = Static<typeof BlueprintRelationSpecSchema>;
 export const BlueprintConfigSchema = obj({
   granularity:opt(blueprintGranularitySchema),ruleBindingPolicy:opt(ruleBindingPolicySchema),
-  pausedHooks:opt(identifiers),verbApprovalPolicies:opt(map(approvalPolicySchema)),enabled:opt(bool()),
+  pausedHooks:opt(identifiers),pausedVerbs:opt(identifiers),verbApprovalPolicies:opt(map(approvalPolicySchema)),enabled:opt(bool()),
 });
 export type BlueprintConfig = Static<typeof BlueprintConfigSchema>;
 
