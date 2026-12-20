@@ -1,5 +1,5 @@
 // CORE §3.3 primitives 3–5 and API ch. 4. Containment is a forest independent of legal relations.
-import type { TransactionSql } from "postgres";
+import type { Row, TransactionSql } from "postgres";
 import type { PhysicalParentEdge } from "../types";
 import { branch, effective, json, readState, scopeAt, type Cut, type Database, type Scope } from "../cow/read";
 import { mutate, revision, type WriteRequest } from "../cow/write";
@@ -13,11 +13,12 @@ function pointers(sql: Database, c: Cut) {
     WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}`;
 }
 
-function ancestors(sql: Database, ids: string[]) {
+function ancestors(sql: Database, ids: string[], depth?: number) {
   return sql`SELECT e.entity_id AS root,e.entity_id,e.parent_entity_id,e.place_id,ARRAY[e.entity_id] AS path,false AS cycle
     FROM e WHERE e.entity_id=ANY(${ids}::text[]) AND NOT e.deleted
     UNION ALL SELECT a.root,p.entity_id,p.parent_entity_id,p.place_id,a.path||p.entity_id,p.entity_id=ANY(a.path)
-      FROM ancestors a JOIN e p ON p.entity_id=a.parent_entity_id WHERE NOT a.cycle AND NOT p.deleted`;
+      FROM ancestors a JOIN e p ON p.entity_id=a.parent_entity_id WHERE NOT a.cycle AND NOT p.deleted
+      ${depth ? sql`AND cardinality(a.path)<${depth}` : sql``}`;
 }
 function loads(sql: Database) {
   return sql`contents AS (
@@ -106,15 +107,29 @@ export function transferPhysicalEntity(sql: Database, q: WriteRequest & {
   });
 }
 
-export async function inspectConservation(sql: Database, q: Omit<Scope, "asOfTurnSeq"> & { entityId: string }) {
+type Inspection = Omit<Scope, "asOfTurnSeq"> & { entityId: string };
+
+export function inspectConservation(sql: Database, q: Inspection) {
+  return "savepoint" in sql ? inspect(sql, q) : sql.begin("isolation level repeatable read read only", tx => inspect(tx, q));
+}
+
+async function inspect(sql: TransactionSql, q: Inspection) {
   const c = scopeAt(await branch(sql, q), q);
-  const rows = await sql`WITH RECURSIVE e AS (${effective(sql, c)}), ancestors AS (${ancestors(sql, [q.entityId])}),
-    containers AS (SELECT entity_id AS root FROM ancestors), ${loads(sql)}
-    SELECT a.entity_id,e.canonical_name,e.physical_parent,e.state_json->'capacity' AS capacity,
-      coalesce(t.mass,0) AS mass,coalesce(t.volume,0) AS volume,p.canonical_name AS place_name,a.place_id
-      FROM ancestors a JOIN e USING(entity_id) LEFT JOIN totals t ON t.root=a.entity_id
-      LEFT JOIN e p ON p.entity_id=a.place_id AND a.parent_entity_id IS NULL ORDER BY cardinality(a.path)`;
-  if (!rows.length) throw new Error("Entity not found");
+  // The last parent is the next key. Bound the recursion before computing
+  // rollups, and keep the same cut through the final place and legal edges.
+  const size = 200, rows: Row[] = [];
+  let next: string | null = q.entityId;
+  do {
+    const page: Row[] = await sql`WITH RECURSIVE e AS (${effective(sql, c)}), ancestors AS (${ancestors(sql, [next], size)}),
+      containers AS (SELECT entity_id AS root FROM ancestors), ${loads(sql)}
+      SELECT a.entity_id,a.parent_entity_id,e.canonical_name,e.physical_parent,e.state_json->'capacity' AS capacity,
+        coalesce(t.mass,0) AS mass,coalesce(t.volume,0) AS volume,p.canonical_name AS place_name,a.place_id
+        FROM ancestors a JOIN e USING(entity_id) LEFT JOIN totals t ON t.root=a.entity_id
+        LEFT JOIN e p ON p.entity_id=a.place_id AND a.parent_entity_id IS NULL ORDER BY cardinality(a.path) LIMIT ${size}`;
+    if (!page.length) throw new Error("Entity not found");
+    rows.push(...page);
+    next = page.at(-1)!.parent_entity_id;
+  } while (next !== null);
   const last = rows.at(-1)!;
   const breadcrumb = rows.slice(1).map(x => ({ entityId: x.entity_id as string, name: x.canonical_name as string }));
   if (last.place_id) breadcrumb.push({ entityId: last.place_id, name: last.place_name });

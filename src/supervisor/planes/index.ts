@@ -1,5 +1,5 @@
 // CORE §§1.2–1.3. Kernel operations are inert declarations until admitted on their owning plane.
-import { AsyncLocalStorage } from "node:async_hooks";
+import { planeBrand, planeState } from "./state";
 import { compile, type Schema } from "@earendil-works/pi-schema";
 import { NOOP_TELEMETRY_CONTEXT, type TelemetryContext } from "@earendil-works/pi-telemetry";
 import {
@@ -12,9 +12,7 @@ import { BlueprintWorkerPool } from "../pools/blueprint-pool";
 
 export { PLANE_DEPTH, PlaneHierarchyError, assertDownwardPlaneCall, type ExecutionPlane } from "../ipc";
 
-const planeBrand = Symbol("execution plane");
-const minted = new WeakSet<object>();
-const active = new AsyncLocalStorage<ExecCtxBase<ExecutionPlane>>();
+const { validators, minted, active } = planeState;
 
 export interface ExecCtxBase<P extends ExecutionPlane> {
   readonly [planeBrand]: P;
@@ -58,7 +56,6 @@ export interface AsyncOpSpec<P extends ExecutionPlane, In, Out> extends BaseSpec
 
 type Op<P extends ExecutionPlane, I, O> = SyncOpSpec<P, I, O> | AsyncOpSpec<P, I, O>;
 type Registered = BaseSpec<ExecutionPlane, unknown>;
-const validators = new WeakMap<object, (input: unknown) => boolean>();
 
 function checkInput(op: object & { name: string; maxInputBytes?: number }, input: unknown) {
   if (op.maxInputBytes !== undefined) {
@@ -78,7 +75,9 @@ function checkInput(op: object & { name: string; maxInputBytes?: number }, input
 }
 
 function checkContext(ctx: ExecCtxBase<ExecutionPlane>, plane: ExecutionPlane) {
-  if (!minted.has(ctx) || ctx.plane !== plane || localPlane() !== plane) throw new PlaneHierarchyError("Wrong execution plane");
+  if (!minted.has(ctx) || ctx[planeState.brand] !== plane || ctx.plane !== plane || localPlane() !== plane) {
+    throw new PlaneHierarchyError("Wrong execution plane");
+  }
   ctx.signal.throwIfAborted();
   if (Date.now() >= ctx.deadlineAtMs) throw timeoutError();
 }

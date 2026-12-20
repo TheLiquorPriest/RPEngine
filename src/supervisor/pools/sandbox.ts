@@ -1,5 +1,6 @@
 // CORE §§1.3, 9.1. Meter the pinned QuickJS interpreter in memory. The bundled file stays immutable.
 import { QuickJS, Intrinsics, JSException, EvalFlags, type QuickJSOptions } from "quickjs-wasi";
+import { workerAssetUrl } from "../ipc";
 import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import type { BlueprintBudgetFault } from "../../kernel/types";
 
@@ -38,10 +39,10 @@ function leb(n: number): number[] {
 // decrement/trap before the interpreter's dispatch br_table. A digest change requires reviewing
 // the section boundaries and dispatch site again. A trap always discards the entire WASM instance.
 async function meteredModule(heapMiB: number) {
-  const bundled = new URL("./quickjs.wasm", import.meta.url);
-  const file = await Bun.file(bundled).exists() ? Bun.file(bundled)
-    : Bun.file(new URL("./dist/workers/quickjs.wasm", import.meta.resolve("rp-harness/package.json")));
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const wasm = import.meta.url.endsWith(".ts")
+    ? new URL("./dist/workers/quickjs.wasm", import.meta.resolve("rp-harness/package.json"))
+    : workerAssetUrl("quickjs.wasm");
+  const bytes = new Uint8Array(await Bun.file(wasm).arrayBuffer());
   const hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
   if (hash !== "d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9") {
     throw new Error("Unrecognized QuickJS interpreter. Recheck metering before use.");

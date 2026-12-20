@@ -1,13 +1,13 @@
 // CORE §2.1, §3.1 and §3.3. One lock, CAS and causal receipt for a complete mutation.
 import type { TransactionSql } from "postgres";
-import { materializeBranchSnapshot } from "./index";
+import { materializeBranchSnapshot, snapshotWorker, type SnapshotOptions } from "./index";
 import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, type Scope, type EntityState, type Cut, type Database } from "./read";
 import { applyProjections, type Delta, type Revision } from "./projections";
 import { projectPhysicalChanges } from "../conservation";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 import { kernelValidators } from "../types";
 
-export interface WriteRequest extends Omit<Scope, "asOfTurnSeq"> {
+export interface WriteRequest extends Omit<Scope, "asOfTurnSeq">, SnapshotOptions {
   expectedHeadSeq: number; actorSeat: string; takeId?: string; beatIndex?: number;
   wordedSummary?: string; blueprintId?: string; blueprintSemver?: string;
   scopeTags?: string[]; claimSummary?: string; sourceReceiptIds?: string[]; signal?: AbortSignal;
@@ -67,7 +67,7 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
   const keys = revisions.map(v => [v.realityId, v.entity.entityId]);
   if (new Set(keys.map(k => JSON.stringify(k))).size !== keys.length) throw new Error("Duplicate revision");
   const rows = await tx`SELECT e.state_json,e.reality_id,e.entity_id FROM (${effective(tx, c, true)}) e
-    JOIN jsonb_array_elements(${json(tx, keys)}) k ON e.entity_id=k->>1 AND e.reality_id=k->>0`;
+    JOIN jsonb_array_elements(${json(tx, keys)}) k ON e.entity_id=k->>1 AND e.reality_id=k->>0 LIMIT ${keys.length}`;
   const byId = new Map(rows.map(r => [JSON.stringify([r.reality_id, r.entity_id]), r.state_json as EntityState]));
   return revisions.map(({ realityId, entity }, i) => {
     validate(entity);
@@ -80,8 +80,9 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
   });
 }
 
-export function mutate(sql: Database, q: WriteRequest, opKind: string, build: Build): Promise<MutationResult> {
-  return atomic(sql, async tx => {
+export async function mutate(sql: Database, q: WriteRequest, opKind: string, build: Build): Promise<MutationResult> {
+  const dispatch = snapshotWorker(sql, q);
+  const { result, compact } = await atomic(sql, async tx => {
     q.signal?.throwIfAborted();
     const c = await advance(tx, q);
     // Shared world fence orders commits against world-wide lock creation and release.
@@ -120,16 +121,18 @@ export function mutate(sql: Database, q: WriteRequest, opKind: string, build: Bu
     await applyProjections(tx, c, after);
     if (supersedes) await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=${id}
       WHERE receipt_id=${supersedes} AND world_id=${c.worldId} AND branch_id=${c.branchId}`;
-    if (n - (c.forkTurnSeq ?? 0) > 5000) {
-      const [due] = await tx`SELECT 1 FROM rpe_v5.rpe_kernel_receipt
-        WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND turn_seq>coalesce(
-          (SELECT at_turn_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${c.baseSnapshotId}),0)
-        ORDER BY turn_seq DESC OFFSET 5000 LIMIT 1`;
-      if (due) await materializeBranchSnapshot(tx, c, q.signal);
-    }
+    // A turn can emit several receipts. Probe at most 5,001 index entries,
+    // independent of the number of turns or the age of the branch.
+    const [due] = await tx`SELECT 1 FROM rpe_v5.rpe_kernel_receipt
+      WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND turn_seq>coalesce(
+        (SELECT at_turn_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${c.baseSnapshotId}),0)
+      ORDER BY turn_seq DESC OFFSET 5000 LIMIT 1`;
+    if (due && !dispatch) await materializeBranchSnapshot(tx, c, q.signal);
     q.signal?.throwIfAborted();
-    return { receiptId: id, headSeq: n, turnSeq: n, realityId: c.realityId };
+    return { result: { receiptId: id, headSeq: n, turnSeq: n, realityId: c.realityId }, compact: !!due };
   });
+  if (compact && dispatch) await dispatch(q, result.headSeq, result.receiptId);
+  return result;
 }
 
 export function commitKernelMutation(sql: Database, q: KernelMutation) {
@@ -143,7 +146,7 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
   return mutate(sql, q, "undo", async (tx, c) => {
     const [r] = await tx`SELECT * FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${q.receiptId}
       AND world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}
-      AND superseded_by_receipt_id IS NULL FOR UPDATE`;
+      AND superseded_by_receipt_id IS NULL LIMIT 1 FOR UPDATE`;
     if (!r || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
     const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_tier2_memory
         WHERE source_receipt_ids @> ARRAY[${q.receiptId}::uuid])

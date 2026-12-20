@@ -1,11 +1,10 @@
-// CORE chs. 1–3 and 10. Public world kernel and its shared contracts.
+// CORE chs. 1–3 and 10. Only plane operations and shared values cross this
+// boundary. Transaction owners import SQL functions from the domain modules.
 export * from "./types";
-export * from "./ddl";
-export * from "./sovereignty/prng";
-export * from "./cow";
-export * from "./entities";
-export { upsertPlace, listPlaceSubtree, getPlaceFloorPlan, savePlaceFloorPlan, upsertPortal, deletePortal,
-  setEntityPose, solveSensoryEnvelope, solveActorSensoryEnvelope, type ParcelMap, type Portal, type SensoryInput } from "./spatial";
-export { transferPhysicalEntity, inspectConservation } from "./conservation";
-export * from "./realities";
-export * from "./media";
+export { RPE_V5_CORE_TABLES } from "./ddl";
+export { Xoshiro128StarStar, deriveDeterministicSeed } from "./sovereignty/prng";
+export { branchBaseSnapshot, HeadSeqConflictError, SnapshotDispatchError } from "./cow";
+export type * from "./cow";
+export { ProtectedUnknownLockedError, type Affordance } from "./entities";
+export { solveSensoryEnvelope, solveActorSensoryEnvelope, type ParcelMap, type Portal, type SensoryInput } from "./spatial";
+export { fitVaultImage, type MediaAsset, type MediaBinding } from "./media";

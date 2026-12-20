@@ -8,6 +8,7 @@ import { createPiImages } from "@earendil-works/pi-durable/images/pi-images";
 import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { int, obj, str, unknown } from "@earendil-works/pi-schema";
 import { defineAsyncOp, DisposableHandle, type KernelSupervisor } from "../../supervisor";
+import { workerAssetUrl } from "../../supervisor/ipc";
 import { branch, lineage, pageSize, scopeAt, type Database, type Scope } from "../cow/read";
 import { mutate, type WriteRequest } from "../cow/write";
 
@@ -22,7 +23,7 @@ export const fitVaultImage = defineAsyncOp({
   async fn(ctx, input) {
     if (!(input.bytes instanceof Uint8Array)) throw new Error("Invalid image bytes");
     const wasm = import.meta.url.endsWith(".ts") ? new URL(import.meta.resolve("@earendil-works/pi-images/pi-images.wasm"))
-      : new URL("./workers/photon_rs_bg.wasm", import.meta.url);
+      : workerAssetUrl("photon_rs_bg.wasm");
     const module = await compileImages(new Uint8Array(await readFile(wasm, { signal: ctx.signal })));
     const result = await fitImage(input.bytes, input.mimeType, input, createPiImages(module, { idleMs: 0 }));
     if (result.kind !== "fitted") throw new Error("Image cannot be decoded or fitted");
@@ -65,7 +66,7 @@ export async function storeMediaAsset(sql: Database, q: {
   await sql`INSERT INTO rpe_v5.rpe_media_asset(media_sha256,mime_type,width,height,byte_size,thumb_sha256,
     storage_rel_path,created_at) VALUES(${hash},${asset.mimeType},${asset.width},${asset.height},${asset.bytes.byteLength},
     ${thumb},${"media/" + hash},${Date.now()}) ON CONFLICT(media_sha256) DO NOTHING`;
-  const [row] = await sql`SELECT * FROM rpe_v5.rpe_media_asset WHERE media_sha256=${hash}`;
+  const [row] = await sql`SELECT * FROM rpe_v5.rpe_media_asset WHERE media_sha256=${hash} LIMIT 1`;
   return { mediaSha256: hash, byteSize: Number(row.byte_size), width: row.width, height: row.height,
     mimeType: row.mime_type, thumbSha256: row.thumb_sha256 };
 }

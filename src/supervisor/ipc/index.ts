@@ -1,5 +1,6 @@
 // CORE §§1.2–1.3. Ownership across Bun isolates, structured failure and scoped resources.
 import { deserialize, serialize } from "bun:jsc";
+import { planeState } from "../planes/state";
 
 export const TRANSFERABLE_THRESHOLD_BYTES = 32_768;
 
@@ -227,21 +228,24 @@ export function assertDownwardPlaneCall(callerPlane: ExecutionPlane, targetPlane
   }
 }
 
-let workerPlane: ExecutionPlane | undefined;
 export function enterWorkerPlane(plane: Exclude<ExecutionPlane, "control-main">) {
-  if (Bun.isMainThread || workerPlane) throw new PlaneHierarchyError("Plane already assigned");
-  workerPlane = plane;
+  if (Bun.isMainThread || planeState.workerPlane) throw new PlaneHierarchyError("Plane already assigned");
+  planeState.workerPlane = plane;
 }
 export function localPlane(): ExecutionPlane {
   if (Bun.isMainThread) return "control-main";
-  if (!workerPlane) throw new PlaneHierarchyError("Unassigned worker");
-  return workerPlane;
+  if (!planeState.workerPlane) throw new PlaneHierarchyError("Unassigned worker");
+  return planeState.workerPlane;
 }
 
-// Source isolates sit alongside their pools. Release bundles put the three entries beside
-// quickjs.wasm in dist/workers, including for depth-2 children started by an actor bundle.
+// The importing bundle determines the directory. An actor may be executing
+// either workers/actor-worker-entry.js or an operation defined in rpe.js.
+export function workerAssetUrl(name: string) {
+  const here = new URL(".", import.meta.url);
+  return new URL(here.pathname.endsWith("/workers/") ? name : "workers/" + name, here);
+}
+
 export function workerEntryUrl(role: "actor" | "terminal" | "blueprint") {
-  const source = import.meta.url.endsWith(".ts");
-  const dir = source ? "../pools/" : Bun.isMainThread ? "./workers/" : "./";
-  return new URL(`${dir}${role}-worker-entry.${source ? "ts" : "js"}`, import.meta.url);
+  return import.meta.url.endsWith(".ts") ? new URL(`../pools/${role}-worker-entry.ts`, import.meta.url)
+    : workerAssetUrl(role + "-worker-entry.js");
 }
