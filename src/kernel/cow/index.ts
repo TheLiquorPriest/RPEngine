@@ -228,8 +228,10 @@ export async function compareBranches(sql: Database, q: { worldId: string; left:
   return Object.fromEntries(rows.map(r => [r.domain, Number(r.changed)]));
 }
 
-const tables = RPE_V5_CORE_TABLES.filter(t =>
-  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report"].includes(t));
+// CORE §10. Ingestion and epoch rows cascade from the world, branch or job.
+// World uploads and preferences must survive deletion of a single branch.
+const tables = RPE_V5_CORE_TABLES.filter(t => !t.startsWith("rpe_ingestion_") &&
+  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report","rpe_epoch_run"].includes(t));
 export async function clearBranch(tx: TransactionSql, w: string, b?: string) {
   for (const table of tables) {
     const name = tx.identifier("rpe_v5",table);

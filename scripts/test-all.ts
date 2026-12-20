@@ -93,6 +93,8 @@ const ROOT = resolve(import.meta.dir, "..");
 const TIMINGS = "test/timings-all.json";
 const KNOWN = "test/proof/suites/known.json";
 const RECORD = ".cache/suite.json";
+// Keep per-file TMPDIR short enough for the ACP jail and its 96-byte socket path.
+const suiteScratch = () => mkdtempSync(join(tmpdir(), "t-"));
 /** Each test's limit: Bun's 5 s default guards against a hang, and with every core busy a test that takes 2 s alone can take longer than that. */
 export const TIMEOUT_MS = 30_000;
 /** How long one file may run before it is stopped as one that never finished: the slowest file takes about a minute and a quarter alone, and a few times that with every core busy. */
@@ -273,7 +275,7 @@ interface RunOptions {
 async function runFile(root: string, file: string, o: RunOptions): Promise<FileRun> {
   const started = performance.now();
   const report = join(o.scratch, `${o.n}.xml`);
-  const tmp = join(o.scratch, String(o.n));
+  const tmp = join(o.scratch, o.n.toString(36));
   mkdirSync(tmp);
   // A file none of whose tests a `-t` pattern names runs no test, which fails nothing.
   const child = Bun.spawn([process.execPath, "test", `--timeout=${o.testLimitMs}`, "--pass-with-no-tests", "--reporter=junit", `--reporter-outfile=${report}`, ...o.bun, `./${file}`], { cwd: root, env: { ...o.env, TMPDIR: tmp }, stdout: "pipe", stderr: "pipe" });
@@ -356,7 +358,7 @@ export async function runAll(options: { root?: string; jobs: number; files?: rea
   const untimed = files.filter((file) => !timings.has(file)).sort();
   const queue = files.sort((a, b) => (timings.get(b) ?? middle) - (timings.get(a) ?? middle) || a.localeCompare(b));
   const of = queue.length;
-  const scratch = mkdtempSync(join(tmpdir(), "rpe-suite-"));
+  const scratch = suiteScratch();
   let n = 0;
   const testLimitMs = options.testLimitMs ?? TIMEOUT_MS;
   const host = options.host ?? findHost(root);
@@ -603,7 +605,7 @@ const BURN = 'process.stdout.write("spinning\\n"); for (;;) {}';
  */
 export async function busy(options: { root?: string; file: string; bun?: readonly string[]; cores?: number }): Promise<Busy> {
   const burners = Array.from({ length: options.cores ?? availableParallelism() }, () => Bun.spawn([process.execPath, "-e", BURN], { stdout: "pipe", stderr: "ignore" }));
-  const scratch = mkdtempSync(join(tmpdir(), "rpe-suite-"));
+  const scratch = suiteScratch();
   try {
     // Each says it is spinning before the file starts; one that ended first says nothing, and shows below as not spinning throughout.
     await Promise.all(burners.map((b) => b.stdout.getReader().read()));

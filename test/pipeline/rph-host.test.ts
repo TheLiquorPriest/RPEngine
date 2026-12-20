@@ -1,24 +1,39 @@
 // CORE §6 and RPH §§2,8. Real Chord workers with isolated PG17 and no provider account.
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createRphDaemon, openSessionClient } from "rp-harness";
+import { createRphDaemon, openSessionClient, type RphDaemonHandle } from "rp-harness";
 import { createWorld } from "../../src/kernel/cow";
 import { createRphTurnHost } from "../../src/pipeline/phase-a";
 import { pipelineOperations } from "../../src/pipeline";
 import { KernelSupervisor } from "../../src/supervisor";
 import { openV5TestDb } from "../helpers/pg-v5";
 
+// Bun can finish a timed-out test while its body is still suspended.
+const pending = new Map<string, RphDaemonHandle | undefined>();
+async function removeDataDir(dataDir: string) {
+  await rm(dataDir, { recursive: true, force: true });
+  pending.delete(dataDir);
+}
+afterAll(async () => {
+  await Promise.all([...pending].map(async ([dir, daemon]) => {
+    try { await daemon?.close(); }
+    finally { await removeDataDir(dir); }
+  }));
+});
+
 for (const configured of [false, true]) test("RPH branch publishes and settles a locked outline " +
   (configured ? "with a configured Pi model" : "offline"), async () => {
   await using db = await openV5TestDb();
   const dataDir = await mkdtemp(join(tmpdir(),"pipeline-"));
+  pending.set(dataDir, undefined);
   try {
     const daemon = await createRphDaemon({ dataDir, databaseUrl: db.connectionUrl, listen: false,
       workerMode:"prebuilt", workerBundlePath:resolve("node_modules/rp-harness/dist/workers/rph-worker.js"),
       hostGuidance:{ async roots() { return { workspace:resolve("guidance"),global:dataDir }; } },
       faux: configured ? ["Sea mist.", "A bell."] : undefined });
+    pending.set(dataDir, daemon);
     try {
       const scope = { worldId:"shore",branchId:"inlet" };
       const { id } = await daemon.catalog.createSession({ kind:"branch",scope });
@@ -68,5 +83,5 @@ for (const configured of [false, true]) test("RPH branch publishes and settles a
           .toEqual(["A light.","Chime."]);
       }
     } finally { await daemon.close(); }
-  } finally { await rm(dataDir,{ recursive:true,force:true }); }
+  } finally { await removeDataDir(dataDir); }
 },30000);

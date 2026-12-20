@@ -67,13 +67,18 @@ export async function requireAcpRole(c:Context,p:Connection,role:SeatRole,optIn:
     result.build!==await buildIdentity(p)) denied();
 }
 
+// mkdtemp appends six bytes. RPH SeatMcp encodes ten random bytes as hex.
+const runPrefix = "a";
+const socketName = "acp-mcp-" + "0".repeat(20) + ".sock";
+const socketLimit = 96;
+
 async function jail(runDir:string) {
   const files=await readdir(runDir);
   const folder=files.find(f=>f.startsWith("acp-jail-")),sock=files.find(f=>f.endsWith(".sock"));
   if (!folder || !sock || files.length!==2) denied();
   const cwd=join(runDir,folder),socket=join(runDir,sock);
   const [dir,endpoint,entries]=await Promise.all([lstat(cwd),lstat(socket),readdir(cwd)]);
-  if (!dir.isDirectory() || !endpoint.isSocket() || (endpoint.mode & 0o777)!==0o600 || Buffer.byteLength(socket)>96) denied();
+  if (!dir.isDirectory() || !endpoint.isSocket() || (endpoint.mode & 0o777)!==0o600 || Buffer.byteLength(socket)>socketLimit) denied();
   return {mode:dir.mode & 0o777,entries,transport:"unix" as const};
 }
 
@@ -114,7 +119,8 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
   if (actor && !who) denied();
   const catalog=new SeatCatalog(actor ? "pov_actor":"seat",tools,who);
   const config=acpConfig(p),owner=c.owner!;
-  const base=[resolve(tmpdir()),resolve(owner.dataDir)].find(dir=>Buffer.byteLength(join(dir,"s-XXXXXX","acp-mcp-"+"x".repeat(20)+".sock"))<=96);
+  const base=[resolve(tmpdir()),resolve(owner.dataDir)].find(dir=>
+    Buffer.byteLength(join(dir,runPrefix+"XXXXXX",socketName))<=socketLimit);
   if (!base) invalid("Choose a shorter temporary folder for the connected app.");
   const approval=await consent(owner.dataDir,"acp-local-app",config);
   const seatId=probe ? "probe" : options.seatId;
@@ -143,7 +149,7 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
     else await onSession({...host,context:withoutAbortSignal(host.context)},tx=>reportSeatFault(tx,event));
   }
   try {
-    runDir=await mkdtemp(join(base,"s-"));
+    runDir=await mkdtemp(join(base,runPrefix));
     await chmod(runDir,0o700);
     driver=await AcpSeatDriver.mountSeat({seatId,config,runDir,gate:approval.gate,signal:c.signal,
       dispatcher:new McpDispatcher(catalog),onFault,reapGraceMs:2000,callbacks:{

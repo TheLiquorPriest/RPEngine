@@ -1,4 +1,4 @@
-// CORE §§1–9 and API §1. Exercise actual plane crossings, leased heaps and the PostgreSQL template.
+// CORE §§1–10 and API §1. Exercise actual plane crossings, leased heaps and the PostgreSQL template.
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -367,7 +367,6 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
   const tables = await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT ${RPE_V5_CORE_TABLES.length + 1}`;
   expect(tables.map(t => t.tablename)).toEqual([...RPE_V5_CORE_TABLES].sort());
   expect(tables).toHaveLength(RPE_V5_CORE_TABLES.length);
-  const indexes = await sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT 100`;
   const expectedIndexes = [
     "rpe_mcp_grant_token_sha256_key", "rpe_migration_latest", "rpe_receipt_branch_op_idx",
     "rpe_branch_tree_idx", "rpe_receipt_branch_turn_idx", "rpe_receipt_entities_gin",
@@ -380,8 +379,13 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
     "rpe_portal_to_idx", "rpe_proposal_queue_idx", "rpe_horizon_kind_idx",
     "rpe_search_scope_idx", "rpe_wiki_handle_idx", "rpe_world_list_idx",
     "rpe_seat_grant_token_sha256_key", "rpe_auth_session_token_sha256_key",
+    "rpe_ingestion_jobs", "rpe_ingestion_category", "rpe_ingestion_clean",
+    "rpe_ingestion_exceptions", "rpe_ingestion_pair", "rpe_ingestion_kind",
+    "rpe_ingestion_scene", "rpe_ingestion_order", "rpe_ingestion_person",
+    "rpe_ingestion_life", "rpe_epoch_branch",
     ...RPE_V5_CORE_TABLES.map(name => name + "_pkey"),
   ];
+  const indexes = await sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT ${expectedIndexes.length + 1}`;
   expect(indexes.map(row => row.indexname)).toEqual(expectedIndexes.sort());
   await sql`INSERT INTO rpe_v5.rpe_world (world_id,title,forged_sovereignty,default_sovereignty,created_at,updated_at)
     VALUES ('w','Test','{}','{}',1,2)`;
