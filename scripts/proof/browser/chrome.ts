@@ -51,7 +51,11 @@ export async function launchChrome(options: { path?: string; limitMs?: number } 
   const put = async () => {
     child.kill();
     await child.exited;
-    rmSync(profile, { recursive: true, force: true });
+    for (let i = 0; i < 6; i++) {
+      try { rmSync(profile, { recursive: true, force: true }); } catch {}
+      if (!existsSync(profile)) break;
+      await Bun.sleep(50);
+    }
   };
   try {
     const url = await listening(child.stderr, limitMs);

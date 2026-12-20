@@ -5,6 +5,13 @@ const deadlines = new Set([
   "test/blueprints/sdk-cascade.test.ts", // inline QuickJS guard
   "test/pipeline/creative-rehearsal-2.test.ts", // first chapter release and HTTP fork
   "test/supervisor/supervisor.test.ts", // inline QuickJS guard and worker-bundle timing
+  "test/api/connections-mcp-acp.test.ts", // real ACP subprocess SIGKILL timing
+]);
+const heavyServer = new Set([
+  "test/api/v5-api.test.ts",
+  "test/pipeline/creative-rehearsal-1.test.ts",
+  "test/api/blueprints-upgrade-api.test.ts",
+  "test/api/e2e-v5.test.ts",
 ]);
 const sourceCheck = (file: string) => /^test\/(guidance\/|macros\/|standalone-boundaries\.)/.test(file);
 const browser = (file: string) => file.startsWith("test/studio/") || file === "test/api/hud-cli.test.ts";
@@ -19,8 +26,11 @@ export async function schedule(files: string[], workers: number, run: (file: str
         const measuring = [...active.keys()].some(file => deadlines.has(file));
         const busyHeavy = [...active.keys()].some(file => !sourceCheck(file));
         const chrome = [...active.keys()].some(browser);
+        const servers = [...active.keys()].filter(file => heavyServer.has(file)).length;
         let i = !measuring && !busyHeavy ? files.findIndex(file => deadlines.has(file)) : -1;
-        if (i < 0) i = files.findIndex(file => measuring ? sourceCheck(file) : (!deadlines.has(file) && (!chrome || !browser(file))));
+        if (i < 0) i = files.findIndex(file => measuring
+          ? sourceCheck(file)
+          : (!deadlines.has(file) && (!chrome || !browser(file)) && (servers < 2 || !heavyServer.has(file))));
         if (i < 0) break;
         const [file] = files.splice(i, 1);
         active.set(file, run(file).finally(() => active.delete(file)));
