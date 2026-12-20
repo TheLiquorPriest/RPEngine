@@ -266,6 +266,47 @@ test("boot refuses a bad PG asset, then migrates once and serves the verified or
   } finally { await rm(dataDir,{recursive:true,force:true}); }
 },30_000);
 
+test("PG world parts read TOAST only for the selected window and advance past an oversized revision",async () => {
+  await using db = await openV5TestDb({maxConnections:1});
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db;
+  const asset = Buffer.alloc(1024*1024+7,0x89);
+  asset.set([0,255,1,2],asset.length-4);
+  const digest = hash(asset);
+  await sql`CREATE TABLE public.world_part("user" text,world text,file text,bytes bytea,sha256 text,PRIMARY KEY("user",world,file))`;
+  await sql`WITH parts AS MATERIALIZED (
+      SELECT 'rev/'||lpad(i::text,2,'0')||'.json' AS file,convert_to(jsonb_build_object('name','Island '||i,
+        'body',repeat('x',CASE WHEN i=20 THEN 5*1024*1024 ELSE 800000 END))::text,'UTF8') AS bytes
+      FROM generate_series(1,40) i
+      UNION ALL SELECT 'index.json',convert_to('{"head":"20"}','UTF8')
+      UNION ALL SELECT 'shore.bin',${asset}::bytea
+    ) INSERT INTO public.world_part SELECT 'owner','island',file,bytes,encode(sha256(bytes),'hex') FROM parts`;
+  // Flush the seed connection's own TOAST index probes before measuring the worker.
+  const scans = async () => (await sql`SELECT pg_stat_get_numscans(i.indexrelid)::int AS n
+    FROM pg_class c JOIN pg_index i ON i.indrelid=c.reltoastrelid WHERE c.oid='public.world_part'::regclass LIMIT 1`)[0].n;
+  await sql`SELECT pg_stat_force_next_flush()`;
+  const before = await scans();
+  const dataDir = await mkdtemp(join(tmpdir(),"parts-"));
+  try {
+    const start = performance.now();
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,sourceKind:"pg_v4",dataDir});
+    const elapsed = performance.now()-start;
+    expect(report).toMatchObject({status:"completed",schemaPointerFlipped:true,errorMessage:null});
+    // Pin the original reader's digest, including the exact JSONB representation and key order.
+    const expected = "6f23f4b834230c420e974ea55d167addb40cc6ffbe7a18b0c4c11c12489b2388";
+    expect(report.tableDigests.find(d => d.table==="pg_v4.world_part")).toMatchObject({
+      sourceCount:42,targetCount:42,sourceSha256:expected,targetSha256:expected});
+    expect((await sql`SELECT title FROM rpe_v5.rpe_world LIMIT 1`)[0].title).toBe("Island 20");
+    expect(hash(await Bun.file(join(dataDir,"media",digest)).bytes())).toBe(digest);
+    // Each large JSON body is fetched for conversion and SHA-256, plus two binary chunks.
+    const reads = await scans()-before;
+    console.info("PG world parts migration ms",Math.round(elapsed),"TOAST scans",reads);
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(2*40+2);
+    expect(elapsed).toBeLessThan(10_000);
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
 test("combined boot preserves SQLite binary parts, bracketed prose and a turn-wide UUID on the selected swipe",async () => {
   await using db = await openV5TestDb();
   const {sql,connectionUrl} = db;

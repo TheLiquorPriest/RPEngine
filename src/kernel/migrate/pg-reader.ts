@@ -15,12 +15,22 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       found++;
       const ledger = await startInput(tx,"pg_v4."+t);
       const table = ident(schema)+"."+ident(t);
-      const pk = await tx`SELECT a.attname FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey)
-        WITH ORDINALITY k(att,ord) JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.att
-        WHERE i.indrelid=${table}::regclass AND i.indisprimary AND k.ord<=i.indnkeyatts ORDER BY k.ord LIMIT 32`;
+      const columns = await tx`SELECT a.attname,quote_ident(a.attname) AS col,k.ord,
+          a.atttypid IN ('text'::regtype,'varchar'::regtype,'bytea'::regtype) AS has_length
+        FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid
+        LEFT JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(att,ord) ON k.att=a.attnum AND k.ord<=i.indnkeyatts
+        WHERE i.indrelid=${table}::regclass AND i.indisprimary AND a.attnum>0 AND NOT a.attisdropped
+        ORDER BY k.ord,a.attnum LIMIT 250`;
+      const pk = columns.filter(k => k.ord!=null);
       if (!pk.length) throw new Error("Missing v4 primary key on "+t);
-      const cols = pk.map(k => ident(k.attname)).join(",");
+      const cols = pk.map(k => k.col).join(",");
+      const pickedKey = pk.map(k => "p."+k.col).join(",");
       const world = t === "world_file" || t === "world_part";
+      // PG 17 fetches external values to form the composite for pg_column_size(s).
+      // Size fields directly, using uncompressed lengths for v4 text and bytea.
+      const size = world
+        ? "CASE WHEN lower(s.file) LIKE '%.json' THEN coalesce(octet_length(s.bytes),0)+256 ELSE 256 END"
+        : ["64::bigint",...columns.map(c => `coalesce(${c.has_length ? "octet_length":"pg_column_size"}(s.${c.col}),0)`)].join("+");
       const doc = world
         ? `jsonb_build_object('user',s."user",'world',s.world,'file',s.file,'sha256',s.sha256) ||
             CASE WHEN lower(s.file) LIKE '%.json'
@@ -33,12 +43,18 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       let cursor: string[] = [];
       for (;;) {
         const where = cursor.length ? `WHERE (${cols}) > (${cursor.map((_,i) => "$"+(i+2)).join(",")})` : "";
-        // A document larger than the window is spooled alone, entirely in PG.
-        const window = await tx.unsafe(`WITH page AS MATERIALIZED (
-            SELECT ${cols},${doc} AS payload FROM ${table} s ${where} ORDER BY ${cols} LIMIT 250
-          ), sized AS (SELECT *,octet_length(payload::text) AS bytes FROM page),
-          bounded AS (SELECT *,sum(bytes) OVER(ORDER BY ${cols}) AS running FROM sized),
-          batch AS MATERIALIZED (SELECT * FROM bounded WHERE running<=${budget} OR running=bytes ORDER BY ${cols} LIMIT 250),
+        // Pick the byte window (or one oversized row) before fetching any bodies.
+        // The lateral lookup keeps a hash join from flattening every s.* for to_jsonb.
+        const window = await tx.unsafe(`WITH keys AS MATERIALIZED (
+            SELECT ${cols},${size} AS bytes FROM ${table} s ${where} ORDER BY ${cols} LIMIT 250
+          ), bounded AS (SELECT *,sum(bytes) OVER(ORDER BY ${cols}) AS running FROM keys),
+          picked AS MATERIALIZED (
+            SELECT ${cols} FROM bounded WHERE running<=${budget} OR running=bytes ORDER BY ${cols} LIMIT 250
+          ), batch AS MATERIALIZED (
+            SELECT ${cols},payload FROM picked p CROSS JOIN LATERAL (
+              SELECT ${doc} AS payload FROM ${table} s WHERE (${cols})=(${pickedKey}) LIMIT 1
+            ) body ORDER BY ${cols} LIMIT 250
+          ),
           copied AS (INSERT INTO v4_input(t,d) SELECT $1,payload FROM batch ORDER BY ${cols} LIMIT 250 RETURNING n)
           SELECT ${cols}${asset},sha256(convert_to(payload::text,'UTF8')) AS input_sha FROM batch ORDER BY ${cols} LIMIT 250`, [t,...cursor]);
         if (!window.length) break;
