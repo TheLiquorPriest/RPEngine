@@ -106,7 +106,17 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_engine_friction`
 - `rpe_entity_relation`
 - `rpe_entity_rev`
+- `rpe_epoch_run`
 - `rpe_growth_proposal`
+- `rpe_ingestion_actor`
+- `rpe_ingestion_candidate`
+- `rpe_ingestion_charge`
+- `rpe_ingestion_domain_pref`
+- `rpe_ingestion_edge`
+- `rpe_ingestion_job`
+- `rpe_ingestion_source`
+- `rpe_ingestion_tray`
+- `rpe_ingestion_upload`
 - `rpe_kernel_head_ptr`
 - `rpe_kernel_receipt`
 - `rpe_mcp_grant`

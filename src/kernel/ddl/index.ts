@@ -1,4 +1,4 @@
-// CORE §§2.2, 8.1 and API chs. 1–6. One serialized bootstrap for the world and read projections.
+// CORE §§2.2, 8.1, 10 and API chs. 1–6, 9. One serialized bootstrap for the world and read projections.
 import { probePgVector, type PgVectorProbeResult } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 
@@ -18,6 +18,10 @@ export const RPE_V5_CORE_TABLES = [
   "rpe_wiki_template", "rpe_branch_module", "rpe_canon_proposal",
   "rpe_story_horizon", "rpe_wiki_activation_state",
   "rpe_blueprint_mount", "rpe_migration_report", "rpe_mcp_grant",
+  "rpe_ingestion_job", "rpe_ingestion_charge", "rpe_ingestion_upload",
+  "rpe_ingestion_source", "rpe_ingestion_candidate", "rpe_ingestion_tray",
+  "rpe_ingestion_domain_pref", "rpe_ingestion_actor", "rpe_ingestion_edge",
+  "rpe_epoch_run",
 ] as const;
 
 const ddl = `
