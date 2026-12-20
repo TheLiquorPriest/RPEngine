@@ -1,0 +1,50 @@
+/* UX §§2, 3.1, 9.3, 11. Each cover carries its world ink within the reader's chosen palette. */
+.library { padding-block: var(--space-8) calc(var(--space-8) + var(--safe-bottom)); gap: var(--space-6); }
+.library-head h1, .library-upgrade span { margin-inline-end: auto; }
+.library-join { display: grid; align-content: center; max-width: 36rem; min-height: 75dvh; }
+.library-grid, .library-choices, .library-starters { display: grid; gap: var(--space-4); }
+.library-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr)); }
+.library-choices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.library-starters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.library-card, .library-choices button, .library-starters button {
+  border-radius: var(--radius-md); box-shadow: var(--shadow-card); padding: var(--space-5);
+}
+.library-card {
+  background: var(--bg-elevated); border: 1px solid var(--border-subtle);
+  border-top: 4px solid var(--cover, var(--accent)); gap: var(--space-4);
+  display: flex; flex-direction: column;
+}
+.library-imprint { justify-content: space-between; color: var(--fg-muted); font-size: var(--text-sm); }
+.library-imprint i {
+  display: inline-block; width: 14px; height: 14px; background: var(--cover); vertical-align: -.125em;
+  margin-right: var(--space-2); border-radius: 50%; outline: 1px solid var(--border-control);
+}
+.library-counts { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.library-counts > div { flex: auto; }
+.library-counts dd { font: 600 var(--text-lg)/1.4 var(--font-editorial); }
+.library-tools { margin-top: auto; padding-top: var(--space-3); border-top: 1px solid var(--border-subtle); }
+.library-tools a { display: inline-flex; align-items: center; min-height: var(--tap-min); color: var(--accent); font-size: var(--text-sm); }
+.library-choices button, .library-starters button, .library-drop {
+  display: grid; align-content: start; gap: var(--space-2); text-align: start; line-height: var(--leading-ui);
+}
+.library button strong { font: 600 var(--text-lg)/1.2 var(--font-editorial); }
+.library-voice { width: fit-content; padding: 4px 8px; border-radius: var(--radius-pill); font-size: var(--text-xs); }
+.library-launch { gap: var(--space-4); }
+.library-drop { flex: 1 1 22rem; padding: var(--space-5); border-style: dashed; background: var(--bg-surface); }
+.library-upgrade, .library-jobs {
+  padding: var(--space-2) var(--space-4); background: var(--bg-surface);
+  border-radius: var(--radius-md); font-size: var(--text-sm);
+}
+.library-jobs > div { flex: auto; }
+@media (max-width: 1023px) {
+  .library-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 767px) {
+  .library { padding-top: var(--space-4); gap: var(--space-4); }
+  .library-head h1 { width: 100%; }
+  .library-starters { grid-template-columns: 1fr; }
+  .library-card, .library-choices button, .library-starters button { padding: var(--space-3); }
+  .library-choices, .library-starters { gap: var(--space-2); }
+  .library-counts { display: grid; grid-template-columns: 1fr 1fr; }
+  .library-tools button, .library-tools a { justify-content: center; flex: auto; }
+}

@@ -1,0 +1,94 @@
+// UX §§2.2, 5.4, 11 and API ch. 11. Reading preferences change only the displayed page.
+import { useState } from "preact/hooks";
+import { Dialog } from "../components";
+import { explain } from "../workshop/http";
+import { useAction } from "../workshop/state";
+import type { Ink, Mode } from "../tokens";
+
+export interface Reading {
+  font: "editorial" | "ui" | "dyslexia";
+  size: number;
+  leading: number;
+  measure: number;
+  ink: Ink;
+  portraits: boolean;
+  mode: Mode | "world";
+  presentation: { parchment: boolean; redactions: boolean };
+}
+export interface Snippet { label: string; text: string }
+export type Settings = Record<string, unknown>;
+export const initialReading: Reading = {
+  font: "editorial", size: 17, leading: 1.72, measure: 68, ink: "subtle", mode: "world",
+  portraits: false, presentation: { parchment: false, redactions: false },
+};
+
+const sliders = [
+  ["size", "Font size", 14, 24, 1, "px"],
+  ["leading", "Line height", 1.45, 2, 0.01, ""],
+  ["measure", "Measure", 58, 80, 1, "ch"],
+] as const;
+
+export function readComfort(values: Settings): Reading {
+  const reading = { ...initialReading };
+  const pick = <T extends string>(key: string, options: T[], fallback: T) => {
+    const value = values["ui.reading." + key] as T;
+    return options.includes(value) ? value : fallback;
+  };
+  for (const [key, , min, max] of sliders) {
+    const n = values["ui.reading." + key];
+    if (typeof n === "number" && n >= min && n <= max) reading[key] = n;
+  }
+  reading.font = pick("font", ["editorial", "ui", "dyslexia"], reading.font);
+  reading.ink = pick("ink", ["off", "subtle", "vivid"], reading.ink);
+  reading.mode = pick("mode", ["world", "light", "dark"], reading.mode);
+  reading.portraits = values["ui.reading.portraits"] === true;
+  const rules = values["ui.presentationRules"] as Partial<Reading["presentation"]> | undefined;
+  reading.presentation = { parchment: rules?.parchment === true, redactions: rules?.redactions === true };
+  return reading;
+}
+
+export function ReadingComfort({ reading, save, close }: {
+  reading: Reading; save(values: Settings): Promise<void>; close(): void;
+}) {
+  const [draft, update] = useState(reading);
+  const { run, busy, error } = useAction();
+  const change = <K extends keyof Reading>(key: K, value: Reading[K]) => update(old => ({ ...old, [key]: value }));
+  return <Dialog title="Reading Comfort" close={close} busy={busy}>
+    <form class="stack" onSubmit={e => {
+      e.preventDefault();
+      void run(async () => {
+        const { presentation, ...fields } = draft;
+        await save({ ...Object.fromEntries(Object.entries(fields).map(([k, v]) => ["ui.reading." + k, v])),
+          "ui.presentationRules": presentation });
+        close();
+      });
+    }}>
+      <label>Font family<select value={draft.font} onChange={e => change("font", e.currentTarget.value as Reading["font"])}>
+        <option value="editorial">Editorial Serif</option><option value="ui">Clean Sans</option>
+        <option value="dyslexia">Dyslexia-Friendly</option>
+      </select></label>
+      {sliders.map(([key, label, min, max, step, unit]) =>
+        <label key={key}>{label} · {draft[key]}{unit}
+          <input type="range" min={min} max={max} step={step} value={draft[key]} onInput={e => change(key, e.currentTarget.valueAsNumber)} />
+        </label>)}
+      <label>Dialogue color<select value={draft.ink} onChange={e => change("ink", e.currentTarget.value as Ink)}>
+        <option value="off">Off</option><option value="subtle">Subtle</option><option value="vivid">Vivid</option>
+      </select></label>
+      <label>Surface Voice<select value={draft.mode} onChange={e => change("mode", e.currentTarget.value as Reading["mode"])}>
+        <option value="world">Follow world</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></label>
+      <label class="row"><input type="checkbox" checked={draft.portraits}
+        onChange={e => change("portraits", e.currentTarget.checked)} />Speaker portraits</label>
+      <details><summary>Safe Presentation Rules</summary>
+        <p>Read-only effects. Your original prose stays intact.</p>
+        {(["parchment", "redactions"] as const).map(key => <label class="row" key={key}>
+          <input type="checkbox" checked={draft.presentation[key]} onChange={e =>
+            change("presentation", { ...draft.presentation, [key]: e.currentTarget.checked })} />
+          {key === "parchment" ? "Frame letters" : "Cover marked redactions"}
+        </label>)}
+      </details>
+      {error && <p role="alert">{explain(error)}</p>}
+      <button class="primary" disabled={busy}>Save Reading Comfort</button>
+    </form>
+  </Dialog>;
+}
