@@ -1,14 +1,16 @@
 // API §§1, 11–12. Single owner for the shared kernel, daemon, Chord links and PG cluster.
 import { realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import { createRphDaemon, formatChordError, type RphDaemonHandle } from "rp-harness";
+import { BACKGROUND_CONTEXT, createRphDaemon, formatChordError, openPostgresStorage,
+  type Context, type HostModelInfo, type RphDaemonHandle } from "rp-harness";
+import { AgentDoc, createSession, ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import { runOfflineV4Migration } from "../../kernel";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { ensureAcpSchema, resolveConnectionModel } from "../acp";
 import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
-import { ensureSystemOpsSchema } from "../system";
+import { ensureSystemOpsSchema, provisionBranchSessions } from "../system";
 import { commandOwner, syncGrants } from "./control";
 import { localPg, privateWrite, readObject } from "../cli/local";
 import { migrateV4SystemState } from "./v4-state";
@@ -17,6 +19,7 @@ import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
 import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
 import { createProviders, type ModelSelection } from "./providers";
+import { defaultSavedModel } from "./history";
 import { hostTools } from "./tools";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
 
@@ -109,6 +112,31 @@ export function createSupervisor() {
   });
 }
 
+// CONTRACT §§4, 8.2. RPH resolves the root before the worker's host-model
+// RPC is ready. Advertise the default and the persisted root if it differs,
+// without opening credentials or starting a worker on a catalog read.
+async function savedModelList(daemon:RphDaemonHandle,selected:{provider:string;modelId:string},sessionId:string|undefined,ctx:Context) {
+  const {sql}=daemon.pg, choices=[selected];
+  const session=sessionId && await daemon.catalog.getSession(sessionId);
+  if (session && !session.archived) {
+    const reader=createSession(await openPostgresStorage(sql,session.id,{ownsPool:false}));
+    try {
+      const root=(session.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId;
+      const prior=(await reader.snapshot(AgentDoc,root,ctx))?.model;
+      if (prior && (prior.provider!==selected.provider || prior.modelId!==selected.modelId)) choices.push(prior);
+    } finally { await reader.close(BACKGROUND_CONTEXT); }
+  }
+  const rows=await sql`select id,profile->>'provider' as target,profile->>'label' as label,profile->>'api' as api
+    from rpe_v5.rpe_connection where id=any(${choices.map(m=>m.provider)}::text[])
+      and profile->>'kind'<>'antigravity_acp' limit 2`;
+  const models:HostModelInfo[]=[];
+  for (const {provider,modelId} of choices) {
+    const row=rows.find(r=>r.id===provider);
+    if (row) models.push({provider,modelId,targetProvider:row.target,connectionName:row.label,api:row.api ?? undefined});
+  }
+  return models;
+}
+
 async function startRuntime(options:RpeV5Options) {
   const { dataDir, services = {} } = options;
   const cfg = options.port === undefined || options.host === undefined ? await readObject(dataDir,"config.json") : undefined;
@@ -149,23 +177,37 @@ async function startRuntime(options:RpeV5Options) {
     await migrateV4SystemState(pg.sql, dataDir);
     const providers = await createProviders(options.models);
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
+    // RPH asks for listModels and defaultModel together on worker start.
+    let pending:ReturnType<typeof defaultSavedModel>|undefined;
+    const saved=()=>pending ??= defaultSavedModel(pg.sql).finally(()=>{pending=undefined;});
     const daemon = rph = await createRphDaemon({ dataDir,pg,listen:false,onError:log,hostTools:tools,
-      hostModels:{...providers.hostModels,async resolve(ask,ctx) {
-        // Only the daemon's HostModels facet receives signed-in transport
-        // options. A saved connection ID takes precedence over catalog names.
-        const {provider,modelId,sessionId}=ask;
-        if (!(await pg.sql`select 1 from rpe_v5.rpe_connection where id=${provider} limit 1`).length)
-          return providers.hostModels.resolve(ask,ctx);
-        const session=await rph!.catalog.getSession(sessionId);
-        if (!session || session.archived) return null;
-        return resolveConnectionModel({sql:pg.sql,connectionUrl:pg.connectionUrl,supervisor,
-          owner:{dataDir,daemon:rph!,kernel:supervisor,providers},params:{},session:sessionId,
-          w:session.scope.worldId,b:session.scope.branchId,signal:ctx.abortSignal ? AbortSignal.any([lifetime.signal,ctx.abortSignal]) : lifetime.signal,
-          viewer:{authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["system"]}},
-          provider,modelId);
-      }},hostGuidance:providers.hostGuidance,
+      hostModels:{
+        async defaultModel(ask,ctx) {
+          return await providers.hostModels.defaultModel?.(ask,ctx) ?? await saved() ?? null;
+        },
+        async listModels(ask,ctx) {
+          const [models,selected]=await Promise.all([providers.hostModels.listModels!(ask,ctx),providers.model ? undefined : saved()]);
+          if (!selected) return models;
+          return [...models,...await savedModelList(rph!,selected,ask.sessionId,ctx)];
+        },
+        async resolve(ask,ctx) {
+          // Only the daemon's HostModels facet receives signed-in transport
+          // options. A saved connection ID takes precedence over catalog names.
+          const {provider,modelId,sessionId}=ask;
+          if (!(await pg.sql`select 1 from rpe_v5.rpe_connection where id=${provider} limit 1`).length)
+            return providers.hostModels.resolve(ask,ctx);
+          const session=await rph!.catalog.getSession(sessionId);
+          if (!session || session.archived) return null;
+          return resolveConnectionModel({sql:pg.sql,connectionUrl:pg.connectionUrl,supervisor,
+            owner:{dataDir,daemon:rph!,kernel:supervisor,providers},params:{},session:sessionId,
+            w:session.scope.worldId,b:session.scope.branchId,signal:ctx.abortSignal ? AbortSignal.any([lifetime.signal,ctx.abortSignal]) : lifetime.signal,
+            viewer:{authenticated:true,principalKind:"owner",veilPolicy:"open",allowedPostures:["system"]}},
+            provider,modelId);
+        },
+      },hostGuidance:providers.hostGuidance,
       ...!source && { workerMode:"prebuilt",workerBundlePath:resolve(import.meta.dir,"workers/rph-worker.js") } });
     await daemon.migrateLegacy();
+    await provisionBranchSessions(daemon);
     const chord = bridge = await chordBridge(daemon, log);
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
@@ -178,8 +220,10 @@ async function startRuntime(options:RpeV5Options) {
         if (url.search) invalid();
         const { mode, status, pgVersion } = pg.status(), ready = !closing && status === "healthy";
         const resources = supervisor.resources();
+        // CORE §1.3 prewarms both leaf pools. Only leased slots are active.
         const activeWorkers = Object.keys(daemon.workers.state()).length + (resources["worker-actor"]?.actors.length ?? 0)
-          + (resources["worker-terminal"]?.workers ?? 0) + (resources["worker-blueprint"].workers ?? 0);
+          + (resources["worker-terminal"]?.leases.filter(l=>l.active).length ?? 0)
+          + (resources["worker-blueprint"].leases?.filter(l=>l.active).length ?? 0);
         return json({ ok: ready, ready, version, storage: { mode, status, pgVersion, pgvector }, supervisor: {
           activeTasks: resources["control-main"].activeTasks, rssMiB: resources["control-main"].rssMiB }, activeWorkers });
       }

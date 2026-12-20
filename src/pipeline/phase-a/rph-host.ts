@@ -1,7 +1,7 @@
 // CORE §§5–6, RPH §§2,8. Chord owns the standing seats and publishes each
 // draft revision. SQL settlement consumes Pi's staged envelopes without waking a model.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import { createSession } from "@earendil-works/pi-durable";
+import { createSession, type EntryRecord } from "@earendil-works/pi-durable";
 import { openSessionClient, openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
 import type { Sql } from "postgres";
@@ -12,6 +12,8 @@ import { composeDraft } from "./draft";
 import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data } from "./store";
 
 type Model = { provider: string; modelId: string };
+type Assistant = Extract<NonNullable<EntryRecord["model"]>[number],{ role:"assistant" }>;
+type Reply = { text:string } & Partial<Pick<Assistant,"usage" | "model" | "provider">>;
 export interface RphTurnHost extends TurnHost, AsyncDisposable {
   retell: (ref: TurnRef, change: { operation: "swipe" | "revise" | "continue"; fromBeatIndex?: number;
     feedback?: readonly string[]; seed?: string; outcomes?: Data; preceding?: string }) => Promise<Beat>;
@@ -42,7 +44,7 @@ type Live = {
 async function submit(client: SessionClient, text: string, requestId: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const initial = client.getSnapshot().view.entries.at(-1)?.id ?? 0;
-  const answer = Promise.withResolvers<string>();
+  const answer = Promise.withResolvers<Reply>();
   let receipt: number | undefined, task: number | undefined;
   const observe = () => {
     if (receipt === undefined) return;
@@ -61,7 +63,8 @@ async function submit(client: SessionClient, text: string, requestId: string, si
     if (!message || message.content.some(c => c.type === "toolCall")) return;
     if (message.stopReason === "error" || message.stopReason === "aborted")
       return answer.reject(new Error(message.errorMessage || message.stopReason));
-    answer.resolve(message.content.map(c => c.type === "text" ? c.text : "").join(""));
+    const { usage,model,provider } = message;
+    answer.resolve({ text:message.content.map(c => c.type === "text" ? c.text : "").join(""),usage,model,provider });
   };
   const unsubscribe = client.subscribe(observe);
   const abort = () => answer.reject(signal?.reason);
@@ -133,7 +136,14 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       const child = await client.openChild(conversationId);
       try {
         if (model) await child.configure({ model });
-        return await submit(child,text,requestId,context.abortSignal);
+        const result = await submit(child,text,requestId,context.abortSignal);
+        plan?.recordExternal?.({
+          seatId:actor,seatRole:actor === author ? "author" : actor.startsWith("character:") ? "character" : actor,
+          connectionId:model?.provider ?? result.provider,modelId:model?.modelId ?? result.model,
+          transport:"direct",source:"providerBilled",usage:result.usage,
+          costUsd:Number(result.usage?.cost?.total ?? 0),timestamp:Date.now(),
+        });
+        return result.text;
       } finally { await child.close(); }
     };
     const host: RphTurnHost = {

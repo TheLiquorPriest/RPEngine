@@ -6,9 +6,9 @@ import { Readable } from "node:stream";
 import { createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { bool, int, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
-import { BACKGROUND_CONTEXT, openPostgresStorage } from "rp-harness";
+import { BACKGROUND_CONTEXT, openPostgresStorage, type RphDaemonHandle } from "rp-harness";
 import { createSession } from "@earendil-works/pi-durable";
-import { initSessionLineage } from "pi-multiplex";
+import { initSessionLineage, MuxLineageDocToken } from "pi-multiplex";
 import { createBackupOp, duplicateWorldOp, exportChronicleOp, exportWorldBundleOp, importWorldBundleOp,
   listBackups, storageStatus, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
 import { activeChannel, channelSchema, checkUpdateOp, readRuntimeLogs } from "../../kernel/update";
@@ -69,23 +69,50 @@ async function manuscript(c:Context,q:Static<typeof chronicle>) {
     c.supervisor.dispatch(exportChronicleOp,{connectionUrl:c.connectionUrl,worldId:c.w,branchId:c.b,path,
       format:q.format,fromTurnSeq:from,toTurnSeq:to},{signal:c.signal}));
 }
-// New sessions are intentionally independent of the source installation.
-async function initialize(c:Context,world:{worldId:string}) {
-  let after = "";
+// CORE §§2, 13. Migrated branches may have only a synthetic ID. Bundle
+// imports already reserve a scoped catalog row, but still need Pi lineage.
+export async function provisionBranchSessions(daemon:RphDaemonHandle,worldId?:string) {
+  const {sql}=daemon.pg;
+  type Row={world_id:string;branch_id:string;rph_session_id:string;label:string;disposition:"live"|"rehearsal"};
+  let after:Row|undefined;
   for (;;) {
-    const rows = await c.sql`select branch_id,rph_session_id,disposition from rpe_v5.rpe_branch
-      where world_id=${world.worldId} and branch_id>${after} order by branch_id limit 50`;
-    if (!rows.length) return world;
-    for (const row of rows) {
-      const sessionId = row.rph_session_id;
-      const writer = createSession(await openPostgresStorage(c.sql,sessionId,{ownsPool:false}));
+    const rows = await sql<Row[]>`select world_id,branch_id,rph_session_id,label,disposition from rpe_v5.rpe_branch
+      where disposition in ('live','rehearsal')
+        ${worldId===undefined ? sql`` : sql`and world_id=${worldId}`}
+        ${after ? sql`and (world_id,branch_id)>(${after.world_id},${after.branch_id})` : sql``}
+      order by world_id,branch_id limit 50`;
+    if (!rows.length) return;
+    const sessions=await Promise.all(rows.map(row=>daemon.catalog.getSession(row.rph_session_id)));
+    for (const [index,row] of rows.entries()) {
+      const summary=sessions[index];
+      const scope={worldId:row.world_id,branchId:row.branch_id};
+      const valid=summary && !summary.archived && summary.scope?.worldId===scope.worldId && summary.scope.branchId===scope.branchId;
+      if (valid && worldId===undefined) continue;
+      const created=valid ? undefined : await daemon.catalog.createSession({kind:"branch",title:row.label,scope});
+      const sessionId=created?.id ?? row.rph_session_id;
+      let linked=!created;
       try {
-        await writer.commit(tx=>initSessionLineage(tx,{sessionId,
-          disposition:row.disposition==="rehearsal"?"rehearsal":"live"}),BACKGROUND_CONTEXT);
-      } finally { await writer.close(BACKGROUND_CONTEXT); }
-      after = row.branch_id;
+        const writer=createSession(await openPostgresStorage(sql,sessionId,{ownsPool:false}));
+        try {
+          if (created || !await writer.snapshot(MuxLineageDocToken,"header",BACKGROUND_CONTEXT))
+            await writer.commit(tx=>initSessionLineage(tx,{sessionId,disposition:row.disposition}),BACKGROUND_CONTEXT);
+        } finally { await writer.close(BACKGROUND_CONTEXT); }
+        if (created) {
+          const updated=await sql`update rpe_v5.rpe_branch set rph_session_id=${sessionId},updated_at=${Date.now()}
+            where world_id=${row.world_id} and branch_id=${row.branch_id} and rph_session_id=${row.rph_session_id}
+              and disposition=${row.disposition} returning branch_id`;
+          linked=updated.length>0;
+        }
+      } finally {
+        if (!linked) await daemon.catalog.deleteSession(sessionId);
+      }
     }
+    after=rows.at(-1);
   }
+}
+async function initialize(c:Context,world:{worldId:string}) {
+  await provisionBranchSessions(c.owner!.daemon,world.worldId);
+  return world;
 }
 async function upload(c:Context,source:Uint8Array|Request,q:{title?:string;newWorldId?:string}) {
   const dir = await mkdtemp(join(c.owner!.dataDir,".import-"));

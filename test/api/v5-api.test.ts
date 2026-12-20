@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, webSocketLink, type Link } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { HostGuidanceContract, HostToolsContract } from "rp-harness/contracts";
+import { HostGuidanceContract, HostModelsContract, HostToolsContract } from "rp-harness/contracts";
 import { openSessionClient, seatId } from "rp-harness";
 import { connectRphDaemon, createCatalogClient } from "rp-harness/client";
 import { createRpeV5Server, BranchWatch } from "../../src/api";
-import { branchBaseSnapshot } from "../../src/kernel/cow";
+import { branchBaseSnapshot, createWorld } from "../../src/kernel/cow";
 import { readFourLensMindSheet } from "../../src/minds/membrane";
 import { readChronicleWindow } from "../../src/pipeline/situations";
 import { hybridSearch } from "../../src/wiki/search";
@@ -662,3 +662,77 @@ test("daemon host guidance, tool authorization and D64 revisions share one Pi se
     expect((await client.readArtifact({ id:artifactId }))?.text).toBe("Evening");
   } finally { await client.close(); tools.release(); }
 }, testLimitMs);
+
+async function branchSession(path:string,worldId:string,branchId:string) {
+  const {rphSessionId}=await api(path+"/chronicle");
+  expect(await server.daemon.catalog.getSession(rphSessionId)).toMatchObject({
+    kind:"branch",archived:false,scope:{worldId,branchId},
+  });
+  expect(await server.pg.sql`select 1 from rph_documents where session_id=${rphSessionId}
+    and kind='mux.lineage' and key_value='header' and retired_at is null limit 1`).toHaveLength(1);
+  return rphSessionId;
+}
+
+test("boot provisions a migrated branch once without starting a session worker",async ()=>{
+  const worldId="harbor",branchId=worldId+":channel",synthetic=crypto.randomUUID();
+  const path="/worlds/"+worldId+"/branches/channel";
+  await createWorld(server.pg.sql,{worldId,branchId,title:"Harbor",rphSessionId:synthetic});
+  expect(await server.daemon.catalog.getSession(synthetic)).toBeUndefined();
+  await server.close();
+  server=await start();
+  expect((await api("/status")).activeWorkers).toBe(0);
+  expect(Object.keys(server.daemon.workers.state())).toHaveLength(0);
+  const rphSessionId=await branchSession(path,worldId,branchId);
+  expect(rphSessionId).not.toBe(synthetic);
+  expect(await api(path+"/turns/send","POST",{expectedHeadSeq:0,rawInput:"The tide turns."}))
+    .toMatchObject({turnSeq:1,settlement:"settled"});
+  await server.close();
+  server=await start();
+  expect((await api(path+"/chronicle")).rphSessionId).toBe(rphSessionId);
+  expect((await api("/status")).activeWorkers).toBe(0);
+},testLimitMs);
+
+test("a saved narrator drives an imported world after restart and reports direct usage on the settled take",async ()=>{
+  const {path}=await world(),modelId="local-story",prose="A lantern winked across the water.";
+  const bundle=await fetch(server.url+"/api/v1"+path+"/export",{headers:owner});
+  expect(bundle.status).toBe(200);
+  const {worldId}=await api("/worlds/import","POST",{data:Buffer.from(await bundle.bytes()).toString("base64")});
+  const b="/worlds/"+worldId+"/branches/main",sessionId=await branchSession(b,worldId,worldId+":main");
+  const requests:unknown[]=[];
+  await using provider=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req) {
+    if (req.method!=="POST" || new URL(req.url).pathname!=="/v1/chat/completions") return new Response(null,{status:404});
+    const request=await req.json() as {model:string};
+    requests.push(request);
+    const chunk=(choices:object[],usage?:object)=>"data: "+JSON.stringify({id:"chatcmpl-harbor",
+      object:"chat.completion.chunk",created:1,model:request.model,choices,usage})+"\n\n";
+    return new Response(chunk([{index:0,delta:{role:"assistant",content:prose},finish_reason:null}])+
+      chunk([{index:0,delta:{},finish_reason:"stop"}])+chunk([],{prompt_tokens:23,completion_tokens:7,total_tokens:30})+
+      "data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}});
+  }});
+  const {id:connectionId}=await api("/connections","POST",{kind:"openai_compatible",label:"Harbor",
+    baseUrl:provider.url.origin+"/v1",modelId:"local-default",prices:{[modelId]:{input:2,output:4}}});
+  await api("/agents/narrator","PATCH",{connectionId,modelId,enabled:true});
+  await server.close();
+  server=await start();
+  expect((await api(b+"/chronicle")).rphSessionId).toBe(sessionId);
+  const models=await server.daemon.hostInstance.get(HostModelsContract,{},ctx);
+  try { expect(await models.defaultModel({sessionId},ctx)).toEqual({provider:connectionId,modelId}); }
+  finally { models.release(); }
+  const turn=await api(b+"/turns/send","POST",{expectedHeadSeq:0,channels:{speech:"Who goes there?"}});
+  expect(requests).toHaveLength(1);
+  expect(requests).toMatchObject([{model:modelId}]);
+  expect(JSON.stringify(requests)).toContain("Who goes there?");
+  expect(turn.settlement).toBe("settled");
+  expect(turn.beats.at(-1).proseLiteral).toBe(prose);
+  const [usage]=(await api("/usage?worldId="+worldId)).items;
+  expect(usage).toMatchObject({connectionId,modelId,seatRole:"narrator",lane:"direct",calls:1,billedCalls:1,input:23,output:7});
+  expect(usage.costUsd).toBeCloseTo(0.000074,8);
+  expect((await api(b+"/turns/1/forensics")).calls).toMatchObject([{seatId:"narrator",connectionId,modelId,
+    transport:"direct",source:"providerBilled",usage:{input:23,output:7},costUsd:usage.costUsd}]);
+  await api("/agents/narrator","PATCH",{enabled:false});
+  await server.close();
+  server=await start();
+  await api(b+"/turns/send","POST",{expectedHeadSeq:turn.headSeq,rawInput:"Show yourself."});
+  expect(requests.at(-1)).toMatchObject({model:"local-default"});
+  await api("/connections/"+connectionId,"DELETE");
+},testLimitMs);

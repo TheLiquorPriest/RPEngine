@@ -163,6 +163,20 @@ export const turnScene=defineAsyncOp({
   },
 });
 
+// API §11.8. Select only the saved identity. The daemon resolves credentials
+// at call time, and ACP connections remain exclusive to explicitly bound seats.
+export async function defaultSavedModel(sql:Context["sql"]) {
+  type Choice={id:string;model:string};
+  const [bound]=await sql<Choice[]>`select p.id,coalesce(a.config->>'modelId',p.profile->>'modelId') as model
+    from rpe_v5.rpe_system_agent_config a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
+    where p.profile->>'kind'<>'antigravity_acp' and a.config->>'enabled' is distinct from 'false'
+      and coalesce(a.config->>'modelId',p.profile->>'modelId') is not null
+    order by case a.role when 'narrator' then 1 when 'author' then 2 when 'gm' then 3 else 4 end,a.role limit 1`;
+  const row=bound ?? (await sql<Choice[]>`select id,profile->>'modelId' as model from rpe_v5.rpe_connection
+    where profile->>'kind'<>'antigravity_acp' and profile->>'modelId' is not null order by id limit 1`)[0];
+  if (row) return {provider:row.id,modelId:row.model};
+}
+
 const running=new WeakMap<RphDaemonHandle,Set<string>>();
 async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:Static<typeof recover>) {
   const { daemon,providers }=c.owner!;
@@ -173,7 +187,7 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:St
   try {
     const external=await liveSeats(c,retry);
     const swap=retry?.action==="swap_seat_connection" && retry.seatId && external.bound(retry.seatId);
-    const model=retry && !swap ? providers.retryModel(retry) : providers.model;
+    const model=retry && !swap ? providers.retryModel(retry) : providers.model ?? await defaultSavedModel(c.sql);
     await using host=await createRphTurnHost(c.sql,{ ...ref(c),daemon,model,external,
       context:withAbortSignal(c.signal,BACKGROUND_CONTEXT) });
     if (host.salience && providers.transport) host.salience.transport=providers.transport;
