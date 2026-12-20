@@ -16,7 +16,7 @@ import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePri
 import { promoteEnsembleToPrincipal } from "../../minds/ensemble";
 import { selfRow, listTier1Slots, upsertTier1Slot, upsertTier3Self, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
 import { recordChanges } from "../../minds/tiers/access";
-import { beatSlice } from "../../pipeline/phase-a/store";
+import { storedBeats } from "../../pipeline/phase-a/store";
 import { scope } from "../server/template";
 import { ref, write, change, branch, conflict, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   slice, wire, type Context, type Route } from "../server/wire";
@@ -57,7 +57,7 @@ async function focusBeat(c: Context, turnSeq: number, beatIndex: number) {
   // Select the turn first. A missing beat on a newer take must never fall
   // through to a different version of that turn on an ancestor.
   const turn = visibleTurn(sql,cut,turnSeq);
-  const beats = beatSlice(sql,{ worldId:w,branchId:sql`t.branch_id` },turnSeq,sql`t.active_take_id`);
+  const beats = storedBeats(sql,{ worldId:w,branchId:sql`t.branch_id` },turnSeq,sql`t.active_take_id`);
   return one(await sql`select coalesce(a.speaker_spans->0->>'speakerEntityId',t.seat) actor,
       t.state_seq::float8 as state_seq,a.reality_id
     from (${turn}) t cross join lateral (${beats}) a
