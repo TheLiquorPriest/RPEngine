@@ -44,15 +44,41 @@ export async function settingsRegistry() {
   const { text, get } = await declarations("src/api/system/settings.ts");
   const registry = get("registry");
   if (!ts.isArrayLiteralExpression(registry)) throw new Error("Expected the system settings array");
-  function schema(expr: ts.Expression): string {
+  function literal(expr: ts.Expression): unknown {
+    const node = ts.skipOuterExpressions(expr);
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+    if (ts.isBooleanLiteral(node)) return ts.isTrueLiteral(node);
+    if (ts.isNullLiteral(node)) return null;
+    if (ts.isNumericLiteral(node)) return Number(node.text);
+    if (ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand)
+      && (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken)) {
+      return (node.operator === ts.SyntaxKind.MinusToken ? -1 : 1) * Number(node.operand.text);
+    }
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(literal);
+    if (ts.isObjectLiteralExpression(node)) return Object.fromEntries(fields(node).map(([k, v]) => [k, literal(v)]));
+    throw new Error("Expected a setting literal, got " + text(node));
+  }
+  function schema(expr: ts.Expression, listItem = false): string {
     const node = ts.isIdentifier(expr) ? get(expr.text) : expr;
     if (!ts.isCallExpression(node)) throw new Error("Unknown schema " + text(node));
     const arg = node.arguments[0];
     const kind = text(node.expression);
-    if (kind === "oneOf") return codes(JSON.parse(text(arg)));
-    if (kind === "arr") return "List";
+    if (kind === "oneOf") {
+      const choices = literal(arg);
+      if (!Array.isArray(choices) || !choices.every(v => typeof v === "string")) throw new Error("Expected text choices");
+      return codes(choices);
+    }
+    if (kind === "arr") return "List of " + schema(arg, true);
+    if (kind === "obj") {
+      const members = fields(arg).map(([k, v]) => code(k) + " (" + schema(v) + ")");
+      return (listItem ? "objects with " : "Object with ") + members.join(", ");
+    }
     if (kind === "bool") return "Boolean";
-    const opts = arg ? Object.fromEntries(fields(arg).map(([k, v]) => [k, JSON.parse(text(v))])) : {};
+    const opts = arg ? Object.fromEntries(fields(arg).map(([k, v]) => {
+      const value = literal(v);
+      if (typeof value !== "number") throw new Error("Expected a numeric limit for " + k);
+      return [k, value] as const;
+    })) : {};
     if (kind === "str") {
       if (opts.minLength === 1) return "Nonempty text";
       return opts.minLength ? "Text of at least " + opts.minLength + " characters" : "Text";
@@ -78,8 +104,8 @@ export async function settingsRegistry() {
     if (!ts.isCallExpression(node) || text(node.expression) !== "setting") throw new Error("Unknown registry entry " + text(node));
     const [id, name, value, type, unit] = node.arguments;
     if (!ts.isStringLiteral(id) || !ts.isStringLiteral(name)) throw new Error("Expected a setting key and label");
-    items.push({ key: id.text, section: id.text.split(".")[0], label: name.text, value: JSON.parse(text(value)),
-      accepts: schema(type) + (unit ? " (" + JSON.parse(text(unit)) + ")" : "") });
+    items.push({ key: id.text, section: id.text.split(".")[0], label: name.text, value: literal(value),
+      accepts: schema(type) + (unit ? " (" + literal(unit) + ")" : "") });
   }
   if (!harness || !SETTINGS.length || items.length <= SETTINGS.length || new Set(items.map(s => s.key)).size !== items.length) {
     throw new Error("Incomplete or duplicate system settings");

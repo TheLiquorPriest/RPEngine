@@ -1,6 +1,6 @@
 // API §§1.3, 11 and CORE §§1.2, 6.3. Index overrides by scope and key. Read
 // usage directly from the Pi call receipts captured with each take by Phase A.
-import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, nullable, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
 import { SETTINGS, checkSettingValue } from "rp-harness/helpers";
 import type { Sql } from "postgres";
 import { branchKey, id, invalid, page, slice, type Context, type Route } from "../server/wire";
@@ -12,6 +12,19 @@ const aliases:Record<string,string> = {"ui.reading.fontSize":"ui.reading.size","
 const family = (key:string)=>[key,...Object.entries(aliases).flatMap(([a,k])=>key===a ? [k] : key===k ? [a] : [])];
 function setting(key:string,label:string,value:unknown,schema:Schema<unknown>,unit?:string) {
   return {key,label,default:value,section:key.split(".")[0],unit,schema,validator:compile(schema)};
+}
+// Describe the editor controls with the same schema vocabulary as native settings.
+// The harness still validates its own values on both read and write.
+function harnessSchema(t:typeof SETTINGS[number]["takes"]):Schema {
+  switch (t.type) {
+    case "whole": return int({minimum:t.least,maximum:t.most});
+    case "number": return num({minimum:t.least,maximum:t.most});
+    case "yesNo": return bool();
+    case "oneOf": return oneOf(t.values);
+    case "text": return str({pattern:"\\S"});
+    case "texts": return arr(str({pattern:"\\S"}));
+    case "choices": return {...map(oneOf(t.values)),propertyNames:str({pattern:"\\S"})};
+  }
 }
 const registry = [
   setting("ui.reading.font","Reading font","editorial",oneOf(["editorial","serif","ui","dyslexia"])),
@@ -37,6 +50,7 @@ const registry = [
   setting("retention.days","Keep expired sessions and older backups for",30,natural,"days"),
   ...SETTINGS.map(def=>({
     ...def,key:"rph."+def.key,label:def.name ?? def.key,section:def.key.startsWith("calls.")?"retry":"rph",
+    schema:def.orNone ? nullable(harnessSchema(def.takes)) : harnessSchema(def.takes),
     validator:{check:(value:unknown)=>value!==undefined && checkSettingValue(def,value as typeof def.default).ok},
   })),
 ];

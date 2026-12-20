@@ -1,6 +1,6 @@
 // CORE §§7.3,12,14.2, API §§11.8,12.2, CONTRACT §§4,6. Exercise the HTTP
 // boundary on PostgreSQL 17 with a loopback provider and a real ACP process.
-import { openV5TestDb, closeV5TestPgCluster } from "../helpers/pg-v5";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,7 +29,7 @@ let context:Context;
 const extra=connectionsAcpRoutes.filter(r=>!routes.some(t=>t.path===r.path && t.method===r.method));
 beforeAll(async()=>{
   routes.push(...extra);
-  app=await createRpeV5Server({dataDir,databaseUrl:process.env.RPE_TEST_DATABASE_URL ? (await openV5TestDb()).connectionUrl : "",port:0,ownerKey,log:line=>log.push(line)});
+  app=await createRpeV5Server({dataDir,databaseUrl:await createTestServerDatabaseUrl(),port:0,ownerKey,log:line=>log.push(line)});
   const {sql,connectionUrl}=app.pg;
   expect(app.pg.pgVersion).toStartWith("17.");
   await ensureAcpSchema(sql);
@@ -40,7 +40,7 @@ beforeAll(async()=>{
 afterAll(async()=>{
   for (const row of extra) routes.splice(routes.indexOf(row),1);
   try {await app?.close();privateOnly(log);}
-  finally {await closeV5TestPgCluster();await rm(dataDir,{recursive:true,force:true});}
+  finally {await rm(dataDir,{recursive:true,force:true});}
 },30000);
 
 function privateOnly(body:unknown) {
