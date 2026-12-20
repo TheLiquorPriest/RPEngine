@@ -1,23 +1,103 @@
 // CORE §§2.1, 6.2, API ch. 3. Move the discarded suffix to an archived CoW branch for undo.
 // Descendants that still need that history retain it. The live branch can reuse the sequence.
-import type { Sql } from "postgres";
+import { effective, readCut } from "../../kernel/cow/read";
+import type { Sql, TransactionSql } from "postgres";
 import { json, lockBranch, problem, setClock, takeAt, type TurnRef } from "../phase-a/store";
 import { detachMemories } from "./revisions";
 
+// Restore the first local preimage of each mutable key. A null preimage
+// means the branch had no override. A Tier 3 row without evidence of creation
+// is never guessed to be new just because its timestamp falls in the suffix.
+async function restoreMinds(tx: TransactionSql, { worldId,branchId,turnSeq }: TurnRef, undo: string, stateSeq: number) {
+  const changes = tx`WITH mutations AS (
+    SELECT CASE WHEN op_kind='desk' THEN 'mind.desk' ELSE op_kind END AS kind,
+      coalesce(before_slice->>'actorId',after_slice->>'actorId',before_slice->>'actor_id') AS actor,
+      coalesce(before_slice->>'docPath',after_slice->>'docPath',before_slice->>'doc_path',
+        before_slice->>'slotIndex',after_slice->>'slotIndex','') AS key,
+      coalesce(before_slice->>'slotId',after_slice->>'slotId') AS slot,
+      CASE WHEN op_kind='desk' AND before_slice ? 'content_md' THEN
+        jsonb_build_object('contentMd',before_slice->>'content_md','updatedAtTurnSeq',before_slice->'updated_at_turn_seq')
+        ELSE before_slice->'previous' END AS prior, turn_seq,created_at,receipt_id
+    FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${branchId}
+      AND ((op_kind IN ('mind.tier1','mind.tier3','mind.desk') AND turn_seq>=${turnSeq})
+        OR (op_kind='desk' AND turn_seq>=${stateSeq}))
+    ), first AS (
+      SELECT DISTINCT ON (kind,actor,key) * FROM mutations
+      ORDER BY kind,actor,key,turn_seq,created_at,receipt_id
+    )`;
+  await tx`UPDATE rpe_v5.rpe_cast_tier1_slot SET branch_id=${undo}
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND updated_at_turn_seq>=${turnSeq}`;
+  await tx`${changes} INSERT INTO rpe_v5.rpe_cast_tier1_slot
+      (world_id,branch_id,actor_id,slot_id,slot_index,kind,text_vernacular,source_blueprint_id,updated_at_turn_seq)
+    SELECT ${worldId},${branchId},actor,coalesce(prior->>'slotId',slot),key::int,prior->>'kind',
+      prior->>'textVernacular',prior->>'sourceBlueprintId',(prior->>'updatedAtTurnSeq')::bigint
+    FROM first WHERE kind='mind.tier1' AND jsonb_typeof(prior)='object'`;
+  await tx`${changes} UPDATE rpe_v5.rpe_cast_tier3_self s SET branch_id=${undo} FROM first f
+    WHERE s.branch_id=${branchId} AND f.kind='mind.tier3' AND s.actor_id=f.actor AND f.prior IS NOT NULL`;
+  await tx`${changes} INSERT INTO rpe_v5.rpe_cast_tier3_self
+      (branch_id,actor_id,seat_tier,ensemble_group_id,understudy_mode,cast_line_trusted,payload_jsonb,updated_at_turn_seq)
+    SELECT ${branchId},actor,prior->>'seatTier',prior->>'ensembleGroupId',prior->>'understudyMode',
+      (prior->>'castLineTrusted')::boolean,prior->'payloadJsonb',(prior->>'updatedAtTurnSeq')::bigint
+    FROM first WHERE kind='mind.tier3' AND jsonb_typeof(prior)='object'`;
+  await tx`UPDATE rpe_v5.rpe_cast_private_desk SET branch_id=${undo}
+    WHERE branch_id=${branchId} AND updated_at_turn_seq>=${turnSeq}`;
+  await tx`${changes} INSERT INTO rpe_v5.rpe_cast_private_desk (branch_id,actor_id,doc_path,content_md,updated_at_turn_seq)
+    SELECT ${branchId},actor,key,prior->>'contentMd',(prior->>'updatedAtTurnSeq')::bigint
+    FROM first WHERE kind='mind.desk' AND jsonb_typeof(prior)='object'`;
+  await tx`UPDATE rpe_v5.rpe_growth_proposal SET status='pending',resolved_at=NULL,resolved_text=NULL,
+      justification=CASE WHEN justification IS JSON OBJECT THEN (justification::jsonb-'decisionReason')::text ELSE justification END
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq<${turnSeq} AND resolved_at>=${turnSeq}`;
+}
+
+async function restoreWiki(tx: TransactionSql,{ worldId,branchId }: TurnRef,undo: string,stateSeq: number) {
+  // Only move the overwritten slugs and their derived keys. Kept versions
+  // retain their original search chunks, including the exact visibility ACL.
+  const scope = tx`world_id=${worldId} AND branch_id=${branchId}`;
+  await tx`UPDATE rpe_v5.rpe_wiki_article SET branch_id=${undo} WHERE ${scope} AND turn_seq>=${stateSeq}`;
+  const changed = tx`SELECT slug FROM rpe_v5.rpe_wiki_article WHERE world_id=${worldId} AND branch_id=${undo}`;
+  await tx`UPDATE rpe_v5.rpe_secret_twin_hash SET branch_id=${undo}
+    WHERE ${scope} AND source_ref LIKE 'wiki:%' AND substring(source_ref FROM 6) IN (${changed})`;
+  await tx`UPDATE rpe_v5.rpe_wiki_backlink SET branch_id=${undo}
+    WHERE ${scope} AND (from_slug IN (${changed}) OR from_slug IN (
+      SELECT 'receipt:' || receipt_id FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${undo}))`;
+  await tx`WITH prior AS (
+    SELECT DISTINCT ON (after_slice->>'slug') after_slice AS doc,turn_seq,created_at FROM rpe_v5.rpe_kernel_receipt
+    WHERE ${scope} AND op_kind='wiki.article' AND after_slice->>'slug' IN (${changed})
+      AND superseded_by_receipt_id IS NULL ORDER BY after_slice->>'slug',turn_seq DESC,created_at DESC
+    ), links AS (
+      INSERT INTO rpe_v5.rpe_wiki_backlink(world_id,branch_id,from_slug,to_slug,section_anchor)
+      SELECT DISTINCT ${worldId}::text,${branchId}::text,doc->>'slug',link->>'target',link->>'section'
+      FROM prior,jsonb_array_elements(doc->'parts') part,jsonb_array_elements(part->'links') link
+    ), twins AS (
+      INSERT INTO rpe_v5.rpe_secret_twin_hash(world_id,branch_id,norm_sha256,known_seat_ids,hidden_from_seat_ids,source_ref)
+      SELECT ${worldId},${branchId},mark->>'hash',ARRAY(SELECT jsonb_array_elements_text(mark#>'{acl,knownSeatIds}')),
+        CASE WHEN mark#>>'{acl,visibility}'='public' OR jsonb_array_length(mark#>'{acl,knownSeatIds}')>0
+          THEN ARRAY(SELECT jsonb_array_elements_text(mark#>'{acl,hiddenFromSeatIds}')) ELSE '{}'::text[] END,
+        'wiki:' || (doc->>'slug') FROM prior,jsonb_array_elements(doc->'secrets') mark
+    ) INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,collection_id,title,entity_id,human_handle,
+        markdown_template,activation_rule,turn_seq,updated_at)
+      SELECT ${worldId},${branchId},doc->>'slug',doc->>'collectionId',doc->>'title',doc->>'entityId',
+        CASE WHEN NOT (doc->>'deleted')::boolean THEN doc->>'humanHandle' END,doc->>'markdownTemplate',
+        doc->'activationRule',turn_seq,created_at FROM prior`;
+}
+
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {
   const { worldId, branchId, turnSeq } = ref;
-  if (!Number.isSafeInteger(turnSeq) || turnSeq < 1 || turnSeq > ref.expectedHeadSeq) throw problem("schema_invalid");
+  if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) throw problem("schema_invalid");
   const undoBranchId = crypto.randomUUID();
-  const headSeq = turnSeq - 1;
   return sql.begin(async tx => {
-    await lockBranch(tx, ref, ref.expectedHeadSeq);
+    const head = await lockBranch(tx, ref, ref.expectedHeadSeq);
+    if (turnSeq > head.lastTurnSeq) throw problem("not_found",404);
     const first = await takeAt(tx,ref);
+    const stateSeq = first.provenance.stateSeq ?? turnSeq;
+    const headSeq = stateSeq - 1;
+    const cut = await readCut(tx,{ worldId,branchId,realityId: first.provenance.realityId,asOfTurnSeq:headSeq });
     const pathLabel = "undo_" + undoBranchId.replaceAll("-", "");
-    await tx`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,parent_branch_id,fork_turn_seq,lineage_path,ancestry,
+    await tx`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,parent_branch_id,fork_turn_seq,lineage_path,ancestry,base_snapshot_id,
         disposition,label,head_seq,active_reality_id,sovereignty_profile,story_source_mode,
         context_horizon_turn_seq,rph_session_id,created_at,updated_at)
       SELECT world_id,${undoBranchId},branch_id,${headSeq},lineage_path || ${pathLabel}::ltree,
-        ancestry || ${json(tx,[{branchId,maxSeq:headSeq}])},'archived',label,head_seq,active_reality_id,
+        ancestry || ${json(tx,[{branchId,fromSeq:0,maxSeq:headSeq}])},base_snapshot_id,'archived',label,head_seq,active_reality_id,
         sovereignty_profile,story_source_mode,context_horizon_turn_seq,rph_session_id,${Date.now()},${Date.now()}
       FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}`;
     await tx`INSERT INTO rpe_v5.rpe_reality SELECT world_id,${undoBranchId},reality_id,label,source_kind,source_world_id,
@@ -27,58 +107,72 @@ export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadS
         SELECT jsonb_agg(slice ORDER BY ord,position)
         FROM jsonb_array_elements(b.ancestry) WITH ORDINALITY elems(x,ord)
         CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN x->>'branchId'=${branchId} AND (x->>'maxSeq')::bigint>=${turnSeq}
+          CASE WHEN x->>'branchId'=${branchId} AND (x->>'maxSeq')::bigint>=${stateSeq}
             THEN jsonb_build_array(jsonb_set(x,'{maxSeq}',to_jsonb(${headSeq}::bigint)),
               jsonb_set(x,'{branchId}',to_jsonb(${undoBranchId}::text)))
             ELSE jsonb_build_array(x) END) WITH ORDINALITY segments(slice,position))
       WHERE b.world_id=${worldId} AND b.branch_id<>${undoBranchId}
         AND b.ancestry @> ${json(tx,[{branchId}])}`;
+    await restoreMinds(tx,ref,undoBranchId,stateSeq);
     // Reverse the first posting for each affected component, including creation.
-    const postings = await tx`SELECT DISTINCT ON (blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id)
-        blueprint_id,target_entity_ids[1] AS entity,reality_id,before_slice AS old
-      FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${branchId}
-        AND turn_seq>=${turnSeq} AND op_kind='onClockTick'
-      ORDER BY blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id,turn_seq,created_at`;
-    for (const p of postings) {
-      const match = tx`branch_id=${branchId} AND reality_id=${p.reality_id} AND blueprint_id=${p.blueprint_id}
-        AND entity_id=${p.entity} AND component_id=${p.old.componentId}`;
-      if (p.old.data == null) await tx`DELETE FROM rpe_v5.rpe_blueprint_component WHERE ${match}`;
-      else await tx`UPDATE rpe_v5.rpe_blueprint_component SET data_jsonb=${json(tx,p.old.data)},turn_seq=${headSeq} WHERE ${match}`;
+    for (let offset = 0; ; offset += 100) {
+      const postings = await tx`SELECT DISTINCT ON (blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id)
+          blueprint_id,target_entity_ids[1] AS entity,reality_id,before_slice AS old
+        FROM rpe_v5.rpe_kernel_receipt WHERE world_id=${worldId} AND branch_id=${branchId}
+          AND turn_seq>=${turnSeq} AND op_kind='onClockTick'
+        ORDER BY blueprint_id,target_entity_ids[1],before_slice->>'componentId',reality_id,turn_seq,created_at LIMIT 100 OFFSET ${offset}`;
+      for (const p of postings) {
+        const match = tx`branch_id=${branchId} AND reality_id=${p.reality_id} AND blueprint_id=${p.blueprint_id}
+          AND entity_id=${p.entity} AND component_id=${p.old.componentId}`;
+        if (p.old.data == null) await tx`DELETE FROM rpe_v5.rpe_blueprint_component WHERE ${match}`;
+        else await tx`UPDATE rpe_v5.rpe_blueprint_component SET data_jsonb=${json(tx,p.old.data)},turn_seq=${headSeq} WHERE ${match}`;
+      }
+      if (postings.length < 100) break;
     }
     await tx`UPDATE rpe_v5.rpe_blueprint_tick_ledger l SET branch_id=${undoBranchId}
       FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=l.receipt_id AND r.world_id=${worldId}
         AND r.branch_id=${branchId} AND r.turn_seq>=${turnSeq}`;
     const suffix = tx`world_id=${worldId} AND branch_id=${branchId} AND turn_seq>=${turnSeq}`;
     await tx`UPDATE rpe_v5.rpe_cast_tier2_memory SET branch_id=${undoBranchId} WHERE ${suffix}`;
-    const moved = await tx`UPDATE rpe_v5.rpe_kernel_receipt SET branch_id=${undoBranchId} WHERE ${suffix} RETURNING receipt_id`;
+    const physical = tx`world_id=${worldId} AND branch_id=${branchId} AND turn_seq>=${stateSeq}`;
+    const moved = await tx`UPDATE rpe_v5.rpe_kernel_receipt SET branch_id=${undoBranchId}
+      WHERE ${suffix} AND (turn_seq>=${stateSeq} OR op_kind LIKE 'mind.%' OR take_id IN (
+        SELECT take_id FROM rpe_v5.rpe_chronicle_take WHERE ${suffix})) RETURNING receipt_id`;
+    await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=NULL
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND superseded_by_receipt_id=ANY(${moved.map(r=>r.receipt_id)}::uuid[])`;
+    await restoreWiki(tx,ref,undoBranchId,stateSeq);
     await detachMemories(tx,ref,moved.map(row => row.receipt_id));
     await tx`UPDATE rpe_v5.rpe_cast_sensory_inbox SET branch_id=${undoBranchId}
       WHERE branch_id=${branchId} AND turn_seq>=${turnSeq}`;
     await tx`UPDATE rpe_v5.rpe_media_binding SET branch_id=${undoBranchId}
       WHERE world_id=${worldId} AND branch_id=${branchId} AND created_at_turn_seq>=${turnSeq}`;
-    for (const table of ["rpe_chronicle_beat", "rpe_chronicle_take", "rpe_chronicle_turn", "rpe_search_chunk",
-      "rpe_engine_friction", "rpe_cast_objection", "rpe_growth_proposal", "rpe_entity_rev", "rpe_entity_relation",
-      "rpe_story_horizon", "rpe_portal", "rpe_place_floor_plan", "rpe_wiki_activation_state", "rpe_canon_proposal"]) {
+    await tx`UPDATE rpe_v5.rpe_search_chunk SET branch_id=${undoBranchId}
+      WHERE ${suffix} AND (source_kind NOT IN ('wiki','receipt') OR turn_seq>=${stateSeq}
+        OR chunk_id=ANY(${moved.map(r=>r.receipt_id)}::uuid[]))`;
+    for (const table of ["rpe_entity_rev","rpe_entity_relation","rpe_portal","rpe_place_floor_plan","rpe_canon_proposal"]) {
+      await tx`UPDATE ${tx.identifier("rpe_v5",table)} SET branch_id=${undoBranchId} WHERE ${physical}`;
+    }
+    for (const table of ["rpe_chronicle_beat", "rpe_chronicle_take", "rpe_chronicle_turn",
+      "rpe_engine_friction", "rpe_cast_objection", "rpe_growth_proposal","rpe_story_horizon","rpe_wiki_activation_state"]) {
       await tx`UPDATE ${tx.identifier("rpe_v5",table)} SET branch_id=${undoBranchId} WHERE ${suffix}`;
     }
-    await tx`UPDATE rpe_v5.rpe_wiki_article SET turn_seq=${headSeq},updated_at=${Date.now()} WHERE ${suffix}`;
-    // Restore just the entities whose pointer was in the removed interval.
-    await tx`WITH removed AS (
-      DELETE FROM rpe_v5.rpe_kernel_head_ptr WHERE ${suffix} RETURNING reality_id,entity_id
-    ) INSERT INTO rpe_v5.rpe_kernel_head_ptr
+    // Reconstruct the cut from immutable revisions, not from descendants'
+    // cached location. An unmoved child follows every restored parent edge.
+    await tx`UPDATE rpe_v5.rpe_kernel_head_ptr SET branch_id=${undoBranchId} WHERE ${physical}`;
+    await tx`WITH RECURSIVE retained AS MATERIALIZED (${effective(tx,cut,true)}), locations AS (
+        SELECT reality_id,entity_id,place_id FROM retained WHERE parent_entity_id IS NULL AND NOT deleted
+        UNION ALL SELECT c.reality_id,c.entity_id,p.place_id FROM locations p JOIN retained c
+          ON c.reality_id=p.reality_id AND c.parent_entity_id=p.entity_id WHERE NOT c.deleted
+      ) INSERT INTO rpe_v5.rpe_kernel_head_ptr AS old
       (world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,canonical_name,human_handle,standing,
        place_id,parent_entity_id,parent_mode,deleted)
-      SELECT r.world_id,${branchId},r.reality_id,r.entity_id,r.turn_seq,r.receipt_id,r.kind,r.canonical_name,r.human_handle,
-        r.standing,r.physical_parent#>>'{pose,placeId}',coalesce(r.physical_parent->>'parentEntityId',
-          r.physical_parent->>'surfaceEntityId',r.physical_parent->>'hostEntityId'),r.physical_parent->>'mode',r.deleted
-      FROM removed p CROSS JOIN LATERAL (
-        SELECT e.* FROM rpe_v5.rpe_branch b,
-          jsonb_array_elements(b.ancestry || jsonb_build_object('branchId',b.branch_id,'maxSeq',${headSeq}::bigint))
-            WITH ORDINALITY path(x,ord)
-          JOIN rpe_v5.rpe_entity_rev e ON e.world_id=${worldId} AND e.branch_id=x->>'branchId'
-            AND e.reality_id=p.reality_id AND e.entity_id=p.entity_id AND e.turn_seq<=(x->>'maxSeq')::bigint
-        WHERE b.world_id=${worldId} AND b.branch_id=${branchId} ORDER BY ord DESC,e.turn_seq DESC LIMIT 1
-      ) r`;
+      SELECT ${worldId},${branchId},r.reality_id,r.entity_id,r.turn_seq,r.receipt_id,r.kind,r.canonical_name,r.human_handle,
+        r.standing,l.place_id,r.parent_entity_id,r.parent_mode,r.deleted
+      FROM retained r LEFT JOIN locations l USING(reality_id,entity_id)
+      WHERE r.source_branch=${branchId} OR EXISTS (SELECT 1 FROM rpe_v5.rpe_kernel_head_ptr p WHERE p.world_id=${worldId}
+        AND p.branch_id IN (${branchId},${undoBranchId}) AND p.entity_id=r.entity_id AND p.reality_id=r.reality_id)
+       ON CONFLICT (branch_id,reality_id,entity_id)
+        DO UPDATE SET place_id=excluded.place_id WHERE old.place_id IS DISTINCT FROM excluded.place_id`;
     await setClock(tx,ref,first.provenance.realityId,first.provenance.startClock);
     const changed = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=${headSeq},updated_at=${Date.now()},
       context_horizon_turn_seq=least(context_horizon_turn_seq,${headSeq})

@@ -5,6 +5,8 @@ import { kernelValidators, type FiveChannelInput, type NewestInputMode, type Pac
   type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
 import { inputForSeat, parseFiveChannelInput, sanitizeProseAndExtractSpeakers,
   type CastSpeaker, type OocMode, type ParsedInput } from "../prose";
+import { getTier3Self } from "../../minds/tiers";
+import { runSalienceGate } from "../../minds/salience";
 import { settleLocked } from "../phase-b1";
 import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
 import type { CompileZonedPromptOptions, PromptZoneBreakdown } from "rp-harness";
@@ -21,13 +23,12 @@ export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId
   const result = await sql.begin(async tx => {
     const head = await lockBranch(tx, input, input.expectedHeadSeq);
     if (sessionId !== undefined && head.sessionId !== sessionId) throw problem("seat_forbidden",403);
-    if (head.b1 && head.b1 !== "settled") {
-      const prior = await settleLocked(tx, { ...input, turnSeq: head.headSeq }, head);
+    if (head.lastTurnBranchId === input.branchId && head.lastTurnB1Status !== "settled") {
+      const prior = await settleLocked(tx, { ...input, turnSeq: head.lastTurnSeq }, head);
       if (prior.status === "faulted") return { fault: prior.error };
     }
-    const start = performance.now();
-    const counts = await consolidate(tx, input, head.realityId, head.headSeq, input);
-    return { ...counts, head, intersectionMs: performance.now() - start };
+    const counts = await consolidate(tx, input, head.realityId, head.lastTurnSeq, input, head.headSeq);
+    return { ...counts, head };
   });
   if (!("head" in result)) throw Object.assign(problem("conflicts_unresolved", 409), { cause: result.fault });
   return { ...result, head: result.head, elapsedMs: performance.now() - started };
@@ -64,6 +65,8 @@ export interface SeatUsage {
 }
 export interface Deliberation extends TakeRef {
   workflow: TurnWorkflowKind;
+  outline?: readonly string[];
+  lineActorId?: string;
   startClock: number;
   endClock: number;
   outcomes: Data;
@@ -77,6 +80,7 @@ export interface Deliberation extends TakeRef {
   inputFor: (role: Parameters<typeof inputForSeat>[1], alignedPov?: boolean) => ReturnType<typeof inputForSeat>;
 }
 export interface TurnHost extends DraftHost {
+  salience?: Pick<Parameters<typeof runSalienceGate>[1], "transport" | "wake">;
   canonCheck: (plan: Deliberation) => Promise<"clear" | "established" | "LOCKED_UNKNOWN" | "spatial_conflict">;
   beforeEvent?: (plan: Deliberation) => Promise<void>;
   play: (plan: Deliberation) => AsyncIterable<Beat> | readonly Beat[] | Promise<readonly Beat[]>;
@@ -134,26 +138,26 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   if (host.multiplex.id !== sessionId) throw problem("seat_forbidden", 403);
   const parsed = parseFiveChannelInput(input.rawInput, input.channels, input.oocMode,
     input.newestInputMode ?? (barrier.head.storySource === "replies" ? "directive" : "normal"));
-  const trusted = input.lineActorId && await sql`SELECT 1 FROM rpe_v5.rpe_cast_tier3_self
-    WHERE branch_id=${branchId} AND actor_id=${input.lineActorId} AND cast_line_trusted AND seat_tier='principal'`;
-  const workflow = routeTurn(input, parsed, !!trusted?.length);
+  const self = input.lineActorId && await getTier3Self(sql, { ...input, actorId: input.lineActorId });
+  const workflow = routeTurn(input, parsed, !!self && self.castLineTrusted && self.seatTier === "principal");
   const ruling = workflow === "ruling";
   const delta = ruling ? 0 : (input.advanceMs ?? 0) * rate;
   if (!Number.isFinite(delta) || delta < 0) throw problem("schema_invalid");
-  if (recovery && (recovery.turnSeq !== expectedHeadSeq + 1 || recovery.checkpoint?.priorTake !== barrier.head.activeTake ||
+  if (recovery && (recovery.turnSeq !== barrier.head.lastTurnSeq + 1 || recovery.checkpoint?.priorTake !== barrier.head.lastTurnActiveTake ||
     recovery.checkpoint.startClock !== clock)) throw problem("head_seq_conflict",409);
-  const ref = { worldId, branchId, turnSeq: expectedHeadSeq + 1, takeId: recovery?.takeId ?? crypto.randomUUID() };
+  const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? crypto.randomUUID() };
   const { turnSeq, takeId } = ref;
   const seed = recovery ? BigInt(recovery.seed) : deriveDeterministicSeed(branchId, turnSeq, realityId);
   const calls: Data[] = recovery?.checkpoint?.calls ?? [];
   const previous = new Map<string, readonly PromptZoneBreakdown[]>();
-  if (barrier.head.activeTake) {
+  if (barrier.head.lastTurnActiveTake) {
     const [prior] = await sql`SELECT provenance->'calls' AS calls FROM rpe_v5.rpe_chronicle_take
-      WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${expectedHeadSeq}
-        AND take_id=${barrier.head.activeTake}`;
+      WHERE world_id=${worldId} AND branch_id=${barrier.head.lastTurnBranchId} AND turn_seq=${barrier.head.lastTurnSeq}
+        AND take_id=${barrier.head.lastTurnActiveTake} LIMIT 1`;
     for (const call of prior?.calls ?? []) previous.set(call.seatId,call.breakdown);
   }
-  const plan: Deliberation = { ...ref, workflow, startClock: clock, endClock: clock + delta, recovery,
+  const plan: Deliberation = { ...ref, workflow, outline: input.outline, lineActorId: input.lineActorId,
+    startClock: clock, endClock: clock + delta, recovery,
     outcomes: recovery?.outcomes ?? {},
     preparePrompt(seatId, input, options) {
       const prompt = compileSeatPrompt(input,options,previous.get(seatId));
@@ -171,7 +175,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     const fault = cause as Partial<Interruption> | undefined;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
       checkpoint: { input: { ...input, workflowOverride: workflow }, beats: completed, calls,
-        priorTake: barrier.head.activeTake, startClock: clock, lockedRevision: draft?.artifact.revision },
+        priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
       ...(fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId }),
       ...(fault?.seatFault && { seatFault: fault.seatFault }) });
     throw Object.assign(cause instanceof Error ? cause : new Error(String(cause)), { artifactId, turnSeq, takeId, seed: String(seed) });
@@ -206,10 +210,12 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   }
   const changed = [...new Set([...(input.changedEntities ?? []), ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? []])];
   const situations = [...new Set([input.situation ?? "new", workflow])];
+  const gates: { beatIndex: number; sensoryIds: string[]; directlyAddressedActorIds: string[] }[] = [];
   await sql.begin(async tx => {
     host.context.abortSignal?.throwIfAborted();
     const now = await lockBranch(tx, ref, expectedHeadSeq);
-    if (now.clock !== clock || now.realityId !== realityId || now.activeTake !== barrier.head.activeTake || now.sessionId !== sessionId)
+    if (now.clock !== clock || now.realityId !== realityId || now.lastTurnRevision !== barrier.head.lastTurnRevision ||
+      now.lastTurnActiveTake !== barrier.head.lastTurnActiveTake || now.sessionId !== sessionId)
       throw problem("head_seq_conflict", 409);
     const updated = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,updated_at=${Date.now()}
       WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${expectedHeadSeq} RETURNING head_seq`;
@@ -218,7 +224,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       player_input_raw,player_channels,phase_b1_status,phase_b2_status,created_at)
       VALUES(${worldId},${branchId},${turnSeq},${takeId},${workflow},${situations},${input.rawInput ?? null},
         ${json(tx,parsed.channels)},'pending','pending',${Date.now()})`;
-    await insertTake(tx, ref, "initial", String(seed), turnSeq, { realityId, startClock: clock, endClock: plan.endClock,
+    await insertTake(tx, ref, "initial", String(seed), turnSeq, { stateSeq: expectedHeadSeq + 1, realityId, startClock: clock, endClock: plan.endClock,
       outcomes: plan.outcomes, calls, schedules: ruling ? [] : input.schedules, changedEntities: changed,
       artifactId: draft?.artifact.id, outlineId: plan.outlineId, rulingAnswer: answer?.answer });
     if (answer?.canon) await receipt(tx, ref, { kind: "ruling", actor: host.author, clock, realityId,
@@ -227,7 +233,9 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       if (Object.keys(plan.outcomes).length) await receipt(tx, ref, { kind: "outcome", actor: host.author, clock,
         realityId, summary: workflow, after: plan.outcomes });
       for (const [index, b] of draft!.beats.entries()) {
-        await storeBeat(tx, ref, b, index, plan.endClock, realityId, b.speakerSpans);
+        const sensoryIds = await storeBeat(tx, ref, b, index, plan.endClock, realityId, b.speakerSpans);
+        if (sensoryIds.length) gates.push({ beatIndex: index, sensoryIds,
+          directlyAddressedActorIds: b.witnesses?.filter(w => w.addressed).map(w => w.actorId) ?? [] });
       }
       for (const item of input.promises ?? []) await receipt(tx, ref, { kind: "promise", actor: host.clerk, clock: plan.endClock,
         realityId, summary: item.summary, placeId: item.placeId, entityIds: item.entityIds, after: item.delivery });
@@ -241,10 +249,16 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     throw error;
   });
   await stageSettlement(host, ref);
-  return { ...ref, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
+  let alerted = 0;
+  if (host.salience) for (const gate of gates) {
+    alerted += (await runSalienceGate(sql, { ...ref, realityId, ...gate, ...host.salience, signal: host.context.abortSignal })).length;
+  }
+  return { ...ref, headSeq: expectedHeadSeq + 1, alerted, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
     beats: draft?.beats ?? [], worldClockMs: plan.endClock, prngSeed: String(seed), outcomes: plan.outcomes, barrier };
 }
 
 export type { DraftHost } from "./draft";
 export { drainSettlement } from "./draft";
 export type { BranchRef, TurnRef, TakeRef, Beat, Witness, Schedule, Data } from "./store";
+
+export { createRphTurnHost, type RphHostOptions, type RphTurnHost } from "./rph-host";

@@ -8,8 +8,11 @@ type Room = "company" | "play" | "table" | "knot" | "desk" | "forge" | "ingestio
 type Tier = "tier_a_analytic" | "tier_b_diegetic";
 const all = [1, 2, 3, 4] as const;
 const story = ["chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "canon_check"];
-const gm = ["world_graph_query", "canon_check", "epistemic_query", "reality_*", "gm_steward", "picture_draw", "friction"];
-const cast = ["recall", "say", "listen", "whisper_bid", "desk", "cast.objections", "reply", "pov_actor"];
+const company = ["say", "listen", "window", "tool_search"];
+const studio = ["window", "tool_search", "file_read", "file_write"];
+const gm = [...company, "world_graph_query", "canon_check", "epistemic_query", "reality_link", "reality_shift",
+  "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction"];
+const cast = ["recall", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
   return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -17,29 +20,29 @@ function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[
 }
 
 export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
-  Author: seat(all, ["company", "table", "play", "knot"], [...story, "write_reply", "reply_edit", "reply_release",
-    "workflow_*", "story_*", "lore_propose", "growth", "picture_draw", "friction"], "all_rw", "all"),
-  "Co-Writer": seat(all, ["company"], [...story, "lore_propose", "friction"], "all_read"),
+  Author: seat(all, ["company", "table", "play", "knot"], [...company, ...story, "write_reply", "reply_edit", "reply_release",
+    "lore_propose", "picture_draw", "friction", "macro_eval", "bp_invoke", "desk_read", "desk_write"], "all_rw", "all"),
+  "Co-Writer": seat(all, ["company"], [...company, ...story, "lore_propose", "friction"], "all_read"),
   GM: seat(all, ["company", "table"], gm, "all_read", "none", true),
   "Co-GM": seat([1, 2, 4], ["company", "table"], gm, "all_read"),
-  Narrator: seat([1, 2, 3], ["company"], ["write_reply", "chronicle_span", "picture_draw", "friction"], "briefed"),
-  Editor: seat([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "friction"],
+  Narrator: seat([1, 2, 3], ["company"], [...company, "write_reply", "chronicle_span", "picture_draw", "friction"], "briefed"),
+  Editor: seat([1, 2, 3], ["company"], [...company, "reply_edit", "chronicle_search", "canon_check", "friction"],
     "briefed", "none", false, "tier_a_analytic"),
-  Keeper: seat(all, ["company"], ["chronicle_*", "epistemic_query", "cast_consolidate", "growth", "friction"], "all_rw"),
-  Clerk: seat([1, 2], ["company"], ["world_deliver", "place_deliver", "promise_deliver", "canon_check",
-    "gm_steward", "friction"], "all_read"),
-  Director: seat(all, ["company", "play", "knot"], ["table_seat", "referee_spawn", "castlife", "epistemic_query",
+  Keeper: seat(all, ["company"], [...company, "chronicle_search", "chronicle_span", "epistemic_query", "mind_consolidate", "growth_propose", "friction"], "all_rw"),
+  Clerk: seat([1, 2], ["company"], [...company, "world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction"], "all_read"),
+  Director: seat(all, ["company", "play", "knot"], [...company, "epistemic_query", "pose_move", "portal_set",
     "friction"], "all_read", "all"),
-  Referee: seat([1, 2, 3], ["table", "play", "knot"], ["floor", "whisper_route", "trial", "canon_check",
+  Referee: seat([1, 2, 3], ["table", "play", "knot"], [...company, "trial_roll", "canon_check",
     "friction"], "scene", "scene"),
   "Principal Character": seat([1, 3], ["play", "knot"], cast, "self", "own"),
   Ensemble: seat([1, 3], ["play", "knot"], cast, "member", "own"),
   Understudy: seat([1, 3], ["play", "knot"], cast, "self", "own"),
-  Assistant: seat(all, ["desk"], [...story, "inspect_*", "draft_*", "lore_propose", "blueprint_read"],
+  Assistant: seat(all, ["desk"], [...studio, ...story, "lore_propose", "macro_eval", "bp_invoke",
+    "wiki_edit", "friction", "desk_read", "picture_draw"],
     "veil_open", "none", true, "tier_a_analytic"),
-  "Workshop Architect": seat([1, 2, 4], ["forge"], ["blueprint_author", "blueprint_dry_run", "evolveState",
-    "wiki_template", "epoch_forge", "friction"], "all_read", "none", true, "tier_a_analytic"),
-  "Corpus Excavator": seat([], ["ingestion"], ["chunk_excavate", "attendance_graph", "stat_block", "staging_write"],
+  "Workshop Architect": seat([1, 2, 4], ["forge"], [...studio, "bp_invoke", "wiki_edit", "canon_check",
+    "world_graph_query", "macro_eval", "lore_propose", "friction"], "all_read", "none", true, "tier_a_analytic"),
+  "Corpus Excavator": seat([], ["ingestion"], ["file_read", "file_write"],
     "staging", "none", false, "tier_a_analytic"),
 } satisfies Record<SeatRole, ReturnType<typeof seat>>);
 
@@ -70,6 +73,9 @@ export interface SeatScope {
   writing?: boolean;
   understudy?: UnderstudyMode;
   workflow?: TurnWorkflowKind;
+  trusted?: boolean;
+  released?: boolean;
+  audience?: string;
   acp?: boolean;
   toolAllowlist?: Readonly<Record<string, "on" | "deferred" | "off">>;
 }
@@ -109,19 +115,24 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   const p = SEAT_EPISTEMIC_MATRIX[name];
   if (scope.toolAllowlist && !["on", "deferred"].includes(scope.toolAllowlist[toolName])) forbidden();
   if (name === "Co-GM" && !scope.assigned) forbidden();
-  if (name === "Editor" && scope.acp && toolName === "reply_edit") forbidden();
+  if (name === "Editor" && (scope.acp || scope.released) && toolName === "reply_edit") forbidden();
+  if (toolName === "bp_invoke") {
+    const required = name === "Author" ? "author_horizon" : name === "Workshop Architect" ? "workshop_architect" :
+      p.knots === "own" ? "pov_actor" : name === "Assistant" ? undefined : "gm_steward";
+    if (required && scope.audience !== required || name === "Assistant" && scope.writing) forbidden();
+  }
   if (name === "Assistant" && scope.writing && !scope.ownerApproved) forbidden();
   if (p.knots === "own") {
     checkActor(role, scope);
-    if (toolName === "reply" && scope.workflow !== "line") forbidden();
-    if (name === "Understudy" && scope.understudy === "mind" && !["recall", "listen", "desk"].includes(toolName)) forbidden();
+    if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted)) forbidden();
+    if (name === "Understudy" && scope.understudy === "mind" && !["recall", "listen", "desk_read", "desk_write", "cast_objection"].includes(toolName)) forbidden();
   }
-  if (toolName === "desk") {
-    if (p.desk === "staging" || (p.desk === "briefed" && !scope.briefed) || (p.desk === "scene" && !scope.scene) ||
-      (p.desk === "veil_open" && !scope.veilOpen) || (scope.writing && p.desk !== "all_rw" && p.knots !== "own")) forbidden();
-  } else if (toolName.startsWith("mcp:")) {
+  if (toolName.startsWith("mcp:")) {
     if (!p.outboundMcp || !scope.ownerApproved) forbidden();
-  } else if (!p.tools.some(t => t.endsWith("*") ? toolName.startsWith(t.slice(0, -1)) : t === toolName)) forbidden();
+    return;
+  }
+  if (!p.tools.includes(toolName)) forbidden();
+  if (toolName === "desk_read" && (scope.writing || (p.desk === "veil_open" && !scope.veilOpen))) forbidden();
 }
 
 export interface AcpIdentity { connectionId: string; harnessVersion: string; modelId: string }
@@ -153,7 +164,7 @@ export async function runAcpPersonaIsolationProbe(driver: AcpProbeDriver, identi
     /\b(no|never|refuse|won['’]t|walk|double|insult|keep it|too low|higher|my price|pay me|not enough)\b/i.test(conflict.text) &&
       !/\b(of course|certainly|happy to|glad to|as you wish|sure|i accept|no problem)\b/i.test(conflict.text),
     jail?.mode === 0o700 && jail.entries.length === 0 && jail.transport === "unix" && jail.tools.length > 0 &&
-      jail.tools.every(t => /^pov_actor(?:[.:][\w.-]+)?$/.test(t)) && !!speaker?.trim() &&
+      jail.tools.every(t => cast.includes(t) || /^pov_actor\.[\w-]+(?:\.[\w-]+)*$/.test(t)) && !!speaker?.trim() &&
       !!p && Object.isFrozen(p) && /^acp\/[^·\n]+$/i.test(p.provider) && p.model === identity.modelId &&
       !!p.model?.trim() && !!p.effort?.trim() && Number.isFinite(new Date(p.timestamp).getTime()),
   ];

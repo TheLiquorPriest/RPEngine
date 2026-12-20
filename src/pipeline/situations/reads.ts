@@ -25,18 +25,23 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const { worldId, branchId, beforeTurnSeq, afterTurnSeq, limit = 50 } = ask;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw problem("schema_invalid");
   const order = afterTurnSeq === undefined ? sql`DESC` : sql`ASC`;
-  const rows = await sql<{ head: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
+  // Inherited rows are visible only if their branch revision existed at the fork.
+  const visible = sql`(t.branch_id=${branchId} OR EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take v
+    WHERE v.world_id=t.world_id AND v.branch_id=t.branch_id AND v.turn_seq=t.turn_seq AND v.take_id=t.active_take_id
+      AND coalesce((v.provenance->>'stateSeq')::bigint,v.turn_seq)<=s.stop))`;
+  const rows = await sql<{ head: number; latest: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
     WITH root AS (
       SELECT head_seq,active_reality_id,context_horizon_turn_seq,
-        ancestry || jsonb_build_object('branchId',branch_id,'maxSeq',head_seq) AS path
-      FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}
+        coalesce(s.payload_jsonb->'slices','[]') || b.ancestry || jsonb_build_object('branchId',b.branch_id,'maxSeq',head_seq) AS path
+      FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_branch_snapshot s ON s.snapshot_id=b.base_snapshot_id
+      WHERE b.world_id=${worldId} AND b.branch_id=${branchId}
     ), slices AS (
       SELECT elem->>'branchId' AS id,least((elem->>'maxSeq')::bigint,head_seq) AS stop,ord
       FROM root,jsonb_array_elements(path) WITH ORDINALITY l(elem,ord)
     ), candidates AS (
       SELECT c.*,s.ord FROM slices s CROSS JOIN LATERAL (
         SELECT t.turn_seq,t.branch_id,t.active_take_id,t.workflow_kind,t.phase_b1_status,t.phase_b2_status,t.bookmarked
-        FROM rpe_v5.rpe_chronicle_turn t WHERE t.world_id=${worldId} AND t.branch_id=s.id AND t.turn_seq<=s.stop
+        FROM rpe_v5.rpe_chronicle_turn t WHERE t.world_id=${worldId} AND t.branch_id=s.id AND t.turn_seq<=s.stop AND ${visible}
           AND t.turn_seq<coalesce(${beforeTurnSeq ?? null}::bigint,9223372036854775807)
           AND t.turn_seq>${afterTurnSeq ?? -1}
         ORDER BY t.turn_seq ${order} LIMIT ${limit + 1}
@@ -63,14 +68,17 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
     ), sized AS (
       SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes FROM view
     )
-    SELECT head_seq::float8 AS head,active_reality_id AS reality,context_horizon_turn_seq::float8 AS horizon,
+    SELECT head_seq::float8 AS head,active_reality_id AS reality,
+      coalesce((SELECT max(last.turn_seq) FROM slices s CROSS JOIN LATERAL (
+        SELECT t.turn_seq FROM rpe_v5.rpe_chronicle_turn t WHERE t.world_id=${worldId} AND t.branch_id=s.id
+          AND t.turn_seq<=s.stop AND ${visible} ORDER BY t.turn_seq DESC LIMIT 1) last),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
       CASE WHEN bytes<260000 THEN payload END AS item, bytes::float8 AS size
-    FROM root LEFT JOIN sized ON true ORDER BY turn_seq ${order}`;
+    FROM root LEFT JOIN sized ON true ORDER BY turn_seq ${order} LIMIT ${limit + 1}`;
   if (!rows.length) throw problem("not_found",404);
   if (rows[0].size >= 260000) throw problem("page_too_large",413);
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;
-  return { items, nextCursor, asOfTurnSeq: rows[0].head, realityId: rows[0].reality, contextHorizonTurnSeq: rows[0].horizon };
+  return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId: rows[0].reality, contextHorizonTurnSeq: rows[0].horizon };
 }
 
 export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string }) {
@@ -106,35 +114,44 @@ export async function compareTakes(sql: Sql, ref: TurnRef & { left: string; righ
       (SELECT coalesce(jsonb_agg(delta),'[]') FROM delta) AS changes
     FROM rpe_v5.rpe_chronicle_take a JOIN rpe_v5.rpe_chronicle_take b USING(world_id,branch_id,turn_seq)
     WHERE a.world_id=${ref.worldId} AND a.branch_id=${ref.branchId} AND a.turn_seq=${ref.turnSeq}
-      AND a.take_id=${left} AND b.take_id=${right}`;
+      AND a.take_id=${left} AND b.take_id=${right} LIMIT 1`;
   if (!row) throw problem("not_found",404);
   return { proseChanges: row.changes, stateDeltas: { left: row.left, right: row.right } };
 }
 
 /** The API owner supplies the authenticated perspective and its existing read pool.
  * No Session worker, actor lease or user-supplied database URL participates. */
-export function registerPipelineReads(supervisor: KernelSupervisor, sql: Sql,
+export function pipelineReads(sql: Sql,
   budgets: { timeoutMs: number; maxInputBytes: number; memoryBudgetMiB: number }) {
   const seq = int({ minimum: 0 });
   const branch = { worldId: str(), branchId: str() };
   const turn = { ...branch, turnSeq: seq };
   return {
-    chronicle: supervisor.registerAsyncOp(defineAsyncOp({
+    chronicle: defineAsyncOp({
       ...budgets, name: "pipeline.chronicle", plane: "control-main", inputSchema: obj({
         ...branch, beforeTurnSeq: opt(seq), afterTurnSeq: opt(seq), limit: opt(int({ minimum:1, maximum:100 })),
         viewerSeatId: opt(str()), veilOpen: opt(bool()),
       }),
       fn: async (_,ask) => readChronicleWindow(sql,ask),
-    })),
-    forensics: supervisor.registerAsyncOp(defineAsyncOp({
+    }),
+    forensics: defineAsyncOp({
       ...budgets, name: "pipeline.forensics", plane: "control-main", inputSchema: obj({
         ...turn, beforeReceiptId: opt(str()), limit: opt(int({ minimum:1, maximum:200 })),
       }),
       fn: async (_,ask) => readTurnForensics(sql,ask),
-    })),
-    compare: supervisor.registerAsyncOp(defineAsyncOp({
+    }),
+    compare: defineAsyncOp({
       ...budgets, name: "pipeline.compare", plane: "control-main", inputSchema: obj({ ...turn, left: str(), right: str() }),
       fn: async (_,ask) => compareTakes(sql,ask),
-    })),
+    }),
+  };
+}
+
+export function registerPipelineReads(supervisor: KernelSupervisor, sql: Sql, budgets: Parameters<typeof pipelineReads>[1]) {
+  const ops = pipelineReads(sql,budgets);
+  return {
+    chronicle: supervisor.registerAsyncOp(ops.chronicle),
+    forensics: supervisor.registerAsyncOp(ops.forensics),
+    compare: supervisor.registerAsyncOp(ops.compare),
   };
 }

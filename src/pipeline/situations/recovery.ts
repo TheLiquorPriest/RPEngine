@@ -3,7 +3,7 @@ import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { withoutAbortSignal } from "@earendil-works/chord/context";
 import { muxFamily, MuxArtifactDocFamily, MuxArtifactPartDocFamily, MuxSeatsDocToken, reportSeatFault, updateSeatStatus,
   type SeatFaultRecord } from "pi-multiplex";
-import { onSession, type DraftHost, type DraftBeat } from "../phase-a/draft";
+import { artifactWriter, onSession, type DraftHost, type DraftBeat } from "../phase-a/draft";
 import type { TurnInput } from "../phase-a";
 import { problem, type Data } from "../phase-a/store";
 
@@ -18,8 +18,33 @@ export interface Interruption {
   checkpoint?: { input: TurnInput; beats: DraftBeat[]; priorTake: string | null; startClock: number;
     calls: Data[]; lockedRevision?: number };
 }
+type Journal = ReturnType<typeof Interruptions.parse>;
+
+// Remote sessions have a single writer. Use the same Pi revision fence for
+// both the saved checkpoint and admission of a recovery attempt.
+async function journal(host: DraftHost, artifactId: string) {
+  const id = "interruption-" + artifactId;
+  const current = await host.rph!.client.readArtifact({ id });
+  const write = artifactWriter(host,id,current?.revision);
+  return {
+    saved: current?.text ? Interruptions.parse(JSON.parse(current.text)) : undefined,
+    async save(value: Journal) {
+      if (!current) await write({ action:"create",kind:"Interruption",membrane:{ allowSeats:[host.author] } });
+      await write({ action:"upsertPart",authorSeatId:host.author,partId:"checkpoint",content:JSON.stringify(value) });
+    },
+  };
+}
+
 export async function recordInterruptedTurn(host: DraftHost, input: Interruption) {
   const { seatFault, outcomes, checkpoint, ...ref } = input;
+  if (host.rph) {
+    const { saved,save } = await journal(host,ref.artifactId);
+    if (saved && saved.takeId !== input.takeId) throw problem("head_seq_conflict",409);
+    if (seatFault) await host.rph.client.reportSeatFault(seatFault);
+    await save({ autoMends:0, running:false, completed:false, ...saved, ...ref, outcomes: JSON.stringify(outcomes),
+      ...(checkpoint && { checkpoint:JSON.stringify(checkpoint) }), ...(seatFault && { seatId:seatFault.seatId }) });
+    return;
+  }
   await onSession({ ...host,context: withoutAbortSignal(host.context) }, async tx => {
     if (seatFault) await reportSeatFault(tx,seatFault);
     const current = await tx.doc(Interruptions,ref.artifactId,{ ...ref, outcomes: JSON.stringify(outcomes),
@@ -52,7 +77,8 @@ export async function recoverTurn<T>(host: DraftHost, ask: RecoveryRequest, resu
   const { artifactId, action, replacementConnectionId, seatId, modelId } = ask;
   if (!["retry_beat","continue_from_here","switch_model_retry","auto_mend","fallback_connection_retry",
     "retry_seat","swap_seat_connection"].includes(action)) throw problem("schema_invalid");
-  const saved = await host.session.snapshot(Interruptions, artifactId, host.context);
+  const remote = host.rph && await journal(host,artifactId);
+  const saved = remote ? remote.saved : await host.session.snapshot(Interruptions, artifactId, host.context);
   if (!saved) throw problem("not_found",404);
   const seatRetry = action === "retry_seat" || action === "swap_seat_connection";
   if (seatRetry && (!seatId || saved.seatId !== seatId)) throw problem("seat_forbidden",403);
@@ -70,7 +96,16 @@ export async function recoverTurn<T>(host: DraftHost, ask: RecoveryRequest, resu
       throw problem("head_seq_conflict",409);
     completedParts.push({ partName, prose: part.content, revision: part.revision, authorSeatId: part.authorSeatId });
   }
-  const { autoMends, fault } = await onSession(host, async tx => {
+  async function admitRemote(doc: Journal) {
+    if (doc.completed || doc.running) throw problem("head_seq_conflict",409);
+    if (action === "auto_mend" && (!ask.autoMendOnFault || doc.autoMends >= 2)) throw problem("auto_mend_unavailable",409);
+    const fault = seatRetry ? (await host.session.snapshot(MuxSeatsDocToken,"roster",host.context))?.seats[seatId!]?.lastFault : undefined;
+    if (seatRetry && !fault) throw problem("head_seq_conflict",409);
+    const autoMends = doc.autoMends + Number(action === "auto_mend");
+    await remote!.save({ ...doc,autoMends,running:true });
+    return { autoMends,fault };
+  }
+  const { autoMends, fault } = remote ? await admitRemote(remote.saved!) : await onSession(host, async tx => {
     const doc = await tx.doc(Interruptions,artifactId,null);
     if (doc.completed || doc.running) throw problem("head_seq_conflict",409);
     if (action === "auto_mend") {
@@ -87,6 +122,7 @@ export async function recoverTurn<T>(host: DraftHost, ask: RecoveryRequest, resu
   });
   let completed = false;
   try {
+    if (host.rph && fault) await host.rph.client.retrySeat({ seatId:seatId! });
     const result = await resume({ ...saved, checkpoint, outcomes: JSON.parse(saved.outcomes), artifactId, action,
       completedParts, nextBeat: completedParts.length, attempt: { autoMends,
         ...(seatRetry && { seatId }), ...(action === "switch_model_retry" && { modelId }),
@@ -95,7 +131,11 @@ export async function recoverTurn<T>(host: DraftHost, ask: RecoveryRequest, resu
     completed = true;
     return result;
   } finally {
-    await onSession({ ...host,context: withoutAbortSignal(host.context) }, async tx => {
+    if (host.rph) {
+      const latest = await journal(host,artifactId);
+      if (!completed && fault) await host.rph.client.reportSeatFault(fault);
+      await latest.save({ ...latest.saved!, running:false, completed });
+    } else await onSession({ ...host,context: withoutAbortSignal(host.context) }, async tx => {
       const doc = await tx.doc(Interruptions,artifactId,null);
       if (!completed && fault) {
         const seat = (await tx.doc(MuxSeatsDocToken,"roster",null)).seats[fault.seatId];
