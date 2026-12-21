@@ -2,6 +2,34 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.5.00 "Esmeralda" (alpha), 21 Dec 2026
+
+Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.5.00` upgrades your database to schema `v51`. RPE automatically creates and verifies a pre-upgrade `.rpe-backup` archive before running the isolated offline Legacy Compiler ahead of startup health checks, leaving any legacy `rpe.db` and `lumiverse.db` files untouched. Rolling back across a schema boundary requires restoring the matching pre-upgrade backup.
+
+### Added
+
+- **4-Pillar Studio Shell, World Systems Rail & Federated `Cmd+K` Omnibar:** Reorganized RPE Studio around four primary workspaces (**Play**, **World**, **Stage**, and **Workshop**) with a persistent **World** rail (**Atlas & Maps**, **Belongings**, **Cast**, **Story**, **Wiki**, and mounted **World Systems**), a `440px` mobile PWA bottom bar with drawer navigation, `SheetStack` drill-down with top-layer `Undo` receipts, a seat-scoped root **Assistant**, and a federated `Cmd+K` Omnibar that respects Veil and time-travel cuts.
+- **Blueprint Engine v2 & 12-Pack Composable Suite:** Replaced single-blob pack components with indexed, tombstone-retaining copy-on-write Blueprint tables, async QuickJS host cursors, fault-isolated `extendsWorkspace` panels, and the **ViewSpec v2** renderer (6 archetypes including **Constellation** graphs, **Matrix** alignment grids, **Board** kanbans, **Spatial** hex/route/metric maps, and `EntityQueryPicker`), shipping twelve composable packs (splitting **Money & Property** into `economy-core` plus optional `economy-modern-banking`).
+- **Four-Tier Living World Wiki, Rank-#0 Continuity Retcon Fence & Pure Native Canon:** Split Wiki knowledge into **Objective Truth**, **Behind the Curtain**, **Shared & Faction Belief** (with partial-order regional/faction resolution), and **Meta Secrets** with spoiler-safe `publicTitle` handles; added the 6-path **Continuity Retcon** fence and `$0` Retcon Sweep so corrected facts never resurrect from older turns or search chunks; and introduced pure native canon activation alongside a 3-Bucket Bind Wizard for migrated World Books.
+- **Unified Zoned Turn Coordinator, Multiplayer VTT Staging & Private Thoughts:** Replaced the legacy turn stub with a dot-prefixed `z0..z3` KV-cache-preserving Turn Coordinator, `[[thought:seatId]]` private inner thoughts stripped before bystander receipts or digests, **VTT Table Turn** (`Free Form`, `Turn Order`, and `Simultaneous Collect`) with per-beat visibility membranes, **Book Showrun** (`0-PC`) focalizer direction, and **3-Layer Turn Forensics** with per-seat canon traces.
+- **Unified Four-Layer Guidance & `Imported Reference` Archive:** Consolidated prompts, rules, skills, and profiles into one PostgreSQL-backed four-layer guidance store with fail-closed membrane stripping (`WORLD.md` `<!-- gm-only -->` and separate **Table Pact** vs. **Showrunner Notes**), live invalidation, **Prompt Cache Layers** inspection, `Narrator`-scoped **Closing Craft Reminders**, and an archived **Imported Reference** library for legacy Presets, Loom, and Lumia items.
+- **Two-Layer Character Minds, Lazy Perceived Belongings & `$0` Causal Impact Triage:** Upgraded Cast Minds to dual-clock **Episode** (six provenance modes including `[DREAMED — NOT WITNESSED]`) and multi-facet **Belief** records with `$0` 4-bucket **Strike / Edit Source Memory** triage, lazy `presumed_still_there` Belongings (so unseen theft stays hidden under Veil DOWN until discovery), Tier-0 **Collectives** with `holds_office_in` authority grants, and **Scenario / World Card** imports without dummy `"Narrator"` people.
+- **Hardened Ed25519 Self-Updater, `rpe-monitor` Recovery Shell & Isolated Offline Legacy Compiler:** Added offline Ed25519-signed release manifests with monotonic `releaseSeq` anti-rollback, cross-schema rollback guards paired with pre-upgrade `.rpe-backup` archives, `argv[]` restart-command consent fingerprints, an always-reachable zero-database `rpe-monitor` emergency recovery shell, and an isolated offline **Legacy Compiler** (`<= 512 MiB` peak RSS) with clickable Upgrade Wayfinding and 1-click bulk World Book tier triage.
+
+### Changed
+
+- **Dual-Clock Copy-on-Write Storage (`schemaVersion: 51`):** Separated world-mutation `state_seq` from settled chronicle `literary_turn_seq` across every branch-scoped table, dropped all nine superseded `v50` tables, and tightened keyset pagination envelopes across all directory and list endpoints.
+- **Calibrated Acoustics & Cross-Room Veil DOWN Perception:** Enforced `>= 38 dB` muffled-speech thresholds, `ear_to_door` `-14 dB` posture adjustments, room-local coordinate isolation across portals, and strict `Veil DOWN` occupancy and acoustic firewalls behind closed or locked doors.
+- **Hardened Connected Local App (`agy acp`) & `re2-wasm` Display Styles:** Enforced catalog allowlists, stateless full-zone window delivery, `SeatFaultSignal` barrier wakeups on disconnect, and linear-time `re2-wasm` Display Style rules with `maxOutputBytes` caps and auto-retirement of legacy tag-strippers.
+
+### Mended
+
+- Closed cross-room `Veil DOWN` occupancy, sonar, and off-stage mind leaks behind opaque locked portals and across separate room floor-plan frames.
+- Preserved flat `<dataDir>/app/current/rpe.js` boot compatibility symlinks across upgrades, deferred `app/known-good` promotion until healthy, and hardened PostgreSQL PID and socket liveness checks on Linux containers.
+- Fixed Blueprint Forge live workspace previews, Companion HUD quest journal rendering, Turn Forensics humanized change summaries, Constellation initial viewport clipping, and `440px` mobile composer wrapping.
+
 ## 4.1.1.4.02 "Drogo" (alpha), 20 Dec 2026
 
 Paired with RPH `2.1.1.13.00` "Tighfield" and `pi-multiplex` `1.0.0`.

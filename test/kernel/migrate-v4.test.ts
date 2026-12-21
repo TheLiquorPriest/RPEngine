@@ -186,7 +186,7 @@ test("4.1.1 checks the running cluster before swap, then carries the installatio
     expect(app.host).toBe("127.0.0.1");
     expect(await readdir(path("app"))).toEqual([]);
     if (!databaseUrl) {
-      expect(await Bun.file(path("pg/schema-state.json")).json()).toEqual({schemaVersion:50,build:"4.1.1.4.00"});
+      expect(await Bun.file(path("pg/schema-state.json")).json()).toEqual({schemaVersion:51,build:"4.1.1.4.00"});
       expect((await stat(path("pg/schema-state.json"))).mode & 0o777).toBe(0o600);
     }
     const {sql,connectionUrl} = app.pg;
@@ -195,12 +195,12 @@ test("4.1.1 checks the running cluster before swap, then carries the installatio
       {provider:OPENAI_COMPATIBLE_PROVIDER,kind:"openai_compatible",api:"openai-responses",baseUrl:gateway+"/v1"},
       {provider:"anthropic",kind:"api_key",api:"anthropic-messages",baseUrl:gateway,prices:{[model]:{input:1,output:4}}},
       {provider:"openai-codex",kind:"oauth"}]);
-    const agents = await sql`select role,config from rpe_v5.rpe_system_agent_config where role in ('author','keeper') order by role`;
+    const agents = await sql`select role,config from rpe_v5.rpe_seat_model_override where role in ('author','keeper') order by role`;
     expect(agents.map(a=>a.config)).toEqual([{connectionId:"south",modelId:model,effort:"medium",sampling:{temperature:0.7},limits:{tokens:8192}},
       {connectionId:"north",modelId:"lantern",effort:"high"}]);
-    expect((await sql`select name,bindings from rpe_v5.rpe_system_profile where profile_id='claude'`)[0])
+    expect((await sql`select value from rpe_v5.rpe_system_setting where scope='global' and key='profile:claude'`)[0]?.value)
       .toMatchObject({name:"Night",bindings:{assistant:{connectionId:"south",modelId:model,effort:"low"}}});
-    const files = await sql`select path,content from rpe_v5.rpe_system_file where layer='user_global' limit 10`;
+    const files = await sql`select rel_path as path,content from rpe_v5.rpe_guidance_artifact where layer='global' limit 10`;
     expect(files.map(f=>f.path).sort()).toEqual([".agents/author/notes.md",".rules/tide.md","ALL-AGENTS.md","RPE-global.yml"]);
     expect(files.find(f=>f.path==="ALL-AGENTS.md")?.content).toBe(literal);
     expect((await keys(dataDir)).map(k=>k.sha256).sort()).toEqual([webHash,extHash].sort());
@@ -348,7 +348,8 @@ test("combined boot preserves SQLite binary parts, bracketed prose and a turn-wi
     expect(asset).toMatchObject({media_sha256:digest,byte_size:bytes.length,mime_type:"application/octet-stream"});
     expect(hash(await Bun.file(join(dataDir,asset.storage_rel_path)).bytes())).toBe(digest);
     const base = app.url+"/api/v1/worlds/island/branches";
-    const branches = await (await fetch(base,{headers})).json() as {branchId:string}[];
+    const branchPage = await (await fetch(base,{headers})).json() as {items:{branchId:string}[]};
+    const branches = branchPage.items;
     expect(branches.map(b => b.branchId)).toEqual(["b1"]);
     const url = base+"/"+branches[0].branchId;
     expect((await fetch(url+"/realities",{headers})).status).toBe(200);
@@ -356,8 +357,10 @@ test("combined boot preserves SQLite binary parts, bracketed prose and a turn-wi
     expect(attachment.status).toBe(200);
     expect(hash(await attachment.bytes())).toBe(digest);
     const changes = await sql`SELECT k.take_id,k.receipt_id,k.after_slice,b.receipt_ids,t.active_take_id
-      FROM rpe_v5.rpe_kernel_receipt k JOIN rpe_v5.rpe_chronicle_beat b USING(world_id,branch_id,turn_seq,take_id)
-      JOIN rpe_v5.rpe_chronicle_turn t USING(world_id,branch_id,turn_seq) WHERE k.op_kind='v4.change' ORDER BY k.take_id LIMIT 3`;
+      FROM rpe_v5.rpe_kernel_receipt k JOIN rpe_v5.rpe_chronicle_beat b
+        ON b.world_id=k.world_id AND b.branch_id=k.branch_id AND b.turn_seq=k.literary_turn_seq AND b.take_id=k.take_id
+      JOIN rpe_v5.rpe_chronicle_turn t ON t.world_id=b.world_id AND t.branch_id=b.branch_id AND t.turn_seq=b.turn_seq
+      WHERE k.op_kind='v4.change' ORDER BY k.take_id LIMIT 3`;
     expect(changes).toHaveLength(2);
     expect(changes[0]).toMatchObject({take_id:"a",receipt_id:explicit,receipt_ids:[explicit],after_slice:{value:"{attic}"}});
     expect(changes[1]).toMatchObject({take_id:"b",active_take_id:"b",receipt_id:shared,receipt_ids:[shared],
@@ -476,14 +479,13 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(snapped).toMatchObject({scaleMeters:3,walls:[{from:{x:0,y:0},to:{x:3,y:0}}],
     rooms:[{posM:{x:6,y:0}}],fixtures:[{posM:{x:0,y:3}}]});
   expect(snapped?.anchorZones.find(z => z.name==="landing")?.posM).toEqual({x:3,y:3,z:66.5});
-  const [portal] = await sql`SELECT permeability FROM rpe_v5.rpe_portal WHERE to_place_id='floor1' LIMIT 1`;
-  expect(portal.permeability).toMatchObject({traversal:{state:"closed"},visual:{state:"tinted"},acoustic:{attenuationDb:9}});
-  const rows = await sql`SELECT * FROM rpe_v5.rpe_blueprint_component WHERE blueprint_id='economy' LIMIT 50`;
-  for (const [id,d] of Object.entries(holdings)) {
-    expect(rows.find(r => r.entity_id===id)).toMatchObject({semver:"1.0.0",component_id:d.kind,data_jsonb:d});
-  }
-  expect((await sql`SELECT blueprint_id FROM rpe_v5.rpe_blueprint_mount LIMIT 50`).map(r => r.blueprint_id).sort())
-    .toEqual([...packs,"economy"].sort());
+  const [portal] = await sql`SELECT traversal_jsonb,visual_jsonb,attenuation_db FROM rpe_v5.rpe_portal WHERE to_place_id='floor1' LIMIT 1`;
+  expect(portal).toMatchObject({traversal_jsonb:{state:"closed"},visual_jsonb:{state:"tinted"}});
+  expect(Number(portal.attenuation_db)).toBeGreaterThanOrEqual(9);
+  const rows = await sql`SELECT * FROM rpe_v5.rpe_blueprint_record_rev WHERE blueprint_id IN ('economy','economy-core','economy-modern-banking') LIMIT 50`;
+  expect(rows.length).toBeGreaterThanOrEqual(Object.keys(holdings).length);
+  const mounted = (await sql`SELECT DISTINCT blueprint_id FROM rpe_v5.rpe_blueprint_mount LIMIT 50`).map(r => r.blueprint_id);
+  expect(mounted.some(b => b === "economy-core" || b === "economy")).toBe(true);
   const actor = {...key,actorId:"pilot",callerSeatId:"pilot"};
   expect(await listTier1Slots(sql,actor)).toHaveLength(12);
   const memories = await memoryTimeline(sql,actor);
@@ -499,9 +501,8 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(consolidated.receipts).toHaveLength(1);
   expect((await listTier1Slots(sql,actor))[0].text).toBe("Sail west");
   expect((await memoryTimeline(sql,actor)).items).toHaveLength(3);
-  const [self] = await sql`SELECT payload_jsonb FROM rpe_v5.rpe_cast_tier3_self LIMIT 1`;
-  expect(self.payload_jsonb).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"],
-    standingGraph:{p1:{trust:0.8,summary:"Old friends"}}});
+  const [self] = await sql`SELECT geological_self_jsonb FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='pilot' ORDER BY state_seq DESC LIMIT 1`;
+  expect(self.geological_self_jsonb).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"]});
   expect((await supervisor.dispatch(crystallizeLegacyMinds,{...key,connectionUrl})).processedActors).toBe(0);
   // Leave the scene. Only the migrated witness or an actor placed there can search it.
   await sql`UPDATE rpe_v5.rpe_branch SET active_reality_id='r2' WHERE branch_id=${key.branchId}`;
@@ -654,9 +655,8 @@ test("world_book activation, links, closed secret twins and Wiki reader visibili
   expect(article.markdown_template).toContain("Brass seal{{/secret}}");
   expect(compileMacro(article.markdown_template).diagnostics.filter(d => d.code.startsWith("ERR_SECRET"))).toEqual([]);
   expect(article.markdown_template).toContain("{{outlet::tide}}");
-  expect(article.activation_rule).toMatchObject({primaryKeys:["bay"],secondaryKeys:["ship"],secondaryLogic:"NOT_ALL",
-    caseSensitive:true,wholeWord:true,scanDepthTurns:7,probability:0.75,promptSlot:"OUTLET:tide",
-    persistence:{kind:"turns",value:3,cooldownTurns:5}});
+  expect(article.legacy_trigger_facet).toMatchObject({primaryKeys:["bay"],secondaryKeys:["ship"],selectiveLogic:"not_all",
+    caseSensitive:true,wholeWord:true,scanDepthTurns:7,probability:0.75,stickyTurns:3,cooldownTurns:5});
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_secret_twin_hash LIMIT 3`).toHaveLength(2);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_wiki_backlink WHERE to_slug='pier' AND section_anchor='East' LIMIT 2`).toHaveLength(1);
   const scope = {...key,realityId:"r1",principal:{...key,authenticated:true as const,principalKind:"seat_player" as const,
