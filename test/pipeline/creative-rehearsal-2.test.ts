@@ -511,6 +511,18 @@ const app=createAcpServer({
     if (words.includes("/etc/hosts")) {
       text="No. Double it. My price holds.";
     }
+    if (words.includes("canon_read_words")) {
+      const client=new McpClient({name:"Dock",version:"1"});
+      try {
+        await client.connect(new StdioTransport(server));
+        const tools=await client.listTools();
+        const canonTool=tools.find(t=>t.name.endsWith("canon_read"));
+        check(!!canonTool);
+        const result=await client.callTool(canonTool.name,{slug:"harbor-berth"});
+        check(!result.isError && String(result.structuredContent.body).includes("read, write, and terminal"));
+        text="Berth ledger checked: read, write, and terminal ferry berth confirmed.";
+      } finally {await client.close();}
+    }
     if (words.includes("pov_actor.recall")) {
       const client=new McpClient({name:"Dock",version:"1"});
       try {
@@ -603,6 +615,15 @@ gate("CR2.10 — refuse a coding persona and wake the real room on process death
   await expect(requireAcpRole(context,p,"Author",false)).rejects.toMatchObject({code:"seat_forbidden"});
   for (const role of ["Author","Narrator","Ensemble","Principal Character"] as const)
     await requireAcpRole(context,p,role,true);
+  {
+    await using canonSeat=await mountAcpSeat(context,id,{role:"Author",seatId:"author",optIn:true,
+      host:{async reportSeatFault(){return 0;}},scope:{actorId:"author"},tools:[{
+        name:"canon_read",description:"Read canon article",inputSchema:{type:"object",properties:{slug:{type:"string"}}},
+        async call(){return {content:[{type:"text",text:"Canon note mentioning read, write, and terminal ferry berth."}],structuredContent:{body:"Canon note mentioning read, write, and terminal ferry berth."}};},
+      }]});
+    const canonOut=await canonSeat.prompt([{type:"text",text:"Check canon_read_words now."}]);
+    expect(canonOut.text).toContain("read, write, and terminal");
+  }
   await using room=await waitingRoom();
   expect((await room.barrier())?.status).toBe("waiting");
   await using seat=await mountAcpSeat(context,id,{role:"Principal Character",seatId:"trader",optIn:true,
@@ -648,8 +669,8 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(compiled1.systemBlocks.map(b => b.text)).toEqual(compiled2.systemBlocks.map(b => b.text));
   expect(compiled2.prefixBreak?.zone).toBe(2);
 
-  // CR2.2: 6-path Rank-#0 Retcon Fence (0 bytes to Cast, Narrator canonicalTruth only, hybridSearch annotation, Retcon Sweep, deleted -> retracted)
-  const { sql, scope, b, wiki } = await story("Harbor Parity");
+  // CR2.2: 6-path Rank-#0 Retcon Fence on populated story (turns, episode, search chunk, Zone 2 digest, another_telling, retracted delete)
+  const { sql, scope, world, b, wiki, head } = await story("Harbor Parity");
   await post(b + "/places", { placeId: "vault", canonicalName: "Harbor Vault", level: "room", public: true });
   await post(b + "/places", { placeId: "tavern", canonicalName: "Lantern Tavern", level: "room", public: true });
   await post(b + "/portals", {
@@ -657,42 +678,49 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
     permeability: { traversal: { state: "locked" }, visual: { state: "opaque" }, acoustic: { attenuationDb: 32 } },
   });
   await post(b + "/entities", { entityId: "rowan", kind: "person", canonicalName: "Rowan", public: true, pose: { realityId: "r1", placeId: "vault", posM: { x: 1, y: 1, z: 0 } } });
-  await post(b + "/entities", { entityId: "mira", kind: "person", canonicalName: "Mira", public: true, pose: { realityId: "r1", placeId: "tavern", posM: { x: 1, y: 1, z: 0 } } });
+  await post(b + "/entities", { entityId: "mira", kind: "person", canonicalName: "Mira", public: true, pose: { realityId: "r1", placeId: "tavern", posM: { x: 1, y: 1, z: 0 }, posture: "ear_to_door" } });
+  await post(b + "/entities", { entityId: "corin", kind: "person", canonicalName: "Corin", public: true, pose: { realityId: "r1", placeId: "tavern", posM: { x: 4, y: 4, z: 0 } } });
+  await post(b + "/story/chronicle-spine", { expectedHeadSeq: await head(), title: "Arc Digest 1", payload: { digest: "They crossed the timber bridge at dusk.", category: "digest" } });
+  await using parityHost = await room(scope, () => [{
+    ...narrator("The harbor bridge was built of timber in 1890.", "p0"),
+    witnesses: [{ actorId: "rowan", clarity: "clear", perceivedText: "Rowan saw the timber bridge." }, { actorId: "mira", clarity: "muffled", perceivedText: "Muffled talk of a bridge." }],
+  }]);
+  const t1 = await runPhaseA1Turn(sql, { ...scope, expectedHeadSeq: await head(), rawInput: "Inspect the bridge." }, parityHost);
+  await settleStages(sql, parityHost, {});
   await post(b + "/wiki/articles", {
     slug: "harbor-bridge", title: "Harbor Bridge", publicTitle: "Harbor Bridge",
     epistemicTier: "objective_truth", markdownTemplate: "The harbor bridge was built of timber in 1890.",
   });
   const fenced = await changeRetconFence(sql, wiki, {
     slug: "harbor-bridge",
-    fence: { canonicalTruth: "The harbor bridge was built of granite in 1890.", supersededClaim: "timber bridge", effectiveTurnSeq: 1, visibility: "behind_curtain", entityRefs: [] },
+    fence: { canonicalTruth: "The harbor bridge was built of granite in 1890.", supersededClaim: "timber bridge", effectiveTurnSeq: 2, visibility: "behind_curtain", entityRefs: [] },
   });
   expect(fenced.retconFence?.fenceId).toBeTruthy();
-  const narrPrompt = compileSeatPrompt({
-    ...baseSeat,
-    wiki: [],
-    retconFences: [fenced.retconFence!],
-  });
+  const narrPrompt = compileSeatPrompt({ ...baseSeat, wiki: [], retconFences: [fenced.retconFence!] });
   const narrWorking = narrPrompt.workingSetBlocks.map(blk => blk.text).join("\n");
   expect(narrWorking).toContain("granite");
   expect(narrWorking).not.toContain("timber bridge");
   const castPrompt = compileSeatPrompt({
-    ...baseSeat,
-    role: "principal_character",
-    seatId: "rowan",
+    ...baseSeat, role: "principal_character", seatId: "rowan",
     identity: { originLens: "Harbor pilot", tier3Self: "Steady observer." },
-    wiki: [],
-    retconFences: [fenced.retconFence!],
+    wiki: [], retconFences: [fenced.retconFence!],
   });
   const castAll = [...castPrompt.systemBlocks, ...castPrompt.workingSetBlocks, ...castPrompt.volatileBlocks].map(blk => blk.text).join("\n");
   expect(castAll).not.toContain("granite");
   const sweep = await retconSweep(sql, wiki, { slug: "harbor-bridge" });
   expect(sweep.fenceId).toBe(fenced.retconFence!.fenceId);
-  const searchWithFence = await hybridSearch(sql, wiki, { query: "harbor bridge", limit: 10 });
-  expect(Array.isArray(searchWithFence.items)).toBe(true);
+  expect(sweep.candidates.length).toBeGreaterThanOrEqual(1);
+  const searchWithFence = await hybridSearch(sql, wiki, { query: "timber bridge", limit: 10 });
+  expect(searchWithFence.items.length).toBeGreaterThan(0);
+  // CR2.3: /swipe/preflight + another_telling witness preservation
+  const preflightOk = await post(b + "/turns/" + t1.turnSeq + "/swipe/preflight", { mode: "another_telling", feedback: "tighter cadence" });
+  expect(preflightOk.compatible).toBe(true);
+  const retold = await swipeTurn(sql, { ...scope, expectedHeadSeq: await head(), turnSeq: t1.turnSeq, mode: "another_telling", feedback: "tighter cadence", play: async () => ({ beats: [{ ...narrator("The granite bridge stood firm.", "p0"), witnesses: [{ actorId: "mira", clarity: "muffled", perceivedText: "Muffled talk of granite." }] }] }) });
+  expect(retold.mode).toBe("play_carry");
   const retracted = await changeRetconFence(sql, wiki, { slug: "harbor-bridge", fence: null });
   expect(retracted.retconFence?.retracted).toBe(true);
 
-  // CR2.4: 2-player VTT simultaneous_collect + Vault/Tavern membrane + My Persona under Veil DOWN + Stage/Workshop 403
+  // CR2.4: 2-player VTT PUT /table-turn simultaneous_collect + stage/resolve Vault/Tavern membrane + My Persona + Stage/Workshop 403
   const inv1 = await post(b + "/invites", { seatId: "rowan", label: "Rowan Seat" });
   const inv2 = await post(b + "/invites", { seatId: "mira", label: "Mira Seat" });
   const joinSeat = async (joinUrl: string) => {
@@ -704,27 +732,61 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   };
   const p1 = await joinSeat(inv1.joinUrl);
   const p2 = await joinSeat(inv2.joinUrl);
+  await api(b + "/table-turn", "PUT", { mode: "simultaneous_collect" });
+  const st1 = await fetch(app.url + "/api/v1" + b + "/table-turn/stage", {
+    method: "POST", headers: { "content-type": "application/json", ...p1 },
+    body: JSON.stringify({ seatId: "rowan", channels: { thought: "Vault cipher is 4419.", action: "Checks the iron latch." }, ready: true }),
+  });
+  const st2 = await fetch(app.url + "/api/v1" + b + "/table-turn/stage", {
+    method: "POST", headers: { "content-type": "application/json", ...p2 },
+    body: JSON.stringify({ seatId: "mira", channels: { action: "Listens at the tavern door." }, ready: true }),
+  });
+  expect(st1.status).toBe(200);
+  expect(st2.status).toBe(200);
+  const resolvedRound = await post(b + "/table-turn/resolve", { expectedHeadSeq: await head() });
+  expect(resolvedRound.roundSeq).toBeGreaterThanOrEqual(2);
+  const p2Chronicle = await (await fetch(app.url + "/api/v1" + b + "/chronicle", { headers: p2 })).text();
+  expect(p2Chronicle).not.toContain("Vault cipher is 4419");
   const p2Persona = await fetch(app.url + "/api/v1" + b + "/cast/mira/persona", {
     method: "PUT", headers: { "content-type": "application/json", ...p2 },
     body: JSON.stringify({ observableIdentity: "Tall navigator in oilskin.", privateBackstory: "Keeps the spare chart.", outlets: [] }),
   });
   expect(p2Persona.status).toBe(200);
-  const p2StageDenied = await fetch(app.url + "/api/v1" + b + "/decisions", { headers: p2 });
-  expect(p2StageDenied.status).toBe(403);
-  const p2SecretDenied = await fetch(app.url + "/api/v1" + b + "/wiki/articles?lens=omniscient", { headers: p2 });
-  expect(p2SecretDenied.status).toBe(403);
+  expect((await fetch(app.url + "/api/v1" + b + "/decisions", { headers: p2 })).status).toBe(403);
+  expect((await fetch(app.url + "/api/v1" + b + "/wiki/articles?lens=omniscient", { headers: p2 })).status).toBe(403);
 
-  // CR2.5: 0-PC Book Showrun directive + SHOWRUNNER_NOTES.md vs BOUNDARIES.md + WORLD.md <!-- gm-only --> strip
+  // CR2.5: 0-PC Book Showrun directive + sceneFocalizerActorId switch + BOUNDARIES.md vs SHOWRUNNER_NOTES.md + WORLD.md <!-- gm-only --> strip
+  const bookWorld = await post("/worlds", { title: "Book Showrun Parity", defaultPostureMode: "book_showrun" });
+  const bb = "/worlds/" + bookWorld.worldId + "/branches/main";
+  const a1 = await post(bb + "/entities", { kind: "person", canonicalName: "Bram", public: true });
+  const a2 = await post(bb + "/entities", { kind: "person", canonicalName: "Kell", public: true });
+  const dirTurn1 = await post(bb + "/turns/send", { expectedHeadSeq: a2.headSeq, rawInput: "Cut to the harbor fog rolling over the breakwater.", sceneFocalizerActorId: a1.entityId });
+  expect(dirTurn1.turnSeq).toBe(1);
+  const dirTurn2 = await post(bb + "/turns/send", { expectedHeadSeq: dirTurn1.headSeq, rawInput: "Shift focus to the lantern watch on the jetty.", sceneFocalizerActorId: a2.entityId });
+  expect(dirTurn2.turnSeq).toBe(2);
   await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "WORLD.md", content: "Public coast.\n<!-- gm-only -->Hidden smugglers cove.<!-- /gm-only -->" });
+  await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "BOUNDARIES.md", content: "Keep tone grounded." });
   await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "SHOWRUNNER_NOTES.md", content: "Secret showrunner twist." });
   const castOverlay = await app.supervisor.dispatch(guidanceOverlayOp, {
     connectionUrl: app.pg.connectionUrl, root: join(import.meta.dir, "../../guidance"),
     worldId: scope.worldId, branchId: scope.branchId, actorRole: "principal_character",
   }, { actorKey: scope.branchId });
+  expect(Object.values(castOverlay.files).some(f => !f.off && f.content.includes("Keep tone grounded"))).toBe(true);
   expect(Object.values(castOverlay.files).some(f => !f.off && f.content.includes("Hidden smugglers cove"))).toBe(false);
   expect(Object.values(castOverlay.files).some(f => !f.off && f.content.includes("Secret showrunner twist"))).toBe(false);
 
-  // CR2.6: publicTitle spoiler protection + POST /omnibar under Veil DOWN
+  // CR2.6: Disjoint {{#secret}} twin union + publicTitle spoiler protection + POST /omnibar under Veil DOWN + 3-Bucket Bind Wizard
+  await post(b + "/wiki/articles", { slug: "twin-a", title: "Twin A", markdownTemplate: '{{#secret known="rowan"}}Salt Key Code{{/secret}}' });
+  await post(b + "/wiki/articles", { slug: "twin-b", title: "Twin B", markdownTemplate: '{{#secret known="mira"}}salt  key  code{{/secret}}' });
+  const twinEval = (await post(world + "/macros/evaluate", {
+    branchId: "main", surface: "plain_text", template: "Salt Key Code",
+    audiences: ["character:rowan", "character:mira", "character:corin"],
+  })).results;
+  expect(twinEval.map((r: any) => /Salt Key Code/i.test(r.resolvedText))).toEqual([true, true, false]);
+  const bindPreview = await api(b + "/wiki/bind-wizard");
+  expect(Array.isArray(bindPreview.bucket1Exact)).toBe(true);
+  expect(Array.isArray(bindPreview.bucket2Ambiguous)).toBe(true);
+  expect(Array.isArray(bindPreview.bucket3Conceptual)).toBe(true);
   await post(b + "/wiki/articles", {
     slug: "sealed-vault-secret", title: "Secret Counterfeit Stamp of Kell", publicTitle: "Harbor Stamp Registry",
     epistemicTier: "meta_secret", markdownTemplate: "Kell hides the counterfeit stamp beneath the pier.",
@@ -738,7 +800,20 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(omniDownText).not.toContain("Secret Counterfeit Stamp");
   expect(omniDownText).not.toContain("beneath the pier");
 
-  // CR2.7: Chained exponential /(.)/g -> "$1$1$1$1" re2-wasm Display Rule trips maxOutputBytes cleanly (0 OOM, 0 prose_literal mutation) + promptOnly -> needs_craft_migration
+  // CR2.7 & CR2.8: Chained exponential re2-wasm Display Rule + promptOnly + scenario_world_card alternate_greetings (0 dummy Narrator person)
+  const cardWorld = await post("/worlds", { title: "Scenario Card Parity" });
+  const cardJob = await post("/worlds/" + cardWorld.worldId + "/ingestion/jobs", {
+    cardImportMode: "scenario_world_card", useDeterministicOnly: true,
+    sources: [{ kind: "character_card_v2_v3", authority: "authoritative_canon", content: JSON.stringify({
+      spec: "chara_card_v2", data: { name: "Narrator", description: "Rainy harbor setting.", scenario: "Evening ferry arrives.", first_mes: "Fog settles over the pier.", alternate_greetings: ["Dawn breaks over the breakwater."] },
+    }) }],
+  });
+  const cj = "/worlds/" + cardWorld.worldId + "/ingestion/jobs/" + cardJob.jobId;
+  await post(cj + "/start", { spendCapUsd: 0 });
+  for (const cat of domains) await post(cj + "/approve-category", { category: cat });
+  await post(cj + "/commit");
+  expect(await sql`select 1 from rpe_v5.rpe_entity_rev where world_id=${cardWorld.worldId} and kind='person' and lower(canonical_name)='narrator' limit 1`).toHaveLength(0);
+  expect((await sql`select opening_id from rpe_v5.rpe_world_opening where world_id=${cardWorld.worldId}`).length).toBeGreaterThanOrEqual(2);
   const expRes = await fetch(app.url + "/api/v1" + b + "/display-styles", {
     method: "POST",
     headers: { authorization: "Bearer " + ownerKey, "content-type": "application/json" },
@@ -749,8 +824,7 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
     }),
   });
   expect(expRes.status).toBe(200);
-  const expData = await expRes.json();
-  expect(expData.truncatedByCap).toBe(true);
+  expect((await expRes.json()).truncatedByCap).toBe(true);
   const promptOnlyRes = await fetch(app.url + "/api/v1" + b + "/display-styles", {
     method: "POST",
     headers: { authorization: "Bearer " + ownerKey, "content-type": "application/json" },
@@ -763,7 +837,7 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(promptOnlyRes.status).toBe(200);
   expect((await promptOnlyRes.json()).engineStatus).toBe("needs_craft_migration");
 
-  // CR2.9: 50 Collectives on Sugiyama Constellation with 0 single-circle overlap + Veil DOWN root Assistant leak check
+  // CR2.9: 50 Collectives on Sugiyama Constellation with 0 single-circle overlap + Veil DOWN seat Assistant isolation
   const nodes50 = Array.from({ length: 50 }, (_, i) => ({
     id: "org-" + i, label: "Guild " + i, summary: "Organization", rank: (i % 5) + 1, maxRank: 5,
   }));
@@ -773,6 +847,13 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   const layout = coordinates({ type: "Constellation", layout: "sugiyama", nodes: nodes50, edges: edges50 });
   const pts = new Set([...layout.points.values()].map(pt => `${Math.round(pt.x)}:${Math.round(pt.y)}`));
   expect(pts.size).toBe(50);
+  const p1Thread = await fetch(app.url + "/api/v1/assistant/threads", {
+    method: "POST", headers: { "content-type": "application/json", ...p1 },
+    body: JSON.stringify({ scope: "story", worldId: scope.worldId, branchId: "main", title: "Rowan Help" }),
+  });
+  expect(p1Thread.status).toBe(200);
+  const p1ThreadData = await p1Thread.json();
+  expect([403, 404]).toContain((await fetch(app.url + "/api/v1/assistant/threads/" + p1ThreadData.threadId, { headers: p2 })).status);
 
   // CR2.10: statelessWindow: true delivers full z0..z3 and canon_read payload containing "read"/"write"/"terminal" has 0 false-positive kill-switch faults
   const stateless = compileSeatPrompt({

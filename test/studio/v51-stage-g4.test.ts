@@ -5,7 +5,7 @@
 // restart-command consent, and rpe-monitor Standalone Emergency Recovery Shell.
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRpeV5Server } from "../../src/api/server";
@@ -548,7 +548,14 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       expect(typeof idleStatus.data.releaseSeq).toBe("number");
       expect(typeof idleStatus.data.restartAllowed).toBe("boolean");
 
-      // 21. Wave 3C: Veil DOWN X-Ray Room Occupancy & Sonar Firewall behind a Locked · 32 dB · Opaque portal
+      // 21. Wave 3C / Step 4.0: Veil DOWN X-Ray Room Occupancy & Sonar Firewall behind a Locked · 32 dB · Opaque portal
+      // Place BOTH POV in publicRoom and hiddenNpc in lockedRoom at identical room-local coordinates (4,4,0)
+      // so cross-room perception cannot compute false distanceM=0 across separate floor-plan frames!
+      const povMoved = await req(`${branch}/entities/${povId}`, "PATCH", owner, {
+        expectedHeadSeq: (await req(`${branch}/belongings`, "GET", owner)).data.asOfStateSeq,
+        pose: { realityId: "r1", placeId: publicRoom.data.entityId, posM: { x: 4, y: 4, z: 0 } },
+      });
+      expect(povMoved.status).toBe(200);
       const lockedRoom = await req(`${branch}/places`, "POST", owner, {
         canonicalName: "Sealed Vault Room",
         level: "room",
@@ -571,7 +578,7 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
         kind: "person",
         canonicalName: "Tarin Vale",
         public: true,
-        pose: { realityId: "r1", placeId: lockedRoom.data.entityId, posM: { x: 2, y: 2, z: 0 } },
+        pose: { realityId: "r1", placeId: lockedRoom.data.entityId, posM: { x: 4, y: 4, z: 0 } },
       });
       expect(hiddenNpc.status).toBe(200);
       const hiddenPack = await req(`${branch}/entities`, "POST", owner, {
@@ -679,10 +686,19 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       expect(wsSlot.status).toBe(200);
       expect(wsSlot.data.items.length).toBeGreaterThan(0);
 
-      // Verify HUD /hud/state returns quests envelope cleanly
+      // Seed a real discovered quest for POV and verify /hud/state returns it cleanly
+      const seededQuest = await req(`${branch}/story/quests`, "POST", owner, {
+        expectedHeadSeq: motion.data.headSeq,
+        title: "Recover the Cedar Manifest",
+        discoveredBySeatIds: [povId],
+        payload: { summary: "Confirm the winter cargo manifest before the morning ferry departs." },
+      });
+      expect(seededQuest.status).toBe(200);
       const hudQuestRes = await req(`/hud/state?worldId=${worldId}&branchId=main`, "GET", hudAuth);
       expect(hudQuestRes.status).toBe(200);
-      expect(hudQuestRes.data.quests).toBeDefined();
+      const hudQuests = Array.isArray(hudQuestRes.data.quests) ? hudQuestRes.data.quests : hudQuestRes.data.quests?.items;
+      expect(Array.isArray(hudQuests)).toBe(true);
+      expect(hudQuests.some((q: any) => q.title === "Recover the Cedar Manifest")).toBe(true);
     } finally {
       await server.close();
       await rm(dataDir, { recursive: true, force: true });
@@ -1000,6 +1016,7 @@ process.exit(0);
         expect(applied.stage).toBe("healthy");
         expect(applied.version).toBe("4.1.1.5.02");
         expect(applied.preUpgradeBackupId).toBeTruthy();
+        expect(await readlink(join(updDir, "app/known-good"))).toBe("releases/4.1.1.5.02");
         // Verify root-level flat compatibility symlinks AND hidden dot-files exist inside staged release!
         expect(await Bun.file(join(updDir, "app/current/rpe.js")).exists()).toBe(true);
         expect(await Bun.file(join(updDir, "app/current/guidance/.agents/narrator.md")).text()).toBe("# Agent guidance dot-file\n");
@@ -1047,9 +1064,9 @@ process.exit(0);
         await mkdir(flatGood, { recursive: true, mode: 0o700 });
         await writeFile(join(flatGood, "marker.txt"), "prior-4.1.1.4.02");
         await symlink("releases/4.1.1.4.02", join(flatDir, "app/known-good"));
-        // Copy built dist/* directly into flat app/current/ (exact 4.1.1.4.02 install layout)
-        const cpProc = Bun.spawn(["cp", "-cR", BUILD_DIST, flatCur]);
-        expect(await cpProc.exited).toBe(0);
+        // Copy built dist/* directly into flat app/current/ (exact 4.1.1.4.02 install layout, portable across Linux & macOS)
+        await cp(BUILD_DIST, flatCur, { recursive: true });
+        expect(await readlink(join(flatDir, "app/known-good"))).toBe("releases/4.1.1.4.02");
 
         const bootFlat = async () => {
           const p = Bun.spawn([process.execPath, join(flatDir, "app/current/rpe.js"), "serve", "--data", flatDir, "--host", "127.0.0.1", "--port", "0"], {
@@ -1078,6 +1095,7 @@ process.exit(0);
           const stRes = await fetch(run1.url + "/api/v1/status");
           expect(stRes.status).toBe(200);
           expect((await stRes.json()).ready).toBe(true);
+          expect(await readlink(join(flatDir, "app/known-good"))).toBe("releases/4.1.1.5.00");
         } finally {
           run1.proc.kill("SIGTERM");
           await run1.proc.exited;
