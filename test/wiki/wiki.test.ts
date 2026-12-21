@@ -101,7 +101,7 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   await sql`update rpe_v5.rpe_branch set head_seq=10`;
   await fork(sql, 4);
   const chunk: SearchChunk = {
-    worldId: "w", branchId: "main", realityId: "r1", turnSeq: 4, worldClockMs: 0.5,
+    worldId: "w", branchId: "main", realityId: "r1", stateSeq: 4, worldClockMs: 0.5,
     layer: 2, sourceKind: "beat", sourceId: "a", titleOrHandle: "Harbor", bodyText: "Horses were running",
     membraneAcl: publicAcl, embedding, entityIds: ["horse"], placeId: "stable", speakerId: "A", blueprintId: "bp"
   };
@@ -137,7 +137,7 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   expect((await sql`select 1 from pg_indexes where schemaname='rpe_v5' and tablename='rpe_search_vec_trial-vec_3'
     and indexdef like '%USING hnsw%' limit 2`).length).toBe(1);
   await indexSearchChunksBatch(sql, [{ ...chunk, layer: 4, sourceId: "horizon" },
-  { ...chunk, sourceId: "other reality", realityId: "r2" }, { ...chunk, sourceId: "future", turnSeq: 11 },
+  { ...chunk, sourceId: "other reality", realityId: "r2" }, { ...chunk, sourceId: "future", stateSeq: 11 },
   { ...chunk, sourceId: "secret", layer: 1, membraneAcl: { visibility: "secret", knownSeatIds: ["B"] } },
   { ...chunk, sourceId: "child", branchId: "other" }, { ...chunk, sourceId: "world", worldId: "other" }]);
   expect(await hybridSearch(sql, player, ask)).toEqual(before);
@@ -383,7 +383,7 @@ test("Pi provider batches and live queries share a partition, with no model fall
   const queryEmbedding = await driver.embedQuery(context, "blue");
   expect(vectors[1]).toEqual({ modelSlug: queryEmbedding.modelSlug, values: [2, 0] });
   await indexSearchChunksBatch(sql, texts.map((bodyText, i) => ({
-    worldId: "w", branchId: "main", realityId: "r1", turnSeq: 0, worldClockMs: 0, layer: 1,
+    worldId: "w", branchId: "main", realityId: "r1", stateSeq: 0, worldClockMs: 0, layer: 1,
     sourceId: String(i), sourceKind: "beat", bodyText, membraneAcl: publicAcl, embedding: vectors[i],
   })));
   const hit = await hybridSearch(sql, player, { query: "blue", queryEmbedding });
@@ -405,7 +405,7 @@ test("semantic activation follows the visible 3072-dimensional model and ignores
     const { receiptId, turnSeq } = await upsertWikiArticle(sql, main, { ...article, membraneAcl });
     const [stored] = await sql`select membrane_acl from rpe_v5.rpe_search_chunk where chunk_id=${receiptId} limit 1`;
     await indexSearchChunk(sql, {
-      chunkId: receiptId, worldId: "w", branchId: "main", realityId: "r1", turnSeq, worldClockMs: 0, layer: 1,
+      chunkId: receiptId, worldId: "w", branchId: "main", realityId: "r1", stateSeq: turnSeq, worldClockMs: 0, layer: 1,
       sourceKind: "wiki", sourceId: slug, titleOrHandle: slug, bodyText: slug,
       membraneAcl: stored.membrane_acl, embedding: queryEmbedding
     });

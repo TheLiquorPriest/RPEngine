@@ -142,7 +142,7 @@ test("RRF, HNSW and absent embeddings, Wiki sections and beat simulation share a
     activationRule:{ ...manualRule,mode:"graph_bound",boundEntityIds:["gate"] } });
   const scope = { worldId,branchId,realityId }, { sql } = server.pg;
   const queryEmbedding = { modelSlug:"chart",values:[1,0,0] };
-  await indexSearchChunk(sql,{ ...scope,turnSeq:saved.headSeq,worldClockMs:0,layer:2,sourceKind:"beat",
+  await indexSearchChunk(sql,{ ...scope,stateSeq:saved.headSeq,worldClockMs:0,layer:2,sourceKind:"beat",
     sourceId:"log",bodyText:"Sea log",membraneAcl:{ visibility:"public" },embedding:queryEmbedding });
   await request(search,{ query:"sea",queryEmbedding },owner,422);
   const first = await request(search,{ query:"East",limit:1 });

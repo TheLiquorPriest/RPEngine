@@ -505,7 +505,7 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect((await supervisor.dispatch(crystallizeLegacyMinds,{...key,connectionUrl})).processedActors).toBe(0);
   // Leave the scene. Only the migrated witness or an actor placed there can search it.
   await sql`UPDATE rpe_v5.rpe_branch SET active_reality_id='r2' WHERE branch_id=${key.branchId}`;
-  await indexSearchChunk(sql,{...key,realityId:"r1",turnSeq:1,worldClockMs:0,layer:2,sourceKind:"beat",
+  await indexSearchChunk(sql,{...key,realityId:"r1",stateSeq:1,worldClockMs:0,layer:2,sourceKind:"beat",
     sourceId:"event",bodyText:"The bell.",membraneAcl:{visibility:"public"}});
   for (const seatId of ["character:pilot","ensemble:pilot","understudy:pilot","understudy:p0","character:other"]) {
     const hits = await hybridSearch(sql,{...key,realityId:"r1",principal:{...key,authenticated:true,
