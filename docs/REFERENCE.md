@@ -228,7 +228,7 @@ Set voting rules, appoint officers and track decisions for a group.
 | Archetypes | — |
 | Verbs | `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
 | Hooks | `vacateOffices` on `onEntityDeath` |
-| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
+| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Open Votes (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
 
