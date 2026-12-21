@@ -49,6 +49,15 @@ export interface SeatPrompt {
   sensoryReceipts: readonly string[];
   newestBeat: string;
 }
+
+const TIER3_BUDGET_ERROR = "Tier 3 exceeds the live seat budget";
+
+function formatAtHandCatalog(entries: NonNullable<SeatPrompt["availableOnRequest"]>): string {
+  const handles = entries.map(({ slug, title, estimatedTokens }) =>
+    `[${slug}] ${title.replace(/\s+/gu, " ").trim()} (~${estimatedTokens} tok) — canon_read`);
+  return "Available on Request\n" + handles.join("\n");
+}
+
 export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromptOptions,
   previous?: CompiledZonedPrompt | readonly PromptZoneBreakdown[]) {
   const blocks: PromptZoneBlock[] = [];
@@ -78,7 +87,7 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
     add(1,"origin",[identity.originLens]);
     add(1,"tier3",[identity.tier3Self]);
     if (identity.tier3Self && compileZonedPrompt(blocks.slice(-1),options).totalEstimatedTokens > 1200)
-      throw new RangeError("Tier 3 exceeds the live seat budget");
+      throw new RangeError(TIER3_BUDGET_ERROR);
   }
   add(1,"pillars",["tier3Self" in identity ? stripWorldSecrets(input.publicWorld ?? "") : identity.world,
     input.boundaries, !("tier3Self" in identity) && visible("WRITING.md") ? identity.writing : undefined,
@@ -101,9 +110,7 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   }
   add(2,"retcon",fences.map(f=>f.canonicalTruth));
   if (input.availableOnRequest?.length) {
-    const handles=input.availableOnRequest.map(a=>
-      "["+a.slug+"] "+a.title.replace(/\s+/gu," ").trim()+" (~"+a.estimatedTokens+" tok) — consult via canon_read");
-    add(2,"at_hand",["Available on Request\n"+handles.join("\n")]);
+    add(2,"at_hand",[formatAtHandCatalog(input.availableOnRequest)]);
   }
   const publicText = (text:string)=>current(extractAndStripThoughtSpans(text).publicProse);
   if (director || (!cast && role==="clerk")) add(2,"digest",input.digests.map(publicText));
