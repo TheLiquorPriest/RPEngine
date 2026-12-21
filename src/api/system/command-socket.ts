@@ -6,6 +6,7 @@ import { connect } from "node:net";
 import { compile, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { backupId, channelSchema, releaseVersion, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../../kernel/update";
 import { restoreBackupOp, verifyBackupOp } from "../../kernel/backups";
+import { resetSystemOpsSchemaCache } from "./schema";
 import type { KernelSupervisor } from "../../supervisor";
 import { failure, id, invalid, json, missing, readInput } from "../server/wire";
 
@@ -21,18 +22,31 @@ export interface CommandSocketOptions {
   log?:(error:unknown)=>void;
 }
 
-export async function removeStale(path:string) {
-  let info;
-  try { info = await lstat(path); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code==="ENOENT") return;throw e; }
-  if (!info.isSocket() || info.uid!==process.getuid?.()) throw new Error("Cannot replace command socket");
-  const stale = await new Promise<boolean>((done,reject)=>{
+async function liveSocket(path:string,privateOnly:boolean) {
+  const inspect=()=>lstat(path).catch(e=>{if (e.code!=="ENOENT") throw e;});
+  const info=await inspect();
+  if (!info) return;
+  if (!info.isSocket() || info.uid!==process.getuid?.() || privateOnly && info.mode&0o077)
+    throw new Error("Unsafe control socket");
+  const live = await new Promise<boolean>((done,reject)=>{
     const socket = connect({path});
-    socket.once("connect",()=>{ socket.destroy();done(false); });
-    socket.once("error",e=>{ if ((e as NodeJS.ErrnoException).code==="ECONNREFUSED") done(true);else reject(e); });
+    socket.once("connect",()=>{ socket.destroy();done(true); });
+    socket.once("error",(e:NodeJS.ErrnoException)=>{
+      if (e.code==="ECONNREFUSED" || e.code==="ENOENT") done(false);
+      else reject(e);
+    });
   });
-  if (!stale || (await lstat(path)).ino!==info.ino) throw new Error("Command socket in use");
-  await unlink(path);
+  const current=await inspect();
+  if (!current) return;
+  if (current.ino!==info.ino || current.dev!==info.dev) throw new Error("Control socket changed during startup");
+  if (live) return path;
+  await unlink(path).catch(e=>{if (e.code!=="ENOENT") throw e;});
+}
+export async function removeStale(path:string) {
+  if (await liveSocket(path,false)) throw new Error("Command socket in use");
+}
+export function monitorSocket(dir:string) {
+  return liveSocket(join(dir,"monitor.sock"),true);
 }
 
 export async function startCommandSocket(options:CommandSocketOptions) {
@@ -69,15 +83,24 @@ export async function startCommandSocket(options:CommandSocketOptions) {
           if (["update","rollback","restart"].includes(q.operation)) {
             // Preserve structured admission errors from the monitor across the
             // Unix hop, before the service that owns this request is drained.
-            const unix=join(dataDir,"monitor.sock");
-            const info=await lstat(unix).catch(e=>{if (e.code!=="ENOENT") throw e;});
-            if (info) {
-              if (!info.isSocket() || info.uid!==process.getuid?.() || info.mode&0o077) throw Error("Unsafe monitor socket");
+            const unix=await monitorSocket(dataDir);
+            if (unix) {
               return await fetch("http://localhost/_local/recovery",{unix,method:"POST",redirect:"error",
                 headers:{"content-type":"application/json"},body:JSON.stringify(q),signal:request.signal});
             }
           }
+          // The terminal worker drops the schema in a separate isolate.
+          // Invalidate this owner before recover reopens the original URL.
+          if (q.operation==="restore") resetSystemOpsSchemaCache();
           return json(await recover(q));
+        } catch (error) {
+          // A standalone command owner can restore or restart locally, but
+          // delegates release changes back to the monitor when installed.
+          const cause=error as NodeJS.ErrnoException;
+          if ((q.operation==="update" || q.operation==="rollback") &&
+            cause.code==="ENOENT" && cause.path===join(dataDir,"monitor.sock"))
+            invalid("Start the recovery monitor before switching releases.");
+          throw error;
         } finally { active = false; }
       }
       missing();

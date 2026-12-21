@@ -24,7 +24,7 @@ import { workRoutes } from "./work";
 import { mediaRoutes } from "./media";
 import { requireSystemConsent, ruleRoutes } from "./rules";
 import { readSystemSettings, settingsRoutes } from "./settings";
-import type { RecoveryAction } from "./command-socket";
+import { monitorSocket, type RecoveryAction } from "./command-socket";
 
 export * from "../../kernel/backups";
 export * from "../../kernel/update";
@@ -163,12 +163,8 @@ const portable:Route[] = [
 ];
 
 async function recoveryMonitor(c:Context) {
-  const path=join(socketDirectory(c.owner!.dataDir),"monitor.sock");
-  const info=await lstat(path).catch(e=>{if (e.code!=="ENOENT") throw e;});
-  if (info) {
-    if (!info.isSocket() || info.uid!==process.getuid?.() || info.mode&0o077) throw Error("Unsafe recovery socket.");
-    return path;
-  }
+  const path=await monitorSocket(socketDirectory(c.owner!.dataDir));
+  if (path) return path;
   // Only separately enrolled installations need an explicit recovery grant.
   // The built-in monitor already runs under the local owner's private socket.
   await requireSystemConsent(c.sql,"recovery","recovery");

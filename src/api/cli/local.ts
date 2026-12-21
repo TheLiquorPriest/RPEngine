@@ -2,12 +2,14 @@
 // writer per data directory. A diagnostic never bootstraps a missing schema.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createPostgresPool, ensurePostgresConnection } from "rp-harness";
 import type { Sql } from "postgres";
 import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
 import { restartCommand } from "../../kernel/update/restart";
+import { TrackedTimerRegistry } from "../../supervisor";
 import { ownerKey } from "../auth";
 import { createRpeV5Server, type RpeV5Options } from "../server";
 
@@ -143,18 +145,63 @@ export async function databaseCheck(dataDir: string, databaseUrl?: string, migra
   return exclusive(dataDir, () => inspect(dataDir,undefined,migration));
 }
 
+// Match the harness's two local transports. A listener still owns the cluster
+// even when PostgreSQL is refusing queries during startup or shutdown.
+function databaseEndpoint(url: URL) {
+  const host = url.searchParams.get("host"), port = Number(url.port || 5432);
+  return host?.startsWith("/") ? { path: join(host, ".s.PGSQL." + port) }
+    : { host: url.hostname.replace(/^\[|\]$/g, ""), port };
+}
+async function listening(endpoint: ReturnType<typeof databaseEndpoint>) {
+  const socket = connect(endpoint);
+  using timers = new TrackedTimerRegistry();
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      timers.scheduleTimeout(() => resolve(false), 1200);
+      socket.once("connect", () => resolve(true));
+      socket.once("error", (error: NodeJS.ErrnoException) => {
+        if (["ECONNREFUSED", "ENOENT", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH"].includes(error.code ?? "")) resolve(false);
+        else reject(error);
+      });
+    });
+  } finally { socket.destroy(); }
+}
+
 export async function runningDatabase(dataDir: string) {
-  const pid = await readOptional(join(dataDir,"pg/data/postmaster.pid"));
+  const path = join(dataDir,"pg/data/postmaster.pid");
+  const pid = await readOptional(path);
   if (!pid) return;
   const [processId,,,port,socket] = pid.split(/\r?\n/);
-  if (!Number.isSafeInteger(+processId) || +processId <= 1) throw Error("Check postmaster.pid.");
+  if (!Number.isSafeInteger(+processId) || +processId < 1) throw Error("Check postmaster.pid.");
+  let gone = false;
   try { process.kill(+processId, 0); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ESRCH") return; throw e; }
+  catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") gone = true;
+    else if (code !== "EPERM") throw e;
+  }
   const connection = await readObject(dataDir,"pg/connection.json");
-  if (connection?.connectionUrl) return String(connection.connectionUrl);
-  if (!Number.isInteger(+port) || +port < 1 || +port > 65535) throw Error("Wait until PostgreSQL is ready.");
-  const url = new URL("postgres://rph@127.0.0.1:" + port + "/postgres");
-  if (socket?.startsWith("/")) url.searchParams.set("host",socket.trim());
+  const saved = connection?.connectionUrl;
+  const endpoint = saved ? databaseEndpoint(new URL(saved)) : undefined;
+  if (endpoint && await listening(endpoint)) return String(saved);
+  // A new postmaster may already have published a different endpoint before
+  // connection.json was refreshed. Check its own address before cleanup.
+  const url = Number.isInteger(+port) && +port > 0 && +port <= 65535
+    ? new URL("postgres://rph@127.0.0.1:" + port + "/postgres") : undefined;
+  if (url && socket?.startsWith("/")) url.searchParams.set("host",socket.trim());
+  if (!url && !saved && !gone) throw Error("Wait until PostgreSQL is ready.");
+  const fallback = url && databaseEndpoint(url);
+  const same = fallback && endpoint && fallback.path === endpoint.path &&
+    fallback.host === endpoint.host && fallback.port === endpoint.port;
+  if (!url || !fallback || same || !await listening(fallback)) {
+    // All callers hold the local admin lease. Don't unlink a new owner's
+    // records if either file changed while we were probing a recycled PID.
+    if (await readOptional(path) !== pid || (await readObject(dataDir,"pg/connection.json"))?.connectionUrl !== saved)
+      throw Error("Wait until PostgreSQL is ready.");
+    if (connection) await unlink(join(dataDir,"pg/connection.json"));
+    await unlink(path);
+    return;
+  }
   const admin = createPostgresPool(url.href,{max:1});
   try {
     const [db] = await admin`select datname from pg_database where datname in ('rpe','rph') order by datname limit 1`;

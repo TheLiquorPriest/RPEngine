@@ -92,16 +92,18 @@ export async function installed(app:string,id:string,state?:Record<string,unknow
     throw Error("Check the installed release information for "+id+".");
   return {schemaVersion,releaseSeq,...compile(channelSchema).check(value?.channel) && {channel:value.channel},...pair(value)};
 }
-export async function selection(app:string) {
-  const current=await release(app,"current");
+export async function selection(app:string,uninitialized?:()=>Promise<Meta & {version:string}>) {
+  const selected=await release(app,"current");
+  const build=selected ? undefined : await uninitialized?.();
+  const current=selected ?? build?.version;
   if (!current) throw Error("Missing current release");
   const state=await localJson(stateFile(app));
-  const meta=await installed(app,current,state);
+  const meta:Meta=build ?? await installed(app,current,state);
   for (const n of [state?.highestReleaseSeq,state?.releaseSeq]) {
     if (n!==undefined && !valid.check(n)) throw Error("Invalid installed release sequence");
   }
   const high=Math.max(meta.releaseSeq,state?.highestReleaseSeq ?? 1,state?.releaseSeq ?? 1);
-  return {current,meta,high,state};
+  return {current,meta,high,state,fromBuild:!!build};
 }
 export async function verifyArchive(dataDir:string,id:string,signal:AbortSignal) {
   if (!validId.check(id)) throw Error("Choose a local backup.");

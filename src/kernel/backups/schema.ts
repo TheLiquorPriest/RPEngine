@@ -1,5 +1,6 @@
 // CORE §§2.3, 13.2. Install the same system tables on initial boot and inside a full restore.
-import type { TransactionSql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
+import { BoundedLru } from "../../supervisor";
 import { ensureHalfvecPartitionTable, ensureRpeV5Schema } from "../ddl";
 
 export const systemDdl = `
@@ -59,6 +60,32 @@ CREATE INDEX IF NOT EXISTS rpe_usage_world ON rpe_v5.rpe_chronicle_take(world_id
 CREATE INDEX IF NOT EXISTS rpe_media_thumbs ON rpe_v5.rpe_media_asset(thumb_sha256) WHERE thumb_sha256 is not null;
 `;
 
+// CORE §1.3. A request during archive verification can rewarm the old
+// pool's cache. Never reuse that result on a newly opened pool at the same URL.
+type Setup = {pool:WeakRef<Sql>;promise:Promise<void>};
+const ready = new BoundedLru<string,Setup>({maxBytes:65536,maxEntries:32,sizeOf:(_,k)=>Buffer.byteLength(k)+256});
+export function resetSystemOpsSchemaCache() {
+  ready.clear();
+}
+export function ensureSystemOpsSchema(sql:Sql,connectionUrl?:string) {
+  const {host,port,database,user} = sql.options;
+  const key = JSON.stringify([host,port,database,user]);
+  const known = ready.get(connectionUrl ?? key) ?? ready.get(key);
+  if (known?.pool.deref()===sql) return known.promise;
+  const promise = sql.begin(async tx=>{
+    await tx`select pg_advisory_xact_lock(7245011)`;
+    await tx.unsafe(systemDdl).simple();
+  }).catch(error=>{
+    if (ready.get(key)?.promise===promise) ready.delete(key);
+    if (connectionUrl && ready.get(connectionUrl)?.promise===promise) ready.delete(connectionUrl);
+    throw error;
+  });
+  const setup={pool:new WeakRef(sql),promise};
+  ready.set(key,setup);
+  if (connectionUrl) ready.set(connectionUrl,setup);
+  return promise;
+}
+
 // The API installs these optional tables at startup. COPY needs the target
 // release's column order before the API can start, even on a blank cluster.
 const connections = `
@@ -83,8 +110,12 @@ CREATE TABLE rpe_v5.rpe_connection_mcp (
 `;
 
 export async function rebuildSchema(tx:TransactionSql,names:string[]) {
+  await tx`select pg_advisory_xact_lock(7245011)`;
+  resetSystemOpsSchemaCache();
   await tx`DROP SCHEMA IF EXISTS rpe_v5 CASCADE`;
   await ensureRpeV5Schema(tx);
+  // COPY verifies an exact catalog. Older archives without system tables
+  // acquire them on the next startup, after archive verification.
   if (names.some(name=>name.startsWith("rpe_system_"))) await tx.unsafe(systemDdl).simple();
   if (names.some(name=>name.startsWith("rpe_connection"))) await tx.unsafe(connections).simple();
   for (const name of names) {

@@ -10,6 +10,7 @@ import { arr, compile, int, obj, opt, str, type Static } from "@earendil-works/p
 import { defineAsyncOp, TrackedTimerRegistry } from "../../supervisor";
 
 import { approvedRestart, localJson, runProgram } from "./restart";
+import { buildPublicKey, buildRelease, isFlatLink, prepareRelease, promoteRelease, releaseBuild } from "./installation";
 import { activeChannel, backupId, backupPath, channelSchema, flip, home, installed as installedMeta, journal, pair, record, release, rollbackPlan,
   selection, sequence, stateFile, tree, verifyArchive, verifyRestore, version, type Meta, type Rollback } from "./releases";
 export { activeChannel, backupId, channelSchema, rollbackPlan, version as releaseVersion } from "./releases";
@@ -46,14 +47,16 @@ async function response(url:URL,signal:AbortSignal) {
   if (!r.ok || !r.body) throw new Error("Cannot download the release");
   return r.body;
 }
-async function preflight(q:Ask,signal:AbortSignal) {
+async function preflight(q:Ask,signal:AbortSignal,checkOnly=false) {
   const app = home(q);
   const url = safeUrl(q.manifestUrl ??
     "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/"+({
       alpha:"alpha/manifest.json",beta:"dev/manifest-beta.json",rc:"dev/manifest-rc.json",stable:"main/manifest.json",
     })[q.channel]);
-  const installed=await selection(app);
-  const pem=await readFile(join(app,"current/dist/update-public.pem"));
+  // An uninitialized Studio can check the shipped build. Applying still
+  // requires an installed tree to back up and roll back to.
+  const installed=await selection(app,checkOnly ? buildRelease : undefined);
+  const pem=await readFile(installed.fromBuild ? buildPublicKey : join(tree(app,installed.current),"dist/update-public.pem"));
   const key=createPublicKey(pem);
   const body = await response(url,signal);
   const chunks:Uint8Array[] = [];
@@ -82,7 +85,11 @@ async function preflight(q:Ask,signal:AbortSignal) {
     needed += f.size;
   }
   if (!paths.has("dist/rpe.js") || !Number.isSafeInteger(needed)) throw new Error("Invalid release contents");
-  const fs = await statfs(app), available = fs.bavail*fs.bsize;
+  const fs = await statfs(app).catch(error=>{
+    if (error.code==="ENOENT" && installed.fromBuild) return statfs(q.dataDir);
+    throw error;
+  });
+  const available = fs.bavail*fs.bsize;
   if (needed>available) throw new Error("Insufficient space for update");
   const {current}=installed;
   return {files,installed,summary:{channel:q.channel,version,schemaVersion,releaseSeq,needed,available,current,updateAvailable:current!==version}};
@@ -123,17 +130,14 @@ async function prestart(q:Control,path:string,signal:AbortSignal,progress:(elaps
 }
 async function healthy(q:Control,id:string,signal:AbortSignal) {
   await service(q,"restart",signal);
-  // The status API reports the short build id. Release names can also be
-  // semantic versions, so bind that ID to the signed local build identity.
-  const identity=await localJson(join(tree(home(q),id),"dist/ui/_runtime/identity.json"));
-  const files=await localJson(join(tree(home(q),id),"dist/rpe.files.json"));
-  const expected=identity?.state==="verified" && identity.identity?.version===id ? identity.id : files?.build ?? id;
+  const expected=await releaseBuild(home(q),id);
   const deadline = Date.now()+(q.startupMs ?? 30000);
   using timers = new TrackedTimerRegistry();
   const timeout = new AbortController();
   timers.scheduleTimeout(()=>timeout.abort(),Math.max(1,deadline-Date.now()));
   const combined = AbortSignal.any([signal,timeout.signal]);
   while (!combined.aborted) {
+    let ready=false;
     try {
       const path=q.monitorToken ? "/child/status" : "/api/v1/status";
       const r = await fetch(q.healthUrl ? safeUrl(q.healthUrl) : "http://localhost"+path,{
@@ -142,8 +146,9 @@ async function healthy(q:Control,id:string,signal:AbortSignal) {
         signal:combined,redirect:"error",
       });
       const data = await r.json() as {ready?:boolean;version?:string};
-      if (r.ok && data.ready && (data.version===expected || data.version===id)) return;
+      ready=r.ok && !!data.ready && (data.version===expected || data.version===id);
     } catch { signal.throwIfAborted(); }
+    if (ready && !combined.aborted) return await promoteRelease(home(q),id);
     if (Date.now()>=deadline) break;
     await new Promise<void>(done=>timers.scheduleTimeout(done,Math.min(250,deadline-Date.now())));
   }
@@ -156,6 +161,7 @@ async function rollback(q:Control & Rollback,signal:AbortSignal) {
   if ((await localJson(join(app,"recovery-mode.json")))?.readOnly) throw Error("Leave safe mode before rolling back.");
   await verifyRestore(q,plan,signal);
   await approvedRestart(q.dataDir);
+  await prepareRelease(tree(app,target));
   const channel=await activeChannel(q.dataDir);
   if (q.restoreBackupId) {
     await service(q,"stop",signal);
@@ -200,7 +206,7 @@ async function exclusive<T>(q:Control,run:()=>Promise<T>) {
 }
 export const checkUpdateOp = defineAsyncOp({
   ...terminal,name:"checkUpdate",inputSchema:ask,
-  async fn({signal},q) { return (await preflight(q,signal)).summary; },
+  async fn({signal},q) { return (await preflight(q,signal,true)).summary; },
 });
 
 const rollbackInput=obj({...control,targetVersion:opt(version),restoreBackupId:opt(backupId)});
@@ -259,6 +265,7 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
           for await (const name of new Bun.Glob("**/*").scan({cwd:dest,dot:true,onlyFiles:false,followSymlinks:false})) {
             const path = join(dest,name),stat = await lstat(path);
             if (stat.isDirectory() || name==="release-meta.json" && stat.isFile()) continue;
+            if (stat.isSymbolicLink() && await isFlatLink(dest,name)) continue;
             const file = expected.get(name);
             if (!stat.isFile() || !file || stat.size!==file.size) throw new Error("Invalid installed release");
             const digest = createHash("sha256");
@@ -268,6 +275,7 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
           }
           if (expected.size) throw new Error("Missing installed release files");
         }
+        await prepareRelease(dest);
         stage="draining";
         await progress();
         await service(q,"stop",signal);
@@ -284,7 +292,6 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
         stage="unit-prestart";
         await progress(0);
         await prestart(q,join(dest,"dist/rpe.js"),signal,progress);
-        await flip(app,"known-good",current);
         await flip(app,"previous",current);
         stage="starting";
         await progress();
@@ -349,6 +356,7 @@ export const resumeUpdateOp=defineAsyncOp({
         if (target.schemaVersion!==meta.schemaVersion && (!state.restoredBackupId ||
           state.restoredBackupId!==meta.preUpgradeBackupId || meta.backupSchemaVersion!==target.schemaVersion))
           throw Error("Confirm the matching pre-upgrade backup.");
+        await prepareRelease(tree(app,state.version));
         await flip(app,"current",state.version);
         await healthy(q,state.version,signal);
         const status={...state,...target,stage:"rolled_back",highestReleaseSeq:high};

@@ -8,8 +8,8 @@ import { apiClient, flags, segment, streams } from "../cli/io";
 import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
 import { recoveryShell, type EmergencyAction } from "../../kernel/update/recovery-shell";
 import { cleanMessage } from "../../kernel/update/diagnostics";
-import { backupPath, save, verifyArchive, verifyRestore } from "../../kernel/update/releases";
-import { initializeRelease } from "../../kernel/update/installation";
+import { backupPath, home, release, save, verifyArchive, verifyRestore } from "../../kernel/update/releases";
+import { initializeRelease, promoteRelease, releaseBuild } from "../../kernel/update/installation";
 import { approvedRestart, fault, runProgram } from "../../kernel/update/restart";
 import { ownerKey } from "../auth";
 import { gateway } from "../cli/gateway";
@@ -309,11 +309,22 @@ export async function serveInstallation(q:Lifecycle) {
       console.log("Safe read-only mode is active. Open recovery to start Studio.");
       return;
     }
-    const journal=await readObject(join(q.dataDir,"app"),"update.json");
+    const app=home(q),journal=await readObject(app,"update.json");
     if (journal?.stage==="restoring" || journal?.schemaPending)
       throw Error("Recovery must finish before Studio can start.");
+    // A staged cutover has its own version-bound monitor health check. This
+    // path also covers a seeded first boot retried by systemd or the monitor.
+    const initial=journal?.stage==="starting" || journal?.stage==="rolling_back" ? null : await release(app,"current");
     const runtime=await startServer(q);
-    if (process.send) process.send({studio:runtime.url});
+    try {
+      if (initial) {
+        const response=await fetch(runtime.url+"/api/v1/status",{signal:AbortSignal.timeout(30000),redirect:"error"});
+        const status=await response.json();
+        if (!response.ok || !status.ready) throw Error("Release failed startup health check");
+        if (status.version===initial || status.version===await releaseBuild(app,initial)) await promoteRelease(app,initial);
+      }
+      if (process.send) process.send({studio:runtime.url});
+    } catch (error) { await runtime.close();throw error; }
     shutdown(async()=>{
       try { await runtime.close(); }
       finally { if (process.connected) process.disconnect?.(); }
