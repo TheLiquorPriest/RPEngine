@@ -236,5 +236,15 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
       blueprintId: r.blueprint_id, blueprintSemver: r.blueprint_semver,
       targetPlaceId: r.target_place_id, supersedes: q.receiptId };
+  }).catch((error: unknown) => {
+    // A collision can be found by the inherited-key check or while publishing
+    // the restored pointers. Let the transaction roll back before mapping it.
+    if (error instanceof Error && (error.message.startsWith("Blueprint unique_key conflict") ||
+      "code" in error && error.code === "23505" && ("constraint_name" in error
+        ? error.constraint_name === "rpe_bp_head_unique_key_idx" : error.message.includes("rpe_bp_head_unique_key_idx")))) {
+      throw Object.assign(new Error("Another live record already uses this value.", { cause: error }),
+        { status: 409, code: "blueprint_unique_key_conflict" });
+    }
+    throw error;
   });
 }

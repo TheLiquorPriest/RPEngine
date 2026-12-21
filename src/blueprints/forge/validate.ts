@@ -57,9 +57,24 @@ export function validateExtension(b:BlueprintBundle) {
     if (s.specId && !b.viewSpecs.some(v=>v.specId===s.specId)) throw new TypeError("Unknown extension panel");
   }
   if (x.after?.includes(b.id)) throw new TypeError("An extension cannot follow itself");
-  for (const col of x.joinedColumns ?? []) if (col.sortable && (!col.indexed || !col.field ||
-    !b.tables?.some(t=>Object.values(t.indexMap ?? {}).includes(col.field!))))
-    throw new TypeError("Disable sorting for columns without an index");
+  for (const col of x.joinedColumns ?? []) {
+    if (!col.sortable) continue;
+    // Match extension hydration. A named query is local to its panel and
+    // different audiences can select different panels for the same extension.
+    const targets=b.viewSpecs.flatMap(s=>{
+      const {queries}=s;
+      if (!queries || col.specId && s.specId!==col.specId || x.query && !Object.hasOwn(queries,x.query)) return [];
+      const name=col.query ?? x.query ?? s.workspace?.query ?? Object.keys(queries)[0];
+      return name && Object.hasOwn(queries,name) ? [queries[name].tableId] : [];
+    });
+    if (!targets.length && x.tableId && !col.specId && (!col.query || col.query==="rows") && (!x.query || x.query==="rows"))
+      targets.push(x.tableId);
+    const {field}=col;
+    if (!col.indexed || !field || !targets.length || !targets.every(tableId=>{
+      const table=b.tables?.find(t=>t.tableId===tableId);
+      return table && Object.values(table.indexMap ?? {}).includes(field);
+    })) throw new TypeError("Disable sorting for columns without an index on the selected table");
+  }
   for (const action of x.rowActions ?? []) if (!b.verbs.some(v=>v.name===action.verb)) throw new TypeError("Unknown row action");
 }
 export function compositionOrder(contributors:BlueprintBundle[]) {

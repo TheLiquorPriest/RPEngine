@@ -131,7 +131,7 @@ function forgeRoutes(base:string):Route[] {
       const {cut}=await head(c,q);
       if (q.expectedHeadSeq!=null && q.expectedHeadSeq!==cut.seq) conflict();
       const blueprintId=c.params.bpId;
-      const mounted=await readBlueprintMounts(c.sql,{...ref(c),asOfTurnSeq:cut.seq});
+      const mounted=await readBlueprintMounts(c.sql,{...ref(c),asOfStateSeq:cut.seq});
       const peers=new Map(mounted.flatMap(m=>m.bundle ? [[m.blueprintId,m.bundle] as const] : []));
       const bundle=q.bundle || q.draft || q.source ? unpack(q,blueprintId) :
         peers.get(blueprintId) ?? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing();
@@ -208,8 +208,8 @@ export const blueprints:Route[]=[
   route("GET","/worlds/starters","owner",empty,async()=>STARTER_WORLD_MANIFESTS.map(
     ({starterId,title,tagline,description,surfaceVoice,blueprintIds,openings})=>({starterId,title,tagline,description,surfaceVoice,blueprintIds,openings}))),
   route("GET",collection,"owner",obj(page),async(c,q)=>{
-    const {at,r}=await head(c,q);
-    const scope={...ref(c),asOfTurnSeq:at,realityId:r};
+    const {at,r,cut}=await head(c,q);
+    const scope={...ref(c),asOfStateSeq:at,realityId:r};
     const [mounted,archetypes]=await Promise.all([readBlueprintMounts(c.sql,scope),readBlueprintArchetypes(c.sql,scope)]);
     const catalog=new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b=>[b.id,b]));
     for (const m of mounted) if (m.bundle) catalog.set(m.blueprintId,m.bundle);
@@ -218,11 +218,12 @@ export const blueprints:Route[]=[
       const m=mounted.find(m=>m.blueprintId===b.id);
       return card(b,m,m?.bundle ? archetypes.filter(a=>a.blueprintId===b.id) : b.archetypes);
     });
-    return slice(cards,q.limit ?? 50,x=>(x.mounted ? "0":"1")+x.blueprintId,at,r);
+    return {...slice(cards,q.limit ?? 50,x=>(x.mounted ? "0":"1")+x.blueprintId,at,r),
+      asOfStateSeq:at,asOfTurnSeq:cut.asOfTurnSeq};
   }),
   route("PATCH",bp+"/config","owner",config,async(c,q)=>{
     const blueprintId=c.params.bpId,ask=await request(c,q);
-    const [m]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfTurnSeq:ask.expectedHeadSeq});
+    const [m]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:ask.expectedHeadSeq});
     const {bundle:install,hook,approvalPolicy,expectedHeadSeq,realityId,...fields}=q;
     if (install && install.id!==blueprintId) invalid();
     if (install && m?.bundle && !Bun.deepEquals(install,m.bundle)) invalid("Preview a rule amendment to change an installed rule.");
@@ -243,7 +244,7 @@ export const blueprints:Route[]=[
     const result=m?.bundle ? await c.supervisor.dispatch(configureBlueprintOp,input,options(c))
       : install ? await c.supervisor.dispatch(mountBlueprintOp,{...ask,bundle,config},options(c))
       : await c.supervisor.dispatch(mountFirstPartyOp,input,options(c));
-    const [next]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfTurnSeq:result.headSeq});
+    const [next]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:result.headSeq});
     return {...card(bundle,next),...result};
   },"main"),
   route("GET",branch+"/viewspecs/:hostSlot","play",obj({...page,entityId:opt(id),blueprintId:opt(id)}),async(c,q)=>{
@@ -251,18 +252,19 @@ export const blueprints:Route[]=[
     if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) missing();
     const down=c.viewer.principalKind==="seat_player" || c.viewer.veilPolicy!=="open";
     if (down && (!c.viewer.seatId || slot==="gm.desk.panel" || q.entityId && q.entityId!==c.viewer.seatId)) denied();
-    const {cut}=await head(c,{asOfTurnSeq:q.asOfTurnSeq,realityId:q.realityId});
+    const {cut}=await head(c,q);
     const discover=!down && (slot==="world.atlas.lens" || slot==="gm.desk.panel");
     const entityId=q.entityId ?? (discover ? undefined : await pov(c,cut));
     const views=await bindHostSlotViewSpecs(c.sql,{...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,
-      asOfTurnSeq:cut.seq,realityId:cut.realityId,viewerMembrane:{veilState:down ? "down" : "open",povEntityId:entityId,
+      asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane:{veilState:down ? "down" : "open",povEntityId:entityId,
         audiences:down ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon","workshop_architect"],
         visibleEntityIds:down && entityId ? [entityId] : undefined}});
     const cards=views.map(v=>({...v,viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes}}));
     const key=(v:typeof cards[number])=>v.blueprintId+":"+v.specId;
     const offset=q.cursor ? cards.findIndex(v=>key(v)===q.cursor)+1 : 0;
     if (q.cursor && !offset) invalid();
-    return slice(cards.slice(offset),q.limit ?? 50,key,cut.seq,cut.realityId);
+    return {...slice(cards.slice(offset),q.limit ?? 50,key,cut.seq,cut.realityId),
+      asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq};
   }),
   route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),dryRun:opt(bool()),
     audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id)}),async(c,q)=>
@@ -307,7 +309,7 @@ export const blueprints:Route[]=[
     const result=await c.supervisor.dispatch(importLorebooksToWiki,{...target,connectionUrl:c.connectionUrl,
       expectedHeadSeq:q.expectedHeadSeq,lorebooks,worldBook},options(c));
     const [row]=await c.sql`select coalesce(sum(jsonb_array_length(after_slice->'secrets')),0)::int n from rpe_v5.rpe_kernel_receipt
-      where world_id=${target.worldId} and branch_id=${target.branchId} and turn_seq=${result.headSeq} and op_kind='wiki.article'`;
+      where world_id=${target.worldId} and branch_id=${target.branchId} and state_seq=${result.headSeq} and op_kind='wiki.article'`;
     return {...result,importedCollections:result.collections,convertedSecretBlocks:row.n};
   },"main"),
   route("POST","/upgrade/crystallize-minds","owner",obj({worldId:opt(id),branchId:opt(id),...revision}),async(c,q)=>{

@@ -136,7 +136,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   }
 
   async function call(m:Active,name:string,source:string,depth:number,inputs:unknown,event?:BlueprintEvent,
-    verb?:BlueprintVerbSpec,nested?:Nested):Promise<unknown> {
+    verb?:BlueprintVerbSpec,nested?:Nested,caller?:{callerBlueprintId:string;callerVerb?:string}):Promise<unknown> {
     const target={blueprintId:m.blueprintId,hookOrVerb:name};
     const selection=event?.data ?? inputs;
     const recordId=selection && typeof selection==="object" ?
@@ -146,14 +146,17 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     current=target;
     try {
       if (verb) await emit({phase:"onBeforeVerb",type:name,data:inputs},depth,nested);
-      const rpc=cursorHost(m.bundle,name,records,budget,viewer,kernel,async(blueprintId,verb,child,run)=>{
+      const rpc=cursorHost(m.bundle,name,records,budget,viewer,kernel,async(blueprintId,childVerb,child,run)=>{
         const audience=root?.verb.audience ?? "gm_steward";
-        const next=verbAt(active,{...q,blueprintId,verb,audience,args:child});
+        const next=verbAt(active,{...q,blueprintId,verb:childVerb,audience,args:child});
         if (blueprintId!==m.blueprintId && !next.verb.public) throw new Error("Private Blueprint verb");
         if (!dryRun && next.policy!=="auto") throw new Error("Nested action requires separate approval");
-        return await call(next.m,verb,next.verb.handlerSource,depth+1,child,undefined,next.verb,run);
+        // A hook ID must never stand in for a trusted verb name.
+        return await call(next.m,childVerb,next.verb.handlerSource,depth+1,child,undefined,next.verb,run,
+          {callerBlueprintId:m.blueprintId,callerVerb:verb?.name});
       });
-      const {envelope,rolls:draws,seed:drawSeed}=await budget.invoke(m.bundle,name,source,snapshot(m,event,inputs),false,rpc,nested);
+      const input={...snapshot(m,event,inputs),...caller};
+      const {envelope,rolls:draws,seed:drawSeed}=await budget.invoke(m.bundle,name,source,input,false,rpc,nested);
       calls.push({blueprintId:m.blueprintId,semver:m.semver,hookOrVerb:name,seed:drawSeed,envelope});
       if (verb && !compile(verb.outputSchema).check(envelope.output)) throw new TypeError("Invalid verb output");
       for (const draw of draws) rolls.push(draw);

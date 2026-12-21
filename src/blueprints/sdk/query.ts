@@ -1,8 +1,8 @@
 // CORE §§2.1, 9.1–9.2 and API §7. One indexed selection drives reads, host
 // cursors, aggregates and extension joins, including the current envelope's edits.
-import type { Row } from "postgres";
+import type { Fragment, Row } from "postgres";
 import { blueprintRows, type BlueprintDelta } from "../../kernel/cow/projections";
-import { json, type Database, type Cut, type Scope } from "../../kernel/cow/read";
+import { json, lineage, type Database, type Cut, type Scope } from "../../kernel/cow/read";
 import type { HostSlotQuery } from "../forge";
 import { atReadCut, mountsAt } from "./store";
 
@@ -40,7 +40,48 @@ function pageLimit(n=50) {
   return n;
 }
 
-function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending) {
+// CORE §§2.1, 9.1. Resolve each layer at its own frozen cutoff. A later
+// layer masks a key even if its record is deleted, hidden or no longer
+// matches the query. A first write *after* that layer's cutoff masks nothing.
+function liveFork(sql:Database,c:Cut,q:RecordQuery,cols:Fragment,skip:Fragment,where:Fragment,
+  window:Fragment,restricted:boolean) {
+  const scope=sql`h.world_id=${c.worldId} AND h.reality_id=${c.realityId}
+    AND h.blueprint_id=${q.blueprintId} AND h.table_id=${q.tableId}`;
+  const sameKey=sql`r.world_id=h.world_id AND r.branch_id=h.branch_id AND r.reality_id=h.reality_id
+    AND r.blueprint_id=h.blueprint_id AND r.table_id=h.table_id AND r.record_id=h.record_id`;
+  const unmasked=sql`NOT EXISTS (
+    SELECT FROM layers n JOIN rpe_v5.rpe_blueprint_head_ptr h ON h.branch_id=n.branch_id
+    WHERE n.ord>l.ord AND ${scope} AND h.record_id=p.record_id
+      AND (h.state_seq<=n.max_seq OR EXISTS (SELECT FROM rpe_v5.rpe_blueprint_record_rev r
+        WHERE ${sameKey} AND r.state_seq<=n.max_seq)))`;
+  // Keep the live arm independently searchable on the partial indexes.
+  // Only an advanced branch can require per-key predecessor seeks.
+  const current=sql`SELECT h.*${restricted ? sql`,data.data_jsonb` : sql``} FROM rpe_v5.rpe_blueprint_head_ptr h
+    ${restricted ? sql`CROSS JOIN LATERAL (SELECT data_jsonb FROM rpe_v5.rpe_blueprint_record_rev v
+      WHERE v.rev_id=h.rev_id LIMIT 1) data` : sql``}
+    WHERE h.branch_id=l.branch_id AND ${scope} AND h.state_seq<=l.max_seq AND NOT h.deleted`;
+  const previous=sql`SELECT prior.* FROM rpe_v5.rpe_blueprint_head_ptr h
+    CROSS JOIN LATERAL (
+      SELECT r.* FROM rpe_v5.rpe_blueprint_record_rev r WHERE ${sameKey} AND r.state_seq<=l.max_seq
+      ORDER BY r.state_seq DESC LIMIT 1
+    ) prior
+    WHERE l.diverged AND h.branch_id=l.branch_id AND ${scope} AND h.state_seq>l.max_seq AND NOT prior.deleted
+      ${typeof q.filters?.recordId==="string" ? sql`AND h.record_id=${q.filters.recordId}` : sql``}`;
+  // Apply the viewer predicate and cursor before limiting any individual
+  // slice. Unrestricted pages need only the winning revision IDs until then.
+  const selected=sql`${cols},${restricted ? sql`p.data_jsonb` : sql`p.rev_id`}`;
+  const narrow=sql`WHERE ${unmasked} ${skip} AND ${where} ${window}`;
+  return sql`WITH layers AS (
+      SELECT a.*,b.head_seq>a.max_seq AS diverged FROM (${lineage(sql,c)}) a
+      JOIN rpe_v5.rpe_branch b ON b.world_id=${c.worldId} AND b.branch_id=a.branch_id
+    ) SELECT hit.* FROM layers l CROSS JOIN LATERAL (
+      (SELECT ${selected} FROM (${current}) p ${narrow})
+      UNION ALL
+      (SELECT ${selected} FROM (${previous}) p ${narrow})
+    ) hit ${window}`;
+}
+
+function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
   if (!q.blueprintId || !q.tableId) throw new TypeError("Choose a Blueprint and a table");
   const staged = [...edits].flatMap(d=>d.kind==="record" && d.key.blueprint_id===q.blueprintId &&
     d.key.table_id===q.tableId && d.key.reality_id===c.realityId ? [{...d.key,...d.value,
@@ -48,17 +89,7 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending) {
   const skip=staged.length ? sql`AND NOT p.record_id=ANY(${staged.map(r=>r.record_id)}::text[])` : sql``;
   const cols=sql`p.record_id,p.state_seq,p.owner_entity_id,p.target_entity_id,p.parent_record_id,p.place_id,
     p.status_key,p.num_a,p.num_b,p.text_a,p.tags,p.unique_key`;
-  const live = !c.parentBranchId && c.seq===c.headSeq;
-  const source = live ? sql`SELECT ${cols},v.data_jsonb FROM rpe_v5.rpe_blueprint_head_ptr p
-      JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
-      WHERE p.world_id=${c.worldId} AND p.branch_id=${c.branchId} AND p.reality_id=${c.realityId}
-        AND p.blueprint_id=${q.blueprintId} AND p.table_id=${q.tableId} AND NOT p.deleted ${skip}`
-    : sql`SELECT ${cols},p.data_jsonb FROM (${blueprintRows(sql,c,"record",{blueprintId:q.blueprintId,
-        componentId:q.tableId,entityIds:typeof q.filters?.recordId==="string" ? [q.filters.recordId] : undefined})}) p
-      WHERE NOT p.deleted ${skip}`;
-  const visible = staged.length ? sql`${source} UNION ALL SELECT ${cols},p.data_jsonb FROM
-      jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p WHERE NOT p.deleted` : source;
-  let where=sql`TRUE`;
+  let where=sql`TRUE ${seek}`;
   if (q.parentIds) where=sql`${where} AND parent_record_id=ANY(${q.parentIds}::text[])`;
   if (q.q) where=sql`${where} AND starts_with(text_a,${q.q})`;
   for (const [key,v] of Object.entries(q.filters ?? {})) {
@@ -72,7 +103,8 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending) {
     } else where=sql`${where} AND ${col}=${v}`;
   }
   const viewer=q.viewerMembrane;
-  if (viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"))) {
+  const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
+  if (restricted) {
     const ids=viewer.povEntityId && (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(viewer.povEntityId))
       && viewer.audiences.includes("pov_actor") ? [viewer.povEntityId] : [];
     where=sql`${where} AND COALESCE(data_jsonb#>>'{whoseOf,presumedEntityId}',data_jsonb#>>'{whoseOf,legalEntityId}',
@@ -80,7 +112,23 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending) {
       AND (data_jsonb->>'heldInTrustForEntityId' IS NULL OR data_jsonb->>'trustRevealed'='true')
       AND COALESCE(data_jsonb->>'lens','')<>'legal_omniscient'`;
   }
-  return sql`SELECT * FROM (${visible}) r WHERE ${where}`;
+  // A cursor or extension may explicitly pin the current head. Only an
+  // earlier state cut needs the full historical projection.
+  const payload=restricted ? sql`p.data_jsonb` : sql`(SELECT v.data_jsonb
+    FROM rpe_v5.rpe_blueprint_record_rev v WHERE v.rev_id=p.rev_id)`;
+  const source=c.seq!==c.headSeq
+    ? sql`SELECT ${cols},p.data_jsonb FROM (${blueprintRows(sql,c,"record",{blueprintId:q.blueprintId,
+      componentId:q.tableId,entityIds:typeof q.filters?.recordId==="string" ? [q.filters.recordId] : undefined})}) p
+      WHERE NOT p.deleted ${skip} AND ${where}`
+    : c.parentBranchId!=null
+    ? sql`SELECT ${cols},${payload} AS data_jsonb FROM (${liveFork(sql,c,q,cols,skip,where,window,restricted)}) p`
+    : sql`SELECT * FROM (SELECT ${cols},v.data_jsonb FROM rpe_v5.rpe_blueprint_head_ptr p
+      JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
+      WHERE p.world_id=${c.worldId} AND p.branch_id=${c.branchId} AND p.reality_id=${c.realityId}
+        AND p.blueprint_id=${q.blueprintId} AND p.table_id=${q.tableId} AND NOT p.deleted ${skip}) live WHERE ${where}`;
+  return staged.length ? sql`${source} UNION ALL SELECT ${cols},p.data_jsonb FROM
+    jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p
+    WHERE NOT p.deleted AND ${where}` : source;
 }
 
 function decode(cursor:string) {
@@ -111,11 +159,13 @@ export async function queryRecordsAt(sql:Database,c:Cut,q:RecordQuery,edits:Pend
     sort,desc,q.filters,q.q,q.parentIds,q.viewerMembrane])));
   const after=q.cursor ? decode(q.cursor) : undefined;
   if (after && (after.scope!==scope || after.seq!==c.seq)) throw new RangeError("The cursor belongs to another page");
-  const seek=!after ? sql`` : after.value==null ? sql`WHERE ${key} IS NULL AND record_id>${after.id}`
-    : sql`WHERE (${key} ${desc ? sql`<` : sql`>`} ${after.value} OR (${key}=${after.value} AND record_id>${after.id}) OR ${key} IS NULL)`;
-  const order=sql`${key} ${desc ? sql`DESC` : sql`ASC`} NULLS LAST,record_id ASC`;
-  const rows=await sql`WITH page AS (SELECT * FROM (${selection(sql,c,q,edits)}) live ${seek}
-      ORDER BY ${order} LIMIT ${limit+1}), sized AS (
+  const cmp=desc ? sql`<` : sql`>`;
+  const seek=!after ? sql`` : sort==="recordId" ? sql`AND record_id ${cmp} ${after.id}`
+    : after.value==null ? sql`AND ${key} IS NULL AND record_id>${after.id}`
+    : sql`AND (${key} ${cmp} ${after.value} OR (${key}=${after.value} AND record_id>${after.id}) OR ${key} IS NULL)`;
+  const order=sql`${key} ${desc ? sql`DESC` : sql`ASC`} ${sort==="recordId" ? sql`` : sql`NULLS LAST,record_id ASC`}`;
+  const window=sql`ORDER BY ${order} LIMIT ${limit+1}`;
+  const rows=await sql`WITH page AS (SELECT * FROM (${selection(sql,c,q,edits,seek,window)}) live ${window}), sized AS (
       SELECT *,sum(octet_length(data_jsonb::text)) OVER (ORDER BY ${order}) AS bytes FROM page)
     SELECT record_id,state_seq,parent_record_id,${key}::text AS anchor,bytes,
       CASE WHEN bytes<=262144 THEN data_jsonb END AS data_jsonb FROM sized ORDER BY ${order} LIMIT ${limit+1}`;

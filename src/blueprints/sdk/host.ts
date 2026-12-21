@@ -185,18 +185,22 @@ export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,b
       throw new Error("Table unavailable to this viewer");
     if (single && !ask.recordId) throw new TypeError("Choose a record");
     const key={tableId:query.tableId,blueprintId,recordId:ask.recordId!};
+    const get=(membrane?:ViewerMembrane)=>{
+      budget.query(target);
+      return records.get(key,membrane);
+    };
+    if (method==="get") return await get(viewer);
     if (method==="put" || method==="tombstone") {
       if (blueprintId!==b.id) throw new Error("Only the owning Blueprint can change this table");
-      if (restricted && await records.get(key) && !await records.get(key,viewer))
+      if (restricted && await get() && !await get(viewer))
         throw new Error("Record unavailable to this viewer");
       const result=method==="put" ? await records.put(key,ask.data) : await records.tombstone(key);
-      if (restricted && method==="put" && !await records.get(key,viewer))
+      if (restricted && method==="put" && !await get(viewer))
         throw new Error("Record unavailable to this viewer");
       return result;
     }
     budget.query(target);
     const {tx,cut,edits}=records;
-    if (method==="get") return await records.get(key,viewer);
     if (method==="query") return await queryRecordsAt(tx,cut,query,edits.values());
     const groups=await aggregateAt(tx,cut,method==="count" ? {...query,aggregate:"count",groupBy:undefined} : query,edits.values());
     return method==="aggregate" && ask.groupBy ? groups : groups[0].value;
