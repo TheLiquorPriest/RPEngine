@@ -2,12 +2,12 @@
 // explicitly selected world truths and horizons can leave the discovery dialog.
 import { useMemo, useState } from "preact/hooks";
 import { Dialog } from "../components";
-import { branchPath, enc, home, worldPath, type StudioScope } from "../wiki/reader";
-import { studioRequests, explain, words } from "./http";
-import { ReadStatus, useAction, useRead } from "./state";
+import { branchPath, enc, home, query, worldPath, type StudioScope } from "../wiki/reader";
+import { collectionPage, type CollectionPage, studioRequests, explain, words } from "./http";
+import { usePages, PageButtons, ReadStatus, useAction, useRead } from "./state";
 import { DeltaStrip, useMobile, type Branch, type BranchDiff } from "./StoryTree";
 
-type Chronicle = { headSeq: number; items: { turnSeq: number; beats: { proseLiteral: string }[] }[] };
+type Chronicle = { headSeq: number; headTurnSeq?: number; asOfTurnSeq?: number; items: { turnSeq: number; beats: { proseLiteral: string }[] }[] };
 type Settlement = "promote" | "keep-discoveries" | "discard";
 const verbs = {
   promote: "Promote Take to Canon",
@@ -27,7 +27,7 @@ function SettlementDialog({ take, action, finish, close }: {
   const save = useAction();
   const entries = notes.map((text, i) => checked[i] ? text.split("\n").map(s => s.trim()).filter(Boolean) : []);
   return <Dialog title={verbs[action]} busy={save.busy} close={close}>
-    <p>{words(take.label, "Rehearsal")} · {distance(take.headSeq - (take.forkTurnSeq ?? 0))}</p>
+    <p>{words(take.label, "Rehearsal")} · {distance(take.headTurnSeq - (take.forkTurnSeq ?? 0))}</p>
     {keep ? <>
       <p>Write one discovery per line. Only the checked groups will carry over.</p>
       {buckets.map((title, i) => <section class="stack" key={title}>
@@ -62,18 +62,23 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const [pane, switchTo] = useState(1);
   const mobile = useMobile();
   const start = useAction();
+  const pages = usePages();
   const takePath = path + "/" + enc(id ?? "");
   const read = useRead(async signal => {
     const chronicle = (branch: string) => http.get<Chronicle>(branchPath(scope, branch) + "/chronicle?limit=1", signal);
     const [parent, branches, take, diff] = await Promise.all([
-      chronicle(scope.branchId), http.get<Branch[]>(worldPath(scope) + "/branches?limit=200", signal),
+      chronicle(scope.branchId), http.get<CollectionPage<Branch>>(worldPath(scope) + "/branches"+query({limit:50,cursor:pages.cursor}), signal),
       id && chronicle(id), id && http.get<BranchDiff>(takePath + "/diff", signal),
     ]);
     return { parent, branches, take, diff };
-  }, [http, id]);
+  }, [http, id, pages.cursor]);
   if (!read.data) return <ReadStatus {...read} label="Rehearsals" />;
   const { parent, branches, take, diff } = read.data;
-  const open = branches.filter(b => b.parentBranchId === scope.branchId && b.disposition === "rehearsal");
+  const {items,nextCursor} = collectionPage(branches);
+  const navigation = <PageButtons {...pages} next={nextCursor}/>;
+  const latest = (c:Chronicle) => c.headTurnSeq ?? c.asOfTurnSeq ?? c.items[0]?.turnSeq ?? 0;
+  const headTurnSeq = items.find(b=>b.branchId===scope.branchId)?.headTurnSeq ?? latest(parent);
+  const open = items.filter(b => b.parentBranchId === scope.branchId && b.disposition === "rehearsal");
   const active = open.find(b => b.branchId === id);
   function navigate(next?: string) {
     select(next);
@@ -94,19 +99,22 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
     }}>
       <p>Pre-flight · One private take, no changes to canon. Only new scenes add work.</p>
       <div class="row">
-        <label>Fork from turn <input name="turn" type="number" min={0} max={parent.headSeq} value={parent.headSeq} required /></label>
+        <label>Fork from turn <input name="turn" type="number" min={0} max={headTurnSeq} value={headTurnSeq} required /></label>
         <input name="label" aria-label="Rehearsal name" placeholder="Name this rehearsal" />
         <button class="primary" disabled={start.busy}>Start Rehearsal</button>
       </div>
       {start.error && <p role="alert">{explain(start.error)}</p>}
     </form>
     {open.length > 0 && <h3>Return to a take</h3>}
-    {open.map(b => <button onClick={() => navigate(b.branchId)}>{words(b.label, "Take")} · Forked at Turn {b.forkTurnSeq}</button>)}
+    {open.map(b => <button onClick={() => navigate(b.branchId)}>{words(b.label, "Take")} · Forked at Turn #{b.forkTurnSeq}</button>)}
+    {navigation}
   </section>;
   if (!active || !diff || !take) return <section class="empty stack">
-    This take is unavailable on this branch.<button onClick={() => navigate()}>Browse rehearsals</button>
+    This take isn’t on this page. {navigation}<button onClick={() => navigate()}>Browse rehearsals</button>
   </section>;
   const fork = active.forkTurnSeq!;
+  const unchanged = active.forkStateSeq != null ? parent.headSeq === active.forkStateSeq : headTurnSeq === active.forkTurnSeq;
+  const takeTurn = active.headTurnSeq ?? latest(take);
   const labels = ["Take A", "Take B", "Differences"];
   return <section class="stack rehearsal-stage">
     <div class="rehearsal-ribbon">Rehearsal Stage · Forked from Turn #{fork.toLocaleString("en-US")} · Canon Untouched</div>
@@ -114,21 +122,21 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
       <button onClick={() => scope.onNavigate(home(scope, id) + "/play")}>Play Take B</button>
       <button onClick={read.refresh}>Refresh</button>
     </div>
-    <small>Scope · One private branch · {distance(take.headSeq - fork)}</small>
+    <small>Scope · One private branch · {distance(takeTurn - fork)}</small>
     {mobile && <div class="row segments">{labels.map((label, i) =>
       <button aria-pressed={pane === i} onClick={() => switchTo(i)}>{label}</button>)}</div>}
     {(!mobile || pane === 2) && <DeltaStrip diff={diff} />}
     <div class="split">{[parent, take].map((side, i) => (!mobile || i === pane) &&
-      <article class="stack workshop-sheet"><h3>{labels[i]} · Turn {side.headSeq}</h3>
+      <article class="stack workshop-sheet"><h3>{labels[i]} · Turn #{i ? takeTurn : headTurnSeq}</h3>
         {side.items[0]?.beats.length ? side.items[0].beats.map(b => <p class="take-prose">
           {words(b.proseLiteral, "Open the story to read this passage.")}</p>) :
           <p>No scene has been played here. {i ? "Play Take B to explore a different outcome." : "This story is at its opening."}</p>}
       </article>)}</div>
-    {parent.headSeq !== fork && <p data-tone="warn">The parent story moved on. Keep discoveries to preserve its events.</p>}
+    {!unchanged && <p data-tone="warn">The parent story moved on. Keep discoveries to preserve its events.</p>}
     <div class="row">{(Object.keys(verbs) as Settlement[]).map(action =>
       <button class={action === "discard" ? "danger" : action === "promote" ? "primary" : ""}
-        disabled={action === "promote" && parent.headSeq !== fork} onClick={() => show(action)}>{verbs[action]}</button>)}</div>
-    {choice && <SettlementDialog take={active} action={choice} close={() => show(undefined)} finish={async payload => {
+        disabled={action === "promote" && !unchanged} onClick={() => show(action)}>{verbs[action]}</button>)}</div>
+    {choice && (choice!=="promote" || unchanged) && <SettlementDialog take={{...active,headTurnSeq:takeTurn}} action={choice} close={() => show(undefined)} finish={async payload => {
       await http.write(takePath + "/" + choice, payload);
       report(choice === "promote" ? "Take promoted to canon." :
         choice === "discard" ? "Rehearsal discarded." : "Discoveries saved. The rehearsal was discarded.");

@@ -34,6 +34,7 @@ type Status = {
 function SignIn({ client, item, close }: CardProps & { close(): void }) {
   const path = connectionPath(item) + "/signin";
   const [flow, show] = useState<Status>();
+  const [pollError, fail] = useState<unknown>();
   const [answer, write] = useState("");
   const read = useGet<Status>(client, path);
   const submit = useAction();
@@ -43,17 +44,18 @@ function SignIn({ client, item, close }: CardProps & { close(): void }) {
   const link = auth?.url ?? auth?.verificationUri;
   const prompt = step?.prompt;
   useEffect(() => {
-    if (!step || submit.busy || !["waiting", "authorize_url", "device_code"].includes(step.type)) return;
+    if (!step || pollError || submit.busy || !["waiting", "authorize_url", "device_code"].includes(step.type)) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       void client.get<Status>(path, controller.signal).then(next => {
         if (!controller.signal.aborted) show(next);
-      }).catch(() => { if (!controller.signal.aborted) { show(undefined); read.refresh(); } });
+      }).catch(error => { if (!controller.signal.aborted) fail(error); });
     }, 1600);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [status, submit.busy, client, path]);
+  }, [status, submit.busy, client, path, pollError]);
   return <Dialog title={"Sign in · " + connectionName(item)} close={close} busy={submit.busy}>
-    {!step ? <ReadStatus {...read} label="Sign-in" /> : <div class="stack">
+    {pollError ? <ReadStatus error={pollError} label="Sign-in" refresh={() => fail(undefined)} /> :
+      !step ? <ReadStatus {...read} label="Sign-in" /> : <div class="stack">
       {step.type === "complete" && <p role="status">Signed in</p>}
       {step.type === "failed" && <p>Sign-in ended. Start again to reconnect.</p>}
       {step.type === "waiting" && <p role="status">Waiting for the provider…</p>}
@@ -88,7 +90,7 @@ function Edit({ client, item, app, close, refresh }: SectionProps & {
       void action.run(async () => {
         const env = Object.fromEntries([...form].filter(([k,v]) => k.startsWith("env.") && v).map(([k,v]) => [k.slice(4),v]));
         const body = { ...!item && { kind, provider: get("provider") }, label: get("label"), baseUrl: get("baseUrl"),
-          apiKey: get("key"), binaryPath: get("binaryPath"), modelId: get("model"), env: Object.keys(env).length ? env : undefined };
+          apiKey: get("key"), binaryPath: get("binaryPath"), env: Object.keys(env).length ? env : undefined };
         await client.write(item ? connectionPath(item) : "/connections", body, undefined, item ? "PATCH" : "POST");
         refresh();
         close();
@@ -113,7 +115,8 @@ function Edit({ client, item, app, close, refresh }: SectionProps & {
           <label>Session token<input type="password" name="env.AWS_SESSION_TOKEN" autoComplete="off" /></label>
         </>}
         {app && <label>Local application path (optional)<input name="binaryPath" defaultValue={item?.binaryPath} /></label>}
-        <label>{app ? "Active model" : "Model name (optional)"}<input required={app} name="model" defaultValue={item?.modelId} /></label>
+        <small>{app ? "Choose the model in Antigravity, then test this connection to see the active model." :
+          "Save this connection, then choose a model in Model discovery."}</small>
       </fieldset>
       <button class="primary" type="submit" disabled={action.busy}>Save connection</button>
       <Problem error={action.error} />
@@ -248,13 +251,21 @@ function Isolation({ item, client }: CardProps) {
 function Card(props: CardProps) {
   const { item, client, refresh } = props;
   const [edit, set] = useState(false);
+  const [reported,record]=useState<string>();
   return <article class="sys-card stack">
     <div class="row"><h3>{connectionName(item)}</h3><small>{isApp(item) ? "Local app" : kinds[item.kind]}</small>
       <span>{words(item.modelId ?? "", "Choose a model")}</span></div>
     {isApp(item) ? <Isolation {...props} /> : <Direct {...props} />}
     <div class="row">
       <Action done="Connected" disabled={isApp(item) ? item.acpStatus !== "approved" : !item.modelId}
-        perform={() => client.write(connectionPath(item) + "/test", {})}>Test Connection</Action>
+        perform={async () => {
+          record(undefined);
+          const result=await client.write<{modelId?:string}>(connectionPath(item)+"/test",{});
+          if (isApp(item)) record(result.modelId);
+        }}>Test Connection</Action>
+      {reported && reported!==item.modelId && <Action perform={async()=>{
+        await client.write(connectionPath(item),{modelId:reported},undefined,"PATCH");record(undefined);refresh();
+      }}>Use active model · {words(reported,"Connected app")}</Action>}
       <button onClick={() => set(true)}>Edit</button>
       <Action confirm={"Remove “" + connectionName(item) + "”?"} perform={async () => {
         await client.write(connectionPath(item), {}, undefined, "DELETE");

@@ -1,7 +1,7 @@
 // UX §7.4 and API §§2, 6. Review the branch and world revisions together.
 // Nothing is pulled into play by default, including on a new page of changes.
 import { useState } from "preact/hooks";
-import { explain, words } from "../workshop/http";
+import { collectionPage, type CollectionPage, explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { enc, query, type Lens } from "./reader";
 
@@ -17,26 +17,28 @@ export function WikiGovernance({ base, lens, refresh }: { base: string; lens: Le
   const [pull, select] = useState(new Set<string>());
   const action = useAction();
   const pages = usePages();
-  const inbox = useRead(async signal => lens.full && lens.get<Proposal[]>(base + "/canon-proposals?status=pending", signal),
-    [base, lens.full]);
+  const proposals=usePages();
+  const inbox = useRead(async signal => lens.full && collectionPage(await lens.get<CollectionPage<Proposal>>(
+    base + "/canon-proposals"+query({status:"pending",cursor:proposals.cursor}),signal)), [base,lens.full,proposals.cursor]);
   const upgrade = useRead(async signal => lens.full && preview && lens.get<Preview>(
     base + "/world-upgrade-preview" + query({ cursor: pages.cursor, limit: 50 }), signal), [base, lens.full, preview, pages.cursor]);
   if (!lens.full) return null;
   const batch = upgrade.data;
   return <section class="stack wiki-card">
     <h3>Canon Proposals Inbox</h3>
-    {!inbox.data ? <ReadStatus {...inbox} label="Proposals" /> : !inbox.data.length ?
-      <p>No branch changes awaiting approval.</p> : inbox.data.map(p => <article class="stack wiki-card">
+    {!inbox.data ? <ReadStatus {...inbox} label="Proposals" /> : !inbox.data.items.length ?
+      <p>No branch changes awaiting approval.</p> : inbox.data.items.map(p => <article class="stack wiki-card">
         <strong>{name(p.before)} → {name(p.after)}</strong>
         <div class="row">Turn {p.turnSeq} · World canon
           {["Approve", "Reject"].map(label => <button disabled={action.busy} onClick={() =>
             void action.run(async () => {
               await lens.post(base + "/canon-proposals/" + enc(p.proposalId) + "/" + label.toLowerCase(),
                 { expectedCanonRev: p.expectedCanonRev });
-              refresh();
+              inbox.refresh(); refresh();
             })}>{label}</button>)}
         </div>
       </article>)}
+    {inbox.data && <PageButtons {...proposals} next={inbox.data.nextCursor}/>}
     <button aria-expanded={preview} onClick={() => show(!preview)}>World Upgrade Preview</button>
     {preview && (!batch ? <ReadStatus {...upgrade} label="World changes" /> : <>
       <p>{batch.changes.length ? "Keep the played version unless you select a world edit below." : "No further changes."}</p>

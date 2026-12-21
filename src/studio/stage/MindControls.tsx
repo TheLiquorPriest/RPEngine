@@ -3,9 +3,9 @@ import { useState } from "preact/hooks";
 import type { CastBeliefRevision as Claim } from "../../kernel/types";
 import { Dialog } from "../components";
 import { clampSpeakerColorOklch, toOklch, PALETTES } from "../tokens";
-import { useRead, ReadStatus } from "../workshop/state";
-import { enc, type Person } from "./client";
-import { actorName, human, title, useStage, useList, Status } from "./state";
+import { usePages,PageButtons,useRead, ReadStatus } from "../workshop/state";
+import { enc, query, type Page, type Person } from "./client";
+import { actorName, human, title, useStage, useStageRead, Status } from "./state";
 
 type Subject={root:string;head:number;actorId:string};
 function distance(a:string,b:string) {
@@ -14,15 +14,18 @@ function distance(a:string,b:string) {
 }
 export function Swatch({person,people,save}:{person?:Person;people:readonly Person[];save(hex:string):void}) {
   const [draft,set]=useState("");
-  const color=draft || person?.speakerColor || PALETTES.parchment.light["--accent"];
+  const {busy,surfaceVoice}=useStage();
+  const active=surfaceVoice ?? (typeof document==="undefined" ? undefined : document.querySelector<HTMLElement>(".studio[data-voice], [data-voice]")?.dataset.voice);
+  const palette=active && Object.hasOwn(PALETTES,active) ? PALETTES[active as keyof typeof PALETTES] : PALETTES.parchment;
+  const color=draft || person?.speakerColor || palette.light["--accent"];
   const similar=people.find(other=>other.entityId!==person?.entityId && other.speakerColor && distance(other.speakerColor,color)<12);
   return <fieldset class="stack"><legend>Dialogue color</legend>
-    <div class="row"><label>Speaker swatch<input type="color" value={color} onInput={e=>set(e.currentTarget.value)}/></label>
+    <div class="row"><label>Speaker swatch<input type="color" disabled={busy} value={color} onInput={e=>set(e.currentTarget.value)}/></label>
       {(["light","dark"] as const).map(mode=>{
-        const background=PALETTES.parchment[mode]["--bg-canvas"];
+        const background=palette[mode]["--bg-canvas"];
         return <p class="st-panel" style={{background,color:clampSpeakerColorOklch(color,background)}}>{title(mode)} · “Listen to the rain.”</p>;
       })}
-      <button disabled={!draft} onClick={()=>save(color)}>Apply color</button>
+      <button disabled={busy || !draft} onClick={()=>save(color)}>Apply color</button>
     </div>
     {similar && <small role="status" data-tone="warn">Similar to {actorName(similar)} · ΔE &lt; 12</small>}
   </fieldset>;
@@ -69,8 +72,8 @@ function ClaimRow({b,subject}:{b:Claim;subject:Subject}) {
   const {busy,save,veilOpen}=useStage(),[text,edit]=useState<string>(),[stance,choose]=useState(b.stance);
   const [episode,inspect]=useState("");
   return <article class="st-panel stack">
-    <div class="row"><span class="pill">{title(b.subjectKind)}</span><span class="pill">{human(b.claimFacet)}</span>{title(b.stance)}</div>
-    {text==null ? <><p>{b.claimMd}</p>{veilOpen && <button onClick={()=>edit(b.claimMd)}>Edit What They Believe</button>}</> :
+    <div class="row"><span class="pill">{title(b.subjectKind)}</span><span class="pill">{human(b.claimFacet)}</span>{(veilOpen || b.stance!=="deceived") && title(b.stance)}</div>
+    {text==null ? <><p>{b.claimMd}</p>{veilOpen && <button disabled={busy} onClick={()=>edit(b.claimMd)}>Edit What They Believe</button>}</> :
       <><textarea aria-label="Belief" value={text} onInput={e=>edit(e.currentTarget.value)}/>
         <select aria-label="Stance" value={stance} onChange={e=>choose(e.currentTarget.value as Claim["stance"])}>
           {["certain","suspects","rationalizing","doubts","dismisses","deceived"].map(v=><option value={v}>{title(v)}</option>)}
@@ -81,7 +84,7 @@ function ClaimRow({b,subject}:{b:Claim;subject:Subject}) {
           "Belief updated","PATCH")) edit(undefined);
         }}>Save belief</button><button onClick={()=>edit(undefined)}>Cancel</button></>}
     {veilOpen && !!b.supportingEpisodeIds?.length && <details><summary>Source memories</summary>
-      {b.supportingEpisodeIds.map((id,i)=><button onClick={()=>inspect(id)}>Strike / Edit Source Memory {i+1}</button>)}
+      {b.supportingEpisodeIds.map((id,i)=><button disabled={busy} onClick={()=>inspect(id)}>Strike / Edit Source Memory {i+1}</button>)}
     </details>}
     {episode && <Strike subject={subject} episodeId={episode} close={()=>inspect("")}/>}
   </article>;
@@ -89,20 +92,33 @@ function ClaimRow({b,subject}:{b:Claim;subject:Subject}) {
 
 export function Claims({subject}:{subject:Subject}) {
   const [q,find]=useState(""),[kind,select]=useState("");
-  const list=useList<Claim>(subject.root+"/beliefs",{q:q.trim(),subjectKind:kind,limit:25,asOfStateSeq:subject.head},q ? 180 : 0);
+  const pages=usePages(),shared=usePages();
+  const {worldId,branchId}=useStage();
+  const list=useStageRead<Page<Claim> & {sharedWiki?:{slug:string;title:string;scopeKind:string;overriddenByPersonalBelief?:boolean}[];
+    sharedWikiNextCursor?:string|null}>(query(subject.root+"/beliefs",{q:q.trim(),subjectKind:kind,limit:25,
+    asOfStateSeq:subject.head,cursor:pages.cursor,sharedWikiCursor:shared.cursor}),undefined,q ? 180 : 0);
+  const {veilOpen}=useStage();
   const groups=["Grounded","Believes Wrongly / Warped","Rumor / Unconfirmed"];
   const group=(b:Claim)=>b.divergenceNote || b.stance==="deceived" || b.warpedFromBeliefRevId ? 1 :
     b.stance!=="certain" || ["hearsay","dreamed","inferred"].includes(b.epistemicMode) ? 2 : 0;
   return <section class="stack">
-    <div class="row"><input type="search" value={q} aria-label="Search beliefs" onInput={e=>{find(e.currentTarget.value);list.reset();}}/>
-      <select aria-label="Subject kind" value={kind} onChange={e=>{select(e.currentTarget.value);list.reset();}}>
+    <div class="row"><input type="search" value={q} aria-label="Search beliefs" onInput={e=>{find(e.currentTarget.value);pages.reset();shared.reset();}}/>
+      <select aria-label="Subject kind" value={kind} onChange={e=>{select(e.currentTarget.value);pages.reset();shared.reset();}}>
         <option value="">All subjects</option>
         {["person","collective","place","item","wiki"].map(v=><option value={v}>{title(v)}</option>)}
       </select>
     </div>
-    {!list.data ? <Status read={list} label="Beliefs"/> : groups.map((g,i)=><section class="stack">
-      <h3>{g} {i===1 && <small class="pill">Dramatic Irony</small>}</h3>
+    {!list.data ? <Status read={list} label="Beliefs"/> : groups.map((g,i)=> (veilOpen || i!==1) && <section class="stack">
+      <h3>{g} {veilOpen && i===1 && <small class="pill">Dramatic Irony</small>}</h3>
       {list.data!.items.filter(b=>group(b)===i).map(b=><ClaimRow key={b.beliefRevId} b={b} subject={subject}/>)}
-    </section>)}{list.pagination}
+    </section>)}
+    <PageButtons {...pages} next={list.data?.nextCursor ?? null}/>
+    {list.data?.sharedWiki && <section class="stack">
+      <h3>Shared &amp; Faction Belief</h3>
+      {list.data.sharedWiki.map(row=><div class="row"><a href={"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/wiki/"+enc(row.slug)}>
+        {human(row.title)}</a><span class="pill">{title(row.scopeKind)}</span>
+        {row.overriddenByPersonalBelief && <span class="pill">Overridden by personal belief</span>}</div>)}
+      <PageButtons {...shared} next={list.data.sharedWikiNextCursor ?? null}/>
+    </section>}
   </section>;
 }

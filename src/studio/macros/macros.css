@@ -24,3 +24,7 @@
 .macro-diagnostic { background: color-mix(in srgb, currentColor 6%, var(--bg-elevated)); }
 .macro-output { white-space: pre-wrap; font: var(--text-prose)/var(--leading-prose) var(--font-editorial); }
 .source-chip [role="status"] { background: var(--bg-elevated); box-shadow: var(--shadow-popover); padding: var(--space-2); }
+
+.macro-field .macro-preview, .macro-field .macro-preview > .row { align-items:center; }
+.macro-field .macro-preview > .row > label { display:inline-flex; align-items:center; gap:var(--space-2); flex-wrap:wrap; }
+.macro-field .macro-preview > .row > label select { width:auto; min-width:0; }

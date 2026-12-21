@@ -1,5 +1,7 @@
-// UX §6.3, API §4 and CORE §3.3. Render the single ordered chain from the
+// UX §6.2, API §4 and CORE §3.3. Render the single ordered chain from the
 // kernel. Its transitive loads never create a second physical relationship.
+import { ViewSpecRenderer, type WorkspacePage } from "../components";
+import { stageHost } from "./StagePanels";
 import { useState } from "preact/hooks";
 import type { EntityHead } from "../../kernel/cow/read";
 import type { KernelRelation, PhysicalParentEdge } from "../../kernel/types";
@@ -10,8 +12,13 @@ import { actorName, Empty, human, Selection, Status, title, useList, useStage, u
 type Load = { massKg: number; volumeL: number };
 type Hop = { entityId: string; name?: string };
 type Check={lastCheckedTurnSeq?:number;takenUnaware?:number};
-type Item=Check & {entityId:string;canonicalName:string};
-type Belongings=Page<Item> & Item & {
+type Item=Check & {entityId:string;canonicalName:string;physicalParent?:PhysicalParentEdge;kind?:string;
+  joinedColumns?:Record<string,unknown>};
+type Column={key:string;label:string;field?:string};
+type ExtensionData=NonNullable<WorkspacePage["extensions"]>[string] & {subTabs?:Record<string,WorkspacePage>};
+type Belongings=Page<Item> & Omit<Item,"joinedColumns"> & Pick<WorkspacePage,"extensionFaults"> & {
+  extensions?:Record<string,ExtensionData>;
+  viewerActorId?:string; joinedColumns?:Column[];
   ownedVehicles?:{entityId:string;displayName:string}[];
   outfits?:Page<{id:string;title:string;selection:string}>;
   breadcrumb: Hop[]; rollups: (Load & { entityId: string; capacity?: Partial<Load> })[];
@@ -55,10 +62,53 @@ function Transfer({ entityId, head, realityId }: { entityId: string; head: numbe
   </div>;
 }
 
-function Checked({item}:{item:Check}) {
-  const {veilOpen}=useStage();
+function Checked({item,data}:{item:Omit<Item,"joinedColumns">;data:Belongings}) {
+  const {veilOpen,seatId}=useStage();
   if (veilOpen && item.takenUnaware!=null) return <span class="pill" data-tone="warn">Taken Turn #{item.takenUnaware} · Unaware</span>;
-  return item.lastCheckedTurnSeq==null ? null : <small>Last checked Turn #{item.lastCheckedTurnSeq}</small>;
+  const viewer=data.viewerActorId ?? seatId;
+  const edge=item.physicalParent;
+  const parent=data.physicalParent;
+  const stowed=edge?.mode==="inside" && edge.slot==="stowed" || parent?.mode==="inside" && parent.slot==="stowed";
+  const offstage=!!viewer && !!data.entityId && data.entityId!==viewer && !data.breadcrumb?.some(h=>h.entityId===viewer);
+  if (veilOpen || !viewer || item.entityId===viewer || (item.lastCheckedTurnSeq ?? 0)<=0 ||
+      (!offstage && !stowed) || edge?.mode==="inside" && (edge.slot==="worn" || edge.slot==="ready")) return null;
+  return <small>Last checked Turn #{item.lastCheckedTurnSeq}</small>;
+}
+
+type SubTab={key:string;label:string;specId:string;blueprintId:string;page?:WorkspacePage};
+function Extension({tab,data}:{tab:SubTab;data:Belongings}) {
+  const stage=useStage(),pages=usePages();
+  const read=useStageRead<WorkspacePage>(tab.page && !pages.cursor ? undefined : query("viewspecs/"+enc(tab.specId),{blueprintId:tab.blueprintId,
+    entityId:data.entityId,asOfStateSeq:data.asOfStateSeq,realityId:data.realityId,cursor:pages.cursor}));
+  const view=pages.cursor ? read.data : tab.page ?? read.data;
+  if (!view) return <Status label={tab.label} read={read}/>;
+  if (!view.spec) return <p role="alert">This panel is unavailable. <button onClick={stage.refresh}>Retry</button></p>;
+  const host=stageHost(stage,{blueprintId:tab.blueprintId,viewSpec:view.spec},data,pages.move,!stage.veilOpen || !!stage.readOnly,data.entityId);
+  return <ViewSpecRenderer document={view.spec} {...{entityId:data.entityId,specId:tab.specId}}
+    blueprintId={tab.blueprintId} items={view.items} nextCursor={view.nextCursor}
+    asOfStateSeq={view.asOfStateSeq ?? data.asOfStateSeq} realityId={view.realityId ?? data.realityId}
+    extensions={view.extensions} extensionFaults={view.extensionFaults}
+    host={host} scope={{hostSlot:"world.systems.workspace",readOnly:!!stage.readOnly || !stage.veilOpen}}/>;
+}
+
+function composition(data:Belongings|undefined) {
+  const faults=new Map(data?.extensionFaults?.map(f=>[f.blueprintId,f.reason]));
+  const tabs:SubTab[]=[];
+  const columns=new Map<string,Column>();
+  for (const [blueprintId,ext] of Object.entries(data?.extensions ?? {})) {
+    if (ext.status==="faulted") faults.set(blueprintId,faults.get(blueprintId));
+    else if (!faults.has(blueprintId)) {
+      for (const tab of ext.slots?.subTabs ?? []) {
+        if (!tab.specId || ext.subTabs && !ext.subTabs[tab.specId]) continue;
+        tabs.push({...tab,specId:tab.specId,blueprintId,page:ext.subTabs?.[tab.specId]});
+      }
+      for (const col of ext.slots?.joinedColumns ?? []) columns.set(col.key,col);
+    }
+  }
+  for (const col of data?.joinedColumns ?? []) {
+    if (!faults.has(col.key.split(".")[0])) columns.set(col.key,col);
+  }
+  return {tabs,columns:[...columns.values()],faults};
 }
 
 export function ConservationExplorer() {
@@ -71,9 +121,12 @@ export function ConservationExplorer() {
   const read=useStageRead<Belongings>(query(target ? "entities/"+enc(target)+"/belongings" : "belongings",
     {cursor:pages.cursor,outfitCursor:outfits.cursor,limit:25}));
   const data=read.data;
-  const select=(id:string)=>{pages.reset();outfits.reset();go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);};
+  const [tab,open]=useState("");
+  const {tabs,columns,faults}=composition(data);
+  const active=tabs.find(t=>t.key===tab);
+  const select=(id:string)=>{open("");pages.reset();outfits.reset();go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);};
   const name=(id:string)=>human(id===data?.entityId ? data.canonicalName : data?.breadcrumb?.find(b=>b.entityId===id)?.name,"Selected item");
-  const link=(id:string)=>stage.fleetLink?.(id) ?? "#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/fleet-travel/"+enc(id);
+  const link=(id:string)=>"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/vehicles/fleet/"+enc(id);
   return <section class="stack">
     <h2>Belongings</h2>
     <div class="row">
@@ -85,12 +138,20 @@ export function ConservationExplorer() {
       </select>{list.pagination}
       {list.error && <Status read={list} label="Search"/>}
     </div>
-    {!data ? <Status read={read} label="Belongings"/> : <div class="st-split">
+    {!!faults.size && <div role="alert" class="callout stack" data-tone="warn">
+      {[...faults].map(([id,reason])=><p>{title(id)} · {human(reason,"Panel unavailable. You can still use your belongings.")}</p>)}
+      <button onClick={read.refresh}>Retry unavailable panels</button>
+    </div>}
+    {!!tabs.length && <nav class="row st-segments" aria-label="Belongings views">
+      <button aria-pressed={!active} onClick={()=>open("")}>Belongings</button>
+      {tabs.map(t=><button aria-pressed={active===t} onClick={()=>open(t.key)}>{human(t.label)}</button>)}
+    </nav>}
+    {!data ? <Status read={read} label="Belongings"/> : active ? <Extension key={active.key} tab={active} data={data}/> : <div class="st-split">
       <article class="stack">
         {data.entityId && <>
           <h3>Physical location</h3>
           <Breadcrumb hops={[{entityId:data.entityId,name:data.canonicalName},...data.breadcrumb]} select={select}/>
-          <Checked item={data}/>
+          <Checked item={data} data={data}/>
           {data.rollups.map(load=><div class="st-panel stack" key={load.entityId}>
             <strong>{name(load.entityId)}</strong>
             <LoadBar value={load.massKg} capacity={load.capacity?.massKg} unit="kg"/>
@@ -100,7 +161,11 @@ export function ConservationExplorer() {
         <h3>{data.entityId ? "Contents" : "People and belongings"}</h3>
         {!data.items.length && <Empty>Nothing stored here.</Empty>}
         {data.items.map(item=><div class="row" key={item.entityId}>
-          <button onClick={()=>select(item.entityId)}>{item.canonicalName}</button><Checked item={item}/>
+          <button onClick={()=>select(item.entityId)}>{item.canonicalName}</button><Checked item={item} data={data}/>
+          {columns.map(c=>{
+            const value=item.joinedColumns?.[c.key];
+            return (typeof value==="string" || typeof value==="number") && <span class="pill">{human(c.label)} · {human(String(value))}</span>;
+          })}
         </div>)}
         <PageButtons {...pages} next={data.nextCursor}/>
       </article>
@@ -111,12 +176,12 @@ export function ConservationExplorer() {
             const forward=r.fromEntityId===data.entityId;
             return <span class="st-right"><span class="pill">{labels[r.type]?.[forward ? 0 : 1] ?? title(r.type)}</span> {r.displayName}</span>;
           })}
-          {veilOpen && <Transfer key={data.entityId} entityId={data.entityId} head={data.asOfStateSeq} realityId={data.realityId}/>}
+          {veilOpen && !stage.readOnly && <Transfer key={data.entityId} entityId={data.entityId} head={data.asOfStateSeq} realityId={data.realityId}/>}
         </>}
         {(!!data.outfits?.items.length || outfits.previous && data.outfits) && <><h3>Swap Outfit</h3>
           {data.outfits?.items.map(o=><button disabled={busy} onClick={()=>void save("blueprints/outfits-edc/verbs/switchActiveLoadout/invoke",
             {args:{loadoutId:o.id},expectedHeadSeq:data.asOfStateSeq,realityId:data.realityId,dryRun:false},"Outfit changed")}>
-            Swap Outfit · {o.title} · {human(o.selection)}</button>)}
+            {o.title} · {human(o.selection)}</button>)}
           <PageButtons {...outfits} next={data.outfits?.nextCursor ?? null}/>
         </>}
         <h3>Owned Vehicles</h3>

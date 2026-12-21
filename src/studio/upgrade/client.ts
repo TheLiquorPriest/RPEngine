@@ -1,5 +1,5 @@
 // API-SPEC ch. 11 §10. Counts and per-table digests come from the offline migration report.
-import { studioRequests } from "../workshop/http";
+import { collectionPage,type CollectionPage,studioRequests } from "../workshop/http";
 
 export type Tier = "objective_truth" | "meta_secret" | "shared_belief";
 export type Book = { collectionId:string;title:string;epistemicTier?:Tier };
@@ -55,9 +55,9 @@ export function createHttpUpgradeClient(baseUrl: string, selection?: BookSelecti
     },
     async importLorebooks(lorebookIds, worldId) {
       if (!selection) return http.write("/upgrade/import-lorebooks", { lorebookIds, worldId });
-      const branches = await http.get<{ branchId: string; disposition: string; parentBranchId?: string }[]>(
+      const branches = await http.get<CollectionPage<{ branchId: string; disposition: string; parentBranchId?: string }>>(
         "/worlds/" + encodeURIComponent(selection.worldId) + "/branches");
-      const roots = branches.filter(b => !b.parentBranchId && b.disposition === "live");
+      const roots = collectionPage(branches).items.filter(b => !b.parentBranchId && b.disposition === "live");
       if (roots.length !== 1) throw Error("Choose a world with a primary branch.");
       return http.write("/upgrade/import-lorebooks", {
         worldId: selection.worldId, branchId: roots[0].branchId, lorebookIds,

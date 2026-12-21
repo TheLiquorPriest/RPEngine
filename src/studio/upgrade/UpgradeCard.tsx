@@ -1,9 +1,9 @@
 // UX-SPEC §§3.1, 9.15 and CORE-LOGIC-SPEC §13.1. Show the verified report
 // independently from the owner's optional, post-upgrade work.
 import { useState } from "preact/hooks";
-import { explain, words } from "../workshop/http";
+import { collectionPage,type CollectionPage, explain, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
-import { branch, Checks, PageButtons, query, Search, StoryPicker, storyHome, useGet, usePages, type Story, type StudioClient } from "../system/controls";
+import { branch, Checks, PageButtons, query, Search, StoryPicker, WorldPicker, storyHome, useGet, usePages, type Story, type StudioClient } from "../system/controls";
 import type { Book, Tier, LorebookImport, UpgradeClient, UpgradeReport } from "./client";
 
 const metrics = [
@@ -98,7 +98,7 @@ function Verification({ report }: { report: UpgradeReport }) {
 }
 
 type CardProps = { client: UpgradeClient; story?:Story; transport?:StudioClient; destinations?: { worldId: string; title: string }[] };
-function Options({ client, report, destinations }: CardProps & { report: UpgradeReport }) {
+function Options({ client, report, destinations, transport }: CardProps & { report: UpgradeReport }) {
   const [target, chooseWorld] = useState("");
   const worldId = destinations?.length === 1 ? destinations[0].worldId : target || undefined;
   const [books, choose] = useState(() => new Set(report.lorebooks.map(book => book.id)));
@@ -134,13 +134,14 @@ function Options({ client, report, destinations }: CardProps & { report: Upgrade
                 </label>)}
               </fieldset>
             </details>
+            {transport && !destinations && <WorldPicker client={transport} value={target} choose={chooseWorld}/>}
             {destinations && destinations.length !== 1 && <label class="stack">Destination world
               <select required disabled={load.busy} value={target} onChange={e => chooseWorld(e.currentTarget.value)}>
                 <option value="" disabled>Choose a world</option>
                 {destinations.map(w => <option value={w.worldId}>{words(w.title, "Untitled world")}</option>)}
               </select>
             </label>}
-            <button disabled={load.busy || !books.size || (!!destinations && !worldId)} onClick={() => load.run(async () => {
+            <button disabled={load.busy || !books.size || ((!!transport || !!destinations) && !worldId)} onClick={() => load.run(async () => {
               const result = await client.importLorebooks([...books], worldId);
               setImported({
                 importedCollections: (imported?.importedCollections ?? 0) + result.importedCollections,
@@ -223,11 +224,12 @@ function Books({ books,client,transport,story,expectedHeadSeq,unclassified }: {
 }
 function Collections({ client,story,transport }: { client:UpgradeClient;story:Story;transport:StudioClient }) {
   const pages = usePages();
-  const read = useGet<Book[]>(transport,branch(story) + "/wiki/collections" + query({limit:50,cursor:pages.cursor}));
+  const read = useGet<CollectionPage<Book>>(transport,branch(story) + "/wiki/collections" + query({limit:50,cursor:pages.cursor}));
   if (!read.data) return <ReadStatus {...read} label="Wiki collections" />;
+  const {items,nextCursor}=collectionPage(read.data);
   return <>
-    <Books key={pages.cursor ?? "first"} {...{client,transport,story}} books={read.data} unclassified={false} />
-    <PageButtons {...pages} next={read.data.length === 50 ? read.data.at(-1)!.collectionId : null} />
+    <Books key={pages.cursor ?? "first"} {...{client,transport,story}} books={items} unclassified={false} />
+    <PageButtons {...pages} next={nextCursor} />
   </>;
 }
 

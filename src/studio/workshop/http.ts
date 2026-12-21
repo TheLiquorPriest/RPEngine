@@ -69,3 +69,9 @@ export function studioRequests(baseUrl: string) {
     },
   };
 }
+
+// API §§2, 6 and 11. Only the server can advance an opaque keyset cursor.
+export type CollectionPage<T> = T[] | { items: T[]; nextCursor?: string | null };
+export function collectionPage<T>(res: CollectionPage<T>) {
+  return { items: Array.isArray(res) ? res : res.items, nextCursor: Array.isArray(res) ? null : res.nextCursor ?? null };
+}

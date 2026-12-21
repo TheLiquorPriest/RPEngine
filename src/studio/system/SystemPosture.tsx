@@ -2,6 +2,7 @@
 import type { RphCatalogClient } from "rp-harness/client";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { UpgradeCard, type UpgradeClient, type UpgradeReport } from "../upgrade";
+import { collectionPage,type CollectionPage } from "../workshop/http";
 import { useRevision } from "../workshop/state";
 import { ReadingComfort, readComfort } from "../play/ReadingComfort";
 import { ConnectionsSection } from "./ConnectionsSection";
@@ -15,8 +16,6 @@ import { Choice, id, storyHome, title, words, ReadStatus, StoryPicker, useClient
 function Upgrade({ client,story }: SectionProps) {
   const read = useGet<UpgradeReport | { status: "not_run" }>(client, "/upgrade/report");
   const report = read.data;
-  const worlds = useRead(signal => report && "lorebooks" in report && report.lorebooks.length ?
-    client.get<World[]>("/worlds", signal) : Promise.resolve(undefined), [client, report]);
   const card = useMemo<UpgradeClient | undefined>(() => report && "tables" in report ? {
     getReport: async () => report,
     triageBooks: request => client.write("/upgrade/triage-books",request),
@@ -25,10 +24,7 @@ function Upgrade({ client,story }: SectionProps) {
   } : undefined, [client, report]);
   if (!report) return <ReadStatus {...read} label="Upgrade report" />;
   if (!card) return <section class="empty">There’s no previous database to review. <a href="#/worlds">Open your library</a></section>;
-  return <>
-    <UpgradeCard story={story} transport={client} client={card} destinations={worlds.data ?? []} />
-    {worlds.error && <ReadStatus {...worlds} label="Worlds" />}
-  </>;
+  return <UpgradeCard story={story} transport={client} client={card} />;
 }
 
 function Storage(props: SectionProps) {
@@ -68,7 +64,7 @@ function Comfort({client}: SectionProps) {
 const sections = {
   settings: ["General Settings", SettingsSection],
   connections: ["Connections", ConnectionsSection],
-  integrations: ["External Tools (MCP & ACP)", IntegrationsMcpSection],
+  integrations: ["External Tools (MCP)", IntegrationsMcpSection],
   rules: ["Rules & Hook Firing Log", RulesSection],
   storage: ["Storage, Backups & Upgrade Report", Storage],
   usage: ["Usage & Cache", UsageSection],
@@ -82,7 +78,7 @@ const aliases = new Map<string,SystemSection>([["upgrade","storage"],["database"
   ["reading-comfort","reading"],["general","settings"]]);
 export interface SystemProps {
   baseUrl?: string; client?: StudioClient; catalog?: RphCatalogClient; worldId?: string; branchId?: string;
-  worldTitle?: string; branchLabel?: string;
+  worldTitle?: string; branchLabel?: string; returnTo?: string;
   section?: string; onNavigate?(path: string): void;
 }
 function hashSection() {
@@ -95,13 +91,13 @@ function StoryScope({ client, story, choose }: SectionProps & { choose(story?: S
     {show && <StoryPicker client={client} story={story} choose={choose} />}
   </details>;
 }
-function Return({ client,story,worldTitle,branchLabel,onNavigate }: SystemProps & {client:StudioClient;story:Story}) {
+function Return({ client,story,worldTitle,branchLabel,onNavigate,returnTo }: SystemProps & {client:StudioClient;story:Story}) {
   const path = "/worlds/" + id(story.worldId);
   const world = useRead(signal => worldTitle ? Promise.resolve({title:worldTitle}) : client.get<World>(path,signal),
     [client,path,worldTitle]);
-  const label = useRead(async signal => branchLabel ?? (await client.get<{branchId:string;label:string}[]>(path +
-    "/branches",signal)).find(b => b.branchId === story.branchId)?.label,[client,path,branchLabel,story.branchId]);
-  const href = storyHome(story) + "/play";
+  const label = useRead(async signal => branchLabel ?? collectionPage(await client.get<CollectionPage<{branchId:string;label:string}>>(path +
+    "/branches",signal)).items.find(b => b.branchId === story.branchId)?.label,[client,path,branchLabel,story.branchId]);
+  const href = returnTo?.trim() || storyHome(story) + "/play";
   return <div class="stack sys-back">
     <a href={href} onClick={e => {
       if (!onNavigate || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

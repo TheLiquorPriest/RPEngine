@@ -4,6 +4,7 @@ import { useState } from "preact/hooks";
 import type { CompetenceEnvelope, Tier1WorkingSlot, Tier3GeologicalSelf, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
 import { enc, query, type Person, type Page } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Status, title, useStage, useStageRead, useList } from "./state";
+import { Unavailable } from "../shell/lens";
 import { StudioError } from "../workshop/http";
 import { usePages, PageButtons } from "../workshop/state";
 import { Encode, MemoryEntry, type Memory } from "./EpistemicInspector";
@@ -13,11 +14,12 @@ import { Breadcrumb } from "./ConservationExplorer";
 import { StagePanels } from "./StagePanels";
 
 type Mind = {
+  asOfStateSeq?: number;
   rightNow: { tier3: Tier3GeologicalSelf & { ideal?: string }; slots: Tier1WorkingSlot[];
     competence: CompetenceEnvelope; growth: Tier3GrowthProposal[] };
   whatTheyKnow: { grounded: Memory[]; believesWronglyWarped: Memory[]; rumor: Memory[]; blindTo: string[] };
   whatTheyRemember: Page<Memory> & { pendingCount: number };
-  inTheWorld: { location?: {breadcrumb:{entityId:string;name:string}[]};locationBreadcrumb:{entityId:string;name:string}[]; inventory: { entityId: string; name: string }[];
+  inTheWorld: { placeId?:string; location?: {breadcrumb:{entityId:string;name:string}[]};locationBreadcrumb:{entityId:string;name:string}[]; inventory: { entityId: string; name: string }[];
     seatTier: SeatTier; understudyMode: UnderstudyMode; ensembleGroupId?: string; realityId: string };
 };
 type Subject = { actorId: string; root: string; head: number };
@@ -26,7 +28,7 @@ const lenses = ["Right Now", "What They Know", "What They Remember", "In the Wor
 function Identity({ subject, person, world, people }: { people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"] }) {
   const { save, busy, onStepIntoSeat, media, veilOpen, crystallize } = useStage();
   const { root, actorId, head } = subject;
-  const photos = useStageRead<Page<{ targetKind: string; mediaSha256: string }>>(!person?.portraitMediaSha256 ?
+  const photos = useStageRead<Page<{ targetKind: string; mediaSha256: string }>>(veilOpen && !person?.portraitMediaSha256 ?
     query("media", { targetId: actorId }) : undefined);
   const portrait = person?.portraitMediaSha256 ?? photos.data?.items.find(p => p.targetKind === "entity_portrait")?.mediaSha256;
   const name = actorName(person);
@@ -92,9 +94,16 @@ function Growth({ proposal, subject }: { proposal: Tier3GrowthProposal; subject:
       aria-label="Edit Growth" onInput={e => edit(e.currentTarget.value)} />}
     <div class="row"><button disabled={busy || text?.trim() === ""} onClick={() => void decide(text == null ? "accept" : "edit")}>
       {text == null ? "Accept Growth" : "Save edit"}</button>
-      <button onClick={() => edit(text == null ? proposal.proposedText : undefined)}>{text == null ? "Edit" : "Cancel"}</button>
+      <button disabled={busy} onClick={() => edit(text == null ? proposal.proposedText : undefined)}>{text == null ? "Edit" : "Cancel"}</button>
       <Confirm label="Strike" target={proposal.proposedText} accept={() => void decide("strike")} /></div>
   </article>;
+}
+function money(amount:number,currency?:string) {
+  if (currency && /^[a-z]{3}$/i.test(currency)) {
+    const fmt = new Intl.NumberFormat("en-US", {style:"currency",currency});
+    return fmt.format(amount / 10 ** (fmt.resolvedOptions().maximumFractionDigits ?? 2));
+  }
+  return [(amount/100).toFixed(2),currency].filter(Boolean).join(" ");
 }
 function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
   const { tier3, competence } = now;
@@ -118,7 +127,7 @@ function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
         <span class="pill" title={human(domain.basis)}>{title(key)} · {title(domain.tier)}</span>)}
         {competence.hardLimitations.map(limit => <span class="pill" data-tone="warn">{human(limit)}</span>)}
         {competence.authorityGrants.map(grant => <span class="pill">{typeof grant === "string" ? human(grant) :
-          [title(grant.kind), grant.capMinorUnits == null ? "" : [grant.capMinorUnits, grant.currency, "minor units"].filter(v => v != null).join(" "),
+          [title(grant.kind), grant.capMinorUnits == null ? "" : money(grant.capMinorUnits, grant.currency),
             grant.scopeEntityIds ? "Limited scope" : "", grant.note && human(grant.note)].filter(Boolean).join(" · ")}</span>)}
         {!Object.keys(competence.domains).length && !competence.hardLimitations.length && !competence.authorityGrants.length &&
           <p>No special skills or limits recorded.</p>}
@@ -176,7 +185,7 @@ function Desk({ root }: { root: string }) {
     <div class="row">
       {read.data.items.map(note => <button disabled={!!draft} aria-pressed={file === note.docPath}
         onClick={() => select(note.docPath)}>{human(note.docPath,"Private note")} · {note.bytes} bytes</button>)}
-      {!draft && <button onClick={() => { select(""); start("", ""); }}>New note</button>}{read.pagination}
+      {!draft && <button disabled={busy} onClick={() => { select(""); start("", ""); }}>New note</button>}{read.pagination}
     </div>
     {file && !doc.data && !draft ? <Status read={doc} label="Private note" /> : (file || draft) && <>
       {!file && draft && <label>Document name<input value={draft.name} onInput={e => edit({ ...draft, name: e.currentTarget.value })} /></label>}
@@ -191,12 +200,16 @@ function Desk({ root }: { root: string }) {
     </>}
   </article>;
 }
-function Memories({ subject, timeline, navigation }: { subject: Subject; timeline: Mind["whatTheyRemember"]; navigation: preact.ComponentChildren }) {
+function Memories({ subject, timeline: first }: { subject: Subject; timeline: Mind["whatTheyRemember"] }) {
   const [q, find] = useState("");
-  const {veilOpen}=useStage(),[episode,inspect]=useState("");
+  const {veilOpen,busy}=useStage(),[episode,inspect]=useState("");
   const [filter, change] = useState("All");
   const [tab, see] = useState("Timeline");
-  const rows = timeline.items.filter(m => m.subjectiveText.toLowerCase().includes(q.toLowerCase()) &&
+  const pages = usePages();
+  const search = tab==="Timeline" && (!!q.trim() || !!pages.cursor);
+  const read = useStageRead<Mind>(search ? query(subject.root+"/mind", {q:q.trim(), cursor:pages.cursor}) : undefined,undefined,q ? 180 : 0);
+  const timeline = search ? read.data?.whatTheyRemember : first;
+  const rows = (timeline?.items ?? []).filter(m =>
     (filter === "All" || filter === "Core" && m.retention !== "ephemeral" ||
       filter === "Imported" && ["migrated_v4","ingested_testimony"].includes(m.provenance.syntheticOrigin ?? "") ||
       title(m.retention) === filter || title(m.provenance.fidelityState) === filter));
@@ -204,61 +217,86 @@ function Memories({ subject, timeline, navigation }: { subject: Subject; timelin
     <small>Key lived experiences that shaped them, linked to source receipts</small>
     <Segments items={["Timeline", "Private Desk"]} current={tab} change={see} />
     {tab === "Timeline" ? <>
-      <input type="search" placeholder="Search this page of memories" aria-label="Search memories" value={q} onInput={e => find(e.currentTarget.value)} />
+      <input type="search" placeholder="Search memories" aria-label="Search memories" value={q} onInput={e => {find(e.currentTarget.value); pages.reset();}} />
+      {!timeline ? <Status read={read} label="Memories"/> : <>
       <Segments items={["All","Core","Scar","Oath","Secret","Vivid","Faded","Warped","Imported","Pending Reflection"]}
         current={filter} change={change} />
       {(filter === "All" || filter === "Pending Reflection") && <div class="row">
         Pending Reflection · {timeline.pendingCount}{veilOpen && timeline.pendingCount > 0 && <Encode actorId={subject.actorId} />}</div>}
       {filter !== "Pending Reflection" && (rows.length ? rows.map(m => <div>
         <MemoryEntry memory={m} />
-        {veilOpen && m.episodeId && <button onClick={()=>inspect(m.episodeId!)}>Strike / Edit Source Memory</button>}
+        {veilOpen && m.episodeId && <button disabled={busy} onClick={()=>inspect(m.episodeId!)}>Strike / Edit Source Memory</button>}
       </div>) : <p>No matching experiences on this page.</p>)}
       {episode && <Strike subject={subject} episodeId={episode} close={()=>inspect("")}/>}
-      {navigation}
+      <PageButtons {...pages} next={timeline.nextCursor}/></> }
     </> : <Desk root={subject.root + "/desk"} />}
   </section>;
 }
 
 function SeatPersona({actorId,head}:{actorId:string;head:number}) {
-  const {client,path,refresh}=useStage();
+  const {client,path,refresh,readOnly}=useStage();
+  const read=useStageRead<{observableIdentity:string;privateBackstory:string;outlets:{name:string;content:string;audience:string}[]}>(
+    readOnly ? "cast/"+enc(actorId)+"/persona" : undefined);
+  if (readOnly && (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found"))
+    return <small>No persona recorded.</small>;
+  if (readOnly) return !read.data ? <Status read={read} label="My Persona"/> : <article class="stack">
+    <h3>Visible to Everyone</h3><p>{read.data.observableIdentity}</p>
+    <h3>Private Background</h3><p>{read.data.privateBackstory}</p>
+    {read.data.outlets.map(o=><p>{o.name} · {title(o.audience)} · {o.content}</p>)}</article>;
   return <PersonaEditor actorId={actorId} head={head} changed={refresh} client={{
-    get:(suffix,signal)=>client.get(path(suffix.slice(1)),signal ?? new AbortController().signal),
+    async get<T>(suffix:string,signal?:AbortSignal) {
+      try { return await client.get<T>(path(suffix.slice(1)),signal ?? new AbortController().signal); }
+      catch (error) {
+        if (error instanceof Unavailable) throw new StudioError({code:"not_found",message:"No persona recorded."});
+        throw error;
+      }
+    },
     write:(suffix,body,signal,method)=>client.write(path(suffix.slice(1)),body,signal,method)
   }}/>;
 }
+function PublicProfile({actorId}:{actorId:string}) {
+  const info=useStageRead<{displayName:string;location?:{displayName:string;entityId:string};roles:{displayName:string;type:string}[]}>(
+    "entities/"+enc(actorId)+"/quick-inspector");
+  const {go}=useStage();
+  return !info.data ? <Status read={info} label="In the World"/> : <article class="stack"><h3>In the World</h3>
+    {info.data.location && <button onClick={()=>go("map",info.data!.location!.entityId)}>{info.data.location.displayName}</button>}
+    {info.data.roles?.map(r=><p>{title(r.type)} · {r.displayName}</p>)}
+    <StagePanels slot="cast.dossier.tab" entityId={actorId}/></article>;
+}
 function Sheet({ actorId, person,people,head }: { actorId: string; person?: Person; people:readonly Person[];head:number }) {
-  const { go,veilOpen,busy,save } = useStage();
-  const [lens, show] = useState<typeof lenses[number]>(lenses[0]);
+  const { go,veilOpen,busy,save,seatId } = useStage();
+  const ownSeat = !!seatId && (actorId===seatId || person?.seatId===seatId);
+  const publicOnly = !veilOpen && !ownSeat;
+  const [selectedLens, show] = useState<typeof lenses[number]>(lenses[0]);
+  const lens = publicOnly ? "In the World" : selectedLens;
   const [blind, scope] = useState("In This Scene");
-  const pages = usePages();
   const root = "cast/" + enc(actorId);
-  const read = useStageRead<Mind>(query(root + "/mind", { blindScope: blind === "In This Scene" ? "in_scene" : "all_tracked",
-    cursor: lens === "What They Remember" ? pages.cursor : undefined }));
-  if (person && read.error instanceof StudioError && read.error.error.code==="not_found") return <section class="stack">
+  const read = useStageRead<Mind>(query(root + "/mind", {blindScope: publicOnly ? undefined : blind === "In This Scene" ? "in_scene" : "all_tracked"}));
+  if (person && (read.error instanceof Unavailable || read.error instanceof StudioError && read.error.error.code==="not_found")) return <section class="stack">
     <h2>{actorName(person)}</h2><p>This character has no recorded mind yet.</p>
     {veilOpen && <button disabled={busy} onClick={()=>void save(root+"/settings",{expectedHeadSeq:head,seatTier:"principal"},
       "Promoted to Principal","PATCH")}>Promote → Principal</button>}
-    <SeatPersona actorId={actorId} head={head}/>
+    <PublicProfile actorId={actorId}/>
+    {ownSeat && <SeatPersona actorId={actorId} head={head}/>}
   </section>;
   if (!read.data) return <Status read={read} label="Living Mind Sheet" />;
   const { rightNow, whatTheyKnow, whatTheyRemember, inTheWorld } = read.data;
-  const subject = { actorId, root, head: whatTheyRemember.asOfStateSeq };
+  const subject = { actorId, root, head: read.data.asOfStateSeq ?? whatTheyRemember?.asOfStateSeq ?? head };
   return <>
     <Identity subject={subject} person={person} people={people} world={inTheWorld} />
-    <Segments<typeof lenses[number]> items={lenses} current={lens} change={show} />
+    {publicOnly ? <h3>In the World</h3> : <Segments<typeof lenses[number]> items={ownSeat ? lenses : lenses.slice(0,4)} current={lens} change={show} />}
     {lens==="My Persona" ? <SeatPersona actorId={actorId} head={subject.head}/> : lens === "Right Now" ? <Now subject={subject} now={rightNow} /> :
       lens === "What They Know" ? <Knowledge subject={subject} knowledge={whatTheyKnow} scope={blind} choose={scope} /> :
-      lens === "What They Remember" ? <Memories timeline={whatTheyRemember} subject={subject}
-        navigation={<PageButtons {...pages} next={whatTheyRemember.nextCursor} />} /> :
+      lens === "What They Remember" ? <Memories timeline={whatTheyRemember} subject={subject} /> :
         <section class="stack">
           <h3>Physical location</h3>
           <Breadcrumb hops={(inTheWorld.location?.breadcrumb ?? inTheWorld.locationBreadcrumb ?? []).map(h => ({ ...h, name: h.entityId === actorId ? actorName(person) : h.name }))}
-            select={id => go("belongings",id)} />
+            select={id => go(id===inTheWorld.placeId ? "map" : "belongings",id)} />
           <h3>Carried items</h3>
-          {inTheWorld.inventory.map(item => <button onClick={() => go("belongings",item.entityId)}>{human(item.name)}</button>)}
-          {!inTheWorld.inventory.length && <small>Nothing carried.</small>}
+          {inTheWorld.inventory?.map(item => <button onClick={() => go("belongings",item.entityId)}>{human(item.name)}</button>)}
+          {!inTheWorld.inventory?.length && <small>Nothing carried.</small>}
           <StagePanels slot="cast.dossier.tab" entityId={actorId} realityId={inTheWorld.realityId} />
-          {veilOpen && <button onClick={() => go("actors", person?.seatId ?? actorId)}>Open Standing Session</button>}
+          {veilOpen && <button onClick={() => go("sessions", person?.seatId ?? actorId)}>Open Standing Session</button>}
         </section>}
   </>;
 }
@@ -266,23 +304,23 @@ function Sheet({ actorId, person,people,head }: { actorId: string; person?: Pers
 export function LivingMindSheet() {
   const { focusId, go,veilOpen,seatId } = useStage();
   const [q, find] = useState("");
-  const cast = useList<Person>("cast", { q: q.trim(), limit: 100 }, q ? 180 : 0);
+  const cast = useList<Person>("cast", { q: q.trim(), limit: 25 }, q ? 180 : 0);
   const [choice, pick] = useState<Person>();
   const people = cast.data?.items;
-  const id = veilOpen ? focusId ?? people?.[0]?.entityId : seatId;
+  const id = focusId ?? (!veilOpen ? seatId : undefined) ?? people?.[0]?.entityId;
   const person = people?.find(p => p.entityId === id) ?? (choice?.entityId === id ? choice : undefined);
   return <section class="stack">
     <div class="row st-heading"><h3>Living Mind Sheet</h3>
-      {veilOpen && <><input type="search" placeholder="Search cast" aria-label="Search cast" value={q} onInput={e => { find(e.currentTarget.value); cast.reset(); }} />
+      <input type="search" placeholder="Search cast" aria-label="Search cast" value={q} onInput={e => { find(e.currentTarget.value); cast.reset(); }} />
       {people && <select aria-label="Character" value={id} onChange={e => {
         const match = people.find(p => p.entityId === e.currentTarget.value);
         if (match) { pick(match); go("cast", match.entityId); }
       }}>{!people.some(p => p.entityId === id) && <option value={id}>{actorName(person)}</option>}
-        {people.map(p => <option value={p.entityId}>{actorName(p)} · {tierNames[p.seatTier]}</option>)}</select>}
-      {cast.pagination}</>}
+        {people.map(p => <option value={p.entityId}>{actorName(p)}{veilOpen && p.seatTier && " · "+tierNames[p.seatTier]}</option>)}</select>}
+      {cast.pagination}
     </div>
     {!people ? <Status read={cast} label="Cast" /> : !id ?
-      !veilOpen ? <Empty>Choose your seat to view your character.</Empty> : <Empty action={<button onClick={() => go("gm")}>Create Person or Item</button>}>No matching character yet.</Empty> :
+      !veilOpen ? <Empty>Choose your seat to view your character.</Empty> : <Empty action={<button onClick={() => go("desk")}>Create Person or Item</button>}>No matching character yet.</Empty> :
       <Sheet people={people} head={cast.data!.asOfStateSeq} key={id} actorId={id} person={person} />}
   </section>;
 }

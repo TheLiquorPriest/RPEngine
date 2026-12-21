@@ -4,7 +4,7 @@ import type { CastObjection, KeysetPageReply, ReplyDraftPart, SeatTier, Understu
 import type { EntityHead } from "../../kernel/cow/read";
 import { SignInRequired, StudioError, studioRequests } from "../workshop/http";
 
-export type StageRoute = "campfire" | "map" | "conservation" | "belongings" | "epistemics" | "cast" | "story" | "quests" | "gm" | "turns" | "actors";
+export type StageRoute = "campfire" | "map" | "conservation" | "belongings" | "epistemics" | "cast" | "story" | "quests" | "desk" | "sessions" | "forensics" | "gm" | "turns" | "actors";
 export interface StagePostureProps {
   worldId: string;
   branchId: string;
@@ -14,6 +14,11 @@ export interface StagePostureProps {
   onStepIntoSeat(seatId: string, displayName: string): void;
   client?: StageClient;
   veilOpen?: boolean;
+  readOnly?: boolean | string;
+  asOfStateSeq?: number;
+  asOfTurnSeq?: number;
+  surfaceVoice?: keyof typeof import("../tokens").PALETTES;
+  defaultPostureMode?: string;
   seatId?: string;
   principalKind?: import("../../kernel/types").PrincipalKind;
   fleetLink?(entityId:string): string;
@@ -60,6 +65,7 @@ export type Person = EntityHead & {
   seatId?: string; seatTier: SeatTier; ensembleGroupId?: string; understudyMode?: UnderstudyMode;
   pendingObjectionCount?: number; portraitMediaSha256?: string;
 };
+export type PickerPerson = { entityId: string; displayName: string; seatId?: string; speakerColor?: string; placeId?: string; presence?: string };
 export type Beat = {
   beatIndex: number; proseLiteral: string; placeId?: string; realityId: string;
   speakerSpans: { speakerEntityId: string; start: number; end: number }[];

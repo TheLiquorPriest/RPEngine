@@ -1,25 +1,25 @@
 // UX §§1.2, 6.1 and API §§1.4, 3, 5, 7. Show only server-projected speech
 // for the current perspective. The referee's draft and objections never follow it.
-import { useState } from "preact/hooks";
+import { useMemo, useState } from "preact/hooks";
 import { resolveDialogueStyle } from "../tokens";
 import { EpistemicInspector } from "./EpistemicInspector";
 import { plainProse } from "../play/thought";
-import type { Round } from "../play/SceneTools";
+import { SceneBrief, type Round } from "../play/SceneTools";
 import { PageButtons, usePages } from "../workshop/state";
 import { Dialog } from "../components";
-import { enc, query, type Chronicle, type Person, type Perspective, type SceneLine, type CampfireScene, type Turn } from "./client";
-import { actorName, Confirm, Empty, human, Segments, Status, title, useList, useNarrowScreen, useStage, useStageRead } from "./state";
+import { enc, query, type Chronicle, type PickerPerson as Person, type Perspective, type SceneLine, type CampfireScene, type Turn } from "./client";
+import { Confirm, Empty, human, Segments, Status, title, useList, useNarrowScreen, useStage, useStageRead } from "./state";
 import { StagePanels } from "./StagePanels";
 
 function perspective(person: Person): Perspective {
-  return { seatId: person.seatId ?? person.entityId, displayName: actorName(person), actorId: person.entityId };
+  return { seatId: person.seatId ?? person.entityId, displayName: human(person?.displayName), actorId: person.entityId };
 }
 function Perspectives({ more, primary, total, choose, close }: {
   primary: Perspective[];
   more: Perspective[]; total: number; choose(item: Perspective): void; close(): void;
 }) {
   const [search, set] = useState("");
-  const list = useList<Person>("cast", { q: search.trim(), limit: 50 }, search ? 180 : 0);
+  const list = useList<Person>("entities/picker", { kinds:"person", q: search.trim(), limit: 50 }, search ? 180 : 0);
   const selected = new Set([...more, ...primary].map(e => e.actorId ?? e.seatId));
   const candidates = [...more.filter(e => human(e.displayName).toLowerCase().includes(search.toLowerCase())),
     ...list.data?.items.map(perspective).filter(e => !selected.has(e.actorId ?? e.seatId)) ?? []];
@@ -98,7 +98,7 @@ function Dialogue({ line, viewer, color, canvas }: { canvas: string; line: Scene
 function released(turn: Turn, cast: readonly Person[]): SceneLine[] {
   const lines: SceneLine[] = turn.beats.map(beat => {
     const speaker = cast.find(c => c.entityId === beat.speakerSpans[0]?.speakerEntityId);
-    return { displayName: speaker ? actorName(speaker) : "Narrator", text: beat.proseLiteral,
+    return { displayName: speaker ? human(speaker?.displayName) : "Narrator", text: beat.proseLiteral,
       turnSeq: turn.turnSeq, beatIndex: beat.beatIndex };
   });
   if (turn.rulingAnswer) lines.push({ displayName: "Referee", text: turn.rulingAnswer });
@@ -111,9 +111,18 @@ export function CampfireStage() {
   const [picking, pick] = useState(false);
   const [tab, change] = useState("Public room");
   const compact = useNarrowScreen("(max-width: 1023px)");
-  const cast = useStageRead<ChronicleCast>("cast?limit=100");
+  const cast = useStageRead<ChronicleCast>("entities/picker?kinds=person&limit=25");
   const read = useStageRead<Chronicle>("chronicle?limit=1", viewer?.seatId);
   function choose(item?: Perspective) { view(item); pick(false); change("Public room"); }
+  const [brief, showBrief] = useState(false);
+  const briefClient = useMemo<Pick<import("../play/client").PlayClient,"get"|"write">>(() => ({
+    get:(suffix, signal) => stage.client.get(stage.path(suffix.slice(1)),signal ?? new AbortController().signal),
+    write:(suffix, body, signal, method) => stage.client.write(stage.path(suffix.slice(1)),body,signal,method),
+  }), [stage.client,stage.branchId,stage.worldId]);
+  const world = useStageRead<{defaultPostureMode:string}>(!viewer && !stage.defaultPostureMode &&
+    read.data?.asOfTurnSeq === 0 ? "/worlds/" + enc(stage.worldId) : undefined);
+  const setup = (stage.defaultPostureMode ?? world.data?.defaultPostureMode) === "vtt_table" &&
+    read.data?.asOfTurnSeq === 0 && !read.data.items.length;
   const people = cast.data?.items ?? [];
   const scene = read.data?.scene;
   const turn = read.data?.items[0];
@@ -129,13 +138,17 @@ export function CampfireStage() {
   const seq = scene?.turnSeq ?? turn?.turnSeq;
   const selected = viewer?.seatId;
   const canvas = typeof document === "undefined" ? "" : getComputedStyle(document.querySelector("[data-voice]") ?? document.body).getPropertyValue("--bg-canvas").trim();
-  const colors = new Map(people.map(p => [p.canonicalName, p.speakerColor]));
+  const colors = new Map(people.map(p => [p.displayName, p.speakerColor]));
   return <section class="stack">
     <div class="row st-heading"><h2>Campfire &amp; Ensemble</h2>
       {read.data && <small>{scene ? scene.working ? "Working…" : "Idle" : "Activity unavailable"}
         {cast.data && <> · {onStage.length}{partial ? "+" : ""} on stage · {count}{partial ? "+" : ""} in world</>}</small>}
+      {!viewer && !stage.readOnly && read.data && <button aria-haspopup="dialog" onClick={() => showBrief(true)}>Scene Brief</button>}
     </div>
-    {!viewer && read.data && <Seats people={people} next={cast.data?.nextCursor} head={read.data.headSeq}/>}
+    {world.error && <Status read={world} label="Table setup"/>}
+    {brief && !viewer && read.data && <SceneBrief client={briefClient} scene={scene} head={read.data.headSeq}
+      changed={stage.refresh} close={() => showBrief(false)}/>}
+    {!viewer && read.data && <Seats setup={setup} people={people} next={cast.data?.nextCursor} head={read.data.headSeq}/>}
     <nav class="row st-perspectives" aria-label="View as">
       <span class="eyebrow">VIEW AS</span>
       <button aria-pressed={!viewer} onClick={() => choose()}>Referee (All)</button>
@@ -157,8 +170,6 @@ export function CampfireStage() {
               { disposition, expectedHeadSeq: read.data!.headSeq }, "Objection answered")}>{label}</button>)}</div>
         </aside>;
       })}
-      {!viewer && !scene?.objections && people.some(p => p.pendingObjectionCount) &&
-        <Empty>Cast Objections are waiting. Details are unavailable.</Empty>}
       {compact && !viewer && seq != null && <details><summary>Director controls</summary>
         <Director key={seq} turnSeq={seq} headSeq={read.data.headSeq} />
       </details>}
@@ -176,34 +187,43 @@ export function CampfireStage() {
 }
 type ChronicleCast = import("./client").Page<Person>;
 
-function Seats({people,head,next}:{people:readonly Person[];head:number;next?:string|null}) {
-  const {save,busy,onStepIntoSeat}=useStage(),round=useStageRead<Round>("table-turn");
+function Seats({people,head,next,setup}:{setup:boolean;people:readonly Person[];head:number;next?:string|null}) {
+  const {save,busy,onStepIntoSeat,fail,show,worldId,branchId,go}=useStage(),round=useStageRead<Round>("table-turn");
   const [person,pick]=useState<Person>(),[url,set]=useState(""),[q,find]=useState("");
   const pages=usePages(),searching=!!q.trim() || pages.previous;
-  const seats=useStageRead<ChronicleCast>(searching ? query("cast",{q:q.trim(),limit:25,cursor:pages.cursor}) : undefined,undefined,q ? 180 : 0);
+  const seats=useStageRead<ChronicleCast>(searching ? query("entities/picker",{kinds:"person",q:q.trim(),limit:25,cursor:pages.cursor}) : undefined,undefined,q ? 180 : 0);
   const seatId=person?.seatId ?? person?.entityId;
   const viewed=searching ? seats.data?.items ?? [] : people;
   const candidates=person && !viewed.some(p=>p.entityId===person.entityId) ? [person,...viewed] : viewed;
   const ids=[...new Set([...(round.data?.turnOrderSeatIds ?? []),...(round.data?.staged ?? []).map(p=>p.seatId)])];
-  return <details class="st-panel"><summary>Table &amp; Seats</summary>
+  return <details class="st-panel" open={setup}><summary>Table &amp; Seats</summary>
+    {setup && <section class="callout stack"><h3>Set Up Table &amp; Invite Players</h3>
+      <ol>
+        <li><a href={"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/workshop/blueprints"}>Pick Starter or Blueprints</a></li>
+        <li><button onClick={()=>go("desk")}>Create Character Seats</button></li>
+        <li>Copy Invite Links · Choose a seat below and create its private invitation.</li>
+        <li>Preview as Player · Step into the selected seat to see the table.</li>
+      </ol></section>}
     <div class="row">
       <input type="search" placeholder="Find a player seat" aria-label="Find a player seat" value={q}
         onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
       <select aria-label="Player seat" value={seatId ?? ""} onChange={e=>{
         pick(candidates.find(p=>(p.seatId ?? p.entityId)===e.currentTarget.value));set("");
       }}>
-        <option value="">Choose a seat</option>{candidates.map(p=><option value={p.seatId ?? p.entityId}>{actorName(p)}</option>)}
+        <option value="">Choose a seat</option>{candidates.map(p=><option value={p.seatId ?? p.entityId}>{human(p?.displayName)}</option>)}
       </select><PageButtons {...pages} next={(searching ? seats.data?.nextCursor : next) ?? null}/>
       {seats.error && <Status label="Seats" read={seats}/>}
     <button disabled={busy || !person} onClick={async()=>{
-      const result=await save<{joinUrl:string;ok?:boolean}>("invites",{seatId,label:actorName(person)},"Invitation created","POST",{quiet:true,readOnly:true});
+      const result=await save<{joinUrl:string;ok?:boolean}>("invites",{seatId,label:human(person?.displayName)},"Invitation created","POST",{quiet:true,readOnly:true});
       if (result) set(new URL(result.joinUrl,location.href).href);
     }}>Create Invite</button>
-    {person && seatId && <button onClick={()=>onStepIntoSeat(seatId,actorName(person))}>Step Into Seat</button>}</div>
-    {url && <label>Private invitation<input readOnly value={url} onFocus={e=>e.currentTarget.select()}/></label>}
+    {person && seatId && <button onClick={()=>onStepIntoSeat(seatId,human(person?.displayName))}>Step Into Seat</button>}</div>
+    {url && <div class="row"><label>Private invitation<input readOnly value={url} onFocus={e=>e.currentTarget.select()}/></label>
+      <button onClick={async()=>{try {await navigator.clipboard.writeText(url);show({summary:"Invitation copied"});}
+        catch(error){fail(error);}}}>Copy invite link</button></div>}
     {!round.data ? <Status read={round} label="Round"/> : <>
       <div class="row"><h4>Round {round.data.roundSeq}</h4><button onClick={round.refresh}>Refresh seats</button></div>
-      {ids.map((id,i)=><p>{human(people.find(p=>(p.seatId ?? p.entityId)===id)?.canonicalName,"Seat "+(i+1))} ·
+      {ids.map((id,i)=><p>{human(people.find(p=>(p.seatId ?? p.entityId)===id)?.displayName,"Seat "+(i+1))} ·
         {round.data!.staged.some(p=>p.seatId===id && p.ready) ? " Ready ✓" : " Waiting"}</p>)}
       <button disabled={busy || !round.data.staged.some(p=>p.ready)} onClick={()=>void save("table-turn/resolve",
         {roundSeq:round.data!.roundSeq,expectedHeadSeq:head},"Round resolved")}>Resolve Round</button>

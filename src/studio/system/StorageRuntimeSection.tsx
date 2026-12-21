@@ -14,11 +14,11 @@ type Service = { name: string; health: string; heapMiB: number; capMiB?: number 
 type Pool = { leases?: { heapMiB: number }[]; workers?: number; maxWorkers?: number;
   tasks?: { id: string; name: string; startMs: number; progress?: number }[] };
 export type Resources = {
-  "control-main": { heapMiB: number; rssMiB: number; activeTasks: number };
+  "control-main": { heapMiB: number; rssMiB: number; capMiB?: number; activeTasks: number };
   "worker-actor"?: { actors: { heapMiB: number }[]; maxActors: number };
   "worker-terminal"?: Pool;
   "worker-blueprint": Pool & { maxHeapMiB: number; maxFuel: number };
-  capMiB?: number; services?: Service[];
+  capMiB?: number; processMemoryCapMiB?: number; services?: Service[];
 };
 const mib = (value: number) => count(Math.round(value * 10) / 10) + " MiB";
 const bytes = (value: number) => value < 1048576 ? count(Math.ceil(value / 1024)) + " KB" : mib(value / 1048576);
@@ -32,11 +32,13 @@ function Memory({ sample }: { sample: Resources }) {
   const values = [main.heapMiB, sum(actor?.actors), sum(blueprint.leases), sum(terminal?.leases)];
   const total = values.reduce((a,b) => a + b, 0);
   const labels = ["World Kernel","Active Sessions","Blueprint Sandbox Pool","Terminal Tasks"];
-  const denominator = Math.max(total, sample.capMiB ?? 0, 1);
+  const processCap=sample.processMemoryCapMiB || main.capMiB;
+  const reference=sample.capMiB || processCap || 512;
+  const denominator = Math.max(total, reference);
   return <>
     <h3>Memory Budget</h3>
     <div class="row"><strong>{mib(total)} heap used</strong>
-      {sample.capMiB ? <span> / {mib(sample.capMiB)} cap</span> : <small>Shared cap unavailable</small>}</div>
+      {sample.capMiB ? <span> / {mib(sample.capMiB)} cap</span> : <small>Shared cap unavailable · {mib(reference)} {processCap ? "process cap" : "reference"}</small>}</div>
     <div class="sys-bar" role="img" aria-label={labels.map((label,i) => label + " " + mib(values[i])).join(", ")}>
       {values.map((n,i) => <span key={i} data-plane={i} style={{ width: n / denominator * 100 + "%" }} />)}
     </div>
@@ -149,7 +151,7 @@ function Sessions({ client }: SectionProps) {
 
 type Check = { channel:string;current:string;version:string;needed:number;available:number;updateAvailable:boolean;
   schemaVersion?:number;releaseSeq?:number;restartAllowed?:boolean };
-type UpdateStage = {stage:string;version?:string;schemaVersion?:number;releaseSeq?:number;restartAllowed?:boolean};
+type UpdateStage = {stage:string;channel?:string;version?:string;schemaVersion?:number;releaseSeq?:number;restartAllowed?:boolean};
 function RestoreChoice({ client,rollback }: SectionProps & {rollback(id:string):Promise<void>}) {
   const pages = usePages();
   const list = useGet<Page<Backup>>(client,"/backups" + query({cursor:pages.cursor}));
@@ -183,16 +185,17 @@ function RestoreChoice({ client,rollback }: SectionProps & {rollback(id:string):
   </div>;
 }
 function Updates({ client }: SectionProps) {
-  const [channel, select] = useState("stable");
+  const [selected, select] = useState<string>();
   const [check, set] = useState<Check>();
   const [pair, requireBackup] = useState(false);
   const [watch,monitor] = useState(false);
   const action = useAction();
   const status = useWatch<UpdateStage>(client,"/runtime/update/status",action.busy || watch ? 1500 : false);
   const current = status.data;
-  const consent = check?.restartAllowed ?? current?.restartAllowed;
-  const schemaVersion = check?.schemaVersion ?? current?.schemaVersion;
-  const releaseSeq = check?.releaseSeq ?? current?.releaseSeq;
+  const channel = selected ?? current?.channel ?? "alpha";
+  const consent = current?.restartAllowed ?? check?.restartAllowed;
+  const schemaVersion = current?.schemaVersion ?? check?.schemaVersion;
+  const releaseSeq = current?.releaseSeq ?? check?.releaseSeq;
   useEffect(() => {
     if (current && ["healthy","rolled_back","failed","interrupted"].includes(current.stage)) monitor(false);
   },[current]);
@@ -212,7 +215,7 @@ function Updates({ client }: SectionProps) {
     }
   }
   return <section class="sys-card stack">
-    <h2>Ed25519 Self-Updater</h2>
+    <div class="row"><h2>Ed25519 Self-Updater</h2><button onClick={status.refresh}>Refresh status</button></div>
     <fieldset disabled={action.busy} class="stack">
       <div class="row">
         <Choice label="Channel" value={channel} onChange={value => { select(value); set(undefined); }}
@@ -228,6 +231,7 @@ function Updates({ client }: SectionProps) {
         {check.needed > check.available && <p role="alert">Free more disk space before updating.</p>}
       </>}
       <div class="row">
+        <span class="pill">Restart · {consent==null ? "Unavailable" : consent ? "Allowed" : "Approval required"}</span>
         <span class="pill">Schema version · {schemaVersion ?? "Unknown"}</span>
         <span class="pill">Release sequence · {releaseSeq ?? "Unknown"}</span>
       </div>

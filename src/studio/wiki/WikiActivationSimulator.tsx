@@ -2,7 +2,7 @@
 // Show only the matches and exclusion details the current lens can inspect.
 import { useState } from "preact/hooks";
 import type { NativeCanonActivation as Rule, KeysetPageReply } from "../../kernel/types";
-import { explain, words } from "../workshop/http";
+import { collectionPage, type CollectionPage, explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { enc, query, type Lens, type Person } from "./reader";
 
@@ -93,10 +93,10 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
   const [expanded, expand] = useState(false);
   const path = base + "/wiki/collections";
   const browse = lens.full && (expanded || editing !== undefined);
-  const list = useRead(signal => browse ?
-    lens.get<Collection[]>(path + query({ cursor: pages.cursor, limit: 50 }), signal) : Promise.resolve([]),
+  const list = useRead(async signal => browse ?
+    collectionPage(await lens.get<CollectionPage<Collection>>(path + query({ cursor: pages.cursor, limit: 50 }), signal)) : undefined,
     [base, browse, pages.cursor, head]);
-  const shown = list.data?.filter(c => c.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
+  const shown = list.data?.items.filter(c => c.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const change = useAction();
   const [beat, set] = useState("");
   const [present, include] = useState<string[]>([]);
@@ -117,12 +117,12 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
             {shown?.map(c => <button key={c.collectionId} aria-pressed={editing === c.collectionId}
               onClick={() => edit(c.collectionId)}>{words(c.title, "Collection")} · {c.enabled ? "On" : "Off"}</button>)}
           </div>
-          <PageButtons {...pages} next={list.data.length === 50 ? list.data.at(-1)!.collectionId : null} />
+          <PageButtons {...pages} next={list.data.nextCursor} />
           <button onClick={() => edit("")}>New Collection</button>
         </div>}
       </details>
-      {editing !== undefined && list.data && (!editing || list.data.some(c => c.collectionId === editing)) &&
-        <CollectionForm base={base} lens={lens} key={editing} item={list.data.find(c => c.collectionId === editing)} busy={change.busy}
+      {editing !== undefined && list.data && (!editing || list.data.items.some(c => c.collectionId === editing)) &&
+        <CollectionForm base={base} lens={lens} key={editing} item={list.data.items.find(c => c.collectionId === editing)} busy={change.busy}
           save={fields => void change.run(async () => {
             await lens.post(path + (editing ? "/" + enc(editing) : ""), { ...fields, expectedHeadSeq: head },
               undefined, editing ? "PATCH" : "POST");

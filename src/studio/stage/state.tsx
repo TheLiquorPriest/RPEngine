@@ -20,6 +20,7 @@ export function date(at?: number) {
   return new Date(at).toLocaleString("en-US", { month: "2-digit", day: "2-digit", year: "numeric",
     hour: "numeric", minute: "2-digit", hour12: true }).replaceAll("\u202f", " ");
 }
+export const technical = (value: unknown) => JSON.stringify(value, null, 2);
 export function ids(values: (string | undefined | null)[]) {
   const present = values.filter(Boolean);
   return !!present.length && <details class="st-ids"><summary>Technical IDs</summary>
@@ -73,7 +74,7 @@ function sharedReads(client: StageClient) {
 function useBranch(props: StagePostureProps) {
   const { worldId, branchId } = props;
   const root = "/worlds/" + enc(worldId) + "/branches/" + enc(branchId);
-  const client = useMemo(() => props.client ?? createHttpStageClient(props), [props.client,props.seatId,props.veilOpen]);
+  const client = useMemo(() => props.client ?? createHttpStageClient(props), [props.client,props.seatId,props.veilOpen,worldId,branchId,props.principalKind]);
   const get = useMemo(() => sharedReads(client), [client]);
   const [epoch, invalidate] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -107,6 +108,10 @@ function useBranch(props: StagePostureProps) {
   // The owner sees a receipt only after the server acknowledges the write.
   async function save<T extends Mutation = Mutation>(suffix: string, body: object, summary: string, method = "POST",
     options: { undo?: string; quiet?: boolean; readOnly?: boolean; afterUndo?(result: Mutation): Promise<void> } = {}): Promise<T | undefined> {
+    if (props.readOnly && !options.readOnly) {
+      fail(new StudioError({code:"seat_forbidden", message:"Return to the live story to make changes."}));
+      return;
+    }
     if (running.current) return;
     running.current = true;
     setBusy(true);
@@ -147,7 +152,7 @@ function useBranch(props: StagePostureProps) {
     if (!result) throw Error("Couldn’t undo the change.");
     return result;
   }
-  return { ...props, client, get, path, epoch, busy, error, interruption, edits, media, refresh, save, undo, notice, show, fail, go: props.onNavigate };
+  return { ...props, client, get, path, epoch, busy: busy || !!props.readOnly, error, interruption, edits, media, refresh, save, undo, notice, show, fail, go: props.onNavigate };
 }
 const Context = createContext<ReturnType<typeof useBranch> | undefined>(undefined);
 export function useStage() {
@@ -164,10 +169,10 @@ export function StageScope({ props, children }: { props: StagePostureProps; chil
       <div class="row"><button onClick={() => { s.fail(undefined); s.refresh(); }}>Refresh</button>
         <button onClick={() => s.fail(undefined)}>Dismiss</button></div>
     </div>}
-    {s.interruption && !(s.subRoute === "turns" && s.focusId === String(s.interruption.turnSeq)) &&
+    {s.interruption && !((s.subRoute === "forensics" || s.subRoute === "turns") && s.focusId === String(s.interruption.turnSeq)) &&
       <div class="row callout" data-tone="warn">
         <span>Turn #{s.interruption.turnSeq} paused</span>
-        <button onClick={() => { s.fail(undefined); s.go("turns",String(s.interruption!.turnSeq)); }}>Review interrupted turn</button>
+        <button onClick={() => { s.fail(undefined); s.go("forensics",String(s.interruption!.turnSeq)); }}>Review interrupted turn</button>
       </div>}
     {s.notice && <div class="st-notice row" role="status"><strong>{s.notice.summary}</strong>
       {s.notice.undo && <button disabled={s.busy} onClick={() => void s.notice!.undo!().catch(error => s.fail((cause: unknown) => cause ?? error))}>{s.notice.undoLabel ?? "Undo"}</button>}

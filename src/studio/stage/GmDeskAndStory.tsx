@@ -2,7 +2,7 @@
 // and bind the world-clock confirmation to the exact preview and reality.
 import { useState } from "preact/hooks";
 import { usePages, PageButtons } from "../workshop/state";
-import { StudioError } from "../workshop/http";
+import { collectionPage, type CollectionPage, StudioError } from "../workshop/http";
 import type { EntityHead } from "../../kernel/cow/read";
 import type { RealityHeader } from "../../kernel/types";
 import { enc, query, type Chronicle, type Mutation } from "./client";
@@ -45,7 +45,7 @@ function StoryForm({ kind, record, head, close }: { kind: Kind; record?: StoryRe
   </form>;
 }
 function Records({ kind }: { kind: Kind }) {
-  const { save, busy,veilOpen,worldId,branchId } = useStage();
+  const { save, busy,veilOpen,readOnly,worldId,branchId } = useStage();
   const list = useList<StoryRecord>("story/" + kind);
   const [editing, edit] = useState<StoryRecord | "new">();
   if (!list.data) return <Status label={title(kind)} read={list} />;
@@ -56,7 +56,7 @@ function Records({ kind }: { kind: Kind }) {
   }
   const create = <button class="primary" onClick={() => edit("new")}>Add {categories[kind][0]}</button>;
   return <section class="stack">
-    {veilOpen && (editing ? <StoryForm kind={kind} record={editing === "new" ? undefined : editing} head={head} close={() => edit(undefined)} /> :
+    {veilOpen && !readOnly && (editing ? <StoryForm kind={kind} record={editing === "new" ? undefined : editing} head={head} close={() => edit(undefined)} /> :
       <div class="row">{create}
         {kind==="chronicle-spine" && <small>Choose Volume, Arc, Chapter, Scene, Beat or Digest.</small>}</div>)}
     {!list.data.items.length && !editing && <p>No entries here yet.</p>}
@@ -68,7 +68,7 @@ function Records({ kind }: { kind: Kind }) {
           {r.dueClockMs!=null && " · "+calendar(r.dueClockMs)}</p>}
         {!!r.turnSeq && <a href={"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/play?turn="+r.turnSeq}>Turn #{r.turnSeq}</a>}
         <p class="st-prose">{human(r.payload?.text ?? r.payload?.digest, "")}</p>
-        {veilOpen && <div class="row"><button disabled={!!editing} onClick={() => edit(r)}>Edit</button>
+        {veilOpen && !readOnly && <div class="row"><button disabled={!!editing} onClick={() => edit(r)}>Edit</button>
           {r.payload?.struck ? <button disabled={busy} onClick={() => strike(r)}>Restore</button> :
             <Confirm label="Strike" target={r.title} accept={() => strike(r)} />}</div>}
       </article>)}
@@ -77,7 +77,7 @@ function Records({ kind }: { kind: Kind }) {
 }
 const sections=["Chronicle Spine & Digests","Dramatic Tracks & Living Horizons","World Agenda & Clocks","Branches & Modules"] as const;
 function Premise({href}:{href:string}) {
-  const {busy,save}=useStage();
+  const {busy,save,readOnly}=useStage();
   const read=useStageRead<{content:string;revision:string}>("showrunner-notes");
   const [draft,edit]=useState<{text:string;revision?:string}>();
   const missing=read.error instanceof StudioError && read.error.error.code==="not_found";
@@ -91,33 +91,50 @@ function Premise({href}:{href:string}) {
       <div class="row"><button disabled={busy || !draft.text.trim()}>Save Premise</button>
         <button type="button" disabled={busy} onClick={()=>edit(undefined)}>Cancel</button></div>
     </form> : read.data?.content ? <p class="st-prose">{read.data.content}</p> :
-      <button onClick={()=>edit({text:"",revision:read.data?.revision})}>Write Your Premise</button>}
+      !readOnly && <button onClick={()=>edit({text:"",revision:read.data?.revision})}>Write Your Premise</button>}
     <a href={href}>Edit in Story Craft ↗</a>
   </>;
 }
 export function Story() {
-  const {worldId,branchId,subRoute,veilOpen,migrated,storyCraftLink,go}=useStage();
-  const [section,set]=useState<typeof sections[number]>(sections[subRoute==="quests" ? 1 : 0]);
+  const {worldId,branchId,subRoute,veilOpen,migrated,storyCraftLink,go,focusId}=useStage();
+  const [section,set]=useState<typeof sections[number]>(sections[subRoute==="quests" ? 1 : Math.max(0,["chronicle","tracks","agenda","branches"].indexOf(focusId ?? ""))]);
   const [banner,show]=useState(migrated);
   const [expanded,expand]=useState(false);
   const pact=useStageRead<{content:string}>(expanded ? "table-pact" : undefined);
   const kind=(Object.keys(categories) as Kind[])[sections.indexOf(section)];
   return <section class="stack"><h2>Story</h2>
     <details class="st-panel" onToggle={e=>expand(e.currentTarget.open)}><summary>Premise &amp; Table Pact</summary>
-      {expanded && veilOpen && <Premise href={storyCraftLink ?? "#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/workshop/story-craft"}/>}
+      {expanded && veilOpen && <Premise href={storyCraftLink ?? "#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/workshop/craft"}/>}
       {expanded && (pact.data ? <p class="st-prose">{pact.data.content || "No agreements yet."}</p> : <Status read={pact} label="Table Pact"/>)}
     </details>
     {banner && <div class="row">Canon and Retcons are in Wiki. Boundaries are in Story Craft.
-      {veilOpen && <button onClick={()=>go("gm")}>Unconfirmed Mentions</button>}
+      {veilOpen && <button onClick={()=>go("desk")}>Unconfirmed Mentions</button>}
       <button onClick={()=>show(false)}>Dismiss</button></div>}
     <Segments<typeof sections[number]> items={veilOpen ? sections : sections.slice(0,3)} current={section} change={set}/>
     {kind ? <Records key={kind} kind={kind}/> : veilOpen && <StoryBranches/>}
   </section>;
 }
 type Decision={kind:string;id:string;title:string;entityKind?:string;actorId?:string;expectedCanonRev?:number;
+  requestId?:string;sourceProtocol?:string;toolName?:string;scopeSummary?:string;status?:string;
   voters?:{actorEntityId:string;label:string}[]};
 function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:string}) {
   const {save,busy}=useStage(),[merge,show]=useState(false),[editedText,edit]=useState<string>();
+  if (row.kind === "external_request") {
+    const protocol = row.sourceProtocol?.toLowerCase();
+    const source = protocol === "mcp" ? "MCP" : protocol === "acp" ? "ACP" : "Blueprint · Owner confirmation";
+    const decide = (decision: "approve" | "deny") => save(
+      "decisions/external_request/" + enc(row.requestId ?? row.id) + "/resolve",
+      { decision, expectedHeadSeq: head, realityId }, decision === "approve" ? "Request approved" : "Request denied");
+    return <article class="st-panel stack">
+      <small>{source} · {title(row.status ?? "pending")}</small>
+      <h4>{human(row.toolName, human(row.title, "External tool"))}</h4>
+      <p>{human(row.scopeSummary, "Scope unavailable")}</p>
+      <div class="row">
+        <button disabled={busy || !row.scopeSummary || !row.toolName} onClick={() => void decide("approve")}>Approve</button>
+        <button disabled={busy} onClick={() => void decide("deny")}>Deny</button>
+      </div>
+    </article>;
+  }
   const resolve=(decision:string,actorId=row.actorId,mergeIntoEntityId?:string)=>void save(
     "decisions/"+enc(row.kind)+"/"+enc(row.id)+"/resolve",{expectedHeadSeq:head,realityId,decision,actorId,mergeIntoEntityId,
       editedText:decision==="edit" ? editedText : undefined,expectedCanonRev:row.expectedCanonRev},"Decision recorded");
@@ -142,11 +159,11 @@ function Decisions({realityId}:{realityId:string}) {
   const data=list.data as (typeof list.data & {totalCount:number}) | undefined;
   return <section class="stack"><h3>Pending Decisions ({data?.totalCount ?? "…"})</h3>
     <select aria-label="Decision type" value={kind} onChange={e=>{filter(e.currentTarget.value);list.reset();}}>
-      <option value="">All decisions</option>{["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth"].map(k=>
+      <option value="">All decisions</option>{["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","external_request"].map(k=>
         <option value={k}>{title(k.replaceAll("_"," "))}</option>)}
     </select>
     {!data ? <Status read={list} label="Pending Decisions"/> : data.items.map(row=>
-      <DecisionRow key={row.kind+row.id} row={row} head={data.asOfStateSeq} realityId={realityId}/>)}
+      <DecisionRow key={row.kind+(row.requestId ?? row.id)} row={row} head={data.asOfStateSeq} realityId={realityId}/>)}
     {list.pagination}
   </section>;
 }
@@ -200,7 +217,7 @@ function Operations({ realityId }: { realityId: string }) {
   </div>;
 }
 function History({ realityId }: { realityId: string }) {
-  const { edits, busy, undo } = useStage();
+  const { edits, busy, undo, fail } = useStage();
   const read = useStageRead<Chronicle>(query("chronicle", { limit: 1, realityId }));
   const rows = new Map([...(read.data?.gmEdits ?? []), ...edits.filter(e => e.realityId === realityId)].map(e => [e.receiptId,e]));
   return <div class="stack">
@@ -209,7 +226,7 @@ function History({ realityId }: { realityId: string }) {
     {read.error != null && <Status read={read} label="Edit history" />}
     {[...rows.values()].map(e => <div class="row st-panel">
       <span>{human(e.summary,"World edit")}</span>
-      <button disabled={busy} onClick={() => void undo(e.receiptId,true,realityId).catch(() => undefined)}>Undo</button>
+      <button disabled={busy} onClick={() => void undo(e.receiptId,true,realityId).catch(error => fail((cause: unknown) => cause ?? error))}>Undo</button>
     </div>)}
     {read.data && !rows.size && <p>Undoable changes will appear here.</p>}
   </div>;
@@ -237,15 +254,15 @@ function RealitySwitcher({items,active,select}:{items:RealityHeader[];active?:st
 }
 export function GmDesk() {
   const pages=usePages();
-  const realities = useStageRead<RealityHeader[]>(query("realities",{limit:26,cursor:pages.cursor}));
+  const realities = useStageRead<CollectionPage<RealityHeader>>(query("realities",{limit:25,cursor:pages.cursor}));
   const [id, select] = useState<string>();
   if (!realities.data) return <Status read={realities} label="Realities" />;
-  const items=realities.data.slice(0,25);
+  const {items,nextCursor}=collectionPage(realities.data);
   const active = items.find(r=>r.realityId===id)?.realityId ?? items.find(r => r.activeScene)?.realityId ?? items[0]?.realityId;
   return <section class="stack">
     <div class="row st-heading"><h2>GM Desk &amp; Triage</h2>
       <RealitySwitcher {...{items,active,select}}/>
-      <PageButtons {...pages} next={realities.data.length>25 ? items[24].realityId : null}/>
+      <PageButtons {...pages} next={nextCursor}/>
     </div>
     {active ? <div class="st-split" key={active}>
       <div class="stack"><Decisions realityId={active}/><Operations realityId={active} /></div>

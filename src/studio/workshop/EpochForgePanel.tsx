@@ -3,9 +3,9 @@
 // explicit save. Reopening an existing run never starts it a second time.
 import { useMemo, useState } from "preact/hooks";
 import type { KeysetPageReply, SovereigntyProfile } from "../../kernel/types";
-import { branchPath, enc, home, worldPath, type StudioScope } from "../wiki/reader";
+import { branchPath, enc, home, query, worldPath, type StudioScope } from "../wiki/reader";
 import { explain, studioRequests, words } from "./http";
-import { ReadStatus, useAction, useRead } from "./state";
+import { usePages, PageButtons, ReadStatus, useAction, useRead } from "./state";
 import { useLive } from "./IngestionDraftingTable";
 
 type Profile = SovereigntyProfile & { forgedSovereignty?: SovereigntyProfile };
@@ -155,8 +155,9 @@ export function EpochForgePanel(scope: StudioScope & { focusId?: string }) {
   const [id, track] = useState(scope.focusId);
   const check = useAction(), start = useAction();
   const profile = useRead(signal => http.get<Profile>(base + "/sovereignty", signal), [base, id]);
-  const discover = useLive(signal => http.get<KeysetPageReply<Job>>(worldPath(scope) + "/import/jobs?limit=100", signal),
-    path + String(start.busy), jobs => start.busy && !jobs.items.some(j => j.branchId === scope.branchId &&
+  const pages = usePages();
+  const discover = useLive(signal => http.get<KeysetPageReply<Job>>(worldPath(scope) + "/import/jobs"+query({limit:25,cursor:pages.cursor}), signal),
+    path + String(start.busy) + (pages.cursor ?? ""), jobs => start.busy && !jobs.items.some(j => j.branchId === scope.branchId &&
       j.preflight.epoch && j.status === "running"), !id);
   const current = id ?? discover.data?.items.find(j => j.branchId === scope.branchId && j.preflight.epoch && j.status === "running")?.jobId;
   const config = { durationSpec: { amount: Number(amount), unit }, sovereigntyGravity: gravity,
@@ -173,6 +174,9 @@ export function EpochForgePanel(scope: StudioScope & { focusId?: string }) {
     !profile.data ? <ReadStatus {...profile} label="Live sovereignty" /> :
     <div class="stack">
       <Badges active={profile.data} forged={profile.data.forgedSovereignty} />
+      {discover.data?.items.filter(j=>j.branchId===scope.branchId && j.preflight.epoch).map(j=>
+        <button onClick={()=>track(j.jobId)}>Epoch · {words(j.status,"View history")}</button>)}
+      <PageButtons {...pages} next={discover.data?.nextCursor ?? null}/>
       {discover.error && <ReadStatus {...discover} label="Existing epochs" />}
       <form class="stack" onSubmit={e => {
         e.preventDefault();

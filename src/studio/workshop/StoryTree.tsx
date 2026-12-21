@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Dialog } from "../components";
 import { branchPath, enc, home, query, worldPath, type StudioScope } from "../wiki/reader";
-import { explain, studioRequests, words } from "./http";
+import { collectionPage, type CollectionPage, explain, studioRequests, words } from "./http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "./state";
 import type { KeysetPageReply } from "../../kernel/types";
 import type { Blueprint } from "./client";
 
 export interface Branch {
-  branchId: string; parentBranchId: string | null; label: string; headSeq: number; pinned: boolean;
+  branchId: string; parentBranchId: string | null; label: string; headSeq: number; headTurnSeq:number; forkStateSeq?:number|null; pinned: boolean;
   disposition: "live" | "rehearsal" | "archived"; forkTurnSeq: number | null; chapterMilestone?: string;
 }
 export type BranchDiff = Partial<Record<"entity" | "mind" | "turn" | "blueprint", number>>;
@@ -41,8 +41,8 @@ function Comparison({ left, right, path, http, close }: {
     query({ left: left.branchId, right: right.branchId }), signal), [left, right]);
   return <Dialog title="Compare Two Branches" close={close} drawer>
     <div class="stack branch-compare">
-      <h3>{name(left)} · Turn {left.headSeq}</h3>
-      <h3>{name(right)} · Turn {right.headSeq}</h3>
+      <h3>{name(left)} · Turn #{left.headTurnSeq ?? "—"}</h3>
+      <h3>{name(right)} · Turn #{right.headTurnSeq ?? "—"}</h3>
       <p>How many records differ between these branches?</p>
       {diff.data ? <DeltaStrip diff={diff.data} /> : <ReadStatus {...diff} label="Branch differences" />}
     </div>
@@ -52,13 +52,15 @@ function Comparison({ left, right, path, http, close }: {
 interface Pack { moduleId: string; label: string; enabled: boolean; estimatedTokens: number }
 function CreatePack({ base, http, done, close }: { base: string; http: Http; done(): void; close(): void }) {
   const [gravity, setGravity] = useState("0.5");
-  const shelves = useRead(signal => http.get<{ title: string; collectionId: string }[]>(
-    base + "/wiki/collections?limit=200", signal), [base]);
+  const pages = usePages();
+  const shelves = useRead(async signal => collectionPage(await http.get<CollectionPage<{ title: string; collectionId: string }>>(
+    base + "/wiki/collections"+query({limit:50,cursor:pages.cursor}), signal)), [base,pages.cursor]);
   const rules = useRead(signal => http.get<KeysetPageReply<Blueprint>>(base + "/blueprints", signal), [base]);
   const save = useAction();
   return <Dialog title="New Branch Conversion Pack" close={close} busy={save.busy}>
+    <PageButtons {...pages} next={shelves.data?.nextCursor ?? null}/>
     {!shelves.data ? <ReadStatus {...shelves} label="Collections" /> :
-      !shelves.data.length ? <p>Create a Wiki collection first so the pack has a source.</p> :
+      !shelves.data.items.length ? <p>Create a Wiki collection first so the pack has a source.</p> :
       <form class="stack" onSubmit={e => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
@@ -74,7 +76,7 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
       }}>
         <label class="stack">Pack name<input name="label" required /></label>
         <label class="stack">Wiki collection<select name="collection" required>
-          {shelves.data.map(c => <option value={c.collectionId}>{words(c.title, "Collection")}</option>)}
+          {shelves.data.items.map(c => <option value={c.collectionId}>{words(c.title, "Collection")}</option>)}
         </select></label>
         <label class="stack">Tone & guidance<textarea name="tone" required /></label>
         {rules.data ? <label class="stack">Activate a Blueprint<select name="rule">
@@ -94,16 +96,17 @@ function Modules({ base, http, branch, refresh }: { base: string; http: Http; br
   const pages = usePages();
   const [create, adding] = useState(false);
   const [selection, select] = useState(new Map<string, boolean>());
-  const shelf = useRead(signal => http.get<Pack[]>(base + "/branch-modules" +
+  const shelf = useRead(signal => http.get<CollectionPage<Pack>>(base + "/branch-modules" +
     query({ limit: 100, cursor: pages.cursor }), signal), [base, pages.cursor]);
   const update = useAction();
-  const packs = shelf.data;
+  const page = shelf.data && collectionPage(shelf.data);
+  const packs = page?.items;
   const enabled = (p: Pack) => selection.get(p.moduleId) ?? p.enabled;
   const pending = packs?.filter(p => p.enabled !== enabled(p)) ?? [];
   function reload() { select(new Map()); refresh(); shelf.refresh(); }
   return <section class="stack workshop-sheet">
     <h3>Branch Modules · {name(branch)}</h3>
-    <span class="pill" data-tone="info">Membrane-Safe — Hidden From Cast Until Perceived</span>
+    <span class="pill" data-tone="info">Spoiler-Safe — Hidden From Cast Until Perceived</span>
     <p>Each pack changes its collection, tone, rules and sovereignty together on this branch.</p>
     {!packs ? <ReadStatus {...shelf} label="Conversion packs" /> : !packs.length ?
       <p class="empty">Create a pack to try a different tone or set of rules here.</p> :
@@ -136,7 +139,7 @@ function Modules({ base, http, branch, refresh }: { base: string; http: Http; br
     {update.error && <p role="alert">{explain(update.error)} <button onClick={reload}>Refresh branch</button></p>}
     <div class="row">
       <button disabled={update.busy} onClick={() => adding(true)}>New Branch Conversion Pack</button>
-      {!pending.length && <PageButtons {...pages} next={packs?.length === 100 ? packs.at(-1)!.moduleId : null} />}
+      {!pending.length && <PageButtons {...pages} next={page?.nextCursor ?? null} />}
     </div>
     {create && <CreatePack base={base} http={http} done={() => { adding(false); reload(); }} close={() => adding(false)} />}
   </section>;
@@ -168,7 +171,7 @@ export function StoryTree(scope: StudioScope & { focusId?: string }) {
   const http = useMemo(() => studioRequests(""), [scope.worldId]);
   const path = worldPath(scope) + "/branches";
   const pages = usePages();
-  const list = useRead(signal => http.get<Branch[]>(path + query({ limit: 200, cursor: pages.cursor }), signal), [path, pages.cursor]);
+  const list = useRead(signal => http.get<CollectionPage<Branch>>(path + query({ limit: 50, cursor: pages.cursor }), signal), [path, pages.cursor]);
   const [search, find] = useState("");
   const [selected, select] = useState(scope.focusId ?? scope.branchId);
   const [folded, fold] = useState(new Set<string>());
@@ -177,10 +180,10 @@ export function StoryTree(scope: StudioScope & { focusId?: string }) {
   const [notice, report] = useState("");
   const update = useAction();
   if (!list.data) return <ReadStatus {...list} label="Story Tree" />;
-  const branches = list.data;
+  const {items:branches,nextCursor} = collectionPage(list.data);
   const rows = treeRows(branches, search.trim().toLowerCase(), folded);
   const current = branches.find(b => b.branchId === selected) ?? branches[0];
-  if (!current) return <div class="empty stack"><p>No branches on this page.</p><PageButtons {...pages} next={null} /></div>;
+  if (!current) return <div class="empty stack"><p>No branches on this page.</p><PageButtons {...pages} next={nextCursor} /></div>;
   const other = branches.find(b => b.branchId === second && b !== current) ?? branches.find(b => b !== current);
   const base = branchPath(scope, current.branchId);
   function change(body: object) {
@@ -224,18 +227,18 @@ export function StoryTree(scope: StudioScope & { focusId?: string }) {
             <button class="branch-name" aria-pressed={current === b} data-match={String(match)} onClick={() => select(b.branchId)}>
               <strong>{b.pinned && "★ "}{name(b)}{b.branchId === scope.branchId && " · Current"}</strong>
               <span>{b.disposition === "rehearsal" ? "Rehearsal · " : b.disposition === "archived" ? "Archived · " : ""}
-                {b.forkTurnSeq != null ? "Fork " + b.forkTurnSeq + " → " : ""}Turn {b.headSeq}
+                {b.forkTurnSeq != null ? "Fork " + b.forkTurnSeq + " → " : ""}Turn #{b.headTurnSeq ?? "—"}
                 {b.chapterMilestone && " · " + words(b.chapterMilestone, "Chapter")}</span>
             </button>
           </div>)}
           {!rows.length && <p class="empty">No matches. Try a chapter title or clear your search.</p>}
         </div>
-        <PageButtons {...pages} next={branches.length === 200 ? branches.at(-1)!.branchId : null} />
+        <PageButtons {...pages} next={nextCursor} />
       </div>
       <aside class="stack workshop-sheet">
         <small class="eyebrow">Selected branch</small>
         <h3>{name(current)}</h3>
-        <p>Turn {current.headSeq} {current.chapterMilestone && "· " + words(current.chapterMilestone, "Chapter")}</p>
+        <p>Turn #{current.headTurnSeq ?? "—"} {current.chapterMilestone && "· " + words(current.chapterMilestone, "Chapter")}</p>
         {current.disposition === "rehearsal" ? <button onClick={() => scope.onNavigate(
           home(scope, current.parentBranchId!) + "/workshop/rehearsal/" + enc(current.branchId))}>Review Rehearsal</button> :
           <div class="row">
@@ -261,7 +264,7 @@ export function StoryTree(scope: StudioScope & { focusId?: string }) {
     {current.disposition === "live" && <Modules base={base} key={base} branch={current} http={http} refresh={list.refresh} />}
     {modal === "compare" && other && <Comparison {...{ path, http }} left={current} right={other} close={() => show(undefined)} />}
     {(modal === "fork" || modal === "archive") && <Dialog busy={update.busy}
-      title={(modal === "fork" ? "Fork " : "Archive ") + name(current) + " (" + current.headSeq + " turns)?"}
+      title={(modal === "fork" ? "Fork " : "Archive ") + name(current) + " (" + current.headTurnSeq + " turns)?"}
       close={() => show(undefined)}>
       {update.error && <p role="alert">{explain(update.error)}</p>}
       {modal === "archive" ? <button class="danger" disabled={update.busy} onClick={() => change({ archived: true })}>
@@ -277,7 +280,7 @@ export function StoryTree(scope: StudioScope & { focusId?: string }) {
         });
       }}>
         <label>Branch name <input name="label" required /></label>
-        <label>From turn <input name="turn" required type="number" min={0} max={current.headSeq} value={current.headSeq} /></label>
+        <label>Fork from turn <input name="turn" required type="number" min={0} max={current.headTurnSeq} value={current.headTurnSeq} /></label>
         <button class="primary" disabled={update.busy}>Create Branch</button>
       </form>}
     </Dialog>}

@@ -1,13 +1,13 @@
-// UX §§4.1, 6.2, 11 & CORE §3.3. The authored geometry, pointers and
+// UX §§4.1, 6.1, 11 & CORE §3.3. The authored geometry, pointers and
 // server-solved earshot radii share one metric coordinate system.
 import type { TargetedPointerEvent } from "preact";
 import { Dialog } from "../components";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { Pose, PortalPermeability } from "../../kernel/types";
-import { human } from "./state";
+import { human, title } from "./state";
 
 export type Point = { x: number; y: number };
-type Shape = { name?: string; label?: string; x?: number; y?: number; width?: number; height?: number;
+type Shape = { id?: string; placeId?:string; name?: string; label?: string; x?: number; y?: number; width?: number; height?: number;
   posM?: Point & { z?: number }; at?: number[]; terrain?: string; item?: string };
 export type Plan = {
   geometryMode?:"metric_grid"|"hex_grid"|"node_route_map";
@@ -15,6 +15,12 @@ export type Plan = {
   anchorZones: { name: string; posM: Point & { z: number }; portalId?: string }[];
 };
 export type Portal = { portalId: string; fromPlaceId: string; toPlaceId: string; permeability: PortalPermeability };
+export type TravelWay = {from:string;to:string;fromName?:string;toName?:string;label?:string;weight?:number;bidirectional?:boolean};
+export function portalLabel(portal:Portal) {
+  const {traversal,acoustic}=portal.permeability;
+  const open=traversal.state==="open";
+  return (open ? "🔓 " : "🔒 ")+title(open && traversal.clearanceM!=null ? "cracked" : traversal.state)+" · "+acoustic.attenuationDb+" dB";
+}
 export type Token = { name: string; id: string; pose: Pose };
 export type Zone = {
   placeId: string; actorId?: string; clarity: "clear" | "muffled" | "out_of_earshot";
@@ -25,6 +31,13 @@ export const tools = ["Inspect", "Wall", "Room", "Zone", "Fixture", "Portal", "T
 export type Tool = typeof tools[number];
 export type ElementKey = { tool: Tool; index: number };
 const snap = (v: number, scale: number) => Math.round(Math.round(v / scale) * scale * 1000) / 1000;
+export function snapPoint(p:Point,scale:number,hex:boolean) {
+  if (!hex) return {x:snap(p.x,scale),y:snap(p.y,scale)};
+  const column=Math.round(p.x/(scale*1.5));
+  const offset=(Math.abs(column)%2)*Math.sqrt(3)*scale/2;
+  const row=Math.round((p.y-offset)/(Math.sqrt(3)*scale));
+  return {x:column*scale*1.5,y:Math.round((row*Math.sqrt(3)*scale+offset)*1000)/1000};
+}
 const transform = (p: Point) => "translate(" + p.x + " " + p.y + ")";
 function position(shape: Shape, scale: number) {
   return shape.posM ?? { x: (shape.x ?? shape.at?.[0] ?? 0) * scale, y: (shape.y ?? shape.at?.[1] ?? 0) * scale };
@@ -52,14 +65,36 @@ function Overlay({ zone, plan }: { zone: Zone; plan: Plan }) {
   </g>;
 }
 
-export function MetricCanvas({ plan, people, zone, active, editing, pick, select, place, origin, draw, clear }: {
-  plan: Plan; people: Token[]; zone?: Zone; active?: string; editing: Tool;
-  pick(key: ElementKey): void; select(id: string): void; place(id: string, p: Point): void;
+export function MetricCanvas({ plan, portals=[], routes=[], people, zone, active, editing, pick, select, place, origin, draw, clear }: {
+  plan: Plan; portals?: Portal[]; routes?: TravelWay[]; people: Token[]; zone?: Zone; active?: string; editing: Tool;
+  pick?(key: ElementKey): void; select(id: string): void; place?(id: string, p: Point): void;
   origin?: Point; draw(p: Point): void; clear(): void;
 }) {
   const grid = useId();
   const scale = plan.scaleMeters;
   const hex=plan.geometryMode==="hex_grid",nodes=plan.geometryMode==="node_route_map";
+  const occupied = new Set(people.map(p=>p.pose.anchorZone));
+  const byId = new Map(portals.map(p=>[p.portalId,p]));
+  // Travel ways may lead outside the authored plan. Lay out those stops
+  // separately, without adding invented coordinates to the saved geometry.
+  const stops = new Map(plan.rooms.map(r=>[r.placeId ?? r.id ?? r.name ?? r.label, position(r,scale)]));
+  const extra = new Map<string,{name:string;point:Point}>();
+  const start = Array.from(stops.values()).reduce((max,p)=>Math.max(max,p.x),0);
+  const addStop=(id:string, label?:string)=>{
+    if (stops.has(id)) return;
+    const index=extra.size;
+    const point={x:start+(plan.rooms.length ? 9 : 2)*scale+(index%2)*16*scale, y:(2+Math.floor(index/2)*5)*scale};
+    stops.set(id,point);
+    extra.set(id,{name:human(label,"Stop "+(index+1)),point});
+  };
+  if (nodes) for (const way of routes) {
+    addStop(way.from,way.fromName);
+    addStop(way.to,way.toName);
+  }
+  const ways = routes.flatMap(w=>{
+    const from=stops.get(w.from),to=stops.get(w.to);
+    return from && to ? [{from,to,label:[w.label,w.weight!=null ? w.weight+" km" : undefined].filter(x=>x!=null).join(" · ")}] : [];
+  });
   const [proposal,propose]=useState<{id:string;at:Point}>();
   const timer=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const held=useRef(false);
@@ -70,12 +105,13 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
   const [ghost, drag] = useState<Point>();
   const pointers = useRef(new Map<number, Point>());
   const gesture = useRef<{ token?: string; moved: boolean }>({ moved: false });
-  const points: Point[] = [{ x: 0, y: 0 }, { x: 20 * scale, y: 12 * scale },
-    ...plan.walls.flatMap(w => [w.from, w.to]), ...plan.anchorZones.map(a => a.posM),
+  const points: Point[] = [{ x: 0, y: 0 }, ...(!plan.rooms.length && !plan.walls.length ? [{ x: 20 * scale, y: 12 * scale }] : []),
+    ...plan.walls.flatMap(w => [w.from, w.to]), ...plan.anchorZones.flatMap(a => [a.posM,{x:a.posM.x+(a.portalId ? 4 : 2)*scale,y:a.posM.y}]),
     ...plan.fixtures.map(f => position(f, scale)), ...plan.rooms.flatMap(r => {
       const p = position(r, scale);
       return [p, { x: p.x + (r.width ?? 1) * scale, y: p.y + (r.height ?? 1) * scale }];
     }), ...people.flatMap(t => locate(plan, t.pose) ?? [])];
+  for (const {point} of extra.values()) points.push({x:point.x+3*scale,y:point.y+scale},{x:point.x-3*scale,y:point.y-scale});
   if (zone) {
     const a = zone.acousticOverlay;
     const pos = locate(plan, a.origin);
@@ -93,16 +129,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
   type Pointer = TargetedPointerEvent<SVGSVGElement>;
   function point(e: Pointer) {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM()!.inverse());
-    if (hex) {
-      const column=Math.round(p.x/(scale*1.5)), offset=(Math.abs(column)%2)*Math.sqrt(3)*scale/2;
-      return {x:column*scale*1.5,y:snap(p.y-offset,Math.sqrt(3)*scale)+offset};
-    }
-    return { x: snap(p.x, scale), y: snap(p.y, scale) };
+    return snapPoint(p,scale,hex);
   }
   function down(e: Pointer) {
     const el = e.target as Element;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    gesture.current = { token: pointers.current.size === 1 ? el.closest("[data-token]")?.getAttribute("data-token") ?? undefined : undefined,
+    gesture.current = { token: place && pointers.current.size === 1 ? el.closest("[data-token]")?.getAttribute("data-token") ?? undefined : undefined,
       moved: pointers.current.size > 1 };
     cancel();
     if (pointers.current.size>1) propose(undefined);
@@ -132,12 +164,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
     if (!pointers.current.delete(e.pointerId)) return;
     const { token, moved } = gesture.current;
     clearTimeout(timer.current);
-    if (moved && token) {
+    if (place && moved && token) {
       if (e.pointerType!=="touch") place(token,point(e));
       else if (held.current) propose({id:token,at:point(e)});
     }
     else if (!moved && !(e.target as Element).closest('[role="button"]')) {
-      if (editing==="Inspect" && e.pointerType==="touch" && active) propose({id:active,at:point(e)});
+      if (place && editing==="Inspect" && e.pointerType==="touch" && active) propose({id:active,at:point(e)});
       else if (editing === "Inspect") { clear(); fit(false); }
       else draw(point(e));
     }
@@ -149,7 +181,7 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
       } };
   }
-  const shape = (tool: Tool, index: number) => editing === "Inspect" ?
+  const shape = (tool: Tool, index: number) => pick && editing === "Inspect" ?
     button(tool + " " + (index + 1), () => pick({ tool, index })) : {};
   return <div class="stack">
     <svg class="st-map" role="group" aria-label="Metric floor plan" viewBox={[left, top, width, height].join(" ")}
@@ -157,37 +189,53 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
       onClickCapture={e => { if (e.detail && gesture.current.moved) e.stopPropagation(); }}
       onPointerCancel={e => { pointers.current.delete(e.pointerId); cancel(); gesture.current={moved:true}; }}>
       <defs><pattern id={grid} width={hex ? 3*scale : scale} height={hex ? Math.sqrt(3)*scale : scale} patternUnits="userSpaceOnUse">
-        {hex ? <path transform={"scale("+scale+")"} d="M.5 0L1 .8660254H2L2.5 0M.5 1.73205L1 .8660254M2 .8660254L2.5 1.73205"
+        {hex ? <path transform={"scale("+scale+")"} d="M0 .8660254H.5L1 0H2L2.5 .8660254H3M.5 .8660254L1 1.7320508H2L2.5 .8660254"
           fill="none" stroke="var(--border-control)" stroke-width=".035"/> :
           <path d={"M" + scale + " 0H0V" + scale} stroke="var(--border-control)" fill="none" stroke-width={scale * .035} />}
       </pattern></defs>
       <rect x={left} y={top} width={width} height={height} fill={nodes ? "transparent" : "url(#" + grid + ")"} />
+      {nodes && ways.map(({from,to,label})=><g>
+        <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke="var(--accent)" stroke-width={scale*.1}/>
+        <text x={(from.x+to.x)/2} y={(from.y+to.y)/2-scale*.32} font-size={scale*.43} text-anchor="middle">{label}</text>
+      </g>)}
+      {Array.from(extra,([id,{point,name}])=><g key={id} transform={transform(point)}>
+        <circle r={scale*.65} fill="var(--bg-elevated)" stroke="var(--accent)" stroke-width={scale*.1}/>
+        <text y={-scale*.9} text-anchor="middle" font-size={scale*.51}>{name.length>20 ? name.slice(0,19)+"…" : name}</text>
+        <title>{name}</title>
+      </g>)}
       {plan.rooms.map((r,i) => <g {...shape("Room",i)} transform={transform(position(r, scale))}>
         {nodes ? <circle r={scale*.65} fill="var(--bg-elevated)" stroke="var(--accent)" stroke-width={scale*.1}/> :
         <rect width={(r.width ?? 1)*scale} height={(r.height ?? 1)*scale} fill="var(--bg-surface)" fill-opacity=".64"
           stroke="var(--border-control)" stroke-width={scale*.07} />}
-        <text x={scale*.35} y={scale*.9} font-size={scale*.65}>{human(r.name ?? r.label, "Room " + (i+1))}</text>
+        <text x={scale*.35} y={nodes ? -scale*.85 : scale*.72} font-size={scale*.51}>{human(r.name ?? r.label, "Room " + (i+1))}</text>
       </g>)}
-      {plan.walls.map(({ from, to },i) => <line {...shape("Wall",i)} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
-        stroke="var(--fg-primary)" stroke-dasharray={nodes ? ".4 .18" : undefined} stroke-linecap="round" stroke-width={scale * .18} />)}
+      {plan.walls.map(({ from, to },i) => <g {...shape("Wall",i)}><line x1={from.x} y1={from.y} x2={to.x} y2={to.y}
+        stroke="var(--fg-primary)" stroke-dasharray={nodes ? ".4 .18" : undefined} stroke-linecap="round" stroke-width={scale * .18} />
+        {nodes && !ways.length && <text x={(from.x+to.x)/2} y={(from.y+to.y)/2-scale*.35} text-anchor="middle" font-size={scale*.44}>
+          {Math.hypot(to.x-from.x,to.y-from.y).toFixed(1)} m</text>}
+      </g>)}
       {plan.fixtures.map((f,i) => <g {...shape("Fixture",i)} transform={transform(position(f, scale))}>
         <rect width={scale} height={scale} fill="var(--border-control)" />
-        <text y={scale*1.6} font-size={scale*.55}>{human(f.name ?? f.terrain ?? f.item, "Fixture")}</text>
+        <text y={scale*1.98} font-size={scale*.44}>{human(f.name ?? f.label ?? f.terrain ?? f.item, "Fixture")}</text>
       </g>)}
       {plan.anchorZones.map((z,i) => <g {...shape("Zone",i)} transform={transform(z.posM)}>
         {z.portalId ? <path d={"M0 0V" + -scale + "a" + scale + " " + scale + " 0 0 1 " + scale + " " + scale + "Z"}
           stroke="var(--accent)" fill="var(--bg-elevated)" stroke-width={scale*.12} /> :
           <circle r={scale*.16} fill="var(--tone-info)" />}
-        <text x={scale*.25} y={-scale*.22} font-size={scale*.58}>{human(z.name,"Zone")}</text>
+        {(z.portalId || !plan.fixtures.some(f=>(f.name ?? f.label)===z.name)) &&
+          <text x={scale*.25} y={occupied.has(z.name) && !z.portalId ? scale*1.3 : -scale*.22}
+            font-size={scale*.43}>{human(z.name,"Zone")}</text>}
+        {z.portalId && byId.has(z.portalId) && <text x={scale*.25} y={scale*.42} font-size={scale*.43}>
+          {portalLabel(byId.get(z.portalId)!)}</text>}
       </g>)}
       {zone && <Overlay zone={zone} plan={plan} />}
       {people.map(token => {
         const p = locate(plan, token.pose);
         return p && <g key={token.id} {...button(token.name, () => select(token.id))} aria-pressed={active === token.id}
           data-token={token.id} transform={transform(p)}>
-          <circle r={scale*.74} fill={active === token.id ? "var(--tone-info)" : "var(--accent)"}
+          <circle r={scale*.60} fill={active === token.id ? "var(--tone-info)" : "var(--accent)"}
             stroke="var(--bg-elevated)" stroke-width={scale*.09} />
-          <text y={scale*.23} font-size={scale*.65} text-anchor="middle" fill="var(--fg-on-accent)">{token.name[0]}</text>
+          <text y={scale*.19} font-size={scale*.54} text-anchor="middle" fill="var(--fg-on-accent)">{token.name[0]}</text>
           <title>{token.name}</title>
         </g>;
       })}
@@ -195,11 +243,13 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
         r={scale*.38} fill="var(--tone-info)" />}
     </svg>
     <div class="row">
+      {portals.filter(p=>!plan.anchorZones.some(z=>z.portalId===p.portalId)).map(p=><span class="pill">{portalLabel(p)}</span>)}
       <button aria-label="Zoom out" onClick={() => zoom(.8)}>−</button><button onClick={() => reset(false)}>Fit</button>
       <button aria-label="Zoom in" onClick={() => zoom(1.25)}>+</button>
       {zone && <button aria-pressed={hearing} onClick={() => reset(!hearing)}>Fit earshot</button>}
-      <small>{nodes ? "Route scale" : hex ? "Hex radius" : "One square"} · {scale} m</small>
-      {proposal && <Dialog title="Move here?" close={()=>propose(undefined)}>
+      {extra.size ? <small>Route diagram · Distances shown on each way</small> :
+        <small>{nodes ? "Route scale" : hex ? "Hex radius" : "One square"} · {scale} m</small>}
+      {place && proposal && <Dialog title="Move here?" close={()=>propose(undefined)}>
         <p>{people.find(t=>t.id===proposal.id)?.name} · {proposal.at.x.toFixed(2)}, {proposal.at.y.toFixed(2)} m</p>
         <button onClick={()=>propose(undefined)}>Cancel</button>
         <button onClick={()=>{place(proposal.id,proposal.at);propose(undefined);}}>Confirm move</button>

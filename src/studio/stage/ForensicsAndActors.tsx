@@ -5,7 +5,8 @@ import { plainProse } from "../play/thought";
 import { useState } from "preact/hooks";
 import { PageButtons, usePages } from "../workshop/state";
 import { enc, query, type Actor, type Chronicle, type ContextEntry, type Interruption, type Mutation, type Page, type Turn } from "./client";
-import { date, Empty, human, ids, Status, title, useList, useStage, useStageRead } from "./state";
+import type { Connection, ModelList } from "../system/ConnectionsSection";
+import { technical, date, Empty, human, ids, Status, title, useList, useStage, useStageRead } from "./state";
 import { StagePanels } from "./StagePanels";
 
 type Breakdown = { zone: number; estimatedTokens: number; cacheBreakpointApplied: boolean; text?: string };
@@ -22,13 +23,12 @@ type Report = {
   interruption?: Interruption; turnId?: string; messageId?: string;
   turnFaults: { plainRemediation: string; rollbackConfirmed: boolean; blueprintId: string }[];
 };
-type Connection = { id: string; label: string };
 const format = (value: number) => value.toLocaleString("en-US");
 const turnName = (turn: Turn) => "Turn #" + turn.turnSeq + " · " + title(turn.workflowKind) + " · " + date(turn.createdAt);
 const zones = ["Static · Role & tools", "Session-Stable · Identity & canon", "Scene-Stable · Working set", "Volatile · Current beat"];
 
 function Provenance({ call, actors }: { call: Call; actors: readonly Actor[] }) {
-  const { busy, undo } = useStage();
+  const { busy, undo, fail } = useStage();
   const actor = actors.find(a => a.seatId === call.seatId);
   const role = ["author", "director", "gm", "narrator", "editor", "clerk", "keeper", "referee"].includes(call.seatId) ?
     title(call.seatId) : "Character";
@@ -41,8 +41,8 @@ function Provenance({ call, actors }: { call: Call; actors: readonly Actor[] }) 
       <p class="st-prose">{human(call.thinking,"Thinking details unavailable")}</p></details>}
     {call.text && <p class="st-prose">{human(call.text, "Response unavailable")}</p>}
     {call.steps?.map(step => <details><summary>{human(step.summary,"Tool activity")}</summary>
-      {step.receiptId && <button disabled={busy} onClick={() => void undo(step.receiptId!).catch(() => undefined)}>Undo</button>}
-      <details><summary>Request &amp; raw output</summary>{ids([JSON.stringify(step.request), JSON.stringify(step.output)])}</details>
+      {step.receiptId && <button disabled={busy} onClick={() => void undo(step.receiptId!).catch(error => fail((cause: unknown) => cause ?? error))}>Undo</button>}
+      <details><summary>Request &amp; raw output</summary>{ids([technical(step.request), technical(step.output)])}</details>
     </details>)}
   </article>;
 }
@@ -66,6 +66,11 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
   const [inspect, show] = useState(false);
   const { artifactId, preservedRequestId, seatFault, completedParts } = fault;
   const connections = useStageRead<Connection[]>("/connections");
+  const pages = usePages();
+  const connection = connections.data?.find(c => c.id === replacement);
+  const canBrowse = connection && connection.kind !== "antigravity_acp";
+  const models = useStageRead<ModelList>(canBrowse ? query("/connections/" + enc(replacement) + "/models", { cursor: pages.cursor }) : undefined);
+  const savedModel = connection?.modelId;
   const request = useStageRead<{ text?: string; messages?: { role: string; content: string }[] }>(
     inspect && preservedRequestId ? "requests/" + enc(preservedRequestId) : undefined);
   const recover = (action: string, args: object = {}) =>
@@ -82,12 +87,12 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
         <div class="st-panel stack">
           {request.data.messages?.map(m => <p>{title(m.role)} · {human(m.content,"See request details")}</p>)}
           {request.data.text && <p>{human(request.data.text,"See request details")}</p>}
-          {ids([JSON.stringify(request.data)])}
+          {ids([technical(request.data)])}
         </div>)}
     </>}
     {seatFault && <p>Antigravity disconnected or needs sign-in — {human(seatFault.displayName, "the character")} paused cleanly.</p>}
-    {(preservedRequestId || seatFault) && <>
-      {connections.data ? <label>Replacement connection<select value={replacement} onChange={e => select(e.currentTarget.value)}>
+    <>
+      {connections.data ? <label>Replacement connection<select value={replacement} onChange={e => { select(e.currentTarget.value); set(""); pages.reset(); }}>
         <option value="">Choose a connection</option>
         {connections.data.map(c => <option value={c.id}>{human(c.label,"Saved connection")}</option>)}</select></label> :
         <Status read={connections} label="Connections" />}
@@ -99,17 +104,25 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
         <button disabled={busy || !replacement} onClick={() => void recover("swap_seat_connection",
           { seatId: seatFault.seatId, replacementConnectionId: replacement })}>Swap Seat Connection for This Turn</button>
       </div>}
-    </>}
+    </>
     <div class="row">
       <button disabled={busy} onClick={() => void recover("retry_beat")}>Retry Beat</button>
       <button disabled={busy} onClick={() => void recover("continue_from_here")}>Continue From Here</button>
-      <input aria-label="Switch Model" placeholder="Model" value={modelId} onInput={e => set(e.currentTarget.value)} />
-      <button disabled={busy || !modelId.trim()} onClick={() => void recover("switch_model_retry", { modelId })}>Switch Model &amp; Retry</button>
+      <label>Switch Model<select disabled={!replacement} value={modelId} onChange={e => set(e.currentTarget.value)}>
+        <option value="">Choose a model</option>
+        {savedModel && <option value={savedModel}>{savedModel} · Saved</option>}
+        {models.data?.models.filter(m => m.modelId !== savedModel).map(m => <option value={m.modelId}>{m.name || m.modelId}</option>)}
+      </select></label>
+      {connection && !canBrowse && !savedModel && <p>Choose the active model in System → Connections first.</p>}
+      {canBrowse && !models.data && <Status read={models} label="Available models" />}
+      <PageButtons {...pages} move={cursor => { set(""); pages.move(cursor); }} next={models.data?.nextCursor ?? null} />
+      <button disabled={busy || !modelId.trim()} onClick={() => void recover("switch_model_retry", { modelId, replacementConnectionId: replacement })}>Switch Model &amp; Retry</button>
     </div>
   </section>;
 }
 
-type TraceBucket=string[] | {count:number} | number;
+type Withheld = {slug: string; reason: string};
+type TraceBucket=(string | Withheld)[] | {count:number} | number;
 type Trace={seatId:string;seatRole:string;beatIndex:number;zoneTokens:Record<string,number>;
   rememberedSlugs:TraceBucket;enteredOrUpdatedSlugs:TraceBucket;availableOpenedSlugs:TraceBucket;
   availableUnopenedSlugs:TraceBucket;withheldItems:TraceBucket;cacheBreakCause?:string};
@@ -119,9 +132,9 @@ function ZoneSheet({path,close}:{path:string;close():void}) {
   const read=useStageRead<{blocks:{text?:string;content?:string}[];canon?:unknown;toolPayloads?:unknown}>(path);
   return <Dialog title="Prompt and tools" drawer close={close}>
     {!read.data ? <Status read={read} label="Prompt layer"/> : <>
-      {read.data.blocks?.map(block=><p class="st-prose">{block.text ?? block.content ?? JSON.stringify(block,null,2)}</p>)}
-      {read.data.canon!=null && <details><summary>Canon</summary><pre>{JSON.stringify(read.data.canon,null,2)}</pre></details>}
-      {read.data.toolPayloads!=null && <details><summary>Tool activity</summary><pre>{JSON.stringify(read.data.toolPayloads,null,2)}</pre></details>}
+      {read.data.blocks?.map(block=><p class="st-prose">{block.text ?? block.content ?? technical(block)}</p>)}
+      {read.data.canon!=null && <details><summary>Canon</summary><pre>{technical(read.data.canon)}</pre></details>}
+      {read.data.toolPayloads!=null && <details><summary>Tool activity</summary><pre>{technical(read.data.toolPayloads)}</pre></details>}
     </>}
   </Dialog>;
 }
@@ -129,10 +142,16 @@ function Layers({data,root}:{data:Summary;root:string}) {
   const [filter,find]=useState(""),[seat,pick]=useState(""),[zone,open]=useState("");
   const {summary,seatContextTrace:matrix,calls}=data;
   const [naming,showNames]=useState(false);
-  const actors=useStageRead<Page<Actor>>(naming ? "actors?limit=100" : undefined);
+  const names = usePages();
+  const actors=useStageRead<Page<Actor>>(naming ? query("actors",{limit:25,cursor:names.cursor}) : undefined);
   const name=(m:Trace)=>actors.data?.items.find(a=>a.seatId===m.seatId)?.displayName ?? title(m.seatRole);
-  const bucket=(v:TraceBucket)=>Array.isArray(v) ? v.filter(s=>JSON.stringify(s).toLowerCase().includes(filter.trim().toLowerCase()))
-    .map(s=>typeof s==="string" ? s : JSON.stringify(s)).join(", ") || "None" : (typeof v==="number" ? v : v?.count ?? 0)+" entries · Open Scene for details";
+  function bucket(value: TraceBucket) {
+    if (!Array.isArray(value)) return (typeof value==="number" ? value : value?.count ?? 0)+" entries · Open Scene for details";
+    const labels = value.map(item => typeof item === "string" ? item : item.slug + " · " +
+      (item.reason === "protected_mystery" ? "Protected mystery" : item.reason === "continuity_retcon" ? "Continuity retcon" : "Behind the curtain"))
+      .filter(label => label.toLowerCase().includes(filter.trim().toLowerCase()));
+    return labels.length ? labels.map(label => <span class="pill">{label}</span>) : "None";
+  }
   const cues=["Static","Session","Scene","Current Turn"];
   return <div class="stack">
     <div class="row"><strong>{summary.totalCalls} total calls</strong> · {format(summary.weightedTokens)} weighted tokens ·
@@ -142,14 +161,15 @@ function Layers({data,root}:{data:Summary;root:string}) {
     <div class="row">Why did <select aria-label="Character or role" onFocus={()=>showNames(true)} value={seat} onChange={e=>pick(e.currentTarget.value)}>
       <option value="">All characters and roles</option>
       {matrix.map((m,i)=><option value={String(i+1)}>{name(m)} · Beat {m.beatIndex+1}</option>)}
-    </select> see/miss <input type="search" aria-label="Search slug" placeholder="Search slug" value={filter} onInput={e=>find(e.currentTarget.value)}/>?</div>
+    </select> see/miss <input type="search" aria-label="Search article or subject" placeholder="Search article or subject" value={filter} onInput={e=>find(e.currentTarget.value)}/>?</div>
+    <PageButtons {...names} next={actors.data?.nextCursor ?? null}/>
     {actors.error && <Status read={actors} label="Seat names"/>}
     {matrix.map((m,i)=>!seat || Number(seat)===i+1 ? <details class="st-panel" open={!!seat || !!filter}>
       <summary>{name(m)} · Beat {m.beatIndex+1} · Canon Trace</summary>
       <p>↺ Remembered in Session (Cached) · {bucket(m.rememberedSlugs)}</p>
       <p>＋ New or Updated This Turn · {bucket(m.enteredOrUpdatedSlugs)}</p>
       <p>◇ Available on Request · Opened · {bucket(m.availableOpenedSlugs)} · Unopened · {bucket(m.availableUnopenedSlugs)}</p>
-      <p>◈ Withheld (Protected Mystery / Continuity Retcon / Curtain) · {bucket(m.withheldItems)}</p>
+      <p>◈ Withheld · {bucket(m.withheldItems)}</p>
       <h4>Prompt Cache Layers</h4>
       <div class="row">{cues.map((cue,j)=><label style={{flex:1}}>{cue} · {m.zoneTokens[j] ?? "Unreported"}
         {m.zoneTokens[j]!=null && <progress value={m.zoneTokens[j]} max={Math.max(1,Object.values(m.zoneTokens).reduce((a,b)=>a+b,0))}/>}</label>)}</div>
@@ -214,7 +234,7 @@ export function Turns() {
         {!read.data ? <Status read={read} label="Turn history" /> : <>
           <nav class="stack st-turn-index" aria-label="Turn history">
             {read.data.items.map(t => <button aria-current={selected === t.turnSeq ? "page" : undefined}
-              onClick={() => go("turns",String(t.turnSeq))}>{turnName(t)}
+              onClick={() => go("forensics",String(t.turnSeq))}>{turnName(t)}
               <span>{human(plainProse(t.beats[0]?.proseLiteral ?? t.rulingAnswer ?? ""),"No spoken beat").slice(0,100)}</span>
             </button>)}
           </nav>
@@ -279,13 +299,13 @@ function ActorDetails({ actor }: { actor: Actor }) {
 }
 export function Actors() {
   const { focusId, go } = useStage();
-  const list = useList<Actor>("actors");
+  const list = useList<Actor>("actors", {limit:25});
   const selected = focusId ? list.data?.items.find(a => a.seatId === focusId || a.actorId === focusId) : list.data?.items[0];
   return <section class="stack"><h2>Standing Sessions</h2>
     {!list.data ? <Status read={list} label="Actors" /> : <div class="st-split st-turns">
       <nav class="stack st-turn-index" aria-label="Standing actors">
         {list.data.items.map(a => <button aria-current={selected === a ? "page" : undefined}
-          onClick={() => go("actors",a.seatId)}>{human(a.displayName)} · {title(a.role)}
+          onClick={() => go("sessions",a.seatId)}>{human(a.displayName)} · {title(a.role)}
           <span>{human(a.connection)} · {human(a.model)}</span><span>{format(a.used)} / {format(a.capacity)} tokens</span></button>)}
         {list.pagination}
       </nav>

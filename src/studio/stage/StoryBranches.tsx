@@ -1,6 +1,8 @@
 // UX §6.4, API §§2 and 6. Walk only a keyset page, including detached fork points.
 import { useState } from "preact/hooks";
 import { PageButtons, usePages } from "../workshop/state";
+import { collectionPage, type CollectionPage } from "../workshop/http";
+import { DeltaStrip } from "../workshop/StoryTree";
 import { enc, query } from "./client";
 import { human, Status, useStage, useStageRead, useNarrowScreen } from "./state";
 
@@ -8,26 +10,28 @@ interface Branch { branchId:string;label:string;parentBranchId?:string;forkTurnS
 interface Module {moduleId:string;label:string;estimatedTokens:number;enabled:boolean}
 function Modules() {
   const {busy,save}=useStage(),pages=usePages();
-  const modules=useStageRead<Module[]>(query("branch-modules",{cursor:pages.cursor,limit:25}));
+  const modules=useStageRead<CollectionPage<Module>>(query("branch-modules",{cursor:pages.cursor,limit:25}));
+  const page=modules.data && collectionPage(modules.data);
   return <section class="stack"><h3>Branch Modules</h3>
-    {!modules.data ? <Status label="Branch Modules" read={modules}/> : <>
-      {!modules.data.length && <p>No modules on this shelf.</p>}
-      {modules.data.map(m=><div class="row" key={m.moduleId}><strong>{m.label}</strong>
-        <small>{m.estimatedTokens} estimated tokens · Membrane-Safe</small>
+    {!page ? <Status label="Branch Modules" read={modules}/> : <>
+      {!page.items.length && <p>No modules on this shelf.</p>}
+      {page.items.map(m=><div class="row" key={m.moduleId}><strong>{m.label}</strong>
+        <small>{m.estimatedTokens} estimated tokens · Spoiler-Safe</small>
         <button disabled={busy} onClick={()=>void save("branch-modules/"+enc(m.moduleId),{enabled:!m.enabled},
           m.enabled ? "Module disabled" : "Module enabled","PATCH")}>{m.enabled ? "Disable" : "Enable"}</button></div>)}
-      <PageButtons {...pages} next={modules.data.length===25 ? modules.data.at(-1)!.moduleId : null}/>
+      <PageButtons {...pages} next={page.nextCursor}/>
     </>}
   </section>;
 }
 export function StoryBranches() {
   const {worldId,branchId,save,busy}=useStage(),pages=usePages();
   const root="/worlds/"+enc(worldId)+"/branches";
-  const list=useStageRead<Branch[]>(query(root,{cursor:pages.cursor,limit:50}));
+  const list=useStageRead<CollectionPage<Branch>>(query(root,{cursor:pages.cursor,limit:50}));
   const narrow=useNarrowScreen("(max-width: 767px)");
   const [q,find]=useState(""),[left,choose]=useState(branchId),[right,compare]=useState("");
   const delta=useStageRead<Record<string,number>>(right && left!==right ? query(root+"/compare",{left,right}) : undefined);
-  const rows=list.data ?? [],selected=new Set(rows.map(b=>b.branchId));
+  const page=list.data && collectionPage(list.data);
+  const rows=page?.items ?? [],selected=new Set(rows.map(b=>b.branchId));
   const tree:{b:Branch;level:number}[]=[];
   function append(b:Branch,level:number) {
     if (!selected.delete(b.branchId)) return;
@@ -48,13 +52,13 @@ export function StoryBranches() {
         {b.branchId!==branchId && b.disposition!=="rehearsal" && <button disabled={busy} onClick={()=>void save(root+"/"+enc(b.branchId),
           {archived:b.disposition!=="archived"},"Branch updated","PATCH")}>{b.disposition==="archived" ? "Restore" : "Archive"}</button>}
       </div>)}</div>
-      <PageButtons {...pages} next={rows.length===50 ? rows.at(-1)!.branchId : null}/>
+      <PageButtons {...pages} next={page?.nextCursor ?? null}/>
       <h3>Compare Two Branches</h3>
       <div class="row">{[left,right].map((value,i)=><select aria-label={i ? "Second branch" : "First branch"}
         value={value} onChange={e=>(i ? compare : choose)(e.currentTarget.value)}>
         <option value="">Choose a branch</option>{rows.map(b=><option value={b.branchId}>{b.label}</option>)}
       </select>)}</div>
-      {left && right && left!==right && (delta.data ? <p>{Object.entries(delta.data).map(([k,n])=>n+" "+k+" changes").join(" · ") || "No differences found."}</p> :
+      {left && right && left!==right && (delta.data ? <DeltaStrip diff={delta.data}/> :
         <Status label="Branch changes" read={delta}/>)}
     </>}
     <Modules/>

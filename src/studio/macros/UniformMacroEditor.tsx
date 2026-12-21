@@ -176,7 +176,7 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
   const locks = [...source.matchAll(/(?<!\\)\{\{#secret\b([^{}]*)\}\}/g)];
   const active = (target: MacroAudience) => { select(target); suggest(undefined); inspect(undefined); view(true); };
   return <section class="macro-field stack" aria-label="Macro editor">
-    <div class="row">
+    <div class="row macro-preview">
       <button type="button" aria-pressed={!preview} onClick={() => view(false)}>Edit Template</button>
       <button type="button" aria-pressed={preview} onClick={() => { view(true); suggest(undefined); }}>Test Preview</button>
       <span>Preview as</span>

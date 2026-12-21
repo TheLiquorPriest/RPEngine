@@ -3,7 +3,7 @@ import type { RphCatalogClient } from "rp-harness/client";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { Dialog } from "../components/interactive-primitives";
-import { explain, studioRequests, words } from "../workshop/http";
+import { collectionPage, type CollectionPage, explain, studioRequests, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 
 export { Dialog, PageButtons, ReadStatus, explain, useAction, usePages, useRead, words };
@@ -143,13 +143,14 @@ export function Search({ label, value, change }: { label: string; value: string;
 export type World = { worldId: string; title: string };
 export function WorldPicker({ client, choose, value }: { client: StudioClient; value: string; choose(id: string): void }) {
   const pages = usePages();
-  const worlds = useGet<World[]>(client, "/worlds" + query({ cursor: pages.cursor }));
+  const worlds = useGet<CollectionPage<World>>(client, "/worlds" + query({ cursor: pages.cursor }));
   if (!worlds.data) return <ReadStatus {...worlds} label="Worlds" />;
+  const {items,nextCursor}=collectionPage(worlds.data);
   return <>
     <Choice label="World" required value={value} onChange={choose}
-      options={[["", "Choose a world"], ...worlds.data.map(w => [w.worldId, words(w.title, "Untitled world")] as const)]} />
-    {!worlds.data.length && <a href="#/worlds">Open the World Library</a>}
-    <PageButtons {...pages} next={worlds.data.length === 50 ? worlds.data.at(-1)!.worldId : null}
+      options={[["", "Choose a world"], ...items.map(w => [w.worldId, words(w.title, "Untitled world")] as const)]} />
+    {!items.length && <a href="#/worlds">Open the World Library</a>}
+    <PageButtons {...pages} next={nextCursor}
       move={cursor => { choose(""); pages.move(cursor); }} />
   </>;
 }
@@ -158,14 +159,15 @@ function BranchPicker({ client, worldId, choose, value }: {
   client: StudioClient; worldId: string; value: string; choose(id: string): void;
 }) {
   const pages = usePages();
-  const branches = useGet<{ branchId: string; label: string; disposition: string }[]>(client,
+  const branches = useGet<CollectionPage<{ branchId: string; label: string; disposition: string }>>(client,
     "/worlds/" + id(worldId) + "/branches" + query({ cursor: pages.cursor }));
   if (!branches.data) return <ReadStatus {...branches} label="Story branches" />;
+  const {items,nextCursor}=collectionPage(branches.data);
   return <>
     <Choice label="Story branch" required value={value} onChange={choose}
-      options={[["", "Choose a story"], ...branches.data.filter(b => b.disposition === "live")
+      options={[["", "Choose a story"], ...items.filter(b => b.disposition === "live")
         .map(b => [b.branchId, words(b.label, "Story branch")] as const)]} />
-    <PageButtons {...pages} next={branches.data.length === 200 ? branches.data.at(-1)!.branchId : null}
+    <PageButtons {...pages} next={nextCursor}
       move={cursor => { choose(""); pages.move(cursor); }} />
   </>;
 }

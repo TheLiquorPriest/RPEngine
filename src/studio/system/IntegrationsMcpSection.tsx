@@ -1,6 +1,7 @@
 // UX §9.11, API §12.2 and CORE §12. Separate downstream server consent from revocable client grants.
 import { useState } from "preact/hooks";
-import { Action, Choice, Dialog, id, Problem, ReadStatus, stamp, StoryPicker, title, useAction, useGet, useWatch, words,
+import {collectionPage,type CollectionPage} from "../workshop/http";
+import { PageButtons,usePages,query,Action, Choice, Dialog, id, Problem, ReadStatus, stamp, StoryPicker, title, useAction, useGet, useWatch, words,
   type SectionProps, type StudioClient } from "./controls";
 
 const grants = "/integrations/mcp-grants";
@@ -175,28 +176,32 @@ function Review({ client, row, refresh }: { client: StudioClient; row: Request; 
 export function IntegrationsMcpSection(props: SectionProps) {
   const { client } = props;
   const [pair, show] = useState(false);
-  const clients = useWatch<Grant[]>(client, grants, 10000);
-  const requests = useWatch<Request[]>(client, pending, 5000);
+  const grantsPage=usePages(),pendingPage=usePages();
+  const clients = useWatch<CollectionPage<Grant>>(client, grants+query({cursor:grantsPage.cursor}), 10000);
+  const requests = useWatch<CollectionPage<Request>>(client, pending+query({cursor:pendingPage.cursor}), 5000);
+  const inbox=requests.data && collectionPage(requests.data),approved=clients.data && collectionPage(clients.data);
   return <>
     <section class="sys-card stack">
       <div class="row"><h2>Pending External Requests</h2><button onClick={requests.refresh}>Refresh</button></div>
       <small>Review the proposed changes before granting a connected tool permission to apply them.</small>
-      {requests.data ? <>
-        {!requests.data.length && <p>Requests for your approval will appear here.</p>}
-        {requests.data.map(row => <Review key={row.requestId} client={client} row={row} refresh={requests.refresh} />)}
+      {inbox ? <>
+        {!inbox.items.length && <p>Requests for your approval will appear here.</p>}
+        {inbox.items.map(row => <Review key={row.requestId} client={client} row={row} refresh={requests.refresh} />)}
+        <PageButtons {...pendingPage} next={inbox.nextCursor}/>
         <Problem error={requests.error} />
       </> : <ReadStatus {...requests} label="Requests" />}
     </section>
     <section class="sys-card stack">
       <h2>Connected External Harnesses</h2>
       <div class="row"><button class="primary" onClick={() => show(true)}>Pair a client · /mcp</button></div>
-      {clients.data ? <>
-        {!clients.data.length && <p>Pair a client to give it access to one story.</p>}
-        {clients.data.map(grant => <GrantRow key={grant.grantId} client={client} grant={grant} refresh={clients.refresh} />)}
+      {approved ? <>
+        {!approved.items.length && <p>Pair a client to give it access to one story.</p>}
+        {approved.items.map(grant => <GrantRow key={grant.grantId} client={client} grant={grant} refresh={clients.refresh} />)}
+        <PageButtons {...grantsPage} next={approved.nextCursor}/>
         <Problem error={clients.error} />
       </> : <ReadStatus {...clients} label="Clients" />}
     </section>
     <Outbound {...props} />
-    {pair && <Pair {...props} rows={clients.data} refresh={clients.refresh} error={clients.error} close={() => show(false)} />}
+    {pair && <Pair {...props} rows={approved?.items} refresh={clients.refresh} error={clients.error} close={() => show(false)} />}
   </>;
 }

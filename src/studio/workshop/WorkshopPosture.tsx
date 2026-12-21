@@ -33,7 +33,7 @@ const tabs = {
 };
 type Tab = keyof typeof tabs;
 const aliases = new Map<string,Tab>([
-  ["intake","import"], ["drafting","import"], ["prompts","directing"], ["macros","directing"],
+  ["story-craft","craft"], ["intake","import"], ["drafting","import"], ["prompts","directing"], ["macros","directing"],
   ["rules","blueprints"], ["tree","import"], ["epoch","import"], ["rehearsal","import"],
 ]);
 const stations = { intake: "Import World", epoch: "Epoch History", rehearsal: "Rehearsal Stage",

@@ -69,8 +69,8 @@ export function PageButtons({ previous, next, move }: {
   previous: boolean; next: string | null; move(cursor?: string): void;
 }) {
   return (previous || next) ? <div class="row">
-    {previous && <button onClick={() => move()}>Previous</button>}
-    {next && <button onClick={() => move(next)}>Next</button>}
+    {previous && <button type="button" onClick={() => move()}>Previous</button>}
+    {next && <button type="button" onClick={() => move(next)}>Next</button>}
   </div> : null;
 }
 

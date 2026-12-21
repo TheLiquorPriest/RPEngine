@@ -5,7 +5,8 @@ import type { SovereigntyProfile } from "../../kernel/types";
 import { MacroField } from "../macros/UniformMacroEditor";
 import { Action, branch, Choice, EntityPicker, id, ReadStatus, useGet, useRead, words } from "../system/controls";
 import { Badges, Domains } from "./EpochForgePanel";
-import { StudioError } from "./http";
+import {usePages,PageButtons} from "./state";
+import { StudioError, collectionPage, type CollectionPage } from "./http";
 import type { Workspace } from "./WorkshopPosture";
 
 type Document = { content: string; revision?: string; layer?: string; mode?: string };
@@ -25,8 +26,8 @@ function Pact(p: Workspace & { privateNotes?: boolean }) {
   const doc = read.data;
   const text = draft ?? doc?.content ?? "";
   return <section class="sys-card stack">
-    <h2>{notes ? "Premise & Showrunner Notes" : "Table Pact & Boundaries"}</h2>
-    <span class="pill">{path} · Zone {notes ? 2 : 1}</span>
+    <h2>{notes ? "Premise & Showrunner Notes" : "Table Pact · Session-Stable"}</h2>
+    <small>{path} · Zone {notes ? 2 : 1}</small>
     <small>{notes ? "Only the Author, Narrator and GM see these themes, pacing notes and character directions." :
       "Public safety lines and agreements. Everyone at the table can read these in Play."}</small>
     {!doc ? <ReadStatus {...read} label={path} /> : <>
@@ -54,10 +55,10 @@ function Spectrum({ story, client }: Workspace) {
     <h2>Sovereignty Spectrum</h2>
     <Badges active={profile} forged={profile.forgedSovereignty} />
     <label>Live play · {value.toFixed(2)}
-      <input type="range" min="0" max="1" step=".5" value={value} onInput={e => change(Number(e.currentTarget.value))} />
+      <input type="range" min="0" max="1" step="0.05" value={value} onInput={e => change(Number(e.currentTarget.value))} />
     </label>
     <div class="row">{["Cold World","Plausible Drama","Story First"].map((name,i) =>
-      <button aria-pressed={value === i/2} onClick={() => change(i/2)}>{name}</button>)}</div>
+      <button aria-pressed={value === i/2} onClick={() => change(i/2)}>{name} · {(i/2).toFixed(2)}</button>)}</div>
     <Action primary disabled={draft == null} perform={async () => {
       await client.write(base + "/sovereignty",{ master: value, domainOverrides: profile.domainOverrides,
         temporaryScope: profile.temporaryScope },undefined,"PUT");
@@ -130,18 +131,26 @@ type Scene = { openingId?: string; label: string; modePreset: string; proseTempl
 const modes: Record<string,string> = {solo_play:"play",book_showrun:"showrun",vtt_table:"table",world_forge:"workshop"};
 function Openings(p: Workspace) {
   const url = "/worlds/" + id(p.worldId) + "/openings";
-  const read = useGet<Scene[]>(p.client,url);
+  const pages=usePages();
+  const read = useGet<CollectionPage<Scene>>(p.client,url+(pages.cursor ? "?cursor="+id(pages.cursor) : ""));
   const [draft,set] = useState<Scene>();
-  const [names,remember] = useState<Record<string,string>>({});
+  const [picked,remember] = useState<Record<string,string>>({});
   const [valid,validate] = useState(false);
-  if (!read.data) return <ReadStatus label="Opening Scenes" {...read} />;
   const pov = draft?.initialPovEntityIds ?? [];
   const cast = draft?.initialCastPlacements ?? [];
+  const saved=[...new Set([draft?.initialPlaceId,...pov,...cast.map(c=>c.entityId)].filter((key):key is string=>!!key && !picked[key]))];
+  const resolved=useRead(async signal=>Object.fromEntries(await Promise.all(saved.map(async key=>{
+    const record=await p.client.get<{displayName:string}>(branch(p.story)+"/entities/"+id(key)+"/quick-inspector",signal);
+    return [key,record.displayName];
+  }))),[p.client,url,p.branchId,JSON.stringify(saved)]);
+  const names:Record<string,string>={...resolved.data,...picked};
+  if (!read.data) return <ReadStatus label="Opening Scenes" {...read} />;
+  const {items,nextCursor}=collectionPage(read.data);
   function update(change: Partial<Scene>) { if (draft) set({ ...draft, ...change }); }
   return <section class="sys-card stack">
-    <h2>Opening Scenes · {read.data.length}</h2>
+    <h2>Opening Scenes · {items.length}</h2>
     <p>Choose an alternate start for a new branch. An opening has its own prose and cast.</p>
-    {read.data.map(item => <div class="row" key={item.openingId}>
+    {items.map(item => <div class="row" key={item.openingId}>
       <button onClick={() => set({ ...item, initialClockMs:Number(item.initialClockMs ?? 0), modePreset: modes[item.modePreset] ?? item.modePreset })}>{words(item.label,"Opening")}</button>
       <Action confirm={"Delete " + item.label + "?"} perform={async () => {
         await p.client.write(url + "/" + id(item.openingId!),{},undefined,"DELETE");
@@ -149,8 +158,9 @@ function Openings(p: Workspace) {
         read.refresh();
       }}>Delete</Action>
     </div>)}
+    <PageButtons {...pages} next={nextCursor}/>
     <button onClick={() => set({ label:"", modePreset:"play", proseTemplate:"", initialClockMs:0,
-      sortOrder:read.data!.length })}>+ New opening</button>
+      sortOrder:items.reduce((order,item)=>Math.max(order,item.sortOrder+1),0) })}>+ New opening</button>
     {draft && <div class="stack" key={draft.openingId ?? "new"}>
       <div class="sys-grid">
         <label>Scene title<input value={draft.label} onInput={e => update({label:e.currentTarget.value})} /></label>
@@ -163,6 +173,7 @@ function Openings(p: Workspace) {
           onInput={e => update({sortOrder:e.currentTarget.valueAsNumber})} /></label>
       </div>
       <MacroField {...p} template={draft.proseTemplate} onValidity={validate} onChange={proseTemplate => update({proseTemplate})} />
+      {resolved.error && <ReadStatus label="Saved place and character names" {...resolved}/>}
       <EntityPicker {...p} kind="place" label={"Starting place · " + (names[draft.initialPlaceId ?? ""] ??
         (draft.initialPlaceId ? "Saved place" : "Choose a place"))} choose={e => {
           remember({...names,[e.entityId]:e.canonicalName}); update({initialPlaceId:e.entityId});
