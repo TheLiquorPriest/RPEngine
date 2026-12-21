@@ -160,15 +160,17 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
     }
     const [prior]=await tx`select slug from v4_book_key where branch=${c.branch} and (book=${book}
       or (${t==="lore_index"} and book='*')) and uid=${uid} order by (book=${book}) desc limit 1`;
-    if (t==="lore_index" && prior) {
-      await register(c,book,uid,prior.slug,e);
-      continue;
-    }
+    if (t==="lore_index" && prior) await register(c,book,uid,prior.slug,e);
     if (t==="lore_index" && !raw.trim()) continue;
     const content=(codex ? raw.replace(/^know:r[\w.:-]*\s*/gim,""):raw)
       .replace(/\{\{\/\/\s*secret(?:\s*\(known to ([^)]+)\))?\s*:\s*([^{}]*)\}\}/gi,
         (_,who,body)=>'{{#secret known="'+(who || 'Keeper" hidden_from="Keeper')+'"}}'+body+"{{/secret}}");
-    const ast=compileMacro(content),plain=textOf(ast.nodes,content),norm=normalizeSecretText(plain),hash=secretDigest(plain);
+    const ast=compileMacro(content);
+    if (t==="lore_index" && prior) {
+      if (ast.hasSecrets) await twins(c,prior.slug,content,ast.nodes);
+      continue;
+    }
+    const plain=textOf(ast.nodes,content),norm=normalizeSecretText(plain),hash=secretDigest(plain);
     let [twin]=prior || !norm ? []:await tx`select slug from v4_text
       where branch=${c.branch} and hash=${hash} order by slug limit 1`;
     if (!prior && !twin && norm) {

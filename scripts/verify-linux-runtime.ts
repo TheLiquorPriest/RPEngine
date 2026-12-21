@@ -678,7 +678,7 @@ async function verify() {
       and content::jsonb#>'{closingCraftReminder,roles}'='["narrator"]';
     select count(*) from rpe_v5.rpe_entity_rev where entity_id='lookout' and state_json->>'observableIdentity'='Carries a lantern.';
     select count(distinct media_sha256) from rpe_v5.rpe_media_binding join rpe_v5.rpe_media_asset using(media_sha256)
-      where branch_id='island:dock' and thumb_sha256 is not null`),"65\n45\n1\n1\n6135\n9\n5704\n1\n65\n1\n1\n1\n1\n1\n157");
+      where branch_id='island:dock' and thumb_sha256 is not null`),"65\n45\n1\n1\n6135\n9\n6306\n1\n65\n1\n1\n1\n1\n1\n157");
   command("bun",entry,"allow","--recovery","--data",data);
   const warm = await serve(key,true,async ({json,guard}) => {
     await guard();
