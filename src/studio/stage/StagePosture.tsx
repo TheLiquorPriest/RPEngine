@@ -14,7 +14,7 @@ import type { StagePostureProps, StageRoute } from "./client";
 
 const routes = {
   campfire: ["Campfire", CampfireStage], map: ["Map", FloorPlanMapEditor],
-  conservation: ["Conservation", ConservationExplorer], epistemics: ["Epistemics", EpistemicInspector],
+  conservation: ["Belongings", ConservationExplorer], epistemics: ["Epistemics", EpistemicInspector],
   cast: ["Cast", LivingMindSheet], story: ["Story", Story], gm: ["GM Desk", GmDesk],
   turns: ["Turns", Turns], actors: ["Actors", Actors],
 } as const;

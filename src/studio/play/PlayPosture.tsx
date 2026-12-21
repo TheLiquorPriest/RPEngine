@@ -186,7 +186,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
     <div class="play-reader">
       <div class="play-tools row">
         <button aria-label="Reading Comfort" onClick={() => adjust(true)}>Aa</button>
-        <button aria-expanded={folio} onClick={() => open(!folio)}>POV Folio</button>
+        <button aria-expanded={folio} onClick={() => open(!folio)}>Story Folio</button>
       </div>
       <div class="play-notices">
         {status && <span role="status" class="pill">{status}</span>}

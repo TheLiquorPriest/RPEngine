@@ -45,8 +45,8 @@ export function DryRunSandbox({ client, rule, draft, actions }: {
     show(undefined);
   }
   const defaults = (verb: string) => JSON.stringify(rule.verbs.find(v => v.verb === verb)?.defaults ?? {}, null, 2);
-  return <section ref={panel} class="stack forge-sandbox" aria-label="Dry-Run Sandbox">
-    <div class="row"><h3>Dry-Run Sandbox</h3><span class="pill" data-tone="info">Canon untouched</span></div>
+  return <section ref={panel} class="stack forge-sandbox" aria-label="Test Preview Sandbox">
+    <div class="row"><h3>Test Preview Sandbox</h3><span class="pill" data-tone="info">Canon untouched</span></div>
     <ForgeError actions={actions} error={test.error} />
     {result && <div class="stack" role="status">
       <h4>Test results</h4>

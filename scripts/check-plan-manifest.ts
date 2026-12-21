@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 
 const ROOT = resolve(process.argv[2] ?? process.cwd());
 const hasFreeze = existsSync(join(ROOT, "scripts/legacy-freeze-manifest.json"));
-const zones = ["api", "blueprints", "ingestion", "kernel", "macros", "minds", "pipeline", "studio", "supervisor", "wiki"];
+const zones = ["api", "blueprints", "guidance", "ingestion", "kernel", "macros", "minds", "pipeline", "studio", "supervisor", "wiki"];
 const TOMBSTONED_LEGACY_PATHS = [
   "src/turn", "src/cast", "src/iface", "src/packs", "src/migrate", "src/adapter", "src/ext",
   "src/frontend", "src/ui", "src/store", "src/engine", "src/places", "src/quests", "src/lore",

@@ -47,15 +47,17 @@ function Location(props: Props) {
   const persona = personas.find(p => p.seatId === seatId);
   const site = useRead(async signal => {
     if (!person?.placeId) return;
-    const [places, nearby, scenes] = await Promise.all([
+    const [places, nearby] = await Promise.all([
       client.get<KeysetPageReply<Person>>("/places?limit=100", signal),
       client.get<KeysetPageReply<Person>>("/entities?placeId=" + encode(person.placeId), signal),
-      client.get<{ realityId: string; label: string }[]>("/realities?limit=100", signal).catch(() => []),
     ]);
-    const scene = scenes.find(r => r.realityId === places.realityId);
-    return { place: placeTitle(places.items.find(x => x.entityId === person.placeId)?.canonicalName, scene?.label),
+    return { place: places.items.find(x => x.entityId === person.placeId)?.canonicalName, realityId: places.realityId,
       nearby: nearby.items.filter(n => n.entityId !== seatId) };
   }, [client, person, head]);
+  const scenes = useRead(async signal => {
+    if (person?.placeId) return client.get<{ realityId: string; label: string }[]>("/realities?limit=100", signal);
+  }, [client, person, head]);
+  const scene = scenes.data?.find(r => r.realityId === site.data?.realityId);
   return <section class="stack">
     {owner && onSeatChange && personas.length > 1 ? <label class="stack">Persona<select value={seatId}
       onChange={e => onSeatChange(e.currentTarget.value)}>
@@ -65,7 +67,8 @@ function Location(props: Props) {
     {!cast.data ? <ReadStatus label="Character" {...cast} /> : !person?.placeId ?
       <p>No location has been revealed for this character.</p> : !site.data ? <ReadStatus label="Location" {...site} /> : <>
         <span class="eyebrow">Location</span>
-        <h3>{words(site.data.place ?? "", "Current scene")}</h3>
+        <h3>{words(placeTitle(site.data.place, scene?.label) ?? "", "Current scene")}</h3>
+        {scenes.error && <ReadStatus label="Scene name" {...scenes} />}
         {site.data.nearby.length > 0 && <div class="row" aria-label="In this zone">
           {site.data.nearby.map(p => <button key={p.entityId} onClick={() => props.onOpenWiki(p.entityId)}>
             {words(p.canonicalName, "Explore in Wiki")}</button>)}
@@ -182,7 +185,7 @@ export function PovFolioDrawer(props: Props) {
     <button onClick={() => props.onOpenWiki()}>Open Wiki</button>
   </div>;
   return wide ? <aside class="play-folio">
-    <div class="dialog-head row"><h2>POV Folio</h2><button aria-label="Close" onClick={props.close}>×</button></div>
+    <div class="dialog-head row"><h2>Story Folio</h2><button aria-label="Close" onClick={props.close}>×</button></div>
     {content}
-  </aside> : <Dialog title="POV Folio" drawer close={props.close}>{content}</Dialog>;
+  </aside> : <Dialog title="Story Folio" drawer close={props.close}>{content}</Dialog>;
 }

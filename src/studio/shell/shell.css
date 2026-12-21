@@ -70,7 +70,7 @@
 .shell-tabs, .shell-end { flex: none; }
 .shell-end { margin-left: auto; }
 .shell-bar kbd { font: 12px system-ui; border: 1px solid var(--border-control); border-radius: 4px; padding: 2px 4px; }
-.shell-bar .shell-lift { background: #ffdf97; color: #573300; }
+.shell-bar .shell-lift { background: var(--tone-warn); color: var(--bg-canvas); }
 .shell-phase { padding: 4px 8px; border-radius: 16px; font-size: 12px; background: var(--bg-canvas); }
 .shell-transport { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 12px; }
 .shell-transport::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--tone-pos); }

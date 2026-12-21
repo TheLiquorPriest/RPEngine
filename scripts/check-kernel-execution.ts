@@ -1,4 +1,4 @@
-// CORE-LOGIC-SPEC §§1.1, 1.3–1.4. Inspect the ten active zones, independently
+// CORE-LOGIC-SPEC §§1.1, 1.3–1.4. Inspect all active zones, independently
 // of which entries happen to be reachable from the current application bundle.
 import * as fs from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -7,8 +7,8 @@ import { API, SignatureKind, SymbolFlags, type Checker, type Symbol as TsSymbol,
 import * as ts from "typescript/unstable/ast";
 
 const ROOT = resolve(import.meta.dir, "..");
-const ZONES = ["supervisor", "kernel", "macros", "minds", "pipeline", "wiki", "blueprints", "ingestion", "studio", "api"];
-const OPERATIONS = new Set(["kernel", "macros", "minds", "pipeline", "wiki"]);
+const ZONES = ["supervisor", "kernel", "macros", "minds", "pipeline", "wiki", "blueprints", "ingestion", "guidance", "studio", "api"];
+const OPERATIONS = new Set(["kernel", "macros", "minds", "pipeline", "wiki", "guidance"]);
 const CONTEXTS = ["ExecCtxBase", "ControlMainCtx", "ActorWorkerCtx", "TerminalWorkerCtx", "BlueprintHostCtx"];
 const POOL = /^src\/supervisor\/pools\/(?:actor|terminal|blueprint)-pool\.ts$/;
 const DEPTH_TWO = /^src\/supervisor\/pools\/(?:terminal|blueprint)-/;
@@ -16,7 +16,7 @@ const SHIM = /(?:^|[-_/.])(compat|shim|legacy-bridge)(?:[-_.]|$)/i;
 const config = JSON.parse(fs.readFileSync(join(ROOT, "tsconfig.json"), "utf8"));
 const frozen: string[] = config.exclude.filter((p: string) => p.startsWith("src/"));
 
-function localTarget(root: string, from: string, spec: string): string | undefined {
+export function localTarget(root: string, from: string, spec: string): string | undefined {
   const path = spec.startsWith("file:") ? fileURLToPath(spec) : spec.split(/[?#]/, 1)[0] || spec;
   const base = path.startsWith("src/") ? root : dirname(join(root, from));
   let target: string;
@@ -29,12 +29,17 @@ function localTarget(root: string, from: string, spec: string): string | undefin
   return relative(root, target).split(sep).join("/").replace(/^src\/spindle-augment(?:\.js)?$/, "src/spindle-augment.ts");
 }
 
-function load(node: ts.Node): ts.Node | undefined {
+export function moduleSpecifier(node: ts.Node): ts.Node | undefined {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier;
   if (ts.isExternalModuleReference(node)) return node.expression;
   if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) return node.argument.literal;
-  if (ts.isCallExpression(node) && (ts.isImportExpression(node.expression)
-    || ts.isIdentifier(node.expression) && node.expression.text === "require")) return node.arguments[0];
+  if (!ts.isCallExpression(node)) return;
+  const callee = ts.skipOuterExpressions(node.expression);
+  if (ts.isImportExpression(callee) || ts.isIdentifier(callee) && callee.text === "require") return node.arguments[0];
+  if (ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve"
+    && (ts.isMetaProperty(callee.expression) || ts.isIdentifier(callee.expression) && callee.expression.text === "require")) {
+    return node.arguments[0];
+  }
 }
 
 function member(node: ts.Node) {
@@ -53,7 +58,7 @@ function bindings(source: ts.SourceFile, report: Report) {
     node = ts.skipOuterExpressions(node);
     if (ts.isIdentifier(node)) return names.get(node.text) ?? node.text;
     if (ts.isAwaitExpression(node)) return nameOf(node.expression);
-    const module = load(node);
+    const module = moduleSpecifier(node);
     if (module && ts.isStringLiteralLikeNode(module)) return moduleName(module.text);
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const key = member(node);
@@ -279,10 +284,9 @@ async function isPromise(checker: Checker, type?: Type): Promise<boolean> {
 // Get keys from the same DDL that PostgreSQL executes. A branch_id, for
 // example, does not prove a single row without the rest of its composite key.
 function primaryKeys(root: string) {
-  const path = join(root, "src/kernel/ddl/index.ts");
   const keys = new Map<string, string[]>();
-  if (!fs.existsSync(path)) return keys;
-  const ddl = fs.readFileSync(path, "utf8").toLowerCase();
+  const files = new Bun.Glob("src/kernel/ddl/**/*.ts").scanSync({ cwd: root, onlyFiles: true });
+  const ddl = [...files].sort().map(file => fs.readFileSync(join(root, file), "utf8")).join("\n").toLowerCase();
   for (const [, table, body] of ddl.matchAll(/create table (?:if not exists )?([\w.]+)\s*\(([\s\S]*?)\);/g)) {
     const columns = /\bprimary key\s*\(([^)]+)\)/.exec(body)?.[1] ?? /\b(\w+)\s+\w+\s+primary key\b/.exec(body)?.[1];
     if (columns) keys.set(table, columns.split(",").map(c => c.trim()));
@@ -463,7 +467,7 @@ async function checkFile(root: string, file: string, source: ts.SourceFile, chec
       if (!ts.isAwaitExpression(expr) && !ts.isVoidExpression(expr)
         && !(ts.isBinaryExpression(expr) && ts.isAssignmentOperator(expr.operatorToken.kind))) floating.push(expr);
     }
-    const module = load(node);
+    const module = moduleSpecifier(node);
     if (module) {
       if (!ts.isStringLiteralLikeNode(module)) {
         if (file !== "src/supervisor/planes/index.ts") {

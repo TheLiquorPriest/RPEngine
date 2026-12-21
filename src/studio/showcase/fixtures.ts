@@ -5,7 +5,7 @@ import type {
 } from "../../blueprints/viewspec";
 
 export const slots = {
-  "play.pov.folio": ["POV Folio", "The night watch"],
+  "play.pov.folio": ["Story Folio", "The night watch"],
   "wiki.entity.infobox": ["Wiki", "A mariner’s field guide"],
   "cast.dossier.tab": ["Cast", "The pilot’s craft"],
   "world.atlas.lens": ["Atlas", "Northlight station"],

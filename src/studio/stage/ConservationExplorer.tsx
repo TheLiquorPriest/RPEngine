@@ -62,7 +62,7 @@ export function ConservationExplorer() {
     data?.breadcrumb.find(h => h.entityId === id)?.name, "Selected item");
   const item = items.find(e => e.entityId === target);
   return <section class="stack">
-    <h2>Conservation</h2>
+    <h2>Belongings</h2>
     <div class="row">
       <input type="search" placeholder="Find an item, person or place" aria-label="Find an entity" value={q}
         onInput={e => { find(e.currentTarget.value); list.reset(); }} />

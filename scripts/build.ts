@@ -28,12 +28,13 @@ const workerExports = `
   export * from "../../pipeline";
   export * from "../../wiki";
   export * from "../../ingestion";
+  export * from "../../guidance";
   export * from "../../kernel/backups";
   export * from "../../kernel/update";
   export { fileRequestOp, mediaProviderOp, undoJobOp } from "../system";
 `;
 const STUDIO = "src/studio/index.html";
-const ASSETS = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm"];
+const ASSETS = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm", "re2.wasm"];
 const SINGLETONS = ["preact", "@earendil-works/chord", "@earendil-works/pi-durable",
   "@earendil-works/pi-schema", "@earendil-works/pi-telemetry"];
 
@@ -139,13 +140,16 @@ async function bundle(entry: string, outdir: string, name: string, id: string, s
   }
 }
 
+async function copyAsset(from: string, to: string) {
+  if (!(await stat(from)).size) throw new Error("empty harness asset: " + from);
+  await copyFile(from, to);
+}
+
 export async function bundleServer(out: string, id: string) {
   const workers = join(out, "workers");
   await mkdir(workers, { recursive: true });
   for (const name of ASSETS) {
-    const from = join(HARNESS, "dist/workers", name);
-    if (!(await stat(from)).size) throw new Error("empty worker asset: " + from);
-    await copyFile(from, join(workers, name));
+    await copyAsset(join(HARNESS, "dist/workers", name), join(workers, name));
   }
   for (const kind of ["actor", "terminal", "blueprint"]) {
     const entry = "src/supervisor/pools/" + kind + "-worker-entry.ts";
@@ -172,6 +176,7 @@ export async function assemble(out: string, id: string, pages: boolean, identity
   ]) await cp(from, join(out, to), { recursive: true, filter: path => !path.endsWith(sep + ".DS_Store") });
   if (pages) {
     await bundle(STUDIO, join(out, "ui"), "index.html", id);
+    await copyAsset(join(HARNESS, "dist/ui/re2.wasm"), join(out, "ui/re2.wasm"));
     await copyFile(join(ROOT,"src/studio/manifest.webmanifest"), join(out,"ui/manifest.webmanifest"));
   }
   if (identity) stageIdentity(out, identity);
@@ -192,7 +197,7 @@ async function statement(out: string, build: string) {
   }
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = Bun.SHA256.hash(await readFile(join(out, path)), "hex");
-  const text = JSON.stringify({ build, schemaVersion: 50, files }, null, 2) + "\n";
+  const text = JSON.stringify({ build, schemaVersion: 51, files }, null, 2) + "\n";
   await Bun.write(join(out, "rpe.files.json"), text);
   return Bun.SHA256.hash(text, "hex");
 }

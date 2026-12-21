@@ -254,7 +254,7 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
             }} />)}
           </fieldset>
           <footer>
-            {dry && <div role="status"><strong>Dry-Run Impact Preview</strong>
+            {dry && <div role="status"><strong>Test Preview</strong>
               <p>{!valid ? "Check the required details to preview." : !current ? "Calculating…" :
                 current.summary ?? "The preview failed. Check the values and try again."}</p>
             </div>}

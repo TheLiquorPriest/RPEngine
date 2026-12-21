@@ -102,10 +102,10 @@ export function Story() {
         <Segments items={["Arcs","Threads","Horizons","Quests"]} current={title(kind)} change={v => set(v.toLowerCase() as Kind)} />
         <Records key={kind} kind={kind} />
       </div>
-      <aside class="stack"><h3>Provisional Entity Triage</h3>
-        {!triage.data ? <Status read={triage} label="Provisional entries" /> :
+      <aside class="stack"><h3>Unconfirmed Mentions</h3>
+        {!triage.data ? <Status read={triage} label="Unconfirmed mentions" /> :
           triage.data.items.length ? triage.data.items.map(item => <TriageItem item={item} head={triage.data!.asOfTurnSeq} key={item.entityId} />) :
-            <Empty action={<button onClick={() => go("gm")}>Create Person or Item</button>}>No provisional entries need a decision.</Empty>}
+            <Empty action={<button onClick={() => go("gm")}>Create Person or Item</button>}>No mentions need confirmation.</Empty>}
         {triage.pagination}
       </aside>
     </div>
