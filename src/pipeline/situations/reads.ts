@@ -5,7 +5,7 @@ import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import type { TurnWorkflowKind } from "../../kernel/types";
 import { listRealitiesForSeat } from "../../kernel/realities";
 import { lineage } from "../../minds/tiers/access";
-import type { SpeakerSpan } from "../prose";
+import { projectProse, type SpeakerSpan } from "../prose";
 import { storedBeats, problem, promiseSuccessor, turnAt, visibleTurn, type BranchRef, type TurnRef } from "../phase-a/store";
 
 interface WindowAsk extends BranchRef {
@@ -19,7 +19,7 @@ interface WindowAsk extends BranchRef {
 export interface ChronicleItem {
   turnSeq: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
-  beats: { beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
+  beats: { sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
     realityId: string; worldClockMs: number }[];
   takes?: readonly {takeId:string;starred:boolean}[];
   turnPictures: { mediaSha256: string; state: string }[];
@@ -31,23 +31,35 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const singleTurnBytes = 2_097_152;
   const order = afterTurnSeq === undefined ? sql`DESC` : sql`ASC`;
   const seat = ask.viewerSeatId ?? "";
+  // Internal Company spans have no viewer. HTTP always supplies a veil
+  // decision, including for a down-veil owner without a POV seat.
+  const company = ask.veilOpen===undefined && ask.viewerSeatId===undefined;
   const open = !!ask.veilOpen && ask.viewerSeatId === undefined;
   const seen = !open && seat ? await listRealitiesForSeat(sql,{ worldId,branchId,viewerSeatId:seat,limit:200 }) : [];
   const visibleIds = seen.map(r => r.realityId);
   if (visibleIds.length && ask.realityId != null && !visibleIds.includes(ask.realityId)) throw problem("not_found",404);
-  const beatVisible = !seat ? sql`true` : visibleIds.length
+  const realityVisible = !seat ? sql`true` : visibleIds.length
     ? sql`b.reality_id=ANY(${ask.realityId == null ? visibleIds : [ask.realityId]}::text[])`
     : sql`b.reality_id=(SELECT active_reality_id FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id) LIMIT 1)`;
+  // Both the durable grant and an actual witness are required. A legacy
+  // default-public row with no evidence must never confer access.
+  const beatVisible=open || company ? sql`true` : sql`(${realityVisible} AND b.place_id IS NOT NULL AND
+    (b.membrane_acl->>'visibility'='public' OR b.membrane_acl->>'visibility'='restricted'
+      AND b.membrane_acl->'knownSeatIds' ? ${seat}) AND EXISTS (
+      SELECT FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=s.wid AND i.branch_id=s.bid
+        AND i.state_seq<=s.cap AND i.reality_id=b.reality_id AND i.source_receipt_id=b.receipt_ids[1]
+      WHERE i.literary_turn_seq=b.turn_seq AND (b.membrane_acl->>'visibility'='public'
+        OR i.actor_id=${seat} AND i.clarity IN ('clear','visual_only')) LIMIT 1))`;
   // Filter before the page limit, latest-turn seek and byte budget. A hidden child
   // take still shadows its ancestor. Sparse prefixes count, and beatless rulings stay.
   // Keep the take check correlated to one indexed turn. Before the first
   // ANALYZE a flattened semi-join can rescan the branch for each candidate.
   const visible = sql`c.world_id=l.wid AND c.branch_id=l.bid AND (SELECT ${visibleTurn(sql)})`;
-  const eligible = !seat ? visible : sql`${visible}
+  const eligible = open || company ? visible : sql`${visible}
     AND NOT EXISTS (
       SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
         ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
-    AND (SELECT coalesce(bool_or(${beatVisible}),true) FROM (
+    AND (SELECT coalesce(bool_or(${beatVisible}),false) FROM (
       ${storedBeats(sql,{ worldId,branchId:sql`c.branch_id` },sql`c.turn_seq`,sql`c.active_take_id`)}
     ) b)`;
   // The newest page already contains the last visible turn. For a cursor
@@ -75,6 +87,8 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'starred',a.starred,'rulingAnswer',a.provenance->>'rulingAnswer',
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
+          'sceneFocalizerActorId',b.scene_focalizer_actor_id,
+          'playedBy',(SELECT r.after_slice->>'playedBy' FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=b.receipt_ids[1]),
           'realityId',b.reality_id) ORDER BY b.beat_index)
           FROM (${storedBeats(sql, { worldId, branchId: sql`t.branch_id` },sql`t.turn_seq`,sql`t.active_take_id`)}) b
           WHERE ${beatVisible}),'[]'),
@@ -116,11 +130,80 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const realityId = ask.realityId ?? (visibleIds.length && !visibleIds.includes(active) ? visibleIds[0] : active);
   if (rows[0].size >= singleTurnBytes) throw problem("page_too_large",413);
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
+  for (const turn of items) {
+    if (!open) turn.rulingAnswer=null;
+    for (const beat of turn.beats) Object.assign(beat,projectProse(beat.proseLiteral,beat.speakerSpans,seat,open));
+  }
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;
   return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId, contextHorizonTurnSeq: rows[0].horizon };
 }
 
-export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string }) {
+export async function readCallZone(sql:Sql,ref:TurnRef,callId:string,zone:string) {
+  if (!/^z?[0-3]$/.test(zone)) throw problem("schema_invalid");
+  const key="z"+zone.at(-1);
+  const [row]=await sql`WITH ${turnAt(sql,ref)} SELECT k.provenance->'callPayloads'->${callId}::text->${key}::text payload
+    FROM chosen c JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
+    WHERE k.take_id=c.active_take_id LIMIT 1`;
+  if (!row?.payload) throw problem("not_found",404);
+  return {callId,zone:key,...row.payload};
+}
+
+export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string; includeReceipts?:boolean }) {
+  const {worldId,turnSeq}=ref;
+  if (ref.includeReceipts ?? ref.limit!=null) return receiptReport(sql,ref);
+  const [take]=await sql`WITH ${turnAt(sql,ref)} SELECT t.branch_id,t.active_take_id,k.prng_seed::text,
+    k.provenance->'calls' calls,k.pre_turn_state_seq,k.post_turn_state_seq,t.phase_b1_status,t.phase_b2_status,
+    ARRAY(SELECT left(r.worded_summary,160) FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r
+      ON r.world_id=l.wid AND r.branch_id=l.bid AND r.state_seq<=l.cap
+      WHERE r.literary_turn_seq=t.turn_seq AND r.op_kind NOT IN ('beat','mind.sensory','turn:lived')
+      AND r.superseded_by_receipt_id IS NULL ORDER BY r.state_seq DESC,r.receipt_id LIMIT 6) changes
+    FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
+    WHERE k.take_id=t.active_take_id LIMIT 1`;
+  if (!take) throw problem("not_found",404);
+  const calls=(take.calls ?? []).map((c:Record<string,unknown>)=>({callId:c.callId,seatId:c.seatId,seatRole:c.seatRole,
+    beatIndex:c.beatIndex,weightedTokens:Number(c.weightedTokens ?? 0),cacheHitRatio:Number(c.cacheHitRatio ?? 0),
+    cacheBreakCause:c.cacheBreakCause,modelId:c.modelId,transport:c.transport}));
+  const matrix=await sql`SELECT seat_id AS "seatId",seat_role AS "seatRole",beat_index AS "beatIndex",
+    zone_tokens AS "zoneTokens",cache_hit_ratio AS "cacheHitRatio",cache_break_cause AS "cacheBreakCause",
+    remembered_slugs AS "rememberedSlugs",entered_or_updated_slugs AS "enteredOrUpdatedSlugs",
+    available_opened_slugs AS "availableOpenedSlugs",available_unopened_slugs AS "availableUnopenedSlugs",
+    withheld_items AS "withheldItems" FROM rpe_v5.rpe_turn_seat_context_trace
+    WHERE world_id=${worldId} AND branch_id=${take.branch_id} AND literary_turn_seq=${turnSeq} AND take_id=${take.active_take_id}
+    ORDER BY beat_index,seat_id LIMIT 24`;
+  let tokens=0,hits=0;
+  for (const c of calls) {tokens+=c.weightedTokens;hits+=c.cacheHitRatio;}
+  const cacheHitRatio=calls.length ? hits/calls.length:0;
+  const cause=matrix.find(t=>t.cacheBreakCause)?.cacheBreakCause ?? calls.find((c:{cacheBreakCause?:string})=>c.cacheBreakCause)?.cacheBreakCause;
+  const summary={totalCalls:calls.length,weightedTokens:Math.round(tokens),cacheHitRatio,
+    ...(cacheHitRatio<0.8 && {cacheBreakCause:String(cause ?? "Cold prefix").replace(/[\r\n]/g," ").slice(0,160)}),
+    keyStateChanges:take.changes};
+  const report={turnSeq,takeId:take.active_take_id,seed:take.prng_seed,preTurnStateSeq:Number(take.pre_turn_state_seq),
+    postTurnStateSeq:Number(take.post_turn_state_seq),phaseB1Status:take.phase_b1_status,phaseB2Status:take.phase_b2_status,
+    summary,calls,seatContextTrace:matrix.map(({withheldItems,...m})=>({...m,
+      withheldItems,withheldCount:Array.isArray(withheldItems) ? withheldItems.length:Number(withheldItems)}))};
+  // Retain all call links and bucket sizes. Large slug lists are in the lazy
+  // payload alongside their zone, never a reason to drop a seat from Layer 2.
+  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+    for (const row of report.seatContextTrace) {
+      const fields=row as Record<string,unknown>;
+      for (const [k,v] of Object.entries(fields)) if (Array.isArray(v)) fields[k]={count:v.length};
+    }
+    for (const c of calls) {delete c.modelId; delete c.cacheBreakCause;}
+  }
+  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+    for (const row of report.seatContextTrace) {
+      const fields=row as Record<string,unknown>;
+      delete fields.cacheBreakCause;
+      delete fields.seatId;
+    }
+  }
+  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+    report.calls=calls.map((c:{callId:string;seatRole:string;beatIndex:number})=>({
+      callId:c.callId,seatRole:c.seatRole,beatIndex:c.beatIndex}));
+  }
+  return report;
+}
+async function receiptReport(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string }) {
   const { turnSeq, limit = 100 } = ref;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw problem("schema_invalid");
   const [row] = await sql`WITH ${turnAt(sql,ref)}, report AS (

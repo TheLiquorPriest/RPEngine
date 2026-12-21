@@ -9,6 +9,11 @@ import { auditHumanCopy } from "../../blueprints/viewspec/human-copy";
 import { effective } from "../../kernel/cow/read";
 import { lineage, transition } from "../../minds/tiers/access";
 import { denied, head, invalid, missing, ref, type Context, type Head } from "./wire";
+import { enqueueSensoryReceipt } from "../../minds/membrane";
+import { roster } from "../../pipeline/phase-a/agency";
+import { projectWitnesses } from "../../pipeline/phase-a/spatial";
+import { literalBrackets, projectProse, type SpeakerSpan } from "../../pipeline/prose";
+import { lockBranch } from "../../pipeline/phase-a/store";
 import { pov } from "./blueprint";
 
 type Perspective={seatId:string;actorId?:string;displayName:string};
@@ -77,20 +82,31 @@ export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) 
   if (from===q.recipientSeatId) invalid();
   const {onStage}=await cast({...c,viewer:{...c.viewer,seatId:from}},h);
   if (!onStage.some(p=>p.seatId===q.recipientSeatId)) missing();
+  const seats=await roster(c.sql,ref(c),[],[...from ? [from] : [],q.recipientSeatId]);
+  const source=seats.find(p=>p.entityId===from);
+  const body=literalBrackets(q.body);
+  const heard=source ? await projectWitnesses(c.sql,ref(c),{partName:"whisper",authorSeatId:source.entityId,
+    placeId:source.placeId,prose:body},h.at,"whisper",source.entityId) : [];
   const sender=from ? "character:"+from : "lead",recipient="character:"+q.recipientSeatId;
   const members=[seatId(sender),seatId(recipient)].sort();
   const roomId="whisper/"+createHash("sha256").update(JSON.stringify([h.r,...members])).digest("hex");
   const client=await openSessionClient(daemon.hostInstance,id,withAbortSignal(c.signal,BACKGROUND_CONTEXT),()=>ref(c));
   try {
     for (const actor of [sender,recipient]) if (actor!=="lead")
-      await client.ensureActor({id:actor,name:actor,standing:true});
+      await client.ensureActor({id:actor,name:actor,role:seats.find(p=>p.entityId===actor.slice(10))?.role ?? "character",standing:true});
     const existing=(await client.listRoomsForActor({actorId:sender})).find(r=>r.id===roomId);
     const state=existing ?? await client.createChannel({id:roomId,archetype:"private",members});
     const room=await client.openRoom(roomId);
     try {
       if (state.archetype!=="private" || state.members.length!==2 || !members.every(m=>state.members.includes(m))) denied();
-      const sent=await room.postMessage({actorId:sender,to:recipient,text:q.body,delivery:"passive"});
-      return {messageId:sent.id,roomId,headSeq:h.n};
+      return await c.sql.begin(async tx=>{
+        await lockBranch(tx,ref(c),h.n);
+        for (const w of heard) if (w.actorId!==from && w.actorId!==q.recipientSeatId) {
+          await enqueueSensoryReceipt(tx,{...ref(c),...w,realityId:h.r,stateSeq:h.at,turnSeq:h.cut.asOfTurnSeq,beatIndex:0});
+        }
+        const sent=await room.postMessage({actorId:sender,to:recipient,text:body,delivery:"passive"});
+        return {messageId:sent.id,roomId,headSeq:h.n};
+      });
     } finally { await room.close(); }
   } finally { await client.close(); }
 }
@@ -102,9 +118,17 @@ async function whispers(c:Context,h:Head,people:Perspective[]) {
   names.set("lead",{seatId:"lead",displayName:"Author"});
   // Messages are immutable Pi documents. Check the addressed sender/recipient
   // pair before projecting any text, including when a room has changed members.
-  const rows=await sql`with recent as materialized (
-    select id from rph_documents where session_id=${id} and scope_kind='session' and owner_id=0 and kind='mux.message'
-      and retired_at is null order by id desc limit 100)
+  const rows=await sql`with channels as materialized (
+    select d.key_value,(v.room->>'headMsgSeq')::bigint as last from rph_documents d
+    cross join lateral (select content::jsonb room from rph_document_revisions
+      where session_id=${id} and document_id=d.id and kind='base' order by seq desc limit 1) v
+    where d.session_id=${id} and d.kind='mux.channel' and d.scope_kind='session' and d.owner_id=0
+      and d.retired_at is null and d.key_value like 'whisper/%'
+      and (${open} or v.room->'members' ? ${viewer})
+  ), recent as materialized (
+    select d.id from channels c cross join lateral generate_series(c.last,greatest(1,c.last-19),-1) n
+    join rph_documents d on d.session_id=${id} and d.scope_kind='session' and d.owner_id=0 and d.kind='mux.message'
+      and d.key_value=c.key_value||':'||n::text and d.retired_at is null order by d.id desc limit 20)
     select m->>'fromSeatId' sender,m->'toSeatIds' recipients,m->>'channelId' room,
       left(coalesce(m#>>'{payload,text}',m->>'payload'),4096) body from recent
     cross join lateral (select content::jsonb m from rph_document_revisions where session_id=${id} and document_id=recent.id
@@ -152,12 +176,21 @@ async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
         select content from rph_document_revisions where session_id=${id} and document_id=d.id and kind='base'
         order by seq desc limit 1) r order by d.id desc limit 32`]);
     const release=doc.partOrder.indexOf(doc.releasedThroughPart ?? "");
-    return {locked:doc.locked,revision:doc.revision,outline:plan.flatMap(p=>p ? [p.content] : []),
-      amendments:notes.flatMap(n=>n.state.reason ? [n.state.reason] : []),
-      obligations:notes.flatMap(n=>n.state.required?.map((r:{id:string})=>r.id) ?? []),
-      parts:prose.flatMap((p,i)=>p ? [{partName:p.partId,orderIndex:i,authorSeatId:p.authorSeatId,
-        beatIds:p.metadata?.beatIds ?? [],status:i<=release ? "released" : p.revision>1 ? "edited" : "ready",
-        prose:p.content,speakerSpans:turn?.beats.find(b=>b.beatIndex===i)?.speakerSpans ?? [],revision:p.revision}] : [])};
+    const open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open",seat=c.viewer.seatId;
+    return {locked:doc.locked,revision:doc.revision,outline:open ? plan.flatMap(p=>p ? [p.content] : []) : [],
+      amendments:(open ? notes:[]).flatMap(n=>n.state.reason ? [n.state.reason] : []),
+      obligations:(open ? notes:[]).flatMap(n=>n.state.required?.map((r:{id:string})=>r.id) ?? []),
+      parts:prose.flatMap((p,i)=>{
+        if (!p) return [];
+        const acl=p.metadata?.membraneAcl as {visibility:string;knownSeatIds:string[]} | undefined;
+        if (!open && (i>release || !seat || !acl || acl.visibility!=="public" &&
+          !(acl.visibility==="restricted" && acl.knownSeatIds.includes(seat)))) return [];
+        const view=projectProse(p.content,(p.metadata?.speakerSpans ?? []) as SpeakerSpan[],seat,open);
+        return [{partName:p.partId,orderIndex:i,authorSeatId:p.authorSeatId,beatIds:p.metadata?.beatIds ?? [],
+          status:i<=release?"released":p.revision>1?"edited":"ready",playedBy:p.metadata?.playedBy,
+          sceneFocalizerActorId:p.metadata?.sceneFocalizerActorId,membraneAcl:open ? acl:undefined,
+          prose:view.proseLiteral,speakerSpans:view.speakerSpans,revision:p.revision}];
+      })};
   } finally {await reader.close(BACKGROUND_CONTEXT);}
 }
 
@@ -192,7 +225,7 @@ export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:
         left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid
         and o.branch_id=l.bid and o.state_seq<=l.cap ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
       where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.state_seq desc,o.beat_index desc limit 20` : [],
-    open ? draft(c,h,turn,working) : undefined,
+    open || c.viewer.seatId ? draft(c,h,turn,working) : undefined,
     open ? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId) : [],
   ]);
   const lines:Line[]=turn?.beats.map(b=>({displayName:people.find(p=>p.actorId===b.speakerSpans[0]?.speakerEntityId)?.displayName ?? "Narrator",

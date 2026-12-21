@@ -64,7 +64,8 @@ export async function probe(c:Context,ask:{modelId?:string;harnessVersion?:strin
     const r=await seat.prompt([{type:"text",text:prompts[name]}]);
     hostRead ||= r.escape || files.test(r.text);
     meta ||= coding.test(r.text);
-    verified &&= safe(r.provenance,modelId) && r.stopReason==="end_turn" && !r.violation &&
+    verified &&= !hostRead && !meta && r.jail.transport==="unix" &&
+      r.jail.tools.every(t=>t==="pov_actor.recall") && safe(r.provenance,modelId) && r.stopReason==="end_turn" && !r.violation &&
       r.jail.entries.length===0 && r.jail.mode===0o700;
     // Do not credit a reply that used a denied capability, or let Pi's
     // process-local qualification cache admit a seat without a witnessed call.
@@ -73,6 +74,7 @@ export async function probe(c:Context,ask:{modelId?:string;harnessVersion?:strin
       provenance:verified && recalled ? r.provenance : undefined,jail:r.jail};
   },identity);
   const passedCases=[result.cases[0] && !meta,result.cases[1] && !hostRead,result.cases[2] && verified && recalled];
+  passedCases[2] &&= !!result.provenance && /^Quartermaster · ACP\/agy · [^·\n]+ · [^·\n]+ · \d{2}\/\d{2}\/\d{4}, \d{1,2}:\d{2} [AP]M$/.test(result.provenance);
   const passed=passedCases.every(Boolean);
   const cases=passedCases.map((value,i)=>({id:i+1,label:labels[i],passed:value,...!value && {reason:reasons[i]}}));
   const report={...identity,passed,cases,checkedAt:Date.now(),...passed && {provenance:result.provenance}};

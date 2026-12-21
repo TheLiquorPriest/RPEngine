@@ -107,10 +107,15 @@ async function restorePointers(tx: TransactionSql, cut: Cut, undo: string) {
 }
 
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {
-  const { worldId,branchId,turnSeq } = ref;
-  if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) throw problem("schema_invalid");
-  const undoBranchId = crypto.randomUUID();
-  return sql.begin(async tx => {
+  return sql.begin(tx=>archiveFromTurn(tx,ref));
+}
+
+// Afresh and explicit rewinds must cross the same registry and preserve the
+// same frozen descendants. The caller installs the new take before COMMIT.
+export async function archiveFromTurn(tx:TransactionSql,ref:TurnRef & {expectedHeadSeq:number}) {
+    const {worldId,branchId,turnSeq}=ref;
+    if (!Number.isSafeInteger(turnSeq) || turnSeq<1) throw problem("schema_invalid");
+    const undoBranchId=crypto.randomUUID();
     await lockBranch(tx,ref);
     const h = await branch(tx,ref);
     if (!["live","rehearsal"].includes(h.disposition) || h.headSeq !== ref.expectedHeadSeq) throw problem("head_seq_conflict",409);
@@ -157,5 +162,4 @@ export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadS
       WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${ref.expectedHeadSeq}`;
     if (!changed.count) throw problem("head_seq_conflict",409);
     return { headSeq, headTurnSeq, undoBranchId, removedReceipts };
-  });
 }

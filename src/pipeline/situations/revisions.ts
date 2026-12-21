@@ -4,7 +4,11 @@ import { kernelValidators, type SwipeMode } from "../../kernel/types";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { advance } from "../../kernel/cow/write";
 import { lineage, transition } from "../../minds/tiers/access";
-import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
+import { archiveFromTurn } from "./truncate";
+import { preflightSwipe } from "./causal";
+import { projectWitnesses } from "../phase-a/spatial";
+import { beatAudience, json } from "../phase-a/store";
+import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
 import { clearBeatIndex } from "../phase-b2";
@@ -20,12 +24,15 @@ interface Revision extends EditRef {
   editedProse?: string;
   previewOnly?: boolean;
   replacement?: readonly Beat[];
-  write?: (instructions: string, fromBeatIndex: number) => Promise<readonly Beat[]>;
+  write?: (instructions: string, fromBeatIndex: number,takeId:string) => Promise<readonly Beat[]>;
 }
 interface Swipe extends EditRef {
   mode: SwipeMode;
   feedback?: string;
+  forceProseOnly?:boolean;
   play: (plan: {
+    takeId:string;
+    lockedReceipts?:Awaited<ReturnType<typeof preflightSwipe>>["locks"];
     mode: "play_carry" | "afresh"; outcomes?: Data; rng?: Xoshiro128StarStar; seed: string;
     feedback: readonly string[]; priorAttempts: readonly string[]; baseTurnSeq: number; outlineId?: string;
     readAttempt: (takeId: string, afterBeatIndex?: number) => Promise<readonly { beatIndex: number; prose: string }[]>;
@@ -107,6 +114,44 @@ export async function detachMemories(tx: TransactionSql, ref: TurnRef, ids: stri
 
 async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from: number) {
   const { worldId, branchId, turnSeq, takeId } = ref;
+  // Reproject at the original cut before retiring any old evidence. The old
+  // clarity is a ceiling even if a door has since opened or the speaker moved.
+  let cursor=from-1;
+  for (;;) {
+    const page: Array<StoredBeat & {heard:Witness[]}> =await tx`WITH ${lineage(tx,ref)},
+      old AS (${storedBeats(tx,ref,turnSeq,previous.take_id)}), current AS (${storedBeats(tx,ref,turnSeq,takeId)})
+      SELECT c.*,coalesce((SELECT jsonb_agg(jsonb_build_object('actorId',i.actor_id,'clarity',i.clarity,
+        'perceivedText',i.perceived_text)) FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i
+        ON i.world_id=l.wid AND i.branch_id=l.bid AND i.state_seq<=l.cap
+        WHERE i.source_receipt_id=ANY(o.receipt_ids) AND i.literary_turn_seq=${turnSeq}),'[]') heard
+      FROM current c LEFT JOIN old o USING(beat_index)
+      WHERE c.beat_index>${cursor} AND c.receipt_ids IS DISTINCT FROM o.receipt_ids ORDER BY c.beat_index LIMIT 32`;
+    for (const row of page) {
+      const beat:Beat={prose:extractAndStripThoughtSpans(row.prose_literal).publicProse,authorSeatId:"narrator",
+        placeId:row.place_id ?? undefined,partName:row.part_name,speakerSpans:row.speaker_spans,
+        sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
+      const projected=await projectWitnesses(tx,ref,beat,Number(previous.post_turn_state_seq));
+      const heard=new Map(projected.map(w=>[w.actorId,w]));
+      for (const old of row.place_id ? row.heard : []) {
+        const next=heard.get(old.actorId);
+        if (!next || old.clarity!=="clear") heard.set(old.actorId,{...old,perceivedText:old.clarity==="clear" ? beat.prose:"…"});
+      }
+      const stored=await tx`WITH ${lineage(tx,ref)} SELECT i.actor_id,i.clarity,i.perceived_text
+        FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=l.wid AND i.branch_id=l.bid
+        AND i.state_seq<=l.cap WHERE i.source_receipt_id=${row.receipt_ids[0]} LIMIT 201`;
+      if (stored.length>200) throw problem("conflicts_unresolved",409);
+      const existing=new Set(stored.map(w=>w.actor_id));
+      for (const w of stored) heard.set(w.actor_id,{actorId:w.actor_id,clarity:w.clarity,perceivedText:w.perceived_text});
+      for (const w of heard.values()) if (!existing.has(w.actorId))
+        await witness(tx,ref,row.reality_id,row.beat_index,row.receipt_ids[0],w);
+      beat.witnesses=[...heard.values()];
+      await tx`UPDATE rpe_v5.rpe_chronicle_beat SET membrane_acl=${json(tx,beatAudience(beat))}
+        WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${takeId}
+          AND beat_index=${row.beat_index}`;
+    }
+    if (page.length<32) break;
+    cursor=page.at(-1)!.beat_index;
+  }
   // Only a changed, formerly observed beat gets a passive turn:lived update.
   // Never upgrade a muffled witness to the full prose of the replacement.
   // The statement snapshot sees the original witnesses before removedLocal.
@@ -139,16 +184,6 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
         jsonb_build_object('replacement',d.replacement,'drop',d.drop_id,'wake',false),d.part_name,
         b.sovereignty_profile,${Date.now()} FROM removed r JOIN delta d USING(beat_index)
         JOIN rpe_v5.rpe_branch b ON b.world_id=d.world_id AND b.branch_id=d.branch_id
-    ), lived AS (
-      INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,
-        source_receipt_id,clarity,perceived_text,encoding_state)
-      SELECT gen_random_uuid(),${worldId},${branchId},r.reality_id,r.actor_id,(SELECT at_seq FROM cut),${turnSeq},d.beat_index,
-        d.replacement,r.clarity,d.prose,'heard_waiting'
-      FROM removed r JOIN delta d USING(beat_index)
-      WHERE r.clarity='clear' AND r.perceived_text=d.prose_literal AND d.prose IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i
-          ON i.world_id=l.wid AND i.branch_id=l.bid AND i.state_seq<=l.cap
-          WHERE i.actor_id=r.actor_id AND i.source_receipt_id=d.replacement LIMIT 1)
     ), superseded AS (
       UPDATE rpe_v5.rpe_kernel_receipt k SET superseded_by_receipt_id=d.drop_id
       FROM delta d WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.receipt_id=ANY(d.receipt_ids)
@@ -174,9 +209,9 @@ async function writeSuffix(tx: TransactionSql, ref: TakeRef, prior: Take, from: 
   const { realityId, endClock } = prior.provenance;
   for (const [offset, beat] of beats.entries()) {
     const clean = sanitizeProseAndExtractSpeakers(beat.prose, cast);
-    if (!clean.proseLiteral.trim()) throw problem("empty_part");
+    if (!clean.proseLiteral.trim() || extractAndStripThoughtSpans(clean.proseLiteral).malformed) throw problem("schema_invalid");
     await storeBeat(tx, ref, { ...beat, prose: clean.proseLiteral }, from + offset, endClock,
-      realityId, clean.speakerSpans, kind);
+      realityId, beat.speakerSpans ?? clean.speakerSpans, kind);
   }
 }
 
@@ -191,6 +226,10 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   if (previous.workflow_kind === "ruling") throw problem("invalid_workflow");
   const target = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
   const carry = ask.mode === "another_telling";
+  const flight=carry ? await preflightSwipe(sql,ask) : undefined;
+  if (flight && !flight.compatible && !ask.forceProseOnly)
+    throw Object.assign(problem("swipe_causal_conflict",409),{details:{conflicts:flight.conflicts,
+      escalation:["afresh","revise_from_beat"]}});
   const seed = carry ? previous.prng_seed : String(deriveDeterministicSeed(branchId,turnSeq-1,target.takeId));
   type Attempt = { take_id: string; regeneration_feedback: string | null; created_at: string };
   const attempts: Attempt[] = [];
@@ -206,7 +245,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   }
   const feedback: string[] = attempts.flatMap(a => a.regeneration_feedback ? [a.regeneration_feedback] : []);
   if (ask.feedback) feedback.push(ask.feedback);
-  const rewrite = await ask.play({ mode: carry ? "play_carry" : "afresh", seed, feedback,
+  const rewrite = await ask.play({ takeId:target.takeId,mode: carry ? "play_carry" : "afresh", seed, feedback,lockedReceipts:flight?.locks,
     priorAttempts: attempts.map(t => t.take_id), baseTurnSeq: carry ? turnSeq : turnSeq-1,
     async readAttempt(id, after = -1) {
       if (!attempts.some(t => t.take_id === id)) throw problem("not_found",404);
@@ -219,16 +258,35 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   if (!carry && Object.keys(previous.provenance.outcomes ?? {}).length && !outcomes) throw problem("missing_outcomes");
   return sql.begin(async tx => {
     const head = await checkBase(tx,ask,previous,true);
+    if (!carry) {
+      // The replacement is prepared against the frozen pre-turn cut. Do not
+      // archive the new trace with the suffix it replaces.
+      const undo=await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq});
+      const next=await advance(tx,{worldId,branchId,expectedHeadSeq:undo.headSeq,actorSeat:"owner",literaryTurnSeq:turnSeq});
+      head.stateSeq=next.seq;
+      await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,committed_state_seq,
+        prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,phase_b1_status,phase_b2_status,
+        bookmarked,chapter_title,created_at)
+        SELECT world_id,${branchId},turn_seq,${target.takeId},${next.seq},prior_committed_state_seq,workflow_kind,situations,
+          player_input_raw,player_channels,'pending','pending',bookmarked,chapter_title,created_at
+        FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND turn_seq=${turnSeq}`;
+      await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET branch_id=${branchId},state_seq=${next.seq}
+        WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND take_id=${target.takeId}`;
+      await setClock(tx,target,previous.provenance.realityId,previous.provenance.endClock);
+    }
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
     await insertTake(tx,target,carry ? "another_telling" : "afresh",seed,
-      Number(previous.pre_turn_state_seq), { ...previous.provenance, stateSeq:head.stateSeq,
-        causalTake, outcomes, prefix: undefined, artifactId: undefined, calls: [],
+      Number(previous.pre_turn_state_seq), { ...(carry ? previous.provenance : {realityId:previous.provenance.realityId,
+        startClock:previous.provenance.startClock,endClock:previous.provenance.endClock}),stateSeq:head.stateSeq,
+        beatActorEntryPoints:Object.fromEntries(rewrite.beats.map((b,i)=>[i,b.entryPoints ?? {}])),
+        causalTake, outcomes, prefix: undefined, artifactId: undefined, calls:rewrite.beats.flatMap(b=>b.trace?.calls ?? []),
+        callPayloads:Object.assign({},...rewrite.beats.map(b=>b.trace?.callPayloads ?? {})),
         changedEntities: [...new Set(rewrite.beats.flatMap(b => b.entityIds ?? []))],
         outlineId: carry ? previous.provenance.outlineId : undefined, feedback }, ask.feedback);
     if (!carry && outcomes) await receipt(tx,target,{ actor: "GM", kind: "outcome", summary: "afresh",
       realityId: previous.provenance.realityId, clock: previous.provenance.startClock, after: outcomes });
     await writeSuffix(tx,target,previous,0,rewrite.beats,ask.cast ?? [],"beat");
-    await syncLived(tx,target,previous,0);
+    if (carry) await syncLived(tx,target,previous,0);
     await activate(tx,target,"swipe",head.lastTurnSeq);
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
@@ -250,15 +308,18 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
     return { ...preview, previewOnly: true as const, takeId: old.take_id };
   }
   const kept = ask.editedProse !== undefined;
-  const beats = kept ? [{ partName: anchor.part_name, prose: ask.editedProse!, authorSeatId: "player",
-    placeId: anchor.place_id ?? undefined }] : ask.replacement ?? await ask.write?.(ask.instructions ?? "",from);
-  if (!beats?.length) throw problem("missing_revision");
   const ref = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
+  const beats = kept ? [{ partName: anchor.part_name, prose: ask.editedProse!, authorSeatId: "player",
+    placeId: anchor.place_id ?? undefined,sceneFocalizerActorId:anchor.scene_focalizer_actor_id ?? undefined }] : ask.replacement ?? await ask.write?.(ask.instructions ?? "",from,ref.takeId);
+  if (!beats?.length) throw problem("missing_revision");
   return sql.begin(async tx => {
     const { stateSeq } = await checkBase(tx,ask,old);
     await insertTake(tx,ref,historical ? "historical_revise" : "partial_revise",old.prng_seed,
       Number(old.pre_turn_state_seq),
-      { ...old.provenance, stateSeq, artifactId: undefined, causalTake: old.provenance.causalTake ?? old.take_id,
+      { ...old.provenance, stateSeq, artifactId: undefined,
+        calls:beats.flatMap(b=>b.trace?.calls ?? []),callPayloads:Object.assign({},...beats.map(b=>b.trace?.callPayloads ?? {})),
+        beatActorEntryPoints:{...Object.fromEntries(Object.entries(old.beat_actor_entry_points ?? {}).filter(([i])=>kept || Number(i)<from)),
+          ...Object.fromEntries(beats.flatMap((b,i)=>b.entryPoints ? [[i+from,b.entryPoints]]:[]))}, causalTake: old.provenance.causalTake ?? old.take_id,
         changedEntities: [...new Set([...(old.provenance.changedEntities ?? []),...beats.flatMap(b=>b.entityIds ?? [])])],
         prefix: from ? { takeId: old.take_id, before: from } : undefined });
     await writeSuffix(tx,ref,old,from,beats,ask.cast ?? [],kept ? "kept_edit" : "revision_replace");
@@ -274,7 +335,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
     }
     const dropped = await syncLived(tx,ref,old,from);
     await activate(tx,ref,kept ? historical ? "earlier" : "edited" : "revise",head.lastTurnSeq);
-    return { ...preview, ...ref, dropped, previewOnly: false as const };
+    return { ...preview, ...ref, replacedTakeId:old.take_id,kept, dropped, previewOnly: false as const };
   });
 }
 

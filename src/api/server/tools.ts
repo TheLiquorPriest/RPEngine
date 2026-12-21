@@ -14,6 +14,7 @@ import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { readChronicleWindow, readTurnForensics } from "../../pipeline/situations";
+import { compileWikiArticle } from "../../wiki/compiler";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
 import { BlueprintAudienceSchema } from "../../blueprints";
@@ -34,6 +35,7 @@ const paths:Record<string,[string,string,string?]>={
 };
 const custom={
   bp_invoke:obj({blueprintId:id,verb:id,args:map(unknown()),dryRun:opt(bool()),audience:opt(BlueprintAudienceSchema),expectedHeadSeq:opt(seq)}),
+  canon_read:obj({slug:id,asOfStateSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
   epistemic_query:obj({ factOrReceiptId:id }),
@@ -90,7 +92,10 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       await systemToolAccess(d.pg.sql,d.catalog,call,definitions.find(spec=>spec.name===call.tool) ?? denied()) : undefined;
     const {worldId:w,branchId:b}=systemAccess ?? summary?.scope ?? {};
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
-    const name=call.tool,role=systemAccess ? "Assistant" : roleFor(call.actorId),args=call.args;
+    const standing=call.actorId.startsWith("character:") ?
+      (await d.readPlane.readActors(call.sessionId)).find(a=>a.id===call.actorId) : undefined;
+    const name=call.tool,role=systemAccess ? "Assistant" : standing?.role==="understudy" ? "Understudy" :
+      standing?.role==="ensemble" ? "Ensemble" : roleFor(call.actorId),args=call.args;
     const actorId=call.actorId.replace(/^(character|ensemble|understudy):/,"");
     const actor=role==="Principal Character" || role==="Ensemble" || role==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
@@ -116,14 +121,27 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
     }
     const line=actor && name==="write_reply";
-    assertSeatToolAllowed(role,name,{ actorId,...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
-      writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
+    assertSeatToolAllowed(role,name,{ actorId,who:actorId,member:role==="Ensemble",assigned:role==="Co-GM",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
+      writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
     const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>
       await execute(d,kernel,providers,dataDir,{},shared(method,path),{ ...params,...extra },c.viewer,input,signal);
     if (Object.hasOwn(paths,name)) {
       const [method,path,field]=paths[name];
       const input={ ...args };
+      if (name==="item_transfer" || name==="pose_move") {
+        const ids=[args.actorEntityId,args.entityId].filter((id):id is string=>typeof id==="string");
+        const {roster,violation}=await import("../../pipeline/phase-a/agency");
+        for (const seat of await roster(c.sql,ref(c),[],ids)) {
+          if (seat.human && seat.mode!=="free") violation();
+          const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
+            WHERE t.world_id=${w} AND t.branch_id=${b} AND t.literary_turn_seq=${h.cut.asOfTurnSeq+1}
+              AND t.seat_id=${"character:"+seat.entityId} AND t.take_id=(SELECT take_id FROM rpe_v5.rpe_turn_seat_context_trace
+                WHERE world_id=${w} AND branch_id=${b} AND seat_id=${call.actorId} ORDER BY literary_turn_seq DESC,
+                  state_seq DESC,beat_index DESC LIMIT 1) LIMIT 1`;
+          if (!consulted) violation();
+        }
+      }
       if (name==="macro_eval") input.branchId=shortId(b);
       if (name==="chronicle_search") {
         const allowed=SEAT_EPISTEMIC_MATRIX[role].layers;
@@ -138,6 +156,21 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       return await run(method,path,(input.input ?? input) as Record<string,unknown>,{ [field]:value });
     }
     switch(name) {
+      case "canon_read": {
+        const q=read(custom.canon_read,args);
+        return await c.sql.begin(async tx=>{
+          const at=await head(c,{asOfStateSeq:q.asOfStateSeq},tx);
+          const article=await compileWikiArticle(tx,scope(c,at),{slugOrHandle:q.slug,asOfTurnSeq:at.cut.asOfTurnSeq,
+            lens:actor ? "character":"omniscient",characterSeatId:actor ? actorId:undefined});
+          const slug=article.slug;
+          await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET
+            available_opened_slugs=array_append(array_remove(available_opened_slugs,${slug}),${slug}),
+            available_unopened_slugs=array_remove(available_unopened_slugs,${slug})
+            WHERE ctid=(SELECT ctid FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
+              AND seat_id=${call.actorId} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1 FOR UPDATE)`;
+          return {...article,opened:true};
+        });
+      }
       case "canon_check": {
         const q=read(custom.canon_check,args);
         return await checkProtectedUnknowns(c.sql,{ ...ref(c),...q,scopeTags:[...q.scopeTags ?? [],q.kind,q.placeId,q.realityId].filter((v):v is string=>!!v) });
@@ -146,10 +179,10 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       case "chronicle_span": {
         const q=read(custom.chronicle_span,args);
         if (q.fromTurnSeq>q.toTurnSeq || q.toTurnSeq-q.fromTurnSeq>=100) invalid();
-        const data=await readChronicleWindow(c.sql,{ ...ref(c),beforeTurnSeq:q.toTurnSeq+1,afterTurnSeq:q.fromTurnSeq-1,limit:100 });
+        const data=await readChronicleWindow(c.sql,{ ...ref(c),veilOpen:true,beforeTurnSeq:q.toTurnSeq+1,afterTurnSeq:q.fromTurnSeq-1,limit:100 });
         if (!q.includeDiffs && !q.includeReceipts) return data;
         if (role!=="Author" && role!=="Co-Writer") denied();
-        return await Promise.all(data.items.map(async item=>({ ...item,receipts:(await readTurnForensics(c.sql,{ ...ref(c),turnSeq:item.turnSeq })).receipts })));
+        return await Promise.all(data.items.map(async item=>({ ...item,receipts:(await readTurnForensics(c.sql,{ ...ref(c),turnSeq:item.turnSeq,includeReceipts:true })).receipts })));
       }
       case "epistemic_query": return await run("GET","/epistemics/inspect",{ receiptId:read(custom.epistemic_query,args).factOrReceiptId });
       case "recall": return await recallMemories(c.sql,{ ...mind,...read(custom.recall,args) });
@@ -159,7 +192,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       case "growth_propose": return await proposeTier3Growth(c.sql,{ ...mind,...read(custom.growth_propose,args),turnSeq:h.at });
       case "cast_objection": return await raiseCastObjection(c.sql,{ ...mind,...read(custom.cast_objection,args) });
       case "lore_propose": return await createCanonProposal(c.sql,scope(c,h),read(custom.lore_propose,args));
-      case "friction": return await run("POST","/friction",{ ...read(custom.friction,args),turnSeq:h.at,actorSeat:call.actorId });
+      case "friction": return await run("POST","/friction",{ ...read(custom.friction,args),turnSeq:h.cut.asOfTurnSeq,actorSeat:call.actorId });
       case "write_reply": case "reply_edit": case "reply_release": case "whisper_bid": {
         const client=await openSessionClient(d.hostInstance,call.sessionId,withAbortSignal(signal,BACKGROUND_CONTEXT),()=>ref(c));
         try {
@@ -183,7 +216,12 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
           }
           if (name==="reply_release") {
             const q=read(custom.reply_release,args);
-            return await client.mutateArtifact({ action:"releaseThrough",artifactId,expectedRevision,partId:q.through ?? draft.partOrder.at(-1) ?? missing() });
+            const through=q.through ?? draft.partOrder.at(-1) ?? missing();
+            if (!draft.partOrder.includes(through)) missing();
+            // Request a release. Only composeDraft may move the fence after checking the final revisions.
+            const part=await reader.snapshot(MuxArtifactPartDocFamily,artifactId+":"+through,BACKGROUND_CONTEXT) ?? missing();
+            return await client.mutateArtifact({action:"editPart",artifactId,expectedRevision,partId:through,
+              expectedPartRevision:part.revision,content:part.content,metadata:{...part.metadata,releaseRequested:true}});
           }
           const q=read(custom.reply_edit,args);
           const part=await reader.snapshot(MuxArtifactPartDocFamily,artifactId+":"+q.part,BACKGROUND_CONTEXT) ?? missing();

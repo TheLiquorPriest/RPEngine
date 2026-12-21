@@ -3,7 +3,7 @@ import type { Sql, TransactionSql, Fragment } from "postgres";
 import { branch, realityAt, scopeAt } from "../../kernel/cow/read";
 import type { BeatExecutionMode, TurnWorkflowKind } from "../../kernel/types";
 import { lineage } from "../../minds/tiers/access";
-import type { SpeakerSpan } from "../prose";
+import { extractAndStripThoughtSpans, type SpeakerSpan } from "../prose";
 
 export interface BranchRef { worldId: string; branchId: string }
 export interface TurnRef extends BranchRef { turnSeq: number }
@@ -59,7 +59,31 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
   return head;
 }
 
+export type EntryPoints = Record<string,{entryId:string;activeCanonRevs:Record<string,string>;firstEntryId?:string;previousEntryId?:string;conversationId?:number}>;
+export type BeatMembraneAcl = { visibility:"public"|"restricted"|"secret"; knownSeatIds:string[] };
+export function beatAudience(beat:Beat):BeatMembraneAcl {
+  if (!beat.placeId || !beat.witnesses?.length) return {visibility:"secret",knownSeatIds:[]};
+  const text=extractAndStripThoughtSpans(beat.prose).publicProse;
+  const known=new Set(beat.witnesses.filter(w=>w.clarity==="clear" || w.clarity==="visual_only" &&
+    !beat.partName.startsWith("player-speech") && w.perceivedText===text).map(w=>w.actorId));
+  if (beat.membraneAcl && beat.membraneAcl.visibility!=="public")
+    for (const seat of known) if (!beat.membraneAcl.knownSeatIds.includes(seat)) known.delete(seat);
+  return {visibility:known.size ? "restricted" : "secret",knownSeatIds:[...known]};
+}
+export function perceived(w:Witness) {
+  const text=extractAndStripThoughtSpans(w.perceivedText).publicProse;
+  return w.clarity==="muffled" || w.clarity==="indistinct" ? "…" : text;
+}
 export interface Beat {
+  sceneFocalizerActorId?:string;
+  membraneAcl?:BeatMembraneAcl;
+  entryPoints?:EntryPoints;
+  trace?:{calls:Data[];callPayloads:Record<string,unknown>};
+  playedBy?:"understudy";
+  playerSeatId?:string;
+  speakerSpans?:readonly SpeakerSpan[];
+  receipts?:readonly Data[];
+  mutations?:readonly {actorId:string;action:string}[];
   partName: string; prose: string; authorSeatId: string;
   placeId?: string; mode?: BeatExecutionMode; beatId?: string;
   entityIds?: string[];
@@ -72,6 +96,7 @@ export interface Witness {
   clarity: "clear" | "visual_only" | "muffled" | "indistinct";
 }
 export interface StoredBeat {
+  scene_focalizer_actor_id:string|null; membrane_acl:BeatMembraneAcl;
   beat_index: number; part_name: string; prose_literal: string; speaker_spans: SpeakerSpan[];
   world_clock_ms: number; reality_id: string; place_id: string | null; receipt_ids: string[]; take_id: string;
 }
@@ -80,6 +105,9 @@ export interface Schedule {
   componentId: string; semver: string; changes: Data;
 }
 export interface TakeState {
+  beatActorEntryPoints?:Record<number,EntryPoints>;
+  callPayloads?:Record<string,unknown>;
+  tableSeats?:unknown;
   stateSeq?: number;
   turnFaults?: import("../../kernel/types").BlueprintBudgetFault[];
   realityId: string; startClock: number; endClock: number;
@@ -95,6 +123,7 @@ export interface TakeState {
   feedback?: string[];
 }
 export interface Take {
+  beat_actor_entry_points:Record<number,EntryPoints>;
   branch_id: string; cap: string;
   take_id: string; active_take_id: string; workflow_kind: TurnWorkflowKind; provenance: TakeState;
   prng_seed: string; pre_turn_state_seq: string; post_turn_state_seq: string; regeneration_feedback: string | null;
@@ -132,7 +161,7 @@ export function promiseSuccessor(sql: DB, ref: BranchRef) {
 
 export async function takeAt(sql: DB, ref: TurnRef, takeId?: string) {
   const [take] = await sql<Take[]>`WITH ${turnAt(sql,ref)}
-    SELECT t.branch_id,t.cap,k.take_id,t.active_take_id,t.workflow_kind,k.provenance,k.prng_seed::text,
+    SELECT t.branch_id,t.cap,k.take_id,t.active_take_id,t.workflow_kind,k.beat_actor_entry_points,k.provenance-'callPayloads' AS provenance,k.prng_seed::text,
       k.pre_turn_state_seq,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) AS post_turn_state_seq,k.regeneration_feedback,t.phase_b1_status,t.phase_b2_status
     FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING (world_id,branch_id,turn_seq)
     WHERE k.take_id=coalesce(${takeId ?? null},t.active_take_id)
@@ -235,20 +264,22 @@ export async function witness(tx: TransactionSql, ref: TurnRef, reality: string,
   const [row] = await tx`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
     (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
     SELECT gen_random_uuid(),world_id,branch_id,${reality},${w.actorId},head_seq,${ref.turnSeq},${index},${receiptId},
-      ${w.clarity},${w.perceivedText},'heard_waiting' FROM rpe_v5.rpe_branch
+      ${w.clarity},${perceived(w)},'heard_waiting' FROM rpe_v5.rpe_branch
     WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} RETURNING sensory_id`;
   return row.sensory_id as string;
 }
 
 export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, index: number, clock: number,
   realityId: string, spans: readonly SpeakerSpan[], kind = "beat", before?: Data) {
-  const id = await receipt(tx, ref, { actor: beat.authorSeatId, kind, summary: beat.prose,
+  const membraneAcl=beatAudience(beat);
+  const prose=extractAndStripThoughtSpans(beat.prose).publicProse;
+  const id = await receipt(tx, ref, { actor: beat.authorSeatId, kind, summary: prose,
     realityId, clock, index, placeId: beat.placeId, entityIds: beat.entityIds, before,
-    after: { prose: beat.prose, mode: beat.mode, beatId: beat.beatId, wake: false } });
+    after: { prose, membraneAcl, playedBy:beat.playedBy, mode:beat.mode,beatId:beat.beatId,wake:false } });
   await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
-    (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,prose_literal,speaker_spans,receipt_ids)
+    (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,membrane_acl,world_clock_ms,prose_literal,speaker_spans,receipt_ids)
     VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${index},${beat.partName},${realityId},
-      ${beat.placeId ?? null},${clock},${beat.prose},${json(tx,spans)},ARRAY[${id}::uuid])`;
+      ${beat.placeId ?? null},${beat.sceneFocalizerActorId ?? null},${json(tx,membraneAcl)},${clock},${beat.prose},${json(tx,spans)},ARRAY[${id}::uuid])`;
   const sensoryIds: string[] = [];
   for (const w of beat.witnesses ?? []) sensoryIds.push(await witness(tx, ref, realityId, index, id, w));
   return sensoryIds;
@@ -257,9 +288,9 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
 export async function insertTake(tx: TransactionSql, ref: TakeRef, mode: string, seed: string,
   preTurnStateSeq: number, state: TakeState & { stateSeq: number }, feedback?: string) {
   await tx`INSERT INTO rpe_v5.rpe_chronicle_take
-    (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,pre_turn_state_seq,post_turn_state_seq,prng_seed,provenance,created_at)
+    (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,prng_seed,provenance,created_at)
     VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${mode},${feedback ?? null},${preTurnStateSeq},${state.stateSeq},
-      ${seed},${json(tx,state)},${Date.now()})`;
+      ${json(tx,state.beatActorEntryPoints ?? {})},${seed},${json(tx,state)},${Date.now()})`;
 }
 
 export async function setClock(tx: TransactionSql, ref: BranchRef, reality: string, clock: number) {

@@ -3,6 +3,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { consolidateSensoryInbox, sensory, type Perception, type Reflection } from "../../minds/membrane";
 import { getTier3Self, listTier1Slots } from "../../minds/tiers";
 import { lineage } from "../../minds/tiers/access";
+import { extractAndStripThoughtSpans } from "../prose";
 import { BoundedLru } from "../../supervisor";
 import { localizeTurn, lockBranch, problem, promiseSuccessor, storedBeats, takeAt, visibleTurn,
   type BranchRef, type DB, type TurnRef } from "../phase-a/store";
@@ -63,9 +64,9 @@ function intersects(sql: DB, reality: string, scope: Intersection) {
 // Both A.0 and B2 read the very same sensory overlay as claimSensory. A
 // receipt-less perception uses the resolved branch clock, including on a
 // fresh fork without a local reality row. Never encode a replaced parent beat.
-function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, clock: number, scope?: Intersection) {
-  return sql<Waiting[]>`WITH ${sensory(sql,ref)}
-    SELECT i.sensory_id AS "sensoryId",i.actor_id AS "actorId",i.perceived_text AS "perceivedText",
+async function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, clock: number, scope?: Intersection) {
+  const rows=await sql<Waiting[]>`WITH ${sensory(sql,ref)}
+    SELECT i.sensory_id AS "sensoryId",i.actor_id AS "actorId",CASE WHEN i.clarity IN ('muffled','indistinct') THEN '…' ELSE i.perceived_text END AS "perceivedText",
       coalesce(r.world_clock_ms,${clock})::float8 AS clock
     FROM sensory i LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=i.source_receipt_id
       AND r.world_id=${ref.worldId} AND r.reality_id=i.reality_id
@@ -85,6 +86,7 @@ function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, clock: n
               sql`t.turn_seq`,sql`t.active_take_id`)}) b WHERE b.beat_index=i.beat_index AND r.receipt_id=ANY(b.receipt_ids) LIMIT 1))
         LIMIT 1))
     ORDER BY i.actor_id,i.literary_turn_seq,i.beat_index,i.sensory_id LIMIT 200`;
+  return rows.map(r=>({...r,perceivedText:extractAndStripThoughtSpans(r.perceivedText).publicProse}));
 }
 
 // The child owns the delivery, even when the promise belongs to its parent.
@@ -140,7 +142,7 @@ export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: s
 
 export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
   await tx`DELETE FROM rpe_v5.rpe_search_chunk WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}
-    AND literary_turn_seq=${ref.turnSeq} AND source_kind IN ('beat','dialogue','prose')`;
+    AND literary_turn_seq=${ref.turnSeq} AND source_kind IN ('beat','dialogue','prose','interiority')`;
 }
 
 export interface ConsolidationHooks {
@@ -190,34 +192,46 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
       await clearBeatIndex(tx, ref);
       // A receipt and its beat have one audience even while asynchronous embedding
       // is running. Only the speaker and witnesses of the full text can search it.
-      const rows = await tx`WITH ${lineage(tx,ref)}, audience AS MATERIALIZED (
-        SELECT b.*,coalesce(r.after_slice->'membraneAcl',
-          CASE WHEN b.place_id IS NULL AND heard.total=0 THEN '{"visibility":"public"}'::jsonb
-          ELSE jsonb_build_object('visibility','restricted','knownSeatIds',
-            coalesce(heard.seats,'{}'::text[]) || ARRAY(SELECT DISTINCT s->>'speakerEntityId'
-              FROM jsonb_array_elements(b.speaker_spans) s) ||
-            CASE WHEN b.part_name='player-action' THEN r.target_entity_ids ELSE '{}'::text[] END) END) AS acl
-        FROM (${storedBeats(tx, ref, turnSeq, takeId)}) b
-        JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=b.receipt_ids[1] AND r.world_id=b.world_id
-        JOIN lineage l ON l.bid=r.branch_id AND r.state_seq<=l.cap
-        CROSS JOIN LATERAL (
-          SELECT count(*) AS total,array_agg(DISTINCT i.actor_id) FILTER (
-            WHERE i.clarity IN ('clear','visual_only') AND i.perceived_text=b.prose_literal) AS seats
-          FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=s.wid AND i.branch_id=s.bid AND i.state_seq<=s.cap
-          WHERE i.reality_id=b.reality_id
-            AND i.literary_turn_seq=b.turn_seq AND i.source_receipt_id=r.receipt_id LIMIT 1
-        ) heard
-      ), evidence AS (
-        UPDATE rpe_v5.rpe_search_chunk c SET membrane_acl=a.acl FROM audience a
-        WHERE c.world_id=a.world_id AND c.branch_id=a.branch_id AND c.chunk_id=a.receipt_ids[1]
-          AND c.source_kind='receipt' AND a.acl->>'visibility'<>'public'
-      ) INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,
-        world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,membrane_acl,body_text)
-        SELECT gen_random_uuid(),world_id,branch_id,reality_id,${stateSeq},turn_seq,world_clock_ms,2,'beat',
-          take_id || ':' || beat_index,place_id,speaker_spans->0->>'speakerEntityId',
-          ARRAY(SELECT DISTINCT s->>'speakerEntityId' FROM jsonb_array_elements(speaker_spans) s),
-          acl,prose_literal FROM audience`;
-      return rows.count;
+      let cursor=-1,indexed=0;
+      for (;;) {
+        const page: {beat_index:number;prose_literal:string;place_id:string|null;total:number}[] = await tx`
+          WITH ${lineage(tx,ref)}
+          SELECT b.beat_index,b.prose_literal,b.place_id,heard.total FROM (${storedBeats(tx,ref,turnSeq,takeId)}) b
+          CROSS JOIN LATERAL (SELECT count(*)::int total FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i
+            ON i.world_id=s.wid AND i.branch_id=s.bid AND i.state_seq<=s.cap AND i.reality_id=b.reality_id
+            WHERE i.literary_turn_seq=b.turn_seq AND i.source_receipt_id=b.receipt_ids[1]) heard
+          WHERE b.beat_index>${cursor} ORDER BY b.beat_index LIMIT 64`;
+        if (!page.length) break;
+        const chunks=page.flatMap(b=>{
+          const {publicProse,thoughts}=extractAndStripThoughtSpans(b.prose_literal);
+          const hidden=b.place_id==null || b.total===0;
+          return [{idx:b.beat_index,body:publicProse,hidden,seat:null as string|null,n:0},
+            ...thoughts.map((t,n)=>({idx:b.beat_index,body:t.text,hidden,seat:t.seatId,n}))];
+        });
+        await tx`WITH audience AS MATERIALIZED (
+          SELECT b.*,p.body,p.seat,p.n,CASE
+            WHEN p.hidden THEN '{"visibility":"secret","knownSeatIds":[]}'::jsonb
+            WHEN p.seat IS NOT NULL THEN jsonb_build_object('visibility','secret','knownSeatIds',ARRAY[p.seat])
+            ELSE b.membrane_acl END acl
+          FROM (${storedBeats(tx,ref,turnSeq,takeId)}) b JOIN jsonb_to_recordset(${tx.json(chunks)}::jsonb)
+            p(idx int,body text,hidden boolean,seat text,n int) ON p.idx=b.beat_index
+        ), evidence AS (
+          UPDATE rpe_v5.rpe_search_chunk c SET membrane_acl=a.acl,body_text=a.body FROM audience a
+          WHERE c.world_id=a.world_id AND c.branch_id=a.branch_id AND c.chunk_id=a.receipt_ids[1]
+            AND c.source_kind='receipt' AND a.seat IS NULL
+        ) INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,
+          world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,membrane_acl,body_text)
+          SELECT gen_random_uuid(),world_id,branch_id,reality_id,${stateSeq},turn_seq,world_clock_ms,
+            CASE WHEN seat IS NULL THEN 2 ELSE 3 END,CASE WHEN seat IS NULL THEN 'beat' ELSE 'interiority' END,
+            take_id||':'||beat_index||CASE WHEN seat IS NULL THEN '' ELSE ':'||n END,place_id,
+            coalesce(seat,speaker_spans->0->>'speakerEntityId'),CASE WHEN seat IS NOT NULL THEN ARRAY[seat] ELSE
+              ARRAY(SELECT DISTINCT s->>'speakerEntityId' FROM jsonb_array_elements(speaker_spans) s) END,acl,body
+          FROM audience WHERE body<>''`;
+        indexed+=page.length;
+        cursor=page.at(-1)!.beat_index;
+        if (page.length<64) break;
+      }
+      return indexed;
     });
     if (indexed === null) return { stage, status: "settled" as const, indexed: 0 };
     let reflected = 0;
@@ -241,7 +255,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
       for (;;) {
         const page: { chunkId: string; text: string }[] = await sql`SELECT chunk_id AS "chunkId",body_text AS text
           FROM rpe_v5.rpe_search_chunk WHERE world_id=${worldId} AND branch_id=${branchId} AND reality_id=${realityId}
-            AND literary_turn_seq=${turnSeq} AND source_kind='beat' AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
+            AND literary_turn_seq=${turnSeq} AND source_kind IN ('beat','interiority') AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
           ORDER BY chunk_id LIMIT 100`;
         if (!page.length) break;
         await hooks.embed(page);

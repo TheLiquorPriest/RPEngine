@@ -59,6 +59,12 @@ async function settle(c: Context, mode: string, q: Static<typeof discoveries> = 
       for (const article of layer1Truths) await writeArticle(tx,scope(c,h),stamp,{ ...article,layer:1 });
       return kept;
     });
+  // The kernel has already exchanged the two session pointers under both branch locks.
+  if ("archivedParentRphSessionId" in result) {
+    const { archivedParentRphSessionId:oldParentSessionId,...promoted }=result;
+    await c.owner!.daemon.catalog.updateSession(child.rphSessionId,{scope:ref(c)});
+    return {...promoted,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[oldParentSessionId]};
+  }
   return { ...result,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[child.rphSessionId] };
 }
 
@@ -188,7 +194,7 @@ export const worlds: Route[] = [
   }),"main"),
   route("POST",branch+"/rehearsals","owner",rehearsal,fork,"main"),
   route("GET",take+"/diff","owner",empty,async c => await compareBranches(c.sql,{ worldId:c.w,left:c.b,right:(await rehearsalHead(c)).branchId })),
-  route("POST",take+"/promote","owner",empty,async c => await settle(c,"promote")),
+  route("POST",take+"/promote","owner",empty,async c => await settle(c,"promote"),"main"),
   route("POST",take+"/discard","owner",empty,async c => await settle(c,"discard"),"main"),
   route("POST",take+"/keep-discoveries","owner",discoveries,async (c,q) => await settle(c,"keep",q)),
 ];

@@ -4,14 +4,17 @@ import { readScopedFile } from "../system/files";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { actorIdOf, mcpResult, openSessionClient, seatId, type McpDomainAction, type SessionClient } from "rp-harness";
 import type { SeatRole } from "../../kernel/types";
-import type { RphHostOptions } from "../../pipeline/phase-a/rph-host";
-import { assertSeatToolAllowed, type SeatScope } from "../../pipeline/seats";
+import type { RphHostOptions } from "../../pipeline/phase-a";
+import { storedSeat } from "../../minds/tiers/seat";
+import { compileSeatPrompt } from "../../pipeline/zones";
+import { SEAT_EPISTEMIC_MATRIX, assertSeatToolAllowed, type SeatScope } from "../../pipeline/seats";
 import { denied, head, invalid, key, shortId, type Context } from "../server/wire";
 import { createHudRoutes } from "../hud";
 import { mountAcpSeat } from "./driver";
 import { connection } from "./connections";
 
-const roles:Record<string,SeatRole>={author:"Author",narrator:"Narrator",gm:"GM",character:"Principal Character",assistant:"Assistant"};
+const roles:Record<string,SeatRole>=Object.fromEntries((Object.keys(SEAT_EPISTEMIC_MATRIX) as SeatRole[])
+  .map(name=>[name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"),name]));
 const roleFor=(actor:string)=>actor==="lead" ? "author" : actor.startsWith("character:") ? "character" : actor;
 type Binding={role:string;id:string;model:string;configured:string};
 async function bindings(c:Context) {
@@ -21,7 +24,7 @@ async function bindings(c:Context) {
       and a.config->>'enabled' is distinct from 'false' limit ${Object.keys(roles).length}`;
 }
 async function run(c:Context,branch:Binding,actor:string,client:SessionClient,text:string,privateOnly=false) {
-  const {id,model,configured}=branch,slug=roleFor(actor),role=roles[slug] ?? denied();
+  const {id,model,configured}=branch,slug=branch.role,role=roles[slug] ?? denied();
   if (model!==configured) invalid("Match the connection’s model before using this seat.");
   const {providers}=c.owner!,sessionId=c.session!;
   const [prompt,doc]=await Promise.all(["system-prompt.md","tools.yml"].map(async name=>{
@@ -31,15 +34,17 @@ async function run(c:Context,branch:Binding,actor:string,client:SessionClient,te
   }));
   const allow=(Bun.YAML.parse(doc) as {tools?:unknown})?.tools;
   if (!Array.isArray(allow) || !allow.every(name=>typeof name==="string")) invalid("Check the seat’s tool list.");
-  const scope:SeatScope={actorId:actor.replace(/^character:/,""),veilOpen:c.viewer.veilPolicy==="open",
-    audience:slug==="character" ? "pov_actor" : slug==="author" ? "author_horizon" : "gm_steward"};
+  const who=actor.replace(/^character:/,"");
+  const understudy=slug==="understudy" ? await storedSeat(c.sql,{worldId:c.w,branchId:c.b,actorId:who}):undefined;
+  const scope:SeatScope={actorId:who,understudy:understudy?.understudyMode,who,member:slug==="ensemble",assigned:slug==="co-gm",veilOpen:c.viewer.veilPolicy==="open",
+    audience:SEAT_EPISTEMIC_MATRIX[role].knots==="own" ? "pov_actor" : slug==="author" ? "author_horizon" : "gm_steward"};
   const tools:McpDomainAction[]=[],host=providers.tools;
   const context=withAbortSignal(c.signal,BACKGROUND_CONTEXT);
   const view=client.getSnapshot();
   const conversationId=view.actors.find(a=>a.id===actor)?.conversationId ?? view.view.conversation.id;
   if (host && !privateOnly) for (const spec of await host.definitions({sessionId},context)) {
     if (!allow.includes(spec.name) || spec.requiresApproval) continue;
-    const readOnlyHint=["chronicle_search","chronicle_span","world_graph_query","recall","canon_check",
+    const readOnlyHint=["chronicle_search","chronicle_span","world_graph_query","recall","canon_check","canon_read",
       "epistemic_query","desk_read","macro_eval"].includes(spec.name);
     try { assertSeatToolAllowed(role,spec.name,{...scope,acp:true,writing:!readOnlyHint}); }
     catch { continue; }
@@ -50,7 +55,14 @@ async function run(c:Context,branch:Binding,actor:string,client:SessionClient,te
       }});
   }
   await using mounted=await mountAcpSeat(c,id,{seatId:seatId(actor),role,host:client,scope,tools,optIn:true});
-  return await mounted.prompt([{type:"text",text:JSON.stringify({systemPrompt:prompt,input:text})}]);
+  if (slug==="assistant") {
+    const compiled=compileSeatPrompt({role:slug,roleGuidance:prompt,guidanceFragments:[],toolSchemas:[doc],
+      identity:{world:"",writing:"",simulation:""},sceneFrame:"",topology:"",wiki:[],digests:[],tier2Memories:[],
+      tier1Slots:[],worldClockMs:c.w ? (await head(c,{})).clock : Date.now(),sensoryReceipts:[],newestBeat:text},
+      {statelessWindow:true});
+    text=compiled.systemBlocks.map(b=>b.text).join("\n\n");
+  }
+  return await mounted.prompt([{type:"text",text}]);
 }
 type Retry={action:string;replacementConnectionId?:string;seatId?:string;modelId?:string};
 export async function liveSeats(c:Context,retry?:Retry):Promise<NonNullable<RphHostOptions["external"]>> {
@@ -66,13 +78,12 @@ export async function liveSeats(c:Context,retry?:Retry):Promise<NonNullable<RphH
     } else byRole.delete(role);
   }
   return {
-    bound:actor=>byRole.has(roleFor(actorIdOf(actor))),
-    async speak(host,actor,text,plan) {
-      const binding=byRole.get(roleFor(actor)) ?? denied();
+    bound:(actor,role)=>byRole.has(role ?? roleFor(actorIdOf(actor))),
+    async speak(host,actor,text,plan,role) {
+      const binding=byRole.get(role ?? roleFor(actor)) ?? denied();
       const result=await run(c,binding,actor,host.rph!.client,text);
-      plan?.recordExternal?.({...result.provenance,seatId:actor,seatRole:binding.role,connectionId:binding.id,
-        transport:"acp",modelId:result.provenance.model});
-      return result.text;
+      return {text:result.text,provenance:{...result.provenance,seatId:actor,seatRole:binding.role,connectionId:binding.id,
+        transport:"acp",modelId:result.provenance.model}};
     },
   };
 }

@@ -5,6 +5,7 @@ import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
 import { drainSettlement, runPhaseA1Turn, type TurnInput, type TurnHost } from "../phase-a";
+import { violation, withinIntent } from "../phase-a/agency";
 import { stageSettlement } from "../phase-a/draft";
 import { beatSlice, json, localizeTurn, lockBranch, problem, setClock, storeBeat, takeAt,
   type Beat, type BranchRef, type Data, type TurnRef } from "../phase-a/store";
@@ -66,9 +67,12 @@ async function joinReply(sql: Sql, host: TurnHost, action: Extract<Editorial,{ s
     if (head.lastTurnBranchId !== old.branch_id) throw problem("head_seq_conflict",409);
     await localizeTurn(tx,input,old);
     const clock = head.clock + (input.advanceMs ?? 0) * head.rate;
-    await storeBeat(tx,ref,{ ...beat, prose: clean.proseLiteral },index,clock,head.realityId,clean.speakerSpans,"joined");
+    await storeBeat(tx,ref,{ ...beat, prose: clean.proseLiteral },index,clock,head.realityId,beat.speakerSpans ?? clean.speakerSpans,"joined");
     await setClock(tx,ref,head.realityId,clock);
-    await tx`UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance || jsonb_build_object('endClock',${clock}::float8,
+    await tx`UPDATE rpe_v5.rpe_chronicle_take SET
+      beat_actor_entry_points=beat_actor_entry_points || ${json(tx,{[index]:beat.entryPoints ?? {}})}::jsonb,
+      provenance=provenance || jsonb_build_object('endClock',${clock}::float8,
+        'beatActorEntryPoints',beat_actor_entry_points || ${json(tx,{[index]:beat.entryPoints ?? {}})}::jsonb,
         'revision',coalesce((provenance->>'revision')::int,0)+1,
         'changedEntities',${json(tx,[...new Set([...old.provenance.changedEntities ?? [],...beat.entityIds ?? []])])}::jsonb)
       WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${ref.takeId}`;
@@ -138,7 +142,7 @@ async function send(sql: Sql, host: TurnHost, action: NewSituation, hooks: Conso
       const next = action.order.find(s => !s.muted);
       if (!next || next.seatId !== action.actingSeatId || action.actingSeatId !== action.principalSeatId)
         throw problem("seat_forbidden",403);
-      input.actorIds = [next.seatId];
+      if (!input.tableRound) input.actorIds = [next.seatId];
       break;
     }
     case "request":
@@ -181,12 +185,16 @@ export async function dispatchTurnSituation(sql: Sql, host: TurnHost, action: Si
     case "revise": {
       if (action.input.editedProse !== undefined) await host.checkProse?.(action.input.editedProse);
       const result = await reviseTurn(sql,action.input);
-      return result.previewOnly ? result : afterEdit(sql,host,result,hooks);
+      if (result.previewOnly) return result;
+      await host.replaceSpan?.(result);
+      return afterEdit(sql,host,result,hooks);
     }
     case "earlier": case "edited": {
       await host.checkProse?.(action.input.editedProse);
       const result = await editTurnProse(sql,action.input);
-      return result.previewOnly ? result : afterEdit(sql,host,result,hooks);
+      if (result.previewOnly) return result;
+      await host.replaceSpan?.(result);
+      return afterEdit(sql,host,result,hooks);
     }
     case "delete": return deleteTurnFromSeq(sql,action.input);
     case "unplayed": return runUnplayedCatchup(sql,action.input,action.extract);
@@ -200,8 +208,10 @@ export async function dispatchTurnSituation(sql: Sql, host: TurnHost, action: Si
       const row = await selfRow(sql,{ worldId,branchId,actorId });
       if (!row) throw problem("not_found",404);
       const mode = row.understudyMode;
-      if (mode === "off" || mode === "mind") return { parked: true, actorId };
-      return { playedBy: "understudy", actorId, prose: await action.understudy(mode,intent) };
+      if (mode === "off" || mode === "mind") violation();
+      const prose=await action.understudy(mode,intent);
+      if (mode==="spirit") withinIntent(intent,prose);
+      return { playedBy: "understudy", actorId, prose };
     }
   }
 }

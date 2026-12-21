@@ -22,7 +22,7 @@ export function sensoryColumns(sql: MindSql) {
 export function perception(r: Record<string, any>): Perception {
   return {
     sensoryId: r.sensory_id, branchId: r.branch_id, realityId: r.reality_id, actorId: r.actor_id,
-    turnSeq: Number(r.turn_seq), beatIndex: r.beat_index, clarity: r.clarity, perceivedText: redactMuffledSpeech(r.perceived_text,r.clarity,true),
+    turnSeq: Number(r.turn_seq), beatIndex: r.beat_index, clarity: r.clarity, perceivedText: redactMuffledSpeech(r.perceived_text,r.clarity,r.clarity==="visual_only"),
     encodingState: r.encoding_state, ...(r.source_receipt_id && { sourceReceiptId: r.source_receipt_id }),
   };
 }
@@ -38,7 +38,7 @@ export async function enqueueSensoryReceipt(sql: MindSql, input: Incoming) {
     const [row] = await tx`WITH ${lineage(tx,input)} INSERT INTO rpe_v5.rpe_cast_sensory_inbox
       (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
       SELECT ${sensoryId},world_id,${branchId},${realityId},${actorId},${head},${turnSeq},${beatIndex},${sourceReceiptId ?? null},
-        ${clarity},${redactMuffledSpeech(perceivedText,clarity,true)},'heard_waiting' FROM cut LIMIT 1 RETURNING *,literary_turn_seq AS turn_seq`;
+        ${clarity},${redactMuffledSpeech(perceivedText,clarity,clarity==="visual_only")},'heard_waiting' FROM cut LIMIT 1 RETURNING *,literary_turn_seq AS turn_seq`;
     return perception(row);
   });
 }

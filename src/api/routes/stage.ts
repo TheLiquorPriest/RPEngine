@@ -78,14 +78,14 @@ const create = obj({ ...story,id:opt(id),title:label }),patch = obj({ ...story,t
 type Kind = StoryHorizon["kind"];
 async function readStory(c:Context,q:Static<ReturnType<typeof storyPage>>,kind:Kind,journal=false) {
   const {sql,params}=c,h=await head(c,q),limit=q.limit ?? 50;
-  const rows=await sql`select ${journal ? sql`horizon_id,title,due_clock_ms,turn_seq` : sql`*`}
+  const rows=await sql`select ${journal ? sql`horizon_id,title,due_clock_ms,state_seq,literary_turn_seq` : sql`*`}
     from (${storyRevisions(sql,h.cut,{ cursor:q.cursor,horizonId:params.id })}) current
     where kind=${kind} and not deleted
     ${journal ? sql`and ${c.viewer.seatId ?? ""}=any(discovered_by_seat_ids)` : sql``}
     order by horizon_id limit ${limit+1}`;
   const items=rows.map(x=>({ ...wire(x),id:x.horizon_id,payload:x.payload_jsonb,title:x.title,
     dueClockMs:x.due_clock_ms,discoveredBySeatIds:x.discovered_by_seat_ids }));
-  return slice(items,limit,x=>x.id,h.at,h.r);
+  return slice(items,limit,x=>x.id,h.at,h.r,h.cut.asOfTurnSeq);
 }
 const storyPage=()=>obj(page);
 async function saveStory(c:Context,q:Static<typeof create> | Static<typeof patch>,kind:Kind) {
@@ -122,14 +122,17 @@ export const stage:Route[]=[
   route("GET",branch+"/friction","owner",obj({ limit:page.limit,cursor:page.cursor,turnSeq:opt(seq) }),async (c,q)=>{
     const {sql,w,b}=c,limit=q.limit ?? 50,h=await head(c,{});
     return slice((await sql`select * from rpe_v5.rpe_engine_friction where world_id=${w} and branch_id=${b}
-      ${q.turnSeq!=null ? sql`and turn_seq=${q.turnSeq}` : sql``} ${q.cursor ? sql`and friction_id>${q.cursor}` : sql``}
-      order by friction_id limit ${limit+1}`).map(wire),limit,x=>x.frictionId,h.at,h.r);
+      ${q.turnSeq!=null ? sql`and literary_turn_seq=${q.turnSeq}` : sql``} ${q.cursor ? sql`and friction_id>${q.cursor}` : sql``}
+      order by friction_id limit ${limit+1}`).map(wire),limit,x=>x.frictionId,h.at,h.r,h.cut.asOfTurnSeq);
   }),
   route("POST",branch+"/friction","owner",obj({ turnSeq:seq,actorSeat:id,surface:label,needed:label,instead:label,blueprintId:opt(id) }),
-    async ({sql,w,b},q)=>wire(one(await sql`insert into rpe_v5.rpe_engine_friction
-      (friction_id,world_id,branch_id,turn_seq,actor_seat,blueprint_id,summary,details_jsonb,created_at)
-      values (${key()},${w},${b},${q.turnSeq},${q.actorSeat},${q.blueprintId ?? null},${q.needed},
-        ${sql.json({ surface:q.surface,needed:q.needed,instead:q.instead })},${Date.now()}) returning *`))),
+    async (c,q)=>{
+      const {sql,w,b}=c,h=await head(c,{});
+      return wire(one(await sql`insert into rpe_v5.rpe_engine_friction
+      (friction_id,world_id,branch_id,state_seq,literary_turn_seq,actor_seat,blueprint_id,summary,details_jsonb,created_at)
+      values (${key()},${w},${b},${h.at},${q.turnSeq},${q.actorSeat},${q.blueprintId ?? null},${q.needed},
+        ${sql.json({ surface:q.surface,needed:q.needed,instead:q.instead })},${Date.now()}) returning *`));
+    }),
   route("POST",branch+"/gm/spawn","owner",createEntity,save),
   route("POST",branch+"/gm/trial","owner",obj({ ...revision,notation:label,callIndex:opt(seq) }),async (c,q)=>{
     const wr=await write(c,q),seed=deriveDeterministicSeed(c.b,wr.expectedHeadSeq,q.notation,q.callIndex);

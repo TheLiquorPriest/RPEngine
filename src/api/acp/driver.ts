@@ -25,7 +25,7 @@ class SeatCatalog extends McpActionRegistry {
   override listTools(cursor?:string) {
     const page=super.listTools(cursor);
     const tools=page.tools.filter(tool=>tool.name.startsWith(this.namespace+"."));
-    this.listed=tools.map(t=>t.name);
+    this.listed=[...new Set([...(this.listed ?? []),...tools.map(t=>t.name)])];
     return {...page,tools};
   }
   override async callTool(...args:Parameters<McpActionRegistry["callTool"]>) {
@@ -126,6 +126,7 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
   const seatId=probe ? "probe" : options.seatId;
   let fault:AcpSeatFault|undefined,driver:AcpSeatDriver|undefined,runDir:string|undefined,closing:Promise<void>|undefined;
   let escape=false,output="";
+  const allowedCalls=new Set<string>();
   const active=sessions.get(owner.daemon) ?? new Set();
   sessions.set(owner.daemon,active);
   const lease={connectionId,close};
@@ -160,8 +161,14 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
           if (sessionUpdate==="agent_message_chunk" && content && typeof content==="object" &&
             "text" in content && typeof content.text==="string") output+=content.text;
           if (sessionUpdate==="tool_call" || sessionUpdate==="tool_call_update") {
-            const data=JSON.stringify(event.update);
-            if (/\b(?:read|write|execute|terminal|filesystem)\b|\/etc\/|\.\.\//i.test(data)) escape=true;
+            const u=event.update as Record<string,unknown>;
+            const key=typeof u.toolCallId==="string" ? u.toolCallId : undefined;
+            const name=[u.toolName,u.name,u.title,u.kind].find((v):v is string=>typeof v==="string" && !!v);
+            if (sessionUpdate==="tool_call_update" && !name && key && allowedCalls.has(key)) {
+              // A status-only continuation inherits the previously checked identity.
+            } else if (name && catalog.listed?.includes(name)) {
+              if (key) allowedCalls.add(key);
+            } else escape=true;
           }
           if (!probe) await options.callbacks?.onUpdate?.(event,replay);
         },

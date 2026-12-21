@@ -74,3 +74,91 @@ export function inputForSeat(parsed: ParsedInput, role: import("../../kernel/typ
   return { story: parsed.diegeticText, ...(writer && { proseGuidance }),
     ...(["Author", "Director"].includes(role) && { ooc, directive: parsed.directive }), ...(pov && { thought }) };
 }
+
+// CORE §6.2. Only the writer can introduce an interiority delimiter. Preserve
+// literal player brackets in Markdown without creating a second parsing pass.
+export function literalBrackets(text: string) {
+  return text.replaceAll("[[", "&#91;&#91;").replaceAll("]]", "&#93;&#93;");
+}
+
+type Thought = { seatId: string; text: string };
+type Piece = { start: number; end: number; seatId?: string };
+function scanThoughts(prose: string, validSeatIds?: ReadonlySet<string>) {
+  const thoughts: Thought[] = [], pieces: Piece[] = [];
+  let malformed = false, start = 0, seatId: string | undefined, depth = 0;
+  let at = prose.indexOf("[[");
+  // Each branch consumes the candidate it looked at. A broken or nested
+  // opener owns its entire subtree, including any unterminated suffix.
+  while (at >= 0) {
+    const head = prose.slice(at, at + 10).toLowerCase();
+    if (head.startsWith("[[thought")) {
+      if (!depth && start < at) pieces.push({ start, end: at });
+      if (depth++ || !prose.startsWith("[[thought:",at)) malformed = true;
+      const idStart = at + 10;
+      let end = idStart;
+      while (end < prose.length && end - idStart < 128) {
+        const n = prose.charCodeAt(end);
+        if (!(n >= 65 && n <= 90 || n >= 97 && n <= 122 || n >= 48 && n <= 57 ||
+          n === 45 || n === 46 || n === 58 || n === 64 || n === 95)) break;
+        end++;
+      }
+      const id = prose.slice(idStart,end);
+      const ok = depth === 1 && prose.startsWith("[[thought:",at) && id.length > 0 &&
+        prose.startsWith("]]",end) && (!validSeatIds || validSeatIds.has(id));
+      if (!ok) malformed = true;
+      seatId = ok ? id : undefined;
+      start = ok ? end + 2 : at + 9;
+      at = start;
+    } else if (head === "[[/thought") {
+      if (!prose.startsWith("[[/thought]]", at)) {
+        if (!depth && start < at) pieces.push({ start,end:at });
+        malformed = true;
+        depth = 1;
+        break;
+      }
+      if (!depth) {
+        malformed = true;
+        if (start < at) pieces.push({ start,end:at });
+      } else if (--depth === 0 && seatId) {
+        thoughts.push({ seatId,text:prose.slice(start,at) });
+        pieces.push({ start,end:at,seatId });
+      }
+      start = at = at + 12;
+    } else at++;
+    at = prose.indexOf("[[",at);
+  }
+  if (depth) malformed = true;
+  else if (start < prose.length) pieces.push({ start,end:prose.length });
+  const renderForViewer = (viewerSeatId?: string, veilOpen = false) => {
+    let value = "";
+    for (const p of pieces) if (!p.seatId || veilOpen || p.seatId === viewerSeatId)
+      value += prose.slice(p.start,p.end);
+    return value;
+  };
+  return { publicProse:renderForViewer(), thoughts, malformed, renderForViewer, pieces };
+}
+export function extractAndStripThoughtSpans(prose: string, validSeatIds?: ReadonlySet<string>) {
+  const { publicProse, thoughts, malformed, renderForViewer } = scanThoughts(prose,validSeatIds);
+  return { publicProse, thoughts, malformed, renderForViewer };
+}
+
+// Map speaker ranges from the immutable literal onto the same visible slices
+// as the returned text. Never reveal hidden offsets or attribute thoughts.
+export function projectProse(prose:string, spans:readonly import("../../kernel/prose").SpeakerSpan[],
+  seat?:string, open=false) {
+  const view = scanThoughts(prose);
+  const speakerSpans: import("../../kernel/prose").SpeakerSpan[] = [];
+  let cursor=0,offset=0;
+  for (const p of view.pieces) {
+    if (p.seatId && !open && seat!==p.seatId) continue;
+    if (!p.seatId) {
+      while (cursor<spans.length && spans[cursor].end<=p.start) cursor++;
+      for (let i=cursor;i<spans.length && spans[i].start<p.end;i++) {
+        const s=spans[i],start=Math.max(p.start,s.start),end=Math.min(p.end,s.end);
+        if (end>start) speakerSpans.push({...s,start:offset+start-p.start,end:offset+end-p.start});
+      }
+    }
+    offset+=p.end-p.start;
+  }
+  return {proseLiteral:view.renderForViewer(seat,open),speakerSpans};
+}

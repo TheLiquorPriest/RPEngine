@@ -154,13 +154,14 @@ export function lineage(sql: MindSql, key: BranchCut) {
       jsonb_array_elements(slices) WITH ORDINALITY AS parts(e,n)
   ), cut AS (
     SELECT world_id,branch_id,coalesce(${key.realityId ?? null}::text,current_reality) AS rid,
-      least(head_seq,${key.asOfStateSeq != null || key.asOfTurnSeq == null ? sql`${key.asOfStateSeq ?? null}::bigint` :
-        sql`coalesce((SELECT coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)
+      ${key.asOfStateSeq != null || key.asOfTurnSeq == null ? sql`least(head_seq,${key.asOfStateSeq ?? null}::bigint)` :
+        key.asOfTurnSeq === 0 ? sql`0::bigint` :
+        sql`(SELECT coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)
           FROM slices l JOIN rpe_v5.rpe_chronicle_turn t ON t.world_id=l.wid AND t.branch_id=l.bid
           LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=t.world_id AND k.branch_id=t.branch_id
             AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
-          WHERE t.turn_seq=${key.asOfTurnSeq} AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)<=l.stop_seq
-          ORDER BY l.hop DESC LIMIT 1),${key.asOfTurnSeq}::bigint)`}) AS at_seq FROM directory
+          WHERE t.turn_seq=${key.asOfTurnSeq} AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)<=l.stop_seq
+          ORDER BY l.hop DESC LIMIT 1)`} AS at_seq FROM directory
   ), lineage AS MATERIALIZED (
     SELECT wid,bid,max(hop) AS hop,max(least(stop_seq,at_seq)) AS cap FROM slices,cut
     WHERE start_seq<=at_seq GROUP BY wid,bid

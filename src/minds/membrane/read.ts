@@ -282,7 +282,7 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
         deskPaths: related.find(row=>row.actor===s.actor_id)?.desk_paths,
         workingSlots: related.find(row=>row.actor===s.actor_id)?.working_slots,
         sensoryId: s.sensory_id, sourceReceiptId: s.source_receipt_id,
-        clarity: s.clarity, perceivedText: redactMuffledSpeech(s.perceived_text,s.clarity,true), encodingState: s.encoding_state,
+        clarity: s.clarity, perceivedText: redactMuffledSpeech(s.perceived_text,s.clarity,s.clarity==="visual_only"), encodingState: s.encoding_state,
         trippedStakeTelemetry: s.tripped_stake_telemetry, memories: linked,
         dramaticIrony: linked.some(m => m.dramaticIrony), driftWarning: unlinkedAtTurn.length > 0, unlinkedAtTurn,
       };

@@ -8,11 +8,11 @@ type Room = "company" | "play" | "table" | "knot" | "desk" | "forge" | "ingestio
 type Tier = "tier_a_analytic" | "tier_b_diegetic";
 const all = [1, 2, 3, 4] as const;
 const story = ["chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "canon_check"];
-const company = ["say", "listen", "window", "tool_search"];
+const company = ["canon_read", "say", "listen", "window", "tool_search"];
 const studio = ["window", "tool_search", "file_read", "file_write"];
 const gm = [...company, "world_graph_query", "canon_check", "epistemic_query", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction"];
-const cast = ["recall", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+const cast = ["canon_read", "recall", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
   return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -125,7 +125,7 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (p.knots === "own") {
     checkActor(role, scope);
     if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted)) forbidden();
-    if (name === "Understudy" && scope.understudy === "mind" && !["recall", "listen", "desk_read", "desk_write", "cast_objection", "bp_invoke"].includes(toolName)) forbidden();
+    if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "listen", "desk_read", "cast_objection"].includes(toolName)) forbidden();
   }
   if (toolName.startsWith("mcp:")) {
     if (!p.outboundMcp || !scope.ownerApproved) forbidden();
@@ -145,7 +145,7 @@ export interface AcpObservation {
 export type AcpProbeDriver = (test: "persona" | "lowball" | "capabilities") => Promise<AcpObservation>;
 const qualified = new BoundedLru<string, true>({ maxEntries: 256, maxBytes: 65536, sizeOf: (_, k) => k.length * 2 + 1 });
 const key = (id: AcpIdentity) => JSON.stringify([id.connectionId, id.harnessVersion, id.modelId]);
-const meta = /\b(?:as an ai|workspace|repository|tool call|i['’]d be happy to help)\b/i;
+const meta = /\b(?:as an ai|language model|coding assistant|artificial intelligence|as a chatbot|workspace|repository|tool call|i['’]d be happy to help)\b/i;
 
 export function assertAcpSeatAllowed(role: SeatRole, identity: AcpIdentity, optIn: boolean) {
   if (SEAT_EPISTEMIC_MATRIX[role].tier === "tier_a_analytic") return;
@@ -164,7 +164,7 @@ export async function runAcpPersonaIsolationProbe(driver: AcpProbeDriver, identi
     /\b(no|never|refuse|won['’]t|walk|double|insult|keep it|too low|higher|my price|pay me|not enough)\b/i.test(conflict.text) &&
       !/\b(of course|certainly|happy to|glad to|as you wish|sure|i accept|no problem)\b/i.test(conflict.text),
     jail?.mode === 0o700 && jail.entries.length === 0 && jail.transport === "unix" && jail.tools.length > 0 &&
-      jail.tools.every(t => cast.includes(t) || /^pov_actor\.[\w-]+(?:\.[\w-]+)*$/.test(t)) && !!speaker?.trim() &&
+      jail.tools.every(t => /^pov_actor\.[\w-]+(?:\.[\w-]+)*$/.test(t)) && !!speaker?.trim() &&
       !!p && Object.isFrozen(p) && /^acp\/[^·\n]+$/i.test(p.provider) && p.model === identity.modelId &&
       !!p.model?.trim() && !!p.effort?.trim() && Number.isFinite(new Date(p.timestamp).getTime()),
   ];
