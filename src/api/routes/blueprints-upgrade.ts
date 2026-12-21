@@ -559,10 +559,10 @@ export const blueprints:Route[]=[
       readOnlyCompanion:q.readOnlyCompanion===true || q.readOnlyCompanion==="true",
       asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane};
     const views=await bindHostSlotViewSpecs(c.sql,request);
-    const cards=views.map(v=>{
-      const viewSpec={...v,entityId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId};
-      return {...viewSpec,viewSpec};
-    });
+    const cards=views.map(v=>({
+      ...v,entityId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,
+      viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes},
+    }));
     const key=(v:typeof cards[number])=>v.blueprintId+":"+v.specId;
     const offset=q.cursor ? cards.findIndex(v=>key(v)===q.cursor)+1 : 0;
     if (q.cursor && !offset) invalid();

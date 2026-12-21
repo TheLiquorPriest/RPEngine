@@ -70,7 +70,7 @@ export const governanceViews: Panel[] = [
       "MatrixGrid.links.ballot":"motions.graphEdges","MatrixGrid.points":"motions.graphNodes"},
     $agg:{"Groups":"groups","Offices to fill":"vacant","Open votes":"pending"},
   }),
-  panel("openVotes","Collectives & Orgs","pending_votes",[
+  panel("openVotes","Open Votes","pending_votes",[
     ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
       "No votes due","Open proposals that need your vote appear here."),
   ],{audiences:workspaceAudiences,

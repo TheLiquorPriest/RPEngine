@@ -16,10 +16,11 @@ type Item=Check & {entityId:string;canonicalName:string;physicalParent?:Physical
   joinedColumns?:Record<string,unknown>};
 type Column={key:string;label:string;field?:string};
 type ExtensionData=NonNullable<WorkspacePage["extensions"]>[string] & {subTabs?:Record<string,WorkspacePage>};
+type OwnedVehicle={entityId:string;displayName:string};
 type Belongings=Page<Item> & Omit<Item,"joinedColumns"> & Pick<WorkspacePage,"extensionFaults"> & {
   extensions?:Record<string,ExtensionData>;
   viewerActorId?:string; joinedColumns?:Column[];
-  ownedVehicles?:{entityId:string;displayName:string}[];
+  ownedVehicles?:OwnedVehicle[] | {items:OwnedVehicle[];nextCursor?:string|null};
   outfits?:Page<{id:string;title:string;selection:string}>;
   breadcrumb: Hop[]; rollups: (Load & { entityId: string; capacity?: Partial<Load> })[];
   legalRelations: (KernelRelation & {displayName?:string})[]; physicalParent?: PhysicalParentEdge; asOfTurnSeq?: number;
@@ -121,6 +122,7 @@ export function ConservationExplorer() {
   const read=useStageRead<Belongings>(query(target ? "entities/"+enc(target)+"/belongings" : "belongings",
     {cursor:pages.cursor,outfitCursor:outfits.cursor,limit:25}));
   const data=read.data;
+  const vehicles=Array.isArray(data?.ownedVehicles) ? data.ownedVehicles : data?.ownedVehicles?.items ?? [];
   const [tab,open]=useState("");
   const {tabs,columns,faults}=composition(data);
   const active=tabs.find(t=>t.key===tab);
@@ -185,8 +187,8 @@ export function ConservationExplorer() {
           <PageButtons {...outfits} next={data.outfits?.nextCursor ?? null}/>
         </>}
         <h3>Owned Vehicles</h3>
-        {!data.ownedVehicles?.length && <small>No vehicles listed here.</small>}
-        {data.ownedVehicles?.map(v=><article class="st-panel stack"><strong>{v.displayName}</strong>
+        {!vehicles.length && <small>No vehicles listed here.</small>}
+        {vehicles.map(v=><article class="st-panel stack"><strong>{v.displayName}</strong>
           <a href={link(v.entityId)}>Open in Fleet &amp; Travel ↗</a></article>)}
       </aside>
     </div>}
