@@ -65,7 +65,7 @@ export const RPE_TABLE_LIFECYCLE_REGISTRY: readonly TableLifecycle[] = [
   table("rpe_table_turn_staging", "branch_ephemeral", true, "world_id,branch_id,round_seq,seat_id", false, { turnSeqCol: "round_seq" }),
   table("rpe_secret_twin_hash", "branch_cow", true, "world_id,branch_id,norm_sha256,source_ref,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_media_asset", "global", false, "media_sha256", true),
-  table("rpe_media_binding", "branch_cow", true, "binding_id", true, { stateSeqCol: "state_seq" }),
+  table("rpe_media_binding", "branch_cow", true, "world_id,branch_id,binding_id,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_seat_grant", "branch_ephemeral", true, "grant_id", false),
   table("rpe_protected_unknown", "branch_cow", true, "world_id,branch_id,lock_id,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_growth_proposal", "branch_cow", true, "proposal_id", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),

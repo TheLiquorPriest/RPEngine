@@ -89,14 +89,20 @@ async function visible(sql: Database, q: Viewer & { mediaSha256?: string; target
   const cut = scopeAt(await branch(sql, q), q);
   const open = q.veilState === "open" && q.viewerSeatId === undefined;
   const seat = q.viewerSeatId ?? "";
-  return sql`WITH l AS (${lineage(sql, cut)}) SELECT binding_id,target_kind,target_id,expression_tag,
+  // Resolve the revision first so a tombstone or a tighter visibility rule shadows older grants.
+  return sql`WITH bindings AS (
+    SELECT DISTINCT ON (m.binding_id) m.*,l.max_seq
+    FROM (${lineage(sql, cut)}) l JOIN rpe_v5.rpe_media_binding m USING(branch_id)
+    WHERE m.world_id=${q.worldId} AND m.state_seq<=l.max_seq
+      ${q.cursor === undefined ? sql`` : sql`AND m.binding_id>${q.cursor}::uuid`}
+    ORDER BY m.binding_id,l.ord DESC,m.state_seq DESC
+  ) SELECT binding_id,target_kind,target_id,expression_tag,
     picture_ledger_state,a.media_sha256,a.thumb_sha256,a.mime_type,a.width,a.height,a.byte_size
-    FROM rpe_v5.rpe_media_binding m JOIN l USING(branch_id) JOIN rpe_v5.rpe_media_asset a USING(media_sha256)
-    WHERE m.world_id=${q.worldId} AND m.state_seq<=l.max_seq AND NOT m.deleted
-      AND coalesce((membrane_visibility->>'retiredAtTurnSeq')::bigint>l.max_seq,true)
+    FROM bindings m JOIN rpe_v5.rpe_media_asset a USING(media_sha256)
+    WHERE NOT m.deleted
+      AND coalesce((membrane_visibility->>'retiredAtTurnSeq')::bigint>m.max_seq,true)
       ${q.mediaSha256 === undefined ? sql`` : sql`AND m.media_sha256=${q.mediaSha256}`}
       ${q.targetId === undefined ? sql`` : sql`AND m.target_id=${q.targetId}`}
-      ${q.cursor === undefined ? sql`` : sql`AND binding_id>${q.cursor}::uuid`}
       AND (${open} OR (NOT coalesce(membrane_visibility->'denySeatIds' ? ${seat},false)
         AND (membrane_visibility->'public'='true'::jsonb OR
           (${!!seat} AND membrane_visibility->'allowSeatIds' ? ${seat}))))

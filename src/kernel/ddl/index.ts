@@ -391,14 +391,27 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_asset (
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_binding (
-  binding_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  binding_id UUID NOT NULL, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
   state_seq BIGINT NOT NULL,
   media_sha256 TEXT NOT NULL REFERENCES rpe_v5.rpe_media_asset(media_sha256),
   target_kind TEXT NOT NULL CHECK (target_kind IN ('entity_portrait','entity_expression','place_map','wiki_plate','turn_picture','chat_attachment')),
   target_id TEXT NOT NULL, expression_tag TEXT,
   picture_ledger_state TEXT CHECK (picture_ledger_state IN ('kept','lost')),
-  membrane_visibility JSONB NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE
+  membrane_visibility JSONB NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, binding_id, state_seq)
 );
+
+-- Preserve existing bindings when upgrading the original single-column key.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint k JOIN pg_attribute a ON a.attrelid=k.conrelid
+    WHERE k.conrelid='rpe_v5.rpe_media_binding'::regclass AND k.contype='p'
+      AND a.attname='binding_id' AND k.conkey=ARRAY[a.attnum]) THEN
+    ALTER TABLE rpe_v5.rpe_media_binding
+      DROP CONSTRAINT rpe_media_binding_pkey,
+      ADD PRIMARY KEY (world_id, branch_id, binding_id, state_seq);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_grant (
   grant_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE,

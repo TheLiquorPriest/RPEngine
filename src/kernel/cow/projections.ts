@@ -386,10 +386,7 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
     await tx`INSERT INTO rpe_v5.rpe_media_binding(binding_id,world_id,branch_id,media_sha256,target_kind,
         target_id,expression_tag,picture_ledger_state,membrane_visibility,state_seq,deleted)
       VALUES(${m.bindingId},${w},${b},${m.mediaSha256},${m.targetKind},${m.targetId},${m.expressionTag ?? null},
-        ${m.pictureLedgerState ?? null},${json(tx, m.membraneVisibility)},${n},${!!m.deleted})
-      ON CONFLICT(binding_id) DO UPDATE SET membrane_visibility=excluded.membrane_visibility,
-        state_seq=excluded.state_seq,deleted=excluded.deleted
-      WHERE rpe_media_binding.world_id=excluded.world_id AND rpe_media_binding.branch_id=excluded.branch_id`;
+        ${m.pictureLedgerState ?? null},${json(tx, m.membraneVisibility)},${n},${!!m.deleted})`;
   }
   if (d.lock) {
     const l = d.lock;
