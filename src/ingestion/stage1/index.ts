@@ -5,7 +5,7 @@ import { defineAsyncOp } from "../../supervisor";
 import { compileMacro } from "../../macros/parser/cache";
 import { manualRule } from "../../wiki/compiler";
 import { kernelValidators } from "../../kernel/types";
-import { CsvTable, JsonSpans, SourceContainer } from "./formats";
+import { CsvTable, JsonSpans, scenarioCard, SourceContainer } from "./formats";
 import { Identity, IntakeError, sourceSchema, type Chunk, type Fields, type Source } from "./model";
 
 const invalid=IntakeError.invalid;
@@ -57,6 +57,26 @@ function convert(text:string) {
   template+=marked.slice(cursor);
   literal=literal.replace(/<\/?font\b[^>]*>/gi,"").trim();
   return {template,literal,fields,outlets,secret:ast.hasSecrets};
+}
+
+function scenario(card:Fields) {
+  const {title,world,writing,greetings}=scenarioCard(card);
+  const pages=[["WORLD.md",world],["WRITING.md",writing]].filter(([,text])=>text);
+  const fields:Fields[]=[];
+  let secret=false;
+  function template(text:string) {
+    const part=convert(text);
+    fields.push(...part.fields);
+    secret ||= part.secret;
+    return part.template;
+  }
+  const guidance=pages.map(([relPath,text])=>({relPath,title:relPath,text:template(text)}));
+  const openings=greetings.map((text,sortOrder)=>({
+    label:title+" "+(sortOrder+1),modePreset:"solo_play",sortOrder,proseTemplate:template(text),
+    initialPovEntityIds:[],initialCastPlacements:[],
+  }));
+  if (!guidance.length && !openings.length && !card.character_book) invalid("Add a setting, writing sample or opening to this scenario.");
+  return {guidance,openings,fields,secret};
 }
 
 // Split only at public boundaries. In particular, never let a blank line,
@@ -206,13 +226,18 @@ export class SourceParser {
       } else {
         const card=d.data ?? d;
         if (kind==="character_card_v2_v3") {
-          if (!card.name || (d.spec && !["chara_card_v2","chara_card_v3"].includes(d.spec))) invalid("Check the character card version and name.");
-          const colors=card.speakerColor ?? card.memory_font_colors ?? card.extensions?.memory_font_colors ?? d.memory_font_colors ?? source.memory_font_colors;
-          const dossier=convert([card.description,card.personality,card.scenario].filter(Boolean).join("\n"));
-          const greetings=[card.first_mes,...(card.alternate_greetings ?? [])].filter(Boolean).map(convert);
-          yield chunk(raw,0,{...dossier,name:card.name,actorId:source.actorId ?? card.actorId,
-            card:{name:card.name,aliases:card.aliases ?? [],speakerColor:color(colors,card.name),
-              dossier:dossier.template,greetings},fields:[...dossier.fields,...greetings.flatMap(g=>g.fields)]});
+          if (d.spec && !["chara_card_v2","chara_card_v3"].includes(d.spec)) invalid("Check the character card version.");
+          if (format==="scenario_world_card") {
+            yield chunk(raw,0,scenario(card));
+          } else {
+            if (!card.name) invalid("Check the character card name.");
+            const colors=card.speakerColor ?? card.memory_font_colors ?? card.extensions?.memory_font_colors ?? d.memory_font_colors ?? source.memory_font_colors;
+            const dossier=convert([card.description,card.personality,card.scenario].filter(Boolean).join("\n"));
+            const greetings=[card.first_mes,...(card.alternate_greetings ?? [])].filter(Boolean).map(convert);
+            yield chunk(raw,0,{...dossier,name:card.name,actorId:source.actorId ?? card.actorId,
+              card:{name:card.name,aliases:card.aliases ?? [],speakerColor:color(colors,card.name),
+                dossier:dossier.template,greetings},fields:[...dossier.fields,...greetings.flatMap(g=>g.fields)]});
+          }
         }
         const book=kind==="lumiverse_world_book" ? d.world_book ?? d : card.character_book;
         if (book || kind==="lumiverse_world_book") {

@@ -17,6 +17,7 @@ const tiers={objective_truth:"Objective Truth",meta_secret:"Behind the Curtain",
 type Link = { slug: string; title: string; epistemicTier?:keyof typeof tiers;needsPublicReview?:boolean;collectionId?:string;
   attributions?:{header:string;hops:number;diamondConflict:boolean}[];diamondConflict?:boolean };
 interface Article extends Link {
+  humanHandle?:string|null; migratedBook?:boolean;
   entityId?: string; asOfTurnSeq: number; markdown: string; markdownTemplate?: string;
   collectionId?: string; nativeActivation?:NativeCanonActivation;publicTitle?:string;publicSlug?:string;tier3Scope?:Tier3SharedBeliefScope;
   retconFence?:RetconFence;legacyTriggerFacet?:LegacyTriggerFacetReadOnly;
@@ -25,7 +26,7 @@ interface Article extends Link {
   compare?: Pick<Article, "title" | "asOfTurnSeq" | "markdown"> | null;
 }
 interface Context {
-  base: string; scope: StudioScope; reader: Reader; lens: Lens; head: number;latest:number;
+  base: string; scope: LivingWikiPostureProps; reader: Reader; lens: Lens; head: number;latest:number;
   titles: ReadonlyMap<string, string>;
   open(slug: string): void; refresh(slug?: string): void;
 }
@@ -49,6 +50,7 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
   entityId: string; at: number; realityId: string;
 }) {
   const pages = usePages();
+  const readOnly=scope.asOfTurnSeq!=null || at!==latest;
   const read = useRead(signal => lens.get<KeysetPageReply<BoundView>>(base + "/viewspecs/wiki.entity.infobox" +
     query({ entityId, realityId, ...(at===latest ? {asOfStateSeq:head} : {asOfTurnSeq:at}), cursor: pages.cursor }), signal), [base, entityId, realityId, at, pages.cursor]);
   const [receipt, inspect] = useState<string>();
@@ -62,7 +64,7 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
         return words(result.wordedPreview, "Check this change in Blueprints.");
       },
       async commit(action, args) {
-        if (at !== latest) throw Error("Return to the current turn before making changes.");
+        if (readOnly) throw Error("Return to the current turn before making changes.");
         const result = await lens.post<ChangeReceipt>(verb(action.verb), {
           audience: action.audience, args, expectedHeadSeq: head, dryRun: false,
         });
@@ -82,7 +84,7 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
   if (!read.data.items.length && !pages.previous) return null;
   return <aside class="wiki-rail wiki-card stack">
     {read.data.items.map(v => <ViewSpecRenderer key={v.blueprintId} document={v.viewSpec} host={host(v.blueprintId)}
-      scope={{ hostSlot: "wiki.entity.infobox", audiences: lens.full ?
+      scope={{ hostSlot: "wiki.entity.infobox", readOnly, audiences: lens.full ?
         ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"] : ["pov_actor"] }} />)}
     {receipt && <ReceiptInspector id={receipt} base={base} lens={lens} close={() => inspect(undefined)} />}
     {position && <p role="status">{position}</p>}
@@ -131,6 +133,11 @@ function Templates({ base, lens, head, refresh }: Context) {
 
 function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
   const [source, change] = useState(article?.markdownTemplate ?? "");
+  const [title,setTitle]=useState(article?.title ?? "");
+  const [publicTitle,setPublicTitle]=useState(article?.publicTitle ?? "");
+  const [slug,setSlug]=useState(article?.slug ?? "");
+  const humanHandle=article?.humanHandle;
+  const migratedBook=article?.migratedBook ?? (!!article?.legacyTriggerFacet?.readOnlyMigrationFacet && !article.legacyTriggerFacet.retired);
   const [rule, save] = useState<NativeCanonActivation>(article?.nativeActivation ?? defaultRule);
   const [tier,choose]=useState(article?.epistemicTier ?? "objective_truth");
   const [audience,set]=useState<Tier3SharedBeliefScope>(article?.tier3Scope ?? {scopeKind:"everyone"});
@@ -145,7 +152,6 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
     e.preventDefault();
     if (!valid || !source || !collections.data) return;
     const fields = new FormData(e.currentTarget);
-    const slug = article?.slug ?? String(fields.get("slug"));
     void action.run(async () => {
       await lens.post(base + "/wiki/articles" + (article ? "/" + enc(slug) : ""), {
         slug: article ? undefined : slug, title: fields.get("title"), markdownTemplate: source, nativeActivation: rule,
@@ -157,8 +163,8 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
       refresh(slug);
     });
   }}>
-    <label>Title <input required name="title" defaultValue={article?.title} /></label>
-    <label>Public title<input name="publicTitle" defaultValue={article?.publicTitle}/></label>
+    <label>Title <input required name="title" value={title} onInput={e=>setTitle(e.currentTarget.value)} /></label>
+    <label>Public title<input name="publicTitle" value={publicTitle} onInput={e=>setPublicTitle(e.currentTarget.value)}/></label>
     <label>Public handle<input name="publicSlug" defaultValue={article?.publicSlug}/></label>
     <label>Tier<select value={tier} onChange={e=>choose(e.currentTarget.value as keyof typeof tiers)}>
       {Object.entries(tiers).map(([k,v])=><option value={k}>{v}</option>)}</select></label>
@@ -172,12 +178,13 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
         selected={audience.collectiveIds ?? audience.placeIds ?? audience.originLensIds ?? []}
         change={ids=>set({...audience,[audience.scopeKind==="place" ? "placeIds" : audience.scopeKind==="collective" ? "collectiveIds" : "originLensIds"]:ids})}/>}
     </fieldset>}
-    {!article && <label>Short handle <input required name="slug" pattern={"[a-zA-Z0-9.\\-]+"} /></label>}
+    {!article && <label>Short handle <input required name="slug" value={slug} onInput={e=>setSlug(e.currentTarget.value)} pattern={"[a-zA-Z0-9.\\-]+"} /></label>}
     {collections.data ? <label>Collection <select name="collection" value={collection} onChange={e => group(e.currentTarget.value)}>
       {!article?.collectionId && <option value="">Independent article</option>}
       {collections.data.map(c => <option value={c.collectionId}>{words(c.title, "Collection")}</option>)}
     </select></label> : <ReadStatus {...collections} label="Collections" />}
-    <MacroField {...scope} reader={reader} template={source} onChange={value => { validate(false); change(value); }} onValidity={validate} />
+    <MacroField {...scope} reader={reader} template={source} metadata={{ title, publicTitle, slug, humanHandle }}
+      migratedBook={migratedBook} onChange={value => { validate(false); change(value); }} onValidity={validate} />
     <details><summary>Activation rules</summary>
       <ActivationControls base={base} lens={lens} rule={rule} save={save} />
     </details>
@@ -198,13 +205,14 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
   const action = useAction();
   const a = read.data;
   if (!a) return <ReadStatus {...read} label="Article" />;
-  const lock = lens.full && a.protectedUnknowns?.find(l => l.status === "locked");
+  const editable=lens.full && at===latest && ctx.scope.asOfTurnSeq==null;
+  const lock = editable && a.protectedUnknowns?.find(l => l.status === "locked");
   const before = a.compare;
   const changed = before?.markdown !== a.markdown || before?.title !== a.title;
   return <div class="stack">
     <div class="row">
       <h2>{words(a.title, "Wiki article")}</h2>
-      {lens.full && at === latest && <>
+      {editable && <>
         <button aria-pressed={!!lock} disabled={action.busy} onClick={() => void action.run(async () => {
           await lens.post(base + "/protected-unknowns" + (lock ? "/" + enc(lock.lockId) : ""), lock ?
             { status: "released", confirmProtectedUnlock:true, expectedHeadSeq: head } : { subject: a.title, scopeTags: [a.slug], expectedHeadSeq: head },
@@ -222,10 +230,10 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
       {a.diamondConflict && <span class="pill" data-tone="warn">Diamond Conflict</span>}
       {a.epistemicTier==="shared_belief" && a.attributions?.length===0 && <span class="pill">Overridden at narrower scope</span>}
     </div>
-    {lens.full && at===latest && a.epistemicTier==="objective_truth" &&
+    {editable && a.epistemicTier==="objective_truth" &&
       <Continuity {...ctx} slug={slug} body={a.markdownTemplate ?? a.markdown} fence={a.retconFence}/>}
-    {lens.full && at===latest && a.legacyTriggerFacet && <LegacyTriggers {...ctx} slug={slug} rule={a.legacyTriggerFacet}/>}
-    {edit && lens.full && at === latest && <EditArticle ctx={ctx} article={a} />}
+    {editable && a.legacyTriggerFacet && <LegacyTriggers {...ctx} slug={slug} rule={a.legacyTriggerFacet}/>}
+    {edit && editable && <EditArticle ctx={ctx} article={a} />}
     {compare != null && <div class="wiki-card">
       <h3>{turn(before?.asOfTurnSeq ?? compare)} → {turn(at)} · {changed ? "Changed" : "Unchanged"}</h3>
       {changed && <div class="split">
@@ -248,7 +256,7 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
   </div>;
 }
 
-export interface LivingWikiPostureProps extends StudioScope { focusId?: string; subRoute?: string }
+export interface LivingWikiPostureProps extends StudioScope { focusId?: string; subRoute?: string; asOfTurnSeq?: number }
 function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reader; mode: string }) {
   const base = branchPath(p);
   const lensQuery = { lens: mode.startsWith("character:") ? "character" : mode,
@@ -259,7 +267,8 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
   const [collection,book]=useState(""),[retcons,filter]=useState(false),[review,pending]=useState(false);
   const [wizard,bind]=useState(false);
   const books=usePages();
-  const collections=useRead(async signal=>lens.full && expanded ? lens.get<Collection[]>(base+"/wiki/collections"+
+  const live=p.asOfTurnSeq==null, manage=live && lens.full;
+  const collections=useRead(async signal=>manage && expanded ? lens.get<Collection[]>(base+"/wiki/collections"+
     query({limit:50,cursor:books.cursor}),signal) : undefined,[expanded,lens.full,base,books.cursor]);
   const [slug, select] = useState(p.focusId);
   const [cut, travel] = useState<number>();
@@ -270,12 +279,12 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
     lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+query({...lensQuery,cursor,asOfTurnSeq,asOfStateSeq,limit:50,
       collectionId:collection || undefined,tier:tier || undefined,q:q.trim() || undefined,
       retconsOnly:retcons ? "true" : undefined,needsPublicReview:review ? "true" : undefined}),signal);
-  const latest=useRead(signal=>list(signal),[base,collection,tier,q,retcons,review],q ? 180 : 0);
+  const latest=useRead(signal=>list(signal,undefined,p.asOfTurnSeq),[base,p.asOfTurnSeq,collection,tier,q,retcons,review],q ? 180 : 0);
   const head=latest.data?.asOfTurnSeq;
   const state=latest.data?.asOfStateSeq;
   const page=useRead(async signal=>head!==undefined && (pages.cursor || cut!=null) ?
     list(signal,pages.cursor,cut,cut==null ? state : undefined) : latest.data,[latest.data,pages.cursor,cut],120);
-  const awaiting=useRead(async signal=>lens.full && expanded ? lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+
+  const awaiting=useRead(async signal=>manage && expanded ? lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+
     query({...lensQuery,needsPublicReview:"true",collectionId:collection || undefined,limit:200}),signal) : undefined,
     [base,lens.full,expanded,collection,state]);
   const data=!pages.cursor && cut==null ? latest.data : page.data;
@@ -287,13 +296,13 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
   }
   const ctx={base,reader,scope:p,lens,head:state ?? 0,latest:head ?? 0,open,refresh,titles:new Map(data?.items.map(a=>[a.slug,a.title]))};
   const current=slug ?? data?.items[0]?.slug;
-  const tabs = { read: "Articles", ...(reader.owner && { collections: "Live Activation Simulator" }),...((lens.full || lens.step) && {perspectives:"Character Perspectives"}),
-    ...(lens.full && { create: "New Article", templates: "Dossier Templates", governance: "Canon Proposals" }) };
+  const tabs = { read: "Articles", ...(live && reader.owner && { collections: "Live Activation Simulator" }),...((lens.full || lens.step) && {perspectives:"Character Perspectives"}),
+    ...(manage && { create: "New Article", templates: "Dossier Templates", governance: "Canon Proposals" }) };
   const active = Object.hasOwn(tabs, tab) ? tab : "read";
   return <div class="stack">
     <nav class="row">{Object.entries(tabs).map(([key, label]) =>
       <button aria-pressed={active===key} disabled={state==null && key!=="read"} onClick={()=>show(key)}>{label}</button>)}
-      {lens.full && <button onClick={()=>bind(true)}>Graph-Binding Wizard</button>}</nav>
+      {manage && <button onClick={()=>bind(true)}>Graph-Binding Wizard</button>}</nav>
     {wizard && <BindingWizard {...ctx} collectionId={collection || undefined} close={()=>bind(false)}/>}
     {active==="perspectives" && <Perspectives ctx={ctx}/>}
     {active!=="read" && !latest.data && <ReadStatus {...latest} label="Wiki"/>}
@@ -306,7 +315,7 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
       <div class="wiki-explore" data-expanded={expanded}>
         {expanded && <aside class="wiki-card stack">
           <input type="search" placeholder="Search articles" aria-label="Search articles" value={q} onInput={e=>{find(e.currentTarget.value);reset();}}/>
-          {lens.full && <>
+          {manage && <>
             <button aria-pressed={retcons} onClick={()=>{filter(!retcons);pending(false);choose("");reset();}}>Retcons</button>
             <button aria-pressed={review} onClick={()=>{pending(!review);filter(false);choose("");reset();}}>
               Needs Public Review ({awaiting.data?.items.length ?? "…"}{awaiting.data?.nextCursor ? "+" : ""})</button>
@@ -333,7 +342,7 @@ function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reade
           versus(compare == null ? Math.max(0, at - 1) : undefined)}>Compare Turns</button>
         {compare != null && <label>Compare with {turn(compare)} <input type="range" min={0} max={head} value={compare}
           onInput={e => versus(Number(e.currentTarget.value))} /></label>}
-        <button onClick={() => refresh()}>Latest turn</button>
+        <button onClick={() => refresh()}>{live ? "Latest turn" : "Return to "+turn(head)}</button>
       </div>
       {!data ? <ReadStatus {...page} label="Articles" /> : <>
         {review && lens.full && at===head && <ReviewPage key={data.asOfStateSeq+":"+pages.cursor} ctx={ctx} rows={data.items}/>}
@@ -360,7 +369,7 @@ function Lenses({ p, reader }: { p: LivingWikiPostureProps; reader: Reader }) {
       {reader.open && <CharacterPicker reader={reader} scope={p} label="As Known By"
         selected={mode.startsWith("character:") ? mode.slice(10) : undefined} choose={id => choose("character:" + id)} />}
     </div>
-    <Library key={JSON.stringify([mode, p.focusId, p.subRoute])} p={p} reader={reader} mode={mode} />
+    <Library key={JSON.stringify([mode, p.focusId, p.subRoute, p.asOfTurnSeq])} p={p} reader={reader} mode={mode} />
   </section>;
 }
 export function LivingWikiPosture(p: LivingWikiPostureProps) {

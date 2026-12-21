@@ -31,6 +31,7 @@ const workerExports = `
   export * from "../../guidance";
   export * from "../../kernel/backups";
   export * from "../../kernel/update";
+  export { crystallizeCastOp } from "../routes/ingestion-epoch";
   export { fileRequestOp, mediaProviderOp, undoJobOp } from "../system";
 `;
 const STUDIO = "src/studio/index.html";

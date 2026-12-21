@@ -548,10 +548,10 @@ export const blueprints:Route[]=[
       asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq};
   }),
   route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),dryRun:opt(bool()),testPreview:opt(bool()),
-    audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id)}),async(c,{testPreview,...q})=>{
+    audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id),noteForNextTurn:opt(bool())}),async(c,{testPreview,noteForNextTurn=true,...q})=>{
     if (testPreview!=null && q.dryRun!=null && testPreview!==q.dryRun) invalid("Choose preview or apply.");
     const dryRun=testPreview ?? q.dryRun;
-    return invoke(c,{...q,dryRun,blueprintId:c.params.bpId,verb:c.params.verb},{approved:c.viewer.principalKind==="owner" &&
+    return invoke(c,{...q,dryRun,noteForNextTurn,blueprintId:c.params.bpId,verb:c.params.verb},{approved:c.viewer.principalKind==="owner" &&
       c.viewer.veilPolicy==="open" && dryRun===false && q.expectedHeadSeq!=null});
   },"blueprint"),
   ...forgeRoutes(world+"/workshop/blueprints"),...forgeRoutes(branch+"/workshop/blueprints"),

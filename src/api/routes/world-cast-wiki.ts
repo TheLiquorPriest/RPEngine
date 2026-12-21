@@ -1,4 +1,4 @@
-// API §§4–5, 12.3. Physical graph, cast memories, personal desks and the spoiler-safe companion view.
+// API §§4–5. Physical graph, cast memories and personal desks.
 import { bindHostSlotViewSpecs, computeWeatherPortalPermeability, readBlueprintComponents, readBlueprintMounts } from "../../blueprints";
 import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
@@ -8,7 +8,7 @@ import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
-import { effective, lineage, readCut, readState, storyRevisions, visibleTurn, type EntityState } from "../../kernel/cow/read";
+import { effective, lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, listPlaceSubtree, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
@@ -309,7 +309,7 @@ async function inspector(c:Context,q:Static<typeof seatRead>) {
     perceivedStance:beliefs?.items.filter(b=>b.claimFacet!=="custody").map(b=>({claimFacet:b.claimFacet,stance:b.stance,claimMd:b.claimMd})),
     facets:{"cast.dossier.tab":cast,"wiki.entity.infobox":wiki}};
 }
-async function namesOf(c:Context,h:Head,ids:string[]) {
+export async function namesOf(c:Context,h:Head,ids:string[]) {
   const {sql}=c;
   const names=new Map<string,string>();
   if (ids.length) for (const x of await sql`select entity_id,display_name from (${visibleEntities(c,h)}) names
@@ -548,23 +548,4 @@ export const graph: Route[] = [
       return await inspectEpistemicDivergence(c.sql,{ ...access(c),realityId:q.realityId,...q.receiptId ?
         { receiptId:q.receiptId } : { turnSeq:q.turnSeq!,beatIndex:q.beatIndex! } });
     }),
-  route("GET","/hud/state","hud",obj({ worldId: opt(id),branchId: opt(id) }),async (c,q) => {
-    const { sql,w,viewer } = c, h = await head(c,{}), seat = viewer.seatId ?? "";
-    const [[live],quests,bound,components] = await Promise.all([
-      sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
-      sql`select horizon_id,title from (${storyRevisions(sql,h.cut)}) t
-        where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids) order by horizon_id limit 50`,
-      bindHostSlotViewSpecs(sql,{worldId:w,branchId:c.b,realityId:h.r,entityId:seat,hostSlot:"play.pov.folio",
-        viewerMembrane:{veilState:"down",audiences:["pov_actor"],povEntityId:seat,visibleEntityIds:[seat]}}),
-      readBlueprintComponents(sql,{...ref(c),entityIds:[seat],asOfStateSeq:h.at,realityId:h.r}),
-    ]);
-    const folio=[...bound.map(({blueprintId,hostSlot,nodes})=>({blueprintId,viewSpec:{hostSlot,nodes}})),
-      ...components.flatMap(({blueprintId,data})=>{
-        const value=data as {public?:boolean;viewSpec?:{hostSlot:string;audience:string}};
-        return value?.public===true && value.viewSpec?.hostSlot==="play.pov.folio" && value.viewSpec.audience==="pov_actor" &&
-          !bound.some(v=>v.blueprintId===blueprintId) ? [{blueprintId,viewSpec:{hostSlot:value.viewSpec.hostSlot,audience:value.viewSpec.audience}}] : [];
-      })];
-    return { now:{ label:h.reality.label,clockEpochMs:h.clock }, headSeq: h.n, live: live ? wire(live) : null, quests: quests.map(wire), folio,
-      studioUrl: "#/w/"+w+"/b/"+(viewer.branchId ?? q.branchId ?? "main")+"/play" };
-  }),
 ];

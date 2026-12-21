@@ -1,9 +1,9 @@
 // API ch. 2 and CORE §§2.1, 3.2, 10.2. Bind short public branch names to the kernel's durable keys.
-import { arr, bool, int, num, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
-import { sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
+import { arr, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { postureModeSchema, sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
 import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
-import { headers } from "../../kernel/cow/read";
+import { headers, json } from "../../kernel/cow/read";
 import { createReality, updateReality, listRealitiesForSeat } from "../../kernel/realities";
 import { instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
 import { writeArticle } from "../../wiki/compiler/articles";
@@ -13,12 +13,16 @@ import { branch, branchKey, conflict, empty, head, id, invalid, key, label, miss
   seq, shortId, wire, world, write, type Context, type Route } from "../server/wire";
 import type { TransactionSql } from "postgres";
 
-const worldFields = { surfaceVoice: opt(worldSurfaceVoiceSchema), defaultSovereignty: opt(sovereigntyProfileSchema) };
+const worldFields = { surfaceVoice: opt(worldSurfaceVoiceSchema), defaultSovereignty: opt(sovereigntyProfileSchema),
+  defaultPostureMode: opt(postureModeSchema) };
 const forkAsk = obj({ parentBranchId: id, forkTurnSeq: opt(seq), label, openingId: opt(id), branchId: opt(id) });
 const rehearsal = obj({ forkTurnSeq: opt(seq), label: opt(label) });
 
 const openings = world + "/openings", opening = openings + "/:openingId";
-const modes = oneOf(["play","table","showrun","workshop"]);
+const modes = union([postureModeSchema,oneOf(["play","table","showrun","workshop"])]);
+const preset = { play:"solo_play", table:"vtt_table", showrun:"book_showrun", workshop:"world_forge" } as const;
+const openingFields = { initialPlaceId:opt(id),initialClockMs:opt(num()),sortOrder:opt(int()),
+  initialPovEntityIds:opt(arr(id)),initialCastPlacements:opt(arr(obj({entityId:id,pose:opt(map(unknown()))}))) };
 const discovery = union([label,obj({ title:label,text:str(),slug:opt(id) })]);
 const discoveries = obj({ layer1Truths:opt(arr(discovery)),layer4Horizons:opt(arr(discovery)) });
 const take = branch + "/rehearsals/:rehearsalId";
@@ -88,21 +92,29 @@ export const worlds: Route[] = [
     return rows.map(row => wire({ ...row, openings: row.openings ?? [] }));
   }),
   route("POST","/worlds","owner",obj({ title:opt(label),starterId:opt(id),...worldFields }),async (c,q) => {
+    const defaultPostureMode=q.defaultPostureMode ?? "solo_play";
     if (q.starterId) {
-      const starter=STARTER_WORLD_MANIFESTS.find(m=>m.starterId===q.starterId) ?? invalid();
-      const created=await instantiateStarterWorld(c.sql,{ ...q,starterId:q.starterId,worldId:c.w,
-        rphSessionId:c.session!,signal:c.signal,availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS,
-        customStarter:q.defaultSovereignty ? {...starter,defaultSovereignty:q.defaultSovereignty} : undefined });
-      return header(created);
+      const starterId=q.starterId,starter=STARTER_WORLD_MANIFESTS.find(m=>m.starterId===starterId) ?? invalid();
+      return c.sql.begin(async tx=>{
+        const created=await instantiateStarterWorld(tx,{ ...q,starterId,worldId:c.w,
+          rphSessionId:c.session!,signal:c.signal,availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS,
+          customStarter:q.defaultSovereignty ? {...starter,defaultSovereignty:q.defaultSovereignty} : undefined });
+        if (defaultPostureMode!=="solo_play") await tx`update rpe_v5.rpe_world
+          set default_posture_mode=${defaultPostureMode} where world_id=${c.w}`;
+        if (defaultPostureMode==="book_showrun") await tx`update rpe_v5.rpe_branch set story_source_mode='replies'
+          where world_id=${c.w} and branch_id=${created.branchId}`;
+        return { ...header(created),defaultPostureMode };
+      });
     }
     const main = await createWorld(c.sql,{ ...q,title:q.title ?? invalid(),...ref(c),rphSessionId:c.session! });
-    return { ...header(main),title:q.title,realityId:main.activeRealityId,surfaceVoice:q.surfaceVoice ?? "parchment" };
+    return { ...header(main),title:q.title,realityId:main.activeRealityId,surfaceVoice:q.surfaceVoice ?? "parchment",defaultPostureMode };
   },"terminal"),
   route("GET", world, "owner", empty, async ({ sql, w }) => wire(one(await sql`select * from rpe_v5.rpe_world where world_id=${w} limit 1`))),
   route("PATCH", world, "owner", obj({ title: opt(label), archived: opt(bool()), ...worldFields }), async ({ sql, w }, q) => {
     if (!Object.keys(q).length) invalid();
     return wire(one(await sql`update rpe_v5.rpe_world set title=coalesce(${q.title ?? null},title),
       archived=coalesce(${q.archived ?? null},archived), surface_voice=coalesce(${q.surfaceVoice ?? null},surface_voice),
+      default_posture_mode=coalesce(${q.defaultPostureMode ?? null},default_posture_mode),
       default_sovereignty=coalesce(${q.defaultSovereignty ? sql.json(q.defaultSovereignty) : null},default_sovereignty),
       updated_at=${Date.now()},canon_rev=canon_rev+1 where world_id=${w} returning *`));
   }, "main"),
@@ -126,15 +138,18 @@ export const worlds: Route[] = [
   }),
   route("GET", world + "/openings", "owner", empty, async ({ sql, w }) =>
     (await sql`select * from rpe_v5.rpe_world_opening where world_id=${w} order by sort_order,opening_id limit 200`).map(wire)),
-  route("POST",openings,"owner",obj({ openingId:opt(id),label,modePreset:modes,proseTemplate:str(),initialPlaceId:opt(id),
-    initialClockMs:opt(num()),sortOrder:opt(int()) }),async ({sql,w},q) => await createOpening(sql,{ ...q,worldId:w,openingId:q.openingId ?? key() }),"main"),
+  route("POST",openings,"owner",obj({ openingId:opt(id),label,modePreset:modes,proseTemplate:str(),...openingFields }),
+    async ({sql,w},q) => await createOpening(sql,{ ...q,worldId:w,openingId:q.openingId ?? key() }),"main"),
   route("GET",opening,"owner",empty,async ({sql,w,params:p}) => wire(one(await sql`select * from rpe_v5.rpe_world_opening
     where world_id=${w} and opening_id=${p.openingId} limit 1`))),
-  route("PATCH",opening,"owner",obj({ label:opt(label),modePreset:opt(modes),proseTemplate:opt(str()),initialPlaceId:opt(id),
-    initialClockMs:opt(num()),sortOrder:opt(int()) }),async ({sql,w,params:p},q) => {
+  route("PATCH",opening,"owner",obj({ label:opt(label),modePreset:opt(modes),proseTemplate:opt(str()),...openingFields }),
+    async ({sql,w,params:p},q) => {
     if (!Object.keys(q).length) invalid();
+    const mode=q.modePreset && q.modePreset in preset ? preset[q.modePreset as keyof typeof preset] : q.modePreset;
     return wire(one(await sql`update rpe_v5.rpe_world_opening set label=coalesce(${q.label ?? null},label),
-      mode_preset=coalesce(${q.modePreset ?? null},mode_preset),prose_template=coalesce(${q.proseTemplate ?? null},prose_template),
+      mode_preset=coalesce(${mode ?? null},mode_preset),prose_template=coalesce(${q.proseTemplate ?? null},prose_template),
+      initial_pov_entity_ids=coalesce(${q.initialPovEntityIds ?? null}::text[],initial_pov_entity_ids),
+      initial_cast_placements=coalesce(${q.initialCastPlacements ? json(sql,q.initialCastPlacements) : null},initial_cast_placements),
       initial_place_id=coalesce(${q.initialPlaceId ?? null},initial_place_id),initial_clock_ms=coalesce(${q.initialClockMs ?? null},initial_clock_ms),
       sort_order=coalesce(${q.sortOrder ?? null},sort_order) where world_id=${w} and opening_id=${p.openingId} returning *`));
   },"main"),

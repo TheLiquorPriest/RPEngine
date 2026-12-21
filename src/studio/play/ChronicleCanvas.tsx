@@ -1,17 +1,85 @@
 // UX §§2.2, 3.5, 5.1–5.2 and CORE §6.2. A variable-height window over ordered story turns.
 // Each reflow preserves the viewed turn and pixel offset, including when older pages arrive.
 import { plainProse, thoughtRuns } from "./thought";
+import { compileLinearRegex, initLinearRegexWasm, replaceLinearRegex } from "rp-harness/helpers";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
 import { PALETTES, resolveDialogueStyle, type Voice, type Mode } from "../tokens";
 import { words } from "../workshop/http";
 import { Plate, Illustration } from "./Media";
 import { Heights, locate, saveAnchor, type Anchor } from "./window";
 import type { Reading } from "./ReadingComfort";
-import type { Beat, LiveStory, PlayClient, PlayPostureProps, Turn } from "./client";
+import type { Beat, LiveStory, PlayClient, PlayPostureProps, Speaker, Turn } from "./client";
 import { TurnActions, type ActionHost } from "./TurnActions";
 
+export interface DisplayStyle {
+  pattern:string; flags:string; replacementTemplate:string; placement:string[]; enabled:boolean;
+  minDepth?:number|null; maxDepth?:number|null; trimStrings?:string[]; maxOutputBytes?:number;
+  engineStatus?:string;
+}
+
+export async function compileDisplayStyles(rows:DisplayStyle[]) {
+  const active=rows.filter(r=>r.enabled && (!r.engineStatus || r.engineStatus==="active_re2") &&
+    r.placement.some(p=>p==="prose" || p==="assistant_output"));
+  if (!active.length) return [];
+  await initLinearRegexWasm();
+  return active.map(rule=>{
+    const result=compileLinearRegex(rule.pattern,rule.flags,rule.replacementTemplate);
+    if (!result.ok) throw Error(result.message);
+    return {...rule,compiled:result.compiled};
+  });
+}
+type Rules=Awaited<ReturnType<typeof compileDisplayStyles>>;
+
+// CORE §6.2 and UX §7.2. Source offsets always refer to the untouched literal.
+// Resolve structural markers and attribution before styling visible text, with
+// one cumulative expansion budget across the entire beat and all its rules.
+function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) {
+  const text=beat.proseLiteral,speakers=beat.speakerSpans ?? [];
+  let index=0;
+  const runs=thoughtRuns(text).map(({start,end,thought})=>{
+    let cursor=start;
+    if (start>0) while (cursor<end && text[cursor]==="\n") cursor++;
+    if (end<text.length) while (end>cursor && text[end-1]==="\n") end--;
+    const pieces:{raw:string;styled?:string;speaker?:Speaker}[]=[];
+    while (index<speakers.length && speakers[index].start<end) {
+      const speaker=speakers[index],left=Math.max(cursor,speaker.start),right=Math.min(end,speaker.end);
+      if (right>left) {
+        if (left>cursor) pieces.push({raw:text.slice(cursor,left)});
+        pieces.push({raw:text.slice(left,right),speaker});
+        cursor=right;
+      }
+      if (speaker.end>end) break;
+      index++;
+    }
+    if (cursor<end) pieces.push({raw:text.slice(cursor,end)});
+    return {start,thought,pieces};
+  });
+  const active=rules?.filter(rule=>(rule.placement.includes("prose") || live && rule.placement.includes("assistant_output")) &&
+    depth>=(rule.minDepth ?? 0) && depth<=(rule.maxDepth ?? Infinity));
+  if (!active?.length) return {runs,capped:false};
+  const cap=Math.min(4*new TextEncoder().encode(text).byteLength+65_536,1_048_576);
+  let used=0;
+  for (const rule of active) {
+    let finished=false;
+    for (const {pieces} of runs) for (const piece of pieces) {
+      let output=piece.styled ?? piece.raw;
+      if (!finished) {
+        const result=replaceLinearRegex(output,rule.compiled,rule.replacementTemplate,
+          {maxOutputBytes:Math.min(cap,rule.maxOutputBytes ?? cap),cumulativeOutputBytes:used});
+        if (result.truncatedByCap) return {runs,capped:true};
+        used+=result.outputBytes;
+        output=result.output;
+        finished=result.matchCount>0 && !rule.compiled.global;
+      }
+      for (const part of rule.trimStrings ?? []) output=output.replaceAll(part,"");
+      piece.styled=output;
+    }
+  }
+  return {runs,capped:false};
+}
+
 interface CanvasProps {
+  rules?: Rules;
   turns: readonly Turn[];
   target?: Anchor;
   position: { current: Anchor | undefined };
@@ -27,43 +95,37 @@ interface CanvasProps {
   onOpenStage: PlayPostureProps["onOpenStage"];
   actors?: ReadonlyMap<string, { canonicalName: string; speakerColor?: string; portraitSha256?: string }>;
 }
-type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors"> & { client: PlayClient };
+type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors" | "rules"> & { client: PlayClient };
 
-function Prose({ beat, style }: { beat: Beat; style: Style }) {
+function Prose({ beat, style, depth=0, live=false }: { beat: Beat; style: Style; depth?:number; live?:boolean }) {
   const { reading, voice, mode, client } = style;
-  const text = beat.proseLiteral;
-  function spanRange(from: number, to: number) {
-    if (from>0) while (from<to && text[from]==="\n") from++;
-    if (to<text.length) while (to>from && text[to-1]==="\n") to--;
-    if (to===from) return null;
-    const spans: ComponentChildren[] = [];
-    let cursor = from;
-    for (const span of beat.speakerSpans ?? []) {
-      const start = Math.max(from, span.start), end = Math.min(to, span.end);
-      if (start < cursor || end <= start || end > text.length) continue;
-      const actor = style.actors?.get(span.speakerEntityId);
-      const name = words(span.speakerName ?? actor?.canonicalName ?? "", "");
-      const portrait = span.portraitSha256 ?? actor?.portraitSha256;
-      const hex = span.speakerColor ?? actor?.speakerColor ?? "";
-      const palette = PALETTES[voice][mode];
-      const color = /^#[a-f\d]{6}$/i.test(hex) ? hex : palette["--fg-primary"];
-      const ink = resolveDialogueStyle(color, palette["--bg-canvas"], reading.ink);
-      spans.push(text.slice(cursor, start), <span class="play-quote" style={ink}>
-        {reading.portraits && portrait && <Illustration client={client} hash={portrait} portrait alt={name} />}
-        {reading.ink === "subtle" && name && <span class="play-speaker">{name} </span>}
-        {text.slice(start, end)}
-      </span>);
-      cursor = end;
-    }
-    spans.push(text.slice(cursor, to));
-    return <p class="play-prose" data-letter={reading.presentation.parchment && beat.title === "Letter"}>
-      {reading.presentation.redactions ? spans.map(s => typeof s === "string"
-        ? s.split(/(\[redacted\])/gi).map(t => /^\[redacted\]$/i.test(t) ? <span class="play-redacted">{t}</span> : t) : s) : spans}
-    </p>;
+  const {runs,capped}=useMemo(()=>displayBeat(beat,style.rules,depth,live),
+    [beat.proseLiteral,beat.speakerSpans,style.rules,depth,live]);
+  function piece({raw,styled,speaker}:typeof runs[number]["pieces"][number]) {
+    const text=capped ? raw : styled ?? raw;
+    if (!speaker) return reading.presentation.redactions ?
+      text.split(/(\[redacted\])/gi).map(t=>/^\[redacted\]$/i.test(t) ? <span class="play-redacted">{t}</span> : t) : text;
+    const actor = style.actors?.get(speaker.speakerEntityId);
+    const name = words(speaker.speakerName ?? actor?.canonicalName ?? "", "");
+    const portrait = speaker.portraitSha256 ?? actor?.portraitSha256;
+    const hex = speaker.speakerColor ?? actor?.speakerColor ?? "";
+    const palette = PALETTES[voice][mode];
+    const color = /^#[a-f\d]{6}$/i.test(hex) ? hex : palette["--fg-primary"];
+    const ink = resolveDialogueStyle(color, palette["--bg-canvas"], reading.ink);
+    return <span class="play-quote" style={ink}>
+      {reading.portraits && portrait && <Illustration client={client} hash={portrait} portrait alt={name} />}
+      {reading.ink === "subtle" && name && <span class="play-speaker">{name} </span>}
+      {text}
+    </span>;
   }
-  return <>{thoughtRuns(text).map(({ start, end, thought }) => thought ?
-    <blockquote class="play-thought" aria-label="Inner thought" key={start}>{spanRange(start,end)}</blockquote> :
-    spanRange(start,end))}</>;
+  return <>{capped && <small class="pill" data-tone="warn">Display Style too long · Showing original</small>}
+    {runs.map(({start,thought,pieces})=>{
+      if (!pieces.length) return null;
+      const paragraph=<p class="play-prose" data-letter={reading.presentation.parchment && beat.title==="Letter"}>
+        {pieces.map(piece)}
+      </p>;
+      return thought ? <blockquote class="play-thought" aria-label="Inner thought" key={start}>{paragraph}</blockquote> : paragraph;
+    })}</>;
 }
 
 function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; style: Style }) {
@@ -122,7 +184,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
       }}>
         {host.open && beat.retconContinuityBadge && turn.turnSeq < beat.retconContinuityBadge.effectiveTurnSeq &&
           <small class="play-continuity">Continuity note · Turn #{beat.retconContinuityBadge.effectiveTurnSeq}</small>}
-        <Prose beat={beat} style={style} />
+        <Prose beat={beat} style={style} depth={Math.max(0,host.latest-seq)} />
       </div>
       {pill === i && <div class="play-beat-menu row">
         {host.open && <>
@@ -147,7 +209,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
 function Draft({ live, style }: { live: LiveStory; style: Style }) {
   const parts = [...(live.parts ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
   return <div class="play-draft" aria-label="Reply in progress">
-    {parts.map(part => <Prose key={part.partName} style={style}
+    {parts.map(part => <Prose key={part.partName} style={style} live
       beat={{ beatIndex: part.orderIndex, proseLiteral: part.prose, speakerSpans: part.speakerSpans }} />)}
     {live.thinking && <details><summary>Thinking…</summary><p>{live.thinking}</p></details>}
   </div>;
@@ -156,7 +218,7 @@ function Draft({ live, style }: { live: LiveStory; style: Style }) {
 export function ChronicleCanvas(canvas: CanvasProps) {
   const { turns, position, target, storageKey, host, live, earlier, later } = canvas;
   const container = useRef<HTMLDivElement>(null);
-  const style = { reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
+  const style = { rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
   const heights = useMemo(() => new Heights(turns.length), [turns]);
   const pending = useRef<Anchor | undefined>(undefined);
   const [range, setRange] = useState<{ first: number; count: number; heights: Heights }>();

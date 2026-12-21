@@ -46,6 +46,11 @@ function excavate(chunk:Chunk,extra:Extraction) {
   if (d.stats) mechanics(d.stats);
   for (const stat of extra.stats ?? []) mechanics(stat);
   for (const f of d.fields ?? []) add("field",f);
+  if (d.guidance) {
+    for (const page of d.guidance) add("guidance",page);
+    for (const opening of d.openings) add("opening",opening);
+    return out;
+  }
   if (d.article) add("wiki",d.article);
   if (d.name) {
     const id=person(d.name,d.actorId,{aliases:aliases(d.card?.aliases ?? d.aliases),
@@ -165,7 +170,7 @@ function excavate(chunk:Chunk,extra:Extraction) {
 export class Excavation {
   static async batch(jobId:string,rows:Chunk[],signal:AbortSignal,model?:ModelExtractor) {
     return await batch(rows,signal,async (chunk,s)=>{
-      const extra=model ? await model.excavate(chunk,jobId+":chunk:"+chunk.ordinal,s) : {};
+      const extra=model && !chunk.converted.guidance ? await model.excavate(chunk,jobId+":chunk:"+chunk.ordinal,s) : {};
       return excavate(chunk,extra);
     });
   }

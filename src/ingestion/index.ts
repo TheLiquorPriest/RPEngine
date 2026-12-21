@@ -68,7 +68,7 @@ export class IngestionJobs {
       await tx`INSERT INTO rpe_v5.rpe_ingestion_job(job_id,world_id,branch_id,reality_id,base_seq,status,stage,
         preflight,spend_cap_usd,created_at,updated_at) VALUES(${jobId},${scope.worldId},${scope.branchId},
         ${cut.realityId},${cut.seq},'preflight',1,'{}',${cap ?? null},${now},${now})`;
-      let chunkCount=0,tokenCount=0;
+      let chunkCount=0,tokenCount=0,modelChunks=0,modelTokens=0;
       const detected=new Set<string>(),artifacts=new Set<string>(),seen=new Set<string>();
       let page:Chunk[]=[],bytes=0;
       async function flush() {
@@ -97,8 +97,11 @@ export class IngestionJobs {
           if (d.secret || d.card?.greetings?.some((g:Row)=>g.secret)) artifacts.add("secret");
           if (d.outlets?.length || d.article) artifacts.add("promptSlot");
           if (d.fields?.length) artifacts.add("fields");
-          if (d.card?.greetings?.length) artifacts.add("openings");
-          tokenCount+=tokens(Buffer.byteLength(c.passage));
+          if (d.card?.greetings?.length || d.openings?.length) artifacts.add("openings");
+          for (const page of d.guidance ?? []) artifacts.add(page.relPath);
+          const cost=tokens(Buffer.byteLength(c.passage));
+          tokenCount+=cost;
+          if (!d.guidance) { modelChunks++; modelTokens+=cost; }
           bytes+=Buffer.byteLength(JSON.stringify(c));
           page.push(c);
           if (page.length>=64 || bytes>=2*1024*1024) await flush();
@@ -106,7 +109,7 @@ export class IngestionJobs {
       }
       await flush();
       const preflight={chunkCount,detectedPrincipals:detected.size,tokenCount,
-        ...ModelExtractor.estimate(useDeterministicOnly ? undefined:this.model,chunkCount,detected.size,tokenCount),
+        ...ModelExtractor.estimate(useDeterministicOnly || !modelChunks ? undefined:this.model,modelChunks,detected.size,modelTokens),
         detectedArtifacts:[...artifacts],spendCapUsd:cap ?? null,useDeterministicOnly};
       const [row]=await tx`UPDATE rpe_v5.rpe_ingestion_job SET preflight=${json(tx,preflight)}
         WHERE job_id=${jobId} RETURNING *`;

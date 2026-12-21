@@ -6,26 +6,32 @@ import { Dialog, type Receipt } from "../components";
 import { useMode } from "../tokens";
 import { explain, StudioError, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead, useRevision } from "../workshop/state";
-import { ChronicleCanvas } from "./ChronicleCanvas";
+import { ChronicleCanvas, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
 import { FiveChannelComposer } from "./FiveChannelComposer";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, type ActionHost } from "./TurnActions";
 import { createHttpPlayClient, encode, route, type PlayPostureProps, type Recovery, type TurnInput } from "./client";
 import { ChangesTray, SceneBrief, SceneStrip, TableChip, type Round } from "./SceneTools";
-import { restoreAnchor, saveAnchor, useChronicle } from "./window";
+import { restoreAnchor, saveAnchor, useChronicle, type Anchor } from "./window";
 
-export function PlayPosture(props: PlayPostureProps) {
+interface ReaderProps extends PlayPostureProps {
+  postureMode?: PlayPostureProps["defaultPostureMode"];
+  asOfTurnSeq?: number;
+  jumpFrom?: Anchor;
+}
+
+export function PlayPosture(props: ReaderProps) {
   const { worldId, branchId, seatId, principalKind } = props;
   const veilOpen = principalKind === "owner" && props.veilOpen;
-  const key = JSON.stringify(["play", worldId, branchId, principalKind, seatId, veilOpen]);
+  const key = JSON.stringify(["play", worldId, branchId, principalKind, seatId, veilOpen, ...props.asOfTurnSeq == null ? [] : [props.asOfTurnSeq]]);
   const version = useRevision(props.client);
   const povVersion = useRevision(props.povClient);
   return <Reader key={key + version + "/" + povVersion} {...props} veilOpen={veilOpen} storageKey={key} />;
 }
 
 interface Actor { entityId: string; canonicalName: string; speakerColor?: string; portraitSha256?: string }
-function Reader(props: PlayPostureProps & { storageKey: string }) {
+function Reader(props: ReaderProps & { storageKey: string }) {
   const { worldId, branchId, seatId, principalKind, veilOpen, storageKey, active = true, live } = props;
   const owner = principalKind === "owner";
   const client = useMemo(() => props.client ?? createHttpPlayClient(props), [props.client]);
@@ -33,7 +39,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   const pov = useMemo(() => props.povClient ?? (veilOpen && seatId && !props.client ?
     createHttpPlayClient({ ...props, veilOpen: false }) : client), [client, props.povClient]);
   const jump=props.jumpTurnSeq ?? Number(new URLSearchParams(location.hash.split("?")[1]).get("turn"));
-  const original=useMemo(()=>restoreAnchor(storageKey),[storageKey]);
+  const original=useMemo(()=>props.jumpFrom ?? restoreAnchor(storageKey),[storageKey,props.jumpFrom]);
   const anchor=jump>0 ? {seq:jump,offset:0} : original;
   const [back,remember]=useState(()=>{
     const prior=original && original.seq!==jump ? original : restoreAnchor(storageKey+":prior");
@@ -47,8 +53,9 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   const [folio, open] = useState(false);
   const [brief,briefing]=useState(false);
   const [focalizer,focus]=useState("");
-  const book=props.defaultPostureMode==="book_showrun" && !seatId;
-  const vtt=props.defaultPostureMode==="vtt_table";
+  const posture=props.postureMode ?? props.defaultPostureMode;
+  const book=posture==="book_showrun" && !seatId;
+  const vtt=props.asOfTurnSeq==null && (posture==="vtt_table" || !posture && principalKind==="seat_player");
   const table=useRead(async signal=>active && vtt ? client.get<Round>("/table-turn",signal) : undefined,[client,head,active,vtt]);
   const stageMove=!!table.data && table.data.mode!=="free_form";
   const order=table.data?.turnOrderSeatIds;
@@ -71,6 +78,21 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   }, [client, active]);
   const values = useMemo(() => ({ ...settings.data, ...overrides }), [settings.data, overrides]);
   const reading = useMemo(() => readComfort(values), [values]);
+  const styles=useRead(async signal=>{
+    if (!active || !settings.data || !reading.displayStyles || !page) return;
+    const rules:DisplayStyle[]=[];
+    const query=new URLSearchParams({enabled:"true",limit:"100"});
+    if (props.asOfTurnSeq!=null) query.set("asOfTurnSeq",String(props.asOfTurnSeq));
+    else query.set("asOfStateSeq",String(head));
+    for (;;) {
+      const result=await client.get<KeysetPageReply<DisplayStyle>>("/display-styles?"+query,signal);
+      rules.push(...result.items);
+      if (!result.nextCursor) break;
+      signal.throwIfAborted();
+      query.set("cursor",result.nextCursor);
+    }
+    return compileDisplayStyles(rules);
+  },[client,active,!!settings.data,reading.displayStyles,!!page,head,props.asOfTurnSeq]);
   const snippets = values["ui.composerSnippets"];
   const system = useMode();
   const mode = reading.mode === "world" ? props.mode ?? "light" : reading.mode === "system" ? system : reading.mode;
@@ -146,7 +168,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
     fault,
   };
   async function save(values: Settings) {
-    await client.settings.write("/settings/values", { scope: "global", values }, undefined, "PUT");
+    if (owner) await client.settings.write("/settings/values", { scope: "global", values }, undefined, "PUT");
     override(old => ({ ...old, ...values }));
   }
   async function send(input: TurnInput) {
@@ -221,6 +243,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
         {stageMove && !seatId && <span>Choose a seat to stage a move.</span>}
         {waiting && seatId && <span>Waiting for the active seat.</span>}
         {table.error && <ReadStatus label="Table turn" {...table}/>}
+        {styles.error && <ReadStatus label="Display Styles" {...styles}/>}
 
         {status && <span role="status" class="pill">{status}</span>}
         {faulted && <div class="row" data-tone="warn">
@@ -242,12 +265,12 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
         {owner && recovery && <RecoveryCard key={recovery.artifactId} fault={recovery} client={client}
           recovered={() => { resolve(recovery.artifactId); pause(undefined); void shelf.load("latest"); }} />}
       </div>
-      {page ? <ChronicleCanvas {...{ host, voice, mode, reading, position, storageKey }} turns={page.items} target={shelf.target}
+      {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, storageKey }} turns={page.items} target={shelf.target}
         live={live && { ...live, parts, thinking: veilOpen ? live.thinking : undefined }} actors={actors.data}
         earlier={shelf.older} later={shelf.newer} load={edge => { if (!shelf.failure) void shelf.load(edge); }}
         onOpenStage={props.onOpenStage} /> : !shelf.failure && <div class="play-loading"><ReadStatus label="Chronicle" refresh={refresh} /></div>}
       {brief && active && veilOpen && <SceneBrief {...{client,head}} scene={page?.scene} changed={refresh} close={()=>briefing(false)}/>}
-      <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
+      {props.asOfTurnSeq==null && <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
         {vtt && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
           people={props.personas ?? []} refresh={table.refresh}/>}
         <ChangesTray {...{client,head}} changed={refresh}/>
@@ -256,7 +279,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
         seatId={seatId} disabled={!page || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
         canWhisper={!!props.onWhisper} canRoll={veilOpen}
         snippets={Array.isArray(snippets) ? snippets.filter((s): s is Snippet => typeof s?.id === "string" &&
-          typeof s.label === "string" && typeof s.text === "string") : []} />
+          typeof s.label === "string" && typeof s.text === "string") : []} />}
       {comfort && !settings.data && <Dialog title="Reading Comfort" close={() => adjust(false)}>
         <ReadStatus label="Reading settings" {...settings} />
       </Dialog>}

@@ -12,6 +12,7 @@ export interface Reading {
   measure: number;
   ink: Ink;
   portraits: boolean;
+  displayStyles: boolean;
   mode: Mode | "world" | "system";
   presentation: { parchment: boolean; redactions: boolean };
 }
@@ -19,7 +20,7 @@ export interface Snippet { id: string; label: string; text: string }
 export type Settings = Record<string, unknown>;
 export const initialReading: Reading = {
   font: "editorial", size: 16, leading: 1.65, measure: 66, ink: "subtle", mode: "world",
-  portraits: true, presentation: { parchment: true, redactions: true },
+  portraits: true, displayStyles: true, presentation: { parchment: true, redactions: true },
 };
 
 // Keep the comfortable slider range while preserving wider values saved in System.
@@ -44,6 +45,8 @@ export function readComfort(values: Settings): Reading {
   reading.mode = pick("mode", ["world", "light", "dark", "system"], reading.mode);
   const portraits = values["ui.reading.portraits"];
   if (typeof portraits === "boolean") reading.portraits = portraits;
+  const styles = values["ui.reading.displayStyles"];
+  if (typeof styles === "boolean") reading.displayStyles = styles;
   const rules = values["ui.presentationRules"] as Partial<Reading["presentation"]> | undefined;
   if (typeof rules?.parchment === "boolean" && typeof rules.redactions === "boolean")
     reading.presentation = { parchment: rules.parchment, redactions: rules.redactions };
@@ -82,6 +85,8 @@ export function ReadingComfort({ reading, save, close }: {
       </select></label>
       <label class="row"><input type="checkbox" checked={draft.portraits}
         onChange={e => change("portraits", e.currentTarget.checked)} />Speaker portraits</label>
+      <label class="row"><input type="checkbox" checked={draft.displayStyles}
+        onChange={e => change("displayStyles", e.currentTarget.checked)} />Display Styles</label>
       <details><summary>Safe Presentation Rules</summary>
         <p>Read-only effects. Your original prose stays intact.</p>
         {(["parchment", "redactions"] as const).map(key => <label class="row" key={key}>

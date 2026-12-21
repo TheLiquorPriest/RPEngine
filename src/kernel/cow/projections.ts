@@ -234,6 +234,7 @@ export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: 
 export interface IngestionDelta {
   jobId:string;
   openings:string[];
+  guidanceIds?:string[];
   articles:{slug:string;previousRev:number|null}[];
   collections:{collectionId:string;existed:boolean}[];
   mindActorIds:string[];
@@ -249,6 +250,8 @@ async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptI
   if (!job || c.disposition!=="live") throw new Error("No reversible ingestion job");
   const scope=tx`world_id=${w} and branch_id=${b}`;
   const slugs=d.articles.map(a=>a.slug);
+  if (d.guidanceIds?.length) await tx`delete from rpe_v5.rpe_guidance_artifact where ${scope}
+    and layer='branch' and state_seq=${turn} and artifact_id=any(${d.guidanceIds}::uuid[])`;
   await tx`delete from rpe_v5.rpe_world_opening where world_id=${w} and opening_id=any(${d.openings}::text[])`;
   await tx`delete from rpe_v5.rpe_wiki_backlink where ${scope} and state_seq>${job.base_seq} and from_slug=any(${slugs}::text[])`;
   await tx`delete from rpe_v5.rpe_search_chunk where ${scope} and state_seq>${job.base_seq}

@@ -27,6 +27,7 @@ export interface CascadeOptions extends BlueprintWrite {
 export const sandboxTrial = Symbol("sandboxTrial");
 export interface BlueprintInvocation extends CascadeOptions {
   [sandboxTrial]?: true;
+  noteForNextTurn?: boolean;
   blueprintId: string;
   verb: string;
   args: unknown;
@@ -231,6 +232,15 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
       after.blueprintCalls = calls;
       return {before,after,targetEntityIds:[...touched],clockMs,wordedSummary:wordedPreview || calls[0].hookOrVerb};
     },journal?.receiptId);
+  // Only a settled mutation has a receipt. Keep the note in the same savepoint.
+  if (result.receiptId && "verb" in q && q.noteForNextTurn) {
+    const [staged]=await tx`insert into rpe_v5.rpe_branch_staged_adjustment
+      (adjustment_id,world_id,branch_id,state_seq,receipt_id,worded_summary,include_in_next_turn,created_at)
+      select receipt_id,world_id,branch_id,state_seq,receipt_id,worded_summary,true,created_at
+      from rpe_v5.rpe_kernel_receipt where receipt_id=${result.receiptId} and world_id=${c.worldId} and branch_id=${c.branchId}
+      returning adjustment_id`;
+    if (!staged) throw new Error("Could not stage the change for the next turn.");
+  }
   if (dryRun) await tx.rollback();
   return result;
 }

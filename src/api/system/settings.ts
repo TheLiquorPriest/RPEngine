@@ -36,6 +36,7 @@ const registry = [
   setting("ui.reading.ink","Dialogue ink","subtle",oneOf(["off","subtle","vivid"])),
   setting("ui.reading.mode","Reading mode","world",oneOf(["world","light","dark","system"])),
   setting("ui.reading.portraits","Show portraits",true,bool()),
+  setting("ui.reading.displayStyles","Display Styles",true,bool()),
   setting("ui.reading.dialogueIntensity","Dialogue color strength",1,num({minimum:0,maximum:1})),
   setting("ui.reading.theme","Reading theme","system",oneOf(["light","dark","system"])),
   setting("ui.reading.speakerColors","Speaker colors",true,bool()),

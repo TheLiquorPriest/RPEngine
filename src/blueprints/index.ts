@@ -120,7 +120,7 @@ export const mountBlueprintOp = operation("blueprint.mount",worker,
 export const configureBlueprintOp = operation("blueprint.configure",actor,
   obj({...write,blueprintId:id,config}),configureBlueprint);
 export const invokeBlueprintVerbOp = operation("blueprint.verb",worker,
-  obj({...options,...verb,...approval,audience:BlueprintAudienceSchema}),invokeBlueprintVerb);
+  obj({...options,...verb,...approval,audience:BlueprintAudienceSchema,noteForNextTurn:opt(bool())}),invokeBlueprintVerb);
 const hooks = obj({...options,events:arr(BlueprintEventSchema)});
 export const blueprintHooksOp = operation("blueprint.hooks",worker,hooks,runBlueprintHooks);
 export const blueprintGuardOp = operation("blueprint.guard",actor,hooks,runBlueprintHooks);

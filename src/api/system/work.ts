@@ -7,8 +7,8 @@ import type { Sql } from "postgres";
 import { lockBranch, undoKernelReceipt } from "../../kernel/cow/write";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { defineAsyncOp } from "../../supervisor";
-import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, slice, wire,
-  type Context, type Route } from "../server/wire";
+import { branchKey, conflict, denied, empty, id, invalid, key, label, missing, one, page, seq, shortId, slice, wire,
+  type Context, type Route, type Viewer } from "../server/wire";
 import { assistantBinding, assistantSeat } from "../acp/live";
 import { opsRoute } from "./schema";
 import { readScopedFile } from "./files";
@@ -17,7 +17,8 @@ const scope = oneOf(["story","general"]);
 const context = {worldId:opt(id),branchId:opt(id)};
 const pinnedContext = arr(union([label,map(unknown())]));
 const base = "/assistant/threads",thread = base+"/:threadId";
-const threadAsk = obj({scope,...context,title:opt(label),pinnedContext:opt(pinnedContext)});
+const threadScope = {...context,scope:opt(scope),seatId:opt(id),viewerSeatId:opt(id),spoilerScope:opt(str())};
+const threadAsk = obj({...threadScope,scope,title:opt(label),pinnedContext:opt(pinnedContext)});
 const list = {cursor:page.cursor,limit:page.limit};
 async function address(c:Context,q:{worldId?:string;branchId?:string;scope?:string}) {
   if (q.scope==="general") {
@@ -37,44 +38,62 @@ function after(cursor?:string) {
 function threadInfo(row:Record<string,unknown>) {
   return {...wire(row),sessionId:row.thread_id};
 }
+function ownedThread({sql,viewer}:Context,q:Static<typeof threadFilter>) {
+  const {principalKind,seatId,veilPolicy}=viewer;
+  if (q.branchId && !q.worldId) invalid();
+  return sql`principal_kind=${principalKind} and spoiler_scope=${veilPolicy}
+    and ${seatId ? sql`seat_id=${seatId}` : sql`seat_id is null`}
+    ${q.scope ? sql`and scope=${q.scope}` : sql``}
+    ${q.worldId ? sql`and world_id=${q.worldId}` : sql``}
+    ${q.branchId ? sql`and branch_id=${branchKey(q.worldId!,q.branchId)}` : sql``}`;
+}
+const threadFilter=obj(threadScope);
+function visibleThread(c:Context,rows:Record<string,unknown>[]) {
+  // A player cannot distinguish a missing thread from another seat's thread.
+  if (!rows.length && c.viewer.principalKind==="seat_player") denied();
+  return one(rows);
+}
 const threads:Route[] = [
-  opsRoute("GET",base,obj({...list,...context,scope:opt(scope)}),async ({sql},q)=>{
+  opsRoute("GET",base,obj({...list,...threadScope}),async (c,q)=>{
+    const {sql}=c;
     const [at,last] = after(q.cursor),limit = q.limit ?? 50;
-    if (q.branchId && !q.worldId) invalid();
     const rows = await sql`select * from rpe_v5.rpe_system_assistant_thread where (updated_at,thread_id)<(${at},${last})
-      ${q.scope ? sql`and scope=${q.scope}` : sql``}
-      ${q.worldId ? sql`and world_id=${q.worldId}` : sql``}
-      ${q.branchId ? sql`and branch_id=${branchKey(q.worldId!,q.branchId)}` : sql``}
+      and ${ownedThread(c,q)}
       order by updated_at desc,thread_id desc limit ${limit+1}`;
     return slice(rows.map(r=>wire({...r,session_id:r.thread_id})),limit,r=>r.updatedAt+":"+r.sessionId,0,"r1");
   }),
   opsRoute("POST",base,threadAsk,async (c,q)=>{
     const location = await address(c,q),catalog = c.owner!.daemon.catalog;
+    const {seatId,principalKind,veilPolicy:spoilerScope}=c.viewer;
     const session = await catalog.createSession({kind:"assistant",title:q.title ?? "Assistant",
-      scope:{...location,scope:q.scope}});
+      scope:{...location,scope:q.scope,principalKind,spoilerScope,...seatId && {seatId}}});
     try {
       return threadInfo(one(await c.sql`insert into rpe_v5.rpe_system_assistant_thread
+        (thread_id,scope,world_id,branch_id,title,pinned_context,created_at,updated_at,principal_kind,seat_id,spoiler_scope)
         values(${session.id},${q.scope},${location.worldId},${location.branchId},${session.title},
-          ${JSON.stringify(q.pinnedContext ?? [])}::text::jsonb,${session.createdAt},${session.updatedAt}) returning *`));
+          ${JSON.stringify(q.pinnedContext ?? [])}::text::jsonb,${session.createdAt},${session.updatedAt},
+          ${principalKind},${seatId ?? null},${spoilerScope}) returning *`));
     } catch (error) { await catalog.deleteSession(session.id);throw error; }
   }),
-  opsRoute("GET",thread,empty,async ({sql,params})=>threadInfo(one(await sql`select * from rpe_v5.rpe_system_assistant_thread
-    where thread_id=${params.threadId} limit 1`))),
-  opsRoute("PATCH",thread,obj({title:opt(label),pinnedContext:opt(pinnedContext)}),async (c,q)=>{
+  opsRoute("GET",thread,threadFilter,async (c,q)=>threadInfo(visibleThread(c,await c.sql`
+    select * from rpe_v5.rpe_system_assistant_thread where thread_id=${c.params.threadId} and ${ownedThread(c,q)} limit 1`))),
+  opsRoute("PATCH",thread,obj({...threadScope,title:opt(label),pinnedContext:opt(pinnedContext)}),async (c,q)=>{
     if (!q.title && !q.pinnedContext) invalid();
     const {threadId} = c.params;
-    const row = one(await c.sql`update rpe_v5.rpe_system_assistant_thread set updated_at=${Date.now()},
+    const row = visibleThread(c,await c.sql`update rpe_v5.rpe_system_assistant_thread set updated_at=${Date.now()},
         title=coalesce(${q.title ?? null},title),
         pinned_context=coalesce(${q.pinnedContext ? JSON.stringify(q.pinnedContext) : null}::text::jsonb,pinned_context)
-        where thread_id=${threadId} returning *`);
+        where thread_id=${threadId} and ${ownedThread(c,q)} returning *`);
     if (q.title) await c.owner!.daemon.catalog.updateSession(threadId,{title:q.title});
     return threadInfo(row);
   }),
-  opsRoute("DELETE",thread,empty,async ({sql,params:{threadId},owner})=>{
-    one(await sql`select thread_id from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId} limit 1`);
+  opsRoute("DELETE",thread,threadFilter,async (c,q)=>{
+    const {sql,params:{threadId},owner}=c,owned=ownedThread(c,q);
+    visibleThread(c,await sql`select thread_id from rpe_v5.rpe_system_assistant_thread
+      where thread_id=${threadId} and ${owned} limit 1`);
     await owner!.daemon.workers.stop(threadId,BACKGROUND_CONTEXT);
     if (!await owner!.daemon.catalog.deleteSession(threadId)) missing();
-    await sql`delete from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId}`;
+    await sql`delete from rpe_v5.rpe_system_assistant_thread where thread_id=${threadId} and ${owned}`;
     return {deleted:threadId};
   }),
 ];
@@ -84,7 +103,11 @@ const threads:Route[] = [
 function policy(spec:HostToolSpec,scope:Record<string,string>) {
   const read = ["chronicle_search","chronicle_span","world_graph_query","canon_check","canon_read","macro_eval","file_read"].includes(spec.name);
   if (!SEAT_EPISTEMIC_MATRIX.Assistant.tools.includes(spec.name)) return;
-  if (scope.scope==="general" || scope.spoilerScope==="general") {
+  if (scope.principalKind==="seat_player" &&
+      (scope.scope!=="story" || !scope.seatId || scope.spoilerScope!=="down")) return;
+  if (scope.spoilerScope==="down" && scope.scope==="story") {
+    if (!["chronicle_search","chronicle_span","world_graph_query","canon_read","macro_eval"].includes(spec.name)) return;
+  } else if (scope.scope==="general" || scope.spoilerScope==="general") {
     if (!["file_read","file_write"].includes(spec.name)) return;
   } else if (scope.spoilerScope==="down") {
     // Without a granted POV identity a job cannot query hidden layers.
@@ -100,7 +123,7 @@ export async function systemToolDefinitions(catalog:NonNullable<Context["owner"]
   return specs.flatMap(spec=>policy(spec,session.scope) ?? []);
 }
 
-// Only a persisted owner-created Desk or Job session can cross the branch
+// Only a persisted Desk or Job session can cross the branch
 // session check. Keep the actual Chord caller throughout. A job mutation uses
 // the returned takeId when invoking a receipt-producing kernel operation.
 export async function systemToolAccess(sql:Sql,catalog:NonNullable<Context["owner"]>["daemon"]["catalog"],
@@ -114,6 +137,7 @@ export async function systemToolAccess(sql:Sql,catalog:NonNullable<Context["owne
   if (call.tool==="file_write" && (typeof call.args.path!=="string" ||
     !call.args.path.startsWith("drafts/") || call.args.path.split("/").includes(".."))) denied();
   const {worldId,branchId,jobId} = session.scope;
+  let viewer:Viewer|undefined;
   if (session.kind==="job") {
     if (call.actorId!=="assistant" || !jobId) denied();
     const [row] = await sql`select ask_first,spoiler_scope from rpe_v5.rpe_system_job where job_id=${jobId}
@@ -121,12 +145,20 @@ export async function systemToolAccess(sql:Sql,catalog:NonNullable<Context["owne
     if (!row || row.spoiler_scope!==session.scope.spoilerScope || row.ask_first && !call.approved) denied();
   } else {
     if (call.actorId!=="assistant" && call.actorId!=="lead") denied();
-    if (!(await sql`select 1 from rpe_v5.rpe_system_assistant_thread where thread_id=${call.sessionId}
-      and scope=${session.scope.scope} and world_id=${worldId} and branch_id=${branchId} limit 1`).length) denied();
+    const [thread]=await sql`select principal_kind,seat_id,spoiler_scope from rpe_v5.rpe_system_assistant_thread
+      where thread_id=${call.sessionId}
+      and scope=${session.scope.scope} and world_id=${worldId} and branch_id=${branchId}
+      and principal_kind=${session.scope.principalKind ?? "owner"} and spoiler_scope=${session.scope.spoilerScope ?? "open"}
+      and seat_id is not distinct from ${session.scope.seatId ?? null} limit 1`;
+    if (!thread || !["owner","seat_player"].includes(thread.principal_kind) ||
+        !["open","down"].includes(thread.spoiler_scope)) denied();
+    viewer={authenticated:true,principalKind:thread.principal_kind,seatId:thread.seat_id ?? undefined,
+      veilPolicy:thread.spoiler_scope,worldId,branchId:shortId(branchId),
+      allowedPostures:thread.principal_kind==="seat_player" ? ["table_player"] : ["play"]};
   }
   if (worldId && !(await sql`select 1 from rpe_v5.rpe_branch where world_id=${worldId} and branch_id=${branchId}
     and disposition in ('live','rehearsal') limit 1`).length) denied();
-  return {sessionId:call.sessionId,actorSeat:"assistant",worldId,branchId,takeId:session.kind==="job" ? jobId : undefined};
+  return {sessionId:call.sessionId,actorSeat:"assistant",worldId,branchId,viewer,takeId:session.kind==="job" ? jobId : undefined};
 }
 
 const start = obj({...context,purpose:str({minLength:1,pattern:"\\S"}),askFirst:bool(),spoilerScope:oneOf(["open","down","story","general"])});

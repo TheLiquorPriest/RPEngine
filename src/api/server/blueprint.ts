@@ -143,7 +143,7 @@ export async function selectEntities(c:Context,cut:Cut,args:Record<string,unknow
 export const inspections = new Set(["preview_odds","check_authority","read_sky","check_schedule","project_date","lint_loadout"]);
 export interface Invocation {
   blueprintId:string; verb:string; args:Record<string,unknown>; audience?:BlueprintAudience;
-  dryRun?:boolean; expectedHeadSeq?:number; realityId?:string; approvalRequestId?:string;
+  dryRun?:boolean; noteForNextTurn?:boolean; expectedHeadSeq?:number; realityId?:string; approvalRequestId?:string;
 }
 export async function invoke(c:Context,q:Invocation,access:{ audience?:BlueprintAudience; seat?:string; approved?:boolean; expectedPolicy?:string }={}) {
   const {blueprintId,verb}=q;
@@ -181,7 +181,7 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
     if (prior?.status==="denied") denied();
   }
   const result=await c.supervisor.dispatch(invokeBlueprintVerbOp,{...ref(c),connectionUrl:c.connectionUrl,blueprintId,verb,args,
-    actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,
+    actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:q.noteForNextTurn,
     dryRun:!!q.dryRun || inspections.has(verb),approved:!!access.approved,approvalRequestId,pauseOnFault:true},
     {signal:c.signal});
   if (!result.ok) {

@@ -19,7 +19,7 @@ type Legacy={items:Summary[];nextCursor:string|null;asOfStateSeq:number};
 type Workspace={spec:unknown;items?:Record<string,unknown>[];nextCursor?:string|null;asOfStateSeq:number;
   extensions?:Record<string,{status:"ok"|"faulted";title?:string}>};
 interface Props {
-  scope:StudioScope;client:Client;worldClient:StageClient;sub?:string;focus?:string;at:number;turn?:number;latest:number;
+  scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;sub?:string;focus?:string;at:number;turn?:number;latest:number;
   enter(id:string,name:string):void;jump():void;refresh():void;live():void;keyhole?:string;readOnly?:string;
   seat():void;params:URLSearchParams;specId?:string;recordId?:string;
 }
@@ -42,7 +42,7 @@ export function worldRoute(root:string,route:string,id?:string) {
 }
 export function WorldRail(props:Props) {
   const {scope,client,worldClient,at,sub,focus,enter,readOnly,turn,params}=props;
-  const {worldId,branchId,onNavigate}=scope,root=home(scope),base=branchPath(scope);
+  const {onNavigate}=scope,root=home(scope),base=branchPath(scope);
   const pages=usePages(),pin=useAction();
   const list=useRead(signal=>manifest(client,base,at,pages.cursor,signal),[client,base,at,pages.cursor]);
   const key="studio:favorites:"+root+":"+(scope.seatId ?? "owner");
@@ -88,11 +88,11 @@ export function WorldRail(props:Props) {
     {pin.error && <p role="alert">{explain(pin.error)}</p>}
     <PageButtons {...pages} next={list.data?.nextCursor ?? null}/>
   </nav>;
-  const body=sub==="wiki" ? <LivingWikiPosture key={focus} {...scope} focusId={focus}/> :
+  const body=sub==="wiki" ? <LivingWikiPosture key={focus} {...scope} asOfTurnSeq={turn} focusId={focus}/> :
     sub==="systems" ? !list.data ? null : active ?
       <Systems key={JSON.stringify([focus,at,props.specId,props.recordId,params.get("record")])} {...props} item={active}/> :
       <Panel {...panel} missing/> :
-    core.some(([id])=>id===sub) ? <StagePosture client={worldClient} worldId={worldId} branchId={branchId}
+    core.some(([id])=>id===sub) ? <StagePosture {...scope} client={worldClient}
       subRoute={sub==="belongings"?"conservation":sub} focusId={focus} onStepIntoSeat={enter}
       onNavigate={(route,id)=>onNavigate(worldRoute(root,route,id))}/> : null;
   return <div class={"world-frame"+(sub?" selected":"")}>

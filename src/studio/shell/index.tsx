@@ -8,7 +8,7 @@ import { FirstRunOnboarding, TableJoinScreen, WorldLibrary, type World, type Bra
 import type { CampfireScene } from "../stage/client";
 import { readComfort, ReadingComfort, type Settings } from "../play/ReadingComfort";
 import { PlayPosture, type ChroniclePage } from "../play";
-import { restoreAnchor, saveAnchor } from "../play/window";
+import { restoreAnchor, type Anchor } from "../play/window";
 import { StagePosture, type StageClient } from "../stage";
 import { recordChange, storyClient } from "./storyClient";
 import { useMode } from "../tokens";
@@ -435,14 +435,14 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const scope={worldId,branchId,asOfTurnSeq:turn,asOfStateSeq:at,seatId:viewer ?? selected ?? page?.viewerSeatId,principalKind:session.principalKind,veilOpen,onNavigate:go};
   useEffect(()=>{document.title=(home ? name+" · " : "")+"RPE Studio";},[home,name]);
   const readerKind=restricted ? "seat_player" : session.principalKind;
-  const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,scope.seatId,veilOpen]);
+  const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,scope.seatId,veilOpen,...turn==null ? [] : [turn]]);
   const target=Number(new URLSearchParams(hash.split("?")[1]).get("turn"));
   const jump=section==="play" && Number.isSafeInteger(target) && target>0 ? target : undefined;
-  const [jumped,seek]=useState("");
   const requested=jump ? anchorKey+":"+jump : "";
+  const [jumped,seek]=useState<{key:string;from?:Anchor}>({key:""});
+  // The departing canvas saves its exact offset in layout cleanup, before this effect.
   useEffect(()=>{
-    if (jump && page) saveAnchor(anchorKey,{seq:jump,offset:0});
-    if (!jump || page) seek(requested);
+    if (!jump || page) seek({key:requested,from:jump ? restoreAnchor(anchorKey) : undefined});
   },[requested,!!page]);
   const assistant={worldId:worldId || undefined,branchId:branchId || undefined,veilOpen,seatId:viewer,client,drafts,onNavigate:go};
   const openStage=(turn:number)=>{if(!restricted)go(home+"/stage/turns/"+turn);};
@@ -493,13 +493,15 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   if (root==="hud" && !player && w==="w" && b==="b" && marker && area)
     return <Companion worldId={marker} branchId={area} csrfToken={session.csrfToken}/>;
   if (root==="showcase" && !player) return <ShowcaseApp/>;
-  const play=home && (showPlay || visited===epoch) && jumped===requested &&
+  const play=home && (showPlay || visited===epoch) && jumped.key===requested &&
     <PlayPosture key={epoch+requested} {...scope} principalKind={readerKind} active={showPlay}
+      postureMode={world.data?.defaultPostureMode} asOfTurnSeq={turn} jumpFrom={jumped.from} jumpTurnSeq={jump}
+      assistantOpen={showDock} onCloseAssistant={()=>toggle(false)}
       mode={mode} client={reading} povClient={pov} surfaceVoice={world.data?.surfaceVoice}
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
       onSeatChange={showPlay && !restricted ? id=>choosePersona({home,id}) : undefined}
-      initialPage={showPlay && turn==null && !restoreAnchor(anchorKey) ? live.initial : undefined}
-      live={showPlay && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,phaseB2Status:latest?.phaseB2Status}:undefined}
+      initialPage={showPlay && turn==null && !jump && !restoreAnchor(anchorKey) ? live.initial : undefined}
+      live={showPlay && turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,phaseB2Status:latest?.phaseB2Status}:undefined}
       onOpenStage={openStage} onOpenWiki={id=>go(home+"/world/wiki"+(id?"/"+enc(id):""))}/>;
   return <div class={"studio shell"+(home?" in-story":"")+(seat?" seat-preview":"")+
     (turn!=null?" time-preview":"")+(showDock?" docked":"")} data-voice={world.data?.surfaceVoice ?? "parchment"} data-mode={mode}>
@@ -536,7 +538,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
             <WorldRail scope={scope} client={client} worldClient={stage} at={at!} turn={turn} latest={page!.asOfTurnSeq}
               refresh={live.refresh} live={returnLive} keyhole={seat?.name} readOnly={readOnly} params={params}
               sub={sub==="atlas"?"map":sub} focus={focus} specId={specId} recordId={recordId} enter={enter} jump={()=>dialog("search")} seat={()=>dialog("seats")}/>)}
-          {section==="stage" && veilOpen && <StagePosture client={stage} worldId={worldId} branchId={branchId} subRoute={sub} focusId={focus}
+          {section==="stage" && veilOpen && <StagePosture {...scope} client={stage} subRoute={sub} focusId={focus}
             onNavigate={(route,id)=>go(worldRoute(home,route,id))} onStepIntoSeat={enter}/>}
           {section==="workshop" && veilOpen && <div ref={fileRoot} class="wrap shell-page">
             <SculptingChat.Provider value={catalog && page?.rphSessionId ?

@@ -3,6 +3,7 @@
 import type { Sql } from "postgres";
 import { BoundedLru } from "../../supervisor";
 import { route, type Context } from "../server/wire";
+import { assistantScope } from "../auth";
 import type { Schema } from "@earendil-works/pi-schema";
 
 const ddl = `
@@ -41,6 +42,12 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_assistant_thread (
   branch_id text not null, title text not null, pinned_context jsonb not null, created_at bigint not null, updated_at bigint not null
 );
 CREATE INDEX IF NOT EXISTS rpe_thread_scope ON rpe_v5.rpe_system_assistant_thread(scope,world_id,branch_id,updated_at desc,thread_id desc);
+ALTER TABLE rpe_v5.rpe_system_assistant_thread
+  ADD COLUMN IF NOT EXISTS principal_kind text not null default 'owner',
+  ADD COLUMN IF NOT EXISTS seat_id text,
+  ADD COLUMN IF NOT EXISTS spoiler_scope text not null default 'open';
+CREATE INDEX IF NOT EXISTS rpe_thread_viewer ON rpe_v5.rpe_system_assistant_thread
+  (principal_kind,spoiler_scope,seat_id,scope,world_id,branch_id,updated_at desc,thread_id desc);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_consent (
   kind text not null, fingerprint text not null, granted_at bigint not null, enabled boolean not null default true,
   primary key(kind,fingerprint)
@@ -73,11 +80,13 @@ export function ensureSystemOpsSchema(sql:Sql,connectionUrl?:string) {
   return promise;
 }
 
-// Main receives the authenticated owner and dispatches terminal work explicitly.
+// Main binds top-level threads to their authenticated viewer before dispatch.
 // The generic worker request intentionally does not contain the owner's daemon.
 export function opsRoute<I>(method:string,path:string,schema:Schema<I>,run:(c:Context,q:I)=>Promise<unknown>) {
-  return route(method,path,path.startsWith("/assistant/threads") ? "simulate" : "owner",schema,async (c,q)=>{
+  const assistant=path==="/assistant/threads" || path==="/assistant/threads/:threadId";
+  return route(method,path,assistant ? "play" : "owner",schema,async (c,q)=>{
+    const bound=assistant && assistantScope(c.viewer,q as Record<string,unknown>);
     await ensureSystemOpsSchema(c.sql,c.connectionUrl);
-    return await run(c,q);
+    return await run(c,bound ? {...q,...bound} : q);
   },"main");
 }

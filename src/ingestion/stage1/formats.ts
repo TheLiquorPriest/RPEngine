@@ -4,6 +4,24 @@ import { inflateRawSync, inflateSync } from "node:zlib";
 import { posix } from "node:path";
 import { Database } from "bun:sqlite";
 import { recognized, ident } from "../../kernel/migrate/staging";
+import { IntakeError, type Fields } from "./model";
+
+// CORE §10.1. A scenario has a title and passages, never a speaker identity.
+export function scenarioCard(card:Fields) {
+  function passage(value:unknown) {
+    if (value==null) return "";
+    if (typeof value!=="string") return IntakeError.invalid("Use text for the scenario and each opening.");
+    return value.trim() ? value : "";
+  }
+  const alternates=card.alternate_greetings ?? [];
+  if (!Array.isArray(alternates)) return IntakeError.invalid("List each alternate opening separately.");
+  return {
+    title:passage(card.name).trim() || "Opening",
+    world:[card.description,card.scenario].map(passage).filter(Boolean).join("\n\n"),
+    writing:passage(card.mes_example),
+    greetings:[card.first_mes,...alternates].map(passage).filter(Boolean),
+  };
+}
 
 function invalid(): never { throw new RangeError("Invalid or unsupported source container"); }
 const utf8 = new TextDecoder("utf-8",{ fatal:true });

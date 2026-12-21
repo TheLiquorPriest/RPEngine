@@ -50,14 +50,14 @@ export interface Extraction {
   claims?:{subject:string; value:string; actorId?:string; severity?:Severity}[];
   openThreads?:string[]; protectedUnknowns?:string[]; stats?:Fields[];
 }
-export type ProposalKind="person"|"place"|"opening"|"wiki"|"scene"|"claim"|"thread"|"unknown"|"mechanics"|"field"|"mind";
+export type ProposalKind="person"|"place"|"opening"|"guidance"|"wiki"|"scene"|"claim"|"thread"|"unknown"|"mechanics"|"field"|"mind";
 export interface Proposal {
   kind:ProposalKind; payload:Fields; citation:Citation; authority:Authority; actorId?:string;
   confidence?:number; severity?:Severity; subject?:string; value?:string; dependents?:number;
 }
 export const categories:Record<ProposalKind,Domain>={
   person:"cast_minds_secrets",mind:"cast_minds_secrets",place:"world_locations",wiki:"world_locations",
-  opening:"timeline_story",scene:"timeline_story",claim:"open_threads_conflicts",thread:"open_threads_conflicts",
+  guidance:"world_locations",opening:"timeline_story",scene:"timeline_story",claim:"open_threads_conflicts",thread:"open_threads_conflicts",
   unknown:"open_threads_conflicts",field:"rules_mechanics",mechanics:"rules_mechanics",
 };
 export class IntakeError extends Error {

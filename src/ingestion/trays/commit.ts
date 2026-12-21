@@ -14,6 +14,7 @@ import { receipt, requireOwner, type WikiScope, type Stamp } from "../../wiki/se
 import type { BlueprintBundle, BlueprintExecutor } from "../../blueprints";
 import type { AuthPrincipal } from "../../kernel/types";
 import { compileMacro } from "../../macros/parser/cache";
+import { appendContent, overrides } from "../../guidance/artifacts";
 import { Identity, IntakeError, type Fields, type ProposalKind, type Mind } from "../stage1/model";
 import { StatCompiler } from "../stage1/mechanics";
 import { Minds } from "../crystallize";
@@ -80,6 +81,24 @@ async function wiki(tx:TransactionSql,s:WikiScope,stamp:Stamp,slice:IngestionSli
     WHERE receipt_id=${receiptId}`;
 }
 
+// Publish one revision per page. Preserve branch edits, inheritance and the
+// user's on/off choice, and record the exact new revisions for Undo.
+async function publishGuidance(tx:TransactionSql,cut:Cut,pages:Map<string,string[]>,stamp:Stamp) {
+  const ids:string[]=[];
+  for (const [path,parts] of pages) {
+    const [prior]=await tx`select content,mode,off,base_shipped_sha256
+      from (${overrides(tx,cut.worldId,cut,path)}) f where layer='branch' limit 1`;
+    const content=appendContent(path,prior?.content ?? "",parts.join("\n\n"));
+    const id=crypto.randomUUID();
+    await tx`insert into rpe_v5.rpe_guidance_artifact
+      (artifact_id,layer,world_id,branch_id,rel_path,state_seq,content,off_flag,mode,base_shipped_sha256,updated_at)
+      values(${id},'branch',${cut.worldId},${cut.branchId},${path},${stamp.seq},${content},
+        ${prior?.off ?? false},${prior?.mode ?? "append"},${prior?.base_shipped_sha256 ?? null},${stamp.now})`;
+    ids.push(id);
+  }
+  return ids;
+}
+
 export class Publication extends Draft {
   async commit(sql:Sql,principal:AuthPrincipal,executor:BlueprintExecutor,signal:AbortSignal,expectedHeadSeq?:number) {
     return await sql.begin(async tx=>{
@@ -105,7 +124,8 @@ export class Publication extends Draft {
       let head=cut.seq;
       const slice=new IngestionSlice(this.jobId),collections=new Set<string>(),scenes=new Map<string,string>();
       const request=()=>({...key,expectedHeadSeq:head,actorSeat:"owner",takeId:this.jobId,signal});
-      const counts={entities:0,openings:0,articles:0,statBlocks:0,memories:0,testimonies:0,scenes:0,threads:0,locks:0};
+      const pages=new Map<string,string[]>();
+      const counts={entities:0,guidance:0,openings:0,articles:0,statBlocks:0,memories:0,testimonies:0,scenes:0,threads:0,locks:0};
       const mounts=new Set<string>(),drafts=new Map<string,BlueprintBundle>();
       for await (const r of approved(tx,this.jobId,["mechanics"])) {
         if (r.payload.blueprintDraft) drafts.set(r.payload.blueprintDraft.id,r.payload.blueprintDraft);
@@ -137,7 +157,7 @@ export class Publication extends Draft {
       cut=await advance(tx,request());
       head=cut.seq;
       const stamp={seq:head,take:this.jobId,clock,sovereignty:cut.sovereigntyProfile,now:Date.now()};
-      for await (const row of approved(tx,this.jobId,["scene","claim","wiki","opening"])) {
+      for await (const row of approved(tx,this.jobId,["scene","claim","wiki","opening","guidance"])) {
         signal.throwIfAborted();
         const p=row.payload;
         if (row.decision==="keep_as_layer3_testimony") {
@@ -150,9 +170,16 @@ export class Publication extends Draft {
         }
         const hit=await checkProtectedUnknowns(tx,{...key,claimSummary:p.text ?? p.markdownTemplate ?? p.proseTemplate ?? ""});
         if (hit.verdict==="LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(hit.lockId);
-        if (row.kind==="opening") {
+        if (row.kind==="guidance") {
+          if (p.relPath!=="WORLD.md" && p.relPath!=="WRITING.md") IntakeError.invalid("Check the destination of this passage.");
+          const parts=pages.get(p.relPath) ?? [];
+          parts.push(p.text);
+          pages.set(p.relPath,parts);
+          counts.guidance++;
+        } else if (row.kind==="opening") {
           await createOpening(tx,{worldId:this.worldId,openingId:row.candidate_id,label:p.label,proseTemplate:p.proseTemplate,
-            modePreset:p.modePreset,sortOrder:p.sortOrder});
+            modePreset:p.modePreset,sortOrder:p.sortOrder,initialPovEntityIds:p.initialPovEntityIds,
+            initialCastPlacements:p.initialCastPlacements});
           slice.openings.push(row.candidate_id);
           counts.openings++;
         } else if (row.kind==="scene") {
@@ -188,10 +215,11 @@ export class Publication extends Draft {
       }
       const [world]=await tx`UPDATE rpe_v5.rpe_world SET canon_rev=canon_rev+1,updated_at=${stamp.now}
         WHERE world_id=${this.worldId} RETURNING canon_rev`;
-      const scorecard={worldReady:counts.entities+counts.openings+counts.articles+counts.scenes>0,
+      const guidanceIds=await publishGuidance(tx,cut,pages,stamp);
+      const scorecard={worldReady:counts.entities+counts.guidance+counts.openings+counts.articles+counts.scenes>0,
         castMindsGrounded:{grounded,total},rulesMapped:counts.statBlocks,conflictsResolved:remaining.conflicts===0,
         counts,headSeq:head,canonRev:Number(world.canon_rev)};
-      const before=await capturePublication(tx,cut,Number(j.base_seq),slice);
+      const before=await capturePublication(tx,cut,Number(j.base_seq),Object.assign(slice,{guidanceIds}));
       const commitReceiptId=await receipt(tx,s,stamp,"ingestion.commit",before,{jobId:this.jobId,scorecard},
         before.revisions.map(r=>r.entity.entityId));
       const readinessScorecard={...scorecard,commitReceiptId};
@@ -227,7 +255,7 @@ export class Publication extends Draft {
       const turnSeq=child.headTurnSeq+1;
       const beat=await mutate(tx,{worldId:this.worldId,branchId,actorSeat:"owner",expectedHeadSeq:child.headSeq,
         takeId:take,literaryTurnSeq:turnSeq,wordedSummary:prose},"ingestion.rehearsal",async ()=>({
-        after:{revisions:[],citation:first.citation,candidateId:first.candidate_id},targetEntityIds:p.witnesses ?? [p.actorId],
+        after:{revisions:[],citation:first.citation,candidateId:first.candidate_id},targetEntityIds:p.witnesses ?? p.initialPovEntityIds ?? (p.actorId ? [p.actorId]:[]),
       }));
       const values={w:this.worldId,n:turnSeq};
       await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,

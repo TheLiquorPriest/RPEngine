@@ -22,6 +22,8 @@ import { BlueprintAudienceSchema } from "../../blueprints";
 import { ApiFault } from "./wire";
 import { invoke as invokeVerb } from "./blueprint";
 import { scope } from "./template";
+import { authorizeRequest } from "../auth";
+import { namesOf } from "../routes/world-cast-wiki";
 import { systemToolAccess, systemToolDefinitions } from "../system";
 import { execute, routes } from "./operations";
 import { branch, change, checkId, denied, head, id, invalid, label, missing, ref, seq, shortId, world, type Context } from "./wire";
@@ -101,8 +103,9 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const actor=role==="Principal Character" || role==="Ensemble" || role==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
     const c:Context={ w,b,params,sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,signal,session:call.sessionId,
-      supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:{ authenticated:true,principalKind:"owner",
+      supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:systemAccess?.viewer ?? { authenticated:true,principalKind:"owner",
         allowedPostures:["play"],veilPolicy:actor ? "down" : "open",seatId:actor ? actorId : undefined } };
+    const veiled=systemAccess?.viewer?.veilPolicy==="down";
     const h=await head(c,{});
     if (!systemAccess && h.cut.rphSessionId!==call.sessionId) denied();
     const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId };
@@ -125,8 +128,11 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     assertSeatToolAllowed(role,name,{ actorId,who:actorId,member:role==="Ensemble",assigned:role==="Co-GM",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
-    const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>
-      await execute(d,kernel,providers,dataDir,{},shared(method,path),{ ...params,...extra },c.viewer,input,signal);
+    const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>{
+      const route=shared(method,path),target={...params,...extra};
+      if (systemAccess?.viewer) authorizeRequest(c.viewer,route.access,target,input);
+      return await execute(d,kernel,providers,dataDir,{},route,target,c.viewer,input,signal);
+    };
     if (Object.hasOwn(paths,name)) {
       const [method,path,field]=paths[name];
       const input={ ...args };
@@ -145,7 +151,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
       if (name==="macro_eval") input.branchId=shortId(b);
       if (name==="chronicle_search") {
-        const allowed=SEAT_EPISTEMIC_MATRIX[role].layers;
+        const allowed=veiled ? [2,3] : SEAT_EPISTEMIC_MATRIX[role].layers;
         if (Array.isArray(input.layers) && input.layers.some(n=>!allowed.includes(n as 1|2|3|4))) denied();
         input.layers ??= [...allowed];
         input.branchScope="current";
@@ -162,12 +168,12 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         return await c.sql.begin(async tx=>{
           const at=q.asOfStateSeq==null ? h : await head(c,{asOfStateSeq:q.asOfStateSeq},tx);
           const article=await compileWikiArticle(tx,scope(c,at),{slugOrHandle:q.slug,asOfStateSeq:at.at,
-            lens:actor ? "character":"omniscient",characterSeatId:actor ? actorId:undefined});
+            lens:actor ? "character" : veiled ? "spoiler_safe" : "omniscient",characterSeatId:actor ? actorId:undefined});
           // Only return rendered seat material. The editor document contains
           // the original template and the fence's superseded claim.
           const {slug,epistemicTier,stateSeq,asOfStateSeq}=article;
-          const fences=actor ? [] : (await readRetconFences(tx,scope(c,h),h.at)).filter(f=>!f.retracted);
-          await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET
+          const fences=actor || veiled ? [] : (await readRetconFences(tx,scope(c,h),h.at)).filter(f=>!f.retracted);
+          if (!systemAccess) await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET
             available_opened_slugs=array_append(array_remove(available_opened_slugs,${slug}),${slug}),
             available_unopened_slugs=array_remove(available_unopened_slugs,${slug})
             WHERE ctid=(SELECT ctid FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
@@ -182,10 +188,25 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         if (fence.verdict==="retcon_fenced") return fence;
         return await checkProtectedUnknowns(c.sql,{ ...ref(c),...q,scopeTags:[...q.scopeTags ?? [],q.kind,q.placeId,q.realityId].filter((v):v is string=>!!v) });
       }
-      case "world_graph_query": return await queryRelations(c.sql,{ ...ref(c),...read(custom.world_graph_query,args) });
+      case "world_graph_query": {
+        const q=read(custom.world_graph_query,args);
+        if (!veiled) return await queryRelations(c.sql,{ ...ref(c),...q });
+        // Use the World inspector's visibility projection at the requested cut.
+        // A hidden intermediary must not enable a walk into another neighborhood.
+        if (q.hops && q.hops!==1) denied();
+        const at=await head(c,q);
+        const edges=await queryRelations(c.sql,{...ref(c),...q,realityId:at.r,asOfStateSeq:at.at,publicOnly:true});
+        const names=await namesOf(c,at,edges.flatMap(e=>[e.fromEntityId,e.toEntityId]));
+        return edges.flatMap(({type,fromEntityId,toEntityId})=>names.has(fromEntityId) && names.has(toEntityId)
+          ? [{type,fromEntityId,toEntityId}] : []);
+      }
       case "chronicle_span": {
         const q=read(custom.chronicle_span,args);
         if (q.fromTurnSeq>q.toTurnSeq || q.toTurnSeq-q.fromTurnSeq>=100) invalid();
+        if (veiled) {
+          if (q.includeDiffs || q.includeReceipts) denied();
+          return run("GET","/chronicle",{beforeTurnSeq:q.toTurnSeq+1,afterTurnSeq:Math.max(0,q.fromTurnSeq-1),limit:100});
+        }
         const data=await readChronicleWindow(c.sql,{ ...ref(c),veilOpen:true,beforeTurnSeq:q.toTurnSeq+1,afterTurnSeq:q.fromTurnSeq-1,limit:100 });
         if (!q.includeDiffs && !q.includeReceipts) return data;
         if (role!=="Author" && role!=="Co-Writer") denied();

@@ -39,7 +39,7 @@ export interface RpeV5Options {
 const version = process.env.LRE_BUILD_ID ?? "dev";
 const source = import.meta.url.endsWith(".ts");
 const security = {
-  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store",
 };
 
@@ -332,7 +332,7 @@ async function startRuntime(options:RpeV5Options) {
       const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536);
       // Play requests only the fixed reading preferences without query parameters.
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
-      if (reading) input.keys = ["font","size","leading","ink","mode","portraits","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
+      if (reading) input.keys = ["font","size","leading","ink","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
       authorizeRequest(viewer, reading ? "play" : route.access, params, input);
       for (const [name, value] of Object.entries(params)) {

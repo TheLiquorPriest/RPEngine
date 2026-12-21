@@ -15,7 +15,7 @@ import type { MediaBinding } from "../../kernel/media";
 import { bindings } from "../../ingestion/model";
 import { IngestionJobs, ModelExtractor, domains, depths, IntakeError, EpochForge, epochConfig, epochOp, epochResponse,
   decision, ingestionOp, epochPreviewOp, type Bindings, undoIngestionCommit, Publication, rehearsalOp, Review, sourceSchema, spend } from "../../ingestion";
-import { ApiFault, branch, branchKey, conflict, invalid, missing, wire, write, slice, label, empty, id, key, page, ref, route, seq, world, type Context, type Route } from "../server/wire";
+import { ApiFault, branch, branchKey, conflict, denied, invalid, missing, wire, write, slice, label, empty, id, key, page, ref, route, seq, world, type Context, type Route } from "../server/wire";
 
 const jobs=world+"/import/jobs",job=jobs+"/:jobId",epoch=branch+"/epoch";
 const intake=(c:Context)=>new IngestionJobs(c.sql,c.signal);
@@ -172,11 +172,22 @@ async function renderStyle(q: Static<typeof previewStyle>) {
 }
 
 const presentation: Route[] = [
-  route("GET", styles, "owner", obj({ cursor: page.cursor, limit: page.limit, q: opt(str()),
-    inactive: opt(oneOf(["true","false"])), asOfStateSeq: page.asOfStateSeq }), async (c, q) => {
+  route("GET", styles, "play", obj({ cursor: page.cursor, limit: page.limit, q: opt(str()),
+    enabled:opt(oneOf(["true"])), inactive:opt(oneOf(["true","false"])),
+    asOfStateSeq:page.asOfStateSeq, asOfTurnSeq:page.asOfTurnSeq }), async (c,q) => {
+    const play=q.enabled==="true";
+    if (!play && (c.viewer.principalKind!=="owner" || c.viewer.veilPolicy!=="open")) denied();
     const db = c.sql, limit = q.limit ?? 30;
-    const cut = await readCut(db, { ...ref(c), asOfStateSeq: q.asOfStateSeq });
+    const cut = await readCut(db, { ...ref(c), asOfStateSeq:q.asOfStateSeq, asOfTurnSeq:q.asOfTurnSeq });
     const current = versions(db, cut);
+    if (play) {
+      // A reader receives only the active prose transforms, without editorial labels or disabled patterns.
+      const rules=await db`select rule_id,pattern,flags,replacement_template,placement,min_depth,max_depth,
+          trim_strings,enabled,engine_status from (${current}) r
+        where not deleted and enabled and engine_status='active_re2' and rule_id>${q.cursor ?? ""}
+          and placement && array['prose','assistant_output']::text[] order by rule_id limit ${limit+1}`;
+      return slice(rules.map(wire),limit,row=>row.ruleId,cut.seq,cut.realityId,cut.asOfTurnSeq);
+    }
     const rows = await db`SELECT * FROM (${current}) r WHERE NOT deleted AND rule_id>${q.cursor ?? ""}
       AND (NOT enabled AND engine_status='needs_re2_rewrite')=${q.inactive === "true"}
       AND strpos(lower(label),lower(${q.q ?? ""}))>0 ORDER BY rule_id LIMIT ${limit + 1}`;
@@ -365,22 +376,8 @@ async function submitImport(c:Context,q:Static<typeof submission>) {
   if ("upload" in q) return intake(c).upload(c.w,q.upload.part,q.upload.content,q.upload.uploadId);
   const sources = q.sources.map(source => source.kind === "character_card_v2_v3" && q.cardImportMode ?
     { ...source,format:q.cardImportMode } : source);
-  const result = await run(c,{action:"create",sources,spendCapUsd:q.spendCapUsd,
+  return run(c,{action:"create",sources,spendCapUsd:q.spendCapUsd,
     useDeterministicOnly:q.useDeterministicOnly});
-  // A card with both name and card still present is the person form in
-  // Excavation. Refuse to start such a job if Stage 1 used an older parser.
-  const scenarios = sources.flatMap((source,index) => source.kind === "character_card_v2_v3" &&
-    source.format === "scenario_world_card" ? [source.sourceId ?? "source-" + (index+1)] : []);
-  if (scenarios.length && result && "jobId" in result) {
-    const [blocked] = await c.sql`UPDATE rpe_v5.rpe_ingestion_job j SET status='cancelled',
-      pause_reason='scenario_card_requires_conversion',updated_at=${Date.now()}
-      WHERE j.world_id=${c.w} AND j.branch_id=${c.b} AND j.job_id=${result.jobId} AND j.status='preflight'
-        AND EXISTS (SELECT FROM rpe_v5.rpe_ingestion_source s WHERE s.job_id=j.job_id
-          AND s.source_id=ANY(${scenarios}::text[]) AND s.converted ? 'card' AND s.converted->>'name'<>'')
-      RETURNING job_id`;
-    if (blocked) invalid("This scenario was read as a person. Update the card converter before importing it.");
-  }
-  return result;
 }
 
 export const ingestionEpochRoutes:Route[]=[
@@ -423,7 +420,8 @@ export const ingestionEpochRoutes:Route[]=[
     const respond=(fork?:Fork)=>advanceEpoch(c,{runId:c.params.runId,answer,fork});
     return answer.action==="zoom_in_rehearse" ? await rehearsal(c,"Epoch",respond):await respond();
   },"blueprint"),
-].map(r=>({...r,async run(c:Context,q:unknown) {
+].flatMap(r=>r.path.startsWith(jobs) ? [r,{...r,path:r.path.replace(jobs,world+"/ingestion/jobs")}] : [r])
+.map(r=>({...r,async run(c:Context,q:unknown) {
   try { return await r.run(c,q); }
   catch (e) {
     if (e instanceof IntakeError) throw new ApiFault(e.code,e.message);

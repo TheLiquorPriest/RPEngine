@@ -55,6 +55,23 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
       (!viewer.seatId || a !== "character:" + viewer.seatId))) refuse();
 }
 
+// API §§1.4, 11. A thread URL has no branch parameters. Bind its address
+// from the authenticated grant even for an unfiltered library or a direct link.
+export function assistantScope(viewer:Viewer, input:Record<string,unknown>) {
+  const {principalKind,seatId,worldId,branchId,veilPolicy:spoilerScope}=viewer;
+  if (principalKind==="hud_companion" || !viewer.authenticated) denied();
+  if (input.seatId!==undefined && input.seatId!==seatId ||
+      input.viewerSeatId!==undefined && input.viewerSeatId!==seatId ||
+      input.spoilerScope!==undefined && input.spoilerScope!==spoilerScope) denied();
+  if (principalKind==="seat_player") {
+    if (spoilerScope!=="down" || !worldId || !branchId || !seatId ||
+        input.scope!==undefined && input.scope!=="story" ||
+        input.worldId!==undefined && input.worldId!==worldId ||
+        input.branchId!==undefined && input.branchId!==branchId) denied();
+    return {scope:"story" as const,worldId,branchId};
+  }
+}
+
 const signin = compile(obj({ ownerKey: opt(str()), key: opt(str()), deviceLabel: opt(label) }));
 const invite = compile(obj({ seatId: id, label, expiresInHours: opt(num({ exclusiveMinimum: 0, maximum: 24 * 3650 })) }));
 const pair = compile(obj({ worldId: opt(str()), branchId: opt(str()), seatId: opt(id), registrationSecret: opt(str()) }));
