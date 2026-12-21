@@ -1,5 +1,6 @@
 // CORE §§2, 5 and 13.1. A v4 depth is zero-based. Preserve competing takes
 // at that depth and resolve the selected one from the chat's visible path.
+import type { Fragment } from "postgres";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { milliseconds, type LumiverseReader, type Telling } from "./lumiverse-reader";
 import { unref } from "./spatial";
@@ -274,7 +275,6 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
       if (msg.user) {
         if (msg.text.trim()) input.push(msg.text);
       } else {
-        if (msg.index===0 && msg.text.trim() && !c.fork) opening=msg.text;
         if (standalone && (msg.index>0 || c.fork)) {
           if (c.fork && ++responses<=c.fork && msg.index<=c.fork*2) { input=[]; continue; }
           const id=uuid("lumi",c.branch,msg.id);
@@ -288,6 +288,7 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
           c.seq=Math.max(c.seq,seq);
         }
         if (await matchMessage(c,schema,msg,input.length ? input.join("\n\n") : null)) input=[];
+        else if (msg.index===0 && msg.text.trim() && !c.fork) opening=msg.text;
       }
     }
   }
@@ -307,6 +308,15 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
       AND k.turn_seq=m.seq AND k.take_id=m.id
     LEFT JOIN v4_origin o ON o.id=coalesce(k.provenance->>'legacyId',k.take_id)
     WHERE t.world_id=${c.world} AND t.branch_id=${c.branch} AND t.turn_seq=m.seq AND m.active`;
+  // A Lumiverse swipe can become active without inheriting the legacy
+  // provenance. Check the whole turn, including previously migrated swipes.
+  const isIntent = (seq: Fragment, text: Fragment) => tx`EXISTS (
+    SELECT 1 FROM ${takes} k LEFT JOIN v4_origin o ON o.id=coalesce(k.provenance->>'legacyId',k.take_id)
+    WHERE k.world_id=${c.world} AND k.branch_id=${c.branch} AND k.turn_seq=${seq}
+      AND (${text}=k.provenance->>'authorIntent' OR ${text}=o.intent))`;
+  await tx`UPDATE ${turns} t SET player_input_raw=NULL WHERE ${branch} AND t.player_input_raw IS NOT NULL
+    AND EXISTS (SELECT 1 FROM v4_telling m WHERE m.seq=t.turn_seq)
+    AND ${isIntent(tx`t.turn_seq`,tx`t.player_input_raw`)}`;
   // Hold original beats on the PG side so arbitrary explicit part lists can
   // be reindexed without collisions, loss of receipt IDs or a whole-chat read.
   await tx`WITH original AS (
@@ -319,7 +329,7 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
   for (;;) {
     const [t] = await tx`SELECT m.*,t.player_input_raw,coalesce(b.reality_id,${c.reality}) AS reality,
         b.place_id,coalesce(b.world_clock_ms,0) AS clock,k.provenance->>'seat' AS seat,
-        k.provenance->>'authorIntent' AS intent,k.provenance->>'v4ExplicitParts'='true' AS explicit
+        k.provenance->>'v4ExplicitParts'='true' AS explicit
       FROM v4_telling m JOIN ${turns} t ON t.world_id=${c.world} AND t.branch_id=${c.branch} AND t.turn_seq=m.seq
       JOIN ${takes} k ON (k.world_id,k.branch_id,k.turn_seq,k.take_id)=(t.world_id,t.branch_id,t.turn_seq,m.id)
       LEFT JOIN LATERAL (SELECT reality_id,place_id,world_clock_ms FROM v4_original
@@ -355,9 +365,10 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
     // Explicit v4 parts keep their own content and links. Reserve the two
     // leading positions even when just one of those parts was already present.
     const [intro] = await tx`SELECT * FROM v4_original WHERE ${key} AND part_name='opening' ORDER BY beat_index LIMIT 1`;
-    const [action] = await tx`SELECT * FROM v4_original WHERE ${key} AND part_name='player-action' ORDER BY beat_index LIMIT 1`;
+    const [action] = await tx`SELECT a.*,${isIntent(tx`a.turn_seq`,tx`a.prose_literal`)} AS is_intent
+      FROM v4_original a WHERE ${key} AND part_name='player-action' ORDER BY beat_index LIMIT 1`;
     if (intro || (Number(t.seq)===1 && opening)) await emit("opening",intro?.prose_literal || opening,intro);
-    const player = action?.prose_literal && action.prose_literal!==t.intent ? action.prose_literal : t.player_input_raw;
+    const player = action?.prose_literal && !action.is_intent ? action.prose_literal : t.player_input_raw;
     if (player?.trim() || action?.receipt_ids.length) await emit("player-action",player ?? "",action);
     let last = -1, replied = false;
     for (;;) {

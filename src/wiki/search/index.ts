@@ -191,7 +191,8 @@ function dense(sql: Db, table: string, e: Embedding, k: number) {
       -- Keep the HNSW walk on the outside. Check each neighbor by its
       -- unique chunk key before it can count toward the authorized limit.
       cross join lateral (select 1 from eligible e where e.chunk_id=v.chunk_id limit 1) visible
-      order by emb <=> ${query}::halfvec limit ${k * 4}
+      -- Reuse the projected distance so generic plans see the same sort key.
+      order by distance limit ${k * 4}
     ), candidates as materialized (
       select a.chunk_id,a.distance from ann a
       order by a.distance,a.chunk_id limit ${k}
