@@ -20,7 +20,7 @@ const TOMBSTONED_LEGACY_PATHS = [
   "src/spindle-augment.ts",
 ] as const;
 
-type Zone = "supervisor" | "kernel" | "macros" | "minds" | "pipeline" | "wiki" | "blueprints" | "ingestion" | "studio" | "api";
+type Zone = "supervisor" | "kernel" | "macros" | "minds" | "pipeline" | "wiki" | "guidance" | "blueprints" | "ingestion" | "studio" | "api";
 
 interface Rule {
   zones: readonly Zone[];
@@ -33,28 +33,29 @@ interface Rule {
 
 const RULES: Record<Zone, Rule> = {
   supervisor: { zones: [], harness: true, pi: ["pi-schema", "pi-telemetry", "pi-codemode", "chord"] },
-  kernel: { zones: ["supervisor"], harness: true, pi: ["pi-schema", "pi-telemetry", "pi-images", "pi-durable"] },
+  kernel: { zones: ["supervisor", "macros"], harness: true, pi: ["pi-schema", "pi-telemetry", "pi-images", "pi-durable"] },
   macros: { zones: ["supervisor", "kernel"], pi: ["pi-schema"] },
   minds: { zones: ["supervisor", "kernel", "macros"], harness: true, pi: ["pi-schema", "pi-ai", "pi-telemetry"] },
+  guidance: { zones: ["supervisor", "kernel", "macros", "minds", "wiki", "blueprints"], harness: true, pi: ["pi-schema"] },
   pipeline: {
-    zones: ["supervisor", "kernel", "macros", "minds", "wiki", "blueprints"], harness: true, multiplex: true,
+    zones: ["supervisor", "kernel", "macros", "minds", "wiki", "guidance", "blueprints"], harness: true, multiplex: true,
     pi: ["pi-schema", "pi-ai", "pi-durable", "pi-telemetry", "chord"],
   },
-  wiki: { zones: ["supervisor", "kernel", "macros"], harness: true, pi: ["pi-schema", "pi-ai"] },
+  wiki: { zones: ["supervisor", "kernel", "macros", "minds"], harness: true, pi: ["pi-schema", "pi-ai"] },
   blueprints: { zones: ["supervisor", "kernel", "macros"], harness: true, pi: ["pi-schema", "pi-codemode", "pi-durable"] },
   ingestion: {
-    zones: ["supervisor", "kernel", "macros", "minds", "wiki", "blueprints"], harness: true, multiplex: true,
+    zones: ["supervisor", "kernel", "macros", "minds", "wiki", "guidance", "blueprints"], harness: true, multiplex: true,
     pi: ["pi-schema", "pi-ai", "pi-images"],
   },
   studio: { zones: ["blueprints", "kernel", "macros"], sandboxed: true, uiHarness: true, pi: ["pi-schema"] },
   api: {
-    zones: ["supervisor", "kernel", "macros", "minds", "pipeline", "wiki", "blueprints", "ingestion", "studio"],
+    zones: ["supervisor", "kernel", "macros", "minds", "pipeline", "wiki", "guidance", "blueprints", "ingestion", "studio"],
     harness: true, multiplex: true, pi: ["pi-schema", "pi-telemetry", "pi-mcp", "chord", "pi-durable", "pi-ai", "pi-images"],
   },
 };
 
-const UI = ["rp-harness/client", "rp-harness/sdk", "rp-harness/ui"];
-const HARNESS = ["rp-harness", "rp-harness/contracts", "rp-harness/helpers", "rp-harness/mcp", ...UI];
+const UI = ["rp-harness/client", "rp-harness/helpers", "rp-harness/sdk", "rp-harness/ui"];
+const HARNESS = ["rp-harness", "rp-harness/contracts", "rp-harness/mcp", ...UI];
 const MULTIPLEX = ["pi-multiplex", "pi-multiplex/schemas", "pi-multiplex/read-plane"];
 
 function allowed(from: string, spec: string, typeOnly: boolean): boolean {
@@ -70,7 +71,7 @@ function allowed(from: string, spec: string, typeOnly: boolean): boolean {
       return false;
     }
     if (!rule.sandboxed) return true;
-    return to === "blueprints" ? /^src\/blueprints\/viewspec(?:\/|\.tsx?$|$)/.test(target) : typeOnly;
+    return to === "blueprints" ? (typeOnly || /^src\/blueprints\/viewspec(?:\/|\.tsx?$|$)/.test(target)) : typeOnly;
   }
   if (HARNESS.includes(spec)) return !!rule.harness || (!!rule.uiHarness && UI.includes(spec));
   if (MULTIPLEX.includes(spec)) return !!rule.multiplex;
