@@ -33,7 +33,7 @@ export async function exclusive<T>(dir: string, fn: () => Promise<T>) {
 // pid file. A concurrent offline operation must never take over that cluster.
 export function startServer(options: RpeV5Options) {
   return exclusive(options.dataDir, async () => {
-    if (await Bun.file(join(options.dataDir,"pg/data/postmaster.pid")).exists())
+    if (await runningDatabase(options.dataDir))
       throw Error("Connect to the running server for this data folder.");
     return createRpeV5Server(options);
   });
@@ -143,7 +143,7 @@ export async function databaseCheck(dataDir: string, databaseUrl?: string, migra
   return exclusive(dataDir, () => inspect(dataDir,undefined,migration));
 }
 
-async function runningDatabase(dataDir: string) {
+export async function runningDatabase(dataDir: string) {
   const pid = await readOptional(join(dataDir,"pg/data/postmaster.pid"));
   if (!pid) return;
   const [processId,,,port,socket] = pid.split(/\r?\n/);

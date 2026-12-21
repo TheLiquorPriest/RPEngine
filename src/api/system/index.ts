@@ -13,8 +13,10 @@ import { createBackupOp, duplicateWorldOp, exportChronicleOp, exportWorldBundleO
   listBackups, storageStatus, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
 import { activeChannel, approvedRestart, backupId, channelSchema, checkUpdateOp, readRuntimeLogs, releaseVersion, rollbackPlan } from "../../kernel/update";
 import { runProgram } from "../../kernel/update/restart";
+import { buildRelease } from "../../kernel/update/installation";
+import { home, release, selection as selectedRelease } from "../../kernel/update/releases";
 import { socketDirectory } from "../server/socket";
-import { branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
+import { ApiFault, branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
 import { fileRoutes } from "./files";
 import { companyRoutes } from "./company";
@@ -134,7 +136,7 @@ export async function importWorldRequest(c:Context,request:Request) {
   if (!request.body || request.method!=="POST" || new URL(request.url).search) invalid();
   await ensureSystemOpsSchema(c.sql,c.connectionUrl);
   if (new URL(request.url).pathname.endsWith("/backups/restore")) {
-    await requireSystemConsent(c.sql,"recovery","recovery");
+    await recoveryMonitor(c);
     const dir=await mkdtemp(join(c.owner!.dataDir,".restore-")),path=join(dir,"upload.rpe-backup");
     try {
       await pipeline(request.body,createWriteStream(path,{flags:"wx",mode:0o600}),{signal:c.signal});
@@ -160,28 +162,65 @@ const portable:Route[] = [
   ]),
 ];
 
-async function recovery(c:Context,q:RecoveryAction) {
+async function recoveryMonitor(c:Context) {
+  const path=join(socketDirectory(c.owner!.dataDir),"monitor.sock");
+  const info=await lstat(path).catch(e=>{if (e.code!=="ENOENT") throw e;});
+  if (info) {
+    if (!info.isSocket() || info.uid!==process.getuid?.() || info.mode&0o077) throw Error("Unsafe recovery socket.");
+    return path;
+  }
+  // Only separately enrolled installations need an explicit recovery grant.
+  // The built-in monitor already runs under the local owner's private socket.
   await requireSystemConsent(c.sql,"recovery","recovery");
+}
+async function recovery(c:Context,q:RecoveryAction) {
+  const monitor=await recoveryMonitor(c);
   const dataDir=c.owner!.dataDir;
   if (q.operation==="rollback") await rollbackPlan({...q,dataDir});
   const dir=socketDirectory(dataDir);
   if (["restart","rollback","update"].includes(q.operation)) {
     const argv=await approvedRestart(dataDir);
-    if (argv && q.operation==="restart") {
-      const monitor=await lstat(join(dir,"monitor.sock")).catch(e=>{ if (e.code!=="ENOENT") throw e; });
-      if (!monitor) {
-        await runProgram(argv,c.signal,"The approved restart command");
-        return Response.json({stage:"restarted"});
-      }
+    if (argv && q.operation==="restart" && !monitor) {
+      await runProgram(argv,c.signal,"The approved restart command");
+      return Response.json({stage:"restarted"});
     }
   }
-  const path = join(dir,"command.sock");
+  // The live engine can check its own work before handing a supervised
+  // action directly to the monitor. Uploaded paths stay on the command
+  // socket until the synchronous restore has released the temporary file.
+  const supervised=monitor && !q.path;
+  if (supervised && c.owner!.kernel.resources()["control-main"].activeTasks)
+    throw new ApiFault("head_seq_conflict","Wait for active work to finish.");
+  const path = supervised ? monitor : join(dir,"command.sock");
   return await fetch("http://localhost/_local/recovery",{unix:path,method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify(q),signal:c.signal,redirect:"error"});
 }
 const status = (c:Context)=>storageStatus(c.sql,base(c));
+async function restartAllowed(c:Context) {
+  try {
+    await recoveryMonitor(c);
+    await approvedRestart(c.owner!.dataDir);
+    return true;
+  }
+  catch (e) {
+    if ((e as {code?:string}).code==="owner_consent_required") return false;
+    throw e;
+  }
+}
+async function updateStatus(c:Context) {
+  const dataDir=c.owner!.dataDir,app=home({dataDir});
+  const [channel,restart]=await Promise.all([activeChannel(dataDir),restartAllowed(c)]);
+  if (!await release(app,"current")) {
+    const {version,schemaVersion,releaseSeq}=await buildRelease();
+    return {stage:"idle",version,current:version,channel,schemaVersion,releaseSeq,restartAllowed:restart};
+  }
+  const {current,meta,state,high}=await selectedRelease(app);
+  return {stage:"idle",...state,...meta,version:current,current,channel,highestReleaseSeq:high,restartAllowed:restart};
+}
 async function check(c:Context,q:Static<typeof channel>) {
-  return await c.supervisor.dispatch(checkUpdateOp,{dataDir:c.owner!.dataDir,...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)},{signal:c.signal});
+  const dataDir=c.owner!.dataDir;
+  const result=await c.supervisor.dispatch(checkUpdateOp,{dataDir,...q,channel:q.channel ?? await activeChannel(dataDir)},{signal:c.signal});
+  return {...result,restartAllowed:await restartAllowed(c)};
 }
 const operations:Route[] = [
   opsRoute("GET","/storage",empty,status),
@@ -210,21 +249,14 @@ const operations:Route[] = [
     });
   }),
   opsRoute("POST","/backups/restore",obj({id}),async (c,{id})=>recovery(c,{operation:"restore",id})),
-  opsRoute("POST","/backups/:id/restore",empty,async c=>{
-    const id = c.params.id;
-    await c.supervisor.dispatch(verifyBackupOp,{dataDir:c.owner!.dataDir,id},{signal:c.signal});
-    return await recovery(c,{operation:"restore",id});
-  }),
+  opsRoute("POST","/backups/:id/restore",empty,c=>recovery(c,{operation:"restore",id:c.params.id})),
   opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(id),area:opt(id),
     turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)}),async (c,q)=>
     readRuntimeLogs(c.signal,{dataDir:c.owner!.dataDir,...q})),
-  opsRoute("GET","/runtime/update",channel,check),
+  opsRoute("GET","/runtime/update",channel,(c,q)=>q.channel || q.expectedVersion ? check(c,q) : updateStatus(c)),
   opsRoute("POST","/runtime/update",obj({channel:opt(channelSchema),expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
     async (c,{action,...q})=>action==="apply" ? recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)}) : check(c,q)),
-  opsRoute("GET","/runtime/update/status",empty,async c=>{
-    const file = Bun.file(join(c.owner!.dataDir,"app","update.json"));
-    return await file.exists() ? await file.json() : {stage:"idle"};
-  }),
+  opsRoute("GET","/runtime/update/status",empty,updateStatus),
   opsRoute("POST","/runtime/update/apply",channel,async (c,q)=>recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)})),
   opsRoute("POST","/runtime/update/rollback",obj({targetVersion:opt(releaseVersion),restoreBackupId:opt(backupId)}),
     (c,q)=>recovery(c,{operation:"rollback",...q})),

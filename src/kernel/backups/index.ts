@@ -10,6 +10,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { defineAsyncOp } from "../../supervisor";
 import { verifyTableLifecycleRegistry } from "../ddl/registry";
 import { Archive, type Entry } from "./archive";
+import { rebuildSchema } from "./schema";
 
 export { duplicateWorldOp, exportWorldBundleOp, importWorldBundleOp } from "./world";
 export { exportChronicleOp } from "./chronicle";
@@ -138,6 +139,10 @@ export const restoreBackupOp = defineAsyncOp({
     try {
       const restored = await sql.begin(async tx=>{
         await tx`select pg_advisory_xact_lock(7245013)`;
+        // The source can be newer than this release. Keep the reset, schema
+        // verification and COPY in one transaction so a bad archive restores
+        // the previous schema and all its rows on rollback.
+        await rebuildSchema(tx,await readdir(join(archive.root,"db/rpe_v5")));
         const catalog = await tables(tx);
         for (const {path} of catalog) if (!(await exists(join(archive.root,path)))?.isFile())
           throw new Error("Missing database table in backup");
@@ -146,9 +151,10 @@ export const restoreBackupOp = defineAsyncOp({
           if (await exists(folder)) for (const name of await readdir(folder))
             if (!catalog.some(t=>t.path===join("db",ns,name))) throw new Error("Invalid backup table");
         }
-        // One transaction, no CASCADE outside the captured tables. COPY IN uses only
-        // locally discovered identifiers. The archive contains no executable SQL.
-        await tx.unsafe("TRUNCATE "+catalog.map(t=>t.table).join(","));
+        // Only the harness tables survived the schema reset. COPY IN uses
+        // locally discovered identifiers, never SQL supplied by the archive.
+        const harness=catalog.filter(t=>t.path.startsWith("db/public/"));
+        if (harness.length) await tx.unsafe("TRUNCATE "+harness.map(t=>t.table).join(","));
         for (const {table,path,columns} of catalog) {
           signal.throwIfAborted();
           const links = path==="db/rpe_v5/rpe_connection";

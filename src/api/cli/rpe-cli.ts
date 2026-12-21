@@ -32,7 +32,7 @@ const help = [
   "  allow [restart-command | <capability> [fingerprint] | --list | --recovery]",
   "  deny <capability> | switches",
   "  backup [--out <file>] | restore <file>",
-  "  update [--channel alpha|beta|rc|stable|release] [--check] | update --rollback [--backup <id>]",
+  "  update [--channel alpha|beta|rc|stable] [--check] | update --rollback [--backup <id>]",
   "  connection [list | test <id> | remove <id>]",
   "  migrate (show automatic migration history)",
   "  version | help",
@@ -147,7 +147,7 @@ async function run(argv:string[], deps:RpeCliDeps) {
         const check = has("check");
         if (deps.update && !env.RPE_URL) return deps.update({dataDir,channel:channel ?? await activeChannel(dataDir),check});
         const client = await http();
-        return check ? client.json("/runtime/update" + (channel ? "?channel=" + channel : "")) :
+        return check ? client.json("/runtime/update","POST",{channel,action:"check"}) :
           client.json("/runtime/update","POST",{channel,action:"apply"});
       }
       case "connection": {

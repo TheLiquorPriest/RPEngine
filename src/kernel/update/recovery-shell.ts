@@ -166,7 +166,7 @@ pre{font:0.875rem/1.5 ui-monospace,monospace;white-space:pre-wrap;max-height:24r
 <div class="row"><button id="more" hidden>More backups</button><button id="restore" disabled>Restore backup</button></div><p id="backupError" role="alert"></p></section>
 <section><h2>Installed release</h2><p id="release"></p>
 <label for="channel">Update channel</label><select id="channel"><option value="alpha">Alpha</option><option value="beta">Beta</option>
-<option value="rc">RC</option><option value="stable">Stable</option><option value="release">Release</option></select>
+<option value="rc">RC</option><option value="stable">Stable</option></select>
 <div class="row"><button id="update">Update now</button><button id="rollback">Roll back</button></div></section>
 </div>
 <details><summary>Technical details and recent logs</summary><pre tabindex="0" id="logs"></pre></details>
@@ -221,8 +221,11 @@ async function refresh(force=false){
  if(el('error').textContent.startsWith('Connection lost'))text('error','');
  if(!state.updating&&el('notice').textContent.startsWith('Request accepted'))text('notice','');
  const u=state.update;
- text('stage',(state.ready?'✓ ':'● ')+(phases[state.stage]||'Checking startup'));
- text('progress',(phases[u.stage]&&u.stage!=='idle'?phases[u.stage]+' · ':'')+(u.elapsedMs!==undefined?Math.round(u.elapsedMs/1000)+' seconds · ':'')+
+ const failed=state.stage==='faulted'||state.stage==='failed'||state.stage==='starting'&&state.lastError;
+ text('stage',state.ready?'✓ Studio is ready':state.readOnly?'● Safe read-only mode':
+   failed?'● Startup failed — recovery active':'● Main engine stopped — recovery active');
+ const phase=state.updating&&['idle','healthy','rolled_back'].includes(u.stage)?state.stage:u.stage;
+ text('progress',(phases[phase]&&!['idle','healthy'].includes(phase)?phases[phase]+' · ':'')+(u.elapsedMs!==undefined?Math.round(u.elapsedMs/1000)+' seconds · ':'')+
  (u.updatedAt?'Last change '+date(u.updatedAt):'Live status'));
  text('warning',state.lastError||'');text('retry',state.ready?'Restart':'Retry startup');
  text('safe',state.readOnly?'Leave safe mode and restart':'Switch to safe read-only mode');

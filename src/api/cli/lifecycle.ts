@@ -1,14 +1,16 @@
 // CORE §§1.3, 13 and API §12.4. A private command socket belongs to the
 // process holding the PG lease. The monitor never opens that database.
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { systemdUnits } from "../../kernel/update";
+import { initializeRelease } from "../../kernel/update/installation";
 import { localRequest, socketDirectory } from "../server/socket";
 import { lstat, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RpeV5Options } from "../server";
 import { TrackedTimerRegistry } from "../../supervisor";
-import { privateWrite } from "./local";
+import { exclusive, privateWrite } from "./local";
 
 export interface Lifecycle extends RpeV5Options {
   monitor: boolean;
@@ -18,8 +20,18 @@ export interface Lifecycle extends RpeV5Options {
 const entry = import.meta.url.endsWith(".ts") ? join(import.meta.dir,"../server/main.ts") : process.argv[1];
 const socket = (dir: string, monitor: boolean) => join(socketDirectory(dir), monitor ? "monitor.sock" : "command.sock");
 export async function hasSocket(dir: string, monitor = false) {
-  const file = await lstat(socket(dir,monitor)).catch(e => { if (e.code !== "ENOENT") throw e; });
-  return !!file?.isSocket();
+  const path=socket(dir,monitor);
+  const file = await lstat(path).catch(e => { if (e.code !== "ENOENT") throw e; });
+  if (!file?.isSocket()) return false;
+  // A SIGKILL can leave both a PID file and a Unix socket behind.
+  return new Promise<boolean>((done,reject)=>{
+    const probe=connect({path});
+    probe.once("connect",()=>{ probe.destroy();done(true); });
+    probe.once("error",(e:NodeJS.ErrnoException)=>{
+      if (e.code==="ECONNREFUSED" || e.code==="ENOENT") done(false);
+      else reject(e);
+    });
+  });
 }
 export async function command(dir: string, monitor = false, stop = false) {
   if (!monitor) {
@@ -70,9 +82,12 @@ export async function up(q: Lifecycle) {
   if (await hasSocket(q.dataDir,true) || await hasSocket(q.dataDir)) throw Error("RPE is already running.");
   // The recovery listener must bind even when the installation check fails.
   // The managed unit or standalone child performs the actual prestart.
-  if (q.systemd) await units(q,true);
+  if (q.systemd) {
+    await exclusive(q.dataDir,()=>initializeRelease(q.dataDir));
+    await units(q,true);
+  }
   else {
-    const child = spawn(process.execPath,argv(q,true), { detached:true, stdio:"ignore" });
+    const child = spawn(process.execPath,argv(q,true), { detached:true, stdio:"ignore",shell:false });
     await new Promise<void>((resolve,reject) => { child.once("error",reject); child.once("spawn",resolve); });
     child.unref();
   }

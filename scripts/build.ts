@@ -1,6 +1,7 @@
 // rpe_v5 distribution (CORE-LOGIC-SPEC §§1.2, 1.4, Overhaul §10.1).
 // Only the new entries participate. Validate the complete stage before publishing it.
 import { dlopen } from "bun:ffi";
+import { createPublicKey } from "node:crypto";
 import {
   copyFile, cp, mkdir, mkdtemp, readFile, realpath,
   rename, rm, stat,
@@ -181,7 +182,15 @@ export async function assemble(out: string, id: string, pages: boolean, identity
     await copyFile(join(ROOT,"src/studio/manifest.webmanifest"), join(out,"ui/manifest.webmanifest"));
   }
   if (identity) stageIdentity(out, identity);
-  const statedHash = await statement(out, id);
+  const key = join(out, "update-public.pem");
+  await copyAsset(join(ROOT, "src/kernel/update/update-public.pem"), key);
+  // A cut supplies only the public half of the external signing key to both
+  // builds. Seal it before computing the statement and the HUD digest.
+  if (identity?.state === "verified" && process.env.RPE_RELEASE_PUBLIC_PEM)
+    await Bun.write(key, createPublicKey(process.env.RPE_RELEASE_PUBLIC_PEM).export({ type: "spki", format: "pem" }));
+  if (createPublicKey(await readFile(key)).asymmetricKeyType !== "ed25519")
+    throw Error("Expected an Ed25519 update verification key");
+  const statedHash = await statement(out, id, identity?.state === "verified" ? identity.identity.type : "alpha");
   if (pages) for (const name of ["backend", "frontend", "widget"]) {
     await bundle("src/studio/hud/" + name + (name === "backend" ? ".ts" : ".tsx"), out, name + ".js", id, statedHash);
   }
@@ -189,8 +198,8 @@ export async function assemble(out: string, id: string, pages: boolean, identity
 
 // CORE §13.3. The installed updater copies exactly these roots. Include the
 // staged identity, but keep the extension that announces the digest outside it.
-async function statement(out: string, build: string) {
-  const paths = ["rpe.js"];
+async function statement(out: string, build: string, channel: string) {
+  const paths = ["rpe.js", "update-public.pem"];
   for (const dir of ["guidance", "guidance-harness", "ui", "workers"]) {
     for await (const path of new Bun.Glob("**/*").scan({ cwd: join(out, dir), dot: true, onlyFiles: true })) {
       paths.push(dir + "/" + path.split(sep).join("/"));
@@ -198,7 +207,10 @@ async function statement(out: string, build: string) {
   }
   const files: Record<string, string> = {};
   for (const path of paths.sort()) files[path] = Bun.SHA256.hash(await readFile(join(out, path)), "hex");
-  const text = JSON.stringify({ build, schemaVersion: 51, files }, null, 2) + "\n";
+  const version = (await readFile(join(ROOT, "VERSION"), "utf8")).trim();
+  const releaseSeq = Number(process.env.RPE_RELEASE_SEQ ?? 1);
+  if (!Number.isSafeInteger(releaseSeq) || releaseSeq < 1) throw Error("Invalid RPE_RELEASE_SEQ");
+  const text = JSON.stringify({ build, version, channel, schemaVersion: 51, releaseSeq, files }, null, 2) + "\n";
   await Bun.write(join(out, "rpe.files.json"), text);
   return Bun.SHA256.hash(text, "hex");
 }

@@ -2,17 +2,17 @@
 // sequence and the verified archive that belongs to a schema transition.
 import { lstat, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { compile, int, oneOf, str } from "@earendil-works/pi-schema";
+import { compile, int, oneOf, str, type Static } from "@earendil-works/pi-schema";
 import { Archive } from "../backups/archive";
 import { fault, localJson } from "./restart";
 
-export const channelSchema=oneOf(["alpha","beta","rc","stable","release"]);
+export const channelSchema=oneOf(["alpha","beta","rc","stable"]);
 export const version=str({pattern:"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"});
 export const backupId=str({pattern:"^[a-zA-Z0-9_-]{1,128}$"});
 export const sequence=int({minimum:1,maximum:Number.MAX_SAFE_INTEGER});
 const valid=compile(sequence), validId=compile(backupId);
 export type Pair={preUpgradeBackupId?:string;backupSha256?:string;backupSchemaVersion?:number;backupVersion?:string};
-export type Meta=Pair & {schemaVersion:number;releaseSeq:number};
+export type Meta=Pair & {schemaVersion:number;releaseSeq:number;channel?:Static<typeof channelSchema>};
 export interface Rollback {dataDir:string;targetVersion?:string;restoreBackupId?:string}
 export const home=(q:{dataDir:string})=>resolve(q.dataDir,"app");
 export const tree=(app:string,id:string)=>join(app,"releases",id);
@@ -28,10 +28,23 @@ export async function save(path:string,state:object) {
 export async function journal(app:string,state:object) {
   await save(stateFile(app),{...state,updatedAt:Date.now()});
 }
+export async function activeChannel(dataDir:string):Promise<Static<typeof channelSchema>> {
+  for (const name of ["config.json","app/update.json","app/current/release-meta.json","app/current/dist/rpe.files.json"]) {
+    const file=Bun.file(join(dataDir,name));
+    if (!await file.exists()) continue;
+    const state=await file.json(),channel=state?.update?.channel ?? state?.updateChannel ?? state?.channel;
+    if (channel!=null && compile(channelSchema).check(channel)) return channel;
+  }
+  return "alpha";
+}
 export async function release(app:string,name:string) {
   let link:string;
   try { link=await readlink(join(app,name)); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code==="ENOENT") return null; throw e; }
+  catch (e) {
+    const code=(e as NodeJS.ErrnoException).code;
+    if (code==="ENOENT" || code==="EINVAL" && (await lstat(join(app,name))).isDirectory()) return null;
+    throw e;
+  }
   const path=resolve(app,link), id=path.split("/").at(-1)!;
   await checkTree(app,id);
   if (tree(app,id)!==path) throw Error("Invalid release pointer");
@@ -77,7 +90,7 @@ export async function installed(app:string,id:string,state?:Record<string,unknow
   if (!valid.check(schemaVersion) || !valid.check(releaseSeq) || meta?.version && meta.version!==id ||
     value?.schemaVersion===undefined && value?.releaseSeq!==undefined)
     throw Error("Check the installed release information for "+id+".");
-  return {schemaVersion,releaseSeq,...pair(value)};
+  return {schemaVersion,releaseSeq,...compile(channelSchema).check(value?.channel) && {channel:value.channel},...pair(value)};
 }
 export async function selection(app:string) {
   const current=await release(app,"current");
@@ -104,7 +117,7 @@ export async function rollbackPlan(q:Rollback) {
   const pending=state?.schemaPending===true || state?.stage==="restoring";
   const known=q.targetVersion ?? (pending ? state.backupVersion : await release(app,"known-good"));
   const target:string|null=known && (known!==current || pending || q.targetVersion) ? known : await release(app,"previous");
-  if (!target || target===current && !pending) throw Error("Choose an earlier installed release.");
+  if (!target || target===current && !pending) throw fault("schema_invalid","Choose an earlier installed release.");
   const next=await installed(app,target,state);
   const backup=pair(state?.preUpgradeBackupId ? state : meta);
   const cross=pending || meta.schemaVersion!==next.schemaVersion;

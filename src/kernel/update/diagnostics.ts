@@ -3,19 +3,30 @@
 import { join } from "node:path";
 import { readRuntimeLogs } from "./logs";
 import { localJson } from "./restart";
+import { activeChannel, home, release } from "./releases";
 
-const privateText=/(?:password|passwd|secret|token|api[-_ ]?key|private[-_ ]?key|owner[-_ ]?key|authorization|bearer|sessionid|cookie|credential|passphrase|sign[-_ ]?in code|client[-_ ]?id|(?:^|\W)key\b|[a-z]+:\/\/\S+@|[?&]\w+=|[a-z0-9_+/-]{32,})/i;
+// Match credential values in headers, JSON, connection strings and plain
+// diagnostics. A SQL key error or a parser's "Unexpected token" is useful.
+const field=/((?<!unexpected |duplicate |foreign )\b(?:[a-z0-9]+_)*(?:password|passwd|passphrase|(?:client[-_ ]?)?secret|(?:api|owner|private|connection)[-_ ]?key|(?:access|owner|auth|refresh|session|csrf|bearer)[-_ ]?token|token|sessionid|credential|rpe_sid|rpe_recovery|x-rpe-csrf|sign[-_ ]?in code|key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&"']+)/gi;
+const token=/(\b(?:bearer|owner[-_ ]?(?:key|token)|api[-_ ]?key)\s+)(?!missing\b|required\b|invalid\b|at\b)[a-z0-9._~+\/=-]+/gi;
+const opaque=/(?<![\w./\\-])(?:sk-[a-z0-9_-]+|[a-z0-9_-]{43})(?![\w/\\-]|\.[a-z0-9])/gi;
 export function cleanMessage(value:unknown) {
   if (typeof value!=="string") return;
-  if (privateText.test(value)) return "Private details removed.";
-  return value.replace(/[\x00-\x1f\x7f]/g," ").slice(0,2048);
+  return value.replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi,"$1[REDACTED]")
+    .replace(/[\x00-\x1f\x7f]/g," ")
+    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/]*@/gi,"$1[REDACTED]@")
+    .replace(/(\b(?:authorization|proxy-authorization)\s*["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?)[^\s,;"']+/gi,"$1[REDACTED]")
+    .replace(token,"$1[REDACTED]")
+    .replace(field,"$1[REDACTED]")
+    .replace(opaque,"[REDACTED]").slice(0,2048);
 }
 const label=(v:unknown)=>typeof v==="string" && /^[a-zA-Z0-9._-]{1,128}$/.test(v) ? v : undefined;
 const number=(n:unknown)=>Number.isSafeInteger(n) ? n as number : undefined;
 export async function updateInfo(dataDir:string) {
   const state=await localJson(join(dataDir,"app/update.json")) ?? {};
-  return {stage:label(state.stage) ?? "idle",version:label(state.version),current:label(state.current),
-    previous:label(state.previous),channel:label(state.channel),releaseSeq:number(state.releaseSeq),
+  const current=await release(home({dataDir}),"current");
+  return {stage:label(state.stage) ?? "idle",version:label(state.version),current:current ?? label(state.current),
+    previous:label(state.previous),channel:await activeChannel(dataDir),releaseSeq:number(state.releaseSeq),
     schemaVersion:number(state.schemaVersion),highestReleaseSeq:number(state.highestReleaseSeq),
     targetSchemaVersion:number(state.targetSchemaVersion),targetReleaseSeq:number(state.targetReleaseSeq),
     schemaPending:state.schemaPending===true,elapsedMs:number(state.elapsedMs),updatedAt:number(state.updatedAt),

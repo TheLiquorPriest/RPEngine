@@ -8,14 +8,14 @@ import { apiClient, flags, segment, streams } from "../cli/io";
 import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
 import { recoveryShell, type EmergencyAction } from "../../kernel/update/recovery-shell";
 import { cleanMessage } from "../../kernel/update/diagnostics";
-import { backupPath, save } from "../../kernel/update/releases";
+import { backupPath, save, verifyArchive, verifyRestore } from "../../kernel/update/releases";
+import { initializeRelease } from "../../kernel/update/installation";
 import { approvedRestart, fault, runProgram } from "../../kernel/update/restart";
 import { ownerKey } from "../auth";
-import { offlineRestore } from "../cli/archive";
 import { gateway } from "../cli/gateway";
 import { failure, invalid } from "./wire";
-import { assets, checkInstallation, exclusive, readObject, readOptional, startServer } from "../cli/local";
-import { confirmRollbackOp, listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits, verifyBackupOp,
+import { assets, checkInstallation, exclusive, readObject, readOptional, runningDatabase, startServer } from "../cli/local";
+import { listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits,
   checkUpdateOp, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
 import { localRequest, socketDirectory } from "./socket";
 import { syncGrants, withStorage } from "./control";
@@ -46,7 +46,7 @@ function shutdown(stop:()=>Promise<void>) {
 // The monitor is the only owner of the public listener. The service may
 // disappear for an entire compile or restore without taking recovery down.
 async function monitor(q:Lifecycle) {
-  const {dataDir,databaseUrl}=q,managed=process.env.RPE_MANAGED_UNIT==="1";
+  const {dataDir}=q,managed=process.env.RPE_MANAGED_UNIT==="1";
   await mkdir(dataDir,{recursive:true,mode:0o700});
   const dir=socketDirectory(dataDir);
   await mkdir(dir,{recursive:true,mode:0o700});
@@ -100,13 +100,11 @@ async function monitor(q:Lifecycle) {
   async function launch() {
     if (managed || child || readOnly || stopping || draining) return;
     const executable=join(app,"current/dist/rpe.js");
-    const pointer=await lstat(join(app,"current")).catch(e=>{if (e.code!=="ENOENT") throw e;});
-    if (pointer && !await Bun.file(executable).exists()) throw Error("The selected release is incomplete. Open recovery to roll back.");
-    const entry=pointer ? executable : process.argv[1];
+    if (!await Bun.file(executable).exists()) throw Error("The selected release is incomplete. Open recovery to roll back.");
     if (child || readOnly || stopping || draining) return;
     stage="starting";
     const start=Date.now();
-    child=Bun.spawn([process.execPath,entry,"serve","--data",dataDir,"--host","127.0.0.1","--port","0",
+    child=Bun.spawn([process.execPath,executable,"serve","--data",dataDir,"--host","127.0.0.1","--port","0",
       ...q.uiDir ? ["--ui-dir",q.uiDir] : []],{stdout:"inherit",stderr:"inherit",
       ipc(message,proc) {
         if (child?.pid!==proc.pid || !message || typeof message!=="object" || !("studio" in message)) return;
@@ -156,18 +154,31 @@ async function monitor(q:Lifecycle) {
       if (!lastError) stage=readOnly ? "safe" : "starting";
     });
   }
+  const program=join(app,"current/dist/rpe.js");
+  const cli=(args:string[],label:string)=>runProgram([process.execPath,program,...args,"--data",dataDir],
+    AbortSignal.timeout(3_600_000),label);
+  // Use the CLI child for all PG and worker lifetimes. The capability for
+  // /child/* travels on a private pipe, never in argv or the environment.
+  async function changeRelease(args:string[],control:ReleaseControl={}) {
+    monitorToken=managed ? undefined : crypto.randomUUID();
+    const options={shell:false,stdin:"ignore",stdout:"ignore",stderr:"inherit",
+      env:{...process.env,RPE_TOKEN:undefined,RPE_URL:undefined},
+      ipc(message:unknown,proc:Bun.Subprocess) {
+        if (message==="ready") proc.send({...control,monitorToken});
+      }} as const;
+    const task=Bun.spawn([process.execPath,program,...args,"--data",dataDir],options);
+    if (await task.exited!==0) throw Error("The release operation stopped. Check the server log.");
+  }
   async function resume() {
     await ownerKey(dataDir);
+    if (!managed) await exclusive(dataDir,()=>initializeRelease(dataDir));
     if (readOnly) {stage="safe";return;}
-    if (await Bun.file(join(app,"update.json")).exists()) {
-      const kernel=createSupervisor();
-      monitorToken=managed ? undefined : crypto.randomUUID();
-      try { await kernel.dispatch(resumeUpdateOp,{dataDir,monitorToken}); }
-      finally { await kernel.close(); }
+    const state=await readObject(app,"update.json");
+    if (state && (state.schemaPending || !["idle","healthy","rolled_back","failed","interrupted"].includes(state.stage))) {
+      await changeRelease(["unit-resume"]);
     }
     if (!managed && !child) {
-      const check=await checkInstallation(dataDir,q.databaseUrl);
-      if (!check.ok) throw Error("Startup checks failed. Run rpe check on this server for details.");
+      await cli(["check"],"Startup checks");
       await launch();
     }
   }
@@ -177,7 +188,6 @@ async function monitor(q:Lifecycle) {
     if (operation || stopping || admitting) return Response.json({error:{code:"head_seq_conflict",message:"Recovery is in progress."}},{status:409});
     if (readOnly && action!=="safe") return Response.json({error:{message:"Leave safe mode before making changes."}},{status:409});
     admitting=true;
-    const kernel=createSupervisor();
     try {
       const pending=await readObject(app,"update.json");
       const interrupted=pending?.schemaPending || pending?.stage==="restoring";
@@ -186,47 +196,42 @@ async function monitor(q:Lifecycle) {
       if (action==="rollback") {
         const input={dataDir,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId};
         // Refuse incompatible binaries synchronously, before issuing a 202.
-        await rollbackPlan(input);
-        const plan=await kernel.dispatch(confirmRollbackOp,input);
-        q.targetVersion=plan.targetVersion;
+        const plan=await rollbackPlan(input);
+        await verifyRestore(input,plan,AbortSignal.timeout(3_600_000));
+        q.targetVersion=plan.target;
       }
       if (action==="restore") {
         if (!q.restoreBackupId || q.restoreBackupId===pending?.preUpgradeBackupId)
           throw fault("schema_rollback_requires_backup","Use the pre-upgrade backup with its earlier release.");
-        await kernel.dispatch(verifyBackupOp,{dataDir,id:q.restoreBackupId});
+        await verifyArchive(dataDir,q.restoreBackupId,AbortSignal.timeout(3_600_000));
       }
       if (action!=="safe" || !q.readOnly) await approvedRestart(dataDir);
       if (stopping) throw Error("The monitor is stopping.");
-      monitorToken=managed ? undefined : crypto.randomUUID();
-      const control={dataDir,monitorToken};
       lastError=undefined;
       stage=action;
       unavailable();
       // Release the initiating HTTP response before draining its service.
       background(async()=>{
-        try {
-          await new Promise<void>(resolve=>timers.scheduleTimeout(resolve,100));
-          if (action==="safe") {
-            await save(modePath,{readOnly:q.readOnly,updatedAt:Date.now()});
-            readOnly=!!q.readOnly;
-            if (readOnly) return await drain();
-            if (interrupted) throw Error("Restore the pre-upgrade backup before restarting.");
-            return await restart();
-          }
-          if (action==="restart") return await restart();
-          if (action==="restore") {
-            await drain();
-            await offlineRestore({dataDir,databaseUrl,file:backupPath(dataDir,q.restoreBackupId!)});
-            return await restart();
-          }
-          if (action==="update") return await kernel.dispatch(stageAndApplyUpdateOp,
-            {...control,channel:q.channel!,expectedVersion:q.expectedVersion});
-          return await kernel.dispatch(rollbackUpdateOp,{...control,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId});
-        } finally { await kernel.close(); }
+        await new Promise<void>(resolve=>timers.scheduleTimeout(resolve,100));
+        if (action==="safe") {
+          await save(modePath,{readOnly:q.readOnly,updatedAt:Date.now()});
+          readOnly=!!q.readOnly;
+          if (readOnly) return await drain();
+          if (interrupted) throw Error("Restore the pre-upgrade backup before restarting.");
+          return await restart();
+        }
+        if (action==="restart") return await restart();
+        if (action==="restore") {
+          await drain();
+          await cli(["restore",backupPath(dataDir,q.restoreBackupId!)],"Restoring the backup");
+          return await restart();
+        }
+        if (action==="update") return changeRelease(["unit-update","--channel",q.channel!],{expectedVersion:q.expectedVersion});
+        return changeRelease(["unit-update","--rollback",...q.restoreBackupId ? ["--backup",q.restoreBackupId] : []],
+          {targetVersion:q.targetVersion});
       });
       return Response.json({stage:"accepted",operation:action},{status:202});
     } catch (e) {
-      await kernel.close();
       return failure(e,report);
     } finally { admitting=false; }
   }
@@ -265,8 +270,11 @@ async function monitor(q:Lifecycle) {
       const parsed=parseRecovery.validate(await req.json());
       if (!parsed.ok) invalid();
       const a=parsed.value;
-      if (a.id || a.path || (a.operation==="update" ? !a.channel : a.channel || a.expectedVersion) ||
+      if (a.path || (a.operation==="restore" ? !a.id : a.id) || (a.operation==="update" ? !a.channel : a.channel || a.expectedVersion) ||
         a.operation!=="rollback" && (a.targetVersion || a.restoreBackupId)) invalid();
+      if (a.operation==="restore") {
+        return admit({operation:"restore",restoreBackupId:a.id});
+      }
       if (a.operation!=="rollback" && a.operation!=="update" && a.operation!=="restart") invalid();
       return admit({...a,operation:a.operation});
     }
@@ -289,14 +297,13 @@ async function monitor(q:Lifecycle) {
 }
 async function storage<T>(dir:string,run:Parameters<typeof withStorage<T>>[2]) {
   return exclusive(dir,async ()=>{
-    const running=await Bun.file(join(dir,"pg/data/postmaster.pid")).exists();
-    const url=running ? (await Bun.file(join(dir,"pg/connection.json")).json()).connectionUrl : database;
-    if (running && !url) throw Error("Wait until PostgreSQL is ready.");
+    const url=await runningDatabase(dir) ?? database;
     return withStorage<T>(dir,url,run);
   });
 }
 export async function serveInstallation(q:Lifecycle) {
     if (q.monitor) return monitor(q);
+    if (!process.send && !process.env.RPE_MANAGED_UNIT) await exclusive(q.dataDir,()=>initializeRelease(q.dataDir));
     const mode=await readObject(join(q.dataDir,"app"),"recovery-mode.json");
     if (mode?.readOnly) {
       console.log("Safe read-only mode is active. Open recovery to start Studio.");
@@ -313,6 +320,8 @@ export async function serveInstallation(q:Lifecycle) {
     });
     console.log("Listening at "+runtime.url);
 }
+type ReleaseControl={monitorToken?:string;targetVersion?:string;expectedVersion?:string};
+let delegated:ReleaseControl|undefined;
 const deps:RpeCliDeps={
   serve:serveInstallation,
   up,
@@ -342,28 +351,46 @@ const deps:RpeCliDeps={
     return action==="test" ? http.json(base+"/test","POST",{}) : http.json(base,action==="remove"?"DELETE":"GET");
   },
   async update({dataDir,channel="alpha",check,rollback,restoreBackupId}) {
-    if (!check) {
+    if (!check && !delegated) {
       const action=rollback ? {operation:"rollback",restoreBackupId} : {operation:"update",channel};
       const monitored=await hasSocket(dataDir,true);
-      if (monitored && !(await localRequest(dataDir,undefined,true)).ready) return localRequest(dataDir,action,true);
+      if (monitored) {
+        const status=await localRequest(dataDir,undefined,true);
+        if (status.supervisor?.activeTasks) throw Error("Wait for active work to finish.");
+        return localRequest(dataDir,action,true);
+      }
       if (await active(dataDir)) return localRequest(dataDir,action);
-      if (monitored) return localRequest(dataDir,action,true);
     }
+    if (!delegated) await exclusive(dataDir,()=>initializeRelease(dataDir));
     const kernel=createSupervisor();
     try {
-      if (rollback) return await kernel.dispatch(rollbackUpdateOp,{dataDir,restoreBackupId});
+      if (rollback) return await kernel.dispatch(rollbackUpdateOp,{dataDir,restoreBackupId,...delegated});
       return check ? await kernel.dispatch(checkUpdateOp,{dataDir,channel}) :
-        await kernel.dispatch(stageAndApplyUpdateOp,{dataDir,channel});
+        await kernel.dispatch(stageAndApplyUpdateOp,{dataDir,channel,...delegated});
     } finally { await kernel.close(); }
   },
 };
 if (Bun.isMainThread && import.meta.main) {
   const args=process.argv.slice(2);
+  const resuming=args[0]==="unit-resume";
+  if (resuming || args[0]==="unit-update") {
+    if (!process.send) throw Error("Start release operations through the monitor.");
+    delegated=await new Promise<ReleaseControl>(resolve=>{
+      process.once("message",resolve);
+      process.send!("ready");
+    });
+    process.disconnect?.();
+    args[0]=resuming ? "check" : "update";
+  }
   const prestart=args[0]==="unit-prestart";
   if (prestart) args[0]="check";
   const amend=args[0]==="allow" || args[0]==="deny";
   let record="";
-  const code=await runRpeCli(args,amend ? {...deps,stdout:s=>{record+=s;}} :
+  const code=await runRpeCli(args,resuming ? {...deps,async check({dataDir}) {
+    const kernel=createSupervisor();
+    try { return await kernel.dispatch(resumeUpdateOp,{dataDir,...delegated}); }
+    finally { await kernel.close(); }
+  }} : amend ? {...deps,stdout:s=>{record+=s;}} :
     prestart ? {...deps,async check({dataDir}) {
       const app=join(dataDir,"app");
       const journal=await readObject(app,"update.json");

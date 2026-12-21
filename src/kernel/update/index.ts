@@ -10,9 +10,9 @@ import { arr, compile, int, obj, opt, str, type Static } from "@earendil-works/p
 import { defineAsyncOp, TrackedTimerRegistry } from "../../supervisor";
 
 import { approvedRestart, localJson, runProgram } from "./restart";
-import { backupId, backupPath, channelSchema, flip, home, installed as installedMeta, journal, pair, record, release, rollbackPlan,
+import { activeChannel, backupId, backupPath, channelSchema, flip, home, installed as installedMeta, journal, pair, record, release, rollbackPlan,
   selection, sequence, stateFile, tree, verifyArchive, verifyRestore, version, type Meta, type Rollback } from "./releases";
-export { backupId, channelSchema, rollbackPlan, version as releaseVersion } from "./releases";
+export { activeChannel, backupId, channelSchema, rollbackPlan, version as releaseVersion } from "./releases";
 export { approvedRestart } from "./restart";
 export { readRuntimeLogs } from "./logs";
 
@@ -33,15 +33,6 @@ export function socketDirectory(dir:string) {
   const data=resolve(dir);
   return Buffer.byteLength(join(data,"command.sock"))<=96 ? data : join(tmpdir(),"rpe-"+digest(data));
 }
-export async function activeChannel(dataDir:string):Promise<Static<typeof channelSchema>> {
-  for (const name of ["config.json","app/update.json"]) {
-    const file=Bun.file(join(dataDir,name));
-    if (!await file.exists()) continue;
-    const state=await file.json(),channel=state?.update?.channel ?? state?.updateChannel ?? state?.channel;
-    if (channel!=null && compile(channelSchema).check(channel)) return channel;
-  }
-  return "alpha";
-}
 const instance = (q:Control)=>q.instance ?? digest(resolve(q.dataDir));
 const windowed={...terminal,timeoutMs:terminal.timeoutMs+3*compilerMs+60_000};
 function safeUrl(raw:string,base?:string) {
@@ -58,12 +49,11 @@ async function response(url:URL,signal:AbortSignal) {
 async function preflight(q:Ask,signal:AbortSignal) {
   const app = home(q);
   const url = safeUrl(q.manifestUrl ??
-    "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/"+({alpha:"alpha",beta:"dev",rc:"rc",stable:"main",release:"main"})[q.channel]+"/manifest.json");
+    "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/"+({
+      alpha:"alpha/manifest.json",beta:"dev/manifest-beta.json",rc:"dev/manifest-rc.json",stable:"main/manifest.json",
+    })[q.channel]);
   const installed=await selection(app);
-  const pem=await readFile(join(app,"current/dist/update-public.pem")).catch(e=>{
-    if (e.code!=="ENOENT") throw e;
-    return readFile(join(app,"update-public.pem"));
-  });
+  const pem=await readFile(join(app,"current/dist/update-public.pem"));
   const key=createPublicKey(pem);
   const body = await response(url,signal);
   const chunks:Uint8Array[] = [];
@@ -80,7 +70,8 @@ async function preflight(q:Ask,signal:AbortSignal) {
   if (!check.ok || check.value.channel!==q.channel || (q.expectedVersion && check.value.version!==q.expectedVersion))
     throw new Error("Invalid channel or version");
   const {files,version,schemaVersion,releaseSeq} = check.value, paths = new Set<string>();
-  if (releaseSeq<installed.high) throw Error("This update is older than a release already installed.");
+  if (releaseSeq<installed.high || version!==installed.current && releaseSeq<=installed.meta.releaseSeq)
+    throw Error("This update does not advance the installed release sequence.");
   if (schemaVersion<installed.meta.schemaVersion) throw Error("Use rollback with a matching pre-upgrade backup.");
   let needed = 0;
   for (const f of files) {
@@ -213,14 +204,6 @@ export const checkUpdateOp = defineAsyncOp({
 });
 
 const rollbackInput=obj({...control,targetVersion:opt(version),restoreBackupId:opt(backupId)});
-export const confirmRollbackOp=defineAsyncOp({
-  ...windowed,name:"confirmRollback",inputSchema:rollbackInput,
-  async fn({signal},q) {
-    const plan=await rollbackPlan(q);
-    await verifyRestore(q,plan,signal);
-    return {targetVersion:plan.target};
-  },
-});
 export const rollbackUpdateOp=defineAsyncOp({
   ...windowed,name:"rollbackUpdate",inputSchema:rollbackInput,
   async fn({signal},q) { return await exclusive(q,()=>rollback(q,signal)); },
@@ -240,8 +223,8 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
       if (state?.schemaPending || state?.stage==="restoring") throw Error("Finish the pending recovery before updating.");
       const cross=schemaVersion!==meta.schemaVersion;
       let currentMeta=meta,highestReleaseSeq=high,schemaPending=false,selected=current;
-      let next:Meta={schemaVersion,releaseSeq,...pair(meta)};
-      const progress=(elapsedMs?:number)=>journal(app,{stage,version,current:selected,channel:q.channel,...currentMeta,
+      let next:Meta={schemaVersion,releaseSeq,channel:q.channel,...pair(meta)};
+      const progress=(elapsedMs?:number)=>journal(app,{stage,version,current:selected,...currentMeta,channel:q.channel,
         ...pair(next),highestReleaseSeq,schemaPending,elapsedMs,targetSchemaVersion:schemaVersion,targetReleaseSeq:releaseSeq});
       await record(app,current,meta);
       const tmp = await mkdtemp(join(root,".stage-")),dest = join(root,version);
@@ -285,22 +268,19 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
           }
           if (expected.size) throw new Error("Missing installed release files");
         }
+        stage="draining";
+        await progress();
+        await service(q,"stop",signal);
+        stage="backup";
+        await progress();
+        const id=Date.now()+"-"+crypto.randomUUID();
+        await runProgram([process.execPath,join(tree(app,current),"dist/rpe.js"),"backup","--out",
+          backupPath(q.dataDir,id),"--data",q.dataDir],signal,"The pre-upgrade backup");
+        const backupSha256=await verifyArchive(q.dataDir,id,signal);
+        next={schemaVersion,releaseSeq,channel:q.channel,preUpgradeBackupId:id,backupSha256,
+          backupSchemaVersion:meta.schemaVersion,backupVersion:current};
         await record(app,version,next);
-        if (cross) {
-          stage="draining";
-          await progress();
-          await service(q,"stop",signal);
-          stage="backup";
-          await progress();
-          const id=Date.now()+"-"+crypto.randomUUID();
-          await runProgram([process.execPath,join(tree(app,current),"dist/rpe.js"),"backup","--out",
-            backupPath(q.dataDir,id),"--data",q.dataDir],signal,"The pre-upgrade backup");
-          const backupSha256=await verifyArchive(q.dataDir,id,signal);
-          next={schemaVersion,releaseSeq,preUpgradeBackupId:id,backupSha256,
-            backupSchemaVersion:meta.schemaVersion,backupVersion:current};
-          await record(app,version,next);
-          schemaPending=true;
-        }
+        schemaPending=cross;
         stage="unit-prestart";
         await progress(0);
         await prestart(q,join(dest,"dist/rpe.js"),signal,progress);
@@ -325,7 +305,7 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
         return status;
       } catch (error) {
         if (stage!=="rolling_back") await journal(app,{stage:"failed",failedAt:stage,version,current:selected,
-          channel:q.channel,...currentMeta,...pair(next),highestReleaseSeq,schemaPending});
+          ...currentMeta,channel:q.channel,...pair(next),highestReleaseSeq,schemaPending});
         throw error;
       } finally { await rm(tmp,{recursive:true,force:true}); }
     });
