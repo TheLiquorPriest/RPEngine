@@ -145,10 +145,11 @@ export async function runSalienceGate(sql: MindSql, input: {
     ARRAY(SELECT b.claim_md FROM (${beliefRows(sql,sql`i.actor_id`,sql`b.subject_id=ANY(${input.sceneEntityIds ?? []}::text[])
       OR b.subject_id=ANY(SELECT unnest(k.target_entity_ids) FROM rpe_v5.rpe_kernel_receipt k
         WHERE k.world_id=${worldId} AND k.receipt_id=i.source_receipt_id AND k.reality_id=i.reality_id)
-      OR b.subject_id=i.actor_id`)}) b ORDER BY (b.stance='doubts') DESC,b.confidence_bps DESC,b.state_seq DESC,b.belief_rev_id LIMIT 8) AS claims,
-    ARRAY(SELECT json_build_object('mode',e.mode,'summary_md',e.summary_md,'literary_turn_seq',e.literary_turn_seq,
+      OR b.subject_id=i.actor_id`)}) b WHERE NOT (b.subject_kind='item' AND b.claim_facet='custody')
+      ORDER BY (b.stance='doubts') DESC,b.confidence_bps DESC,b.state_seq DESC,b.belief_rev_id LIMIT 8) AS claims,
+    to_jsonb(ARRAY(SELECT json_build_object('mode',e.mode,'summary_md',e.summary_md,'literary_turn_seq',e.literary_turn_seq,
       'rumor_hops',e.rumor_hops,'source_actor_id',e.source_actor_id) FROM (${episodes(sql,key)}) e WHERE e.actor_id=i.actor_id AND e.retention IN ('scar','oath')
-      ORDER BY e.emotional_charge DESC,e.state_seq DESC,e.episode_id LIMIT 8) AS pinned FROM sensory i
+      ORDER BY e.emotional_charge DESC,e.state_seq DESC,e.episode_id LIMIT 4)) AS pinned FROM sensory i
     WHERE i.reality_id=${realityId} AND coalesce(i.literary_turn_seq,i.state_seq)=${turnSeq} AND i.beat_index=${beatIndex}
       AND i.encoding_state='heard_waiting' AND i.sensory_id=ANY(${sensoryIds}::uuid[])
     ORDER BY actor_id,sensory_id LIMIT ${sensoryIds.length}`;
@@ -174,7 +175,7 @@ export async function runSalienceGate(sql: MindSql, input: {
   for (const row of rows) {
     const slots: Tier1WorkingSlot[] = row.slots ?? [];
     const matchedBeliefClaims: string[] = row.claims;
-    const pinnedScarAndOathTags = row.pinned.slice(0,8-matchedBeliefClaims.length)
+    const pinnedScarAndOathTags = row.pinned
       .map((e: Record<string,unknown>) => formatEpisodeForPrompt(episode(e)));
     const frame = formatPersonalStakes(slots,offices.get(row.actor_id) ?? [],matchedBeliefClaims,pinnedScarAndOathTags);
     (direct.has(row.actor_id) ? addressed : silent).push({ receipt: perception(row), frame,

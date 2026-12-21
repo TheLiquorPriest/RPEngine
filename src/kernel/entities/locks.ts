@@ -15,14 +15,17 @@ export class ProtectedUnknownLockedError extends Error {
 }
 
 // Resolve first, then filter. A release in a child shadows its frozen parent.
-function activeLocks(sql: Database, cut: Cut, lockId?: string, after?: string) {
-  return sql`SELECT * FROM (
+export function lockRevisions(sql: Database, cut: Cut, lockId?: string, after?: string) {
+  return sql`
       SELECT DISTINCT ON (u.lock_id) u.* FROM rpe_v5.rpe_protected_unknown u
       LEFT JOIN (${lineage(sql, cut)}) l USING(branch_id)
-      WHERE u.world_id=${cut.worldId} AND (u.branch_id='' OR u.state_seq<=l.max_seq)
+      WHERE u.world_id=${cut.worldId} AND ((u.branch_id='' AND u.state_seq<=${cut.seq}) OR u.state_seq<=l.max_seq)
         ${lockId !== undefined ? sql`AND u.lock_id=${lockId}` : sql`AND u.lock_id>${after ?? ""}`}
-      ORDER BY u.lock_id,l.ord DESC NULLS LAST,u.state_seq DESC
-    ) current_locks WHERE status='locked' ORDER BY lock_id LIMIT 100`;
+      ORDER BY u.lock_id,(u.branch_id=${cut.branchId}) DESC,l.ord DESC NULLS LAST,u.state_seq DESC`;
+}
+
+function activeLocks(sql: Database, cut: Cut, lockId?: string, after?: string) {
+  return sql`SELECT * FROM (${lockRevisions(sql,cut,lockId,after)}) current_locks WHERE status='locked' ORDER BY lock_id LIMIT 100`;
 }
 
 const normalize = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -51,19 +54,23 @@ function resolves(sentence: string, subject: string, forbidden: readonly string[
   }
   if (!declarative || /\b(?:clue|lead|evidence|case|trail|looking for|mentioned|about|unsolved|open question)\b/u.test(claim)) return false;
   if (/\b(?:on my mind|on their mind|still a mystery|remain\w* a mystery|no one knows|unconfirmed)\b/u.test(claim)) return false;
-  if (tagged) return true;
   // A named victim plus an asserted culprit also covers an unlisted answer.
   const topic = anchors(subject), mentioned = overlap(topic);
   if (!mentioned) return false;
   if (homicide.test(mystery) && !culprit) return false;
-  return anchors(claim).size > mentioned || mentioned >= 2;
+  return tagged || anchors(claim).size > mentioned || mentioned >= 2;
+}
+
+function mayResolve(q: { callerRole?: string; actorSeat?: string; confirmProtectedUnlock?: boolean },
+  tier: ProtectedUnknownLock["lockTier"]) {
+  const role = q.callerRole?.toLowerCase();
+  const human = role === "owner" || role === "showrunner" || (role == null && q.actorSeat === "owner");
+  return human && (tier === "cast_improv_lock" || q.confirmProtectedUnlock === true);
 }
 
 export async function checkProtectedUnknowns(sql: Database, q: Scope & {
-  claimSummary: string; scopeTags?: readonly string[]; proposedName?: string; callerRole?: string; confirmProtectedUnlock?: boolean;
+  claimSummary: string; scopeTags?: readonly string[]; proposedName?: string; actorSeat?: string; callerRole?: string; confirmProtectedUnlock?: boolean;
 }, lockedCut?: Cut) {
-  const role = q.callerRole?.toLowerCase();
-  const privileged = role === "owner" || role === "gm" || role === "showrunner";
   const claims = [q.proposedName ?? "", q.claimSummary].flatMap(text => text.split(/[\n.!;]+|(?<=\?)|,\s*but\s+/iu));
   const tags = new Set(q.scopeTags);
   const cut = lockedCut ?? await readCut(sql, q);
@@ -71,7 +78,7 @@ export async function checkProtectedUnknowns(sql: Database, q: Scope & {
   for (;;) {
     const rows = await sql`${activeLocks(sql, cut, undefined, cursor)}`;
     for (const row of rows) {
-      if (privileged && (row.lock_tier === "cast_improv_lock" || q.confirmProtectedUnlock === true)) continue;
+      if (mayResolve(q,row.lock_tier)) continue;
       const tagged = row.scope_tags.some((tag: string) => tags.has(tag));
       if (claims.some(text => resolves(text, row.subject, row.forbidden_resolution_claims, tagged))) {
         return { verdict: "LOCKED_UNKNOWN" as const, lockId: String(row.lock_id),
@@ -102,6 +109,7 @@ export function releaseProtectedUnknown(sql: Database, q: WriteRequest & { lockI
   return mutate(sql, q, "unknown.release", async (tx, c) => {
     const [row] = await tx`${activeLocks(tx, c, q.lockId)}`;
     if (!row || (row.branch_id === "" && c.disposition === "rehearsal")) throw new Error("Active lock not found");
+    if (!mayResolve(q,row.lock_tier)) throw new ProtectedUnknownLockedError(q.lockId);
     const lock: ProtectedUnknownLock = { lockId: q.lockId, worldId: c.worldId, branchId: row.branch_id ? c.branchId : null,
       lockTier: row.lock_tier, subject: row.subject, scopeTags: row.scope_tags, forbiddenResolutionClaims: row.forbidden_resolution_claims,
       lockedBy: row.locked_by, status: "locked" };

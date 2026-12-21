@@ -1,11 +1,21 @@
-// CORE §3.3 primitive 2 and API ch. 4. Evaluate one focus path without text, I/O or model calls.
+// CORE §3.3 primitive 2 and API ch. 4. Evaluate one focus path and redact dialogue without I/O or model calls.
 import { arr, int, num, obj, oneOf, opt, type Static } from "@earendil-works/pi-schema";
 import { defineSyncOp } from "../../supervisor";
 import { poseSchema, portalPermeabilitySchema, type SensoryClarity } from "../types";
 
 export const PORTAL_ACOUSTIC_PRESETS = {
-  open_doorway: 0, curtain_arch: 6, closed_interior_door: 18, closed_heavy_door: 30, solid_wall: 45,
+  open_doorway: 0, curtain_arch: 6, closed_interior_door: 30, closed_heavy_door: 38, solid_wall: 45,
 } as const;
+// Separate quoted speech from visible actions. An unmarked speech payload
+// has no safe words. A mixed receipt may already contain nonverbal cues.
+export function redactMuffledSpeech(text: string, clarity: SensoryClarity, mixed = false) {
+  if (clarity === "clear") return text;
+  if (clarity === "inaudible") return "";
+  const marker = "…";
+  const redacted = text.replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|«[^»]*(?:»|$)|「[^」]*(?:」|$)|(?<![\p{L}\p{N}])['‘][\s\S]*?(?:['’](?![\p{L}\p{N}])|$)/gu,marker);
+  return mixed || redacted !== text ? redacted : marker;
+}
+
 const point = obj({ x: num(), y: num() });
 const vocal = { whisper: 30, low_voice: 48, normal_speech: 62, raised_voice: 76, shout: 92 } as const;
 const inputSchema = obj({

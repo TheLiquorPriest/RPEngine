@@ -22,14 +22,15 @@ function inEra(a: EraAlias, clockMs: number) {
   return (a.validFromClockMs == null || a.validFromClockMs <= clockMs) &&
     (a.validUntilClockMs == null || a.validUntilClockMs > clockMs);
 }
-export function resolveKnownName(entity: KernelEntity, viewerSeatId: string, clockMs: number) {
+export function resolveKnownName(entity: KernelEntity, viewerSeatId: string, clockMs: number, viewerCollectiveIds: readonly string[] = []) {
   const valid = entity.aliases.filter(a => inEra(a, clockMs));
-  return valid.find(a => a.knownBySeatIds?.includes(viewerSeatId))?.alias ??
+  return valid.find(a => a.knownByScope !== "collective" && a.knownBySeatIds?.includes(viewerSeatId))?.alias ??
+    valid.find(a => a.knownByScope === "collective" && a.knownByCollectiveIds?.some(id => viewerCollectiveIds.includes(id)))?.alias ??
     valid.find(a => a.knownByScope === "public")?.alias ?? entity.canonicalName;
 }
 
 export async function resolveAliasAtClock(sql: Database, q: Scope & {
-  alias: string; clockMs: number; viewerSeatId?: string;
+  alias: string; clockMs: number; viewerSeatId?: string; viewerCollectiveIds?: readonly string[];
 }) {
   const c = await readCut(sql, q);
   const rows = await sql`SELECT e.entity_id FROM (${effective(sql, c)}) e WHERE NOT deleted AND (
@@ -37,7 +38,9 @@ export async function resolveAliasAtClock(sql: Database, q: Scope & {
       SELECT FROM jsonb_array_elements(e.state_json->'aliases') a WHERE lower(a->>'alias')=lower(${q.alias})
       AND coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${q.clockMs}
       AND coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${q.clockMs}
-      AND (${q.viewerSeatId == null} OR a->>'knownByScope'='public' OR a->'knownBySeatIds' ? ${q.viewerSeatId ?? ""})
+      AND (${q.viewerSeatId == null && q.viewerCollectiveIds == null} OR a->>'knownByScope'='public'
+        OR (a->>'knownByScope'<>'collective' AND a->'knownBySeatIds' ? ${q.viewerSeatId ?? ""})
+        OR (a->>'knownByScope'='collective' AND a->'knownByCollectiveIds' ?| ${q.viewerCollectiveIds ?? []}::text[]))
     )) LIMIT 2`;
   if (rows.length > 1) throw new Error("Ambiguous alias");
   return rows[0]?.entity_id as string | undefined;

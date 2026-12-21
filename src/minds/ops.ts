@@ -2,7 +2,7 @@
 // Database connections, model credentials and delivery callbacks stay off the wire.
 import { arr, bool, int, lit, map, num, obj, oneOf, opt, str, union, type Schema } from "@earendil-works/pi-schema";
 import { authPrincipalSchema, cognitiveProvenanceSchema, memoryRetentionSchema, seatRoleSchema,
-  beliefSubjectKindSchema, beliefStanceSchema, beliefEpistemicModeSchema, episodeModeSchema, episodeRetentionSchema,
+  beliefSubjectKindSchema, beliefStanceSchema, episodeModeSchema, episodeRetentionSchema,
   competenceEnvelopeSchema, playerPersonaSchema, tier1WorkingSlotSchema, tier3GrowthProposalSchema, seatTierSchema, understudyModeSchema } from "../kernel/types";
 import { defineAsyncOp, defineSyncOp } from "../supervisor";
 import * as desk from "./desk";
@@ -35,7 +35,7 @@ const inspect = { ...branch, ...viewer, asOfTurnSeq, asOfStateSeq, realityId };
 const subject = { subjectKind: beliefSubjectKindSchema, subjectId: id, claimFacet: opt(id) };
 const claim = { ...subject, claimMd: opt(id), claimText: opt(id), stance: opt(beliefStanceSchema),
   confidenceBps: opt(int({ minimum: 0, maximum: 10000 })), confidence: opt(num({ minimum: 0, maximum: 1 })),
-  epistemicMode: opt(beliefEpistemicModeSchema), stanceKind: opt(beliefEpistemicModeSchema),
+  epistemicMode: opt(tiers.claimModeSchema), stanceKind: opt(tiers.claimModeSchema),
   supportingEpisodeIds: opt(arr(id)), derivedFromBeliefRevIds: opt(arr(id)), warpedFromBeliefRevId: opt(id),
   contradictsRefs: opt(arr(id)), divergenceNote: opt(str()) };
 const beliefWrite = obj({ ...write, ...claim, turnSeq: opt(seq), veilState: opt(veil) });
@@ -105,7 +105,7 @@ export function mindOperations(sql: MindSql, host: MindHost) {
       subjectId: opt(id), claimFacet: opt(id), cursor, limit }),tiers.listCastBeliefs),
     previewEpisodeStrike: query("previewEpisodeStrike",obj({ ...strike, asOfStateSeq, asOfTurnSeq }),tiers.previewEpisodeStrike),
     strikeEpisode: actor("strikeEpisode",obj({ ...strike, cascadeEpisodeIds: opt(arr(id)), removeNoteIds: opt(arr(id)),
-      beliefChoices: opt(map(oneOf(["keep","downgrade_confidence","clear","mark_disputed"]))) }),tiers.strikeEpisode),
+      beliefChoices: opt(map(oneOf(tiers.strikeChoices))) }),tiers.strikeEpisode),
     listTier1Slots: query("listTier1Slots", obj(read), tiers.listTier1Slots),
     upsertTier1Slot: actor("upsertTier1Slot", obj({ ...write, slotIndex: int({ minimum: 1, maximum: 12 }),
       slotId: id, kind: oneOf(["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure","active_plan"]),

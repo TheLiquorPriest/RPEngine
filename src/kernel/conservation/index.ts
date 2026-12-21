@@ -1,7 +1,7 @@
 // CORE §3.3 primitives 3–5 and API ch. 4. Containment is a forest independent of legal relations.
 import type { Row, TransactionSql } from "postgres";
 import type { PhysicalParentEdge } from "../types";
-import { effective, json, lineage, pageSize, readCut, readState, type Cut, type Database, type Scope } from "../cow/read";
+import { effective, json, realityAt, lineage, pageSize, readCut, readState, type Cut, type Database, type Scope } from "../cow/read";
 import { mutate, revision, type WriteRequest } from "../cow/write";
 import type { Custody, Revision } from "../cow/projections";
 import { relationsAt } from "../entities/relations";
@@ -133,16 +133,73 @@ async function priorHolder(tx: TransactionSql, c: Cut, edge: Extract<PhysicalPar
 
 function custodyAt(sql: Database, c: Cut, actorId?: string, itemId?: string) {
   return sql`SELECT * FROM (SELECT DISTINCT ON (actor_id,subject_id) actor_id,subject_id,stance,claim_md,
-      state_seq,deleted FROM (${lineage(sql,c)}) l JOIN rpe_v5.rpe_cast_belief v USING(branch_id)
+      state_seq,deleted,retcon_fence_id FROM (${lineage(sql,c)}) l JOIN rpe_v5.rpe_cast_belief v USING(branch_id)
       WHERE v.world_id=${c.worldId} AND reality_id=${c.realityId} AND state_seq<=l.max_seq
         AND subject_kind='item' AND claim_facet='custody'
         ${actorId ? sql`AND actor_id=${actorId}` : sql``} ${itemId ? sql`AND subject_id=${itemId}` : sql``}
-      ORDER BY actor_id,subject_id,l.ord DESC,state_seq DESC) b
-      WHERE NOT deleted AND stance='deceived' AND claim_md IS JSON OBJECT`;
+      ORDER BY actor_id,subject_id,l.ord DESC,state_seq DESC,belief_rev_id DESC) b
+      WHERE NOT deleted AND retcon_fence_id IS NULL AND stance='deceived' AND claim_md IS JSON OBJECT`;
+}
+
+type DiscoveryAction = "reach" | "draw" | "use" | "inspect";
+type Discovery = { actorId: string } & (
+  { action: "enter"; placeId: string } | { action: DiscoveryAction; targetId: string }
+);
+
+// The movement / interaction already holds the branch CAS. Journal each
+// discovery at that same cut, with an independent reversible custody delta.
+// Only containers whose chain ends at this place without a holder qualify.
+export async function discoverCustody(tx: TransactionSql, c: Cut, q: WriteRequest, source: string, event: Discovery) {
+  const { actorId,action } = event;
+  const room = event.action === "enter" ? event.placeId : undefined;
+  const target = event.action === "enter" ? undefined : event.targetId;
+  const clock = await realityAt(tx,c);
+  if (!clock) throw new Error("Unknown reality");
+  const rows = await tx`WITH RECURSIVE suspects AS (
+      SELECT b.subject_id,b.claim_md::jsonb AS claim,b.claim_md::jsonb->>'lastContainerEntityId' AS container
+      FROM (${custodyAt(tx,c,actorId)}) b
+      LEFT JOIN (${effective(tx,c)}) o ON o.entity_id=b.subject_id AND NOT o.deleted
+      WHERE b.claim_md::jsonb ? 'lastContainerEntityId'
+        ${target ? tx`AND (b.subject_id=${target} OR b.claim_md::jsonb->>'lastContainerEntityId'=${target})` : tx``}
+        AND (o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
+          OR o.physical_parent->>'slot' IS DISTINCT FROM b.claim_md::jsonb->>'lastSlot')
+    ), e AS NOT MATERIALIZED (${pointers(tx,c)}), path AS (
+      SELECT s.subject_id,p.parent_entity_id,p.place_id,1 AS depth FROM suspects s
+      JOIN e p ON p.entity_id=s.container AND p.kind='container' AND NOT p.deleted
+      UNION ALL SELECT a.subject_id,p.parent_entity_id,p.place_id,a.depth+1 FROM path a
+      JOIN e p ON p.entity_id=a.parent_entity_id AND p.kind<>'person' AND NOT p.deleted WHERE a.depth<33
+    ), alerts AS (
+      SELECT gen_random_uuid() AS id,s.*,jsonb_build_object('actorId',${actorId}::text,'itemId',s.subject_id,
+        'stance','deceived','claim',s.claim) AS prior FROM suspects s
+      ${room ? tx`WHERE EXISTS (SELECT FROM path p WHERE p.subject_id=s.subject_id AND p.parent_entity_id IS NULL
+        AND p.place_id=${room})` : tx``}
+    ), journal AS (
+      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
+        beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
+        worded_summary,sovereignty_snapshot,created_at)
+      SELECT id,${c.worldId},${c.branchId},${c.realityId},${c.headSeq},${c.literaryTurnSeq},${q.takeId ?? null},
+        ${q.beatIndex ?? 0},${clock.clockEpochMs},${q.actorSeat},'surprise_missing',ARRAY[${actorId},subject_id,container],
+        ${room ?? null},jsonb_build_object('custody',prior),jsonb_build_object('sourceReceiptIds',jsonb_build_array(${source}::uuid),
+          'custody',prior||jsonb_build_object('stance','certain','claim',claim||'{"missing":true}'::jsonb)),
+        'surprise_missing',${json(tx,c.sovereigntyProfile)},${Date.now()} FROM alerts
+      RETURNING receipt_id,after_slice->'custody' AS custody
+    ), corrected AS (
+      INSERT INTO rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,subject_kind,subject_id,
+        claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode)
+      SELECT gen_random_uuid(),${c.worldId},${c.branchId},${c.realityId},${actorId},'item',custody->>'itemId',
+        'custody',${c.headSeq},${c.literaryTurnSeq},'certain',custody->>'claim',10000,'firsthand' FROM journal
+    )
+    INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
+      beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
+    SELECT gen_random_uuid(),${c.worldId},${c.branchId},${c.realityId},${actorId},${c.headSeq},${c.literaryTurnSeq ?? c.headTurnSeq},
+      ${q.beatIndex ?? 0},receipt_id,'clear',jsonb_build_object('kind','surprise_missing','itemId',custody->>'itemId',
+        'containerEntityId',custody#>>'{claim,lastContainerEntityId}','action',${action}::text)::text,'heard_waiting'
+    FROM journal`;
+  return rows.count;
 }
 
 export function transferPhysicalEntity(sql: Database, q: Transfer) {
-  return mutate(sql, q, "physical.transfer", async (tx, c) => {
+  return mutate(sql, q, "physical.transfer", async (tx, c, receiptId) => {
     const state = await readState(tx, c, q.entityId);
     if (!state || state.presence === "away" || !["person","container","vehicle","item"].includes(state.kind)) {
       throw new Error("Not a physical entity");
@@ -152,6 +209,10 @@ export function transferPhysicalEntity(sql: Database, q: Transfer) {
       ? { ...edge, pose: await arrivalPose(tx, c, state, edge.pose, q.portalId, q.actorEntityId) } : edge ?? undefined;
     const updated = { ...state, presence: "present" as const, physicalParent };
     await checkFootprint(tx, c, updated);
+    if (state.kind === "person" && physicalParent?.mode === "at_place" &&
+      (prior?.mode !== "at_place" || prior.pose.placeId !== physicalParent.pose.placeId)) {
+      await discoverCustody(tx,c,q,receiptId,{ actorId:state.entityId,action:"enter",placeId:physicalParent.pose.placeId });
+    }
     let custody: Custody | undefined;
     if (state.kind === "item" && prior?.mode === "inside" && (edge?.mode !== "inside" ||
         prior.parentEntityId !== edge.parentEntityId || prior.slot !== edge.slot)) {
@@ -174,7 +235,15 @@ export function transferPhysicalEntity(sql: Database, q: Transfer) {
 type Inspection = Scope & { entityId: string; viewerLens?: "veil_down" | "veil_open";
   viewerActorId?: string; cursor?: string; limit?: number };
 
-export function inspectBelongings(sql: Database, q: Inspection) {
+type Interaction = WriteRequest & { entityId:string; viewerActorId:string; action:DiscoveryAction };
+
+export function inspectBelongings(sql: Database, q: Interaction): ReturnType<typeof interactWithBelongings>;
+export function inspectBelongings(sql: Database, q: Inspection): ReturnType<typeof inspect>;
+export function inspectBelongings(sql: Database, q: Inspection | Interaction) {
+  if ("action" in q) {
+    if ("asOfStateSeq" in q || "asOfTurnSeq" in q) throw new RangeError("Invalid historical interaction");
+    return interactWithBelongings(sql,q);
+  }
   return "savepoint" in sql ? inspect(sql, q) : sql.begin("isolation level repeatable read read only", tx => inspect(tx, q));
 }
 export function inspectConservation(sql: Database, q: Inspection) {
@@ -183,13 +252,13 @@ export function inspectConservation(sql: Database, q: Inspection) {
 
 // Project the last observed revision before computing the tree. Otherwise a
 // changed breadcrumb, mass, or list cursor would give away a theft.
-function belongings(sql: Database,c: Cut,q: Inspection) {
+export function belongings(sql: Database,c: Cut,q: Pick<Inspection,"entityId" | "viewerLens" | "viewerActorId">) {
   const truth = effective(sql,c);
   if (!q.viewerLens) return sql`SELECT entity_id,canonical_name,state_json,physical_parent,parent_entity_id,
     place_id,deleted,literary_turn_seq,NULL::jsonb AS discrepancy FROM (${truth}) e`;
   if (q.viewerLens === "veil_down" && !q.viewerActorId) throw new Error("A viewer is required for perceived inventory");
   const down = q.viewerLens === "veil_down";
-  return sql`WITH objective AS (${truth}), missing AS (
+  return sql`WITH objective AS NOT MATERIALIZED (${truth}), missing AS (
     SELECT DISTINCT ON (b.subject_id) b.subject_id,b.actor_id,b.state_seq,b.claim_md::jsonb AS claim
     FROM (${custodyAt(sql,c,q.viewerActorId)}) b LEFT JOIN objective o ON o.entity_id=b.subject_id
     WHERE o.deleted OR o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
@@ -210,6 +279,28 @@ function belongings(sql: Database,c: Cut,q: Inspection) {
         ) r ON true` : sql``}`;
 }
 
+// Resolve the requested root on the viewer’s perceived tree. An ownership
+// edge may grant access to an uncarried chest, never to another actor's pack.
+export async function mayInspectBelongings(sql: Database, c: Cut, actorId: string, entityId: string, clockMs: number) {
+  if (entityId === actorId) return true;
+  const [row] = await sql`WITH RECURSIVE e AS NOT MATERIALIZED (${belongings(sql,c,{ entityId,viewerLens:"veil_down",viewerActorId:actorId })}),
+    ancestors AS (${ancestors(sql,[entityId],33)})
+    SELECT a.entity_id,e.state_json->>'kind' AS kind,a.path FROM ancestors a JOIN e USING(entity_id)
+    WHERE a.parent_entity_id IS NULL LIMIT 1`;
+  if (!row || row.kind === "person") return row?.entity_id === actorId;
+  const [edge] = await sql`WITH l AS (${lineage(sql,c)}), latest AS (
+      SELECT DISTINCT ON (r.relation_id) r.* FROM rpe_v5.rpe_relation_rev r JOIN l USING(branch_id)
+      WHERE r.world_id=${c.worldId} AND r.reality_id=${c.realityId} AND r.state_seq<=l.max_seq
+        AND r.relation_id IN (SELECT v.relation_id FROM rpe_v5.rpe_relation_rev v JOIN l s USING(branch_id)
+          WHERE v.world_id=${c.worldId} AND v.reality_id=${c.realityId} AND v.state_seq<=s.max_seq
+            AND v.from_entity_id=${actorId} AND v.to_entity_id=ANY(${row.path}::text[]))
+      ORDER BY r.relation_id,l.ord DESC,r.state_seq DESC)
+    SELECT 1 FROM latest WHERE NOT deleted AND from_entity_id=${actorId} AND to_entity_id=ANY(${row.path}::text[])
+      AND relation_type IN ('legal_owner','presumed_owner','held_in_trust_for','granted_use','leased_to')
+      AND valid_from_clock_ms<=${clockMs} AND (valid_until_clock_ms IS NULL OR valid_until_clock_ms>${clockMs}) LIMIT 1`;
+  return !!edge;
+}
+
 function perceived(row: Row) {
   return { lastCheckedTurnSeq:Number(row.literary_turn_seq ?? row.created_at_turn_seq ?? 0),
     ...(row.discrepancy && {perceivedDiscrepancy:row.discrepancy as { takenAtTurnSeq:number; unawareActorId:string }}) };
@@ -222,7 +313,7 @@ async function inspect(sql: TransactionSql, q: Inspection) {
   const size = 200, rows: Row[] = [];
   let next: string | null = q.entityId;
   do {
-    const page: Row[] = await sql`WITH RECURSIVE e AS (${belongings(sql, c, q)}), ancestors AS (${ancestors(sql, [next], size)}),
+    const page: Row[] = await sql`WITH RECURSIVE e AS NOT MATERIALIZED (${belongings(sql, c, q)}), ancestors AS (${ancestors(sql, [next], size)}),
       containers AS (SELECT entity_id AS root FROM ancestors), ${loads(sql)}
       SELECT a.entity_id,a.parent_entity_id,e.canonical_name,e.physical_parent,e.state_json->'capacity' AS capacity,
         e.literary_turn_seq,e.state_json->>'createdAtTurnSeq' AS created_at_turn_seq,e.discrepancy,
@@ -249,8 +340,22 @@ async function inspect(sql: TransactionSql, q: Inspection) {
   const items = contents.slice(0,limit).map(r => ({ entityId:String(r.entity_id), canonicalName:String(r.canonical_name),
     physicalParent:r.physical_parent as PhysicalParentEdge, ...perceived(r) }));
   return { ...perceived(rows[0]), items, nextCursor:contents.length > limit ? items.at(-1)!.entityId : null,
-    asOfStateSeq:c.seq, asOfTurnSeq:c.asOfTurnSeq, breadcrumb, rollups, legalRelations, physicalParent: rows[0].physical_parent as PhysicalParentEdge | null,
+    asOfStateSeq:c.seq, asOfTurnSeq:c.asOfTurnSeq, realityId:c.realityId, breadcrumb, rollups, legalRelations, physicalParent: rows[0].physical_parent as PhysicalParentEdge | null,
     pose: (last.physical_parent as Extract<PhysicalParentEdge, { mode: "at_place" }> | null)?.pose };
+}
+
+// GET is always passive. Only an explicit in-world interaction may reveal
+// the absence. Return the action receipt without exposing the item's new home.
+async function interactWithBelongings(sql: Database, q: Interaction) {
+  let discoveries = 0;
+  const result = await mutate(sql,q,"belongings."+q.action,async (tx,c,receiptId) => {
+    if (!["reach","draw","use","inspect"].includes(q.action) || !q.entityId ||
+        (await readState(tx,c,q.viewerActorId))?.kind !== "person") throw new Error("Invalid discovery");
+    discoveries = await discoverCustody(tx,c,q,receiptId,{ actorId:q.viewerActorId,action:q.action,targetId:q.entityId });
+    if (!discoveries && !await readState(tx,c,q.entityId)) throw new Error("Entity not found");
+    return { after:{},targetEntityIds:[q.viewerActorId,q.entityId] };
+  });
+  return { ...result,discoveries };
 }
 
 export function discoverMissingItem(sql: Database, q: WriteRequest & {
@@ -271,7 +376,7 @@ export function discoverMissingItem(sql: Database, q: WriteRequest & {
     const prior: Custody = { actorId:q.actorId,itemId,claim,stance:"deceived" };
     await tx`INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,
         state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-      VALUES(gen_random_uuid(),${c.worldId},${c.branchId},${c.realityId},${q.actorId},${c.headSeq},${c.literaryTurnSeq},
+      VALUES(gen_random_uuid(),${c.worldId},${c.branchId},${c.realityId},${q.actorId},${c.headSeq},${c.literaryTurnSeq ?? c.headTurnSeq},
         ${q.beatIndex ?? 0},${receiptId},'clear',${q.wordedSummary ?? JSON.stringify({kind:"surprise_missing",itemId,
           containerEntityId:claim.lastContainerEntityId,action:q.action})},'heard_waiting')`;
     return { before:{custody:prior}, after:{custody:{ ...prior,stance:"certain",claim:{ ...claim,missing:true } }},

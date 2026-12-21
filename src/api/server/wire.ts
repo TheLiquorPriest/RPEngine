@@ -13,7 +13,7 @@ export const label = str({ minLength: 1, maxLength: 512, pattern: "\\S" });
 export const seq = int({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 export const revision = { expectedHeadSeq: opt(seq), realityId: opt(id) };
 export const page = { limit: opt(int({ minimum: 1, maximum: 200 })), cursor: opt(str({ maxLength: 512 })),
-  asOfTurnSeq: opt(seq), realityId: opt(id) };
+  asOfTurnSeq: opt(seq), asOfStateSeq: opt(seq), realityId: opt(id) };
 export const checkId = compile(id).check;
 export const checkPath = compile(str({ minLength: 1, maxLength: 512, pattern: "^[^/\\\\\\x00-\\x1f]+$" })).check;
 export const empty = obj({});
@@ -82,10 +82,15 @@ export function failure(error: unknown, log: (e: unknown) => void) {
   const fault = error as ApiFault;
   const status = { auth_required: 401, seat_forbidden: 403, veil_locked: 403, membrane_forbidden: 403,
     owner_consent_required: 403, not_found: 404, head_seq_conflict: 409, protected_unknown_locked: 409,
+    blueprint_unique_key_conflict: 409, branch_job_active: 409,
     player_agency_violation: 409, ref_restrict_conflict: 409, swipe_causal_conflict: 409,
     schema_rollback_requires_backup: 409, conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
     seat_fault: 502, internal_fault: 500 };
   // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
+  if (fault?.code === "blueprint_unique_key_conflict" || fault?.code === "branch_job_active") {
+    const message = fault.code === "branch_job_active" ? "This branch has an active job." : "Another live record already uses this value.";
+    return Response.json(makeApiError(fault.code,message,fault.details), { status: status[fault.code] });
+  }
   if (fault?.name === "Error" && Object.hasOwn(status,fault.code)) {
     const interrupted = error as { artifactId?: string; turnSeq?: number };
     return failure(new ApiFault(fault.code, fault.code === "head_seq_conflict" ? "This branch changed. Refresh it and try again."
@@ -98,13 +103,13 @@ export function failure(error: unknown, log: (e: unknown) => void) {
       {...fault.details,artifactId:interrupted.artifactId,turnSeq:interrupted.turnSeq} : fault.details), { status: status[fault.code] });
   }
   if (fault?.name === "RangeError" && ["No matching pending proposal", "No matching pending objection",
-    "Missing growth target", "Missing geological self"].includes(fault.message)) {
+    "Missing active episode", "Missing growth target", "Missing geological self"].includes(fault.message)) {
     return failure(new ApiFault("not_found", "We couldn’t find that record."), log);
   }
   if (/not found$|^Missing (branch|causal anchor|geological self)/i.test(fault?.message)) return failure(new ApiFault("not_found","We couldn’t find that record."),log);
-  if (/^Invalid |^Cannot |^Ambiguous |^Not a |^Missing |cycle|capacity|exceeds|^No reversible|^Wrong |^Insufficient |^Place |^Physical |^Unknown reality|^Select a discovery|^Establish first/i.test(fault?.message))
+  if (/^Invalid |^Cannot |^Ambiguous |^Not a |^Missing |cycle|capacity|exceeds|^No reversible|^Wrong |^Insufficient |^Place |^Physical |^Unknown reality|^Unknown review item|^Select a discovery|^Establish first/i.test(fault?.message))
     return failure(new ApiFault("schema_invalid","Check the values in this request."),log);
-  if (/^Branch id already|^Identity already|^Receipt has downstream/.test(fault?.message))
+  if (/^Branch id already|^Identity already|^Receipt has downstream|^Strike choices no longer match/.test(fault?.message))
     return failure(new ApiFault("head_seq_conflict","That change conflicts with an existing record."),log);
   if (String(fault?.code) === "23505") return failure(new ApiFault("head_seq_conflict", "That record already exists."), log);
   if (/^(22|23)/.test(fault?.code)) return failure(new ApiFault("schema_invalid", "Check the values in this request."), log);
@@ -135,7 +140,7 @@ export async function readInput(request: Request, url: URL, relay = false, limit
   const input: Record<string, unknown> = Object.create(null);
   for (const [key, value] of url.searchParams) {
     if (key in input || request.method !== "GET") invalid();
-    input[key] = /^(limit|asOfTurnSeq|beforeTurnSeq|afterTurnSeq|turnSeq|beatIndex|focusTurnSeq|focusBeatIndex|compareTurnSeq)$/.test(key)
+    input[key] = /^(limit|asOfStateSeq|asOfTurnSeq|beforeTurnSeq|afterTurnSeq|turnSeq|beatIndex|focusTurnSeq|focusBeatIndex|compareTurnSeq)$/.test(key)
       && /^\d+$/.test(value) ? Number(value) : value;
   }
   if (request.method === "GET" || !request.body) return input;
@@ -172,7 +177,7 @@ export const wire = (row: Record<string, any>) => Object.fromEntries(Object.entr
   if (v != null && /(_seq|_at|_rev|_count)$/.test(k)) v = Number(v);
   return [field, v];
 }));
-export function slice<T>(items: T[], limit: number, cursor: (item: T) => string, asOfTurnSeq: number, realityId: string) {
+export function slice<T>(items: T[], limit: number, cursor: (item: T) => string, asOfStateSeq: number, realityId: string, asOfTurnSeq = asOfStateSeq) {
   let total = 1024, size = 0;
   for (const item of items.slice(0, limit)) {
     total += Buffer.byteLength(JSON.stringify(item)) + 1;
@@ -180,16 +185,16 @@ export function slice<T>(items: T[], limit: number, cursor: (item: T) => string,
     size++;
   }
   if (!size && items.length) invalid("This record is too large for a single page.");
-  return { items: items.slice(0, size), nextCursor: items.length > size ? cursor(items[size - 1]) : null, asOfTurnSeq, realityId };
+  return { items: items.slice(0, size), nextCursor: items.length > size ? cursor(items[size - 1]) : null, asOfStateSeq, asOfTurnSeq, realityId };
 }
 
 export const ref = (c: Context) => ({ worldId:c.w,branchId:c.b });
-export async function head(c: Context, input: { realityId?: string; asOfTurnSeq?: number }, db: Database = c.sql) {
-  const cut = await readCut(db, { ...ref(c), realityId:input.realityId, asOfTurnSeq:input.asOfTurnSeq });
+export async function head(c: Context, input: { realityId?: string; asOfTurnSeq?: number; asOfStateSeq?: number }, db: Database = c.sql) {
+  const cut = await readCut(db, { ...ref(c), realityId:input.realityId, asOfTurnSeq:input.asOfTurnSeq, asOfStateSeq:input.asOfStateSeq });
   if (cut.disposition === "promoted") missing();
   const down = c.viewer.veilPolicy !== "open";
   const seen = down && c.viewer.seatId ? await listRealitiesForSeat(db,{
-    ...ref(c),asOfTurnSeq:input.asOfTurnSeq,viewerSeatId:c.viewer.seatId,limit:200,
+    ...ref(c),asOfStateSeq:cut.seq,viewerSeatId:c.viewer.seatId,limit:200,
   }) : [];
   // A placed seat can default to the focal scene only if it has seen it.
   const target = seen.find(r => r.realityId === (input.realityId ?? cut.activeRealityId));
@@ -200,10 +205,13 @@ export async function head(c: Context, input: { realityId?: string; asOfTurnSeq?
   return { cut, reality, seen, n:cut.headSeq, at:cut.seq, r:cut.realityId, clock:reality.clockEpochMs, rate:reality.clockRateRatio };
 }
 export type Head = Awaited<ReturnType<typeof head>>;
-export async function write(c: Context, q: { expectedHeadSeq?: number; realityId?: string }): Promise<WriteRequest> {
+export async function write(c: Context, q: { expectedHeadSeq?: number; realityId?: string; confirmProtectedUnlock?: boolean }): Promise<WriteRequest> {
   const h = await head(c,q);
   if (q.expectedHeadSeq != null && h.n !== q.expectedHeadSeq) conflict();
-  return { ...ref(c),realityId:h.r,expectedHeadSeq:h.n,actorSeat:c.viewer.seatId ?? "owner",signal:c.signal,
+  const owner = c.viewer.authenticated && c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open" && !c.viewer.seatId;
+  if (q.confirmProtectedUnlock && !owner) denied();
+  return { ...ref(c),callerRole:owner ? "owner" : "seat",confirmProtectedUnlock:q.confirmProtectedUnlock,
+    realityId:h.r,expectedHeadSeq:h.n,actorSeat:c.viewer.seatId ?? "owner",signal:c.signal,
     supervisor:c.supervisor,connectionUrl:c.connectionUrl };
 }
 

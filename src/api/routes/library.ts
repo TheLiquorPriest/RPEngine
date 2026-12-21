@@ -1,12 +1,12 @@
 // API §§6, 8. Filter visibility in SQL before ranking, and render Wiki text through the same evaluator as previews.
 import { arr, bool, map, int, num, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
-import { canonActivationRuleSchema, sovereigntyProfileSchema, macroSurfaceSchema, ontologicalLayerSchema } from "../../kernel/types";
+import { lockTierSchema, canonActivationRuleSchema, sovereigntyProfileSchema, macroSurfaceSchema, ontologicalLayerSchema } from "../../kernel/types";
 import type { MacroAudience } from "../../macros";
 import { compileMacro } from "../../macros/parser/cache";
 import { hybridSearch } from "../../wiki/search";
 import { compileWikiArticle, manualRule, upsertWikiArticle } from "../../wiki/compiler";
 import { simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
-import { createProtectedUnknown, releaseProtectedUnknown } from "../../kernel/entities";
+import { createProtectedUnknown, releaseProtectedUnknown, lockRevisions } from "../../kernel/entities";
 import { listWikiTemplates, instantiateWikiTemplate } from "../../wiki/templates";
 import { listWikiCollections, upsertWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
 import { previewWorldUpgrade, applyWorldUpgrade, listCanonProposals, resolveCanonProposal } from "../../wiki/proposals";
@@ -39,7 +39,7 @@ async function find(c: Context, q: Static<typeof search>) {
   const items = result.items.map(({ bodyText, branchId, ...hit }) => ({
     ...hit, snippet: bodyText, rank: hit.score, branchId: shortId(branchId), realityId: h.r,
   }));
-  const page = slice(items, limit, row => row.rank + "/" + row.chunkId, h.at, h.r);
+  const page = slice(items, limit, row => row.rank + "/" + row.chunkId, h.at, h.r, h.cut.asOfTurnSeq);
   return { ...page, nextCursor: page.nextCursor ?? result.nextCursor, modalitiesUsed: result.modalitiesUsed };
 }
 
@@ -74,7 +74,7 @@ async function wiki(c: Context, q: Static<typeof read>) {
     const rows = await sql`with ${lineage(sql, s, v, h.at)},
       latest as (${revisions(sql, s, sql`a.slug>${q.cursor ?? ""}`)})
       select slug,doc->>'title' title,turn_seq from latest where ${visibleDoc(sql, v)} order by slug limit ${limit + 1}`;
-    return slice(rows.map(wire), limit, row => row.slug, h.at, h.r);
+    return slice(rows.map(wire), limit, row => row.slug, h.at, h.r, h.cut.asOfTurnSeq);
   }
   if (q.compareTurnSeq != null && q.compareTurnSeq > h.n) invalid();
   const { comparison, ...article } = await compileWikiArticle(sql, s, {
@@ -93,7 +93,7 @@ async function activation(c: Context, q: Static<typeof simulate>) {
     ...q, allAudiences: viewer(s).omniscient, turnSeq, worldClockMs: h.clock,
     queryEmbedding: await c.embedQuery?.(c, q.sampleText),
   });
-  const page = slice(result.activated, 200, a => a.slug, h.at, h.r);
+  const page = slice(result.activated, 200, a => a.slug, h.at, h.r, h.cut.asOfTurnSeq);
   return { ...result, activated: page.items, partial: !!page.nextCursor, delivery: curateActivatedCanon(turnSeq, page.items),
     estimatedTokens: result.activated.reduce((sum, a) => sum + a.estimatedTokens, 0) };
 }
@@ -112,18 +112,24 @@ export const library: Route[] = [
   route("GET",articles+"/:slug","play",read,wiki),
   route("POST",articles,"owner",create,change),
   route("PATCH",articles+"/:slug","owner",patch,change),
-  route("GET",locks,"owner",obj({ cursor:page.cursor,limit:page.limit }),async ({ sql,w,b },q) =>
-    (await sql`select * from rpe_v5.rpe_protected_unknown where world_id=${w} and (branch_id=${b} or branch_id is null)
-      and lock_id>${q.cursor ?? ""} order by lock_id limit ${q.limit ?? 50}`).map(wire)),
-  route("GET",locks+"/:lockId","owner",obj({}),async ({sql,w,b,params})=>wire(one(await sql`select * from
-    rpe_v5.rpe_protected_unknown where world_id=${w} and (branch_id=${b} or branch_id is null) and lock_id=${params.lockId} limit 1`))),
-  route("POST",locks,"owner",obj({ ...revision,subject:label,scopeTags:opt(arr(id)),forbiddenResolutionClaims:opt(arr(label)) }),
+  route("GET",locks,"owner",obj(page),async (c,q) => {
+    const { sql } = c, h = await head(c,q), limit = q.limit ?? 50;
+    const rows = await sql`${lockRevisions(sql,h.cut,undefined,q.cursor)} LIMIT ${limit+1}`;
+    return slice(rows.map(r => wire({ ...r,branch_id:r.branch_id || null })),limit,r => r.lockId,h.at,h.r,h.cut.asOfTurnSeq);
+  }),
+  route("GET",locks+"/:lockId","owner",obj({ realityId:page.realityId,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq }),async (c,q)=>{
+    const { sql } = c, h = await head(c,q);
+    const row = one(await sql`${lockRevisions(sql,h.cut,c.params.lockId)} LIMIT 1`);
+    return wire({ ...row,branch_id:row.branch_id || null });
+  }),
+  route("POST",locks,"owner",obj({ ...revision,subject:label,scopeTags:opt(arr(id)),forbiddenResolutionClaims:opt(arr(label)),
+    lockTier:opt(lockTierSchema),worldWide:opt(bool()) }),
     async (c,q)=>{
-      const lock = { ...ref(c),lockId:key(),subject:q.subject,scopeTags:q.scopeTags ?? [],
+      const lock = { worldId:c.w,branchId:q.worldWide ? null : c.b,lockTier:q.lockTier ?? "hard_mystery_lock",lockId:key(),subject:q.subject,scopeTags:q.scopeTags ?? [],
         forbiddenResolutionClaims:q.forbiddenResolutionClaims ?? [],lockedBy:"owner" as const };
-      return { ...lock,status:"locked",branchId:shortId(c.b),...await createProtectedUnknown(c.sql,{ ...await write(c,q),lock }) };
+      return { ...lock,status:"locked",branchId:q.worldWide ? null : shortId(c.b),...await createProtectedUnknown(c.sql,{ ...await write(c,q),lock }) };
     }),
-  route("PATCH",locks+"/:lockId","owner",obj({ ...revision,status:oneOf(["released"]) }),async (c,q)=>
+  route("PATCH",locks+"/:lockId","owner",obj({ ...revision,status:oneOf(["released"]),confirmProtectedUnlock:opt(bool()) }),async (c,q)=>
     ({ ...await releaseProtectedUnknown(c.sql,{ ...await write(c,q),lockId:c.params.lockId }),status:q.status,lockId:c.params.lockId })),
   route("DELETE",articles+"/:slug","owner",obj(revision),async (c,q)=>{
     const result = await deleteWikiArticle(c.sql,scope(c,await head(c,q)),{ ...q,slug:c.params.slug });

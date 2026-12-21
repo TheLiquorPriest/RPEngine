@@ -3,14 +3,15 @@ import { arr, bool, map, num, oneOf, obj, opt, str, unknown, type Static } from 
 import { entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, poseSchema, physicalScalarsSchema, eraAliasSchema, competenceEnvelopeSchema } from "../../kernel/types";
 import { effective, readState, type EntityState } from "../../kernel/cow/read";
 import { getEntityHead, listEntitiesHead, triageProvisionalEntity, upsertEntity } from "../../kernel/entities";
-import { inspectConservation } from "../../kernel/conservation";
+import { inspectBelongings, mayInspectBelongings } from "../../kernel/conservation";
 import { upsertPlace } from "../../kernel/spatial";
 import { upsertTier3Self } from "../../minds/tiers";
 import { lineage, transition, seatRow } from "../../minds/tiers/access";
-import { conflict, head, id, invalid, key, label, missing, page, ref, revision, slice, wire, write,
+import { pov } from "./blueprint";
+import { denied, conflict, head, id, invalid, key, label, missing, page, ref, revision, slice, wire, write,
   type Context, type Head } from "./wire";
 const data = map(unknown());
-const fields = { ...revision,
+const fields = { ...revision, confirmProtectedUnlock:opt(bool()),
   aliases:opt(arr(eraAliasSchema)), physical:opt(physicalScalarsSchema),competence:opt(competenceEnvelopeSchema),
   capacity:opt(obj({ massKg:opt(num()),volumeL:opt(num()) })),pronouns:opt(obj({ subj:id,obj:id,poss:id,refl:id })),
   level:opt(oneOf(["region","settlement","property","building","floor","room","zone"])),parentPlaceIds:opt(arr(id)),
@@ -31,7 +32,7 @@ export async function entity(c: Context, h: Head, entityId: string, kind?: strin
 export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   const { sql,viewer } = c, h = await head(c,q), limit = q.limit ?? 50;
   const seat = viewer.seatId ?? "", open = viewer.veilPolicy === "open";
-  const result = open ? await listEntitiesHead(sql,{ ...ref(c),...q,realityId:h.r }) :
+  const result = open ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
     slice((await sql`select entity_id,kind,canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
         case when entity_id=${seat} then place_id end place_id from (${effective(sql,h.cut)}) e
       where not deleted and entity_id>${q.cursor ?? ""} and (entity_id=${seat} or state_json#>>'{attributes,public}'='true'
@@ -39,7 +40,7 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
         ${q.kind ? sql`and kind=${q.kind}` : sql``} ${q.standing ? sql`and standing=${q.standing}` : sql``}
         ${q.placeId ? sql`and place_id=${q.placeId}` : sql``}
         ${q.q ? sql`and (canonical_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
-      order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r);
+      order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
   if (!cast || !result.items.length) return result;
   const settings = await sql`with ${lineage(sql,{ ...ref(c),asOfStateSeq:h.at })}
     select actor,s.seat_tier,s.ensemble_group_id,s.understudy_mode,s.speaker_color_oklch
@@ -99,7 +100,40 @@ export async function save(c: Context, q: Edit, kind?: "place") {
 }
 
 export async function conservation(c: Context, h: Head, entityId: string) {
-  const request = { ...ref(c),entityId,asOfTurnSeq:h.at,realityId:h.r };
-  const result = await inspectConservation(c.sql,request);
+  const request = { ...ref(c),entityId,asOfStateSeq:h.at,realityId:h.r };
+  const result = await inspectBelongings(c.sql,{ ...request, viewerLens:"veil_open" });
   return { ...result,...result.rollups[0],breadcrumb:[{ entityId },...result.breadcrumb],relations:result.legalRelations };
+}
+
+const viewerLens = opt(oneOf(["veil_down","veil_open"]));
+export const belongingsPage = obj({ ...page,viewerLens,viewerActorId:opt(id),entityId:opt(id) });
+export const interaction = obj({ ...revision,viewerActorId:opt(id),action:oneOf(["reach","draw","use","inspect"]) });
+
+export async function inventory(c: Context, q: Static<typeof belongingsPage> | Static<typeof interaction>) {
+  const h = await head(c,q), open = c.viewer.principalKind === "owner" && c.viewer.veilPolicy === "open";
+  const active = "action" in q;
+  const lens = active ? "veil_down" : q.viewerLens ?? (open ? "veil_open" : "veil_down");
+  const seat = !open || (lens === "veil_down" && !q.viewerActorId) ? await pov(c,h.cut) : undefined;
+  if (!open && (lens === "veil_open" || !seat || (q.viewerActorId && q.viewerActorId !== seat))) denied();
+  const viewerActorId = q.viewerActorId ?? (lens === "veil_down" ? seat : undefined);
+  if (lens === "veil_down" && !viewerActorId) invalid("Choose whose belongings to inspect.");
+  if (!active && q.entityId && c.params.entityId && q.entityId !== c.params.entityId) invalid();
+  const entityId = c.params.entityId ?? (active ? undefined : q.entityId ?? viewerActorId);
+  if (!entityId) {
+    if (active || !open) invalid();
+    // The open world index lists the roots. Child pages use their parent as the anchor.
+    const { sql } = c, limit = q.limit ?? 50;
+    const rows = await sql`SELECT entity_id,canonical_name,kind,place_id FROM (${effective(sql,h.cut)}) e
+      WHERE NOT deleted AND parent_entity_id IS NULL AND kind IN ('person','container','item','vehicle')
+        AND entity_id>${q.cursor ?? ""} ORDER BY entity_id LIMIT ${limit+1}`;
+    return slice(rows.map(wire),limit,r=>r.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+  }
+  if (!open && !await mayInspectBelongings(c.sql,h.cut,viewerActorId!,entityId,h.clock)) denied();
+  if (active) {
+    const wr = await write(c,{ ...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n });
+    return inspectBelongings(c.sql,{ ...wr,entityId,viewerActorId:viewerActorId!,action:q.action });
+  }
+  const result = await inspectBelongings(c.sql,{ ...ref(c),entityId,asOfStateSeq:h.at,realityId:h.r,
+    viewerActorId,viewerLens:lens,cursor:q.cursor,limit:q.limit });
+  return { ...result,entityId,viewerLens:lens,viewerActorId };
 }

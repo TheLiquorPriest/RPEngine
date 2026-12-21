@@ -10,9 +10,11 @@ import { writeBelief, type Claim } from "./beliefs";
 export type EpisodeInput = MindWrite & Pick<CastEpisode, "mode" | "summaryMd"> &
   Partial<Omit<CastEpisode, "struckAtStateSeq" | "retconFenceId">> & { turnSeq?: number; claims?: readonly Claim[] };
 
-export function formatEpisodeForPrompt(e: Pick<CastEpisode, "mode" | "summaryMd" | "sourceActorId"> & {
+type LabelledEpisode = Pick<CastEpisode, "mode" | "summaryMd" | "sourceActorId"> & {
   literaryTurnSeq?: number | null; turnSeq?: number; rumorHops?: number; sourceActorName?: string;
-}, sourceName = e.sourceActorName ?? e.sourceActorId) {
+};
+
+function provenanceLabel(e: LabelledEpisode, sourceName = e.sourceActorName ?? e.sourceActorId) {
   const turn = e.literaryTurnSeq ?? e.turnSeq ?? 0;
   const headers = {
     witnessed: `[WITNESSED · Turn #${turn}]`, overheard: `[OVERHEARD MUFFLED · Turn #${turn}]`,
@@ -21,7 +23,11 @@ export function formatEpisodeForPrompt(e: Pick<CastEpisode, "mode" | "summaryMd"
   };
   if (e.mode === "rumor" && (!e.rumorHops || e.rumorHops < 2)) throw new TypeError("Missing rumor chain");
   if (e.mode === "told_by" && !sourceName?.trim()) throw new TypeError("Missing source actor");
-  return headers[e.mode] + " " + e.summaryMd;
+  return headers[e.mode];
+}
+
+export function formatEpisodeForPrompt(e: LabelledEpisode, sourceName?: string) {
+  return provenanceLabel(e,sourceName) + " " + e.summaryMd;
 }
 
 export function episode(row: Row): CastEpisode {

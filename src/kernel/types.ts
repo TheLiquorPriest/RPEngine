@@ -73,7 +73,7 @@ export type SeatRole = Static<typeof seatRoleSchema>;
 export const macroSurfaceSchema = oneOf(["markdown_prose", "plain_text", "viewspec_label"]);
 export type MacroSurface = Static<typeof macroSurfaceSchema>;
 export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
-  "head_seq_conflict", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
+  "head_seq_conflict", "blueprint_unique_key_conflict", "branch_job_active", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
   "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup", "internal_fault"]);
 export type ApiErrorCode = Static<typeof apiErrorCodeSchema>;
 export const principalKindSchema = oneOf(["owner", "seat_player", "hud_companion"]);

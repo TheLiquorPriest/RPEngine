@@ -36,7 +36,7 @@ function proposal(row: Record<string, any>): Proposal {
     ...evidence, proposalId: row.proposal_id, actorId: row.actor_id, field: row.target_pillar,
     proposedText: row.proposed_text, proposedAtTurnSeq: Number(row.literary_turn_seq),
     sourceReceiptIds: row.source_receipt_ids, status: row.status === "edited" ? "accepted" : row.status,
-    ...(row.resolved_at != null && { decidedAtTurnSeq: Number(row.resolved_at) }),
+    ...(row.decidedAtTurnSeq != null && { decidedAtTurnSeq: Number(row.decidedAtTurnSeq) }),
     ...(row.resolved_text != null && { resolvedText: row.resolved_text }),
   };
 }
@@ -103,12 +103,12 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
     const { field, targetEntityId, supportingMemoryIds, justification } = proposal(row);
     const next = {
       status: decision === "strike" ? "struck" : decision === "edit" ? "edited" : "accepted",
-      resolved_text: decision === "strike" ? null : editedText ?? row.proposed_text, resolved_at: turnSeq,
+      resolved_text: decision === "strike" ? null : editedText ?? row.proposed_text, resolved_at: head, decidedAtTurnSeq: turnSeq,
       justification: JSON.stringify({ supportingMemoryIds, justification, targetEntityId, decisionReason: reason }),
     };
     if (row.branch_id === branchId) {
       await tx`UPDATE rpe_v5.rpe_growth_proposal SET status=${next.status}, resolved_text=${next.resolved_text},
-        resolved_at=${turnSeq}, justification=${next.justification}
+        resolved_at=${head}, justification=${next.justification}
         WHERE world_id=${worldId} AND branch_id=${branchId} AND actor_id=${actorId} AND proposal_id=${proposalId}`;
     }
     await recordChanges(tx, input, "growth", turnSeq, [{ actorId, id: proposalId,

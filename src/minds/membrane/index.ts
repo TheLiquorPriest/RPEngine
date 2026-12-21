@@ -1,8 +1,9 @@
-// CORE §§5.1–5.2, 7.1. The spatial solver supplies already filtered text.
+// CORE §§5.1–5.2, 7.1. Apply acoustic redaction at ingestion and again for historical receipts.
 // Never substitute objective receipt prose or include Inspector telemetry in a delivery.
 import {
   kernelValidators, type MemoryConfidence, type MemoryRetention, type SensoryReceipt, type UnderstudyMode,
 } from "../../kernel/types";
+import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
 import { upsertTier1Slot, writeBelief, type Claim } from "../tiers";
 import {
   lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges, requireWriter, transition,
@@ -21,7 +22,7 @@ export function sensoryColumns(sql: MindSql) {
 export function perception(r: Record<string, any>): Perception {
   return {
     sensoryId: r.sensory_id, branchId: r.branch_id, realityId: r.reality_id, actorId: r.actor_id,
-    turnSeq: Number(r.turn_seq), beatIndex: r.beat_index, clarity: r.clarity, perceivedText: r.perceived_text,
+    turnSeq: Number(r.turn_seq), beatIndex: r.beat_index, clarity: r.clarity, perceivedText: redactMuffledSpeech(r.perceived_text,r.clarity,true),
     encodingState: r.encoding_state, ...(r.source_receipt_id && { sourceReceiptId: r.source_receipt_id }),
   };
 }
@@ -37,7 +38,7 @@ export async function enqueueSensoryReceipt(sql: MindSql, input: Incoming) {
     const [row] = await tx`WITH ${lineage(tx,input)} INSERT INTO rpe_v5.rpe_cast_sensory_inbox
       (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
       SELECT ${sensoryId},world_id,${branchId},${realityId},${actorId},${head},${turnSeq},${beatIndex},${sourceReceiptId ?? null},
-        ${clarity},${perceivedText},'heard_waiting' FROM cut LIMIT 1 RETURNING *,literary_turn_seq AS turn_seq`;
+        ${clarity},${redactMuffledSpeech(perceivedText,clarity,true)},'heard_waiting' FROM cut LIMIT 1 RETURNING *,literary_turn_seq AS turn_seq`;
     return perception(row);
   });
 }

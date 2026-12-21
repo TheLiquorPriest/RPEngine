@@ -1,5 +1,6 @@
 // CORE §3.3 primitives 2–5 and API ch. 4. Place DAG, map and portal revisions, and metric arrivals.
 import { arr, compile, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { discoverCustody } from "../conservation";
 import { hasCollectiveAuthority } from "../entities/relations";
 import { kernelValidators, spatialGeometryModeSchema, type CrossRealityPortal, type Pose } from "../types";
 import { effective, lineage, pageSize, readState, readCut, type Cut, type Database,
@@ -164,12 +165,15 @@ export async function arrivalPose(sql: Database, c: Cut, e: EntityState, pose: P
 }
 
 export function setEntityPose(sql: Database, q: WriteRequest & { entityId: string; pose: Pose; portalId?: string; actorEntityId?: string }) {
-  return mutate(sql, q, "pose.set", async (tx, c) => {
+  return mutate(sql, q, "pose.set", async (tx, c, receiptId) => {
     const e = await readState(tx, c, q.entityId);
     if (!e || e.presence === "away") throw new Error("Entity not present");
     const pose = await arrivalPose(tx, c, e, q.pose, q.portalId, q.actorEntityId);
     const moved: EntityState = { ...e, presence: "present", physicalParent: { mode: "at_place", pose } };
     await checkFootprint(tx, c, moved);
+    if (e.kind === "person" && (e.physicalParent?.mode !== "at_place" || e.physicalParent.pose.placeId !== pose.placeId)) {
+      await discoverCustody(tx,c,q,receiptId,{ actorId:e.entityId,action:"enter",placeId:pose.placeId });
+    }
     return { after: { revisions: [revision(c, moved)] }, targetPlaceId: pose.placeId };
   });
 }

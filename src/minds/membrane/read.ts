@@ -2,7 +2,9 @@
 // The Inspector is an owner surface. Its anchors, missing witnesses and telemetry
 // must never be joined into the character's prompt or recall tool.
 import type { Fragment } from "postgres";
-import { readCut } from "../../kernel/cow/read";
+import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
+import { belongings } from "../../kernel/conservation";
+import { readCut, type Cut } from "../../kernel/cow/read";
 import { listPrivateDeskDocs, documents } from "../desk";
 import { sensory } from "./index";
 import { listRealitiesForSeat } from "../../kernel/realities";
@@ -48,7 +50,7 @@ function heads(sql: MindSql, realityId: string, id?: Fragment) {
     ORDER BY h.entity_id,l.hop DESC ${id ? sql`LIMIT 1` : sql``}`;
 }
 
-async function physicalState(sql: MindSql, key: MindKey & { realityId: string }) {
+async function physicalState(sql: MindSql, key: MindKey & { realityId: string }, cut: Cut, inspect: boolean) {
   const { actorId, realityId } = key;
   const path = await sql`WITH RECURSIVE ${lineage(sql, key)}, path AS (
       SELECT h.*, ARRAY[h.entity_id] AS visited FROM (${heads(sql, realityId, sql`${actorId}`)}) h WHERE NOT h.deleted
@@ -64,8 +66,9 @@ async function physicalState(sql: MindSql, key: MindKey & { realityId: string })
       WHERE path.entity_id=${actorId} AND e.reality_id=${realityId} AND e.entity_id=path.entity_id
         AND e.state_seq=path.state_seq AND e.receipt_id=path.receipt_id AND e.state_seq<=l.cap LIMIT 1
     ) rev ON true ORDER BY cardinality(path.visited) LIMIT 200`;
-  const carried = await sql`WITH ${lineage(sql, key)}
-    SELECT entity_id,canonical_name,kind,parent_mode FROM (${heads(sql, realityId)}) h
+  const carried = await sql`SELECT entity_id,canonical_name,state_json->>'kind' AS kind,physical_parent->>'mode' AS parent_mode
+    FROM (${belongings(sql,{ ...cut,realityId },{ entityId:actorId,viewerActorId:actorId,
+      viewerLens:inspect ? "veil_open" : "veil_down" })}) h
     WHERE parent_entity_id=${actorId} AND NOT deleted ORDER BY entity_id LIMIT 200`;
   const locationBreadcrumb = path.slice(1).reverse().map(p => ({ entityId: String(p.entity_id), name: String(p.canonical_name) }));
   const placeId: string | undefined = path[0]?.place_id ?? locationBreadcrumb.at(-1)?.entityId;
@@ -106,7 +109,7 @@ async function blindSpots(sql: MindSql, input: SheetInput, realityId: string, pl
     UNION
     SELECT u.lock_id FROM (SELECT DISTINCT ON (u.lock_id) u.* FROM rpe_v5.rpe_protected_unknown u
       LEFT JOIN lineage l ON u.world_id=l.wid AND u.branch_id=l.bid
-      WHERE u.world_id=${worldId} AND (u.branch_id='' OR u.state_seq<=l.cap)
+      WHERE u.world_id=${worldId} AND ((u.branch_id='' AND u.state_seq<=(SELECT at_seq FROM cut)) OR u.state_seq<=l.cap)
       ORDER BY u.lock_id,l.hop DESC NULLS LAST,u.state_seq DESC) u WHERE u.status='locked'
       ${input.blindScope === "all_tracked" ? sql`` : sql`AND EXISTS (
         SELECT FROM scene WHERE id=ANY(u.scope_tags) LIMIT 1)`}
@@ -142,7 +145,7 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
   const key = { ...input, actorId, asOfStateSeq, realityId };
   const [config, growth, timeline, known, physical, counts, privateDesk] = await Promise.all([
     getSeatConfig(sql,key), listPendingGrowthProposals(sql,key), memoryTimeline(sql,key),
-    listCastBeliefs(sql,{ ...key,cursor:input.knowledgeCursor }), physicalState(sql,key),
+    listCastBeliefs(sql,{ ...key,cursor:input.knowledgeCursor }), physicalState(sql,key,cut,inspect),
     sql`WITH ${sensory(sql, key, key.actorId)} SELECT count(*)::int AS pending FROM sensory
       WHERE actor_id=${actorId} AND encoding_state='heard_waiting' LIMIT 1`,
     listPrivateDeskDocs(sql,key),
@@ -279,7 +282,7 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
         deskPaths: related.find(row=>row.actor===s.actor_id)?.desk_paths,
         workingSlots: related.find(row=>row.actor===s.actor_id)?.working_slots,
         sensoryId: s.sensory_id, sourceReceiptId: s.source_receipt_id,
-        clarity: s.clarity, perceivedText: s.perceived_text, encodingState: s.encoding_state,
+        clarity: s.clarity, perceivedText: redactMuffledSpeech(s.perceived_text,s.clarity,true), encodingState: s.encoding_state,
         trippedStakeTelemetry: s.tripped_stake_telemetry, memories: linked,
         dramaticIrony: linked.some(m => m.dramaticIrony), driftWarning: unlinkedAtTurn.length > 0, unlinkedAtTurn,
       };
