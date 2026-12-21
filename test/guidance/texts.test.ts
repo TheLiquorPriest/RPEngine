@@ -10,6 +10,7 @@ import {
   BLUEPRINT_SKILLS, CANONICAL_12_BLUEPRINT_IDS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
   CORE_SKILLS, RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES, STUDIO_SKILLS,
 } from "./rpe-v5-tools";
+import { SEAT_EPISTEMIC_MATRIX } from "../../src/pipeline/seats";
 
 const GUIDANCE_ROOT = process.env.RPE_GUIDANCE_DIR ?? resolve(import.meta.dir, "../../guidance");
 const project = resolve(import.meta.dir, "../..");
@@ -219,6 +220,10 @@ test("16 seats resolve with exact layers, rooms, desks, outbound gates, verbs an
     if (!Array.isArray(allowed)) throw Error(agent + " needs a closed tool list");
     expect(tools.header, agent).toEqual(restrictions ? { tools: allowed, restrictions } : { tools: allowed });
     expect([...allowed].sort(), agent).toEqual(expected.sort());
+    const matrixEntry = Object.entries(SEAT_EPISTEMIC_MATRIX).find(([name]) =>
+      (name === "Principal Character" ? "character" : name.toLowerCase().replaceAll(" ", "-")) === agent);
+    expect(matrixEntry, "SEAT_EPISTEMIC_MATRIX entry for " + agent).toBeDefined();
+    expect([...matrixEntry![1].tools].sort(), "SEAT_EPISTEMIC_MATRIX vs tools.yml for " + agent).toEqual([...allowed].sort());
     for (const name of allowed) used.add(name);
     const entries = fields(skills.header.skills);
     expect(skills.header).toEqual({ skills: entries });
