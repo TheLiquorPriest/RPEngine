@@ -17,7 +17,7 @@ export async function edit(tx: Tx, q: {worldId:string;branchId:string;expectedHe
 export async function journal(tx: Tx, c: Cut & {clock:number}, op: string,
   before: unknown, after: unknown, targets: string[] = []) {
   const id = crypto.randomUUID();
-  await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,take_id,
     world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
     VALUES(${id},${c.worldId},${c.branchId},${c.realityId},${c.seq},${id},${c.clock},'Keeper',${op},
       ${targets}::text[],${json(tx,before)},${json(tx,after)},${op},${json(tx,c.sovereigntyProfile)},${Date.now()})`;

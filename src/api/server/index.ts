@@ -5,6 +5,8 @@ import { BACKGROUND_CONTEXT, createRphDaemon, formatChordError, openPostgresStor
   type Context, type HostModelInfo, type RphDaemonHandle } from "rp-harness";
 import { AgentDoc, createSession, ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
 import { ensureGuidanceRevision } from "../../guidance/revision";
+import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints/packs";
+import { isV50 } from "../../kernel/migrate/legacy-compiler/backup";
 import { runOfflineV4Migration } from "../../kernel";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
@@ -114,9 +116,9 @@ async function studio(dir: string, url: URL) {
 
 // CORE §13.1. The worker rechecks the cutover under its migration lock. A warm
 // boot never opens the legacy sources, even after the last world was removed.
-async function migrateV4(pg: Awaited<ReturnType<typeof localPg>>, supervisor: KernelSupervisor, dataDir: string) {
+async function migrateV4(pg: Awaited<ReturnType<typeof localPg>>, supervisor: KernelSupervisor, dataDir: string, upgradeFromV50: boolean) {
   const { sql, connectionUrl } = pg;
-  const [state] = await sql`SELECT EXISTS (SELECT 1 FROM rpe_v5.rpe_world LIMIT 1)
+  const [state] = upgradeFromV50 ? [{ready:false}] : await sql`SELECT EXISTS (SELECT 1 FROM rpe_v5.rpe_world LIMIT 1)
     OR EXISTS (SELECT 1 FROM rpe_v5.rpe_migration_report WHERE schema_pointer_flipped = true LIMIT 1) AS ready`;
   if (state.ready) return;
   // A 4.1.1 world saved before its first chat can live entirely in world_part.
@@ -132,12 +134,21 @@ async function migrateV4(pg: Awaited<ReturnType<typeof localPg>>, supervisor: Ke
     if (error.code !== "ENOENT") throw error;
   });
   if (source && !source.isFile()) throw new Error("Expected a regular rpe.db file for the 4.1.1 migration");
-  if (!hasPg && !source) return;
+  if (!hasPg && !source && !upgradeFromV50) return;
   const lumiverseSqlitePath = await configuredLumiverse(dataDir);
-  const report = await supervisor.dispatch(runOfflineV4Migration, {
-    connectionUrl, dataDir, sourceKind: hasPg ? source ? "combined" : "pg_v4" : "sqlite_v4",
-    ...(source && { sqlitePath }), ...(lumiverseSqlitePath && {lumiverseSqlitePath}),
-  });
+  const sourceKind = hasPg ? source ? "combined" : "pg_v4" : source ? "sqlite_v4" : "pg_v4";
+  const base = {connectionUrl,dataDir,upgradeFromV50,sourceKind,...(source && {sqlitePath}),
+    ...(lumiverseSqlitePath && {lumiverseSqlitePath})} as const;
+  const journal=await readObject(join(dataDir,"app"),"update.json");
+  const paired=journal?.schemaPending && journal.stage==="unit-prestart" && journal.preUpgradeBackupId;
+  // Finish the archive lease and release its shared lock before acquiring the
+  // exclusive migration lock. A terminal worker never dispatches another one.
+  const archive=await supervisor.dispatch(runOfflineV4Migration,{...base,backupOnly:true,
+    ...(paired && {backupId:paired,backupSha256:journal.backupSha256})});
+  if (!archive.summary.backupVerified) throw Error("Pre-upgrade backup verification failed");
+  const report = await supervisor.dispatch(runOfflineV4Migration, {...base,
+    backupId:archive.summary.backupId,backupSha256:archive.summary.backupSha256,
+    blueprintCatalog:JSON.stringify(ALL_FIRST_PARTY_BLUEPRINTS)});
   if (report.status !== "completed" || !report.schemaPointerFlipped) {
     throw new Error("4.1.1 migration to rpe_v5 failed: " + (report.errorMessage ?? "schema cutover incomplete"));
   }
@@ -230,13 +241,15 @@ async function startRuntime(options:RpeV5Options) {
     }
   })();
   try {
+    const upgradeFromV50 = await isV50(pg.sql);
+    const supervisor = kernel = createSupervisor();
+    if (upgradeFromV50) await migrateV4(pg, supervisor, dataDir, true);
     const pgvector = await ensureRpeV5Schema(pg.sql);
     await ensureSystemOpsSchema(pg.sql,pg.connectionUrl);
     await ensureGuidanceRevision(pg.sql);
     await syncGrants(pg.sql,dataDir);
     await ensureAcpSchema(pg.sql);
-    const supervisor = kernel = createSupervisor();
-    await migrateV4(pg, supervisor, dataDir);
+    if (!upgradeFromV50) await migrateV4(pg, supervisor, dataDir, false);
     await migrateV4SystemState(pg.sql, dataDir, { supervisor,connectionUrl:pg.connectionUrl });
     const providers = await createProviders(options.models,{sql:pg.sql,connectionUrl:pg.connectionUrl,
       supervisor,daemon:()=>rph,lifetime:lifetime.signal,log});

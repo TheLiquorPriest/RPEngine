@@ -4,36 +4,9 @@ import { obj, opt, unknown } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
 import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { effective, json } from "../cow/read";
-import { kernelValidators } from "../types";
+import { triggers } from "./legacy-compiler/books";
 import { edit, editKeys, journal } from "./edit";
 import { parse, sha, type Doc, type Tx } from "./staging";
-
-function keys(value: any): string[] {
-  if (!value) return [];
-  const items = Array.isArray(value) ? value : value.trim().startsWith("[") ? parse(value) : value.split(",");
-  return items.map((s: string) => s.trim()).filter(Boolean);
-}
-
-function activation(entry: Doc) {
-  const e = {...parse(entry.extensions || {}),...entry};
-  const primaryKeys = keys(e.primaryKeys ?? e.keys ?? e.key);
-  const secondaryKeys = keys(e.secondaryKeys ?? e.keysecondary ?? e.secondary_keys);
-  const logic = e.secondaryLogic ?? e.selectiveLogic ?? e.selective_logic ?? "AND_ANY";
-  const probability = Number(e.probability ?? 100), sticky = Number(e.sticky ?? 0);
-  const outlet = e.outlet ?? e.outletName ?? e.content.match(/\{\{outlet::([^{}]+)\}\}/i)?.[1];
-  const rule = {
-    mode:e.disabled || e.enabled===false ? "manual" : e.constant ? "always_on" : primaryKeys.length ? "triggered" : "manual",
-    primaryKeys,secondaryKeys,secondaryLogic:["AND_ANY","NOT_ALL","NOT_ANY","AND_ALL"][logic] ?? logic,
-    caseSensitive:!!(e.caseSensitive ?? e.case_sensitive),wholeWord:!!(e.wholeWord ?? e.matchWholeWords ?? e.match_whole_words),
-    scanDepthTurns:Number(e.scanDepthTurns ?? e.scanDepth ?? e.scan_depth ?? 4),
-    probability:probability>1 ? probability/100 : probability,vectorSemanticEnabled:!!e.vectorized,
-    persistence:{kind:sticky>0 ? "turns":"none",value:sticky || undefined,cooldownTurns:Number(e.cooldown ?? 0)},
-    recursion:{maxDepth:4,noCascadeOut:!!e.preventRecursion,noCascadeIn:!!e.excludeRecursion,cascadeOnly:!!e.delayUntilRecursion},
-    promptSlot:outlet ? "OUTLET:"+outlet : "ACTIVE_CANON",audienceLayers:["company","gm","narrator","public_cast"],
-  };
-  if (!kernelValidators.canonActivationRule.check(rule)) throw new Error("Invalid lorebook activation rule");
-  return rule;
-}
 
 const digest = (s: string) => sha(Array.from(s,c => c.toLowerCase()).join("").replace(/\s+/gu," ")
   .replace(/^[\p{P} ]+|[\p{P} ]+$/gu,""));
@@ -126,22 +99,22 @@ async function article(tx: Tx, c: Awaited<ReturnType<typeof edit>>, book: string
     WHERE u.world_id=${w} AND (u.branch_id IS NULL OR u.branch_id=${b}) AND u.status='locked'
     AND claim<>'' AND strpos(lower(${entry.content}),lower(claim))>0 LIMIT 1`;
   if (gate.length) throw new Error("Protected unknown blocks lorebook import");
-  const parsed = await markup(tx,c,entry.content), rule = activation(entry);
-  const doc = {slug,title,collectionId:book,activationRule:rule,layer:2,membraneAcl:open,deleted:false,...parsed};
+  const parsed = await markup(tx,c,entry.content), {native,facet} = triggers(entry);
+  const doc = {slug,title,collectionId:book,nativeActivation:native,legacyTriggerFacet:facet,epistemicTier:"meta_secret",needsPublicReview:true,layer:2,membraneAcl:closed,deleted:false,...parsed};
   const rid = await journal(tx,c,"wiki.article",null,doc);
   await tx`INSERT INTO rpe_v5.rpe_wiki_article
-    (world_id,branch_id,slug,collection_id,title,markdown_template,activation_rule,turn_seq,updated_at)
-    VALUES(${w},${b},${slug},${book},${title},${doc.markdownTemplate},${json(tx,rule)},${c.seq},${Date.now()})`;
+    (world_id,branch_id,slug,collection_id,title,markdown_template,native_activation,state_seq,updated_at,legacy_trigger_facet,epistemic_tier,needs_public_review)
+    VALUES(${w},${b},${slug},${book},${title},${doc.markdownTemplate},${json(tx,native)},${c.seq},${Date.now()},${json(tx,facet)},'meta_secret',true)`;
   for (const {hash,acl} of parsed.secrets) {
-    await tx`INSERT INTO rpe_v5.rpe_secret_twin_hash VALUES(${w},${b},${hash},${acl.knownSeatIds}::text[],${acl.hiddenFromSeatIds}::text[],${"wiki:"+slug})`;
+    await tx`INSERT INTO rpe_v5.rpe_secret_twin_hash(world_id,branch_id,norm_sha256,state_seq,known_seat_ids,hidden_from_seat_ids,source_ref) VALUES(${w},${b},${hash},${c.seq},${acl.knownSeatIds}::text[],${acl.hiddenFromSeatIds}::text[],${"wiki:"+slug})`;
   }
   for (const [i,p] of parsed.parts.entries()) {
     for (const link of p.links) await tx`INSERT INTO rpe_v5.rpe_wiki_backlink
-      VALUES(${w},${b},${slug},${link.target},${link.section}) ON CONFLICT DO NOTHING`;
-    await tx`INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,turn_seq,world_clock_ms,
+      VALUES(${w},${b},${slug},${link.target},${link.section},${c.seq},false) ON CONFLICT DO NOTHING`;
+    await tx`INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,state_seq,world_clock_ms,
       layer,source_kind,source_id,membrane_acl,title_or_handle,body_text)
       VALUES(${i ? crypto.randomUUID():rid},${w},${b},${c.realityId},${c.seq},${c.clock},2,'wiki',${slug},
-      ${json(tx,{...p.acl,digests:p.digests})},${title},${p.text.replace(/\{\{[^{}]*\}\}/g,"")})`;
+      ${json(tx,{...closed,digests:p.digests})},${title},${p.text.replace(/\{\{[^{}]*\}\}/g,"")})`;
   }
   return rid;
 }
@@ -162,8 +135,8 @@ export const importLorebooksToWiki = defineAsyncOp({
         const id = String(book.id ?? book.name), title = book.name ?? book.title ?? id;
         if (book.id==null && !book.name) throw new Error("Missing lorebook identity");
         const [record] = await tx`INSERT INTO rpe_v5.rpe_wiki_collection
-          (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at)
-          VALUES(${q.worldId},${q.branchId},${id},${title},${book.enabled!==false},'null'::jsonb,${Date.now()}) RETURNING *`;
+          (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at,state_seq)
+          VALUES(${q.worldId},${q.branchId},${id},${title},${book.enabled!==false},'{"triage_status":"unclassified"}'::jsonb,${Date.now()},${c.seq}) RETURNING *`;
         receipts.push(await journal(tx,c,"wiki.collection",null,{record}));
         for (const [index,entry] of Object.entries(book.entries as Record<string,Doc>)) {
           ctx.signal.throwIfAborted();

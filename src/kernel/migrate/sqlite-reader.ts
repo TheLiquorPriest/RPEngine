@@ -1,6 +1,6 @@
 // CORE §13.1. Stream one SQLite snapshot, including uncheckpointed WAL frames.
 // The old PG import receipt identifies the main file alone.
-import { constants, Database, type SQLQueryBindings } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { realpath, stat } from "node:fs/promises";
 import { budget, hashFile, ident, jsonOrText, recognized, sha, startInput, type TableDigest, type InputLedger, type Doc, type Tx } from "./staging";
 import type { MigrationMedia } from "./media";
@@ -22,40 +22,20 @@ function closeSnapshot(db: Database) {
   db.close();
 }
 
-function snapshot(path: string, temporaryIndex: boolean) {
-  const db = temporaryIndex
-    ? new Database(path,{readwrite:true,create:false,safeIntegers:true})
-    : new Database(path,{readonly:true,safeIntegers:true});
+function snapshot(path: string) {
+  const db = new Database(path,{readonly:true,safeIntegers:true});
   try {
     db.run("PRAGMA busy_timeout=5000");
     db.run("PRAGMA query_only=ON");
     // Bun returns integer pragma values as bigint with safeIntegers enabled.
     if (Number(db.query<{query_only:bigint},[]>("PRAGMA query_only").get()?.query_only)!==1)
       throw new Error("SQLite source is not query-only");
-    if (temporaryIndex) {
-      db.run("PRAGMA wal_autocheckpoint=0");
-      if (db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL,new Int32Array([0,0]))!==0)
-        throw new Error("Cannot disable persistent WAL for SQLite source");
-    }
     db.run("BEGIN");
     db.query("SELECT 1 FROM sqlite_schema LIMIT 1").get();
     return { db, [Symbol.dispose]() { closeSnapshot(db); } };
   } catch (error) {
     closeSnapshot(db);
     throw error;
-  }
-}
-
-async function openSnapshot(path: string, walSize?: number) {
-  try { return snapshot(path,false); }
-  catch (error) {
-    // Some VFSes need a writable handle to initialize an empty WAL index.
-    // Never allow such a handle to recover a journal or checkpoint live frames.
-    if ((error as NodeJS.ErrnoException).code!=="SQLITE_CANTOPEN" || walSize ||
-        (await Bun.file(path).slice(0,20).bytes())[18]!==2 ||
-        await sidecarSize(path+"-journal") || await sidecarSize(path+"-wal") ||
-        await sidecarSize(path+"-shm")!==undefined) throw error;
-    return snapshot(path,true);
   }
 }
 
@@ -105,7 +85,7 @@ export async function readSqlite(tx: Tx, path: string, digests: TableDigest[], s
   const wal = path+"-wal", walSize = await sidecarSize(wal);
   const walBefore = walSize===undefined ? undefined : await hashFile(wal,sample);
   {
-    using source = await openSnapshot(path,walSize);
+    using source = snapshot(path);
     await readTables(source.db,tx,digests,sample,media,imported);
   }
   if (walBefore===undefined ? await sidecarSize(wal) : walBefore!==await hashFile(wal,sample))
@@ -147,7 +127,7 @@ async function readTables(db: Database, tx: Tx, digests: TableDigest[], sample: 
       for (const row of stmt.iterate(Number(count))) {
         if (chunk && row.byte_size!=null) {
           const key = pk.map(k => row[k]);
-          await media.add(tx,row.file,Number(row.byte_size),row.sha256,
+          row.sha256 = await media.add(tx,row.file,Number(row.byte_size),row.sha256,
             (offset,length) => chunk.get(offset+1,length,...key)!.fragment);
           delete row.bytes;
         } else if (row.bytes instanceof Uint8Array) {

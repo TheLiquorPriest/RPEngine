@@ -1,61 +1,247 @@
-// CORE §§5 and 13.1. No decimal currency conversions: both posted balances and
-// contractual amounts are already expressed in minor units.
-import { put, scope, type Doc, type Scope, type Tx } from "./staging";
+// CORE 9.1–9.3 and 13.1. Keep currency arithmetic integral. Stage the
+// immutable revisions before resolving references so input order is irrelevant.
+import { json } from "../cow/read";
+import { receipt, uuid, type Doc, type Scope, type Tx } from "./staging";
+import { entity, relation, unref } from "./spatial";
 
-const economy = /^(account|wallet|cash|cash_wallet|payment_card|authorized_user|authorized_user_card|card|credit_line|loan|note|flow|recurring_flow|holding|share|shares|trust|llc|llp|subsidiary|business|job|property|lease|invoice)$/i;
-const aliases: Record<string,string> = { space:"travel-tactics", gear:"gear-rules",
-  calendar:"calendar-culture",organizations:"orgs",org:"orgs",vehicle:"vehicles",sheet:"sheets" };
-
-export async function component(c: Scope, pack: string, componentId: string, entityId: string, data: Doc) {
-  const blueprint = Object.hasOwn(aliases,pack) ? aliases[pack] : pack;
-  const {tx} = c;
-  await tx`INSERT INTO pg_temp.rpe_blueprint_mount
-    (world_id,branch_id,blueprint_id,turn_seq,semver,granularity,updated_at)
-    VALUES(${c.world},${c.branch},${blueprint},${c.seq},'1.0.0','detailed',${c.created})
-    ON CONFLICT DO NOTHING`;
-  await put(tx,"blueprint_component",{...scope(c),blueprint_id:blueprint,component_id:componentId,
-    entity_id:entityId,semver:"1.0.0",data_jsonb:data});
-}
-
-function cents(value: unknown) {
+const names:Record<string,string>={
+  economy:"economy-core","gear-rules":"outfits-edc",banking:"economy-modern-banking",orgs:"collectives-governance",
+  organizations:"collectives-governance",collectives:"collectives-governance",gear:"outfits-edc",
+  outfits:"outfits-edc",space:"travel-tactics",travel:"travel-tactics",calendar:"calendar-culture",
+  "calendar-customs":"calendar-culture","vehicles-logistics":"vehicles","weather-forecasts":"weather",
+  "character-sheets":"sheets","daily-life":"castlife",sheet:"sheets",vehicle:"vehicles",
+};
+const types:Record<string,[string,string]>={
+  accounts:["economy","accounts"],account:["economy","accounts"],wallet:["economy","accounts"],cash:["economy","accounts"],cash_wallet:["economy","accounts"],
+  flow:["economy","recurring_flows"],recurring_flow:["economy","recurring_flows"],job:["banking","payroll_profiles"],
+  property:["economy","holdings"],holding:["economy","holdings"],share:["economy","holdings"],lease:["economy","holdings"],
+  payment_card:["banking","payment_cards"],card:["banking","payment_cards"],authorized_user:["banking","authorized_users"],
+  shares:["economy","holdings"],authorized_user_card:["banking","authorized_users"],
+  credit_line:["banking","credit_lines"],loan:["banking","credit_lines"],vehicle:["vehicles","fleet_records"],
+  membership:["orgs","offices"],office:["orgs","offices"],garment:["gear","garments"],outfit:["gear","garments"],
+  loadout:["gear","edc_loadouts"],item:["gear","edc_loadouts"],container:["gear","edc_loadouts"],sheet:["sheets","character_sheets"],
+  obligation:["castlife","obligations"],commitment:["castlife","obligations"],routine:["castlife","routines"],
+  route:["space","routes"],weather:["weather","region_weather"],calendar:["calendar","calendars"],
+};
+const organizations=/^(business|collective|org|organization|trust|company|llc|llp|subsidiary|family)$/i;
+const blueprint=(key:string)=>Object.hasOwn(names,key) ? names[key]:key;
+const text=(v:any)=>typeof v==="string" && v ? unref(v):undefined;
+function cents(value:unknown) {
   if (typeof value==="string" && /^-?\d+$/.test(value)) return BigInt(value);
-  if (!Number.isSafeInteger(value)) throw new Error("Non-integral or unsafe economy amount");
+  if (!Number.isSafeInteger(value)) throw Error("Non-integral or unsafe economy amount");
   return BigInt(value as number);
 }
-const moneyField = /^(opening|limit|min_floor|payment|overdraft_limit|autopay_cents|daily_purchase_limit|daily_atm_limit|amount_cents|amount_min|amount_max|rate|tips_per_hour|value|purchase_price|insurance|cents|paid|late_fee|cost|balance|principal|.*[cC]ents)$/;
-function checkAmounts(value: Doc) {
-  for (const [key,v] of Object.entries(value)) {
-    if (v != null && typeof v==="object") checkAmounts(v);
-    else if (v!=null && moneyField.test(key) && (typeof v==="number" || /^-?\d+(\.\d+)?$/.test(v))) cents(v);
-  }
+const exact=(n:bigint|string)=>Number.isSafeInteger(Number(n)) ? Number(n):String(n);
+
+export async function preparePacks(tx:Tx,catalog?:string) {
+  await tx`create temp table v4_catalog(id text primary key,bundle jsonb) on commit drop`;
+  if (catalog) await tx`insert into v4_catalog select value->>'id',value from jsonb_array_elements(${catalog}::text::jsonb)`;
+  await tx`create temp table v4_money(branch text,reality text,id text,currency text,scale int,amount numeric,posted boolean default false,
+    primary key(branch,reality,id)) on commit drop`;
+  await tx`create temp table v4_redirect(branch text,reality text,id text,target text,primary key(branch,reality,id)) on commit drop`;
+  await tx`create temp table v4_collective(branch text,reality text,label text,id text,primary key(branch,reality,label)) on commit drop`;
 }
 
-export async function packEntity(c: Scope, id: string, d: Doc, posted?: number | string) {
-  const kind = d.kind==="organization" ? "collective" : d.kind ?? "account", f = d.fields ?? d;
-  if (economy.test(kind) || posted != null || d.pack==="economy") {
-    checkAmounts(f);
-    const raw = posted ?? f.balanceCents ?? f.balance_cents ?? f.balance ?? f.cents ?? f.amount_cents ?? f.opening ?? f.principal;
-    const amount = raw == null ? undefined : cents(raw);
-    const value = amount == null ? undefined : typeof raw==="string" ? amount.toString() : Number(amount);
-    await c.tx`INSERT INTO v4_money(branch,reality,kind,id,amount)
-      VALUES(${c.branch},${c.reality},${kind},${id},${amount?.toString() ?? null}::numeric)`;
-    await component(c,"economy",kind,id,{...d,balanceCents:value});
-  } else if (d.pack || Object.hasOwn(aliases,kind) || kind==="collective") {
-    await component(c,d.pack ?? (kind==="collective" ? "orgs" : kind),kind,id,d);
+export async function mount(c:Scope,pack:string) {
+  const {tx}=c,id=blueprint(pack);
+  await tx`insert into pg_temp.rpe_blueprint_mount
+    (world_id,branch_id,blueprint_id,state_seq,literary_turn_seq,semver,granularity,bundle_jsonb,updated_at)
+    select ${c.world},${c.branch},p.id,${c.seq},${c.turn ?? c.seq},coalesce(bundle->>'semver','2.0.0'),
+      coalesce(bundle->>'defaultGranularity','detailed'),bundle,${c.created}
+    from unnest(${id.startsWith("economy-") ? ["economy-core","economy-modern-banking"]:[id]}::text[]) p(id)
+    left join v4_catalog using(id) on conflict do nothing`;
+}
+
+export async function record(c:Scope,pack:string,table:string,id:string,data:Doc,deleted=false) {
+  const {tx}=c,bp=blueprint(pack),rev=uuid(c.world,c.branch,c.reality,bp,table,id,c.seq);
+  await mount(c,bp);
+  await tx`insert into pg_temp.rpe_blueprint_record_rev(rev_id,world_id,branch_id,reality_id,blueprint_id,table_id,
+      record_id,state_seq,literary_turn_seq,data_jsonb,deleted)
+    values(${rev},${c.world},${c.branch},${c.reality},${bp},${table},${id},${c.seq},${c.turn ?? c.seq},${json(tx,data)},${deleted})
+    on conflict(rev_id) do update set data_jsonb=excluded.data_jsonb,deleted=excluded.deleted`;
+}
+
+export async function component(c:Scope,pack:string,kind:string,id:string,data:Doc,posted?:number|string|Doc,replay=false) {
+  if (kind==="pack") {
+    await mount(c,pack);
+    for (const [key,group] of Object.entries(data ?? {})) {
+      const one=key.replace(/ies$/,"y").replace(/sses$/,"ss").replace(/([^s])s$/,"$1");
+      if (!Object.hasOwn(types,one) && !organizations.test(one) && one!=="org") continue;
+      for (const [k,v] of Object.entries(group ?? {}) as [string,any][]) {
+        const item=typeof v==="object" && v ? v : {balance:v};
+        await component(c,pack,one,String(item.id ?? k),item,undefined,replay);
+      }
+    }
+    return;
   }
+  const {tx}=c;
+  const f={...data,...data.fields,...(typeof posted==="object" && posted)};
+  if (!replay) {
+    const key=JSON.stringify([pack,kind,id]);
+    const rid=uuid(c.world,c.branch,c.reality,c.seq,"v4.pack",key);
+    if (!(await tx`select from pg_temp.rpe_kernel_receipt where receipt_id=${rid} limit 1`).length)
+      await receipt(c,"v4.pack",key,{pack,kind,id,data,posted},[],"v4",0,rid);
+  }
+  const label=String(f.label ?? f.name ?? f.canonicalName ?? id);
+  const owner=text(f.ownerEntityId ?? f.owner ?? f.owner_id ?? f.holder ?? f.whoseOf?.legalEntityId);
+  const currency=String(f.currency ?? f.currency_id ?? "USD"),minorUnits=Number(f.minorUnits ?? f.minorUnitsScale ?? f.minor_units ?? 2);
+  const [root,table]=organizations.test(kind) ? ["orgs","charters"] :
+    Object.hasOwn(types,kind) ? types[kind] : [pack,kind];
+  if (kind==="account" && !replay && posted==null && f.balanceMinor==null && f.balanceCents==null &&
+    f.balance_cents==null && f.balance==null && f.opening==null && f.cents==null && f.amount_cents==null &&
+    f.principal==null && (await tx`select from v4_money where branch=${c.branch} and reality=${c.reality} and id=${id} limit 1`).length) return;
+  const status=f.status ?? "active",common={label,status,statusLabel:String(status),ownerEntityId:owner};
+  let value:Doc={...f,...common};
+  if (table==="accounts") {
+    const [prior]=!replay && posted==null ? await tx`select amount from v4_money
+      where branch=${c.branch} and reality=${c.reality} and id=${id} and posted limit 1`:[];
+    const raw=(typeof posted!=="object" ? posted:undefined) ?? prior?.amount ?? data.balanceCents ?? f.balanceMinor ?? f.balanceCents ?? f.balance_cents ??
+      f.balance ?? f.cents ?? f.amount_cents ?? f.opening ?? f.principal ?? 0;
+    const amount=cents(raw);
+    if (!Number.isInteger(minorUnits) || minorUnits<0 || minorUnits>100) throw Error("Invalid currency scale");
+    const digits=String(amount<0n ? -amount:amount).padStart(minorUnits+1,"0");
+    const formatted=minorUnits ? digits.slice(0,-minorUnits)+"."+digits.slice(-minorUnits) : digits;
+    const accountKind=f.accountKind ?? f.account_type ?? f.type ?? f.kind;
+    value={...common,accountId:id,currency,minorUnits,amountMode:"exact",ownerEntityId:owner ?? null,
+      kind:["checking","savings","vault","receivable","payable","trust_escrow","clearing","fx_clearing"].includes(accountKind) ? accountKind:"cash_wallet",
+      balanceMinor:exact(amount),worthMinor:exact(amount),availableMinor:exact(amount>0n ? amount:0n),
+      balanceLabel:(amount<0n ? "−":"")+formatted+" "+currency,positionTags:["Customer account","Asset"],tags:f.tags ?? []};
+    for (const k of ["collectiveEntityId","presumedHolderEntityId","heldInTrustForEntityId","bearerItemEntityId","accessGrants",
+      "holdsMinor","signatoryThreshold","rollingDailyCapMinorUnits","trustRevealed","successionRequired"]) if (f[k]!=null) value[k]=f[k];
+    if (!replay) await tx`insert into v4_money values(${c.branch},${c.reality},${id},${currency},${minorUnits},${String(amount)},${posted!=null})
+      on conflict(branch,reality,id) do update set amount=excluded.amount,currency=excluded.currency,scale=excluded.scale,posted=v4_money.posted or excluded.posted`;
+  } else if (table==="charters") {
+    const [match]=await tx`select target from v4_redirect where branch=${c.branch} and reality=${c.reality} and id=${id} limit 1`;
+    if (!match && !(await tx`select from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+      and entity_id=${id} limit 1`).length) await entity(c,id,{...data,name:label,kind});
+    const [alias]=await tx`select target from v4_redirect where branch=${c.branch} and reality=${c.reality} and id=${id} limit 1`;
+    id=alias?.target ?? id;
+    value={charterId:id,collectiveEntityId:id,label,orgKind:kind==="family" ? "household" : kind==="business" ? "business" :
+      kind==="trust" ? "trust":"organization",quorumBps:f.quorumBps ?? 5000,passThresholdBps:f.passThresholdBps ?? 5001,
+      signatoryThreshold:f.signatoryThreshold ?? 1,voteBasis:f.voteBasis ?? "members",status};
+    for (const [k,m] of Object.entries(f.memberships ?? f.members ?? {}) as [string,any][]) {
+      const actor=text(m?.actorEntityId ?? m?.entityId ?? m?.member ?? (typeof m==="string" ? m:k));
+      if (actor) await component(c,"orgs","membership",id+":"+actor,{...m,actorEntityId:actor,collectiveEntityId:id});
+    }
+  } else if (table==="offices") {
+    const actor=text(f.actorEntityId ?? f.member ?? f.person ?? f.actor),org=text(f.collectiveEntityId ?? f.org ?? f.organization);
+    const authorityGrants=f.authorityGrants ?? f.grants ?? [];
+    value={...value,officeId:id,holderEntityId:actor,collectiveEntityId:org,authorityGrants,
+      title:f.title ?? f.role ?? label,holderLabel:f.holderLabel ?? actor ?? label,
+      status:f.status==="suspended" ? "suspended":actor ? "filled":"vacant"};
+    if (actor && org) await relation(c,"office:"+id,actor,org,"holds_office_in",value);
+  } else if (table==="recurring_flows") {
+    value={...value,flowId:id,payerEntityId:text(f.payerEntityId ?? f.payer ?? f.from),payeeEntityId:text(f.payeeEntityId ?? f.payee ?? f.to),
+      sourceAccountId:text(f.sourceAccountId ?? f.source_account ?? f.from_account),destAccountId:text(f.destAccountId ?? f.dest_account ?? f.to_account),
+      currency,minorUnits,amountMinor:f.amountMinor ?? f.amount_cents ?? f.amount,scheduleId:f.scheduleId ?? f.schedule ?? id,
+      paidMinor:f.paidMinor ?? f.paid ?? 0,arrearsMinor:f.arrearsMinor ?? 0};
+  } else if (table==="holdings") {
+    const worth=f.valuationMinor ?? f.value ?? f.purchase_price ?? 0;
+    value={...value,holdingId:id,holderEntityId:text(f.holderEntityId) ?? owner,assetEntityId:text(f.assetEntityId ?? f.asset) ??
+      (kind==="property" ? id:undefined),assetLabel:label,holdingKind:f.holdingKind ?? (kind==="property" ? "property":"equity"),
+      currency,minorUnits,valuationMinor:worth,worthMinor:worth,positionTags:f.positionTags ?? []};
+  } else if (table==="payment_cards") value={...value,cardId:id,accountId:text(f.accountId ?? f.account),
+    holderEntityId:text(f.holderEntityId ?? f.cardholder) ?? owner,network:f.network ?? f.issuer,
+    last4:f.last4 ?? f.last_four ?? f.number?.slice(-4),dailySpendLimitMinorUnits:f.daily_purchase_limit,
+    dailyAtmLimitMinorUnits:f.daily_atm_limit};
+  else if (table==="authorized_users") value={...value,authId:id,cardId:text(f.cardId ?? f.card),
+    actorEntityId:text(f.actorEntityId ?? f.actor) ?? owner,spentMinor:f.spentMinor ?? f.spent ?? 0};
+  else if (table==="fleet_records") value={...value,vehicleEntityId:id,vehicleRecordId:id,
+    placeId:text(f.placeId ?? f.place),vehicleClass:f.vehicleClass ?? f.type ?? label,propulsion:f.propulsion ?? f.engine,
+    fuelPct:f.fuelPct ?? f.fuel_pct,conditionPct:f.conditionPct ?? f.condition_pct,
+    passengerSeatCount:f.passengerSeatCount ?? f.seats,cargoCapacityKg:f.cargoCapacityKg ?? f.cargo_kg,
+    placeLabel:f.placeLabel ?? f.place ?? f.placeId,status:f.status ?? "parked",seized:!!f.seized};
+  else if (table==="payroll_profiles") {
+    const basis=f.payBasis ?? f.pay_basis ?? f.cadence ?? f.schedule;
+    value={...value,profileId:id,employeeEntityId:text(f.employeeEntityId ?? f.employee) ?? owner,
+      employerEntityId:text(f.employerEntityId ?? f.employer ?? f.business),payBasis:basis,basisLabel:basis,
+      withholdingBps:f.withholdingBps ?? f.withholding_bps,employerMatchBps:f.employerMatchBps ?? f.match_bps,
+      tipsPerHourMinorUnits:f.tipsPerHourMinorUnits ?? f.tips_per_hour};
+  }
+  else if (table==="credit_lines") value={...value,lineId:id,accountId:text(f.accountId ?? f.account)};
+  else if (table==="edc_loadouts") {
+    const items=f.itemEntityIds ?? f.items ?? [id];
+    value={...value,loadoutId:id,title:f.title ?? label,itemEntityIds:items,maxCarryGrams:f.maxCarryGrams ?? f.capacity_g,
+      currentCarryGrams:f.currentCarryGrams ?? f.weight_g,isActive:!!(f.isActive ?? f.equipped),
+      selection:f.selection ?? label,itemLabel:f.itemLabel ?? label};
+  }
+  else if (table==="garments") value={...value,garmentId:id,itemEntityId:id};
+  await record(c,root,table,id,value);
+}
+
+export async function packEntity(c:Scope,id:string,d:Doc,posted?:number|string) {
+  const kind=posted!=null ? "account":d.kind ?? "account";
+  if (Object.hasOwn(types,kind) || organizations.test(kind) || d.pack)
+    await component(c,d.pack ?? kind,kind,id,d,posted);
 }
 
 export async function checkMoney(tx: Tx) {
-  const [row] = await tx`WITH target AS (
-      SELECT branch_id AS branch,reality_id AS reality,component_id AS kind,entity_id AS id,
-        (data_jsonb->>'balanceCents')::numeric AS amount FROM rpe_v5.rpe_blueprint_component
-        WHERE blueprint_id='economy' AND component_id<>'pack'
-    ) SELECT count(*) FILTER (WHERE a.kind IN ('account','wallet','cash','cash_wallet'))::int AS accounts,
-      coalesce(sum(a.amount),0)::text AS source,coalesce(sum(b.amount),0)::text AS target,
-      count(*) FILTER(WHERE a.id IS NULL OR b.id IS NULL OR a.amount IS DISTINCT FROM b.amount)::int AS drift
-      FROM v4_money a FULL JOIN target b USING(branch,reality,kind,id)`;
-  const delta = BigInt(row.target)-BigInt(row.source);
-  if (row.drift || delta!==0n) throw new Error("Economy cent checksum mismatch");
-  const exact = (s: string) => Number.isSafeInteger(Number(s)) ? Number(s) : s;
-  return {economyAccounts:Number(row.accounts),totalCentsSource:exact(row.source),totalCentsTarget:exact(row.target),centDrift:0};
+  const [row]=await tx`with target as (
+    select distinct on (branch_id,reality_id,record_id) branch_id branch,reality_id reality,record_id id,
+      data_jsonb->>'currency' currency,(data_jsonb->>'minorUnits')::int scale,(data_jsonb->>'balanceMinor')::numeric amount
+    from pg_temp.rpe_blueprint_record_rev where blueprint_id='economy-core' and table_id='accounts' and not deleted
+    order by branch_id,reality_id,record_id,state_seq desc)
+    select count(*)::int n,coalesce(sum(a.amount),0)::text source,coalesce(sum(b.amount),0)::text target,
+      count(*) filter(where a.amount is distinct from b.amount)::int drift
+    from v4_money a full join target b using(branch,reality,id,currency,scale)`;
+  if (row.drift || row.source!==row.target) throw Error("Economy cent checksum mismatch");
+  return {economyAccounts:row.n,totalCentsSource:exact(row.source),totalCentsTarget:exact(row.target),centDrift:0};
+}
+
+export async function projectRecords(tx:Tx,sample:()=>void) {
+  // Project the shipped table index and reference declarations received on
+  // the startup IPC payload, without importing Blueprint runtime into kernel.
+  let last="00000000-0000-0000-0000-000000000000";
+  const catalog=new Map<string,Doc>();
+  for (const r of await tx`select id,bundle->'tables' as specs from v4_catalog limit 100`)
+    for (const table of r.specs) catalog.set(r.id+":"+table.tableId,table);
+  for (;;) {
+    const [r]=await tx`select * from pg_temp.rpe_blueprint_record_rev where rev_id>${last} order by rev_id limit 1`;
+    if (!r) break;
+    last=r.rev_id;
+    const d=r.data_jsonb, spec=catalog.get(r.blueprint_id+":"+r.table_id);
+    if (spec?.schema?.additionalProperties===false) {
+      // Keep v4-only fields in the lossless receipt, outside the closed v2 document.
+      for (const key of Object.keys(d)) if (!Object.hasOwn(spec.schema.properties,key)) delete d[key];
+    }
+    const m=spec?.indexMap ?? {ownerEntityId:"ownerEntityId",sortText:"label",sortNum:"balanceMinor",statusKey:"status"};
+    const get=(path?:string)=>path ? path.split(".").reduce((v,k)=>v?.[k],d):undefined;
+    const refs:Doc[]=[];
+    for (const ref of spec?.refs ?? Object.keys(d).filter(k=>k.endsWith("EntityId")).map(field=>({field,targetKind:"entity",onDelete:"restrict"}))) {
+      let toId=get(ref.field);
+      if (typeof toId!=="string" || !toId) continue;
+      const kernel=ref.targetKind==="entity",bp=ref.targetBlueprintId ?? r.blueprint_id;
+      const [alias]=await tx`select target from v4_redirect where branch=${r.branch_id} and reality=${r.reality_id} and id=${toId} limit 1`;
+      if (kernel && alias) {
+        toId=alias.target;
+        const path=ref.field.split("."),key=path.pop();
+        path.reduce((v:Doc,k:string)=>v[k],d)[key]=toId;
+      }
+      const found=kernel ? await tx`select from pg_temp.rpe_kernel_head_ptr where branch_id=${r.branch_id}
+        and reality_id=${r.reality_id} and entity_id=${toId} and not deleted limit 1` :
+        await tx`select from pg_temp.rpe_blueprint_record_rev where branch_id=${r.branch_id} and reality_id=${r.reality_id}
+          and blueprint_id=${bp} and table_id=${ref.targetTableId} and record_id=${toId} and not deleted limit 1`;
+      if (found.length) refs.push({fieldName:ref.field,toNs:kernel ? "kernel_entity":bp+":"+ref.targetTableId,toId,onDelete:ref.onDelete});
+    }
+    const parts=[spec?.uniqueBy ?? []].flat().map(get);
+    const unique=!parts.length || parts.some(v=>v==null) ? null : parts.length===1 && typeof parts[0]==="string" ? parts[0]:JSON.stringify(parts);
+    const number=(v:any)=>Number.isSafeInteger(Number(v)) && v!=null ? v:null;
+    const tags=[...new Set([get(m.tags),get(spec?.omnibarIndex?.tags)].flat().filter(v=>typeof v==="string"))];
+    await tx`update pg_temp.rpe_blueprint_record_rev set data_jsonb=${json(tx,d)},refs_jsonb=${json(tx,refs)},
+      owner_entity_id=${get(m.ownerEntityId) ?? null},target_entity_id=${get(m.targetEntityId) ?? null},
+      parent_record_id=${get(m.parentRecordId) ?? null},place_id=${get(m.placeId) ?? null},status_key=${get(m.statusKey) ?? null},
+      text_a=${get(m.sortText ?? m.textA) ?? get(spec?.omnibarIndex?.label) ?? null},unique_key=${unique},
+      num_a=${number(get(m.sortNum ?? m.numA))},num_b=${number(get(m.numB))},tags=${tags}::text[] where rev_id=${last}`;
+    sample();
+  }
+  await tx`insert into pg_temp.rpe_blueprint_head_ptr
+    select distinct on (branch_id,reality_id,blueprint_id,table_id,record_id)
+      world_id,branch_id,reality_id,blueprint_id,table_id,record_id,rev_id,state_seq,deleted,
+      owner_entity_id,target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key
+    from pg_temp.rpe_blueprint_record_rev order by branch_id,reality_id,blueprint_id,table_id,record_id,state_seq desc`;
+  await tx`insert into pg_temp.rpe_blueprint_ref_edge
+    select h.world_id,h.branch_id,h.reality_id,h.blueprint_id,h.table_id,h.record_id,
+      e->>'fieldName',e->>'toNs',e->>'toId',e->>'onDelete',h.rev_id,h.state_seq,false
+    from pg_temp.rpe_blueprint_head_ptr h join pg_temp.rpe_blueprint_record_rev v using(rev_id)
+    cross join lateral jsonb_array_elements(v.refs_jsonb) e where not h.deleted`;
 }

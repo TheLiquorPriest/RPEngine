@@ -1,7 +1,7 @@
 // CORE §§5 and 13.1. Fold each projected item in version order. Preserve the full
 // source under the actor's private desk, including overflow and superseded notes.
-import { kernelValidators } from "../types";
-import { parse, put, receipt, rows, uuid, type Scope, type Doc } from "./staging";
+import { entity } from "./spatial";
+import { parse, put, scope, receipt, rows, uuid, type Scope, type Doc } from "./staging";
 
 const list = (v: any) => v == null ? [] : Array.isArray(v) ? v : [v];
 const text = (v: any): string => typeof v==="string" ? v :
@@ -34,20 +34,71 @@ const slotKinds: Record<string,string> = {
   material_pressure:"material_pressure",active_plan:"active_plan",acute_fear:"acute_fear",unspoken_subtext:"unspoken_subtext",
 };
 
+export async function episode(c:Scope,id:string,k:string,v:Doc,source:string[] = []) {
+  let turn=v.literary_turn_seq ?? v.turn_seq ?? v.turnSeq ?? v.occurredTurnSeq ?? v.turn;
+  let clock=v.occurred_clock_ms ?? v.occurredClockMs ?? v.world_clock_ms ?? v.worldClockMs ?? v.at_ms ?? v.clock;
+  if (turn!=null && !Number.isSafeInteger(Number(turn))) {
+    const [r]=await c.tx`select d from v4_input where t='turn' and d->>'id'=${turn} limit 1`;
+    turn=r?.d.turn_seq ?? r?.d.seq ?? (r?.d.depth!=null ? Number(r.d.depth)+1:null);
+    clock ??=r?.d.world_clock_ms;
+  }
+  if (clock!=null && !Number.isFinite(+clock)) clock=Date.parse(clock);
+  if (clock==null && turn!=null) {
+    const [beat]=await c.tx`select world_clock_ms from pg_temp.rpe_chronicle_beat where branch_id=${c.branch}
+      and reality_id=${c.reality} and turn_seq=${turn} order by beat_index desc limit 1`;
+    clock=beat?.world_clock_ms;
+  }
+  await put(c.tx,"cast_episode",{...scope(c),actor_id:id,episode_id:v.memory_id ?? uuid(c.branch,id,k),
+    literary_turn_seq:turn ?? null,world_clock_ms:Number.isFinite(Number(clock)) ? Number(clock):0,
+    undated:clock==null || !Number.isFinite(+clock),mode:"ingested",summary_md:v.subjective_text ?? text(v),
+    agenda_lens:v.agendaLens ?? v.provenance?.agendaLens ?? id,emotional_charge:v.emotional_charge ?? 0.5,
+    retention:v.retention ?? "standard",sensory_fidelity:"settled",source_receipt_ids:v.source_receipt_ids ?? source,
+    entity_refs:list(v.entity_refs ?? v.entityRefs ?? v.who ?? v.about).filter(s=>typeof s==="string"),place_id:v.place_id ?? v.placeId ?? v.place});
+}
+export async function seat(c:Scope,id:string,name:string,payload:Doc,slots:Doc[],config:Doc) {
+  const {tx}=c;
+  const [person]=await tx`select kind,canonical_name from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch}
+    and reality_id=${c.reality} and entity_id=${id} limit 1`;
+  if (!person) await entity(c,id,{kind:"person",name});
+  else if (person.kind!=="person") throw Error("Cast identity conflicts with a non-person");
+  if (name===id && person) name=person.canonical_name;
+  const graph:Doc=Object.create(null);
+  for (const [target,r] of Object.entries(payload.standingGraph ?? {}) as [string,Doc][]) {
+    const summary=text(r);
+    graph[target]={targetEntityId:target,trust:clamp(r.trust),affection:clamp(r.affection),leverage:String(r.leverage ?? ""),
+      summary,updatedAtStateSeq:r.updatedAtStateSeq ?? r.updatedAtTurnSeq ?? c.seq};
+    const [subject]=await tx`select kind from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch}
+      and reality_id=${c.reality} and entity_id=${target} limit 1`;
+    await put(tx,"cast_belief",{...scope(c),actor_id:id,belief_rev_id:uuid(c.branch,id,target,c.seq,"standing"),
+      subject_kind:["place","item","collective"].includes(subject?.kind) ? subject.kind:"person",subject_id:target,
+      claim_facet:"standing",stance:"certain",claim_md:summary,confidence_bps:10000,epistemic_mode:"authored_stance"});
+  }
+  const tier=config.casting_tier ?? config.seat_tier ?? config.seatTier;
+  const mode=config.understudy_mode ?? config.understudyMode;
+  await put(tx,"cast_seat_config",{world_id:c.world,branch_id:c.branch,state_seq:c.seq,actor_id:id,
+    seat_tier:["ensemble_member","extra","parked"].includes(tier) ? tier:"principal",
+    ensemble_group_id:config.ensemble_group_id,cast_line_trusted:config.cast_line_trusted,
+    understudy_mode:["mind","spirit","free"].includes(mode) ? mode:"off",working_slots:slots,
+    speaker_color_oklch:config.speaker_color,competence_envelope:config.competenceEnvelope ??
+      {entityId:id,backgroundLensIds:[],domains:{},hardLimitations:[],authorityGrants:[]},
+    geological_self:{actorId:id,voiceFingerprint:name,coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],
+      originLensIds:[],pendingGrowthProposals:[],...payload,standingGraph:graph}});
+}
+
 async function actor(c: Scope, id: string, name: string, doc: Doc) {
-  const {tx} = c, key = {branch_id:c.branch,actor_id:id};
+  const {tx} = c, key = {world_id:c.world,branch_id:c.branch,actor_id:id,state_seq:c.seq};
   const source = await receipt(c,"v4.cast",id,{actorId:id,syntheticOrigin:"migrated_v4"},[id]);
   const desk = async (path: string, content: string) => {
-    await put(tx,"cast_private_desk",{...key,doc_path:path,content_md:content,updated_at_turn_seq:c.seq});
+    await put(tx,"cast_private_desk",{...key,doc_path:path,content_md:content});
   };
   await desk("migration/v4.json",JSON.stringify(doc));
-  let voice = "", slots = 0, sensory = 0;
+  let voice = "", sensory = 0;
+  const slots:Doc[]=[];
   const convictions: string[] = [], scars: string[] = [], reflexes: string[] = [], graph: Doc = Object.create(null);
   async function slot(kind: string, value: Doc) {
-    if (slots>=12 || value.filed || !text(value).trim()) return;
-    slots++;
-    await put(tx,"cast_tier1_slot",{...key,world_id:c.world,slot_id:"v4-"+slots,slot_index:slots,
-      kind,text_vernacular:text(value),updated_at_turn_seq:c.seq});
+    if (slots.length>=12 || value.filed || !text(value).trim()) return;
+    const index=slots.length+1;
+    slots.push({slotId:"v4-"+index,slotIndex:index,kind,text:text(value),updatedAtTurnSeq:c.turn ?? c.seq});
   }
   for (const item of surfaces(doc)) {
     const {part,value:v,key:k} = item;
@@ -63,8 +114,8 @@ async function actor(c: Scope, id: string, name: string, doc: Doc) {
       if (v.voice) voice = text(v.voice);
     } else if (["voice","inner_voice","lines"].includes(part)) {
       voice = [voice,v.voiceFingerprint ?? text(v)].filter(Boolean).join("\n");
-    } else if (part==="relationship") {
-      const target = v.targetEntityId ?? v.target ?? v.with ?? v.who ?? v.to ?? (item.key.startsWith("relationship:") ? undefined : item.key);
+    } else if (part==="relationship" || part==="standingGraph") {
+      const target = v.targetEntityId ?? v.target ?? v.with ?? v.who ?? v.to ?? (/^(?:relationships?|standingGraph):/.test(item.key) ? undefined : item.key);
       const entries = target ? [[target,v]] : Object.entries(v).filter(([,r]) => r && typeof r==="object");
       for (const [targetId,r] of entries) {
         graph[targetId] = {targetEntityId:targetId,trust:clamp(r.trust),affection:clamp(r.affection ?? r.warmth),
@@ -75,32 +126,21 @@ async function actor(c: Scope, id: string, name: string, doc: Doc) {
       else for (const [path,body] of Object.entries(v)) await desk(path,text(body));
     } else if (part==="perception") {
       await put(tx,"cast_sensory_inbox",{...key,sensory_id:uuid(c.branch,id,k),reality_id:c.reality,
-        turn_seq:c.seq,beat_index:sensory++,source_receipt_id:source,clarity:v.clarity ?? "clear",
+        literary_turn_seq:c.turn ?? c.seq,beat_index:sensory++,source_receipt_id:await receipt(c,"v4.perception",id+":"+k,{actorId:id},[id]),clarity:v.clarity ?? "clear",
         perceived_text:text(v),encoding_state:"consolidated"});
     } else if (["memory","knowledge","history","dream"].includes(part)) {
       const charge = Math.max(0,clamp(v.emotionalCharge ?? v.charge ?? v.weight ?? 0.5));
       const flag = (s: string) => v[s] || v.retention===s || list(v.flags).includes(s);
       const retention = flag("secret") ? "secret" : flag("oath") ? "oath" :
         flag("scar") || charge>=0.65 ? "scar" : "ephemeral";
-      if (retention==="scar") scars.push(text(v));
-      const heard = part==="knowledge" || !!v.from;
-      const provenance = {sourceReceiptIds:[source],syntheticOrigin:"migrated_v4",
-        agendaLens:v.agendaLens ?? id,epistemicChain:v.epistemicChain ?? {mode:heard ? "heard":"firsthand",hops:heard ? 1:0},
-        fidelityState:v.fidelityState ?? "settled",confidence:v.confidence ?? (heard ? "suspects":"certain")};
-      if (!kernelValidators.cognitiveProvenance.check(provenance)) throw new Error("Invalid migrated provenance");
-      await put(tx,"cast_tier2_memory",{...key,memory_id:uuid(c.branch,id,part,k),world_id:c.world,
-        turn_seq:c.seq,world_clock_ms:c.clock,subjective_text:text(v),emotional_charge:charge,retention,
-        source_receipt_ids:[source],provenance,entity_refs:list(v.entityRefs ?? v.who ?? v.about).filter(s => typeof s==="string"),
-        place_id:v.placeId ?? v.place});
+      if (retention==="scar" && v.scar===true) scars.push(text(v));
+      await episode(c,id,part+":"+k,{...v,emotional_charge:charge,retention},[source]);
     }
     c.sample();
   }
   const payload = {voiceFingerprint:voice || name,coreConvictions:convictions,scarsAndTraumas:scars,
     instinctiveReflexes:reflexes,originLensIds:[],standingGraph:graph};
-  if (!kernelValidators.tier3GeologicalSelf.check({...payload,actorId:id,pendingGrowthProposals:[]})) {
-    throw new Error("Invalid geological self");
-  }
-  await put(tx,"cast_tier3_self",{...key,seat_tier:"principal",payload_jsonb:payload,updated_at_turn_seq:c.seq});
+  await seat(c,id,name,payload,slots,{...doc,...doc.casting});
 }
 
 export async function cast(c: Scope) {
@@ -108,18 +148,19 @@ export async function cast(c: Scope) {
   const projection = tx`t='store_proj_cast' AND b=${c.sourceBranch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
   let last = "";
   for (;;) {
-    const ids = await tx`SELECT DISTINCT coalesce(d->>'character_id',d->>'actor_id',d->>'id') AS actor
-      FROM v4_input WHERE ((${projection}) OR (b=${c.sourceBranch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')))
-      AND coalesce(d->>'character_id',d->>'actor_id',d->>'id')>${last} ORDER BY actor LIMIT 250`;
+    const ids = await tx`SELECT DISTINCT coalesce(d->>'character_id',d->>'actor_id',d->>'character',d->>'id') AS actor
+      FROM v4_input WHERE ((${projection}) OR (b=${c.sourceBranch} AND (t='character' OR (t LIKE 'cast!_%' ESCAPE '!' AND t<>'cast_binding'))))
+      AND coalesce(d->>'character_id',d->>'actor_id',d->>'character',d->>'id')>${last} ORDER BY actor LIMIT 250`;
     if (!ids.length) return;
     for (const {actor:id} of ids) {
       last = id;
       const doc: Doc = Object.create(null);
       let name = id;
-      for await (const {d,t} of rows(tx,tx`b=${c.sourceBranch} AND (t='character' OR t LIKE 'cast!_%' ESCAPE '!')
-        AND coalesce(d->>'character_id',d->>'actor_id',d->>'id')=${id}`,c.sample)) {
+      for await (const {d,t} of rows(tx,tx`b=${c.sourceBranch} AND (t='character' OR (t LIKE 'cast!_%' ESCAPE '!' AND t<>'cast_binding'))
+        AND coalesce(d->>'character_id',d->>'actor_id',d->>'character',d->>'id')=${id}`,c.sample)) {
         name = d.name ?? name;
-        if (t!=="character") {
+        if (t==="character") Object.assign(doc,d,parse(d.doc_json ?? {}));
+        else {
           const part = t.slice(5), value = parse(d.doc_json ?? d.data_json ?? d);
           if (part==="projection") Object.assign(doc,value);
           else (doc[part] ??= []).push(value);
@@ -135,7 +176,7 @@ export async function cast(c: Scope) {
         AND rid=(SELECT rid FROM v4_input WHERE ${projection} AND d->>'character_id'=${id}
           ORDER BY (rid=${c.reality}) DESC,rid LIMIT 1)`,c.sample)) {
         name = d.name ?? name;
-        Object.assign(doc,parse(d.doc_json));
+        Object.assign(doc,d,parse(d.doc_json));
       }
       for await (const {d} of rows(tx,tx`t='note_version' AND b=${c.sourceBranch} AND d->>'agent'=${id}
         AND coalesce(d->>'dropped','0')='0' AND NOT EXISTS (SELECT 1 FROM v4_input x WHERE x.t='note_version'
@@ -146,7 +187,9 @@ export async function cast(c: Scope) {
       for await (const {d} of rows(tx,tx`t='cast_binding' AND d->>'character'=${id}`,c.sample)) {
         (doc.bindings ??= []).push({kind:d.kind,ref:d.ref,defines:d.defines});
       }
-      await actor(c,id,name,doc);
+      if (name==="Narrator" && (doc.scenario || doc.dummy || doc.is_narrator)) {
+        await receipt(c,"v4.scenario",id,{card:doc});
+      } else await actor(c,id,name,doc);
     }
   }
 }

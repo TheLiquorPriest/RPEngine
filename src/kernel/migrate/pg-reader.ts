@@ -3,7 +3,7 @@
 import { budget, ident, recognized, startInput, type TableDigest, type Tx } from "./staging";
 import type { MigrationMedia } from "./media";
 
-export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[], sample: () => void, media: MigrationMedia) {
+export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[], sample: () => void, media: MigrationMedia, optional=false) {
   if (schema === "rpe_v5" || schema.startsWith("pg_")) throw new Error("Invalid v4 schema");
   let last = "", found = 0;
   for (;;) {
@@ -17,13 +17,16 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       const table = ident(schema)+"."+ident(t);
       const columns = await tx`SELECT a.attname,quote_ident(a.attname) AS col,k.ord,
           a.atttypid IN ('text'::regtype,'varchar'::regtype,'bytea'::regtype) AS has_length
-        FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid
+        FROM pg_attribute a LEFT JOIN pg_index i ON a.attrelid=i.indrelid AND i.indisprimary
         LEFT JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(att,ord) ON k.att=a.attnum AND k.ord<=i.indnkeyatts
-        WHERE i.indrelid=${table}::regclass AND i.indisprimary AND a.attnum>0 AND NOT a.attisdropped
+        WHERE a.attrelid=${table}::regclass AND a.attnum>0 AND NOT a.attisdropped
         ORDER BY k.ord,a.attnum LIMIT 250`;
       const pk = columns.filter(k => k.ord!=null);
-      if (!pk.length) throw new Error("Missing v4 primary key on "+t);
+      // Some v4 projections have no PK. CTIDs remain fixed for this
+      // repeatable-read snapshot, including during a concurrent update.
+      if (!pk.length) pk.push({attname:"ctid",col:"ctid",ord:1});
       const cols = pk.map(k => k.col).join(",");
+      const expected=columns.some(c=>c.attname==="sha256") ? "coalesce(s.sha256,encode(sha256(s.bytes),'hex'))" : "encode(sha256(s.bytes),'hex')";
       const pickedKey = pk.map(k => "p."+k.col).join(",");
       const world = t === "world_file" || t === "world_part";
       // PG 17 fetches external values to form the composite for pg_column_size(s).
@@ -32,9 +35,9 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
         ? "CASE WHEN lower(s.file) LIKE '%.json' THEN coalesce(octet_length(s.bytes),0)+256 ELSE 256 END"
         : ["64::bigint",...columns.map(c => `coalesce(${c.has_length ? "octet_length":"pg_column_size"}(s.${c.col}),0)`)].join("+");
       const doc = world
-        ? `jsonb_build_object('user',s."user",'world',s.world,'file',s.file,'sha256',s.sha256) ||
+        ? `jsonb_build_object('user',${columns.some(c=>c.attname==='user') ? 's."user"':'null'},'world',s.world,'file',s.file,'sha256',${expected}) ||
             CASE WHEN lower(s.file) LIKE '%.json'
-            THEN jsonb_build_object('bytes',convert_from(s.bytes,'UTF8'),'valid',encode(sha256(s.bytes),'hex')=s.sha256)
+            THEN jsonb_build_object('bytes',convert_from(s.bytes,'UTF8'),'valid',encode(sha256(s.bytes),'hex')=${expected})
             ELSE jsonb_build_object('byte_size',octet_length(s.bytes)) END`
         : "to_jsonb(s)";
       const asset = world ? ",payload->>'file' AS asset_file,payload->>'byte_size' AS asset_size,payload->>'sha256' AS asset_hash" : "";
@@ -75,7 +78,7 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
     }
     if (list.length < 200) break;
   }
-  if (!found) throw new Error("No v4 tables found in source schema");
+  if (!found && !optional) throw new Error("No v4 tables found in source schema");
   const bad = await tx`SELECT 1 FROM v4_input WHERE t IN ('world_part','world_file') AND d->>'valid'='false' LIMIT 1`;
   if (bad.length) throw new Error("World part SHA-256 mismatch");
 }

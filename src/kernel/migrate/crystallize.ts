@@ -6,7 +6,6 @@ import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { json } from "../cow/read";
 import { lockBranch } from "../cow/write";
 import { edit, editKeys, journal } from "./edit";
-import { kernelValidators } from "../types";
 import type { Doc, Tx } from "./staging";
 
 const tighten = (s: string) => s.trim().replace(/\s+/g," ");
@@ -14,61 +13,41 @@ const unique = (values: string[]) => [...new Set(values.map(tighten).filter(Bool
 
 async function consolidate(tx: Tx, c: Awaited<ReturnType<typeof edit>>, actor: string, original: number) {
   const {branchId:b,worldId:w} = c;
-  const slots = await tx`SELECT * FROM rpe_v5.rpe_cast_tier1_slot WHERE branch_id=${b} AND actor_id=${actor}
-    ORDER BY slot_index LIMIT 12`;
-  const seen = new Set<string>();
-  let upgraded = 0;
-  for (const r of slots) {
-    if (Number(r.updated_at_turn_seq)!==original || !r.slot_id.startsWith("v4-")) continue;
-    const value = tighten(r.text_vernacular), identity = JSON.stringify([r.kind,value]);
-    const previous = {slotId:r.slot_id,kind:r.kind,textVernacular:r.text_vernacular,
-      sourceBlueprintId:r.source_blueprint_id,updatedAtTurnSeq:original};
-    const next = !value || seen.has(identity) ? null : {...previous,textVernacular:value,updatedAtTurnSeq:c.seq};
-    const key = {actorId:actor,slotIndex:r.slot_index,slotId:r.slot_id};
-    if (next) {
-      seen.add(identity);
-      await tx`UPDATE rpe_v5.rpe_cast_tier1_slot SET text_vernacular=${value},updated_at_turn_seq=${c.seq}
-        WHERE branch_id=${b} AND actor_id=${actor} AND slot_id=${r.slot_id}`;
+  const [seat]=await tx`select * from rpe_v5.rpe_cast_seat_config where world_id=${w} and branch_id=${b}
+    and actor_id=${actor} order by state_seq desc limit 1`;
+  let upgraded=0, consolidated=0;
+  if (seat && !seat.deleted && !seat.crystallized_at_state_seq && Number(seat.state_seq)===original) {
+    const seen=new Set<string>(),slots:Doc[]=[];
+    for (const slot of seat.working_slots) {
+      const text=tighten(slot.text),key=JSON.stringify([slot.kind,text]);
+      if (!text || seen.has(key)) continue;
+      seen.add(key);
+      slots.push({...slot,text,slotIndex:slots.length+1});
       upgraded++;
-    } else await tx`DELETE FROM rpe_v5.rpe_cast_tier1_slot WHERE branch_id=${b} AND actor_id=${actor} AND slot_id=${r.slot_id}`;
-    await journal(tx,c,"mind.tier1",{...key,previous},{...key,next},[actor]);
-  }
-  // Keep distinct charges, sources, knowledge paths, flags and locations. Archive
-  // exact duplicates in the same transaction, retaining the original memory IDs.
-  const [merged] = await tx`WITH ranked AS (
-      SELECT m.memory_id,row_number() OVER (PARTITION BY subjective_text,world_clock_ms,turn_seq,retention,
-        emotional_charge,source_receipt_ids,provenance,entity_refs,place_id ORDER BY memory_id) AS rank
-      FROM rpe_v5.rpe_cast_tier2_memory m WHERE world_id=${w} AND branch_id=${b} AND actor_id=${actor}
-        AND turn_seq=${original} AND provenance->>'syntheticOrigin'='migrated_v4'
-        AND NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${w} AND k.op_kind='mind.memory'
-          AND k.after_slice->>'id'=m.memory_id::text LIMIT 1)
-    ), removed AS (DELETE FROM rpe_v5.rpe_cast_tier2_memory m USING ranked r WHERE r.rank>1 AND m.memory_id=r.memory_id
-        RETURNING m.*),
-    archived AS (INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
-        world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-      SELECT gen_random_uuid(),${w},${b},${c.realityId},${c.seq},'v4',${c.clock},'Keeper','v4.memory.duplicate',
-        ARRAY[${actor}::text],to_jsonb(r)-'tsv_en','{}','v4.memory.duplicate',${json(tx,c.sovereigntyProfile)},${Date.now()}
-        FROM removed r RETURNING receipt_id)
-    SELECT count(*)::int AS n FROM archived`;
-  const [self] = await tx`SELECT * FROM rpe_v5.rpe_cast_tier3_self WHERE actor_id=${actor} AND branch_id=${b}
-    AND updated_at_turn_seq=${original} LIMIT 1`;
-  if (self) {
-    const raw = self.payload_jsonb;
-    const graph = Object.fromEntries(Object.entries(raw.standingGraph as Record<string,Doc>).map(([id,r]) =>
-      [id,{...r,targetEntityId:id,summary:tighten(r.summary),updatedAtTurnSeq:c.seq}]));
-    const payload = {...raw,coreConvictions:unique(raw.coreConvictions),scarsAndTraumas:unique(raw.scarsAndTraumas),
-      instinctiveReflexes:unique(raw.instinctiveReflexes),standingGraph:graph};
-    if (!kernelValidators.tier3GeologicalSelf.check({...payload,actorId:actor,pendingGrowthProposals:[]})) {
-      throw new Error("Invalid consolidated Tier 3");
     }
-    const previous = {seatTier:self.seat_tier,ensembleGroupId:self.ensemble_group_id,understudyMode:self.understudy_mode,
-      castLineTrusted:self.cast_line_trusted,payloadJsonb:raw,updatedAtTurnSeq:original};
-    const next = {...previous,payloadJsonb:payload,updatedAtTurnSeq:c.seq};
-    await tx`UPDATE rpe_v5.rpe_cast_tier3_self SET payload_jsonb=${json(tx,payload)},updated_at_turn_seq=${c.seq}
-      WHERE actor_id=${actor} AND branch_id=${b}`;
-    await journal(tx,c,"mind.tier3",{actorId:actor,previous},{actorId:actor,next},[actor]);
+    const raw=seat.geological_self;
+    const self={...raw,coreConvictions:unique(raw.coreConvictions),scarsAndTraumas:unique(raw.scarsAndTraumas),
+      instinctiveReflexes:unique(raw.instinctiveReflexes)};
+    await tx`insert into rpe_v5.rpe_cast_seat_config select (jsonb_populate_record(null::rpe_v5.rpe_cast_seat_config,
+      ${json(tx,{...seat,state_seq:c.seq,crystallized_at_state_seq:c.seq,working_slots:slots,geological_self:self})})).* limit 1`;
+    // Retain the original episode and its provenance. Strike only exact duplicates.
+    const [merged]=await tx`with ranked as (select episode_id,row_number() over(partition by reality_id,summary_md,
+      literary_turn_seq,world_clock_ms,undated,retention,agenda_lens,emotional_charge,source_receipt_ids,
+      entity_refs,place_id order by episode_id) n from rpe_v5.rpe_cast_episode
+      where world_id=${w} and branch_id=${b} and actor_id=${actor} and state_seq=${original}
+        and mode='ingested' and struck_at_state_seq is null),
+      marked as (update rpe_v5.rpe_cast_episode e set struck_at_state_seq=${c.seq} from ranked r
+        where e.episode_id=r.episode_id and r.n>1 returning e.episode_id)
+      select count(*)::int n from marked`;
+    consolidated=merged.n;
+    await tx`insert into rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,subject_kind,
+      subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,supporting_episode_ids)
+      select gen_random_uuid(),world_id,branch_id,reality_id,actor_id,'person',actor_id,'memory:'||episode_id::text,
+        ${c.seq},literary_turn_seq,'suspects',summary_md,5000,'inferred',array[episode_id] from rpe_v5.rpe_cast_episode
+      where world_id=${w} and branch_id=${b} and actor_id=${actor} and state_seq=${original}
+        and mode='ingested' and struck_at_state_seq is null and retention in ('scar','oath')`;
   }
-  const after = {actorId:actor,upgradedTier1Slots:upgraded,consolidatedMemories:Number(merged.n)};
+  const after = {actorId:actor,upgradedTier1Slots:upgraded,consolidatedMemories:consolidated};
   return {...after,receipt:await journal(tx,c,"v4.crystallize",null,after,[actor])};
 }
 
@@ -82,7 +61,7 @@ export const crystallizeLegacyMinds = defineAsyncOp({
       const result = {processedActors:0,upgradedTier1Slots:0,consolidatedMemories:0,receipts:[] as string[]};
       let cursor = "", cut: Awaited<ReturnType<typeof edit>> | undefined;
       for (;;) {
-        const actors = await tx`SELECT k.after_slice->>'actorId' AS actor,k.turn_seq FROM rpe_v5.rpe_kernel_receipt k
+        const actors = await tx`SELECT k.after_slice->>'actorId' AS actor,k.state_seq FROM rpe_v5.rpe_kernel_receipt k
           WHERE k.world_id=${q.worldId} AND k.branch_id=${q.branchId} AND k.op_kind='v4.cast'
             AND k.after_slice->>'actorId'>${cursor} AND NOT EXISTS (
               SELECT 1 FROM rpe_v5.rpe_kernel_receipt done WHERE done.world_id=k.world_id AND done.branch_id=k.branch_id
@@ -93,7 +72,7 @@ export const crystallizeLegacyMinds = defineAsyncOp({
         for (const row of actors) {
           ctx.signal.throwIfAborted();
           cursor = row.actor;
-          const update = await consolidate(tx,cut,cursor,Number(row.turn_seq));
+          const update = await consolidate(tx,cut,cursor,Number(row.state_seq));
           result.processedActors++;
           result.upgradedTier1Slots += update.upgradedTier1Slots;
           result.consolidatedMemories += update.consolidatedMemories;

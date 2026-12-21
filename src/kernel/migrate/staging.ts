@@ -37,22 +37,28 @@ export function jsonOrText(value: any) {
 }
 export const tables = [
   "world","world_opening","branch","reality","branch_snapshot","kernel_receipt","entity_rev","kernel_head_ptr",
-  "entity_relation","place_floor_plan","portal","chronicle_turn","chronicle_take","chronicle_beat",
-  "cast_tier1_slot","cast_tier2_memory","cast_tier3_self","cast_private_desk","cast_sensory_inbox",
-  "blueprint_mount","blueprint_component","media_asset","media_binding",
+  "relation_rev","place_floor_plan","portal","chronicle_turn","chronicle_take","chronicle_beat",
+  "cast_seat_config","cast_episode","cast_belief","cast_private_desk","cast_sensory_inbox",
+  "blueprint_mount","blueprint_record_rev","blueprint_head_ptr","blueprint_ref_edge",
+  "wiki_collection","wiki_article","wiki_activation_state","wiki_backlink","secret_twin_hash","search_chunk",
+  "story_horizon","canon_proposal","guidance_artifact","imported_reference","display_style_rule","media_asset","media_binding",
 ] as const;
 
 export function recognized(t: string) {
-  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+)$/.test(t);
+  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+|lore_index|lore_binding|lore_proposal|world_books|world_book_entries|memory_font_colors|regex_scripts|presets|loom_items|lumia_items|personas|characters|portal)$/.test(t);
 }
 
-export async function setup(tx: Tx) {
+export async function setupInput(tx: Tx) {
   await tx`CREATE TEMP TABLE v4_input (
     n bigserial PRIMARY KEY, t text NOT NULL, d jsonb NOT NULL,
     owner_id text GENERATED ALWAYS AS (coalesce(d->>'user','')) STORED,
     b text GENERATED ALWAYS AS (coalesce(d->>'chat',d->>'branch_id',d->>'branch')) STORED,
     rid text GENERATED ALWAYS AS (coalesce(d->>'reality',d->>'reality_id','r1')) STORED
   ) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE v4_assets(media_sha256 text primary key,mime_type text,width int,height int,
+    byte_size bigint,storage_rel_path text,created_at bigint,thumb_sha256 text) ON COMMIT DROP`;
+}
+export async function setup(tx: Tx) {
   for (const t of tables) {
     const name = ident("rpe_" + t);
     await tx.unsafe(`CREATE TEMP TABLE ${name} (LIKE rpe_v5.${name} INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING INDEXES) ON COMMIT DROP`);
@@ -191,10 +197,10 @@ export async function publish(tx: Tx, fail: boolean, digests: TableDigest[], sam
 
 export interface Scope {
   tx: Tx; sample: () => void; world: string; sourceBranch: string; branch: string; reality: string;
-  seq: number; node: string; clock: number; created: number;
+  seq: number; turn?: number; chatId?: string; active?: string; fork?: number; node: string; clock: number; created: number;
 }
 export function scope(c: Scope) {
-  return { world_id: c.world, branch_id: c.branch, reality_id: c.reality, turn_seq: c.seq };
+  return { world_id: c.world, branch_id: c.branch, reality_id: c.reality, state_seq: c.seq, literary_turn_seq: c.turn ?? c.seq };
 }
 export async function receipt(c: Scope, op: string, key: string, after: Doc, targets: string[] = [],
   take = "v4", index = 0, originalId?: string) {

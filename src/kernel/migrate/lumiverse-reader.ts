@@ -3,14 +3,14 @@
 import { Database } from "bun:sqlite";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { jsonOrText } from "./staging";
+import { ident, jsonOrText, type Doc } from "./staging";
 
 export async function configuredLumiverse(dataDir?: string) {
   if (!dataDir) return;
   try {
     const config = Bun.file(join(dataDir,"config.json"));
-    if (!await config.exists()) return;
-    const path = (await config.json())?.lumiverse?.database;
+    const path = (await config.exists() && (await config.json())?.lumiverse?.database) ||
+      (await Bun.file(join(dataDir,"lumiverse.db")).exists() && "lumiverse.db");
     if (typeof path !== "string" || !path.trim()) return;
     const file = resolve(dataDir,path);
     if ((await stat(file)).isFile()) return file;
@@ -24,7 +24,6 @@ export function milliseconds(value: number | string | null | undefined) {
   return Number.isFinite(n) ? Math.trunc(n < 1e11 ? n*1000 : n) : 0;
 }
 
-interface Chat { id: string; name: string|null; updated_at: number }
 interface Message {
   id: string; index_in_chat: number; is_user: number; content: string;
   swipes: string; swipe_id: number; send_date: number; swipe_dates: string;
@@ -33,9 +32,6 @@ export interface Telling {
   id: string; index: number; user: boolean; text: string; active: number;
   swipes: string[]; dates: (number|null)[]; sent: number;
 }
-const chatSql = "SELECT id,name,updated_at FROM chats WHERE id=? LIMIT 1";
-const messagesSql = `SELECT id,index_in_chat,is_user,content,swipes,swipe_id,send_date,swipe_dates
-  FROM messages WHERE chat_id=? ORDER BY index_in_chat ASC`;
 const clean = (s: string) => s.replaceAll("\0","");
 function telling(row: Message): Telling {
   const values = jsonOrText(row.swipes), dates = jsonOrText(row.swipe_dates);
@@ -103,22 +99,81 @@ export class LumiverseReader {
   private constructor(private source: NonNullable<Awaited<ReturnType<typeof openSource>>>) {}
 
   static async open(path?: string) {
-    const source = path && await openSource(path,[chatSql,messagesSql]);
+    const source = path && await openSource(path,[]);
     if (source) return new LumiverseReader(source);
   }
 
-  chat(id: string) {
-    try {
-      const row = this.source.db.query<Chat,[string]>(chatSql).get(id);
-      if (row) return {name:clean(row.name ?? "").trim() || undefined,updatedAt:milliseconds(row.updated_at)};
-    } catch { throw new SourceUnavailable(); }
+  columns(table:string) {
+    return new Set(this.source.db.query<{name:string},[string]>(
+      "SELECT name FROM pragma_table_info(?) LIMIT 250").all(table).map(c=>c.name));
   }
 
-  *messages(id: string) {
-    try {
-      using statement = this.source.db.prepare<Message,[string]>(messagesSql);
-      for (const row of statement.iterate(id)) yield telling(row);
-    } catch { throw new SourceUnavailable(); }
+  *records(table:string, where:Record<string,string>={},fields?:string[]) {
+    const columns=this.columns(table);
+    if (!columns.size || Object.keys(where).some(k=>!columns.has(k))) return;
+    const names=(fields ?? [...columns]).filter(k=>columns.has(k)).map(ident);
+    if (!names.length) return;
+    const filter=Object.keys(where).map(k=>ident(k)+"=?").join(" AND ");
+    using stmt=this.source.db.prepare<Doc,string[]>("SELECT "+names.join(",")+" FROM "+ident(table)+(filter ? " WHERE "+filter:""));
+    yield* stmt.iterate(...Object.values(where));
+  }
+
+  chat(id:string) {
+    const row=this.records("chats",{id},["id","name","updated_at","metadata","character_id","active_branch_id","user_id"]).next().value;
+    if (row) {
+      const metadata=jsonOrText(row.metadata) ?? {};
+      return {name:clean(row.name ?? "").trim() || undefined,updatedAt:milliseconds(row.updated_at),
+        metadata,characterId:row.character_id,userId:row.user_id,active:row.active_branch_id ?? metadata.active_branch_id};
+    }
+  }
+
+  *forks() {
+    for (const row of this.records("chats",{},["id","name","metadata"])) {
+      const meta=jsonOrText(row.metadata);
+      if (meta?.branched_from) yield {id:String(row.id),parent:String(meta.branched_from),name:row.name,
+        at:meta.branch_at_message,source:String(row.id),active:meta.active_branch_id};
+    }
+    for (const r of this.records("chat_branches")) {
+      const source=String(r.chat_id),id=String(r.id ?? r.branch_id),active=this.chat(source)?.active;
+      if (id===String(active)) continue;
+      const parent=r.parent_branch_id && r.parent_branch_id!==active ? source+":"+r.parent_branch_id : source;
+      yield {id:source+":"+id,parent,name:r.name ?? r.label,source,active:id,
+        at:r.branch_at_message ?? r.fork_message_id ?? r.branch_at_message_id ?? r.fork_index};
+    }
+  }
+
+  *messages(id:string, selected?:string) {
+    const cols=this.columns("messages");
+    if (!cols.has("chat_id")) return;
+    const fields=["id","index_in_chat","is_user","content","swipes","swipe_id","send_date","swipe_dates"]
+      .filter(k=>cols.has(k)).map(k=>"m."+ident(k)).join(",");
+    const db=this.source.db;
+    let active=selected ?? this.chat(id)?.active;
+    if (cols.has("branch_id")) {
+      const ids=db.query<{branch_id:string},[string]>(`SELECT DISTINCT branch_id FROM messages
+        WHERE chat_id=? AND branch_id IS NOT NULL LIMIT 2`).all(id);
+      if (ids.length===1 && !selected) active=ids[0].branch_id;
+      if (ids.length>1 && active==null) throw Error("Missing active branch for a multi-branch chat");
+    }
+    const filter=cols.has("branch_id") ? "AND (branch_id IS NULL OR branch_id=$active)" : "";
+    const parent=cols.has("parent_message_id") ? "parent_message_id" : "NULL";
+    // Walk only IDs. Keep payloads out of recursive rows and the sort.
+    // Cross-branch ancestors are valid when explicitly linked by a parent.
+    const query=`WITH RECURSIVE active_path(id,parent,idx) AS (
+      SELECT * FROM (SELECT id,${parent},index_in_chat FROM messages WHERE chat_id=$chat ${filter}
+        ORDER BY index_in_chat DESC,id DESC LIMIT 1)
+      UNION ALL
+      SELECT m.id,${parent},m.index_in_chat FROM active_path p JOIN messages m ON m.id=p.parent
+        AND m.chat_id=$chat AND m.index_in_chat<p.idx
+    ), visible AS (
+      SELECT id FROM active_path
+      UNION SELECT id FROM messages WHERE chat_id=$chat ${filter}
+        AND index_in_chat<(SELECT min(idx) FROM active_path)
+        AND NOT EXISTS(SELECT 1 FROM active_path WHERE parent IS NOT NULL)
+    ) SELECT ${fields} FROM visible v JOIN messages m ON m.id=v.id AND m.chat_id=$chat
+      ORDER BY m.index_in_chat,m.id`;
+    using statement=db.prepare<Message,[Record<string,string|null>]>(query);
+    for (const row of statement.iterate({$chat:id,...filter && {$active:active ?? null}})) yield telling(row);
   }
 
   verify() { return this.source.verify(); }

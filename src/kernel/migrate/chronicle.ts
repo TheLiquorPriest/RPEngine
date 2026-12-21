@@ -10,6 +10,9 @@ function optionalJson(value: any) {
   return parse(value);
 }
 
+export function hideIntent(raw:string) {
+  return raw.replace(/<\s*(\/?)intent\b/gi,"<$1internal");
+}
 interface Take { d: Doc; id: string; initial: boolean }
 
 async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, primary: boolean, selected = false) {
@@ -132,22 +135,22 @@ async function speakers(c: Scope, schema: Schema, reality: string, pov?: string)
   // Read names and positions only, never hydrate an actor's whole document.
   for (;;) {
     const page = await tx`WITH RECURSIVE path AS (
-      SELECT branch_id,parent_branch_id,fork_turn_seq,head_seq cap,0 depth FROM ${tx.identifier(schema,"rpe_branch")}
+      SELECT branch_id,parent_branch_id,fork_state_seq,head_seq cap,0 depth FROM ${tx.identifier(schema,"rpe_branch")}
         WHERE world_id=${c.world} AND branch_id=${c.branch}
-      UNION ALL SELECT p.branch_id,p.parent_branch_id,p.fork_turn_seq,least(b.cap,b.fork_turn_seq),b.depth+1
+      UNION ALL SELECT p.branch_id,p.parent_branch_id,p.fork_state_seq,least(b.cap,b.fork_state_seq),b.depth+1
         FROM path b JOIN ${tx.identifier(schema,"rpe_branch")} p ON p.world_id=${c.world} AND p.branch_id=b.parent_branch_id
     ), visible AS (
       SELECT DISTINCT ON (h.entity_id) h.* FROM path JOIN ${tx.identifier(schema,"rpe_kernel_head_ptr")} h USING(branch_id)
-      WHERE h.reality_id=${reality} AND h.world_id=${c.world} AND h.entity_id>${cursor} AND h.turn_seq<=cap
+      WHERE h.reality_id=${reality} AND h.world_id=${c.world} AND h.entity_id>${cursor} AND h.state_seq<=cap
       ORDER BY h.entity_id,depth
     )
     SELECT h.entity_id,coalesce(e.state_json#>>'{attributes,legacyV4,canonicalName}',h.canonical_name) canonical_name,h.place_id,
       coalesce(h.human_handle,e.human_handle,e.state_json->>'humanHandle',e.state_json#>>'{attributes,humanHandle}',
         e.state_json#>>'{attributes,legacyV4,humanHandle}',e.state_json#>>'{attributes,legacyV4,human_handle}') AS handle,
-      coalesce(e.speaker_color,e.state_json->>'speakerColor',e.state_json#>>'{attributes,speakerColor}',
+      coalesce(e.state_json#>>'{attributes,speakerInks,source}',e.speaker_color,e.state_json->>'speakerColor',e.state_json#>>'{attributes,speakerColor}',
         e.state_json#>>'{attributes,legacyV4,speakerColor}',e.state_json#>>'{attributes,legacyV4,speaker_color}') AS color,
       coalesce(e.state_json#>>'{attributes,pov}',e.state_json#>>'{attributes,legacyV4,pov}') AS pov
-      FROM visible h JOIN ${tx.identifier(schema,"rpe_entity_rev")} e USING(world_id,branch_id,reality_id,entity_id,turn_seq)
+      FROM visible h JOIN ${tx.identifier(schema,"rpe_entity_rev")} e USING(world_id,branch_id,reality_id,entity_id,state_seq)
       WHERE h.kind='person' AND NOT h.deleted ORDER BY h.entity_id LIMIT 200`;
     for (const p of page) {
       cursor = p.entity_id;
@@ -216,9 +219,10 @@ async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: stri
     c.sample();
   }
   const active = claimed.get(msg.active);
-  if (lead.active && !lead.selected && active && active!==lead.id) {
+  if (active && active!==lead.id) {
+    await tx`UPDATE v4_telling set active=(id=${active}) where seq=${seq} and message=${msg.id}`;
     await tx`UPDATE ${tx.identifier(schema,"rpe_chronicle_turn")} t SET active_take_id=${active}
-      WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${seq} AND active_take_id=${lead.id}
+      WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${seq}
         AND EXISTS (SELECT 1 FROM v4_telling WHERE seq=${seq} AND id=${active} LIMIT 1)`;
   }
   return true;
@@ -228,7 +232,7 @@ async function greeting(c: Scope, schema: Schema, text: string) {
   const {tx} = c;
   await tx`INSERT INTO ${tx.identifier(schema,"rpe_world_opening")} AS o
     (world_id,opening_id,label,mode_preset,prose_template)
-    SELECT world_id,'default',title,'play',${text} FROM ${tx.identifier(schema,"rpe_world")} WHERE world_id=${c.world} LIMIT 1
+    SELECT world_id,'default',title,'solo_play',${text} FROM ${tx.identifier(schema,"rpe_world")} WHERE world_id=${c.world} LIMIT 1
     ON CONFLICT(world_id,opening_id) DO UPDATE SET prose_template=excluded.prose_template
     WHERE btrim(o.prose_template)=''`;
   const id = uuid("v4-lumi-opening",c.world,c.branch);
@@ -243,7 +247,7 @@ async function greeting(c: Scope, schema: Schema, text: string) {
     VALUES (${c.world},${c.branch},1,${id},'initial',${BigInt("0x"+sha(id).slice(0,16)).toString()},
       '{"stateSeq":1,"source":"lumiverse_opening"}',${c.created})`;
   await tx`INSERT INTO v4_telling(seq,id,active) VALUES(1,${id},true)`;
-  await tx`UPDATE ${tx.identifier(schema,"rpe_branch")} SET head_seq=greatest(head_seq,1)
+  await tx`UPDATE ${tx.identifier(schema,"rpe_branch")} SET head_seq=greatest(head_seq,1),head_turn_seq=greatest(head_turn_seq,1)
     WHERE world_id=${c.world} AND branch_id=${c.branch}`;
   c.seq = Math.max(c.seq,1);
 }
@@ -263,12 +267,28 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
   let opening = "";
   if (lumi) {
     let input: string[] = [];
-    for (const msg of lumi.messages(c.sourceBranch)) {
+    const standalone=schema==="pg_temp" && !(await tx`select from v4_telling limit 1`).length;
+    let seq=c.fork ?? 0, responses=0;
+    for (const msg of lumi.messages(c.chatId ?? c.sourceBranch,c.active)) {
       c.sample();
       if (msg.user) {
         if (msg.text.trim()) input.push(msg.text);
-      } else if (await matchMessage(c,schema,msg,input.length ? input.join("\n\n") : null)) input = [];
-      else if (msg.index===0 && msg.text.trim()) opening = msg.text;
+      } else {
+        if (msg.index===0 && msg.text.trim() && !c.fork) opening=msg.text;
+        if (standalone && (msg.index>0 || c.fork)) {
+          if (c.fork && ++responses<=c.fork && msg.index<=c.fork*2) { input=[]; continue; }
+          const id=uuid("lumi",c.branch,msg.id);
+          seq++;
+          await tx`insert into ${turns}(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
+            phase_b1_status,phase_b2_status,created_at) values(${c.world},${c.branch},${seq},${id},'line','{}','settled','settled',${msg.sent})`;
+          await tx`insert into ${takes}(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
+            values(${c.world},${c.branch},${seq},${id},'initial',${BigInt("0x"+sha(id).slice(0,16)).toString()},
+              ${tx.json({message:msg.id,source:"lumiverse"})},${msg.sent})`;
+          await tx`insert into v4_telling(seq,id,message,active) values(${seq},${id},${msg.id},true)`;
+          c.seq=Math.max(c.seq,seq);
+        }
+        if (await matchMessage(c,schema,msg,input.length ? input.join("\n\n") : null)) input=[];
+      }
     }
   }
   // The world template and the rendered beat have separate ownership. A
@@ -317,7 +337,8 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
         cast = await speakers(c,schema,rid,rid===c.reality ? pov : undefined);
         reality = rid;
       }
-      const {proseLiteral,speakerSpans} = sanitizeProseAndExtractSpeakers(raw,cast.people,true,{recoverMalformedMarkup:true});
+      const {proseLiteral,speakerSpans} = sanitizeProseAndExtractSpeakers(hideIntent(raw),cast.people,true,{recoverMalformedMarkup:true});
+      if (!proseLiteral.trim()) return;
       const spans = old?.speaker_spans?.length && old.prose_literal===proseLiteral ? old.speaker_spans : speakerSpans;
       await tx`INSERT INTO ${beats} (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,
           world_clock_ms,prose_literal,speaker_spans,receipt_ids)
@@ -326,7 +347,7 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
           ${proseLiteral},${JSON.stringify(spans)}::text::jsonb,${old?.receipt_ids ?? []}::uuid[])`;
       if (old?.receipt_ids?.length && old.beat_index!==index)
         await tx`UPDATE ${tx.identifier(schema,"rpe_kernel_receipt")} SET beat_index=${index}
-          WHERE ${key} AND op_kind='v4.change' AND beat_index=${old.beat_index}
+          WHERE ${branch} AND literary_turn_seq=${t.seq} AND take_id=${t.id} AND op_kind='v4.change' AND beat_index=${old.beat_index}
             AND receipt_id=ANY(${old.receipt_ids}::uuid[])`;
       index++;
       c.sample();
