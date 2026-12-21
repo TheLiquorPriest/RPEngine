@@ -8,10 +8,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RpeV5Options } from "../server";
 import { TrackedTimerRegistry } from "../../supervisor";
-import { checkInstallation, privateWrite } from "./local";
+import { privateWrite } from "./local";
 
 export interface Lifecycle extends RpeV5Options {
   monitor: boolean;
+  recoveryPort?:number;
   systemd: boolean;
 }
 const entry = import.meta.url.endsWith(".ts") ? join(import.meta.dir,"../server/main.ts") : process.argv[1];
@@ -67,8 +68,8 @@ async function units(q: Lifecycle, up: boolean) {
 
 export async function up(q: Lifecycle) {
   if (await hasSocket(q.dataDir,true) || await hasSocket(q.dataDir)) throw Error("RPE is already running.");
-  const check = await checkInstallation(q.dataDir,q.databaseUrl);
-  if (!check.ok) throw Error("Readiness check failed. Run rpe check for details.");
+  // The recovery listener must bind even when the installation check fails.
+  // The managed unit or standalone child performs the actual prestart.
   if (q.systemd) await units(q,true);
   else {
     const child = spawn(process.execPath,argv(q,true), { detached:true, stdio:"ignore" });

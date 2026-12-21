@@ -64,7 +64,7 @@ function address(q:Scope) {
   return {scope,w,b};
 }
 export async function readSystemSettings(sql:Sql,q:Scope,keys:string[]) {
-  if (keys.some(key=>!Object.hasOwn(byKey,key))) invalid("Choose a listed setting.");
+  if (keys.some(key=>key==="update.restartCommand" || !Object.hasOwn(byKey,key))) invalid("Choose a listed setting.");
   const {scope,w,b} = address(q);
   const lookup = [...new Set(keys.flatMap(family))];
   const rows = await sql`select distinct on (key) key,scope,value from rpe_v5.rpe_system_setting
@@ -87,6 +87,7 @@ const yes = union([bool(),oneOf(["true","false"])]);
 const get = obj({...scope,q:opt(str()),changed:opt(yes),cursor:page.cursor,limit:page.limit});
 const put = obj({...scope,key:opt(str()),value:opt(unknown()),values:opt(map(unknown())),resetToDefault:opt(union([bool(),arr(str())]))});
 async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean;cursor?:string;limit?:number}) {
+  if (q.q==="update.restartCommand") invalid("Choose a listed setting.");
   const {scope,values,sources} = await readSystemSettings(c.sql,q,Object.keys(byKey));
   const items = registry.filter(s=>!q.q || (s.key+" "+s.label+" "+s.section+("about" in s ? " "+s.about : "")).toLowerCase().includes(q.q.toLowerCase()))
     .map(({validator,...s})=>({...s,value:values[s.key],source:sources[s.key] ?? "default",
@@ -100,6 +101,7 @@ export const settingsRoutes:Route[] = [
   opsRoute("GET","/settings",get,search),
   opsRoute("GET","/settings/registry",get,search),
   opsRoute("GET","/settings/values",obj({...scope,keys:opt(str()),key:opt(str())}),async ({sql},q)=>{
+    if (q.keys!==undefined && q.key!==undefined) invalid();
     const keys = (q.keys ?? q.key ?? "").split(",").filter(Boolean);
     if (!keys.length) invalid("Choose the settings to read.");
     return await readSystemSettings(sql,q,keys);
@@ -109,7 +111,7 @@ export const settingsRoutes:Route[] = [
     const pairs = q.key ? [[q.key,q.value] as const] : Object.entries(q.values ?? {});
     const resets = q.resetToDefault===true ? pairs.map(([key])=>key) : q.resetToDefault || [];
     const keys = [...new Set([...resets,...pairs.map(([key])=>key)])];
-    if (!keys.length || q.key && q.values || keys.some(k=>!Object.hasOwn(byKey,k))) invalid();
+    if (!keys.length || q.key && q.values || keys.some(k=>k==="update.restartCommand" || !Object.hasOwn(byKey,k))) invalid();
     await sql.begin(async tx=>{
       for (const [key,value] of pairs) {
         if (resets.includes(key)) continue;

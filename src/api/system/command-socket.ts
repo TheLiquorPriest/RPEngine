@@ -4,14 +4,14 @@ import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { compile, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { channelSchema, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../../kernel/update";
+import { backupId, channelSchema, releaseVersion, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../../kernel/update";
 import { restoreBackupOp, verifyBackupOp } from "../../kernel/backups";
 import type { KernelSupervisor } from "../../supervisor";
 import { failure, id, invalid, json, missing, readInput } from "../server/wire";
 
 const operation = obj({operation:oneOf(["ready","restart","restore","update","rollback"]),id:opt(id),
-  path:opt(str()),channel:opt(channelSchema),expectedVersion:opt(id)});
-const parse = compile(operation);
+  targetVersion:opt(releaseVersion),restoreBackupId:opt(backupId),path:opt(str()),channel:opt(channelSchema),expectedVersion:opt(id)});
+export const parseRecovery = compile(operation);
 export type RecoveryAction = Static<typeof operation>;
 export interface CommandSocketOptions {
   dataDir:string;
@@ -21,7 +21,7 @@ export interface CommandSocketOptions {
   log?:(error:unknown)=>void;
 }
 
-async function removeStale(path:string) {
+export async function removeStale(path:string) {
   let info;
   try { info = await lstat(path); }
   catch (e) { if ((e as NodeJS.ErrnoException).code==="ENOENT") return;throw e; }
@@ -55,9 +55,10 @@ export async function startCommandSocket(options:CommandSocketOptions) {
         const body = await readInput(request,url);
         const header = request.headers.get("x-operation");
         if (header && body.operation && header!==body.operation) invalid();
-        const result = parse.validate({...body,operation:header ?? body.operation});
+        const result = parseRecovery.validate({...body,operation:header ?? body.operation});
         if (!result.ok) invalid();
         const q = result.value;
+        if (q.operation!=="rollback" && (q.targetVersion || q.restoreBackupId)) invalid();
         if (q.operation==="ready") return json({...await status(),busy:await busy(),recovering:active});
         if (q.operation==="restore" ? !!q.id===!!q.path : q.id || q.path) invalid();
         if (q.operation==="update" ? !q.channel : q.channel || q.expectedVersion) invalid();
@@ -65,6 +66,17 @@ export async function startCommandSocket(options:CommandSocketOptions) {
         active = true;
         try {
           if (await busy()) return Response.json({error:{code:"head_seq_conflict",message:"Wait for active work to finish."}},{status:409});
+          if (["update","rollback","restart"].includes(q.operation)) {
+            // Preserve structured admission errors from the monitor across the
+            // Unix hop, before the service that owns this request is drained.
+            const unix=join(dataDir,"monitor.sock");
+            const info=await lstat(unix).catch(e=>{if (e.code!=="ENOENT") throw e;});
+            if (info) {
+              if (!info.isSocket() || info.uid!==process.getuid?.() || info.mode&0o077) throw Error("Unsafe monitor socket");
+              return await fetch("http://localhost/_local/recovery",{unix,method:"POST",redirect:"error",
+                headers:{"content-type":"application/json"},body:JSON.stringify(q),signal:request.signal});
+            }
+          }
           return json(await recover(q));
         } finally { active = false; }
       }
@@ -108,7 +120,7 @@ export async function startSystemMonitor(options:SystemMonitorOptions) {
         case "update":
           if (!q.channel) invalid();
           return await supervisor.dispatch(stageAndApplyUpdateOp,{...control,channel:q.channel,expectedVersion:q.expectedVersion});
-        case "rollback": return await supervisor.dispatch(rollbackUpdateOp,control);
+        case "rollback": return await supervisor.dispatch(rollbackUpdateOp,{...control,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId});
         case "restart":
           await options.drain();
           await options.restart();

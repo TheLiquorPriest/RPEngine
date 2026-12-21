@@ -6,8 +6,17 @@ import { TrackedTimerRegistry } from "../../supervisor";
 import { runRpeCli, type RpeCliDeps } from "../cli/rpe-cli";
 import { apiClient, flags, segment, streams } from "../cli/io";
 import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
-import { exclusive, readOptional, startServer } from "../cli/local";
-import { checkUpdateOp, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
+import { recoveryShell, type EmergencyAction } from "../../kernel/update/recovery-shell";
+import { cleanMessage } from "../../kernel/update/diagnostics";
+import { backupPath, save } from "../../kernel/update/releases";
+import { approvedRestart, fault, runProgram } from "../../kernel/update/restart";
+import { ownerKey } from "../auth";
+import { offlineRestore } from "../cli/archive";
+import { gateway } from "../cli/gateway";
+import { failure, invalid } from "./wire";
+import { assets, checkInstallation, exclusive, readObject, readOptional, startServer } from "../cli/local";
+import { confirmRollbackOp, listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits, verifyBackupOp,
+  checkUpdateOp, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
 import { localRequest, socketDirectory } from "./socket";
 import { syncGrants, withStorage } from "./control";
 import { createRpeV5Server, createSupervisor } from "./index";
@@ -17,7 +26,7 @@ export { branchBaseSnapshot, fitVaultImage, solveActorSensoryEnvelope, solveSens
 export { editWikiArticleOp, previewWorldUpgradeOp, applyWorldUpgradeOp } from "../../wiki";
 export { createRpeV5Server };
 
-const database = process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
+const database = process.env.RPE_DATABASE_URL ?? process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
 const active = (dir:string)=>hasSocket(dir);
 async function client(dir:string) {
   const url = process.env.RPE_URL || (await localRequest(dir)).url;
@@ -34,78 +43,249 @@ function shutdown(stop:()=>Promise<void>) {
   process.once("SIGINT",finish);
 }
 
-// Only the independent managed monitor restarts a systemd service for an
-// update. In standalone mode the monitor supervises a child directly.
+// The monitor is the only owner of the public listener. The service may
+// disappear for an entire compile or restore without taking recovery down.
 async function monitor(q:Lifecycle) {
-  const {dataDir} = q;
+  const {dataDir,databaseUrl}=q,managed=process.env.RPE_MANAGED_UNIT==="1";
   await mkdir(dataDir,{recursive:true,mode:0o700});
   const dir=socketDirectory(dataDir);
   await mkdir(dir,{recursive:true,mode:0o700});
   const info=await lstat(dir);
-  if (!info.isDirectory() || info.uid!==process.getuid?.() || info.mode&0o022 || dir!==dataDir && info.mode&0o077) throw Error("Unsafe monitor folder");
-  const unix = join(dir,"monitor.sock");
-  let operation:Promise<void>|undefined,lastError:string|undefined;
-  const timers = new TrackedTimerRegistry();
-  let child:Bun.Subprocess|undefined,stopping=false,failures=0;
-  function launch() {
-    const start = Date.now();
-    child=Bun.spawn([process.execPath,process.argv[1],"serve","--data",dataDir,
-      ...q.port==null ? [] : ["--port",String(q.port)],...q.host ? ["--host",q.host] : [],
+  if (!info.isDirectory() || info.uid!==process.getuid?.() || info.mode&0o022 || dir!==dataDir && info.mode&0o077)
+    throw Error("Unsafe monitor folder");
+  const unix=join(dir,"monitor.sock"),app=join(dataDir,"app"),modePath=join(app,"recovery-mode.json");
+  await removeStale(unix);
+  await mkdir(app,{recursive:true,mode:0o700});
+  const timers=new TrackedTimerRegistry();
+  let child:Bun.Subprocess|undefined,stopping=false,draining=false,failures=0,readOnly=false;
+  let operation:Promise<void>|undefined,admitting=false,monitorToken:string|undefined;
+  let lastError:string|undefined,stage="starting",version:string|undefined;
+  let health:Record<string,unknown>|undefined;
+  let loopback:string|undefined,destination:string|undefined,checked=0,probe:Promise<string|undefined>|undefined,generation=0;
+  const report=(error:unknown)=>{
+    stage="faulted";
+    lastError=cleanMessage(error instanceof Error ? error.message : String(error));
+    console.error(lastError);
+  };
+  const cfg=await readObject(dataDir,"config.json").catch(report);
+  const mode=await readObject(app,"recovery-mode.json").catch(e=>{report(e);return {readOnly:true};});
+  readOnly=mode?.readOnly===true;
+  const hostname=q.host || (typeof cfg?.address==="string" && cfg.address.trim()) || "127.0.0.1";
+  const port=q.recoveryPort ?? q.port ?? (Number.isInteger(cfg?.port) && cfg.port>0 && cfg.port<=65535 ? cfg.port : 7891);
+  function unavailable() { health=undefined;destination=undefined;checked=0;generation++; }
+  function target() {
+    if (stopping || readOnly || operation || draining || !managed && (!child || !loopback)) return Promise.resolve(undefined);
+    if (Date.now()-checked<750) return Promise.resolve(destination);
+    const epoch=generation;
+    return probe ??= (async()=>{
+      try {
+        const origin=managed ? undefined : loopback;
+        const response=await fetch((origin ?? "http://localhost")+"/api/v1/status",{
+          ...!origin && {unix:join(dir,"command.sock")},redirect:"error",signal:AbortSignal.timeout(1500)});
+        const status=await response.json();
+        if (epoch!==generation) return;
+        if (!response.ok || !status.ready || !origin && !status.url) {
+          destination=undefined;
+          return;
+        }
+        health=status;
+        version=status.version;
+        stage="healthy";
+        return destination=origin ?? status.url as string;
+      } catch {
+        if (epoch===generation) {destination=undefined;if (stage==="healthy") stage="starting";}
+      } finally { probe=undefined;checked=Date.now(); }
+    })();
+  }
+  async function launch() {
+    if (managed || child || readOnly || stopping || draining) return;
+    const executable=join(app,"current/dist/rpe.js");
+    const pointer=await lstat(join(app,"current")).catch(e=>{if (e.code!=="ENOENT") throw e;});
+    if (pointer && !await Bun.file(executable).exists()) throw Error("The selected release is incomplete. Open recovery to roll back.");
+    const entry=pointer ? executable : process.argv[1];
+    if (child || readOnly || stopping || draining) return;
+    stage="starting";
+    const start=Date.now();
+    child=Bun.spawn([process.execPath,entry,"serve","--data",dataDir,"--host","127.0.0.1","--port","0",
       ...q.uiDir ? ["--ui-dir",q.uiDir] : []],{stdout:"inherit",stderr:"inherit",
-      onExit() {
+      ipc(message,proc) {
+        if (child?.pid!==proc.pid || !message || typeof message!=="object" || !("studio" in message)) return;
+        const url=URL.parse(String(message.studio));
+        if (!url || url.protocol!=="http:" || url.hostname!=="127.0.0.1" || !url.port) return;
+        loopback=url.origin;
+        unavailable();
+      },
+      onExit(proc,code) {
+        if (child?.pid!==proc.pid) return;
         child=undefined;
-        if (stopping) return;
-        failures=Date.now()-start>60000 ? 0 : failures+1;
-        timers.scheduleTimeout(launch,Math.min(30000,500*2**failures));
+        loopback=undefined;
+        unavailable();
+        if (stopping || draining || readOnly || operation) return;
+        failures=Date.now()-start>60000 ? 1 : failures+1;
+        report(Error("Studio stopped during startup or operation (exit "+code+"). Retrying automatically."));
+        timers.scheduleTimeout(()=>{if (!operation) void launch().catch(report);},Math.min(30000,500*2**failures));
       }});
   }
+  const unit=systemdUnits({dataDir}).service.name;
+  const service=(action:string)=>runProgram(["systemctl","--user",action,unit],AbortSignal.timeout(3_600_000),"Service "+action);
+  async function drain() {
+    draining=true;
+    unavailable();
+    try {
+      if (managed) await service("stop");
+      else {
+        const running=child;
+        loopback=undefined;
+        running?.kill("SIGTERM");
+        await running?.exited;
+        if (child===running) child=undefined;
+      }
+    } finally { draining=false; }
+  }
+  async function restart() {
+    const argv=await approvedRestart(dataDir);
+    if (!managed) await drain();
+    if (argv) await runProgram(argv,AbortSignal.timeout(3_600_000),"The approved restart command");
+    if (managed && !argv) await service("restart");
+    else if (!managed) await launch();
+    stage="starting";
+  }
+  function background(work:()=>Promise<unknown>) {
+    operation=work().then(()=>{}).catch(report).finally(()=>{
+      operation=undefined;monitorToken=undefined;unavailable();
+      if (!lastError) stage=readOnly ? "safe" : "starting";
+    });
+  }
+  async function resume() {
+    await ownerKey(dataDir);
+    if (readOnly) {stage="safe";return;}
+    if (await Bun.file(join(app,"update.json")).exists()) {
+      const kernel=createSupervisor();
+      monitorToken=managed ? undefined : crypto.randomUUID();
+      try { await kernel.dispatch(resumeUpdateOp,{dataDir,monitorToken}); }
+      finally { await kernel.close(); }
+    }
+    if (!managed && !child) {
+      const check=await checkInstallation(dataDir,q.databaseUrl);
+      if (!check.ok) throw Error("Startup checks failed. Run rpe check on this server for details.");
+      await launch();
+    }
+  }
+  type Action=EmergencyAction & {expectedVersion?:string};
+  async function admit(q:Action) {
+    const action=q.operation;
+    if (operation || stopping || admitting) return Response.json({error:{code:"head_seq_conflict",message:"Recovery is in progress."}},{status:409});
+    if (readOnly && action!=="safe") return Response.json({error:{message:"Leave safe mode before making changes."}},{status:409});
+    admitting=true;
+    const kernel=createSupervisor();
+    try {
+      const pending=await readObject(app,"update.json");
+      const interrupted=pending?.schemaPending || pending?.stage==="restoring";
+      if (action!=="rollback" && action!=="safe" && interrupted)
+        throw fault("schema_rollback_requires_backup","Restore the matching pre-upgrade backup before restarting.");
+      if (action==="rollback") {
+        const input={dataDir,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId};
+        // Refuse incompatible binaries synchronously, before issuing a 202.
+        await rollbackPlan(input);
+        const plan=await kernel.dispatch(confirmRollbackOp,input);
+        q.targetVersion=plan.targetVersion;
+      }
+      if (action==="restore") {
+        if (!q.restoreBackupId || q.restoreBackupId===pending?.preUpgradeBackupId)
+          throw fault("schema_rollback_requires_backup","Use the pre-upgrade backup with its earlier release.");
+        await kernel.dispatch(verifyBackupOp,{dataDir,id:q.restoreBackupId});
+      }
+      if (action!=="safe" || !q.readOnly) await approvedRestart(dataDir);
+      if (stopping) throw Error("The monitor is stopping.");
+      monitorToken=managed ? undefined : crypto.randomUUID();
+      const control={dataDir,monitorToken};
+      lastError=undefined;
+      stage=action;
+      unavailable();
+      // Release the initiating HTTP response before draining its service.
+      background(async()=>{
+        try {
+          await new Promise<void>(resolve=>timers.scheduleTimeout(resolve,100));
+          if (action==="safe") {
+            await save(modePath,{readOnly:q.readOnly,updatedAt:Date.now()});
+            readOnly=!!q.readOnly;
+            if (readOnly) return await drain();
+            if (interrupted) throw Error("Restore the pre-upgrade backup before restarting.");
+            return await restart();
+          }
+          if (action==="restart") return await restart();
+          if (action==="restore") {
+            await drain();
+            await offlineRestore({dataDir,databaseUrl,file:backupPath(dataDir,q.restoreBackupId!)});
+            return await restart();
+          }
+          if (action==="update") return await kernel.dispatch(stageAndApplyUpdateOp,
+            {...control,channel:q.channel!,expectedVersion:q.expectedVersion});
+          return await kernel.dispatch(rollbackUpdateOp,{...control,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId});
+        } finally { await kernel.close(); }
+      });
+      return Response.json({stage:"accepted",operation:action},{status:202});
+    } catch (e) {
+      await kernel.close();
+      return failure(e,report);
+    } finally { admitting=false; }
+  }
+  const status=()=>({ready:!!destination && !readOnly && !operation,readOnly,updating:!!operation,stage,failures,lastError,
+    version:version ?? process.env.LRE_BUILD_ID});
+  const shell=recoveryShell({dataDir,status,run:admit,backups:cursor=>listBackups({dataDir,cursor,limit:25})});
+  const http=gateway({hostname,port,target,unavailable,async recovery(req,url) {
+    if (url.pathname==="/_local/recovery/status") await target();
+    return shell(req,url);
+  }});
   async function stop() {
     stopping=true;
     await operation;
     timers.clearAll();
-    child?.kill("SIGTERM");
-    await child?.exited;
-    void listener.stop(false).catch(e=>console.error(e));
+    if (!managed) await drain();
+    await http.stop(true);
+    void listener.stop(false).catch(report);
   }
   const listener=Bun.serve({unix,maxRequestBodySize:65536,async fetch(req,server) {
     if (req.headers.has("origin")) return new Response(null,{status:403});
     const path=new URL(req.url).pathname;
-    if (req.method==="POST" && path==="/_local/recovery") {
-      if (operation || stopping) return Response.json({error:{message:"Monitor is busy."}},{status:409});
-      const {operation:action,channel,expectedVersion}=await req.json();
-      if (process.env.RPE_MANAGED_UNIT!=="1" || !["rollback","update"].includes(action) ||
-        action==="update" && !["alpha","beta","release"].includes(channel))
-        return Response.json({error:{message:"A managed monitor is required."}},{status:422});
-      if (operation || stopping) return Response.json({error:{message:"Monitor is busy."}},{status:409});
-      const kernel=createSupervisor();
-      lastError=undefined;
-      // Complete admission before restarting the unit that owns the HTTP request.
-      const work=action==="update" ? kernel.dispatch(stageAndApplyUpdateOp,{dataDir,channel,expectedVersion})
-        : kernel.dispatch(rollbackUpdateOp,{dataDir});
-      operation=work.then(()=>{}).finally(()=>kernel.close()).catch(e=>{
-        lastError=String(e);
-        console.error(e);
-      }).finally(()=>{operation=undefined;});
-      return Response.json({stage:"accepted",operation:action},{status:202});
+    server.timeout(req,0);
+    if (path.startsWith("/child/")) {
+      if (managed || !operation || !monitorToken || monitorToken!==req.headers.get("x-monitor-operation"))
+        return new Response(null,{status:403});
+      if (req.method==="GET" && path==="/child/status") {
+        if (!loopback || !child) return Response.json({ready:false});
+        return fetch(loopback+"/api/v1/status",{signal:req.signal,redirect:"error"});
+      }
+      if (req.method!=="POST" || path!=="/child/stop" && path!=="/child/restart") return new Response(null,{status:404});
+      await drain();
+      if (path==="/child/restart") await launch();
+      return Response.json({stage});
     }
-    if (req.method==="GET" && path==="/status") return Response.json({monitor:true,failures,updating:!!operation,lastError,
-      ...await localRequest(dataDir).catch(()=>({ready:false}))});
+    if (req.method==="POST" && path==="/_local/recovery") {
+      const parsed=parseRecovery.validate(await req.json());
+      if (!parsed.ok) invalid();
+      const a=parsed.value;
+      if (a.id || a.path || (a.operation==="update" ? !a.channel : a.channel || a.expectedVersion) ||
+        a.operation!=="rollback" && (a.targetVersion || a.restoreBackupId)) invalid();
+      if (a.operation!=="rollback" && a.operation!=="update" && a.operation!=="restart") invalid();
+      return admit({...a,operation:a.operation});
+    }
+    if (req.method==="GET" && (path==="/status" || path==="/_local/recovery")) {
+      await target();
+      return Response.json({...destination && health,monitor:true,...status(),url:http.url.origin});
+    }
     if (req.method==="POST" && path==="/stop") {
-      server.timeout(req,0);
       await stop();
       return Response.json({stopped:true});
     }
     return new Response(null,{status:404});
-  }});
+  },error:e=>failure(e,report)});
   try {
     await chmod(unix,0o600);
-    if (await Bun.file(join(dataDir,"app/update.json")).exists()) {
-      const kernel=createSupervisor();
-      try { await kernel.dispatch(resumeUpdateOp,{dataDir}); } finally { await kernel.close(); }
-    }
     shutdown(stop);
-    if (process.env.RPE_MANAGED_UNIT!=="1") launch();
-  } catch (e) { await listener.stop(true); throw e; }
+    console.log("Recovery available at "+http.url.origin+"/recovery");
+    background(resume);
+  } catch (e) { await listener.stop(true);await http.stop(true);throw e; }
 }
 async function storage<T>(dir:string,run:Parameters<typeof withStorage<T>>[2]) {
   return exclusive(dir,async ()=>{
@@ -117,8 +297,20 @@ async function storage<T>(dir:string,run:Parameters<typeof withStorage<T>>[2]) {
 }
 export async function serveInstallation(q:Lifecycle) {
     if (q.monitor) return monitor(q);
+    const mode=await readObject(join(q.dataDir,"app"),"recovery-mode.json");
+    if (mode?.readOnly) {
+      console.log("Safe read-only mode is active. Open recovery to start Studio.");
+      return;
+    }
+    const journal=await readObject(join(q.dataDir,"app"),"update.json");
+    if (journal?.stage==="restoring" || journal?.schemaPending)
+      throw Error("Recovery must finish before Studio can start.");
     const runtime=await startServer(q);
-    shutdown(runtime.close);
+    if (process.send) process.send({studio:runtime.url});
+    shutdown(async()=>{
+      try { await runtime.close(); }
+      finally { if (process.connected) process.disconnect?.(); }
+    });
     console.log("Listening at "+runtime.url);
 }
 const deps:RpeCliDeps={
@@ -140,17 +332,26 @@ const deps:RpeCliDeps={
     }
   },
   async status({dataDir}) {
-    if (!process.env.RPE_URL) return localRequest(dataDir);
+    if (!process.env.RPE_URL) {
+      return localRequest(dataDir,undefined,await hasSocket(dataDir,true));
+    }
     return (await client(dataDir)).json("/status");
   },
   async connection({dataDir,action,id}) {
     const base="/connections"+(id?"/"+segment(id):""), http=await client(dataDir);
     return action==="test" ? http.json(base+"/test","POST",{}) : http.json(base,action==="remove"?"DELETE":"GET");
   },
-  async update({dataDir,channel="alpha",check}) {
-    if (!check && await active(dataDir)) return localRequest(dataDir,{operation:"update",channel});
+  async update({dataDir,channel="alpha",check,rollback,restoreBackupId}) {
+    if (!check) {
+      const action=rollback ? {operation:"rollback",restoreBackupId} : {operation:"update",channel};
+      const monitored=await hasSocket(dataDir,true);
+      if (monitored && !(await localRequest(dataDir,undefined,true)).ready) return localRequest(dataDir,action,true);
+      if (await active(dataDir)) return localRequest(dataDir,action);
+      if (monitored) return localRequest(dataDir,action,true);
+    }
     const kernel=createSupervisor();
     try {
+      if (rollback) return await kernel.dispatch(rollbackUpdateOp,{dataDir,restoreBackupId});
       return check ? await kernel.dispatch(checkUpdateOp,{dataDir,channel}) :
         await kernel.dispatch(stageAndApplyUpdateOp,{dataDir,channel});
     } finally { await kernel.close(); }
@@ -158,16 +359,31 @@ const deps:RpeCliDeps={
 };
 if (Bun.isMainThread && import.meta.main) {
   const args=process.argv.slice(2);
-  if (args[0]==="unit-prestart") args[0]="check";
+  const prestart=args[0]==="unit-prestart";
+  if (prestart) args[0]="check";
   const amend=args[0]==="allow" || args[0]==="deny";
   let record="";
-  const code=await runRpeCli(args,amend ? {...deps,stdout:s=>{record+=s;}} : deps);
+  const code=await runRpeCli(args,amend ? {...deps,stdout:s=>{record+=s;}} :
+    prestart ? {...deps,async check({dataDir}) {
+      const app=join(dataDir,"app");
+      const journal=await readObject(app,"update.json");
+      if ((await readObject(app,"recovery-mode.json"))?.readOnly)
+        return {readOnly:true,workers:await assets()};
+      if (journal?.schemaPending && journal.stage==="unit-prestart") {
+        // Use the staged build's actual boot path for schema installation,
+        // legacy import and system-state migration, with no public listener.
+        await assets();
+        const runtime=await startServer({dataDir,host:"127.0.0.1",port:0});
+        await runtime.close();
+      }
+      return await checkInstallation(dataDir,database);
+    }} : deps);
   process.exitCode=code;
   if (amend && !code) {
     const {args:items,has,value}=flags(args.slice(1),["data"],["list","recovery"]);
     const dir=streams(deps).data(value.data);
     const kind=has("recovery") ? "recovery" : items[0];
-    if (kind && (database || await Bun.file(join(dir,"pg/data/PG_VERSION")).exists())) {
+    if (kind && kind!=="restart-command" && (database || await Bun.file(join(dir,"pg/data/PG_VERSION")).exists())) {
       const fingerprint=args[0]==="allow" ? items[1] || kind : undefined;
       await storage(dir,async (_kernel,_url,sql)=>syncGrants(sql,dir,{kind,fingerprint}));
     }

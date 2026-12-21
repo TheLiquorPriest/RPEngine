@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { apiClient, flags, segment, streams, Usage, writeDownload, type CliIo } from "./io";
 import { changeKeys, checkInstallation, consent, databaseCheck, readOptional } from "./local";
 import { command, down, hasSocket, serve, up, type Lifecycle } from "./lifecycle";
-import { activeChannel } from "../../kernel/update";
+import { compile, type Static } from "@earendil-works/pi-schema";
+import { activeChannel, backupId, channelSchema } from "../../kernel/update";
 import { offlineBackup, offlineRestore } from "./archive";
 
 type Service<Q> = (options: Q & { dataDir:string }) => Promise<unknown>;
@@ -19,19 +20,19 @@ export interface RpeCliDeps extends CliIo {
   check?: Service<{into?:string;within?:number}>;
   backup?: Service<{out:string}>;
   restore?: Service<{file:string}>;
-  update?: Service<{channel?:"alpha"|"beta"|"release"; check:boolean}>;
+  update?: Service<{channel?:Static<typeof channelSchema>; check:boolean;rollback?:boolean;restoreBackupId?:string}>;
   connection?: Service<{action:"list"|"test"|"remove"; id?:string}>;
 }
 const help = [
   "Usage: rpe <command> [--data <folder>]",
-  "  serve [--host <host>] [--port <n>] [--ui-dir <dir>] [--monitor]",
+  "  serve [--host <host>] [--port <n>] [--ui-dir <dir>] [--monitor [--recovery-port <n>]]",
   "  up [--systemd] [--port <n>] | down [--systemd]",
   "  status [--json] | check [--json] [--into <dir>] [--within <sec>]",
   "  key [create | list | revoke <id>]",
-  "  allow [<capability> [fingerprint] | --list | --recovery]",
+  "  allow [restart-command | <capability> [fingerprint] | --list | --recovery]",
   "  deny <capability> | switches",
   "  backup [--out <file>] | restore <file>",
-  "  update [--channel alpha|beta|release] [--check]",
+  "  update [--channel alpha|beta|rc|stable|release] [--check] | update --rollback [--backup <id>]",
   "  connection [list | test <id> | remove <id>]",
   "  migrate (show automatic migration history)",
   "  version | help",
@@ -41,10 +42,10 @@ const help = [
 function parse(argv: string[]) {
   const [cmd,...rest] = argv;
   const options: Record<string,[string[],string[]]> = {
-    serve: [["port","host","ui-dir"],["monitor"]], up: [["port"],["systemd"]], down: [[],["systemd"]],
+    serve: [["port","host","ui-dir","recovery-port"],["monitor"]], up: [["port"],["systemd"]], down: [[],["systemd"]],
     status: [[],["json"]], check: [["into","within"],["json"]], key: [[],[]], allow: [[],["list","recovery"]],
     deny: [[],[]], switches: [[],[]], backup: [["out"],[]], restore: [[],[]],
-    update: [["channel"],["check"]], connection: [[],[]], migrate: [[],[]],
+    update: [["channel","backup"],["check","rollback"]], connection: [[],[]], migrate: [[],[]],
   };
   if (!Object.hasOwn(options,cmd)) throw new Usage(help);
   const [strings,booleans] = options[cmd];
@@ -52,10 +53,14 @@ function parse(argv: string[]) {
   const [action] = args;
   const channel = value.channel;
   if ((cmd==="allow" || cmd==="deny") && action &&
-    !["code-mode","mcp-command","acp-local-app","web-search","recovery"].includes(action)) throw new Usage(help);
+    !["code-mode","mcp-command","acp-local-app","web-search","recovery","restart-command"].includes(action)) throw new Usage(help);
   if (value.port && (!/^\d+$/.test(value.port) || Number(value.port) > 65535)) throw new Usage(help);
   if (value.within && (!/^[1-9]\d*$/.test(value.within) || !Number.isSafeInteger(Number(value.within)*1000))) throw new Usage(help);
-  if (channel && channel !== "alpha" && channel !== "beta" && channel !== "release") throw new Usage(help);
+  if (channel && !compile(channelSchema).check(channel)) throw new Usage(help);
+  const recovery=value["recovery-port"];
+  if (recovery && (!has("monitor") || !/^\d+$/.test(recovery) || +recovery>65535)) throw new Usage(help);
+  if (has("rollback") && (has("check") || channel) ||
+    value.backup && (!has("rollback") || !compile(backupId).check(value.backup))) throw new Usage(help);
   if (args.some(s => !s.trim())) throw new Usage(help);
   function validArguments() {
     switch (cmd) {
@@ -65,13 +70,13 @@ function parse(argv: string[]) {
         args.length === 2 && ["remove","test"].includes(action);
       case "allow":
         if (has("list") || has("recovery")) return !args.length && has("list") !== has("recovery");
-        return args.length <= 2;
+        return args.length <= (action==="restart-command" ? 1 : 2);
       case "deny": case "restore": return args.length === 1;
       default: return !args.length;
     }
   }
   if (!validArguments()) throw new Usage(help);
-  return {cmd,args,has,value,channel:channel as "alpha"|"beta"|"release"|undefined};
+  return {cmd,args,has,value,channel:channel as Static<typeof channelSchema>|undefined};
 }
 
 async function run(argv:string[], deps:RpeCliDeps) {
@@ -85,7 +90,7 @@ async function run(argv:string[], deps:RpeCliDeps) {
   const [action,id] = args;
   const databaseUrl = deps.databaseUrl ?? env.RPE_DATABASE_URL ?? env.RPH_DATABASE_URL ?? env.DATABASE_URL;
   const config: Lifecycle = {dataDir, databaseUrl, port:value.port ? Number(value.port) : undefined,
-    host:value.host, uiDir:value["ui-dir"], monitor:has("monitor"),systemd:has("systemd")};
+    recoveryPort:value["recovery-port"] ? Number(value["recovery-port"]) : undefined, host:value.host, uiDir:value["ui-dir"], monitor:has("monitor"),systemd:has("systemd")};
   async function http() {
     const runtime = !env.RPE_URL && await hasSocket(dataDir) ? await command(dataDir) : undefined;
     const url = env.RPE_URL || runtime?.url || "http://127.0.0.1:7891";
@@ -134,6 +139,11 @@ async function run(argv:string[], deps:RpeCliDeps) {
         return offlineRestore({dataDir,file,databaseUrl});
       }
       case "update": {
+        if (has("rollback")) {
+          const restoreBackupId=value.backup;
+          if (deps.update && !env.RPE_URL) return deps.update({dataDir,check:false,rollback:true,restoreBackupId});
+          return (await http()).json("/runtime/update/rollback","POST",{restoreBackupId});
+        }
         const check = has("check");
         if (deps.update && !env.RPE_URL) return deps.update({dataDir,channel:channel ?? await activeChannel(dataDir),check});
         const client = await http();

@@ -11,7 +11,8 @@ import { createSession } from "@earendil-works/pi-durable";
 import { initSessionLineage, MuxLineageDocToken } from "pi-multiplex";
 import { createBackupOp, duplicateWorldOp, exportChronicleOp, exportWorldBundleOp, importWorldBundleOp,
   listBackups, storageStatus, storageTidyOp, verifyBackupOp } from "../../kernel/backups";
-import { activeChannel, channelSchema, checkUpdateOp, readRuntimeLogs } from "../../kernel/update";
+import { activeChannel, approvedRestart, backupId, channelSchema, checkUpdateOp, readRuntimeLogs, releaseVersion, rollbackPlan } from "../../kernel/update";
+import { runProgram } from "../../kernel/update/restart";
 import { socketDirectory } from "../server/socket";
 import { branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
@@ -161,7 +162,20 @@ const portable:Route[] = [
 
 async function recovery(c:Context,q:RecoveryAction) {
   await requireSystemConsent(c.sql,"recovery","recovery");
-  const path = join(socketDirectory(c.owner!.dataDir),"command.sock");
+  const dataDir=c.owner!.dataDir;
+  if (q.operation==="rollback") await rollbackPlan({...q,dataDir});
+  const dir=socketDirectory(dataDir);
+  if (["restart","rollback","update"].includes(q.operation)) {
+    const argv=await approvedRestart(dataDir);
+    if (argv && q.operation==="restart") {
+      const monitor=await lstat(join(dir,"monitor.sock")).catch(e=>{ if (e.code!=="ENOENT") throw e; });
+      if (!monitor) {
+        await runProgram(argv,c.signal,"The approved restart command");
+        return Response.json({stage:"restarted"});
+      }
+    }
+  }
+  const path = join(dir,"command.sock");
   return await fetch("http://localhost/_local/recovery",{unix:path,method:"POST",headers:{"content-type":"application/json"},
     body:JSON.stringify(q),signal:c.signal,redirect:"error"});
 }
@@ -212,6 +226,8 @@ const operations:Route[] = [
     return await file.exists() ? await file.json() : {stage:"idle"};
   }),
   opsRoute("POST","/runtime/update/apply",channel,async (c,q)=>recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)})),
+  opsRoute("POST","/runtime/update/rollback",obj({targetVersion:opt(releaseVersion),restoreBackupId:opt(backupId)}),
+    (c,q)=>recovery(c,{operation:"rollback",...q})),
   opsRoute("POST","/runtime/restart",empty,c=>recovery(c,{operation:"restart"})),
 ];
 export const systemOpsRoutes:Route[] = [

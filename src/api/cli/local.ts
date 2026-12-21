@@ -7,10 +7,11 @@ import { join, resolve } from "node:path";
 import { createPostgresPool, ensurePostgresConnection } from "rp-harness";
 import type { Sql } from "postgres";
 import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
+import { restartCommand } from "../../kernel/update/restart";
 import { ownerKey } from "../auth";
 import { createRpeV5Server, type RpeV5Options } from "../server";
 
-interface Grant { capability: string; fingerprint: string; grantedAt: number; label: string }
+interface Grant { configFingerprint?: string; capability: string; fingerprint: string; grantedAt: number; label: string }
 interface OwnerRecord { id: string; sha256: string; createdAt: number }
 const hash = (key: string) => createHash("sha256").update(key).digest("hex");
 
@@ -97,9 +98,15 @@ export function consent(dir: string, action: string, capability?: string, finger
   return exclusive(dir, async () => {
     const current = await grants(dir);
     if (!capability) return { version: 1, grants: current };
+    const restart=capability==="restart-command";
+    if (restart && action==="allow") {
+      const command=await restartCommand(dir);
+      if (!command) throw Error("Set update.restartCommand in config.json before allowing it.");
+      fingerprint=command.configFingerprint;
+    }
     const next = current.filter(g => g.capability !== capability ||
-      (action === "allow" && g.fingerprint !== fingerprint));
-    if (action === "allow") next.push({ capability, fingerprint, grantedAt: Date.now(), label: capability });
+      (!restart && action === "allow" && g.fingerprint !== fingerprint));
+    if (action === "allow") next.push({ capability, fingerprint, ...restart && {configFingerprint:fingerprint}, grantedAt: Date.now(), label: capability });
     const value = { version: 1, grants: next };
     await privateWrite(join(dir, "consents.json"), JSON.stringify(value));
     return value;
@@ -191,10 +198,10 @@ async function inspectSchema(sql:Sql, version:string|undefined, dataDir:string, 
     ok: !missing.length && version?.startsWith("17.") === true && reports?.[0]?.status !== "aborted" };
 }
 
-async function assets(expected?: Record<string,string>) {
+export async function assets(expected?: Record<string,string>) {
   const source = import.meta.url.endsWith(".ts");
   const root = resolve(import.meta.dir, source ? "../../../node_modules/rp-harness/dist/workers" : "workers");
-  const files = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm"];
+  const files = ["rph-worker.js", "codemode-worker.js", "quickjs.wasm", "pi-images-worker.js", "photon_rs_bg.wasm", "re2.wasm"];
   if (!source) files.push("actor-worker-entry.js", "terminal-worker-entry.js", "blueprint-worker-entry.js");
   const manifest = expected ?? await readObject(root, "sha256.json");
   const digests: Record<string,string> = {};
