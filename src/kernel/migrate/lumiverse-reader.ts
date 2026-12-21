@@ -1,6 +1,6 @@
 // CORE §§1.3, 13.1. Lumiverse owns these files, including its live WAL.
 // Read just one chat at a time. Never checkpoint or recover the source.
-import { Database } from "bun:sqlite";
+import { Database, type SQLQueryBindings } from "bun:sqlite";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { ident, jsonOrText, type Doc } from "./staging";
@@ -103,9 +103,19 @@ export class LumiverseReader {
     if (source) return new LumiverseReader(source);
   }
 
+  private *query<T>(sql:string,...bindings:SQLQueryBindings[]) {
+    try {
+      using stmt=this.source.db.prepare<T,SQLQueryBindings[]>(sql);
+      yield* stmt.iterate(...bindings);
+    } catch (error) {
+      if (error instanceof SourceUnavailable) throw error;
+      throw new SourceUnavailable();
+    }
+  }
+
   columns(table:string) {
-    return new Set(this.source.db.query<{name:string},[string]>(
-      "SELECT name FROM pragma_table_info(?) LIMIT 250").all(table).map(c=>c.name));
+    const columns=this.query<{name:string}>("SELECT name FROM pragma_table_info(?) LIMIT 250",table);
+    return new Set(Array.from(columns,c=>c.name));
   }
 
   *records(table:string, where:Record<string,string>={},fields?:string[]) {
@@ -114,13 +124,11 @@ export class LumiverseReader {
     const names=(fields ?? [...columns]).filter(k=>columns.has(k)).map(ident);
     if (!names.length) return;
     const filter=Object.keys(where).map(k=>ident(k)+"=?").join(" AND ");
-    using stmt=this.source.db.prepare<Doc,string[]>("SELECT "+names.join(",")+" FROM "+ident(table)+(filter ? " WHERE "+filter:""));
-    yield* stmt.iterate(...Object.values(where));
+    yield* this.query<Doc>("SELECT "+names.join(",")+" FROM "+ident(table)+(filter ? " WHERE "+filter:""),...Object.values(where));
   }
 
   chat(id:string) {
-    const row=this.records("chats",{id},["id","name","updated_at","metadata","character_id","active_branch_id","user_id"]).next().value;
-    if (row) {
+    for (const row of this.records("chats",{id},["id","name","updated_at","metadata","character_id","active_branch_id","user_id"])) {
       const metadata=jsonOrText(row.metadata) ?? {};
       return {name:clean(row.name ?? "").trim() || undefined,updatedAt:milliseconds(row.updated_at),
         metadata,characterId:row.character_id,userId:row.user_id,active:row.active_branch_id ?? metadata.active_branch_id};
@@ -147,11 +155,10 @@ export class LumiverseReader {
     if (!cols.has("chat_id")) return;
     const fields=["id","index_in_chat","is_user","content","swipes","swipe_id","send_date","swipe_dates"]
       .filter(k=>cols.has(k)).map(k=>"m."+ident(k)).join(",");
-    const db=this.source.db;
     let active=selected ?? this.chat(id)?.active;
     if (cols.has("branch_id")) {
-      const ids=db.query<{branch_id:string},[string]>(`SELECT DISTINCT branch_id FROM messages
-        WHERE chat_id=? AND branch_id IS NOT NULL LIMIT 2`).all(id);
+      const ids=[...this.query<{branch_id:string}>(`SELECT DISTINCT branch_id FROM messages
+        WHERE chat_id=? AND branch_id IS NOT NULL LIMIT 2`,id)];
       if (ids.length===1 && !selected) active=ids[0].branch_id;
       if (ids.length>1 && active==null) throw Error("Missing active branch for a multi-branch chat");
     }
@@ -172,8 +179,7 @@ export class LumiverseReader {
         AND NOT EXISTS(SELECT 1 FROM active_path WHERE parent IS NOT NULL)
     ) SELECT ${fields} FROM visible v JOIN messages m ON m.id=v.id AND m.chat_id=$chat
       ORDER BY m.index_in_chat,m.id`;
-    using statement=db.prepare<Message,[Record<string,string|null>]>(query);
-    for (const row of statement.iterate({$chat:id,...filter && {$active:active ?? null}})) yield telling(row);
+    for (const row of this.query<Message>(query,{$chat:id,...filter && {$active:active ?? null}})) yield telling(row);
   }
 
   verify() { return this.source.verify(); }

@@ -110,11 +110,12 @@ export async function* rows(tx: Tx, filter: Fragment, sample: () => void) {
   }
 }
 
-export async function put(tx: Tx, table: typeof tables[number], record: Doc) {
+export async function put(tx: Tx, table: typeof tables[number], record: Doc, deduplicateBy?: string[]) {
   const name = ident("rpe_" + table);
   const cols = Object.keys(record).filter(k => record[k] !== undefined).map(ident).join(",");
+  const conflict = deduplicateBy ? `ON CONFLICT (${deduplicateBy.map(ident).join(",")}) DO NOTHING` : "";
   await tx.unsafe(`INSERT INTO pg_temp.${name} (${cols})
-    SELECT ${cols} FROM jsonb_populate_record(NULL::pg_temp.${name},$1::text::jsonb) LIMIT 1`, [JSON.stringify(record)]);
+    SELECT ${cols} FROM jsonb_populate_record(NULL::pg_temp.${name},$1::text::jsonb) LIMIT 1 ${conflict}`, [JSON.stringify(record)]);
 }
 
 export interface TableDigest {
@@ -207,6 +208,7 @@ export async function receipt(c: Scope, op: string, key: string, after: Doc, tar
   const id = originalId ?? uuid(c.world,c.branch,c.reality,c.seq,take,op,key);
   await put(c.tx,"kernel_receipt",{ ...scope(c), receipt_id: id, take_id: take, beat_index: index,
     world_clock_ms: c.clock, actor_seat: "Keeper", op_kind: op, target_entity_ids: targets,
-    before_slice: {}, after_slice: after, worded_summary: op, sovereignty_snapshot: {master:0.5}, created_at:c.created });
+    before_slice: {}, after_slice: after, worded_summary: op, sovereignty_snapshot: {master:0.5}, created_at:c.created },
+    ["receipt_id"]);
   return id;
 }

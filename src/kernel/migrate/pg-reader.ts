@@ -26,7 +26,6 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       // repeatable-read snapshot, including during a concurrent update.
       if (!pk.length) pk.push({attname:"ctid",col:"ctid",ord:1});
       const cols = pk.map(k => k.col).join(",");
-      const expected=columns.some(c=>c.attname==="sha256") ? "coalesce(s.sha256,encode(sha256(s.bytes),'hex'))" : "encode(sha256(s.bytes),'hex')";
       const pickedKey = pk.map(k => "p."+k.col).join(",");
       const world = t === "world_file" || t === "world_part";
       // PG 17 fetches external values to form the composite for pg_column_size(s).
@@ -34,10 +33,16 @@ export async function readPostgres(tx: Tx, schema: string, digests: TableDigest[
       const size = world
         ? "CASE WHEN lower(s.file) LIKE '%.json' THEN coalesce(octet_length(s.bytes),0)+256 ELSE 256 END"
         : ["64::bigint",...columns.map(c => `coalesce(${c.has_length ? "octet_length":"pg_column_size"}(s.${c.col}),0)`)].join("+");
+      // Hash once: fill a missing digest OR check a supplied JSON digest.
+      // Media verifies supplied digests while streaming the original bytes.
+      const hasSha256 = columns.some(c => c.attname==="sha256");
+      const hash = "encode(sha256(s.bytes),'hex')";
+      const expected = hasSha256 ? `coalesce(s.sha256,${hash})` : hash;
+      const valid = hasSha256 ? `CASE WHEN s.sha256 IS NULL THEN true ELSE ${hash}=s.sha256 END` : "true";
       const doc = world
         ? `jsonb_build_object('user',${columns.some(c=>c.attname==='user') ? 's."user"':'null'},'world',s.world,'file',s.file,'sha256',${expected}) ||
             CASE WHEN lower(s.file) LIKE '%.json'
-            THEN jsonb_build_object('bytes',convert_from(s.bytes,'UTF8'),'valid',encode(sha256(s.bytes),'hex')=${expected})
+            THEN jsonb_build_object('bytes',convert_from(s.bytes,'UTF8'),'valid',${valid})
             ELSE jsonb_build_object('byte_size',octet_length(s.bytes)) END`
         : "to_jsonb(s)";
       const asset = world ? ",payload->>'file' AS asset_file,payload->>'byte_size' AS asset_size,payload->>'sha256' AS asset_hash" : "";

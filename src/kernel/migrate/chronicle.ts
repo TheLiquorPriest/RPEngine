@@ -219,7 +219,7 @@ async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: stri
     c.sample();
   }
   const active = claimed.get(msg.active);
-  if (active && active!==lead.id) {
+  if (lead.active && !lead.selected && active && active!==lead.id) {
     await tx`UPDATE v4_telling set active=(id=${active}) where seq=${seq} and message=${msg.id}`;
     await tx`UPDATE ${tx.identifier(schema,"rpe_chronicle_turn")} t SET active_take_id=${active}
       WHERE world_id=${c.world} AND branch_id=${c.branch} AND turn_seq=${seq}

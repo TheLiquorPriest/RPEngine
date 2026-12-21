@@ -21,18 +21,22 @@ export async function proposal(c:Scope,id:string,title:string,body:string,data:D
   const [w]=await c.tx`select canon_rev from pg_temp.rpe_world where world_id=${c.world} limit 1`;
   await put(c.tx,"canon_proposal",{world_id:c.world,branch_id:c.branch,state_seq:c.seq,literary_turn_seq:c.turn ?? c.seq,
     proposal_id:uuid(c.branch,id),expected_canon_rev:w.canon_rev,before_slice:{},status:"pending",created_at:c.created,
-    after_slice:{source:data,article:{slug:id,title,markdownTemplate:body,epistemicTier:"meta_secret",nativeActivation:activation()}}});
+    after_slice:{source:data,article:{slug:id,title,markdownTemplate:body,epistemicTier:"meta_secret",nativeActivation:activation()}}},
+    ["world_id","branch_id","proposal_id"]);
 }
 export async function storyDesk(c:Scope,kind:string,id:string,story:Doc) {
   const f=story.fields ?? story, title=String(f.title ?? story.name ?? f.label ?? f.summary ?? id);
   const body=String(f.text ?? f.body ?? f.content ?? f.description ?? f.summary ?? f.truth ?? f.prose ?? title);
   const slug="story-"+kind+"-"+id;
-  const rid=await receipt(c,"v4.story",slug,{story:{...story,kind}});
+  // Several revisions can share a slug at the migrated head. Keep each
+  // distinct source in its receipt while projecting the slug only once.
+  const rid=await receipt(c,"v4.story",uuid(slug,story),{story:{...story,kind}});
   if (kind==="canon" || kind==="retcon") {
     await put(c.tx,"wiki_article",{...revision(c),slug,title,epistemic_tier:"objective_truth",markdown_template:body,
       native_activation:activation(false),retcon_fence:kind==="retcon" ? {fenceId:slug,revId:rid,
         supersededClaim:f.supersededClaim ?? f.before ?? title,canonicalTruth:f.canonicalTruth ?? body,
-        effectiveTurnSeq:f.turnSeq ?? c.turn ?? c.seq,visibility:"public_continuity",entityRefs:f.entityRefs ?? []}:undefined});
+        effectiveTurnSeq:f.turnSeq ?? c.turn ?? c.seq,visibility:"public_continuity",entityRefs:f.entityRefs ?? []}:undefined},
+      ["world_id","branch_id","slug","state_seq"]);
   } else if (kind==="player" || kind==="premise") {
     await guidance(c,kind==="player" ? "BOUNDARIES.md":"SHOWRUNNER_NOTES.md",body);
   } else if (kind==="record") await proposal(c,slug,title,body,story);
@@ -43,7 +47,8 @@ export async function storyDesk(c:Scope,kind:string,id:string,story:Doc) {
     const surface=kind==="due" ? "agenda":["chapter","arc","beat"].includes(kind) ? "chronicle-spine":"tracks";
     await put(c.tx,"story_horizon",{...scope(c),horizon_id:slug,kind:["arc","thread","quest","mystery","motif","seed"].includes(kind) ? kind:"horizon",
       title:date ? date.slice(0,16).replace("T"," ")+" · "+title:title,due_clock_ms:date ? at:null,
-      payload_jsonb:{...f,summary:body,category:kind,surface,calendarDate:date}});
+      payload_jsonb:{...f,summary:body,category:kind,surface,calendarDate:date}},
+      ["world_id","branch_id","reality_id","horizon_id","state_seq"]);
   }
   return rid;
 }
