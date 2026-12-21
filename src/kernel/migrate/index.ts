@@ -55,7 +55,12 @@ export const runOfflineV4Migration = defineAsyncOp({
     let peak = 0;
     const sample = () => {
       ctx.signal.throwIfAborted();
-      peak = Math.max(peak,process.memoryUsage().rss);
+      let rss=process.memoryUsage.rss();
+      if (rss>384*1024*1024) {
+        globalThis.Bun?.gc?.(true);
+        rss=process.memoryUsage.rss();
+      }
+      peak = Math.max(peak,rss);
       if (peak>512*1024*1024) throw new Error("Migration exceeded 512 MiB RSS");
     };
     let upgrade: boolean;

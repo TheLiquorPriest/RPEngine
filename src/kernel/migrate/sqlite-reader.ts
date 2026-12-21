@@ -29,6 +29,8 @@ function snapshot(path: string, transientWal: boolean) {
   try {
     db.run("PRAGMA busy_timeout=5000");
     db.run("PRAGMA query_only=ON");
+    db.run("PRAGMA mmap_size=0");
+    db.run("PRAGMA cache_size=-4000");
     // Bun returns integer pragma values as bigint with safeIntegers enabled.
     if (Number(db.query<{query_only:bigint},[]>("PRAGMA query_only").get()?.query_only)!==1)
       throw new Error("SQLite source is not query-only");

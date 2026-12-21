@@ -35,6 +35,8 @@ export interface Telling {
 }
 const clean = (s: string) => s.replaceAll("\0","");
 function isSystemOnly(value:unknown) {
+  if (typeof value==="string" && !value.includes("spindle_role") &&
+      !value.includes("is_system") && !value.includes("_loom_inject")) return false;
   const extra=jsonOrText(value);
   return extra?.spindle_role==="system" || extra?.is_system===true || extra?._loom_inject===true;
 }
@@ -76,6 +78,8 @@ async function openSource(path: string, queries: string[]) {
     db = new Database(path,{readonly:true});
     db.run("PRAGMA busy_timeout=5000");
     db.run("PRAGMA query_only=ON");
+    db.run("PRAGMA mmap_size=0");
+    db.run("PRAGMA cache_size=-4000");
     if (db.query<{query_only:number},[]>("PRAGMA query_only").get()?.query_only!==1) throw new SourceUnavailable();
     db.run("BEGIN");
     // BEGIN is deferred. Pin the read mark before the first chat or metadata
@@ -190,9 +194,23 @@ export class LumiverseReader {
   // A pure v50 upgrade already has the prose. Read only injection metadata
   // for those messages, including swipes on previously selected branches.
   *systemMessages(chat:string) {
-    if (!this.columns("messages").has("extra")) return;
-    for (const m of this.records("messages",{chat_id:chat},["id","extra"]))
-      if (isSystemOnly(m.extra)) yield String(m.id);
+    const cols=this.columns("messages");
+    if (!cols.has("id") || !cols.has("chat_id") || !cols.has("extra")) return;
+    let after:string|undefined;
+    for (;;) {
+      const cursor=after===undefined ? "" : "AND id>?";
+      const rows=this.query<{id:string;extra:string}>(`SELECT id, extra FROM messages
+        WHERE chat_id=? ${cursor} AND extra IS NOT NULL
+          AND (instr(extra,'spindle_role')>0 OR instr(extra,'is_system')>0 OR instr(extra,'_loom_inject')>0)
+        ORDER BY id LIMIT 128`,chat,...after===undefined ? [] : [after]);
+      let count=0;
+      for (const m of rows) {
+        after=m.id;
+        count++;
+        if (isSystemOnly(m.extra)) yield String(m.id);
+      }
+      if (count<128) return;
+    }
   }
 
   async images(tx:Tx,path:string,media:MigrationMedia,sample:()=>void) {
