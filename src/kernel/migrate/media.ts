@@ -15,7 +15,7 @@ export class MigrationMedia {
   private module?: ReturnType<typeof compileImages>;
   constructor(private readonly dataDir: string | undefined, private readonly sample: () => void) {}
 
-  async add(tx: Tx, file: string, size: number, expected: string, read: ReadChunk) {
+  async add(tx: Tx, file: string, size: number, expected: string|undefined, read: ReadChunk) {
     if (!this.dataDir) throw new Error("The data directory is required for v4 media");
     if (!Number.isSafeInteger(size) || size<0 || expected && !/^[a-f0-9]{64}$/.test(expected)) {
       throw new Error("Invalid world asset size or SHA-256");

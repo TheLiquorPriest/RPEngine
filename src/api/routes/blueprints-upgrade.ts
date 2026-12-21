@@ -350,17 +350,21 @@ async function assignBooks(c:Context,q:Static<typeof triage>) {
     const books=await tx`with ${lineage(tx,s,viewer,h.n)}
       select collection_id from (${collectionView(tx,s)}) b where collection_id=any(${ids}::text[]) limit ${ids.length}`;
     if (books.length!==ids.length) missing();
+    const member=tx`(collection_id=any(${ids}::text[]) or
+      coalesce(legacy_trigger_facet->'memberCollectionIds','[]'::jsonb) ?| ${ids}::text[])`;
     let cursor="",updatedArticles=0,canon=false;
     for (;;) {
       c.signal.throwIfAborted();
       // Match collection membership after resolving the winning revision.
       const items=await tx`with ${lineage(tx,s,viewer,h.n)}, latest as (
         ${revisions(tx,s,tx`a.slug>${cursor} and a.slug in (select slug from rpe_v5.rpe_wiki_article
-          where world_id=${c.w} and collection_id=any(${ids}::text[]))`)})
-        select slug,doc from latest where not deleted and collection_id=any(${ids}::text[]) order by slug limit 25`;
+          where world_id=${c.w} and ${member})`)})
+        select slug,doc from latest where not deleted and ${member} order by slug limit 25`;
       for (const {slug,doc} of items) {
         c.signal.throwIfAborted();
-        const article:Article=doc,tier=tiers.get(article.collectionId!)!;
+        const article:Article=doc;
+        const tier=tiers.get(article.collectionId!) ?? ids.filter(id=>article.legacyTriggerFacet?.memberCollectionIds?.includes(id))
+          .map(id=>tiers.get(id)).find(Boolean)!;
         cursor=slug;
         if (article.epistemicTier===tier && !article.needsPublicReview) continue;
         await writeArticle(tx,s,at,{...article,epistemicTier:tier,needsPublicReview:false,

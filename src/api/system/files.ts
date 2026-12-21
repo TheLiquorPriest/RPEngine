@@ -323,7 +323,7 @@ export async function readScopedFile(c:Context,q:FileAsk,editor=false) {
     return {...file,content:content.join("\n\n")};
   });
 }
-const referenceFilters=obj({sourceKind:opt(oneOf(["preset","loom_item","lumia_item","imported_codex","legacy_regex_pcre"])),
+const referenceFilters=obj({sourceKind:opt(oneOf(["preset","loom_item","lumia_item","imported_codex","legacy_regex_pcre","legacy_regex_prompt"])),
   category:opt(str()),q:opt(str()),cursor:page.cursor,limit:page.limit});
 const copyTarget={targetPath:file,layer:oneOf(["world","branch"]),branchId:opt(id),mode:opt(mode)};
 const copyRequest=obj({...copyTarget,worldId:id,refId:id});

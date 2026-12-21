@@ -351,11 +351,20 @@ CREATE INDEX IF NOT EXISTS rpe_guidance_state_idx ON rpe_v5.rpe_guidance_artifac
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_imported_reference (
   ref_id TEXT NOT NULL, world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE,
-  source_kind TEXT NOT NULL CHECK (source_kind IN ('preset','loom_item','lumia_item','imported_codex','legacy_regex_pcre')),
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('preset','loom_item','lumia_item','imported_codex','legacy_regex_pcre','legacy_regex_prompt')),
   title TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', content_md TEXT NOT NULL,
   metadata_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb, created_at BIGINT NOT NULL,
   PRIMARY KEY (world_id, ref_id)
 );
+
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='rpe_v5.rpe_imported_reference'::regclass
+    AND conname='rpe_imported_reference_source_kind_check' AND position('legacy_regex_prompt' in pg_get_constraintdef(oid))=0) THEN
+    ALTER TABLE rpe_v5.rpe_imported_reference DROP CONSTRAINT rpe_imported_reference_source_kind_check,
+      ADD CONSTRAINT rpe_imported_reference_source_kind_check CHECK
+        (source_kind IN ('preset','loom_item','lumia_item','imported_codex','legacy_regex_pcre','legacy_regex_prompt'));
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_display_style_rule (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL DEFAULT '', rule_id TEXT NOT NULL,

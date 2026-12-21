@@ -1,9 +1,10 @@
 // CORE §§1.3, 13.1. Lumiverse owns these files, including its live WAL.
 // Read just one chat at a time. Never checkpoint or recover the source.
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { ident, jsonOrText, type Doc } from "./staging";
+import { lstat, open, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import type { MigrationMedia } from "./media";
+import { ident, jsonOrText, type Doc, type Tx } from "./staging";
 
 export async function configuredLumiverse(dataDir?: string) {
   if (!dataDir) return;
@@ -26,21 +27,25 @@ export function milliseconds(value: number | string | null | undefined) {
 
 interface Message {
   id: string; index_in_chat: number; is_user: number; content: string;
-  swipes: string; swipe_id: number; send_date: number; swipe_dates: string;
+  swipes: string; swipe_id: number; send_date: number; swipe_dates: string; extra?: string;
 }
 export interface Telling {
   id: string; index: number; user: boolean; text: string; active: number;
-  swipes: string[]; dates: (number|null)[]; sent: number;
+  swipes: string[]; dates: (number|null)[]; sent: number; systemOnly?: boolean;
 }
 const clean = (s: string) => s.replaceAll("\0","");
+function isSystemOnly(value:unknown) {
+  const extra=jsonOrText(value);
+  return extra?.spindle_role==="system" || extra?.is_system===true || extra?._loom_inject===true;
+}
 function telling(row: Message): Telling {
   const values = jsonOrText(row.swipes), dates = jsonOrText(row.swipe_dates);
-  const content = clean(row.content ?? "");
+  const content = clean(row.content ?? ""),systemOnly=isSystemOnly(row.extra);
   const swipes: string[] = Array.isArray(values) && values.length && values.every(s => typeof s==="string")
     ? values.map(clean) : [content];
   const active = Number.isInteger(row.swipe_id) && row.swipe_id>=0 && row.swipe_id<swipes.length ? row.swipe_id : -1;
   return {id:row.id,index:row.index_in_chat,user:row.is_user===1,text:swipes[active] ?? content,active,
-    swipes,dates:Array.isArray(dates) ? dates.map(v => Number.isFinite(v) ? v : null) : [],sent:milliseconds(row.send_date)};
+    ...(systemOnly && {systemOnly:true}),swipes,dates:Array.isArray(dates) ? dates.map(v => Number.isFinite(v) ? v : null) : [],sent:milliseconds(row.send_date)};
 }
 
 export class SourceUnavailable extends Error {
@@ -153,7 +158,7 @@ export class LumiverseReader {
   *messages(id:string, selected?:string) {
     const cols=this.columns("messages");
     if (!cols.has("chat_id")) return;
-    const fields=["id","index_in_chat","is_user","content","swipes","swipe_id","send_date","swipe_dates"]
+    const fields=["id","index_in_chat","is_user","content","swipes","swipe_id","send_date","swipe_dates","extra"]
       .filter(k=>cols.has(k)).map(k=>"m."+ident(k)).join(",");
     let active=selected ?? this.chat(id)?.active;
     if (cols.has("branch_id")) {
@@ -180,6 +185,42 @@ export class LumiverseReader {
     ) SELECT ${fields} FROM visible v JOIN messages m ON m.id=v.id AND m.chat_id=$chat
       ORDER BY m.index_in_chat,m.id`;
     for (const row of this.query<Message>(query,{$chat:id,...filter && {$active:active ?? null}})) yield telling(row);
+  }
+
+  // A pure v50 upgrade already has the prose. Read only injection metadata
+  // for those messages, including swipes on previously selected branches.
+  *systemMessages(chat:string) {
+    if (!this.columns("messages").has("extra")) return;
+    for (const m of this.records("messages",{chat_id:chat},["id","extra"]))
+      if (isSystemOnly(m.extra)) yield String(m.id);
+  }
+
+  async images(tx:Tx,path:string,media:MigrationMedia,sample:()=>void) {
+    const folder=join(dirname(path),"images");
+    const missing=(error:unknown):undefined=>{
+      if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw error;
+    };
+    if (!(await lstat(folder).catch(missing))?.isDirectory()) return;
+    for (const {filename} of this.records("images",{},["filename"])) {
+      sample();
+      if (!filename || basename(filename)!==filename || filename===".." || filename===".") continue;
+      const file=join(folder,filename);
+      if (!(await lstat(file).catch(missing))?.isFile()) continue;
+      await using source=await open(file,"r").catch(missing);
+      if (!source) continue;
+      const {size}=await source.stat();
+      const digest=await media.add(tx,filename,size,undefined,async (offset,length)=>{
+        const bytes=Buffer.allocUnsafe(length);
+        let seen=0;
+        while (seen<length) {
+          const {bytesRead}=await source.read(bytes,seen,length-seen,offset+seen);
+          if (!bytesRead) throw new SourceUnavailable();
+          seen+=bytesRead;
+        }
+        return bytes;
+      });
+      await tx`insert into v4_images values(${filename},${digest}) on conflict do nothing`;
+    }
   }
 
   verify() { return this.source.verify(); }

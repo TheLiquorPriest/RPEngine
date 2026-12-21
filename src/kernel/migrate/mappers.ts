@@ -7,8 +7,8 @@ import { oldTurns, type LumiverseReader } from "./lumiverse-reader";
 import { speakerColors } from "./legacy-compiler/lumiverse";
 import { storyDesk } from "./legacy-compiler/story";
 import { component, packEntity } from "./packs";
-import { entity, floorPlan, portal, relation, unref } from "./spatial";
-import { jsonOrText, parse, put, receipt, rows, uuid, type Doc, type Scope, type Tx } from "./staging";
+import { entity, floorPlan, legacyKind, packOnly, portal, relation } from "./spatial";
+import { jsonOrText, parse, put, receipt, rows, unref, uuid, type Doc, type Scope, type Tx } from "./staging";
 
 async function catalog(tx: Tx,lumi?:LumiverseReader) {
   await tx`CREATE TEMP TABLE v4_world(id text PRIMARY KEY,meta jsonb) ON COMMIT DROP`;
@@ -94,6 +94,13 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
   async function project(id: string, value: Doc) {
     const base = doc.entities?.[id] ?? doc.places?.[id] ?? {};
     const where = packs.space?.where?.[id] ?? {};
+    if (value.kind==null && value.col_kind==="quest") value={...value,kind:"quest"};
+    if (packOnly.test(legacyKind(value))) {
+      await packEntity(c,id,value,balances[id]);
+      delete balances[id];
+      c.sample();
+      return;
+    }
     const card=value.kind==="person" && value.name==="Narrator" && (value.scenario || value.dummy || value.is_narrator);
     if (card) {
       await receipt(c,"v4.card",id,{card:value});
@@ -110,9 +117,9 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
     if (!seen.has(id)) await project(id,{...header,...parse(doc_json ?? {}),provenance:parse(provenance)});
     seen.add(id);
   }
-  for (const [id,d] of entries({...doc.places,...current.places})) if (!seen.has(id)) { await project(id,{...d,kind:"place"}); seen.add(id); }
+  for (const [id,d] of entries({...doc.places,...current.places})) if (!seen.has(id)) { await project(id,{...d,kind:d.kind ?? "place"}); seen.add(id); }
   for (const [id,d] of entries({...doc.entities,...current.entities})) if (!seen.has(id)) await project(id,d);
-  for (const [id,value] of Object.entries(balances)) await packEntity(c,id,{kind:"account"},value as number);
+  for (const [id,value] of Object.entries(balances)) await packEntity(c,id,{kind:"account",bareBalance:true},value as number);
   for await (const {d} of rows(tx,tx`${at} AND t='store_proj_relation'`,c.sample)) {
     const edge=parse(d.doc_json ?? d);
     await relation(c,d.id ?? d.relation_id,d.from_id ?? d.from_entity_id ?? edge.from,d.to_id ?? d.to_entity_id ?? edge.to,
@@ -135,8 +142,18 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
     c.sample();
   }
   for await (const {d} of rows(tx,tx`${at} AND t='floor_plan'`,c.sample)) await floorPlan(c,d.id,parse(d.doc_json ?? d));
+  const routes=(group:Doc)=>Object.fromEntries(entries(group).map(([id,rt])=>[id ?? uuid(rt.from,rt.to),rt]));
+  for (const [id,rt] of entries({...routes(doc.routes),...routes(current.routes)})) {
+    if (!rt.from || !rt.to) continue;
+    const from=unref(rt.from),to=unref(rt.to);
+    if (from===to || (await tx`select from pg_temp.rpe_portal where branch_id=${c.branch} and not deleted
+      and from_reality_id=${c.reality} and to_reality_id=${c.reality}
+      and ((from_place_id=${from} and to_place_id=${to}) or (from_place_id=${to} and to_place_id=${from})) limit 1`).length) continue;
+    await portal(c,"route:"+c.reality+":"+id,from,to,{...rt,traversal:rt.locked ? "locked":rt.closed ? "closed":"open",
+      bidirectional:rt.bidirectional!==false});
+  }
   for await (const {d,n} of rows(tx,tx`${at} AND t='store_proj_due' AND coalesce(d->>'phase','')<>'elapsed'`,c.sample))
-    await storyDesk(c,"due",d.id ?? d.item_id ?? n,{...d,...parse(d.doc_json ?? {})});
+    await storyDesk(c,"due",d.due_id ?? d.id ?? d.item_id ?? n,{...d,...parse(d.doc_json ?? {})});
   for await (const {d} of rows(tx,tx`${at} AND t='store_proj_story'`,c.sample)) {
     const story = parse(d.doc_json ?? d);
     const rid = await storyDesk(c,d.kind ?? story.kind,d.item_id ?? d.id,story);
@@ -158,12 +175,13 @@ async function domain(c: Scope, doc: Doc, current: Doc) {
 async function realities(c: Scope, revision: string | undefined, doc: Doc) {
   const {tx} = c;
   const at = tx`b=${c.sourceBranch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
+  let presence:Doc = {};
   let cursor = "";
   for (;;) {
     const ids = await tx`SELECT DISTINCT id FROM (SELECT 'r1' AS id UNION ALL
       SELECT CASE WHEN t='reality' THEN coalesce(d->>'id',rid) ELSE rid END
       FROM v4_input WHERE ${at}) r WHERE id>${cursor} ORDER BY id LIMIT 250`;
-    if (!ids.length) return;
+    if (!ids.length) return presence;
     for (const {id} of ids) {
       cursor = id;
       const [mark] = await tx`SELECT d FROM v4_input WHERE ${at} AND t IN ('store_proj_mark','reality')
@@ -184,7 +202,9 @@ async function realities(c: Scope, revision: string | undefined, doc: Doc) {
         AND branch_id=${c.branch} LIMIT 1`;
       // A bare fork inherits the frozen parent. Reapplying authored defaults
       // would erase a parent's measured positions and posted account balances.
-      await domain({...c,reality:id,clock},parent.parent_branch_id && !mark ? {} : base,context.world ?? {});
+      const defaults=parent.parent_branch_id && !mark ? {} : base;
+      if (id===c.reality) presence=context.world?.packs?.minds?.presence ?? defaults.packs?.minds?.presence ?? {};
+      await domain({...c,reality:id,clock},defaults,context.world ?? {});
     }
   }
 }
@@ -262,7 +282,7 @@ export async function mapV4(tx: Tx, sample: () => void, lumi?: LumiverseReader) 
         ON CONFLICT DO NOTHING`;
     }
     await chronicle(c,path);
-    await realities(c,revision,doc);
+    const presence=await realities(c,revision,doc);
     await tx`WITH RECURSIVE located AS (
       SELECT entity_id,reality_id,place_id FROM pg_temp.rpe_kernel_head_ptr
         WHERE branch_id=${c.branch} AND parent_entity_id IS NULL AND place_id IS NOT NULL
@@ -273,7 +293,7 @@ export async function mapV4(tx: Tx, sample: () => void, lumi?: LumiverseReader) 
       AND e.parent_entity_id IS NOT NULL AND e.place_id IS DISTINCT FROM p.place_id`;
     await tx`TRUNCATE v4_origin`;
     await placeMarks(tx,row.id,"candidate");
-    await cast(c);
+    await cast(c,presence);
     await speakerColors(c,chat ? lumi:undefined,chat ?? {});
     await completeChronicle(c,"pg_temp",lumi,typeof doc.pov==="string" ? unref(doc.pov) : undefined);
     await tx`update pg_temp.rpe_branch set head_seq=greatest(head_seq,${c.seq}),head_turn_seq=greatest(head_turn_seq,${c.seq})

@@ -4,8 +4,8 @@ import { rebuildSchema } from "../../backups/schema";
 import { dropSupersededV50Tables, RPE_TABLE_LIFECYCLE_REGISTRY, SUPERSEDED_V50_TABLES } from "../../ddl";
 import { ident, rows, tables, type Doc, type Scope, type Tx } from "../staging";
 import { episode, seat } from "../cast";
-import { component, mount, record } from "../packs";
-import { entity, portal, relation } from "../spatial";
+import { component, mount, packEntity, record } from "../packs";
+import { entity, legacyKind, packOnly, portal, relation } from "../spatial";
 
 const staged=new Set<string>(tables.map(t=>"rpe_"+t));
 const retired=new Set<string>(SUPERSEDED_V50_TABLES);
@@ -57,9 +57,10 @@ async function transfer(tx:Tx,name:string,stage:boolean,baseline=false) {
   };
   const patch=cols.filter(col=>Object.hasOwn(changes,col.attname)).map(col=>"'"+col.attname+"',"+changes[col.attname]).join(",");
   let filter=name==="rpe_entity_rev" ? " and d->>'kind' in ('person','place','item','container','vehicle','collective','parcel','phenomenon')":"";
-  if (baseline && name==="rpe_kernel_receipt") filter+=" and (d->>'op_kind' not like 'v4.%' or not exists(select from v4_roots where branch=i.b))";
+  if (baseline && name==="rpe_kernel_receipt") filter+=` and (d->>'op_kind' not like 'v4.%'
+    or not exists(select from v4_roots where branch=i.b and cap>=(${state})::bigint))`;
   if (baseline && ["rpe_entity_rev","rpe_relation_rev","rpe_chronicle_take","rpe_chronicle_beat","rpe_chronicle_turn",
-    "rpe_cast_private_desk","rpe_cast_sensory_inbox","rpe_place_floor_plan"].includes(name))
+    "rpe_cast_seat_config","rpe_cast_private_desk","rpe_cast_sensory_inbox","rpe_cast_episode","rpe_cast_belief","rpe_place_floor_plan"].includes(name))
     filter+=` and not exists(select from v4_roots where branch=i.b and cap>=(${state})::bigint)`;
   await tx.unsafe(`insert into ${dest} (${names}) overriding system value
     select ${values} from v4_input i left join pg_temp.rpe_branch b on b.branch_id=i.b
@@ -102,8 +103,63 @@ async function replay(c:Scope,d:Doc) {
       ${JSON.stringify(e)}::text::jsonb,${JSON.stringify(e.physicalParent) ?? null}::text::jsonb,${!!e.deleted}) on conflict do nothing`;
   }
 }
+// Only the transaction-local v50 spool is rewritten. Resolve identity before
+// copying typed rows or replaying receipts, so a later edit cannot fork a mind.
+async function reconcileActors(tx:Tx,sample:()=>void) {
+  const [any]=await tx`select from v4_redirect a join pg_temp.rpe_kernel_head_ptr h
+    on h.branch_id=a.branch and h.reality_id=a.reality and h.entity_id=a.target where h.kind='person' limit 1`;
+  if (!any) return;
+  const keys=new Set(["actor_id","actorId","actor_seat","actorSeat","entity_id","entityId","targetEntityId","source_actor_id",
+    "sourceActorId","subject_id","scene_focalizer_actor_id","speakerEntityId","entity_refs","entityRefs","target_entity_ids","targetEntityIds"]);
+  for await (const {d,n} of rows(tx,tx`t in ('rpe_entity_rev','rpe_cast_tier1_slot','rpe_cast_tier2_memory','rpe_cast_tier3_self',
+      'rpe_cast_seat_config','rpe_cast_episode','rpe_cast_private_desk','rpe_cast_belief','rpe_cast_sensory_inbox',
+      'rpe_kernel_receipt','rpe_chronicle_beat') and exists(select from v4_roots r where r.branch=v4_input.b
+        and (t='rpe_cast_tier1_slot' or (t='rpe_kernel_receipt' and d->>'op_kind' not like 'v4.%')
+          or coalesce((d->>'state_seq')::bigint,(d->>'turn_seq')::bigint,
+            (d->>'updated_at_turn_seq')::bigint,(d->>'created_at_turn_seq')::bigint,0)>r.cap))`,sample)) {
+    const refs=new Set<string>();
+    function visit(value:any,key:string,targets?:Map<string,string>):any {
+      if (typeof value==="string" && keys.has(key)) {
+        const prefix=/^(character:|entity:)/.exec(value)?.[0] ?? "",raw=value.slice(prefix.length);
+        refs.add(raw);
+        const target=targets?.get(raw);
+        return target ? (prefix==="character:" ? prefix:"")+target:value;
+      }
+      if (Array.isArray(value)) return value.map(v=>visit(v,key,targets));
+      if (value && typeof value==="object") {
+        for (const field of Object.keys(value)) {
+          if (field==="legacyV4") continue;
+          const next=visit(value[field],field,targets);
+          if (key==="standingGraph") {
+            refs.add(field);
+            const target=targets?.get(field);
+            if (target && target!==field) {
+              delete value[field];
+              value[target]=next;
+              continue;
+            }
+          }
+          if (targets) value[field]=next;
+        }
+      }
+      return value;
+    }
+    visit(d,"");
+    if (!refs.size) continue;
+    const found=await tx`select a.id,a.target from v4_redirect a join pg_temp.rpe_kernel_head_ptr h
+      on h.branch_id=a.branch and h.reality_id=a.reality and h.entity_id=a.target and h.kind='person'
+      join pg_temp.rpe_branch b on b.branch_id=h.branch_id
+      where a.branch=${d.branch_id} and a.reality=coalesce(${d.reality_id ?? null},b.active_reality_id)
+        and a.id=any(${[...refs]}::text[]) limit ${refs.size}`;
+    if (found.length) {
+      visit(d,"",new Map(found.map(r=>[r.id,r.target])));
+      await tx`update v4_input set d=${JSON.stringify(d)}::text::jsonb where n=${n}`;
+    }
+  }
+}
 export async function restoreV50(tx:Tx,old:Set<string>,baseline:boolean,sample:()=>void) {
   await tx`create temp table v4_roots on commit drop as select branch_id branch,head_seq cap from pg_temp.rpe_branch`;
+  if (baseline) await reconcileActors(tx,sample);
   for (const name of staged) if (old.has(name) && !["rpe_kernel_head_ptr","rpe_blueprint_mount","rpe_blueprint_head_ptr",
     "rpe_blueprint_ref_edge","rpe_portal"].includes(name)) await transfer(tx,name,true,baseline);
   await heads(tx);
@@ -131,14 +187,26 @@ export async function restoreV50(tx:Tx,old:Set<string>,baseline:boolean,sample:(
       reality:branch.active_reality_id,node:"~",sample};
     const base=branch.cap!=null;
     const selected=tx`b=${cursor} and (not ${base} or coalesce((d->>'state_seq')::bigint,(d->>'turn_seq')::bigint,
-      (d->>'updated_at_turn_seq')::bigint,0)>${branch.cap ?? 0})`;
-    for await (const {d,t} of rows(tx,tx`${selected} and t in ('rpe_portal','rpe_entity_rev','rpe_entity_relation',
+      (d->>'updated_at_turn_seq')::bigint,(d->>'created_at_turn_seq')::bigint,0)>${branch.cap ?? 0})`;
+    // Complete all recovered heads before tier 3 can ask seat() to create a person.
+    for await (const {d} of rows(tx,tx`${selected} and t='rpe_entity_rev'
+      and d->>'kind' not in ('person','place','item','container','vehicle','collective','parcel','phenomenon')`,sample)) {
+      const at={...c,seq:Number(d.state_seq ?? d.turn_seq ?? d.updated_at_turn_seq ?? c.seq),reality:d.reality_id ?? c.reality};
+      const state=d.state_json ?? {},legacy=state.attributes?.legacyV4 ?? {};
+      const rawKind=legacyKind({...state,kind:d.kind});
+      const value={...legacy,...state,kind:rawKind,name:d.canonical_name,humanHandle:d.human_handle ?? state.humanHandle,
+        physicalParent:d.physical_parent ?? state.physicalParent,deleted:d.deleted};
+      if (packOnly.test(rawKind)) {
+        if (!(await tx`select from pg_temp.rpe_blueprint_record_rev where branch_id=${at.branch}
+          and reality_id=${at.reality} and record_id=${d.entity_id} limit 1`).length)
+          await packEntity(at,d.entity_id,value);
+      } else await entity(at,d.entity_id,value);
+    }
+    for await (const {d,t} of rows(tx,tx`${selected} and t in ('rpe_portal','rpe_entity_relation',
         'rpe_cast_tier2_memory','rpe_cast_tier3_self','rpe_blueprint_mount','rpe_blueprint_component')`,sample)) {
       const at={...c,seq:Number(d.state_seq ?? d.turn_seq ?? d.updated_at_turn_seq ?? c.seq),reality:d.reality_id ?? c.reality};
       if (t==="rpe_portal") await portal({...at,reality:d.from_reality_id},d.portal_id,d.from_place_id,d.to_place_id,
         {...d,toRealityId:d.to_reality_id,traversal:d.traversal_jsonb,visual:d.visual_jsonb});
-      if (t==="rpe_entity_rev" && !["person","place","item","container","vehicle","collective","parcel","phenomenon"].includes(d.kind))
-        await entity(at,d.entity_id,{...d.state_json,kind:d.kind,name:d.canonical_name});
       if (t==="rpe_entity_relation") {
         await relation(at,d.relation_id,d.from_entity_id,d.to_entity_id,d.relation_type ?? d.kind,d.attributes_jsonb ?? {});
       }
@@ -218,11 +286,27 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
     select 'global','','','profile:'||coalesce(d->>'profile_id',d->>'id',d->>'name'),
       d||jsonb_build_object('bindings',coalesce(d->'bindings',d->'bindings_jsonb',d->'config'),
       'updatedAt',d->'updated_at') from v4_input where t='rpe_system_profile' on conflict do nothing`;
+  const role=tx`case lower(replace(replace(key,'_','-'),' ','-'))
+    when 'principal-cast' then 'character' when 'principal-character' then 'character'
+    when 'excavator' then 'corpus-excavator' when 'salience-gate' then 'salience_gate'
+    else lower(replace(replace(key,'_','-'),' ','-')) end`;
   await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-    select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name'),coalesce(d->'config',d->'config_jsonb',d->'value',d),
-      d->>'profile_id',coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_agent_config'
-      and nullif(coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name'),'') is not null
-    on conflict do nothing`;
+    select ${role},coalesce(d->'config',d->'config_jsonb',d->'value',d),
+      d->>'profile_id',coalesce((d->>'updated_at')::bigint,0) from v4_input
+      cross join lateral (select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name') as key) a
+      where t='rpe_system_agent_config' and nullif(key,'') is not null on conflict do nothing`;
+  await tx`with profiles as (
+      select coalesce(d->>'profile_id',d->>'id',d->>'name') id,coalesce((d->>'updated_at')::bigint,0) updated,
+        coalesce(d->>'active',d->>'is_active',d->>'selected','false') in ('true','1') active,
+        coalesce(d->'bindings',d->'bindings_jsonb',d->'config') bindings
+      from v4_input where t='rpe_system_profile'
+    ), chosen as (
+      select * from profiles p where jsonb_typeof(bindings)='object' and bindings<>'{}'::jsonb
+      order by active desc,exists(select from rpe_v5.rpe_seat_model_override where profile_id=p.id) desc,
+        updated desc,id limit 1
+    ) insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
+      select ${role},value,id,updated from chosen cross join lateral jsonb_each(bindings)
+      where key<>'' and jsonb_typeof(value)='object' order by key on conflict(role) do nothing`;
   await tx`update rpe_v5.rpe_guidance_artifact a set base_shipped_sha256=coalesce(i.d->>'base_shipped_sha256',i.d->>'sha256')
     from v4_input i where i.t='rpe_system_file_pin' and a.rel_path=coalesce(i.d->>'path',i.d->>'rel_path')
       and a.world_id=coalesce(i.d->>'world_id','') and a.branch_id=coalesce(i.b,'')`;

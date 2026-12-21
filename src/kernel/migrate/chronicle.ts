@@ -3,8 +3,7 @@
 import type { Fragment } from "postgres";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { milliseconds, type LumiverseReader, type Telling } from "./lumiverse-reader";
-import { unref } from "./spatial";
-import { jsonOrText, parse, put, receipt, rows, sha, uuid, type Doc, type Scope, type Tx } from "./staging";
+import { jsonOrText, parse, put, receipt, rows, sha, unref, uuid, type Doc, type Scope, type Tx } from "./staging";
 
 function optionalJson(value: any) {
   if (typeof value !== "string" || !/^\s*[\[{]/.test(value)) return value;
@@ -35,7 +34,7 @@ async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, p
   }
   await put(tx,"chronicle_take",{...key,swipe_mode:d.swipe_mode ?? (initial ? "initial":"another_telling"),
     starred:!!d.starred,regeneration_feedback:d.feedback,prng_seed:d.prng_seed ?? BigInt("0x"+sha(takeId).slice(0,16)).toString(),
-    provenance:{...optionalJson(d.provenance),stateSeq:c.seq,seat:turn.kind,legacyId:turn.id,
+    provenance:{...optionalJson(d.provenance),stateSeq:c.seq,seat:turn.kind,legacyId:turn.id,...(turn.kind==="system" && {systemOnly:true}),
       message:turn.message,swipeDate:d.swipe_date ?? (primary ? turn.swipe_date : undefined),status:turn.status,parent:turn.parent,
       ...(turn.intent!=null && {authorIntent:turn.intent}),v4Selected:selected,
       ...(turn.player_input_raw?.trim() && {v4PlayerInput:true})},created_at:d.created ?? c.created});
@@ -50,6 +49,7 @@ async function writeTake(c: Scope, turn: Doc, { d, id:takeId, initial }: Take, p
       place_id:typeof place==="string" ? unref(place) : undefined,
       world_clock_ms:v.world_clock_ms ?? c.clock,prose_literal:v.prose_literal ?? v.proseLiteral ?? v.prose ?? v.text ?? "",
       speaker_spans:optionalJson(v.speaker_spans ?? v.speakerSpans) ?? [],
+      membrane_acl:turn.kind==="system" ? {visibility:"secret",knownSeatIds:[]}:undefined,
       receipt_ids:refs?.map((r: string) => legacy.get(String(r)) ?? r) ?? ids});
   }
   const embedded = optionalJson(d.beats);
@@ -122,7 +122,7 @@ type Schema = "pg_temp" | "rpe_v5";
 export async function prepareProse(tx: Tx) {
   await tx`CREATE TEMP TABLE v4_telling (
     seq bigint, id text, message text, swipe_date text, active boolean, selected boolean,
-    preferred boolean, idx integer, reply text, player text, place text, PRIMARY KEY(seq,id)
+    preferred boolean, idx integer, reply text, player text, place text, system_only boolean, PRIMARY KEY(seq,id)
   ) ON COMMIT DROP`;
   await tx`CREATE INDEX ON v4_telling(message,seq,id)`;
   await tx`CREATE TEMP TABLE v4_origin (id text PRIMARY KEY,intent text,player text,selected boolean,place text) ON COMMIT DROP`;
@@ -173,6 +173,8 @@ function dateMatch(msg: Telling, value: number, claimed: Map<number,string>) {
 
 async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: string|null) {
   const {tx} = c, takes = tx.identifier(schema,"rpe_chronicle_take");
+  if (msg.systemOnly) await tx`update ${takes} set provenance=provenance||'{"systemOnly":true}'
+    where world_id=${c.world} and branch_id=${c.branch} and provenance->>'message'=${msg.id}`;
   const claimed = new Map<number,string>();
   let lead: Doc|undefined;
   // Reserve every dated match before any undated row can consume its swipe.
@@ -180,7 +182,7 @@ async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: stri
   for (const byDate of [true,false]) {
     let after: Doc|undefined;
     for (;;) {
-      const page = await tx`SELECT seq,id,swipe_date,active,selected,place FROM v4_telling
+      const page = await tx`SELECT seq,id,swipe_date,active,selected,place,system_only FROM v4_telling
         WHERE message=${msg.id} AND idx IS NULL ${byDate ? tx`AND swipe_date IS NOT NULL` : tx``}
         ${after ? tx`AND (NOT active,seq,id)>(${!after.active},${after.seq},${after.id})` : tx``}
         ORDER BY active DESC,seq,id LIMIT 200`;
@@ -209,7 +211,8 @@ async function matchMessage(c: Scope, schema: Schema, msg: Telling, player: stri
   for (const [idx,reply] of msg.swipes.entries()) {
     if (claimed.has(idx)) continue;
     const id = uuid("v4-lumi-swipe",c.world,c.branch,msg.id,idx), swipeDate = msg.dates[idx] ?? null;
-    const provenance = {stateSeq:seq,message:msg.id,swipeIndex:idx,swipeDate,source:"lumiverse_swipe"};
+    const provenance = {stateSeq:seq,message:msg.id,swipeIndex:idx,swipeDate,source:"lumiverse_swipe",
+      ...((msg.systemOnly || lead.system_only) && {systemOnly:true})};
     await tx`INSERT INTO ${takes} (world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
       VALUES (${c.world},${c.branch},${seq},${id},${idx===0 ? "initial":"another_telling"},
         ${BigInt("0x"+sha(id).slice(0,16)).toString()},${tx.json(provenance)},
@@ -258,9 +261,9 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
   const beats = tx.identifier(schema,"rpe_chronicle_beat");
   const branch = tx`world_id=${c.world} AND branch_id=${c.branch}`;
   await tx`TRUNCATE v4_telling,v4_original`;
-  await tx`INSERT INTO v4_telling(seq,id,message,swipe_date,active,selected,preferred,place)
+  await tx`INSERT INTO v4_telling(seq,id,message,swipe_date,active,selected,preferred,place,system_only)
     SELECT turn_seq,k.take_id,k.provenance->>'message',k.provenance->>'swipeDate',t.active_take_id=k.take_id,
-      k.provenance->>'v4Selected'='true',k.provenance->>'v4PlayerInput'='true',o.place
+      k.provenance->>'v4Selected'='true',k.provenance->>'v4PlayerInput'='true',o.place,k.provenance->>'systemOnly'='true'
       FROM ${takes} k JOIN ${turns} t USING(world_id,branch_id,turn_seq)
       LEFT JOIN v4_origin o ON o.id=coalesce(k.provenance->>'legacyId',k.take_id)
       WHERE ${branch} AND (k.provenance ? 'legacyId' OR k.provenance->>'message' IS NOT NULL)
@@ -272,10 +275,10 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
     let seq=c.fork ?? 0, responses=0;
     for (const msg of lumi.messages(c.chatId ?? c.sourceBranch,c.active)) {
       c.sample();
-      if (msg.user) {
+      if (msg.user && !msg.systemOnly) {
         if (msg.text.trim()) input.push(msg.text);
       } else {
-        if (standalone && (msg.index>0 || c.fork)) {
+        if (standalone && (msg.index>0 || c.fork || msg.systemOnly)) {
           if (c.fork && ++responses<=c.fork && msg.index<=c.fork*2) { input=[]; continue; }
           const id=uuid("lumi",c.branch,msg.id);
           seq++;
@@ -287,7 +290,9 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
           await tx`insert into v4_telling(seq,id,message,active) values(${seq},${id},${msg.id},true)`;
           c.seq=Math.max(c.seq,seq);
         }
-        if (await matchMessage(c,schema,msg,input.length ? input.join("\n\n") : null)) input=[];
+        const matched=await matchMessage(c,schema,msg,!msg.systemOnly && input.length ? input.join("\n\n") : null);
+        if (msg.systemOnly) continue;
+        if (matched) input=[];
         else if (msg.index===0 && msg.text.trim() && !c.fork) opening=msg.text;
       }
     }
@@ -329,7 +334,7 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
   for (;;) {
     const [t] = await tx`SELECT m.*,t.player_input_raw,coalesce(b.reality_id,${c.reality}) AS reality,
         b.place_id,coalesce(b.world_clock_ms,0) AS clock,k.provenance->>'seat' AS seat,
-        k.provenance->>'v4ExplicitParts'='true' AS explicit
+        k.provenance->>'v4ExplicitParts'='true' AS explicit,k.provenance->>'systemOnly'='true' as system_only
       FROM v4_telling m JOIN ${turns} t ON t.world_id=${c.world} AND t.branch_id=${c.branch} AND t.turn_seq=m.seq
       JOIN ${takes} k ON (k.world_id,k.branch_id,k.turn_seq,k.take_id)=(t.world_id,t.branch_id,t.turn_seq,m.id)
       LEFT JOIN LATERAL (SELECT reality_id,place_id,world_clock_ms FROM v4_original
@@ -351,10 +356,11 @@ export async function completeChronicle(c: Scope, schema: Schema, lumi?: Lumiver
       if (!proseLiteral.trim()) return;
       const spans = old?.speaker_spans?.length && old.prose_literal===proseLiteral ? old.speaker_spans : speakerSpans;
       await tx`INSERT INTO ${beats} (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,
-          world_clock_ms,prose_literal,speaker_spans,receipt_ids)
+          world_clock_ms,prose_literal,speaker_spans,receipt_ids,membrane_acl)
         VALUES(${c.world},${c.branch},${t.seq},${t.id},${index},${name},${rid},
-          ${old?.place_id ?? t.place_id ?? (t.place && unref(t.place)) ?? cast.place ?? null},${old?.world_clock_ms ?? t.clock},
-          ${proseLiteral},${JSON.stringify(spans)}::text::jsonb,${old?.receipt_ids ?? []}::uuid[])`;
+          ${old?.place_id ?? t.place_id ?? (t.place && unref(t.place)) ?? (schema==="pg_temp" ? null:cast.place) ?? null},${old?.world_clock_ms ?? t.clock},
+          ${proseLiteral},${JSON.stringify(spans)}::text::jsonb,${old?.receipt_ids ?? []}::uuid[],
+          ${tx.json(t.system_only ? {visibility:"secret",knownSeatIds:[]} : old?.membrane_acl ?? {visibility:"public",knownSeatIds:[]})})`;
       if (old?.receipt_ids?.length && old.beat_index!==index)
         await tx`UPDATE ${tx.identifier(schema,"rpe_kernel_receipt")} SET beat_index=${index}
           WHERE ${branch} AND literary_turn_seq=${t.seq} AND take_id=${t.id} AND op_kind='v4.change' AND beat_index=${old.beat_index}

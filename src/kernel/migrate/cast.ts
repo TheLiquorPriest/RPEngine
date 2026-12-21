@@ -1,7 +1,7 @@
 // CORE §§5 and 13.1. Fold each projected item in version order. Preserve the full
 // source under the actor's private desk, including overflow and superseded notes.
 import { entity } from "./spatial";
-import { parse, put, scope, receipt, rows, uuid, type Scope, type Doc } from "./staging";
+import { parse, put, scope, receipt, rows, unref, uuid, type Scope, type Doc } from "./staging";
 
 const list = (v: any) => v == null ? [] : Array.isArray(v) ? v : [v];
 const text = (v: any): string => typeof v==="string" ? v :
@@ -63,26 +63,40 @@ export async function seat(c:Scope,id:string,name:string,payload:Doc,slots:Doc[]
   else if (person.kind!=="person") throw Error("Cast identity conflicts with a non-person");
   if (name===id && person) name=person.canonical_name;
   const graph:Doc=Object.create(null);
-  for (const [target,r] of Object.entries(payload.standingGraph ?? {}) as [string,Doc][]) {
-    const summary=text(r);
+  for (const [key,r] of Object.entries(payload.standingGraph ?? {}) as [string,Doc][]) {
+    const ref=unref(String(r.targetEntityId ?? key));
+    const [resolved]=await tx`select coalesce(
+      (select target from v4_redirect where branch=${c.branch} and reality=${c.reality} and id=${ref}),
+      (select entity_id from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+        and entity_id=${ref} and not deleted),
+      (select min(entity_id) from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+        and kind='person' and not deleted and lower(canonical_name)=lower(${ref}) having count(*)=1),${ref}) as target`;
+    const target=resolved.target,summary=text(r);
     graph[target]={targetEntityId:target,trust:clamp(r.trust),affection:clamp(r.affection),leverage:String(r.leverage ?? ""),
       summary,updatedAtStateSeq:r.updatedAtStateSeq ?? r.updatedAtTurnSeq ?? c.seq};
     const [subject]=await tx`select kind from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch}
       and reality_id=${c.reality} and entity_id=${target} limit 1`;
     await put(tx,"cast_belief",{...scope(c),actor_id:id,belief_rev_id:uuid(c.branch,id,target,c.seq,"standing"),
       subject_kind:["place","item","collective"].includes(subject?.kind) ? subject.kind:"person",subject_id:target,
-      claim_facet:"standing",stance:"certain",claim_md:summary,confidence_bps:10000,epistemic_mode:"authored_stance"});
+      claim_facet:"standing",stance:"certain",claim_md:summary,confidence_bps:10000,epistemic_mode:"authored_stance"},
+      ["belief_rev_id"]);
   }
   const tier=config.casting_tier ?? config.seat_tier ?? config.seatTier;
   const mode=config.understudy_mode ?? config.understudyMode;
+  // A v50 tier-three row can supplement a seat already copied at this cut.
+  if (config.payload_jsonb && (await tx`update pg_temp.rpe_cast_seat_config set
+    geological_self=geological_self||${tx.json({...payload,actorId:id,standingGraph:graph})},
+    working_slots=case when working_slots='[]' then ${JSON.stringify(slots)}::text::jsonb else working_slots end
+    where world_id=${c.world} and branch_id=${c.branch} and actor_id=${id} and state_seq=${c.seq}
+    returning actor_id`).length) return;
   await put(tx,"cast_seat_config",{world_id:c.world,branch_id:c.branch,state_seq:c.seq,actor_id:id,
     seat_tier:["ensemble_member","extra","parked"].includes(tier) ? tier:"principal",
     ensemble_group_id:config.ensemble_group_id,cast_line_trusted:config.cast_line_trusted,
     understudy_mode:["mind","spirit","free"].includes(mode) ? mode:"off",working_slots:slots,
     speaker_color_oklch:config.speaker_color,competence_envelope:config.competenceEnvelope ??
       {entityId:id,backgroundLensIds:[],domains:{},hardLimitations:[],authorityGrants:[]},
-    geological_self:{actorId:id,voiceFingerprint:name,coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],
-      originLensIds:[],pendingGrowthProposals:[],...payload,standingGraph:graph}});
+    geological_self:{voiceFingerprint:name,coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],
+      originLensIds:[],pendingGrowthProposals:[],...payload,actorId:id,standingGraph:graph}});
 }
 
 async function actor(c: Scope, id: string, name: string, doc: Doc) {
@@ -143,15 +157,49 @@ async function actor(c: Scope, id: string, name: string, doc: Doc) {
   await seat(c,id,name,payload,slots,{...doc,...doc.casting});
 }
 
-export async function cast(c: Scope) {
+async function bindActor(c:Scope,id:string,name:string,doc:Doc) {
+  const {tx}=c,person=doc.person_id ?? doc.personId ?? doc.person;
+  const [match]=await tx`select coalesce(
+    (select entity_id from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+      and kind='person' and not deleted and entity_id=${person==null ? null:unref(String(person))}),
+    (select min(entity_id) from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+      and kind='person' and not deleted and lower(canonical_name)=lower(${name}) having count(*)=1),
+    ${unref(id)}) target`;
+  if (match.target!==id || unref(id)!==match.target) await tx`insert into v4_redirect values
+    (${c.branch},${c.reality},${id},${match.target}),(${c.branch},${c.reality},${unref(id)},${match.target})
+    on conflict do nothing`;
+  return String(match.target);
+}
+
+async function locate(c:Scope,id:string,target:string,doc:Doc,presence:Doc) {
+  const {tx}=c;
+  const places=[doc.location,presence[id],presence[target]].map(v=>unref(String(v?.placeId ?? v?.place ?? v?.location ?? v ?? ""))).filter(Boolean);
+  if (!places.length) return;
+  await tx`with room as (
+    select entity_id from pg_temp.rpe_kernel_head_ptr where branch_id=${c.branch} and reality_id=${c.reality}
+      and kind='place' and not deleted and entity_id=any(${places}::text[]) order by array_position(${places}::text[],entity_id) limit 1
+  ), placed as (
+    update pg_temp.rpe_kernel_head_ptr h set place_id=r.entity_id,parent_mode='at_place' from room r
+    where h.branch_id=${c.branch} and h.reality_id=${c.reality} and h.entity_id=${target} and h.kind='person'
+      and h.place_id is null and h.parent_entity_id is null and coalesce(h.parent_mode,'at_place')='at_place'
+    returning h.*,jsonb_build_object('mode','at_place','pose',jsonb_build_object('realityId',h.reality_id,
+      'placeId',h.place_id,'placementSource','inferred_from_turn_597')) parent
+  ) update pg_temp.rpe_entity_rev e set physical_parent=h.parent,state_json=jsonb_set(e.state_json,'{physicalParent}',h.parent)
+    from placed h where e.branch_id=h.branch_id and e.reality_id=h.reality_id and e.entity_id=h.entity_id and e.state_seq=h.state_seq`;
+}
+
+export async function cast(c: Scope,presence:Doc) {
   const {tx} = c;
+  // A relationship may name a later character. Spool one document at a time
+  // until every character key has its canonical person in the redirect table.
+  await tx`create temp table v4_mind(id text primary key,target text,name text,doc jsonb) on commit drop`;
   const projection = tx`t='store_proj_cast' AND b=${c.sourceBranch} AND (d->>'node' IS NULL OR d->>'node'=${c.node})`;
   let last = "";
   for (;;) {
     const ids = await tx`SELECT DISTINCT coalesce(d->>'character_id',d->>'actor_id',d->>'character',d->>'id') AS actor
       FROM v4_input WHERE ((${projection}) OR (b=${c.sourceBranch} AND (t='character' OR (t LIKE 'cast!_%' ESCAPE '!' AND t<>'cast_binding'))))
       AND coalesce(d->>'character_id',d->>'actor_id',d->>'character',d->>'id')>${last} ORDER BY actor LIMIT 250`;
-    if (!ids.length) return;
+    if (!ids.length) break;
     for (const {actor:id} of ids) {
       last = id;
       const doc: Doc = Object.create(null);
@@ -176,7 +224,11 @@ export async function cast(c: Scope) {
         AND rid=(SELECT rid FROM v4_input WHERE ${projection} AND d->>'character_id'=${id}
           ORDER BY (rid=${c.reality}) DESC,rid LIMIT 1)`,c.sample)) {
         name = d.name ?? name;
-        Object.assign(doc,d,parse(d.doc_json));
+        const projected={...d,...parse(d.doc_json)};
+        Object.assign(doc,projected,{
+          person_id:projected.person_id ?? projected.personId ?? projected.person ?? doc.person_id,
+          location:projected.location ?? doc.location,
+        });
       }
       for await (const {d} of rows(tx,tx`t='note_version' AND b=${c.sourceBranch} AND d->>'agent'=${id}
         AND coalesce(d->>'dropped','0')='0' AND NOT EXISTS (SELECT 1 FROM v4_input x WHERE x.t='note_version'
@@ -187,9 +239,23 @@ export async function cast(c: Scope) {
       for await (const {d} of rows(tx,tx`t='cast_binding' AND d->>'character'=${id}`,c.sample)) {
         (doc.bindings ??= []).push({kind:d.kind,ref:d.ref,defines:d.defines});
       }
+      name=doc.name ?? name;
       if (name==="Narrator" && (doc.scenario || doc.dummy || doc.is_narrator)) {
         await receipt(c,"v4.scenario",id,{card:doc});
-      } else await actor(c,id,name,doc);
+      } else {
+        const target=await bindActor(c,id,name,doc);
+        await tx`insert into v4_mind values(${id},${target},${name},${JSON.stringify(doc)}::text::jsonb)`;
+      }
     }
   }
+  last="";
+  for (;;) {
+    const [mind]=await tx`select * from v4_mind where id>${last} order by id limit 1`;
+    if (!mind) break;
+    last=mind.id;
+    await actor(c,mind.target,mind.name===mind.id ? mind.target:mind.name,mind.doc);
+    await locate(c,mind.id,mind.target,mind.doc,presence);
+    c.sample();
+  }
+  await tx`drop table pg_temp.v4_mind`;
 }

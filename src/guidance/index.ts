@@ -21,7 +21,7 @@ export const GuidanceArtifactSchema = obj({
 export type GuidanceArtifact = Static<typeof GuidanceArtifactSchema>;
 
 export const ImportedReferenceSchema = obj({
-  refId: id, worldId: id, sourceKind: oneOf(["preset", "loom_item", "lumia_item", "imported_codex", "legacy_regex_pcre"]),
+  refId: id, worldId: id, sourceKind: oneOf(["preset", "loom_item", "lumia_item", "imported_codex", "legacy_regex_pcre", "legacy_regex_prompt"]),
   title: str(), category: str(), contentMd: str(), metadata: map(unknown()), createdAt: sequence,
 });
 export type ImportedReference = Static<typeof ImportedReferenceSchema>;

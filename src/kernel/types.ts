@@ -167,7 +167,7 @@ export const nativeCanonActivationSchema = obj({ presencePolicy: nativePresenceP
     caseSensitive: bool(), wholeWord: bool() })), vectorSemanticEnabled: bool(),
   audienceLayers: arr(oneOf(["company", "narrator", "gm", "public_cast"])) });
 export type NativeCanonActivation = Immutable<Static<typeof nativeCanonActivationSchema>>;
-export const legacyTriggerFacetReadOnlySchema = obj({ readOnlyMigrationFacet: lit(true), retired: bool(),
+export const legacyTriggerFacetReadOnlySchema = obj({ readOnlyMigrationFacet: lit(true), retired: bool(), memberCollectionIds: opt(ids),
   fallbackOnlyWhenUnbound: bool(), primaryKeys: arr(str()), secondaryKeys: opt(arr(str())), selective: bool(),
   selectiveLogic: secondaryKeyLogicSchema, useProbability: bool(), probability: fraction, stickyTurns: opt(seq),
   cooldownTurns: opt(seq), delayTurns: opt(seq), excludeGreeting: bool(), useRegex: bool(), outletName: opt(str()),

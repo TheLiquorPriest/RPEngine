@@ -27,6 +27,7 @@ export function ident(name: string) {
   if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name)) throw new Error("Invalid source identifier");
   return `"${name}"`;
 }
+export const unref = (id: string) => id.replace(/^(entity|place|quest):/,"");
 export function parse(value: any) {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
@@ -45,7 +46,7 @@ export const tables = [
 ] as const;
 
 export function recognized(t: string) {
-  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+|lore_index|lore_binding|lore_proposal|world_books|world_book_entries|memory_font_colors|regex_scripts|presets|loom_items|lumia_items|personas|characters|portal)$/.test(t);
+  return /^(world|world_part|world_file|fold_mark|snapshot|snapshot_part|branch|chat|reality|turn|turn_change|change|swipe|take|beat|character|character_doc|note_version|migration_put|store_proj_\w+|cast_\w+|entity|floor_plan|pack_record|economy_\w+|lore_index|lore_entry_number|lore_old_id|lore_binding|lore_proposal|world_books|world_book_entries|memory_font_colors|regex_scripts|presets|loom_items|lumia_items|personas|characters|portal)$/.test(t);
 }
 
 export async function setupInput(tx: Tx) {

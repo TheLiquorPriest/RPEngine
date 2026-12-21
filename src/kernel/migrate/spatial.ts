@@ -1,8 +1,8 @@
 // CORE §§5 and 13.1. Preserve measured positions independently of descriptive zones.
 // A navigation link and a marked doorway both have physical consequences in v5.
 import { kernelValidators } from "../types";
-import { activation, revision } from "./legacy-compiler/story";
-import { uuid, put, receipt, scope, type Doc, type Scope } from "./staging";
+import { activation, revision, storyDesk } from "./legacy-compiler/story";
+import { uuid, put, receipt, scope, unref, type Doc, type Scope } from "./staging";
 
 function xyz(...sources: Doc[]) {
   const axis = (key: string, i: number) => {
@@ -19,7 +19,21 @@ function xyz(...sources: Doc[]) {
   if (x == null || y == null) throw new Error("Incomplete metric position");
   return { x, y, z:z ?? 0 };
 }
-export const unref = (id: string) => id.replace(/^(entity|place|quest):/,"");
+export const packOnly = /^(account|flow|holding|job|card|payment_card|recurring_flow|lease|invoice)$/i;
+export const organizations = /^(collective|business|org|orgs|family|company|organization|llc|llp|trust|subsidiary|group|faction|guild|house|party|institution)$/i;
+export function legacyKind(d:Doc) {
+  return String((d.kind === "abstract_concept" && d.attributes?.legacyV4?.kind ? d.attributes.legacyV4.kind : d.kind) ?? "");
+}
+function kernelKind(raw:string) {
+  if (/^(person|character|npc|actor|pc|protagonist|human)$/i.test(raw)) return "person";
+  if (/^(place|room|location|region|settlement|building|floor|zone)$/i.test(raw)) return "place";
+  if (/^(item|thing|object|weapon|armor|artifact|tool|garment)$/i.test(raw)) return "item";
+  if (organizations.test(raw)) return "collective";
+  if (/^(parcel|property)$/i.test(raw)) return "parcel";
+  if (/^container$/i.test(raw)) return "container";
+  if (/^vehicle$/i.test(raw)) return "vehicle";
+  return "phenomenon";
+}
 export async function relation(c: Scope, id: string, from: string, to: string, type: string, d: Doc) {
   const rid = await receipt(c,"v4.relation",id,{relation:d},[unref(from),unref(to)]);
   await c.tx`INSERT INTO pg_temp.rpe_relation_rev
@@ -32,17 +46,22 @@ export async function relation(c: Scope, id: string, from: string, to: string, t
 
 export async function entity(c: Scope, id: string, d: Doc, where: Doc = {}, base: Doc = {}) {
   const f = d.fields ?? {}, orig = base.fields ?? {};
-  const kind = ["person","place","item","container","vehicle","collective","parcel","phenomenon"].includes(d.kind)
-    ? d.kind : /^(business|org|orgs|family|company|organization|llc|llp|trust|subsidiary)$/i.test(d.kind) ? "collective"
-      : d.kind === "property" ? "parcel" : "phenomenon";
+  const rawKind=legacyKind(d),kind=kernelKind(rawKind);
+  if (packOnly.test(rawKind)) throw Error("Pack records must be compiled by their Blueprint");
+  if (/^(quest|mission|objective)$/i.test(rawKind)) {
+    await storyDesk(c,"quest",id,d);
+    await c.tx`insert into v4_redirect values(${c.branch},${c.reality},${id},${"horizon:story-quest-"+id}) on conflict do nothing`;
+    return;
+  }
   const name=d.name || d.canonicalName || id;
   const relations: Doc[] = [...(d.relations ?? [])];
   const lender=d.borrowedFrom ?? d.borrowed_from ?? f.borrowedFrom ?? f.borrowed_from;
   if (lender && !relations.some(r=>r.type==="borrowed_from")) relations.push({type:"borrowed_from",to:lender});
-  if (/^(abstract_concept|concept|idea|abstract|belief|theme)$/i.test(d.kind)) {
+  if (/^(abstract_concept|concept|idea|abstract|belief|theme|secret|puzzle|mystery|lore)$/i.test(rawKind)) {
     const slug="concept-"+uuid(c.world,id);
     await put(c.tx,"wiki_article",{...revision(c),slug,title:name,epistemic_tier:"meta_secret",
-      native_activation:activation(),markdown_template:d.description ?? f.description ?? JSON.stringify(d)});
+      native_activation:activation(),markdown_template:d.description ?? f.description ?? JSON.stringify(d)},
+      ["world_id","branch_id","slug","state_seq"]);
     await c.tx`insert into v4_redirect values(${c.branch},${c.reality},${id},${"wiki:"+slug}) on conflict do nothing`;
     for (const [i,r] of relations.entries()) await relation(c,id+":"+i,"wiki:"+slug,r.to,r.type,r);
     return;
@@ -63,30 +82,31 @@ export async function entity(c: Scope, id: string, d: Doc, where: Doc = {}, base
   const place = pose.placeId ?? where.placeId ?? where.place ?? f.placeId ?? f.place ?? d.placeId ?? d.place_id ??
     d.location?.placeId ?? d.place ?? orig.place ?? base.place;
   const posM = xyz(pose.posM,f.posM,d.posM,where.posM,where,f,d,base.pose?.posM,orig.posM,orig,base);
-  const holder = rel?.to ?? d.holder;
+  const holder = rel?.to ?? d.holder ?? d.physicalParent?.parentEntityId ?? d.physicalParent?.hostEntityId ?? d.physicalParent?.surfaceEntityId;
   const parent = !["person","item","container","vehicle"].includes(kind) ? undefined :
-    holder ? rel?.type === "on" ? {mode:"upon",surfaceEntityId:holder,offsetM:posM}
+    d.physicalParent && !rel ? d.physicalParent : holder ? rel?.type === "on" ? {mode:"upon",surfaceEntityId:holder,offsetM:posM}
       : rel?.type === "part_of" ? {mode:"part_of",hostEntityId:holder} : {mode:"inside",parentEntityId:holder}
     : place ? {mode:"at_place",pose:{...pose,realityId:c.reality,placeId:unref(place),posM,
       anchorZone:pose.anchorZone ?? f.anchorZone ?? where.zone ?? f.zone ?? d.anchorZone ?? orig.anchorZone}} : undefined;
   if (parent && !kernelValidators.physicalParentEdge.check(parent)) throw new Error("Invalid v4 physical parent");
-  const level = f.level ?? base.level ?? d.level, parentPlace = d.parent ?? f.parent ?? d.place;
+  const level = f.level ?? base.level ?? d.level ?? d.place?.level, parentPlace = d.parent ?? f.parent ?? (typeof d.place==="string" ? d.place:undefined);
   const state = {
     entityId:id, kind, ...(kind==="collective" && {collectiveMeta:{collectiveKind:f.orgType ?? d.orgType ?? "institution"}}),
     canonicalName:name, aliases:d.aliases ?? [],
     pronouns:d.pronouns?.subj ? d.pronouns : {subj:"they",obj:"them",poss:"their",refl:"themself"},
     standing:["canon","provisional"].includes(d.standing) ? d.standing : "established",
-    aliveOrIntact:!(d.dead || d.destroyed), createdAtTurnSeq: c.turn ?? c.seq, attributes:{...f,...d.attributes,pov:d.pov ?? f.pov,public:[d.public,d.attributes?.public,f.public].includes(true),legacyV4:d},
+    aliveOrIntact:d.aliveOrIntact ?? !(d.dead || d.destroyed), createdAtTurnSeq:d.createdAtTurnSeq ?? c.turn ?? c.seq, attributes:{...f,...d.attributes,pov:d.pov ?? f.pov ?? d.attributes?.pov,public:[d.public,d.attributes?.public,f.public].includes(true),
+      legacyV4:d.attributes?.legacyV4 ?? d},
     physicalParent:parent, place:kind==="place" ? {
-      level:["region","settlement","property","building","floor","room","zone"].includes(level) ? level : "room",
-      parentPlaceIds:parentPlace ? [unref(parentPlace)] : [],
+      level:["region","settlement","property","building","floor","room","zone"].includes(level) ? level : /^region$/i.test(rawKind) ? "region":"room",
+      parentPlaceIds:parentPlace ? [unref(parentPlace)] : d.place?.parentPlaceIds ?? [],
     } : undefined,
   };
   const rid = await receipt(c,"v4.entity",id,{revisions:[{realityId:c.reality,entity:state}]},[id]);
-  const key = {...scope(c),entity_id:id,kind,alive_or_intact:state.aliveOrIntact,canonical_name:state.canonicalName,standing:state.standing,receipt_id:rid};
+  const key = {...scope(c),entity_id:id,kind,deleted:d.deleted,alive_or_intact:state.aliveOrIntact,canonical_name:state.canonicalName,human_handle:d.humanHandle ?? d.human_handle,standing:state.standing,receipt_id:rid};
   await put(c.tx,"entity_rev",{...key,state_json:state,physical_parent:parent,is_public_baseline:state.attributes.public});
   await put(c.tx,"kernel_head_ptr",{...key,place_id:kind==="place" ? undefined : place && unref(place),
-    parent_entity_id:parent && holder,parent_mode:parent?.mode});
+    parent_entity_id:parent && holder,parent_mode:parent?.mode},["branch_id","reality_id","entity_id"]);
   for (const [i,r] of relations.entries()) {
     await relation(c,JSON.stringify([id,i]),id,r.to,r.type,r);
   }
@@ -109,30 +129,56 @@ export async function portal(c: Scope, id: string, from: string, to: string, lin
   if (!kernelValidators.portalPermeability.check(permeability)) throw new Error("Invalid portal permeability");
   const target = link.toRealityId ?? c.reality;
   await put(c.tx,"portal",{world_id:c.world,branch_id:c.branch,state_seq:c.seq,portal_id:id,
-    from_reality_id:c.reality,to_reality_id:target,from_place_id:from,to_place_id:to,
+    from_reality_id:c.reality,to_reality_id:target,from_place_id:unref(from),to_place_id:unref(to),
     cross_reality_kind:target!==c.reality ? link.kind ?? "dimensional" : undefined,
     bidirectional:link.bidirectional!==false,traversal_jsonb:permeability.traversal,visual_jsonb:permeability.visual,attenuation_db:attenuation});
 }
 
 export async function floorPlan(c: Scope, key: string, map: Doc) {
-  const place = map.scope ?? map.placeId ?? map.place_id ?? key, id = map.id ?? key;
+  const place = unref(map.scope ?? map.placeId ?? map.place_id ?? key), id = map.id ?? key;
   const meters = Number(map.cellMeters ?? map.scaleMeters ?? map.scale_meters ?? 1);
   if (!(meters>0 && Number.isFinite(meters))) throw new Error("Invalid floor plan scale");
   const scale = [0.74,1,1.5,3].reduce((best,v) => Math.abs(v-meters)<Math.abs(best-meters) ? v : best);
   const rooms = [...(map.rooms ?? map.places ?? [])], walls = [...(map.walls ?? [])];
   const fixtures = [...(map.fixtures ?? [])], anchors = [...(map.anchorZones ?? map.anchor_zones ?? [])];
-  const names = new Set(anchors.map(z => z.name));
+  const names = new Map(anchors.map(z => [z.name,z]));
   const roomIds = new Set(rooms.map(r => r.id));
   const prefix = JSON.stringify([c.reality,id]);
   const anchor = (name: string, posM: Doc, portalId?: string) => {
-    if (!names.has(name)) {
-      names.add(name);
-      anchors.push({name,posM,portalId});
+    const existing=names.get(name);
+    if (existing) {
+      if (portalId) existing.portalId=portalId;
+    } else {
+      const zone={name,posM,portalId};
+      names.set(name,zone);
+      anchors.push(zone);
     }
   };
   const point = (x: number,y: number) => ({x:x*scale,y:y*scale,z:map.z ?? 0});
   for (const p of map.places ?? []) if (p.at) anchor(p.name ?? p.id,point(p.at[0],p.at[1]));
-  for (const [y,line] of (map.layout ?? []).entries()) {
+  const grid=(map.layout ?? []).map((line:string|string[])=>[...line]);
+  const adjacent=(x:number,y:number,reach=1):string[] => {
+    const rooms=new Set<string>();
+    for (const [dx,dy] of [[1,0],[0,1]]) {
+      const pair=new Set<string>();
+      for (const sign of [-1,1]) {
+        for (let step=1;step<=reach;step++) {
+          const token=grid[y+sign*dy*step]?.[x+sign*dx*step];
+          if (token==null) break;
+          const cell=map.legend?.[token];
+          if (cell?.place) {
+            pair.add(unref(cell.place));
+            break;
+          }
+          if (token==="+" || cell?.door) break;
+        }
+      }
+      if (pair.size===2) return [...pair];
+      for (const id of pair) rooms.add(id);
+    }
+    return rooms.size>=2 || reach===2 ? [...rooms]:adjacent(x,y,2);
+  };
+  for (const [y,line] of grid.entries()) {
     for (const [x,token] of [...line].entries()) {
       const cell = map.legend?.[token] ?? token, posM = point(x,y);
       if (cell==="wall" || cell==="#" || cell.blocked) {
@@ -140,15 +186,19 @@ export async function floorPlan(c: Scope, key: string, map: Doc) {
       }
       if (cell.item || cell.terrain) fixtures.push({...cell,posM});
       if (cell.zone) anchor(cell.zone,posM);
-      if (cell.place && !roomIds.has(cell.place)) {
-        roomIds.add(cell.place);
-        rooms.push({id:cell.place,posM});
+      if (cell.place && !roomIds.has(unref(cell.place))) {
+        roomIds.add(unref(cell.place));
+        rooms.push({id:unref(cell.place),posM});
       }
-      if (cell.door || cell==="door" || cell==="+") {
+      if (token==="+" || cell.door || cell==="door" || cell==="+") {
         const door = prefix+":door:"+x+","+y;
         const dest = cell.place ?? cell.to;
-        if (dest) await portal(c,door,place,dest,cell);
-        anchor("door:"+x+","+y,posM,dest ? door : undefined);
+        const [a,b]=dest ? [unref(dest)] : adjacent(x,y);
+        const from=b ? a:place,to=b ?? a;
+        if (to && from!==to) {
+          await portal(c,door,from,to,{material:"door",closed:true,...(typeof cell==="object" && cell)});
+          anchor("door:"+x+","+y,posM,door);
+        } else anchor("door:"+x+","+y,posM);
       }
     }
   }

@@ -116,7 +116,7 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
         and coalesce(beat.membrane_acl->'hiddenFromSeatIds','[]'::jsonb)='[]'::jsonb order by beat.beat_index desc limit 1)
   ) select exists(select from pov where actor is not null) as present,left(w.title,512) title,left(b.label,512) label,w.surface_voice,(select actor from pov limit 1) actor,
     (select ${name} from pov p join (${effective(sql,h.cut)}) e on e.entity_id=p.place_id
-      where e.kind='place' and not e.deleted and ${allow} limit 1) place,
+      where e.kind='place' and not e.deleted and (${allow} or (p.actor is not null and e.entity_id=p.place_id)) limit 1) place,
     array(select jsonb_build_object('name',${name},'key',md5(e.entity_id))
       from pov p join (${effective(sql,h.cut,{kind:"person"})}) e on e.place_id=p.place_id
       where e.kind='person' and not e.deleted and e.state_json->>'presence' is distinct from 'away' and ${allow}

@@ -98,6 +98,9 @@ export const runOfflineV4Migration = defineAsyncOp({
       let error:string|null=null;
       try {
         await setupInput(tx);
+        const path=q.lumiverseSqlitePath ?? await configuredLumiverse(q.dataDir);
+        using lumi=await LumiverseReader.open(path);
+        if (path && !lumi) throw new SourceUnavailable();
         // Keep the source snapshot pinned across media and candidate compilation.
         // Only spool metadata is written before the publication savepoint.
         {
@@ -108,11 +111,10 @@ export const runOfflineV4Migration = defineAsyncOp({
             summary.sqliteSha256=await readSqlite(tx,q.sqlitePath,tableDigests,sample,media,
               kind==="combined" && (q.sourceSchema ?? "public")==="public");
           }
+          await tx`create temp table v4_images(filename text primary key,digest text not null) on commit drop`;
+          if (lumi && path) await lumi.images(tx,path,media,sample);
           await media.install(tx);
         }
-        const path=q.lumiverseSqlitePath ?? await configuredLumiverse(q.dataDir);
-        using lumi=await LumiverseReader.open(path);
-        if (path && !lumi) throw new SourceUnavailable();
         await tx.savepoint(async work=>{
           const old=upgrade ? await preserveV50(work) : new Set<string>();
           await setup(work);
@@ -125,8 +127,8 @@ export const runOfflineV4Migration = defineAsyncOp({
           if (baseline) Object.assign(summary,await checkMoney(work));
           if (upgrade) Object.assign(summary,await restoreV50(work,old,baseline,sample));
           if (!baseline) Object.assign(summary,await checkMoney(work));
-          await projectRecords(work,sample);
           Object.assign(summary,await finishCandidate(work,sample,lumi));
+          await projectRecords(work,sample);
           await lumi?.verify();
           await publish(work,!!q.simulateChecksumMismatch,tableDigests,sample);
           if (upgrade) await restoreSystemTables(work,old);
