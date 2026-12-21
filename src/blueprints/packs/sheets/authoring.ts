@@ -3,15 +3,19 @@
 import type { BlueprintBundle, BlueprintVerbSpec } from "../../sdk/schema";
 import type { BlueprintAudience, Field, NodeOf } from "../../viewspec";
 
-export function rules(id: string, title: string, description: string) {
+export function guidanceFragments(id: string): BlueprintBundle["guidanceFragments"] {
   const fragment = (role: string, audiences: BlueprintAudience[]) => ({
     fragmentId: id + "-" + role, audiences, loadCondition: "scene_entity_present" as const,
     markdownPath: ".skills/blueprints/fragments/" + id + "-" + role + ".md",
   });
+  return [fragment("actor", ["pov_actor"]), fragment("steward", ["gm_steward", "author_horizon", "workshop_architect"])];
+}
+
+export function rules(id: string, title: string, description: string) {
   return {
     id, title, description, semver: "1.0.0", defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
     dependencies: [], relations: [], archetypes: [], hooks: [],
-    guidanceFragments: [fragment("actor", ["pov_actor"]), fragment("steward", ["gm_steward", "author_horizon", "workshop_architect"])],
+    guidanceFragments: guidanceFragments(id),
   } satisfies Partial<BlueprintBundle>;
 }
 

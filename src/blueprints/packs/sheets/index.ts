@@ -76,7 +76,7 @@ function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: strin
     hostSlot === "play.pov.folio" ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "clocks" },
     // A page advances the dial as well as its row. The cursor walks every clock.
-    queries: { clocks: { tableId: "sheet_clocks", sortBy: "sortText", limit: 1, filters },
+    queries: { clocks: { tableId: "sheet_clocks", sortBy: "sortText", limit: 20, filters },
       total: { tableId: "sheet_clocks", aggregate: "count", filters } },
     $bind: dialBindings("clocks"), $agg: { Clocks: "total" },
     nodes: [metrics("Clocks"),clockDial,

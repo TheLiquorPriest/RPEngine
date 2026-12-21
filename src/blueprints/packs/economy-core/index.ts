@@ -5,11 +5,17 @@ import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { bps, entity, guestTools, integer, link, names, natural, positive, record, verb } from "./authoring";
 import { books } from "./ledger";
 import { economyViews } from "./views";
+import { guidanceFragments } from "../sheets/authoring";
 
 const currency = str({ pattern: "^[^\\s:]+$" });
 const scale = int({ minimum: 0, maximum: 100 });
 const kind = oneOf(["cash_wallet","vault","checking","savings","clearing","fx_clearing","trust_escrow","receivable","payable"]);
-const status = oneOf(["active","frozen_estate","frozen","closed"]);
+const status = oneOf(["active","estate_frozen","frozen_estate","frozen","closed"]);
+const signatures = { actorEntityId: opt(text), signatoryEntityIds: opt(names) };
+const grant = obj({
+  actorEntityId: text, kind: oneOf(["legal_owner","presumed_owner","trustee","signatory","bearer_access","view_only"]),
+  perTxCapMinorUnits: opt(natural), dailyCapMinorUnits: opt(natural), shareBps: opt(bps),
+});
 const interest = { heldInTrustForEntityId: link, trustRevealed: opt(bool()), successionRequired: opt(bool()) };
 const estimate = {
   amountMode: opt(oneOf(["exact","vague"])), vagueProse: opt(text),
@@ -18,6 +24,7 @@ const estimate = {
 const accountFields = {
   kind, currency, minorUnits: scale, collectiveEntityId: link, label: text, ...interest, ...estimate,
   holdsMinor: opt(natural), signatoryThreshold: opt(positive),
+  presumedHolderEntityId: link, bearerItemEntityId: link, rollingDailyCapMinorUnits: opt(natural), accessGrants: opt(arr(grant)),
 };
 const account = obj({
   ...accountFields, accountId: text, ownerEntityId: nullable(text), balanceMinor: integer, tags: names, status,
@@ -26,26 +33,40 @@ const account = obj({
 const posting = obj({
   postingId: text, currency, minorUnits: scale, debitAccountId: text, creditAccountId: text, amountMinor: positive,
   fxRate: opt(num({exclusiveMinimum:0})), memo: text, stateSeq: natural, worldClockMs: num(), tags: names,
-  periodKey: opt(text), flowId: opt(text), amountLabel: text,
+  periodKey: opt(text), flowId: opt(text), amountLabel: text, amendsPostingId: opt(text), cardAuthorizationId: opt(text),
+  signatoryEntityIds: opt(names),
 });
+const share = obj({entityId:text,shareBps:bps});
+const split = obj({destAccountId:text,shareBps:bps});
 const flowFields = {
   payerEntityId: text, payeeEntityId: text, sourceAccountId: text, destAccountId: text, currency,
   amountMinor: positive, scheduleId: text, label: text, status: opt(oneOf(["active","suspended","disputed","estate_claim","closed"])),
-  flowKind: opt(oneOf(["wage","stipend","rent","dues","lease","allowance","dividend","loan_payment","custom"])),
+  flowKind: opt(oneOf(["wage","stipend","rent","dues","lease","allowance","dividend","loan_payment","tithe","tribute",
+    "tax","retainer","invoice","tab","custom"])),
+  cadence: opt(oneOf(["recurring","one_off"])), dueAtClockMs: opt(integer), invoiceRef: opt(text),
+  shares: opt(arr(share)), splits: opt(arr(split)), lateFeeMinorUnits: opt(natural), daysLate: opt(natural),
   shortfallPolicy: opt(oneOf(["arrears","partial","block","forgive","overdraft"])),
 };
-const flow = obj({ ...flowFields, flowId: text, lastPeriodKey: opt(text), paidMinor: natural, arrearsMinor: natural, statusLabel: text });
+const flow = obj({ ...flowFields, flowId: text, lastPeriodKey: opt(text), paidMinor: natural, arrearsMinor: natural,
+  statusLabel: text, lastAccruedClockMs:opt(integer) });
 const holdingFields = {
   holderEntityId: text, assetEntityId: link, assetLabel: text, ...interest,
-  holdingKind: oneOf(["equity","property","lease","trust_beneficiary","debt_note"]),
+  holdingKind: oneOf(["equity","property","lease","trust_beneficiary","debt_note","royalty_right","mineral_interest","option",
+    "real_property","equity_stake"]),
+  whoseOf: opt(obj({legalEntityId:text,presumedEntityId:link})), costBasisMinorUnits: opt(natural), shareClass: opt(text),
+  totalShares: opt(positive), percentBps: opt(bps), votingWeightBps: opt(bps),
   shareBps: opt(bps), valuationMinor: natural, currency, status: opt(oneOf(["active","estate_review","disposed"])),
 };
-const holding = obj({ ...holdingFields, holdingId: text, statusLabel: text, worthMinor: integer, positionTags: names });
+const holding = obj({ ...holdingFields, holdingId: text, statusLabel: text, worthMinor: integer, positionTags: names,tags:opt(names) });
 const payment = { amountMinor: positive, currency: opt(currency), memo: opt(text), tags: opt(names), postingId: opt(text) };
-const transfer = obj({
+const transferFields = {
   ...payment, sourceAccountId: text, destAccountId: text, fxRate: opt(num({exclusiveMinimum:0})),
-  actorEntityId: opt(text), signatoryEntityIds: opt(names),
-});
+  ...signatures,
+};
+const transfer = obj({...transferFields,cardAuthorizationId:opt(text)});
+const openAccount = obj({ ...accountFields, kind:union([kind,oneOf(["cash wallet","trust escrow"])]),
+  accountId: opt(text), ownerEntityId: text, balanceMinor: opt(integer), status: opt(status), tags: opt(names) });
+const groupResult = obj({accounts:arr(account),centDrift:integer,driftByCurrency:map(integer)});
 const result = obj({ postingIds: names, amountMinor: positive, receivedMinor: positive, centDrift: integer,
   driftByCurrency: map(integer) });
 const buckets = arr(obj({ currency, amountMinor: integer, personalMinor: integer, institutionalMinor: integer, trustMinor: integer }));
@@ -57,53 +78,71 @@ export const economyCoreBlueprint = defineBlueprint({
   id: "economy-core", semver: "2.0.0", title: "Money & Property", dependencies: [],
   description: "Track balances, payments, property and spending rights in each currency.",
   defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
-  components: [], relations: [], archetypes: [], guidanceFragments: [], guestSource: guestTools + books,
+  components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + books,
+  salienceEmitters: [{emitterId:"material_pressure",maxSlotsPerActor:3}],
   tables: [
     defineBlueprintTable({
       tableId: "accounts", schema: account, public: true, uniqueBy: "accountId",
       indexMap: { ownerEntityId: "ownerEntityId", targetEntityId: "collectiveEntityId", parentRecordId: "currency",
         statusKey: "status", sortNum: "balanceMinor", numB: "availableMinor", sortText: "label", tags: "tags" },
-      refs: [entity("ownerEntityId"),entity("collectiveEntityId"),...estateRefs],
+      refs: [entity("ownerEntityId"),entity("collectiveEntityId"),entity("presumedHolderEntityId","set_null"),
+        entity("bearerItemEntityId","set_null"),...estateRefs],
       omnibarIndex: { label: "label", subtitle: "currency", tags: "positionTags" },
     }),
     defineBlueprintTable({
       tableId: "journal_postings", schema: posting, uniqueBy: "postingId", audiences: ["gm_steward"],
       indexMap: { parentRecordId: "creditAccountId", targetEntityId: "debitAccountId", statusKey: "currency",
         sortNum: "stateSeq", numB: "amountMinor", sortText: "memo", tags: "tags" },
-      refs: [record("debitAccountId","accounts"),record("creditAccountId","accounts")],
+      refs: [record("debitAccountId","accounts"),record("creditAccountId","accounts"),record("amendsPostingId","journal_postings")],
     }),
     defineBlueprintTable({
-      tableId: "recurring_flows", schema: flow, uniqueBy: "flowId",
+      tableId: "recurring_flows", schema: flow, uniqueBy: "flowId", public:true,
       indexMap: { ownerEntityId: "payerEntityId", targetEntityId: "payeeEntityId", parentRecordId: "scheduleId",
         statusKey: "status", sortNum: "amountMinor", numB: "arrearsMinor", sortText: "label" },
       refs: [entity("payerEntityId"),entity("payeeEntityId"),record("sourceAccountId","accounts"),record("destAccountId","accounts")],
       omnibarIndex: { label: "label", subtitle: "currency" },
     }),
     defineBlueprintTable({
+      tableId:"flow_periods",audiences:["gm_steward"],uniqueBy:["flowId","scheduleId","periodKey"],
+      schema:obj({flowId:text,scheduleId:text,periodKey:text,amountMinor:natural,arrearsMinor:natural}),
+      indexMap:{parentRecordId:"flowId",sortText:"periodKey",numB:"amountMinor"},
+      refs:[record("flowId","recurring_flows")],
+    }),
+    defineBlueprintTable({
       tableId: "holdings", schema: holding, uniqueBy: "holdingId",
       indexMap: { ownerEntityId: "holderEntityId", targetEntityId: "assetEntityId", parentRecordId: "currency",
-        statusKey: "status", sortNum: "worthMinor", sortText: "assetLabel" },
-      refs: [entity("holderEntityId"),entity("assetEntityId","set_null"),...estateRefs],
+        statusKey: "status", sortNum: "worthMinor", sortText: "assetLabel", tags:"tags" },
+      refs: [entity("holderEntityId"),entity("assetEntityId","set_null"),entity("whoseOf.legalEntityId"),
+        entity("whoseOf.presumedEntityId","set_null"),...estateRefs],
       omnibarIndex: { label: "assetLabel", subtitle: "currency", tags: "positionTags" },
     }),
   ],
   verbs: [
     verb("createAccount","Open an account","Record an opening balance against the currency reserve.",
-      obj({ ...accountFields, kind:union([kind,oneOf(["cash wallet","trust escrow"])]),
-        accountId: opt(text), ownerEntityId: text, balanceMinor: opt(integer), status: opt(status), tags: opt(names) }),account,true),
+      openAccount,account,true),
     verb("calibrateVagueToExact","Count an estimated balance","Replace an estimate with a counted balance and a matching entry.",
       obj({accountId:text,balanceMinor:integer,memo:opt(text)}),account),
     verb("postTransfer","Transfer money","Move money between accounts at the agreed exchange rate.",transfer,result,true),
     verb("recordIncomeOrExpense","Record income or an expense","Balance an outside payment against the currency reserve.",
-      obj({ ...payment, accountId: text, direction: oneOf(["income","expense"]),
-        actorEntityId:opt(text),signatoryEntityIds:opt(names) }),result,true),
+      obj({ ...payment, accountId: text, direction: oneOf(["income","expense"]),...signatures }),result,true),
     verb("upsertRecurringFlow","Schedule a payment","Set or amend a salary, rent, allowance or other regular payment.",
-      obj({ ...flowFields, flowId: opt(text) }),flow),
+      obj({ ...flowFields, flowId: opt(text), ...signatures }),flow),
     verb("upsertHolding","Record property","Update a share, lease, trust interest or debt.",
-      obj({ ...holdingFields, holdingKind:union([holdingFields.holdingKind,oneOf(["trust beneficiary","debt note"])]),
+      obj({ ...holdingFields, holdingKind:union([holdingFields.holdingKind,oneOf(["trust beneficiary","debt note","royalty right","mineral interest"])]),
         holdingId: opt(text) }),holding),
     verb("actorEconomySummary","Review finances","Separate spending power from personal, institutional and trust assets.",
       obj({ actorEntityId: text, lens: opt(lens) }),summary,true),
+    verb("set_opening_baseline","Set opening balances","Open a group of accounts with balanced starting entries.",
+      obj({accounts:arr(openAccount,{minItems:1})}),groupResult),
+    verb("amend_prior_ledger","Correct a payment","Post the difference without changing the original entry.",
+      obj({postingId:text,amountMinor:natural,memo:text,...signatures}),result),
+    verb("reconcile_account_group","Reconcile accounts","Match each counted balance with an entry against its currency reserve.",
+      obj({accounts:arr(obj({accountId:text,balanceMinor:integer}),{minItems:1}),memo:text,...signatures}),groupResult),
+    verb("run_payday_cycle","Run scheduled payments","Pay outstanding obligations once for a given period.",
+      obj({payerEntityId:text,scheduleId:opt(text),periodKey:text,...signatures}),
+      obj({settled:natural,shortfalls:natural,periodKey:text,centDrift:integer,driftByCurrency:map(integer)})),
+    verb("fx_exchange","Exchange currencies","Exchange funds through both currency reserves.",
+      obj({...transferFields,fxRate:num({exclusiveMinimum:0})}),result),
   ],
   hooks: [
     { hookId:"settleFlows", event:"onPeriodTick", priority:0, scheduleId:"payday_1_15", minGranularity:"narrative",

@@ -5,6 +5,7 @@ import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, natural, verb } from "../economy-core/authoring";
 import { wardrobe } from "./wardrobe";
 import { outfitViews } from "./views";
+import { guidanceFragments } from "../sheets/authoring";
 
 const condition = oneOf(["pristine","worn","damaged","ruined"]);
 const concealment = oneOf(["visible","under_layer","hidden"]);
@@ -22,7 +23,7 @@ export const outfitsEdcBlueprint = defineBlueprint({
   id:"outfits-edc",semver:"2.0.0",dependencies:[],title:"Outfits & Everyday Carry",
   description:"Arrange clothing in layers and save the items to carry together.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
-  components:[],relations:[],archetypes:[],guidanceFragments:[],guestSource:guestTools+wardrobe,
+  components:[],relations:[],archetypes:[],guidanceFragments:guidanceFragments("outfits-edc"),guestSource:guestTools+wardrobe,
   tables:[
     defineBlueprintTable({tableId:"garments",schema:garment,uniqueBy:"itemEntityId",
       indexMap:{ownerEntityId:"ownerEntityId",parentRecordId:"itemEntityId",targetEntityId:"itemEntityId",

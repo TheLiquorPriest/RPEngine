@@ -42,7 +42,7 @@ const fighter = obj({ ...match, ...health, placeId: text, ownerEntityId: text, l
   initiative: int(), bonus: int(), status: oneOf(["waiting","turn","ready","down","dead","ended"]), band: text,
   actionsRemaining: natural, reactionAvailable: bool(), vitality: text, board: BoardViewSchema });
 const report = obj({ ...match, placeId: text, ownerEntityId: opt(text), title: text, body: text, sequence: int(),
-  round: int(), band: opt(text), status: text });
+  round: int(), band: opt(text), status: text, turnTags: opt(arr(text)) });
 const start = verb("startEncounter","Start encounter","Open a new encounter in Heartbeat time.","gm_steward",
   obj({ placeId: text, name: text }), battle, "startEncounter");
 const join = verb("joinEncounter","Join encounter","Add a participant with a health track and initiative bonus.","gm_steward",
@@ -94,7 +94,7 @@ export const combatBlueprint: BlueprintBundle = defineBlueprint({
       omnibarIndex: { label: "name", subtitle: "acting" } }),
     defineBlueprintTable({ tableId: "combatants", schema: fighter, audiences: steward, refs, uniqueBy: "activeKey",
       indexMap: { ...indexMap, sortNum: "initiative", sortText: "label" }, omnibarIndex: { label: "label", subtitle: "encounterName" } }),
-    defineBlueprintTable({ tableId: "combat_log", schema: report, refs, indexMap: { ...indexMap, sortNum: "sequence", sortText: "title" },
+    defineBlueprintTable({ tableId: "combat_log", schema: report, refs, indexMap: { ...indexMap, sortNum: "sequence", sortText: "title", tags: "turnTags" },
       omnibarIndex: { label: "title", subtitle: "body" } }),
   ],
   verbs: [start,join,roll,harm,next,finish,stamp,act],
@@ -151,8 +151,12 @@ async function write(f) {
 }
 async function log(e,body,f) {
   const sequence = ++e.sequence, ownerEntityId = f?.ownerEntityId;
+  // The same receipt can run several hooks in separate guests. Count its
+  // staged rows through the tag index, independent of encounter or actor.
+  const turn = snapshot.asOfStateSeq+1, turnTags = ["turn:"+turn];
+  const stepIndex = await bp.count("combat_log",{filters:{tags:turnTags}});
   const row = {encounterId:e.encounterId,placeId:e.placeId,round:e.round,title:e.name+" · Round "+e.round,
-    sequence:snapshot.asOfStateSeq+1,status:f ? "condition" : "exchange",ownerEntityId,body,band:f?.band};
+    sequence:turn*1000+stepIndex,turnTags,status:f ? "condition" : "exchange",ownerEntityId,body,band:f?.band};
   await bp.put("combat_log",keyFor(e.encounterId,sequence),row);
   await bp.put("encounters",e.encounterId,e);
   return {output:e,wordedSummary:body};

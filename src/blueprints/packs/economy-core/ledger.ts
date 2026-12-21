@@ -5,6 +5,10 @@ const system = a => a.kind === "clearing" || a.kind === "fx_clearing";
 const normal = a => a.kind === "payable" ? -1 : 1;
 const institution = a => a.collectiveEntityId ?? a.ownerEntityId;
 const trust = a => a.kind === "trust_escrow" || a.heldInTrustForEntityId || a.holdingKind === "trust_beneficiary";
+const estate = a => a.status==="estate_frozen" || a.status==="frozen_estate";
+const dayMs = 86400000;
+const dayOf = clock => Math.floor(clock/dayMs);
+const unlimited = Number.MAX_SAFE_INTEGER;
 function available(a) {
   return a.status !== "active" || system(a) || a.amountMode==="vague" || ["payable","receivable"].includes(a.kind)
     ? 0 : Math.max(0,safe(a.balanceMinor - (a.holdsMinor ?? 0)));
@@ -15,6 +19,7 @@ function money(n,a) {
   return (n<0 ? "−" : "") + formatted + " " + a.currency;
 }
 function describe(a) {
+  if (a.status==="frozen_estate") a={...a,status:"estate_frozen"};
   const category=system(a) ? "Reserve" : a.amountMode==="vague" ? "Estimate" : trust(a) ? "Trust" :
     a.collectiveEntityId && a.ownerEntityId!==a.collectiveEntityId ? "Managed" : a.kind==="payable" ? "Debt" : "Asset";
   const positionTags=system(a) ? [category] : ["Customer account",category];
@@ -54,25 +59,70 @@ async function grantsFor(actorEntityId) {
   } while (cursor);
   return grants;
 }
-function spendingCap(a,grants) {
-  let cap = 0;
+function officeCap(a,grants) {
+  let cap=0;
   for (const g of grants) {
-    if (g.kind!=="disburse_up_to" || g.collectiveEntityId!==institution(a) || g.currency && g.currency!==a.currency ||
-      g.scopeEntityIds && !g.scopeEntityIds.includes(a.accountId) && !g.scopeEntityIds.includes(institution(a))) continue;
-    cap=Math.max(cap,g.capMinorUnits ?? Number.MAX_SAFE_INTEGER);
+    if (g.currency && g.currency!==a.currency) continue;
+    const group=g.collectiveEntityId===institution(a);
+    const scoped=g.scopeEntityIds?.some(id=>id===a.accountId || id===institution(a));
+    if (estate(a) ? g.kind!=="executor" || !(scoped ?? group)
+                  : g.kind!=="disburse_up_to" || !group || scoped===false) continue;
+    cap=Math.max(cap,g.capMinorUnits ?? unlimited);
   }
   return cap;
 }
-async function checkSigners(a,args) {
-  const actors = new Set([args.actorEntityId,...args.signatoryEntityIds ?? []].filter(Boolean));
-  if (!actors.size && !a.signatoryThreshold) return;
-  let signed = 0;
+function access(a,id) {
+  return (a.accessGrants ?? []).filter(g=>g.actorEntityId===id && ["trustee","signatory","legal_owner"].includes(g.kind));
+}
+function directOwner(a,id) {
+  return !a.collectiveEntityId && !trust(a) && a.ownerEntityId===id;
+}
+// The day tags select at most two days of outgoing entries for this account.
+// Account ceilings roll over 24 hours. Individual grants reset at midnight.
+async function spendingRoom(a) {
+  const day=dayOf(input.clockMs), spent=new Map();
+  let rolling=0;
+  const capped=a.rollingDailyCapMinorUnits!=null;
+  if (capped || a.accessGrants?.some(g=>g.dailyCapMinorUnits!=null)) {
+    for (const d of capped ? [day-1,day] : [day]) {
+      for await (const p of rows("journal_postings",{parentRecordId:a.accountId,tags:"spent:"+d})) {
+        if (p.worldClockMs<=input.clockMs-dayMs || p.worldClockMs>input.clockMs) continue;
+        rolling=safe(rolling+p.amountMinor);
+        if (d===day) for (const id of p.signatoryEntityIds ?? []) spent.set(id,safe((spent.get(id) ?? 0)+p.amountMinor));
+      }
+    }
+  }
+  return {limit:capped ? Math.max(0,a.rollingDailyCapMinorUnits-rolling) : unlimited,spent};
+}
+function directCap(a,id,room) {
+  if (estate(a)) return 0;
+  const grants=access(a,id);
+  if (!grants.length) return directOwner(a,id) ? unlimited : 0;
+  return grants.reduce((cap,g)=>Math.max(cap,Math.min(g.perTxCapMinorUnits ?? unlimited,
+    (g.dailyCapMinorUnits ?? unlimited)-(room.spent.get(id) ?? 0))),0);
+}
+async function checkSigners(a,args,room,scheduled=false) {
+  if (args.amountMinor>room.limit) throw Error("This payment exceeds the account’s daily limit.");
+  if (args.cardAuthorizationId!=null) {
+    if (input.callerBlueprintId!=="economy-modern-banking" || input.callerVerb!=="authorizeCardPayment" || a.status!=="active")
+      throw Error("Authorize this payment through the card first.");
+    return [];
+  }
+  if (scheduled && a.status==="active") return [];
+  const actors=new Set([args.actorEntityId,...args.signatoryEntityIds ?? []].filter(Boolean));
+  if (!actors.size && !a.signatoryThreshold && !a.collectiveEntityId && !trust(a) && !estate(a) && !a.accessGrants?.length) {
+    // A stored owner can be a collective even without a management field.
+    if ((await bp.readEntity(a.ownerEntityId))?.kind==="person") return [];
+  }
+  const signed=[];
   for (const actor of actors) {
     const signer=await bp.readEntity(actor);
     if (signer?.kind!=="person" || !signer.aliveOrIntact) throw Error("Choose a living signer.");
-    if (actor===institution(a) && !trust(a) || spendingCap(a,await grantsFor(actor))>=args.amountMinor) signed++;
+    if (directCap(a,actor,room)>=args.amountMinor || officeCap(a,await grantsFor(actor))>=args.amountMinor)
+      signed.push(actor);
   }
-  if (signed<(a.signatoryThreshold ?? 1)) throw Error("More spending authority is needed for this transfer.");
+  if (signed.length<(a.signatoryThreshold ?? 1)) throw Error("More spending authority is needed for this transfer.");
+  return signed;
 }
 function convert(n,source,dest,rate) {
   if (!Number.isFinite(rate) || rate<=0) throw Error("Enter a positive exchange rate.");
@@ -100,15 +150,20 @@ async function post(credit,debit,amountMinor,postingId,meta,drift) {
   await bp.put("journal_postings",postingId,{
     postingId,currency:credit.currency,minorUnits:credit.minorUnits,amountMinor,creditAccountId:credit.accountId,
     debitAccountId:debit.accountId,stateSeq:input.asOfStateSeq+1,worldClockMs:input.clockMs,
-    memo:meta.memo ?? "Transfer",tags:meta.tags ?? [],fxRate:meta.fxRate,periodKey:meta.periodKey,flowId:meta.flowId,
+    memo:meta.memo ?? "Transfer",tags:[...new Set([...(meta.tags ?? []),
+      ...(!system(credit) && meta.signatoryEntityIds ? ["spent:"+dayOf(input.clockMs)] : [])])],
+    fxRate:meta.fxRate,periodKey:meta.periodKey,flowId:meta.flowId,amendsPostingId:meta.amendsPostingId,
+    cardAuthorizationId:meta.cardAuthorizationId,signatoryEntityIds:meta.signatoryEntityIds,
     amountLabel:money(amountMinor,credit),
   });
   return {from,to};
 }
-async function transfer(source,dest,args,allowOverdraft=false) {
+async function transfer(source,dest,args,allowOverdraft=false,scheduled=false) {
   const {amountMinor,fxRate}=args;
   if (args.currency && args.currency!==source.currency) throw Error("The payment currency does not match the source.");
-  if (source.status!=="active" || dest.status!=="active") throw Error("This account cannot make or receive payments.");
+  if (source.status!=="active" && !estate(source) || dest.status!=="active") throw Error("This account cannot make or receive payments.");
+  if (args.tags?.some(tag=>tag.startsWith("spent:"))) throw Error("Choose a different payment tag.");
+  if (!system(source)) args={...args,signatoryEntityIds:await checkSigners(source,args,await spendingRoom(source),scheduled)};
   if (!system(source) && source.kind!=="payable" && !allowOverdraft && amountMinor>source.balanceMinor-(source.holdsMinor ?? 0))
     throw Error("There is not enough available money.");
   if (source.amountMode==="vague" || dest.amountMode==="vague") throw Error("Count the estimated balance before using this account.");
@@ -142,7 +197,7 @@ async function createAccount(args) {
   if (args.collectiveEntityId && (await bp.readEntity(args.collectiveEntityId))?.kind!=="collective")
     throw Error("Choose a group for this account.");
   const balance=args.balanceMinor ?? 0;
-  if (args.tags?.some(tag=>["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
+  if (args.tags?.some(tag=>tag.startsWith("trust_beneficiary:") || tag.startsWith("interest:") || ["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
     throw Error("Choose tags distinct from the account categories.");
   if (args.amountMode==="vague") {
     if (!args.vagueBand || !args.vagueProse || args.balanceMinor!=null || args.holdsMinor)
@@ -150,7 +205,14 @@ async function createAccount(args) {
   } else if (args.vagueBand || args.vagueProse) throw Error("Choose an estimated balance to describe an amount.");
   if (args.kind==="payable" && balance<0) throw Error("Enter the outstanding debt as a positive amount.");
   if ((args.holdsMinor ?? 0)>Math.max(0,balance)) throw Error("A hold cannot exceed the balance.");
-  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:args.tags ?? [],
+  const tags=new Set(args.tags ?? []);
+  if (args.heldInTrustForEntityId) tags.add("trust_beneficiary:"+args.heldInTrustForEntityId);
+  if (args.presumedHolderEntityId) tags.add("interest:"+args.presumedHolderEntityId);
+  for (const g of args.accessGrants ?? []) {
+    if (!(await bp.readEntity(g.actorEntityId))) throw Error("Choose an existing person or group for account access.");
+    if (!["bearer_access","view_only"].includes(g.kind)) tags.add("interest:"+g.actorEntityId);
+  }
+  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:[...tags],
     ...(owner.kind==="collective" && !args.collectiveEntityId && {collectiveEntityId:owner.entityId})};
   return opening(account,balance,"Opening balance · "+args.label,"Opened ");
 }
@@ -171,19 +233,64 @@ async function opening(account,balance,memo,action) {
   } else output=await write(account);
   return {output,centDrift:drift,wordedSummary:action+account.label+" · "+output.balanceLabel};
 }
-async function postTransfer(args) {
-  const source=active(await find("accounts",args.sourceAccountId));
+async function paymentSource(id) {
+  const a=await find("accounts",id);
+  return estate(a) && !system(a) ? a : active(a);
+}
+async function postTransfer(args,exchange=false) {
+  const source=await paymentSource(args.sourceAccountId);
   const dest=active(await find("accounts",args.destAccountId));
-  await checkSigners(source,args);
+  if (exchange && source.currency===dest.currency) throw Error("Choose two different currencies.");
   return transfer(source,dest,args);
 }
+const fx_exchange=args=>postTransfer(args,true);
 async function recordIncomeOrExpense(args) {
-  const a=active(await find("accounts",args.accountId)), offset=await reserve(a);
+  const a=await paymentSource(args.accountId),offset=await reserve(a);
   const income=args.direction==="income";
-  if (!income) await checkSigners(a,args);
   return transfer(income ? offset : a,income ? a : offset,{...args,memo:args.memo ?? labelFor(args.direction)});
 }
-async function upsertRecurringFlow(args) {
+function groupReceipt(accounts,drift,label) {
+  const centDrift=Object.values(drift).reduce((n,v)=>safe(n+Math.abs(v)),0);
+  return {output:{accounts,centDrift,driftByCurrency:drift},centDrift:drift,wordedSummary:label+" · "+accounts.length};
+}
+async function set_opening_baseline({accounts}) {
+  const drift=Object.create(null),opened=[];
+  for (const spec of accounts) {
+    const entry=await createAccount(spec);
+    drift[spec.currency]=safe((drift[spec.currency] ?? 0)+(entry.centDrift[spec.currency] ?? 0));
+    opened.push(entry.output);
+  }
+  return groupReceipt(opened,drift,"Opened accounts");
+}
+async function reconcile_account_group(args) {
+  const drift=Object.create(null),accounts=[],seen=new Set();
+  for (const {accountId,balanceMinor} of args.accounts) {
+    if (seen.has(accountId)) throw Error("Enter each account only once.");
+    seen.add(accountId);
+    const a=active(await find("accounts",accountId));
+    if (a.amountMode==="vague" || a.kind==="payable" && balanceMinor<0 || a.holdsMinor && balanceMinor<a.holdsMinor)
+      throw Error("Check the counted balance, debt and holds.");
+    const delta=safe((balanceMinor-a.balanceMinor)*normal(a));
+    drift[a.currency] ??= 0;
+    if (!delta) { accounts.push(a); continue; }
+    const offset=await reserve(a),amountMinor=Math.abs(delta);
+    const result=await transfer(delta<0 ? a : offset,delta<0 ? offset : a,{...args,amountMinor});
+    drift[a.currency]=safe(drift[a.currency]+result.centDrift[a.currency]);
+    accounts.push(await find("accounts",accountId));
+  }
+  return groupReceipt(accounts,drift,"Reconciled accounts");
+}
+async function amend_prior_ledger(args) {
+  const old=await find("journal_postings",args.postingId);
+  const credit=await find("accounts",old.creditAccountId),debit=await find("accounts",old.debitAccountId);
+  if (credit.kind==="fx_clearing" || debit.kind==="fx_clearing")
+    throw Error("Correct both sides of an exchange together through the currency reserves.");
+  const delta=safe(args.amountMinor-old.amountMinor);
+  if (!delta) throw Error("Enter a different amount for this correction.");
+  return transfer(delta>0 ? credit : debit,delta>0 ? debit : credit,{...args,amountMinor:Math.abs(delta),
+    amendsPostingId:old.postingId,postingId:"amend:"+JSON.stringify(old.postingId)});
+}
+async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
   const flowId=args.flowId ?? key("flow");
   const old=(await bp.get("recurring_flows",flowId))?.data;
   const source=await find("accounts",args.sourceAccountId),dest=await find("accounts",args.destAccountId);
@@ -192,7 +299,24 @@ async function upsertRecurringFlow(args) {
     source.currency!==args.currency || dest.currency!==args.currency || source.minorUnits!==dest.minorUnits)
     throw Error("Check the payer, recipient and currency of both accounts.");
   const status=args.status ?? old?.status ?? "active";
-  const data={paidMinor:0,arrearsMinor:0,...old,...args,flowId,status,statusLabel:labelFor(status)};
+  const data={paidMinor:0,arrearsMinor:0,cadence:"recurring",...old,...args,flowId,status,statusLabel:labelFor(status)};
+  if (old && (status==="disputed" || old.status==="disputed")) {
+    data.daysLate=old.daysLate;
+    data.lateFeeMinorUnits=old.lateFeeMinorUnits;
+    if (old.status==="disputed" && status!=="disputed") data.lastAccruedClockMs=Math.floor(input.clockMs);
+  }
+  for (const group of [data.shares,data.splits]) {
+    if (!group?.length) continue;
+    if (group.reduce((n,v)=>n+v.shareBps,0)>10000 || new Set(group.map(v=>v.entityId ?? v.destAccountId)).size!==group.length)
+      throw Error("Assign each share once and keep the total within the full amount.");
+  }
+  for (const share of data.shares ?? []) if (!await bp.readEntity(share.entityId)) throw Error("Choose an existing participant.");
+  for (const part of data.splits ?? []) {
+    const linked=active(await find("accounts",part.destAccountId));
+    if ([source.accountId,dest.accountId].includes(linked.accountId) || linked.currency!==source.currency ||
+      linked.minorUnits!==source.minorUnits) throw Error("Choose a different account in the payment currency for each split.");
+  }
+  if (status==="active") await checkSigners(active(source),{actorEntityId,signatoryEntityIds,amountMinor:data.amountMinor},await spendingRoom(source));
   return save("recurring_flows",flowId,data,"Scheduled "+data.label);
 }
 async function upsertHolding(args) {
@@ -200,46 +324,82 @@ async function upsertHolding(args) {
   const old=(await bp.get("holdings",holdingId))?.data;
   const status=args.status ?? old?.status ?? "active";
   const h={...old,...args,holdingKind:args.holdingKind.replace(" ","_"),holdingId,status,statusLabel:labelFor(status)};
-  const share=Number((BigInt(h.valuationMinor)*BigInt(h.shareBps ?? 10000)+5000n)/10000n);
+  if (h.shareBps!=null && h.percentBps!=null && h.shareBps!==h.percentBps)
+    throw Error("Choose one consistent share of the property.");
+  const share=Number((BigInt(h.valuationMinor)*BigInt(h.percentBps ?? h.shareBps ?? 10000)+5000n)/10000n);
+  const tags=new Set();
+  if (h.heldInTrustForEntityId) tags.add("trust_beneficiary:"+h.heldInTrustForEntityId);
+  for (const id of [h.whoseOf?.legalEntityId,h.whoseOf?.presumedEntityId]) if (id) tags.add("interest:"+id);
+  h.tags=[...tags];
   h.worthMinor=status==="disposed" ? 0 : h.holdingKind==="debt_note" ? -share : share;
   h.positionTags=[trust(h) ? "Trust" : "Owned"];
   return save("holdings",holdingId,h,"Recorded "+h.assetLabel);
 }
-async function settleFlows(event) {
+async function run_payday_cycle({payerEntityId,periodKey,scheduleId,...signers}) {
+  return settleFlows({entityId:payerEntityId,periodKey,scheduleId},signers);
+}
+async function settleFlows(event,signers) {
   const scheduleId=event.data?.scheduleId ?? event.scheduleId ?? "payday_1_15";
-  const periodKey=event.periodKey;
+  const periodKey=event.periodKey,now=Math.floor(event.data?.dueClockMs ?? input.clockMs);
   const filters={ownerEntityId:event.entityId,statusKey:"active",parentRecordId:scheduleId};
   let settled=0,shortfalls=0;
   const drift=Object.create(null);
   for await (const f of rows("recurring_flows",filters)) {
-    if (f.lastPeriodKey===periodKey) continue;
-    const source=await find("accounts",f.sourceAccountId),dest=await find("accounts",f.destAccountId);
+    if (f.status!=="active" || f.lastPeriodKey===periodKey || now<f.dueAtClockMs) continue;
+    const periodId=JSON.stringify([f.flowId,scheduleId,periodKey]);
+    if (await bp.get("flow_periods",periodId)) continue;
+    let source=await find("accounts",f.sourceAccountId);
+    const dest=await find("accounts",f.destAccountId);
     if (source.status!=="active" || dest.status!=="active" || source.amountMode==="vague" || dest.amountMode==="vague") continue;
     const policy=f.shortfallPolicy ?? "arrears";
-    const due=safe(f.amountMinor+f.arrearsMinor);
+    const once=f.cadence==="one_off",due=safe((once && f.lastPeriodKey ? 0 : f.amountMinor)+f.arrearsMinor);
     let amountMinor=due;
     if (due>available(source) && policy!=="overdraft") {
       if (policy==="block") throw Error("A scheduled payment needs funds.");
       amountMinor=policy==="partial" ? available(source) : 0;
       shortfalls++;
     }
+    if (signers) await checkSigners(source,{...signers,amountMinor:amountMinor || due},await spendingRoom(source));
     if (amountMinor) {
-      const result=await transfer(source,dest,{...f,amountMinor,memo:f.label,periodKey,
-        postingId:"flow:"+JSON.stringify([f.flowId,scheduleId,periodKey])},policy==="overdraft");
-      drift[f.currency]=safe((drift[f.currency] ?? 0)+result.centDrift[f.currency]);
+      let remaining=amountMinor,index=0;
+      const payments=[];
+      for (const split of f.splits ?? []) {
+        const part=Number(BigInt(amountMinor)*BigInt(split.shareBps)/10000n);
+        if (part) payments.push([active(await find("accounts",split.destAccountId)),part]);
+        remaining-=part;
+      }
+      if (remaining) payments.push([dest,remaining]);
+      for (const [target,part] of payments) {
+        if (index) source=await find("accounts",f.sourceAccountId);
+        const result=await transfer(source,target,{...signers,flowId:f.flowId,amountMinor:part,currency:f.currency,memo:f.label,
+          periodKey,postingId:"flow:"+periodId+(index ? ":"+index : "")},policy==="overdraft",!signers);
+        drift[f.currency]=safe((drift[f.currency] ?? 0)+result.centDrift[f.currency]);
+        index++;
+      }
       settled++;
     }
+    const unpaid=policy==="forgive" ? 0 : due-amountMinor;
+    const since=f.lastAccruedClockMs ?? f.dueAtClockMs ?? now;
+    const daysLate=unpaid ? safe((f.daysLate ?? 0)+Math.max(0,Math.floor((now-since)/dayMs))) : 0;
+    const arrearsMinor=unpaid ? safe(unpaid+(f.lateFeeMinorUnits ?? 0)) : 0;
+    const status=once && !arrearsMinor ? "closed" : "active";
     await bp.put("recurring_flows",f.flowId,{...f,lastPeriodKey:periodKey,paidMinor:safe(f.paidMinor+amountMinor),
-      arrearsMinor:policy==="forgive" ? 0 : due-amountMinor});
+      status,statusLabel:labelFor(status),arrearsMinor,daysLate,lastAccruedClockMs:now});
+    // A missed or forgiven bill has no cash posting. Remember it too so an
+    // older manual cycle cannot double the arrears after another tick.
+    await bp.put("flow_periods",periodId,{flowId:f.flowId,scheduleId,periodKey,amountMinor,arrearsMinor});
   }
-  return {output:{settled,shortfalls,periodKey},centDrift:drift,wordedSummary:"Scheduled payments made · "+settled};
+  const centDrift=Object.values(drift).reduce((n,v)=>safe(n+Math.abs(v)),0);
+  const salienceSignals=shortfalls ? await pressureFor(event.entityId) : [];
+  return {output:{settled,shortfalls,periodKey,centDrift,driftByCurrency:drift},centDrift:drift,salienceSignals,
+    wordedSummary:"Scheduled payments made · "+settled};
 }
 async function reviewEstate(id) {
   let frozen=0,claims=0;
   for await (const a of rows("accounts",{ownerEntityId:id})) {
     if (a.status==="closed" || a.collectiveEntityId || system(a)) continue;
-    await write({...a,status:trust(a) ? a.status : "frozen_estate",successionRequired:true});
-    if (!trust(a)) frozen++;
+    await write({...a,status:"estate_frozen",successionRequired:true});
+    frozen++;
   }
   for await (const h of rows("holdings",{ownerEntityId:id})) {
     if (h.status==="disposed") continue;
@@ -247,7 +407,7 @@ async function reviewEstate(id) {
   }
   for (const field of ["ownerEntityId","targetEntityId"]) {
     for await (const f of rows("recurring_flows",{[field]:id,statusKey:"active"})) {
-      const claim=f.payerEntityId===id && ["rent","dues","lease","loan_payment"].includes(f.flowKind);
+      const claim=f.payerEntityId===id && ["rent","dues","lease","loan_payment","tax","tithe","tribute","invoice","tab"].includes(f.flowKind);
       const status=claim ? "estate_claim" : "suspended";
       if (claim) claims++;
       await bp.put("recurring_flows",f.flowId,{...f,status,statusLabel:labelFor(status)});
@@ -257,40 +417,87 @@ async function reviewEstate(id) {
 }
 async function actorEconomySummary({actorEntityId,lens="legal_omniscient"}) {
   const actor=await bp.readEntity(actorEntityId);
-  if (!actor) throw Error("Choose an account holder.");
-  const grants=actor.aliveOrIntact ? await grantsFor(actorEntityId) : [];
-  const spend=new Map(),worth=new Map(),counted=new Set();
+  if (!actor || !["person","collective"].includes(actor.kind)) throw Error("Choose an account holder.");
+  const presumed=lens==="presumed_self",group=actor.kind==="collective";
+  const grants=actor.aliveOrIntact && !group ? await grantsFor(actorEntityId) : [];
+  const spend=new Map(),worth=new Map(),counted=new Set(),offices=new Map();
   function add(totals,currency,field,n) {
     const b=totals.get(currency) ?? {currency,personalMinor:0,institutionalMinor:0,trustMinor:0,amountMinor:0};
     b[field]=safe(b[field]+n);
-    b.amountMinor=safe(b.personalMinor+(actor.kind==="collective" ? b.institutionalMinor : 0));
-    if (totals===spend) b.amountMinor=safe(b.personalMinor+b.institutionalMinor+b.trustMinor);
+    b.amountMinor=safe(b.personalMinor+b.trustMinor+(totals===spend || group ? b.institutionalMinor : 0));
     totals.set(currency,b);
   }
-  function include(a) {
-    if (system(a) || a.amountMode==="vague" || counted.has(a.accountId) || a.status==="closed" ||
-      lens==="presumed_self" && trust(a) && !a.trustRevealed) return;
-    counted.add(a.accountId);
-    const own=institution(a)===actorEntityId;
-    const field=trust(a) ? "trustMinor" : a.collectiveEntityId || !own ? "institutionalMinor" : "personalMinor";
-    const cap=own && !trust(a) ? Number.MAX_SAFE_INTEGER : spendingCap(a,grants);
-    if (!own && !cap) return;
-    if (own || lens==="legal_omniscient") add(worth,a.currency,field,normal(a)*a.balanceMinor);
-    add(spend,a.currency,field,(a.signatoryThreshold ?? 1)>1 ? 0 : Math.min(available(a),cap));
+  function beneficiary(a,owner) {
+    return (a.heldInTrustForEntityId ?? owner)===actorEntityId;
   }
-  for await (const a of rows("accounts",{ownerEntityId:actorEntityId})) include(a);
-  const groups=[...new Set([actorEntityId,...grants.filter(g=>g.kind==="disburse_up_to").map(g=>g.collectiveEntityId)])];
+  async function include(a) {
+    if (system(a) || a.amountMode==="vague" || counted.has(a.accountId) || a.status==="closed" ||
+      presumed && trust(a) && a.trustRevealed!==true) return;
+    counted.add(a.accountId);
+    const legal=institution(a);
+    const owner=presumed ? a.presumedHolderEntityId ?? legal : legal;
+    const right=a.accessGrants?.find(g=>g.actorEntityId===actorEntityId &&
+      (g.kind==="legal_owner" && (!presumed || !a.presumedHolderEntityId) || presumed && g.kind==="presumed_owner"));
+    // A right to act for a treasury never conveys its assets to the officer.
+    const own=trust(a) ? beneficiary(a,owner) : a.collectiveEntityId ? legal===actorEntityId : owner===actorEntityId || !!right;
+    const field=trust(a) ? "trustMinor" : group || !own ? "institutionalMinor" : "personalMinor";
+    if (own) {
+      const value=BigInt(normal(a)*a.balanceMinor)*BigInt(right?.shareBps ?? 10000);
+      add(worth,a.currency,field,Number((value+(value<0n ? -5000n : 5000n))/10000n));
+    }
+    const cap=officeCap(a,grants);
+    if (!own && !cap && !access(a,actorEntityId).length) return;
+    const room=await spendingRoom(a);
+    const funds=(a.signatoryThreshold ?? 1)>1 || !actor.aliveOrIntact ? 0 : Math.min(available(a),room.limit);
+    let direct=directCap(a,actorEntityId,room);
+    if (presumed && legal===actorEntityId && !own) direct=0;
+    if (own && !trust(a) && (group || presumed && owner!==legal || right?.kind==="presumed_owner")) direct=unlimited;
+    const individual=Math.min(funds,direct);
+    if (own || individual) add(spend,a.currency,field,individual);
+    if (!cap) return;
+    const k=JSON.stringify([legal,a.currency]);
+    const pool=offices.get(k) ?? {currency:a.currency,limit:0,available:0};
+    pool.limit=Math.max(pool.limit,cap);
+    pool.available=safe(pool.available+Math.max(0,Math.min(funds,cap)-individual));
+    offices.set(k,pool);
+  }
+  const interests=[{ownerEntityId:actorEntityId},{tags:"trust_beneficiary:"+actorEntityId},{tags:"interest:"+actorEntityId}];
+  for (const filter of interests) for await (const a of rows("accounts",filter)) await include(a);
+  const groups=[...new Set([...(group ? [actorEntityId] : []),
+    ...grants.filter(g=>g.kind==="disburse_up_to").map(g=>g.collectiveEntityId)])];
   for (let i=0;i<groups.length;i+=50) {
     const ids=groups.slice(i,i+50);
-    for await (const a of rows("accounts",{targetEntityId:ids})) include(a);
-    if (ids.some(id=>id!==actorEntityId))
-      for await (const a of rows("accounts",{ownerEntityId:ids})) include(a);
+    for await (const a of rows("accounts",{targetEntityId:ids})) await include(a);
+    if (!group) for await (const a of rows("accounts",{ownerEntityId:ids})) await include(a);
   }
-  for await (const h of rows("holdings",{ownerEntityId:actorEntityId})) {
-    if (h.status==="disposed" || lens==="presumed_self" && trust(h) && !h.trustRevealed) continue;
-    add(worth,h.currency,trust(h) ? "trustMinor" : actor.kind==="collective" ? "institutionalMinor" : "personalMinor",h.worthMinor);
+  for (const pool of offices.values()) add(spend,pool.currency,"institutionalMinor",Math.min(pool.available,pool.limit));
+  counted.clear();
+  for (const filter of interests) for await (const h of rows("holdings",filter)) {
+    if (counted.has(h.holdingId) || h.status==="disposed" || presumed && trust(h) && h.trustRevealed!==true) continue;
+    counted.add(h.holdingId);
+    const legal=h.whoseOf?.legalEntityId ?? h.holderEntityId;
+    const owner=presumed ? h.whoseOf?.presumedEntityId ?? legal : legal;
+    if (trust(h) ? beneficiary(h,owner) : owner===actorEntityId)
+      add(worth,h.currency,trust(h) ? "trustMinor" : group ? "institutionalMinor" : "personalMinor",h.worthMinor);
   }
-  return {output:{actorEntityId,lens,spendableNowByCurrency:[...spend.values()],legalNetWorthByCurrency:[...worth.values()]},
-    wordedSummary:"Reviewed spending power and ownership by currency."};
+  const output={actorEntityId,lens,spendableNowByCurrency:[...spend.values()],legalNetWorthByCurrency:[...worth.values()]};
+  const salienceSignals=presumed && !group && actor.aliveOrIntact ? materialPressure(output) : [];
+  return {output,salienceSignals,wordedSummary:"Reviewed spending power and ownership by currency."};
+}
+function materialPressure(summary) {
+  if (summary.lens!=="presumed_self") throw Error("Choose the account holder’s own perspective.");
+  const signals=[];
+  for (const b of summary.spendableNowByCurrency) {
+    const assets=summary.legalNetWorthByCurrency.find(w=>w.currency===b.currency);
+    if (!assets || b.personalMinor>0 && assets.amountMinor>=0) continue;
+    signals.push({actorId:summary.actorEntityId,emitterId:"material_pressure",
+      text:assets.amountMinor<0 ? "Debts exceed assets in "+b.currency+"." : "No personal funds available in "+b.currency+"."});
+    if (signals.length===3) break;
+  }
+  return signals;
+}
+async function pressureFor(actorEntityId) {
+  const result=await actorEconomySummary({actorEntityId,lens:"presumed_self"});
+  return result.salienceSignals;
 }
 `;

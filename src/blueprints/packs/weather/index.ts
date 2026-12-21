@@ -3,6 +3,7 @@
 import { arr, int, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema, type PortalPermeability } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
+import { ParcelMapSchema, type NodeOf } from "../../viewspec";
 import { companion, details, fieldsFor, kernelReads, metrics, ownerRef, pageSource, parentRef, place, placeRef,
   rules, timeline, verb } from "../sheets/authoring";
 
@@ -57,7 +58,8 @@ export const weatherConditions = {
   gale:       [22, "tinted", 500, "The wind tears at every sound."]
 } as const;
 const observation = { ...current, temperature: text, acousticSummary: text, label: text, placeId: text, observedAt: int() };
-const region = obj({ ...state, ...observation, observerEntityIds: arr(text), phase: text, courseLength: int(), completed: int() });
+const region = obj({ ...state, ...observation, observerEntityIds: arr(text), phase: text, courseLength: int(), completed: int(),
+  map: opt(ParcelMapSchema), mapTags: opt(arr(text)) });
 const report = obj({ ...observation, ownerEntityId: text });
 const forecast = obj({ ...sky, placeId: text, regionId: text, status: text, atClockMs: int(), title: text, body: text });
 const set = verb("setRegionWeather", "Set regional weather", "Choose conditions, observers and the next weather changes.", "gm_steward",
@@ -81,12 +83,20 @@ function skyMetrics() {
 const conditions = Object.keys(weatherConditions).map(id => ({ id, label: id.replaceAll("_"," ") }));
 const indexMap = { placeId: "placeId", statusKey: "condition", sortNum: "observedAt", sortText: "label" };
 const regionQuery = { tableId: "region_weather", sortBy: "sortNum", direction: "desc", limit: 10 } as const;
+const skyMap: NodeOf<"ParcelMap"> = {
+  type: "ParcelMap", geometryMode: "node_route_map", routes: [], portals: [], tokens: [],
+  gridMeta: { width: 36, height: 10, scaleMeters: 1 },
+  parcels: [{ id: "region", label: "Regional weather", x: 1, y: 1, width: 34, height: 8, anchorZone: "Outdoors" }],
+  lenses: [{ id: "temperature", label: "Temperature", metricKey: "temperature" },
+    { id: "visibility", label: "Visibility", metricKey: "visibility" },
+    { id: "wind", label: "Wind", metricKey: "wind" }, { id: "sound", label: "Background noise", metricKey: "sound" }],
+};
 export const weatherBlueprint: BlueprintBundle = defineBlueprint({
   ...rules("weather","Weather","Local skies, forecasts, outdoor visibility and sound."), semver: "2.0.0", defaultGranularity: "narrative",
   components: [{ componentId: "weatherState", schema: weatherState, audiences: [...steward] },
     { componentId: "localSky", schema: union([obj(current),obj({ observed: lit(false) })]) }],
   tables: [
-    defineBlueprintTable({ tableId: "region_weather", schema: region, indexMap, refs: [placeRef], uniqueBy: "placeId",
+    defineBlueprintTable({ tableId: "region_weather", schema: region, indexMap: { ...indexMap, tags: "mapTags" }, refs: [placeRef], uniqueBy: "placeId",
       omnibarIndex: { label: "label", subtitle: "sensorySummary" }, audiences: [...steward] }),
     defineBlueprintTable({ tableId: "forecasts", schema: forecast, audiences: [...steward],
       indexMap: { placeId: "placeId", statusKey: "status", sortNum: "atClockMs", sortText: "title", parentRecordId: "regionId" },
@@ -121,8 +131,10 @@ export const weatherBlueprint: BlueprintBundle = defineBlueprint({
         fieldsFor(advance,[place()]),fieldsFor(apply,[place()])] },
     { hostSlot: "world.atlas.lens", specId: "localWeather", title: "Regional weather", audiences: [...steward], ...companion,
       workspace: { archetype: "spatial_overlay", geometryMode: "node_route_map", query: "sky" },
-      queries: { sky: regionQuery }, $bind: { ...skyBindings, title: "sky.label", body: "sky.sensorySummary", "Unusual weather": "sky.overrideSummary" },
-      nodes: [skyMetrics(),details("Region","Sky","Background noise","Unusual weather"),
+      queries: { sky: regionQuery, mapped: { ...regionQuery, filters: { tags: "Mapped" }, limit: 1 } },
+      $bind: { ...skyBindings, title: "sky.label", body: "sky.sensorySummary", "Unusual weather": "sky.overrideSummary",
+        "ParcelMap.parcels": "mapped.map.parcels", "ParcelMap.gridMeta": "mapped.map.gridMeta" },
+      nodes: [skyMetrics(),details("Region","Sky","Background noise","Unusual weather"),skyMap,
         timeline("No weather reports","Set local conditions to see their reach here.")] },
     { hostSlot: "play.pov.folio", specId: "outside", title: "Outside", audiences: ["pov_actor"], ...companion,
       queries: { sky: { tableId: "sensory_conditions", filters: { ownerEntityId: "$selectedId" } } },
@@ -241,7 +253,13 @@ async function update(placeId, input, tick) {
     temperature:visible.temperatureC+" °C · "+Math.round(visible.temperatureC*1.8+32)+" °F",
     acousticSummary:visible.ambientNoiseDb+" dB of masking",courseLength,completed:courseLength-stagedCourse.length,
     phase:visible.condition.replaceAll("_"," ")};
-  await bp.put("region_weather",placeId,output);
+  const map = ${JSON.stringify(skyMap)};
+  const width = Math.max(34,place.canonicalName.length+6);
+  map.gridMeta.width=width+2;
+  map.parcels=[{...map.parcels[0],id:placeId,label:output.label,width,anchorZone:output.phase,
+    metrics:{temperature:output.temperature,visibility:visible.visibilityMeters+" m",
+      wind:visible.windKph+" km/h",sound:output.acousticSummary}}];
+  await bp.put("region_weather",placeId,{...output,map,mapTags:["Mapped"]});
   if (input.stagedCourse) {
     const keep = new Set(course.map(s=>s.atClockMs));
     for (const s of old?.stagedCourse ?? []) if (!keep.has(s.atClockMs))

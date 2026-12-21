@@ -10,6 +10,7 @@ const charter = form("adoptCharter","Adopt a charter",[
   numberField("quorumBps","Quorum in parts per ten thousand",0,true,10000),
   numberField("passThresholdBps","Approval in parts per ten thousand",1,true,10000),
   numberField("signatoryThreshold","Signatures required",1),words("bylawsSummary","Rules",false),
+  pick("headquartersPlaceId","Headquarters","place",false),pick("primaryStoreId","Primary account","economy-core:accounts",false),
 ],{voteBasis:"members"});
 const office = form("assignOffice","Assign an office",[
   group,pick("officeId","Existing office","collectives-governance:offices",false),words("title","Office title"),
@@ -40,6 +41,11 @@ const diagram: NodeOf<"Constellation"> = {
 const motions = ledger({title:"Motion",voteLabel:"Votes",groupLabel:"Group",status:"Status",decisionLabel:"Awaiting decisions from"},
   "No motions here","Propose a motion to open a vote.");
 export const governanceViews: Panel[] = [
+  panel("myDecisions","Needs Your Decision","pending_votes",[
+    ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
+      "No votes due","Open proposals that need your vote appear here."),
+  ],{hostSlot:"play.pov.folio",audiences:["pov_actor"],readOnlyMode:"strip_with_fallback",
+    queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{ownerEntityId:"$selectedId",statusKey:"open"}}}}),
   panel("governance","Collectives & Orgs","motions",[
     metrics("Groups","Offices to fill","Open votes"),diagram,motions,charter,office,propose,vote,
   ],{

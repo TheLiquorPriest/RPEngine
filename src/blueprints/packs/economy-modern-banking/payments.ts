@@ -34,24 +34,28 @@ async function issuePaymentCard(args,prior) {
   if (holder?.kind!=="person" || !holder.aliveOrIntact) throw Error("Choose a living cardholder.");
   if (args.itemEntityId) {
     await live(args.itemEntityId,"item");
-    if (await bp.count("payment_cards",{filters:{targetEntityId:args.itemEntityId,statusKey:["active","frozen"]}}))
+    if (await bp.count("payment_cards",{filters:{targetEntityId:args.itemEntityId,statusKey:["active","frozen","lost"]}}))
       throw Error("This physical card has already been issued.");
   }
-  const card={...args,cardId,status:"active",replacesCardId:prior};
+  const seriesId=prior?.seriesId ?? prior?.cardId ?? cardId;
+  const card={...args,cardId,status:"active",replacesCardId:prior?.cardId,seriesId,seriesTags:["series:"+seriesId],
+    day:prior?.day,spentToday:prior?.spentToday,withdrawnToday:prior?.withdrawnToday};
   return save("payment_cards",cardId,card,(prior ? "Replaced card · " : "Issued card · ")+card.label);
 }
 async function replacePaymentCard(args) {
   const old=await getCard(args.cardId);
-  if (!["active","frozen"].includes(old.status)) throw Error("This card has already been retired.");
+  if (!["active","frozen","lost"].includes(old.status)) throw Error("This card has already been retired.");
   if (old.itemEntityId && old.itemEntityId===args.itemEntityId) throw Error("Choose the new physical card.");
   await bp.put("payment_cards",old.cardId,{...old,status:"replaced"});
   return issuePaymentCard({cardId:args.newCardId,accountId:old.accountId,holderEntityId:old.holderEntityId,
     network:args.network ?? old.network,last4:args.last4,itemEntityId:args.itemEntityId,
-    label:args.label ?? old.label,spendingLimitMinor:args.spendingLimitMinor ?? old.spendingLimitMinor},old.cardId);
+    label:args.label ?? old.label,spendingLimitMinor:args.spendingLimitMinor ?? old.spendingLimitMinor,
+    dailySpendLimitMinorUnits:args.dailySpendLimitMinorUnits ?? old.dailySpendLimitMinorUnits,
+    dailyAtmLimitMinorUnits:args.dailyAtmLimitMinorUnits ?? old.dailyAtmLimitMinorUnits},old);
 }
 async function setCardStatus({cardId,status}) {
   const card=await getCard(cardId);
-  if (!["active","frozen"].includes(card.status)) throw Error("The card has been retired.");
+  if (!["active","frozen","lost"].includes(card.status)) throw Error("The card has been retired.");
   if (status==="active") {
     if (!(await bp.readEntity(card.holderEntityId))?.aliveOrIntact) throw Error("The estate must be reviewed first.");
     await usableAccount(card.accountId);
@@ -64,34 +68,94 @@ async function setAuthorizedUser(args) {
   if (actor?.kind!=="person" || card.holderEntityId===args.actorEntityId ||
     args.status==="active" && (!actor.aliveOrIntact || card.status!=="active"))
     throw Error("Choose another person and an active card.");
-  const authId=JSON.stringify([card.cardId,args.actorEntityId]);
+  // The mandate and its monthly counter survive replacement of the plastic.
+  const cardId=card.seriesId ?? card.cardId;
+  const authId=JSON.stringify([cardId,args.actorEntityId]);
   const old=(await bp.get("authorized_users",authId))?.data;
-  const data={...args,authId,label:actor.canonicalName+" · "+card.label,spentMinor:old?.spentMinor ?? 0,month:old?.month ?? monthKey()};
+  const data={...args,cardId,authId,label:actor.canonicalName+" · "+card.label,spentMinor:old?.spentMinor ?? 0,month:old?.month ?? monthKey()};
   return save("authorized_users",authId,data,"Changed card access for "+actor.canonicalName);
 }
 async function authorizeCardPayment(args) {
   const {cardId,actorEntityId,destAccountId,amountMinor,channel}=args;
-  const card=await getCard(cardId);
-  if (card.status!=="active") throw Error("This card is unavailable.");
+  let card=await getCard(cardId);
   const actor=await bp.readEntity(actorEntityId);
   if (actor?.kind!=="person" || !actor.aliveOrIntact) throw Error("Choose a living card user.");
-  if (amountMinor>(card.spendingLimitMinor ?? Infinity)) throw Error("The payment exceeds the card limit.");
-  if (card.holderEntityId!==actorEntityId) {
-    const filters={parentRecordId:cardId,ownerEntityId:actorEntityId,statusKey:"active"};
-    const user=(await bp.query("authorized_users",{filters,limit:2})).items[0]?.data;
-    if (!user) throw Error("The person paying cannot use this card.");
-    const month=monthKey(),spentMinor=safe((user.month===month ? user.spentMinor : 0)+amountMinor);
-    if (spentMinor>(user.monthlyCapMinor ?? Infinity)) throw Error("This would exceed the monthly spending limit.");
-    await bp.put("authorized_users",user.authId,{...user,month,spentMinor});
+  let authorization;
+  if (channel==="card_present") {
+    if (card.status!=="active" || !card.itemEntityId) throw Error("Present an active physical card.");
+    await physical(card.itemEntityId,actorEntityId);
+  } else {
+    if (args.atmWithdrawal) throw Error("Present the physical card to withdraw cash.");
+    if (card.status==="replaced") {
+      const filters={tags:"series:"+(card.seriesId ?? card.cardId),statusKey:["active","frozen","lost"]};
+      const current=await bp.query("payment_cards",{filters,limit:2});
+      if (current.items.length!==1) throw Error("This payment agreement is unavailable.");
+      card=current.items[0].data;
+    }
+    if (card.status==="cancelled") throw Error("This card was cancelled.");
+    if (card.holderEntityId!==actorEntityId) {
+      const authId=JSON.stringify([card.seriesId ?? card.cardId,actorEntityId]);
+      const user=(await bp.get("authorized_users",authId))?.data;
+      if (user?.status!=="active" || user.actorEntityId!==actorEntityId ||
+        !(await bp.readEntity(card.holderEntityId))?.aliveOrIntact) throw Error("The person paying cannot use this card.");
+      const month=monthKey(),spentMinor=safe((user.month===month ? user.spentMinor : 0)+amountMinor);
+      if (spentMinor>(user.monthlyCapMinor ?? Infinity)) throw Error("This would exceed the monthly spending limit.");
+      authorization={...user,month,spentMinor};
+    }
   }
-  if (channel==="card_present" && card.itemEntityId) await physical(card.itemEntityId,actorEntityId);
+  if (amountMinor>(card.spendingLimitMinor ?? Infinity)) throw Error("The payment exceeds the card limit.");
+  const day=Math.floor(input.clockMs/86400000);
+  const spentToday=safe((card.day===day ? card.spentToday ?? 0 : 0)+amountMinor);
+  const withdrawnToday=safe((card.day===day ? card.withdrawnToday ?? 0 : 0)+(args.atmWithdrawal ? amountMinor : 0));
+  if (spentToday>(card.dailySpendLimitMinorUnits ?? Infinity)) throw Error("This would exceed the daily spending limit.");
+  if (withdrawnToday>(card.dailyAtmLimitMinorUnits ?? Infinity)) throw Error("This would exceed the daily withdrawal limit.");
   const a=await usableAccount(card.accountId);
   const {postingIds,centDrift}=await bp.callVerb("economy-core","postTransfer",{
     sourceAccountId:card.accountId,destAccountId,amountMinor,currency:args.currency ?? a.currency,
-    fxRate:args.fxRate,memo:args.memo ?? card.label,tags:[channel],
-    ...((a.collectiveEntityId || a.signatoryThreshold || a.heldInTrustForEntityId || a.kind==="trust_escrow") && {actorEntityId}),
+    fxRate:args.fxRate,memo:args.memo ?? card.label,tags:[channel],cardAuthorizationId:card.cardId,
   });
+  if (authorization) await bp.put("authorized_users",authorization.authId,authorization);
+  await bp.put("payment_cards",card.cardId,{...card,day,spentToday,withdrawnToday});
   return {output:{cardId,postingIds,amountMinor,centDrift},centDrift,wordedSummary:"Paid by "+card.label+" ending in "+card.last4};
+}
+async function upsertBankingFacility(args) {
+  const a=await getAccount(args.accountId);
+  if (a.status==="closed" || !a.ownerEntityId) throw Error("Choose a customer account that is still open.");
+  const old=(await bp.query("banking_facilities",{filters:{uniqueKey:a.accountId},limit:1})).items[0]?.data;
+  const facilityId=args.facilityId ?? old?.facilityId ?? key("facility");
+  if (!old) await fresh("banking_facilities",facilityId);
+  else if (facilityId!==old.facilityId) throw Error("Choose the existing terms for this account.");
+  const data={...old,...args,facilityId};
+  if (data.overdraftPolicy==="sweep" && !data.overdraftLinkStoreId) throw Error("Choose an account to cover overdrafts.");
+  for (const id of [data.overdraftLinkStoreId,data.pairedNoteStoreId]) {
+    if (!id) continue;
+    const linked=await getAccount(id);
+    if (!linked.ownerEntityId || linked.status==="closed" || id===a.accountId ||
+      linked.currency!==a.currency || linked.minorUnits!==a.minorUnits)
+      throw Error("Link a different open account with the same currency and decimal places.");
+  }
+  data.label=[data.institution,a.label,labelFor(data.accountClass)].filter(Boolean).join(" · ");
+  data.policyLabel=labelFor(data.overdraftPolicy);
+  data.autopayLabel=labelFor(data.autopayMode);
+  return save("banking_facilities",facilityId,data,"Updated banking terms for "+a.label);
+}
+async function upsertPayrollProfile(args) {
+  const profileId=args.profileId ?? key("payroll");
+  const old=(await bp.get("payroll_profiles",profileId))?.data;
+  const data={...old,...args,profileId};
+  const employer=await bp.readEntity(data.employerEntityId),employee=await bp.readEntity(data.employeeEntityId);
+  if (!["person","collective"].includes(employer?.kind) || employee?.kind!=="person" || employer.entityId===employee.entityId)
+    throw Error("Choose an employer and an employee.");
+  if (data.flowId) {
+    const flow=await find("economy-core:recurring_flows",data.flowId);
+    if (flow.payerEntityId!==employer.entityId || flow.payeeEntityId!==employee.entityId)
+      throw Error("Choose a pay schedule for this employer and employee.");
+  }
+  data.label=employee.canonicalName+" · "+employer.canonicalName;
+  data.basisLabel=labelFor(data.payBasis);
+  data.withholdingLabel=data.withholdingBps==null ? "Unspecified" : data.withholdingBps/100+"%";
+  data.matchLabel=data.employerMatchBps==null ? "Unspecified" : data.employerMatchBps/100+"%";
+  return save("payroll_profiles",profileId,data,"Updated payroll for "+employee.canonicalName);
 }
 async function openCreditLine(args) {
   const lineId=args.lineId ?? key("line");
@@ -104,7 +168,7 @@ async function openCreditLine(args) {
   return save("credit_lines",lineId,{...args,lineId,debtAccountId:debt.accountId,drawnMinor:0,status:"active",
     statusLabel:"Active"},"Opened "+args.label);
 }
-async function changeDebt({lineId,amountMinor,memo},draw) {
+async function changeDebt({lineId,amountMinor,memo,actorEntityId,signatoryEntityIds},draw) {
   const line=await find("credit_lines",lineId);
   if (line.status!=="active") throw Error("This credit line needs review.");
   const debt=await getAccount(line.debtAccountId);
@@ -113,7 +177,7 @@ async function changeDebt({lineId,amountMinor,memo},draw) {
   if (drawnMinor<0 || drawnMinor>line.limitMinor) throw Error("Check the outstanding debt and the credit limit.");
   const {centDrift}=await bp.callVerb("economy-core","postTransfer",{
     sourceAccountId:draw ? line.debtAccountId : line.accountId,destAccountId:draw ? line.accountId : line.debtAccountId,
-    amountMinor,currency:line.currency,memo:memo ?? line.label,
+    amountMinor,currency:line.currency,memo:memo ?? line.label,actorEntityId,signatoryEntityIds,
   });
   return {...await save("credit_lines",lineId,{...line,drawnMinor},draw ? "Drew on credit." : "Repaid credit."),centDrift};
 }
@@ -121,9 +185,21 @@ const drawCreditLine=args=>changeDebt(args,true);
 const repayCreditLine=args=>changeDebt(args,false);
 async function reviewCards(id) {
   let frozen=0,lines=0,revoked=0;
-  for await (const c of rows("payment_cards",{ownerEntityId:id,statusKey:"active"})) {
-    await bp.put("payment_cards",c.cardId,{...c,status:"frozen"});
-    frozen++;
+  const cards=new Set();
+  for await (const c of rows("payment_cards",{ownerEntityId:id,statusKey:["active","lost","frozen"]})) {
+    if (c.status!=="frozen") {
+      await bp.put("payment_cards",c.cardId,{...c,status:"frozen"});
+      frozen++;
+    }
+    cards.add(c.seriesId ?? c.cardId);
+    cards.add(c.cardId);
+  }
+  const ids=[...cards];
+  for (let i=0;i<ids.length;i+=50) {
+    for await (const u of rows("authorized_users",{parentRecordId:ids.slice(i,i+50),statusKey:"active"})) {
+      await bp.put("authorized_users",u.authId,{...u,status:"revoked"});
+      revoked++;
+    }
   }
   for await (const l of rows("credit_lines",{ownerEntityId:id,statusKey:["active","frozen"]})) {
     await bp.put("credit_lines",l.lineId,{...l,status:"estate_review",statusLabel:"Estate review"});

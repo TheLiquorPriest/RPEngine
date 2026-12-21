@@ -17,6 +17,8 @@ async function adoptCharter(args) {
   if (!old) await fresh("charters",charterId);
   else if (charterId!==old.charterId) throw Error("This group already has a charter.");
   const charter={status:"active",voteBasis:"members",...old,...args,charterId};
+  if (charter.headquartersPlaceId && (await bp.readEntity(charter.headquartersPlaceId))?.kind!=="place")
+    throw Error("Choose a place for the headquarters.");
   return save("charters",charterId,charter,"Adopted "+charter.label);
 }
 async function installOffice(office) {
@@ -120,6 +122,16 @@ async function publish(m) {
   }
   const output={...m,needsDecisionActorIds,decisionLabel,voteLabel,graphNodes,graphEdges};
   await bp.put("motions",motionId,output);
+  // The private ballot belongs to a group. Each outstanding invitation
+  // belongs to just one voter, with no roster or other members' ballots.
+  const waiting=new Set(needsDecisionActorIds);
+  for await (const row of rows("pending_votes",{parentRecordId:motionId})) {
+    if (!waiting.delete(row.actorEntityId)) await bp.tombstone("pending_votes",JSON.stringify([motionId,row.actorEntityId]));
+  }
+  for (const actorEntityId of waiting) {
+    await bp.put("pending_votes",JSON.stringify([motionId,actorEntityId]),{
+      motionId,actorEntityId,title,summary:m.summary,groupLabel:m.groupLabel,status:"open"});
+  }
   return {output,wordedSummary:title+" · "+labelFor(status)+" · "+voteLabel,
     horizonUpdates:[{horizonId:"motion:"+motionId,kind:"horizon",title,dueClockMs:m.dueClockMs,
       payload:{collectiveEntityId,motionId,status,needsDecisionActorIds,summary:m.summary}}]};
@@ -141,19 +153,19 @@ async function castVote({motionId,actorEntityId,vote}) {
   if (!(await bp.readEntity(actorEntityId))?.aliveOrIntact) throw Error("Choose a living voter.");
   if (m.dueClockMs!=null && m.dueClockMs<input.clockMs) throw Error("The voting period has ended.");
   (vote==="for" ? m.votesFor : m.votesAgainst).push(actorEntityId);
-  let total=0n,yes=0n,no=0n;
+  let total=0n,yes=0n,no=0n,remaining=0n;
   for (const voter of m.electorate) {
     const w=BigInt(voter.weight);
     total+=w;
     if (m.votesFor.includes(voter.actorEntityId)) yes+=w;
-    if (m.votesAgainst.includes(voter.actorEntityId)) no+=w;
+    else if (m.votesAgainst.includes(voter.actorEntityId)) no+=w;
+    else if (!m.unavailableActorIds?.includes(voter.actorEntityId)) remaining+=w;
   }
   const cast=yes+no;
-  if (cast*10000n>=total*BigInt(m.quorumBps)) {
-    const required=BigInt(m.passThresholdBps);
-    if (yes*10000n>=cast*required) m.status="passed";
-    else if ((total-no)*10000n<total*required) m.status="rejected";
-  }
+  const required=BigInt(m.passThresholdBps),quorum=total*BigInt(m.quorumBps);
+  if (cast*10000n>=quorum && yes*10000n>=total*required)
+    m.status="passed";
+  else if ((yes+remaining)*10000n<total*required) m.status="rejected";
   return publish(m);
 }
 `;
