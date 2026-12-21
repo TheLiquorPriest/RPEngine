@@ -22,6 +22,7 @@ const fault = {
   plainRemediation: "Reduce the number of growth checks before running another season.",
 } as const;
 const report: UpgradeReport = {
+  worldId: "strait", branchId: "winter", backupVerified: true, sourceUntouched: true,
   worlds: 6, branches: 36, turns: 1190, castMinds: 54, floorPlans: 20, financialAccounts: 516,
   centDrift: 0, legacyMinds: 54,
   tables: ["rpe_world", "rpe_cast_tier2_memory", "rpe_blueprint_component"].map((table, i) => ({
@@ -112,7 +113,7 @@ test("BlueprintWorkbench accepts the real panel and action cards for every first
       cursor = page.nextCursor;
     } while (cursor);
     expect(items.map(r => r.blueprintId).sort()).toEqual(ALL_FIRST_PARTY_BLUEPRINTS.map(b => b.id).sort());
-    expect(items).toHaveLength(11);
+    expect(items).toHaveLength(12);
     const chrome = await launchChrome();
     try {
       const { cdp } = chrome;
@@ -126,7 +127,9 @@ test("BlueprintWorkbench accepts the real panel and action cards for every first
           for (let i=0; i<150 && !document.querySelector("dialog[open]"); i++) await new Promise(requestAnimationFrame);
           const dialog = document.querySelector("dialog[open]");
           if (!dialog?.innerText.includes("Peek Behind the Curtain") || document.querySelector(".forge-roster")) return false;
-          [...dialog.querySelectorAll("button")].find(b => b.textContent === "Lift the curtain").click();
+          [...dialog.querySelectorAll("button")].find(b => b.textContent === "Showrunner (Veil Open)")?.click();
+          for (let i=0; i<60 && !document.querySelector("dialog[open]")?.innerText.includes("Lift Curtain"); i++) await new Promise(requestAnimationFrame);
+          [...document.querySelector("dialog[open]").querySelectorAll("button")].find(b => b.textContent === "Lift Curtain")?.click();
           return true;
         })()`,
       }, sessionId);
@@ -186,6 +189,10 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     if (req.method !== "GET" && req.headers.get("x-rpe-csrf") !== seed) return new Response(null, { status: 403 });
     const data = req.method === "GET" ? undefined : await req.json();
     if (path === "/api/v1/upgrade/report") return Response.json({ ...report, centDrift: drift });
+    if (path === "/api/v1/worlds") return page([{ worldId: "strait", title: "Winter Strait" }]);
+    if (path === "/api/v1/worlds/strait/branches") return page([{ branchId: "winter", label: "Winter", disposition: "live" }]);
+    if (path === branch + "/wiki/collections") return page([{ collectionId: "winter_tales", title: "Winter tales", epistemicTier: "meta_secret" }]);
+    if (path === "/api/v1/upgrade/triage-books") return Response.json({ headSeq: head });
     if (path === "/api/v1/upgrade/import-lorebooks") {
       imported = data.lorebookIds;
       return Response.json({ importedCollections: imported.length, convertedSecretBlocks: imported.length * 3 });
@@ -229,7 +236,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
       })();
       return Response.json({ compiled, errors });
     }
-    if (path === forge + "/harvest/sandbox-run") {
+    if (path === forge + "/harvest/test-preview") {
       const scenario: SandboxScenario = lastScenario = data;
       if (scenario.ticks > 5) return Response.json({ error: { code: "blueprint_budget_fault", details: fault,
         message: "The growth rule took too many steps." } }, { status: 422 });
@@ -366,9 +373,7 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await click("Import World Books into Living Wiki");
     await has("Secret blocks converted · 6");
     expect(imported).toEqual([seed]);
-    await click("Crystallize Legacy Minds");
-    await has("Cast members upgraded · 54");
-    expect(minds).toBe(54);
+    await has("Review cast memories and preview the cost");
     await click("Download Checksum Report");
     for (let i = 0; i < 100 && !downloaded; i++) await Bun.sleep(20);
     expect(downloaded).toBe(true);
@@ -388,8 +393,8 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", {
       type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : "",
     });
-    await has("Tracking detail");
-    for (const level of ["Off", "Story Cues", "Tracked Details", "Full Simulation"]) {
+    await has("Granularity");
+    for (const level of ["Off", "Narrative", "Detailed", "Simulation"]) {
       await click(level);
       await wait(`document.querySelector(".forge-levels [aria-pressed=true]")?.innerText==="${level}"`);
     }
@@ -404,21 +409,21 @@ test("Workshop and Upgrade over HTTP in Chrome at four sizes in eight palettes",
     await has("Pear tree");
     await matrix(".forge-controls");
     await click("Add action");
-    await input(".forge-sandbox input", "3");
-    await input(".forge-sandbox label:nth-child(2) input", "12");
-    await click("Run simulation");
+    await input(".forge-sandbox .forge-pair input", "3");
+    await input(".forge-sandbox .forge-pair label:nth-child(2) input", "12");
+    await click("Test Preview");
     await has("The orchard holds 5 baskets.");
     await has("Pear count");
     await has("South bank");
     await has("Fruit stock");
     expect(await evaluate('document.querySelector(".forge-sandbox code").textContent')).toContain(seed);
-    expect(lastScenario).toEqual({ ticks: 3, clockAdvanceMs: 43200000, invocations: [{ tick: 1, verb: grow, args: { count: 2 } }] });
-    expect(await evaluate(text)).toContain("Canon untouched");
+    expect(lastScenario).toEqual({ previewPosture: "workshop", ticks: 3, clockAdvanceMs: 43200000, invocations: [{ tick: 1, verb: grow, args: { count: 2 } }] });
+    expect(await evaluate(text)).toContain("Canon Untouched");
     expect(pears).toBe(3);
     await matrix(".forge-sandbox");
     await click("Simulation settings");
-    await input(".forge-sandbox input", "6");
-    await click("Run simulation");
+    await input(".forge-sandbox .forge-pair input", "6");
+    await click("Test Preview");
     await has("your scene prose is intact.");
     await matrix(".forge-fault");
     await click("Pause Faulting Rule & Let GM Adjudicate");

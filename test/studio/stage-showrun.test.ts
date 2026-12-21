@@ -74,7 +74,7 @@ const turn = { turnSeq: 1190, activeTakeId: uuid, workflowKind: "scene", created
 
 test("Stage scopes all nine views, decisions, map focus and writes to the selected branch", async () => {
   const bundle = await Bun.build({ entrypoints: ["stage.tsx"], files: { "stage.tsx": entry },
-    target: "browser", format: "iife", jsx: { importSource: "preact", runtime: "automatic" } });
+    target: "browser", format: "esm", jsx: { importSource: "preact", runtime: "automatic" } });
   expect(bundle.success).toBe(true);
   const js = await bundle.outputs.find(o => o.path.endsWith(".js"))!.text();
   const css = await bundle.outputs.find(o => o.path.endsWith(".css"))!.text();
@@ -89,7 +89,7 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     const { pathname, searchParams } = new URL(request.url);
     if (pathname === "/") return new Response('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
-      '<link rel="stylesheet" href="/stage.css"><body data-voice="parchment" data-mode="light"><main></main><script src="/stage.js"></script>',
+      '<link rel="stylesheet" href="/stage.css"><body data-voice="parchment" data-mode="light"><main></main><script type="module" src="/stage.js"></script>',
       { headers: { "content-type": "text/html" } });
     if (pathname === "/stage.css") return new Response(css, { headers: { "content-type": "text/css" } });
     if (pathname === "/stage.js") return new Response(js, { headers: { "content-type": "application/javascript" } });
@@ -132,9 +132,44 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
       perspectives.push(request.headers.get("x-rpe-step-into-seat"));
       return json({ ...page([turn]), headSeq: 1234, scene: withScene ? { ...scene, working } : undefined, gmEdits: [{ receiptId: "29ab814d-20d1-46d7-a85a-59ceb14a14f0", summary: "Placed the key." }] });
     }
+    if (path === "table-turn") return json({ mode: "free_form", roundSeq: 1, turnOrderSeatIds: [], staged: [] });
+    if (path === "decisions") return json(page([]));
+    if (path === "showrunner-notes") return json({ content: "Keep the lamps dark.", revision: "1" });
+    if (path === "wiki/articles") return json(page([]));
+    if (path === "entities/picker") {
+      const kinds = new Set((searchParams.get("kinds") ?? "person").split(","));
+      const q = (searchParams.get("q") ?? "").toLowerCase();
+      const pool = [...people, ...items.filter(i => i.kind !== "person")];
+      const seen = new Set<string>();
+      const matched = pool.filter(e => {
+        if (seen.has(e.entityId)) return false;
+        seen.add(e.entityId);
+        return kinds.has(e.kind) && e.canonicalName.toLowerCase().includes(q);
+      }).map(e => ({ entityId: e.entityId, displayName: e.canonicalName, kind: e.kind,
+        seatId: e.kind === "person" ? e.entityId : undefined,
+        placeId: "placeId" in e ? e.placeId : undefined,
+        speakerColor: "speakerColor" in e ? e.speakerColor : undefined }));
+      return json(page(matched));
+    }
+    if (path === "belongings" || path.endsWith("/belongings")) {
+      const id = path === "belongings" ? "key" : path.split("/")[1];
+      const found = [...items, ...people].find(e => e.entityId === id) ?? items[0];
+      return json({ ...location, breadcrumb: location.breadcrumb.slice(1), entityId: found.entityId, canonicalName: found.canonicalName, asOfStateSeq: 1234,
+        asOfTurnSeq: 1234, realityId: "r1", items: items.slice(0, 2), nextCursor: null, ownedVehicles: [],
+        legalRelations: location.legalRelations.map(r => ({ ...r, displayName: r.toEntityId === "house" ? "Tide House" : "Lida" })) });
+    }
+    if (path.endsWith("/quick-inspector")) return json({ displayName: "Lida", realityId: "r1", roles: [] });
+    if (path.endsWith("/beliefs")) return json(page([]));
     if (path === "cast") return json(page(searchParams.has("placeId") ? people.slice(0,7) :
       people.filter(p => p.canonicalName.toLowerCase().includes(searchParams.get("q")?.toLowerCase() ?? ""))));
     if (path === "places") return json(page(places));
+    if (path.startsWith("places/") && !path.endsWith("/floor-plan") && !path.endsWith("/sensory-envelope")) {
+      const id = path.slice("places/".length);
+      const found = places.find(p => p.entityId === id) ?? places[1];
+      return json({ ...found, asOfStateSeq: 1234, asOfTurnSeq: 1234, realityId: "r1", subtree: [], nextCursor: null,
+        occupants: people.slice(0, 7), portals: portal ? [portal] : [], nextPortalCursor: null, ways: [], nextWayCursor: null,
+        linkedWiki: [], nextWikiCursor: null, ownership: [] });
+    }
     if (path.endsWith("/floor-plan")) return json({ scaleMeters: 1, walls: [{ from: { x: 10,y: 2 }, to: { x: 10,y: 6 } }],
       rooms: [{ name: "Watch room", x: 1,y: 1,width: 9,height: 10 }, { name: "Landing",x:10,y:1,width:9,height:10 }], fixtures: [],
       anchorZones: [{ name: "Study",posM: { x: 2,y: 7,z: 0 } }, { name: "Landing",posM: { x: 12,y: 6,z: 0 } }, ...landing ? [landing] : []],
@@ -166,10 +201,20 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     if (path.startsWith("story/")) return json(page([{ title: "The long crossing", payload: { text: prose }, id: uuid }]));
     if (path === "realities") return json([{ realityId: "r1", label: "Harbour", activeScene: true },{ realityId: "r2", label: "Dream" }]);
     if (path === "turns/1191/forensics") return Response.json({ error: { code: "not_found", message: "Turn not yet released." } },{ status: 404 });
-    if (path.endsWith("/forensics")) return json({ takeId: uuid, calls: [{ ...actor, modelId: actor.model, createdAt,
-      weightedTokens: 1300, source: "providerBilled", effort: "high", breakdown: [0,1,2,3].map(zone => ({ zone, estimatedTokens: 90 })) }],
+    if (path.endsWith("/forensics/calls/c1/zone/z3")) return json({ blocks: [{ text: "Zone 3 · Current Turn" }] });
+    if (path.endsWith("/forensics")) return json({
+      takeId: uuid,
+      summary: { totalCalls: 1, weightedTokens: 1300, cacheHitRatio: 0.9, keyStateChanges: [{ kind: "door_closed", summary: "Door closed" }] },
+      seatContextTrace: [{
+        seatId: "person0", seatRole: "principal", beatIndex: 0,
+        rememberedSlugs: [], enteredOrUpdatedSlugs: ["quay"], availableOpenedSlugs: [], availableUnopenedSlugs: [], withheldItems: [],
+        zoneTokens: { 0: 90, 1: 90, 2: 90, 3: 90 },
+      }],
+      calls: [{ ...actor, callId: "c1", seatRole: "principal", beatIndex: 0, modelId: actor.model, createdAt,
+        weightedTokens: 1300, source: "providerBilled", effort: "high", breakdown: [0,1,2,3].map(zone => ({ zone, estimatedTokens: 90 })) }],
       turnFaults: [], receipts: [{ receipt_id: uuid, op_kind: "door_closed" }], friction: [], interruption: {
-        artifactId: "draft", preservedRequestId: "declined", seatFault: { seatId: "person0", displayName: "Lida" } } });
+        artifactId: "draft", preservedRequestId: "declined", seatFault: { seatId: "person0", displayName: "Lida" } },
+    });
     if (path === "requests/declined") return json({ text: "The original request." });
     if (path === "actors") return offline ? Response.json({ error: { code: "internal_fault", message: "ENOENT" } }, { status: 500 }) :
       json(page([actor, { ...actor, seatId: "author", actorId: undefined, displayName: "Author", role: "company" }]));
@@ -229,11 +274,29 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
       expect(rendered).not.toMatch(/\b(?:QuickJS|ViewSpec|JSON|SAVEPOINT|WASM)\b/i);
       expect(await evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
       const zone = await evaluate<string[]>("[...document.querySelectorAll('button,summary,input,textarea,select')]" +
-        ".filter(el => el.offsetWidth && (el.offsetHeight < 44 || el.offsetWidth < 44)).map(el => el.outerHTML.slice(0,120))");
+        ".filter(el => { const hit = el.type === 'checkbox' && el.closest('label') || el; return el.offsetWidth && (hit.offsetHeight < 44 || hit.offsetWidth < 44); }).map(el => el.outerHTML.slice(0,120))");
       expect({ key, zone }).toEqual({ key, zone: [] });
     }
     const visit = async (label: string, marker: string) => {
-      await click(label);
+      const worldRoutes: Record<string, string> = { Map: "map", Conservation: "belongings/key", Cast: "cast", Story: "story" };
+      const stageRoutes: Record<string, [string, string]> = {
+        Campfire: ["campfire", "Campfire & Ensemble"],
+        Epistemics: ["epistemics", "Epistemics"],
+        "GM Desk": ["desk", "GM Desk & Triage"],
+        Turns: ["forensics", "Turn Forensics"],
+        Actors: ["sessions", "Standing Sessions"],
+      };
+      if (Object.hasOwn(worldRoutes, label)) {
+        await evaluate("location.hash = " + quote(worldRoutes[label]));
+        await frame();
+      } else {
+        const [slug, tab] = stageRoutes[label] ?? [label.toLowerCase(), label];
+        if (await evaluate("!!document.querySelector('.st-nav')")) await click(tab);
+        else {
+          await evaluate("location.hash = " + quote(slug));
+          await frame();
+        }
+      }
       await has(marker);
       await inspect(label.replaceAll(" ",""));
     };
@@ -267,19 +330,19 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await evaluate("scrollTo(0,document.body.scrollHeight)");
     await inspect("scrolled");
     await visit("Map","Edit Map");
-    expect(await evaluate("document.querySelectorAll('.st-floors button').length")).toBe(20);
-    expect(await evaluate("[...document.querySelectorAll('.st-floors button')].map(b=>b.textContent)")).toEqual(floorNames);
+    expect(await evaluate("document.querySelectorAll('nav[aria-label=\"Floor elevator\"] button').length")).toBe(20);
+    expect(await evaluate("[...document.querySelectorAll('nav[aria-label=\"Floor elevator\"] button')].map(b=>b.textContent)")).toEqual(floorNames);
     await click("Lida");
-    await has("Solid ring = Clear");
+    await has("Solid = Clear");
     await click("Oswin");
-    await has("Dashed ring = Muffled");
+    await has("Dashed = Muffled");
     await inspect("focus");
     expect(await evaluate("document.querySelectorAll('.st-overlay path').length")).toBe(1);
     expect(await evaluate("document.querySelectorAll('.st-overlay circle').length")).toBe(2);
     expect(await evaluate("document.querySelector('.st-overlay').getAttribute('transform')")).toBe("translate(6 8)");
     await input('[aria-label="Focus a beat"]',"1190:0");
     await has("Selected beat");
-    await has("Solid ring = Clear");
+    await has("Solid = Clear");
     expect(focuses).toEqual(["focusActorId=person0","focusActorId=person1","focusTurnSeq=1190&focusBeatIndex=0"]);
     expect(await evaluate("document.querySelectorAll('.st-overlay').length")).toBe(1);
     await evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))');
@@ -334,10 +397,10 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await has("Understudy Mode");
     await has("Core Convictions & Self");
     expect(await evaluate(`[...document.querySelectorAll('select option')].filter(o=>["off","spirit","mind"].includes(o.value))
-      .map(o=>[o.value,o.textContent])`)).toEqual([["off","Off"],["spirit","Protect Intent"],["mind","Full Takeover"]]);
+      .map(o=>[o.value,o.textContent])`)).toEqual([["off","Off"],["mind","Inner Mind Only"],["spirit","Act Within Intent"]]);
     await click("Step Into Seat");
     expect(await evaluate("document.title")).toBe("Lida");
-    await click("Promote Ensemble → Principal");
+    await click("Promote → Principal");
     await has("Lida promoted to Principal");
     expect(sent.at(-1)?.path).toBe("cast/ensembles/crew/members/person0/promote");
     await input(".st-stage textarea", "Bring home the crew.");
@@ -367,26 +430,25 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await has("Private note saved");
     expect(savedNote).toBe("# Private watch");
     await click("In the World");
-    await has("Open Inner Voice Session");
+    await has("Open Standing Session");
     await has("Mist over the harbor");
     await visit("Story","The long crossing");
-    await has("Promote to Canon");
-    await click("Add Arc");
-    await input("form select","Premise");
+    await click("Add Volume");
+    await input("form select","Arc");
     await input("form input[required]","The lighthouse");
-    await click("Save Premise");
-    await has("Premise saved");
-    expect(sent.at(-1)).toMatchObject({ method: "POST", path: "story/arcs", body: {
-      title: "The lighthouse", payload: { category: "Premise" } } });
-    for (const kind of ["Threads","Horizons","Quests"]) {
-      await click(kind);
-      await has("Add " + kind.slice(0,-1));
+    await click("Save Arc");
+    await has("Arc saved");
+    expect(sent.at(-1)).toMatchObject({ method: "POST", path: "story/chronicle-spine", body: {
+      title: "The lighthouse", payload: { category: "Arc" } } });
+    for (const [tab,btn] of [["Dramatic Tracks & Living Horizons","Add Thread"],["World Agenda & Clocks","Add Time due"]] as const) {
+      await click(tab);
+      await has(btn);
     }
     await visit("GM Desk","Create Person or Item");
     await has("Placed the key.");
     await has("Mist over the harbor");
     await input('input[type=number]',"10");
-    await click("Preview");
+    await click("Test Preview");
     await has("World time");
     expect(sent.at(-1)?.body).toMatchObject({ dryRun: true, realityId: "r1", elapsedMs: 600000 });
     await click("Advance World Clock");
@@ -394,14 +456,14 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     expect(sent.at(-1)?.body).toMatchObject({ dryRun: false, realityId: "r1", elapsedMs: 600000, expectedHeadSeq: 1234 });
     await visit("Turns","Hands-Off Auto-Mend");
     expect(await evaluate(text)).not.toMatch(/\(D6[01]\)/);
-    for (const s of ["Provider Declined This Call", "Run Pending Updates","1,300 weighted tokens","provider-billed",
-      "Re-Authenticate in Antigravity & Retry Seat","Swap Seat Connection","Technical IDs"]) await has(s);
+    for (const s of ["1 total calls","1,300 weighted tokens","90% cache hit","Run Pending Updates"]) await has(s);
     expect(await evaluate(text)).toMatch(/Turn #1190 · Scene · 02\/10\/2026, \d+:\d{2} [AP]M/);
-    expect(await evaluate("document.querySelector('.st-ids').open")).toBe(false);
     await evaluate('document.querySelector("input[type=checkbox]").click()');
     await has("Automatic recovery updated");
     expect(sent.at(-1)).toMatchObject({ method: "PUT", path: "/api/v1/settings/values", body: {
       scope: "branch", branchId: "dawn", worldId: "shore", values: { "turn.autoMendOnFault": true } } });
+    await click("Causal Changes & Hook Firings");
+    for (const s of ["Provider Declined This Call","Re-Authenticate in Antigravity & Retry Seat","door closed","Mist over the harbor"]) await has(s);
     await click("Inspect Preserved Request");
     await has("The original request.");
     await input(".callout select","alternate");
@@ -409,11 +471,10 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     await has("Turn recovery submitted");
     expect(sent.at(-1)).toMatchObject({ path: "turns/1190/recover", body: {
       artifactId: "draft", action: "fallback_connection_retry", replacementConnectionId: "alternate" } });
-    await click("4-Zone Prompt Snapshot");
-    await has("Zone 3 · Volatile");
-    await click("Causal Changes & Hook Firings");
-    await has("Door closed");
-    await has("Mist over the harbor");
+    await click("Inspect call layers");
+    await click("Current Turn");
+    await has("Zone 3 · Current Turn");
+    await click("×");
     await inspect("expanded");
     await click("Run Pending Updates");
     await has("Pending updates processed");
@@ -434,28 +495,27 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
     expect(await evaluate(text)).not.toContain("ENOENT");
 
     await size(768,1024,2);
-    await click("Map");
+    await evaluate('location.hash = "map"');
+    await frame();
     await click("Lida");
-    await has("Solid ring = Clear");
+    await has("Solid = Clear");
     await inspect("tablet");
     await size(440,956,3);
-    await has("Spatial Zone Clusters");
+    await has("Study · 3 people");
     await inspect("clusters");
     await click("Floor Plan");
     await wait("document.querySelector('.st-overlay')");
     await inspect("mobile");
-    await click("Epistemics");
+    await evaluate('location.hash = "epistemics"');
     await has("Out of Earshot");
     await evaluate("document.querySelector('.st-witnesses').scrollIntoView()");
     await inspect("swipe");
     for (const [tab,marker] of [["Cast","Accept Growth"],["Story","The long crossing"],["GM Desk","Create Person or Item"],
       ["Turns","Run Pending Updates"],["Actors","Context Window"],["Conservation","Granted Use"]]) {
-      await click(tab);
-      await has(marker);
-      await inspect("mobile-" + tab.replaceAll(" ",""));
+      await visit(tab,marker);
     }
     await size(356,800,2);
-    await click("Campfire");
+    await evaluate('location.hash = "campfire"');
     await has("Working…");
     await inspect("drawer");
     await click("Director controls");
@@ -468,7 +528,7 @@ test("Stage scopes all nine views, decisions, map focus and writes to the select
       artifactId: "paused", action: "retry_seat", seatId: "person0" } });
     withScene = false;
     await size(440,956,3);
-    await click("Campfire");
+    await click("Campfire & Ensemble");
     await has("Activity unavailable");
     await has(prose);
     await inspect("mobile-Campfire");

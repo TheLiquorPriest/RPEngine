@@ -25,9 +25,9 @@ window.show = (subRoute, focusId, veilOpen=true, worldId="harbor") => {
 `;
 const html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
   '<link rel="stylesheet" href="table.css"><body data-voice="parchment" data-mode="light">' +
-  '<main class="wrap"></main><script src="table.js"></script>';
+  '<main class="wrap"></main><script type="module" src="table.js"></script>';
 const build = () => Bun.build({ entrypoints: ["table.tsx"], files: { "table.tsx": entry },
-  target: "browser", format: "iife", jsx: { runtime: "automatic", importSource: "preact" } });
+  target: "browser", format: "esm", jsx: { runtime: "automatic", importSource: "preact" } });
 async function browser(url: string) {
   const chrome = await launchChrome();
   try {
@@ -80,7 +80,8 @@ async function browser(url: string) {
       expect(auditHumanCopy(visible), visible).toEqual([]);
       expect(visible).not.toMatch(/\b(?:QuickJS|ViewSpec|JSONB?|SAVEPOINT|WASM)\b/i);
       expect(await run(`[...document.querySelectorAll("button,input,summary,select,textarea")].filter(el=>{
-        const r=el.getBoundingClientRect();return r.width && (r.width<43.9||r.height<43.9||r.right>innerWidth+.1||r.left<-.1)
+        const hit=el.type==="checkbox"&&el.closest("label")||el;
+        const r=hit.getBoundingClientRect();return el.getBoundingClientRect().width && (r.width<43.9||r.height<43.9||r.right>innerWidth+.1||r.left<-.1)
       }).map(el=>el.outerHTML.slice(0,120))`), name).toEqual([]);
     }
     await size(1280);
@@ -95,6 +96,9 @@ const story = "At the eastern sluice the rain had washed the chalk marks from th
   "Mara counted the flooded steps twice while the ferryman tied a strip of red wool to the post. ";
 const secret = "A lantern underneath the quay";
 const id = "70871cf0-145b-4d84-9002-bf2c3ed0eff3";
+const nativeActivation = { presencePolicy: "when_connected_to_scene", boundEntityIds: [],
+  customKeywordRule: { matchMode: "any", terms: ["sluice"], caseSensitive: false, wholeWord: true },
+  vectorSemanticEnabled: false, audienceLayers: ["public_cast"] };
 const rule = { mode: "triggered", primaryKeys: ["sluice"], caseSensitive: false, wholeWord: true, scanDepthTurns: 1,
   probability: 1, vectorSemanticEnabled: false, persistence: { kind: "turns", value: 3, cooldownTurns: 2 },
   recursion: { maxDepth: 0, noCascadeIn: false, noCascadeOut: false, cascadeOnly: false },
@@ -119,9 +123,9 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     const { worldId } = await api("/worlds", { title: "Old Ford" });
     const branch = "/worlds/" + worldId + "/branches/main";
     await api(branch + "/entities", { kind: "person", canonicalName: "Ferryman", entityId: "lookout" });
-    await api(branch + "/wiki/articles", { slug: "ford", title: "The old crossing", activationRule: rule,
+    await api(branch + "/wiki/articles", { slug: "ford", title: "The old crossing", nativeActivation,
       markdownTemplate: '## The spring flood\n' + story.repeat(3) + '\n{{#secret known="mara"}}' + secret + '{{/secret}}' });
-    await api(branch + "/wiki/articles", { slug: "gates", title: "The gates", markdownTemplate: "[[ford]]", activationRule: rule });
+    await api(branch + "/wiki/articles", { slug: "gates", title: "The gates", markdownTemplate: "[[ford]]", nativeActivation });
     await api(branch + "/wiki/collections", { title: "River settlements", activationRule: rule });
     await using page = await browser(app.url + "/ui/");
     const { run, has, wait, body, click, input, inspect, size } = page;
@@ -131,21 +135,21 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
       "," + JSON.stringify(worldId) + ")");
     await show("wiki");
     await has(secret);
-    await has("Mentioned In");
+    await has("Backlinks");
     await inspect("wiki");
     await click("The gates");
     await click("The old crossing");
     await has(secret);
     await click("Protected Mystery (Do Not Resolve)");
     await has("🔒");
-    expect((await api(branch + "/protected-unknowns"))[0].status).toBe("locked");
+    expect((await api(branch + "/protected-unknowns")).items[0].status).toBe("locked");
     await click("Compare Turns");
-    await has("Unchanged");
-    await click("Activation Simulator");
+    await has("Turn #0 → Turn #0");
+    await click("Live Activation Simulator");
     await click("Wiki Collections");
     await input('.wiki-card input[type="search"]', "river");
     await click("River settlements · On");
-    await has("Stay Active for");
+    await has("Enabled in this branch");
     await input(".wiki-card textarea", "Open the sluice");
     await click("Test What Activates on This Beat");
     await has("Zone 2 ·");
@@ -201,7 +205,8 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await inspect("preview");
     await click("Edit Template");
     await input(".macro-field textarea", "Salt & Brass <evening> [east] &amp; {{name(lookout)}}");
-    await click("Omniscient");
+    await click("Showrunner");
+    await click("Test Preview");
     await has("Salt & Brass <evening> [east] &amp; Ferryman");
     await wait('!!document.querySelector(".source-chip button")');
     await run('document.querySelector(".source-chip button").click()');
@@ -209,7 +214,7 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await inspect("attribution");
     await show("editor", false);
     await has("Edit Template");
-    expect(await run(body)).not.toContain("Omniscient");
+    expect(await run(body)).not.toContain("Showrunner");
     await show("tree");
     await click("Fork Branch");
     await input('dialog input[name="label"]', "Higher ground");
@@ -235,7 +240,8 @@ test("Wiki, lenses, simulator, secret diagnostics, real sign-in and persisted br
     await input("dialog textarea", "The river rises at dusk.");
     await click("Confirm Discoveries");
     await has("Start Rehearsal");
-    expect((await api("/worlds/" + worldId + "/branches")).some((b: { disposition: string }) =>
+    const branchList = await api("/worlds/" + worldId + "/branches");
+    expect((Array.isArray(branchList) ? branchList : branchList.items).some((b: { disposition: string }) =>
       b.disposition === "rehearsal")).toBe(false);
   } finally { rmSync(dataDir, { recursive: true, force: true }); }
 }, 35000);
@@ -244,7 +250,7 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
   const bundle = await build();
   const js = await bundle.outputs.find(o => o.path.endsWith(".js"))!.text();
   const css = await bundle.outputs.find(o => o.path.endsWith(".css"))!.text();
-  const jobs = "/api/v1/worlds/harbor/ingestion/jobs", path = jobs + "/" + id;
+  const jobs = "/api/v1/worlds/harbor/import/jobs", path = jobs + "/" + id;
   const branch = "/api/v1/worlds/harbor/branches/main";
   const epoch = branch + "/epoch";
   const live = { master: .2 };
@@ -317,6 +323,8 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
       return json(proposal);
     }
     if (p === path + "/approve-category") { clean.decision = "accept"; return json({ approvedCount: 1 }); }
+    if (p === "/api/v1/worlds/harbor") return json({ worldId: "harbor", title: "Harbor", defaultPostureMode: "solo_play" });
+    if (p === branch + "/entities") return page(actors);
     if (p === "/api/v1/worlds/harbor/branches") return json(branches);
     if (p === branch + "/branch-modules") return json([pack]);
     if (p === branch + "/branch-modules/" + id) { pack.enabled = data.enabled; return json({ headSeq: 1200 }); }
@@ -377,12 +385,12 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     expect(await evaluate(locked)).toBe(true);
     await inspect("conflict");
     await click("Express");
-    await has("Keep as Character Testimony");
+    await has("Keep as Character’s Testimony");
     expect(await evaluate(locked)).toBe(true);
     await size(440);
-    await has("Drafting Table (3)");
+    await has("Workspace (3)");
     await inspect("intake");
-    await click("Keep as Character Testimony");
+    await click("Keep as Character’s Testimony");
     await wait("!" + locked);
     expect(requests.find(r => r.path.endsWith("/adjudicate"))?.data).toEqual({
       action: "keep_as_layer3_testimony", targetActorId: "lookout",
@@ -430,7 +438,7 @@ test("Five live trays, 39 branches, bound panels, viewer changes, Epoch scopes a
     await click("Apply 1 pack changes");
     await wait('document.querySelector(".workshop-sheet input[type=checkbox]")?.checked');
     expect(requests.find(r => r.method === "PATCH")?.data).toEqual({ enabled: true, expectedHeadSeq: 1199 });
-    await click("Epoch Forge");
+    await click("Epoch History");
     await click("Review Epoch Budget");
     await has("Start Epoch");
     expect(requests.find(r => r.path.endsWith("/preflight"))?.data).toMatchObject({

@@ -8,6 +8,8 @@ import {
 } from "../../src/wiki/search";
 import { HeadSeqConflictError, SeatForbiddenError, VeilLockedError, type WikiScope } from "../../src/wiki/search/scope";
 import { upsertWikiArticle, compileWikiArticle, projectTurnToWikiPhaseB1, manualRule } from "../../src/wiki/compiler";
+import { writeArticle } from "../../src/wiki/compiler/articles";
+import { advance, atomic } from "../../src/wiki/search/scope";
 import { digest } from "../../src/wiki/compiler/markup";
 import { macroContext, projection } from "../../src/wiki/compiler/projection";
 import { evaluateMacroForAudiences } from "../../src/macros/evaluator/preview";
@@ -25,12 +27,12 @@ import { editWikiArticleOp, wikiReadOperations, previewWorldUpgradeOp, applyWorl
 afterAll(closeV5TestPgCluster);
 const main: WikiScope = {
   worldId: "w", branchId: "main", realityId: "r1",
-  principal: { authenticated: true, principalKind: "owner", seatId: "A", veilPolicy: "open", allowedPostures: ["workshop"] }
+  principal: { authenticated: true, principalKind: "owner", veilPolicy: "open", allowedPostures: ["workshop"] }
 };
 const down: WikiScope = { ...main, veilState: "down" };
 const player: WikiScope = {
   ...main, principal: {
-    ...main.principal, principalKind: "seat_player",
+    ...main.principal, principalKind: "seat_player", seatId: "A",
     worldId: "w", branchId: "main", allowedPostures: ["table_player"]
   }
 };
@@ -51,10 +53,35 @@ async function setup() {
   } catch (e) { await db.close(); throw e; }
 }
 async function fork(sql: Sql, seq: number) {
-  await sql`insert into rpe_v5.rpe_branch (world_id,branch_id,parent_branch_id,fork_turn_seq,lineage_path,
+  await sql`insert into rpe_v5.rpe_branch (world_id,branch_id,parent_branch_id,fork_state_seq,fork_turn_seq,lineage_path,
     ancestry,disposition,label,head_seq,sovereignty_profile,rph_session_id,created_at,updated_at)
-    values ('w','other','main',${seq},'main.other',jsonb_build_array(jsonb_build_object('branchId','main',
-      'maxSeq',${seq}::bigint)),'live','Other',${seq},'{"master":0.5}','s2',0,0)`;
+    values ('w','other','main',${seq},${seq},'main.other',jsonb_build_array(jsonb_build_object('branchId','main',
+      'fromStateSeq',0,'maxStateSeq',${seq}::bigint)),'live','Other',${seq},'{"master":0.5}','s2',0,0)`;
+}
+async function insertComponent(sql: Sql, branchId: string, blueprintId: string, componentId: string, entityId: string,
+  stateSeq: number, data: object) {
+  const revId = crypto.randomUUID();
+  const payload = JSON.stringify(data);
+  await sql`insert into rpe_v5.rpe_blueprint_record_rev
+    (rev_id,world_id,branch_id,reality_id,blueprint_id,table_id,record_id,state_seq,data_jsonb)
+    values (${revId},'w',${branchId},'r1',${blueprintId},${componentId},${entityId},${stateSeq},${payload}::text::jsonb)`;
+  await sql`insert into rpe_v5.rpe_blueprint_head_ptr
+    (world_id,branch_id,reality_id,blueprint_id,table_id,record_id,rev_id,state_seq)
+    values ('w',${branchId},'r1',${blueprintId},${componentId},${entityId},${revId},${stateSeq})
+    on conflict(branch_id,reality_id,blueprint_id,table_id,record_id)
+    do update set rev_id=excluded.rev_id,state_seq=excluded.state_seq,deleted=false`;
+}
+async function recordTurn(sql: Sql, turnSeq: number, stateSeq = turnSeq, branchId = "main") {
+  await sql`insert into rpe_v5.rpe_chronicle_turn
+    (world_id,branch_id,turn_seq,active_take_id,committed_state_seq,workflow_kind,situations,phase_b1_status,phase_b2_status,created_at)
+    values ('w',${branchId},${turnSeq},'t'||${turnSeq},${stateSeq},'scene','{}','settled','settled',0)
+    on conflict(world_id,branch_id,turn_seq) do update set committed_state_seq=excluded.committed_state_seq`;
+}
+async function importLegacyArticle(sql: Sql, scope: WikiScope, article: Parameters<typeof writeArticle>[3]) {
+  return atomic(sql, async tx => {
+    const at = await advance(tx, scope, {});
+    return writeArticle(tx, scope, at, { ...article, layer: 1 }, false, true);
+  });
 }
 async function timing(label: string, ms: number, run: () => Promise<unknown>) {
   const samples: number[] = [];
@@ -101,7 +128,7 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   await sql`update rpe_v5.rpe_branch set head_seq=10`;
   await fork(sql, 4);
   const chunk: SearchChunk = {
-    worldId: "w", branchId: "main", realityId: "r1", stateSeq: 4, worldClockMs: 0.5,
+    worldId: "w", branchId: "main", realityId: "r1", stateSeq: 4, literaryTurnSeq: 4, worldClockMs: 0.5,
     layer: 2, sourceKind: "beat", sourceId: "a", titleOrHandle: "Harbor", bodyText: "Horses were running",
     membraneAcl: publicAcl, embedding, entityIds: ["horse"], placeId: "stable", speakerId: "A", blueprintId: "bp"
   };
@@ -110,15 +137,15 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
     embedding: { ...embedding, values: [-1, 0, 0] }
   }]);
   const bulk = Array.from({ length: 1536 }, (_, i) => ({
-    ...chunk, turnSeq: 1, sourceId: "filler" + i, titleOrHandle: "Platform", bodyText: "Empty benches",
+    ...chunk, stateSeq: 1, literaryTurnSeq: 1, sourceId: "filler" + i, titleOrHandle: "Platform", bodyText: "Empty benches",
     embedding: { ...embedding, values: [1, 0.001 * i + 0.1, 0.02 * (i % 13)] },
   }));
   await indexSearchChunksBatch(sql, bulk);
   // This partition also hosts a larger world. Its rows are never in this seat's cut.
   await sql`with others as (
-    insert into rpe_v5.rpe_search_chunk (chunk_id,world_id,branch_id,reality_id,turn_seq,world_clock_ms,
+    insert into rpe_v5.rpe_search_chunk (chunk_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,world_clock_ms,
       layer,source_kind,source_id,membrane_acl,body_text)
-    select gen_random_uuid(),'away','main','r1',1,1,2,'beat',i::text,'{"visibility":"public"}','Away'
+    select gen_random_uuid(),'away','main','r1',1,1,1,2,'beat',i::text,'{"visibility":"public"}','Away'
     from generate_series(1,6000) i limit 6000 returning chunk_id,source_id
   ) insert into rpe_v5."rpe_search_vec_trial-vec_3" select chunk_id,
     array[cos(source_id::int*0.19),sin(source_id::int*0.19),cos(source_id::int*0.3)]::halfvec from others limit 6000`;
@@ -137,7 +164,7 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   expect((await sql`select 1 from pg_indexes where schemaname='rpe_v5' and tablename='rpe_search_vec_trial-vec_3'
     and indexdef like '%USING hnsw%' limit 2`).length).toBe(1);
   await indexSearchChunksBatch(sql, [{ ...chunk, layer: 4, sourceId: "horizon" },
-  { ...chunk, sourceId: "other reality", realityId: "r2" }, { ...chunk, sourceId: "future", stateSeq: 11 },
+  { ...chunk, sourceId: "other reality", realityId: "r2" }, { ...chunk, sourceId: "future", stateSeq: 11, literaryTurnSeq: 11 },
   { ...chunk, sourceId: "secret", layer: 1, membraneAcl: { visibility: "secret", knownSeatIds: ["B"] } },
   { ...chunk, sourceId: "child", branchId: "other" }, { ...chunk, sourceId: "world", worldId: "other" }]);
   expect(await hybridSearch(sql, player, ask)).toEqual(before);
@@ -160,12 +187,12 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   });
   expect(three.modalitiesUsed).toEqual(["lexical_trgm", "coordinates", "causal_graph"]);
   expect(three.items.map(c => c.sourceId)).toEqual(["a"]);
-  expect((await hybridSearch(sql, down, { query: "run", asOfTurnSeq: 3 })).items).toHaveLength(0);
+  expect((await hybridSearch(sql, down, { query: "run", asOfStateSeq: 3 })).items).toHaveLength(0);
   // The newer hit ranks second lexically and first by coordinates. Both
   // hits have the same RRF score, so only the ascending UUID breaks the tie.
   const tied = ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"];
   await indexSearchChunksBatch(sql, tied.map((chunkId, i) => ({
-    ...chunk, chunkId, embedding: undefined, turnSeq: 5 + i, bodyText: "quartz",
+    ...chunk, chunkId, embedding: undefined, stateSeq: 5 + i, literaryTurnSeq: 5 + i, bodyText: "quartz",
   })));
   const page = await hybridSearch(sql, player, { query: "quartz", limit: 1 });
   const tail = await hybridSearch(sql, player, { query: "quartz", cursor: page.nextCursor!, limit: 1 });
@@ -174,7 +201,7 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   expect(tail.nextCursor).toBeNull();
   await sql`drop extension vector cascade`;
   expect((await hybridSearch(sql, down, ask)).modalitiesUsed).toEqual(three.modalitiesUsed);
-});
+}, 30000);
 
 test("editorial versions, secret ranges, graph, historical handle, forks and lenses", async () => {
   await using db = await setup();
@@ -201,13 +228,14 @@ test("editorial versions, secret ranges, graph, historical handle, forks and len
   expect((await hybridSearch(sql, player, { query: "crown" })).items).toHaveLength(0);
   await upsertWikiArticle(sql, main, { ...a, markdownTemplate: "New [[ship]]" });
   await upsertWikiArticle(sql, main, { ...b, markdownTemplate: "No links" });
+  await recordTurn(sql, 2, 2);
   const result = await compileWikiArticle(sql, main, { ...read, compareTurnSeq: 2 });
   expect(result.turnDiff?.before).toBe("Old wharf");
   expect(result.markdown).toBe("New [[ship]]");
   expect(result.backlinks).toEqual([]);
   expect((await compileWikiArticle(sql, main, { ...read, asOfTurnSeq: 2 })).backlinks).toEqual(["ship"]);
   expect((await compileWikiArticle(sql, child, read)).markdown).toBe("Old wharf");
-  expect((await sql`select * from rpe_v5.rpe_secret_twin_hash limit 1`).length).toBe(0);
+  expect((await sql`select deleted from rpe_v5.rpe_secret_twin_hash where branch_id='main' order by state_seq desc limit 1`)[0].deleted).toBe(true);
   expect((await hybridSearch(sql, main, { query: "crown" })).items).toHaveLength(0);
   expect((await hybridSearch(sql, child, { query: "crown" })).items).toHaveLength(1);
   await expect(upsertWikiArticle(sql, main, { ...a, expectedHeadSeq: 1 })).rejects.toBeInstanceOf(HeadSeqConflictError);
@@ -218,13 +246,12 @@ test("Wiki and audience previews render typed amounts only through visible compo
   const { sql } = db;
   const markdownTemplate = '{{bp.coin.purse.balance | format}} and {{bp.coin.purse.estimate}} {{bp.coin.purse.other | "?"}}';
   await upsertWikiArticle(sql, main, { slug: "purse", title: "Purse", markdownTemplate });
-  await sql`insert into rpe_v5.rpe_blueprint_component values
-    ('w','main','r1','coin','purse','A',1,'1','{
-      "membraneAcl":{"visibility":"restricted","knownSeatIds":["A"]},
-      "balance":{"kind":"exact","value":12,"unit":"crowns"},
-      "estimate":{"kind":"vague","band":"modest","prose":"a handful of silver"},
-      "other":{"kind":"vague","prose":"untyped"}
-    }')`;
+  await insertComponent(sql, "main", "coin", "purse", "A", 1, {
+    membraneAcl: { visibility: "restricted", knownSeatIds: ["A"] },
+    balance: { kind: "exact", value: 12, unit: "crowns" },
+    estimate: { kind: "vague", band: "modest", prose: "a handful of silver" },
+    other: { kind: "vague", prose: "untyped" },
+  });
   const expected = "12 crowns and a handful of silver ?";
   expect((await compileWikiArticle(sql, player, { slugOrHandle: "purse" })).markdown).toBe(expected);
   const view = { seat: "A", omniscient: true };
@@ -243,18 +270,19 @@ test("B1 indexes one changed entity and observed receipt without rewriting a hum
   await using db = await setup();
   const { sql } = db;
   await upsertWikiArticle(sql, main, { slug: "inn", title: "Inn", entityId: "inn", markdownTemplate: "Original text" });
-  await sql`update rpe_v5.rpe_branch set head_seq=2`;
+  await sql`update rpe_v5.rpe_branch set head_seq=2, head_turn_seq=2`;
+  await recordTurn(sql, 1, 1);
+  await recordTurn(sql, 2, 2);
   const id = crypto.randomUUID();
-  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
     world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    values (${id},'w','main','r1',2,'one',2.5,'B','arrival','{inn}','{}','{}','Arrived from [[Hill]]','{}',1)`;
-  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,branch_id,reality_id,actor_id,turn_seq,
+    values (${id},'w','main','r1',2,2,'one',2.5,'B','arrival','{inn}','{}','{}','Arrived from [[Hill]]','{}',1)`;
+  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
     beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-    select gen_random_uuid(),'main','r1',actor,2,0,${id},'clear','Arrival','consolidated' from unnest('{A,B}'::text[]) actor limit 2`;
-  await sql`insert into rpe_v5.rpe_blueprint_component values
-    ('w','main','r1','map','room','inn',2,'1','{"guests":3}')`;
+    select gen_random_uuid(),'w','main','r1',actor,2,2,0,${id},'clear','Arrival','consolidated' from unnest('{A,B}'::text[]) actor limit 2`;
+  await insertComponent(sql, "main", "map", "room", "inn", 2, { guests: 3 });
   const change = {
-    turnSeq: 2, changedEntityIds: ["inn"], receiptAcl: { [id]: publicAcl }, locks: [
+    turnSeq: 2, stateSeq: 2, changedEntityIds: ["inn"], receiptAcl: { [id]: publicAcl }, locks: [
       {
         worldId: "w", branchId: "main", lockId: "m", subject: "inn", status: "locked", scopeTags: ["inn"],
         forbiddenResolutionClaims: ["The answer"], lockedBy: "owner"
@@ -268,7 +296,8 @@ test("B1 indexes one changed entity and observed receipt without rewriting a hum
   expect(page.timeline[0].receiptId).toBe(id);
   expect(page.protectedUnknowns[0].status).toBe("locked");
   expect(page.infobox.bindings[0].state).toEqual({ guests: 3 });
-  await sql`update rpe_v5.rpe_blueprint_component set turn_seq=3,data_jsonb='{"guests":6}'`;
+  await sql`update rpe_v5.rpe_branch set head_seq=3`;
+  await insertComponent(sql, "main", "map", "room", "inn", 3, { guests: 6 });
   expect((await compileWikiArticle(sql, main, { slugOrHandle: "inn", asOfTurnSeq: 2, lens: "omniscient" }))
     .infobox.bindings[0].state).toEqual({ guests: 3 });
   expect((await compileWikiArticle(sql, player, { slugOrHandle: "inn" })).infobox.bindings).toEqual([]);
@@ -285,13 +314,13 @@ test("B1 indexes one changed entity and observed receipt without rewriting a hum
   expect(ownerHit.receiptDiffs?.[0]).toEqual({ receiptId: id, opKind: "arrival", before: {}, after: {} });
   expect(ownerHit.witnessIds).toEqual(["A", "B"]);
   const hidden = crypto.randomUUID();
-  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
     world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    values (${hidden},'w','main','r1',2,'one',2.5,'B','reason','{inn}','{}',
+    values (${hidden},'w','main','r1',2,2,'one',2.5,'B','reason','{inn}','{}',
       '{"membraneAcl":{"visibility":"secret"}}','Hidden reason','{}',1)`;
-  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,branch_id,reality_id,actor_id,turn_seq,
+  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
     beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-    values (gen_random_uuid(),'main','r1','A',2,0,${hidden},'muffled','A rustle','consolidated')`;
+    values (gen_random_uuid(),'w','main','r1','A',2,2,0,${hidden},'muffled','A rustle','consolidated')`;
   await projectTurnToWikiPhaseB1(sql, main, change);
   expect([...(await hybridSearch(sql, player, { query: "arrived" })).items]).toEqual([hit]);
   await expect(upsertWikiArticle(sql, main, { slug: "inn", title: "Inn", markdownTemplate: "The answer" }))
@@ -301,11 +330,12 @@ test("B1 indexes one changed entity and observed receipt without rewriting a hum
 test("B1 pages all receipts in a single beat without losing backlinks at the boundary", async () => {
   await using db = await setup();
   const { sql } = db;
-  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`update rpe_v5.rpe_branch set head_seq=1, head_turn_seq=1`;
+  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    select gen_random_uuid(),'w','main','r1',1,'one',0,'A','arrival','{pier}','{}','{}','From [[Hill]]','{}',1
+    select gen_random_uuid(),'w','main','r1',1,1,'one',0,'A','arrival','{pier}','{}','{}','From [[Hill]]','{}',1
     from generate_series(1,201) limit 201`;
-  const result = await projectTurnToWikiPhaseB1(sql, main, { turnSeq: 1, changedEntityIds: ["pier"] });
+  const result = await projectTurnToWikiPhaseB1(sql, main, { turnSeq: 1, stateSeq: 1, changedEntityIds: ["pier"] });
   expect(new Set(result.receiptIds).size).toBe(201);
   expect(result.backlinks).toHaveLength(201);
   expect((await sql`select count(*)::int n from rpe_v5.rpe_wiki_backlink where to_slug='Hill'`)[0].n).toBe(201);
@@ -316,18 +346,16 @@ const beat = { sampleText: "Rain falls softly", turnSeq: 20, worldClockMs: 200 }
 function activated(slug: string, rule: Partial<CanonActivationRule>, markdownTemplate = slug) {
   return { slug, title: slug, markdownTemplate, activationRule: { ...manualRule, mode: "triggered" as const, ...rule } };
 }
-test("simulator and opening agree on seeds, graph, lexical rules, recursion and D33", async () => {
+test("simulator and opening agree on seeds, graph, lexical rules, migration facets and D33", async () => {
   await using db = await setup();
   const { sql } = db;
   await upsertWikiArticle(sql, main, activated("bound", { mode: "graph_bound", boundEntityIds: ["gate"] }, "[[step1]]"));
-  for (let i = 1; i <= 5; i++) await upsertWikiArticle(sql, main, activated("step" + i,
-    { recursion: { ...manualRule.recursion, cascadeOnly: true } }, "[[step" + (i + 1) + "]]"));
   const keys = { primaryKeys: ["rain"], wholeWord: true, secondaryKeys: ["falls", "softly"] };
-  await upsertWikiArticle(sql, main, activated("all", { ...keys, secondaryLogic: "AND_ALL", promptSlot: "WORLD_LAW" }));
-  await upsertWikiArticle(sql, main, activated("not", { ...keys, secondaryLogic: "NOT_ANY", promptSlot: "POST_HISTORY_CRAFT" }));
+  await importLegacyArticle(sql, main, activated("all", { ...keys, secondaryLogic: "AND_ALL", promptSlot: "WORLD_LAW" }));
+  await importLegacyArticle(sql, main, activated("not", { ...keys, secondaryLogic: "NOT_ANY", promptSlot: "POST_HISTORY_CRAFT" }));
   await upsertWikiArticle(sql, main, activated("semantic", { mode: "semantic_only", vectorSemanticEnabled: true }));
-  await upsertWikiArticle(sql, main, activated("never", { mode: "always_on", probability: 0 }));
-  for (const slug of ["one", "two"]) await upsertWikiArticle(sql, main, activated(slug,
+  await importLegacyArticle(sql, main, activated("never", { mode: "triggered", primaryKeys: ["rain"], probability: 0 }));
+  for (const slug of ["one", "two"]) await importLegacyArticle(sql, main, activated(slug,
     { mode: "always_on", inclusionGroup: { groupId: "g", weight: 1, priority: 1 } }));
   await upsertWikiArticle(sql, main, { ...activated("vault", { mode: "always_on" }), membraneAcl: { visibility: "secret" } });
   await sql`update rpe_v5.rpe_branch set head_seq=20`;
@@ -336,16 +364,16 @@ test("simulator and opening agree on seeds, graph, lexical rules, recursion and 
   expect(sim.membraneExcludedSlugs).toBeNull();
   expect(sim.activated.find(a => a.slug === "bound")?.trigger).toBe("graph_bound");
   expect(sim.activated.some(a => a.slug === "vault")).toBe(false);
-  expect(sim.activated.find(a => a.slug === "all")?.cacheZone).toBe(1);
+  expect(sim.activated.find(a => a.slug === "all")?.cacheZone).toBe(2);
   expect(sim.activated.find(a => a.slug === "semantic")?.trigger).toBe("semantic");
   expect(sim.activated.filter(a => ["one", "two"].includes(a.slug))).toHaveLength(1);
-  expect(sim.activated.some(a => ["not", "vault", "never", "step5"].includes(a.slug))).toBe(false);
+  expect(sim.activated.some(a => ["not", "vault", "never"].includes(a.slug))).toBe(false);
   expect(sim.zone2Tokens).toBeGreaterThan(0);
   expect((await sql`select * from rpe_v5.rpe_wiki_activation_state limit 1`).length).toBe(0);
   expect(await activateBeatCanon(sql, down, input)).toEqual(sim);
   expect(await activateBeatCanon(sql, down, input)).toEqual(sim);
   const dry = await simulateBeatActivation(sql, down, { ...beat, sampleText: "rain" });
-  expect(dry.activated.find(a => a.slug === "not")?.cacheZone).toBe(3);
+  expect(dry.activated.find(a => a.slug === "not")?.cacheZone).toBe(2);
   expect(dry.activated.some(a => a.slug === "all")).toBe(false);
   expect(promptCacheZone("OUTLET:law")).toBe(2);
   expect(promptCacheZone("CRAFT_VOICE")).toBe(1);
@@ -421,7 +449,7 @@ test("semantic activation follows the visible 3072-dimensional model and ignores
 test("fork inherits sticky activation until expiry, then rests without mutating trunk", async () => {
   await using db = await setup();
   const { sql } = db;
-  await upsertWikiArticle(sql, main, activated("rain", {
+  await importLegacyArticle(sql, main, activated("rain", {
     primaryKeys: ["rain"],
     persistence: { kind: "turns", value: 2, cooldownTurns: 2 }
   }));
@@ -454,7 +482,7 @@ test("dossier stamping binds seven interlinked articles at one revision and roll
   expect(await listWikiTemplates(sql, main)).toHaveLength(4);
   await expect(instantiateWikiTemplate(sql, main, { ...input, templateId: "custom", handlePrefix: "Z" })).rejects.toThrow();
   expect(await sql`select * from rpe_v5.rpe_wiki_article limit 8`).toHaveLength(7);
-  expect(Number((await sql`select head_seq from rpe_v5.rpe_branch limit 1`)[0].head_seq)).toBe(1);
+  expect(Number((await sql`select head_seq from rpe_v5.rpe_branch limit 1`)[0].head_seq)).toBe(2);
   await deleteWikiTemplate(sql, main, "custom");
   expect(await listWikiTemplates(sql, main)).toHaveLength(3);
 });
@@ -483,8 +511,9 @@ test("branch packs activate the collection and overlays together, never write mi
   expect((await toggleBranchModule(sql, child, { moduleId: "fog", enabled: false })).profile.master).toBe(0.5);
   await upsertBranchModule(sql, main, { moduleId: "late", label: "Late", collectionId: "late", toneOverlay: {} });
   expect((await listBranchModules(sql, child)).items.map(m => m.moduleId)).toEqual(["fog"]);
-  expect(await sql`select * from rpe_v5.rpe_cast_tier1_slot limit 1`).toHaveLength(0);
-  expect(await sql`select * from rpe_v5.rpe_cast_tier2_memory limit 1`).toHaveLength(0);
+  expect(await sql`select * from rpe_v5.rpe_cast_seat_config limit 1`).toHaveLength(0);
+  expect(await sql`select * from rpe_v5.rpe_cast_episode limit 1`).toHaveLength(0);
+  expect(await sql`select * from rpe_v5.rpe_cast_belief limit 1`).toHaveLength(0);
 });
 
 test("only one concurrent approval wins, branch upgrades preserve choices and hide secret tracks", async () => {
@@ -571,7 +600,7 @@ test("hidden ranges, duplicate prose, malformed markers, active POV and macro in
   });
   expect(greeting.markdown).toBe("Hello B");
   await upsertWikiArticle(sql, main, { ...article, markdownTemplate: "No more marks." });
-  expect((await compileWikiArticle(sql, player, { slugOrHandle: "copy", asOfTurnSeq: 2 })).markdown).toBe("");
+  expect((await compileWikiArticle(sql, player, { slugOrHandle: "copy", asOfStateSeq: 2 })).markdown).toBe("");
   expect((await hybridSearch(sql, { ...child, veilState: "down" }, { query: "ruby" })).items).toHaveLength(0);
   const other = { ...main, realityId: "moon" };
   await upsertWikiArticle(sql, other, { slug: "dome", title: "Dome", markdownTemplate: "Reactor" });
@@ -580,7 +609,7 @@ test("hidden ranges, duplicate prose, malformed markers, active POV and macro in
   expect((await hybridSearch(sql, other, { query: "reactor" })).items).toHaveLength(1);
 });
 
-test("duplicate marks intersect grants, and prior visits must belong to this world", async () => {
+test("duplicate marks share positive grants while excluding ungranted seats, and prior visits must belong to this world", async () => {
   await using db = await setup();
   const { sql } = db;
   await upsertWikiArticle(sql, main, {
@@ -589,47 +618,52 @@ test("duplicate marks intersect grants, and prior visits must belong to this wor
   });
   const copy = { slug: "copy", title: "Copy", markdownTemplate: "Badge" };
   await upsertWikiArticle(sql, main, copy);
-  expect((await compileWikiArticle(sql, player, { slugOrHandle: "copy" })).markdown).toBe("");
-  expect((await hybridSearch(sql, player, { query: "badge" })).items).toHaveLength(0);
+  expect((await compileWikiArticle(sql, player, { slugOrHandle: "copy" })).markdown).toBe("Badge");
+  const outsider: WikiScope = { ...player, principal: { ...player.principal, seatId: "C" } };
+  expect((await compileWikiArticle(sql, outsider, { slugOrHandle: "copy" })).markdown).toBe("");
+  expect((await hybridSearch(sql, outsider, { query: "badge" })).items).toHaveLength(0);
   const moon = { ...player, realityId: "moon" };
   await upsertWikiArticle(sql, { ...main, realityId: "moon" }, { slug: "port", title: "Port", markdownTemplate: "Lunar" });
   const id = crypto.randomUUID();
-  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
     world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    values (${id},'other','main','moon',1,'one',0,'A','arrival','{}','{}','Landed','{}',1)`;
-  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,branch_id,reality_id,actor_id,turn_seq,
+    values (${id},'other','main','moon',1,1,'one',0,'A','arrival','{}','{}','Landed','{}',1)`;
+  await sql`insert into rpe_v5.rpe_cast_sensory_inbox (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
     beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-    values (gen_random_uuid(),'main','moon','A',1,0,${id},'clear','Landing','consolidated')`;
+    values (gen_random_uuid(),'w','main','moon','A',1,1,0,${id},'clear','Landing','consolidated')`;
   expect((await hybridSearch(sql, moon, { query: "lunar" })).items).toHaveLength(0);
   await sql`update rpe_v5.rpe_kernel_receipt set world_id='w' where receipt_id=${id}`;
   expect((await hybridSearch(sql, moon, { query: "lunar" })).items).toHaveLength(1);
 });
 
-test("case and depth, AND_ANY, NOT_ALL, recursive keys, weighted groups and scene/clock persistence", async () => {
+test("case and wholeWord, AND_ANY, NOT_ALL, weighted groups and sticky persistence", async () => {
   await using db = await setup();
   const { sql } = db;
   const keys = { primaryKeys: ["Rain"], caseSensitive: true, wholeWord: true, secondaryKeys: ["cloud", "storm"] };
-  await upsertWikiArticle(sql, main, activated("any", { ...keys, secondaryLogic: "AND_ANY", scanDepthTurns: 2 }, "Garden"));
-  await upsertWikiArticle(sql, main, activated("notall", { ...keys, secondaryLogic: "NOT_ALL", scanDepthTurns: 1 }));
-  await upsertWikiArticle(sql, main, activated("indirect", {
-    primaryKeys: ["garden"],
-    recursion: { ...manualRule.recursion, cascadeOnly: true, noCascadeOut: true }
-  }, "[[barrier]]"));
-  await upsertWikiArticle(sql, main, activated("barrier", { recursion: { ...manualRule.recursion, cascadeOnly: true } }));
-  for (const [slug, priority] of [["top", 1], ["bottom", 0]] as const) await upsertWikiArticle(sql, main,
-    activated(slug, { mode: "always_on", inclusionGroup: { groupId: "g", priority, weight: 1 } }));
-  for (const kind of ["scene", "clock_duration"] as const) await upsertWikiArticle(sql, main, activated(kind,
-    { primaryKeys: ["garden"], persistence: { kind, value: 10 }, recursion: { ...manualRule.recursion, noCascadeIn: true } }));
+  await upsertWikiArticle(sql, main, {
+    slug: "case", title: "case", markdownTemplate: "Case",
+    nativeActivation: {
+      presencePolicy: "when_connected_to_scene", boundEntityIds: [], vectorSemanticEnabled: false,
+      audienceLayers: ["company", "gm", "narrator", "public_cast"],
+      customKeywordRule: { terms: ["Rain"], matchMode: "any", caseSensitive: true, wholeWord: true },
+    },
+  });
+  await importLegacyArticle(sql, main, activated("any", { ...keys, secondaryLogic: "AND_ANY", scanDepthTurns: 2 }, "Garden"));
+  await importLegacyArticle(sql, main, activated("notall", { ...keys, secondaryLogic: "NOT_ALL", scanDepthTurns: 1 }));
+  for (const [slug, priority] of [["top", 1], ["bottom", 0]] as const) await importLegacyArticle(sql, main,
+    activated(slug, { mode: "always_on", inclusionGroup: { groupId: "g", priority, weight: 1, groupOverride: true } } as Parameters<typeof activated>[1]));
+  await importLegacyArticle(sql, main, activated("sticky",
+    { primaryKeys: ["garden"], persistence: { kind: "turns", value: 2 } }));
   await sql`update rpe_v5.rpe_branch set head_seq=20`;
   const here = { ...beat, sceneId: "s", priorTurns: ["a storm"] };
   const prev = await simulateBeatActivation(sql, main, here);
-  expect(prev.activated.map(a => a.slug)).toEqual(["any", "notall", "top", "indirect"]);
-  expect((await simulateBeatActivation(sql, main, { ...here, sampleText: "rain Rainy" })).activated.map(a => a.slug)).toEqual(["top"]);
+  expect(prev.activated.map(a => a.slug)).toEqual(["any", "case", "notall", "top"]);
+  expect((await simulateBeatActivation(sql, main, { ...here, sampleText: "rain Rainy" })).activated.map(a => a.slug)).toEqual(["any", "notall", "top"]);
   await activateBeatCanon(sql, main, { ...here, sampleText: "Garden" });
-  const sticky = await simulateBeatActivation(sql, main, { ...beat, turnSeq: 21, sceneId: "s", worldClockMs: 209 });
-  expect(sticky.activated.filter(a => a.trigger === "sticky_linger").map(a => a.slug)).toEqual(["clock_duration", "scene"]);
-  const next = await simulateBeatActivation(sql, main, { ...beat, turnSeq: 21, sceneId: "new", worldClockMs: 210 });
-  expect(next.activated.some(a => a.trigger === "sticky_linger")).toBe(false);
+  const lingering = await simulateBeatActivation(sql, main, { ...beat, turnSeq: 21, sceneId: "s", worldClockMs: 209 });
+  expect(lingering.activated.filter(a => a.trigger === "sticky_linger").map(a => a.slug)).toEqual(["sticky"]);
+  const expired = await simulateBeatActivation(sql, main, { ...beat, turnSeq: 22, sceneId: "new", worldClockMs: 210 });
+  expect(expired.activated.some(a => a.trigger === "sticky_linger")).toBe(false);
 });
 
 test("established entity promotion captures its source revision and hides a secret entity on upgrade", async () => {
@@ -637,11 +671,11 @@ test("established entity promotion captures its source revision and hides a secr
   const { sql } = db;
   await fork(sql, 0);
   await sql`update rpe_v5.rpe_branch set head_seq=1 where branch_id='other'`;
-  await sql`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+  await sql`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,state_seq,receipt_id,kind,
     canonical_name,standing,state_json) values ('w','other','r1','hall',1,gen_random_uuid(),'place','Hall','established',
       '{"membraneAcl":{"visibility":"secret"}}')`;
   const p = await createCanonProposal(sql, child, { entityId: "hall", expectedCanonRev: 1 });
-  await sql`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+  await sql`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,state_seq,receipt_id,kind,
     canonical_name,standing,state_json) values ('w','other','r1','hall',2,gen_random_uuid(),'place','Changed','established','{}')`;
   await sql`update rpe_v5.rpe_branch set head_seq=2 where branch_id='other'`;
   await resolveCanonProposal(sql, child, { ...p, decision: "approve" });

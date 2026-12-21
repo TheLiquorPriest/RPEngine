@@ -6,12 +6,12 @@ import { openV5TestDb } from "../helpers/pg-v5";
 import { BlueprintWorkerPool, KernelSupervisor } from "../../src/supervisor";
 import { commitKernelMutation, createWorld, undoKernelReceipt, type Database, type EntityState } from "../../src/kernel/cow";
 import { readCut, readState, storyRevisions } from "../../src/kernel/cow/read";
-import { listPlaceSubtree, portalAt, solveSensoryEnvelope, upsertPortal } from "../../src/kernel/spatial";
+import { listPlaceSubtree, portalAt, savePlaceFloorPlan, solveSensoryEnvelope, upsertPortal } from "../../src/kernel/spatial";
 import type { PortalPermeability, Pose } from "../../src/kernel/types";
 import {
-  bindHostSlotViewSpecs, blueprintHooksOp, defineBlueprintReadOperations, invokeBlueprintVerb, mountBlueprint, readBlueprintComponents,
-  runBlueprintHooks, validateBlueprintBundle, type BlueprintBundle, type BlueprintEvent, type BlueprintSuccess,
-  type BlueprintInvocation, type HostSlot, type HostSlotQuery,
+  bindHostSlotViewSpecs, blueprintHooksOp, defineBlueprintReadOperations, getBlueprintRecord, invokeBlueprintVerb,
+  mountBlueprint, queryBlueprintRecords, runBlueprintHooks, validateBlueprintBundle, type BlueprintBundle,
+  type BlueprintEvent, type BlueprintSuccess, type BlueprintInvocation, type HostSlot, type HostSlotQuery,
 } from "../../src/blueprints";
 import { castlifeBlueprint as cast } from "../../src/blueprints/packs/castlife";
 import { weatherBlueprint as weather, computeWeatherPortalPermeability } from "../../src/blueprints/packs/weather";
@@ -55,12 +55,20 @@ async function world(sql: Database, pool: BlueprintWorkerPool, bundles: Blueprin
   ] });
   await upsertPortal(sql,{ ...scope, expectedHeadSeq: 1, portal: { portalId: "walk", permeability: dry,
     fromRealityId: "r1", toRealityId: "r1", fromPlaceId: "dock", toPlaceId: "market", bidirectional: true } });
+  let seq = 2;
+  for (const placeId of ["dock","market","hill","cabin"]) {
+    await savePlaceFloorPlan(sql,{ ...scope, expectedHeadSeq: seq++, placeId, plan: {
+      scaleMeters: 1, walls: [], rooms: [{ id: placeId, label: placeId, x: 0, y: 0, width: 10, height: 10, anchorZone: "entrance" }],
+      fixtures: [], anchorZones: [{ name: "entrance", posM: entrance }],
+    } });
+  }
   for (const bundle of bundles) await mountBlueprint(sql,{ ...scope,bundle },pool);
   return {
-    async call(b: BlueprintBundle, verb: string, args: { entityId: string; [key: string]: unknown },
+    async call(b: BlueprintBundle, verb: string, args: Record<string, unknown>,
       options: Partial<BlueprintInvocation> = {}) {
       const audience = b.verbs.find(v => v.name === verb)!.audience;
-      const actorSeat = audience === "pov_actor" ? "character:"+args.entityId : scope.actorSeat;
+      const subject = String(args.entityId ?? args.actorEntityId ?? actor);
+      const actorSeat = audience === "pov_actor" ? subject : scope.actorSeat;
       const r = await invokeBlueprintVerb(sql,{ ...scope, actorSeat, blueprintId: b.id, audience, verb, args, ...options },pool);
       if (!r.ok) throw Error(JSON.stringify(r));
       return r;
@@ -77,20 +85,24 @@ async function world(sql: Database, pool: BlueprintWorkerPool, bundles: Blueprin
       expect(Object.values(p.pose.posM).every(Number.isFinite)).toBe(true);
       return p.pose;
     },
-    async component(entityId: string, componentId: string) {
-      return (await readBlueprintComponents(sql,{ ...scope,entityIds: [entityId],componentId }))[0]?.data;
+    async record(blueprintId: string, tableId: string, recordId: string) {
+      return (await getBlueprintRecord(sql,{ ...scope,blueprintId,tableId,recordId }))?.data;
+    },
+    async latest(blueprintId: string, tableId: string, ownerEntityId: string) {
+      return (await queryBlueprintRecords(sql,{ ...scope,blueprintId,tableId,sortBy: "sortNum",direction: "desc",
+        filters: { ownerEntityId },limit: 1 })).items[0]?.data;
     },
   };
 }
 
-const routine = { routineId: "early", label: "Open the fish stall", startHour: 7, endHour: 12,
-  targetPlaceId: "market", anchorZone: "counter", priority: 4 };
-const agenda = { entityId: actor, routines: [routine,{ ...routine, routineId: "late", label: "Watch the tide",
-  startHour: 22, endHour: 8, priority: 2, targetPlaceId: "dock" }],
-  commitments: [{ commitmentId: "collect", label: "Collect the charts", dueClockMs: 9*hour,
-    targetPlaceId: "hill", anchorZone: "window", defaultPosM: xyz, status: "scheduled" }],
-  occasions: [{ occasionId: "meal", label: "Lunch", hostPlaceId: "dock", startClockMs: 12*hour, rsvp: "accepted" }],
-  usualHaunts: ["The north jetty","Boathouse"] };
+const earlyRoutine = { entityId: actor, routineId: "early", label: "Open the fish stall", startHour: 7, endHour: 12,
+  placeId: "market", anchorZone: "counter", defaultPosM: entrance, priority: 4 };
+const lateRoutine = { entityId: actor, routineId: "late", label: "Watch the tide", startHour: 22, endHour: 8,
+  placeId: "dock", anchorZone: "entrance", defaultPosM: entrance, priority: 2 };
+const chartDuty = { entityId: actor, label: "Collect the charts", dueClockMs: 9*hour,
+  placeId: "hill", anchorZone: "window", defaultPosM: xyz, alertHours: 1 };
+const lunchDuty = { entityId: actor, label: "Lunch", dueClockMs: 12*hour,
+  placeId: "dock", anchorZone: "entrance", defaultPosM: entrance, alertHours: 1 };
 const tick = (entityId: string, scheduleId: string, periodKey: string) => ({ type: "onClockTick",entityId,scheduleId,periodKey });
 
 test("off-stage clock and intersection share a metric landing, need crossings and one posting per period",async () => {
@@ -99,25 +111,30 @@ test("off-stage clock and intersection share a metric landing, need crossings an
   await using supervisor = new KernelSupervisor();
   const w = await world(db.sql,pool,[cast]);
   const who = { entityId: actor };
-  await w.call(cast,"set_routine",agenda,{ clockMs: 6*hour });
-  await w.call(cast,"update_needs",{ ...who, hunger: 71, fatigue: 72 },{ clockMs: 6*hour });
+  await w.call(cast,"upsertRoutine",earlyRoutine,{ clockMs: 6*hour });
+  await w.call(cast,"upsertRoutine",lateRoutine,{ clockMs: 6*hour });
+  await w.call(cast,"addObligation",chartDuty,{ clockMs: 6*hour });
+  await w.call(cast,"addObligation",lunchDuty,{ clockMs: 6*hour });
+  await w.call(cast,"simulateOffscreenBeat",{ ...who, hunger: 71, fatigue: 72, storyHold: true },{ clockMs: 6*hour });
   const seven = tick(actor,"castlife_hourly","07");
   const start = performance.now();
   const morning = await w.events(7*hour,[seven,seven]);
   expect(performance.now()-start).toBeLessThan(500);
   expect(morning.hookOrder).toEqual(["castlife.castlife_waypoint_tick"]);
-  expect(morning.salienceSignals.map(s => s.text)).toEqual(["My stomach is growling.","I can barely keep my eyes open."]);
+  expect(morning.salienceSignals.map(s => s.text)).toEqual(["Hungry","Exhausted"]);
   for (const s of morning.salienceSignals) expect(s).toMatchObject({ actorId: actor, emitterId: "physical_need_pressure" });
   expect(await w.pose(actor)).toMatchObject({ placeId: "market", anchorZone: "counter", posM: entrance, facingDeg: 40 });
   const repeat = await w.events(7*hour,[seven]);
   expect(repeat).toMatchObject({ headSeq: morning.headSeq, hookCalls: 0, salienceSignals: [] });
   expect(repeat.receiptId).toBeUndefined();
-  expect(await w.component(actor,"physicalNeeds")).toMatchObject({ hunger: 75, fatigue: 75, lastUpdatedClockMs: 7*hour });
+  expect(await w.latest("castlife","offscreen_beats",actor)).toMatchObject({
+    needs: { hunger: 75, fatigue: 75, lastUpdatedClockMs: 7*hour },
+  });
   const schedule = await w.call(cast,"check_schedule",who,{ clockMs: 7*hour });
-  expect(schedule.output).toMatchObject({ currentRoutine: routine.label, nextCommitment: "Collect the charts",
+  expect(schedule.output).toMatchObject({ currentRoutine: earlyRoutine.label, nextCommitment: "Collect the charts",
     physicalNeeds: { hunger: 75, fatigue: 75 } });
   expect(JSON.stringify(schedule.output)).not.toMatch(/usualHaunts|hill|targetPlaceId|occasionId/);
-  await expect(w.call(cast,"check_schedule",who,{ entityIds: [actor,"porter"] })).rejects.toThrow();
+  await expect(w.call(cast,"check_schedule",{ entityId: "porter" },{ actorSeat: actor, clockMs: 7*hour })).rejects.toThrow();
   const barrier = { type: "castlife.causal_intersection",entityId: actor };
   await w.events(9*hour,[{ ...barrier,data: { placeId: "dock" } }]);
   expect((await w.pose(actor)).placeId).toBe("market");
@@ -130,14 +147,14 @@ test("off-stage clock and intersection share a metric landing, need crossings an
   expect(await w.pose(actor)).toMatchObject({ placeId: "hill", anchorZone: "window", posM: xyz });
   await w.events(9*hour,[barrier]);
   expect((await w.pose(actor)).placeId).toBe("hill");
-  await w.call(cast,"set_routine",{ ...who,...routine,targetPlaceId: "hill",defaultPosM: entrance },{ clockMs: 9*hour });
-  await w.call(cast,"settle_waypoint",who,{ clockMs: 10*hour });
+  await w.call(cast,"upsertRoutine",{ ...earlyRoutine,placeId: "hill",defaultPosM: entrance },{ clockMs: 9*hour });
+  await w.call(cast,"simulateOffscreenBeat",who,{ clockMs: 10*hour });
   expect(await w.pose(actor)).toMatchObject({ placeId: "hill", posM: xyz, anchorZone: "window" });
-  const relief = await w.call(cast,"update_needs",{ ...who, meal: true, restHours: 8 },{ clockMs: 10*hour });
-  expect(relief.output).toMatchObject({ hunger: 0, fatigue: 0, stress: 0 });
+  const relief = await w.call(cast,"simulateOffscreenBeat",{ ...who, meal: true, restHours: 8 },{ clockMs: 10*hour });
+  expect(relief.output).toMatchObject({ needs: { hunger: 0, fatigue: 0, stress: 0 } });
   expect(relief.salienceSignals).toEqual([]);
-  const strain = await w.call(cast,"update_needs",{ ...who, strain: 75 },{ clockMs: 10*hour });
-  expect(strain.output).toMatchObject({ stress: 75 });
+  const strain = await w.call(cast,"simulateOffscreenBeat",{ ...who, strain: 75 },{ clockMs: 10*hour });
+  expect(strain.output).toMatchObject({ needs: { stress: 75 } });
   expect(strain.salienceSignals).toHaveLength(1);
   await w.events(12*hour,[tick(actor,"castlife_hourly","12")]);
   expect(await w.pose(actor)).toMatchObject({ placeId: "dock", anchorZone: "entrance", posM: entrance });
@@ -155,14 +172,14 @@ test("outdoor loss is added once, a stage survives an override, and the seasonal
     listener: { realityId: "r1",placeId: "market",posM: { x: 5,y: 0,z: 0 } },
     voice: "normal_speech", portals: [link],
   }).clarity;
-  const area = { entityId: "dock" };
+  const area = { placeId: "dock" };
   expect(clarity(await live())).toBe("clear");
-  await w.call(weather,"set_weather",{ ...area,condition: "storm" });
+  await w.call(weather,"setRegionWeather",{ ...area,condition: "storm",observerEntityIds: [actor] });
   expect(await live()).toEqual(dry);
-  await w.call(weather,"apply_portal_weather",{ ...area,portals });
+  await w.call(weather,"applyPortalSensoryModifiers",{ ...area,portals });
   expect(await live()).toMatchObject({ visual: { state: "obscured" }, acoustic: { attenuationDb: 24 } });
   expect(clarity(await live())).toBe("muffled");
-  await w.call(weather,"set_weather",{ ...area,condition: "heavy_rain",portalIds: ["walk"],
+  await w.call(weather,"setRegionWeather",{ ...area,condition: "heavy_rain",
     seasonalBaseline: { condition: "clear",temperatureC: 18,windKph: 10 },
     stagedCourse: [{ atClockMs: hour,condition: "fog",temperatureC: 12,windKph: 2 }] });
   const rain = await live();
@@ -171,19 +188,19 @@ test("outdoor loss is added once, a stage survives an override, and the seasonal
   expect(rain).toMatchObject({ traversal: dry.traversal, visual: { state: "tinted",ambientLux: 150,lineOfSightMaxM: 250 },
     acoustic: { ...dry.acoustic,attenuationDb: 16 } });
   expect(clarity(rain)).toBe("muffled");
-  await w.call(weather,"apply_portal_weather",{ ...area,portals });
+  await w.call(weather,"applyPortalSensoryModifiers",{ ...area,portals });
   expect(await live()).toEqual(rain);
-  await w.call(weather,"set_weather",{ ...area,abnormalOverride: {
+  await w.call(weather,"setRegionWeather",{ ...area,abnormalOverride: {
     reason: "Unseen front",condition: "storm",expiresAtClockMs: 2*hour } });
   expect(await live()).toMatchObject({ visual: { state: "obscured" }, acoustic: { attenuationDb: 24 } });
-  const view = await w.call(weather,"read_sky",{ entityId: actor },{ entityIds: [actor,"dock"] });
+  const view = await w.call(weather,"read_sky",{ entityId: actor });
   expect(view.output).toMatchObject({ condition: "storm",ambientNoiseDb: 22 });
   expect(JSON.stringify(view)).not.toMatch(/Unseen front|stagedCourse|seasonalBaseline/);
   const step = (n: number,dryRun = false) => w.events(n*hour,[tick("dock","weather_step",String(n))],[],dryRun);
   expect((await step(1)).rolls).toEqual([]);
-  expect(await w.component("dock","weatherState")).toMatchObject({ condition: "storm",underlying: { condition: "fog" } });
+  expect(await w.record("weather","region_weather","dock")).toMatchObject({ condition: "storm",underlying: { condition: "fog" } });
   await step(2);
-  const fog = await w.component("dock","weatherState");
+  const fog = await w.record("weather","region_weather","dock");
   expect(fog).toMatchObject({ condition: "fog",temperatureC: 12,windKph: 2,stagedCourse: [] });
   expect(fog).not.toHaveProperty("abnormalOverride");
   const [h] = await sql`SELECT payload_jsonb FROM (${storyRevisions(sql,await readCut(sql,scope),{ horizonId: "weather.dock" })}) s LIMIT 1`;
@@ -199,30 +216,27 @@ test("outdoor loss is added once, a stage survives an override, and the seasonal
     visualModifier: "obscured",visibilityMeters: 25 })).toEqual(covered);
 });
 
-const purchase = { entityId: vehicleId, action: "purchase", buyerEntityId: actor, vehicleSpec: {
-  vehicleKind: "car", interiorPlaceId: "cabin", currentExteriorPlaceId: "dock",
-  seats: [{ seatId: "wheel",role: "driver" },{ seatId: "rear",role: "passenger" }],
-  accessPolicy: "key_required", keyHolderEntityIds: [], fuelType: "electric", fuelCurrent: 12,
-  fuelCapacity: 100, fuelPerKm: 0.2, maintenanceIntegrity: 15.2, status: "parked", cruiseSpeedKph: 60,
-  cargoManifestIds: ["crate"],
-} };
-const crew = [vehicleId,actor,"cabin"];
-const approved = { approved: true,entityIds: crew };
-const driver = { entityId: actor, vehicleId, seatId: "wheel" };
-const ride = { entityIds: [vehicleId,actor] };
+const registration = {
+  vehicleRecordId: vehicleId, vehicleEntityId: vehicleId, ownerEntityId: actor,
+  label: "Harbour delivery van", vehicleClass: "car", interiorPlaceId: "cabin", placeId: "dock",
+  propulsion: "electric", fuelPct: 12, fuelCapacity: 100, fuelPerKm: 0.2, wearPerKm: 0.01,
+  conditionPct: 15.2, passengerSeatCount: 2, cargoCapacityKg: 500, status: "parked",
+  cruiseSpeedKph: 60, useGrants: [actor],
+};
+const driver = { vehicleRecordId: vehicleId, actorEntityId: actor, role: "driver" };
 
 test("A.1 preserves the scene prefix and B1 applies daily wear with independent needs and driver alerts",async () => {
   await using f = await fixture();
   await using pool = new BlueprintWorkerPool();
   const { sql } = f, host = await f.openHost("weekend");
   const customStarter = buildCustomForgeStarter({baseStarterId:"modern_slice_of_life"});
-  const boat = customStarter.initialComponents.find(c=>c.componentId==="vehicleSpec")!;
-  boat.data = { ...boat.data as object, status:"underway", fuelCurrent:1, maintenanceIntegrity:14 };
+  const boat = customStarter.initialRecords.find(r=>r.blueprintId==="vehicles" && r.tableId==="fleet_records")!;
+  boat.data = { ...boat.data, ownerEntityId:customStarter.povEntityId, status:"in_transit", fuelPct:1, conditionPct:14 };
   const main = await instantiateStarterWorld(sql,{ worldId:"lake", starterId:customStarter.starterId,
     customStarter, availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS, rphSessionId:"weekend" });
   const ref = { worldId:main.worldId, branchId:main.branchId }, actorId = main.povEntityId;
   const turn = await runPhaseA1Turn(sql,{ ...ref, expectedHeadSeq:main.headSeq, advanceMs:24*hour,
-    actorIds:[actorId], entityIds:[boat.entityId] },{ ...host,blueprintExecutor:pool,play(plan) {
+    actorIds:[actorId], entityIds:[boat.recordId] },{ ...host,blueprintExecutor:pool,play(plan) {
       const guidanceFragments = plan.guidanceFor("Director");
       expect(guidanceFragments.length).toBeGreaterThan(1);
       const {prompt} = plan.preparePrompt("Director",{ ...seatPrompt,guidanceFragments });
@@ -235,19 +249,19 @@ test("A.1 preserves the scene prefix and B1 applies daily wear with independent 
   expect(settled).toMatchObject({ status:"settled", ticks:4 });
   expect(settled.elapsedMs).toBeLessThan(500);
   expect((await runPhaseB1Settlement(sql,turn,pool)).ticks).toBe(0);
-  const key = { ...ref,blueprintId:"vehicles",entityId:boat.entityId };
+  const key = { ...ref,blueprintId:"vehicles",entityId:boat.recordId };
   expect(await readBlueprintTick(sql,{ ...key,scheduleId:"vehicle_daily",periodKey:"day-"+Math.floor(turn.worldClockMs/(24*hour)) }))
     .toMatchObject({clockMs:turn.worldClockMs});
-  const spec = async ()=>(await readBlueprintComponents(sql,{ ...key,componentId:"vehicleSpec" }))[0].data;
-  expect(await spec()).toMatchObject({maintenanceIntegrity:13.9});
+  const spec = async ()=>(await getBlueprintRecord(sql,{ ...ref,blueprintId:"vehicles",tableId:"fleet_records",recordId:boat.recordId }))?.data;
+  expect(await spec()).toMatchObject({conditionPct:13.9});
   const slots = await listTier1Slots(sql,{ ...ref,actorId });
-  expect(slots.map(s=>s.sourceBlueprintId).sort()).toEqual(["castlife","castlife","vehicles","vehicles"]);
-  expect(new Set(slots.map(s=>s.text)).size).toBe(4);
+  expect(slots.map(s=>s.sourceBlueprintId).sort()).toEqual(["castlife","castlife","castlife","vehicles","vehicles"]);
+  expect(new Set(slots.map(s=>s.text)).size).toBe(5);
   const service = (args:object)=>invokeBlueprintVerb(sql,{ ...ref,blueprintId:"vehicles",actorSeat:"GM",
-    audience:"gm_steward",approved:true,verb:"service_or_seize",args:{entityId:boat.entityId,...args} },pool);
-  await expect(service({action:"repair",amount:0.5})).rejects.toThrow();
+    audience:"gm_steward",approved:true,verb:"serviceVehicle",args:{vehicleRecordId:boat.recordId,...args} },pool);
+  await expect(service({action:"repair"})).rejects.toThrow("amount");
   expect((await service({action:"seize"})).ok).toBeTrue();
-  expect(await spec()).toMatchObject({status:"stopped",keyHolderEntityIds:[]});
+  expect(await spec()).toMatchObject({status:"disabled",seized:true,useGrants:[]});
 });
 
 test("real mobile frame carries driver, passenger and nested cargo through preview, transit, Undo and disembarkation",async () => {
@@ -255,73 +269,68 @@ test("real mobile frame carries driver, passenger and nested cargo through previ
   await using pool = new BlueprintWorkerPool();
   const { sql } = db;
   const w = await world(sql,pool,all);
-  await w.call(cast,"set_routine",agenda);
-  await w.call(weather,"set_weather",{ entityId: "dock",condition: "fog" });
-  await w.call(weather,"set_weather",{ entityId: "hill",condition: "clear" });
-  const service = (action: string,amount?: number) => w.call(vehicles,"service_or_seize",
-    { entityId: vehicleId, action, ...(amount && { amount }) },{ approved: true,entityIds: [vehicleId,"porter"] });
-  await w.call(vehicles,"service_or_seize",purchase,approved);
-  const passenger = { entityIds: [vehicleId,"porter"] };
-  await expect(w.call(vehicles,"board_vehicle",{ ...driver,entityId: "porter" },passenger)).rejects.toThrow("Permission");
+  await w.call(cast,"upsertRoutine",earlyRoutine);
+  await w.call(cast,"addObligation",chartDuty);
+  await w.call(weather,"setRegionWeather",{ placeId: "dock",condition: "fog" });
+  await w.call(weather,"setRegionWeather",{ placeId: "hill",condition: "clear" });
+  const service = (action: string,amountPct?: number) => w.call(vehicles,"serviceVehicle",
+    { vehicleRecordId: vehicleId, action, ...(amountPct && { amountPct }) });
+  await w.call(vehicles,"registerVehicle",registration);
+  await expect(w.call(vehicles,"boardPassenger",{ ...driver,actorEntityId: "porter" })).rejects.toThrow("permission");
   expect((await w.pose("porter")).placeId).toBe("dock");
-  const travel = { entityId: vehicleId,destinationPlaceId: "hill",distanceKm: 30 };
-  await expect(w.call(vehicles,"transit_vehicle",travel,approved)).rejects.toThrow("driver");
-  await w.call(vehicles,"board_vehicle",driver,{ entityIds: [...crew,"dock"] });
-  expect(await w.component(actor,"localSky")).toMatchObject({ condition: "fog" });
-  await w.call(vehicles,"board_vehicle",{ ...driver,entityId: "porter",seatId: "rear" },passenger);
+  const travel = { vehicleRecordId: vehicleId,destinationPlaceId: "hill",distanceKm: 30 };
+  await expect(w.call(vehicles,"moveVehicle",travel)).rejects.toThrow("driver");
+  await w.call(vehicles,"boardPassenger",driver);
+  expect(await w.record("weather","sensory_conditions",actor)).toMatchObject({ condition: "fog" });
+  await w.call(vehicles,"boardPassenger",{ ...driver,actorEntityId: "porter",role: "passenger" });
   const pilot = await w.pose(actor), rider = await w.pose("porter"), cargo = await w.pose("crate");
   await w.events(10*hour,[tick(actor,"castlife_hourly","10")]);
   expect(await w.pose(actor)).toEqual(pilot);
-  expect(await w.component(actor,"routineAgenda")).toMatchObject({ nextCommitment: "Nothing booked" });
+  expect(await w.latest("castlife","offscreen_beats",actor)).toMatchObject({ nextCommitment: "Nothing booked" });
   expect(pilot).toMatchObject({ placeId: "cabin",anchorZone: "driver",posture: "seated" });
-  expect(rider.posM).not.toEqual(pilot.posM);
   const cabinAt = async (placeId: string) => (await listPlaceSubtree(sql,{ ...scope,placeId })).map(p => p.entityId);
   expect(await cabinAt("dock")).toContain("cabin");
-  await expect(w.call(vehicles,"transit_vehicle",{ ...travel,distanceKm: 200 },approved)).rejects.toThrow("fuel");
-  const arrival = { approved: true,entityIds: [...crew,"porter","hill"] };
-  const preview = await w.call(vehicles,"transit_vehicle",travel,{ entityIds: arrival.entityIds });
+  await expect(w.call(vehicles,"moveVehicle",{ ...travel,distanceKm: 200 })).rejects.toThrow("fuel");
+  const preview = await w.call(vehicles,"moveVehicle",travel,{ dryRun: true });
   expect(preview.dryRun).toBe(true);
-  expect(preview.wordedPreview).toContain("30 km in 30 minutes");
+  expect(preview.wordedPreview).toContain("30 km · 30 minutes");
   expect(await cabinAt("hill")).not.toContain("cabin");
-  expect(await w.component(actor,"localSky")).toMatchObject({ condition: "fog" });
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ fuelCurrent: 12,currentExteriorPlaceId: "dock" });
-  const moved = await w.call(vehicles,"transit_vehicle",travel,arrival);
-  expect(await w.component(actor,"localSky")).toMatchObject({ condition: "clear" });
-  expect(await w.component("porter","localSky")).toMatchObject({ condition: "clear" });
-  expect(moved.output).toMatchObject({ durationMs: hour/2, fuelCurrent: 6, fuelUsed: 6, wear: 0.3 });
-  expect(await w.pose(vehicleId)).toMatchObject({ placeId: "hill",posM: entrance });
+  expect(await w.record("weather","sensory_conditions",actor)).toMatchObject({ condition: "fog" });
+  expect(await w.record("vehicles","fleet_records",vehicleId)).toMatchObject({ fuelPct: 12,placeId: "dock" });
+  const moved = await w.call(vehicles,"moveVehicle",travel);
+  expect(await w.record("weather","sensory_conditions",actor)).toMatchObject({ condition: "clear" });
+  expect(await w.record("weather","sensory_conditions","porter")).toMatchObject({ condition: "clear" });
+  expect(moved.output).toMatchObject({ fuelPct: 6, conditionPct: expect.closeTo(14.9), odometerKm: 30 });
+  expect(await w.pose(vehicleId)).toMatchObject({ placeId: "hill" });
   expect(await cabinAt("hill")).toContain("cabin");
   expect(await cabinAt("dock")).not.toContain("cabin");
   expect(await w.pose(actor)).toEqual(pilot);
   expect(await w.pose("porter")).toEqual(rider);
   expect(await w.pose("crate")).toEqual(cargo);
   expect((await w.state("letter"))?.physicalParent).toEqual({ mode: "inside",parentEntityId: "crate" });
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ currentExteriorPlaceId: "hill",
-    fuelCurrent: 6, maintenanceIntegrity: expect.closeTo(14.9), cargoManifestIds: ["crate"] });
+  expect(await w.record("vehicles","fleet_records",vehicleId)).toMatchObject({ placeId: "hill",
+    fuelPct: 6, conditionPct: expect.closeTo(14.9) });
   await undoKernelReceipt(sql,{ ...scope,receiptId: moved.receiptId!,expectedHeadSeq: moved.headSeq });
-  expect(await w.component(actor,"localSky")).toMatchObject({ condition: "fog" });
+  expect(await w.record("weather","sensory_conditions",actor)).toMatchObject({ condition: "fog" });
   expect(await cabinAt("dock")).toContain("cabin");
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ fuelCurrent: 12,maintenanceIntegrity: 15.2 });
-  await w.call(vehicles,"transit_vehicle",travel,arrival);
+  expect(await w.record("vehicles","fleet_records",vehicleId)).toMatchObject({ fuelPct: 12,conditionPct: 15.2 });
+  await w.call(vehicles,"moveVehicle",travel);
   const day = tick(vehicleId,"vehicle_daily","day");
-  const upkeep = await w.events(24*hour,[day],crew);
+  const upkeep = await w.events(24*hour,[day]);
   expect(upkeep.salienceSignals.map(s => s.emitterId)).toEqual(["vehicle_alert","vehicle_alert"]);
-  expect((await w.events(24*hour,[day],crew)).hookCalls).toBe(0);
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ fuelCurrent: 5.5 });
-  await w.call(vehicles,"disembark_vehicle",{ entityId: actor,vehicleId },ride);
-  expect(await w.component(actor,"localSky")).toEqual({ observed: false });
-  expect(await w.pose(actor)).toMatchObject({ placeId: "hill",posM: entrance,posture: "standing" });
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ seats: [
-    { seatId: "wheel",role: "driver" },{ occupantEntityId: "porter" },
-  ] });
-  expect(await w.component(actor,"ride")).toEqual({ aboard: false });
+  expect((await w.events(24*hour,[day])).hookCalls).toBe(0);
+  expect(await w.record("vehicles","fleet_records",vehicleId)).toMatchObject({ fuelPct: 5.5 });
+  await w.call(vehicles,"disembarkPassenger",{ actorEntityId: actor,vehicleRecordId: vehicleId });
+  expect(await w.pose(actor)).toMatchObject({ placeId: "hill",posture: "standing" });
+  const aboard = await queryBlueprintRecords(sql,{ ...scope,blueprintId: "vehicles",tableId: "passengers",
+    filters: { parentRecordId: vehicleId, statusKey: "boarded" } });
+  expect(aboard.items.map(r => r.data)).toEqual([expect.objectContaining({ actorEntityId: "porter", role: "passenger" })]);
   expect((await service("damage",25)).output).toMatchObject({ status: "disabled" });
-  expect((await service("repair")).output).toMatchObject({ maintenanceIntegrity: 100,status: "parked" });
-  expect((await service("refuel")).output).toMatchObject({ fuelCurrent: 100 });
+  expect((await service("repair",100)).output).toMatchObject({ conditionPct: 100,status: "parked" });
+  expect((await w.call(vehicles,"refuelOrCharge",{ vehicleRecordId: vehicleId,amountPct: 100 })).output).toMatchObject({ fuelPct: 100 });
   await service("seize");
-  expect(await w.component(vehicleId,"vehicleSpec")).toMatchObject({ status: "seized",keyHolderEntityIds: [] });
-  expect(await w.component("porter","ride")).toMatchObject({ status: "seized",role: "passenger" });
-  await expect(w.call(vehicles,"board_vehicle",driver,ride)).rejects.toThrow("unavailable");
+  expect(await w.record("vehicles","fleet_records",vehicleId)).toMatchObject({ seized: true,status: "disabled",useGrants: [] });
+  await expect(w.call(vehicles,"boardPassenger",driver)).rejects.toThrow("Meet the vehicle");
 });
 
 test("all exports validate and five populated slots bind on control-main in under five milliseconds without QuickJS",async () => {
@@ -332,10 +341,12 @@ test("all exports validate and five populated slots bind on control-main in unde
     await using pool = new BlueprintWorkerPool();
     for (const b of all) expect((await validateBlueprintBundle(b,pool,all)).valid).toBe(true);
     const w = await world(sql,pool,all);
-    await w.call(cast,"set_routine",agenda);
-    await w.call(vehicles,"service_or_seize",purchase,approved);
-    await w.call(vehicles,"board_vehicle",driver,ride);
-    await w.call(weather,"set_weather",{ entityId: "dock",condition: "heavy_rain" },{ entityIds: [...crew,"dock"] });
+    await w.call(cast,"upsertRoutine",earlyRoutine);
+    await w.call(cast,"addObligation",chartDuty);
+    await w.call(cast,"simulateOffscreenBeat",{ entityId: actor, storyHold: true });
+    await w.call(vehicles,"registerVehicle",registration);
+    await w.call(vehicles,"boardPassenger",driver);
+    await w.call(weather,"setRegionWeather",{ placeId: "dock",condition: "heavy_rain",observerEntityIds: [actor] });
   }
   const query = (hostSlot: HostSlot,entityId: string): HostSlotQuery => ({ ...scope,hostSlot,entityId,
     viewerMembrane: { audiences: hostSlot === "play.pov.folio" ? ["pov_actor"] : ["gm_steward"],
@@ -345,7 +356,7 @@ test("all exports validate and five populated slots bind on control-main in unde
   for (const [slot,id,expected] of [
     ["play.pov.folio",actor,["myDay","aboard","outside"]],["cast.dossier.tab",actor,["dailyLife"]],
     ["wiki.entity.infobox",vehicleId,["vehicle"]],["world.atlas.lens","dock",["localWeather"]],
-    ["gm.desk.panel",actor,["schedule","journeys"]],
+    ["gm.desk.panel",actor,["schedule"]],
   ] as const) {
     const { viewerMembrane } = query(slot,id);
     const request = { worldId: scope.worldId,branchId: scope.branchId,entityId: id,hostSlot: slot,

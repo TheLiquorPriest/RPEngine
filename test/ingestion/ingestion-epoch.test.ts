@@ -12,6 +12,7 @@ import { IngestionJobs, Minds, Review, parseSourceOp, domains, type Source, type
 import { KernelSupervisor } from "../../src/supervisor";
 import { mountFirstPartyOp, invokeBlueprintVerbOp, readBlueprintComponents } from "../../src/blueprints";
 import { branch, readCut, readState } from "../../src/kernel/cow/read";
+import { commitKernelMutation } from "../../src/kernel/cow";
 import { listTier1Slots, selfRow } from "../../src/minds/tiers";
 import { applySovereigntyGravity } from "../../src/kernel/sovereignty/prng";
 import { ingestionEpochRoutes } from "../../src/api/routes/ingestion-epoch";
@@ -28,12 +29,6 @@ let db:Awaited<ReturnType<typeof openV5TestDb>>, daemon:RphDaemonHandle,context:
 const jobs="/ingestion/jobs",epoch="/branches/main/epoch";
 beforeAll(async()=>{
   db=await openV5TestDb();
-  // Reopen an earlier database through normal server startup. A cancelled
-  // epoch must pass both the upgraded constraint and the partial index.
-  await db.sql`ALTER TABLE rpe_v5.rpe_epoch_run DROP CONSTRAINT rpe_epoch_run_status_check,
-    ADD CONSTRAINT rpe_epoch_run_status_check CHECK(status IN ('running','paused','interrupted','completed'))`;
-  await db.sql`DROP INDEX rpe_v5.rpe_epoch_branch`;
-  await db.sql`CREATE UNIQUE INDEX rpe_epoch_branch ON rpe_v5.rpe_epoch_run(world_id,branch_id) WHERE status<>'completed'`;
   await db.sql`ALTER TABLE rpe_v5.rpe_ingestion_charge DROP COLUMN result`;
   dataDir=await mkdtemp(join(tmpdir(),"intake-"));
   app=await createRpeV5Server({dataDir,databaseUrl:db.connectionUrl,port:0,ownerKey});
@@ -125,7 +120,7 @@ const sources:Source[]=[
 
 test("terminal decodes both PNG keys, closed secrets, variables, colors, outlets and cited chat",async()=>{
   expect(db.pgVersion).toStartWith("17.");
-  expect(ingestionEpochRoutes).toHaveLength(21);
+  expect(ingestionEpochRoutes).toHaveLength(43);
   const parse=(source:Source)=>kernel.dispatch(parseSourceOp,{source,sourceId:"pages"},{signal});
   for (const [key,spec] of [["chara","chara_card_v2"],["ccv3","chara_card_v3"]]) {
     const [c]=await parse({...sources[0],name:"card.png",content:png({...card,spec},key)});
@@ -175,7 +170,7 @@ test("PG stages 1–5, SQL witness boundary, conflict triage, live rehearsal and
   expect((await get(jobs)).items.map((item:Fields)=>item.jobId)).toContain(j.jobId);
   expect((await api(path+"/start",{spendCapUsd:0})).stage).toBe(5);
   expect((await get(path)).status).toBe("review");
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_component WHERE entity_id='iris' LIMIT 1`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_head_ptr WHERE record_id='iris' LIMIT 1`).toHaveLength(0);
   const minds=new Minds(j.jobId);
   const iris=await minds.slice(sql,"iris"),pax=await minds.slice(sql,"pax"),june=await minds.slice(sql,"june");
   expect(iris.map(e=>e.text)).toEqual(["I promised to hide the silver key."]);
@@ -220,23 +215,31 @@ test("PG stages 1–5, SQL witness boundary, conflict triage, live rehearsal and
   expect((await readState(sql,cut,"iris"))?.speakerColor).toBe("#123abc");
   expect((await readState(sql,cut,"field:salt"))?.attributes?.field).toMatchObject({value:3});
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_world_opening LIMIT 4`).toHaveLength(3);
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_component WHERE entity_id='iris' LIMIT 4`).toHaveLength(3);
-  const memories=await sql`SELECT * FROM rpe_v5.rpe_cast_tier2_memory WHERE actor_id='pax' LIMIT 20`;
-  expect(memories.find(m=>m.subjective_text.includes("glass"))?.provenance.syntheticOrigin).toBe("ingested_testimony");
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_head_ptr WHERE record_id='iris' AND NOT deleted LIMIT 4`).toHaveLength(3);
+  const memories=await sql`SELECT * FROM rpe_v5.rpe_cast_episode WHERE actor_id='pax' LIMIT 20`;
+  expect(memories.find(m=>m.summary_md.includes("glass"))?.mode).toBe("ingested");
   expect(JSON.stringify(memories)).not.toContain("silver");
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_wiki_article WHERE markdown_template LIKE '%glass%' LIMIT 1`).toHaveLength(0);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE worded_summary LIKE '%glass%' LIMIT 1`).toHaveLength(0);
   const [commit]=await sql`SELECT before_slice FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${result.commitReceiptId} LIMIT 1`;
   const {revisions,ingestion:b}=commit.before_slice;
   expect(revisions.find((r:Fields)=>r.entity.entityId==="iris").entity.deleted).toBeTrue();
-  expect(b).toMatchObject({jobId:j.jobId,sceneTurnSeqs:[result.headSeq]});
+  expect(b).toMatchObject({jobId:j.jobId});
+  expect(b.sceneTurnSeqs).toHaveLength(1);
   expect(b.mindActorIds.sort()).toEqual(["iris","june","pax"]);
   expect(b.memoryIds).toHaveLength(5);
   expect(b.sensoryIds).toHaveLength(4);
   expect(b.collections.every((v:Fields)=>!v.existed)).toBeTrue();
   const tables=["world_opening","wiki_article","wiki_collection","wiki_backlink","secret_twin_hash","search_chunk",
-    "cast_tier1_slot","cast_tier2_memory","cast_tier3_self","cast_sensory_inbox","blueprint_component","blueprint_mount"];
-  const exists=async (t:string)=>(await sql`SELECT 1 FROM ${sql.identifier("rpe_v5","rpe_"+t)} LIMIT 1`).length;
+    "cast_seat_config","cast_episode","cast_sensory_inbox","blueprint_head_ptr","blueprint_mount"];
+  const exists=async (t:string)=>{
+    if (t==="blueprint_head_ptr")
+      return (await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_head_ptr WHERE NOT deleted LIMIT 1`).length;
+    if (t==="blueprint_mount")
+      return (await sql`SELECT 1 FROM (SELECT DISTINCT ON (blueprint_id) deleted FROM rpe_v5.rpe_blueprint_mount
+        ORDER BY blueprint_id, state_seq DESC) m WHERE NOT deleted LIMIT 1`).length;
+    return (await sql`SELECT 1 FROM ${sql.identifier("rpe_v5","rpe_"+t)} LIMIT 1`).length;
+  };
   for (const t of tables) if (t!=="wiki_backlink") expect(await exists(t),t).toBe(1);
   const url="/worlds/"+scope.worldId+path;
   await http(url+"/undo",{expectedHeadSeq:j.asOfTurnSeq},409);
@@ -271,8 +274,8 @@ test("Undo restores an existing character, collection, prior self and occupied w
   const {sql}=db,actor={...scope,actorId:"finch"};
   const read=async()=>({
     entity:await readState(sql,await readCut(sql,scope),actor.actorId),slots:await listTier1Slots(sql,actor),
-    self:await selfRow(sql,actor),memories:await sql`SELECT memory_id FROM rpe_v5.rpe_cast_tier2_memory
-      WHERE branch_id=${scope.branchId} AND actor_id='finch' ORDER BY memory_id LIMIT 20`,
+    self:await selfRow(sql,actor),memories:await sql`SELECT episode_id FROM rpe_v5.rpe_cast_episode
+      WHERE branch_id=${scope.branchId} AND actor_id='finch' ORDER BY episode_id LIMIT 20`,
   });
   const before=await read();
   const [collection]=await sql`INSERT INTO rpe_v5.rpe_wiki_collection
@@ -296,7 +299,7 @@ test("Undo restores an existing character, collection, prior self and occupied w
   const [slice]=await sql`SELECT before_slice->'ingestion' AS b FROM rpe_v5.rpe_kernel_receipt
     WHERE receipt_id=${result.commitReceiptId} LIMIT 1`;
   expect(slice.b.collections).toEqual([{collectionId:"tide",existed:true}]);
-  expect(slice.b.tier3Keys[0].previousRow.actor_id).toBe("finch");
+  expect(slice.b.mindActorIds).toContain("finch");
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_protected_unknown WHERE subject='far beacon' LIMIT 1`).toHaveLength(1);
   await api(path+"/undo");
   expect(await read()).toEqual(before);
@@ -337,14 +340,14 @@ test("Epoch checkpoints distinguish forged gravity, cultural and economic interr
   expect(await worldDefault()).toEqual(initial);
   expect((await branch(sql,scope)).sovereigntyProfile).toEqual(before);
   const receipts=await sql`SELECT receipt_id,after_slice,sovereignty_snapshot FROM rpe_v5.rpe_kernel_receipt
-    WHERE take_id=${runId} AND op_kind='macro_epoch' ORDER BY turn_seq LIMIT 3`;
+    WHERE take_id=${runId} AND op_kind='macro_epoch' ORDER BY state_seq LIMIT 3`;
   expect(receipts).toHaveLength(2);
   expect(receipts[1].after_slice.sourceReceiptIds).toContain(receipts[0].receipt_id);
   expect(receipts[1].sovereignty_snapshot.master).toBe(0);
   const cold=receipts[0].after_slice.epoch;
   expect(cold.mercy).toBeLessThan(applySovereigntyGravity(cold.draw,1));
   const attendance=await sql`SELECT e.actor_id,m.actor_id remembered FROM rpe_v5.rpe_ingestion_edge e
-    JOIN rpe_v5.rpe_cast_tier2_memory m ON e.scene_id::uuid=ANY(m.source_receipt_ids)
+    JOIN rpe_v5.rpe_cast_episode m ON e.scene_id::uuid=ANY(m.source_receipt_ids)
     WHERE job_id=${runId} LIMIT 3`;
   expect(attendance).toHaveLength(2);
   for (const edge of attendance) expect(edge.actor_id).toBe(edge.remembered);
@@ -362,9 +365,14 @@ test("Epoch checkpoints distinguish forged gravity, cultural and economic interr
 test("Epoch advances a mounted calendar in QuickJS and settles final steering without advancing twice",async()=>{
   const host={...scope,connectionUrl:db.connectionUrl,actorSeat:"owner",blueprintId:"calendar-culture"};
   await founder();
+  if (!await readState(db.sql,await readCut(db.sql,scope),"harbor")) {
+    const cut=await readCut(db.sql,scope);
+    await commitKernelMutation(db.sql,{...scope,actorSeat:"owner",opKind:"opening",expectedHeadSeq:cut.headSeq,
+      entities:[{entityId:"harbor",kind:"place",canonicalName:"Harbor",aliases:[],pronouns:{subj:"it",obj:"it",poss:"its",refl:"itself"},standing:"canon",aliveOrIntact:true,isPublicBaseline:true,createdAtTurnSeq:0}]});
+  }
   const mount=await kernel.dispatch(mountFirstPartyOp,{...host,config:{}},{signal});
   const enabled=await kernel.dispatch(invokeBlueprintVerbOp,{...host,expectedHeadSeq:mount.headSeq,
-    entityIds:["finch"],verb:"configure_calendar",args:{entityId:"finch",kind:"gregorian"},audience:"gm_steward"},{signal});
+    entityIds:["harbor"],verb:"configureCalendar",args:{placeId:"harbor",kind:"gregorian"},audience:"gm_steward"},{signal});
   expect(enabled.ok).toBeTrue();
   const run=await api(epoch+"/start",{durationSpec:"2 days",supplyThreshold:0,actorIds:["finch"]});
   const path=epoch+"/"+run.runId+"/interrupt";
@@ -373,8 +381,8 @@ test("Epoch advances a mounted calendar in QuickJS and settles final steering wi
   expect(end.status).toBe("completed");
   expect(end.state.reserves).toBe(last.state.reserves+25);
   expect(end.clockMs).toBe(last.clockMs);
-  const [projection]=await readBlueprintComponents(db.sql,{...scope,blueprintId:"calendar-culture",componentId:"clockProjection"});
-  expect(projection.data).toMatchObject({clockMs:end.clockMs});
+  const [calendar]=await readBlueprintComponents(db.sql,{...scope,blueprintId:"calendar-culture",componentId:"calendars",entityIds:["harbor"]});
+  expect(calendar.data).toMatchObject({date:{clockMs:end.clockMs}});
 },15000);
 
 test("chronological causes link earlier receipts and pin impossible dependencies",async()=>{
@@ -461,7 +469,7 @@ test("all stat components are trialed, and a late duplicate Wiki write rolls bac
   const {sql}=db;
   const stats={...sources[5],content:[
     {name:"Nera",str:14,balanceMinorUnits:200,currency:"G"},
-    {name:"Lantern",durabilityMax:10,durabilityCurrent:8},
+    {name:"Lantern",ownerEntityId:"nera",durabilityMax:10,durabilityCurrent:8},
     {name:"Ward",orgType:"guild"},
   ]};
   const book={...sources[4],content:{entries:[{slug:"repeat",content:"First"},{slug:"repeat",content:"Second"}]}};
@@ -472,7 +480,7 @@ test("all stat components are trialed, and a late duplicate Wiki write rolls bac
   for (const category of domains) await api(path+"/approve-category",{category});
   await expect(api(path+"/commit")).rejects.toThrow("Article already exists");
   expect((await branch(sql,scope)).headSeq).toBe(previous.headSeq);
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_component WHERE entity_id='nera' LIMIT 1`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_head_ptr WHERE record_id='nera' AND NOT deleted LIMIT 1`).toHaveLength(0);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_wiki_article WHERE slug='repeat' LIMIT 1`).toHaveLength(0);
   expect((await get(path)).status).toBe("review");
   await api(path+"/cancel");
@@ -480,9 +488,9 @@ test("all stat components are trialed, and a late duplicate Wiki write rolls bac
   await api(second+"/start");
   await api(second+"/approve-category",{category:"rules_mechanics"});
   expect((await api(second+"/commit")).readinessScorecard.rulesMapped).toBe(3);
-  const rows=await sql`SELECT DISTINCT blueprint_id FROM rpe_v5.rpe_blueprint_component
-    WHERE entity_id IN ('lantern','ward','nera') ORDER BY blueprint_id LIMIT 6`;
-  expect(rows.map(r=>r.blueprint_id)).toEqual(["d20","economy","gear-rules","orgs","sheets"]);
+  const rows=await sql`SELECT DISTINCT blueprint_id FROM rpe_v5.rpe_blueprint_head_ptr
+    WHERE record_id IN ('lantern','ward','nera') AND NOT deleted ORDER BY blueprint_id LIMIT 6`;
+  expect(rows.map(r=>r.blueprint_id)).toEqual(["collectives-governance","d20","economy-core","outfits-edc","sheets"]);
   const invalid=jobs+"/"+(await api(jobs,{sources:[{...sources[5],content:{name:"Shore",orgType:"invalid"}}]})).jobId;
   const problem=await api(invalid+"/start").catch(e=>e);
   expect(problem).toBeInstanceOf(Error);

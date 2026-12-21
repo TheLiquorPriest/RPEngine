@@ -95,10 +95,10 @@ test("Lumiverse accepts the companion bundles and the updater can verify every c
   await distribution();
   const text = await readFile(join(dist,"rpe.files.json"),"utf8");
   const statement = JSON.parse(text);
-  expect(statement).toMatchObject({schemaVersion:50,build:buildId});
+  expect(statement).toMatchObject({schemaVersion:51,build:buildId});
   const paths = [];
   for await (const name of new Bun.Glob("**/*").scan({cwd:dist,dot:true,onlyFiles:true})) {
-    if (/^(?:rpe\.js$|(?:guidance|guidance-harness|ui|workers)\/)/.test(name)) paths.push(name);
+    if (/^(?:rpe\.js$|update-public\.pem$|(?:guidance|guidance-harness|ui|workers)\/)/.test(name)) paths.push(name);
   }
   expect(Object.keys(statement.files)).toEqual(paths.sort());
   for (const name of paths) {
@@ -129,7 +129,7 @@ test("HUD reads only the paired point of view and settled scene over HTTP",async
   const state = await api("/hud/state","GET",undefined,t);
   expect(state.studioUrl).toBe("#/w/" + binding.worldId + "/b/main/play");
   expect(state.live).toMatchObject({turnSeq:1,phaseB1Status:"settled",phaseB2Status:"settled"});
-  expect(state.quests).toHaveLength(5);
+  expect(state.quests.items).toHaveLength(5);
   expect(state.folio[0].viewSpec.nodes[0].entries[0].value).toBe(3);
   const cast = await api("/hud/cast","GET",undefined,t);
   expect(cast).toMatchObject({place:"Saltwater Quay",items:[{name:"Ivo"},{name:"Sabine"}]});
@@ -143,7 +143,7 @@ test("HUD reads only the paired point of view and settled scene over HTTP",async
   expect((await client.ask(question,scene.headSeq,scene.studioUrl)).answer).toBe(reply.answer);
   const minimal = createHudClient(server.url,async (url,opts) => url.includes("/cast?") ?
     new Response(null,{status:404}) : fetch(url,opts),binding);
-  expect(await minimal.read()).toMatchObject({studioUrl:scene.studioUrl,quests:state.quests,cast:undefined});
+  expect(await minimal.read()).toMatchObject({studioUrl:scene.studioUrl,quests:state.quests,cast:state.cast});
   for (const path of ["/hud/state","/hud/cast"]) {
     const timings:number[] = [];
     for (let i = 0; i < 15; i++) {
@@ -164,7 +164,8 @@ test("Chronicle keeps veiled names, whispers, trials and attachment bindings wit
   expect(open.rphSessionId).toBeString();
   expect(open.scene.draft?.locked).toBeTrue();
   expect(pilot.rphSessionId).toBeUndefined();
-  expect(pilot.scene.draft).toBeUndefined();
+  expect(pilot.scene.draft).toMatchObject({locked:true,outline:[],amendments:[],obligations:[]});
+  expect(pilot.scene.draft.parts.every((p:any)=>p.status==="released" && p.membraneAcl===undefined)).toBeTrue();
   expect(pilot.scene.onStage.map((p:any)=>p.displayName)).toEqual(["Sabine","Ivo"]);
   expect(pilot.items[0].takes[0].takeId).toBe(pilot.items[0].activeTakeId);
   const body="Meet after sunset.";
@@ -452,7 +453,6 @@ test("the drawer and widget share the paired story in Chrome, including reload a
         await until('hud.querySelector("input[name=key]")');
         await screenshot("pair");
         await evaluate(`hud.querySelector("[name=address]").value=${JSON.stringify(url)};
-          hud.querySelector("[name=character]").value="pilot";
           hud.querySelector("[name=key]").value=${JSON.stringify(ownerKey)};
           hud.querySelector("form button").click()`);
       }
@@ -462,6 +462,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await send("Network.enable");
     await send("Emulation.setTouchEmulationEnabled",{enabled:true});
     const url = (await createHudClient(server.url,fetch,binding).read()).studioUrl;
+    const playHref = url.split("?")[0];
     await load();
     const frame = "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))";
     const screens = [[1280,800,2],[768,1024,2],[440,956,3],[356,800,2]];
@@ -476,7 +477,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
       expect(text).not.toContain("Unseen visitor");
       expect(auditHumanCopy(text)).toEqual([]);
       expect(await evaluate('hud.querySelector("header").offsetHeight')).toBeLessThanOrEqual(44);
-      expect(await evaluate('[hud,badge].map(root => root.querySelector("a").href)')).toEqual([url,url]);
+      expect(await evaluate('[hud,badge].map(root => root.querySelector("a").href)')).toEqual([playHref,playHref]);
       expect(await evaluate('[...hud.querySelectorAll("nav button")].map(b => b.innerText)')).toEqual(["Now","Live","Assistant"]);
       expect(await evaluate('drawer.scrollWidth')).toBe(356);
       expect(await evaluate('widget.scrollWidth')).toBe(300);
@@ -518,7 +519,7 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     await until('hud.querySelector(".offline")');
     await screenshot("offline");
     await network(false);
-    await until('hud.querySelector(".direct")');
+    await until('hud.querySelector(".relay")');
     await load(true,false,true);
     await until('requests.filter(r=>r.path==="/ext/arrived").length===2');
     expect(await evaluate('requests.filter(r=>r.path==="/ext/arrived").map(r=>r.data)')).toEqual([{hash},{hash}]);
@@ -538,15 +539,15 @@ test("the drawer and widget share the paired story in Chrome, including reload a
     }
     expect(await evaluate('hud.querySelector("button").textContent')).toBe("Update now");
     await evaluate('hud.querySelector("button").click()');
-    await until('hud.querySelector("[role=status]")?.textContent.includes("RPE was started by hand — run rpe-restart to switch builds")');
+    await until('hud.querySelector("p[role=status]")?.textContent.includes("RPE was started by hand — run rpe-restart to switch builds")');
     expect(await evaluate("requests.slice(-2).map(r=>r.path)")).toEqual(["/ext/start","/status/builds/restart"]);
     await screenshot("manual");
     await evaluate('window.shipped=true; hud.querySelector("button").click()');
     await until('requests.at(-1).path==="/update"');
     expect(await evaluate("requests.slice(-3).map(r=>r.path)")).toEqual(["/ext/start","/status/builds/restart","/update"]);
     await evaluate('window.legacy=false; window.dispatchEvent(new Event("online"));true');
-    await until('window.automatic && hud.querySelector(".direct") && badge.querySelector("a")');
-    expect(await evaluate('badge.querySelector("a").href')).toEqual(url);
+    await until('window.automatic && hud.querySelector(".relay") && badge.querySelector("a")');
+    expect(await evaluate('badge.querySelector("a").href')).toEqual(playHref);
     await evaluate("dispose()");
     const {worldId} = await api("/worlds","POST",{title:"Quiet shore"});
     const {sql} = server.pg;

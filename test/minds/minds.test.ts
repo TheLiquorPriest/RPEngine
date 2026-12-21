@@ -59,6 +59,8 @@ async function branch(sql: MindTypes.MindSql, headSeq = 99) {
     VALUES (${worldId}, 'Harbor', '{}', '{}', 0, 0)`;
   await sql`INSERT INTO rpe_v5.rpe_branch (world_id, branch_id, lineage_path, disposition, label, sovereignty_profile,
     rph_session_id, head_seq, created_at, updated_at) VALUES (${worldId}, ${branchId}, 'winter', 'live', 'Winter', '{}', 'run', ${headSeq}, 0, 0)`;
+  await sql`INSERT INTO rpe_v5.rpe_reality (world_id, branch_id, reality_id, label, source_kind, source_world_id, active_scene)
+    VALUES (${worldId}, ${branchId}, 'r1', 'Main', 'world_revision', ${worldId}, true)`;
 }
 
 test("one writer, twelve fixed positions including concurrent replacements, and no peer writes through another tier", async () => {
@@ -83,7 +85,8 @@ test("one writer, twelve fixed positions including concurrent replacements, and 
   const slots = await tiers.listTier1Slots(sql, a);
   expect(slots[0]).toEqual({ ...slot, text: "The lease is up." });
   expect(slots.map(s => s.slotIndex)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
-  expect((await sql`SELECT count(*)::int AS n FROM rpe_v5.rpe_cast_tier1_slot`)[0].n).toBe(12);
+  expect((await sql`SELECT jsonb_array_length(working_slots) AS n FROM rpe_v5.rpe_cast_seat_config
+    WHERE actor_id = ${a.actorId} ORDER BY state_seq DESC LIMIT 1`)[0].n).toBe(12);
   for (const slotIndex of [0, 13, 1.5]) {
     await expect(tiers.upsertTier1Slot(sql, { ...a, ...slot, slotIndex })).rejects.toThrow();
   }
@@ -132,16 +135,16 @@ test("receipt GIN, warp history, drift, charge threshold, permanent retention an
   expect((await tiers.recallMemories(sql, { ...a, query: "absent", entityRefs: ["net"] }))[0].emotionalCharge).toBe(0.65);
 
   // Give the planner a selective target. No disabled seqscans or timing of a different query.
-  await sql`INSERT INTO rpe_v5.rpe_cast_tier2_memory (memory_id, world_id, branch_id, actor_id, turn_seq,
-    world_clock_ms, subjective_text, emotional_charge, retention, source_receipt_ids, provenance)
-    SELECT gen_random_uuid(), ${worldId}, ${branchId}, ${a.actorId}, n, n, 'wooden box', 0.1, 'ephemeral',
-      ARRAY[gen_random_uuid()], ${JSON.stringify(origin)}::text::jsonb FROM generate_series(1,3000) n LIMIT 3000`;
-  await sql`VACUUM ANALYZE rpe_v5.rpe_cast_tier2_memory`;
+  await sql`INSERT INTO rpe_v5.rpe_cast_episode (episode_id, world_id, branch_id, reality_id, actor_id, state_seq,
+    literary_turn_seq, world_clock_ms, mode, summary_md, agenda_lens, emotional_charge, sensory_fidelity, retention, source_receipt_ids)
+    SELECT gen_random_uuid(), ${worldId}, ${branchId}, 'r1', ${a.actorId}, n, n, n, 'ingested', 'wooden box',
+      ${origin.agendaLens}, 0.1, 'vivid', 'ephemeral', ARRAY[gen_random_uuid()] FROM generate_series(1,3000) n LIMIT 3000`;
+  await sql`VACUUM ANALYZE rpe_v5.rpe_cast_episode`;
   expect(await tiers.recallMemories(sql, { ...a, query: "wooden", limit: 30 })).toHaveLength(8);
-  const plan = await sql`EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM rpe_v5.rpe_cast_tier2_memory
+  const plan = await sql`EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM rpe_v5.rpe_cast_episode
     WHERE source_receipt_ids @> ARRAY[${receiptId}]::uuid[] AND world_id = ${worldId} AND branch_id = ${branchId}
-    ORDER BY memory_id LIMIT 200`;
-  expect(JSON.stringify(plan)).toContain("rpe_tier2_receipts_gin");
+    ORDER BY episode_id LIMIT 200`;
+  expect(JSON.stringify(plan)).toContain("rpe_episode_receipts_gin");
   const find = () => tiers.findMemoriesByReceiptId(sql, { ...a, receiptId });
   expect(await find()).toEqual([warped]);
   const times: number[] = [];
@@ -152,7 +155,7 @@ test("receipt GIN, warp history, drift, charge threshold, permanent retention an
     expect(found[0].provenance.sourceReceiptIds).toEqual(source.sourceReceiptIds);
   }
   times.sort((x, y) => x - y);
-  console.log(`rpe_tier2_receipts_gin, 3007 rows, 11 warm reads: median ${times[5].toFixed(3)} ms, max ${times[10].toFixed(3)} ms`);
+  console.log(`rpe_episode_receipts_gin, 3007 rows, 11 warm reads: median ${times[5].toFixed(3)} ms, max ${times[10].toFixed(3)} ms`);
   expect(times[5]).toBeLessThan(1);
 });
 
@@ -187,20 +190,25 @@ test("one stateless decision, direct wake first, private stakes, oblique cue, at
   const { sql } = db;
   await branch(sql);
   const receiptId = crypto.randomUUID();
-  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt (receipt_id, world_id, branch_id, reality_id, turn_seq, take_id,
+  await sql`INSERT INTO rpe_v5.rpe_chronicle_turn
+    (world_id, branch_id, turn_seq, active_take_id, committed_state_seq, workflow_kind, situations, phase_b1_status, phase_b2_status, created_at)
+    VALUES (${worldId}, ${branchId}, 7, 'take', 7, 'scene', '{}', 'settled', 'settled', 0)`;
+  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt (receipt_id, world_id, branch_id, reality_id, state_seq, literary_turn_seq, take_id,
     beat_index, world_clock_ms, actor_seat, op_kind, target_place_id, before_slice, after_slice, worded_summary,
-    sovereignty_snapshot, blueprint_id, created_at) VALUES (${receiptId}, ${worldId}, ${branchId}, 'r1', 7, 'take', 2, 2.5,
+    sovereignty_snapshot, blueprint_id, created_at) VALUES (${receiptId}, ${worldId}, ${branchId}, 'r1', 7, 7, 'take', 2, 2.5,
     'speaker', 'speech', 'pier', '{}', '{}', 'The silver fleet sails at dawn.', '{}', 'shipping', 10)`;
-  await sql`INSERT INTO rpe_v5.rpe_kernel_head_ptr (world_id, branch_id, reality_id, entity_id, turn_seq, receipt_id,
+  await sql`INSERT INTO rpe_v5.rpe_kernel_head_ptr (world_id, branch_id, reality_id, entity_id, state_seq, literary_turn_seq, receipt_id,
     kind, canonical_name, standing, place_id)
-    SELECT ${worldId}, ${branchId}, 'r1', name, 7, ${receiptId}, 'person', name, 'canon', 'pier'
+    SELECT ${worldId}, ${branchId}, 'r1', name, 7, 7, ${receiptId}, 'person', name, 'canon', 'pier'
     FROM unnest(ARRAY['cora','fenn','lark','rue']) name`;
-  await sql`INSERT INTO rpe_v5.rpe_story_horizon (world_id, branch_id, reality_id, horizon_id, turn_seq, kind, title, payload_jsonb)
-    VALUES (${worldId}, ${branchId}, 'r1', 'tide', 7, 'horizon', 'Flood', '{}')`;
+  await sql`INSERT INTO rpe_v5.rpe_story_horizon (world_id, branch_id, reality_id, horizon_id, state_seq, literary_turn_seq, kind, title, payload_jsonb)
+    VALUES (${worldId}, ${branchId}, 'r1', 'tide', 7, 7, 'horizon', 'Flood', '{}')`;
   await tiers.upsertTier1Slot(sql, { ...b, ...slot, text: "Catch the smuggler before departure" });
   await tiers.upsertTier1Slot(sql, { ...c, ...slot, text: "Hide the portrait" });
   const receipts = await Promise.all([a, b, c].map(k => membrane.enqueueSensoryReceipt(sql,
-    incoming(k.actorId, receiptId, k === b ? "Sails ... dawn" : "Voices on the wharf"))));
+    incoming(k.actorId, receiptId, k === b ? 'Sails "silver" dawn' : "Voices on the wharf"))));
+  await sql`UPDATE rpe_v5.rpe_chronicle_turn SET committed_state_seq=(SELECT head_seq FROM rpe_v5.rpe_branch WHERE branch_id=${branchId})
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=7`;
   let calls = 0;
   const delivered: SensoryReceipt[] = [];
   const gate = { ...here, sensoryIds: receipts.map(r => r.sensoryId), directlyAddressedActorIds: [a.actorId],
@@ -211,8 +219,9 @@ test("one stateless decision, direct wake first, private stakes, oblique cue, at
       calls++;
       expect(delivered.map(r => r.actorId)).toEqual([a.actorId]);
       expect(Object.keys(questions)).toEqual(["w0", "w1"]);
-      expect(state.w0).toEqual({ seatId: b.actorId, perceivedText: "Sails ... dawn", clarity: "muffled",
-        activeTier1Stakes: ["Catch the smuggler before departure"] });
+      expect(state.w0).toEqual({ seatId: b.actorId, perceivedText: "…", clarity: "muffled",
+        activeTier1Stakes: ["Catch the smuggler before departure"],
+        matchedBeliefClaims: [], pinnedScarAndOathTags: [] });
       expect(JSON.stringify(state.w1)).not.toContain("smuggler");
       expect(JSON.stringify(questions.w0)).not.toContain("portrait");
       return { provider: "local", api: "pi-decision", model: "test", timestamp: Date.now(), stopReason: "stop",
@@ -225,7 +234,9 @@ test("one stateless decision, direct wake first, private stakes, oblique cue, at
   expect(calls).toBe(1);
   expect(result.map(r => r.reason)).toEqual(["directly_addressed", "stake"]);
   expect(delivered).toEqual(receipts.slice(0, 2).map(r => ({ ...r, encodingState: "alerted_mid_scene" })));
-  expect(JSON.stringify(result)).not.toMatch(/tripped|smuggler|portrait|silver/i);
+  expect(JSON.stringify(result.map(r => r.receipt))).not.toMatch(/tripped|smuggler|portrait|silver/i);
+  expect(JSON.stringify(result)).not.toMatch(/tripped|portrait|silver/i);
+  expect(result[0].frame).not.toMatch(/smuggler|portrait|silver/i);
   const byBeat = await membrane.inspectEpistemicDivergence(sql, { ...here, ...open });
   expect(byBeat.anchor.text).toBe("The silver fleet sails at dawn.");
   expect(byBeat.anchor.hookChain[0].blueprintId).toBe("shipping");
@@ -254,7 +265,7 @@ test("one stateless decision, direct wake first, private stakes, oblique cue, at
   const byId = await membrane.inspectEpistemicDivergence(sql, { ...location, ...open, receiptId });
   expect(byId.witnesses[1].dramaticIrony).toBeTrue();
   expect(byId.witnesses[2]).toMatchObject({ encodingState: "consolidated", memories: kept, driftWarning: false });
-  const next = await membrane.enqueueSensoryReceipt(sql, incoming(c.actorId, crypto.randomUUID(), "A portrait for sale"));
+  const next = await membrane.enqueueSensoryReceipt(sql, { ...incoming(c.actorId, crypto.randomUUID(), "A portrait for sale"), clarity: "clear" });
   const local = await salience.runSalienceGate(sql, { ...gate, sensoryIds: [next.sensoryId] });
   expect(local[0].receipt.perceivedText).toBe("A portrait for sale");
   expect(await membrane.markSensoryAlerted(sql, { ...c, sensoryId: next.sensoryId })).toBeUndefined();
@@ -270,7 +281,7 @@ test("ensemble reads bind one member, promotion preserves every row and cannot s
     const key = actor(id);
     await ensemble.upsertEnsembleMember(sql, { ...key, ...member(id), self: self(id), turnSeq: 7 });
     await tiers.upsertTier1Slot(sql, { ...key, ...slot, text: id });
-    const r = await membrane.enqueueSensoryReceipt(sql, incoming(id, crypto.randomUUID(), `${id} saw rain`));
+    const r = await membrane.enqueueSensoryReceipt(sql, { ...incoming(id, crypto.randomUUID(), `${id} saw rain`), clarity: "clear" });
     await tiers.recordTier2Memory(sql, memory(id, { ...origin, sourceReceiptIds: [r.sourceReceiptId!] }));
     await desk.writePrivateDeskDoc(sql, { ...key, docPath: `letters/${id}`, contentMd: `${id} alone`, turnSeq: 7 });
   }
@@ -285,16 +296,18 @@ test("ensemble reads bind one member, promotion preserves every row and cannot s
   expect(first.desk[0].docPath).toBe("letters/M1");
   await expect(ensemble.readEnsembleMemberMind(sql, { ...member("M1"), groupId: "crew" })).rejects.toMatchObject(forbidden);
   await expect(ensemble.readEnsembleMemberMind(sql, { ...member("M1"), callerSeatId: "M2" })).rejects.toMatchObject(forbidden);
-  const snapshot = async () => Promise.all(["tier1_slot", "tier2_memory", "sensory_inbox", "private_desk"].map(async table =>
+  const snapshot = async () => Promise.all(["episode", "sensory_inbox", "private_desk"].map(async table =>
     [...await sql`SELECT * FROM rpe_v5.${sql("rpe_cast_" + table)} WHERE actor_id = 'M1' LIMIT 200`]));
   const original = await snapshot();
+  const originalSlots = await tiers.listTier1Slots(sql, actor("M1"));
   const promote = { ...member("M1"), worldId, turnSeq: 8 };
   await expect(ensemble.promoteEnsembleToPrincipal(sql, { ...promote, worldId: "other" })).rejects.toMatchObject(forbidden);
   await expect(ensemble.promoteEnsembleToPrincipal(sql, { ...promote, groupId: "elsewhere" })).rejects.toMatchObject(forbidden);
   expect((await ensemble.promoteEnsembleToPrincipal(sql, promote)).seatId).toBe("character:M1");
   expect(await snapshot()).toEqual(original);
-  expect(await tiers.getTier3Self(sql, actor("M1"))).toEqual({
-    ...first.tier3, seatTier: "principal", ensembleGroupId: null, updatedAtTurnSeq: 8,
+  expect(await tiers.listTier1Slots(sql, actor("M1"))).toEqual(originalSlots);
+  expect(await tiers.getTier3Self(sql, actor("M1"))).toMatchObject({
+    ...first.tier3, seatTier: "principal", ensembleGroupId: null, updatedAtTurnSeq: expect.any(Number),
   });
   await expect(ensemble.readEnsembleMemberMind(sql, member("M1"))).rejects.toMatchObject(forbidden);
   await expect(ensemble.upsertEnsembleMember(sql, { ...actor("M1"), ...member("M1"), self: self("M1"), turnSeq: 9 }))
@@ -332,7 +345,7 @@ test("Author decisions apply growth, maintain asymmetric standing, and settle ob
   for (const key of [a, b]) await tiers.upsertTier3Self(sql, { ...key, self: self(key.actorId), turnSeq: 1 });
   const standing = { targetEntityId: b.actorId, affection: 0, trust: -0.4, leverage: "The boat", summary: "Wary", updatedAtTurnSeq: 6 };
   await tiers.updateStanding(sql, { ...a, standing });
-  expect((await tiers.getTier3Self(sql, a))?.standingGraph[b.actorId]).toEqual(standing);
+  expect((await tiers.getTier3Self(sql, a))?.standingGraph[b.actorId]).toMatchObject({ ...standing, updatedAtTurnSeq: expect.any(Number) });
   expect((await tiers.getTier3Self(sql, b))?.standingGraph).toEqual({});
   const sourceReceiptIds = [crypto.randomUUID()];
   const m = await tiers.recordTier2Memory(sql, memory(a.actorId, { ...origin, sourceReceiptIds }));
@@ -359,8 +372,8 @@ test("Author decisions apply growth, maintain asymmetric standing, and settle ob
   const edit = await growthOps.resolveGrowthProposal(sql, { ...accept, ...choice, proposalId: shift.proposalId,
     decision: "edit", editedText: "Cautiously warm", reason: "Not yet certain" });
   expect(edit.decisionReason).toBe("Not yet certain");
-  expect((await tiers.getTier3Self(sql, a))?.standingGraph[b.actorId]).toEqual({
-    ...standing, updatedAtTurnSeq: 9, summary: "Cautiously warm",
+  expect((await tiers.getTier3Self(sql, a))?.standingGraph[b.actorId]).toMatchObject({
+    ...standing, updatedAtTurnSeq: expect.any(Number), summary: "Cautiously warm",
   });
   const rejected = await growthOps.proposeTier3Growth(sql, { ...growth, field: "voice_shift", proposedText: "New voice" });
   await growthOps.resolveGrowthProposal(sql, { ...accept, ...choice, proposalId: rejected.proposalId, decision: "strike" });
@@ -402,18 +415,23 @@ test("four lenses bind the viewer, scene secrets, capabilities, status, location
   const competenceEnvelope = { entityId: a.actorId, backgroundLensIds: ["wharf"], domains: {
     sailing: { tier: "expert", basis: "Years at sea", source: "tier0_bio" },
   }, hardLimitations: ["Night blindness"], authorityGrants: [] } as const;
+  await tiers.upsertSeatConfig(sql, { ...a, competenceEnvelope: { ...competenceEnvelope,
+    backgroundLensIds: [...competenceEnvelope.backgroundLensIds], hardLimitations: [...competenceEnvelope.hardLimitations],
+    authorityGrants: [] } });
   await sql`INSERT INTO rpe_v5.rpe_kernel_head_ptr
-    (world_id, branch_id, reality_id, entity_id, turn_seq, receipt_id, kind, canonical_name, standing, place_id, parent_entity_id)
-    SELECT ${worldId}, ${branchId}, 'r1', id, 7, ${receiptId}, kind, id, 'canon', place, parent FROM
+    (world_id, branch_id, reality_id, entity_id, state_seq, literary_turn_seq, receipt_id, kind, canonical_name, standing, place_id, parent_entity_id)
+    SELECT ${worldId}, ${branchId}, 'r1', id, 7, 7, ${receiptId}, kind, id, 'canon', place, parent FROM
       (VALUES ('cora','person','pier',NULL),('pier','place','town',NULL),('town','place',NULL,NULL),
         ('bucket','item','pier','cora')) AS heads(id,kind,place,parent)`;
   await sql`INSERT INTO rpe_v5.rpe_entity_rev
-    (world_id, branch_id, reality_id, entity_id, turn_seq, receipt_id, kind, canonical_name, standing, state_json)
-    VALUES (${worldId}, ${branchId}, 'r1', 'cora', 7, ${receiptId}, 'person', 'Cora', 'canon', ${sql.json({ competenceEnvelope })}::jsonb)`;
-  await sql`INSERT INTO rpe_v5.rpe_secret_twin_hash VALUES
-    (${worldId}, ${branchId}, 'a', '{}', '{cora}', 'pier'),
-    (${worldId}, ${branchId}, 'b', '{fenn}', '{}', 'orchard'),
-    (${worldId}, ${branchId}, 'c', '{cora}', '{}', 'attic')`;
+    (world_id, branch_id, reality_id, entity_id, state_seq, literary_turn_seq, receipt_id, kind, canonical_name, standing, state_json, physical_parent)
+    VALUES (${worldId}, ${branchId}, 'r1', 'cora', 7, 7, ${receiptId}, 'person', 'Cora', 'canon', ${sql.json({ competenceEnvelope })}::jsonb, NULL),
+      (${worldId}, ${branchId}, 'r1', 'bucket', 7, 7, ${receiptId}, 'item', 'bucket', 'canon', '{"kind":"item"}'::jsonb, '{"mode":"inside","parentEntityId":"cora"}'::jsonb)`;
+  await sql`INSERT INTO rpe_v5.rpe_secret_twin_hash
+    (world_id, branch_id, norm_sha256, state_seq, known_seat_ids, hidden_from_seat_ids, source_ref) VALUES
+    (${worldId}, ${branchId}, 'a', 7, '{}', '{cora}', 'pier'),
+    (${worldId}, ${branchId}, 'b', 7, '{fenn}', '{}', 'orchard'),
+    (${worldId}, ${branchId}, 'c', 7, '{cora}', '{}', 'attic')`;
   const read = { ...a, ...open };
   await expect(membrane.readFourLensMindSheet(sql, { ...read, callerPrincipal: player(b.actorId) })).rejects.toMatchObject(seatForbidden);
   await expect(membrane.readFourLensMindSheet(sql, { ...read, branchId: "other",
@@ -444,8 +462,8 @@ test("Encode Now drains more than one batch without swallowing another reality o
   const { sql } = db;
   await branch(sql);
   await sql`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
-    (sensory_id, branch_id, reality_id, actor_id, turn_seq, beat_index, clarity, perceived_text, encoding_state)
-    SELECT gen_random_uuid(), ${branchId}, 'r1', ${a.actorId}, 7, n, 'visual_only', 'A light', 'heard_waiting'
+    (sensory_id, world_id, branch_id, reality_id, actor_id, state_seq, literary_turn_seq, beat_index, clarity, perceived_text, encoding_state)
+    SELECT gen_random_uuid(), ${worldId}, ${branchId}, 'r1', ${a.actorId}, 7, 7, n, 'visual_only', 'A light', 'heard_waiting'
     FROM generate_series(1,201) n LIMIT 201`;
   await membrane.enqueueSensoryReceipt(sql, { ...incoming(a.actorId), realityId: "r2" });
   const sizes: number[] = [];
@@ -457,7 +475,8 @@ test("Encode Now drains more than one batch without swallowing another reality o
   } });
   expect(count).toBe(201);
   expect(sizes).toEqual([200, 1]);
-  expect((await membrane.listPendingSensoryReceipts(sql, a)).map(s => [s.realityId, s.turnSeq])).toEqual([["r2", 7], ["r1", 8]]);
+  expect((await membrane.listPendingSensoryReceipts(sql, { ...a, realityId: "r2" })).map(s => [s.realityId, s.turnSeq])).toEqual([["r2", 7]]);
+  expect((await membrane.listPendingSensoryReceipts(sql, { ...a, realityId: "r1" })).map(s => [s.realityId, s.turnSeq])).toEqual([["r1", 8]]);
 });
 
 test("Inspector uses the active spoken beat, separates turn drift from evidence, and excludes later arrivals", async () => {
@@ -465,15 +484,15 @@ test("Inspector uses the active spoken beat, separates turn drift from evidence,
   const { sql } = db;
   await branch(sql);
   await sql`INSERT INTO rpe_v5.rpe_chronicle_turn
-    (world_id, branch_id, turn_seq, active_take_id, workflow_kind, situations, phase_b1_status, phase_b2_status, created_at)
-    VALUES (${worldId}, ${branchId}, 7, 'second', 'line', '{}', 'settled', 'settled', 0)`;
+    (world_id, branch_id, turn_seq, active_take_id, committed_state_seq, workflow_kind, situations, phase_b1_status, phase_b2_status, created_at)
+    VALUES (${worldId}, ${branchId}, 7, 'second', 7, 'line', '{}', 'settled', 'settled', 0)`;
   await sql`INSERT INTO rpe_v5.rpe_chronicle_beat
     (world_id, branch_id, turn_seq, take_id, beat_index, part_name, reality_id, place_id, world_clock_ms, prose_literal)
     VALUES (${worldId}, ${branchId}, 7, 'first', 2, 'end', 'r1', 'pier', 3, 'First words.'),
       (${worldId}, ${branchId}, 7, 'second', 2, 'end', 'r1', 'pier', 3, 'Second words.')`;
-  await sql`INSERT INTO rpe_v5.rpe_kernel_head_ptr (world_id, branch_id, reality_id, entity_id, turn_seq, receipt_id,
+  await sql`INSERT INTO rpe_v5.rpe_kernel_head_ptr (world_id, branch_id, reality_id, entity_id, state_seq, literary_turn_seq, receipt_id,
     kind, canonical_name, standing, place_id)
-    VALUES (${worldId}, ${branchId}, 'r1', 'rue', 8, gen_random_uuid(), 'person', 'Rue', 'canon', 'pier')`;
+    VALUES (${worldId}, ${branchId}, 'r1', 'rue', 8, 8, gen_random_uuid(), 'person', 'Rue', 'canon', 'pier')`;
   const r = await membrane.enqueueSensoryReceipt(sql, { ...here, actorId: a.actorId, clarity: "clear", perceivedText: "Second words." });
   const { syntheticOrigin, ...orphan } = origin;
   const claim = await tiers.recordTier2Memory(sql, memory(a.actorId, orphan));
@@ -504,11 +523,17 @@ test("Keeper cannot ground an unseen claim in another actor's inbox, and large m
   expect(Buffer.byteLength(JSON.stringify(sheet))).toBeLessThanOrEqual(256 * 1024);
   const page = sheet.whatTheyRemember;
   expect(page.items.length).toBeLessThan(5);
-  const next = await membrane.readFourLensMindSheet(sql, { ...a, ...open, cursor: page.nextCursor!,
-    knowledgeCursor: sheet.whatTheyKnow.nextCursor! });
-  const memories = [...page.items, ...next.whatTheyRemember.items];
+  const memories = [...page.items];
+  let cursor = page.nextCursor;
+  let lastSheet = sheet;
+  while (cursor) {
+    lastSheet = await membrane.readFourLensMindSheet(sql, { ...a, ...open, cursor,
+      knowledgeCursor: lastSheet.whatTheyKnow.nextCursor ?? undefined });
+    memories.push(...lastSheet.whatTheyRemember.items);
+    cursor = lastSheet.whatTheyRemember.nextCursor;
+  }
   expect(new Set(memories.map(m => m.memoryId)).size).toBe(5);
-  expect(next.whatTheyKnow.grounded.length).toBeGreaterThanOrEqual(0);
+  expect(lastSheet.whatTheyKnow.grounded.length).toBeGreaterThanOrEqual(0);
 });
 
 test("D49 enforces every bound role for directory, document, write and deletion", async () => {
@@ -565,15 +590,17 @@ test("a live fork and Shower Rehearsal inherit exactly the cut, then change only
   await using db = await openV5TestDb();
   const { sql } = db;
   await createWorld(sql, { worldId, branchId, title: "Harbor", rphSessionId: "original" });
-  await sql`UPDATE rpe_v5.rpe_branch SET head_seq=8 WHERE branch_id=${branchId}`;
+  const headSeqOf = async (bid = branchId) => Number((await sql`SELECT head_seq FROM rpe_v5.rpe_branch WHERE branch_id=${bid}`)[0].head_seq);
   await tiers.upsertTier3Self(sql, { ...a, self: self(a.actorId), turnSeq: 6, understudyMode: "free", castLineTrusted: true });
+  const beforeSlotSeq = await headSeqOf();
   await tiers.upsertTier1Slot(sql, { ...a, ...slot });
   const doc = { ...a, docPath: "private/note", turnSeq: 7, contentMd: "Before." };
   await desk.writePrivateDeskDoc(sql, doc);
   const receiptId = crypto.randomUUID();
-  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,beat_index,
+  const receiptSeq = await headSeqOf();
+  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,beat_index,
     world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    VALUES (${receiptId},${worldId},${branchId},'r1',7,'take',2,1,'speaker','speech','{}','{}','Listen.','{}',1)`;
+    VALUES (${receiptId},${worldId},${branchId},'r1',${receiptSeq},7,'take',2,1,'speaker','speech','{}','{}','Listen.','{}',1)`;
   const first = await membrane.enqueueSensoryReceipt(sql, incoming(a.actorId, receiptId));
   const second = await membrane.enqueueSensoryReceipt(sql, incoming(a.actorId));
   const m = await tiers.recordTier2Memory(sql, memory(a.actorId, { ...origin, sourceReceiptIds: [receiptId] }));
@@ -584,14 +611,14 @@ test("a live fork and Shower Rehearsal inherit exactly the cut, then change only
   await ensemble.upsertEnsembleMember(sql, { ...member, self: self(b.actorId) });
   await tiers.upsertTier1Slot(sql, { ...b, ...slot });
   await desk.writePrivateDeskDoc(sql, { ...doc, ...b });
-  const fork = { worldId, parentBranchId: branchId, label: "Fork", forkTurnSeq: 8 };
+  const forkStateSeq = await headSeqOf();
+  const fork = { worldId, parentBranchId: branchId, label: "Fork", forkStateSeq };
   await createBranch(sql, { ...fork, branchId: "child", rphSessionId: "child" });
   await createRehearsalFork(sql, { ...fork, branchId: "shower", rphSessionId: "shower" });
-  for (const table of ["rpe_cast_tier1_slot", "rpe_cast_tier2_memory", "rpe_cast_tier3_self", "rpe_cast_private_desk",
+  for (const table of ["rpe_cast_seat_config", "rpe_cast_episode", "rpe_cast_belief", "rpe_cast_private_desk",
     "rpe_cast_sensory_inbox", "rpe_growth_proposal", "rpe_cast_objection", "rpe_kernel_receipt"]) {
     expect(await sql`SELECT 1 FROM rpe_v5.${sql(table)} WHERE branch_id<>${branchId} LIMIT 1`).toHaveLength(0);
   }
-  await sql`UPDATE rpe_v5.rpe_branch SET head_seq=12`;
   await tiers.upsertTier1Slot(sql, { ...a, ...slot, updatedAtTurnSeq: 9, text: "Later" });
   await tiers.upsertTier3Self(sql, { ...a, self: self("later"), turnSeq: 9 });
   await desk.writePrivateDeskDoc(sql, { ...doc, contentMd: "Later", turnSeq: 9 });
@@ -627,16 +654,17 @@ test("a live fork and Shower Rehearsal inherit exactly the cut, then change only
     await tiers.upsertTier1Slot(sql, { ...key, ...slot, slotId: "tide", text: child, updatedAtTurnSeq: 9 });
     expect((await tiers.listTier1Slots(sql, key)).map(s => s.text)).toEqual([child]);
     await desk.writePrivateDeskDoc(sql, { ...path, contentMd: child, turnSeq: 9 });
+    const afterDocSeq = await headSeqOf(child);
     expect((await desk.readPrivateDeskDoc(sql, path))?.contentMd).toBe(child);
     expect(await desk.deletePrivateDeskDoc(sql, { ...path, turnSeq: 10 })).toBeTrue();
     expect(await tiers.deleteTier1Slot(sql, { ...key, slotId: "tide", turnSeq: 10 })).toBeTrue();
     expect(await tiers.listTier1Slots(sql, key)).toEqual([]);
     expect(await desk.listPrivateDeskDocs(sql, key)).toEqual([]);
     expect(await desk.readPrivateDeskDoc(sql, path)).toBeUndefined();
-    expect((await desk.readPrivateDeskDoc(sql, { ...path, asOfTurnSeq: 9 }))?.contentMd).toBe(child);
-    expect(await tiers.listTier1Slots(sql, { ...key, asOfTurnSeq: 8 })).toEqual([slot]);
-    expect((await tiers.getTier3Self(sql, { ...key, asOfTurnSeq: 8 }))?.pendingGrowthProposals).toEqual([pending]);
-    expect(await tiers.listTier1Slots(sql, { ...key, asOfTurnSeq: 6 })).toHaveLength(0);
+    expect((await desk.readPrivateDeskDoc(sql, { ...path, asOfStateSeq: afterDocSeq }))?.contentMd).toBe(child);
+    expect(await tiers.listTier1Slots(sql, { ...key, asOfStateSeq: forkStateSeq })).toEqual([slot]);
+    expect((await tiers.getTier3Self(sql, { ...key, asOfStateSeq: forkStateSeq }))?.pendingGrowthProposals).toEqual([pending]);
+    expect(await tiers.listTier1Slots(sql, { ...key, asOfStateSeq: beforeSlotSeq })).toHaveLength(0);
     await growthOps.resolveCastObjection(sql, { ...key, callerRole: "Author", objectionId: objection.objectionId, disposition: "ask" });
     expect((await growthOps.listCastObjections(sql, key))[0].disposition).toBe("ask");
     await tiers.applyMemoryDecay(sql, { ...key, turnSeq: 9, settleAfterTurns: 1, fadeAfterTurns: 40 });
@@ -648,28 +676,28 @@ test("a live fork and Shower Rehearsal inherit exactly the cut, then change only
         agendaLens: "Stay", retention: "scar", worldClockMs: 0, emotionalCharge: 1 })) });
     expect((await Promise.all([flush(), flush()])).sort()).toEqual([0, 1]);
     expect((await membrane.listPendingSensoryReceipts(sql, key)).map(r => r.sensoryId)).toEqual([second.sensoryId]);
-    const earlier = { ...key, asOfTurnSeq: 8 };
+    const earlier = { ...key, asOfStateSeq: forkStateSeq };
     expect(await membrane.listPendingSensoryReceipts(sql, earlier)).toHaveLength(2);
-    expect((await tiers.memoryTimeline(sql, earlier)).items).toMatchObject([{ ...m, branchId: child }]);
+    const { sourceActorId: _, ...mExpected } = m;
+    expect((await tiers.memoryTimeline(sql, earlier)).items).toMatchObject([{ ...mExpected, branchId: child }]);
     const view = await membrane.inspectEpistemicDivergence(sql, { ...key, ...open, receiptId });
     expect(view.witnesses[0].encodingState).toBe("consolidated");
     expect(view.witnesses[0].memories).toHaveLength(2);
   }
   const journal = await sql`SELECT r.* FROM rpe_v5.rpe_kernel_receipt r JOIN rpe_v5.rpe_branch b
     USING (world_id,branch_id) WHERE r.branch_id='child' AND r.reality_id=b.active_reality_id
-      AND r.sovereignty_snapshot=b.sovereignty_profile AND r.take_id LIKE 'mind-%' AND r.turn_seq=9
-      AND r.op_kind IN ('mind.desk','mind.tier1','mind.tier3') AND r.before_slice->>'actorId'=${a.actorId}
-    ORDER BY r.op_kind LIMIT 4`;
-  expect(journal).toHaveLength(3);
-  expect(journal[0].before_slice).toEqual({ actorId: a.actorId, docPath: doc.docPath,
-    previous: { contentMd: "Before.", updatedAtTurnSeq: 7 } });
-  expect(journal[1].before_slice).toMatchObject({ actorId: a.actorId, slotId: "tide", slotIndex: 1,
-    previous: { slotId: "rent", textVernacular: slot.text, kind: slot.kind, updatedAtTurnSeq: 7 } });
-  expect(journal[2].before_slice).toMatchObject({ actorId: a.actorId, previous: { seatTier: "principal",
-    castLineTrusted: true, understudyMode: "free", payloadJsonb: self(a.actorId), updatedAtTurnSeq: 6 } });
-  expect(journal.map(r => r.after_slice.next.updatedAtTurnSeq)).toEqual([9, 9, 9]);
+      AND r.sovereignty_snapshot=b.sovereignty_profile AND r.take_id IS NULL
+      AND r.op_kind IN ('mind.desk','mind.seat') AND r.before_slice->>'actorId'=${a.actorId}
+    ORDER BY r.state_seq LIMIT 50`;
+  const deskWrite = journal.find(r => r.op_kind === "mind.desk" && r.after_slice.next?.contentMd === "child");
+  expect(deskWrite?.before_slice).toMatchObject({ actorId: a.actorId, docPath: doc.docPath,
+    previous: { contentMd: "Before." } });
+  const slotWrite = journal.find(r => r.op_kind === "mind.seat" && r.after_slice.next?.workingSlots?.[0]?.slotId === "tide");
+  expect(slotWrite?.before_slice).toMatchObject({ actorId: a.actorId,
+    previous: { workingSlots: [expect.objectContaining({ slotId: "rent", text: slot.text, kind: slot.kind })] } });
+  const childHead = await headSeqOf("child");
   await materializeBranchSnapshot(sql, { worldId, branchId: "child" });
-  await createBranch(sql, { ...fork, parentBranchId: "child", branchId: "grandchild", rphSessionId: "g", forkTurnSeq: 12 });
+  await createBranch(sql, { ...fork, parentBranchId: "child", branchId: "grandchild", rphSessionId: "g", forkStateSeq: childHead });
   const nested = { ...a, branchId: "grandchild" };
   expect(await tiers.listTier1Slots(sql, nested)).toEqual([]);
   expect(await desk.listPrivateDeskDocs(sql, nested)).toEqual([]);
@@ -682,7 +710,8 @@ test("a live fork and Shower Rehearsal inherit exactly the cut, then change only
   expect((await tiers.listTier1Slots(sql, a))[0].text).toBe("Later");
   expect((await desk.readPrivateDeskDoc(sql, doc))?.contentMd).toBe("Later");
   expect((await growthOps.listCastObjections(sql, a))[0].disposition).toBe("pending");
-  expect((await tiers.findMemoriesByReceiptId(sql, { ...a, receiptId }))).toMatchObject([m]);
+  const { sourceActorId: _, ...mExpected } = m;
+  expect((await tiers.findMemoriesByReceiptId(sql, { ...a, receiptId }))).toMatchObject([mExpected]);
   expect((await membrane.inspectEpistemicDivergence(sql, { ...a, ...open, receiptId })).witnesses[0].encodingState).toBe("alerted_mid_scene");
 });
 

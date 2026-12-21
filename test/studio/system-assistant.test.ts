@@ -12,7 +12,7 @@ const client = `
   import "./src/studio/tokens/studio.css";
   import { PALETTES } from "./src/studio/tokens";
   import { AssistantDesk, AssistantDrawer } from "./src/studio/assistant";
-  import { SystemPosture, createSystemClient } from "./src/studio/system";
+  import { SystemPosture, AgentsProfilesSection, PromptStudioSection, FilesSection, createSystemClient } from "./src/studio/system";
   const at = ${at};
   const change = { receiptId: "${uuid}", headSeq: 1190, realityId: "r1", wordedSummary: "Moved the ferry to the west quay." };
   const entries = [
@@ -61,9 +61,19 @@ const client = `
     const root = document.querySelector("main");
     Object.assign(root.style, PALETTES.parchment.light);
     const props = {worldId:"harbor",branchId:"winter",catalog};
-    if (location.hash.startsWith("#/system/")) render(<SystemPosture {...props} client={system} />, root);
-    else if (location.hash === "#drawer") render(<AssistantDrawer {...props} onClose={()=>location.hash="#desk"} />,root);
-    else render(<AssistantDesk {...props}/>,root);
+    const story = {worldId:"harbor",branchId:"winter"};
+    const sysIdx = location.hash.indexOf("/system/");
+    const sub = sysIdx >= 0 ? location.hash.slice(sysIdx + 8).split(/[/?]/)[0] : "";
+    if (sub === "agents") render(<section class="sys"><div class="sys-main stack"><AgentsProfilesSection client={system} story={story} catalog={catalog} /></div></section>, root);
+    else if (sub === "prompts") render(<section class="sys"><div class="sys-main stack"><PromptStudioSection client={system} story={story} catalog={catalog} /><PromptStudioSection client={system} story={story} catalog={catalog} directing /></div></section>, root);
+    else if (sub === "files") render(<section class="sys"><div class="sys-main stack"><FilesSection client={system} story={story} catalog={catalog} /></div></section>, root);
+    else if (sysIdx >= 0) render(<SystemPosture {...props} client={system} />, root);
+    else if (location.hash === "#drawer") render(<AssistantDrawer {...props} threadId="ferry" onClose={()=>location.hash="#desk"} />,root);
+    else {
+      const general = location.hash.includes("scope=general");
+      const id = location.hash === "#desk" ? "ferry" : location.hash.split("?")[0].split("/assistant/")[1];
+      render(<AssistantDesk {...props} scope={general ? "general" : undefined} threadId={id}/>,root);
+    }
   }
   addEventListener("hashchange",mount);
   mount();
@@ -71,7 +81,7 @@ const client = `
 
 test("Assistant and owner operations remain usable in the Studio shell", async () => {
   const build = await Bun.build({ entrypoints: ["system.tsx"], files: { "system.tsx": client },
-    target: "browser", format: "iife", jsx: { importSource: "preact", runtime: "automatic" } });
+    target: "browser", format: "esm", jsx: { importSource: "preact", runtime: "automatic" } });
   expect(build.success).toBe(true);
   const js = await build.outputs.find(o => o.path.endsWith(".js"))!.text();
   const css = await build.outputs.find(o => o.path.endsWith(".css"))!.text();
@@ -106,6 +116,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     calls.push(method + " " + path + "?" + params);
     switch (path) {
       case "/worlds": return json([{worldId:"harbor", title:"The windward crossing"}]);
+      case "/worlds/harbor": return json({worldId:"harbor", title:"The windward crossing"});
       case "/worlds/harbor/branches": return json([{branchId:"winter", label:"Winter crossing", disposition:"live"}]);
       case "/connections/tts/synthesize": return new Response(Buffer.from(
         "UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSAAAABAQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eXw==", "base64"), {
@@ -141,18 +152,23 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
         tier:i<7?"company":"story",desk:i<7?"write_all":"read_only",layer:"shipped",promptTokens:9893,toolTokens:2557,
         connectionId:"tern",modelId:"Tern",effort:"high",profileId:applied ? uuid : null }))});
       case "/profiles": return page([{name:"Balanced Chapter",profileId:uuid}]);
+      case "/guidance/profiles/" + uuid + "/apply":
       case "/profiles/" + uuid + "/apply": applied = true; return json({profileId:uuid,applied:16});
+      case story + "/prompt-cache-layers":
       case story + "/prompt-studio":
         if (method === "PUT") prompt=body.slots;
         return json({slots:prompt,zones:[0,1,2,3].map(zone=>({zone,estimatedTokens:300+zone})),
           prefixBreak:{zone:2,nextBlockId:"p2",firstDivergentByte:44},turns:[{turnSeq:8,ratio:0.48},{turnSeq:7,ratio:0.91}]});
       case story + "/director-note": return json(body ?? {scope:"scene",text:"Follow the ferry until the fog lifts."});
+      case "/guidance/artifacts":
       case "/files": return page([file]);
+      case "/guidance/artifacts/content":
       case "/files/content": return json({...file,content:params.get("full")==="true" ? long : long.slice(0,65536),
         nextOffset:params.get("full")==="true" ? null : 65536});
       case "/files/pins": return json({roles:body?.roles ?? ["author"]});
       case "/files/updates": return page(saved ? [] : [{ ...file, previousShipped:"Early morning at the quay.",
         mine:"A cold morning at the quay.",newShipped:"Late morning at the quay." }]);
+      case "/guidance/merge":
       case "/files/updates/resolve":
         if (body.action==="auto_merge") return json({conflict:true,line:1});
         saved=true;
@@ -199,7 +215,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/") return new Response('<!doctype html><meta charset="UTF-8"><meta name="viewport" content="width=device-width">' +
-      '<link rel="stylesheet" href="/app.css"><main data-voice="parchment" data-mode="light"></main><script src="/app.js"></script>',
+      '<link rel="stylesheet" href="/app.css"><main data-voice="parchment" data-mode="light"></main><script type="module" src="/app.js"></script>',
       { headers: { "Content-Type": "text/html" } });
     if (url.pathname === "/app.js") return new Response(js, { headers: { "Content-Type": "text/javascript" } });
     if (url.pathname === "/app.css") return new Response(css, { headers: { "Content-Type": "text/css" } });
@@ -304,6 +320,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await click("General");
     await has("Start a thread");
     await click("This Story");
+    await click(thread.title);
     await has("Change Receipt");
     await click("Assistant Thread · 10/09/2026");
     await has("Couldn’t open this thread");
@@ -345,7 +362,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await inspect();
     await size(356, 800, 2);
     await evaluate("location.hash='#drawer'");
-    await has("Open full workspace");
+    await has("Open Full Assistant ↗");
     await has("Change Receipt");
     await frame();
     await inspect();
@@ -365,11 +382,11 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
       await frame();
     };
     const rendered = async (selector: string) => evaluate<number>("document.querySelectorAll(" + JSON.stringify(selector) + ").length");
-    await route("connections","Run 3-Case Isolation Probe");
+    await route("connections","Run 3-Case Persona-Isolation Probe");
     await has("Antigravity (Local Connected App)");
     await click("Test Format");
     await has("Two-Step recommended");
-    await click("Run 3-Case Isolation Probe");
+    await click("Run 3-Case Persona-Isolation Probe");
     await has("Attribution");
     expect(await rendered(".callout [role=status] .pill")).toBe(3);
     expect(await text()).toMatch(/Pass[\s\S]*Fail[\s\S]*Pass/);
@@ -450,12 +467,12 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await click("Save note");
     expect(writes.at(-1)?.body).toEqual({scope:"chapter",text:"Wait on the west bank."});
     await route("files","library/harbor.md");
-    await has("Shipped [Read-Only] → User Global → World → Story Branch");
+    await has("Shipped [Read-Only] → Global → World → Branch");
     await activate(".sys-file");
     await has("Showing first 64 KB of 92 KB");
     await click("Load full file");
     await wait("document.querySelector('.cm-editor')");
-    await click("Pin to Agent");
+    await click("Pin-to-Agent");
     await has("Workshop Architect");
     await click("Save pins");
     await has("Pins saved");
@@ -511,7 +528,7 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     expect(await text()).not.toContain("$0.00");
     await route("database","pgvector is enabled");
     await has("Export .rpe-world");
-    expect(await evaluate("document.querySelector('a[download]').pathname")).toBe("/api/v1/worlds/harbor/export");
+    expect(await evaluate("document.querySelector('a[href*=\"/export\"][download]').pathname")).toBe("/api/v1/worlds/harbor/export");
     await evaluate(`(() => {
       const transfer = new DataTransfer();
       transfer.items.add(new File(["portable test record"],"record.rpe-world"));
@@ -540,8 +557,8 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await has("No active terminal tasks");
     await click("Check for updates");
     await has("5.0.1");
-    await click("Update now");
-    expect(writes.at(-1)?.body).toEqual({channel:"release",expectedVersion:"5.0.1"});
+    await click("Apply · Update now");
+    expect(writes.at(-1)?.body).toEqual({action:"apply",channel:"alpha",expectedVersion:"5.0.1"});
     await size(356,800,2);
     await send("Page.reload");
     await has("Backup completed");
@@ -550,14 +567,12 @@ test("Assistant and owner operations remain usable in the Studio shell", async (
     await frame();
     await inspect();
     await route("upgrade","All tables verified");
-    await has("Crystallize Legacy Minds");
+    await has("Review cast memories and preview the cost");
     await evaluate("document.querySelector('main').dataset.mode = 'dark'");
     await input(".sys-select select","connections");
-    await has("Run 3-Case Isolation Probe");
+    await has("Run 3-Case Persona-Isolation Probe");
     await inspect();
-    await input(".sys-select select","agents");
-    await has("12,450 tokens");
-    await inspect();
+    await route("agents","12,450 tokens");
     await click("Edit");
     await has("Full prompt");
     await has("Coastal Tern");

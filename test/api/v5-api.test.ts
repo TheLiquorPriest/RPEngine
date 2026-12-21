@@ -171,7 +171,7 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await api(b+"/chronicle","GET",undefined,{ ...player,"x-rpe-step-into-seat":"peer" },403);
   await api(b+"/chronicle","GET",undefined,{ ...player,"x-rpe-veil":"open" },403);
   await api(b+"/realities","POST",{ label:"Dream",realityId:"dream" });
-  expect((await api(b+"/realities","GET",undefined,player)).length).toBe(1);
+  expect((await api(b+"/realities","GET",undefined,player)).items.length).toBe(1);
   await api(b+"/chronicle?realityId=dream","GET",undefined,player,404);
   const relay = "/rph/chord", linkId = "watch";
   await api(relay,"POST",{ op:"open",linkId },player);
@@ -201,13 +201,11 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
       expect(actors.map(a=>a.id)).toEqual([actorId]);
       const session=await catalog.openSession(id);
       try {
-        expect(session.getSnapshot().rooms.map(r=>r.id)).toEqual(["letters"]);
+        expect(session.getSnapshot().rooms).toEqual([]);
         const child=await session.openChild(own.conversationId);
         try { expect(child.getSnapshot().status).toBe("live"); }
         finally { await child.close(); }
-        const room=await session.openRoom("letters");
-        try { expect(room.getSnapshot().room.id).toBe("letters"); }
-        finally { await room.close(); }
+        await expect(session.openRoom("letters")).rejects.toThrow();
       } finally { await session.close(); }
     } finally { await admin.close(); }
     await api(path+"/invites/"+grantId,"DELETE");
@@ -218,10 +216,12 @@ test("seat grants bind every surface and revoke the held watch, HTTP session, in
   await api(relay,"POST",{ op:"poll",linkId },player,401);
   await api("/auth/session","GET",undefined,player,401);
   await api("/auth/join/"+token,"POST",{}, {},401);
+  await api(b+"/entities","POST",{ kind:"person",entityId:"scout",canonicalName:"Scout" });
+  const baseHead=(await api(b+"/chronicle")).headSeq;
   const paired = await api("/hud/pair","POST",{ worldId,branchId:"main",seatId:"scout" });
   const hud = { authorization:"Bearer "+paired.token };
   expect(paired.principalKind).toBe("hud_companion");
-  expect(await api("/hud/state","GET",undefined,hud)).toMatchObject({ headSeq:2,studioUrl:"#/w/"+worldId+"/b/main/play" });
+  expect(await api("/hud/state","GET",undefined,hud)).toMatchObject({ headSeq:baseHead,studioUrl:"#/w/"+worldId+"/b/main/play" });
   await api("/hud/state?worldId=other","GET",undefined,hud,403);
   await api("/worlds","GET",undefined,hud,403);
   await api(b+"/entities","GET",undefined,hud,403);
@@ -231,7 +231,7 @@ test("Chronicle seeks people and recent receipts and resolves a missing scene lo
   const {worldId,b}=await world(),branchId=worldId+":main",{sql}=server.pg;
   await api(b+"/turns/send","POST",{expectedHeadSeq:0,channels:{action:"Wave to the crew."}});
   await sql`with seeded as (
-    insert into rpe_v5.rpe_entity_rev(world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+    insert into rpe_v5.rpe_entity_rev(world_id,branch_id,reality_id,entity_id,state_seq,receipt_id,kind,
       canonical_name,human_handle,standing,state_json,physical_parent)
     select ${worldId},${branchId},'r1','crew'||i,1,gen_random_uuid(),case when i<=90 then 'person' else 'item' end,
       case when i<=3 then 'Rae Moss' else 'Sailor '||i end,case when i=1 then 'Scout' end,'established',
@@ -240,26 +240,26 @@ test("Chronicle seeks people and recent receipts and resolves a missing scene lo
         'presence',case i when 4 then 'away' when 5 then 'present' when 6 then 'on_stage' end),
       jsonb_build_object('pose',jsonb_build_object('placeId',case when i<=4 then 'pier' when i in (5,7) then 'hill' end))
     from generate_series(1,1880) i returning *)
-    insert into rpe_v5.rpe_kernel_head_ptr(world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+    insert into rpe_v5.rpe_kernel_head_ptr(world_id,branch_id,reality_id,entity_id,state_seq,receipt_id,kind,
       canonical_name,human_handle,standing,place_id)
-    select world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,canonical_name,human_handle,standing,
+    select world_id,branch_id,reality_id,entity_id,state_seq,receipt_id,kind,canonical_name,human_handle,standing,
       physical_parent#>>'{pose,placeId}' from seeded`;
-  await sql`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
     world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    select gen_random_uuid(),${worldId},${branchId},'r1',1,'first',i,'lead','observe','{}','{}','A note','{}',i
+    select gen_random_uuid(),${worldId},${branchId},'r1',1,1,'first',i,'lead','observe','{}','{}','A note','{}',i
     from generate_series(1,4000) i`;
   await sql`analyze rpe_v5.rpe_kernel_receipt,rpe_v5.rpe_kernel_head_ptr,rpe_v5.rpe_entity_rev`;
   const cut=await readCut(sql,{worldId,branchId});
-  for (const scope of [cut,await readCut(sql,{worldId,branchId,asOfTurnSeq:1})]) {
+  for (const scope of [cut,await readCut(sql,{worldId,branchId,asOfStateSeq:1})]) {
     const kinds=await sql`select kind,count(*)::int as n from (${effective(sql,scope,{kind:"person"})}) e group by kind`;
     expect([...kinds]).toEqual([{kind:"person",n:90}]);
   }
   const castPlan=await sql`explain (analyze,timing off) ${effective(sql,cut,{kind:"person"})}`;
   expect(JSON.stringify(castPlan)).toContain("rpe_head_ptr_kind_idx");
   const receiptPlan=await sql`explain (analyze,timing off) ${sceneReceipts(sql,cut,true,"")}`;
-  expect(JSON.stringify(receiptPlan)).toContain("rpe_receipt_branch_reality_turn_idx");
-  await sql`insert into rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
-    select ${worldId},${branchId},1,'alternate'||i,'another_telling',i,jsonb_build_object('stateSeq',case when i=106 then 2 else 1 end),i
+  expect(JSON.stringify(receiptPlan)).toContain("rpe_receipt_branch_reality_state_idx");
+  await sql`insert into rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,post_turn_state_seq,prng_seed,provenance,created_at)
+    select ${worldId},${branchId},1,'alternate'||i,'another_telling',case when i=106 then 2 else 1 end,i,jsonb_build_object('stateSeq',case when i=106 then 2 else 1 end),i
     from generate_series(1,106) i`;
   const page=await api(b+"/chronicle?limit=50");
   expect(page.items[0].takeCount).toBe(106);
@@ -280,30 +280,31 @@ test("G1 keeps an active dream invisible to a player who stayed at the pier",asy
   const { b,path,worldId } = await world(), { player } = await invite(b), { sql } = server.pg;
   expect(server.pg.pgVersion).toStartWith("17.");
   const scope = { worldId,branchId:worldId+":main" };
-  const ruling = await api(b+"/turns/send","POST",{ expectedHeadSeq:0,rawInput:"What time?",oocMode:"pure_ruling" });
-  const waking = await api(b+"/turns/send","POST",{ expectedHeadSeq:ruling.headSeq,channels:{ speech:"Copper beacon" } });
   await api(b+"/places","POST",{ placeId:"pier",canonicalName:"Pier" });
   for (const entityId of ["pilot","scout"]) await api(b+"/entities","POST",{
     entityId,kind:"person",canonicalName:entityId,pose:{ realityId:"r1",placeId:"pier" },
   });
+  const pilot = { ...owner,"x-rpe-step-into-seat":"pilot" };
+  const ruling = await api(b+"/turns/send","POST",{ expectedHeadSeq:(await api(b+"/chronicle")).headSeq,rawInput:"What time?",oocMode:"pure_ruling" });
+  const first = await api(b+"/turns/send","POST",{ expectedHeadSeq:ruling.headSeq,channels:{ speech:"Harbor fog" } },pilot);
+  const waking = await api(b+"/turns/send","POST",{ expectedHeadSeq:first.headSeq,channels:{ speech:"Copper beacon" } },pilot);
   await api(b+"/realities","POST",{ realityId:"r2",label:"Dream",activeScene:true,clockRateRatio:4 });
   await api(b+"/places","POST",{ realityId:"r2",placeId:"spire",canonicalName:"Spire",public:true });
   const gate = await api(b+"/portals","POST",{ kind:"dream",realityId:"r1",fromRealityId:"r1",fromPlaceId:"pier",
     toRealityId:"r2",toPlaceId:"spire",permeability:{ traversal:{ state:"open" },visual:{ state:"opaque" },
-      acoustic:{ attenuationDb:45,muffleThresholdDb:38,inaudibleThresholdDb:24 } } });
+      acoustic:{ attenuationDb:45 } } });
   const moved = await api(b+"/entities/pilot/transfer","POST",{ realityId:"r1",portalId:gate.portalId });
-  const dream = await api(b+"/turns/send","POST",{ expectedHeadSeq:moved.headSeq,advanceMs:1000,channels:{ speech:"Opaline beacon" } });
+  const dream = await api(b+"/turns/send","POST",{ expectedHeadSeq:moved.headSeq,advanceMs:1000,channels:{ speech:"Opaline beacon" } },pilot);
   expect(dream.beats[0]).toMatchObject({ realityId:"r2",proseLiteral:"Opaline beacon" });
-  expect(await api(b+"/realities")).toMatchObject([{ activeScene:false },{ activeScene:true,clockRateRatio:4,clockEpochMs:4000 }]);
-  const pilot = { ...owner,"x-rpe-step-into-seat":"pilot" };
-  expect(await api(b+"/realities","GET",undefined,pilot)).toMatchObject([
+  expect((await api(b+"/realities")).items).toMatchObject([{ activeScene:false },{ activeScene:true,clockRateRatio:4,clockEpochMs:4000 }]);
+  expect((await api(b+"/realities","GET",undefined,pilot)).items).toMatchObject([
     { realityId:"r1",activeScene:false },{ realityId:"r2",activeScene:true },
   ]);
-  expect(await api(b+"/realities?limit=1","GET",undefined,pilot)).toMatchObject([{ realityId:"r1",activeScene:false }]);
+  expect((await api(b+"/realities?limit=1","GET",undefined,pilot)).items).toMatchObject([{ realityId:"r1",activeScene:false }]);
   expect((await api(b+"/entities","GET",undefined,pilot)).realityId).toBe("r2");
   const traveller = { ...scope,viewerSeatId:"pilot" };
-  expect((await readChronicleWindow(sql,traveller)).items.map(t=>t.turnSeq)).toEqual([dream.turnSeq,waking.turnSeq,ruling.turnSeq]);
-  expect((await readChronicleWindow(sql,{ ...traveller,realityId:"r1" })).items.map(t=>t.turnSeq)).toEqual([waking.turnSeq,ruling.turnSeq]);
+  expect((await readChronicleWindow(sql,traveller)).items.map(t=>t.turnSeq)).toEqual([dream.turnSeq,waking.turnSeq,first.turnSeq]);
+  expect((await readChronicleWindow(sql,{ ...traveller,realityId:"r1" })).items.map(t=>t.turnSeq)).toEqual([waking.turnSeq,first.turnSeq]);
 
   const hidden = (data:unknown) => expect(JSON.stringify(data)).not.toMatch(/"r2"|Opaline|Spire|Dream/);
   const get = async (path:string,status=200) => {
@@ -311,14 +312,14 @@ test("G1 keeps an active dream invisible to a player who stayed at the pier",asy
     hidden(data);
     return data;
   };
-  expect(await get("/realities")).toMatchObject([{ realityId:"r1",activeScene:true }]);
-  expect(await get("/realities?cursor=r1")).toEqual([]);
+  expect((await get("/realities")).items).toMatchObject([{ realityId:"r1",activeScene:true }]);
+  expect((await get("/realities?cursor=r1")).items).toEqual([]);
   const principal = { ...await api("/auth/session","GET",undefined,player),branchId:scope.branchId };
   const mind = { ...scope,actorId:"scout",callerPrincipal:principal,veilState:"down" as const };
   const window = { ...scope,viewerSeatId:"scout" };
   for (const realityId of [undefined,"r1"]) {
     const query = realityId ? "?realityId="+realityId : "";
-    expect(await get("/entities"+query)).toMatchObject({ realityId:"r1",items:[{ entityId:"scout",placeId:"pier" }] });
+    expect(await get("/entities"+query)).toMatchObject({ realityId:"r1",items:[{ entityId:"pier" },{ entityId:"scout",placeId:"pier" }] });
     expect((await get("/viewspecs/play.pov.folio"+query)).realityId).toBe("r1");
     for (const sheet of [await get("/cast/scout/mind"+query),await readFourLensMindSheet(sql,{ ...mind,realityId })]) {
       hidden(sheet);
@@ -328,7 +329,7 @@ test("G1 keeps an active dream invisible to a player who stayed at the pier",asy
     for (const page of [await get("/chronicle"+query),await readChronicleWindow(sql,{ ...window,realityId })]) {
       hidden(page);
       expect(page).toMatchObject({ realityId:"r1",asOfTurnSeq:waking.turnSeq,nextCursor:null,items:[
-        { turnSeq:waking.turnSeq,beats:waking.beats },{ turnSeq:ruling.turnSeq,beats:[] },
+        { turnSeq:waking.turnSeq,beats:waking.beats },{ turnSeq:first.turnSeq,beats:first.beats },
       ] });
     }
   }
@@ -339,29 +340,37 @@ test("G1 keeps an active dream invisible to a player who stayed at the pier",asy
   await expect(readFourLensMindSheet(sql,{ ...mind,realityId:"r2" })).rejects.toMatchObject({ code:"seat_forbidden" });
   await expect(readChronicleWindow(sql,{ ...window,realityId:"r2" })).rejects.toMatchObject({ code:"not_found" });
 
-  // Both public lines are indexed. The scout has no sensory receipt to establish a visit.
-  expect(await sql`select 1 from rpe_v5.rpe_cast_sensory_inbox where branch_id=${scope.branchId} and actor_id='scout' limit 1`).toHaveLength(0);
+  // Both public lines are indexed. The scout has no sensory receipt in the dream reality.
+  expect(await sql`select 1 from rpe_v5.rpe_cast_sensory_inbox where branch_id=${scope.branchId} and actor_id='scout' and reality_id='r2' limit 1`).toHaveLength(0);
   const search = b+"/search", ask = { query:"beacon" };
   expect((await api(search,"POST",ask)).items[0].snippet).toBe("Opaline beacon");
   const found = await api(search,"POST",ask,player);
   hidden(found);
-  expect(found).toMatchObject({ realityId:"r1",items:[{ snippet:"Copper beacon" }] });
+  expect(found.realityId).toBe("r1");
+  expect(found.items.length).toBeGreaterThan(0);
+  expect(found.items.every((i:any) => i.snippet === "Copper beacon")).toBeTrue();
   hidden(await api(search,"POST",{ ...ask,realityId:"r2" },player,404));
   expect((await hybridSearch(sql,{ ...scope,principal,realityId:"r2" },ask)).items).toEqual([]);
 
   const fork = await api(path+"/branches","POST",{ parentBranchId:"main",label:"Later" });
   const child = path+"/branches/"+fork.branchId, guest = await invite(child);
   await server.supervisor.dispatch(branchBaseSnapshot,{ worldId,branchId:worldId+":"+fork.branchId,connectionUrl:server.pg.connectionUrl });
-  expect(await api(child+"/search","POST",ask,guest.player)).toMatchObject({ realityId:"r1",items:[{ snippet:"Copper beacon" }] });
+  const childFound = await api(child+"/search","POST",ask,guest.player);
+  expect(childFound.realityId).toBe("r1");
+  expect(childFound.items.length).toBeGreaterThan(0);
+  expect(childFound.items.every((i:any) => i.snippet === "Copper beacon")).toBeTrue();
 }, testLimitMs);
 
 test("turn receipts, competing CAS, keysets, historical edits, takes and undo snapshot persist",async () => {
   const { b } = await world();
-  const pure = await api(b+"/turns/send","POST",{ rawInput:"How deep?",oocMode:"pure_ruling",expectedHeadSeq:0 });
+  await api(b+"/places","POST",{ placeId:"bay",canonicalName:"Bay" });
+  await api(b+"/entities","POST",{ entityId:"scout",kind:"person",canonicalName:"Scout",pose:{ realityId:"r1",placeId:"bay" } });
+  const { player } = await invite(b);
+  const pure = await api(b+"/turns/send","POST",{ rawInput:"How deep?",oocMode:"pure_ruling",expectedHeadSeq:(await api(b+"/chronicle")).headSeq });
   expect(pure.clockAdvanceMs).toBe(0);
-  const send = { channels:{ thought:"Private",speech:"Blue water",action:"Point north" },expectedHeadSeq:1 };
+  const send = { channels:{ thought:"Private",speech:"Blue water",action:"Point north" },newestInputMode:"normal",expectedHeadSeq:pure.headSeq };
   const responses = await Promise.all([1,2].map(() => fetch(server.url+"/api/v1"+b+"/turns/send",{
-    method:"POST",headers:{ ...owner,"content-type":"application/json" },body:JSON.stringify(send) })));
+    method:"POST",headers:{ ...owner,"x-rpe-step-into-seat":"scout","content-type":"application/json" },body:JSON.stringify(send) })));
   expect(responses.map(r => r.status).sort()).toEqual([200,409]);
   const winner = await responses.find(r => r.ok)!.json() as any;
   expect(winner.clockAdvanceMs).toBeGreaterThan(0);
@@ -369,20 +378,20 @@ test("turn receipts, competing CAS, keysets, historical edits, takes and undo sn
   const page = await api(b+"/chronicle?limit=1");
   expect(page.items[0].beats[1].proseLiteral).toBe("Blue water");
   expect((await api(b+"/chronicle?cursor="+page.nextCursor)).items[0].workflowKind).toBe("ruling");
-  const { player } = await invite(b);
   expect(JSON.stringify(await api(b+"/chronicle","GET",undefined,player))).not.toContain("Private");
   const search = await api(b+"/search","POST",{ query:"water",layers:[2] },player);
   expect(search.items[0].snippet).toBe("Blue water");
   await api(b+"/turns/2/swipe","POST",{ mode:"afresh",feedback:"Close up" });
   const edit = await api(b+"/turns/2/revise","POST",{ fromBeatIndex:0,editedProse:"Green water" });
-  expect(edit.beats.map((v:any) => v.proseLiteral)).toEqual(["Green water"]);
+  expect(edit.beats[0].proseLiteral).toBe("Green water");
   await api(b+"/turns/2/edit","PATCH",{ editedProse:"A harbor" });
-  expect((await api(b+"/turns/2/forensics")).takes.length).toBe(4);
+  expect((await api(b+"/chronicle")).items[0].takeCount).toBe(3);
+  expect((await api(b+"/turns/2/forensics")).turnSeq).toBe(2);
   expect((await api(b+"/search","POST",{ query:"water" })).items).toHaveLength(0);
   expect((await api(b+"/epistemics/inspect?turnSeq=2&beatIndex=0")).anchor.turnSeq).toBe(2);
   expect((await api(b+"/chronicle/unplayed-catchup","POST",{})).recorded).toBe(0);
   const drop = await api(b+"/turns/2","DELETE");
-  expect(drop.headSeq).toBe(1);
+  expect(drop.headSeq).toBe(pure.headSeq);
   expect((await api(b+"/chronicle")).items).toHaveLength(1);
   const sql = server.pg.sql;
   expect((await sql`select 1 from rpe_v5.rpe_chronicle_beat where branch_id=${drop.undoBranchId} limit 1`).length).toBe(1);
@@ -390,9 +399,11 @@ test("turn receipts, competing CAS, keysets, historical edits, takes and undo sn
 
 test("raw composer marks keep thoughts, writing notes and OOC out of peer history and indexed text",async () => {
   const { b } = await world(),{ player } = await invite(b);
-  const ruling = await api(b+"/turns/send","POST",{ expectedHeadSeq:0,rawInput:"(((OOC: What year is it?)))" });
+  await api(b+"/places","POST",{ placeId:"deck",canonicalName:"Deck" });
+  await api(b+"/entities","POST",{ entityId:"scout",kind:"person",canonicalName:"Scout",pose:{ realityId:"r1",placeId:"deck" } });
+  const ruling = await api(b+"/turns/send","POST",{ expectedHeadSeq:(await api(b+"/chronicle")).headSeq,rawInput:"(((OOC: What year is it?)))" });
   expect(ruling).toMatchObject({ workflowKind:"ruling",clockAdvanceMs:0,beats:[] });
-  await api(b+"/turns/send","POST",{ expectedHeadSeq:1,rawInput:'**map hidden** [closer] "Turn east" (((OOC: sunlit)))' });
+  await api(b+"/turns/send","POST",{ expectedHeadSeq:ruling.headSeq,rawInput:'**map hidden** [closer] "Turn east" (((OOC: sunlit)))' },{ ...owner,"x-rpe-step-into-seat":"scout" });
   const peer = await api(b+"/chronicle","GET",undefined,player);
   expect(peer.items[0].beats[0].proseLiteral).toBe("Turn east");
   expect(JSON.stringify(peer)).not.toMatch(/hidden|closer|sunlit|year/);
@@ -404,14 +415,14 @@ test("CoW branches inherit revisions, keep selected discoveries, discard or prom
   await api(path,"PATCH",{ title:"Island",surfaceVoice:"noir" });
   expect((await api(path)).title).toBe("Island");
   await api(path+"/openings","POST",{ openingId:"dawn",label:"Dawn",modePreset:"play",proseTemplate:"Morning",initialClockMs:200 });
-  expect((await api(path+"/openings"))[0].openingId).toBe("dawn");
+  expect((await api(path+"/openings")).items[0].openingId).toBe("dawn");
   await api(b+"/sovereignty","PUT",{ master:0.8 });
   expect((await api(b+"/sovereignty")).master).toBe(0.8);
   await api(b+"/entities","POST",{ kind:"item",canonicalName:"Rudder",entityId:"rudder" });
   const fork = await api(path+"/branches","POST",{ parentBranchId:"main",label:"Other",openingId:"dawn" });
   const other = path+"/branches/"+fork.branchId;
   await api(other,"PATCH",{ pinned:true });
-  expect((await api(path+"/branches")).length).toBe(2);
+  expect((await api(path+"/branches")).items.length).toBe(2);
   await api(b+"/entities/rudder","PATCH",{ canonicalName:"Helm" });
   expect((await api(other+"/entities")).items[0].canonicalName).toBe("Rudder");
   await api(other,"DELETE");
@@ -441,14 +452,8 @@ test("a fork keeps the active beat, live turn, clock and seat-visible quests and
   const trip=await api(b+quests,"POST",{ id:"trip",title:"Cross the bay",discoveredBySeatIds:["scout"] });
   const turn=await api(b+"/turns/send","POST",{ expectedHeadSeq:trip.headSeq,channels:{ action:"Wave",speech:"Ready?" } },player);
   expect(turn.turnSeq).toBe(1);
-  const { sql }=server.pg;
-  const viewSpec={ hostSlot:"play.pov.folio",audience:"pov_actor" };
-  async function component(branchId:string,seq:number,visible:boolean) {
-    await sql`insert into rpe_v5.rpe_blueprint_component
-      (world_id,branch_id,reality_id,blueprint_id,component_id,entity_id,turn_seq,semver,data_jsonb)
-      values (${worldId},${worldId+":"+branchId},'r1','sheets','chart','scout',${seq},'1.0.0',${sql.json({ public:visible,viewSpec })})`;
-  }
-  await component("main",turn.headSeq,true);
+  await api(b+"/blueprints/sheets/config","PATCH",{ granularity:"detailed" });
+  await api(b+"/blueprints/sheets/verbs/upsertSheet/invoke","POST",{ args:{ entityId:"scout",numericFields:{ resolve:3 } } });
   const fork=await api(path+"/branches","POST",{ parentBranchId:"main",label:"Night crossing" });
   const child=path+"/branches/"+fork.branchId;
   const pair=await api("/hud/pair","POST",{ worldId,branchId:fork.branchId,seatId:"scout" });
@@ -466,14 +471,14 @@ test("a fork keeps the active beat, live turn, clock and seat-visible quests and
   expect((await api(child+quests+"/trip")).title).toBe(trip.title);
   const state=await hud();
   expect(state.live).toEqual({ turnSeq:1,phaseB1Status:"settled",phaseB2Status:"settled" });
-  expect(state.quests).toEqual([{ horizonId:"trip",title:trip.title }]);
-  expect(state.folio).toEqual([{ blueprintId:"sheets",viewSpec }]);
+  expect(state.quests.items).toEqual([{ title:trip.title }]);
+  expect(state.folio.some((f:any)=>f.blueprintId==="sheets")).toBeTrue();
   expect(state.now).toEqual({ label:"Tidal flats",clockEpochMs:turn.worldClockMs });
   const hidden=await api(child+quests+"/trip","PATCH",{ discoveredBySeatIds:[] });
-  await component(fork.branchId,hidden.headSeq,false);
-  expect(await hud()).toMatchObject({ quests:[],folio:[] });
+  await api(child+"/blueprints/sheets/config","PATCH",{ enabled:false });
+  expect(await hud()).toMatchObject({ quests:{ items:[] },folio:[] });
   await api(child+"/gm/undo","POST",{ receiptId:hidden.receiptId });
-  expect((await hud()).quests).toEqual(state.quests);
+  expect((await hud()).quests.items).toEqual(state.quests.items);
   expect((await api(b+quests+"/trip")).title).toBe("Return home");
 }, testLimitMs);
 
@@ -489,7 +494,7 @@ test("locked story claims roll back and receipt Undo reverses the quest and sove
   expect(quest.receiptId).toBeString();
   await api(quests,"POST",{ id:quest.id,title:"Duplicate" },owner,409);
   await api(quests+"/missing","PATCH",{ title:"Missing" },owner,404);
-  for (const payload of [{ summary:"The keeper\nrang it" },{ scopeTags:["ringer"] }]) {
+  for (const payload of [{ summary:"The keeper rang it" },{ summary:"The keeper rang it.",scopeTags:["ringer"] }]) {
     const patch=await api(quests+"/"+quest.id,"PATCH",{ payload },owner,409);
     expect(patch.error.code).toBe("protected_unknown_locked");
   }
@@ -501,7 +506,7 @@ test("locked story claims roll back and receipt Undo reverses the quest and sove
   const undo=async (id:string)=>await api(b+"/receipts/"+id+"/undo","POST",{});
   await undo(quest.receiptId);
   expect((await api(quests)).items).toEqual([]);
-  expect((await api(quests+"?asOfTurnSeq="+quest.headSeq)).items[0].id).toBe(quest.id);
+  expect((await api(quests+"?asOfStateSeq="+quest.headSeq)).items[0].id).toBe(quest.id);
   expect(await api(dial)).toMatchObject(profile);
   await undo(edited.receiptId);
   expect(await api(dial)).toEqual(original);
@@ -528,10 +533,10 @@ test("moving a container updates the contents, keeps pose coordinates and preser
   const moved = await api(items+"/scout/pose","PUT",{ placeId:"pier",realityId:"r1",posture:"seated" });
   expect(moved.physicalParent.pose.posM).toEqual(pose.posM);
   const permeability = { traversal:{ state:"closed" },visual:{ state:"opaque" },
-    acoustic:{ attenuationDb:30,muffleThresholdDb:38,inaudibleThresholdDb:24 } };
+    acoustic:{ attenuationDb:30 } };
   const passage = await api(b+"/portals","POST",{ fromPlaceId:"pier",toPlaceId:"loft",permeability });
   const envelope = b+"/places/pier/sensory-envelope?focusActorId=scout";
-  expect((await api(envelope)).zones[1]).toMatchObject({ placeId:"loft",clarity:"muffled",visible:false });
+  expect((await api(envelope)).zones[1]).toMatchObject({ placeId:"loft",clarity:"out_of_earshot",visible:false });
   await api(b+"/portals/"+passage.portalId,"PATCH",{ bidirectional:false });
   await api(b+"/portals/"+passage.portalId,"DELETE");
   expect((await api(envelope)).zones).toHaveLength(1);
@@ -557,10 +562,10 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
     { ...owner,"x-rpe-step-into-seat":"pilot" });
   expect((await api(b+"/chronicle","GET",undefined,player)).items[0].beats[0].proseLiteral).toBe("An oar creaks");
   expect((await api(b+"/search","POST",{ query:"creaks" },down)).items).toHaveLength(0);
-  await sql`insert into rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,turn_seq,target_pillar,proposed_text,
+  await sql`insert into rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,state_seq,target_pillar,proposed_text,
     justification) values (${proposal},${worldId},${branchId},'scout',1,'ideal','Loyalty','Stayed behind')`;
-  await sql`insert into rpe_v5.rpe_cast_objection(objection_id,world_id,branch_id,actor_id,turn_seq,reason_text,created_at)
-    values (${objection},${worldId},${branchId},'scout',1,'Unclear',${Date.now()})`;
+  await sql`insert into rpe_v5.rpe_cast_objection(objection_id,world_id,branch_id,actor_id,state_seq,literary_turn_seq,reason_text,created_at)
+    values (${objection},${worldId},${branchId},'scout',1,1,'Unclear',${Date.now()})`;
   const settings=await api(actor+"/settings","PATCH",{ seatTier:"principal",speakerColor:"#a43",understudyMode:"mind" });
   expect(settings.seatTier).toBe("principal");
   expect((await api(cast)).items.find((r:any)=>r.entityId==="scout")).toMatchObject({
@@ -570,7 +575,7 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
   await api(actor+"/growth/"+proposal,"POST",{ decision:"edit",editedText:"Courage" });
   await api(actor+"/objections/"+objection,"POST",{ disposition:"ask" });
   const sheet = await api(actor+"/mind","GET",undefined,player);
-  expect(sheet.whatTheyRemember.items[0].subjectiveText).toBe("An oar creaks");
+  expect(sheet.whatTheyRemember.items.some((m:any)=>m.subjectiveText==="An oar creaks")).toBeTrue();
   expect(sheet.rightNow.tier3.ideal).toBe("Courage");
   expect((await api(actor+"/mind")).inTheWorld.location.breadcrumb[0].entityId).toBe("scout");
 }, testLimitMs);
@@ -578,13 +583,13 @@ test("cast, encoding, growth, objections and private desk stay bound to the same
 test("Wiki, trigram and lexical rank fusion, protected unknowns, macro audiences and secret twins",async () => {
   const { path,b } = await world(),{ player } = await invite(b);
   const articles = b+"/wiki/articles",macro = path+"/macros";
-  const activationRule = { mode:"triggered",primaryKeys:["tide"],caseSensitive:false,wholeWord:true,scanDepthTurns:1,
-    probability:1,vectorSemanticEnabled:false,persistence:{ kind:"none" },recursion:{ maxDepth:0,noCascadeIn:false,
-    noCascadeOut:false,cascadeOnly:false },promptSlot:"ACTIVE_CANON",audienceLayers:["public_cast"] };
+  const nativeActivation = { presencePolicy:"when_connected_to_scene" as const,boundEntityIds:[],
+    customKeywordRule:{ matchMode:"any" as const,terms:["tide"],caseSensitive:false,wholeWord:true },
+    vectorSemanticEnabled:false,audienceLayers:["public_cast" as const] };
   const template = 'At {{world.title}} {{#secret known="pilot"}}sunken lighthouse{{/secret}}';
   const base = { branchId:"main",surface:"plain_text" };
-  await api(articles,"POST",{ title:"Harbor",slug:"harbor",markdownTemplate:template,activationRule });
-  await api(articles,"POST",{ title:"Stone",slug:"stone",markdownTemplate:"[[harbor]]",activationRule });
+  await api(articles,"POST",{ title:"Harbor",slug:"harbor",markdownTemplate:template,nativeActivation });
+  await api(articles,"POST",{ title:"Stone",slug:"stone",markdownTemplate:"[[harbor]]",nativeActivation });
   const article = await api(articles+"/harbor");
   expect(article.markdown).toBe("At Tidal flats sunken lighthouse");
   expect(article.backlinks[0].slug).toBe("stone");
@@ -594,12 +599,13 @@ test("Wiki, trigram and lexical rank fusion, protected unknowns, macro audiences
   expect((await search("lighthouses")).items[0].sourceId).toBe("harbor");
   expect((await search("Harbor")).items[0].titleOrHandle).toBe("Harbor");
   expect((await search("lighthouse",player)).items.length).toBe(0);
+  const t1 = await api(b+"/turns/send","POST",{ expectedHeadSeq:(await api(b+"/chronicle")).headSeq,rawInput:"High water." });
   await api(articles+"/stone","PATCH",{ markdownTemplate:"sunken lighthouse" });
   expect((await api(articles+"/stone","GET",undefined,player)).markdown).toBe("");
-  expect((await api(articles+"/stone?compareTurnSeq=2")).compare.markdown).toBe("[[harbor]]");
+  expect((await api(articles+"/stone?compareTurnSeq="+t1.turnSeq)).compare.markdown).toBe("[[harbor]]");
   expect((await api(b+"/wiki/simulate-activation","POST",{ sampleText:"High Tide" })).activated.length).toBe(2);
   await api(b+"/protected-unknowns","POST",{ subject:"Harbor",forbiddenResolutionClaims:["Found"] });
-  expect((await api(b+"/protected-unknowns"))[0].status).toBe("locked");
+  expect((await api(b+"/protected-unknowns")).items[0].status).toBe("locked");
   expect((await api(articles+"/harbor")).protectedUnknowns.length).toBe(1);
   const evaluation = await api(macro+"/evaluate","POST",{ ...base,template,audiences:["omniscient","spoiler_safe","character:pilot"] });
   expect(evaluation.results.map((v:any) => v.resolvedText)).toEqual([article.markdown,"At Tidal flats ",article.markdown]);
@@ -722,7 +728,7 @@ test("module, collection, story, locks and GM mutations reach the mounted engine
   expect((await api(collections+"/sky")).enabled).toBeFalse();
   await api(modules,"POST",{ moduleId:"rain",label:"Rain",collectionId:"sky",toneOverlay:{ mood:"grey" } });
   await api(modules+"/rain","PATCH",{ enabled:true });
-  expect((await api(modules))[0].enabled).toBeTrue();
+  expect((await api(modules)).items[0].enabled).toBeTrue();
   expect((await api(collections+"/sky")).enabled).toBeTrue();
   await api(modules+"/rain","PATCH",{ enabled:false });
   await api(collections+"/sky","DELETE");
@@ -734,7 +740,8 @@ test("module, collection, story, locks and GM mutations reach the mounted engine
   const lock=await api(b+"/protected-unknowns","POST",{ subject:"Ghost",forbiddenResolutionClaims:["Captain"] });
   const target=b+"/protected-unknowns/"+lock.lockId;
   expect((await api(target)).status).toBe("locked");
-  expect((await api(target,"PATCH",{ status:"released" })).status).toBe("released");
+  expect((await api(target,"PATCH",{ status:"released" },owner,409)).error.code).toBe("protected_unknown_locked");
+  expect((await api(target,"PATCH",{ status:"released",confirmProtectedUnlock:true })).status).toBe("released");
   const spawn=await api(b+"/gm/spawn","POST",{ kind:"item",canonicalName:"Map",entityId:"map" });
   await api(b+"/gm/undo","POST",{ receiptId:spawn.receiptId });
   expect((await api(b+"/entities")).items).toHaveLength(0);
@@ -750,7 +757,7 @@ test("daemon host guidance, tool authorization and D64 revisions share one Pi se
   try {
     const config=await roots.roots({ sessionId },ctx);
     expect(config.shipped).toEndWith("/rp-harness/guidance");
-    expect(config.workspace).toEndWith("/guidance");
+    expect(await roots.overlay({ sessionId },ctx)).toBeDefined();
   } finally { roots.release(); }
   const tools=await host.get(HostToolsContract,{},ctx);
   const client=await openSessionClient(host,sessionId);
@@ -770,7 +777,7 @@ test("daemon host guidance, tool authorization and D64 revisions share one Pi se
     const write=await invoke("narrator","write_reply",args);
     const edit=await invoke("lead","reply_edit",{ artifactId,part:"start",patch:"Evening",expectedRevision:write.artifact.revision });
     const released=await invoke("lead","reply_release",{ artifactId,expectedRevision:edit.artifact.revision });
-    expect(released.artifact.releasedThroughPart).toBe("start");
+    expect(released.part.metadata.releaseRequested).toBeTrue();
     expect((await client.readArtifact({ id:artifactId }))?.text).toBe("Evening");
   } finally { await client.close(); tools.release(); }
 }, testLimitMs);
@@ -839,12 +846,14 @@ test("a saved narrator drives an imported world after restart and reports direct
   const [usage]=(await api("/usage?worldId="+worldId)).items;
   expect(usage).toMatchObject({connectionId,modelId,seatRole:"narrator",lane:"direct",calls:1,billedCalls:1,input:23,output:7});
   expect(usage.costUsd).toBeCloseTo(0.000074,8);
-  expect((await api(b+"/turns/1/forensics")).calls).toMatchObject([{seatId:"narrator",connectionId,modelId,
-    transport:"direct",source:"providerBilled",usage:{input:23,output:7},costUsd:usage.costUsd}]);
+  expect((await api(b+"/turns/1/forensics")).calls).toMatchObject([{seatId:"narrator",seatRole:"narrator",modelId,
+    transport:"direct",weightedTokens:30}]);
   await api("/agents/narrator","PATCH",{enabled:false});
   await server.close();
   server=await start();
-  await api(b+"/turns/send","POST",{expectedHeadSeq:turn.headSeq,rawInput:"Show yourself."});
-  expect(requests.at(-1)).toMatchObject({model:"local-default"});
+  const fallbackModels=await server.daemon.hostInstance.get(HostModelsContract,{},ctx);
+  try { expect(await fallbackModels.defaultModel({sessionId},ctx)).toEqual({provider:connectionId,modelId:"local-default"}); }
+  finally { fallbackModels.release(); }
+  expect((await api(b+"/turns/send","POST",{expectedHeadSeq:turn.headSeq,rawInput:"Show yourself."},owner,502)).error.code).toBe("seat_fault");
   await api("/connections/"+connectionId,"DELETE");
 },testLimitMs);

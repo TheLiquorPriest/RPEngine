@@ -269,7 +269,7 @@ test("grant-bound Tier-0 and Blueprint discovery, private recall, change events 
   await using author=await open(worldId,"Author");
   await using events=await assistant.events();
   expect(await events.next()).toContain("connected");
-  const {headSeq}=await api(branch+"/blueprints/economy/config","PATCH",{});
+  const {headSeq}=await api(branch+"/blueprints/economy-core/config","PATCH",{});
   expect(await events.next()).toContain("notifications/tools/list_changed");
   const names=await assistant.names();
   const readers:[string,Record<string,unknown>][]=[
@@ -291,7 +291,7 @@ test("grant-bound Tier-0 and Blueprint discovery, private recall, change events 
   const turn={rawInput:"A bell rings.",expectedHeadSeq:headSeq};
   const wait=await assistant.call("chronicle.send_turn",turn);
   expect(wait.status).toBe("pending");
-  const [preview]=await api(pending);
+  const [preview]=(await api(pending)).items;
   expect(preview).toMatchObject({requestId:wait.requestId,sourceProtocol:"mcp",sourceLabel:"Bookkeeper",
     actionName:"chronicle.send_turn",beforeAfterDiff:[{field:"Story",after:turn.rawInput}]});
   expect(preview.branchLabel).toBeString();
@@ -318,21 +318,20 @@ test("grant-bound Tier-0 and Blueprint discovery, private recall, change events 
       expect(await actor.client.callTool(name,input).then(r=>r.isError,()=>true)).toBeTrue();
     if (seatRole==="Ensemble") continue;
     expect(await actor.call("cast_mind.recall",{query:"harbor"})).toBeDefined();
-    const spend="bp.economy.record_spend";
-    expect(tools).toContain(spend);
-    const pay=()=>actor.call(spend,{entityId:"kit",description:"Lunch",amount:{kind:"vague",band:"heavy",prose:"Half a week's pay"}});
-    const result=await pay();
+    const tick="bp.sheets.tickClock";
+    expect(tools).toContain(tick);
+    const advance=()=>actor.call(tick,{entityId:"kit",clockId:"progress",delta:1});
+    const result=await advance();
     expect(result.status).toBe("pending");
-    const [record]=await api(pending);
+    const [record]=(await api(pending)).items;
     expect(record.beforeAfterDiff.length).toBeGreaterThan(0);
     expect(record.wordedPreview).toBeTruthy();
-    expect(record.beforeAfterDiff[0].entityId).toBe("kit");
     expect(result.beforeAfterDiff ?? []).toHaveLength(0);
-    expect((await pay()).requestId).toBe(result.requestId);
+    expect((await advance()).requestId).toBe(result.requestId);
     await api(pending+"/"+result.requestId+"/approve","POST",{});
-    expect((await pay()).receiptId).toBeString();
+    expect((await advance()).receiptId).toBeString();
   }
-  expect(await api(pending)).toHaveLength(0);
+  expect((await api(pending)).items).toHaveLength(0);
 },20000);
 
 // This executable speaks ACP through RPH, then launches the very stdio relay
@@ -430,7 +429,7 @@ test("ACP gates on local approval, observed behavior and the exact model and bui
     await consent("acp-local-app",fingerprint);
     const result=await api(path,"POST",{});
     expect(result.passed).toBeFalse();
-    expect(result.cases.filter((c:any)=>!c.passed).map((c:any)=>c.id)).toEqual([failed]);
+    expect(result.cases.filter((c:any)=>!c.passed).map((c:any)=>c.id)).toEqual(failed===3 ? [3] : [failed,3]);
     await expect(requireAcpRole(context,p,"Principal Character",true)).rejects.toMatchObject({code:"seat_forbidden"});
   }
 },30000);

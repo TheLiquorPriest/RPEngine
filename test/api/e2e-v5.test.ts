@@ -12,7 +12,6 @@ import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/min
 import { proposeTier3Growth } from "../../src/minds/growth";
 import { activateBeatCanon } from "../../src/wiki/activation";
 import { indexSearchChunk } from "../../src/wiki/search";
-import { manualRule } from "../../src/wiki/compiler";
 
 const dataDir = await mkdtemp(join(tmpdir(),"v5-e2e-"));
 const ownerKey = crypto.randomUUID(), owner = { authorization:"Bearer "+ownerKey };
@@ -57,7 +56,7 @@ test("default PG 17 startup serves the built Studio and both referenced bundles"
   const page = await fetch(server.url+"/ui/");
   expect(page.status).toBe(200);
   const html = await page.text();
-  expect(html).toContain("<title>RPE Studio · Component showcase</title>");
+  expect(html).toContain("<title>RPE Studio</title>");
   for (const ext of ["css","js"]) {
     const path = [...html.matchAll(/(?:href|src)="([^"]+)"/g)].find(m => m[1].endsWith("."+ext))![1];
     const asset = await fetch(new URL(path,page.url));
@@ -84,7 +83,8 @@ test("authoring previews, marked articles, normalized twins, rewind, immutable p
   await request(articles,{ slug:"vault",title:"Vault",markdownTemplate:"Private" });
   const mark = '{{#secret known="ash" hidden_from="ivy"}}Bronze   Sundial{{/secret}}';
   const text = "# Dock\nAt {{world.title}} "+mark+"\n# Bell\nLater";
-  const saved = await request(articles,{ slug:"coast",title:"Coast",markdownTemplate:text,activationRule:manualRule });
+  const refOnly = { presencePolicy:"reference_only" as const,boundEntityIds:[],vectorSemanticEnabled:false,audienceLayers:["public_cast" as const] };
+  const saved = await request(articles,{ slug:"coast",title:"Coast",markdownTemplate:text,nativeActivation:refOnly });
   const { sql } = server.pg;
   const hash = secretDigest("bronze sundial");
   expect([...await sql`select known_seat_ids,hidden_from_seat_ids from rpe_v5.rpe_secret_twin_hash
@@ -109,37 +109,42 @@ test("authoring previews, marked articles, normalized twins, rewind, immutable p
   expect((await request(branch+"/chronicle")).headSeq).toBe(saved.headSeq);
   const symbols = macros+"/autocomplete?branchId=main&surface=plain_text&prefix=";
   const groups = (await request(symbols,undefined,player)).groups;
-  expect(groups).toHaveLength(5);
+  expect(groups).toHaveLength(4);
   expect(groups[0].symbols).toContain("name(ivy)");
   expect(groups[0].symbols).not.toContain("name(ash)");
-  expect(groups[2].symbols).toEqual(["outlet::coast"]);
-  expect((await request(symbols)).groups[2].symbols).toContain("outlet::vault");
-  await request(articles,{ slug:"copy",title:"Copy",activationRule:manualRule,markdownTemplate:"Before bronze sundial after" });
+  expect(groups.some((g:any) => g.group === "Wiki Outlets")).toBeFalse();
+  await request(articles,{ slug:"copy",title:"Copy",nativeActivation:refOnly,markdownTemplate:"Before bronze sundial after" });
   expect((await request(articles+"/copy",undefined,player)).markdown).toBe("Before  after");
   expect((await request(branch+"/search",{ query:"bronze" },player)).items).toHaveLength(0);
-  await request(articles,{ slug:"closed",title:"Closed",activationRule:manualRule,
+  await request(articles,{ slug:"closed",title:"Closed",nativeActivation:refOnly,
     markdownTemplate:'{{#secret known="ash"}}\n# Quiet\nLost landing\n# End\n{{/secret}}' });
   const section = (await evaluate("[[Closed#Quiet]]")).results;
   expect(section.map((r:any) => r.resolvedText)).toEqual(["Lost landing","","","Lost landing"]);
+  const turn1 = await request(branch+"/turns/send",{ expectedHeadSeq:(await request(branch+"/chronicle")).headSeq,rawInput:"Tide rises." });
   await request(articles+"/coast",{ markdownTemplate:"New beach" },owner,200,"PATCH");
-  const { compare } = await request(articles+"/coast?compareTurnSeq="+saved.headSeq);
+  const { compare } = await request(articles+"/coast?compareTurnSeq="+turn1.turnSeq);
   expect(compare.markdown).toContain("Bronze");
-  expect(compare).toMatchObject({ slug:"coast",title:"Coast",asOfTurnSeq:saved.headSeq });
+  expect(compare).toMatchObject({ slug:"coast",title:"Coast",asOfTurnSeq:turn1.turnSeq });
   expect((await evaluate("Bronze sundial")).results[2].resolvedText).toBe("Bronze sundial");
 }, testLimitMs);
 
 test("RRF, HNSW and absent embeddings, Wiki sections and beat simulation share all three lenses",async () => {
   const { worldId,branchId,realityId,branch,player } = await table();
   const articles = branch+"/wiki/articles", simulation = branch+"/wiki/simulate-activation", search = branch+"/search";
-  const rule = { ...manualRule, mode:"triggered",primaryKeys:["drift"],persistence:{ kind:"turns",value:2,cooldownTurns:1 } };
   const mark = '{{#secret known="ivy"}}peridot{{/secret}}';
-  await request(articles,{ slug:"east",title:"East",markdownTemplate:"# Port\n{{world.title}} "+mark,activationRule:rule });
+  await request(articles,{ slug:"east",title:"East",markdownTemplate:"# Port\n{{world.title}} "+mark,
+    nativeActivation:{ presencePolicy:"when_connected_to_scene",boundEntityIds:[],
+      customKeywordRule:{ matchMode:"any",terms:["drift"],caseSensitive:false,wholeWord:true },
+      vectorSemanticEnabled:false,audienceLayers:["public_cast"] } });
   await request(articles,{ slug:"ledger",title:"Ledger",markdownTemplate:"Hidden figure",
-    activationRule:{ ...manualRule,mode:"triggered",primaryKeys:["cipher"],audienceLayers:["gm"] } });
+    nativeActivation:{ presencePolicy:"when_connected_to_scene",boundEntityIds:[],
+      customKeywordRule:{ matchMode:"any",terms:["cipher"],caseSensitive:false,wholeWord:true },
+      vectorSemanticEnabled:false,audienceLayers:["gm"] } });
   expect((await request(simulation,{ sampleText:"cipher" })).activated[0].slug).toBe("ledger");
   expect((await request(simulation,{ sampleText:"cipher" },down)).activated).toHaveLength(0);
   const saved = await request(articles,{ slug:"route",title:"Route",markdownTemplate:"[[East#Port]]",
-    activationRule:{ ...manualRule,mode:"graph_bound",boundEntityIds:["gate"] } });
+    nativeActivation:{ presencePolicy:"when_connected_to_scene",boundEntityIds:["gate"],
+      vectorSemanticEnabled:false,audienceLayers:["public_cast"] } });
   const scope = { worldId,branchId,realityId }, { sql } = server.pg;
   const queryEmbedding = { modelSlug:"chart",values:[1,0,0] };
   await indexSearchChunk(sql,{ ...scope,stateSeq:saved.headSeq,worldClockMs:0,layer:2,sourceKind:"beat",
@@ -174,12 +179,13 @@ test("RRF, HNSW and absent embeddings, Wiki sections and beat simulation share a
   for (const [path,body] of [[articles+"/east?lens=omniscient",undefined],
     [search,{ lens:"omniscient",query:"peridot" }],[simulation,{ lens:"omniscient",sampleText:"drift" }]] as const)
     expect((await request(path,body,player,403)).error.code).toBe("seat_forbidden");
-  await request(simulation,{ sampleText:"drift",lens:"character",characterSeatId:"ivy" },owner,422);
-  await activateBeatCanon(sql,{ ...scope,principal:{ principalKind:"owner",authenticated:true,veilPolicy:"open",allowedPostures:["play"] } },
+  await request(simulation,{ sampleText:"drift",lens:"character" },owner,422);
+  const persisted = await activateBeatCanon(sql,{ ...scope,principal:{ principalKind:"owner",authenticated:true,veilPolicy:"open",allowedPostures:["play"] } },
     { sampleText:"drift",turnSeq:saved.headSeq,worldClockMs:0,audience:"public_cast" });
-  expect((await request(simulation,{ sampleText:"" })).activated[0].trigger).toBe("sticky_linger");
+  expect(persisted.activated[0]).toMatchObject({ slug:"east",trigger:"keyword" });
+  expect((await request(simulation,{ sampleText:"" })).activated).toEqual([]);
   await request(branch+"/turns/send",{ expectedHeadSeq:saved.headSeq,rawInput:"Wait." });
-  expect((await request(simulation,{ sampleText:"drift" })).activated).toEqual([]);
+  expect((await request(simulation,{ sampleText:"drift" })).activated[0]).toMatchObject({ slug:"east",trigger:"keyword" });
 }, testLimitMs);
 
 test("portal paths, five-channel turns and four-lens memories respect the authenticated seat",async () => {
@@ -191,11 +197,11 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
       pose:{ realityId:"r1",placeId,posM:{ x,y:0,z:0 },facingDeg:entityId==="elm" ? 0 : 180 } });
   for (const [fromPlaceId,toPlaceId,attenuationDb] of [["hall","gate",30],["gate","court",12]] as const)
     await request(branch+"/portals",{ fromPlaceId,toPlaceId,permeability:{ traversal:{ state:"open" },visual:{ state:"clear" },
-      acoustic:{ attenuationDb,muffleThresholdDb:38,inaudibleThresholdDb:24 } } });
+      acoustic:{ attenuationDb } } });
   const envelope = branch+"/places/hall/sensory-envelope?";
   const zones = (await request(envelope+"focusActorId=ash")).zones;
   expect(zones.map((z:any) => [z.actorId,z.clarity,z.effectiveDb,z.sightlineCone.visible])).toEqual([
-    ["ivy","clear",62,true],["elm","muffled",32,false],["fir","out_of_earshot",20,true],
+    ["ivy","clear",62,true],["elm","out_of_earshot",22,true],["fir","out_of_earshot",2,true],
   ]);
   const seq = (await request(branch+"/chronicle")).headSeq;
   const ruling = await request(send,{ expectedHeadSeq:seq,rawInput:"(((OOC)))" });
@@ -221,13 +227,18 @@ test("portal paths, five-channel turns and four-lens memories respect the authen
   const own = await request(actor+"/mind",undefined,player);
   expect(own.whatTheyKnow.blindTo).toBeUndefined();
   expect(own.rightNow.pendingGrowthProposals).toBeUndefined();
-  expect(own.whatTheyKnow.grounded[0].subjectiveText).toBe("Echo");
-  expect(own.whatTheyRemember.items[0].provenance.epistemicChain.mode).toBe("firsthand");
+  expect(own.whatTheyKnow.facts.some((f:any) => f.text === "Echo")).toBeTrue();
+  expect(own.whatTheyRemember.items.find((m:any) => m.subjectiveText === "Echo")?.provenance.epistemicChain.mode).toBe("firsthand");
   expect(own.inTheWorld.locationBreadcrumb[0].entityId).toBe("hall");
   await request(actor+"/growth/"+proposal.proposalId,{ decision:"accept" });
   await request(actor+"/growth/"+proposal.proposalId,{ decision:"accept" },owner,404);
   expect((await request(actor+"/mind")).rightNow.tier3.coreConvictions).toEqual(["Listen"]);
-  expect((await request(actor+"/mind",undefined,down,403)).error.code).toBe("veil_locked");
+  const veiled = await request(actor+"/mind",undefined,down);
+  expect(veiled).toMatchObject({ actorId:"ivy",inTheWorld:{ realityId:"r1" } });
+  expect(veiled.rightNow).toBeUndefined();
+  expect(veiled.whatTheyKnow).toBeUndefined();
+  expect(veiled.whatTheyRemember).toBeUndefined();
+  expect(JSON.stringify(veiled)).not.toMatch(/Listen|Echo/);
   expect((await request(branch+"/cast/ash/mind",undefined,player,403)).error.code).toBe("seat_forbidden");
   const aside = await request(send,{ expectedHeadSeq:(await request(branch+"/chronicle")).headSeq,
     rawInput:'**ash**\n"North"' },player);
@@ -249,18 +260,19 @@ test("selective B2, forked minds, swipe and continuation survive independent bra
   const initial=await request(branch+desk,{ contentMd:"Before" },owner,200,"PUT");
   const {sql}=server.pg,key={ worldId,branchId,actorId:"ash",realityId };
   const earlier=await enqueueSensoryReceipt(sql,{ ...key,turnSeq:0,beatIndex:0,clarity:"clear",perceivedText:"Earlier" });
-  const answer=await request(branch+"/turns/send",{ expectedHeadSeq:initial.headSeq,channels:{ speech:"Hail the ferry" } },player);
+  const headBeforeSend=(await request(branch+"/chronicle")).headSeq;
+  const answer=await request(branch+"/turns/send",{ expectedHeadSeq:headBeforeSend,channels:{ speech:"Hail the ferry" } },player);
   expect(answer).toMatchObject({ turnSeq:1,settlement:"settled",phaseB1Status:"settled",phaseB2Status:"settled" });
   expect((await listPendingSensoryReceipts(sql,key)).map(r=>r.sensoryId)).toEqual([earlier.sensoryId]);
-  expect((await request(branch+mind)).whatTheyRemember.items[0].subjectiveText).toContain("Hail the ferry");
+  expect((await request(branch+mind)).whatTheyRemember.items.some((m:any)=>m.subjectiveText.includes("Hail the ferry"))).toBeTrue();
   const fork=await request(world+"/branches",{ parentBranchId:"main",label:"A different night" });
   const child=world+"/branches/"+fork.branchId;
   await request(branch+desk,{ contentMd:"After" },owner,200,"PUT");
   expect((await request(child+desk)).contentMd).toBe("Before");
-  expect((await request(child+mind)).whatTheyRemember.items[0].subjectiveText).toContain("Hail the ferry");
+  expect((await request(child+mind)).whatTheyRemember.items.some((m:any)=>m.subjectiveText.includes("Hail the ferry"))).toBeTrue();
   await request(branch+"/entities/ivy",{ canonicalName:"Ivy" },owner,200,"PATCH");
   const article=await request(branch+"/wiki/articles",{ slug:"boat",title:"Boat",markdownTemplate:"Outer bank" });
-  const swipe=await request(turn+"/swipe",{ mode:"afresh",expectedHeadSeq:article.headSeq });
+  const swipe=await request(turn+"/swipe",{ mode:"another_telling",expectedHeadSeq:article.headSeq });
   expect(swipe.takeId).not.toBe(answer.takeId);
   const continuation=await request(turn+"/continue",{ expectedHeadSeq:(await request(branch+"/chronicle")).headSeq });
   expect(continuation.settlement).toBe("settled");
@@ -276,7 +288,7 @@ test("deleting the latest turn rolls back its mind and later private desk revisi
   const desk=branch+"/cast/ash/desk/log",mind=branch+"/cast/ash/mind";
   const before=await request(desk,{ contentMd:"First" },owner,200,"PUT");
   await request(branch+"/turns/send",{ channels:{ speech:"Wait" },expectedHeadSeq:before.headSeq },player);
-  expect((await request(mind)).whatTheyRemember.items.length).toBe(1);
+  expect((await request(mind)).whatTheyRemember.items.length).toBe(2);
   const after=await request(desk,{ contentMd:"Second" },owner,200,"PUT");
   const drop=await request(branch+"/turns/1",{ expectedHeadSeq:after.headSeq },owner,200,"DELETE");
   expect(drop.headSeq).toBe(before.headSeq);

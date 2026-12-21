@@ -61,7 +61,7 @@ describe("plane declarations, budgets and dispatch", () => {
         .toMatchObject({ width: 1, height: 1, thumb: expect.any(Uint8Array) });
       expect(await supervisor.dispatch(ops.branchBaseSnapshot, {
         worldId: base.w, branchId: base.b, connectionUrl: db.connectionUrl,
-      })).toMatchObject({ atTurnSeq: 1 });
+      })).toMatchObject({ atStateSeq: 1, atTurnSeq: 0 });
       await using actors = new ActorWorkerPool({ ...actorLimits, workerUrl: workerUrl("actor") });
       await using lease = await actors.lease("guard");
       expect(await lease.value.guard(guard)).toEqual(expected);
@@ -348,7 +348,7 @@ test("Pi contracts are closed and preserve the canonical role, error and situati
   const v = kernelValidators;
   expect(v.keysetPageAsk.check({ limit: 200 })).toBeTrue();
   expect(v.keysetPageAsk.check({ limit: 201 })).toBeFalse();
-  expect(v.keysetPageReply(int()).check({ items: [1], realityId: "r1", nextCursor: null, asOfTurnSeq: 9 })).toBeTrue();
+  expect(v.keysetPageReply(int()).check({ items: [1], realityId: "r1", nextCursor: null, asOfStateSeq: 9, asOfTurnSeq: 9 })).toBeTrue();
   expect(v.sovereigntyProfile.check({ master: 1.1 })).toBeFalse();
   expect(v.physicalParentEdge.check({ mode: "inside", parentEntityId: "bag", placeId: "room" })).toBeFalse();
   expect(v.seatRole.check("Principal Character")).toBeTrue();
@@ -375,22 +375,32 @@ test("PostgreSQL 17 template, complete DDL, vector degradation and isolated clon
   expect(tables.map(t => t.tablename)).toEqual([...RPE_V5_CORE_TABLES].sort());
   expect(tables).toHaveLength(RPE_V5_CORE_TABLES.length);
   const expectedIndexes = [
-    "rpe_mcp_grant_token_sha256_key", "rpe_migration_latest", "rpe_receipt_branch_op_idx",
-    "rpe_branch_tree_idx", "rpe_receipt_branch_turn_idx", "rpe_receipt_branch_reality_turn_idx", "rpe_receipt_entities_gin",
-    "rpe_head_ptr_place_idx", "rpe_head_ptr_kind_idx", "rpe_media_turn_picture_idx", "rpe_tier2_receipts_gin",
-    "rpe_take_world_turn_idx", "rpe_beat_world_turn_idx",
-    "rpe_tier2_actor_turn_idx", "rpe_tier2_tsv_gin", "rpe_sensory_inbox_pending_idx",
-    "rpe_bp_comp_gin", "rpe_wiki_entity_idx", "rpe_wiki_backlink_to_idx",
-    "rpe_search_tsv_en_gin", "rpe_search_tsv_simple_gin", "rpe_search_trgm_gin",
-    "rpe_search_entities_gin", "rpe_session_active_idx", "rpe_session_grant_idx",
-    "rpe_relation_from_idx", "rpe_relation_to_idx", "rpe_portal_from_idx",
-    "rpe_portal_to_idx", "rpe_proposal_queue_idx", "rpe_horizon_kind_idx",
-    "rpe_search_scope_idx", "rpe_wiki_handle_idx", "rpe_world_list_idx",
-    "rpe_seat_grant_token_sha256_key", "rpe_auth_session_token_sha256_key",
-    "rpe_ingestion_jobs", "rpe_ingestion_category", "rpe_ingestion_clean",
-    "rpe_ingestion_exceptions", "rpe_ingestion_pair", "rpe_ingestion_kind",
-    "rpe_ingestion_scene", "rpe_ingestion_order", "rpe_ingestion_person",
-    "rpe_ingestion_life", "rpe_epoch_branch",
+    "rpe_auth_session_token_sha256_key", "rpe_beat_world_turn_idx", "rpe_belief_derived_gin",
+    "rpe_belief_episodes_gin", "rpe_belief_lookup_idx", "rpe_bp_edge_state_idx",
+    "rpe_bp_head_owner_idx", "rpe_bp_head_parent_idx", "rpe_bp_head_place_idx",
+    "rpe_bp_head_sched_idx", "rpe_bp_head_state_idx", "rpe_bp_head_tags_gin",
+    "rpe_bp_head_target_idx", "rpe_bp_head_text_idx", "rpe_bp_head_unique_key_idx",
+    "rpe_bp_ref_target_idx", "rpe_bp_rev_cut_idx", "rpe_bp_rev_state_idx",
+    "rpe_branch_tree_idx", "rpe_custody_item_idx", "rpe_entity_receipt_idx",
+    "rpe_episode_actor_state_idx", "rpe_episode_receipts_gin", "rpe_episode_source_ep_idx",
+    "rpe_episode_tsv_gin", "rpe_epoch_branch", "rpe_guidance_lookup_idx",
+    "rpe_guidance_search_idx", "rpe_guidance_state_idx", "rpe_head_cast_idx",
+    "rpe_head_handle_gin", "rpe_head_name_gin", "rpe_head_parent_idx",
+    "rpe_head_ptr_kind_idx", "rpe_head_ptr_place_idx", "rpe_horizon_kind_idx",
+    "rpe_ingestion_active_idx", "rpe_ingestion_category", "rpe_ingestion_clean",
+    "rpe_ingestion_exceptions", "rpe_ingestion_jobs", "rpe_ingestion_kind",
+    "rpe_ingestion_life", "rpe_ingestion_order", "rpe_ingestion_pair",
+    "rpe_ingestion_person", "rpe_ingestion_scene", "rpe_mcp_grant_token_sha256_key",
+    "rpe_media_turn_picture_idx", "rpe_mind_revision_idx", "rpe_portal_from_idx",
+    "rpe_portal_to_idx", "rpe_proposal_queue_idx", "rpe_receipt_branch_op_idx",
+    "rpe_receipt_branch_reality_state_idx", "rpe_receipt_branch_state_idx", "rpe_receipt_entities_gin",
+    "rpe_rel_from_idx", "rpe_rel_to_idx", "rpe_search_branch_state_idx",
+    "rpe_search_entities_gin", "rpe_search_trgm_gin", "rpe_search_tsv_en_gin",
+    "rpe_search_tsv_simple_gin", "rpe_seat_grant_token_sha256_key", "rpe_sensory_inbox_pending_idx",
+    "rpe_sensory_receipt_idx", "rpe_session_active_idx", "rpe_session_grant_idx",
+    "rpe_snapshot_cut_idx", "rpe_staged_adj_open_idx", "rpe_take_world_turn_idx",
+    "rpe_unknown_cut_idx", "rpe_wiki_backlink_to_idx", "rpe_wiki_entity_idx",
+    "rpe_wiki_handle_idx", "rpe_world_list_idx",
     ...RPE_V5_CORE_TABLES.map(name => name + "_pkey"),
   ];
   const indexes = await sql`SELECT indexname FROM pg_indexes WHERE schemaname = 'rpe_v5' ORDER BY 1 LIMIT ${expectedIndexes.length + 1}`;

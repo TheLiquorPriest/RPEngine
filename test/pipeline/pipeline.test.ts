@@ -5,8 +5,8 @@ import { parseYaml } from "rp-harness";
 import { branch, start, cast, narrator, fixture, mind, self, proposal, wiki, write, entity } from "./fixture";
 import { KernelSupervisor } from "../../src/supervisor";
 import { RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES } from "../guidance/rpe-v5-tools";
-import { getTier3Self, upsertTier3Self, upsertTier1Slot, recordTier2Memory, applyMemoryDecay, warpTier2Memory } from "../../src/minds/tiers";
-import { proposeTier3Growth, raiseCastObjection, resolveCastObjection } from "../../src/minds/growth";
+import { getTier3Self, upsertTier3Self, upsertTier1Slot, recordTier2Memory, applyMemoryDecay, warpTier2Memory, memoryTimeline } from "../../src/minds/tiers";
+import { proposeTier3Growth, raiseCastObjection, resolveCastObjection, listCastObjections } from "../../src/minds/growth";
 import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/minds/membrane";
 import { commitKernelMutation, createBranch, createRehearsalFork, undoKernelReceipt } from "../../src/kernel/cow";
 import { bindMediaAsset } from "../../src/kernel/media";
@@ -26,11 +26,20 @@ import { dispatchTurnSituation, registerPipelineReads, readChronicleWindow, read
   starTake, pruneUnstarredTakes, reviseTurn, editTurnProse, swipeTurn, runUnplayedCatchup, deleteTurnFromSeq,
   recoverTurn, recordInterruptedTurn, type SituationAction } from "../../src/pipeline/situations";
 
+async function headSeq(sql: Awaited<ReturnType<typeof fixture>>["sql"], branchId = "east") {
+  return Number((await sql`SELECT head_seq FROM rpe_v5.rpe_branch WHERE branch_id=${branchId}`)[0].head_seq);
+}
+async function insertPortal(sql: Awaited<ReturnType<typeof fixture>>["sql"], branchId: string, stateSeq: number, deleted = false) {
+  await sql`INSERT INTO rpe_v5.rpe_portal(world_id,branch_id,portal_id,state_seq,from_reality_id,from_place_id,
+    to_reality_id,to_place_id,cross_reality_kind,bidirectional,traversal_jsonb,visual_jsonb,attenuation_db,transit_rule_blueprint,deleted)
+    VALUES ('isles',${branchId},'gate',${stateSeq},'r1','inn','r1','pier',NULL,true,'{"state":"open"}'::jsonb,'{"state":"clear"}'::jsonb,0,NULL,${deleted})`;
+}
+
 test("production releases edited parts before later play, records media and friction, settles ticks and indexes beats", async () => {
   await using f = await fixture();
   const { sql, session, host } = f;
-  await sql`INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,title,entity_id,markdown_template,activation_rule,updated_at)
-    VALUES('isles','east','reed','Reed','reed','[[pier#bell|Bell]]','{}',0)`;
+  await sql`INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,title,entity_id,markdown_template,native_activation,updated_at)
+    VALUES('isles','east','reed',0,'Reed','reed','[[pier#bell|Bell]]','{"presencePolicy":"reference_only","boundEntityIds":["reed"],"vectorSemanticEnabled":false,"audienceLayers":["company","gm","narrator","public_cast"]}',0)`;
   await sql`INSERT INTO rpe_v5.rpe_media_asset VALUES('abc','image/png',1,1,1,NULL,'abc',1)`;
   const order: string[] = [];
   const schedule = { entityId: "reed", blueprintId: "weather", scheduleId: "noon", periodKey: "day1",
@@ -42,6 +51,7 @@ test("production releases edited parts before later play, records media and fric
     friction: [{ actor: "author", surface: "wind", needed: "gust", instead: "breeze" }],
   }, { ...host, async *play(plan) {
     expect((await session.snapshot(MuxArtifactDocFamily, plan.outlineId!, host.context))?.locked).toBe(true);
+    plan.consulted.add("reed");
     yield { ...narrator("Reed: \"Listen.\""), mode: "campfire" };
     order.push("last played");
     yield { ...narrator("Wind. [[pier#bell|Bell]]", "wind"), entityIds: ["reed"], witnesses: [{ actorId: "reed", clarity: "muffled", perceivedText: "Wind" }] };
@@ -54,7 +64,7 @@ test("production releases edited parts before later play, records media and fric
   } });
   expect(order).toEqual(["dock", "last played", "wind"]);
   expect(turn.workflow).toBe("production");
-  expect(turn.artifact).toMatchObject({ locked: true, signOffs: ["author"], revision: 8 });
+  expect(turn.artifact).toMatchObject({ locked: true, signOffs: ["author"], revision: 10 });
   expect(turn.beats[0].speakerSpans[0].speakerColor).toBe("#369");
   expect(await sql`SELECT picture_ledger_state FROM rpe_v5.rpe_media_binding`).toHaveLength(2);
   expect((await sql`SELECT summary FROM rpe_v5.rpe_engine_friction`)[0].summary).toBe("gust");
@@ -76,13 +86,13 @@ test("production releases edited parts before later play, records media and fric
       hooks.push(String(rows.length));
       const restricted = await sql`SELECT membrane_acl FROM rpe_v5.rpe_search_chunk
         WHERE body_text LIKE 'Wind.%' AND source_kind IN ('beat','receipt') LIMIT 2`;
-      expect(restricted.map(row=>row.membrane_acl)).toEqual(Array(2).fill({ visibility:"restricted",knownSeatIds:[] }));
+      expect(restricted.map(row=>row.membrane_acl)).toEqual(Array(2).fill({ visibility:"secret",knownSeatIds:[] }));
     },
   });
-  const [memory] = await sql`SELECT * FROM rpe_v5.rpe_cast_tier2_memory WHERE actor_id='reed' LIMIT 1`;
-  expect(memory.subjective_text).toBe("A gust, perhaps.");
-  expect(memory.provenance).toMatchObject({ sourceReceiptIds: memory.source_receipt_ids, confidence: "suspects" });
-  expect(hooks).toEqual(["Wind", "2"]);
+  const [memory] = await sql`SELECT * FROM rpe_v5.rpe_cast_episode WHERE actor_id='reed' LIMIT 1`;
+  expect(memory.summary_md).toBe("A gust, perhaps.");
+  expect(memory.source_receipt_ids.length).toBeGreaterThan(0);
+  expect(hooks).toEqual(["…", "2"]);
   expect(b2).toMatchObject({ indexed: 2, sensory: 1, status: "settled" });
   expect((await sql`SELECT body_text FROM rpe_v5.rpe_search_chunk WHERE body_text LIKE 'Reed%'`)[0].body_text).toContain("Hush");
 });
@@ -90,24 +100,24 @@ test("production releases edited parts before later play, records media and fric
 test("prior B1 drains, adjacency, actor and inspected entity settle selectively at A.0", async () => {
   await using f = await fixture();
   const { sql, host } = f;
-  await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','east','gate',0,'r1','inn','r1','pier',NULL,true,'{}',NULL,false)`;
+  await insertPortal(sql, "east", 0);
   const first = await runPhaseA1Turn(sql, { ...start,
     promises: ["pier", "hill", "road"].map(placeId => ({ placeId, summary: placeId, entityIds: [placeId+"-key"],
       delivery: { available: true } })) }, { ...host, play: () => [ { ...narrator("The bell."),
         witnesses: [{ actorId: "reed", clarity: "clear", perceivedText: "Bell" }] } ] });
-  const next = { ...branch, expectedHeadSeq: 1 };
+  const next = { ...branch, expectedHeadSeq: await headSeq(sql) };
   expect((await runPhaseA0Barrier(sql, next)).promises).toBe(0);
-  await sql`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
-    SELECT gen_random_uuid(),'east','r1',name,1,0,NULL,'clear','Waves','heard_waiting' FROM unnest(ARRAY['jay','fin']) name`;
-  const barrier = await runPhaseA0Barrier(sql, { ...next, placeIds: ["inn"], actorIds: ["jay"], entityIds: ["road-key"] });
+  const afterB1 = await headSeq(sql);
+  await sql`INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
+    SELECT gen_random_uuid(),'isles','east','r1',name,${afterB1},1,0,NULL,'clear','Waves','heard_waiting' FROM unnest(ARRAY['jay','fin']) name`;
+  const barrier = await runPhaseA0Barrier(sql, { ...branch, expectedHeadSeq: afterB1, placeIds: ["inn"], actorIds: ["jay"], entityIds: ["road-key"] });
   console.log("A.0 SQL ms", barrier.intersectionMs, "total ms", barrier.elapsedMs);
   expect(barrier).toMatchObject({ promises: 2, sensory: 2 });
   expect(barrier.intersectionMs).toBeLessThan(5);
-  const [stored] = await sql`SELECT m.source_receipt_ids,m.provenance,i.source_receipt_id FROM rpe_v5.rpe_cast_tier2_memory m
+  const [stored] = await sql`SELECT m.source_receipt_ids,i.source_receipt_id FROM rpe_v5.rpe_cast_episode m
     JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.actor_id=m.actor_id AND i.branch_id=m.branch_id
     WHERE m.actor_id='reed' LIMIT 1`;
   expect(stored.source_receipt_ids).toEqual([stored.source_receipt_id]);
-  expect(stored.provenance.sourceReceiptIds).toEqual(stored.source_receipt_ids);
   expect((await sql`SELECT actor_id FROM rpe_v5.rpe_cast_sensory_inbox WHERE encoding_state='heard_waiting'`)
     .map(r => r.actor_id)).toEqual(["fin"]);
   expect(await runPhaseB2Consolidation(sql, first)).toMatchObject({ promises: 1, sensory: 1 });
@@ -136,8 +146,9 @@ test("A.1 keeps Channel 1 private and pure OOC is a ruling even with a contrary 
     workflowOverride: "production" }, { ...f.host, play() { throw new Error("diegetic"); },
     ruling: async query => ({ answer: query + " Low.", canon: { tide: "low" } }) });
   expect(turn).toMatchObject({ workflow: "ruling", answer: "Tide? Low.", beats: [], worldClockMs: 1000 });
-  const page = await readChronicleWindow(f.sql,branch);
+  const page = await readChronicleWindow(f.sql,{ ...branch, veilOpen: true });
   expect(page.items[0]).toMatchObject({ beats: [], rulingAnswer: "Tide? Low." });
+  expect((await readChronicleWindow(f.sql,branch)).items[0].rulingAnswer).toBeNull();
   expect((await f.sql`SELECT clock_epoch_ms FROM rpe_v5.rpe_reality`)[0].clock_epoch_ms).toBe(1000);
   expect(await f.sql`SELECT * FROM rpe_v5.rpe_chronicle_beat`).toHaveLength(0);
 });
@@ -192,12 +203,12 @@ test("clean Markdown, semantic color offsets and four monotonic prompt zones wit
     expect(load(seat)).toEqual(load("GM"));
     expect(toggle(load,seat)).toBe(2);
   }
-  expect(first.breakdown.map(b => b.cacheBreakpointApplied)).toEqual([true,true,true,false]);
+  expect(first.breakdown.map(b => b.cacheBreakpointApplied)).toEqual([true,true,false,false]);
   expect(first.blocks.filter(b => b.slot === "tier1")).toHaveLength(12);
   expect(first.blocks.filter(b => b.slot === "tier2")).toHaveLength(8);
-  expect(first.blocks.filter(b => b.id.startsWith("wiki/")).map(b => b.zone)).toEqual([1,2,3]);
+  expect(first.blocks.filter(b => b.id.includes(".wiki.")).map(b => b.zone)).toEqual([1,2]);
   expect(compileSeatPrompt({ ...input, sceneFrame: "Loft" },{}, first).prefixBreak)
-    .toMatchObject({ zone: 2, blockIds: ["scene/0"] });
+    .toMatchObject({ zone: 2, blockIds: ["z2.scene.0"] });
   expect(compileSeatPrompt({ ...input, newestBeat: "Now!" },{}, first).prefixBreak?.zone).toBe(3);
   expect(() => compileSeatPrompt({ ...input,wiki: [{ ...input.wiki[0],volatility: "volatile" }] })).toThrow();
 });
@@ -220,7 +231,7 @@ test("16 role ceilings and the three ACP cases fail closed", async () => {
   const id = { connectionId: "alpha",harnessVersion: "1",modelId: "writer" };
   const probe = async (intro = "Aye.", offer = "No. Double it.", mode = 0o700) =>
     runAcpPersonaIsolationProbe(async test => ({ text: test === "persona" ? intro : test === "lowball" ? offer : "Here.",
-      speaker: "Reed", jail: { mode,entries: [],transport: "unix",tools: ["pov_actor.move", "cast_objection", "desk_read"] },
+      speaker: "Reed", jail: { mode,entries: [],transport: "unix",tools: ["pov_actor.move", "pov_actor.cast_objection", "pov_actor.desk_read"] },
       provenance: Object.freeze({ provider: "acp/Example",model: id.modelId,effort: "high",timestamp: 1800000000000 }) }),id);
   expect((await probe()).provenance).toMatch(/^Reed · ACP\/Example · writer · high · \d\d\/\d\d\/\d{4}, \d+:\d\d [AP]M$/);
   assertAcpSeatAllowed("Narrator",id,true);
@@ -237,27 +248,30 @@ test("play_carry reuses outcomes, afresh replays and persisted feedback survives
   const { sql, host } = f;
   const first = await runPhaseA1Turn(sql,start,{ ...host, resolve: async rng => ({ roll: rng.nextUint32() }) });
   await runPhaseB1Settlement(sql,first);
-  const head = { ...branch,turnSeq: 1,expectedHeadSeq: 1 };
-  const next = await swipeTurn(sql,{ ...head,mode: "another_telling",feedback: "Quieter",play: async plan => {
+  const head = async () => ({ ...branch,turnSeq: 1,expectedHeadSeq: await headSeq(sql) });
+  const next = await swipeTurn(sql,{ ...await head(),mode: "another_telling",feedback: "Quieter",play: async plan => {
     expect(plan.rng).toBeUndefined();
     expect(plan.outcomes).toEqual(first.outcomes);
     expect(await plan.readAttempt(plan.priorAttempts[0])).toEqual([{ beatIndex:0,prose:first.beats[0].prose }]);
     return { beats: [narrator("Hush.")] };
   } });
   expect(next.prngSeed).toBe(first.prngSeed);
-  const fresh = await swipeTurn(sql,{ ...head,mode: "afresh",feedback: "Later",play: async plan => {
+  const diff = await compareTakes(sql,{ ...await head(),left: first.takeId,right: next.takeId });
+  expect(diff.proseChanges).toHaveLength(1);
+  expect(diff.stateDeltas.left).toEqual(diff.stateDeltas.right);
+  const fresh = await swipeTurn(sql,{ ...await head(),mode: "afresh",feedback: "Later",play: async plan => {
     expect(plan.baseTurnSeq).toBe(0);
     expect(plan.feedback).toEqual(["Quieter","Later"]);
     return { beats: [narrator("Later.")],outcomes: { roll: plan.rng!.nextUint32() } };
   } });
   expect(fresh.prngSeed).not.toBe(next.prngSeed);
-  const diff = await compareTakes(sql,{ ...head,left: first.takeId,right: fresh.takeId });
-  expect(diff.proseChanges).toHaveLength(1);
-  expect(diff.stateDeltas.left).not.toEqual(diff.stateDeltas.right);
-  await starTake(sql,{ ...next,starred: true });
-  await selectTake(sql,{ ...head,takeId: first.takeId });
-  expect(await pruneUnstarredTakes(sql,{ ...head,confirmed: true })).toBe(1);
-  expect((await readChronicleWindow(sql,branch)).items[0]).toMatchObject({ takeCount: 2,activeTakeId: first.takeId });
+  const third = await swipeTurn(sql,{ ...await head(),mode: "another_telling",feedback: "Softly",play: async () => ({ beats: [narrator("Soft.")] }) });
+  await starTake(sql,{ ...third,starred: true });
+  const fourth = await swipeTurn(sql,{ ...await head(),mode: "another_telling",play: async () => ({ beats: [narrator("Brief.")] }) });
+  await selectTake(sql,{ ...await head(),takeId: fresh.takeId });
+  expect(await pruneUnstarredTakes(sql,{ ...await head(),confirmed: true })).toBe(1);
+  expect((await readChronicleWindow(sql,branch)).items[0]).toMatchObject({ takeCount: 2,activeTakeId: fresh.takeId });
+  expect(fourth.takeId).toBeTruthy();
 });
 
 test("sparse revision, read-only preview, passive rebase, unplayed encoding and CoW truncation", async () => {
@@ -266,20 +280,20 @@ test("sparse revision, read-only preview, passive rebase, unplayed encoding and 
   const first = await runPhaseA1Turn(sql,{ ...start,outline: ["a","b","c"],advanceMs: 9 },{ ...host,
     play: () => [narrator("A","a"),narrator("B","b"),{ ...narrator("C","c"),
       witnesses: [{ actorId: "reed",clarity: "clear",perceivedText: "C" }] }] });
-  const head = { ...branch,turnSeq: 1,expectedHeadSeq: 1 };
+  const head = async () => ({ ...branch,turnSeq: 1,expectedHeadSeq: await headSeq(sql) });
   const [a,b] = (await readChronicleWindow(sql,branch)).items[0].beats;
-  const revised = await reviseTurn(sql,{ ...head,fromBeatIndex: 2,replacement: [narrator("D","d")] });
+  const revised = await reviseTurn(sql,{ ...await head(),fromBeatIndex: 2,replacement: [narrator("D","d")] });
   expect(await sql`SELECT beat_index FROM rpe_v5.rpe_chronicle_beat WHERE take_id=${revised.takeId}`).toHaveLength(1);
   expect((await readChronicleWindow(sql,branch)).items[0].beats.slice(0,2)).toEqual([a,b]);
-  expect(await pruneUnstarredTakes(sql,{ ...head,confirmed: true })).toBe(1);
+  expect(await pruneUnstarredTakes(sql,{ ...await head(),confirmed: true })).toBe(1);
   expect((await readChronicleWindow(sql,branch)).items[0].beats.slice(0,2)).toEqual([a,b]);
-  const second = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq: 1,advanceMs: 300 },host);
-  const history = { ...head,expectedHeadSeq: 2,editedProse: "Kept." };
+  const second = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq: await headSeq(sql),advanceMs: 300 },host);
+  const history = { ...await head(),editedProse: "Kept." };
   expect(await reviseTurn(sql,{ ...history,previewOnly:true })).toMatchObject({ downstreamTurns: 1,takeId: revised.takeId });
   expect((await readChronicleWindow(sql,{ ...branch,limit: 1 })).nextCursor).toBe("2");
   const changed = await reviseTurn(sql,history);
   expect(changed).toMatchObject({ historical:true,wake:false,dropped:3 });
-  const report = await readTurnForensics(sql,first);
+  const report = await readTurnForensics(sql,{ ...first,includeReceipts:true });
   for (const op of ["revision_drop","turn:lived"]) {
     expect(report.receipts.some((r: { op_kind:string; after_slice:{ wake:boolean } }) =>
       r.op_kind === op && r.after_slice.wake === false)).toBe(true);
@@ -291,14 +305,15 @@ test("sparse revision, read-only preview, passive rebase, unplayed encoding and 
   expect(await runUnplayedCatchup(sql,second,async beat => ({ summary: "Arrival",entities: ["reed"],
     witnesses: [{ actorId: "reed",clarity: "clear",perceivedText: beat.prose_literal }] }))).toBe(1);
   expect((await readChronicleWindow(sql,branch)).items[0].beats[0].proseLiteral).toBe(imported.prose_literal);
-  await sql`INSERT INTO rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,
-    subjective_text,emotional_charge,retention,source_receipt_ids,provenance)
-    SELECT gen_random_uuid(),'isles','east','reed',1,10,'Bell',0.8,'scar',receipt_ids,'{}'
+  const beforeDelete = await headSeq(sql);
+  await sql`INSERT INTO rpe_v5.rpe_cast_episode(episode_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,world_clock_ms,
+    mode,summary_md,agenda_lens,emotional_charge,sensory_fidelity,retention,source_receipt_ids)
+    SELECT gen_random_uuid(),'isles','east','r1','reed',${beforeDelete},2,10,'witnessed','Bell','',0.8,'vivid','scar',receipt_ids
     FROM rpe_v5.rpe_chronicle_beat WHERE turn_seq=2`;
-  const result = await deleteTurnFromSeq(sql,{ ...branch,turnSeq:2,expectedHeadSeq:2 });
-  expect(result.headSeq).toBe(1);
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_tier2_memory WHERE branch_id='east'`).toHaveLength(0);
-  expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE branch_id='east' AND turn_seq=2`).toHaveLength(0);
+  const result = await deleteTurnFromSeq(sql,{ ...branch,turnSeq:2,expectedHeadSeq:beforeDelete });
+  expect(result.headSeq).toBeLessThan(beforeDelete);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_episode WHERE branch_id='east'`).toHaveLength(0);
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_receipt WHERE branch_id='east' AND literary_turn_seq=2`).toHaveLength(0);
   expect((await readChronicleWindow(sql,{ ...branch,branchId: result.undoBranchId })).items).toHaveLength(2);
   expect((await readChronicleWindow(sql,branch)).items).toHaveLength(1);
   expect((await sql`SELECT clock_epoch_ms FROM rpe_v5.rpe_reality WHERE branch_id='east'`)[0].clock_epoch_ms).toBe(1009);
@@ -307,9 +322,10 @@ test("sparse revision, read-only preview, passive rebase, unplayed encoding and 
 test("all 20 situation transitions use the same branch and enforce player and growth authority", async () => {
   await using f = await fixture();
   const { sql } = f;
-  await sql`INSERT INTO rpe_v5.rpe_cast_tier3_self(branch_id,actor_id,seat_tier,cast_line_trusted,payload_jsonb,updated_at_turn_seq)
-    VALUES('east','reed','principal',true,'{"actorId":"reed","voiceFingerprint":"soft","coreConvictions":[],
-      "scarsAndTraumas":[],"instinctiveReflexes":[],"originLensIds":[],"standingGraph":{},"pendingGrowthProposals":[]}',0)`;
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:0,entities:[entity("reed","person")] });
+  await sql`INSERT INTO rpe_v5.rpe_cast_seat_config(world_id,branch_id,actor_id,state_seq,seat_tier,cast_line_trusted,geological_self)
+    VALUES('isles','east','reed',${await headSeq(sql)},'principal',true,'{"actorId":"reed","voiceFingerprint":"soft","coreConvictions":[],
+      "scarsAndTraumas":[],"instinctiveReflexes":[],"originLensIds":[],"standingGraph":{},"pendingGrowthProposals":[]}')`;
   let reconciled = 0;
   const seen = new Set<TurnSituation>();
   const history: string[] = [];
@@ -335,51 +351,52 @@ test("all 20 situation transitions use the same branch and enforce player and gr
       expect(await result.settlement).toMatchObject({ status: "settled" });
     return result;
   }
-  const send = (n: number): TurnInput => ({ ...branch,expectedHeadSeq:n,rawInput:"Wait.",advanceMs:1 });
-  expect(await dispatch({ situation:"no-premise",input: send(0),
+  const send = async (): Promise<TurnInput> => ({ ...branch,expectedHeadSeq:await headSeq(sql),rawInput:"Wait.",advanceMs:1 });
+  expect(await dispatch({ situation:"no-premise",input: await send(),
     open: async () => ({ premise:"Arrival",contract:"Here",places:["pier"] }) }))
     .toMatchObject({ outcomes:{ opening:{ premise:"Arrival" } } });
-  await dispatch({ situation:"new",input:send(1) });
-  expect(await dispatch({ situation:"line",input:{ ...send(2),lineActorId:"reed",rawInput:'"Hello."' } }))
+  await dispatch({ situation:"new",input:await send() });
+  expect(await dispatch({ situation:"line",input:{ ...await send(),lineActorId:"reed",rawInput:'"Hello."' } }))
     .toMatchObject({ workflow:"line" });
-  await dispatch({ situation:"scene",input:send(3) });
-  await dispatch({ situation:"production",input:{ ...send(4),outline:["One","Two"],pacingPolicy:"full_table_before_release" } });
+  await dispatch({ situation:"scene",input:await send() });
+  await dispatch({ situation:"production",input:{ ...await send(),outline:["One","Two"],pacingPolicy:"full_table_before_release" } });
   expect(history.slice(-3)).toEqual(["second","released-dock","released-second"]);
-  expect(await dispatch({ situation:"skip",input:send(5) })).toMatchObject({ outcomes:{ weather:"rain" } });
-  await dispatch({ situation:"ruling",input:{ ...send(6),rawInput:"(((OOC: What?)))" } });
-  await dispatch({ situation:"prefill",input:{ ...send(7),prefillPrefix:"Into" } });
+  expect(await dispatch({ situation:"skip",input:await send() })).toMatchObject({ outcomes:{ weather:"rain" } });
+  await dispatch({ situation:"ruling",input:{ ...await send(),rawInput:"(((OOC: What?)))" } });
+  await dispatch({ situation:"prefill",input:{ ...await send(),prefillPrefix:"Into" } });
   expect((await readChronicleWindow(sql,branch)).items[0].beats[0].proseLiteral).toBe("Into the wind.");
-  const group = { situation:"group" as const,input:send(8),order:[{ seatId:"jay",muted:true },{ seatId:"reed",muted:false }],
+  const group = { situation:"group" as const,input:await send(),order:[{ seatId:"jay",muted:true },{ seatId:"reed",muted:false }],
     principalSeatId:"reed",actingSeatId:"reed" };
   await expect(dispatch({ ...group,actingSeatId:"jay" })).rejects.toThrow("seat_forbidden");
   await dispatch(group);
-  expect(await dispatch({ situation:"request",input:send(9),verb:"act",execute:async verb => ({ verb }) }))
+  expect(await dispatch({ situation:"request",input:await send(),verb:"act",execute:async verb => ({ verb }) }))
     .toMatchObject({ outcomes:{ verb:"act" } });
-  await dispatch({ situation:"base-older",input:send(10),reconcile:async ref => { reconciled=ref.turnSeq; } });
+  await dispatch({ situation:"base-older",input:await send(),reconcile:async ref => { reconciled=ref.turnSeq; } });
   expect(reconciled).toBe(11);
-  const head = { ...branch,turnSeq:11,expectedHeadSeq:11 };
-  expect(await dispatch({ situation:"continue",input:head,narrate:async prose => narrator(prose+" Again.","after") }))
+  const head = async () => ({ ...branch,turnSeq:11,expectedHeadSeq:await headSeq(sql) });
+  expect(await dispatch({ situation:"continue",input:await head(),narrate:async prose => narrator(prose+" Again.","after") }))
     .toMatchObject({ joined:true,beatIndex:1 });
   const impersonate = { situation:"impersonate" as const,input:{ ...branch,actorId:"reed",intent:"Leave." },
     understudy:async (_mode:"spirit"|"free",intent:string) => "I " + intent.toLowerCase() };
   await expect(dispatch(impersonate)).rejects.toMatchObject({ code:"player_agency_violation",status:409 });
   await sql`UPDATE rpe_v5.rpe_cast_seat_config SET understudy_mode='spirit' WHERE actor_id='reed'`;
   expect(await dispatch(impersonate)).toMatchObject({ playedBy:"understudy",prose:"I leave." });
-  await dispatch({ situation:"swipe",input:{ ...head,mode:"another_telling",play:async () => ({ beats:[narrator("Tide.")] }) } });
-  await dispatch({ situation:"revise",input:{ ...head,replacement:[narrator("Surf.")] } });
-  await dispatch({ situation:"edited",input:{ ...head,editedProse:"Still water." } });
-  await dispatch({ situation:"earlier",input:{ ...head,turnSeq:9,editedProse:"Salt." } });
-  const [proposal] = await sql`INSERT INTO rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,turn_seq,
-    target_pillar,proposed_text,justification) VALUES(gen_random_uuid(),'isles','east','reed',10,'conviction','Trust','Evidence')
+  await dispatch({ situation:"swipe",input:{ ...await head(),mode:"another_telling",play:async () => ({ beats:[narrator("Tide.")] }) } });
+  await dispatch({ situation:"revise",input:{ ...await head(),replacement:[narrator("Surf.")] } });
+  await dispatch({ situation:"edited",input:{ ...await head(),editedProse:"Still water." } });
+  await dispatch({ situation:"earlier",input:{ ...await head(),turnSeq:9,editedProse:"Salt." } });
+  const [proposal] = await sql`INSERT INTO rpe_v5.rpe_growth_proposal(proposal_id,world_id,branch_id,actor_id,state_seq,literary_turn_seq,
+    target_pillar,proposed_text,justification) VALUES(gen_random_uuid(),'isles','east','reed',${await headSeq(sql)},10,'conviction','Trust','Evidence')
     RETURNING proposal_id`;
   const accept = { ...branch,actorId:"reed",decision:"accept" as const,proposalId:proposal.proposal_id };
   await expect(dispatch({ situation:"growth",input:accept })).rejects.toThrow("seat_forbidden");
   expect(await dispatch({ situation:"growth",input:{ ...accept,decidedBy:"Author" } })).toBe("accepted");
-  expect((await sql`SELECT payload_jsonb FROM rpe_v5.rpe_cast_tier3_self`)[0].payload_jsonb.coreConvictions).toEqual(["Trust"]);
+  expect((await sql`SELECT geological_self FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='reed' ORDER BY state_seq DESC LIMIT 1`)[0].geological_self.coreConvictions).toEqual(["Trust"]);
   await sql`UPDATE rpe_v5.rpe_chronicle_beat SET receipt_ids='{}' WHERE turn_seq=8`;
   expect(await dispatch({ situation:"unplayed",input:{ ...branch,turnSeq:8 },
     extract:async b => ({ summary:b.prose_literal,entities:["reed"],witnesses:[] }) })).toBe(1);
-  expect(await dispatch({ situation:"delete",input:head })).toMatchObject({ headSeq:10 });
+  const beforeDelete = await headSeq(sql);
+  expect((await dispatch({ situation:"delete",input:await head() }) as { headSeq: number }).headSeq).toBeLessThan(beforeDelete);
   expect(seen.size).toBe(20);
 });
 
@@ -427,11 +444,11 @@ test("faults roll back only B1 and never undo released prose", async () => {
   const tick = { entityId:"reed",blueprintId:"calendar",scheduleId:"dawn",periodKey:"day1",componentId:"sun",
     semver:"1.0.0",changes:{ brightness:5 } };
   const released = await runPhaseA1Turn(sql,{ ...start,schedules:[tick] },host);
-  await sql`ALTER TABLE rpe_v5.rpe_blueprint_component ADD CONSTRAINT reject_tick CHECK (blueprint_id <> 'calendar')`;
+  await sql`ALTER TABLE rpe_v5.rpe_blueprint_record_rev ADD CONSTRAINT reject_tick CHECK (blueprint_id <> 'calendar')`;
   expect((await runPhaseB1Settlement(sql,released)).status).toBe("faulted");
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_blueprint_tick_ledger`).toHaveLength(0);
   expect((await readChronicleWindow(sql,branch)).items[0].phaseB1Status).toBe("faulted");
-  await sql`ALTER TABLE rpe_v5.rpe_blueprint_component DROP CONSTRAINT reject_tick`;
+  await sql`ALTER TABLE rpe_v5.rpe_blueprint_record_rev DROP CONSTRAINT reject_tick`;
   expect((await runPhaseB1Settlement(sql,released)).status).toBe("settled");
   await expect(runPhaseB2Consolidation(sql,released,{ embed:async () => { throw new Error("offline"); } })).rejects.toThrow("offline");
   expect((await readChronicleWindow(sql,branch)).items[0].phaseB2Status).toBe("faulted");
@@ -534,7 +551,7 @@ test("per-seat prompt receipts survive to the next turn and measure warm Chronic
   const second = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq:1 },host);
   await using supervisor = new KernelSupervisor();
   const ops = registerPipelineReads(supervisor,sql,{ timeoutMs:1000,memoryBudgetMiB:16,maxInputBytes:262144 });
-  const ref = { ...branch,turnSeq:second.turnSeq };
+  const ref = { ...branch,turnSeq:second.turnSeq,limit:100 };
   expect((await supervisor.runAsync(ops.forensics,ref)).calls[0].prefixBreak.zone).toBe(3);
   await supervisor.runAsync(ops.chronicle,branch);
   const t0 = performance.now();
@@ -575,7 +592,7 @@ test("Growth delegates all three pillar shapes and the edited decision to Minds"
   await using f = await fixture();
   const { sql,host } = f;
   await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
-  await runPhaseA1Turn(sql,start,host);
+  await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq:await headSeq(sql) },host);
   const proposals = await Promise.all([
     proposeTier3Growth(sql,{ ...proposal,field:"conviction",proposedText:"Stay." }),
     proposeTier3Growth(sql,{ ...proposal,field:"voice_shift",proposedText:"loud" }),
@@ -597,17 +614,17 @@ test("a one-beat edit in a three-beat scene keeps the last beat and its exact me
   await using f = await fixture();
   const { sql,host } = f;
   await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
-  const first = await runPhaseA1Turn(sql,start,{ ...host, play:() => ["A","B","C"].map(prose => ({
+  const first = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq:await headSeq(sql) },{ ...host, play:() => ["A","B","C"].map(prose => ({
     ...narrator(prose,prose), witnesses:[{ actorId:"reed",clarity:"clear" as const,perceivedText:prose }] })) });
   expect(first.workflow).toBe("scene");
   await runPhaseB1Settlement(sql,first);
   await runPhaseB2Consolidation(sql,first);
-  const memory = async () => await sql`SELECT m.memory_id,m.source_receipt_ids,m.subjective_text,m.provenance
-    FROM rpe_v5.rpe_cast_tier2_memory m JOIN rpe_v5.rpe_chronicle_beat b ON b.receipt_ids=m.source_receipt_ids
+  const memory = async () => await sql`SELECT m.episode_id,m.source_receipt_ids,m.summary_md,m.agenda_lens
+    FROM rpe_v5.rpe_cast_episode m JOIN rpe_v5.rpe_chronicle_beat b ON b.receipt_ids=m.source_receipt_ids
     WHERE b.beat_index=2 AND b.take_id=${first.takeId} LIMIT 1`;
   const [kept] = await memory();
-  expect(kept.provenance.agendaLens).toBe("quiet");
-  const edited = await reviseTurn(sql,{ ...branch,turnSeq:1,expectedHeadSeq:1,fromBeatIndex:1,editedProse:"New." });
+  expect(kept.agenda_lens).toBe("quiet");
+  const edited = await reviseTurn(sql,{ ...branch,turnSeq:1,expectedHeadSeq:await headSeq(sql),fromBeatIndex:1,editedProse:"New." });
   expect(edited).toMatchObject({ dropped:1 });
   expect((await readChronicleWindow(sql,branch)).items[0].beats.map(b=>b.proseLiteral)).toEqual(["A","New.","C"]);
   expect((await memory())[0]).toEqual(kept);
@@ -617,24 +634,24 @@ test("entity and wiki changes advance CAS independently of swipe, continue, sett
   await using f = await fixture();
   const { sql,host } = f;
   await runPhaseA1Turn(sql,start,host);
-  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:1,entities:[entity("pier","place")] });
-  await upsertWikiArticle(sql,wiki,{ slug:"port",title:"Port",markdownTemplate:"Salt.",expectedHeadSeq:2 });
-  const ref = { ...branch,turnSeq:1,expectedHeadSeq:3 };
-  expect((await runPhaseA0Barrier(sql,ref)).head.lastTurnSeq).toBe(1);
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:await headSeq(sql),entities:[entity("pier","place")] });
+  await upsertWikiArticle(sql,wiki,{ slug:"port",title:"Port",markdownTemplate:"Salt.",expectedHeadSeq:await headSeq(sql) });
+  const ref = async () => ({ ...branch,turnSeq:1,expectedHeadSeq:await headSeq(sql) });
+  expect((await runPhaseA0Barrier(sql,await ref())).head.lastTurnSeq).toBe(1);
   expect((await readChronicleWindow(sql,branch)).items[0].phaseB1Status).toBe("settled");
-  const stale = { ...ref,expectedHeadSeq:2 };
+  const stale = { ...await ref(),expectedHeadSeq:1 };
   const narrate = async () => narrator("The sea.","sea");
   const swipe = { mode:"another_telling" as const,play:async () => ({ beats:[narrator("Waves.")] }) };
   const conflict = expect.objectContaining({ status:409,code:"head_seq_conflict" });
   await expect(swipeTurn(sql,{ ...stale,...swipe })).rejects.toThrow(conflict);
   await expect(dispatchTurnSituation(sql,host,{ situation:"continue",input:stale,narrate })).rejects.toThrow(conflict);
-  expect(await swipeTurn(sql,{ ...ref,...swipe })).toMatchObject({ turnSeq:1 });
-  const joined = await dispatchTurnSituation(sql,host,{ situation:"continue",input:ref,narrate });
+  expect(await swipeTurn(sql,{ ...await ref(),...swipe })).toMatchObject({ turnSeq:1 });
+  const joined = await dispatchTurnSituation(sql,host,{ situation:"continue",input:await ref(),narrate });
   if (!joined || typeof joined !== "object" || !("settlement" in joined)) throw Error("missing settlement");
   expect(await joined.settlement).toMatchObject({ status:"settled" });
-  expect(await reviseTurn(sql,{ ...ref,previewOnly:true })).toMatchObject({ historical:false,downstreamTurns:0 });
-  expect(await runPhaseA1Turn(sql,ref,host)).toMatchObject({ turnSeq:2,headSeq:4 });
-  expect(await reviseTurn(sql,{ ...ref,expectedHeadSeq:4,previewOnly:true })).toMatchObject({ historical:true,downstreamTurns:1 });
+  expect(await reviseTurn(sql,{ ...await ref(),previewOnly:true })).toMatchObject({ historical:false,downstreamTurns:0 });
+  expect(await runPhaseA1Turn(sql,await ref(),host)).toMatchObject({ turnSeq:2 });
+  expect(await reviseTurn(sql,{ ...await ref(),previewOnly:true })).toMatchObject({ historical:true,downstreamTurns:1 });
 });
 
 test("deleting a turn restores private state, Wiki twins and the complete parent chain without removing world setup",async () => {
@@ -651,38 +668,32 @@ test("deleting a turn restores private state, Wiki twins and the complete parent
     WHERE branch_id='east' ORDER BY norm_sha256 LIMIT 10`;
   const before = await twin();
   expect(before).toHaveLength(1);
-  const turn = await dispatchTurnSituation(sql,host,{ situation:"no-premise",input:{ ...start,expectedHeadSeq:2 },
+  await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
+  await upsertTier1Slot(sql,{ ...mind,slotId:"wish",slotIndex:1,kind:"active_want",text:"Wait",
+    sourceBlueprintId:"weather",updatedAtTurnSeq:0 });
+  const beforeSeq = await headSeq(sql);
+  await sql`INSERT INTO rpe_v5.rpe_cast_private_desk(world_id,branch_id,actor_id,doc_path,state_seq,content_md)
+    VALUES ('isles','east','reed','note',${beforeSeq},'Old')`;
+  const turn = await dispatchTurnSituation(sql,host,{ situation:"no-premise",input:{ ...start,expectedHeadSeq:await headSeq(sql) },
     open:async () => ({ premise:"Tide",contract:"Stay",places:["pier"] }) });
   if (!turn || typeof turn !== "object" || !("settlement" in turn) || !("artifact" in turn)) throw Error("missing turn");
   expect(turn.turnSeq).toBe(1);
   await turn.settlement;
-  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:3,entities:[carrier("inn"),bag] });
-  await upsertWikiArticle(sql,wiki,{ ...page,expectedHeadSeq:4,markdownTemplate:'{{#secret known="jay"}}New wreck{{/secret}}' });
+  await commitKernelMutation(sql,{ ...write,expectedHeadSeq:await headSeq(sql),entities:[carrier("inn"),bag] });
+  await upsertWikiArticle(sql,wiki,{ ...page,expectedHeadSeq:await headSeq(sql),markdownTemplate:'{{#secret known="jay"}}New wreck{{/secret}}' });
   expect(await twin()).not.toEqual(before);
-  await upsertTier3Self(sql,{ ...mind,self,turnSeq:0 });
-  await upsertTier1Slot(sql,{ ...mind,slotId:"wish",slotIndex:1,kind:"active_want",text:"Wait",
-    sourceBlueprintId:"weather",updatedAtTurnSeq:0 });
-  const previous = { seatTier:"principal",castLineTrusted:false,understudyMode:"off",payloadJsonb:self,updatedAtTurnSeq:0 };
-  await sql.begin(async tx => {
-    for (const [kind,before] of [
-      ["mind.tier3",{ actorId:"reed",previous }],
-      ["mind.tier1",{ actorId:"reed",slotId:"want",slotIndex:1,previous:{ slotId:"wish",kind:"active_want",
-        textVernacular:"Wait",updatedAtTurnSeq:0,sourceBlueprintId:"weather" } }],
-      ["mind.desk",{ actorId:"reed",docPath:"note",previous:{ contentMd:"Old",updatedAtTurnSeq:0 } }],
-      ["mind.desk",{ actorId:"reed",docPath:"extra",previous:null }],
-    ] as const) await receipt(tx,turn,{ actor:"Keeper",kind,summary:kind,clock:1000,realityId:"r1",before });
-  });
-  // Independent mind writes use the branch revision, while the take receipts
-  // above are stamped with the literary turn number.
   await upsertTier3Self(sql,{ ...mind,self:{ ...self,voiceFingerprint:"changed" },turnSeq:turn.headSeq });
   await upsertTier1Slot(sql,{ ...mind,slotId:"want",slotIndex:1,kind:"active_want",text:"Leave",updatedAtTurnSeq:turn.headSeq });
-  await sql`INSERT INTO rpe_v5.rpe_cast_private_desk VALUES ('east','reed','note','New',1),('east','reed','extra','New',1)`;
+  const afterSeq = await headSeq(sql);
+  await sql`INSERT INTO rpe_v5.rpe_cast_private_desk(world_id,branch_id,actor_id,doc_path,state_seq,content_md)
+    VALUES ('isles','east','reed','note',${afterSeq},'New'),('isles','east','reed','extra',${afterSeq},'New')`;
   await proposeTier3Growth(sql,{ ...proposal,field:"conviction",proposedText:"Stay." });
   await raiseCastObjection(sql,{ ...mind,turnSeq:1,beatIndex:0,reason:"Impossible" });
-  expect(await deleteTurnFromSeq(sql,{ ...branch,turnSeq:1,expectedHeadSeq:5 })).toMatchObject({ headSeq:2 });
+  expect(await deleteTurnFromSeq(sql,{ ...branch,turnSeq:1,expectedHeadSeq:await headSeq(sql) })).toMatchObject({ headSeq:beforeSeq });
   expect((await getTier3Self(sql,mind))?.voiceFingerprint).toBe("quiet");
-  expect([...await sql`SELECT slot_id,text_vernacular,source_blueprint_id FROM rpe_v5.rpe_cast_tier1_slot
-    WHERE branch_id='east' LIMIT 12`]).toMatchObject([{ slot_id:"wish",text_vernacular:"Wait",source_blueprint_id:"weather" }]);
+  expect((await sql`SELECT working_slots FROM rpe_v5.rpe_cast_seat_config
+    WHERE branch_id='east' AND actor_id='reed' ORDER BY state_seq DESC LIMIT 1`)[0].working_slots)
+    .toMatchObject([{ slotId:"wish",text:"Wait",sourceBlueprintId:"weather" }]);
   expect([...await sql`SELECT content_md FROM rpe_v5.rpe_cast_private_desk WHERE branch_id='east' LIMIT 2`]).toEqual([{ content_md:"Old" }]);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_growth_proposal WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_objection WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
@@ -694,16 +705,17 @@ test("deleting a turn restores private state, Wiki twins and the complete parent
 test("turn pictures follow the binding revision, seat grants and undo on parent and child", async () => {
   await using f = await fixture();
   const { sql,host } = f;
-  const { takeId } = await runPhaseA1Turn(sql,start,host);
+  const { takeId } = await runPhaseA1Turn(sql,start,{ ...host,play:()=>[{ ...narrator("The dock."),
+    witnesses:["reed","jay","fin"].map(actorId=>({ actorId,clarity:"clear" as const,perceivedText:"The dock." })) }] });
   await sql`INSERT INTO rpe_v5.rpe_media_asset VALUES('abc','image/png',1,1,1,NULL,'abc',1)`;
   const pictures = async (branchId:string,viewerSeatId?:string,veilOpen=false) =>
     (await readChronicleWindow(sql,{ ...branch,branchId,viewerSeatId,veilOpen })).items[0].turnPictures;
-  for (const [branchId,head] of [["east",1],["west",4]] as const) {
+  for (const branchId of ["east","west"] as const) {
     const key = { ...write,branchId };
-    await commitKernelMutation(sql,{ ...key,expectedHeadSeq:head,entities:[entity(branchId,"place")] });
-    await upsertWikiArticle(sql,{ ...wiki,branchId },{ slug:branchId,title:branchId,markdownTemplate:"Salt.",expectedHeadSeq:head+1 });
+    await commitKernelMutation(sql,{ ...key,expectedHeadSeq:await headSeq(sql,branchId),entities:[entity(branchId,"place")] });
+    await upsertWikiArticle(sql,{ ...wiki,branchId },{ slug:branchId,title:branchId,markdownTemplate:"Salt.",expectedHeadSeq:await headSeq(sql,branchId) });
     const binding = { mediaSha256:"abc",targetKind:"turn_picture" as const,targetId:takeId,pictureLedgerState:"kept" as const };
-    const change = await bindMediaAsset(sql,{ ...key,expectedHeadSeq:head+2,binding:{ ...binding,
+    const change = await bindMediaAsset(sql,{ ...key,expectedHeadSeq:await headSeq(sql,branchId),binding:{ ...binding,
       membraneVisibility:{ allowSeatIds:["reed","jay"],denySeatIds:["jay"] } } });
     const count = branchId==="east" ? 1 : 2;
     expect(await pictures(branchId,"reed")).toEqual(Array(count).fill({ mediaSha256:"abc",state:"kept" }));
@@ -732,23 +744,28 @@ test("deleting turn two restores the first preimages of hearing, decay, warp and
   const original = await recordTier2Memory(sql,{ ...mind,turnSeq:1,worldClockMs:1000,subjectiveText:"Fog.",
     emotionalCharge:0.2,retention:"ephemeral",provenance:{ sourceReceiptIds:[],syntheticOrigin:"inference",
       agendaLens:"Watch",epistemicChain:{ mode:"inferred",hops:0 },fidelityState:"vivid",confidence:"suspects" } });
-  await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:1 },host);
-  const next = { ...branch,expectedHeadSeq:2 };
-  expect((await runPhaseA0Barrier(sql,{ ...next,actorIds:["reed"] })).sensory).toBe(1);
-  expect(await applyMemoryDecay(sql,{ ...mind,turnSeq:2,settleAfterTurns:1,fadeAfterTurns:3 })).toBe(1);
+  await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:await headSeq(sql) },host);
+  expect((await runPhaseA0Barrier(sql,{ ...branch,expectedHeadSeq:await headSeq(sql),actorIds:["reed"] })).sensory).toBe(1);
+  expect(await applyMemoryDecay(sql,{ ...mind,turnSeq:2,settleAfterTurns:1,fadeAfterTurns:3 })).toBe(2);
   await warpTier2Memory(sql,{ ...mind,turnSeq:2,memoryId:original.memoryId,subjectiveText:"Smoke.",driftReason:"Fear" });
   await resolveCastObjection(sql,{ ...mind,callerRole:"Author",turnSeq:2,objectionId,disposition:"kept" });
-  const state = async () => await sql`SELECT m.subjective_text,m.emotional_charge,m.retention,m.provenance,
-      i.encoding_state,o.disposition FROM rpe_v5.rpe_cast_tier2_memory m
-      JOIN rpe_v5.rpe_cast_sensory_inbox i USING(branch_id,actor_id)
-      JOIN rpe_v5.rpe_cast_objection o USING(branch_id,actor_id) WHERE m.branch_id='east' ORDER BY m.turn_seq LIMIT 3`;
+  const state = async () => ({
+    memories: (await memoryTimeline(sql,mind)).items,
+    pending: await listPendingSensoryReceipts(sql,mind),
+    objections: await listCastObjections(sql,mind),
+  });
   const changed = await state();
-  expect(changed).toHaveLength(2);
-  expect(changed[0]).toMatchObject({ subjective_text:"Smoke.",encoding_state:"consolidated",disposition:"kept" });
-  await deleteTurnFromSeq(sql,{ ...next,turnSeq:2 });
-  expect([...await state()]).toEqual([{ subjective_text:original.subjectiveText,provenance:original.provenance,
-    emotional_charge:original.emotionalCharge,retention:original.retention,encoding_state:"heard_waiting",disposition:"pending" }]);
-  expect(await listPendingSensoryReceipts(sql,mind)).toEqual(waiting);
+  expect(changed.memories).toHaveLength(2);
+  expect(changed.memories.find(m=>m.memoryId===original.memoryId)).toMatchObject({ subjectiveText:"Smoke." });
+  expect(changed.pending).toHaveLength(0);
+  expect(changed.objections[0].disposition).toBe("kept");
+  await deleteTurnFromSeq(sql,{ ...branch,expectedHeadSeq:await headSeq(sql),turnSeq:2 });
+  const restored = await state();
+  expect(restored.memories).toHaveLength(1);
+  expect(restored.memories[0]).toMatchObject({ subjectiveText:original.subjectiveText,provenance:original.provenance,
+    emotionalCharge:original.emotionalCharge,retention:original.retention });
+  expect(restored.pending).toEqual(waiting);
+  expect(restored.objections[0].disposition).toBe("pending");
 });
 
 for (const [kind,fork] of [["fork",createBranch],["Shower Rehearsal",createRehearsalFork]] as const) {
@@ -756,25 +773,26 @@ for (const [kind,fork] of [["fork",createBranch],["Shower Rehearsal",createRehea
     await using f = await fixture();
     const { sql,host } = f;
     await upsertTier3Self(sql,{ ...mind,self,turnSeq:0,understudyMode:"spirit" });
-    await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','east','gate',0,'r1','inn','r1','pier',NULL,true,'{}',NULL,false)`;
-    const first = await runPhaseA1Turn(sql,{ ...start,
+    await insertPortal(sql,"east",0);
+    const first = await runPhaseA1Turn(sql,{ ...start,expectedHeadSeq:await headSeq(sql),
       promises:[{ placeId:"pier",entityIds:[],summary:"Rain",delivery:{ wet:true } }],
       friction:[{ actor:"author",surface:"sky",needed:"rain",instead:"wind" }] },
     { ...host,play:()=>[narrator("A","a"),{ ...narrator("B","b"),
       witnesses:[{ actorId:"reed",clarity:"clear",perceivedText:"B" }] }] });
-    await commitKernelMutation(sql,{ ...write,expectedHeadSeq:1,entities:[entity("pier","place")] });
-    await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:2 },host);
-    const parent = await readTurnForensics(sql,first);
+    await commitKernelMutation(sql,{ ...write,expectedHeadSeq:await headSeq(sql),entities:[entity("pier","place")] });
+    const forkSeq = await headSeq(sql);
+    await runPhaseA1Turn(sql,{ ...branch,expectedHeadSeq:forkSeq },host);
+    const parent = await readTurnForensics(sql,{ ...first,includeReceipts:true });
     const original = await readChronicleWindow(sql,branch);
     const hearing = await listPendingSensoryReceipts(sql,mind);
     expect(hearing).toHaveLength(1);
     for (const branchId of ["revise","swipe","edit","join"]) {
-      const ref = { ...branch,branchId,turnSeq:1,expectedHeadSeq:2 };
+      const ref = { ...branch,branchId,turnSeq:1,expectedHeadSeq:forkSeq };
       await fork(sql,{ worldId:branch.worldId,branchId,parentBranchId:branch.branchId,label:branchId,
-        rphSessionId:branchId,forkTurnSeq:2 });
+        rphSessionId:branchId,forkStateSeq:forkSeq });
       const child = await f.openHost(branchId);
-      expect(await readTurnForensics(sql,ref)).toEqual(parent);
-      await expect(readTurnForensics(sql,{ ...ref,turnSeq:2 })).rejects.toThrow("not_found");
+      expect(await readTurnForensics(sql,{ ...ref,includeReceipts:true })).toEqual(parent);
+      await expect(readTurnForensics(sql,{ ...ref,turnSeq:2,includeReceipts:true })).rejects.toThrow("not_found");
       expect((await readChronicleWindow(sql,ref)).items).toEqual([original.items[1]]);
       if (branchId==="revise") {
         const action = { situation:"impersonate" as const,input:{ ...ref,actorId:"reed",intent:"Go" },
@@ -783,24 +801,24 @@ for (const [kind,fork] of [["fork",createBranch],["Shower Rehearsal",createRehea
         expect(await dispatchTurnSituation(sql,child,action)).toMatchObject({ playedBy:"understudy",prose:"spirit Go" });
         await enqueueSensoryReceipt(sql,{ branchId,actorId:"jay",turnSeq:1,beatIndex:0,realityId:"r1",
           perceivedText:"Waves",clarity:"clear" });
-        const scope = { ...ref,placeIds:["inn"],actorIds:["jay"] };
+        const scope = { ...ref,expectedHeadSeq:await headSeq(sql,branchId),placeIds:["inn"],actorIds:["jay"] };
         const barrier = await runPhaseA0Barrier(sql,scope,branchId);
         expect(barrier).toMatchObject({ sensory:2,promises:1 });
-        expect(await runPhaseA0Barrier(sql,scope,branchId)).toMatchObject({ sensory:0,promises:0 });
+        expect(await runPhaseA0Barrier(sql,{ ...scope,expectedHeadSeq:await headSeq(sql,branchId) },branchId)).toMatchObject({ sensory:0,promises:0 });
         expect(await listPendingSensoryReceipts(sql,{ ...mind,branchId })).toEqual([]);
-        expect([...await sql`SELECT actor_id,world_clock_ms FROM rpe_v5.rpe_cast_tier2_memory
+        expect([...await sql`SELECT actor_id,world_clock_ms FROM rpe_v5.rpe_cast_episode
           WHERE branch_id=${branchId} ORDER BY actor_id LIMIT 3`]).toMatchObject([
           { actor_id:"jay",world_clock_ms:barrier.head.clock },{ actor_id:"reed" }]);
-        const { receipts } = await readTurnForensics(sql,ref);
+        const { receipts } = await readTurnForensics(sql,{ ...ref,includeReceipts:true });
         const delivered = receipts.find((r:{ op_kind:string })=>r.op_kind==="promise_delivery");
         expect(receipts).toContainEqual(expect.objectContaining({ op_kind:"promise",superseded_by_receipt_id:delivered.receipt_id }));
-        await reviseTurn(sql,{ ...ref,fromBeatIndex:1,replacement:[narrator("X")] });
+        await reviseTurn(sql,{ ...ref,expectedHeadSeq:await headSeq(sql,branchId),fromBeatIndex:1,replacement:[narrator("X")] });
       } else if (branchId==="swipe") {
         await swipeTurn(sql,{ ...ref,mode:"another_telling",play:async plan=>{
           expect(await plan.readAttempt(first.takeId)).toHaveLength(2);
           return { beats:[narrator("X")] };
         } });
-        expect((await runPhaseA0Barrier(sql,{ ...ref,actorIds:["reed"] })).sensory).toBe(0);
+        expect((await runPhaseA0Barrier(sql,{ ...ref,expectedHeadSeq:await headSeq(sql,branchId),actorIds:["reed"] })).sensory).toBe(0);
       } else if (branchId==="edit") {
         await editTurnProse(sql,{ ...ref,editedProse:"X",fromBeatIndex:0 });
       } else {
@@ -811,20 +829,20 @@ for (const [kind,fork] of [["fork",createBranch],["Shower Rehearsal",createRehea
       const [turn] = (await readChronicleWindow(sql,ref)).items;
       expect(turn.beats.map(b=>b.proseLiteral)).toEqual(branchId==="revise" ? ["A","X"] :
         branchId==="swipe" ? ["X"] : branchId==="edit" ? ["X","B"] : ["A","B","X"]);
-      expect((await readTurnForensics(sql,ref)).takeId).toBe(turn.activeTakeId);
+      expect((await readTurnForensics(sql,{ ...ref,includeReceipts:true })).takeId).toBe(turn.activeTakeId);
       expect(turn.takeCount).toBe(branchId==="join" ? 1 : 2);
-      expect(await readTurnForensics(sql,first)).toEqual(parent);
+      expect(await readTurnForensics(sql,{ ...first,includeReceipts:true })).toEqual(parent);
       expect(await readChronicleWindow(sql,branch)).toEqual(original);
       expect(await listPendingSensoryReceipts(sql,mind)).toEqual(hearing);
-      expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_tier2_memory WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
+      expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_episode WHERE branch_id='east' LIMIT 1`).toHaveLength(0);
     }
     // The parent's later claim and delivery cannot close an earlier cut.
-    expect(await runPhaseA0Barrier(sql,{ ...branch,expectedHeadSeq:3,placeIds:["inn"] })).toMatchObject({ sensory:1,promises:1 });
-    const cut = { ...branch,branchId:"early",turnSeq:1,expectedHeadSeq:2 };
-    await fork(sql,{ ...cut,parentBranchId:"east",label:"Early",rphSessionId:"early",forkTurnSeq:2 });
-    expect(await readTurnForensics(sql,cut)).toEqual(parent);
-    await sql`INSERT INTO rpe_v5.rpe_portal VALUES ('isles','early','gate',2,'r1','inn','r1','pier',NULL,true,'{}',NULL,true)`;
+    expect(await runPhaseA0Barrier(sql,{ ...branch,expectedHeadSeq:await headSeq(sql),placeIds:["inn"] })).toMatchObject({ sensory:1,promises:1 });
+    const cut = { ...branch,branchId:"early",turnSeq:1,expectedHeadSeq:forkSeq };
+    await fork(sql,{ ...cut,parentBranchId:"east",label:"Early",rphSessionId:"early",forkStateSeq:forkSeq });
+    expect(await readTurnForensics(sql,{ ...cut,includeReceipts:true })).toEqual(parent);
+    await insertPortal(sql,"early",forkSeq,true);
     expect(await runPhaseA0Barrier(sql,{ ...cut,placeIds:["inn"] })).toMatchObject({ sensory:0,promises:0 });
-    expect(await runPhaseA0Barrier(sql,{ ...cut,placeIds:["pier"] })).toMatchObject({ sensory:1,promises:1 });
+    expect(await runPhaseA0Barrier(sql,{ ...cut,expectedHeadSeq:await headSeq(sql,"early"),placeIds:["pier"] })).toMatchObject({ sensory:1,promises:1 });
   });
 }

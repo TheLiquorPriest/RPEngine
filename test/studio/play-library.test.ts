@@ -35,7 +35,7 @@ test("a real starter, invite and cookie lock the player to their seat on the v5 
       "fantasy_town", "modern_slice_of_life", "mystery_manor",
     ]);
     const { worldId, branchId } = await owner("/worlds", { starterId: "modern_slice_of_life" });
-    const [world] = await owner("/worlds?limit=13");
+    const { items: [world] } = await owner("/worlds?limit=13");
     expect(world).toMatchObject({ worldId, surfaceVoice: "editorial", activeBranchCount: 1 });
     expect(typeof world.updatedAt).toBe("number");
     expect(world.openings.length).toBeGreaterThan(0);
@@ -95,7 +95,7 @@ const entry = `
 
 test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins a table", async () => {
   const build = await Bun.build({ entrypoints: ["play.tsx"], files: { "play.tsx": entry }, target: "browser",
-    format: "iife", jsx: { importSource: "preact", runtime: "automatic" } });
+    format: "esm", jsx: { importSource: "preact", runtime: "automatic" } });
   expect(build.success).toBe(true);
   const js = await build.outputs.find(o => o.path.endsWith(".js"))!.text();
   const css = await build.outputs.find(o => o.path.endsWith(".css"))!.text();
@@ -110,7 +110,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     const url = new URL(req.url), path = url.pathname.replace("/api/v1", "");
     if (path === "/") return new Response('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">' +
-      '<link rel=stylesheet href=/app.css><body data-voice=parchment data-mode=light><div id=app></div><script src=/app.js></script>',
+      '<link rel=stylesheet href=/app.css><body data-voice=parchment data-mode=light><div id=app></div><script type=module src=/app.js></script>',
       { headers: { "content-type": "text/html" } });
     if (path === "/app.js") return new Response(js, { headers: { "content-type": "application/javascript" } });
     if (path === "/app.css") return new Response(css, { headers: { "content-type": "text/css" } });
@@ -143,12 +143,14 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
         submitted.resolve();
         await release.promise;
       }
+      if (path.endsWith("/swipe/preflight")) return Response.json({ compatible: true, conflicts: [] });
       if (path.endsWith("/revise") && data.previewOnly) return Response.json({ takeId: "take_2", downstreamTurns: 1 });
       if (path.endsWith("/recover") || path.endsWith("/swipe") || path.endsWith("/revise") || path.endsWith("/send"))
         return Response.json(turn(path.endsWith("/revise") ? 1249 : 1250));
       if (path.endsWith("/cancel")) return Response.json({ status: "cancelled" });
     }
     if (path === "/settings/values") return Response.json({ values: settings });
+    if (path === "/connections") return Response.json([{ id: "other", label: "Inland", modelId: "Tern" }]);
     if (path === "/worlds") return Response.json(["parchment", "arcane", "noir"].map((surfaceVoice, i) => ({
       worldId: uuid + i, title: [title, "The Western Isles", "House on the Floodplain"][i], surfaceVoice, updatedAt: 1797000000000,
       castCount: 54, entityCount: 1880, placeCount: 102, activeBranchCount: 36, openings: [{ label: "At the market", openingId: uuid, modePreset: "play" }],
@@ -176,6 +178,12 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
       folioHeaders.push({ seat: req.headers.get("x-rpe-step-into-seat"), veil: req.headers.get("x-rpe-veil") });
       return reply([{ title: "Find the missing ferry log", id: uuid }]);
     }
+    if (path === base + "/entities/rowan/quick-inspector") return Response.json({
+      displayName: "Rowan Gray", realityId: "r1", location: { entityId: "landing", displayName: "F1" },
+    });
+    if (path === base + "/staged-adjustments") return Response.json({ items: [], nextCursor: null, totalCount: 0 });
+    if (path === base + "/display-styles") return reply([]);
+    if (path === base + "/table-turn") return Response.json({ mode: "free_form", roundSeq: 1, turnOrderSeatIds: [], staged: [] });
     if (path === base + "/cast") return reply([{ entityId: "rowan", canonicalName: "Rowan Gray", placeId: "landing" }]);
     if (path === base + "/places") return reply([{ entityId: "landing", canonicalName: "F1" }]);
     if (path === base + "/realities") return Response.json([{ realityId: "r1", label: "East landing · Low tide" }]);
@@ -230,7 +238,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     async function inspect(label: string) {
       await frame();
       const copy = await run<string>("document.body.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')].map(e=>e.ariaLabel||e.title).join(' ')");
-      expect(auditHumanCopy(copy), label).toEqual([]);
+      expect(auditHumanCopy(copy.replace(/Turn #\d+/g, "Turn")), label).toEqual([]);
       expect(await run("document.documentElement.scrollWidth<=innerWidth"), label).toBe(true);
       expect(await run("document.querySelectorAll('[data-turn]').length"), label).toBeLessThanOrEqual(40);
       if (process.env.RPE_PLAY_CAPTURE === "1") {
@@ -241,6 +249,19 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
         await Bun.write(join(tmpdir(), "w5-" + label + ".png"), Buffer.from(data, "base64"));
       }
     }
+    const jumpTo = async (seq: string) => {
+      await wait(el(".play-scene"));
+      await run(el(".play-scene") + ".click()");
+      await frame();
+      await input('dialog input[name="turn"]', seq);
+      await click("Jump Turn", "dialog");
+    };
+    const jumpLatest = async () => {
+      await wait(el(".play-scene"));
+      await run(el(".play-scene") + ".click()");
+      await frame();
+      await click("Latest", "dialog");
+    };
     const last = '[data-turn="1250"]', prev = '[data-turn="1249"]', editor = ".play-editor textarea";
     await size(1280, 800, 2);
     await send("Page.navigate", { url: server.url.href });
@@ -250,8 +271,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await wait("!" + el(last));
     expect(await run("document.querySelectorAll('[data-turn]').length")).toBeGreaterThan(1);
     await inspect("scrolled");
-    await input(".play-jump input", "1250");
-    await click("Go");
+    await jumpTo("1250");
     await has("Beat Jump Scrubber");
     await click("Beat Jump Scrubber");
     await click("Beat 5");
@@ -289,8 +309,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await click("Replay Afresh", last);
     expect(writes.filter(w => w.path.endsWith("/swipe")).map(w => w.data)).toEqual(["another_telling", "afresh"].map(mode =>
       ({ mode, expectedHeadSeq: 1300, feedback: "Keep the rain, change the ferry." })));
-    await input(".play-jump input", "1249");
-    await click("Go");
+    await jumpTo("1249");
     await wait(el(prev));
     await run(el(prev + ' [data-beat="1"] .play-tick') + ".click()");
     await click("Revise From Beat #2", prev);
@@ -308,12 +327,15 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     expect(await run(el(editor) + ".value.endsWith('\\n')")).toBe(true);
     expect(writes.some(w => w.path.endsWith("/send"))).toBe(false);
     await input(editor, "**Private.** " + paragraph.repeat(22));
-    expect(await run(el(".play-scroll") + ".clientHeight/innerHeight")).toBeGreaterThanOrEqual(.6);
+    expect(await run(el(".play-composer") + ".clientHeight/innerHeight")).toBeLessThanOrEqual(.42);
+    await run(el(editor) + ".blur()");
+    await frame();
+    expect(await run(el(".play-scroll") + ".clientHeight/" + el(".play") + ".clientHeight")).toBeGreaterThanOrEqual(.6);
     await inspect("mobile");
     await size(375, 667, 2);
-    expect(await run(el(".play-scroll") + ".clientHeight/innerHeight")).toBeGreaterThanOrEqual(.6);
+    expect(await run(el(".play-scroll") + ".clientHeight/" + el(".play") + ".clientHeight")).toBeGreaterThanOrEqual(.6);
     await size(356, 600, 2);
-    expect(await run(el(".play-scroll") + ".clientHeight/innerHeight")).toBeGreaterThanOrEqual(.6);
+    expect(await run(el(".play-scroll") + ".clientHeight/" + el(".play") + ".clientHeight")).toBeGreaterThanOrEqual(.6);
     await inspect("compact");
     await size(440, 956, 3);
     await click("+ Channels");
@@ -347,7 +369,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await input(editor, "A new draft while the reply is arriving.");
     await run('mount("play",{turnSeq:1251,parts:[{partName:"opening",orderIndex:0,status:"drafting",prose:"The tide turns."}]})');
     await has("Staging Beat 1 of 1");
-    await click("Latest");
+    await jumpLatest();
     await has("The tide turns.");
     await inspect("streaming");
     release.resolve();
@@ -376,7 +398,8 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await has("Font size · 20px");
     expect(await run(el("dialog select") + ".value")).toBe("serif");
     await click("×", "dialog");
-    await click("POV Folio");
+    await run(el('button[aria-label="Story Folio"]') + ".click()");
+    await frame();
     await has("Find the missing ferry log");
     await has("Silver coins");
     await has("East landing · F1");
@@ -386,19 +409,19 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await size(768, 1024, 2);
     await run('mount("play",{parts:[{partName:"next",orderIndex:0,status:"released",prose:"The ferry bell rang."}],phaseB1Status:"pending"})');
     await has("Updating world…");
-    await click("Latest");
+    await jumpLatest();
     await has("The ferry bell rang.");
     await inspect("tablet");
     await run('mount("play",{recovery:{artifactId:"paused",turnSeq:1251,cause:"Connection dropped"}})');
     await has("Paused / Interrupted Turn");
     await click("Retry Beat");
-    await wait("!" + el(".play-notices .callout"));
+    await wait("!" + el(".play-status .callout"));
     expect(writes.at(-1)?.data).toEqual({ action: "retry_beat", artifactId: "paused" });
     await run('mount("play",{recovery:{artifactId:"declined",turnSeq:1251,refused:true,fallbackConnectionId:"other",cause:"Policy"}})');
     await has("Retry With Fallback Connection");
     await inspect("refusal");
     await click("Retry With Fallback Connection");
-    await wait("!" + el(".play-notices .callout"));
+    await wait("!" + el(".play-status .callout"));
     expect(writes.at(-1)?.data).toEqual({ action: "fallback_connection_retry", artifactId: "declined", replacementConnectionId: "other" });
     await run('mount("veiled")');
     await wait(el(last));
@@ -421,7 +444,7 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     await run('mount("start")');
     await has("The Eighth Place");
     await size(440, 956, 3);
-    for (const label of ["Play a Story", "Run a Table", "Showrun a Book", "Forge a Living World",
+    for (const label of ["Solo Play", "Run a Table", "Book Showrun", "World Forge",
       "Import Existing Story or World", "Forge World From Nothing", "Review 4.1.1 Upgrade"]) await has(label);
     await inspect("start");
     await run('mount("library")');
@@ -441,13 +464,12 @@ test("Chrome reads a measured chronicle, edits takes, sends on mobile and joins 
     offline = false;
     await click("Retry");
     await wait(el(".play-scroll"));
-    await input(".play-jump input", "517");
-    await click("Go");
+    await jumpTo("517");
     await wait(el('[data-turn="517"]'));
     await wait(el('[data-turn="516"]'));
-    const anchor = el('[data-turn="517"]') + ".getBoundingClientRect().top";
+    const anchor = el('[data-turn="517"]') + ".getBoundingClientRect().top-" + el(".play-scroll") + ".getBoundingClientRect().top";
     const at = await run<number>(anchor);
-    expect(at).toBeCloseTo(await run<number>(el(".play-scroll") + ".getBoundingClientRect().top+1"), 0);
+    expect(at).toBeCloseTo(1, 0);
     await send("Page.reload");
     await has("Turn Actions");
     await wait(el('[data-turn="517"]'));
