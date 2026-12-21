@@ -34,6 +34,11 @@
 #
 # VERSION (A.B.C.D.aa) at the root names the build. Environment: BUN (the Bun to build with, default bun),
 # RPE_INSTALL_REPO (default ../lumirpengine), RPH_REPO (default ../rpharness).
+# RPE_UPDATE_SIGNING_KEY is the external Ed25519 private PEM path, required
+# for every real cut. Keep the same signing key across releases. Only its
+# public half goes into dist/. An unsigned --dry-run uses the source key.
+# RPE_RELEASE_SEQ is a strictly increasing positive safe integer across
+# channels. It defaults to the Unix time in seconds at the start of the cut.
 set -euo pipefail
 
 say() { printf '%s\n' "$*"; }
@@ -166,6 +171,29 @@ publish() {
 cut() {
   local type="${1:-}" dry=0
   [ "${2:-}" = "--dry-run" ] && dry=1
+  local signing_key="${RPE_UPDATE_SIGNING_KEY:-}"
+  unset RPE_UPDATE_SIGNING_KEY RPE_RELEASE_PUBLIC_PEM
+  export RPE_RELEASE_SEQ="${RPE_RELEASE_SEQ-$(date +%s)}"
+  "$BUN" -e '
+    const seq = process.env.RPE_RELEASE_SEQ;
+    if (!/^[1-9][0-9]*$/.test(seq) || !Number.isSafeInteger(Number(seq))) process.exit(1);
+  ' || die "RPE_RELEASE_SEQ must be a positive safe integer"
+  if [ -n "$signing_key" ]; then
+    [ -f "$signing_key" ] && [ -r "$signing_key" ] || die "RPE_UPDATE_SIGNING_KEY must name a readable PEM file"
+    RPE_RELEASE_PUBLIC_PEM="$("$BUN" -e '
+      import { createPrivateKey, createPublicKey } from "node:crypto";
+      const key = createPrivateKey(await Bun.file(process.argv[1]).text());
+      if (key.asymmetricKeyType !== "ed25519") throw Error("Expected Ed25519");
+      const pem = k => k.export({type:"spki",format:"pem"});
+      const value = pem(createPublicKey(key));
+      const path = process.env.RPE_UPDATE_PUBLIC_KEY;
+      if (path && pem(createPublicKey(await Bun.file(path).text())) !== value) throw Error("Mismatched update keys");
+      process.stdout.write(value);
+    ' "$signing_key")" || die "Check the Ed25519 signing key"
+    export RPE_RELEASE_PUBLIC_PEM
+  elif [ "$dry" = 0 ]; then
+    die "RPE_UPDATE_SIGNING_KEY is required for a signed cut"
+  fi
   local channel branch
   branch="$(git rev-parse --abbrev-ref HEAD)"
   case "$type" in
@@ -264,24 +292,21 @@ EOF
     const lean = { name: pkg.name, version: process.env.RPE_SEMVER, private: true, license: "SEE LICENSE IN LICENSE", type: pkg.type, engines: pkg.engines, bin: pkg.bin };
     await Bun.write(out + "/package.json", JSON.stringify(lean, null, 2) + "\n");
   ' "$V" "$tree"
-  if [ -n "${RPE_UPDATE_PUBLIC_KEY:-}" ]; then
-    [ -r "$RPE_UPDATE_PUBLIC_KEY" ] || die "RPE_UPDATE_PUBLIC_KEY is not readable ($RPE_UPDATE_PUBLIC_KEY)"
-    cp "$RPE_UPDATE_PUBLIC_KEY" "$tree/dist/update-public.pem"
-  fi
-  if [ -n "${RPE_UPDATE_SIGNING_KEY:-}" ]; then
-    [ -r "$RPE_UPDATE_SIGNING_KEY" ] || die "RPE_UPDATE_SIGNING_KEY is not readable ($RPE_UPDATE_SIGNING_KEY)"
-    RPE_VERSION="$version" RPE_CHANNEL="$type" RPE_INSTALL_CHANNEL="$channel" RPE_RELEASE_SEQ="${RPE_RELEASE_SEQ:-}" "$BUN" -e '
-      import { createHash, createPrivateKey, sign } from "node:crypto";
+  if [ -n "$signing_key" ]; then
+    RPE_VERSION="$version" RPE_CHANNEL="$type" RPE_INSTALL_TAG="$tag" "$BUN" -e '
+      import { createHash, createPrivateKey, sign, verify } from "node:crypto";
       import { stat } from "node:fs/promises";
       import { join } from "node:path";
-      const [treeDir, keyPath] = process.argv.slice(2);
+      const [treeDir, keyPath] = process.argv.slice(1);
       const version = process.env.RPE_VERSION!;
       const channel = process.env.RPE_CHANNEL!;
-      const installBranch = process.env.RPE_INSTALL_CHANNEL!;
-      const rawBase = "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/" + installBranch + "/";
+      const filename = {alpha:"manifest.json", beta:"manifest-beta.json", rc:"manifest-rc.json", stable:"manifest.json"}[channel];
+      // A later RC replaces the dev tree. Each manifest must still address
+      // the exact bytes it signed, including the previous beta on that branch.
+      const rawBase = "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/" + process.env.RPE_INSTALL_TAG + "/";
       const files: { path: string; size: number; sha256: string; url: string }[] = [];
-      for await (const rel of new Bun.Glob("**/*").scan({ cwd: treeDir, dot: false, onlyFiles: true })) {
-        if (rel === "manifest.json" || rel.endsWith(".DS_Store")) continue;
+      for await (const rel of new Bun.Glob("**/*").scan({ cwd: treeDir, dot: true, onlyFiles: true })) {
+        if (rel.split("/").some(p => p === ".git" || p === ".DS_Store") || /^manifest[^/]*\.json$/.test(rel)) continue;
         const full = join(treeDir, rel);
         const info = await stat(full);
         const sha = createHash("sha256");
@@ -289,12 +314,18 @@ EOF
         files.push({ path: rel, size: info.size, sha256: sha.digest("hex"), url: rawBase + rel });
       }
       files.sort((a, b) => (a.path < b.path ? -1 : 1));
-      const seqNum = Number(process.env.RPE_RELEASE_SEQ || Math.floor(Date.now() / 1000));
+      const seqNum = Number(process.env.RPE_RELEASE_SEQ);
+      const statement = await Bun.file(join(treeDir,"dist/rpe.files.json")).json();
+      if (statement.releaseSeq !== seqNum || statement.channel !== channel || statement.version !== version)
+        throw Error("The installed release identity does not match the cut");
       const payload = JSON.stringify({ channel, version, schemaVersion: 51, releaseSeq: seqNum, files });
       const key = createPrivateKey(await Bun.file(keyPath).text());
       const signature = sign(null, Buffer.from(payload), key).toString("base64");
-      await Bun.write(join(treeDir, "manifest.json"), JSON.stringify({ payload, signature }, null, 2) + "\n");
-    ' "$tree" "$RPE_UPDATE_SIGNING_KEY"
+      const publicKey = await Bun.file(join(treeDir,"dist/update-public.pem")).text();
+      if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature,"base64")))
+        throw Error("The shipped public key cannot verify this release");
+      await Bun.write(join(treeDir, filename), JSON.stringify({ payload, signature }, null, 2) + "\n");
+    ' "$tree" "$signing_key"
   fi
   nofinder "$tree"
   local files; files="$(find "$tree" -type f ! -name .DS_Store | wc -l | tr -d ' ')"
@@ -308,6 +339,14 @@ EOF
     if git rev-parse -q --verify "refs/heads/$channel" >/dev/null; then git switch -q "$channel"
     elif git rev-parse -q --verify "refs/remotes/origin/$channel" >/dev/null; then git switch -q -c "$channel" --track "origin/$channel"
     else git switch -q --orphan "$channel"; fi
+    if [ "$channel" = dev ]; then
+      local peer=manifest-beta.json
+      [ "$type" = beta ] && peer=manifest-rc.json
+      if git cat-file -e "HEAD:$peer" 2>/dev/null; then
+        git show "HEAD:$peer" > "$tree/$peer"
+        files=$((files + 1))
+      fi
+    fi
     git rm -rqf --ignore-unmatch . >/dev/null
     git clean -fdq
     cp -R "$tree"/. .
