@@ -344,7 +344,7 @@ test("CR1.4 — A betrayal scar survives routine decay and a settled memory can 
     provenance:{sourceReceiptIds:[second.receiptId],fidelityState:"warped",
       warpedFrom:{priorText:original.subjectiveText,warpedAtTurnSeq:rest.headSeq,driftReason:"Doubt after the sale"}}});
   expect(end.filter(m=>m.driftWarning)).toEqual([]);
-  expect(end.filter(m=>m.retention==="scar")).toEqual([scar]);
+  expect(end.filter(m=>m.retention==="scar")).toMatchObject([scar]);
   expect(await tool("peer","recall",{query:"betrayal"})).toEqual([scar]);
 },120000);
 

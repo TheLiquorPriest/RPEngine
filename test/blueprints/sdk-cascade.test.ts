@@ -154,7 +154,7 @@ test("the 65th call, fifth level or exhausted WASM fuel or heap rolls back the r
   const cases = [
     {id:"cpu",limitKind:"cpu_fuel",hooks:[hook("first",growth,{priority:-1}),hook("spin","while (true) {}")],offender:"spin"},
     {id:"memory",limitKind:"wasm_memory",hooks:[hook("grow","return { output:new ArrayBuffer(33*1048576) };")],offender:"grow"},
-    {id:"depth",limitKind:"cascade_budget",hooks:[hook("loop","return { emitEvents:[event] };")],offender:"loop"},
+    {id:"depth",limitKind:"cyclic_reentrancy",hooks:[hook("loop","return { emitEvents:[event] };")],offender:"loop"},
     {id:"count",limitKind:"cascade_budget",hooks:fan,offender:"fan64"},
   ];
   for (const {id,limitKind,hooks,offender} of cases) {
@@ -218,7 +218,7 @@ test("amendment visits only living inherited heads, freezes stamped history and 
   await invokeBlueprintVerb(sql,invoke,pool);
   const q = {...child,bundle:amended(),expectedHeadSeq:last.headSeq};
   const preview = await sdk.previewBlueprintEvolution(sql,q,pool);
-  expect(preview.frozenThroughTurnSeq).toBe(last.headSeq);
+  expect(preview.frozenThroughTurnSeq).toBe(0);
   expect(preview.diffs.map(d=>d.after.buds)).toEqual([{count:20},{count:30}]);
   expect(await buds(sql,child)).toEqual({count:2});
   const upgrade = await sdk.commitBlueprintEvolution(sql,{...q,entityOverrides:{iris:{buds:{count:8}}}},pool);
@@ -246,11 +246,11 @@ test("truncation restores the earliest suffix image for all projections and leav
   await store.mountBlueprint(sql,{...scope,bundle:b},pool);
   const first = success(await invokeBlueprintVerb(sql,invoke,pool));
   await sql`INSERT INTO rpe_v5.rpe_chronicle_turn
-    (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,phase_b1_status,phase_b2_status,created_at)
-    VALUES('garden','main',1,'late','play','{}','settled','settled',1)`;
+    (world_id,branch_id,turn_seq,committed_state_seq,active_take_id,workflow_kind,situations,phase_b1_status,phase_b2_status,created_at)
+    VALUES('garden','main',1,${first.headSeq+1},'late','play','{}','settled','settled',1)`;
   await sql`INSERT INTO rpe_v5.rpe_chronicle_take
-    (world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
-    VALUES('garden','main',1,'late','initial',1,${sql.json({stateSeq:first.headSeq+1,realityId:"r1",startClock:0})},1)`;
+    (world_id,branch_id,turn_seq,take_id,pre_turn_state_seq,post_turn_state_seq,swipe_mode,prng_seed,provenance,created_at)
+    VALUES('garden','main',1,'late',${first.headSeq},${first.headSeq+1},'initial',1,${sql.json({stateSeq:first.headSeq+1,realityId:"r1",startClock:0})},1)`;
   await invokeBlueprintVerb(sql,{...invoke,takeId:"late"},pool);
   await runBlueprintHooks(sql,{...scope,events:[{type:"onTurnClose",entityId:"iris"}]},pool);
   await store.writeBlueprintArchetype(sql,{...scope,blueprintId:b.id,archetype:{...b.archetypes[0],label:"Vine"}});
@@ -324,7 +324,7 @@ test("Forge rejects invalid declarations, compiles selected friction on a worker
   await expect(validate(garden({viewSpecs:[{hostSlot:"gm.desk.panel",specId:"stats",title:"Stats",
     audiences:["gm_steward"],nodes:[{type:"KeyValueList",entries:[{label:"internal_key",value:1}]}]}]}))).rejects.toThrow("readable");
   const id = crypto.randomUUID();
-  await sql`INSERT INTO rpe_v5.rpe_engine_friction (friction_id,world_id,branch_id,turn_seq,actor_seat,summary,created_at)
+  await sql`INSERT INTO rpe_v5.rpe_engine_friction (friction_id,world_id,branch_id,state_seq,actor_seat,summary,created_at)
     VALUES(${id},'garden','main',1,'host','Water rights',1)`;
   const actor = {actorKey:"garden:main"};
   const base = {worldId:"garden",branchId:"main",connectionUrl:db.connectionUrl};
@@ -473,7 +473,7 @@ test("a cross-pack signatory grant reaches dependent hooks and Undo reverses the
   await using pool = new BlueprintWorkerPool();
   await seed(sql);
   const permeability = {traversal:{state:"closed"},visual:{state:"opaque"},
-    acoustic:{attenuationDb:36,muffleThresholdDb:38,inaudibleThresholdDb:24}} as const;
+    acoustic:{attenuationDb:36}} as const;
   await cow.commitKernelMutation(sql,{...scope,expectedHeadSeq:1,opKind:"places",entities:["orchard","path"]
     .map((entityId):EntityState=>({entityId,kind:"place",standing:"provisional",canonicalName:entityId,aliases:[],
       aliveOrIntact:true,createdAtTurnSeq:2,pronouns:{subj:"it",obj:"it",poss:"its",refl:"itself"}}))});

@@ -31,7 +31,7 @@ const xyz = { x: 7, y: 4, z: 1 };
 const entrance = { x: 1.5, y: 1, z: 0 };
 const dry: PortalPermeability = { traversal: { state: "open", clearanceM: 2, keyEntityIds: ["gateKey"] },
   visual: { state: "clear", ambientLux: 150, lineOfSightMaxM: 500 },
-  acoustic: { attenuationDb: 2, muffleThresholdDb: 38, inaudibleThresholdDb: 24 } };
+  acoustic: { attenuationDb: 2 } };
 const portals = [{ portalId: "walk", basePermeability: dry }];
 const all = [cast,weather,vehicles];
 

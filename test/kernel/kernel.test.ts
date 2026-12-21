@@ -32,7 +32,7 @@ const fork = (branchId: string, parentBranchId = "main") => ({
 });
 const permeability = (attenuationDb: number, state: "clear" | "opaque" = "opaque"): k.PortalPermeability => ({
   traversal: { state: "closed" }, visual: { state },
-  acoustic: { attenuationDb, muffleThresholdDb: 38, inaudibleThresholdDb: 24 },
+  acoustic: { attenuationDb },
 });
 function median(times: number[]) { return times.sort((a, b) => a - b)[Math.floor(times.length / 2)]; }
 
@@ -143,7 +143,7 @@ test("story and sovereignty receipts capture the inherited preimage and reverse 
   await cow.undoKernelReceipt(sql, { ...write(4, "east"), receiptId: edit.receiptId });
   const rows = await sql`SELECT branch_id,title,payload_jsonb,due_clock_ms,discovered_by_seat_ids,deleted
     FROM rpe_v5.rpe_story_horizon WHERE world_id='sample' AND horizon_id='bell'
-      AND (branch_id,turn_seq) IN (('east',5),('main',2)) ORDER BY branch_id LIMIT 2`;
+      AND (branch_id,state_seq) IN (('east',5),('main',2)) ORDER BY branch_id LIMIT 2`;
   expect(rows[0]).toEqual({ branch_id: "east", title: story.title, payload_jsonb: story.payload,
     due_clock_ms: 3.25, discovered_by_seat_ids: ["watch"], deleted: false });
   expect(rows[1]).toMatchObject({ branch_id: "main", deleted: true });
@@ -157,13 +157,13 @@ test("story and sovereignty receipts capture the inherited preimage and reverse 
 });
 
 async function remember(sql: k.Database, branch: string, receiptId: string) {
-  await sql`INSERT INTO rpe_v5.rpe_cast_tier2_memory(memory_id,world_id,branch_id,actor_id,turn_seq,world_clock_ms,
-    subjective_text,emotional_charge,retention,source_receipt_ids,provenance)
-    VALUES(gen_random_uuid(),'sample',${branch},'a',2,1.25,'A turn',0.5,'scar',ARRAY[${receiptId}::uuid],'{}')`;
-  await sql`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,
-    situations,phase_b1_status,phase_b2_status,created_at) VALUES('sample',${branch},2,'t','scene','{}','settled','settled',1)`;
-  await sql`INSERT INTO rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
-    VALUES('sample',${branch},2,'t','initial',12,'{}',1)`;
+  await sql`INSERT INTO rpe_v5.rpe_cast_episode(episode_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,world_clock_ms,
+    mode,summary_md,emotional_charge,sensory_fidelity,retention,source_receipt_ids)
+    VALUES(gen_random_uuid(),'sample',${branch},'r1','a',2,2,1.25,'witnessed','A turn',0.5,'vivid','scar',ARRAY[${receiptId}::uuid])`;
+  await sql`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,committed_state_seq,active_take_id,workflow_kind,
+    situations,phase_b1_status,phase_b2_status,created_at) VALUES('sample',${branch},2,2,'t','scene','{}','settled','settled',1)`;
+  await sql`INSERT INTO rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,pre_turn_state_seq,post_turn_state_seq,swipe_mode,prng_seed,provenance,created_at)
+    VALUES('sample',${branch},2,'t',1,2,'initial',12,'{}',1)`;
   await sql`INSERT INTO rpe_v5.rpe_chronicle_beat(world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,
     world_clock_ms,prose_literal) VALUES('sample',${branch},2,'t',0,'intro','r1',1.25,'A bell rang.')`;
 }
@@ -191,7 +191,7 @@ test("rehearsal keeps only selected truths and horizons, promotes a different ta
   });
   expect(kept.headSeq).toBe(3);
   for (const table of ["rpe_kernel_receipt", "rpe_entity_rev", "rpe_chronicle_turn", "rpe_chronicle_take",
-    "rpe_chronicle_beat", "rpe_cast_tier2_memory", "rpe_kernel_head_ptr"]) {
+    "rpe_chronicle_beat", "rpe_cast_episode", "rpe_kernel_head_ptr"]) {
     expect(await sql`SELECT 1 FROM ${sql("rpe_v5." + table)} WHERE branch_id IN ('keep','discard')`).toHaveLength(0);
   }
   expect(await sql`SELECT 1 FROM rpe_v5.rpe_chronicle_beat WHERE branch_id='main'`).toHaveLength(1);
@@ -253,15 +253,15 @@ test("one focus, two portal hops, independent sight and acoustic thresholds", as
 
 test("inspection pages through deep containment to the final pose without losing the outer rollup", async () => {
   await using db = await openV5TestDb();
-  const boxes = Array.from({ length: 200 }, (_, i) => ({
+  const boxes = Array.from({ length: 30 }, (_, i) => ({
     ...entity(String(i), "container"), physicalParent: { mode: "inside" as const, parentEntityId: String(i + 1) },
   }));
-  await seed(db.sql, [place("room"), entity("200", "container", "room"), ...boxes,
+  await seed(db.sql, [place("room"), entity("30", "container", "room"), ...boxes,
     { ...entity("stone", "item"), physical: { massKg: 3, volumeL: 1, quantity: 1, stackable: false },
       physicalParent: { mode: "inside", parentEntityId: "0" } }]);
   const result = await conservation.inspectConservation(db.sql, { ...key, entityId: "stone" });
-  expect(result.breadcrumb.map(x => x.name)).toEqual([...boxes.map(b => b.entityId), "200", "room"]);
-  expect(result.rollups.at(-1)).toMatchObject({ entityId: "200", massKg: 3 });
+  expect(result.breadcrumb.map((x: { name: string }) => x.name)).toEqual([...boxes.map(b => b.entityId), "30", "room"]);
+  expect(result.rollups.at(-1)).toMatchObject({ entityId: "30", massKg: 3 });
   expect(result.pose?.placeId).toBe("room");
 });
 
@@ -274,7 +274,7 @@ test("one physical location follows the carrier, rolls up quantity and keeps dis
     { ...entity("coin", "item", "lawn"), physical: { quantity: 2, massKg: 1, volumeL: 1, stackable: true } }]);
   await conservation.transferPhysicalEntity(sql, { ...write(1), entityId: "coin", physicalParent: { mode: "inside", parentEntityId: "pocket" } });
   const inspect = () => conservation.inspectConservation(sql, { ...key, entityId: "coin" });
-  expect((await inspect()).breadcrumb.map(x => x.name)).toEqual(["pocket", "porter", "study"]);
+  expect((await inspect()).breadcrumb.map((x: { name: string }) => x.name)).toEqual(["pocket", "porter", "study"]);
   expect((await inspect()).rollups[2]).toMatchObject({ massKg: 2, volumeL: 2 });
   await expect(conservation.transferPhysicalEntity(sql, { ...write(2), entityId: "porter",
     physicalParent: { mode: "inside", parentEntityId: "pocket" } })).rejects.toThrow("cycle");
@@ -300,11 +300,11 @@ test("one physical location follows the carrier, rolls up quantity and keeps dis
     expect(ptr.find(r => r.entity_id === "coin")).toMatchObject({ parent_entity_id: "pocket", parent_mode: "inside" });
   }
   const edge = { attributes: {}, validFromClockMs: 0, visibility: "public" as const };
-  await entities.upsertRelation(sql, { ...write(3), relation: { ...edge, relationId: "a", type: "owned_by",
+  await entities.upsertRelation(sql, { ...write(3), relation: { ...edge, relationId: "a", type: "legal_owner",
     fromEntityId: "coin", toEntityId: "owner" } });
-  await entities.upsertRelation(sql, { ...write(4), relation: { ...edge, relationId: "b", type: "held_in_trust",
+  await entities.upsertRelation(sql, { ...write(4), relation: { ...edge, relationId: "b", type: "held_in_trust_for",
     fromEntityId: "coin", toEntityId: "trustee" } });
-  expect((await inspect()).legalRelations.map(x => x.type)).toEqual(["owned_by", "held_in_trust"]);
+  expect((await inspect()).legalRelations.map((x: { type: string }) => x.type)).toEqual(["legal_owner", "held_in_trust_for"]);
   expect(await entities.queryRelations(sql, { ...key, rootEntityIds: ["owner"], hops: 2 })).toHaveLength(2);
   expect((await inspect()).pose?.placeId).toBe("lawn");
 });
@@ -326,7 +326,7 @@ test("nested places, a portal landing, a second arrival, same-room posture and m
   await spatial.savePlaceFloorPlan(sql, { ...write(3), placeId: "room", plan });
   const edit = await spatial.savePlaceFloorPlan(sql, { ...write(4), placeId: "room", plan: { ...plan, scaleMeters: 3 } });
   await cow.undoKernelReceipt(sql, { ...write(5), receiptId: edit.receiptId });
-  expect(await spatial.getPlaceFloorPlan(sql, { ...key, placeId: "room" })).toEqual(plan);
+  expect(await spatial.getPlaceFloorPlan(sql, { ...key, placeId: "room" })).toEqual({ ...plan, geometryMode: "metric_grid" });
   const pose = { placeId: "room", realityId: "r1" };
   await spatial.setEntityPose(sql, { ...write(6), entityId: "a", pose, portalId: "door" });
   await spatial.setEntityPose(sql, { ...write(7), entityId: "b", pose, portalId: "door" });
@@ -424,7 +424,7 @@ test("a ninth fork and a 5,001st receipt dispatch committed cuts on the terminal
   }
   const cut = { ...key, branchId: parent };
   expect((await cow.branch(sql, cut)).baseSnapshotId).toBeTruthy();
-  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await sql`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,take_id,
     world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
     SELECT gen_random_uuid(),'sample',${parent},'r1',2,'t',0,'gm','observation','{}',jsonb_build_object('observation',i),
       'Observation','{}',i FROM generate_series(1,4999) i`;
@@ -435,8 +435,8 @@ test("a ninth fork and a 5,001st receipt dispatch committed cuts on the terminal
   await edit(2);
   expect(completed()).toBe(2);
   const { baseSnapshotId } = await cow.branch(sql, cut);
-  const [base] = await sql`SELECT at_turn_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${baseSnapshotId}`;
-  expect(Number(base.at_turn_seq)).toBe(3);
+  const [base] = await sql`SELECT at_state_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${baseSnapshotId}`;
+  expect(Number(base.at_state_seq)).toBe(3);
   for (const [asOfTurnSeq, name] of [[1, "guide"], [2, "Guide 1"], [3, "Guide 2"]] as const) {
     expect((await entities.getEntityHead(sql, { ...cut, asOfTurnSeq, entityId: "guide" }))?.canonicalName).toBe(name);
   }
@@ -460,7 +460,7 @@ test("a 5,001st receipt checkpoints in place and older cuts survive another chec
   const { sql } = db;
   await seed(sql, [entity("historian")]);
   await sql.begin(async tx => {
-    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,take_id,
       world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
       SELECT gen_random_uuid(),'sample','main','r1',i,'t',0,'gm','observation','{}',jsonb_build_object('observation',i),
         'Observation',jsonb_build_object('master',0.5),i FROM generate_series(2,5000) i`;

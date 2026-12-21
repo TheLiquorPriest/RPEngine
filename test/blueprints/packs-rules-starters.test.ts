@@ -268,7 +268,7 @@ test("outfit changes and Undo move one edge per item, count nested contents and 
   expect(change.salienceSignals).toMatchObject([{ actorId: entityId, emitterId: "encumbrance_strain" }]);
   const coat = await inspect("coat"), weights = await inspect("weights");
   expect(coat.physicalParent).toEqual({ mode: "inside", parentEntityId: "wardrobe", slot: "wardrobe" });
-  expect(weights.breadcrumb.map(e => e.entityId)).toEqual(["tool", entityId, "mill"]);
+  expect(weights.breadcrumb.map((e: { entityId: string }) => e.entityId)).toEqual(["tool", entityId, "mill"]);
   expect(weights.rollups.at(-1)).toMatchObject({ entityId, massKg: 18, volumeL: 27 });
   expect((await inspect("tool")).physicalParent).toEqual({ mode: "inside", parentEntityId: entityId, slot: "ready" });
   const parents = await sql`SELECT entity_id,parent_entity_id FROM rpe_v5.rpe_kernel_head_ptr
