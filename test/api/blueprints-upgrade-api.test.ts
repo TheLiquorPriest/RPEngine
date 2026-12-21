@@ -47,6 +47,10 @@ const spend={accountId:"kit-bank",direction:"expense",amountMinor:1500,currency:
 beforeAll(async()=>{
   app=await createRpeV5Server({dataDir,databaseUrl: await createTestServerDatabaseUrl(),port:0,ownerKey});
   expect(app.pg.pgVersion).toStartWith("17.");
+  await app.pg.sql`create schema if not exists old`;
+  await app.pg.sql`create table if not exists old.world(id text primary key,name text)`;
+  await app.pg.sql`insert into old.world values ('before','Crossing') on conflict do nothing`;
+  expect((await app.supervisor.dispatch(runOfflineV4Migration,{connectionUrl:app.pg.connectionUrl,sourceSchema:"old"})).status).toBe("completed");
 }, testLimitMs);
 afterAll(async()=>{await app?.close();await rm(dataDir,{recursive:true,force:true});});
 
@@ -248,10 +252,6 @@ test("starters, mounted catalog, configuration, versioned views, guarded preview
   expect(saved.receiptId).toBeString();
   expect((await verb(seeded.bundle.id,"record",{entityId:"kit",note:"A hinge."},
     {expectedHeadSeq:saved.headSeq,dryRun:false})).beforeAfterDiff).toMatchObject([{label:"Kit Larch",field:"note",after:"A hinge."}]);
-  await app.pg.sql`create schema if not exists old`;
-  await app.pg.sql`create table if not exists old.world(id text primary key,name text)`;
-  await app.pg.sql`insert into old.world values ('before','Crossing') on conflict do nothing`;
-  expect((await app.supervisor.dispatch(runOfflineV4Migration,{connectionUrl:app.pg.connectionUrl,sourceSchema:"old"})).status).toBe("completed");
   const report=await api("/upgrade/report");
   expect(report).toMatchObject({worlds:1,status:"completed",centDrift:0});
   expect(report.tables.length).toBeGreaterThan(1);
@@ -449,7 +449,7 @@ test("speech through a closed door alerts a silent witness without granting acce
     await request(b+"/entities/jules/pose","PUT",{placeId:"office",realityId:"r1",posM:{x:3.5,y:1.6,z:0},posture});
     const {headSeq}=await request(b+"/portals/passage","PATCH",{permeability:{traversal:{state:"closed"},
       visual:{state:visual},acoustic:{attenuationDb:35}}});
-    const expectedPerceived=clarity==="muffled" ? "…" : cue;
+    const expectedPerceived=cue;
     const hearings:Hearing[]=[];
     gate.setResponses([context=>{
       const {state}:{state:Record<string,Hearing>}=JSON.parse(contentText(context.messages.at(-1)!.content));
@@ -500,19 +500,19 @@ test("B1 reaches the configured calendar day, pays once and puts the overdue ren
   const {b,scope,config,verb}=await start(),{sql}=app.pg;
   await config("economy-core",{granularity:"detailed"});
   const accounts=[
-    {accountId:"bank",ownerEntityId:"kit",kind:"checking",currency:"USD",minorUnits:2,balanceMinor:100,label:"Bank"},
-    {accountId:"pay",ownerEntityId:"kit",kind:"cash_wallet",currency:"USD",minorUnits:2,balanceMinor:10000,label:"Pay"},
-    {accountId:"cost",ownerEntityId:"kit",kind:"vault",currency:"USD",minorUnits:2,balanceMinor:0,label:"Cost"},
+    {accountId:"bank",ownerEntityId:"kit",kind:"checking",currency:"EUR",minorUnits:2,balanceMinor:100,label:"Bank"},
+    {accountId:"pay",ownerEntityId:"marin",kind:"cash_wallet",currency:"EUR",minorUnits:2,balanceMinor:10000,label:"Pay"},
+    {accountId:"cost",ownerEntityId:"marin",kind:"vault",currency:"EUR",minorUnits:2,balanceMinor:0,label:"Cost"},
   ];
   await verb("economy-core","set_opening_baseline",{accounts});
-  await verb("economy-core","upsertRecurringFlow",{flowId:"salary",payerEntityId:"kit",payeeEntityId:"kit",
-    sourceAccountId:"pay",destAccountId:"bank",currency:"USD",amountMinor:2000,scheduleId:"payday_1_15",
+  await verb("economy-core","upsertRecurringFlow",{flowId:"salary",payerEntityId:"marin",payeeEntityId:"kit",
+    sourceAccountId:"pay",destAccountId:"bank",currency:"EUR",amountMinor:2000,scheduleId:"payday_1_15",
     label:"Salary",flowKind:"wage",dueAtClockMs:0});
-  await verb("economy-core","upsertRecurringFlow",{flowId:"lease",payerEntityId:"kit",payeeEntityId:"kit",
-    sourceAccountId:"bank",destAccountId:"cost",currency:"USD",amountMinor:4000,scheduleId:"payday_1_15",
-    label:"Lease",flowKind:"rent",dueAtClockMs:0});
+  await verb("economy-core","upsertRecurringFlow",{flowId:"lease",payerEntityId:"kit",payeeEntityId:"marin",
+    sourceAccountId:"bank",destAccountId:"cost",currency:"EUR",amountMinor:4000,scheduleId:"payday_1_15",
+    label:"Lease",flowKind:"rent",shortfallPolicy:"partial",dueAtClockMs:0});
   const cal=await verb("calendar-culture","configureCalendar",{placeId:"shop",kind:"gregorian",
-    paydayEntityIds:["kit"],observerEntityIds:["kit"]});
+    paydayEntityIds:["marin","kit"],observerEntityIds:["kit"]});
   expect(await verb("calendar-culture","project_date",{entityId:"kit"})).toMatchObject({dryRun:true});
   const day=86400000;
   const next=Date.parse(cal.output.nextPayday+"T00:00:00Z");
@@ -522,10 +522,18 @@ test("B1 reaches the configured calendar day, pays once and puts the overdue ren
   expect((await runPhaseB1Settlement(sql,{...scope,turnSeq:turn.turnSeq})).ticks).toBe(0);
   const after=await api(b+"/turns/send","POST",{expectedHeadSeq:turn.headSeq,channels:{speech:"A day later."},advanceMs:day});
   expect(after.phaseB1Status).toBe("settled");
+  const [bankRow] = await sql`select data_jsonb from rpe_v5.rpe_blueprint_record_rev
+    where world_id=${scope.worldId} and branch_id=${scope.branchId} and blueprint_id='economy-core'
+      and table_id='accounts' and record_id='bank' order by state_seq desc limit 1`;
+  expect(Number(bankRow.data_jsonb.balanceMinor)).toBe(0);
+  const [leaseRow] = await sql`select data_jsonb from rpe_v5.rpe_blueprint_record_rev
+    where world_id=${scope.worldId} and branch_id=${scope.branchId} and blueprint_id='economy-core'
+      and table_id='recurring_flows' and record_id='lease' order by state_seq desc limit 1`;
+  expect(Number(leaseRow.data_jsonb.arrearsMinor)).toBe(1900);
   const summary=await verb("economy-core","actorEconomySummary",{actorEntityId:"kit"});
-  expect(summary.output.accounts.find((a:any)=>a.accountId==="bank").balanceMinor).toBe(2100);
-  expect((await listTier1Slots(sql,{...scope,actorId:"kit"})).filter(s=>s.sourceBlueprintId==="economy-core").length)
-    .toBeGreaterThan(0);
+  expect(summary.output.spendableNowByCurrency.find((c:any)=>c.currency==="EUR").personalMinor).toBe(0);
+  expect((await listTier1Slots(sql,{...scope,actorId:"kit"})).filter(s=>s.sourceBlueprintId==="economy-core"))
+    .toMatchObject([{kind:"material_pressure",text:"No personal funds available in EUR."}]);
 }, testLimitMs);
 
 test("a guest budget fault rolls back prior hook writes, pauses the offender, preserves prose and resumes salience",async()=>{

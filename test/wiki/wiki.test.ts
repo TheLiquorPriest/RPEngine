@@ -168,12 +168,12 @@ test("scoped RRF ranks, hidden neighbors, HNSW model partition and absent embedd
   { ...chunk, sourceId: "secret", layer: 1, membraneAcl: { visibility: "secret", knownSeatIds: ["B"] } },
   { ...chunk, sourceId: "child", branchId: "other" }, { ...chunk, sourceId: "world", worldId: "other" }]);
   expect(await hybridSearch(sql, player, ask)).toEqual(before);
-  expect(await searchPlan(sql, ask)).toEqual({ ann: 800, candidates: 200, exact: 0, scans: 0 });
+  expect(await searchPlan(sql, ask)).toEqual({ ann: 201, candidates: 200, exact: 0, scans: 0 });
   await timing("mixed ACL", 15, () => hybridSearch(sql, player, ask));
   const recent = { ...ask, fromTurnSeq: 4 };
-  expect(await searchPlan(sql, recent)).toEqual({ ann: 800, candidates: 1, exact: 1, scans: 1 });
+  expect(await searchPlan(sql, recent)).toEqual({ ann: 1, candidates: 1, exact: 1, scans: 1 });
   expect((await hybridSearch(sql, player, recent)).items.map(h => [h.sourceId, h.ranks.semantic])).toEqual([["a", 1], ["b", 2]]);
-  expect(await searchPlan(sql, { ...recent, fromClockMs: 0.5 })).toEqual({ ann: 800, candidates: 1, exact: 0, scans: 0 });
+  expect(await searchPlan(sql, { ...recent, fromClockMs: 0.5 })).toEqual({ ann: 1, candidates: 1, exact: 0, scans: 1 });
   await sql.begin(async tx => {
     await tx`set local hnsw.iterative_scan = 'off'`;
     expect(await hybridSearch(tx, player, ask)).toEqual(before);

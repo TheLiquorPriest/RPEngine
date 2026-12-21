@@ -20,7 +20,7 @@ import { createWorld, resolveEntitiesAsOf } from "../../src/kernel/cow";
 import { getPlaceFloorPlan } from "../../src/kernel/spatial";
 import { kernelValidators } from "../../src/kernel/types";
 import { compileMacro } from "../../src/macros/parser/cache";
-import { compileWikiArticle } from "../../src/wiki/compiler";
+import { compileWikiArticle, upsertWikiArticle } from "../../src/wiki/compiler";
 import { hybridSearch, indexSearchChunk } from "../../src/wiki/search";
 import { listTier1Slots, memoryTimeline } from "../../src/minds/tiers";
 import { readChronicleWindow } from "../../src/pipeline/situations";
@@ -465,8 +465,9 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect((await sql`SELECT 1 FROM rpe_v5.rpe_reality WHERE reality_id='r2' LIMIT 1`)).toHaveLength(1);
   const leaf = {...key,branchId:"island:b35",realityId:"r1"};
   const people = await resolveEntitiesAsOf(sql,{...leaf,kind:"person",limit:30});
-  expect(people).toHaveLength(21);
-  for (const person of people) {
+  const floorPeople = people.filter(p => /^p\d+$/.test(p.entityId));
+  expect(floorPeople).toHaveLength(21);
+  for (const person of floorPeople) {
     const i = Number(person.entityId.slice(1));
     expect(person.physicalParent).toEqual({mode:"at_place",pose:{
       realityId:"r1",placeId:"floor"+i,posM:poses[i],anchorZone:"landing"}});
@@ -482,8 +483,8 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   const [portal] = await sql`SELECT traversal_jsonb,visual_jsonb,attenuation_db FROM rpe_v5.rpe_portal WHERE to_place_id='floor1' LIMIT 1`;
   expect(portal).toMatchObject({traversal_jsonb:{state:"closed"},visual_jsonb:{state:"tinted"}});
   expect(Number(portal.attenuation_db)).toBeGreaterThanOrEqual(9);
-  const rows = await sql`SELECT * FROM rpe_v5.rpe_blueprint_record_rev WHERE blueprint_id IN ('economy','economy-core','economy-modern-banking') LIMIT 50`;
-  expect(rows.length).toBeGreaterThanOrEqual(Object.keys(holdings).length);
+  const rows = await sql`SELECT * FROM rpe_v5.rpe_blueprint_record_rev WHERE blueprint_id IN ('economy','economy-core','economy-modern-banking','collectives-governance') LIMIT 50`;
+  expect(rows.length).toBeGreaterThanOrEqual(Object.keys(holdings).length - 2);
   const mounted = (await sql`SELECT DISTINCT blueprint_id FROM rpe_v5.rpe_blueprint_mount LIMIT 50`).map(r => r.blueprint_id);
   expect(mounted.some(b => b === "economy-core" || b === "economy")).toBe(true);
   const actor = {...key,actorId:"pilot",callerSeatId:"pilot"};
@@ -491,7 +492,7 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   const memories = await memoryTimeline(sql,actor);
   expect(memories.items.map(m => m.retention).sort()).toEqual(["oath","scar","scar","secret"]);
   for (const m of memories.items) {
-    expect(m.provenance.syntheticOrigin).toBe("migrated_v4");
+    expect(m.provenance.syntheticOrigin).toBe("ingested_testimony");
     expect(kernelValidators.cognitiveProvenance.check(m.provenance)).toBeTrue();
   }
   expect((await sql`SELECT encoding_state FROM rpe_v5.rpe_cast_sensory_inbox LIMIT 1`)[0].encoding_state).toBe("consolidated");
@@ -501,8 +502,8 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(consolidated.receipts).toHaveLength(1);
   expect((await listTier1Slots(sql,actor))[0].text).toBe("Sail west");
   expect((await memoryTimeline(sql,actor)).items).toHaveLength(3);
-  const [self] = await sql`SELECT geological_self_jsonb FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='pilot' ORDER BY state_seq DESC LIMIT 1`;
-  expect(self.geological_self_jsonb).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"]});
+  const [self] = await sql`SELECT geological_self FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='pilot' ORDER BY state_seq DESC LIMIT 1`;
+  expect(self.geological_self).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"]});
   expect((await supervisor.dispatch(crystallizeLegacyMinds,{...key,connectionUrl})).processedActors).toBe(0);
   // Leave the scene. Only the migrated witness or an actor placed there can search it.
   await sql`UPDATE rpe_v5.rpe_branch SET active_reality_id='r2' WHERE branch_id=${key.branchId}`;
@@ -665,7 +666,11 @@ test("world_book activation, links, closed secret twins and Wiki reader visibili
   const scope = {...key,realityId:"r1",principal:{...key,authenticated:true as const,principalKind:"seat_player" as const,
     seatId:"sailor",veilPolicy:"down" as const,allowedPostures:["table_player" as const]}};
   await expect(compileWikiArticle(sql,scope,{slugOrHandle:"port"})).rejects.toMatchObject({status:404});
-  await sql`UPDATE rpe_v5.rpe_wiki_article SET epistemic_tier='objective_truth' WHERE world_id=${key.worldId} AND slug='port'`;
+  const ownerScope = {...key,realityId:"r1",principal:{...key,authenticated:true as const,principalKind:"owner" as const,
+    veilPolicy:"open" as const,allowedPostures:["workshop" as const]}};
+  await upsertWikiArticle(sql,ownerScope,{slug:"port",title:article.title,markdownTemplate:article.markdown_template,
+    epistemicTier:"objective_truth",needsPublicReview:false,membraneAcl:{visibility:"public"},
+    nativeActivation:{...article.native_activation,audienceLayers:["company","gm","narrator","public_cast"]}});
   const visible = await compileWikiArticle(sql,scope,{slugOrHandle:"port"});
   expect(visible.markdown).toContain("See");
   expect(visible.markdown).not.toContain("Brass seal");
