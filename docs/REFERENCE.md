@@ -194,7 +194,7 @@ Local dates, workdays, festivals and pay periods.
 | Archetypes | — |
 | Verbs | `configureCalendar`, `addObservance`, `scheduleEvent`, `advanceCalendarDate`, `project_date` |
 | Hooks | `calendar_day` on `onPeriodTick` |
-| Views | Calendar and customs (`world.systems.workspace`), Local calendars (`world.atlas.lens`), Today (`play.pov.folio`) |
+| Views | Calendar and customs (`world.systems.workspace`), Local calendars (`world.atlas.lens`), Calendar and customs (`world.systems.workspace`), Today (`play.pov.folio`) |
 
 ### Daily life
 
@@ -228,7 +228,7 @@ Set voting rules, appoint officers and track decisions for a group.
 | Archetypes | — |
 | Verbs | `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
 | Hooks | `vacateOffices` on `onEntityDeath` |
-| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
+| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
 
@@ -245,7 +245,7 @@ Initiative, actions, protection and recovery in Heartbeat time.
 | Archetypes | `harbor_watchman`, `dockside_cutthroat`, `iron_sentinel` |
 | Verbs | `startEncounter`, `joinEncounter`, `rollInitiative`, `applyDamageOrHealing`, `advanceTurn`, `endEncounter`, `stamp_archetype`, `take_action` |
 | Hooks | `leaveInitiative` on `onEntityDeath`, `combat_round_advance` on `onTurnClose` |
-| Views | Encounters (`world.systems.workspace`), Encounter log and bestiary (`gm.desk.panel`), My injuries (`play.pov.folio`) |
+| Views | Encounters (`world.systems.workspace`), Encounter log and bestiary (`gm.desk.panel`), Encounters (`world.systems.workspace`), My injuries (`play.pov.folio`) |
 
 ### Trials and training
 
@@ -381,7 +381,7 @@ Local skies, forecasts, outdoor visibility and sound.
 | Archetypes | — |
 | Verbs | `setRegionWeather`, `advanceWeatherFront`, `applyPortalSensoryModifiers`, `read_sky` |
 | Hooks | `weather_course_tick` on `onPeriodTick`, `weather_arrival` on `onEvent` |
-| Views | Weather and forecasts (`world.systems.workspace`), Regional weather (`world.atlas.lens`), Outside (`play.pov.folio`) |
+| Views | Weather and forecasts (`world.systems.workspace`), Regional weather (`world.atlas.lens`), Local weather (`world.systems.workspace`), Outside (`play.pov.folio`) |
 
 ## Starter worlds
 
