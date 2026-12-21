@@ -180,7 +180,8 @@
     scrollbar-width: thin;
   }
   .play-compose-line { position: sticky; bottom: 0; background: var(--bg-canvas); }
-  .play-options { scrollbar-width: none; }
+  .play-options { flex-wrap: wrap; overflow-x: visible; row-gap: 0; }
+  .play-options > :not(dialog) { white-space: normal; overflow-wrap: anywhere; }
   .play-options .pill { padding-inline: 4px; }
 }
 @media (max-width: 767px) {

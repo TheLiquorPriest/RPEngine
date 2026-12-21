@@ -71,7 +71,8 @@ function Cast({snapshot,feed}:{snapshot:Snapshot;feed:HudFeed}) {
   </div>;
 }
 function Now({ snapshot,feed }: { snapshot: Snapshot;feed:HudFeed }) {
-  const { now, cast, quests } = snapshot;
+  const { now, cast, quests: q } = snapshot;
+  const quests = Array.isArray(q) ? q : (q?.items ?? []);
   const clock = new Date(now.clockEpochMs);
   const scene = heading(now.label);
   const title = placeTitle(heading(cast?.place), scene === "Main timeline" ? "" : scene)

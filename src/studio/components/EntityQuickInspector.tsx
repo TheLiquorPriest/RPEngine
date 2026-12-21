@@ -32,12 +32,13 @@ function fullRecord(host:ViewHost<FormArgs>,entityId:string,kind:string) {
   if (!root) return;
   // Same entity destinations as World search. System routes take record
   // keys, which need not be the same as the underlying entity IDs.
-  const area=kind==="person" || kind==="collective" ? "cast" : kind==="place" ? "atlas" : "belongings";
+  const area=kind==="person" ? "cast" : kind==="place" ? "map" : "belongings";
+  const destination=kind==="collective" ? "systems/collectives-governance/governance" : area+"/"+encodeURIComponent(entityId);
   const params=new URLSearchParams(location.hash.split("?")[1]);
   const query=new URLSearchParams();
   for (const key of ["asOfTurnSeq","realityId","seatId"]) if (params.has(key)) query.set(key,params.get(key)!);
   if (host.realityId) query.set("realityId",host.realityId);
-  return root+"/world/"+area+"/"+encodeURIComponent(entityId)+(query.size ? "?"+query : "");
+  return root+"/world/"+destination+(query.size ? "?"+query : "");
 }
 export function EntityQuickInspector({host,entityId,close,asOfStateSeq=host.asOfStateSeq}:{
   host:ViewHost<FormArgs>;entityId:string;close():void;asOfStateSeq?:number;

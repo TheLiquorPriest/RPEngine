@@ -32,11 +32,12 @@ function Canvas({ width,height,label,children,hold,clear,fullscreen=false,anchor
     observer.observe(svg.current!);
     return ()=>observer.disconnect();
   },[!!anchor]);
-  // Cap the visible world, not the physical size of a point. At minimum
-  // zoom one coordinate unit covers at least one CSS pixel.
-  const w=anchor ? Math.min(width,bounds.width || width) : width;
-  const h=anchor ? Math.min(height,bounds.height || height) : height;
-  const initial={x:anchor ? between(anchor.x-w/2,0,width-w) : 0,
+  // Fit every column when the inspector takes space. Tall graphs still pan
+  // through the ranks. Maps keep their original world coordinates.
+  const pad=anchor ? 24 : 0;
+  const w=anchor ? Math.max(width,bounds.width || width)+2*pad : width;
+  const h=anchor && bounds.width ? Math.min(height,w*bounds.height/bounds.width) : height;
+  const initial={x:(width-w)/2,
     y:anchor ? between(anchor.y-h/2,0,height-h) : 0,zoom:1};
   const [camera,set]=useState(initial);
   useLayoutEffect(()=>set(initial),[width,height,w,h,anchor]);
@@ -53,7 +54,9 @@ function Canvas({ width,height,label,children,hold,clear,fullscreen=false,anchor
   },[hold,interactive]);
   const frame = (zoom: number, x = camera.x, y = camera.y) => {
     const k = between(zoom, 1, maxZoom);
-    return { x: between(x, 0, width - w / k), y: between(y, 0, height - h / k), zoom: k };
+    const remaining=width-w/k;
+    return { x: remaining < -2*pad ? remaining/2 : between(x,-pad,remaining+pad),
+      y: between(y, 0, height - h / k), zoom: k };
   };
   function zoom(factor: number) {
     const next = between(camera.zoom * factor, 1, maxZoom);
@@ -271,6 +274,12 @@ function routeEdge(a:Point,b:Point,span:number,width:number,lane:number) {
   return {d:`M${a.x+side*26} ${a.y} H${a.x+side*78} V${start} H${gutter} V${end} H${b.x+side*78} V${b.y} H${b.x+side*26}`,
     x:(gutter+b.x+side*78)/2,y:end-6};
 }
+function caption(e:ConstellationData["edges"][number]) {
+  return (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : "")+(e.label ?? e.kind);
+}
+function category(label:string) {
+  return label.replace(/\b[a-z]/g, c=>c.toUpperCase());
+}
 export function Constellation({ node }: { node: ConstellationData }) {
   const { mobile, desktop, render,host } = useView();
   const marker=useId();
@@ -283,18 +292,36 @@ export function Constellation({ node }: { node: ConstellationData }) {
   const {tiers,points,width,height,byLevel,levels,layered}=useMemo(()=>coordinates(node),[node]);
   const [canvas,toggle]=useState(false);
   useEffect(()=>{if (desktop) toggle(false);},[desktop]);
-  const caption=(e:ConstellationData["edges"][number])=>
-    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : "")+(e.label ?? e.kind);
+  const paths=useMemo(()=>{
+    const routes=node.edges.map((edge,i)=>{
+      const span=layered ? Math.abs(levels.get(edge.to)!-levels.get(edge.from)!) : 1;
+      return {...routeEdge(points.get(edge.from)!,points.get(edge.to)!,span,width,i),edge};
+    });
+    // Siblings are only half a node spacing apart at the midpoint. Pack
+    // their captions into separate lines, reusing space after each label.
+    for (const row of Map.groupBy(routes,path=>path.y).values()) {
+      if (row.length<2) continue;
+      const ends:number[]=[];
+      for (const path of row.sort((a,b)=>a.x-b.x)) {
+        const half=caption(path.edge).length*4+8;
+        let line=0;
+        while (ends[line]>path.x-half) line++;
+        ends[line]=path.x+half;
+        path.y+=line*20-6;
+      }
+    }
+    return routes;
+  },[node,points,levels,layered,width]);
   const header=<>
     {node.poolBar && render([node.poolBar])}
     {node.domainBadges?.length ? render([{type:"BadgeStrip",badges:node.domainBadges}]) : null}
     {!desktop && !canvas && <button onClick={()=>toggle(true)}>{mobile ? "Inspect Graph" : "Fullscreen Graph"}</button>}
   </>;
   const details = selected && <>
-    {selected.domainBadge ? render([{type:"BadgeStrip",badges:[selected.domainBadge]}]) :
-      selected.state && <span class="pill">{selected.state}</span>}
+    {selected.domainBadge ? render([{type:"BadgeStrip",badges:[{...selected.domainBadge,label:category(selected.domainBadge.label)}]}]) :
+      selected.state && <span class="pill">{category(selected.state)}</span>}
     {selected.rank!=null && <strong>Rank {selected.rank}{selected.maxRank!=null && " / "+selected.maxRank}</strong>}
-    <p>{selected.summary}</p>
+    <p>{selected.summary.replace(/^./,c=>c.toUpperCase())}</p>
     {selected.entityId && <button onClick={()=>{show(false);toggle(false);host.openEntity(selected.entityId!);}}>Inspect Entity ↗</button>}
     {node.edges.filter(e=>e.from===id || e.to===id).map(e=>{
       const other=nodes.get(e.from===id ? e.to : e.from)!;
@@ -321,10 +348,8 @@ export function Constellation({ node }: { node: ConstellationData }) {
         <marker id={marker+tone} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
           <path d="M0 0 L8 4 L0 8 Z" fill={tone==="muted" ? "var(--fg-muted)" : "var(--tone-"+tone+")"}/>
         </marker>)}</defs>
-      {node.edges.map((e,i) => {
-        const a=points.get(e.from)!,b=points.get(e.to)!;
-        const span=layered ? Math.abs(levels.get(e.to)!-levels.get(e.from)!) : 1;
-        const path=routeEdge(a,b,span,width,i);
+      {paths.map(path => {
+        const e=path.edge;
         const tone=e.polarity==="positive" ? "pos" : e.polarity==="negative" ? "neg" :
           e.kind==="office" || e.kind==="deliberation" ? "info" : "muted";
         const color=tone==="muted" ? "var(--fg-muted)" : "var(--tone-"+tone+")";

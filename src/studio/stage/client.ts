@@ -90,7 +90,7 @@ export type CampfireScene = {
 export type Edit = { receiptId: string; summary: string; realityId?: string };
 export type Chronicle = Page<Turn> & { headSeq: number; scene?: CampfireScene; gmEdits?: Edit[] };
 export type Actor = Perspective & {
-  role: string; connection: string; model: string; used: number; capacity: number;
+  role: string; connection?: string; model?: string; used: number; capacity?: number;
   paused: boolean; working: boolean;
 };
 export type Mutation = {

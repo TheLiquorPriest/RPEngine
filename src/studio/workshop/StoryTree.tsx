@@ -55,7 +55,12 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
   const pages = usePages();
   const shelves = useRead(async signal => collectionPage(await http.get<CollectionPage<{ title: string; collectionId: string }>>(
     base + "/wiki/collections"+query({limit:50,cursor:pages.cursor}), signal)), [base,pages.cursor]);
-  const rules = useRead(signal => http.get<KeysetPageReply<Blueprint>>(base + "/blueprints", signal), [base]);
+  const rulePages = usePages();
+  const [selectedRule, selectRule] = useState<Pick<Blueprint, "blueprintId" | "title">>();
+  const rules = useRead(signal => http.get<KeysetPageReply<Blueprint>>(
+    base + "/blueprints" + query({ limit: 50, cursor: rulePages.cursor }), signal), [base, rulePages.cursor]);
+  const choices = rules.data?.items ?? [];
+  const offPage = selectedRule && !choices.some(b => b.blueprintId === selectedRule.blueprintId);
   const save = useAction();
   return <Dialog title="New Branch Conversion Pack" close={close} busy={save.busy}>
     <PageButtons {...pages} next={shelves.data?.nextCursor ?? null}/>
@@ -64,7 +69,7 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
       <form class="stack" onSubmit={e => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
-        const blueprint = String(f.get("rule") ?? "");
+        const blueprint = selectedRule?.blueprintId;
         void save.run(async () => {
           await http.write(base + "/branch-modules", {
             collectionId: f.get("collection"), label: f.get("label"), toneOverlay: { tone: f.get("tone") },
@@ -79,10 +84,16 @@ function CreatePack({ base, http, done, close }: { base: string; http: Http; don
           {shelves.data.items.map(c => <option value={c.collectionId}>{words(c.title, "Collection")}</option>)}
         </select></label>
         <label class="stack">Tone & guidance<textarea name="tone" required /></label>
-        {rules.data ? <label class="stack">Activate a Blueprint<select name="rule">
+        <label class="stack">Activate a Blueprint<select name="rule" value={selectedRule?.blueprintId ?? ""}
+          disabled={!rules.data || save.busy} onChange={e => {
+            const rule = choices.find(b => b.blueprintId === e.currentTarget.value);
+            selectRule(rule && { blueprintId: rule.blueprintId, title: rule.title });
+          }}>
           <option value="">No change</option>
-          {rules.data.items.map(b => <option value={b.blueprintId}>{words(b.title, "World rule")}</option>)}
-        </select></label> : <ReadStatus {...rules} label="Blueprints" />}
+          {offPage && <option value={selectedRule.blueprintId}>{words(selectedRule.title, "World rule")}</option>}
+          {choices.map(b => <option key={b.blueprintId} value={b.blueprintId}>{words(b.title, "World rule")}</option>)}
+        </select></label>
+        {rules.data ? <PageButtons {...rulePages} next={rules.data.nextCursor} /> : <ReadStatus {...rules} label="Blueprints" />}
         <label class="stack">Sovereignty preset<select name="gravity" value={gravity} onChange={e => setGravity(e.currentTarget.value)}>
           <option value="0">Cold World</option><option value="0.5">Plausible Drama</option><option value="1">Story First</option>
         </select></label>

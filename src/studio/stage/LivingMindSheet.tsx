@@ -127,7 +127,8 @@ function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
         <span class="pill" title={human(domain.basis)}>{title(key)} · {title(domain.tier)}</span>)}
         {competence.hardLimitations.map(limit => <span class="pill" data-tone="warn">{human(limit)}</span>)}
         {competence.authorityGrants.map(grant => <span class="pill">{typeof grant === "string" ? human(grant) :
-          [title(grant.kind), grant.capMinorUnits == null ? "" : money(grant.capMinorUnits, grant.currency),
+          [grant.kind === "disburse_up_to" && grant.capMinorUnits == null ? "Disburse funds" : title(grant.kind),
+            grant.capMinorUnits == null ? "" : money(grant.capMinorUnits, grant.currency),
             grant.scopeEntityIds ? "Limited scope" : "", grant.note && human(grant.note)].filter(Boolean).join(" · ")}</span>)}
         {!Object.keys(competence.domains).length && !competence.hardLimitations.length && !competence.authorityGrants.length &&
           <p>No special skills or limits recorded.</p>}

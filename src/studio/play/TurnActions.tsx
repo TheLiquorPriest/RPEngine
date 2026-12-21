@@ -359,7 +359,7 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
   function retry(action: string) {
     void run(async () => {
       await client.write(base + "/recover", { action, artifactId: fault.artifactId,
-        replacementConnectionId: action === "fallback_connection_retry" ? selected?.id : undefined,
+        replacementConnectionId: action === "fallback_connection_retry" || action === "switch_model_retry" ? selected?.id : undefined,
         modelId: action === "switch_model_retry" ? model.trim() : undefined });
       recovered();
     });
@@ -395,7 +395,7 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
         {!models.data ? <ReadStatus {...models} label="Models"/> : !choices.size && <p>No models found.</p>}
         {models.data?.liveUnavailable && <small>Showing known models. The provider is unavailable.</small>}
         <PageButtons {...pages} move={cursor=>{update("");pages.move(cursor);}} next={models.data?.nextCursor ?? null}/>
-        <small>Retry uses the current connection. Choose a model it supports.</small>
+        <small>Retry uses the selected connection and model.</small>
         <button disabled={busy || !choices.has(model)} onClick={() => retry("switch_model_retry")}>Switch Model &amp; Retry</button></>}
     </div>
     {request && <Dialog title="Preserved Request" close={() => inspect(undefined)}><p>{request}</p></Dialog>}

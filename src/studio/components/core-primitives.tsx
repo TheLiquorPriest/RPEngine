@@ -241,12 +241,19 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
   const actionable=!!extensions.length || node.rows.some(r=>r.actions?.length);
   function badges(row:Entry,full=false) {
     const base=row.badge ?? (status && row.cells[status.key] ? {label:displayText(row.cells[status.key])} : undefined);
-    const extra=(composition?.badges ?? []).flatMap(p=>{
+    const candidates=(composition?.badges ?? []).flatMap(p=>{
       const label=p.value(row.id);
       return label ? [{label,tooltip:p.label,tone:p.tone(row.id)}] : [];
     });
     const severity={neg:3,warn:2,info:1,pos:0};
-    extra.sort((a,b)=>(severity[b.tone ?? "pos"]-severity[a.tone ?? "pos"]));
+    candidates.sort((a,b)=>(severity[b.tone ?? "pos"]-severity[a.tone ?? "pos"]));
+    const seen=new Set(base ? [base.label.trim().toLowerCase()] : []);
+    const extra=candidates.filter(b=>{
+      const key=b.label.trim().toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     const visible=full ? extra : extra.slice(0,mobile ? 1 : 2);
     if (!base && !visible.length) return null;
     return <div class="row badges">{base && <Badge badge={base}/>}{visible.map(b=><Badge badge={b}/>)}

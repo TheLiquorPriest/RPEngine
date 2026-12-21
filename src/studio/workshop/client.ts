@@ -1,7 +1,7 @@
 // API-SPEC ch. 3, 7 and CORE-LOGIC-SPEC §9.1. The branch is fixed for a client's lifetime.
 import type { BlueprintGranularity, KeysetPageReply, RuleBindingPolicy } from "../../kernel/types";
-import type { Args, BlueprintAudience, DisplayValue, HostSlot, ViewSpecDocument } from "../../blueprints/viewspec";
-import type { ViewHost } from "../components";
+import type { Args, BlueprintAudience, DisplayValue, ViewSpecV2HostSlot, ViewSpecV2Document } from "../../blueprints/viewspec";
+import type { ViewHost, WorkspacePage } from "../components";
 import { studioRequests } from "./http";
 
 export type ApprovalPolicy = "auto" | "preview_before_commit" | "owner_confirm";
@@ -15,7 +15,7 @@ export interface BlueprintDraft {
   blueprintId: string;
   semver: string;
   source: string;
-  viewSpecs: readonly ViewSpecDocument[];
+  viewSpecs: readonly ViewSpecV2Document[];
   description?: string;
   proposal?: { summary: string; validation: { valid: boolean } };
 }
@@ -29,9 +29,9 @@ export interface Blueprint extends BlueprintDraft, BlueprintConfig {
   bestiary: readonly { title: string; summary: string; traits: readonly { label: string; value: DisplayValue }[] }[];
 }
 export type ConfigChange = Partial<BlueprintConfig> & { hook?: { hookOrVerb: string; paused: boolean } };
-export interface BoundView {
+export interface BoundView extends Omit<WorkspacePage, "spec"> {
   blueprintId: string;
-  viewSpec: ViewSpecDocument;
+  viewSpec: ViewSpecV2Document;
 }
 export interface FrictionNote {
   frictionId: string;
@@ -100,7 +100,7 @@ export interface EvolutionCommit {
 
 // The owning Studio shell supplies navigation, preview-only map and ledger interactions,
 // and its Workshop Architect conversation. No model instructions originate in Studio.
-export interface ForgeHost extends Pick<ViewHost, "openEntity" | "openReceipt" | "illustration" | "moveToken"> {
+export interface ForgeHost extends Pick<ViewHost, "worldId" | "branchId" | "veil" | "openEntity" | "openReceipt" | "illustration" | "moveToken"> {
   page: WorkshopForgeClient["getViewSpecs"];
   describeChange(rule: Blueprint, description: string): Promise<BlueprintDraft>;
   openBlueprint(blueprintId: string): void;
@@ -108,7 +108,7 @@ export interface ForgeHost extends Pick<ViewHost, "openEntity" | "openReceipt" |
 export interface WorkshopForgeClient {
   listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint>>;
   updateConfig(bpId: string, change: ConfigChange): Promise<Blueprint>;
-  getViewSpecs(slot: HostSlot, cursor?: string, signal?: AbortSignal, blueprintId?: string): Promise<KeysetPageReply<BoundView>>;
+  getViewSpecs(slot: ViewSpecV2HostSlot, cursor?: string, signal?: AbortSignal, blueprintId?: string): Promise<KeysetPageReply<BoundView>>;
   invokeVerb(bpId: string, verb: string, input: { args: Args; dryRun?: boolean; expectedHeadSeq?: number },
     signal?: AbortSignal): Promise<VerbPreview | ChangeReceipt>;
   draftChange(rule: Blueprint, instruction: string): Promise<BlueprintDraft>;
@@ -141,11 +141,11 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
       http.write(blueprints + "/" + id(bpId) + "/verbs/" + id(verb) + "/invoke", input, signal),
     async draftChange(rule, instruction) {
       const { bundle, summary, validation } = await http.write<{
-        bundle: { id: string; semver: string; description: string; viewSpecs: ViewSpecDocument[] };
+        bundle: { id: string; semver: string; description: string; viewSpecs: ViewSpecV2Document[] };
         summary: string; validation: { valid: boolean };
       }>(forge + "/" + id(rule.blueprintId) + "/draft-change", { instruction, bundle: JSON.parse(rule.source) });
       if (!validation.valid || bundle.id !== rule.blueprintId) throw Error("Invalid rule draft");
-      const panels = new Map<HostSlot, ViewSpecDocument>();
+      const panels = new Map<ViewSpecV2HostSlot, ViewSpecV2Document>();
       for (const { hostSlot, nodes } of bundle.viewSpecs) {
         const existing = panels.get(hostSlot);
         if (existing) existing.nodes.push(...nodes);

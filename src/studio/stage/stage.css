@@ -29,6 +29,10 @@
 }
 .st-stage :is(input[type="number"],input[type="color"]) { width: 8rem; }
 .st-stage :is(input,select,textarea) { max-width: 100%; }
+.st-stage label.st-auto-mend { display: flex; flex-wrap: nowrap; align-items: center; min-height: 44px; }
+.st-stage .st-auto-mend input[type="checkbox"] {
+  flex: 0 0 20px; width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0; margin: 0;
+}
 .st-stage progress { width: 100%; accent-color: var(--accent); }
 .st-stage details > summary { display: flex; align-items: center; gap: 8px; }
 .st-stage details > summary::before { content: "▸"; color: var(--accent); }

@@ -9,6 +9,7 @@ export interface Pairing {
   registrationSecret: string;
   studioBase?: string;
 }
+type Quest = { title: string; [key: string]: unknown };
 export interface Snapshot {
   transport?: "direct" | "relay";
   now: { label: string; clockEpochMs: number; calendar?: string; sky?: string };
@@ -17,7 +18,7 @@ export interface Snapshot {
   openFullStudioUrl?: string;
   headSeq: number;
   live: { turnSeq: number; phaseB1Status: string; phaseB2Status: string } | null;
-  quests: { title: string }[];
+  quests: { items: Quest[]; nextCursor?: string | null } | Quest[];
   folio: { title?: string; viewSpec: unknown }[];
   studioUrl: string;
   cast?: {

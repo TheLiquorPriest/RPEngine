@@ -24,7 +24,8 @@ type Report = {
   turnFaults: { plainRemediation: string; rollbackConfirmed: boolean; blueprintId: string }[];
 };
 const format = (value: number) => value.toLocaleString("en-US");
-const turnName = (turn: Turn) => "Turn #" + turn.turnSeq + " · " + title(turn.workflowKind) + " · " + date(turn.createdAt);
+const timestamp = (at?: number) => at != null && Number.isFinite(new Date(at).getTime()) ? " · " + date(at) : "";
+const turnName = (turn: Turn) => "Turn #" + turn.turnSeq + " · " + title(turn.workflowKind) + timestamp(turn.createdAt);
 const zones = ["Static · Role & tools", "Session-Stable · Identity & canon", "Scene-Stable · Working set", "Volatile · Current beat"];
 
 function Provenance({ call, actors }: { call: Call; actors: readonly Actor[] }) {
@@ -34,7 +35,7 @@ function Provenance({ call, actors }: { call: Call; actors: readonly Actor[] }) 
     title(call.seatId) : "Character";
   return <article class="st-panel stack">
     <strong>{human(call.displayName ?? actor?.displayName, role)}</strong>
-    <small>{human(call.connection, "Connection unavailable")} · {human(call.modelId,"Model unavailable")} · {title(call.effort)} · {date(call.createdAt)}</small>
+    <small>{human(call.connection, "Connection unavailable")} · {human(call.modelId,"Model unavailable")} · {title(call.effort)}{timestamp(call.createdAt)}</small>
     <div class="row"><span class="pill">{format(call.weightedTokens)} weighted tokens</span>
       {call.source === "providerBilled" ? "provider-billed" : "estimated"}</div>
     {call.thinking && <details><summary>{call.thoughtSeconds != null ? "Thought for " + call.thoughtSeconds + " s" : "Thinking…"}</summary>
@@ -54,7 +55,7 @@ function AutoMend() {
   return <section class="st-panel stack">
     <h3>Hands-Off Auto-Mend</h3>
     {!read.data ? <Status label="Automatic recovery" read={read} /> :
-      <label class="row"><input type="checkbox" disabled={busy || read.pending} checked={read.data.values[key] === true}
+      <label class="row st-auto-mend"><input type="checkbox" disabled={busy || read.pending} checked={read.data.values[key] === true}
         onChange={e => void save("/settings/values", { ...scope, values: { [key]: e.currentTarget.checked } },
           "Automatic recovery updated", "PUT")} />Allow Assistant to diagnose &amp; resume failed turns automatically</label>}
   </section>;
@@ -126,7 +127,28 @@ type TraceBucket=(string | Withheld)[] | {count:number} | number;
 type Trace={seatId:string;seatRole:string;beatIndex:number;zoneTokens:Record<string,number>;
   rememberedSlugs:TraceBucket;enteredOrUpdatedSlugs:TraceBucket;availableOpenedSlugs:TraceBucket;
   availableUnopenedSlugs:TraceBucket;withheldItems:TraceBucket;cacheBreakCause?:string};
-type Summary={summary:{totalCalls:number;weightedTokens:number;cacheHitRatio:number;cacheBreakCause?:string;keyStateChanges:string[]};
+type StateChange = string | { opKind: string; wordedSummary?: string | null };
+const changeLabels = new Map([
+  ["mind.memory", "Character memory recorded"], ["mind.belief", "Character belief updated"],
+  ["mind.growth", "Character growth updated"], ["blueprint.record", "World system record updated"],
+  ["spatial.pose", "Position updated"], ["entity.upsert", "World record updated"],
+]);
+function changeLabel(kind = "", summary?: string | null) {
+  // A receipt without authored prose can carry the operation name as its summary.
+  const text = summary?.trim() || kind.trim();
+  if (changeLabels.has(text)) return changeLabels.get(text)!;
+  if (/^[\w-]+(?:\.[\w-]+)+$/.test(text)) return title(text.replaceAll(".", " "));
+  return human(text, changeLabels.get(kind) ?? "State updated");
+}
+function groupedChanges(changes: StateChange[]) {
+  const counts = new Map<string, number>();
+  for (const change of changes) {
+    const label = typeof change === "string" ? changeLabel(change) : changeLabel(change.opKind, change.wordedSummary);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return Array.from(counts, ([label, count]) => <p key={label}>{label}{count > 1 && " (×" + count + ")"}</p>);
+}
+type Summary={summary:{totalCalls:number;weightedTokens:number;cacheHitRatio:number;cacheBreakCause?:string;keyStateChanges:StateChange[]};
   calls:{callId:string;seatId?:string;seatRole:string;beatIndex:number}[];seatContextTrace:Trace[];takeId:string};
 function ZoneSheet({path,close}:{path:string;close():void}) {
   const read=useStageRead<{blocks:{text?:string;content?:string}[];canon?:unknown;toolPayloads?:unknown}>(path);
@@ -157,7 +179,7 @@ function Layers({data,root}:{data:Summary;root:string}) {
     <div class="row"><strong>{summary.totalCalls} total calls</strong> · {format(summary.weightedTokens)} weighted tokens ·
       {Math.round(100*summary.cacheHitRatio)}% cache hit</div>
     {summary.cacheHitRatio<.8 && <small>Cache-Break Cause · {summary.cacheBreakCause ?? "Cause unavailable"}</small>}
-    <h4>Key State Changes</h4>{summary.keyStateChanges.map(c=><p>{human(c)}</p>)}
+    <h4>Key State Changes</h4>{groupedChanges(summary.keyStateChanges)}
     <div class="row">Why did <select aria-label="Character or role" onFocus={()=>showNames(true)} value={seat} onChange={e=>pick(e.currentTarget.value)}>
       <option value="">All characters and roles</option>
       {matrix.map((m,i)=><option value={String(i+1)}>{name(m)} · Beat {m.beatIndex+1}</option>)}
@@ -208,7 +230,7 @@ function ForensicReport({ seq, turn }: { seq: number; turn?: Turn }) {
     <details onToggle={e=>reveal(e.currentTarget.open)}><summary>Causal Changes &amp; Hook Firings</summary>
       {ledger && (!data ? <Status label="Changes" read={changes}/> : <div class="stack">
         {data.receipts.map(r => <button onClick={() => go("epistemics", r.receipt_id)}>
-          {human(r.worded_summary, title(r.op_kind))}{r.blueprint_id && " · " + title(r.blueprint_id)}
+          {changeLabel(r.op_kind, r.worded_summary)}{r.blueprint_id && " · " + title(r.blueprint_id)}
           {r.superseded_by_receipt_id && " · Replaced"}</button>)}
         {data.hookFirings?.map(h => <p>{human(h.summary,"Rule fired")}</p>)}
         {data.friction.map(f => <p>{human(f.summary, "Review in Blueprint Forge")}</p>)}
@@ -248,6 +270,17 @@ export function Turns() {
   </section>;
 }
 
+function actorLabels(actor: Actor) {
+  const role = title(actor.role);
+  const display = human(actor.displayName, role).trim();
+  const name = actor.actorId ? display : display.replace(/^./, c => c.toUpperCase());
+  const status = actor.paused ? "Paused" : actor.working ? "Working…" : "Idle";
+  const capacity = actor.capacity ?? 0;
+  const usage = capacity > 0 ? format(actor.used) + " / " + format(capacity) + " tokens" :
+    actor.used > 0 ? format(actor.used) + (actor.used === 1 ? " token used" : " tokens used") : "No tokens used";
+  const model = human(actor.connection, "Default connection") + " · " + human(actor.model, "Default model");
+  return { name, role: name.toLowerCase() === role.toLowerCase() ? undefined : role, status, usage, model, capacity };
+}
 function ActorDetails({ actor }: { actor: Actor }) {
   const { busy, save, go } = useStage();
   const [text, set] = useState("");
@@ -255,17 +288,18 @@ function ActorDetails({ actor }: { actor: Actor }) {
   const [reply, receive] = useState<Call>();
   const [window, display] = useState<Page<ContextEntry>>();
   const root = "actors/" + enc(actor.seatId) + "/";
+  const labels = actorLabels(actor);
   async function context(action: "read" | "drop" | "restore", entryId?: string, cursor?: string) {
     const result = await save<Page<ContextEntry> & Mutation>(root + "window", { action, entryId, cursor, limit: 50 },
       "Context updated", "POST", { readOnly: action === "read" });
     if (result) display(result);
   }
   return <section class="st-panel stack">
-    <div class="row"><h3>{human(actor.displayName,"Character")}</h3><span class="pill">{title(actor.role)}</span>
-      <small>{actor.paused ? "Paused" : actor.working ? "Working…" : "Idle"}</small></div>
-    <small>{human(actor.connection, "Connection unavailable")} · {human(actor.model, "Model unavailable")}</small>
-    <label>{format(actor.used)} / {format(actor.capacity)} tokens
-      <progress value={actor.used} max={actor.capacity} /></label>
+    <div class="row"><h3>{labels.name}</h3>{labels.role && <span class="pill">{labels.role}</span>}
+      <small>{labels.status}</small></div>
+    <small>{labels.model}</small>
+    {labels.capacity > 0 ? <label>{labels.usage}<progress value={actor.used} max={labels.capacity} /></label> :
+      <small>{labels.usage}</small>}
     <div class="row">
       <button aria-expanded={speaking} onClick={() => show(!speaking)}>Speak to character</button>
       <button disabled={busy} onClick={() => void save(root + "tidy", {}, "Memory tidied")}>Tidy memory</button>
@@ -280,7 +314,7 @@ function ActorDetails({ actor }: { actor: Actor }) {
       if (result) { set(""); receive(result.reply); }
     }}>
       {reply && <Provenance call={reply} actors={[actor]} />}
-      <label>Message for {human(actor.displayName)}<textarea rows={4} disabled={busy} value={text} onInput={e => set(e.currentTarget.value)} /></label>
+      <label>Message for {labels.name}<textarea rows={4} disabled={busy} value={text} onInput={e => set(e.currentTarget.value)} /></label>
       <button class="primary" disabled={busy || !text.trim()}>Send</button>
     </form>}
     {window && <div class="stack">
@@ -304,9 +338,12 @@ export function Actors() {
   return <section class="stack"><h2>Standing Sessions</h2>
     {!list.data ? <Status read={list} label="Actors" /> : <div class="st-split st-turns">
       <nav class="stack st-turn-index" aria-label="Standing actors">
-        {list.data.items.map(a => <button aria-current={selected === a ? "page" : undefined}
-          onClick={() => go("sessions",a.seatId)}>{human(a.displayName)} · {title(a.role)}
-          <span>{human(a.connection)} · {human(a.model)}</span><span>{format(a.used)} / {format(a.capacity)} tokens</span></button>)}
+        {list.data.items.map(a => {
+          const { name, role, status, model, usage, capacity } = actorLabels(a);
+          return <button key={a.seatId} aria-current={selected === a ? "page" : undefined}
+            onClick={() => go("sessions",a.seatId)}>{name}{role && " · " + role}
+            <span>{model}</span><span>{!a.used && capacity <= 0 && status + " · "}{usage}</span></button>;
+        })}
         {list.pagination}
       </nav>
       {selected ? <ActorDetails key={selected.seatId} actor={selected} /> :

@@ -118,15 +118,18 @@ export function ConservationExplorer() {
   const list=useList<{entityId:string;displayName:string;kind:string}>("entities/picker",
     {kinds:"person,container,item,vehicle",q:q.trim(),limit:25},q ? 180 : 0);
   const target=focusId ?? (veilOpen ? undefined : seatId);
-  const pages=usePages(),outfits=usePages();
+  const pages=usePages(),outfits=usePages(),vehiclePages=usePages();
   const read=useStageRead<Belongings>(query(target ? "entities/"+enc(target)+"/belongings" : "belongings",
-    {cursor:pages.cursor,outfitCursor:outfits.cursor,limit:25}));
+    {cursor:pages.cursor,outfitCursor:outfits.cursor,vehicleCursor:vehiclePages.cursor,limit:25}));
   const data=read.data;
   const vehicles=Array.isArray(data?.ownedVehicles) ? data.ownedVehicles : data?.ownedVehicles?.items ?? [];
   const [tab,open]=useState("");
   const {tabs,columns,faults}=composition(data);
   const active=tabs.find(t=>t.key===tab);
-  const select=(id:string)=>{open("");pages.reset();outfits.reset();go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);};
+  const select=(id:string)=>{
+    open("");pages.reset();outfits.reset();vehiclePages.reset();
+    go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);
+  };
   const name=(id:string)=>human(id===data?.entityId ? data.canonicalName : data?.breadcrumb?.find(b=>b.entityId===id)?.name,"Selected item");
   const link=(id:string)=>"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/vehicles/fleet/"+enc(id);
   return <section class="stack">
@@ -190,6 +193,7 @@ export function ConservationExplorer() {
         {!vehicles.length && <small>No vehicles listed here.</small>}
         {vehicles.map(v=><article class="st-panel stack"><strong>{v.displayName}</strong>
           <a href={link(v.entityId)}>Open in Fleet &amp; Travel ↗</a></article>)}
+        {!Array.isArray(data.ownedVehicles) && <PageButtons {...vehiclePages} next={data.ownedVehicles?.nextCursor ?? null}/>}
       </aside>
     </div>}
   </section>;

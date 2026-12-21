@@ -117,6 +117,14 @@ export function Story() {
 type Decision={kind:string;id:string;title:string;entityKind?:string;actorId?:string;expectedCanonRev?:number;
   requestId?:string;sourceProtocol?:string;toolName?:string;scopeSummary?:string;status?:string;
   voters?:{actorEntityId:string;label:string}[]};
+function toolTitle(row: Decision) {
+  const name = human(row.toolName, human(row.title, "External tool")).trim();
+  if (!name.includes(".")) return name;
+  const label = name.replace(/^(mcp|acp)\./i, "").split(".").filter(Boolean)
+    .map(part => part.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ")
+      .replace(/\b[a-z]/g, c => c.toUpperCase())).join(" · ");
+  return human(label, "External tool");
+}
 function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:string}) {
   const {save,busy}=useStage(),[merge,show]=useState(false),[editedText,edit]=useState<string>();
   if (row.kind === "external_request") {
@@ -127,7 +135,7 @@ function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:st
       { decision, expectedHeadSeq: head, realityId }, decision === "approve" ? "Request approved" : "Request denied");
     return <article class="st-panel stack">
       <small>{source} · {title(row.status ?? "pending")}</small>
-      <h4>{human(row.toolName, human(row.title, "External tool"))}</h4>
+      <h4>{toolTitle(row)}</h4>
       <p>{human(row.scopeSummary, "Scope unavailable")}</p>
       <div class="row">
         <button disabled={busy || !row.scopeSummary || !row.toolName} onClick={() => void decide("approve")}>Approve</button>

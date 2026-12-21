@@ -1,6 +1,7 @@
 // UX §§3.4, 4, 7.4, 8 and API §§2, 6–8. Every projection, including
 // historical comparisons and bound panels, belongs to one authenticated lens.
-import { useEffect, useState } from "preact/hooks";
+import { useContext, useEffect, useState } from "preact/hooks";
+import { Receipts } from "../shell/ReceiptPortal";
 import type { NativeCanonActivation, Tier3SharedBeliefScope, RetconFence, LegacyTriggerFacetReadOnly, KeysetPageReply } from "../../kernel/types";
 import { ViewSpecRenderer, type ViewHost } from "../components";
 import { parcelScale, panelPath, usePanels, type Panel } from "../stage/StagePanels";
@@ -57,6 +58,7 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
   const read = useRead(signal => lens.get<KeysetPageReply<Panel>>(base + "/viewspecs/wiki.entity.infobox" +
     query({ entityId, realityId, ...(at===latest ? {asOfStateSeq:head} : {asOfTurnSeq:at}), cursor: pages.cursor }), signal), [base, entityId, realityId, at, head, pages.cursor]);
   const panels = usePanels(read.data?.items);
+  const showReceipt = useContext(Receipts);
   const [receipt, inspect] = useState<string>();
   function host(view: Panel,bp = view.blueprintId): ViewHost {
     const revision=view.asOfStateSeq ?? read.data!.asOfStateSeq;
@@ -69,7 +71,7 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
         kinds:field.entityKinds?.join(","),blueprintTable:field.blueprintTable,q:q || undefined,cursor,limit:25,
         asOfStateSeq:asOfStateSeq ?? revision,realityId,
       }),signal),
-      forBlueprint:id=>host(view,id),refresh:()=>refresh(),retryExtension:()=>read.refresh(),
+      showReceipt,forBlueprint:id=>host(view,id),refresh:()=>refresh(),retryExtension:()=>read.refresh(),
       async preview(action, args, signal) {
         const result = await lens.post<VerbPreview>(verb(action.verb), { audience: action.audience, args,
           expectedHeadSeq: revision, realityId, dryRun: true }, signal);
@@ -80,6 +82,8 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
         const result = await lens.post<ChangeReceipt>(verb(action.verb), {
           audience: action.audience, args, expectedHeadSeq: revision, realityId, dryRun: false,
         });
+        if (!result.receiptId) throw Error("This change was not confirmed.");
+        refresh();
         return { summary: words(result.wordedSummary, "Change saved"), undo: async () => {
           await lens.post(base + "/receipts/" + enc(result.receiptId) + "/undo",
             { expectedHeadSeq: result.headSeq, realityId: result.realityId });
@@ -97,6 +101,8 @@ function Infobox({ base, scope, lens, head,latest, entityId, at, realityId, refr
         const result=await lens.post<ChangeReceipt>(base+"/entities/"+enc(id)+"/pose",{
           expectedHeadSeq:revision,realityId,pose:{placeId,realityId,posM:{x:x*scale,y:y*scale,z:0}},
         },undefined,"PUT");
+        if (!result.receiptId) throw Error("This move was not confirmed.");
+        refresh();
         return {summary:words(result.wordedSummary,"Token moved"),undo:async()=>{
           await lens.post(base+"/receipts/"+enc(result.receiptId)+"/undo",{expectedHeadSeq:result.headSeq,realityId});
           refresh();

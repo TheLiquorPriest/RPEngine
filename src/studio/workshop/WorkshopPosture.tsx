@@ -34,7 +34,7 @@ const tabs = {
 type Tab = keyof typeof tabs;
 const aliases = new Map<string,Tab>([
   ["story-craft","craft"], ["intake","import"], ["drafting","import"], ["prompts","directing"], ["macros","directing"],
-  ["rules","blueprints"], ["tree","import"], ["epoch","import"], ["rehearsal","import"],
+  ["company","guidance"], ["rules","blueprints"], ["tree","import"], ["epoch","import"], ["rehearsal","import"],
 ]);
 const stations = { intake: "Import World", epoch: "Epoch History", rehearsal: "Rehearsal Stage",
   tree: "Story Tree", crystallize: "Crystallize Full Cast ($)" };
@@ -88,6 +88,7 @@ function Blueprints(p: WorkshopPostureProps & { reader: Reader }) {
   const client = useMemo(() => createHttpWorkshopClient("", p.worldId, p.branchId), [p.worldId, p.branchId]);
   const [position, report] = useState("");
   const host = useMemo<ForgeHost>(() => ({
+    worldId: p.worldId, branchId: p.branchId, veil: p.veilOpen ? "open" : "down",
     openBlueprint: id => p.onNavigate(home(p) + "/workshop/blueprints/" + enc(id)),
     openEntity: id => p.onNavigate(home(p) + "/world/cast/" + enc(id)),
     openReceipt: inspect,
@@ -95,7 +96,7 @@ function Blueprints(p: WorkshopPostureProps & { reader: Reader }) {
     moveToken: (_token, _parcel, x, y) => report("Preview position · " + x + " × " + y),
     page: client.getViewSpecs,
     describeChange: (rule, text) => client.draftChange(rule, text),
-  }), [client, p.onNavigate]);
+  }), [client, p.onNavigate, p.veilOpen]);
   return <>
     {position && <p role="status">{position}</p>}
     {receipt && <ReceiptInspector id={receipt} base={branchPath(p)} lens={p.reader.lens(true)} close={() => inspect(undefined)} />}

@@ -2,6 +2,7 @@
 // in one branch, with the same cut on the rail, record page and extensions.
 import { useContext, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Dialog, ViewSpecRenderer, type ViewHost, type WorkspacePage } from "../components";
+import { readWorkspaceManifest, workspacePanels as siblings, type WorkspaceSummary as Summary } from "../components/reads";
 import { StagePosture, type StageClient } from "../stage";
 import { LivingWikiPosture } from "../wiki";
 import { ReceiptInspector, branchPath, enc, home, query, type StudioScope } from "../wiki/reader";
@@ -14,17 +15,6 @@ import { Receipts } from "./ReceiptPortal";
 
 const slot="world.systems.workspace";
 const core=[["map","Atlas & Maps"],["belongings","Belongings"],["cast","Cast"],["story","Story"],["wiki","Wiki"]];
-type Summary={blueprintId:string;specId:string;specIds?:string[];specs?:{specId:string;title:string}[];title:string;favoritePinned?:boolean;viewSpec?:WorkspacePage["spec"]};
-const names:Record<string,string>={journal:"Payment history",upcoming:"Invoices & Upcoming",property:"Property & Shares",
-  offices:"Offices & Succession",charters:"Group charters",cargo:"Cargo spaces",passengers:"People aboard",
-  clocks:"Personal clocks",openVotes:"Open votes",observedCalendar:"Observed calendar",observedWeather:"Observed weather"};
-function siblings(item:Summary) {
-  const titles=new Map(item.specs?.map(spec=>[spec.specId,spec.title]));
-  return [...new Set([item.specId,...item.specIds ?? [],...titles.keys()])].map(specId=>({
-    specId,title:words(titles.get(specId) ?? (specId===item.specId ? item.title : names[specId] ?? specId),"Workspace"),
-  }));
-}
-type Manifest={worldSystemsRail:Summary[];nextCursor?:string;hostSlotSpecs?:Record<string,Summary[]>;asOfStateSeq:number};
 type Legacy={items:Summary[];nextCursor:string|null;asOfStateSeq:number};
 type Workspace=WorkspacePage & {asOfStateSeq:number};
 interface Props {
@@ -34,34 +24,23 @@ interface Props {
 }
 async function manifest(client:Client,base:string,at:number,cursor:string|undefined,signal:AbortSignal) {
   try {
-    // A manifest can split one Blueprint across two packets. Merge siblings
-    // by their identity before resolving a deep link or displaying the rail.
-    const groups=new Map<string,Summary>(),seen=new Set<string>();
-    let next=cursor;
-    do {
-      const data:Manifest=await client.get<Manifest>(base+"/viewspecs/manifest"+query({asOfStateSeq:at,cursor:next}),signal);
-      if (data.asOfStateSeq!==at || !Array.isArray(data.worldSystemsRail)) throw Error("Unexpected workspace list");
-      for (const entry of data.worldSystemsRail) {
-        const item={...data.hostSlotSpecs?.[slot]?.find(s=>s.blueprintId===entry.blueprintId && s.specId===entry.specId),...entry};
-        const prior=groups.get(item.blueprintId);
-        groups.set(item.blueprintId,prior ? {...prior,specs:[...siblings(prior),...siblings(item)]} : item);
-      }
-      next=data.nextCursor;
-      if (next && seen.has(next)) throw Error("Workspace list changed");
-      if (next) seen.add(next);
-    } while (next);
-    return {rail:[...groups.values()],nextCursor:null,legacy:false};
+    const {rail}=await readWorkspaceManifest({asOfStateSeq:at,get:(path,s)=>client.get(base+path,s)},signal,cursor);
+    return {rail,nextCursor:null,legacy:false};
   } catch (error) { if (!(error instanceof Unavailable)) throw error; }
   const data=await client.get<Legacy>(base+"/viewspecs/"+slot+query({asOfStateSeq:at,cursor,limit:50}),signal);
   if (data.asOfStateSeq!==at) throw Error("Workspace list changed");
   return {rail:data.items,nextCursor:data.nextCursor,legacy:true};
 }
+function section(route?:string) {
+  return route==="atlas" ? "map" : route;
+}
 export function worldRoute(root:string,route:string,id?:string) {
-  const sub=route==="conservation" ? "belongings" : route==="quests" ? "story" : route==="turns" ? "forensics" : route;
+  const sub=route==="conservation" ? "belongings" : route==="quests" ? "story" : route==="turns" ? "forensics" : section(route);
   return root+(core.some(([key])=>key===sub) ? "/world/" : "/stage/")+sub+(id?"/"+enc(id):"");
 }
 export function WorldRail(props:Props) {
-  const {scope,client,worldClient,at,sub,focus,enter,readOnly,turn,params}=props;
+  const {scope,client,worldClient,at,focus,enter,readOnly,turn,params}=props;
+  const sub=section(props.sub);
   const {onNavigate}=scope,root=home(scope),base=branchPath(scope);
   const pages=usePages(),pin=useAction();
   const list=useRead(signal=>manifest(client,base,at,pages.cursor,signal),[client,base,at,pages.cursor]);

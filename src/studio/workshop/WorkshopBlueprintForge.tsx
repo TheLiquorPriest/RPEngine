@@ -156,7 +156,6 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   const title = rule && words(rule.title, "World rule");
   return <section class="forge stack" aria-label="Blueprint Forge">
     <div class="forge-heading row">
-      <div><small class="eyebrow">World Workshop</small><h2>Blueprint Forge</h2></div>
       {!review && <>
         <button class="forge-list-toggle" aria-expanded={roster} onClick={() => toggle(value => !value)}>Blueprints</button>
         <button aria-pressed={notes} onClick={() => {

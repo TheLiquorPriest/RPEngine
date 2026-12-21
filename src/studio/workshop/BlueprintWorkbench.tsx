@@ -2,24 +2,27 @@
 // and run every interactive preview as a trial, even when the view calls it a save.
 import { useEffect, useMemo, useState } from "preact/hooks";
 import {
-  HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, VIEW_SPEC_HOST_SLOTS, type Action, type Args, type HostSlot, type ViewSpecDocument,
+  HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type Action, type Args, type ViewSpecV2HostSlot, type ViewSpecV2Document,
 } from "../../blueprints/viewspec";
-import { ViewSpecRenderer, type Receipt, type ViewHost } from "../components";
-import type { Blueprint, BlueprintDraft, EvolutionPreview, ForgeHost, WorkshopForgeClient } from "./client";
+import { ViewSpecRenderer, type Receipt, type ViewHost, type WorkspacePage } from "../components";
+import { readPage, readWorkspaceManifest, workspacePanels } from "../components/reads";
+import type { Blueprint, BlueprintDraft, BoundView, EvolutionPreview, ForgeHost, WorkshopForgeClient } from "./client";
 import { ForgeError, type FaultActions } from "./BlueprintFaultCard";
 import { DryRunSandbox } from "./DryRunSandbox";
 import { PageButtons, ReadStatus, useAction, usePages, useRead, useRevision } from "./state";
 import { budgetFault, words } from "./http";
 
-const slots: Record<HostSlot, string> = {
+const slots: Record<ViewSpecV2HostSlot, string> = {
   "play.pov.folio": "Play Folio", "cast.dossier.tab": "Cast Dossier", "wiki.entity.infobox": "Wiki Infobox",
-  "world.atlas.lens": "World Atlas", "gm.desk.panel": "GM Desk", "timeline.receipt.card": "Timeline Receipt",
+  "world.systems.workspace": "World Systems", "world.atlas.lens": "Atlas & Maps",
+  "gm.desk.panel": "GM Desk", "timeline.receipt.card": "Timeline Receipt",
 };
+const hostSlots = Object.keys(slots) as ViewSpecV2HostSlot[];
 function PanelPicker({ slot, select, choices }: {
-  slot: HostSlot; select(slot: HostSlot): void; choices: readonly HostSlot[];
+  slot: ViewSpecV2HostSlot; select(slot: ViewSpecV2HostSlot): void; choices: readonly ViewSpecV2HostSlot[];
 }) {
   return <label class="forge-panel-picker">Preview in
-    <select value={slot} onChange={e => select(e.currentTarget.value as HostSlot)}>
+    <select value={slot} onChange={e => select(e.currentTarget.value as ViewSpecV2HostSlot)}>
       {choices.map(s => <option value={s}>{slots[s]}</option>)}
     </select>
   </label>;
@@ -27,17 +30,22 @@ function PanelPicker({ slot, select, choices }: {
 
 // The mount validator checks primary labels. Also reject internal strings in prose,
 // display values, user-selectable options and nested ledger cells before showing a preview.
-const internal = /^(id|key|verb|audience|inputSchemaRef|previewMode|hostSlot|primaryColumn|secondaryColumn|metricKey|from|to|args|pagination|.*Id|.*Ref)$/;
+const internal = new Set([
+  "id", "key", "type", "verb", "audience", "previewMode", "hostSlot", "primaryColumn", "secondaryColumn",
+  "metricKey", "from", "to", "args", "pagination", "blueprintTable", "entityKinds", "geometryMode",
+  "archetype", "query", "detailQuery", "readOnlyMode", "queries", "$bind", "$agg",
+]);
 function readable(value: unknown, key = ""): boolean {
   if (typeof value === "string") return words(value, "") === value;
   if (!value || typeof value !== "object") return true;
   return Object.entries(value).every(([k, v]) =>
-    (key !== "cells" && key !== "metrics" && internal.test(k)) || readable(v, k));
+    (key !== "cells" && key !== "metrics" && (internal.has(k) || /(?:Id|Ref)$/.test(k))) ||
+    (k === "kind" && v === "entity_query" && "key" in value) || readable(v, k));
 }
 
 // Enum choices carry the wire values themselves. Give the renderer readable
 // choices without changing the stored layout or the arguments sent back.
-function panelChoices(document: ViewSpecDocument) {
+function panelChoices(document: ViewSpecV2Document) {
   const display = structuredClone(document);
   const raw = new Map<string, string>();
   function visit(value: unknown) {
@@ -80,7 +88,7 @@ function bare(rule: Blueprint, verb: string) {
   const prefix = "bp." + rule.blueprintId + ".";
   return verb.startsWith(prefix) ? verb.slice(prefix.length) : verb;
 }
-function ownerScope(rule: Blueprint, hostSlot: HostSlot) {
+function ownerScope(rule: Blueprint, hostSlot: ViewSpecV2HostSlot) {
   return {
     hostSlot, audiences: HOST_SLOT_ALLOWED_AUDIENCES[hostSlot],
     verbAudience: (name: string) => rule.verbs.find(item => bare(rule, item.verb) === bare(rule, name))?.audience,
@@ -88,8 +96,9 @@ function ownerScope(rule: Blueprint, hostSlot: HostSlot) {
 }
 
 type Common = { client: WorkshopForgeClient; rule: Blueprint; host: ForgeHost; actions: FaultActions };
-function PanelPreview({ client, rule, host, actions, document, slot, draft, move }: Common & {
-  document: ViewSpecDocument; slot: HostSlot; draft?: BlueprintDraft; move(cursor: string): void;
+function PanelPreview({ client, rule, host, actions, document, slot, draft, move, panel }: Common & {
+  panel?: Omit<BoundView, "viewSpec">;
+  document: ViewSpecV2Document; slot: ViewSpecV2HostSlot; draft?: BlueprintDraft; move(cursor: string): void;
 }) {
   const [trial, show] = useState<Receipt>();
   const [error, fail] = useState<unknown>();
@@ -119,6 +128,7 @@ function PanelPreview({ client, rule, host, actions, document, slot, draft, move
       }
     }
     return {
+      worldId: host.worldId, branchId: host.branchId, veil: host.veil,
       openEntity: id => host.openEntity(id), openReceipt: id => host.openReceipt(id),
       page: move, illustration: id => host.illustration(id),
       moveToken: (id, parcel, x, y) => host.moveToken(id, parcel, x, y),
@@ -132,7 +142,10 @@ function PanelPreview({ client, rule, host, actions, document, slot, draft, move
   if (!choices || !readable(choices.display)) return <p role="alert">Use plain words for panel text and values. Keep identifiers in reference fields.</p>;
   return <section class="stack">
     <small data-tone="info">Preview only · Actions here leave the story unchanged.</small>
-    <ViewSpecRenderer document={choices.display} host={preview} scope={scope} />
+    <ViewSpecRenderer document={choices.display} host={preview} scope={scope}
+      blueprintId={panel?.blueprintId} specId={panel?.specId} entityId={panel?.entityId}
+      items={panel?.items} nextCursor={panel?.nextCursor} asOfStateSeq={panel?.asOfStateSeq} realityId={panel?.realityId}
+      extensions={panel?.extensions} extensionFaults={panel?.extensionFaults} />
     {trial && <div class="forge-paper stack" role="status">
       <strong>Action preview</strong><p>{trial.summary}</p>
       <button onClick={trial.undo}>{trial.undoLabel}</button>
@@ -141,21 +154,73 @@ function PanelPreview({ client, rule, host, actions, document, slot, draft, move
   </section>;
 }
 
-function MountedSlot(props: Common & { slot: HostSlot; initialCursor?: string }) {
+type Mounted = Common & { slot: ViewSpecV2HostSlot; initialCursor?: string };
+function WorkspacePanel({ specId, at, ...props }: Mounted & { specId: string; at: number }) {
+  const { host, rule } = props;
+  const { blueprintId } = rule;
+  const pages = usePages();
+  const read = useRead(async signal => {
+    const params = new URLSearchParams({ blueprintId });
+    if (pages.cursor) params.set("cursor", pages.cursor);
+    const page = await readPage<WorkspacePage>({ ...host, asOfStateSeq: at },
+      "/viewspecs/" + encodeURIComponent(specId), params, signal);
+    if (page.blueprintId && page.blueprintId !== blueprintId || page.spec?.specId && page.spec.specId !== specId)
+      throw Error("Workspace changed");
+    return page;
+  }, [host, rule, specId, at, pages.cursor]);
+  if (!read.data) return <ReadStatus {...read} label="Panel preview" />;
+  const { spec, ...panel } = read.data;
+  if (!spec) return <p class="empty">No matching records in this view.</p>;
+  return <>
+    <PanelPreview {...props} document={spec} move={pages.move} panel={{ ...panel, blueprintId, specId, asOfStateSeq: at }} />
+    {!spec.nodes.some(n => n.type === "LedgerTable" || n.type === "TimelineList" || n.type === "MatrixGrid") &&
+      <PageButtons {...pages} next={panel.nextCursor ?? null} />}
+  </>;
+}
+
+// The published card groups documents by slot. Use the same named panels as
+// World, hydrating only the selected panel at the manifest's reading cut.
+function WorkspacePicker(props: Mounted) {
+  const { host, rule } = props;
+  const [selected, select] = useState<string>();
+  const manifest = useRead(signal => readWorkspaceManifest(host, signal), [host, rule]);
+  if (!manifest.data) return <ReadStatus {...manifest} label="Workspace list" />;
+  const entry = manifest.data.rail.find(item => item.blueprintId === rule.blueprintId);
+  // Extensions belong to their host on the rail and have no rail entry of their own.
+  if (!entry) return <SlotPanels {...props} />;
+  const panels = workspacePanels(entry);
+  const specId = panels.find(p => p.specId === selected)?.specId ?? entry.specId;
+  return <>
+    {panels.length > 1 && <label class="forge-panel-picker">Workspace panel
+      <select value={specId} onChange={e => select(e.currentTarget.value)}>
+        {panels.map(p => <option key={p.specId} value={p.specId}>{p.title}</option>)}
+      </select>
+    </label>}
+    <WorkspacePanel key={specId} {...props} specId={specId} at={manifest.data.asOfStateSeq} />
+  </>;
+}
+
+function MountedSlot(props: Mounted) {
+  return props.slot === "world.systems.workspace" && props.host.worldId && props.host.branchId && !props.initialCursor
+    ? <WorkspacePicker {...props} /> : <SlotPanels {...props} />;
+}
+function SlotPanels(props: Mounted) {
   const { rule, host, slot } = props;
   const pages = usePages();
   const cursor = pages.cursor ?? props.initialCursor;
   const read = useRead(signal => host.page(slot, cursor, signal, rule.blueprintId), [host, slot, cursor, rule]);
   if (!read.data) return <ReadStatus {...read} label="Panel preview" />;
-  const found = read.data.items.filter(item => item.blueprintId === rule.blueprintId);
+  const { items, asOfStateSeq, realityId, nextCursor } = read.data;
+  const found = items.filter(item => item.blueprintId === rule.blueprintId);
   return <>
-    {found.length ? found.map(({ viewSpec }, i) =>
-      <PanelPreview key={String(pages.cursor) + i} {...props} move={pages.move} document={viewSpec} />) :
+    {found.length ? found.map(({ viewSpec, ...panel }, i) =>
+      <PanelPreview key={panel.specId ?? String(cursor) + i} {...props} move={pages.move} document={viewSpec}
+        panel={{ ...panel, asOfStateSeq: panel.asOfStateSeq ?? asOfStateSeq, realityId: panel.realityId ?? realityId }} />) :
       <p class="empty">No matching records in this view. Choose another panel or check which details this rule tracks.</p>}
-    <PageButtons {...pages} next={read.data.nextCursor} />
+    <PageButtons {...pages} next={nextCursor} />
   </>;
 }
-function DraftPanel(props: Common & { document: ViewSpecDocument; slot: HostSlot; draft: BlueprintDraft }) {
+function DraftPanel(props: Common & { document: ViewSpecV2Document; slot: ViewSpecV2HostSlot; draft: BlueprintDraft }) {
   const [cursor, select] = useState<string>();
   if (!cursor) return <PanelPreview {...props} move={select} />;
   return <section class="stack">
@@ -165,7 +230,7 @@ function DraftPanel(props: Common & { document: ViewSpecDocument; slot: HostSlot
 }
 
 export function MountedView(props: Common) {
-  const choices = props.rule.viewSpecs.map(doc => doc.hostSlot);
+  const choices = [...new Set(props.rule.viewSpecs.map(doc => doc.hostSlot))];
   const [slot, select] = useState(choices[0]);
   if (!props.rule.mounted || props.rule.granularity === "off") {
     return <p class="empty">Choose a tracking level under How this rule works to see it in play.</p>;
@@ -178,19 +243,19 @@ export function MountedView(props: Common) {
   </section>;
 }
 
-type Panels = Partial<Record<HostSlot, string>>;
+type Panels = Partial<Record<ViewSpecV2HostSlot, string>>;
 export function beginDraft(draft: BlueprintDraft) {
   const panels: Panels = {};
   for (const view of draft.viewSpecs) panels[view.hostSlot] = JSON.stringify(view, null, 2);
   return { source: draft.source, semver: draft.semver, panels,
-    description: draft.description, proposal: draft.proposal, slot: draft.viewSpecs[0]?.hostSlot ?? VIEW_SPEC_HOST_SLOTS[0] };
+    description: draft.description, proposal: draft.proposal, slot: draft.viewSpecs[0]?.hostSlot ?? hostSlots[0] };
 }
 type Editor = ReturnType<typeof beginDraft>;
 
 function checkPanels(panels: Panels, rule: Blueprint) {
-  const viewSpecs: ViewSpecDocument[] = [];
+  const viewSpecs: ViewSpecV2Document[] = [];
   const errors: string[] = [];
-  for (const slot of VIEW_SPEC_HOST_SLOTS) {
+  for (const slot of hostSlots) {
     const text = panels[slot];
     if (text === undefined) continue;
     try {
@@ -273,7 +338,7 @@ export function BlueprintWorkbench(props: Common & {
   return <section class="stack" aria-label="Blueprint Workbench">
     <div class="forge-pair">
       <label class="forge-field">Draft version<input value={semver} required onInput={e => edit({ ...editor, semver: e.currentTarget.value })} /></label>
-      <PanelPicker slot={slot} select={next => edit({ ...editor, slot: next })} choices={VIEW_SPEC_HOST_SLOTS} />
+      <PanelPicker slot={slot} select={next => edit({ ...editor, slot: next })} choices={hostSlots} />
     </div>
     {description && <p class="forge-summary">{words(description, "Review the proposed change in the draft.")}</p>}
     {editor.proposal && <div class="row" role="status">
