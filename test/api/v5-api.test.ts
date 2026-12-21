@@ -473,7 +473,7 @@ test("a fork keeps the active beat, live turn, clock and seat-visible quests and
   expect(state.live).toEqual({ turnSeq:1,phaseB1Status:"settled",phaseB2Status:"settled" });
   expect(state.quests.items).toEqual([{ title:trip.title }]);
   expect(state.folio.some((f:any)=>f.blueprintId==="sheets")).toBeTrue();
-  expect(state.now).toEqual({ label:"Tidal flats",clockEpochMs:turn.worldClockMs });
+  expect(state.now).toEqual({ label:"Dock",clockEpochMs:turn.worldClockMs });
   const hidden=await api(child+quests+"/trip","PATCH",{ discoveredBySeatIds:[] });
   await api(child+"/blueprints/sheets/config","PATCH",{ enabled:false });
   expect(await hud()).toMatchObject({ quests:{ items:[] },folio:[] });
