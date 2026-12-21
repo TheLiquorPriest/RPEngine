@@ -1,7 +1,8 @@
 // CORE §§2.1, 9.1. Read overlays at a single cut. Writes run through kernel
 // admission, receipt capture and the same projection machinery as native Undo.
 import type { TransactionSql } from "postgres";
-import { atomic, effective, lineage, pageSize, readCut, type Cut, type Database,
+import { relationsAt } from "../../kernel/entities/relations";
+import { atomic, effective, pageSize, readCut, type Cut, type Database,
   type EntityState, type Scope } from "../../kernel/cow/read";
 import { blueprintRows, captureBlueprintDeltas, type BlueprintDelta } from "../../kernel/cow/projections";
 import { HeadSeqConflictError, lockBranch, mutate, type WriteRequest } from "../../kernel/cow/write";
@@ -122,14 +123,11 @@ export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[], l
   if (entities.some(r=>!r.state)) throw new RangeError("Entity snapshot exceeds worker budget");
   const states=entities.map(r=>({...r.state,canonicalName:r.canonical_name}) as EntityState);
   if (!legacy) return {entities:states,relations:[],components:[],archetypes:[]};
-  const relations = await sql`WITH l AS (${lineage(sql,c)}), latest AS (
-    SELECT DISTINCT ON (relation_id) e.* FROM l JOIN rpe_v5.rpe_relation_rev e USING(branch_id)
-    WHERE world_id=${c.worldId} AND reality_id=${c.realityId} AND state_seq<=l.max_seq
-      AND (from_entity_id=ANY(${entityIds}::text[]) OR to_entity_id=ANY(${entityIds}::text[]))
-    ORDER BY relation_id,l.ord DESC,state_seq DESC
-    ) SELECT relation_id AS "relationId",relation_type AS type,from_entity_id AS "fromEntityId",to_entity_id AS "toEntityId",
-      attributes_jsonb AS attributes,visibility FROM latest WHERE NOT deleted ORDER BY relation_id LIMIT 201`;
-  if (relations.length>200) throw new RangeError("Select a smaller relation slice");
+  // Resolve the latest rpe_relation_rev before filtering endpoints. A replaced
+  // office must never reappear under the former holder on a child branch.
+  const relations = await relationsAt(sql,c,{rootEntityIds:entityIds,limit:200});
+  if (relations.length===200 && (await relationsAt(sql,c,{rootEntityIds:entityIds,
+    cursor:relations[199].relationId,limit:1})).length) throw new RangeError("Select a smaller relation slice");
   const components = await componentsAt(sql,c,{ entityIds });
   if (components.length===200 && (await componentsAt(sql,c,{ entityIds,limit:1,cursor:componentCursor(components[199]) })).length)
     throw new RangeError("Select a smaller component slice");

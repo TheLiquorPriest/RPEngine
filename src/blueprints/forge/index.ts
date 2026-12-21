@@ -5,13 +5,13 @@ import { atomic, type Cut, effective, readState, type Database, type Scope } fro
 import { hydrateViewSpecV2 } from "../sdk/hydrate";
 import { atReadCut } from "../sdk/store";
 import { blueprintRows } from "../../kernel/cow/projections";
-import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type HostSlot } from "../viewspec";
+import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type ViewSpecV2HostSlot } from "../viewspec";
 import { defineBlueprint, type BlueprintViewSpecTemplate } from "../sdk/schema";
 import { bindValue, lookupPath, validatePanel } from "./validate";
 export { validateBlueprintBundle } from "./validate";
 
 export interface HostSlotQuery extends Scope {
-  hostSlot: HostSlot;
+  hostSlot: ViewSpecV2HostSlot;
   readOnlyCompanion?:boolean;
   entityId?: string;
   blueprintId?: string;
@@ -66,7 +66,10 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
       FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m.bundle_jsonb->'viewSpecs') WITH ORDINALITY v(spec,i)
       WHERE m.enabled AND m.granularity<>'off' AND v.spec->>'hostSlot'=${hostSlot}
         AND v.spec->'audiences' ?| ${audiences}::text[]
-        AND NOT (v.spec ? 'queries' AND m.bundle_jsonb ? 'extendsWorkspace')
+        AND NOT EXISTS (SELECT FROM jsonb_array_elements(
+          coalesce(m.bundle_jsonb#>'{extendsWorkspace,subTabs}','[]'::jsonb) ||
+          coalesce(m.bundle_jsonb#>'{extendsWorkspace,detailSections}','[]'::jsonb)) tab
+          WHERE tab->>'specId'=v.spec->>'specId')
       ORDER BY m.blueprint_id,v.i LIMIT 201
     ), sized AS (SELECT *,sum(octet_length(to_jsonb(panels)::text)) OVER () AS bytes FROM panels)
     SELECT blueprint_id,semver,CASE WHEN bytes<=262144 THEN spec END AS spec,
@@ -82,6 +85,11 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
       const page=await hydrateViewSpecV2(sql,{...q,asOfStateSeq:c.seq,realityId:c.realityId,blueprintId:row.blueprint_id,
         specId:spec.specId,selectedId:q.entityId});
       if (!page) continue;
+      // A saved loadout can be active without a worn garment. A person can
+      // also hold property without having a single bank account.
+      if (!page.items.length && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot)
+        && !Object.values(page.related).some(p=>p.items.length)
+        && !Object.values(page.aggregations).some(v=>Array.isArray(v) ? v.length : !!v)) continue;
       spec.nodes=page.spec.nodes;
     } else {
       if ((spec.entityKindFilter && (discover ? !row.data : spec.entityKindFilter!==kind)) ||

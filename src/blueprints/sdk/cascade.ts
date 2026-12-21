@@ -2,7 +2,7 @@
 // causal receipt across the root verb and the complete event tree.
 import { compile } from "@earendil-works/pi-schema";
 import type { TransactionSql } from "postgres";
-import { cursorHost } from "./host";
+import { cursorHost, KernelCursors } from "./host";
 import { RecordSession, recordConflict } from "./records";
 import type { ViewerMembrane } from "./query";
 import { atomic, json, realityAt, type Cut, type Database } from "../../kernel/cow/read";
@@ -110,6 +110,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   const hookOrder:string[]=[];
   let current={blueprintId:"",hookOrVerb:""};
   const records=new RecordSession(tx,c,all,effects.edits,()=>budget.write(current));
+  const kernel=new KernelCursors(records,effects.snapshot.entities,clockMs,budget);
   const calls: NonNullable<Delta["blueprintCalls"]> = [];
   const rolls: {sides:number;value:number}[] = [];
   const summaries: string[] = [];
@@ -145,7 +146,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     current=target;
     try {
       if (verb) await emit({phase:"onBeforeVerb",type:name,data:inputs},depth,nested);
-      const rpc=cursorHost(m.bundle,name,records,budget,viewer,async(blueprintId,verb,child,run)=>{
+      const rpc=cursorHost(m.bundle,name,records,budget,viewer,kernel,async(blueprintId,verb,child,run)=>{
         const audience=root?.verb.audience ?? "gm_steward";
         const next=verbAt(active,{...q,blueprintId,verb,audience,args:child});
         if (blueprintId!==m.blueprintId && !next.verb.public) throw new Error("Private Blueprint verb");
@@ -212,6 +213,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   await mutate(tx,{ ...q,expectedHeadSeq:c.seq,blueprintId:root?.m.blueprintId ?? calls[0].blueprintId,blueprintSemver:root?.m.semver ?? calls[0].semver },op,
     async (inner,cut,receiptId)=>{
       const {before,after,targetEntityIds,beforeAfterDiff} = await effects.project(inner,receiptId,clockMs);
+      kernel.project(before,after,targetEntityIds);
+      if (before.relations) beforeAfterDiff.before.relations=before.relations;
+      if (after.relations) beforeAfterDiff.after.relations=after.relations;
+      for (const revision of after.revisions ?? []) targetEntityIds.push(revision.entity.entityId);
       const touched = new Set(targetEntityIds);
       result.beforeAfterDiff = {...beforeAfterDiff,entityLabels:Object.fromEntries(effects.snapshot.entities
         .filter(e=>touched.has(e.entityId)).map(e=>[e.entityId,e.canonicalName]))};
@@ -221,7 +226,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
         if (journal) after.journal = {...journal,result};
       }
       after.blueprintCalls = calls;
-      return {before,after,targetEntityIds,clockMs,wordedSummary:wordedPreview || calls[0].hookOrVerb};
+      return {before,after,targetEntityIds:[...touched],clockMs,wordedSummary:wordedPreview || calls[0].hookOrVerb};
     },journal?.receiptId);
   if (dryRun) await tx.rollback();
   return result;

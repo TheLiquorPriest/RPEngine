@@ -1,0 +1,159 @@
+// CORE §§3.3, 9.2–9.3. The electorate and rules are fixed when a question
+// opens. Powers, vacancies and outstanding decisions change with the receipt.
+export const proceedings = `
+async function charterFor(id) {
+  return (await bp.query("charters",{filters:{uniqueKey:id},limit:2})).items[0]?.data;
+}
+async function activeCharter(id) {
+  const charter=await charterFor(id);
+  if (charter?.status!=="active") throw Error("Adopt an active charter first.");
+  return charter;
+}
+async function adoptCharter(args) {
+  const group=await bp.readEntity(args.collectiveEntityId);
+  if (group?.kind!=="collective" || !group.aliveOrIntact) throw Error("Choose an active group.");
+  const old=await charterFor(args.collectiveEntityId);
+  const charterId=args.charterId ?? old?.charterId ?? key("charter");
+  if (!old) await fresh("charters",charterId);
+  else if (charterId!==old.charterId) throw Error("This group already has a charter.");
+  const charter={status:"active",voteBasis:"members",...old,...args,charterId};
+  return save("charters",charterId,charter,"Adopted "+charter.label);
+}
+async function installOffice(office) {
+  await bp.assignOffice({officeId:office.officeId,collectiveEntityId:office.collectiveEntityId,
+    holderEntityId:office.status==="filled" ? office.holderEntityId : null,officeTitle:office.title,
+    authorityGrants:office.authorityGrants,validUntilClockMs:office.validUntilClockMs});
+  await bp.put("offices",office.officeId,office);
+}
+function succession(office) {
+  return {horizonId:"succession:"+office.officeId,kind:"horizon",title:"Succession · "+office.title,
+    payload:{collectiveEntityId:office.collectiveEntityId,officeId:office.officeId,status:office.status==="vacant" ? "open" : "resolved"}};
+}
+async function assignOffice(args) {
+  const {spendingLimitMinor,currency,canVote,authorityGrants,...fields}=args;
+  const officeId=fields.officeId ?? key("office");
+  const old=(await bp.get("offices",officeId))?.data;
+  if (old && old.collectiveEntityId!==fields.collectiveEntityId) throw Error("Choose an office in this group.");
+  await activeCharter(fields.collectiveEntityId);
+  const status=fields.status ?? (fields.holderEntityId ? "filled" : "vacant");
+  if ((status==="vacant" && fields.holderEntityId) || (status==="filled" && !fields.holderEntityId))
+    throw Error("Choose a holder for a filled office and leave a vacancy empty.");
+  const holder=fields.holderEntityId && await bp.readEntity(fields.holderEntityId);
+  if (fields.holderEntityId && (holder?.kind!=="person" || !holder.aliveOrIntact)) throw Error("Choose a living officer.");
+  const powers=(authorityGrants ?? old?.authorityGrants ?? []).map(g=>typeof g==="string" ? {kind:g} : g)
+    .filter(g=>!(spendingLimitMinor!=null && g.kind==="disburse_up_to" || canVote!=null && g.kind==="vote"));
+  if (canVote) powers.push({kind:"vote"});
+  if (currency && spendingLimitMinor==null) throw Error("Set a spending limit for this currency.");
+  if (spendingLimitMinor!=null) powers.push({kind:"disburse_up_to",capMinorUnits:spendingLimitMinor,currency});
+  const office={...fields,officeId,authorityGrants:powers,status,holderLabel:holder?.canonicalName ?? labelFor(status)};
+  await installOffice(office);
+  return {output:office,wordedSummary:office.title+" · "+office.holderLabel,
+    ...(status==="vacant" || old?.status==="vacant" ? {horizonUpdates:[succession(office)]} : {})};
+}
+async function vacateOffices(id) {
+  const horizonUpdates=[];
+  for await (const old of rows("offices",{ownerEntityId:id})) {
+    const office={...old,holderEntityId:null,status:"vacant",holderLabel:"Vacant"};
+    await installOffice(office);
+    horizonUpdates.push(succession(office));
+  }
+  const vacancies=horizonUpdates.length;
+  // Retain the original electorate and any votes already cast. The inbox
+  // stops requesting a decision from someone who can no longer give one.
+  for await (const m of rows("motions",{statusKey:"open",tags:[id]})) {
+    m.unavailableActorIds=[...m.unavailableActorIds ?? [],id];
+    const result=await publish(m);
+    horizonUpdates.push(...result.horizonUpdates);
+  }
+  return {output:{vacancies},horizonUpdates,wordedSummary:"Reviewed offices and outstanding votes for succession."};
+}
+async function members(charter,selection) {
+  const group=charter.collectiveEntityId;
+  const weights=new Map();
+  let cursor;
+  do {
+    const page=await bp.queryRelations({rootEntityIds:[group],types:["member_of","holds_office_in"],cursor});
+    for (const r of page.items) {
+      if (r.toEntityId!==group || selection && !selection.includes(r.fromEntityId)) continue;
+      const a=r.attributes;
+      if (r.type==="holds_office_in" && (a.validUntilClockMs!=null && input.clockMs>=a.validUntilClockMs ||
+        !a.authorityGrants?.some(g=>g.kind==="vote" && (!g.scopeEntityIds || g.scopeEntityIds.includes(group))))) continue;
+      if (charter.voteBasis==="trustees" && r.type!=="holds_office_in") continue;
+      const weight=charter.voteBasis==="shares" ? a.shareBps : 1;
+      if (Number.isSafeInteger(weight) && weight>0) weights.set(r.fromEntityId,weight);
+    }
+    cursor=page.nextCursor;
+  } while(cursor);
+  const eligible=[];
+  for (const [actorEntityId,weight] of weights) {
+    const actor=await bp.readEntity(actorEntityId);
+    if (actor?.kind==="person" && actor.aliveOrIntact) eligible.push({actorEntityId,weight,label:actor.canonicalName});
+  }
+  if (!eligible.length || selection && selection.length!==eligible.length) throw Error("Check voting membership and office powers.");
+  return eligible;
+}
+async function publish(m) {
+  const {motionId,collectiveEntityId,title,electorate,votesFor,votesAgainst,unavailableActorIds=[]}=m;
+  const pending=m.status==="open" ? electorate.filter(p=>!votesFor.includes(p.actorEntityId)
+    && !votesAgainst.includes(p.actorEntityId) && !unavailableActorIds.includes(p.actorEntityId)) : [];
+  if (m.status==="open" && !pending.length) m.status="tabled";
+  const status=m.status;
+  const needsDecisionActorIds=pending.map(p=>p.actorEntityId);
+  const decisionLabel=pending.length ? pending.map(p=>p.label).join(", ") : "Vote closed";
+  const voteLabel=votesFor.length+" for · "+votesAgainst.length+" against";
+  const group="group:"+collectiveEntityId,motion="motion:"+motionId;
+  const graphNodes=[
+    {id:group,label:m.groupLabel,summary:"Voting body",rank:0,maxRank:1,domainBadge:{label:"Group",icon:"◆",tone:"info"}},
+    {id:motion,label:title,summary:voteLabel,rank:votesFor.length+votesAgainst.length,maxRank:electorate.length,
+      domainBadge:{label:labelFor(status),icon:status==="passed" ? "✓" : status==="open" ? "◷" : "×",
+        tone:status==="passed" ? "pos" : status==="open" ? "warn" : "neg"}},
+  ];
+  const graphEdges=[{from:group,to:motion,kind:"deliberation",label:"Considers",polarity:"neutral"}];
+  for (const voter of electorate) {
+    const actor="person:"+voter.actorEntityId;
+    const yes=votesFor.includes(voter.actorEntityId),no=votesAgainst.includes(voter.actorEntityId);
+    graphNodes.push({id:actor,label:voter.label,summary:"Eligible voter",rank:1,maxRank:1,
+      domainBadge:{label:"Voter",icon:"●",tone:"info"}});
+    graphEdges.push({from:motion,to:actor,kind:"ballot",label:yes ? "For" : no ? "Against" :
+      needsDecisionActorIds.includes(voter.actorEntityId) ? "Awaiting vote" : "Did not vote",
+      polarity:yes ? "positive" : no ? "negative" : "neutral"});
+  }
+  const output={...m,needsDecisionActorIds,decisionLabel,voteLabel,graphNodes,graphEdges};
+  await bp.put("motions",motionId,output);
+  return {output,wordedSummary:title+" · "+labelFor(status)+" · "+voteLabel,
+    horizonUpdates:[{horizonId:"motion:"+motionId,kind:"horizon",title,dueClockMs:m.dueClockMs,
+      payload:{collectiveEntityId,motionId,status,needsDecisionActorIds,summary:m.summary}}]};
+}
+async function proposeMotion(args) {
+  const {eligibleActorIds,...proposal}=args;
+  const motionId=proposal.motionId ?? key("motion");
+  await fresh("motions",motionId);
+  const charter=await activeCharter(proposal.collectiveEntityId);
+  const actor=await bp.readEntity(proposal.proposerEntityId);
+  if (actor?.kind!=="person" || !actor.aliveOrIntact) throw Error("Choose a living proposer.");
+  const electorate=await members(charter,eligibleActorIds);
+  return publish({...proposal,motionId,groupLabel:charter.label,quorumBps:charter.quorumBps,passThresholdBps:charter.passThresholdBps,
+    electorate,votesFor:[],votesAgainst:[],status:"open"});
+}
+async function castVote({motionId,actorEntityId,vote}) {
+  const m=await find("motions",motionId);
+  if (m.status!=="open" || !m.needsDecisionActorIds.includes(actorEntityId)) throw Error("No vote is due from this person.");
+  if (!(await bp.readEntity(actorEntityId))?.aliveOrIntact) throw Error("Choose a living voter.");
+  if (m.dueClockMs!=null && m.dueClockMs<input.clockMs) throw Error("The voting period has ended.");
+  (vote==="for" ? m.votesFor : m.votesAgainst).push(actorEntityId);
+  let total=0n,yes=0n,no=0n;
+  for (const voter of m.electorate) {
+    const w=BigInt(voter.weight);
+    total+=w;
+    if (m.votesFor.includes(voter.actorEntityId)) yes+=w;
+    if (m.votesAgainst.includes(voter.actorEntityId)) no+=w;
+  }
+  const cast=yes+no;
+  if (cast*10000n>=total*BigInt(m.quorumBps)) {
+    const required=BigInt(m.passThresholdBps);
+    if (yes*10000n>=cast*required) m.status="passed";
+    else if ((total-no)*10000n<total*required) m.status="rejected";
+  }
+  return publish(m);
+}
+`;

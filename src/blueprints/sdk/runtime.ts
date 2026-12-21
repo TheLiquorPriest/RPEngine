@@ -40,6 +40,8 @@ const prelude = `
   const bp = Object.freeze({
     get:cursor("get"),query:cursor("query"),count:cursor("count"),aggregate:cursor("aggregate"),
     put:cursor("put"),tombstone:cursor("tombstone"),callVerb:cursor("callVerb"),
+    readEntity:cursor("readEntity"),queryRelations:cursor("queryRelations"),
+    authorityGrants:cursor("authorityGrants"),assignOffice:cursor("assignOffice"),arrivalPose:cursor("arrivalPose"),
     component: (entityId, componentId, blueprintId = snapshot.blueprintId) =>
       components.find(c => c.entityId === entityId && c.componentId === componentId && c.blueprintId === blueprintId)?.data,
     relation: (entityId, relationId, blueprintId = snapshot.blueprintId) =>

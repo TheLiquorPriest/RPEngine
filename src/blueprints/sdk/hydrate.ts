@@ -37,6 +37,24 @@ function source(q:HydrationRequest,b:BlueprintBundle,query:NamedQuery) {
   return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters};
 }
 
+// Only data fields may come from records. In particular a board cannot add
+// an action to a read-only view, even if its payload passes the node schema.
+const structured = {
+  ParcelMap:["floors","activeFloorId","geometryMode","hexMeta","routes","gridMeta","parcels","portals","tokens","lenses","focusOverlay"],
+  CycleDial:["label","segments","filled","currentPhaseLabel","nextThresholdLabel","tone"],
+  BoardView:["columns"],
+  ProgressBar:["label","current","max","unit","thresholds","vagueText"],
+  Constellation:["nodes","edges","domainBadges","poolBar"],
+} as const;
+function dataOnly(value:unknown) {
+  if (!value || typeof value!=="object") return;
+  for (const [key,child] of Object.entries(value)) {
+    if (["actions","primaryAction","batchActions","verbForm","interactiveVerb","verb"].includes(key))
+      throw new TypeError("Declare actions in the panel");
+    dataOnly(child);
+  }
+}
+
 function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregations:Record<string,unknown>,q:HydrationRequest) {
   const nodes=structuredClone(spec.nodes);
   const resolve=(path:string,row?:Page["items"][number])=>{
@@ -53,6 +71,27 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
   };
   const page=pages[primary];
   function fill(node:ViewNode) {
+    if (Object.hasOwn(structured,node.type)) {
+      for (const key of structured[node.type as keyof typeof structured]) {
+        const path=spec.$bind?.[node.type+"."+key] ?? spec.$bind?.[key];
+        if (!path) continue;
+        const query=path.split(".")[0];
+        const rows=pages[query]?.items;
+        if (rows && !rows.length) {
+          Object.keys(node).forEach(k=>Reflect.deleteProperty(node,k));
+          Object.assign(node,{type:"EmptyNotice",title:spec.title,body:"No entries match this view."});
+          return;
+        }
+        let value=resolve(path);
+        if (node.type==="Constellation" && query===primary && (key==="nodes" || key==="edges")) {
+          const fields=page.items.flatMap(row=>resolve(path,row));
+          value=key==="edges" ? fields : [...new Map(fields.map(v=>[lookupPath(v,"id"),v])).values()];
+        }
+        if (value===undefined) throw new TypeError("Choose a matching field for this panel");
+        dataOnly(value);
+        Reflect.set(node,key,value);
+      }
+    }
     if (node.type==="Accordion") node.children.forEach(fill);
     if (node.type==="ComparisonSplit") {node.left.forEach(fill);node.right.forEach(fill);}
     if (node.type==="LedgerTable" && page) {
@@ -70,7 +109,11 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
     }
     if (node.type==="MetricRow" || node.type==="KeyValueList") for (const item of node.type==="MetricRow" ? node.items : node.entries) {
       const aggregate=spec.$agg?.[item.label],binding=spec.$bind?.[item.label];
-      if (aggregate || binding) item.value=display(aggregate ? aggregations[aggregate] ?? "—" : resolve(binding!) ?? "—");
+      if (aggregate || binding) {
+        const value=aggregate ? aggregations[aggregate] : resolve(binding!);
+        item.value=Array.isArray(value) && aggregate ? value.map(v=>[v.group,v.value ?? "—"].join(" ")).join(" · ") || "—"
+          : display(value ?? "—");
+      }
     }
   }
   nodes.forEach(fill);
@@ -117,7 +160,8 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
   return tx.savepoint(async sub=>{
     validateExtension(b);
     const x=b.extendsWorkspace!;
-    const spec=b.viewSpecs.find(s=>s.queries && access(s,q.viewerMembrane) && (!q.readOnlyCompanion || s.readOnlyMode!=="omit_panel"));
+    const spec=b.viewSpecs.find(s=>s.queries && (!x.query || Object.hasOwn(s.queries,x.query))
+      && access(s,q.viewerMembrane) && (!q.readOnlyCompanion || s.readOnlyMode!=="omit_panel"));
     const queries=Object.entries(spec?.queries ?? {});
     if (!queries.length && x.tableId) queries.push(["rows",{tableId:x.tableId}]);
     const name=x.query ?? spec?.workspace?.query ?? queries[0]?.[0];
