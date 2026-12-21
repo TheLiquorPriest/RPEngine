@@ -71,7 +71,7 @@ export function ViewSpecRenderer(props: {
     if (document && typeof document==="object" && "spec" in document) return document as WorkspacePage;
     const {document:spec,host,scope,compact,...page}=props;
     return {...page,spec:spec as ViewSpecV2Document};
-  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.items,props.realityId]);
+  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.specId,props.entityId,props.items,props.realityId]);
   const view=useWorkspace(input,host,scope);
   const result=useMemo(()=>validateViewSpec(view.document,scope),[view.document,scope]);
   if (result.ok && !result.value.nodes.length || input.spec===null) return null;
@@ -86,7 +86,7 @@ export function ViewSpecRenderer(props: {
         {render(result.value.nodes)}
       </div>
       {view.tab}{view.dialog}
-      {view.entity && <EntityQuickInspector key={view.entity} host={view.host} entityId={view.entity} close={()=>view.inspect("")}/>}
+      {view.entity && <EntityQuickInspector key={JSON.stringify([view.entity,host.worldId,host.branchId,host.seatId,host.veil,view.host.asOfStateSeq,view.host.realityId])} host={view.host} entityId={view.entity} close={()=>view.inspect("")}/>}
     </> : <Callout node={{type:"Callout",tone:"warn",title:"This view needs attention in Blueprint Forge",body:result.errors.join(" ")}}/>}
   </View.Provider>;
 }

@@ -5,17 +5,20 @@
 .hud, .hud-widget { width: 100%; font-size: var(--text-sm); }
 .hud { max-width: 440px; min-height: 100dvh; margin: auto; padding-bottom: var(--safe-bottom); }
 .hud-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.hud header { height: 44px; padding: 0 var(--space-3); }
+.hud header { height: 44px; padding: 0 var(--space-2); gap: var(--space-1); }
 .hud header strong, .hud-widget button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud header strong { margin-right: auto; }
-.hud-road { flex: 0 0 8px; height: 8px; border-radius: 50%; border: 1px solid var(--fg-muted); }
-.hud-road.direct { background: var(--tone-info); border: 0; }
-.hud-road.offline { background: var(--tone-warn); border: 0; }
+.hud-road { flex: none; white-space: nowrap; font-size: var(--text-xs); color: var(--tone-warn); }
+.hud-road.direct { color: var(--tone-info); }
+.hud-road.relay { color: var(--fg-muted); }
+.hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
 .hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
-  margin: var(--space-3); border-radius: var(--radius-md); background: var(--bg-surface); padding: var(--space-1); }
-.hud > nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+  margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
+.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
+  z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
 .hud h1 { font-size: var(--text-xl); }
 .hud h2 { font-size: var(--text-lg); }
@@ -48,7 +51,8 @@
 .hud :is(button, input, select, summary, a) { min-height: 44px; min-width: 44px; }
 .hud .hud-link { background: var(--accent); color: var(--fg-on-accent); padding-inline: 10px;
   border-radius: var(--radius-sm); text-decoration: none; }
-.hud-manage { display: inline-flex; align-items: center; color: var(--accent); text-underline-offset: 3px; }
+.hud header .hud-link { font-size: var(--text-xs); padding-inline: 8px; }
+.hud .ledger-filters, .hud .ledger select[aria-label="Sort entries"] { display: none; }
 .hud progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .hud .hud-body .stack { min-width:0; }
 .hud .hud-scene { gap: var(--space-2); }

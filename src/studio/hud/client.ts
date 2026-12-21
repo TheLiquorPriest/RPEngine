@@ -75,11 +75,11 @@ export function spindleClient(ctx: SpindleContext) {
 
 export interface FeedState {
   snapshot?: Snapshot;
-  status: "connecting" | "direct" | "offline" | "pair" | "skew";
+  status: "connecting" | "direct" | "relay" | "offline" | "pair" | "skew";
   rejected?: boolean;
 }
 export function hudFeed(client: Companion, initial?: Snapshot) {
-  let state: FeedState = initial ? { snapshot: initial, status: "direct" } : { status: "connecting" };
+  let state: FeedState = initial ? { snapshot: initial, status: initial.transport ?? "direct" } : { status: "connecting" };
   let next: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   let reading: Promise<void> | undefined;
@@ -97,10 +97,11 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
     if (reading) return input ? reading.then(() => refresh(input)) : reading;
     clearTimeout(next);
     if (input) publish({ status: "connecting" });
+    else if (state.status==="offline") publish({...state,status:"connecting"});
     startGrace();
     reading = client.read(input).then(snapshot => {
       clearTimeout(grace);
-      publish({ status: "direct", snapshot });
+      publish({ status: snapshot.transport ?? "direct", snapshot });
     }, error => {
       if (error?.message === "skew") {
         clearTimeout(grace);
@@ -117,7 +118,7 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
         return;
       }
       if (listeners.size && !document.hidden && state.status !== "pair")
-        next = setTimeout(wake, state.status === "direct" ? 5000 : 10000);
+        next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 10000);
     });
     return reading;
   }

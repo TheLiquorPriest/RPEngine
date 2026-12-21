@@ -35,7 +35,7 @@ function Folio({ snapshot }: { snapshot: Snapshot }) {
   function restricted(): never { throw Error("Open Studio to make changes."); }
   const host: ViewHost = {
     asOfStateSeq:snapshot.headSeq,openEntity:open,openReceipt:open,page:open,moveToken:restricted,
-    illustration: () => <StudioLink snapshot={snapshot} />,preview:restricted,commit:restricted,
+    illustration: () => <button onClick={open}>View illustration ↗</button>,preview:restricted,commit:restricted,
   };
   return <section class="stack">
     <h2>Story Folio</h2>
@@ -43,7 +43,6 @@ function Folio({ snapshot }: { snapshot: Snapshot }) {
       <ViewSpecRenderer key={i} document={viewSpec} host={host} scope={scope} compact />) :
       <p class="hud-hint">{snapshot.pov===null ? "No character bound. Choose a character in Studio." :
         "Your character’s cards will appear here as you play."}</p>}
-    <a class="hud-manage" target="_blank" rel="noopener noreferrer" href={link}>Manage in Full Studio ↗</a>
   </section>;
 }
 
@@ -204,18 +203,19 @@ export function HudApp({ feed, visible }: HudProps) {
   const cast = snapshot?.cast;
   const title = heading(cast?.worldTitle) || heading(snapshot?.now.label) || "Story Companion";
   const branch = heading(cast?.branchLabel) || "Story";
+  const road=status==="direct" ? "● Direct" : status==="relay" ? "◐ Relay" :
+    status==="connecting" ? "▲ Reconnecting" : "✕ Offline";
   return <main class="hud" data-voice={cast?.voice ?? "parchment"} data-mode={useMode()}>
     <header class="hud-line">
       <strong title={title + " · " + branch}>{title}{snapshot && " · " + branch}</strong>
-      <span role="img" aria-label={status === "direct" ? "Connected" : status === "offline" ? "Offline" : "Connecting"}
-        class={"hud-road " + status} />
+      <span role="status" aria-label={road.slice(2)} title={road.slice(2)} class={"hud-road " + status}>{road}</span>
       {snapshot && <StudioLink snapshot={snapshot} />}
     </header>
-    {status === "offline" && <div class="hud-line hud-hint" role="status">Reconnecting…
-      <button onClick={() => void feed.refresh()}>Refresh</button></div>}
     {snapshot ? <>
       <nav aria-label="Story Companion">{["Now", "Live", "Assistant"].map(name =>
         <button aria-pressed={name === tab} onClick={() => select(name)}>{name}</button>)}</nav>
+      {status === "offline" && <div class="hud-line hud-hint" role="status">Showing the last known scene.
+        <button onClick={() => void feed.refresh()}>Retry</button></div>}
       <div hidden={tab !== "Now"}><Now snapshot={snapshot} feed={feed} /></div>
       <div hidden={tab !== "Live"}><Live snapshot={snapshot} /></div>
       <div hidden={tab !== "Assistant"}><Assistant key={snapshot.studioUrl.split("?")[0]} feed={feed} snapshot={snapshot} /></div>

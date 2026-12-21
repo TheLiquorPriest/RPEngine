@@ -3,11 +3,12 @@
 import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { atomic, type Cut, effective, json, readState, type Database, type Scope } from "../../kernel/cow/read";
-import { hydrateViewSpecAt } from "../sdk/hydrate";
+import { hydrateViewSpecAt, slotPanels, type Panel } from "../sdk/hydrate";
+import { pinnedScope } from "../sdk/query";
 import { atReadCut } from "../sdk/store";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type ViewSpecV2HostSlot } from "../viewspec";
-import { defineBlueprint, type BlueprintBundle, type BlueprintTableSpec, type BlueprintViewSpecTemplate } from "../sdk/schema";
+import { defineBlueprint } from "../sdk/schema";
 import { bindValue, lookupPath, validatePanel } from "./validate";
 export { validateBlueprintBundle } from "./validate";
 
@@ -15,6 +16,8 @@ export interface HostSlotQuery extends Scope {
   hostSlot: ViewSpecV2HostSlot;
   readOnlyCompanion?:boolean;
   entityId?: string;
+  queryId?: string;
+  recordCursor?: string;
   blueprintId?: string;
   viewerMembrane: {
     audiences: readonly BlueprintAudience[];
@@ -32,81 +35,9 @@ export async function bindHostSlotViewSpecs(sql: Database, q: HostSlotQuery) {
     (entityId && viewer.visibleEntityIds && !viewer.visibleEntityIds.includes(entityId)) ||
     (entityId && audiences.every(a=>a==="pov_actor") && viewer.povEntityId!==entityId &&
       !viewer.visibleEntityIds?.includes(entityId))) return [];
-  return atReadCut(sql,q,(tx,c)=>bindPanel(tx,c,q,audiences));
+  if (q.recordCursor && (!q.queryId || !q.blueprintId)) throw new TypeError("Select a panel for this page");
+  return atReadCut(sql,pinnedScope({...q,cursor:q.recordCursor}),(tx,c)=>bindPanel(tx,c,q,audiences));
 }
-
-// CORE §9.2. Resolve the active mounts once, including contributors outside
-// an optional parent filter. Only matching extensions need their complete
-// declaration for validateExtension. Parent panels need no handlers or schemas.
-async function slotPanels(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:BlueprintAudience[]) {
-  const rows=await sql`WITH mounts AS MATERIALIZED (
-      SELECT m.blueprint_id,m.semver,m.bundle_jsonb,b.*
-      FROM (${blueprintRows(sql,c,"mount")}) m
-      CROSS JOIN LATERAL jsonb_to_record(m.bundle_jsonb) b("viewSpecs" jsonb,verbs jsonb,tables jsonb,
-        components jsonb,"extendsWorkspace" jsonb)
-      WHERE m.enabled AND m.granularity<>'off' ORDER BY m.blueprint_id LIMIT 201
-    ), panels AS MATERIALIZED (
-      SELECT m.blueprint_id,v.spec,v.i
-      FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m."viewSpecs") WITH ORDINALITY v(spec,i)
-      WHERE v.spec->>'hostSlot'=${q.hostSlot} AND v.spec->'audiences' ?| ${audiences}::text[]
-        ${q.blueprintId ? sql`AND m.blueprint_id=${q.blueprintId}` : sql``}
-        AND NOT EXISTS (SELECT FROM jsonb_array_elements(
-          coalesce(m."extendsWorkspace"->'subTabs','[]'::jsonb) ||
-          coalesce(m."extendsWorkspace"->'detailSections','[]'::jsonb)) tab
-          WHERE tab->>'specId'=v.spec->>'specId')
-      ORDER BY m.blueprint_id,v.i LIMIT 201
-    ), grouped AS (
-      SELECT blueprint_id,jsonb_agg(spec ORDER BY i) AS specs,bool_or(spec ? 'queries') AS named,
-        bool_or(NOT spec ? 'queries') AS components
-      FROM panels GROUP BY blueprint_id
-    ), inputs AS (
-      SELECT m.blueprint_id,CASE WHEN g.specs IS NOT NULL THEN jsonb_build_object(
-          'semver',m.semver,'specs',g.specs,
-          'verbs',(SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.verbs) verb),
-          'tables',CASE WHEN g.named THEN (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-            'tableId',t->'tableId','audiences',t->'audiences'))) FROM jsonb_array_elements(m.tables) t) END,
-          'components',CASE WHEN g.components THEN (SELECT jsonb_agg(field->'componentId') FROM jsonb_array_elements(m.components) field
-            WHERE NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[]) END
-        ) END AS slot,
-        CASE WHEN m."extendsWorkspace"->>'target' IN (
-          SELECT blueprint_id||':'||coalesce(spec#>>'{workspace,id}',spec->>'specId') FROM panels WHERE spec ? 'queries')
-          THEN m.bundle_jsonb END AS contributor
-      FROM mounts m LEFT JOIN grouped g USING(blueprint_id)
-    ), sized AS (
-      SELECT *,sum(octet_length(slot::text)) OVER () AS bytes,
-        sum(octet_length(contributor::text)) OVER () AS extension_bytes FROM inputs
-    )
-    SELECT blueprint_id,bytes,extension_bytes,CASE WHEN bytes<=262144 THEN slot END AS slot,
-      CASE WHEN extension_bytes<=4194304 THEN contributor END AS contributor
-    FROM sized ORDER BY blueprint_id LIMIT 201`;
-  const panels:Panel[]=[];
-  const extensions=new Map<string,BlueprintBundle[]>();
-  const bytes=Number(rows[0]?.bytes ?? 0);
-  if (rows.length>200 || bytes>262144 || Number(rows[0]?.extension_bytes)>4194304)
-    throw new RangeError("Select a smaller panel");
-  for (const row of rows) {
-    if (row.contributor) {
-      const b:BlueprintBundle=row.contributor,target=b.extendsWorkspace!.target;
-      const group=extensions.get(target) ?? [];
-      group.push(b);
-      extensions.set(target,group);
-    }
-    if (!row.slot) continue;
-    const {semver,specs,tables,components}=row.slot;
-    const verbs:Record<string,BlueprintAudience>=row.slot.verbs ?? {};
-    for (const name of Object.keys(verbs)) verbs["bp."+row.blueprint_id+"."+name]=verbs[name];
-    for (const spec of specs) panels.push({blueprint_id:row.blueprint_id,semver,spec,verbs,tables,components});
-  }
-  if (panels.length>200) throw new RangeError("Select a smaller panel");
-  return {panels,extensions,bytes};
-}
-
-type Panel={
-  blueprint_id:string;semver:string;spec:BlueprintViewSpecTemplate;verbs:Record<string,BlueprintAudience>;
-  tables:Pick<BlueprintTableSpec,"tableId"|"audiences">[]|null;
-  components:string[]|null;
-  data?:Record<string,unknown>;
-};
 
 async function componentData(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:BlueprintAudience[],
   panels:Panel[],discover:boolean,bytes:number) {
@@ -152,12 +83,15 @@ async function bindPanel(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:Blue
   async function bindOne(row:Panel) {
     const {spec,verbs}=row;
     let nodes=spec.nodes;
+    let additions:Pick<NonNullable<Awaited<ReturnType<typeof hydrateViewSpecAt>>>,"extensions"|"extensionFaults">|undefined;
+    const queryId=spec.workspace?.query ?? Object.keys(spec.queries ?? {})[0];
+    if (q.queryId && q.queryId!==spec.specId && q.queryId!==queryId) return;
     if (spec.queries) {
       if (spec.entityKindFilter && spec.entityKindFilter!==kind) return;
       const target=row.blueprint_id+":"+(spec.workspace?.id ?? spec.specId);
       const page=await hydrateViewSpecAt(sql,c,{id:row.blueprint_id,spec,verbs,
         tables:row.tables ?? undefined,contributors:extensions.get(target) ?? []},
-        {...q,blueprintId:row.blueprint_id,specId:spec.specId,selectedId:entityId});
+        {...q,blueprintId:row.blueprint_id,specId:spec.specId,selectedId:entityId,cursor:q.recordCursor});
       if (!page) return;
       // A saved loadout can be active without a worn garment. A person can
       // also hold property without having a single bank account.
@@ -165,6 +99,7 @@ async function bindPanel(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:Blue
         && !Object.values(page.related).some(p=>p.items.length)
         && !Object.values(page.aggregations).some(v=>Array.isArray(v) ? v.length : !!v)) return;
       nodes=page.spec.nodes;
+      additions={extensions:page.extensions,extensionFaults:page.extensionFaults};
     } else {
       if ((spec.entityKindFilter && (discover ? !row.data : spec.entityKindFilter!==kind)) ||
           (!row.data && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot))) return;
@@ -176,7 +111,7 @@ async function bindPanel(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:Blue
       }
       validatePanel(spec,verbs,spec.audiences.filter(a=>audiences.includes(a)));
     }
-    return {blueprintId:row.blueprint_id,semver:row.semver,specId:spec.specId,hostSlot,title:spec.title,nodes};
+    return {blueprintId:row.blueprint_id,semver:row.semver,specId:spec.specId,hostSlot,title:spec.title,nodes,...additions};
   }
   // Pipeline independent reads on this connection within the 4 MiB batch
   // budget. Extension savepoints must never overlap another panel's reads.
@@ -187,7 +122,7 @@ async function bindPanel(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:Blue
     for (const result of results) {
       if (result.status==="rejected") throw result.reason;
       if (!result.value) continue;
-      bytes+=Buffer.byteLength(JSON.stringify(result.value.nodes));
+      bytes+=Buffer.byteLength(JSON.stringify(result.value));
       if (bytes>262144) throw new RangeError("Select a smaller panel");
       bound.push(result.value);
     }

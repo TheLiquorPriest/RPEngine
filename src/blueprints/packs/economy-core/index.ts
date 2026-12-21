@@ -47,7 +47,7 @@ const flowFields = {
   shares: opt(arr(share)), splits: opt(arr(split)), lateFeeMinorUnits: opt(natural), daysLate: opt(natural),
   shortfallPolicy: opt(oneOf(["arrears","partial","block","forgive","overdraft"])),
 };
-const flow = obj({ ...flowFields, flowId: text, lastPeriodKey: opt(text), paidMinor: natural, arrearsMinor: natural,
+const flow = obj({ ...flowFields, minorUnits:opt(scale), paidAhead:opt(bool()), flowId: text, lastPeriodKey: opt(text), paidMinor: natural, arrearsMinor: natural,
   statusLabel: text, lastAccruedClockMs:opt(integer) });
 const holdingFields = {
   holderEntityId: text, assetEntityId: link, assetLabel: text, ...interest,
@@ -57,7 +57,7 @@ const holdingFields = {
   totalShares: opt(positive), percentBps: opt(bps), votingWeightBps: opt(bps),
   shareBps: opt(bps), valuationMinor: natural, currency, status: opt(oneOf(["active","estate_review","disposed"])),
 };
-const holding = obj({ ...holdingFields, holdingId: text, statusLabel: text, worthMinor: integer, positionTags: names,tags:opt(names) });
+const holding = obj({ ...holdingFields, minorUnits:opt(scale), holdingId: text, statusLabel: text, worthMinor: integer, positionTags: names,tags:opt(names) });
 const payment = { amountMinor: positive, currency: opt(currency), memo: opt(text), tags: opt(names), postingId: opt(text) };
 const transferFields = {
   ...payment, sourceAccountId: text, destAccountId: text, fxRate: opt(num({exclusiveMinimum:0})),
@@ -138,6 +138,8 @@ export const economyCoreBlueprint = defineBlueprint({
       obj({postingId:text,amountMinor:natural,memo:text,...signatures}),result),
     verb("reconcile_account_group","Reconcile accounts","Match each counted balance with an entry against its currency reserve.",
       obj({accounts:arr(obj({accountId:text,balanceMinor:integer}),{minItems:1}),memo:text,...signatures}),groupResult),
+    verb("payFlow","Pay / Mark Settled","Pay this invoice or the next scheduled installment.",
+      obj({flowId:text,...signatures}),flow),
     verb("run_payday_cycle","Run scheduled payments","Pay outstanding obligations once for a given period.",
       obj({payerEntityId:text,scheduleId:opt(text),periodKey:text,...signatures}),
       obj({settled:natural,shortfalls:natural,periodKey:text,centDrift:integer,driftByCurrency:map(integer)})),

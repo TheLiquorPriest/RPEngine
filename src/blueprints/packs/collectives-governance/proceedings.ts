@@ -105,7 +105,7 @@ async function publish(m) {
   const voteLabel=votesFor.length+" for · "+votesAgainst.length+" against";
   const group="group:"+collectiveEntityId,motion="motion:"+motionId;
   const graphNodes=[
-    {id:group,label:m.groupLabel,summary:"Voting body",rank:0,maxRank:1,domainBadge:{label:"Group",icon:"◆",tone:"info"}},
+    {id:group,entityId:collectiveEntityId,label:m.groupLabel,summary:"Voting body",rank:0,maxRank:1,domainBadge:{label:"Group",icon:"◆",tone:"info"}},
     {id:motion,label:title,summary:voteLabel,rank:votesFor.length+votesAgainst.length,maxRank:electorate.length,
       domainBadge:{label:labelFor(status),icon:status==="passed" ? "✓" : status==="open" ? "◷" : "×",
         tone:status==="passed" ? "pos" : status==="open" ? "warn" : "neg"}},
@@ -114,7 +114,7 @@ async function publish(m) {
   for (const voter of electorate) {
     const actor="person:"+voter.actorEntityId;
     const yes=votesFor.includes(voter.actorEntityId),no=votesAgainst.includes(voter.actorEntityId);
-    graphNodes.push({id:actor,label:voter.label,summary:"Eligible voter",rank:1,maxRank:1,
+    graphNodes.push({id:actor,entityId:voter.actorEntityId,label:voter.label,summary:"Eligible voter",rank:1,maxRank:1,
       domainBadge:{label:"Voter",icon:"●",tone:"info"}});
     graphEdges.push({from:motion,to:actor,kind:"ballot",label:yes ? "For" : no ? "Against" :
       needsDecisionActorIds.includes(voter.actorEntityId) ? "Awaiting vote" : "Did not vote",

@@ -58,13 +58,20 @@ function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string
   const filters = workspace ? undefined : { ownerEntityId: "$selectedId" };
   return { hostSlot, specId, title: pov ? "My sheet" : "Character sheets", ...companion,
     audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : castAudiences,
-    workspace: { archetype: "dossier", query: "sheets", detailQuery: "selected" },
+    workspace: { archetype: "dossier", query: "sheets", ...(workspace && {detailQuery:"selected"}) },
     queries: { sheets: { tableId: "character_sheets", sortBy: "sortText", filters, limit: 12 },
-      selected: { tableId: "character_sheets", filters: { ownerEntityId: "$selectedId" } } },
-    $bind: { ...dialBindings("sheets.currentClock"), Attributes: "sheets.fieldSummary", Training: "sheets.traitSummary", Effects: "sheets.badgeLabel",
+      clocks: { tableId:"sheet_clocks",sortBy:"sortText",limit:50,filters:{parentRecordId:"$pageIds"} },
+      ...(workspace && {selected: { tableId: "character_sheets", filters: { ownerEntityId: "$selectedId" } }}) },
+    $bind: { ...dialBindings("clocks"),
+      "FolioCard.cards.id":"sheets.recordId","FolioCard.cards.title":"sheets.label",
+      "FolioCard.cards.subtitle":"sheets.templateTitle","FolioCard.cards.body":"sheets.fieldSummary",
+      "FolioCard.cards.provenance":"sheets.provenance","FolioCard.cards.flavorCue":"sheets.traitSummary",
+      Attributes: "sheets.fieldSummary", Training: "sheets.traitSummary", Effects: "sheets.badgeLabel",
       Calculations: "sheets.provenance", Progress: "sheets.clockSummary", Clocks: "sheets.clockCount", Traits: "sheets.traitCount",
-      "Selected sheet": "selected.templateTitle", "Selected details": "selected.fieldSummary" },
-    nodes: [metrics("Traits","Clocks"), clockDial, details("Attributes","Training","Effects","Calculations","Progress"),
+      ...(workspace && {"Selected sheet":"selected.templateTitle","Selected details":"selected.fieldSummary"}) },
+    nodes: [{type:"FolioCard",layout:"grid",cards:[],emptyNotice:{type:"EmptyNotice",
+      title:"No sheet to display",body:"Create a character sheet to see abilities and traits."}},
+      metrics("Traits","Clocks"), clockDial, details("Attributes","Training","Effects","Calculations","Progress"),
       ledger({ label: "Character", templateTitle: "Sheet", badgeLabel: "Effects", clockSummary: "Clocks" },
         "No character sheets", "Create a sheet to follow traits, abilities and progress."),
       ...(workspace ? [details("Selected sheet","Selected details"), ...sheetForms] : pov ? [clockForm] : [])] };
@@ -75,7 +82,7 @@ function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: strin
   return { hostSlot, specId, title: "Personal clocks", ...companion, audiences: workspace ? workspaceAudiences :
     hostSlot === "play.pov.folio" ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "clocks" },
-    // A page advances the dial as well as its row. The cursor walks every clock.
+    // One clock per record, with the same cursor on dials and rows.
     queries: { clocks: { tableId: "sheet_clocks", sortBy: "sortText", limit: 20, filters },
       total: { tableId: "sheet_clocks", aggregate: "count", filters } },
     $bind: dialBindings("clocks"), $agg: { Clocks: "total" },

@@ -1,5 +1,6 @@
 // UX §§4.1–4.4 and 6.2. Belongings owns both editors. The folio and
 // dossier show the selected person's layers and active everyday items.
+import { castAudiences as workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const owner = pick("ownerEntityId","Wearer","person");
@@ -34,13 +35,13 @@ export const outfitViews: Panel[] = [
     ],{condition:"pristine",concealment:"visible"}),
     form("wearOrRemoveGarment","Change clothing",[garment,choice("action","Change",["wear","remove"])]),
     form("updateItemCondition","Update condition",[garment,condition]),
-  ],{workspace:{id:"layers",archetype:"dossier",query:"garments"},queries:{garments:entries}}),
+  ],{audiences:workspaceAudiences,workspace:{id:"layers",archetype:"dossier",query:"garments"},queries:{garments:entries}}),
   panel("loadouts","EDC Loadouts","edc_loadouts",[
     daily,form("saveEdcLoadout","Save a loadout",[
       pick("loadoutId","Existing set","outfits-edc:edc_loadouts",false),owner,words("title","Set name"),
       pick("itemEntityIds","Clothing and equipment","item container",true,true),
       numberField("maxCarryGrams","Carry limit in grams"),words("notes","Notes",false),{kind:"toggle",key:"isActive",label:"Wear now"},
     ]),form("switchActiveLoadout","Swap outfit",[pick("loadoutId","Set to wear","outfits-edc:edc_loadouts")]),
-  ]),
+  ],{audiences:workspaceAudiences}),
   wardrobe("play.pov.folio","worn"),wardrobe("cast.dossier.tab","wardrobe"),
 ];

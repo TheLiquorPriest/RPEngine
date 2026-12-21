@@ -19,7 +19,7 @@ export function isPlainViewText(text: string) {
 
 export interface MountScope {
   hostSlot?: ViewSpecV2HostSlot;
-  readOnly?:boolean;
+  readOnly?:boolean|string;
   readOnlyCompanion?:boolean;
   // Taken from the host's active veil / viewer membrane, never from Blueprint data.
   audiences?: readonly BlueprintAudience[];
@@ -100,17 +100,14 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
 export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
   if (view.readOnlyMode==="omit_panel") return null;
   const copy=structuredClone(view);
-  let changed=false;
   function strip(value:unknown) {
     if (!value || typeof value!=="object") return;
     for (const [key,child] of Object.entries(value)) {
       if (["args","defaults","cells","metrics"].includes(key) && !Array.isArray(child)) continue;
-      if (["actions","batchActions","primaryAction","verbForm","interactiveVerb"].includes(key)) {
+      if (["actions","batchActions","rowAction","primaryAction","verbForm","interactiveVerb"].includes(key)) {
         Reflect.deleteProperty(value,key);
-        changed=true;
       } else if (Array.isArray(child)) {
         const kept=child.filter(v=>v?.type!=="ActionButton" && v?.type!=="VerbForm");
-        changed ||= kept.length!==child.length;
         Reflect.set(value,key,kept);
         kept.forEach(strip);
       } else strip(child);
@@ -118,9 +115,16 @@ export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
   }
   strip(copy.nodes);
   copy.nodes=copy.nodes.filter(n=>n.type!=="ActionButton" && n.type!=="VerbForm");
-  if (changed || !copy.nodes.length || copy.nodes.length!==view.nodes.length || copy.readOnlyCopy)
-    copy.nodes.push({type:"Callout",title:"Read only",tone:"info",body:copy.readOnlyCopy ?? "Manage these details in Full Studio."});
-  return copy;
+  const fallback=copy.readOnlyCopy?.trim();
+  const generic=!fallback || fallback==="Manage in Full Studio ↗" || fallback==="Manage these details in Full Studio.";
+  if (generic) {
+    delete copy.readOnlyCopy;
+    copy.nodes=copy.nodes.filter(n=>n.type!=="Callout" || n.title!=="Read only" ||
+      !["Manage in Full Studio ↗","Manage these details in Full Studio."].includes(n.body));
+  } else if (!copy.nodes.some(n=>n.type==="Callout" && n.title==="Read only" && n.body===fallback)) {
+    copy.nodes.push({type:"Callout",title:"Read only",tone:"info",body:fallback});
+  }
+  return copy.nodes.length ? copy : null;
 }
 
 export function validateViewSpec(input:unknown,scope:MountScope & {hostSlot:HostSlot}):ValidationResult<ViewSpecDocument>;
@@ -139,7 +143,7 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
       return { ok: false, errors: [...errors] };
     }
     const { hostSlot } = parsed.value;
-    const view=scope.readOnly || scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
+    const view=scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
     if (!view) return scope.hostSlot && scope.hostSlot!==hostSlot ? {ok:false,errors:["Choose the correct panel."]} :
       {ok:true,value:{...parsed.value,nodes:[]},errors:[]};
     if ((view.workspace || view.queries) && !view.readOnlyMode) errors.add("Choose how this panel appears on a read-only screen.");

@@ -22,7 +22,8 @@ export interface ViewHost<Values extends FormArgs=Args> {
   realityId?:string;
   veil?:"down"|"open";
   seatId?:string;
-  get?<T>(branchPath:string,signal:AbortSignal):Promise<T>;
+  entityId?:string;
+  get?<T>(branchPath:string,signal:AbortSignal,headers?:Record<string,string>):Promise<T>;
   refresh?():void | Promise<void>;
   forBlueprint?(blueprintId:string):ViewHost<Values>;
   moveCard?(id:string,columnId:string):Promise<Receipt>;
@@ -40,7 +41,7 @@ export interface ViewHost<Values extends FormArgs=Args> {
 }
 export interface ViewContext {
   host: ViewHost<FormArgs>;
-  readOnly?:boolean;
+  readOnly?:boolean|string;
   composition?:import("./workspace").Composition;
   mobile: boolean;
   desktop: boolean;
@@ -102,13 +103,14 @@ export function Dialog({ title, close, children, drawer = false, busy = false,fu
 }
 
 function useChange() {
-  const { host } = useView();
+  const { host, readOnly } = useView();
+  const reason=typeof readOnly==="string" ? readOnly : readOnly ? "This view is read only. Return to the live scene to make changes." : undefined;
   const [receipt, setReceipt] = useState<Receipt>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const running = useRef(false);
   async function run(action?: Action, args: FormArgs = {}) {
-    if (running.current) return;
+    if (running.current || readOnly) return;
     running.current = true;
     setBusy(true);
     setError("");
@@ -133,7 +135,7 @@ function useChange() {
   }
   const result = <>
     {receipt && <div class="receipt row" role="status"><div><strong>Change Receipt</strong><p>{receipt.summary}</p></div>
-      <button type="button" onClick={() => run()} disabled={busy}>{receipt.undoLabel ?? "Undo"}</button>
+      <button type="button" onClick={() => run()} disabled={!!readOnly || busy} title={reason}>{receipt.undoLabel ?? "Undo"}</button>
     </div>}
     {error && <p role="alert">{error}</p>}
   </>;
@@ -141,12 +143,13 @@ function useChange() {
     setReceipt(undefined);
     setError("");
   }
-  return { run, busy, result, receipt, begin };
+  return { run, busy, result, receipt, begin, reason };
 }
 
 export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
   const [open, setOpen] = useState(false);
-  const { busy, result, run } = useChange();
+  const { busy, result, run, reason } = useChange();
+  useEffect(()=>{if (reason) setOpen(false);},[reason]);
   const confirm = node.confirm ?? (node.variant === "danger" ? { title: node.label + "?", body: "Confirm this change before continuing." } : undefined);
   const invoke = async () => {
     await run(node, node.args);
@@ -154,9 +157,9 @@ export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
   };
   const caption = busy ? <><span class="spinner" /> Saving…</> : node.label;
   return <div class="action">
-    <button class={node.variant} type="button" aria-busy={busy} disabled={busy}
+    <button class={node.variant} type="button" aria-busy={busy} disabled={busy || !!reason} title={reason}
       onClick={() => confirm ? setOpen(true) : invoke()}>{caption}</button>
-    {open && confirm && <Dialog busy={busy} title={confirm.title} close={() => setOpen(false)}>
+    {open && !reason && confirm && <Dialog busy={busy} title={confirm.title} close={() => setOpen(false)}>
       <p>{confirm.body}</p>
       <div class="row">
         <button disabled={busy} onClick={() => setOpen(false)}>Cancel</button>
@@ -356,6 +359,7 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
   const valid = ready(node.fields, args);
   const current = trial?.inputs === args ? trial : undefined;
   useEffect(() => {
+    if (change.reason) { setOpen(false); setTrial(undefined); return; }
     if (!open || !dry || !valid || change.receipt) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -365,16 +369,16 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
       if (!signal.aborted) setTrial({ inputs: args });
     });
     return () => controller.abort();
-  }, [open, host, args, node, dry, valid, change.receipt]);
-  const disabled = change.busy || !valid || (dry && !current?.summary);
+  }, [open, host, args, node, dry, valid, change.receipt, change.reason]);
+  const disabled = !!change.reason || change.busy || !valid || (dry && !current?.summary);
   return <div class="action">
-    <button class="primary" onClick={() => {
+    <button class="primary" disabled={!!change.reason || change.busy} title={change.reason} onClick={() => {
       change.begin();
       setArgs(node.defaults ?? {});
       setTrial(undefined);
       setOpen(true);
     }}>{node.triggerLabel}</button>
-    {open && <Dialog drawer title={node.title} busy={change.busy} close={() => setOpen(false)}>
+    {open && !change.reason && <Dialog drawer title={node.title} busy={change.busy} close={() => setOpen(false)}>
       {change.receipt ? <div class="fields">{change.result}<button onClick={() => setOpen(false)}>Done</button></div> :
         <form onSubmit={e => {
           e.preventDefault();

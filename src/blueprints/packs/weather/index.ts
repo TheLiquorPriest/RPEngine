@@ -4,7 +4,7 @@ import { arr, int, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-s
 import { portalPermeabilitySchema, type PortalPermeability } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
 import { ParcelMapSchema, type NodeOf } from "../../viewspec";
-import { companion, details, fieldsFor, kernelReads, metrics, ownerRef, pageSource, parentRef, place, placeRef,
+import { companion, details, fieldsFor, kernelReads, storyTime, metrics, ownerRef, pageSource, parentRef, place, placeRef,
   rules, timeline, verb } from "../sheets/authoring";
 
 type Visual = PortalPermeability["visual"]["state"];
@@ -146,7 +146,7 @@ export const weatherBlueprint: BlueprintBundle = defineBlueprint({
       queries: { sky: { tableId: "sensory_conditions", filters: { ownerEntityId: "$selectedId" } } },
       $bind: skyBindings, nodes: [skyMetrics(),details("Sky","Background noise")] },
   ],
-  guestSource: kernelReads + pageSource + `
+  guestSource: kernelReads + pageSource + storyTime + `
 const permeabilityFor = ${computeWeatherPortalPermeability.toString()};
 const conditions = ${JSON.stringify(weatherConditions)};
 function sensory(sky) {
@@ -272,7 +272,7 @@ async function update(placeId, input, tick) {
       await bp.tombstone("forecasts",keyFor(placeId,s.atClockMs));
   }
   for (const s of input.stagedCourse || input.nextCondition ? course : due) {
-    const at = new Date(s.atClockMs).toISOString().slice(0,16).replace("T"," ");
+    const at = storyStamp(s.atClockMs);
     await bp.put("forecasts",keyFor(placeId,s.atClockMs),{...s,placeId,regionId:placeId,status:s.atClockMs<=clockMs ? "arrived" : "planned",
       title:output.label+" · "+at,body:sensory(s).sensorySummary+" "+s.temperatureC+" °C"});
   }

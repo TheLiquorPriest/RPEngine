@@ -4,7 +4,7 @@ import type { BlueprintBundle } from "../../blueprints/sdk/schema";
 import type { FormArgs, MountScope, ViewSpecV2Document, ViewNode } from "../../blueprints/viewspec";
 import { words } from "../workshop/http";
 import { Dialog, type ViewHost } from "./interactive-primitives";
-import { branchBase, readPage } from "./reads";
+import { branchBase, readPage, slotParams } from "./reads";
 import { ViewSpecRenderer } from "./ViewSpecRenderer";
 
 type Host=ViewHost<FormArgs>;
@@ -16,6 +16,8 @@ export interface WorkspacePage {
   asOfStateSeq?:number;
   realityId?:string;
   blueprintId?:string;
+  specId?:string;
+  entityId?:string;
   nextCursor?:string|null;
   items?:Row[];
   extensions?:Record<string,Extension>;
@@ -159,12 +161,14 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   const [selection,select]=useState<Selection>();
   const [entity,inspect]=useState("");
   const controller=useRef<AbortController|undefined>(undefined);
-  const specId=page.spec?.specId;
+  const specId=page.specId ?? page.spec?.specId;
+  const slot=page.spec?.hostSlot;
+  const embedded=slot && slot!=="world.systems.workspace";
   const connected=!!source.get || !!branchBase(source);
   const remote=!!specId && connected && !scope?.readOnlyCompanion;
-  const host=useMemo(()=>({...source,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
+  const host=useMemo(()=>({...source,entityId:page.entityId ?? source.entityId,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
     realityId:page.realityId ?? source.realityId,...(connected && !scope?.readOnlyCompanion && {openEntity:inspect})}),
-    [source,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
+    [source,page.entityId,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
   const parts=useMemo(()=>combine(page),[page]);
   const document=useMemo(()=>project(page),[page]);
   async function load(next:string[],search:Filter,extension?:string,wake=false) {
@@ -174,7 +178,17 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
     wait(true);fail("");
     try {
       const reader=wake ? {...host,asOfStateSeq:undefined} : host;
-      let result=await request(reader,specId,page.blueprintId,signal,search,next.at(-1));
+      let result:WorkspacePage;
+      if (embedded && page.blueprintId) {
+        type Card=WorkspacePage & {viewSpec:ViewSpecV2Document};
+        const params=slotParams(reader,page.blueprintId,specId,next.at(-1));
+        const response=await readPage<{items:Card[];asOfStateSeq:number;realityId:string}>(reader,
+          "/viewspecs/"+encodeURIComponent(slot),params,signal);
+        const card=response.items.find(c=>c.specId===specId && c.blueprintId===page.blueprintId);
+        if (!card) throw Error("Unavailable");
+        result={...card,spec:card.viewSpec,asOfStateSeq:response.asOfStateSeq,realityId:response.realityId,
+          entityId:card.entityId ?? host.entityId};
+      } else result=await request(reader,specId,page.blueprintId,signal,search,next.at(-1));
       if (!result.spec) throw Error("Unavailable");
       if (extension) {
         const fixed=result.extensions?.[extension];
@@ -214,12 +228,12 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   },
     actions:scope?.readOnly || scope?.readOnlyCompanion || !source.forBlueprint ? [] : parts.actions,
     previous:remote && trail.length ? ()=>void load(trail.slice(0,-1),filter) : undefined,
-    detail:remote && page.spec?.workspace?.detailQuery ? async(id,signal)=>{
+    detail:remote && !embedded && page.spec?.workspace?.detailQuery ? async(id,signal)=>{
       const result=await request(host,specId,page.blueprintId,signal,filter,trail.at(-1),id);
       if (!result.spec) throw Error("Unavailable");
       return {...result.spec,nodes:result.spec.nodes.filter(n=>n.type!=="LedgerTable")};
     } : undefined,
-    search:remote && page.spec?.workspace?.query ? search=>void load([],search) : undefined};
+    search:remote && !embedded && page.spec?.workspace?.query ? search=>void load([],search) : undefined};
   async function retry(id:string) {
     try {
       if (source.retryExtension) await source.retryExtension(id,host.asOfStateSeq);

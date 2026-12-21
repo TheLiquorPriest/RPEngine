@@ -13,8 +13,12 @@ const signatures = [pick("actorEntityId","Person authorizing payment","person"),
   pick("signatoryEntityIds","Additional signers","person",false,true)];
 const trustFields = [pick("heldInTrustForEntityId","Held in trust for","person collective",false),
   {kind:"toggle" as const,key:"trustRevealed",label:"Beneficiary knows about this trust"}];
-const accounts = ledger({label:"Account",balanceLabel:"Balance",statusLabel:"Status"},
-  "No accounts here","Open an account or change the search to see balances.");
+function amounts(table:ReturnType<typeof ledger>,...keys:string[]) {
+  for (const column of table.columns) if (keys.includes(column.key)) column.format="amount";
+  return table;
+}
+const accounts = amounts(ledger({label:"Account",balanceMinor:"Balance",statusLabel:"Status"},
+  "No accounts here","Open an account or change the search to see balances."),"balanceMinor");
 const accountPage = { tableId:"accounts", sortBy:"sortText", limit:25,filters:{tags:"Customer account"} } as const;
 const basic = [owner("ownerEntityId","Owner"),words("label","Account name"),currency,
   numberField("minorUnits","Decimal places",0,true,100)];
@@ -49,25 +53,40 @@ const property = form("upsertHolding","Record property",[
   currency,numberField("valuationMinor","Full value in the smallest unit"),
 ]);
 
+const totals:Panel["nodes"][number]={
+  type:"ComparisonSplit",leftLabel:"Spendable Now",rightLabel:"Legal Net Worth",rightVeilOpenOnly:true,
+  left:[metrics("Spendable Now")],right:[metrics("Legal Net Worth")],
+  deltaSummary:"Available funds exclude holds. Net worth includes property and subtracts debts. Estimates and managed funds are separate.",
+};
+function balances(filters:Record<string,string>) {
+  const assets={...filters,tags:"Asset",statusKey:["active","estate_frozen","frozen_estate","frozen"]};
+  const sum={tableId:"accounts",aggregate:"sum",field:"sortNum",byCurrency:true,
+    groupBy:"parentRecordId",veilOpenOnly:true} as const;
+  return {
+    // A visible statement need not be the viewer's money. Keep the account
+    // list broad while summing the current holder's own available funds.
+    spendable:{...sum,field:"numB" as const,filters:{ownerEntityId:"$povEntityId",...assets},veilOpenOnly:false},
+    balances:{...sum,filters:assets},
+    debts:{...sum,filters:{...assets,tags:"Debt"}},
+    property:{...sum,tableId:"holdings",filters:{...filters,tags:"Owned"}},
+  };
+}
+const byCurrency={"Spendable Now":"spendable","Legal Net Worth":"balances",
+  "Legal Net Worth.minus":"debts","Legal Net Worth.plus":"property"};
 function finances(hostSlot: Panel["hostSlot"],specId: string): Panel {
   const filters={ownerEntityId:"$selectedId"};
-  const assetFilters={...filters,tags:"Asset",statusKey:["active","estate_frozen","frozen_estate","frozen"]};
-  return panel(specId,"Money & Property","accounts",[
-    {type:"ComparisonSplit",leftLabel:"Spendable Now",rightLabel:"Legal Net Worth",
-      left:[metrics("Own funds after holds")],right:[metrics("Account assets","Less debts","Property less notes")],
-      deltaSummary:"Figures use each currency’s smallest unit. Estimates and money managed for others are listed separately."},accounts,
-  ],{hostSlot,audiences:hostSlot==="play.pov.folio" ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon"],
-    queries:{entries:{...accountPage,filters},
-      cash:{tableId:"accounts",aggregate:"sum",field:"numB",groupBy:"parentRecordId",filters:assetFilters},
-      balances:{tableId:"accounts",aggregate:"sum",field:"sortNum",groupBy:"parentRecordId",filters:assetFilters},
-      debts:{tableId:"accounts",aggregate:"sum",field:"sortNum",groupBy:"parentRecordId",filters:{...assetFilters,tags:"Debt"}},
-      property:{tableId:"holdings",aggregate:"sum",field:"sortNum",groupBy:"parentRecordId",filters:{...filters,tags:"Owned"}}},
-    $agg:{"Own funds after holds":"cash","Account assets":"balances","Less debts":"debts","Property less notes":"property"}});
+  return panel(specId,"Money & Property","accounts",[totals,accounts],
+    {hostSlot,audiences:hostSlot==="play.pov.folio" ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon"],
+      queries:{entries:{...accountPage,filters},...balances(filters)},$agg:byCurrency});
 }
+const invoices=amounts(ledger({label:"Payment",amountMinor:"Amount",arrearsMinor:"Overdue",statusLabel:"Status"},
+  "No payments scheduled","Schedule regular payments to track income and bills."),"amountMinor","arrearsMinor");
+invoices.rowAction={recordArg:"flowId",when:{field:"statusLabel",equals:"Active"},
+  button:{type:"ActionButton",label:"Pay / Mark Settled",verb:"payFlow",variant:"primary",audience:"gm_steward"}};
 
 export const economyViews: Panel[] = [
   panel("money","Money & Property","accounts",[
-    metrics("Active accounts","Estate reviews","Scheduled payments"),accounts,register,estimate,
+    metrics("Active accounts","Estate reviews","Scheduled payments"),totals,accounts,register,estimate,
     form("calibrateVagueToExact","Count an estimated balance",[account("accountId","Account"),
       numberField("balanceMinor","Counted balance in the smallest unit"),words("memo","Reason",false)]),
     form("postTransfer","Transfer money",[source,dest,amount,numberField("fxRate","Exchange rate",0,false),
@@ -82,23 +101,22 @@ export const economyViews: Panel[] = [
     schedule,property,
   ],{audiences:workspaceAudiences,
     workspace:{id:"money",title:"Money & Property",archetype:"ledger",query:"entries",detailQuery:"account"},
-    queries:{entries:accountPage,account:{tableId:"accounts",filters:{recordId:"$selectedId"}},
+    queries:{entries:accountPage,...balances({}),account:{tableId:"accounts",filters:{recordId:"$selectedId"}},
       active:{tableId:"accounts",aggregate:"count",filters:{statusKey:"active",tags:"Customer account"}},
       estates:{tableId:"accounts",aggregate:"count",filters:{statusKey:["estate_frozen","frozen_estate"]}},
       upcoming:{tableId:"recurring_flows",aggregate:"count",filters:{statusKey:"active"}}},
-    $agg:{"Active accounts":"active","Estate reviews":"estates","Scheduled payments":"upcoming"},
+    $agg:{...byCurrency,"Active accounts":"active","Estate reviews":"estates","Scheduled payments":"upcoming"},
   }),
   panel("journal","Payment history","journal_postings",[
-    ledger({memo:"Reason",amountLabel:"Payment",currency:"Currency"},"No payments here","Opening balances and transfers appear here."),
+    amounts(ledger({memo:"Reason",amountMinor:"Payment",currency:"Currency"},"No payments here","Opening balances and transfers appear here."),"amountMinor"),
     form("amend_prior_ledger","Correct a payment",[pick("postingId","Original payment","economy-core:journal_postings"),
       numberField("amountMinor","Correct amount in the smallest unit"),words("memo","Reason"),...signatures]),
   ],{queries:{entries:{tableId:"journal_postings",sortBy:"sortNum",direction:"desc",limit:25}}}),
   panel("upcoming","Invoices & Upcoming","recurring_flows",[
-    ledger({label:"Payment",amountMinor:"Amount",currency:"Currency",arrearsMinor:"Overdue",statusLabel:"Status"},
-      "No payments scheduled","Schedule regular payments to track income and bills."),schedule,
+    invoices,schedule,
     form("run_payday_cycle","Run scheduled payments",[owner("payerEntityId","Payer"),words("periodKey","Pay period"),...signatures])],{audiences:workspaceAudiences}),
   panel("property","Property & Shares","holdings",[
-    ledger({assetLabel:"Property",worthMinor:"Share value",currency:"Currency",statusLabel:"Status"},
-      "No holdings here","Record a property or share to track its value."),property],{audiences:workspaceAudiences}),
+    amounts(ledger({assetLabel:"Property",worthMinor:"Share value",currency:"Currency",statusLabel:"Status"},
+      "No holdings here","Record a property or share to track its value."),"worthMinor"),property],{audiences:workspaceAudiences}),
   finances("play.pov.folio","purse"),finances("cast.dossier.tab","finances"),finances("wiki.entity.infobox","assets"),
 ];

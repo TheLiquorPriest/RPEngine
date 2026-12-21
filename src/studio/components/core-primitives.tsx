@@ -237,6 +237,7 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
   const amount=columns.find(c=>c.format==="amount" || /^(balance|amount|price|value)(Label|Minor)?$/.test(c.key));
   const paged=!!(remote || pagination?.previous || pagination?.next || composition?.previous);
   const diff=node.rows.some(r=>r.diff);
+  const count=pagination?.total ?? node.rows.length;
   const actionable=!!extensions.length || node.rows.some(r=>r.actions?.length);
   function badges(row:Entry,full=false) {
     const base=row.badge ?? (status && row.cells[status.key] ? {label:displayText(row.cells[status.key])} : undefined);
@@ -296,7 +297,7 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
       {column && <input type="search" aria-label="Column filter" value={value} placeholder={paged && !indexed ? "Filter this page" : "Filter by value"} onInput={e=>filter(e.currentTarget.value)}/>}
     </div>
     <div class="row">
-      <strong>{pagination?.total ?? node.rows.length} entries</strong>
+      <strong>{count} {count===1 ? "entry" : "entries"}</strong>
       {node.batchActions && render(node.batchActions)}
       {composition?.previous ? <button onClick={composition.previous}>Previous</button> : pagination?.previous && <button onClick={() => host.page(pagination.previous!,host.asOfStateSeq)}>Previous</button>}
       {pagination?.next && <button onClick={() => host.page(pagination.next!,host.asOfStateSeq)}>Next</button>}
@@ -331,6 +332,7 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
               <div class="card-line"><span>{amount?.key!==secondaryColumn && <Value value={subtitle}/>}</span>
                 {caption && <small><Value value={caption}/></small>}</div>
               {badges(row)}
+              {!!row.actions?.length && actions(row)}
             </article>;
           })}
           <div style={{ height: w.after + "px" }} />
@@ -379,7 +381,7 @@ export function MatrixGrid({node}:Props<"MatrixGrid">) {
   };
   if (!node.rows.length || !node.columns.length) return <>{node.emptyNotice ? render([node.emptyNotice]) :
     <p>No entries to compare.</p>}<Pager pagination={node.pagination}/></>;
-  return <section class="stack ledger">{mobile ? <>
+  return <section class="stack ledger">{node.title && <h3>{node.title}</h3>}{mobile ? <>
     <label class="stack">Find a row<input type="search" value={term} onInput={e=>search(e.currentTarget.value)}/></label>
     {!active ? <p>No matching rows.</p> : <>
       <label class="stack">Compare<select value={active.id} onChange={e=>select(e.currentTarget.value)}>

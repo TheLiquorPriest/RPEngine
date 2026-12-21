@@ -4,9 +4,10 @@ import type { TransactionSql } from "postgres";
 import { type Scope,type Database,type Cut } from "../../kernel/cow/read";
 import { compositionOrder, lookupPath, validateExtension } from "../forge/validate";
 import { HOST_SLOT_ALLOWED_AUDIENCES, readOnlyView, validateViewSpec, type ViewSpecV2HostSlot, type BlueprintAudience,
-  type DisplayValue, type ViewNode } from "../viewspec";
+  type DisplayValue, type NodeOf, type ViewNode } from "../viewspec";
 import { aggregateAt, joinedAt, pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
-import { atReadCut, mountsAt } from "./store";
+import { atReadCut } from "./store";
+import { blueprintRows } from "../../kernel/cow/projections";
 import type { BlueprintBundle, BlueprintTableSpec, BlueprintViewSpecTemplate } from "./schema";
 
 export interface HydrationRequest extends Scope {
@@ -15,7 +16,7 @@ export interface HydrationRequest extends Scope {
 }
 type Template=BlueprintViewSpecTemplate;
 // A slot read only needs table permissions from the parent, never its guest source.
-type QueryOwner={id:string;tables?:Pick<BlueprintTableSpec,"tableId"|"audiences">[]};
+type QueryOwner={id:string;tables?:Pick<BlueprintTableSpec,"tableId"|"audiences"|"refs"|"indexMap">[]};
 type SlotPanel=QueryOwner & {spec:Template;verbs:Record<string,BlueprintAudience>;contributors:BlueprintBundle[]};
 type NamedQuery=NonNullable<Template["queries"]>[string];
 type Page=Awaited<ReturnType<typeof queryRecordsAt>>;
@@ -34,11 +35,20 @@ function source(q:HydrationRequest,b:QueryOwner,query:NamedQuery) {
   const table=b.tables?.find(t=>t.tableId===query.tableId);
   if (!table || table.audiences && !table.audiences.some(a=>permitted(q.viewerMembrane,a))) throw new Error("Unavailable table");
   const filters={...query.filters};
-  for (const [key,v] of Object.entries(filters)) if (v==="$selectedId") {
-    if (!q.selectedId) throw new Error("Choose a record first");
-    filters[key]=q.selectedId;
+  for (const [key,v] of Object.entries(filters)) {
+    if (v==="$selectedId") {
+      if (!q.selectedId) throw new Error("Choose a record first");
+      filters[key]=q.selectedId;
+    } else if (v==="$povEntityId") {
+      const viewer=q.viewerMembrane;
+      if (viewer.veilState==="open" && viewer.audiences.some(a=>a!=="pov_actor")) delete filters[key];
+      else filters[key]=viewer.povEntityId ?? [];
+    }
   }
-  return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters};
+  const parent=table.refs?.find(ref=>ref.targetKind==="blueprint_record" && ref.field===table.indexMap?.parentRecordId);
+  const collective=table.refs?.some(ref=>ref.field==="collectiveEntityId");
+  return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters,
+    parentField:parent?.field ?? null,collective:!!collective};
 }
 
 // Only data fields may come from records. In particular a board cannot add
@@ -48,23 +58,57 @@ const structured = {
   CycleDial:["label","segments","filled","currentPhaseLabel","nextThresholdLabel","tone"],
   BoardView:["columns"],
   ProgressBar:["label","current","max","unit","thresholds","vagueText"],
+  MatrixGrid:["rows","columns","cells"],
+  FolioCard:["cards"],
   Constellation:["nodes","edges","domainBadges","poolBar"],
 } as const;
 function dataOnly(value:unknown) {
   if (!value || typeof value!=="object") return;
   for (const [key,child] of Object.entries(value)) {
-    if (["actions","primaryAction","batchActions","verbForm","interactiveVerb","verb"].includes(key))
+    if (["actions","rowAction","primaryAction","batchActions","verbForm","interactiveVerb","verb"].includes(key))
       throw new TypeError("Declare actions in the panel");
     dataOnly(child);
   }
 }
 
+// Preserve every digit of integral balances, including custom story currencies.
+const currencies=new Set(Intl.supportedValuesOf("currency"));
+type CurrencyFormats=Map<string,Intl.NumberFormat>;
+function money(formats:CurrencyFormats,value:number,unit:string,scale?:number) {
+  if (!Number.isSafeInteger(value)) throw new RangeError("Check this amount");
+  if (currencies.has(unit) && !formats.has(unit))
+    formats.set(unit,new Intl.NumberFormat("en-US",{style:"currency",currency:unit}));
+  const format=formats.get(unit);
+  const places=scale ?? format?.resolvedOptions().maximumFractionDigits;
+  if (places==null) return value+" minor units · "+unit;
+  if (!Number.isInteger(places) || places<0 || places>100) throw new RangeError("Check this currency scale");
+  const digits=String(Math.abs(value)).padStart(places+1,"0");
+  const whole=digits.slice(0,digits.length-places).replace(/\B(?=(\d{3})+(?!\d))/g,",");
+  const amount=whole+(places ? "."+digits.slice(-places) : "");
+  const sign=value<0 ? "−" : "";
+  if (!format) return sign+amount+" "+unit;
+  const symbol=format.formatToParts(0).find(p=>p.type==="currency")!.value;
+  return sign+symbol+(/[A-Z]$/.test(symbol) ? " " : "")+amount;
+}
+function byCurrency(formats:CurrencyFormats,...terms:unknown[]) {
+  const totals=new Map<string,{value:number;places?:number}>();
+  terms.forEach((rows,index)=>{
+    if (!Array.isArray(rows)) return;
+    for (const {group,value,minorUnits} of rows) {
+      const prior=totals.get(group);
+      if (prior?.places!=null && minorUnits!=null && prior.places!==minorUnits) throw new Error("Mixed currency scales");
+      totals.set(group,{value:(prior?.value ?? 0)+(index===2 ? -value : value),places:minorUnits ?? prior?.places});
+    }
+  });
+  return Array.from(totals,([unit,{value,places}])=>money(formats,value,unit,places)).join(" · ") || "—";
+}
+
 function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregations:Record<string,unknown>,q:HydrationRequest,
   verbs:SlotPanel["verbs"]) {
-  const resolve=(path:string,row?:Page["items"][number])=>{
+  const resolve=(path:string,row?:Page["items"][number],rowQuery=primary)=>{
     if (path==="$selectedId") return q.selectedId;
     const [query,...parts]=path.split(".");
-    const item=query===primary && row ? row : pages[query]?.items[0];
+    const item=query===rowQuery && row ? row : pages[query]?.items[0];
     if (!item) return;
     return lookupPath(item.data,parts.join(".")) ?? lookupPath(item,parts.join("."));
   };
@@ -74,40 +118,142 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
     throw new TypeError("Choose a display value for this field");
   };
   const page=pages[primary];
+  const formats:CurrencyFormats=new Map();
+  const bindings=Object.entries(spec.$bind ?? {});
+  const allowed=spec.audiences.filter(a=>permitted(q.viewerMembrane,a));
+  function collection(path:string) {
+    const [name]=path.split(".");
+    const items=pages[name]?.items ?? [];
+    const values=items.flatMap(item=>resolve(path,item,name));
+    dataOnly(values);
+    return values;
+  }
+  // A named collection may hold a complete array, or bind its individual
+  // display fields from each record. The output is always schema-checked.
+  function project(prefix:string) {
+    const fields=bindings.filter(([key])=>key.startsWith(prefix+"."));
+    if (!fields.length) return [];
+    const [name]=fields[0][1].split(".");
+    return (pages[name]?.items ?? []).map(item=>{
+      const data=Object.fromEntries(fields.map(([key,path])=>[key.slice(prefix.length+1),resolve(path,item,name)]));
+      dataOnly(data);
+      return data;
+    });
+  }
+  function graph(node:NodeOf<"Constellation">) {
+    const nodes=new Map(node.nodes.map(n=>[n.id,n]));
+    const edges=[...node.edges];
+    const sets=new Set(bindings.flatMap(([key])=>key.startsWith("Constellation.nodes.") ? [key.split(".")[2]] : []));
+    for (const set of sets) {
+      for (const row of project("Constellation.nodes."+set)) {
+        const entityId=row.entityId;
+        if (typeof entityId!=="string" || typeof row.label!=="string" || typeof row.summary!=="string") continue;
+        const id=set+":"+entityId;
+        nodes.set(id,{id,entityId,label:row.label,summary:row.summary,
+          ...(typeof row.badge==="string" && {domainBadge:{label:row.badge}})});
+      }
+    }
+    // Endpoint namespaces are part of the declaration, so an office and
+    // a vote can refer to the same person across different named queries.
+    const links=new Set(bindings.flatMap(([key])=>key.startsWith("Constellation.edges.") ? [key.split(".").slice(2,5).join(".")] : []));
+    for (const link of links) {
+      const [a,b,kind]=link.split(".");
+      for (const row of project("Constellation.edges."+link)) {
+        const from=a+":"+row.from,to=b+":"+row.to;
+        if (nodes.has(from) && nodes.has(to) && typeof row.label==="string")
+          edges.push({from,to,kind,label:row.label,polarity:"neutral"});
+      }
+    }
+    return {...node,nodes:[...nodes.values()],edges};
+  }
+  function matrix(node:NodeOf<"MatrixGrid">) {
+    const link=bindings.find(([key])=>key.startsWith("MatrixGrid.links."));
+    if (!link) return node;
+    const kind=link[0].slice("MatrixGrid.links.".length);
+    const points=new Map(collection(spec.$bind!["MatrixGrid.points"]).map(p=>[lookupPath(p,"id"),lookupPath(p,"label")]));
+    const rows=new Map<string,string>(),columns=new Map<string,string>(),cells:typeof node.cells=[];
+    for (const e of collection(link[1])) {
+      if (lookupPath(e,"kind")!==kind) continue;
+      const from=lookupPath(e,"from"),to=lookupPath(e,"to"),polarity=lookupPath(e,"polarity");
+      const row=points.get(to),column=points.get(from);
+      if (typeof row!=="string" || typeof column!=="string" || typeof from!=="string" || typeof to!=="string")
+        throw new TypeError("Choose labels for both ends of each link");
+      rows.set(to,row);columns.set(from,column);
+      cells.push({rowId:to,columnId:from,value:display(lookupPath(e,"label") ?? kind),
+        tone:polarity==="positive" ? "pos" : polarity==="negative" ? "neg" : "info",
+        icon:polarity==="positive" ? "✓" : polarity==="negative" ? "×" : "◷"});
+    }
+    return {...node,rows:Array.from(rows,([id,label])=>({id,label})),columns:Array.from(columns,([id,label])=>({id,label})),cells};
+  }
   function metric<T extends {label:string;value:DisplayValue}>(item:T) {
     const aggregate=spec.$agg?.[item.label],binding=spec.$bind?.[item.label];
     if (!aggregate && !binding) return item;
     const value=aggregate ? aggregations[aggregate] : resolve(binding!);
+    if (aggregate && spec.queries?.[aggregate]?.byCurrency) {
+      const plus=spec.$agg?.[item.label+".plus"],minus=spec.$agg?.[item.label+".minus"];
+      return {...item,value:byCurrency(formats,value,plus && aggregations[plus],minus && aggregations[minus])};
+    }
     return {...item,value:Array.isArray(value) && aggregate ? value.map(v=>[v.group,v.value ?? "—"].join(" ")).join(" · ") || "—"
       : display(value ?? "—")};
   }
-  function fill(node:ViewNode):ViewNode {
+  function expand(node:ViewNode):ViewNode[] {
+    if (node.type==="ComparisonSplit" && node.rightVeilOpenOnly && !allowed.some(a=>a!=="pov_actor"))
+      return node.left.flatMap(expand);
+    if (node.type==="CycleDial") {
+      const path=spec.$bind?.["CycleDial.label"] ?? spec.$bind?.["CycleDial.filled"];
+      if (path) {
+        const [name]=path.split(".");
+        return (pages[name]?.items ?? []).flatMap(item=>resolve(path,item,name)==null ? [] : [fill(node,item,name)]);
+      }
+    }
+    return [fill(node)];
+  }
+  function fill(node:ViewNode,row?:Page["items"][number],name=primary):ViewNode {
     if (Object.hasOwn(structured,node.type)) {
       node={...node};
       for (const key of structured[node.type as keyof typeof structured]) {
         const path=spec.$bind?.[node.type+"."+key] ?? spec.$bind?.[key];
         if (!path) continue;
-        const query=path.split(".")[0];
-        const rows=pages[query]?.items;
-        if (rows && !rows.length) {
+        const many=node.type==="Constellation" && (key==="nodes" || key==="edges") ||
+          node.type==="MatrixGrid" || node.type==="FolioCard";
+        if (!many && !pages[path.split(".")[0]]?.items.length)
           return {type:"EmptyNotice",title:spec.title,body:"No entries match this view."};
-        }
-        let value=resolve(path);
-        if (node.type==="Constellation" && query===primary && (key==="nodes" || key==="edges")) {
-          const fields=page.items.flatMap(row=>resolve(path,row));
-          value=key==="edges" ? fields : [...new Map(fields.map(v=>[lookupPath(v,"id"),v])).values()];
-        }
+        let value=many ? collection(path) : resolve(path,row,name);
+        if (Array.isArray(value) && ["nodes","rows","columns"].includes(key))
+          value=[...new Map(value.map(v=>[lookupPath(v,"id"),v])).values()];
         if (value===undefined) throw new TypeError("Choose a matching field for this panel");
         dataOnly(value);
         Reflect.set(node,key,value);
       }
     }
-    if (node.type==="Accordion") return {...node,children:node.children.map(fill)};
-    if (node.type==="ComparisonSplit") return {...node,left:node.left.map(fill),right:node.right.map(fill)};
+    if (node.type==="Constellation") {
+      const result=graph(node);
+      return result.nodes.length ? result : {type:"EmptyNotice",title:spec.title,body:"No connections match this view."};
+    }
+    if (node.type==="MatrixGrid") return matrix(page.nextCursor ? {...node,pagination:{next:page.nextCursor}} : node);
+    if (node.type==="FolioCard" && spec.$bind?.["FolioCard.cards.title"])
+      return {...node,cards:project("FolioCard.cards") as typeof node.cards};
+    if (node.type==="Accordion") return {...node,children:node.children.flatMap(expand)};
+    if (node.type==="ComparisonSplit") return {...node,left:node.left.flatMap(expand),right:node.right.flatMap(expand)};
     if (node.type==="LedgerTable" && page) {
-      const rows=page.items.map(item=>({id:item.recordId,cells:Object.fromEntries(node.columns.map(col=>
-        [col.key,display(resolve(spec.$bind?.[col.key] ?? primary+"."+col.key,item))]))}));
-      return {...node,rows,pagination:{...(page.nextCursor && {next:page.nextCursor})}};
+      const {rowAction,...table}=node;
+      const rows=page.items.map(item=>{
+        const cells=Object.fromEntries(node.columns.map(col=>{
+          const value=resolve(spec.$bind?.[col.key] ?? primary+"."+col.key,item);
+          const currency=lookupPath(item.data,"currency"),scale=lookupPath(item.data,"minorUnits");
+          if (col.format==="amount" && typeof currency==="string" && typeof value==="number") {
+            const vague=lookupPath(item.data,"vagueProse");
+            return [col.key,lookupPath(item.data,"amountMode")==="vague" && typeof vague==="string" ?
+              vague+" · "+currency : money(formats,value,currency,typeof scale==="number" ? scale : undefined)];
+          }
+          return [col.key,display(value)];
+        }));
+        const action=rowAction && !q.readOnlyCompanion && allowed.includes(rowAction.button.audience)
+          && (!rowAction.when || lookupPath(item.data,rowAction.when.field)===rowAction.when.equals)
+          ? {...rowAction.button,args:{...rowAction.button.args,[rowAction.recordArg]:item.recordId}} : undefined;
+        return {id:item.recordId,cells,...(action && {actions:[action]})};
+      });
+      return {...table,rows,pagination:{...(page.nextCursor && {next:page.nextCursor})}};
     }
     if (node.type==="TimelineList" && page) {
       const items=page.items.map(item=>{
@@ -121,14 +267,13 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
     if (node.type==="KeyValueList") return {...node,entries:node.entries.map(metric)};
     return node;
   }
-  const {specId,audiences,title,bindings,entityKindFilter,...document}=spec;
-  if (bindings?.length) throw new TypeError("Choose named bindings for this workspace");
-  const allowed=audiences.filter(a=>permitted(q.viewerMembrane,a));
+  const {specId,audiences,title,bindings:legacy,entityKindFilter,...document}=spec;
+  if (legacy?.length) throw new TypeError("Choose named bindings for this workspace");
   // Shared workspaces declare their editors alongside the display nodes.
   // Omit inaccessible controls before binding. Validation still checks the
   // complete document, including every nested action, against the active lens.
   const nodes=spec.nodes.filter(node=>node.type!=="VerbForm" && node.type!=="ActionButton" || allowed.includes(node.audience));
-  const result=validateViewSpec({...document,title,nodes:nodes.map(fill)},{hostSlot:q.hostSlot,
+  const result=validateViewSpec({...document,title,nodes:nodes.flatMap(expand)},{hostSlot:q.hostSlot,
     audiences:allowed,
     verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined});
   if (!result.ok) throw new TypeError(result.errors.join(" "));
@@ -138,8 +283,13 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
 async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,raw:Template,verbs:SlotPanel["verbs"]) {
   if (b.id!==q.blueprintId || raw.specId!==q.specId || !access(raw,q.viewerMembrane) || q.hostSlot && raw.hostSlot!==q.hostSlot)
     throw new Error("Workspace unavailable to this viewer");
-  const spec=q.readOnlyCompanion ? readOnlyView(raw) : raw;
+  let spec=q.readOnlyCompanion ? readOnlyView(raw) : raw;
   if (!spec) return null;
+  if (!spec.audiences.some(a=>a!=="pov_actor" && permitted(q.viewerMembrane,a))) {
+    const queries=Object.fromEntries(Object.entries(spec.queries ?? {}).filter(([,query])=>!query.veilOpenOnly));
+    const $agg=Object.fromEntries(Object.entries(spec.$agg ?? {}).filter(([,name])=>Object.hasOwn(queries,name)));
+    spec={...spec,queries,$agg};
+  }
   const queries=Object.entries(spec.queries ?? {});
   const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate)?.[0];
   if (!primary || !spec.queries?.[primary] || queries.length>64) throw new TypeError("Choose a primary workspace query");
@@ -148,13 +298,18 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   const page=await queryRecordsAt(tx,c,{...ask,filters:{...ask.filters,...q.filters},q:q.q,cursor:q.cursor,limit:q.limit ?? ask.limit});
   const pages:Record<string,Page>=Object.create(null),aggregations:Record<string,unknown>=Object.create(null);
   pages[primary]=page;
-  for (const [name,query] of queries) {
-    if (name===primary || name===spec.workspace?.detailQuery && !q.selectedId) continue;
-    const request=source(q,b,query);
-    if (query.aggregate) {
-      const values=await aggregateAt(tx,c,request);
-      aggregations[name]=query.groupBy ? values : values[0].value;
-    } else pages[name]=await queryRecordsAt(tx,c,request);
+  // Pipeline independent named reads in small batches inside the same snapshot.
+  const relatedQueries=queries.filter(([name])=>name!==primary && (name!==spec.workspace?.detailQuery || q.selectedId));
+  for (let i=0;i<relatedQueries.length;i+=4) {
+    await Promise.all(relatedQueries.slice(i,i+4).map(async ([name,query])=>{
+      const request=source(q,b,query);
+      for (const [key,value] of Object.entries(request.filters))
+        if (value==="$pageIds") request.filters[key]=q.selectedId ? [q.selectedId] : page.items.map(item=>item.recordId);
+      if (query.aggregate) {
+        const values=await aggregateAt(tx,c,request);
+        aggregations[name]=query.groupBy ? values : values[0].value;
+      } else pages[name]=await queryRecordsAt(tx,c,request);
+    }));
     if (size(pages)+size(aggregations)>262144) throw new RangeError("Narrow the workspace selection");
   }
   const { [primary]:main,...related }=pages;
@@ -233,6 +388,80 @@ async function compose(sql:Database,c:Cut,q:HydrationRequest,response:NonNullabl
   return response;
 }
 
+// CORE §9.2. Resolve the active mounts once, including contributors outside
+// an optional parent filter. Only matching extensions need their complete
+// declaration for validateExtension. Parent panels need no handlers or schemas.
+export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV2HostSlot;blueprintId?:string;specId?:string},
+  audiences:readonly BlueprintAudience[]) {
+  const rows=await sql`WITH mounts AS MATERIALIZED (
+      SELECT m.blueprint_id,m.semver,m.bundle_jsonb,b.*
+      FROM (${blueprintRows(sql,c,"mount")}) m
+      CROSS JOIN LATERAL jsonb_to_record(m.bundle_jsonb) b("viewSpecs" jsonb,verbs jsonb,tables jsonb,
+        components jsonb,"extendsWorkspace" jsonb)
+      WHERE m.enabled AND m.granularity<>'off' ORDER BY m.blueprint_id LIMIT 201
+    ), panels AS MATERIALIZED (
+      SELECT m.blueprint_id,v.spec,v.i
+      FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m."viewSpecs") WITH ORDINALITY v(spec,i)
+      WHERE ${q.hostSlot ? sql`v.spec->>'hostSlot'=${q.hostSlot} AND` : sql``} v.spec->'audiences' ?| ${audiences}::text[]
+        ${q.blueprintId ? sql`AND m.blueprint_id=${q.blueprintId}` : sql``}
+        ${q.specId ? sql`AND v.spec->>'specId'=${q.specId}` : sql`AND NOT EXISTS (SELECT FROM jsonb_array_elements(
+          coalesce(m."extendsWorkspace"->'subTabs','[]'::jsonb) ||
+          coalesce(m."extendsWorkspace"->'detailSections','[]'::jsonb)) tab
+          WHERE tab->>'specId'=v.spec->>'specId')`}
+      ORDER BY m.blueprint_id,v.i LIMIT 201
+    ), grouped AS (
+      SELECT blueprint_id,jsonb_agg(spec ORDER BY i) AS specs,bool_or(spec ? 'queries') AS named,
+        bool_or(NOT spec ? 'queries') AS components
+      FROM panels GROUP BY blueprint_id
+    ), inputs AS (
+      SELECT m.blueprint_id,CASE WHEN g.specs IS NOT NULL THEN jsonb_build_object(
+          'semver',m.semver,'specs',g.specs,
+          'verbs',(SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.verbs) verb),
+          'tables',CASE WHEN g.named THEN (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+            'tableId',t->'tableId','audiences',t->'audiences','indexMap',t->'indexMap','refs',t->'refs'))) FROM jsonb_array_elements(m.tables) t) END,
+          'components',CASE WHEN g.components THEN (SELECT jsonb_agg(field->'componentId') FROM jsonb_array_elements(m.components) field
+            WHERE NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[]) END
+        ) END AS slot,
+        CASE WHEN m."extendsWorkspace"->>'target' IN (
+          SELECT blueprint_id||':'||coalesce(spec#>>'{workspace,id}',spec->>'specId') FROM panels WHERE spec ? 'queries')
+          THEN m.bundle_jsonb END AS contributor
+      FROM mounts m LEFT JOIN grouped g USING(blueprint_id)
+    ), sized AS (
+      SELECT *,sum(octet_length(slot::text)) OVER () AS bytes,
+        sum(octet_length(contributor::text)) OVER () AS extension_bytes FROM inputs
+    )
+    SELECT blueprint_id,bytes,extension_bytes,CASE WHEN bytes<=262144 THEN slot END AS slot,
+      CASE WHEN extension_bytes<=4194304 THEN contributor END AS contributor
+    FROM sized ORDER BY blueprint_id LIMIT 201`;
+  const panels:Panel[]=[];
+  const extensions=new Map<string,BlueprintBundle[]>();
+  const bytes=Number(rows[0]?.bytes ?? 0);
+  if (rows.length>200 || bytes>262144 || Number(rows[0]?.extension_bytes)>4194304)
+    throw new RangeError("Select a smaller panel");
+  for (const row of rows) {
+    if (row.contributor) {
+      const b:BlueprintBundle=row.contributor,target=b.extendsWorkspace!.target;
+      const group=extensions.get(target) ?? [];
+      group.push(b);
+      extensions.set(target,group);
+    }
+    if (!row.slot) continue;
+    const {semver,specs,tables,components}=row.slot;
+    const verbs:Record<string,BlueprintAudience>=row.slot.verbs ?? {};
+    for (const name of Object.keys(verbs)) verbs["bp."+row.blueprint_id+"."+name]=verbs[name];
+    for (const spec of specs) panels.push({blueprint_id:row.blueprint_id,semver,spec,verbs,tables,components});
+  }
+  if (panels.length>200) throw new RangeError("Select a smaller panel");
+  return {panels,extensions,bytes};
+}
+
+export type Panel={
+  blueprint_id:string;semver:string;spec:BlueprintViewSpecTemplate;verbs:Record<string,BlueprintAudience>;
+  tables:QueryOwner["tables"]|null;
+  components:string[]|null;
+  data?:Record<string,unknown>;
+};
+
 export async function hydrateViewSpecAt(tx:TransactionSql,c:Cut,panel:SlotPanel,q:HydrationRequest) {
   const response=await parent(tx,c,q,panel,panel.spec,panel.verbs);
   return response && compose(tx,c,q,response,panel.contributors);
@@ -241,12 +470,12 @@ export async function hydrateViewSpecAt(tx:TransactionSql,c:Cut,panel:SlotPanel,
 export async function hydrateViewSpecV2(sql:Database,input:HydrationRequest) {
   const q=pinnedScope(input);
   const {c,response,contributors}=await atReadCut(sql,q,async (tx,c)=>{
-    const mounted=(await mountsAt(tx,c)).flatMap(m=>m.enabled && m.granularity!=="off" && m.bundle ? [m.bundle] : []);
-    const b=mounted.find(b=>b.id===q.blueprintId),raw=b?.viewSpecs.find(s=>s.specId===q.specId);
-    if (!b || !raw) throw new Error("Workspace unavailable to this viewer");
-    const target=b.id+":"+(raw.workspace?.id ?? raw.specId);
-    const verbs=Object.fromEntries(b.verbs.flatMap(v=>[[v.name,v.audience],["bp."+b.id+"."+v.name,v.audience]]));
-    return {c,response:await parent(tx,c,q,b,raw,verbs),contributors:mounted.filter(m=>m.extendsWorkspace?.target===target)};
+    const {panels,extensions}=await slotPanels(tx,c,q,q.viewerMembrane.audiences);
+    const row=panels[0];
+    if (!row || panels.length!==1) throw new Error("Workspace unavailable to this viewer");
+    const target=row.blueprint_id+":"+(row.spec.workspace?.id ?? row.spec.specId);
+    const owner={id:row.blueprint_id,tables:row.tables ?? undefined};
+    return {c,response:await parent(tx,c,q,owner,row.spec,row.verbs),contributors:extensions.get(target) ?? []};
   });
   return response && compose(sql,c,q,response,contributors);
 }

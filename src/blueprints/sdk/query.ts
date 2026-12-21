@@ -2,7 +2,7 @@
 // cursors, aggregates and extension joins, including the current envelope's edits.
 import type { Fragment, Row } from "postgres";
 import { blueprintRows, type BlueprintDelta } from "../../kernel/cow/projections";
-import { json, lineage, type Database, type Cut, type Scope } from "../../kernel/cow/read";
+import { headers, json, lineage, type Database, type Cut, type Scope } from "../../kernel/cow/read";
 import type { HostSlotQuery } from "../forge";
 import { atReadCut, mountsAt } from "./store";
 
@@ -18,11 +18,15 @@ export interface RecordQuery extends TableKey {
   q?:string;
   filters?:Record<string,string|number|string[]>;
   parentIds?:string[];
+  // Hints from the mounted declaration prune impossible joins on named reads.
+  parentField?:string|null;
+  collective?:boolean;
 }
 export interface AggregateQuery extends RecordQuery {
   aggregate?:"count"|"sum"|"min"|"max";
   field?:"sortNum"|"numA"|"numB";
   groupBy?:string;
+  byCurrency?:boolean;
 }
 export type RecordEdit = BlueprintDelta<"record">;
 type Pending = Iterable<BlueprintDelta>;
@@ -56,8 +60,8 @@ function liveFork(sql:Database,c:Cut,q:RecordQuery,cols:Fragment,skip:Fragment,w
         WHERE ${sameKey} AND r.state_seq<=n.max_seq)))`;
   // Keep the live arm independently searchable on the partial indexes.
   // Only an advanced branch can require per-key predecessor seeks.
-  const current=sql`SELECT h.*${restricted ? sql`,data.data_jsonb` : sql``} FROM rpe_v5.rpe_blueprint_head_ptr h
-    ${restricted ? sql`CROSS JOIN LATERAL (SELECT data_jsonb FROM rpe_v5.rpe_blueprint_record_rev v
+  const current=sql`SELECT h.*${restricted ? sql`,data.data_jsonb,data.refs_jsonb` : sql``} FROM rpe_v5.rpe_blueprint_head_ptr h
+    ${restricted ? sql`CROSS JOIN LATERAL (SELECT data_jsonb,refs_jsonb FROM rpe_v5.rpe_blueprint_record_rev v
       WHERE v.rev_id=h.rev_id LIMIT 1) data` : sql``}
     WHERE h.branch_id=l.branch_id AND ${scope} AND h.state_seq<=l.max_seq AND NOT h.deleted`;
   const previous=sql`SELECT prior.* FROM rpe_v5.rpe_blueprint_head_ptr h
@@ -81,9 +85,84 @@ function liveFork(sql:Database,c:Cut,q:RecordQuery,cols:Fragment,skip:Fragment,w
     ) hit ${window}`;
 }
 
+// CORE §§3.3, 9.3. Find only the actor's candidate relationships, then resolve
+// their winning revisions before checking either endpoint, expiry or authority.
+function memberships(sql:Database,c:Cut,actor:string) {
+  if (c.seq===c.headSeq && !c.parentBranchId) return sql`
+    SELECT e.to_entity_id,e.relation_type,e.attributes_jsonb
+    FROM rpe_v5.rpe_relation_rev e JOIN rpe_v5.rpe_reality h USING(world_id,branch_id,reality_id)
+    WHERE e.world_id=${c.worldId} AND e.branch_id=${c.branchId} AND e.reality_id=${c.realityId}
+      AND e.from_entity_id=${actor} AND e.relation_type IN ('member_of','holds_office_in') AND NOT e.deleted
+      AND e.valid_from_clock_ms<=h.clock_epoch_ms AND (e.valid_until_clock_ms IS NULL OR e.valid_until_clock_ms>h.clock_epoch_ms)
+      AND (e.relation_type<>'holds_office_in' OR e.attributes_jsonb->>'validUntilClockMs' IS NULL
+        OR (e.attributes_jsonb->>'validUntilClockMs')::float8>h.clock_epoch_ms)
+      AND NOT EXISTS (SELECT FROM rpe_v5.rpe_relation_rev n WHERE
+        (n.world_id,n.branch_id,n.reality_id,n.relation_id)=(e.world_id,e.branch_id,e.reality_id,e.relation_id)
+        AND n.state_seq>e.state_seq)`;
+  return sql`WITH layers AS (${lineage(sql,c)}), clock AS (
+    SELECT (header->>'clockEpochMs')::float8 AS ms FROM (${headers(sql,c)}) realities WHERE reality_id=${c.realityId}
+  ), candidates AS (
+    SELECT DISTINCT e.relation_id FROM layers l JOIN rpe_v5.rpe_relation_rev e USING(branch_id)
+      WHERE e.world_id=${c.worldId} AND e.reality_id=${c.realityId} AND e.state_seq<=l.max_seq
+        AND e.from_entity_id=${actor} AND e.relation_type IN ('member_of','holds_office_in')
+  ) SELECT e.to_entity_id,e.relation_type,e.attributes_jsonb FROM candidates k CROSS JOIN clock
+    CROSS JOIN LATERAL (
+      SELECT r.* FROM layers l JOIN rpe_v5.rpe_relation_rev r USING(branch_id)
+      WHERE r.world_id=${c.worldId} AND r.reality_id=${c.realityId}
+        AND r.relation_id=k.relation_id AND r.state_seq<=l.max_seq
+      ORDER BY l.ord DESC,r.state_seq DESC LIMIT 1
+    ) e WHERE NOT e.deleted AND e.from_entity_id=${actor} AND e.relation_type IN ('member_of','holds_office_in')
+      AND e.valid_from_clock_ms<=ms AND (e.valid_until_clock_ms IS NULL OR e.valid_until_clock_ms>ms)
+      AND (e.relation_type<>'holds_office_in' OR e.attributes_jsonb->>'validUntilClockMs' IS NULL
+        OR (e.attributes_jsonb->>'validUntilClockMs')::float8>ms)`;
+}
+
+function visible(sql:Database,actor:string,field?:string|null,collective=true,parent=false):Fragment {
+  const data=parent ? sql`parent.data_jsonb` : sql`p.data_jsonb`;
+  const owner=parent ? sql`parent.owner_entity_id` : sql`p.owner_entity_id`;
+  const tags=parent ? sql`parent.tags` : sql`p.tags`;
+  const id=parent ? sql`parent.record_id` : sql`p.record_id`;
+  const grants=sql`CASE WHEN jsonb_typeof(${data}->'accessGrants')='array' THEN ${data}->'accessGrants' ELSE '[]'::jsonb END`;
+  const presumed=sql`coalesce(${data}#>>'{whoseOf,presumedEntityId}',${data}->>'presumedHolderEntityId')`;
+  const trust=sql`(${data}->>'heldInTrustForEntityId' IS NOT NULL OR coalesce(${data}->>'kind','')='trust_escrow'
+    OR coalesce(${data}->>'holdingKind','')='trust_beneficiary')`;
+  const group=sql`coalesce(${data}->>'collectiveEntityId',${owner})`;
+  return sql`(${data}->>'lens' IS DISTINCT FROM 'legal_omniscient'
+    AND (NOT ${trust} OR ${data}->'trustRevealed'='true'::jsonb OR ${data}->>'trusteeEntityId'=${actor}
+      OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE g->>'actorEntityId'=${actor} AND g->>'kind'='trustee'))
+    AND (coalesce(${presumed},${data}#>>'{whoseOf,legalEntityId}',${data}->>'primaryHolderEntityId',
+           ${owner},${data}->>'ownerEntityId',${data}->>'holderEntityId')=${actor}
+      OR ${data}->>'trusteeEntityId'=${actor}
+      OR (${data}->>'heldInTrustForEntityId'=${actor} AND ${data}->'trustRevealed'='true'::jsonb)
+      OR ${tags} @> ARRAY[${actor}::text] OR ${data}->'tags' @> jsonb_build_array(${actor}::text)
+      OR ${data}->'useGrants' @> jsonb_build_array(${actor}::text)
+      OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE
+        (g=to_jsonb(${actor}::text) OR g->>'actorEntityId'=${actor}) AND g->>'kind' IS DISTINCT FROM 'bearer_access'
+        AND (g->>'kind' IS DISTINCT FROM 'legal_owner' OR ${presumed} IS NULL))
+      ${!collective ? sql`` : sql`OR (${data} ?| ARRAY['charterId','motionId','officeId'] AND ${data} ? 'collectiveEntityId'
+        AND ${group} IN (SELECT to_entity_id FROM memberships))
+      OR (${data} ? 'accountId' AND ${data} ? 'balanceMinor' AND EXISTS (
+        SELECT FROM memberships m CROSS JOIN LATERAL jsonb_array_elements(m.attributes_jsonb->'authorityGrants') g
+        WHERE m.relation_type='holds_office_in' AND m.to_entity_id=${group}
+          AND g->>'kind' IN ('inspect_ledgers','disburse_up_to')
+          AND (g->>'currency' IS NULL OR g->>'currency'=${data}->>'currency')
+          AND (NOT g ? 'scopeEntityIds' OR g->'scopeEntityIds' ? ${group} OR g->'scopeEntityIds' ? ${id})))`}
+      ${parent || field===null ? sql`` : sql`OR (p.parent_record_id IS NOT NULL AND EXISTS (
+        SELECT FROM jsonb_array_elements(p.refs_jsonb) ref
+        CROSS JOIN LATERAL (
+          SELECT * FROM parent_records pr WHERE pr.blueprint_id=split_part(ref->>'toNs',':',1)
+            AND pr.table_id=split_part(ref->>'toNs',':',2) AND pr.record_id=p.parent_record_id
+        ) parent WHERE ref->>'toId'=p.parent_record_id AND ref->>'toNs'<>'kernel_entity'
+          ${field ? sql`AND ref->>'fieldName'=${field}` : sql``}
+          AND ${visible(sql,actor,null,true,true)}
+      ))`}
+    ))`;
+}
+
 function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
   if (!q.blueprintId || !q.tableId) throw new TypeError("Choose a Blueprint and a table");
-  const staged = [...edits].flatMap(d=>d.kind==="record" && d.key.blueprint_id===q.blueprintId &&
+  const changes=[...edits];
+  const staged = changes.flatMap(d=>d.kind==="record" && d.key.blueprint_id===q.blueprintId &&
     d.key.table_id===q.tableId && d.key.reality_id===c.realityId ? [{...d.key,...d.value,
       state_seq:c.seq+1,deleted:!d.value || !!d.value.deleted,tags:d.value?.tags ?? []}] : []);
   const skip=staged.length ? sql`AND NOT p.record_id=ANY(${staged.map(r=>r.record_id)}::text[])` : sql``;
@@ -91,9 +170,21 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     p.status_key,p.num_a,p.num_b,p.text_a,p.tags,p.unique_key`;
   let where=sql`TRUE ${seek}`;
   if (q.parentIds) where=sql`${where} AND parent_record_id=ANY(${q.parentIds}::text[])`;
-  if (q.q) where=sql`${where} AND starts_with(text_a,${q.q})`;
+  if (q.q) {
+    // sortText is stored in text_a. Custom records can also carry their own sort text.
+    const literal=q.q.replace(/[\\%_]/g,"\\$&");
+    const pattern=sql`'%' || ${literal}::text || '%'`;
+    where=sql`${where} AND (p.text_a ILIKE ${pattern} OR p.record_id ILIKE ${pattern}
+      OR p.data_jsonb->>'sort_text' ILIKE ${pattern} OR p.data_jsonb->>'sortText' ILIKE ${pattern})`;
+  }
+  const viewer=q.viewerMembrane;
+  const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
   for (const [key,v] of Object.entries(q.filters ?? {})) {
-    const col=sql.identifier(indexed(key));
+    // Filtering a player-visible portfolio must use the same owner the
+    // player can see. A legal owner hidden by a presumed one is not a match.
+    const col=key==="ownerEntityId" && restricted
+      ? sql`coalesce(p.data_jsonb#>>'{whoseOf,presumedEntityId}',p.data_jsonb->>'presumedHolderEntityId',p.owner_entity_id)`
+      : sql.identifier(indexed(key));
     if (key==="tags") {
       if (typeof v==="number") throw new TypeError("Choose text tags");
       where=sql`${where} AND tags @> ${Array.isArray(v) ? v : [v]}::text[]`;
@@ -102,36 +193,42 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
       where=sql`${where} AND ${col}=ANY(${v}::text[])`;
     } else where=sql`${where} AND ${col}=${v}`;
   }
-  const viewer=q.viewerMembrane;
-  const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
-  if (restricted) {
-    const ids=viewer.povEntityId && (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(viewer.povEntityId))
-      && viewer.audiences.includes("pov_actor") ? [viewer.povEntityId] : [];
-    where=sql`${where} AND COALESCE(data_jsonb#>>'{whoseOf,presumedEntityId}',data_jsonb#>>'{whoseOf,legalEntityId}',
-      data_jsonb->>'presumedHolderEntityId',data_jsonb->>'primaryHolderEntityId',owner_entity_id)=ANY(${ids}::text[])
-      AND (data_jsonb->'trustRevealed'='true'::jsonb OR
-        (data_jsonb->>'heldInTrustForEntityId' IS NULL
-          AND data_jsonb->>'kind' IS DISTINCT FROM 'trust_escrow'
-          AND data_jsonb->>'holdingKind' IS DISTINCT FROM 'trust_beneficiary'))
-      AND COALESCE(data_jsonb->>'lens','')<>'legal_omniscient'`;
-  }
+  const actor=viewer?.povEntityId;
+  const permitted=actor && viewer.audiences.includes("pov_actor") &&
+    (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(actor));
+  const field=q.tableId==="pending_votes" ? null : q.parentField;
+  if (restricted) where=sql`${where} AND ${permitted ? visible(sql,actor,field,q.collective) : sql`FALSE`}`;
   // A cursor or extension may explicitly pin the current head. Only an
   // earlier state cut needs the full historical projection.
-  const payload=restricted ? sql`p.data_jsonb` : sql`(SELECT v.data_jsonb
+  const payload=restricted || q.q ? sql`p.data_jsonb` : sql`(SELECT v.data_jsonb
     FROM rpe_v5.rpe_blueprint_record_rev v WHERE v.rev_id=p.rev_id)`;
   const source=c.seq!==c.headSeq
     ? sql`SELECT ${cols},p.data_jsonb FROM (${blueprintRows(sql,c,"record",{blueprintId:q.blueprintId,
       componentId:q.tableId,entityIds:typeof q.filters?.recordId==="string" ? [q.filters.recordId] : undefined})}) p
       WHERE NOT p.deleted ${skip} AND ${where}`
     : c.parentBranchId!=null
-    ? sql`SELECT ${cols},${payload} AS data_jsonb FROM (${liveFork(sql,c,q,cols,skip,where,window,restricted)}) p`
-    : sql`SELECT * FROM (SELECT ${cols},v.data_jsonb FROM rpe_v5.rpe_blueprint_head_ptr p
+    ? sql`SELECT ${cols},${payload} AS data_jsonb FROM (${liveFork(sql,c,q,cols,skip,where,window,restricted || !!q.q)}) p`
+    : sql`SELECT ${cols},p.data_jsonb FROM (SELECT ${cols},v.data_jsonb,v.refs_jsonb FROM rpe_v5.rpe_blueprint_head_ptr p
       JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
       WHERE p.world_id=${c.worldId} AND p.branch_id=${c.branchId} AND p.reality_id=${c.realityId}
-        AND p.blueprint_id=${q.blueprintId} AND p.table_id=${q.tableId} AND NOT p.deleted ${skip}) live WHERE ${where}`;
-  return staged.length ? sql`${source} UNION ALL SELECT ${cols},p.data_jsonb FROM
+        AND p.blueprint_id=${q.blueprintId} AND p.table_id=${q.tableId} AND NOT p.deleted ${skip}) p WHERE ${where}`;
+  const rows=staged.length ? sql`${source} UNION ALL SELECT ${cols},p.data_jsonb FROM
     jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p
     WHERE NOT p.deleted AND ${where}` : source;
+  if (!restricted || !permitted) return rows;
+  if (field===null) return q.collective===false ? rows : sql`WITH memberships AS (${memberships(sql,c,actor)}) ${rows}`;
+  // Only a declared, same-reality record reference can convey visibility.
+  // Currency codes and schedules also occupy parent_record_id but are not links.
+  const pending=changes.flatMap(d=>d.kind==="record" && d.key.reality_id===c.realityId ?
+    [{...d.key,...d.value,deleted:!d.value || !!d.value.deleted}] : []);
+  const parents=blueprintRows(sql,{...c,historical:c.seq!==c.headSeq},"record");
+  return sql`WITH memberships AS (${memberships(sql,c,actor)}),
+    ${pending.length ? sql`pending AS (SELECT * FROM jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,pending)})),` : sql``}
+    parent_records AS NOT MATERIALIZED (
+      SELECT * FROM (${parents}) v ${pending.length ? sql`WHERE NOT EXISTS (
+        SELECT FROM pending d WHERE (d.blueprint_id,d.table_id,d.record_id)=(v.blueprint_id,v.table_id,v.record_id))
+        UNION ALL SELECT * FROM pending WHERE NOT deleted` : sql``}
+    ) ${rows}`;
 }
 
 function decode(cursor:string) {
@@ -151,6 +248,11 @@ function record(q:TableKey,c:Cut,r:Row,viewer?:ViewerMembrane) {
     if (data.whoseOf?.presumedEntityId) delete data.whoseOf.legalEntityId;
     if (data.presumedHolderEntityId) delete data.primaryHolderEntityId;
     delete data.accessGrants;
+    delete data.useGrants;
+    if (data.presumedHolderEntityId) delete data.ownerEntityId;
+    if (data.whoseOf?.presumedEntityId) delete data.holderEntityId;
+    if (Array.isArray(data.tags)) data.tags=data.tags.filter((tag:unknown)=>typeof tag==="string"
+      && !tag.startsWith("interest:") && !tag.startsWith("trust_beneficiary:"));
   }
   return {blueprintId:q.blueprintId,tableId:q.tableId,recordId:String(r.record_id),realityId:c.realityId,
     stateSeq:Number(r.state_seq),parentRecordId:r.parent_record_id as string|null,data:data as unknown};
@@ -189,13 +291,14 @@ export async function aggregateAt(sql:Database,c:Cut,q:AggregateQuery,edits:Pend
   const expr=op==="sum" ? sql`sum(${field})` : op==="min" ? sql`min(${field})` :
     op==="max" ? sql`max(${field})` : op==="count" ? sql`count(*)` : undefined;
   if (!expr || q.groupBy==="tags") throw new TypeError("Unsupported aggregation");
-  const rows=await sql`SELECT ${group || sql`NULL`} AS bucket,${expr} AS value FROM (${selection(sql,c,q,edits)}) r
+  const rows=await sql`SELECT ${group || sql`NULL`} AS bucket,${expr} AS value
+    ${q.byCurrency ? sql`,max((data_jsonb->>'minorUnits')::int) AS scale` : sql``} FROM (${selection(sql,c,q,edits)}) r
     ${group ? sql`GROUP BY ${group} ORDER BY ${group}` : sql``} LIMIT ${limit+1}`;
   if (rows.length>limit) throw new RangeError("Narrow the grouping to fit the response");
   return rows.map(r=>{
     const value=r.value===null ? null : Number(r.value);
     if (value!==null && !Number.isSafeInteger(value)) throw new RangeError("Aggregate exceeds safe precision");
-    return {group:r.bucket as string|number|null,value};
+    return {group:r.bucket as string|number|null,value,...(r.scale!=null && {minorUnits:Number(r.scale)})};
   });
 }
 function readTable<T>(sql:Database,q:Scope & RecordQuery,read:(tx:Database,c:Cut)=>Promise<T>) {

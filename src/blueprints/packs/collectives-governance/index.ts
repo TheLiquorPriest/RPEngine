@@ -27,7 +27,7 @@ const linkedTransfer = obj({sourceAccountId:text,destAccountId:text,currency:tex
 const proposal = {collectiveEntityId:text,proposerEntityId:text,title:text,summary:text,dueClockMs:opt(num()),
   linkedTransfer:opt(linkedTransfer)};
 const badge = obj({label:text,icon:text,tone:oneOf(["info","warn","pos","neg"])});
-const point = obj({id:text,label:text,summary:text,domainBadge:badge,rank:natural,maxRank:natural});
+const point = obj({id:text,entityId:opt(text),label:text,summary:text,domainBadge:badge,rank:natural,maxRank:natural});
 const edge = obj({from:text,to:text,kind:text,label:text,polarity:oneOf(["positive","negative","neutral"])});
 const motion = obj({
   ...proposal,motionId:text,status:oneOf(["open","passed","rejected","tabled"]),votesFor:names,votesAgainst:names,
@@ -49,7 +49,7 @@ export const collectivesGovernanceBlueprint = defineBlueprint({
       indexMap:{ownerEntityId:"holderEntityId",targetEntityId:"collectiveEntityId",statusKey:"status",sortText:"title"},
       refs:[entity("collectiveEntityId","cascade"),entity("holderEntityId","set_null")],
       omnibarIndex:{label:"title",subtitle:"department"}}),
-    defineBlueprintTable({tableId:"motions",schema:motion,uniqueBy:"motionId",audiences:["gm_steward","author_horizon"],
+    defineBlueprintTable({tableId:"motions",schema:motion,uniqueBy:"motionId",audiences:["pov_actor","gm_steward","author_horizon"],
       indexMap:{ownerEntityId:"collectiveEntityId",targetEntityId:"proposerEntityId",sortText:"title",statusKey:"status",
         tags:"needsDecisionActorIds",numB:"dueClockMs"},
       refs:[entity("collectiveEntityId","cascade"),entity("proposerEntityId")],

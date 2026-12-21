@@ -1,5 +1,5 @@
 // UX §4.3. Banking, account terms and payroll live within Money & Property.
-import { workspaceAudiences } from "../sheets/authoring";
+import { castAudiences as workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const card = pick("cardId","Card","economy-modern-banking:payment_cards");
@@ -76,10 +76,10 @@ export const bankingViews: Panel[] = [
   ],{workspace:{id:"credit",archetype:"ledger",query:"creditLines"},queries:{creditLines}}),
   panel("facilities","Banking terms","banking_facilities",[
     ledger({label:"Account",policyLabel:"Overdrafts",autopayLabel:"Automatic payments"},
-      "No banking terms","Choose an account to record its rates and payment terms."),facility]),
+      "No banking terms","Choose an account to record its rates and payment terms."),facility],{audiences:workspaceAudiences}),
   panel("payroll","Payroll","payroll_profiles",[
     ledger({label:"Employee and employer",basisLabel:"Basis of pay",withholdingLabel:"Withholding",matchLabel:"Employer match"},
-      "No payroll terms","Link a pay schedule to the employee and employer."),payroll]),
+      "No payroll terms","Link a pay schedule to the employee and employer."),payroll],{audiences:workspaceAudiences}),
   panel("users","Authorized users","authorized_users",[
     ledger({label:"Person and card",status:"Access",spentMinor:"Spending in the last active month"},
       "No additional card users","Choose who may pay with a card and how much they can spend."),access]),

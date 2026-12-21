@@ -1,4 +1,8 @@
 /* UX §4. Fit each reading order inside its host, including a narrow drawer. */
+:is(.studio,[data-voice]) .full-record { display:inline-flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;color:var(--accent);font-weight:650; }
+:is(.studio,[data-voice]) .canvas .connections { height:clamp(340px,56dvh,680px); }
+:is(.studio,[data-voice]) .full-stage .canvas .connections { height:clamp(260px,74dvh,860px); }
 :is(.studio,[data-voice]) .view[data-workspace] { grid-template-columns:minmax(0,1fr); }
 :is(.studio,[data-voice]) .view[hidden] { display:none; }
 :is(.studio,[data-voice]) .chapter .view[data-workspace] { grid-template-columns:minmax(0,1fr);align-items:start; }

@@ -10,6 +10,7 @@ export interface Pairing {
   studioBase?: string;
 }
 export interface Snapshot {
+  transport?: "direct" | "relay";
   now: { label: string; clockEpochMs: number; calendar?: string; sky?: string };
   pov?: { name: string } | null;
   tracks?: { label: string; current: number; max: number }[];
@@ -292,7 +293,9 @@ export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
       if (!companion.castPage) throw Error("unavailable");
       return companion.castPage(msg.cursor,msg.turn);
     }
-    if (msg.action === "read") return (await client).read();
+    // Spindle relays the worker response. Only a direct client can
+    // report an unmediated connection to Studio.
+    if (msg.action === "read") return {...await (await client).read(),transport:"relay"};
     if (msg.action === "update") {
       const companion = await client;
       if (companion.update) return companion.update();
@@ -304,7 +307,7 @@ export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
         registrationSecret.length > 4096 || typeof worldId !== "string" || typeof branchId !== "string" ||
         (seatId != null && typeof seatId !== "string")) throw Error("pair");
       const binding = parsePairing(studioBase + "#/w/" + worldId + "/b/" + branchId + "/play", seatId ?? "", registrationSecret);
-      return (await client).read(binding);
+      return {...await (await client).read(binding),transport:"relay"};
     }
     if (msg.action === "ask" && typeof msg.question === "string" && typeof msg.turn === "number" && typeof msg.link === "string")
       return (await client).ask(msg.question, msg.turn, msg.link);

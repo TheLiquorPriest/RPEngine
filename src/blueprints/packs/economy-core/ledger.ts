@@ -299,7 +299,11 @@ async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
     source.currency!==args.currency || dest.currency!==args.currency || source.minorUnits!==dest.minorUnits)
     throw Error("Check the payer, recipient and currency of both accounts.");
   const status=args.status ?? old?.status ?? "active";
-  const data={paidMinor:0,arrearsMinor:0,cadence:"recurring",...old,...args,flowId,status,statusLabel:labelFor(status)};
+  if (old?.paidAhead && (old.amountMinor!==args.amountMinor || old.sourceAccountId!==args.sourceAccountId ||
+    old.destAccountId!==args.destAccountId || old.scheduleId!==args.scheduleId || old.cadence!==(args.cadence ?? old.cadence)))
+    throw Error("The next installment has already been paid. Wait for its due date before changing the schedule.");
+  const data={paidMinor:0,arrearsMinor:0,cadence:"recurring",...old,...args,flowId,status,minorUnits:source.minorUnits,
+    statusLabel:status==="active" && old?.paidAhead ? "Paid ahead" : labelFor(status)};
   if (old && (status==="disputed" || old.status==="disputed")) {
     data.daysLate=old.daysLate;
     data.lateFeeMinorUnits=old.lateFeeMinorUnits;
@@ -323,7 +327,8 @@ async function upsertHolding(args) {
   const holdingId=args.holdingId ?? key("holding");
   const old=(await bp.get("holdings",holdingId))?.data;
   const status=args.status ?? old?.status ?? "active";
-  const h={...old,...args,holdingKind:args.holdingKind.replace(" ","_"),holdingId,status,statusLabel:labelFor(status)};
+  const reserveAccount=await bp.get("accounts","economy.clearing:"+args.currency);
+  const h={...old,...args,minorUnits:reserveAccount?.data.minorUnits,holdingKind:args.holdingKind.replace(" ","_"),holdingId,status,statusLabel:labelFor(status)};
   if (h.shareBps!=null && h.percentBps!=null && h.shareBps!==h.percentBps)
     throw Error("Choose one consistent share of the property.");
   const share=Number((BigInt(h.valuationMinor)*BigInt(h.percentBps ?? h.shareBps ?? 10000)+5000n)/10000n);
@@ -335,8 +340,43 @@ async function upsertHolding(args) {
   h.positionTags=[trust(h) ? "Trust" : "Owned"];
   return save("holdings",holdingId,h,"Recorded "+h.assetLabel);
 }
+// One row pays one obligation. A prepaid installment is consumed at its
+// actual calendar boundary, so the next automatic cycle cannot charge twice.
+async function payFlow({flowId,...signers}) {
+  const f=await find("recurring_flows",flowId);
+  if (f.status!=="active" || f.paidAhead) throw Error("Choose an unpaid, active bill.");
+  const source=active(await find("accounts",f.sourceAccountId)),dest=active(await find("accounts",f.destAccountId));
+  const amount=f.arrearsMinor || f.amountMinor;
+  await checkSigners(source,{...signers,amountMinor:amount},await spendingRoom(source));
+  const drift=Object.create(null);
+  const periodKey="manual:"+String(input.asOfStateSeq+1);
+  await payParts(f,amount,source,dest,signers,periodKey,JSON.stringify([flowId,periodKey]),drift,false);
+  const status=f.cadence==="one_off" ? "closed" : "active";
+  const paidAhead=status==="active" && !f.arrearsMinor;
+  const output={...f,paidMinor:safe(f.paidMinor+amount),arrearsMinor:0,daysLate:0,paidAhead,status,
+    statusLabel:paidAhead ? "Paid ahead" : labelFor(status),lastAccruedClockMs:Math.floor(input.clockMs)};
+  await bp.put("recurring_flows",flowId,output);
+  return {output,centDrift:drift,wordedSummary:"Paid "+f.label+" · "+money(amount,source)};
+}
 async function run_payday_cycle({payerEntityId,periodKey,scheduleId,...signers}) {
   return settleFlows({entityId:payerEntityId,periodKey,scheduleId},signers);
+}
+async function payParts(f,amountMinor,source,dest,signers,periodKey,periodId,drift,overdraft) {
+  let remaining=amountMinor,index=0;
+  const payments=[];
+  for (const split of f.splits ?? []) {
+    const part=Number(BigInt(amountMinor)*BigInt(split.shareBps)/10000n);
+    if (part) payments.push([active(await find("accounts",split.destAccountId)),part]);
+    remaining-=part;
+  }
+  if (remaining) payments.push([dest,remaining]);
+  for (const [target,part] of payments) {
+    if (index) source=await find("accounts",f.sourceAccountId);
+    const result=await transfer(source,target,{...signers,flowId:f.flowId,amountMinor:part,currency:f.currency,memo:f.label,
+      periodKey,postingId:"flow:"+periodId+(index ? ":"+index : "")},overdraft,!signers);
+    drift[f.currency]=safe((drift[f.currency] ?? 0)+result.centDrift[f.currency]);
+    index++;
+  }
 }
 async function settleFlows(event,signers) {
   const scheduleId=event.data?.scheduleId ?? event.scheduleId ?? "payday_1_15";
@@ -352,30 +392,16 @@ async function settleFlows(event,signers) {
     const dest=await find("accounts",f.destAccountId);
     if (source.status!=="active" || dest.status!=="active" || source.amountMode==="vague" || dest.amountMode==="vague") continue;
     const policy=f.shortfallPolicy ?? "arrears";
-    const once=f.cadence==="one_off",due=safe((once && f.lastPeriodKey ? 0 : f.amountMinor)+f.arrearsMinor);
+    const once=f.cadence==="one_off",due=safe((f.paidAhead || once && f.lastPeriodKey ? 0 : f.amountMinor)+f.arrearsMinor);
     let amountMinor=due;
     if (due>available(source) && policy!=="overdraft") {
       if (policy==="block") throw Error("A scheduled payment needs funds.");
       amountMinor=policy==="partial" ? available(source) : 0;
       shortfalls++;
     }
-    if (signers) await checkSigners(source,{...signers,amountMinor:amountMinor || due},await spendingRoom(source));
+    if (signers && due) await checkSigners(source,{...signers,amountMinor:amountMinor || due},await spendingRoom(source));
     if (amountMinor) {
-      let remaining=amountMinor,index=0;
-      const payments=[];
-      for (const split of f.splits ?? []) {
-        const part=Number(BigInt(amountMinor)*BigInt(split.shareBps)/10000n);
-        if (part) payments.push([active(await find("accounts",split.destAccountId)),part]);
-        remaining-=part;
-      }
-      if (remaining) payments.push([dest,remaining]);
-      for (const [target,part] of payments) {
-        if (index) source=await find("accounts",f.sourceAccountId);
-        const result=await transfer(source,target,{...signers,flowId:f.flowId,amountMinor:part,currency:f.currency,memo:f.label,
-          periodKey,postingId:"flow:"+periodId+(index ? ":"+index : "")},policy==="overdraft",!signers);
-        drift[f.currency]=safe((drift[f.currency] ?? 0)+result.centDrift[f.currency]);
-        index++;
-      }
+      await payParts(f,amountMinor,source,dest,signers,periodKey,periodId,drift,policy==="overdraft");
       settled++;
     }
     const unpaid=policy==="forgive" ? 0 : due-amountMinor;
@@ -383,7 +409,7 @@ async function settleFlows(event,signers) {
     const daysLate=unpaid ? safe((f.daysLate ?? 0)+Math.max(0,Math.floor((now-since)/dayMs))) : 0;
     const arrearsMinor=unpaid ? safe(unpaid+(f.lateFeeMinorUnits ?? 0)) : 0;
     const status=once && !arrearsMinor ? "closed" : "active";
-    await bp.put("recurring_flows",f.flowId,{...f,lastPeriodKey:periodKey,paidMinor:safe(f.paidMinor+amountMinor),
+    await bp.put("recurring_flows",f.flowId,{...f,paidAhead:false,lastPeriodKey:periodKey,paidMinor:safe(f.paidMinor+amountMinor),
       status,statusLabel:labelFor(status),arrearsMinor,daysLate,lastAccruedClockMs:now});
     // A missed or forgiven bill has no cash posting. Remember it too so an
     // older manual cycle cannot double the arrears after another tick.

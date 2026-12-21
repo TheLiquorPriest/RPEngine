@@ -3,7 +3,7 @@
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { BoardViewSchema } from "../../viewspec";
-import { companion, workspaceAudiences, details, fieldsFor, kernelReads, ledger, metrics, ownerRef, pageSource, person, place,
+import { companion, workspaceAudiences, details, fieldsFor, kernelReads, storyTime, ledger, metrics, ownerRef, pageSource, person, place,
   placeRef, record, rules, steward, timeline, verb } from "../sheets/authoring";
 
 const position = obj({ x: num(), y: num(), z: num() });
@@ -126,10 +126,10 @@ export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
       $bind: { Condition: "journal.needs.statusSummary", "Next commitment": "journal.nextCommitment" },
       nodes: [details("Condition","Next commitment"),ledger({ title: "Activity", body: "Update" },
         "No recent activity","Your daily updates appear here.")] }],
-  guestSource: kernelReads + pageSource + `
+  guestSource: kernelReads + pageSource + storyTime + `
 const hour = 3600000;
 const mod = (n,d)=>((n%d)+d)%d;
-const stamp = ms=>new Date(ms).toISOString().slice(0,16).replace("T"," ");
+const stamp = storyStamp;
 async function person(id) {
   const actor = await requireEntity(id,"person");
   if (!actor.aliveOrIntact || actor.presence==="away") throw Error("Choose a living character in this reality.");

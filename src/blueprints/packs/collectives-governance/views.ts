@@ -48,13 +48,26 @@ export const governanceViews: Panel[] = [
   ],{hostSlot:"play.pov.folio",audiences:["pov_actor"],readOnlyMode:"strip_with_fallback",
     queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{ownerEntityId:"$selectedId",statusKey:"open"}}}}),
   panel("governance","Collectives & Orgs","motions",[
-    metrics("Groups","Offices to fill","Open votes"),diagram,motions,charter,office,propose,vote,
+    metrics("Groups","Offices to fill","Open votes"),diagram,
+    {type:"MatrixGrid",title:"Voting alignment",rows:[],columns:[],cells:[],emptyNotice:{type:"EmptyNotice",
+      title:"No ballots to compare",body:"Member positions will appear when a group opens a vote."}},
+    motions,charter,office,propose,vote,
   ],{
+    audiences:workspaceAudiences,
     workspace:{id:"governance",archetype:"constellation",query:"motions",detailQuery:"selected"},
     queries:{motions:{tableId:"motions",sortBy:"sortText",limit:10},selected:{tableId:"motions",filters:{recordId:"$selectedId"}},
+      charters:{tableId:"charters",sortBy:"sortText",limit:50},
+      offices:{tableId:"offices",sortBy:"sortText",limit:50},
       groups:{tableId:"charters",aggregate:"count"},vacant:{tableId:"offices",aggregate:"count",filters:{statusKey:"vacant"}},
       pending:{tableId:"motions",aggregate:"count",filters:{statusKey:"open"}}},
-    $bind:{"Constellation.nodes":"motions.graphNodes","Constellation.edges":"motions.graphEdges"},
+    $bind:{"Constellation.nodes":"motions.graphNodes","Constellation.edges":"motions.graphEdges",
+      "Constellation.nodes.group.entityId":"charters.collectiveEntityId","Constellation.nodes.group.label":"charters.label",
+      "Constellation.nodes.group.summary":"charters.orgKind","Constellation.nodes.group.badge":"charters.status",
+      "Constellation.nodes.person.entityId":"offices.holderEntityId","Constellation.nodes.person.label":"offices.holderLabel",
+      "Constellation.nodes.person.summary":"offices.title","Constellation.nodes.person.badge":"offices.status",
+      "Constellation.edges.group.person.office.from":"offices.collectiveEntityId","Constellation.edges.group.person.office.to":"offices.holderEntityId",
+      "Constellation.edges.group.person.office.label":"offices.title",
+      "MatrixGrid.links.ballot":"motions.graphEdges","MatrixGrid.points":"motions.graphNodes"},
     $agg:{"Groups":"groups","Offices to fill":"vacant","Open votes":"pending"},
   }),
   panel("openVotes","Collectives & Orgs","pending_votes",[
@@ -66,7 +79,7 @@ export const governanceViews: Panel[] = [
     ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),office],{audiences:workspaceAudiences}),
   panel("charters","Group charters","charters",[
     ledger({label:"Charter",orgKind:"Group type",signatoryThreshold:"Signatures required",status:"Status"},
-      "No charters here","Set the rules for a group to start a vote."),charter]),
+      "No charters here","Set the rules for a group to start a vote."),charter],{audiences:workspaceAudiences}),
   panel("decisions","Pending Decisions","motions",[
     metrics("Open votes"),motions,vote,
   ],{hostSlot:"gm.desk.panel",queries:{entries:{tableId:"motions",sortBy:"sortText",limit:25,filters:{statusKey:"open"}},

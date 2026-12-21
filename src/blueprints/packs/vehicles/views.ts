@@ -47,7 +47,7 @@ export const vehicleViews: Panel[] = [
     $agg:{"Vehicles":"total","Parked":"parked","People aboard":"aboard"}}),
   panel("cargo","Cargo spaces","compartments",[
     ledger({label:"Compartment",itemLabel:"Contents",loadKg:"Load in kilograms",capacityKg:"Capacity in kilograms",lockLabel:"Access"},
-      "No cargo spaces","Choose a vehicle and add a compartment."),space,cargo]),
+      "No cargo spaces","Choose a vehicle and add a compartment."),space,cargo],{audiences:workspaceAudiences}),
   panel("passengers","People aboard","passengers",[occupants,board,leave],{audiences:workspaceAudiences,
     queries:{entries:{tableId:"passengers",sortBy:"sortText",limit:25,filters:{statusKey:"boarded"}}}}),
   panel("owned","Owned Vehicles","fleet_records",[

@@ -80,6 +80,7 @@ export const ProgressBarSchema = obj({
 const pagination = opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) }));
 export const LedgerTableSchema = obj({
   type: lit("LedgerTable"),
+  rowAction: opt(obj({ button: ActionButtonSchema, recordArg:text, when:opt(obj({field:text,equals:text})) })),
   columns: arr(obj({
     key: text, label: text, align: opt(oneOf(["left", "center", "right"])), format: opt(oneOf(["text", "number", "amount"])),
   }), { minItems: 2 }),
@@ -114,7 +115,7 @@ export const ConstellationSchema = obj({
   type: lit("Constellation"), layout: oneOf(["radial", "tiered", "web", "sugiyama", "force"]),
   domainBadges: opt(arr(badge)), poolBar: opt(ProgressBarSchema),
   nodes: arr(obj({
-    ...identity, rank: opt(natural), maxRank: opt(natural), domainBadge: opt(badge), tier: opt(natural), state: opt(oneOf(["locked", "available", "active"])),
+    ...identity, entityId: opt(text), rank: opt(natural), maxRank: opt(natural), domainBadge: opt(badge), tier: opt(natural), state: opt(oneOf(["locked", "available", "active"])),
     summary: text, verbForm: opt(VerbFormSchema),
   }), { minItems: 1 }),
   edges: arr(obj({ from: text, to: text, kind: text, label: opt(text), polarity: opt(oneOf(["positive","negative","neutral"])) })),
@@ -146,13 +147,13 @@ export const CycleDialSchema = obj({
 export const FolioCardSchema = obj({
   type: lit("FolioCard"), layout: oneOf(["grid", "deck"]),
   cards: arr(obj({
-    id: text, title: text, subtitle: opt(text), flavorCue: opt(text), imageMediaId: opt(text),
+    id: text, title: text, provenance: opt(text), subtitle: opt(text), flavorCue: opt(text), imageMediaId: opt(text),
     metrics: opt(MetricRowSchema), badges: opt(arr(badge)), body: text, primaryAction: opt(action),
   })), emptyNotice: EmptyNoticeSchema,
 });
 
 export const MatrixGridSchema = obj({
-  type: lit("MatrixGrid"), rows: arr(obj(identity)), columns: arr(obj(identity)),
+  type: lit("MatrixGrid"), title: opt(text), rows: arr(obj(identity)), columns: arr(obj(identity)),
   cells: arr(obj({ rowId: text, columnId: text, value, tone: opt(tone), icon: opt(text), verbForm: opt(VerbFormSchema) })),
   pagination, emptyNotice: opt(EmptyNoticeSchema),
 });
@@ -170,14 +171,14 @@ const leaves = [
 ] as const;
 export type ViewNode = Static<typeof leaves[number]>
   | { type: "Accordion"; summary: string; badge?: Static<typeof badge>; defaultOpen?: boolean; children: ViewNode[] }
-  | { type: "ComparisonSplit"; leftLabel: string; rightLabel: string; left: ViewNode[]; right: ViewNode[]; deltaSummary?: string };
+  | { type: "ComparisonSplit"; leftLabel: string; rightLabel: string; rightVeilOpenOnly?:boolean; left: ViewNode[]; right: ViewNode[]; deltaSummary?: string };
 export type NodeOf<T extends ViewNode["type"]> = Extract<ViewNode, { type: T }>;
 function accordion(child: Schema<ViewNode>) {
   return obj({ type: lit("Accordion"), summary: text, badge: opt(badge), defaultOpen: opt(bool()), children: arr(child) });
 }
 function comparison(child: Schema<ViewNode>) {
   return obj({
-    type: lit("ComparisonSplit"), leftLabel: text, rightLabel: text,
+    type: lit("ComparisonSplit"), leftLabel: text, rightLabel: text, rightVeilOpenOnly:opt(bool()),
     left: arr(child), right: arr(child), deltaSummary: opt(text),
   });
 }
@@ -190,7 +191,7 @@ export const NamedQuerySchema = obj({
   tableId:text, sortBy:opt(oneOf(["sortNum","sortText","recordId"])), direction:opt(oneOf(["asc","desc"])),
   filters:opt(map(union([text,num(),arr(text)]))), limit:opt(int({minimum:1,maximum:50})),
   aggregate:opt(oneOf(["count","sum","min","max"])), field:opt(oneOf(["sortNum","numA","numB"])),
-  groupBy:opt(text),
+  groupBy:opt(text), byCurrency:opt(bool()), veilOpenOnly:opt(bool()),
 });
 export const viewMetadata = {
   workspace:opt(obj({ archetype:WorkspaceArchetypeSchema, id:opt(text), query:opt(text), title:opt(text),

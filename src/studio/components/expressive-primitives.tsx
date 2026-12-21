@@ -1,6 +1,6 @@
 // UX-SPEC §§4.1, 6.2 and 11. Spatial views and their small-screen reading orders.
 import type { ComponentChildren, TargetedPointerEvent } from "preact";
-import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import type { NodeOf } from "../../blueprints/viewspec";
 import { displayText } from "./core-primitives";
 import { Dialog, useView, type Receipt } from "./interactive-primitives";
@@ -15,14 +15,31 @@ function polar(radius: number, degrees: number): Point {
 }
 
 // A drag only pans. A second pointer always cancels a pending hold.
-function Canvas({ width,height,label,children,hold,clear,fullscreen=false }: {
+function Canvas({ width,height,label,children,hold,clear,fullscreen=false,anchor }: {
   width:number;height:number;label:string;children:ComponentChildren;fullscreen?:boolean;
-  hold?(point:Point):void;clear?():void;
+  hold?(point:Point):void;clear?():void;anchor?:Point;
 }) {
   const {desktop}=useView();
-  const interactive=desktop || fullscreen;
-  const initial={x:0,y:0,zoom:1};
+  const interactive=desktop || fullscreen || !!anchor;
+  const svg=useRef<SVGSVGElement>(null);
+  const [bounds,measure]=useState({width:0,height:0});
+  useLayoutEffect(()=>{
+    if (!anchor) return;
+    const observer=new ResizeObserver(([entry])=>{
+      const {width,height}=entry.contentRect;
+      if (width && height) measure({width,height});
+    });
+    observer.observe(svg.current!);
+    return ()=>observer.disconnect();
+  },[!!anchor]);
+  // Cap the visible world, not the physical size of a point. At minimum
+  // zoom one coordinate unit covers at least one CSS pixel.
+  const w=anchor ? Math.min(width,bounds.width || width) : width;
+  const h=anchor ? Math.min(height,bounds.height || height) : height;
+  const initial={x:anchor ? between(anchor.x-w/2,0,width-w) : 0,
+    y:anchor ? between(anchor.y-h/2,0,height-h) : 0,zoom:1};
   const [camera,set]=useState(initial);
+  useLayoutEffect(()=>set(initial),[width,height,w,h,anchor]);
   const pointers=useRef(new Map<number,Point>());
   const moved=useRef(false);
   const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -36,12 +53,12 @@ function Canvas({ width,height,label,children,hold,clear,fullscreen=false }: {
   },[hold,interactive]);
   const frame = (zoom: number, x = camera.x, y = camera.y) => {
     const k = between(zoom, 1, maxZoom);
-    return { x: between(x, 0, width - width / k), y: between(y, 0, height - height / k), zoom: k };
+    return { x: between(x, 0, width - w / k), y: between(y, 0, height - h / k), zoom: k };
   };
   function zoom(factor: number) {
     const next = between(camera.zoom * factor, 1, maxZoom);
     const d = (1 / camera.zoom - 1 / next) / 2;
-    set(frame(next, camera.x + width * d, camera.y + height * d));
+    set(frame(next, camera.x + w * d, camera.y + h * d));
   }
   type Pointer = TargetedPointerEvent<SVGSVGElement>;
   function point(e: Pointer) {
@@ -80,8 +97,13 @@ function Canvas({ width,height,label,children,hold,clear,fullscreen=false }: {
     if (!moved.current && !(e.target as Element).closest('[role="button"]')) clear?.();
   }
   return <div class="canvas">
-    <svg role="group" style={{touchAction:interactive ? "none" : "pan-y"}}
+    <svg ref={svg} class={anchor && "connections"} role="group" style={{touchAction:desktop || fullscreen ? "none" : "pan-y"}}
       onKeyDown={e=>{
+        if (e.key==="+" || e.key==="-" || e.key==="=") {
+          e.preventDefault();
+          zoom(e.key==="-" ? .75 : 1.5);
+          return;
+        }
         if (!e.key.startsWith("Arrow")) return;
         const items=[...e.currentTarget.querySelectorAll<SVGGElement>('[role="button"]')];
         const index=items.indexOf(e.target as SVGGElement);
@@ -91,15 +113,19 @@ function Canvas({ width,height,label,children,hold,clear,fullscreen=false }: {
         const next=items[(index+offset+items.length)%items.length];
         items[index].tabIndex=-1;next.tabIndex=0;next.focus({preventScroll:true});
         const {e:x,f:y}=next.transform.baseVal.consolidate()!.matrix;
-        set(frame(camera.zoom,x-width/(2*camera.zoom),y-height/(2*camera.zoom)));
-      }} aria-label={label} viewBox={[camera.x, camera.y, width / camera.zoom, height / camera.zoom].join(" ")}
+        set(frame(camera.zoom,x-w/(2*camera.zoom),y-h/(2*camera.zoom)));
+      }} aria-label={label} viewBox={[camera.x, camera.y, w / camera.zoom, h / camera.zoom].join(" ")}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onClickCapture={e => { if (e.detail && moved.current) e.stopPropagation(); }}
       onPointerCancel={e => {cancel();moved.current=true;pointers.current.delete(e.pointerId);}}>{children}</svg>
     <div class="row zoom">
+      {anchor && h/camera.zoom<height && <button aria-label="Pan up" disabled={camera.y<=0}
+        onClick={()=>set(frame(camera.zoom,camera.x,camera.y-.72*h/camera.zoom))}>↑</button>}
       <button aria-label="Zoom out" disabled={camera.zoom === 1} onClick={() => zoom(0.75)}>−</button>
-      <button onClick={() => set(initial)}>Fit</button>
+      <button onClick={() => set(initial)}>{anchor ? "Reset" : "Fit"}</button>
       <button aria-label="Zoom in" disabled={camera.zoom === maxZoom} onClick={() => zoom(1.5)}>+</button>
+      {anchor && h/camera.zoom<height && <button aria-label="Pan down" disabled={camera.y>=height-h/camera.zoom}
+        onClick={()=>set(frame(camera.zoom,camera.x,camera.y+.72*h/camera.zoom))}>↓</button>}
     </div>
   </div>;
 }
@@ -124,34 +150,62 @@ function Inspector({ title, close, children }: { title: string; close(): void; c
     <aside class="inspector stack"><h3>{title}</h3>{children}<button onClick={close}>Close</button></aside>;
 }
 
+// Greedy feedback arc ordering. Peel sources and sinks; when a cycle
+// remains choose the vertex with the greatest outgoing surplus. Reverse
+// only the ranking constraints, never the displayed relationships.
+function rankGraph(node:ConstellationData,levels:Map<string,number>) {
+  const incoming=Map.groupBy(node.edges,e=>e.to),outgoing=Map.groupBy(node.edges,e=>e.from);
+  const open=new Set(levels.keys()),left:string[]=[],right:string[]=[];
+  const degree=new Map([...open].map(id=>[id,{in:incoming.get(id)?.length ?? 0,out:outgoing.get(id)?.length ?? 0}]));
+  while (open.size) {
+    let pick="",best=-Infinity,sink=false;
+    for (const id of open) {
+      const d=degree.get(id)!;
+      if (!d.in || !d.out) {pick=id;sink=!!d.in;break;}
+      if (d.out-d.in>best) {pick=id;best=d.out-d.in;}
+    }
+    open.delete(pick);
+    (sink ? right : left).push(pick);
+    for (const {to} of outgoing.get(pick) ?? []) degree.get(to)!.in--;
+    for (const {from} of incoming.get(pick) ?? []) degree.get(from)!.out--;
+  }
+  const order=left.concat(right.reverse()),seen=new Set<string>();
+  const parents=new Map<string,string[]>();
+  for (const id of order) {
+    const prior=[...(incoming.get(id) ?? []).map(e=>e.from),...(outgoing.get(id) ?? []).map(e=>e.to)]
+      .filter(p=>seen.has(p));
+    for (const p of prior) levels.set(id,Math.max(levels.get(id)!,levels.get(p)!+1));
+    parents.set(id,prior);
+    seen.add(id);
+  }
+  return parents;
+}
+
 export function coordinates(node: ConstellationData) {
   const force=node.layout==="force";
   const layered=!force && (node.layout==="sugiyama" || node.layout==="tiered" || node.nodes.length>10);
   const index=new Map(node.nodes.map((n,i)=>[n.id,i]));
   const levels=new Map(node.nodes.map(n=>[n.id,n.tier ?? 0]));
-  const children=Map.groupBy(node.edges,e=>e.from),parents=Map.groupBy(node.edges,e=>e.to);
-  if (layered) {
-    const degree=new Map(node.nodes.map(n=>[n.id,parents.get(n.id)?.length ?? 0]));
-    const queue=node.nodes.map(n=>n.id).filter(id=>!degree.get(id));
-    for (const id of queue) for (const {to} of children.get(id) ?? []) {
-      levels.set(to,Math.max(levels.get(to)!,levels.get(id)!+1));
-      degree.set(to,degree.get(to)!-1);
-      if (!degree.get(to)) queue.push(to);
-    }
-  }
+  const parents=layered ? rankGraph(node,levels) : new Map<string,string[]>();
   const byLevel=Map.groupBy(node.nodes,n=>levels.get(n.id)!);
   const tiers=[...byLevel.keys()].sort((a,b)=>a-b);
   const across=Math.max(4,Math.ceil(Math.sqrt(node.nodes.length*1.2)));
-  const width=layered ? Math.max(560,...[...byLevel.values()].map(n=>n.length*165)) :
-    force ? across*165 : 560;
-  const height=layered ? Math.max(320,tiers.length*175) : force ? Math.max(3,Math.ceil(node.nodes.length/across)+1)*120 : 320;
+  // Keep independent groups in a grid below the connected ranks. A single
+  // office should not turn dozens of unrelated charters into one long row.
+  const linked=new Set(node.edges.flatMap(e=>[e.from,e.to]));
+  const loose=layered ? node.nodes.filter(n=>!linked.has(n.id)) : [];
+  const ranks=layered ? tiers.map(t=>byLevel.get(t)!.filter(n=>linked.has(n.id))).filter(group=>group.length) :
+    tiers.map(t=>byLevel.get(t)!);
+  const widest=Math.max(Math.min(across,loose.length),...ranks.map(n=>n.length));
+  const width=layered ? Math.max(400,widest*180+160) : force ? across*165 : 560;
+  const height=layered ? Math.max(260,(ranks.length+Math.ceil(loose.length/across))*140) :
+    force ? Math.max(3,Math.ceil(node.nodes.length/across)+1)*120 : 320;
   const points = new Map<string, Point>();
-  tiers.forEach((tier, j) => {
-    const group = byLevel.get(tier)!;
+  ranks.forEach((group,j) => {
     if (layered) {
       const center=(id:string)=>{
         const edges=parents.get(id) ?? [];
-        return edges.reduce((n,e)=>n+(points.get(e.from)?.x ?? 0),0)/Math.max(1,edges.length);
+        return edges.reduce((n,e)=>n+(points.get(e)?.x ?? 0),0)/Math.max(1,edges.length);
       };
       group.sort((a,b)=>center(a.id)-center(b.id));
     }
@@ -160,12 +214,14 @@ export function coordinates(node: ConstellationData) {
       const web = polar(115, index.get(n.id)! * 360 / node.nodes.length - 90);
       const spiral=polar(Math.sqrt((points.size+.5)/node.nodes.length)*.41,137.508*points.size);
       const pos=force ? {x:width*(.5+spiral.x),y:height*(.5+spiral.y)} :
-        layered ? {x:width*(i+.5)/group.length,y:height*(j+.5)/tiers.length} : node.layout === "tiered" ? {
-        x: 560 * (i + 1) / (group.length + 1), y: 42 + 220 * j / Math.max(1, tiers.length - 1),
-      } : node.layout === "web" || (j === 0 && group.length > 1)
+        layered ? {x:width/2+(i-(group.length-1)/2)*180,y:(j+.5)*140} : node.layout === "web" || (j === 0 && group.length > 1)
         ? { x: 280 + 1.7 * web.x, y: 155 + web.y } : { x: 280 + 1.7 * offset.x, y: 155 + offset.y };
       points.set(n.id, pos);
     });
+  });
+  loose.forEach((n,i)=>{
+    const row=Math.floor(i/across),count=Math.min(across,loose.length-row*across);
+    points.set(n.id,{x:width/2+(i%across-(count-1)/2)*180,y:70+(ranks.length+row)*140});
   });
   if (force) for (let step=0;step<7;step++) {
     // Spring relaxation before collision resolution. Stable input order,
@@ -199,30 +255,47 @@ export function coordinates(node: ConstellationData) {
       p.y=(Math.floor(cell/across)+.5)*120;
     }
   }
-  return {tiers,points,width,height,byLevel};
+  return {tiers,points,width,height,byLevel,levels,layered};
+}
+function routeEdge(a:Point,b:Point,span:number,width:number,lane:number) {
+  if (a===b) return {d:`M${a.x-20} ${a.y-14} c-68 -65 108 -65 40 0`,x:a.x,y:a.y-52};
+  const dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy);
+  const offset=26/length;
+  if (span<=1) return {d:`M${a.x+dx*offset} ${a.y+dy*offset} L${b.x-dx*offset} ${b.y-dy*offset}`,
+    x:a.x+dx*.5,y:a.y+dy*.5+12};
+  // Use the space below the source and above the target, with a separate
+  // outside channel across intermediate ranks. Incoming arrows retain direction.
+  const side=a.x+b.x===width ? (dy<0 ? -1 : 1) : a.x+b.x<width ? -1 : 1;
+  const gutter=side<0 ? 54+lane%6*7 : width-54-lane%6*7;
+  const start=a.y+(dy>0 ? 72 : -52),end=b.y+(dy>0 ? -52 : 72);
+  return {d:`M${a.x+side*26} ${a.y} H${a.x+side*78} V${start} H${gutter} V${end} H${b.x+side*78} V${b.y} H${b.x+side*26}`,
+    x:(gutter+b.x+side*78)/2,y:end-6};
 }
 export function Constellation({ node }: { node: ConstellationData }) {
-  const { mobile, desktop, render } = useView();
-  const [id, set] = useState(desktop ? node.nodes[0].id : "");
+  const { mobile, desktop, render,host } = useView();
+  const marker=useId();
+  const first=node.edges[0]?.from ?? node.nodes[0].id;
+  const [id, set] = useState(desktop ? first : "");
   const [inspect, show] = useState(false);
   useEffect(() => { if (desktop || mobile) show(false); }, [desktop, mobile]);
   const nodes=useMemo(()=>new Map(node.nodes.map(n=>[n.id,n])),[node]);
   const selected=nodes.get(id);
-  const {tiers,points,width,height,byLevel}=useMemo(()=>coordinates(node),[node]);
+  const {tiers,points,width,height,byLevel,levels,layered}=useMemo(()=>coordinates(node),[node]);
   const [canvas,toggle]=useState(false);
-  useEffect(()=>{if (!mobile) toggle(false);},[mobile]);
+  useEffect(()=>{if (desktop) toggle(false);},[desktop]);
   const caption=(e:ConstellationData["edges"][number])=>
-    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : "! ")+(e.label ?? e.kind);
+    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : "")+(e.label ?? e.kind);
   const header=<>
     {node.poolBar && render([node.poolBar])}
     {node.domainBadges?.length ? render([{type:"BadgeStrip",badges:node.domainBadges}]) : null}
-    {mobile && !canvas && <button onClick={()=>toggle(true)}>Inspect Graph</button>}
+    {!desktop && !canvas && <button onClick={()=>toggle(true)}>{mobile ? "Inspect Graph" : "Fullscreen Graph"}</button>}
   </>;
   const details = selected && <>
     {selected.domainBadge ? render([{type:"BadgeStrip",badges:[selected.domainBadge]}]) :
       selected.state && <span class="pill">{selected.state}</span>}
     {selected.rank!=null && <strong>Rank {selected.rank}{selected.maxRank!=null && " / "+selected.maxRank}</strong>}
     <p>{selected.summary}</p>
+    {selected.entityId && <button onClick={()=>{show(false);toggle(false);host.openEntity(selected.entityId!);}}>Inspect Entity ↗</button>}
     {node.edges.filter(e=>e.from===id || e.to===id).map(e=>{
       const other=nodes.get(e.from===id ? e.to : e.from)!;
       return <button class="ghost" onClick={()=>set(other.id)}>{e.from===id ? "→ " : "← "}{caption(e)} · {other.label}</button>;
@@ -242,23 +315,33 @@ export function Constellation({ node }: { node: ConstellationData }) {
     </section>)}
   </section>;
   const graph=<section class="stack">{header}<div class="spatial">
-    <Canvas fullscreen={canvas} width={width} height={height} label="Connections" clear={() => set("")}>
-      {node.edges.map(e => {
-        const a = points.get(e.from)!, b = points.get(e.to)!;
-        const lit = nodes.get(e.from)?.state === "active";
-        return <g><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={lit ? "var(--accent)" : "var(--border-control)"}
-          stroke-width={lit ? 2 : 1} stroke-dasharray={lit ? undefined : "4 4"}><title>{e.kind}</title></line>
-          <text x={(a.x+b.x)/2} y={(a.y+b.y)/2+12} font-size="12"
+    <Canvas fullscreen={canvas} width={width} height={height} label="Connections" clear={() => set("")}
+      anchor={points.get(first)}>
+      <defs>{["pos","neg","info","muted"].map(tone=>
+        <marker id={marker+tone} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+          <path d="M0 0 L8 4 L0 8 Z" fill={tone==="muted" ? "var(--fg-muted)" : "var(--tone-"+tone+")"}/>
+        </marker>)}</defs>
+      {node.edges.map((e,i) => {
+        const a=points.get(e.from)!,b=points.get(e.to)!;
+        const span=layered ? Math.abs(levels.get(e.to)!-levels.get(e.from)!) : 1;
+        const path=routeEdge(a,b,span,width,i);
+        const tone=e.polarity==="positive" ? "pos" : e.polarity==="negative" ? "neg" :
+          e.kind==="office" || e.kind==="deliberation" ? "info" : "muted";
+        const color=tone==="muted" ? "var(--fg-muted)" : "var(--tone-"+tone+")";
+        return <g><path d={path.d} stroke={color} stroke-width="1.8" fill="none" marker-end={`url(#${marker+tone})`}
+          stroke-dasharray={tone==="neg" ? "6 3" : tone==="muted" ? "3 4" : undefined}><title>{caption(e)}</title></path>
+          <text x={path.x} y={path.y} font-size="12" fill={color}
             paint-order="stroke" stroke="var(--bg-elevated)" stroke-width="4">{caption(e)}</text></g>;
       })}
-      {node.nodes.map((n,i) => {
+      {node.nodes.map(n => {
         const { x, y } = points.get(n.id)!;
-        return <g {...activate(() => { set(n.id); show(!desktop); },i===0)} aria-label={[n.label,n.domainBadge?.label ?? n.state].filter(Boolean).join(", ")} aria-pressed={id === n.id}
+        return <g {...activate(() => { set(n.id); show(!desktop); },n.id===first)} aria-label={[n.label,n.domainBadge?.label ?? n.state].filter(Boolean).join(", ")} aria-pressed={id === n.id}
           class="skill" data-state={n.state} transform={`translate(${x} ${y})`}>
-          <circle r="19" /><circle r="14" />
+          <circle r="24" /><circle r="18" />
+          <title>{n.label}</title>
           <text y="5">{n.rank ?? (n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+")}</text>
-          <text y="37" class="caption">{n.label}</text>
-          {(n.domainBadge || n.rank!=null) && <text y="54" class="caption" data-tone={n.domainBadge?.tone}>
+          <text y="41" class="caption">{n.label.length>22 ? n.label.slice(0,21)+"…" : n.label}</text>
+          {(n.domainBadge || n.rank!=null) && <text y="56" class="caption" data-tone={n.domainBadge?.tone}>
             {[n.domainBadge?.label,n.rank!=null && "Rank "+n.rank+(n.maxRank ? "/"+n.maxRank : "")].filter(Boolean).join(" · ")}
           </text>}
         </g>;
@@ -266,7 +349,7 @@ export function Constellation({ node }: { node: ConstellationData }) {
     </Canvas>
     {selected && (desktop || inspect) && <Inspector title={selected.label} close={() => { set(""); show(false); }}>{details}</Inspector>}
   </div></section>;
-  return mobile ? <Dialog title="Connections" fullscreen close={()=>{toggle(false);show(false);}}>{graph}</Dialog> : graph;
+  return canvas ? <Dialog title="Connections" fullscreen close={()=>{toggle(false);show(false);}}>{graph}</Dialog> : graph;
 }
 
 function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number] }) {
@@ -287,6 +370,8 @@ function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number
 export function ParcelMap({ node }: { node: Parcel }) {
   const { mobile, desktop, host, readOnly } = useView();
   const [drawing, draw] = useState(false);
+  const [plan,setPlan]=useState(false);
+  const list=mobile && !plan && !drawing;
   const [armed,arm]=useState(false);
   const [destination,pickDestination]=useState("");
   const [receipt,record]=useState<Receipt>(),[busy,wait]=useState(false),[error,fail]=useState("");
@@ -318,7 +403,8 @@ export function ParcelMap({ node }: { node: Parcel }) {
     wait(true);fail("");
     try {
       const change=await host.moveToken(selected.id,room.id,point?.x ?? room.x+room.width/2,point?.y ?? room.y+room.height/2);
-      if (change) record(change);
+      if (change && host.showReceipt) host.showReceipt(change);
+      else if (change) record(change);
       else draw(false);
       show(false);pickDestination("");arm(false);
     } catch {fail("Couldn’t move this person. Check the destination and try again.");}
@@ -367,8 +453,11 @@ export function ParcelMap({ node }: { node: Parcel }) {
     </>}
   </Inspector>;
   const content=<section class="stack">
-    {compact && !drawing && <div class="row">
-      <h4>Room / Region List</h4>
+    {mobile && !drawing && <div class="row segments" role="group" aria-label="Map display">
+      <button aria-pressed={list} onClick={()=>{setPlan(false);clear();}}>Room List</button>
+      <button aria-pressed={!list} onClick={()=>{setPlan(true);clear();}}>Floor Plan</button>
+    </div>}
+    {compact && !drawing && !list && <div class="row">
       <button class="primary" onClick={()=>draw(true)}>Interact / Fullscreen Map</button>
     </div>}
     {strip}
@@ -376,7 +465,7 @@ export function ParcelMap({ node }: { node: Parcel }) {
       <button aria-pressed={lens === l.id} onClick={() => pick(l.id)}>{l.label}</button>)}
       <small>{route ? "Travel routes" : (hex ? "One hex" : "One square")+" · "+scaleMeters+" m"}</small>
     </div>
-    {compact && !drawing && <div class="stack">{rooms.map(r => {
+    {list && <div class="stack">{rooms.map(r => {
       const group = tokens.filter(t => t.parcelId === r.id);
       return <div class="zone stack"><h4>{r.label} · {group.length} {group.length === 1 ? "person" : "people"}</h4>
         <small>{[r.anchorZone,read(r)].filter(Boolean).join(" · ")}</small>
@@ -385,7 +474,7 @@ export function ParcelMap({ node }: { node: Parcel }) {
         <div class="row">{group.map(t => <button aria-pressed={t === selected} onClick={() => choose(t.id)}>{t.label}</button>)}</div>
       </div>;
     })}</div>}
-      <div class="spatial">
+      {!list && <div class="spatial">
         <Canvas key={floorId} width={width} height={height} fullscreen={drawing}
           label={route ? "Travel routes" : hex ? "Regions" : "Floor plan"} clear={clear}
           hold={!readOnly && selected && armed && !busy ? held : undefined}>
@@ -410,7 +499,12 @@ export function ParcelMap({ node }: { node: Parcel }) {
           {portals.map(p => <g transform={`translate(${p.x} ${p.y})`}>
             <path d="M0 -1V1" stroke="var(--bg-elevated)" stroke-width=".22" />
             <path d="M0 -1H2 A2 2 0 0 1 0 1" fill="none" stroke="var(--accent)" stroke-width=".08" />
-            {p.traversal !== "open" && <path d="M0 -1V1" stroke="var(--tone-neg)" stroke-width=".22" />}
+            {p.traversal !== "open" && <g>
+              <title>{p.label} · {p.traversal} · {p.attenuationDb} dB loss</title>
+              <path d="M0 -1V1" stroke="var(--tone-neg)" stroke-width=".22" />
+              <rect x="-2.8" y="1.2" width="5.6" height="1.55" rx=".35" fill="var(--bg-elevated)" stroke="var(--tone-neg)" stroke-width=".08"/>
+              <text y="2.3" font-size=".92" fill="var(--tone-neg)">{p.traversal==="closed" ? "▣" : "🔒"} {p.attenuationDb} dB</text>
+            </g>}
           </g>)}
           {selected && <Overlay node={node} focus={selected} />}
           {rooms.map(r => <g pointer-events="none" paint-order="stroke" stroke="var(--bg-elevated)" stroke-width=".2">
@@ -425,7 +519,7 @@ export function ParcelMap({ node }: { node: Parcel }) {
           </g>)}
         </Canvas>
         {desktop && panel}
-      </div>
+      </div>}
     {compact && inspect && panel}
     {!inspect && error && <p role="alert">{error}</p>}
     {receipt && <div role="status" class="row">{receipt.summary}
@@ -473,20 +567,21 @@ export function FolioCard({ node }: { node: NodeOf<"FolioCard"> }) {
   const [layout, set] = useState<"grid" | "deck">();
   const [index, select] = useState(0);
   const track = useRef<HTMLDivElement>(null);
-  const deck = (layout ?? (mobile ? "deck" : node.layout)) === "deck";
+  const multiple=node.cards.length>1;
+  const deck = multiple && (layout ?? (mobile ? "deck" : node.layout)) === "deck";
   if (!node.cards.length) return <>{render([node.emptyNotice])}</>;
   return <section class="stack">
-    <div class="row segments layout">
+    {multiple && <div class="row segments layout">
       <button aria-pressed={deck} onClick={() => { set("deck"); select(0); }}>Deck</button>
       <button aria-pressed={!deck} onClick={() => set("grid")}>{mobile ? "List" : "Grid"}</button>
-    </div>
+    </div>}
     <div ref={track} class={deck ? "plates carousel" : "plates"} onScroll={e => {
       const el = e.currentTarget;
       const stride = (el.children[1] as HTMLElement)?.offsetLeft - (el.children[0] as HTMLElement).offsetLeft;
       if (stride > 0) select(el.scrollLeft >= el.scrollWidth - el.clientWidth - 1 ? node.cards.length - 1 :
         el.scrollLeft < 1 ? 0 : Math.round((el.scrollLeft + (el.clientWidth - stride) / 2) / stride));
     }}>
-      {node.cards.map(card => <article key={card.id} class="plate">
+      {node.cards.map(card => <article key={card.id} class="plate" title={card.provenance}>
         {card.imageMediaId && host.illustration(card.imageMediaId)}
         <div class="stack">
           {card.subtitle && <small class="eyebrow">{card.subtitle}</small>}

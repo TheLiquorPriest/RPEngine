@@ -37,6 +37,16 @@ export function bind(componentId: string, targets: Record<string, string>) {
   return Object.entries(targets).map(([target, path]) => ({ target, componentId, path }));
 }
 
+// Story clocks count elapsed time. Do not infer an Earth date from their origin.
+export const storyTime = `
+function storyStamp(ms) {
+  const day=Math.floor(ms/86400000);
+  const minutes=Math.floor((ms-day*86400000)/60000);
+  const hour=Math.floor(minutes/60);
+  return "Day "+(day+1)+" · "+(hour%12 || 12)+":"+String(minutes%60).padStart(2,"0")+(hour<12 ? " AM" : " PM");
+}
+`;
+
 export const kernelReads = `
 const scene = new Map();
 async function readEntity(id) {
