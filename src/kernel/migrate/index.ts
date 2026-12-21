@@ -6,7 +6,7 @@ import type { Sql } from "postgres";
 import { dirname } from "node:path";
 import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { isV50, preUpgradeBackup } from "./legacy-compiler/backup";
-import { preserveV50, restoreV50, restoreSystem } from "./legacy-compiler/upgrade";
+import { preserveV50, restoreV50, restoreSystemTables } from "./legacy-compiler/upgrade";
 import { finishCandidate, wayfinding } from "./legacy-compiler/finish";
 import { verifyTableLifecycleRegistry, ensureRpeV5Schema } from "../ddl";
 import { indexInput, publish, setupInput, setup, type TableDigest, type Doc } from "./staging";
@@ -121,7 +121,7 @@ export const runOfflineV4Migration = defineAsyncOp({
           Object.assign(summary,await finishCandidate(work,sample,lumi));
           await lumi?.verify();
           await publish(work,!!q.simulateChecksumMismatch,tableDigests,sample);
-          if (upgrade) await restoreSystem(work,old);
+          if (upgrade) await restoreSystemTables(work,old);
           if (lumi && (await work`select to_regclass('rpe_v5.rpe_system_setting') is not null as ready limit 1`)[0].ready)
             await work`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
               values('global','','',${proseMarker},'true') on conflict do nothing`;

@@ -196,7 +196,7 @@ export async function restoreV50(tx:Tx,old:Set<string>,baseline:boolean,sample:(
   if (balance.drift) throw Error("Unbalanced owner receipt replay");
   return {deltaDebit:balance.debit,deltaCredit:balance.credit};
 }
-export async function restoreSystem(tx:Tx,old:Set<string>) {
+export async function restoreSystemTables(tx:Tx,old:Set<string>) {
   for (const t of RPE_TABLE_LIFECYCLE_REGISTRY) if (old.has(t.tableName) && !staged.has(t.tableName)
       && t.tableName!=="rpe_migration_report") await transfer(tx,t.tableName,false);
   for (const t of old) if (/^rpe_search_vec_[a-z0-9_-]+$/.test(t)) await transfer(tx,t,false);
