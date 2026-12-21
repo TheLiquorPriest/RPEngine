@@ -6,7 +6,7 @@ import { configureBlueprint, lockedCut, mountsAt, readBlueprintMounts } from "..
 import { ApiFault, branch, branchKey, id, invalid, key, label, missing, one, page, seq, slice, wire,
   type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
-import { fileRequestOp, indexFiles, readScopedFile } from "./files";
+import { fileRequestOp, guidanceFiles, guidanceRows, readScopedFile } from "./files";
 
 const kind = oneOf(["code-mode","mcp-command","acp-local-app","web-search","recovery"]);
 const grant = obj({kind,fingerprint:id});
@@ -53,21 +53,21 @@ async function firingLog({sql,w,b,params}:Context,q:Static<typeof history>) {
   const [time,after] = q.cursor?.split("/",2) ?? [String(Number.MAX_SAFE_INTEGER),"~"];
   if (!/^\d+$/.test(time) || !after) invalid();
   const limit = q.limit ?? 50;
-  const filter = sql`created_at<=${time} ${world ? sql`and world_id=${world}` : sql``}
-    ${branch ? sql`and branch_id=${branch}` : sql``} ${q.turnSeq!=null ? sql`and turn_seq=${q.turnSeq}` : sql``}`;
+  const filter = (blueprint:boolean) => sql`created_at<=${time} ${world ? sql`and world_id=${world}` : sql``}
+    ${branch ? sql`and branch_id=${branch}` : sql``} ${q.turnSeq!=null ? sql`and ${sql(blueprint ? "literary_turn_seq" : "turn_seq")}=${q.turnSeq}` : sql``}`;
   const rows = await sql`with history as (
     (select created_at,'g:'||firing_id firing_id,world_id,branch_id,turn_seq,rule_id,trigger_facts,outcome,array[entity_id] entity_ids
-     from rpe_v5.rpe_system_firing_log where ${filter}
+     from rpe_v5.rpe_system_firing_log where ${filter(false)}
       and (created_at,'g:'||firing_id)<(${time},${after})
       ${q.ruleId ? sql`and rule_id=${q.ruleId}` : sql``} ${q.entityId ? sql`and entity_id=${q.entityId}` : sql``}
      order by created_at desc,2 desc limit ${limit+1})
     union all
-    (select created_at,'b:'||receipt_id||':'||n,world_id,branch_id,turn_seq,
+    (select created_at,'b:'||receipt_id||':'||n,world_id,branch_id,literary_turn_seq,
       'hook:'||(call->>'blueprintId')||':'||(call->>'hookOrVerb'),
-      jsonb_build_object('receiptId',receipt_id,'action',op_kind,'call',call-'envelope','realityId',reality_id),
+      jsonb_build_object('receiptId',receipt_id,'stateSeq',state_seq,'action',op_kind,'call',call-'envelope','realityId',reality_id),
       worded_summary,target_entity_ids
      from rpe_v5.rpe_kernel_receipt cross join lateral jsonb_array_elements(after_slice->'blueprintCalls') with ordinality as f(call,n)
-     where after_slice ? 'blueprintCalls' and (op_kind<>'blueprint.verb' or n>1) and ${filter}
+     where after_slice ? 'blueprintCalls' and (op_kind<>'blueprint.verb' or n>1) and ${filter(true)}
        and (created_at,'b:'||receipt_id||':'||n)<(${time},${after})
        ${q.ruleId ? sql`and 'hook:'||(call->>'blueprintId')||':'||(call->>'hookOrVerb')=${q.ruleId}` : sql``}
        ${q.entityId ? sql`and target_entity_ids @> array[${q.entityId}]::text[]` : sql``}
@@ -132,7 +132,7 @@ export const ruleRoutes:Route[] = [
     const {sql} = c,limit = q.limit ?? 50,w = q.worldId ?? "",b = q.branchId ? branchKey(w,q.branchId) : "";
     const [priority,after] = q.cursor?.split("/",2) ?? ["2147483647",""];
     if (!/^-?\d+$/.test(priority) || after==null) invalid();
-    await indexFiles(c);
+    const files = await guidanceFiles(c,q);
     const rows = await sql`with rules as (
       select r.rule_id,name,r.enabled,priority,trigger_facts,kind,r.world_id,r.branch_id,
         r.fingerprint is not null and not coalesce(g.enabled,false) as needs_consent
@@ -141,7 +141,7 @@ export const ruleRoutes:Route[] = [
       union all
       (select distinct on (path) 'file:'||substring(path from 8 for length(path)-10),path,not off,0,
         jsonb_build_object('layer',layer),'guidance',world_id,branch_id,false
-       from rpe_v5.rpe_system_file where path like '.rules/%.md' and world_id in ('',${w}) and branch_id in ('',${b})
+       from (${guidanceRows(sql,files)}) f where path like '.rules/%.md'
        order by path,array_position(array['branch','world','user_global','shipped'],layer)))
       select * from rules where priority<${priority} or priority=${priority} and rule_id>${after}
       order by priority desc,rule_id collate "C" limit ${limit+1}`;

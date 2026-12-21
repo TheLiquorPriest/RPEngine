@@ -111,8 +111,9 @@ async function importFiles(tx:TransactionSql,root:string) {
       const content = await readFile(join(root,path),"utf8");
       if (isProfile || stub || path==="RPE-global.yml") config.set(path,content);
       if (isProfile || stub) continue;
-      await tx`insert into rpe_v5.rpe_system_file(layer,world_id,branch_id,path,content,updated_at)
-        values('user_global','','',${path},${content},${Date.now()}) on conflict do nothing`;
+      await tx`insert into rpe_v5.rpe_guidance_artifact(artifact_id,layer,rel_path,content,updated_at)
+        select gen_random_uuid(),'global',${path},${content},${Date.now()} where not exists (
+          select 1 from rpe_v5.rpe_guidance_artifact where layer='global' and world_id='' and branch_id='' and rel_path=${path})`;
     }
   }
   await walk("");
@@ -138,7 +139,7 @@ async function importCompany(tx:TransactionSql,dataDir:string,files:Map<string,s
           (config[name] ??= {})[field] = value;
       }
     }
-    if (Object.keys(config).length) await tx`insert into rpe_v5.rpe_system_agent_config(role,config,profile_id,updated_at)
+    if (Object.keys(config).length) await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
       values(${role},${tx.json(config)},null,${Date.now()}) on conflict do nothing`;
   }
   for (const path of files.keys()) {
@@ -155,8 +156,8 @@ async function importCompany(tx:TransactionSql,dataDir:string,files:Map<string,s
     }
     const fallback = bind(base) ?? bindings.author ?? Object.values(bindings)[0];
     if (fallback) bindings.default = fallback;
-    await tx`insert into rpe_v5.rpe_system_profile(profile_id,name,bindings,updated_at)
-      values(${slug},${meta.name || slug},${tx.json(bindings)},${Date.now()}) on conflict do nothing`;
+    await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values('global','','',${"profile:"+slug},${tx.json({name:meta.name || slug,bindings,updatedAt:Date.now()})}) on conflict do nothing`;
   }
 }
 

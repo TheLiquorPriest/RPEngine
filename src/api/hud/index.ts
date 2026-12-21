@@ -4,7 +4,7 @@ import { obj, opt, str } from "@earendil-works/pi-schema";
 import { effective, storyRevisions } from "../../kernel/cow/read";
 import { hybridSearch } from "../../wiki/search";
 import { scope } from "../server/template";
-import { branchKey, conflict, denied, head, id, one, route, seq, type Context, type Head, type Route } from "../server/wire";
+import { branchKey, conflict, denied, head, id, invalid, one, page, route, seq, slice, type Context, type Head, type Route } from "../server/wire";
 export { spindleBackendHelper } from "../../studio/hud/proxy";
 
 function paired(c: Context) {
@@ -16,7 +16,11 @@ function paired(c: Context) {
 
 // Resolve the winning CoW revision before testing disclosure and placement,
 // including on branches where a person has moved away or been deleted.
-async function scene(c: Context, h: Head) {
+async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {}) {
+  const limit=q.limit ?? 50;
+  if (q.cursor && !/^\d+\.[0-9a-f]{32}$/.test(q.cursor)) invalid();
+  const [revision,after=""]=q.cursor?.split(".") ?? [];
+  if (revision && revision!==String(h.n)) conflict();
   const { sql, w, b } = c;
   const seat = paired(c) ?? "";
   const allow = sql`(e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
@@ -35,13 +39,17 @@ async function scene(c: Context, h: Head) {
   ) select left(w.title,512) title,left(b.label,512) label,w.surface_voice,
     (select ${name} from pov p join (${effective(sql,h.cut)}) e on e.entity_id=p.place_id
       where e.kind='place' and not e.deleted and ${allow} limit 1) place,
-    array(select ${name} from pov p join (${effective(sql,h.cut)}) e on e.place_id=p.place_id
+    array(select jsonb_build_object('name',${name},'key',md5(e.entity_id))
+      from pov p join (${effective(sql,h.cut,{kind:"person"})}) e on e.place_id=p.place_id
       where e.kind='person' and not e.deleted and e.state_json->>'presence' is distinct from 'away' and ${allow}
-      order by e.entity_id limit 50) names
+      and md5(e.entity_id)>${after} order by md5(e.entity_id) limit ${limit+1}) names
     from rpe_v5.rpe_branch b join rpe_v5.rpe_world w using(world_id)
     where b.world_id=${w} and b.branch_id=${b} and b.disposition='live' and b.head_seq=${h.n} limit 1`);
-  return { headSeq: h.n, worldTitle: String(row.title), branchLabel: String(row.label), voice: String(row.surface_voice),
-    place: row.place as string | null, items: (row.names as string[]).map(name => ({ name })) };
+  // Keep canonical identifiers out of the paired wire response, even when
+  // a person is visible under an alias. The head pins each continuation.
+  const cast=slice(row.names as {name:string;key:string}[],limit,item=>h.n+"."+item.key,h.cut.asOfTurnSeq,h.r);
+  return { headSeq: h.n, asOfStateSeq:h.n, nextCursor:cast.nextCursor, worldTitle: String(row.title), branchLabel: String(row.label), voice: String(row.surface_voice),
+    place: row.place as string | null, items: cast.items.map(({name}) => ({ name })) };
 }
 
 export interface HudQuestion {
@@ -73,9 +81,9 @@ function readAnswer({ question, scene, clockEpochMs, quests, passages }: HudQues
 export function createHudRoutes(respond?: HudResponder): Route[] {
   const binding = { worldId: opt(id), branchId: opt(id) };
   return [
-    route("GET", "/hud/cast", "hud", obj(binding), async c => {
+    route("GET", "/hud/cast", "hud", obj({...binding,cursor:page.cursor,limit:page.limit}), async (c,q) => {
       paired(c);
-      return scene(c, await head(c, {}));
+      return scene(c, await head(c, {}),q);
     }),
     route("POST", "/hud/assistant/ask", "hud", obj({ ...binding, question: str({ pattern: "\\S", maxLength: 8192 }),
       expectedHeadSeq: opt(seq) }), async (c, q) => {

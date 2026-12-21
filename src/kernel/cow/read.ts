@@ -88,12 +88,13 @@ export function lineage(sql: Database, cut: Cut) {
 // committed it. Use the turn key for the seek and the take for the cutoff.
 function turnInSlice(sql: Database, worldId: string, branchId: Fragment, stop: Fragment, turnSeq?: number) {
   return sql`SELECT t.branch_id,t.turn_seq,t.active_take_id,t.phase_b1_status,t.phase_b2_status,
-      k.provenance->>'seat' AS seat,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq) AS state_seq
+      k.provenance->>'seat' AS seat,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) AS state_seq
     FROM rpe_v5.rpe_chronicle_turn t LEFT JOIN rpe_v5.rpe_chronicle_take k
       ON k.world_id=t.world_id AND k.branch_id=t.branch_id AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
     WHERE t.world_id=${worldId} AND t.branch_id=${branchId}
       ${turnSeq == null ? sql`` : sql`AND t.turn_seq=${turnSeq}`}
-      AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)<=${stop}
+      AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) IS NOT NULL
+      AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)<=${stop}
     ORDER BY t.turn_seq DESC LIMIT 1`;
 }
 
@@ -145,7 +146,8 @@ export async function readCut(sql: Database, q: Scope) {
   if (q.asOfTurnSeq !== undefined && asOfStateSeq === undefined) {
     if (!Number.isSafeInteger(q.asOfTurnSeq) || q.asOfTurnSeq < 0) throw new RangeError("Invalid turn");
     const [turn] = await visibleTurn(sql, scopeAt(header, header), q.asOfTurnSeq);
-    asOfStateSeq = Number(turn?.state_seq ?? q.asOfTurnSeq);
+    if (!turn && q.asOfTurnSeq !== 0) throw new RangeError("Invalid turn");
+    asOfStateSeq = Number(turn?.state_seq ?? 0);
   }
   const c = scopeAt(header, { ...q, asOfStateSeq });
   if (c.seq !== header.headSeq && q.asOfTurnSeq == null) {
@@ -386,9 +388,10 @@ export function headers(sql: Database, c: Cut) {
           AND value->>'realityId'=h.reality_id ORDER BY k.state_seq LIMIT 1
       ) prior ON true LEFT JOIN LATERAL (
         SELECT k.provenance->>'realityId' AS reality_id,(k.provenance->>'startClock')::float8 AS start_clock,
-          coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq) AS state_seq
+          coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) AS state_seq
         FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
         WHERE t.world_id=${c.worldId} AND t.branch_id=h.branch_id AND k.take_id=t.active_take_id
+          AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) IS NOT NULL
           AND h.max_seq<(SELECT head_seq FROM rpe_v5.rpe_branch
             WHERE world_id=${c.worldId} AND branch_id=h.branch_id LIMIT 1)
           AND t.turn_seq>coalesce((SELECT turn_seq FROM (

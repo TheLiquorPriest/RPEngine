@@ -152,11 +152,20 @@ export async function checkBlueprintUniqueKeys(tx: TransactionSql, c: Cut, chang
   if (collision) throw new Error("Blueprint unique_key conflict with a live record");
 }
 
-export async function projectBlueprintHeads(tx: TransactionSql, c: Cut, ids?: string[]) {
-  const selected = tx`SELECT DISTINCT ON (reality_id,blueprint_id,table_id,record_id) *
-    FROM rpe_v5.rpe_blueprint_record_rev WHERE world_id=${c.worldId} AND branch_id=${c.branchId}
-    ${ids ? tx`AND rev_id=ANY(${ids}::uuid[])` : tx``}
-    ORDER BY reality_id,blueprint_id,table_id,record_id,state_seq DESC`;
+// Rewind supplies keys from the just-archived suffix. Each lookup is one
+// descending index seek, including the last tombstone. A key with no local
+// predecessor has already lost its pointer and inherits its frozen parent.
+export async function projectBlueprintHeads(tx: TransactionSql, c: Cut, touchedKeys: { archivedBranch:string } | { revIds:string[] }) {
+  const keys = tx`SELECT DISTINCT reality_id,blueprint_id,table_id,record_id FROM rpe_v5.rpe_blueprint_record_rev
+    WHERE world_id=${c.worldId} AND ${"archivedBranch" in touchedKeys
+      ? tx`branch_id=${touchedKeys.archivedBranch} AND state_seq>${c.seq}`
+      : tx`branch_id=${c.branchId} AND rev_id=ANY(${touchedKeys.revIds}::uuid[])`}`;
+  const selected = tx`SELECT latest.* FROM (${keys}) k CROSS JOIN LATERAL (
+    SELECT r.* FROM rpe_v5.rpe_blueprint_record_rev r
+    WHERE r.world_id=${c.worldId} AND r.branch_id=${c.branchId} AND r.state_seq<=${c.seq}
+      AND (r.reality_id,r.blueprint_id,r.table_id,r.record_id)=(k.reality_id,k.blueprint_id,k.table_id,k.record_id)
+    ORDER BY r.state_seq DESC LIMIT 1
+  ) latest`;
   await tx`DELETE FROM rpe_v5.rpe_blueprint_head_ptr h USING (${selected}) r WHERE h.branch_id=r.branch_id
     AND (h.reality_id,h.blueprint_id,h.table_id,h.record_id)=(r.reality_id,r.blueprint_id,r.table_id,r.record_id)`;
   await tx`INSERT INTO rpe_v5.rpe_blueprint_head_ptr
@@ -200,7 +209,7 @@ export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: 
       SELECT rev_id,${c.worldId},${c.branchId},reality_id,blueprint_id,table_id,record_id,${c.headSeq},${c.literaryTurnSeq},deleted,
         owner_entity_id,target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key,refs_jsonb,coalesce(data_jsonb,'null'::jsonb)
       FROM jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(tx,rows)})`;
-    await projectBlueprintHeads(tx,c,rows.map(r=>r.rev_id));
+    await projectBlueprintHeads(tx,c,{revIds:rows.map(r=>r.rev_id)});
   }
   for (const [kind, entries] of byKind(changes)) {
     if (kind === "record" || kind === "component") continue;

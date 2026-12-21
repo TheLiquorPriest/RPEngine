@@ -5,7 +5,7 @@ import { obj, str } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
 import { defineAsyncOp } from "../../supervisor";
 import { createOpening, createRehearsalFork, type EntityState } from "../../kernel/cow";
-import { json, readCut, readState, realityAt, type Cut } from "../../kernel/cow/read";
+import { json, readCut, readState, realityAt, visibleTurn, type Cut } from "../../kernel/cow/read";
 import { advance, commitKernelMutation, lockBranch, mutate } from "../../kernel/cow/write";
 import { createProtectedUnknown, upsertEntity } from "../../kernel/entities";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../../kernel/entities/locks";
@@ -45,7 +45,7 @@ async function putEntity(tx:TransactionSql,cut:Cut,row:Row,head:number) {
   const attributes={...prior?.attributes,...(p.traits && {traits:{...prior?.attributes?.traits as Fields,...p.traits}}),
     ...(field && {field:definition})};
   const entity:EntityState={entityId,kind,canonicalName:name,standing:"canon",aliases:[],
-    pronouns:{subj:"",obj:"",poss:"",refl:""},aliveOrIntact:true,createdAtTurnSeq:head+1,
+    pronouns:{subj:"",obj:"",poss:"",refl:""},aliveOrIntact:true,createdAtTurnSeq:cut.headTurnSeq,
     ...(kind==="collective" && {collectiveMeta:{collectiveKind:p.orgType ?? p.collectiveKind ?? "institution"}}),
     ...(kind==="place" && {place:{level:"zone" as const,parentPlaceIds:[]}}),...prior,attributes,
     ...(row.kind==="person" && row.decision==="edit" && {canonicalName:p.name}),
@@ -60,19 +60,22 @@ async function wiki(tx:TransactionSql,s:WikiScope,stamp:Stamp,slice:IngestionSli
   if (p.collectionId && !seen.has(p.collectionId)) {
     seen.add(p.collectionId);
     const [record]=await tx`INSERT INTO rpe_v5.rpe_wiki_collection
-      (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at)
-      VALUES(${s.worldId},${s.branchId},${p.collectionId},${p.collectionTitle ?? p.collectionId},true,
-        ${json(tx,p.activationRule ?? manualRule)},${stamp.now}) ON CONFLICT DO NOTHING RETURNING *`;
+      (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at,state_seq)
+      SELECT ${s.worldId},${s.branchId},${p.collectionId},${p.collectionTitle ?? p.collectionId},true,
+        ${json(tx,p.activationRule ?? manualRule)},${stamp.now},${stamp.seq}
+      WHERE NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_wiki_collection
+        WHERE world_id=${s.worldId} AND branch_id=${s.branchId} AND collection_id=${p.collectionId})
+      ON CONFLICT DO NOTHING RETURNING *`;
     const collection={collectionId:p.collectionId,existed:!record};
     slice.collections.push(collection);
     if (record) await receipt(tx,s,stamp,"wiki.collection",collection,{record});
   }
   const [old]=await tx`SELECT to_jsonb(a) AS previous FROM rpe_v5.rpe_wiki_article a
-    WHERE world_id=${s.worldId} AND branch_id=${s.branchId} AND slug=${p.slug} LIMIT 1 FOR UPDATE`;
+    WHERE world_id=${s.worldId} AND branch_id=${s.branchId} AND slug=${p.slug} ORDER BY state_seq DESC LIMIT 1 FOR UPDATE`;
   const {receiptId}=await writeArticle(tx,s,stamp,{slug:p.slug,title:p.title,entityId:p.entityId,collectionId:p.collectionId,
     markdownTemplate:p.markdownTemplate,layer:1,activationRule:p.activationRule ?? {...manualRule,
       promptSlot:p.promptSlot ?? manualRule.promptSlot}},false,true);
-  slice.articles.push({slug:p.slug,previousRev:old?.previous.turn_seq ?? null});
+  slice.articles.push({slug:p.slug,previousRev:old?.previous.state_seq ?? null});
   await tx`UPDATE rpe_v5.rpe_kernel_receipt SET before_slice=${json(tx,{slug:p.slug,previousRow:old?.previous ?? null})}
     WHERE receipt_id=${receiptId}`;
 }
@@ -162,9 +165,9 @@ export class Publication extends Draft {
           if (!counts.scenes) slice.sceneTurnSeqs.push(head);
           const after={...p,sourceReceiptIds,citation:row.citation,membraneAcl:{visibility:"restricted",knownSeatIds:p.witnesses}};
           await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
-            (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,beat_index,world_clock_ms,actor_seat,op_kind,
+            (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,beat_index,world_clock_ms,actor_seat,op_kind,
               target_entity_ids,target_place_id,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-            VALUES(${eventId},${key.worldId},${key.branchId},${key.realityId},${head},${this.jobId},
+            VALUES(${eventId},${key.worldId},${key.branchId},${key.realityId},${head},NULL,${this.jobId},
               ${counts.scenes++},${p.clockMs},'owner','ingestion.scene',${p.witnesses}::text[],
               ${p.place ? Identity.key(p.place):null},${json(tx,{jobId:this.jobId,candidateId:row.candidate_id})},${json(tx,after)},${p.text},${json(tx,stamp.sovereignty)},${stamp.now})`;
         } else {
@@ -214,21 +217,24 @@ export class Publication extends Draft {
         AND kind='scene' AND decision IN ('accept','edit','pending') AND conflict_severity='none' ORDER BY ordinal LIMIT 1`)[0];
       if (!first) IntakeError.invalid("Stage an opening or scene first.");
       const child=await createRehearsalFork(tx,{worldId:this.worldId,parentBranchId,branchId,rphSessionId:sessionId,
-        forkTurnSeq:Number(j.base_seq),label:"First beat"});
+        forkStateSeq:Number(j.base_seq),label:"First beat"});
       const p=first.payload;
       const prose=compileMacro(p.proseTemplate ?? p.text).nodes.flatMap(n=>n.kind==="text" ? [n.value]:[]).join("").trim();
       if (!prose || /\{\{/.test(prose)) IntakeError.invalid("Choose an opening with visible prose.");
       const take=crypto.randomUUID();
+      const prior=await readCut(tx,parent);
+      const [last]=await visibleTurn(tx,prior);
+      const turnSeq=child.headTurnSeq+1;
       const beat=await mutate(tx,{worldId:this.worldId,branchId,actorSeat:"owner",expectedHeadSeq:child.headSeq,
-        takeId:take,wordedSummary:prose},"ingestion.rehearsal",async ()=>({
+        takeId:take,literaryTurnSeq:turnSeq,wordedSummary:prose},"ingestion.rehearsal",async ()=>({
         after:{revisions:[],citation:first.citation,candidateId:first.candidate_id},targetEntityIds:p.witnesses ?? [p.actorId],
       }));
-      const values={w:this.worldId,n:beat.headSeq};
+      const values={w:this.worldId,n:turnSeq};
       await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
-        phase_b1_status,phase_b2_status,created_at) VALUES(${values.w},${branchId},${values.n},${take},
-          'rehearsal','{}','settled','settled',${Date.now()})`;
-      await tx`INSERT INTO rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,prng_seed,provenance,created_at)
-        VALUES(${values.w},${branchId},${values.n},${take},'initial',${values.n},${json(tx,{stateSeq:values.n,jobId:this.jobId})},${Date.now()})`;
+        phase_b1_status,phase_b2_status,committed_state_seq,prior_committed_state_seq,created_at) VALUES(${values.w},${branchId},${values.n},${take},
+          'rehearsal','{}','settled','settled',${beat.headSeq},${last?.state_seq ?? 0},${Date.now()})`;
+      await tx`INSERT INTO rpe_v5.rpe_chronicle_take(world_id,branch_id,turn_seq,take_id,swipe_mode,pre_turn_state_seq,post_turn_state_seq,prng_seed,provenance,created_at)
+        VALUES(${values.w},${branchId},${values.n},${take},'initial',${child.headSeq},${beat.headSeq},${values.n},${json(tx,{stateSeq:beat.headSeq,jobId:this.jobId})},${Date.now()})`;
       await tx`INSERT INTO rpe_v5.rpe_chronicle_beat(world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,
         world_clock_ms,prose_literal,receipt_ids) VALUES(${values.w},${branchId},${values.n},${take},0,'opening',${beat.realityId},
         ${p.clockMs ?? 0},${prose},ARRAY[${beat.receiptId}::uuid])`;

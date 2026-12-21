@@ -154,6 +154,7 @@ export async function compileWikiArticle(sql: Db, s: WikiScope, ask: CompileAsk)
 
 export interface TurnProjection {
   turnSeq: number;
+  stateSeq?: number;
   changedEntityIds: readonly string[];
   takeId?: string;
   locks?: readonly ProtectedUnknownLock[];
@@ -165,28 +166,26 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
   requireOwner(s);
   return atomic(sql, async tx => {
     const ids = [...new Set(change.changedEntityIds)];
-    // B1 can see the turn's receipts before the branch head advances. Extend
-    // only the local slice in that case, keeping historical retries at their cut.
-    const head = await readCut(tx, { ...s, asOfTurnSeq: undefined });
-    const cut = change.turnSeq <= head.headSeq
-      ? await readCut(tx, { ...s, asOfTurnSeq: change.turnSeq })
-      : { ...head, seq: change.turnSeq };
+    // B1 projects both the committed take and any later hook revision
+    // against the same literary turn. Never treat a turn number as a cut.
+    const cut = await readCut(tx, { ...s, ...(change.stateSeq == null
+      ? {asOfTurnSeq:change.turnSeq} : {asOfStateSeq:change.stateSeq}) });
     // A component table is a head projection. Preserve only this turn's changed bindings for
     // slider reads after subsequent overwrites. Retries identify the same entity/take projection.
-    await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
         world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
       select left(encode(sha256(convert_to(jsonb_build_array('wiki.projection',k.receipt_id,c.entity_id)::text,
-          'UTF8')),'hex'),32)::uuid,k.world_id,k.branch_id,k.reality_id,k.turn_seq,k.take_id,k.world_clock_ms,
+          'UTF8')),'hex'),32)::uuid,k.world_id,k.branch_id,k.reality_id,k.state_seq,${change.turnSeq},k.take_id,k.world_clock_ms,
         k.actor_seat,'wiki.projection',array[c.entity_id],'{}',jsonb_build_object('components',c.components),
         'wiki.projection',k.sovereignty_snapshot,k.created_at
       from (
         select entity_id,jsonb_agg(to_jsonb(b) order by blueprint_id,component_id) components
         from (${blueprintRows(tx,cut,"component",{entityIds:ids})}) b where branch_id=${s.branchId}
-          and reality_id=${s.realityId} and entity_id=any(${ids}::text[]) and turn_seq=${change.turnSeq}
+          and reality_id=${s.realityId} and entity_id=any(${ids}::text[]) and state_seq=${cut.seq}
         group by entity_id limit ${ids.length}
       ) c cross join lateral (
         select * from rpe_v5.rpe_kernel_receipt r where world_id=${s.worldId} and branch_id=${s.branchId}
-          and reality_id=${s.realityId} and turn_seq=${change.turnSeq} and target_entity_ids @> array[c.entity_id]
+          and reality_id=${s.realityId} and state_seq=${cut.seq} and target_entity_ids @> array[c.entity_id]
           and superseded_by_receipt_id is null and op_kind not like 'wiki.%'
           ${change.takeId ? tx`and take_id=${change.takeId}` : tx``}
         order by beat_index desc,receipt_id limit 1
@@ -198,7 +197,7 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
       const rows = await tx`select receipt_id,beat_index,world_clock_ms,target_place_id,target_entity_ids,blueprint_id,
           after_slice->'membraneAcl' acl,worded_summary from rpe_v5.rpe_kernel_receipt r
         where world_id=${s.worldId} and branch_id=${s.branchId} and reality_id=${s.realityId}
-          and turn_seq=${change.turnSeq} and target_entity_ids && ${ids}::text[]
+          and state_seq=${cut.seq} and target_entity_ids && ${ids}::text[]
           and superseded_by_receipt_id is null and op_kind not like 'wiki.%'
           ${change.takeId ? tx`and take_id=${change.takeId}` : tx``}
           ${cursor ? tx`and (beat_index,receipt_id)>(${cursor.beat},${cursor.id}::uuid)` : tx``}
@@ -214,16 +213,17 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
         }
         return {
           chunkId: r.receipt_id, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
-          turnSeq: change.turnSeq, worldClockMs: r.world_clock_ms, layer: 2, sourceKind: "receipt", sourceId: r.receipt_id,
+          stateSeq: cut.seq, literaryTurnSeq: change.turnSeq, worldClockMs: r.world_clock_ms, layer: 2, sourceKind: "receipt", sourceId: r.receipt_id,
           placeId: r.target_place_id, entityIds: r.target_entity_ids, blueprintId: r.blueprint_id,
           membraneAcl: change.receiptAcl?.[r.receipt_id] ?? r.acl ?? { visibility: "secret" }, bodyText,
         } as const;
       });
       await indexSearchChunksBatch(tx, chunks);
       await tx`delete from rpe_v5.rpe_wiki_backlink where world_id=${s.worldId} and branch_id=${s.branchId}
-        and from_slug=any(${rows.map(r => "receipt:" + r.receipt_id)}::text[])`;
+        and state_seq=${cut.seq} and from_slug=any(${rows.map(r => "receipt:" + r.receipt_id)}::text[])`;
       if (links.length) await tx`insert into rpe_v5.rpe_wiki_backlink
-        select distinct ${s.worldId}::text,${s.branchId}::text,source,target,section
+        (world_id,branch_id,from_slug,to_slug,section_anchor,state_seq)
+        select distinct ${s.worldId}::text,${s.branchId}::text,source,target,section,${cut.seq}
         from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb) x(source text,target text,section text)
         limit ${links.length}`;
       if (rows.length < pageSize) break;
@@ -236,22 +236,22 @@ export async function projectTurnToWikiPhaseB1(sql: Db, s: WikiScope, change: Tu
         invalid("Invalid mystery lock.");
       }
       const [previous] = await tx`select * from rpe_v5.rpe_protected_unknown where lock_id=${lock.lockId}
-        and world_id=${s.worldId} and branch_id=${s.branchId} limit 1 for update`;
+        and world_id=${s.worldId} and branch_id=${s.branchId} and state_seq<=${cut.seq} order by state_seq desc limit 1 for update`;
       if (!previous && lock.status === "released") invalid("Unknown mystery.");
       const result = await tx`insert into rpe_v5.rpe_protected_unknown (lock_id,world_id,branch_id,subject,scope_tags,
-        forbidden_resolution_claims,locked_by,status,released_at_turn_seq,created_at)
+        forbidden_resolution_claims,locked_by,status,released_at_turn_seq,state_seq,released_at_state_seq,created_at)
         values (${lock.lockId},${s.worldId},${s.branchId},${lock.subject},${lock.scopeTags}::text[],
-          ${lock.forbiddenResolutionClaims}::text[],${lock.lockedBy},${lock.status},${lock.releasedAtTurnSeq ?? null},${Date.now()})
-        on conflict(lock_id) do update set status=excluded.status,released_at_turn_seq=excluded.released_at_turn_seq,
+          ${lock.forbiddenResolutionClaims}::text[],${lock.lockedBy},${lock.status},${lock.releasedAtTurnSeq ?? null},${cut.seq},${lock.status==="released" ? cut.seq : null},${Date.now()})
+        on conflict(world_id,branch_id,lock_id,state_seq) do update set status=excluded.status,released_at_state_seq=excluded.released_at_state_seq,released_at_turn_seq=excluded.released_at_turn_seq,
           subject=excluded.subject,scope_tags=excluded.scope_tags,forbidden_resolution_claims=excluded.forbidden_resolution_claims
         where rpe_protected_unknown.world_id=excluded.world_id and rpe_protected_unknown.branch_id=excluded.branch_id`;
       if (!result.count) invalid("Mystery belongs to a different branch.");
       if (previous?.status !== lock.status) {
-        await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+        await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
           world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-          select gen_random_uuid(),b.world_id,b.branch_id,${s.realityId},${change.turnSeq},${change.takeId ?? "wiki"},
+          select gen_random_uuid(),b.world_id,b.branch_id,${s.realityId},${cut.seq},${change.turnSeq},${change.takeId ?? "wiki"},
             coalesce((select world_clock_ms from rpe_v5.rpe_kernel_receipt k where k.world_id=b.world_id
-              and k.branch_id=b.branch_id and k.reality_id=${s.realityId} and k.turn_seq=${change.turnSeq}
+              and k.branch_id=b.branch_id and k.reality_id=${s.realityId} and k.state_seq=${cut.seq}
               order by beat_index desc limit 1),0),
             ${s.principal.seatId ?? "owner"},'wiki.lock',${JSON.stringify(previous ?? null)}::text::jsonb,
             ${JSON.stringify(lock)}::text::jsonb,'wiki.lock',b.sovereignty_profile,${Date.now()}

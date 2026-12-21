@@ -79,9 +79,10 @@ async function archiveSuffix(tx: TransactionSql, cut: Cut, turn: number, undo: s
   await tx`UPDATE rpe_v5.rpe_cast_episode SET struck_at_state_seq=NULL WHERE ${own} AND struck_at_state_seq>${seq}`;
   await tx`UPDATE rpe_v5.rpe_branch_staged_adjustment SET consumed_by_turn_seq=NULL
     WHERE ${own} AND consumed_by_turn_seq>=${turn}`;
+  // Growth resolutions are stamped with the deciding mutation's state sequence.
   await tx`UPDATE rpe_v5.rpe_growth_proposal SET status='pending',resolved_at=NULL,resolved_text=NULL,
     justification=CASE WHEN justification IS JSON OBJECT THEN (justification::jsonb-'decisionReason')::text ELSE justification END
-    WHERE ${own} AND resolved_at>${seq}`;
+    WHERE ${own} AND resolved_at > ${seq}`;
   return removedReceipts;
 }
 
@@ -102,7 +103,7 @@ async function restorePointers(tx: TransactionSql, cut: Cut, undo: string) {
       AND p.branch_id IN (${branchId},${undo}) AND p.entity_id=r.entity_id AND p.reality_id=r.reality_id)
     ON CONFLICT (branch_id,reality_id,entity_id)
       DO UPDATE SET place_id=excluded.place_id WHERE old.place_id IS DISTINCT FROM excluded.place_id`;
-  await projectBlueprintHeads(tx,cut);
+  await projectBlueprintHeads(tx,cut,{archivedBranch:undo});
 }
 
 export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadSeq: number }) {
@@ -113,14 +114,21 @@ export async function deleteTurnFromSeq(sql: Sql, ref: TurnRef & { expectedHeadS
     await lockBranch(tx,ref);
     const h = await branch(tx,ref);
     if (!["live","rehearsal"].includes(h.disposition) || h.headSeq !== ref.expectedHeadSeq) throw problem("head_seq_conflict",409);
+    // The row lock fences concurrent FK inserts as well as the branch writers.
+    await tx`SELECT 1 FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId} FOR UPDATE`;
+    const [jobs] = await tx`SELECT EXISTS (SELECT 1 FROM rpe_v5.rpe_ingestion_job
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND status IN ('running','staging','extracting','committing'))
+      OR EXISTS (SELECT 1 FROM rpe_v5.rpe_epoch_run
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND status='running') AS active`;
+    if (jobs.active) throw problem("branch_job_active",409);
     const [first] = await tx`SELECT k.pre_turn_state_seq,k.post_turn_state_seq,t.prior_committed_state_seq,t.committed_state_seq
       FROM (${visibleTurn(tx,scopeAt(h,h),turnSeq)}) v JOIN rpe_v5.rpe_chronicle_turn t USING(branch_id,turn_seq)
       LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=t.world_id AND k.branch_id=t.branch_id
         AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id WHERE t.world_id=${worldId} LIMIT 1`;
     if (!first) throw problem("not_found",404);
     const headSeq = Number(first.post_turn_state_seq)>0 || Number(first.pre_turn_state_seq)>0
-      ? Number(first.pre_turn_state_seq) : Number(first.prior_committed_state_seq ?? Number(first.committed_state_seq ?? turnSeq)-1);
-    if (headSeq<0 || headSeq>h.headSeq) throw problem("schema_invalid");
+      ? Number(first.pre_turn_state_seq) : Number(first.prior_committed_state_seq ?? Number(first.committed_state_seq)-1);
+    if (!Number.isSafeInteger(headSeq) || headSeq<0 || headSeq>h.headSeq) throw problem("schema_invalid");
     const headTurnSeq = turnSeq-1;
     const cut = await readCut(tx,{ worldId,branchId,asOfStateSeq:headSeq,asOfTurnSeq:headTurnSeq });
     const { ancestry, base } = await slicesAt(tx,h,headSeq);

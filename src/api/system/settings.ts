@@ -84,15 +84,16 @@ export async function readSystemSettings(sql:Sql,q:Scope,keys:string[]) {
   return {scope,values,sources};
 }
 const yes = union([bool(),oneOf(["true","false"])]);
-const get = obj({...scope,q:opt(str()),changed:opt(yes)});
+const get = obj({...scope,q:opt(str()),changed:opt(yes),cursor:page.cursor,limit:page.limit});
 const put = obj({...scope,key:opt(str()),value:opt(unknown()),values:opt(map(unknown())),resetToDefault:opt(union([bool(),arr(str())]))});
-async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean}) {
+async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean;cursor?:string;limit?:number}) {
   const {scope,values,sources} = await readSystemSettings(c.sql,q,Object.keys(byKey));
   const items = registry.filter(s=>!q.q || (s.key+" "+s.label+" "+s.section+("about" in s ? " "+s.about : "")).toLowerCase().includes(q.q.toLowerCase()))
     .map(({validator,...s})=>({...s,value:values[s.key],source:sources[s.key] ?? "default",
       changed:JSON.stringify(values[s.key])!==JSON.stringify(s.default)}))
-    .filter(s=>String(q.changed)!=="true" || s.changed);
-  return {scope,items};
+    .filter(s=>s.key>(q.cursor ?? "") && (String(q.changed)!=="true" || s.changed))
+    .sort((a,b)=>a.key<b.key?-1:1);
+  return {scope,...slice(items,q.limit ?? 50,item=>item.key,0,"r1")};
 }
 const range = union([natural,str({pattern:"^[0-9]+$"})]);
 export const settingsRoutes:Route[] = [

@@ -2,6 +2,7 @@
 import type { Sql, TransactionSql } from "postgres";
 import { kernelValidators, type SwipeMode } from "../../kernel/types";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
+import { advance } from "../../kernel/cow/write";
 import { lineage, transition } from "../../minds/tiers/access";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
@@ -38,7 +39,7 @@ async function checkBase(tx: TransactionSql, ref: EditRef, prior: Take, latest =
   if (current.take_id !== prior.take_id || current.provenance.revision !== prior.provenance.revision)
     throw problem("head_seq_conflict",409);
   await localizeTurn(tx,ref,current);
-  return head;
+  return { ...head, stateSeq:(await advance(tx,{ ...ref,actorSeat:"owner" })).seq };
 }
 
 async function position(tx: TransactionSql, ref: TurnRef, lastTurnSeq: number) {
@@ -52,6 +53,8 @@ async function position(tx: TransactionSql, ref: TurnRef, lastTurnSeq: number) {
 async function activate(tx: TransactionSql, target: TakeRef, situation: string, head: number) {
   const { worldId, branchId, turnSeq, takeId } = target;
   await tx`UPDATE rpe_v5.rpe_chronicle_turn SET active_take_id=${takeId},phase_b2_status='pending',
+      committed_state_seq=(SELECT post_turn_state_seq FROM rpe_v5.rpe_chronicle_take
+        WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${takeId}),
       phase_b1_status=CASE WHEN turn_seq=${head} THEN 'pending' ELSE phase_b1_status END,
       situations=array_append(array_remove(situations,${situation}),${situation})
     WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
@@ -187,7 +190,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   });
   if (previous.workflow_kind === "ruling") throw problem("invalid_workflow");
   const target = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
-  const carry = ask.mode === "another_telling" && previous.pre_release_watermark_seq !== null;
+  const carry = ask.mode === "another_telling";
   const seed = carry ? previous.prng_seed : String(deriveDeterministicSeed(branchId,turnSeq-1,target.takeId));
   type Attempt = { take_id: string; regeneration_feedback: string | null; created_at: string };
   const attempts: Attempt[] = [];
@@ -195,7 +198,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     const last = attempts.at(-1);
     const page = await sql<Attempt[]>`SELECT take_id,regeneration_feedback,created_at FROM rpe_v5.rpe_chronicle_take
       WHERE world_id=${worldId} AND branch_id=${previous.branch_id} AND turn_seq=${turnSeq}
-        AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=${previous.cap}
+        AND coalesce(nullif(post_turn_state_seq,0),${previous.post_turn_state_seq}::bigint)<=${previous.cap}
         ${last ? sql`AND (created_at,take_id)>(${last.created_at},${last.take_id})` : sql``}
       ORDER BY created_at,take_id LIMIT 100`;
     attempts.push(...page);
@@ -204,7 +207,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   const feedback: string[] = attempts.flatMap(a => a.regeneration_feedback ? [a.regeneration_feedback] : []);
   if (ask.feedback) feedback.push(ask.feedback);
   const rewrite = await ask.play({ mode: carry ? "play_carry" : "afresh", seed, feedback,
-    priorAttempts: attempts.map(t => t.take_id), baseTurnSeq: carry ? Number(previous.pre_release_watermark_seq) : turnSeq-1,
+    priorAttempts: attempts.map(t => t.take_id), baseTurnSeq: carry ? turnSeq : turnSeq-1,
     async readAttempt(id, after = -1) {
       if (!attempts.some(t => t.take_id === id)) throw problem("not_found",404);
       return await sql<{ beatIndex: number; prose: string }[]>`SELECT beat_index AS "beatIndex",prose_literal AS prose
@@ -218,7 +221,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     const head = await checkBase(tx,ask,previous,true);
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
     await insertTake(tx,target,carry ? "another_telling" : "afresh",seed,
-      carry ? Number(previous.pre_release_watermark_seq) : turnSeq, { ...previous.provenance,
+      Number(previous.pre_turn_state_seq), { ...previous.provenance, stateSeq:head.stateSeq,
         causalTake, outcomes, prefix: undefined, artifactId: undefined, calls: [],
         changedEntities: [...new Set(rewrite.beats.flatMap(b => b.entityIds ?? []))],
         outlineId: carry ? previous.provenance.outlineId : undefined, feedback }, ask.feedback);
@@ -252,10 +255,10 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
   if (!beats?.length) throw problem("missing_revision");
   const ref = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
   return sql.begin(async tx => {
-    await checkBase(tx,ask,old);
+    const { stateSeq } = await checkBase(tx,ask,old);
     await insertTake(tx,ref,historical ? "historical_revise" : "partial_revise",old.prng_seed,
-      old.pre_release_watermark_seq === null ? null : Number(old.pre_release_watermark_seq),
-      { ...old.provenance, artifactId: undefined, causalTake: old.provenance.causalTake ?? old.take_id,
+      Number(old.pre_turn_state_seq),
+      { ...old.provenance, stateSeq, artifactId: undefined, causalTake: old.provenance.causalTake ?? old.take_id,
         changedEntities: [...new Set([...(old.provenance.changedEntities ?? []),...beats.flatMap(b=>b.entityIds ?? [])])],
         prefix: from ? { takeId: old.take_id, before: from } : undefined });
     await writeSuffix(tx,ref,old,from,beats,ask.cast ?? [],kept ? "kept_edit" : "revision_replace");
@@ -263,10 +266,10 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
       // Copy the trailing rows verbatim. Their evidence belongs to the original
       // receipts, so syncLived sees only the edited moment as changed.
       await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
-        (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,
-          prose_literal,speaker_spans,receipt_ids)
-        SELECT world_id,branch_id,turn_seq,${ref.takeId},beat_index,part_name,reality_id,place_id,world_clock_ms,
-          prose_literal,speaker_spans,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,old.take_id)}) b
+        (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
+          prose_literal,speaker_spans,membrane_acl,receipt_ids)
+        SELECT world_id,branch_id,turn_seq,${ref.takeId},beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
+          prose_literal,speaker_spans,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,old.take_id)}) b
         WHERE beat_index>${from} ORDER BY beat_index`;
     }
     const dropped = await syncLived(tx,ref,old,from);
@@ -287,6 +290,7 @@ export async function selectTake(sql: Sql, ask: TakeRef & { expectedHeadSeq: num
     const prior = await takeAt(tx,ask);
     if (selected.take_id !== prior.take_id) {
       await localizeTurn(tx,ask,prior);
+      await advance(tx,{ ...ask,actorSeat:"owner" });
       await syncLived(tx,ask,prior,0);
       await activate(tx,ask,historical ? "earlier" : "swipe",downstreamTurns ? head.lastTurnSeq : ask.turnSeq);
       if (!historical && selected.provenance.endClock !== prior.provenance.endClock)
@@ -322,8 +326,8 @@ export async function pruneUnstarredTakes(sql: Sql, ref: TurnRef & { confirmed: 
       if (!keep.length) break;
       for (const k of keep) {
         await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
-          SELECT world_id,branch_id,turn_seq,${k.take_id},beat_index,part_name,reality_id,place_id,world_clock_ms,
-            prose_literal,speaker_spans,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,k.take_id)}) b
+          SELECT world_id,branch_id,turn_seq,${k.take_id},beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
+            prose_literal,speaker_spans,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,k.take_id)}) b
           WHERE b.take_id<>${k.take_id}`;
         await tx`UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance-'prefix'
           WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${k.take_id}`;

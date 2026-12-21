@@ -16,9 +16,9 @@ const roleFor=(actor:string)=>actor==="lead" ? "author" : actor.startsWith("char
 type Binding={role:string;id:string;model:string;configured:string};
 async function bindings(c:Context) {
   return await c.sql<Binding[]>`select a.role,p.id,p.profile->>'modelId' model,a.config->>'modelId' configured
-    from rpe_v5.rpe_system_agent_config a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
+    from rpe_v5.rpe_seat_model_override a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
     where a.role=any(${Object.keys(roles)}::text[]) and p.profile->>'kind'='antigravity_acp'
-      and a.config->>'enabled' is distinct from 'false' limit 5`;
+      and a.config->>'enabled' is distinct from 'false' limit ${Object.keys(roles).length}`;
 }
 async function run(c:Context,branch:Binding,actor:string,client:SessionClient,text:string,privateOnly=false) {
   const {id,model,configured}=branch,slug=roleFor(actor),role=roles[slug] ?? denied();

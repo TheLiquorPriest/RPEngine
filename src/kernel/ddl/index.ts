@@ -121,6 +121,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_head_ptr (
   PRIMARY KEY (branch_id, reality_id, entity_id)
 );
 CREATE INDEX IF NOT EXISTS rpe_head_ptr_place_idx ON rpe_v5.rpe_kernel_head_ptr (branch_id, reality_id, place_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_head_cast_idx ON rpe_v5.rpe_kernel_head_ptr
+  (branch_id,reality_id,place_id,md5(entity_id)) WHERE kind='person' AND NOT deleted;
 CREATE INDEX IF NOT EXISTS rpe_head_ptr_kind_idx  ON rpe_v5.rpe_kernel_head_ptr (branch_id, reality_id, kind) WHERE NOT deleted;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_place_floor_plan (
@@ -329,6 +331,10 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_turn_seat_context_trace (
   PRIMARY KEY (world_id, branch_id, literary_turn_seq, take_id, beat_index, seat_id)
 );
 
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_model_override (
+  role TEXT PRIMARY KEY, config JSONB NOT NULL, profile_id TEXT, updated_at BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_guidance_artifact (
   artifact_id UUID PRIMARY KEY,
   layer TEXT NOT NULL CHECK (layer IN ('global','world','branch')),
@@ -339,6 +345,9 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_guidance_artifact (
   deleted BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rpe_guidance_lookup_idx ON rpe_v5.rpe_guidance_artifact (layer, world_id, branch_id, rel_path, state_seq DESC);
+
+CREATE INDEX IF NOT EXISTS rpe_guidance_search_idx ON rpe_v5.rpe_guidance_artifact USING gin ((rel_path||' '||content) gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS rpe_guidance_state_idx ON rpe_v5.rpe_guidance_artifact (world_id,branch_id,state_seq);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_imported_reference (
   ref_id TEXT NOT NULL, world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE,
@@ -471,8 +480,20 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_pending_external_request (
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
   migration_id TEXT PRIMARY KEY, from_schema_version INTEGER NOT NULL,
   to_schema_version INTEGER NOT NULL, pre_upgrade_backup_id TEXT NOT NULL,
-  summary_jsonb JSONB NOT NULL, created_at BIGINT NOT NULL
+  summary_jsonb JSONB NOT NULL, created_at BIGINT NOT NULL,
+  schema_pointer_flipped BOOLEAN NOT NULL DEFAULT FALSE
 );
+-- The offline migration reporter also runs on installations with no source
+-- to migrate. Its reads must work before the first run has created a row.
+ALTER TABLE rpe_v5.rpe_migration_report
+  ADD COLUMN IF NOT EXISTS schema_pointer_flipped BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS status TEXT,
+  ADD COLUMN IF NOT EXISTS started_at BIGINT,
+  ADD COLUMN IF NOT EXISTS source_kind TEXT,
+  ADD COLUMN IF NOT EXISTS completed_at BIGINT,
+  ADD COLUMN IF NOT EXISTS error_message TEXT,
+  ADD COLUMN IF NOT EXISTS peak_rss_bytes BIGINT,
+  ADD COLUMN IF NOT EXISTS table_digests_jsonb JSONB;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_search_chunk (
   chunk_id UUID PRIMARY KEY,
@@ -618,6 +639,8 @@ CREATE INDEX IF NOT EXISTS rpe_wiki_handle_idx ON rpe_v5.rpe_wiki_article (world
 CREATE INDEX IF NOT EXISTS rpe_world_list_idx ON rpe_v5.rpe_world (archived, updated_at DESC, world_id);
 CREATE INDEX IF NOT EXISTS rpe_bp_rev_cut_idx ON rpe_v5.rpe_blueprint_record_rev
   (branch_id,reality_id,blueprint_id,table_id,record_id,state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_bp_head_state_idx ON rpe_v5.rpe_blueprint_head_ptr (world_id,branch_id,state_seq);
+CREATE INDEX IF NOT EXISTS rpe_bp_edge_state_idx ON rpe_v5.rpe_blueprint_ref_edge (world_id,branch_id,state_seq);
 CREATE INDEX IF NOT EXISTS rpe_bp_rev_state_idx ON rpe_v5.rpe_blueprint_record_rev (world_id,branch_id,state_seq);
 CREATE INDEX IF NOT EXISTS rpe_custody_item_idx ON rpe_v5.rpe_cast_belief
   (branch_id,reality_id,subject_id,actor_id,state_seq DESC) WHERE subject_kind='item' AND claim_facet='custody';
@@ -626,7 +649,7 @@ CREATE INDEX IF NOT EXISTS rpe_custody_item_idx ON rpe_v5.rpe_cast_belief
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_job (
   job_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
   reality_id TEXT NOT NULL, base_seq BIGINT NOT NULL,
-  status TEXT NOT NULL CHECK(status IN ('preflight','running','paused','cancelled','review','committed')),
+  status TEXT NOT NULL CHECK(status IN ('preflight','running','staging','extracting','committing','paused','cancelled','review','committed')),
   stage INTEGER NOT NULL CHECK(stage BETWEEN 1 AND 5),
   preflight JSONB NOT NULL, spend_cap_usd NUMERIC, spent_usd NUMERIC NOT NULL DEFAULT 0,
   checkpoint INTEGER NOT NULL DEFAULT 0, actor_cursor TEXT NOT NULL DEFAULT '',
@@ -634,6 +657,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_job (
   created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
   FOREIGN KEY (world_id,branch_id) REFERENCES rpe_v5.rpe_branch ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS rpe_ingestion_active_idx ON rpe_v5.rpe_ingestion_job (world_id,branch_id)
+  WHERE status IN ('running','staging','extracting','committing');
 CREATE INDEX IF NOT EXISTS rpe_ingestion_jobs ON rpe_v5.rpe_ingestion_job
   (world_id,((status='running') AND (preflight ? 'epoch')) DESC,created_at DESC,job_id DESC);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_charge (
@@ -717,10 +742,10 @@ function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promis
   return "savepoint" in sql ? sql.savepoint(migrate) : sql.begin(migrate);
 }
 
-export async function ensureRpeV5Schema(sql: Sql | TransactionSql): Promise<PgVectorProbeResult> {
+export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { allowPendingV50Drop?: boolean } = {}): Promise<PgVectorProbeResult> {
   return locked(sql, async tx => {
     await tx.unsafe(ddl).simple();
-    await verifyTableLifecycleRegistry(tx);
+    await verifyTableLifecycleRegistry(tx,options);
     // RPH isolates a denied optional extension install in its own savepoint.
     return probePgVector(tx);
   });

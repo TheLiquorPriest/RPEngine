@@ -12,7 +12,13 @@ const harnessEntries = new Set(["rp-harness", "rp-harness/contracts", "rp-harnes
   "rp-harness/sdk", "rp-harness/client", "rp-harness/ui", "rp-harness/package.json"]);
 const migrationOwner = /^src\/(?:kernel\/(?:migrate|update)\/|api\/(?:cli\/|server\/(?:main|index)\.ts$))/;
 const compiler = /^src\/kernel\/migrate\/legacy-compiler(?:\/|$)/;
-const serverOnly = /^src\/(?:kernel\/(?:ddl|cow|migrate|backups|update)|supervisor\/pools)(?:\/|$)/;
+// An implementation may depend on its own layer and the layers below it.
+// Studio consumes wire types and the shared, browser-safe ViewSpec contracts.
+const layers: Record<string,number> = {
+  supervisor: 0, kernel: 1, macros: 1,
+  minds: 2, wiki: 2, guidance: 2, blueprints: 2,
+  pipeline: 3, ingestion: 3, api: 4,
+};
 const backendOnly = /^(?:node:|bun:|bun$|(?:postgres|quickjs-wasi)(?:\/|$))/;
 const extensions = /\.[cm]?[jt]sx?$/;
 const tombstones = new Set(TOMBSTONED_LEGACY_PATHS.map(prefix => prefix.replace(extensions, "")));
@@ -74,6 +80,29 @@ function erased(node: ts.Node): boolean {
   return false;
 }
 
+// The wire validator, HUD transport and deterministic sandbox primitives
+// straddle bundles. Keep those edges closed to wildcard and dynamic imports.
+function sharedContract(file:string,target:string,node:ts.Node) {
+  const names = ts.isImportDeclaration(node) && !node.importClause?.name ? node.importClause?.namedBindings
+    : ts.isExportDeclaration(node) ? node.exportClause : undefined;
+  if (!names || !(ts.isNamedImports(names) || ts.isNamedExports(names)) || !names.elements.length) return false;
+  const only=(...allowed:string[])=>names.elements.every(item=>allowed.includes((item.propertyName ?? item.name).text));
+  const module=target.replace(/\/index$/,"");
+  if (file.startsWith("src/studio/")) {
+    if (module==="src/blueprints/viewspec/human-copy") return only("auditHumanCopy");
+    if (module==="src/blueprints/viewspec") return names.elements.every(item=>item.isTypeOnly ||
+      ["validateViewSpec","isPlainViewText","HOST_SLOT_ALLOWED_AUDIENCES","VIEW_SPEC_HOST_SLOTS","ScalarAmountSchema"]
+        .includes((item.propertyName ?? item.name).text));
+  }
+  if (file==="src/api/hud/index.ts" && module==="src/studio/hud/proxy" && ts.isExportDeclaration(node))
+    return only("spindleBackendHelper");
+  if (file==="src/supervisor/pools/sandbox.ts") {
+    if (module==="src/kernel/sovereignty/prng") return only("Xoshiro128StarStar");
+    if (module==="src/kernel/types" && erased(node)) return only("BlueprintBudgetFault");
+  }
+  return false;
+}
+
 function checkImport(root: string, file: string, node: ts.Node, spec: string, report: Report) {
   const path = spec.replaceAll("\\", "/").replace(/^lumi-rp-engine\/src\//, "src/");
   if (/(^|\/)rp-harness([/?#]|$)/.test(path) && !harnessEntries.has(path)) {
@@ -85,9 +114,14 @@ function checkImport(root: string, file: string, node: ts.Node, spec: string, re
     report(node, "tombstoned legacy import: " + spec);
   }
   if (compiler.test(target) && !migrationOwner.test(file)) report(node, "legacy compiler import outside migration: " + spec);
-  if (file.startsWith("src/studio/") && !erased(node) &&
-    (serverOnly.test(target) || file !== "src/studio/hud/backend.ts" && backendOnly.test(path))) {
+  const from = file.split("/")[1], to = target.startsWith("src/") ? target.split("/")[1] : "";
+  if (sharedContract(file,target,node)) return;
+  if (from === "studio" && !erased(node) &&
+    (Object.hasOwn(layers,to) || file !== "src/studio/hud/backend.ts" && backendOnly.test(path))) {
     report(node, "server import in Studio: " + spec);
+  }
+  if (Object.hasOwn(layers,from) && (to === "studio" || Object.hasOwn(layers,to) && layers[to] > layers[from])) {
+    report(node, "upward import from " + from + " to " + to + ": " + spec);
   }
 }
 

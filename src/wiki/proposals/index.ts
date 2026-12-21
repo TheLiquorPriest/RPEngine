@@ -32,11 +32,11 @@ async function world(sql: Db, s: WikiScope, expected?: number) {
 
 function entities(sql: Db, s: WikiScope, id?: string) {
   return sql`select distinct on (entity_id) entity_id,kind,canonical_name,human_handle,speaker_color,
-      standing,state_json,physical_parent,deleted,r.branch_id,r.turn_seq
-    from lineage x join rpe_v5.rpe_entity_rev r on r.branch_id=x.branch_id and r.turn_seq<=x.cap
+      standing,state_json,physical_parent,deleted,r.branch_id,r.state_seq
+    from lineage x join rpe_v5.rpe_entity_rev r on r.branch_id=x.branch_id and r.state_seq<=x.cap
     where r.world_id=${s.worldId} and r.reality_id=${s.realityId}
       ${id ? sql`and r.entity_id=${id}` : sql``}
-    order by entity_id,hop desc,r.turn_seq desc`;
+    order by entity_id,hop desc,r.state_seq desc`;
 }
 async function entity(sql: Db, s: WikiScope, id: string): Promise<Entity | undefined> {
   const [row] = await sql<Entity[]>`with ${lineage(sql, s, requireOwner(s, true))}, e as (${entities(sql, s, id)})
@@ -52,16 +52,16 @@ async function promoteEntity(tx: TransactionSql, s: WikiScope, at: Stamp, e: Ent
   const edge = e.physical_parent;
   const parent = edge?.parentEntityId ?? edge?.surfaceEntityId ?? edge?.hostEntityId;
   const place = (edge?.pose as { placeId?: string } | undefined)?.placeId;
-  await tx`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,kind,
+  await tx`insert into rpe_v5.rpe_entity_rev (world_id,branch_id,reality_id,entity_id,state_seq,literary_turn_seq,receipt_id,kind,
     canonical_name,human_handle,standing,speaker_color,state_json,physical_parent)
-    values (${s.worldId},${s.branchId},${s.realityId},${e.entity_id},${at.seq},${id},${e.kind},${e.canonical_name},
+    values (${s.worldId},${s.branchId},${s.realityId},${e.entity_id},${at.seq},${at.literaryTurnSeq ?? null},${id},${e.kind},${e.canonical_name},
       ${e.human_handle ?? null},'canon',${e.speaker_color ?? null},${JSON.stringify(state)}::text::jsonb,
       ${edge ? JSON.stringify(edge) : null}::text::jsonb)`;
-  const pointer = await tx`insert into rpe_v5.rpe_kernel_head_ptr (world_id,branch_id,reality_id,entity_id,turn_seq,receipt_id,
+  const pointer = await tx`insert into rpe_v5.rpe_kernel_head_ptr (world_id,branch_id,reality_id,entity_id,state_seq,literary_turn_seq,receipt_id,
     kind,canonical_name,human_handle,standing,place_id,parent_entity_id,parent_mode)
-    values (${s.worldId},${s.branchId},${s.realityId},${e.entity_id},${at.seq},${id},${e.kind},${e.canonical_name},
+    values (${s.worldId},${s.branchId},${s.realityId},${e.entity_id},${at.seq},${at.literaryTurnSeq ?? null},${id},${e.kind},${e.canonical_name},
       ${e.human_handle ?? null},'canon',${place ?? null},${parent as string ?? null},${edge?.mode as string ?? null})
-    on conflict (branch_id,reality_id,entity_id) do update set turn_seq=excluded.turn_seq,receipt_id=excluded.receipt_id,
+    on conflict (branch_id,reality_id,entity_id) do update set state_seq=excluded.state_seq,literary_turn_seq=excluded.literary_turn_seq,receipt_id=excluded.receipt_id,
       kind=excluded.kind,canonical_name=excluded.canonical_name,human_handle=excluded.human_handle,standing='canon',
       place_id=excluded.place_id,parent_entity_id=excluded.parent_entity_id,parent_mode=excluded.parent_mode,deleted=false
     where rpe_kernel_head_ptr.world_id=excluded.world_id`;
@@ -72,9 +72,7 @@ export async function createCanonProposal(sql: Db, s: WikiScope, input: { slug?:
   requireOwner(s);
   return atomic(sql, async tx => {
     const main = await trunk(tx, s);
-    const [branch] = await tx`select head_seq from rpe_v5.rpe_branch where world_id=${s.worldId}
-      and branch_id=${s.branchId} and disposition<>'discarded' limit 1 for share`;
-    if (!branch) missing();
+    const at = await advance(tx,s,{});
     const expected = await world(tx, s, input.expectedCanonRev);
     const after: Slice = {}, before: Slice = {};
     if (input.slug) {
@@ -87,16 +85,16 @@ export async function createCanonProposal(sql: Db, s: WikiScope, input: { slug?:
     }
     if (!after.article && !after.entity) invalid("Choose a source for this proposal.");
     const proposalId = crypto.randomUUID();
-    await tx`insert into rpe_v5.rpe_canon_proposal (world_id,branch_id,proposal_id,turn_seq,expected_canon_rev,
+    await tx`insert into rpe_v5.rpe_canon_proposal (world_id,branch_id,proposal_id,state_seq,literary_turn_seq,expected_canon_rev,
         before_slice,after_slice,created_at)
-      values (${s.worldId},${s.branchId},${proposalId},${branch.head_seq},${expected},
+      values (${s.worldId},${s.branchId},${proposalId},${at.seq},${at.literaryTurnSeq ?? null},${expected},
         ${JSON.stringify(before)}::text::jsonb,${JSON.stringify({ ...after, realityId: s.realityId })}::text::jsonb,${Date.now()})`;
     return { proposalId, expectedCanonRev: expected };
   });
 }
 export async function listCanonProposals(sql: Db, s: WikiScope, status: "pending" | "approved" | "rejected" = "pending", limit = 50) {
   requireOwner(s);
-  return sql`select proposal_id "proposalId",turn_seq::float8 "turnSeq",expected_canon_rev::float8 "expectedCanonRev",
+  return sql`select proposal_id "proposalId",state_seq::float8 "stateSeq",literary_turn_seq::float8 "turnSeq",expected_canon_rev::float8 "expectedCanonRev",
       before_slice "before",after_slice "after",status from rpe_v5.rpe_canon_proposal
     where world_id=${s.worldId} and branch_id=${s.branchId} and after_slice->>'realityId'=${s.realityId}
       and status=${status} order by created_at,proposal_id limit ${pageSize(limit)}`;

@@ -76,8 +76,8 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
       cross join lateral (
         select e.state_json,e.physical_parent,e.deleted from rpe_v5.rpe_entity_rev e
         where e.world_id=p.world_id and e.branch_id=p.branch_id and e.reality_id=p.reality_id
-          and e.entity_id=p.entity_id and e.turn_seq<=x.cap
-        order by e.turn_seq desc limit 1
+          and e.entity_id=p.entity_id and e.state_seq<=x.cap
+        order by e.state_seq desc limit 1
       ) r where ${!!v.seat} and p.kind='person' order by p.reality_id,p.entity_id,x.hop desc
     ) person where not deleted
       and (entity_id=${actor} or state_json->'seatIds' ? ${v.seat})
@@ -95,38 +95,27 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
   ), slices as (
     select b.branch_id, b.cut cap, (jsonb_array_length(b.sources)+1)::bigint hop from branches b
     union all
-    select e->>'branchId', max(least((e->>'maxSeq')::bigint, b.cut)), max(n)
+    select e->>'branchId', max(least((e->>'maxStateSeq')::bigint, b.cut)), max(n)
     from branches b, jsonb_array_elements(b.sources) with ordinality a(e,n)
-    where not ${all} and coalesce((e->>'fromSeq')::bigint,0)<=b.cut and e->>'branchId'<>b.branch_id
+    where not ${all} and coalesce((e->>'fromStateSeq')::bigint,0)<=b.cut and e->>'branchId'<>b.branch_id
     group by e->>'branchId'
   ), ${placement}, lineage as materialized (
     select * from slices where ${v.omniscient}
       or exists (select 1 from placed where reality_id=${s.realityId})
       or (not exists (select 1 from placed) and exists (select 1 from branches where active_reality_id=${s.realityId}))
       or exists (select 1 from slices x join rpe_v5.rpe_cast_sensory_inbox i
-        on i.branch_id=x.branch_id and i.turn_seq<=x.cap
+        on i.world_id=${s.worldId} and i.branch_id=x.branch_id and i.state_seq<=x.cap
         join rpe_v5.rpe_kernel_receipt k on k.receipt_id=i.source_receipt_id and k.world_id=${s.worldId}
-          and k.branch_id=i.branch_id and k.reality_id=i.reality_id and k.turn_seq<=x.cap
+          and k.branch_id=i.branch_id and k.reality_id=i.reality_id and k.state_seq<=x.cap
           and k.superseded_by_receipt_id is null
         where i.actor_id=${actor} and i.reality_id=${s.realityId})
   ), twins as materialized (
-    select h.norm_sha256,h.known_seat_ids,h.hidden_from_seat_ids
-    from lineage l join rpe_v5.rpe_secret_twin_hash h on h.branch_id=l.branch_id and h.world_id=${s.worldId}
-    left join rpe_v5.rpe_wiki_article a on a.world_id=h.world_id and a.branch_id=l.branch_id
-      and h.source_ref like 'wiki:%' and a.slug=substring(h.source_ref from 6)
-    where a.turn_seq is null or a.turn_seq<=l.cap
-    union all
-    select mark->>'hash',array(select jsonb_array_elements_text(mark#>'{acl,knownSeatIds}')),
-      case when mark#>>'{acl,visibility}'='public' or jsonb_array_length(mark#>'{acl,knownSeatIds}')>0
-        then array(select jsonb_array_elements_text(mark#>'{acl,hiddenFromSeatIds}')) else '{}'::text[] end
-    from lineage l join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id and a.world_id=${s.worldId}
-      and a.turn_seq>l.cap
-    cross join lateral (
-      select r.after_slice from rpe_v5.rpe_kernel_receipt r
-      where r.world_id=a.world_id and r.branch_id=l.branch_id and r.reality_id=${s.realityId}
-        and r.op_kind='wiki.article' and r.turn_seq<=l.cap and r.after_slice->>'slug'=a.slug
-        and r.superseded_by_receipt_id is null order by r.turn_seq desc limit 1
-    ) prior cross join lateral jsonb_array_elements(prior.after_slice->'secrets') mark
+    select norm_sha256,known_seat_ids,hidden_from_seat_ids from (
+      select distinct on (h.norm_sha256,h.source_ref) h.norm_sha256,h.source_ref,h.known_seat_ids,h.hidden_from_seat_ids,h.deleted
+      from lineage l join rpe_v5.rpe_secret_twin_hash h on h.branch_id=l.branch_id and h.world_id=${s.worldId}
+        and h.state_seq<=l.cap
+      order by h.norm_sha256,h.source_ref,l.hop desc,h.state_seq desc
+    ) effective where not deleted
   )`;
 }
 
@@ -156,6 +145,7 @@ export interface Edit {
 }
 export interface Stamp {
   seq: number;
+  literaryTurnSeq?: number | null;
   clock: number;
   take: string;
   sovereignty: SovereigntyProfile;
@@ -179,9 +169,9 @@ export async function advance(tx: TransactionSql, s: WikiScope, edit: Edit, allo
 export async function receipt(tx: TransactionSql, s: WikiScope, at: Stamp, op: string,
   before: unknown, after: unknown, targets: string[] = []) {
   const id = crypto.randomUUID();
-  await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+  await tx`insert into rpe_v5.rpe_kernel_receipt (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    values (${id},${s.worldId},${s.branchId},${s.realityId},${at.seq},${at.take},${at.clock},
+    values (${id},${s.worldId},${s.branchId},${s.realityId},${at.seq},${at.literaryTurnSeq ?? null},${at.take},${at.clock},
       ${s.principal.seatId ?? "owner"},${op},${targets}::text[],${JSON.stringify(before)}::text::jsonb,
       ${JSON.stringify(after)}::text::jsonb,${op},${JSON.stringify(at.sovereignty)}::text::jsonb,${at.now})`;
   return id;

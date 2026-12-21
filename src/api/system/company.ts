@@ -7,8 +7,9 @@ import { compileZonedPrompt, diffPromptZoneBreakdowns, tokens, type PromptZoneBl
 import type { TransactionSql } from "postgres";
 import { BoundedLru } from "../../supervisor";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
-import { branch, empty, id, invalid, key, label, missing, one, page, slice, wire, type Context, type Route } from "../server/wire";
+import { branch, empty, id, invalid, key, label, one, page, slice, wire, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
+import { readScopedFile, readBranchArtifact, writeBranchArtifact } from "./files";
 
 const roles = Object.entries(SEAT_EPISTEMIC_MATRIX).map(([name,seat])=>({
   name,seat,role:name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"),
@@ -36,25 +37,27 @@ async function defaults(root:string) {
       promptTokens,toolTokens,totalTokens:promptTokens+toolTokens};
   }));
 }
-async function agents(c:Context) {
+const agentPage=obj({cursor:page.cursor,limit:page.limit});
+async function agents(c:Context,q:Static<typeof agentPage>={}) {
   const root = c.owner!.providers.workspace;
   let loaded = agentDefaults.get(root);
   if (!loaded) {
     loaded = defaults(root).catch(e=>{agentDefaults.delete(root);throw e;});
     agentDefaults.set(root,loaded);
   }
-  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_system_agent_config where role<>'salience_gate' limit ${roles.length}`;
+  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_seat_model_override where role<>'salience_gate' limit ${roles.length}`;
   const model = c.owner!.providers.model;
-  return {items:(await loaded).map(item=>{
+  const items=(await loaded).filter(item=>item.role>(q.cursor ?? "")).sort((a,b)=>a.role<b.role?-1:1).map(item=>{
     const row = rows.find(r=>r.role===item.role);
     return {...item,connectionId:model?.provider,modelId:model?.modelId,...row?.config,
       profileId:row?.profile_id,layer:row ? "user_global" : "shipped"};
-  })};
+  });
+  return slice(items,q.limit ?? 50,item=>item.role,0,"r1");
 }
 async function upsert(tx:TransactionSql,role:string,config:object,profileId?:string) {
-  await tx`insert into rpe_v5.rpe_system_agent_config values(${role},${JSON.stringify(config)}::text::jsonb,
+  await tx`insert into rpe_v5.rpe_seat_model_override values(${role},${JSON.stringify(config)}::text::jsonb,
     ${profileId ?? null},${Date.now()}) on conflict(role) do update set
-    config=rpe_system_agent_config.config||excluded.config,profile_id=excluded.profile_id,updated_at=excluded.updated_at`;
+    config=rpe_seat_model_override.config||excluded.config,profile_id=excluded.profile_id,updated_at=excluded.updated_at`;
 }
 function expand(bindings:Record<string,Static<typeof binding>>) {
   const choices:Record<string,Static<typeof binding>> = Object.create(null);
@@ -72,11 +75,17 @@ function expand(bindings:Record<string,Static<typeof binding>>) {
 }
 async function save(c:Context,q:Static<typeof profile>) {
   expand(q.bindings);
-  const json = JSON.stringify(q.bindings);
-  return wire(one(c.params.profileId ?
-    await c.sql`update rpe_v5.rpe_system_profile set name=${q.name},bindings=${json}::text::jsonb,updated_at=${Date.now()}
-      where profile_id=${c.params.profileId} returning *` :
-    await c.sql`insert into rpe_v5.rpe_system_profile values(${key()},${q.name},${json}::text::jsonb,${Date.now()}) returning *`));
+  const profileId = c.params.profileId ?? key();
+  const value = { ...q,updatedAt:Date.now() };
+  const {sql} = c;
+  if (c.params.profileId) {
+    one(await sql`update rpe_v5.rpe_system_setting set value=${sql.json(value)}
+      where scope='global' and world_id='' and branch_id='' and key=${"profile:"+profileId} returning key`);
+  } else {
+    await sql`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values('global','','',${"profile:"+profileId},${sql.json(value)})`;
+  }
+  return {profileId,...value};
 }
 const slot = obj({id,slot:id,zone:oneOf([0,1,2,3]),content:str(),role:opt(oneOf(["system","user","developer","assistant"])),
   volatility:opt(oneOf(["static","session_stable","working_set","volatile"])),orderIndex:opt(int())});
@@ -112,11 +121,21 @@ function diagnostics(data:{slots:Static<typeof slot>[];previous?:Static<typeof s
     unchangedPrefixRatio:repeated!=null && compiled.totalEstimatedTokens ? repeated/compiled.totalEstimatedTokens : null,
     prefixBreak:change ? {...change,firstDivergentByte} : null};
 }
+const studioPath = ".prompts/studio.json";
+type StudioConfig = Parameters<typeof diagnostics>[0];
+const storedStudio = compile(obj({slots:arr(slot),previous:opt(arr(slot)),note:opt(note),previous_note:opt(note)}));
+async function promptConfig(tx: TransactionSql,w:string,b:string): Promise<StudioConfig> {
+  const content = await readBranchArtifact(tx,w,b,studioPath);
+  if (content == null) return {slots:[]};
+  let parsed:unknown;
+  try { parsed=JSON.parse(content); }
+  catch { invalid("Check the saved prompt configuration."); }
+  if (!storedStudio.check(parsed)) invalid("Check the saved prompt slots and director’s note.");
+  return parsed;
+}
 async function inspect(c:Context,q:Static<typeof preview>) {
   const {sql,w,b} = c;
-  const [config] = await sql`select p.* from rpe_v5.rpe_branch h left join rpe_v5.rpe_system_prompt_config p using(world_id,branch_id)
-    where h.world_id=${w} and h.branch_id=${b} limit 1`;
-  if (!config) missing();
+  const config = await sql.begin(tx=>promptConfig(tx,w,b));
   const history = await sql`select t.turn_seq,call->'breakdown' zones,call->'prefixBreak' as change,
     (call->>'cacheHitRatio')::float8 as ratio from (
       select t.turn_seq,k.provenance from rpe_v5.rpe_chronicle_turn t join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq)
@@ -124,34 +143,34 @@ async function inspect(c:Context,q:Static<typeof preview>) {
       order by t.turn_seq desc limit 2) t
     cross join lateral (select value as call from jsonb_array_elements(t.provenance->'calls')
       where value->>'seatId'=${q.seatId ?? "author"} limit 1) s order by t.turn_seq desc limit 2`;
-  return {...diagnostics(config.slots ? {...config,slots:config.slots} : {slots:[]},q.seatId),
+  return {...diagnostics(config,q.seatId),
     cacheHitRatio:history[0]?.ratio ?? null,turns:history.map(wire)};
 }
 async function edit(c:Context,data:Static<typeof studio>|Static<typeof note>) {
   const {sql,w,b} = c;
   const slots = "slots" in data;
-  const row = one(await sql`insert into rpe_v5.rpe_system_prompt_config(world_id,branch_id,slots,note,updated_at)
-    select world_id,branch_id,${JSON.stringify(slots ? data.slots : [])}::text::jsonb,
-      ${slots ? null : JSON.stringify(data)}::text::jsonb,${Date.now()} from rpe_v5.rpe_branch
-      where world_id=${w} and branch_id=${b} limit 1
-    on conflict(world_id,branch_id) do update set
-      ${slots ? sql`previous=rpe_system_prompt_config.slots,previous_note=rpe_system_prompt_config.note,slots=excluded.slots` : sql`note=excluded.note`},updated_at=excluded.updated_at returning *`);
-  return slots ? diagnostics({...row,slots:row.slots}) : row.note;
+  return sql.begin(async tx=>{
+    await tx`select pg_advisory_xact_lock(hashtext(${w+":"+b}))`;
+    const old = await promptConfig(tx,w,b);
+    const config = slots ? {...old,previous:old.slots,previous_note:old.note,slots:data.slots} : {...old,note:data};
+    const result = slots ? diagnostics(config) : config.note;
+    await writeBranchArtifact(tx,w,b,studioPath,JSON.stringify(config));
+    return result;
+  });
 }
 // The bundled selectors are read through the global override. A null pair
 // changes effort without erasing either half of an existing model binding.
 async function shippedProfiles(c:Context) {
-  const [file] = await c.sql`select content,off from rpe_v5.rpe_system_file where layer='user_global'
-    and world_id='' and branch_id='' and path='RPE-global.yml' limit 1`;
-  const text = file && !file.off ? file.content : await Bun.file(join(c.owner!.providers.workspace,"RPE-global.yml")).text();
+  const file = await readScopedFile(c,{path:"RPE-global.yml",full:true});
+  const text = file.off ? await Bun.file(join(c.owner!.providers.workspace,"RPE-global.yml")).text() : file.content;
   const root = Bun.YAML.parse(text) as {profiles?:Record<string,Record<string,Static<typeof binding>>>};
   return Object.entries(root?.profiles ?? {}).map(([name,bindings])=>({
-    name,bindings,profileId:"guidance:"+name,source:file && !file.off ? "user_global":"shipped",
+    name,bindings,profileId:"guidance:"+name,source:file.off ? "shipped":file.layer,
   }));
 }
 const profiles = "/profiles/:profileId";
 export const companyRoutes:Route[] = [
-  opsRoute("GET","/agents",empty,agents),
+  opsRoute("GET","/agents",agentPage,agents),
   opsRoute("PATCH","/agents/:role",agent,async (c,{roles:more,...patch})=>{
     if (!Object.keys(patch).length || !!patch.connectionId!==!!patch.modelId) invalid();
     const selected = new Set([c.params.role,...more ?? []].map(roleName));
@@ -162,23 +181,28 @@ export const companyRoutes:Route[] = [
   }),
   opsRoute("GET","/profiles",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>{
     const {sql} = c,limit = q.limit ?? 50;
-    const rows = await sql`select * from rpe_v5.rpe_system_profile where profile_id collate "C">${q.cursor ?? ""}
-      order by profile_id collate "C" limit ${limit+1}`;
+    const rows = await sql`select substr(key,9) profile_id,value->>'name' as name,
+      value->'bindings' as bindings,value->>'updatedAt' as updated_at from rpe_v5.rpe_system_setting
+      where scope='global' and world_id='' and branch_id='' and key like 'profile:%'
+        and key collate "C">${"profile:"+(q.cursor ?? "")} order by key collate "C" limit ${limit+1}`;
     const defaults = (await shippedProfiles(c)).filter(p=>p.profileId>(q.cursor ?? ""));
     return slice([...rows.map(wire),...defaults].sort((a,b)=>a.profileId<b.profileId?-1:1),limit,r=>r.profileId,0,"r1");
   }),
   opsRoute("POST","/profiles",profile,save),
   opsRoute("PUT",profiles,profile,save),
   opsRoute("DELETE",profiles,empty,async ({sql,params})=>sql.begin(async tx=>{
-    await tx`update rpe_v5.rpe_system_agent_config set profile_id=null where profile_id=${params.profileId}`;
-    return wire(one(await tx`delete from rpe_v5.rpe_system_profile where profile_id=${params.profileId} returning profile_id`));
+    await tx`select pg_advisory_xact_lock(7245014)`;
+    await tx`update rpe_v5.rpe_seat_model_override set profile_id=null where profile_id=${params.profileId}`;
+    return wire(one(await tx`delete from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
+      and key=${"profile:"+params.profileId} returning substr(key,9) profile_id`));
   })),
   opsRoute("POST",profiles+"/apply",empty,async c=>{
     const {sql,params:{profileId}} = c;
     const source = profileId.startsWith("guidance:") ? (await shippedProfiles(c)).find(p=>p.profileId===profileId) : undefined;
     return await sql.begin(async tx=>{
       await tx`select pg_advisory_xact_lock(7245014)`;
-      const bindings = source?.bindings ?? one(await tx`select bindings from rpe_v5.rpe_system_profile where profile_id=${profileId} limit 1 for update`).bindings;
+      const bindings = source?.bindings ?? one(await tx`select value->'bindings' bindings from rpe_v5.rpe_system_setting
+        where scope='global' and world_id='' and branch_id='' and key=${"profile:"+profileId} limit 1 for update`).bindings;
       const seats = expand(bindings);
       if (bindings.salience_gate) seats.push({role:"salience_gate",value:bindings.salience_gate});
       for (const {role,value} of seats.sort((a,b)=>a.role.localeCompare(b.role))) {
@@ -194,7 +218,7 @@ export const companyRoutes:Route[] = [
   opsRoute("PUT",branch+"/prompt-studio",studio,(c,q)=>{compileProfile(q.slots);return edit(c,q);}),
   opsRoute("GET",branch+"/prompts/preview",preview,inspect),
   opsRoute("GET",branch+"/director-note",empty,async ({sql,w,b})=>{
-    const [row] = await sql`select note from rpe_v5.rpe_system_prompt_config where world_id=${w} and branch_id=${b} limit 1`;
+    const row = await sql.begin(tx=>promptConfig(tx,w,b));
     return row?.note ?? {scope:"scene",text:""};
   }),
   opsRoute("PUT",branch+"/director-note",note,edit),

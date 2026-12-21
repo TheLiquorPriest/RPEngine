@@ -10,12 +10,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_setting (
   scope text not null, world_id text not null, branch_id text not null, key text not null, value jsonb not null,
   primary key(scope,world_id,branch_id,key)
 );
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_profile (
-  profile_id text primary key, name text not null unique, bindings jsonb not null, updated_at bigint not null
-);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_agent_config (
-  role text primary key, config jsonb not null, profile_id text, updated_at bigint not null
-);
+CREATE UNIQUE INDEX IF NOT EXISTS rpe_company_profile_name ON rpe_v5.rpe_system_setting ((value->>'name'))
+  WHERE scope='global' AND world_id='' AND branch_id='' AND key LIKE 'profile:%';
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_job (
   job_id text primary key, session_id text not null unique, world_id text not null, branch_id text not null,
   purpose text not null, spoiler_scope text not null, ask_first boolean not null, status text not null,
@@ -40,20 +36,6 @@ CREATE INDEX IF NOT EXISTS rpe_firing_time ON rpe_v5.rpe_system_firing_log(world
 CREATE INDEX IF NOT EXISTS rpe_firing_branch ON rpe_v5.rpe_system_firing_log(world_id,branch_id,firing_id desc);
 CREATE INDEX IF NOT EXISTS rpe_firing_rule ON rpe_v5.rpe_system_firing_log(rule_id,firing_id desc);
 CREATE INDEX IF NOT EXISTS rpe_firing_entity ON rpe_v5.rpe_system_firing_log(entity_id,firing_id desc);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_file_pin (
-  world_id text not null, branch_id text not null, path text not null, roles text[] not null,
-  primary key(world_id,branch_id,path)
-);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_file (
-  layer text not null, world_id text not null, branch_id text not null, path text not null,
-  content text not null, previous_shipped text, off boolean not null default false, updated_at bigint not null,
-  primary key(layer,world_id,branch_id,path)
-);
-CREATE INDEX IF NOT EXISTS rpe_file_search ON rpe_v5.rpe_system_file USING gin ((path||' '||content) gin_trgm_ops);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_prompt_config (
-  world_id text not null, branch_id text not null, slots jsonb not null default '[]', previous jsonb,
-  note jsonb, previous_note jsonb, updated_at bigint not null, primary key(world_id,branch_id)
-);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_assistant_thread (
   thread_id text primary key, scope text not null check(scope in ('story','general')), world_id text not null,
   branch_id text not null, title text not null, pinned_context jsonb not null, created_at bigint not null, updated_at bigint not null

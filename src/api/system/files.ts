@@ -5,7 +5,9 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { arr, bool, compile, int, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
-import { defineAsyncOp } from "../../supervisor";
+import { BoundedLru, defineAsyncOp } from "../../supervisor";
+import { branch, lineage, readCut, type Cut, type Database } from "../../kernel/cow/read";
+import { advance, lockBranch } from "../../kernel/cow/write";
 import { branchKey, conflict, id, invalid, missing, page, slice, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
@@ -86,37 +88,40 @@ export function mergeFile(previous:string,mine:string,shipped:string) {
   return {conflict:false,content:output.join("")+source.slice(pos).join("")};
 }
 
-const indexed = new WeakMap<Sql,Promise<void>>();
-async function shipped(tx:TransactionSql,root:string,name:string) {
+// The shipped root is immutable for this installation. Search its bounded
+// catalog without inserting shipped copies in any user table.
+type Shipped = { path:string; revision:string; bytes:number; sha:string; search:string };
+const digest = (content:string)=>new Bun.CryptoHasher("sha256").update(content).digest("hex");
+const indexed = new BoundedLru<string,Shipped[]>({maxBytes:4*1024*1024,maxEntries:4,
+  sizeOf:rows=>rows.reduce((n,row)=>n+256+2*(row.path.length+row.search.length),0)});
+const indexing = new WeakMap<Sql,Promise<Shipped[]>>();
+async function shipped(root:string,name:string) {
   if (name.split("/").some(part=>!part || part===".." || part===".") || name.includes("\\")) invalid();
   const dest = join(root,name);
-  let content:string;
   try {
     if (!(await lstat(dest)).isFile() || await realpath(dest)!==dest) invalid();
-    content = await readFile(dest,"utf8");
+    return await readFile(dest,"utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code!=="ENOENT") throw e;
-    await tx`delete from rpe_v5.rpe_system_file where layer='shipped' and path=${name}`;
-    return;
+    return null;
   }
-  await tx`insert into rpe_v5.rpe_system_file(layer,world_id,branch_id,path,content,updated_at)
-    values('shipped','','',${name},${content},${Date.now()}) on conflict(layer,world_id,branch_id,path)
-    do update set content=excluded.content,updated_at=excluded.updated_at
-    where rpe_system_file.content is distinct from excluded.content`;
 }
-export async function indexFiles(c:Context) {
-  const {sql}=c;
-  const known = indexed.get(sql);
-  if (known) return await known;
-  const task = sql.begin(async tx=>{
-    const root=await realpath(c.owner!.providers.workspace);
-    await tx`select pg_advisory_xact_lock(7245012)`;
-    await tx`delete from rpe_v5.rpe_system_file where layer='shipped'`;
-    for await (const name of new Bun.Glob("**/*").scan({cwd:root,dot:true,onlyFiles:true,followSymlinks:false}))
-      await shipped(tx,root,name);
-  }).catch(e=>{indexed.delete(sql);throw e;});
-  indexed.set(sql,task);
-  await task;
+async function indexFiles(c:Context) {
+  const {sql}=c,root=await realpath(c.owner!.providers.workspace);
+  const known=indexed.get(root) ?? indexing.get(sql);
+  if (known) return known;
+  const task=(async ()=>{
+    const rows:Shipped[]=[];
+    for await (const name of new Bun.Glob("**/*").scan({cwd:root,dot:true,onlyFiles:true,followSymlinks:false})) {
+      const content=await shipped(root,name);
+      if (content!=null) rows.push({path:name,bytes:Buffer.byteLength(content),sha:digest(content),
+        revision:new Bun.CryptoHasher("md5").update(content).digest("hex"),search:(name+" "+content).toLowerCase()});
+    }
+    indexed.set(root,rows);
+    return rows;
+  })();
+  indexing.set(sql,task);
+  try { return await task; } finally { indexing.delete(sql); }
 }
 function location(q:{worldId?:string;branchId?:string;layer?:Layer}) {
   const layer = q.layer ?? (q.branchId ? "branch" : q.worldId ? "world" : "user_global");
@@ -124,21 +129,53 @@ function location(q:{worldId?:string;branchId?:string;layer?:Layer}) {
   const w = q.worldId ?? "",b = q.branchId ? branchKey(w,q.branchId) : "";
   return {layer,w,b,world:layer==="world" || layer==="branch" ? w : "",branch:layer==="branch" ? b : ""};
 }
-function visible(tx:TransactionSql,q:{worldId?:string;branchId?:string;layer?:Layer}) {
-  const {w,b} = location(q);
-  return tx`f.world_id in ('',${w}) and f.branch_id in ('',${b})
-    ${q.layer ? tx`and f.layer=${q.layer}` : tx``}`;
+
+// Choose the winning revision (including a reset) before search, pagination,
+// or resolving inheritance. A reset shadows frozen overrides in a fork.
+function artifactCut(sql:Database,w:string,b:string) {
+  return b ? readCut(sql,{worldId:w,branchId:b}) : undefined;
 }
-async function getFile(tx:TransactionSql,q:FileAsk) {
+function overrides(sql:Database,w:string,cut?:Cut,path?:string) {
+  const levels=sql`select 'global' layer,'' world_id,'' branch_id,null::bigint max_seq,0::bigint ord
+    ${w ? sql`union all select 'world',${w},'',null,0` : sql``}
+    ${cut ? sql`union all select 'branch',${w},branch_id,max_seq,ord from (${lineage(sql,cut)}) l` : sql``}`;
+  return sql`select case layer when 'global' then 'user_global' else layer end layer,world_id,branch_id,
+    rel_path path,content,off_flag as off,mode,base_shipped_sha256 from (
+    select distinct on (layer,rel_path) a.* from (${levels}) l
+    join rpe_v5.rpe_guidance_artifact a using(layer,world_id,branch_id)
+    where (l.max_seq is null or a.state_seq<=l.max_seq) ${path ? sql`and a.rel_path=${path}` : sql``}
+    order by layer,rel_path,l.ord desc,a.state_seq desc,a.updated_at desc,a.artifact_id desc
+  ) chosen where not deleted`;
+}
+export async function readBranchArtifact(tx:TransactionSql,w:string,b:string,path:string) {
+  const [row] = await tx`select content from (${overrides(tx,w,await artifactCut(tx,w,b),path)}) f where layer='branch' and not off limit 1`;
+  return row?.content as string | undefined;
+}
+export async function writeBranchArtifact(tx:TransactionSql,w:string,b:string,path:string,content:string,
+  off=false,base:string|null=null,deleted=false,mode="replace") {
+  const ref={worldId:w,branchId:b};
+  await lockBranch(tx,ref);
+  const cut=await advance(tx,{...ref,expectedHeadSeq:(await branch(tx,ref)).headSeq,actorSeat:"owner"});
+  await tx`insert into rpe_v5.rpe_guidance_artifact
+    (artifact_id,layer,world_id,branch_id,rel_path,state_seq,content,off_flag,base_shipped_sha256,deleted,mode,updated_at)
+    values(gen_random_uuid(),'branch',${w},${b},${path},${cut.seq},${content},${off},${base},${deleted},${mode},${Date.now()})`;
+}
+async function getFile(tx:TransactionSql,q:FileAsk,current:string|null) {
+  const {w,b}=location(q);
   const cumulative = !q.layer && /(^|\/)AGENTS\.md$/.test(q.path);
   const offset = Number(q.offset ?? 0),full = String(q.full)==="true";
   if (!Number.isSafeInteger(offset) || offset<0) invalid();
+  const overlay=overrides(tx,w,await artifactCut(tx,w,b),q.path);
   const [row] = await tx`with parts as (
-    select layer,content,off,array_position(${[...layers]}::text[],layer) n from rpe_v5.rpe_system_file f
-    where ${visible(tx,q)} and path=${q.path} order by n desc limit 4
+    select layer,content,off,mode,array_position(${[...layers]}::text[],layer) n from (
+      select layer,content,off,mode from (${overlay}) o
+      union all select 'shipped',${current}::text,false,'replace' where ${current!=null}
+    ) f where ${q.layer ? tx`layer=${q.layer}` : tx`true`}
   ), chosen as (
-    select layer,off,${cumulative ? tx`coalesce((select string_agg(content,E'\\n' order by n) from parts where not off),'')` :
-      tx`content`} body from parts order by n desc limit 1
+    select layer,off,${q.layer ? tx`content` : tx`case when off then content else (
+      select string_agg(content,E'\\n' order by n) from parts where not off
+        and (${cumulative} or n>=(select coalesce(max(n),0) from parts where mode='replace' or off))
+      ) end`} body from parts order by n desc limit 1
   )
   select layer,off,md5(body) revision,octet_length(body) bytes,
     ${full ? tx`convert_to(body,'UTF8')` :
@@ -153,62 +190,91 @@ async function getFile(tx:TransactionSql,q:FileAsk) {
   return {path:q.path,layer:row.layer,revision:row.revision,off:row.off,content:bytes.toString("utf8",0,end),
     byteSize:row.bytes,offset,nextOffset:offset+end===row.bytes ? null : offset+end};
 }
-async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>) {
+async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>,current:string|null) {
   const {layer,world,branch} = location(q);
   if (layer==="shipped") invalid("Choose an override layer.");
-  const where = tx`layer=${layer} and world_id=${world} and branch_id=${branch} and path=${q.path}`;
-  const [old] = await tx`select *,md5(content) as revision from rpe_v5.rpe_system_file where ${where} limit 1 for update`;
+  if (branch) await lockBranch(tx,{worldId:world,branchId:branch});
+  const [old] = await tx`select f.*,md5(content) as revision,s.value#>>'{}' as previous_shipped
+    from (${overrides(tx,world,await artifactCut(tx,world,branch),q.path)}) f left join rpe_v5.rpe_system_setting s
+      on s.scope='global' and s.world_id='' and s.branch_id='' and s.key='guidance-base:'||f.base_shipped_sha256
+    where f.layer=${layer} limit 1`;
   if (q.expectedRevision && q.expectedRevision!==old?.revision) conflict();
-  if (!("content" in q) && !("action" in q) || "action" in q && q.action==="take_shipped") {
-    if (!old) missing();
-    await tx`delete from rpe_v5.rpe_system_file where ${where}`;
-    return {deleted:q.path,layer};
-  }
-  const [current] = await tx`select content from rpe_v5.rpe_system_file where layer='shipped' and path=${q.path} limit 1`;
-  let content = q.content,previous = old ? old.previous_shipped : current?.content;
-  if ("action" in q) {
+  const reset=!("content" in q) && !("action" in q) || "action" in q && q.action==="take_shipped";
+  if (reset && !old) missing();
+  let content = "content" in q ? q.content : undefined;
+  const previous = old?.previous_shipped;
+  if (!reset && "action" in q) {
     if (!old) missing();
     if (q.action==="keep_mine") content = old.content;
     if (q.action==="auto_merge") {
-      const result = mergeFile(previous ?? "",old.content,current?.content ?? "");
-      if (result.conflict) return {...result,previousShipped:previous,mine:old.content,newShipped:current?.content};
+      const result = mergeFile(previous ?? "",old.content,current ?? "");
+      if (result.conflict) return {...result,previousShipped:previous,mine:old.content,newShipped:current};
       content = result.content;
     }
-    previous = current?.content;
   }
+  if (reset) content="";
   if (content===undefined) invalid();
-  const off = "off" in q && q.off!=null ? q.off : old?.off;
-  await tx`insert into rpe_v5.rpe_system_file(layer,world_id,branch_id,path,content,previous_shipped,off,updated_at)
-    values(${layer},${world},${branch},${q.path},${content},${previous ?? null},${off ?? false},${Date.now()})
-    on conflict(layer,world_id,branch_id,path) do update set content=excluded.content,off=excluded.off,
-    previous_shipped=excluded.previous_shipped,updated_at=excluded.updated_at`;
-  return await getFile(tx,q);
+  const off = "off" in q && q.off!=null ? q.off : old?.off ?? false;
+  const mode = old?.mode ?? "replace";
+  const base = old && !("action" in q) ? old.base_shipped_sha256 : current==null ? null : digest(current);
+  if (!reset && base && current!=null && base===digest(current)) {
+    await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values('global','','',${"guidance-base:"+base},to_jsonb(${current}::text)) on conflict do nothing`;
+  }
+  if (branch) await writeBranchArtifact(tx,world,branch,q.path,content,off,base,reset,mode);
+  else {
+    const level=layer==="user_global" ? "global" : layer;
+    await tx`delete from rpe_v5.rpe_guidance_artifact
+      where layer=${level} and world_id=${world} and branch_id='' and rel_path=${q.path}`;
+    if (!reset) await tx`insert into rpe_v5.rpe_guidance_artifact
+      (artifact_id,layer,world_id,rel_path,content,off_flag,base_shipped_sha256,mode,updated_at)
+      values(gen_random_uuid(),${level},${world},${q.path},${content},${off},${base},${mode},${Date.now()})`;
+  }
+  return reset ? {deleted:q.path,layer} : await getFile(tx,q,current);
 }
 function deleteAsk() { return obj({...path,layer,expectedRevision:opt(id)}); }
+export async function guidanceFiles(c:Context,q:{worldId?:string;branchId?:string;layer?:Layer;q?:string}) {
+  const {w,b}=location(q),{sql}=c;
+  const query=q.q?.toLowerCase();
+  const catalog=(await indexFiles(c)).map(({search,...file})=>({...file,matched:!query || search.includes(query)}));
+  return {w,cut:await artifactCut(sql,w,b),query,catalog};
+}
+export function guidanceRows(sql:Sql,{w,cut,query,catalog}:Awaited<ReturnType<typeof guidanceFiles>>) {
+  return sql`with shipped as (
+    select * from jsonb_to_recordset(${sql.json(catalog)}) s(path text,bytes int,revision text,sha text,matched boolean)
+  )
+  select f.layer,f.path,f.world_id,f.branch_id,f.off,octet_length(f.content) as "byteSize",md5(f.content) revision,
+    f.base_shipped_sha256 is distinct from s.sha as "updateAvailable",f.base_shipped_sha256,f.content
+  from (${overrides(sql,w,cut)}) f left join shipped s using(path)
+  where ${query ? sql`(f.path||' '||f.content) ilike ${"%"+query+"%"}` : sql`true`}
+  union all select 'shipped',path,'','',false,bytes,revision,false,null,null from shipped where matched`;
+}
 async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
-  await indexFiles(c);
-  return c.sql.begin(async tx=>{
-    c.signal.throwIfAborted();
-    const limit=q.limit ?? 50;
-    const rows = await tx`select f.layer,f.path,f.off,octet_length(f.content) as "byteSize",md5(f.content) revision,
-      f.layer<>'shipped' and f.previous_shipped is distinct from s.content as "updateAvailable"
-      ${updates ? tx`,f.previous_shipped as "previousShipped",f.content mine,s.content as "newShipped"` : tx``}
-      from rpe_v5.rpe_system_file f left join rpe_v5.rpe_system_file s on s.layer='shipped' and s.path=f.path
-      where ${visible(tx,q)} and f.path||':'||f.layer>${q.cursor ?? ""}
-      ${q.q ? tx`and (f.path||' '||f.content) ilike ${"%"+q.q+"%"}` : tx``}
-      ${updates ? tx`and f.layer<>'shipped' and f.previous_shipped is distinct from s.content` : tx``}
-      order by f.path||':'||f.layer limit ${limit+1}`;
-    return slice(rows,limit,r=>r.path+":"+r.layer,0,"r1");
-  });
+  const {sql}=c,limit=q.limit ?? 50;
+  const files=await guidanceFiles(c,q);
+  c.signal.throwIfAborted();
+  const rows=await sql`select f.layer,f.path,f.off,f."byteSize",f.revision,f."updateAvailable"
+    ${updates ? sql`,s.value#>>'{}' as "previousShipped",f.content mine` : sql``}
+    from (${guidanceRows(sql,files)}) f
+    ${updates ? sql`left join rpe_v5.rpe_system_setting s on s.scope='global' and s.world_id='' and s.branch_id=''
+      and s.key='guidance-base:'||f.base_shipped_sha256` : sql``}
+    where f.path||':'||f.layer>${q.cursor ?? ""}
+    ${q.layer ? sql`and f.layer=${q.layer}` : sql``}
+    ${updates ? sql`and f."updateAvailable"` : sql``}
+    order by f.path||':'||f.layer limit ${limit+1}`;
+  if (updates) {
+    const root=await realpath(c.owner!.providers.workspace);
+    await Promise.all(rows.map(async row=>{ row.newShipped=await shipped(root,row.path); }));
+  }
+  return slice(rows,limit,r=>r.path+":"+r.layer,0,"r1");
 }
 export async function readScopedFile(c:Context,q:FileAsk) {
-  const dir=await realpath(c.owner!.providers.workspace);
+  const current=await shipped(await realpath(c.owner!.providers.workspace),q.path);
   return c.sql.begin(async tx=>{
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
     await tx`select pg_advisory_xact_lock(11,hashtext(${q.path}))`;
-    await shipped(tx,dir,q.path);
-    return getFile(tx,q);
+    return getFile(tx,q,current);
   });
 }
 export const fileRequestOp = defineAsyncOp({
@@ -224,8 +290,7 @@ export const fileRequestOp = defineAsyncOp({
       const q = input as FileAsk;
       if (!compile(schema).check(q)) invalid();
       await tx`select pg_advisory_xact_lock(11,hashtext(${q.path}))`;
-      await shipped(tx,dir,q.path);
-      return await update(tx,input as Static<typeof write>);
+      return await update(tx,input as Static<typeof write>,await shipped(dir,q.path));
     });
   },
 });
@@ -246,14 +311,16 @@ export const fileRoutes:Route[] = [
   opsRoute("DELETE","/files/content",deleteAsk(),(c,q)=>run(c,"delete",q)),
   opsRoute("GET","/files/pins",obj(pins),async ({sql},q)=>{
     const {w,b} = location(q);
-    const [r] = await sql`select roles from rpe_v5.rpe_system_file_pin where world_id=${w} and branch_id=${b} and path=${q.path} limit 1`;
+    const [r] = await sql`select value as roles from rpe_v5.rpe_system_setting
+      where scope=${b?"branch":w?"world":"global"} and world_id=${w} and branch_id=${b} and key=${"pin:"+q.path} limit 1`;
     return {path:q.path,roles:r?.roles ?? []};
   }),
   opsRoute("PUT","/files/pins",obj({...pins,roles:arr(id)}),async ({sql},q)=>{
     const {w,b} = location(q),roles = [...new Set(q.roles)];
     if (roles.some(role=>!pinRoles.includes(role))) invalid("Choose an installed seat role.");
-    await sql`insert into rpe_v5.rpe_system_file_pin values(${w},${b},${q.path},${roles})
-      on conflict(world_id,branch_id,path) do update set roles=excluded.roles`;
+    await sql`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values(${b?"branch":w?"world":"global"},${w},${b},${"pin:"+q.path},${sql.json(roles)})
+      on conflict(scope,world_id,branch_id,key) do update set value=excluded.value`;
     return {path:q.path,roles};
   }),
   ...["updates","conflicts"].flatMap(name=>[

@@ -137,7 +137,7 @@ async function submit(c:Context,row:Record<string,any>,action:"start"|"cancel"|"
   await using open = new AsyncDisposableStack();
   const parent = await openSessionClient(daemon.hostInstance,session.id,BACKGROUND_CONTEXT,()=>session.scope);
   open.defer(()=>parent.close());
-  const [agent] = await c.sql`select config from rpe_v5.rpe_system_agent_config where role='assistant' limit 1`;
+  const [agent] = await c.sql`select config from rpe_v5.rpe_seat_model_override where role='assistant' limit 1`;
   const binding=await assistantBinding(c);
   if (binding && !row.submission_id) {
     if (action==="cancel" || action==="resume") conflict();
@@ -240,7 +240,7 @@ export const undoJobOp = defineAsyncOp({
         const rows = await tx`select receipt_id,reality_id from rpe_v5.rpe_kernel_receipt
           where world_id=${scope.worldId} and branch_id=${scope.branchId} and superseded_by_receipt_id is null
           and (after_slice->>'jobId'=${jobId} or take_id=${jobId})
-          order by turn_seq desc,beat_index desc,created_at desc,receipt_id desc limit 100 for update`;
+          order by state_seq desc,beat_index desc,created_at desc,receipt_id desc limit 100 for update`;
         if (!rows.length) break;
         for (const row of rows) {
           const result = await undoKernelReceipt(tx,{...scope,receiptId:row.receipt_id,realityId:row.reality_id,

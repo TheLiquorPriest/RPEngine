@@ -23,7 +23,7 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
   // Resolve the location once, but defer the seat's alias lookups until
   // after the visible cast has been ordered and limited.
   const names=await sql`with people as not materialized (
-    select e.entity_id,e.place_id,e.turn_seq,e.state_json->>'presence' as presence,
+    select e.entity_id,e.place_id,e.state_seq,e.state_json->>'presence' as presence,
       e.entity_id ~ '_ret$' or e.standing in ('retired','archived') or e.state_json#>>'{attributes,retired}'='true'
         or e.state_json#>>'{attributes,archived}'='true' as retired,
       case when ${open} then left(coalesce(nullif(e.human_handle,''),e.state_json->>'humanHandle'),48) end as handle,
@@ -39,7 +39,7 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
     select coalesce((select place_id from people where entity_id=${povId ?? ""}
         and retired is not true and presence is distinct from 'away' limit 1),${here ?? null}::text,
       (select place_id from people where retired is not true and place_id is not null
-        and presence in ('present','on_stage') order by turn_seq desc,entity_id limit 1)) as here
+        and presence in ('present','on_stage') order by state_seq desc,entity_id limit 1)) as here
   )
     select entity_id,name,handle,retired is not true and presence is distinct from 'away'
       and case when here is null then coalesce(presence in ('present','on_stage'),false)
@@ -164,20 +164,20 @@ async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
 export function sceneReceipts(sql:Context["sql"],cut:Head["cut"],open:boolean,seat:string) {
   // Seek each frozen slice before merging. Only its newest 100 receipts
   // can contribute to the newest 100 across the whole lineage.
-  return sql`with ${lineage(sql,{worldId:cut.worldId,branchId:cut.branchId,asOfTurnSeq:cut.seq})}, recent as materialized (
+  return sql`with ${lineage(sql,{worldId:cut.worldId,branchId:cut.branchId,asOfStateSeq:cut.seq})}, recent as materialized (
     select slice.* from lineage l cross join lateral (
-      select receipt_id,actor_seat,op_kind,worded_summary,reality_id,after_slice,turn_seq,created_at
+      select receipt_id,actor_seat,op_kind,worded_summary,reality_id,after_slice,state_seq,created_at
       from rpe_v5.rpe_kernel_receipt r where r.world_id=l.wid and r.branch_id=l.bid
-        and r.turn_seq<=l.cap and r.reality_id=${cut.realityId} and r.superseded_by_receipt_id is null
-      order by r.turn_seq desc,r.created_at desc limit 100
-    ) slice order by turn_seq desc,created_at desc limit 100)
+        and r.state_seq<=l.cap and r.reality_id=${cut.realityId} and r.superseded_by_receipt_id is null
+      order by r.state_seq desc,r.created_at desc limit 100
+    ) slice order by state_seq desc,created_at desc limit 100)
     select receipt_id,actor_seat,op_kind,left(worded_summary,512) summary,reality_id,
       coalesce(after_slice->'trial',after_slice) trial from recent
     where (${open} and lower(actor_seat) in ('gm','steward') or
       ((op_kind in ('trial.roll','blueprint.trial','after_slice.trial') or after_slice ? 'trial')
       and (${open} or not (after_slice ? 'membraneAcl') or after_slice#>>'{membraneAcl,visibility}'='public'
         or after_slice#>'{membraneAcl,knownSeatIds}' ? ${seat})))
-    order by turn_seq desc,created_at desc limit 20`;
+    order by state_seq desc,created_at desc limit 20`;
 }
 
 export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
@@ -187,11 +187,11 @@ export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:
   const [{people,onStage},receipts,objections,artifact,actors]=await Promise.all([
     cast(c,h,here,povId),
     sceneReceipts(sql,h.cut,open,c.viewer.seatId ?? ""),
-    open ? sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:h.at})}
-      select o.objection_id as "objectionId",o.actor_id as "actorId",o.turn_seq||':'||o.beat_index as "beatId",
+    open ? sql`with ${lineage(sql,{...ref(c),asOfStateSeq:h.at})}
+      select o.objection_id as "objectionId",o.actor_id as "actorId",o.literary_turn_seq||':'||o.beat_index as "beatId",
         left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid
-        and o.branch_id=l.bid and o.turn_seq<=l.cap ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
-      where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.turn_seq desc,o.beat_index desc limit 20` : [],
+        and o.branch_id=l.bid and o.state_seq<=l.cap ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
+      where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.state_seq desc,o.beat_index desc limit 20` : [],
     open ? draft(c,h,turn,working) : undefined,
     open ? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId) : [],
   ]);

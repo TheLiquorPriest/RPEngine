@@ -25,7 +25,7 @@ const submission=union([
 async function resolveModels(c:Context,epochOnly=false):Promise<Bindings|undefined> {
   const {providers}=c.owner!;
   const rows=await c.sql`SELECT a.role,p.id,p.revision,coalesce(a.config->>'modelId',p.profile->>'modelId') AS model
-    FROM rpe_v5.rpe_system_agent_config a JOIN rpe_v5.rpe_connection p ON p.id=a.config->>'connectionId'
+    FROM rpe_v5.rpe_seat_model_override a JOIN rpe_v5.rpe_connection p ON p.id=a.config->>'connectionId'
     WHERE a.role IN ('character','corpus-excavator','workshop-architect','assistant','default')
       AND a.config->>'enabled' IS DISTINCT FROM 'false' AND p.profile->>'kind'<>'antigravity_acp'
       AND coalesce(a.config->>'modelId',p.profile->>'modelId') IS NOT NULL LIMIT 5`;

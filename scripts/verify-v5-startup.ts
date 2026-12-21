@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { verifyTableLifecycleRegistry } from "../src/kernel/ddl/registry";
+import { ensureSystemOpsSchema } from "../src/api/system/schema";
 import { TrackedTimerRegistry } from "../src/supervisor/ipc";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { createHost, webSocketLink, binaryCodec } from "@earendil-works/chord";
@@ -69,6 +71,9 @@ try {
   let worldId: string, p50: number, pid: number;
   try {
     pid = await postmaster(first);
+    await ensureSystemOpsSchema(first.pg.sql,first.pg.connectionUrl);
+    const {live}=await verifyTableLifecycleRegistry(first.pg.sql,{allowPendingV50Drop:false});
+    assert(live.has("rpe_system_setting") && live.has("rpe_seat_model_override") && live.has("rpe_guidance_artifact"));
     const request = api(first.url);
     assert.equal(first.pg.status().status,"healthy");
     assert.equal(first.daemon.pg,first.pg);
@@ -98,6 +103,7 @@ try {
     assert.deepEqual((await request(branch+"/actors","GET",owner)).data.items,[]);
     assert.deepEqual(Object.keys(first.daemon.workers.state()),workers);
     await request("/runtime/resources/tasks/absent/cancel","POST",owner,{},404);
+    await request(branch+"/wiki/articles?lens=omniscient","GET",owner);
     await request(branch+"/places","POST",owner,{ placeId:"deck",canonicalName:"Deck" });
     await request(branch+"/entities","POST",owner,{ entityId:"pilot",kind:"person",canonicalName:"Pilot",
       pose:{ placeId:"deck",realityId:"r1" } });
@@ -118,7 +124,7 @@ try {
       console.log(path+" p50 "+median.toFixed(3)+" ms");
       assert(median<limit,path+" exceeded "+limit+" ms");
     }
-    await warm("/settings/values",5,owner);
+    await warm("/settings/values?key=ui.reading.size",5,owner);
     await warm("/usage",15,owner);
     await warm("/hud/state",5,{authorization:"Bearer "+pair.token});
     const invite = (await request(branch+"/invites","POST",owner,{ seatId:"pilot",label:"Pilot" })).data;
@@ -146,15 +152,22 @@ try {
     const modern=(await request("/worlds","POST",owner,{starterId:"modern_slice_of_life"})).data;
     const base="/worlds/"+modern.worldId+"/branches/main";
     assert((await request(base+"/blueprints","GET",owner)).data.items.some((b:any)=>b.mounted));
-    const mount=(await request(base+"/blueprints/economy/config","PATCH",owner,{granularity:"detailed"})).data;
+    const mount=(await request(base+"/blueprints/economy-core/config","PATCH",owner,{granularity:"detailed"})).data;
     const completed=first.supervisor.resources()["worker-blueprint"].completed ?? 0;
-    const spend=(await request(base+"/blueprints/economy/verbs/record_spend/invoke","POST",owner,{
-      expectedHeadSeq:mount.headSeq,args:{entityId:modern.povEntityId,amount:{kind:"vague",band:"modest",prose:"Lunch money"},description:"Lunch"},
+    const account=(await request(base+"/blueprints/economy-core/verbs/createAccount/invoke","POST",owner,{
+      expectedHeadSeq:mount.headSeq,dryRun:false,args:{kind:"cash_wallet",ownerEntityId:modern.povEntityId,
+        currency:"USD",minorUnits:2,label:"Lunch money",balanceMinor:2000},
     })).data;
-    assert(spend.receiptId && !spend.dryRun && spend.headSeq===mount.headSeq+1);
+    assert(account.receiptId && !account.dryRun && account.headSeq===mount.headSeq+1 && account.output.accountId);
+    const spend=(await request(base+"/blueprints/economy-core/verbs/recordIncomeOrExpense/invoke","POST",owner,{
+      expectedHeadSeq:account.headSeq,dryRun:false,
+      args:{accountId:account.output.accountId,direction:"expense",amountMinor:500,memo:"Lunch"},
+    })).data;
+    assert(spend.receiptId && !spend.dryRun && spend.headSeq===account.headSeq+1);
+    assert.equal(spend.output.centDrift,0);
     const samples:number[]=[];
     const before=first.supervisor.resources()["worker-blueprint"];
-    assert.equal(before.completed,completed+1);
+    assert.equal(before.completed,completed+2);
     for (let i=0;i<26;i++) {
       const now=performance.now();
       const folio=(await request(base+"/viewspecs/play.pov.folio?entityId="+modern.povEntityId,"GET",owner)).data;

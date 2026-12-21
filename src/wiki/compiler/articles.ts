@@ -35,19 +35,27 @@ export function validateRule(rule: CanonActivationRule) {
   }
 }
 
-// Resolve shadowing before applying visibility. The primary key gives the latest editorial turn.
-// At a historical cut (including a parent fork) walk back only for the requested article.
+// Select the latest article at each frozen state cut before applying the
+// membrane. Only an exact editorial receipt may supply parts and grants.
 export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`true`) {
-  return sql`select distinct on (a.slug) a.slug,a.branch_id,r.receipt_id,r.turn_seq,r.after_slice doc,l.hop
-    from lineage l join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id and a.world_id=${s.worldId}
-    cross join lateral (
-      select receipt_id,turn_seq,after_slice from rpe_v5.rpe_kernel_receipt k
-      where k.world_id=a.world_id and k.branch_id=a.branch_id and k.reality_id=${s.realityId}
-        and k.op_kind='wiki.article' and k.turn_seq<=least(a.turn_seq,l.cap)
-        and k.after_slice->>'slug'=a.slug and k.superseded_by_receipt_id is null
-      order by k.turn_seq desc limit 1
-    ) r where ${predicate}
-    order by a.slug,l.hop desc,r.turn_seq desc`;
+  return sql`select w.slug,w.branch_id,r.receipt_id,w.state_seq,w.state_seq as turn_seq,
+    w.title,w.native_activation,w.hop,
+    coalesce(r.after_slice,'{}'::jsonb) || jsonb_build_object(
+      'slug',w.slug,'title',w.title,'markdownTemplate',w.markdown_template,'activationRule',w.native_activation,
+      'entityId',w.entity_id,'collectionId',w.collection_id,'humanHandle',w.human_handle,'deleted',w.deleted,
+      'membraneAcl',coalesce(r.after_slice->'membraneAcl','{"visibility":"secret"}'::jsonb)) doc
+    from (
+      select distinct on (a.slug) a.*,l.hop from lineage l
+      join (select h.*,h.state_seq as turn_seq from rpe_v5.rpe_wiki_article h) a
+        on a.branch_id=l.branch_id and a.world_id=${s.worldId} and a.state_seq<=l.cap
+      where ${predicate} order by a.slug,l.hop desc,a.state_seq desc
+    ) w left join lateral (
+      select receipt_id,after_slice from rpe_v5.rpe_kernel_receipt k
+      where k.world_id=w.world_id and k.branch_id=w.branch_id and k.reality_id=${s.realityId}
+        and k.op_kind='wiki.article' and k.state_seq=w.state_seq
+        and k.after_slice->>'slug'=w.slug and k.superseded_by_receipt_id is null
+      order by k.beat_index desc,k.receipt_id desc limit 1
+    ) r on true`;
 }
 
 export function visibleText(sql: Db, v: Viewer) {
@@ -133,7 +141,7 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
       new Map(rows.map(p => [digest(p.text), p.text])));
     await writeChunks(tx, rows.map((p, i) => ({
       chunkId: i ? undefined : receiptId, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
-      turnSeq: at.seq, worldClockMs: at.clock, layer: doc.layer, sourceKind: "wiki", sourceId: a.slug,
+      stateSeq: at.seq, literaryTurnSeq:at.literaryTurnSeq, worldClockMs: at.clock, layer: doc.layer, sourceKind: "wiki", sourceId: a.slug,
       entityIds: a.entityId ? [a.entityId] : [], membraneAcl: {
         ...p.acl, digests: [...new Set([...p.digests, ...Array.from(twins.matches(p.text), m => m.record.normSha256)])],
       },

@@ -40,6 +40,8 @@ export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId
 }
 
 export interface TurnInput extends BarrierInput {
+  /** Captured before this take's hooks, retained through interrupted drafts. */
+  preTurnStateSeq?: number;
   rawInput?: string;
   channels?: FiveChannelInput;
   oocMode?: OocMode;
@@ -113,20 +115,20 @@ export function routeTurn(input: Pick<TurnInput, "timelapse" | "highStakes" | "w
   return chosen;
 }
 
-async function recordSideEffects(tx: TransactionSql, input: TurnInput, ref: TakeRef) {
+async function recordSideEffects(tx: TransactionSql, input: TurnInput, ref: TakeRef, stateSeq: number) {
   const { worldId, branchId, turnSeq, takeId } = ref;
   for (const f of input.friction ?? []) {
     await tx`INSERT INTO rpe_v5.rpe_engine_friction
-      (friction_id,world_id,branch_id,turn_seq,actor_seat,blueprint_id,summary,details_jsonb,created_at)
-      VALUES(gen_random_uuid(),${worldId},${branchId},${turnSeq},${f.actor},${f.blueprintId ?? null},
+      (friction_id,world_id,branch_id,state_seq,literary_turn_seq,actor_seat,blueprint_id,summary,details_jsonb,created_at)
+      VALUES(gen_random_uuid(),${worldId},${branchId},${stateSeq},${turnSeq},${f.actor},${f.blueprintId ?? null},
         ${f.needed},${json(tx,{ ...f, takeId })},${Date.now()})`;
   }
   const attachments = input.attachmentMediaHashes?.map(mediaSha256 => ({ mediaSha256, state: null, visibility: {} })) ?? [];
   for (const p of [...input.pictures ?? [], ...attachments]) {
     await tx`INSERT INTO rpe_v5.rpe_media_binding
-      (binding_id,world_id,branch_id,media_sha256,target_kind,target_id,picture_ledger_state,membrane_visibility,created_at_turn_seq)
+      (binding_id,world_id,branch_id,media_sha256,target_kind,target_id,picture_ledger_state,membrane_visibility,state_seq)
       VALUES(gen_random_uuid(),${worldId},${branchId},${p.mediaSha256},${p.state ? "turn_picture" : "chat_attachment"},
-        ${takeId},${p.state},${json(tx,p.visibility)},${turnSeq})`;
+        ${takeId},${p.state},${json(tx,p.visibility)},${stateSeq})`;
   }
 }
 
@@ -149,6 +151,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const barrier = await runPhaseA0Barrier(sql, input.lineActorId
     ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id,host.blueprintExecutor);
   expectedHeadSeq=barrier.head.headSeq;
+  const preTurnStateSeq = recovery?.checkpoint?.input.preTurnStateSeq ?? expectedHeadSeq;
   if (!recovery && expectedHeadSeq!==input.expectedHeadSeq && host.refreshScene)
     input={...input,...await host.refreshScene(expectedHeadSeq)};
   const { clock, realityId, rate, sessionId } = barrier.head;
@@ -196,7 +199,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const interrupt = async (cause: unknown): Promise<never> => {
     const fault = cause as (Partial<Interruption> & {reported?:boolean}) | undefined;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
-      checkpoint: { input: { ...input,expectedHeadSeq,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
+      checkpoint: { input: { ...input,expectedHeadSeq,preTurnStateSeq,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
         priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
       ...(fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId }),
       ...(fault?.seatFault && { seatFault: fault.seatFault }) },fault?.reported);
@@ -258,14 +261,16 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     if (now.clock !== clock || now.realityId !== realityId || now.lastTurnRevision !== barrier.head.lastTurnRevision ||
       now.lastTurnActiveTake !== barrier.head.lastTurnActiveTake || now.sessionId !== sessionId)
       throw problem("head_seq_conflict", 409);
-    const updated = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,updated_at=${Date.now()}
-      WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${expectedHeadSeq} RETURNING head_seq`;
+    const updated = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,head_turn_seq=head_turn_seq+1,updated_at=${Date.now()}
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${expectedHeadSeq}
+        AND head_turn_seq=${turnSeq-1} RETURNING head_seq`;
     if (!updated.count) throw problem("head_seq_conflict", 409);
+    const stateSeq = Number(updated[0].head_seq);
     await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
-      player_input_raw,player_channels,phase_b1_status,phase_b2_status,created_at)
-      VALUES(${worldId},${branchId},${turnSeq},${takeId},${workflow},${situations},${input.rawInput ?? null},
+      committed_state_seq,prior_committed_state_seq,player_input_raw,player_channels,phase_b1_status,phase_b2_status,created_at)
+      VALUES(${worldId},${branchId},${turnSeq},${takeId},${workflow},${situations},${stateSeq},${now.lastCommittedStateSeq},${input.rawInput ?? null},
         ${json(tx,parsed.channels)},'pending','pending',${Date.now()})`;
-    await insertTake(tx, ref, "initial", String(seed), turnSeq, { stateSeq: expectedHeadSeq + 1, realityId, startClock: clock, endClock: plan.endClock,
+    await insertTake(tx, ref, "initial", String(seed), preTurnStateSeq, { stateSeq, realityId, startClock: clock, endClock: plan.endClock,
       outcomes: plan.outcomes,turnFaults, calls, schedules: ruling ? [] : input.schedules, changedEntities: changed,
       artifactId: draft?.artifact.id, outlineId: plan.outlineId, rulingAnswer: answer?.answer });
     if (answer?.canon) await receipt(tx, ref, { kind: "ruling", actor: host.author, clock, realityId,
@@ -282,7 +287,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         realityId, summary: item.summary, placeId: item.placeId, entityIds: item.entityIds, after: item.delivery });
       await setClock(tx, ref, realityId, plan.endClock);
     }
-    await recordSideEffects(tx, input, ref);
+    await recordSideEffects(tx, input, ref, stateSeq);
   }).catch(error => {
     // Pi's release and the world transaction have separate commit points. A
     // failed world write must retry the same locked draft without playing it again.

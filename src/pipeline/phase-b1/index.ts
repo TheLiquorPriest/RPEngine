@@ -13,7 +13,7 @@ import { cascade } from "../blueprints";
 // Admit the posting and its period key as one reversible cut, including inherited preimages.
 async function post(tx:TransactionSql,ref:TakeRef,realityId:string,clock:number,job:Schedule) {
   const {blueprintId,entityId,scheduleId,periodKey,componentId,semver,changes}=job;
-  const scope={...ref,realityId};
+  const scope={...ref,realityId,literaryTurnSeq:ref.turnSeq};
   if (await readBlueprintTick(tx,{...scope,blueprintId,entityId,scheduleId,periodKey})) return 0;
   const [old]=await readBlueprintComponents(tx,{...scope,blueprintId,entityIds:[entityId],componentId});
   const cut=await readCut(tx,scope);
@@ -31,7 +31,7 @@ async function post(tx:TransactionSql,ref:TakeRef,realityId:string,clock:number,
 
 async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executor?:BlueprintExecutor) {
   const {realityId,endClock,startClock,schedules=[]}=state;
-  const scope={...ref,realityId};
+  const scope={...ref,realityId,literaryTurnSeq:ref.turnSeq};
   const mounts=await readBlueprintMounts(tx,scope);
   const active=mounts.filter(m=>m.enabled && m.bundle && m.granularity!=="off");
   const events:BlueprintEvent[]=[];
@@ -148,9 +148,12 @@ export async function settleLocked(tx: TransactionSql, ref: TurnRef, head: Branc
         worldId: ref.worldId, branchId: ref.branchId, realityId,
         principal: { authenticated: true as const, principalKind: "owner" as const, allowedPostures: [], veilPolicy: "open" as const },
       };
-      const project=(turnSeq:number)=>projectTurnToWikiPhaseB1(sub,scope,{turnSeq,takeId:take.take_id,changedEntityIds});
-      const projection=await project(ref.turnSeq);
-      if (seq!==ref.turnSeq && changedEntityIds.length) await project(seq);
+      const project=(stateSeq:number)=>projectTurnToWikiPhaseB1(sub,scope,{
+        stateSeq,turnSeq:ref.turnSeq,takeId:take.take_id,changedEntityIds,
+      });
+      const committed=Number(take.post_turn_state_seq);
+      const projection=await project(committed);
+      if (seq!==committed && changedEntityIds.length) await project(seq);
       const articles = projection.entityIds.length;
       await sub`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b1_status='settled'
         WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} AND turn_seq=${ref.turnSeq}`;

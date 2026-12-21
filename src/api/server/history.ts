@@ -21,7 +21,7 @@ import { runPhaseB2Consolidation } from "../../pipeline/phase-b2";
 import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
   readTurnForensics, runUnplayedCatchup, selectTake, settleStages, starTake, type SituationAction } from "../../pipeline/situations";
 import { envelope } from "../routes/world-cast-wiki";
-import { branch, conflict, denied, head, id, invalid, key, label, missing, one, page, ref, route, seq, wire,
+import { ApiFault, branch, conflict, denied, head, id, invalid, key, label, missing, one, page, ref, route, seq, wire,
   type Context, type Route } from "./wire";
 
 const chronicle=branch+"/chronicle",turns=branch+"/turns",turn=turns+"/:turnSeq",takes=turn+"/takes";
@@ -51,14 +51,14 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   if (placed.length) {
     const {sql,w}=c,v=viewer(scope(c,h));
     const beats=storedBeats(sql,{worldId:w,branchId:sql`t.branch_id`},sql`t.turn_seq`,sql`t.active_take_id`);
-    const rows=await sql`with ${lineage(sql,{...ref(c),asOfTurnSeq:data.headSeq})}, chosen as (
+    const rows=await sql`with ${lineage(sql,{...ref(c),asOfStateSeq:data.headSeq})}, chosen as (
         select distinct on (c.turn_seq) c.branch_id,c.turn_seq,c.active_take_id
         from lineage l join rpe_v5.rpe_chronicle_turn c on ${visibleTurn(sql)}
         where c.turn_seq=any(${placed.map(t=>t.turnSeq)}::bigint[]) order by c.turn_seq,l.hop desc)
       select t.turn_seq,t.active_take_id,b.beat_index from chosen t cross join lateral (${beats}) b
       where b.reality_id=${h.r} and b.place_id is not null and (b.part_name<>'player-speech' or exists (
-        select 1 from lineage l join rpe_v5.rpe_search_chunk s on s.branch_id=l.bid and s.turn_seq<=l.cap
-        where s.world_id=${w} and s.reality_id=b.reality_id and s.turn_seq=t.turn_seq
+        select 1 from lineage l join rpe_v5.rpe_search_chunk s on s.branch_id=l.bid and s.state_seq<=l.cap
+        where s.world_id=${w} and s.reality_id=b.reality_id and s.literary_turn_seq=t.turn_seq
           and ((s.source_kind='beat' and s.branch_id=t.branch_id and s.source_id=b.take_id||':'||b.beat_index)
             or (s.source_kind='receipt' and s.chunk_id=b.receipt_ids[1]))
           and ${allowed(sql,sql`s.membrane_acl`,v)}))
@@ -68,7 +68,7 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   const items=data.items.map(({ workflow,rulingAnswer,...item })=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r && (open || !b.placeId ||
       readable.has(`${item.turnSeq}:${item.activeTakeId}:${b.beatIndex}`))),workflowKind:workflow,...open && { rulingAnswer } }));
-  const page={...data,viewerSeatId:c.viewer.seatId,items};
+  const page={...data,viewerSeatId:c.viewer.seatId,items,nextCursor:data.nextCursor};
   if (!includeScene) return page;
   const latest=q.afterTurnSeq==null ? items[0] : items.at(-1);
   const projection=await projectScene(c,h,latest,!!running.get(c.owner!.daemon)?.has(c.b));
@@ -168,7 +168,7 @@ export const turnScene=defineAsyncOp({
 export async function defaultSavedModel(sql:Context["sql"]) {
   type Choice={id:string;model:string};
   const [bound]=await sql<Choice[]>`select p.id,coalesce(a.config->>'modelId',p.profile->>'modelId') as model
-    from rpe_v5.rpe_system_agent_config a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
+    from rpe_v5.rpe_seat_model_override a join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId'
     where p.profile->>'kind'<>'antigravity_acp' and a.config->>'enabled' is distinct from 'false'
       and coalesce(a.config->>'modelId',p.profile->>'modelId') is not null
     order by case a.role when 'narrator' then 1 when 'author' then 2 when 'gm' then 3 else 4 end,a.role limit 1`;
@@ -340,5 +340,12 @@ export const history:Route[]=[
     await tx`update rpe_v5.rpe_branch set context_horizon_turn_seq=${q.contextHorizonTurnSeq} where world_id=${c.w} and branch_id=${c.b}`;
     return q;
   }),"main"),
-  route("DELETE",turn,"owner",obj(revision),async (c,q)=>await deleteTurnFromSeq(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q) })),
+  route("DELETE",turn,"owner",obj(revision),async (c,q)=>{
+    try { return await deleteTurnFromSeq(c.sql,{ ...target(c),expectedHeadSeq:await expected(c,q) }); }
+    catch (error) {
+      if ((error as {code?:string})?.code!=="branch_job_active") throw error;
+      throw new ApiFault("conflicts_unresolved","Wait for the active import or simulation to finish before rewinding.",
+        {code:"branch_job_active"});
+    }
+  }),
 ];

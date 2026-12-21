@@ -54,44 +54,159 @@ function functionName(fn: ts.FunctionLikeDeclaration) {
   return "name" in fn ? name(fn.name) : "";
 }
 
-function realLockCommit(node: ts.Node) {
-  const fn = enclosingFunction(node);
-  if (!fn || !/lock/i.test(functionName(fn)) || !fn.body) return false;
-  return some(fn.body, n => ts.isTaggedTemplateExpression(n) && /\b(?:update|insert)\b/i.test(n.template.getText())
-    || ts.isCallExpression(n) && /(?:commit|write|persist|acquire|lock|update)/i.test(name(n.expression)), false);
+// Resolve local declarations at the use site. Do not follow an unrelated
+// helper with the same name in a sibling scope or recurse around alias cycles.
+function binding(id:ts.Node):ts.Node | undefined {
+  if (!ts.isIdentifier(id)) return;
+  for (let p=id.parent; p; p=p.parent) {
+    if (ts.isFunctionLikeDeclaration(p) && p.parameters.some(arg=>name(arg.name)===id.text)) return;
+    if (!ts.isBlock(p) && !ts.isSourceFile(p)) continue;
+    for (const stmt of p.statements) {
+      if (ts.isFunctionDeclaration(stmt) && name(stmt.name)===id.text && stmt.body) return stmt;
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (name(decl.name)===id.text) return decl.initializer;
+      }
+    }
+  }
 }
 
-function emptyList(expr: ts.Node) {
-  const value = ts.skipOuterExpressions(expr);
-  if (ts.isArrayLiteralExpression(value)) return !value.elements.length;
-  if (!ts.isObjectLiteralExpression(value)) return false;
-  return value.properties.some(p => {
-    if (!ts.isPropertyAssignment(p) || !collection.test(name(p.name))) return false;
-    const items = ts.skipOuterExpressions(p.initializer);
-    return ts.isArrayLiteralExpression(items) && !items.elements.length;
+function handlerFunction(expr:ts.Node,seen=new Set<ts.Node>()):ts.FunctionLikeDeclaration | undefined {
+  const node=ts.skipOuterExpressions(expr);
+  if (ts.isFunctionLikeDeclaration(node)) return node;
+  if (seen.has(node)) return;
+  seen.add(node);
+  const decl=binding(node);
+  return decl && handlerFunction(decl,seen);
+}
+
+function results(body:ts.Node):ts.Node[] {
+  if (!ts.isBlock(body)) return [body];
+  const out:ts.Node[]=[];
+  function visit(n:ts.Node) {
+    if (ts.isFunctionLikeDeclaration(n)) return;
+    if (ts.isReturnStatement(n) && n.expression) out.push(n.expression);
+    else n.forEachChild(visit);
+  }
+  visit(body);
+  return out;
+}
+
+function values(expr:ts.Node,seen=new Set<ts.Node>()):ts.Node[] {
+  const v=ts.skipOuterExpressions(expr);
+  if (seen.has(v)) return [];
+  const more=(n:ts.Node)=>values(n,new Set(seen).add(v));
+  if (ts.isAwaitExpression(v)) return more(v.expression);
+  if (ts.isConditionalExpression(v)) return [...more(v.whenTrue),...more(v.whenFalse)];
+  if (ts.isIdentifier(v)) {
+    const decl=binding(v);
+    if (decl) return more(decl);
+  }
+  if (ts.isCallExpression(v)) {
+    if (ts.isPropertyAccessExpression(v.expression) && v.arguments[0] &&
+      (name(v.expression.expression)==="Promise" && name(v.expression)==="resolve" ||
+       name(v.expression.expression)==="Response" && name(v.expression)==="json")) return more(v.arguments[0]);
+    const fn=handlerFunction(v.expression);
+    if (fn?.body) return results(fn.body).flatMap(more);
+  }
+  return [v];
+}
+
+function fields(obj:ts.ObjectLiteralExpression,seen=new Set<ts.Node>()):Map<string,ts.Node> {
+  const out=new Map<string,ts.Node>();
+  if (seen.has(obj)) return out;
+  for (const p of obj.properties) {
+    if (ts.isSpreadAssignment(p)) {
+      for (const value of values(p.expression)) if (ts.isObjectLiteralExpression(value)) {
+        for (const [key,expr] of fields(value,new Set(seen).add(obj))) out.set(key,expr);
+      }
+    } else if (ts.isPropertyAssignment(p)) out.set(name(p.name),p.initializer);
+    else if (ts.isShorthandPropertyAssignment(p)) out.set(name(p.name),p.name);
+  }
+  return out;
+}
+
+// A name containing "lock" proves nothing about a mutation. Require an
+// awaited, lock-specific write and a checked result in the same control path.
+function realLockCommit(node:ts.Node) {
+  const fn=enclosingFunction(node);
+  if (!fn?.body || !ts.isBlock(fn.body)) return false;
+  let current=node;
+  while (current.parent && !ts.isBlock(current.parent)) current=current.parent;
+  if (!ts.isReturnStatement(current) || current.parent!==fn.body) return false;
+  const pending=new Set<string>();
+  for (const stmt of fn.body.statements) {
+    if (stmt===current) break;
+    if (ts.isVariableStatement(stmt)) for (const decl of stmt.declarationList.declarations) {
+      if (!decl.initializer || !ts.isAwaitExpression(decl.initializer)) continue;
+      const write=ts.skipOuterExpressions(decl.initializer.expression);
+      if (!ts.isTaggedTemplateExpression(write) || !/^(?:sql|tx|db)$/.test(name(write.tag))) continue;
+      const t=write.template;
+      const sql=(ts.isTemplateExpression(t) ? t.head.text+t.templateSpans.map(span=>"?"+span.literal.text).join("") : t.text)
+        .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g," ").trim();
+      if (!/^(?:update\s+[\w."]+\s+set\s+(?:locked\s*=\s*(?:true|\?)|status\s*=\s*'locked')|insert\s+into\s+[\w."]*lock[\w"]*\s*\()/i.test(sql)
+        || !/\breturning\b/i.test(sql)) continue;
+      const first=ts.isArrayBindingPattern(decl.name) && decl.name.elements[0];
+      if (first && ts.isBindingElement(first) && first.name && ts.isIdentifier(first.name)) pending.add(first.name.text);
+    }
+    if (ts.isIfStatement(stmt) && ts.isPrefixUnaryExpression(stmt.expression) &&
+      stmt.expression.operator===ts.SyntaxKind.ExclamationToken && ts.isIdentifier(stmt.expression.operand) &&
+      pending.has(stmt.expression.operand.text)) {
+      const reject=ts.isBlock(stmt.thenStatement) ? stmt.thenStatement.statements[0] : stmt.thenStatement;
+      if (reject && ts.isThrowStatement(reject)) return true;
+    }
+  }
+  return false;
+}
+
+function emptyList(expr:ts.Node,seen=new Set<ts.Node>()):boolean {
+  if (seen.has(expr)) return false;
+  const nested=(n:ts.Node)=>emptyList(n,new Set(seen).add(expr));
+  return values(expr).some(value=>{
+    if (ts.isArrayLiteralExpression(value)) return value.elements.every(e=>ts.isSpreadElement(e) && nested(e.expression));
+    if (ts.isNewExpression(value) && name(value.expression)==="Array") return !value.arguments?.length;
+    if (!ts.isObjectLiteralExpression(value)) return false;
+    return [...fields(value)].some(([key,items])=>collection.test(key) && nested(items));
   });
 }
 
-function checkFallback(body: ts.Node, report: Report) {
-  const swallowed = ts.isBlock(body)
-    ? some(body, n => ts.isReturnStatement(n) && !!n.expression && emptyList(n.expression), false)
-    : emptyList(body);
+function reads(node:ts.Node) {
+  return some(node,n=>ts.isTaggedTemplateExpression(n) && /\bselect\b/i.test(n.template.getText()) ||
+    ts.isCallExpression(n) && some(n.expression,part=>ts.isIdentifier(part) &&
+      /(?:client|fetch|^read|^load|^list|^get|database|^sql$|^db$|^http$|^api$|^store$|^query$)/i.test(part.text)) &&
+      !some(n.expression,part=>ts.isIdentifier(part) && /^(?:session|local)Storage$/.test(part.text)),false);
+}
+
+function checkFallback(body:ts.Node,read:boolean,report:Report) {
+  if (read && ts.isBlock(body) && body.statements.every(n=>ts.isEmptyStatement(n))) {
+    report(body,"empty catch hides a failed read");
+  }
   // Missing optional input is a valid result when other failures propagate.
-  if (swallowed && !some(body, n => ts.isThrowStatement(n) || ts.isCallExpression(n)
-    && /^(?:fail|setError|setFailure|setProblem|setFault|setStatus|reportError)$/i.test(name(n.expression)), false)) {
-    report(body, "silent empty-list fallback hides a failed read");
+  if (results(body).some(expr=>emptyList(expr)) && !some(body,n=>ts.isThrowStatement(n) || ts.isCallExpression(n)
+    && /^(?:fail|setError|setFailure|setProblem|setFault|setStatus|reportError)$/i.test(name(n.expression)),false)) {
+    report(body,"silent empty-list fallback hides a failed read");
   }
 }
 
-function checkCatch(node: ts.Node, report: Report) {
-  if (ts.isCallExpression(node) && name(node.expression) === "catch" && node.arguments[0]) {
-    const fn = ts.skipOuterExpressions(node.arguments[0]);
-    if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) checkFallback(fn.body, report);
+// A failed submit may fall through to the shared failure display directly
+// after the try statement, with the success path returning early.
+function reportsFailureAfter(node:ts.TryStatement) {
+  if (!ts.isBlock(node.parent)) return false;
+  const statements=node.parent.statements;
+  const next=statements[statements.indexOf(node)+1];
+  return !!next && (ts.isThrowStatement(next) || ts.isExpressionStatement(next) && ts.isCallExpression(next.expression) &&
+    /^(?:set|fail|setError|setFailure|setProblem|setFault|reportError|warn)$/.test(name(next.expression.expression)) &&
+    !!next.expression.arguments.length);
+}
+
+function checkCatch(node:ts.Node,report:Report) {
+  if (ts.isCallExpression(node) && name(node.expression)==="catch" && node.arguments[0]) {
+    const fn=handlerFunction(node.arguments[0]);
+    if (fn?.body) checkFallback(fn.body,reads(node.expression),report);
   }
-  if (ts.isTryStatement(node) && node.catchClause && some(node.tryBlock, n => ts.isAwaitExpression(n) ||
-    ts.isCallExpression(n) && some(n.expression, part => ts.isIdentifier(part) &&
-      /(?:client|fetch|storage|database|^sql$|^db$|^http$|^api$|^store$|^query$)/i.test(part.text)), false)) {
-    checkFallback(node.catchClause.block, report);
+  if (ts.isTryStatement(node) && node.catchClause) {
+    const read=reads(node.tryBlock);
+    if (read || some(node.tryBlock,ts.isAwaitExpression,false)) checkFallback(node.catchClause.block,!reportsFailureAfter(node),report);
   }
 }
 
@@ -206,30 +321,31 @@ function checkCollection(node: ts.Node, report: Report) {
   }
 }
 
-function checkRoute(node: ts.Node, report: Report) {
-  if (!ts.isCallExpression(node) || name(node.expression) !== "route" || name(node.arguments[0]) !== "GET") return;
-  const schema = node.arguments[3], handler = node.arguments[4];
-  if (!handler || !(ts.isFunctionExpression(handler) || ts.isArrowFunction(handler))) return;
-  function result(expr: ts.Node) {
-    const value = ts.skipOuterExpressions(expr);
-    if (ts.isObjectLiteralExpression(value)) {
-      const list = value.properties.some(p => !ts.isSpreadAssignment(p) && collection.test(name(p.name)));
-      if (list && !value.properties.some(ts.isSpreadAssignment)) {
-        if (!prop(value, "nextCursor")) report(value, "collection route must return nextCursor");
-        if (!some(schema, n => ts.isIdentifier(n) && /^(?:cursor|page|list)$/i.test(n.text)) &&
-          !some(handler, n => ts.isIdentifier(n) && n.text === "cursor")) report(schema, "collection route must accept cursor");
+function checkRoute(node:ts.Node, report:Report) {
+  if (!ts.isCallExpression(node)) return;
+  const route=name(node.expression);
+  if (route!=="route" && route!=="opsRoute") return;
+  const index=route==="opsRoute" ? 2 : 3;
+  const schema=node.arguments[index],handler=node.arguments[index+1];
+  if (!schema || !handler) return;
+  const fn=handlerFunction(handler);
+  if (!fn?.body) return;
+  const accepts=values(schema).concat(schema,fn.body).some(part=>some(part,n=>ts.isIdentifier(n) &&
+    /^(?:cursor|page|list)$/i.test(n.text),false));
+  for (const expr of results(fn.body)) {
+    if (emptyList(expr)) report(expr,"route returns a hardcoded empty collection");
+    if (name(node.arguments[0])!=="GET") continue;
+    for (const value of values(expr)) {
+      if (ts.isObjectLiteralExpression(value)) {
+        const output=fields(value);
+        if (![...output.keys()].some(key=>collection.test(key))) continue;
+        if (!output.has("nextCursor")) report(value,"collection route must return nextCursor");
+        if (!accepts) report(schema,"collection route must accept cursor");
+      } else if (truncates(value) || ts.isPropertyAccessExpression(value) && collection.test(value.name.text)) {
+        report(value,"collection route discards the page cursor");
       }
-    } else if (truncates(value) || ts.isPropertyAccessExpression(value) && collection.test(value.name.text)) {
-      report(value, "collection route discards the page cursor");
     }
   }
-  function visit(n: ts.Node) {
-    if (ts.isFunctionLikeDeclaration(n)) return;
-    if (ts.isReturnStatement(n) && n.expression) result(n.expression);
-    n.forEachChild(visit);
-  }
-  if (ts.isBlock(handler.body)) visit(handler.body);
-  else result(handler.body);
 }
 
 function inspect(file: string, source: ts.SourceFile, report: Report) {

@@ -11,7 +11,8 @@ export interface SearchChunk {
   worldId: string;
   branchId: string;
   realityId: string;
-  turnSeq: number;
+  stateSeq: number;
+  literaryTurnSeq?: number | null;
   worldClockMs: number;
   layer: OntologicalLayer;
   sourceKind: "prose" | "dialogue" | "beat" | "receipt" | "wiki" | "blueprint" | "memory";
@@ -46,10 +47,10 @@ export async function writeChunks(tx: TransactionSql, chunks: readonly SearchChu
       where c.chunk_id=(d->>'chunkId')::uuid and c.world_id=d->>'worldId'
         and c.branch_id=d->>'branchId' and c.reality_id=d->>'realityId'`;
   }
-  await tx`insert into rpe_v5.rpe_search_chunk (chunk_id,world_id,branch_id,reality_id,turn_seq,
+  await tx`insert into rpe_v5.rpe_search_chunk (chunk_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,
       world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,blueprint_id,
       membrane_acl,title_or_handle,body_text)
-    select (d->>'chunkId')::uuid,d->>'worldId',d->>'branchId',d->>'realityId',(d->>'turnSeq')::bigint,
+    select (d->>'chunkId')::uuid,d->>'worldId',d->>'branchId',d->>'realityId',(d->>'stateSeq')::bigint,(d->>'literaryTurnSeq')::bigint,
       (d->>'worldClockMs')::float8,(d->>'layer')::smallint,d->>'sourceKind',d->>'sourceId',
       d->>'placeId',d->>'speakerId',array(select jsonb_array_elements_text(d->'entityIds')),
       d->>'blueprintId',d->'membraneAcl',coalesce(d->>'titleOrHandle',''),d->>'bodyText'

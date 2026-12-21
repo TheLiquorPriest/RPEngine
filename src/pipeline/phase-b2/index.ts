@@ -28,7 +28,7 @@ async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string
   const reflections = new Map(reflected?.map(r => [r.sensoryId,r]));
   if (reflected && (reflections.size !== page.length || reflected.length !== page.length ||
     reflected.some(r => !byId.has(r.sensoryId)))) throw problem("membrane_forbidden",403);
-  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: stateSeq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
+  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: seq, literaryTurnSeq: seq, stateSeq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
     encode(perceptions: readonly Perception[]): Reflection[] {
       return perceptions.map(p => {
         const source = byId.get(p.sensoryId);
@@ -50,13 +50,13 @@ function intersects(sql: DB, reality: string, scope: Intersection) {
   const places = scope.placeIds ?? [], targets = [...scope.actorIds ?? [],...scope.entityIds ?? []];
   return sql`(r.target_entity_ids && ${targets}::text[] OR r.target_place_id=ANY(${places}::text[])
     OR EXISTS (SELECT 1 FROM lineage l JOIN rpe_v5.rpe_portal p
-      ON p.world_id=l.wid AND p.branch_id=l.bid AND p.turn_seq<=l.cap
+      ON p.world_id=l.wid AND p.branch_id=l.bid AND p.state_seq<=l.cap
       WHERE p.from_reality_id=${reality} AND p.to_reality_id=${reality} AND NOT p.deleted
         AND ((p.from_place_id=ANY(${places}::text[]) AND p.to_place_id=r.target_place_id)
           OR (p.bidirectional AND p.to_place_id=ANY(${places}::text[]) AND p.from_place_id=r.target_place_id))
         AND NOT EXISTS (SELECT 1 FROM lineage newer JOIN rpe_v5.rpe_portal n
-          ON n.world_id=newer.wid AND n.branch_id=newer.bid AND n.turn_seq<=newer.cap
-          WHERE n.portal_id=p.portal_id AND (newer.hop,n.turn_seq)>(l.hop,p.turn_seq) LIMIT 1)
+          ON n.world_id=newer.wid AND n.branch_id=newer.bid AND n.state_seq<=newer.cap
+          WHERE n.portal_id=p.portal_id AND (newer.hop,n.state_seq)>(l.hop,p.state_seq) LIMIT 1)
       LIMIT 1))`;
 }
 
@@ -70,21 +70,21 @@ function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, clock: n
     FROM sensory i LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=i.source_receipt_id
       AND r.world_id=${ref.worldId} AND r.reality_id=i.reality_id
     WHERE i.reality_id=${reality} AND i.encoding_state='heard_waiting'
-      AND ${scope ? sql`i.turn_seq<=${seq} AND (i.actor_id=ANY(${scope.actorIds ?? []}::text[]) OR ${intersects(sql,reality,scope)})`
-        : sql`i.turn_seq=${seq}`}
+      AND ${scope ? sql`i.literary_turn_seq<=${seq} AND (i.actor_id=ANY(${scope.actorIds ?? []}::text[]) OR ${intersects(sql,reality,scope)})`
+        : sql`i.literary_turn_seq=${seq}`}
       AND (r.receipt_id IS NULL OR r.branch_id=${ref.branchId} OR EXISTS (
         SELECT 1 FROM lineage l LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=l.wid AND k.branch_id=l.bid
-          AND k.turn_seq=r.turn_seq AND k.take_id=r.take_id
+          AND k.turn_seq=r.literary_turn_seq AND k.take_id=r.take_id
         LEFT JOIN LATERAL (
           SELECT c.branch_id,c.turn_seq,c.active_take_id FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
-            ON ${visibleTurn(sql)} WHERE c.turn_seq=i.turn_seq ORDER BY l.hop DESC LIMIT 1
+            ON ${visibleTurn(sql)} WHERE c.turn_seq=i.literary_turn_seq ORDER BY l.hop DESC LIMIT 1
         ) t ON true
-        WHERE l.bid=r.branch_id AND coalesce((k.provenance->>'stateSeq')::bigint,r.turn_seq)<=l.cap
+        WHERE l.bid=r.branch_id AND r.state_seq<=l.cap
           AND (k.take_id IS NULL OR t.branch_id=r.branch_id OR EXISTS (
             SELECT 1 FROM (${storedBeats(sql,{ worldId:ref.worldId,branchId:sql`t.branch_id` },
               sql`t.turn_seq`,sql`t.active_take_id`)}) b WHERE b.beat_index=i.beat_index AND r.receipt_id=ANY(b.receipt_ids) LIMIT 1))
         LIMIT 1))
-    ORDER BY i.actor_id,i.turn_seq,i.beat_index,i.sensory_id LIMIT 200`;
+    ORDER BY i.actor_id,i.literary_turn_seq,i.beat_index,i.sensory_id LIMIT 200`;
 }
 
 // The child owns the delivery, even when the promise belongs to its parent.
@@ -93,18 +93,15 @@ async function deliver(tx: TransactionSql, ref: BranchRef, reality: string, seq:
   const [result] = await tx<{ promises: number }[]>`
     WITH ${lineage(tx,ref)}, pending AS MATERIALIZED (
       SELECT r.*,gen_random_uuid() AS delivery_id FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r
-        ON r.world_id=l.wid AND r.branch_id=l.bid AND r.turn_seq<=l.cap
-      LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=r.world_id AND k.branch_id=r.branch_id
-        AND k.turn_seq=r.turn_seq AND k.take_id=r.take_id
+        ON r.world_id=l.wid AND r.branch_id=l.bid AND r.state_seq<=l.cap
       WHERE r.reality_id=${reality} AND r.op_kind='promise' AND ${promiseSuccessor(tx,ref)} IS NULL
-        AND coalesce((k.provenance->>'stateSeq')::bigint,r.turn_seq)<=l.cap
-        AND ${scope ? tx`r.turn_seq<=${seq} AND ${intersects(tx,reality,scope)}` : tx`r.turn_seq=${seq}`}
-      ORDER BY r.turn_seq,r.receipt_id LIMIT 200
+        AND ${scope ? tx`r.literary_turn_seq<=${seq} AND ${intersects(tx,reality,scope)}` : tx`r.literary_turn_seq=${seq}`}
+      ORDER BY r.literary_turn_seq,r.receipt_id LIMIT 200
     ), deliveries AS (
-      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,beat_index,
+      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,beat_index,
         world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
         worded_summary,sovereignty_snapshot,created_at)
-      SELECT delivery_id,world_id,${ref.branchId},reality_id,turn_seq,take_id,beat_index,world_clock_ms,'Clerk',
+      SELECT delivery_id,world_id,${ref.branchId},reality_id,${stateSeq},literary_turn_seq,take_id,beat_index,world_clock_ms,'Clerk',
         'promise_delivery',target_entity_ids,target_place_id,
         before_slice || jsonb_build_object('promiseReceiptId',receipt_id,'stateSeq',${stateSeq}::bigint),after_slice,worded_summary,
         sovereignty_snapshot,${Date.now()} FROM pending LIMIT 200 RETURNING receipt_id
@@ -143,7 +140,7 @@ export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: s
 
 export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
   await tx`DELETE FROM rpe_v5.rpe_search_chunk WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}
-    AND turn_seq=${ref.turnSeq} AND source_kind IN ('beat','dialogue','prose')`;
+    AND literary_turn_seq=${ref.turnSeq} AND source_kind IN ('beat','dialogue','prose')`;
 }
 
 export interface ConsolidationHooks {
@@ -175,16 +172,16 @@ export async function runPhaseB2Consolidation(sql: Sql, ref: TurnRef & { takeId?
 
 async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks, take: Awaited<ReturnType<typeof takeAt>>) {
   const { worldId, branchId, turnSeq } = ref;
-  const stateSeq = take.provenance.stateSeq ?? turnSeq;
+  const stateSeq = Number(take.post_turn_state_seq);
   const stage = "post_release_b2" as const;
   const { take_id: takeId, provenance: { realityId } } = take;
   const ensureActive = async (tx: TransactionSql) => {
-    await lockBranch(tx, ref);
+    const head = await lockBranch(tx, ref);
     const current = await takeAt(tx, ref);
     if (current.take_id !== takeId || current.provenance.revision !== take.provenance.revision)
       throw problem("head_seq_conflict", 409);
     if (current.phase_b2_status !== "settled") await localizeTurn(tx,ref,current);
-    return current.phase_b2_status !== "settled";
+    return current.phase_b2_status !== "settled" ? head : undefined;
   };
   if (take.phase_b2_status === "settled") return { stage, status: "settled" as const, indexed: 0 };
   try {
@@ -202,21 +199,21 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
             CASE WHEN b.part_name='player-action' THEN r.target_entity_ids ELSE '{}'::text[] END) END) AS acl
         FROM (${storedBeats(tx, ref, turnSeq, takeId)}) b
         JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=b.receipt_ids[1] AND r.world_id=b.world_id
-        JOIN lineage l ON l.bid=r.branch_id AND r.turn_seq<=l.cap
+        JOIN lineage l ON l.bid=r.branch_id AND r.state_seq<=l.cap
         CROSS JOIN LATERAL (
           SELECT count(*) AS total,array_agg(DISTINCT i.actor_id) FILTER (
             WHERE i.clarity IN ('clear','visual_only') AND i.perceived_text=b.prose_literal) AS seats
-          FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.branch_id=s.bid AND i.turn_seq<=s.cap
+          FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=s.wid AND i.branch_id=s.bid AND i.state_seq<=s.cap
           WHERE i.reality_id=b.reality_id
-            AND i.turn_seq=b.turn_seq AND i.source_receipt_id=r.receipt_id LIMIT 1
+            AND i.literary_turn_seq=b.turn_seq AND i.source_receipt_id=r.receipt_id LIMIT 1
         ) heard
       ), evidence AS (
         UPDATE rpe_v5.rpe_search_chunk c SET membrane_acl=a.acl FROM audience a
         WHERE c.world_id=a.world_id AND c.branch_id=a.branch_id AND c.chunk_id=a.receipt_ids[1]
           AND c.source_kind='receipt' AND a.acl->>'visibility'<>'public'
-      ) INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,turn_seq,
+      ) INSERT INTO rpe_v5.rpe_search_chunk(chunk_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,
         world_clock_ms,layer,source_kind,source_id,place_id,speaker_id,entity_ids,membrane_acl,body_text)
-        SELECT gen_random_uuid(),world_id,branch_id,reality_id,turn_seq,world_clock_ms,2,'beat',
+        SELECT gen_random_uuid(),world_id,branch_id,reality_id,${stateSeq},turn_seq,world_clock_ms,2,'beat',
           take_id || ':' || beat_index,place_id,speaker_spans->0->>'speakerEntityId',
           ARRAY(SELECT DISTINCT s->>'speakerEntityId' FROM jsonb_array_elements(speaker_spans) s),
           acl,prose_literal FROM audience`;
@@ -231,8 +228,9 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
         for (const [actorId,rows] of Map.groupBy(page,row => row.actorId)) {
           const answers = await hooks.reflect(rows.map(({ sensoryId,actorId,perceivedText }) => ({ sensoryId,actorId,perceivedText })));
           reflected += await sql.begin(async tx => {
-            if (!await ensureActive(tx)) return 0;
-            return await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,stateSeq,answers);
+            const current = await ensureActive(tx);
+            if (!current) return 0;
+            return await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,current.headSeq,answers);
           });
         }
         if (page.length < 200) break;
@@ -243,7 +241,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
       for (;;) {
         const page: { chunkId: string; text: string }[] = await sql`SELECT chunk_id AS "chunkId",body_text AS text
           FROM rpe_v5.rpe_search_chunk WHERE world_id=${worldId} AND branch_id=${branchId} AND reality_id=${realityId}
-            AND turn_seq=${turnSeq} AND source_kind='beat' AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
+            AND literary_turn_seq=${turnSeq} AND source_kind='beat' AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
           ORDER BY chunk_id LIMIT 100`;
         if (!page.length) break;
         await hooks.embed(page);
@@ -252,8 +250,9 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
     }
     await hooks.digest?.({ ...ref, takeId });
     return await sql.begin(async tx => {
-      if (!await ensureActive(tx)) return { stage, status: "settled" as const, indexed: 0 };
-      const counts = await consolidate(tx, ref, realityId, turnSeq, undefined, stateSeq, take.provenance.endClock);
+      const current = await ensureActive(tx);
+      if (!current) return { stage, status: "settled" as const, indexed: 0 };
+      const counts = await consolidate(tx, ref, realityId, turnSeq, undefined, current.headSeq, take.provenance.endClock);
       await tx`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b2_status='settled'
         WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
       return { stage, status: "settled" as const, indexed, ...counts, sensory: reflected + counts.sensory };

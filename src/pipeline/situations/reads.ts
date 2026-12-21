@@ -42,7 +42,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   // take still shadows its ancestor. Sparse prefixes count, and beatless rulings stay.
   // Keep the take check correlated to one indexed turn. Before the first
   // ANALYZE a flattened semi-join can rescan the branch for each candidate.
-  const visible = sql`c.world_id=l.wid AND c.branch_id=l.bid AND c.turn_seq<=l.cap AND (SELECT ${visibleTurn(sql)})`;
+  const visible = sql`c.world_id=l.wid AND c.branch_id=l.bid AND (SELECT ${visibleTurn(sql)})`;
   const eligible = !seat ? visible : sql`${visible}
     AND NOT EXISTS (
       SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
@@ -60,7 +60,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const rows = await sql<{ head: number; latest: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
     WITH ${lineage(sql,{worldId,branchId})}, candidates AS (
       SELECT page.*,l.hop,l.cap FROM lineage l CROSS JOIN LATERAL (
-        SELECT c.turn_seq,c.branch_id,c.active_take_id,c.workflow_kind,c.phase_b1_status,c.phase_b2_status,c.bookmarked
+        SELECT c.turn_seq,c.branch_id,c.committed_state_seq,c.active_take_id,c.workflow_kind,c.phase_b1_status,c.phase_b2_status,c.bookmarked
         FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
           AND c.turn_seq<coalesce(${beforeTurnSeq ?? null}::bigint,9223372036854775807)
           AND c.turn_seq>${afterTurnSeq ?? -1}
@@ -80,11 +80,12 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
           WHERE ${beatVisible}),'[]'),
         'turnPictures',coalesce((SELECT jsonb_agg(jsonb_build_object('mediaSha256',p.media_sha256,
           'state',p.picture_ledger_state) ORDER BY p.binding_id) FROM (
-          SELECT m.binding_id,m.media_sha256,m.picture_ledger_state
-          FROM lineage s JOIN rpe_v5.rpe_media_binding m ON m.world_id=s.wid AND m.branch_id=s.bid
-            AND m.created_at_turn_seq<=s.cap
-          WHERE m.target_kind='turn_picture' AND m.target_id=t.active_take_id
-            AND coalesce((m.membrane_visibility->>'retiredAtTurnSeq')::bigint>s.cap,true)
+          SELECT m.binding_id,m.media_sha256,m.picture_ledger_state FROM (
+            SELECT DISTINCT ON (m.binding_id) m.* FROM lineage s JOIN rpe_v5.rpe_media_binding m
+              ON m.world_id=s.wid AND m.branch_id=s.bid AND m.state_seq<=s.cap
+            WHERE m.target_kind='turn_picture' AND m.target_id=t.active_take_id
+            ORDER BY m.binding_id,s.hop DESC,m.state_seq DESC
+          ) m WHERE NOT m.deleted
             AND (${open} OR (NOT coalesce(m.membrane_visibility->'denySeatIds' ? ${seat},false)
               AND (m.membrane_visibility->'public'='true'::jsonb OR
                 (${!!seat} AND m.membrane_visibility->'allowSeatIds' ? ${seat}))))
@@ -96,7 +97,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
           ORDER BY k.created_at,k.take_id) AS takes FROM (
           SELECT take_id,starred,created_at,count(*) OVER () AS total FROM rpe_v5.rpe_chronicle_take
           WHERE world_id=${worldId} AND branch_id=t.branch_id AND turn_seq=t.turn_seq
-            AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=t.cap
+            AND coalesce(nullif(post_turn_state_seq,0),t.committed_state_seq)<=t.cap
           ORDER BY created_at DESC,take_id DESC LIMIT 100
         ) k
       ) siblings
@@ -104,10 +105,10 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes,
         row_number() OVER (ORDER BY turn_seq ${order}) AS rn FROM view
     )
-    SELECT head_seq::float8 AS head,active_reality_id AS reality,
+    SELECT branch.head_seq::float8 AS head,active_reality_id AS reality,
       coalesce((${latest}),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
       CASE WHEN bytes<260000 OR (rn=1 AND bytes<${singleTurnBytes}) THEN payload END AS item, bytes::float8 AS size
-    FROM cut JOIN rpe_v5.rpe_branch USING(world_id,branch_id)
+    FROM cut JOIN rpe_v5.rpe_branch branch USING(world_id,branch_id)
     LEFT JOIN sized ON true ORDER BY turn_seq ${order} LIMIT ${limit + 1}`;
   if (!rows.length) throw problem("not_found",404);
   const active = rows[0].reality;
@@ -123,24 +124,20 @@ export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: numbe
   const { turnSeq, limit = 100 } = ref;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw problem("schema_invalid");
   const [row] = await sql`WITH ${turnAt(sql,ref)}, report AS (
-    SELECT jsonb_build_object('takeId',k.take_id,'seed',k.prng_seed::text,'watermark',k.pre_release_watermark_seq,
+    SELECT jsonb_build_object('takeId',k.take_id,'seed',k.prng_seed::text,'preTurnStateSeq',k.pre_turn_state_seq,
+      'postTurnStateSeq',coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq),
        'turnFaults',coalesce(k.provenance->'turnFaults','[]'),'calls',coalesce(k.provenance->'calls','[]'),'outcomes',k.provenance->'outcomes',
       'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,
       'receipts',coalesce((SELECT jsonb_agg(page) FROM (
-        SELECT receipt_id,op_kind,actor_seat,blueprint_id,before_slice,after_slice,
+        SELECT receipt_id,state_seq,literary_turn_seq,op_kind,actor_seat,blueprint_id,before_slice,after_slice,
           CASE WHEN op_kind='promise' THEN ${promiseSuccessor(sql,ref)} ELSE superseded_by_receipt_id END AS superseded_by_receipt_id
         FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=l.wid AND r.branch_id=l.bid
-        WHERE r.turn_seq=${turnSeq} AND r.turn_seq<=l.cap
-          AND (r.op_kind<>'promise_delivery' OR coalesce((r.before_slice->>'stateSeq')::bigint,r.turn_seq)<=l.cap)
-          AND NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take v WHERE v.world_id=r.world_id AND v.branch_id=r.branch_id
-            AND v.turn_seq=r.turn_seq AND v.take_id=r.take_id AND (v.provenance->>'stateSeq')::bigint>l.cap LIMIT 1)
+        WHERE r.literary_turn_seq=${turnSeq} AND r.state_seq<=l.cap
           AND (${ref.beforeReceiptId ?? null}::uuid IS NULL OR receipt_id<${ref.beforeReceiptId ?? null}::uuid)
         ORDER BY receipt_id DESC LIMIT ${limit}) page),'[]'),
       'friction',coalesce((SELECT jsonb_agg(f) FROM (SELECT actor_seat,summary,details_jsonb
         FROM lineage l JOIN rpe_v5.rpe_engine_friction e ON e.world_id=l.wid AND e.branch_id=l.bid
-        WHERE e.turn_seq=${turnSeq} AND e.turn_seq<=l.cap
-          AND NOT EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take v WHERE v.world_id=e.world_id AND v.branch_id=e.branch_id
-            AND v.turn_seq=e.turn_seq AND v.take_id=e.details_jsonb->>'takeId' AND (v.provenance->>'stateSeq')::bigint>l.cap LIMIT 1)
+        WHERE e.literary_turn_seq=${turnSeq} AND e.state_seq<=l.cap
         ORDER BY created_at,friction_id LIMIT ${limit}) f),'[]')) AS payload
     FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
     WHERE k.take_id=t.active_take_id LIMIT 1)
@@ -163,8 +160,8 @@ export async function compareTakes(sql: Sql, ref: TurnRef & { left: string; righ
     FROM chosen t JOIN rpe_v5.rpe_chronicle_take a USING(world_id,branch_id,turn_seq)
       JOIN rpe_v5.rpe_chronicle_take b USING(world_id,branch_id,turn_seq)
     WHERE a.take_id=${left} AND b.take_id=${right}
-      AND coalesce((a.provenance->>'stateSeq')::bigint,t.turn_seq)<=t.cap
-      AND coalesce((b.provenance->>'stateSeq')::bigint,t.turn_seq)<=t.cap LIMIT 1`;
+      AND coalesce(nullif(a.post_turn_state_seq,0),t.committed_state_seq)<=t.cap
+      AND coalesce(nullif(b.post_turn_state_seq,0),t.committed_state_seq)<=t.cap LIMIT 1`;
   if (!row) throw problem("not_found",404);
   return { proseChanges: row.changes, stateDeltas: { left: row.left, right: row.right } };
 }

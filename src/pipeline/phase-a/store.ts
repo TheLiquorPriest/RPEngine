@@ -13,6 +13,7 @@ export interface BranchHead {
   sovereigntyProfile?: import("../../kernel/types").SovereigntyProfile;
   storySource: "replies" | "everyone"; lastTurnSeq: number; lastTurnBranchId: string | null;
   lastTurnActiveTake: string | null; lastTurnB1Status: string | null; lastTurnRevision: number;
+  lastCommittedStateSeq: number;
 }
 export type Data = Record<string, unknown>;
 export type DB = Sql | TransactionSql;
@@ -29,7 +30,8 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
   const [head] = await tx<BranchHead[]>`WITH ${lineage(tx,ref)}
     SELECT b.head_seq::float8 AS "headSeq", b.active_reality_id AS "realityId", b.rph_session_id AS "sessionId",
       b.sovereignty_profile AS "sovereigntyProfile",b.story_source_mode AS "storySource", r.clock_epoch_ms AS clock, r.clock_rate_ratio AS rate,
-      coalesce(t.turn_seq,0)::float8 AS "lastTurnSeq",t.branch_id AS "lastTurnBranchId",
+      coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,0)::float8 AS "lastCommittedStateSeq",
+      b.head_turn_seq::float8 AS "lastTurnSeq",t.branch_id AS "lastTurnBranchId",
       t.active_take_id AS "lastTurnActiveTake",t.phase_b1_status AS "lastTurnB1Status",
       coalesce((k.provenance->>'revision')::int,0) AS "lastTurnRevision"
     FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_reality r
@@ -37,8 +39,8 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
     LEFT JOIN LATERAL (
       SELECT latest.* FROM lineage l
       CROSS JOIN LATERAL (
-        SELECT c.branch_id,c.turn_seq,c.active_take_id,c.phase_b1_status FROM rpe_v5.rpe_chronicle_turn c
-        WHERE ${visibleTurn(tx)}
+        SELECT c.branch_id,c.turn_seq,c.active_take_id,c.phase_b1_status,c.committed_state_seq FROM rpe_v5.rpe_chronicle_turn c
+        WHERE c.turn_seq=b.head_turn_seq AND ${visibleTurn(tx)}
         ORDER BY c.turn_seq DESC LIMIT 1
       ) latest ORDER BY latest.turn_seq DESC,l.hop DESC LIMIT 1
     ) t ON true
@@ -95,16 +97,16 @@ export interface TakeState {
 export interface Take {
   branch_id: string; cap: string;
   take_id: string; active_take_id: string; workflow_kind: TurnWorkflowKind; provenance: TakeState;
-  prng_seed: string; pre_release_watermark_seq: string | null; regeneration_feedback: string | null;
+  prng_seed: string; pre_turn_state_seq: string; post_turn_state_seq: string; regeneration_feedback: string | null;
   phase_b1_status: string; phase_b2_status: string;
 }
 // Literary turns and world revisions advance independently. A parent's next
 // turn can have a low literary number even though it happened after the fork.
 export function visibleTurn(sql: DB) {
-  return sql`c.world_id=l.wid AND c.branch_id=l.bid AND c.turn_seq<=l.cap AND EXISTS (
+  return sql`c.world_id=l.wid AND c.branch_id=l.bid AND EXISTS (
     SELECT 1 FROM rpe_v5.rpe_chronicle_take v WHERE v.world_id=c.world_id AND v.branch_id=c.branch_id
       AND v.turn_seq=c.turn_seq AND v.take_id=c.active_take_id
-      AND coalesce((v.provenance->>'stateSeq')::bigint,v.turn_seq)<=l.cap LIMIT 1)`;
+      AND coalesce(nullif(v.post_turn_state_seq,0),c.committed_state_seq)<=l.cap LIMIT 1)`;
 }
 
 export function turnAt(sql: DB, ref: TurnRef) {
@@ -120,10 +122,10 @@ export function turnAt(sql: DB, ref: TurnRef) {
 export function promiseSuccessor(sql: DB, ref: BranchRef) {
   return sql`CASE WHEN r.branch_id=${ref.branchId} THEN r.superseded_by_receipt_id ELSE (
     SELECT done.receipt_id FROM lineage d JOIN rpe_v5.rpe_kernel_receipt done
-      ON done.world_id=d.wid AND done.branch_id=d.bid AND done.turn_seq=r.turn_seq
+      ON done.world_id=d.wid AND done.branch_id=d.bid AND done.literary_turn_seq=r.literary_turn_seq
     WHERE d.hop>=l.hop AND (done.receipt_id=r.superseded_by_receipt_id OR
       (done.op_kind='promise_delivery' AND done.before_slice->>'promiseReceiptId'=r.receipt_id::text))
-      AND coalesce((done.before_slice->>'stateSeq')::bigint,done.turn_seq)<=d.cap
+      AND done.state_seq<=d.cap
     ORDER BY d.hop DESC,done.receipt_id LIMIT 1
   ) END`;
 }
@@ -131,10 +133,10 @@ export function promiseSuccessor(sql: DB, ref: BranchRef) {
 export async function takeAt(sql: DB, ref: TurnRef, takeId?: string) {
   const [take] = await sql<Take[]>`WITH ${turnAt(sql,ref)}
     SELECT t.branch_id,t.cap,k.take_id,t.active_take_id,t.workflow_kind,k.provenance,k.prng_seed::text,
-      k.pre_release_watermark_seq,k.regeneration_feedback,t.phase_b1_status,t.phase_b2_status
+      k.pre_turn_state_seq,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) AS post_turn_state_seq,k.regeneration_feedback,t.phase_b1_status,t.phase_b2_status
     FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING (world_id,branch_id,turn_seq)
     WHERE k.take_id=coalesce(${takeId ?? null},t.active_take_id)
-      AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap LIMIT 1`;
+      AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)<=t.cap LIMIT 1`;
   if (!take) throw problem("not_found", 404);
   return take;
 }
@@ -147,9 +149,9 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   if (take.branch_id === branchId) return;
   const source = tx`world_id=${worldId} AND branch_id=${take.branch_id} AND turn_seq=${turnSeq}`;
   const copied = await tx`INSERT INTO rpe_v5.rpe_chronicle_turn
-    (world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
+    (world_id,branch_id,turn_seq,active_take_id,committed_state_seq,prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,
       phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at)
-    SELECT world_id,${branchId},turn_seq,active_take_id,workflow_kind,situations,player_input_raw,player_channels,
+    SELECT world_id,${branchId},turn_seq,active_take_id,committed_state_seq,prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,
       phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at
     FROM rpe_v5.rpe_chronicle_turn t WHERE ${source} AND active_take_id=${take.active_take_id}
       AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE ${source} AND k.take_id=t.active_take_id
@@ -159,11 +161,11 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   let after: string | null = null;
   for (;;) {
     const [page]: { take_id: string; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_take
-      (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_release_watermark_seq,
+      (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,
         prng_seed,provenance,created_at)
-      SELECT world_id,${branchId},turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_release_watermark_seq,
+      SELECT world_id,${branchId},turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,
         prng_seed,provenance,created_at FROM rpe_v5.rpe_chronicle_take WHERE ${source}
-        AND coalesce((provenance->>'stateSeq')::bigint,turn_seq)<=${take.cap}
+        AND coalesce(nullif(post_turn_state_seq,0),${take.post_turn_state_seq}::bigint)<=${take.cap}
         AND (${after}::text IS NULL OR take_id>${after}) ORDER BY take_id LIMIT 200 RETURNING take_id)
       SELECT take_id,count(*) OVER()::int AS size FROM copied ORDER BY take_id DESC LIMIT 1`;
     if (!page || page.size < 200) break;
@@ -172,10 +174,10 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   let last: { take_id: string; beat_index: number } | undefined;
   for (;;) {
     const [page]: { take_id: string; beat_index: number; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_beat
-      (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,prose_literal,
-        speaker_spans,receipt_ids)
-      SELECT world_id,${branchId},turn_seq,take_id,beat_index,part_name,reality_id,place_id,world_clock_ms,prose_literal,
-        speaker_spans,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
+      (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
+        speaker_spans,membrane_acl,receipt_ids)
+      SELECT world_id,${branchId},turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
+        speaker_spans,membrane_acl,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
         AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=b.world_id AND k.branch_id=${branchId}
           AND k.turn_seq=b.turn_seq AND k.take_id=b.take_id LIMIT 1)
         ${last ? tx`AND (take_id,beat_index)>(${last.take_id},${last.beat_index})` : tx``}
@@ -189,7 +191,7 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
 export function beatSlice(sql: DB, ref: BranchRef, turn: number, take: string) {
   const source = sql`(WITH ${turnAt(sql,{ ...ref,turnSeq:turn })} SELECT t.branch_id FROM chosen t
     JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
-    WHERE k.take_id=${take} AND coalesce((k.provenance->>'stateSeq')::bigint,k.turn_seq)<=t.cap LIMIT 1)`;
+    WHERE k.take_id=${take} AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)<=t.cap LIMIT 1)`;
   return storedBeats(sql,{ worldId:ref.worldId,branchId:source },turn,take);
 }
 
@@ -218,10 +220,10 @@ export interface ReceiptInput {
 
 export async function receipt(tx: TransactionSql, ref: TakeRef, r: ReceiptInput, id = crypto.randomUUID()) {
   await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
-    (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,beat_index,world_clock_ms,actor_seat,op_kind,
+    (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,beat_index,world_clock_ms,actor_seat,op_kind,
      target_entity_ids,target_place_id,before_slice,after_slice,worded_summary,sovereignty_snapshot,
      blueprint_id,blueprint_semver,created_at)
-    SELECT ${id},world_id,branch_id,${r.realityId},${ref.turnSeq},${ref.takeId},${r.index ?? 0},${r.clock},
+    SELECT ${id},world_id,branch_id,${r.realityId},head_seq,${ref.turnSeq},${ref.takeId},${r.index ?? 0},${r.clock},
       ${r.actor},${r.kind},${r.entityIds ?? []},${r.placeId ?? null},${json(tx,r.before ?? {})},${json(tx,r.after ?? {})},
       ${r.summary},sovereignty_profile,${r.blueprintId ?? null},${r.semver ?? null},${Date.now()}
     FROM rpe_v5.rpe_branch WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}`;
@@ -231,9 +233,10 @@ export async function receipt(tx: TransactionSql, ref: TakeRef, r: ReceiptInput,
 export async function witness(tx: TransactionSql, ref: TurnRef, reality: string, index: number,
   receiptId: string, w: Witness) {
   const [row] = await tx`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
-    (sensory_id,branch_id,reality_id,actor_id,turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-    VALUES (gen_random_uuid(),${ref.branchId},${reality},${w.actorId},${ref.turnSeq},${index},${receiptId},
-      ${w.clarity},${w.perceivedText},'heard_waiting') RETURNING sensory_id`;
+    (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
+    SELECT gen_random_uuid(),world_id,branch_id,${reality},${w.actorId},head_seq,${ref.turnSeq},${index},${receiptId},
+      ${w.clarity},${w.perceivedText},'heard_waiting' FROM rpe_v5.rpe_branch
+    WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId} RETURNING sensory_id`;
   return row.sensory_id as string;
 }
 
@@ -252,10 +255,10 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
 }
 
 export async function insertTake(tx: TransactionSql, ref: TakeRef, mode: string, seed: string,
-  watermark: number | null, state: TakeState, feedback?: string) {
+  preTurnStateSeq: number, state: TakeState & { stateSeq: number }, feedback?: string) {
   await tx`INSERT INTO rpe_v5.rpe_chronicle_take
-    (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,pre_release_watermark_seq,prng_seed,provenance,created_at)
-    VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${mode},${feedback ?? null},${watermark},
+    (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,pre_turn_state_seq,post_turn_state_seq,prng_seed,provenance,created_at)
+    VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${mode},${feedback ?? null},${preTurnStateSeq},${state.stateSeq},
       ${seed},${json(tx,state)},${Date.now()})`;
 }
 

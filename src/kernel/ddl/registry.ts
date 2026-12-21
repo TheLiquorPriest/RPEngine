@@ -95,6 +95,7 @@ export const RPE_TABLE_LIFECYCLE_REGISTRY: readonly TableLifecycle[] = [
   table("rpe_ingestion_actor", "global", false, "job_id,actor_id", false),
   table("rpe_ingestion_edge", "global", false, "job_id,scene_id,actor_id,mode,source_actor_id", false),
   table("rpe_epoch_run", "branch_ephemeral", true, "run_id", false, { stateSeqCol: "head_seq" }),
+  table("rpe_seat_model_override", "global", false, "role", false),
   table("rpe_system_setting", "branch_ephemeral", true, "scope,world_id,branch_id,key", false, { external: true }),
   table("rpe_system_job", "branch_ephemeral", true, "job_id", false, { external: true }),
   table("rpe_system_rule", "branch_ephemeral", true, "rule_id", false, { external: true }),
@@ -122,9 +123,11 @@ export async function verifyTableLifecycleRegistry(sql: Sql | TransactionSql, op
   const live = new Set<string>(), vectors: string[] = [], missing: string[] = [];
   let cursor: string | null = null;
   for (;;) {
-    const rows: { tablename: string }[] = await sql`SELECT tablename FROM pg_catalog.pg_tables
-      WHERE schemaname = 'rpe_v5' ${cursor == null ? sql`` : sql`AND tablename > ${cursor}`}
-      ORDER BY tablename LIMIT 200`;
+    const rows: { tablename: string }[] = await sql`SELECT c.relname AS tablename FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE n.nspname = 'rpe_v5' AND c.relkind IN ('r','p')
+        ${cursor == null ? sql`` : sql`AND c.relname > ${cursor}::name`}
+      ORDER BY c.relname LIMIT 200`;
     for (const { tablename } of rows) {
       if (/^rpe_search_vec_[a-z0-9_-]+$/.test(tablename)) vectors.push(tablename);
       else if (!registered.has(tablename)) missing.push("rpe_v5." + tablename);
