@@ -6,12 +6,17 @@
 // role: "understudy" 409 gates, another_telling causal pre-flight, and 3-layer Turn Forensics.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { obj, str } from "@earendil-works/pi-schema";
+import { mcpResult, openSessionClient, seatId } from "rp-harness";
 import { createRpeV5Server } from "../../src/api/server";
 import { createProviders } from "../../src/api/server/providers";
+import { mountAcpSeat } from "../../src/api/acp/driver";
+import { connection } from "../../src/api/acp/connections";
+import { assistantSeat } from "../../src/api/acp/live";
 import { upsertCastBelief, upsertTier3Self, recordCastEpisode, listCastEpisodes } from "../../src/minds/tiers";
 import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/minds/membrane";
 import { readPrivateDeskDoc, writePrivateDeskDoc } from "../../src/minds/desk";
@@ -730,3 +735,237 @@ test("Wave 2B: workshop-architect slug, scoped knownRevision isolation, hidden s
   const authorPreview = await req(base + "/prompt-studio?seatId=author", "GET", undefined, undefined, 200);
   expect(JSON.stringify(authorPreview.body)).toContain("z3.custom-craft");
 });
+
+test("Step 3.0 Locks 1-4: live-turn Zone 2/3 Forensics (fenced Wiki body + retraction + Prompt Studio + z2.at_hand + single trace) & visual_only undercover alias", async () => {
+  const { worldId, branchId, base, head } = await createTestWorld("Forensics Harbor");
+  await req(base + "/places", "POST", { placeId: "quay", canonicalName: "Quay" }, undefined, 200);
+  await req(base + "/places", "POST", { placeId: "alley", canonicalName: "Side Alley" }, undefined, 200);
+  // Glass window portal: visual clear, acoustic 45 dB -> visual_only for normal speech!
+  await req(base + "/portals", "POST", {
+    expectedHeadSeq: await head(),
+    fromPlaceId: "quay", toPlaceId: "alley", bidirectional: true,
+    permeability: {
+      traversal: { state: "closed" },
+      visual: { state: "clear", lineOfSightMaxM: 30 },
+      acoustic: { attenuationDb: 45 },
+    },
+  }, undefined, 200);
+  // Undercover speaker with canonicalName "Kestrel Kell" and public cover alias "The Dockhand"
+  await req(base + "/entities", "POST", {
+    entityId: "kell", kind: "person", canonicalName: "Kestrel Kell",
+    aliases: [{ alias: "The Dockhand", kind: "cover_identity", knownByScope: "public" }],
+    pose: { placeId: "quay", realityId: "r1" },
+  }, undefined, 200);
+  await req(base + "/entities", "POST", {
+    entityId: "haldor", kind: "person", canonicalName: "Haldor",
+    pose: { placeId: "alley", realityId: "r1" },
+  }, undefined, 200);
+
+  // Lock 4: visual_only undercover speaker delivers viewer-known alias / "Someone" and 0 bytes of canonicalName!
+  const kellHeaders = await joinAsPlayer(base, "kell", "Kell Player");
+  const undercoverTurn = await req(base + "/turns/send", "POST", {
+    expectedHeadSeq: await head(),
+    channels: { speech: "Meet at the crane." },
+  }, kellHeaders, 200);
+  expect(undercoverTurn.body.turnSeq).toBe(1);
+  const [inboxRow] = await app.pg.sql`SELECT clarity, perceived_text FROM rpe_v5.rpe_cast_sensory_inbox
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND actor_id='haldor' AND literary_turn_seq=1 LIMIT 1`;
+  expect(inboxRow?.clarity).toBe("visual_only");
+  expect(String(inboxRow?.perceived_text ?? "")).not.toContain("Kestrel Kell");
+
+  // Author a graph-bound Tier-1 article (which will get fenced) + a reference_only article (for z2.at_hand.0!)
+  await req(base + "/wiki/articles", "POST", {
+    slug: "quay-charter", title: "Quay Charter", epistemicTier: "objective_truth",
+    markdownTemplate: "The Quay Charter guarantees free mooring for fishing boats. Old King built the pier in year 400.",
+    nativeActivation: { presencePolicy: "when_connected_to_scene", boundEntityIds: ["quay"], vectorSemanticEnabled: false, audienceLayers: ["company", "narrator", "public_cast"] },
+  }, undefined, 200);
+  await req(base + "/wiki/articles", "POST", {
+    slug: "tide-almanac", title: "Secret Almanac Title", publicTitle: "Harbor Tide Almanac", publicSlug: "harbor-tide-almanac",
+    epistemicTier: "objective_truth",
+    markdownTemplate: "High tide arrives twice daily at the quay.",
+    nativeActivation: { presencePolicy: "reference_only", boundEntityIds: ["quay"], vectorSemanticEnabled: false, audienceLayers: ["company", "narrator", "public_cast"] },
+  }, undefined, 200);
+
+  // Fence quay-charter
+  await req(base + "/wiki/articles/quay-charter/retcon-fence", "POST", {
+    expectedHeadSeq: await head(),
+    supersededClaim: "Old King built the pier in year 400",
+    canonicalTruth: "The Harbor Guild built the pier in year 412",
+    effectiveTurnSeq: 2,
+    visibility: "public_continuity",
+    entityRefs: ["quay"],
+  }, undefined, 200);
+
+  // Lock 2: Configure live Prompt Studio closingCraftReminder.roles + custom POST_HISTORY_CRAFT slot
+  await req(base + "/prompt-studio", "PUT", {
+    slots: [{ id: "z3.live-craft-lock", slot: "POST_HISTORY_CRAFT", zone: 3, content: "LIVE_CRAFT_REMINDER_MARKER", roles: ["narrator", "author"] }],
+    closingCraftReminder: { enabled: true, roles: ["narrator", "author"] },
+  }, undefined, 200);
+
+  // Live Turn 2 while fence is ACTIVE (from Kell standing in quay so quay-bound articles + at_hand handles trigger!)
+  const t2 = await req(base + "/turns/send", "POST", {
+    expectedHeadSeq: await head(),
+    channels: { action: "Inspect the moorings along the quay." },
+  }, kellHeaders, 200);
+  expect(t2.body.turnSeq).toBe(2);
+
+  // Inspect Layer-1/2 Forensics + lazy Layer-3 z2 and z3 payloads!
+  const f2 = await req(base + "/turns/2/forensics", "GET", undefined, undefined, 200);
+  const callId2 = f2.body.calls?.[0]?.callId;
+  expect(callId2).toBeTruthy();
+
+  const z2Active = await req(base + `/turns/2/forensics/calls/${callId2}/zone/z2`, "GET", undefined, undefined, 200);
+  const z2Dump = JSON.stringify(z2Active.body);
+  // Lock 1a: Underlying Tier-1 Wiki body STILL delivered alongside z2.retcon!
+  expect(z2Dump).toContain("free mooring for fishing boats");
+  expect(z2Dump).toContain("The Harbor Guild built the pier in year 412");
+  expect(z2Dump).toContain("z2.retcon");
+  // Lock 3a: z2.at_hand.0 delivers 1-line handle "[slug] Title (~N tok) — canon_read"
+  expect(z2Dump).toContain("z2.at_hand.0");
+  expect(z2Dump).toContain("[tide-almanac]");
+  expect(z2Dump).toContain("— canon_read");
+  // Non-omniscient Cast activation sees publicSlug/publicTitle (0 bytes of internal spoiler title!)
+  const castAct = await simulateBeatActivation(
+    app.pg.sql,
+    { worldId, branchId, realityId: "r1", principal: { authenticated: true, principalKind: "seat_player", veilPolicy: "down", seatId: "kell", worldId, branchId, allowedPostures: ["play"] }, viewerSeatId: "kell", veilState: "down", seatRole: "character" },
+    { sampleText: "Inspect the moorings along the quay.", placeId: "quay", turnSeq: 2, worldClockMs: 0, seatRole: "character" },
+  );
+  const castHandle = castAct.availableOnRequest.find(a => a.slug === "harbor-tide-almanac");
+  expect(castHandle?.title).toBe("Harbor Tide Almanac");
+  expect(JSON.stringify(castAct.availableOnRequest)).not.toContain("Secret Almanac Title");
+
+  // Lock 2: Live Zone 3 payload includes custom Prompt Studio POST_HISTORY_CRAFT marker!
+  const z3Active = await req(base + `/turns/2/forensics/calls/${callId2}/zone/z3`, "GET", undefined, undefined, 200);
+  expect(JSON.stringify(z3Active.body)).toContain("LIVE_CRAFT_REMINDER_MARKER");
+
+  // Lock 3b: Single clean rpe_turn_seat_context_trace row per (turnSeq, takeId, beatIndex, seatId) with accurate available_unopened_slugs
+  const traceRows = await app.pg.sql`SELECT seat_id, beat_index, available_unopened_slugs
+    FROM rpe_v5.rpe_turn_seat_context_trace
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND literary_turn_seq=2 AND take_id=${t2.body.takeId}`;
+  expect(traceRows.length).toBeGreaterThan(0);
+  const uniqueKeys = new Set(traceRows.map(r => `${r.seat_id}:${r.beat_index}`));
+  expect(uniqueKeys.size).toBe(traceRows.length);
+  expect(traceRows.some(r => Array.isArray(r.available_unopened_slugs) && r.available_unopened_slugs.includes("tide-almanac"))).toBe(true);
+
+  // Lock 1b: Retract fence -> next live turn injects 0 bytes of retracted fence!
+  await req(base + "/wiki/articles/quay-charter/retcon-fence", "DELETE", { expectedHeadSeq: await head() }, undefined, 200);
+  const t3 = await req(base + "/turns/send", "POST", {
+    expectedHeadSeq: await head(),
+    channels: { action: "Check the quay moorings again." },
+  }, kellHeaders, 200);
+  expect(t3.body.turnSeq).toBe(3);
+  const f3 = await req(base + "/turns/3/forensics", "GET", undefined, undefined, 200);
+  const callId3 = f3.body.calls?.[0]?.callId;
+  expect(callId3).toBeTruthy();
+  const z2AfterRetract = await req(base + `/turns/3/forensics/calls/${callId3}/zone/z2`, "GET", undefined, undefined, 200);
+  const z2AfterDump = JSON.stringify(z2AfterRetract.body);
+  expect(z2AfterDump).not.toContain("z2.retcon");
+  expect(z2AfterDump).not.toContain("The Harbor Guild built the pier in year 412");
+  expect(z2AfterDump).toContain("free mooring for fishing boats");
+});
+
+test("Step 3.0 Lock 5: ACP requiresApproval persists pending external request and driver rejects u.kind=execute while allowing title-only progress updates", async () => {
+  const { worldId, branchId } = await createTestWorld("ACP Firewall Harbor");
+  const scriptPath = join(dataDir, "mock-acp-lock5.ts");
+  const rphImport = JSON.stringify(import.meta.resolve("rp-harness"));
+  const mcpImport = JSON.stringify(import.meta.resolve("@earendil-works/pi-mcp"));
+  await writeFile(scriptPath, `#!${process.execPath}
+import { createAcpServer } from ${rphImport};
+import { McpClient, StdioTransport } from ${mcpImport};
+let server;
+const srv = createAcpServer({
+  async newSession({ mcpServers }) {
+    const { command, args, env } = mcpServers[0];
+    server = { command, args, env: Object.fromEntries(env.map(({ name, value }) => [name, value])), inheritEnv: false };
+    return { sessionId: "acp-lock5", models: { currentModelId: "bench" } };
+  },
+  async prompt({ prompt }, run) {
+    const text = prompt[0].text;
+    if (text.includes("MODE:TITLE_ONLY")) {
+      await run.update({ sessionUpdate: "tool_call", toolCallId: "tc-progress", title: "Reading harbor ledger notes", kind: "other" });
+      await run.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Progress update complete." } });
+      return { stopReason: "end_turn", model: "bench", effort: "high" };
+    }
+    if (text.includes("MODE:KIND_EXECUTE")) {
+      await run.update({ sessionUpdate: "tool_call", toolCallId: "tc-exec", toolName: "seat.chronicle_search", kind: "execute", title: "Run shell" });
+      await run.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Should be rejected." } });
+      return { stopReason: "end_turn", model: "bench", effort: "high" };
+    }
+    if (text.includes("MODE:APPROVAL_TOOL")) {
+      const client = new McpClient({ name: "Lock5", version: "1" });
+      try {
+        await client.connect(new StdioTransport(server));
+        const res = await client.callTool("seat.wiki_edit", { slug: "draft-note", title: "Draft", markdownTemplate: "Body" });
+        await run.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(res.structuredContent) } });
+      } finally { await client.close(); }
+      return { stopReason: "end_turn", model: "bench", effort: "high" };
+    }
+    await run.update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" } });
+    return { stopReason: "end_turn", model: "bench", effort: "high" };
+  },
+});
+await srv.done;
+`, { mode: 0o700 });
+
+  const created = await req("/connections", "POST", {
+    kind: "antigravity_acp", label: "Lock5ACP", binaryPath: scriptPath, modelId: "bench", harnessVersion: "1",
+  }, undefined, 200);
+  const connId = String(created.body.id);
+  const fp = String(created.body.fingerprint);
+  await writeFile(join(dataDir, "consents.json"), JSON.stringify({
+    version: 1, grants: [{ capability: "acp-local-app", fingerprint: fp, grantedAt: Date.now() }],
+  }), { mode: 0o600 });
+
+  const [bRow] = await app.pg.sql`SELECT rph_session_id FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}`;
+  const sessionId = String(bRow.rph_session_id);
+  const providers = await createProviders({}, {
+    sql: app.pg.sql, connectionUrl: app.pg.connectionUrl, supervisor: app.supervisor,
+    daemon: () => app.daemon, lifetime: new AbortController().signal, log: () => {},
+  });
+  providers.tools = {
+    async definitions() {
+      return [{
+        name: "wiki_edit", description: "Edit wiki", requiresApproval: true,
+        inputSchema: JSON.parse(JSON.stringify(obj({ slug: str(), title: str(), markdownTemplate: str() }))), replay: "unsafe",
+      }];
+    },
+    async invoke() { return { text: "{}" }; },
+  };
+  const ctx: any = {
+    sql: app.pg.sql, connectionUrl: app.pg.connectionUrl, supervisor: app.supervisor,
+    params: { worldId, branchId: "main" }, w: worldId, b: branchId, session: sessionId,
+    signal: new AbortController().signal,
+    viewer: { authenticated: true, principalKind: "owner", veilPolicy: "open", allowedPostures: ["system", "play"] },
+    owner: { dataDir, daemon: app.daemon, kernel: app.supervisor, providers },
+  };
+  const client = await openSessionClient(app.daemon.hostInstance, sessionId, BACKGROUND_CONTEXT, () => ({ worldId, branchId }));
+  try {
+    // 1. Title-only progress update is allowed (NOT flagged as escape!)
+    await using okSeat = await mountAcpSeat(ctx, connId, {
+      seatId: seatId("assistant"), role: "Assistant", optIn: false, host: client,
+      scope: { veilOpen: true, audience: "gm_steward" },
+      tools: [{ name: "chronicle_search", description: "Search", inputSchema: obj({ query: str() }) as { type: "object" }, annotations: { readOnlyHint: true }, call: () => mcpResult({ ok: true }) }],
+    });
+    const okRes = await okSeat.prompt([{ type: "text", text: "MODE:TITLE_ONLY" }]);
+    expect(okRes.escape).toBe(false);
+    expect(okRes.text).toContain("Progress update complete.");
+
+    // 2. u.kind === "execute" MUST be rejected as seat_fault even when u.toolName is whitelisted ("seat.recall")!
+    await using badSeat = await mountAcpSeat(ctx, connId, {
+      seatId: seatId("assistant"), role: "Assistant", optIn: false, host: client,
+      scope: { veilOpen: true, audience: "gm_steward" },
+      tools: [{ name: "chronicle_search", description: "Search", inputSchema: obj({ query: str() }) as { type: "object" }, annotations: { readOnlyHint: true }, call: () => mcpResult({ ok: true }) }],
+    });
+    await expect(badSeat.prompt([{ type: "text", text: "MODE:KIND_EXECUTE" }])).rejects.toMatchObject({ code: "seat_fault" });
+
+    // 3. Approval-gated tool invocation via assistantSeat persists pending row in rpe_pending_external_request (source_protocol = "acp")!
+    const approvalRes = await assistantSeat(ctx, { role: "assistant", id: connId, model: "bench", configured: "bench" }, client, "MODE:APPROVAL_TOOL", false);
+    expect(approvalRes.text).toContain("pendingApproval");
+    const [pendingRow] = await app.pg.sql`SELECT source_protocol, source_label, action_name, status
+      FROM rpe_v5.rpe_pending_external_request
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND source_protocol='acp' AND action_name='wiki_edit' LIMIT 1`;
+    expect(pendingRow).toMatchObject({ source_protocol: "acp", source_label: connId, action_name: "wiki_edit", status: "pending" });
+  } finally {
+    await client.close();
+  }
+}, 30000);
