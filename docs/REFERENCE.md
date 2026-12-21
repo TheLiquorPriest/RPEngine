@@ -20,46 +20,67 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
+| `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor` |
+| `authorityGrant` | `kind`, `scopeEntityIds?`, `capMinorUnits?`, `currency?`, `note?` |
 | `beatExecutionMode` | `told`, `asked`, `campfire`, `tabletop`, `ruled` |
+| `beatMembraneAcl` | `visibility`, `knownSeatIds` |
+| `beliefEpistemicMode` | `firsthand`, `hearsay`, `testimony`, `authored_stance`, `inferred`, `dreamed`, `rationalized` |
+| `beliefStance` | `certain`, `suspects`, `rationalizing`, `doubts`, `dismisses`, `deceived` |
+| `beliefSubjectKind` | `person`, `collective`, `place`, `item`, `wiki` |
 | `blueprintAudience` | `pov_actor`, `gm_steward`, `author_horizon`, `workshop_architect` |
 | `blueprintBudgetFault` | `blueprintId`, `hookOrVerb`, `limitKind`, `rollbackConfirmed`, `plainRemediation` |
 | `blueprintGranularity` | `off`, `narrative`, `detailed`, `simulation` |
 | `canonActivationRule` | `mode`, `boundEntityIds?`, `primaryKeys?`, `secondaryKeys?`, `secondaryLogic?`, `caseSensitive`, `wholeWord`, `scanDepthTurns`, `probability`, `vectorSemanticEnabled`, `persistence`, `inclusionGroup?`, `recursion`, `promptSlot`, `audienceLayers` |
+| `canonicalRelationType` | `string` |
+| `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
+| `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
+| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `deleted` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
 | `cognitiveProvenance` | `sourceReceiptIds`, `syntheticOrigin?`, `agendaLens`, `epistemicChain`, `fidelityState`, `confidence`, `warpedFrom?` |
-| `competenceEnvelope` | `entityId`, `backgroundLensIds`, `domains`, `hardLimitations`, `authorityGrants` |
+| `collectiveKind` | `string` |
+| `collectiveMeta` | `collectiveKind`, `parentCollectiveId?` |
+| `competenceEnvelope` | `entityId`, `backgroundLensIds`, `domains`, `hardLimitations`, `conditions?`, `authorityGrants` |
 | `crossRealityPortalKind` | `dimensional`, `temporal`, `dream`, `astral` |
 | `crossRealityPortal` | `portalId`, `fromRealityId`, `fromPlaceId`, `toRealityId`, `toPlaceId`, `kind`, `bidirectional`, `permeability`, `transitRuleBlueprint?` |
-| `entityKind` | `person`, `place`, `item`, `container`, `vehicle`, `organization`, `parcel`, `abstract_concept` |
+| `entityKind` | `person`, `place`, `item`, `container`, `vehicle`, `collective`, `parcel`, `phenomenon` |
 | `entityStanding` | `provisional`, `established`, `canon` |
+| `episodeMode` | `witnessed`, `overheard`, `told_by`, `rumor`, `dreamed`, `ingested` |
+| `episodeRetention` | `ephemeral`, `standard`, `scar`, `oath`, `secret` |
 | `epistemicConfidence` | `verified_canon`, `character_testimony`, `rumor_chain`, `unresolved_contradiction` |
-| `eraAlias` | `alias`, `kind`, `validFromClockMs?`, `validUntilClockMs?`, `knownByScope`, `knownBySeatIds?` |
+| `eraAlias` | `alias`, `kind`, `validFromClockMs?`, `validUntilClockMs?`, `knownByScope`, `knownByCollectiveIds?`, `knownBySeatIds?` |
 | `fiveChannelInput` | `thought?`, `speech?`, `action?`, `proseGuidance?`, `ooc?` |
-| `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
+| `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
 | `kernelRelation` | `relationId`, `type`, `fromEntityId`, `toEntityId`, `attributes`, `validFromClockMs`, `validUntilClockMs?`, `visibility` |
-| `keysetPageAsk` | `cursor?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
+| `keysetPageAsk` | `cursor?`, `q?`, `asOfStateSeq?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
+| `legacyTriggerFacetReadOnly` | `readOnlyMigrationFacet`, `retired`, `fallbackOnlyWhenUnbound`, `primaryKeys`, `secondaryKeys?`, `selective`, `selectiveLogic`, `useProbability`, `probability`, `stickyTurns?`, `cooldownTurns?`, `delayTurns?`, `excludeGreeting`, `useRegex`, `outletName?`, `inclusionGroup?` |
+| `lockTier` | `cast_improv_lock`, `hard_mystery_lock` |
 | `macroDiagnostic` | `code`, `severity`, `message`, `start`, `end` |
 | `macroEvalContext` | `worldId`, `branchId`, `realityId`, `asOfTurnSeq`, `viewerSeatId`, `viewerRole`, `veilState`, `cacheZone?`, `surface`, `prngSeed`, `maxDepth` |
 | `macroSurface` | `markdown_prose`, `plain_text`, `viewspec_label` |
 | `memoryConfidence` | `certain`, `suspects`, `rationalizing` |
 | `memoryFidelity` | `vivid`, `settled`, `faded`, `warped` |
 | `memoryRetention` | `ephemeral`, `scar`, `oath`, `secret` |
+| `nativeCanonActivation` | `presencePolicy`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
+| `nativePresencePolicy` | `always_active`, `when_connected_to_scene`, `reference_only` |
 | `newestInputMode` | `normal`, `directive`, `leave_out` |
 | `ontologicalLayer` | `1`, `2`, `3`, `4` |
 | `pacingPolicy` | `reply_first_stream_early`, `full_table_before_release` |
 | `physicalParentEdge` | `mode`, `pose` **or** `mode`, `parentEntityId`, `slot?` **or** `mode`, `surfaceEntityId`, `offsetM?` **or** `mode`, `hostEntityId`, `mountPoint?` |
 | `physicalScalars` | `massKg?`, `volumeL?`, `dimensionsM?`, `quantity`, `stackable` |
+| `playerPersona` | `observableIdentity`, `privateBackstory`, `outlets` |
 | `portalPermeability` | `traversal`, `visual`, `acoustic` |
-| `pose` | `realityId`, `placeId`, `anchorZone?`, `posM?`, `footprintM?`, `posture?`, `facingDeg?` |
+| `pose` | `realityId`, `placeId`, `anchorZone?`, `posM?`, `footprintM?`, `posture?`, `facingDeg?`, `placementSource?` |
+| `postureMode` | `solo_play`, `vtt_table`, `book_showrun`, `world_forge` |
 | `principalKind` | `owner`, `seat_player`, `hud_companion` |
-| `protectedUnknownLock` | `lockId`, `worldId`, `branchId`, `subject`, `scopeTags`, `forbiddenResolutionClaims`, `lockedBy`, `status`, `releasedAtTurnSeq?` |
+| `protectedUnknownLock` | `lockTier?`, `lockId`, `worldId`, `branchId`, `subject`, `scopeTags`, `forbiddenResolutionClaims`, `lockedBy`, `status`, `releasedAtStateSeq?`, `releasedAtTurnSeq?` |
 | `realityHeader` | `worldId`, `branchId`, `realityId`, `label`, `sourceKind`, `sourceWorldId`, `sourceRevisionId?`, `sourceTurnSeq?`, `clockEpochMs`, `clockRateRatio`, `activeScene`, `linkedWorldId?` |
 | `realityId` | `string` |
 | `replyDraftPart` | `partName`, `orderIndex`, `beatIds`, `authorSeatId`, `status`, `prose`, `speakerSpans`, `revision` |
+| `retconFence` | `fenceId`, `supersededClaim`, `canonicalTruth`, `effectiveTurnSeq`, `visibility`, `entityRefs`, `revId`, `retracted?` |
 | `ruleBindingPolicy` | `log_and_reconcile`, `hard_stop_before_release` |
 | `scalarAmount` | `kind`, `value`, `unit`, `minorUnits?` **or** `kind`, `prose`, `band` |
 | `seatRole` | `Author`, `Co-Writer`, `GM`, `Co-GM`, `Narrator`, `Editor`, `Keeper`, `Clerk`, `Director`, `Referee`, `Principal Character`, `Ensemble`, `Understudy`, `Assistant`, `Workshop Architect`, `Corpus Excavator` |
@@ -68,17 +89,22 @@ A question mark marks an optional field.
 | `sensoryClarity` | `clear`, `muffled`, `visual_only`, `indistinct`, `inaudible` |
 | `sensoryReceipt` | `sensoryId`, `branchId`, `realityId`, `actorId`, `turnSeq`, `beatIndex`, `sourceReceiptId?`, `clarity`, `perceivedText`, `encodingState`, `trippedStakeTelemetry?` |
 | `sovereigntyProfile` | `master`, `domainOverrides?`, `temporaryScope?` |
+| `spatialGeometryMode` | `metric_grid`, `hex_grid`, `node_route_map` |
 | `storySourceMode` | `everyone`, `replies` |
 | `surfaceMode` | `light`, `dark` |
 | `swipeMode` | `another_telling`, `afresh` |
-| `tier1WorkingSlot` | `slotId`, `kind`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq` |
+| `tier1WorkingSlot` | `slotId`, `slotIndex?`, `kind`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq` |
 | `tier2KeystoneMemory` | `memoryId`, `actorId`, `branchId`, `worldClockMs`, `turnSeq`, `subjectiveText`, `emotionalCharge`, `retention`, `provenance`, `entityRefs`, `placeId?` |
 | `tier3GeologicalSelf` | `actorId`, `voiceFingerprint`, `coreConvictions`, `scarsAndTraumas`, `instinctiveReflexes`, `originLensIds`, `standingGraph`, `pendingGrowthProposals` |
 | `tier3GrowthProposal` | `proposalId`, `actorId`, `proposedAtTurnSeq`, `field`, `proposedText`, `supportingMemoryIds`, `status`, `decidedAtTurnSeq?`, `decisionReason?` |
+| `tier3SharedBeliefScope` | `scopeKind`, `placeIds?`, `collectiveIds?`, `originLensIds?` |
 | `turnSituation` | `new`, `line`, `scene`, `production`, `skip`, `ruling`, `swipe`, `revise`, `continue`, `prefill`, `impersonate`, `edited`, `earlier`, `delete`, `unplayed`, `group`, `request`, `no-premise`, `base-older`, `growth` |
 | `turnWorkflowKind` | `line`, `scene`, `production`, `skip`, `ruling` |
 | `understudyMode` | `off`, `mind`, `spirit`, `free` |
 | `viewSpecHostSlot` | `play.pov.folio`, `cast.dossier.tab`, `wiki.entity.infobox`, `world.atlas.lens`, `gm.desk.panel`, `timeline.receipt.card` |
+| `viewSpecWorkspaceArchetype` | `ledger`, `constellation`, `dossier`, `spatial_overlay`, `timeline`, `board` |
+| `vttTurnMode` | `free_form`, `turn_order`, `simultaneous_collect` |
+| `wikiEpistemicTier` | `objective_truth`, `meta_secret`, `shared_belief`, `character_perspective` |
 | `worldSurfaceVoice` | `parchment`, `arcane`, `editorial`, `noir` |
 
 ### Storage
@@ -87,27 +113,32 @@ The `rpe_v5` schema includes these core tables.
 
 - `rpe_auth_session`
 - `rpe_blueprint_archetype`
-- `rpe_blueprint_component`
+- `rpe_blueprint_head_ptr`
 - `rpe_blueprint_mount`
+- `rpe_blueprint_record_rev`
+- `rpe_blueprint_ref_edge`
 - `rpe_blueprint_tick_ledger`
 - `rpe_branch`
 - `rpe_branch_module`
 - `rpe_branch_snapshot`
+- `rpe_branch_staged_adjustment`
 - `rpe_canon_proposal`
+- `rpe_cast_belief`
+- `rpe_cast_episode`
 - `rpe_cast_objection`
 - `rpe_cast_private_desk`
+- `rpe_cast_seat_config`
 - `rpe_cast_sensory_inbox`
-- `rpe_cast_tier1_slot`
-- `rpe_cast_tier2_memory`
-- `rpe_cast_tier3_self`
 - `rpe_chronicle_beat`
 - `rpe_chronicle_take`
 - `rpe_chronicle_turn`
+- `rpe_display_style_rule`
 - `rpe_engine_friction`
-- `rpe_entity_relation`
 - `rpe_entity_rev`
 - `rpe_epoch_run`
 - `rpe_growth_proposal`
+- `rpe_guidance_artifact`
+- `rpe_imported_reference`
 - `rpe_ingestion_actor`
 - `rpe_ingestion_candidate`
 - `rpe_ingestion_charge`
@@ -128,10 +159,13 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_portal`
 - `rpe_protected_unknown`
 - `rpe_reality`
+- `rpe_relation_rev`
 - `rpe_search_chunk`
 - `rpe_seat_grant`
 - `rpe_secret_twin_hash`
 - `rpe_story_horizon`
+- `rpe_table_turn_staging`
+- `rpe_turn_seat_context_trace`
 - `rpe_wiki_activation_state`
 - `rpe_wiki_article`
 - `rpe_wiki_backlink`
@@ -150,33 +184,50 @@ Local dates, workdays, festivals and pay periods.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `calendar-culture` `1.0.0` |
+| Identity | `calendar-culture` `2.0.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `calendarSystem`, `clockProjection` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `configure_calendar`, `project_date`, `advance_pay_period` |
-| Hooks | `calendar_day` on `onClockTick` |
-| Views | Local calendar (`world.atlas.lens`), Today (`play.pov.folio`) |
+| Verbs | `configureCalendar`, `addObservance`, `scheduleEvent`, `advanceCalendarDate`, `project_date` |
+| Hooks | `calendar_day` on `onPeriodTick` |
+| Views | Calendar and customs (`world.systems.workspace`), Local calendars (`world.atlas.lens`), Today (`play.pov.folio`) |
 
 ### Daily life
 
-Routines, commitments and physical needs.
+Routines, commitments, social and physical needs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `castlife` `1.0.0` |
+| Identity | `castlife` `2.0.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `routineAgenda`, `physicalNeeds` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `set_routine`, `settle_waypoint`, `update_needs`, `check_schedule` |
-| Hooks | `castlife_waypoint_tick` on `onClockTick`, `castlife_intersection_settle` on `onEvent` |
-| Views | My day (`play.pov.folio`), Daily life (`cast.dossier.tab`), Off-stage plans (`gm.desk.panel`) |
+| Verbs | `upsertRoutine`, `addObligation`, `completeObligation`, `simulateOffscreenBeat`, `check_schedule` |
+| Hooks | `castlife_waypoint_tick` on `onPeriodTick`, `castlife_intersection_settle` on `onEvent`, `cancelCommitments` on `onEntityDeath` |
+| Views | Daily life (`world.systems.workspace`), Daily life (`cast.dossier.tab`), Daily life (`gm.desk.panel`), My day (`play.pov.folio`) |
+
+### Collectives & Orgs
+
+Set voting rules, appoint officers and track decisions for a group.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `collectives-governance` `2.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
+| Hooks | `vacateOffices` on `onEntityDeath` |
+| Views | Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
 
@@ -184,84 +235,84 @@ Initiative, actions, protection and recovery in Heartbeat time.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `combat` `1.0.0` |
-| Dependencies | `d20` |
+| Identity | `combat` `2.0.0` |
+| Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `combatantState`, `combatEncounter` |
 | Relations | — |
 | Archetypes | `harbor_watchman`, `dockside_cutthroat`, `iron_sentinel` |
-| Verbs | `stamp_archetype`, `start_encounter`, `take_action`, `resolve_aftermath` |
-| Hooks | `combat_round_advance` on `onTurnClose` |
-| Views | Health and cover (`play.pov.folio`), Combat record (`cast.dossier.tab`), Bestiary (`gm.desk.panel`) |
+| Verbs | `startEncounter`, `joinEncounter`, `rollInitiative`, `applyDamageOrHealing`, `advanceTurn`, `endEncounter`, `stamp_archetype`, `take_action` |
+| Hooks | `leaveInitiative` on `onEntityDeath`, `combat_round_advance` on `onTurnClose` |
+| Views | Encounters (`world.systems.workspace`), Encounter log and bestiary (`gm.desk.panel`), My injuries (`play.pov.folio`) |
 
 ### Trials and training
 
-Ability scores, skills, saving throws and the odds of a trial.
+Abilities, skills, saving throws and the odds of a trial.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `d20` `1.0.0` |
+| Identity | `d20` `2.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `d20Sheet`, `trialCard` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `set_d20_sheet`, `roll_trial`, `preview_odds`, `apply_condition` |
+| Verbs | `setAbilityScores`, `rollCheck`, `rollSavingThrow`, `spendSpellSlot`, `completeRest`, `apply_condition`, `preview_odds` |
 | Hooks | — |
-| Views | Trials and training (`cast.dossier.tab`), Trials (`play.pov.folio`), Trial (`timeline.receipt.card`) |
+| Views | Trials and training (`world.systems.workspace`), Trials and training (`cast.dossier.tab`), Trials and training (`play.pov.folio`), Trial results (`timeline.receipt.card`) |
 
-### Money and property
+### Money & Property
 
-Accounts, ownership, recurring payments and annual statements.
-
-| Feature | Shipped definition |
-| --- | --- |
-| Identity | `economy` `1.0.0` |
-| Dependencies | `orgs`, `calendar-culture` |
-| Granularity | `detailed` |
-| Binding policy | `log_and_reconcile` |
-| Components | `holdingStructure`, `financialBook`, `walletSummary` |
-| Relations | — |
-| Archetypes | — |
-| Verbs | `record_spend`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `run_payday_cycle`, `close_fiscal_year`, `transfer_ownership` |
-| Hooks | `payday_tick` on `onClockTick` |
-| Views | Wallet (`play.pov.folio`), Livelihood (`cast.dossier.tab`), Assets (`wiki.entity.infobox`), Account reconciliation (`gm.desk.panel`), Ledger entry (`timeline.receipt.card`) |
-
-### Outfits and equipment
-
-Carrying limits, ready items, wear and supplies.
+Track balances, payments, property and spending rights in each currency.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `gear-rules` `1.0.0` |
+| Identity | `economy-core` `2.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
-| Components | `loadoutState`, `itemCondition` |
+| Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `swap_outfit`, `set_readiness`, `apply_wear`, `lint_loadout` |
-| Hooks | — |
-| Views | Everyday carry (`play.pov.folio`), Equipment (`cast.dossier.tab`) |
+| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary` |
+| Hooks | `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
+| Views | Money & Property (`world.systems.workspace`), Payment history (`world.systems.workspace`), Invoices & Upcoming (`world.systems.workspace`), Property & Shares (`world.systems.workspace`), Money & Property (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
 
-### Organizations
+### Cards & Credit
 
-Membership, offices, votes and signing powers.
+Manage cards, authorized users and borrowing alongside the accounts they use.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `orgs` `1.0.0` |
+| Identity | `economy-modern-banking` `2.0.0` |
+| Dependencies | `economy-core` |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine` |
+| Hooks | `reviewCards` on `onEntityDeath` |
+| Views | Cards & Credit (`world.systems.workspace`), Credit lines (`world.systems.workspace`), Authorized users (`world.systems.workspace`) |
+
+### Outfits & Everyday Carry
+
+Arrange clothing in layers and save the items to carry together.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `outfits-edc` `2.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
-| Components | `orgCharter`, `memberStanding` |
+| Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `found_org`, `assign_seat`, `record_motion`, `wind_down_org`, `check_authority` |
-| Hooks | `agenda_shift` on `onEvent` |
-| Views | Charter (`wiki.entity.infobox`), Offices and powers (`cast.dossier.tab`), Governance (`gm.desk.panel`) |
+| Verbs | `registerGarment`, `wearOrRemoveGarment`, `saveEdcLoadout`, `switchActiveLoadout`, `updateItemCondition` |
+| Hooks | — |
+| Views | Outfits & Layers (`world.systems.workspace`), EDC Loadouts (`world.systems.workspace`), Clothing & Everyday Carry (`play.pov.folio`), Clothing & Everyday Carry (`cast.dossier.tab`) |
 
 ### Character sheets
 
@@ -269,67 +320,67 @@ Skills, traits, personal clocks and calculated fields.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `sheets` `1.0.0` |
+| Identity | `sheets` `2.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `customSheet` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `set_sheet_fields`, `tick_sheet_clock` |
+| Verbs | `upsertSheet`, `tickClock`, `updateAttribute`, `addCondition`, `removeCondition` |
 | Hooks | — |
-| Views | Character sheet (`cast.dossier.tab`), Progress (`cast.dossier.tab`), My sheet (`play.pov.folio`), My clocks (`play.pov.folio`) |
+| Views | Character sheets (`world.systems.workspace`), Personal clocks (`world.systems.workspace`), Character sheets (`cast.dossier.tab`), Personal clocks (`cast.dossier.tab`), My sheet (`play.pov.folio`), Personal clocks (`play.pov.folio`) |
 
 ### Travel and tactics
 
-Route times, visibility and reach on a metric map.
+Travel time, visibility and reach on three kinds of map.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `travel-tactics` `1.0.0` |
+| Identity | `travel-tactics` `2.0.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
-| Components | `tacticalGrid`, `routePlan` |
+| Components | `tacticalGrid` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `snap_to_grid`, `plan_travel` |
+| Verbs | `planRoute`, `advanceJourney`, `setTacticalStance`, `resolveEncounterDistance` |
 | Hooks | — |
-| Views | Travel conditions (`world.atlas.lens`), Route (`world.atlas.lens`), Within reach (`play.pov.folio`), Travel estimate (`play.pov.folio`) |
+| Views | Travel and tactics (`world.systems.workspace`), Travel and tactics (`world.atlas.lens`), My journey (`play.pov.folio`) |
 
-### Vehicles
+### Fleet & Travel
 
-Travel, seats, fuel and upkeep.
+Manage travel, passengers, cargo, fuel and repairs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `vehicles` `1.0.0` |
+| Identity | `vehicles` `2.0.0` |
 | Dependencies | — |
 | Granularity | `simulation` |
 | Binding policy | `log_and_reconcile` |
-| Components | `vehicleSpec`, `ride` |
+| Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `board_vehicle`, `disembark_vehicle`, `transit_vehicle`, `service_or_seize` |
-| Hooks | `vehicle_maintenance_tick` on `onClockTick` |
-| Views | Vehicle (`wiki.entity.infobox`), On board (`play.pov.folio`), Journeys and upkeep (`gm.desk.panel`) |
+| Verbs | `registerVehicle`, `boardPassenger`, `disembarkPassenger`, `refuelOrCharge`, `moveVehicle`, `setCompartment`, `stashInCompartment`, `serviceVehicle` |
+| Hooks | `vehicleMaintenance` on `onPeriodTick` |
+| Views | Fleet & Travel (`world.systems.workspace`), Cargo spaces (`world.systems.workspace`), People aboard (`world.systems.workspace`), Owned Vehicles (`world.systems.workspace`), On board (`play.pov.folio`), Vehicle (`wiki.entity.infobox`) |
 
 ### Weather
 
-Local conditions and outdoor visibility and sound.
+Local skies, forecasts, outdoor visibility and sound.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `weather` `1.0.0` |
+| Identity | `weather` `2.0.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `weatherState`, `localSky` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `set_weather`, `apply_portal_weather`, `read_sky` |
-| Hooks | `weather_course_tick` on `onClockTick`, `weather_arrival` on `onEvent` |
-| Views | Weather (`world.atlas.lens`), Outside (`play.pov.folio`) |
+| Verbs | `setRegionWeather`, `advanceWeatherFront`, `applyPortalSensoryModifiers`, `read_sky` |
+| Hooks | `weather_course_tick` on `onPeriodTick`, `weather_arrival` on `onEvent` |
+| Views | Weather and forecasts (`world.systems.workspace`), Regional weather (`world.atlas.lens`), Outside (`play.pov.folio`) |
 
 ## Starter worlds
 
@@ -341,7 +392,7 @@ At the river ford, three households claim the same sack of flour on the eve of t
 
 - Starter ID `fantasy_town`
 - Voice `parchment`
-- Blueprints `d20`, `combat`, `sheets`, `travel-tactics`, `gear-rules`, `orgs`, `castlife`, `weather`, `calendar-culture`, `economy`
+- Blueprints `d20`, `combat`, `sheets`, `travel-tactics`, `outfits-edc`, `collectives-governance`, `castlife`, `weather`, `calendar-culture`, `economy-core`
 - Point of view `rowan`
 - Origins Milling (`rowan`), Ferry work (`bryn`), Baking (`nella`)
 - Openings The first toll (`scene-1`), The short measure (`scene-2`)
@@ -354,7 +405,7 @@ A lakeside repair shop needs one more paying job before the end of the season. A
 
 - Starter ID `modern_slice_of_life`
 - Voice `editorial`
-- Blueprints `sheets`, `travel-tactics`, `gear-rules`, `orgs`, `castlife`, `weather`, `calendar-culture`, `economy`, `vehicles`
+- Blueprints `sheets`, `travel-tactics`, `outfits-edc`, `collectives-governance`, `castlife`, `weather`, `calendar-culture`, `economy-core`, `economy-modern-banking`, `vehicles`
 - Point of view `kit`
 - Origins Engine repair (`kit`), Sailing (`marin`), Bookkeeping (`jules`)
 - Openings A favor (`scene-1`), Closing time (`scene-2`)
@@ -367,7 +418,7 @@ Floodwater covers the causeway. The handwriting on the last line of the guest bo
 
 - Starter ID `mystery_manor`
 - Voice `noir`
-- Blueprints `d20`, `sheets`, `travel-tactics`, `gear-rules`, `orgs`, `castlife`, `weather`, `calendar-culture`
+- Blueprints `d20`, `sheets`, `travel-tactics`, `outfits-edc`, `collectives-governance`, `castlife`, `weather`, `calendar-culture`
 - Point of view `ren`
 - Origins Document repair (`ren`), Housekeeping (`ellis`), Medicine (`ada`)
 - Openings Wet ink (`scene-1`), The missing key (`scene-2`)

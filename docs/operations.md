@@ -275,95 +275,128 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `advance_pay_period` | Paydays after the start through the end. | `gm_steward` | `preview_before_commit` | `entityId`, `fromClockMs`, `toClockMs` |
-| `configure_calendar` | Local calendar and payment rules. | `gm_steward` | `auto` | `entityId`, `kind`, `eras?`, `months?`, `epochYear?`, `epochClockMs?`, `epochWeekday?`, `weekLength?`, `weekdays?`, `workweekDays?`, `offsetMinutes?`, `dayStartMinutes?`, `lunarCycleDays?`, `lunarAnchorClockMs?`, `astronomicalCycles?`, `festivals?`, `payCycle?`, `payDays?`, `payAdjustment?`, `scheduleId?`, `paydayEntityIds?`, `observerEntityIds?` |
-| `project_date` | Local date and sky at a given instant. | `pov_actor` | `auto` | `entityId`, `calendarEntityId?`, `clockMs?` |
+| `addObservance` | Set a festival or a nonworking day. | `gm_steward` | `auto` | `placeId`, `name`, `kind`, `month?`, `day?`, `nth?`, `weekday?`, `relativeTo?`, `offsetDays?`, `holiday?` |
+| `advanceCalendarDate` | Post due events and pay periods through the chosen date. | `gm_steward` | `auto` | `placeId`, `toClockMs?`, `days?` |
+| `configureCalendar` | Set the local date, sky, workweek and paydays. | `gm_steward` | `auto` | `placeId`, `kind`, `name?`, `eras?`, `months?`, `epochYear?`, `epochClockMs?`, `epochWeekday?`, `weekLength?`, `weekdays?`, `workweekDays?`, `offsetMinutes?`, `daylightSaving?`, `dayStartMinutes?`, `lunarCycleDays?`, `lunarAnchorClockMs?`, `astronomicalCycles?`, `festivals?`, `payCycle?`, `payDays?`, `payAdjustment?`, `scheduleId?`, `paydayEntityIds?`, `observerEntityIds?` |
+| `project_date` | Read the local date and sky. | `pov_actor` | `auto` | `entityId` |
+| `scheduleEvent` | Flag a decision or run a scheduled action when it falls due. | `gm_steward` | `auto` | `placeId`, `name`, `kind`, `ownerEntityId?`, `description?`, `dueClockMs?`, `hoursFromNow?` |
 
 ### Daily life (`castlife`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `check_schedule` | Current routine, next commitment and condition. | `pov_actor` | `auto` | `entityId` |
-| `set_routine` | Replace selected lists or edit one routine. | `gm_steward` | `auto` | `entityId`, `routines?`, `commitments?`, `occasions?`, `usualHaunts?` **or** `entityId`, `routineId`, `label`, `startHour`, `endHour`, `targetPlaceId`, `anchorZone`, `priority`, `defaultPosM?` |
-| `settle_waypoint` | Apply the current stop and elapsed time. | `gm_steward` | `auto` | `entityId` |
-| `update_needs` | Account for time, meals, rest or strain. | `gm_steward` | `auto` | `entityId`, `hunger?`, `fatigue?`, `stress?`, `elapsedHours?`, `meal?`, `restHours?`, `strain?` |
+| `addObligation` | Schedule a visit or duty and choose when to give notice. | `gm_steward` | `auto` | `entityId`, `placeId`, `label`, `anchorZone?`, `defaultPosM?`, `dueClockMs?`, `hoursFromNow?`, `alertHours?` |
+| `check_schedule` | Read the current routine and the next commitment. | `pov_actor` | `auto` | `entityId` |
+| `completeObligation` | Mark the selected duty as fulfilled. | `gm_steward` | `auto` | `entityId`, `obligationId` |
+| `simulateOffscreenBeat` | Update needs and settle the next off-stage stop. | `gm_steward` | `auto` | `entityId`, `storyHold?`, `meal?`, `restHours?`, `strain?`, `companyHours?`, `rates?`, `hunger?`, `fatigue?`, `stress?`, `social?` |
+| `upsertRoutine` | Set a regular stop and its priority or put it on hold. | `gm_steward` | `auto` | `entityId`, `placeId`, `label`, `startHour`, `endHour`, `priority`, `anchorZone?`, `defaultPosM?`, `routineId?`, `storyHold?`, `offsetMinutes?`, `workingDays?`, `rates?` |
+
+### Collectives & Orgs (`collectives-governance`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `status?`, `charterId?` |
+| `assignOffice` | Fill, suspend or vacate an office and update the powers attached to it. | `gm_steward` | `auto` | `collectiveEntityId`, `title`, `holderEntityId?`, `department?`, `validUntilClockMs?`, `status?`, `officeId?`, `authorityGrants?`, `spendingLimitMinor?`, `currency?`, `canVote?` |
+| `castVote` | Count one eligible vote and update outstanding decisions. | `gm_steward` | `auto` | `motionId`, `actorEntityId`, `vote` |
+| `proposeMotion` | Open a vote with the current electorate and charter rules. | `gm_steward` | `auto` | `collectiveEntityId`, `proposerEntityId`, `title`, `summary`, `dueClockMs?`, `motionId?`, `eligibleActorIds?` |
 
 ### Encounters (`combat`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `resolve_aftermath` | Close the encounter and ease immediate stress. | `gm_steward` | `preview_before_commit` | `entityId` |
-| `stamp_archetype` | Give a new character training and a combat record. | `gm_steward` | `auto` | `entityId`, `archetypeId` |
-| `start_encounter` | Roll initiative for the selected participants. | `gm_steward` | `auto` | `entityId`, `participantIds` |
-| `take_action` | Strike or maneuver within reach. | `pov_actor` | `auto` | `entityId`, `encounterId`, `targetId`, `action`, `rangeMeters?`, `reaction?`, `crossing?` |
+| `advanceTurn` | Move to the next standing participant. | `gm_steward` | `auto` | `encounterId` |
+| `applyDamageOrHealing` | Apply harm or healing without erasing past injuries. | `gm_steward` | `auto` | `encounterId`, `entityId`, `kind`, `amount`, `wound?` |
+| `endEncounter` | Close the encounter and begin recovery. | `gm_steward` | `auto` | `encounterId` |
+| `joinEncounter` | Add a participant with a health track and initiative bonus. | `gm_steward` | `auto` | `encounterId`, `entityId`, `maxHealth?`, `armorClass?`, `bonus?`, `currentHealth?`, `cover?`, `stance?` |
+| `rollInitiative` | Roll for new participants and begin the first turn. | `gm_steward` | `auto` | `encounterId` |
+| `stamp_archetype` | Apply a bestiary pattern to a new participant. | `gm_steward` | `auto` | `encounterId`, `entityId`, `archetypeId` |
+| `startEncounter` | Open a new encounter in Heartbeat time. | `gm_steward` | `auto` | `placeId`, `name` |
+| `take_action` | Check reach, cover, action and reaction availability before a strike or maneuver. | `gm_steward` | `auto` | `encounterId`, `entityId`, `targetEntityId`, `action`, `rangeMeters?`, `reaction?`, `crossing?` |
 
 ### Trials and training (`d20`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `apply_condition` | Add or remove a named effect on trials. | `gm_steward` | `auto` | `entityId`, `condition`, `remove?`, `value?`, `target?` |
+| `apply_condition` | Add or remove a named modifier. | `gm_steward` | `auto` | `entityId`, `condition`, `remove?`, `value?`, `target?` |
+| `completeRest` | Restore expended spell slots. | `pov_actor` | `auto` | `entityId` |
 | `preview_odds` | Chance of success with each contribution. | `pov_actor` | `auto` | `entityId`, `dc`, `ability?`, `skill?`, `save?`, `advantage?`, `disadvantage?` |
-| `roll_trial` | Ability, skill or saving throw against a difficulty. | `pov_actor` | `auto` | `entityId`, `dc`, `ability?`, `skill?`, `save?`, `advantage?`, `disadvantage?` |
-| `set_d20_sheet` | Replace scores and training for a character. | `gm_steward` | `auto` | `entityId`, `abilities`, `skills`, `saves`, `modifiers`, `conditions`, `proficiencyBonus` |
+| `rollCheck` | Try a skill or ability against a difficulty. | `pov_actor` | `auto` | `entityId`, `dc`, `advantage?`, `disadvantage?`, `ability?`, `skill?` |
+| `rollSavingThrow` | Resist an effect against a difficulty. | `pov_actor` | `auto` | `entityId`, `dc`, `save`, `advantage?`, `disadvantage?` |
+| `setAbilityScores` | Set ability scores and update training and spell slots. | `gm_steward` | `auto` | `entityId`, `abilities?`, `might?`, `agility?`, `stamina?`, `reason?`, `intuition?`, `presence?`, `skills?`, `saves?`, `proficiencyBonus?`, `modifiers?`, `conditions?`, `spellSlots?`, `skillName?`, `skillRank?`, `skillAbility?`, `skillBonus?`, `slotLevel?`, `slotCapacity?` |
+| `spendSpellSlot` | Use one spell slot at this level. | `pov_actor` | `auto` | `entityId`, `level` |
 
-### Money and property (`economy`)
-
-| Verb | Effect | Audience | Approval | Inputs |
-| --- | --- | --- | --- | --- |
-| `amend_prior_ledger` | A correction with its evidence and original reference. | `gm_steward` | `preview_before_commit` | `entityId`, `reason`, `targetAccountId`, `deltaMinorUnits`, `originalRef` |
-| `close_fiscal_year` | Annual income, tax and net worth. | `gm_steward` | `preview_before_commit` | `entityId`, `year`, `taxRateBps`, `sales?`, `capitalGainsMinorUnits?`, `depreciationMinorUnits?` |
-| `reconcile_account_group` | Consolidated balances and card permissions. | `gm_steward` | `preview_before_commit` | `entityId`, `balances?`, `cards?`, `expectedNetWorthMinorUnits?`, `openingEquityOffsetMinorUnits?` |
-| `record_spend` | An exact payment or a rough estimate. | `pov_actor` | `auto` | `entityId`, `amount`, `description`, `bookEntityId?`, `id?`, `accountId?`, `cardId?`, `expenseAccountId?`, `motionId?` |
-| `run_payday_cycle` | Recurring obligations for one calendar period. | `gm_steward` | `auto` | `entityId`, `periodKey`, `scheduleId?` |
-| `set_opening_baseline` | Opening amounts and linked holdings. | `gm_steward` | `preview_before_commit` | `entityId`, `accounts`, `currency?`, `minorUnits?`, `cards?`, `flows?`, `employment?`, `holdingStructure?`, `openingEquityOffsetMinorUnits?`, `fiscalYear?` **or** `entityId`, `accountId`, `kind`, `balanceMinorUnits`, `currency`, `minorUnits?` |
-| `transfer_ownership` | Legal title, presumed ownership, trusts and leases. | `gm_steward` | `preview_before_commit` | `entityId`, `assetId?`, `whoseOf?`, `heldInTrustFor?`, `leasedTo?`, `releaseTrust?`, `endLease?` |
-
-### Outfits and equipment (`gear-rules`)
+### Money & Property (`economy-core`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `apply_wear` | Deduct durability or expend charges. | `gm_steward` | `auto` | `entityId`, `durabilityLoss?`, `chargesUsed?`, `initialDurability?`, `initialCharges?` |
-| `lint_loadout` | Check load, containment and equipment condition. | `gm_steward` | `auto` | `entityId` |
-| `set_readiness` | Draw a carried item or put it away. | `pov_actor` | `auto` | `entityId`, `itemId`, `ready` |
-| `swap_outfit` | Exchange a named outfit or everyday carry set in one move. | `pov_actor` | `auto` | `entityId`, `outfitId`, `storageEntityId?`, `outfits?`, `initialLimits?` |
+| `actorEconomySummary` | Separate spending power from personal, institutional and trust assets. | `gm_steward` | `auto` | `actorEntityId`, `lens?` |
+| `calibrateVagueToExact` | Replace an estimate with a counted balance and a matching entry. | `gm_steward` | `auto` | `accountId`, `balanceMinor`, `memo?` |
+| `createAccount` | Record an opening balance against the currency reserve. | `gm_steward` | `auto` | `kind`, `currency`, `minorUnits`, `label`, `ownerEntityId`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `amountMode?`, `vagueProse?`, `vagueBand?`, `holdsMinor?`, `signatoryThreshold?`, `accountId?`, `balanceMinor?`, `status?`, `tags?` |
+| `postTransfer` | Move money between accounts at the agreed exchange rate. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `currency?`, `memo?`, `tags?`, `postingId?`, `fxRate?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `recordIncomeOrExpense` | Balance an outside payment against the currency reserve. | `gm_steward` | `auto` | `amountMinor`, `accountId`, `direction`, `currency?`, `memo?`, `tags?`, `postingId?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `shareBps?`, `status?`, `holdingId?` |
+| `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `shortfallPolicy?`, `flowId?` |
 
-### Organizations (`orgs`)
+### Cards & Credit (`economy-modern-banking`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `assign_seat` | Office holder and any delegated powers. | `gm_steward` | `preview_before_commit` | `entityId`, `seatId`, `holderEntityId?`, `delegatedToEntityId?`, `delegationUntilClockMs?`, `removeDelegation?` |
-| `check_authority` | Current direct or delegated authority. | `pov_actor` | `auto` | `entityId`, `orgId`, `authority` |
-| `found_org` | Organization charter, electorate and agendas. | `gm_steward` | `preview_before_commit` | `entityId`, `orgType`, `quorumPercent`, `signatoryThreshold`, `agendas`, `seats`, `memberships`, `parentOrgId?`, `status?` |
-| `record_motion` | Quorum, votes and any signed payment decision. | `gm_steward` | `auto` | `entityId`, `motionId`, `title`, `votesFor`, `votesAgainst`, `presentEntityIds?`, `proxyEntityIds?`, `signatoryEntityIds?`, `payment?` |
-| `wind_down_org` | End active powers and record the closing status. | `gm_steward` | `owner_confirm` | `entityId`, `status` |
+| `authorizeCardPayment` | Check the user, payment limit and physical card when presented. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `destAccountId`, `amountMinor`, `channel`, `currency?`, `memo?`, `fxRate?` |
+| `drawCreditLine` | Transfer borrowed money into the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?` |
+| `issuePaymentCard` | Link a new payment card to an active account. | `gm_steward` | `auto` | `accountId`, `holderEntityId`, `network`, `last4`, `label`, `itemEntityId?`, `spendingLimitMinor?`, `cardId?` |
+| `openCreditLine` | Link a borrowing limit and a debt account to the borrower. | `gm_steward` | `auto` | `borrowerEntityId`, `currency`, `limitMinor`, `aprBps`, `label`, `accountId`, `lenderEntityId?`, `lineId?` |
+| `repayCreditLine` | Reduce the outstanding debt from the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?` |
+| `replacePaymentCard` | Retire the old card and link its replacement. | `gm_steward` | `auto` | `cardId`, `last4`, `newCardId?`, `itemEntityId?`, `label?`, `network?`, `spendingLimitMinor?` |
+| `setAuthorizedUser` | Grant or withdraw permission to use a card. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `status`, `monthlyCapMinor?` |
+| `setCardStatus` | Freeze, reactivate or cancel a card. | `gm_steward` | `auto` | `cardId`, `status` |
+
+### Outfits & Everyday Carry (`outfits-edc`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `registerGarment` | Link an item to its layer, fit, condition and warmth. | `gm_steward` | `auto` | `itemEntityId`, `ownerEntityId`, `slot`, `layerOrder`, `condition`, `concealment`, `warmthRating`, `label`, `garmentId?` |
+| `saveEdcLoadout` | Weigh a set of items and save it for this person. | `gm_steward` | `auto` | `ownerEntityId`, `title`, `itemEntityIds`, `maxCarryGrams`, `notes?`, `loadoutId?`, `isActive?` |
+| `switchActiveLoadout` | Check custody, fit and weight before changing the active set. | `gm_steward` | `auto` | `loadoutId` |
+| `updateItemCondition` | Record damage, wear or repairs. | `gm_steward` | `auto` | `garmentId`, `condition` |
+| `wearOrRemoveGarment` | Wear an available layer or put it back in storage. | `gm_steward` | `auto` | `garmentId`, `action`, `concealment?` |
 
 ### Character sheets (`sheets`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `set_sheet_fields` | Change fields and recalculate the sheet. | `gm_steward` | `auto` | `entityId`, `templateTitle?`, `numericFields?`, `textFields?`, `clocks?`, `tags?`, `traitBlocks?`, `conditions?`, `formulas?` |
-| `tick_sheet_clock` | Advance or rewind a character clock. | `pov_actor` | `auto` | `entityId`, `clockId`, `delta` |
+| `addCondition` | Change the effects listed on the sheet. | `gm_steward` | `auto` | `entityId`, `condition` |
+| `removeCondition` | Change the effects listed on the sheet. | `gm_steward` | `auto` | `entityId`, `condition` |
+| `tickClock` | Advance or rewind a named clock. | `pov_actor` | `auto` | `entityId`, `clockId`, `delta` |
+| `updateAttribute` | Recalculate fields that use this value. | `gm_steward` | `auto` | `entityId`, `attribute`, `value?`, `description?` |
+| `upsertSheet` | Set fields, calculations, clocks and traits. | `gm_steward` | `auto` | `entityId`, `templateTitle?`, `numericFields?`, `textFields?`, `tags?`, `conditions?`, `formulas?`, `clocks?`, `traitBlocks?`, `clockName?`, `segments?`, `trait?`, `description?` |
 
 ### Travel and tactics (`travel-tactics`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `plan_travel` | Estimate a direct journey or the fastest open route. Weather multiplies travel time. | `pov_actor` | `auto` | `entityId`, `fromPlaceId`, `toPlaceId`, `pace`, `weatherMultiplier`, `distanceKm?`, `legs?`, `terrainKind?`, `lightingLevel?`, `baseSpeedKph?`, `loadSpeedMultiplier?` |
-| `snap_to_grid` | Measure grid position and the boundary for leaving reach. | `pov_actor` | `auto` | `entityId`, `gridScaleMeters`, `reachMeters?` |
+| `advanceJourney` | Move the traveler to the next waypoint. | `gm_steward` | `auto` | `routeId`, `actorEntityId` |
+| `planRoute` | Find the quickest open route and estimate travel time and cost. | `gm_steward` | `auto` | `actorEntityId`, `fromPlaceId`, `toPlaceId`, `geometryMode`, `name?`, `way?`, `pace?`, `distanceKm?`, `legs?`, `cost?`, `weatherMultiplier?`, `daylightMultiplier?`, `terrainKind?`, `lightingLevel?`, `baseSpeedKph?`, `loadSpeedMultiplier?`, `gridScaleMeters?`, `landing?`, `anchorZone?` |
+| `resolveEncounterDistance` | Compare visibility and reach between two positions. | `gm_steward` | `auto` | `actorEntityId`, `targetEntityId`, `routeId?` |
+| `setTacticalStance` | Project reach, light and posture at the current position. | `gm_steward` | `auto` | `actorEntityId`, `geometryMode`, `stance`, `q?`, `r?`, `gridScaleMeters?`, `reachMeters?`, `lightingLevel?` |
 
-### Vehicles (`vehicles`)
+### Fleet & Travel (`vehicles`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `board_vehicle` | Take a free seat in a nearby vehicle. | `pov_actor` | `auto` | `entityId`, `vehicleId`, `seatId` |
-| `disembark_vehicle` | Leave the vehicle at its current stop. | `pov_actor` | `auto` | `entityId`, `vehicleId` |
-| `service_or_seize` | Purchase, refuel, repair, damage or seize a vehicle. | `gm_steward` | `preview_before_commit` | `entityId`, `action`, `buyerEntityId`, `vehicleSpec?`, `note?` **or** `entityId`, `action`, `amount?`, `note?` **or** `entityId`, `action`, `amount`, `note?` **or** `entityId`, `action`, `note?` |
-| `transit_vehicle` | Move the vehicle and its cabin and account for the journey. | `gm_steward` | `preview_before_commit` | `entityId`, `destinationPlaceId`, `distanceKm`, `driverEntityId?`, `anchorZone?`, `defaultPosM?` |
+| `boardPassenger` | Take an available place on a nearby vehicle. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId`, `role`, `seatAssignmentId?` |
+| `disembarkPassenger` | Leave at the current stop. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId` |
+| `moveVehicle` | Take the vehicle and everyone aboard to their destination. | `gm_steward` | `auto` | `vehicleRecordId`, `destinationPlaceId`, `distanceKm`, `fuelUsedPct?`, `driverEntityId?` |
+| `refuelOrCharge` | Replenish fuel or battery power as a percentage of capacity. | `gm_steward` | `auto` | `vehicleRecordId`, `amountPct` |
+| `registerVehicle` | Record the vehicle, its home, running costs and capacity. | `gm_steward` | `auto` | `vehicleEntityId`, `vehicleClass`, `propulsion`, `fuelPct`, `conditionPct`, `passengerSeatCount`, `cargoCapacityKg`, `label`, `ownerEntityId?`, `placeId?`, `status?`, `interiorPlaceId?`, `odometerKm?`, `registrationNote?`, `useGrants?`, `fuelCapacity?`, `fuelPerKm?`, `wearPerKm?`, `cruiseSpeedKph?`, `vehicleRecordId?` |
+| `serviceVehicle` | Record a purchase, damage, repair or seizure. | `gm_steward` | `auto` | `vehicleRecordId`, `action`, `amountPct?`, `buyerEntityId?`, `note?` |
+| `setCompartment` | Add storage or adjust capacity and locks. | `gm_steward` | `auto` | `vehicleRecordId`, `label`, `capacityKg`, `locked`, `compartmentId?` |
+| `stashInCompartment` | Move an item into an unlocked compartment. | `gm_steward` | `auto` | `compartmentId`, `itemEntityId`, `actorEntityId?` |
 
 ### Weather (`weather`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `apply_portal_weather` | Apply local weather to the original exposure of each outdoor passage. | `gm_steward` | `auto` | `entityId`, `portals` |
-| `read_sky` | Current local weather. | `pov_actor` | `auto` | `entityId` |
-| `set_weather` | Update current conditions, a course or an exceptional spell. | `gm_steward` | `auto` | `entityId`, `condition?`, `temperatureC?`, `windKph?`, `stagedCourse?`, `seasonalBaseline?`, `abnormalOverride?`, `portals?`, `portalIds?` |
+| `advanceWeatherFront` | Apply due forecasts or the next seasonal change. | `gm_steward` | `auto` | `placeId` |
+| `applyPortalSensoryModifiers` | Apply the sky to registered dry passages. | `gm_steward` | `auto` | `placeId`, `portals?`, `portalIds?` |
+| `read_sky` | Read the last observed sky. | `pov_actor` | `auto` | `entityId` |
+| `setRegionWeather` | Choose conditions, observers and the next weather changes. | `gm_steward` | `auto` | `placeId`, `condition?`, `temperatureC?`, `windKph?`, `seasonalBaseline?`, `stagedCourse?`, `abnormalOverride?`, `nextCondition?`, `hoursFromNow?`, `portals?`, `observerEntityIds?` |
