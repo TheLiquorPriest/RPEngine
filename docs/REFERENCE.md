@@ -20,7 +20,7 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
 | `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor` |
@@ -162,6 +162,7 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_relation_rev`
 - `rpe_search_chunk`
 - `rpe_seat_grant`
+- `rpe_seat_model_override`
 - `rpe_secret_twin_hash`
 - `rpe_story_horizon`
 - `rpe_table_turn_staging`
@@ -227,7 +228,7 @@ Set voting rules, appoint officers and track decisions for a group.
 | Archetypes | — |
 | Verbs | `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
 | Hooks | `vacateOffices` on `onEntityDeath` |
-| Views | Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
+| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
 
@@ -276,7 +277,7 @@ Track balances, payments, property and spending rights in each currency.
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary` |
+| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `run_payday_cycle`, `fx_exchange` |
 | Hooks | `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
 | Views | Money & Property (`world.systems.workspace`), Payment history (`world.systems.workspace`), Invoices & Upcoming (`world.systems.workspace`), Property & Shares (`world.systems.workspace`), Money & Property (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
 
@@ -293,9 +294,9 @@ Manage cards, authorized users and borrowing alongside the accounts they use.
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine` |
+| Verbs | `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine`, `upsertBankingFacility`, `upsertPayrollProfile` |
 | Hooks | `reviewCards` on `onEntityDeath` |
-| Views | Cards & Credit (`world.systems.workspace`), Credit lines (`world.systems.workspace`), Authorized users (`world.systems.workspace`) |
+| Views | Cards & Credit (`world.systems.workspace`), Credit lines (`world.systems.workspace`), Banking terms (`world.systems.workspace`), Payroll (`world.systems.workspace`), Authorized users (`world.systems.workspace`) |
 
 ### Outfits & Everyday Carry
 

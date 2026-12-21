@@ -36,7 +36,7 @@ Inputs — `turnSeq`, `beatIndex`, `reason`
 
 Find cited words, beats, receipts or Wiki passages within your view.
 
-Inputs — `query`, `lens?`, `characterSeatId?`, `limit?`, `cursor?`, `asOfTurnSeq?`, `realityId?`, `layers?`, `fromTurnSeq?`, `toTurnSeq?`, `fromClockMs?`, `toClockMs?`, `placeSubtreeId?`, `speakerIds?`, `blueprintId?`, `branchScope?`
+Inputs — `query`, `lens?`, `characterSeatId?`, `limit?`, `cursor?`, `asOfTurnSeq?`, `asOfStateSeq?`, `realityId?`, `layers?`, `fromTurnSeq?`, `toTurnSeq?`, `fromClockMs?`, `toClockMs?`, `placeSubtreeId?`, `speakerIds?`, `blueprintId?`, `branchScope?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/search`
 
@@ -295,10 +295,10 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `status?`, `charterId?` |
+| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `status?`, `charterId?` |
 | `assignOffice` | Fill, suspend or vacate an office and update the powers attached to it. | `gm_steward` | `auto` | `collectiveEntityId`, `title`, `holderEntityId?`, `department?`, `validUntilClockMs?`, `status?`, `officeId?`, `authorityGrants?`, `spendingLimitMinor?`, `currency?`, `canVote?` |
 | `castVote` | Count one eligible vote and update outstanding decisions. | `gm_steward` | `auto` | `motionId`, `actorEntityId`, `vote` |
-| `proposeMotion` | Open a vote with the current electorate and charter rules. | `gm_steward` | `auto` | `collectiveEntityId`, `proposerEntityId`, `title`, `summary`, `dueClockMs?`, `motionId?`, `eligibleActorIds?` |
+| `proposeMotion` | Open a vote with the current electorate and charter rules. | `gm_steward` | `auto` | `collectiveEntityId`, `proposerEntityId`, `title`, `summary`, `dueClockMs?`, `linkedTransfer?`, `motionId?`, `eligibleActorIds?` |
 
 ### Encounters (`combat`)
 
@@ -330,25 +330,32 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
 | `actorEconomySummary` | Separate spending power from personal, institutional and trust assets. | `gm_steward` | `auto` | `actorEntityId`, `lens?` |
+| `amend_prior_ledger` | Post the difference without changing the original entry. | `gm_steward` | `auto` | `postingId`, `amountMinor`, `memo`, `actorEntityId?`, `signatoryEntityIds?` |
 | `calibrateVagueToExact` | Replace an estimate with a counted balance and a matching entry. | `gm_steward` | `auto` | `accountId`, `balanceMinor`, `memo?` |
-| `createAccount` | Record an opening balance against the currency reserve. | `gm_steward` | `auto` | `kind`, `currency`, `minorUnits`, `label`, `ownerEntityId`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `amountMode?`, `vagueProse?`, `vagueBand?`, `holdsMinor?`, `signatoryThreshold?`, `accountId?`, `balanceMinor?`, `status?`, `tags?` |
-| `postTransfer` | Move money between accounts at the agreed exchange rate. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `currency?`, `memo?`, `tags?`, `postingId?`, `fxRate?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `createAccount` | Record an opening balance against the currency reserve. | `gm_steward` | `auto` | `kind`, `currency`, `minorUnits`, `label`, `ownerEntityId`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `amountMode?`, `vagueProse?`, `vagueBand?`, `holdsMinor?`, `signatoryThreshold?`, `presumedHolderEntityId?`, `bearerItemEntityId?`, `rollingDailyCapMinorUnits?`, `accessGrants?`, `accountId?`, `balanceMinor?`, `status?`, `tags?` |
+| `fx_exchange` | Exchange funds through both currency reserves. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `fxRate`, `currency?`, `memo?`, `tags?`, `postingId?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `postTransfer` | Move money between accounts at the agreed exchange rate. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `currency?`, `memo?`, `tags?`, `postingId?`, `fxRate?`, `actorEntityId?`, `signatoryEntityIds?`, `cardAuthorizationId?` |
+| `reconcile_account_group` | Match each counted balance with an entry against its currency reserve. | `gm_steward` | `auto` | `accounts`, `memo`, `actorEntityId?`, `signatoryEntityIds?` |
 | `recordIncomeOrExpense` | Balance an outside payment against the currency reserve. | `gm_steward` | `auto` | `amountMinor`, `accountId`, `direction`, `currency?`, `memo?`, `tags?`, `postingId?`, `actorEntityId?`, `signatoryEntityIds?` |
-| `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `shareBps?`, `status?`, `holdingId?` |
-| `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `shortfallPolicy?`, `flowId?` |
+| `run_payday_cycle` | Pay outstanding obligations once for a given period. | `gm_steward` | `auto` | `payerEntityId`, `periodKey`, `scheduleId?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `set_opening_baseline` | Open a group of accounts with balanced starting entries. | `gm_steward` | `auto` | `accounts` |
+| `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `whoseOf?`, `costBasisMinorUnits?`, `shareClass?`, `totalShares?`, `percentBps?`, `votingWeightBps?`, `shareBps?`, `status?`, `holdingId?` |
+| `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `cadence?`, `dueAtClockMs?`, `invoiceRef?`, `shares?`, `splits?`, `lateFeeMinorUnits?`, `daysLate?`, `shortfallPolicy?`, `flowId?`, `actorEntityId?`, `signatoryEntityIds?` |
 
 ### Cards & Credit (`economy-modern-banking`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `authorizeCardPayment` | Check the user, payment limit and physical card when presented. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `destAccountId`, `amountMinor`, `channel`, `currency?`, `memo?`, `fxRate?` |
-| `drawCreditLine` | Transfer borrowed money into the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?` |
-| `issuePaymentCard` | Link a new payment card to an active account. | `gm_steward` | `auto` | `accountId`, `holderEntityId`, `network`, `last4`, `label`, `itemEntityId?`, `spendingLimitMinor?`, `cardId?` |
+| `authorizeCardPayment` | Check the user, payment limit and physical card when presented. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `destAccountId`, `amountMinor`, `channel`, `currency?`, `atmWithdrawal?`, `memo?`, `fxRate?` |
+| `drawCreditLine` | Transfer borrowed money into the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `issuePaymentCard` | Link a new payment card to an active account. | `gm_steward` | `auto` | `accountId`, `holderEntityId`, `network`, `last4`, `label`, `itemEntityId?`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?`, `cardId?` |
 | `openCreditLine` | Link a borrowing limit and a debt account to the borrower. | `gm_steward` | `auto` | `borrowerEntityId`, `currency`, `limitMinor`, `aprBps`, `label`, `accountId`, `lenderEntityId?`, `lineId?` |
-| `repayCreditLine` | Reduce the outstanding debt from the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?` |
-| `replacePaymentCard` | Retire the old card and link its replacement. | `gm_steward` | `auto` | `cardId`, `last4`, `newCardId?`, `itemEntityId?`, `label?`, `network?`, `spendingLimitMinor?` |
+| `repayCreditLine` | Reduce the outstanding debt from the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `replacePaymentCard` | Retire the old card and link its replacement. | `gm_steward` | `auto` | `cardId`, `last4`, `newCardId?`, `itemEntityId?`, `label?`, `network?`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?` |
 | `setAuthorizedUser` | Grant or withdraw permission to use a card. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `status`, `monthlyCapMinor?` |
-| `setCardStatus` | Freeze, reactivate or cancel a card. | `gm_steward` | `auto` | `cardId`, `status` |
+| `setCardStatus` | Report a loss, freeze, reactivate or cancel a card. | `gm_steward` | `auto` | `cardId`, `status` |
+| `upsertBankingFacility` | Record account rates, payment dates, collateral and overdraft terms. | `gm_steward` | `auto` | `accountId`, `accountClass`, `overdraftPolicy`, `autopayMode`, `institution?`, `overdraftLimitMinorUnits?`, `overdraftLinkStoreId?`, `aprBps?`, `apyBps?`, `penaltyAprBps?`, `creditLimitMinorUnits?`, `statementDay?`, `dueDay?`, `minPaymentBps?`, `securedByEntityId?`, `pairedNoteStoreId?`, `creditScore?`, `facilityId?` |
+| `upsertPayrollProfile` | Link an employee and pay schedule to withholding, tips and employer contributions. | `gm_steward` | `auto` | `employerEntityId`, `employeeEntityId`, `payBasis`, `flowId?`, `withholdingBps?`, `employerMatchBps?`, `tipsPerHourMinorUnits?`, `profileId?` |
 
 ### Outfits & Everyday Carry (`outfits-edc`)
 
