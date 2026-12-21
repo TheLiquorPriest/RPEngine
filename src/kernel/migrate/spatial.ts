@@ -20,19 +20,20 @@ function xyz(...sources: Doc[]) {
 }
 export const unref = (id: string) => id.replace(/^(entity|place|quest):/,"");
 export async function relation(c: Scope, id: string, from: string, to: string, type: string, d: Doc) {
-  await c.tx`INSERT INTO pg_temp.rpe_entity_relation
-    (world_id,branch_id,reality_id,turn_seq,relation_id,from_entity_id,to_entity_id,type,attributes,visibility,valid_from_clock_ms)
-    VALUES(${c.world},${c.branch},${c.reality},${c.seq},${id},${unref(from)},${unref(to)},${type},
+  const rid = await receipt(c,"v4.relation",id,{relation:d},[unref(from),unref(to)]);
+  await c.tx`INSERT INTO pg_temp.rpe_relation_rev
+    (world_id,branch_id,reality_id,state_seq,receipt_id,relation_id,from_entity_id,to_entity_id,relation_type,attributes_jsonb,visibility,valid_from_clock_ms)
+    VALUES(${c.world},${c.branch},${c.reality},${c.seq},${rid},${id},${unref(from)},${unref(to)},${type},
       ${JSON.stringify(d.fields ?? d)}::text::jsonb,${d.visibility ?? (d.secret ? "secret":"public")},${c.clock})
-    ON CONFLICT (world_id,branch_id,reality_id,relation_id,turn_seq) DO UPDATE
-    SET attributes=excluded.attributes,visibility=excluded.visibility`;
+    ON CONFLICT (world_id,branch_id,reality_id,relation_id,state_seq) DO UPDATE
+    SET attributes_jsonb=excluded.attributes_jsonb,visibility=excluded.visibility`;
 }
 
 export async function entity(c: Scope, id: string, d: Doc, where: Doc = {}, base: Doc = {}) {
   const f = d.fields ?? {}, orig = base.fields ?? {};
-  const kind = ["person","place","item","container","vehicle","organization","parcel"].includes(d.kind)
-    ? d.kind : /^(business|org|llc|llp|trust|subsidiary)$/i.test(d.kind) ? "organization"
-      : d.kind === "property" ? "parcel" : "abstract_concept";
+  const kind = ["person","place","item","container","vehicle","collective","parcel","phenomenon"].includes(d.kind)
+    ? d.kind : /^(business|org|organization|llc|llp|trust|subsidiary)$/i.test(d.kind) ? "collective"
+      : d.kind === "property" ? "parcel" : "phenomenon";
   const relations: Doc[] = d.relations ?? [];
   const rel = relations.find(r => ["in","on","part_of"].includes(r.type));
   const pose = d.pose ?? f.pose ?? d.physicalParent?.pose ?? {};
@@ -47,7 +48,8 @@ export async function entity(c: Scope, id: string, d: Doc, where: Doc = {}, base
   if (parent && !kernelValidators.physicalParentEdge.check(parent)) throw new Error("Invalid v4 physical parent");
   const level = f.level ?? base.level ?? d.level, parentPlace = d.parent ?? f.parent ?? d.place;
   const state = {
-    entityId:id, kind, canonicalName:d.name || id, aliases:[],
+    entityId:id, kind, ...(kind==="collective" && {collectiveMeta:{collectiveKind:f.orgType ?? d.orgType ?? "institution"}}),
+    canonicalName:d.name || id, aliases:[],
     pronouns:d.pronouns?.subj ? d.pronouns : {subj:"they",obj:"them",poss:"their",refl:"themself"},
     standing:["canon","provisional"].includes(d.standing) ? d.standing : "established",
     aliveOrIntact:!(d.dead || d.destroyed), createdAtTurnSeq: c.seq, attributes:{...f,legacyV4:d},
@@ -73,7 +75,7 @@ async function portal(c: Scope, id: string, from: string, to: string, link: Doc)
   const permeability = {
     traversal:typeof traversal==="string" ? {state:traversal} : traversal,
     visual:typeof visual==="string" ? {state:visual} : visual,
-    acoustic:{attenuationDb:0,muffleThresholdDb:12,inaudibleThresholdDb:40,...p.acoustic},
+    acoustic:{attenuationDb:p.acoustic?.attenuationDb ?? ((traversal.state ?? traversal)==="open" ? 0 : 18)},
   };
   if (!kernelValidators.portalPermeability.check(permeability)) throw new Error("Invalid portal permeability");
   const target = link.toRealityId ?? c.reality;

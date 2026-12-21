@@ -113,7 +113,7 @@ export class StatCompiler {
     if (numbers.length || texts.length) put("sheets","customSheet",{templateTitle:title,
       numericFields:Object.fromEntries(numbers),textFields:Object.fromEntries(texts),clocks:[],tags:[],traitBlocks:[],
       conditions:[],derived:{},formulas:[]});
-    const entityKind=row.kind ?? (lower.orgtype ? "organization":lower.durabilitymax!=null ? "item":"person");
+    const entityKind=row.kind==="organization" ? "collective" : row.kind ?? (lower.orgtype ? "collective":lower.durabilitymax!=null ? "item":"person");
     const blueprintDraft=propose(entries,components);
     return {name:title,entityId,entityKind,traits,components,blueprintDraft};
   }

@@ -1,14 +1,15 @@
 // CORE §2.1 and API ch. 2. Branch headers, checkpoints and divergence over immutable cuts.
 import { blueprintRows } from "./projections";
-import { RPE_V5_CORE_TABLES } from "../ddl";
+import { branchTables, pruneSearchVectors } from "../ddl/registry";
+import { lockBranch } from "./write";
 import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, type KernelSupervisor } from "../../supervisor";
-import { kernelValidators, type SovereigntyProfile, type WorldSurfaceVoice } from "../types";
-import { activeAt, atomic, branch, branchHeader, effective, lineage, json, pageSize, scopeAt, slicesAt,
+import { kernelValidators, type PostureMode, type SovereigntyProfile, type WorldSurfaceVoice } from "../types";
+import { readCut, atomic, branch, branchHeader, effective, lineage, json, pageSize, scopeAt, slicesAt,
   type Database, type BranchKey, type BranchHeader } from "./read";
 
-export { branch, resolveEntitiesAsOf, type BranchHeader, type BranchKey, type Scope, type Database,
+export { branch, betweenBeatReceipts, entityPage, readCut, type Cut, resolveEntitiesAsOf, type BranchHeader, type BranchKey, type Scope, type Database,
   type EntityQuery, type EntityState, type EntityHead, type PlaceLevel } from "./read";
 export { commitKernelMutation, HeadSeqConflictError, undoKernelReceipt, type KernelMutation,
   type WriteRequest, type MutationResult } from "./write";
@@ -27,7 +28,7 @@ const label = (id: string) => "b" + Buffer.from(id).toString("hex");
 
 export function createWorld(sql: Database, q: {
   worldId: string; title: string; branchId?: string; surfaceVoice?: WorldSurfaceVoice;
-  defaultSovereignty?: SovereigntyProfile; rphSessionId: string; initialClockMs?: number;
+  defaultPostureMode?: PostureMode; defaultSovereignty?: SovereigntyProfile; rphSessionId: string; initialClockMs?: number;
 }) {
   return atomic(sql, async tx => {
     const id = q.branchId ?? crypto.randomUUID(), now = Date.now();
@@ -35,11 +36,12 @@ export function createWorld(sql: Database, q: {
     if (!kernelValidators.sovereigntyProfile.check(profile)) throw new RangeError("Invalid sovereignty");
     if (!q.rphSessionId) throw new Error("Missing harness session");
     await reserve(tx, id);
-    await tx`INSERT INTO rpe_v5.rpe_world(world_id,title,surface_voice,forged_sovereignty,default_sovereignty,created_at,updated_at)
-      VALUES(${q.worldId},${q.title},${q.surfaceVoice ?? "parchment"},${json(tx, profile)},${json(tx, profile)},${now},${now})`;
+    await tx`INSERT INTO rpe_v5.rpe_world(world_id,title,surface_voice,default_posture_mode,forged_sovereignty,default_sovereignty,created_at,updated_at)
+      VALUES(${q.worldId},${q.title},${q.surfaceVoice ?? "parchment"},${q.defaultPostureMode ?? "solo_play"},${json(tx, profile)},${json(tx, profile)},${now},${now})`;
     const [main] = await tx`INSERT INTO rpe_v5.rpe_branch
-      (world_id,branch_id,lineage_path,disposition,label,sovereignty_profile,rph_session_id,created_at,updated_at)
-      VALUES(${q.worldId},${id},${label(id)}::ltree,'live','main',${json(tx, profile)},${q.rphSessionId},${now},${now}) RETURNING *`;
+      (world_id,branch_id,lineage_path,disposition,label,story_source_mode,sovereignty_profile,rph_session_id,created_at,updated_at)
+      VALUES(${q.worldId},${id},${label(id)}::ltree,'live','main',${q.defaultPostureMode === "book_showrun" ? "replies" : "everyone"},
+        ${json(tx, profile)},${q.rphSessionId},${now},${now}) RETURNING *`;
     await tx`INSERT INTO rpe_v5.rpe_reality
       (world_id,branch_id,reality_id,label,source_kind,source_world_id,clock_epoch_ms,active_scene)
       VALUES(${q.worldId},${id},'r1',${q.title},'world_revision',${q.worldId},${q.initialClockMs ?? 0},true)`;
@@ -48,14 +50,17 @@ export function createWorld(sql: Database, q: {
 }
 
 export async function createOpening(sql: Database, q: {
-  worldId: string; openingId: string; label: string; modePreset: "play" | "table" | "showrun" | "workshop";
+  worldId: string; openingId: string; label: string; modePreset: PostureMode | "play" | "table" | "showrun" | "workshop";
+  initialPovEntityIds?: readonly string[]; initialCastPlacements?: readonly unknown[];
   proseTemplate: string; initialPlaceId?: string; initialClockMs?: number; sortOrder?: number;
 }) {
+  const modes: Record<string, PostureMode> = { play: "solo_play", table: "vtt_table", showrun: "book_showrun", workshop: "world_forge" };
+  const modePreset = modes[q.modePreset] ?? q.modePreset;
   await sql`INSERT INTO rpe_v5.rpe_world_opening
-    (world_id,opening_id,label,mode_preset,prose_template,initial_place_id,initial_clock_ms,sort_order)
-    VALUES(${q.worldId},${q.openingId},${q.label},${q.modePreset},${q.proseTemplate},${q.initialPlaceId ?? null},
-      ${q.initialClockMs ?? 0},${q.sortOrder ?? 0})`;
-  return q;
+    (world_id,opening_id,label,mode_preset,prose_template,initial_place_id,initial_clock_ms,sort_order,initial_pov_entity_ids,initial_cast_placements)
+    VALUES(${q.worldId},${q.openingId},${q.label},${modePreset},${q.proseTemplate},${q.initialPlaceId ?? null},
+      ${q.initialClockMs ?? 0},${q.sortOrder ?? 0},${[...q.initialPovEntityIds ?? []]},${json(sql,q.initialCastPlacements ?? [])})`;
+  return { ...q, modePreset };
 }
 
 export interface SnapshotOptions {
@@ -86,28 +91,28 @@ export function snapshotWorker(sql: Database, { supervisor, connectionUrl }: Sna
 }
 
 interface Fork extends SnapshotOptions {
-  worldId: string; parentBranchId: string; branchId?: string; forkTurnSeq?: number;
+  worldId: string; parentBranchId: string; branchId?: string; forkStateSeq?: number; forkTurnSeq?: number;
   label: string; rphSessionId: string; openingId?: string;
 }
 export async function createBranch(sql: Database, q: Fork, disposition: "live" | "rehearsal" = "live") {
   const dispatch = snapshotWorker(sql, q);
   const child = await atomic(sql, async tx => {
     const id = q.branchId ?? crypto.randomUUID(), now = Date.now();
-    const parent = await branch(tx, { worldId: q.worldId, branchId: q.parentBranchId });
+    const key = { worldId: q.worldId, branchId: q.parentBranchId };
+    await lockBranch(tx, key);
+    const parent = await readCut(tx, { ...key, asOfStateSeq: q.forkStateSeq, asOfTurnSeq: q.forkTurnSeq });
     if (parent.disposition !== "live") throw new Error("Cannot fork an inactive timeline");
-    const seq = scopeAt(parent, { ...parent, asOfTurnSeq: q.forkTurnSeq }).seq;
+    const { seq, asOfTurnSeq: turn, realityId: active } = parent;
     if (q.rphSessionId === parent.rphSessionId) throw new Error("A fork requires its own harness session");
     if (!q.rphSessionId) throw new Error("Missing harness session");
     await reserve(tx, id);
     const { ancestry, base } = await slicesAt(tx, parent, seq);
-    const active = seq === parent.headSeq ? parent.activeRealityId :
-      await activeAt(tx, scopeAt(parent, { ...parent, asOfTurnSeq: seq }));
-    const [row] = await tx`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,parent_branch_id,fork_turn_seq,
-      lineage_path,ancestry,base_snapshot_id,disposition,label,head_seq,active_reality_id,sovereignty_profile,
+    const [row] = await tx`INSERT INTO rpe_v5.rpe_branch(world_id,branch_id,parent_branch_id,fork_state_seq,fork_turn_seq,
+      lineage_path,ancestry,base_snapshot_id,disposition,label,head_seq,head_turn_seq,scene_focalizer_actor_id,vtt_turn_mode,active_reality_id,sovereignty_profile,
       story_source_mode,context_horizon_turn_seq,rph_session_id,created_at,updated_at)
-      SELECT world_id,${id},branch_id,${seq},lineage_path || ${label(id)}::ltree,${json(tx, ancestry)},${base},
-        ${disposition},${q.label},${seq},${active},sovereignty_profile,story_source_mode,
-        LEAST(context_horizon_turn_seq,${seq}),${q.rphSessionId},${now},${now}
+      SELECT world_id,${id},branch_id,${seq},${turn},lineage_path || ${label(id)}::ltree,${json(tx, ancestry)},${base},
+        ${disposition},${q.label},${seq},${turn},scene_focalizer_actor_id,vtt_turn_mode,${active},sovereignty_profile,story_source_mode,
+        LEAST(context_horizon_turn_seq,${turn}),${q.rphSessionId},${now},${now}
       FROM rpe_v5.rpe_branch WHERE world_id=${q.worldId} AND branch_id=${parent.branchId} AND disposition='live'
       RETURNING *`;
     if (!row) throw new Error("Parent changed");
@@ -128,7 +133,7 @@ export async function createBranch(sql: Database, q: Fork, disposition: "live" |
   });
   if (!dispatch || child.ancestry.length <= 8) return child;
   const snapshot = await dispatch(child, child.headSeq);
-  if (snapshot.atTurnSeq !== child.headSeq) return { ...child, ...await branch(sql, child) };
+  if (snapshot.atStateSeq !== child.headSeq) return { ...child, ...await branch(sql, child) };
   return { ...child, ancestry: [], baseSnapshotId: snapshot.snapshotId };
 }
 export function createRehearsalFork(sql: Database, q: Fork) {
@@ -150,22 +155,22 @@ async function checkpoint(tx: TransactionSql, header: BranchHeader) {
       UNION ALL SELECT e.reality_id,e.entity_id,p.place_id FROM places p JOIN e
         ON e.reality_id=p.reality_id AND e.parent_entity_id=p.entity_id WHERE NOT e.deleted
     ), keys AS (
-      SELECT jsonb_agg(jsonb_build_array(source_branch,e.reality_id,e.entity_id,turn_seq,receipt_id,
+      SELECT jsonb_agg(jsonb_build_array(source_branch,e.reality_id,e.entity_id,state_seq,receipt_id,
         p.place_id,kind,standing,canonical_name,human_handle,parent_entity_id)) AS entries
       FROM e JOIN places p USING(reality_id,entity_id)
     ), slices AS (
-      SELECT jsonb_agg(jsonb_build_object('branchId',branch_id,'fromSeq',start_seq,'maxSeq',max_seq) ORDER BY ord) AS entries
+      SELECT jsonb_agg(jsonb_build_object('branchId',branch_id,'fromStateSeq',start_seq,'maxStateSeq',max_seq) ORDER BY ord) AS entries
       FROM (SELECT branch_id, max(max_seq) AS max_seq, min(ord) AS ord,
         coalesce(lag(max(max_seq)) OVER (ORDER BY min(ord)),0) AS start_seq
         FROM (${lineage(tx, c)}) l GROUP BY branch_id) u
     ), payload AS (
       SELECT jsonb_build_object('keys',coalesce(keys.entries,'[]'::jsonb),'slices',slices.entries) AS doc FROM keys,slices
-    ) INSERT INTO rpe_v5.rpe_branch_snapshot(snapshot_id,world_id,branch_id,at_turn_seq,payload_jsonb,byte_size,created_at)
-    SELECT ${id},${c.worldId},${c.branchId},${c.seq},doc,octet_length(doc::text),${Date.now()} FROM payload
+    ) INSERT INTO rpe_v5.rpe_branch_snapshot(snapshot_id,world_id,branch_id,at_state_seq,at_turn_seq,payload_jsonb,byte_size,created_at)
+    SELECT ${id},${c.worldId},${c.branchId},${c.seq},${c.headTurnSeq},doc,octet_length(doc::text),${Date.now()} FROM payload
     RETURNING byte_size`;
   await tx`UPDATE rpe_v5.rpe_branch SET ancestry='[]',base_snapshot_id=${id}
     WHERE world_id=${c.worldId} AND branch_id=${c.branchId}`;
-  return { snapshotId: id, byteSize: Number(result.byte_size), atTurnSeq: c.seq };
+  return { snapshotId: id, byteSize: Number(result.byte_size), atStateSeq: c.seq, atTurnSeq: c.headTurnSeq };
 }
 export function materializeBranchSnapshot(sql: Database, q: BranchKey, signal?: AbortSignal) {
   return atomic(sql, async tx => {
@@ -178,8 +183,8 @@ export function materializeBranchSnapshot(sql: Database, q: BranchKey, signal?: 
     if (h.baseSnapshotId) {
       const [existing] = await tx`SELECT byte_size FROM rpe_v5.rpe_branch_snapshot
         WHERE snapshot_id=${h.baseSnapshotId} AND world_id=${h.worldId}
-          AND branch_id=${h.branchId} AND at_turn_seq=${h.headSeq} LIMIT 1`;
-      if (existing) return { snapshotId: h.baseSnapshotId, byteSize: Number(existing.byte_size), atTurnSeq: h.headSeq };
+          AND branch_id=${h.branchId} AND at_state_seq=${h.headSeq} LIMIT 1`;
+      if (existing) return { snapshotId: h.baseSnapshotId, byteSize: Number(existing.byte_size), atStateSeq: h.headSeq, atTurnSeq: h.headTurnSeq };
     }
     const result = await checkpoint(tx, h);
     signal?.throwIfAborted();
@@ -209,16 +214,18 @@ export async function compareBranches(sql: Database, q: { worldId: string; left:
   const side = (c: typeof cuts[number]) => sql`WITH l AS (${lineage(sql, c)})
     SELECT 'entity' AS domain,jsonb_build_array(reality_id,entity_id) AS key,state_json AS state
       FROM (${effective(sql, c, true)}) e WHERE NOT deleted
-    UNION ALL SELECT 'mind',jsonb_build_array(actor_id,memory_id),to_jsonb(subjective_text)
-      FROM rpe_v5.rpe_cast_tier2_memory m JOIN l USING(branch_id) WHERE m.turn_seq<=l.max_seq
-    UNION ALL (SELECT DISTINCT ON (actor_id,slot_id) 'mind',jsonb_build_array('slot',actor_id,slot_id),
-      jsonb_build_array(kind,slot_index,text_vernacular) FROM rpe_v5.rpe_cast_tier1_slot s JOIN l USING(branch_id)
-      WHERE s.updated_at_turn_seq<=l.max_seq ORDER BY actor_id,slot_id,l.ord DESC)
-    UNION ALL (SELECT DISTINCT ON (actor_id) 'mind',jsonb_build_array('self',actor_id),payload_jsonb
-      FROM rpe_v5.rpe_cast_tier3_self s JOIN l USING(branch_id) WHERE s.updated_at_turn_seq<=l.max_seq
-      ORDER BY actor_id,l.ord DESC)
+    UNION ALL SELECT 'mind',jsonb_build_array(actor_id,episode_id),to_jsonb(summary_md)
+      FROM rpe_v5.rpe_cast_episode m JOIN l USING(branch_id) WHERE m.state_seq<=l.max_seq
+        AND (m.struck_at_state_seq IS NULL OR m.struck_at_state_seq>l.max_seq)
+    UNION ALL (SELECT DISTINCT ON (actor_id) 'mind',jsonb_build_array('seat',actor_id),
+      to_jsonb(s)-'branch_id'-'state_seq' FROM rpe_v5.rpe_cast_seat_config s JOIN l USING(branch_id)
+      WHERE s.state_seq<=l.max_seq ORDER BY actor_id,l.ord DESC,state_seq DESC)
+    UNION ALL (SELECT DISTINCT ON (reality_id,actor_id,subject_kind,subject_id,claim_facet) 'mind',
+      jsonb_build_array(reality_id,actor_id,subject_kind,subject_id,claim_facet),jsonb_build_array(stance,claim_md,deleted)
+      FROM rpe_v5.rpe_cast_belief s JOIN l USING(branch_id) WHERE s.state_seq<=l.max_seq
+      ORDER BY reality_id,actor_id,subject_kind,subject_id,claim_facet,l.ord DESC,state_seq DESC)
     UNION ALL SELECT 'turn',jsonb_build_array(turn_seq),to_jsonb(active_take_id)
-      FROM rpe_v5.rpe_chronicle_turn t JOIN l USING(branch_id) WHERE t.turn_seq<=l.max_seq
+      FROM rpe_v5.rpe_chronicle_turn t JOIN l USING(branch_id) WHERE coalesce(t.committed_state_seq,t.turn_seq)<=l.max_seq
     UNION ALL (SELECT DISTINCT ON (reality_id,blueprint_id,component_id,entity_id) 'blueprint',
       jsonb_build_array(reality_id,blueprint_id,component_id,entity_id),data_jsonb
       FROM (${blueprintRows(sql,c,"component",{allRealities:true})}) b)`;
@@ -230,14 +237,15 @@ export async function compareBranches(sql: Database, q: { worldId: string; left:
 
 // CORE §10. Ingestion and epoch rows cascade from the world, branch or job.
 // World uploads and preferences must survive deletion of a single branch.
-const tables = RPE_V5_CORE_TABLES.filter(t => !t.startsWith("rpe_ingestion_") &&
-  !["rpe_world","rpe_world_opening","rpe_branch","rpe_media_asset","rpe_migration_report","rpe_epoch_run"].includes(t));
 export async function clearBranch(tx: TransactionSql, w: string, b?: string) {
-  for (const table of tables) {
-    const name = tx.identifier("rpe_v5",table);
-    if (b) await tx`delete from ${name} where branch_id=${b}`;
-    else if (["rpe_blueprint_tick_ledger","rpe_cast_sensory_inbox","rpe_cast_tier3_self","rpe_cast_private_desk"].includes(table))
-      await tx`delete from ${name} where branch_id in (select branch_id from rpe_v5.rpe_branch where world_id=${w})`;
-    else await tx`delete from ${name} where world_id=${w}`;
+  const { tables, vectors } = await branchTables(tx);
+  if (b) await pruneSearchVectors(tx, vectors, w, b);
+  else for (const v of vectors) await tx`DELETE FROM ${tx.identifier("rpe_v5",v)} v
+    USING rpe_v5.rpe_search_chunk c WHERE c.world_id=${w} AND c.chunk_id=v.chunk_id`;
+  for (const t of tables) {
+    const name = tx.identifier("rpe_v5",t.tableName);
+    await tx`DELETE FROM ${name} WHERE ${t.hasWorldId ? tx`world_id=${w}` :
+      tx`branch_id IN (SELECT branch_id FROM rpe_v5.rpe_branch WHERE world_id=${w})`}
+      ${b ? tx`AND branch_id=${b}` : tx``}`;
   }
 }

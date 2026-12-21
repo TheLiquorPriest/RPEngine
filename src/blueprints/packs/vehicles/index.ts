@@ -129,7 +129,7 @@ function serviceVehicle() {
         new Set(spec.seats.map(s => s.seatId)).size !== spec.seats.length ||
         !spec.seats.some(s => s.role === "driver") || spec.fuelCurrent > spec.fuelCapacity)
       throw Error("Check seats, fuel and vehicle status");
-    if (!["person","organization"].includes(bp.entity(buyerEntityId)?.kind)) throw Error("Select a buyer");
+    if (!["person","collective"].includes(bp.entity(buyerEntityId)?.kind)) throw Error("Select a buyer");
     spec.keyHolderEntityIds = old ? [buyerEntityId] : [...new Set([...spec.keyHolderEntityIds,buyerEntityId])];
     spec.status = spec.maintenanceIntegrity > 0 ? "parked" : "disabled";
     summary = "Purchase recorded for " + bp.entity(buyerEntityId).canonicalName;

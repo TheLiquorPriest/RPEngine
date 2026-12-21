@@ -1,13 +1,14 @@
 // CORE §10.2 and API ch. 2. Atomically settle a take without leaking its private history.
 import type { TransactionSql } from "postgres";
-import { kernelValidators, type CanonActivationRule } from "../types";
+import { kernelValidators, type NativeCanonActivation, type CanonActivationRule } from "../types";
+import { branchTables, pruneSearchVectors } from "../ddl/registry";
 import { atomic, branch, json, realityAt, type Database, type BranchHeader } from "./read";
 import { advance, HeadSeqConflictError, lockBranch, type WriteRequest } from "./write";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 
 type Exit = WriteRequest & { expectedParentHeadSeq: number };
 type Discoveries = Exit & {
-  layer1Truths: { slug: string; title: string; markdownTemplate: string; entityId?: string; activationRule: CanonActivationRule }[];
+  layer1Truths: { slug: string; title: string; markdownTemplate: string; entityId?: string; nativeActivation?: NativeCanonActivation; activationRule?: CanonActivationRule }[];
   layer4Horizons: { horizonId: string; title: string; kind: "arc" | "thread" | "horizon" | "quest";
     payload: Record<string, unknown>; dueClockMs?: number }[];
 };
@@ -20,38 +21,25 @@ async function rehearsal(tx: TransactionSql, q: WriteRequest) {
   return { ...h, parentBranchId: h.parentBranchId };
 }
 
-// Tables without world_id use the globally reserved branch id. Session grants
-// are never transferred to the parent. Search vector rows cascade from chunks.
-const append = ["rpe_chronicle_turn", "rpe_chronicle_take", "rpe_chronicle_beat", "rpe_kernel_receipt",
-  "rpe_entity_rev", "rpe_entity_relation", "rpe_portal", "rpe_place_floor_plan", "rpe_story_horizon",
-  "rpe_cast_tier2_memory", "rpe_cast_sensory_inbox", "rpe_media_binding", "rpe_growth_proposal",
-  "rpe_cast_objection", "rpe_engine_friction", "rpe_search_chunk", "rpe_canon_proposal", "rpe_wiki_activation_state",
-  "rpe_protected_unknown", "rpe_blueprint_tick_ledger"];
-const projections: Record<string, string[]> = {
-  rpe_blueprint_mount: ["blueprint_id"],
-  rpe_kernel_head_ptr: ["reality_id", "entity_id"], rpe_reality: ["reality_id"],
-  rpe_cast_tier1_slot: ["actor_id", "slot_id"], rpe_cast_tier3_self: ["actor_id"],
-  rpe_cast_private_desk: ["actor_id", "doc_path"], rpe_blueprint_component: ["reality_id","blueprint_id","component_id","entity_id"],
-  rpe_wiki_article: ["slug"], rpe_wiki_backlink: ["from_slug","to_slug","section_anchor"],
-  rpe_wiki_collection: ["collection_id"], rpe_wiki_template: ["template_id"], rpe_branch_module: ["module_id"],
-  rpe_secret_twin_hash: ["norm_sha256","source_ref"], rpe_blueprint_archetype: ["blueprint_id","archetype_id"],
-};
+// The lifecycle registry is the sole authority on branch ownership. Overwrite
+// by primary key before reparenting every pointer, including tombstones.
 async function settle(tx: TransactionSql, h: BranchHeader, parentId?: string) {
-  const tables = [...append, ...Object.keys(projections)];
-  for (const table of tables) {
-    const name = tx("rpe_v5." + table);
-    if (!parentId) {
-      await tx`DELETE FROM ${name} WHERE branch_id=${h.branchId}`;
+  const { tables, vectors } = await branchTables(tx);
+  if (!parentId) await pruneSearchVectors(tx, vectors, h.worldId, h.branchId);
+  for (const t of tables) {
+    const name = tx.identifier("rpe_v5",t.tableName);
+    const own = tx`branch_id=${h.branchId} ${t.hasWorldId ? tx`AND world_id=${h.worldId}` : tx``}`;
+    if (!parentId || t.scope === "branch_ephemeral") {
+      await tx`DELETE FROM ${name} WHERE ${own}`;
       continue;
     }
-    if (projections[table]) {
-      const equal = projections[table].map(key => tx`p.${tx(key)}=c.${tx(key)}`).reduce((a, b) => tx`${a} AND ${b}`);
-      await tx`DELETE FROM ${name} p USING ${name} c WHERE p.branch_id=${parentId} AND c.branch_id=${h.branchId} AND ${equal}`;
+    if (t.scope === "branch_head_ptr") {
+      const equal = t.pkCols.filter(k=>k !== "branch_id")
+        .map(k=>tx`p.${tx(k)}=c.${tx(k)}`).reduce((a,b)=>tx`${a} AND ${b}`);
+      await tx`DELETE FROM ${name} p USING ${name} c WHERE p.branch_id=${parentId}
+        AND c.branch_id=${h.branchId} AND ${equal}`;
     }
-    await tx`UPDATE ${name} SET branch_id=${parentId} WHERE branch_id=${h.branchId}`;
-  }
-  for (const table of ["rpe_branch_snapshot", "rpe_seat_grant", "rpe_pending_external_request"]) {
-    await tx`DELETE FROM ${tx("rpe_v5." + table)} WHERE branch_id=${h.branchId}`;
+    await tx`UPDATE ${name} SET branch_id=${parentId} WHERE ${own}`;
   }
   await tx`UPDATE rpe_v5.rpe_branch SET disposition=${parentId ? "promoted" : "discarded"},
     base_snapshot_id=NULL,ancestry='[]',updated_at=${Date.now()} WHERE world_id=${h.worldId} AND branch_id=${h.branchId}`;
@@ -66,13 +54,19 @@ export function promoteRehearsalToCanon(sql: Database, q: Exit) {
     const h = await rehearsal(tx, q);
     const parent = { worldId: h.worldId, branchId: h.parentBranchId };
     await lockBranch(tx, parent);
-    const [updated] = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=${h.headSeq},
+    const archivedParentRphSessionId = (await branch(tx,parent)).rphSessionId;
+    const [updated] = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=${h.headSeq},head_turn_seq=${h.headTurnSeq},
+      rph_session_id=${h.rphSessionId},sovereignty_profile=${json(tx,h.sovereigntyProfile)},
+      scene_focalizer_actor_id=${h.sceneFocalizerActorId},vtt_turn_mode=${h.vttTurnMode},
+      context_horizon_turn_seq=${h.contextHorizonTurnSeq},
       active_reality_id=${h.activeRealityId},updated_at=${Date.now()} WHERE world_id=${h.worldId}
       AND branch_id=${h.parentBranchId} AND disposition='live' AND head_seq=${q.expectedParentHeadSeq}
-      AND head_seq=${h.forkTurnSeq} RETURNING head_seq`;
+      AND head_seq=${h.forkStateSeq} RETURNING head_seq`;
     if (!updated) throw new HeadSeqConflictError(q.expectedParentHeadSeq);
     const result = await settle(tx, h, h.parentBranchId);
-    return { ...result, parentBranchId: h.parentBranchId, headSeq: Number(updated.head_seq) };
+    await tx`UPDATE rpe_v5.rpe_branch SET rph_session_id=${archivedParentRphSessionId}
+      WHERE world_id=${h.worldId} AND branch_id=${h.branchId}`;
+    return { ...result, archivedParentRphSessionId, headTurnSeq: h.headTurnSeq, parentBranchId: h.parentBranchId, headSeq: Number(updated.head_seq) };
   });
 }
 export function keepDiscoveriesAndDiscardTake(sql: Database, q: Discoveries) {
@@ -81,21 +75,29 @@ export function keepDiscoveriesAndDiscardTake(sql: Database, q: Discoveries) {
     if (!q.layer1Truths.length && !q.layer4Horizons.length) throw new Error("Select a discovery");
     const p = await advance(tx, { ...q, branchId: h.parentBranchId, expectedHeadSeq: q.expectedParentHeadSeq });
     if (!await realityAt(tx, p)) throw new Error("Parent reality not found");
-    if (q.layer1Truths.some(t => !kernelValidators.canonActivationRule.check(t.activationRule))) {
-      throw new Error("Invalid activation rule");
-    }
+    const truths = q.layer1Truths.map(t => {
+      const a = t.activationRule;
+      const nativeActivation: NativeCanonActivation | undefined = t.nativeActivation ?? (a && {
+        presencePolicy:a.mode==="always_on" ? "always_active" : a.mode==="manual" ? "reference_only" : "when_connected_to_scene",
+        boundEntityIds:a.boundEntityIds ?? [], vectorSemanticEnabled:a.vectorSemanticEnabled, audienceLayers:a.audienceLayers,
+        ...(a.primaryKeys?.length && {customKeywordRule:{ terms:a.primaryKeys, matchMode:"any" as const,
+          wholeWord:a.wholeWord, caseSensitive:a.caseSensitive }}),
+      });
+      if (!kernelValidators.nativeCanonActivation.check(nativeActivation)) throw new Error("Invalid activation rule");
+      return { ...t,nativeActivation };
+    });
     await tx`SELECT pg_advisory_xact_lock_shared(2,hashtext(${p.worldId}))`;
     const hit = await checkProtectedUnknowns(tx, { ...p, claimSummary: JSON.stringify(q.layer1Truths) });
     if (hit.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(hit.lockId);
     if (q.layer1Truths.length) {
       await tx`INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,title,entity_id,markdown_template,
-        activation_rule,turn_seq,updated_at) SELECT ${p.worldId},${p.branchId},t->>'slug',t->>'title',t->>'entityId',
-        t->>'markdownTemplate',t->'activationRule',${p.headSeq},${Date.now()}
-        FROM jsonb_array_elements(${json(tx, q.layer1Truths)}) t`;
+        native_activation,state_seq,updated_at) SELECT ${p.worldId},${p.branchId},t->>'slug',t->>'title',t->>'entityId',
+        t->>'markdownTemplate',t->'nativeActivation',${p.headSeq},${Date.now()}
+        FROM jsonb_array_elements(${json(tx, truths)}) t`;
       await tx`UPDATE rpe_v5.rpe_world SET canon_rev=canon_rev+1,updated_at=${Date.now()} WHERE world_id=${p.worldId}`;
     }
-    await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,turn_seq,kind,title,
-      payload_jsonb,due_clock_ms) SELECT ${p.worldId},${p.branchId},${p.realityId},t->>'horizonId',${p.headSeq},
+    await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,state_seq,literary_turn_seq,kind,title,
+      payload_jsonb,due_clock_ms) SELECT ${p.worldId},${p.branchId},${p.realityId},t->>'horizonId',${p.headSeq},${p.literaryTurnSeq},
         t->>'kind',t->>'title',t->'payload',(t->>'dueClockMs')::float8 FROM jsonb_array_elements(${json(tx, q.layer4Horizons)}) t`;
     return { ...await settle(tx, h), parentBranchId: p.branchId, headSeq: p.headSeq };
   });

@@ -14,7 +14,7 @@ type Envelope = { zones: Zone[]; partial: boolean };
 const blank: Plan = { scaleMeters: 1, rooms: [], walls: [], fixtures: [], anchorZones: [] };
 const permeability: PortalPermeability = {
   traversal: { state: "open" }, visual: { state: "clear" },
-  acoustic: { attenuationDb: 0, muffleThresholdDb: 38, inaudibleThresholdDb: 24 },
+  acoustic: { attenuationDb: 0 },
 };
 
 function opening({ traversal }: PortalPermeability) {

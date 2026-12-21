@@ -10,8 +10,8 @@ function authorize(input,root,source,card,amount) {
   const owner = source.ownerEntityId ?? root;
   const ownerEntity = bp.entity(owner);
   if (!ownerEntity) throw Error("Include the account owner");
-  const org = source.orgId ?? (ownerEntity.kind==="organization" || bp.component(owner,"orgCharter","orgs")
-    ? owner : bp.entity(root)?.kind==="organization" || source.kind==="trust_account" ? root : undefined);
+  const org = source.orgId ?? (ownerEntity.kind==="collective" || bp.component(owner,"orgCharter","orgs")
+    ? owner : bp.entity(root)?.kind==="collective" || source.kind==="trust_account" ? root : undefined);
   if (card && (card.accountId!==source.accountId || !card.authorizedEntityIds.includes(actor)))
     throw Error("Card unavailable to this user");
   if (org) {

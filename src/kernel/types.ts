@@ -16,8 +16,8 @@ export const realityIdSchema = str();
 export type RealityId = Static<typeof realityIdSchema>;
 export const crossRealityPortalKindSchema = oneOf(["dimensional", "temporal", "dream", "astral"]);
 export type CrossRealityPortalKind = Static<typeof crossRealityPortalKindSchema>;
-export const entityKindSchema = oneOf(["person", "place", "item", "container", "vehicle", "organization",
-  "parcel", "abstract_concept"]);
+export const entityKindSchema = oneOf(["person", "place", "item", "container", "vehicle", "collective",
+  "parcel", "phenomenon"]);
 export type EntityKind = Static<typeof entityKindSchema>;
 export const entityStandingSchema = oneOf(["provisional", "established", "canon"]);
 export type EntityStanding = Static<typeof entityStandingSchema>;
@@ -74,59 +74,139 @@ export const macroSurfaceSchema = oneOf(["markdown_prose", "plain_text", "viewsp
 export type MacroSurface = Static<typeof macroSurfaceSchema>;
 export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
   "head_seq_conflict", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
-  "seat_fault", "internal_fault"]);
+  "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup", "internal_fault"]);
 export type ApiErrorCode = Static<typeof apiErrorCodeSchema>;
 export const principalKindSchema = oneOf(["owner", "seat_player", "hud_companion"]);
 export type PrincipalKind = Static<typeof principalKindSchema>;
 
-export interface Tier3GrowthProposal {
-  readonly proposalId: string;
-  readonly actorId: string;
-  readonly proposedAtTurnSeq: number;
-  readonly field: "conviction" | "trauma" | "reflex" | "voice_shift" | "standing_shift";
-  readonly proposedText: string;
-  readonly supportingMemoryIds: readonly string[];
-  readonly status: "pending" | "accepted" | "struck";
-  readonly decidedAtTurnSeq?: number;
-  readonly decisionReason?: string;
+// CORE §§3.3, 5.1, 6.3, 8.2–8.3 and 9.2. Infer wire types from the same schema used for validation.
+type Immutable<T> = { readonly [K in keyof T]: Immutable<T[K]> };
+const name = str({ minLength: 1 });
+const ids = arr(name);
+const uuid = str({ pattern: "^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$" });
+export const postureModeSchema = oneOf(["solo_play", "vtt_table", "book_showrun", "world_forge"]);
+export type PostureMode = Static<typeof postureModeSchema>;
+export const vttTurnModeSchema = oneOf(["free_form", "turn_order", "simultaneous_collect"]);
+export type VttTurnMode = Static<typeof vttTurnModeSchema>;
+export const beatMembraneAclSchema = obj({ visibility: oneOf(["public", "restricted"]), knownSeatIds: ids });
+export type BeatMembraneAcl = Immutable<Static<typeof beatMembraneAclSchema>>;
+export const spatialGeometryModeSchema = oneOf(["metric_grid", "hex_grid", "node_route_map"]);
+export type SpatialGeometryMode = Static<typeof spatialGeometryModeSchema>;
+export const viewSpecWorkspaceArchetypeSchema = oneOf(["ledger", "constellation", "dossier", "spatial_overlay", "timeline", "board"]);
+export type ViewSpecWorkspaceArchetype = Static<typeof viewSpecWorkspaceArchetypeSchema>;
+export type CollectiveKind = "household" | "family" | "party" | "crew" | "company" | "holding" | "trust" | "guild" |
+  "faction" | "institution" | "court" | (string & {});
+export const collectiveKindSchema: Schema<CollectiveKind> = name;
+export const collectiveMetaSchema = obj({ collectiveKind: collectiveKindSchema, parentCollectiveId: opt(name) });
+export type CanonicalRelationType = "member_of" | "holds_office_in" | "legal_owner" | "presumed_owner" |
+  "held_in_trust_for" | "home_place" | "borrowed_from" | "parent_of" | "spouse_of" | "leased_to" |
+  "granted_use" | "wiki_ref" | (string & {});
+export const canonicalRelationTypeSchema: Schema<CanonicalRelationType> = name;
+export const authorityGrantKindSchema = oneOf(["disburse_up_to", "hire_or_dismiss", "enter_restricted_place",
+  "speak_for", "inspect_ledgers", "vote", "proxy", "command", "executor"]);
+export type AuthorityGrantKind = Static<typeof authorityGrantKindSchema>;
+export const authorityGrantSchema = obj({ kind: authorityGrantKindSchema, scopeEntityIds: opt(ids),
+  capMinorUnits: opt(seq), currency: opt(name), note: opt(str()) });
+export type AuthorityGrant = Immutable<Static<typeof authorityGrantSchema>>;
+export function normalizeAuthorityGrant(grant: AuthorityGrant | AuthorityGrantKind): AuthorityGrant;
+export function normalizeAuthorityGrant(grant: AuthorityGrant | string): Omit<AuthorityGrant,"kind"> & { readonly kind: string };
+export function normalizeAuthorityGrant(grant: AuthorityGrant | string) {
+  return typeof grant === "string" ? { kind: grant } : grant;
 }
-export const tier3GrowthProposalSchema: Schema<Tier3GrowthProposal> = obj({
+export function matchesAuthorityGrant(envelope: Pick<CompetenceEnvelope, "authorityGrants"> | undefined,
+  kind: string, scopeEntityId?: string): boolean {
+  return !!envelope?.authorityGrants.some(grant => {
+    const g = normalizeAuthorityGrant(grant);
+    return g.kind === kind && (g.scopeEntityIds == null ||
+      scopeEntityId !== undefined && g.scopeEntityIds.includes(scopeEntityId));
+  });
+}
+
+export const episodeModeSchema = oneOf(["witnessed", "overheard", "told_by", "rumor", "dreamed", "ingested"]);
+export type EpisodeMode = Static<typeof episodeModeSchema>;
+export const episodeRetentionSchema = oneOf(["ephemeral", "standard", "scar", "oath", "secret"]);
+export type EpisodeRetention = Static<typeof episodeRetentionSchema>;
+const mindScope = { worldId: name, branchId: name, actorId: name, stateSeq: seq };
+const datedMind = { ...mindScope, realityId: name, literaryTurnSeq: nullable(seq), retconFenceId: opt(name) };
+export const castEpisodeSchema = obj({
+  ...datedMind, episodeId: uuid, undated: bool(), worldClockMs: num(), mode: episodeModeSchema, rumorHops: seq,
+  sourceActorId: opt(name), sourceEpisodeId: opt(uuid), sourceReceiptIds: arr(uuid), summaryMd: str(), agendaLens: str(),
+  emotionalCharge: fraction, sensoryFidelity: oneOf(["vivid", "settled", "faded", "muffled", "visual_only"]),
+  retention: episodeRetentionSchema, entityRefs: ids, placeId: opt(name), struckAtStateSeq: opt(seq),
+});
+export type CastEpisode = Immutable<Static<typeof castEpisodeSchema>>;
+export const beliefSubjectKindSchema = oneOf(["person", "collective", "place", "item", "wiki"]);
+export type BeliefSubjectKind = Static<typeof beliefSubjectKindSchema>;
+export const beliefStanceSchema = oneOf(["certain", "suspects", "rationalizing", "doubts", "dismisses", "deceived"]);
+export type BeliefStance = Static<typeof beliefStanceSchema>;
+export const beliefEpistemicModeSchema = oneOf(["firsthand", "hearsay", "testimony", "authored_stance", "inferred", "dreamed", "rationalized"]);
+export type BeliefEpistemicMode = Static<typeof beliefEpistemicModeSchema>;
+export const castBeliefRevisionSchema = obj({
+  ...datedMind, beliefRevId: uuid, subjectKind: beliefSubjectKindSchema, subjectId: name, claimFacet: name,
+  stance: beliefStanceSchema, claimMd: str(), confidenceBps: int({ minimum: 0, maximum: 10000 }),
+  epistemicMode: beliefEpistemicModeSchema, supportingEpisodeIds: arr(uuid), derivedFromBeliefRevIds: arr(uuid),
+  warpedFromBeliefRevId: opt(uuid), contradictsRefs: ids, divergenceNote: opt(str()), deleted: bool(),
+});
+export type CastBeliefRevision = Immutable<Static<typeof castBeliefRevisionSchema>>;
+export const playerPersonaSchema = obj({ observableIdentity: str(), privateBackstory: str(),
+  outlets: arr(obj({ name, audience: oneOf(["public", "company", "self"]), content: str() })) });
+export type PlayerPersona = Immutable<Static<typeof playerPersonaSchema>>;
+
+export const wikiEpistemicTierSchema = oneOf(["objective_truth", "meta_secret", "shared_belief", "character_perspective"]);
+export type WikiEpistemicTier = Static<typeof wikiEpistemicTierSchema>;
+export const retconFenceSchema = obj({ fenceId: name, supersededClaim: name, canonicalTruth: name, effectiveTurnSeq: seq,
+  visibility: oneOf(["public_continuity", "behind_curtain"]), entityRefs: ids, revId: name, retracted: opt(bool()) });
+export type RetconFence = Immutable<Static<typeof retconFenceSchema>>;
+export const tier3SharedBeliefScopeSchema = obj({ scopeKind: oneOf(["everyone", "place", "collective", "origin_lens"]),
+  placeIds: opt(ids), collectiveIds: opt(ids), originLensIds: opt(ids) });
+export type Tier3SharedBeliefScope = Immutable<Static<typeof tier3SharedBeliefScopeSchema>>;
+export const nativePresencePolicySchema = oneOf(["always_active", "when_connected_to_scene", "reference_only"]);
+export type NativePresencePolicy = Static<typeof nativePresencePolicySchema>;
+export const nativeCanonActivationSchema = obj({ presencePolicy: nativePresencePolicySchema, boundEntityIds: ids,
+  customKeywordRule: opt(obj({ matchMode: oneOf(["any", "all", "re2"]), terms: arr(name, { minItems: 1 }),
+    caseSensitive: bool(), wholeWord: bool() })), vectorSemanticEnabled: bool(),
+  audienceLayers: arr(oneOf(["company", "narrator", "gm", "public_cast"])) });
+export type NativeCanonActivation = Immutable<Static<typeof nativeCanonActivationSchema>>;
+export const legacyTriggerFacetReadOnlySchema = obj({ readOnlyMigrationFacet: lit(true), retired: bool(),
+  fallbackOnlyWhenUnbound: bool(), primaryKeys: arr(str()), secondaryKeys: opt(arr(str())), selective: bool(),
+  selectiveLogic: secondaryKeyLogicSchema, useProbability: bool(), probability: fraction, stickyTurns: opt(seq),
+  cooldownTurns: opt(seq), delayTurns: opt(seq), excludeGreeting: bool(), useRegex: bool(), outletName: opt(str()),
+  inclusionGroup: opt(obj({ groupId: name, weight: nonnegative, priority: num(), groupOverride: bool() })) });
+export type LegacyTriggerFacetReadOnly = Immutable<Static<typeof legacyTriggerFacetReadOnlySchema>>;
+
+export const tier3GrowthProposalSchema = obj({
   proposalId: str(), actorId: str(), proposedAtTurnSeq: seq,
   field: oneOf(["conviction", "trauma", "reflex", "voice_shift", "standing_shift"]),
   proposedText: str(), supportingMemoryIds: arr(str()),
   status: oneOf(["pending", "accepted", "struck"]), decidedAtTurnSeq: opt(seq),
   decisionReason: opt(str()),
 });
+export type Tier3GrowthProposal = Immutable<Static<typeof tier3GrowthProposalSchema>>;
 
 export interface PortalPermeability {
   readonly traversal: {
     state: "open" | "closed" | "locked" | "barred" | "sealed";
     clearanceM?: number;
     keyEntityIds?: readonly string[];
+    requiredAuthorityGrant?: AuthorityGrantKind;
   };
   readonly visual: {
     state: "clear" | "tinted" | "obscured" | "opaque";
     ambientLux?: number;
     lineOfSightMaxM?: number;
   };
-  readonly acoustic: {
-    attenuationDb: number;
-    muffleThresholdDb: number;
-    inaudibleThresholdDb: number;
-  };
+  readonly acoustic: { attenuationDb: number };
 }
 export const portalPermeabilitySchema: Schema<PortalPermeability> = obj({
   traversal: obj({
     state: oneOf(["open", "closed", "locked", "barred", "sealed"]), clearanceM: opt(nonnegative),
-    keyEntityIds: opt(arr(str())),
+    keyEntityIds: opt(arr(str())), requiredAuthorityGrant: opt(authorityGrantKindSchema),
   }),
   visual: obj({
     state: oneOf(["clear", "tinted", "obscured", "opaque"]), ambientLux: opt(nonnegative),
     lineOfSightMaxM: opt(nonnegative),
   }),
-  acoustic: obj({
-    attenuationDb: num(), muffleThresholdDb: num(), inaudibleThresholdDb: num(),
-  }),
+  acoustic: obj({ attenuationDb: nonnegative }),
 });
 
 export interface ProtectedUnknownLock {
@@ -138,12 +218,13 @@ export interface ProtectedUnknownLock {
   readonly forbiddenResolutionClaims: readonly string[];
   readonly lockedBy: "owner" | "ingestion" | "author_ruling";
   readonly status: "locked" | "released";
+  readonly releasedAtStateSeq?: number;
   readonly releasedAtTurnSeq?: number;
 }
 export const protectedUnknownLockSchema: Schema<ProtectedUnknownLock> = obj({
   lockId: str(), worldId: str(), branchId: nullable(str()), subject: str(), scopeTags: arr(str()),
   forbiddenResolutionClaims: arr(str()), lockedBy: oneOf(["owner", "ingestion", "author_ruling"]),
-  status: oneOf(["locked", "released"]), releasedAtTurnSeq: opt(seq),
+  status: oneOf(["locked", "released"]), releasedAtStateSeq: opt(seq), releasedAtTurnSeq: opt(seq),
 });
 
 export interface RealityHeader {
@@ -189,14 +270,15 @@ export interface EraAlias {
   readonly kind: "birth_name" | "chosen_name" | "title" | "nickname" | "cover_identity" | "handle";
   readonly validFromClockMs?: number;
   readonly validUntilClockMs?: number;
-  readonly knownByScope: "public" | "faction" | "named_seats" | "secret";
+  readonly knownByScope: "public" | "collective" | "named_seats" | "secret";
+  readonly knownByCollectiveIds?: readonly string[];
   readonly knownBySeatIds?: readonly string[];
 }
 export const eraAliasSchema: Schema<EraAlias> = obj({
   alias: str(),
   kind: oneOf(["birth_name", "chosen_name", "title", "nickname", "cover_identity", "handle"]),
   validFromClockMs: opt(num()), validUntilClockMs: opt(num()),
-  knownByScope: oneOf(["public", "faction", "named_seats", "secret"]), knownBySeatIds: opt(arr(str())),
+  knownByScope: oneOf(["public", "collective", "named_seats", "secret"]), knownByCollectiveIds: opt(ids), knownBySeatIds: opt(arr(str())),
 });
 
 export interface KernelEntity {
@@ -209,6 +291,9 @@ export interface KernelEntity {
   readonly speakerColor?: string;
   readonly voiceStyleTag?: string;
   readonly standing: EntityStanding;
+  readonly collectiveMeta?: Immutable<Static<typeof collectiveMetaSchema>>;
+  readonly isPublicBaseline?: boolean;
+  readonly createdAtStateSeq?: number;
   readonly originBlueprintId?: string;
   readonly aliveOrIntact: boolean;
   readonly createdAtTurnSeq: number;
@@ -217,12 +302,13 @@ export const kernelEntitySchema: Schema<KernelEntity> = obj({
   entityId: str(), kind: entityKindSchema, canonicalName: str(), humanHandle: opt(str()),
   aliases: arr(eraAliasSchema), pronouns: obj({ subj: str(), obj: str(), poss: str(), refl: str() }),
   speakerColor: opt(str()), voiceStyleTag: opt(str()), standing: entityStandingSchema,
+  collectiveMeta: opt(collectiveMetaSchema), isPublicBaseline: opt(bool()), createdAtStateSeq: opt(seq),
   originBlueprintId: opt(str()), aliveOrIntact: bool(), createdAtTurnSeq: seq,
 });
 
 export interface KernelRelation {
   readonly relationId: string;
-  readonly type: string;
+  readonly type: CanonicalRelationType;
   readonly fromEntityId: string;
   readonly toEntityId: string;
   readonly attributes: Readonly<Record<string, unknown>>;
@@ -231,7 +317,7 @@ export interface KernelRelation {
   readonly visibility: "public" | "restricted" | "secret";
 }
 export const kernelRelationSchema: Schema<KernelRelation> = obj({
-  relationId: str(), type: str(), fromEntityId: str(), toEntityId: str(), attributes: map(unknown()),
+  relationId: name, type: canonicalRelationTypeSchema, fromEntityId: str(), toEntityId: str(), attributes: map(unknown()),
   validFromClockMs: num(), validUntilClockMs: opt(num()),
   visibility: oneOf(["public", "restricted", "secret"]),
 });
@@ -244,12 +330,13 @@ export interface Pose {
   readonly footprintM?: { w: number; d: number; h?: number };
   readonly posture?: "standing" | "seated" | "prone" | "kneeling" | "ear_to_door" | "crouched" | "asleep" | "mounted";
   readonly facingDeg?: number;
+  readonly placementSource?: "authored" | "live_play" | "inferred_from_turn_597";
 }
 export const poseSchema: Schema<Pose> = obj({
   realityId: realityIdSchema, placeId: str(), anchorZone: opt(str()), posM: opt(positions),
   footprintM: opt(obj({ w: num(), d: num(), h: opt(num()) })),
   posture: opt(oneOf(["standing", "seated", "prone", "kneeling", "ear_to_door", "crouched", "asleep", "mounted"])),
-  facingDeg: opt(num()),
+  facingDeg: opt(num()), placementSource: opt(oneOf(["authored", "live_play", "inferred_from_turn_597"])),
 });
 
 export type PhysicalParentEdge =
@@ -290,7 +377,8 @@ export interface CompetenceEnvelope {
     blueprintId?: string;
   }>>;
   readonly hardLimitations: readonly string[];
-  readonly authorityGrants: readonly string[];
+  readonly conditions?: readonly string[];
+  readonly authorityGrants: readonly (AuthorityGrant | string)[];
 }
 export const competenceEnvelopeSchema: Schema<CompetenceEnvelope> = obj({
   entityId: str(), backgroundLensIds: arr(str()),
@@ -298,7 +386,7 @@ export const competenceEnvelopeSchema: Schema<CompetenceEnvelope> = obj({
     tier: oneOf(["untrained", "novice", "competent", "practitioner", "expert", "master"]), basis: str(),
     source: oneOf(["tier0_bio", "blueprint"]), blueprintId: opt(str()),
   })),
-  hardLimitations: arr(str()), authorityGrants: arr(str()),
+  hardLimitations: arr(str()), conditions: opt(arr(str())), authorityGrants: arr(union([authorityGrantSchema, name])),
 });
 
 export interface SovereigntyProfile {
@@ -346,24 +434,7 @@ export const macroEvalContextSchema: Schema<MacroEvalContext> = obj({
   surface: macroSurfaceSchema, prngSeed: bigint(), maxDepth: lit(8),
 });
 
-export interface CognitiveProvenance {
-  readonly sourceReceiptIds: readonly string[];
-  readonly syntheticOrigin?: "inference" | "rationalization" | "dream" | "migrated_v4" | "ingested_testimony";
-  readonly agendaLens: string;
-  readonly epistemicChain: {
-    readonly mode: "firsthand" | "heard" | "rumor" | "inferred";
-    readonly hops: number;
-    readonly sourceSeatId?: string;
-  };
-  readonly fidelityState: MemoryFidelity;
-  readonly confidence: MemoryConfidence;
-  readonly warpedFrom?: {
-    readonly priorText: string;
-    readonly warpedAtTurnSeq: number;
-    readonly driftReason: string;
-  };
-}
-export const cognitiveProvenanceSchema: Schema<CognitiveProvenance> = obj({
+export const cognitiveProvenanceSchema = obj({
   sourceReceiptIds: arr(str()),
   syntheticOrigin: opt(oneOf(["inference", "rationalization", "dream", "migrated_v4", "ingested_testimony"])),
   agendaLens: str(),
@@ -373,57 +444,23 @@ export const cognitiveProvenanceSchema: Schema<CognitiveProvenance> = obj({
   fidelityState: memoryFidelitySchema, confidence: memoryConfidenceSchema,
   warpedFrom: opt(obj({ priorText: str(), warpedAtTurnSeq: seq, driftReason: str() })),
 });
+export type CognitiveProvenance = Immutable<Static<typeof cognitiveProvenanceSchema>>;
 
-export interface Tier1WorkingSlot {
-  readonly slotId: string;
-  readonly kind: "scene_read" | "active_want" | "acute_fear" | "unspoken_subtext" | "material_pressure" | "active_plan";
-  readonly text: string;
-  readonly sourceBlueprintId?: string;
-  readonly updatedAtTurnSeq: number;
-}
-export const tier1WorkingSlotSchema: Schema<Tier1WorkingSlot> = obj({
+export const tier1WorkingSlotSchema = obj({
   slotId: str(),
   kind: oneOf(["scene_read", "active_want", "acute_fear", "unspoken_subtext", "material_pressure", "active_plan"]),
   text: str(), sourceBlueprintId: opt(str()), updatedAtTurnSeq: seq,
 });
+export type Tier1WorkingSlot = Immutable<Static<typeof tier1WorkingSlotSchema>>;
 
-export interface Tier2KeystoneMemory {
-  readonly memoryId: string;
-  readonly actorId: string;
-  readonly branchId: string;
-  readonly worldClockMs: number;
-  readonly turnSeq: number;
-  readonly subjectiveText: string;
-  readonly emotionalCharge: number;
-  readonly retention: MemoryRetention;
-  readonly provenance: CognitiveProvenance;
-  readonly entityRefs: readonly string[];
-  readonly placeId?: string;
-}
-export const tier2KeystoneMemorySchema: Schema<Tier2KeystoneMemory> = obj({
+export const tier2KeystoneMemorySchema = obj({
   memoryId: str(), actorId: str(), branchId: str(), worldClockMs: num(), turnSeq: seq,
   subjectiveText: str(), emotionalCharge: fraction, retention: memoryRetentionSchema,
   provenance: cognitiveProvenanceSchema, entityRefs: arr(str()), placeId: opt(str()),
 });
+export type Tier2KeystoneMemory = Immutable<Static<typeof tier2KeystoneMemorySchema>>;
 
-export interface Tier3GeologicalSelf {
-  readonly actorId: string;
-  readonly voiceFingerprint: string;
-  readonly coreConvictions: readonly string[];
-  readonly scarsAndTraumas: readonly string[];
-  readonly instinctiveReflexes: readonly string[];
-  readonly originLensIds: readonly string[];
-  readonly standingGraph: Readonly<Record<string, {
-    readonly targetEntityId: string;
-    readonly trust: number;
-    readonly affection: number;
-    readonly leverage: string;
-    readonly summary: string;
-    readonly updatedAtTurnSeq: number;
-  }>>;
-  readonly pendingGrowthProposals: readonly Tier3GrowthProposal[];
-}
-export const tier3GeologicalSelfSchema: Schema<Tier3GeologicalSelf> = obj({
+export const tier3GeologicalSelfSchema = obj({
   actorId: str(), voiceFingerprint: str(), coreConvictions: arr(str()), scarsAndTraumas: arr(str()),
   instinctiveReflexes: arr(str()), originLensIds: arr(str()),
   standingGraph: map(obj({
@@ -432,6 +469,18 @@ export const tier3GeologicalSelfSchema: Schema<Tier3GeologicalSelf> = obj({
   })),
   pendingGrowthProposals: arr(tier3GrowthProposalSchema),
 });
+export type Tier3GeologicalSelf = Immutable<Static<typeof tier3GeologicalSelfSchema>>;
+
+export const castSeatConfigSchema = obj({
+  ...mindScope, seatTier: seatTierSchema, ensembleGroupId: opt(name), understudyMode: understudyModeSchema,
+  castLineTrusted: bool(), competenceEnvelope: competenceEnvelopeSchema, playerPersona: opt(playerPersonaSchema),
+  geologicalSelf: obj({ actorId: opt(name), voiceFingerprint: str(), coreConvictions: arr(str()),
+    scarsAndTraumas: arr(str()), instinctiveReflexes: arr(str()), originLensIds: ids,
+    standingGraph: map(obj({ targetEntityId: opt(name), trust: num(), affection: num(), leverage: str(),
+      summary: str(), updatedAtStateSeq: seq })), pendingGrowthProposals: arr(tier3GrowthProposalSchema) }),
+  workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq), deleted: bool(),
+});
+export type CastSeatConfig = Immutable<Static<typeof castSeatConfigSchema>>;
 
 export interface ReplyDraftPart {
   readonly partName: string;
@@ -449,40 +498,7 @@ export const replyDraftPartSchema: Schema<ReplyDraftPart> = obj({
   speakerSpans: arr(obj({ start: seq, end: seq, speakerEntityId: str() })), revision: seq,
 });
 
-export interface CanonActivationRule {
-  readonly mode: "graph_bound" | "always_on" | "triggered" | "semantic_only" | "manual";
-  readonly boundEntityIds?: readonly string[];
-  readonly primaryKeys?: readonly string[];
-  readonly secondaryKeys?: readonly string[];
-  readonly secondaryLogic?: SecondaryKeyLogic;
-  readonly caseSensitive: boolean;
-  readonly wholeWord: boolean;
-  readonly scanDepthTurns: number;
-  readonly probability: number;
-  readonly vectorSemanticEnabled: boolean;
-  readonly persistence: {
-    readonly kind: "none" | "scene" | "turns" | "clock_duration";
-    readonly value?: number;
-    readonly cooldownTurns?: number;
-    readonly minTurnDelay?: number;
-  };
-  readonly inclusionGroup?: {
-    readonly groupId: string;
-    readonly weight: number;
-    readonly priority: number;
-  };
-  readonly recursion: {
-    readonly maxDepth: number;
-    readonly noCascadeOut: boolean;
-    readonly noCascadeIn: boolean;
-    readonly cascadeOnly: boolean;
-  };
-  readonly promptSlot:
-    | "WORLD_LAW" | "CRAFT_VOICE" | "SCENE_FRAME" | "ACTIVE_CANON"
-    | "PERSONA" | "DIRECTOR_NOTE" | "POST_HISTORY_CRAFT" | `OUTLET:${string}`;
-  readonly audienceLayers: readonly ("company" | "narrator" | "gm" | "public_cast")[];
-}
-export const canonActivationRuleSchema: Schema<CanonActivationRule> = obj({
+export const canonActivationRuleSchema = obj({
   mode: oneOf(["graph_bound", "always_on", "triggered", "semantic_only", "manual"]),
   boundEntityIds: opt(arr(str())), primaryKeys: opt(arr(str())), secondaryKeys: opt(arr(str())),
   secondaryLogic: opt(secondaryKeyLogicSchema), caseSensitive: bool(), wholeWord: bool(),
@@ -499,6 +515,7 @@ export const canonActivationRuleSchema: Schema<CanonActivationRule> = obj({
   promptSlot: union([oneOf(["WORLD_LAW", "CRAFT_VOICE", "SCENE_FRAME", "ACTIVE_CANON", "PERSONA", "DIRECTOR_NOTE", "POST_HISTORY_CRAFT"]), outlet]),
   audienceLayers: arr(oneOf(["company", "narrator", "gm", "public_cast"])),
 });
+export type CanonActivationRule = Immutable<Static<typeof canonActivationRuleSchema>>;
 
 export type ScalarAmount =
   | { readonly kind: "exact"; readonly value: number; readonly unit: string; readonly minorUnits?: number }
@@ -513,18 +530,12 @@ export const scalarAmountSchema: Schema<ScalarAmount> = union([
   }),
 ]);
 
-export interface BlueprintBudgetFault {
-  readonly blueprintId: string;
-  readonly hookOrVerb: string;
-  readonly limitKind: "cpu_fuel" | "cascade_budget" | "wasm_memory" | "timeout";
-  readonly rollbackConfirmed: true;
-  readonly plainRemediation: string;
-}
-export const blueprintBudgetFaultSchema: Schema<BlueprintBudgetFault> = obj({
+export const blueprintBudgetFaultSchema = obj({
   blueprintId: str(), hookOrVerb: str(),
-  limitKind: oneOf(["cpu_fuel", "cascade_budget", "wasm_memory", "timeout"]),
+  limitKind: oneOf(["cpu_fuel", "host_query_cap", "host_write_cap", "cyclic_reentrancy", "cascade_budget", "wasm_memory", "timeout"]),
   rollbackConfirmed: lit(true), plainRemediation: str(),
 });
+export type BlueprintBudgetFault = Immutable<Static<typeof blueprintBudgetFaultSchema>>;
 
 export interface SensoryReceipt {
   readonly sensoryId: string;
@@ -547,40 +558,22 @@ export const sensoryReceiptSchema: Schema<SensoryReceipt> = obj({
   trippedStakeTelemetry: opt(str()),
 });
 
-export interface CastObjection {
-  readonly objectionId: string;
-  readonly actorId: string;
-  readonly beatId: string;
-  readonly reason: string;
-  readonly disposition: "kept" | "ask" | "revise";
-}
-export const castObjectionSchema: Schema<CastObjection> = obj({
+export const castObjectionSchema = obj({
   objectionId: str(), actorId: str(), beatId: str(), reason: str(),
   disposition: oneOf(["kept", "ask", "revise"]),
 });
+export type CastObjection = Immutable<Static<typeof castObjectionSchema>>;
 
-export interface FiveChannelInput {
-  readonly thought?: string;
-  readonly speech?: string;
-  readonly action?: string;
-  readonly proseGuidance?: string;
-  readonly ooc?: string;
-}
-export const fiveChannelInputSchema: Schema<FiveChannelInput> = obj({
+export const fiveChannelInputSchema = obj({
   thought: opt(str()), speech: opt(str()), action: opt(str()), proseGuidance: opt(str()),
   ooc: opt(str()),
 });
+export type FiveChannelInput = Immutable<Static<typeof fiveChannelInputSchema>>;
 
-export interface MacroDiagnostic {
-  readonly code: string;
-  readonly severity: "error" | "warning";
-  readonly message: string;
-  readonly start: number;
-  readonly end: number;
-}
-export const macroDiagnosticSchema: Schema<MacroDiagnostic> = obj({
+export const macroDiagnosticSchema = obj({
   code: str(), severity: oneOf(["error", "warning"]), message: str(), start: seq, end: seq,
 });
+export type MacroDiagnostic = Immutable<Static<typeof macroDiagnosticSchema>>;
 
 export interface ApiErrorEnvelope {
   readonly error: {
@@ -598,11 +591,13 @@ export const apiErrorEnvelopeSchema: Schema<ApiErrorEnvelope> = obj({
 export interface KeysetPageAsk {
   readonly cursor?: string;
   readonly limit?: number;
+  readonly q?: string;
+  readonly asOfStateSeq?: number;
   readonly asOfTurnSeq?: number;
   readonly realityId?: string;
 }
 export const keysetPageAskSchema: Schema<KeysetPageAsk> = obj({
-  cursor: opt(str()), limit: opt(int({ minimum: 1, maximum: 200, default: 50 })), asOfTurnSeq: opt(seq),
+  cursor: opt(str()), q: opt(str()), asOfStateSeq: opt(seq), limit: opt(int({ minimum: 1, maximum: 200, default: 50 })), asOfTurnSeq: opt(seq),
   realityId: opt(str()),
 });
 
@@ -623,12 +618,13 @@ export const authPrincipalSchema: Schema<AuthPrincipal> = obj({
 export interface KeysetPageReply<T> {
   readonly items: readonly T[];
   readonly nextCursor: string | null;
+  readonly asOfStateSeq: number;
   readonly asOfTurnSeq: number;
   readonly realityId: string;
 }
 
 export function keysetPageReplySchema<T>(item: Schema<T>): Schema<KeysetPageReply<T>> {
-  return obj({ items: arr(item, { maxItems: 200 }), nextCursor: nullable(str()), asOfTurnSeq: seq, realityId: str() });
+  return obj({ items: arr(item, { maxItems: 200 }), nextCursor: nullable(str()), asOfStateSeq: seq, asOfTurnSeq: seq, realityId: str() });
 }
 
 export function makeApiError(code: ApiErrorCode, message: string, details?: Record<string, unknown>): ApiErrorEnvelope {
@@ -636,6 +632,31 @@ export function makeApiError(code: ApiErrorCode, message: string, details?: Reco
 }
 
 export const kernelValidators = {
+  postureMode: compile(postureModeSchema),
+  vttTurnMode: compile(vttTurnModeSchema),
+  beatMembraneAcl: compile(beatMembraneAclSchema),
+  spatialGeometryMode: compile(spatialGeometryModeSchema),
+  viewSpecWorkspaceArchetype: compile(viewSpecWorkspaceArchetypeSchema),
+  collectiveKind: compile(collectiveKindSchema),
+  collectiveMeta: compile(collectiveMetaSchema),
+  canonicalRelationType: compile(canonicalRelationTypeSchema),
+  authorityGrantKind: compile(authorityGrantKindSchema),
+  authorityGrant: compile(authorityGrantSchema),
+  episodeMode: compile(episodeModeSchema),
+  episodeRetention: compile(episodeRetentionSchema),
+  castEpisode: compile(castEpisodeSchema),
+  beliefSubjectKind: compile(beliefSubjectKindSchema),
+  beliefStance: compile(beliefStanceSchema),
+  beliefEpistemicMode: compile(beliefEpistemicModeSchema),
+  castBeliefRevision: compile(castBeliefRevisionSchema),
+  playerPersona: compile(playerPersonaSchema),
+  wikiEpistemicTier: compile(wikiEpistemicTierSchema),
+  retconFence: compile(retconFenceSchema),
+  tier3SharedBeliefScope: compile(tier3SharedBeliefScopeSchema),
+  nativePresencePolicy: compile(nativePresencePolicySchema),
+  nativeCanonActivation: compile(nativeCanonActivationSchema),
+  legacyTriggerFacetReadOnly: compile(legacyTriggerFacetReadOnlySchema),
+  castSeatConfig: compile(castSeatConfigSchema),
   ontologicalLayer: compile(ontologicalLayerSchema),
   epistemicConfidence: compile(epistemicConfidenceSchema),
   protectedUnknownLock: compile(protectedUnknownLockSchema),

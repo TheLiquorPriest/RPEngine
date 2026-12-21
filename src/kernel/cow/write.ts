@@ -3,13 +3,13 @@ import type { TransactionSql } from "postgres";
 import { materializeBranchSnapshot, snapshotWorker, type SnapshotOptions } from "./index";
 import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
   type Scope, type EntityState, type Cut, type Database } from "./read";
-import { applyProjections, type Delta, type Revision, type StoryHorizon } from "./projections";
+import { applyProjections, checkBlueprintUniqueKeys, type Delta, type Revision, type StoryHorizon } from "./projections";
 import { projectPhysicalChanges } from "../conservation";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 import { kernelValidators, type SovereigntyProfile } from "../types";
 
-export interface WriteRequest extends Omit<Scope, "asOfTurnSeq">, SnapshotOptions {
-  expectedHeadSeq: number; actorSeat: string; takeId?: string; beatIndex?: number;
+export interface WriteRequest extends Omit<Scope, "asOfTurnSeq" | "asOfStateSeq">, SnapshotOptions {
+  expectedHeadSeq: number; literaryTurnSeq?: number | null; actorSeat: string; takeId?: string; beatIndex?: number;
   wordedSummary?: string; blueprintId?: string; blueprintSemver?: string;
   scopeTags?: string[]; claimSummary?: string; sourceReceiptIds?: string[]; signal?: AbortSignal;
 }
@@ -21,7 +21,7 @@ export type KernelMutation = WriteRequest & (
   | { opKind: "sovereignty"; sovereignty: SovereigntyProfile }
 );
 export interface MutationResult {
-  receiptId: string; turnSeq: number; headSeq: number; realityId: string;
+  receiptId: string; stateSeq: number; literaryTurnSeq: number | null; turnSeq: number; headSeq: number; realityId: string;
   story?: StoryHorizon;
 }
 export class HeadSeqConflictError extends Error {
@@ -36,12 +36,16 @@ export async function lockBranch(tx: TransactionSql, q: Pick<WriteRequest, "worl
   await tx`SELECT pg_advisory_xact_lock(hashtext(${q.worldId} || ':' || ${q.branchId}))`;
 }
 export async function advance(tx: TransactionSql, q: WriteRequest) {
+  if (q.literaryTurnSeq != null && (!Number.isSafeInteger(q.literaryTurnSeq) || q.literaryTurnSeq < 0)) {
+    throw new RangeError("Invalid literary turn");
+  }
   await lockBranch(tx, q);
-  const [row] = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,updated_at=${Date.now()}
+  const [row] = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,
+    head_turn_seq=greatest(head_turn_seq,${q.literaryTurnSeq ?? null}::bigint),updated_at=${Date.now()}
     WHERE world_id=${q.worldId} AND branch_id=${q.branchId} AND head_seq=${q.expectedHeadSeq}
       AND disposition IN ('live','rehearsal') RETURNING *`;
   if (!row) throw new HeadSeqConflictError(q.expectedHeadSeq);
-  return scopeAt(branchHeader(row), { worldId: q.worldId, branchId: q.branchId, realityId: q.realityId });
+  return { ...scopeAt(branchHeader(row), { ...q, asOfStateSeq: undefined, asOfTurnSeq: undefined }), literaryTurnSeq: q.literaryTurnSeq ?? null };
 }
 interface Change {
   before?: Delta; after: Delta; targetEntityIds?: string[]; targetPlaceId?: string;
@@ -80,10 +84,14 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
     validate(entity);
     const old = byId.get(JSON.stringify(keys[i]));
     if (old && old.kind !== entity.kind) throw new Error("Entity kind cannot change");
+    if (entity.collectiveMeta && entity.kind !== "collective") throw new Error("Invalid collective metadata");
     if (entity.physicalParent?.mode === "at_place" && entity.physicalParent.pose.realityId !== realityId) {
       throw new Error("Pose belongs to another reality");
     }
-    return { realityId, entity: old ?? { ...entity, deleted: true } };
+    revisions[i].entity = { ...entity, createdAtStateSeq: old?.createdAtStateSeq ?? c.headSeq,
+      createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headTurnSeq,
+      isPublicBaseline: entity.isPublicBaseline ?? false };
+    return { realityId, entity: old ?? { ...revisions[i].entity, deleted: true } };
   });
 }
 
@@ -104,7 +112,7 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       const ids = [...new Set(q.sourceReceiptIds)];
       const [sources] = await tx`WITH l AS (${lineage(tx, c)}) SELECT count(*)::int AS n
         FROM rpe_v5.rpe_kernel_receipt k JOIN l USING(branch_id) WHERE k.world_id=${c.worldId}
-          AND k.turn_seq<=l.max_seq AND k.receipt_id=ANY(${ids}::uuid[])`;
+          AND k.state_seq<=l.max_seq AND k.receipt_id=ANY(${ids}::uuid[])`;
       if (sources.n !== ids.length) throw new Error("Source receipt is outside this branch");
       after.sourceReceiptIds = ids;
     }
@@ -122,10 +130,10 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       if (check.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(check.lockId);
     }
     if (Buffer.byteLength(JSON.stringify([before, after])) > 4 * 1024 * 1024) throw new RangeError("Receipt too large");
-    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
       worded_summary,sovereignty_snapshot,blueprint_id,blueprint_semver,created_at)
-      VALUES(${id},${c.worldId},${c.branchId},${c.realityId},${n},${q.takeId ?? id},${q.beatIndex ?? 0},
+      VALUES(${id},${c.worldId},${c.branchId},${c.realityId},${n},${c.literaryTurnSeq},${q.takeId ?? null},${q.beatIndex ?? 0},
         ${change.clockMs ?? h.clockEpochMs},${q.actorSeat},${opKind},${ids},${change.targetPlaceId ?? null},
         ${json(tx, before)},${json(tx, after)},${change.wordedSummary ?? q.wordedSummary ?? opKind},${json(tx, c.sovereigntyProfile)},
         ${change.blueprintId ?? q.blueprintId ?? null},${change.blueprintSemver ?? q.blueprintSemver ?? null},${Date.now()})`;
@@ -136,12 +144,12 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
     // A turn can emit several receipts. Probe at most 5,001 index entries,
     // independent of the number of turns or the age of the branch.
     const [due] = await tx`SELECT 1 FROM rpe_v5.rpe_kernel_receipt
-      WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND turn_seq>coalesce(
-        (SELECT at_turn_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${c.baseSnapshotId}),0)
-      ORDER BY turn_seq DESC OFFSET 5000 LIMIT 1`;
+      WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND state_seq>coalesce(
+        (SELECT at_state_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${c.baseSnapshotId}),0)
+      ORDER BY state_seq DESC OFFSET 5000 LIMIT 1`;
     if (due && !dispatch) await materializeBranchSnapshot(tx, c, q.signal);
     q.signal?.throwIfAborted();
-    return { result: { receiptId: id, headSeq: n, turnSeq: n, realityId: c.realityId,
+    return { result: { receiptId: id, headSeq: n, stateSeq: n, literaryTurnSeq: c.literaryTurnSeq, turnSeq: c.headTurnSeq, realityId: c.realityId,
       ...(after.story && { story: after.story }) }, compact: !!due };
   });
   if (compact && dispatch) await dispatch(q, result.headSeq, result.receiptId);
@@ -188,16 +196,16 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
     if (!r || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
     const publication:Delta["ingestion"]=r.before_slice.ingestion;
     if (publication && (r.op_kind!=="ingestion.commit" || publication.jobId!==r.take_id ||
-      Number(r.turn_seq)!==q.expectedHeadSeq)) throw new Error("Receipt has downstream effects");
+      Number(r.state_seq)!==q.expectedHeadSeq)) throw new Error("Receipt has downstream effects");
     const effects = r.after_slice as Delta;
     const blueprints = effects.blueprints?.map(({kind,key})=>({kind,key})) ?? [];
     const portals = (effects.portals ?? (effects.portal ? [effects.portal] : [])).map(p=>p.portalId);
     const horizons = (effects.horizons ?? (effects.story ? [effects.story] : [])).map(h=>h.horizonId);
-    const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_tier2_memory
-        WHERE source_receipt_ids @> ARRAY[${q.receiptId}::uuid]
-          AND NOT (branch_id=${c.branchId} AND memory_id=ANY(${publication?.memoryIds ?? []}::uuid[])))
+    const [dependent] = await tx`SELECT 1 WHERE EXISTS (SELECT FROM rpe_v5.rpe_cast_episode
+        WHERE source_receipt_ids @> ARRAY[${q.receiptId}]::uuid[]
+          AND NOT (branch_id=${c.branchId} AND episode_id=ANY(${publication?.memoryIds ?? []}::uuid[])))
       OR EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=${c.worldId} AND k.branch_id=${c.branchId}
-        AND k.turn_seq>${r.turn_seq} AND k.superseded_by_receipt_id IS NULL AND (
+        AND k.state_seq>${r.state_seq} AND k.superseded_by_receipt_id IS NULL AND (
           k.target_entity_ids && ${r.target_entity_ids}::text[] OR k.after_slice->'sourceReceiptIds' ? ${q.receiptId}
           OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(k.after_slice->'portals',jsonb_build_array(k.after_slice->'portal'))) b
             WHERE b->>'portalId'=ANY(${portals}::text[]))
@@ -215,6 +223,7 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
             WHERE h->>'realityId'=k.reality_id OR EXISTS (SELECT FROM jsonb_array_elements(k.after_slice->'realities') later
               WHERE later->>'realityId'=h->>'realityId')))) LIMIT 1`;
     if (dependent) throw new Error("Receipt has downstream effects");
+    if (r.before_slice.blueprints?.length) await checkBlueprintUniqueKeys(tx, c, r.before_slice.blueprints);
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
       blueprintId: r.blueprint_id, blueprintSemver: r.blueprint_semver,
       targetPlaceId: r.target_place_id, supersedes: q.receiptId };

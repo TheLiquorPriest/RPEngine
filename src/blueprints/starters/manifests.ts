@@ -83,7 +83,7 @@ function preset(p: Preset): StarterWorldManifest {
   const [organization, orgType, title] = p.organization;
   const orgId = "society", seatId = "steward", rank = 1;
   const authorities = ["org:" + orgId + ":signatory"];
-  const society = entity(orgId, organization, "organization");
+  const society = { ...entity(orgId, organization, "collective"), collectiveMeta: { collectiveKind: orgType } };
   add("orgs", "orgCharter", {
     orgType, status: "active", statusDisplay: "Active", quorumPercent: 50, signatoryThreshold: 1, agendas: [], motions: [],
     memberships: [{ entityId: povEntityId, role: title, standing: "active" }], memberCount: 1,
@@ -193,7 +193,7 @@ function preset(p: Preset): StarterWorldManifest {
     portals: [{ portalId: "passage", fromRealityId: "r1", toRealityId: "r1", fromPlaceId: first, toPlaceId: second,
       bidirectional: true, permeability: { traversal: { state: p.closed ? "closed" : "open", clearanceM: 1.2 },
         visual: { state: p.closed ? "opaque" : "clear", ambientLux: p.closed ? 5 : 200, lineOfSightMaxM: 12 },
-        acoustic: { attenuationDb: p.closed ? 28 : 0, muffleThresholdDb: 38, inaudibleThresholdDb: 24 } } }],
+        acoustic: { attenuationDb: p.closed ? 30 : 0 } } }],
     initialEntities: [...people, society, ...gear], initialComponents,
   };
 }

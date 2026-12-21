@@ -19,14 +19,20 @@ export interface StoryHorizon {
 // value. Undo reveals that parent, or restores its row after rehearsal promotion.
 type Id = { blueprint_id: string };
 type Projection<K, V> = { key: Id & K; value: V | null; inheritedFrom?: string };
+type RecordValue = {
+  data_jsonb: unknown; deleted?: boolean; owner_entity_id?: string; target_entity_id?: string;
+  parent_record_id?: string; place_id?: string; status_key?: string; num_a?: number; num_b?: number;
+  text_a?: string; tags?: string[]; unique_key?: string; refs_jsonb?: object[];
+};
 type BlueprintTables = {
+  record: Projection<{ reality_id: string; table_id: string; record_id: string }, RecordValue>;
   mount: Projection<{}, {
     turn_seq: number; semver: string; granularity: BlueprintGranularity; rule_binding_policy: RuleBindingPolicy;
     verb_approval_policies: Record<string, "auto" | "preview_before_commit" | "owner_confirm">;
     paused_hooks: string[]; enabled: boolean; updated_at: number; bundle_jsonb: object | null;
   }>;
-  component: Projection<{ reality_id: string; component_id: string; entity_id: string }, {
-    turn_seq: number; semver: string; data_jsonb: unknown;
+  component: Projection<{ reality_id: string; component_id: string; entity_id: string }, RecordValue & {
+    turn_seq: number; semver: string;
   }>;
   archetype: Projection<{ archetype_id: string }, {
     label: string; entity_kind: string; default_components: Record<string, unknown>; competence_tags: string[];
@@ -40,59 +46,48 @@ export type BlueprintDelta<K extends BlueprintKind = BlueprintKind> = {
   [T in K]: { kind: T } & BlueprintTables[T]
 }[K];
 
-const projections = {
-  mount: { keys: ["blueprint_id"], columns: ["turn_seq","semver","granularity","rule_binding_policy",
-    "verb_approval_policies","paused_hooks","enabled","updated_at","bundle_jsonb"] },
-  component: { keys: ["blueprint_id","reality_id","component_id","entity_id"], columns: ["turn_seq","semver","data_jsonb"] },
-  archetype: { keys: ["blueprint_id","archetype_id"], columns: ["label","entity_kind","default_components","competence_tags"] },
-  tick: { keys: ["blueprint_id","reality_id","schedule_id","entity_id","period_key"], columns: ["receipt_id","settled_at_clock_ms"] },
+const keysByKind = {
+  mount: ["blueprint_id"],
+  component: ["blueprint_id","reality_id","component_id","entity_id"],
+  record: ["blueprint_id","reality_id","table_id","record_id"],
+  archetype: ["blueprint_id","archetype_id"],
+  tick: ["blueprint_id","reality_id","schedule_id","entity_id","period_key"],
 };
+
 function table(sql: Database, kind: BlueprintKind) {
-  return sql.identifier("rpe_v5", "rpe_blueprint_" + (kind === "tick" ? "tick_ledger" : kind));
-}
-function columns(sql: Database, names: string[], alias: string) {
-  return names.map(k => sql`${sql.identifier(alias,k)}`).reduce((a,b) => sql`${a},${b}`);
+  const suffix = kind === "record" || kind === "component" ? "record_rev" : kind === "tick" ? "tick_ledger" : kind;
+  return sql.identifier("rpe_v5", "rpe_blueprint_" + suffix);
 }
 
-// Seek the first mutation after each frozen slice. Include rows removed by Undo,
-// and suppress creations before ranking. Filtering only the current table would
-// lose the old key on deletion and expose a later parent value after an edit.
+// Resolve immutable revisions before removing tombstones. For the main branch
+// seek the partial indexes on pointers and hydrate only the selected revisions.
 export function blueprintRows(sql: Database, c: Cut, kind: BlueprintKind, filter: {
   blueprintId?: string; entityIds?: readonly string[]; componentId?: string;
   archetypeId?: string; periodKey?: string; scheduleId?: string; allRealities?: boolean;
-} = {}) {
-  const { keys } = projections[kind], name = table(sql,kind);
-  const scoped = kind === "tick" || kind === "component";
-  const match = sql`${kind === "tick" ? sql`` : sql`AND p.world_id=${c.worldId}`}
-    ${scoped && !filter.allRealities ? sql`AND p.reality_id=${c.realityId}` : sql``}
+} = {}): ReturnType<typeof lineage> {
+  const record = kind === "component" || kind === "record";
+  const keys = keysByKind[record ? "record" : kind];
+  const sort = keys.map(k => sql`${sql.identifier("p",k)}`).reduce((a,b) => sql`${a},${b}`);
+  const match = sql`p.world_id=${c.worldId}
+    ${(record || kind === "tick") && !filter.allRealities ? sql`AND p.reality_id=${c.realityId}` : sql``}
     ${filter.blueprintId ? sql`AND p.blueprint_id=${filter.blueprintId}` : sql``}
-    ${filter.entityIds ? sql`AND p.entity_id=ANY(${[...filter.entityIds]}::text[])` : sql``}
-    ${filter.componentId ? sql`AND p.component_id=${filter.componentId}` : sql``}
+    ${filter.entityIds ? sql`AND p.${sql(record ? "record_id" : "entity_id")}=ANY(${[...filter.entityIds]}::text[])` : sql``}
+    ${filter.componentId ? sql`AND p.table_id=${filter.componentId}` : sql``}
     ${filter.archetypeId ? sql`AND p.archetype_id=${filter.archetypeId}` : sql``}
     ${filter.periodKey ? sql`AND p.period_key=${filter.periodKey}` : sql``}
     ${filter.scheduleId ? sql`AND p.schedule_id=${filter.scheduleId}` : sql``}`;
-  const local = sql`SELECT p.*, l.ord FROM slices l JOIN ${name} p USING(branch_id) WHERE true ${match}
-    ${kind === "component" || kind === "mount" ? sql`AND p.turn_seq<=l.max_seq` : sql``}`;
-  const prior = c.historical || c.parentBranchId || c.baseSnapshotId;
-  const sort = columns(sql,keys,"v");
-  return sql`WITH slices AS (${lineage(sql,c)}) ${prior ? sql`, old AS MATERIALIZED (
-    SELECT DISTINCT ON (l.branch_id,d->'key') p AS record,l.branch_id,l.ord,
-      (d->'value'='null'::jsonb OR (d ? 'inheritedFrom' AND d->>'inheritedFrom'<>l.branch_id)) AS absent
-    FROM slices l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=${c.worldId} AND r.branch_id=l.branch_id
-      AND r.turn_seq>l.max_seq AND r.before_slice ? 'blueprints'
-      ${filter.entityIds ? sql`AND r.target_entity_ids && ${[...filter.entityIds]}::text[]` : sql``}
-    CROSS JOIN LATERAL jsonb_array_elements(r.before_slice->'blueprints') d
-    CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, (d->'key') ||
-      coalesce(nullif(d->'value','null'::jsonb),'{}') || jsonb_build_object('world_id',r.world_id,'branch_id',l.branch_id)) p
-    WHERE d->>'kind'=${kind} ${match}
-    ORDER BY l.branch_id,d->'key',r.turn_seq,r.created_at,r.receipt_id
-  )` : sql``}
-  SELECT DISTINCT ON (${sort}) v.* FROM (
-    ${local}
-    ${prior ? sql`AND NOT EXISTS (SELECT 1 FROM old o WHERE o.branch_id=p.branch_id AND
-        (${keys.map(k=>sql`(o.record).${sql(k)}`).reduce((a,b)=>sql`${a},${b}`)})=(${columns(sql,keys,"p")}))
-      UNION ALL SELECT (o.record).*,o.ord FROM old o WHERE NOT o.absent` : sql``}
-  ) v ORDER BY ${sort},v.ord DESC`;
+  const latest = record && !c.parentBranchId && !c.historical
+    ? sql`SELECT v.* FROM rpe_v5.rpe_blueprint_head_ptr p JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
+        WHERE p.branch_id=${c.branchId} AND NOT p.deleted AND ${match}`
+    : sql`SELECT DISTINCT ON (${sort}) p.* FROM (${lineage(sql,c)}) l JOIN ${table(sql,kind)} p USING(branch_id)
+        WHERE p.state_seq<=l.max_seq AND ${match} ORDER BY ${sort},l.ord DESC,p.state_seq DESC`;
+  if (kind === "tick") return latest;
+  const columns = kind === "component" ? sql`,v.record_id AS entity_id,v.table_id AS component_id,
+    v.state_seq AS turn_seq,m.semver` : kind === "archetype" ? sql`,v.default_records AS default_components`
+    : kind === "mount" ? sql`,v.state_seq AS turn_seq` : sql``;
+  return sql`SELECT v.*${columns} FROM (${latest}) v
+    ${kind === "component" ? sql`LEFT JOIN (${blueprintRows(sql,c,"mount",{blueprintId:filter.blueprintId})}) m USING(blueprint_id)` : sql``}
+    WHERE NOT v.deleted`;
 }
 
 function byKind(changes: BlueprintDelta[]) {
@@ -104,25 +99,20 @@ function byKind(changes: BlueprintDelta[]) {
   return groups;
 }
 
-function matching(sql: Database, kind: BlueprintKind) {
-  return projections[kind].keys.map(k => sql`p.${sql(k)}=s.${sql(k)}`).reduce((a,b) => sql`${a} AND ${b}`);
-}
-
-// Read the visible preimage for previews, and the local preimage for storage.
-// Each changed table takes one bounded query, even on a multi-entity amendment.
 export async function captureBlueprintDeltas(tx: TransactionSql, c: Cut, changes: BlueprintDelta[]) {
   const local: BlueprintDelta[] = [], visible: BlueprintDelta[] = [], after: BlueprintDelta[] = [];
   for (const [kind, entries] of byKind(changes)) {
-    const { keys } = projections[kind];
+    const keys = keysByKind[kind];
     const ids = [...new Set(entries.map(d=>d.key.blueprint_id))];
-    const entityIds = [...new Set(entries.flatMap(d=>"entity_id" in d.key ? [d.key.entity_id] : []))];
+    const entityIds = [...new Set(entries.flatMap(d=>"entity_id" in d.key ? [d.key.entity_id] :
+      "record_id" in d.key ? [d.key.record_id] : []))];
     const filter = { allRealities:true,blueprintId:ids.length===1 ? ids[0] : undefined,
       entityIds:entityIds.length ? entityIds : undefined };
+    const match = keys.map(k => tx`p.${tx(k)}=j.key->>${k}`).reduce((a,b) => tx`${a} AND ${b}`);
     const rows = await tx`WITH requested AS (
         SELECT key,ord FROM jsonb_array_elements(${json(tx,entries.map(d => d.key))}) WITH ORDINALITY j(key,ord)
-      ) SELECT j.ord,p.branch_id,to_jsonb(p)-${[...keys,"ord","world_id","branch_id"]}::text[] AS value
-        FROM requested j CROSS JOIN LATERAL jsonb_populate_record(NULL::${table(tx,kind)},j.key) s
-        LEFT JOIN (${blueprintRows(tx,c,kind,filter)}) p ON ${matching(tx,kind)}
+      ) SELECT j.ord,p.branch_id,to_jsonb(p)-${[...keys,"world_id","branch_id","rev_id","state_seq","literary_turn_seq"]}::text[] AS value
+        FROM requested j LEFT JOIN (${blueprintRows(tx,c,kind,filter)}) p ON ${match}
         ORDER BY j.ord LIMIT ${entries.length}`;
     for (const row of rows) {
       const d = entries[Number(row.ord) - 1];
@@ -135,30 +125,102 @@ export async function captureBlueprintDeltas(tx: TransactionSql, c: Cut, changes
   return { local, visible, after };
 }
 
-export async function applyBlueprintDeltas(tx: TransactionSql, c: Pick<Cut,"worldId" | "branchId">,
-  changes: BlueprintDelta[], archiveBranchId?: string) {
+function recordRows(changes: BlueprintDelta[]) {
+  return changes.flatMap(d => {
+    if (d.kind !== "component" && d.kind !== "record") return [];
+    const key = d.kind === "component" ? { blueprint_id: d.key.blueprint_id, reality_id: d.key.reality_id,
+      table_id: d.key.component_id, record_id: d.key.entity_id } : d.key;
+    return [{ ...d.value, ...key, rev_id: crypto.randomUUID(), deleted: !d.value || !!d.value.deleted, unique_key: d.value?.unique_key,
+      data_jsonb: d.value?.data_jsonb ?? null, refs_jsonb: d.value?.refs_jsonb ?? [], tags: d.value?.tags ?? [] }];
+  });
+}
+
+// Match the rpe_bp_head_unique_key_idx predicate even across frozen parent slices.
+// Replacing multiple records in one receipt can legitimately exchange keys.
+export async function checkBlueprintUniqueKeys(tx: TransactionSql, c: Cut, changes: BlueprintDelta[]) {
+  const rows = recordRows(changes);
+  if (!rows.some(r => r.unique_key != null && !r.deleted)) return;
+  const [collision] = await tx`WITH proposed AS (
+      SELECT * FROM jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(tx,rows)})
+    ), current_keys AS (
+      SELECT reality_id,blueprint_id,table_id,record_id,unique_key FROM rpe_v5.rpe_blueprint_head_ptr
+        WHERE world_id=${c.worldId} AND branch_id=${c.branchId} AND unique_key IS NOT NULL AND NOT deleted
+      ${c.parentBranchId ? tx`UNION ALL SELECT reality_id,blueprint_id,table_id,record_id,unique_key
+        FROM (${blueprintRows(tx,c,"record",{allRealities:true})}) v WHERE unique_key IS NOT NULL` : tx``}
+    ) SELECT 1 FROM proposed a JOIN current_keys p USING(reality_id,blueprint_id,table_id,unique_key)
+      WHERE NOT a.deleted AND NOT EXISTS (SELECT FROM proposed b WHERE
+        (b.reality_id,b.blueprint_id,b.table_id,b.record_id)=(p.reality_id,p.blueprint_id,p.table_id,p.record_id)) LIMIT 1`;
+  if (collision) throw new Error("Blueprint unique_key conflict with a live record");
+}
+
+export async function projectBlueprintHeads(tx: TransactionSql, c: Cut, ids?: string[]) {
+  const selected = tx`SELECT DISTINCT ON (reality_id,blueprint_id,table_id,record_id) *
+    FROM rpe_v5.rpe_blueprint_record_rev WHERE world_id=${c.worldId} AND branch_id=${c.branchId}
+    ${ids ? tx`AND rev_id=ANY(${ids}::uuid[])` : tx``}
+    ORDER BY reality_id,blueprint_id,table_id,record_id,state_seq DESC`;
+  await tx`DELETE FROM rpe_v5.rpe_blueprint_head_ptr h USING (${selected}) r WHERE h.branch_id=r.branch_id
+    AND (h.reality_id,h.blueprint_id,h.table_id,h.record_id)=(r.reality_id,r.blueprint_id,r.table_id,r.record_id)`;
+  await tx`INSERT INTO rpe_v5.rpe_blueprint_head_ptr
+    (world_id,branch_id,reality_id,blueprint_id,table_id,record_id,rev_id,state_seq,deleted,owner_entity_id,
+     target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key)
+    SELECT world_id,branch_id,reality_id,blueprint_id,table_id,record_id,rev_id,state_seq,deleted,owner_entity_id,
+      target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key FROM (${selected}) r`;
+  await tx`UPDATE rpe_v5.rpe_blueprint_ref_edge e SET deleted=true,rev_id=r.rev_id,state_seq=r.state_seq
+    FROM (${selected}) r WHERE e.branch_id=r.branch_id AND
+      (e.reality_id,e.from_bp,e.from_table,e.from_id)=(r.reality_id,r.blueprint_id,r.table_id,r.record_id)`;
+  // A first edit in a fork can remove a field inherited from its frozen
+  // parent. Carry that field's tombstone through promotion and rewind too.
+  if (c.parentBranchId) await tx`WITH ancestors AS (${lineage(tx,c)})
+    INSERT INTO rpe_v5.rpe_blueprint_ref_edge
+      (world_id,branch_id,reality_id,from_bp,from_table,from_id,field_name,to_ns,to_id,on_delete,rev_id,state_seq,deleted)
+    SELECT r.world_id,r.branch_id,r.reality_id,r.blueprint_id,r.table_id,r.record_id,coalesce(f->>'fieldName',f->>'field_name'),
+      coalesce(f->>'toNs',f->>'to_ns'),coalesce(f->>'toId',f->>'to_id'),coalesce(f->>'onDelete',f->>'on_delete'),r.rev_id,r.state_seq,true
+    FROM (${selected}) r CROSS JOIN LATERAL (
+      SELECT p.refs_jsonb,p.deleted FROM ancestors l JOIN rpe_v5.rpe_blueprint_record_rev p USING(branch_id)
+        WHERE p.world_id=r.world_id AND p.branch_id<>r.branch_id AND p.state_seq<=l.max_seq
+        AND (p.reality_id,p.blueprint_id,p.table_id,p.record_id)=(r.reality_id,r.blueprint_id,r.table_id,r.record_id)
+        ORDER BY l.ord DESC,p.state_seq DESC LIMIT 1
+    ) prior CROSS JOIN LATERAL jsonb_array_elements(prior.refs_jsonb) f WHERE NOT prior.deleted
+    ON CONFLICT DO NOTHING`;
+  await tx`INSERT INTO rpe_v5.rpe_blueprint_ref_edge
+      (world_id,branch_id,reality_id,from_bp,from_table,from_id,field_name,to_ns,to_id,on_delete,rev_id,state_seq)
+    SELECT world_id,branch_id,reality_id,blueprint_id,table_id,record_id,coalesce(f->>'fieldName',f->>'field_name'),
+      coalesce(f->>'toNs',f->>'to_ns'),coalesce(f->>'toId',f->>'to_id'),coalesce(f->>'onDelete',f->>'on_delete'),rev_id,state_seq
+      FROM (${selected}) r CROSS JOIN LATERAL jsonb_array_elements(r.refs_jsonb) f WHERE NOT r.deleted
+    ON CONFLICT(branch_id,reality_id,from_bp,from_table,from_id,field_name) DO UPDATE SET
+      rev_id=excluded.rev_id,state_seq=excluded.state_seq,deleted=false,to_ns=excluded.to_ns,to_id=excluded.to_id,on_delete=excluded.on_delete`;
+}
+
+export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: BlueprintDelta[]) {
+  const rows = recordRows(changes);
+  if (rows.length) {
+    await checkBlueprintUniqueKeys(tx,c,changes);
+    await tx`INSERT INTO rpe_v5.rpe_blueprint_record_rev
+      (rev_id,world_id,branch_id,reality_id,blueprint_id,table_id,record_id,state_seq,literary_turn_seq,deleted,
+       owner_entity_id,target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key,refs_jsonb,data_jsonb)
+      SELECT rev_id,${c.worldId},${c.branchId},reality_id,blueprint_id,table_id,record_id,${c.headSeq},${c.literaryTurnSeq},deleted,
+        owner_entity_id,target_entity_id,parent_record_id,place_id,status_key,num_a,num_b,text_a,tags,unique_key,refs_jsonb,coalesce(data_jsonb,'null'::jsonb)
+      FROM jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(tx,rows)})`;
+    await projectBlueprintHeads(tx,c,rows.map(r=>r.rev_id));
+  }
   for (const [kind, entries] of byKind(changes)) {
+    if (kind === "record" || kind === "component") continue;
     const name = table(tx,kind);
-    const { keys, columns: fields } = projections[kind];
-    const all = [...(kind === "tick" ? [] : ["world_id"]), "branch_id", ...keys, ...fields];
-    // jsonb_populate_record maps a JSON null to SQL NULL. A nullable
-    // component schema still stores a present JSON value in this column.
-    const value = (k:string)=>k==="data_jsonb" ? tx`coalesce(s.data_jsonb,'null'::jsonb)` : tx`s.${tx(k)}`;
-    const source = tx`SELECT s.*,
-      (j->'value'='null'::jsonb OR (j ? 'inheritedFrom' AND j->>'inheritedFrom'<>s.branch_id)) AS absent
-      FROM jsonb_array_elements(${json(tx,entries)}) j
-      CROSS JOIN LATERAL jsonb_populate_record(NULL::${name}, (j->'key') ||
-        coalesce(nullif(j->'value','null'::jsonb),'{}') ||
-        jsonb_build_object('world_id',${c.worldId}::text,'branch_id',${c.branchId}::text)) s`;
-    const match = tx`p.branch_id=s.branch_id AND ${matching(tx,kind)}`;
-    if (archiveBranchId) {
-      await tx`UPDATE ${name} p SET branch_id=${archiveBranchId} FROM (${source}) s WHERE ${match}`;
+    const common = { world_id:c.worldId, branch_id:c.branchId, state_seq:c.headSeq, literary_turn_seq:c.literaryTurnSeq };
+    if (kind === "tick") {
+      const absent = entries.filter(e=>!e.value).map(e=>e.key);
+      if (absent.length) await tx`DELETE FROM rpe_v5.rpe_blueprint_tick_ledger t USING
+        jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_tick_ledger,${json(tx,absent)}) k
+        WHERE t.branch_id=${c.branchId} AND (t.reality_id,t.blueprint_id,t.schedule_id,t.entity_id,t.period_key)=
+          (k.reality_id,k.blueprint_id,k.schedule_id,k.entity_id,k.period_key)`;
     }
-    await tx`MERGE INTO ${name} p USING (${source}) s ON ${match}
-      WHEN MATCHED AND s.absent THEN DELETE
-      WHEN MATCHED THEN UPDATE SET ${fields.map(k=>tx`${tx(k)}=${value(k)}`).reduce((a,b)=>tx`${a},${b}`)}
-      WHEN NOT MATCHED AND NOT s.absent THEN INSERT (${all.map(k=>tx`${tx(k)}`).reduce((a,b)=>tx`${a},${b}`)})
-        VALUES (${all.map(value).reduce((a,b)=>tx`${a},${b}`)})`;
+    const data = entries.filter(e=>kind !== "tick" || e.value).map(d=>({
+      ...(kind === "mount" ? { semver:"",granularity:"off",rule_binding_policy:"log_and_reconcile",
+        verb_approval_policies:{},paused_hooks:[],enabled:false,updated_at:Date.now() } : {}),
+      ...(d.kind === "archetype" ? { label:"",entity_kind:"",default_records:d.value?.default_components ?? {},competence_tags:[] } : {}),
+      ...d.value,...d.key,...common,deleted:!d.value,
+    }));
+    if (data.length) await tx`INSERT INTO ${name} SELECT * FROM jsonb_populate_recordset(NULL::${name},${json(tx,data)})`;
   }
 }
 
@@ -186,53 +248,20 @@ async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptI
   const scope=tx`world_id=${w} and branch_id=${b}`;
   const slugs=d.articles.map(a=>a.slug);
   await tx`delete from rpe_v5.rpe_world_opening where world_id=${w} and opening_id=any(${d.openings}::text[])`;
-  await tx`delete from rpe_v5.rpe_wiki_backlink where ${scope} and from_slug=any(${slugs}::text[])`;
-  await tx`delete from rpe_v5.rpe_search_chunk where ${scope} and turn_seq=${turn}
+  await tx`delete from rpe_v5.rpe_wiki_backlink where ${scope} and state_seq>${job.base_seq} and from_slug=any(${slugs}::text[])`;
+  await tx`delete from rpe_v5.rpe_search_chunk where ${scope} and state_seq>${job.base_seq}
     and source_kind='wiki' and source_id=any(${slugs}::text[])`;
-  await tx`delete from rpe_v5.rpe_secret_twin_hash where ${scope} and source_ref=any(${slugs.map(k=>"wiki:"+k)}::text[])`;
-  await tx`delete from rpe_v5.rpe_wiki_article where ${scope} and turn_seq=${turn} and slug=any(${slugs}::text[])`;
-  const prior=d.articles.filter(a=>a.previousRev!=null).map(a=>a.slug);
-  if (prior.length) await tx`insert into rpe_v5.rpe_wiki_article
-    select (jsonb_populate_record(null::rpe_v5.rpe_wiki_article,before_slice->'previousRow')).*
-    from rpe_v5.rpe_kernel_receipt where ${scope} and take_id=${d.jobId} and turn_seq=${turn}
-      and op_kind='wiki.article' and after_slice->>'slug'=any(${prior}::text[]) limit ${prior.length}`;
-  await tx`delete from rpe_v5.rpe_wiki_collection where ${scope}
-    and collection_id=any(${d.collections.filter(a=>!a.existed).map(a=>a.collectionId)}::text[])`;
-  await tx`delete from rpe_v5.rpe_cast_tier2_memory where ${scope} and memory_id=any(${d.memoryIds}::uuid[])`;
-  await tx`delete from rpe_v5.rpe_cast_sensory_inbox where branch_id=${b} and sensory_id=any(${d.sensoryIds}::uuid[])`;
-  const slots=new Map(d.tier1Keys.map(k=>[JSON.stringify([k.actorId,k.slotKey]),k]));
-  const selves=new Map(d.tier3Keys.map(k=>[k.actorId,k]));
-  let cursor="00000000-0000-0000-0000-000000000000";
-  for (;;) {
-    const rows=await tx`select receipt_id,before_slice,target_entity_ids from rpe_v5.rpe_kernel_receipt where ${scope}
-      and op_kind='ingestion.mind' and take_id=${d.jobId} and receipt_id>${cursor} and turn_seq>${job.base_seq}
-      and turn_seq<=${turn} and superseded_by_receipt_id is null order by receipt_id limit 32`;
-    if (!rows.length) break;
-    for (const row of rows) {
-      cursor=row.receipt_id;
-      const prev=row.before_slice.ingestion ?? row.before_slice;
-      const actorId=prev.actorId ?? row.target_entity_ids[0];
-      const prior=prev.previousRow ?? prev.tier3;
-      for (const k of prev.tier3Keys ?? (actorId && prior ? [{actorId,previousRow:prior}] : [])) {
-        if (selves.get(k.actorId)?.previousRow===undefined) selves.set(k.actorId,k);
-      }
-      for (const k of prev.tier1Keys ?? []) {
-        const key=JSON.stringify([k.actorId,k.slotKey]);
-        if (slots.get(key)?.previousRow===undefined) slots.set(key,k);
-      }
-    }
-  }
-  const keys=[...slots.values()];
-  await tx`delete from rpe_v5.rpe_cast_tier1_slot s using jsonb_to_recordset(${json(tx,keys)})
-    k("actorId" text,"slotKey" text) where s.world_id=${w} and s.branch_id=${b} and s.actor_id=k."actorId" and s.slot_id=k."slotKey"`;
-  await tx`delete from rpe_v5.rpe_cast_tier3_self where branch_id=${b}
-    and (actor_id=any(${[...selves.keys()]}::text[]) or updated_at_turn_seq=${turn} and actor_id=any(${d.mindActorIds}::text[]))`;
-  const oldSlots=keys.flatMap(k=>k.previousRow ? [{...k.previousRow,world_id:w,branch_id:b,actor_id:k.actorId,slot_id:k.slotKey}] : []);
-  const oldSelves=[...selves.values()].flatMap(k=>k.previousRow ? [{...k.previousRow,branch_id:b,actor_id:k.actorId}] : []);
-  if (oldSlots.length) await tx`insert into rpe_v5.rpe_cast_tier1_slot select * from
-    jsonb_populate_recordset(null::rpe_v5.rpe_cast_tier1_slot,${json(tx,oldSlots)}) limit ${oldSlots.length}`;
-  if (oldSelves.length) await tx`insert into rpe_v5.rpe_cast_tier3_self select * from
-    jsonb_populate_recordset(null::rpe_v5.rpe_cast_tier3_self,${json(tx,oldSelves)}) limit ${oldSelves.length}`;
+  await tx`delete from rpe_v5.rpe_secret_twin_hash where ${scope} and state_seq>${job.base_seq} and source_ref=any(${slugs.map(k=>"wiki:"+k)}::text[])`;
+  await tx`delete from rpe_v5.rpe_wiki_article where ${scope} and state_seq>${job.base_seq} and slug=any(${slugs}::text[])`;
+  await tx`delete from rpe_v5.rpe_wiki_collection where ${scope} and state_seq>${job.base_seq}
+    and collection_id=any(${d.collections.map(a=>a.collectionId)}::text[])`;
+  await tx`delete from rpe_v5.rpe_cast_episode where ${scope} and episode_id=any(${d.memoryIds}::uuid[])`;
+  await tx`delete from rpe_v5.rpe_cast_sensory_inbox where ${scope} and sensory_id=any(${d.sensoryIds}::uuid[])`;
+  const actors = [...new Set([...d.mindActorIds,...d.tier1Keys.map(v=>v.actorId),...d.tier3Keys.map(v=>v.actorId)])];
+  await tx`delete from rpe_v5.rpe_cast_seat_config where ${scope} and state_seq>${job.base_seq}
+    and actor_id=any(${actors}::text[])`;
+  await tx`delete from rpe_v5.rpe_cast_belief where ${scope} and state_seq>${job.base_seq}
+    and actor_id=any(${actors}::text[])`;
   for (const table of ["rpe_chronicle_beat","rpe_chronicle_take","rpe_chronicle_turn"]) {
     if (d.sceneTurnSeqs.length) await tx`delete from ${tx.identifier("rpe_v5",table)} where ${scope}
       and turn_seq=any(${d.sceneTurnSeqs}::bigint[])`;
@@ -241,13 +270,19 @@ async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptI
     where u.world_id=${w} and u.branch_id=${b} and u.lock_id=r.candidate_id and u.locked_by='ingestion'
       and r.job_id=${d.jobId} and r.kind='unknown'`;
   await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=${receiptId} where ${scope}
-    and turn_seq>${job.base_seq} and turn_seq<=${turn} and take_id=${d.jobId} and superseded_by_receipt_id is null`;
+    and state_seq>${job.base_seq} and state_seq<=${turn} and take_id=${d.jobId} and superseded_by_receipt_id is null`;
   await tx`update rpe_v5.rpe_ingestion_job set status='review',base_seq=${n},generation=generation+1,
     scorecard=null,updated_at=${Date.now()} where job_id=${d.jobId}`;
   await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${Date.now()} where world_id=${w}`;
 }
 
+export interface Custody {
+  actorId: string; itemId: string; stance: "deceived" | "certain"; deleted?: boolean;
+  claim: { lastContainerEntityId: string; lastSlot: string | null; lastKnownTurnSeq: number;
+    takenAtTurnSeq: number; missing?: boolean };
+}
 export interface Delta {
+  custody?: Custody;
   ingestion?: IngestionDelta;
   memory?: {id:string;actorId:string;previous:object;next:object};
   trial?: { notation:string;total:number;seed:string };
@@ -271,15 +306,22 @@ export interface Delta {
 }
 export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, receiptId?:string) {
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
+  if (d.custody) {
+    const x = d.custody;
+    await tx`INSERT INTO rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,
+      subject_kind,subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,deleted)
+      VALUES(gen_random_uuid(),${w},${b},${r},${x.actorId},'item',${x.itemId},'custody',${n},${c.literaryTurnSeq},
+        ${x.stance},${JSON.stringify(x.claim)},${x.stance === "deceived" ? 9000 : 10000},'firsthand',${!!x.deleted})`;
+  }
   if (d.ingestion) {
     if (!receiptId) throw new Error("Missing undo receipt");
     await undoPublication(tx,c,d.ingestion,receiptId);
   }
   if (d.memory) {
     const {id,actorId,next,previous}=d.memory;
-    await tx`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    await tx`insert into rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-      select gen_random_uuid(),world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,actor_seat,'mind.memory',
+      select gen_random_uuid(),world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,world_clock_ms,actor_seat,'mind.memory',
         target_entity_ids,${json(tx,{id,actorId,previous})},${json(tx,{id,actorId,next})},'mind.memory',sovereignty_snapshot,created_at
       from rpe_v5.rpe_kernel_receipt where receipt_id=${receiptId!} limit 1`;
   }
@@ -288,9 +330,9 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
   for (const portal of d.portals ?? []) await applyProjections(tx,c,{ portal });
   if (d.story) {
     const s = d.story;
-    await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,turn_seq,kind,
+    await tx`INSERT INTO rpe_v5.rpe_story_horizon(world_id,branch_id,reality_id,horizon_id,state_seq,literary_turn_seq,kind,
       title,payload_jsonb,due_clock_ms,discovered_by_seat_ids,deleted)
-      VALUES(${w},${b},${r},${s.horizonId},${n},${s.kind},${s.title},${json(tx, s.payload)},
+      VALUES(${w},${b},${r},${s.horizonId},${n},${c.literaryTurnSeq},${s.kind},${s.title},${json(tx, s.payload)},
         ${s.dueClockMs},${s.discoveredBySeatIds}::text[],${s.deleted})`;
   }
   if (d.sovereignty) {
@@ -298,25 +340,25 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
       WHERE world_id=${w} AND branch_id=${b}`;
   }
   for (const e of d.relations ?? []) {
-    await tx`INSERT INTO rpe_v5.rpe_entity_relation(world_id,branch_id,reality_id,relation_id,turn_seq,type,
-      from_entity_id,to_entity_id,attributes,valid_from_clock_ms,valid_until_clock_ms,visibility,deleted)
-      VALUES(${w},${b},${r},${e.relationId},${n},${e.type},${e.fromEntityId},${e.toEntityId},${json(tx, e.attributes)},
+    await tx`INSERT INTO rpe_v5.rpe_relation_rev(world_id,branch_id,reality_id,relation_id,state_seq,literary_turn_seq,receipt_id,relation_type,
+      from_entity_id,to_entity_id,attributes_jsonb,valid_from_clock_ms,valid_until_clock_ms,visibility,deleted)
+      VALUES(${w},${b},${r},${e.relationId},${n},${c.literaryTurnSeq},${receiptId!},${e.type},${e.fromEntityId},${e.toEntityId},${json(tx, e.attributes)},
         ${e.validFromClockMs},${e.validUntilClockMs ?? null},${e.visibility},${e.deleted ?? false})`;
   }
   if (d.portal) {
     const p = d.portal;
-    await tx`INSERT INTO rpe_v5.rpe_portal(world_id,branch_id,portal_id,turn_seq,from_reality_id,from_place_id,
-      to_reality_id,to_place_id,kind,bidirectional,permeability,transit_rule_blueprint,deleted)
+    await tx`INSERT INTO rpe_v5.rpe_portal(world_id,branch_id,portal_id,state_seq,from_reality_id,from_place_id,
+      to_reality_id,to_place_id,cross_reality_kind,bidirectional,traversal_jsonb,visual_jsonb,attenuation_db,transit_rule_blueprint,deleted)
       VALUES(${w},${b},${p.portalId},${n},${p.fromRealityId},${p.fromPlaceId},${p.toRealityId},${p.toPlaceId},
-        ${p.kind ?? null},${p.bidirectional},${json(tx, p.permeability)},${p.transitRuleBlueprint ?? null},${p.deleted ?? false})`;
+        ${p.kind ?? null},${p.bidirectional},${json(tx, p.permeability.traversal)},${json(tx,p.permeability.visual)},
+        ${p.permeability.acoustic.attenuationDb},${p.transitRuleBlueprint ?? null},${p.deleted ?? false})`;
   }
   if (d.floor) {
-    // A JSON null in rooms is the tombstone for undoing initial authorship.
     const { placeId, plan } = d.floor;
-    await tx`INSERT INTO rpe_v5.rpe_place_floor_plan(world_id,branch_id,reality_id,place_id,turn_seq,
-      scale_meters,rooms,walls,fixtures,anchor_zones)
-      VALUES(${w},${b},${r},${placeId},${n},${plan?.scaleMeters ?? 1},${json(tx, plan?.rooms ?? null)},
-        ${json(tx, plan?.walls ?? [])},${json(tx, plan?.fixtures ?? [])},${json(tx, plan?.anchorZones ?? [])})`;
+    await tx`INSERT INTO rpe_v5.rpe_place_floor_plan(world_id,branch_id,reality_id,place_id,state_seq,
+      geometry_mode,scale_meters,plan_jsonb,deleted)
+      VALUES(${w},${b},${r},${placeId},${n},${plan?.geometryMode ?? "metric_grid"},${plan?.scaleMeters ?? 1},
+        ${json(tx,plan ?? {})},${!plan})`;
   }
   for (const h of d.realities ?? []) {
     if (h.deleted) {
@@ -334,28 +376,21 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
   }
   if (d.binding) {
     const m = d.binding;
-    if (m.deleted) {
-      await tx`UPDATE rpe_v5.rpe_media_binding SET membrane_visibility=membrane_visibility ||
-        jsonb_build_object('retiredAtTurnSeq',${n}::bigint) WHERE world_id=${w} AND branch_id=${b} AND binding_id=${m.bindingId}`;
-    } else {
-      await tx`INSERT INTO rpe_v5.rpe_media_binding(binding_id,world_id,branch_id,media_sha256,target_kind,
-        target_id,expression_tag,picture_ledger_state,membrane_visibility,created_at_turn_seq)
-        VALUES(${m.bindingId},${w},${b},${m.mediaSha256},${m.targetKind},${m.targetId},${m.expressionTag ?? null},
-          ${m.pictureLedgerState ?? null},${json(tx, m.membraneVisibility)},${n})
-        ON CONFLICT(binding_id) DO UPDATE SET membrane_visibility=excluded.membrane_visibility
-        WHERE rpe_media_binding.world_id=excluded.world_id AND rpe_media_binding.branch_id=excluded.branch_id`;
-    }
+    await tx`INSERT INTO rpe_v5.rpe_media_binding(binding_id,world_id,branch_id,media_sha256,target_kind,
+        target_id,expression_tag,picture_ledger_state,membrane_visibility,state_seq,deleted)
+      VALUES(${m.bindingId},${w},${b},${m.mediaSha256},${m.targetKind},${m.targetId},${m.expressionTag ?? null},
+        ${m.pictureLedgerState ?? null},${json(tx, m.membraneVisibility)},${n},${!!m.deleted})
+      ON CONFLICT(binding_id) DO UPDATE SET membrane_visibility=excluded.membrane_visibility,
+        state_seq=excluded.state_seq,deleted=excluded.deleted
+      WHERE rpe_media_binding.world_id=excluded.world_id AND rpe_media_binding.branch_id=excluded.branch_id`;
   }
   if (d.lock) {
     const l = d.lock;
-    const changed = await tx`INSERT INTO rpe_v5.rpe_protected_unknown(lock_id,world_id,branch_id,subject,scope_tags,
-      forbidden_resolution_claims,locked_by,status,released_at_turn_seq,created_at)
-      VALUES(${l.lockId},${w},${l.branchId},${l.subject},${[...l.scopeTags]},${[...l.forbiddenResolutionClaims]},
-        ${l.lockedBy},${l.status},${l.status === "released" ? n : null},${Date.now()})
-      ON CONFLICT(lock_id) DO UPDATE SET status=excluded.status,released_at_turn_seq=excluded.released_at_turn_seq
-      WHERE rpe_protected_unknown.world_id=excluded.world_id AND rpe_protected_unknown.branch_id IS NOT DISTINCT FROM excluded.branch_id
-      RETURNING lock_id`;
-    if (!changed.length) throw new Error("Conflicting lock scope");
+    await tx`INSERT INTO rpe_v5.rpe_protected_unknown(lock_id,world_id,branch_id,state_seq,subject,scope_tags,
+      forbidden_resolution_claims,locked_by,status,released_at_state_seq,released_at_turn_seq,created_at)
+      VALUES(${l.lockId},${w},${l.branchId ?? ""},${n},${l.subject},${[...l.scopeTags]},${[...l.forbiddenResolutionClaims]},
+        ${l.lockedBy},${l.status},${l.status === "released" ? n : null},
+        ${l.status === "released" ? c.headTurnSeq : null},${Date.now()})`;
   }
   if (d.proposal) {
     const p = d.proposal;
@@ -364,8 +399,8 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
         AND proposal_id=${p.proposalId} AND status='pending' RETURNING proposal_id`;
       if (!rows.length) throw new Error("Proposal already decided");
     } else {
-      await tx`INSERT INTO rpe_v5.rpe_canon_proposal(world_id,branch_id,proposal_id,turn_seq,expected_canon_rev,
-        before_slice,after_slice,created_at) SELECT world_id,${b},${p.proposalId},${n},canon_rev,
+      await tx`INSERT INTO rpe_v5.rpe_canon_proposal(world_id,branch_id,proposal_id,state_seq,literary_turn_seq,expected_canon_rev,
+        before_slice,after_slice,created_at) SELECT world_id,${b},${p.proposalId},${n},${c.literaryTurnSeq},canon_rev,
         ${json(tx, { entityId: p.entityId, standing: "established" })},${json(tx, { entityId: p.entityId, standing: "canon" })},
         ${Date.now()} FROM rpe_v5.rpe_world WHERE world_id=${w}`;
     }

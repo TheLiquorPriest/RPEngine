@@ -9,6 +9,7 @@ import type { TransactionSql } from "postgres";
 import { bool, obj, opt, str, type Static } from "@earendil-works/pi-schema";
 import { createPostgresPool, SessionCatalog } from "rp-harness";
 import { defineAsyncOp } from "../../supervisor";
+import { RPE_SCHEMA_VERSION, RPE_TABLE_LIFECYCLE_REGISTRY, verifyTableLifecycleRegistry } from "../ddl/registry";
 import { LiteraryBeats } from "./chronicle";
 import { Archive, type Entry } from "./archive";
 
@@ -20,27 +21,24 @@ const from = { ...db,worldId:id,includeChronicle:opt(bool()),includeBranches:opt
 const to = { ...db,newWorldId:opt(id),title:opt(str({minLength:1,maxLength:512})) };
 const exportAsk = obj({...from,path:str()});
 const importAsk = obj({...to,path:str()});
-const base = ["world","world_opening","branch","reality","branch_snapshot","entity_rev","kernel_head_ptr",
-  "entity_relation","portal","place_floor_plan","wiki_collection","wiki_template","wiki_article","wiki_backlink",
-  "branch_module","blueprint_mount","blueprint_component","blueprint_archetype","protected_unknown","search_chunk"];
-const media = ["media_asset","media_binding"];
-const literary = ["chronicle_turn","chronicle_take","chronicle_beat"];
+function portableParts(chronicle: boolean, media: boolean) {
+  return RPE_TABLE_LIFECYCLE_REGISTRY.filter(t=>t.worldExportIncluded &&
+    (chronicle || !t.tableName.startsWith("rpe_chronicle_")) && (media || !t.tableName.startsWith("rpe_media_")))
+    .map(t=>t.tableName.slice(4));
+}
 
-async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, signal:AbortSignal) {
+async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string,main:string,signal:AbortSignal) {
+  const entry = RPE_TABLE_LIFECYCLE_REGISTRY.find(t=>t.tableName==="rpe_"+part)!;
   if (part==="chronicle_beat") {
-    for await (const row of new LiteraryBeats(tx,q.worldId,signal).rows(undefined,0,undefined,q.includeBranches ? undefined : q.worldId+":main")) yield Buffer.from(row.body+"\n");
+    for await (const row of new LiteraryBeats(tx,q.worldId,signal).rows(undefined,0,undefined,q.includeBranches ? undefined : main)) yield Buffer.from(row.body+"\n");
     return;
   }
   const table = tx.identifier("rpe_v5","rpe_"+part);
-  const [pk] = await tx`select array_agg(a.attname order by k.ord) as keys from pg_index i
-    cross join lateral unnest(i.indkey) with ordinality k(num,ord)
-    join pg_attribute a on a.attrelid=i.indrelid and a.attnum=k.num
-    where i.indrelid=${"rpe_v5.rpe_"+part}::regclass and i.indisprimary limit 1`;
-  const key = (alias:string)=>(pk.keys as string[]).map(k=>tx`${tx.identifier(alias,k)}`).reduce((a,b)=>tx`${a},${b}`);
+  const key = (alias:string)=>entry.pkCols.map(k=>tx`${tx.identifier(alias,k)}`).reduce((a,b)=>tx`${a},${b}`);
   const chronicle = !!q.includeChronicle;
   const clean = part==="branch" ? tx`jsonb_build_object('rph_session_id',null)` :
-    part==="chronicle_take" ? tx`jsonb_build_object('regeneration_feedback',null,'provenance',
-      jsonb_build_object('stateSeq',t.provenance->'stateSeq','realityId',t.provenance->'realityId'))` :
+    part==="chronicle_take" ? tx`jsonb_build_object('regeneration_feedback',null,'beat_actor_entry_points','{}'::jsonb,'provenance',
+      jsonb_build_object('realityId',t.provenance->'realityId'))` :
     part==="chronicle_turn" ? tx`jsonb_build_object('player_input_raw',null,'player_channels',null,
       'phase_b1_status','settled','phase_b2_status','settled')` :
     tx`'{}'::jsonb`;
@@ -52,11 +50,11 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, s
       from ${table} t ${last ? tx`cross join jsonb_populate_record(null::${table},${last}::text::jsonb) p` : tx``}
       where ${part==="media_asset" ? tx`exists(select 1 from rpe_v5.rpe_media_binding b
         where b.media_sha256=t.media_sha256 and b.world_id=${q.worldId}
-        ${q.includeBranches ? tx`` : tx`and b.branch_id=${q.worldId+":main"}`})` : tx`t.world_id=${q.worldId}`}
+        ${q.includeBranches ? tx`` : tx`and b.branch_id=${main}`})` : tx`t.world_id=${q.worldId}`}
       ${last ? tx`and (${key("t")})>(${key("p")})` : tx``}
-      ${part==="world" || part==="world_opening" || q.includeBranches || part==="media_asset" ? tx`` :
-        tx`and (t.branch_id=${q.worldId+":main"} or t.branch_id is null)`}
-      ${part==="search_chunk" ? tx`and (t.layer=1 or (${chronicle} and t.source_kind in ('prose','beat','dialogue')))` : tx``}
+      ${q.includeBranches || (part!=="branch" && !entry.scope.startsWith("branch_")) ? tx`` :
+        tx`and (t.branch_id=${main} or t.branch_id='')`}
+      ${part==="search_chunk" ? tx`and ((t.layer=1 and t.source_kind='wiki') or (${chronicle} and t.source_kind in ('prose','beat','dialogue')))` : tx``}
       ${part==="chronicle_take" ? tx`and exists(select 1 from rpe_v5.rpe_chronicle_turn z
         where z.world_id=t.world_id and z.branch_id=t.branch_id and z.turn_seq=t.turn_seq and z.active_take_id=t.take_id)` : tx``}
       order by ${key("t")} limit 100)
@@ -71,17 +69,22 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string, s
   }
 }
 async function* bundle(tx:TransactionSql,q:Static<typeof exportAsk>, signal:AbortSignal):AsyncGenerator<Entry> {
-  if (!(await tx`select 1 from rpe_v5.rpe_world where world_id=${q.worldId} limit 1`).length) throw new Error("World not found");
-  yield { name:"world/manifest",data:[Buffer.from(JSON.stringify({worldId:q.worldId,chronicle:!!q.includeChronicle,media:true}))] };
-  for (const part of [...base,...media,...q.includeChronicle ? literary : []]) {
-    yield {name:"world/"+part,data:rows(tx,q,part,signal)};
+  await verifyTableLifecycleRegistry(tx);
+  const [root] = await tx`select branch_id from rpe_v5.rpe_branch where world_id=${q.worldId}
+    and parent_branch_id is null and disposition='live' order by created_at,branch_id limit 1`;
+  if (!root) throw new Error("World not found");
+  const main = String(root.branch_id);
+  yield { name:"world/manifest",data:[Buffer.from(JSON.stringify({schemaVersion:RPE_SCHEMA_VERSION,
+    worldId:q.worldId,main,chronicle:!!q.includeChronicle,media:true}))] };
+  for (const part of portableParts(!!q.includeChronicle,true)) {
+    yield {name:"world/"+part,data:rows(tx,q,part,main,signal)};
   }
   let after = "";
   for (;;) {
     const page = await tx`select distinct h.sha from rpe_v5.rpe_media_binding b
       join rpe_v5.rpe_media_asset a using(media_sha256)
       cross join lateral (values(a.media_sha256),(a.thumb_sha256)) h(sha)
-      where b.world_id=${q.worldId} ${q.includeBranches ? tx`` : tx`and b.branch_id=${q.worldId+":main"}`}
+      where b.world_id=${q.worldId} ${q.includeBranches ? tx`` : tx`and b.branch_id=${main}`}
       and h.sha>${after} order by h.sha limit 200`;
     if (!page.length) return;
     for (const {sha} of page) {
@@ -107,19 +110,21 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
   const path = (name:string)=>join(archive.root,"world",name);
   const manifest = Bun.file(path("manifest"));
   if (manifest.size>1024) throw new Error("Invalid world manifest");
-  const {worldId:source,chronicle,media:hasMedia} = await manifest.json();
-  const parts = [...base,...hasMedia ? media : [],...chronicle ? literary : []];
+  const {schemaVersion,worldId:source,main,chronicle,media:hasMedia} = await manifest.json();
+  if (schemaVersion!==RPE_SCHEMA_VERSION || typeof main!=="string" || !main) throw new Error("Invalid world schema");
+  const parts = portableParts(chronicle,hasMedia);
   if (typeof source!=="string" || !source) throw new Error("Invalid world manifest");
   const worldId = q.newWorldId ?? crypto.randomUUID();
   const branch = (b:string)=>{
-    if (typeof b!=="string" || !b.startsWith(source+":") || !/^[a-zA-Z0-9_@.:-]{1,128}$/.test(b.slice(source.length+1)))
-      throw new Error("Invalid branch identity");
-    return worldId+b.slice(source.length);
+    if (b === main) return worldId+":main";
+    if (typeof b!=="string" || !/^[a-zA-Z0-9_@.:-]{1,257}$/.test(b)) throw new Error("Invalid branch identity");
+    return b.startsWith(source+":") ? worldId+b.slice(source.length) : worldId+":"+unique(worldId,b);
   };
   const sessions:string[] = [];
   const catalog = await SessionCatalog.open(q.dataDir,{databaseUrl:q.connectionUrl});
   try {
     return await catalog.sql.begin(async tx=>{
+      await verifyTableLifecycleRegistry(tx);
       let title:string|undefined;
       await tx`create temporary table imported_media(sha text primary key,original boolean) on commit drop`;
       if (hasMedia) await mkdir(join(q.dataDir,"media"),{mode:0o700,recursive:true});
@@ -163,7 +168,10 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           if (r.world_id!==source) throw new Error("Invalid world scope");
           // Preserve native JSON numbers (including 64-bit PRNG seeds) in PostgreSQL.
           const patch:Record<string,unknown> = {world_id:worldId};
-          if (r.branch_id!=null) patch.branch_id = branch(r.branch_id);
+          if (r.branch_id) patch.branch_id = branch(r.branch_id);
+          if (r.rev_id) patch.rev_id = unique(worldId,r.rev_id);
+          if (r.receipt_id) patch.receipt_id = unique(worldId,r.receipt_id);
+          if (r.artifact_id) patch.artifact_id = unique(worldId,r.artifact_id);
           if (part==="world") {
             title = q.title ?? r.title;
             Object.assign(patch,{title,archived:false,created_at:Date.now(),updated_at:Date.now()});
@@ -185,7 +193,7 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           if (part==="branch_snapshot") {
             patch.snapshot_id = unique(worldId,r.snapshot_id);
             const snapshot = r.payload_jsonb;
-            for (const key of snapshot.keys) key[0] = branch(key[0]);
+            for (const key of snapshot.keys) { key[0] = branch(key[0]); key[4] = unique(worldId,key[4]); }
             for (const slice of snapshot.slices) slice.branchId = branch(slice.branchId);
             patch.payload_jsonb = snapshot;
           }
@@ -200,7 +208,7 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           if (part==="search_chunk") patch.chunk_id = unique(worldId,r.chunk_id);
           if (part==="chronicle_turn") Object.assign(patch,{player_input_raw:null,player_channels:null});
           if (part==="chronicle_beat") patch.receipt_ids = [];
-          if (part==="chronicle_take") patch.provenance = {stateSeq:r.provenance?.stateSeq,realityId:r.provenance?.realityId};
+          if (part==="chronicle_take") Object.assign(patch,{provenance:{realityId:r.provenance?.realityId},beat_actor_entry_points:{},regeneration_feedback:null});
           await tx`insert into ${table} (${fields}) select ${fields}
             from jsonb_populate_record(null::${table},${text}::text::jsonb || ${JSON.stringify(patch)}::text::jsonb) limit 1`;
         }

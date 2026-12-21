@@ -8,6 +8,7 @@ import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { createPostgresPool, probePgVector } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { defineAsyncOp } from "../../supervisor";
+import { verifyTableLifecycleRegistry } from "../ddl/registry";
 import { Archive, type Entry } from "./archive";
 
 export { duplicateWorldOp, exportWorldBundleOp, importWorldBundleOp } from "./world";
@@ -23,6 +24,7 @@ function locate(q:{ dataDir:string;id?:string;path?:string }) {
   return join(q.dataDir,"backups",q.id+".rpe-backup");
 }
 async function tables(tx:TransactionSql) {
+  const { live } = await verifyTableLifecycleRegistry(tx);
   const rows = await tx`select c.oid::text as oid,array(select confrelid::text from pg_constraint
       where conrelid=c.oid and contype='f' and confrelid<>c.oid limit 4097) as parents,n.nspname as ns,c.relname as name,
     string_agg(quote_ident(a.attname),',' order by a.attnum) as columns,
@@ -36,6 +38,8 @@ async function tables(tx:TransactionSql) {
     group by c.oid,n.nspname,c.relname order by case c.relname when 'rpe_world' then 0
       when 'rpe_seat_grant' then 1 when 'rpe_media_asset' then 2 else 3 end,n.nspname,c.relname limit 4097`;
   if (rows.length>4096 || rows[0]?.name!=="rpe_world") throw new Error("Invalid database schema");
+  const included = new Set(rows.filter(r=>r.ns==="rpe_v5").map(r=>r.name));
+  for (const name of live) if (!included.has(name)) throw new Error("Backup would omit rpe_v5."+name);
   const pending = new Set(rows.map(r=>r.oid));
   const ordered = [];
   while (pending.size) {

@@ -80,7 +80,7 @@ function save(input,old,next,affected,withAgendas) {
     const data = standingFor(c,org,entityId,clockMs,bp);
     componentWrites.push({entityId,componentId:"memberStanding",data});
     const prefix = "org:"+org+":";
-    const belongs = k=>k.startsWith(prefix) && !k.slice(prefix.length).includes(":");
+    const belongs = k=>typeof k==="string" && k.startsWith(prefix) && !k.slice(prefix.length).includes(":");
     const held = new Set((bp.entity(entityId).competence?.authorityGrants ?? []).filter(belongs));
     const wanted = new Set(data.authorities.filter(belongs));
     for (const authority of held) if (!wanted.has(authority)) authorityGrants.push({entityId,authority,revoke:true});
@@ -99,7 +99,7 @@ function validateSeat(bp,s,now,retainDelegation=false) {
 function found(input) {
   const {args,bp,clockMs} = input;
   const {entityId,...values} = args;
-  if (bp.entity(entityId)?.kind!=="organization") throw Error("Select an organization");
+  if (bp.entity(entityId)?.kind!=="collective") throw Error("Select an organization");
   const old = bp.component(entityId,"orgCharter");
   if (old && (old.status==="winding_down" || old.status==="dissolved" || old.status==="active" && args.status==="founding"))
     throw Error("Cannot reopen the charter");

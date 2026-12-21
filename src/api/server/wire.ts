@@ -82,7 +82,8 @@ export function failure(error: unknown, log: (e: unknown) => void) {
   const fault = error as ApiFault;
   const status = { auth_required: 401, seat_forbidden: 403, veil_locked: 403, membrane_forbidden: 403,
     owner_consent_required: 403, not_found: 404, head_seq_conflict: 409, protected_unknown_locked: 409,
-    conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
+    player_agency_violation: 409, ref_restrict_conflict: 409, swipe_causal_conflict: 409,
+    schema_rollback_requires_backup: 409, conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
     seat_fault: 502, internal_fault: 500 };
   // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
   if (fault?.name === "Error" && Object.hasOwn(status,fault.code)) {

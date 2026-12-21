@@ -34,7 +34,7 @@ async function* approved(tx:TransactionSql,job:string,kinds:ProposalKind[]) {
 
 async function putEntity(tx:TransactionSql,cut:Cut,row:Row,head:number) {
   const p=row.payload;
-  const kind=p.entityKind ?? (row.kind==="field" ? "abstract_concept":row.kind);
+  const kind=p.entityKind==="organization" ? "collective" : p.entityKind ?? (row.kind==="field" ? "phenomenon":row.kind);
   const field=row.kind==="field";
   const entityId=field ? "field:"+Identity.key(p.key):p.entityId;
   const prior=await readState(tx,cut,entityId);
@@ -46,6 +46,7 @@ async function putEntity(tx:TransactionSql,cut:Cut,row:Row,head:number) {
     ...(field && {field:definition})};
   const entity:EntityState={entityId,kind,canonicalName:name,standing:"canon",aliases:[],
     pronouns:{subj:"",obj:"",poss:"",refl:""},aliveOrIntact:true,createdAtTurnSeq:head+1,
+    ...(kind==="collective" && {collectiveMeta:{collectiveKind:p.orgType ?? p.collectiveKind ?? "institution"}}),
     ...(kind==="place" && {place:{level:"zone" as const,parentPlaceIds:[]}}),...prior,attributes,
     ...(row.kind==="person" && row.decision==="edit" && {canonicalName:p.name}),
     ...(p.aliases?.length && {aliases:[...prior?.aliases ?? [],...p.aliases]}),

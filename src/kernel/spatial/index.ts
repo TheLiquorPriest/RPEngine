@@ -1,6 +1,7 @@
 // CORE §3.3 primitives 2–5 and API ch. 4. Place DAG, map and portal revisions, and metric arrivals.
 import { arr, compile, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
-import { kernelValidators, type CrossRealityPortal, type Pose } from "../types";
+import { hasCollectiveAuthority } from "../entities/relations";
+import { kernelValidators, spatialGeometryModeSchema, type CrossRealityPortal, type Pose } from "../types";
 import { effective, lineage, pageSize, readState, readCut, type Cut, type Database,
   type EntityState, type Scope } from "../cow/read";
 import { mutate, revision, type WriteRequest } from "../cow/write";
@@ -10,7 +11,7 @@ const levels = ["region", "settlement", "property", "building", "floor", "room",
 const xy = obj({ x: num(), y: num() });
 const coord = obj({ x: num(), y: num(), z: num() });
 const planSchema = obj({
-  scaleMeters: oneOf([0.74, 1, 1.5, 3]),
+  geometryMode: opt(spatialGeometryModeSchema), scaleMeters: oneOf([0.74, 1, 1.5, 3]),
   rooms: arr(map(unknown())), fixtures: arr(map(unknown())), walls: arr(obj({ from: xy, to: xy })),
   anchorZones: arr(obj({ name: str(), posM: coord, portalId: opt(str()) })),
 });
@@ -45,7 +46,7 @@ export function upsertPlace(sql: Database, q: WriteRequest & { entity: EntitySta
       throw new Error("Invalid place");
     }
     const old = await readState(tx, c, entityId);
-    return { after: { revisions: [revision(c, { ...old, ...q.entity, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headSeq })] } };
+    return { after: { revisions: [revision(c, { ...old, ...q.entity, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headTurnSeq })] } };
   });
 }
 export async function listPlaceSubtree(sql: Database, q: Scope & { placeId: string; cursor?: string; limit?: number }) {
@@ -59,10 +60,9 @@ export async function listPlaceSubtree(sql: Database, q: Scope & { placeId: stri
 
 async function floorAt(sql: Database, c: Cut, placeId: string): Promise<ParcelMap | undefined> {
   const [row] = await sql`WITH l AS (${lineage(sql, c)}) SELECT * FROM rpe_v5.rpe_place_floor_plan p JOIN l USING(branch_id)
-    WHERE world_id=${c.worldId} AND reality_id=${c.realityId} AND place_id=${placeId} AND turn_seq<=max_seq
-    ORDER BY ord DESC,turn_seq DESC LIMIT 1`;
-  if (row?.rooms != null) return { scaleMeters: row.scale_meters, rooms: row.rooms, walls: row.walls,
-    fixtures: row.fixtures, anchorZones: row.anchor_zones };
+    WHERE world_id=${c.worldId} AND reality_id=${c.realityId} AND place_id=${placeId} AND state_seq<=max_seq
+    ORDER BY ord DESC,state_seq DESC LIMIT 1`;
+  if (row && !row.deleted) return { ...row.plan_jsonb, geometryMode: row.geometry_mode, scaleMeters: row.scale_meters };
 }
 export async function getPlaceFloorPlan(sql: Database, q: Scope & { placeId: string }) {
   return floorAt(sql, await readCut(sql, q), q.placeId);
@@ -84,10 +84,11 @@ export function savePlaceFloorPlan(sql: Database, q: WriteRequest & { placeId: s
 
 export async function portalAt(sql: Database, c: Cut, id: string): Promise<Portal | undefined> {
   const [r] = await sql`WITH l AS (${lineage(sql, c)}) SELECT * FROM rpe_v5.rpe_portal p JOIN l USING(branch_id)
-    WHERE world_id=${c.worldId} AND portal_id=${id} AND turn_seq<=max_seq ORDER BY ord DESC,turn_seq DESC LIMIT 1`;
+    WHERE world_id=${c.worldId} AND portal_id=${id} AND state_seq<=max_seq ORDER BY ord DESC,state_seq DESC LIMIT 1`;
   if (r && !r.deleted) return { portalId: r.portal_id, fromRealityId: r.from_reality_id, fromPlaceId: r.from_place_id,
-    toRealityId: r.to_reality_id, toPlaceId: r.to_place_id, bidirectional: r.bidirectional, permeability: r.permeability,
-    ...(r.kind && { kind: r.kind }), ...(r.transit_rule_blueprint && { transitRuleBlueprint: r.transit_rule_blueprint }) };
+    toRealityId: r.to_reality_id, toPlaceId: r.to_place_id, bidirectional: r.bidirectional, permeability: {
+      traversal: r.traversal_jsonb, visual: r.visual_jsonb, acoustic: { attenuationDb: r.attenuation_db },
+    }, ...(r.cross_reality_kind && { kind: r.cross_reality_kind }), ...(r.transit_rule_blueprint && { transitRuleBlueprint: r.transit_rule_blueprint }) };
 }
 export function upsertPortal(sql: Database, q: WriteRequest & { portal: Portal }) {
   return mutate(sql, q, "portal.upsert", async (tx, c) => {
@@ -124,7 +125,8 @@ export async function checkFootprint(sql: Database, c: Cut, entity: EntityState)
   if (hit) throw new Error("Overlapping footprint");
 }
 
-export async function arrivalPose(sql: Database, c: Cut, e: EntityState, pose: Pose, portalId?: string): Promise<Pose> {
+export async function arrivalPose(sql: Database, c: Cut, e: EntityState, pose: Pose, portalId?: string,
+  actorEntityId = e.entityId): Promise<Pose> {
   if (pose.realityId !== c.realityId) throw new Error("Wrong reality");
   const old = e.physicalParent?.mode === "at_place" ? e.physicalParent.pose : undefined;
   const same = old?.placeId === pose.placeId && old.realityId === pose.realityId;
@@ -137,6 +139,10 @@ export async function arrivalPose(sql: Database, c: Cut, e: EntityState, pose: P
     if (!p || !(from || reverse) || p.permeability.traversal.state !== "open" ||
         (pose.footprintM?.w ?? old?.footprintM?.w ?? 0) > (p.permeability.traversal.clearanceM ?? Infinity)) {
       throw new Error("Portal does not allow this arrival");
+    }
+    const required = p.permeability.traversal.requiredAuthorityGrant;
+    if (required && !await hasCollectiveAuthority(sql, { ...c, realityId: old!.realityId }, actorEntityId, required, pose.placeId)) {
+      throw new Error("Missing collective authority to enter this place");
     }
   }
   const plan = await floorAt(sql, c, pose.placeId);
@@ -157,11 +163,11 @@ export async function arrivalPose(sql: Database, c: Cut, e: EntityState, pose: P
   return result;
 }
 
-export function setEntityPose(sql: Database, q: WriteRequest & { entityId: string; pose: Pose; portalId?: string }) {
+export function setEntityPose(sql: Database, q: WriteRequest & { entityId: string; pose: Pose; portalId?: string; actorEntityId?: string }) {
   return mutate(sql, q, "pose.set", async (tx, c) => {
     const e = await readState(tx, c, q.entityId);
     if (!e || e.presence === "away") throw new Error("Entity not present");
-    const pose = await arrivalPose(tx, c, e, q.pose, q.portalId);
+    const pose = await arrivalPose(tx, c, e, q.pose, q.portalId, q.actorEntityId);
     const moved: EntityState = { ...e, presence: "present", physicalParent: { mode: "at_place", pose } };
     await checkFootprint(tx, c, moved);
     return { after: { revisions: [revision(c, moved)] }, targetPlaceId: pose.placeId };

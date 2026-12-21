@@ -1,28 +1,8 @@
-// CORE §§2.2, 8.1, 10 and API chs. 1–6, 9. One serialized bootstrap for the world and read projections.
+// CORE §§2, 8.1, 9.1, 10 and API §§1–6, 9. Serialize native schema setup across isolates.
 import { probePgVector, type PgVectorProbeResult } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
-
-export const RPE_V5_CORE_TABLES = [
-  "rpe_world", "rpe_world_opening", "rpe_branch",
-  "rpe_reality", "rpe_branch_snapshot", "rpe_kernel_receipt",
-  "rpe_entity_rev", "rpe_kernel_head_ptr", "rpe_chronicle_turn",
-  "rpe_chronicle_take", "rpe_chronicle_beat", "rpe_cast_tier1_slot",
-  "rpe_cast_tier2_memory", "rpe_cast_tier3_self", "rpe_cast_sensory_inbox",
-  "rpe_cast_private_desk", "rpe_secret_twin_hash", "rpe_blueprint_component",
-  "rpe_blueprint_tick_ledger", "rpe_media_asset", "rpe_media_binding",
-  "rpe_seat_grant", "rpe_wiki_article", "rpe_wiki_backlink",
-  "rpe_protected_unknown", "rpe_growth_proposal", "rpe_cast_objection",
-  "rpe_engine_friction", "rpe_blueprint_archetype", "rpe_pending_external_request",
-  "rpe_search_chunk", "rpe_auth_session", "rpe_entity_relation",
-  "rpe_portal", "rpe_place_floor_plan", "rpe_wiki_collection",
-  "rpe_wiki_template", "rpe_branch_module", "rpe_canon_proposal",
-  "rpe_story_horizon", "rpe_wiki_activation_state",
-  "rpe_blueprint_mount", "rpe_migration_report", "rpe_mcp_grant",
-  "rpe_ingestion_job", "rpe_ingestion_charge", "rpe_ingestion_upload",
-  "rpe_ingestion_source", "rpe_ingestion_candidate", "rpe_ingestion_tray",
-  "rpe_ingestion_domain_pref", "rpe_ingestion_actor", "rpe_ingestion_edge",
-  "rpe_epoch_run",
-] as const;
+import { verifyTableLifecycleRegistry } from "./registry";
+export * from "./registry";
 
 const ddl = `
 CREATE SCHEMA IF NOT EXISTS rpe_v5;
@@ -30,249 +10,234 @@ CREATE EXTENSION IF NOT EXISTS ltree;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_world (
-  world_id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
+  world_id TEXT PRIMARY KEY, title TEXT NOT NULL,
   surface_voice TEXT NOT NULL DEFAULT 'parchment' CHECK (surface_voice IN ('parchment','arcane','editorial','noir')),
-  forged_sovereignty JSONB NOT NULL,
-  default_sovereignty JSONB NOT NULL,
-  canon_rev BIGINT NOT NULL DEFAULT 1,
-  archived BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at BIGINT NOT NULL,
-  updated_at BIGINT NOT NULL
+  default_posture_mode TEXT NOT NULL DEFAULT 'solo_play' CHECK (default_posture_mode IN ('solo_play','vtt_table','book_showrun','world_forge')),
+  forged_sovereignty JSONB NOT NULL, default_sovereignty JSONB NOT NULL,
+  canon_rev BIGINT NOT NULL DEFAULT 1, archived BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_world_opening (
   world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE,
-  opening_id TEXT NOT NULL,
-  label TEXT NOT NULL,
-  mode_preset TEXT NOT NULL CHECK (mode_preset IN ('play','table','showrun','workshop')),
-  prose_template TEXT NOT NULL,
-  initial_place_id TEXT,
+  opening_id TEXT NOT NULL, label TEXT NOT NULL,
+  mode_preset TEXT NOT NULL CHECK (mode_preset IN ('solo_play','vtt_table','book_showrun','world_forge')),
+  prose_template TEXT NOT NULL, initial_place_id TEXT,
   initial_clock_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+  initial_pov_entity_ids TEXT[] NOT NULL DEFAULT '{}',
+  initial_cast_placements JSONB NOT NULL DEFAULT '[]'::jsonb,
   sort_order INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (world_id, opening_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_branch (
   world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE,
-  branch_id TEXT NOT NULL,
-  parent_branch_id TEXT,
+  branch_id TEXT NOT NULL, parent_branch_id TEXT, fork_state_seq BIGINT,
   fork_turn_seq BIGINT,
   lineage_path LTREE NOT NULL,
-  ancestry JSONB NOT NULL DEFAULT '[]'::jsonb,
-  base_snapshot_id TEXT,
+  ancestry JSONB NOT NULL DEFAULT '[]'::jsonb, base_snapshot_id TEXT,
   disposition TEXT NOT NULL CHECK (disposition IN ('live','rehearsal','promoted','archived','discarded')),
-  label TEXT NOT NULL,
-  pinned BOOLEAN NOT NULL DEFAULT FALSE,
-  head_seq BIGINT NOT NULL DEFAULT 0,
-  active_reality_id TEXT NOT NULL DEFAULT 'r1',
-  sovereignty_profile JSONB NOT NULL,
+  label TEXT NOT NULL, pinned BOOLEAN NOT NULL DEFAULT FALSE,
+  head_seq BIGINT NOT NULL DEFAULT 0, head_turn_seq BIGINT NOT NULL DEFAULT 0,
+  active_reality_id TEXT NOT NULL DEFAULT 'r1', sovereignty_profile JSONB NOT NULL,
   story_source_mode TEXT NOT NULL DEFAULT 'everyone' CHECK (story_source_mode IN ('everyone','replies')),
-  context_horizon_turn_seq BIGINT NOT NULL DEFAULT 0,
-  rph_session_id TEXT NOT NULL,
-  created_at BIGINT NOT NULL,
-  updated_at BIGINT NOT NULL,
+  scene_focalizer_actor_id TEXT,
+  vtt_turn_mode TEXT NOT NULL DEFAULT 'free_form' CHECK (vtt_turn_mode IN ('free_form','turn_order','simultaneous_collect')),
+  context_horizon_turn_seq BIGINT NOT NULL DEFAULT 0, rph_session_id TEXT NOT NULL,
+  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
   PRIMARY KEY (world_id, branch_id)
 );
 CREATE INDEX IF NOT EXISTS rpe_branch_tree_idx ON rpe_v5.rpe_branch USING GIST (lineage_path);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_reality (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
   label TEXT NOT NULL,
   source_kind TEXT NOT NULL CHECK (source_kind IN ('world_revision','turn_snapshot_copy','blank_pocket')),
-  source_world_id TEXT NOT NULL,
-  source_revision_id TEXT,
-  source_turn_seq BIGINT,
+  source_world_id TEXT NOT NULL, source_revision_id TEXT, source_turn_seq BIGINT,
   clock_epoch_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
   clock_rate_ratio DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-  active_scene BOOLEAN NOT NULL DEFAULT FALSE,
-  linked_world_id TEXT,
+  active_scene BOOLEAN NOT NULL DEFAULT FALSE, linked_world_id TEXT,
   PRIMARY KEY (world_id, branch_id, reality_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_branch_snapshot (
-  snapshot_id TEXT PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  at_turn_seq BIGINT NOT NULL,
-  payload_jsonb JSONB NOT NULL,
-  byte_size BIGINT NOT NULL,
-  created_at BIGINT NOT NULL
+  snapshot_id TEXT PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  at_state_seq BIGINT NOT NULL, at_turn_seq BIGINT NOT NULL, payload_jsonb JSONB NOT NULL,
+  byte_size BIGINT NOT NULL, created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_receipt (
   receipt_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  take_id TEXT NOT NULL,
-  beat_index INTEGER NOT NULL DEFAULT 0,
-  world_clock_ms DOUBLE PRECISION NOT NULL,
-  actor_seat TEXT NOT NULL,
-  op_kind TEXT NOT NULL,
-  target_entity_ids TEXT[] NOT NULL DEFAULT '{}',
-  target_place_id TEXT,
-  before_slice JSONB NOT NULL,
-  after_slice JSONB NOT NULL,
-  worded_summary TEXT NOT NULL,
-  sovereignty_snapshot JSONB NOT NULL,
-  blueprint_id TEXT,
-  blueprint_semver TEXT,
-  superseded_by_receipt_id UUID,
-  created_at BIGINT NOT NULL
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT, take_id TEXT,
+  beat_index INTEGER NOT NULL DEFAULT 0, world_clock_ms DOUBLE PRECISION NOT NULL,
+  actor_seat TEXT NOT NULL, op_kind TEXT NOT NULL,
+  target_entity_ids TEXT[] NOT NULL DEFAULT '{}', target_place_id TEXT,
+  before_slice JSONB NOT NULL, after_slice JSONB NOT NULL, worded_summary TEXT NOT NULL,
+  sovereignty_snapshot JSONB NOT NULL, blueprint_id TEXT, blueprint_semver TEXT,
+  superseded_by_receipt_id UUID, created_at BIGINT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS rpe_receipt_branch_turn_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, turn_seq DESC);
-CREATE INDEX IF NOT EXISTS rpe_receipt_branch_reality_turn_idx ON rpe_v5.rpe_kernel_receipt
-  (world_id, branch_id, reality_id, turn_seq DESC, created_at DESC) WHERE superseded_by_receipt_id IS NULL;
-CREATE INDEX IF NOT EXISTS rpe_receipt_branch_op_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, op_kind);
+CREATE INDEX IF NOT EXISTS rpe_receipt_branch_state_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, state_seq DESC);
 CREATE INDEX IF NOT EXISTS rpe_receipt_entities_gin ON rpe_v5.rpe_kernel_receipt USING GIN (target_entity_ids);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_rev (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  entity_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
   receipt_id UUID NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('person','place','item','container','vehicle','organization','parcel','abstract_concept')),
-  canonical_name TEXT NOT NULL,
-  human_handle TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('person','place','item','container','vehicle','collective','parcel','phenomenon')),
+  canonical_name TEXT NOT NULL, human_handle TEXT,
   standing TEXT NOT NULL CHECK (standing IN ('provisional','established','canon')),
-  speaker_color TEXT,
-  state_json JSONB NOT NULL,
-  physical_parent JSONB,
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  PRIMARY KEY (world_id, branch_id, reality_id, entity_id, turn_seq)
+  speaker_color TEXT, alive_or_intact BOOLEAN NOT NULL DEFAULT TRUE,
+  is_public_baseline BOOLEAN NOT NULL DEFAULT FALSE, state_json JSONB NOT NULL,
+  physical_parent JSONB, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, reality_id, entity_id, state_seq)
 );
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_head_ptr (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  entity_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  receipt_id UUID NOT NULL,
-  kind TEXT NOT NULL,
-  canonical_name TEXT NOT NULL,
-  human_handle TEXT,
-  standing TEXT NOT NULL,
-  place_id TEXT,
-  parent_entity_id TEXT,
-  parent_mode TEXT CHECK (parent_mode IN ('at_place','inside','upon','part_of')),
+CREATE INDEX IF NOT EXISTS rpe_entity_receipt_idx ON rpe_v5.rpe_entity_rev (receipt_id, reality_id, entity_id);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_relation_rev (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  relation_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  receipt_id UUID NOT NULL, relation_type TEXT NOT NULL, from_entity_id TEXT NOT NULL,
+  to_entity_id TEXT NOT NULL, attributes_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
+  valid_from_clock_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+  valid_until_clock_ms DOUBLE PRECISION,
+  visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public','restricted','secret')),
   deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, reality_id, relation_id, state_seq)
+);
+CREATE INDEX IF NOT EXISTS rpe_rel_from_idx ON rpe_v5.rpe_relation_rev (branch_id, reality_id, from_entity_id, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_rel_to_idx   ON rpe_v5.rpe_relation_rev (branch_id, reality_id, to_entity_id, state_seq DESC);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_head_ptr (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  entity_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  receipt_id UUID NOT NULL, kind TEXT NOT NULL, canonical_name TEXT NOT NULL,
+  human_handle TEXT, standing TEXT NOT NULL, place_id TEXT, parent_entity_id TEXT,
+  parent_mode TEXT CHECK (parent_mode IN ('at_place','inside','upon','part_of')),
+  alive_or_intact BOOLEAN NOT NULL DEFAULT TRUE, deleted BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (branch_id, reality_id, entity_id)
 );
 CREATE INDEX IF NOT EXISTS rpe_head_ptr_place_idx ON rpe_v5.rpe_kernel_head_ptr (branch_id, reality_id, place_id) WHERE NOT deleted;
-CREATE INDEX IF NOT EXISTS rpe_head_ptr_kind_idx ON rpe_v5.rpe_kernel_head_ptr (branch_id, reality_id, kind) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_head_ptr_kind_idx  ON rpe_v5.rpe_kernel_head_ptr (branch_id, reality_id, kind) WHERE NOT deleted;
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_place_floor_plan (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  place_id TEXT NOT NULL, state_seq BIGINT NOT NULL,
+  geometry_mode TEXT NOT NULL DEFAULT 'metric_grid' CHECK (geometry_mode IN ('metric_grid','hex_grid','node_route_map')),
+  scale_meters DOUBLE PRECISION NOT NULL DEFAULT 1.0, plan_jsonb JSONB NOT NULL,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, reality_id, place_id, state_seq)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_portal (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, portal_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, from_reality_id TEXT NOT NULL, from_place_id TEXT NOT NULL,
+  to_reality_id TEXT NOT NULL, to_place_id TEXT NOT NULL,
+  bidirectional BOOLEAN NOT NULL DEFAULT TRUE, traversal_jsonb JSONB NOT NULL,
+  visual_jsonb JSONB NOT NULL, attenuation_db DOUBLE PRECISION NOT NULL DEFAULT 0,
+  transit_rule_blueprint TEXT,
+  CHECK (from_reality_id = to_reality_id OR cross_reality_kind IS NOT NULL),
+  cross_reality_kind TEXT CHECK (cross_reality_kind IN ('dimensional','temporal','dream','astral')),
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, portal_id, state_seq)
+);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_chronicle_turn (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  active_take_id TEXT NOT NULL,
-  workflow_kind TEXT NOT NULL,
-  situations TEXT[] NOT NULL,
-  player_input_raw TEXT,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, turn_seq BIGINT NOT NULL,
+  active_take_id TEXT NOT NULL, committed_state_seq BIGINT, prior_committed_state_seq BIGINT,
+  workflow_kind TEXT NOT NULL, situations TEXT[] NOT NULL, player_input_raw TEXT,
   player_channels JSONB,
   phase_b1_status TEXT NOT NULL CHECK (phase_b1_status IN ('pending','settled','faulted')),
   phase_b2_status TEXT NOT NULL CHECK (phase_b2_status IN ('pending','settled','faulted')),
-  bookmarked BOOLEAN NOT NULL DEFAULT FALSE,
-  chapter_title TEXT,
-  created_at BIGINT NOT NULL,
+  bookmarked BOOLEAN NOT NULL DEFAULT FALSE, chapter_title TEXT, created_at BIGINT NOT NULL,
   PRIMARY KEY (world_id, branch_id, turn_seq)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_chronicle_take (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, turn_seq BIGINT NOT NULL,
   take_id TEXT NOT NULL,
   swipe_mode TEXT NOT NULL CHECK (swipe_mode IN ('initial','another_telling','afresh','partial_revise','historical_revise')),
-  regeneration_feedback TEXT,
-  starred BOOLEAN NOT NULL DEFAULT FALSE,
-  pre_release_watermark_seq BIGINT,
+  regeneration_feedback TEXT, starred BOOLEAN NOT NULL DEFAULT FALSE,
+  pre_turn_state_seq BIGINT NOT NULL DEFAULT 0,
+  post_turn_state_seq BIGINT NOT NULL DEFAULT 0,
+  beat_actor_entry_points JSONB NOT NULL DEFAULT '{}'::jsonb,
   prng_seed NUMERIC(20,0) NOT NULL,
-  provenance JSONB NOT NULL,
-  created_at BIGINT NOT NULL,
+  provenance JSONB NOT NULL, created_at BIGINT NOT NULL,
   PRIMARY KEY (world_id, branch_id, turn_seq, take_id)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_chronicle_beat (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  take_id TEXT NOT NULL,
-  beat_index INTEGER NOT NULL,
-  part_name TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  place_id TEXT,
-  world_clock_ms DOUBLE PRECISION NOT NULL,
-  prose_literal TEXT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, turn_seq BIGINT NOT NULL,
+  take_id TEXT NOT NULL, beat_index INTEGER NOT NULL, part_name TEXT NOT NULL,
+  reality_id TEXT NOT NULL, place_id TEXT, scene_focalizer_actor_id TEXT,
+  world_clock_ms DOUBLE PRECISION NOT NULL, prose_literal TEXT NOT NULL,
   speaker_spans JSONB NOT NULL DEFAULT '[]'::jsonb,
+  membrane_acl JSONB NOT NULL DEFAULT '{"visibility":"public","knownSeatIds":[]}'::jsonb,
   receipt_ids UUID[] NOT NULL DEFAULT '{}',
   PRIMARY KEY (world_id, branch_id, turn_seq, take_id, beat_index)
 );
--- Sparse prefix joins resolve the branch from a preceding take. Before
--- statistics are available, seek the turn even without that branch key.
-CREATE INDEX IF NOT EXISTS rpe_take_world_turn_idx ON rpe_v5.rpe_chronicle_take (world_id, turn_seq);
-CREATE INDEX IF NOT EXISTS rpe_beat_world_turn_idx ON rpe_v5.rpe_chronicle_beat (world_id, turn_seq);
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_tier1_slot (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  slot_id TEXT NOT NULL,
-  slot_index SMALLINT NOT NULL CHECK (slot_index BETWEEN 1 AND 12),
-  kind TEXT NOT NULL CHECK (kind IN ('scene_read','active_want','acute_fear','unspoken_subtext','material_pressure','active_plan')),
-  text_vernacular TEXT NOT NULL,
-  source_blueprint_id TEXT,
-  updated_at_turn_seq BIGINT NOT NULL,
-  PRIMARY KEY (branch_id, actor_id, slot_id)
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_tier2_memory (
-  memory_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  world_clock_ms DOUBLE PRECISION NOT NULL,
-  subjective_text TEXT NOT NULL,
-  emotional_charge DOUBLE PRECISION NOT NULL CHECK (emotional_charge BETWEEN 0.0 AND 1.0),
-  retention TEXT NOT NULL CHECK (retention IN ('ephemeral','scar','oath','secret')),
-  source_receipt_ids UUID[] NOT NULL DEFAULT '{}',
-  provenance JSONB NOT NULL,
-  entity_refs TEXT[] NOT NULL DEFAULT '{}',
-  place_id TEXT,
-  tsv_en TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', subjective_text)) STORED
-);
-CREATE INDEX IF NOT EXISTS rpe_tier2_receipts_gin ON rpe_v5.rpe_cast_tier2_memory USING GIN (source_receipt_ids);
-CREATE INDEX IF NOT EXISTS rpe_tier2_actor_turn_idx ON rpe_v5.rpe_cast_tier2_memory (branch_id, actor_id, turn_seq DESC);
-CREATE INDEX IF NOT EXISTS rpe_tier2_tsv_gin ON rpe_v5.rpe_cast_tier2_memory USING GIN (tsv_en);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_tier3_self (
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_seat_config (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL,
   seat_tier TEXT NOT NULL CHECK (seat_tier IN ('principal','ensemble_member','extra','parked')),
   ensemble_group_id TEXT,
   understudy_mode TEXT NOT NULL DEFAULT 'off' CHECK (understudy_mode IN ('off','mind','spirit','free')),
   cast_line_trusted BOOLEAN NOT NULL DEFAULT FALSE,
-  payload_jsonb JSONB NOT NULL,
-  updated_at_turn_seq BIGINT NOT NULL,
-  PRIMARY KEY (branch_id, actor_id)
+  competence_envelope JSONB NOT NULL DEFAULT '{}'::jsonb, player_persona JSONB,
+  geological_self JSONB NOT NULL DEFAULT '{}'::jsonb,
+  working_slots JSONB NOT NULL DEFAULT '[]'::jsonb, crystallized_at_state_seq BIGINT,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, actor_id, state_seq)
 );
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_episode (
+  episode_id UUID PRIMARY KEY,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  undated BOOLEAN NOT NULL DEFAULT FALSE, world_clock_ms DOUBLE PRECISION NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('witnessed','overheard','told_by','rumor','dreamed','ingested')),
+  rumor_hops INTEGER NOT NULL DEFAULT 0, source_actor_id TEXT, source_episode_id UUID,
+  source_receipt_ids UUID[] NOT NULL DEFAULT '{}', summary_md TEXT NOT NULL,
+  agenda_lens TEXT NOT NULL DEFAULT '',
+  emotional_charge DOUBLE PRECISION NOT NULL CHECK (emotional_charge BETWEEN 0.0 AND 1.0),
+  sensory_fidelity TEXT NOT NULL CHECK (sensory_fidelity IN ('vivid','settled','faded','muffled','visual_only')),
+  retention TEXT NOT NULL CHECK (retention IN ('ephemeral','standard','scar','oath','secret')),
+  entity_refs TEXT[] NOT NULL DEFAULT '{}', place_id TEXT, struck_at_state_seq BIGINT,
+  retcon_fence_id TEXT,
+  tsv_en TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', summary_md)) STORED
+);
+CREATE INDEX IF NOT EXISTS rpe_episode_receipts_gin ON rpe_v5.rpe_cast_episode USING GIN (source_receipt_ids);
+CREATE INDEX IF NOT EXISTS rpe_episode_actor_state_idx ON rpe_v5.rpe_cast_episode (branch_id, actor_id, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_episode_source_ep_idx ON rpe_v5.rpe_cast_episode (branch_id, source_episode_id) WHERE source_episode_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rpe_episode_tsv_gin ON rpe_v5.rpe_cast_episode USING GIN (tsv_en);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_belief (
+  belief_rev_id UUID PRIMARY KEY,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('person','collective','place','item','wiki')),
+  subject_id TEXT NOT NULL, claim_facet TEXT NOT NULL DEFAULT 'general',
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  stance TEXT NOT NULL CHECK (stance IN ('certain','suspects','rationalizing','doubts','dismisses','deceived')),
+  claim_md TEXT NOT NULL,
+  confidence_bps INTEGER NOT NULL CHECK (confidence_bps BETWEEN 0 AND 10000),
+  epistemic_mode TEXT NOT NULL CHECK (epistemic_mode IN ('firsthand','hearsay','testimony','authored_stance','inferred','dreamed','rationalized')),
+  supporting_episode_ids UUID[] NOT NULL DEFAULT '{}',
+  derived_from_belief_rev_ids UUID[] NOT NULL DEFAULT '{}', warped_from_belief_rev_id UUID,
+  contradicts_refs TEXT[] NOT NULL DEFAULT '{}', retcon_fence_id TEXT, divergence_note TEXT,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS rpe_belief_lookup_idx ON rpe_v5.rpe_cast_belief (branch_id, reality_id, actor_id, subject_kind, subject_id, claim_facet, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_belief_episodes_gin ON rpe_v5.rpe_cast_belief USING GIN (supporting_episode_ids);
+CREATE INDEX IF NOT EXISTS rpe_belief_derived_gin  ON rpe_v5.rpe_cast_belief USING GIN (derived_from_belief_rev_ids);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_sensory_inbox (
   sensory_id UUID PRIMARY KEY,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  beat_index INTEGER NOT NULL,
-  source_receipt_id UUID,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  beat_index INTEGER NOT NULL DEFAULT 0, source_receipt_id UUID,
   clarity TEXT NOT NULL CHECK (clarity IN ('clear','muffled','visual_only','indistinct')),
   perceived_text TEXT NOT NULL,
   encoding_state TEXT NOT NULL CHECK (encoding_state IN ('heard_waiting','alerted_mid_scene','consolidated')),
@@ -281,253 +246,207 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_sensory_inbox (
 CREATE INDEX IF NOT EXISTS rpe_sensory_inbox_pending_idx ON rpe_v5.rpe_cast_sensory_inbox (branch_id, actor_id, encoding_state);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_private_desk (
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  doc_path TEXT NOT NULL,
-  content_md TEXT NOT NULL,
-  updated_at_turn_seq BIGINT NOT NULL,
-  PRIMARY KEY (branch_id, actor_id, doc_path)
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+  doc_path TEXT NOT NULL, state_seq BIGINT NOT NULL, content_md TEXT NOT NULL,
+  retcon_fence_id TEXT, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, actor_id, doc_path, state_seq)
 );
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_secret_twin_hash (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  norm_sha256 TEXT NOT NULL,
-  known_seat_ids TEXT[] NOT NULL,
-  hidden_from_seat_ids TEXT[] NOT NULL,
-  source_ref TEXT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, norm_sha256, source_ref)
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_mount (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  blueprint_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  semver TEXT NOT NULL,
-  granularity TEXT NOT NULL CHECK (granularity IN ('off','narrative','detailed','simulation')),
-  rule_binding_policy TEXT NOT NULL DEFAULT 'log_and_reconcile' CHECK (rule_binding_policy IN ('log_and_reconcile','hard_stop_before_release')),
-  verb_approval_policies JSONB NOT NULL DEFAULT '{}'::jsonb,
-  paused_hooks TEXT[] NOT NULL DEFAULT '{}',
-  enabled BOOLEAN NOT NULL DEFAULT TRUE,
-  bundle_jsonb JSONB,
-  updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, blueprint_id)
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
-  migration_id TEXT PRIMARY KEY,
-  source_kind TEXT NOT NULL CHECK (source_kind IN ('pg_v4','sqlite_v4','combined')),
-  status TEXT NOT NULL CHECK (status IN ('running','verified','aborted','completed')),
-  schema_pointer_flipped BOOLEAN NOT NULL DEFAULT FALSE,
-  peak_rss_bytes BIGINT NOT NULL DEFAULT 0,
-  table_digests_jsonb JSONB NOT NULL DEFAULT '[]'::jsonb,
-  summary_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
-  error_message TEXT,
-  started_at BIGINT NOT NULL,
-  completed_at BIGINT
-);
-CREATE INDEX IF NOT EXISTS rpe_migration_latest ON rpe_v5.rpe_migration_report (schema_pointer_flipped DESC, started_at DESC, migration_id DESC);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_component (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  blueprint_id TEXT NOT NULL,
-  component_id TEXT NOT NULL,
-  entity_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  semver TEXT NOT NULL,
-  data_jsonb JSONB NOT NULL,
-  PRIMARY KEY (branch_id, reality_id, blueprint_id, component_id, entity_id)
-);
-CREATE INDEX IF NOT EXISTS rpe_bp_comp_gin ON rpe_v5.rpe_blueprint_component USING GIN (data_jsonb jsonb_path_ops);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_tick_ledger (
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  blueprint_id TEXT NOT NULL,
-  schedule_id TEXT NOT NULL,
-  entity_id TEXT NOT NULL,
-  period_key TEXT NOT NULL,
-  receipt_id UUID NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  blueprint_id TEXT NOT NULL, schedule_id TEXT NOT NULL, entity_id TEXT NOT NULL,
+  period_key TEXT NOT NULL, state_seq BIGINT NOT NULL, receipt_id UUID NOT NULL,
   settled_at_clock_ms DOUBLE PRECISION NOT NULL,
   PRIMARY KEY (branch_id, reality_id, blueprint_id, schedule_id, entity_id, period_key)
 );
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_asset (
-  media_sha256 TEXT PRIMARY KEY,
-  mime_type TEXT NOT NULL,
-  width INTEGER NOT NULL,
-  height INTEGER NOT NULL,
-  byte_size BIGINT NOT NULL,
-  thumb_sha256 TEXT,
-  storage_rel_path TEXT NOT NULL,
-  created_at BIGINT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_binding (
-  binding_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  media_sha256 TEXT NOT NULL REFERENCES rpe_v5.rpe_media_asset(media_sha256),
-  target_kind TEXT NOT NULL CHECK (target_kind IN ('entity_portrait','entity_expression','place_map','wiki_plate','turn_picture','chat_attachment')),
-  target_id TEXT NOT NULL,
-  expression_tag TEXT,
-  picture_ledger_state TEXT CHECK (picture_ledger_state IN ('kept','lost')),
-  membrane_visibility JSONB NOT NULL,
-  created_at_turn_seq BIGINT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS rpe_media_turn_picture_idx ON rpe_v5.rpe_media_binding
-  (target_id, world_id, branch_id, binding_id) WHERE target_kind='turn_picture';
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_grant (
-  grant_id TEXT PRIMARY KEY,
-  token_sha256 TEXT NOT NULL UNIQUE,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  seat_id TEXT NOT NULL,
-  allowed_posture TEXT NOT NULL DEFAULT 'table_player' CHECK (allowed_posture IN ('table_player','consumer_reader')),
-  label TEXT NOT NULL,
-  expires_at BIGINT,
-  revoked_at BIGINT,
-  created_at BIGINT NOT NULL
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_archetype (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, blueprint_id TEXT NOT NULL,
+  archetype_id TEXT NOT NULL, state_seq BIGINT NOT NULL, label TEXT NOT NULL,
+  entity_kind TEXT NOT NULL, default_records JSONB NOT NULL,
+  competence_tags TEXT[] NOT NULL DEFAULT '{}', deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, blueprint_id, archetype_id, state_seq)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_article (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  slug TEXT NOT NULL,
-  collection_id TEXT,
-  title TEXT NOT NULL,
-  entity_id TEXT,
-  human_handle TEXT,
-  markdown_template TEXT NOT NULL,
-  activation_rule JSONB NOT NULL,
-  turn_seq BIGINT NOT NULL DEFAULT 0,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, slug TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, collection_id TEXT,
+  epistemic_tier TEXT NOT NULL DEFAULT 'objective_truth' CHECK (epistemic_tier IN ('objective_truth','meta_secret','shared_belief','character_perspective')),
+  title TEXT NOT NULL, public_title TEXT, public_slug TEXT, entity_id TEXT,
+  human_handle TEXT, markdown_template TEXT NOT NULL, retcon_fence JSONB, tier3_scope JSONB,
+  native_activation JSONB NOT NULL, legacy_trigger_facet JSONB,
+  needs_public_review BOOLEAN NOT NULL DEFAULT FALSE, deleted BOOLEAN NOT NULL DEFAULT FALSE,
   updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, slug)
+  PRIMARY KEY (world_id, branch_id, slug, state_seq)
 );
-CREATE INDEX IF NOT EXISTS rpe_wiki_entity_idx ON rpe_v5.rpe_wiki_article (world_id, branch_id, entity_id) WHERE entity_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rpe_wiki_entity_idx ON rpe_v5.rpe_wiki_article (world_id, branch_id, entity_id) WHERE entity_id IS NOT NULL AND NOT deleted;
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_activation_state (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, slug TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT NOT NULL, sticky_until_turn_seq BIGINT,
+  cooldown_until_turn_seq BIGINT, last_activated_turn_seq BIGINT,
+  PRIMARY KEY (world_id, branch_id, slug, state_seq)
+);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_backlink (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  from_slug TEXT NOT NULL,
-  to_slug TEXT NOT NULL,
-  section_anchor TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (world_id, branch_id, from_slug, to_slug, section_anchor)
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, from_slug TEXT NOT NULL,
+  to_slug TEXT NOT NULL, section_anchor TEXT NOT NULL DEFAULT '', state_seq BIGINT NOT NULL,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, from_slug, to_slug, section_anchor, state_seq)
 );
-CREATE INDEX IF NOT EXISTS rpe_wiki_backlink_to_idx ON rpe_v5.rpe_wiki_backlink (world_id, branch_id, to_slug);
+CREATE INDEX IF NOT EXISTS rpe_wiki_backlink_to_idx ON rpe_v5.rpe_wiki_backlink (world_id, branch_id, to_slug) WHERE NOT deleted;
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_turn_seat_context_trace (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT NOT NULL, take_id TEXT NOT NULL,
+  beat_index INTEGER NOT NULL, seat_id TEXT NOT NULL, seat_role TEXT NOT NULL,
+  zone_hashes JSONB NOT NULL, zone_tokens JSONB NOT NULL,
+  cache_hit_ratio DOUBLE PRECISION NOT NULL DEFAULT 0, cache_break_cause TEXT,
+  remembered_slugs TEXT[] NOT NULL DEFAULT '{}',
+  entered_or_updated_slugs TEXT[] NOT NULL DEFAULT '{}',
+  available_opened_slugs TEXT[] NOT NULL DEFAULT '{}',
+  available_unopened_slugs TEXT[] NOT NULL DEFAULT '{}',
+  withheld_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+  PRIMARY KEY (world_id, branch_id, literary_turn_seq, take_id, beat_index, seat_id)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_guidance_artifact (
+  artifact_id UUID PRIMARY KEY,
+  layer TEXT NOT NULL CHECK (layer IN ('global','world','branch')),
+  world_id TEXT NOT NULL DEFAULT '', branch_id TEXT NOT NULL DEFAULT '',
+  rel_path TEXT NOT NULL, state_seq BIGINT NOT NULL DEFAULT 0,
+  mode TEXT NOT NULL DEFAULT 'replace' CHECK (mode IN ('replace','append')),
+  off_flag BOOLEAN NOT NULL DEFAULT FALSE, content TEXT NOT NULL, base_shipped_sha256 TEXT,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rpe_guidance_lookup_idx ON rpe_v5.rpe_guidance_artifact (layer, world_id, branch_id, rel_path, state_seq DESC);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_imported_reference (
+  ref_id TEXT NOT NULL, world_id TEXT NOT NULL REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('preset','loom_item','lumia_item','imported_codex','legacy_regex_pcre')),
+  title TEXT NOT NULL, category TEXT NOT NULL DEFAULT '', content_md TEXT NOT NULL,
+  metadata_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb, created_at BIGINT NOT NULL,
+  PRIMARY KEY (world_id, ref_id)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_display_style_rule (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL DEFAULT '', rule_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL DEFAULT 0, label TEXT NOT NULL, pattern TEXT NOT NULL,
+  flags TEXT NOT NULL DEFAULT 'g', replacement_template TEXT NOT NULL,
+  placement TEXT[] NOT NULL DEFAULT '{prose}', min_depth INTEGER, max_depth INTEGER,
+  trim_strings TEXT[] NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  engine_status TEXT NOT NULL DEFAULT 'active_re2' CHECK (engine_status IN ('active_re2','needs_re2_rewrite','needs_craft_migration','retired_tag_stripper')),
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, rule_id, state_seq)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_branch_staged_adjustment (
+  adjustment_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, receipt_id UUID NOT NULL, worded_summary TEXT NOT NULL,
+  include_in_next_turn BOOLEAN NOT NULL DEFAULT TRUE, consumed_by_turn_seq BIGINT,
+  undone BOOLEAN NOT NULL DEFAULT FALSE, created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rpe_staged_adj_open_idx ON rpe_v5.rpe_branch_staged_adjustment (world_id, branch_id, state_seq) WHERE consumed_by_turn_seq IS NULL AND NOT undone;
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_table_turn_staging (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, round_seq BIGINT NOT NULL,
+  seat_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('free_form','turn_order','simultaneous_collect')),
+  raw_input TEXT NOT NULL DEFAULT '', parsed_channels JSONB NOT NULL DEFAULT '{}'::jsonb,
+  ready BOOLEAN NOT NULL DEFAULT FALSE, submitted_at BIGINT NOT NULL,
+  PRIMARY KEY (world_id, branch_id, round_seq, seat_id)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_secret_twin_hash (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, norm_sha256 TEXT NOT NULL,
+  state_seq BIGINT NOT NULL DEFAULT 0, known_seat_ids TEXT[] NOT NULL,
+  hidden_from_seat_ids TEXT[] NOT NULL, source_ref TEXT NOT NULL,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, norm_sha256, source_ref, state_seq)
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_asset (
+  media_sha256 TEXT PRIMARY KEY, mime_type TEXT NOT NULL, width INTEGER NOT NULL,
+  height INTEGER NOT NULL, byte_size BIGINT NOT NULL, thumb_sha256 TEXT,
+  storage_rel_path TEXT NOT NULL, created_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_media_binding (
+  binding_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL,
+  media_sha256 TEXT NOT NULL REFERENCES rpe_v5.rpe_media_asset(media_sha256),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('entity_portrait','entity_expression','place_map','wiki_plate','turn_picture','chat_attachment')),
+  target_id TEXT NOT NULL, expression_tag TEXT,
+  picture_ledger_state TEXT CHECK (picture_ledger_state IN ('kept','lost')),
+  membrane_visibility JSONB NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_grant (
+  grant_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, seat_id TEXT NOT NULL,
+  allowed_posture TEXT NOT NULL DEFAULT 'table_player' CHECK (allowed_posture IN ('table_player','consumer_reader')),
+  label TEXT NOT NULL, expires_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_protected_unknown (
-  lock_id TEXT PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT,
-  subject TEXT NOT NULL,
+  lock_id TEXT NOT NULL, world_id TEXT NOT NULL, branch_id TEXT NOT NULL DEFAULT '',
+  state_seq BIGINT NOT NULL DEFAULT 0, subject TEXT NOT NULL,
   scope_tags TEXT[] NOT NULL DEFAULT '{}',
   forbidden_resolution_claims TEXT[] NOT NULL DEFAULT '{}',
   locked_by TEXT NOT NULL CHECK (locked_by IN ('owner','ingestion','author_ruling')),
   status TEXT NOT NULL DEFAULT 'locked' CHECK (status IN ('locked','released')),
-  released_at_turn_seq BIGINT,
-  created_at BIGINT NOT NULL
+  released_at_state_seq BIGINT, released_at_turn_seq BIGINT, created_at BIGINT NOT NULL,
+  PRIMARY KEY (world_id, branch_id, lock_id, state_seq)
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_growth_proposal (
-  proposal_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  target_pillar TEXT NOT NULL,
-  proposed_text TEXT NOT NULL,
-  justification TEXT NOT NULL,
+  proposal_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  target_pillar TEXT NOT NULL, proposed_text TEXT NOT NULL, justification TEXT NOT NULL,
   source_receipt_ids UUID[] NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','edited','struck')),
-  resolved_text TEXT,
-  resolved_at BIGINT
+  resolved_text TEXT, resolved_at BIGINT
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_objection (
-  objection_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  beat_index INTEGER NOT NULL DEFAULT 0,
-  reason_text TEXT NOT NULL,
+  objection_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT NOT NULL,
+  beat_index INTEGER NOT NULL DEFAULT 0, reason_text TEXT NOT NULL,
   disposition TEXT NOT NULL DEFAULT 'pending' CHECK (disposition IN ('pending','kept','ask','revise')),
   created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_engine_friction (
-  friction_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
-  actor_seat TEXT NOT NULL,
-  blueprint_id TEXT,
-  summary TEXT NOT NULL,
-  details_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
-  seeded_blueprint_draft_id TEXT,
-  created_at BIGINT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_archetype (
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  blueprint_id TEXT NOT NULL,
-  archetype_id TEXT NOT NULL,
-  label TEXT NOT NULL,
-  entity_kind TEXT NOT NULL,
-  default_components JSONB NOT NULL,
-  competence_tags TEXT[] NOT NULL DEFAULT '{}',
-  PRIMARY KEY (world_id, branch_id, blueprint_id, archetype_id)
-);
-
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_mcp_grant (
-  grant_id UUID PRIMARY KEY,
-  token_sha256 TEXT NOT NULL UNIQUE,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  seat_role TEXT NOT NULL,
-  seat_id TEXT,
-  write_policy TEXT NOT NULL,
-  label TEXT NOT NULL,
-  created_at BIGINT NOT NULL,
-  revoked_at BIGINT,
-  FOREIGN KEY (world_id, branch_id) REFERENCES rpe_v5.rpe_branch(world_id, branch_id) ON DELETE CASCADE
+  friction_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT, actor_seat TEXT NOT NULL,
+  blueprint_id TEXT, summary TEXT NOT NULL, details_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb,
+  seeded_blueprint_draft_id TEXT, created_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_pending_external_request (
-  request_id UUID PRIMARY KEY,
-  world_id TEXT,
-  branch_id TEXT,
+  request_id UUID PRIMARY KEY, world_id TEXT, branch_id TEXT,
   source_protocol TEXT NOT NULL CHECK (source_protocol IN ('mcp','acp','blueprint_verb')),
-  source_label TEXT NOT NULL,
-  action_name TEXT NOT NULL,
-  args_preview JSONB NOT NULL,
+  source_label TEXT NOT NULL, action_name TEXT NOT NULL, args_preview JSONB NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','denied','expired')),
-  created_at BIGINT NOT NULL,
-  resolved_at BIGINT
+  created_at BIGINT NOT NULL, resolved_at BIGINT
 );
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_migration_report (
+  migration_id TEXT PRIMARY KEY, from_schema_version INTEGER NOT NULL,
+  to_schema_version INTEGER NOT NULL, pre_upgrade_backup_id TEXT NOT NULL,
+  summary_jsonb JSONB NOT NULL, created_at BIGINT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_search_chunk (
   chunk_id UUID PRIMARY KEY,
-  world_id TEXT NOT NULL,
-  branch_id TEXT NOT NULL,
-  reality_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
   world_clock_ms DOUBLE PRECISION NOT NULL,
   layer SMALLINT NOT NULL CHECK (layer BETWEEN 1 AND 4),
-  source_kind TEXT NOT NULL CHECK (source_kind IN ('prose','dialogue','beat','receipt','wiki','blueprint','memory')),
-  source_id TEXT NOT NULL,
-  place_id TEXT,
-  speaker_id TEXT,
-  entity_ids TEXT[] NOT NULL DEFAULT '{}',
-  blueprint_id TEXT,
-  membrane_acl JSONB NOT NULL,
-  title_or_handle TEXT NOT NULL DEFAULT '',
-  body_text TEXT NOT NULL,
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('prose','dialogue','interiority','beat','receipt','wiki','blueprint','episode')),
+  source_id TEXT NOT NULL, place_id TEXT, speaker_id TEXT,
+  entity_ids TEXT[] NOT NULL DEFAULT '{}', blueprint_id TEXT, membrane_acl JSONB NOT NULL,
+  title_or_handle TEXT NOT NULL DEFAULT '', body_text TEXT NOT NULL,
   tsv_en TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', title_or_handle || ' ' || body_text)) STORED,
   tsv_simple TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', title_or_handle || ' ' || body_text)) STORED
 );
@@ -535,11 +454,50 @@ CREATE INDEX IF NOT EXISTS rpe_search_tsv_en_gin ON rpe_v5.rpe_search_chunk USIN
 CREATE INDEX IF NOT EXISTS rpe_search_tsv_simple_gin ON rpe_v5.rpe_search_chunk USING GIN (tsv_simple);
 CREATE INDEX IF NOT EXISTS rpe_search_trgm_gin ON rpe_v5.rpe_search_chunk USING GIN (title_or_handle gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS rpe_search_entities_gin ON rpe_v5.rpe_search_chunk USING GIN (entity_ids);
+CREATE INDEX IF NOT EXISTS rpe_search_branch_state_idx ON rpe_v5.rpe_search_chunk (branch_id, reality_id, state_seq);
 
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_record_rev (
+  rev_id UUID PRIMARY KEY,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  blueprint_id TEXT NOT NULL, table_id TEXT NOT NULL, record_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
+  deleted BOOLEAN NOT NULL DEFAULT FALSE, owner_entity_id TEXT, target_entity_id TEXT,
+  parent_record_id TEXT, place_id TEXT, status_key TEXT, num_a BIGINT, num_b BIGINT,
+  text_a TEXT, tags TEXT[] NOT NULL DEFAULT '{}', unique_key TEXT,
+  refs_jsonb JSONB NOT NULL DEFAULT '[]'::jsonb, data_jsonb JSONB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_head_ptr (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  blueprint_id TEXT NOT NULL, table_id TEXT NOT NULL, record_id TEXT NOT NULL,
+  rev_id UUID NOT NULL, state_seq BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  owner_entity_id TEXT, target_entity_id TEXT, parent_record_id TEXT, place_id TEXT,
+  status_key TEXT, num_a BIGINT, num_b BIGINT, text_a TEXT,
+  tags TEXT[] NOT NULL DEFAULT '{}', unique_key TEXT,
+  PRIMARY KEY (branch_id, reality_id, blueprint_id, table_id, record_id)
+);
+CREATE INDEX IF NOT EXISTS rpe_bp_head_sched_idx  ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, status_key, num_b, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_owner_idx  ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, owner_entity_id, num_a DESC, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_text_idx   ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, text_a, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_parent_idx ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, parent_record_id, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_target_idx ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, target_entity_id, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_place_idx  ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, place_id, record_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_bp_head_tags_gin   ON rpe_v5.rpe_blueprint_head_ptr USING GIN (tags) WHERE NOT deleted;
+CREATE UNIQUE INDEX IF NOT EXISTS rpe_bp_head_unique_key_idx
+  ON rpe_v5.rpe_blueprint_head_ptr (branch_id, reality_id, blueprint_id, table_id, unique_key)
+  WHERE unique_key IS NOT NULL AND NOT deleted;
+
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_ref_edge (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
+  from_bp TEXT NOT NULL, from_table TEXT NOT NULL, from_id TEXT NOT NULL,
+  field_name TEXT NOT NULL, to_ns TEXT NOT NULL, to_id TEXT NOT NULL,
+  on_delete TEXT NOT NULL CHECK (on_delete IN ('restrict','cascade','set_null')),
+  rev_id UUID NOT NULL, state_seq BIGINT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (branch_id, reality_id, from_bp, from_table, from_id, field_name)
+);
+CREATE INDEX IF NOT EXISTS rpe_bp_ref_target_idx ON rpe_v5.rpe_blueprint_ref_edge (branch_id, reality_id, to_ns, to_id) WHERE NOT deleted;
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_auth_session (
-  session_id TEXT PRIMARY KEY,
-  token_sha256 TEXT NOT NULL UNIQUE,
-  csrf_sha256 TEXT NOT NULL,
+  session_id TEXT PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE, csrf_sha256 TEXT NOT NULL,
   principal_kind TEXT NOT NULL CHECK (principal_kind IN ('owner','seat_player','hud_companion')),
   grant_id TEXT REFERENCES rpe_v5.rpe_seat_grant(grant_id) ON DELETE CASCADE,
   world_id TEXT, branch_id TEXT, seat_id TEXT,
@@ -551,54 +509,47 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_auth_session (
 CREATE INDEX IF NOT EXISTS rpe_session_active_idx ON rpe_v5.rpe_auth_session (last_seen_at DESC, session_id) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS rpe_session_grant_idx ON rpe_v5.rpe_auth_session (grant_id) WHERE revoked_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_relation (
-  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
-  relation_id TEXT NOT NULL, turn_seq BIGINT NOT NULL, type TEXT NOT NULL,
-  from_entity_id TEXT NOT NULL, to_entity_id TEXT NOT NULL, attributes JSONB NOT NULL DEFAULT '{}',
-  valid_from_clock_ms DOUBLE PRECISION NOT NULL, valid_until_clock_ms DOUBLE PRECISION,
-  visibility TEXT NOT NULL CHECK (visibility IN ('public','restricted','secret')),
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  PRIMARY KEY (world_id, branch_id, reality_id, relation_id, turn_seq)
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_mcp_grant (
+  grant_id UUID PRIMARY KEY, token_sha256 TEXT NOT NULL UNIQUE,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, seat_role TEXT NOT NULL, seat_id TEXT,
+  write_policy TEXT NOT NULL, label TEXT NOT NULL, created_at BIGINT NOT NULL,
+  revoked_at BIGINT,
+  FOREIGN KEY (world_id, branch_id) REFERENCES rpe_v5.rpe_branch(world_id, branch_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS rpe_relation_from_idx ON rpe_v5.rpe_entity_relation (world_id, branch_id, reality_id, from_entity_id, turn_seq DESC);
-CREATE INDEX IF NOT EXISTS rpe_relation_to_idx ON rpe_v5.rpe_entity_relation (world_id, branch_id, reality_id, to_entity_id, turn_seq DESC);
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_portal (
-  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, portal_id TEXT NOT NULL, turn_seq BIGINT NOT NULL,
-  from_reality_id TEXT NOT NULL, from_place_id TEXT NOT NULL, to_reality_id TEXT NOT NULL, to_place_id TEXT NOT NULL,
-  kind TEXT CHECK (kind IN ('dimensional','temporal','dream','astral')),
-  bidirectional BOOLEAN NOT NULL, permeability JSONB NOT NULL, transit_rule_blueprint TEXT,
-  deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  CHECK (from_reality_id = to_reality_id OR kind IS NOT NULL),
-  PRIMARY KEY (world_id, branch_id, portal_id, turn_seq)
+CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_mount (
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, blueprint_id TEXT NOT NULL,
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  semver TEXT NOT NULL,
+  granularity TEXT NOT NULL CHECK (granularity IN ('off','narrative','detailed','simulation')),
+  rule_binding_policy TEXT NOT NULL DEFAULT 'log_and_reconcile' CHECK (rule_binding_policy IN ('log_and_reconcile','hard_stop_before_release')),
+  verb_approval_policies JSONB NOT NULL DEFAULT '{}'::jsonb,
+  paused_hooks TEXT[] NOT NULL DEFAULT '{}', enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  bundle_jsonb JSONB, updated_at BIGINT NOT NULL,
+  PRIMARY KEY (world_id, branch_id, blueprint_id, state_seq)
 );
-CREATE INDEX IF NOT EXISTS rpe_portal_from_idx ON rpe_v5.rpe_portal (world_id, branch_id, from_reality_id, from_place_id, turn_seq DESC);
-CREATE INDEX IF NOT EXISTS rpe_portal_to_idx ON rpe_v5.rpe_portal (world_id, branch_id, to_reality_id, to_place_id, turn_seq DESC);
 
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_place_floor_plan (
-  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL, place_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL, scale_meters DOUBLE PRECISION NOT NULL CHECK (scale_meters IN (0.74,1,1.5,3)),
-  rooms JSONB NOT NULL, walls JSONB NOT NULL, fixtures JSONB NOT NULL, anchor_zones JSONB NOT NULL,
-  PRIMARY KEY (world_id, branch_id, reality_id, place_id, turn_seq)
-);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_collection (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, collection_id TEXT NOT NULL,
   title TEXT NOT NULL, enabled BOOLEAN NOT NULL, activation_rule JSONB NOT NULL, updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, collection_id)
+  state_seq BIGINT NOT NULL DEFAULT 0, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, collection_id, state_seq)
 );
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_template (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, template_id TEXT NOT NULL,
   title TEXT NOT NULL, articles JSONB NOT NULL, updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, template_id)
+  state_seq BIGINT NOT NULL DEFAULT 0, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, template_id, state_seq)
 );
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_branch_module (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, module_id TEXT NOT NULL,
   label TEXT NOT NULL, enabled BOOLEAN NOT NULL, collection_id TEXT NOT NULL,
   tone_overlay JSONB NOT NULL, blueprint_activation JSONB, sovereignty_preset JSONB, updated_at BIGINT NOT NULL,
-  PRIMARY KEY (world_id, branch_id, module_id)
+  state_seq BIGINT NOT NULL DEFAULT 0, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, module_id, state_seq)
 );
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_canon_proposal (
-  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, proposal_id UUID NOT NULL, turn_seq BIGINT NOT NULL,
+  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, proposal_id UUID NOT NULL, state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
   expected_canon_rev BIGINT NOT NULL, before_slice JSONB NOT NULL, after_slice JSONB NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
   created_at BIGINT NOT NULL, resolved_at BIGINT,
@@ -607,22 +558,32 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_canon_proposal (
 CREATE INDEX IF NOT EXISTS rpe_proposal_queue_idx ON rpe_v5.rpe_canon_proposal (world_id, branch_id, status, created_at, proposal_id);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_story_horizon (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL, horizon_id TEXT NOT NULL,
-  turn_seq BIGINT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('arc','thread','horizon','quest')),
+  state_seq BIGINT NOT NULL, literary_turn_seq BIGINT, kind TEXT NOT NULL CHECK (kind IN ('arc','thread','horizon','quest','mystery','motif','seed')),
   title TEXT NOT NULL, payload_jsonb JSONB NOT NULL, due_clock_ms DOUBLE PRECISION,
   discovered_by_seat_ids TEXT[] NOT NULL DEFAULT '{}', deleted BOOLEAN NOT NULL DEFAULT FALSE,
-  PRIMARY KEY (world_id, branch_id, reality_id, horizon_id, turn_seq)
+  PRIMARY KEY (world_id, branch_id, reality_id, horizon_id, state_seq)
 );
 CREATE INDEX IF NOT EXISTS rpe_horizon_kind_idx ON rpe_v5.rpe_story_horizon (world_id, branch_id, reality_id, kind, due_clock_ms);
-CREATE TABLE IF NOT EXISTS rpe_v5.rpe_wiki_activation_state (
-  world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL, seat_id TEXT NOT NULL,
-  slug TEXT NOT NULL, turn_seq BIGINT NOT NULL, activated_at_turn_seq BIGINT NOT NULL,
-  sticky_until_turn_seq BIGINT, sticky_until_clock_ms DOUBLE PRECISION, cooldown_until_turn_seq BIGINT, scene_id TEXT,
-  PRIMARY KEY (world_id, branch_id, reality_id, seat_id, slug, turn_seq)
-);
-CREATE INDEX IF NOT EXISTS rpe_search_scope_idx ON rpe_v5.rpe_search_chunk (world_id, branch_id, reality_id, turn_seq DESC);
+
+CREATE INDEX IF NOT EXISTS rpe_receipt_branch_reality_state_idx ON rpe_v5.rpe_kernel_receipt
+  (world_id, branch_id, reality_id, state_seq DESC, created_at DESC) WHERE superseded_by_receipt_id IS NULL;
+CREATE INDEX IF NOT EXISTS rpe_receipt_branch_op_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, op_kind);
+CREATE INDEX IF NOT EXISTS rpe_head_parent_idx ON rpe_v5.rpe_kernel_head_ptr (branch_id,reality_id,parent_entity_id,entity_id) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_head_name_gin ON rpe_v5.rpe_kernel_head_ptr USING GIN (canonical_name gin_trgm_ops) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_head_handle_gin ON rpe_v5.rpe_kernel_head_ptr USING GIN (human_handle gin_trgm_ops) WHERE NOT deleted;
+CREATE INDEX IF NOT EXISTS rpe_portal_from_idx ON rpe_v5.rpe_portal (world_id, branch_id, from_reality_id, from_place_id, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_portal_to_idx ON rpe_v5.rpe_portal (world_id, branch_id, to_reality_id, to_place_id, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_take_world_turn_idx ON rpe_v5.rpe_chronicle_take (world_id, turn_seq);
+CREATE INDEX IF NOT EXISTS rpe_beat_world_turn_idx ON rpe_v5.rpe_chronicle_beat (world_id, turn_seq);
+CREATE INDEX IF NOT EXISTS rpe_snapshot_cut_idx ON rpe_v5.rpe_branch_snapshot (world_id,branch_id,at_state_seq DESC,created_at DESC);
+CREATE INDEX IF NOT EXISTS rpe_media_turn_picture_idx ON rpe_v5.rpe_media_binding (target_id, world_id, branch_id, binding_id) WHERE target_kind='turn_picture';
 CREATE INDEX IF NOT EXISTS rpe_wiki_handle_idx ON rpe_v5.rpe_wiki_article (world_id, branch_id, human_handle);
 CREATE INDEX IF NOT EXISTS rpe_world_list_idx ON rpe_v5.rpe_world (archived, updated_at DESC, world_id);
-
+CREATE INDEX IF NOT EXISTS rpe_bp_rev_cut_idx ON rpe_v5.rpe_blueprint_record_rev
+  (branch_id,reality_id,blueprint_id,table_id,record_id,state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_bp_rev_state_idx ON rpe_v5.rpe_blueprint_record_rev (world_id,branch_id,state_seq);
+CREATE INDEX IF NOT EXISTS rpe_custody_item_idx ON rpe_v5.rpe_cast_belief
+  (branch_id,reality_id,subject_id,actor_id,state_seq DESC) WHERE subject_kind='item' AND claim_facet='custody';
 -- CORE §10, API §9. A job owns its staging rows. Branch deletion cascades even
 -- when the corpus or a half-completed excavation was never committed.
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_ingestion_job (
@@ -707,18 +668,6 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_epoch_run (
   state JSONB NOT NULL, interrupt JSONB, updated_at BIGINT NOT NULL,
   FOREIGN KEY(world_id,branch_id) REFERENCES rpe_v5.rpe_branch ON DELETE CASCADE
 );
-DO $epoch$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='rpe_v5.rpe_epoch_run'::regclass
-    AND conname='rpe_epoch_run_status_check' AND pg_get_constraintdef(oid) NOT LIKE '%cancelled%' LIMIT 1) THEN
-    ALTER TABLE rpe_v5.rpe_epoch_run DROP CONSTRAINT rpe_epoch_run_status_check,
-      ADD CONSTRAINT rpe_epoch_run_status_check CHECK(status IN ('running','paused','interrupted','completed','cancelled'));
-  END IF;
-  IF EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('rpe_v5.rpe_epoch_branch')
-    AND pg_get_expr(indpred,indrelid) NOT LIKE '%cancelled%' LIMIT 1) THEN
-    DROP INDEX rpe_v5.rpe_epoch_branch;
-  END IF;
-END $epoch$;
 CREATE UNIQUE INDEX IF NOT EXISTS rpe_epoch_branch ON rpe_v5.rpe_epoch_run (world_id,branch_id)
   WHERE status NOT IN ('completed','cancelled');
 `;
@@ -734,6 +683,7 @@ function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promis
 export async function ensureRpeV5Schema(sql: Sql | TransactionSql): Promise<PgVectorProbeResult> {
   return locked(sql, async tx => {
     await tx.unsafe(ddl).simple();
+    await verifyTableLifecycleRegistry(tx);
     // RPH isolates a denied optional extension install in its own savepoint.
     return probePgVector(tx);
   });

@@ -31,7 +31,7 @@ function checkAmounts(value: Doc) {
 }
 
 export async function packEntity(c: Scope, id: string, d: Doc, posted?: number | string) {
-  const kind = d.kind ?? "account", f = d.fields ?? d;
+  const kind = d.kind==="organization" ? "collective" : d.kind ?? "account", f = d.fields ?? d;
   if (economy.test(kind) || posted != null || d.pack==="economy") {
     checkAmounts(f);
     const raw = posted ?? f.balanceCents ?? f.balance_cents ?? f.balance ?? f.cents ?? f.amount_cents ?? f.opening ?? f.principal;
@@ -40,8 +40,8 @@ export async function packEntity(c: Scope, id: string, d: Doc, posted?: number |
     await c.tx`INSERT INTO v4_money(branch,reality,kind,id,amount)
       VALUES(${c.branch},${c.reality},${kind},${id},${amount?.toString() ?? null}::numeric)`;
     await component(c,"economy",kind,id,{...d,balanceCents:value});
-  } else if (d.pack || Object.hasOwn(aliases,kind) || kind==="organization") {
-    await component(c,d.pack ?? (kind==="organization" ? "orgs" : kind),kind,id,d);
+  } else if (d.pack || Object.hasOwn(aliases,kind) || kind==="collective") {
+    await component(c,d.pack ?? (kind==="collective" ? "orgs" : kind),kind,id,d);
   }
 }
 

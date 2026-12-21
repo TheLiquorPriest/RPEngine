@@ -12,6 +12,9 @@ export interface FaultActions {
   updating?: boolean;
 }
 const limits = {
+  host_query_cap: "The rule requested too many records.",
+  host_write_cap: "The rule tried to make too many changes.",
+  cyclic_reentrancy: "The rule triggered itself before it finished.",
   cpu_fuel: "The rule took too many steps.",
   wasm_memory: "The rule ran out of memory.",
   cascade_budget: "The rule triggered too many other rules.",

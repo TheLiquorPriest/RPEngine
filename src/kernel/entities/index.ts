@@ -1,15 +1,15 @@
 // CORE §3.3 and §7.2. Identity, known aliases, bounded competence, canon checks and provisional triage.
 import { blueprintRows } from "../cow/projections";
-import { kernelValidators, type CompetenceEnvelope, type EraAlias, type KernelEntity } from "../types";
+import { kernelValidators, matchesAuthorityGrant, type CompetenceEnvelope, type EraAlias, type KernelEntity } from "../types";
 import { effective, entityPage, lineage, readState, readCut,
   type Database, type Scope, type EntityState, type Cut } from "../cow/read";
 import { mutate, revision, type WriteRequest } from "../cow/write";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "./locks";
-import { relationsAt } from "./relations";
+import { relationsAt, listAuthorityGrantsForActor } from "./relations";
 import { checkFootprint } from "../spatial";
 
 export * from "./locks";
-export { upsertRelation, queryRelations } from "./relations";
+export { upsertRelation, queryRelations, listAuthorityGrantsForActor, hasCollectiveAuthority } from "./relations";
 export { entityPage as listEntitiesHead };
 
 export async function getEntityHead(sql: Database, q: Scope & { entityId: string }) {
@@ -54,7 +54,7 @@ async function checkIdentity(sql: Database, c: Cut, e: EntityState) {
 export function upsertEntity(sql: Database, q: WriteRequest & { entity: EntityState }) {
   return mutate(sql, q, "entity.upsert", async (tx, c) => {
     const old = await readState(tx, c, q.entity.entityId);
-    const e = { ...old, ...q.entity, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headSeq };
+    const e = { ...old, ...q.entity, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headTurnSeq };
     await checkIdentity(tx, c, e);
     return { after: { revisions: [revision(c, e)] } };
   });
@@ -99,11 +99,25 @@ export function triageProvisionalEntity(sql: Database, q: WriteRequest & {
 }
 
 export async function getCompetenceEnvelope(sql: Database, q: Scope & { entityId: string }) {
-  return (await getEntityHead(sql, q))?.competence;
+  const cut = await readCut(sql, q);
+  const entity = await readState(sql, cut, q.entityId);
+  return entity && competenceAt(sql, cut, entity);
+}
+async function competenceAt(sql: Database, cut: Cut, entity: EntityState): Promise<CompetenceEnvelope | undefined> {
+  const [seat] = await sql`WITH l AS (${lineage(sql, cut)}) SELECT competence_envelope,deleted
+    FROM rpe_v5.rpe_cast_seat_config s JOIN l USING(branch_id)
+    WHERE world_id=${cut.worldId} AND actor_id=${entity.entityId} AND state_seq<=l.max_seq
+    ORDER BY l.ord DESC,state_seq DESC LIMIT 1`;
+  const base = seat && !seat.deleted && kernelValidators.competenceEnvelope.check(seat.competence_envelope)
+    ? seat.competence_envelope as CompetenceEnvelope : entity.competence;
+  const grants = await listAuthorityGrantsForActor(sql, cut, entity.entityId);
+  if (!grants.length) return base;
+  return { entityId: entity.entityId, backgroundLensIds: [], domains: {}, hardLimitations: [], ...base,
+    authorityGrants: [...base?.authorityGrants ?? [], ...grants] };
 }
 type Tier = CompetenceEnvelope["domains"][string]["tier"];
 export interface Affordance {
-  domain: string; minimumTier: Tier; authority?: string; activeBlueprintIds?: readonly string[];
+  domain: string; minimumTier: Tier; authority?: string; scopeEntityId?: string; activeBlueprintIds?: readonly string[];
 }
 export function evaluateCompetenceAffordance(envelope: CompetenceEnvelope | undefined, ask: Affordance) {
   const levels: Tier[] = ["untrained", "novice", "competent", "practitioner", "expert", "master"];
@@ -112,7 +126,7 @@ export function evaluateCompetenceAffordance(envelope: CompetenceEnvelope | unde
     domain.blueprintId && ask.activeBlueprintIds?.includes(domain.blueprintId));
   const tier: Tier = supported && domain ? domain.tier : "untrained";
   const allowed = levels.includes(ask.minimumTier) && levels.indexOf(tier) >= levels.indexOf(ask.minimumTier) &&
-    !envelope?.hardLimitations.includes(ask.domain) && (!ask.authority || !!envelope?.authorityGrants.includes(ask.authority));
+    !envelope?.hardLimitations.includes(ask.domain) && (!ask.authority || matchesAuthorityGrant(envelope, ask.authority, ask.scopeEntityId));
   return { allowed, tier };
 }
 
@@ -129,8 +143,9 @@ export function fencedImproviseEntity(sql: Database, q: WriteRequest & {
     }
     await checkIdentity(tx, c, e);
     const [conflict] = await tx`WITH l AS (${lineage(tx, c)})
-      SELECT slug FROM rpe_v5.rpe_wiki_article w JOIN l USING(branch_id) WHERE world_id=${c.worldId}
-        AND turn_seq<=max_seq AND (lower(title)=lower(${e.canonicalName}) OR human_handle=${e.humanHandle ?? null})
+      SELECT slug FROM (SELECT DISTINCT ON (slug) w.* FROM rpe_v5.rpe_wiki_article w JOIN l USING(branch_id)
+        WHERE world_id=${c.worldId} AND state_seq<=max_seq ORDER BY slug,l.ord DESC,state_seq DESC) latest
+        WHERE NOT deleted AND (lower(title)=lower(${e.canonicalName}) OR human_handle=${e.humanHandle ?? null})
         AND entity_id IS DISTINCT FROM ${e.entityId} LIMIT 1`;
     if (conflict) throw new Error("Already in canon");
     if (e.originBlueprintId) {
@@ -139,7 +154,7 @@ export function fencedImproviseEntity(sql: Database, q: WriteRequest & {
       if (!active) throw new Error("Unknown blueprint archetype");
     }
     const state = old ?? e;
-    if (q.requires && !evaluateCompetenceAffordance(state.competence, q.requires).allowed) throw new Error("Insufficient competence");
+    if (q.requires && !evaluateCompetenceAffordance(await competenceAt(tx, c, state), q.requires).allowed) throw new Error("Insufficient competence");
     if (state.competence && !kernelValidators.competenceEnvelope.check(state.competence)) throw new Error("Invalid competence");
     await checkFootprint(tx, c, state);
     const appearances = (old?.appearances ?? 0) + 1;
@@ -147,7 +162,7 @@ export function fencedImproviseEntity(sql: Database, q: WriteRequest & {
     const proposal = established && old?.standing !== "established"
       ? { proposalId: crypto.randomUUID(), entityId: state.entityId } : undefined;
     return { before: { ...(proposal && { proposal: { ...proposal, remove: true } }) },
-      after: { proposal, revisions: [revision(c, { ...state, appearances, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headSeq,
+      after: { proposal, revisions: [revision(c, { ...state, appearances, createdAtTurnSeq: old?.createdAtTurnSeq ?? c.headTurnSeq,
         standing: established ? "established" : "provisional" })] } };
   });
 }

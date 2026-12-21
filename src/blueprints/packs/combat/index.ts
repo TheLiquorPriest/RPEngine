@@ -135,7 +135,7 @@ function reach() {
     distanceMeters = distance(a.posM, crossing.fromPosM) + distance(b.posM, crossing.toPosM);
     if (traversal.state !== "open" || traversal.clearanceM === 0 || ["opaque","obscured"].includes(visual.state) ||
       visual.ambientLux === 0 || distanceMeters > (visual.lineOfSightMaxM ?? Infinity)) throw new Error("Blocked by portal");
-    heard = 62 - 20 * Math.log10(Math.max(1, distanceMeters)) - acoustic.attenuationDb >= acoustic.inaudibleThresholdDb;
+    heard = 62 - 20 * Math.log10(Math.max(1, distanceMeters)) - acoustic.attenuationDb >= 24;
   } else if (crossing) throw new Error("Unexpected portal");
   if (distanceMeters > rangeMeters) throw new Error("Beyond reach");
   return { distanceMeters, heard };

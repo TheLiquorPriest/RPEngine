@@ -32,7 +32,7 @@ export class LiteraryBeats {
         cross join lateral (select t.* from rpe_v5.rpe_chronicle_turn t
           join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq)
           where t.world_id=${worldId} and t.branch_id=l.branch_id and t.turn_seq between ${turn} and ${to}
-          and k.take_id=t.active_take_id and coalesce((k.provenance->>'stateSeq')::bigint,t.turn_seq)<=l.max_seq
+          and k.take_id=t.active_take_id and coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)<=l.max_seq
           order by t.turn_seq limit 32) t order by t.turn_seq,l.ord desc limit 32` :
         tx`select * from rpe_v5.rpe_chronicle_turn where world_id=${worldId}
           ${only ? tx`and branch_id=${only}` : tx``} and (branch_id,turn_seq)>=(${branch},${turn}) order by branch_id,turn_seq limit 32`;

@@ -60,7 +60,8 @@ async function change(c: Context, q: Static<typeof create> | Static<typeof patch
       membraneAcl: { visibility: activationRule.audienceLayers.includes("public_cast") ? "public" : "secret" },
       expectedHeadSeq: q.expectedHeadSeq ?? h.n, worldClockMs: h.clock,
     });
-    const row = one(await tx`select * from rpe_v5.rpe_wiki_article where world_id=${w} and branch_id=${b} and slug=${slug}`);
+    const row = one(await tx`select * from rpe_v5.rpe_wiki_article where world_id=${w} and branch_id=${b} and slug=${slug}
+      order by state_seq desc limit 1`);
     c.signal.throwIfAborted();
     return { ...wire(row), receiptId: result.receiptId, headSeq: result.turnSeq };
   });

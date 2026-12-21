@@ -3,6 +3,9 @@ import { arr, int, num, obj, oneOf, opt, type Static } from "@earendil-works/pi-
 import { defineSyncOp } from "../../supervisor";
 import { poseSchema, portalPermeabilitySchema, type SensoryClarity } from "../types";
 
+export const PORTAL_ACOUSTIC_PRESETS = {
+  open_doorway: 0, curtain_arch: 6, closed_interior_door: 18, closed_heavy_door: 30, solid_wall: 45,
+} as const;
 const point = obj({ x: num(), y: num() });
 const vocal = { whisper: 30, low_voice: 48, normal_speech: 62, raised_voice: 76, shout: 92 } as const;
 const inputSchema = obj({
