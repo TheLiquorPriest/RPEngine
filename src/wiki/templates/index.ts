@@ -4,6 +4,8 @@ import {
   advance, atomic, invalid, missing, pageSize, receipt, requireOwner, type Db, type Edit,
   type MembraneAcl, type WikiScope
 } from "../search/scope";
+import { lineage } from "../search/scope";
+import { shelf } from "../modules";
 import { writeArticle } from "../compiler/articles";
 
 export interface Section {
@@ -39,8 +41,8 @@ function validate(t: WikiTemplate) {
 
 export async function listWikiTemplates(sql: Db, s: WikiScope, after = "", limit = 50) {
   requireOwner(s);
-  const custom = await sql<WikiTemplate[]>`select template_id as "templateId",title,articles
-    from rpe_v5.rpe_wiki_template where world_id=${s.worldId} and branch_id=${s.branchId}
+  const custom = await sql<WikiTemplate[]>`with ${lineage(sql,s,requireOwner(s))} select template_id as "templateId",title,articles
+    from (${shelf(sql,s,"template")}) t where true
     and template_id>${after} order by template_id limit ${pageSize(limit)}`;
   return [...builtins.filter(t => t.templateId > after).map(t => structuredClone(t)), ...custom]
     .sort((a, b) => a.templateId < b.templateId ? -1 : 1).slice(0, limit);
@@ -49,25 +51,28 @@ export async function getWikiTemplate(sql: Db, s: WikiScope, templateId: string)
   requireOwner(s);
   const builtin = builtins.find(t => t.templateId === templateId);
   if (builtin) return structuredClone(builtin);
-  const [found] = await sql<WikiTemplate[]>`select template_id as "templateId",title,articles
-    from rpe_v5.rpe_wiki_template where world_id=${s.worldId} and branch_id=${s.branchId} and template_id=${templateId} limit 1`;
+  const [found] = await sql<WikiTemplate[]>`with ${lineage(sql,s,requireOwner(s))} select template_id as "templateId",title,articles
+    from (${shelf(sql,s,"template")}) t where true and template_id=${templateId} limit 1`;
   return found ?? missing();
 }
 export async function upsertWikiTemplate(sql: Db, s: WikiScope, t: WikiTemplate) {
   requireOwner(s);
   validate(t);
   if (builtins.some(b => b.templateId === t.templateId)) invalid("Built-in dossier names are reserved.");
-  await sql`insert into rpe_v5.rpe_wiki_template (world_id,branch_id,template_id,title,articles,updated_at)
-    values (${s.worldId},${s.branchId},${t.templateId},${t.title},${JSON.stringify(t.articles)}::text::jsonb,${Date.now()})
-    on conflict (world_id,branch_id,template_id) do update set
-      title=excluded.title,articles=excluded.articles,updated_at=excluded.updated_at`;
-  return t;
+  return saveTemplate(sql,s,t,false);
+}
+async function saveTemplate(sql: Db, s: WikiScope, t: WikiTemplate, deleted: boolean) {
+  return atomic(sql, async tx => {
+    const at = await advance(tx,s,{});
+    if (deleted) await getWikiTemplate(tx,s,t.templateId);
+    await tx`insert into rpe_v5.rpe_wiki_template (world_id,branch_id,template_id,title,articles,updated_at,state_seq,deleted)
+      values (${s.worldId},${s.branchId},${t.templateId},${t.title},${JSON.stringify(t.articles)}::text::jsonb,${at.now},${at.seq},${deleted})`;
+    return t;
+  });
 }
 export async function deleteWikiTemplate(sql: Db, s: WikiScope, templateId: string) {
-  requireOwner(s);
-  const deleted = await sql`delete from rpe_v5.rpe_wiki_template
-    where world_id=${s.worldId} and branch_id=${s.branchId} and template_id=${templateId}`;
-  if (!deleted.count) missing();
+  if (builtins.some(b => b.templateId === templateId)) invalid("Built-in dossier names are reserved.");
+  await saveTemplate(sql,s,await getWikiTemplate(sql,s,templateId),true);
   return templateId;
 }
 
@@ -99,7 +104,7 @@ export function instantiateWikiTemplate(sql: Db, s: WikiScope, input: StampTempl
         markdownTemplate: [section.markdown, links].filter(Boolean).join("\n\n"), membraneAcl: input.membraneAcl,
       }, false, true));
     }
-    if (s.branchId === "main") await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now}
+    if (s.branchId === "main" || s.branchId === s.worldId + ":main") await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now}
       where world_id=${s.worldId}`;
     await receipt(tx, s, at, "wiki.template", null, { templateId: t.templateId, articles }, [input.entityId]);
     return { articles, turnSeq: at.seq };

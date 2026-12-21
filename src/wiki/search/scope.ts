@@ -13,11 +13,32 @@ export interface WikiScope {
   principal: AuthPrincipal;
   veilState?: "down" | "open";
   viewerSeatId?: string;
+  seatRole?: string;
 }
 export interface MembraneAcl {
   visibility: "public" | "restricted" | "secret";
   knownSeatIds?: readonly string[];
   hiddenFromSeatIds?: readonly string[];
+}
+// Public indexing and activation share the same fail-closed thought boundary.
+// A malformed or nested opener cannot leave a private suffix in the scan.
+export function stripInteriority(text:string) {
+  let result="",depth=0,at=0;
+  for (const tag of text.matchAll(/\[\[\s*(\/?)thought\b[^\]]*(?:\]\]|$)/gi)) {
+    if (!depth) result+=text.slice(at,tag.index);
+    if (!tag[1]) depth++;
+    else if (!depth) return "";
+    else depth--;
+    at=tag.index+tag[0].length;
+  }
+  return result+(depth ? "" : text.slice(at));
+}
+
+export function castRole(role?: string) {
+  return /^(?:principal[ _-]?character|character|ensemble(?:[ _-]?member)?|understudy|public_cast|spoiler_safe|veil[ _-]?down)(:|$)/i.test(role ?? "");
+}
+export function seatKeys(seat:string) {
+  return [...new Set([seat,seat.replace(/^(?:character|ensemble|understudy):/,"")].filter(Boolean))];
 }
 export interface Viewer { seat: string; omniscient: boolean }
 export class WikiError extends Error {
@@ -44,12 +65,12 @@ export function viewer(s: WikiScope, lens?: "omniscient" | "spoiler_safe" | "cha
   const owner = p.principalKind === "owner";
   const seat = s.viewerSeatId ?? p.seatId ?? "";
   if (!owner && (!seat || seat !== p.seatId || p.worldId !== s.worldId || p.branchId !== s.branchId ||
-    lens === "omniscient" || (character && character !== seat))) throw new SeatForbiddenError();
-  const open = owner && p.veilPolicy === "open" && s.veilState !== "down" && !s.viewerSeatId;
+    lens === "omniscient" || (character && !seatKeys(seat).includes(character)))) throw new SeatForbiddenError();
+  const open = owner && p.veilPolicy === "open" && s.veilState !== "down" && !seat && !castRole(s.seatRole);
   if (lens === "omniscient" && !open) throw new VeilLockedError();
   if (lens === "character") {
     if (!character) invalid("Choose a character.");
-    if (!open && character !== seat) throw new VeilLockedError();
+    if (!open && !seatKeys(seat).includes(character)) throw new VeilLockedError();
     return { seat: character, omniscient: false };
   }
   if (character) invalid("Choose the character lens first.");
@@ -89,11 +110,11 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
     select b.*, least(b.head_seq, ${asOf ?? null}::bigint) cut,
       coalesce(base.payload_jsonb->'slices','[]'::jsonb) || b.ancestry as sources
     from rpe_v5.rpe_branch b left join rpe_v5.rpe_branch_snapshot base
-      on not ${all} and base.world_id=b.world_id and base.snapshot_id=b.base_snapshot_id
+      on base.world_id=b.world_id and base.snapshot_id=b.base_snapshot_id
     where b.world_id=${s.worldId} and b.disposition <> 'discarded'
       and (${all} or b.branch_id=${s.branchId})
   ), slices as (
-    select b.branch_id, b.cut cap, (jsonb_array_length(b.sources)+1)::bigint hop from branches b
+    select b.branch_id, b.cut cap, (jsonb_array_length(b.sources)+1)::bigint hop from branches b where coalesce(b.fork_state_seq,0)<=b.cut
     union all
     select e->>'branchId', max(least((e->>'maxStateSeq')::bigint, b.cut)), max(n)
     from branches b, jsonb_array_elements(b.sources) with ordinality a(e,n)
@@ -109,21 +130,42 @@ export function lineage(sql: Db, s: WikiScope, v: Viewer, asOf?: number, all = f
           and k.branch_id=i.branch_id and k.reality_id=i.reality_id and k.state_seq<=x.cap
           and k.superseded_by_receipt_id is null
         where i.actor_id=${actor} and i.reality_id=${s.realityId})
-  ), twins as materialized (
-    select norm_sha256,known_seat_ids,hidden_from_seat_ids from (
+  ), twin_sources as (
+    select norm_sha256,source_ref,known_seat_ids,hidden_from_seat_ids from (
       select distinct on (h.norm_sha256,h.source_ref) h.norm_sha256,h.source_ref,h.known_seat_ids,h.hidden_from_seat_ids,h.deleted
       from lineage l join rpe_v5.rpe_secret_twin_hash h on h.branch_id=l.branch_id and h.world_id=${s.worldId}
         and h.state_seq<=l.cap
       order by h.norm_sha256,h.source_ref,l.hop desc,h.state_seq desc
     ) effective where not deleted
+  ), twins as (
+    select norm_sha256,known as known_seat_ids,
+      array(select id from unnest(hidden) id where not id=any(known)) hidden_from_seat_ids
+    from (select norm_sha256,array_remove(array_agg(distinct k),null) as known,
+      array_remove(array_agg(distinct h),null) as hidden
+      from twin_sources left join lateral unnest(known_seat_ids) k on true
+        left join lateral unnest(hidden_from_seat_ids) h on true group by norm_sha256) gates
+  ), active_locks as (
+    select * from (
+      select distinct on (u.lock_id) u.* from rpe_v5.rpe_protected_unknown u left join lineage l using(branch_id)
+      where u.world_id=${s.worldId} and (u.state_seq<=l.cap or (u.branch_id='' and u.state_seq<=(select max(cut) from branches)))
+      order by u.lock_id,l.hop desc nulls last,u.state_seq desc
+    ) locks where status='locked'
   )`;
 }
 
 export function allowed(sql: Db, acl: Fragment, v: Viewer) {
   if (v.omniscient) return sql`true`;
   return sql`((${acl}->>'visibility'='public' or
-    (${v.seat}<>'' and ${acl}->>'visibility' in ('restricted','secret') and ${acl}->'knownSeatIds' ? ${v.seat}))
-    and not coalesce(${acl}->'hiddenFromSeatIds' ? ${v.seat},false))`;
+    (${v.seat}<>'' and ${acl}->>'visibility' in ('restricted','secret') and ${acl}->'knownSeatIds' ?| ${seatKeys(v.seat)}::text[]))
+    and not coalesce(${acl}->'hiddenFromSeatIds' ?| ${seatKeys(v.seat)}::text[],false))`;
+}
+
+// Duplicate annotated sources share a positive grant at the selected cut. This
+// never broadens the parent article ACL, an invalid gate or a private paragraph.
+export function effectiveTwinAcl(sql: Db,acl:Fragment,hash:Fragment) {
+  return sql`coalesce((select jsonb_build_object('visibility','secret','knownSeatIds',known_seat_ids,
+    'hiddenFromSeatIds',hidden_from_seat_ids) from twins where norm_sha256=${hash}
+    and cardinality(known_seat_ids)>0 limit 1),${acl})`;
 }
 
 // Match normalized paragraph or whole-fragment twins inside the slice. A pure
@@ -132,9 +174,9 @@ export function noHiddenTwin(sql: Db, hashes: Fragment, v: Viewer) {
   if (v.omniscient) return sql`true`;
   return sql`not exists (
     select 1 from twins h where ${hashes} ? h.norm_sha256
-      and (${v.seat}=any(h.hidden_from_seat_ids)
+      and (h.hidden_from_seat_ids && ${seatKeys(v.seat)}::text[]
         or (cardinality(h.known_seat_ids)=0 and cardinality(h.hidden_from_seat_ids)=0)
-        or (cardinality(h.known_seat_ids)>0 and not (${v.seat}=any(h.known_seat_ids))))
+        or (cardinality(h.known_seat_ids)>0 and not (h.known_seat_ids && ${seatKeys(v.seat)}::text[])))
   )`;
 }
 
@@ -156,7 +198,7 @@ export async function advance(tx: TransactionSql, s: WikiScope, edit: Edit, allo
   const now = Date.now();
   await tx`select pg_advisory_xact_lock(hashtext(${s.worldId + ":" + s.branchId}))`;
   const [row] = await tx`update rpe_v5.rpe_branch set head_seq=head_seq+1,updated_at=${now}
-    where world_id=${s.worldId} and branch_id=${s.branchId} and disposition in ('live','rehearsal','promoted')
+    where world_id=${s.worldId} and branch_id=${s.branchId} and disposition in ('live','rehearsal')
     and head_seq=coalesce(${edit.expectedHeadSeq ?? null}::bigint,head_seq)
     returning head_seq,sovereignty_profile`;
   if (!row) throw new HeadSeqConflictError();

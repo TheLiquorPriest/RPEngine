@@ -180,7 +180,7 @@ export class EpochForge {
       if (answer.action==="zoom_in_rehearse") {
         if (!fork) return IntakeError.invalid("Provision a rehearsal session.");
         await createRehearsalFork(tx,{worldId:this.scope.worldId,parentBranchId:this.scope.branchId,branchId:fork.branchId,
-          rphSessionId:fork.sessionId,forkTurnSeq:Number(r.head_seq),label:"Epoch "+r.step});
+          rphSessionId:fork.sessionId,forkStateSeq:Number(r.head_seq),label:"Epoch "+r.step});
       }
       const state={...r.state,steering:answer.steering,lastAction:answer.action};
       await tx`UPDATE rpe_v5.rpe_epoch_run SET status=${fork ? "paused":"running"},interrupt=NULL,
@@ -304,9 +304,9 @@ export class EpochForge {
     await tx`SELECT pg_advisory_xact_lock(2,hashtext(${worldId}))`;
     const lock=await checkProtectedUnknowns(tx,{...key,claimSummary:event.text});
     if (lock.verdict==="LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(lock.lockId);
-    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+    await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-      VALUES(${receiptId},${worldId},${branchId},${key.realityId},${result.seq},${id},0,${clockMs},'owner','macro_epoch',
+      VALUES(${receiptId},${worldId},${branchId},${key.realityId},${result.seq},${result.literaryTurnSeq},${id},0,${clockMs},'owner','macro_epoch',
         ${witnesses}::text[],${json(tx,before)},${json(tx,after)},${event.text},${json(tx,c.forgedSovereignty)},${Date.now()})`;
     await applyProjections(tx,result,after);
     const physical=event.threshold || hooks.salienceSignals.length>0;

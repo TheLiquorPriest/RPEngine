@@ -13,13 +13,14 @@ import { compileMacro } from "../../macros/parser/cache";
 import { normalizeSecretText, secretDigest, SecretTwinIndex } from "../../macros/secrets/twins";
 import { omniscient } from "../../macros/evaluator/context";
 import { formatMacroValue } from "../../macros/evaluator/render";
-import { allowed, invalid, lineage, noHiddenTwin, type Db, type Viewer, type WikiScope } from "../search/scope";
-import { revisions, visibleDoc } from "./articles";
+import { allowed, effectiveTwinAcl, invalid, lineage, noHiddenTwin, type Db, type Viewer, type WikiScope } from "../search/scope";
+import { expandLegacyOutlets, outletKeys } from "../activation/rules";
+import { revisions, safeNames, visibleDoc, visibleText } from "./articles";
 
 export function macroContext(s: WikiScope, v: Viewer, seq: number, site: string): MacroEvalContext {
   return {
     worldId: s.worldId, branchId: s.branchId, realityId: s.realityId, asOfTurnSeq: seq,
-    viewerSeatId: v.seat, viewerRole: v.omniscient ? "owner" : s.principal.principalKind,
+    viewerSeatId: v.seat.replace(/^(character|ensemble|understudy):/,""), viewerRole: v.omniscient ? "owner" : s.principal.principalKind,
     veilState: v.omniscient ? "open" : "down", surface: "wiki", outputEncoding: "plain_text",
     prngSeed: deriveDeterministicSeed(s.branchId, seq, site), maxDepth: MAX_DEPTH,
     maxWikiTransclusionDepth: MAX_WIKI_DEPTH, maxExpandedBytes: MAX_EXPANDED_BYTES,
@@ -28,11 +29,11 @@ export function macroContext(s: WikiScope, v: Viewer, seq: number, site: string)
 
 export function entities(sql: Db, s: WikiScope, refs?: string[]) {
   return sql`select distinct on (entity_id) r.* from lineage l join rpe_v5.rpe_entity_rev r
-    on r.branch_id=l.branch_id and r.turn_seq<=l.cap where world_id=${s.worldId} and reality_id=${s.realityId}
+    on r.branch_id=l.branch_id and r.state_seq<=l.cap where world_id=${s.worldId} and reality_id=${s.realityId}
     ${refs ? sql`and entity_id in (select e.entity_id from lineage k join rpe_v5.rpe_entity_rev e
-      on e.branch_id=k.branch_id and e.turn_seq<=k.cap where e.world_id=${s.worldId} and e.reality_id=${s.realityId}
+      on e.branch_id=k.branch_id and e.state_seq<=k.cap where e.world_id=${s.worldId} and e.reality_id=${s.realityId}
         and (e.entity_id=any(${refs}::text[]) or e.canonical_name=any(${refs}::text[]) or e.human_handle=any(${refs}::text[])))` : sql``}
-    order by entity_id,hop desc,turn_seq desc`;
+    order by entity_id,hop desc,state_seq desc`;
 }
 
 function section(body: string, heading?: string) {
@@ -61,7 +62,7 @@ export async function projectedTwins(sql: Db, s: WikiScope, v: Viewer, seq: numb
           unnest(tsvector_to_array(to_tsvector('simple',${corpus}))) word where exists(select 1 from twins)
       ), pasted as (
         select distinct c.membrane_acl->'digests'->>0 digest,c.body_text
-        from lineage l join rpe_v5.rpe_search_chunk c on c.branch_id=l.branch_id and c.turn_seq<=l.cap
+        from lineage l join rpe_v5.rpe_search_chunk c on c.branch_id=l.branch_id and c.state_seq<=l.cap
         where c.world_id=${s.worldId} and c.reality_id=${s.realityId} and c.source_kind='wiki'
           and c.tsv_simple @@ (select terms from needles)
           and strpos(${corpus},btrim(regexp_replace(lower(c.body_text),'[[:space:]]+',' ','g'))) > 0
@@ -79,12 +80,38 @@ export async function projectedTwins(sql: Db, s: WikiScope, v: Viewer, seq: numb
   return secretTwins;
 }
 
+// An explicit migration preview looks up only active read-only providers. Build
+// each audience's graph from its own visible fragments before following links.
+export function outletProvider(sql:Db) {
+  return sql`legacy_trigger_facet->>'readOnlyMigrationFacet'='true' and legacy_trigger_facet->>'retired'='false'
+    and (legacy_trigger_facet->>'fallbackOnlyWhenUnbound'<>'true' or jsonb_array_length(native_activation->'boundEntityIds')=0)
+    and legacy_trigger_facet->>'outletName'<>''`;
+}
+async function legacyPreview(sql:Db,s:WikiScope,v:Viewer,seq:number,templates:string[]) {
+  const roots=templates.flatMap(outletKeys);
+  const providers=new Map<string,string>();
+  let keys=[...new Set(roots)];
+  for (let depth=0;keys.length && depth<5;depth++) {
+    const rows=await sql`with ${lineage(sql,s,v,seq)}, latest as (${revisions(sql,s)})
+      select legacy_trigger_facet->>'outletName' as name,${visibleText(sql,v)} body
+      from latest where ${visibleDoc(sql,v)} and ${outletProvider(sql)}
+        and legacy_trigger_facet->>'outletName'=any(${keys}::text[]) order by slug limit 201`;
+    if (rows.length>200) invalid("Too many outlet providers.");
+    for (const row of rows) providers.set(row.name,[providers.get(row.name),row.body].filter(Boolean).join("\n"));
+    keys=[...new Set(rows.flatMap(row=>outletKeys(row.body)).filter(k=>!providers.has(k)))];
+  }
+  const resolved=new Map<string,string>();
+  for (const key of roots) if (providers.has(key))
+    resolved.set(key,expandLegacyOutlets(providers.get(key)!,providers,1));
+  return resolved;
+}
+
 type Row = Record<string, any>;
 export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, templates: string[],
-  seats: string[] = [v.seat], navigation = false): Promise<MacroResolver> {
+  seats: string[] = [v.seat], navigation = false,allowLegacyOutlets=false): Promise<MacroResolver> {
   const ids = new Set(seats.filter(Boolean)), refs = new Set<string>(), paths = new Set<string>();
   const candidates = new Map<string, string>(), docs = new Map<string, Map<string | null, Row>>();
-  const lenses = new Map<string | null, Viewer>(seats.map(seat => [seat, { seat, omniscient: false }]));
+  const lenses = new Map<string | null, Viewer>(seats.map(id => { const seat=id.replace(/^(character|ensemble|understudy):/,""); return [seat, { seat, omniscient: false }]; }));
   if (v.omniscient) lenses.set(null, v);
   let clockNeeded = false;
   const candidate = (text: string) => {
@@ -110,7 +137,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
       }
       if (n.kind !== "expression") continue;
       const e = n.expr;
-      if (e.kind === "wiki" || e.kind === "outlet") {
+      if (e.kind === "wiki") {
         if (navigation && e.kind === "wiki" && source.startsWith("[[", n.start) &&
           (e.label !== undefined || !e.key.includes("#"))) continue;
         refs.add(e.key);
@@ -122,7 +149,15 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
   }
   const cut = lineage(sql, s, v, seq);
   const seen = new Set<string>();
-  let frontier = templates, projectedBytes = 0;
+  const outlets=new Map<string|null,Map<string,string>>();
+  let frontier = [...templates], projectedBytes = 0;
+  if (allowLegacyOutlets) {
+    for (const [id,lens] of lenses) {
+      const providers=await legacyPreview(sql,s,lens,seq,templates);
+      outlets.set(id,providers);
+      frontier.push(...providers.values());
+    }
+  }
   for (let depth = 0; depth <= MAX_DEPTH; depth++) {
     for (const text of frontier) {
       candidate(text);
@@ -135,14 +170,20 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     const rows = await sql`with ${cut}, matches as (
         select a.slug from lineage l join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id
         where a.world_id=${s.worldId} and (a.slug=any(${names}::text[]) or a.title=any(${names}::text[])
-          or a.human_handle=any(${names}::text[]) or a.turn_seq>l.cap)
+          or a.human_handle=any(${names}::text[]) or a.public_slug=any(${names}::text[]) or a.public_title=any(${names}::text[]))
+          and a.state_seq<=l.cap
       ), latest as (${revisions(sql, s, sql`a.slug in (select slug from matches)`)})
-      select slug,doc->>'title' title,doc->>'humanHandle' handle,doc->'membraneAcl' acl,
-        (select jsonb_agg(jsonb_build_object('text',f->>'text','acl',f->'acl') order by n)
+      select slug,title,human_handle handle,public_slug,public_title,epistemic_tier,needs_public_review,
+        ${safeNames(sql,sql`array[coalesce(public_slug,slug),coalesce(public_title,title),
+          case when public_title is null and public_slug is null then human_handle end]`)} as safe,
+        native_activation,doc->'membraneAcl' acl, markdown_template,doc ? 'parts' as has_parts,
+        (select jsonb_agg(jsonb_build_object('text',f->>'text','acl',gate) order by n)
          from jsonb_array_elements(doc->'parts') with ordinality p(f,n)
-         where ${allowed(sql, sql`(f->'acl')`, v)} and ${noHiddenTwin(sql, sql`f->'digests'`, v)}) parts
+         cross join lateral (select ${effectiveTwinAcl(sql,sql`f->'acl'`,sql`f->>'twinHash'`)} gate) g
+         where ${allowed(sql,sql`gate`,v)} and ${noHiddenTwin(sql, sql`f->'digests'`, v)}) parts
       from latest where ${visibleDoc(sql, v)}
-      and (slug=any(${names}::text[]) or doc->>'title'=any(${names}::text[]) or doc->>'humanHandle'=any(${names}::text[]))
+      and (slug=any(${names}::text[]) or doc->>'title'=any(${names}::text[]) or doc->>'humanHandle'=any(${names}::text[])
+        or public_slug=any(${names}::text[]) or public_title=any(${names}::text[]))
       order by slug limit 201`;
     if (rows.length > 200) invalid("Too many Wiki references.");
     frontier = [];
@@ -153,11 +194,14 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
       // never cut away the opening marker or terminate the preceding visible section.
       const bySeat = new Map<string | null, Row>(), bodies = new Set<string>();
       for (const [id, lens] of lenses) {
-        const visible = rows.filter(r => permits(r.acl, lens));
+        const visible = rows.filter(r => permits(r.acl,lens) && (lens.omniscient ||
+          r.safe && r.epistemic_tier!=="meta_secret" && !r.needs_public_review && r.native_activation.audienceLayers?.includes("public_cast")))
+          .map(r=>lens.omniscient ? r : {...r,title:r.public_title ?? r.title,slug:r.public_slug ?? r.slug,
+            handle:r.public_title || r.public_slug ? null : r.handle});
         const choices = visible.filter(r => name === r.handle || name === r.title);
         const row = visible.find(r => r.slug === name) ?? (choices.length === 1 ? choices[0] : undefined);
         if (!row) continue;
-        const text = (row.parts ?? []).filter((p: Row) => permits(p.acl, lens)).map((p: Row) => p.text).join("");
+        const text = !row.has_parts ? row.markdown_template : (row.parts ?? []).filter((p: Row) => permits(p.acl, lens)).map((p: Row) => p.text).join("");
         const body = section(text, heading);
         if (body == null) continue;
         bySeat.set(id, { slug: row.slug, body });
@@ -173,14 +217,14 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
   }
   const worldNeeded = clockNeeded || [...paths].some(p => p.startsWith("world.") || p === "clock") || ids.size;
   const bp = [...paths].map(p => p.split(".")).filter(p => p[0] === "bp" && p.length === 4 && p[3] !== "membraneAcl");
-  const snapshot = bp.length ? await readCut(sql,{...s,asOfTurnSeq:seq}) : undefined;
+  const snapshot = bp.length ? await readCut(sql,{...s,asOfStateSeq:seq}) : undefined;
   const [people, world, components] = await Promise.all([
     ids.size ? sql`with ${cut}, snapshot as (${entities(sql, s, [...ids])})
       select * from snapshot where not deleted limit 201` : [],
     worldNeeded ? sql`with ${cut} select w.title,case when b.head_seq<=${seq} then r.clock_epoch_ms
        else coalesce((select k.world_clock_ms from lineage l join rpe_v5.rpe_kernel_receipt k
-         on k.branch_id=l.branch_id and k.turn_seq<=l.cap where k.world_id=w.world_id and k.reality_id=r.reality_id
-         order by hop desc,k.turn_seq desc limit 1),0) end as clock
+         on k.branch_id=l.branch_id and k.state_seq<=l.cap where k.world_id=w.world_id and k.reality_id=r.reality_id
+         order by hop desc,k.state_seq desc limit 1),0) end as clock
        from branches b join rpe_v5.rpe_world w using(world_id) join rpe_v5.rpe_reality r using(world_id,branch_id)
        where r.reality_id=${s.realityId} limit 1` : [],
     snapshot ? sql`with current as (select c.*
@@ -203,7 +247,7 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
     const rows = matches(["self", "pov"].includes(ref) ? ctx.viewerSeatId : ref);
     const p = rows[0];
     if (rows.length === 1 && (omniscient(ctx) || ctx.viewerSeatId === p.entity_id ||
-      p.state_json.attributes?.public === true || p.state_json.attributes?.knownBySeatIds?.includes(ctx.viewerSeatId))) return p;
+      p.is_public_baseline || p.state_json.attributes?.public === true || p.state_json.attributes?.knownBySeatIds?.includes(ctx.viewerSeatId))) return p;
   }
   function time(format?: string) {
     if (!Number.isFinite(clock)) return;
@@ -248,7 +292,11 @@ export async function projection(sql: Db, s: WikiScope, v: Viewer, seq: number, 
           return binding(rows[0].data_jsonb[field], q.path);
       }
       if (scope !== "world") return;
-      if (q.kind === "wiki" || q.kind === "outlet") {
+      if (q.kind === "outlet") {
+        const body=outlets.get(omniscient(ctx) ? null : ctx.viewerSeatId)?.get(q.key);
+        return binding(body,"outlet:"+q.key);
+      }
+      if (q.kind === "wiki") {
         const doc = docs.get(q.key)?.get(omniscient(ctx) ? null : ctx.viewerSeatId);
         if (doc) return binding(doc.body, "wiki:" + doc.slug);
       } else if (q.kind === "path") {

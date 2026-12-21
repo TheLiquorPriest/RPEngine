@@ -1,9 +1,13 @@
 // CORE §§2.1, 4.4, 8.2–8.4. Immutable editorial receipts and their disposable current projections.
 import type { Fragment as SqlFragment, TransactionSql } from "postgres";
-import { kernelValidators, type CanonActivationRule } from "../../kernel/types";
+import { kernelValidators, type CanonActivationRule, type WikiEpistemicTier, type Tier3SharedBeliefScope,
+  type NativeCanonActivation, type LegacyTriggerFacetReadOnly, type RetconFence } from "../../kernel/types";
+import { isDeepStrictEqual } from "node:util";
+import { importedTriggers, nativeRule, hasOutlets, prepareRegex, rejectTimers } from "../activation/rules";
+import { containsClaim, dirtyDigests, mintFence, type FenceInput } from "./fences";
 import { writeChunks } from "../search";
 import {
-  advance, allowed, atomic, invalid, lineage, noHiddenTwin, receipt, requireOwner, WikiError,
+  advance, allowed, atomic, effectiveTwinAcl, invalid, lineage, noHiddenTwin, receipt, requireOwner, WikiError,
   type Db, type Edit, type MembraneAcl, type Stamp, type Viewer, type WikiScope
 } from "../search/scope";
 import { projectedTwins } from "./projection";
@@ -16,6 +20,14 @@ export interface Article {
   humanHandle?: string;
   entityId?: string;
   collectionId?: string;
+  publicTitle?: string;
+  publicSlug?: string;
+  epistemicTier?: Exclude<WikiEpistemicTier,"character_perspective">;
+  nativeActivation?: NativeCanonActivation;
+  legacyTriggerFacet?: LegacyTriggerFacetReadOnly;
+  retconFence?: RetconFence | FenceInput | null;
+  tier3Scope?: Tier3SharedBeliefScope;
+  needsPublicReview?: boolean;
   activationRule?: CanonActivationRule;
   membraneAcl?: MembraneAcl;
   layer?: 1 | 2;
@@ -35,122 +47,217 @@ export function validateRule(rule: CanonActivationRule) {
   }
 }
 
-// Select the latest article at each frozen state cut before applying the
-// membrane. Only an exact editorial receipt may supply parts and grants.
+// Only metadata from the exact editorial receipt may augment the winning v51 row.
 export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`true`) {
-  return sql`select w.slug,w.branch_id,r.receipt_id,w.state_seq,w.state_seq as turn_seq,
-    w.title,w.native_activation,w.hop,
-    coalesce(r.after_slice,'{}'::jsonb) || jsonb_build_object(
-      'slug',w.slug,'title',w.title,'markdownTemplate',w.markdown_template,'activationRule',w.native_activation,
-      'entityId',w.entity_id,'collectionId',w.collection_id,'humanHandle',w.human_handle,'deleted',w.deleted,
-      'membraneAcl',coalesce(r.after_slice->'membraneAcl','{"visibility":"secret"}'::jsonb)) doc
+  return sql`select w.*,r.receipt_id,r.literary_turn_seq,
+    jsonb_strip_nulls(jsonb_build_object(
+      'slug',w.slug,'title',w.title,'markdownTemplate',w.markdown_template,'nativeActivation',w.native_activation,
+      'publicTitle',w.public_title,'publicSlug',w.public_slug,'epistemicTier',w.epistemic_tier,
+      'legacyTriggerFacet',w.legacy_trigger_facet,'retconFence',w.retcon_fence,'tier3Scope',w.tier3_scope,
+      'needsPublicReview',w.needs_public_review,'entityId',w.entity_id,'collectionId',w.collection_id,
+      'humanHandle',w.human_handle,'deleted',w.deleted,'layer',coalesce((r.after_slice->>'layer')::int,2),
+      'parts',r.after_slice->'parts','membraneAcl',coalesce(r.after_slice->'membraneAcl',
+        case when w.native_activation->'audienceLayers' ? 'public_cast' then '{"visibility":"public"}'::jsonb
+        else '{"visibility":"secret"}'::jsonb end))) doc
     from (
       select distinct on (a.slug) a.*,l.hop from lineage l
-      join (select h.*,h.state_seq as turn_seq from rpe_v5.rpe_wiki_article h) a
-        on a.branch_id=l.branch_id and a.world_id=${s.worldId} and a.state_seq<=l.cap
+      join rpe_v5.rpe_wiki_article a on a.branch_id=l.branch_id and a.world_id=${s.worldId} and a.state_seq<=l.cap
       where ${predicate} order by a.slug,l.hop desc,a.state_seq desc
     ) w left join lateral (
-      select receipt_id,after_slice from rpe_v5.rpe_kernel_receipt k
+      select receipt_id,after_slice,literary_turn_seq from rpe_v5.rpe_kernel_receipt k
       where k.world_id=w.world_id and k.branch_id=w.branch_id and k.reality_id=${s.realityId}
         and k.op_kind='wiki.article' and k.state_seq=w.state_seq
         and k.after_slice->>'slug'=w.slug and k.superseded_by_receipt_id is null
       order by k.beat_index desc,k.receipt_id desc limit 1
-    ) r on true`;
+    ) r on true where r.receipt_id is not null or not exists (
+      select from rpe_v5.rpe_kernel_receipt other where other.world_id=w.world_id and other.branch_id=w.branch_id
+        and other.op_kind='wiki.article' and other.state_seq=w.state_seq and other.after_slice->>'slug'=w.slug
+    )`;
 }
 
 export function visibleText(sql: Db, v: Viewer) {
-  return sql`(select coalesce(string_agg(f->>'text','' order by n),'')
+  return sql`case when doc ? 'parts' then (select coalesce(string_agg(f->>'text','' order by n),'')
     from jsonb_array_elements(doc->'parts') with ordinality p(f,n)
-    where ${allowed(sql, sql`(f->'acl')`, v)}
-    and ${noHiddenTwin(sql, sql`f->'digests'`, v)})`;
+    where ${allowed(sql,effectiveTwinAcl(sql,sql`f->'acl'`,sql`f->>'twinHash'`),v)}
+    and ${noHiddenTwin(sql, sql`f->'digests'`, v)}) else doc->>'markdownTemplate' end`;
 }
 
+export function names(sql:Db,v:Viewer) {
+  return v.omniscient ? sql`slug,title,human_handle as handle` :
+    sql`coalesce(public_slug,slug) as slug,coalesce(public_title,title) as title,
+      case when public_slug is null and public_title is null then human_handle end as handle`;
+}
+
+// Also cover a title that became secret after the article was published.
+export function safeNames(sql:Db, fields:SqlFragment) {
+  return sql`not exists (select 1 from unnest(${fields}) field
+    cross join lateral (values (field),(regexp_replace(field,'[-_]+',' ','g'))) n(name)
+    where name is not null and (
+    exists(select from twins h where h.norm_sha256=encode(sha256(convert_to(
+      regexp_replace(regexp_replace(lower(name),'[[:space:]]+',' ','g'),'^[[:punct:] ]+|[[:punct:] ]+$','','g'),'UTF8')),'hex'))
+    or exists(select from active_locks u,unnest(u.forbidden_resolution_claims) claim
+      where claim<>'' and strpos(lower(name),lower(claim))>0)))`;
+}
 export function visibleDoc(sql: Db, v: Viewer) {
-  return sql`not coalesce((doc->>'deleted')::boolean,false) and ${allowed(sql, sql`(doc->'membraneAcl')`, v)}`;
+  return sql`not deleted and epistemic_tier<>'character_perspective' and ${allowed(sql, sql`(doc->'membraneAcl')`, v)}
+    ${v.omniscient ? sql`` : sql`and epistemic_tier<>'meta_secret' and not needs_public_review
+      and native_activation->'audienceLayers' ? 'public_cast'
+      and ${safeNames(sql,sql`array[coalesce(public_slug,slug),coalesce(public_title,title),
+        case when public_title is null and public_slug is null then human_handle end]`)}`}`;
 }
 
-export async function currentArticle(tx: Db, s: WikiScope, slug: string): Promise<Article | undefined> {
+export type StoredArticle = Article & { nativeActivation:NativeCanonActivation; retconFence?:RetconFence };
+export async function currentArticle(tx: Db, s: WikiScope, slug: string): Promise<StoredArticle | undefined> {
   const [row] = await tx`with ${lineage(tx, s, requireOwner(s, true))},
     latest as (${revisions(tx, s, tx`a.slug=${slug}`)})
-    select doc - 'parts' - 'secrets' as article from latest where not coalesce((doc->>'deleted')::boolean,false) limit 1`;
+    select doc - 'parts' as article from latest where not deleted limit 1`;
   return row?.article;
 }
 
-export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, a: Article, deleted = false,
-  createOnly = false) {
-  const rule = a.activationRule ?? manualRule, acl = a.membraneAcl ?? publicAcl;
-  validateRule(rule);
-  if (a.slug.startsWith("receipt:") || !a.slug.trim() || !a.title.trim() || /[\n\[\]#|]/.test(a.slug) || /[\n\[\]#|]/.test(a.humanHandle ?? "")) {
-    invalid("Invalid article name or handle.");
+function validateTier(tier:string,scope?:Tier3SharedBeliefScope) {
+  if (tier!=="shared_belief") {
+    if (scope || !["objective_truth","meta_secret"].includes(tier)) invalid("Invalid Wiki tier or scope.");
+    return;
   }
-  const before = await currentArticle(tx, s, a.slug);
-  if (createOnly && before) throw new WikiError(409, "head_seq_conflict", "Article already exists.");
-  if (a.humanHandle) {
-    const [collision] = await tx`with ${lineage(tx, s, requireOwner(s, true))}
-      select 1 from lineage l join rpe_v5.rpe_wiki_article w on w.branch_id=l.branch_id
-      where w.world_id=${s.worldId} and w.slug<>${a.slug} and w.human_handle=${a.humanHandle}
-        and w.turn_seq<=l.cap limit 1`;
-    if (collision) invalid("Handle already in use.");
-  }
-  const { parts, secrets } = await parseMarkup(tx, s, at.seq, deleted ? "" : a.markdownTemplate, acl);
-  const doc = {
-    slug: a.slug, title: a.title, entityId: a.entityId, collectionId: a.collectionId,
-    humanHandle: a.humanHandle, markdownTemplate: deleted ? "" : a.markdownTemplate, activationRule: rule,
-    layer: a.layer ?? ((s.branchId === "main" || s.branchId === s.worldId + ":main") ? 1 : 2), membraneAcl: acl, parts, secrets, deleted
-  };
-  if (!deleted) {
-    const [locked] = await tx`select 1 from rpe_v5.rpe_protected_unknown u,
-      unnest(u.forbidden_resolution_claims) claim where u.world_id=${s.worldId}
-      and (u.branch_id is null or u.branch_id=${s.branchId}) and u.status='locked'
-      and claim<>'' and strpos(lower(${a.markdownTemplate}),lower(claim))>0 limit 1`;
-    if (locked) throw new WikiError(409, "protected_unknown_locked", "Release the protected mystery first.");
-  }
-  const receiptId = await receipt(tx, s, at, "wiki.article", before ?? null, doc, a.entityId ? [a.entityId] : []);
-  await tx`insert into rpe_v5.rpe_wiki_article (world_id,branch_id,slug,collection_id,title,entity_id,
-    human_handle,markdown_template,activation_rule,turn_seq,updated_at)
-    values (${s.worldId},${s.branchId},${a.slug},${a.collectionId ?? null},${a.title},${a.entityId ?? null},
-      ${deleted ? null : a.humanHandle ?? null},${doc.markdownTemplate},${JSON.stringify(rule)}::text::jsonb,${at.seq},${at.now})
-    on conflict(world_id,branch_id,slug) do update set collection_id=excluded.collection_id,title=excluded.title,
-      entity_id=excluded.entity_id,human_handle=excluded.human_handle,markdown_template=excluded.markdown_template,
-      activation_rule=excluded.activation_rule,turn_seq=excluded.turn_seq,updated_at=excluded.updated_at`;
-  const ref = `wiki:${a.slug}`;
-  await tx`delete from rpe_v5.rpe_wiki_backlink where world_id=${s.worldId} and branch_id=${s.branchId}
-    and from_slug=${a.slug}`;
-  await tx`delete from rpe_v5.rpe_secret_twin_hash where world_id=${s.worldId} and branch_id=${s.branchId}
-    and source_ref=${ref}`;
-  const links = parts.flatMap(p => p.links);
-  if (links.length) {
-    await tx`insert into rpe_v5.rpe_wiki_backlink (world_id,branch_id,from_slug,to_slug,section_anchor)
-      select distinct ${s.worldId}::text,${s.branchId}::text,${a.slug}::text,e->>'target',e->>'section'
-      from jsonb_array_elements(${JSON.stringify(links)}::text::jsonb) e limit ${links.length}`;
-  }
-  if (secrets.length) {
-    // SecretTwinIndex has already intersected all gates for each digest and source.
-    const records = secrets.map(({ hash, acl }) => ({
-      hash, known: acl.knownSeatIds ?? [], hidden: acl.visibility === "public" || acl.knownSeatIds?.length
-        ? acl.hiddenFromSeatIds ?? [] : [],
-    }));
-    await tx`insert into rpe_v5.rpe_secret_twin_hash
-      select ${s.worldId},${s.branchId},hash,known,hidden,${ref}
-      from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb) r(hash text,known text[],hidden text[])
-      limit ${records.length}`;
-  }
-  if (!deleted) {
-    const rows = parts.length ? parts : [{ acl, text: "", digests: [] }];
-    const twins = await projectedTwins(tx, s, requireOwner(s, true), at.seq,
-      new Map(rows.map(p => [digest(p.text), p.text])));
-    await writeChunks(tx, rows.map((p, i) => ({
-      chunkId: i ? undefined : receiptId, worldId: s.worldId, branchId: s.branchId, realityId: s.realityId,
-      stateSeq: at.seq, literaryTurnSeq:at.literaryTurnSeq, worldClockMs: at.clock, layer: doc.layer, sourceKind: "wiki", sourceId: a.slug,
-      entityIds: a.entityId ? [a.entityId] : [], membraneAcl: {
-        ...p.acl, digests: [...new Set([...p.digests, ...Array.from(twins.matches(p.text), m => m.record.normSha256)])],
-      },
-      titleOrHandle: [a.title, a.humanHandle].filter(Boolean).join(" "), bodyText: literal(p.text),
-    })));
-  }
-  return { slug: a.slug, humanHandle: a.humanHandle, turnSeq: at.seq, receiptId };
+  if (!scope || !kernelValidators.tier3SharedBeliefScope.check(scope)) invalid("Choose the social origin of this belief.");
+  for (const [axis,ids] of [["place",scope.placeIds],["collective",scope.collectiveIds],["origin_lens",scope.originLensIds]] as const)
+    if ((scope.scopeKind===axis)!==!!ids?.length) invalid("Choose one social axis.");
 }
 
+async function syncArticleEdges(tx:TransactionSql,s:WikiScope,at:Stamp,slug:string,
+  {parts,secrets}: Awaited<ReturnType<typeof parseMarkup>>) {
+  const ref = "wiki:"+slug;
+  const cut = lineage(tx,s,requireOwner(s,true),at.seq);
+  const links = parts.flatMap(p=>p.links);
+  await tx`with ${cut}, previous as (
+    select distinct on (to_slug,section_anchor) to_slug,section_anchor,deleted
+    from lineage l join rpe_v5.rpe_wiki_backlink b using(branch_id)
+    where b.world_id=${s.worldId} and b.from_slug=${slug} and b.state_seq<=l.cap
+    order by to_slug,section_anchor,l.hop desc,b.state_seq desc
+  ), incoming as (
+    select distinct target as to_slug,section as section_anchor
+    from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb) x(target text,section text)
+  )
+  insert into rpe_v5.rpe_wiki_backlink(world_id,branch_id,from_slug,to_slug,section_anchor,state_seq,deleted)
+    select ${s.worldId},${s.branchId},${slug},to_slug,section_anchor,${at.seq},n.to_slug is null
+    from previous p full join incoming n using(to_slug,section_anchor) where n.to_slug is not null or not p.deleted
+    on conflict(world_id,branch_id,from_slug,to_slug,section_anchor,state_seq) do update set deleted=excluded.deleted`;
+  const records=secrets.map(({hash,acl})=>({hash,known:acl.knownSeatIds ?? [],
+    hidden:acl.visibility==="public" || acl.knownSeatIds?.length ? acl.hiddenFromSeatIds ?? [] : []}));
+  await tx`with ${cut}, incoming as (
+    select hash as norm_sha256,known,hidden from jsonb_to_recordset(${JSON.stringify(records)}::text::jsonb)
+      x(hash text,known text[],hidden text[])
+  ) insert into rpe_v5.rpe_secret_twin_hash
+    (world_id,branch_id,norm_sha256,state_seq,known_seat_ids,hidden_from_seat_ids,source_ref,deleted)
+    select ${s.worldId},${s.branchId},norm_sha256,${at.seq},coalesce(known,'{}'),coalesce(hidden,'{}'),${ref},n.norm_sha256 is null
+    from (select norm_sha256 from twin_sources where source_ref=${ref}) p full join incoming n using(norm_sha256)
+    on conflict(world_id,branch_id,norm_sha256,source_ref,state_seq) do update set deleted=excluded.deleted,
+      known_seat_ids=excluded.known_seat_ids,hidden_from_seat_ids=excluded.hidden_from_seat_ids`;
+}
+
+async function checkTitles(tx:TransactionSql,s:WikiScope,at:Stamp,a:Article,parsed:Awaited<ReturnType<typeof parseMarkup>>) {
+  const fields=[a.title,a.slug,a.humanHandle,a.publicTitle,a.publicSlug];
+  const candidates=new Map<string,string>();
+  for (const name of fields) if (name) for (const value of [name,name.replace(/[-_]+/g," ")]) candidates.set(digest(value),value);
+  const twins=await projectedTwins(tx,s,requireOwner(s,true),at.seq,candidates);
+  const hashes=new Set(parsed.secrets.map(t=>t.hash));
+  const values=[...candidates.values(),a.markdownTemplate];
+  const locked=await tx`with ${lineage(tx,s,requireOwner(s,true),at.seq)}
+    select value from unnest(${values}::text[]) value where exists (
+      select 1 from active_locks u,unnest(u.forbidden_resolution_claims) claim
+      where claim<>'' and strpos(lower(value),lower(claim))>0) limit ${values.length}`;
+  const forbidden=new Set(locked.map(r=>r.value));
+  if (forbidden.has(a.markdownTemplate))
+    throw new WikiError(409,"protected_unknown_locked","Release the protected mystery first.");
+  const unsafe=(name?:string)=>!!name && [name,name.replace(/[-_]+/g," ")].some(value=>
+    hashes.has(digest(value)) || !twins.matches(value).next().done || forbidden.has(value));
+  if (unsafe(a.publicTitle) || unsafe(a.publicSlug) || unsafe(a.humanHandle) ||
+    unsafe(a.title) && !a.publicTitle || unsafe(a.slug) && !a.publicSlug)
+    invalid("Choose a spoiler-safe public title, slug and handle.");
+  const keys=[a.slug,a.humanHandle,a.publicSlug].filter((k):k is string=>!!k);
+  const [collision]=await tx`with ${lineage(tx,s,requireOwner(s,true))},
+    latest as (${revisions(tx,s,tx`a.slug<>${a.slug} and a.slug in (select slug from rpe_v5.rpe_wiki_article
+      where world_id=${s.worldId} and array[slug,human_handle,public_slug] && ${keys}::text[])`)})
+    select 1 from latest where not deleted and array[slug,human_handle,public_slug] && ${keys}::text[] limit 1`;
+  if (collision) invalid("Handle already in use.");
+}
+
+export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, a: Article, deleted = false,
+  createOnly = false, migrationAction?: "bind"|"retire"|"promote") {
+  rejectTimers(a);
+  const before = await currentArticle(tx,s,a.slug);
+  if (createOnly && before) throw new WikiError(409,"head_seq_conflict","Article already exists.");
+  const tier=a.epistemicTier ?? "objective_truth";
+  validateTier(tier,a.tier3Scope);
+  if (!a.title.trim() || [a.slug,a.publicSlug,a.humanHandle].some(name=>name!=null &&
+      (!name.trim() || name.startsWith("receipt:") || /[\n\[\]#|]/.test(name))) ||
+      a.publicTitle!=null && !a.publicTitle.trim()) invalid("Invalid article name or handle.");
+  if (!migrationAction && a.legacyTriggerFacet && !isDeepStrictEqual(a.legacyTriggerFacet,before?.legacyTriggerFacet))
+    throw new TypeError("Invalid native authoring of legacy triggers.");
+  const imported=createOnly && a.layer===1 && a.activationRule && !a.nativeActivation
+    ? importedTriggers(a.activationRule) : undefined;
+  const legacyTriggerFacet=imported?.legacyTriggerFacet ?? a.legacyTriggerFacet ?? before?.legacyTriggerFacet;
+  if (legacyTriggerFacet && !kernelValidators.legacyTriggerFacetReadOnly.check(legacyTriggerFacet))
+    throw new TypeError("Invalid migration facet.");
+  if ((!legacyTriggerFacet || legacyTriggerFacet.retired && !imported && before?.markdownTemplate!==a.markdownTemplate) &&
+    (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
+    throw new TypeError("Invalid legacy directive in native article.");
+  if (a.nativeActivation?.customKeywordRule) await prepareRegex();
+  const nativeActivation=imported?.nativeActivation ?? nativeRule(a);
+  const acl=a.membraneAcl ?? publicAcl;
+  const old=before?.retconFence;
+  const retract=deleted || a.retconFence===null;
+  const retconFence=retract && old ? {...old,retracted:true,revId:"retracted"} :
+    !a.retconFence ? old : isDeepStrictEqual(old,a.retconFence) ? old : mintFence(a.retconFence,old);
+  if (retconFence && tier!=="objective_truth") invalid("Only objective truth can carry a continuity change.");
+  const markdownTemplate=deleted ? "" : a.markdownTemplate;
+  const parsed=await parseMarkup(tx,s,at.seq,markdownTemplate,acl);
+  await tx`select pg_advisory_xact_lock_shared(2,hashtext(${s.worldId}))`;
+  await syncArticleEdges(tx,s,at,a.slug,parsed);
+  if (!deleted) await checkTitles(tx,s,at,a,parsed);
+  const layer=a.layer ?? (s.branchId==="main" || s.branchId===s.worldId+":main" ? 1 : 2);
+  const doc={slug:a.slug,title:a.title,publicSlug:a.publicSlug,publicTitle:a.publicTitle,entityId:a.entityId,
+    humanHandle:a.humanHandle,collectionId:a.collectionId,epistemicTier:tier,tier3Scope:a.tier3Scope,
+    needsPublicReview:a.needsPublicReview ?? false,nativeActivation,legacyTriggerFacet,retconFence,
+    markdownTemplate,layer,membraneAcl:acl,...parsed,deleted};
+  const receiptId=await receipt(tx,s,at,"wiki.article",before ?? null,doc,a.entityId ? [a.entityId] : []);
+  await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,collection_id,epistemic_tier,title,
+    public_title,public_slug,entity_id,human_handle,markdown_template,retcon_fence,tier3_scope,native_activation,
+    legacy_trigger_facet,needs_public_review,deleted,updated_at)
+    values (${s.worldId},${s.branchId},${a.slug},${at.seq},${a.collectionId ?? null},${tier},${a.title},
+      ${a.publicTitle ?? null},${a.publicSlug ?? null},${a.entityId ?? null},${a.humanHandle ?? null},${markdownTemplate},
+      ${JSON.stringify(retconFence) ?? null}::text::jsonb,${JSON.stringify(a.tier3Scope) ?? null}::text::jsonb,
+      ${JSON.stringify(nativeActivation)}::text::jsonb,${JSON.stringify(legacyTriggerFacet) ?? null}::text::jsonb,
+      ${doc.needsPublicReview},${deleted},${at.now})
+    on conflict(world_id,branch_id,slug,state_seq) do update set collection_id=excluded.collection_id,
+      epistemic_tier=excluded.epistemic_tier,title=excluded.title,public_title=excluded.public_title,public_slug=excluded.public_slug,
+      entity_id=excluded.entity_id,human_handle=excluded.human_handle,markdown_template=excluded.markdown_template,
+      retcon_fence=excluded.retcon_fence,tier3_scope=excluded.tier3_scope,native_activation=excluded.native_activation,
+      legacy_trigger_facet=excluded.legacy_trigger_facet,needs_public_review=excluded.needs_public_review,
+      deleted=excluded.deleted,updated_at=excluded.updated_at`;
+  if (retconFence && retconFence.revId!==old?.revId) {
+    await dirtyDigests(tx,s,at,retconFence);
+    if (old && old.effectiveTurnSeq>retconFence.effectiveTurnSeq) await dirtyDigests(tx,s,at,old);
+  }
+  if (!deleted) {
+    const rows=parsed.parts.length ? parsed.parts : [{acl,text:"",digests:[],twinHash:undefined}];
+    const twins=await projectedTwins(tx,s,requireOwner(s,true),at.seq,new Map(rows.map(p=>[digest(p.text),p.text])));
+    const publicName=a.publicTitle ?? a.title;
+    await writeChunks(tx,rows.map((p,i)=>({
+      chunkId:i ? undefined : receiptId,worldId:s.worldId,branchId:s.branchId,realityId:s.realityId,
+      stateSeq:at.seq,literaryTurnSeq:at.literaryTurnSeq,worldClockMs:at.clock,layer,sourceKind:"wiki",sourceId:a.slug,
+      entityIds:a.entityId ? [a.entityId] : [],membraneAcl:{
+        ...(tier==="meta_secret" || doc.needsPublicReview ? {visibility:"secret" as const,knownSeatIds:[]} : p.acl),
+        ...(p.twinHash && {twinHash:p.twinHash}),
+        digests:[...new Set([...p.digests,...Array.from(twins.matches(p.text),m=>m.record.normSha256)])],
+      },
+      titleOrHandle:publicName,bodyText:literal(p.text,false),
+    })));
+  }
+  const lintWarnings=retconFence && !retconFence.retracted && containsClaim(markdownTemplate,retconFence.supersededClaim)
+    ? ["The article still mentions the superseded claim."] : [];
+  return { slug:a.slug,humanHandle:a.humanHandle,stateSeq:at.seq,turnSeq:at.seq,receiptId,retconFence,lintWarnings };
+}
 export async function upsertWikiArticle(sql: Db, s: WikiScope, a: Article & Edit) {
   return atomic(sql, async tx => {
     const at = await advance(tx, s, a);

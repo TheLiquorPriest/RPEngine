@@ -23,32 +23,23 @@ export interface BranchModule {
   sovereigntyPreset?: SovereigntyProfile;
 }
 
-// The shelf tables have just one head per key. Use those heads only for the live branch.
-// An ancestor is read at its fork receipt, so later trunk edits cannot reconfigure a fork.
-function shelf(sql: Db, s: WikiScope, kind: "collection" | "module") {
-  const table = kind === "collection" ? sql`rpe_v5.rpe_wiki_collection` : sql`rpe_v5.rpe_branch_module`;
-  const key = kind === "collection" ? sql`collection_id` : sql`module_id`;
-  return sql`select distinct on (${key}) item.* from (
-    select c.*,l.hop,l.cap as seq from lineage l join ${table} c using(branch_id)
-    where c.world_id=${s.worldId} and c.branch_id=${s.branchId}
-      and l.cap=(select head_seq from branches where branch_id=${s.branchId})
-    union all
-    select c.*,l.hop,r.turn_seq as seq from lineage l join rpe_v5.rpe_kernel_receipt r
-      on r.branch_id=l.branch_id and r.turn_seq<=l.cap
-    cross join lateral jsonb_populate_record(null::${table},r.after_slice->'record') c
-    where r.world_id=${s.worldId} and r.op_kind=${"wiki." + kind}
-      and (r.branch_id<>${s.branchId} or l.cap<(select head_seq from branches where branch_id=${s.branchId}))
-  ) item order by ${key},hop desc,seq desc`;
+// Pick the winning CoW revision before testing deletion or enablement.
+export function shelf(sql: Db, s: WikiScope, kind: "collection" | "module" | "template", includeDeleted = false) {
+  const table = sql.identifier("rpe_v5", kind === "module" ? "rpe_branch_module" : "rpe_wiki_" + kind);
+  const key = sql(kind + "_id");
+  return sql`select * from (
+    select distinct on (c.${key}) c.*,l.hop from lineage l join ${table} c using(branch_id)
+    where c.world_id=${s.worldId} and c.state_seq<=l.cap
+    order by c.${key},l.hop desc,c.state_seq desc
+  ) latest where ${includeDeleted} or not deleted`;
 }
 export function collectionView(sql: Db, s: WikiScope) { return shelf(sql, s, "collection"); }
 
-async function saveCollection(tx: TransactionSql, s: WikiScope, c: WikiCollection, at: Stamp) {
+async function saveCollection(tx: TransactionSql, s: WikiScope, c: WikiCollection, at: Stamp, deleted = false) {
   if (c.activationRule) validateRule(c.activationRule);
-  const [record] = await tx`insert into rpe_v5.rpe_wiki_collection (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at)
+  const [record] = await tx`insert into rpe_v5.rpe_wiki_collection (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at,state_seq,deleted)
     values (${s.worldId},${s.branchId},${c.collectionId},${c.title},${c.enabled},
-      ${JSON.stringify(c.activationRule ?? null)}::text::jsonb,${Date.now()})
-    on conflict(world_id,branch_id,collection_id) do update set title=excluded.title,enabled=excluded.enabled,
-      activation_rule=excluded.activation_rule,updated_at=excluded.updated_at returning *`;
+      ${JSON.stringify(c.activationRule ?? null)}::text::jsonb,${at.now},${at.seq},${deleted}) returning *`;
   await receipt(tx, s, at, "wiki.collection", null, { record });
 }
 export async function upsertWikiCollection(sql: Db, s: WikiScope, c: WikiCollection & Edit) {
@@ -56,6 +47,17 @@ export async function upsertWikiCollection(sql: Db, s: WikiScope, c: WikiCollect
     const at = await advance(tx, s, c);
     await saveCollection(tx, s, c, at);
     return at.seq;
+  });
+}
+export function deleteWikiCollection(sql: Db, s: WikiScope, input: Edit & { collectionId: string }) {
+  return atomic(sql, async tx => {
+    const at = await advance(tx, s, input);
+    const [old] = await tx`with ${lineage(tx,s,requireOwner(s))} select * from (${collectionView(tx,s)}) c
+      where collection_id=${input.collectionId} limit 1`;
+    if (!old) missing();
+    await saveCollection(tx,s,{collectionId:old.collection_id,title:old.title,enabled:false,
+      activationRule:old.activation_rule ?? undefined},at,true);
+    return { collectionId:input.collectionId, deleted:true, headSeq:at.seq };
   });
 }
 export async function listWikiCollections(sql: Db, s: WikiScope, after = "", limit = 50) {
@@ -70,15 +72,14 @@ export async function upsertBranchModule(sql: Db, s: WikiScope, m: BranchModule 
     const at = await advance(tx, s, m);
     if (!m.moduleId || !m.collectionId || !m.label ||
       m.sovereigntyPreset && !kernelValidators.sovereigntyProfile.check(m.sovereigntyPreset)) invalid("Invalid branch module.");
+    const [active] = await tx`with ${lineage(tx,s,requireOwner(s))} select 1 from (${shelf(tx,s,"module")}) m
+      where module_id=${m.moduleId} and enabled limit 1`;
+    if (active) invalid("Disable this module before replacing its definition.");
     const result = await tx`insert into rpe_v5.rpe_branch_module
-      (world_id,branch_id,module_id,label,enabled,collection_id,tone_overlay,blueprint_activation,sovereignty_preset,updated_at)
+      (world_id,branch_id,module_id,label,enabled,collection_id,tone_overlay,blueprint_activation,sovereignty_preset,updated_at,state_seq)
       values (${s.worldId},${s.branchId},${m.moduleId},${m.label},false,${m.collectionId},
         ${JSON.stringify(m.toneOverlay)}::text::jsonb,${JSON.stringify(m.blueprintActivation) ?? null}::text::jsonb,
-        ${JSON.stringify(m.sovereigntyPreset) ?? null}::text::jsonb,${at.now})
-      on conflict(world_id,branch_id,module_id) do update set label=excluded.label,collection_id=excluded.collection_id,
-        tone_overlay=excluded.tone_overlay,blueprint_activation=excluded.blueprint_activation,
-        sovereignty_preset=excluded.sovereignty_preset,updated_at=excluded.updated_at
-      where not rpe_branch_module.enabled returning *`;
+        ${JSON.stringify(m.sovereigntyPreset) ?? null}::text::jsonb,${at.now},${at.seq}) returning *`;
     if (!result.count) invalid("Disable this module before replacing its definition.");
     const [collection] = await tx`with ${lineage(tx, s, requireOwner(s))}
       select 1 from (${collectionView(tx, s)}) c
@@ -99,7 +100,7 @@ export async function listBranchModules(sql: Db, s: WikiScope, after = "", limit
     select module_id "moduleId",label,enabled,collection_id "collectionId",tone_overlay "toneOverlay",
       blueprint_activation "blueprintActivation",sovereignty_preset "sovereigntyPreset",
       ceil((octet_length(tone_overlay::text)+coalesce((select sum(octet_length(doc->>'markdownTemplate'))
-        from current where doc->>'collectionId'=collection_id and not (doc->>'deleted')::boolean),0))/4.0)::int "estimatedTokens"
+        from current where current.collection_id=modules.collection_id and not current.deleted),0))/4.0)::int "estimatedTokens"
     from modules order by module_id limit ${limit}`;
 }
 
@@ -116,25 +117,23 @@ export function toggleBranchModule(sql: Db, s: WikiScope, input: Edit & { module
     if (!c) missing();
     const { enabled } = input;
     const [record] = await tx`insert into rpe_v5.rpe_branch_module
-      (world_id,branch_id,module_id,label,enabled,collection_id,tone_overlay,blueprint_activation,sovereignty_preset,updated_at)
+      (world_id,branch_id,module_id,label,enabled,collection_id,tone_overlay,blueprint_activation,sovereignty_preset,updated_at,state_seq)
       values (${s.worldId},${s.branchId},${m.module_id},${m.label},${enabled},${m.collection_id},
         ${JSON.stringify(m.tone_overlay)}::text::jsonb,${JSON.stringify(m.blueprint_activation) ?? null}::text::jsonb,
-        ${m.sovereignty_preset ? JSON.stringify(m.sovereignty_preset) : null}::text::jsonb,${at.now})
-      on conflict(world_id,branch_id,module_id) do update set enabled=excluded.enabled,updated_at=excluded.updated_at
-      returning *`;
+        ${m.sovereignty_preset ? JSON.stringify(m.sovereignty_preset) : null}::text::jsonb,${at.now},${at.seq}) returning *`;
     await receipt(tx, s, at, "wiki.module", { enabled: m.enabled }, { record });
     const [other] = await tx`with ${lineage(tx, s, requireOwner(s))}
       select 1 from (${shelf(tx, s, "module")}) m where collection_id=${m.collection_id} and enabled limit 1`;
-    await saveCollection(tx, s, { collectionId: c.collection_id, title: c.title, activationRule: c.activation_rule, enabled: !!other }, at);
+    await saveCollection(tx, s, { collectionId: c.collection_id, title: c.title, activationRule: c.activation_rule ?? undefined, enabled: !!other }, at);
     // Preserve the pre-pack profile even when several presets are active and removed out of order.
     let base = at.sovereignty;
     let profile = at.sovereignty;
     if (m.sovereignty_preset) {
       const [prior] = await tx`with ${lineage(tx, s, requireOwner(s))}
-        select after_slice from lineage l join rpe_v5.rpe_kernel_receipt r on r.branch_id=l.branch_id and r.turn_seq<=l.cap
+        select after_slice from lineage l join rpe_v5.rpe_kernel_receipt r on r.branch_id=l.branch_id and r.state_seq<=l.cap
         where world_id=${s.worldId} and op_kind='wiki.toggle'
           and after_slice->'presetActive'='true'::jsonb and after_slice->'profile'=${JSON.stringify(profile)}::text::jsonb
-        order by turn_seq desc limit 1`;
+        order by l.hop desc,state_seq desc limit 1`;
       base = prior?.after_slice.base ?? base;
       const [top] = await tx`with ${lineage(tx, s, requireOwner(s))}
         select sovereignty_preset from (${shelf(tx, s, "module")}) m where enabled and sovereignty_preset is not null

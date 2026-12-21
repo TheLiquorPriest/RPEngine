@@ -1,0 +1,146 @@
+// CORE §§5.1, 8.4. Showrunner decisions are explicit. Keep original episodes and fork parents immutable.
+import { lineage as mindLineage, recordChanges } from "../../minds/tiers/access";
+import { episodes } from "../../minds/tiers/episodes";
+import { readCut, visibleTurn } from "../../kernel/cow/read";
+import type { RetconFence } from "../../kernel/types";
+import { advance, atomic, HeadSeqConflictError, invalid, missing, pageSize, receipt, requireOwner,
+  type Db, type Edit, type WikiScope } from "../search/scope";
+import { currentArticle, upsertWikiArticle } from "./articles";
+import { applyContinuity, dirtyDigests, type FenceInput } from "./fences";
+
+export function changeRetconFence(sql:Db,s:WikiScope,q:Edit & {slug:string; fence:FenceInput|null}) {
+  return atomic(sql,async tx=>{
+    requireOwner(s);
+    await tx`select pg_advisory_xact_lock(hashtext(${s.worldId+":"+s.branchId}))`;
+    const article=await currentArticle(tx,s,q.slug) ?? missing();
+    if (article.epistemicTier!=="objective_truth") invalid("Select an objective truth.");
+    if (!q.fence && (!article.retconFence || article.retconFence.retracted)) missing();
+    const result=await upsertWikiArticle(tx,s,{...article,retconFence:q.fence,expectedHeadSeq:q.expectedHeadSeq});
+    return {...result,headSeq:result.stateSeq,activeCanonRevs:{[q.slug]:result.retconFence!.revId}};
+  });
+}
+
+type Kind="episode"|"belief"|"desk";
+export interface SweepChoice {
+  kind:Kind;
+  id:string;
+  disposition:"align"|"excise"|"leave_unaware";
+}
+interface Candidate {
+  id:string; kind:Kind; actorId:string; stateSeq:number; literaryTurnSeq:number|null; text:string; docPath?:string;
+}
+interface SweepAsk extends Edit {
+  slug:string;
+  revId?:string;
+  cursor?:string;
+  limit?:number;
+  choices?:readonly SweepChoice[];
+}
+async function candidates(sql:Db,s:WikiScope,f:RetconFence,q:SweepAsk) {
+  const cut=await readCut(sql,s);
+  // Desk revisions have no literary clock. Seek the first state at the effective turn.
+  const [turn]=await sql`${visibleTurn(sql,cut,f.effectiveTurnSeq)}`;
+  const boundary=Number(turn?.state_seq ?? (f.effectiveTurnSeq>cut.headTurnSeq ? cut.seq+1 : 0));
+  const limit=q.choices?.length ?? pageSize(q.limit);
+  const selected=q.choices?.map(c=>c.kind+":"+c.id);
+  const rows=await sql<Candidate[]>`with ${mindLineage(sql,{...s,asOfStateSeq:cut.seq})},
+    beliefs as (
+      select distinct on (b.actor_id,b.subject_kind,b.subject_id,b.claim_facet) b.*
+      from lineage l join rpe_v5.rpe_cast_belief b on b.world_id=l.wid and b.branch_id=l.bid and b.state_seq<=l.cap
+      where b.reality_id=${s.realityId} order by b.actor_id,b.subject_kind,b.subject_id,b.claim_facet,l.hop desc,b.state_seq desc
+    ), desks as (
+      select distinct on (d.actor_id,d.doc_path) d.* from lineage l join rpe_v5.rpe_cast_private_desk d
+        on d.world_id=l.wid and d.branch_id=l.bid and d.state_seq<=l.cap
+      order by d.actor_id,d.doc_path,l.hop desc,d.state_seq desc
+    ), memories(kind,id,actor_id,state_seq,literary_turn_seq,body,refs,path) as (
+      select 'episode',episode_id::text,actor_id,state_seq,literary_turn_seq,summary_md,entity_refs,null
+        from (${episodes(sql,s)}) e where literary_turn_seq<${f.effectiveTurnSeq}
+      union all
+      select 'belief',belief_rev_id::text,actor_id,state_seq,literary_turn_seq,claim_md,array[subject_id],null
+        from beliefs where not deleted and retcon_fence_id is null and literary_turn_seq<${f.effectiveTurnSeq}
+      union all
+      select 'desk',actor_id||'/'||doc_path,actor_id,state_seq,null,content_md,
+        regexp_split_to_array(doc_path||' '||content_md,'[^a-zA-Z0-9_@.:-]+'),doc_path
+        from desks where not deleted and retcon_fence_id is null and state_seq<${boundary}
+    )
+    select kind,id,actor_id as "actorId",state_seq::float8 as "stateSeq",literary_turn_seq::float8 as "literaryTurnSeq",
+      body as text,path as "docPath" from memories m
+    where (refs && ${[...f.entityRefs]}::text[] or strpos(lower(body),lower(${f.supersededClaim}))>0)
+      and not exists(select from lineage l join rpe_v5.rpe_kernel_receipt r
+        on r.world_id=l.wid and r.branch_id=l.bid and r.state_seq<=l.cap
+        where r.op_kind='wiki.retcon.sweep' and r.after_slice->>'revId'=${f.revId}
+          and r.after_slice->'decided' ? (m.kind||':'||m.id))
+      ${selected ? sql`and kind||':'||id=any(${selected}::text[])` : sql`and kind||':'||id>${q.cursor ?? ""}`}
+    order by kind||':'||id limit ${limit+1}`;
+  return {headSeq:cut.seq,candidates:rows.slice(0,limit),nextCursor:rows.length>limit ? rows[limit-1].kind+":"+rows[limit-1].id : null};
+}
+
+export async function retconSweep(sql:Db,s:WikiScope,q:SweepAsk) {
+  requireOwner(s);
+  return atomic(sql,async tx=>{
+    if (q.choices) await tx`select pg_advisory_xact_lock(hashtext(${s.worldId+":"+s.branchId}))`;
+    const f=(await currentArticle(tx,s,q.slug))?.retconFence;
+    if (!f || f.retracted) missing();
+    if (q.revId && q.revId!==f.revId) throw new HeadSeqConflictError();
+    if (q.choices && (!q.choices.length || q.choices.length>200)) invalid("Select memories to revise.");
+    const page=await candidates(tx,s,f,q);
+    if (!q.choices) return {...page,fenceId:f.fenceId,revId:f.revId};
+    const choices=new Map(q.choices.map(c=>[c.kind+":"+c.id,c.disposition]));
+    if (choices.size!==q.choices.length || choices.size!==page.candidates.length) throw new HeadSeqConflictError();
+    const at=await advance(tx,s,{expectedHeadSeq:q.expectedHeadSeq ?? page.headSeq});
+    const actions=page.candidates.map(m=>{
+      const disposition=choices.get(m.kind+":"+m.id)!;
+      if (!["align","excise","leave_unaware"].includes(disposition)) invalid("Invalid sweep disposition.");
+      const body=disposition!=="align" ? m.text :
+        m.text.toLowerCase().includes(f.supersededClaim.toLowerCase()) ? applyContinuity(m.text,[f]) : f.canonicalTruth;
+      const revisedId=m.kind==="belief" && disposition!=="excise" ? crypto.randomUUID() : undefined;
+      return {...m,disposition,body,revisedId};
+    });
+    // Episodes have global UUIDs. The annotated audit revision points to the original
+    // event. A branch-local mind receipt changes what this branch recalls.
+    const memories=actions.filter(m=>m.kind==="episode");
+    if (memories.length) {
+      await tx`insert into rpe_v5.rpe_cast_episode(episode_id,world_id,branch_id,reality_id,actor_id,state_seq,
+        literary_turn_seq,undated,world_clock_ms,mode,rumor_hops,source_actor_id,source_episode_id,source_receipt_ids,
+        summary_md,agenda_lens,emotional_charge,sensory_fidelity,retention,entity_refs,place_id,retcon_fence_id)
+        select gen_random_uuid(),world_id,${s.branchId},reality_id,actor_id,${at.seq},literary_turn_seq,undated,
+          world_clock_ms,mode,rumor_hops,source_actor_id,episode_id,source_receipt_ids,summary_md,agenda_lens,
+          emotional_charge,sensory_fidelity,retention,entity_refs,place_id,${f.fenceId}
+        from rpe_v5.rpe_cast_episode where episode_id=any(${memories.map(m=>m.id)}::uuid[])`;
+      await recordChanges(tx,{...s,literaryTurnSeq:null,callerSeatId:"owner"},"memory",at.seq,
+        memories.filter(m=>m.disposition!=="leave_unaware").map(m=>({actorId:m.actorId,id:m.id,
+          previous:{subjectiveText:m.text},next:{retconFenceId:f.fenceId,subjectiveText:m.body,
+            ...(m.disposition==="excise" && {struck:true,struckAtStateSeq:at.seq})}})));
+    }
+    // Minds exclude stamped revisions unconditionally. Materialize a second, clean
+    // visible revision only for the choices that keep a belief or document in play.
+    const writable=actions.filter(m=>m.kind!=="episode");
+    const decided=actions.flatMap(m=>[m.kind+":"+m.id,...m.revisedId ? ["belief:"+m.revisedId] : []]);
+    await dirtyDigests(tx,s,at,f);
+    const receiptId=await receipt(tx,s,at,"wiki.retcon.sweep",null,{fenceId:f.fenceId,revId:f.revId,decided,choices:q.choices});
+    const retained=writable.filter(m=>m.disposition!=="excise");
+    let headSeq=at.seq;
+    for (const [i,items] of [writable,retained].entries()) {
+      if (!items.length) continue;
+      if (i) headSeq=(await advance(tx,s,{expectedHeadSeq:at.seq})).seq;
+      const input=JSON.stringify(items.map(m=>({kind:m.kind,id:m.id,actor:m.actorId,path:m.docPath,
+        next_id:i ? m.revisedId : undefined,body:i ? m.body : m.text,excise:m.disposition==="excise"})));
+      await tx`insert into rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,subject_kind,
+        subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,
+        supporting_episode_ids,derived_from_belief_rev_ids,warped_from_belief_rev_id,contradicts_refs,divergence_note,retcon_fence_id,deleted)
+        select coalesce(m.next_id,gen_random_uuid()),b.world_id,${s.branchId},b.reality_id,b.actor_id,b.subject_kind,b.subject_id,b.claim_facet,
+          ${headSeq},b.literary_turn_seq,b.stance,m.body,b.confidence_bps,b.epistemic_mode,b.supporting_episode_ids,
+          array_append(b.derived_from_belief_rev_ids,b.belief_rev_id),b.warped_from_belief_rev_id,b.contradicts_refs,b.divergence_note,
+          ${i ? null : f.fenceId},m.excise
+        from jsonb_to_recordset(${input}::text::jsonb) m(kind text,id text,next_id uuid,body text,excise bool)
+        join rpe_v5.rpe_cast_belief b on b.belief_rev_id=case when m.kind='belief' then m.id::uuid end`;
+      await tx`insert into rpe_v5.rpe_cast_private_desk(world_id,branch_id,actor_id,doc_path,state_seq,content_md,
+        retcon_fence_id,deleted) select ${s.worldId},${s.branchId},actor,path,${headSeq},body,${i ? null : f.fenceId},excise
+        from jsonb_to_recordset(${input}::text::jsonb) m(kind text,actor text,path text,body text,excise bool) where kind='desk'`;
+    }
+    if (headSeq!==at.seq) await receipt(tx,s,{...at,seq:headSeq},"wiki.retcon.retained",null,
+      {fenceId:f.fenceId,revId:f.revId,sweepReceiptId:receiptId,retained:retained.map(m=>m.revisedId ?? m.id)});
+    return {...page,headSeq,receiptId,fenceId:f.fenceId,revId:f.revId,applied:q.choices,
+      excise:actions.filter(m=>m.disposition!=="leave_unaware").map(m=>({actorId:m.actorId,kind:m.kind,id:m.id}))};
+  });
+}

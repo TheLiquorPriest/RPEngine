@@ -17,9 +17,9 @@ export type { CanonActivationRule, SecondaryKeyLogic } from "../kernel/types";
 // CORE §1.3. Bind the existing pool and pure evaluator on the read plane. A principal is
 // supplied by the authenticated host, never by the request body. Worker inputs cross IPC
 // as data only. The SQL functions above also compose directly inside a leased B1 transaction.
-import { arr, int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, int, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { createPostgresPool } from "rp-harness";
-import { authPrincipalSchema, canonActivationRuleSchema, ontologicalLayerSchema } from "../kernel/types";
+import { authPrincipalSchema, nativeCanonActivationSchema, tier3SharedBeliefScopeSchema, ontologicalLayerSchema } from "../kernel/types";
 import { defineAsyncOp } from "../supervisor";
 import { simulateBeatActivation } from "./activation";
 import { compileWikiArticle, upsertWikiArticle, type MacroEvaluator } from "./compiler";
@@ -30,10 +30,10 @@ import { applyWorldUpgrade, previewWorldUpgrade } from "./proposals";
 const seq = int({ minimum: 0 });
 const scope = obj({
   worldId: str(), branchId: str(), realityId: str(), principal: authPrincipalSchema,
-  veilState: opt(oneOf(["down", "open"])), viewerSeatId: opt(str()),
+  veilState: opt(oneOf(["down", "open"])), viewerSeatId: opt(str()),seatRole:opt(str()),
 });
 const lens = {
-  lens: opt(oneOf(["omniscient", "spoiler_safe", "character"])), characterSeatId: opt(str()), asOfTurnSeq: opt(seq),
+  lens: opt(oneOf(["omniscient", "spoiler_safe", "character"])), characterSeatId: opt(str()), asOfTurnSeq: opt(seq),asOfStateSeq:opt(seq),
 };
 const embedding = obj({ modelSlug: str(), values: arr(num(), { minItems: 1, maxItems: 4000 }) });
 const limits = { timeoutMs: 5000, memoryBudgetMiB: 32, maxInputBytes: 262144 };
@@ -46,21 +46,22 @@ export function wikiReadOperations(sql: Db, macroEvaluator?: MacroEvaluator) {
           ...lens, query: str(), layers: opt(arr(ontologicalLayerSchema)), fromTurnSeq: opt(seq), toTurnSeq: opt(seq),
           fromClockMs: opt(num()), toClockMs: opt(num()), placeSubtreeId: opt(str()), speakerIds: opt(arr(str())),
           entityIds: opt(arr(str())), blueprintId: opt(str()), branchScope: opt(oneOf(["current", "all"])),
-          queryEmbedding: opt(embedding), limit: opt(int({ minimum: 1, maximum: 50 })),
+          queryEmbedding: opt(embedding),cursor:opt(str()), limit: opt(int({ minimum: 1, maximum: 50 })),
         })
       }),
       fn: (_ctx, input) => hybridSearch(sql, input.scope, input.ask),
     }),
     article: defineAsyncOp({
       ...limits, name: "wiki.article", plane: "control-main",
-      inputSchema: obj({ scope, ask: obj({ ...lens, slugOrHandle: str(), compareTurnSeq: opt(seq) }) }),
+      inputSchema: obj({ scope, ask: obj({ ...lens, slugOrHandle: str(),placeId:opt(str()), compareTurnSeq: opt(seq) }) }),
       fn: (_ctx, input) => compileWikiArticle(sql, input.scope, { ...input.ask, macroEvaluator }),
     }),
     simulate: defineAsyncOp({
       ...limits, name: "wiki.simulate", plane: "control-main",
       inputSchema: obj({
         scope, ask: obj({
-          sampleText: str(), turnSeq: seq, worldClockMs: num(), sceneId: opt(str()), placeId: opt(str()),
+          sampleText: str(),asOfStateSeq:opt(seq),seatId:opt(str()),seatRole:opt(str()),collectiveIds:opt(arr(str())),
+          originLensIds:opt(arr(str())),recalledEntityIds:opt(arr(str())),turnSeq: seq, worldClockMs: num(), sceneId: opt(str()), placeId: opt(str()),
           presentEntityIds: opt(arr(str())), blueprintIds: opt(arr(str())), horizonIds: opt(arr(str())),
           priorTurns: opt(arr(str())), queryEmbedding: opt(embedding), semanticHits: opt(arr(str())), manualSlugs: opt(arr(str())),
           audience: opt(oneOf(["company", "narrator", "gm", "public_cast"])),
@@ -76,7 +77,12 @@ export const editWikiArticleOp = defineAsyncOp({
   inputSchema: obj({
     connectionUrl: str(), scope, article: obj({
       slug: str(), title: str(), markdownTemplate: str(), humanHandle: opt(str()), entityId: opt(str()), collectionId: opt(str()),
-      activationRule: opt(canonActivationRuleSchema), layer: opt(oneOf([1, 2])), expectedHeadSeq: seq,
+      publicTitle:opt(str()), publicSlug:opt(str()), needsPublicReview:opt(bool()),
+      epistemicTier:opt(oneOf(["objective_truth","meta_secret","shared_belief"])),tier3Scope:opt(tier3SharedBeliefScopeSchema),
+      nativeActivation:opt(nativeCanonActivationSchema),retconFence:opt(obj({
+        fenceId:opt(str()),supersededClaim:str(),canonicalTruth:str(),effectiveTurnSeq:seq,
+        visibility:oneOf(["public_continuity","behind_curtain"]),entityRefs:arr(str()),
+      })), layer: opt(oneOf([1, 2])), expectedHeadSeq: seq,
       membraneAcl: opt(obj({
         visibility: oneOf(["public", "restricted", "secret"]), knownSeatIds: opt(arr(str())),
         hiddenFromSeatIds: opt(arr(str()))

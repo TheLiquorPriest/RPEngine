@@ -1,7 +1,7 @@
 // CORE §§2.1 and 8.4.3, API ch. 6. Proposals capture both slices at staging time.
 // A decision uses those exact bytes, never a newer edit on the proposing branch.
 import type { TransactionSql } from "postgres";
-import { currentArticle, revisions, writeArticle, type Article } from "../compiler/articles";
+import { currentArticle, revisions, visibleDoc, writeArticle, type Article } from "../compiler/articles";
 import {
   advance, allowed, atomic, HeadSeqConflictError, invalid, lineage, missing, pageSize, receipt,
   requireOwner, type Db, type Edit, type Stamp, type WikiScope
@@ -115,7 +115,7 @@ export function resolveCanonProposal(sql: Db, s: WikiScope, input: { proposalId:
     if (!proposal) throw new HeadSeqConflictError();
     if (at) {
       const { article, entity } = proposal.after_slice as Slice;
-      if (article) await writeArticle(tx, main, at, { ...article, layer: 1 });
+      if (article) await writeArticle(tx, main, at, { ...article, layer: 1 },false,false,"promote");
       if (entity) await promoteEntity(tx, main, at, entity);
       const updated = await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now}
         where world_id=${s.worldId} and canon_rev=${rev}`;
@@ -139,8 +139,9 @@ async function differences(sql: Db, s: WikiScope, after: string, limit: number) 
   if (s.branchId === main.branchId) invalid("Choose a story branch.");
   // Do not expose even a slug, count, or comparison status for a masked side of the diff.
   return sql<Difference[]>`with ${lineage(sql, s, v)},
-    played as (${revisions(sql, s)}), people as (${entities(sql, s)}),
-    canon as (with ${lineage(sql, main, v)} ${revisions(sql, main)}),
+    played as (select *,(${visibleDoc(sql,v)}) as permitted from (${revisions(sql,s)}) articles), people as (${entities(sql, s)}),
+    canon as (with ${lineage(sql,main,v)}
+      select *,(${visibleDoc(sql,v)}) as permitted from (${revisions(sql,main)}) articles),
     founders as (with ${lineage(sql, main, v)} ${entities(sql, main)}),
     changes as (
       select 'article' kind,w.slug id,w.doc->>'title' as "worldTitle",p.doc->>'title' as "playedTitle",
@@ -150,7 +151,9 @@ async function differences(sql: Db, s: WikiScope, after: string, limit: number) 
         (w.doc-'layer'-'parts') is distinct from (p.doc-'layer'-'parts')
         and ${allowed(sql, sql`(w.doc->'membraneAcl')`, v)}
         and (p.doc is null or ${allowed(sql, sql`(p.doc->'membraneAcl')`, v)})
-        and (${v.omniscient} or (w.doc#>>'{membraneAcl,visibility}'='public'
+        and (${v.omniscient} or (w.permitted and (p.doc is null or p.permitted)
+          and w.public_slug is null and p.public_slug is null and w.public_title is null and p.public_title is null
+          and w.retcon_fence is null and p.retcon_fence is null and w.doc#>>'{membraneAcl,visibility}'='public'
           and (p.doc is null or p.doc#>>'{membraneAcl,visibility}'='public')
           and not (w.doc->>'markdownTemplate' ilike '%{{#secret%')
           and not coalesce(p.doc->>'markdownTemplate' ilike '%{{#secret%',false)
@@ -192,7 +195,7 @@ export function applyWorldUpgrade(sql: Db, s: WikiScope, input: Edit & {
       if (item.choice !== "pull_world_edit") invalid("Invalid upgrade choice.");
       if (item.kind === "article") {
         const article = await currentArticle(tx, main, item.id) ?? missing();
-        await writeArticle(tx, s, at, { ...article, layer: 1 });
+        await writeArticle(tx, s, at, { ...article, layer: 1 },false,false,"promote");
       } else await promoteEntity(tx, s, at, await entity(tx, main, item.id) ?? missing());
     }
     await receipt(tx, s, at, "wiki.upgrade", { canonRev: rev }, { choices: input.choices });
