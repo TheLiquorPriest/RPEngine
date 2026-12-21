@@ -3,8 +3,9 @@ import { arr, bool, compile, map, num, obj, oneOf, opt, str, unknown, type Stati
 import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMediaAsset } from "../../kernel/media";
 import { lockBranch, mutate } from "../../kernel/cow/write";
 import { resolveGrowthProposal } from "../../minds/growth";
-import { lineage, transition } from "../../minds/tiers/access";
-import { blueprintRows } from "../../kernel/cow/projections";
+import { pendingDecisions } from "./decisions";
+import { resolveRequest } from "../mcp/approval";
+import { invokeBlueprintVerbOp, readBlueprintMounts } from "../../blueprints";
 import { triageProvisionalEntity } from "../../kernel/entities";
 import { resolveCanonProposal } from "../../wiki/proposals";
 import { upsertWikiArticle } from "../../wiki/compiler";
@@ -15,7 +16,7 @@ import { commitKernelMutation, undoKernelReceipt, type StoryHorizon } from "../.
 import { advanceRealityClock } from "../../kernel/realities";
 import { deriveDeterministicSeed, rollDiceNotation, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { createEntity, save } from "../server/entities";
-import { branch, change, denied, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
+import { branch, change, conflict, denied, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
   shortId, slice, wire, write, type Context, type Route } from "../server/wire";
 
 const media = branch+"/media", pictures = branch+"/pictures";
@@ -155,37 +156,42 @@ const homesRoutes=homes.flatMap(home=>{
   ];
 });
 
-const decisionPage=obj({...page,kind:opt(oneOf(["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth"]))});
+const decisionPage=obj({...page,kind:opt(oneOf(["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","external_request"]))});
 async function decisions(c:Context,q:Static<typeof decisionPage>) {
   const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
-  const rows=await sql`with ${lineage(sql,{...ref(c),asOfStateSeq:h.at,realityId:h.r})}, pending as (
-    select 'unconfirmed_mention' as kind,entity_id as id,canonical_name as title,jsonb_build_object('entityKind',kind) detail
-    from (${effective(sql,h.cut)}) e where not deleted and standing='provisional'
-    union all
-    select 'wiki_proposal',proposal_id::text,coalesce(after_slice#>>'{article,title}',after_slice#>>'{entity,canonical_name}','Canon proposal'),
-      jsonb_build_object('expectedCanonRev',expected_canon_rev)
-    from rpe_v5.rpe_canon_proposal where world_id=${c.w} and branch_id=${c.b} and state_seq<=${h.at}
-      and status='pending' and after_slice->>'realityId'=${h.r}
-    union all
-    select 'collective_motion',record_id,data_jsonb->>'title',jsonb_build_object('voters',(
-      select jsonb_agg(jsonb_build_object('actorEntityId',v->>'actorEntityId','label',v->>'label'))
-      from jsonb_array_elements(data_jsonb->'electorate') v where data_jsonb->'needsDecisionActorIds' ? (v->>'actorEntityId')))
-    from (${blueprintRows(sql,h.cut,"record",{blueprintId:"collectives-governance",componentId:"motions"})}) m
-      where status_key='open' and jsonb_array_length(data_jsonb->'needsDecisionActorIds')>0
-    union all
-    select 'cast_growth',p.proposal_id::text,p.proposed_text,jsonb_build_object('actorId',p.actor_id,'field',p.target_pillar)
-    from lineage l join rpe_v5.rpe_growth_proposal p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
-    ${transition(sql,"growth",sql`p.proposal_id`,sql`p.actor_id`)}
-    where coalesce(revision.state->>'status',p.status)='pending'
-  ), counted as (select *,count(*) over() as total from pending ${q.kind ? sql`where kind=${q.kind}` : sql``})
+  const rows=await sql`with pending as (
+    ${pendingDecisions(sql,h.cut)}), counted as (select *,count(*) over() as total from pending ${q.kind ? sql`where kind=${q.kind}` : sql``})
   select * from counted where kind||':'||id>${q.cursor ?? ""} order by kind||':'||id limit ${limit+1}`;
   return {...slice(rows.map(({kind,id,title,detail})=>({kind,id,title,...detail})),limit,
     x=>x.kind+":"+x.id,h.at,h.r,h.cut.asOfTurnSeq),totalCount:Number(rows[0]?.total ?? 0)};
 }
-const resolve=obj({...revision,decision:oneOf(["establish","merge","retract","file_note","approve","reject","for","against","accept","edit","strike"]),
+const resolve=obj({...revision,decision:oneOf(["establish","merge","retract","file_note","approve","deny","reject","for","against","accept","edit","strike"]),
   actorId:opt(id),expectedCanonRev:opt(seq),mergeIntoEntityId:opt(id),editedText:opt(label)});
 async function decide(c:Context,q:Static<typeof resolve>) {
   const {kind,id}=c.params,{decision,actorId,editedText}=q,wr=await write(c,q);
+  if (kind==="external_request" && (decision==="approve" || decision==="deny")) {
+    const {sql}=c;
+    const row=one(await sql`select source_protocol,action_name,args_preview,status from rpe_v5.rpe_pending_external_request
+      where request_id=${id} and world_id=${c.w} and branch_id=${c.b}
+        and coalesce(args_preview->>'realityId',presentation->>'realityId',${wr.realityId!})=${wr.realityId!} limit 1`);
+    const context={...c,params:{...c.params,requestId:id}};
+    if (decision==="deny" || row.source_protocol!=="blueprint_verb" || row.status==="approved")
+      return resolveRequest(context,decision==="approve");
+    const a=row.args_preview,match=/^bp\.(.+)\.([^.]+)$/.exec(row.action_name);
+    if (!match || a.headSeq!==wr.expectedHeadSeq || a.realityId!==wr.realityId) conflict();
+    const [,blueprintId,verb]=match;
+    const [mount]=await readBlueprintMounts(sql,{...ref(c),blueprintId,asOfStateSeq:a.headSeq});
+    const spec=mount?.bundle?.verbs.find(v=>v.name===verb);
+    if (!spec || !mount.enabled || mount.granularity==="off" || mount.semver!==a.semver ||
+      (mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy)!=="owner_confirm") conflict();
+    const approval=await resolveRequest(context,true);
+    // The worker matches this original proposal under the branch lock.
+    const result=await c.supervisor.dispatch(invokeBlueprintVerbOp,{...ref(c),connectionUrl:c.connectionUrl,
+      blueprintId,verb,approvalRequestId:id,audience:spec.audience,actorSeat:a.actorSeat,entityIds:a.entityIds,
+      args:a.args,expectedHeadSeq:a.headSeq,realityId:a.realityId,clockMs:a.clockMs,
+      ...(a.seed!=null && {seed:BigInt(a.seed)}),pauseOnFault:true},{signal:c.signal});
+    return {...approval,...result};
+  }
   if (kind==="cast_growth" && actorId && (decision==="accept" || decision==="edit" || decision==="strike")) {
     return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerRole:"Author"}));
   }

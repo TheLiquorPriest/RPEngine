@@ -50,7 +50,7 @@ export function belief(r: Row, branchId: string, open = false): CastBeliefRevisi
       && r.subject_kind === "item" && r.claim_md.startsWith("{") ? visibleCustody(r.claim_md) : r.claim_md,
     confidenceBps: r.confidence_bps, epistemicMode: r.epistemic_mode, supportingEpisodeIds: r.supporting_episode_ids,
     derivedFromBeliefRevIds: r.derived_from_belief_rev_ids, contradictsRefs: open ? r.contradicts_refs : [],
-    ...(r.warped_from_belief_rev_id && { warpedFromBeliefRevId: r.warped_from_belief_rev_id }),
+    ...(open === true && r.warped_from_belief_rev_id && { warpedFromBeliefRevId: r.warped_from_belief_rev_id }),
     ...(open && r.divergence_note != null && { divergenceNote: r.divergence_note }), deleted: r.deleted };
 }
 
@@ -70,7 +70,7 @@ export async function listCastBeliefs(sql: MindSql, key: MindKey & Partial<Viewe
     ${cursor ? sql`AND (b.subject_kind,b.subject_id,b.claim_facet)>(${cursor[0]},${cursor[1]},${cursor[2]})` : sql``}`;
   const rows = await sql`WITH ${lineage(sql,await historical(sql,key))}
     SELECT * FROM (${beliefRows(sql,sql`${key.actorId}`,filter)}) b
-      WHERE true ${key.q ? sql`AND (subject_id ILIKE ${"%"+key.q+"%"} OR claim_md ILIKE ${"%"+key.q+"%"})` : sql``}
+      WHERE true ${key.q ? sql`AND (strpos(lower(subject_id),lower(${key.q}))>0 OR strpos(lower(claim_md),lower(${key.q}))>0)` : sql``}
       ${open ? sql`` : sql`AND NOT (subject_kind='item' AND claim_facet='custody' AND stance='deceived')`}
       ORDER BY subject_kind,subject_id,claim_facet LIMIT ${limit+1}`;
   const items = rows.slice(0,limit).map(r => belief(r,key.branchId,open)), last = items.at(-1);
@@ -132,8 +132,9 @@ export async function writeBelief(tx: TransactionSql, input: Write, head: number
     ...(input.warpedFromBeliefRevId && { warpedFromBeliefRevId: input.warpedFromBeliefRevId }),
     ...(note != null && { divergenceNote: note }), deleted: false,
   };
-  const { divergenceNote, ...safe } = await commitBelief(tx,input,old,next);
-  if (omniscient(input)) return { ...safe, ...(divergenceNote != null && { divergenceNote }), disputed: !!conflict };
+  const committed = await commitBelief(tx,input,old,next);
+  if (omniscient(input)) return { ...committed, disputed: !!conflict };
+  const { divergenceNote, warpedFromBeliefRevId, ...safe } = committed;
   return { ...safe, stance: safe.stance === "deceived" ? "certain" as const : safe.stance,
     contradictsRefs: [], disputed: !!conflict };
 }

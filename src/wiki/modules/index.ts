@@ -60,11 +60,20 @@ export function deleteWikiCollection(sql: Db, s: WikiScope, input: Edit & { coll
     return { collectionId:input.collectionId, deleted:true, headSeq:at.seq };
   });
 }
-export async function listWikiCollections(sql: Db, s: WikiScope, after = "", limit = 50) {
-  return sql<WikiCollection[]>`with ${lineage(sql, s, requireOwner(s))}
-    select distinct on (collection_id) collection_id "collectionId",title,enabled,activation_rule "activationRule"
-    from (${collectionView(sql, s)}) c
-    where collection_id>${after} order by collection_id,hop desc limit ${pageSize(limit)}`;
+export function reviewCounts(sql:Db,s:WikiScope) {
+  return sql`select collection_id,count(*)::int n from (${revisions(sql,s)}) a
+    where not deleted and needs_public_review group by collection_id`;
+}
+export async function listWikiCollections(sql:Db,s:WikiScope,after="",limit=50,q="",at?:number) {
+  const rows=await sql`with ${lineage(sql,s,requireOwner(s),at)}, counts as materialized (${reviewCounts(sql,s)}),
+    page as (select collection_id,title,enabled,activation_rule from (${collectionView(sql,s)}) c
+      where collection_id>${after} ${q ? sql`and strpos(lower(title),lower(${q}))>0` : sql``}
+      order by collection_id limit ${pageSize(limit)+1})
+    select p.*,coalesce(n,0) as reviews,total from (select coalesce(sum(n),0)::int total from counts) t
+      left join page p on true left join counts using(collection_id) order by collection_id limit ${limit+1}`;
+  const items=rows.slice(0,limit).filter(r=>r.collection_id!=null).map(r=>({collectionId:r.collection_id,
+    title:r.title,enabled:r.enabled,activationRule:r.activation_rule,needsPublicReviewCount:Number(r.reviews)}));
+  return {items,nextCursor:rows.length>limit ? items.at(-1)!.collectionId : null,needsPublicReviewCount:Number(rows[0].total)};
 }
 
 export async function upsertBranchModule(sql: Db, s: WikiScope, m: BranchModule & Edit) {
@@ -90,18 +99,20 @@ export async function upsertBranchModule(sql: Db, s: WikiScope, m: BranchModule 
   });
 }
 
-export async function listBranchModules(sql: Db, s: WikiScope, after = "", limit = 50) {
-  return sql<(BranchModule & { enabled: boolean; estimatedTokens: number })[]>`with ${lineage(sql, s, requireOwner(s))},
+export async function listBranchModules(sql: Db, s: WikiScope, after = "", limit = 50,q="",at?:number) {
+  const rows=await sql<(BranchModule & { enabled: boolean; estimatedTokens: number })[]>`with ${lineage(sql, s, requireOwner(s),at)},
     current as (${revisions(sql, s)}),
     modules as (
       select m.* from (${shelf(sql, s, "module")}) m
-      where m.world_id=${s.worldId} and module_id>${after} order by module_id,hop desc limit ${pageSize(limit)}
+      where m.world_id=${s.worldId} and module_id>${after} ${q ? sql`and strpos(lower(label),lower(${q}))>0` : sql``}
+        order by module_id,hop desc limit ${pageSize(limit)+1}
     )
     select module_id "moduleId",label,enabled,collection_id "collectionId",tone_overlay "toneOverlay",
       blueprint_activation "blueprintActivation",sovereignty_preset "sovereigntyPreset",
       ceil((octet_length(tone_overlay::text)+coalesce((select sum(octet_length(doc->>'markdownTemplate'))
         from current where current.collection_id=modules.collection_id and not current.deleted),0))/4.0)::int "estimatedTokens"
-    from modules order by module_id limit ${limit}`;
+    from modules order by module_id limit ${limit+1}`;
+  return {items:rows.slice(0,limit),nextCursor:rows.length>limit ? rows[limit-1].moduleId : null};
 }
 
 export function toggleBranchModule(sql: Db, s: WikiScope, input: Edit & { moduleId: string; enabled: boolean }) {

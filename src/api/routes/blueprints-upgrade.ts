@@ -16,7 +16,8 @@ import type { Cut } from "../../kernel/cow/read";
 import { scope } from "../server/template";
 import { advance, lineage, requireOwner } from "../../wiki/search/scope";
 import { revisions, writeArticle, type Article } from "../../wiki/compiler/articles";
-import { collectionView } from "../../wiki/modules";
+import { visibleEntities, playContext } from "./world-cast-wiki";
+import { collectionView, reviewCounts } from "../../wiki/modules";
 import { branch, denied, empty, head, id, invalid, label, missing, page, ref, revision, route, slice, world,
   type Context, type Route, conflict, ApiFault } from "../server/wire";
 import { architectProposal, fieldRows, invoke, changes, pov } from "../server/blueprint";
@@ -186,12 +187,14 @@ async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blu
 }
 
 async function manifest(c:Context,q:Static<typeof manifestAsk>) {
-  const {cut}=await head(c,q);
+  const h=await head(c,q),{cut}=h,{sql}=c,s=scope(c,h);
   const viewer=membrane(c,restricted(c) ? await viewEntity(c,cut) : undefined);
-  const rows=await panels(c,cut,viewer);
+  const [rows,counts]=await Promise.all([panels(c,cut,viewer),!restricted(c) ?
+    sql`with ${lineage(sql,s,requireOwner(s),h.at)}
+      select coalesce(sum(n),0)::int n from (${reviewCounts(sql,s)}) reviewed` : undefined]);
   const slot="world.systems.workspace";
   type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"> &
-    {specIds?:string[];extensions?:string[]};
+    {specIds:string[];specs:{specId:string;title:string}[];extensions?:string[]};
   const rail=new Map<string,Rail>();
   const hostSlotSpecs:Record<string,{specId:string;blueprintId?:string}[]>=
     Object.fromEntries(VIEW_SPEC_V2_HOST_SLOTS.map(key=>[key,[]]));
@@ -213,7 +216,7 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
   const start=q.cursor ? rows.findIndex(r=>key(r)===q.cursor)+1 : 0;
   if (q.cursor && !start) invalid("Refresh the list of views.");
   const clocks={asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId};
-  const result=(nextCursor?:string)=>({...clocks,worldSystemsRail:[...rail.values()],hostSlotSpecs,nextCursor});
+  const result=(nextCursor?:string)=>({...clocks,...counts && {needsPublicReviewCount:Number(counts[0].n)},worldSystemsRail:[...rail.values()],hostSlotSpecs,nextCursor});
   const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
   let used=bytes(result())+24;
   for (let i=start;i<rows.length;i++) {
@@ -222,8 +225,8 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
     const summary={specId,...(duplicate.has(specId) && {blueprintId})};
     const old=rail.get(blueprintId),guests=contributors.get(blueprintId);
     const item=keyName!==slot ? undefined : old ?
-      {...old,specIds:[...old.specIds ?? [old.specId],specId]} :
-      {blueprintId,specId,title,archetype,favoritePinned,...(guests && {extensions:[...guests]})};
+      {...old,specIds:[...old.specIds,specId],specs:[...old.specs,{specId,title}]} :
+      {blueprintId,specId,title,specIds:[specId],specs:[{specId,title}],archetype,favoritePinned,...(guests && {extensions:[...guests]})};
     const size=bytes(summary)+1+(item ? bytes(item)-(old ? bytes(old) : 0)+1 : 0);
     if (used+size+bytes(key(rows[i]))>=3072) {
       if (i===start) invalid("Shorten this view’s title in Blueprint Forge.");
@@ -238,7 +241,7 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
 const manifestAsk=obj({cursor:page.cursor,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,realityId:page.realityId});
 const filterSchema=map(union([str(),num(),arr(str(),{maxItems:50})]));
 const validFilters=compile(filterSchema);
-const viewAsk=obj({...page,cursor:opt(str({maxLength:8192})),entityId:opt(id),blueprintId:opt(id),selectedId:opt(label),
+const viewAsk=obj({...page,recordCursor:opt(str()),queryId:opt(id),cursor:opt(str({maxLength:8192})),entityId:opt(id),blueprintId:opt(id),selectedId:opt(label),
   q:opt(str({maxLength:512})),filters:opt(union([str({maxLength:8192}),filterSchema])),
   readOnlyCompanion:opt(union([bool(),oneOf(["true","false"]) ]))});
 async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
@@ -538,13 +541,28 @@ export const blueprints:Route[]=[
     if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) return hydrate(c,q,slot);
     const down=restricted(c);
     if (down && slot==="gm.desk.panel") denied();
-    const {cut}=await head(c,q);
+    let pinned;
+    try { pinned=q.recordCursor ? pinnedScope({...ref(c),...q,cursor:q.recordCursor}) : q; }
+    catch { invalid("Check the record page."); }
+    const h=await head(c,pinned),{cut}=h;
+    const view=await playContext(c,h);
     const discover=!down && (slot==="world.atlas.lens" || slot==="gm.desk.panel");
-    const entityId=discover ? q.entityId : await viewEntity(c,cut,q.entityId);
-    const views=await bindHostSlotViewSpecs(c.sql,{...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,
+    const actor=discover ? q.entityId : await viewEntity(view,cut);
+    const entityId=q.entityId ?? actor;
+    const viewerMembrane=membrane(c,down ? actor : entityId);
+    if (down && entityId && entityId!==actor) {
+      if (!actor || !["cast.dossier.tab","wiki.entity.infobox","world.atlas.lens"].includes(slot)) denied();
+      if (!(await c.sql`select 1 from (${visibleEntities(view,h,entityId)}) v limit 1`).length) missing();
+      viewerMembrane.visibleEntityIds=[actor,entityId];
+    }
+    const request={...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,recordCursor:q.recordCursor,queryId:q.queryId,
       readOnlyCompanion:q.readOnlyCompanion===true || q.readOnlyCompanion==="true",
-      asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane:membrane(c,entityId)});
-    const cards=views.map(v=>({...v,viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes}}));
+      asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane};
+    const views=await bindHostSlotViewSpecs(c.sql,request);
+    const cards=views.map(v=>{
+      const viewSpec={...v,entityId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId};
+      return {...viewSpec,viewSpec};
+    });
     const key=(v:typeof cards[number])=>v.blueprintId+":"+v.specId;
     const offset=q.cursor ? cards.findIndex(v=>key(v)===q.cursor)+1 : 0;
     if (q.cursor && !offset) invalid();

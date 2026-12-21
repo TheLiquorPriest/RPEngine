@@ -21,6 +21,7 @@ export type SheetInput = MindKey & Viewer & MemoryPage & {
   blindScope?: "in_scene" | "all_tracked";
   sceneSourceRefs?: readonly string[];
   knowledgeCursor?: string;
+  q?: string;
 };
 
 function readPlaneResult<T>(result: T) {
@@ -117,14 +118,31 @@ async function blindSpots(sql: MindSql, input: SheetInput, realityId: string, pl
   return rows.map(r => String(r.source_ref));
 }
 
-function beliefs(items: CastBeliefRevision[]) {
+function beliefs(items: CastBeliefRevision[], inspect:boolean) {
   const grounded: CastBeliefRevision[] = [], believesWronglyWarped: CastBeliefRevision[] = [], rumor: CastBeliefRevision[] = [];
   for (const b of items) {
-    if (b.divergenceNote || b.stance === "deceived" || b.warpedFromBeliefRevId) believesWronglyWarped.push(b);
+    if (inspect && (b.divergenceNote || b.stance === "deceived" || b.warpedFromBeliefRevId)) believesWronglyWarped.push(b);
     else if (b.stance !== "certain" || ["hearsay","dreamed","inferred"].includes(b.epistemicMode)) rumor.push(b);
     else grounded.push(b);
   }
   return { grounded, believesWronglyWarped, rumor };
+}
+
+// Apply the search before the memory keyset and byte window.
+async function searchedMemories(sql:MindSql,key:SheetInput,term:string) {
+  const [seq,id,extra]=key.cursor?.split("/") ?? [];
+  if (key.cursor!=null && (!/^\d+$/.test(seq) || !id || extra!=null)) throw new RangeError("Invalid memory cursor");
+  const limit=key.limit ?? 50;
+  const rows=await sql`with ${memoryCut(sql,key,key.actorId)}, matched as (
+    select ${memoryColumns(sql)} from memories where actor_id=${key.actorId}
+      and strpos(lower(subjective_text),lower(${term}))>0
+      ${id ? sql`and (turn_seq,memory_id)<(${seq}::bigint,${id}::uuid)` : sql``}
+    order by turn_seq desc,memory_id desc limit ${limit+1}
+  ), sized as (select m.*,count(*) over() available,row_number() over(order by turn_seq desc,memory_id desc) as ordinal,
+    sum(octet_length(row_to_json(m)::text)+96) over(order by turn_seq desc,memory_id desc) bytes from matched m)
+    select * from sized where bytes<=98304 or ordinal=1 order by turn_seq desc,memory_id desc limit ${limit}`;
+  const items=rows.map(livedMemory),last=items.at(-1);
+  return {items,nextCursor:last && Number(rows[0].available)>items.length ? last.turnSeq+"/"+last.memoryId : null};
 }
 
 export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
@@ -144,7 +162,7 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
   }
   const key = { ...input, actorId, asOfStateSeq, realityId };
   const [config, growth, timeline, known, physical, counts, privateDesk] = await Promise.all([
-    getSeatConfig(sql,key), listPendingGrowthProposals(sql,key), memoryTimeline(sql,key),
+    getSeatConfig(sql,key), listPendingGrowthProposals(sql,key), input.q ? searchedMemories(sql,key,input.q) : memoryTimeline(sql,key),
     listCastBeliefs(sql,{ ...key,cursor:input.knowledgeCursor }), physicalState(sql,key,cut,inspect),
     sql`WITH ${sensory(sql, key, key.actorId)} SELECT count(*)::int AS pending FROM sensory
       WHERE actor_id=${actorId} AND encoding_state='heard_waiting' LIMIT 1`,
@@ -164,7 +182,7 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
       tier3Summary: serializeTier3Self({ ...self, standingGraph }), tier1Slots: positions(config.workingSlots), competenceEnvelope,
       pendingGrowthProposals: growth, privateDesk,
     },
-    whatTheyKnow: { ...beliefs(known.items), blindScope, blindTo, nextCursor: known.nextCursor },
+    whatTheyKnow: { ...beliefs(known.items,inspect), blindScope, blindTo, nextCursor: known.nextCursor },
     whatTheyRemember: { ...timeline, asOfStateSeq, asOfTurnSeq, realityId, pendingSensoryCount: Number(counts[0].pending) },
     inTheWorld: { ...location, realityId, seatTier: config.seatTier, understudyMode: config.understudyMode,
       castLineTrusted: config.castLineTrusted, ensembleGroupId: config.ensembleGroupId },

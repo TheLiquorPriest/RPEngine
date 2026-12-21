@@ -1,5 +1,6 @@
 // API §12.2 and CORE §12. RPH owns the protocol, version, principal-bound sessions and cancellation.
 // A request sees one branch catalog. Changes invalidate discovery without mutating an in-flight registry.
+import { directory, directoryPage, position } from "../routes/collections";
 import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureAcpSchema } from "../acp/store";
@@ -38,19 +39,32 @@ export const integrations:Route[]=[
       from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b} and disposition='live' returning grant_id`);
     return {token,grantId};
   }),
-  route("GET",grants,"owner",empty,async({sql})=>(await sql`select grant_id,label,world_id,branch_id,
-    seat_role,seat_id,write_policy,created_at from rpe_v5.rpe_mcp_grant where revoked_at is null
-    order by created_at desc limit 200`).map(wire)),
+  route("GET",grants,"owner",directory,async({sql},q)=>{
+    const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
+    const rows=await sql`select grant_id,label,world_id,branch_id,seat_role,seat_id,write_policy,created_at
+      from rpe_v5.rpe_mcp_grant where revoked_at is null
+      ${after ? sql`and (created_at,grant_id)<(${after.order},${after.id})` : sql``}
+      ${q.q ? sql`and strpos(lower(concat_ws(' ',label,seat_role,world_id,branch_id)),lower(${q.q}))>0` : sql``}
+      order by created_at desc,grant_id desc limit ${limit+1}`;
+    return directoryPage(rows.map(wire),limit,r=>r.createdAt+":"+r.grantId);
+  }),
   route("DELETE",grants+"/:grantId","owner",empty,async c=>wire(one(await c.sql`update rpe_v5.rpe_mcp_grant
     set revoked_at=${Date.now()} where grant_id=${c.params.grantId} and revoked_at is null returning grant_id`))),
-  route("GET",pending,"owner",empty,async({sql})=>(await sql`select p.request_id,p.world_id,p.branch_id,b.label as branch_label,
+  route("GET",pending,"owner",directory,async({sql},q)=>{
+    const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
+    const rows=await sql`select p.request_id,p.world_id,p.branch_id,b.label as branch_label,
     p.source_protocol,coalesce(p.presentation->>'client',p.source_label) as source_label,p.action_name,
     p.args_preview || coalesce(p.presentation-'client','{}'::jsonb) as args_preview,p.status,p.created_at
     from rpe_v5.rpe_pending_external_request p left join rpe_v5.rpe_branch b using(world_id,branch_id)
-    where p.status='pending' order by p.created_at,p.request_id limit 200`).map(row=>{
+    where p.status='pending' ${after ? sql`and (p.created_at,p.request_id)>(${after.order},${after.id})` : sql``}
+      ${q.q ? sql`and strpos(lower(concat_ws(' ',p.action_name,p.source_protocol,p.source_label,b.label,
+        p.presentation->>'client')),lower(${q.q}))>0` : sql``}
+    order by p.created_at,p.request_id limit ${limit+1}`;
+    return directoryPage(rows.map(row=>{
       const r=wire(row);
-      return {...r,beforeAfterDiff:r.argsPreview.beforeAfterDiff,wordedPreview:r.argsPreview.wordedPreview};
-    })),
+      return {...r,createdAt:r.createdAt,requestId:r.requestId,beforeAfterDiff:r.argsPreview.beforeAfterDiff,wordedPreview:r.argsPreview.wordedPreview};
+    }),limit,r=>r.createdAt+":"+r.requestId);
+  }),
   ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,c=>resolveRequest(c,action==="approve"))),
 ];
 

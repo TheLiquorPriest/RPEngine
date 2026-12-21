@@ -1,15 +1,16 @@
 // API ch. 2 and CORE §§2.1, 3.2, 10.2. Bind short public branch names to the kernel's durable keys.
 import { arr, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { postureModeSchema, sovereigntyProfileSchema, storySourceModeSchema, worldSurfaceVoiceSchema } from "../../kernel/types";
-import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, listBranches, compareBranches,
+import { clearBranch, branch as readBranch, commitKernelMutation, createWorld, createOpening, createBranch, createRehearsalFork, compareBranches,
   promoteRehearsalToCanon, discardRehearsal, keepDiscoveriesAndDiscardTake, type BranchHeader } from "../../kernel/cow";
-import { headers, json } from "../../kernel/cow/read";
-import { createReality, updateReality, listRealitiesForSeat } from "../../kernel/realities";
+import { branchHeader, effective, headers, json } from "../../kernel/cow/read";
+import { createReality, updateReality } from "../../kernel/realities";
 import { instantiateStarterWorld, STARTER_WORLD_MANIFESTS, ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints";
 import { writeArticle } from "../../wiki/compiler/articles";
+import { directory, directoryPage, position } from "./collections";
 import { scope } from "../server/template";
 import { manualRule } from "../../wiki/compiler";
-import { branch, branchKey, conflict, empty, head, id, invalid, key, label, missing, one, page, ref, revision, route,
+import { branch, branchKey, conflict, empty, head, id, invalid, key, label, missing, one, slice, ref, revision, route,
   seq, shortId, wire, world, write, type Context, type Route } from "../server/wire";
 import type { TransactionSql } from "postgres";
 
@@ -26,7 +27,7 @@ const openingFields = { initialPlaceId:opt(id),initialClockMs:opt(num()),sortOrd
 const discovery = union([label,obj({ title:label,text:str(),slug:opt(id) })]);
 const discoveries = obj({ layer1Truths:opt(arr(discovery)),layer4Horizons:opt(arr(discovery)) });
 const take = branch + "/rehearsals/:rehearsalId";
-const paging = obj({ cursor:page.cursor,limit:page.limit });
+
 
 function header({ branchId,parentBranchId,ancestry,rphSessionId,baseSnapshotId,...row }: BranchHeader) {
   return { ...row,branchId:shortId(branchId),parentBranchId:parentBranchId && shortId(parentBranchId) };
@@ -81,15 +82,16 @@ async function settle(c: Context, mode: string, q: Static<typeof discoveries> = 
 }
 
 export const worlds: Route[] = [
-  route("GET", "/worlds", "owner", obj({ cursor: page.cursor, limit: page.limit }), async ({ sql }, q) => {
+  route("GET", "/worlds", "owner", directory, async ({ sql }, q) => {
     const rows = await sql`select w.*,counted.*, (select count(*)::int from rpe_v5.rpe_branch b where b.world_id=w.world_id
       and disposition='live') as active_branch_count, (select jsonb_agg(o) from (select opening_id as "openingId",label,
       mode_preset as "modePreset" from rpe_v5.rpe_world_opening where world_id=w.world_id order by sort_order,opening_id limit 50) o)
       as openings from rpe_v5.rpe_world w cross join lateral (select count(*)::int as entity_count,
         count(*) filter(where kind='place')::int as place_count,count(*) filter(where kind='person')::int as cast_count
         from rpe_v5.rpe_kernel_head_ptr where world_id=w.world_id and branch_id=w.world_id||':main' and not deleted) counted
-      where w.world_id>${q.cursor ?? ""} order by w.world_id limit ${q.limit ?? 50}`;
-    return rows.map(row => wire({ ...row, openings: row.openings ?? [] }));
+      where w.world_id>${q.cursor ?? ""} ${q.q ? sql`and strpos(lower(w.title),lower(${q.q}))>0` : sql``}
+      order by w.world_id limit ${(q.limit ?? 50)+1}`;
+    return directoryPage(rows.map(row=>wire({...row,openings:row.openings ?? []})),q.limit ?? 50,r=>r.worldId);
   }),
   route("POST","/worlds","owner",obj({ title:opt(label),starterId:opt(id),...worldFields }),async (c,q) => {
     const defaultPostureMode=q.defaultPostureMode ?? "solo_play";
@@ -136,8 +138,14 @@ export const worlds: Route[] = [
       return { worldId:w, archiveSessions:[...new Set(archiveSessions)] };
     });
   }),
-  route("GET", world + "/openings", "owner", empty, async ({ sql, w }) =>
-    (await sql`select * from rpe_v5.rpe_world_opening where world_id=${w} order by sort_order,opening_id limit 200`).map(wire)),
+  route("GET",openings,"owner",directory,async ({sql,w},q)=>{
+    const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
+    const rows=await sql`select * from rpe_v5.rpe_world_opening where world_id=${w}
+      ${after ? sql`and (sort_order,opening_id)>(${after.order},${after.id})` : sql``}
+      ${q.q ? sql`and strpos(lower(label),lower(${q.q}))>0` : sql``}
+      order by sort_order,opening_id limit ${limit+1}`;
+    return directoryPage(rows.map(wire),limit,r=>r.sortOrder+":"+r.openingId);
+  }),
   route("POST",openings,"owner",obj({ openingId:opt(id),label,modePreset:modes,proseTemplate:str(),...openingFields }),
     async ({sql,w},q) => await createOpening(sql,{ ...q,worldId:w,openingId:q.openingId ?? key() }),"main"),
   route("GET",opening,"owner",empty,async ({sql,w,params:p}) => wire(one(await sql`select * from rpe_v5.rpe_world_opening
@@ -155,14 +163,15 @@ export const worlds: Route[] = [
   },"main"),
   route("DELETE",opening,"owner",empty,async ({sql,w,params:p}) => wire(one(await sql`delete from rpe_v5.rpe_world_opening
     where world_id=${w} and opening_id=${p.openingId} returning opening_id`)),"main"),
-  route("GET",world+"/branches","owner",paging,async ({sql,w},q) => {
-    const rows = await listBranches(sql,{ worldId:w,limit:q.limit ?? 200,cursor:q.cursor && branchKey(w,q.cursor) });
-    const badges = await sql`select branch_id,story_source_mode,context_horizon_turn_seq,(select chapter_title
-      from rpe_v5.rpe_chronicle_turn t where t.world_id=${w} and t.branch_id=b.branch_id and chapter_title is not null
+  route("GET",world+"/branches","owner",directory,async ({sql,w},q)=>{
+    const limit=q.limit ?? 50;
+    const rows=await sql`select b.*,(select chapter_title from rpe_v5.rpe_chronicle_turn t
+      where t.world_id=${w} and t.branch_id=b.branch_id and chapter_title is not null
       order by turn_seq desc limit 1) as chapter_milestone from rpe_v5.rpe_branch b
-      where world_id=${w} and branch_id=any(${rows.map(r=>r.branchId)}::text[]) limit 200`;
-    const byId = new Map(badges.map(row => [row.branch_id,wire(row)]));
-    return rows.filter(r=>r.disposition!=="promoted").map(r=>({ ...header(r),...byId.get(r.branchId) }));
+      where world_id=${w} and disposition not in ('discarded','promoted') and branch_id>${branchKey(w,q.cursor ?? "")}
+      ${q.q ? sql`and strpos(lower(label),lower(${q.q}))>0` : sql``} order by branch_id limit ${limit+1}`;
+    return directoryPage(rows.map(row=>({...header(branchHeader(row)),storySourceMode:row.story_source_mode,
+      chapterMilestone:row.chapter_milestone})),limit,r=>r.branchId);
   }),
   route("GET",world+"/branches/compare","owner",obj({ left:id,right:id }),async ({sql,w},q) =>
     await compareBranches(sql,{ worldId:w,left:branchKey(w,q.left),right:branchKey(w,q.right) }),"terminal"),
@@ -185,16 +194,19 @@ export const worlds: Route[] = [
     const row = one(await tx`delete from rpe_v5.rpe_branch where world_id=${w} and branch_id=${b} returning rph_session_id`);
     return { branchId:shortId(b), archiveSessions:[row.rph_session_id] };
   })),
-  route("GET",branch+"/realities","play",paging,async (c,q) => {
-    const { sql,viewer } = c,h = await head(c,{}), limit = q.limit ?? 50;
-    if (viewer.veilPolicy === "open") return (await sql`select header from (${headers(sql,h.cut)}) r
-      where reality_id>${q.cursor ?? ""} order by reality_id limit ${limit}`).map(r=>({ ...r.header,branchId:shortId(c.b) }));
-    // Reuse the first page from head. A one-row page need not be the seat's only reality.
-    const seen = viewer.seatId && q.cursor && h.seen.length === 200
-      ? await listRealitiesForSeat(sql,{ ...ref(c),...q,viewerSeatId:viewer.seatId }) : h.seen;
-    const visible = seen.length ? seen : [h.reality];
-    return visible.filter(r=>r.realityId>(q.cursor ?? "")).slice(0,limit)
-      .map(({realityId,label,clockEpochMs,activeScene})=>({ realityId,label,clockEpochMs,activeScene:h.seen.length <= 1 || activeScene }));
+  route("GET",branch+"/realities","play",directory,async (c,q)=>{
+    const {sql,viewer}=c,h=await head(c,{}),limit=q.limit ?? 50,seat=viewer.seatId;
+    const open=viewer.veilPolicy==="open";
+    const visible=open ? sql`` : seat && h.seen.length ? sql`and exists (
+      select from (${effective(sql,h.cut,true)}) e where e.reality_id=r.reality_id and not deleted and kind='person'
+      and (entity_id=${seat.replace(/^(character|ensemble):/,"")} or state_json->'seatIds' ? ${seat})
+      and (state_json->>'presence' in ('present','away') or physical_parent is not null))` : sql`and reality_id=${h.r}`;
+    const rows=await sql`select header from (${headers(sql,h.cut)}) r where reality_id>${q.cursor ?? ""} ${visible}
+      ${q.q ? sql`and strpos(lower(header->>'label'),lower(${q.q}))>0` : sql``}
+      order by reality_id limit ${limit+1}`;
+    return slice(rows.map(({header:r})=>open ? {...r,branchId:shortId(c.b)} :
+      {realityId:r.realityId,label:r.label,clockEpochMs:r.clockEpochMs,activeScene:h.seen.length<=1 || r.activeScene}),
+      limit,r=>r.realityId,h.at,h.r,h.cut.asOfTurnSeq);
   }),
   route("POST",branch+"/realities","owner",obj({ ...revision,label,sourceKind:opt(oneOf(["world_revision","turn_snapshot_copy","blank_pocket"])),
     sourceWorldId:opt(id),sourceRevisionId:opt(id),sourceTurnSeq:opt(seq),clockEpochMs:opt(num()),clockRateRatio:opt(num({minimum:0})),

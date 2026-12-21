@@ -7,14 +7,14 @@ import { createPostgresPool, type HostGuidanceOverlayFile } from "rp-harness";
 import type { TransactionSql } from "postgres";
 import { defineAsyncOp } from "../supervisor/planes";
 import { artifactCut, artifactPage, logicalPath, overrides, resolveParts, safePath, shippedFiles, spellings, type Part } from "./artifacts";
-import { companyRole, parseStudio, reminderPath, reminderRoles, seatStudio, studioPath, visibleDocument } from "./studio";
+import { companyRole, filePins, pinnedText, pinRole, parseStudio, reminderPath, reminderRoles, seatStudio, studioPath, visibleDocument } from "./studio";
 import { guidanceRevision } from "./revision";
 import { publicWorld } from "./world";
 import { castRole } from "../wiki/search/scope";
 
 export function overlayRevision(revision:string,worldId:string,branchId:string,actorRole?:string) {
   const role=companyRole(actorRole);
-  const audience=role ? "company:"+role : castRole(actorRole) ? "cast" : "unknown";
+  const audience=role ? "company:"+role : castRole(actorRole) ? "cast:"+pinRole(actorRole) : "other:"+(pinRole(actorRole) ?? "");
   // The branch is already world-qualified. Escape delimiters in the world key.
   return [revision,worldId.replaceAll("%","%25").replaceAll(":","%3A"),branchId,audience].join(":");
 }
@@ -46,7 +46,7 @@ async function readOverlay(tx:TransactionSql,w:string,b:string,signal:AbortSigna
     // A page containing only tombstones must still advance.
     after=rows.at(-1)?.path ?? names.at(-1)!;
   }
-  return {revision,files};
+  return {revision,files,pins:await filePins(tx,w,b)};
 }
 
 export const guidanceOverlayOp = defineAsyncOp({
@@ -77,17 +77,27 @@ export const guidanceOverlayOp = defineAsyncOp({
     const reminder=config.closingCraftReminder?.enabled===false ? [] : reminderRoles(config);
     const closing=tree.get(reminderPath);
     const craft=config.slots.find(slot=>slot.slot==="POST_HISTORY_CRAFT");
-    if (craft) tree.set(reminderPath,{content:craft.content,layer:studio!.layer,off:!!closing?.off,mode:"replace"});
+    if (craft && (!closing || closing.layer==="shipped")) tree.set(reminderPath,{content:craft.content,layer:studio!.layer,off:!!closing?.off,mode:"replace"});
+    else if (craft && closing) craft.content=closing.content;
+    const target=pinRole(actorRole) ?? "";
+    const additions:string[]=[];
     const files:Record<string,HostGuidanceOverlayFile>=Object.create(null);
     if (!role) files[studioPath]={content:"",off:true,mode:"replace"};
     for (const [path,part] of tree) {
-      const visible=!part.off && visibleDocument(path,role,reminder);
+      const roles=snapshot.pins.get(path);
+      const visible=!part.off && visibleDocument(path,role,reminder) && (!roles?.length || roles.includes(target));
+      if (visible && roles?.length) {
+        const text=pinnedText(path,part.content,target);
+        if (text) additions.push(text);
+      }
       // Never return previous drafts. Private notes and role-restricted
       // blocks must also be absent from the serialized Studio document.
-      const content=!visible ? "" : !role && /(^|\/)world\.md$/i.test(path) ? publicWorld(part.content) :
+      const content=!visible ? "" : !role && (roles?.length || /(^|\/)world\.md$/i.test(path)) ? publicWorld(part.content) :
         path===studioPath ? JSON.stringify(seatStudio(config,actorRole,closing?.off ? null : closing?.content)) : part.content;
       for (const name of spellings(path)) files[name]={content,off:!visible,mode:visible ? part.mode : "replace"};
     }
+    const prompt=files[".agents/"+target+"/system-prompt.md"];
+    if (prompt && !prompt.off && additions.length) files[".agents/"+target+"/system-prompt.md"]={...prompt,content:[prompt.content,...additions].join("\n\n")};
     return {revision:overlayRevision(snapshot.revision,worldId,branchId,actorRole),files};
   },
 });

@@ -139,6 +139,8 @@ export async function promptConfig(tx:TransactionSql,c:Context) {
     try { config=parseStudio(profile.content); }
     catch { invalid("Check the saved prompt slots and director’s note."); }
   }
+  const slot=config.slots.find(s=>s.slot==="POST_HISTORY_CRAFT");
+  if (slot && craft && craft.layer!=="shipped") slot.content=craft.content;
   return {config,reminder:craft?.off ? null : craft?.content};
 }
 async function inspect(c:Context,q:Static<typeof preview>) {
@@ -158,6 +160,7 @@ async function edit(c:Context,data:Static<typeof studio>|Static<typeof note>) {
   const {sql,w,b} = c;
   const result=await sql.begin(async tx=>{
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${reminderPath}))`;
     await tx`select pg_advisory_xact_lock(11,hashtext(${studioPath}))`;
     await lockBranch(tx,{worldId:w,branchId:b});
     const {config:old,reminder}=await promptConfig(tx,c);
@@ -170,8 +173,14 @@ async function edit(c:Context,data:Static<typeof studio>|Static<typeof note>) {
       compileZonedPrompt(config.slots.map(s=>({...s,role:s.role ?? "system",
         volatility:s.volatility ?? (["static","session_stable","working_set","volatile"] as const)[s.zone]})));
     } catch { invalid("Check the prompt blocks and move changing material to a later zone."); }
-    const saved=diagnostics(config,undefined,reminder);
-    await writeBranchArtifact(tx,w,b,studioPath,JSON.stringify(config));
+    const craft=config.slots.find(s=>s.slot==="POST_HISTORY_CRAFT");
+    const sync="slots" in data && (data.closingCraftReminder!==undefined || craft!==undefined);
+    const enabled=config.closingCraftReminder?.enabled!==false;
+    const text=craft?.content ?? reminder ?? (sync ? (await resolveArtifact(tx,w,await artifactCut(tx,w,b),
+      reminderPath,await shipped(c.owner!.providers.workspace,reminderPath)))?.content : undefined);
+    const saved=diagnostics(config,undefined,sync ? enabled ? text : null : reminder);
+    const seq=await writeBranchArtifact(tx,w,b,studioPath,JSON.stringify(config));
+    if (sync && text!=null) await writeBranchArtifact(tx,w,b,reminderPath,text,!enabled,null,false,"replace",seq);
     return {...("slots" in data ? saved : {...data,id:saved.note?.id,zone:saved.note?.zone}),
       guidanceRevision:await guidanceRevision(tx)};
   });

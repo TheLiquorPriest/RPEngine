@@ -6,11 +6,11 @@ import { createPostgresPool } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { BoundedLru, defineAsyncOp } from "../../supervisor";
 import { branch } from "../../kernel/cow/read";
-import { appendContent, artifactCut, layers, logicalPath, overrides, resolveArtifact, safePath, shipped,
+import { appendContent, artifactCut, layers, logicalPath, overrides, resolveParts, resolveArtifact, safePath, shipped,
   shippedFiles, spellings, type Layer } from "../../guidance/artifacts";
 import { stripWorldGuidanceMembraneOp, type ImportedReference } from "../../guidance";
 import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
-import { normalizeSlots, parseStudio, studioPath } from "../../guidance/studio";
+import { filePins, pinnedText, normalizeSlots, parseStudio, studioPath } from "../../guidance/studio";
 import { advance, lockBranch } from "../../kernel/cow/write";
 import { branch as branchPath, branchKey, conflict, empty, id, invalid, missing, one, page, route, slice, wire, world as worldPath, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
@@ -127,15 +127,16 @@ export async function readBranchArtifact(tx:TransactionSql,w:string,b:string,pat
   return row?.content as string | undefined;
 }
 export async function writeBranchArtifact(tx:TransactionSql,w:string,b:string,path:string,content:string,
-  off=false,base:string|null=null,deleted=false,mode="replace") {
+  off=false,base:string|null=null,deleted=false,mode="replace",stateSeq?:number) {
   if (!safePath(path)) invalid();
   path=logicalPath(path);
   const ref={worldId:w,branchId:b};
   await lockBranch(tx,ref);
-  const cut=await advance(tx,{...ref,expectedHeadSeq:(await branch(tx,ref)).headSeq,actorSeat:"owner"});
+  const seq=stateSeq ?? (await advance(tx,{...ref,expectedHeadSeq:(await branch(tx,ref)).headSeq,actorSeat:"owner"})).seq;
   await tx`insert into rpe_v5.rpe_guidance_artifact
     (artifact_id,layer,world_id,branch_id,rel_path,state_seq,content,off_flag,base_shipped_sha256,deleted,mode,updated_at)
-    values(gen_random_uuid(),'branch',${w},${b},${path},${cut.seq},${content},${off},${base},${deleted},${mode},${Date.now()})`;
+    values(gen_random_uuid(),'branch',${w},${b},${path},${seq},${content},${off},${base},${deleted},${mode},${Date.now()})`;
+  return seq;
 }
 async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:Context) {
   const {w,b}=location(q),path=logicalPath(q.path);
@@ -288,14 +289,38 @@ async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
   }
   return slice(rows,limit,r=>r.path+":"+r.layer,files.cut?.seq ?? 0,files.cut?.realityId ?? "r1",files.cut?.asOfTurnSeq);
 }
-export async function readScopedFile(c:Context,q:FileAsk) {
+export async function readScopedFile(c:Context,q:FileAsk,editor=false) {
   if (!safePath(q.path)) invalid();
   const current=await shipped(await realpath(c.owner!.providers.workspace),q.path);
   return c.sql.begin(async tx=>{
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
     await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
-    return getFile(tx,q,current,c);
+    const file=await getFile(tx,q,current,c);
+    if (editor || file.off || !q.full || q.layer) return file;
+    const role=/^\.agents\/([^/]+)\/system-prompt\.md$/.exec(q.path)?.[1];
+    if (!role && !q.path.startsWith("chat-defaults/")) return file;
+    const {w,b}=location(q),pins=await filePins(tx,w,b);
+    // Assigned pillars are delivered to the selected role below, never
+    // through the unscoped pillar read shared by the whole turn.
+    const assigned=pins.get(logicalPath(q.path));
+    if (assigned?.length && (!role || !assigned.includes(role))) return {...file,off:true,content:""};
+    if (!role) return file;
+    const paths=[...pins].filter(([,roles])=>roles.includes(role)).map(([path])=>path);
+    if (!paths.length) return file;
+    const cut=await artifactCut(tx,w,b);
+    const rows=await tx`select * from (${overrides(tx,w,cut,paths)}) resolved limit ${paths.length*3}`;
+    const defaults=await shippedFiles(await realpath(c.owner!.providers.workspace));
+    const content=[file.content];
+    for (const path of paths) {
+      const part=resolveParts(path,rows.filter(row=>row.path===path).map(row=>({
+        layer:row.layer,mode:row.mode,off:row.off,content:row.content})),
+        defaults.find(d=>d.path===path)?.content ?? defaults.find(d=>logicalPath(d.path)===path)?.content);
+      if (!part || part.off) continue;
+      const text=pinnedText(path,part.content,role);
+      if (text) content.push(text);
+    }
+    return {...file,content:content.join("\n\n")};
   });
 }
 const referenceFilters=obj({sourceKind:opt(oneOf(["preset","loom_item","lumia_item","imported_codex","legacy_regex_pcre"])),
@@ -371,7 +396,7 @@ const notes=branchPath+"/showrunner-notes";
 const documentRoutes=(base:string)=>[
   opsRoute("GET",base,list,(c,q)=>listFiles(c,q)),
   opsRoute("GET",base+"/content",read,async(c,q)=>{
-    const result=await readScopedFile(c,q);
+    const result=await readScopedFile(c,q,true);
     return String(q.full)==="true" ? Response.json(result) : result;
   }),
   opsRoute("PUT",base+"/content",write,(c,q)=>run(c,"write",q)),
@@ -394,16 +419,15 @@ export const fileRoutes:Route[] = [
   opsRoute("POST",archive+"/:refId/copy-into-craft",obj(copyTarget),copyReference),
   opsRoute("GET","/files/pins",obj(pins),async ({sql},q)=>{
     const {w,b} = location(q);
-    const [r] = await sql`select value as roles from rpe_v5.rpe_system_setting
-      where scope=${b?"branch":w?"world":"global"} and world_id=${w} and branch_id=${b} and key=${"pin:"+q.path} limit 1`;
-    return {path:q.path,roles:r?.roles ?? []};
+    const assignments=await sql.begin(tx=>filePins(tx,w,b));
+    return {path:q.path,roles:assignments.get(logicalPath(q.path)) ?? []};
   }),
   opsRoute("PUT","/files/pins",obj({...pins,roles:arr(id)}),async (c,q)=>{
     const {w,b} = location(q),roles = [...new Set(q.roles)];
-    if (roles.some(role=>!pinRoles.includes(role))) invalid("Choose an installed seat role.");
+    if (!safePath(q.path) || roles.some(role=>!pinRoles.includes(role))) invalid("Choose an installed seat role.");
     const revision=await c.sql.begin(async tx=>{
       await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
-        values(${b?"branch":w?"world":"global"},${w},${b},${"pin:"+q.path},${tx.json(roles)})
+        values(${b?"branch":w?"world":"global"},${w},${b},${"pin:"+logicalPath(q.path)},${tx.json(roles)})
         on conflict(scope,world_id,branch_id,key) do update set value=excluded.value`;
       return advanceSettingsRevision(tx);
     });

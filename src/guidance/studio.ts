@@ -1,6 +1,9 @@
 // CORE §§3.4, 6.2, 7.1, 11.1. Keep the editable profile separate from the
 // blocks a particular role may receive. History is for owner diagnostics only.
 import { arr, bool, compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import type { TransactionSql } from "postgres";
+import { logicalPath, safePath } from "./artifacts";
+import { publicWorld } from "./world";
 import type { PromptZoneBlock } from "rp-harness";
 
 const company = {
@@ -18,8 +21,8 @@ export const studioPath = ".prompts/studio.json";
 export const reminderPath = ".prompts/closing-craft-reminder.md";
 export const defaultReminderRoles = ["narrator"];
 const privateDirection = ["author","gm","narrator"];
-const writing = ["author","narrator","co-writer","editor"];
-const simulation = ["author","gm","co-gm","clerk","referee","director"];
+const writing = ["author","narrator"];
+const simulation = ["author","gm","clerk"];
 const key = str({minLength:1,maxLength:128,pattern:"^[a-zA-Z0-9_@.:-]+$"});
 const targetRoles = arr(oneOf([...Object.keys(company),...slugs]));
 const slot = obj({id:str({minLength:1,maxLength:131,pattern:"^[a-zA-Z0-9_@.:-]+$"}),slot:key,
@@ -55,9 +58,9 @@ function canonicalRoles(roles:string[]) {
     return role;
   }))];
 }
-export function reminderRoles(config:StudioConfig) {
+export function reminderRoles(config:StudioConfig):Role[] {
   const craft = config.slots.find(s=>s.slot==="POST_HISTORY_CRAFT");
-  return canonicalRoles(config.closingCraftReminder?.roles ?? craft?.roles ?? defaultReminderRoles);
+  return canonicalRoles(config.closingCraftReminder?.roles ?? craft?.roles ?? defaultReminderRoles).filter(role=>role!=="gm");
 }
 
 export function normalizeSlots(config:StudioConfig) {
@@ -89,6 +92,44 @@ export function visibleDocument(path:string,role:Role|undefined,reminder:readonl
   if (name==="closing-craft-reminder.md") return !!role && reminder.includes(role);
   if (name==="studio.json") return !!role;
   return true;
+}
+
+export function pinRole(name?:string) {
+  const slug=name?.split(":")[0].toLowerCase().replace(/[ _]/g,"-");
+  return slug==="principal-character" ? "character" : slug==="ensemble-member" ? "ensemble" : slug;
+}
+
+// A more specific empty assignment removes an inherited pin.
+export async function filePins(tx:TransactionSql,w:string,b:string) {
+  const pins=new Map<string,string[]>();
+  const precedence=new Map<string,number>();
+  let after="pin:";
+  for (;;) {
+    const rows=await tx`select distinct on (key) key,substr(key,5) path,value,
+      case scope when 'branch' then 1 when 'world' then 2 else 3 end as priority from rpe_v5.rpe_system_setting
+      where key>${after} and key like 'pin:%' and ((scope='global' and world_id='' and branch_id='')
+        or (scope='world' and world_id=${w} and branch_id='')
+        or (scope='branch' and world_id=${w} and branch_id=${b}))
+      order by key,priority limit 128`;
+    for (const {path,value,priority} of rows) {
+      if (!safePath(path) || !Array.isArray(value) || value.some(v=>typeof v!=="string"))
+        throw new TypeError("Invalid guidance assignment");
+      const key=logicalPath(path);
+      const rank=priority*2+Number(path!==key);
+      if (rank<(precedence.get(key) ?? Infinity)) {
+        precedence.set(key,rank);
+        pins.set(key,value);
+      }
+    }
+    if (rows.length<128) break;
+    after=rows.at(-1)!.key;
+  }
+  return pins;
+}
+export function pinnedText(path:string,content:string,role:string) {
+  if (!visibleDocument(path,companyRole(role),[]) || path===studioPath || path===reminderPath ||
+    path===".agents/"+role+"/system-prompt.md") return "";
+  return companyRole(role) ? content : publicWorld(content);
 }
 
 export function seatStudio(config:StudioConfig,actorRole?:string,reminder?:string|null) {

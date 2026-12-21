@@ -25,21 +25,28 @@ async function context(c:Context) {
   if (h.cut.disposition!=="live") denied();
   const seat=explicit ?? await pov(c,h.cut) ?? h.cut.sceneFocalizerActorId ?? undefined;
   if (!seat) return {c,h};
+  // The scene query validates registered seats while the journal and bound
+  // panels read the same cut. Automatic pairing still permits a scene only.
+  if (explicit) return {c,h};
   const [person]=await c.sql`select entity_id from (${effective(c.sql,h.cut,false,seat)}) p
     where kind='person' and not deleted limit 1`;
-  if (!person && explicit) denied();
   return {c:person ? {...c,viewer:{...c.viewer,seatId:seat}} : c,h};
 }
 
-async function state(input:Context) {
+async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:number;asOfStateSeq?:number}) {
   const {c,h}=await context(input);
   const seat=paired(c),{sql}=c;
+  const cursor=q.questCursor ?? q.cursor,limit=q.limit ?? 50;
+  if (q.asOfStateSeq!=null && q.asOfStateSeq!==h.at) conflict();
+  if (cursor && !/^\d+\.[a-f0-9]{32}$/.test(cursor)) invalid();
+  if (cursor && !cursor.startsWith(h.at+".")) conflict();
   const hostSlot="play.pov.folio";
   const [cast,[live],quests,views,policies]=await Promise.all([
     scene(c,h,{limit:25}),
     sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
-    seat ? sql`select left(title,512) title from (${storyRevisions(sql,h.cut)}) t
-      where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids) order by horizon_id limit 50` : [],
+    seat ? sql`select left(title,512) title,md5(horizon_id) anchor from (${storyRevisions(sql,h.cut)}) t
+      where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids)
+        and md5(horizon_id)>${cursor?.split(".")[1] ?? ""} order by md5(horizon_id) limit ${limit+1}` : [],
     seat ? bindHostSlotViewSpecs(sql,{...ref(c),asOfStateSeq:h.at,realityId:h.r,entityId:seat,
       hostSlot,readOnlyCompanion:true,viewerMembrane:{veilState:"down",audiences:["pov_actor"],
         povEntityId:seat,visibleEntityIds:[seat]}}) : [],
@@ -75,7 +82,8 @@ async function state(input:Context) {
   const openFullStudioUrl="#/w/"+c.w+"/b/"+c.viewer.branchId+"/play";
   return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky},
     headSeq:h.n,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,cast,
-    pov:cast.pov,tracks,folio,quests:quests.map(row=>({title:row.title})),live:live ? wire(live) : null,
+    pov:cast.pov,tracks,folio,quests:{items:quests.slice(0,limit).map(row=>({title:row.title})),
+      nextCursor:quests.length>limit ? h.at+"."+quests[limit-1].anchor : null},live:live ? wire(live) : null,
     openFullStudioUrl,studioUrl:openFullStudioUrl};
 }
 
@@ -99,14 +107,14 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
       and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
     order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1),e.canonical_name),512)`;
   const row = one(await sql`with pov as (
-    select e.place_id,${name} as actor from (${effective(sql,h.cut,false,seat)}) e
-    where not deleted and kind='person' and state_json->>'presence' is distinct from 'away'
+    select case when state_json->>'presence' is distinct from 'away' then e.place_id end place_id,${name} as actor from (${effective(sql,h.cut,false,seat)}) e
+    where not deleted and kind='person'
     union all
     (select beat.place_id,null from (${visibleTurn(sql,h.cut)}) t join rpe_v5.rpe_chronicle_beat beat
       on beat.world_id=${w} and beat.branch_id=t.branch_id and beat.turn_seq=t.turn_seq and beat.take_id=t.active_take_id
       where ${!seat} and beat.reality_id=${h.r} and beat.membrane_acl->>'visibility'='public'
         and coalesce(beat.membrane_acl->'hiddenFromSeatIds','[]'::jsonb)='[]'::jsonb order by beat.beat_index desc limit 1)
-  ) select left(w.title,512) title,left(b.label,512) label,w.surface_voice,(select actor from pov limit 1) actor,
+  ) select exists(select from pov where actor is not null) as present,left(w.title,512) title,left(b.label,512) label,w.surface_voice,(select actor from pov limit 1) actor,
     (select ${name} from pov p join (${effective(sql,h.cut)}) e on e.entity_id=p.place_id
       where e.kind='place' and not e.deleted and ${allow} limit 1) place,
     array(select jsonb_build_object('name',${name},'key',md5(e.entity_id))
@@ -115,6 +123,7 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
       and md5(e.entity_id)>${after} order by md5(e.entity_id) limit ${limit+1}) names
     from rpe_v5.rpe_branch b join rpe_v5.rpe_world w using(world_id)
     where b.world_id=${w} and b.branch_id=${b} and b.disposition='live' and b.head_seq=${h.n} limit 1`);
+  if (seat && !row.present) denied();
   // Keep canonical identifiers out of the paired wire response, even when
   // a person is visible under an alias. The head pins each continuation.
   const cast=slice(row.names as {name:string;key:string}[],limit,item=>h.n+"."+item.key,h.at,h.r,h.cut.asOfTurnSeq);
@@ -151,7 +160,7 @@ function readAnswer({ question, scene, clockEpochMs, quests, passages }: HudQues
 export function createHudRoutes(respond?: HudResponder): Route[] {
   const binding = { worldId: opt(id), branchId: opt(id) };
   return [
-    route("GET","/hud/state","hud",obj(binding),state),
+    route("GET","/hud/state","hud",obj({...binding,cursor:page.cursor,questCursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq}),state),
     route("GET", "/hud/cast", "hud", obj({...binding,cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq}), async (input,q) => {
       const {c,h}=await context(input);
       if (q.asOfStateSeq!=null && q.asOfStateSeq!==h.at) conflict();

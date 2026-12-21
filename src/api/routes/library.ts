@@ -18,14 +18,17 @@ import { readWikiPerspectives, wikiAttributions } from "../../wiki/compiler/pers
 import { createProtectedUnknown, releaseProtectedUnknown, lockRevisions } from "../../kernel/entities";
 import { listWikiTemplates, instantiateWikiTemplate } from "../../wiki/templates";
 import { listWikiCollections, upsertWikiCollection, deleteWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
-import { previewWorldUpgrade, applyWorldUpgrade, listCanonProposals, resolveCanonProposal } from "../../wiki/proposals";
+import { previewWorldUpgrade, applyWorldUpgrade, resolveCanonProposal } from "../../wiki/proposals";
 import { deleteWikiArticle, currentArticle, safeNames, names, revisions, visibleDoc } from "../../wiki/compiler/articles";
-import { effective } from "../../kernel/cow/read";
+import { narrowedArticle } from "./shared-beliefs";
+import { perceivedRecord } from "./records";
+import { effective, lineage as kernelLineage } from "../../kernel/cow/read";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { pov } from "../server/blueprint";
 import { allowed, noHiddenTwin, seatKeys, lineage, viewer } from "../../wiki/search/scope";
 import { branch, write, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, world, type Context, type Route } from "../server/wire";
+import { position } from "./collections";
 import { autocomplete, scope } from "../server/template";
 
 const articles = branch + "/wiki/articles", locks = branch + "/protected-unknowns", macros = world + "/macros";
@@ -152,14 +155,15 @@ async function wiki(c: Context, q: Static<typeof read>) {
     return {...slice(items,limit,row=>row.slug,h.at,h.r,h.cut.asOfTurnSeq),membraneExcludedSlugs:v.omniscient ? [] : null};
   }
   if (q.compareTurnSeq != null && q.compareTurnSeq > h.cut.headTurnSeq) invalid();
+  const overriddenAtNarrowerScope=await narrowedArticle(c,h,v,q.placeId);
   const { comparison, ...article } = await compileWikiArticle(sql, s, {
-    ...q, worldClockMs:h.clock,slugOrHandle: params.slug, lens: q.lens ?? (v.omniscient ? "omniscient" : "spoiler_safe"), asOfTurnSeq:h.cut.asOfTurnSeq,asOfStateSeq:h.at,
+    ...q,...(overriddenAtNarrowerScope && v.omniscient && {placeId:undefined}),worldClockMs:h.clock,slugOrHandle: params.slug, lens: q.lens ?? (v.omniscient ? "omniscient" : "spoiler_safe"), asOfTurnSeq:h.cut.asOfTurnSeq,asOfStateSeq:h.at,
   });
   function view({ backlinkDetails, ...row }: NonNullable<typeof comparison>) {
     return { ...row, branchId: row.branchId && shortId(row.branchId), backlinks: backlinkDetails,
       protectedUnknowns: v.omniscient ? row.protectedUnknowns : undefined };
   }
-  return { ...view(article), membraneExcludedSlugs:v.omniscient ? [] : null, compare: comparison && view(comparison) };
+  return { ...view(article),overriddenAtNarrowerScope, membraneExcludedSlugs:v.omniscient ? [] : null, compare: comparison && view(comparison) };
 }
 
 async function activation(c: Context, q: Static<typeof simulate>) {
@@ -203,8 +207,9 @@ async function getCollection(c: Context,q:{ realityId?:string }) {
 // API ch. 6, CORE 8.1 and UX 10.2. Project names before matching, counting or
 // seeking. A continuation may contain only fields on the corresponding hit.
 const buckets = ["workspacesAndActions","peoplePlacesBelongings","wiki","worldSystemsRecords","chronicleTurns"] as const;
+const suggestions=10;
 const omnibar = obj({ q:str({maxLength:512}), asOfStateSeq:opt(seq), realityId:opt(id),
-  limitPerBucket:opt(int({minimum:1,maximum:10})), cursor:opt(str({maxLength:4096})) });
+  limitPerBucket:opt(int({minimum:1,maximum:suggestions})), cursor:opt(str({maxLength:4096})) });
 type Hit = {title:string;route:string};
 type Group = {items:Hit[];totalCount:number;viewAllRoute:string;nextCursor?:string};
 async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
@@ -226,10 +231,34 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
       ["Reading Comfort","system/reading"],["Review jobs","system/jobs"],["Import World","workshop/intake"]] : [],
   ].map(([title,path])=>({title,path}));
   const cut={...h.cut,historical:h.at!==h.n};
-  const rows=await sql`with recursive ${lineage(sql,s,v,h.at)},
-    entities as (select entity_id,kind,place_id,canonical_name,state_json
-      from (${effective(sql,cut)}) e where not deleted and state_seq<=${h.at} and exists(select from lineage)),
-    me as (select * from entities where entity_id=${actor} and kind='person'),
+  // Empty searches are a fixed set of suggestions. Fetch the same indexed
+  // slice for every page, including when View all changes the page size.
+  const suggest=!term;
+  const pattern="%"+term.replace(/[\\%_]/g,"\\$&")+"%";
+  const local=!cut.parentBranchId && !cut.historical;
+  // On an unbranched live world the owner already has the exact current
+  // name in the head index. Seat aliases still require a revision.
+  const source=v.omniscient && local ? sql`select p.entity_id,p.kind,p.place_id,p.canonical_name,null::jsonb state_json
+    from rpe_v5.rpe_kernel_head_ptr p where p.world_id=${c.w} and p.branch_id=${c.b} and p.reality_id=${h.r}
+      and not p.deleted and p.state_seq<=${h.at}
+      ${term ? sql`and p.canonical_name ilike ${pattern}` : sql``}
+      ${suggest ? sql`order by p.entity_id limit ${suggestions}` : sql``}` :
+    sql`select entity_id,kind,place_id,canonical_name,state_json from (${effective(sql,cut)}) e
+      where not deleted and state_seq<=${h.at} and exists(select from lineage)
+      ${term ? sql`and (canonical_name ilike ${pattern}
+        ${v.omniscient ? sql`` : sql`or state_json->'aliases' @? '$[*].alias'`})` : sql``}`;
+  // Only look up editorial receipts for candidate slugs. Re-select the
+  // winner across all layers, so an old title cannot revive a deleted row.
+  const titles=v.omniscient ? sql`a.title` : sql`coalesce(a.public_title,a.title)`;
+  const candidates=term ? sql`a.slug in (
+      select a.slug from lineage l join rpe_v5.rpe_wiki_article a using(branch_id)
+      where a.world_id=${c.w} and a.state_seq<=l.cap and ${titles} ilike ${pattern}
+      ${actor ? sql`union all select subject_id from matching_claims` : sql``})` : sql`true`;
+  const ancestry=v.omniscient ? sql`lineage as materialized (select branch_id,max_seq cap,ord hop
+    from (${kernelLineage(sql,cut)}) l)` : lineage(sql,s,v,h.at);
+  const rows=await sql`with recursive ${ancestry},
+    entities as not materialized (${source}),
+    me as (select place_id,state_json from (${effective(sql,cut,false,actor)}) e where not deleted and kind='person'),
     memberships as (select to_entity_id from (
       select distinct on (relation_id) r.* from lineage l join rpe_v5.rpe_relation_rev r using(branch_id)
       where r.world_id=${c.w} and r.reality_id=${h.r} and r.state_seq<=l.cap
@@ -253,21 +282,28 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
         or (kind='place' and exists(select from me where me.place_id=e.entity_id
           or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id)))
         and (kind<>'place' or state_json#>>'{attributes,cellId}' is null or exists(
-          select from me where me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}')))`}),
-    latest as (${revisions(sql,s)}),
-    docs as (select slug internal,${names(sql,v)} from latest where ${visibleDoc(sql,v)}
+          select from me where me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}')))`}
+      ${suggest ? sql`order by entity_id limit ${suggestions}` : sql``}),
+    own_mind as (select distinct on (m.subject_id,m.claim_facet) m.subject_id,m.claim_md,m.retcon_fence_id,m.deleted
+      from lineage l join rpe_v5.rpe_cast_belief m using(branch_id)
+      where ${!!actor && !!term} and m.world_id=${c.w} and m.reality_id=${h.r} and m.actor_id=${actor}
+        and m.subject_kind='wiki' and m.state_seq<=l.cap
+      order by m.subject_id,m.claim_facet,l.hop desc,m.state_seq desc,m.belief_rev_id desc),
+    matching_claims as materialized (select subject_id from own_mind m where not deleted and retcon_fence_id is null
+      and claim_md ilike ${pattern} ${v.omniscient ? sql`` : sql`and ${safeNames(sql,sql`array[m.claim_md]`)}`}),
+    latest as (${revisions(sql,s,candidates)}),
+    docs as (select slug internal,${names(sql,v)} from latest where
+      ${term ? sql`(${v.omniscient ? sql`title` : sql`coalesce(public_title,title)`} ilike ${pattern}
+        ${actor ? sql`or slug in (select subject_id from matching_claims)` : sql``}) and` : sql``}
+      ${visibleDoc(sql,v)}
       ${v.omniscient ? sql`` : sql`and (epistemic_tier='objective_truth' or (epistemic_tier='shared_belief' and
         case tier3_scope->>'scopeKind'
           when 'everyone' then true
           when 'place' then tier3_scope->'placeIds' ? (select place_id from me)
           when 'collective' then tier3_scope->'collectiveIds' ?| array(select to_entity_id from memberships)
           when 'origin_lens' then tier3_scope->'originLensIds' ?| array(select jsonb_array_elements_text(ids) from origins)
-          else false end))`}),
-    own_mind as (select distinct on (m.subject_id,m.claim_facet) m.subject_id,m.claim_md,m.retcon_fence_id,m.deleted
-      from lineage l join rpe_v5.rpe_cast_belief m using(branch_id)
-      where ${!!actor} and m.world_id=${c.w} and m.reality_id=${h.r} and m.actor_id=${actor}
-        and m.subject_kind='wiki' and m.state_seq<=l.cap
-      order by m.subject_id,m.claim_facet,l.hop desc,m.state_seq desc,m.belief_rev_id desc),
+          else false end))`}
+      ${suggest ? sql`order by latest.slug limit ${suggestions}` : sql``}),
     mounts as materialized (
       select b.blueprint_id,b.bundle_jsonb->'tables' tables,b.bundle_jsonb ? 'extendsWorkspace' extension,
         spec->>'specId' spec_id,spec->>'title' title,
@@ -283,29 +319,30 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
         when exists(select from jsonb_each(queries) a where a.value->>'tableId'=t->>'tableId') then 1 else 2 end,spec_id),
     records as (select r.record_id,r.table_id,r.blueprint_id,r.data_jsonb #>> m.label title,m.spec_id from indexed m
       join (${blueprintRows(sql,cut,"record")}) r using(blueprint_id,table_id)
-      where r.state_seq<=${h.at} ${v.omniscient ? sql`` : sql`
-        and ${!!actor}
-        and coalesce(r.data_jsonb#>>'{whoseOf,presumedEntityId}',r.data_jsonb#>>'{whoseOf,legalEntityId}',
-          r.data_jsonb->>'presumedHolderEntityId',r.data_jsonb->>'primaryHolderEntityId',r.owner_entity_id)=${actor}
-        and (r.data_jsonb->>'heldInTrustForEntityId' is null or r.data_jsonb->>'trustRevealed'='true')
-        and coalesce(r.data_jsonb->>'lens','') not in ('legal_omniscient','bearer_access')`}),
-    turns as (select distinct c.literary_turn_seq n from lineage l join rpe_v5.rpe_search_chunk c using(branch_id)
+      where r.state_seq<=${h.at} ${v.omniscient ? sql`` : sql`and ${perceivedRecord(sql,actor)}`}
+        ${term ? sql`and (r.data_jsonb #>> m.label) ilike ${pattern}` : sql``}
+        ${suggest ? sql`order by r.blueprint_id,r.table_id,r.record_id limit ${suggestions}` : sql``}),
+    turns as (${!term ? sql`select t.turn_seq n from lineage l cross join lateral (
+      select t.turn_seq from rpe_v5.rpe_chronicle_turn t where t.world_id=${c.w} and t.branch_id=l.branch_id
+        and t.turn_seq<=${h.cut.asOfTurnSeq} and t.committed_state_seq<=l.cap and exists (
+          select from rpe_v5.rpe_chronicle_beat b where b.world_id=t.world_id and b.branch_id=t.branch_id
+            and b.turn_seq=t.turn_seq and b.take_id=t.active_take_id and b.reality_id=${h.r}
+            and ${allowed(sql,sql`b.membrane_acl`,v)} and ${noHiddenTwin(sql,sql`b.membrane_acl->'digests'`,v)})
+        order by t.turn_seq desc limit ${suggestions}) t order by n desc limit ${suggestions}` : sql`select distinct c.literary_turn_seq n from lineage l join rpe_v5.rpe_search_chunk c using(branch_id)
       join rpe_v5.rpe_chronicle_turn t on t.world_id=c.world_id and t.branch_id=c.branch_id and t.turn_seq=c.literary_turn_seq
         and t.committed_state_seq<=l.cap and starts_with(c.source_id,t.active_take_id||':')
       where c.world_id=${c.w} and c.reality_id=${h.r} and c.state_seq<=l.cap and c.literary_turn_seq<=${h.cut.asOfTurnSeq}
         and c.source_kind in ('beat','prose','dialogue') and (c.layer=2 or (${v.omniscient} and c.layer=1)) and ${allowed(sql,sql`c.membrane_acl`,v)}
         and ${noHiddenTwin(sql,sql`c.membrane_acl->'digests'`,v)}
-        and (c.tsv_simple @@ plainto_tsquery('simple',${term}) or c.tsv_en @@ plainto_tsquery('english',${term}))),
+        and (c.tsv_simple @@ plainto_tsquery('simple',${term}) or c.tsv_en @@ plainto_tsquery('english',${term}))`}),
     candidates(bucket,title,path,focus,record,tab) as (
       select 0,title,path,'','','' from jsonb_to_recordset(${JSON.stringify(links)}::text::jsonb) a(title text,path text)
       union all select 0,case when default_posture_mode='book_showrun' then 'Manuscript' else 'Play' end,'play','','',''
         from rpe_v5.rpe_world where world_id=${c.w}
       union all select 0,title,'world/systems/'||blueprint_id,spec_id,'','' from mounts where not extension
-      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then 'world/cast'
+      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then 'world/systems/collectives-governance/charters'
         when 'place' then 'world/map' else 'world/belongings' end,entity_id,'','' from people
-      union all select 2,title,'world/wiki',slug,'','' from docs d where strpos(lower(title),lower(${term}))>0
-        or exists(select from own_mind m where m.subject_id=d.internal and not m.deleted and m.retcon_fence_id is null
-          and strpos(lower(m.claim_md),lower(${term}))>0 and ${safeNames(sql,sql`array[m.claim_md]`)})
+      union all select 2,title,'world/wiki',slug,'','' from docs
       union all select 3,title,'world/systems/'||blueprint_id,spec_id,record_id,table_id from records
       union all select 4,'Turn #'||n,'play',n::text,'','' from turns
     ), matches as (select *,count(*) over(partition by bucket) total from candidates where title<>''
@@ -381,7 +418,11 @@ export const library: Route[] = [
     const result = await deleteWikiArticle(c.sql,scope(c,await head(c,q)),{ ...q,slug:c.params.slug });
     return { ...result,headSeq:result.turnSeq };
   }),
-  route("GET",collections,"owner",list,async (c,q)=>await listWikiCollections(c.sql,scope(c,await head(c,q)),q.cursor,q.limit)),
+  route("GET",collections,"owner",obj({...page,q:opt(str({maxLength:512}))}),async(c,q)=>{
+    const h=await head(c,q);
+    return {...await listWikiCollections(c.sql,scope(c,h),q.cursor,q.limit,q.q,h.at),
+      asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r};
+  }),
   route("GET",collections+"/:collectionId","owner",obj({ realityId:opt(id) }),async (c,q)=>wire(await getCollection(c,q))),
   route("POST",collections,"owner",obj({ ...collection,collectionId:opt(id),title:label }),async (c,q)=>{
     const input = { ...q,collectionId:q.collectionId ?? key(),enabled:q.enabled ?? true };
@@ -395,7 +436,11 @@ export const library: Route[] = [
   }),
   route("DELETE",collections+"/:collectionId","owner",obj(revision),
     async (c,q)=>deleteWikiCollection(c.sql,scope(c,await head(c,q)),{...q,collectionId:c.params.collectionId})),
-  route("GET",modules,"owner",list,async (c,q)=>await listBranchModules(c.sql,scope(c,await head(c,q)),q.cursor,q.limit)),
+  route("GET",modules,"owner",obj({...page,q:opt(str({maxLength:512}))}),async(c,q)=>{
+    const h=await head(c,q);
+    return {...await listBranchModules(c.sql,scope(c,h),q.cursor,q.limit,q.q,h.at),
+      asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r};
+  }),
   route("POST",modules,"owner",obj({ ...revision,moduleId:opt(id),label,collectionId:id,toneOverlay:opt(map(str())),
     blueprintActivation:opt(map(bool())),sovereigntyPreset:opt(sovereigntyProfileSchema) }),async (c,q)=>{
     const input = { ...q,moduleId:q.moduleId ?? key(),toneOverlay:q.toneOverlay ?? {} };
@@ -412,7 +457,17 @@ export const library: Route[] = [
     return { ...result,headSeq:result.turnSeq };
   }),
   route("GET",branch+"/canon-proposals","owner",obj({ status:opt(oneOf(["pending","approved","rejected"])),
-    realityId:opt(id),limit:page.limit }),async (c,q)=>await listCanonProposals(c.sql,scope(c,await head(c,q)),q.status,q.limit)),
+    ...page,q:opt(str({maxLength:512})) }),async(c,q)=>{
+    const {sql}=c,h=await head(c,q),after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
+    const rows=await sql`select proposal_id,state_seq,literary_turn_seq turn_seq,expected_canon_rev,created_at,
+      before_slice "before",after_slice "after",status from rpe_v5.rpe_canon_proposal
+      where world_id=${c.w} and branch_id=${c.b} and after_slice->>'realityId'=${h.r}
+        and status=${q.status ?? "pending"} and state_seq<=${h.at}
+        ${after ? sql`and (created_at,proposal_id)>(${after.order},${after.id})` : sql``}
+        ${q.q ? sql`and strpos(lower(after_slice::text),lower(${q.q}))>0` : sql``}
+      order by created_at,proposal_id limit ${limit+1}`;
+    return slice(rows.map(wire),limit,r=>r.createdAt+":"+r.proposalId,h.at,h.r,h.cut.asOfTurnSeq);
+  }),
   ...(["approve","reject"] as const).map(decision=>route("POST",branch+"/canon-proposals/:proposalId/"+decision,
     "owner",obj({ realityId:opt(id),expectedCanonRev:seq }),async (c,q)=>await resolveCanonProposal(c.sql,scope(c,await head(c,q)),
       { ...q,proposalId:c.params.proposalId,decision }))),

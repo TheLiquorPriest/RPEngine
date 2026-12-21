@@ -8,6 +8,8 @@ import type { RphDaemonHandle } from "rp-harness";
 import { BoundedLru, TrackedTimerRegistry } from "../../supervisor";
 import { branchKey, bytes, denied, id, invalid, json, missing, one, type Viewer } from "../server/wire";
 
+import { pendingDecisions } from "../routes/decisions";
+import { readCut } from "../../kernel/cow/read";
 import { scopedAccess } from "./access";
 import { ServerKind } from "rp-harness/contracts";
 export const BranchWatch = remote("rpe.branch.watch", {
@@ -31,13 +33,16 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
   let stopped = false;
 
   async function snapshot(w: string, b: string, open: boolean) {
-    const sql = daemon.pg.sql;
-    return one(await sql`select b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
+    return daemon.pg.sql.begin("isolation level repeatable read read only",async sql=>{
+    const cut=open ? await readCut(sql,{worldId:w,branchId:b}) : undefined;
+    return one(await sql`select ${cut ? sql`(select count(*)::int from (${pendingDecisions(sql,cut)}) pending)` : sql`null`} as "pendingDecisionsCount",
+      b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
       t.phase_b2_status as "phaseB2Status",case when ${open} then (select count(*)::int from
         rpe_v5.rpe_pending_external_request where world_id=${w} and branch_id=${b} and status='pending') end as "pendingExternalRequests"
       from rpe_v5.rpe_branch b left join lateral (select phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
-        where world_id=${w} and branch_id=${b} and turn_seq<=b.head_seq order by turn_seq desc limit 1) t on true
+        where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
       where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
+    });
   }
 
   const facet = defineFacet(service => {
