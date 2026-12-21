@@ -264,6 +264,38 @@ EOF
     const lean = { name: pkg.name, version: process.env.RPE_SEMVER, private: true, license: "SEE LICENSE IN LICENSE", type: pkg.type, engines: pkg.engines, bin: pkg.bin };
     await Bun.write(out + "/package.json", JSON.stringify(lean, null, 2) + "\n");
   ' "$V" "$tree"
+  if [ -n "${RPE_UPDATE_PUBLIC_KEY:-}" ]; then
+    [ -r "$RPE_UPDATE_PUBLIC_KEY" ] || die "RPE_UPDATE_PUBLIC_KEY is not readable ($RPE_UPDATE_PUBLIC_KEY)"
+    cp "$RPE_UPDATE_PUBLIC_KEY" "$tree/dist/update-public.pem"
+  fi
+  if [ -n "${RPE_UPDATE_SIGNING_KEY:-}" ]; then
+    [ -r "$RPE_UPDATE_SIGNING_KEY" ] || die "RPE_UPDATE_SIGNING_KEY is not readable ($RPE_UPDATE_SIGNING_KEY)"
+    RPE_VERSION="$version" RPE_CHANNEL="$type" RPE_INSTALL_CHANNEL="$channel" RPE_RELEASE_SEQ="${RPE_RELEASE_SEQ:-}" "$BUN" -e '
+      import { createHash, createPrivateKey, sign } from "node:crypto";
+      import { stat } from "node:fs/promises";
+      import { join } from "node:path";
+      const [treeDir, keyPath] = process.argv.slice(2);
+      const version = process.env.RPE_VERSION!;
+      const channel = process.env.RPE_CHANNEL!;
+      const installBranch = process.env.RPE_INSTALL_CHANNEL!;
+      const rawBase = "https://raw.githubusercontent.com/TheLiquorPriest/LumiRPEngine/" + installBranch + "/";
+      const files: { path: string; size: number; sha256: string; url: string }[] = [];
+      for await (const rel of new Bun.Glob("**/*").scan({ cwd: treeDir, dot: false, onlyFiles: true })) {
+        if (rel === "manifest.json" || rel.endsWith(".DS_Store")) continue;
+        const full = join(treeDir, rel);
+        const info = await stat(full);
+        const sha = createHash("sha256");
+        for await (const chunk of Bun.file(full).stream()) sha.update(chunk);
+        files.push({ path: rel, size: info.size, sha256: sha.digest("hex"), url: rawBase + rel });
+      }
+      files.sort((a, b) => (a.path < b.path ? -1 : 1));
+      const seqNum = Number(process.env.RPE_RELEASE_SEQ || Math.floor(Date.now() / 1000));
+      const payload = JSON.stringify({ channel, version, schemaVersion: 51, releaseSeq: seqNum, files });
+      const key = createPrivateKey(await Bun.file(keyPath).text());
+      const signature = sign(null, Buffer.from(payload), key).toString("base64");
+      await Bun.write(join(treeDir, "manifest.json"), JSON.stringify({ payload, signature }, null, 2) + "\n");
+    ' "$tree" "$RPE_UPDATE_SIGNING_KEY"
+  fi
   nofinder "$tree"
   local files; files="$(find "$tree" -type f ! -name .DS_Store | wc -l | tr -d ' ')"
   say "built $version ($type) from $id: $files files, the build checked twice"

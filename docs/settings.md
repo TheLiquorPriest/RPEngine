@@ -71,6 +71,7 @@ Use `GET /api/v1/settings/registry` to find a setting. Read specific keys with `
 | Composer snippets | `ui.composerSnippets` | `[]` | List of objects with `id` (Text), `label` (Text), `text` (Text) |
 | Display transforms | `ui.presentationRules` | `{"parchment":true,"redactions":true}` | Object with `parchment` (Boolean), `redactions` (Boolean) |
 | Dialogue color strength | `ui.reading.dialogueIntensity` | `1` | Number from 0 to 1 inclusive |
+| Display Styles | `ui.reading.displayStyles` | `true` | Boolean |
 | Reading font | `ui.reading.font` | `"editorial"` | `editorial`, `serif`, `ui`, `dyslexia` |
 | Text size | `ui.reading.fontSize` | `16` | Number > 0 (px) |
 | Dialogue ink | `ui.reading.ink` | `"subtle"` | `off`, `subtle`, `vivid` |
