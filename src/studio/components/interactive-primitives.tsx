@@ -3,6 +3,8 @@
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Action, Args, FormArgs, Field, NodeOf, ViewNode } from "../../blueprints/viewspec";
+import { PermissionRequired, readPage } from "./reads";
+import { words } from "../workshop/http";
 import { isPlainViewText } from "../../blueprints/viewspec";
 
 export interface Receipt {
@@ -10,25 +12,36 @@ export interface Receipt {
   undoLabel?: string;
   undo: () => Promise<void>;
 }
-type PickerRow={entityId:string;displayName:string;kind:string;subtitle?:string};
+export type PickerRow={entityId:string;displayName:string;kind:string;subtitle?:string;portraitThumbSha256?:string};
 type PickerField=Extract<Field,{kind:"entity_query"}>;
-type PickerPage={items:PickerRow[];nextCursor?:string|null};
+export type PickerPage={items:PickerRow[];nextCursor?:string|null;asOfStateSeq?:number};
 export interface ViewHost<Values extends FormArgs=Args> {
   asOfStateSeq?:number;
-  pickEntities?(field:PickerField,q:string,cursor:string|undefined,signal:AbortSignal):Promise<PickerPage>;
+  worldId?:string;
+  branchId?:string;
+  realityId?:string;
+  veil?:"down"|"open";
+  seatId?:string;
+  get?<T>(branchPath:string,signal:AbortSignal):Promise<T>;
+  refresh?():void | Promise<void>;
+  forBlueprint?(blueprintId:string):ViewHost<Values>;
+  moveCard?(id:string,columnId:string):Promise<Receipt>;
+  retryExtension?(blueprintId:string,asOfStateSeq?:number):void | Promise<void>;
+  pickEntities?(field:PickerField,q:string,cursor:string|undefined,signal:AbortSignal,asOfStateSeq?:number):Promise<PickerPage>;
   // A shell-owned receipt survives filtering, virtualization and replaced nodes.
   showReceipt?(receipt: Receipt): void;
   preview(action: NodeOf<"VerbForm">, args: Values, signal: AbortSignal): Promise<string>;
   commit(action: Action, args: Values): Promise<Receipt>;
   openEntity(id: string): void;
   openReceipt(id: string): void;
-  page(cursor: string): void;
+  page(cursor: string,asOfStateSeq?:number): void;
   illustration(mediaId: string): ComponentChildren;
-  moveToken(id: string, parcelId: string, x: number, y: number): void;
+  moveToken(id: string, parcelId: string, x: number, y: number): void | Receipt | Promise<void | Receipt>;
 }
 export interface ViewContext {
   host: ViewHost<FormArgs>;
   readOnly?:boolean;
+  composition?:import("./workspace").Composition;
   mobile: boolean;
   desktop: boolean;
   render: (nodes: ViewNode[]) => ComponentChildren;
@@ -40,8 +53,8 @@ export function useView() {
   return context;
 }
 
-export function Dialog({ title, close, children, drawer = false, busy = false }: {
-  title: string; close(): void; children: ComponentChildren; drawer?: boolean; busy?: boolean;
+export function Dialog({ title, close, children, drawer = false, busy = false,fullscreen=false }: {
+  title: string; close(): void; children: ComponentChildren; drawer?: boolean; busy?: boolean; fullscreen?:boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -50,12 +63,23 @@ export function Dialog({ title, close, children, drawer = false, busy = false }:
     const dialog = ref.current!;
     const previous = document.activeElement;
     dialog.showModal();
+    const viewport = window.visualViewport;
+    const resize = () => {
+      if (!viewport) return;
+      dialog.style.setProperty("--panel-height", viewport.height + "px");
+      dialog.style.setProperty("--panel-inset", Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px");
+    };
+    resize();
+    viewport?.addEventListener("resize", resize);
+    viewport?.addEventListener("scroll", resize);
     return () => {
+      viewport?.removeEventListener("resize", resize);
+      viewport?.removeEventListener("scroll", resize);
       dialog.close();
       if ((previous instanceof HTMLElement || previous instanceof SVGElement) && previous.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);
-  return <dialog ref={ref} aria-labelledby={titleId} class={drawer ? "drawer" : "modal"} onCancel={e => {
+  return <dialog ref={ref} aria-labelledby={titleId} class={fullscreen ? "full-stage" : drawer ? "drawer" : "modal"} onCancel={e => {
     e.preventDefault();
     if (!busy) close();
   }}>
@@ -71,7 +95,7 @@ export function Dialog({ title, close, children, drawer = false, busy = false }:
         start.current = undefined;
       }} />}
       <h3 id={titleId}>{title}</h3>
-      <button class="ghost" disabled={busy} onClick={close} aria-label="Close" type="button">×</button>
+      <button class="ghost" disabled={busy} onClick={close} aria-label={fullscreen ? "Done" : "Close"} type="button">{fullscreen ? "Done" : "×"}</button>
     </div>
     {children}
   </dialog>;
@@ -164,76 +188,122 @@ function AmountInput({ field, value, set }: Input & { field: Extract<Field, { ki
 }
 
 async function pickerPage(host:ViewHost<FormArgs>,field:PickerField,q:string,cursor:string|undefined,signal:AbortSignal) {
-  if (host.pickEntities) return host.pickEntities(field,q,cursor,signal);
-  const scope=location.hash.match(/^#\/w\/([^/?#]+)\/b\/([^/?#]+)/);
-  if (!scope) throw new Error("Open a world to search");
+
   const params=new URLSearchParams({q,limit:"25"});
   if (cursor) params.set("cursor",cursor);
   if (field.entityKinds) params.set("kinds",field.entityKinds.join(","));
   if (field.blueprintTable) params.set("blueprintTable",field.blueprintTable);
-  if (host.asOfStateSeq!=null) params.set("asOfStateSeq",String(host.asOfStateSeq));
-  const url="/api/v1/worlds/"+scope[1]+"/branches/"+scope[2]+"/entities/picker?"+params;
-  const response=await fetch(url,{signal,credentials:"same-origin",headers:{"x-rpe-veil":"down"}});
-  if (!response.ok) throw new Error("Search unavailable");
-  const page:PickerPage=await response.json();
-  if (!Array.isArray(page.items) || page.items.some(r=>!r.displayName || !r.entityId)) throw new Error("Invalid search results");
+  const page=host.pickEntities ? await host.pickEntities(field,q,cursor,signal,host.asOfStateSeq) :
+    await readPage<PickerPage>(host,"/entities/picker",params,signal);
+  if (host.asOfStateSeq!=null && page.asOfStateSeq!=null && host.asOfStateSeq!==page.asOfStateSeq) throw Error("The scene changed.");
+  if (!Array.isArray(page.items) || page.items.some(r=>!r.displayName || !r.entityId)) throw Error("Invalid search results");
   return page;
 }
 
-export function EntityQueryPicker({field,value,set}:Input & {field:PickerField}) {
-  const {host}=useView();
-  const [query,edit]=useState(""),[trail,move]=useState<string[]>([]),[retry,reload]=useState(0);
-  const [page,show]=useState<PickerPage>(),[failed,fail]=useState(false);
+type ChoiceField=Extract<Field,{kind:"entity_query"|"entity"}>;
+export function EntityQueryPicker({field,value,set,host:provided}:Input & {field:ChoiceField;host?:ViewHost<FormArgs>}) {
+  const context=useContext(View);
+  const host=provided ?? context?.host;
+  if (!host) throw Error("Provide a world to search.");
+  const list=useId();
+  const [cursorTrail,move]=useState<string[]>([]);
+  const [query,edit]=useState(""),[retry,reload]=useState(0),[active,highlight]=useState(-1);
+  const [page,show]=useState<PickerPage>(),[failed,fail]=useState<unknown>();
   const [labels,name]=useState<Record<string,string>>({});
+  const [open,expand]=useState(()=>Array.isArray(value) ? value.length>0 : !!value);
   const selected=Array.isArray(value) ? value : typeof value==="string" ? [value] : [];
+  const multiple=field.kind==="entity_query" && field.allowMultiple;
+  const pin=useRef(host.asOfStateSeq);
+  const cursor=cursorTrail.at(-1);
+  const signature=JSON.stringify(field);
+  const focused=useRef(-1);
+  useLayoutEffect(()=>{
+    pin.current=host.asOfStateSeq;
+    move([]);show(undefined);name({});
+  },[host.asOfStateSeq,host.seatId,host.realityId,host.veil,host.worldId,host.branchId,signature]);
   useEffect(()=>{
     const controller=new AbortController(),{signal}=controller;
-    show(undefined);fail(false);
+    show(undefined);fail(undefined);focused.current=-1;highlight(-1);
+    if (!open) return;
+    if (field.kind==="entity") {
+      const matches=field.options.filter(o=>o.label.toLowerCase().includes(query.toLowerCase()) ||
+        o.id===value && !query);
+      const at=cursor ? matches.findIndex(o=>o.id===cursor)+1 : 0;
+      const items=matches.slice(at,at+25).map(o=>({entityId:o.id,displayName:o.label,kind:""}));
+      show({items,nextCursor:at+25<matches.length ? items.at(-1)?.entityId : null});
+      return;
+    }
     const timer=setTimeout(()=>{
-      void pickerPage(host,field,query.trim(),trail.at(-1),signal).then(data=>{
-        if (!signal.aborted) show(data);
-      }).catch(()=>{if (!signal.aborted) fail(true);});
+      void pickerPage({...host,asOfStateSeq:pin.current},field,query.trim(),cursor,signal).then(data=>{
+        if (signal.aborted) return;
+        pin.current??=data.asOfStateSeq;
+        const chosen=data.items.filter(row=>selected.includes(row.entityId));
+        if (chosen.length) name(current=>({...current,...Object.fromEntries(chosen.map(row=>[row.entityId,row.displayName]))}));
+        show(data);
+      },error=>{if (!signal.aborted) fail(error);});
     },180);
     return ()=>{controller.abort();clearTimeout(timer);};
-  },[host,field,query,trail,retry]);
+  },[host.asOfStateSeq,host.seatId,host.realityId,host.veil,host.worldId,host.branchId,signature,query,cursor,retry,open]);
   function toggle(id:string,label:string) {
-    const ids=selected.includes(id) ? selected.filter(s=>s!==id) : field.allowMultiple ? [...selected,id] : [id];
+    const ids=selected.includes(id) ? selected.filter(s=>s!==id) : multiple ? [...selected,id] : [id];
     name({...labels,[id]:label});
-    set(ids.length ? field.allowMultiple ? ids : ids[0] : undefined);
+    set(ids.length ? multiple ? ids : ids[0] : undefined);
+    if (!multiple && ids.length) expand(false);
   }
-  return <fieldset class="stack"><legend>{field.label}</legend>
-    <div class="row">{selected.map((id,i)=>{
-      const label=labels[id] ?? page?.items.find(r=>r.entityId===id)?.displayName ?? "Selection "+(i+1);
-      return <button type="button" onClick={()=>toggle(id,label)}>Remove {label} ×</button>;
-    })}</div>
-    <input type="search" aria-label={"Find "+field.label} placeholder={field.placeholder ?? "Search by name"}
-      value={query} onInput={e=>{edit(e.currentTarget.value);move([]);}} />
-    {failed ? <div role="alert">Search couldn’t load. <button type="button" onClick={()=>reload(retry+1)}>Retry</button></div>
-      : !page ? <p role="status">Searching…</p> : !page.items.length ? <p>No matches. Try another name.</p> :
-        page.items.map(row=><button type="button" key={row.entityId} aria-pressed={selected.includes(row.entityId)}
-          onClick={()=>toggle(row.entityId,row.displayName)}>{row.displayName} · {row.kind}
-          {row.subtitle && <small> — {row.subtitle}</small>}</button>)}
-    <div class="row">{trail.length>0 && <button type="button" onClick={()=>move(trail.slice(0,-1))}>Previous</button>}
-      {page?.nextCursor && <button type="button" onClick={()=>move([...trail,page.nextCursor!])}>Next</button>}</div>
+  const rows=page?.items ?? [];
+  return <fieldset class="stack entity-picker"><legend>{field.label}</legend>
+    {!!selected.length && <div class="row">{selected.map((id,i)=>{
+      const label=labels[id] ?? rows.find(r=>r.entityId===id)?.displayName ??
+        (field.kind==="entity" ? field.options.find(o=>o.id===id)?.label : undefined) ?? "Selection "+(i+1);
+      return <button type="button" onClick={()=>{toggle(id,label);expand(true);}}>Remove {words(label,"selection")} ×</button>;
+    })}</div>}
+    <input type="search" list={undefined} role="combobox" aria-label={"Find "+field.label} aria-expanded={open} aria-controls={list}
+      aria-autocomplete="list" aria-activedescendant={open && rows[active] ? list+"-"+active : undefined}
+      placeholder={field.kind==="entity_query" && field.placeholder || "Search by name"} value={query}
+      onInput={e=>{edit(e.currentTarget.value);move([]);expand(true);}} onFocus={()=>expand(true)} onClick={()=>expand(true)}
+      onKeyDown={e=>{
+        if (e.key==="Escape" && open) {e.preventDefault();e.stopPropagation();expand(false);}
+        if (e.key==="Enter") {
+          e.preventDefault();
+          const row=rows[focused.current];
+          if (row && open) toggle(row.entityId,row.displayName);
+          else expand(true);
+        }
+        if (!["ArrowDown","ArrowUp"].includes(e.key)) return;
+        e.preventDefault(); expand(true);
+        if (!rows.length) return;
+        const next=focused.current<0 ? (e.key==="ArrowDown" ? 0 : rows.length-1) :
+          (focused.current+(e.key==="ArrowDown" ? 1 : -1)+rows.length)%rows.length;
+        focused.current=next;highlight(next);
+        document.getElementById(list+"-"+next)?.scrollIntoView({block:"nearest"});
+      }}/>
+    {open && <>
+      {failed ? <div role="alert">{failed instanceof PermissionRequired ? "Sign in to search." : "Search couldn’t load."}
+        <button type="button" onClick={()=>reload(retry+1)}>Retry</button></div> :
+        <small role="status">{!page ? "Searching…" : !rows.length ? "No matches. Try another name." : rows.length+" results"}</small>}
+      <div role="listbox" id={list} aria-label={field.label} aria-multiselectable={!!multiple}>
+        {rows.map((row,i)=><button type="button" key={row.entityId} id={list+"-"+i} role="option"
+          aria-selected={selected.includes(row.entityId)} tabIndex={-1} data-active={active===i}
+          onClick={()=>toggle(row.entityId,row.displayName)}>
+          {row.portraitThumbSha256 && <span class="thumb">{host.illustration(row.portraitThumbSha256)}</span>}
+          <span>{words(row.displayName,"Unnamed")} {row.kind && "· "+words(row.kind,"Record")}
+            {row.subtitle && <small>{words(row.subtitle,"")}</small>}</span>
+        </button>)}
+      </div>
+      <div class="row">{cursor && <button type="button" onClick={()=>move(cursorTrail.slice(0,-1))}>Previous</button>}
+        {page?.nextCursor && <button type="button" onClick={()=>move([...cursorTrail,page.nextCursor!])}>Next</button>}</div>
+    </>}
   </fieldset>;
 }
 
 function InputField({ field, value, set }: Input) {
-  const [query, setQuery] = useState("");
   switch (field.kind) {
+    case "entity":
     case "entity_query": return <EntityQueryPicker field={field} value={value} set={set} />;
     case "amount": return <AmountInput field={field} value={value} set={set} />;
     case "enum": return <fieldset><legend>{field.label}</legend><div class="row">
       {field.options.map(choice => <button type="button" aria-pressed={choice === value} onClick={() => set(choice)}>{choice}</button>)}
     </div></fieldset>;
-    case "entity": return <fieldset><legend>{field.label}</legend>
-      <input type="search" aria-label={`Find ${field.label}`} placeholder="Search by name" value={query} onInput={e => setQuery(e.currentTarget.value)} />
-      <select aria-label={field.label} value={String(value ?? "")} required={field.required} onChange={e => set(e.currentTarget.value || undefined)}>
-        <option value="">Choose…</option>
-        {field.options.filter(o => o.id === value || o.label.toLowerCase().includes(query.toLowerCase()))
-          .map(o => <option value={o.id}>{o.label}</option>)}
-      </select>
-    </fieldset>;
     case "toggle": return <button type="button" role="switch" aria-checked={!!value} onClick={() => set(!value)}>
       {field.label} · {value ? "On" : "Off"}
     </button>;
@@ -248,7 +318,11 @@ function InputField({ field, value, set }: Input) {
       return <label>{field.label} {field.slider ? <><output>{String(value ?? "")}</output><input type="range" {...props} /></> :
         <input type="number" required={field.required} {...props} />}</label>;
     }
-    case "text": return <label>{field.label}<input value={String(value ?? "")} required={field.required} onInput={e => set(e.currentTarget.value)} /></label>;
+    case "text": {
+      if (/(?:^id$|I(?:d|D)s?$|_ids?$|uuid$|UUID$)/.test(field.key) || /\b(?:UUIDs?|(?:entity|record|actor|character) IDs?)\b/i.test(field.label))
+        return <EntityQueryPicker field={{...field,kind:"entity_query",allowMultiple:/Ids$|_ids$/.test(field.key)}} value={value} set={set}/>;
+      return <label>{field.label}<input value={String(value ?? "")} required={field.required} onInput={e => set(e.currentTarget.value)} /></label>;
+    }
   }
 }
 
@@ -267,7 +341,7 @@ function ready(fields: Field[], args: FormArgs) {
       case "entity_query": return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v==="string" && !!v;
       case "entity": return f.options.some(o => o.id === v);
       case "toggle": return typeof v === "boolean";
-      case "text": return typeof v === "string" && (!f.required || !!v.trim());
+      case "text": return Array.isArray(v) ? !!v.length && /Ids$|_ids$/.test(f.key) : typeof v === "string" && (!f.required || !!v.trim());
     }
   });
 }
@@ -357,7 +431,7 @@ export function ComparisonSplit({ node }: { node: NodeOf<"ComparisonSplit"> }) {
 
 const wallTime = new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", year: "numeric", hour: "numeric", minute: "2-digit" });
 export function TimelineList({ node }: { node: NodeOf<"TimelineList"> }) {
-  const { render, host } = useView();
+  const { render, host,composition } = useView();
   const [filter, setFilter] = useState("");
   const {pagination}=node;
   const items = node.items.filter(i => !filter || i.badges?.some(b => b.label === filter));
@@ -371,9 +445,9 @@ export function TimelineList({ node }: { node: NodeOf<"TimelineList"> }) {
       {i.sourceReceiptRef && <button class="ghost" onClick={() => host.openReceipt(i.sourceReceiptRef!)}>View receipt ↗</button>}
     </li>)}</ol> : render([node.emptyNotice])}
     {pagination && <nav class="row" aria-label="Timeline pages">
-      {pagination.previous && <button onClick={()=>host.page(pagination.previous!)}>Previous</button>}
+      {composition?.previous ? <button onClick={composition.previous}>Previous</button> : pagination.previous && <button onClick={()=>host.page(pagination.previous!,host.asOfStateSeq)}>Previous</button>}
       <span>{pagination.total ?? node.items.length} entries</span>
-      {pagination.next && <button onClick={()=>host.page(pagination.next!)}>Next</button>}
+      {pagination.next && <button onClick={()=>host.page(pagination.next!,host.asOfStateSeq)}>Next</button>}
     </nav>}
   </section>;
 }

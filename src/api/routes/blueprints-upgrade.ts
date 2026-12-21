@@ -1,15 +1,22 @@
 // API §§2, 7, 11.10. Keep authorization at the edge and all writes on the owning operation's plane.
 import { lstat, opendir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { arr, bool, compile, int, map, num, obj, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { blueprintGranularitySchema,ruleBindingPolicySchema } from "../../kernel/types";
 import { readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../kernel";
 import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MANIFESTS,
   blueprintLabel as human, blueprintValue as display, BlueprintAudienceSchema, BlueprintBundleSchema, BlueprintEventSchema, ViewSpecDocumentSchema,
-  VIEW_SPEC_HOST_SLOTS, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
-  mountBlueprintOp, mountFirstPartyOp, configureBlueprintOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
+  VIEW_SPEC_HOST_SLOTS, VIEW_SPEC_V2_HOST_SLOTS, hydrateViewSpecV2, readOnlyView, pinnedScope, configureBlueprint,
+  type ViewerMembrane, type ViewSpecV2HostSlot, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
+  mountBlueprintOp, mountFirstPartyOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
   type BlueprintConfig, type HostSlot } from "../../blueprints";
+import { blueprintRows } from "../../kernel/cow/projections";
+import type { Cut } from "../../kernel/cow/read";
+import { scope } from "../server/template";
+import { advance, lineage, requireOwner } from "../../wiki/search/scope";
+import { revisions, writeArticle, type Article } from "../../wiki/compiler/articles";
+import { collectionView } from "../../wiki/modules";
 import { branch, denied, empty, head, id, invalid, label, missing, page, ref, revision, route, slice, world,
   type Context, type Route, conflict, ApiFault } from "../server/wire";
 import { architectProposal, fieldRows, invoke, changes, pov } from "../server/blueprint";
@@ -21,11 +28,11 @@ async function request(c:Context,q:{expectedHeadSeq?:number;realityId?:string}) 
   if (q.expectedHeadSeq!=null && h.n!==q.expectedHeadSeq) conflict();
   return {...ref(c),connectionUrl:c.connectionUrl,realityId:h.r,expectedHeadSeq:h.n,actorSeat:c.viewer.seatId ?? "owner"};
 }
-function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes) {
+function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes,favoritePinned=false) {
   const pausedHooks=m?.pausedHooks ?? [],pausedVerbs=m?.pausedVerbs ?? [];
   const approvalPolicy=Object.fromEntries(b.verbs.map(v=>[v.name,m?.verbApprovalPolicies[v.name] ?? v.approvalPolicy]));
   return {blueprintId:b.id,semver:b.semver,title:b.title,summary:b.description,description:b.description,
-    source:JSON.stringify(b),mounted:!!m?.bundle,enabled:m?.enabled ?? false,
+    favoritePinned,dependencies:b.dependencies,extendsWorkspace:b.extendsWorkspace,source:JSON.stringify(b),mounted:!!m?.bundle,enabled:m?.enabled ?? false,
     granularity:m?.granularity ?? b.defaultGranularity,ruleBindingPolicy:m?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
     approvalPolicy,verbApprovalPolicies:approvalPolicy,pausedHooks,pausedVerbs,hookHealth:pausedHooks.length ? "paused" : "healthy",
     clauses:b.verbs.map(v=>v.description),viewSpecs:[...new Set(b.viewSpecs.map(p=>p.hostSlot))].map(hostSlot=>({
@@ -36,7 +43,7 @@ function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes) {
     bestiary:archetypes.map(a=>({title:a.label,summary:human(a.entityKind),archetypeId:a.archetypeId,
       traits:Object.entries(a.defaultComponents).map(([key,value])=>({label:human(key),value:display(value)}))}))};
 }
-const config=obj({...revision,granularity:opt(blueprintGranularitySchema),ruleBindingPolicy:opt(ruleBindingPolicySchema),
+const config=obj({...revision,favoritePinned:opt(bool()),granularity:opt(blueprintGranularitySchema),ruleBindingPolicy:opt(ruleBindingPolicySchema),
   approvalPolicy:opt(map(approvalPolicySchema)),verbApprovalPolicies:opt(map(approvalPolicySchema)),
   bundle:opt(BlueprintBundleSchema),enabled:opt(bool()),pausedHooks:opt(arr(id)),pausedVerbs:opt(arr(id)),
   hook:opt(obj({hookOrVerb:id,paused:bool()}))});
@@ -45,10 +52,15 @@ const forgeFields={...revision,branchId:opt(id),bundle:opt(BlueprintBundleSchema
   blueprintId:opt(id),semver:opt(label),source:opt(str()),description:opt(str()),viewSpecs:opt(arr(ViewSpecDocumentSchema))};
 const evolution=obj({...forgeFields,oldVersion:opt(label),entityOverrides:opt(map(map(unknown()))),
   overrides:opt(arr(obj({entityId:id,field:id,value:unknown()})))});
-const sandbox=obj({...forgeFields,entityIds:opt(arr(id)),clockAdvanceMs:opt(num({minimum:0})),
+const sandboxFields={...forgeFields,entityIds:opt(arr(id)),clockAdvanceMs:opt(num({minimum:0})),
   invocations:opt(arr(obj({tick:int({minimum:1}),verb:id,args:map(unknown())}))),
   ticks:union([int({minimum:1,maximum:200}),arr(obj({clockAdvanceMs:opt(num({minimum:0})),events:opt(arr(BlueprintEventSchema)),
-    verbs:opt(arr(obj({blueprintId:id,verb:id,args:unknown(),audience:BlueprintAudienceSchema,entityIds:opt(arr(id))})))}),{minItems:1,maxItems:200})])});
+    verbs:opt(arr(obj({blueprintId:id,verb:id,args:unknown(),audience:BlueprintAudienceSchema,entityIds:opt(arr(id))})))}),{minItems:1,maxItems:200})])};
+const sandbox=obj(sandboxFields);
+const preview=obj({...sandboxFields,ticks:opt(sandboxFields.ticks),previewPosture:oneOf(["player","showrunner","workshop"]),
+  verb:opt(id),args:opt(map(unknown()))});
+const triage=obj({worldId:id,branchId:id,expectedHeadSeq:revision.expectedHeadSeq,
+  assignments:arr(obj({collectionId:label,epistemicTier:oneOf(["objective_truth","meta_secret","shared_belief"])}),{minItems:1})});
 const valid=compile(BlueprintBundleSchema);
 function unpack(q:Static<typeof evolution>,bpId?:string) {
   const d=q.draft ?? q;
@@ -124,6 +136,271 @@ async function attachedBooks(c:Context) {
   return books;
 }
 
+
+// UX §6.6. Favorites are branch display preferences, independent of rule source,
+// archived turns and amendments. Read them alongside the projected panel names.
+const favoriteKey = (bp:string) => "ui.worldSystems.favorite."+bp;
+async function favorites(c:Context,ids:string[]) {
+  const rows=await c.sql`select key from rpe_v5.rpe_system_setting
+    where scope='branch' and world_id=${c.w} and branch_id=${c.b}
+      and key=any(${ids.map(favoriteKey)}::text[]) and value='true'::jsonb limit ${ids.length}`;
+  return new Set(rows.map(row=>String(row.key)));
+}
+const restricted=(c:Context)=>c.viewer.principalKind!=="owner" || c.viewer.veilPolicy!=="open" || !!c.viewer.seatId;
+function membrane(c:Context,entityId?:string):ViewerMembrane {
+  return restricted(c) ? {veilState:"down",audiences:["pov_actor"],povEntityId:entityId,visibleEntityIds:entityId ? [entityId] : []}
+    : {veilState:"open",audiences:["pov_actor","gm_steward","author_horizon","workshop_architect"],povEntityId:entityId};
+}
+type Summary={blueprintId:string;specId:string;title:string;slot:ViewSpecV2HostSlot;
+  archetype?:string;favoritePinned:boolean;extension:boolean;named:boolean;target?:string;
+  readOnlyMode?:"strip_with_fallback"|"omit_panel";readOnlyCopy?:string};
+async function panels(c:Context,cut:Cut,specId?:string,blueprintId?:string) {
+  const {sql}=c;
+  const audience=membrane(c).audiences;
+  // Never transfer guest code, full bundles or panel bodies for rail discovery.
+  return sql<Summary[]>`with mounts as materialized (
+    select blueprint_id, p."viewSpecs" specs,p."extendsWorkspace" ext
+    from (${blueprintRows(sql,cut,"mount",{blueprintId})}) m
+    cross join lateral jsonb_to_record(m.bundle_jsonb) p("viewSpecs" jsonb,"extendsWorkspace" jsonb)
+    where enabled and granularity<>'off' and bundle_jsonb is not null
+  ) select m.blueprint_id as "blueprintId",v->>'specId' as "specId",v->>'hostSlot' as slot,
+    v->>'title' as title,v#>>'{workspace,archetype}' as archetype,v ? 'queries' as named,
+    m.ext->>'target' as target,coalesce(s.value='true'::jsonb,false) as "favoritePinned",
+    ${specId ? sql`v->>'readOnlyMode' as "readOnlyMode",v->>'readOnlyCopy' as "readOnlyCopy",` : sql``}
+    (m.ext is not null and (not starts_with(m.ext->>'target','kernel:') or exists (
+      select from jsonb_array_elements(coalesce(m.ext->'subTabs','[]') || coalesce(m.ext->'detailSections','[]')) t
+      where t->>'specId'=v->>'specId'))) as extension
+    from mounts m cross join lateral jsonb_array_elements(m.specs) with ordinality a(v,i)
+    left join rpe_v5.rpe_system_setting s on s.scope='branch' and s.world_id=${c.w} and s.branch_id=${c.b}
+      and s.key=${favoriteKey("")}||m.blueprint_id
+    where v->'audiences' ?| ${[...audience]}::text[]
+      ${restricted(c) ? sql`and v->>'hostSlot'<>'gm.desk.panel'` : sql``}
+      ${specId ? sql`and v->>'specId'=${specId}` : sql``}
+    order by "favoritePinned" desc,m.blueprint_id,i limit ${specId ? 2 : 201}`;
+}
+
+async function manifest(c:Context,q:Static<typeof manifestAsk>) {
+  const {cut}=await head(c,q);
+  const rows=await panels(c,cut);
+  const slot="world.systems.workspace";
+  type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"> &
+    {specIds?:string[];extensions?:string[]};
+  const rail=new Map<string,Rail>();
+  const hostSlotSpecs:Record<string,{specId:string;blueprintId?:string}[]>=
+    Object.fromEntries(VIEW_SPEC_V2_HOST_SLOTS.map(key=>[key,[]]));
+  if (rows.length>200) invalid("Choose fewer active panels.");
+  const seen=new Set<string>(),duplicate=new Set<string>();
+  const contributors=new Map<string,Set<string>>();
+  for (const r of rows) {
+    if (seen.has(r.specId)) duplicate.add(r.specId);
+    seen.add(r.specId);
+    if (r.target && r.extension && r.slot===slot) {
+      const id=r.target.split(":")[0];
+      if (!contributors.has(id)) contributors.set(id,new Set());
+      contributors.get(id)!.add(r.blueprintId);
+    }
+  }
+  // The SDK bounds active panels. More verbose workshop titles can still
+  // outgrow the rail packet. Continue by stable panel key at the same cut.
+  const key=(r:Summary)=>JSON.stringify([r.blueprintId,r.specId]);
+  const start=q.cursor ? rows.findIndex(r=>key(r)===q.cursor)+1 : 0;
+  if (q.cursor && !start) invalid("Refresh the list of views.");
+  const clocks={asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId};
+  const result=(nextCursor?:string)=>({...clocks,worldSystemsRail:[...rail.values()],hostSlotSpecs,nextCursor});
+  const bytes=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
+  let used=bytes(result())+24;
+  for (let i=start;i<rows.length;i++) {
+    const {slot:keyName,blueprintId,specId,title,archetype,favoritePinned,extension}=rows[i];
+    if (keyName===slot && extension) continue;
+    const summary={specId,...(duplicate.has(specId) && {blueprintId})};
+    const old=rail.get(blueprintId),guests=contributors.get(blueprintId);
+    const item=keyName!==slot ? undefined : old ?
+      {...old,specIds:[...old.specIds ?? [old.specId],specId]} :
+      {blueprintId,specId,title,archetype,favoritePinned,...(guests && {extensions:[...guests]})};
+    const size=bytes(summary)+1+(item ? bytes(item)-(old ? bytes(old) : 0)+1 : 0);
+    if (used+size+bytes(key(rows[i]))>=3072) {
+      if (i===start) invalid("Shorten this view’s title in Blueprint Forge.");
+      return result(key(rows[i-1]));
+    }
+    if (item) rail.set(blueprintId,item);
+    hostSlotSpecs[keyName].push(summary);
+    used+=size;
+  }
+  return result();
+}
+const manifestAsk=obj({cursor:page.cursor,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,realityId:page.realityId});
+const filterSchema=map(union([str(),num(),arr(str(),{maxItems:50})]));
+const validFilters=compile(filterSchema);
+const viewAsk=obj({...page,cursor:opt(str({maxLength:8192})),entityId:opt(id),blueprintId:opt(id),selectedId:opt(label),
+  q:opt(str({maxLength:512})),filters:opt(union([str({maxLength:8192}),filterSchema])),
+  readOnlyCompanion:opt(union([bool(),oneOf(["true","false"]) ]))});
+async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
+  if ((q.limit ?? 50)>50) invalid("Choose up to fifty records.");
+  let filters=q.filters;
+  if (typeof filters==="string") {
+    try {
+      const value:unknown=JSON.parse(filters);
+      if (!validFilters.check(value)) invalid();
+      filters=value;
+    } catch { invalid("Check the column filters."); }
+  }
+  let pinned;
+  try { pinned=pinnedScope({...ref(c),...q}); } catch { invalid("Check the page reference."); }
+  const {cut}=await head(c,pinned);
+  const [match,other]=await panels(c,cut,specId,q.blueprintId);
+  if (!match) missing();
+  if (other) invalid("Select the Blueprint for this view.");
+  const actor=await pov(c,cut);
+  if (restricted(c) && (!actor || q.entityId && q.entityId!==actor)) denied();
+  const readOnlyCompanion=q.readOnlyCompanion===true || q.readOnlyCompanion==="true";
+  const target=q.entityId ?? actor;
+  const base={...ref(c),blueprintId:match.blueprintId,hostSlot:match.slot,asOfStateSeq:cut.seq,
+    realityId:cut.realityId,viewerMembrane:membrane(c,target),readOnlyCompanion};
+  const omitted={spec:null,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,omitted:true};
+  if (readOnlyCompanion && match.readOnlyMode==="omit_panel") return omitted;
+  if (!match.named) {
+    const bound=await bindHostSlotViewSpecs(c.sql,{...base,entityId:target});
+    const panel=bound.find(p=>p.specId===specId) ?? missing();
+    const spec={specId,title:panel.title,hostSlot:match.slot,nodes:panel.nodes,
+      ...(match.readOnlyMode && {readOnlyMode:match.readOnlyMode}),...(match.readOnlyCopy && {readOnlyCopy:match.readOnlyCopy})};
+    const projected=readOnlyCompanion ? readOnlyView(spec) : spec;
+    if (!projected) return omitted;
+    return {spec:projected,blueprintId:match.blueprintId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,
+      realityId:cut.realityId,items:[{...panel,nodes:projected.nodes}],nextCursor:null};
+  }
+  try {
+    const result=await hydrateViewSpecV2(c.sql,{...base,specId,cursor:q.cursor,limit:q.limit,q:q.q,filters,
+      selectedId:q.selectedId ?? (match.slot==="world.systems.workspace" ? undefined : target)});
+    if (!result) return omitted;
+    return {...result,blueprintId:match.blueprintId,asOfTurnSeq:cut.asOfTurnSeq};
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError)
+      invalid("Check the selected view, filters and page.");
+    throw error;
+  }
+}
+
+
+async function trial(c:Context,q:Static<typeof preview>|Static<typeof sandbox>) {
+  const blueprintId=c.params.bpId,ask=await request(c,q);
+  const previewPosture="previewPosture" in q ? q.previewPosture : undefined;
+  const bundle=q.bundle || q.draft || q.source ? unpack(q,blueprintId) : undefined;
+  const [mount]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:ask.expectedHeadSeq});
+  const b=bundle ?? mount?.bundle ?? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing();
+  const count=q.ticks ?? 1;
+  const invocations="verb" in q && q.verb ? [{verb:q.verb,args:q.args ?? {},tick:1}] : q.invocations;
+  if ("args" in q && q.args && !q.verb || "verb" in q && q.verb && q.invocations ||
+    invocations && (typeof count!=="number" || invocations.some(v=>v.tick>count))) invalid();
+  const ticks=typeof count==="number" ? Array.from({length:count},(_,i)=>({
+    clockAdvanceMs:q.clockAdvanceMs,verbs:invocations?.filter(v=>v.tick===i+1).map(({verb,args})=>({
+      verb,args,blueprintId,audience:b.verbs.find(v=>v.name===verb)?.audience ?? invalid(),
+    })),
+  })) : count;
+  let entityIds=q.entityIds;
+  if (previewPosture) {
+    const player=previewPosture==="player";
+    const actor=player ? await pov(c,(await head(c,{asOfStateSeq:ask.expectedHeadSeq})).cut) : undefined;
+    if (player) {
+      if (!actor) invalid("Choose a character before previewing as a player.");
+      ask.actorSeat=actor;
+      if (entityIds?.some(id=>id!==actor)) denied();
+      entityIds=[actor];
+    }
+    for (const tick of ticks) {
+      if (player && "events" in tick && tick.events?.length) denied();
+      for (const v of tick.verbs ?? []) {
+        const rule=b.verbs.find(rule=>rule.name===v.verb);
+        if (v.blueprintId!==blueprintId || !rule || v.audience!==rule.audience) invalid();
+        if (player && (v.audience!=="pov_actor" || "entityIds" in v && v.entityIds?.some(id=>id!==actor)) ||
+          previewPosture==="showrunner" && v.audience==="workshop_architect") denied();
+        if (player && v.args && typeof v.args==="object") {
+          for (const key of ["entityId","actorId"]) if (Object.hasOwn(rule.inputSchema.properties ?? {},key)) {
+            const args=v.args as Record<string,unknown>;
+            if (args[key]!=null && args[key]!==actor) denied();
+            args[key]=actor;
+          }
+        }
+      }
+    }
+  }
+  const result=await c.supervisor.dispatch(blueprintSandboxOp,{...ask,bundle:bundle ?? (mount?.bundle ? undefined : b),ticks,entityIds},options(c));
+  if (result.fault) throw new ApiFault("blueprint_budget_fault",result.fault.plainRemediation,{...result.fault});
+  return {...result,previewPosture,outcomes:result.ticks.flatMap((t,i)=>t.outcomes.map(o=>({tick:i+1,summary:o.wordedPreview}))),
+    beforeAfterDiff:result.ticks.flatMap(t=>t.entityDiffs.flatMap(changes))};
+}
+
+// API §11.8. One branch admission and one revision for the entire selection.
+// Let the Wiki own receipt, activation, secret twins, links and search ACLs.
+async function assignBooks(c:Context,q:Static<typeof triage>) {
+  const tiers=new Map(q.assignments.map(a=>[a.collectionId,a.epistemicTier]));
+  if (tiers.size!==q.assignments.length) invalid("Choose one category per book.");
+  const ids=[...tiers.keys()];
+  const h=await head(c,{}),s=scope(c,h),viewer=requireOwner(s);
+  return c.sql.begin(async tx=>{
+    const at=await advance(tx,s,{expectedHeadSeq:q.expectedHeadSeq ?? h.n,worldClockMs:h.clock});
+    const books=await tx`with ${lineage(tx,s,viewer,h.n)}
+      select collection_id from (${collectionView(tx,s)}) b where collection_id=any(${ids}::text[]) limit ${ids.length}`;
+    if (books.length!==ids.length) missing();
+    let cursor="",updatedArticles=0,canon=false;
+    for (;;) {
+      c.signal.throwIfAborted();
+      // Match collection membership after resolving the winning revision.
+      const items=await tx`with ${lineage(tx,s,viewer,h.n)}, latest as (
+        ${revisions(tx,s,tx`a.slug>${cursor} and a.slug in (select slug from rpe_v5.rpe_wiki_article
+          where world_id=${c.w} and collection_id=any(${ids}::text[]))`)})
+        select slug,doc from latest where not deleted and collection_id=any(${ids}::text[]) order by slug limit 25`;
+      for (const {slug,doc} of items) {
+        c.signal.throwIfAborted();
+        const article:Article=doc,tier=tiers.get(article.collectionId!)!;
+        cursor=slug;
+        if (article.epistemicTier===tier && !article.needsPublicReview) continue;
+        await writeArticle(tx,s,at,{...article,epistemicTier:tier,needsPublicReview:false,
+          tier3Scope:tier==="shared_belief" ? article.tier3Scope ?? {scopeKind:"everyone"} : undefined});
+        canon ||= article.layer===1;
+        updatedArticles++;
+      }
+      if (items.length<25) break;
+    }
+    if (canon && c.b===c.w+":main")
+      await tx`update rpe_v5.rpe_world set canon_rev=canon_rev+1,updated_at=${at.now} where world_id=${c.w}`;
+    return {headSeq:at.seq,updatedCollections:books.length,updatedArticles};
+  });
+}
+
+// UX §9.10. Resolve a unique destination before offering bulk changes. A
+// migration digest is evidence about the import, not verification of a backup.
+const reportAsk=obj({cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq});
+async function wayfinding(c:Context,q:Static<typeof reportAsk>) {
+  const {sql}=c;
+  const roots=await sql`select world_id,branch_id,head_seq from rpe_v5.rpe_branch
+    where disposition='live' and parent_branch_id is null limit 2`;
+  if (roots.length!==1) return {};
+  const {world_id:w,branch_id:b,head_seq:seq}=roots[0];
+  const limit=q.limit ?? 200;
+  if (q.asOfStateSeq!=null && q.asOfStateSeq!==Number(seq)) conflict();
+  const [books,[desk],[references]]=await Promise.all([
+    sql`with books as (select distinct on (collection_id) collection_id,title,deleted
+        from rpe_v5.rpe_wiki_collection where world_id=${w} and branch_id=${b} and state_seq<=${seq}
+        order by collection_id,state_seq desc),
+      entries as (select distinct on (slug) collection_id,needs_public_review,deleted
+        from rpe_v5.rpe_wiki_article where world_id=${w} and branch_id=${b} and state_seq<=${seq} order by slug,state_seq desc)
+      select collection_id as "collectionId",title from books b where not b.deleted and b.collection_id>${q.cursor ?? ""}
+        and exists(select from entries e where not e.deleted and e.needs_public_review and e.collection_id=b.collection_id)
+      order by b.collection_id limit ${limit+1}`,
+    sql`select count(*) filter(where kind='canon')::int canon,count(*) filter(where kind='retcon')::int retcons,
+        count(*) filter(where kind='player')::int "tableBoundaries",count(*) filter(where kind='record')::int "unconfirmedMentions"
+      from (select after_slice#>>'{story,kind}' kind from rpe_v5.rpe_kernel_receipt
+        where world_id=${w} and branch_id=${b} and op_kind='v4.story' and state_seq<=${seq}) d
+      having count(kind)>0`,
+    sql`select count(*) filter(where source_kind in ('preset','loom_item','lumia_item'))::int "importedReferences",
+        count(*) filter(where source_kind='legacy_regex_pcre')::int "inactiveLegacyScripts"
+      from rpe_v5.rpe_imported_reference where world_id=${w}`,
+  ]);
+  return {worldId:w,branchId:String(b).slice(String(w).length+1),headSeq:Number(seq),
+    unclassifiedBooks:books.slice(0,limit),nextCursor:books.length>limit ? books[limit-1].collectionId : null,
+    counts:{...desk,...references}};
+}
+
 function forgeRoutes(base:string):Route[] {
   const action=base+"/:bpId";
   return [
@@ -169,22 +446,8 @@ function forgeRoutes(base:string):Route[] {
         return {valid:false,compiled:false,errors:[error.message]};
       }
     },"blueprint"),
-    route("POST",action+"/sandbox-run","owner",sandbox,async(c,q)=>{
-      const blueprintId=c.params.bpId;
-      const bundle=q.bundle || q.draft || q.source ? unpack(q,blueprintId) : undefined;
-      const b=bundle ?? (await readBlueprintMounts(c.sql,{...ref(c),blueprintId}))[0]?.bundle ??
-        FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing();
-      const ticks=typeof q.ticks==="number" ? Array.from({length:q.ticks},(_,i)=>({
-        clockAdvanceMs:q.clockAdvanceMs,verbs:q.invocations?.filter(v=>v.tick===i+1).map(({verb,args})=>({
-          verb,args,blueprintId,audience:b.verbs.find(v=>v.name===verb)?.audience ?? invalid(),
-        })),
-      })) : q.ticks;
-      if (q.invocations?.some(v=>v.tick>ticks.length)) invalid();
-      const result=await c.supervisor.dispatch(blueprintSandboxOp,{...await request(c,q),bundle,ticks,entityIds:q.entityIds},options(c));
-      if (result.fault) throw new ApiFault("blueprint_budget_fault",result.fault.plainRemediation,{...result.fault});
-      return {...result,outcomes:result.ticks.flatMap((t,i)=>t.outcomes.map(o=>({tick:i+1,summary:o.wordedPreview}))),
-        beforeAfterDiff:result.ticks.flatMap(t=>t.entityDiffs.flatMap(changes))};
-    },"blueprint"),
+    route("POST",action+"/sandbox-run","owner",sandbox,(c,q)=>trial(c,q),"blueprint"),
+    route("POST",action+"/test-preview","owner",preview,(c,q)=>trial(c,q),"blueprint"),
     ...["preview","commit"].map(mode=>route("POST",action+"/evolve-"+mode,"owner",evolution,async(c,q)=>{
       const bundle=unpack(q,c.params.bpId);
       if (mode==="commit" && q.expectedHeadSeq==null) invalid();
@@ -214,9 +477,10 @@ export const blueprints:Route[]=[
     const catalog=new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b=>[b.id,b]));
     for (const m of mounted) if (m.bundle) catalog.set(m.blueprintId,m.bundle);
     const rank=(b:BlueprintBundle)=>(mounted.some(m=>m.blueprintId===b.id && m.bundle) ? "0":"1")+b.id;
+    const pinned=await favorites(c,[...catalog.keys()]);
     const cards=[...catalog.values()].filter(b=>rank(b)>(q.cursor ?? "")).sort((a,b)=>rank(a)<rank(b) ? -1 : 1).map(b=>{
       const m=mounted.find(m=>m.blueprintId===b.id);
-      return card(b,m,m?.bundle ? archetypes.filter(a=>a.blueprintId===b.id) : b.archetypes);
+      return card(b,m,m?.bundle ? archetypes.filter(a=>a.blueprintId===b.id) : b.archetypes,pinned.has(favoriteKey(b.id)));
     });
     return {...slice(cards,q.limit ?? 50,x=>(x.mounted ? "0":"1")+x.blueprintId,at,r),
       asOfStateSeq:at,asOfTurnSeq:cut.asOfTurnSeq};
@@ -224,7 +488,7 @@ export const blueprints:Route[]=[
   route("PATCH",bp+"/config","owner",config,async(c,q)=>{
     const blueprintId=c.params.bpId,ask=await request(c,q);
     const [m]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:ask.expectedHeadSeq});
-    const {bundle:install,hook,approvalPolicy,expectedHeadSeq,realityId,...fields}=q;
+    const {bundle:install,favoritePinned,hook,approvalPolicy,expectedHeadSeq,realityId,...fields}=q;
     if (install && install.id!==blueprintId) invalid();
     if (install && m?.bundle && !Bun.deepEquals(install,m.bundle)) invalid("Preview a rule amendment to change an installed rule.");
     const bundle=m?.bundle ?? install ?? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing();
@@ -241,21 +505,38 @@ export const blueprints:Route[]=[
       config[kind]=[...paused];
     }
     const input={...ask,blueprintId,config};
-    const result=m?.bundle ? await c.supervisor.dispatch(configureBlueprintOp,input,options(c))
-      : install ? await c.supervisor.dispatch(mountBlueprintOp,{...ask,bundle,config},options(c))
-      : await c.supervisor.dispatch(mountFirstPartyOp,input,options(c));
+    // Use the same branch transaction for a rule change and its rail preference.
+    // New guest source is compiled and mounted on the Blueprint worker first.
+    const mounted=m?.bundle ? undefined : install ?
+      await c.supervisor.dispatch(mountBlueprintOp,{...ask,bundle,config},options(c)) :
+      await c.supervisor.dispatch(mountFirstPartyOp,input,options(c));
+    const result=await c.sql.begin(async tx=>{
+      const changed=mounted ?? await configureBlueprint(tx,{...input,signal:c.signal});
+      if (favoritePinned!==undefined) {
+        const [same]=await tx`select 1 from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b}
+          and head_seq=${changed.headSeq} for update`;
+        if (!same) conflict();
+        await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+          values('branch',${c.w},${c.b},${favoriteKey(blueprintId)},to_jsonb(${favoritePinned}::boolean))
+          on conflict(scope,world_id,branch_id,key) do update set value=excluded.value`;
+      }
+      c.signal.throwIfAborted();
+      return changed;
+    });
     const [next]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:result.headSeq});
-    return {...card(bundle,next),...result};
-  },"main"),
-  route("GET",branch+"/viewspecs/:hostSlot","play",obj({...page,entityId:opt(id),blueprintId:opt(id)}),async(c,q)=>{
-    const slot=c.params.hostSlot as HostSlot;
-    if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) missing();
+    return {...card(bundle,next,undefined,favoritePinned ?? (await favorites(c,[blueprintId])).has(favoriteKey(blueprintId))),...result};
+  },"actor"),
+  route("GET",branch+"/viewspecs/manifest","play",manifestAsk,manifest,"main"),
+  route("GET",branch+"/viewspecs/:slotOrSpecId","play",viewAsk,async(c,q)=>{
+    const slot=c.params.slotOrSpecId as HostSlot;
+    if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) return hydrate(c,q,slot);
     const down=c.viewer.principalKind==="seat_player" || c.viewer.veilPolicy!=="open";
     if (down && (!c.viewer.seatId || slot==="gm.desk.panel" || q.entityId && q.entityId!==c.viewer.seatId)) denied();
     const {cut}=await head(c,q);
     const discover=!down && (slot==="world.atlas.lens" || slot==="gm.desk.panel");
     const entityId=q.entityId ?? (discover ? undefined : await pov(c,cut));
     const views=await bindHostSlotViewSpecs(c.sql,{...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,
+      readOnlyCompanion:q.readOnlyCompanion===true || q.readOnlyCompanion==="true",
       asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane:{veilState:down ? "down" : "open",povEntityId:entityId,
         audiences:down ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon","workshop_architect"],
         visibleEntityIds:down && entityId ? [entityId] : undefined}});
@@ -266,12 +547,16 @@ export const blueprints:Route[]=[
     return {...slice(cards.slice(offset),q.limit ?? 50,key,cut.seq,cut.realityId),
       asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq};
   }),
-  route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),dryRun:opt(bool()),
-    audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id)}),async(c,q)=>
-    invoke(c,{...q,blueprintId:c.params.bpId,verb:c.params.verb},{approved:c.viewer.principalKind==="owner" &&
-      c.viewer.veilPolicy==="open" && q.dryRun===false && q.expectedHeadSeq!=null}),"blueprint"),
+  route("POST",bp+"/verbs/:verb/invoke","play",obj({...revision,args:map(unknown()),dryRun:opt(bool()),testPreview:opt(bool()),
+    audience:opt(BlueprintAudienceSchema),approvalRequestId:opt(id)}),async(c,{testPreview,...q})=>{
+    if (testPreview!=null && q.dryRun!=null && testPreview!==q.dryRun) invalid("Choose preview or apply.");
+    const dryRun=testPreview ?? q.dryRun;
+    return invoke(c,{...q,dryRun,blueprintId:c.params.bpId,verb:c.params.verb},{approved:c.viewer.principalKind==="owner" &&
+      c.viewer.veilPolicy==="open" && dryRun===false && q.expectedHeadSeq!=null});
+  },"blueprint"),
   ...forgeRoutes(world+"/workshop/blueprints"),...forgeRoutes(branch+"/workshop/blueprints"),
-  route("GET","/upgrade/report","owner",empty,async c=>{
+  route("POST","/upgrade/triage-books","owner",triage,assignBooks,"actor"),
+  route("GET","/upgrade/report","owner",reportAsk,async(c,q)=>{
     const [report,books]=await Promise.all([c.owner!.kernel.runAsync(readMigrationReport,{connectionUrl:c.connectionUrl},options(c)),
       attachedBooks(c)]);
     const lorebooks=[...books.values()].map(({id,title})=>({id,title}));
@@ -279,7 +564,8 @@ export const blueprints:Route[]=[
     const [row]=await c.sql`select count(*)::int as pending from rpe_v5.rpe_kernel_receipt k where op_kind='v4.cast'
       and not exists (select 1 from rpe_v5.rpe_kernel_receipt d where d.world_id=k.world_id and d.branch_id=k.branch_id
       and d.op_kind='v4.crystallize' and d.target_entity_ids @> k.target_entity_ids)`;
-    return {...report,...report.summary,financialAccounts:report.summary.economyAccounts,legacyMinds:row.pending,
+    const links=await wayfinding(c,q);
+    return {...links,...report,...report.summary,financialAccounts:report.summary.economyAccounts,legacyMinds:row.pending,
       tables:report.tableDigests.map(t=>({...t,sha256:t.targetSha256,verified:t.sourceCount===t.targetCount && t.sourceSha256===t.targetSha256})),
       lorebooks};
   }),

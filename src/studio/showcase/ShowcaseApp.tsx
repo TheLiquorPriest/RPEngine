@@ -110,6 +110,33 @@ export function ShowcaseApp({ children, forgePath = "#/workshop", section = "Sho
       } };
     }
     return {
+      async pickEntities(field,q,cursor,signal) {
+        signal.throwIfAborted();
+        const rows=["pilot","keeper"].map((entityId,i)=>({entityId,displayName:details[entityId][0],kind:"person",
+          subtitle:i ? "Northlight keeper" : "Harbor pilot",portraitThumbSha256:i ? "Beacon" : "Passage"}))
+          .filter(row=>(!field.entityKinds || field.entityKinds.includes(row.kind)) &&
+            (row.displayName+" "+row.subtitle).toLowerCase().includes(q.toLowerCase()));
+        const start=cursor ? rows.findIndex(r=>r.entityId===cursor)+1 : 0;
+        const items=rows.slice(start,start+25);
+        return {items,nextCursor:start+25<rows.length ? items.at(-1)!.entityId : null};
+      },
+      async moveCard(id,columnId) {
+        let summary="";
+        const next=state.current.map(d=>({...d,nodes:d.nodes.map(n=>{
+          if (n.type!=="BoardView") return n;
+          const card=n.columns.flatMap(c=>c.cards).find(c=>c.id===id);
+          const dest=n.columns.find(c=>c.id===columnId);
+          if (!card || !dest) throw Error("Choose a destination.");
+          summary=card.title+" moved to "+dest.label+".";
+          return {...n,columns:n.columns.map(c=>{
+            const cards=c.cards.filter(v=>v.id!==id);
+            if (c===dest) cards.push(card);
+            return {...c,cards,count:cards.length};
+          })};
+        })}));
+        if (!summary) throw Error("Missing card.");
+        return save(next,summary);
+      },
       async preview(action, args, signal) {
         signal.throwIfAborted();
         return planChange(state.current, action, args).summary;
@@ -130,7 +157,7 @@ export function ShowcaseApp({ children, forgePath = "#/workshop", section = "Sho
               { ...t, parcelId, x, y, anchorZone: n.parcels.find(p => p.id === parcelId)!.anchorZone }),
           }),
         });
-        show(save(next, "Moved one crew member on the floor plan."));
+        return save(next, "Moved one crew member on the floor plan.");
       },
     };
   }, []);
@@ -179,7 +206,7 @@ export function ShowcaseApp({ children, forgePath = "#/workshop", section = "Sho
     {children ?? <main class="wrap">
       <nav class="filters" aria-label="Filter the showcase">
         {filters.map(id => <button aria-pressed={slot === id} onClick={() => change({ slot: id })}>
-          {id ? slots[id][0] : "All 17 Primitives"}
+          {id ? slots[id][0] : "All views"}
         </button>)}
       </nav>
       {(!slot || slot === "play.pov.folio") && <section class="scene">

@@ -65,6 +65,7 @@ export function spindleClient(ctx: SpindleContext) {
   }
   return {
     read: (pairing?: Pairing) => send<Snapshot>(pairing ? "pair" : "read", { pairing }),
+    castPage: (cursor:string,turn:number)=>send<NonNullable<Snapshot["cast"]>>("cast",{cursor,turn}),
     update: () => send<string>("update"),
     ask: (question: string, turn: number, link: string) => send<Answer>("ask", { question, turn, link }),
     toggle: (open: boolean) => send<void>(open ? "close" : "open"),
@@ -82,6 +83,7 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
   let next: ReturnType<typeof setTimeout> | undefined;
   let grace: ReturnType<typeof setTimeout> | undefined;
   let reading: Promise<void> | undefined;
+  let wakePending=false;
   const listeners = new Set<(s: FeedState) => void>();
   function publish(value: FeedState) {
     state = value;
@@ -109,6 +111,11 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
       }
     }).finally(() => {
       reading = undefined;
+      if (wakePending) {
+        wakePending=false;
+        if (state.status!=="pair" && state.status!=="skew") wake();
+        return;
+      }
       if (listeners.size && !document.hidden && state.status !== "pair")
         next = setTimeout(wake, state.status === "direct" ? 5000 : 10000);
     });
@@ -118,8 +125,13 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
     clearTimeout(next);
     clearTimeout(grace);
     if (document.hidden || !listeners.size) return;
-    if (reading) startGrace();
+    if (reading) { wakePending=true; startGrace(); }
     else void refresh();
+  }
+  function offline() {
+    if (document.hidden || state.status==="pair" || state.status==="skew") return;
+    clearTimeout(grace);
+    publish({...state,status:"offline"});
   }
   function subscribe(fn: (s: FeedState) => void) {
     listeners.add(fn);
@@ -127,6 +139,7 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
     if (listeners.size === 1) {
       document.addEventListener("visibilitychange", wake);
       window.addEventListener("online", wake);
+      window.addEventListener("offline", offline);
       window.addEventListener("pageshow", wake);
       wake();
     }
@@ -137,10 +150,12 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
       clearTimeout(grace);
       document.removeEventListener("visibilitychange", wake);
       window.removeEventListener("online", wake);
+      window.removeEventListener("offline", offline);
       window.removeEventListener("pageshow", wake);
     };
   }
   return { current: () => state, refresh, subscribe, ask: client.ask.bind(client),
+    castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable")) };
 }
 export type HudFeed = ReturnType<typeof hudFeed>;

@@ -1,7 +1,7 @@
 // UX §§1–4, 10–12 and API §12.3. A read-only folio and an explicit
 // question composer share one paired scene and one transport indicator.
 import { useRef, useState } from "preact/hooks";
-import { validateViewSpec, type MountScope } from "../../blueprints/viewspec";
+import { type MountScope } from "../../blueprints/viewspec";
 import { ViewSpecRenderer, type ViewHost } from "../components";
 import { auditHumanCopy, placeTitle, useMode } from "../tokens";
 import { type HudFeed, useFeed } from "./client";
@@ -24,49 +24,55 @@ export function settlement(snapshot?: Snapshot) {
   return first === "settled" && second === "settled" ? "Idle" : "Checking updates…";
 }
 export function StudioLink({ snapshot }: { snapshot: Snapshot }) {
-  return <a class="hud-link" href={playLink(snapshot.studioUrl, snapshot.headSeq)}
+  return <a class="hud-link" href={playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0]}
     target="_blank" rel="noopener noreferrer">Open Full Studio ↗</a>;
 }
-const scope: MountScope = { hostSlot: "play.pov.folio", audiences: ["pov_actor"] };
+const scope: MountScope = { hostSlot: "play.pov.folio", audiences: ["pov_actor"], readOnlyCompanion:true };
 
-// Leave transactional actions in Studio. Validate the original document
-// before projecting its read-only nodes, including nested cards and tables.
-function readOnly(value: unknown, key = ""): unknown {
-  if (Array.isArray(value)) return value.map(item => readOnly(item, key)).filter(item => item !== undefined);
-  if (value && typeof value === "object") {
-    if ("type" in value && (value.type === "ActionButton" || value.type === "VerbForm")) return undefined;
-    return Object.fromEntries(Object.entries(value).flatMap(([k, v]) => {
-      const item = readOnly(v, key === "cells" ? "value" : k);
-      return item === undefined ? [] : [[k, item]];
-    }));
-  }
-  return typeof value === "string" && /^(body|text|value|delta|before|after|flavorCue|note|tooltip|prose|unit|vagueText|deltaSummary|storyDate|filters)$/.test(key)
-    ? human(value, "See Studio") : value;
-}
 function Folio({ snapshot }: { snapshot: Snapshot }) {
-  const link = playLink(snapshot.studioUrl, snapshot.headSeq);
+  const link = playLink(snapshot.studioUrl, snapshot.headSeq).split("?")[0];
   function open() { window.open(link, "_blank", "noopener,noreferrer"); }
   function restricted(): never { throw Error("Open Studio to make changes."); }
   const host: ViewHost = {
-    openEntity: open, openReceipt: open, page: open, moveToken: open,
-    illustration: () => <StudioLink snapshot={snapshot} />, preview: restricted, commit: restricted,
+    asOfStateSeq:snapshot.headSeq,openEntity:open,openReceipt:open,page:open,moveToken:restricted,
+    illustration: () => <StudioLink snapshot={snapshot} />,preview:restricted,commit:restricted,
   };
-  const panels = snapshot.folio.flatMap(({ viewSpec }) => {
-    const result = validateViewSpec(viewSpec, scope);
-    if (!result.ok) return [];
-    const document = readOnly(result.value);
-    return validateViewSpec(document, scope).ok ? [document] : [];
-  });
   return <section class="stack">
-    <h2>My Folio</h2>
-    {panels.length ? panels.map((document, index) =>
-      <ViewSpecRenderer key={index} document={document} host={host} scope={scope} />) :
-      <p class="hud-hint">Your character’s cards will appear here as you play.</p>}
+    <h2>Story Folio</h2>
+    {snapshot.folio.length ? snapshot.folio.map(({viewSpec},i)=>
+      <ViewSpecRenderer key={i} document={viewSpec} host={host} scope={scope} compact />) :
+      <p class="hud-hint">{snapshot.pov===null ? "No character bound. Choose a character in Studio." :
+        "Your character’s cards will appear here as you play."}</p>}
+    <a class="hud-manage" target="_blank" rel="noopener noreferrer" href={link}>Manage in Full Studio ↗</a>
   </section>;
 }
-function Now({ snapshot }: { snapshot: Snapshot }) {
+
+function Cast({snapshot,feed}:{snapshot:Snapshot;feed:HudFeed}) {
+  const [page,setPage]=useState<Snapshot["cast"]>(),[trail,move]=useState<string[]>([]);
+  const [error,fail]=useState(false),[busy,wait]=useState(false);
+  const current=page ?? snapshot.cast;
+  const names=current?.items.map(i=>human(i.name)).filter(Boolean) ?? [];
+  async function go(next:string[]) {
+    if (!next.length) { setPage(undefined); move([]); fail(false); return; }
+    if (!feed.castPage || busy) return;
+    wait(true); fail(false);
+    try {
+      setPage(await feed.castPage(next.at(-1)!,snapshot.headSeq));
+      move(next);
+    } catch { fail(true); }
+    finally { wait(false); }
+  }
+  return <div class="row" aria-label="On stage">
+    {names.slice(0,5).map(name=><span class="hud-pill">{name}</span>)}
+    {names.length>5 && <details><summary>More people ({names.length-5})</summary>
+      <div class="row">{names.slice(5).map(name=><span class="hud-pill">{name}</span>)}</div></details>}
+    {!!trail.length && <button disabled={busy} onClick={()=>go(trail.slice(0,-1))}>Previous</button>}
+    {current?.nextCursor && feed.castPage && <button disabled={busy} onClick={()=>go([...trail,current.nextCursor!])}>Next people</button>}
+    {error && <div role="alert">Couldn’t load the cast. <button onClick={()=>feed.refresh()}>Refresh</button></div>}
+  </div>;
+}
+function Now({ snapshot,feed }: { snapshot: Snapshot;feed:HudFeed }) {
   const { now, cast, quests } = snapshot;
-  const names = cast?.items.map(i => human(i.name)).filter(Boolean) ?? [];
   const clock = new Date(now.clockEpochMs);
   const scene = heading(now.label);
   const title = placeTitle(heading(cast?.place), scene === "Main timeline" ? "" : scene)
@@ -74,14 +80,18 @@ function Now({ snapshot }: { snapshot: Snapshot }) {
   return <div class="hud-body stack">
     <section class="hud-scene stack">
       <div class="hud-line"><span class="eyebrow">Current scene</span>
-        <time title="Story time">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}</time></div>
+        {!now.calendar && <time title="Story time">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}</time>}</div>
       <h1>{title}</h1>
-      {!!names.length && <div class="row" aria-label="On stage">
-        {names.slice(0, 5).map(name => <span class="hud-pill">{name}</span>)}
-        {names.length > 5 && <details><summary>More people ({names.length - 5})</summary>
-          <div class="row">{names.slice(5).map(name => <span class="hud-pill">{name}</span>)}</div></details>}
-      </div>}
+      {now.calendar && <time>{human(now.calendar)}</time>}
+      {now.sky && <p>☁ {human(now.sky)}</p>}
+      {snapshot.pov && <strong>Through {human(snapshot.pov.name)}’s eyes</strong>}
+      <Cast key={snapshot.studioUrl+snapshot.headSeq} snapshot={snapshot} feed={feed} />
     </section>
+    {!!snapshot.tracks?.length && <section class="stack">
+      <h2>Tracks</h2>{snapshot.tracks.map(t=><label class="stack">
+        <span class="hud-line">{human(t.label)}<span>{t.current} / {t.max}</span></span>
+        <progress max={t.max} value={t.current}/></label>)}
+    </section>}
     <Folio snapshot={snapshot} />
     <section class="stack"><h2>Quest Journal</h2>
       {quests.length ? <ul>{quests.map(q => <li>{human(q.title, "A new quest")}</li>)}</ul> :
@@ -152,7 +162,7 @@ function Pair({ feed, rejected }: { feed: HudFeed; rejected?: boolean }) {
     const data = new FormData(form);
     const get = (name: string) => String(data.get(name) ?? "").trim();
     try {
-      const input = parsePairing(get("address"), get("character"), get("key"));
+      const input = parsePairing(get("address"), "", get("key"));
       form.reset();
       void feed.refresh(input);
     } catch { setError("Paste the Play link from Studio and check the pairing details."); }
@@ -160,7 +170,6 @@ function Pair({ feed, rejected }: { feed: HudFeed; rejected?: boolean }) {
     <h2>Pair your story</h2>
     <p>Open Play in Studio and paste the address here.</p>
     <label>Play link<input type="url" name="address" required /></label>
-    <label>Character reference (optional)<input name="character" /></label>
     <label>Pairing key<input type="password" autoComplete="off" name="key" required /></label>
     {error && <p role="alert">{error}</p>}
     <button class="primary">Pair with Studio</button>
@@ -207,11 +216,11 @@ export function HudApp({ feed, visible }: HudProps) {
     {snapshot ? <>
       <nav aria-label="Story Companion">{["Now", "Live", "Assistant"].map(name =>
         <button aria-pressed={name === tab} onClick={() => select(name)}>{name}</button>)}</nav>
-      <div hidden={tab !== "Now"}><Now snapshot={snapshot} /></div>
+      <div hidden={tab !== "Now"}><Now snapshot={snapshot} feed={feed} /></div>
       <div hidden={tab !== "Live"}><Live snapshot={snapshot} /></div>
       <div hidden={tab !== "Assistant"}><Assistant key={snapshot.studioUrl.split("?")[0]} feed={feed} snapshot={snapshot} /></div>
       <footer class="hud-line"><small>Spoiler-safe view</small><button class="ghost" onClick={() => void feed.refresh()}>Refresh</button></footer>
-    </> : status === "skew" ? <Update feed={feed} /> : status === "pair" ? <Pair feed={feed} rejected={rejected} /> :
+    </> : status==="offline" ? <p class="hud-body">Couldn’t load your story. Check your connection and try again.</p> : status === "skew" ? <Update feed={feed} /> : status === "pair" ? <Pair feed={feed} rejected={rejected} /> :
       <div class="hud-loading stack" aria-busy="true" aria-label="Connecting"><i /><i /><i /></div>}
   </main>;
 }

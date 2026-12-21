@@ -1,0 +1,250 @@
+// UX §§4.1–4.3, API §7. Page cuts, bounded extension joins and isolated retries.
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import type { BlueprintBundle } from "../../blueprints/sdk/schema";
+import type { FormArgs, MountScope, ViewSpecV2Document, ViewNode } from "../../blueprints/viewspec";
+import { words } from "../workshop/http";
+import { Dialog, type ViewHost } from "./interactive-primitives";
+import { branchBase, readPage } from "./reads";
+import { ViewSpecRenderer } from "./ViewSpecRenderer";
+
+type Host=ViewHost<FormArgs>;
+type Slots=NonNullable<BlueprintBundle["extendsWorkspace"]>;
+type Row={tableId?:string;recordId:string;parentRecordId?:string|null;data:unknown;aggregate?:number|null};
+type Extension={status:"ok";slots?:Slots;data?:Row[];queries?:Record<string,Row[]>}|{status:"faulted";error?:unknown};
+export interface WorkspacePage {
+  spec?:ViewSpecV2Document|null;
+  asOfStateSeq?:number;
+  realityId?:string;
+  blueprintId?:string;
+  nextCursor?:string|null;
+  items?:Row[];
+  extensions?:Record<string,Extension>;
+  extensionFaults?:{blueprintId:string;reason?:string}[];
+}
+type Part=NonNullable<Slots["subTabs"]>[number] & {blueprintId:string;verb?:string;value(id:string):string;tone(id:string):"info"|"neg"|"warn"|"pos"|undefined};
+type Filter={q:string;filters:Record<string,string>};
+type Selection={part:Part;id?:string;parentTable?:string};
+export interface Composition {
+  columns:Part[];
+  badges:Part[];
+  sections:Part[];
+  actions:Part[];
+  tabs:Part[];
+  select(part:Part,id?:string):void;
+  search?(filter:Filter):void;
+  previous?():void;
+  detail?(id:string,signal:AbortSignal):Promise<ViewSpecV2Document|undefined>;
+}
+function field(data:unknown,key:string):unknown {
+  return key.split(".").reduce<unknown>((v,k)=>v && typeof v==="object" && Object.hasOwn(v,k) ?
+    (v as Record<string,unknown>)[k] : undefined,data);
+}
+function combine(page:WorkspacePage) {
+  const faults=new Set((page.extensionFaults ?? []).map(f=>f.blueprintId));
+  const columns:Part[]=[],badges:Part[]=[],sections:Part[]=[],actions:Part[]=[],tabs:Part[]=[];
+  for (const [blueprintId,ext] of Object.entries(page.extensions ?? {})) {
+    if (ext.status==="faulted") faults.add(blueprintId);
+    if (faults.has(blueprintId) || ext.status!=="ok" || !ext.slots) continue;
+    const slots=ext.slots;
+    const indexes=new Map<string,Map<string,Row>>();
+    function collect(parts:Slots["subTabs"],out:Part[]) {
+      if (ext.status!=="ok") return;
+      for (const part of parts ?? []) {
+        const key=part.query ?? slots.query ?? "";
+        const data=key===slots.query || !key ? ext.data : ext.queries?.[key];
+        if (!indexes.has(key)) indexes.set(key,new Map((data ?? []).flatMap(r=>r.parentRecordId ? [[r.parentRecordId,r]] : [])));
+        const index=indexes.get(key)!;
+        out.push({...part,blueprintId,specId:part.specId ?? slots.subTabs?.[0]?.specId,tone(id){
+          const row=index.get(id),v=part.field ? field(row?.data,part.field) : undefined;
+          const tone=field(v,"tone") ?? field(row?.data,"tone");
+          if (tone==="neg" || tone==="warn" || tone==="pos" || tone==="info") return tone;
+        },value(id){
+          const row=index.get(id);
+          if (!row) return "";
+          const v=part.field ? field(row.data,part.field) : row.aggregate;
+          const label=field(v,"label") ?? field(v,"prose");
+          const unit=field(v,"unit"),amount=field(v,"value");
+          if (typeof label==="string") return words(label,"");
+          if (typeof unit==="string" && typeof amount==="number") return words(amount+" "+unit,"");
+          return typeof v==="number" ? String(v) : typeof v==="string" ? words(v,"") : "";
+        }});
+      }
+    }
+    collect(slots.joinedColumns,columns);collect(slots.badges,badges);
+    collect(slots.detailSections,sections);collect(slots.rowActions,actions);collect(slots.subTabs,tabs);
+  }
+  for (const list of [columns,badges,sections,actions,tabs]) list.sort((a,b)=>(a.priority ?? 0)-(b.priority ?? 0));
+  return {columns,badges,sections,actions,tabs,faults};
+}
+function request(host:Host,specId:string,blueprintId:string|undefined,signal:AbortSignal,
+    {q,filters}:Filter, cursor?:string,selectedId?:string) {
+  const params=new URLSearchParams();
+  if (blueprintId) params.set("blueprintId",blueprintId);
+  if (q) params.set("q",q);
+  if (Object.keys(filters).length) params.set("filters",JSON.stringify(filters));
+  if (cursor) params.set("cursor",cursor);
+  if (selectedId) params.set("selectedId",selectedId);
+  return readPage<WorkspacePage>(host,"/viewspecs/"+encodeURIComponent(specId),params,signal);
+}
+const empty:Filter={q:"",filters:{}};
+function ExtensionView({selection,host,scope}:{selection:Selection;host:Host;scope?:MountScope}) {
+  const {part,id}=selection;
+  const [page,load]=useState<WorkspacePage>();
+  const [failed,fail]=useState(false),[attempt,retry]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const {signal}=controller;
+    fail(false);
+    async function fetchPanel() {
+      if (!part.specId) throw Error("Choose a view.");
+      const next=await request(host,part.specId,part.blueprintId,signal,empty,undefined,id);
+      if (!next.spec) throw Error("View unavailable.");
+      if (part.verb) {
+        const form=next.spec.nodes.find(n=>(n.type==="VerbForm" || n.type==="ActionButton") &&
+          (n.verb===part.verb || n.verb.endsWith("."+part.verb)));
+        if (!form) throw Error("Action unavailable.");
+        if (form.type==="VerbForm" && selection.parentTable && id) {
+          const references=form.fields.filter(f=>f.kind==="entity_query" && f.blueprintTable===selection.parentTable && !f.allowMultiple);
+          if (references.length===1) form.defaults={...form.defaults,[references[0].key]:id};
+        }
+        next.spec={...next.spec,nodes:[form]};
+      }
+      load(next);
+    }
+    void fetchPanel().catch(()=>{if (!signal.aborted) fail(true);});
+    return ()=>controller.abort();
+  },[attempt,part.key,id,host.asOfStateSeq]);
+  if (failed) return <div role="alert">{part.label} couldn’t load. <button onClick={()=>retry(attempt+1)}>Retry</button></div>;
+  if (!page) return <p role="status">Loading {part.label}…</p>;
+  const owner=host.forBlueprint?.(part.blueprintId);
+  return <ViewSpecRenderer document={page} host={owner ?? host} scope={{...scope,readOnly:scope?.readOnly || !owner}}/>;
+}
+
+function project(page:WorkspacePage) {
+  const spec=page.spec;
+  if (!spec || !Array.isArray(spec.nodes)) return spec;
+  if (spec.nodes.some(n=>!n || typeof n!=="object")) return spec;
+  const records=new Map(page.items?.map(r=>[r.recordId,r.data]));
+  const nodes=spec.nodes.map((node):ViewNode=>{
+    if (node.type!=="TimelineList" && node.type!=="LedgerTable" && node.type!=="MatrixGrid") return node;
+    const pagination={...node.pagination,...(page.nextCursor && {next:page.nextCursor})};
+    if (node.type==="TimelineList" && Array.isArray(node.items) && node.items.every(i=>i && typeof i==="object")) return {...node,pagination,items:node.items.map(i=>{
+      const data=records.get(i.id),turn=field(data,"turnSeq"),date=field(data,"storyDate");
+      const receipt=field(data,"sourceReceiptRef") ?? field(data,"receiptId");
+      return {...i,...(typeof date==="string" ? {storyDate:date} : typeof turn==="number" && {storyDate:"Turn "+turn}),
+        ...(typeof receipt==="string" && {sourceReceiptRef:receipt})};
+    })};
+    if (node.type==="LedgerTable" && "statusBadgeColumn" in node && Array.isArray(node.rows) && node.rows.every(r=>r && typeof r==="object")) {
+      const {statusBadgeColumn:key,...table}=node;
+      if (typeof key==="string") return {...table,pagination,rows:node.rows.map(row=>{
+        const v=row.cells?.[key];
+        return !row.badge && typeof v==="string" ? {...row,badge:{label:v}} : row;
+      })};
+    }
+    return {...node,pagination};
+  });
+  // Already-projected panels contain their fallback. Validate again on the
+  // client, without appending the same notice on every read-only boundary.
+  if (spec.readOnlyCopy && nodes.some(n=>n.type==="Callout" && n.title==="Read only" && n.body===spec.readOnlyCopy)) {
+    const {readOnlyCopy,...projected}=spec;
+    return {...projected,nodes};
+  }
+  return {...spec,nodes};
+}
+export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) {
+  const [active,show]=useState<{input:WorkspacePage;page:WorkspacePage;trail:string[];filter:Filter}>();
+  const current=useMemo(()=>active?.input===input ? active : {page:input,trail:[],filter:empty},[active,input]);
+  const {page,trail,filter}=current;
+  const [pending,wait]=useState(false),[error,fail]=useState("");
+  const [selection,select]=useState<Selection>();
+  const [entity,inspect]=useState("");
+  const controller=useRef<AbortController|undefined>(undefined);
+  const specId=page.spec?.specId;
+  const connected=!!source.get || !!branchBase(source);
+  const remote=!!specId && connected && !scope?.readOnlyCompanion;
+  const host=useMemo(()=>({...source,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
+    realityId:page.realityId ?? source.realityId,...(connected && !scope?.readOnlyCompanion && {openEntity:inspect})}),
+    [source,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
+  const parts=useMemo(()=>combine(page),[page]);
+  const document=useMemo(()=>project(page),[page]);
+  async function load(next:string[],search:Filter,extension?:string,wake=false) {
+    if (!specId) return;
+    controller.current?.abort();
+    const {signal}=controller.current=new AbortController();
+    wait(true);fail("");
+    try {
+      const reader=wake ? {...host,asOfStateSeq:undefined} : host;
+      let result=await request(reader,specId,page.blueprintId,signal,search,next.at(-1));
+      if (!result.spec) throw Error("Unavailable");
+      if (extension) {
+        const fixed=result.extensions?.[extension];
+        if (!fixed || fixed.status!=="ok") throw Error("Unavailable");
+        result={...page,extensions:{...page.extensions,[extension]:fixed},
+          extensionFaults:page.extensionFaults?.filter(f=>f.blueprintId!==extension)};
+      }
+      show({input,page:result,trail:next,filter:search});
+    } catch {
+      if (!signal.aborted) fail(extension ? "This addition is still unavailable." : "Couldn’t update this view. Refresh to try again.");
+    } finally {if (!signal.aborted) wait(false);}
+  }
+  useEffect(()=>{wait(false);fail("");return ()=>controller.current?.abort();},[input]);
+  useEffect(()=>{
+    if (scope?.readOnlyCompanion || !source.refresh && !remote) return;
+    let timer:ReturnType<typeof setTimeout>;
+    const wake=()=>{
+      clearTimeout(timer);
+      if (globalThis.document.visibilityState==="hidden") return;
+      timer=setTimeout(()=>{
+        if (source.refresh) void Promise.resolve().then(()=>source.refresh!()).catch(()=>fail("Couldn’t refresh this view."));
+        else void load([],filter,undefined,true);
+      },40);
+    };
+    globalThis.document.addEventListener("visibilitychange",wake);
+    window.addEventListener("pageshow",wake);
+    return ()=>{clearTimeout(timer);window.removeEventListener("pageshow",wake);globalThis.document.removeEventListener("visibilitychange",wake);};
+  },[source,page,remote]);
+  const reader=useMemo(()=>({...host,page:(cursor:string)=>{
+    if (!remote) return source.page(cursor,host.asOfStateSeq);
+    const prev=trail.at(-2) ?? "";
+    void load(trail.length && cursor===prev ? trail.slice(0,-1) : [...trail,cursor],filter);
+  }}),[host,current.page,remote,trail]);
+  const composition:Composition={...parts,select:(part,id)=>{
+    const table=page.items?.find(item=>item.recordId===id)?.tableId;
+    select({part,id,parentTable:table && page.blueprintId ? page.blueprintId+":"+table : undefined});
+  },
+    actions:scope?.readOnly || scope?.readOnlyCompanion || !source.forBlueprint ? [] : parts.actions,
+    previous:remote && trail.length ? ()=>void load(trail.slice(0,-1),filter) : undefined,
+    detail:remote && page.spec?.workspace?.detailQuery ? async(id,signal)=>{
+      const result=await request(host,specId,page.blueprintId,signal,filter,trail.at(-1),id);
+      if (!result.spec) throw Error("Unavailable");
+      return {...result.spec,nodes:result.spec.nodes.filter(n=>n.type!=="LedgerTable")};
+    } : undefined,
+    search:remote && page.spec?.workspace?.query ? search=>void load([],search) : undefined};
+  async function retry(id:string) {
+    try {
+      if (source.retryExtension) await source.retryExtension(id,host.asOfStateSeq);
+      else if (remote) await load(trail,filter,id);
+      else if (source.refresh) await source.refresh();
+      else fail("Reconnect to the world to retry this addition.");
+    } catch {fail("This addition is still unavailable.");}
+  }
+  const tab=selection && !selection.id ? selection.part : undefined;
+  const header=<>
+    {[...parts.faults].map(id=><div class="row extension-warning" role="status" key={id}>
+      {words(id.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[.-]/g," ").replace(/^./,c=>c.toUpperCase()),"This addition")} couldn’t load ·
+      <button disabled={pending} onClick={()=>retry(id)}>Retry</button></div>)}
+    {error && <p role="alert">{error}</p>}
+    {pending && <small role="status">Updating…</small>}
+    {!!parts.tabs.length && <nav class="row segments" aria-label="Views">
+      <button aria-pressed={!tab} onClick={()=>select(undefined)}>{page.spec?.title ?? "Overview"}</button>
+      {parts.tabs.slice(0,4).map(p=><button aria-pressed={p.key===tab?.key} onClick={()=>select({part:p})}>{p.label}</button>)}
+      {parts.tabs.length>4 && <select aria-label="More views" value={tab?.key ?? ""} onChange={e=>{
+        const part=parts.tabs.find(t=>t.key===e.currentTarget.value);
+        select(part ? {part} : undefined);
+      }}><option value="">More views ▾</option>{parts.tabs.slice(4).map(p=><option value={p.key}>{p.label}</option>)}</select>}
+    </nav>}
+  </>;
+  const panel=selection && <ExtensionView key={selection.part.key+selection.id} selection={selection} host={host} scope={scope}/>;
+  return {host:reader,composition,document,header,entity,inspect,tab:tab && panel,
+    dialog:selection?.id && <Dialog drawer title={selection.part.label} close={()=>select(undefined)}>{panel}</Dialog>};
+}

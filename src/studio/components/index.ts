@@ -3,3 +3,5 @@ export * from "./ViewSpecRenderer";
 export * from "./core-primitives";
 export * from "./interactive-primitives";
 export * from "./expressive-primitives";
+export * from "./EntityQuickInspector";
+export type { WorkspacePage } from "./workspace";

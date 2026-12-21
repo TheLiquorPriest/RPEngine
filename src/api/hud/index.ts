@@ -1,10 +1,13 @@
 // CORE §12.4, API §§1.4 and 12.3. Only the paired point of view may
 // supply context to the drawer. No owner session or tool reaches the responder.
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { effective, storyRevisions } from "../../kernel/cow/read";
+import { effective, storyRevisions, visibleTurn } from "../../kernel/cow/read";
+import { bindHostSlotViewSpecs, readOnlyView, type ViewSpecV2Document } from "../../blueprints";
+import { blueprintRows } from "../../kernel/cow/projections";
+import { pov } from "../server/blueprint";
 import { hybridSearch } from "../../wiki/search";
 import { scope } from "../server/template";
-import { branchKey, conflict, denied, head, id, invalid, one, page, route, seq, slice, type Context, type Head, type Route } from "../server/wire";
+import { branchKey, conflict, denied, head, id, invalid, one, page, route, seq, slice, ref, wire, type Context, type Head, type Route } from "../server/wire";
 export { spindleBackendHelper } from "../../studio/hud/proxy";
 
 function paired(c: Context) {
@@ -12,6 +15,68 @@ function paired(c: Context) {
   if (!v.authenticated || v.principalKind !== "hud_companion" || v.veilPolicy !== "down" ||
     !v.worldId || !v.branchId || v.worldId !== c.w || branchKey(v.worldId, v.branchId) !== c.b) denied();
   return v.seatId;
+}
+
+
+// A registered actor is authoritative. Automatic pairing resolves the POV from
+// the same cut as the journal, with the branch focalizer for a book.
+async function context(c:Context) {
+  const explicit=paired(c),h=await head(c,{});
+  if (h.cut.disposition!=="live") denied();
+  const seat=explicit ?? await pov(c,h.cut) ?? h.cut.sceneFocalizerActorId ?? undefined;
+  if (!seat) return {c,h};
+  const [person]=await c.sql`select entity_id from (${effective(c.sql,h.cut,false,seat)}) p
+    where kind='person' and not deleted limit 1`;
+  if (!person && explicit) denied();
+  return {c:person ? {...c,viewer:{...c.viewer,seatId:seat}} : c,h};
+}
+
+async function state(input:Context) {
+  const {c,h}=await context(input);
+  const seat=paired(c),{sql}=c;
+  const hostSlot="play.pov.folio";
+  const [cast,[live],quests,views,policies]=await Promise.all([
+    scene(c,h,{limit:25}),
+    sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
+    seat ? sql`select left(title,512) title from (${storyRevisions(sql,h.cut)}) t
+      where kind='quest' and not deleted and ${seat}=any(discovered_by_seat_ids) order by horizon_id limit 50` : [],
+    seat ? bindHostSlotViewSpecs(sql,{...ref(c),asOfStateSeq:h.at,realityId:h.r,entityId:seat,
+      hostSlot,readOnlyCompanion:true,viewerMembrane:{veilState:"down",audiences:["pov_actor"],
+        povEntityId:seat,visibleEntityIds:[seat]}}) : [],
+    seat ? sql`select blueprint_id,v->>'specId' as spec,v->>'readOnlyMode' as mode,v->>'readOnlyCopy' as copy
+      from (${blueprintRows(sql,h.cut,"mount")}) m cross join lateral jsonb_array_elements(m.bundle_jsonb->'viewSpecs') v
+      where m.enabled and m.granularity<>'off' and v->>'hostSlot'=${hostSlot} and v->'audiences' ? 'pov_actor' limit 200` : [],
+  ]);
+  const modes=new Map(policies.map(r=>[r.blueprint_id+":"+r.spec,r]));
+  const folio=views.flatMap(({blueprintId,specId,title,nodes})=>{
+    const policy=modes.get(blueprintId+":"+specId);
+    if (policy?.mode==="omit_panel") return [];
+    const doc:ViewSpecV2Document={hostSlot,specId,title,nodes,readOnlyMode:"strip_with_fallback" as const,
+      ...(policy?.copy ? {readOnlyCopy:String(policy.copy)} : {})};
+    // Named views have already been projected by the SDK. Component panels
+    // reach this boundary as bound nodes and need the same declarative policy.
+    const viewSpec=readOnlyView({...doc,readOnlyCopy:nodes.some(n=>n.type==="Callout" && n.title==="Read only")
+      ? undefined : doc.readOnlyCopy});
+    return viewSpec ? [{blueprintId,specId,title,viewSpec}] : [];
+  });
+  const tracks:{label:string;current:number;max:number}[]=[];
+  const summary=(id:string,label:string)=>{
+    const list=folio.find(v=>v.blueprintId===id)?.viewSpec.nodes.find(n=>n.type==="KeyValueList");
+    const value=list?.entries.find(e=>e.label===label)?.value;
+    return typeof value==="string" && value!=="—" ? value : undefined;
+  };
+  for (const panel of folio) for (const node of panel.viewSpec.nodes) {
+    if (node.type==="ProgressBar") tracks.push({label:node.label,current:node.current,max:node.max});
+    if (node.type==="CycleDial" && panel.blueprintId!=="calendar-culture" &&
+      !tracks.some(t=>t.label===node.label)) tracks.push({label:node.label,current:node.filled,max:node.segments});
+  }
+  const calendar=[summary("calendar-culture","Local date"),summary("calendar-culture","Time")].filter(Boolean).join(" · ");
+  const sky=summary("weather","Sky");
+  const openFullStudioUrl="#/w/"+c.w+"/b/"+c.viewer.branchId+"/play";
+  return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky},
+    headSeq:h.n,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,cast,
+    pov:cast.pov,tracks,folio,quests:quests.map(row=>({title:row.title})),live:live ? wire(live) : null,
+    openFullStudioUrl,studioUrl:openFullStudioUrl};
 }
 
 // Resolve the winning CoW revision before testing disclosure and placement,
@@ -34,9 +99,14 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
       and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
     order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1),e.canonical_name),512)`;
   const row = one(await sql`with pov as (
-    select place_id from (${effective(sql,h.cut,false,seat)}) p
-    where not deleted and kind='person' and place_id is not null and state_json->>'presence' is distinct from 'away' limit 1
-  ) select left(w.title,512) title,left(b.label,512) label,w.surface_voice,
+    select e.place_id,${name} as actor from (${effective(sql,h.cut,false,seat)}) e
+    where not deleted and kind='person' and state_json->>'presence' is distinct from 'away'
+    union all
+    (select beat.place_id,null from (${visibleTurn(sql,h.cut)}) t join rpe_v5.rpe_chronicle_beat beat
+      on beat.world_id=${w} and beat.branch_id=t.branch_id and beat.turn_seq=t.turn_seq and beat.take_id=t.active_take_id
+      where ${!seat} and beat.reality_id=${h.r} and beat.membrane_acl->>'visibility'='public'
+        and coalesce(beat.membrane_acl->'hiddenFromSeatIds','[]'::jsonb)='[]'::jsonb order by beat.beat_index desc limit 1)
+  ) select left(w.title,512) title,left(b.label,512) label,w.surface_voice,(select actor from pov limit 1) actor,
     (select ${name} from pov p join (${effective(sql,h.cut)}) e on e.entity_id=p.place_id
       where e.kind='place' and not e.deleted and ${allow} limit 1) place,
     array(select jsonb_build_object('name',${name},'key',md5(e.entity_id))
@@ -47,8 +117,8 @@ async function scene(c: Context, h: Head, q: {cursor?:string; limit?:number} = {
     where b.world_id=${w} and b.branch_id=${b} and b.disposition='live' and b.head_seq=${h.n} limit 1`);
   // Keep canonical identifiers out of the paired wire response, even when
   // a person is visible under an alias. The head pins each continuation.
-  const cast=slice(row.names as {name:string;key:string}[],limit,item=>h.n+"."+item.key,h.cut.asOfTurnSeq,h.r);
-  return { headSeq: h.n, asOfStateSeq:h.n, nextCursor:cast.nextCursor, worldTitle: String(row.title), branchLabel: String(row.label), voice: String(row.surface_voice),
+  const cast=slice(row.names as {name:string;key:string}[],limit,item=>h.n+"."+item.key,h.at,h.r,h.cut.asOfTurnSeq);
+  return { headSeq: h.n, asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,pov:row.actor ? {name:String(row.actor)} : null, nextCursor:cast.nextCursor, worldTitle: String(row.title), branchLabel: String(row.label), voice: String(row.surface_voice),
     place: row.place as string | null, items: cast.items.map(({name}) => ({ name })) };
 }
 
@@ -81,14 +151,16 @@ function readAnswer({ question, scene, clockEpochMs, quests, passages }: HudQues
 export function createHudRoutes(respond?: HudResponder): Route[] {
   const binding = { worldId: opt(id), branchId: opt(id) };
   return [
-    route("GET", "/hud/cast", "hud", obj({...binding,cursor:page.cursor,limit:page.limit}), async (c,q) => {
-      paired(c);
-      return scene(c, await head(c, {}),q);
+    route("GET","/hud/state","hud",obj(binding),state),
+    route("GET", "/hud/cast", "hud", obj({...binding,cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq}), async (input,q) => {
+      const {c,h}=await context(input);
+      if (q.asOfStateSeq!=null && q.asOfStateSeq!==h.at) conflict();
+      return scene(c,h,q);
     }),
     route("POST", "/hud/assistant/ask", "hud", obj({ ...binding, question: str({ pattern: "\\S", maxLength: 8192 }),
-      expectedHeadSeq: opt(seq) }), async (c, q) => {
+      expectedHeadSeq: opt(seq) }), async (input, q) => {
+      const {c,h}=await context(input);
       const seat = paired(c);
-      const h = await head(c, {});
       if (q.expectedHeadSeq != null && q.expectedHeadSeq !== h.n) conflict();
       const { sql } = c;
       const [current, journal, hits] = await Promise.all([
@@ -97,7 +169,7 @@ export function createHudRoutes(respond?: HudResponder): Route[] {
           where kind='quest' and not deleted and ${seat ?? ""}=any(discovered_by_seat_ids)
           order by horizon_id limit 50`,
         seat && hybridSearch(sql, scope(c, h), { query: q.question, lens: "spoiler_safe", layers: [2],
-          branchScope: "current", asOfTurnSeq: h.at, limit: 3 }),
+          branchScope: "current", asOfStateSeq: h.at, limit: 3 }),
       ]);
       c.signal.throwIfAborted();
       const facts: HudQuestion = { question: q.question, veilState: "down", scene: current, clockEpochMs: h.clock,

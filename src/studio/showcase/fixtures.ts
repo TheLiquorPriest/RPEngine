@@ -1,5 +1,6 @@
 // Milestone A, UX-SPEC §§1.3 and 4. Invented, viewer-bound data for the Lantern Strait.
 // The 516-entry tray is one local stress fixture. Network clients supply paged slices.
+import { PALETTES } from "../tokens";
 import type {
   Action, Args, HostSlot, NodeOf, ScalarAmount, ViewNode, ViewSpecDocument,
 } from "../../blueprints/viewspec";
@@ -14,7 +15,7 @@ export const slots = {
 } satisfies Record<HostSlot, [string, string]>;
 
 export const speaker = {
-  name: "Iona Reed", voice_color_hex: "#1F9888",
+  name: "Iona Reed", voice_color_hex: PALETTES.parchment.light["--tone-pos"],
   line: "When the lantern goes dark, count the waves. The seventh will carry us through.",
 };
 const exact = (value: number, unit = "crowns") => ({ kind: "exact" as const, value, unit });
@@ -25,9 +26,7 @@ const entryForm: NodeOf<"VerbForm"> = {
   type: "VerbForm", triggerLabel: "Log a payment", title: "Add a payment to the log", verb: "bp.harbor.pay",
   audience: "pov_actor", inputSchemaRef: "payment", previewMode: "dry_run", submitLabel: "Save payment",
   fields: [
-    { kind: "entity", key: "payee", label: "Recipient", required: true, options: [
-      { id: "pilot", label: "Iona Reed" }, { id: "keeper", label: "Orin Vale" },
-    ] },
+    { kind:"entity_query", key:"payee", label:"Recipient", required:true, entityKinds:["person"], placeholder:"Find a crew member" },
     { kind: "amount", key: "sum", unit: "Crowns", min: 0.01, step: 0.01, label: "Payment", required: true },
     { kind: "enum", key: "reason", label: "Purpose", required: true, options: ["Passage", "Supplies", "Wages"] },
     { kind: "number", key: "shares", label: "Crew shares", min: 1, step: 1, required: true },
@@ -80,7 +79,7 @@ const titles = [
   ["Courtyard", "Garden", "Pier"],
 ];
 const map: NodeOf<"ParcelMap"> = {
-  type: "ParcelMap", floors, activeFloorId: "F1", gridMeta: { scaleMeters: 1, width: 34, height: 18 },
+  type: "ParcelMap", geometryMode:"metric_grid", floors, activeFloorId: "F1", gridMeta: { scaleMeters: 1, width: 34, height: 18 },
   parcels: floors.flatMap(({ id }, i) => titles[i].map((label, j) => ({
     id: id + j, label, floorId: id, x: 1 + j * 10 + (j === 2 ? 2 : 0), y: 1, width: j === 1 ? 12 : 10, height: 16,
     anchorZone: ["By the west rail", "Beside the bell", "At the arch"][j],
@@ -102,8 +101,11 @@ const map: NodeOf<"ParcelMap"> = {
   focusOverlay: { tokenId: "F1-crew-0", clearMeters: 3, muffledMeters: 5.8, sightMeters: 8 },
 };
 const skills: NodeOf<"Constellation"> = {
-  type: "Constellation", layout: "tiered",
+  type:"Constellation",layout:"sugiyama",
+  poolBar:{type:"ProgressBar",label:"Practice budget",current:12,max:16,unit:"hours"},
+  domainBadges:[{label:"Pilots’ guild",icon:"✦",tone:"info"}],
   nodes: ["Pilotage", "Read the shoals", "Night sailing", "Sound the deep", "Find a channel", "Steer by starlight"].map((label, i) => ({
+    rank:i<2 ? 2 : 0,maxRank:5,domainBadge:{label:i<2 ? "Certified" : i===5 ? "Restricted" : "Training"},
     id: String(i), label, tier: i === 0 ? 0 : i <= 2 ? 1 : 2,
     state: i < 2 ? "active" : i === 5 ? "locked" : "available",
     summary: [
@@ -111,14 +113,15 @@ const skills: NodeOf<"Constellation"> = {
       "Pick out the seam between two currents by moonlight.", "Work the lead line in heavy weather.",
       "Trace a safe path between the outer reefs.", "Learn night sailing before navigating without a beacon.",
     ][i],
-    verbForm: {
+    verbForm:i<2 ? undefined : {
       type: "VerbForm", triggerLabel: "Learn this skill", title: label, verb: "bp.pilot.learn", audience: "pov_actor",
       inputSchemaRef: "practice", previewMode: "dry_run", submitLabel: "Learn skill",
       fields: [{ kind: "number", key: "hours", label: "Hours of practice", min: 1, max: 12, step: 1, slider: true }],
       defaults: { skill: String(i), hours: 3 },
     },
   })),
-  edges: [["0", "1"], ["0", "2"], ["1", "3"], ["1", "4"], ["2", "5"]].map(([from, to]) => ({ from, to, kind: "Prerequisite" })),
+  edges: [["0", "1"], ["0", "2"], ["1", "3"], ["1", "4"], ["2","4"],["2", "5"]].map(([from,to],i)=>({from,to,kind:"Prerequisite",
+    label:i===4 ? "Supports" : "Requires",polarity:i===4 ? "positive" : "neutral"})),
 };
 const plates: NodeOf<"FolioCard"> = {
   type: "FolioCard", layout: "grid", emptyNotice: empty("No plates yet", "Add an entry to the field guide to see it here."),
@@ -132,8 +135,48 @@ const plates: NodeOf<"FolioCard"> = {
   })),
 };
 
+const reefs:NodeOf<"ParcelMap">={
+  type:"ParcelMap",geometryMode:"hex_grid",gridMeta:{width:34,height:20,scaleMeters:400},
+  hexMeta:{radius:3.6,orientation:"pointy"},tokens:[],portals:[],
+  lenses:[{id:"travel",label:"Travel time",metricKey:"cost"}],
+  parcels:[[0,0],[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]].map(([q,r],i)=>({
+    id:"reef-"+i,q,r,x:0,y:0,width:7.2,height:7.2,label:["Shoal","Ferry","Rocks","Sound","Quay","Cove","Reach"][i],
+    anchorZone:i===2 ? "Sharp reefs" : "Open channel",metrics:{cost:(i+1)+" h"},
+  })),
+};
+const crossings:NodeOf<"ParcelMap">={
+  type:"ParcelMap",geometryMode:"node_route_map",gridMeta:{width:40,height:22,scaleMeters:1000},
+  portals:[],tokens:[],lenses:[],
+  parcels:[[2,10],[16,2],[30,11],[16,15]].map(([x,y],i)=>({
+    id:"port-"+i,label:harbors[i],x,y,width:8,height:5,anchorZone:"Harbor entrance",
+  })),
+  routes:[[0,1],[1,2],[2,3],[0,3]].map(([a,b],i)=>({from:"port-"+a,to:"port-"+b,label:i ? "days" : "day",weight:i+1,bidirectional:i!==3})),
+};
+const board:NodeOf<"BoardView">={
+  type:"BoardView",emptyNotice:empty("No leads yet","Clues gathered on the voyage will appear here."),
+  columns:["Unexplored","Following","Resolved"].map((label,i)=>({
+    id:"stage-"+i,label,count:2,cards:[0,1].map(k=>{
+      const n=i*2+k;
+      return {id:"clue-"+n,title:["A second bell","A torn sail","The western light","A broken compass","The missing pilot","An empty purse"][n],
+        subtitle:harbors[n],badges:[{label:n ? (n+1)+" hours" : "1 hour"}],body:[
+          "Two bells sounded beyond the bar even though the northern buoy has been ashore for repairs all winter.",
+          "Ask the sailmaker about the patch sewn into the white canvas.",
+          "The watch log says the light went out at midnight. Orin remembers seeing it burn until dawn.",
+          "Someone put the needle back in upside down.","Iona found his skiff tied to the east ladder.","The crew split the last six crowns.",
+        ][n]};
+    }),
+  })),
+};
+const matrix:NodeOf<"MatrixGrid">={
+  type:"MatrixGrid",rows:harbors.map((label,i)=>({id:"port-"+i,label})),
+  columns:["Spring","Summer","Autumn","Winter"].map((label,i)=>({id:"season-"+i,label})),
+  cells:harbors.flatMap((_,r)=>[0,1,2,3].map(c=>({rowId:"port-"+r,columnId:"season-"+c,
+    value:(r+1)*[3,5,4,2][c]+" crossings",icon:c===3 ? "❄" : undefined}))),
+};
+
 export const showcaseDocuments: ViewSpecDocument[] = [
-  { hostSlot: "play.pov.folio", nodes: [
+  { hostSlot:"play.pov.folio",workspace:{archetype:"dossier"},readOnlyMode:"strip_with_fallback",
+    readOnlyCopy:"Log a payment in Full Studio.",nodes: [
     { type: "MetricRow", items: [
       { label: "Heading", value: "North by east", mobilePriority: true },
       { label: "Wind", value: exact(14, "knots"), mobilePriority: true },
@@ -149,8 +192,9 @@ export const showcaseDocuments: ViewSpecDocument[] = [
       { type: "KeyValueList", entries: [{ label: "Last port", value: "Kestrel Bay" }, { label: "Watch", value: "Second bell" }] },
     ] },
   ] },
-  { hostSlot: "wiki.entity.infobox", nodes: [plates] },
-  { hostSlot: "cast.dossier.tab", nodes: [
+  { hostSlot:"wiki.entity.infobox",workspace:{archetype:"board"},readOnlyMode:"strip_with_fallback",nodes:[board,
+    {type:"Callout",title:"Seasonal crossings",tone:"info",body:"Compare the number of sailings from each port."},matrix,plates] },
+  { hostSlot:"cast.dossier.tab",workspace:{archetype:"constellation"},readOnlyMode:"strip_with_fallback",nodes: [
     { type: "EntityLink", label: "Iona Reed", entityId: "pilot", kindBadge: "Pilot" },
     { type: "KeyValueList", entries: [
       { label: "Oath", value: "Bring the stranded crew home before the first winter storm." },
@@ -160,12 +204,14 @@ export const showcaseDocuments: ViewSpecDocument[] = [
     { type: "CycleDial", label: "Pilots’ guild", segments: 6, filled: 4, currentPhaseLabel: "In good standing", nextThresholdLabel: "Two votes to a charter", tone: "pos" },
     { type: "CycleDial", label: "Harbor watch", segments: 12, filled: 9, currentPhaseLabel: "On alert", nextThresholdLabel: "Three reports until curfew", tone: "warn" },
   ] },
-  { hostSlot: "world.atlas.lens", nodes: [map] },
-  { hostSlot: "gm.desk.panel", nodes: [
+  { hostSlot:"world.atlas.lens",workspace:{archetype:"spatial_overlay"},readOnlyMode:"strip_with_fallback",nodes:[map,
+    {type:"Callout",title:"Through the reefs",tone:"info",body:"Read the sailing time for each stretch of water."},reefs,
+    {type:"Callout",title:"Coastal routes",tone:"info",body:"Follow the arrows between ports."},crossings] },
+  { hostSlot:"gm.desk.panel",workspace:{archetype:"ledger"},readOnlyMode:"strip_with_fallback",nodes: [
     { type: "Callout", title: "Reconcile harbor dues", tone: "info", body: "Review each proposed balance or approve the pending entries together. Estimates stay in the pilot’s own words." },
     ledger,
   ] },
-  { hostSlot: "timeline.receipt.card", nodes: [
+  { hostSlot:"timeline.receipt.card",workspace:{archetype:"timeline"},readOnlyMode:"strip_with_fallback",nodes: [
     { type: "ComparisonSplit", leftLabel: "Take A", rightLabel: "Take B", deltaSummary: "In the second telling, the crew hears the bell in time to turn.",
       left: [{ type: "Callout", tone: "warn", title: "Running aground", body: "A gull rose off the sand ahead. By the time Iona saw its feet, the keel was grinding on the shoal." }],
       right: [{ type: "Callout", tone: "pos", title: "Clear water", body: "The small bell sounded twice. Iona put her shoulder to the tiller and felt the current take the bow." }] },
@@ -195,9 +241,11 @@ export function planChange(docs: ViewSpecDocument[], action: Action, args: Args)
     if (n.type === "Constellation" && action.verb === "bp.pilot.learn") {
       const skill = n.nodes.find(s => s.id === args.skill);
       if (skill?.state !== "available") throw Error("Choose an available skill.");
+      const hours=Number(args.hours);
+      if (!n.poolBar || n.poolBar.current<hours) throw Error("Choose fewer hours.");
       summary = `${skill.label} becomes active after ${args.hours} ${args.hours === 1 ? "hour" : "hours"} of practice.`;
-      return { ...n, nodes: n.nodes.map(s => s === skill ? { ...s, state: "active" } :
-        s.state === "locked" && n.edges.some(e => e.from === skill.id && e.to === s.id) ? { ...s, state: "available" } : s) };
+      return { ...n,poolBar:{...n.poolBar,current:n.poolBar.current-hours}, nodes: n.nodes.map(s => s === skill ? { ...s, state: "active",verbForm:undefined,rank:(s.rank ?? 0)+1,domainBadge:{label:"Certified"} } :
+        s.state === "locked" && n.edges.some(e => e.from === skill.id && e.to === s.id) ? { ...s, state: "available",domainBadge:{label:"Training"} } : s) };
     }
     if (n.type === "LedgerTable" && action.audience === "gm_steward") {
       const batch = action.verb === "bp.harbor.approve";

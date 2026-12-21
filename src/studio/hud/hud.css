@@ -3,7 +3,7 @@
 :host([hidden]) { display: none; }
 :host > div { display: contents; }
 .hud, .hud-widget { width: 100%; font-size: var(--text-sm); }
-.hud { max-width: 440px; min-height: 100%; margin: auto; padding-bottom: var(--safe-bottom); }
+.hud { max-width: 440px; min-height: 100dvh; margin: auto; padding-bottom: var(--safe-bottom); }
 .hud-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .hud header { height: 44px; padding: 0 var(--space-3); }
 .hud header strong, .hud-widget button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -13,9 +13,9 @@
 .hud-road.offline { background: var(--tone-warn); border: 0; }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
   margin: var(--space-3); border-radius: var(--radius-md); background: var(--bg-surface); padding: var(--space-1); }
-.hud nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
+.hud > nav button:not([aria-pressed=true]) { background: transparent; border-color: transparent; }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
 .hud h1 { font-size: var(--text-xl); }
 .hud h2 { font-size: var(--text-lg); }
@@ -43,3 +43,19 @@
 .hud .view { container-type: inline-size; }
 .hud-widget { padding: 2px var(--space-3) 2px 2px; border-radius: var(--radius-md); box-shadow: var(--shadow-card); }
 .hud-widget button { flex: 1; }
+
+.hud { --tap-min: 44px; overflow-wrap: anywhere; }
+.hud :is(button, input, select, summary, a) { min-height: 44px; min-width: 44px; }
+.hud .hud-link { background: var(--accent); color: var(--fg-on-accent); padding-inline: 10px;
+  border-radius: var(--radius-sm); text-decoration: none; }
+.hud-manage { display: inline-flex; align-items: center; color: var(--accent); text-underline-offset: 3px; }
+.hud progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.hud .hud-body .stack { min-width:0; }
+.hud .hud-scene { gap: var(--space-2); }
+.hud .hud-scene time { font-size: var(--text-sm); }
+.hud .hud-pill { max-width: 100%; }
+.hud .hud-body > section { min-width: 0; }
+.hud .view .ledger-card { padding: var(--space-2); }
+.hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
+.hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
+.hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }

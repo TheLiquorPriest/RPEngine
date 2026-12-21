@@ -3,7 +3,7 @@ import type { ComponentChildren, TargetedPointerEvent } from "preact";
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import type { NodeOf } from "../../blueprints/viewspec";
 import { displayText } from "./core-primitives";
-import { Dialog, useView } from "./interactive-primitives";
+import { Dialog, useView, type Receipt } from "./interactive-primitives";
 
 type Point = { x: number; y: number };
 type Parcel = NodeOf<"ParcelMap">;
@@ -14,21 +14,32 @@ function polar(radius: number, degrees: number): Point {
   return { x: radius * Math.cos(radians), y: radius * Math.sin(radians) };
 }
 
-// One coordinate space for pan, pinch, and dropping tokens in an authored grid.
-function Canvas({ width, height, label, children, drop, clear }: {
-  width: number; height: number; label: string; children: ComponentChildren;
-  drop?(token: string, point: Point): void; clear?(): void;
+// A drag only pans. A second pointer always cancels a pending hold.
+function Canvas({ width,height,label,children,hold,clear,fullscreen=false }: {
+  width:number;height:number;label:string;children:ComponentChildren;fullscreen?:boolean;
+  hold?(point:Point):void;clear?():void;
 }) {
-  const initial = { x: 0, y: 0, zoom: 1 };
-  const [camera, set] = useState(initial);
-  const pointers = useRef(new Map<number, Point>());
-  const drag = useRef<{ id?: string; moved: boolean }>({ moved: false });
+  const {desktop}=useView();
+  const interactive=desktop || fullscreen;
+  const initial={x:0,y:0,zoom:1};
+  const [camera,set]=useState(initial);
+  const pointers=useRef(new Map<number,Point>());
+  const moved=useRef(false);
+  const timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const maxZoom=Math.max(6,width/260,height/360);
+  const cancel=()=>clearTimeout(timer.current);
+  useEffect(()=>{
+    const interrupt=(e:PointerEvent)=>{ if (!e.isPrimary) cancel(); };
+    window.addEventListener("pointerdown",interrupt,true);
+    window.addEventListener("blur",cancel);
+    return ()=>{cancel();window.removeEventListener("pointerdown",interrupt,true);window.removeEventListener("blur",cancel);};
+  },[hold,interactive]);
   const frame = (zoom: number, x = camera.x, y = camera.y) => {
-    const k = between(zoom, 1, 6);
+    const k = between(zoom, 1, maxZoom);
     return { x: between(x, 0, width - width / k), y: between(y, 0, height - height / k), zoom: k };
   };
   function zoom(factor: number) {
-    const next = between(camera.zoom * factor, 1, 6);
+    const next = between(camera.zoom * factor, 1, maxZoom);
     const d = (1 / camera.zoom - 1 / next) / 2;
     set(frame(next, camera.x + width * d, camera.y + height * d));
   }
@@ -38,45 +49,67 @@ function Canvas({ width, height, label, children, drop, clear }: {
   }
   function down(e: Pointer) {
     const target = e.target as Element;
-    const id = target.closest("[data-token]")?.getAttribute("data-token") ?? undefined;
-    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    drag.current = { id: pointers.current.size === 1 ? id : undefined, moved: false };
-    if (target instanceof Element) target.setPointerCapture(e.pointerId);
+    cancel();
+    moved.current=false;
+    if (!interactive) return;
+    pointers.current.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if (pointers.current.size>1) moved.current=true;
+    else if (hold && !target.closest('[role="button"]')) {
+      const destination=point(e);
+      timer.current=setTimeout(()=>{moved.current=true;hold(destination);},350);
+    }
+    target.setPointerCapture(e.pointerId);
   }
   function move(e: Pointer) {
     const prev = pointers.current.get(e.pointerId);
     if (!prev) return;
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
-    if (!drag.current.moved && Math.hypot(dx, dy) < 4) return;
-    drag.current.moved = true;
+    if (!moved.current && Math.hypot(dx, dy) < 4) return;
+    cancel();moved.current = true;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const other = [...pointers.current].find(([id]) => id !== e.pointerId)?.[1];
     if (other) zoom(Math.hypot(e.clientX - other.x, e.clientY - other.y) / Math.max(1, Math.hypot(prev.x - other.x, prev.y - other.y)));
-    else if (!drag.current.id) {
+    else {
       const scale = e.currentTarget.getScreenCTM()!.a;
       set(frame(camera.zoom, camera.x - dx / scale, camera.y - dy / scale));
     }
   }
   function up(e: Pointer) {
     pointers.current.delete(e.pointerId);
-    if (drag.current.moved && drag.current.id) drop?.(drag.current.id, point(e));
-    else if (!drag.current.moved && !(e.target as Element).closest('[role="button"]')) clear?.();
+    cancel();
+    if (!moved.current && !(e.target as Element).closest('[role="button"]')) clear?.();
   }
   return <div class="canvas">
-    <svg role="group" aria-label={label} viewBox={[camera.x, camera.y, width / camera.zoom, height / camera.zoom].join(" ")}
+    <svg role="group" style={{touchAction:interactive ? "none" : "pan-y"}}
+      onKeyDown={e=>{
+        if (!e.key.startsWith("Arrow")) return;
+        const items=[...e.currentTarget.querySelectorAll<SVGGElement>('[role="button"]')];
+        const index=items.indexOf(e.target as SVGGElement);
+        if (index<0) return;
+        e.preventDefault();
+        const offset=["ArrowDown","ArrowRight"].includes(e.key) ? 1 : -1;
+        const next=items[(index+offset+items.length)%items.length];
+        items[index].tabIndex=-1;next.tabIndex=0;next.focus({preventScroll:true});
+        const {e:x,f:y}=next.transform.baseVal.consolidate()!.matrix;
+        set(frame(camera.zoom,x-width/(2*camera.zoom),y-height/(2*camera.zoom)));
+      }} aria-label={label} viewBox={[camera.x, camera.y, width / camera.zoom, height / camera.zoom].join(" ")}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
-      onClickCapture={e => { if (e.detail && drag.current.moved) e.stopPropagation(); }}
-      onPointerCancel={e => pointers.current.delete(e.pointerId)}>{children}</svg>
+      onClickCapture={e => { if (e.detail && moved.current) e.stopPropagation(); }}
+      onPointerCancel={e => {cancel();moved.current=true;pointers.current.delete(e.pointerId);}}>{children}</svg>
     <div class="row zoom">
       <button aria-label="Zoom out" disabled={camera.zoom === 1} onClick={() => zoom(0.75)}>−</button>
       <button onClick={() => set(initial)}>Fit</button>
-      <button aria-label="Zoom in" disabled={camera.zoom === 6} onClick={() => zoom(1.5)}>+</button>
+      <button aria-label="Zoom in" disabled={camera.zoom === maxZoom} onClick={() => zoom(1.5)}>+</button>
     </div>
   </div>;
 }
-function activate(fn: () => void) {
+function activate(fn: () => void,first=true) {
   return {
-    role: "button" as const, tabIndex: 0, onClick: fn,
+    role: "button" as const, tabIndex: first ? 0 : -1, onClick: fn,
+    onFocus:(e:FocusEvent)=>{
+      const target=e.currentTarget as SVGGElement;
+      for (const item of target.ownerSVGElement!.querySelectorAll<SVGGElement>('[role="button"]')) item.tabIndex=item===target ? 0 : -1;
+    },
     onKeyDown: (e: KeyboardEvent) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -91,8 +124,10 @@ function Inspector({ title, close, children }: { title: string; close(): void; c
     <aside class="inspector stack"><h3>{title}</h3>{children}<button onClick={close}>Close</button></aside>;
 }
 
-function coordinates(node: ConstellationData) {
-  const layered=node.layout==="sugiyama",force=node.layout==="force";
+export function coordinates(node: ConstellationData) {
+  const force=node.layout==="force";
+  const layered=!force && (node.layout==="sugiyama" || node.layout==="tiered" || node.nodes.length>10);
+  const index=new Map(node.nodes.map((n,i)=>[n.id,i]));
   const levels=new Map(node.nodes.map(n=>[n.id,n.tier ?? 0]));
   const children=Map.groupBy(node.edges,e=>e.from),parents=Map.groupBy(node.edges,e=>e.to);
   if (layered) {
@@ -106,9 +141,10 @@ function coordinates(node: ConstellationData) {
   }
   const byLevel=Map.groupBy(node.nodes,n=>levels.get(n.id)!);
   const tiers=[...byLevel.keys()].sort((a,b)=>a-b);
-  const width=layered ? Math.max(560,...[...byLevel.values()].map(n=>n.length*150)) :
-    force ? Math.max(560,Math.ceil(Math.sqrt(node.nodes.length))*140) : 560;
-  const height=layered ? Math.max(320,tiers.length*120) : force ? Math.max(320,width*.7) : 320;
+  const across=Math.max(4,Math.ceil(Math.sqrt(node.nodes.length*1.2)));
+  const width=layered ? Math.max(560,...[...byLevel.values()].map(n=>n.length*165)) :
+    force ? across*165 : 560;
+  const height=layered ? Math.max(320,tiers.length*175) : force ? Math.max(3,Math.ceil(node.nodes.length/across)+1)*120 : 320;
   const points = new Map<string, Point>();
   tiers.forEach((tier, j) => {
     const group = byLevel.get(tier)!;
@@ -121,7 +157,7 @@ function coordinates(node: ConstellationData) {
     }
     group.forEach((n, i) => {
       const offset = polar(115 * j / Math.max(1, tiers.length - 1), i * 360 / group.length - 90);
-      const web = polar(115, node.nodes.indexOf(n) * 360 / node.nodes.length - 90);
+      const web = polar(115, index.get(n.id)! * 360 / node.nodes.length - 90);
       const spiral=polar(Math.sqrt((points.size+.5)/node.nodes.length)*.41,137.508*points.size);
       const pos=force ? {x:width*(.5+spiral.x),y:height*(.5+spiral.y)} :
         layered ? {x:width*(i+.5)/group.length,y:height*(j+.5)/tiers.length} : node.layout === "tiered" ? {
@@ -131,8 +167,8 @@ function coordinates(node: ConstellationData) {
       points.set(n.id, pos);
     });
   });
-  if (force) for (let step=0;step<12;step++) {
-    // Spring relaxation with local collision repulsion. Stable input order,
+  if (force) for (let step=0;step<7;step++) {
+    // Spring relaxation before collision resolution. Stable input order,
     // no wall clock or random source, including for disconnected graphs.
     for (const e of node.edges) {
       const a=points.get(e.from)!,b=points.get(e.to)!;
@@ -140,19 +176,27 @@ function coordinates(node: ConstellationData) {
       const k=.03*(1-145/Math.max(1,Math.hypot(dx,dy)));
       a.x+=dx*k;a.y+=dy*k;b.x-=dx*k;b.y-=dy*k;
     }
-    const cells=new Map<string,Point[]>();
+  }
+  if (force) {
+    // Settle the relaxed points into the nearest free label-sized cell.
+    // Springs alone can bunch parents together where many links converge.
+    const rows=height/120;
+    const occupied=new Uint8Array(across*rows);
     for (const p of points.values()) {
-      const x=Math.floor(p.x/130),y=Math.floor(p.y/90);
-      for (let i=x-1;i<=x+1;i++) for (let j=y-1;j<=y+1;j++) for (const other of cells.get(i+":"+j) ?? []) {
-        const dx=p.x-other.x,dy=p.y-other.y,r=Math.hypot(dx/130,dy/90);
-        if (r>=1) continue;
-        const k=.5*(1-r)/Math.max(.001,r);
-        p.x+=dx*k;p.y+=dy*k;other.x-=dx*k;other.y-=dy*k;
+      const x=between(Math.floor(p.x/165),0,across-1),y=between(Math.floor(p.y/120),0,rows-1);
+      let best=Infinity,cell=-1;
+      for (let r=0;cell===-1 && r<Math.max(across,rows);r++) {
+        for (let j=Math.max(0,y-r);j<=Math.min(rows-1,y+r);j++) {
+          for (let i=Math.max(0,x-r);i<=Math.min(across-1,x+r);i++) {
+            if (occupied[j*across+i] || Math.max(Math.abs(i-x),Math.abs(j-y))!==r) continue;
+            const distance=((i+.5)*165-p.x)**2+((j+.5)*120-p.y)**2;
+            if (distance<best) {best=distance;cell=j*across+i;}
+          }
+        }
       }
-      p.x=between(p.x,55,width-55);p.y=between(p.y,28,height-46);
-      const key=x+":"+y;
-      if (!cells.has(key)) cells.set(key,[]);
-      cells.get(key)!.push(p);
+      occupied[cell]=1;
+      p.x=(cell%across+.5)*165;
+      p.y=(Math.floor(cell/across)+.5)*120;
     }
   }
   return {tiers,points,width,height,byLevel};
@@ -162,15 +206,17 @@ export function Constellation({ node }: { node: ConstellationData }) {
   const [id, set] = useState(desktop ? node.nodes[0].id : "");
   const [inspect, show] = useState(false);
   useEffect(() => { if (desktop || mobile) show(false); }, [desktop, mobile]);
-  const selected = node.nodes.find(n => n.id === id);
+  const nodes=useMemo(()=>new Map(node.nodes.map(n=>[n.id,n])),[node]);
+  const selected=nodes.get(id);
   const {tiers,points,width,height,byLevel}=useMemo(()=>coordinates(node),[node]);
   const [canvas,toggle]=useState(false);
+  useEffect(()=>{if (!mobile) toggle(false);},[mobile]);
   const caption=(e:ConstellationData["edges"][number])=>
-    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : e.polarity==="neutral" ? "○ " : "")+(e.label ?? e.kind);
+    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : "! ")+(e.label ?? e.kind);
   const header=<>
     {node.poolBar && render([node.poolBar])}
     {node.domainBadges?.length ? render([{type:"BadgeStrip",badges:node.domainBadges}]) : null}
-    {mobile && <button aria-pressed={canvas} onClick={()=>toggle(!canvas)}>{canvas ? "Show list" : "Show canvas"}</button>}
+    {mobile && !canvas && <button onClick={()=>toggle(true)}>Inspect Graph</button>}
   </>;
   const details = selected && <>
     {selected.domainBadge ? render([{type:"BadgeStrip",badges:[selected.domainBadge]}]) :
@@ -178,44 +224,49 @@ export function Constellation({ node }: { node: ConstellationData }) {
     {selected.rank!=null && <strong>Rank {selected.rank}{selected.maxRank!=null && " / "+selected.maxRank}</strong>}
     <p>{selected.summary}</p>
     {node.edges.filter(e=>e.from===id || e.to===id).map(e=>{
-      const other=node.nodes.find(n=>n.id===(e.from===id ? e.to : e.from))!;
+      const other=nodes.get(e.from===id ? e.to : e.from)!;
       return <button class="ghost" onClick={()=>set(other.id)}>{e.from===id ? "→ " : "← "}{caption(e)} · {other.label}</button>;
     })}
     {selected.state !== "locked" && selected.verbForm && render([selected.verbForm])}
   </>;
   if (mobile && !canvas) return <section class="stack">{header}
+    <h4>Tree List</h4>
     {tiers.map(tier => <section class="stack">
       {tiers.length>1 && <h4>Tier {tier + 1}</h4>}
       {byLevel.get(tier)!.map(n => <div>
         <button class="branch" aria-expanded={id === n.id} onClick={() => set(n.id === id ? "" : n.id)}>
-          {n.label} <span>{n.domainBadge?.label ?? n.state} {id === n.id ? "−" : "+"}</span>
+          {n.label} {n.rank!=null && <small>Rank {n.rank}{n.maxRank && "/"+n.maxRank}</small>} <span>{n.domainBadge?.label ?? n.state} {id === n.id ? "−" : "+"}</span>
         </button>
         {id === n.id && <div class="inspector stack">{details}</div>}
       </div>)}
     </section>)}
   </section>;
-  return <section class="stack">{header}<div class="spatial">
-    <Canvas width={width} height={height} label="Connections" clear={() => set("")}>
+  const graph=<section class="stack">{header}<div class="spatial">
+    <Canvas fullscreen={canvas} width={width} height={height} label="Connections" clear={() => set("")}>
       {node.edges.map(e => {
         const a = points.get(e.from)!, b = points.get(e.to)!;
-        const lit = node.nodes.find(n => n.id === e.from)?.state === "active";
+        const lit = nodes.get(e.from)?.state === "active";
         return <g><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={lit ? "var(--accent)" : "var(--border-control)"}
           stroke-width={lit ? 2 : 1} stroke-dasharray={lit ? undefined : "4 4"}><title>{e.kind}</title></line>
-          {(e.label || e.polarity) && <text x={(a.x+b.x)/2} y={(a.y+b.y)/2-5} font-size="12"
-            paint-order="stroke" stroke="var(--bg-elevated)" stroke-width="4">{caption(e)}</text>}</g>;
+          <text x={(a.x+b.x)/2} y={(a.y+b.y)/2+12} font-size="12"
+            paint-order="stroke" stroke="var(--bg-elevated)" stroke-width="4">{caption(e)}</text></g>;
       })}
-      {node.nodes.map(n => {
+      {node.nodes.map((n,i) => {
         const { x, y } = points.get(n.id)!;
-        return <g {...activate(() => { set(n.id); show(!desktop); })} aria-label={[n.label,n.domainBadge?.label ?? n.state].filter(Boolean).join(", ")} aria-pressed={id === n.id}
+        return <g {...activate(() => { set(n.id); show(!desktop); },i===0)} aria-label={[n.label,n.domainBadge?.label ?? n.state].filter(Boolean).join(", ")} aria-pressed={id === n.id}
           class="skill" data-state={n.state} transform={`translate(${x} ${y})`}>
           <circle r="19" /><circle r="14" />
           <text y="5">{n.rank ?? (n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+")}</text>
           <text y="37" class="caption">{n.label}</text>
+          {(n.domainBadge || n.rank!=null) && <text y="54" class="caption" data-tone={n.domainBadge?.tone}>
+            {[n.domainBadge?.label,n.rank!=null && "Rank "+n.rank+(n.maxRank ? "/"+n.maxRank : "")].filter(Boolean).join(" · ")}
+          </text>}
         </g>;
       })}
     </Canvas>
     {selected && (desktop || inspect) && <Inspector title={selected.label} close={() => { set(""); show(false); }}>{details}</Inspector>}
   </div></section>;
+  return mobile ? <Dialog title="Connections" fullscreen close={()=>{toggle(false);show(false);}}>{graph}</Dialog> : graph;
 }
 
 function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number] }) {
@@ -236,6 +287,10 @@ function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number
 export function ParcelMap({ node }: { node: Parcel }) {
   const { mobile, desktop, host, readOnly } = useView();
   const [drawing, draw] = useState(false);
+  const [armed,arm]=useState(false);
+  const [destination,pickDestination]=useState("");
+  const [receipt,record]=useState<Receipt>(),[busy,wait]=useState(false),[error,fail]=useState("");
+  const compact=!desktop;
   const [floorId, floor] = useState(node.activeFloorId ?? node.floors?.[0].id);
   const [lens, pick] = useState(node.lenses[0]?.id);
   const [focusId, focus] = useState(node.focusOverlay?.tokenId ?? "");
@@ -256,8 +311,31 @@ export function ParcelMap({ node }: { node: Parcel }) {
   const metric = node.lenses.find(l => l.id === lens)?.metricKey;
   const read = (room: Parcel["parcels"][number]) => metric && room.metrics?.[metric] !== undefined ?
     displayText(room.metrics[metric]) : "";
-  function clear() { focus(""); show(false); }
-  function choose(id: string) { focus(id); show(!desktop); }
+  function clear() { focus(""); show(false);pickDestination("");arm(false); }
+  function choose(id: string) { focus(id); show(!desktop);pickDestination("");arm(true); }
+  async function move(room:typeof rooms[number],point?:Point) {
+    if (!selected || readOnly || busy) return;
+    wait(true);fail("");
+    try {
+      const change=await host.moveToken(selected.id,room.id,point?.x ?? room.x+room.width/2,point?.y ?? room.y+room.height/2);
+      if (change) record(change);
+      else draw(false);
+      show(false);pickDestination("");arm(false);
+    } catch {fail("Couldn’t move this person. Check the destination and try again.");}
+    finally {wait(false);}
+  }
+  function held(p:Point) {
+    const room=rooms.find(r=>{
+      const dx=Math.abs(p.x-r.x-r.width/2),dy=Math.abs(p.y-r.y-r.height/2);
+      if (hex) {
+        const [a,b]=hex.orientation==="flat" ? [dx,dy] : [dy,dx];
+        return b<=Math.sqrt(3)*hex.radius/2 && a+b/Math.sqrt(3)<=hex.radius;
+      }
+      if (route) return (2*dx/r.width)**2+(2*dy/r.height)**2<=1;
+      return dx<=r.width/2 && dy<=r.height/2;
+    });
+    if (room) void move(room,route || hex ? undefined : p);
+  }
   useEffect(() => { if (desktop) show(false); }, [desktop]);
   useEffect(() => {
     const dismiss = (e: KeyboardEvent) => {
@@ -276,20 +354,29 @@ export function ParcelMap({ node }: { node: Parcel }) {
       <span>— Clear speech · {node.focusOverlay.clearMeters} m</span>
       <span>┄ Muffled speech · {node.focusOverlay.muffledMeters} m</span>
     </div>}
-    {!readOnly && <label>Move to<select value={selected.parcelId} onChange={e => {
-      const r = rooms.find(room => room.id === e.currentTarget.value)!;
-      host.moveToken(selected.id, r.id, r.x + r.width / 2, r.y + r.height / 2);
-    }}>{rooms.map(r => <option value={r.id}>{r.label}</option>)}</select></label>}
+    {!readOnly && <>
+      <label>Move to<select value={destination} onChange={e=>pickDestination(e.currentTarget.value)}>
+        <option value="">Choose a destination</option>
+        {rooms.filter(r=>r.id!==selected.parcelId).map(r=><option value={r.id}>{r.label}</option>)}
+      </select></label>
+      <button class="primary" disabled={!destination || busy} onClick={()=>{
+        const room=rooms.find(r=>r.id===destination);
+        if (room) void move(room);
+      }}>Move here</button>
+      {error && <p role="alert">{error}</p>}
+    </>}
   </Inspector>;
-  return <section class="stack">
-    {mobile && <div class="row segments">{(route ? ["Places","Routes"] : hex ? ["Regions","Hex map"] : ["Zone Clusters","Floor Plan"]).map((name, i) =>
-      <button aria-pressed={drawing === !!i} onClick={() => draw(!!i)}>{name}</button>)}</div>}
+  const content=<section class="stack">
+    {compact && !drawing && <div class="row">
+      <h4>Room / Region List</h4>
+      <button class="primary" onClick={()=>draw(true)}>Interact / Fullscreen Map</button>
+    </div>}
     {strip}
     <div class="row lenses">{node.lenses.map(l =>
       <button aria-pressed={lens === l.id} onClick={() => pick(l.id)}>{l.label}</button>)}
       <small>{route ? "Travel routes" : (hex ? "One hex" : "One square")+" · "+scaleMeters+" m"}</small>
     </div>
-    {mobile && !drawing ? <div class="stack">{rooms.map(r => {
+    {compact && !drawing && <div class="stack">{rooms.map(r => {
       const group = tokens.filter(t => t.parcelId === r.id);
       return <div class="zone stack"><h4>{r.label} · {group.length} {group.length === 1 ? "person" : "people"}</h4>
         <small>{[r.anchorZone,read(r)].filter(Boolean).join(" · ")}</small>
@@ -297,15 +384,11 @@ export function ParcelMap({ node }: { node: Parcel }) {
           <p>{e.label ?? "Route"} → {node.parcels.find(t=>t.id===(e.from===r.id ? e.to : e.from))?.label}</p>)}
         <div class="row">{group.map(t => <button aria-pressed={t === selected} onClick={() => choose(t.id)}>{t.label}</button>)}</div>
       </div>;
-    })}</div> :
+    })}</div>}
       <div class="spatial">
-        <Canvas key={floorId} width={width} height={height} label={route ? "Travel routes" : hex ? "Regions" : "Floor plan"} clear={clear} drop={(id, pt) => {
-          const room = rooms.find(r => pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height);
-          if (room && !readOnly) {
-            host.moveToken(id, room.id, pt.x, pt.y);
-            focus(id);
-          }
-        }}>
+        <Canvas key={floorId} width={width} height={height} fullscreen={drawing}
+          label={route ? "Travel routes" : hex ? "Regions" : "Floor plan"} clear={clear}
+          hold={!readOnly && selected && armed && !busy ? held : undefined}>
           <defs><pattern id={grid} width="1" height="1" patternUnits="userSpaceOnUse">
             <path d="M1 0H0V1" stroke="var(--border-subtle)" stroke-width=".055" fill="none" />
           </pattern></defs>
@@ -314,7 +397,8 @@ export function ParcelMap({ node }: { node: Parcel }) {
             if (!a || !b) return null;
             const x=a.x+a.width/2,y=a.y+a.height/2,u=b.x+b.width/2,v=b.y+b.height/2;
             return <g><line x1={x} y1={y} x2={u} y2={v} stroke="var(--accent)" stroke-width=".14"/>
-              <text x={(x+u)/2} y={(y+v)/2-.3} font-size=".8">{edge.bidirectional ? "↔ " : "→ "}{edge.label} {edge.weight}</text></g>;
+              <text x={(x+u)/2} y={(y+v)/2-.3} font-size=".8" paint-order="stroke"
+                stroke="var(--bg-elevated)" stroke-width=".32">{edge.bidirectional ? "↔ " : "→ "}{edge.weight} {edge.label}</text></g>;
           })}
           {rooms.map(r => route ? <ellipse cx={r.x+r.width/2} cy={r.y+r.height/2} rx={r.width/2} ry={r.height/2}
             fill="var(--bg-surface)" stroke="currentColor" stroke-width=".14"/> : hex ?
@@ -333,22 +417,33 @@ export function ParcelMap({ node }: { node: Parcel }) {
             <text x={r.x + r.width / 2} y={r.y + (hex || route ? r.height/2 : 1.4)} font-size={mobile ? 1 : .82}>{r.label}</text>
             <text x={r.x + r.width / 2} y={r.y + (hex || route ? r.height/2+1.2 : 2.6)} font-size={mobile ? .95 : .72} fill="var(--accent)">{read(r)}</text>
           </g>)}
-          {tokens.map(t => <g transform={`translate(${t.x} ${t.y})`} data-token={readOnly ? undefined : t.id} class="person"
-            aria-label={t.label} aria-pressed={selected === t} {...activate(() => choose(t.id))}>
+          {tokens.map((t,i) => <g transform={`translate(${t.x} ${t.y})`} data-token={readOnly ? undefined : t.id} class="person"
+            aria-label={t.label} aria-pressed={selected === t} {...activate(() => choose(t.id),i===0)}>
             <circle r={width * (mobile ? .08 : .04)} fill="transparent" />
             <circle r=".8" stroke="var(--bg-elevated)" stroke-width=".1" fill="var(--accent)" />
             <text y=".25" font-size=".75" fill="var(--fg-on-accent)">{t.label[0]}</text>
           </g>)}
         </Canvas>
-        {!mobile && (inspect || desktop) && panel}
-      </div>}
-    {mobile && inspect && panel}
-    {(!mobile || drawing) && <div class="row">{tokens.map(t =>
+        {desktop && panel}
+      </div>
+    {compact && inspect && panel}
+    {!inspect && error && <p role="alert">{error}</p>}
+    {receipt && <div role="status" class="row">{receipt.summary}
+      <button disabled={busy} onClick={async()=>{
+        wait(true);fail("");
+        try {await receipt.undo();record(undefined);}
+        catch {fail("Couldn’t undo this move. Check for newer changes.");}
+        finally {wait(false);}
+      }}>Undo</button></div>}
+    {(desktop || drawing) && !readOnly && selected && armed && <small>Hold a destination to move {selected.label} there.</small>}
+    {(desktop || drawing) && <div class="row">{tokens.map(t =>
       <button aria-pressed={t === selected} onClick={() => choose(t.id)}>{t.label}</button>)}</div>}
     {!!portals.length && <details><summary>Doors and sound</summary>
       {portals.map(p => <p><strong>{p.label}</strong> · {p.traversal} · {p.visual} · {p.attenuationDb} dB loss</p>)}
     </details>}
   </section>;
+  return drawing ? <Dialog title={route ? "Travel routes" : hex ? "Regions" : "Floor plan"} fullscreen busy={busy}
+    close={()=>{draw(false);show(false);}}>{content}</Dialog> : content;
 }
 
 export function CycleDial({ node }: { node: NodeOf<"CycleDial"> }) {

@@ -1,10 +1,14 @@
 // UX-SPEC §4. Validate once per immutable document / viewer, before mounting
 // any nested components. Adjacent clocks share a single scroll and snap track.
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { validateViewSpec, type MountScope, type ViewNode } from "../../blueprints/viewspec";
+import { validateViewSpec, type ViewSpecV2Document, type MountScope, type ViewNode } from "../../blueprints/viewspec";
 import { Accordion, BadgeStrip, BoardView, MatrixGrid, Callout, EmptyNotice, EntityLink, KeyValueList, LedgerTable, MetricRow, ProgressBar } from "./core-primitives";
 import { ActionButton, ComparisonSplit, TimelineList, VerbForm, View, type ViewHost } from "./interactive-primitives";
 import { Constellation, CycleDial, FolioCard, ParcelMap } from "./expressive-primitives";
+
+import { EntityQuickInspector } from "./EntityQuickInspector";
+import { useWorkspace, type WorkspacePage } from "./workspace";
+import styles from "./workspace-studio.css" with { type: "text" };
 
 function primitive(node: ViewNode) {
   switch (node.type) {
@@ -57,16 +61,32 @@ function useMedia(query: string) {
   return matches;
 }
 
-export function ViewSpecRenderer({ document, host, scope }: { document: unknown; host: ViewHost; scope?: MountScope }) {
-  const mobile = useMedia("(max-width: 767px)");
-  const desktop = useMedia("(min-width: 1024px)");
-  const result = useMemo(() => validateViewSpec(document, scope), [document, scope]);
-  if (result.ok && !result.value.nodes.length) return null;
-  // A graph's own pool meter must not select the old two-column progress layout.
-  const workspace=result.ok && (result.value.workspace || result.value.nodes.some(n=>
-    n.type==="MatrixGrid" || n.type==="BoardView" || n.type==="Constellation" && n.poolBar));
-  return <View.Provider value={{ host, render, mobile, desktop, readOnly:scope?.readOnly || scope?.readOnlyCompanion }}>
-    {result.ok ? <div class="view stack" style={workspace ? {gridTemplateColumns:"minmax(0, 1fr)"} : undefined}>{render(result.value.nodes)}</div> :
-      <Callout node={{ type: "Callout", tone: "warn", title: "This view needs attention in Blueprint Forge", body: result.errors.join(" ") }} />}
+export function ViewSpecRenderer(props: {
+  document: unknown; host: ViewHost; scope?: MountScope; compact?:boolean;
+} & Omit<WorkspacePage,"spec">) {
+  const { document,host,scope,compact }=props;
+  const small=useMedia("(max-width: 767px)");
+  const large=useMedia("(min-width: 1024px) and (pointer: fine)");
+  const input=useMemo<WorkspacePage>(()=>{
+    if (document && typeof document==="object" && "spec" in document) return document as WorkspacePage;
+    const {document:spec,host,scope,compact,...page}=props;
+    return {...page,spec:spec as ViewSpecV2Document};
+  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.items,props.realityId]);
+  const view=useWorkspace(input,host,scope);
+  const result=useMemo(()=>validateViewSpec(view.document,scope),[view.document,scope]);
+  if (result.ok && !result.value.nodes.length || input.spec===null) return null;
+  const workspace=result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some(n=>
+    n.type==="MatrixGrid" || n.type==="BoardView" || n.type==="Constellation" && n.poolBar) ? "wide" : undefined));
+  return <View.Provider value={{host:view.host,render,mobile:compact || small,desktop:!compact && large,
+    composition:view.composition,readOnly:scope?.readOnly || scope?.readOnlyCompanion}}>
+    <style>{styles}</style>
+    {result.ok ? <>
+      {view.header}
+      <div class="view stack" data-workspace={workspace} data-compact={compact} hidden={!!view.tab}>
+        {render(result.value.nodes)}
+      </div>
+      {view.tab}{view.dialog}
+      {view.entity && <EntityQuickInspector key={view.entity} host={view.host} entityId={view.entity} close={()=>view.inspect("")}/>}
+    </> : <Callout node={{type:"Callout",tone:"warn",title:"This view needs attention in Blueprint Forge",body:result.errors.join(" ")}}/>}
   </View.Provider>;
 }

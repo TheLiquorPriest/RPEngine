@@ -1,8 +1,9 @@
 // UX-SPEC §4.1. Semantic readouts, disclosures and a measured, windowed ledger.
 // The host owns paging. Sorting and collapse operate on the supplied slice.
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { validateViewSpec } from "../../blueprints/viewspec";
 import type { DisplayValue, NodeOf, ViewNode } from "../../blueprints/viewspec";
-import { useView } from "./interactive-primitives";
+import { Dialog, useView, type Receipt } from "./interactive-primitives";
 
 type Props<T extends ViewNode["type"]> = { node: NodeOf<T> };
 type BadgeData = NodeOf<"BadgeStrip">["badges"][number];
@@ -36,14 +37,14 @@ export function MetricRow({ node }: Props<"MetricRow">) {
   const { mobile } = useView();
   const [all, setAll] = useState(false);
   const limited = mobile && node.items.length > 3;
-  const items = limited && !all ? [...node.items].sort((a, b) => Number(!!b.mobilePriority) - Number(!!a.mobilePriority)).slice(0, 3) : node.items;
+  const items = limited ? [...node.items].sort((a, b) => Number(!!b.mobilePriority) - Number(!!a.mobilePriority)).slice(all ? 3 : 0, all ? 4 : 3) : node.items;
   return <div>
     <dl class="metrics">{items.map(i => <div>
       <dt>{i.label}</dt>
       <dd data-tone={i.tone}><Value value={i.value} /> {i.unit && <small>{i.unit}</small>}
         {i.delta !== undefined && <small> · <Value value={i.delta} /></small>}</dd>
     </div>)}</dl>
-    {limited && <button class="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : "Show all"}</button>}
+    {limited && <button class="ghost" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Main figures" : "More figures"}</button>}
   </div>;
 }
 export function ProgressBar({ node }: Props<"ProgressBar">) {
@@ -139,7 +140,7 @@ function useWindow(rows: ReturnType<typeof outline>, mobile: boolean) {
   const [revision, resize] = useState(0);
   const offsets = useMemo(() => {
     const prefix = [0];
-    for (const { row } of rows) prefix.push(prefix.at(-1)! + (sizes.get(row.id) ?? (mobile ? 400 : 100)));
+    for (const { row } of rows) prefix.push(prefix.at(-1)! + (sizes.get(row.id) ?? (mobile ? 112 : 88)));
     return prefix;
   }, [rows, sizes, mobile, revision]);
   function index(y: number) {
@@ -178,15 +179,79 @@ function useWindow(rows: ReturnType<typeof outline>, mobile: boolean) {
   return { ref, start, end, before: offsets[start], after: offsets.at(-1)! - offsets[end], setTop };
 }
 
+function SelectedDetails({id}:{id:string}) {
+  const {composition,render,readOnly}=useView();
+  const [nodes,show]=useState<ViewNode[]>(),[failed,fail]=useState(false),[attempt,retry]=useState(0);
+  useEffect(()=>{
+    if (!composition?.detail) return;
+    const controller=new AbortController();
+    fail(false);
+    void composition.detail(id,controller.signal).then(spec=>{
+      const result=validateViewSpec(spec,{readOnly});
+      if (result.ok) show(result.value.nodes);
+      else fail(true);
+    }).catch(()=>{if (!controller.signal.aborted) fail(true);});
+    return ()=>controller.abort();
+  },[id,attempt]);
+  if (!composition?.detail) return null;
+  if (failed) return <div role="alert">Details couldn’t load. <button onClick={()=>retry(attempt+1)}>Retry</button></div>;
+  return nodes ? <>{render(nodes)}</> : <p role="status">Loading details…</p>;
+}
+
 export function LedgerTable({ node }: Props<"LedgerTable">) {
-  const { render, mobile, host } = useView();
+  const { render, mobile, host, composition } = useView();
+  const [detail,inspect]=useState("");
+  const [term,search]=useState(""),[column,choose]=useState(""),[value,filter]=useState("");
+  const {columns,primaryColumn,secondaryColumn,pagination}=node;
+  const remote=composition?.search;
+  const key=column==="status" ? "statusKey" : column;
+  const indexed=!!remote && ["statusKey","sortText","tags","uniqueKey"].includes(key);
+  const selection=indexed && value ? key+"="+value : "";
+  const last=useRef("");
+  useEffect(()=>{
+    if (!remote) return;
+    const signature=term+"|"+selection;
+    if (signature===(last.current || "|")) return;
+    const timer=setTimeout(()=>{
+      last.current=signature;
+      remote({q:term.trim(),filters:indexed && value ? {[key]:value} : {}});
+    },240);
+    return ()=>clearTimeout(timer);
+  },[term,selection]);
+  const filtered=useMemo(()=>{
+    const matches=(s:DisplayValue,q:string)=>displayText(s ?? "").toLowerCase().includes(q.trim().toLowerCase());
+    if ((remote || !term) && (!column || !value || indexed)) return node.rows;
+    return node.rows.filter(r=>(remote || !term || Object.values(r.cells).some(v=>matches(v,term))) &&
+      (!column || !value || indexed || matches(r.cells[column],value))).map(r=>({...r,parentId:undefined}));
+  },[term,node.rows,value,column,indexed,!!remote]);
   const [sort, setSort] = useState("");
   const [direction, setDirection] = useState(1);
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const rows = useMemo(() => outline(node.rows, sort, direction, collapsed), [node.rows, sort, direction, collapsed]);
+  const rows = useMemo(() => outline(filtered, sort, direction, collapsed), [filtered, sort, direction, collapsed]);
   const w = useWindow(rows, mobile);
-  const { columns, primaryColumn, secondaryColumn, pagination } = node;
-  const extra = columns.filter(c => c.key !== primaryColumn && c.key !== secondaryColumn);
+  useLayoutEffect(()=>{ w.ref.current?.scrollTo(0,0);w.setTop(0); },[filtered]);
+  const joined=composition?.columns ?? [];
+  const extensions=composition?.actions ?? [];
+  const selected=node.rows.find(r=>r.id===detail);
+  const status=columns.find(c=>/^(status|statusLabel|statusKey)$/.test(c.key));
+  const amount=columns.find(c=>c.format==="amount" || /^(balance|amount|price|value)(Label|Minor)?$/.test(c.key));
+  const paged=!!(remote || pagination?.previous || pagination?.next || composition?.previous);
+  const diff=node.rows.some(r=>r.diff);
+  const actionable=!!extensions.length || node.rows.some(r=>r.actions?.length);
+  function badges(row:Entry,full=false) {
+    const base=row.badge ?? (status && row.cells[status.key] ? {label:displayText(row.cells[status.key])} : undefined);
+    const extra=(composition?.badges ?? []).flatMap(p=>{
+      const label=p.value(row.id);
+      return label ? [{label,tooltip:p.label,tone:p.tone(row.id)}] : [];
+    });
+    const severity={neg:3,warn:2,info:1,pos:0};
+    extra.sort((a,b)=>(severity[b.tone ?? "pos"]-severity[a.tone ?? "pos"]));
+    const visible=full ? extra : extra.slice(0,mobile ? 1 : 2);
+    if (!base && !visible.length) return null;
+    return <div class="row badges">{base && <Badge badge={base}/>}{visible.map(b=><Badge badge={b}/>)}
+      {!full && !mobile && extra.length>2 && <details><summary>+{extra.length-2}</summary>{extra.slice(2).map(b=><Badge badge={b}/>)}</details>}
+    </div>;
+  }
   const visible = rows.slice(w.start, w.end);
   function sortBy(key: string) {
     setSort(key);
@@ -203,56 +268,86 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
           else next.add(row.id);
           setCollapsed(next);
         }}>{folded ? "▸" : "▾"}</button>}
-      <strong><Value value={row.cells[primaryColumn]} /></strong> {row.badge && <Badge badge={row.badge} />}
+      <button class="ghost entry-title" onClick={()=>inspect(row.id)}><strong><Value value={row.cells[primaryColumn]} /></strong></button>
+      {!mobile && badges(row)}
     </div>;
   }
-  const actions = (row: Entry) => row.actions?.length ? <div class="row">{render(row.actions)}</div> : null;
+  function actions(row:Entry,all=false) {
+    const base=row.actions ?? [];
+    const choices=[...base.map(a=>render([a])),...extensions.map(p=>
+      <button onClick={()=>composition?.select(p,row.id)}>{p.label}</button>)];
+    if (!choices.length) return null;
+    return <div class="row">{all ? choices : <>{choices[0]}
+      {choices.length>1 && <button aria-label="More actions" onClick={()=>inspect(row.id)}>⋯</button>}</>}</div>;
+  }
   function fields(row: Entry, list: Column[]) {
     return <dl class="facts dense">{list.map(c => <div>
       <dt>{c.label}</dt><dd><Value value={row.cells[c.key] ?? "—"} format={c.format} /></dd>
     </div>)}</dl>;
   }
-  const span = columns.length + 2;
+  const span = columns.length + Math.min(2,joined.length)+Number(diff)+Number(actionable);
   const gap = (height: number) => <tr aria-hidden="true"><td style={{ height: height + "px", padding: 0, border: 0 }} colSpan={span} /></tr>;
   return <section class="ledger stack">
+    <div class="row ledger-filters">
+      <input type="search" aria-label="Search entries" placeholder={!remote && paged ? "Search this page" : "Search entries"} value={term} onInput={e=>search(e.currentTarget.value)}/>
+      <select aria-label="Filter by column" value={column} onChange={e=>{choose(e.currentTarget.value);filter("");}}>
+        <option value="">All columns</option>{columns.map(c=><option value={c.key}>{c.label}</option>)}
+      </select>
+      {column && <input type="search" aria-label="Column filter" value={value} placeholder={paged && !indexed ? "Filter this page" : "Filter by value"} onInput={e=>filter(e.currentTarget.value)}/>}
+    </div>
     <div class="row">
       <strong>{pagination?.total ?? node.rows.length} entries</strong>
       {node.batchActions && render(node.batchActions)}
-      {pagination?.previous && <button onClick={() => host.page(pagination.previous!)}>Previous</button>}
-      {pagination?.next && <button onClick={() => host.page(pagination.next!)}>Next</button>}
-      {mobile && <select aria-label="Sort entries" value={sort} onChange={e => sortBy(e.currentTarget.value)}>
+      {composition?.previous ? <button onClick={composition.previous}>Previous</button> : pagination?.previous && <button onClick={() => host.page(pagination.previous!,host.asOfStateSeq)}>Previous</button>}
+      {pagination?.next && <button onClick={() => host.page(pagination.next!,host.asOfStateSeq)}>Next</button>}
+      {mobile && !paged && <select aria-label="Sort entries" value={sort} onChange={e => sortBy(e.currentTarget.value)}>
         <option value="">Ledger order</option>{columns.map(c => <option value={c.key}>{c.label}</option>)}
       </select>}
     </div>
-    {!rows.length ? render([node.emptyNotice]) :
+    {selected && <Dialog drawer title={displayText(selected.cells[primaryColumn])} close={()=>inspect("")}>
+      <div class="stack fields">{badges(selected,true)}{fields(selected,columns)}
+        {selected.diff && <Diff diff={selected.diff}/>}
+        {[...joined,...(composition?.sections ?? [])].map(p=><div class="row">
+          <strong>{p.label}</strong>{p.value(selected.id) || "—"}
+          {p.specId && <button onClick={()=>composition?.select(p,selected.id)}>Open {p.label}</button>}
+        </div>)}
+        <SelectedDetails key={selected.id} id={selected.id}/>
+        {actions(selected,true)}
+      </div></Dialog>}
+    {!rows.length ? term || value ? <p>No matches. Try a different search.</p> : render([node.emptyNotice]) :
       <div class="ledger-window" tabIndex={0} role="region" aria-label="Ledger entries" ref={w.ref}
         onScroll={e => w.setTop(e.currentTarget.scrollTop)}>
         {mobile ? <>
           <div style={{ height: w.before + "px" }} />
           {visible.map(item => {
             const { row } = item;
-            const count = row.diff ? 2 : 4;
-            return <article key={row.id} data-entry={row.id} class="ledger-card stack">
-              {heading(item)}<div><Value value={row.cells[secondaryColumn]} /></div>
-              {row.diff && <Diff diff={row.diff} />}
-              {fields(row, extra.slice(0, count))}
-              {extra.length > count && <details><summary>More fields</summary>{fields(row, extra.slice(count))}</details>}
-              {actions(row)}
+            const balance=amount ? row.cells[amount.key] : row.diff?.after;
+            const subtitle=row.cells[secondaryColumn];
+            const caption=joined.find(p=>p.value(row.id))?.value(row.id) ?? row.cells.custodian ?? row.cells.owner;
+            return <article key={row.id} data-entry={row.id} class="ledger-card" onClick={e=>{
+              if (!(e.target as Element).closest("button,summary")) inspect(row.id);
+            }}>
+              <div class="card-line">{heading(item)}{balance!=null && <strong><Value value={balance}/></strong>}</div>
+              <div class="card-line"><span>{amount?.key!==secondaryColumn && <Value value={subtitle}/>}</span>
+                {caption && <small><Value value={caption}/></small>}</div>
+              {badges(row)}
             </article>;
           })}
           <div style={{ height: w.after + "px" }} />
         </> : <table aria-rowcount={rows.length + 1}>
           <thead><tr>
             {columns.map(c => <th aria-sort={sort === c.key ? (direction === 1 ? "ascending" : "descending") : "none"}>
-              <button onClick={() => sortBy(c.key)}>{c.label} {sort === c.key ? (direction === 1 ? "↑" : "↓") : "↕"}</button>
+              {paged ? c.label : <button onClick={() => sortBy(c.key)}>{c.label} {sort === c.key ? (direction === 1 ? "↑" : "↓") : "↕"}</button>}
             </th>)}
-            <th>Reconciliation</th><th>Review</th>
+            {joined.slice(0,2).map(c=><th>{c.label}</th>)}
+            {diff && <th>Reconciliation</th>}{actionable && <th>Review</th>}
           </tr></thead>
           <tbody>{gap(w.before)}
             {visible.map((item, i) => <tr key={item.row.id} data-entry={item.row.id} aria-rowindex={w.start + i + 2}>
               {columns.map(c => <td style={{ textAlign: c.align }}>{c.key === primaryColumn ? heading(item) :
                 <Value value={item.row.cells[c.key] ?? "—"} format={c.format} />}</td>)}
-              <td>{item.row.diff && <Diff diff={item.row.diff} />}</td><td>{actions(item.row)}</td>
+              {joined.slice(0,2).map(c=><td>{c.value(item.row.id) || "—"}</td>)}
+              {diff && <td>{item.row.diff && <Diff diff={item.row.diff} />}</td>}{actionable && <td>{actions(item.row)}</td>}
             </tr>)}
             {gap(w.after)}</tbody>
         </table>}
@@ -263,12 +358,12 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
 // UX §4.2. Pivot a cross-tab by row on narrow screens. Cell actions remain
 // attached to their own row and column in either reading order.
 function Pager({pagination}:{pagination:Ledger["pagination"]}) {
-  const {host}=useView();
+  const {host,composition}=useView();
   if (!pagination) return null;
   return <nav class="row" aria-label="Pages">
-    {pagination.previous && <button onClick={()=>host.page(pagination.previous!)}>Previous</button>}
+    {composition?.previous ? <button onClick={composition.previous}>Previous</button> : pagination.previous && <button onClick={()=>host.page(pagination.previous!,host.asOfStateSeq)}>Previous</button>}
     {pagination.total!=null && <span>{pagination.total} entries</span>}
-    {pagination.next && <button onClick={()=>host.page(pagination.next!)}>Next</button>}
+    {pagination.next && <button onClick={()=>host.page(pagination.next!,host.asOfStateSeq)}>Next</button>}
   </nav>;
 }
 export function MatrixGrid({node}:Props<"MatrixGrid">) {
@@ -301,25 +396,66 @@ export function MatrixGrid({node}:Props<"MatrixGrid">) {
 }
 
 export function BoardView({node}:Props<"BoardView">) {
-  const {render,mobile}=useView();
-  const [selected,select]=useState("");
+  const {render,mobile,readOnly,host}=useView();
+  const [selected,select]=useState(""),[term,search]=useState(""),[id,inspect]=useState("");
+  const [receipt,show]=useState<Receipt>(),[error,fail]=useState(""),[busy,wait]=useState(false);
+  const origin=node.columns.find(c=>c.cards.some(card=>card.id===id));
+  const detail=origin?.cards.find(c=>c.id===id);
+  const movable=!readOnly && !!host.moveCard;
+  const drag=useRef<string>("");
+  async function move(cardId:string,to:string) {
+    if (busy || !movable || !cardId || node.columns.find(c=>c.id===to)?.cards.some(c=>c.id===cardId)) return;
+    wait(true);fail("");
+    try {
+      const change=await host.moveCard!(cardId,to);
+      if (host.showReceipt) host.showReceipt(change);
+      else show(change);
+      inspect("");select(to);
+    } catch {fail("Couldn’t move this card. Check the destination and try again.");}
+    finally {wait(false);}
+  }
   const active=node.columns.find(c=>c.id===selected) ?? node.columns[0];
   if (!active) return <>{render([node.emptyNotice])}</>;
   return <section class="stack">
+    <input type="search" aria-label="Filter cards" placeholder="Find a card, cost or tag" value={term} onInput={e=>search(e.currentTarget.value)}/>
+    {error && !detail && <p role="alert">{error}</p>}
+    {receipt && <div class="receipt row" role="status">{receipt.summary}
+      <button disabled={busy} onClick={async()=>{
+        wait(true);fail("");
+        try {await receipt.undo();show(undefined);}
+        catch {fail("Couldn’t undo this move. Check for newer changes.");}
+        finally {wait(false);}
+      }}>Undo</button></div>}
     {!node.columns.some(c=>c.count) && render([node.emptyNotice])}
     {mobile && <nav class="segments row" aria-label="Stages">{node.columns.map(c=>
       <button aria-pressed={active===c} onClick={()=>select(c.id)}>{c.label} · {c.count}</button>)}</nav>}
-    <div class={mobile ? "stack" : "plates"}>{(mobile ? [active] : node.columns).map(c=>
-      <section class="stack" key={c.id}>
+    <div class={mobile ? "stack" : "plates board-lanes"}>{(mobile ? [active] : node.columns).map(c=>{
+      const cards=c.cards.filter(card=>[card.title,card.subtitle,card.body,...(card.badges ?? []).map(b=>b.label)]
+        .join(" ").toLowerCase().includes(term.trim().toLowerCase()));
+      return <section class="stack" key={c.id} onDragOver={e=>{if (drag.current) e.preventDefault();}}
+        onDrop={e=>{if (drag.current) {e.preventDefault();void move(drag.current,c.id);drag.current="";}}}>
         {!mobile && <h4>{c.label} · {c.count}</h4>}
         {c.actions && render(c.actions)}
-        {c.cards.map(card=><article key={card.id} class="plate"><div class="stack">
-          <h4>{card.title}</h4>{card.subtitle && <small>{card.subtitle}</small>}
-          {card.badges?.length ? <BadgeStrip node={{type:"BadgeStrip",badges:card.badges}}/> : null}
-          {card.body && <p>{card.body}</p>}{card.actions && render(card.actions)}
-        </div></article>)}
-        {!c.cards.length && <p>No cards in this stage.</p>}
+        {cards.map(card=><article key={card.id} class="plate" draggable={movable && !mobile && !busy}
+          onDragStart={e=>{drag.current=card.id;e.dataTransfer?.setData("text/plain",card.title);}} onDragEnd={()=>drag.current=""}>
+          <div class="stack">
+            <h4><button class="ghost" onClick={()=>inspect(card.id)}>{card.title}</button></h4>
+            {card.subtitle && <small>{card.subtitle}</small>}
+            {card.badges?.length ? <BadgeStrip node={{type:"BadgeStrip",badges:card.badges}}/> : null}
+            {card.body && <p>{card.body}</p>}{card.actions && render(card.actions)}
+          </div></article>)}
+        {!cards.length && <p>{term ? "No matching cards." : "No cards in this stage."}</p>}
         <Pager pagination={c.pagination}/>
-      </section>)}</div>
+      </section>;
+    })}</div>
+    {detail && <Dialog drawer title={detail.title} busy={busy} close={()=>inspect("")}>
+      <div class="stack fields">
+        <small>{origin?.label} · {detail.subtitle}</small>
+        {detail.badges?.length ? <BadgeStrip node={{type:"BadgeStrip",badges:detail.badges}}/> : null}
+        {detail.body && <p>{detail.body}</p>}{detail.actions && render(detail.actions)}
+        {movable && node.columns.filter(c=>c!==origin).map(c=>
+          <button disabled={busy} onClick={()=>move(id,c.id)}>Move to {c.label}</button>)}
+        {error && <p role="alert">{error}</p>}
+      </div></Dialog>}
   </section>;
 }

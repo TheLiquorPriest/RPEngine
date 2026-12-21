@@ -1,0 +1,52 @@
+/* UX §4. Fit each reading order inside its host, including a narrow drawer. */
+:is(.studio,[data-voice]) .view[data-workspace] { grid-template-columns:minmax(0,1fr); }
+:is(.studio,[data-voice]) .view[hidden] { display:none; }
+:is(.studio,[data-voice]) .chapter .view[data-workspace] { grid-template-columns:minmax(0,1fr);align-items:start; }
+:is(.studio,[data-voice]) .chapter .view[data-workspace="dossier"]:not([data-compact="true"]) { grid-template-columns:minmax(0,1fr) auto; }
+:is(.studio,[data-voice]) .view[data-workspace="dossier"] > :is(.progress,.clocks,details,section,:first-child) { grid-column:1/-1; }
+:is(.studio,[data-voice]) .ledger-card { cursor:pointer;display:grid;gap:4px;padding:10px 14px; }
+:is(.studio,[data-voice]) .ledger-card .card-line { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);align-items:baseline;gap:10px; }
+:is(.studio,[data-voice]) .card-line > :last-child { text-align:end;max-width:40vw;overflow-wrap:anywhere;font-variant-numeric:tabular-nums; }
+:is(.studio,[data-voice]) .ledger-card .entry-title { text-align:start;font-size:var(--text-sm);padding:2px; }
+:is(.studio,[data-voice]) .card-line:first-child > div { display:flex;align-items:center;padding-inline-start:0!important; }
+:is(.studio,[data-voice]) .card-line:nth-child(2) { font-size:var(--text-sm);color:var(--fg-muted); }
+:is(.studio,[data-voice]) .ledger-filters > * { flex:1 1 130px;max-width:100%; }
+:is(.studio,[data-voice]) .ledger-window th { position:sticky;top:0;z-index:1;background:var(--bg-surface); }
+:is(.studio,[data-voice]) .ledger-window th[scope="row"] { position:sticky;left:0;top:auto;z-index:auto; }
+:is(.studio,[data-voice]) .ledger-window button[aria-label="More actions"] { min-width:44px;min-height:44px; }
+:is(.studio,[data-voice]) .board-lanes > section { align-content:start; }
+:is(.studio,[data-voice]) .board-lanes [draggable="true"] { cursor:grab; }
+:is(.studio,[data-voice]) .board-lanes h4 button { text-align:start; }
+:is(.studio,[data-voice]) .entity-picker [role="listbox"] { max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .32);overflow:auto; }
+:is(.studio,[data-voice]) .entity-picker [role="option"] { width:100%;display:flex;text-align:start;align-items:center;gap:12px;border:1px solid transparent; }
+:is(.studio,[data-voice]) .entity-picker [data-active="true"] { border-color:var(--accent); }
+:is(.studio,[data-voice]) .entity-picker [aria-selected="true"] { background:var(--bg-surface); }
+:is(.studio,[data-voice]) .entity-picker small { display:block; }
+:is(.studio,[data-voice]) .thumb { width:46px;flex:none; }
+:is(.studio,[data-voice]) .thumb :is(img,svg) { width:100%;height:44px;object-fit:cover; }
+:is(.studio,[data-voice]) .extension-warning { padding:8px 12px;border-inline-start:3px solid var(--tone-warn);background:var(--bg-surface); }
+:is(.studio,[data-voice]) .full-stage { position:fixed;inset:0;margin:0;width:100vw;max-width:none;height:100dvh;max-height:none;
+  border-radius:0;border:0;background:var(--bg-canvas);color:var(--fg-primary);
+  padding: max(28px,env(safe-area-inset-top)) max(28px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) max(28px,env(safe-area-inset-left)); }
+:is(.studio,[data-voice]) .full-stage > .dialog-head { position:sticky;top:0;padding:0 0 12px;z-index:4;background:var(--bg-canvas);margin-bottom:12px; }
+:is(.studio,[data-voice]) .full-stage .floors { position:static; }
+:is(.studio,[data-voice]) .full-stage .canvas > svg { height:clamp(220px,48dvh,760px); }
+:is(.studio,[data-voice]) .canvas svg:focus-within [role="button"]:focus-visible { outline:3px solid var(--accent);outline-offset:4px; }
+:is(.studio,[data-voice]) .studio-nav { display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-block:6px; }
+:is(.studio,[data-voice]) .studio-nav a { display:inline-flex;align-items:center;color:var(--accent);min-height:44px;padding:4px 12px;border-radius:var(--radius-sm);font-size:var(--text-sm); }
+:is(.studio,[data-voice]) .studio-nav a[aria-current] { color:var(--fg-on-accent);background:var(--accent);text-decoration:none; }
+@media(max-width:767px) {
+  :is(.studio,[data-voice]) dialog.drawer {
+    bottom:var(--kb-inset,var(--panel-inset,0px));
+    max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .9);
+  }
+  :is(.studio,[data-voice]) .drawer form footer { max-height:calc(var(--vvh,var(--panel-height,100dvh)) * .4);overflow:auto; }
+  :is(.studio,[data-voice]) .chapter .view[data-workspace="dossier"]:not([data-compact="true"]) { grid-template-columns:minmax(0,1fr); }
+  :is(.studio,[data-voice]) .ledger-window { overflow-x:hidden; }
+  :is(.studio,[data-voice]) .card-line button.tree { min-width:44px; }
+  :is(.studio,[data-voice]) .ledger-card .pill { max-width:100%;white-space:normal; }
+  :is(.studio,[data-voice]) .floors { position:static; }
+}
+@media(pointer:coarse) {
+  :is(.studio,[data-voice]) .view :is(button,input,select),:is(.studio,[data-voice]) .drawer :is(button,input,select),:is(.studio,[data-voice]) .full-stage button { min-height:44px; }
+}

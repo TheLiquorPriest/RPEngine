@@ -10,15 +10,18 @@ export interface Pairing {
   studioBase?: string;
 }
 export interface Snapshot {
-  now: { label: string; clockEpochMs: number };
+  now: { label: string; clockEpochMs: number; calendar?: string; sky?: string };
+  pov?: { name: string } | null;
+  tracks?: { label: string; current: number; max: number }[];
+  openFullStudioUrl?: string;
   headSeq: number;
   live: { turnSeq: number; phaseB1Status: string; phaseB2Status: string } | null;
   quests: { title: string }[];
-  folio: { viewSpec: unknown }[];
+  folio: { title?: string; viewSpec: unknown }[];
   studioUrl: string;
   cast?: {
     worldTitle: string; branchLabel: string; voice: Voice; place: string | null;
-    items: { name: string }[]; headSeq: number;
+    items: { name: string }[]; headSeq: number; nextCursor?: string | null;
   };
 }
 export interface Answer {
@@ -28,6 +31,7 @@ export interface Answer {
 export interface Companion {
   read(pairing?: Pairing): Promise<Snapshot>;
   ask(question: string, expectedHeadSeq: number, studioUrl: string): Promise<Answer>;
+  castPage?(cursor:string, headSeq:number): Promise<NonNullable<Snapshot["cast"]>>;
   update?(): Promise<string>;
 }
 type Send = (url: string, options: { method: string; headers: Record<string,string>; body?: string }) => Promise<Response>;
@@ -56,7 +60,6 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
   let scope = initial;
   let token: string | undefined;
   let expiresAt = 0;
-  let castAvailable = true;
   let pending: Promise<Snapshot> | undefined;
   async function exchange(input: Pairing) {
     const { worldId, branchId, seatId, registrationSecret } = input;
@@ -68,11 +71,10 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
     if (reply.principalKind !== "hud_companion" || typeof reply.worldId !== "string" || !identifier.test(reply.worldId) ||
       typeof reply.branchId !== "string" || !identifier.test(reply.branchId) ||
       (!automatic && (reply.worldId !== worldId || reply.branchId !== branchId)) ||
-      reply.seatId !== seatId || !reply.token || !(reply.expiresAt > Date.now())) throw Error("pair");
+      (reply.seatId ?? undefined) !== seatId || !reply.token || !(reply.expiresAt > Date.now())) throw Error("pair");
     scope = { ...input, worldId: reply.worldId, branchId: reply.branchId };
     token = reply.token;
     expiresAt = reply.expiresAt;
-    castAvailable = true;
   }
   function request(path: string, body?: object) {
     const headers = { authorization: "Bearer " + token, "x-rpe-veil": "down", "content-type": "application/json" };
@@ -82,20 +84,12 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
     return playLink((scope!.studioBase ?? new URL("/ui/", base).href) +
       "#/w/" + scope!.worldId + "/b/" + scope!.branchId + "/play", turn);
   }
-  async function readCast(query: string) {
-    // A server with just pairing and state can deny unregistered routes.
-    // Probe once per token and avoid repeating a failed optional read.
-    if (!castAvailable) return;
-    const response = await request("cast" + query);
-    if (response.status === 403 || response.status === 404) castAvailable = false;
-    if (response.ok) return await response.json();
-  }
   async function snapshot(input?: Pairing) {
     if (!input && !scope) throw Error("pair");
     if (input || !token || expiresAt <= Date.now()) await exchange(input ?? scope!);
     const { worldId, branchId } = scope!;
     const query = "?" + new URLSearchParams({ worldId, branchId });
-    const [state, cast] = await Promise.all([request("state" + query), readCast(query).catch(() => undefined)]);
+    const state = await request("state" + query);
     if (state.status === 401 || state.status === 403) {
       token = undefined;
       scope = undefined;
@@ -104,12 +98,22 @@ export function createHudClient(base: string, send: Send, initial?: Pairing): Co
     if (!state.ok) throw Error("offline");
     const data: Snapshot = await state.json();
     if (data.studioUrl.split("?")[0] !== "#/w/" + worldId + "/b/" + branchId + "/play") throw Error("pair");
-    return { ...data, studioUrl: link(data.headSeq), cast: cast?.headSeq === data.headSeq ? cast : undefined };
+    if (data.cast && data.cast.headSeq !== data.headSeq) throw Error("changed");
+    return { ...data, studioUrl: link(data.headSeq) };
   }
   return {
     read(input) {
       if (pending && input) return pending.catch(() => undefined).then(() => this.read(input));
       return pending ??= snapshot(input).finally(() => { pending = undefined; });
+    },
+    async castPage(cursor,headSeq) {
+      if (!scope || !token || expiresAt<=Date.now()) throw Error("pair");
+      const response=await request("cast?"+new URLSearchParams({worldId:scope.worldId,branchId:scope.branchId,
+        asOfStateSeq:String(headSeq),limit:"25",cursor}));
+      if (!response.ok) throw Error(response.status===409 ? "changed" : "unavailable");
+      const data:NonNullable<Snapshot["cast"]>=await response.json();
+      if (data.headSeq!==headSeq) throw Error("changed");
+      return data;
     },
     async ask(question, expectedHeadSeq, studioUrl) {
       if (!scope || studioUrl !== link(expectedHeadSeq)) throw Error("pair");
@@ -137,7 +141,7 @@ export interface SpindleBackend {
 }
 export const tabTitle = "Story Companion";
 export const channel = "rpe.companion";
-type Message = { channel: string; id: string; action: string; pairing?: Pairing; question?: string; turn?: number; link?: string };
+type Message = { channel: string; id: string; action: string; pairing?: Pairing; question?: string; cursor?: string; turn?: number; link?: string };
 type Registration = { base: string; key: string; relay?: string; connections?: string[] };
 const stored = "rpe/registration.json";
 function address(value: unknown) {
@@ -283,6 +287,11 @@ export function spindleBackendHelper(host: SpindleBackend, base = localRpe,
     const user = state(userId);
     await user.registering;
     const client = user.client ??= connect(user,userId).catch(error=>{ user.client = undefined; throw error; });
+    if (msg.action==="cast" && typeof msg.cursor==="string" && msg.cursor.length<=512 && typeof msg.turn==="number") {
+      const companion=await client;
+      if (!companion.castPage) throw Error("unavailable");
+      return companion.castPage(msg.cursor,msg.turn);
+    }
     if (msg.action === "read") return (await client).read();
     if (msg.action === "update") {
       const companion = await client;
