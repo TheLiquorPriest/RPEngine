@@ -154,9 +154,15 @@ function membrane(c:Context,entityId?:string):ViewerMembrane {
 type Summary={blueprintId:string;specId:string;title:string;slot:ViewSpecV2HostSlot;
   archetype?:string;favoritePinned:boolean;extension:boolean;named:boolean;target?:string;
   readOnlyMode?:"strip_with_fallback"|"omit_panel";readOnlyCopy?:string};
-async function panels(c:Context,cut:Cut,specId?:string,blueprintId?:string) {
+async function viewEntity(c:Context,cut:Cut,requested?:string) {
+  if (!restricted(c)) return requested ?? await pov(c,cut);
+  const actor=c.viewer.principalKind==="owner" ? await pov(c,cut) : c.viewer.seatId;
+  if (!actor || requested && requested!==actor) denied();
+  return actor;
+}
+async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blueprintId?:string) {
   const {sql}=c;
-  const audience=membrane(c).audiences;
+  const audience=viewer.audiences;
   // Never transfer guest code, full bundles or panel bodies for rail discovery.
   return sql<Summary[]>`with mounts as materialized (
     select blueprint_id, p."viewSpecs" specs,p."extendsWorkspace" ext
@@ -174,14 +180,15 @@ async function panels(c:Context,cut:Cut,specId?:string,blueprintId?:string) {
     left join rpe_v5.rpe_system_setting s on s.scope='branch' and s.world_id=${c.w} and s.branch_id=${c.b}
       and s.key=${favoriteKey("")}||m.blueprint_id
     where v->'audiences' ?| ${[...audience]}::text[]
-      ${restricted(c) ? sql`and v->>'hostSlot'<>'gm.desk.panel'` : sql``}
+      ${viewer.veilState==="down" ? sql`and v->>'hostSlot'<>'gm.desk.panel'` : sql``}
       ${specId ? sql`and v->>'specId'=${specId}` : sql``}
     order by "favoritePinned" desc,m.blueprint_id,i limit ${specId ? 2 : 201}`;
 }
 
 async function manifest(c:Context,q:Static<typeof manifestAsk>) {
   const {cut}=await head(c,q);
-  const rows=await panels(c,cut);
+  const viewer=membrane(c,restricted(c) ? await viewEntity(c,cut) : undefined);
+  const rows=await panels(c,cut,viewer);
   const slot="world.systems.workspace";
   type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"> &
     {specIds?:string[];extensions?:string[]};
@@ -247,15 +254,14 @@ async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
   let pinned;
   try { pinned=pinnedScope({...ref(c),...q}); } catch { invalid("Check the page reference."); }
   const {cut}=await head(c,pinned);
-  const [match,other]=await panels(c,cut,specId,q.blueprintId);
+  const target=await viewEntity(c,cut,q.entityId);
+  const viewerMembrane=membrane(c,target);
+  const [match,other]=await panels(c,cut,viewerMembrane,specId,q.blueprintId);
   if (!match) missing();
   if (other) invalid("Select the Blueprint for this view.");
-  const actor=await pov(c,cut);
-  if (restricted(c) && (!actor || q.entityId && q.entityId!==actor)) denied();
   const readOnlyCompanion=q.readOnlyCompanion===true || q.readOnlyCompanion==="true";
-  const target=q.entityId ?? actor;
   const base={...ref(c),blueprintId:match.blueprintId,hostSlot:match.slot,asOfStateSeq:cut.seq,
-    realityId:cut.realityId,viewerMembrane:membrane(c,target),readOnlyCompanion};
+    realityId:cut.realityId,viewerMembrane,readOnlyCompanion};
   const omitted={spec:null,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,omitted:true};
   if (readOnlyCompanion && match.readOnlyMode==="omit_panel") return omitted;
   if (!match.named) {
@@ -530,16 +536,14 @@ export const blueprints:Route[]=[
   route("GET",branch+"/viewspecs/:slotOrSpecId","play",viewAsk,async(c,q)=>{
     const slot=c.params.slotOrSpecId as HostSlot;
     if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) return hydrate(c,q,slot);
-    const down=c.viewer.principalKind==="seat_player" || c.viewer.veilPolicy!=="open";
-    if (down && (!c.viewer.seatId || slot==="gm.desk.panel" || q.entityId && q.entityId!==c.viewer.seatId)) denied();
+    const down=restricted(c);
+    if (down && slot==="gm.desk.panel") denied();
     const {cut}=await head(c,q);
     const discover=!down && (slot==="world.atlas.lens" || slot==="gm.desk.panel");
-    const entityId=q.entityId ?? (discover ? undefined : await pov(c,cut));
+    const entityId=discover ? q.entityId : await viewEntity(c,cut,q.entityId);
     const views=await bindHostSlotViewSpecs(c.sql,{...ref(c),entityId,blueprintId:q.blueprintId,hostSlot:slot,
       readOnlyCompanion:q.readOnlyCompanion===true || q.readOnlyCompanion==="true",
-      asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane:{veilState:down ? "down" : "open",povEntityId:entityId,
-        audiences:down ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon","workshop_architect"],
-        visibleEntityIds:down && entityId ? [entityId] : undefined}});
+      asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane:membrane(c,entityId)});
     const cards=views.map(v=>({...v,viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes}}));
     const key=(v:typeof cards[number])=>v.blueprintId+":"+v.specId;
     const offset=q.cursor ? cards.findIndex(v=>key(v)===q.cursor)+1 : 0;

@@ -550,10 +550,12 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
             {!root && <Home session={session}/>}
             {root==="start" && <FirstRunOnboarding onNavigate={go}/>}
             {root==="worlds" && <WorldLibrary onNavigate={go}/>}
-            {system && home && <a class="system-back" href={returnTo}>← Back to {name} · {label}</a>}
+            {system && home && (systemPart==="reading" || systemPart==="upgrade") &&
+              <a class="system-back" href={returnTo}>← Back to {name} · {label}</a>}
             {(root==="upgrade" || system && systemPart==="upgrade") ? <main class="wrap"><Upgrade/></main> :
               system && systemPart==="reading" ? <Reading saved={apply} close={()=>go(returnTo)}/> :
               system && <SystemPosture worldId={worldId || undefined} branchId={branchId || undefined}
+                worldTitle={world.data?.title} branchLabel={label}
                 section={systemPart==="storage"?"database":systemPart} onNavigate={to=>go(home?to.replace("#/system",home+"/system"):to)} catalog={catalog}/>}
           </>}
           {fullAssistant && (catalog ? <AssistantDesk {...assistant} catalog={catalog} threadId={story?sub:w}
