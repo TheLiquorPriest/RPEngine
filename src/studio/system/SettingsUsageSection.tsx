@@ -1,6 +1,6 @@
 // UX §§9.9, 9.12 and API §11.7, §11.9. Search one scoped registry locally and page measured call usage.
 import { useMemo, useState } from "preact/hooks";
-import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, title,
+import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, storyHome, title,
   useAction, useGet, usePages, words, WorldPicker, type Page, type SectionProps } from "./controls";
 
 type Field = { enum?: string[]; type?: string; minimum?: number; maximum?: number };
@@ -108,8 +108,8 @@ export function SettingsSection({ client, story }: SectionProps) {
   return <>
     <div class="row">{Object.entries(scopes).map(([key, label]) =>
       <button key={key} aria-pressed={key === scope} onClick={() => choose(key)}>{label}</button>)}</div>
-    <div class="row">Related · <a href="#/system/connections">Connections</a>
-      <a href="#/system/agents">Agents</a><a href="#/system/files">Files</a></div>
+    <div class="row">Related · <a href={storyHome(story) + "/system/connections"}>Connections</a>
+      <a href={story ? storyHome(story) + "/workshop/guidance" : "#/worlds"}>Company &amp; Guidance</a></div>
     {scope !== "global" && !story ? <p>Choose a story above to see these settings.</p> :
       <Registry key={JSON.stringify(address)} {...{ client, address }} />}
   </>;
@@ -139,16 +139,16 @@ function Ledger({ row }: { row: Usage }) {
   </tr>;
 }
 
-export function UsageSection({ client }: SectionProps) {
+export function UsageSection({ client,story }: SectionProps) {
   const [days, choose] = useState("30");
-  const [worldId, select] = useState("");
+  const [worldId, select] = useState(story?.worldId ?? "");
   const [role, filter] = useState("");
   const [to, end] = useState(Date.now);
   const pages = usePages();
   const read = useGet<Page<Usage>>(client, "/usage" + query({ from: to - Number(days) * 86400000, to, worldId,
     seatRole: role.trim(), cursor: pages.cursor }), role ? 250 : 0);
   return <>
-    <h2>Usage &amp; KV-Cache Ledger</h2>
+    <h2>Usage &amp; Cache Ledger</h2>
     <div class="sys-grid">
       <Choice label="Period" value={days} onChange={v => { choose(v); pages.reset(); }}
         options={[["1","Last day"],["7","Last 7 days"],["30","Last 30 days"],["90","Last 90 days"]]} />

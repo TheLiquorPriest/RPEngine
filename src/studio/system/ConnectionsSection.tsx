@@ -225,11 +225,16 @@ function Isolation({ item, client }: CardProps) {
   return <>
     <p data-tone={approved ? "pos" : "warn"}>{approved ? "Server approved" : "Approval Required (rpe allow)"}</p>
     {!approved && <details><summary>Technical IDs</summary><code>rpe allow acp-local-app {item.fingerprint}</code></details>}
-    <p>Open Antigravity on this machine to connect.</p>
+    <div class="row">
+      <span class="pill" data-tone={approved ? "pos" : "warn"}>Tier A · {approved ? "Approved" : "Awaiting approval"}</span>
+      <span class="pill">Tier B · {approved && result?.cases.length === 3 && result.cases.every(row => row.passed) ?
+        "Isolation passed" : result ? "Check isolation" : "Probe required"}</span>
+    </div>
+    <p>Open Antigravity on this machine to connect. Test persona isolation before assigning story roles.</p>
     <Action disabled={!approved || !item.modelId} perform={async () => {
       set(undefined);
       set(await client.write<Report>(connectionPath(item) + "/acp-probe", {}));
-    }}>Run 3-Case Isolation Probe</Action>
+    }}>Run 3-Case Persona-Isolation Probe</Action>
     {result && <div class="stack" role="status">
       <small>Checked {stamp(result.checkedAt)}</small>
       {result.cases.map(row => <div class="row" key={row.id}>
@@ -271,7 +276,7 @@ export function ConnectionsSection({ client, story, baseUrl }: SectionProps) {
     {all ? cards(false) : <ReadStatus {...list} label="Connections" />}
     <section class="callout stack">
       <div class="row"><h2>Antigravity (Local Connected App)</h2><span class="pill">ACP</span></div>
-      <p>Connects through your local Antigravity app — RPE never handles or stores your Google credentials; quota tracked in Antigravity.</p>
+      <p>Connects through your local Antigravity app — RPE never handles or stores your Google credentials. Quota is tracked in Antigravity.</p>
       <p><strong>Role Fit</strong> · Studio and analysis roles can use the app right away. Story roles require passing all three isolation checks.</p>
       {cards(true)}
       <button onClick={() => set(true)}>Connect local app</button>

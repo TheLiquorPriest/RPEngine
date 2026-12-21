@@ -63,6 +63,7 @@ export function studioRequests(baseUrl: string) {
     },
     async write<T>(path: string, body: object, signal?: AbortSignal, method = "POST") {
       const csrf = await (session ??= token());
+      if (body instanceof FormData) return read<T>(path,{ method,signal,body,headers:{ "x-rpe-csrf":csrf } });
       return read<T>(path, { method, signal, body: JSON.stringify(body),
         headers: { "content-type": "application/json", "x-rpe-csrf": csrf } });
     },

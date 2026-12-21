@@ -1,7 +1,8 @@
 // UX §§9.13–9.14 and API §11.10–11. Keep maintenance explicit, preview retention and never replay a write.
-import { useState } from "preact/hooks";
+import { StudioError } from "../workshop/http";
+import { useEffect, useState } from "preact/hooks";
 import { Action, Checks, Choice, count, date, id, PageButtons, Problem, query, ReadStatus, Search, stamp, title,
-  useAction, useGet, usePages, useRead, useWatch, words, WorldPicker, type Page, type SectionProps } from "./controls";
+  storyHome, useAction, useGet, usePages, useRead, useWatch, words, WorldPicker, type Page, type SectionProps } from "./controls";
 
 type Database = {
   healthy: boolean; pgVersion: string; byteSize: number; pgvector: { enabled: boolean; halfvecSupported: boolean };
@@ -79,17 +80,30 @@ function Runtime({ client }: SectionProps) {
 }
 
 type Log = { level: string; area: string; message: string; timestamp: number; turnSeq?: number; jobId?: string; worldId?: string };
-function Logs({ client }: SectionProps) {
+function LogJob({client,selected,choose}:SectionProps & {selected:string;choose(id:string):void}) {
   const pages = usePages();
-  const [filters, change] = useState<Record<string,string>>({});
+  const jobs = useGet<Page<{jobId:string;purpose:string;createdAt:number}>>(client,"/jobs" + query({cursor:pages.cursor}));
+  if (!jobs.data) return <ReadStatus {...jobs} label="Jobs" />;
+  return <div>
+    <Choice label="Job" value={selected} onChange={choose} options={[["","All jobs"],
+      ...jobs.data.items.map(row => [row.jobId,stamp(row.createdAt) + " · " + words(row.purpose,"Job")] as const)]} />
+    <PageButtons {...pages} next={jobs.data.nextCursor} move={v => { choose(""); pages.move(v); }} />
+  </div>;
+}
+function Logs({ client,story }: SectionProps) {
+  const pages = usePages();
+  const [filters, change] = useState<Record<string,string>>({worldId:story?.worldId ?? ""});
   const read = useGet<Page<Log>>(client, "/runtime/logs" + query({ ...filters, cursor: pages.cursor }), 250);
   return <section class="sys-card stack">
     <div class="row"><h2>Structured Logs</h2><button onClick={read.refresh}>Refresh</button></div>
-    <div class="sys-grid">{Object.entries({ level: "Level", area: "Area", worldId: "World", turnSeq: "Turn", jobId: "Job" })
+    <div class="sys-grid">{Object.entries({ level: "Level", area: "Area", turnSeq: "Turn" })
       .map(([key,label]) => <Search key={key} label={label} value={filters[key] ?? ""} change={value => {
         change({ ...filters, [key]: value });
         pages.reset();
-      }} />)}</div>
+      }} />)}
+      <WorldPicker client={client} value={filters.worldId ?? ""} choose={worldId => { change({...filters,worldId}); pages.reset(); }} />
+      <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => { change({...filters,jobId});pages.reset(); }} />
+    </div>
     {read.data ? <>
       {read.data.items.map(row => <article class="sys-line">
         <div class="row"><span class="pill">{title(row.level, "Log")}</span><strong>{title(row.area, "System")}</strong>
@@ -133,18 +147,76 @@ function Sessions({ client }: SectionProps) {
   </section>;
 }
 
-type Check = { channel: string; current: string; version: string; needed: number; available: number; updateAvailable: boolean };
+type Check = { channel:string;current:string;version:string;needed:number;available:number;updateAvailable:boolean;
+  schemaVersion?:number;releaseSeq?:number;restartAllowed?:boolean };
+type UpdateStage = {stage:string;version?:string;schemaVersion?:number;releaseSeq?:number;restartAllowed?:boolean};
+function RestoreChoice({ client,rollback }: SectionProps & {rollback(id:string):Promise<void>}) {
+  const pages = usePages();
+  const list = useGet<Page<Backup>>(client,"/backups" + query({cursor:pages.cursor}));
+  const [verified,select] = useState<Backup>();
+  const [confirmed,confirm] = useState(false);
+  return <div class="callout stack" data-tone="warn">
+    <strong>A database change requires a matching pre-upgrade .rpe-backup.</strong>
+    <p>Choose the backup made before this upgrade. Restoring it replaces later changes.</p>
+    {!list.data ? <ReadStatus {...list} label="Backups" /> : <>
+      {!list.data.items.length && <p>No saved backups on this page.</p>}
+      {list.data.items.map(row => <div class="row" key={row.id}>
+        <strong>{stamp(row.createdAt)} · {bytes(row.byteSize)}</strong>
+        <Action perform={async () => {
+          select(undefined);confirm(false);
+          const result = await client.write<{verified:boolean}>("/backups/" + id(row.id) + "/verify",{});
+          if (!result.verified) throw Error("Verification failed.");
+          select(row);
+        }}>Verify and select</Action>
+        {verified?.id === row.id && <span class="pill" data-tone="pos">Verified</span>}
+      </div>)}
+      <PageButtons {...pages} next={list.data.nextCursor} move={cursor => {
+        select(undefined);confirm(false);pages.move(cursor);
+      }} />
+    </>}
+    {verified && <>
+      <Checks label={"Restore the verified pre-upgrade backup from " + stamp(verified.createdAt)}
+        selected={confirmed} change={confirm} />
+      <Action disabled={!confirmed} confirm="Roll back and replace the current database with this backup?"
+        perform={() => rollback(verified.id)}>Rollback with verified restore</Action>
+    </>}
+  </div>;
+}
 function Updates({ client }: SectionProps) {
-  const [channel, select] = useState("release");
+  const [channel, select] = useState("stable");
   const [check, set] = useState<Check>();
+  const [pair, requireBackup] = useState(false);
+  const [watch,monitor] = useState(false);
   const action = useAction();
-  const status = useWatch<{ stage: string; version?: string }>(client, "/runtime/update/status", action.busy ? 1500 : false);
+  const status = useWatch<UpdateStage>(client,"/runtime/update/status",action.busy || watch ? 1500 : false);
+  const current = status.data;
+  const consent = check?.restartAllowed ?? current?.restartAllowed;
+  const schemaVersion = check?.schemaVersion ?? current?.schemaVersion;
+  const releaseSeq = check?.releaseSeq ?? current?.releaseSeq;
+  useEffect(() => {
+    if (current && ["healthy","rolled_back","failed","interrupted"].includes(current.stage)) monitor(false);
+  },[current]);
+  async function rollback(restoreBackupId?:string) {
+    try {
+      await client.write("/runtime/update/rollback",restoreBackupId ? {restoreBackupId} : {});
+      requireBackup(false);
+      set(undefined);
+      monitor(true);
+      status.refresh();
+    } catch (error) {
+      if (error instanceof StudioError && error.error.code === "schema_rollback_requires_backup" && !restoreBackupId) {
+        requireBackup(true);
+        return;
+      }
+      throw error;
+    }
+  }
   return <section class="sys-card stack">
-    <h2>Self-Update &amp; Restart</h2>
-    <fieldset disabled={action.busy}>
+    <h2>Ed25519 Self-Updater</h2>
+    <fieldset disabled={action.busy} class="stack">
       <div class="row">
         <Choice label="Channel" value={channel} onChange={value => { select(value); set(undefined); }}
-          options={[["alpha","Alpha"],["beta","Beta"],["release","Release"]]} />
+          options={[["alpha","Alpha"],["beta","Beta"],["rc","RC"],["stable","Stable"]]} />
         <button onClick={() => action.run(async () => {
           set(undefined);
           set(await client.get<Check>("/runtime/update" + query({ channel })));
@@ -155,20 +227,33 @@ function Updates({ client }: SectionProps) {
         {!check.updateAvailable && <p>You’re up to date.</p>}
         {check.needed > check.available && <p role="alert">Free more disk space before updating.</p>}
       </>}
-      {status.data && <p role="status">Update stage · {title(status.data.stage)} {words(status.data.version ?? "", "")}</p>}
+      <div class="row">
+        <span class="pill">Schema version · {schemaVersion ?? "Unknown"}</span>
+        <span class="pill">Release sequence · {releaseSeq ?? "Unknown"}</span>
+      </div>
+      {current && <p role="status">Update stage · {title(current.stage)} {words(current.version ?? "", "")}</p>}
+      <small>The Legacy Compiler runs before switching releases. The new server then has 30 seconds to report ready.</small>
+      {watch && <button onClick={() => monitor(false)}>Stop watching</button>}
       <Problem error={status.error} />
       <div class="row">
-        <button class="primary" disabled={!check?.updateAvailable || check.needed > check.available}
+        <button class="primary" disabled={!check?.updateAvailable || check.needed > check.available || pair}
           onClick={() => action.run(async () => {
-            await client.write("/runtime/update/apply", { channel, expectedVersion: check!.version });
+            await client.write("/runtime/update", { action:"apply",channel, expectedVersion: check!.version });
             set(undefined);
             status.refresh();
-          })}>Update now</button>
-        <Action confirm="Restart when active work has finished?" done="Restart requested"
+            monitor(true);
+          })}>Apply · Update now</button>
+        <Action confirm="Roll back to the previous release?" disabled={pair}
+          perform={() => rollback()}>Rollback</Action>
+        <Action confirm="Restart when active work has finished?" done="Restart requested" disabled={consent === false}
           perform={() => client.write("/runtime/restart", {})}>Restart</Action>
       </div>
+      <small>rpe allow restart-command · {consent == null ? "Consent checked on the server at restart" :
+        consent ? "Server approved" : "Server consent required"}</small>
       <Problem error={action.error} />
     </fieldset>
+    {pair && <><RestoreChoice client={client} rollback={rollback} />
+      <button onClick={() => requireBackup(false)}>Cancel rollback</button></>}
   </section>;
 }
 
@@ -181,12 +266,12 @@ export function RuntimeSection(props: SectionProps) {
   </>;
 }
 
-function Retention({ client, refresh }: SectionProps & { refresh(): void }) {
+function Retention({ client, story, refresh }: SectionProps & { refresh(): void }) {
   const [preview, set] = useState<Preview & { beforeMs: number; keepBackups: number }>();
   const [result, show] = useState<Preview>();
   const action = useAction();
   return <div class="stack">
-    <div class="row"><h3>Retention</h3><a href="#/system/settings">Retention settings</a>
+    <div class="row"><h3>Retention</h3><a href={storyHome(story) + "/system/settings"}>Retention settings</a>
       <button disabled={action.busy} onClick={() => action.run(async () => {
         set(undefined);
         show(undefined);
@@ -234,6 +319,7 @@ function Backups({ client, refresh }: SectionProps & { refresh(): void }) {
         const path = "/backups/" + id(row.id);
         return <div class="row sys-line" key={row.id}>
           <strong>{stamp(row.createdAt)}</strong><small>{bytes(row.byteSize)}</small>
+          <a download href={"/api/v1" + path + "/download"}>Download .rpe-backup</a>
           <Action done="Checksum verified" perform={async () => {
             const result = await client.write<{ verified: boolean }>(path + "/verify", {});
             if (!result.verified) throw Error("Unverified archive");
@@ -297,7 +383,7 @@ export function StorageSection(props: SectionProps) {
           </tr>)}</tbody>
         </table></div>
       </> : <ReadStatus {...db} label="Database" />}
-      <Retention client={client} refresh={() => { db.refresh(); set(n => n + 1); }} />
+      <Retention story={props.story} client={client} refresh={() => { db.refresh(); set(n => n + 1); }} />
     </section>
     <Backups key={revision} client={client} refresh={db.refresh} />
     <Bundles {...props} />

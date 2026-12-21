@@ -16,6 +16,7 @@ export type SectionProps = { client: StudioClient; story?: Story; catalog?: RphC
 export type Page<T> = { items: T[]; nextCursor: string | null };
 export const id = encodeURIComponent;
 export const branch = ({ worldId, branchId }: Story) => "/worlds/" + id(worldId) + "/branches/" + id(branchId);
+export const storyHome = (story?: Story) => story ? "#/w/" + id(story.worldId) + "/b/" + id(story.branchId) : "#";
 export const count = (value: number) => value.toLocaleString("en-US");
 export const date = (at: number) => new Date(at).toLocaleDateString("en-US", {
   year: "numeric", month: "2-digit", day: "2-digit",
@@ -176,6 +177,30 @@ export function StoryPicker({ client, story, choose }: SectionProps & { choose(s
     {worldId && <BranchPicker key={worldId} client={client} worldId={worldId} value={story?.branchId ?? ""}
       choose={branchId => choose(branchId ? { worldId, branchId } : undefined)} />}
   </div>;
+}
+
+export type EntityChoice = { entityId: string; canonicalName: string; kind: string };
+export function EntityPicker({ client, story, kind, label, choose }: SectionProps & {
+  story: Story; kind?: string; label: string; choose(value: EntityChoice): void;
+}) {
+  const [text, set] = useState("");
+  const [open, show] = useState(false);
+  const pages = usePages();
+  const path = branch(story) + "/entities" + query({ kind, q: text.trim(), cursor: pages.cursor, limit: 12 });
+  const results = useRead(signal => open ? client.get<Page<EntityChoice>>(path,signal) : Promise.resolve(undefined),
+    [open,client,path], text ? 180 : 0);
+  return <details onToggle={e => show(e.currentTarget.open)} open={open}>
+    <summary>{label}</summary>
+    {open && <div class="stack">
+      <Search label="Search by name" value={text} change={t => { set(t); pages.reset(); }} />
+      {!results.data ? <ReadStatus {...results} label={label} /> : <>
+        {!results.data.items.length && <small>No matching names.</small>}
+        <div class="row">{results.data.items.map(item => <button type="button" key={item.entityId}
+          onClick={() => { choose(item); show(false); }}>{words(item.canonicalName,"Unnamed")} · {title(item.kind)}</button>)}</div>
+        <PageButtons {...pages} next={results.data.nextCursor} />
+      </>}
+    </div>}
+  </details>;
 }
 
 export function StorySearch({ client, story, add }: SectionProps & { story: Story; add(label: string, chunkId: string): void }) {

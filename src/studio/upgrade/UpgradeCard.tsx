@@ -3,7 +3,8 @@
 import { useState } from "preact/hooks";
 import { explain, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
-import type { LorebookImport, MindUpgrade, UpgradeClient, UpgradeReport } from "./client";
+import { branch, Checks, PageButtons, query, Search, StoryPicker, storyHome, useGet, usePages, type Story, type StudioClient } from "../system/controls";
+import type { Book, Tier, LorebookImport, UpgradeClient, UpgradeReport } from "./client";
 
 const metrics = [
   ["worlds", "Worlds"], ["branches", "Branches"], ["turns", "Turns"],
@@ -96,16 +97,15 @@ function Verification({ report }: { report: UpgradeReport }) {
   </>;
 }
 
-type CardProps = { client: UpgradeClient; destinations?: { worldId: string; title: string }[] };
+type CardProps = { client: UpgradeClient; story?:Story; transport?:StudioClient; destinations?: { worldId: string; title: string }[] };
 function Options({ client, report, destinations }: CardProps & { report: UpgradeReport }) {
   const [target, chooseWorld] = useState("");
   const worldId = destinations?.length === 1 ? destinations[0].worldId : target || undefined;
   const [books, choose] = useState(() => new Set(report.lorebooks.map(book => book.id)));
   const [remaining, setRemaining] = useState(report.lorebooks);
   const [imported, setImported] = useState<LorebookImport>();
-  const [minds, setMinds] = useState<MindUpgrade>();
-  const load = useAction(), upgrade = useAction();
-  if (!report.lorebooks.length && !report.legacyMinds) return null;
+  const load = useAction();
+  if (!report.lorebooks.length) return null;
   return <section class="stack upgrade-options">
     <h3>Optional next steps</h3>
     <div>
@@ -154,31 +154,136 @@ function Options({ client, report, destinations }: CardProps & { report: Upgrade
             {load.error && <p role="alert">{explain(load.error)}</p>}
           </>}
       </section>}
-      {report.legacyMinds > 0 && <section class="stack">
-        <h4>Cast memories</h4>
-        {minds ? <p role="status" data-tone="pos">Cast members upgraded · {count(minds.upgradedCast)}</p> :
-          <>
-            <p>Organize the memories carried over for {count(report.legacyMinds)} cast {report.legacyMinds === 1 ? "member" : "members"}.</p>
-            <button disabled={upgrade.busy} onClick={() => upgrade.run(async () =>
-              setMinds(await client.crystallizeMinds()))}>
-              {upgrade.busy ? "Updating memories…" : "Crystallize Legacy Minds"}
-            </button>
-            {upgrade.error && <p role="alert">{explain(upgrade.error)}</p>}
-          </>}
-      </section>}
     </div>
   </section>;
 }
 
-export function UpgradeCard({ client, destinations }: CardProps) {
+// UX §9.10. No classification is persisted until the owner submits the marked
+// books. When the report predates the checklist, never preselect a collection.
+const tiers = [["objective_truth","T1 · Objective Truth"],["meta_secret","T2 · Behind the Curtain"],
+  ["shared_belief","T3 · Shared Belief"]] as const;
+function Books({ books,client,transport,story,expectedHeadSeq,unclassified }: {
+  books:readonly Book[];client:UpgradeClient;transport?:StudioClient;story:Story;expectedHeadSeq?:number;unclassified:boolean;
+}) {
+  const [selected,select] = useState(() => new Set(unclassified ? books.map(b => b.collectionId) : []));
+  const [edits,set] = useState<Record<string,Tier>>({});
+  const [search,find] = useState("");
+  const [saved,record] = useState(new Set<string>());
+  const [head,pin] = useState(expectedHeadSeq);
+  const save = useAction();
+  const remaining = books.filter(book => !saved.has(book.collectionId));
+  const visible = remaining.filter(b => b.title.toLowerCase().includes(search.trim().toLowerCase()));
+  function assign(ids: string[],tier: Tier) {
+    select(new Set([...selected,...ids]));
+    set({ ...edits, ...Object.fromEntries(ids.map(key => [key,tier])) });
+  }
+  const assignments = remaining.filter(b => selected.has(b.collectionId)).map(book =>
+    ({ collectionId:book.collectionId,epistemicTier:edits[book.collectionId] ?? book.epistemicTier ?? "meta_secret" as Tier }));
+  return <section class="stack">
+    <h3>World Book Tier Checklist · {remaining.length} remaining</h3>
+    <p>{unclassified ? "Unclassified books stay Behind the Curtain until you choose otherwise." :
+      "Select the books to review. Unselected collections keep their current access."}</p>
+    {saved.size > 0 && <p role="status">Saved access for {saved.size} books.</p>}
+    {remaining.length > 0 && <fieldset class="stack" disabled={save.busy}>
+      <legend>Choose which books to update</legend>
+      <Search label="Search books" value={search} change={find} />
+      <div class="row">
+        <button onClick={() => select(new Set(visible.map(book => book.collectionId)))}>Select visible</button>
+        <button onClick={() => select(new Set())}>Clear selection</button>
+      </div>
+      {selected.size > 0 && <div class="row"><strong>Set {selected.size} selected</strong>
+        {tiers.map(([tier,label]) => <button onClick={() => assign([...selected],tier)}>{label}</button>)}
+      </div>}
+      <div class="upgrade-books">
+        {visible.map(book => {
+          const key = book.collectionId;
+          const value = edits[key] ?? book.epistemicTier ?? "meta_secret";
+          return <div class="upgrade-book" key={key}>
+            <Checks label={words(book.title,"World book")} selected={selected.has(key)} change={on => {
+              const next = new Set(selected);
+              if (on) next.add(key); else next.delete(key);
+              select(next);
+            }} />
+            <div class="row" role="group" aria-label={words(book.title,"Book access")}>{tiers.map(([tier,label]) =>
+              <button aria-pressed={value === tier} onClick={() => assign([key],tier)}>{label}</button>)}</div>
+          </div>;
+        })}
+        {!visible.length && <small>No titles match.</small>}
+      </div>
+      <button disabled={!assignments.length || save.busy} class="primary" onClick={() => void save.run(async () => {
+        const request = { ...story,assignments,expectedHeadSeq:head };
+        const result = client.triageBooks ? await client.triageBooks(request) : await transport!.write("/upgrade/triage-books",request);
+        pin(result && typeof result === "object" && "headSeq" in result && typeof result.headSeq === "number" ? result.headSeq : undefined);
+        record(new Set([...saved,...selected]));
+        select(new Set());
+      })}>Save tiers for {assignments.length} books</button>
+      {save.error && <p role="alert">{explain(save.error)}</p>}
+    </fieldset>}
+  </section>;
+}
+function Collections({ client,story,transport }: { client:UpgradeClient;story:Story;transport:StudioClient }) {
+  const pages = usePages();
+  const read = useGet<Book[]>(transport,branch(story) + "/wiki/collections" + query({limit:50,cursor:pages.cursor}));
+  if (!read.data) return <ReadStatus {...read} label="Wiki collections" />;
+  return <>
+    <Books key={pages.cursor ?? "first"} {...{client,transport,story}} books={read.data} unclassified={false} />
+    <PageButtons {...pages} next={read.data.length === 50 ? read.data.at(-1)!.collectionId : null} />
+  </>;
+}
+
+function Wayfinding({client,report,story:provided,transport=client.transport}: CardProps & { report:UpgradeReport }) {
+  const [chosen,choose] = useState<Story>();
+  const [browse,show] = useState(false);
+  const scope = report.worldId && report.branchId ? { worldId:report.worldId,branchId:report.branchId } : undefined;
+  const story = provided ?? scope ?? chosen;
+  const match = !scope || scope.worldId === story?.worldId && scope.branchId === story?.branchId;
+  const base = storyHome(story);
+  const counts = match ? report.counts : undefined;
+  const total = (n:number|undefined) => n == null ? "" : count(n) + " ";
+  const books = match ? report.unclassifiedBooks : undefined;
+  return <section class="stack">
+    <h3>Story Desk &amp; Archive Map</h3>
+    {!provided && !scope && transport && <StoryPicker client={transport} story={story} choose={choose} />}
+    {story ? <>
+      <nav class="stack" aria-label="Upgrade destinations">
+        <a href={base + "/world/wiki?tab=retcons"}>{total(counts?.canon)}Canon &amp; {total(counts?.retcons)}Retcons → Open in Wiki ↗</a>
+        <a href={base + "/workshop/craft"}>{total(counts?.tableBoundaries)}Table Boundaries → Open in Story Craft &amp; Pact ↗</a>
+        <a href={base + "/stage/desk"}>{total(counts?.unconfirmedMentions)}Unconfirmed Mentions → Open in GM Triage ↗</a>
+        <a href={base + "/workshop/guidance/archive"}>{total(counts?.importedReferences)}Archived presets and writing tools → Browse Imported Reference ↗</a>
+        <a href={base + "/world/cast"}>Review your persona in Visible Identity. Move hidden history into Private Backstory ↗</a>
+        <a href={base + "/workshop/import/crystallize"}>Review cast memories and preview the cost ↗</a>
+      </nav>
+      {!!counts?.inactiveLegacyScripts && <details>
+        <summary>{count(counts.inactiveLegacyScripts)} inactive legacy scripts need simplification if you ever re-enable them</summary>
+        <a href={base + "/workshop/directing/styles"}>Review display styles ↗</a>
+      </details>}
+      {books && (client.triageBooks || transport) ?
+        <Books key={base} {...{client,transport,story,books}} expectedHeadSeq={report.headSeq} unclassified /> :
+        transport && <details open={browse} onToggle={e => show(e.currentTarget.open)}>
+          <summary>Review World Book tiers</summary>
+          {browse && <Collections key={base} {...{client,story,transport}} />}
+        </details>}
+    </> : <a href="#/worlds">Choose a world to review the upgrade ↗</a>}
+  </section>;
+}
+
+export function UpgradeCard(props: CardProps) {
+  const { client } = props;
   const report = useRead(signal => client.getReport(signal), [client]);
+  const data = report.data;
   return <article class="upgrade-card stack" aria-label="Upgrade report">
-    <small class="eyebrow">Upgrade &amp; Migration</small>
+    <small class="eyebrow">Upgrade Wayfinding Card</small>
     <h2>Your move from 4.1.1</h2>
-    {report.data ? <>
-      <p class="upgrade-reassurance">Your previous 4.1.1 database remains untouched on disk.</p>
-      <Verification report={report.data} />
-      <Options client={client} report={report.data} destinations={destinations} />
+    {data ? <>
+      <p class="upgrade-reassurance" data-tone={data.sourceUntouched === false ? "warn" : undefined}>
+        {data.sourceUntouched === true ? "Original database intact · 0 destructive overwrites" :
+          data.sourceUntouched === false ? "The original changed during the upgrade. Review the report." : "Review the original and copied counts below."}
+      </p>
+      <p data-tone={data.backupVerified === true ? "pos" : "warn"}>{data.backupVerified === true ?
+        "Pre-upgrade .rpe-backup checksum verified" : "Pre-upgrade .rpe-backup checksum unconfirmed. Verify your backup in Storage."}</p>
+      <Verification report={data} />
+      <Options {...props} report={data} />
+      <Wayfinding {...props} report={data} />
     </> : <ReadStatus {...report} label="Upgrade report" />}
   </article>;
 }

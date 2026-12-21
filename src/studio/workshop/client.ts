@@ -6,6 +6,7 @@ import { studioRequests } from "./http";
 
 export type ApprovalPolicy = "auto" | "preview_before_commit" | "owner_confirm";
 export interface BlueprintConfig {
+  favoritePinned?: boolean;
   granularity: BlueprintGranularity;
   ruleBindingPolicy: RuleBindingPolicy;
   approvalPolicy: Record<string, ApprovalPolicy>;
@@ -49,6 +50,7 @@ export interface BlueprintValidation {
   errors: readonly string[];
 }
 export interface SandboxScenario {
+  previewPosture?: "player" | "showrunner" | "workshop";
   ticks: number;
   clockAdvanceMs: number;
   invocations: readonly { tick: number; verb: string; args: Args }[];
@@ -155,7 +157,7 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
       };
     },
     validateBlueprint: (draft, signal) => http.write(forge + "/validate", draft, signal),
-    runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/sandbox-run", scenario, signal),
+    runSandbox: (bpId, scenario, signal) => http.write(forge + "/" + id(bpId) + "/test-preview", { previewPosture: "workshop", ...scenario }, signal),
     previewEvolution: (bpId, draft, signal) => http.write(forge + "/" + id(bpId) + "/evolve-preview", draft, signal),
     commitEvolution: (bpId, change) => http.write(forge + "/" + id(bpId) + "/evolve-commit", change),
     undoReceipt: ({ receiptId, headSeq, realityId }) => http.write(branch + "/receipts/" + id(receiptId) + "/undo",

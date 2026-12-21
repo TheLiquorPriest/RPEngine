@@ -5,7 +5,7 @@ import type { Blueprint, ConfigChange } from "./client";
 import { words } from "./http";
 
 const levels: Record<BlueprintGranularity, string> = {
-  off: "Off", narrative: "Story Cues", detailed: "Tracked Details", simulation: "Full Simulation",
+  off: "Off", narrative: "Narrative", detailed: "Detailed", simulation: "Simulation",
 };
 function health(rule: Blueprint) {
   const paused = rule.hooks.filter(h => h.paused).length + rule.verbs.filter(v => v.paused).length;
@@ -17,9 +17,9 @@ export function BlueprintRoster({ rules, selected, onSelect }: {
   rules: readonly Blueprint[]; selected?: string; onSelect(rule: Blueprint): void;
 }) {
   return <nav aria-label="Blueprints" class="forge-roster">
-    {rules.map(rule => <button key={rule.blueprintId} aria-current={rule.blueprintId === selected ? "page" : undefined}
+    {[...rules].sort((a,b) => Number(!!b.favoritePinned) - Number(!!a.favoritePinned)).map(rule => <button key={rule.blueprintId} aria-current={rule.blueprintId === selected ? "page" : undefined}
       onClick={() => onSelect(rule)}>
-      <strong>{words(rule.title, "World rule")}</strong>
+      <strong>{rule.favoritePinned && "★ "}{words(rule.title, "World rule")}</strong>
       <span>v{words(rule.semver, "Unknown")} · {rule.bestiary.length} {rule.bestiary.length === 1 ? "stencil" : "stencils"}</span>
       <span class="forge-health" data-tone={rule.hooks.some(h => h.paused) || rule.verbs.some(v => v.paused) ? "warn" :
         rule.mounted && rule.granularity !== "off" ? "pos" : undefined}>{health(rule)}</span>
@@ -33,7 +33,9 @@ export function BlueprintControls({ rule, busy, onUpdate }: {
   return <section class="stack">
     {rule.clauses.map(clause => <p>{words(clause, "Check this rule in the code editor.")}</p>)}
     <fieldset disabled={busy} aria-busy={busy} class="forge-controls">
-      <legend>Tracking detail</legend>
+      <legend>Granularity</legend>
+      <button type="button" aria-pressed={!!rule.favoritePinned} onClick={() => onUpdate({ favoritePinned: !rule.favoritePinned })}>
+        {rule.favoritePinned ? "★ Unpin favorite" : "☆ Pin favorite"}</button>
       <div class="forge-levels">
         {(Object.keys(levels) as BlueprintGranularity[]).map(value =>
           <button type="button" aria-pressed={rule.granularity === value}

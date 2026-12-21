@@ -22,6 +22,7 @@ type Invocation = { tick: string; verb: string; args: string };
 export function DryRunSandbox({ client, rule, draft, actions }: {
   client: WorkshopForgeClient; rule: Blueprint; draft?: BlueprintDraft; actions: FaultActions;
 }) {
+  const [previewPosture, choose] = useState<SandboxScenario["previewPosture"]>("workshop");
   const [ticks, count] = useState("4");
   const [hours, advance] = useState("24");
   const [calls, setCalls] = useState<Invocation[]>([]);
@@ -46,7 +47,7 @@ export function DryRunSandbox({ client, rule, draft, actions }: {
   }
   const defaults = (verb: string) => JSON.stringify(rule.verbs.find(v => v.verb === verb)?.defaults ?? {}, null, 2);
   return <section ref={panel} class="stack forge-sandbox" aria-label="Test Preview Sandbox">
-    <div class="row"><h3>Test Preview Sandbox</h3><span class="pill" data-tone="info">Canon untouched</span></div>
+    <div class="row"><h3>Test Preview Sandbox</h3><span class="pill" data-tone="info">Preview Only · Canon Untouched</span></div>
     <ForgeError actions={actions} error={test.error} />
     {result && <div class="stack" role="status">
       <h4>Test results</h4>
@@ -64,10 +65,16 @@ export function DryRunSandbox({ client, rule, draft, actions }: {
         if (!valid) return;
         void test.run(async () => {
           show(undefined);
-          show(await client.runSandbox(rule.blueprintId, { ticks: Number(ticks), clockAdvanceMs, invocations, draft }));
+          show(await client.runSandbox(rule.blueprintId, { previewPosture, ticks: Number(ticks), clockAdvanceMs, invocations, draft }));
         });
       }}>
         <fieldset disabled={test.busy}>
+          <label>Preview Posture<select value={previewPosture} onChange={e => {
+            choose(e.currentTarget.value as SandboxScenario["previewPosture"]); show(undefined);
+          }}>
+            <option value="player">Player</option><option value="showrunner">Showrunner</option>
+            <option value="workshop">Workshop</option>
+          </select></label>
           <div class="forge-pair">
             <label>Ticks<input min="1" type="number" required value={ticks} onInput={e => {
               count(e.currentTarget.value);
@@ -105,7 +112,7 @@ export function DryRunSandbox({ client, rule, draft, actions }: {
               setCalls([...calls, { tick: "1", verb, args: defaults(verb) }]);
               show(undefined);
             }}>Add action</button>}
-            <button class="primary" type="submit" disabled={!valid}>{test.busy ? "Running…" : "Run simulation"}</button>
+            <button class="primary" type="submit" disabled={!valid}>{test.busy ? "Running…" : "Test Preview"}</button>
           </div>
         </fieldset>
       </form>

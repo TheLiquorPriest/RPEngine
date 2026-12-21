@@ -43,7 +43,7 @@ interface Tray {
   categoryApprovalLocked: boolean; topExceptions: Candidate[]; items: Candidate[]; nextCursor: string | null;
 }
 interface Table { trays: Tray[]; status: string; jobId: string }
-type Budget = { epoch?: boolean; chunkCount: number; detectedPrincipals: number; estimatedTokens: number;
+type Budget = { epoch?: boolean; fullCast?: boolean; chunkCount: number; detectedPrincipals: number; estimatedTokens: number;
   estimatedCostUsdBand: [number, number]; detectedArtifacts: (keyof typeof artifacts)[] };
 interface Job {
   jobId: string; branchId: string; preflight: Budget; status: string; stage: number; checkpoint: number;
@@ -88,6 +88,8 @@ function Intake({ scope, http, path, sources, set, open }: {
   scope: Scope; http: Http; path: string; sources: Source[]; set(list: Source[]): void; open(id: string): void;
 }) {
   const stage = useAction();
+  const [mode, setMode] = useState("person_card");
+  const hasCards = sources.some(s => s.kind === "character_card_v2_v3");
   const pages = usePages();
   const jobs = useRead(signal => http.get<KeysetPageReply<Job>>(path + "/jobs" +
     query({ limit: 20, cursor: pages.cursor }), signal), [path, pages.cursor]);
@@ -100,7 +102,7 @@ function Intake({ scope, http, path, sources, set, open }: {
     <label class="stack intake-drop" onDragOver={e => e.preventDefault()} onDrop={e => {
       e.preventDefault(); add(e.dataTransfer?.files ?? null);
     }}>
-      <strong>Stage 1 · Drop or choose sources · $0</strong>
+      <strong>Stage 1 · From Anything · Drop or choose sources · $0</strong>
       <small>Novels, Markdown, chat archives, character cards, world books, stats or an earlier database</small>
       <input disabled={stage.busy} type="file" multiple onChange={e => { add(e.currentTarget.files); e.currentTarget.value = ""; }} />
     </label>
@@ -116,19 +118,25 @@ function Intake({ scope, http, path, sources, set, open }: {
         <button onClick={() => set(sources.filter((_, j) => j !== i))}>Remove</button>
       </div>
     </fieldset>)}
+    {hasCards && <fieldset class="workshop-sheet stack" disabled={stage.busy}>
+      <legend>Import cards as</legend>
+      {[["person_card","Person Card"],["scenario_world_card","Scenario / World Card"]].map(([id,name]) =>
+        <label class="row"><input type="radio" name="card-mode" checked={mode === id} onChange={() => setMode(id)} />{name}</label>)}
+      <small>Scenario cards supply world notes, writing samples and opening scenes without adding a person.</small>
+    </fieldset>}
     <button class="primary" disabled={!sources.length || stage.busy} onClick={() => void stage.run(async () => {
       const prepared = [];
       for (const source of sources) prepared.push(await upload(http, path, source));
-      const job = await http.write<Job>(path + "/jobs", { branchId: scope.branchId, sources: prepared });
+      const job = await http.write<Job>(path + "/jobs", { branchId: scope.branchId, sources: prepared, cardImportMode: hasCards ? mode : undefined });
       set([]); open(job.jobId);
     })}>{stage.busy ? "Preparing sources…" : "Review Scope & Budget"}</button>
     {stage.error && <p role="alert">{explain(stage.error)}</p>}
     <h3>Return to an intake</h3>
     {!jobs.data ? <ReadStatus {...jobs} label="Previous jobs" /> : <>
-      {jobs.data.items.filter(j => j.branchId === scope.branchId && !j.preflight.epoch).map(j =>
+      {jobs.data.items.filter(j => j.branchId === scope.branchId && !j.preflight.epoch && !j.preflight.fullCast).map(j =>
         <button onClick={() => open(j.jobId)}>{new Date(j.createdAt).toLocaleString()} · {words(j.status, "Intake")}
           {" · "}{j.preflight.chunkCount} chunks</button>)}
-      {!jobs.data.items.some(j => j.branchId === scope.branchId && !j.preflight.epoch) && <p>No intakes for this branch on this page.</p>}
+      {!jobs.data.items.some(j => j.branchId === scope.branchId && !j.preflight.epoch && !j.preflight.fullCast) && <p>No intakes for this branch on this page.</p>}
       <PageButtons {...pages} next={jobs.data.nextCursor} />
     </>}
   </section>;
@@ -202,7 +210,7 @@ function CandidateCard({ c, review }: { c: Candidate; review: ReviewActions }) {
         <button aria-pressed={held} onClick={() => review.toggle(c)}>{held ? "Return to review" : "Hold"}</button>
         <button onClick={() => adjudicate("reject")}>Reject</button>
         {testimony && <button disabled={!actor} onClick={() =>
-          adjudicate("keep_as_layer3_testimony", { targetActorId: actor })}>Keep as Character Testimony</button>}
+          adjudicate("keep_as_layer3_testimony", { targetActorId: actor })}>Keep as Character’s Testimony</button>}
       </>)}
       {["scene", "person", "mind"].includes(c.kind) && scenes.length > 0 && <>
         {scenes.length > 1 && <select aria-label="Scene" value={scene ?? scenes[0].id} onChange={e => pick(e.currentTarget.value)}>
@@ -298,7 +306,7 @@ function Draft({ scope, http, path, badge, visible }: {
   const read = useLive(async signal => {
     const [job, table] = await Promise.all([http.get<Job>(path, signal),
       http.get<Table>(path + "/trays" + query({ reviewDepth: depth }), signal)]);
-    if (job.preflight.epoch || job.jobId !== table.jobId || job.branchId !== scope.branchId || Object.keys(domains).some(k =>
+    if (job.preflight.epoch || job.preflight.fullCast || job.jobId !== table.jobId || job.branchId !== scope.branchId || Object.keys(domains).some(k =>
       !table.trays.some(t => t.category === k))) throw Error("Incomplete intake");
     return { job, table };
   }, path + (depth ?? ""), v => streaming.current || v.job.status === "running" || v.table.status !== v.job.status, visible);
@@ -411,7 +419,7 @@ function Draft({ scope, http, path, badge, visible }: {
 
 export function IngestionDraftingTable(scope: Scope) {
   const http = useMemo(() => studioRequests(""), [scope.worldId]);
-  const path = worldPath(scope) + "/ingestion";
+  const path = worldPath(scope) + "/import";
   const mobile = useMobile();
   const [pane, tab] = useState(1);
   const [width, size] = useState(38);
@@ -423,12 +431,12 @@ export function IngestionDraftingTable(scope: Scope) {
   const [count, badge] = useState(0);
   function open(id?: string) {
     select(id); tab(1); badge(0);
-    scope.onNavigate(home(scope) + "/workshop/intake" + (id ? "/" + enc(id) : ""));
+    scope.onNavigate(home(scope) + "/workshop/import" + (id ? "/" + enc(id) : ""));
   }
   return <section class="stack workshop-page">
     {mobile && <div class="row segments">
       <button aria-pressed={!pane} onClick={() => tab(0)}>Sculpt Chat</button>
-      <button aria-pressed={!!pane} onClick={() => tab(1)}>Drafting Table ({jobId ? count : sources.length})</button>
+      <button aria-pressed={!!pane} onClick={() => tab(1)}>Workspace ({jobId ? count : sources.length})</button>
     </div>}
     <div class="draft-workspace" style={{ "--chat-width": width + "%" }}>
       <section class="stack workshop-sheet sculpting-column" hidden={mobile && !!pane}>
@@ -447,7 +455,7 @@ export function IngestionDraftingTable(scope: Scope) {
         <small>Each note becomes a source for review. Only a commit changes canon.</small>
       </section>
       <section class="stack" hidden={mobile && !pane}>
-        <div class="row"><h2>Live Drafting Table</h2>{jobId && <button onClick={() => open()}>New intake</button>}</div>
+        <div class="row"><h2>Import World · From Anything</h2>{jobId && <button onClick={() => open()}>New intake</button>}</div>
         {jobId ? <Draft key={jobId} http={http} scope={scope} path={path + "/jobs/" + enc(jobId)} badge={badge} visible={!mobile || !!pane} /> :
           <Intake {...{ scope, http, path, sources, set }} open={open} />}
       </section>

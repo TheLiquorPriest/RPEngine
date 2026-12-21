@@ -12,6 +12,10 @@ export interface UniformMacroEditorProps extends StudioScope {
   template?: string;
   cacheZone?: CacheZoneRank;
   asOfTurnSeq?: number;
+  asOfStateSeq?: number;
+  migratedBook?: boolean;
+  metadata?: Partial<Record<"title" | "publicTitle" | "slug" | "humanHandle", string | null>>;
+  fixedZone?: boolean;
   realityId?: string;
   onValidity?(valid: boolean): void;
   onChange?(template: string): void;
@@ -20,7 +24,7 @@ export interface UniformMacroEditorProps extends StudioScope {
 }
 type Results = { results: (MacroResult & { audience: MacroAudience })[] };
 type Suggestions = { groups: { group: string; symbols: string[] }[] };
-const families = ["Characters & Aliases", "Scene & World Clock", "Wiki Outlets", "Blueprint Values", "Conditionals & Helpers"];
+const families = ["Characters & Aliases", "Scene & World Clock", "Blueprint Values", "Conditionals & Helpers", "Legacy Outlets"];
 const ranks = ["Static", "Session stable", "Scene stable", "Volatile"];
 const cleanSymbol = (s: string) => words(s.replace(/^known_name/, "Known name").replace("hidden_from", "hidden from"), "Linked value");
 
@@ -50,25 +54,65 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
   const editor = useRef<HTMLTextAreaElement>(null);
   const popover = useId();
   const path = worldPath(p) + "/macros";
-  const context = { branchId: p.branchId, surface, asOfTurnSeq: p.asOfTurnSeq, realityId: p.realityId };
+  const context = { branchId: p.branchId, surface, asOfTurnSeq: p.asOfTurnSeq, asOfStateSeq: p.asOfStateSeq, realityId: p.realityId };
+  const legacy = p.migratedBook === true;
+  useEffect(() => {
+    if (p.template != null && p.template !== source) { write(p.template); inspect(undefined); suggest(undefined); }
+  }, [p.template]);
+  useEffect(() => { if (p.cacheZone != null) setZone(p.cacheZone); }, [p.cacheZone]);
   const character = audience.startsWith("character:") ? audience.slice(10) : undefined;
   const lens = reader.lens(audience === "omniscient", character);
   const evaluation = useRead(async signal => {
     if (!source) return;
     const reply = await lens.post<Results>(path + "/evaluate",
-      { ...context, template: source, cacheZone: zone, audiences: [audience] }, signal);
+      { ...context, allowLegacyOutlets:legacy, template: source, cacheZone: zone, audiences: [audience] }, signal);
     const match = reply.results.find(r => r.audience === audience);
     if (!match) throw Error("No matching audience");
     return match;
-  }, [reader, source, zone, audience, surface, p.asOfTurnSeq, p.realityId], 180);
+  }, [reader, source, zone, audience, surface, p.asOfTurnSeq, p.asOfStateSeq, p.realityId, legacy], 180);
   const result = evaluation.data;
+  // Use the same evaluator-local SHA-256 index as the body. A second,
+  // diagnostic-only projection keeps metadata out of the resolved prose.
+  const metadata = p.metadata;
+  const twins = useRead(async signal => {
+    if (!metadata || !reader.open) return;
+    // Give each name its own text node for accurate warning ranges. The
+    // evaluator reports the first occurrence of each digest, so scan names first.
+    let template = "";
+    const fields = (["title","publicTitle","slug","humanHandle"] as const).flatMap(key => {
+      const text = metadata[key];
+      if (!text) return [];
+      const start = template.length;
+      template += text;
+      const end = template.length;
+      template += "{{//}}";
+      return [{ key, start, end }];
+    });
+    if (!fields.length) return;
+    const hits = await reader.lens(true).post<Results>(path + "/evaluate",
+      { ...context, template:template + source, allowLegacyOutlets:legacy, audiences:["omniscient"] },signal);
+    const warnings = hits.results[0].diagnostics.filter(d => d.code === "WARN_SECRET_TWIN_UNMARKED");
+    const matches = fields.filter(f => warnings.some(w => w.start < f.end && w.end > f.start));
+    return fields.filter(f => matches.some(m => metadata[m.key] === metadata[f.key]));
+  },[reader,source,surface,p.asOfTurnSeq,p.asOfStateSeq,p.realityId,legacy,metadata?.title,metadata?.publicTitle,
+    metadata?.slug,metadata?.humanHandle],320);
+  const token = chip == null ? undefined : result?.sourceChips[chip];
+  const resolved = useRead(async signal => {
+    if (!token) return;
+    const response = await lens.post<Results>(path + "/evaluate",{ ...context, allowLegacyOutlets:legacy,
+      template:source.slice(token.start,token.end), cacheZone:zone, audiences:[audience] },signal);
+    const visible = response.results.find(r => r.audience === audience);
+    if (!visible || visible.diagnostics.some(d => d.severity === "error")) return "";
+    return previewText(visible.resolvedText,surface);
+  },[reader,token,audience,zone,surface,legacy],120);
   const prefix = caret == null ? undefined : /(?:^|[^\\])\{\{([^{}\n]{0,128})$/.exec(source.slice(0, caret))?.[1];
   const symbols = useRead(async signal => {
     if (prefix == null) return;
-    const { groups } = await lens.get<Suggestions>(path + "/autocomplete" + query({ ...context, prefix }), signal);
-    return families.flatMap(group => groups.find(g => g.group === group)?.symbols.map(symbol => ({ group, symbol })) ?? []);
-  }, [reader, prefix, audience, surface, p.asOfTurnSeq, p.realityId], 100);
-  const choices = symbols.data ?? [];
+    const { groups } = await lens.get<Suggestions>(path + "/autocomplete" + query({ ...context, prefix, allowLegacyOutlets:legacy ? "true" : undefined }), signal);
+    return families.filter(group => legacy || group !== "Legacy Outlets").flatMap(group => groups.find(g => g.group === group)?.symbols.map(symbol => ({ group, symbol })) ?? []);
+  }, [reader, prefix, audience, surface, p.asOfTurnSeq, p.asOfStateSeq, p.realityId, legacy], 100);
+  const choices = (symbols.data ?? []).filter(c => c.group !== "Legacy Outlets");
+  const outlets = symbols.data?.filter(c => c.group === "Legacy Outlets") ?? [];
   const promotion = useAction();
   function change(value: string) {
     write(value); p.onChange?.(value); inspect(undefined); stage(undefined);
@@ -95,15 +139,17 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
     const red = d.color === "red";
     return <div class="macro-diagnostic row" data-tone={red ? "neg" : "warn"} role={red ? "alert" : "status"}>
       <strong>{d.code === "WARN_SECRET_TWIN_UNMARKED" && "SHA-256 secret twin · "}
-        {d.code === "WARN_MACRO_CACHE_ZONE_BREACH" && "Volatile value · "}
-        {words(d.message, "Review this template value.")}</strong>
+        {d.code === "ERR_MACRO_MUTATION_FORBIDDEN" && "The {{setvar}} command cannot change a story here. "}
+        {d.code === "ERR_SECRET_MARK_UNCLOSED" ? "Unclosed secret block — stripped safely until fixed" :
+          d.code === "WARN_MACRO_CACHE_ZONE_BREACH" ? "Moving a volatile expression to Scene or Current Turn preserves prompt caching." :
+          words(d.message, "Review this template value.")}</strong>
       <button type="button" onClick={() => locate(d)}>Jump to token</button>
-      {d.code === "WARN_MACRO_CACHE_ZONE_BREACH" && result && zone < result.cacheZoneRank &&
-        <button type="button" onClick={() => setRank(result.cacheZoneRank)}>Move to Zone {result.cacheZoneRank}</button>}
+      {!p.fixedZone && d.code === "WARN_MACRO_CACHE_ZONE_BREACH" && result && zone < result.cacheZoneRank &&
+        <button type="button" onClick={() => setRank(result.cacheZoneRank)}>Move · Zone {result.cacheZoneRank}</button>}
       {d.code === "ERR_MACRO_MUTATION_FORBIDDEN" && reader.open && d.promotion &&
         <button type="button" disabled={promotion.busy || !!job} onClick={() => void promotion.run(async () => {
           // Preserve enclosing secret marks through Stage 1. Do not extract the value in the browser.
-          const staged = await reader.lens(true).post<{ jobId: string }>(worldPath(p) + "/ingestion/jobs", {
+          const staged = await reader.lens(true).post<{ jobId: string }>(worldPath(p) + "/import/jobs", {
             branchId: p.branchId, sources: [{ kind: "novels", authority: "rules_mechanics", content: source }],
           });
           stage(staged.jobId);
@@ -111,9 +157,9 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
     </div>;
   }
   function sourceLink(ref: string) {
-    if (ref.startsWith("wiki:")) return { label: "Wiki article", route: "/wiki/" + enc(ref.slice(5)) };
+    if (ref.startsWith("wiki:")) return { label: "Wiki article", route: "/world/wiki/" + enc(ref.slice(5)) };
     if (ref.startsWith("bp.")) return { label: "Blueprint", route: "/workshop/blueprints/" + enc(ref.split(".")[1]) };
-    return { label: "Character", route: "/stage/cast/" + enc(ref) };
+    return { label: "Character", route: "/world/cast/" + enc(ref) };
   }
   const literal = result && previewText(result.resolvedText, surface);
   const blocked = result?.diagnostics.some(d => d.severity === "error");
@@ -132,14 +178,15 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
   return <section class="macro-field stack" aria-label="Macro editor">
     <div class="row">
       <button type="button" aria-pressed={!preview} onClick={() => view(false)}>Edit Template</button>
-      <button type="button" aria-pressed={preview} onClick={() => { view(true); suggest(undefined); }}>Preview As</button>
-      {reader.open && <button type="button" aria-pressed={audience === "omniscient"} onClick={() => active("omniscient")}>Omniscient</button>}
+      <button type="button" aria-pressed={preview} onClick={() => { view(true); suggest(undefined); }}>Test Preview</button>
+      <span>Preview as</span>
+      {reader.open && <button type="button" aria-pressed={audience === "omniscient"} onClick={() => active("omniscient")}>Showrunner</button>}
       <button type="button" aria-pressed={audience === "spoiler_safe"} onClick={() => active("spoiler_safe")}>Spoiler-Safe</button>
       {reader.open && <CharacterPicker label="Character" reader={reader} scope={p} selected={character} onPeople={setPeople}
         choose={id => active(("character:" + id) as MacroAudience)} />}
     </div>
     <div class="row">
-      <label>Cache zone <select value={zone} onChange={e => setRank(Number(e.currentTarget.value) as CacheZoneRank)}>
+      <label>Cache zone <select disabled={p.fixedZone} value={zone} onChange={e => setRank(Number(e.currentTarget.value) as CacheZoneRank)}>
         {ranks.map((label, i) => <option value={i}>Zone {i} · {label}</option>)}
       </select></label>
       {result && <span class="pill" data-tone={result.cacheZoneRank > zone ? "warn" : "info"}>
@@ -172,11 +219,13 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
       {prefix != null && <div class="macro-choices" id={popover} role="listbox" aria-label="Template suggestions"
         onMouseDown={e => e.preventDefault()}>
         {!symbols.data ? <ReadStatus {...symbols} label="Suggestions" /> :
-          !choices.length ? <p>No matching symbols here.</p> : choices.map(({ group, symbol }, i) => <>
+          !choices.length && !outlets.length ? <p>No matching symbols here.</p> : choices.map(({ group, symbol }, i) => <>
             {group !== choices[i - 1]?.group && <h4>{group}</h4>}
             <button role="option" type="button" tabIndex={-1} id={popover + i} aria-selected={i === cursor}
               onClick={() => insert(symbol)}>{cleanSymbol(symbol)}</button>
           </>)}
+        {legacy && outlets.length > 0 && <div class="stack"><h4>Legacy Outlets · Read-only</h4>
+          {outlets.map(c => <span>{cleanSymbol(c.symbol)}</span>)}</div>}
       </div>}
       {locks.map(mark => <div class="secret-frame">
         <button type="button" class="pill" onClick={() => locate({ start: mark.index, end: mark.index + mark[0].length })}>
@@ -186,8 +235,12 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
     </div>}
     {source && !result && <ReadStatus {...evaluation} label="Preview" />}
     {result?.diagnostics.map(diagnostic)}
+    {twins.error && <ReadStatus {...twins} label="Secret twin check" />}
+    {twins.data?.map(f => <div role="status" class="macro-diagnostic" data-tone="warn">
+      SHA-256 secret twin · {({title:"Title",publicTitle:"Public title",slug:"Article link",humanHandle:"Handle"})[f.key]} repeats a secret. Choose a safe public name.
+    </div>)}
     {promotion.error && <p role="alert">{explain(promotion.error)}</p>}
-    {job && <button type="button" onClick={() => p.onNavigate(home(p) + "/workshop/intake/" + enc(job))}>Review field on Drafting Table</button>}
+    {job && <button type="button" onClick={() => p.onNavigate(home(p) + "/workshop/import/" + enc(job))}>Review field on Drafting Table</button>}
     {preview && result && !blocked && <div class="stack macro-output">
       <p>{words(literal ?? "", "No visible text for this audience.")}</p>
       {result.redactedSpans.filter(s => s.redacted).map(s =>
@@ -203,10 +256,13 @@ export function MacroField(p: UniformMacroEditorProps & { reader: Reader }) {
             onClick={() => inspect(i)} onKeyDown={e => { if (e.key === "Escape") inspect(undefined); }}>
             {cleanSymbol(source.slice(item.start, item.end))}</button>
           {chip === i && <div class="row" role="status">
-            Resolved from {link.label}
+            <strong>Resolved Preview · {link.label}</strong>
+            {resolved.error ? <ReadStatus {...resolved} label="Token" /> :
+              <span>{resolved.data == null ? "Checking…" : words(resolved.data,"Hidden for this audience")}</span>}
             {(reader.open || link.label === "Wiki article") &&
               <button type="button" onClick={() => p.onNavigate(home(p) + link.route)}>Open source</button>}
             <button type="button" onClick={() => locate(item)}>Show token</button>
+            <button type="button" onClick={() => inspect(undefined)}>Close preview</button>
           </div>}
         </div>;
       })}

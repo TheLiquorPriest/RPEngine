@@ -116,7 +116,7 @@ function Pair({ client, story, baseUrl = "", close, refresh, rows, error }: Sect
         <h3>Choose access</h3>
         <label>Client name<input name="label" required /></label>
         <StoryPicker client={client} story={scope} choose={choose} />
-        <Choice label="Seat role" value={seatRole} onChange={setRole} options={roles.map(role => [role, role])} />
+        <Choice label="Company role" value={seatRole} onChange={setRole} options={roles.map(role => [role, role])} />
         <Choice label="Write policy" value={policy} onChange={setPolicy} options={policies} />
         <button type="submit" disabled={!scope || action.busy} class="primary">Create scoped token</button>
         <Problem error={action.error} />
@@ -180,6 +180,7 @@ export function IntegrationsMcpSection(props: SectionProps) {
   return <>
     <section class="sys-card stack">
       <div class="row"><h2>Pending External Requests</h2><button onClick={requests.refresh}>Refresh</button></div>
+      <small>Review the proposed changes before granting a connected tool permission to apply them.</small>
       {requests.data ? <>
         {!requests.data.length && <p>Requests for your approval will appear here.</p>}
         {requests.data.map(row => <Review key={row.requestId} client={client} row={row} refresh={requests.refresh} />)}

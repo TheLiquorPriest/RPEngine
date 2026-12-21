@@ -21,19 +21,20 @@ function Profiles({ client, rows, refresh }: Props) {
   const ready = rows.length && rows.every(a => a.connectionId && a.modelId && a.effort);
   const bindings = Object.fromEntries(rows.map(({ role, connectionId, modelId, effort }) => [role, { connectionId, modelId, effort }]));
   return <section class="sys-card stack">
-    <h2>Named Model Profiles</h2>
+    <h2>Named Company Profiles</h2>
     {!read.data ? <ReadStatus {...read} label="Profiles" /> : <>
       {read.data.items.map(row => {
         const path = "/profiles/" + id(row.profileId);
         const active = !!rows.length && rows.every(a => a.profileId === row.profileId);
         return <article key={row.profileId} class="row">
-          <strong>{words(row.name, "Company profile")}</strong>
+          <strong>{({ "fast-rehearsal":"Fast Rehearsal", "balanced-chapter":"Balanced Chapter",
+            "max-literary":"Max Literary" } as Record<string,string>)[row.name] ?? words(row.name, "Company profile")}</strong>
           {active && <span class="pill" data-tone="pos">Active</span>}
           <Action primary={!active} disabled={active} perform={async () => {
-            await client.write(path + "/apply", {});
+            await client.write("/guidance" + path + "/apply", {});
             refresh();
           }}>Apply Profile</Action>
-          <Action disabled={!ready} confirm="Replace these saved choices with the current company?" perform={async () => {
+          {!row.profileId.startsWith("guidance:") && <><Action disabled={!ready} confirm="Replace these saved choices with the current company?" perform={async () => {
             await client.write(path, { name: row.name, bindings }, undefined, "PUT");
             read.refresh();
           }}>Replace</Action>
@@ -41,7 +42,7 @@ function Profiles({ client, rows, refresh }: Props) {
             await client.write(path, {}, undefined, "DELETE");
             read.refresh();
             refresh();
-          }}>Delete</Action>
+          }}>Delete</Action></>}
         </article>;
       })}
       <PageButtons {...pages} next={read.data.nextCursor} />
@@ -160,7 +161,7 @@ function Edit({ client, rows, refresh, connections, close }: Props & { connectio
   </Dialog>;
 }
 
-export function AgentsProfilesSection({ client }: SectionProps) {
+export function AgentsProfilesSection({ client, story }: SectionProps) {
   const agents = useGet<{ items: Agent[] }>(client, "/agents");
   const connections = useGet<Connection[]>(client, "/connections");
   const [selected, select] = useState<string[]>([]);
@@ -179,7 +180,7 @@ export function AgentsProfilesSection({ client }: SectionProps) {
   return <>
     <Profiles {...{ client, rows, refresh }} />
     {updates.length > 0 && !dismissed && <div class="row callout">
-      <a href="#/system/files">{updates.length} roles have guidance updates</a>
+      <a href={story ? "#/w/" + id(story.worldId) + "/b/" + id(story.branchId) + "/workshop/guidance/files" : "#/worlds"}>{updates.length} roles have guidance updates</a>
       <button onClick={() => dismiss(true)}>Dismiss</button>
     </div>}
     {!connections.data && <ReadStatus {...connections} label="Connections" />}
@@ -188,6 +189,7 @@ export function AgentsProfilesSection({ client }: SectionProps) {
       <button onClick={() => open(chosen)}>Edit selected</button>
       <button onClick={() => select([])}>Clear selection</button>
     </div>}
+    <div class="row"><h2>Role Roster</h2><small>Connection · Model · Effort</small></div>
     {[...groups].map(([group, members]) => <section class="sys-card stack" key={group}>
       <Checks label={group} selected={members.every(a => selected.includes(a.role))} change={v => toggle(members,v)} />
       {members.map(a => {
@@ -198,7 +200,7 @@ export function AgentsProfilesSection({ client }: SectionProps) {
             <strong>{connection ? connectionName(connection) : words(a.connectionId ?? "", "Select connection")} ·
               {" "}{words(a.modelId ?? "", "Choose model")} · {effort(words(a.effort ?? "", "Unspecified"))}</strong>
             <p>{count(a.promptTokens + a.toolTokens)} tokens ({count(a.promptTokens)} prompt · {count(a.toolTokens)} tools)</p>
-            <small>{a.layer === "user_global" ? "Global" : title(a.layer)}{a.updateAvailable && " · Update available"}</small>
+            <small class="pill">{a.layer === "user_global" ? "Global" : title(a.layer)}{a.updateAvailable && " · Update available"}</small>
           </div>
           <button onClick={() => open([a])}>Edit</button>
         </div>;

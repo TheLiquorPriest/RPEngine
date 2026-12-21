@@ -1,7 +1,18 @@
 // API-SPEC ch. 11 §10. Counts and per-table digests come from the offline migration report.
 import { studioRequests } from "../workshop/http";
 
+export type Tier = "objective_truth" | "meta_secret" | "shared_belief";
+export type Book = { collectionId:string;title:string;epistemicTier?:Tier };
+export type Assignment = { collectionId:string;epistemicTier:Tier };
+export type Triage = { worldId:string;branchId:string;assignments:Assignment[];expectedHeadSeq?:number };
 export interface UpgradeReport {
+  worldId?: string;
+  branchId?: string;
+  headSeq?: number;
+  backupVerified?: boolean;
+  sourceUntouched?: boolean;
+  unclassifiedBooks?: readonly Book[];
+  counts?: Partial<Record<"canon"|"retcons"|"tableBoundaries"|"unconfirmedMentions"|"importedReferences"|"inactiveLegacyScripts",number>>;
   worlds: number;
   branches: number;
   turns: number;
@@ -21,6 +32,8 @@ export interface MindUpgrade {
   upgradedCast: number;
 }
 export interface UpgradeClient {
+  transport?: ReturnType<typeof studioRequests>;
+  triageBooks?(request:Triage): Promise<unknown>;
   getReport(signal?: AbortSignal): Promise<UpgradeReport>;
   importLorebooks(lorebookIds: readonly string[], worldId?: string): Promise<LorebookImport>;
   crystallizeMinds(): Promise<MindUpgrade>;
@@ -34,6 +47,8 @@ export interface BookSelection {
 export function createHttpUpgradeClient(baseUrl: string, selection?: BookSelection): UpgradeClient {
   const http = studioRequests(baseUrl);
   return {
+    transport:http,
+    triageBooks: request => http.write("/upgrade/triage-books",request),
     async getReport(signal) {
       const report = await http.get<UpgradeReport>("/upgrade/report", signal);
       return selection ? { ...report, lorebooks: selection.books.map(({ id, title }) => ({ id, title })) } : report;

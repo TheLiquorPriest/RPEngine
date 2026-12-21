@@ -57,3 +57,15 @@
 @media (prefers-reduced-motion: reduce) {
   .upgrade-card .studio-placeholder > div { animation: none; }
 }
+
+/* Keep selection and submission in reach through a full page of books. */
+.upgrade-books { max-height: 52dvh; overflow: auto; padding-inline: var(--space-1); }
+.upgrade-book { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--space-2); padding-block: var(--space-3); border-top: 1px solid var(--border-subtle); }
+.upgrade-book label { max-width: 100%; overflow-wrap: anywhere; }
+.upgrade-book button { font-size: var(--text-sm); min-height: var(--tap-min); }
+.upgrade-card fieldset { min-width: 0; }
+@media (max-width: 767px) {
+  .upgrade-book .row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); width: 100%; }
+  .upgrade-book button { padding: var(--space-1); white-space: normal; height: 100%; overflow-wrap: anywhere; }
+}

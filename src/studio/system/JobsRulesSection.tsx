@@ -1,11 +1,12 @@
 // UX §§9.7–9.8, API §§11.5–6 and CONTRACT §9. Route approvals to the selected job and undo its changes as a group.
+import { FullCast } from "../workshop/FullCast";
 import { useState } from "preact/hooks";
 import { RphChat, RPH_UI_CSS, useConversationRead } from "rp-harness/ui";
 import type { RphCatalogClient } from "rp-harness/client";
 import "../assistant/assistant.css";
 import { useAssistantLabels } from "../assistant/AssistantDesk";
 import { Activity } from "../assistant/Activity";
-import { Action, branch, Checks, Choice, Dialog, id, PageButtons, Problem, query, ReadStatus, Search, stamp,
+import { Action, branch, Checks, Choice, Dialog, id, PageButtons, Problem, query, ReadStatus, EntityPicker, type EntityChoice, stamp,
   StoryPicker, StorySearch, title, useAction, useGet, usePages, useWatch, words, type Page, type SectionProps } from "./controls";
 
 type Job = { jobId: string; sessionId: string; purpose: string; createdAt: number; status: string; askFirst: boolean;
@@ -39,7 +40,8 @@ function StartJob({ client, story, refresh, close }: EditProps) {
       </>}
       <Checks label="Ask First" selected={ask} change={check} />
       <details><summary>Optional Limits</summary>
-        <p><a href="#/system/agents">Edit the Assistant’s limits</a> for jobs using this role.</p>
+        <p><a href={target ? "#/w/" + id(target.worldId) + "/b/" + id(target.branchId) +
+          "/workshop/guidance" : "#/worlds"}>Edit the Assistant’s limits</a> for jobs using this role.</p>
       </details>
       <button type="submit" class="primary" disabled={action.busy || !purpose.trim() || (scope !== "general" && !target)}>Start job</button>
       <Problem error={action.error} />
@@ -106,6 +108,7 @@ export function JobsSection({ client, story, catalog }: SectionProps) {
       <Problem error={list.error} />
       <PageButtons {...pages} next={list.data.nextCursor} />
     </> : <ReadStatus {...list} label="Jobs" />}
+    {story && <FullCast client={client} story={story} />}
     {open && <StartJob {...{ client, story }} close={() => show(false)} refresh={() => { pages.reset(); list.refresh(); }} />}
     {selected && catalog && <JobConversation client={client} catalog={catalog} job={selected} close={() => view(undefined)} />}
   </>;
@@ -145,16 +148,20 @@ function RuleCard({ client, story, rule, refresh }: SectionProps & { rule: Rule;
 function History({ client, story, rows }: SectionProps & { rows: Rule[] }) {
   const pages = usePages();
   const [ruleId, select] = useState("");
-  const [entityId, set] = useState("");
+  const [entity, set] = useState<EntityChoice>();
   const [turn, change] = useState("");
   const path = story ? branch(story) + "/firing-log" : "/rules/firing-log";
-  const read = useGet<Page<Firing>>(client, path + query({ ruleId, entityId, turnSeq: turn, cursor: pages.cursor }), 220);
+  const read = useGet<Page<Firing>>(client, path + query({ ruleId, entityId: entity?.entityId, turnSeq: turn, cursor: pages.cursor }), 220);
   return <section class="sys-card stack">
-    <h2>Firing Log</h2>
+    <h2>Unified Firing Log</h2>
     <div class="sys-grid">
       <Choice label="Rule" value={ruleId} options={[["","All rules"], ...rows.map(r => [r.ruleId,title(r.name)] as const)]}
         onChange={v => { select(v); pages.reset(); }} />
-      <Search label="Entity" value={entityId} change={v => { set(v); pages.reset(); }} />
+      {story && <div>
+        <EntityPicker client={client} story={story} label={entity?.canonicalName ?? "Filter by entity"}
+          choose={v => { set(v); pages.reset(); }} />
+        {entity && <button onClick={() => { set(undefined);pages.reset(); }}>All entities</button>}
+      </div>}
       <label>Turn<input type="number" min={0} value={turn} onInput={e => { change(e.currentTarget.value); pages.reset(); }} /></label>
     </div>
     {read.data ? <>

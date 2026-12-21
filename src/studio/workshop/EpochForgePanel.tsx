@@ -30,13 +30,13 @@ const zooms = ["Heartbeat", "Scene", "Passage", "Epoch"];
 const summaries = ["Follow one immediate choice.", "Follow a single encounter.",
   "Move through a stretch of downtime.", "Forge history until the world reaches a turning point."];
 const label = (v: number) => stops[v < .25 ? 0 : v > .75 ? 2 : 1] + " · " + v.toFixed(2);
-function Badges({ forged, active }: { forged?: Profile; active: Profile }) {
+export function Badges({ forged, active }: { forged?: Profile; active: Profile }) {
   return <div class="row">
     <span class="pill">Forged Under · {forged ? label(forged.master) : "No epoch yet"}</span>
     <span class="pill" data-tone="info">Active Play · {label(active.master)}</span>
   </div>;
 }
-function Domains({ profile, http, base, saved }: { profile: Profile; http: Http; base: string; saved(): void }) {
+export function Domains({ profile, http, base, saved }: { profile: Profile; http: Http; base: string; saved(): void }) {
   const [values, set] = useState(profile.domainOverrides ?? {});
   const save = useAction();
   return <details>
@@ -155,7 +155,7 @@ export function EpochForgePanel(scope: StudioScope & { focusId?: string }) {
   const [id, track] = useState(scope.focusId);
   const check = useAction(), start = useAction();
   const profile = useRead(signal => http.get<Profile>(base + "/sovereignty", signal), [base, id]);
-  const discover = useLive(signal => http.get<KeysetPageReply<Job>>(worldPath(scope) + "/ingestion/jobs?limit=100", signal),
+  const discover = useLive(signal => http.get<KeysetPageReply<Job>>(worldPath(scope) + "/import/jobs?limit=100", signal),
     path + String(start.busy), jobs => start.busy && !jobs.items.some(j => j.branchId === scope.branchId &&
       j.preflight.epoch && j.status === "running"), !id);
   const current = id ?? discover.data?.items.find(j => j.branchId === scope.branchId && j.preflight.epoch && j.status === "running")?.jobId;
@@ -189,7 +189,7 @@ export function EpochForgePanel(scope: StudioScope & { focusId?: string }) {
           <div class="stack epoch-scope">
             {(["epoch_only", "set_live_default"] as const).map((s, i) => <label>
               <input type="radio" name="scope" checked={setting === s} onChange={() => { apply(s); review(undefined); }} />
-              {i ? " Also Set as Live Story Default" : " Apply to This Epoch Only"}</label>)}
+              {i ? " Also Set as Live Play Default" : " This Epoch Run Only"}</label>)}
           </div>
           <div class="row">
             <label>Duration <input type="number" required min={1} value={amount} onInput={e => duration(e.currentTarget.value)} /></label>

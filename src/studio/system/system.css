@@ -160,3 +160,12 @@
 .sys .sys-dot { flex-shrink: 0; }
 .sys .sys-bar > span { border: none; }
 .sys .sys-bar + .sys-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+
+.sys-back { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
+.sys-back a { display: flex; align-items: center; min-height: var(--tap-min); width: fit-content; }
+.sys :is(.sys-main,.sys-card,.sys-files > *,fieldset) { min-width: 0; overflow-wrap: anywhere; }
+.sys-files { grid-template-columns: minmax(210px, 28%) minmax(0, 1fr); }
+@media (max-width: 767px) { .sys-files { grid-template-columns: minmax(0, 1fr); } }
+
+.sys .cache-stack { align-items: stretch; }
+.sys .cache-stack > article { align-content: start; border-block-start: 3px solid var(--tone-info); }

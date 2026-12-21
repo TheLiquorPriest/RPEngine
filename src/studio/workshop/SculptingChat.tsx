@@ -66,7 +66,7 @@ function Conversation({ catalog, sessionId: id, drafts, scope }: Binding & { sco
       ]);
       const agent = agents.items.find(a => a.role === role);
       if (!agent?.enabled || file.off || !file.content.trim()) throw new StudioError({
-        code: "schema_invalid", message: "Enable the Workshop Architect and its instructions in System to start a conversation.",
+        code: "schema_invalid", message: "Enable the Workshop Architect and its instructions in Company & Guidance to start a conversation.",
       });
       const parent = await catalog.openSession(id);
       try {

@@ -77,3 +77,16 @@
   .workshop-posture > nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .budget-band { white-space: nowrap; }
+
+/* UX §7. Workshop tools share the System controls without a second sidebar. */
+.sys.workshop-tools { display: block; min-height: 0; width: 100%; max-width: none; padding: 0; }
+.workshop-posture :is(.sys-main, .sys-card, .sys-files, .sys-code, .sys-grid, fieldset, label) {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.workshop-posture .media-sample { width: 100%; height: clamp(10rem, 24vh, 22rem); object-fit: contain; }
+.workshop-posture > nav button[aria-current] { background: var(--accent); color: var(--fg-on-accent); }
+.workshop-posture .macro-sheet pre { max-height: none; }
+@media (max-width: 767px) {
+  .workshop-posture > nav.row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workshop-posture > nav button { white-space: normal; height: 100%; overflow-wrap: anywhere; }
+}

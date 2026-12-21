@@ -35,6 +35,7 @@ function Writer({ rule, host, onDraft }: {
       onDraft(draft);
     });
   }}>
+    <h3>Blueprint Architect</h3>
     <div class="forge-ask">
       <label>Describe a change to this rule…
         <textarea rows={2} required value={text} disabled={ask.busy} onInput={e => write(e.currentTarget.value)} />
