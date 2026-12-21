@@ -31,7 +31,7 @@
         "pi-multiplex": "github:TheLiquorPriest/pi-multiplex#963c1d3b04feb65250d7e1c726340fdd2b8352bc",
         "postgres": "4.3.0",
         "preact": "11.0.1",
-        "rp-harness": "github:TheLiquorPriest/RPHarness#d19c4e9409fb78841383d179ede5ff3b9d3060e7",
+        "rp-harness": "github:TheLiquorPriest/RPHarness#5fda15f08e0585eed389e2e0b8e54a2e730c6477",
         "typescript": "7.0.2",
         "ws": "8.23.0",
       },
@@ -364,9 +364,11 @@
 
     "quickjs-wasi": ["quickjs-wasi@3.6.2", "", {}, "sha512-FCqGtGOrMgzUiIrMNMA2YnsOxCNwo31dzqXvclXUC6xeT35NJLKXQJsvbeCTjvoFAwZgEAPg8U6+KAPDGXn8Mg=="],
 
+    "re2-wasm": ["re2-wasm@1.0.2", "", {}, "sha512-VXUdgSiUrE/WZXn6gUIVVIsg0+Hp6VPZPOaHCay+OuFKy6u/8ktmeNEf+U5qSA8jzGGFsg8jrDNu1BeHpz2pJA=="],
+
     "retry": ["retry@0.13.1", "", {}, "sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg=="],
 
-    "rp-harness": ["rp-harness@github:TheLiquorPriest/RPHarness#d19c4e9", { "dependencies": { "@earendil-works/chord": "1.10.0", "@earendil-works/pi-ai": "1.10.0", "@earendil-works/pi-codemode": "1.10.0", "@earendil-works/pi-durable": "1.10.0", "@earendil-works/pi-images": "0.1.1", "@earendil-works/pi-mcp": "1.10.0", "@earendil-works/pi-schema": "1.10.0", "@earendil-works/pi-telemetry": "1.10.0", "esbuild": "0.28.2", "pi-multiplex": "github:TheLiquorPriest/pi-multiplex#963c1d3b04feb65250d7e1c726340fdd2b8352bc", "postgres": "4.3.0", "preact": "11.0.1", "ws": "8.23.0" }, "peerDependencies": { "@earendil-works/chord": "1.10.0", "@earendil-works/pi-durable": "1.10.0", "@earendil-works/pi-schema": "1.10.0", "@earendil-works/pi-telemetry": "1.10.0" }, "bin": { "rph": "./dist/cli/index.js" } }, "TheLiquorPriest-RPHarness-d19c4e9", "sha512-3S6bBT/aCPD2G0fexS8pLPlA/RUSaw5+nR9sMZRAcoyjhWl9axgz+IqGpjJVWHcLEJB8BwLstWjHXKqpmvaQKQ=="],
+    "rp-harness": ["rp-harness@github:TheLiquorPriest/RPHarness#5fda15f", { "dependencies": { "@earendil-works/chord": "1.10.0", "@earendil-works/pi-ai": "1.10.0", "@earendil-works/pi-codemode": "1.10.0", "@earendil-works/pi-durable": "1.10.0", "@earendil-works/pi-images": "0.1.1", "@earendil-works/pi-mcp": "1.10.0", "@earendil-works/pi-schema": "1.10.0", "@earendil-works/pi-telemetry": "1.10.0", "esbuild": "0.28.2", "pi-multiplex": "github:TheLiquorPriest/pi-multiplex#963c1d3b04feb65250d7e1c726340fdd2b8352bc", "postgres": "4.3.0", "preact": "11.0.1", "re2-wasm": "1.0.2", "ws": "8.23.0" }, "peerDependencies": { "@earendil-works/chord": "1.10.0", "@earendil-works/pi-durable": "1.10.0", "@earendil-works/pi-schema": "1.10.0", "@earendil-works/pi-telemetry": "1.10.0" }, "bin": { "rph": "./dist/cli/index.js" } }, "TheLiquorPriest-RPHarness-5fda15f", "sha512-Q1D7ERxBV63qwJ1wmdyGM0bkfIeOUzY+2ICh9zaf0klwO4nNaqBlY6hvmuIrHF+5k6SLiSv9YY8i7irnlje20g=="],
 
     "safe-buffer": ["safe-buffer@5.2.1", "", {}, "sha512-rp3So07KcdmmKbGvgaNxQSJr7bGVSVk5S9Eq1F+ppbRo70+YeaDxkw5Dd8NPN+GD6bjnYm2VuPuCXmpuYvmCXQ=="],
 
