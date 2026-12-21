@@ -1,6 +1,7 @@
 // CORE §§2.1, 6.1–2. Chronicle writes share the kernel's branch lock and checked head.
 import type { Sql, TransactionSql, Fragment } from "postgres";
 import { branch, realityAt, scopeAt } from "../../kernel/cow/read";
+import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
 import type { BeatExecutionMode, TurnWorkflowKind } from "../../kernel/types";
 import { lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans, type SpeakerSpan } from "../prose";
@@ -72,7 +73,7 @@ export function beatAudience(beat:Beat):BeatMembraneAcl {
 }
 export function perceived(w:Witness) {
   const text=extractAndStripThoughtSpans(w.perceivedText).publicProse;
-  return w.clarity==="muffled" || w.clarity==="indistinct" ? "…" : text;
+  return w.clarity==="muffled" || w.clarity==="indistinct" ? redactMuffledSpeech(text,w.clarity) : text;
 }
 export interface Beat {
   sceneFocalizerActorId?:string;

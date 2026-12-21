@@ -32,7 +32,7 @@ function PanelPicker({ slot, select, choices }: {
 // display values, user-selectable options and nested ledger cells before showing a preview.
 const internal = new Set([
   "id", "key", "type", "verb", "audience", "previewMode", "hostSlot", "primaryColumn", "secondaryColumn",
-  "metricKey", "from", "to", "args", "pagination", "blueprintTable", "entityKinds", "geometryMode",
+  "metricKey", "from", "to", "args", "defaults", "pagination", "blueprintTable", "entityKinds", "geometryMode",
   "archetype", "query", "detailQuery", "readOnlyMode", "queries", "$bind", "$agg",
 ]);
 function readable(value: unknown, key = ""): boolean {

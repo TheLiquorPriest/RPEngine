@@ -60,7 +60,20 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
         THEN revision.state#>>'{provenance,fidelityState}' ELSE e.sensory_fidelity END AS sensory_fidelity,
       revision.state->'provenance' AS original_provenance,e.tsv_en,revision.state->>'subjectiveText' AS edited_text
     FROM lineage l JOIN rpe_v5.rpe_cast_episode e ON e.world_id=l.wid AND e.branch_id=l.bid AND e.state_seq<=l.cap
-      AND e.reality_id=(SELECT rid FROM cut)
+      AND (e.reality_id=(SELECT rid FROM cut) ${actor == null ? sql`` : sql`OR e.reality_id IN (
+        -- A returning traveler keeps a person marked away in each visited
+        -- reality. Resolve the winning revision before checking its pose.
+        SELECT r.reality_id FROM cut JOIN rpe_v5.rpe_reality r USING(world_id,branch_id)
+        CROSS JOIN LATERAL (
+          SELECT p.deleted,p.state_json,p.physical_parent FROM lineage x CROSS JOIN LATERAL (
+            SELECT deleted,state_json,physical_parent FROM rpe_v5.rpe_entity_rev
+            WHERE world_id=x.wid AND branch_id=x.bid AND reality_id=r.reality_id
+              AND entity_id=${actor} AND kind='person' AND state_seq<=x.cap
+            ORDER BY state_seq DESC LIMIT 1
+          ) p ORDER BY x.hop DESC LIMIT 1
+        ) person WHERE NOT deleted AND
+          (state_json->>'presence' IN ('present','away') OR physical_parent IS NOT NULL)
+      )`})
     ${transition(sql, "memory", sql`e.episode_id`, sql`e.actor_id`)}
     WHERE true ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
     ${audit ? sql`` : sql`AND e.retcon_fence_id IS NULL AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)

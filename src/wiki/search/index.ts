@@ -5,7 +5,7 @@ import { safeNames } from "../compiler/articles";
 import { claimWords, fenceRows, retconAnnotation } from "../compiler/fences";
 import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
 import type { OntologicalLayer } from "../../kernel/types";
-import { seatKeys, stripInteriority, atomic, allowed, effectiveTwinAcl, invalid, lineage, noHiddenTwin, pageSize, viewer, VeilLockedError, type Db, type MembraneAcl, type WikiScope } from "./scope";
+import { seatKeys, stripInteriority, atomic, allowed, invalid, lineage, pageSize, viewer, VeilLockedError, type Db, type MembraneAcl, type WikiScope } from "./scope";
 import { partition, type Embedding } from "./embed";
 export { createPiEmbeddingDriver, type Embedding } from "./embed";
 
@@ -188,22 +188,19 @@ function dense(sql: Db, table: string, e: Embedding, k: number) {
   const query = JSON.stringify(e.values);
   return sql`ann as materialized (
       select v.chunk_id,v.emb <=> ${query}::halfvec distance from rpe_v5.${sql(table)} v
-      join eligible e using(chunk_id)
+      -- Keep the HNSW walk on the outside. Check each neighbor by its
+      -- unique chunk key before it can count toward the authorized limit.
+      cross join lateral (select 1 from eligible e where e.chunk_id=v.chunk_id limit 1) visible
       order by emb <=> ${query}::halfvec limit ${k * 4}
     ), candidates as materialized (
       select a.chunk_id,a.distance from ann a
       order by a.distance,a.chunk_id limit ${k}
-    ), authorized as not materialized (
-      select c.chunk_id,v.emb from eligible c cross join lateral (
+    ), exact as materialized (
+      select c.chunk_id,v.emb <=> ${query}::halfvec distance from eligible c cross join lateral (
         select emb from rpe_v5.${sql(table)} d where d.chunk_id=c.chunk_id limit 1
       ) v
-      where not exists (select 1 from candidates a where a.chunk_id=c.chunk_id)
-    ), exact as materialized (
-      select chunk_id,emb <=> ${query}::halfvec distance from authorized
-      order by distance,chunk_id limit (
-        select case when count(*) = ${k} then 0
-          when exists(select 1 from authorized limit 1) then ${k}::int else 0 end from candidates
-      )
+      where c.chunk_id not in (select chunk_id from candidates)
+      order by distance,c.chunk_id limit (select case when count(*)=${k} then 0 else ${k}::int end from candidates)
     ), nearest as (
       select * from candidates union all select * from exact
       order by distance,chunk_id limit ${k}
@@ -221,32 +218,37 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
   const cursor = q.cursor?.match(/^(\d+(?:\.\d+)?(?:e[-+]?\d+)?)\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/);
   if (q.cursor != null && (!cursor || !Number.isFinite(Number(cursor[1])))) invalid("Invalid search cursor.");
   const term = q.query.trim(), all = q.branchScope === "all";
+  const seats=seatKeys(v.seat);
   const seq=q.asOfStateSeq ?? (q.asOfTurnSeq==null ? undefined :
     (await readCut(sql,{...s,asOfTurnSeq:q.asOfTurnSeq})).seq);
   const e = q.queryEmbedding;
   const table = e && partition(e);
   const fences = (db:Db) => db`select f.*,${claimWords(db,db`f.retcon_fence->>'supersededClaim'`)} words
     from (${fenceRows(db,s,all)}) f`;
+  const matching = (db:Db) => db`(tsv_en @@ plainto_tsquery('english',${term})
+    or tsv_simple @@ plainto_tsquery('simple',${term}) or title_or_handle %> ${term})`;
   const search = (sql: Db, vector: boolean) => sql<SearchHit[]>`with recursive ${lineage(sql, s, v, seq, all)}
     ${q.placeSubtreeId ? places(sql, s, q) : sql``},
     ${v.omniscient && !all ? sql`active_fences as materialized (${fences(sql)}),` : sql``}
-    eligible as not materialized (
-      select c.*,w.public_slug from lineage l join rpe_v5.rpe_search_chunk c
+    ${v.omniscient ? sql`` : sql`twin_access as materialized (
+      -- Apply the combined grants once per digest. A hidden-only rule is
+      -- neutral for other seats, while an empty rule blocks everyone.
+      select norm_sha256,case
+        when hidden_from_seat_ids && ${seats}::text[] then 'hidden'
+        when known_seat_ids && ${seats}::text[] then 'known'
+        when cardinality(known_seat_ids)>0 or cardinality(hidden_from_seat_ids)=0 then 'hidden'
+      end as access from twins
+    ),`}
+    scoped as not materialized (
+      select c.* from lineage l join rpe_v5.rpe_search_chunk c
         on c.branch_id=l.branch_id and c.state_seq<=l.cap
-      left join lateral (
-        select a.branch_id,a.state_seq,a.deleted,a.epistemic_tier,a.needs_public_review,a.public_slug,a.public_title,
-          a.title,a.native_activation from lineage x join rpe_v5.rpe_wiki_article a on a.branch_id=x.branch_id
-          and a.state_seq<=x.cap and a.world_id=c.world_id and a.slug=c.source_id
-        where c.source_kind='wiki' and (${!all} or x.branch_id=c.branch_id)
-        order by x.hop desc,a.state_seq desc limit 1
-      ) w on c.source_kind='wiki'
       where c.world_id=${s.worldId} and c.reality_id=${s.realityId}
         and (${allowed(sql,sql`c.membrane_acl`,v)} ${v.omniscient ? sql`` : sql`or
           (c.source_kind='wiki' and c.membrane_acl ? 'twinHash' and
-          ${allowed(sql,effectiveTwinAcl(sql,sql`c.membrane_acl`,sql`c.membrane_acl->>'twinHash'`),v)})`})
-        and (c.source_kind<>'interiority' or c.membrane_acl->'knownSeatIds' ?| ${seatKeys(v.seat)}::text[])
+           c.membrane_acl->>'twinHash' in (select norm_sha256 from twin_access where access='known'))`})
+        and (c.source_kind<>'interiority' or c.membrane_acl->'knownSeatIds' ?| ${seats}::text[])
         and c.layer=any(${[...(q.layers ?? (v.omniscient ? [1, 2, 3, 4] : [1, 2, 3]))]}::smallint[])
-        ${v.omniscient ? sql`` : sql`and (c.layer<>3 or c.membrane_acl->'knownSeatIds' ?| ${seatKeys(v.seat)}::text[])`}
+        ${v.omniscient ? sql`` : sql`and (c.layer<>3 or c.membrane_acl->'knownSeatIds' ?| ${seats}::text[])`}
         ${q.fromTurnSeq == null ? sql`` : sql`and c.literary_turn_seq>=${q.fromTurnSeq}`}
         ${q.toTurnSeq == null ? sql`` : sql`and c.literary_turn_seq<=${q.toTurnSeq}`}
         ${q.fromClockMs == null ? sql`` : sql`and c.world_clock_ms>=${q.fromClockMs}`}
@@ -257,28 +259,60 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         ${q.placeSubtreeId ? sql`and c.place_id in (select id from subtree)` : sql``}
         and (c.source_kind<>'receipt' or not exists (
           select 1 from rpe_v5.rpe_kernel_receipt r where r.receipt_id=c.chunk_id and r.superseded_by_receipt_id is not null))
-        and (c.source_kind<>'wiki' or (w.branch_id=c.branch_id and w.state_seq=c.state_seq and not w.deleted
-          ${v.omniscient ? sql`` : sql`and w.epistemic_tier in ('objective_truth','shared_belief') and not w.needs_public_review
-          and w.native_activation->'audienceLayers' ? 'public_cast' and (w.public_title is null or c.title_or_handle=w.public_title)
-          and ${safeNames(sql,sql`array[coalesce(w.public_slug,c.source_id),coalesce(w.public_title,w.title),c.title_or_handle]`)}`}))
-        and (not (c.membrane_acl ? 'digests') or ${noHiddenTwin(sql, sql`c.membrane_acl->'digests'`, v)})
-    ), matches as materialized (
-      select chunk_id,tsv_en,tsv_simple,title_or_handle from eligible
-      where ${term}<>'' and (tsv_en @@ plainto_tsquery('english',${term})
-        or tsv_simple @@ plainto_tsquery('simple',${term}) or title_or_handle %> ${term})
+        ${v.omniscient ? sql`` : sql`and case
+          when not (c.membrane_acl ? 'digests') then true
+          when jsonb_typeof(c.membrane_acl->'digests')='array' then not exists (
+            select from jsonb_array_elements_text(c.membrane_acl->'digests') d(hash)
+            where d.hash in (select norm_sha256 from twin_access where access='hidden'))
+          else false end`}
+    ), pool as ${term && !vector ? sql`materialized` : sql`not materialized`} (
+      select chunk_id,branch_id,state_seq,world_clock_ms,source_kind,source_id,title_or_handle,tsv_en,tsv_simple
+      from scoped ${term && !vector ? sql`where ${matching(sql)}` : sql``}
+    ), article_heads as materialized (
+      -- Resolve each matching slug once at the cut. A tombstone must win
+      -- before any public-title or audience check on the selected revision.
+      select distinct on (a.slug${all ? sql`,a.branch_id` : sql``}) a.slug,a.branch_id,a.state_seq,a.deleted
+        ${v.omniscient ? sql`` : sql`,a.epistemic_tier,a.needs_public_review,a.public_slug,a.public_title,a.title,a.native_activation`}
+      from lineage x join rpe_v5.rpe_wiki_article a on a.branch_id=x.branch_id and a.state_seq<=x.cap
+      where a.world_id=${s.worldId} ${term && !vector ? sql`and a.slug in (
+        select source_id from pool where source_kind='wiki')` : sql``}
+      order by a.slug${all ? sql`,a.branch_id` : sql``},x.hop desc,a.state_seq desc
+    ), articles as materialized (
+      select * from article_heads w where not w.deleted
+        ${v.omniscient ? sql`` : sql`and w.epistemic_tier in ('objective_truth','shared_belief') and not w.needs_public_review
+        and w.native_activation->'audienceLayers' ? 'public_cast'
+        and ((not exists(select from twins) and not exists(select from active_locks)) or
+          ${safeNames(sql,sql`array[coalesce(w.public_slug,w.slug),coalesce(w.public_title,w.title)]`)})`}
+    ), eligible as not materialized (
+      -- Hash the winning article keys once. A generic prepared plan can
+      -- otherwise rescan every article even for ordinary prose hits.
+      select c.* from pool c where c.source_kind<>'wiki' or
+        ${v.omniscient ? sql`(source_id,branch_id,state_seq) in (select slug,branch_id,state_seq from articles)`
+          : sql`(source_id,branch_id,state_seq,title_or_handle) in (
+            select slug,branch_id,state_seq,coalesce(public_title,title) from articles)
+          or ((source_id,branch_id,state_seq) in (
+            select slug,branch_id,state_seq from articles where public_title is null)
+            and ((not exists(select from twins) and not exists(select from active_locks)) or
+              ${safeNames(sql,sql`array[c.title_or_handle]`)}))`}
+    ), best as (
+      select chunk_id,ts_rank_cd(tsv_en,(select plainto_tsquery('english',${term}))) +
+         ts_rank_cd(tsv_simple,(select plainto_tsquery('simple',${term}))) +
+         word_similarity(${term},title_or_handle) as relevance
+      from eligible where ${!term ? sql`false` : vector ? matching(sql) : sql`true`}
+      order by relevance desc,chunk_id limit ${k}
     ), lexical as (
-      select chunk_id,row_number() over(order by
-        (ts_rank_cd(tsv_en,plainto_tsquery('english',${term})) +
-         ts_rank_cd(tsv_simple,plainto_tsquery('simple',${term})) +
-         word_similarity(${term},title_or_handle)) desc,chunk_id) pos
-      from matches order by pos limit ${k}
+      select chunk_id,row_number() over(order by relevance desc,chunk_id) pos from best
     ), ${vector ? dense(sql, table!, e!, k) : sql``}
     seeds as (
       select chunk_id from lexical ${vector ? sql`union select chunk_id from semantic` : sql``}
+    ), recent as (
+      -- Seeds already passed the full membrane in this snapshot. Only an
+      -- unfiltered timeline needs to rank coordinates across eligible rows.
+      select chunk_id,state_seq,world_clock_ms
+      from ${term || vector ? sql`seeds join rpe_v5.rpe_search_chunk using(chunk_id)` : sql`eligible`}
+      order by state_seq desc,world_clock_ms desc,chunk_id limit ${k}
     ), coordinates as (
-      select chunk_id,row_number() over(order by state_seq desc,world_clock_ms desc,chunk_id) pos
-      from eligible where ${!term && !vector} or chunk_id in (select chunk_id from seeds)
-      order by pos limit ${k}
+      select chunk_id,row_number() over(order by state_seq desc,world_clock_ms desc,chunk_id) pos from recent
     ), links as materialized (
       select c.chunk_id,r.receipt_id,i.actor_id from coordinates m join rpe_v5.rpe_search_chunk c using(chunk_id)
       join rpe_v5.rpe_kernel_receipt r on r.world_id=c.world_id and r.branch_id=c.branch_id
@@ -286,9 +320,9 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         and (r.target_entity_ids && c.entity_ids or r.receipt_id::text=c.source_id)
         and r.op_kind not like 'wiki.%'
       left join rpe_v5.rpe_cast_sensory_inbox i on i.source_receipt_id=r.receipt_id and i.branch_id=r.branch_id
-        and i.reality_id=r.reality_id and i.world_id=r.world_id and i.state_seq<= (select cap from lineage where branch_id=r.branch_id) and (${v.omniscient} or i.actor_id=any(${seatKeys(v.seat)}::text[]))
+        and i.reality_id=r.reality_id and i.world_id=r.world_id and i.state_seq<= (select cap from lineage where branch_id=r.branch_id) and (${v.omniscient} or i.actor_id=any(${seats}::text[]))
       ${v.omniscient ? sql`` : sql`left join rpe_v5.rpe_search_chunk projection on projection.chunk_id=r.receipt_id
-      where i.actor_id=any(${seatKeys(v.seat)}::text[])
+      where i.actor_id=any(${seats}::text[])
         and (projection.chunk_id is null or (projection.layer in (1,2)
           and ${allowed(sql, sql`projection.membrane_acl`, v)}))
         and (not (r.after_slice ? 'membraneAcl') or ${allowed(sql, sql`(r.after_slice->'membraneAcl')`, v)})`}
@@ -296,7 +330,7 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
       select * from links
       union
       select c.chunk_id,l.receipt_id,l.actor_id from links l
-      join eligible c on c.chunk_id=l.receipt_id and c.source_kind='receipt'
+      join scoped c on c.chunk_id=l.receipt_id and c.source_kind='receipt'
     ), graph as (
       select chunk_id,row_number() over(order by count(*) desc,chunk_id) pos,
         array_agg(distinct receipt_id::text) receipts,
@@ -309,8 +343,13 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
     ), fused as (
       select chunk_id,sum(1.0::float8/(60+pos) order by mode) score,jsonb_object_agg(mode,pos) ranks
       from votes group by chunk_id
+    ), page as materialized (
+      select * from fused f
+      ${cursor ? sql`where f.score<${Number(cursor[1])}::float8 or
+        (f.score=${Number(cursor[1])}::float8 and f.chunk_id>${cursor[2]}::uuid)` : sql``}
+      order by f.score desc,chunk_id limit ${limit + 1}
     )
-    select chunk_id as "chunkId",c.source_kind as "sourceKind",${v.omniscient ? sql`c.source_id` : sql`coalesce(c.public_slug,c.source_id)`} as "sourceId",
+    select c.chunk_id as "chunkId",c.source_kind as "sourceKind",${v.omniscient ? sql`c.source_id` : sql`coalesce(a.public_slug,c.source_id)`} as "sourceId",
       c.chunk_id as "citationId",c.state_seq::float8 as "stateSeq",c.literary_turn_seq::float8 as "literaryTurnSeq",
       left(c.title_or_handle,128) as "titleOrHandle",left(c.body_text,640) as "bodyText",
       c.branch_id as "branchId",c.layer,c.literary_turn_seq::float8 as "turnSeq",c.world_clock_ms as "worldClockMs",
@@ -326,10 +365,10 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         and ((f.retcon_fence->'entityRefs') ?| c.entity_ids or strpos((select words from body),f.words)>0)
         order by f.slug) as "fences",` : sql``}
       f.score,f.ranks,coalesce(g.receipts[1:16],'{}') as "receiptIds",coalesce(g.witnesses[1:16],'{}') as "witnessIds"
-    from fused f join eligible c using(chunk_id) left join graph g using(chunk_id)
-    ${cursor ? sql`where f.score<${Number(cursor[1])}::float8 or
-      (f.score=${Number(cursor[1])}::float8 and f.chunk_id>${cursor[2]}::uuid)` : sql``}
-    order by f.score desc,chunk_id limit ${limit + 1}`;
+    from page f join rpe_v5.rpe_search_chunk c using(chunk_id) left join graph g using(chunk_id)
+    ${v.omniscient ? sql`` : sql`left join articles a on c.source_kind='wiki'
+      and a.branch_id=c.branch_id and a.slug=c.source_id and a.state_seq=c.state_seq`}
+    order by f.score desc,c.chunk_id limit ${limit + 1}`;
   // A read never installs pgvector or creates a partition. Allow the index to continue
   // beyond its default 40 neighbors, without changing another request's session settings.
   const { items, vector } = table ? await atomic(sql, async tx => {

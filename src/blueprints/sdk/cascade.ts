@@ -95,6 +95,31 @@ function selectedIds(q: Invocation) {
   return [...ids];
 }
 
+async function povEntity(tx:TransactionSql,c:Cut,q:Invocation,ids:string[]) {
+  const seat=q.actorSeat;
+  const prefix=/^(?:character|ensemble|understudy):/;
+  if (prefix.test(seat)) return seat.replace(prefix,"");
+  if (seat!=="owner") {
+    // A grant ID identifies the request for approval and journaling. Only
+    // its bound seat can read records, even when the verb names a peer.
+    if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(seat)) return seat;
+    const [grant]=await tx`select seat_id,revoked_at from rpe_v5.rpe_mcp_grant
+      where grant_id=${seat} and world_id=${c.worldId} and branch_id=${c.branchId} limit 1 for share`;
+    if (!grant) return seat;
+    if (grant.revoked_at!=null || !grant.seat_id)
+      throw Object.assign(new Error("Verb not available to this viewer"),{status:403,code:"seat_forbidden"});
+    return String(grant.seat_id).replace(prefix,"");
+  }
+  if (q.viewerMembrane?.povEntityId) return q.viewerMembrane.povEntityId;
+  if ("args" in q && q.args && typeof q.args==="object") {
+    for (const key of ["entityId","actorEntityId","observerEntityId","actorId"]) {
+      const id=Reflect.get(q.args,key);
+      if (typeof id==="string" && id) return id;
+    }
+  }
+  return c.sceneFocalizerActorId ?? ids[0];
+}
+
 async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: BlueprintMount[], active: Active[], executor: BlueprintExecutor,
   root: {m:Active;verb:BlueprintVerbSpec} | undefined, dryRun: boolean, journal?: Journal) {
   const clockMs = q.clockMs ?? (await realityAt(tx,c))?.clockEpochMs;
@@ -105,9 +130,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   const ids=selectedIds(q);
   const legacy=!!(root && !root.m.bundle.tables?.length) || hooks.some(h=>!h.m.bundle.tables?.length);
   const effects = new CascadeEffects(c,await loadSnapshot(tx,c,ids,legacy));
-  const viewer:ViewerMembrane=q.viewerMembrane ?? (root?.verb.audience==="pov_actor"
-    ? {audiences:["pov_actor"],veilState:"down",povEntityId:q.actorSeat==="owner" ? c.sceneFocalizerActorId ?? ids[0] : q.actorSeat}
-    : {audiences:root ? [root.verb.audience] : ["gm_steward"],veilState:"open"});
+  const viewer:ViewerMembrane=root?.verb.audience==="pov_actor"
+    ? {...q.viewerMembrane,veilState:"down",povEntityId:await povEntity(tx,c,q,ids),
+      audiences:q.viewerMembrane?.audiences.filter(a=>a==="pov_actor") ?? ["pov_actor"]}
+    : q.viewerMembrane ?? {audiences:root ? [root.verb.audience] : ["gm_steward"],veilState:"open"};
   const hookOrder:string[]=[];
   let current={blueprintId:"",hookOrVerb:""};
   const records=new RecordSession(tx,c,all,effects.edits,()=>budget.write(current));

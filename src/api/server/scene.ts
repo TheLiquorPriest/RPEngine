@@ -2,7 +2,7 @@
 // reads use the frozen branch cut and Pi's persisted multiplex projections.
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createSession } from "@earendil-works/pi-durable";
-import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
+import { MuxArtifactDocFamily, MuxArtifactPartDocFamily, MuxChannelDocFamily } from "pi-multiplex";
 import { actorIdOf, openPostgresStorage, openSessionClient, seatId } from "rp-harness";
 import { createHash } from "node:crypto";
 import { auditHumanCopy } from "../../blueprints/viewspec/human-copy";
@@ -75,6 +75,10 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
   return {people,onStage};
 }
 
+function whisperId(reality:string,members:string[]) {
+  return "whisper/"+createHash("sha256").update(JSON.stringify([reality,...members])).digest("hex");
+}
+
 export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) {
   const h=await head(c,{}),id=h.cut.rphSessionId,daemon=c.owner!.daemon;
   const from=c.viewer.seatId ?? await pov(c,h.cut);
@@ -89,7 +93,7 @@ export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) 
     placeId:source.placeId,prose:body},h.at,"whisper",source.entityId) : [];
   const sender=from ? "character:"+from : "lead",recipient="character:"+q.recipientSeatId;
   const members=[seatId(sender),seatId(recipient)].sort();
-  const roomId="whisper/"+createHash("sha256").update(JSON.stringify([h.r,...members])).digest("hex");
+  const roomId=whisperId(h.r,members);
   const client=await openSessionClient(daemon.hostInstance,id,withAbortSignal(c.signal,BACKGROUND_CONTEXT),()=>ref(c));
   try {
     for (const actor of [sender,recipient]) if (actor!=="lead")
@@ -112,23 +116,46 @@ export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) 
 }
 
 async function whispers(c:Context,h:Head,people:Perspective[]) {
-  const {sql}=c,open=c.viewer.veilPolicy==="open",id=h.cut.rphSessionId;
+  const {sql}=c,open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open",id=h.cut.rphSessionId;
   const viewer=c.viewer.seatId ? seatId("character:"+c.viewer.seatId) : "lead";
   const names=new Map<string,Perspective>(people.map(p=>[seatId("character:"+p.seatId),p]));
   names.set("lead",{seatId:"lead",displayName:"Author"});
-  // Messages are immutable Pi documents. Check the addressed sender/recipient
-  // pair before projecting any text, including when a room has changed members.
-  const rows=await sql`with channels as materialized (
-    select d.key_value,(v.room->>'headMsgSeq')::bigint as last from rph_documents d
-    cross join lateral (select content::jsonb room from rph_document_revisions
+  // A channel's last checkpoint can precede every message. Use revision
+  // order for discovery and Pi's live snapshot for membership and sequence.
+  const rooms=await sql`select d.key_value from rph_documents d
+    cross join lateral (select content::jsonb as room from rph_document_revisions
       where session_id=${id} and document_id=d.id and kind='base' order by seq desc limit 1) v
+    cross join lateral (select seq from rph_document_revisions
+      where session_id=${id} and document_id=d.id order by seq desc limit 1) latest
     where d.session_id=${id} and d.kind='mux.channel' and d.scope_kind='session' and d.owner_id=0
-      and d.retired_at is null and d.key_value like 'whisper/%'
+      and d.family=1 and d.retired_at is null and d.key_value like 'whisper/%'
       and (${open} or v.room->'members' ? ${viewer})
+      -- The address binds the sorted pair to a reality at creation. Rooms
+      -- in a different reality must not displace this reality's latest page.
+      and d.key_value='whisper/'||encode(sha256(convert_to(array_to_json(array[${h.r}::text,
+        v.room#>>'{members,0}',v.room#>>'{members,1}'])::text,'UTF8')),'hex')
+    order by latest.seq desc,d.id desc limit 20`;
+  if (!rooms.length) return [];
+  const reader=createSession(await openPostgresStorage(sql,id,{ownsPool:false}));
+  const ctx=withAbortSignal(c.signal,BACKGROUND_CONTEXT);
+  const heads:{key_value:string;last:number}[]=[];
+  try {
+    const snapshots=await Promise.all(rooms.map(r=>reader.snapshot(MuxChannelDocFamily,r.key_value,ctx)));
+    for (const [i,room] of snapshots.entries()) {
+      if (!room || room.archetype!=="private" || room.members.length!==2 || !room.headMsgSeq ||
+          room.id!==rooms[i].key_value || (!open && !room.members.includes(viewer)) ||
+          room.id!==whisperId(h.r,[...room.members].sort())) continue;
+      heads.push({key_value:room.id,last:room.headMsgSeq});
+    }
+  } finally {await reader.close(BACKGROUND_CONTEXT);}
+  // Messages are immutable. Seek only keys under verified channels and
+  // independently check the actual addressed pair before projecting text.
+  const rows=await sql`with channels as (
+    select * from jsonb_to_recordset(${sql.json(heads)}) c(key_value text,last bigint)
   ), recent as materialized (
     select d.id from channels c cross join lateral generate_series(c.last,greatest(1,c.last-19),-1) n
     join rph_documents d on d.session_id=${id} and d.scope_kind='session' and d.owner_id=0 and d.kind='mux.message'
-      and d.key_value=c.key_value||':'||n::text and d.retired_at is null order by d.id desc limit 20)
+      and d.family=1 and d.key_value=c.key_value||':'||n::text and d.retired_at is null order by d.id desc limit 20)
     select m->>'fromSeatId' sender,m->'toSeatIds' recipients,m->>'channelId' room,
       left(coalesce(m#>>'{payload,text}',m->>'payload'),4096) body from recent
     cross join lateral (select content::jsonb m from rph_document_revisions where session_id=${id} and document_id=recent.id
@@ -139,7 +166,7 @@ async function whispers(c:Context,h:Head,people:Perspective[]) {
   for (const row of rows.reverse()) {
     if (row.recipients?.length!==1) continue;
     const members=[row.sender,row.recipients[0]].sort();
-    if (row.room!=="whisper/"+createHash("sha256").update(JSON.stringify([h.r,...members])).digest("hex")) continue;
+    if (row.room!==whisperId(h.r,members)) continue;
     const participants=members.map(m=>names.get(m) ?? {seatId:actorIdOf(m).replace(/^character:/,""),displayName:"Unknown"});
     lines.push({private:true,participants,displayName:names.get(row.sender)?.displayName ?? "Unknown",text:row.body});
   }

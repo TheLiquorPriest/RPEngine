@@ -6,6 +6,11 @@ import { poseSchema, portalPermeabilitySchema, type SensoryClarity } from "../ty
 export const PORTAL_ACOUSTIC_PRESETS = {
   open_doorway: 0, curtain_arch: 6, closed_interior_door: 30, closed_heavy_door: 38, solid_wall: 45,
 } as const;
+// A projected sound cue can pass through both ingestion and a later read.
+// Match the whole cue, never a prefix that could introduce unquoted speech.
+const soundCue = /^(?:muffled|indistinct) (?:speech|voices?|sounds?|whispers?|footsteps)(?: (?:carry|carries) from nearby| nearby| (?:behind|through|beyond) (?:the |a )?(?:closed )?(?:door|wall|window))?[.!]?$/iu;
+const visibleSpeaker = /^[\p{L}\p{M}][\p{L}\p{M} ’'-]* speaks, but the words are (?:muffled|indistinct)\.$/u;
+
 // Separate quoted speech from visible actions. An unmarked speech payload
 // has no safe words. A mixed receipt may already contain nonverbal cues.
 export function redactMuffledSpeech(text: string, clarity: SensoryClarity, mixed = false) {
@@ -13,7 +18,13 @@ export function redactMuffledSpeech(text: string, clarity: SensoryClarity, mixed
   if (clarity === "inaudible") return "";
   const marker = "…";
   const redacted = text.replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|«[^»]*(?:»|$)|「[^」]*(?:」|$)|(?<![\p{L}\p{N}])['‘][\s\S]*?(?:['’](?![\p{L}\p{N}])|$)/gu,marker);
-  return mixed || redacted !== text ? redacted : marker;
+  if (mixed) return redacted;
+  if (clarity!=="muffled" && clarity!=="indistinct") return redacted !== text ? redacted : marker;
+  const lines=redacted.trim().split("\n").map(line=>{
+    const cue=line.replace(/^…\s*|[:,]?\s*…$/gu,"").trim();
+    return soundCue.test(cue) || visibleSpeaker.test(cue) ? line : marker;
+  });
+  return lines.every(line=>line===marker) ? marker : lines.join("\n");
 }
 
 const point = obj({ x: num(), y: num() });

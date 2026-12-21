@@ -60,7 +60,8 @@ async function archiveSuffix(tx: TransactionSql, cut: Cut, turn: number, undo: s
   let removedReceipts = 0;
   for (const t of tables) {
     // Undated session grants and settings are tied to the active branch.
-    // For dual-clock rows the authoritative boundary is always the state.
+    // The registry groups Chronicle turns, takes and beats by turn_seq.
+    // Only state-bearing records use the mutation clock.
     if (!t.stateSeqCol && !t.turnSeqCol) continue;
     if (t.hnswVectorCleanup) await pruneSearchVectors(tx,vectors,worldId,branchId,seq);
     const name = tx.identifier("rpe_v5",t.tableName);
@@ -74,9 +75,31 @@ async function archiveSuffix(tx: TransactionSql, cut: Cut, turn: number, undo: s
     }
   }
   const own = tx`world_id=${worldId} AND branch_id=${branchId}`;
+  // A historical edit belongs to its earlier turn, even when it was made
+  // after the removed suffix began. Keep the take and its provenance together
+  // and bound its visibility stamp by the new head for both lineage readers.
+  await tx`UPDATE rpe_v5.rpe_chronicle_take SET post_turn_state_seq=${seq}
+    WHERE ${own} AND turn_seq<${turn} AND post_turn_state_seq>${seq}`;
+  await tx`UPDATE rpe_v5.rpe_chronicle_turn SET committed_state_seq=${seq}
+    WHERE ${own} AND turn_seq<${turn} AND committed_state_seq>${seq}`;
   await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=NULL WHERE ${own}
     AND superseded_by_receipt_id IN (SELECT receipt_id FROM rpe_v5.rpe_kernel_receipt WHERE branch_id=${undo})`;
   await tx`UPDATE rpe_v5.rpe_cast_episode SET struck_at_state_seq=NULL WHERE ${own} AND struck_at_state_seq>${seq}`;
+  // The first archived transition holds the last live value. A child may
+  // have changed an inherited row by receipt only, so update local rows only.
+  const prior=(kind:"mind.sensory"|"mind.objection")=>tx`
+    SELECT DISTINCT ON (before_slice->>'id') (before_slice->>'id')::uuid AS id,
+      before_slice->>'actorId' AS actor, before_slice->'previous' AS previous
+    FROM rpe_v5.rpe_kernel_receipt
+    WHERE world_id=${worldId} AND branch_id=${undo} AND op_kind=${kind} AND before_slice ? 'id'
+    ORDER BY before_slice->>'id',state_seq,created_at,receipt_id`;
+  await tx`UPDATE rpe_v5.rpe_cast_sensory_inbox SET encoding_state=p.previous->>'encodingState',
+      tripped_stake_telemetry=p.previous->>'trippedStakeTelemetry'
+    FROM (${prior("mind.sensory")}) p WHERE ${own} AND sensory_id=p.id AND actor_id=p.actor
+      AND p.previous ? 'encodingState'`;
+  await tx`UPDATE rpe_v5.rpe_cast_objection SET disposition=p.previous->>'disposition'
+    FROM (${prior("mind.objection")}) p WHERE ${own} AND objection_id=p.id AND actor_id=p.actor
+      AND p.previous ? 'disposition'`;
   await tx`UPDATE rpe_v5.rpe_branch_staged_adjustment SET consumed_by_turn_seq=NULL
     WHERE ${own} AND consumed_by_turn_seq>=${turn}`;
   // Growth resolutions are stamped with the deciding mutation's state sequence.

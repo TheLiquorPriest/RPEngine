@@ -97,10 +97,10 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     if (!w || !b || summary?.archived || !b.startsWith(w+":")) denied();
     const standing=call.actorId.startsWith("character:") ?
       (await d.readPlane.readActors(call.sessionId)).find(a=>a.id===call.actorId) : undefined;
-    const name=call.tool,role=systemAccess ? "Assistant" : standing?.role==="understudy" ? "Understudy" :
+    const name=call.tool,sessionRole=systemAccess ? "Assistant" : standing?.role==="understudy" ? "Understudy" :
       standing?.role==="ensemble" ? "Ensemble" : roleFor(call.actorId),args=call.args;
     const actorId=call.actorId.replace(/^(character|ensemble|understudy):/,"");
-    const actor=role==="Principal Character" || role==="Ensemble" || role==="Understudy";
+    const actor=sessionRole==="Principal Character" || sessionRole==="Ensemble" || sessionRole==="Understudy";
     const params={ worldId:w,branchId:shortId(b) };
     const c:Context={ w,b,params,sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,signal,session:call.sessionId,
       supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:systemAccess?.viewer ?? { authenticated:true,principalKind:"owner",
@@ -108,8 +108,11 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const veiled=systemAccess?.viewer?.veilPolicy==="down";
     const h=await head(c,{});
     if (!systemAccess && h.cut.rphSessionId!==call.sessionId) denied();
-    const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId };
-    const self=actor && await selfRow(c.sql,mind);
+    // Promotion changes the member's seat tier before the standing conversation
+    // is next ensured. Keep Understudy restrictions independent of that tier.
+    const self=actor && await selfRow(c.sql,{...ref(c),actorId,asOfStateSeq:h.at});
+    const role=sessionRole==="Ensemble" && self && self.seatTier==="principal" ? "Principal Character" : sessionRole;
+    const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId,who:actorId };
     if (name==="bp_invoke") {
       const q=read(custom.bp_invoke,args);
       const audience=actor ? "pov_actor" : role==="Author" ? "author_horizon" : role==="Workshop Architect"
@@ -125,7 +128,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
     }
     const line=actor && name==="write_reply";
-    assertSeatToolAllowed(role,name,{ actorId,who:actorId,member:role==="Ensemble",assigned:role==="Co-GM",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
+    assertSeatToolAllowed(role,name,{ actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",assigned:role==="Co-GM",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
     const run=async (method:string,path:string,input:Record<string,unknown>,extra:Record<string,string>={})=>{

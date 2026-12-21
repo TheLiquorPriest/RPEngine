@@ -3,6 +3,8 @@
 import { arr, bool, int, obj, oneOf, opt, type Schema, type Static } from "@earendil-works/pi-schema";
 import { mcpResult, type McpActionRegistry, type McpDomainAction } from "rp-harness";
 import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
+import type { Database } from "../../kernel/cow/read";
+import { lockBranch } from "../../kernel/cow/write";
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { inspectEpistemicDivergence } from "../../minds/membrane/read";
 import { SEAT_EPISTEMIC_MATRIX, assertSeatToolAllowed } from "../../pipeline/seats";
@@ -76,18 +78,39 @@ async function mutation(s:Scope,action:string,args:Args) {
   };
   if (writePolicy==="read_only") denied();
   if (writePolicy==="draft_only") return {dryRun:true,...preview};
+  async function approvedProposal(db:Database,seq:number) {
+    // Approval still pins the *source* head. Only a committed proposal can
+    // account for the next head, and a rewind must not revive its result.
+    const [prior]=await db`select p.args_preview->'result' as result
+      from rpe_v5.rpe_pending_external_request p
+      join rpe_v5.rpe_mcp_grant g using(world_id,branch_id)
+      join rpe_v5.rpe_canon_proposal a using(world_id,branch_id)
+      join rpe_v5.rpe_world w using(world_id)
+      where p.world_id=${c.w} and p.branch_id=${c.b} and p.source_protocol='mcp'
+        and p.action_name=${action} and p.status='approved' and p.args_preview->>'actorSeat'=${s.principal}
+        and g.grant_id=${s.principal} and g.revoked_at is null and g.write_policy='confirm_writes'
+        and p.args_preview->'args'=${db.json(args as never)} and p.args_preview->>'realityId'=${h.r}
+        and p.args_preview->'headSeq'=to_jsonb(${seq-1}::bigint)
+        and a.proposal_id=(p.args_preview#>>'{result,proposalId}')::uuid and a.state_seq=${seq}
+        and a.expected_canon_rev=w.canon_rev order by p.created_at desc limit 1`;
+    return prior?.result;
+  }
+  if (!turn && writePolicy==="confirm_writes") {
+    const result=await approvedProposal(c.sql,h.n);
+    if (result) return result;
+  }
   const request=writePolicy==="confirm_writes" && await park(s,action,{args,headSeq:h.n,realityId:h.r},preview);
   if (request && request.status!=="approved") return {requestId:request.request_id,status:request.status,...preview};
   c.signal.throwIfAborted();
   if (turn) return usingRoute(c,send,args);
-  // Proposals, unlike turns, do not advance the head. Store the resulting id
-  // under the request lock in the same transaction to prevent duplicate staging.
+  // Concurrent retries at the original head share this request lock and result.
   return c.sql.begin(async tx=>{
+    await lockBranch(tx,ref(c));
     if (request) {
       const row=one(await tx`select status,args_preview->'result' as result from rpe_v5.rpe_pending_external_request
         where request_id=${request.request_id} limit 1 for update`);
       if (row.status!=="approved") denied();
-      if (row.result) return row.result;
+      if (row.result) return await approvedProposal(tx,h.n+1) ?? conflict();
     }
     const [cut]=await tx`select head_seq from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b}
       and disposition='live' limit 1 for share`;

@@ -163,8 +163,8 @@ async function log(e,body,f) {
   const stepIndex = await bp.count("combat_log",{filters:{tags:turnTags}});
   const row = {encounterId:e.encounterId,placeId:e.placeId,round:e.round,title:e.name+" · Round "+e.round,
     sequence:turn*1000+stepIndex,turnTags,status:f ? "condition" : "exchange",ownerEntityId,body,band:f?.band};
-  await bp.put("combat_log",keyFor(e.encounterId,sequence),row);
   await bp.put("encounters",e.encounterId,e);
+  await bp.put("combat_log",keyFor(e.encounterId,sequence),row);
   return {output:e,wordedSummary:body};
 }
 async function startEncounter() {
