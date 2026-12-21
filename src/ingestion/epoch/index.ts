@@ -9,9 +9,9 @@ import { effective, json, realityAt, readCut, readState, type Database } from ".
 import { advance, lockBranch } from "../../kernel/cow/write";
 import { applyProjections } from "../../kernel/cow/projections";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../../kernel/entities/locks";
-import { componentsAt, mountsAt } from "../../blueprints/sdk/store";
+import { mountsAt } from "../../blueprints/sdk/store";
 import { applySovereigntyGravity, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
-import { runBlueprintHooks, type BlueprintExecutor, type BlueprintEvent } from "../../blueprints";
+import { includeAccountOwners, localCalendars, runBlueprintHooks, type BlueprintExecutor, type BlueprintEvent } from "../../blueprints";
 import { bindings, ModelExtractor, SpendLimit } from "../model";
 import { Draft } from "../trays/store";
 import { Minds } from "../crystallize";
@@ -277,22 +277,15 @@ export class EpochForge {
       data:{...event,forgedSovereignty:c.forgedSovereignty}}];
     const [calendar]=await mountsAt(tx,cut,"calendar-culture");
     if (calendar?.enabled && calendar.granularity!=="off") {
-      const calendars=await componentsAt(tx,cut,{blueprintId:"calendar-culture",componentId:"calendarSystem",limit:65});
+      const calendars=await localCalendars(tx,cut,r.clock_ms,clockMs,65);
       if (calendars.length>64) throw new IntakeError("blueprint_budget_fault","Reduce the number of active calendars.");
-      for (const {entityId,data} of calendars) {
-        const cal=data as Row;
-        const shift=((cal.offsetMinutes ?? 0)-(cal.dayStartMinutes ?? 0))*60000-(cal.epochClockMs ?? 0);
-        const day=Math.floor((clockMs+shift)/86400000);
-        if (day===Math.floor((r.clock_ms+shift)/86400000)) continue;
+      for (const {entityId,config:cal,day} of calendars) {
         ids.add(entityId);
         for (const key of [...cal.paydayEntityIds ?? [],...cal.observerEntityIds ?? []]) ids.add(key);
         events.push({type:"onClockTick",entityId,scheduleId:"calendar_day",periodKey:"day-"+day,
           data:{fromClockMs:r.clock_ms,toClockMs:clockMs}});
       }
-      if (events.length>1) {
-        const books=await componentsAt(tx,cut,{blueprintId:"economy",componentId:"financialBook",entityIds:[...ids]});
-        for (const book of books) for (const a of (book.data as Row).accounts) if (a.ownerEntityId) ids.add(a.ownerEntityId);
-      }
+      if (events.length>1) await includeAccountOwners(tx,cut,ids);
     }
     const hooks=await runBlueprintHooks(tx,{...key,signal,actorSeat:"owner",takeId:id,expectedHeadSeq:head,
       clockMs,entityIds:[...ids],events},executor);

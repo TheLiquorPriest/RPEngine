@@ -1,11 +1,12 @@
-// CORE §§2.1, 3.3, 9.1–9.2 and API ch. 2. World creation runs on the
+// CORE §§2.1, 3.3, 9.1–9.3 and API ch. 2. World creation runs on the
 // terminal plane. Only the server's prevalidated first-party registry supplies
 // executable bundles. Forge presets select IDs and data, never guest source.
 import { branch, commitKernelMutation, createOpening, createWorld, type EntityState } from "../../kernel/cow";
 import { atomic, readCut, type Database } from "../../kernel/cow/read";
+import { upsertRelation } from "../../kernel/entities";
 import { savePlaceFloorPlan, upsertPortal } from "../../kernel/spatial";
 import type { WorldSurfaceVoice } from "../../kernel/types";
-import { archetypeDelta, componentDelta, mountDelta, persistDeltas } from "../sdk/store";
+import { archetypeDelta, componentDelta, mountDelta, persistDeltas, RecordSession, type BlueprintMount } from "../sdk/store";
 import { topologicalRanks } from "../sdk/runtime";
 import { defineBlueprint, type BlueprintBundle } from "../sdk/schema";
 import { STARTER_WORLD_MANIFESTS, type StarterWorldManifest } from "./manifests";
@@ -32,11 +33,17 @@ function select(m: StarterWorldManifest, registry: readonly BlueprintBundle[]) {
   });
   const rank = topologicalRanks(selected);
   const ids = new Set([...m.initialEntities, ...m.initialPlaces.map(p => p.entity)].map(e => e.entityId));
+  if (ids.size !== m.initialEntities.length + m.initialPlaces.length) throw new Error("Duplicate starter entity");
   if (!m.initialEntities.some(e => e.entityId === m.povEntityId && e.kind === "person")) throw new Error("Missing viewpoint");
   const keys = new Set<string>();
   for (const c of m.initialComponents) {
-    const key = JSON.stringify([c.blueprintId, c.entityId, c.componentId]);
+    const key = JSON.stringify([c.blueprintId, c.componentId, c.entityId]);
     if (!ids.has(c.entityId) || !rank.has(c.blueprintId) || keys.has(key)) throw new Error("Invalid starter component");
+    keys.add(key);
+  }
+  for (const r of m.initialRecords) {
+    const key = JSON.stringify([r.blueprintId, r.tableId, r.recordId]);
+    if (!rank.has(r.blueprintId) || keys.has(key)) throw new Error("Invalid starter record");
     keys.add(key);
   }
   return selected.sort((a,b) => rank.get(a.id)! - rank.get(b.id)!);
@@ -46,10 +53,6 @@ function select(m: StarterWorldManifest, registry: readonly BlueprintBundle[]) {
 // additional training or limitations alongside the chosen backgrounds.
 function founders(m: StarterWorldManifest) {
   const people = new Set(m.initialEntities.filter(e => e.kind === "person").map(e => e.entityId));
-  // The initial standing and the competence envelope must agree before
-  // the first seat runs. The mount validates these rows in this transaction.
-  const standing = new Map(m.initialComponents.filter(c=>c.blueprintId==="orgs" && c.componentId==="memberStanding")
-    .map(c=>[c.entityId, (c.data as { authorities: string[] }).authorities]));
   const byActor = new Map<string, StarterWorldManifest["originLenses"]>();
   for (const lens of m.originLenses) {
     const list = byActor.get(lens.entityId) ?? [];
@@ -64,7 +67,7 @@ function founders(m: StarterWorldManifest) {
       { tier: "competent" as const, source: "tier0_bio" as const, basis: l.background }]));
     return { ...e, attributes: { ...e.attributes, originLenses: origins, pov: entityId === m.povEntityId },
       competence: { hardLimitations: [], ...competence, entityId,
-        authorityGrants: [...new Set([...(competence?.authorityGrants ?? []), ...(standing.get(entityId) ?? [])])],
+        authorityGrants: competence?.authorityGrants ?? [],
         backgroundLensIds: [...new Set([...(competence?.backgroundLensIds ?? []), ...origins.map(l => l.lensId)])],
         domains: { ...domains, ...competence?.domains } } };
   });
@@ -84,6 +87,9 @@ export async function instantiateStarterWorld(sql: Database, q: StarterWorldRequ
       defaultSovereignty: m.defaultSovereignty, initialClockMs: m.openings[0]?.initialClockMs });
     let head = await commitKernelMutation(tx, { ...scope, expectedHeadSeq: main.headSeq, opKind: "opening",
       entities: [...m.initialPlaces.map(p => p.entity), ...founders(m)] });
+    for (const relation of m.initialRelations) {
+      head = await upsertRelation(tx, { ...scope, expectedHeadSeq: head.headSeq, relation });
+    }
     for (const { entity, floorPlan } of m.initialPlaces) {
       head = await savePlaceFloorPlan(tx, { ...scope, expectedHeadSeq: head.headSeq, placeId: entity.entityId, plan: floorPlan });
     }
@@ -96,16 +102,24 @@ export async function instantiateStarterWorld(sql: Database, q: StarterWorldRequ
       await createOpening(tx, { ...opening, worldId });
     }
 
-    // One reversible mount per pack, including its opening components. A terminal
-    // worker cannot dispatch a second depth-two worker or evaluate guest code.
+    // The terminal worker stages typed rows through the host record session.
+    // Linked rows see earlier writes, including providers mounted in this transaction.
+    const mounts: BlueprintMount[] = [];
     for (const b of bundles) {
       const cut = await readCut(tx, scope), seq = cut.seq + 1;
-      const mount = mountDelta({ blueprintId: b.id, semver: b.semver, turnSeq: seq, updatedAt: Date.now(), bundle: b,
+      const mount: BlueprintMount = { blueprintId: b.id, semver: b.semver, turnSeq: seq, updatedAt: Date.now(), bundle: b,
         granularity: b.defaultGranularity, ruleBindingPolicy: b.defaultRuleBindingPolicy,
-        verbApprovalPolicies: {}, pausedHooks: [], enabled: true }, seq);
-      const components = m.initialComponents.filter(c => c.blueprintId === b.id);
-      await persistDeltas(tx, cut, scope, b, "blueprint.mount", [mount, ...b.archetypes.map(a => archetypeDelta(b, a)),
-        ...components.map(c => componentDelta(b, cut, c.entityId, c.componentId, c.data))]);
+        verbApprovalPolicies: {}, pausedHooks: [], pausedVerbs: [], enabled: true };
+      mounts.push(mount);
+      const records = new RecordSession(tx, cut, mounts);
+      for (const row of m.initialRecords) {
+        if (row.blueprintId !== b.id) continue;
+        const data = b.id === "economy-core" && row.tableId === "journal_postings" ? { ...row.data, stateSeq: seq } : row.data;
+        await records.put(row, data);
+      }
+      await persistDeltas(tx, cut, scope, b, "blueprint.mount", [mountDelta(mount, seq),
+        ...b.archetypes.map(a => archetypeDelta(b, a)), ...records.edits.values(),
+        ...m.initialComponents.filter(c => c.blueprintId === b.id).map(c => componentDelta(b, cut, c.entityId, c.componentId, c.data))]);
     }
     signal?.throwIfAborted();
     return { ...await branch(tx, scope), title, surfaceVoice, realityId: scope.realityId, starterId: m.starterId,

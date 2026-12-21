@@ -1,18 +1,25 @@
 // CORE §§2.1, 9.1–9.2, 10.1. Both the rollback trial and the eventual
-// component write go through the shipped Blueprint's own pi-schema contract.
+// record write go through the shipped Blueprint's own pi-schema contract.
 import type { TransactionSql } from "postgres";
 import { arr, bool, map, num, obj, str, unknown } from "@earendil-works/pi-schema";
 import { validatePanel } from "../../blueprints/forge/validate";
 import { defineBlueprint, type BlueprintBundle } from "../../blueprints/sdk/schema";
 import { isDeepStrictEqual } from "node:util";
 import { FIRST_PARTY_BLUEPRINT_MAP, mountBlueprint, type BlueprintExecutor } from "../../blueprints";
+import { abilityProfile, characterSheet, charter, garment, openingBalance } from "../../blueprints/starters/records";
+import { queryRecordsAt } from "../../blueprints/sdk/query";
+import { RecordSession, recordDelta } from "../../blueprints/sdk/records";
 import { componentDelta, mountsAt } from "../../blueprints/sdk/store";
-import { applyBlueprintDeltas, captureBlueprintDeltas } from "../../kernel/cow/projections";
-import { readCut, type Cut } from "../../kernel/cow/read";
+import { applyBlueprintDeltas, captureBlueprintDeltas, type BlueprintDelta } from "../../kernel/cow/projections";
+import { readCut, readState, realityAt, type Cut } from "../../kernel/cow/read";
 import { mutate } from "../../kernel/cow/write";
 import { Identity, IntakeError, type Fields } from "./model";
 
-const supported=["d20","sheets","economy","orgs","gear-rules"];
+const initialTables:Record<string,string>={
+  d20:"ability_profiles",sheets:"character_sheets","economy-core":"accounts",
+  "collectives-governance":"charters","outfits-edc":"garments",
+};
+const supported=Object.keys(initialTables);
 const abilities={might:"str",agility:"dex",stamina:"con",reason:"int",intuition:"wis",presence:"cha"};
 const numeric=(v:unknown)=>typeof v==="string" && /^-?\d+(?:\.\d+)?$/.test(v) ? Number(v):v;
 function bundle(id:string) {
@@ -21,13 +28,14 @@ function bundle(id:string) {
 // CORE §10.1(3). Only data and schema keys derive from the source. The
 // reviewed draft's verb is a fixed Blueprint guest with no source interpolation.
 function propose(entries:[string,unknown][],mapped:Fields[]) {
-  const known=supported.flatMap(id=>[id,...bundle(id).components.map(c=>c.componentId)]);
+  const known=supported.flatMap(id=>[id,...bundle(id).components.map(c=>c.componentId),
+    initialTables[id]]);
   for (const c of mapped) {
     if (c.blueprintId==="d20") known.push(...Object.keys(abilities),...Object.values(abilities),
       "abilities","fortitude","reflex","will","saves","skills","conditions","modifiers","proficiencyBonus");
-    if (c.blueprintId==="economy") known.push("balanceMinorUnits","currency","minorUnits","employment");
-    if (c.blueprintId==="orgs") known.push("orgType","quorumPercent","signatoryThreshold");
-    if (c.blueprintId==="gear-rules") known.push("durabilityCurrent","durabilityMax");
+    if (c.blueprintId==="economy-core") known.push("balanceMinorUnits","currency","minorUnits","employment");
+    if (c.blueprintId==="collectives-governance") known.push("orgType","quorumPercent","signatoryThreshold");
+    if (c.blueprintId==="outfits-edc") known.push("durabilityCurrent","durabilityMax","ownerEntityId","slot","layerOrder","warmthRating");
   }
   const native=new Set(known.map(k=>k.toLowerCase()));
   const extra=entries.filter(([k])=>!native.has(k.toLowerCase())).sort(([a],[b])=>a<b ? -1:a>b ? 1:0);
@@ -56,14 +64,82 @@ function propose(entries:[string,unknown][],mapped:Fields[]) {
   return blueprintDraft;
 }
 
-function deltas(c:Cut,p:Fields) {
+// The review tray carries componentId for both named tables and component
+// fields. Only actual components use componentDelta. A trial runs before
+// imported entities exist, so link resolution belongs to the commit cut.
+async function deltas(tx:TransactionSql,c:Cut,p:Fields,session?:RecordSession) {
   if (!p.entityId || !p.components?.length) IntakeError.invalid("Check the stat sheet identity and fields.");
-  return (p.components as Fields[]).map(f=>{
-    if (p.blueprintDraft && f.blueprintId===p.blueprintDraft.id)
-      return componentDelta(p.blueprintDraft,c,p.entityId,f.componentId,f.data);
-    if (!supported.includes(f.blueprintId)) IntakeError.invalid("Choose a supported stat sheet Blueprint.");
-    return componentDelta(bundle(f.blueprintId),c,p.entityId,f.componentId,f.data);
-  });
+  const changes:BlueprintDelta[]=[];
+  for (const f of p.components as Fields[]) {
+    const {blueprintId,componentId:tableId,data}=f;
+    if (p.blueprintDraft && blueprintId===p.blueprintDraft.id) {
+      changes.push(componentDelta(p.blueprintDraft,c,p.entityId,tableId,data));
+      continue;
+    }
+    if (!supported.includes(blueprintId)) IntakeError.invalid("Choose a supported stat sheet Blueprint.");
+    const b=bundle(blueprintId);
+    if (!b.tables?.some(t=>t.tableId===tableId)) {
+      changes.push(componentDelta(b,c,p.entityId,tableId,data));
+      continue;
+    }
+    if (initialTables[blueprintId]!==tableId)
+      IntakeError.invalid("Choose a character sheet, ability profile, charter, wallet or garment for the initial record.");
+    const recordId=f.recordId ?? p.entityId;
+    if (["sheets","d20"].includes(blueprintId) &&
+        (p.entityKind!=="person" || data.ownerEntityId!==p.entityId || recordId!==p.entityId))
+      IntakeError.invalid("Choose the person this sheet describes.");
+    if (blueprintId==="collectives-governance" && tableId==="charters" &&
+        (p.entityKind!=="collective" || data.collectiveEntityId!==p.entityId))
+      IntakeError.invalid("Choose the collective governed by this charter.");
+    if (blueprintId==="outfits-edc" && tableId==="garments") {
+      if (data.itemEntityId!==p.entityId || !["item","container"].includes(p.entityKind))
+        IntakeError.invalid("Choose the item this garment describes.");
+      if (session) {
+        const item=await readState(tx,c,data.itemEntityId), owner=await readState(tx,c,data.ownerEntityId);
+        if (!item || !["item","container"].includes(item.kind) || owner?.kind!=="person")
+          IntakeError.invalid("Choose an existing item and its wearer.");
+        const edge=item.physicalParent;
+        const isWorn=edge?.mode==="inside" && edge.parentEntityId===data.ownerEntityId && edge.slot==="worn";
+        await session.put({blueprintId,tableId,recordId},{...data,isWorn,wearStatus:isWorn ? "Wearing":"Stored"});
+        continue;
+      }
+    }
+    const records=blueprintId==="economy-core"
+      ? await wallet(tx,c,p,recordId,data) : [{blueprintId,tableId,recordId,data}];
+    for (const row of records) {
+      if (session) await session.put(row,row.data);
+      else changes.push(recordDelta(c,row,b.tables.find(t=>t.tableId===row.tableId)!,row.data));
+    }
+  }
+  return session ? [...changes,...session.edits.values()] : changes;
+}
+
+async function wallet(tx:TransactionSql,c:Cut,p:Fields,id:string,data:Fields) {
+  const {currency,minorUnits,balanceMinor,label}=data;
+  if (data.kind!=="cash_wallet" || id!==data.accountId || data.ownerEntityId!==p.entityId ||
+      !["person","collective"].includes(p.entityKind) || data.status!=="active" || data.amountMode==="vague" ||
+      data.heldInTrustForEntityId || data.signatoryThreshold || data.holdsMinor ||
+      data.collectiveEntityId && data.collectiveEntityId!==p.entityId)
+    IntakeError.invalid("Choose an active cash wallet belonging to this person or collective.");
+  const reserveId="economy.clearing:"+currency;
+  const rows=await queryRecordsAt(tx,c,{blueprintId:"economy-core",tableId:"accounts",limit:2,
+    filters:{recordId:[id,reserveId]}});
+  const current=new Map(rows.items.map(row=>[row.recordId,row.data as Fields]));
+  const old=current.get(id), reserve=current.get(reserveId);
+  if (rows.nextCursor || rows.items.some(row=>{
+    const account=row.data as Fields;
+    return account.currency!==currency || account.minorUnits!==minorUnits;
+  }) || reserve && (reserve.kind!=="clearing" || reserve.ownerEntityId!=null) ||
+      old && (old.ownerEntityId!==p.entityId || old.kind!=="cash_wallet" || old.status!=="active" ||
+        old.amountMode==="vague" || old.heldInTrustForEntityId || old.signatoryThreshold || old.holdsMinor ||
+        old.collectiveEntityId && old.collectiveEntityId!==p.entityId))
+    IntakeError.invalid("Review the currency, owner and terms before replacing this balance.");
+  const clock=(await realityAt(tx,c))?.clockEpochMs ?? IntakeError.missing();
+  const records=openingBalance(id,p.entityId,label,currency,minorUnits,balanceMinor,clock,c.seq+1,
+    old?.balanceMinor,reserve?.balanceMinor);
+  records[0].data={...old,...records[0].data,tags:old?.tags ?? data.tags,
+    ...(p.entityKind==="collective" && {collectiveEntityId:p.entityId})};
+  return records;
 }
 
 export class StatCompiler {
@@ -75,54 +151,58 @@ export class StatCompiler {
     const components:Fields[]=[...(row.components ?? [])];
     function put(blueprintId:string,componentId:string,data:Fields) {
       if (!components.some(c=>c.blueprintId===blueprintId && c.componentId===componentId))
-        components.push({blueprintId,componentId,data});
+        components.push({blueprintId,componentId,recordId:entityId,data});
     }
     for (const id of supported) {
+      const tableId=initialTables[id], initial=row[tableId] ?? row[id]?.[tableId];
+      if (initial) put(id,tableId,initial);
       for (const field of bundle(id).components) {
         const data=row[field.componentId] ?? row[id]?.[field.componentId];
         if (data) put(id,field.componentId,data);
       }
     }
-    const lower=Object.fromEntries(Object.entries(traits).map(([k,v])=>[k.toLowerCase(),v]));
-    const abilitySet=Object.entries(abilities).map(([k,v])=>[k,lower[k] ?? lower[v] ?? row.abilities?.[k]]);
+    const lower:Fields=Object.fromEntries(Object.entries(traits).map(([k,v])=>[k.toLowerCase(),v]));
+    const abilitySet=Object.entries(abilities).map(([k,v])=>[k,lower[k] ?? lower[v] ?? lower.abilities?.[k]]);
     if (abilitySet.some(([,v])=>v!=null)) {
-      put("d20","d20Sheet",{abilities:Object.fromEntries(abilitySet.map(([k,v])=>[k,v ?? 10])),
-        saves:row.saves ?? {fortitude:lower.fortitude ?? 0,reflex:lower.reflex ?? 0,will:lower.will ?? 0},
-        skills:row.skills ?? {},conditions:row.conditions ?? [],modifiers:row.modifiers ?? [],
-        proficiencyBonus:lower.proficiencybonus ?? 0});
+      put("d20","ability_profiles",abilityProfile(entityId,title,{
+        abilities:Object.fromEntries(abilitySet.map(([k,v])=>[k,v ?? 10])),
+        saves:lower.saves ?? {fortitude:lower.fortitude ?? 0,reflex:lower.reflex ?? 0,will:lower.will ?? 0},
+        skills:lower.skills ?? {},conditions:lower.conditions ?? [],modifiers:lower.modifiers ?? [],
+        proficiencyBonus:lower.proficiencybonus ?? 0}));
     }
     if (lower.balanceminorunits!=null) {
-      const n=lower.balanceminorunits, currency=lower.currency, minorUnits=lower.minorunits ?? 2;
-      put("economy","financialBook",{currency,minorUnits,accounts:[{accountId:entityId,kind:"cash_wallet",
-        balanceMinorUnits:n,ownerEntityId:entityId,currency,minorUnits}],cards:[],flows:[],employment:lower.employment ?? "unemployed",
-        openingEquityOffsetMinorUnits:n,netWorthMinorUnits:n,totals:{assetsMinorUnits:n,liabilitiesMinorUnits:0,
-          netWorthMinorUnits:n,liquidMinorUnits:n,openingEquityOffsetMinorUnits:n,equityMinorUnits:n},
-        ledger:[],amendments:[],postedPeriods:[],arrears:[],vagueSpends:[],annualTotals:[],fiscalYears:[]});
+      const {data}=openingBalance(entityId,entityId,title,lower.currency,lower.minorunits ?? 2,lower.balanceminorunits,0,0)[0];
+      put("economy-core","accounts",data);
     }
-    if (lower.orgtype) put("orgs","orgCharter",{orgType:lower.orgtype,quorumPercent:lower.quorumpercent ?? 50,
-      signatoryThreshold:lower.signatorythreshold ?? 1,agendas:[],seats:[],memberships:[],status:"founding",
-      motions:[],statusDisplay:"founding",rosterDisplay:title,seatCount:0,memberCount:0});
+    if (lower.orgtype) put("collectives-governance","charters",
+      charter(entityId,title,lower.orgtype,lower.quorumpercent,lower.signatorythreshold));
     if (lower.durabilitymax!=null) {
-      const current=lower.durabilitycurrent ?? lower.durabilitymax;
-      if (current>lower.durabilitymax) IntakeError.invalid("Durability exceeds its maximum.");
-      put("gear-rules","itemCondition",{durabilityCurrent:current,durabilityMax:lower.durabilitymax,
-        wearState:current===0 ? "broken":current===lower.durabilitymax ? "pristine":"worn"});
+      const max=lower.durabilitymax, current=lower.durabilitycurrent ?? max;
+      if (!Number.isFinite(max) || !Number.isFinite(current) || max<=0 || current<0 || current>max)
+        IntakeError.invalid("Check the current and maximum durability.");
+      const owner=lower.ownerentityid ?? row.ownerEntityId ?? row.actorId;
+      if (!owner || owner===entityId) IntakeError.invalid("Choose who owns this garment before importing its condition.");
+      put("outfits-edc","garments",garment(entityId,title,owner,current===0 ? "ruined":current===max ? "pristine":"worn",
+        false,lower.slot ?? "outer",lower.layerorder,lower.warmthrating));
     }
     const entries=Object.entries(traits);
-    const numbers=entries.filter(([,v])=>typeof v==="number"), texts=entries.filter(([,v])=>typeof v==="string");
-    if (numbers.length || texts.length) put("sheets","customSheet",{templateTitle:title,
-      numericFields:Object.fromEntries(numbers),textFields:Object.fromEntries(texts),clocks:[],tags:[],traitBlocks:[],
-      conditions:[],derived:{},formulas:[]});
-    const entityKind=row.kind==="organization" ? "collective" : row.kind ?? (lower.orgtype ? "collective":lower.durabilitymax!=null ? "item":"person");
+    const numbers=entries.filter((pair):pair is [string,number]=>typeof pair[1]==="number");
+    const texts=entries.filter((pair):pair is [string,string]=>typeof pair[1]==="string");
+    const collective=components.find(f=>f.blueprintId==="collectives-governance" && f.componentId==="charters");
+    const item=components.some(f=>f.blueprintId==="outfits-edc" && f.componentId==="garments");
+    const entityKind=row.kind==="organization" ? "collective" : row.kind ?? (collective ? "collective":item ? "item":"person");
+    if (entityKind==="person" && (numbers.length || texts.length)) put("sheets","character_sheets",
+      characterSheet(entityId,title,title,Object.fromEntries(numbers),Object.fromEntries(texts))[0].data);
     const blueprintDraft=propose(entries,components);
-    return {name:title,entityId,entityKind,traits,components,blueprintDraft};
+    return {name:title,entityId,entityKind,traits,components,blueprintDraft,
+      ...(collective && {collectiveKind:lower.orgtype ?? collective.data.orgKind})};
   }
 
   static async trial(tx:TransactionSql,c:Cut,p:Fields) {
     if (p.blueprintDraft) validatePanel(p.blueprintDraft.viewSpecs[0],{});
-    const proposed=deltas(c,p);
+    const proposed=await deltas(tx,c,p);
     await tx.savepoint(async sub=>{
-      await applyBlueprintDeltas(sub,c,proposed);
+      await applyBlueprintDeltas(sub,{...c,headSeq:c.seq+1},proposed);
       await sub.rollback();
     });
   }
@@ -136,6 +216,7 @@ export class StatCompiler {
       if (added.has(id)) return;
       const b=drafts.get(id) ?? bundle(id), prior=mounted.get(id);
       if (prior?.bundle && (!prior.enabled || prior.granularity==="off" || prior.semver!==b.semver ||
+        !isDeepStrictEqual(prior.bundle.tables ?? [],JSON.parse(JSON.stringify(b.tables ?? []))) ||
         !isDeepStrictEqual(prior.bundle.components,JSON.parse(JSON.stringify(b.components)))))
         IntakeError.invalid("Review the mounted Blueprint before importing a sheet.");
       for (const dep of b.dependencies ?? []) await ensure(dep);
@@ -152,8 +233,8 @@ export class StatCompiler {
 
   static async write(tx:TransactionSql,key:{worldId:string;branchId:string;realityId:string},head:number,p:Fields) {
     const cut=await readCut(tx,key);
-    await this.trial(tx,cut,p);
-    const {local,after}=await captureBlueprintDeltas(tx,cut,deltas(cut,p));
+    const session=new RecordSession(tx,cut,await mountsAt(tx,cut));
+    const {local,after}=await captureBlueprintDeltas(tx,cut,await deltas(tx,cut,p,session));
     return await mutate(tx,{...key,expectedHeadSeq:head,actorSeat:"owner"},"ingestion.components",async ()=>({
       before:{blueprints:local},after:{blueprints:after},targetEntityIds:[p.entityId],
     }));

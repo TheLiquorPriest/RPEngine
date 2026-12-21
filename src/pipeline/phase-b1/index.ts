@@ -3,7 +3,7 @@ import type { Sql, TransactionSql } from "postgres";
 import { projectTurnToWikiPhaseB1 } from "../../wiki/compiler";
 import { json, localizeTurn, lockBranch, problem, takeAt, type BranchHead, type Data, type TakeState, type Schedule, type TakeRef, type TurnRef } from "../phase-a/store";
 
-import { readBlueprintMounts,readBlueprintComponents,readBlueprintTick,type BlueprintEvent,type BlueprintExecutor } from "../../blueprints";
+import { includeAccountOwners,localCalendars,readBlueprintMounts,readBlueprintComponents,readBlueprintTick,type BlueprintEvent,type BlueprintExecutor } from "../../blueprints";
 import { blueprintRows, captureBlueprintDeltas } from "../../kernel/cow/projections";
 import { effective, readCut } from "../../kernel/cow/read";
 import { mutate } from "../../kernel/cow/write";
@@ -44,20 +44,14 @@ async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executo
       events.push({type:"onClockTick",scheduleId:job.scheduleId,entityId:job.entityId,periodKey:job.periodKey,data:job.changes});
     }
   }
+  const cut=await readCut(tx,scope);
   // Calendar guests own the projection and pay cycle. Select observers and payees
   // in the same cut so their derived events can post in this one savepoint.
   if (endClock>startClock && active.some(m=>m.blueprintId==="calendar-culture")) {
-    const cut=await readCut(tx,scope);
-    const days=await tx`with calendars as (
-      select entity_id,data_jsonb,((coalesce((data_jsonb->>'offsetMinutes')::numeric,0)
-        -coalesce((data_jsonb->>'dayStartMinutes')::numeric,0))*60000
-        -coalesce((data_jsonb->>'epochClockMs')::numeric,0)) as shift
-      from (${blueprintRows(tx,cut,"component",{blueprintId:"calendar-culture",componentId:"calendarSystem"})}) p)
-      select entity_id,data_jsonb,floor((${endClock}+shift)/86400000)::text as day from calendars
-      where floor((${startClock}+shift)/86400000)<floor((${endClock}+shift)/86400000)
-        or entity_id=any(${events.filter(e=>e.scheduleId==="calendar_day").map(e=>e.entityId!)}::text[])
-      order by entity_id limit 201`;
-    for (const {entity_id:entityId,data_jsonb:calendar,day} of days) {
+    const days=await localCalendars(tx,cut,startClock,endClock,201,
+      events.filter(e=>e.scheduleId==="calendar_day").map(e=>e.entityId!));
+    if (days.length>200) throw new RangeError("Too many local calendars for one settlement");
+    for (const {entityId,config:calendar,day} of days) {
       ids.add(entityId);
       for (const id of [...calendar.paydayEntityIds ?? [],...calendar.observerEntityIds ?? []]) ids.add(id);
       if (!events.some(e=>e.entityId===entityId && e.scheduleId==="calendar_day"))
@@ -66,59 +60,62 @@ async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,executo
     }
   }
   if (events.some(e=>e.scheduleId==="payday_1_15" || e.scheduleId==="calendar_day")) {
-    const books=await readBlueprintComponents(tx,{...scope,blueprintId:"economy",componentId:"financialBook",entityIds:[...ids]});
-    for (const {data} of books) for (const a of (data as {accounts:{ownerEntityId?:string}[]}).accounts)
-      if (a.ownerEntityId) ids.add(a.ownerEntityId);
+    await includeAccountOwners(tx,cut,ids);
   }
   const startDay = Math.floor(startClock/86400000), endDay = Math.floor(endClock/86400000);
   if (endDay > startDay && active.some(m=>m.blueprintId==="vehicles" && m.granularity==="simulation")) {
-    const cut = await readCut(tx,scope);
-    const vehicles = await tx`select v.entity_id,v.data_jsonb->'seats' as seats,v.data_jsonb->'keyHolderEntityIds' as holders
-      from (${blueprintRows(tx,cut,"component",{blueprintId:"vehicles",componentId:"vehicleSpec"})}) v
-      join (${effective(tx,cut)}) e using(entity_id)
+    const vehicles = await tx`select v.target_entity_id as entity_id,v.owner_entity_id
+      from (${blueprintRows(tx,cut,"record",{blueprintId:"vehicles",componentId:"fleet_records"})}) v
+      join (${effective(tx,cut)}) e on e.entity_id=v.target_entity_id
       where not e.deleted and e.kind='vehicle' and e.state_json->>'aliveOrIntact'='true'
-        and v.data_jsonb->>'status' in ('parked','underway')
-      order by v.entity_id limit 201`;
-    for (const {entity_id:entityId,seats,holders} of vehicles) {
+        and v.status_key in ('parked','in_transit')
+      order by v.target_entity_id limit 201`;
+    for (const {entity_id:entityId,owner_entity_id:owner} of vehicles) {
       ids.add(entityId);
-      for (const id of holders) ids.add(id);
-      for (const seat of seats) if (seat.occupantEntityId) ids.add(seat.occupantEntityId);
+      if (owner) ids.add(owner);
       if (!events.some(e=>e.entityId===entityId && e.scheduleId==="vehicle_daily"))
         events.push({type:"onClockTick",scheduleId:"vehicle_daily",entityId,periodKey:"day-"+endDay,
           data:{elapsedDays:endDay-startDay}});
     }
   }
-  for (const m of active) {
-    const componentId=({castlife:"routineAgenda",weather:"weatherState",combat:"combatEncounter"} as Record<string,string>)[m.blueprintId];
-    if (!componentId) continue;
-    const rows=await readBlueprintComponents(tx,{...scope,blueprintId:m.blueprintId,componentId});
-    for (const {entityId,data} of rows) {
-      if (m.blueprintId==="combat") {
-        if ((data as {active:boolean}).active) ids.add(entityId);
-        continue;
-      }
-      const weather=m.blueprintId==="weather";
-      const scheduleId=weather ? "weather_step" : "castlife_hourly";
-      const scheduled=events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId);
-      const row=data as {stagedCourse?:{atClockMs:number}[];abnormalOverride?:{expiresAtClockMs:number};commitments?:{dueClockMs:number;targetPlaceId:string}[];
-        occasions?:{rsvp:string;startClockMs:number;hostPlaceId:string}[];routines?:{targetPlaceId:string}[]};
-      const hour=Math.floor(endClock/3600000);
-      const due=[...row.stagedCourse?.map(s=>s.atClockMs) ?? [],...row.commitments?.map(s=>s.dueClockMs) ?? [],
-        ...row.occasions?.filter(o=>o.rsvp==="accepted").map(o=>o.startClockMs) ?? [],
-        row.abnormalOverride?.expiresAtClockMs ?? Infinity].filter(t=>t>startClock && t<=endClock);
-      if (!scheduled && !due.length && hour===Math.floor(startClock/3600000)) continue;
-      for (const target of [...row.routines ?? [],...row.commitments ?? []]) ids.add(target.targetPlaceId);
-      for (const invite of row.occasions ?? []) ids.add(invite.hostPlaceId);
-      if (scheduled) continue;
-      ids.add(entityId);
+  const hour=Math.floor(endClock/3600000), crossedHour=hour!==Math.floor(startClock/3600000);
+  function schedule(entityId:string,scheduleId:string,times:number[]) {
+    const due=times.filter(t=>t>startClock && t<=endClock);
+    if (!crossedHour && !due.length) return;
+    ids.add(entityId);
+    if (!events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId))
       events.push({type:"onClockTick",scheduleId,entityId,periodKey:due.length ? "at-"+Math.max(...due) : "hour-"+hour});
-    }
   }
+  if (endClock>startClock && active.some(m=>m.blueprintId==="weather")) {
+    const regions=await tx`select place_id,data_jsonb from
+      (${blueprintRows(tx,cut,"record",{blueprintId:"weather",componentId:"region_weather"})}) p
+      order by place_id limit 201`;
+    if (regions.length>200) throw new RangeError("Too many weather regions for one settlement");
+    for (const {place_id:place,data_jsonb:weather} of regions)
+      schedule(place,"weather_step",[...weather.stagedCourse.map((s:{atClockMs:number})=>s.atClockMs),
+        weather.abnormalOverride?.expiresAtClockMs ?? Infinity]);
+  }
+  if (endClock>startClock && active.some(m=>m.blueprintId==="castlife")) {
+    const agenda=await tx`select owner_entity_id,place_id,num_a,num_b from
+      (${blueprintRows(tx,cut,"record",{blueprintId:"castlife"})}) p
+      where ((table_id='routines' and status_key in ('active','held')) or (table_id='obligations' and status_key='scheduled'))
+        and (${crossedHour} or (num_a>${startClock} and num_a<=${endClock}) or (num_b>${startClock} and num_b<=${endClock}))
+      order by owner_entity_id,table_id,record_id limit 201`;
+    if (agenda.length>200) throw new RangeError("Too many daily stops for one settlement");
+    const times=new Map<string,number[]>();
+    for (const {owner_entity_id:actor,place_id:place,num_a:start,num_b:due} of agenda) {
+      ids.add(place);
+      const values=times.get(actor) ?? [];
+      values.push(Number(start),Number(due));
+      times.set(actor,values);
+    }
+    for (const [actor,due] of times) schedule(actor,"castlife_hourly",due);
+  }
+  // Combat's onTurnClose guest selects active encounters through its own indexed cursor.
   if (active.some(m=>m.bundle!.hooks.some(h=>h.event==="onTurnClose"))) events.push({type:"onTurnClose"});
   if (events.length) {
     const places=events.filter(e=>e.scheduleId==="weather_step").map(e=>e.entityId!);
     if (places.length) {
-      const cut=await readCut(tx,scope);
       const occupants=await tx`select entity_id from (${effective(tx,cut)}) e where not deleted and kind='person'
         and place_id=any(${places}::text[]) order by entity_id limit 201`;
       for (const row of occupants) ids.add(row.entity_id);

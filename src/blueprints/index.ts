@@ -2,12 +2,13 @@
 // control plane keeps its pooled reader. Guests only run on a worker arena.
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
-import { atomic, type Database } from "../kernel/cow/read";
+import { blueprintRows } from "../kernel/cow/projections";
+import { atomic, type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
 import { hydrateViewSpecV2 } from "./sdk/hydrate";
-import { configureBlueprint, mountBlueprint, readBlueprintMounts } from "./sdk/store";
+import { configureBlueprint, lockedCut, mountBlueprint, mountsAt } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
 import type { BlueprintExecutor } from "./sdk/runtime";
@@ -39,6 +40,40 @@ export * from "./sdk/codemode";
 export * from "./evolve";
 export * from "./sandbox";
 export * from "./forge";
+
+// Phase B1 and Epoch Forge take the same snapshot of local calendars and
+// payment endpoints. Observer copies are projections, never additional ticks.
+export async function localCalendars(sql:Database,c:Cut,start:number,end:number,limit:number,scheduled:string[]=[]) {
+  return sql`with local_dates as (
+    select place_id, coalesce(data_jsonb->'config','{}'::jsonb) as config
+    from (${blueprintRows(sql,c,"record",{blueprintId:"calendar-culture",componentId:"calendars"})}) p
+    where status_key='local'
+  ), calendars as (
+    select place_id,config,((coalesce((config->>'offsetMinutes')::numeric,0)
+      -coalesce((config->>'dayStartMinutes')::numeric,0))*60000
+      -coalesce((config->>'epochClockMs')::numeric,0)) as shift from local_dates
+  ) select place_id as "entityId",config,floor((${end}+shift)/86400000)::text as day from calendars
+    where floor((${start}+shift)/86400000)<floor((${end}+shift)/86400000)
+      or place_id=any(${scheduled}::text[])
+    order by place_id limit ${limit}`;
+}
+
+export async function includeAccountOwners(sql:Database,c:Cut,ids:Set<string>) {
+  if (!ids.size) return;
+  const blueprintId="economy-core";
+  const owners=await sql`with flows as (
+    select data_jsonb from (${blueprintRows(sql,c,"record",{blueprintId,componentId:"recurring_flows"})}) f
+    where owner_entity_id=any(${[...ids]}::text[]) and status_key='active' and parent_record_id='payday_1_15'
+  ), selected as (
+    select unnest(${[...ids]}::text[]) as id
+    union all select data_jsonb->>'sourceAccountId' from flows
+    union all select data_jsonb->>'destAccountId' from flows
+  ) select distinct owner_entity_id from (${blueprintRows(sql,c,"record",{blueprintId,componentId:"accounts"})}) a
+    where owner_entity_id is not null and (record_id in (select id from selected)
+      or target_entity_id=any(${[...ids]}::text[])) limit 201`;
+  if (owners.length>200) throw new RangeError("Too many payment participants for one settlement");
+  for (const row of owners) ids.add(row.owner_entity_id);
+}
 
 const scope = {worldId:text,branchId:text,realityId:opt(text)};
 const nonnegative = int({minimum:0});
@@ -132,13 +167,19 @@ export const instantiateStarterWorldOp = operation("blueprint.starter","worker-t
 // Mount prerequisites in the same transaction. A rejected dependency leaves no partial catalog.
 export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({...write,blueprintId:id,config}),
   (sql,q,executor)=>atomic(sql,async tx=>{
-    const mounted = new Set((await readBlueprintMounts(tx,q)).filter(m=>m.bundle).map(m=>m.blueprintId));
-    let expectedHeadSeq = q.expectedHeadSeq;
+    const cut = await lockedCut(tx,q);
+    const prior = new Map((await mountsAt(tx,cut)).filter(m=>m.bundle).map(m=>[m.blueprintId,m]));
+    const mounted = new Set([...prior.values()].filter(m=>m.enabled && m.granularity!=="off").map(m=>m.blueprintId));
+    let expectedHeadSeq = cut.seq;
     async function install(key:string) {
       const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
       if (!bundle) throw new RangeError("Unknown Blueprint");
       for (const dep of bundle.dependencies ?? []) if (!mounted.has(dep)) await install(dep);
-      const result = await mountBlueprint(tx,{...q,bundle,expectedHeadSeq,config:key===q.blueprintId ? q.config : {}},executor);
+      const existing=prior.get(key);
+      const settings=key===q.blueprintId ? q.config : {enabled:true,
+        ...(existing?.granularity==="off" && {granularity:existing.bundle!.defaultGranularity})};
+      const request={...q,blueprintId:key,expectedHeadSeq,config:settings};
+      const result=existing ? await configureBlueprint(tx,request) : await mountBlueprint(tx,{...request,bundle},executor);
       expectedHeadSeq=result.headSeq;
       mounted.add(key);
       return result;

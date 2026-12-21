@@ -1,12 +1,13 @@
-// CORE §§3.3, 8.4, 9.2 #12, API ch. 2 and UX §2. Founding data belongs
+// CORE §§3.3, 9.1–9.3, API ch. 2 and UX §2. Founding data belongs
 // to the manifest. Each opening uses the same living cast and geography.
 import type { EntityState, createOpening } from "../../kernel/cow";
 import type { ParcelMap, Portal } from "../../kernel/spatial";
-import type { SovereigntyProfile, WorldSurfaceVoice } from "../../kernel/types";
+import type { AuthorityGrant, KernelRelation, SovereigntyProfile, WorldSurfaceVoice } from "../../kernel/types";
+import { abilityProfile, characterSheet, charter, garment, openingBalance, type InitialRecord } from "./records";
 import { weatherConditions } from "../packs/weather";
 
 type Opening = Omit<Parameters<typeof createOpening>[1], "worldId">;
-type Component = { blueprintId: string; entityId: string; componentId: string; data: unknown };
+
 type Place = { entity: EntityState; floorPlan: ParcelMap };
 type Origin = { lensId: string; entityId: string; title: string; background: string };
 
@@ -24,7 +25,9 @@ export interface StarterWorldManifest {
   portals: Portal[];
   povEntityId: string;
   initialEntities: EntityState[];
-  initialComponents: Component[];
+  initialRelations: KernelRelation[];
+  initialRecords: InitialRecord[];
+  initialComponents: { blueprintId: string; entityId: string; componentId: string; data: unknown }[];
 }
 
 function entity(entityId: string, canonicalName: string, kind: EntityState["kind"]): EntityState {
@@ -55,7 +58,7 @@ type Preset = Pick<StarterWorldManifest, "starterId" | "title" | "tagline" | "de
   scale: 0.74 | 1 | 1.5;
   closed: boolean;
   clock: string;
-  organization: [string, "guild" | "company" | "household", string];
+  collective: [string, "guild" | "company" | "household", string];
   routine: string;
   sky: { condition: keyof typeof weatherConditions; temperatureC: number; windKph: number };
   calendar: { kind: "gregorian" | "custom"; year: number; month: number; monthName: string; season: string;
@@ -63,7 +66,7 @@ type Preset = Pick<StarterWorldManifest, "starterId" | "title" | "tagline" | "de
   purse?: { currency: string; minorUnits: number; balance: number };
 };
 
-const dailyLife = ["orgs", "castlife", "weather", "calendar-culture"];
+const dailyLife = ["collectives-governance", "castlife", "weather", "calendar-culture"];
 
 function preset(p: Preset): StarterWorldManifest {
   const [[first, , anchor], [second]] = p.rooms;
@@ -75,25 +78,19 @@ function preset(p: Preset): StarterWorldManifest {
       footprintM: { w: 0.55, d: 0.45 }, posture: "standing", facingDeg: i === 0 ? 0 : 180 } },
   }));
   const povEntityId = people[0].entityId;
-  const initialComponents: Component[] = [];
-  function add(blueprintId: string, componentId: string, data: unknown, entityId = povEntityId) {
-    if (p.blueprintIds.includes(blueprintId)) initialComponents.push({ blueprintId, entityId, componentId, data });
+  const initialRecords: InitialRecord[] = [];
+  function add(blueprintId: string, tableId: string, recordId: string, data: InitialRecord["data"]) {
+    if (p.blueprintIds.includes(blueprintId)) initialRecords.push({ blueprintId, tableId, recordId, data });
   }
   const gear: EntityState[] = [];
-  const [organization, orgType, title] = p.organization;
-  const orgId = "society", seatId = "steward", rank = 1;
-  const authorities = ["org:" + orgId + ":signatory"];
-  const society = { ...entity(orgId, organization, "collective"), collectiveMeta: { collectiveKind: orgType } };
-  add("orgs", "orgCharter", {
-    orgType, status: "active", statusDisplay: "Active", quorumPercent: 50, signatoryThreshold: 1, agendas: [], motions: [],
-    memberships: [{ entityId: povEntityId, role: title, standing: "active" }], memberCount: 1,
-    seats: [{ seatId, title, rank, holderEntityId: povEntityId, authorities: ["signatory"] }], seatCount: 1,
-    rosterDisplay: title + " — " + people[0].canonicalName,
-  }, orgId);
-  add("orgs", "memberStanding", {
-    seats: [{ orgId, organization, seatId, title, rank, delegated: false, authorities }], authorities,
-    seatsDisplay: organization + " — " + title + " (rank 1)", powersDisplay: organization + " — signatory",
-  });
+  const [groupName, collectiveKind, title] = p.collective;
+  const collectiveEntityId = "society", officeId = "steward";
+  const society = { ...entity(collectiveEntityId, groupName, "collective"), collectiveMeta: { collectiveKind } };
+  const authorityGrants: AuthorityGrant[] = [{ kind: "disburse_up_to", scopeEntityIds: [collectiveEntityId] },
+    { kind: "vote", scopeEntityIds: [collectiveEntityId] }];
+  add("collectives-governance", "charters", collectiveEntityId, charter(collectiveEntityId, groupName, collectiveKind));
+  add("collectives-governance", "offices", officeId, { officeId, collectiveEntityId, title,
+    holderEntityId: povEntityId, holderLabel: people[0].canonicalName, status: "filled", authorityGrants });
 
   // These are opening projections. Subsequent days belong to the mounted
   // calendar, with the same local date visible in the Atlas and POV folio.
@@ -101,6 +98,12 @@ function preset(p: Preset): StarterWorldManifest {
   const { year, month, monthName, season, weekday, weekdayIndex } = date;
   const custom = kind === "custom";
   const initialClockMs = custom ? 0 : Date.UTC(year, month - 1, 1, 9);
+  const endpoints = { fromEntityId: povEntityId, toEntityId: collectiveEntityId, validFromClockMs: initialClockMs };
+  const initialRelations: KernelRelation[] = [
+    { ...endpoints, relationId: "member:" + povEntityId, type: "member_of", visibility: "public", attributes: { tier: "member" } },
+    { ...endpoints, relationId: "office:" + JSON.stringify(["collectives-governance", officeId]), type: "holds_office_in",
+      visibility: "restricted", attributes: { officeTitle: title, authorityGrants } },
+  ];
   const era = custom ? "Local era" : "CE";
   const prefix = String(year).padStart(4, "0") + "-" + String(month).padStart(2, "0") + "-";
   const projection = { ...date, clockMs: initialClockMs, era, eraYear: year, day: 1,
@@ -108,93 +111,124 @@ function preset(p: Preset): StarterWorldManifest {
     workingDay: custom || weekdayIndex > 0 && weekdayIndex < 6, lunarPhaseIndex: 0, lunarPhaseLabel: "New moon",
     lunarMarks: 1, cycles: [], activeFestivals: [], festivalDisplay: "None",
     payPeriodKey: prefix + "01", nextPayday: prefix + "15", nextPeriodKey: prefix + "15" };
-  add("calendar-culture", "calendarSystem", {
+  const config = {
     ...custom ? { kind: "custom", epochYear: year, epochWeekday: weekdayIndex,
       months: [{ name: monthName, days: 30, season }, { name: "Frost", days: 30, season: "Winter" },
         { name: "Thaw", days: 30, season: "Spring" }, { name: "Sun", days: 30, season: "Summer" }],
       festivals: [{ name: p.clock, month, day: 2 }] } : { kind: "gregorian" },
     lunarAnchorClockMs: initialClockMs, observerEntityIds: [povEntityId], paydayEntityIds: p.purse ? [povEntityId] : [],
-  }, first);
-  for (const id of [first, povEntityId]) add("calendar-culture", "clockProjection", projection, id);
+  };
+  const name = p.rooms[0][1], label = people[0].canonicalName;
+  const local = { placeId: first, name, date: projection, cycleSummary: "None", localTime: custom ? "00:00" : "09:00" };
+  add("calendar-culture", "calendars", first, { ...local, ownerEntityId: first, status: "local", config });
+  add("calendar-culture", "calendars", JSON.stringify(["observer", povEntityId]),
+    { ...local, ownerEntityId: povEntityId, status: "observed" });
+  add("calendar-culture", "cultural_norms", first, { placeId: first, calendarId: first, name,
+    workweek: "Monday, Tuesday, Wednesday, Thursday, Friday" + (custom ? ", Saturday, Sunday" : ""),
+    payCycle: "1, 15", offsetMinutes: 0, status: projection.workingDay ? "working" : "rest" });
 
-  add("castlife", "routineAgenda", {
-    routines: [{ routineId: "morning", label: p.routine, targetPlaceId: first, anchorZone: anchor,
-      startHour: 8, endHour: 12, priority: 1 }],
-    commitments: [{ commitmentId: "shift", label: p.routine, targetPlaceId: first, anchorZone: anchor,
-      dueClockMs: initialClockMs + 3600000, status: "scheduled" }],
-    occasions: [], usualHaunts: [p.rooms[0][1]], routineSummary: p.routine, hauntSummary: p.rooms[0][1],
-    nextCommitment: p.routine, settled: true, lastSettledClockMs: initialClockMs,
-  });
-  add("castlife", "physicalNeeds", { hunger: 20, fatigue: 20, stress: 0, statusSummary: "Rested", lastUpdatedClockMs: initialClockMs });
-  const [ambientNoiseDb, visualModifier, visibilityMeters, sensorySummary] = weatherConditions[p.sky.condition];
-  const sky = { ...p.sky, ambientNoiseDb, visualModifier, visibilityMeters, sensorySummary };
-  add("weather", "weatherState", { ...sky, seasonalBaseline: p.sky, stagedCourse: [], outdoorPortals: [],
-    overrideSummary: "None", acousticSummary: ambientNoiseDb ? ambientNoiseDb + " dB of masking" : "No added noise" }, first);
-  for (const id of [first, povEntityId]) add("weather", "localSky", sky, id);
-  if (p.purse) {
+  const hour = 3600000, dueClockMs = initialClockMs + hour;
+  const duty = { ownerEntityId: povEntityId, placeId: first, label: p.routine, title: label + " · " + p.routine, anchorZone: anchor };
+  const routineId = JSON.stringify([povEntityId, p.routine]);
+  add("castlife", "routines", routineId, { ...duty, routineId, startHour: 8, endHour: 12, priority: 1, status: "active",
+    offsetMinutes: 0, nextClockMs: initialClockMs + (custom ? 8 : 23) * hour, body: name + " · 8–12" });
+  const obligationId = JSON.stringify([povEntityId, p.routine, dueClockMs]);
+  const due = projection.localDate + (custom ? " 01:00" : " 10:00"), body = name + " · " + due + " · scheduled";
+  add("castlife", "obligations", obligationId, { ...duty, obligationId, placeName: name, dueClockMs, alertHours: 1,
+    nextSignalClockMs: initialClockMs, alerted: false, status: "scheduled", body,
+    board: { type: "BoardView", emptyNotice: { type: "EmptyNotice", title: "No commitments", body: "Choose a commitment." },
+      columns: [{ id: "duty", label: "Commitment", count: 1, cards: [{ id: "visit", title: duty.title, body }] },
+        { id: "deadline", label: "Due", count: 1, cards: [{ id: "time", title: due, body: "One hour of notice" }] },
+        { id: "state", label: "Progress", count: 1, cards: [{ id: "state", title: "Scheduled", body: anchor }] }] } });
+  const currentRoutine = custom ? "Free time" : p.routine;
+  add("castlife", "offscreen_beats", JSON.stringify([povEntityId, 0]), {
+    ownerEntityId: povEntityId, placeId: first, label, title: label + " · " + projection.localDate,
+    body: currentRoutine + " · Comfortable", currentRoutine, nextCommitment: p.routine, status: "settled",
+    moved: false, sequence: 0, clockMs: initialClockMs, missed: 0, upcoming: 1,
+    needs: { hunger: 20, fatigue: 20, stress: 0, social: 0, statusSummary: "Comfortable", lastUpdatedClockMs: initialClockMs,
+      rates: { hunger: 4, fatigue: 3, stress: 0, social: 2 } } });
+  const [rain, visualModifier, visibilityMeters, sensorySummary] = weatherConditions[p.sky.condition];
+  const ambientNoiseDb = Math.max(rain, Math.round(Math.max(0, p.sky.windKph - 10) / 5));
+  const sky = { ...p.sky, ambientNoiseDb, visualModifier, visibilityMeters, sensorySummary, placeId: first,
+    observedAt: initialClockMs, label: name, acousticSummary: ambientNoiseDb + " dB of masking",
+    temperature: p.sky.temperatureC + " °C · " + Math.round(p.sky.temperatureC * 1.8 + 32) + " °F" };
+  add("weather", "region_weather", first, { ...sky, seasonalBaseline: p.sky, stagedCourse: [], outdoorPortals: [],
+    overrideSummary: "None", observerEntityIds: [povEntityId], phase: p.sky.condition.replaceAll("_", " "), courseLength: 1, completed: 1 });
+  add("weather", "sensory_conditions", povEntityId, { ...sky, ownerEntityId: povEntityId });
+  if (p.purse && p.blueprintIds.includes("economy-core")) {
     const { currency, minorUnits, balance } = p.purse;
-    const display = (balance / 10 ** minorUnits).toFixed(minorUnits) + " " + currency;
-    add("economy", "financialBook", { currency, minorUnits, accounts: [{ accountId: "purse", kind: "cash_wallet",
-      ownerEntityId: povEntityId, currency, minorUnits, balanceMinorUnits: balance }],
-      cards: [], flows: [], employment: "employed", openingEquityOffsetMinorUnits: balance, netWorthMinorUnits: balance,
-      totals: { assetsMinorUnits: balance, liabilitiesMinorUnits: 0, equityMinorUnits: balance,
-        openingEquityOffsetMinorUnits: balance, netWorthMinorUnits: balance, liquidMinorUnits: balance },
-      ledger: [], amendments: [], postedPeriods: [], arrears: [], vagueSpends: [], fiscalYears: [],
-      annualTotals: [{ year, revenueMinorUnits: 0, expenseMinorUnits: 0 }] });
-    add("economy", "holdingStructure", { holdings: [], leases: [], properties: [], whoseOf: { legalEntityId: povEntityId },
-      holdingsDisplay: "No holdings", ownershipDisplay: "Legal owner — " + people[0].canonicalName });
-    add("economy", "walletSummary", { liquidDisplay: display, netWorthDisplay: display, acutePressure: "None",
-      recentSpend: "No recent spending", cardStatus: "No cards", employmentDisplay: "Employed", receipt: "Opening net worth · " + display });
+    initialRecords.push(...openingBalance("purse", povEntityId, "Purse", currency, minorUnits, balance, initialClockMs, 0));
+    if (p.blueprintIds.includes("economy-modern-banking")) {
+      gear.push({ ...entity("card", "Lakeside debit card", "item"),
+        physical: { massKg: 0.005, volumeL: 0.004, quantity: 1, stackable: false },
+        physicalParent: { mode: "inside", parentEntityId: povEntityId, slot: "stowed" } });
+      add("economy-modern-banking", "payment_cards", "debit", { cardId: "debit", accountId: "purse",
+        holderEntityId: povEntityId, itemEntityId: "card", network: "Lakeside", label: "Lakeside debit card",
+        last4: "3052", status: "active" });
+    }
   }
   if (p.blueprintIds.includes("vehicles")) {
     const boat = "skiff", cabin = "deck";
     gear.push({ ...entity(boat, "Borrowed skiff", "vehicle"), physicalParent: { mode: "at_place",
       pose: { realityId: "r1", placeId: first, anchorZone: "Entrance", posM: { x: 6, y: 3, z: 0 } } } },
       { ...entity(cabin, "Skiff deck", "place"), place: { level: "room", parentPlaceIds: [], mobileFrameEntityId: boat } });
-    add("vehicles", "vehicleSpec", { vehicleKind: "boat", interiorPlaceId: cabin, currentExteriorPlaceId: first,
-      seats: [{ seatId: "helm", role: "driver" }, { seatId: "bow", role: "passenger" }], keyHolderEntityIds: [povEntityId],
-      accessPolicy: "key_required", fuelType: "gasoline", fuelCurrent: 12, fuelCapacity: 24, maintenanceIntegrity: 65,
-      status: "parked", cruiseSpeedKph: 18, cargoManifestIds: [] }, boat);
+    add("vehicles", "fleet_records", boat, { vehicleRecordId: boat, vehicleEntityId: boat, vehicleClass: "boat",
+      label: "Borrowed skiff", interiorPlaceId: cabin, placeId: first, placeLabel: name, useGrants: [povEntityId],
+      propulsion: "fuel", fuelPct: 50, fuelCapacity: 24, conditionPct: 65, passengerSeatCount: 1, cargoCapacityKg: 100,
+      status: "parked", statusLabel: "Parked", seized: false, cruiseSpeedKph: 18 });
   }
-  if (p.blueprintIds.includes("gear-rules")) {
+  if (p.blueprintIds.includes("outfits-edc")) {
     gear.push({ ...entity("wardrobe", p.kit[0], "container"), physicalParent: { mode: "at_place",
       pose: { realityId: "r1", placeId: first, posM: { x: 1, y: 5, z: 0 } } } });
     for (const [id, label, massKg, volumeL] of [["coat", p.kit[1], 1, 3], ["tool", p.kit[2], 2, 1]] as const) {
       gear.push({ ...entity(id, label, "item"), physical: { massKg, volumeL, quantity: 1, stackable: false },
         physicalParent: { mode: "inside", parentEntityId: id === "coat" ? povEntityId : "wardrobe",
           slot: id === "coat" ? "worn" : "wardrobe" } });
-      add("gear-rules", "itemCondition", { durabilityCurrent: 10, durabilityMax: 10, wearState: "pristine" }, id);
     }
-    add("gear-rules", "loadoutState", { maxCarryKg: 15, maxVolumeL: 25, currentMassKg: 1, currentVolumeL: 3,
-      encumbranceTier: "unencumbered", loadSpeedMultiplier: 1, activeOutfitId: "street", outfits: [
-        { outfitId: "street", label: "Street clothes", itemEntityIds: ["coat"], readySlotItemIds: [] },
-        { outfitId: "work", label: "Work kit", itemEntityIds: ["tool"], readySlotItemIds: ["tool"] },
-      ], carriedItemIds: ["coat"], readyItemIds: [], readinessLabel: "Nothing ready",
-      activeOutfitLabel: "Street clothes", outfitChoices: "Street clothes · Work kit" });
+    add("outfits-edc", "garments", "coat", garment("coat", p.kit[1], povEntityId, "pristine", true));
+    for (const [loadoutId, title, item, itemLabel, currentCarryGrams] of [
+      ["street", "Street clothes", "coat", p.kit[1], 1000], ["work", "Work kit", "tool", p.kit[2], 2000],
+    ] as const) {
+      const isActive = loadoutId === "street";
+      add("outfits-edc", "edc_loadouts", loadoutId, { loadoutId, title, ownerEntityId: povEntityId, isActive,
+        itemEntityIds: [item], itemLabel, selection: isActive ? "Active" : "Saved", currentCarryGrams, maxCarryGrams: 15000 });
+    }
   }
-  add("travel-tactics", "tacticalGrid", { gridScaleMeters: p.scale, terrainKind: "interior",
-    lightingLevel: p.closed ? "dim" : "bright", baseSpeedKph: 5, reachMeters: 1.5 });
-  add("sheets", "customSheet", { templateTitle: originLenses[0].title, numericFields: {}, textFields: {}, tags: [],
-    clocks: [{ id: "progress", label: p.clock, filled: 1, segments: 6 }], traitBlocks: [], conditions: [], derived: {},
-    formulas: [], fieldSummary: p.clock + " 1/6", traitSummary: "No traits", badgeLabel: "No tags or conditions" });
-  for (const { entityId } of people) {
-    add("d20", "d20Sheet", { abilities: { might: 12, agility: 14, stamina: 12, reason: 10, intuition: 12, presence: 10 },
-      skills: {}, saves: { fortitude: 1, reflex: 2, will: 1 }, modifiers: [], conditions: [], proficiencyBonus: 2,
-      conditionLabel: "No conditions", skillSummary: "None" }, entityId);
-    add("combat", "combatantState", { currentHealth: 12, maxHealth: 12, stress: 0, wounds: [], armorClass: 12,
-      stance: "standard", cover: "none", woundLabel: "Unhurt", coverLabel: "No cover" }, entityId);
+  if (p.blueprintIds.includes("sheets"))
+    initialRecords.push(...characterSheet(povEntityId, label, originLenses[0].title, {}, {}, p.clock));
+  for (const person of people) {
+    const { entityId, canonicalName, physicalParent } = person;
+    if (physicalParent?.mode !== "at_place" || !physicalParent.pose.posM) throw new Error("Missing starting position");
+    const { placeId, posM } = physicalParent.pose;
+    const vector = (fn: (n: number) => number) => ({ x: fn(posM.x), y: fn(posM.y), z: fn(posM.z) });
+    add("travel-tactics", "tactical_positions", entityId, { actorEntityId: entityId, placeId, label: canonicalName,
+      geometryMode: "metric_grid", stance: "standing", gridScaleMeters: p.scale, reachMeters: 1.5,
+      reachCells: Math.floor(1.5 / p.scale), lightingLevel: p.closed ? "dim" : "bright", sightlineMeters: p.closed ? 30 : 120,
+      snappedPosM: vector(n => Math.round(n / p.scale) * p.scale),
+      opportunityBounds: { min: vector(n => n - 1.5), max: vector(n => n + 1.5) } });
+    const sheet = { abilities: { might: 12, agility: 14, stamina: 12, reason: 10, intuition: 12, presence: 10 },
+      skills: {}, saves: { fortitude: 1, reflex: 2, will: 1 }, modifiers: [], conditions: [], proficiencyBonus: 2 };
+    add("d20", "ability_profiles", entityId, abilityProfile(entityId, canonicalName, sheet));
   }
   return {
     starterId: p.starterId, title: p.title, tagline: p.tagline, description: p.description, surfaceVoice: p.surfaceVoice,
     defaultSovereignty: { master: 0.5 }, blueprintIds: p.blueprintIds, originLenses, povEntityId,
     openings: p.scenes.map(([label, proseTemplate], sortOrder) => ({ openingId: "scene-" + (sortOrder + 1),
-      label, proseTemplate, modePreset: sortOrder === 0 ? "play" : "showrun", initialPlaceId: first, initialClockMs, sortOrder })),
+      label, proseTemplate, modePreset: sortOrder === 0 ? "play" : "showrun", initialPlaceId: first, initialClockMs, sortOrder,
+      initialPovEntityIds: sortOrder === 0 ? [povEntityId] : [], initialCastPlacements: people.map(({ entityId, physicalParent }) =>
+        ({ entityId, pose: physicalParent?.mode === "at_place" ? physicalParent.pose : undefined })) })),
     initialPlaces: [room(...p.rooms[0], p.scale, 8), room(...p.rooms[1], p.scale, 0)],
     portals: [{ portalId: "passage", fromRealityId: "r1", toRealityId: "r1", fromPlaceId: first, toPlaceId: second,
       bidirectional: true, permeability: { traversal: { state: p.closed ? "closed" : "open", clearanceM: 1.2 },
         visual: { state: p.closed ? "opaque" : "clear", ambientLux: p.closed ? 5 : 200, lineOfSightMaxM: 12 },
         acoustic: { attenuationDb: p.closed ? 30 : 0 } } }],
-    initialEntities: [...people, society, ...gear], initialComponents,
+    initialEntities: [...people, society, ...gear], initialRelations, initialRecords,
+    // A combatant has no encounter record until initiative opens.
+    initialComponents: p.blueprintIds.includes("combat") ? people.map(({ entityId }) => ({
+      blueprintId: "combat", entityId, componentId: "combatantState",
+      data: { currentHealth: 12, maxHealth: 12, stress: 0, wounds: [], armorClass: 12,
+        stance: "standard", cover: "none", woundLabel: "Unhurt", coverLabel: "No cover" },
+    })) : [],
   };
 }
 
@@ -202,8 +236,8 @@ export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[] = [
   preset({
     starterId: "fantasy_town", title: "The Last Sack of Flour", tagline: "The mill wheel has stopped. The bell has started.",
     description: "At the river ford, three households claim the same sack of flour on the eve of the harvest feast.",
-    surfaceVoice: "parchment", blueprintIds: ["d20", "combat", "sheets", "travel-tactics", "gear-rules", ...dailyLife, "economy"],
-    organization: ["Ford Millers", "guild", "Mill keeper"], routine: "Inspect the millstones",
+    surfaceVoice: "parchment", blueprintIds: ["d20", "combat", "sheets", "travel-tactics", "outfits-edc", ...dailyLife, "economy-core"],
+    collective: ["Ford Millers", "guild", "Mill keeper"], routine: "Inspect the millstones",
     sky: { condition: "overcast", temperatureC: 13, windKph: 8 },
     calendar: { kind: "custom", year: 87, month: 1, monthName: "Harvest", season: "Autumn", weekday: "Monday", weekdayIndex: 1 },
     purse: { currency: "silver", minorUnits: 0, balance: 12 },
@@ -218,8 +252,8 @@ export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[] = [
   preset({
     starterId: "modern_slice_of_life", title: "One More Summer", tagline: "A borrowed boat and a long weekend.",
     description: "A lakeside repair shop needs one more paying job before the end of the season. A friend needs a favor.",
-    surfaceVoice: "editorial", blueprintIds: ["sheets", "travel-tactics", "gear-rules", ...dailyLife, "economy", "vehicles"],
-    organization: ["Lakeside Repairs", "company", "Shop manager"], routine: "Check the repair queue",
+    surfaceVoice: "editorial", blueprintIds: ["sheets", "travel-tactics", "outfits-edc", ...dailyLife, "economy-core", "economy-modern-banking", "vehicles"],
+    collective: ["Lakeside Repairs", "company", "Shop manager"], routine: "Check the repair queue",
     sky: { condition: "clear", temperatureC: 26, windKph: 4 },
     calendar: { kind: "gregorian", year: 2026, month: 8, monthName: "August", season: "Summer", weekday: "Saturday", weekdayIndex: 6 },
     purse: { currency: "USD", minorUnits: 2, balance: 4275 },
@@ -234,8 +268,8 @@ export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[] = [
   preset({
     starterId: "mystery_manor", title: "The Eighth Place", tagline: "Seven guests. Eight names in the book.",
     description: "Floodwater covers the causeway. The handwriting on the last line of the guest book belongs to the late host.",
-    surfaceVoice: "noir", blueprintIds: ["d20", "sheets", "travel-tactics", "gear-rules", ...dailyLife],
-    organization: ["Manor household", "household", "Archivist"], routine: "Check the guest register",
+    surfaceVoice: "noir", blueprintIds: ["d20", "sheets", "travel-tactics", "outfits-edc", ...dailyLife],
+    collective: ["Manor household", "household", "Archivist"], routine: "Check the guest register",
     sky: { condition: "heavy_rain", temperatureC: 9, windKph: 30 },
     calendar: { kind: "gregorian", year: 2026, month: 10, monthName: "October", season: "Autumn", weekday: "Thursday", weekdayIndex: 4 },
     rooms: [["hall", "Entrance hall", "Guest book"], ["study", "The study", "Writing desk"]],
@@ -254,5 +288,6 @@ export function buildCustomForgeStarter(options: Partial<StarterWorldManifest> &
   if (!base) throw new Error("Unknown starter");
   const result = structuredClone({ ...base, starterId: "custom_forge", ...changes });
   if (!changes.initialComponents) result.initialComponents = result.initialComponents.filter(c => result.blueprintIds.includes(c.blueprintId));
+  if (!changes.initialRecords) result.initialRecords = result.initialRecords.filter(c => result.blueprintIds.includes(c.blueprintId));
   return result;
 }

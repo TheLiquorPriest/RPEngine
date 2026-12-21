@@ -1,20 +1,28 @@
-// CORE §9.2. The server and terminal workers share one ordered first-party catalog.
-import { calendarCultureBlueprint } from "./calendar-culture";
-import { orgsBlueprint } from "./orgs";
-import { economyBlueprint } from "./economy";
-import { castlifeBlueprint } from "./castlife";
-import { weatherBlueprint } from "./weather";
+// CORE §9.3. Providers precede their extensions in the shared first-party catalog.
+import { economyCoreBlueprint } from "./economy-core";
+import { economyModernBankingBlueprint } from "./economy-modern-banking";
+import { collectivesGovernanceBlueprint } from "./collectives-governance";
+import { outfitsEdcBlueprint } from "./outfits-edc";
 import { vehiclesBlueprint } from "./vehicles";
+import { travelTacticsBlueprint } from "./travel-tactics";
+import { weatherBlueprint } from "./weather";
+import { calendarCultureBlueprint } from "./calendar-culture";
+import { sheetsBlueprint } from "./sheets";
 import { d20Blueprint } from "./d20";
 import { combatBlueprint } from "./combat";
-import { sheetsBlueprint } from "./sheets";
-import { travelTacticsBlueprint } from "./travel-tactics";
-import { gearRulesBlueprint } from "./gear-rules";
+import { castlifeBlueprint } from "./castlife";
+
 export { RULES_TACTICS_BLUEPRINTS } from "./rules-registry";
 export { computeWeatherPortalPermeability } from "./weather";
-export { calendarCultureBlueprint, orgsBlueprint, economyBlueprint, castlifeBlueprint, weatherBlueprint, vehiclesBlueprint, d20Blueprint, combatBlueprint, sheetsBlueprint, travelTacticsBlueprint, gearRulesBlueprint };
+export {
+  economyCoreBlueprint, economyModernBankingBlueprint, collectivesGovernanceBlueprint, outfitsEdcBlueprint,
+  vehiclesBlueprint, travelTacticsBlueprint, weatherBlueprint, calendarCultureBlueprint,
+  sheetsBlueprint, d20Blueprint, combatBlueprint, castlifeBlueprint,
+};
+
 export const ALL_FIRST_PARTY_BLUEPRINTS = [
-  calendarCultureBlueprint, orgsBlueprint, economyBlueprint, castlifeBlueprint, weatherBlueprint, vehiclesBlueprint,
-  d20Blueprint, combatBlueprint, sheetsBlueprint, travelTacticsBlueprint, gearRulesBlueprint,
+  economyCoreBlueprint, economyModernBankingBlueprint, collectivesGovernanceBlueprint, outfitsEdcBlueprint,
+  vehiclesBlueprint, travelTacticsBlueprint, weatherBlueprint, calendarCultureBlueprint,
+  sheetsBlueprint, d20Blueprint, combatBlueprint, castlifeBlueprint,
 ] as const;
-export const FIRST_PARTY_BLUEPRINT_MAP = new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b => [b.id,b]));
+export const FIRST_PARTY_BLUEPRINT_MAP = new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b => [b.id, b]));

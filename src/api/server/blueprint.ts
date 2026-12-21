@@ -135,8 +135,8 @@ export async function selectEntities(c:Context,cut:Cut,args:Record<string,unknow
     if (r.place_id) ids.add(r.place_id);
   }
   if (ids.size>200) invalid("Choose fewer people or places.");
-  const parts=await readBlueprintComponents(sql,{...ref(c),asOfTurnSeq:cut.seq,realityId:cut.realityId,entityIds:[...ids]});
-  for (const p of parts) if (["orgs","economy","vehicles","calendar-culture"].includes(p.blueprintId)) references(p.data,ids);
+  const parts=await readBlueprintComponents(sql,{...ref(c),asOfStateSeq:cut.seq,realityId:cut.realityId,entityIds:[...ids]});
+  for (const p of parts) if (["collectives-governance","economy-core","economy-modern-banking","vehicles","calendar-culture","outfits-edc"].includes(p.blueprintId)) references(p.data,ids);
   if (ids.size>200) invalid("Choose a smaller group.");
   return [...ids].sort();
 }
@@ -150,7 +150,7 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   const {n,r,cut}=await head(c,q);
   if (q.expectedHeadSeq!=null && q.expectedHeadSeq!==n) conflict();
   const restricted=c.viewer.principalKind==="seat_player" || c.viewer.veilPolicy!=="open";
-  const [mount]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfTurnSeq:n});
+  const [mount]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:n});
   const spec=mount?.bundle?.verbs.find(v=>v.name===verb);
   if (!spec || !mount.enabled || mount.granularity==="off") missing();
   const audience=spec.audience;
