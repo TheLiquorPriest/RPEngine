@@ -14,7 +14,8 @@ import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { readChronicleWindow, readTurnForensics } from "../../pipeline/situations";
-import { checkRetconFence, compileWikiArticle } from "../../wiki/compiler";
+import { checkRetconFence, compileWikiArticle, readRetconFences } from "../../wiki/compiler";
+import { applyContinuity } from "../../wiki/compiler/fences";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
 import { BlueprintAudienceSchema } from "../../blueprints";
@@ -159,16 +160,20 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       case "canon_read": {
         const q=read(custom.canon_read,args);
         return await c.sql.begin(async tx=>{
-          const at=await head(c,{asOfStateSeq:q.asOfStateSeq},tx);
-          const article=await compileWikiArticle(tx,scope(c,at),{slugOrHandle:q.slug,asOfTurnSeq:at.cut.asOfTurnSeq,
+          const at=q.asOfStateSeq==null ? h : await head(c,{asOfStateSeq:q.asOfStateSeq},tx);
+          const article=await compileWikiArticle(tx,scope(c,at),{slugOrHandle:q.slug,asOfStateSeq:at.at,
             lens:actor ? "character":"omniscient",characterSeatId:actor ? actorId:undefined});
-          const slug=article.slug;
+          // Only return rendered seat material. The editor document contains
+          // the original template and the fence's superseded claim.
+          const {slug,epistemicTier,stateSeq,asOfStateSeq}=article;
+          const fences=actor ? [] : (await readRetconFences(tx,scope(c,h),h.at)).filter(f=>!f.retracted);
           await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET
             available_opened_slugs=array_append(array_remove(available_opened_slugs,${slug}),${slug}),
             available_unopened_slugs=array_remove(available_unopened_slugs,${slug})
             WHERE ctid=(SELECT ctid FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
               AND seat_id=${call.actorId} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1 FOR UPDATE)`;
-          return {...article,opened:true};
+          return {slug,epistemicTier,stateSeq,asOfStateSeq,opened:true,
+            title:applyContinuity(article.title,fences),markdown:applyContinuity(article.markdown,fences)};
         });
       }
       case "canon_check": {

@@ -133,7 +133,10 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };
       for (const id of archiveSessions) {
         await daemon.workers.stop(id,BACKGROUND_CONTEXT);
-        await daemon.catalog.archiveSession(id);
+        try { await daemon.catalog.archiveSession(id); }
+        catch (error) {
+          if (!path.endsWith("/promote") || !(error instanceof Error && error.message==="session_missing")) throw error;
+        }
       }
       return reply;
     }

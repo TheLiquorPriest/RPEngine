@@ -107,7 +107,8 @@ export interface Schedule {
 export interface TakeState {
   beatActorEntryPoints?:Record<number,EntryPoints>;
   callPayloads?:Record<string,unknown>;
-  tableSeats?:unknown;
+  tableSeats?:readonly import("./agency").PlayerInput[];
+  playerSeatId?:string;
   stateSeq?: number;
   turnFaults?: import("../../kernel/types").BlueprintBudgetFault[];
   realityId: string; startClock: number; endClock: number;

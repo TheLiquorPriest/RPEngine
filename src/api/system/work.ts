@@ -82,7 +82,7 @@ const threads:Route[] = [
 // Used by the daemon's HostTools facet at worker initialization and on every
 // invocation. The approved bit belongs to Pi's durable ApprovalSignal.
 function policy(spec:HostToolSpec,scope:Record<string,string>) {
-  const read = ["chronicle_search","chronicle_span","world_graph_query","canon_check","macro_eval","file_read"].includes(spec.name);
+  const read = ["chronicle_search","chronicle_span","world_graph_query","canon_check","canon_read","macro_eval","file_read"].includes(spec.name);
   if (!SEAT_EPISTEMIC_MATRIX.Assistant.tools.includes(spec.name)) return;
   if (scope.scope==="general" || scope.spoilerScope==="general") {
     if (!["file_read","file_write"].includes(spec.name)) return;

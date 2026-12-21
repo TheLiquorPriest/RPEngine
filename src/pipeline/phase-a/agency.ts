@@ -4,10 +4,10 @@ import { compile, obj, str } from "@earendil-works/pi-schema";
 import { effective, readCut } from "../../kernel/cow/read";
 import type { FiveChannelInput, TurnWorkflowKind, UnderstudyMode } from "../../kernel/types";
 import { lineage, seatRow } from "../../minds/tiers/access";
-import type { CastSpeaker } from "../prose";
+import { parseFiveChannelInput, type CastSpeaker } from "../prose";
 import { problem, type Beat, type BranchRef, type DB } from "./store";
 
-export type PlayerInput={seatId:string;channels:FiveChannelInput;placeId?:string};
+export type PlayerInput={seatId:string;channels:FiveChannelInput;placeId?:string;quotedSpeech?:boolean};
 export type Participant=CastSpeaker & {placeId?:string;human:boolean;mode:UnderstudyMode;tier:string;
   role:"understudy"|"character"|"ensemble";persona?:{observableIdentity:string;privateBackstory:string}};
 export const budget={line:[1,2],scene:[3,8],production:[6,24],skip:[2,8],ruling:[0,2]} as const satisfies
@@ -21,9 +21,73 @@ export function mindReply(text:string) {
   if (!mind.check(answer) || Object.keys(answer).length!==2) violation();
   return answer;
 }
+// Quoted speech is a commitment to words. The surrounding direction is
+// an intent, not a script. Never turn a negated act into permission for it.
+export function quotedSpeech(rawInput:string|undefined,channels:FiveChannelInput) {
+  return !!(rawInput && channels.speech && parseFiveChannelInput(rawInput).channels.speech===channels.speech);
+}
+export function playerIntent(player?:PlayerInput) {
+  const {speech,action}=player?.channels ?? {};
+  const quoted=player?.quotedSpeech;
+  return [quoted && speech ? speech.split("\n").map(line=>'"'+line+'"').join("\n") : speech,action].filter(Boolean).join("\n");
+}
+const consequences={
+  agree:/\b(?:y(?:es|eah)|agreed?|agrees|agreeing|accept(?:s|ed|ing)?|consent(?:s|ed|ing)?|assent(?:s|ed|ing)?|deal done|(?:we|you) have a deal|it(?:'s| is) a deal|i(?:'m| am) in|take the (?:deal|offer)|count me in)\b/g,
+  sign:/\b(?:sign(?:s|ed|ing)?|affix(?:es|ed|ing)? (?:my |the )?signature)\b/g,
+  transfer:/\b(?:hand(?:s|ed|ing)? (?:(?:\w+ ){0,4}over|(?:him|her|them|you|my|the|our|his|their)\b)|(?:it's|they're|it is) yours|take my|giv(?:e[sn]?|ing)|gave|transfer(?:s|red|ring)?|deliver(?:s|ed|ing)?|pay(?:s|ing)?|paid|sell(?:s|ing)?|sold|turn(?:s|ed|ing)? over)\b/g,
+  surrender:/\b(?:surrender(?:s|ed|ing)?|conced(?:e[sd]?|ing)|yield(?:s|ed|ing)?|forfeit(?:s|ed|ing)?|relinquish(?:es|ed|ing)?|give up)\b/g,
+  disclose:/\b(?:confess(?:es|ed|ing)?|admit(?:s|ted|ting)?|reveal(?:s|ed|ing)?|disclos(?:e[sd]?|ing)|tell (?:you|them) (?:everything|the truth))\b/g,
+  oath:/\b(?:promis(?:e[sd]?|ing)|swear(?:s|ing)?|swore|vow(?:s|ed|ing)?|pledg(?:e[sd]?|ing)|oath|my word)\b/g,
+  attack:/\b(?:attack(?:s|ed|ing)?|assault(?:s|ed|ing)?|strik(?:es?|ing)|struck|hit(?:s|ting)?|stab(?:s|bed|bing)?|shoot(?:s|ing)?|shot|punch(?:es|ed|ing)?|kill(?:s|ed|ing)?|lung(?:e[sd]?|ing)|open fire)\b/g,
+};
+const refusal=/\b(?:no(?: thanks| thank you)?|nay|declin(?:e[sd]?|ing)|refus(?:e[sd]?|ing)|reject(?:s|ed|ing)?|pass(?:es|ed|ing)?(?: on)?|turn (?:it |them )?down|rather not|withh(?:old(?:s|ing)?|eld)|keep (?:my|the|it)|not interested|will not|won't|can't|cannot)\b/;
+const silence=/\b(?:silen(?:t|ce)|quiet|say(?:s|ing)? nothing|said nothing|no reply|without (?:speaking|a word)|wordless(?:ly)?)\b/;
+const retreat=/\b(?:retreat(?:s|ed|ing)?|withdraw(?:s|ing)?|withdrew|(?:step|back|walk|pull)(?:s|ped|ked|led|ping|king|ling)? (?:away|back)|flee|fled|fall back)\b/;
+const negative=/\b(?:not|never|without|cannot|won't|can't|don't|doesn't|didn't|wouldn't|shouldn't|refus(?:e[sd]?|ing) to|declin(?:e[sd]?|ing) to)(?: \w+){0,3} $/;
+function mandate(text:string) {
+  const acts=new Set<string>();
+  const reversed=/\b(?:not|never|don't|won't|can't|cannot|didn't) (?:refuse|reject|decline|withhold|pass on)\b/.test(text);
+  let declines=!reversed && refusal.test(text);
+  if (reversed) acts.add("agree");
+  for (const [kind,pattern] of Object.entries(consequences)) {
+    for (const match of text.matchAll(pattern)) {
+      const prefix=text.slice(Math.max(0,match.index-64),match.index).split(/\b(?:but|then|and|instead)\b/).at(-1)!;
+      if (negative.test(prefix) || /\bno $/.test(prefix)) declines=true;
+      else acts.add(kind);
+    }
+  }
+  return {acts,declines,silent:silence.test(text),withdraws:retreat.test(text)};
+}
 export function withinIntent(intent:string | undefined,action:string) {
-  const plain=(s:string)=>s.normalize("NFC").trim().replace(/^[“"]|[”"]$/g,"").trim();
-  if (!intent || !plain(action) || !intent.split("\n").some(line=>plain(line)===plain(action))) violation();
+  const clean=(s:string)=>s.normalize("NFC").toLowerCase().replaceAll("’","'").replace(/[ \t]+/g," ").trim();
+  const words=(s:string)=>s.match(/[\p{L}\p{N}']+/gu)?.join(" ") ?? "";
+  const source=clean(intent ?? ""),reply=clean(action);
+  if (!words(source) || !words(reply)) violation();
+  const spoken=" "+words(reply)+" ";
+  let cursor=0;
+  for (const quote of source.matchAll(/"([^"]+)"|“([^”]+)”/gu)) {
+    const line=words(quote[1] ?? quote[2]);
+    const at=spoken.indexOf(" "+line+" ",cursor);
+    if (!line || at<0 || /\b(?:not|never|won't|can't|don't) $/.test(spoken.slice(0,at+1))) violation();
+    cursor=at+line.length+1;
+  }
+  const requested=mandate(source),actual=mandate(reply);
+  for (const act of actual.acts) if (!requested.acts.has(act)) violation();
+  if (actual.acts.has("transfer") || actual.acts.has("surrender")) {
+    const assets=/\b(?:\d+(?:[.,]\d+)?|coins?|gold|silver|keys?|rings?|weapons?|swords?|deeds?|estates?|land|everything|all)\b/g;
+    const authorized=new Set(source.match(assets));
+    if (reply.match(assets)?.some(asset=>!authorized.has(asset))) violation();
+  }
+  if ((actual.declines || actual.withdraws || actual.silent) && !requested.declines && !requested.silent && !requested.withdraws) violation();
+  if (requested.silent && !actual.silent || requested.withdraws && !actual.withdraws && !actual.declines) violation();
+  if (requested.declines && !actual.declines && !actual.silent && !actual.withdraws && !cursor) violation();
+  if (cursor || actual.acts.size || actual.declines || actual.silent || actual.withdraws) return;
+  // A neutral description still needs a positive link to the declared act.
+  const negation=/\b(?:not|never|without|don't|didn't|doesn't|wouldn't|shouldn't)\b/;
+  if (negation.test(source)!==negation.test(reply)) violation();
+  const terms=new Set(words(source).split(" "));
+  if (!words(reply).split(" ").some(w=>terms.has(w) && !/^(?:i|a|an|the|my|to|and|of|it|in|on|you|he|she|they)$/.test(w))
+    && words(source)!==words(reply)) violation();
 }
 export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:readonly string[],asOfStateSeq?:number) {
   const cut=await readCut(sql,{worldId:ref.worldId,branchId:ref.branchId,asOfStateSeq});
@@ -66,12 +130,23 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
     if (channel==="speech" && submitted?.playerSeatId===id && submitted.prose===beat.prose) return;
     if (seat?.human || players.some(p=>p.seatId===id)) {
       if (!seat || seat.mode==="off" || seat.mode==="mind") violation();
-      if (seat.mode==="spirit") withinIntent(players.find(p=>p.seatId===id)?.channels[channel],action);
+      if (seat.mode==="spirit") {
+        const player=players.find(p=>p.seatId===id);
+        if (channel==="speech" && !player?.channels.speech && silence.test(player?.channels.action?.toLowerCase() ?? "")) violation();
+        withinIntent(channel==="speech" ? playerIntent(player) : player?.channels.action,action);
+      }
       beat.playedBy="understudy";
     }
     if (!consulted.has(id) && (!seat?.human || seat.mode!=="free" || beat.mode==="told")) violation();
   };
-  for (const span of beat.speakerSpans ?? []) check(span.speakerEntityId,beat.prose.slice(span.start,span.end),"speech");
+  // One declared line can span several attributions in the final prose.
+  const utterances=new Map<string,string[]>();
+  for (const span of beat.speakerSpans ?? []) {
+    const lines=utterances.get(span.speakerEntityId) ?? [];
+    lines.push(beat.prose.slice(span.start,span.end));
+    utterances.set(span.speakerEntityId,lines);
+  }
+  for (const [id,lines] of utterances) check(id,lines.join("\n"),"speech");
   for (const m of [...beat.mutations ?? [],...attributedMutations(beat.receipts)]) check(m.actorId,m.action,"action");
 }
 

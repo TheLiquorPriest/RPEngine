@@ -3,12 +3,11 @@ import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Sql } from "postgres";
 import { BoundedLru, type KernelSupervisor } from "../../supervisor";
-import { guidanceOverlayOp, stripWorldGuidanceMembraneOp } from "../../guidance";
+import { guidanceOverlayOp, overlayRevision } from "../../guidance/overlay";
 import { guidanceRevision, revisionChannel } from "../../guidance/revision";
 import { SessionContract, type RphDaemonHandle, type HostGuidanceOverlayResult, builtinProviders, createRphModels, resolveModelInfo, type RphModels, type EmbeddingModel,
   type RphDaemonOptions } from "rp-harness";
-import { createPiEmbeddingDriver } from "../../wiki/search/embed";
-import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
+import { createPiEmbeddingDriver, upsertSearchVectors } from "../../wiki/search";
 import { createPiSalienceTransport } from "../../minds/salience";
 import type { ConsolidationHooks } from "../../pipeline/phase-b2";
 import { ApiFault, type Context } from "./wire";
@@ -79,27 +78,18 @@ async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,lo
     async roots() { return {shipped}; },
     async overlay(ask,ctx):Promise<HostGuidanceOverlayResult> {
       ctx.abortSignal?.throwIfAborted();
-      // RPH keys its snapshots by session, scope and actor. A revision is
-      // installation-wide, so no catalog or DB call is needed on a hit.
-      if (connected && ask.knownRevision!==undefined && ask.knownRevision===current)
-        return {unchanged:true,revision:current};
       const scope=ask.scope ?? (await daemon()?.catalog.getSession(ask.sessionId))?.scope;
       const worldId=scope?.worldId ?? "",branch=scope?.branchId ?? "";
       if (branch && !worldId) throw new TypeError("Invalid branch scope");
       const branchId=branch && !branch.startsWith(worldId+":") ? worldId+":"+branch : branch;
       const actorRole=ask.actorRole;
-      const key=JSON.stringify([worldId,branchId,actorRole,current]);
+      const key=overlayRevision(current,worldId,branchId,actorRole);
+      if (connected && ask.knownRevision===key) return {unchanged:true,revision:key};
       let task=loading.get(key);
       if (!task) {
         task=supervisor.dispatch(guidanceOverlayOp,{connectionUrl,root,worldId,branchId,actorRole},
-          {actorKey:branchId || ask.sessionId,signal:lifetime}).then(({revision,files}):Snapshot=>{
-          for (const [path,file] of Object.entries(files)) {
-            if (!/(^|\/)world\.md$/i.test(path) || file.off) continue;
-            const content=supervisor.runSync(stripWorldGuidanceMembraneOp,{actorRole,content:file.content});
-            files[path]={...file,content};
-          }
-          return {unchanged:false,revision,files};
-        }).finally(()=>loading.delete(key));
+          {actorKey:branchId || ask.sessionId,signal:lifetime}).then(({revision,files}):Snapshot=>
+          ({unchanged:false,revision,files})).finally(()=>loading.delete(key));
         loading.set(key,task);
       }
       const snapshot=await task;
@@ -144,18 +134,10 @@ export async function createProviders(config: ModelSelection = {},host?: Guidanc
     if (!embedding) return {};
     return { async embed(chunks) {
       const vectors = await embedding.embedMany(chunks.map(chunk=>chunk.text),{ signal:c.signal,sessionId:c.session });
-      const first = vectors[0];
-      if (!first) return;
-      await c.sql.begin(async tx=>{
-        const table = await ensureHalfvecPartitionTable(tx,first.modelSlug,first.values.length);
-        if (!table) return;
-        const rows = chunks.map(({ chunkId:id,text },i)=>({ id,text,emb:JSON.stringify(vectors[i].values) }));
-        await tx`insert into rpe_v5.${tx(table)} (chunk_id,emb)
-          select c.chunk_id,d.emb::halfvec from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) d(id uuid,text text,emb text)
-          join rpe_v5.rpe_search_chunk c on c.chunk_id=d.id and c.body_text=d.text
-          where c.world_id=${c.w} and c.branch_id=${c.b} limit ${rows.length}
-          on conflict(chunk_id) do update set emb=excluded.emb`;
-      });
+      if (vectors.length!==chunks.length) throw new Error("Incomplete embedding batch");
+      await upsertSearchVectors(c.sql,chunks.map(({chunkId,stateSeq},i)=>({
+        worldId:c.w,branchId:c.b,chunkId,stateSeq,embedding:vectors[i],
+      })));
     } };
   }
   async function draw(prompt:string,signal:AbortSignal) {

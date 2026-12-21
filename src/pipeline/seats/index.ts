@@ -7,12 +7,12 @@ type Desk = "all_rw" | "all_read" | "briefed" | "scene" | "self" | "member" | "v
 type Room = "company" | "play" | "table" | "knot" | "desk" | "forge" | "ingestion";
 type Tier = "tier_a_analytic" | "tier_b_diegetic";
 const all = [1, 2, 3, 4] as const;
-const story = ["chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "canon_check"];
-const company = ["canon_read", "say", "listen", "window", "tool_search"];
+const story = ["chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "canon_check", "canon_read"];
+const company = ["say", "listen", "window", "tool_search"];
 const studio = ["window", "tool_search", "file_read", "file_write"];
-const gm = [...company, "world_graph_query", "canon_check", "epistemic_query", "reality_link", "reality_shift",
-  "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction"];
-const cast = ["canon_read", "recall", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query", "reality_link", "reality_shift",
+  "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction", ...company];
+const cast = ["recall", "canon_read", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
   return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -20,28 +20,29 @@ function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[
 }
 
 export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
-  Author: seat(all, ["company", "table", "play", "knot"], [...company, ...story, "write_reply", "reply_edit", "reply_release",
-    "lore_propose", "picture_draw", "friction", "macro_eval", "bp_invoke", "desk_read", "desk_write"], "all_rw", "all"),
-  "Co-Writer": seat(all, ["company"], [...company, ...story, "lore_propose", "friction"], "all_read"),
+  Author: seat(all, ["company", "table", "play", "knot"], [...story, "write_reply", "reply_edit", "reply_release",
+    "lore_propose", "picture_draw", "friction", "macro_eval", "bp_invoke", "desk_read", "desk_write", ...company], "all_rw", "all"),
+  "Co-Writer": seat(all, ["company"], [...story, "lore_propose", "friction", ...company], "all_read"),
   GM: seat(all, ["company", "table"], gm, "all_read", "none", true),
   "Co-GM": seat([1, 2, 4], ["company", "table"], gm, "all_read"),
-  Narrator: seat([1, 2, 3], ["company"], [...company, "write_reply", "chronicle_span", "picture_draw", "friction"], "briefed"),
-  Editor: seat([1, 2, 3], ["company"], [...company, "reply_edit", "chronicle_search", "canon_check", "friction"],
+  Narrator: seat([1, 2, 3], ["company"], ["write_reply", "chronicle_span", "canon_read", "picture_draw", "friction", ...company], "briefed"),
+  Editor: seat([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "canon_read", "friction", ...company],
     "briefed", "none", false, "tier_a_analytic"),
-  Keeper: seat(all, ["company"], [...company, "chronicle_search", "chronicle_span", "epistemic_query", "mind_consolidate", "growth_propose", "friction"], "all_rw"),
-  Clerk: seat([1, 2], ["company"], [...company, "world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction"], "all_read"),
-  Director: seat(all, ["company", "play", "knot"], [...company, "epistemic_query", "pose_move", "portal_set",
-    "friction"], "all_read", "all"),
-  Referee: seat([1, 2, 3], ["table", "play", "knot"], [...company, "trial_roll", "canon_check",
-    "friction"], "scene", "scene"),
+  Keeper: seat(all, ["company"], ["chronicle_search", "chronicle_span", "epistemic_query", "canon_read", "mind_consolidate",
+    "growth_propose", "friction", ...company], "all_rw"),
+  Clerk: seat([1, 2], ["company"], ["world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction", ...company], "all_read"),
+  Director: seat(all, ["company", "play", "knot"], ["epistemic_query", "pose_move", "portal_set",
+    "friction", ...company], "all_read", "all"),
+  Referee: seat([1, 2, 3], ["table", "play", "knot"], ["trial_roll", "canon_check",
+    "friction", ...company], "scene", "scene"),
   "Principal Character": seat([1, 3], ["play", "knot"], cast, "self", "own"),
   Ensemble: seat([1, 3], ["play", "knot"], cast, "member", "own"),
   Understudy: seat([1, 3], ["play", "knot"], cast, "self", "own"),
-  Assistant: seat(all, ["desk"], [...studio, ...story, "lore_propose", "macro_eval", "bp_invoke",
-    "wiki_edit", "friction", "desk_read", "picture_draw"],
+  Assistant: seat(all, ["desk"], [...story, "lore_propose", "macro_eval", "bp_invoke",
+    "wiki_edit", "friction", "desk_read", "picture_draw", ...studio],
     "veil_open", "none", true, "tier_a_analytic"),
-  "Workshop Architect": seat([1, 2, 4], ["forge"], [...studio, "bp_invoke", "wiki_edit", "canon_check",
-    "world_graph_query", "macro_eval", "lore_propose", "friction"], "all_read", "none", true, "tier_a_analytic"),
+  "Workshop Architect": seat([1, 2, 4], ["forge"], ["bp_invoke", "wiki_edit", "canon_check", "canon_read",
+    "world_graph_query", "macro_eval", "lore_propose", "friction", ...studio], "all_read", "none", true, "tier_a_analytic"),
   "Corpus Excavator": seat([], ["ingestion"], ["file_read", "file_write"],
     "staging", "none", false, "tier_a_analytic"),
 } satisfies Record<SeatRole, ReturnType<typeof seat>>);

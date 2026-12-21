@@ -8,12 +8,13 @@ import { executeBlueprintGuestOp } from "../../blueprints";
 import { projectScene, whisper } from "./scene";
 import { liveSeats } from "../acp/live";
 import { pov } from "./blueprint";
-import { getEntityHead } from "../../kernel/entities";
+import { getEntityHead, resolveKnownName } from "../../kernel/entities";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
-import { directiveDefault, roster, violation } from "../../pipeline/phase-a/agency";
-import { readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
+import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/phase-a/agency";
+import { canStage, readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
 import { projectWitnesses } from "../../pipeline/phase-a/spatial";
-import { readBranchArtifact, readScopedFile } from "../system/files";
+import { readScopedFile } from "../system/files";
+import { promptConfig } from "../system/company";
 import { literalBrackets, extractAndStripThoughtSpans, parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
 import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
 import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn } from "../../pipeline/phase-a/store";
@@ -168,7 +169,10 @@ export const turnScene=defineAsyncOp({
             witnesses.push({actorId,perceivedText:text,clarity});
             continue;
           }
-          let perceivedText=filteredSpeech(clarity,visible ? cast[0]?.canonicalName : undefined);
+          // An alias unknown at this clock must not fall back to an undercover name.
+          const speaker=visible && actor ? resolveKnownName(actor.aliases.length ? {...actor,canonicalName:""} : actor,
+            actorId,current.clock) : undefined;
+          let perceivedText=filteredSpeech(clarity,speaker);
           // B2 grants visible actions by exact equality. A spoken line matching
           // the visual cue, including any draft prefix, must never grant access.
           if (clarity==="visual_only") {
@@ -216,11 +220,7 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,retry?:St
         const file=await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true});
         return file.off ? "" : file.content;
       },
-      async directorNotes() {
-        const raw=await c.sql.begin(tx=>readBranchArtifact(tx,c.w,c.b,".prompts/studio.json"));
-        const note=raw && JSON.parse(raw).note;
-        return note ? {[note.scope]:note.text}:undefined;
-      },
+      studio:await c.sql.begin("isolation level repeatable read read only",tx=>promptConfig(tx,c)),
       async project(beat,plan) {
         if (!beat.witnesses) beat.witnesses=await projectWitnesses(c.sql,ref(c),beat,plan.stateSeq);
       },
@@ -313,7 +313,7 @@ async function resolveTable(c:Context,q:{roundSeq?:number;expectedHeadSeq?:numbe
   return withHost(c,async host=>{
     const {round,current}=await c.sql.begin(async tx=>({
       current:await lockBranch(tx,ref(c),q.expectedHeadSeq),round:await readTable(tx,ref(c))}));
-    const ready=round.staged.filter(s=>s.ready);
+    const ready=round.staged.filter(s=>s.ready && canStage(round,s.seatId));
     if (!ready.length || q.roundSeq!=null && q.roundSeq!==round.roundSeq)
       throw new ApiFault("conflicts_unresolved","Check the current round and its ready seats.");
     const gather=async (expectedHeadSeq:number)=>Promise.all(ready.map(s=>c.supervisor.dispatch(turnScene,{
@@ -321,7 +321,8 @@ async function resolveTable(c:Context,q:{roundSeq?:number;expectedHeadSeq?:numbe
       input:{expectedHeadSeq,channels:s.channels,newestInputMode:"normal",oocMode:"turn_direction"}},
       {actorKey:c.b,signal:c.signal})));
     const scenes=await gather(current.headSeq);
-    const players=scenes.map((s,i)=>({seatId:ready[i].seatId,channels:s.channels,placeId:s.placeId}));
+    const players=scenes.map((s,i)=>({seatId:ready[i].seatId,channels:s.channels,placeId:s.placeId,
+      quotedSpeech:quotedSpeech(ready[i].rawInput,s.channels)}));
     const parts=scenes.flatMap(s=>s.parts);
     const places=()=>[...new Set(players.flatMap(p=>p.placeId ? [p.placeId] : []))];
     host.refreshScene=async seq=>{
@@ -361,17 +362,17 @@ export const history:Route[]=[
     },"main"),
   route("POST",turn+"/swipe","owner",obj({ ...revision,mode:swipeModeSchema,feedback:opt(str()),forceProseOnly:opt(bool()) }),async (c,q)=>
     await withHost(c,async host=>await play(c,host,{ situation:"swipe",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q),
-      play:async plan=>({ beats:[await host.retell(target(c),{ operation:"swipe",takeId:plan.takeId,mode:plan.mode,lockedReceipts:plan.lockedReceipts,feedback:plan.feedback,seed:plan.seed,
-        outcomes:plan.outcomes })],outcomes:plan.outcomes }) } })),"main"),
+      play:async plan=>({ beats:await host.retell(target(c),{ operation:"swipe",takeId:plan.takeId,mode:plan.mode,lockedReceipts:plan.lockedReceipts,feedback:plan.feedback,seed:plan.seed,
+        outcomes:plan.outcomes }),outcomes:plan.outcomes }) } })),"main"),
   route("POST",turn+"/revise","owner",obj({ ...revision,fromBeatIndex:opt(seq),instructions:opt(str()),editedProse:opt(str()),previewOnly:opt(bool()) }),
     async (c,q)=>await withHost(c,async host=>await play(c,host,{ situation:"revise",input:{ ...target(c),...q,
       expectedHeadSeq:await expected(c,q),write:async (instructions,fromBeatIndex,takeId)=>
-        [await host.retell(target(c),{ operation:"revise",takeId,feedback:[instructions],fromBeatIndex })] } })),"main"),
+        await host.retell(target(c),{ operation:"revise",takeId,feedback:[instructions],fromBeatIndex }) } })),"main"),
   route("PATCH",turn+"/edit","owner",obj({ ...revision,fromBeatIndex:opt(seq),editedProse:str({minLength:1}) }),async (c,q)=>
     await withHost(c,async host=>await play(c,host,{ situation:"edited",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q) } })),"main"),
   route("POST",turn+"/continue","owner",obj({ ...revision,advanceMs:opt(num({minimum:0})) }),async (c,q)=>
     await withHost(c,async host=>await play(c,host,{ situation:"continue",input:{ ...target(c),...q,expectedHeadSeq:await expected(c,q) },
-      narrate:async preceding=>await host.retell(target(c),{ operation:"continue",preceding }) })),"main"),
+      narrate:async preceding=>(await host.retell(target(c),{ operation:"continue",preceding }))[0] })),"main"),
   route("POST",turn+"/impersonate","owner",obj({ actorId:id,intent:label }),async (c,q)=>
     await withHost(c,async host=>{
       const [seat]=await roster(c.sql,ref(c),[],[q.actorId]);

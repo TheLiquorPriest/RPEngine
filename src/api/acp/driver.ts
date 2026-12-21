@@ -14,6 +14,9 @@ import { ApiFault, denied, invalid, type Context } from "../server/wire";
 import { acpConfig, connection, type Connection } from "./connections";
 import { consent } from "./store";
 
+const forbiddenKinds=new Set(["execute","edit","write","delete","patch","bash","terminal"]);
+export type SeatTool=McpDomainAction | (Omit<McpDomainAction,"call"> & {requestApproval:McpDomainAction["call"]});
+
 class SeatCatalog extends McpActionRegistry {
   listed?:string[];
   violation=false;
@@ -21,6 +24,9 @@ class SeatCatalog extends McpActionRegistry {
     super({bootstrap:denied,guidance:denied,resume:denied,approvalStatus:denied,
       listResources:denied,readResource:denied});
     this.registerDomainActions(namespace,actions);
+  }
+  allows(name:unknown) {
+    return typeof name==="string" && name.startsWith(this.namespace+".") && !!this.inputSchema(name);
   }
   override listTools(cursor?:string) {
     const page=super.listTools(cursor);
@@ -33,7 +39,7 @@ class SeatCatalog extends McpActionRegistry {
     const self=name==="pov_actor.desk_read" || name==="pov_actor.desk_write" || name==="pov_actor.recall";
     const scope=self && ["actorId","entityId","seatId","who","targetActorId","characterSeatId"]
       .some(k=>input[k]!=null && input[k]!==this.actorId);
-    if (scope || !name.startsWith(this.namespace+".") || !this.inputSchema(name)) {
+    if (scope || !this.allows(name)) {
       this.violation=true;
       denied();
     }
@@ -83,7 +89,7 @@ async function jail(runDir:string) {
 }
 
 type Seat={
-  seatId:string; role:SeatRole; optIn:boolean; host:DraftHost | Pick<import("rp-harness").SessionClient,"reportSeatFault">; tools:McpDomainAction[];
+  seatId:string; role:SeatRole; optIn:boolean; host:DraftHost | Pick<import("rp-harness").SessionClient,"reportSeatFault">; tools:SeatTool[];
   scope:SeatScope; callbacks?:Pick<AcpCallbacks,"onUpdate"|"onEnd">;
 };
 type Check={probe:true;recall:McpDomainAction};
@@ -112,12 +118,17 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
   if (probe && options.recall.name!=="recall") denied();
   if (!probe) for (const action of tools) {
     const tool=action.name;
-    assertSeatToolAllowed(options.role,tool,{...options.scope,acp:true,writing:!action.annotations?.readOnlyHint});
+    assertSeatToolAllowed(options.role,tool,{...options.scope,acp:true,writing:!("requestApproval" in action) && !action.annotations?.readOnlyHint});
     if (actor && tool==="bp_invoke" && options.scope.audience!=="pov_actor") denied();
   }
   const who=probe ? "probe" : options.role==="Ensemble" ? options.scope.who : options.scope.actorId;
   if (actor && !who) denied();
-  const catalog=new SeatCatalog(actor ? "pov_actor":"seat",tools,who);
+  const actions=tools.map(action=>{
+    if ("call" in action) return action;
+    const {requestApproval,...spec}=action;
+    return {...spec,call:requestApproval};
+  });
+  const catalog=new SeatCatalog(actor ? "pov_actor":"seat",actions,who);
   const config=acpConfig(p),owner=c.owner!;
   const base=[resolve(tmpdir()),resolve(owner.dataDir)].find(dir=>
     Buffer.byteLength(join(dir,runPrefix+"XXXXXX",socketName))<=socketLimit);
@@ -126,7 +137,6 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
   const seatId=probe ? "probe" : options.seatId;
   let fault:AcpSeatFault|undefined,driver:AcpSeatDriver|undefined,runDir:string|undefined,closing:Promise<void>|undefined;
   let escape=false,output="";
-  const allowedCalls=new Set<string>();
   const active=sessions.get(owner.daemon) ?? new Set();
   sessions.set(owner.daemon,active);
   const lease={connectionId,close};
@@ -162,13 +172,12 @@ async function mount(c:Context,p:Connection,options:Seat|Check) {
             "text" in content && typeof content.text==="string") output+=content.text;
           if (sessionUpdate==="tool_call" || sessionUpdate==="tool_call_update") {
             const u=event.update as Record<string,unknown>;
-            const key=typeof u.toolCallId==="string" ? u.toolCallId : undefined;
-            const name=[u.toolName,u.name,u.title,u.kind].find((v):v is string=>typeof v==="string" && !!v);
-            if (sessionUpdate==="tool_call_update" && !name && key && allowedCalls.has(key)) {
-              // A status-only continuation inherits the previously checked identity.
-            } else if (name && catalog.listed?.includes(name)) {
-              if (key) allowedCalls.add(key);
-            } else escape=true;
+            // A title is display text, including on progress-only updates.
+            // A native host operation is forbidden even under a valid MCP name.
+            if (typeof u.kind==="string" && forbiddenKinds.has(u.kind.trim().toLowerCase()) ||
+              u.toolName!==undefined && !catalog.allows(u.toolName) ||
+              u.name!==undefined && !catalog.allows(u.name) ||
+              u.toolName!==undefined && u.name!==undefined && u.toolName!==u.name) escape=true;
           }
           if (!probe) await options.callbacks?.onUpdate?.(event,replay);
         },

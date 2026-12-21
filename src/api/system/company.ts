@@ -129,7 +129,7 @@ function diagnostics(data:StudioConfig,seat?:string,reminder?:string|null) {
     unchangedPrefixRatio:repeated!=null && compiled.totalEstimatedTokens ? repeated/compiled.totalEstimatedTokens : null,
     prefixBreak:change ? {...change,firstDivergentByte} : null};
 }
-async function promptConfig(tx:TransactionSql,c:Context) {
+export async function promptConfig(tx:TransactionSql,c:Context) {
   const {w,b}=c,root=c.owner!.providers.workspace;
   const cut=await artifactCut(tx,w,b);
   const [profile,craft]=await Promise.all([studioPath,reminderPath].map(async path=>

@@ -6,30 +6,31 @@ import { openSessionClient, openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
 import { projectWitnesses } from "./spatial";
 import { mapParallel } from "pi-multiplex";
-import { budget, mindContract, mindReply, roster, agency, violation, withinIntent, type Participant } from "./agency";
+import { budget, mindContract, mindReply, playerIntent, quotedSpeech, roster, agency, violation, withinIntent, type Participant, type PlayerInput } from "./agency";
 import { materialize, type SeatRun } from "./material";
 import { extractAndStripThoughtSpans, projectProse } from "../prose";
-import { recordSeatPrompt, stripWorldSecrets, type SeatPrompt } from "../zones";
+import { recordSeatPrompt } from "../zones";
+import { publicWorld } from "../../guidance/world";
+import type { StudioConfig } from "../../guidance/studio";
 import type { EntryPoints } from "./store";
 import type { Sql } from "postgres";
 import { checkProtectedUnknowns } from "../../kernel/entities/locks";
-import { checkRetconFence } from "../../wiki/compiler";
 import { branch, readCut, realityAt } from "../../kernel/cow/read";
 import type { TurnHost, Deliberation } from "./index";
 import { composeDraft } from "./draft";
-import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data } from "./store";
+import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data, type StoredBeat } from "./store";
 
 type Model = { provider: string; modelId: string };
 type Assistant = Extract<NonNullable<EntryRecord["model"]>[number],{ role:"assistant" }>;
 type Reply = { text:string } & Partial<Pick<Assistant,"usage" | "model" | "provider">>;
 export interface RphTurnHost extends TurnHost, AsyncDisposable {
   retell: (ref: TurnRef, change: { operation: "swipe" | "revise" | "continue"; fromBeatIndex?: number;
-    takeId?:string;mode?:"play_carry"|"afresh";lockedReceipts?:readonly Data[];feedback?: readonly string[]; seed?: string; outcomes?: Data; preceding?: string }) => Promise<Beat>;
+    player_channels?:PlayerInput["channels"];takeId?:string;mode?:"play_carry"|"afresh";lockedReceipts?:readonly Data[];feedback?: readonly string[]; seed?: string; outcomes?: Data; preceding?: string }) => Promise<Beat[]>;
   impersonate: (actorId: string, mode: "spirit" | "free", intent: string) => Promise<string>;
 }
 export interface RphHostOptions extends BranchRef {
   guidance?:(path:string)=>Promise<string>;
-  directorNotes?:()=>Promise<SeatPrompt["directorNotes"]>;
+  studio?:{config:StudioConfig;reminder?:string|null};
   project?:TurnHost["project"];
   external?: {
     bound(actor:string,role?:string):boolean;
@@ -156,11 +157,11 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         WHERE ${opening} AND o.world_id=w.world_id ORDER BY o.sort_order,o.opening_id LIMIT 1) AS prose
         FROM rpe_v5.rpe_world w WHERE w.world_id=${worldId} LIMIT 1`;
       if (!world || clock==null) throw problem("not_found",404);
-      const prose=stripWorldSecrets(world.prose ?? "");
+      const prose=publicWorld(world.prose ?? "");
       return prose.trim() ? prose : [world.title,new Date(clock).toISOString()].join(" · ");
     };
     const speak=async (seat:Awaited<ReturnType<typeof resolveSeat>>,text:string,callId:string,plan?:SeatRun & {parts?:readonly Beat[]},
-      placeId?:string,index=0,anchor?:number,entries=plan?.entries,allowance?:number)=>{
+      placeId?:string,index=0,anchor?:number,entries=plan?.entries,allowance?:number,conversationId?:number)=>{
       const {actor,person,role,external,selected,binding,offline}=seat;
       const maxTurns=allowance ?? plan?.remaining?.();
       plan?.charge?.();
@@ -180,7 +181,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         reply=result.text;
         record={...result.provenance,source:"estimated"};
       } else {
-        const conversation=anchor==null ? standing : await client.fork({conversationId:standing.conversationId,entryId:anchor});
+        const parent=conversationId ?? standing.conversationId;
+        const conversation=anchor==null ? {conversationId:parent} : await client.fork({conversationId:parent,entryId:anchor});
         const child=await client.openChild(conversation.conversationId);
         try {
           const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
@@ -228,11 +230,6 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         if (plan.worldId !== worldId || plan.branchId !== branchId) throw problem("seat_forbidden",403);
         const claimSummary=[plan.prefix,...Object.values(plan.inputFor("Author")),...plan.outline ?? []].join(" ").trim();
         if (!claimSummary) return "clear";
-        const fence=await checkRetconFence(sql,{worldId,branchId,realityId:plan.realityId,
-          principal:{authenticated:true,principalKind:"owner",allowedPostures:["play"],veilPolicy:"open"}},
-          {claimSummary,asOfStateSeq:plan.stateSeq});
-        // Phase A accepts "established" and blocks "spatial_conflict" with 409.
-        if (fence.verdict==="retcon_fenced") return "spatial_conflict";
         return await claim(claimSummary);
       },
       async checkProse(prose) {
@@ -291,7 +288,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             plan.takeId+"/cast/"+person.entityId,plan,person.placeId,inputCount+offset,undefined,plan.entries,perSeat);
           if (mind) { mindReply(reply); return; }
           if (person.human && person.mode==="spirit")
-            withinIntent([own?.channels.speech,own?.channels.action].filter(Boolean).join("\n"),reply);
+            withinIntent(playerIntent(own),reply);
           return {actor,placeId:person.placeId,reply};
         },{maxConcurrency:Math.max(1,budget[plan.workflow][0]),signal:context.abortSignal});
         if (line) {
@@ -348,36 +345,72 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       async retell(ref,change) {
         if (ref.worldId!==worldId || ref.branchId!==branchId) throw problem("seat_forbidden",403);
         const prior=await takeAt(sql,ref),from=change.fromBeatIndex ?? 0;
-        const [anchor]=await sql`SELECT prose_literal,part_name,place_id,scene_focalizer_actor_id FROM
-          (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index=${from} LIMIT 1`;
-        if (!anchor) throw problem("not_found",404);
+        const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
+        for (;;) {
+          const page=await sql<typeof rows>`SELECT beat_index,part_name,place_id,scene_focalizer_actor_id,speaker_spans,
+            CASE WHEN beat_index>=${from} THEN prose_literal ELSE '' END AS prose_literal
+            FROM (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index>${rows.at(-1)?.beat_index ?? -1}
+            ORDER BY beat_index LIMIT 32`;
+          rows.push(...page);
+          if (page.length<32) break;
+        }
+        const continuing=change.operation==="continue",line=prior.workflow_kind==="line";
+        const suffix=continuing ? rows.slice(-1) : rows.filter(r=>r.beat_index>=from);
+        if (!suffix.length || !continuing && suffix[0].beat_index!==from) throw problem("not_found",404);
+        const [input]=await sql`SELECT player_channels,player_input_raw FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId}
+          AND branch_id=${prior.branch_id} AND turn_seq=${ref.turnSeq} LIMIT 1`;
+        const {player_channels, ...instructions}=change;
+        const channels=player_channels ?? input?.player_channels ?? {};
+        const playerId=(name:string)=>/^player-(?:action|speech)-(.+)$/.exec(name)?.[1];
+        const recorded=rows.find(r=>playerId(r.part_name));
+        const seatId=prior.provenance.playerSeatId ?? (recorded && playerId(recorded.part_name));
+        const lineId=line ? suffix[0].speaker_spans[0]?.speakerEntityId : undefined;
+        const places=[...new Set(rows.flatMap(row=>row.place_id ? [row.place_id] : []))];
         const points=prior.beat_actor_entry_points ?? {};
         const last=(p:Record<number,EntryPoints>)=>Object.values(p ?? {}).at(-1) ?? {};
         const prev=ref.turnSeq>1 ? last((await takeAt(sql,{...ref,turnSeq:ref.turnSeq-1})).beat_actor_entry_points):{};
-        const entries:EntryPoints={...(from ? points[from-1]:prev)};
-        const first=Object.values(points).find(p=>p[narrator])?.[narrator];
-        const before=entries[narrator]?.entryId ?? (Number(first?.previousEntryId)>0 ? first?.previousEntryId:first?.firstEntryId);
-        const fork=change.operation!=="continue" && before && Number(before)>0 ? Number(before):undefined;
+        const entries:EntryPoints={...(continuing ? last(points) : from ? points[from-1] : prev)};
+        const anchorFor=(actor:string)=>{
+          const first=Object.values(points).find(p=>p[actor])?.[actor];
+          const before=entries[actor]?.entryId ?? (Number(first?.previousEntryId)>0 ? first?.previousEntryId:first?.firstEntryId);
+          return {entryId:!continuing && Number(before)>0 ? Number(before) : undefined,
+            conversationId:entries[actor]?.conversationId ?? first?.conversationId};
+        };
         const request=change.takeId ?? crypto.randomUUID(),fresh=change.mode==="afresh";
         const stateSeq=Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
-        const cast=await roster(sql,ref,anchor.place_id ? [anchor.place_id]:[],[],stateSeq);
+        const table=prior.provenance.tableSeats ?? [];
+        const cast=await roster(sql,ref,places,[...table.map(p=>p.seatId),...seatId ? [seatId] : [],
+          ...lineId ? [lineId] : []],stateSeq);
+        const humans=cast.filter(p=>p.human);
+        // Old single-player takes predate the recorded seat id. Never grant one
+        // player's mandate to several PCs when the original owner is ambiguous.
+        const owner=cast.find(p=>p.entityId===seatId) ?? (!seatId && humans.length===1 ? humans[0] : undefined);
+        const players:readonly PlayerInput[]=table.length ? table : owner ? [{seatId:owner.entityId,channels,
+          placeId:recorded?.place_id ?? owner.placeId,quotedSpeech:!player_channels && quotedSpeech(input?.player_input_raw,channels)}] : [];
+        for (const p of cast) if (players.some(player=>player.seatId===p.entityId)) {
+          p.human=true;
+          p.role="understudy";
+        }
+        const lineActor=line && cast.find(p=>p.entityId===lineId);
+        if (lineActor && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
+        if (line && (!lineActor || lineActor.human && ["off","mind"].includes(lineActor.mode))) violation();
         const trace={calls:[] as Data[],callPayloads:{}};
         let remaining=budget[prior.workflow_kind][1] as number;
         const plan:SeatRun={...ref,takeId:change.takeId ?? prior.take_id,stateSeq,cast,historical:true,
           charge(){ if (--remaining<0) throw problem("conflicts_unresolved",409); },remaining:()=>remaining,
           realityId:prior.provenance.realityId,endClock:fresh ? prior.provenance.startClock:prior.provenance.endClock,
           alerts:new Map(),entries,consulted:new Set(),callPayloads:trace.callPayloads,recordExternal(call){trace.calls.push(call);}};
-        const [input]=await sql`SELECT player_channels FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId}
-          AND branch_id=${prior.branch_id} AND turn_seq=${ref.turnSeq} LIMIT 1`;
-        const originalActors=Object.values(points).slice(from).flatMap(p=>Object.keys(p));
-        const writer=await resolveSeat(narrator);
+        const originalActors=new Set(Object.entries(points).filter(([index])=>Number(index)>=from).flatMap(([,p])=>Object.keys(p)));
+        for (const call of prior.provenance.calls ?? []) if (typeof call.seatId==="string" && Number(call.beatIndex)>=from)
+          originalActors.add(call.seatId);
+        const writer=lineActor ? await resolveSeat("character:"+lineActor.entityId,lineActor) : await resolveSeat(narrator);
         const limit=budget[prior.workflow_kind];
-        const revisiting=change.operation==="revise" || fresh ? cast.filter(p=>!p.human && originalActors.includes("character:"+p.entityId))
-          .slice(0,limit[0]):[];
+        const generated=suffix.filter(r=>continuing || !playerId(r.part_name)).length;
+        if (generated>remaining) throw problem("conflicts_unresolved",409);
+        const revisiting=!line && (change.operation==="revise" || fresh) ?
+          cast.filter(p=>!p.human && originalActors.has("character:"+p.entityId)).slice(0,Math.min(limit[0],remaining-generated)):[];
         const bids=await mapParallel(revisiting,async p=>{
-          const actor="character:"+p.entityId,priorAnchor=entries[actor]?.entryId;
-          const first=Object.values(points).find(b=>b[actor])?.[actor];
-          const entryId=Number(priorAnchor ?? (Number(first?.previousEntryId)>0 ? first?.previousEntryId:first?.firstEntryId));
+          const actor="character:"+p.entityId,{entryId,conversationId}=anchorFor(actor);
           if (!entryId) return;
           const seat=await resolveSeat(actor,p);
           if (seat.offline) return;
@@ -387,26 +420,59 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             ORDER BY i.beat_index,i.sensory_id LIMIT 32`;
           const reply=await speak(seat,JSON.stringify({perceptions:perceptions.map(w=>w.clarity==="clear" ?
             extractAndStripThoughtSpans(w.perceived_text).publicProse:"…")}),request+"/"+actor,plan,p.placeId,from,
-            entryId,entries,Math.floor((limit[1]-1)/Math.max(1,revisiting.length)));
-          return {actor,reply};
+            entryId,entries,Math.floor((limit[1]-generated)/Math.max(1,revisiting.length)),conversationId);
+          return {actor,reply,placeId:p.placeId};
         },{maxConcurrency:Math.max(1,limit[0]),signal:context.abortSignal});
-        const prose=await speak(writer,JSON.stringify({...change,bids,original:fresh ? undefined :
-          extractAndStripThoughtSpans(anchor.prose_literal).publicProse,speech:input?.player_channels?.speech,
-          action:input?.player_channels?.action,worldClockMs:plan.endClock}),request,plan,
-          anchor.place_id ?? undefined,from,fork,entries);
-        const draft=await composeDraft(host,"reply-"+request,[{prose,partName:anchor.part_name,entryPoints:entries,trace,
-          placeId:anchor.place_id ?? undefined,sceneFocalizerActorId:anchor.scene_focalizer_actor_id ?? undefined,
-          authorSeatId:narrator}],{workflow:"scene",completed:[],cast,validSeatIds:new Set(cast.map(p=>p.entityId)),
-            async finalize(beat){
-              const consulted=change.mode==="play_carry" ? Object.keys(points[from] ?? {}).filter(id=>id.startsWith("character:")).map(id=>id.slice(10)) : [...plan.consulted];
-              agency(beat,cast,[],new Set(consulted));
-              beat.witnesses=await projectWitnesses(sql,ref,beat,stateSeq);
-            }});
-        return draft.beats[0];
+        const consulted=new Set(plan.consulted);
+        if (change.mode==="play_carry") {
+          for (const actor of originalActors) if (actor.startsWith("character:")) consulted.add(actor.slice(10));
+        }
+        for (const p of players) if (playerIntent(p).trim() && cast.some(a=>a.entityId===p.seatId && a.mode==="spirit"))
+          consulted.add(p.seatId);
+        const beats:Beat[]=[];
+        const anchor=anchorFor(writer.actor);
+        let callsLeft=generated;
+        for (const row of suffix) {
+          const placeId=row.place_id ?? undefined,submitted=!continuing && playerId(row.part_name);
+          const partName=continuing ? "joined-"+(row.beat_index+1) : row.part_name;
+          const part={partName,placeId,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
+          if (submitted) {
+            beats.push({...part,authorSeatId:author,playerSeatId:submitted,prose:row.prose_literal,
+              speakerSpans:row.speaker_spans,entryPoints:{...entries}});
+            continue;
+          }
+          const local=players.filter(p=>!p.placeId || p.placeId===placeId);
+          const own=lineActor ? players.find(p=>p.seatId===lineActor.entityId) : undefined;
+          const visible=local.length===1 ? local[0].channels : !players.length ? channels : {};
+          const body=lineActor ? {line:channels.speech,mode:lineActor.mode,
+            intent:own && {speech:own.channels.speech,action:own.channels.action}} : {
+            ...instructions,bids:bids.filter(b=>b && b.placeId===placeId),worldClockMs:plan.endClock,
+            original:fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
+            speech:visible.speech,action:visible.action,
+            players:local.map(({seatId,channels})=>({seatId,speech:channels.speech,action:channels.action}))};
+          const firstBeat=callsLeft===generated;
+          const prose=await speak(writer,JSON.stringify(body),request+"/"+row.beat_index,plan,
+            placeId,row.beat_index+Number(continuing),firstBeat ? anchor.entryId : undefined,
+            entries,remaining-(--callsLeft),firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
+          if (lineActor) consulted.add(lineActor.entityId);
+          beats.push({...part,prose,authorSeatId:writer.actor,entryPoints:{...entries}});
+        }
+        const draft=await composeDraft(host,"reply-"+request,beats,{workflow:prior.workflow_kind,completed:[],cast,
+          lineSeat:line ? writer.actor : undefined,verifyLine:host.verifyLine,validSeatIds:new Set(cast.map(p=>p.entityId)),
+          async finalize(beat,_,source) {
+            if (source.playerSeatId && source.prose!==beat.prose) violation();
+            if (lineActor && !beat.speakerSpans?.length)
+              beat.speakerSpans=[{speakerEntityId:lineActor.entityId,start:0,end:beat.prose.length}];
+            agency(beat,cast,players,consulted,source.playerSeatId ? source : undefined);
+            beat.witnesses=await projectWitnesses(sql,ref,beat,stateSeq);
+          }});
+        draft.beats[0].trace=trace;
+        return draft.beats;
       },
       async impersonate(actorId,mode,intent) {
         const [person]=await roster(sql,options,[],[actorId]);
-        if (!person || !person.human || person.mode==="off" || person.mode==="mind" || person.mode!==mode) violation();
+        if (!person || !person.human || person.mode==="off" || person.mode==="mind" || person.mode!==mode ||
+          mode==="spirit" && !intent.trim()) violation();
         const seat=await resolveSeat("character:"+actorId,person);
         const prose=seat.offline ? intent : await speak(seat,JSON.stringify({mode,intent}),crypto.randomUUID(),undefined,person.placeId);
         if (mode==="spirit") withinIntent(intent,prose);

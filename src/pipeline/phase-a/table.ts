@@ -23,13 +23,20 @@ export async function readTable(sql:DB,ref:BranchRef):Promise<TableRound> {
     if (page.length<200) break;
   }
   if (!rows.length) throw problem("not_found",404);
-  const turnOrderSeatIds:string[]=rows.find(s=>s.seat_id==="")?.parsed_channels.turnOrderSeatIds ?? [];
+  const turnOrderSeatIds=[...new Set<string>(rows.find(s=>s.seat_id==="")?.parsed_channels.turnOrderSeatIds ?? [])];
   const staged=rows.filter(s=>s.seat_id).map(s=>({seatId:String(s.seat_id),rawInput:s.raw_input,
     channels:s.parsed_channels,ready:s.ready,submittedAt:Number(s.submitted_at)}));
   const order=new Map(turnOrderSeatIds.map((id,i)=>[id,i]));
   staged.sort((a,b)=>(order.get(a.seatId) ?? Infinity)-(order.get(b.seatId) ?? Infinity) || a.submittedAt-b.submittedAt);
   return {mode:rows[0].vtt_turn_mode,roundSeq:Number(rows[0].round_seq ?? 1),turnOrderSeatIds,staged};
 }
+// One ordered move per resolved round. Toggling Ready never transfers
+// the turn. The branch transaction advances the round only on commit.
+export function canStage(round:TableRound,seatId:string) {
+  const order=round.turnOrderSeatIds;
+  return round.mode!=="turn_order" || order.length>0 && order[(round.roundSeq-1)%order.length]===seatId;
+}
+
 export function tableView(round:TableRound,open:boolean,seatId?:string) {
   return {...round,staged:round.staged.map(s=>open || seatId===s.seatId ? s :
     {seatId:s.seatId,ready:s.ready,submittedAt:s.submittedAt})};
@@ -47,11 +54,13 @@ export async function updateTable(sql:Sql,ref:BranchRef,q:{mode:TableMode;turnOr
   return sql.begin(async tx=>{
     await lockBranch(tx,ref);
     const round=await readTable(tx,ref);
-    const ids="mode" in q ? q.turnOrderSeatIds ?? [] : [q.seatId];
+    if (!("mode" in q) && !canStage(round,q.seatId)) throw problem("conflicts_unresolved",409);
+    const ids="mode" in q ? [...new Set(q.turnOrderSeatIds ?? round.turnOrderSeatIds)] : [q.seatId];
     if (ids.length && (await roster(tx,ref,[],ids)).length!==ids.length) throw problem("schema_invalid");
     if ("mode" in q) {
+      if (q.mode==="turn_order" && !ids.length) throw problem("schema_invalid");
       await tx`UPDATE rpe_v5.rpe_branch SET vtt_turn_mode=${q.mode} WHERE world_id=${ref.worldId} AND branch_id=${ref.branchId}`;
-      await save(tx,ref,{...round,mode:q.mode,turnOrderSeatIds:q.turnOrderSeatIds ?? round.turnOrderSeatIds});
+      await save(tx,ref,{...round,mode:q.mode,turnOrderSeatIds:ids});
     } else {
       if (q.roundSeq!=null && q.roundSeq!==round.roundSeq) throw problem("conflicts_unresolved",409);
       const last=round.staged.find(s=>s.seatId===q.seatId);
@@ -68,5 +77,5 @@ export async function advanceRound(tx:TransactionSql,ref:BranchRef,round:TableRo
   if (JSON.stringify(await readTable(tx,ref))!==JSON.stringify(round)) throw problem("conflicts_unresolved",409);
   const next={...round,roundSeq:round.roundSeq+1};
   await save(tx,ref,next);
-  for (const waiting of round.staged) if (!waiting.ready) await save(tx,ref,next,waiting);
+  for (const waiting of round.staged) if (!waiting.ready || !canStage(round,waiting.seatId)) await save(tx,ref,next,waiting);
 }

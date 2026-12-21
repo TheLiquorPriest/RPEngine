@@ -9,6 +9,15 @@ import { defineAsyncOp } from "../supervisor/planes";
 import { artifactCut, artifactPage, logicalPath, overrides, resolveParts, safePath, shippedFiles, spellings, type Part } from "./artifacts";
 import { companyRole, parseStudio, reminderPath, reminderRoles, seatStudio, studioPath, visibleDocument } from "./studio";
 import { guidanceRevision } from "./revision";
+import { publicWorld } from "./world";
+import { castRole } from "../wiki/search/scope";
+
+export function overlayRevision(revision:string,worldId:string,branchId:string,actorRole?:string) {
+  const role=companyRole(actorRole);
+  const audience=role ? "company:"+role : castRole(actorRole) ? "cast" : "unknown";
+  // The branch is already world-qualified. Escape delimiters in the world key.
+  return [revision,worldId.replaceAll("%","%25").replaceAll(":","%3A"),branchId,audience].join(":");
+}
 
 async function readOverlay(tx:TransactionSql,w:string,b:string,signal:AbortSignal) {
   const revision=await guidanceRevision(tx);
@@ -65,7 +74,8 @@ export const guidanceOverlayOp = defineAsyncOp({
     const role=companyRole(actorRole);
     const studio=tree.get(studioPath);
     const config=role && studio && !studio.off ? parseStudio(studio.content) : {slots:[]};
-    const reminder=reminderRoles(config),closing=tree.get(reminderPath);
+    const reminder=config.closingCraftReminder?.enabled===false ? [] : reminderRoles(config);
+    const closing=tree.get(reminderPath);
     const craft=config.slots.find(slot=>slot.slot==="POST_HISTORY_CRAFT");
     if (craft) tree.set(reminderPath,{content:craft.content,layer:studio!.layer,off:!!closing?.off,mode:"replace"});
     const files:Record<string,HostGuidanceOverlayFile>=Object.create(null);
@@ -74,9 +84,10 @@ export const guidanceOverlayOp = defineAsyncOp({
       const visible=!part.off && visibleDocument(path,role,reminder);
       // Never return previous drafts. Private notes and role-restricted
       // blocks must also be absent from the serialized Studio document.
-      const content=!visible ? "" : path===studioPath ? JSON.stringify(seatStudio(config,actorRole,closing?.off ? null : closing?.content)) : part.content;
+      const content=!visible ? "" : !role && /(^|\/)world\.md$/i.test(path) ? publicWorld(part.content) :
+        path===studioPath ? JSON.stringify(seatStudio(config,actorRole,closing?.off ? null : closing?.content)) : part.content;
       for (const name of spellings(path)) files[name]={content,off:!visible,mode:visible ? part.mode : "replace"};
     }
-    return {revision:snapshot.revision,files};
+    return {revision:overlayRevision(snapshot.revision,worldId,branchId,actorRole),files};
   },
 });

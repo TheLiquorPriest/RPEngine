@@ -49,18 +49,19 @@ export function pipelineOperations(sql: Sql, host: RphTurnHost, hooks: Consolida
         : { situation:"new",input:q }) }),
     swipe: defineAsyncOp({ ...execution,name:"pipeline.swipe",inputSchema:obj({ ...checked,mode:swipeModeSchema,feedback:opt(str()) }),
       fn:async (_,q) => await dispatch({ situation:"swipe",input:{ ...q,play:async plan => ({
-        beats:[await host.retell(q,{ operation:"swipe",feedback:plan.feedback,seed:plan.seed,outcomes:plan.outcomes })],
+        beats:await host.retell(q,{ operation:"swipe",takeId:plan.takeId,mode:plan.mode,lockedReceipts:plan.lockedReceipts,
+          feedback:plan.feedback,seed:plan.seed,outcomes:plan.outcomes }),
         outcomes:plan.outcomes,
       }) } }) }),
     revise: defineAsyncOp({ ...execution,name:"pipeline.revise",inputSchema:obj({ ...checked,fromBeatIndex:opt(seq),
       instructions:opt(str()),editedProse:opt(id),previewOnly:opt(bool()) }),
-      fn:async (_,q) => await dispatch({ situation:"revise",input:{ ...q,write:async (instructions,fromBeatIndex) =>
-        [await host.retell(q,{ operation:"revise",fromBeatIndex,feedback:[instructions] })] } }) }),
+      fn:async (_,q) => await dispatch({ situation:"revise",input:{ ...q,write:async (instructions,fromBeatIndex,takeId) =>
+        await host.retell(q,{ operation:"revise",takeId,fromBeatIndex,feedback:[instructions] }) } }) }),
     edit: defineAsyncOp({ ...execution,name:"pipeline.edit",inputSchema:obj({ ...checked,fromBeatIndex:opt(seq),editedProse:id }),
       fn:async (_,q) => await dispatch({ situation:"edited",input:q }) }),
     continue: defineAsyncOp({ ...execution,name:"pipeline.continue",inputSchema:obj({ ...checked,advanceMs:opt(num({ minimum:0 })) }),
       fn:async (_,q) => await dispatch({ situation:"continue",input:q,
-        narrate:async preceding => await host.retell(q,{ operation:"continue",preceding }) }) }),
+        narrate:async preceding => (await host.retell(q,{ operation:"continue",preceding }))[0] }) }),
     impersonate: defineAsyncOp({ ...execution,name:"pipeline.impersonate",inputSchema:obj({ ...branch,actorId:id,intent:id }),
       fn:async (_,q) => await dispatch({ situation:"impersonate",input:q,
         understudy:async (mode,intent) => await host.impersonate(q.actorId,mode,intent) }) }),

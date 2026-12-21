@@ -49,7 +49,7 @@ export async function preflightSwipe(sql:Sql,ask:TurnRef & {feedback?:string}) {
   }
   if (!locks.length && Object.keys(first.provenance.outcomes ?? {}).length) locks.push({id:first.take_id,kind:"outcome",
     beatIndex:0,summary:"",entities:[],after:first.provenance.outcomes!});
-  const fences=(await canonRevisions(sql,ask,[],true)).filter(r=>!r.deleted && r.retcon_fence &&
+  const fences=(await canonRevisions(sql,ask,[],true)).filter(r=>!r.deleted && r.retcon_fence && !r.retcon_fence.retracted &&
     Number(r.rev)>Number(first.post_turn_state_seq));
   const conflicts:{receiptId:string;beatIndex:number;source:string;slug?:string}[]=[];
   for (const lock of locks) {

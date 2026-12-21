@@ -59,8 +59,9 @@ export async function resolveRequest(c:Context,approve:boolean) {
     const status=approve ? "approved":"denied";
     if (row.status===status) return {requestId:row.request_id,status};
     if (row.status!=="pending") conflict();
+    const headSeq=row.source_protocol==="acp" ? row.presentation?.headSeq : row.args_preview.headSeq;
     if (approve && (row.disposition!=="live" && row.disposition!=="rehearsal" ||
-      Number(row.head_seq)!==row.args_preview.headSeq)) conflict();
+      Number(row.head_seq)!==headSeq)) conflict();
     if (approve && (row.source_protocol==="mcp" || row.presentation?.client)) {
       const [g]=await tx`select 1 from rpe_v5.rpe_mcp_grant where grant_id=${row.args_preview.actorSeat}
         and world_id=${row.world_id} and branch_id=${row.branch_id} and revoked_at is null and write_policy='confirm_writes' limit 1`;

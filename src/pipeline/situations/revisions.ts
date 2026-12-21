@@ -277,7 +277,8 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
     await insertTake(tx,target,carry ? "another_telling" : "afresh",seed,
       Number(previous.pre_turn_state_seq), { ...(carry ? previous.provenance : {realityId:previous.provenance.realityId,
-        startClock:previous.provenance.startClock,endClock:previous.provenance.endClock}),stateSeq:head.stateSeq,
+        startClock:previous.provenance.startClock,endClock:previous.provenance.endClock,
+        tableSeats:previous.provenance.tableSeats,playerSeatId:previous.provenance.playerSeatId}),stateSeq:head.stateSeq,
         beatActorEntryPoints:Object.fromEntries(rewrite.beats.map((b,i)=>[i,b.entryPoints ?? {}])),
         causalTake, outcomes, prefix: undefined, artifactId: undefined, calls:rewrite.beats.flatMap(b=>b.trace?.calls ?? []),
         callPayloads:Object.assign({},...rewrite.beats.map(b=>b.trace?.callPayloads ?? {})),

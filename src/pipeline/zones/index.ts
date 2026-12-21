@@ -6,7 +6,12 @@ import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { resolve } from "node:path";
 import { extractAndStripThoughtSpans } from "../prose";
 import type { BlueprintAudience, BlueprintMount } from "../../blueprints";
-import type { CanonActivationRule, CompetenceEnvelope } from "../../kernel/types";
+import type { CanonActivationRule, CompetenceEnvelope, RetconFence } from "../../kernel/types";
+import { publicWorld as stripWorldSecrets } from "../../guidance/world";
+import { companyRole, seatStudio, visibleDocument, type StudioConfig } from "../../guidance/studio";
+import { applyContinuity, matchingRetcons, retconAnnotation } from "../../wiki/compiler/fences";
+
+export { stripWorldSecrets };
 
 type Slot = CanonActivationRule["promptSlot"];
 export function promptSlotZone(slot: Slot): PromptCacheZone {
@@ -22,10 +27,12 @@ export interface SeatPrompt {
   publicWorld?: string;
   showrunnerNotes?: string;
   personas?: readonly { seatId:string; observableIdentity:string; privateBackstory?:string }[];
-  retconFences?: readonly { canonicalTruth:string; supersededClaim?: string }[];
+  retconFences?: readonly RetconFence[];
+  availableOnRequest?: readonly { slug:string; title:string; estimatedTokens:number }[];
+  studio?: StudioConfig;
   directorNotes?: Partial<Record<"branch" | "chapter" | "scene",string>>;
-  verbatimTail?: readonly string[];
-  closingCraftReminder?: string;
+  verbatimTail?: readonly (string | {text:string; turnSeq:number; entityIds:string[]})[];
+  closingCraftReminder?: string | null;
   salience?: readonly string[];
   roleGuidance: string;
   guidanceFragments: readonly (string | { content: string; zone: 1 | 2 })[];
@@ -47,8 +54,12 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   const blocks: PromptZoneBlock[] = [];
   const volatility = ["static", "session_stable", "working_set", "volatile"] as const;
   const cast = "tier3Self" in input.identity;
-  const role = input.role?.toLowerCase() ?? (cast ? "character" : "author");
-  const director = !cast && ["author","gm","narrator"].includes(role);
+  const role = companyRole(input.role) ?? input.role?.toLowerCase() ?? (cast ? "character" : "author");
+  const company=cast ? undefined : companyRole(role);
+  const studio=seatStudio(input.studio ?? {slots:[]},company,input.closingCraftReminder);
+  const reminder=studio.closingCraftReminder.enabled ? studio.closingCraftReminder.roles : [];
+  const visible=(name:string)=>visibleDocument(name,company,reminder);
+  const director=visible("DIRECTOR_NOTES");
   const add = (zone: PromptCacheZone, slot: string, values: readonly (string | undefined)[], role: PromptZoneBlock["role"] = "system") =>
     values.forEach((content, i) => {
       if (content) blocks.push({ id: "z"+zone+"."+slot+(slot==="director-note" ? "" : "."+i),
@@ -70,25 +81,30 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
       throw new RangeError("Tier 3 exceeds the live seat budget");
   }
   add(1,"pillars",["tier3Self" in identity ? stripWorldSecrets(input.publicWorld ?? "") : identity.world,
-    input.boundaries, !("tier3Self" in identity) && ["author","narrator"].includes(role) ? identity.writing : undefined,
-    !("tier3Self" in identity) && ["author","gm","clerk"].includes(role) ? identity.simulation : undefined,
+    input.boundaries, !("tier3Self" in identity) && visible("WRITING.md") ? identity.writing : undefined,
+    !("tier3Self" in identity) && visible("SIMULATION.md") ? identity.simulation : undefined,
     ...input.personas?.flatMap(p=>[p.observableIdentity,
       !cast || role==="understudy" && p.seatId===input.seatId ? p.privateBackstory : undefined]) ?? []]);
   if (director) add(1,"director-note",[input.directorNotes?.branch]);
   if (input.competence) add(2,"competence",[JSON.stringify(input.competence)]);
   add(2,"scene",[input.sceneFrame,input.topology,director ? input.showrunnerNotes : undefined]);
-  const current=(text:string)=>role==="narrator" ? (input.retconFences ?? []).reduce((s,f)=>
-    f.supersededClaim ? s.replaceAll(f.supersededClaim,f.canonicalTruth):s,text):text;
+  const fences=company ? (input.retconFences ?? []).filter(f=>!f.retracted) : [];
+  const substitutions=fences.filter(f=>f.supersededClaim);
+  const current=(text:string)=>company==="narrator" ? applyContinuity(text,substitutions) : text;
   for (const entry of input.wiki) {
-    if (cast && (["CRAFT_VOICE","DIRECTOR_NOTE","POST_HISTORY_CRAFT","PERSONA"].includes(entry.promptSlot) ||
-      /^(WRITING|SIMULATION|SHOWRUNNER_NOTES)\.md$/i.test(entry.id))) continue;
-    if (entry.promptSlot==="POST_HISTORY_CRAFT" && role!=="narrator" || entry.promptSlot==="DIRECTOR_NOTE" && !director) continue;
+    if (!visible(entry.id) || cast && ["CRAFT_VOICE","DIRECTOR_NOTE","POST_HISTORY_CRAFT","PERSONA"].includes(entry.promptSlot)) continue;
+    if (entry.promptSlot==="POST_HISTORY_CRAFT" && (!company || !reminder.includes(company)) || entry.promptSlot==="DIRECTOR_NOTE" && !director) continue;
     const zone = promptSlotZone(entry.promptSlot);
     const section=zone===1 ? "pillars.wiki" : zone===3 ? "closing-craft.wiki":"wiki";
     blocks.push({ zone, id:"z"+zone+"."+section+"."+encodeURIComponent(entry.id), slot:entry.promptSlot, role:"system",
       content:cast ? stripWorldSecrets(entry.content) : current(entry.content), volatility:entry.volatility ?? volatility[zone] });
   }
-  if (!cast) add(2,"retcon",input.retconFences?.map(f=>f.canonicalTruth) ?? []);
+  add(2,"retcon",fences.map(f=>f.canonicalTruth));
+  if (input.availableOnRequest?.length) {
+    const handles=input.availableOnRequest.map(a=>
+      "["+a.slug+"] "+a.title.replace(/\s+/gu," ").trim()+" (~"+a.estimatedTokens+" tok) — consult via canon_read");
+    add(2,"at_hand",["Available on Request\n"+handles.join("\n")]);
+  }
   const publicText = (text:string)=>current(extractAndStripThoughtSpans(text).publicProse);
   if (director || (!cast && role==="clerk")) add(2,"digest",input.digests.map(publicText));
   add(2,"tier2",input.tier2Memories.slice(0,8));
@@ -98,30 +114,19 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   add(3,"clock",[String(input.worldClockMs)]);
   add(3,"inbox",input.sensoryReceipts);
   if (director) {
-    add(3,"tail",input.verbatimTail?.map(publicText) ?? []);
-    if (role==="narrator") add(3,"closing-craft",[input.closingCraftReminder]);
+    add(3,"tail",input.verbatimTail?.map(beat=>{
+      if (typeof beat==="string") return publicText(beat);
+      const text=publicText(beat.text);
+      if (company==="narrator") return text;
+      const matches=matchingRetcons(fences,beat.turnSeq,beat.entityIds,text);
+      return [text,...matches.map(retconAnnotation)].join("\n");
+    }) ?? []);
     add(3,"director-note",[input.directorNotes?.scene]);
   }
+  blocks.push(...studio.blocks);
   add(3,"beat",[current(input.newestBeat)],"user");
   const prompt = compileZonedPrompt(blocks, options);
   return { ...prompt, prefixBreak: previous ? diffPromptZoneBreakdowns(previous, prompt) : undefined };
-}
-
-// CORE §11.1. Nested, broken and crossed secret markers never expose a suffix.
-export function stripWorldSecrets(text:string) {
-  const stack:string[]=[];
-  let out="", start=0;
-  for (const match of text.matchAll(/\{\{\s*(\/|#)\s*secret\b|<!--\s*(\/?)\s*gm-only\b/gi)) {
-    const macro=match[1]!=null, kind=macro ? "secret" : "gm";
-    if (!stack.length) out+=text.slice(start,match.index);
-    const end=text.indexOf(macro ? "}}" : "-->",match.index);
-    if (end<0) return out;
-    if ((match[1] ?? match[2])==="/") {
-      if (stack.pop()!==kind) return out;
-    } else stack.push(kind);
-    start=end+(macro ? 2 : 3);
-  }
-  return stack.length ? out : out+text.slice(start);
 }
 
 export async function recordSeatPrompt(context: TelemetryContext, sessionId: string, seatId: string,

@@ -1,11 +1,11 @@
 // CORE §§3.4, 6.2, 7.1, 11.1. Keep the editable profile separate from the
 // blocks a particular role may receive. History is for owner diagnostics only.
-import { arr, compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import type { PromptZoneBlock } from "rp-harness";
 
 const company = {
   Author:"author", "Co-Writer":"co-writer", GM:"gm", "Co-GM":"co-gm", Narrator:"narrator",
-  Editor:"editor", Keeper:"keeper", Clerk:"clerk", Director:"director", Referee:"referee", "Workshop Architect":"workshop",
+  Editor:"editor", Keeper:"keeper", Clerk:"clerk", Director:"director", Referee:"referee", "Workshop Architect":"workshop-architect",
 } as const;
 type Role = typeof company[keyof typeof company];
 const slugs = new Set<string>(Object.values(company));
@@ -18,15 +18,15 @@ export const studioPath = ".prompts/studio.json";
 export const reminderPath = ".prompts/closing-craft-reminder.md";
 export const defaultReminderRoles = ["narrator"];
 const privateDirection = ["author","gm","narrator"];
-const writing = ["author","narrator","editor"];
-const simulation = ["author","gm","co-gm","clerk","director"];
+const writing = ["author","narrator","co-writer","editor"];
+const simulation = ["author","gm","co-gm","referee","director"];
 const key = str({minLength:1,maxLength:128,pattern:"^[a-zA-Z0-9_@.:-]+$"});
 const targetRoles = arr(oneOf([...Object.keys(company),...slugs]));
 const slot = obj({id:str({minLength:1,maxLength:131,pattern:"^[a-zA-Z0-9_@.:-]+$"}),slot:key,
   zone:oneOf([0,1,2,3]),content:str(),role:opt(oneOf(["system","user","developer","assistant"])),
   volatility:opt(oneOf(["static","session_stable","working_set","volatile"])),orderIndex:opt(int()),roles:opt(targetRoles)});
 export const directorNote = obj({scope:oneOf(["scene","chapter","branch"]),text:str()});
-const settings = {slots:arr(slot),closingCraftReminder:opt(obj({roles:targetRoles}))};
+const settings = {slots:arr(slot),closingCraftReminder:opt(obj({enabled:opt(bool()),roles:opt(targetRoles)}))};
 export const studioInput = obj(settings);
 const saved = obj({...settings,previous:opt(arr(slot)),note:opt(directorNote),previous_note:opt(directorNote),
   previousReminder:settings.closingCraftReminder});
@@ -57,7 +57,7 @@ function canonicalRoles(roles:string[]) {
 }
 export function reminderRoles(config:StudioConfig) {
   const craft = config.slots.find(s=>s.slot==="POST_HISTORY_CRAFT");
-  return canonicalRoles(craft?.roles ?? config.closingCraftReminder?.roles ?? defaultReminderRoles);
+  return canonicalRoles(config.closingCraftReminder?.roles ?? craft?.roles ?? defaultReminderRoles);
 }
 
 export function normalizeSlots(config:StudioConfig) {
@@ -83,7 +83,8 @@ export function visibleDocument(path:string,role:Role|undefined,reminder:readonl
   const name=path.split("/").at(-1)!.toLowerCase();
   if (name==="writing.md") return !!role && writing.includes(role);
   if (name==="simulation.md") return !!role && simulation.includes(role);
-  if (name==="showrunner_notes.md" || /^director(?:['’]?s)?[-_]notes?\.(md|json)$/.test(name))
+  if (/(^|\/)\.rules\/sovereignty\.md$/i.test(path)) return !!role;
+  if (/^showrunner_notes(?:\.md)?$/.test(name) || /^director(?:['’]?s)?[-_]notes?(?:\.(md|json))?$/.test(name))
     return !!role && privateDirection.includes(role);
   if (name==="closing-craft-reminder.md") return !!role && reminder.includes(role);
   if (name==="studio.json") return !!role;
@@ -92,9 +93,10 @@ export function visibleDocument(path:string,role:Role|undefined,reminder:readonl
 
 export function seatStudio(config:StudioConfig,actorRole?:string,reminder?:string|null) {
   const role = companyRole(actorRole);
+  const enabled=config.closingCraftReminder?.enabled!==false && reminder!==null;
   const roles = reminderRoles(config);
   const slots:Slot[] = role ? normalizeSlots(config).filter(s=>
-    (s.slot!=="POST_HISTORY_CRAFT" || reminder!==null)
+    (s.slot!=="POST_HISTORY_CRAFT" || enabled)
     && (!s.roles || s.roles.includes(role)) && visibleDocument(s.slot,role,roles)) : [];
   const note = role && privateDirection.includes(role) ? config.note : undefined;
   const zone = note && ({branch:1,chapter:2,scene:3} as const)[note.scope];
@@ -103,9 +105,9 @@ export function seatStudio(config:StudioConfig,actorRole?:string,reminder?:strin
   const blocks:PromptZoneBlock[] = slots.map(s=>({id:s.id,slot:s.slot,zone:s.zone,content:s.content,role:s.role ?? "system",
     volatility:s.volatility ?? volatility[s.zone],orderIndex:s.orderIndex}));
   if (direction) blocks.push(direction);
-  if (reminder && role && roles.includes(role) && !slots.some(slot=>slot.slot==="POST_HISTORY_CRAFT")) {
+  if (enabled && reminder && role && roles.includes(role) && !slots.some(slot=>slot.slot==="POST_HISTORY_CRAFT")) {
     blocks.push({id:validateZoneSectionId(3,"closing-craft-reminder"),zone:3,role:"system",
       slot:"POST_HISTORY_CRAFT",volatility:"volatile",content:reminder,orderIndex:Number.MAX_VALUE});
   }
-  return {slots,blocks,note:direction ? {...note,id:direction.id,zone} : undefined,closingCraftReminder:{roles}};
+  return {slots,blocks,note:direction ? {...note,id:direction.id,zone} : undefined,closingCraftReminder:{enabled,roles}};
 }

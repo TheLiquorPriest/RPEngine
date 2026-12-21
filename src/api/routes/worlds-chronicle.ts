@@ -62,7 +62,15 @@ async function settle(c: Context, mode: string, q: Static<typeof discoveries> = 
   // The kernel has already exchanged the two session pointers under both branch locks.
   if ("archivedParentRphSessionId" in result) {
     const { archivedParentRphSessionId:oldParentSessionId,...promoted }=result;
-    await c.owner!.daemon.catalog.updateSession(child.rphSessionId,{scope:ref(c)});
+    const catalog=c.owner!.daemon.catalog;
+    const session=await catalog.getSession(child.rphSessionId);
+    if (session && !session.archived) {
+      try { await catalog.updateSession(child.rphSessionId,{scope:ref(c)}); }
+      catch (error) {
+        // The session may disappear after the catalog read. The kernel swap is committed.
+        if (!(error instanceof Error && error.message==="session_missing")) throw error;
+      }
+    }
     return {...promoted,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[oldParentSessionId]};
   }
   return { ...result,branchId:shortId(child.branchId),parentBranchId:shortId(c.b),archiveSessions:[child.rphSessionId] };

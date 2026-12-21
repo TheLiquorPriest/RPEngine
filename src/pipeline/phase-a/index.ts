@@ -7,7 +7,7 @@ import { inputForSeat, parseFiveChannelInput, sanitizeProseAndExtractSpeakers,
   type CastSpeaker, type OocMode, type ParsedInput } from "../prose";
 import { getTier3Self } from "../../minds/tiers";
 import { advanceRound, type TableRound } from "./table";
-import { agency, attributedMutations, budget, directiveDefault, roster, violation, type Participant, type PlayerInput } from "./agency";
+import { agency, attributedMutations, budget, directiveDefault, playerIntent, quotedSpeech, roster, violation, type Participant, type PlayerInput } from "./agency";
 import { perceived, type EntryPoints } from "./store";
 import { runSalienceGate } from "../../minds/salience";
 import { cascade,intersect,material } from "../blueprints";
@@ -205,6 +205,7 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
   }
   const eligible=cast.filter(p=>plan.workflow==="line" ? p.entityId===plan.lineActorId :
     (plan.alerts.has(p.entityId) || p.placeId && plan.places.includes(p.placeId) || plan.players.some(s=>s.seatId===p.entityId))
+      && (!p.human || p.mode!=="spirit" || plan.players.some(s=>s.seatId===p.entityId))
       && p.tier!=="parked" && (p.human ? p.mode!=="off" : p.tier==="principal" || p.tier==="ensemble_member" || plan.alerts.has(p.entityId)));
   const priority=(p:Participant)=>direct.has(p.entityId)?0:plan.alerts.has(p.entityId)?1:p.human?2:3;
   plan.active=eligible.sort((a,b)=>priority(a)-priority(b)).slice(0,budget[plan.workflow][0]);
@@ -253,8 +254,10 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const savedFaults=recovery?.outcomes.turnFaults as BlueprintBudgetFault[]|undefined;
   const turnFaults:BlueprintBudgetFault[]=[...savedFaults ?? [],...barrier.turnFaults];
   let charges=calls.length;
-  const players=input.players ?? (input.playerParts?.length && input.actorIds?.length===1 && parsed.newestInputMode==="normal" ?
+  const players:PlayerInput[]=input.players ?? (input.playerParts?.length && input.actorIds?.length===1 && parsed.newestInputMode==="normal" ?
     [{seatId:input.actorIds[0],channels:parsed.channels,placeId:input.placeIds?.[0]}] : []);
+  if (players.length===1 && input.rawInput)
+    players[0]={...players[0],quotedSpeech:quotedSpeech(input.rawInput,players[0].channels)};
   const plan: Deliberation = { ...ref, workflow, players,cast:[],active:[],places:input.placeIds ?? [],parts:input.playerParts ?? [],
     consulted:new Set(),alerts:new Map(),entries:{...priorEntries},callPayloads:{},realityId,stateSeq:expectedHeadSeq,
     focalizer:input.sceneFocalizerActorId,
@@ -334,6 +337,10 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         seat.human=true;
         seat.role="understudy";
       }
+      for (const seat of plan.cast) if (seat.human && seat.mode==="spirit") {
+        const player=players.find(p=>p.seatId===seat.entityId);
+        if ((player || seat.entityId===plan.lineActorId) && !playerIntent(player).trim()) violation();
+      }
       const cast=[...plan.cast,...(input.cast ?? []).filter(s=>!plan.cast.some(p=>p.entityId===s.entityId))];
       if (lockedRevision===undefined) alerted=await preDraft(sql,plan,host);
       const beats = lockedRevision === undefined ? await host.play(plan) : [];
@@ -387,6 +394,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         ${json(tx,parsed.channels)},'pending','pending',${Date.now()})`;
     await insertTake(tx, ref, "initial", String(seed), preTurnStateSeq, { stateSeq, realityId, startClock: clock, endClock: plan.endClock,
       outcomes: plan.outcomes,turnFaults, calls, callPayloads:plan.callPayloads,tableSeats:input.tableRound ? players : undefined,
+      playerSeatId:!input.tableRound && players.length===1 ? players[0].seatId : undefined,
       beatActorEntryPoints:Object.fromEntries((draft?.beats ?? []).map((beat,i)=>[i,beat.entryPoints ?? {}])), schedules: ruling ? [] : input.schedules, changedEntities: changed,
       artifactId: draft?.artifact.id, outlineId: plan.outlineId, rulingAnswer: answer?.answer });
     if (answer?.canon) await receipt(tx, ref, { kind: "ruling", actor: host.author, clock, realityId,

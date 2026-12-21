@@ -147,7 +147,7 @@ export async function clearBeatIndex(tx: TransactionSql, ref: TurnRef) {
 
 export interface ConsolidationHooks {
   reflect?: (receipts: readonly { sensoryId: string; actorId: string; perceivedText: string }[]) => Promise<void | readonly Subjective[]>;
-  embed?: (chunks: readonly { chunkId: string; text: string }[]) => Promise<void>;
+  embed?: (chunks: readonly { chunkId: string; text: string; stateSeq: number }[]) => Promise<void>;
   digest?: (ref: TurnRef & { takeId: string }) => Promise<void>;
 }
 
@@ -253,9 +253,10 @@ async function consolidateTurn(sql: Sql, ref: TurnRef, hooks: ConsolidationHooks
     if (hooks.embed) {
       let cursor: string | null = null;
       for (;;) {
-        const page: { chunkId: string; text: string }[] = await sql`SELECT chunk_id AS "chunkId",body_text AS text
+        const page: { chunkId: string; text: string; stateSeq: number }[] = await sql`
+          SELECT chunk_id AS "chunkId",body_text AS text,state_seq::float8 AS "stateSeq"
           FROM rpe_v5.rpe_search_chunk WHERE world_id=${worldId} AND branch_id=${branchId} AND reality_id=${realityId}
-            AND literary_turn_seq=${turnSeq} AND source_kind IN ('beat','interiority') AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
+            AND literary_turn_seq=${turnSeq} AND state_seq=${stateSeq} AND source_kind IN ('beat','interiority') AND (${cursor}::uuid IS NULL OR chunk_id>${cursor}::uuid)
           ORDER BY chunk_id LIMIT 100`;
         if (!page.length) break;
         await hooks.embed(page);
