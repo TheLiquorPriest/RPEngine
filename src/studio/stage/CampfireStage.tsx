@@ -147,6 +147,7 @@ export function CampfireStage() {
     </div>
     {world.error && <Status read={world} label="Table setup"/>}
     {brief && !viewer && read.data && <SceneBrief client={briefClient} scene={scene} head={read.data.headSeq}
+      personas={people.map(p => ({ seatId: p.entityId, name: p.displayName }))}
       changed={stage.refresh} close={() => showBrief(false)}/>}
     {!viewer && read.data && <Seats setup={setup} people={people} next={cast.data?.nextCursor} head={read.data.headSeq}/>}
     <nav class="row st-perspectives" aria-label="View as">

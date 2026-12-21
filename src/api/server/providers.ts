@@ -118,7 +118,7 @@ export async function createProviders(config: ModelSelection = {},host?: Guidanc
   };
   function retryModel(ask:{ action:string;replacementConnectionId?:string;modelId?:string }) {
     if (!["switch_model_retry","fallback_connection_retry","swap_seat_connection"].includes(ask.action)) return config.chat;
-    const provider=ask.action==="switch_model_retry" ? config.chat?.provider : ask.replacementConnectionId;
+    const provider=ask.replacementConnectionId ?? (ask.action==="switch_model_retry" ? config.chat?.provider : undefined);
     const modelId=ask.modelId ?? config.chat?.modelId;
     if (!provider || !modelId || !models.getModel(provider,modelId))
       throw new ApiFault("seat_fault","Choose an available connection and model for this retry.");

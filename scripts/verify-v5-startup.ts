@@ -95,9 +95,9 @@ try {
     p50 = times.sort((a,b) => a-b)[30];
     assert(p50<2,"Warm status p50 "+p50+" ms");
     const owner = (await request("/auth/signin","POST",{},{ key })).headers;
-    assert.equal((await request("/worlds","GET",owner)).data.length,0);
+    assert.equal((await request("/worlds","GET",owner)).data.items.length,0);
     worldId = (await request("/worlds","POST",owner,{ title:"Harbor" })).data.worldId;
-    assert.equal((await request("/worlds","GET",owner)).data[0].worldId,worldId);
+    assert.equal((await request("/worlds","GET",owner)).data.items[0].worldId,worldId);
     const world = "/worlds/"+worldId, branch = world+"/branches/main";
     const workers=Object.keys(first.daemon.workers.state());
     assert.deepEqual((await request(branch+"/actors","GET",owner)).data.items,[]);
@@ -245,7 +245,7 @@ try {
     assert(Number.isSafeInteger(pid) && pid>0);
     const key = await Bun.file(join(dataDir,"owner-key.txt")).text();
     const request=api(origin);
-    assert((await request("/worlds","GET",{ authorization:"Bearer "+key })).data.some((row:any)=>row.worldId===worldId));
+    assert((await request("/worlds","GET",{ authorization:"Bearer "+key })).data.items.some((row:any)=>row.worldId===worldId));
     assert.equal((await request("/status")).data.storage.status,"healthy");
   } finally {
     timers.cancel(timer);
