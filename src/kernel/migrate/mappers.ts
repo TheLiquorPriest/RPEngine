@@ -35,7 +35,10 @@ async function catalog(tx: Tx,lumi?:LumiverseReader) {
     await tx`with recursive related(id) as (
       select id from v4_branch union select f.id from lumi_fork f join related r on f.parent=r.id
     ) insert into v4_branch(id,parent,doc)
-      select id,parent,doc from lumi_fork join related using(id)
+      select f.id,f.parent,f.doc from lumi_fork f join related r on f.parent=r.id
+      where f.id<>f.parent and not exists (
+        select 1 from v4_branch existing where existing.id=f.id and existing.parent is null
+      )
       on conflict(id) do update set parent=excluded.parent,doc=excluded.doc||v4_branch.doc`;
   }
   await tx`CREATE INDEX ON v4_branch(id) WHERE target IS NULL`;
