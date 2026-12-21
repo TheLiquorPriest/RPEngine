@@ -1,11 +1,11 @@
 ---
-name: orgs-actor
+name: collectives-governance-actor
 description: "Hear rank in the names people use and remember whose word you can take."
-blueprint: orgs
-fragmentId: orgs-actor
+blueprint: collectives-governance
+fragmentId: collectives-governance-actor
 audiences: [pov_actor]
 loadCondition: scene_entity_present
-markdownPath: .skills/blueprints/fragments/orgs-actor.md
+markdownPath: .skills/blueprints/fragments/collectives-governance-actor.md
 ---
 # In front of company
 

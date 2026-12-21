@@ -1,7 +1,7 @@
 ---
 name: groups
 description: "Find who can speak, vote, sign or spend for a household, crew, guild or court."
-blueprints: [orgs]
+blueprints: [collectives-governance]
 fragmentId: groups
 audiences: [gm_steward, author_horizon, workshop_architect]
 loadCondition: scene_entity_present

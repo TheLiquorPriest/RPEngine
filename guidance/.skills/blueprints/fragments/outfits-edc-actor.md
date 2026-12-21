@@ -1,11 +1,11 @@
 ---
-name: gear-rules-actor
+name: outfits-edc-actor
 description: "Feel the weight of what you carry and remember which pocket you used."
-blueprint: gear-rules
-fragmentId: gear-rules-actor
+blueprint: outfits-edc
+fragmentId: outfits-edc-actor
 audiences: [pov_actor]
 loadCondition: scene_entity_present
-markdownPath: .skills/blueprints/fragments/gear-rules-actor.md
+markdownPath: .skills/blueprints/fragments/outfits-edc-actor.md
 ---
 # The wrong coat
 

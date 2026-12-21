@@ -1,7 +1,7 @@
 ---
 name: items-and-wardrobe
 description: "Put an object somewhere definite, change clothes or ready a load while conserving every piece."
-blueprints: [gear-rules]
+blueprints: [outfits-edc]
 fragmentId: items-and-wardrobe
 audiences: [gm_steward, author_horizon, workshop_architect]
 loadCondition: scene_entity_present

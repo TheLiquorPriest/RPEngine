@@ -16,9 +16,9 @@ export const CANONICAL_16_ROLES = [
 
 export const BLUEPRINT_SKILLS = {
   combat: ["combat"],
-  economy: ["economy"],
-  groups: ["orgs"],
-  "items-and-wardrobe": ["gear-rules"],
+  economy: ["economy-core", "economy-modern-banking"],
+  groups: ["collectives-governance"],
+  "items-and-wardrobe": ["outfits-edc"],
   "places-and-maps": ["travel-tactics"],
   "ruleset-and-sheets": ["d20", "sheets"],
   time: ["calendar-culture"],
@@ -26,9 +26,9 @@ export const BLUEPRINT_SKILLS = {
   weather: ["weather"],
 } as const;
 
-export const CANONICAL_11_BLUEPRINT_IDS = [
-  "economy", "orgs", "castlife", "d20", "combat", "vehicles", "weather", "sheets",
-  "calendar-culture", "travel-tactics", "gear-rules",
+export const CANONICAL_12_BLUEPRINT_IDS = [
+  "economy-core", "economy-modern-banking", "collectives-governance", "outfits-edc", "castlife", "d20", "combat",
+  "vehicles", "weather", "sheets", "calendar-culture", "travel-tactics",
 ] as const;
 
 export const STUDIO_SKILLS = [

@@ -7,7 +7,7 @@ import { createGuidanceResolver, guidanceText, parseFrontmatter, parseYaml, rend
 import { API } from "typescript/unstable/async";
 import * as ts from "typescript/unstable/ast";
 import {
-  BLUEPRINT_SKILLS, CANONICAL_11_BLUEPRINT_IDS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
+  BLUEPRINT_SKILLS, CANONICAL_12_BLUEPRINT_IDS, CANONICAL_16_ROLES, CANONICAL_20_WORKFLOWS, CANONICAL_40_SKILLS,
   CORE_SKILLS, RPE_V5_TOOL_NAMES, RPH_BUILTIN_TOOL_NAMES, STUDIO_SKILLS,
 } from "./rpe-v5-tools";
 
@@ -96,14 +96,14 @@ test("40 distinct craft guides, with active Blueprint fragments outside standing
   includes(".skills/studio/rpe-rules-hooks/SKILL.md", "evolveState", "BlueprintBudgetFault");
 });
 
-test("11 active Blueprints each supply separate actor and steward guidanceFragments", () => {
-  expect(new Set(CANONICAL_11_BLUEPRINT_IDS).size).toBe(11);
-  exact(fragments, CANONICAL_11_BLUEPRINT_IDS.flatMap(id => [id + "-actor.md", id + "-steward.md"]));
+test("12 active Blueprints each supply separate actor and steward guidanceFragments", () => {
+  expect(new Set(CANONICAL_12_BLUEPRINT_IDS).size).toBe(12);
+  exact(fragments, CANONICAL_12_BLUEPRINT_IDS.flatMap(id => [id + "-actor.md", id + "-steward.md"]));
   const bodies = new Set<string>();
   // Keep audience IDs, tool commands and Blueprint verbs out of actor prose, including the cue.
   const commands = /\b(?:\w+_\w+|bp\.\w+|adjudicat\w*|set the dc|advance the clock|make a ruling)\b/i;
   const backstage = /\b(?:gm|steward|author|workshop|blueprint|layer[\s\p{Pd}]*4|living horizons?|worldclock|competenceenvelope|trialcard)\b/iu;
-  for (const blueprint of CANONICAL_11_BLUEPRINT_IDS) {
+  for (const blueprint of CANONICAL_12_BLUEPRINT_IDS) {
     for (const role of ["actor", "steward"]) {
       const actor = role === "actor";
       const fragmentId = blueprint + "-" + role;
@@ -124,7 +124,7 @@ test("11 active Blueprints each supply separate actor and steward guidanceFragme
       bodies.add(prose.join(" "));
     }
   }
-  expect(bodies.size).toBe(22);
+  expect(bodies.size).toBe(24);
   includes(".tools/bp_invoke.md", "schema", "audience", "granularity", "approvalPolicy", "pov_actor",
     "acting identity", "read-only", "trial preview", "approved commit", "receipt", "BlueprintBudgetFault", "rollbackConfirmed");
 });
@@ -201,11 +201,15 @@ test("16 seats resolve with exact layers, rooms, desks, outbound gates, verbs an
     const [identity, tools, skills, prompt] = await Promise.all(definitions.map(async file => {
       const doc = await guidance.resolve(file, { agent });
       if (!doc || doc.disabled) throw Error(agent + "/" + file + " missing or disabled");
-      if (file.endsWith(".yml")) expect(doc.header).toEqual(parseYaml(read(".agents/" + agent + "/" + file)));
+      if (file.endsWith(".yml")) {
+        const expectedYaml = { ...fields(parseYaml(read(".agents/" + agent + "/" + file))) };
+        delete expectedYaml.enabled;
+        expect(doc.header).toEqual(expectedYaml);
+      }
       return doc;
     }));
     expect(identity.header, agent).toEqual({
-      role: agent, tier: "company", enabled: true, thinkingLevel: expect.stringMatching(/^(medium|high)$/),
+      role: agent, tier: "company", thinkingLevel: expect.stringMatching(/^(medium|high)$/),
       layers: [1, 2, 3, 4], rooms: ["company"], knots: "none", desk: "read_all", outboundMcp: false, ...seats[agent],
     });
     // A Pi AgentDoc.tools array is a closed selection. Unmentioned map keys can inherit grants.

@@ -1,11 +1,11 @@
 ---
-name: economy-actor
+name: economy-core-actor
 description: "Speak of money in the things it will buy and the things already promised."
-blueprint: economy
-fragmentId: economy-actor
+blueprint: economy-core
+fragmentId: economy-core-actor
 audiences: [pov_actor]
 loadCondition: scene_entity_present
-markdownPath: .skills/blueprints/fragments/economy-actor.md
+markdownPath: .skills/blueprints/fragments/economy-core-actor.md
 ---
 # The fare home
 

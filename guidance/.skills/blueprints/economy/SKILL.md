@@ -1,7 +1,7 @@
 ---
 name: economy
 description: "Trace a payment, set an opening balance or reconcile a disputed account without paying twice."
-blueprints: [economy]
+blueprints: [economy-core, economy-modern-banking]
 fragmentId: economy
 audiences: [gm_steward, author_horizon, workshop_architect]
 loadCondition: scene_entity_present
