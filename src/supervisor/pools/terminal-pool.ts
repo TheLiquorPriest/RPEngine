@@ -16,7 +16,65 @@ export interface TerminalPoolOptions {
   onResources?: (plane: LeafPlane, snapshot: PoolStats) => void;
 }
 
+// Each frame is scoped to a single lease. The reverse call lets a suspended
+// guest invoke a fresh, metered child on its own worker without leasing again.
+export type LeaseRpc = (input:unknown, signal:AbortSignal, reverse:ReverseCall)=>Promise<unknown>;
+export type ReverseCall = (input:unknown, handler:LeaseRpc)=>Promise<unknown>;
+type Frame = {leaseId:string;id:number} & (
+  | {kind:"rpcRequest";parent:number;input:IpcPayload}
+  | {kind:"rpcReply";output?:IpcPayload;error?:StructuredError}
+);
+class Channel {
+  private serial=0;
+  private closed=false;
+  private pending=new Map<number,{handler:LeaseRpc;reply:PromiseWithResolvers<unknown>}>();
+  private handling=new Set<number>();
+  constructor(readonly leaseId:string,private deadline:Deadline,private send:(f:Frame)=>void,
+    private root?:LeaseRpc) {}
+  reverse(parent:number):ReverseCall {
+    return async(input,handler)=>{
+      this.deadline.signal.throwIfAborted();
+      if (this.closed) throw new Error("Expired worker lease");
+      const id=++this.serial,reply=Promise.withResolvers<unknown>();
+      this.pending.set(id,{handler,reply});
+      try {
+        this.send({leaseId:this.leaseId,id,kind:"rpcRequest",parent,input:encodeIpcPayload(input)});
+        return await this.deadline.wait(reply.promise);
+      } finally { this.pending.delete(id); }
+    };
+  }
+  async receive(frame:Frame) {
+    if (this.closed || frame.leaseId!==this.leaseId) throw new Error("Wrong worker lease");
+    const {id,leaseId}=frame;
+    if (frame.kind==="rpcReply") {
+      const entry=this.pending.get(id);
+      if (!entry) throw new Error("Unexpected host cursor reply");
+      if (frame.error) entry.reply.reject(deserializeStructuredError(frame.error));
+      else if (frame.output) entry.reply.resolve(decodeIpcPayload(frame.output));
+      else throw new Error("Missing host cursor result");
+      return;
+    }
+    const handler=frame.parent===0 ? this.root : this.pending.get(frame.parent)?.handler;
+    if (!handler || this.handling.has(id)) throw new Error("Invalid host cursor request");
+    this.handling.add(id);
+    try {
+      this.deadline.signal.throwIfAborted();
+      const output=await this.deadline.wait(handler(decodeIpcPayload(frame.input),this.deadline.signal,this.reverse(id)));
+      if (!this.closed) this.send({leaseId,id,kind:"rpcReply",output:encodeIpcPayload(output)});
+    } catch (error) {
+      if (!this.closed) this.send({leaseId,id,kind:"rpcReply",error:serializeStructuredError(error)});
+    } finally {this.handling.delete(id);}
+  }
+  close() {
+    this.closed=true;
+    for (const p of this.pending.values()) p.reply.reject(new Error("Worker lease ended"));
+    this.pending.clear();
+  }
+}
+function payload(frame:Frame) {return frame.kind==="rpcRequest" ? frame.input : frame.output;}
+
 export interface WorkerRequest {
+  leaseId?:string;
   op: WorkerOperation;
   input: IpcPayload;
   deadlineAtMs: number;
@@ -38,6 +96,7 @@ type Slot = {
   used: boolean;
   idle?: ReturnType<typeof setTimeout>;
   pending?: PromiseWithResolvers<IpcPayload>;
+  channel?:Channel;
   jobsRun: number;
   processedBytes: number;
   initialRss: number;
@@ -86,8 +145,14 @@ export class IsolatePool implements AsyncDisposable {
     this.slots.add(slot);
     // A prewarm failure can precede the first lease. A waiter still observes the original rejection.
     void slot.ready.promise.catch(() => this.wake());
-    worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
+    worker.onmessage = ({ data }: MessageEvent<WorkerReply|Frame>) => {
       if (!this.slots.has(slot)) return;
+      if ("kind" in data) {
+        if (!slot.channel) return this.retire(slot,new Error("Inactive host cursor"));
+        slot.processedBytes+=payload(data)?.byteLength ?? 0;
+        void slot.channel.receive(data).catch(e=>this.retire(slot,e));
+        return;
+      }
       slot.heapMiB = data.heapMiB;
       if (data.error) this.retire(slot, deserializeStructuredError(data.error));
       else if (data.ready && !slot.started) {
@@ -121,6 +186,7 @@ export class IsolatePool implements AsyncDisposable {
   private retire(slot: Slot, reason: unknown = new Error("Worker recycled")) {
     if (!this.slots.delete(slot)) return;
     if (slot.idle) this.timers.cancel(slot.idle);
+    slot.channel?.close();
     slot.worker.terminate();
     this.terminated++;
     slot.ready.reject(reason);
@@ -174,13 +240,26 @@ export class IsolatePool implements AsyncDisposable {
         if (released || current.used || !this.slots.has(current)) throw new Error("Inactive worker lease");
         current.used = true;
         try {
+          let leaseId:string|undefined;
+          if (this.plane==="worker-blueprint" && (op.name==="blueprint.invoke" || op.name==="blueprint.guest")
+            && input && typeof input==="object" && "rpc" in input && typeof input.rpc==="function") {
+            leaseId=crypto.randomUUID();
+            current.channel=new Channel(leaseId,deadline,frame=>{
+              current.processedBytes+=payload(frame)?.byteLength ?? 0;
+              current.worker.postMessage(frame,payload(frame)?.transfer ?? []);
+            },input.rpc as LeaseRpc);
+            const {rpc,...plain}=input;
+            input=plain;
+          }
           const body = encodeIpcPayload(input);
           const pending = Promise.withResolvers<IpcPayload>();
           current.worker.postMessage({
-            op: { name: op.name, moduleUrl: op.moduleUrl }, input: body, deadlineAtMs: deadline.deadlineAtMs,
+            leaseId, op: { name: op.name, moduleUrl: op.moduleUrl }, input: body, deadlineAtMs: deadline.deadlineAtMs,
           }, body.transfer);
           current.pending = pending;
           const reply = await deadline.wait(pending.promise);
+          current.channel?.close();
+          current.channel=undefined;
           current.pending = undefined;
           current.jobsRun++;
           current.processedBytes += body.byteLength + reply.byteLength;
@@ -257,13 +336,33 @@ export class TerminalWorkerPool extends IsolatePool {
 
 export function serveIsolate(run: (op: WorkerOperation, input: unknown, deadlineAtMs: number) => Promise<unknown>) {
   const heap = () => process.memoryUsage().heapUsed / 1048576;
-  self.onmessage = async ({ data }: MessageEvent<WorkerRequest>) => {
+  let channel:Channel|undefined;
+  self.onmessage = async ({ data }: MessageEvent<WorkerRequest|Frame>) => {
+    if ("kind" in data) {
+      try {
+        if (!channel) throw new Error("Inactive worker channel");
+        await channel.receive(data);
+      } catch (error) { postMessage({error:serializeStructuredError(error),heapMiB:heap()}); }
+      return;
+    }
     try {
       if (Date.now() >= data.deadlineAtMs) throw timeoutError();
-      const output = encodeIpcPayload(await run(data.op, decodeIpcPayload(data.input), data.deadlineAtMs));
+      using deadline=new Deadline({deadlineAtMs:data.deadlineAtMs});
+      const input=decodeIpcPayload(data.input);
+      if (data.leaseId) {
+        channel=new Channel(data.leaseId,deadline,frame=>postMessage(frame,payload(frame)?.transfer ?? []));
+        const reverse=channel.reverse(0);
+        const forward=(send:ReverseCall):LeaseRpc=>(arg,_signal,next)=>send(arg,forward(next));
+        const rpc=forward(reverse);
+        Object.defineProperty(input,"rpc",{value:rpc});
+      }
+      const output = encodeIpcPayload(await run(data.op, input, data.deadlineAtMs));
       postMessage({ output, heapMiB: heap() }, output.transfer);
     } catch (error) {
       postMessage({ error: serializeStructuredError(error), heapMiB: heap() });
+    } finally {
+      channel?.close();
+      channel=undefined;
     }
   };
   postMessage({ ready: true, heapMiB: heap() });

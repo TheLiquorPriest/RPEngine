@@ -1,29 +1,37 @@
 // CORE §9.1, API ch. 7, UX §4. Authoring, stored bundles and the JSON-only guest ABI.
-import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import {
   blueprintGranularitySchema, entityKindSchema, ruleBindingPolicySchema, portalPermeabilitySchema,
   physicalParentEdgeSchema, competenceEnvelopeSchema, scalarAmountSchema, type ScalarAmount,
 } from "../../kernel/types";
 import { formatMacroValue } from "../../macros/evaluator/render";
-import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS, ViewNodeSchema } from "../viewspec";
+import { BlueprintAudienceSchema, VIEW_SPEC_V2_HOST_SLOTS, ViewNodeSchema, viewMetadata } from "../viewspec";
 
-export type { BlueprintGranularity, BlueprintBudgetFault, RuleBindingPolicy, ScalarAmount } from "../../kernel/types";
-export { blueprintBudgetFaultSchema, scalarAmountSchema } from "../../kernel/types";
+export type { BlueprintGranularity, RuleBindingPolicy, ScalarAmount } from "../../kernel/types";
+export { scalarAmountSchema } from "../../kernel/types";
+export const blueprintBudgetFaultSchema=obj({
+  blueprintId:str(), hookOrVerb:str(), rollbackConfirmed:lit(true), plainRemediation:str(),
+  limitKind:oneOf([
+  "cpu_fuel","host_query_cap","host_write_cap","cascade_budget","cyclic_reentrancy","wasm_memory","timeout",
+  ]),
+  reason:opt(oneOf(["host_query_budget","host_write_budget","verb_depth_budget","reentrancy_cycle"])),
+});
+export type BlueprintBudgetFault=Readonly<Static<typeof blueprintBudgetFaultSchema>>;
 export const id = str({ pattern: "^[a-zA-Z][a-zA-Z0-9_-]*$" });
 export const text = str({ pattern: "\\S" });
 export const identifiers = arr(id, { uniqueItems: true });
 const audiences = arr(BlueprintAudienceSchema, { minItems: 1, uniqueItems: true });
-const hostSlot = oneOf(VIEW_SPEC_HOST_SLOTS);
+const hostSlot = oneOf(VIEW_SPEC_V2_HOST_SLOTS);
 const semver = str({ pattern: "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-[\\w.-]+)?(?:\\+[\\w.-]+)?$" });
 const schema = map(unknown());
 export const approvalPolicySchema = oneOf(["auto","preview_before_commit","owner_confirm"]);
 export const BlueprintVerbSpecSchema = obj({
   name: id, title: text, description: text, inputSchema: schema, outputSchema: schema,
   audience: BlueprintAudienceSchema, approvalPolicy: approvalPolicySchema,
-  wordedStepTemplate: opt(text), wordedReceiptTemplate: opt(text), handlerSource: text,
+  public:opt(bool()), wordedStepTemplate: opt(text), wordedReceiptTemplate: opt(text), handlerSource: text,
 });
 export type BlueprintVerbSpec = Static<typeof BlueprintVerbSpecSchema>;
-export const hookEventSchema = oneOf(["beforeEvent","onEvent","onClockTick","onTurnClose"]);
+export const hookEventSchema = oneOf(["beforeEvent","onEvent","onClockTick","onTurnClose","onBeforeVerb","onAfterVerb","onPeriodTick","onEntityDeath"]);
 export const BlueprintHookSpecSchema = obj({
   hookId: id, event: hookEventSchema, priority: int(), eventFilter: opt(text), scheduleId: opt(id),
   minGranularity: oneOf(["narrative","detailed","simulation"]), handlerSource: text,
@@ -34,7 +42,7 @@ export type BlueprintHookSpec = Static<typeof BlueprintHookSpecSchema>;
 // selected entity in this Blueprint. No expressions or dynamic code on GET.
 const binding = obj({ target: text, componentId: id, path: str() });
 export const BlueprintViewSpecTemplateSchema = obj({
-  hostSlot, specId: id, title: text, entityKindFilter: opt(entityKindSchema), audiences,
+  ...viewMetadata, hostSlot, specId: id, title: text, entityKindFilter: opt(entityKindSchema), audiences,
   nodes: arr(ViewNodeSchema,{ minItems: 1 }), bindings: opt(arr(binding)),
 });
 export type BlueprintViewSpecTemplate = Static<typeof BlueprintViewSpecTemplateSchema>;
@@ -65,21 +73,70 @@ const creative = {
 export const BlueprintCreativeExportsSchema = obj({ ...creative, viewSpecs: arr(obj({ hostSlot, specAstRef: text })) });
 type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
 export type BlueprintCreativeExports = DeepReadonly<Static<typeof BlueprintCreativeExportsSchema>>;
-export const BlueprintDefinitionSchema = obj({
-  ...creative, title: text, description: text, dependencies: opt(identifiers), defaultRuleBindingPolicy: ruleBindingPolicySchema,
+const indexMap = obj({
+  ownerEntityId:opt(text),targetEntityId:opt(text),parentRecordId:opt(text),placeId:opt(text),statusKey:opt(text),
+  sortNum:opt(text),sortText:opt(text),numA:opt(text),numB:opt(text),textA:opt(text),tags:opt(text),
+});
+const reference = obj({ field:text, targetKind:oneOf(["entity","blueprint_record"]), targetBlueprintId:opt(id),
+  targetTableId:opt(id), onDelete:oneOf(["restrict","cascade","set_null"]) });
+export const BlueprintTableSpecSchema = obj({
+  tableId:id, schema, indexMap:opt(indexMap), uniqueBy:opt(union([text,arr(text,{minItems:1,uniqueItems:true})])),
+  refs:opt(arr(reference)), audiences:opt(audiences), public:opt(bool()),
+  omnibarIndex:opt(obj({ label:text,subtitle:opt(text),tags:opt(text) })),
+});
+export type BlueprintTableSpec = Static<typeof BlueprintTableSpecSchema>;
+const validTable = compile(BlueprintTableSpecSchema);
+export function defineBlueprintTable(table:BlueprintTableSpec):BlueprintTableSpec {
+  if (!validTable.check(table)) throw new TypeError("Invalid Blueprint table");
+  compile(table.schema);
+  const refs=table.refs ?? [];
+  if (new Set(refs.map(r=>r.field)).size!==refs.length || refs.some(r=>r.targetKind==="blueprint_record"
+    ? !r.targetTableId : r.targetTableId || r.targetBlueprintId)) throw new TypeError("Invalid table references");
+  const paths=[...Object.values(table.indexMap ?? {}),...Object.values(table.omnibarIndex ?? {}),
+    ...[table.uniqueBy ?? []].flat(),...refs.map(r=>r.field)];
+  if (paths.some(path=>path.split(".").some(k=>!k || ["__proto__","prototype","constructor"].includes(k))))
+    throw new TypeError("Invalid table field path");
+  return table;
+}
+const slot = {key:text,label:text,priority:opt(int()),query:opt(id),field:opt(text),specId:opt(id)};
+export const ExtendsWorkspaceSchema = obj({
+  target:text,after:opt(identifiers),maxPriority:opt(int()),query:opt(id),tableId:opt(id),
+  subTabs:opt(arr(obj(slot),{maxItems:5})),
+  joinedColumns:opt(arr(obj({...slot,sortable:bool(),indexed:opt(bool())}),{maxItems:2})),
+  badges:opt(arr(obj(slot),{maxItems:2})),detailSections:opt(arr(obj(slot))),
+  rowActions:opt(arr(obj({...slot,verb:id}),{maxItems:1})),
+});
+const definition = {
+  tables:opt(arr(BlueprintTableSpecSchema)),extendsWorkspace:opt(ExtendsWorkspaceSchema),
+  dependencyRanges:opt(map(text)),
+  ...creative, title: text, description: text, defaultRuleBindingPolicy: ruleBindingPolicySchema,
   components: arr(BlueprintComponentSpecSchema), relations: arr(BlueprintRelationSpecSchema),
   archetypes: arr(BlueprintArchetypeSchema), verbs: arr(BlueprintVerbSpecSchema), hooks: arr(BlueprintHookSpecSchema),
   viewSpecs: arr(BlueprintViewSpecTemplateSchema), evolveState: opt(text), guestSource: opt(str()), guestModuleSource: opt(str()),
-});
-export const BlueprintBundleSchema = BlueprintDefinitionSchema;
+};
+const dependencies = union([identifiers,arr(obj({blueprintId:id,semverRange:text}))]);
+export const BlueprintDefinitionSchema = obj({...definition,dependencies:opt(dependencies)});
+// The installed format preserves stable dependency IDs for catalog traversal.
+export const BlueprintBundleSchema = obj({...definition,dependencies:opt(identifiers)});
 export type BlueprintDefinition = Static<typeof BlueprintDefinitionSchema>;
 export type BlueprintBundle = Static<typeof BlueprintBundleSchema>;
-const bundleValidator = compile(BlueprintBundleSchema);
+const bundleValidator = compile(BlueprintDefinitionSchema);
 export function defineBlueprint(definition: BlueprintDefinition): BlueprintBundle {
   const parsed = bundleValidator.validate(definition);
   if (!parsed.ok) throw new TypeError("Invalid Blueprint " + parsed.errors.map(e => e.path + " " + e.message).join(", "));
   if (definition.guestSource!=null && definition.guestModuleSource!=null) throw new TypeError("Choose one guest source");
-  return definition;
+  for (const t of definition.tables ?? []) defineBlueprintTable(t);
+  const ranges = new Map(Object.entries(definition.dependencyRanges ?? {}));
+  const ids = definition.dependencies?.map(d=>{
+    if (typeof d==="string") return d;
+    if (ranges.has(d.blueprintId)) throw new TypeError("Duplicate dependency range");
+    ranges.set(d.blueprintId,d.semverRange);
+    return d.blueprintId;
+  });
+  if (new Set(ids).size!==(ids?.length ?? 0) || [...ranges.keys()].some(k=>!ids?.includes(k)))
+    throw new TypeError("Check dependency names and ranges");
+  const {dependencies:declared,...fields}=definition;
+  return {...fields,...(declared && {dependencies:ids}),...(ranges.size && {dependencyRanges:Object.fromEntries(ranges)})};
 }
 export function creativeExports(b: BlueprintBundle): BlueprintCreativeExports {
   const { id, semver, defaultGranularity, guidanceFragments, salienceEmitters, competenceContributors, bestiaryTables } = b;
@@ -93,7 +150,7 @@ export const BlueprintEventSchema = obj({
 });
 export type BlueprintEvent = Static<typeof BlueprintEventSchema>;
 export const CausalEnvelopeSchema = obj({
-  output: opt(unknown()),
+  output: opt(unknown()), centDrift: opt(union([num(),map(num())])),
   componentWrites: opt(arr(obj({ componentId: id, entityId: text, data: unknown() }))),
   archetypeWrites: opt(arr(BlueprintArchetypeSchema)),
   entityPatches: opt(arr(obj({ entityId: text, attributes: opt(map(unknown())), physicalParent: opt(physicalParentEdgeSchema),
@@ -106,7 +163,7 @@ export const CausalEnvelopeSchema = obj({
   emitEvents: opt(arr(BlueprintEventSchema)), wordedSummary: opt(text),
 });
 export type CausalEnvelope = Static<typeof CausalEnvelopeSchema>;
-export const bp = Object.freeze({ defineBlueprint,formatScalarAmount,addScalarAmounts,isVagueAmount });
+export const bp = Object.freeze({ defineBlueprint,defineBlueprintTable,formatScalarAmount,addScalarAmounts,isVagueAmount });
 
 export function isVagueAmount(value: unknown): value is Extract<ScalarAmount,{ kind: "vague" }> {
   return amount.check(value) && value.kind === "vague";

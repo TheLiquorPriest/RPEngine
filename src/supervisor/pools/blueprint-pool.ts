@@ -10,7 +10,8 @@ export class BlueprintWorkerPool extends IsolatePool {
 
   async execute(call: BlueprintCall, options: RunOptions = {}) {
     try {
-      return await this.run({ name: "blueprint.invoke" }, call, { timeoutMs: 2500, ...options });
+      const timeoutMs=Math.min(options.timeoutMs ?? 2500,call.timeoutMs ?? 2500,2500);
+      return await this.run({ name: "blueprint.invoke" }, call, { ...options,timeoutMs });
     } catch (error) {
       if (error instanceof Error && error.name === "TimeoutError") throw new BlueprintFault(call, "timeout");
       throw error;

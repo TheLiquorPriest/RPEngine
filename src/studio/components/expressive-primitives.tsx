@@ -1,6 +1,6 @@
 // UX-SPEC §§4.1, 6.2 and 11. Spatial views and their small-screen reading orders.
 import type { ComponentChildren, TargetedPointerEvent } from "preact";
-import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks";
 import type { NodeOf } from "../../blueprints/viewspec";
 import { displayText } from "./core-primitives";
 import { Dialog, useView } from "./interactive-primitives";
@@ -92,21 +92,70 @@ function Inspector({ title, close, children }: { title: string; close(): void; c
 }
 
 function coordinates(node: ConstellationData) {
-  const tiers = [...new Set(node.nodes.map(n => n.tier ?? 0))].sort((a, b) => a - b);
+  const layered=node.layout==="sugiyama",force=node.layout==="force";
+  const levels=new Map(node.nodes.map(n=>[n.id,n.tier ?? 0]));
+  const children=Map.groupBy(node.edges,e=>e.from),parents=Map.groupBy(node.edges,e=>e.to);
+  if (layered) {
+    const degree=new Map(node.nodes.map(n=>[n.id,parents.get(n.id)?.length ?? 0]));
+    const queue=node.nodes.map(n=>n.id).filter(id=>!degree.get(id));
+    for (const id of queue) for (const {to} of children.get(id) ?? []) {
+      levels.set(to,Math.max(levels.get(to)!,levels.get(id)!+1));
+      degree.set(to,degree.get(to)!-1);
+      if (!degree.get(to)) queue.push(to);
+    }
+  }
+  const byLevel=Map.groupBy(node.nodes,n=>levels.get(n.id)!);
+  const tiers=[...byLevel.keys()].sort((a,b)=>a-b);
+  const width=layered ? Math.max(560,...[...byLevel.values()].map(n=>n.length*150)) :
+    force ? Math.max(560,Math.ceil(Math.sqrt(node.nodes.length))*140) : 560;
+  const height=layered ? Math.max(320,tiers.length*120) : force ? Math.max(320,width*.7) : 320;
   const points = new Map<string, Point>();
   tiers.forEach((tier, j) => {
-    const group = node.nodes.filter(n => (n.tier ?? 0) === tier);
+    const group = byLevel.get(tier)!;
+    if (layered) {
+      const center=(id:string)=>{
+        const edges=parents.get(id) ?? [];
+        return edges.reduce((n,e)=>n+(points.get(e.from)?.x ?? 0),0)/Math.max(1,edges.length);
+      };
+      group.sort((a,b)=>center(a.id)-center(b.id));
+    }
     group.forEach((n, i) => {
       const offset = polar(115 * j / Math.max(1, tiers.length - 1), i * 360 / group.length - 90);
       const web = polar(115, node.nodes.indexOf(n) * 360 / node.nodes.length - 90);
-      const pos = node.layout === "tiered" ? {
+      const spiral=polar(Math.sqrt((points.size+.5)/node.nodes.length)*.41,137.508*points.size);
+      const pos=force ? {x:width*(.5+spiral.x),y:height*(.5+spiral.y)} :
+        layered ? {x:width*(i+.5)/group.length,y:height*(j+.5)/tiers.length} : node.layout === "tiered" ? {
         x: 560 * (i + 1) / (group.length + 1), y: 42 + 220 * j / Math.max(1, tiers.length - 1),
       } : node.layout === "web" || (j === 0 && group.length > 1)
         ? { x: 280 + 1.7 * web.x, y: 155 + web.y } : { x: 280 + 1.7 * offset.x, y: 155 + offset.y };
       points.set(n.id, pos);
     });
   });
-  return { tiers, points };
+  if (force) for (let step=0;step<12;step++) {
+    // Spring relaxation with local collision repulsion. Stable input order,
+    // no wall clock or random source, including for disconnected graphs.
+    for (const e of node.edges) {
+      const a=points.get(e.from)!,b=points.get(e.to)!;
+      const dx=b.x-a.x,dy=b.y-a.y;
+      const k=.03*(1-145/Math.max(1,Math.hypot(dx,dy)));
+      a.x+=dx*k;a.y+=dy*k;b.x-=dx*k;b.y-=dy*k;
+    }
+    const cells=new Map<string,Point[]>();
+    for (const p of points.values()) {
+      const x=Math.floor(p.x/130),y=Math.floor(p.y/90);
+      for (let i=x-1;i<=x+1;i++) for (let j=y-1;j<=y+1;j++) for (const other of cells.get(i+":"+j) ?? []) {
+        const dx=p.x-other.x,dy=p.y-other.y,r=Math.hypot(dx/130,dy/90);
+        if (r>=1) continue;
+        const k=.5*(1-r)/Math.max(.001,r);
+        p.x+=dx*k;p.y+=dy*k;other.x-=dx*k;other.y-=dy*k;
+      }
+      p.x=between(p.x,55,width-55);p.y=between(p.y,28,height-46);
+      const key=x+":"+y;
+      if (!cells.has(key)) cells.set(key,[]);
+      cells.get(key)!.push(p);
+    }
+  }
+  return {tiers,points,width,height,byLevel};
 }
 export function Constellation({ node }: { node: ConstellationData }) {
   const { mobile, desktop, render } = useView();
@@ -114,51 +163,59 @@ export function Constellation({ node }: { node: ConstellationData }) {
   const [inspect, show] = useState(false);
   useEffect(() => { if (desktop || mobile) show(false); }, [desktop, mobile]);
   const selected = node.nodes.find(n => n.id === id);
-  const { tiers, points } = coordinates(node);
-  const path: typeof node.nodes = [];
-  for (let step = selected; step && !path.includes(step);) {
-    path.unshift(step);
-    const parent = node.edges.find(e => e.to === step!.id)?.from;
-    step = node.nodes.find(n => n.id === parent);
-  }
-  const details = selected && <>
-    <span class="pill">{selected.state}</span><p>{selected.summary}</p>
-    {selected.state === "available" && selected.verbForm && render([selected.verbForm])}
+  const {tiers,points,width,height,byLevel}=useMemo(()=>coordinates(node),[node]);
+  const [canvas,toggle]=useState(false);
+  const caption=(e:ConstellationData["edges"][number])=>
+    (e.polarity==="positive" ? "+ " : e.polarity==="negative" ? "− " : e.polarity==="neutral" ? "○ " : "")+(e.label ?? e.kind);
+  const header=<>
+    {node.poolBar && render([node.poolBar])}
+    {node.domainBadges?.length ? render([{type:"BadgeStrip",badges:node.domainBadges}]) : null}
+    {mobile && <button aria-pressed={canvas} onClick={()=>toggle(!canvas)}>{canvas ? "Show list" : "Show canvas"}</button>}
   </>;
-  if (mobile) return <section class="stack">
-    {selected && <nav class="row" aria-label="Branch trail">{path.map((n, i) => <>
-      {i > 0 && "→"}<button class="ghost" onClick={() => set(n.id)}>{n.label}</button>
-    </>)}</nav>}
+  const details = selected && <>
+    {selected.domainBadge ? render([{type:"BadgeStrip",badges:[selected.domainBadge]}]) :
+      selected.state && <span class="pill">{selected.state}</span>}
+    {selected.rank!=null && <strong>Rank {selected.rank}{selected.maxRank!=null && " / "+selected.maxRank}</strong>}
+    <p>{selected.summary}</p>
+    {node.edges.filter(e=>e.from===id || e.to===id).map(e=>{
+      const other=node.nodes.find(n=>n.id===(e.from===id ? e.to : e.from))!;
+      return <button class="ghost" onClick={()=>set(other.id)}>{e.from===id ? "→ " : "← "}{caption(e)} · {other.label}</button>;
+    })}
+    {selected.state !== "locked" && selected.verbForm && render([selected.verbForm])}
+  </>;
+  if (mobile && !canvas) return <section class="stack">{header}
     {tiers.map(tier => <section class="stack">
-      <h4>Tier {tier + 1}</h4>
-      {node.nodes.filter(n => (n.tier ?? 0) === tier).map(n => <div>
+      {tiers.length>1 && <h4>Tier {tier + 1}</h4>}
+      {byLevel.get(tier)!.map(n => <div>
         <button class="branch" aria-expanded={id === n.id} onClick={() => set(n.id === id ? "" : n.id)}>
-          {n.label} <span>{n.state} {id === n.id ? "−" : "+"}</span>
+          {n.label} <span>{n.domainBadge?.label ?? n.state} {id === n.id ? "−" : "+"}</span>
         </button>
         {id === n.id && <div class="inspector stack">{details}</div>}
       </div>)}
     </section>)}
   </section>;
-  return <div class="spatial">
-    <Canvas width={560} height={320} label="Skills and prerequisites" clear={() => set("")}>
+  return <section class="stack">{header}<div class="spatial">
+    <Canvas width={width} height={height} label="Connections" clear={() => set("")}>
       {node.edges.map(e => {
         const a = points.get(e.from)!, b = points.get(e.to)!;
         const lit = node.nodes.find(n => n.id === e.from)?.state === "active";
-        return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={lit ? "var(--accent)" : "var(--border-control)"}
-          stroke-width={lit ? 2 : 1} stroke-dasharray={lit ? undefined : "4 4"}><title>{e.kind}</title></line>;
+        return <g><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={lit ? "var(--accent)" : "var(--border-control)"}
+          stroke-width={lit ? 2 : 1} stroke-dasharray={lit ? undefined : "4 4"}><title>{e.kind}</title></line>
+          {(e.label || e.polarity) && <text x={(a.x+b.x)/2} y={(a.y+b.y)/2-5} font-size="12"
+            paint-order="stroke" stroke="var(--bg-elevated)" stroke-width="4">{caption(e)}</text>}</g>;
       })}
       {node.nodes.map(n => {
         const { x, y } = points.get(n.id)!;
-        return <g {...activate(() => { set(n.id); show(!desktop); })} aria-label={n.label + ", " + n.state} aria-pressed={id === n.id}
+        return <g {...activate(() => { set(n.id); show(!desktop); })} aria-label={[n.label,n.domainBadge?.label ?? n.state].filter(Boolean).join(", ")} aria-pressed={id === n.id}
           class="skill" data-state={n.state} transform={`translate(${x} ${y})`}>
           <circle r="19" /><circle r="14" />
-          <text y="5">{n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+"}</text>
+          <text y="5">{n.rank ?? (n.state === "active" ? "✦" : n.state === "locked" ? "−" : "+")}</text>
           <text y="37" class="caption">{n.label}</text>
         </g>;
       })}
     </Canvas>
     {selected && (desktop || inspect) && <Inspector title={selected.label} close={() => { set(""); show(false); }}>{details}</Inspector>}
-  </div>;
+  </div></section>;
 }
 
 function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number] }) {
@@ -177,7 +234,7 @@ function Overlay({ node, focus }: { node: Parcel; focus: Parcel["tokens"][number
 }
 
 export function ParcelMap({ node }: { node: Parcel }) {
-  const { mobile, desktop, host } = useView();
+  const { mobile, desktop, host, readOnly } = useView();
   const [drawing, draw] = useState(false);
   const [floorId, floor] = useState(node.activeFloorId ?? node.floors?.[0].id);
   const [lens, pick] = useState(node.lenses[0]?.id);
@@ -185,7 +242,14 @@ export function ParcelMap({ node }: { node: Parcel }) {
   const [inspect, show] = useState(false);
   const grid = useId();
   const { width, height, scaleMeters } = node.gridMeta;
-  const rooms = node.parcels.filter(p => p.floorId === floorId);
+  const route=node.geometryMode==="node_route_map",hex=node.geometryMode==="hex_grid" && node.hexMeta;
+  const rooms = node.parcels.filter(p=>p.floorId===floorId).map(p=>{
+    if (!hex || p.q==null || p.r==null) return p;
+    const {radius:s,orientation}=hex;
+    const x=orientation==="flat" ? 1.5*p.q : Math.sqrt(3)*(p.q+p.r/2);
+    const y=orientation==="flat" ? Math.sqrt(3)*(p.r+p.q/2) : 1.5*p.r;
+    return {...p,x:width/2+(x-1)*s,y:height/2+(y-1)*s,width:2*s,height:2*s};
+  });
   const tokens = node.tokens.filter(t => rooms.some(r => r.id === t.parcelId));
   const portals = node.portals.filter(p => rooms.some(r => r.id === p.from));
   const selected = tokens.find(t => t.id === focusId);
@@ -212,30 +276,32 @@ export function ParcelMap({ node }: { node: Parcel }) {
       <span>— Clear speech · {node.focusOverlay.clearMeters} m</span>
       <span>┄ Muffled speech · {node.focusOverlay.muffledMeters} m</span>
     </div>}
-    <label>Move to<select value={selected.parcelId} onChange={e => {
+    {!readOnly && <label>Move to<select value={selected.parcelId} onChange={e => {
       const r = rooms.find(room => room.id === e.currentTarget.value)!;
       host.moveToken(selected.id, r.id, r.x + r.width / 2, r.y + r.height / 2);
-    }}>{rooms.map(r => <option value={r.id}>{r.label}</option>)}</select></label>
+    }}>{rooms.map(r => <option value={r.id}>{r.label}</option>)}</select></label>}
   </Inspector>;
   return <section class="stack">
-    {mobile && <div class="row segments">{["Zone Clusters", "Floor Plan"].map((name, i) =>
+    {mobile && <div class="row segments">{(route ? ["Places","Routes"] : hex ? ["Regions","Hex map"] : ["Zone Clusters","Floor Plan"]).map((name, i) =>
       <button aria-pressed={drawing === !!i} onClick={() => draw(!!i)}>{name}</button>)}</div>}
     {strip}
     <div class="row lenses">{node.lenses.map(l =>
       <button aria-pressed={lens === l.id} onClick={() => pick(l.id)}>{l.label}</button>)}
-      <small>One square · {scaleMeters} m</small>
+      <small>{route ? "Travel routes" : (hex ? "One hex" : "One square")+" · "+scaleMeters+" m"}</small>
     </div>
     {mobile && !drawing ? <div class="stack">{rooms.map(r => {
       const group = tokens.filter(t => t.parcelId === r.id);
       return <div class="zone stack"><h4>{r.label} · {group.length} {group.length === 1 ? "person" : "people"}</h4>
-        <small>{r.anchorZone} · {read(r)}</small>
+        <small>{[r.anchorZone,read(r)].filter(Boolean).join(" · ")}</small>
+        {route && node.routes?.filter(e=>e.from===r.id || e.bidirectional && e.to===r.id).map(e=>
+          <p>{e.label ?? "Route"} → {node.parcels.find(t=>t.id===(e.from===r.id ? e.to : e.from))?.label}</p>)}
         <div class="row">{group.map(t => <button aria-pressed={t === selected} onClick={() => choose(t.id)}>{t.label}</button>)}</div>
       </div>;
     })}</div> :
       <div class="spatial">
-        <Canvas key={floorId} width={width} height={height} label="Floor plan" clear={clear} drop={(id, pt) => {
+        <Canvas key={floorId} width={width} height={height} label={route ? "Travel routes" : hex ? "Regions" : "Floor plan"} clear={clear} drop={(id, pt) => {
           const room = rooms.find(r => pt.x >= r.x && pt.x <= r.x + r.width && pt.y >= r.y && pt.y <= r.y + r.height);
-          if (room) {
+          if (room && !readOnly) {
             host.moveToken(id, room.id, pt.x, pt.y);
             focus(id);
           }
@@ -243,7 +309,19 @@ export function ParcelMap({ node }: { node: Parcel }) {
           <defs><pattern id={grid} width="1" height="1" patternUnits="userSpaceOnUse">
             <path d="M1 0H0V1" stroke="var(--border-subtle)" stroke-width=".055" fill="none" />
           </pattern></defs>
-          {rooms.map(r => <rect x={r.x} y={r.y} width={r.width} height={r.height}
+          {route && node.routes?.map(edge=>{
+            const a=rooms.find(r=>r.id===edge.from),b=rooms.find(r=>r.id===edge.to);
+            if (!a || !b) return null;
+            const x=a.x+a.width/2,y=a.y+a.height/2,u=b.x+b.width/2,v=b.y+b.height/2;
+            return <g><line x1={x} y1={y} x2={u} y2={v} stroke="var(--accent)" stroke-width=".14"/>
+              <text x={(x+u)/2} y={(y+v)/2-.3} font-size=".8">{edge.bidirectional ? "↔ " : "→ "}{edge.label} {edge.weight}</text></g>;
+          })}
+          {rooms.map(r => route ? <ellipse cx={r.x+r.width/2} cy={r.y+r.height/2} rx={r.width/2} ry={r.height/2}
+            fill="var(--bg-surface)" stroke="currentColor" stroke-width=".14"/> : hex ?
+            <polygon points={Array.from({length:6},(_,i)=>{
+              const p=polar(hex.radius,i*60+(hex.orientation==="flat"?0:30));
+              return [r.x+r.width/2+p.x,r.y+r.height/2+p.y].join(",");
+            }).join(" ")} fill="var(--bg-surface)" stroke="currentColor" stroke-width=".12"/> : <rect x={r.x} y={r.y} width={r.width} height={r.height}
             fill={`url(#${grid})`} stroke="currentColor" stroke-width=".16" />)}
           {portals.map(p => <g transform={`translate(${p.x} ${p.y})`}>
             <path d="M0 -1V1" stroke="var(--bg-elevated)" stroke-width=".22" />
@@ -252,10 +330,10 @@ export function ParcelMap({ node }: { node: Parcel }) {
           </g>)}
           {selected && <Overlay node={node} focus={selected} />}
           {rooms.map(r => <g pointer-events="none" paint-order="stroke" stroke="var(--bg-elevated)" stroke-width=".2">
-            <text x={r.x + r.width / 2} y={r.y + 1.4} font-size={mobile ? 1 : .82}>{r.label}</text>
-            <text x={r.x + r.width / 2} y={r.y + 2.6} font-size={mobile ? .95 : .72} fill="var(--accent)">{read(r)}</text>
+            <text x={r.x + r.width / 2} y={r.y + (hex || route ? r.height/2 : 1.4)} font-size={mobile ? 1 : .82}>{r.label}</text>
+            <text x={r.x + r.width / 2} y={r.y + (hex || route ? r.height/2+1.2 : 2.6)} font-size={mobile ? .95 : .72} fill="var(--accent)">{read(r)}</text>
           </g>)}
-          {tokens.map(t => <g transform={`translate(${t.x} ${t.y})`} data-token={t.id} class="person"
+          {tokens.map(t => <g transform={`translate(${t.x} ${t.y})`} data-token={readOnly ? undefined : t.id} class="person"
             aria-label={t.label} aria-pressed={selected === t} {...activate(() => choose(t.id))}>
             <circle r={width * (mobile ? .08 : .04)} fill="transparent" />
             <circle r=".8" stroke="var(--bg-elevated)" stroke-width=".1" fill="var(--accent)" />

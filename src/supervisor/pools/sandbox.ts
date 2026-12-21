@@ -1,6 +1,7 @@
 // CORE §§1.3, 9.1. Meter the pinned QuickJS interpreter in memory. The bundled file stays immutable.
 import { QuickJS, Intrinsics, JSException, EvalFlags, type QuickJSOptions } from "quickjs-wasi";
-import { workerAssetUrl } from "../ipc";
+import type { LeaseRpc } from "./terminal-pool";
+import { Deadline, workerAssetUrl } from "../ipc";
 import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import type { BlueprintBudgetFault } from "../../kernel/types";
 
@@ -12,8 +13,12 @@ export interface BlueprintCall {
   worldClockMs: number;
   fuel?: number;
   timeoutMs?: number;
+  metered?: boolean;
+  /** Only the active lease sees the host endpoint. It never crosses IPC as data. */
+  rpc?: LeaseRpc;
 }
 
+type Limit = BlueprintBudgetFault["limitKind"] | "host_query_budget" | "host_write_budget" | "verb_depth_budget" | "reentrancy_cycle";
 export class BlueprintFault extends Error implements BlueprintBudgetFault {
   override readonly name = "BlueprintBudgetFault";
   readonly rollbackConfirmed = true;
@@ -21,8 +26,12 @@ export class BlueprintFault extends Error implements BlueprintBudgetFault {
   readonly blueprintId: string;
   readonly hookOrVerb: string;
 
-  constructor(call: BlueprintCall, readonly limitKind: BlueprintBudgetFault["limitKind"]) {
-    super(`Blueprint guard exceeded ${limitKind}`);
+  readonly limitKind: BlueprintBudgetFault["limitKind"];
+  constructor(call: Pick<BlueprintCall,"blueprintId"|"hookOrVerb">, readonly reason: Limit) {
+    super(`Blueprint guard exceeded ${reason}`);
+    // Keep the canonical ch. 9.2 wire categories on legacy fault cards.
+    this.limitKind=reason==="host_query_budget" ? "host_query_cap" : reason==="host_write_budget" ? "host_write_cap" :
+      reason==="verb_depth_budget" ? "cascade_budget" : reason==="reentrancy_cycle" ? "cyclic_reentrancy" : reason;
     this.blueprintId = call.blueprintId;
     this.hookOrVerb = call.hookOrVerb;
     this.plainRemediation = "Reduce the work in this hook and try it again.";
@@ -66,7 +75,7 @@ async function meteredModule(heapMiB: number) {
 }
 
 // No module loader or extensions. Freeze the reachable intrinsics, including constructor paths.
-// Only the two pure deterministic primitives supplied below can cross the guest boundary.
+// Host cursors transfer JSON only. No host object is reachable from the VM.
 const prelude = `(() => {
   const seen = new Set();
   function harden(x) {
@@ -128,10 +137,12 @@ export class InlineCodemodeSandbox implements Disposable {
     using date = vm.global.getProp("Date");
     using random = vm.newFunction("kernelDraw", () => vm.newNumber(arena.prng.nextFloat()));
     using now = vm.newFunction("kernelNow", () => vm.newNumber(arena.clock));
+    using cursor=vm.newFunction("kernelRpc",()=>{throw new Error("No active lease");});
+    vm.global.setProp("kernelRpc",cursor);
     math.setProp("random", random);
     date.setProp("now", now);
     using initialized = vm.evalCode(prelude);
-    const arena = new InlineCodemodeSandbox(wasm, heap, inline ? 100_000 : 5_000_000, inline ? 1 : 2500, vm.snapshot());
+    const arena = new InlineCodemodeSandbox(wasm, heap, inline ? 100_000 : 5_000_000, inline ? 50 : 2500, vm.snapshot());
     await arena.prepare();
     return arena;
   }
@@ -155,13 +166,13 @@ export class InlineCodemodeSandbox implements Disposable {
     try {
       await previous;
       signal?.throwIfAborted();
-      return await this.invoke(call);
+      return await this.invoke(call,signal);
     } finally {
       done.resolve();
     }
   }
 
-  private async invoke(call: BlueprintCall) {
+  private async invoke(call: BlueprintCall,signal?:AbortSignal):Promise<unknown> {
     if (this.closed || !this.warm) throw new Error("Guard arena unavailable");
     const fuel = Math.min(this.maxFuel, call.fuel ?? this.maxFuel);
     const ms = Math.min(this.maxMs, call.timeoutMs ?? this.maxMs);
@@ -181,9 +192,46 @@ export class InlineCodemodeSandbox implements Disposable {
         throw new BlueprintFault(call, "wasm_memory");
       }
       this.end = performance.now() + ms;
+      using deadline=new Deadline({signal,timeoutMs:ms});
+      const requests:{input:unknown;deferred:ReturnType<QuickJS["newPromise"]>}[]=[];
+      let fault:Error|undefined;
+      vm.registerHostCallback("kernelRpc",arg=>{
+        if (!call.rpc || !arg?.isString) throw fault=new TypeError("Host cursor unavailable");
+        const input:unknown=JSON.parse(arg.toString());
+        if (requests.length>=192) throw fault=new BlueprintFault(call,"cascade_budget");
+        const deferred=vm.newPromise();
+        requests.push({input,deferred});
+        return deferred.handle;
+      });
+      const nested:Parameters<LeaseRpc>[2]=async(input,rpc)=>{
+        deadline.signal.throwIfAborted();
+        using child=new InlineCodemodeSandbox(this.options.wasm as WebAssembly.Module,this.heapMiB,
+          Math.min(this.maxFuel,counter.value-1),Math.max(0,this.end-performance.now()),this.snapshot);
+        await child.prepare();
+        return await child.invoke({...input as BlueprintCall,rpc},deadline.signal);
+      };
       try {
-        using result = vm.evalCode(call.source, "blueprint", EvalFlags.STRICT);
-        if (result.isPromise || result.isFunction) throw new TypeError("A guard must return data");
+        using initial = vm.evalCode(call.source, "blueprint", EvalFlags.STRICT);
+        for (;;) {
+          vm.executePendingJobs();
+          deadline.signal.throwIfAborted();
+          if (fault) throw fault;
+          const request=requests.shift();
+          if (!request) break;
+          const value=await deadline.wait(call.rpc!(request.input,deadline.signal,nested));
+          const reply=JSON.stringify(value ?? null);
+          if (Buffer.byteLength(reply)>262144) throw new RangeError("Host cursor response is too large");
+          using data=vm.newString(reply);
+          request.deferred.resolve(data);
+        }
+        if (initial.isPromise && initial.promiseState===0) throw new BlueprintFault(call,"timeout");
+        const settled=await vm.resolvePromise(initial);
+        if ("error" in settled) {
+          using error=settled.error;
+          throw new Error(error.toString());
+        }
+        using result=settled.value;
+        if (result.isFunction) throw new TypeError("A guard must return data");
         // Materialize object results within the metered guest. Host-side iteration of a sparse
         // array or a getter would otherwise allocate outside the WASM budget.
         let value: unknown;
@@ -197,8 +245,11 @@ export class InlineCodemodeSandbox implements Disposable {
           value = vm.dump(result);
         }
         if (performance.now() >= this.end) throw new BlueprintFault(call, "timeout");
-        return value;
+        return call.metered ? {result:value,usedFuel:fuel+1-counter.value} : value;
       } catch (error) {
+        if (fault) throw fault;
+        if (signal?.aborted) throw signal.reason;
+        if (error instanceof Error && error.name==="TimeoutError") throw new BlueprintFault(call,"timeout");
         if (counter.value === 0) throw new BlueprintFault(call, "cpu_fuel");
         using guest = error instanceof JSException ? error : undefined;
         const message = error instanceof Error ? error.message : String(error);

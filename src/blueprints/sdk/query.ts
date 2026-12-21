@@ -1,0 +1,195 @@
+// CORE §§2.1, 9.1–9.2 and API §7. One indexed selection drives reads, host
+// cursors, aggregates and extension joins, including the current envelope's edits.
+import type { Row } from "postgres";
+import { blueprintRows, type BlueprintDelta } from "../../kernel/cow/projections";
+import { json, type Database, type Cut, type Scope } from "../../kernel/cow/read";
+import type { HostSlotQuery } from "../forge";
+import { atReadCut, mountsAt } from "./store";
+
+export type ViewerMembrane = HostSlotQuery["viewerMembrane"];
+export interface TableKey { blueprintId:string; tableId:string }
+export interface RecordKey extends TableKey { recordId:string }
+export interface RecordQuery extends TableKey {
+  viewerMembrane?:ViewerMembrane;
+  sortBy?:"sortNum"|"sortText"|"recordId";
+  direction?:"asc"|"desc";
+  cursor?:string;
+  limit?:number;
+  q?:string;
+  filters?:Record<string,string|number|string[]>;
+  parentIds?:string[];
+}
+export interface AggregateQuery extends RecordQuery {
+  aggregate?:"count"|"sum"|"min"|"max";
+  field?:"sortNum"|"numA"|"numB";
+  groupBy?:string;
+}
+export type RecordEdit = BlueprintDelta<"record">;
+type Pending = Iterable<BlueprintDelta>;
+const columns = {
+  ownerEntityId:"owner_entity_id",targetEntityId:"target_entity_id",parentRecordId:"parent_record_id",
+  placeId:"place_id",statusKey:"status_key",sortNum:"num_a",numA:"num_a",numB:"num_b",sortText:"text_a",
+  uniqueKey:"unique_key",recordId:"record_id",tags:"tags",
+};
+function indexed(key:string) {
+  if (!Object.hasOwn(columns,key)) throw new TypeError("Choose an indexed record field");
+  return columns[key as keyof typeof columns];
+}
+function pageLimit(n=50) {
+  if (!Number.isSafeInteger(n) || n<1 || n>50) throw new RangeError("Choose a page of one to fifty records");
+  return n;
+}
+
+function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending) {
+  if (!q.blueprintId || !q.tableId) throw new TypeError("Choose a Blueprint and a table");
+  const staged = [...edits].flatMap(d=>d.kind==="record" && d.key.blueprint_id===q.blueprintId &&
+    d.key.table_id===q.tableId && d.key.reality_id===c.realityId ? [{...d.key,...d.value,
+      state_seq:c.seq+1,deleted:!d.value || !!d.value.deleted,tags:d.value?.tags ?? []}] : []);
+  const skip=staged.length ? sql`AND NOT p.record_id=ANY(${staged.map(r=>r.record_id)}::text[])` : sql``;
+  const cols=sql`p.record_id,p.state_seq,p.owner_entity_id,p.target_entity_id,p.parent_record_id,p.place_id,
+    p.status_key,p.num_a,p.num_b,p.text_a,p.tags,p.unique_key`;
+  const live = !c.parentBranchId && c.seq===c.headSeq;
+  const source = live ? sql`SELECT ${cols},v.data_jsonb FROM rpe_v5.rpe_blueprint_head_ptr p
+      JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
+      WHERE p.world_id=${c.worldId} AND p.branch_id=${c.branchId} AND p.reality_id=${c.realityId}
+        AND p.blueprint_id=${q.blueprintId} AND p.table_id=${q.tableId} AND NOT p.deleted ${skip}`
+    : sql`SELECT ${cols},p.data_jsonb FROM (${blueprintRows(sql,c,"record",{blueprintId:q.blueprintId,
+        componentId:q.tableId,entityIds:typeof q.filters?.recordId==="string" ? [q.filters.recordId] : undefined})}) p
+      WHERE NOT p.deleted ${skip}`;
+  const visible = staged.length ? sql`${source} UNION ALL SELECT ${cols},p.data_jsonb FROM
+      jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p WHERE NOT p.deleted` : source;
+  let where=sql`TRUE`;
+  if (q.parentIds) where=sql`${where} AND parent_record_id=ANY(${q.parentIds}::text[])`;
+  if (q.q) where=sql`${where} AND starts_with(text_a,${q.q})`;
+  for (const [key,v] of Object.entries(q.filters ?? {})) {
+    const col=sql.identifier(indexed(key));
+    if (key==="tags") {
+      if (typeof v==="number") throw new TypeError("Choose text tags");
+      where=sql`${where} AND tags @> ${Array.isArray(v) ? v : [v]}::text[]`;
+    } else if (Array.isArray(v)) {
+      if (v.length>50 || ["num_a","num_b"].includes(indexed(key))) throw new TypeError("Invalid selection");
+      where=sql`${where} AND ${col}=ANY(${v}::text[])`;
+    } else where=sql`${where} AND ${col}=${v}`;
+  }
+  const viewer=q.viewerMembrane;
+  if (viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"))) {
+    const ids=viewer.povEntityId && (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(viewer.povEntityId))
+      && viewer.audiences.includes("pov_actor") ? [viewer.povEntityId] : [];
+    where=sql`${where} AND COALESCE(data_jsonb#>>'{whoseOf,presumedEntityId}',data_jsonb#>>'{whoseOf,legalEntityId}',
+      data_jsonb->>'presumedHolderEntityId',data_jsonb->>'primaryHolderEntityId',owner_entity_id)=ANY(${ids}::text[])
+      AND (data_jsonb->>'heldInTrustForEntityId' IS NULL OR data_jsonb->>'trustRevealed'='true')
+      AND COALESCE(data_jsonb->>'lens','')<>'legal_omniscient'`;
+  }
+  return sql`SELECT * FROM (${visible}) r WHERE ${where}`;
+}
+
+function decode(cursor:string) {
+  if (typeof cursor!=="string" || cursor.length>8192) throw new TypeError("Invalid record cursor");
+  const v=JSON.parse(Buffer.from(cursor,"base64url").toString());
+  if (!Array.isArray(v) || v.length!==4 || !Number.isSafeInteger(v[0]) || typeof v[1]!=="string" ||
+    v[2]!==null && typeof v[2]!=="string" || typeof v[3]!=="string") throw new TypeError("Invalid record cursor");
+  return {seq:Number(v[0]),scope:String(v[1]),value:v[2] as string|null,id:String(v[3])};
+}
+export function pinnedScope<T extends Scope & {cursor?:string}>(q:T):T {
+  return q.cursor && q.asOfStateSeq==null && q.asOfTurnSeq==null ? {...q,asOfStateSeq:decode(q.cursor).seq} : q;
+}
+function record(q:TableKey,c:Cut,r:Row,viewer?:ViewerMembrane) {
+  const data=r.data_jsonb;
+  const restricted=viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
+  if (restricted && data && typeof data==="object") {
+    if (data.whoseOf?.presumedEntityId) delete data.whoseOf.legalEntityId;
+    if (data.presumedHolderEntityId) delete data.primaryHolderEntityId;
+    delete data.accessGrants;
+  }
+  return {blueprintId:q.blueprintId,tableId:q.tableId,recordId:String(r.record_id),realityId:c.realityId,
+    stateSeq:Number(r.state_seq),parentRecordId:r.parent_record_id as string|null,data:data as unknown};
+}
+export async function queryRecordsAt(sql:Database,c:Cut,q:RecordQuery,edits:Pending=[]) {
+  const limit=pageLimit(q.limit), sort=q.sortBy ?? "recordId", desc=q.direction==="desc";
+  if (!["sortNum","sortText","recordId"].includes(sort)) throw new TypeError("Invalid sort column");
+  const key=sql.identifier(indexed(sort)), scope=String(Bun.hash(JSON.stringify([c.worldId,c.branchId,c.realityId,q.blueprintId,q.tableId,
+    sort,desc,q.filters,q.q,q.parentIds,q.viewerMembrane])));
+  const after=q.cursor ? decode(q.cursor) : undefined;
+  if (after && (after.scope!==scope || after.seq!==c.seq)) throw new RangeError("The cursor belongs to another page");
+  const seek=!after ? sql`` : after.value==null ? sql`WHERE ${key} IS NULL AND record_id>${after.id}`
+    : sql`WHERE (${key} ${desc ? sql`<` : sql`>`} ${after.value} OR (${key}=${after.value} AND record_id>${after.id}) OR ${key} IS NULL)`;
+  const order=sql`${key} ${desc ? sql`DESC` : sql`ASC`} NULLS LAST,record_id ASC`;
+  const rows=await sql`WITH page AS (SELECT * FROM (${selection(sql,c,q,edits)}) live ${seek}
+      ORDER BY ${order} LIMIT ${limit+1}), sized AS (
+      SELECT *,sum(octet_length(data_jsonb::text)) OVER (ORDER BY ${order}) AS bytes FROM page)
+    SELECT record_id,state_seq,parent_record_id,${key}::text AS anchor,bytes,
+      CASE WHEN bytes<=262144 THEN data_jsonb END AS data_jsonb FROM sized ORDER BY ${order} LIMIT ${limit+1}`;
+  const page=rows.slice(0,limit).filter(r=>Number(r.bytes)<=262144);
+  if (rows.length && !page.length) throw new RangeError("A record exceeds the host response budget");
+  const last=page.at(-1);
+  const nextCursor=last && page.length<rows.length ?
+    Buffer.from(JSON.stringify([c.seq,scope,last.anchor,last.record_id])).toString("base64url") : null;
+  return {items:page.map(r=>record(q,c,r,q.viewerMembrane)),nextCursor,asOfStateSeq:c.seq,
+    asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId};
+}
+
+export async function aggregateAt(sql:Database,c:Cut,q:AggregateQuery,edits:Pending=[]) {
+  const key=indexed(q.field ?? "sortNum");
+  if (!["num_a","num_b"].includes(key)) throw new TypeError("Choose a numeric column");
+  const field=sql.identifier(key),group=q.groupBy && sql.identifier(indexed(q.groupBy));
+  const op=q.aggregate ?? "count",limit=pageLimit(q.limit);
+  const expr=op==="sum" ? sql`sum(${field})` : op==="min" ? sql`min(${field})` :
+    op==="max" ? sql`max(${field})` : op==="count" ? sql`count(*)` : undefined;
+  if (!expr || q.groupBy==="tags") throw new TypeError("Unsupported aggregation");
+  const rows=await sql`SELECT ${group || sql`NULL`} AS bucket,${expr} AS value FROM (${selection(sql,c,q,edits)}) r
+    ${group ? sql`GROUP BY ${group} ORDER BY ${group}` : sql``} LIMIT ${limit+1}`;
+  if (rows.length>limit) throw new RangeError("Narrow the grouping to fit the response");
+  return rows.map(r=>{
+    const value=r.value===null ? null : Number(r.value);
+    if (value!==null && !Number.isSafeInteger(value)) throw new RangeError("Aggregate exceeds safe precision");
+    return {group:r.bucket as string|number|null,value};
+  });
+}
+function readTable<T>(sql:Database,q:Scope & RecordQuery,read:(tx:Database,c:Cut)=>Promise<T>) {
+  return atReadCut(sql,pinnedScope(q),async (tx,c)=>{
+    const viewer=q.viewerMembrane;
+    if (viewer) {
+      const [mount]=await mountsAt(tx,c,q.blueprintId);
+      const table=mount?.bundle?.tables?.find(t=>t.tableId===q.tableId);
+      if (!mount?.enabled || mount.granularity==="off" || !table || table.audiences &&
+        !table.audiences.some(a=>viewer.audiences.includes(a) && (viewer.veilState==="open" || a==="pov_actor")))
+        throw new Error("Table unavailable to this viewer");
+    }
+    return read(tx,c);
+  });
+}
+export function queryBlueprintRecords(sql:Database,q:Scope & RecordQuery) {
+  return readTable(sql,q,(tx,c)=>queryRecordsAt(tx,c,q));
+}
+export async function getBlueprintRecord(sql:Database,q:Scope & RecordKey & {viewerMembrane?:ViewerMembrane}) {
+  return (await queryBlueprintRecords(sql,{...q,filters:{recordId:q.recordId},limit:1})).items[0] ?? null;
+}
+export function aggregateBlueprintRecords(sql:Database,q:Scope & AggregateQuery) {
+  return readTable(sql,q,(tx,c)=>aggregateAt(tx,c,q));
+}
+export async function countBlueprintRecords(sql:Database,q:Scope & RecordQuery) {
+  return (await aggregateBlueprintRecords(sql,{...q,aggregate:"count",groupBy:undefined}))[0].value!;
+}
+
+// One representative and the complete rollup per visible parent. Row numbers
+// are assigned *after* the contributor membrane, never on the parent's page.
+export async function joinedAt(sql:Database,c:Cut,q:AggregateQuery,parentIds:string[]) {
+  const source=selection(sql,c,{...q,parentIds},[]);
+  const key=sql.identifier(indexed(q.sortBy ?? "recordId"));
+  const field=sql.identifier(indexed(q.field ?? "sortNum"));
+  const rollup=q.aggregate==="sum" ? sql`sum(${field})` : q.aggregate==="min" ? sql`min(${field})` :
+    q.aggregate==="max" ? sql`max(${field})` : sql`count(*)`;
+  const rows=await sql`WITH ranked AS (
+      SELECT record_id,parent_record_id,data_jsonb,state_seq,${rollup} OVER (PARTITION BY parent_record_id) AS total,
+        row_number() OVER (PARTITION BY parent_record_id ORDER BY ${key} ${q.direction==="desc" ? sql`DESC` : sql`ASC`}
+          NULLS LAST, record_id ASC) AS ordinal FROM (${source}) r
+    ), page AS (
+      SELECT *,sum(octet_length(data_jsonb::text)) OVER () AS bytes FROM ranked WHERE ordinal=1
+    ) SELECT parent_record_id,record_id,state_seq,total,bytes,CASE WHEN bytes<=262144 THEN data_jsonb END AS data_jsonb
+      FROM page ORDER BY parent_record_id LIMIT ${pageLimit(parentIds.length || 1)}`;
+  return rows.map(r=>{
+    if (Number(r.bytes)>262144 || r.total!=null && !Number.isSafeInteger(Number(r.total)))
+      throw new RangeError("Narrow the extension results");
+    return {...record(q,c,r,q.viewerMembrane),aggregate:r.total==null ? null : Number(r.total)};
+  });
+}

@@ -2,7 +2,7 @@
 // current inputs. The host commits exactly those inputs and owns the Undo receipt.
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { Action, Args, Field, NodeOf, ViewNode } from "../../blueprints/viewspec";
+import type { Action, Args, FormArgs, Field, NodeOf, ViewNode } from "../../blueprints/viewspec";
 import { isPlainViewText } from "../../blueprints/viewspec";
 
 export interface Receipt {
@@ -10,11 +10,16 @@ export interface Receipt {
   undoLabel?: string;
   undo: () => Promise<void>;
 }
-export interface ViewHost {
+type PickerRow={entityId:string;displayName:string;kind:string;subtitle?:string};
+type PickerField=Extract<Field,{kind:"entity_query"}>;
+type PickerPage={items:PickerRow[];nextCursor?:string|null};
+export interface ViewHost<Values extends FormArgs=Args> {
+  asOfStateSeq?:number;
+  pickEntities?(field:PickerField,q:string,cursor:string|undefined,signal:AbortSignal):Promise<PickerPage>;
   // A shell-owned receipt survives filtering, virtualization and replaced nodes.
   showReceipt?(receipt: Receipt): void;
-  preview(action: NodeOf<"VerbForm">, args: Args, signal: AbortSignal): Promise<string>;
-  commit(action: Action, args: Args): Promise<Receipt>;
+  preview(action: NodeOf<"VerbForm">, args: Values, signal: AbortSignal): Promise<string>;
+  commit(action: Action, args: Values): Promise<Receipt>;
   openEntity(id: string): void;
   openReceipt(id: string): void;
   page(cursor: string): void;
@@ -22,7 +27,8 @@ export interface ViewHost {
   moveToken(id: string, parcelId: string, x: number, y: number): void;
 }
 export interface ViewContext {
-  host: ViewHost;
+  host: ViewHost<FormArgs>;
+  readOnly?:boolean;
   mobile: boolean;
   desktop: boolean;
   render: (nodes: ViewNode[]) => ComponentChildren;
@@ -77,7 +83,7 @@ function useChange() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const running = useRef(false);
-  async function run(action?: Action, args: Args = {}) {
+  async function run(action?: Action, args: FormArgs = {}) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
@@ -137,9 +143,9 @@ export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
   </div>;
 }
 
-type Input = { field: Field; value: Args[string] | undefined; set(value?: Args[string]): void };
+type Input = { field: Field; value: FormArgs[string] | undefined; set(value?: FormArgs[string]): void };
 function AmountInput({ field, value, set }: Input & { field: Extract<Field, { kind: "amount" }> }) {
-  const estimate = typeof value === "object" && value.kind === "vague";
+  const estimate = typeof value === "object" && !Array.isArray(value) && value.kind === "vague";
   return <fieldset><legend>{field.label}</legend>
     <div class="row">
       <button type="button" aria-pressed={!estimate} onClick={() => estimate && set()}>Exact</button>
@@ -152,14 +158,70 @@ function AmountInput({ field, value, set }: Input & { field: Extract<Field, { ki
         {["trivial", "modest", "significant", "heavy", "ruinous"].map(b => <option value={b}>{b[0].toUpperCase() + b.slice(1)}</option>)}
       </select></label>
     </> : <label>{field.unit}<input type="number" inputMode="decimal" required={field.required}
-      value={typeof value === "object" && value.kind === "exact" ? value.value : ""} min={field.min} max={field.max} step={field.step ?? "any"}
+      value={typeof value === "object" && !Array.isArray(value) && value.kind === "exact" ? value.value : ""} min={field.min} max={field.max} step={field.step ?? "any"}
       onInput={e => set(e.currentTarget.value ? { kind: "exact", unit: field.unit, value: e.currentTarget.valueAsNumber } : undefined)} /></label>}
+  </fieldset>;
+}
+
+async function pickerPage(host:ViewHost<FormArgs>,field:PickerField,q:string,cursor:string|undefined,signal:AbortSignal) {
+  if (host.pickEntities) return host.pickEntities(field,q,cursor,signal);
+  const scope=location.hash.match(/^#\/w\/([^/?#]+)\/b\/([^/?#]+)/);
+  if (!scope) throw new Error("Open a world to search");
+  const params=new URLSearchParams({q,limit:"25"});
+  if (cursor) params.set("cursor",cursor);
+  if (field.entityKinds) params.set("kinds",field.entityKinds.join(","));
+  if (field.blueprintTable) params.set("blueprintTable",field.blueprintTable);
+  if (host.asOfStateSeq!=null) params.set("asOfStateSeq",String(host.asOfStateSeq));
+  const url="/api/v1/worlds/"+scope[1]+"/branches/"+scope[2]+"/entities/picker?"+params;
+  const response=await fetch(url,{signal,credentials:"same-origin",headers:{"x-rpe-veil":"down"}});
+  if (!response.ok) throw new Error("Search unavailable");
+  const page:PickerPage=await response.json();
+  if (!Array.isArray(page.items) || page.items.some(r=>!r.displayName || !r.entityId)) throw new Error("Invalid search results");
+  return page;
+}
+
+export function EntityQueryPicker({field,value,set}:Input & {field:PickerField}) {
+  const {host}=useView();
+  const [query,edit]=useState(""),[trail,move]=useState<string[]>([]),[retry,reload]=useState(0);
+  const [page,show]=useState<PickerPage>(),[failed,fail]=useState(false);
+  const [labels,name]=useState<Record<string,string>>({});
+  const selected=Array.isArray(value) ? value : typeof value==="string" ? [value] : [];
+  useEffect(()=>{
+    const controller=new AbortController(),{signal}=controller;
+    show(undefined);fail(false);
+    const timer=setTimeout(()=>{
+      void pickerPage(host,field,query.trim(),trail.at(-1),signal).then(data=>{
+        if (!signal.aborted) show(data);
+      }).catch(()=>{if (!signal.aborted) fail(true);});
+    },180);
+    return ()=>{controller.abort();clearTimeout(timer);};
+  },[host,field,query,trail,retry]);
+  function toggle(id:string,label:string) {
+    const ids=selected.includes(id) ? selected.filter(s=>s!==id) : field.allowMultiple ? [...selected,id] : [id];
+    name({...labels,[id]:label});
+    set(ids.length ? field.allowMultiple ? ids : ids[0] : undefined);
+  }
+  return <fieldset class="stack"><legend>{field.label}</legend>
+    <div class="row">{selected.map((id,i)=>{
+      const label=labels[id] ?? page?.items.find(r=>r.entityId===id)?.displayName ?? "Selection "+(i+1);
+      return <button type="button" onClick={()=>toggle(id,label)}>Remove {label} ×</button>;
+    })}</div>
+    <input type="search" aria-label={"Find "+field.label} placeholder={field.placeholder ?? "Search by name"}
+      value={query} onInput={e=>{edit(e.currentTarget.value);move([]);}} />
+    {failed ? <div role="alert">Search couldn’t load. <button type="button" onClick={()=>reload(retry+1)}>Retry</button></div>
+      : !page ? <p role="status">Searching…</p> : !page.items.length ? <p>No matches. Try another name.</p> :
+        page.items.map(row=><button type="button" key={row.entityId} aria-pressed={selected.includes(row.entityId)}
+          onClick={()=>toggle(row.entityId,row.displayName)}>{row.displayName} · {row.kind}
+          {row.subtitle && <small> — {row.subtitle}</small>}</button>)}
+    <div class="row">{trail.length>0 && <button type="button" onClick={()=>move(trail.slice(0,-1))}>Previous</button>}
+      {page?.nextCursor && <button type="button" onClick={()=>move([...trail,page.nextCursor!])}>Next</button>}</div>
   </fieldset>;
 }
 
 function InputField({ field, value, set }: Input) {
   const [query, setQuery] = useState("");
   switch (field.kind) {
+    case "entity_query": return <EntityQueryPicker field={field} value={value} set={set} />;
     case "amount": return <AmountInput field={field} value={value} set={set} />;
     case "enum": return <fieldset><legend>{field.label}</legend><div class="row">
       {field.options.map(choice => <button type="button" aria-pressed={choice === value} onClick={() => set(choice)}>{choice}</button>)}
@@ -190,18 +252,19 @@ function InputField({ field, value, set }: Input) {
   }
 }
 
-function ready(fields: Field[], args: Args) {
+function ready(fields: Field[], args: FormArgs) {
   return fields.every(f => {
     const v = args[f.key];
     if (v === undefined) return !f.required;
     switch (f.kind) {
       case "amount":
       case "number": {
-        if (f.kind === "amount" && typeof v === "object" && v.kind === "vague") return !!v.prose.trim() && isPlainViewText(v.prose);
-        const n = f.kind === "amount" && typeof v === "object" && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "vague") return !!v.prose.trim() && isPlainViewText(v.prose);
+        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "exact" && v.unit === f.unit ? v.value : v;
         return typeof n === "number" && Number.isFinite(n) && n >= (f.min ?? -Infinity) && n <= (f.max ?? Infinity);
       }
       case "enum": return typeof v === "string" && f.options.includes(v);
+      case "entity_query": return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v==="string" && !!v;
       case "entity": return f.options.some(o => o.id === v);
       case "toggle": return typeof v === "boolean";
       case "text": return typeof v === "string" && (!f.required || !!v.trim());
@@ -211,9 +274,9 @@ function ready(fields: Field[], args: Args) {
 
 export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
   const { host } = useView();
-  const [args, setArgs] = useState<Args>(node.defaults ?? {});
+  const [args, setArgs] = useState<FormArgs>(node.defaults ?? {});
   const [open, setOpen] = useState(false);
-  const [trial, setTrial] = useState<{ inputs: Args; summary?: string }>();
+  const [trial, setTrial] = useState<{ inputs: FormArgs; summary?: string }>();
   const change = useChange();
   const dry = node.previewMode === "dry_run";
   const valid = ready(node.fields, args);
@@ -296,6 +359,7 @@ const wallTime = new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-di
 export function TimelineList({ node }: { node: NodeOf<"TimelineList"> }) {
   const { render, host } = useView();
   const [filter, setFilter] = useState("");
+  const {pagination}=node;
   const items = node.items.filter(i => !filter || i.badges?.some(b => b.label === filter));
   return <section class="stack">
     {node.filters && <div class="row">{["", ...node.filters].map(f =>
@@ -306,5 +370,10 @@ export function TimelineList({ node }: { node: NodeOf<"TimelineList"> }) {
       {i.badges?.length ? render([{ type: "BadgeStrip", badges: i.badges }]) : null}
       {i.sourceReceiptRef && <button class="ghost" onClick={() => host.openReceipt(i.sourceReceiptRef!)}>View receipt ↗</button>}
     </li>)}</ol> : render([node.emptyNotice])}
+    {pagination && <nav class="row" aria-label="Timeline pages">
+      {pagination.previous && <button onClick={()=>host.page(pagination.previous!)}>Previous</button>}
+      <span>{pagination.total ?? node.items.length} entries</span>
+      {pagination.next && <button onClick={()=>host.page(pagination.next!)}>Next</button>}
+    </nav>}
   </section>;
 }

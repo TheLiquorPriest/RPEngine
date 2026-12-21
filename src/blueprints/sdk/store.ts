@@ -6,7 +6,7 @@ import { atomic, effective, lineage, pageSize, readCut, type Cut, type Database,
 import { blueprintRows, captureBlueprintDeltas, type BlueprintDelta } from "../../kernel/cow/projections";
 import { HeadSeqConflictError, lockBranch, mutate, type WriteRequest } from "../../kernel/cow/write";
 import { compile } from "@earendil-works/pi-schema";
-import { BlueprintConfigSchema, type BlueprintConfig, type BlueprintArchetype, type BlueprintBundle } from "./schema";
+import { defineBlueprint, BlueprintConfigSchema, type BlueprintConfig, type BlueprintArchetype, type BlueprintDefinition, type BlueprintBundle } from "./schema";
 import { topologicalRanks, type BlueprintExecutor } from "./runtime";
 import { validateBlueprintBundle } from "../forge/validate";
 
@@ -15,7 +15,7 @@ export interface BlueprintWrite extends Scope {
 }
 export async function lockedCut(tx: TransactionSql, q: BlueprintWrite) {
   q.signal?.throwIfAborted();
-  if (q.asOfTurnSeq != null) throw new Error("Cannot write to a historical cut");
+  if (q.asOfTurnSeq != null || q.asOfStateSeq != null) throw new Error("Cannot write to a historical cut");
   await lockBranch(tx,q);
   const c = await readCut(tx,q);
   if (q.expectedHeadSeq != null && c.headSeq !== q.expectedHeadSeq) throw new HeadSeqConflictError(q.expectedHeadSeq);
@@ -112,7 +112,7 @@ export async function readBlueprintTick(sql: Database, q: Scope & TickKey) {
   return atReadCut(sql,q,(tx,c)=>tickAt(tx,c,{ blueprintId,scheduleId,entityId,periodKey }));
 }
 
-export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[]) {
+export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[], legacy=true) {
   if (entityIds.length>200) throw new RangeError("Select a smaller entity slice");
   const entities = await sql`WITH page AS (
       SELECT entity_id,canonical_name,state_json FROM (${effective(sql,c)}) e WHERE NOT deleted AND entity_id=ANY(${entityIds}::text[]) LIMIT 200
@@ -120,18 +120,20 @@ export async function loadSnapshot(sql: Database, c: Cut, entityIds: string[]) {
       SELECT *,sum(octet_length(state_json::text)) OVER (ORDER BY entity_id) AS bytes FROM page
     ) SELECT canonical_name,CASE WHEN bytes<=4194304 THEN state_json END AS state FROM sized ORDER BY entity_id LIMIT 200`;
   if (entities.some(r=>!r.state)) throw new RangeError("Entity snapshot exceeds worker budget");
+  const states=entities.map(r=>({...r.state,canonicalName:r.canonical_name}) as EntityState);
+  if (!legacy) return {entities:states,relations:[],components:[],archetypes:[]};
   const relations = await sql`WITH l AS (${lineage(sql,c)}), latest AS (
-    SELECT DISTINCT ON (relation_id) e.* FROM l JOIN rpe_v5.rpe_entity_relation e USING(branch_id)
-    WHERE world_id=${c.worldId} AND reality_id=${c.realityId} AND turn_seq<=l.max_seq
+    SELECT DISTINCT ON (relation_id) e.* FROM l JOIN rpe_v5.rpe_relation_rev e USING(branch_id)
+    WHERE world_id=${c.worldId} AND reality_id=${c.realityId} AND state_seq<=l.max_seq
       AND (from_entity_id=ANY(${entityIds}::text[]) OR to_entity_id=ANY(${entityIds}::text[]))
-    ORDER BY relation_id,l.ord DESC,turn_seq DESC
-    ) SELECT relation_id AS "relationId",type,from_entity_id AS "fromEntityId",to_entity_id AS "toEntityId",
-      attributes,visibility FROM latest WHERE NOT deleted ORDER BY relation_id LIMIT 201`;
+    ORDER BY relation_id,l.ord DESC,state_seq DESC
+    ) SELECT relation_id AS "relationId",relation_type AS type,from_entity_id AS "fromEntityId",to_entity_id AS "toEntityId",
+      attributes_jsonb AS attributes,visibility FROM latest WHERE NOT deleted ORDER BY relation_id LIMIT 201`;
   if (relations.length>200) throw new RangeError("Select a smaller relation slice");
   const components = await componentsAt(sql,c,{ entityIds });
   if (components.length===200 && (await componentsAt(sql,c,{ entityIds,limit:1,cursor:componentCursor(components[199]) })).length)
     throw new RangeError("Select a smaller component slice");
-  return { entities:entities.map(r=>({...r.state,canonicalName:r.canonical_name}) as EntityState), relations:[...relations],
+  return { entities:states, relations:[...relations],
     components, archetypes:await archetypesAt(sql,c,{}) };
 }
 export function componentCursor(row: BlueprintComponent) {
@@ -169,7 +171,7 @@ export function componentDelta(b: BlueprintBundle, c: Cut, entityId: string, com
 }
 
 export async function persistDeltas(tx: TransactionSql, c: Cut, q: BlueprintWrite, b: Pick<BlueprintBundle,"id"|"semver">,
-  op: "blueprint.mount" | "blueprint.archetype" | "blueprint.evolve", edits: BlueprintDelta[]) {
+  op: "blueprint.record" | "blueprint.mount" | "blueprint.archetype" | "blueprint.evolve", edits: BlueprintDelta[]) {
   const { local,after } = await captureBlueprintDeltas(tx,c,edits);
   const request: WriteRequest = { ...q,expectedHeadSeq:c.seq,blueprintId:b.id,blueprintSemver:b.semver };
   return await mutate(tx,request,op,async () => ({
@@ -177,13 +179,13 @@ export async function persistDeltas(tx: TransactionSql, c: Cut, q: BlueprintWrit
     targetEntityIds:edits.flatMap(d=>"entity_id" in d.key ? [d.key.entity_id] : []),
   }));
 }
-export async function planMount(c: Cut, all: BlueprintMount[], q: BlueprintWrite & { bundle: BlueprintBundle; config?: BlueprintConfig },
+export async function planMount(c: Cut, all: BlueprintMount[], q: BlueprintWrite & { bundle: BlueprintDefinition; config?: BlueprintConfig },
   executor: BlueprintExecutor) {
-  const b = q.bundle;
+  const b = defineBlueprint(q.bundle);
   if (!configValidator.check(q.config ?? {})) throw new Error("Invalid Blueprint config");
   const prior = all.find(m=>m.blueprintId===b.id);
   if (prior?.bundle && prior.semver!==b.semver) throw new Error("Use a rule amendment to change versions");
-  const peers = all.flatMap(m=>m.bundle && m.blueprintId!==b.id ? [m.bundle] : []);
+  const peers = all.flatMap(m=>m.enabled && m.bundle && m.blueprintId!==b.id ? [m.bundle] : []);
   try {
     await validateBlueprintBundle(b,executor,peers,q.signal);
   } catch (cause) {
@@ -198,7 +200,7 @@ export async function planMount(c: Cut, all: BlueprintMount[], q: BlueprintWrite
     .concat(mount.enabled ? [b] : []));
   return [mountDelta(mount,c.seq+1),...b.archetypes.map(a=>archetypeDelta(b,a))];
 }
-export async function mountBlueprint(sql: Database, q: BlueprintWrite & { bundle: BlueprintBundle; config?: BlueprintConfig },
+export async function mountBlueprint(sql: Database, q: BlueprintWrite & { bundle: BlueprintDefinition; config?: BlueprintConfig },
   executor: BlueprintExecutor) {
   return atomic(sql,async tx=>{
     const c = await lockedCut(tx,q);
@@ -226,3 +228,7 @@ export async function writeBlueprintArchetype(sql: Database, q: BlueprintWrite &
     return await persistDeltas(tx,c,q,m.bundle,"blueprint.archetype",[archetypeDelta(m.bundle,q.archetype)]);
   });
 }
+
+export * from "./query";
+export * from "./records";
+export { hydrateViewSpecV2, type HydrationRequest } from "./hydrate";

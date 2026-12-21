@@ -2,15 +2,15 @@
 // row actions, empty states and both sides of comparisons, before rendering any of it.
 import { compile } from "@earendil-works/pi-schema";
 import {
-  HOST_SLOT_ALLOWED_AUDIENCES, ViewSpecDocumentSchema, type BlueprintAudience, type HostSlot,
-  type ViewSpecDocument, type ViewNode,
+  HOST_SLOT_ALLOWED_AUDIENCES, ViewSpecDocumentSchema, type BlueprintAudience, type ViewSpecV2HostSlot,
+  type ViewSpecV2Document, type ViewSpecDocument, type HostSlot, type ViewNode,
 } from "./schema";
 import { auditHumanCopy } from "./human-copy";
 
 const documentValidator = compile(ViewSpecDocumentSchema);
 const executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\bon\w+\s*=|@import\b|url\s*\(|[{}]\s*[-\w]+\s*:/i;
 const inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
-const primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|kindBadge|aliasUsed)$/;
+const primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|readOnlyCopy|placeholder|kindBadge|aliasUsed)$/;
 const keyName = /\b[a-z][a-z0-9]*[A-Z]\w*\b/;
 
 export function isPlainViewText(text: string) {
@@ -18,13 +18,15 @@ export function isPlainViewText(text: string) {
 }
 
 export interface MountScope {
-  hostSlot?: HostSlot;
+  hostSlot?: ViewSpecV2HostSlot;
+  readOnly?:boolean;
+  readOnlyCompanion?:boolean;
   // Taken from the host's active veil / viewer membrane, never from Blueprint data.
   audiences?: readonly BlueprintAudience[];
   verbAudience?: (verb: string) => BlueprintAudience | undefined;
 }
-export type ValidationResult =
-  | { ok: true; value: ViewSpecDocument; errors: [] }
+export type ValidationResult<T=ViewSpecV2Document> =
+  | { ok: true; value: T; errors: [] }
   | { ok: false; errors: string[] };
 
 function unique(values: string[]) {
@@ -59,6 +61,16 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
       ids.add(row.id);
     }
   }
+  if (node.type==="MatrixGrid") {
+    const rows=node.rows.map(r=>r.id),columns=node.columns.map(r=>r.id);
+    if (!unique(rows) || !unique(columns) || !unique(node.cells.map(c=>JSON.stringify([c.rowId,c.columnId]))) ||
+      node.cells.some(c=>!rows.includes(c.rowId) || !columns.includes(c.columnId)))
+      errors.add("Give each cell a single matching row and column.");
+  }
+  if (node.type==="BoardView" && (!unique(node.columns.map(c=>c.id)) ||
+    !unique(node.columns.flatMap(c=>c.cards.map(card=>card.id))) ||
+    node.columns.some(c=>c.count<c.cards.length || c.count>c.cards.length && !c.pagination)))
+    errors.add("Check each stage count and give every card a different reference. Add pages for more cards.");
   if (node.type === "CycleDial" && node.filled > node.segments) errors.add("Use at most one mark per clock segment.");
   if (node.type === "Constellation") {
     const ids = node.nodes.map(n => n.id);
@@ -70,6 +82,9 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
     const floors = node.floors?.map(f => f.id) ?? [];
     const rooms = node.parcels.map(p => p.id);
     const ids = node.tokens.map(t => t.id);
+    if (node.geometryMode==="hex_grid" && !node.hexMeta || node.geometryMode==="node_route_map" && !node.routes ||
+        node.routes?.some(r=>!rooms.includes(r.from) || !rooms.includes(r.to)))
+      errors.add("Check the map scale and connect routes to places on this map.");
     if (!unique(floors) || !unique(rooms) || !unique(ids) || (node.activeFloorId && !floors.includes(node.activeFloorId)) ||
         node.parcels.some(p => floors.length ? !floors.includes(p.floorId ?? "") : !!p.floorId) ||
         node.tokens.some(t => !rooms.includes(t.parcelId)) ||
@@ -80,6 +95,36 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
   }
 }
 
+// Project only schema-declared action positions. Payload fields named actions
+// in data maps must not disappear just because this is a Companion view.
+export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
+  if (view.readOnlyMode==="omit_panel") return null;
+  const copy=structuredClone(view);
+  let changed=false;
+  function strip(value:unknown) {
+    if (!value || typeof value!=="object") return;
+    for (const [key,child] of Object.entries(value)) {
+      if (["args","defaults","cells","metrics"].includes(key) && !Array.isArray(child)) continue;
+      if (["actions","batchActions","primaryAction","verbForm","interactiveVerb"].includes(key)) {
+        Reflect.deleteProperty(value,key);
+        changed=true;
+      } else if (Array.isArray(child)) {
+        const kept=child.filter(v=>v?.type!=="ActionButton" && v?.type!=="VerbForm");
+        changed ||= kept.length!==child.length;
+        Reflect.set(value,key,kept);
+        kept.forEach(strip);
+      } else strip(child);
+    }
+  }
+  strip(copy.nodes);
+  copy.nodes=copy.nodes.filter(n=>n.type!=="ActionButton" && n.type!=="VerbForm");
+  if (changed || !copy.nodes.length || copy.nodes.length!==view.nodes.length || copy.readOnlyCopy)
+    copy.nodes.push({type:"Callout",title:"Read only",tone:"info",body:copy.readOnlyCopy ?? "Manage these details in Full Studio."});
+  return copy;
+}
+
+export function validateViewSpec(input:unknown,scope:MountScope & {hostSlot:HostSlot}):ValidationResult<ViewSpecDocument>;
+export function validateViewSpec(input:unknown,scope?:MountScope):ValidationResult;
 export function validateViewSpec(input: unknown, scope: MountScope = {}): ValidationResult {
   const errors = new Set<string>();
   try {
@@ -94,6 +139,15 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
       return { ok: false, errors: [...errors] };
     }
     const { hostSlot } = parsed.value;
+    const view=scope.readOnly || scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
+    if (!view) return scope.hostSlot && scope.hostSlot!==hostSlot ? {ok:false,errors:["Choose the correct panel."]} :
+      {ok:true,value:{...parsed.value,nodes:[]},errors:[]};
+    if ((view.workspace || view.queries) && !view.readOnlyMode) errors.add("Choose how this panel appears on a read-only screen.");
+    for (const binding of [...Object.values(view.$bind ?? {}),...Object.values(view.$agg ?? {})]) {
+      const [query]=binding.split(".");
+      if (/(^|\.)\d+(\.|$)/.test(binding) || query!=="$selectedId" && !Object.hasOwn(view.queries ?? {},query))
+        errors.add("Bind the panel to a named query without numbered positions.");
+    }
     if (scope.hostSlot && hostSlot !== scope.hostSlot) errors.add("Choose a view made for this panel.");
     const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
     const viewer = scope.audiences ?? (hostSlot === "wiki.entity.infobox" || hostSlot === "world.atlas.lens" ||
@@ -118,8 +172,8 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
         }
       }
     }
-    visit(parsed.value);
-    return errors.size ? { ok: false, errors: [...errors] } : { ok: true, value: parsed.value, errors: [] };
+    visit(view);
+    return errors.size ? { ok: false, errors: [...errors] } : { ok: true, value: view, errors: [] };
   } catch {
     return { ok: false, errors: ["Check for circular references or excessive nesting in Blueprint Forge."] };
   }

@@ -1,10 +1,9 @@
 // CORE §§1.3, 9.1. Build text for the supervisor's metered VM. The host never
-// evaluates a guest expression or supplies callbacks, clocks or random sources.
+// evaluates a guest expression. Guests can only request typed host operations.
 import { compile } from "@earendil-works/pi-schema";
 import { BlueprintFault, type BlueprintCall, type RunOptions } from "../../supervisor";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
-import type { BlueprintBudgetFault } from "../../kernel/types";
-import { CausalEnvelopeSchema, type BlueprintBundle } from "./schema";
+import { CausalEnvelopeSchema, defineBlueprint, type BlueprintDefinition, type BlueprintBudgetFault, type BlueprintBundle } from "./schema";
 
 export interface BlueprintExecutor {
   readonly inline?: boolean;
@@ -13,14 +12,14 @@ export interface BlueprintExecutor {
 
 function handler(source: string, evolve = false) {
   const s = source.trim();
-  if (/^[A-Za-z_$][\w$]*$/.test(s) || /^(?:function\b|\(?[\w$ ,{}]*\)?\s*=>|\(function\b)/.test(s)) return "(" + s + "\n)";
+  if (/^[A-Za-z_$][\w$]*$/.test(s) || /^(?:async\s*)?(?:function\b|\(?[\w$ ,{}]*\)?\s*=>|\((?:async\s+)?function\b)/.test(s)) return "(" + s + "\n)";
   return "(function(" + (evolve ? "entityComponents, vOld, vNew" : "input, bp") + "){\n" + s + "\n})";
 }
 
 function moduleBody(b: BlueprintBundle) {
   // A single script in the hardened arena. Named exports are lexical bindings,
   // never imports through an ambient module loader.
-  return (b.guestModuleSource ?? b.guestSource ?? "").replace(/^(\s*)export\s+(?=function\s|const\s|let\s|class\s)/gm, "$1");
+  return (b.guestModuleSource ?? b.guestSource ?? "").replace(/^(\s*)export\s+(?=(?:async\s+)?function\s|const\s|let\s|class\s)/gm, "$1");
 }
 
 export async function compileGuest(executor: BlueprintExecutor, b: BlueprintBundle, signal?: AbortSignal) {
@@ -37,7 +36,10 @@ export async function compileGuest(executor: BlueprintExecutor, b: BlueprintBund
 const prelude = `
   const {state, entities, components, archetypes, relations, clockMs, sovereignty, granularity, args, event} = snapshot;
   const rolls = [];
+  const cursor = method => async (...args) => JSON.parse(await kernelRpc(JSON.stringify({method,args})));
   const bp = Object.freeze({
+    get:cursor("get"),query:cursor("query"),count:cursor("count"),aggregate:cursor("aggregate"),
+    put:cursor("put"),tombstone:cursor("tombstone"),callVerb:cursor("callVerb"),
     component: (entityId, componentId, blueprintId = snapshot.blueprintId) =>
       components.find(c => c.entityId === entityId && c.componentId === componentId && c.blueprintId === blueprintId)?.data,
     relation: (entityId, relationId, blueprintId = snapshot.blueprintId) =>
@@ -54,79 +56,103 @@ const prelude = `
   const input = Object.freeze({...snapshot, bp});
 `.replace(/\s+/g," ");
 
-// Avoid a QuickJS reviver callback for each property of a tiny guard input.
-// Computed keys preserve JSON semantics for arbitrary names including __proto__.
-function frozenLiteral(value: unknown): string {
-  if (!value || typeof value!=="object") return JSON.stringify(value) ?? "undefined";
-  const literal = Array.isArray(value) ? "["+value.map(frozenLiteral).join(",")+"]" :
-    "{"+Object.entries(value).map(([k,v])=>"["+JSON.stringify(k)+"]:"+frozenLiteral(v)).join(",")+"}";
-  return "Object.freeze("+literal+")";
+export type HostRpc = NonNullable<BlueprintCall["rpc"]>;
+export type Nested = Parameters<HostRpc>[2];
+export interface BlueprintLimits {
+  maxHostQueries?:number;maxHostWrites?:number;maxVerbCallDepth?:number;maxTotalHookCalls?:number;
 }
-
+type Target = Pick<BlueprintCall,"blueprintId"|"hookOrVerb">;
 const envelope = compile(CausalEnvelopeSchema);
 export interface GuestRun {
   executor: BlueprintExecutor;
   signal?: AbortSignal;
   seed: bigint;
   clockMs: number;
+  limits?:BlueprintLimits;
 }
 
 export class GuestBudget {
-  private elapsed = 0;
-  private sequence = 0;
-  constructor(private readonly run: GuestRun) {}
-
-  async invoke(b: BlueprintBundle, name: string, source: string, snapshot: object, evolve = false) {
-    const { executor, seed, clockMs, signal } = this.run;
+  private started?:number;
+  private sequence=0;
+  private queries=0;
+  private writes=0;
+  private hooks=0;
+  private fuel:number;
+  private stack=new Set<string>();
+  constructor(private readonly run:GuestRun) {
+    this.fuel=run.executor.inline ? 100_000 : 5_000_000;
+    for (const n of Object.values(run.limits ?? {}))
+      if (!Number.isSafeInteger(n) || n<0) throw new RangeError("Invalid Blueprint budget");
+  }
+  query(t:Target) {
+    if (++this.queries>Math.min(64,this.run.limits?.maxHostQueries ?? 64)) throw new BlueprintFault(t,"host_query_budget");
+  }
+  write(t:Target,n=1) {
+    this.writes+=n;
+    if (this.writes>Math.min(128,this.run.limits?.maxHostWrites ?? 128)) throw new BlueprintFault(t,"host_write_budget");
+  }
+  enter(t:Target,id:string,depth:number,hook:boolean) {
+    const key=JSON.stringify([t.blueprintId,t.hookOrVerb,id]);
+    if (this.stack.has(key)) throw new BlueprintFault(t,"reentrancy_cycle");
+    if (depth>Math.min(4,this.run.limits?.maxVerbCallDepth ?? 4)) throw new BlueprintFault(t,"verb_depth_budget");
+    if (hook && ++this.hooks>Math.min(64,this.run.limits?.maxTotalHookCalls ?? 64)) throw new BlueprintFault(t,"cascade_budget");
+    this.stack.add(key);
+    return ()=>this.stack.delete(key);
+  }
+  async invoke(b:BlueprintBundle,name:string,source:string,snapshot:object,evolve=false,rpc?:HostRpc,nested?:Nested) {
+    const {executor,seed,clockMs,signal}=this.run;
     signal?.throwIfAborted();
-    const remaining = (executor.inline ? 50 : 2500) - this.elapsed;
-    const callSeed = deriveDeterministicSeed(String(seed),0,"bp",this.sequence++);
-    const guest = handler(source,evolve);
-
-    // Escapes or access to the SDK / complete input always select the full ABI.
-    // Plain event guards can read frozen bindings without constructing helpers.
-    const simple = executor.inline && !evolve && !moduleBody(b) && guest.startsWith("(function(input, bp){\n")
-      && !/\b(?:input|bp|arguments|snapshot|rolls)\b|\\/.test(source);
+    this.started ??= performance.now();
+    const ms=executor.inline ? 50 : 2500;
+    const remaining=ms-(performance.now()-this.started);
+    const callSeed=deriveDeterministicSeed(String(seed),0,"bp",this.sequence++);
+    const guest=handler(source,evolve);
     const fields = {...snapshot,clockMs,blueprintId:b.id};
-    const bindings = simple ? Object.keys(fields).filter(k=>k!=="blueprintId" && source.includes(k)) : undefined;
-    const inlineArgs = bindings?.map(k=>frozenLiteral(Reflect.get(fields,k))).join(",");
-    const call: BlueprintCall = {
-      blueprintId: b.id, hookOrVerb: name, seed: callSeed, worldClockMs: clockMs,
-      fuel: executor.inline ? 100_000 : 5_000_000, timeoutMs: remaining,
-      source: bindings ? `((${bindings.join(",")})=>({value:${guest}(),rolls:[]}))(${inlineArgs})` : `(() => {
+    const call:BlueprintCall={
+      blueprintId:b.id,hookOrVerb:name,seed:callSeed,worldClockMs:clockMs,
+      fuel:this.fuel,timeoutMs:remaining,metered:true,
+      source:`(() => {
         const snapshot = JSON.parse(${JSON.stringify(JSON.stringify(fields))},(_,v)=>Object.freeze(v));
         ${prelude}
         const result = (() => {
           ${moduleBody(b)}
           return ${guest}(${evolve ? "args.entityComponents,args.vOld,args.vNew" : "input,bp"});
         })();
-        if (!result || typeof result !== "object" || typeof result.then === "function") throw new TypeError("Invalid guest result");
-        return { value: result, rolls };
+        return result && typeof result.then==="function" ? result.then(value=>({value,rolls})) : {value:result,rolls};
       })()`,
     };
-    if (remaining <= 0) throw new BlueprintFault(call,"cascade_budget");
-    const started = performance.now();
-    const reply = await executor.execute(call,{ signal, timeoutMs:Math.ceil(remaining) });
-    this.elapsed += performance.now() - started;
+    if (remaining<=0) throw new BlueprintFault(call,"timeout");
+    if (rpc) Object.defineProperty(call,"rpc",{value:rpc});
+    const measured=nested && rpc ? await nested(call,rpc) : await executor.execute(call,{signal,timeoutMs:Math.ceil(remaining)});
     signal?.throwIfAborted();
-    if (this.elapsed > (executor.inline ? 50 : 2500)) throw new BlueprintFault(call,"cascade_budget");
+    if (!measured || typeof measured!=="object" || !("usedFuel" in measured) || typeof measured.usedFuel!=="number"
+      || !("result" in measured)) throw new TypeError("Missing interpreter fuel usage");
+    this.fuel-=measured.usedFuel;
+    if (this.fuel<0) throw new BlueprintFault(call,"cpu_fuel");
+    if (performance.now()-this.started>ms) throw new BlueprintFault(call,"timeout");
+    const reply=measured.result;
     if (!reply || typeof reply !== "object" || !("value" in reply) || !("rolls" in reply) || !Array.isArray(reply.rolls)) {
       throw new TypeError("Invalid guest result");
     }
     const parsed = envelope.validate(evolve ? { output: reply.value } : reply.value);
     if (!parsed.ok) throw new TypeError("Invalid causal envelope " + parsed.errors.map(e => e.path).join(", "));
+    const drift=parsed.value.centDrift;
+    if (typeof drift==="number" ? drift!==0 : Object.values(drift ?? {}).some(n=>n!==0))
+      throw new Error("Ledger postings do not balance");
     return { envelope: parsed.value, rolls: reply.rolls as { sides: number; value: number }[], seed: String(callSeed) };
   }
 }
 
 export function budgetFault(error: unknown): BlueprintBudgetFault | undefined {
   if (!(error instanceof Error) || error.name !== "BlueprintBudgetFault") return;
-  const { blueprintId, hookOrVerb, limitKind, plainRemediation } = error as BlueprintFault;
-  return { blueprintId, hookOrVerb, limitKind, plainRemediation, rollbackConfirmed: true };
+  const { blueprintId, hookOrVerb, limitKind, plainRemediation,reason } = error as BlueprintFault;
+  return {blueprintId,hookOrVerb,limitKind,plainRemediation,rollbackConfirmed:true,
+    ...(reason==="host_query_budget" || reason==="host_write_budget" || reason==="verb_depth_budget" ||
+        reason==="reentrancy_cycle" ? {reason} : {})};
 }
 
-export function topologicalRanks(bundles: readonly BlueprintBundle[]) {
-  const byId = new Map(bundles.map(b => [b.id,b]));
+export function topologicalRanks(bundles: readonly BlueprintDefinition[]) {
+  const byId = new Map(bundles.map(b => [b.id, b.dependencies?.some(d=>typeof d!=="string") ? defineBlueprint(b) : b as BlueprintBundle]));
   if (byId.size !== bundles.length) throw new Error("Duplicate Blueprint");
   const visiting = new Set<string>(), ranks = new Map<string,number>();
   function visit(id: string): number {
@@ -136,7 +162,12 @@ export function topologicalRanks(bundles: readonly BlueprintBundle[]) {
     const b = byId.get(id);
     if (!b) throw new Error("Missing Blueprint dependency " + id);
     visiting.add(id);
-    const rank = (b.dependencies ?? []).reduce((r,d) => Math.max(r,1+visit(d)),0);
+    const rank = (b.dependencies ?? []).reduce((r,d) => {
+      const depth=visit(d),range=b.dependencyRanges?.[d];
+      if (range && !Bun.semver.satisfies(byId.get(d)!.semver,range))
+        throw new Error("Incompatible Blueprint dependency " + d + " for " + id + " (requires " + range + ")");
+      return Math.max(r,1+depth);
+    },0);
     visiting.delete(id);
     ranks.set(id,rank);
     return rank;

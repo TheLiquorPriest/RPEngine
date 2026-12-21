@@ -6,18 +6,21 @@ export const VIEW_SPEC_HOST_SLOTS = [
   "play.pov.folio", "cast.dossier.tab", "wiki.entity.infobox", "world.atlas.lens", "gm.desk.panel", "timeline.receipt.card",
 ] as const;
 export type HostSlot = typeof VIEW_SPEC_HOST_SLOTS[number];
+export const VIEW_SPEC_V2_HOST_SLOTS = [...VIEW_SPEC_HOST_SLOTS,"world.systems.workspace"] as const;
+export type ViewSpecV2HostSlot = typeof VIEW_SPEC_V2_HOST_SLOTS[number];
 const audiences = ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"] as const;
 export const BlueprintAudienceSchema = oneOf(audiences);
 export type BlueprintAudience = Static<typeof BlueprintAudienceSchema>;
 // Slots bound to a lens can narrow or widen only through the trusted viewer argument.
 // Without one they fall back to player-visible verbs.
-export const HOST_SLOT_ALLOWED_AUDIENCES: Record<HostSlot, readonly BlueprintAudience[]> = {
+export const HOST_SLOT_ALLOWED_AUDIENCES: Record<ViewSpecV2HostSlot, readonly BlueprintAudience[]> = {
   "play.pov.folio": ["pov_actor"],
   "cast.dossier.tab": ["pov_actor", "gm_steward", "author_horizon"],
   "wiki.entity.infobox": audiences,
   "world.atlas.lens": audiences,
   "gm.desk.panel": ["gm_steward", "author_horizon"],
   "timeline.receipt.card": audiences,
+  "world.systems.workspace": audiences,
 };
 
 const text = str({ pattern: "\\S" });
@@ -36,12 +39,15 @@ const value = union([ScalarAmountSchema, text, num()]);
 export type DisplayValue = Static<typeof value>;
 const arg = union([str(), num(), bool(), ScalarAmountSchema]);
 export type Args = Record<string, Static<typeof arg>>;
+export type FormArgs = Record<string, Args[string]|string[]>;
 
 const field = { key: text, label: text, required: opt(bool()) };
 const bounds = { min: opt(num()), max: opt(num()), step: opt(positive) };
 export const FieldSchema = union([
   obj({ ...field, kind: lit("text") }),
   obj({ ...field, kind: lit("entity"), options: arr(obj(identity), { minItems: 1 }) }),
+  obj({ ...field, kind: lit("entity_query"), entityKinds: opt(arr(text,{ minItems:1,uniqueItems:true })),
+    blueprintTable: opt(text), placeholder: opt(text), allowMultiple: opt(bool()) }),
   obj({ ...field, kind: lit("number"), ...bounds, slider: opt(bool()) }),
   obj({ ...field, kind: lit("amount"), unit: text, ...bounds }),
   obj({ ...field, kind: lit("enum"), options: arr(text, { minItems: 1, uniqueItems: true }) }),
@@ -71,6 +77,7 @@ export const ProgressBarSchema = obj({
   type: lit("ProgressBar"), label: text, current: num(), max: positive, unit: opt(text),
   thresholds: opt(arr(obj({ at: num(), tone }))), vagueText: opt(text),
 });
+const pagination = opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) }));
 export const LedgerTableSchema = obj({
   type: lit("LedgerTable"),
   columns: arr(obj({
@@ -82,7 +89,7 @@ export const LedgerTableSchema = obj({
     badge: opt(badge), actions: opt(arr(action)),
   })),
   batchActions: opt(arr(action)),
-  pagination: opt(obj({ next: opt(text), previous: opt(text), total: opt(natural) })),
+  pagination,
   emptyNotice: EmptyNoticeSchema,
 });
 export const KeyValueListSchema = obj({
@@ -95,7 +102,7 @@ export const CalloutSchema = obj({
   type: lit("Callout"), tone, title: text, body: text, actions: opt(arr(action)),
 });
 export const TimelineListSchema = obj({
-  type: lit("TimelineList"), items: arr(obj({
+  type: lit("TimelineList"), pagination, items: arr(obj({
     id: text, storyDate: opt(text), wallTime: opt(num({ minimum: -8.64e15, maximum: 8.64e15 })), title: text, body: opt(text),
     badges: opt(arr(badge)), sourceReceiptRef: opt(text),
   })), filters: opt(arr(text)), emptyNotice: EmptyNoticeSchema,
@@ -104,19 +111,25 @@ export const EntityLinkSchema = obj({
   type: lit("EntityLink"), entityId: text, label: text, kindBadge: opt(text), aliasUsed: opt(text),
 });
 export const ConstellationSchema = obj({
-  type: lit("Constellation"), layout: oneOf(["radial", "tiered", "web"]),
+  type: lit("Constellation"), layout: oneOf(["radial", "tiered", "web", "sugiyama", "force"]),
+  domainBadges: opt(arr(badge)), poolBar: opt(ProgressBarSchema),
   nodes: arr(obj({
-    ...identity, tier: opt(natural), state: oneOf(["locked", "available", "active"]),
+    ...identity, rank: opt(natural), maxRank: opt(natural), domainBadge: opt(badge), tier: opt(natural), state: opt(oneOf(["locked", "available", "active"])),
     summary: text, verbForm: opt(VerbFormSchema),
   }), { minItems: 1 }),
-  edges: arr(obj({ from: text, to: text, kind: text })),
+  edges: arr(obj({ from: text, to: text, kind: text, label: opt(text), polarity: opt(oneOf(["positive","negative","neutral"])) })),
 });
 const dimensions = { width: positive, height: positive };
+export const SpatialGeometryModeSchema = oneOf(["metric_grid","hex_grid","node_route_map"]);
+export type SpatialGeometryMode = Static<typeof SpatialGeometryModeSchema>;
 export const ParcelMapSchema = obj({
   type: lit("ParcelMap"), floors: opt(arr(obj(identity), { minItems: 1 })), activeFloorId: opt(text),
+  geometryMode: opt(SpatialGeometryModeSchema),
+  hexMeta: opt(obj({ radius: positive, orientation: oneOf(["pointy","flat"]) })),
+  routes: opt(arr(obj({ from: text, to: text, label: opt(text), weight: opt(positive), bidirectional: opt(bool()) }))),
   gridMeta: obj({ scaleMeters: positive, ...dimensions }),
   parcels: arr(obj({
-    ...identity, floorId: opt(text), ...position, ...dimensions, anchorZone: text, metrics: opt(map(value)),
+    ...identity, floorId: opt(text), q:opt(int()), r:opt(int()), ...position, ...dimensions, anchorZone: text, metrics: opt(map(value)),
   }), { minItems: 1 }),
   portals: arr(obj({
     ...identity, from: text, to: text, ...position, traversal: oneOf(["open", "closed", "locked", "barred"]),
@@ -138,7 +151,19 @@ export const FolioCardSchema = obj({
   })), emptyNotice: EmptyNoticeSchema,
 });
 
+export const MatrixGridSchema = obj({
+  type: lit("MatrixGrid"), rows: arr(obj(identity)), columns: arr(obj(identity)),
+  cells: arr(obj({ rowId: text, columnId: text, value, tone: opt(tone), icon: opt(text), verbForm: opt(VerbFormSchema) })),
+  pagination, emptyNotice: opt(EmptyNoticeSchema),
+});
+export const BoardViewSchema = obj({
+  type: lit("BoardView"), columns: arr(obj({ ...identity, count: natural, actions: opt(arr(action)),
+    cards: arr(obj({ id:text, title:text, subtitle:opt(text), body:opt(text), badges:opt(arr(badge)), actions:opt(arr(action)) })),
+    pagination,
+  })), emptyNotice: EmptyNoticeSchema,
+});
 const leaves = [
+  MatrixGridSchema, BoardViewSchema,
   MetricRowSchema, ProgressBarSchema, LedgerTableSchema, KeyValueListSchema, BadgeStripSchema, CalloutSchema,
   ActionButtonSchema, VerbFormSchema, TimelineListSchema, EntityLinkSchema, EmptyNoticeSchema,
   ConstellationSchema, ParcelMapSchema, CycleDialSchema, FolioCardSchema,
@@ -159,5 +184,20 @@ function comparison(child: Schema<ViewNode>) {
 export const ViewNodeSchema = recursive<ViewNode>("ViewNode", self => union([...leaves, accordion(self), comparison(self)]));
 export const AccordionSchema = accordion(ViewNodeSchema);
 export const ComparisonSplitSchema = comparison(ViewNodeSchema);
-export const ViewSpecDocumentSchema = obj({ hostSlot: oneOf(VIEW_SPEC_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
-export type ViewSpecDocument = Static<typeof ViewSpecDocumentSchema>;
+export const WorkspaceArchetypeSchema = oneOf(["ledger","constellation","dossier","spatial_overlay","timeline","board"]);
+export type ViewSpecWorkspaceArchetype = Static<typeof WorkspaceArchetypeSchema>;
+export const NamedQuerySchema = obj({
+  tableId:text, sortBy:opt(oneOf(["sortNum","sortText","recordId"])), direction:opt(oneOf(["asc","desc"])),
+  filters:opt(map(union([text,num(),arr(text)]))), limit:opt(int({minimum:1,maximum:50})),
+  aggregate:opt(oneOf(["count","sum","min","max"])), field:opt(oneOf(["sortNum","numA","numB"])),
+  groupBy:opt(text),
+});
+export const viewMetadata = {
+  workspace:opt(obj({ archetype:WorkspaceArchetypeSchema, id:opt(text), query:opt(text), title:opt(text),
+    detailQuery:opt(text), geometryMode:opt(SpatialGeometryModeSchema) })),
+  queries:opt(map(NamedQuerySchema)), $bind:opt(map(text)), $agg:opt(map(text)),
+  readOnlyMode:opt(oneOf(["strip_with_fallback","omit_panel"])), readOnlyCopy:opt(text),
+};
+export const ViewSpecDocumentSchema = obj({ ...viewMetadata, specId:opt(text),title:opt(text), hostSlot: oneOf(VIEW_SPEC_V2_HOST_SLOTS), nodes: arr(ViewNodeSchema, { minItems: 1 }) });
+export type ViewSpecV2Document = Static<typeof ViewSpecDocumentSchema>;
+export type ViewSpecDocument = ViewSpecV2Document & {hostSlot:HostSlot};

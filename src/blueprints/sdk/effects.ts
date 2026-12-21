@@ -15,7 +15,7 @@ import { archetypeDelta, componentDelta, type loadSnapshot, type TickKey } from 
 export function worded(template: string, values: object, c: Cut, seat: string, seed: bigint, audience?: BlueprintAudience) {
   const pov = audience==="pov_actor";
   return evaluateMacro(template,{
-    worldId:c.worldId,branchId:c.branchId,realityId:c.realityId,asOfTurnSeq:c.seq,viewerSeatId:seat,
+    worldId:c.worldId,branchId:c.branchId,realityId:c.realityId,asOfTurnSeq:c.asOfTurnSeq,viewerSeatId:seat,
     viewerRole:pov ? "character" : "GM",veilState:pov ? "down" : "open",surface:"receipt",
     outputEncoding:"plain_text",prngSeed:seed,maxDepth:8,maxWikiTransclusionDepth:4,maxExpandedBytes:131072,
   },{
@@ -46,6 +46,7 @@ export class CascadeEffects {
   }
 
   apply(b: BlueprintBundle, e: CausalEnvelope) {
+    const deaths=new Set<string>();
     const {components,archetypes} = this.snapshot;
     for (const write of e.componentWrites ?? []) {
       const {entityId,componentId,data} = write;
@@ -64,6 +65,7 @@ export class CascadeEffects {
     }
     for (const patch of e.entityPatches ?? []) {
       const target = this.entity(patch.entityId);
+      if (target.aliveOrIntact && patch.aliveOrIntact===false) deaths.add(patch.entityId);
       Object.assign(target,patch,patch.attributes && {attributes:{...target.attributes,...patch.attributes}});
     }
     for (const {entityId,authority,revoke} of e.authorityGrants ?? []) {
@@ -83,6 +85,7 @@ export class CascadeEffects {
     }
     for (const p of e.portalModifiers ?? []) this.portals.set(p.portalId,p);
     for (const h of e.horizonUpdates ?? []) this.horizons.set(h.horizonId,h);
+    return deaths;
   }
 
   async project(tx: TransactionSql, receiptId: string, clockMs: number) {

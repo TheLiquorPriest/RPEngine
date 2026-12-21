@@ -8,5 +8,7 @@ const supervisor = startWorkerPlane("worker-blueprint", arena);
 serveIsolate(async (op, input, deadlineAtMs) => {
   if (op.moduleUrl) return supervisor.receive(op, input, { deadlineAtMs });
   if (op.name !== "blueprint.invoke") throw new Error("Unknown blueprint operation");
-  return arena.execute(input as BlueprintCall);
+  const call=input as BlueprintCall;
+  call.timeoutMs=Math.min(call.timeoutMs ?? 2500,deadlineAtMs-Date.now());
+  return arena.execute(call);
 });

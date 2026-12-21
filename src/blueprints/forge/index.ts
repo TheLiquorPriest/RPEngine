@@ -2,6 +2,7 @@
 // membrane. Neither guest code nor other panel definitions travel on GET.
 import { obj, str } from "@earendil-works/pi-schema";
 import { atomic, type Cut, effective, readState, type Database, type Scope } from "../../kernel/cow/read";
+import { hydrateViewSpecV2 } from "../sdk/hydrate";
 import { atReadCut } from "../sdk/store";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { HOST_SLOT_ALLOWED_AUDIENCES, type BlueprintAudience, type HostSlot } from "../viewspec";
@@ -11,6 +12,7 @@ export { validateBlueprintBundle } from "./validate";
 
 export interface HostSlotQuery extends Scope {
   hostSlot: HostSlot;
+  readOnlyCompanion?:boolean;
   entityId?: string;
   blueprintId?: string;
   viewerMembrane: {
@@ -52,7 +54,7 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
     panels AS (
       SELECT m.blueprint_id,m.semver,v.spec,
         (SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.bundle_jsonb->'verbs') verb) verbs,
-        (SELECT jsonb_object_agg(p.component_id,CASE WHEN EXISTS (
+        CASE WHEN NOT v.spec ? 'queries' THEN (SELECT jsonb_object_agg(p.component_id,CASE WHEN EXISTS (
           SELECT 1 FROM jsonb_array_elements(v.spec->'bindings') link WHERE link->>'componentId'=p.component_id LIMIT 1
         ) THEN p.data_jsonb ELSE 'true'::jsonb END)
           FROM (${candidates}) p JOIN jsonb_array_elements(m.bundle_jsonb->'components') field ON field->>'componentId'=p.component_id
@@ -60,10 +62,11 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
           ${discover ? sql`AND (NOT v.spec ? 'entityKindFilter' OR p.kind=v.spec->>'entityKindFilter')
             GROUP BY p.entity_id,p.kind
             HAVING array_agg(p.component_id) @> ARRAY(SELECT link->>'componentId' FROM jsonb_array_elements(v.spec->'bindings') link)
-            ORDER BY (p.entity_id=${c.worldId}) DESC,(p.kind='place') DESC,p.entity_id LIMIT 1` : sql``}) AS data
+            ORDER BY (p.entity_id=${c.worldId}) DESC,(p.kind='place') DESC,p.entity_id LIMIT 1` : sql``}) END AS data
       FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m.bundle_jsonb->'viewSpecs') WITH ORDINALITY v(spec,i)
       WHERE m.enabled AND m.granularity<>'off' AND v.spec->>'hostSlot'=${hostSlot}
         AND v.spec->'audiences' ?| ${audiences}::text[]
+        AND NOT (v.spec ? 'queries' AND m.bundle_jsonb ? 'extendsWorkspace')
       ORDER BY m.blueprint_id,v.i LIMIT 201
     ), sized AS (SELECT *,sum(octet_length(to_jsonb(panels)::text)) OVER () AS bytes FROM panels)
     SELECT blueprint_id,semver,CASE WHEN bytes<=262144 THEN spec END AS spec,
@@ -71,27 +74,41 @@ async function bindPanel(sql:Database,c:Cut,q:HostSlotQuery,audiences:BlueprintA
     FROM sized LIMIT 201`;
   if (rows.length>200 || rows.some(r=>!r.spec)) throw new RangeError("Select a smaller panel");
   const kind = entityId && rows.some(r=>r.spec.entityKindFilter) ? (await readState(sql,c,entityId))?.kind : undefined;
-  return rows.flatMap(row=>{
+  const bound=[]; let bytes=0;
+  for (const row of rows) {
     const spec: BlueprintViewSpecTemplate = row.spec;
-    if ((spec.entityKindFilter && (discover ? !row.data : spec.entityKindFilter!==kind)) ||
-        (!row.data && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot))) return [];
-    for (const binding of spec.bindings ?? []) {
-      if (!row.data || !Object.hasOwn(row.data,binding.componentId)) return [];
-      const value = lookupPath(row.data[binding.componentId],binding.path);
-      if (value===undefined) return [];
-      bindValue(spec.nodes,binding.target,value);
+    if (spec.queries) {
+      if (spec.entityKindFilter && spec.entityKindFilter!==kind) continue;
+      const page=await hydrateViewSpecV2(sql,{...q,asOfStateSeq:c.seq,realityId:c.realityId,blueprintId:row.blueprint_id,
+        specId:spec.specId,selectedId:q.entityId});
+      if (!page) continue;
+      spec.nodes=page.spec.nodes;
+    } else {
+      if ((spec.entityKindFilter && (discover ? !row.data : spec.entityKindFilter!==kind)) ||
+          (!row.data && ["play.pov.folio","cast.dossier.tab","wiki.entity.infobox"].includes(hostSlot))) continue;
+      let missing=false;
+      for (const binding of spec.bindings ?? []) {
+        if (!row.data || !Object.hasOwn(row.data,binding.componentId)) {missing=true;break;}
+        const value = lookupPath(row.data[binding.componentId],binding.path);
+        if (value===undefined) {missing=true;break;}
+        bindValue(spec.nodes,binding.target,value);
+      }
+      if (missing) continue;
     }
     const verbs = row.verbs ?? {};
     for (const name of Object.keys(verbs)) verbs["bp."+row.blueprint_id+"."+name] = verbs[name];
     validatePanel(spec,verbs,spec.audiences.filter(a=>audiences.includes(a)));
-    return [{ blueprintId:row.blueprint_id as string, semver:row.semver as string,
-      specId:spec.specId,hostSlot,title:spec.title,nodes:spec.nodes }];
-  });
+    bytes+=Buffer.byteLength(JSON.stringify(spec.nodes));
+    if (bytes>262144) throw new RangeError("Select a smaller panel");
+    bound.push({blueprintId:row.blueprint_id as string,semver:row.semver as string,
+      specId:spec.specId,hostSlot,title:spec.title,nodes:spec.nodes});
+  }
+  return bound;
 }
 
 export async function seedBlueprintFromFriction(sql: Database, q: Scope & { frictionIds: string[]; title?: string }) {
   const ids = [...new Set(q.frictionIds)];
-  if (!ids.length || ids.length>200 || q.asOfTurnSeq!=null) throw new RangeError("Select up to 200 live entries");
+  if (!ids.length || ids.length>200 || q.asOfTurnSeq!=null || q.asOfStateSeq!=null) throw new RangeError("Select up to 200 live entries");
   return atomic(sql,async tx=>{
     const rows = await tx`SELECT friction_id,summary FROM rpe_v5.rpe_engine_friction
       WHERE world_id=${q.worldId} AND branch_id=${q.branchId} AND friction_id=ANY(${ids}::uuid[])

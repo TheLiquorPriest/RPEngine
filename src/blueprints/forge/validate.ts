@@ -1,8 +1,9 @@
 // CORE §9.1, UX §§4.2–4.3. Validate authoring data and every nested action
 // before allowing the batch arena to evaluate an otherwise inert declaration.
+import { auditHumanCopy } from "../viewspec/human-copy";
 import { compile } from "@earendil-works/pi-schema";
 import { HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type BlueprintAudience, type ViewNode } from "../viewspec";
-import { creativeExports, defineBlueprint, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../sdk/schema";
+import { creativeExports, defineBlueprint, type BlueprintBundle, type BlueprintDefinition, type BlueprintViewSpecTemplate } from "../sdk/schema";
 import { compileGuest, topologicalRanks, type BlueprintExecutor } from "../sdk/runtime";
 
 export function lookupPath(source: unknown, path: string): unknown {
@@ -30,8 +31,10 @@ export function bindValue(nodes: ViewNode[], target: string, value: unknown) {
 
 export function validatePanel(spec: BlueprintViewSpecTemplate, verbs: Record<string,BlueprintAudience>,
   audiences: readonly BlueprintAudience[] = spec.audiences) {
-  const {hostSlot,nodes,title} = spec;
-  const result = validateViewSpec({ hostSlot,nodes:[{type:"EmptyNotice",title,body:title},...nodes] },
+  const {hostSlot,nodes,title,queries,workspace,$bind,$agg,readOnlyMode,readOnlyCopy} = spec;
+  if ((queries || workspace) && spec.bindings?.length) throw new TypeError("Choose named bindings for this workspace");
+  const result = validateViewSpec({ hostSlot,...(queries && {queries}),...(workspace && {workspace}),...($bind && {$bind}),...($agg && {$agg}),
+    ...(readOnlyMode && {readOnlyMode}),...(readOnlyCopy && {readOnlyCopy}),nodes:[{type:"EmptyNotice",title,body:title},...nodes] },
     { hostSlot,audiences,verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined });
   if (!result.ok) throw new TypeError(result.errors.join(" "));
 }
@@ -40,11 +43,53 @@ function unique(ids: string[]) {
   if (new Set(ids).size!==ids.length) throw new TypeError("Duplicate Blueprint definition");
 }
 
-export async function validateBlueprintBundle(bundle: BlueprintBundle, executor: BlueprintExecutor,
+export function validateExtension(b:BlueprintBundle) {
+  const x=b.extendsWorkspace;
+  if (!x) return;
+  const [owner,workspace,...extra]=x.target.split(":");
+  if (!workspace || extra.length || owner!=="kernel" && !b.dependencies?.includes(owner))
+    throw new TypeError("Choose a workspace provided by a declared dependency");
+  const slots=[...x.joinedColumns ?? [],...x.badges ?? [],...x.detailSections ?? [],...x.rowActions ?? [],...x.subTabs ?? []];
+  unique(slots.map(s=>s.key));
+  for (const s of slots) {
+    if (!s.key.startsWith(b.id+".") || !/^[\w-]+\.[A-Za-z][\w-]*$/.test(s.key) || auditHumanCopy(s.label).length ||
+      (x.maxPriority!=null && (s.priority ?? 0)>x.maxPriority)) throw new TypeError("Check the extension name, priority and label");
+    if (s.specId && !b.viewSpecs.some(v=>v.specId===s.specId)) throw new TypeError("Unknown extension panel");
+  }
+  if (x.after?.includes(b.id)) throw new TypeError("An extension cannot follow itself");
+  for (const col of x.joinedColumns ?? []) if (col.sortable && (!col.indexed || !col.field ||
+    !b.tables?.some(t=>Object.values(t.indexMap ?? {}).includes(col.field!))))
+    throw new TypeError("Disable sorting for columns without an index");
+  for (const action of x.rowActions ?? []) if (!b.verbs.some(v=>v.name===action.verb)) throw new TypeError("Unknown row action");
+}
+export function compositionOrder(contributors:BlueprintBundle[]) {
+  if (contributors.length>4 || contributors.reduce((n,b)=>n+(b.extendsWorkspace?.joinedColumns?.length ?? 0),0)>8 ||
+    contributors.reduce((n,b)=>n+(b.extendsWorkspace?.subTabs?.length ?? 0)+(b.extendsWorkspace?.detailSections?.length ?? 0),0)>6)
+    throw new RangeError("This workspace has too many extensions, columns or panels");
+  const pending=new Map(contributors.map(b=>[b.id,b])),out:BlueprintBundle[]=[];
+  while (pending.size) {
+    const ready=[...pending.values()].filter(b=>!b.extendsWorkspace?.after?.some(id=>pending.has(id)))
+      .sort((a,b)=>a.id<b.id ? -1 : 1);
+    if (!ready.length) throw new Error("Circular extension order");
+    for (const b of ready) {out.push(b);pending.delete(b.id);}
+  }
+  return out;
+}
+
+export async function validateBlueprintBundle(bundle: BlueprintDefinition, executor: BlueprintExecutor,
   peers: readonly BlueprintBundle[] = [], signal?: AbortSignal) {
   const b = defineBlueprint(bundle);
   topologicalRanks([...peers.filter(p=>p.id!==b.id),b]);
-  unique([...b.components.map(d=>d.componentId),...b.relations.map(d=>d.relationId)]);
+  validateExtension(b);
+  if (b.extendsWorkspace) compositionOrder([...peers.filter(p=>p.id!==b.id && p.extendsWorkspace?.target===b.extendsWorkspace!.target),b]);
+  for (const label of [b.title,...b.verbs.map(v=>v.title),...b.archetypes.map(a=>a.label)])
+    if (auditHumanCopy(label).length) throw new TypeError("Use a readable Blueprint label");
+  for (const t of b.tables ?? []) for (const ref of t.refs ?? []) if (ref.targetKind==="blueprint_record") {
+    const bp=ref.targetBlueprintId ?? b.id;
+    const target=bp===b.id ? b : peers.find(p=>p.id===bp && b.dependencies?.includes(bp));
+    if (!target?.tables?.some(t=>t.tableId===ref.targetTableId)) throw new TypeError("Choose a declared reference target");
+  }
+  unique([...(b.tables ?? []).map(t=>t.tableId),...b.components.map(d=>d.componentId),...b.relations.map(d=>d.relationId)]);
   unique(b.archetypes.map(a=>a.archetypeId));
   unique(b.verbs.map(v=>v.name));
   unique(b.hooks.map(h=>h.hookId));
@@ -57,7 +102,7 @@ export async function validateBlueprintBundle(bundle: BlueprintBundle, executor:
     if (!fields.get(key)?.check(value)) throw new TypeError("Invalid archetype default " + key);
   }
   for (const hook of b.hooks) {
-    if ((hook.event==="onClockTick")!==!!hook.scheduleId) throw new TypeError("Clock hooks require a schedule");
+    if ((hook.event==="onClockTick" || hook.event==="onPeriodTick")!==!!hook.scheduleId) throw new TypeError("Clock hooks require a schedule");
   }
   for (const v of b.verbs) {
     compile(v.inputSchema);
@@ -69,6 +114,13 @@ export async function validateBlueprintBundle(bundle: BlueprintBundle, executor:
     if (spec.audiences.some(a=>!HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a)))
       throw new TypeError("Audience outside host slot");
     validatePanel(spec,verbs);
+    for (const [name,query] of Object.entries(spec.queries ?? {})) {
+      const table=b.tables?.find(t=>t.tableId===query.tableId);
+      if (!/^[A-Za-z][\w-]*$/.test(name) || !table || table.audiences && spec.audiences.some(a=>!table.audiences!.includes(a)))
+        throw new TypeError("Choose a table available to everyone who can see this panel");
+    }
+    for (const name of [spec.workspace?.query,spec.workspace?.detailQuery])
+      if (name && !Object.hasOwn(spec.queries ?? {},name)) throw new TypeError("Unknown workspace query");
     const targets = structuredClone(spec.nodes);
     unique((spec.bindings ?? []).map(b=>b.target));
     for (const binding of spec.bindings ?? []) {

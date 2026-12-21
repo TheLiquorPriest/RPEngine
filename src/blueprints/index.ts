@@ -1,11 +1,12 @@
 // CORE §§1.3, 9.1, API ch. 7. Dispatchable server-owned exports. The
 // control plane keeps its pooled reader. Guests only run on a worker arena.
-import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, unknown, type Schema } from "@earendil-works/pi-schema";
+import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
 import { atomic, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
-import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
+import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
+import { hydrateViewSpecV2 } from "./sdk/hydrate";
 import { configureBlueprint, mountBlueprint, readBlueprintMounts } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
@@ -21,6 +22,9 @@ export * from "./starters";
 export * from "./packs";
 export * from "./viewspec";
 export * from "./sdk/schema";
+export * from "./sdk/query";
+export * from "./sdk/hydrate";
+export { putBlueprintRecord, tombstoneBlueprintRecord, planBlueprintEntityTombstone, omnibarFields } from "./sdk/records";
 export { draftBlueprintChangeOp } from "./sdk/draft";
 export type { ScalarAmount } from "../kernel/types";
 export { topologicalRanks, type BlueprintExecutor } from "./sdk/runtime";
@@ -41,10 +45,14 @@ const nonnegative = int({minimum:0});
 const write = { ...scope,connectionUrl:text,expectedHeadSeq:opt(nonnegative),actorSeat:text,
   takeId:opt(text),beatIndex:opt(nonnegative) };
 const selection = {entityIds:opt(arr(text,{uniqueItems:true})),seed:opt(bigint())};
-const options = { ...write,...selection,clockMs:opt(num()),dryRun:opt(bool()),pauseOnFault:opt(bool()) };
+const viewerMembrane=obj({audiences:arr(BlueprintAudienceSchema),veilState:oneOf(["open","down"]),
+  povEntityId:opt(text),visibleEntityIds:opt(arr(text))});
+const options = { ...write,viewerMembrane:opt(viewerMembrane),
+  limits:opt(obj({maxHostQueries:opt(nonnegative),maxHostWrites:opt(nonnegative),
+    maxVerbCallDepth:opt(nonnegative),maxTotalHookCalls:opt(nonnegative)})),...selection,clockMs:opt(num()),dryRun:opt(bool()),pauseOnFault:opt(bool()) };
 const verb = { blueprintId:id,verb:id,args:unknown() };
 const approval = {approved:opt(bool()),approvalRequestId:opt(text)};
-const evolution = { ...write,bundle:BlueprintBundleSchema,oldVersion:opt(text),entityOverrides:opt(map(map(unknown()))),
+const evolution = { ...write,diffCursor:opt(text),diffLimit:opt(int({minimum:1,maximum:50})),bundle:BlueprintDefinitionSchema,oldVersion:opt(text),entityOverrides:opt(map(map(unknown()))),
   fieldOverrides:opt(arr(obj({entityId:text,field:text,value:unknown()}))),seed:opt(bigint()) };
 const actor = "worker-actor";
 const worker = "worker-blueprint";
@@ -69,11 +77,11 @@ export const blueprintCreativeExportsOp = defineSyncOp({
 });
 export const validateBlueprintOp = defineAsyncOp({
   ...limits,name:"blueprint.validate",plane:worker,
-  inputSchema:obj({bundle:BlueprintBundleSchema,peers:opt(arr(BlueprintBundleSchema))}),
+  inputSchema:obj({bundle:BlueprintDefinitionSchema,peers:opt(arr(BlueprintBundleSchema))}),
   fn:(ctx,q)=>validateBlueprintBundle(q.bundle,{execute:ctx.guard},q.peers,ctx.signal),
 });
 export const mountBlueprintOp = operation("blueprint.mount",worker,
-  obj({...write,bundle:BlueprintBundleSchema,config:opt(config)}),mountBlueprint);
+  obj({...write,bundle:BlueprintDefinitionSchema,config:opt(config)}),mountBlueprint);
 export const configureBlueprintOp = operation("blueprint.configure",actor,
   obj({...write,blueprintId:id,config}),configureBlueprint);
 export const invokeBlueprintVerbOp = operation("blueprint.verb",worker,
@@ -101,11 +109,17 @@ export const blueprintCodemodeBatchOp = operation("blueprint.batch",worker,
 
 export function defineBlueprintReadOperations(sql:Database) {
   return {
+    hydrateViewSpecV2:defineAsyncOp({
+      ...limits,name:"blueprint.hydrate",plane:"control-main",maxInputBytes:262144,
+      inputSchema:obj({...scope,blueprintId:id,specId:id,asOfStateSeq:opt(nonnegative),asOfTurnSeq:opt(nonnegative),
+        viewerMembrane,cursor:opt(text),limit:opt(int({minimum:1,maximum:50})),q:opt(str()),selectedId:opt(text),
+        readOnlyCompanion:opt(bool()),filters:opt(map(union([text,num(),arr(text)])))}),
+      fn:(_,q)=>hydrateViewSpecV2(sql,q),
+    }),
     bindHostSlotViewSpecs:defineAsyncOp({
       ...limits,name:"blueprint.viewspecs",plane:"control-main",maxInputBytes:262144,
-      inputSchema:obj({...scope,asOfTurnSeq:opt(nonnegative),hostSlot:oneOf(VIEW_SPEC_HOST_SLOTS),entityId:opt(text),
-        blueprintId:opt(id),viewerMembrane:obj({audiences:arr(BlueprintAudienceSchema),veilState:oneOf(["open","down"]),
-          povEntityId:opt(text),visibleEntityIds:opt(arr(text))})}),
+      inputSchema:obj({...scope,asOfStateSeq:opt(nonnegative),asOfTurnSeq:opt(nonnegative),hostSlot:oneOf(VIEW_SPEC_HOST_SLOTS),entityId:opt(text),
+        blueprintId:opt(id),readOnlyCompanion:opt(bool()),viewerMembrane}),
       fn:(_,q)=>bindHostSlotViewSpecs(sql,q),
     }),
   };
@@ -135,6 +149,6 @@ export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({..
 // A caller already holding the branch lock sends just the metered guest to the VM.
 export const executeBlueprintGuestOp = defineAsyncOp({
   ...limits,name:"blueprint.guest",plane:worker,
-  inputSchema:obj({blueprintId:text,hookOrVerb:text,source:text,seed:bigint(),worldClockMs:num(),fuel:opt(num()),timeoutMs:opt(num())}),
+  inputSchema:obj({blueprintId:text,hookOrVerb:text,source:text,seed:bigint(),worldClockMs:num(),metered:opt(bool()),fuel:opt(num()),timeoutMs:opt(num())}),
   fn:(ctx,q)=>ctx.guard(q),
 });

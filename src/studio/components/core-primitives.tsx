@@ -259,3 +259,67 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
       </div>}
   </section>;
 }
+
+// UX §4.2. Pivot a cross-tab by row on narrow screens. Cell actions remain
+// attached to their own row and column in either reading order.
+function Pager({pagination}:{pagination:Ledger["pagination"]}) {
+  const {host}=useView();
+  if (!pagination) return null;
+  return <nav class="row" aria-label="Pages">
+    {pagination.previous && <button onClick={()=>host.page(pagination.previous!)}>Previous</button>}
+    {pagination.total!=null && <span>{pagination.total} entries</span>}
+    {pagination.next && <button onClick={()=>host.page(pagination.next!)}>Next</button>}
+  </nav>;
+}
+export function MatrixGrid({node}:Props<"MatrixGrid">) {
+  const {render,mobile}=useView();
+  const [term,search]=useState(""),[selected,select]=useState("");
+  const cells=useMemo(()=>new Map(node.cells.map(cell=>[JSON.stringify([cell.rowId,cell.columnId]),cell])),[node]);
+  const rows=node.rows.filter(r=>r.label.toLowerCase().includes(term.trim().toLowerCase()));
+  const active=rows.find(r=>r.id===selected) ?? rows[0];
+  const cell=(row:string,column:string)=>{
+    const item=cells.get(JSON.stringify([row,column]));
+    return item ? <div data-tone={item.tone}>{item.icon && <span aria-hidden="true">{item.icon} </span>}
+      <Value value={item.value}/>{item.verbForm && render([item.verbForm])}</div> : "—";
+  };
+  if (!node.rows.length || !node.columns.length) return <>{node.emptyNotice ? render([node.emptyNotice]) :
+    <p>No entries to compare.</p>}<Pager pagination={node.pagination}/></>;
+  return <section class="stack ledger">{mobile ? <>
+    <label class="stack">Find a row<input type="search" value={term} onInput={e=>search(e.currentTarget.value)}/></label>
+    {!active ? <p>No matching rows.</p> : <>
+      <label class="stack">Compare<select value={active.id} onChange={e=>select(e.currentTarget.value)}>
+        {rows.map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
+      </select></label>
+      <dl class="stack">{node.columns.map(c=><div key={c.id} class="zone"><dt>{c.label}</dt>
+        <dd>{cell(active.id,c.id)}</dd></div>)}</dl>
+    </>}
+  </> : <div class="ledger-window"><table style={{minWidth:(node.columns.length+1)*132}}>
+    <thead><tr><th scope="col">Comparison</th>{node.columns.map(c=><th scope="col">{c.label}</th>)}</tr></thead>
+    <tbody>{node.rows.map(r=><tr key={r.id}><th scope="row">{r.label}</th>
+      {node.columns.map(c=><td>{cell(r.id,c.id)}</td>)}</tr>)}</tbody>
+  </table></div>}<Pager pagination={node.pagination}/></section>;
+}
+
+export function BoardView({node}:Props<"BoardView">) {
+  const {render,mobile}=useView();
+  const [selected,select]=useState("");
+  const active=node.columns.find(c=>c.id===selected) ?? node.columns[0];
+  if (!active) return <>{render([node.emptyNotice])}</>;
+  return <section class="stack">
+    {!node.columns.some(c=>c.count) && render([node.emptyNotice])}
+    {mobile && <nav class="segments row" aria-label="Stages">{node.columns.map(c=>
+      <button aria-pressed={active===c} onClick={()=>select(c.id)}>{c.label} · {c.count}</button>)}</nav>}
+    <div class={mobile ? "stack" : "plates"}>{(mobile ? [active] : node.columns).map(c=>
+      <section class="stack" key={c.id}>
+        {!mobile && <h4>{c.label} · {c.count}</h4>}
+        {c.actions && render(c.actions)}
+        {c.cards.map(card=><article key={card.id} class="plate"><div class="stack">
+          <h4>{card.title}</h4>{card.subtitle && <small>{card.subtitle}</small>}
+          {card.badges?.length ? <BadgeStrip node={{type:"BadgeStrip",badges:card.badges}}/> : null}
+          {card.body && <p>{card.body}</p>}{card.actions && render(card.actions)}
+        </div></article>)}
+        {!c.cards.length && <p>No cards in this stage.</p>}
+        <Pager pagination={c.pagination}/>
+      </section>)}</div>
+  </section>;
+}

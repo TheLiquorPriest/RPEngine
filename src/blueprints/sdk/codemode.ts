@@ -23,7 +23,7 @@ function digest(value: unknown) {
 async function step(sql: Database,q: BlueprintInvocation,executor: BlueprintExecutor,runId:string,callSeq:number) {
   if (!Number.isSafeInteger(callSeq) || callSeq<0 || !runId) throw new RangeError("Invalid batch position");
   const toolName = "bp."+q.blueprintId+"."+q.verb;
-  const argsDigest = digest(q.args);
+  const argsDigest = digest(q.viewerMembrane ? {args:q.args,viewer:q.viewerMembrane} : q.args);
   const key = digest([q.worldId,q.branchId,q.actorSeat,runId,callSeq]).slice(0,32);
   const receiptId = [key.slice(0,8),key.slice(8,12),key.slice(12,16),key.slice(16,20),key.slice(20)].join("-");
   return atomic(sql,async tx=>{
@@ -70,7 +70,7 @@ export async function createBlueprintCodemodeNamespace(sql: Database,q: BatchCon
         parameters:v.inputSchema,structuredOutputSchema:v.outputSchema,callers:["tools"],executionMode:"sequential",replay:"safe",
         async execute(args,api,context) {
           const {result} = await step(sql,{...q,blueprintId:m.blueprintId,verb:v.name,args,
-            signal:context.abortSignal ?? q.signal},executor,JSON.stringify([api.taskId,api.callId]),0);
+            signal:context.abortSignal && q.signal ? AbortSignal.any([context.abortSignal,q.signal]) : context.abortSignal ?? q.signal},executor,JSON.stringify([api.taskId,api.callId]),0);
           if (!result.ok) return {isError:true,details:JSON.parse(JSON.stringify(result))};
           return {structuredOutput:result.output as JsonObject[string],details:{
             receiptId:result.receiptId ?? null,wordedStep:result.wordedStep,dryRun:result.dryRun,
