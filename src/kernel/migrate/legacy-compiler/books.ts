@@ -33,9 +33,10 @@ export function triggers(entry:Doc) {
 }
 export async function prepareBooks(tx:Tx) {
   await tx`create temp table v4_book_key(branch text,book text,uid text,slug text,primary key(branch,book,uid)) on commit drop`;
-  await tx`create temp table v4_text(branch text,slug text,norm text,hash text,primary key(branch,slug)) on commit drop`;
+  await tx`create temp table v4_text(branch text,slug text,norm text,hash text,trigrams int not null,primary key(branch,slug)) on commit drop`;
   await tx`create index on v4_text(branch,hash)`;
   await tx`create index on v4_text using gin(norm gin_trgm_ops)`;
+  await tx`select set_config('pg_trgm.similarity_threshold','0.85',true)`;
 }
 export async function* source(c:Scope,lumi:LumiverseReader|undefined,t:string,user?:string) {
   if (lumi) for (const row of lumi.records(t,user && lumi.columns(t).has("user_id") ? {user_id:user}:{})) {
@@ -94,9 +95,18 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
         (_,who,body)=>'{{#secret known="'+(who || 'Keeper" hidden_from="Keeper')+'"}}'+body+"{{/secret}}");
     const ast=compileMacro(content),plain=textOf(ast.nodes,content),norm=normalizeSecretText(plain),hash=secretDigest(plain);
     const [prior]=await tx`select slug from v4_book_key where branch=${c.branch} and book=${book} and uid=${uid} limit 1`;
-    const [twin]=prior || !norm ? []:await tx`select slug from v4_text where branch=${c.branch} and
-      (hash=${hash} or (norm % ${norm} and similarity(norm,${norm})>=0.85))
-      order by (hash=${hash}) desc,similarity(norm,${norm}) desc,slug limit 1`;
+    let [twin]=prior || !norm ? []:await tx`select slug from v4_text
+      where branch=${c.branch} and hash=${hash} order by slug limit 1`;
+    if (!prior && !twin && norm) {
+      // Jaccard similarity cannot exceed the smaller distinct trigram count divided by the larger.
+      // Round outwards to retain boundary matches at pg_trgm's floating-point precision.
+      [twin]=await tx`with incoming as materialized (select cardinality(show_trgm(${norm})) as n),
+        matches as materialized (
+          select slug,similarity(norm,${norm}) as score from v4_text cross join incoming
+          where branch=${c.branch} and trigrams between floor(n*0.85)::int and ceil(n/0.85)::int
+            and norm % ${norm}
+        ) select slug from matches where score>=0.85 order by score desc,slug limit 1`;
+    }
     const slug=prior?.slug ?? twin?.slug ?? "book-"+uuid(book,uid);
     await collection(c,book,book);
     await tx`insert into v4_book_key values(${c.branch},${book},${uid},${slug}) on conflict do nothing`;
@@ -105,12 +115,12 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
     const present=await tx`select state_seq from pg_temp.rpe_wiki_article where branch_id=${c.branch}
       and slug=${slug} order by state_seq desc limit 1`;
     if (!prior && !twin && present.length) {
-      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash}) on conflict do nothing`;
+      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash},cardinality(show_trgm(${norm}))) on conflict do nothing`;
       continue;
     }
     if (!prior && !twin) {
       const {native,facet}=triggers(codex ? {...e,key:list(e.key ?? e.keys).filter(k=>!/^know:r/.test(k))}:e);
-      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash})`;
+      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash},cardinality(show_trgm(${norm})))`;
       await put(tx,"wiki_article",{...revision(c),slug,collection_id:book,title,markdown_template:content,
         needs_public_review:true,epistemic_tier:"meta_secret",native_activation:native,legacy_trigger_facet:facet});
     }
