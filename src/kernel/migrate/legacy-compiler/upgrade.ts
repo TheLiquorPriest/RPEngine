@@ -203,22 +203,33 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
   await tx`select setval(pg_get_serial_sequence('rpe_v5.rpe_ingestion_candidate','ordinal'),
     coalesce(max(ordinal),1),max(ordinal) is not null) from rpe_v5.rpe_ingestion_candidate limit 1`;
   await tx`insert into rpe_v5.rpe_guidance_artifact(artifact_id,layer,world_id,branch_id,rel_path,mode,content,off_flag,updated_at)
-    select gen_random_uuid(),coalesce(d->>'layer',d->>'scope','global'),coalesce(d->>'world_id',''),coalesce(b,''),
-      coalesce(d->>'rel_path',d->>'path',d->>'file_path'),coalesce(d->>'mode','replace'),
-      coalesce(d->>'content',d->>'text',d->>'body'),coalesce((d->>'off_flag')::boolean,false),(d->>'updated_at')::bigint
-    from v4_input where t='rpe_system_file'`;
+    select gen_random_uuid(),
+      case when lower(coalesce(d->>'layer',d->>'scope','')) in ('global','world','branch')
+        then lower(coalesce(d->>'layer',d->>'scope',''))
+        when nullif(coalesce(b,''),'') is not null then 'branch'
+        when nullif(coalesce(d->>'world_id',''),'') is not null then 'world'
+        else 'global' end,
+      coalesce(d->>'world_id',''),coalesce(b,''),coalesce(d->>'rel_path',d->>'path',d->>'file_path'),
+      case when lower(coalesce(d->>'mode','replace'))='append' then 'append' else 'replace' end,
+      coalesce(d->>'content',d->>'text',d->>'body',''),coalesce((d->>'off_flag')::boolean,false),
+      coalesce((d->>'updated_at')::bigint,0)
+    from v4_input where t='rpe_system_file' and nullif(coalesce(d->>'rel_path',d->>'path',d->>'file_path'),'') is not null`;
   await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
     select 'global','','','profile:'||coalesce(d->>'profile_id',d->>'id',d->>'name'),
       d||jsonb_build_object('bindings',coalesce(d->'bindings',d->'bindings_jsonb',d->'config'),
       'updatedAt',d->'updated_at') from v4_input where t='rpe_system_profile' on conflict do nothing`;
   await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
     select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name'),coalesce(d->'config',d->'config_jsonb',d->'value',d),
-      d->>'profile_id',(d->>'updated_at')::bigint from v4_input where t='rpe_system_agent_config' on conflict do nothing`;
+      d->>'profile_id',coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_agent_config'
+      and nullif(coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name'),'') is not null
+    on conflict do nothing`;
   await tx`update rpe_v5.rpe_guidance_artifact a set base_shipped_sha256=coalesce(i.d->>'base_shipped_sha256',i.d->>'sha256')
     from v4_input i where i.t='rpe_system_file_pin' and a.rel_path=coalesce(i.d->>'path',i.d->>'rel_path')
       and a.world_id=coalesce(i.d->>'world_id','') and a.branch_id=coalesce(i.b,'')`;
   await tx`insert into rpe_v5.rpe_guidance_artifact(artifact_id,layer,world_id,branch_id,rel_path,content,updated_at)
-    select gen_random_uuid(),case when b is not null then 'branch' when d->>'world_id' is not null then 'world' else 'global' end,
+    select gen_random_uuid(),case when nullif(coalesce(b,''),'') is not null then 'branch'
+        when nullif(coalesce(d->>'world_id',''),'') is not null then 'world'
+        else 'global' end,
       coalesce(d->>'world_id',''),coalesce(b,''),'.prompts/studio.json',coalesce(d->'config',d->'config_jsonb',d)::text,
       coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_prompt_config'`;
 }

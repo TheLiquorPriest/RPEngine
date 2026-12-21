@@ -58,20 +58,22 @@ export const runOfflineV4Migration = defineAsyncOp({
       peak = Math.max(peak,process.memoryUsage().rss);
       if (peak>512*1024*1024) throw new Error("Migration exceeded 512 MiB RSS");
     };
-    await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
-    const sql = pool.value;
-    // The pool factory sets a 20-second idle timeout. Keep this connection through pg_dump.
-    sql.options.idle_timeout = 0;
-    const upgrade=await isV50(sql);
-    if (q.upgradeFromV50 && !upgrade) throw Error("The v50 upgrade source changed");
-    if (!upgrade && !q.backupOnly) {
-      await ensureRpeV5Schema(sql);
-      const [previous]=await sql`select * from rpe_v5.rpe_migration_report where schema_pointer_flipped
-        order by started_at desc,migration_id desc limit 1`;
-      if (previous) return report(previous);
-    }
-    if (q.dataDir && !q.skipBackup) {
-      Object.assign(summary,await preUpgradeBackup(sql,{...q,upgradeFromV50:upgrade,dataDir:q.dataDir},ctx.signal));
+    let upgrade: boolean;
+    {
+      await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
+      const sql = pool.value;
+      sql.options.idle_timeout = 0;
+      upgrade=await isV50(sql);
+      if (q.upgradeFromV50 && !upgrade) throw Error("The v50 upgrade source changed");
+      if (!upgrade && !q.backupOnly) {
+        await ensureRpeV5Schema(sql);
+        const [previous]=await sql`select * from rpe_v5.rpe_migration_report where schema_pointer_flipped
+          order by started_at desc,migration_id desc limit 1`;
+        if (previous) return report(previous);
+      }
+      if (q.dataDir && !q.skipBackup) {
+        Object.assign(summary,await preUpgradeBackup(sql,{...q,upgradeFromV50:upgrade,dataDir:q.dataDir},ctx.signal));
+      }
     }
     sample();
     if (q.backupOnly) {
@@ -79,6 +81,10 @@ export const runOfflineV4Migration = defineAsyncOp({
       return {migrationId,sourceKind:kind,status:"verified",summary,schemaPointerFlipped:false,peakRssBytes:peak,
         tableDigests,startedAt:start,completedAt:Date.now(),errorMessage:null};
     }
+    // Archive verification can outlast the idle connection used for preflight.
+    await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
+    const sql = pool.value;
+    sql.options.idle_timeout = 0;
     return await sql.begin("isolation level repeatable read",async tx => {
       const [lock] = await tx`SELECT pg_try_advisory_xact_lock(7245013) AS acquired LIMIT 1`;
       if (!lock.acquired) throw new Error("Another migration is already running");
