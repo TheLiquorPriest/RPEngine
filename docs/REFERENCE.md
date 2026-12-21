@@ -277,7 +277,7 @@ Track balances, payments, property and spending rights in each currency.
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `run_payday_cycle`, `fx_exchange` |
+| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `payFlow`, `run_payday_cycle`, `fx_exchange` |
 | Hooks | `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
 | Views | Money & Property (`world.systems.workspace`), Payment history (`world.systems.workspace`), Invoices & Upcoming (`world.systems.workspace`), Property & Shares (`world.systems.workspace`), Money & Property (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
 

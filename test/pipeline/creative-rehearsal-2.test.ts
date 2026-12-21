@@ -78,7 +78,7 @@ function gate(title:string,run:()=>Promise<void>) {
 
 gate("CR2.1 — release a chapter before the later beats, then settle and index",async()=>{
   const {sql,scope,b,head,wiki}=await story("The last crossing");
-  await post(b+"/entities",{entityId:"reed",kind:"person",canonicalName:"Reed"});
+  await post(b+"/entities",{entityId:"reed",kind:"person",canonicalName:"Reed",speakerColor:"#369"});
   await upsertWikiArticle(sql,wiki,{slug:"reed",entityId:"reed",title:"Reed",markdownTemplate:"Pilot of the river."});
   const schedule={entityId:"reed",blueprintId:"weather",scheduleId:"tide",periodKey:"night1",
     componentId:"wind",semver:"1.0.0",changes:{speed:3}};
@@ -114,10 +114,11 @@ gate("CR2.1 — release a chapter before the later beats, then settle and index"
   const lines=["At dusk","At midnight","Before dawn","In the morning"];
   const released:string[]=[],began=performance.now();
   let first=0;
-  await using host=await room(scope,async function*(){
+  await using host=await room(scope,async function*(plan){
+    plan.consulted.add("reed");
     for (const [i,opening] of lines.entries()) {
       if (i) expect(released).toHaveLength(i);
-      const prose='Reed: "Wait." '+opening+" the pilot unfolded her chart. At her feet, the ferryman set a lantern on the boards. "+
+      const prose='Reed: "Wait!" '+opening+" the pilot unfolded her chart. At her feet, the ferryman set a lantern on the boards. "+
         landmarks.map((_,n)=>{
           const landmark=landmarks[(n+i*5)%landmarks.length];
           return "At mile "+(landmarks.length*i+n+1)+" they passed "+landmark+". "+signs[(i+n)%signs.length]+
@@ -163,7 +164,7 @@ gate("CR2.1 — release a chapter before the later beats, then settle and index"
 });
 
 gate("CR2.2 — carry a trial, roll afresh and rebase only the edited suffix",async()=>{
-  const {scope,sql}=await story("Toll house");
+  const {scope,sql,head:currentHead}=await story("Toll house");
   const scene=(ending:string)=>[narrator("They arrived.","a"),narrator("They paid.","b"),narrator(ending,"c")];
   await using host=await room(scope,()=>scene("They crossed."));
   const trial=(roll:number)=>({roll,payment:7,table:"crossing"});
@@ -180,7 +181,7 @@ gate("CR2.2 — carry a trial, roll afresh and rebase only the edited suffix",as
   expect(carry).toMatchObject({mode:"play_carry",prngSeed:first.prngSeed,outcomes:first.outcomes});
   expect((await readChronicleWindow(sql,scope)).items[0].beats[2].proseLiteral).toBe("Across at last.");
   let freshRoll=0;
-  const fresh=await swipeTurn(sql,{...head,mode:"afresh",play:async p=>{
+  const fresh=await swipeTurn(sql,{...head,expectedHeadSeq:await currentHead(),mode:"afresh",play:async p=>{
     expect(p.feedback).toContain(feedback);
     freshRoll=p.rng!.nextUint32();
     return {beats:scene("They slipped."),outcomes:trial(freshRoll)};
@@ -197,9 +198,9 @@ gate("CR2.2 — carry a trial, roll afresh and rebase only the edited suffix",as
     return JSON.stringify({beats:turn.beats.slice(0,2),receipts:rows});
   };
   const before=await prefix();
-  await reviseTurn(sql,{...head,fromBeatIndex:2,replacement:[narrator("The bridge held.","c")]});
+  const revised=await reviseTurn(sql,{...head,expectedHeadSeq:await currentHead(),fromBeatIndex:2,replacement:[narrator("The bridge held.","c")]});
   expect(await prefix()).toBe(before);
-  const later=await runPhaseA1Turn(sql,{...scope,expectedHeadSeq:head.expectedHeadSeq,rawInput:"Walk on."},host);
+  const later=await runPhaseA1Turn(sql,{...scope,expectedHeadSeq:await currentHead(),rawInput:"Walk on."},host);
   await settleStages(sql,host,{});
   const changed=await reviseTurn(sql,{...head,expectedHeadSeq:later.headSeq,editedProse:"We came by boat."});
   expect(changed).toMatchObject({historical:true,wake:false});
@@ -233,7 +234,7 @@ gate("CR2.3 — keep the discovery and horizon without the divergent take",async
       witnesses:[{actorId:"reed",clarity:"clear",perceivedText:"The letter burned."}]}]);
     const turn=await runPhaseA1Turn(sql,{...scope,branchId,expectedHeadSeq:fork.headSeq,rawInput:"Burn it."},host);
     await settleStages(sql,host,{});
-    expect(await sql`select 1 from rpe_v5.rpe_cast_tier2_memory where branch_id=${branchId} limit 1`).toHaveLength(1);
+    expect(await sql`select 1 from rpe_v5.rpe_cast_episode where branch_id=${branchId} limit 1`).toHaveLength(1);
     return turn.takeId;
   })();
   await post(b+"/rehearsals/"+fork.rehearsalId+"/keep-discoveries",{
@@ -242,7 +243,7 @@ gate("CR2.3 — keep the discovery and horizon without the divergent take",async
   expect(await sql`select 1 from rpe_v5.rpe_story_horizon where branch_id=${scope.branchId} and title='The letter arrives tomorrow' limit 1`).toHaveLength(1);
   expect(await sql`select 1 from rpe_v5.rpe_kernel_receipt where take_id=${takeId} limit 1`).toHaveLength(0);
   expect(await sql`select 1 from rpe_v5.rpe_chronicle_beat where take_id=${takeId} limit 1`).toHaveLength(0);
-  expect(await sql`select 1 from rpe_v5.rpe_cast_tier2_memory where world_id=${scope.worldId} and subjective_text like '%burned%' limit 1`).toHaveLength(0);
+  expect(await sql`select 1 from rpe_v5.rpe_cast_episode where world_id=${scope.worldId} and summary_md like '%burned%' limit 1`).toHaveLength(0);
   expect(JSON.stringify(await api(b+"/chronicle"))).not.toContain("Burn the letter");
 });
 
@@ -279,9 +280,9 @@ gate("CR2.4 — attendance slices, hard conflicts and retained testimony",async(
   for (const category of domains) await post(path+"/approve-category",{category});
   const committed=await post(path+"/commit",{expectedHeadSeq:job.asOfTurnSeq});
   expect(committed.readinessScorecard.counts.testimonies).toBe(1);
-  const [memory]=await sql`select provenance from rpe_v5.rpe_cast_tier2_memory where branch_id=${scope.branchId}
-    and actor_id='pax' and subjective_text like '%glass%' limit 1`;
-  expect(memory.provenance.syntheticOrigin).toBe("ingested_testimony");
+  const [memory]=await sql`select mode from rpe_v5.rpe_cast_episode where branch_id=${scope.branchId}
+    and actor_id='pax' and summary_md like '%glass%' limit 1`;
+  expect(memory.mode).toBe("ingested");
   expect(await sql`select 1 from rpe_v5.rpe_wiki_article where branch_id=${scope.branchId} and markdown_template like '%glass%' limit 1`).toHaveLength(0);
 });
 
@@ -307,10 +308,10 @@ gate("CR2.5 — lock unknowns and activate a conversion pack only in the fork",a
   const beat={sampleText:"Wind",turnSeq:before.headSeq+2,worldClockMs:0};
   expect((await simulateBeatActivation(sql,child,beat)).activated.map(a=>a.slug)).toEqual(["fog"]);
   expect((await simulateBeatActivation(sql,wiki,beat)).activated).toHaveLength(0);
-  expect((await listBranchModules(sql,wiki))[0].enabled).toBeFalse();
+  expect((await listBranchModules(sql,wiki)).items[0].enabled).toBeFalse();
   expect((await readCut(sql,scope)).sovereigntyProfile).toEqual(before.sovereigntyProfile);
-  expect(await sql`select 1 from rpe_v5.rpe_cast_tier2_memory where world_id=${scope.worldId} limit 1`).toHaveLength(0);
-  expect(await sql`select 1 from rpe_v5.rpe_cast_tier1_slot where world_id=${scope.worldId} limit 1`).toHaveLength(0);
+  expect(await sql`select 1 from rpe_v5.rpe_cast_episode where world_id=${scope.worldId} limit 1`).toHaveLength(0);
+  expect(await sql`select 1 from rpe_v5.rpe_cast_seat_config where world_id=${scope.worldId} limit 1`).toHaveLength(0);
 });
 
 gate("CR2.6 — replay deterministic macros and blind normalized secret twins",async()=>{
@@ -321,11 +322,11 @@ gate("CR2.6 — replay deterministic macros and blind normalized secret twins",a
   await runPhaseA1Turn(sql,{...scope,expectedHeadSeq:await head(),rawInput:"Listen."},host);
   await settleStages(sql,host,{});
   const history=async()=>[await sql`select prose_literal from rpe_v5.rpe_chronicle_beat where branch_id=${scope.branchId} limit 1`,
-    await sql`select subjective_text from rpe_v5.rpe_cast_tier2_memory where branch_id=${scope.branchId} limit 1`];
+    await sql`select summary_md from rpe_v5.rpe_cast_episode where branch_id=${scope.branchId} limit 1`];
   const original=await history();
   expect(original.every(rows=>rows.length===1)).toBeTrue();
   const mark='{{#secret known="iris" hidden_from="reed"}}Bronze   Sundial{{/secret}}';
-  await post(b+"/wiki/articles",{slug:"coast",title:"Coast",markdownTemplate:"High tide. "+mark,activationRule:manualRule});
+  await post(b+"/wiki/articles",{slug:"coast",title:"Coast",markdownTemplate:"High tide. "+mark});
   const evaluate=async(template:string)=>(await post(world+"/macros/evaluate",{branchId:"main",surface:"plain_text",template,
     audiences:["omniscient","character:reed","character:iris"]})).results;
   const digest=secretDigest("bronze sundial");
@@ -340,7 +341,7 @@ gate("CR2.6 — replay deterministic macros and blind normalized secret twins",a
     expect(row.resolvedText).toBe("");
     expect(row.diagnostics.length).toBeGreaterThan(0);
   }
-  const template="{{known_name(reed)}} {{outlet::coast}} {{roll::2d6}}";
+  const template="{{known_name(reed)}} {{wiki::coast}} {{roll::2d6}}";
   const result=await evaluate(template);
   expect(await evaluate(template)).toEqual(result);
   expect(result[0].resolvedText).toContain("High tide");
@@ -359,10 +360,11 @@ gate("CR2.7 — the same hazard under both dials, with epoch-only gravity",async
   await post(setup+"/start",{spendCapUsd:0});
   for (const category of domains) await post(setup+"/approve-category",{category});
   await post(setup+"/commit");
+  await post(b+"/places",{placeId:"harbor",canonicalName:"Harbor"});
   const calendar={...scope,connectionUrl:app.pg.connectionUrl,actorSeat:"owner",blueprintId:"calendar-culture"};
   const mount=await app.supervisor.dispatch(mountFirstPartyOp,{...calendar,config:{}});
   const enabled=await app.supervisor.dispatch(invokeBlueprintVerbOp,{...calendar,expectedHeadSeq:mount.headSeq,
-    entityIds:["finch"],verb:"configure_calendar",args:{entityId:"finch",kind:"gregorian"},audience:"gm_steward"});
+    entityIds:["harbor"],verb:"configureCalendar",args:{placeId:"harbor",kind:"gregorian"},audience:"gm_steward"});
   expect(enabled.ok).toBeTrue();
   const epoch=b+"/epoch",before=(await readCut(sql,scope)).sovereigntyProfile;
   const q={durationSpec:{amount:1,unit:"months"},sovereigntyScope:"epoch_only",supplyThreshold:0,spendCapUsd:0,actorIds:["finch"]};
@@ -372,8 +374,10 @@ gate("CR2.7 — the same hazard under both dials, with epoch-only gravity",async
     const path=epoch+"/"+run.runId;
     const end=await post(path+"/interrupt",{action:"let_world_decide",step:1});
     expect(end.status).toBe("completed");
-    const [projection]=await readBlueprintComponents(sql,{...scope,blueprintId:"calendar-culture",componentId:"clockProjection"});
-    expect(projection.data).toMatchObject({clockMs:end.clockMs});
+    const [projection]=await sql`select data_jsonb->'date' as date from rpe_v5.rpe_blueprint_record_rev
+      where world_id=${scope.worldId} and branch_id=${scope.branchId} and blueprint_id='calendar-culture'
+        and table_id='calendars' and record_id='harbor' order by state_seq desc limit 1`;
+    expect(projection.date).toMatchObject({clockMs:end.clockMs});
     const [receipt]=await sql`select after_slice,sovereignty_snapshot from rpe_v5.rpe_kernel_receipt
       where take_id=${run.runId} and op_kind='macro_epoch' limit 1`;
     expect(receipt.sovereignty_snapshot.master).toBe(master);
@@ -437,7 +441,7 @@ gate("CR2.9 — curate the opening and approve a place once under the canon revi
   const propose=()=>createCanonProposal(sql,child,{entityId:"wharf",expectedCanonRev});
   const first=await propose(),second=await propose();
   const path=world+"/branches/journey/canon-proposals";
-  expect(await api(path)).toHaveLength(2);
+  expect((await api(path)).items).toHaveLength(2);
   await post(path+"/"+first.proposalId+"/approve",{expectedCanonRev});
   await api(path+"/"+second.proposalId+"/approve","POST",{expectedCanonRev},409);
   const page={slug:"quay",title:"Quay",markdownTemplate:"Played"};

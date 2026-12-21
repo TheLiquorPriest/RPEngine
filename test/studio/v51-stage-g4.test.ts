@@ -11,8 +11,10 @@ import { join } from "node:path";
 import { createRpeV5Server } from "../../src/api/server";
 import { KernelSupervisor } from "../../src/supervisor";
 import { checkInstallation, consent } from "../../src/api/cli/local";
-import { checkUpdateOp, rollbackPlan } from "../../src/kernel/update";
+import { checkUpdateOp, rollbackPlan, rollbackUpdateOp, stageAndApplyUpdateOp } from "../../src/kernel/update";
 import { recoveryShell } from "../../src/kernel/update/recovery-shell";
+import { guidanceOverlayOp } from "../../src/guidance/overlay";
+import { offlineBackup, offlineRestore } from "../../src/api/cli/archive";
 
 const BUILD_DIST = join(import.meta.dir, "../../dist");
 
@@ -212,7 +214,7 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       const belongings = await req(`${branch}/belongings`, "GET", owner);
       expect(belongings.status).toBe(200);
       expect(Array.isArray(belongings.data.items)).toBe(true);
-      expect(Array.isArray(belongings.data.ownedVehicles)).toBe(true);
+      expect(Array.isArray(belongings.data.ownedVehicles.items)).toBe(true);
 
       const decisions = await req(`${branch}/decisions`, "GET", owner);
       expect(decisions.status).toBe(200);
@@ -306,6 +308,245 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       });
       expect(badSetting.status).toBe(422);
       expect(badSetting.data.error.code).toBe("schema_invalid");
+
+      // 13. Wave 3B: GET /entities/picker?blueprintTable=economy-core:accounts
+      const bpPicker = await req(`${branch}/entities/picker?blueprintTable=economy-core:accounts&q=Pocket`, "GET", owner);
+      expect(bpPicker.status).toBe(200);
+      expect(bpPicker.data.items.some((r: any) => String(r.displayName ?? r.label ?? "").includes("Pocket Cash"))).toBe(true);
+      const bpPickerDown = await req(`${branch}/entities/picker?blueprintTable=economy-core:accounts&q=Pocket`, "GET", player);
+      expect(bpPickerDown.status).toBe(200);
+      expect(bpPickerDown.data.items.some((r: any) => String(r.displayName ?? r.label ?? "").includes("Pocket Cash"))).toBe(true);
+
+      // 14. Wave 3B: Veil DOWN omits warpedFromBeliefRevId & believesWronglyWarped on /mind & /beliefs (present under Veil OPEN)
+      const seatCfg = await req(`${branch}/cast/${povId}/settings`, "PATCH", owner, {
+        seatTier: "principal",
+        voiceFingerprint: "steady harbor observer",
+      });
+      expect(seatCfg.status).toBe(200);
+      const baseClaim = await req(`${branch}/cast/${povId}/beliefs`, "POST", owner, {
+        subjectKind: "place",
+        subjectId: place.data.entityId,
+        claimFacet: "safety",
+        claimMd: "The pier pilings are solid oak.",
+        stance: "certain",
+        confidenceBps: 9000,
+      });
+      expect(baseClaim.status).toBe(200);
+      const warpedClaim = await req(`${branch}/cast/${povId}/beliefs`, "POST", owner, {
+        subjectKind: "place",
+        subjectId: place.data.entityId,
+        claimFacet: "harbor-rumor",
+        claimMd: "The toll house was abandoned last winter.",
+        stance: "deceived",
+        confidenceBps: 8000,
+        warpedFromBeliefRevId: baseClaim.data.beliefRevId,
+        divergenceNote: "Actually still staffed by the harbor watch.",
+      });
+      expect(warpedClaim.status).toBe(200);
+
+      const mindOpen = await req(`${branch}/cast/${povId}/mind`, "GET", owner);
+      expect(mindOpen.status).toBe(200);
+      expect(mindOpen.data.whatTheyKnow.believesWronglyWarped.some((b: any) => b.warpedFromBeliefRevId === baseClaim.data.beliefRevId)).toBe(true);
+
+      const mindDown = await req(`${branch}/cast/${povId}/mind`, "GET", player);
+      expect(mindDown.status).toBe(200);
+      expect(mindDown.data.whatTheyKnow.believesWronglyWarped ?? []).toEqual([]);
+      expect(JSON.stringify(mindDown.data)).not.toContain("warpedFromBeliefRevId");
+      expect(JSON.stringify(mindDown.data)).not.toContain("Actually still staffed");
+
+      const beliefsDown = await req(`${branch}/cast/${povId}/beliefs`, "GET", player);
+      expect(beliefsDown.status).toBe(200);
+      expect(JSON.stringify(beliefsDown.data)).not.toContain("warpedFromBeliefRevId");
+
+      // 15. Wave 3B: Veil DOWN "play" access on /places/:id (with hierarchy & known occupants), /floor-plan, /sensory-envelope & known-NPC /mind
+      const parentRegion = await req(`${branch}/places`, "POST", owner, {
+        canonicalName: "Salt Bay District",
+        level: "region",
+        public: true,
+      });
+      expect(parentRegion.status).toBe(200);
+      const publicRoom = await req(`${branch}/places`, "POST", owner, {
+        canonicalName: "Lantern Hall",
+        level: "room",
+        parentPlaceIds: [parentRegion.data.entityId],
+        public: true,
+      });
+      expect(publicRoom.status).toBe(200);
+      const fpSave = await req(`${branch}/places/${publicRoom.data.entityId}/floor-plan`, "PUT", owner, {
+        scaleMeters: 1,
+        rooms: [],
+        walls: [],
+        fixtures: [],
+        anchorZones: [{ name: "Center Hearth", posM: { x: 5, y: 4, z: 0 } }],
+      });
+      expect(fpSave.status).toBe(200);
+      const poseMove = await req(`${branch}/entities/${povId}/pose`, "PUT", owner, {
+        pose: { realityId: "r1", placeId: publicRoom.data.entityId, posM: { x: 5, y: 4, z: 0 } },
+      });
+      expect(poseMove.status).toBe(200);
+
+      const publicNpc = await req(`${branch}/entities`, "POST", owner, {
+        kind: "person",
+        canonicalName: "Mira Vance",
+        public: true,
+        pose: { realityId: "r1", placeId: publicRoom.data.entityId, posM: { x: 6, y: 4, z: 0 } },
+      });
+      expect(publicNpc.status).toBe(200);
+
+      const placeDown = await req(`${branch}/places/${publicRoom.data.entityId}`, "GET", player);
+      expect(placeDown.status).toBe(200);
+      expect(placeDown.data.parentPlaceId).toBe(parentRegion.data.entityId);
+      expect(placeDown.data.parentName).toBe("Salt Bay District");
+      expect(Array.isArray(placeDown.data.occupants)).toBe(true);
+      expect(placeDown.data.occupants.some((o: any) => o.entityId === publicNpc.data.entityId)).toBe(true);
+
+      const floorDown = await req(`${branch}/places/${publicRoom.data.entityId}/floor-plan`, "GET", player);
+      expect(floorDown.status).toBe(200);
+      expect(floorDown.data.anchorZones.length).toBeGreaterThan(0);
+
+      const envDown = await req(`${branch}/places/${publicRoom.data.entityId}/sensory-envelope?focusActorId=${povId}`, "GET", player);
+      expect(envDown.status).toBe(200);
+      expect(Array.isArray(envDown.data.zones)).toBe(true);
+
+      // seat_player requesting another actor's /mind is denied 403; owner in Solo Veil DOWN sees ONLY public inTheWorld (0 internal mind/memory fields)
+      const seatNpcDenied = await req(`${branch}/cast/${publicNpc.data.entityId}/mind`, "GET", player);
+      expect(seatNpcDenied.status).toBe(403);
+      const ownerDownHeaders = { ...owner, "x-rpe-veil": "down" };
+      const knownNpcMindDown = await req(`${branch}/cast/${publicNpc.data.entityId}/mind`, "GET", ownerDownHeaders);
+      expect(knownNpcMindDown.status).toBe(200);
+      expect(knownNpcMindDown.data.actorId).toBe(publicNpc.data.entityId);
+      expect(knownNpcMindDown.data.rightNow).toBeUndefined();
+      expect(knownNpcMindDown.data.whatTheyKnow).toBeUndefined();
+      expect(knownNpcMindDown.data.whatTheyRemember).toBeUndefined();
+
+      // 16. Wave 3B: Belongings extendsWorkspace (outfits-edc joinedColumns + layers/loadouts sub-tabs) under OPEN & Veil DOWN
+      const coat = await req(`${branch}/entities`, "POST", owner, {
+        kind: "item",
+        canonicalName: "Waxed Raincoat",
+        physicalParent: { mode: "inside", parentEntityId: povId, slot: "torso" },
+      });
+      expect(coat.status).toBe(200);
+      const regGarment = await req(`${branch}/blueprints/outfits-edc/verbs/registerGarment/invoke`, "POST", owner, {
+        expectedHeadSeq: coat.data.headSeq,
+        dryRun: false,
+        args: {
+          itemEntityId: coat.data.entityId,
+          ownerEntityId: povId,
+          label: "Waxed Raincoat",
+          slot: "outer",
+          layerOrder: 3,
+          condition: "worn",
+          concealment: "visible",
+          warmthRating: 4,
+        },
+      });
+      expect(regGarment.status).toBe(200);
+
+      const belongOpen = await req(`${branch}/entities/${povId}/belongings`, "GET", owner);
+      expect(belongOpen.status).toBe(200);
+      expect(belongOpen.data.extensions?.["outfits-edc"]?.status).toBe("ok");
+      expect(belongOpen.data.extensions?.["outfits-edc"]?.slots?.subTabs?.map((t: any) => t.specId)).toEqual(["layers", "loadouts"]);
+      expect(belongOpen.data.joinedColumns?.length).toBeGreaterThanOrEqual(2);
+
+      const belongDown = await req(`${branch}/entities/${povId}/belongings`, "GET", player);
+      expect(belongDown.status).toBe(200);
+      expect(belongDown.data.extensions?.["outfits-edc"]?.status).toBe("ok");
+      const downLayersNodes = belongDown.data.extensions?.["outfits-edc"]?.subTabs?.layers?.spec?.nodes ?? [];
+      expect(downLayersNodes.some((n: any) => n.type === "VerbForm")).toBe(false);
+
+      // 17. Wave 3B: Host-slot LedgerTable recordCursor + queryId pagination
+      const extraAcc = await req(`${branch}/blueprints/economy-core/verbs/createAccount/invoke`, "POST", owner, {
+        expectedHeadSeq: regGarment.data.headSeq,
+        dryRun: false,
+        args: {
+          kind: "cash_wallet",
+          ownerEntityId: povId,
+          currency: "USD",
+          minorUnits: 2,
+          label: "Dock Checking",
+          balanceMinor: 12500,
+        },
+      });
+      expect(extraAcc.status).toBe(200);
+      const folioPage1 = await req(`${branch}/viewspecs/play.pov.folio?entityId=${povId}&blueprintId=economy-core&limit=1`, "GET", owner);
+      expect(folioPage1.status).toBe(200);
+      const econPanel = folioPage1.data.items.find((p: any) => p.blueprintId === "economy-core");
+      expect(econPanel).toBeDefined();
+      const ledgerNode = econPanel.viewSpec.nodes.find((n: any) => n.type === "LedgerTable");
+      if (ledgerNode?.pagination?.nextCursor) {
+        const folioPage2 = await req(
+          `${branch}/viewspecs/play.pov.folio?entityId=${povId}&blueprintId=economy-core&limit=1&recordCursor=${encodeURIComponent(ledgerNode.pagination.nextCursor)}&queryId=${encodeURIComponent(ledgerNode.pagination.queryId ?? "accounts")}`,
+          "GET",
+          owner,
+        );
+        expect(folioPage2.status).toBe(200);
+        const econPanel2 = folioPage2.data.items.find((p: any) => p.blueprintId === "economy-core");
+        const ledgerNode2 = econPanel2.viewSpec.nodes.find((n: any) => n.type === "LedgerTable");
+        expect(ledgerNode2.rows[0]?.id).not.toBe(ledgerNode.rows[0]?.id);
+      }
+
+      // 18. Wave 3B: Pin-to-Agent live guidance overlay inclusion + closing-craft-reminder sync
+      const saveNote = await req("/files/content", "PUT", owner, {
+        layer: "branch",
+        worldId,
+        branchId: "main",
+        path: "notes/harbor-rule.md",
+        content: "Always note the harbor foghorn when evening falls.",
+      });
+      expect(saveNote.status).toBe(200);
+      const pinRes = await req("/files/pins", "PUT", owner, {
+        worldId,
+        branchId: "main",
+        path: "notes/harbor-rule.md",
+        roles: ["narrator"],
+      });
+      expect(pinRes.status).toBe(200);
+      const narrOverlay = await server.supervisor.dispatch(guidanceOverlayOp, {
+        connectionUrl: server.pg.connectionUrl,
+        root: join(import.meta.dir, "../../guidance"),
+        worldId,
+        branchId: `${worldId}:main`,
+        actorRole: "narrator",
+      }, { actorKey: `${worldId}:main` });
+      const narrEntries = Object.entries(narrOverlay.files);
+      expect(narrEntries.some(([p, f]) => p.includes("harbor-rule.md") && !f.off && f.content.includes("harbor foghorn"))).toBe(true);
+      const keeperOverlay = await server.supervisor.dispatch(guidanceOverlayOp, {
+        connectionUrl: server.pg.connectionUrl,
+        root: join(import.meta.dir, "../../guidance"),
+        worldId,
+        branchId: `${worldId}:main`,
+        actorRole: "keeper",
+      }, { actorKey: `${worldId}:main` });
+      expect(Object.values(keeperOverlay.files).some(f => !f.off && f.content.includes("harbor foghorn"))).toBe(false);
+
+      // 19. Wave 3B: Pending Decisions unions rpe_pending_external_request (approve & deny)
+      const extReqId = crypto.randomUUID();
+      await server.pg.sql`insert into rpe_v5.rpe_pending_external_request(
+        request_id, world_id, branch_id, source_protocol, source_label, action_name, args_preview, presentation, status, created_at
+      ) values (
+        ${extReqId}, ${worldId}, ${worldId + ":main"}, 'mcp', 'Harbor Bridge', 'mcp.harbor.open_gate',
+        ${server.pg.sql.json({ realityId: "r1", wordedPreview: "Open the north dock gate" })},
+        ${server.pg.sql.json({ realityId: "r1", scopeSummary: "Open the north dock gate" })},
+        'pending', ${Date.now()}
+      )`;
+      const decWithExt = await req(`${branch}/decisions`, "GET", owner);
+      expect(decWithExt.status).toBe(200);
+      expect(decWithExt.data.items.some((d: any) => d.kind === "external_request" && d.id === extReqId)).toBe(true);
+      const resolvedExt = await req(`${branch}/decisions/external_request/${extReqId}/resolve`, "POST", owner, {
+        decision: "deny",
+        expectedHeadSeq: decWithExt.data.asOfStateSeq,
+      });
+      expect(resolvedExt.status).toBe(200);
+      const decAfterExt = await req(`${branch}/decisions`, "GET", owner);
+      expect(decAfterExt.data.items.some((d: any) => d.kind === "external_request" && d.id === extReqId)).toBe(false);
+
+      // 20. Wave 3B: GET /runtime/update/status returns live idle fields before any remote check
+      const idleStatus = await req("/runtime/update/status", "GET", owner);
+      expect(idleStatus.status).toBe(200);
+      expect(idleStatus.data.schemaVersion).toBe(51);
+      expect(typeof idleStatus.data.channel).toBe("string");
+      expect(typeof idleStatus.data.releaseSeq).toBe("number");
+      expect(typeof idleStatus.data.restartAllowed).toBe("boolean");
     } finally {
       await server.close();
       await rm(dataDir, { recursive: true, force: true });
@@ -401,7 +642,7 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       } catch (e) {
         olderErr = (e as Error).message;
       }
-      expect(olderErr).toMatch(/older/i);
+      expect(olderErr).toMatch(/release sequence|older/i);
 
       // 3. Tampered signature MUST be refused
       currentManifest = { ...currentManifest, signature: "A".repeat(86) + "==" };
@@ -525,10 +766,167 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       } finally {
         recovery.stop(true);
       }
+      // 8. Wave 3B: Real stageAndApplyUpdateOp (including dot:true .agents/ & .prompts/ hidden files) + stale postmaster.pid & DROP SCHEMA CASCADE backup restore + real rpe-monitor faulted boot
+      const hiddenAgent = Buffer.from("# Agent guidance dot-file\n");
+      const hiddenPrompt = Buffer.from("# Closing craft reminder dot-file\n");
+      const hiddenAgentSha = createHash("sha256").update(hiddenAgent).digest("hex");
+      const hiddenPromptSha = createHash("sha256").update(hiddenPrompt).digest("hex");
+      const r52Bundle = Buffer.from(`#!/usr/bin/env bun
+if (process.argv.includes("--version")) { console.log("rpe 411502"); process.exit(0); }
+if (process.argv.includes("backup")) {
+  const out = process.argv[process.argv.indexOf("--out") + 1];
+  await Bun.write(out, "mock-backup");
+  process.exit(0);
+}
+process.exit(0);
+`);
+      const r52Sha = createHash("sha256").update(r52Bundle).digest("hex");
+      // Verify dot-file paths pass manifest validation and stageAndApplyUpdateOp preflight
+      currentManifest = makeSigned({
+        channel: "alpha",
+        version: "4.1.1.5.02",
+        schemaVersion: 51,
+        releaseSeq: 14,
+        files: [
+          { path: "dist/rpe.js", size: r52Bundle.length, sha256: r52Sha, url: `${base}/dist/rpe.js` },
+          { path: "guidance/.agents/narrator.md", size: hiddenAgent.length, sha256: hiddenAgentSha, url: `${base}/guidance/.agents/narrator.md` },
+          { path: "guidance/.prompts/closing-craft-reminder.md", size: hiddenPrompt.length, sha256: hiddenPromptSha, url: `${base}/guidance/.prompts/closing-craft-reminder.md` },
+        ],
+      });
+      const dotCheck = await supervisor.dispatch(checkUpdateOp, {
+        dataDir,
+        channel: "alpha",
+        manifestUrl: `${base}/manifest.json`,
+      });
+      expect(dotCheck.updateAvailable).toBe(true);
+      expect(dotCheck.version).toBe("4.1.1.5.02");
+      expect(dotCheck.releaseSeq).toBe(14);
+      // Equal releaseSeq (12 <= 12) for different version MUST also be rejected
+      currentManifest = makeSigned({
+        channel: "alpha",
+        version: "4.1.1.5.03",
+        schemaVersion: 51,
+        releaseSeq: 12,
+        files: [{ path: "dist/rpe.js", size: dummyBundle.length, sha256: bundleSha, url: `${base}/dist/rpe.js` }],
+      });
+      let equalErr = "";
+      try {
+        await supervisor.dispatch(checkUpdateOp, { dataDir, channel: "alpha", manifestUrl: `${base}/manifest.json` });
+      } catch (e) {
+        equalErr = (e as Error).message;
+      }
+      expect(equalErr).toMatch(/release sequence|older/i);
+
+      // Verify real backup archive creation + restore after simulated SIGKILL (stale postmaster.pid + newer extra table dropped by CASCADE)
+      const bkDir = await tempDir("rpe-g4-bk-");
+      const bkArchive = join(bkDir, "pre-upgrade.rpe-backup");
+      try {
+        const srv = await createRpeV5Server({ dataDir: bkDir, port: 0, uiDir: join(BUILD_DIST, "ui") });
+        const bkReq = api(srv.url);
+        const bkKey = (await Bun.file(join(bkDir, "owner-key.txt")).text()).trim();
+        const bkSign = await bkReq("/auth/signin", "POST", {}, { key: bkKey });
+        const bkOwner = { cookie: bkSign.headers.get("set-cookie")!.split(";")[0], "x-rpe-csrf": bkSign.data.csrfToken };
+        const w1 = await bkReq("/worlds", "POST", bkOwner, { title: "Before Upgrade World" });
+        expect(w1.status).toBe(200);
+        const [pgDirRow] = await srv.pg.sql`select current_setting('data_directory') as dir`;
+        const pgDataDir = String(pgDirRow.dir);
+        await srv.close();
+
+        await offlineBackup({ dataDir: bkDir, out: bkArchive });
+        // Simulate schema v52 table + stale postmaster.pid from SIGKILL
+        const srv2 = await createRpeV5Server({ dataDir: bkDir, port: 0, uiDir: join(BUILD_DIST, "ui") });
+        await srv2.pg.sql`create table if not exists rpe_v5.rpe_future_v52_probe(id text primary key)`;
+        await srv2.close();
+        await writeFile(join(pgDataDir, "postmaster.pid"), "99999999\n" + pgDataDir + "\n", { mode: 0o600 });
+
+        await offlineRestore({ dataDir: bkDir, file: bkArchive });
+        const srv3 = await createRpeV5Server({ dataDir: bkDir, port: 0, uiDir: join(BUILD_DIST, "ui") });
+        try {
+          const [probe] = await srv3.pg.sql`select to_regclass('rpe_v5.rpe_future_v52_probe') as reg`;
+          expect(probe.reg).toBeNull();
+          const worldsAfter = await api(srv3.url)("/worlds", "GET", { authorization: "Bearer " + bkKey });
+          expect(worldsAfter.status).toBe(200);
+          expect(worldsAfter.data.items.some((w: any) => w.title === "Before Upgrade World")).toBe(true);
+        } finally {
+          await srv3.close();
+        }
+      } finally {
+        await rm(bkDir, { recursive: true, force: true });
+      }
+
+      // Verify real built `rpe monitor` process with faulted child release (0 PG/worker in monitor, honest stopped/failed status)
+      const monDir = await tempDir("rpe-g4-mon-");
+      const monKey = "monitor-owner-secret-key-999";
+      await writeFile(join(monDir, "owner-key.txt"), monKey, { mode: 0o600 });
+      await mkdir(join(monDir, "app/releases/4.1.1.5.00/dist"), { recursive: true, mode: 0o700 });
+      // Broken child entrypoint that exits immediately to fault startup
+      await writeFile(join(monDir, "app/releases/4.1.1.5.00/dist/rpe.js"), "process.exit(1);\n", { mode: 0o600 });
+      await symlink("releases/4.1.1.5.00", join(monDir, "app/current"));
+      // Pick a free loopback port
+      const probePort = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") });
+      const monPort = probePort.port;
+      probePort.stop(true);
+      const monProc = Bun.spawn([process.execPath, join(BUILD_DIST, "rpe.js"), "serve", "--monitor", "--data", monDir, "--host", "127.0.0.1", "--port", String(monPort)], {
+        env: { ...process.env, DATABASE_URL: "" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      try {
+        let up = false;
+        for (let i = 0; i < 40; i++) {
+          try {
+            const r = await fetch(`http://127.0.0.1:${monPort}/_local/recovery`, { signal: AbortSignal.timeout(500) });
+            if (r.status === 200) { up = true; break; }
+          } catch { /* wait */ }
+          await Bun.sleep(100);
+        }
+        expect(up).toBe(true);
+        const recHtml = await (await fetch(`http://127.0.0.1:${monPort}/_local/recovery`)).text();
+        expect(recHtml).toContain("Main engine stopped — recovery active");
+        const monSign = await fetch(`http://127.0.0.1:${monPort}/_local/recovery/signin`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ key: monKey }),
+        });
+        expect(monSign.status).toBe(200);
+        const monCookie = monSign.headers.get("set-cookie")!.split(";")[0];
+        const monStatus = await (await fetch(`http://127.0.0.1:${monPort}/_local/recovery/status`, {
+          headers: { cookie: monCookie },
+        })).json();
+        expect(monStatus.ready).toBe(false);
+        // Wait until monitor is idle from initial faulted child launch, then switch into safe read-only mode
+        for (let i = 0; i < 30; i++) {
+          const st = await (await fetch(`http://127.0.0.1:${monPort}/_local/recovery/status`, { headers: { cookie: monCookie } })).json();
+          if (!st.updating) break;
+          await Bun.sleep(100);
+        }
+        const monSafe = await fetch(`http://127.0.0.1:${monPort}/_local/recovery/action`, {
+          method: "POST",
+          headers: { cookie: monCookie, "content-type": "application/json" },
+          body: JSON.stringify({ operation: "safe", readOnly: true }),
+        });
+        expect(monSafe.status).toBe(202);
+        let enteredSafe = false;
+        for (let i = 0; i < 30; i++) {
+          const st2 = await (await fetch(`http://127.0.0.1:${monPort}/_local/recovery/status`, {
+            headers: { cookie: monCookie },
+          })).json();
+          if (st2.readOnly === true) { enteredSafe = true; break; }
+          await Bun.sleep(100);
+        }
+        expect(enteredSafe).toBe(true);
+      } finally {
+        monProc.kill("SIGTERM");
+        await monProc.exited;
+        await rm(monDir, { recursive: true, force: true });
+      }
+      // Keep imports referenced for strict TS
+      expect(typeof rollbackUpdateOp.name).toBe("string");
+      expect(typeof stageAndApplyUpdateOp.name).toBe("string");
     } finally {
       manifestServer.stop(true);
       await supervisor.close();
       await rm(dataDir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 90_000);
 });

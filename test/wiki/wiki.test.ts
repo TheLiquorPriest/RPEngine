@@ -469,20 +469,20 @@ test("branch packs activate the collection and overlays together, never write mi
     blueprintActivation: { weather: true }, sovereigntyPreset: { master: 0.9 }
   });
   await fork(sql, 3);
-  expect((await listBranchModules(sql, child))[0].estimatedTokens).toBeGreaterThan(0);
+  expect((await listBranchModules(sql, child)).items[0].estimatedTokens).toBeGreaterThan(0);
   const change = { moduleId: "fog", enabled: true, expectedHeadSeq: 3 };
   const result = await toggleBranchModule(sql, child, change);
   expect(result.blueprintActivation).toEqual({ weather: true });
   expect(result.toneOverlay).toEqual({ craft: "hush" });
   expect((await simulateBeatActivation(sql, child, beat)).activated.map(a => a.slug)).toEqual(["mist"]);
   expect((await simulateBeatActivation(sql, main, beat)).activated).toEqual([]);
-  expect((await listBranchModules(sql, main))[0].enabled).toBe(false);
+  expect((await listBranchModules(sql, main)).items[0].enabled).toBe(false);
   await expect(toggleBranchModule(sql, child, change)).rejects.toBeInstanceOf(HeadSeqConflictError);
   expect((await sql`select sovereignty_profile from rpe_v5.rpe_branch order by branch_id limit 3`)
     .map(r => r.sovereignty_profile.master)).toEqual([0.5, 0.9]);
   expect((await toggleBranchModule(sql, child, { moduleId: "fog", enabled: false })).profile.master).toBe(0.5);
   await upsertBranchModule(sql, main, { moduleId: "late", label: "Late", collectionId: "late", toneOverlay: {} });
-  expect((await listBranchModules(sql, child)).map(m => m.moduleId)).toEqual(["fog"]);
+  expect((await listBranchModules(sql, child)).items.map(m => m.moduleId)).toEqual(["fog"]);
   expect(await sql`select * from rpe_v5.rpe_cast_tier1_slot limit 1`).toHaveLength(0);
   expect(await sql`select * from rpe_v5.rpe_cast_tier2_memory limit 1`).toHaveLength(0);
 });

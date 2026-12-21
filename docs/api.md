@@ -310,7 +310,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/episodes/:episodeId/strike-preview` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/growth/:proposalId` | owner | `worker-actor` |
 | `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/memories/:memoryId` | owner | `worker-actor` |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/mind` | mind | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/mind` | play | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/objections/:objectionId` | owner | `worker-actor` |
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/persona` | mind | `control-main` |
 | `PUT` | `/api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/persona` | mind | `worker-actor` |
@@ -453,11 +453,11 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | --- | --- | --- | --- |
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places` | play | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/places` | owner | `worker-actor` |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId` | owner | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId` | play | `control-main` |
 | `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId` | owner | `worker-actor` |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId/floor-plan` | owner | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId/floor-plan` | play | `control-main` |
 | `PUT` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId/floor-plan` | owner | `worker-actor` |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId/sensory-envelope` | owner | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/places/:placeId/sensory-envelope` | play | `control-main` |
 
 ### worlds / branches / play
 
