@@ -201,6 +201,8 @@ export class LumiverseReader {
       if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw error;
     };
     if (!(await lstat(folder).catch(missing))?.isDirectory()) return;
+    // add finishes writing each chunk before requesting the next one.
+    let buf=Buffer.allocUnsafe(1024*1024);
     for (const {filename} of this.records("images",{},["filename"])) {
       sample();
       if (!filename || basename(filename)!==filename || filename===".." || filename===".") continue;
@@ -210,14 +212,14 @@ export class LumiverseReader {
       if (!source) continue;
       const {size}=await source.stat();
       const digest=await media.add(tx,filename,size,undefined,async (offset,length)=>{
-        const bytes=Buffer.allocUnsafe(length);
+        if (length>buf.byteLength) buf=Buffer.allocUnsafe(length);
         let seen=0;
         while (seen<length) {
-          const {bytesRead}=await source.read(bytes,seen,length-seen,offset+seen);
+          const {bytesRead}=await source.read(buf,seen,length-seen,offset+seen);
           if (!bytesRead) throw new SourceUnavailable();
           seen+=bytesRead;
         }
-        return bytes;
+        return buf.subarray(0,length);
       });
       await tx`insert into v4_images values(${filename},${digest}) on conflict do nothing`;
     }

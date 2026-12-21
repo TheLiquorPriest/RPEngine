@@ -11,6 +11,7 @@ const chunkSize = 1024 * 1024;
 type ReadChunk = (offset: number, length: number) => Promise<Uint8Array> | Uint8Array;
 
 export class MigrationMedia {
+  private readonly seen = new Set<string>();
   private stage?: string;
   private module?: ReturnType<typeof compileImages>;
   constructor(private readonly dataDir: string | undefined, private readonly sample: () => void) {}
@@ -34,7 +35,13 @@ export class MigrationMedia {
         const bytes = await read(offset,length);
         if (bytes.byteLength!==length) throw new Error("Incomplete world asset");
         hash.update(bytes);
-        if (!offset) image = await new Bun.Image(bytes).metadata().catch(() => undefined);
+        if (!offset) {
+          const header = bytes.subarray(0, Math.min(bytes.byteLength, 65536));
+          image = await new Bun.Image(header).metadata().catch(() => undefined);
+          if (!image && header.byteLength < bytes.byteLength) {
+            image = await new Bun.Image(bytes).metadata().catch(() => undefined);
+          }
+        }
         await out.writeFile(bytes);
         this.sample();
       }
@@ -43,6 +50,10 @@ export class MigrationMedia {
     const digest = hash.digest("hex");
     expected ??= digest;
     if (digest!==expected) throw new Error("World part SHA-256 mismatch");
+    if (this.seen.has(digest)) {
+      await rm(pending);
+      return digest;
+    }
     await rename(pending,join(this.stage,expected));
     const mime = image ? "image/"+image.format : Bun.file("asset"+extname(file)).type;
     let thumbHash:string|null=null;
@@ -51,7 +62,7 @@ export class MigrationMedia {
         : workerAssetUrl("photon_rs_bg.wasm");
       this.module ??= compileImages(await readFile(wasm));
       // Bound decoder memory independently of the size of the original.
-      const side=Math.min(2048,Math.max(image.width,image.height));
+      const side=Math.min(256,Math.max(image.width,image.height));
       const bytes=await new Bun.Image(Bun.file(join(this.stage,expected))).resize(side,side,{fit:"inside"}).png().bytes();
       const job=await openImageJob(await this.module);
       try {
@@ -60,12 +71,14 @@ export class MigrationMedia {
         thumbHash=createHash("sha256").update(thumb).digest("hex");
         await writeFile(join(this.stage,thumbHash),thumb);
       } finally { job.close(); }
+      Bun.gc?.(true);
       this.sample();
     }
     await tx`INSERT INTO v4_assets
       (media_sha256,mime_type,width,height,byte_size,storage_rel_path,created_at,thumb_sha256)
       VALUES(${expected},${mime},${image?.width ?? 0},${image?.height ?? 0},${size},${"media/"+expected},0,${thumbHash})
       ON CONFLICT(media_sha256) DO NOTHING`;
+    this.seen.add(digest);
     return digest;
   }
 
@@ -85,9 +98,12 @@ export class MigrationMedia {
       }
       if (batch.length<250) break;
     }
+    this.module = undefined;
+    Bun.gc?.(true);
   }
 
   async [Symbol.asyncDispose]() {
+    this.module = undefined;
     if (this.stage) await rm(this.stage,{recursive:true,force:true});
   }
 }
