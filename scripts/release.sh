@@ -187,6 +187,9 @@ EOF
   src="$(git rev-parse HEAD)"; id="$(git rev-parse --short=8 HEAD)"
   check_source "$src"
   "$BUN" "$ROOT/scripts/check-plan-manifest.ts" "$ROOT" || die "check-plan-manifest refused this commit"
+  "$BUN" "$ROOT/scripts/check-kernel-execution.ts" || die "check-kernel-execution refused this commit"
+  "$BUN" "$ROOT/scripts/check-boundaries.ts" || die "check-boundaries refused this commit"
+  "$BUN" "$ROOT/scripts/check-no-stubs-or-mini-widgets.ts" || die "check-no-stubs-or-mini-widgets refused this commit"
   tag="v$version"; [ "$type" = stable ] || tag="$tag-$type"
   if [ "$dry" = 0 ]; then
     [ -f "$LAST" ] && die "a cut waits to be published or thrown away ($LAST): publish it, or undo it as the cut-build skill says"
@@ -314,6 +317,9 @@ case "${1:-}" in
   check)
     check_source
     "$BUN" "$ROOT/scripts/check-plan-manifest.ts" "$ROOT" || die "check-plan-manifest failed"
+    "$BUN" "$ROOT/scripts/check-kernel-execution.ts" || die "check-kernel-execution failed"
+    "$BUN" "$ROOT/scripts/check-boundaries.ts" || die "check-boundaries failed"
+    "$BUN" "$ROOT/scripts/check-no-stubs-or-mini-widgets.ts" || die "check-no-stubs-or-mini-widgets failed"
     "$BUN" run build >/dev/null || die "build failed before real-Linux container runtime check"
     "$BUN" "$ROOT/scripts/verify-linux-runtime.ts" "$ROOT/dist" || die "real-Linux container runtime check failed"
     say "check passed ($(git rev-parse --short=8 HEAD))"
