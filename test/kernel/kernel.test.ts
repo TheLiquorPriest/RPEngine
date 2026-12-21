@@ -472,7 +472,8 @@ test("a 5,001st receipt checkpoints in place and older cuts survive another chec
   await entities.upsertEntity(sql, { ...write(5001), entity: { ...a, canonicalName: "Curator" } });
   await using supervisor = new KernelSupervisor();
   const snapshot = await supervisor.dispatch(k.branchBaseSnapshot, { ...key, connectionUrl: db.connectionUrl });
-  expect(snapshot.atTurnSeq).toBe(5002);
+  expect(snapshot.atStateSeq).toBe(5002);
+  expect(snapshot.atTurnSeq).toBe(0);
   expect(supervisor.resources()["worker-terminal"]?.completed).toBe(1);
   expect((await cow.branch(sql, key)).baseSnapshotId).toBe(snapshot.snapshotId);
   const earlier = await cow.createBranch(sql, { ...fork("earlier"), forkTurnSeq: 5001 });
