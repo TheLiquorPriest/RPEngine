@@ -325,7 +325,7 @@ async function history({json}: Owner, digest: string) {
   assert(report.peakRssBytes<=512*1024*1024);
   assert.equal(report.mediaBindings,157);
   assert.equal(report.counts.retcons,1);
-  assert.equal(report.castMinds,54);
+  assert.equal(report.castMinds,55);
   assert.equal(report.financialAccounts,252);
   assert.equal(report.unclassifiedBooks.length,41);
   assert.equal(report.counts.inactiveLegacyScripts,19);
