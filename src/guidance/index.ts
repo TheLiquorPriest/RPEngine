@@ -4,6 +4,10 @@ import { arr, bool, int, map, nullable, obj, oneOf, opt, str, unknown, type Stat
 import { compileMacro, sha256 } from "../macros/parser/cache";
 import type { Span, TemplateNode } from "../macros/parser/ast";
 import { defineSyncOp } from "../supervisor/planes";
+import { companyRole } from "./studio";
+import { safePath } from "./artifacts";
+export { guidanceOverlayOp } from "./overlay";
+export { validateZoneSectionId as normalizeZoneSectionId } from "./studio";
 
 const sequence = int({ minimum: 0 });
 const id = str({ minLength: 1 });
@@ -34,8 +38,7 @@ export const validateGuidanceArtifactOp = defineSyncOp({
   name: "guidance.validateArtifact", plane: "control-main", maxSyncCpuMs: 2,
   inputSchema: GuidanceArtifactSchema,
   fn(_, artifact) {
-    const path = artifact.relPath;
-    if (path.includes("..") || /[\\:\x00-\x1f]/.test(path) || path.split("/").some(part => !part.trim() || part === ".")) {
+    if (!safePath(artifact.relPath)) {
       throw new TypeError("Guidance needs a safe relative path");
     }
     // Preserve Markdown indentation, trailing spaces and final line breaks.
@@ -43,12 +46,6 @@ export const validateGuidanceArtifactOp = defineSyncOp({
     return { ...artifact, content, sha256: sha256(content) };
   },
 });
-
-// Accept only the explicit Company names and their §7.1 wire roles.
-const company = new Set([
-  "Author", "Co-Writer", "GM", "Co-GM", "Narrator", "Editor", "Keeper", "Clerk", "Director", "Referee", "Workshop Architect",
-  "author", "co-writer", "gm", "co-gm", "narrator", "editor", "keeper", "clerk", "director", "referee", "workshop",
-]);
 
 function secretSpans(nodes: readonly TemplateNode[], spans: Span[]) {
   for (const node of nodes) {
@@ -90,6 +87,6 @@ export const stripWorldGuidanceMembraneOp = defineSyncOp({
   name: "guidance.stripWorldMembrane", plane: "control-main", maxSyncCpuMs: 2,
   inputSchema: obj({ actorRole: opt(str()), content: str() }),
   fn(_, { actorRole, content }) {
-    return actorRole !== undefined && company.has(actorRole) ? content : publicWorld(content);
+    return companyRole(actorRole) ? content : publicWorld(content);
   },
 });

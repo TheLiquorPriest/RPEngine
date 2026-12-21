@@ -1,15 +1,20 @@
-// CORE §§6.3, 7.1, 11.1 and API §11. Use the installed seat matrix and Pi's
+// CORE §§6.2, 7.1, 11.1 and API §11. Use the installed seat matrix and Pi's
 // monotone prompt compiler for profiles, like-unit counts and prefix diagnostics.
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { arr, bool, compile, int, map, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
-import { compileZonedPrompt, diffPromptZoneBreakdowns, tokens, type PromptZoneBlock } from "rp-harness";
+import { arr, bool, compile, int, map, num, obj, opt, str, type Static } from "@earendil-works/pi-schema";
+import { compileZonedPrompt, diffPromptZoneBreakdowns, tokens } from "rp-harness";
 import type { TransactionSql } from "postgres";
 import { BoundedLru } from "../../supervisor";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { branch, empty, id, invalid, key, label, one, page, slice, wire, type Context, type Route } from "../server/wire";
 import { opsRoute } from "./schema";
-import { readScopedFile, readBranchArtifact, writeBranchArtifact } from "./files";
+import { readScopedFile, writeBranchArtifact } from "./files";
+import { lockBranch } from "../../kernel/cow/write";
+import { artifactCut, resolveArtifact, shipped } from "../../guidance/artifacts";
+import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
+import { directorNote as note, normalizeSlots, parseStudio, reminderPath, seatStudio, studioInput as studio,
+  studioPath, type StudioConfig } from "../../guidance/studio";
 
 const roles = Object.entries(SEAT_EPISTEMIC_MATRIX).map(([name,seat])=>({
   name,seat,role:name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"),
@@ -73,39 +78,40 @@ function expand(bindings:Record<string,Static<typeof binding>>) {
     return {role,value};
   });
 }
+async function settingsChange<T>(c:Context,change:(tx:TransactionSql)=>Promise<T>) {
+  const {result,revision}=await c.sql.begin(async tx=>{
+    const result=await change(tx);
+    return {result,revision:await advanceSettingsRevision(tx)};
+  });
+  await c.owner!.providers.invalidateGuidance(revision);
+  return result;
+}
 async function save(c:Context,q:Static<typeof profile>) {
   expand(q.bindings);
   const profileId = c.params.profileId ?? key();
   const value = { ...q,updatedAt:Date.now() };
-  const {sql} = c;
-  if (c.params.profileId) {
-    one(await sql`update rpe_v5.rpe_system_setting set value=${sql.json(value)}
-      where scope='global' and world_id='' and branch_id='' and key=${"profile:"+profileId} returning key`);
-  } else {
-    await sql`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
-      values('global','','',${"profile:"+profileId},${sql.json(value)})`;
-  }
-  return {profileId,...value};
+  return settingsChange(c,async tx=>{
+    if (c.params.profileId) {
+      one(await tx`update rpe_v5.rpe_system_setting set value=${tx.json(value)}
+        where scope='global' and world_id='' and branch_id='' and key=${"profile:"+profileId} returning key`);
+    } else {
+      await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+        values('global','','',${"profile:"+profileId},${tx.json(value)})`;
+    }
+    return {profileId,...value};
+  });
 }
-const slot = obj({id,slot:id,zone:oneOf([0,1,2,3]),content:str(),role:opt(oneOf(["system","user","developer","assistant"])),
-  volatility:opt(oneOf(["static","session_stable","working_set","volatile"])),orderIndex:opt(int())});
-const note = obj({scope:oneOf(["scene","chapter","branch"]),text:str()});
-const studio = obj({slots:arr(slot)});
 const preview = obj({seatId:opt(id),turnSeq:opt(int({minimum:0}))});
-function compileProfile(slots:Static<typeof slot>[],director?:Static<typeof note>,seat="author") {
-  const blocks:PromptZoneBlock[] = slots.map(s=>({...s,role:s.role ?? "system",
-    volatility:s.volatility ?? (["static","session_stable","working_set","volatile"] as const)[s.zone]}));
-  if (new Set(blocks.map(s=>s.id)).size!==blocks.length) invalid();
-  if (director?.text && ["author","lead","narrator","gm"].includes(seat.toLowerCase())) {
-    blocks.push({id:"director-note",zone:2,slot:"DIRECTOR_NOTE",volatility:"working_set",role:"system",content:director.text});
-  }
-  try { return compileZonedPrompt(blocks,{supportsEphemeralBreakpoints:true}); }
-  catch { invalid("Move the changing block to a later zone."); }
+function compileProfile(config:StudioConfig,seat="author",reminder?:string|null) {
+  try {
+    const profile=seatStudio(config,seat,reminder);
+    return {...profile,...compileZonedPrompt(profile.blocks,{supportsEphemeralBreakpoints:true})};
+  } catch { invalid("Check the prompt blocks and move changing material to a later zone."); }
 }
-function diagnostics(data:{slots:Static<typeof slot>[];previous?:Static<typeof slot>[];note?:Static<typeof note>;
-  previous_note?:Static<typeof note>},seat?:string) {
-  const compiled = compileProfile(data.slots,data.note,seat);
-  const before = data.previous && compileProfile(data.previous,data.previous_note,seat);
+function diagnostics(data:StudioConfig,seat?:string,reminder?:string|null) {
+  const compiled=compileProfile(data,seat,reminder);
+  const before=data.previous && compileProfile({slots:data.previous,note:data.previous_note,
+    closingCraftReminder:data.previousReminder},seat,reminder);
   const change = before && diffPromptZoneBreakdowns(before,compiled);
   const body = (p:typeof compiled,zone:number)=>Buffer.from(p.blocks.filter(b=>b.zone===zone).map(b=>b.content).join(""));
   let firstDivergentByte:number|undefined;
@@ -117,25 +123,27 @@ function diagnostics(data:{slots:Static<typeof slot>[];previous?:Static<typeof s
   }
   const zones = compiled.breakdown.map(z=>({...z,sha256:createHash("sha256").update(body(compiled,z.zone)).digest("hex")}));
   const repeated = before && zones.reduce((sum,z)=>sum+(z.prefixHash===before.breakdown[z.zone].prefixHash ? z.estimatedTokens : 0),0);
-  return {slots:data.slots,zones,totalTokens:compiled.totalEstimatedTokens,
+  // The owner edits every slot. A seat preview contains only delivered material.
+  return {slots:seat===undefined ? normalizeSlots(data) : compiled.slots,note:compiled.note,
+    closingCraftReminder:compiled.closingCraftReminder,zones,totalTokens:compiled.totalEstimatedTokens,
     unchangedPrefixRatio:repeated!=null && compiled.totalEstimatedTokens ? repeated/compiled.totalEstimatedTokens : null,
     prefixBreak:change ? {...change,firstDivergentByte} : null};
 }
-const studioPath = ".prompts/studio.json";
-type StudioConfig = Parameters<typeof diagnostics>[0];
-const storedStudio = compile(obj({slots:arr(slot),previous:opt(arr(slot)),note:opt(note),previous_note:opt(note)}));
-async function promptConfig(tx: TransactionSql,w:string,b:string): Promise<StudioConfig> {
-  const content = await readBranchArtifact(tx,w,b,studioPath);
-  if (content == null) return {slots:[]};
-  let parsed:unknown;
-  try { parsed=JSON.parse(content); }
-  catch { invalid("Check the saved prompt configuration."); }
-  if (!storedStudio.check(parsed)) invalid("Check the saved prompt slots and director’s note.");
-  return parsed;
+async function promptConfig(tx:TransactionSql,c:Context) {
+  const {w,b}=c,root=c.owner!.providers.workspace;
+  const cut=await artifactCut(tx,w,b);
+  const [profile,craft]=await Promise.all([studioPath,reminderPath].map(async path=>
+    resolveArtifact(tx,w,cut,path,await shipped(root,path))));
+  let config:StudioConfig={slots:[]};
+  if (profile && !profile.off) {
+    try { config=parseStudio(profile.content); }
+    catch { invalid("Check the saved prompt slots and director’s note."); }
+  }
+  return {config,reminder:craft?.off ? null : craft?.content};
 }
 async function inspect(c:Context,q:Static<typeof preview>) {
   const {sql,w,b} = c;
-  const config = await sql.begin(tx=>promptConfig(tx,w,b));
+  const {config,reminder}=await sql.begin("isolation level repeatable read read only",tx=>promptConfig(tx,c));
   const history = await sql`select t.turn_seq,call->'breakdown' zones,call->'prefixBreak' as change,
     (call->>'cacheHitRatio')::float8 as ratio from (
       select t.turn_seq,k.provenance from rpe_v5.rpe_chronicle_turn t join rpe_v5.rpe_chronicle_take k using(world_id,branch_id,turn_seq)
@@ -143,20 +151,32 @@ async function inspect(c:Context,q:Static<typeof preview>) {
       order by t.turn_seq desc limit 2) t
     cross join lateral (select value as call from jsonb_array_elements(t.provenance->'calls')
       where value->>'seatId'=${q.seatId ?? "author"} limit 1) s order by t.turn_seq desc limit 2`;
-  return {...diagnostics(config,q.seatId),
+  return {...diagnostics(config,q.seatId,reminder),
     cacheHitRatio:history[0]?.ratio ?? null,turns:history.map(wire)};
 }
 async function edit(c:Context,data:Static<typeof studio>|Static<typeof note>) {
   const {sql,w,b} = c;
-  const slots = "slots" in data;
-  return sql.begin(async tx=>{
-    await tx`select pg_advisory_xact_lock(hashtext(${w+":"+b}))`;
-    const old = await promptConfig(tx,w,b);
-    const config = slots ? {...old,previous:old.slots,previous_note:old.note,slots:data.slots} : {...old,note:data};
-    const result = slots ? diagnostics(config) : config.note;
+  const result=await sql.begin(async tx=>{
+    await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${studioPath}))`;
+    await lockBranch(tx,{worldId:w,branchId:b});
+    const {config:old,reminder}=await promptConfig(tx,c);
+    const config:StudioConfig={...old,...("slots" in data ? data : {note:data}),
+      previous:old.slots,previous_note:old.note,previousReminder:old.closingCraftReminder};
+    // Validate every editable slot, including blocks hidden from the default
+    // preview, before the branch head or the live revision can advance.
+    try {
+      config.slots=normalizeSlots(config);
+      compileZonedPrompt(config.slots.map(s=>({...s,role:s.role ?? "system",
+        volatility:s.volatility ?? (["static","session_stable","working_set","volatile"] as const)[s.zone]})));
+    } catch { invalid("Check the prompt blocks and move changing material to a later zone."); }
+    const saved=diagnostics(config,undefined,reminder);
     await writeBranchArtifact(tx,w,b,studioPath,JSON.stringify(config));
-    return result;
+    return {...("slots" in data ? saved : {...data,id:saved.note?.id,zone:saved.note?.zone}),
+      guidanceRevision:await guidanceRevision(tx)};
   });
+  await c.owner!.providers.invalidateGuidance(result.guidanceRevision);
+  return result;
 }
 // The bundled selectors are read through the global override. A null pair
 // changes effort without erasing either half of an existing model binding.
@@ -174,7 +194,7 @@ export const companyRoutes:Route[] = [
   opsRoute("PATCH","/agents/:role",agent,async (c,{roles:more,...patch})=>{
     if (!Object.keys(patch).length || !!patch.connectionId!==!!patch.modelId) invalid();
     const selected = new Set([c.params.role,...more ?? []].map(roleName));
-    await c.sql.begin(async tx=>{
+    await settingsChange(c,async tx=>{
       for (const role of [...selected].sort()) await upsert(tx,role,patch);
     });
     return await agents(c);
@@ -190,16 +210,17 @@ export const companyRoutes:Route[] = [
   }),
   opsRoute("POST","/profiles",profile,save),
   opsRoute("PUT",profiles,profile,save),
-  opsRoute("DELETE",profiles,empty,async ({sql,params})=>sql.begin(async tx=>{
+  opsRoute("DELETE",profiles,empty,c=>settingsChange(c,async tx=>{
+    const {params}=c;
     await tx`select pg_advisory_xact_lock(7245014)`;
     await tx`update rpe_v5.rpe_seat_model_override set profile_id=null where profile_id=${params.profileId}`;
     return wire(one(await tx`delete from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
       and key=${"profile:"+params.profileId} returning substr(key,9) profile_id`));
   })),
-  opsRoute("POST",profiles+"/apply",empty,async c=>{
-    const {sql,params:{profileId}} = c;
+  ...[profiles,"/guidance"+profiles].map(base=>opsRoute("POST",base+"/apply",empty,async c=>{
+    const {params:{profileId}} = c;
     const source = profileId.startsWith("guidance:") ? (await shippedProfiles(c)).find(p=>p.profileId===profileId) : undefined;
-    return await sql.begin(async tx=>{
+    return settingsChange(c,async tx=>{
       await tx`select pg_advisory_xact_lock(7245014)`;
       const bindings = source?.bindings ?? one(await tx`select value->'bindings' bindings from rpe_v5.rpe_system_setting
         where scope='global' and world_id='' and branch_id='' and key=${"profile:"+profileId} limit 1 for update`).bindings;
@@ -213,13 +234,14 @@ export const companyRoutes:Route[] = [
       }
       return {profileId,applied:roles.length};
     });
-  }),
+  })),
+  opsRoute("GET",branch+"/prompt-cache-layers",preview,inspect),
   opsRoute("GET",branch+"/prompt-studio",preview,inspect),
-  opsRoute("PUT",branch+"/prompt-studio",studio,(c,q)=>{compileProfile(q.slots);return edit(c,q);}),
+  opsRoute("PUT",branch+"/prompt-studio",studio,edit),
   opsRoute("GET",branch+"/prompts/preview",preview,inspect),
-  opsRoute("GET",branch+"/director-note",empty,async ({sql,w,b})=>{
-    const row = await sql.begin(tx=>promptConfig(tx,w,b));
-    return row?.note ?? {scope:"scene",text:""};
+  opsRoute("GET",branch+"/director-note",empty,async c=>{
+    const {config} = await c.sql.begin(tx=>promptConfig(tx,c));
+    return config.note ?? {scope:"scene",text:""};
   }),
   opsRoute("PUT",branch+"/director-note",note,edit),
   opsRoute("PUT",branch+"/prompts/directors-note",note,edit),

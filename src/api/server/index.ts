@@ -4,6 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { BACKGROUND_CONTEXT, createRphDaemon, formatChordError, openPostgresStorage,
   type Context, type HostModelInfo, type RphDaemonHandle } from "rp-harness";
 import { AgentDoc, createSession, ROOT_CONVERSATION_ID, type ConversationId } from "@earendil-works/pi-durable";
+import { ensureGuidanceRevision } from "../../guidance/revision";
 import { runOfflineV4Migration } from "../../kernel";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
 import { ensureRpeV5Schema } from "../../kernel/ddl";
@@ -152,7 +153,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
       const info = source ? undefined : await readObject(join(import.meta.dir,"ui/_runtime"),"identity.json");
       const build = info?.state === "verified" && info.id === version && info.identity?.commit?.startsWith(version)
         ? info.identity.version : "4.1.1.4.00";
-      await privateWrite(join(dataDir,"pg/schema-state.json"),JSON.stringify({schemaVersion:50,build}));
+      await privateWrite(join(dataDir,"pg/schema-state.json"),JSON.stringify({schemaVersion:51,build}));
     }
     const app = join(dataDir,"app");
     await rm(join(app,"swapped.json"),{force:true});
@@ -231,12 +232,14 @@ async function startRuntime(options:RpeV5Options) {
   try {
     const pgvector = await ensureRpeV5Schema(pg.sql);
     await ensureSystemOpsSchema(pg.sql,pg.connectionUrl);
+    await ensureGuidanceRevision(pg.sql);
     await syncGrants(pg.sql,dataDir);
     await ensureAcpSchema(pg.sql);
     const supervisor = kernel = createSupervisor();
     await migrateV4(pg, supervisor, dataDir);
     await migrateV4SystemState(pg.sql, dataDir, { supervisor,connectionUrl:pg.connectionUrl });
-    const providers = await createProviders(options.models);
+    const providers = await createProviders(options.models,{sql:pg.sql,connectionUrl:pg.connectionUrl,
+      supervisor,daemon:()=>rph,lifetime:lifetime.signal,log});
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
     // RPH asks for listModels and defaultModel together on worker start.
     let pending:ReturnType<typeof defaultSavedModel>|undefined;

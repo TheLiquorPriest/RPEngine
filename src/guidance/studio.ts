@@ -1,0 +1,111 @@
+// CORE §§3.4, 6.2, 7.1, 11.1. Keep the editable profile separate from the
+// blocks a particular role may receive. History is for owner diagnostics only.
+import { arr, compile, int, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
+import type { PromptZoneBlock } from "rp-harness";
+
+const company = {
+  Author:"author", "Co-Writer":"co-writer", GM:"gm", "Co-GM":"co-gm", Narrator:"narrator",
+  Editor:"editor", Keeper:"keeper", Clerk:"clerk", Director:"director", Referee:"referee", "Workshop Architect":"workshop",
+} as const;
+type Role = typeof company[keyof typeof company];
+const slugs = new Set<string>(Object.values(company));
+export function companyRole(name?:string): Role | undefined {
+  if (name && Object.hasOwn(company,name)) return company[name as keyof typeof company];
+  return name && slugs.has(name) ? name as Role : undefined;
+}
+
+export const studioPath = ".prompts/studio.json";
+export const reminderPath = ".prompts/closing-craft-reminder.md";
+export const defaultReminderRoles = ["narrator"];
+const privateDirection = ["author","gm","narrator"];
+const writing = ["author","narrator","editor"];
+const simulation = ["author","gm","co-gm","clerk","director"];
+const key = str({minLength:1,maxLength:128,pattern:"^[a-zA-Z0-9_@.:-]+$"});
+const targetRoles = arr(oneOf([...Object.keys(company),...slugs]));
+const slot = obj({id:str({minLength:1,maxLength:131,pattern:"^[a-zA-Z0-9_@.:-]+$"}),slot:key,
+  zone:oneOf([0,1,2,3]),content:str(),role:opt(oneOf(["system","user","developer","assistant"])),
+  volatility:opt(oneOf(["static","session_stable","working_set","volatile"])),orderIndex:opt(int()),roles:opt(targetRoles)});
+export const directorNote = obj({scope:oneOf(["scene","chapter","branch"]),text:str()});
+const settings = {slots:arr(slot),closingCraftReminder:opt(obj({roles:targetRoles}))};
+export const studioInput = obj(settings);
+const saved = obj({...settings,previous:opt(arr(slot)),note:opt(directorNote),previous_note:opt(directorNote),
+  previousReminder:settings.closingCraftReminder});
+const stored = compile(saved);
+export type StudioConfig = Static<typeof saved>;
+type Slot = Static<typeof slot>;
+type Zone = PromptZoneBlock["zone"];
+const volatility = ["static","session_stable","working_set","volatile"] as const;
+
+export function validateZoneSectionId(zone:Zone,id:string) {
+  const suffix = id.replace(/^(?:z[0-3][.:])+/,"");
+  if (!Number.isInteger(zone) || zone<0 || zone>3 || !suffix.trim()) throw new TypeError("Invalid prompt section");
+  return "z"+zone+"."+suffix;
+}
+
+export function parseStudio(content:string):StudioConfig {
+  const parsed:unknown = JSON.parse(content);
+  if (!stored.check(parsed)) throw new TypeError("Invalid prompt configuration");
+  return parsed;
+}
+
+function canonicalRoles(roles:string[]) {
+  return [...new Set(roles.map(name=>{
+    const role=companyRole(name);
+    if (!role) throw new TypeError("Invalid Company role");
+    return role;
+  }))];
+}
+export function reminderRoles(config:StudioConfig) {
+  const craft = config.slots.find(s=>s.slot==="POST_HISTORY_CRAFT");
+  return canonicalRoles(craft?.roles ?? config.closingCraftReminder?.roles ?? defaultReminderRoles);
+}
+
+export function normalizeSlots(config:StudioConfig) {
+  const ids = new Set<string>();
+  const reminder=reminderRoles(config);
+  let hasClosing=false;
+  return config.slots.map(s=>{
+    const closing = s.slot==="POST_HISTORY_CRAFT";
+    const zone = closing ? 3 : s.zone;
+    const id = validateZoneSectionId(zone,s.id);
+    if (id.length>131 || ids.has(id) || id==="z"+zone+".director-note" || s.slot==="DIRECTOR_NOTE"
+      || (closing ? hasClosing : id==="z3.closing-craft-reminder"))
+      throw new TypeError("Invalid or duplicate prompt section");
+    ids.add(id);
+    if (closing) hasClosing=true;
+    const roles = closing ? reminder : s.roles && canonicalRoles(s.roles);
+    return {...s,id,zone,...roles && {roles},...closing && {volatility:volatility[3]}};
+  });
+}
+
+// Enforce the ceiling even if a file editor names additional roles.
+export function visibleDocument(path:string,role:Role|undefined,reminder:readonly string[]) {
+  const name=path.split("/").at(-1)!.toLowerCase();
+  if (name==="writing.md") return !!role && writing.includes(role);
+  if (name==="simulation.md") return !!role && simulation.includes(role);
+  if (name==="showrunner_notes.md" || /^director(?:['’]?s)?[-_]notes?\.(md|json)$/.test(name))
+    return !!role && privateDirection.includes(role);
+  if (name==="closing-craft-reminder.md") return !!role && reminder.includes(role);
+  if (name==="studio.json") return !!role;
+  return true;
+}
+
+export function seatStudio(config:StudioConfig,actorRole?:string,reminder?:string|null) {
+  const role = companyRole(actorRole);
+  const roles = reminderRoles(config);
+  const slots:Slot[] = role ? normalizeSlots(config).filter(s=>
+    (s.slot!=="POST_HISTORY_CRAFT" || reminder!==null)
+    && (!s.roles || s.roles.includes(role)) && visibleDocument(s.slot,role,roles)) : [];
+  const note = role && privateDirection.includes(role) ? config.note : undefined;
+  const zone = note && ({branch:1,chapter:2,scene:3} as const)[note.scope];
+  const direction = note && note.text && zone ? {id:validateZoneSectionId(zone,"director-note"),zone,
+    slot:"DIRECTOR_NOTE",volatility:volatility[zone],role:"system" as const,content:note.text,orderIndex:Number.MAX_VALUE} : undefined;
+  const blocks:PromptZoneBlock[] = slots.map(s=>({id:s.id,slot:s.slot,zone:s.zone,content:s.content,role:s.role ?? "system",
+    volatility:s.volatility ?? volatility[s.zone],orderIndex:s.orderIndex}));
+  if (direction) blocks.push(direction);
+  if (reminder && role && roles.includes(role) && !slots.some(slot=>slot.slot==="POST_HISTORY_CRAFT")) {
+    blocks.push({id:validateZoneSectionId(3,"closing-craft-reminder"),zone:3,role:"system",
+      slot:"POST_HISTORY_CRAFT",volatility:"volatile",content:reminder,orderIndex:Number.MAX_VALUE});
+  }
+  return {slots,blocks,note:direction ? {...note,id:direction.id,zone} : undefined,closingCraftReminder:{roles}};
+}

@@ -1,6 +1,11 @@
-// CORE §§1.2, 5.2, 8.1. Pi owns auth and provider dispatch for standing and stateless calls.
+// CORE §§1.2, 5.2, 8.1, 11.1 and CONTRACT §8.2. Pi owns auth and provider dispatch for standing and stateless calls.
 import { resolve } from "node:path";
-import { builtinProviders, createRphModels, resolveModelInfo, type RphModels, type EmbeddingModel,
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import type { Sql } from "postgres";
+import { BoundedLru, type KernelSupervisor } from "../../supervisor";
+import { guidanceOverlayOp, stripWorldGuidanceMembraneOp } from "../../guidance";
+import { guidanceRevision, revisionChannel } from "../../guidance/revision";
+import { SessionContract, type RphDaemonHandle, type HostGuidanceOverlayResult, builtinProviders, createRphModels, resolveModelInfo, type RphModels, type EmbeddingModel,
   type RphDaemonOptions } from "rp-harness";
 import { createPiEmbeddingDriver } from "../../wiki/search/embed";
 import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
@@ -18,7 +23,94 @@ export interface ModelSelection {
   salience?:Target & { instructions:string;noMatch:string };
 }
 export type Providers = Awaited<ReturnType<typeof createProviders>>;
-export async function createProviders(config: ModelSelection = {}) {
+interface GuidanceHost {
+  sql:Sql;
+  connectionUrl:string;
+  supervisor:KernelSupervisor;
+  daemon:()=>RphDaemonHandle|undefined;
+  lifetime:AbortSignal;
+  log:(error:unknown)=>void;
+}
+
+async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,log}:GuidanceHost,root:string,shipped:string) {
+  let current="0",connected=false,initial=true;
+  let pending=Promise.resolve();
+  async function push(revision:string) {
+    const live=daemon();
+    if (!live || lifetime.aborted) return;
+    const ctx=withAbortSignal(AbortSignal.any([lifetime,AbortSignal.timeout(5000)]),BACKGROUND_CONTEXT);
+    await Promise.all(Object.entries(live.workers.state()).map(async ([id,{status}])=>{
+      if (status!=="running" && status!=="starting") return;
+      try {
+        const ref=live.hostInstance.hold(SessionContract,{id},ctx);
+        try { await ref.invalidateGuidance({revision},ctx); }
+        finally { ref.release(); }
+      } catch (error) {
+        if (!lifetime.aborted && live.workers.state()[id]?.status==="running") log(error);
+      }
+    }));
+  }
+  function invalidateGuidance(revision:string) {
+    // The terminal reply can arrive before or after NOTIFY. Do not let a
+    // delayed acknowledgement move the revision or its cache backwards.
+    if (BigInt(revision)>BigInt(current)) {
+      current=revision;
+      pending=push(revision).catch(log);
+    }
+    return pending;
+  }
+  async function catchUp() {
+    const revision=await guidanceRevision(sql);
+    await invalidateGuidance(revision);
+    connected=true;
+  }
+  const listener=await sql.listen(revisionChannel,revision=>{
+    if (/^\d+$/.test(revision)) void invalidateGuidance(revision);
+  },()=>{
+    if (!initial) void catchUp().catch(log);
+  },error=>{connected=false;if (!lifetime.aborted) log(error);});
+  initial=false;
+  lifetime.addEventListener("abort",()=>{void listener.unlisten().catch(log);},{once:true});
+  await catchUp();
+
+  type Snapshot = Extract<HostGuidanceOverlayResult,{unchanged:false}>;
+  const loading=new BoundedLru<string,Promise<Snapshot>>({maxEntries:64,maxBytes:65536,sizeOf:()=>1024});
+  const hostGuidance = {
+    async roots() { return {shipped}; },
+    async overlay(ask,ctx):Promise<HostGuidanceOverlayResult> {
+      ctx.abortSignal?.throwIfAborted();
+      // RPH keys its snapshots by session, scope and actor. A revision is
+      // installation-wide, so no catalog or DB call is needed on a hit.
+      if (connected && ask.knownRevision!==undefined && ask.knownRevision===current)
+        return {unchanged:true,revision:current};
+      const scope=ask.scope ?? (await daemon()?.catalog.getSession(ask.sessionId))?.scope;
+      const worldId=scope?.worldId ?? "",branch=scope?.branchId ?? "";
+      if (branch && !worldId) throw new TypeError("Invalid branch scope");
+      const branchId=branch && !branch.startsWith(worldId+":") ? worldId+":"+branch : branch;
+      const actorRole=ask.actorRole;
+      const key=JSON.stringify([worldId,branchId,actorRole,current]);
+      let task=loading.get(key);
+      if (!task) {
+        task=supervisor.dispatch(guidanceOverlayOp,{connectionUrl,root,worldId,branchId,actorRole},
+          {actorKey:branchId || ask.sessionId,signal:lifetime}).then(({revision,files}):Snapshot=>{
+          for (const [path,file] of Object.entries(files)) {
+            if (!/(^|\/)world\.md$/i.test(path) || file.off) continue;
+            const content=supervisor.runSync(stripWorldGuidanceMembraneOp,{actorRole,content:file.content});
+            files[path]={...file,content};
+          }
+          return {unchanged:false,revision,files};
+        }).finally(()=>loading.delete(key));
+        loading.set(key,task);
+      }
+      const snapshot=await task;
+      ctx.abortSignal?.throwIfAborted();
+      return snapshot;
+    },
+  } satisfies NonNullable<RphDaemonOptions["hostGuidance"]>;
+  return {hostGuidance,invalidateGuidance};
+}
+
+export async function createProviders(config: ModelSelection = {},host:GuidanceHost) {
   const source = import.meta.url.endsWith(".ts");
   const base = resolve(import.meta.dir,source ? "../../.." : ".");
   const workspace = resolve(base,"guidance"),shipped = resolve(base,source ? "node_modules/rp-harness/guidance" : "guidance-harness");
@@ -42,7 +134,7 @@ export async function createProviders(config: ModelSelection = {}) {
       throw new ApiFault("seat_fault","Choose an available connection and model for this retry.");
     return {provider,modelId};
   }
-  const hostGuidance = { async roots() { return { shipped,workspace }; } };
+
   const embedding = createPiEmbeddingDriver(models,config.embedding,config.dimensions);
   const gate = config.salience;
   const classifier = gate && (models.getModelOfType("classifier",gate.provider,gate.modelId) ?? models.getModel(gate.provider,gate.modelId));
@@ -74,5 +166,5 @@ export async function createProviders(config: ModelSelection = {}) {
     if (result.stopReason!=="stop" || !output) throw new ApiFault("provider_policy_refusal","The provider returned no picture.");
     return { bytes:Buffer.from(output.data,"base64"),mimeType:output.mimeType };
   }
-  return { tools:undefined as RphDaemonOptions["hostTools"],workspace,hostGuidance,hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
+  return { tools:undefined as RphDaemonOptions["hostTools"],workspace,...await guidanceProvider(host,workspace,shipped),hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
 }
