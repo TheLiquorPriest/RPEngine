@@ -101,7 +101,10 @@ export function fromOklch({ L, C, h }: ReturnType<typeof toOklch>) {
   }).join("").toUpperCase();
 }
 export function clampSpeakerColorOklch(speakerHex: string, bgCanvasHex: string, minRatio = 4.5) {
-  const ratio = (hex: string) => contrastRatio(hex, bgCanvasHex);
+  const palette = Object.values(PALETTES).flatMap(voice => [voice.light, voice.dark])
+    .find(colors => colors["--bg-canvas"] === bgCanvasHex.toUpperCase());
+  const surfaces = palette ? [bgCanvasHex, palette["--bg-surface"], palette["--bg-elevated"]] : [bgCanvasHex];
+  const ratio = (hex: string) => Math.min(...surfaces.map(bg => contrastRatio(hex, bg)));
   if (ratio(speakerHex) >= minRatio) return speakerHex;
   const { L, C, h } = toOklch(speakerHex);
   let pass = ratio("#FFFFFF") > ratio("#000000") ? 1 : 0, fail = L;

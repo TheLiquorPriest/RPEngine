@@ -11,12 +11,13 @@ export interface Starter { starterId: string; title: string; tagline: string; su
 export interface Opening {
   openingId: string;
   label: string;
-  modePreset: "play" | "table" | "showrun" | "workshop";
+  modePreset: "play" | "table" | "showrun" | "workshop" | "solo_play" | "vtt_table" | "book_showrun" | "world_forge";
 }
 export interface World {
   worldId: string;
   title: string;
   surfaceVoice: Voice;
+  defaultPostureMode?: "solo_play" | "vtt_table" | "book_showrun" | "world_forge";
   updatedAt: number;
   archived: boolean;
   entityCount: number;
@@ -27,7 +28,7 @@ export interface World {
 }
 export interface Destination { worldId: string; branchId: string }
 export interface Branch extends Destination { label: string; disposition: string; parentBranchId?: string }
-export interface Job { jobId: string; title: string; status: string; worldTitle?: string }
+export interface Job { jobId: string; title?: string; purpose?: string; status: string; worldTitle?: string }
 export interface InvitePreview { worldTitle: string; characterName: string }
 export interface JoinedSeat extends Destination { authenticated: boolean; principalKind: "seat_player"; seatId: string }
 export const enc = encodeURIComponent;

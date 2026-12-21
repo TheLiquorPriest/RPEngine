@@ -1,22 +1,35 @@
 // UX §§3.3, 9.2, 11. Open the same one-to-one desk without navigating away from a posture.
-import { useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "../components/interactive-primitives";
 import { AssistantDesk, type AssistantProps } from "./AssistantDesk";
+import { useMedia } from "../shell/SheetStack";
 import { id } from "../system/controls";
 
 export function AssistantDrawer({ onClose, open = true, ...props }: AssistantProps & { onClose(): void; open?: boolean }) {
   const { worldId, branchId, threadId, scope } = props;
   const drafts = useRef(new Map<string, string>());
   const [path, set] = useState<string>();
-  const root = scope !== "general" && worldId && branchId ? "#/w/" + id(worldId) + "/b/" + id(branchId) : "#";
-  return open ? <div class="assistant-drawer">
-    <Dialog title="Assistant" drawer close={onClose}>
-      <a class="assistant-full" href={path ?? root + "/assistant" + (threadId ? "/" + id(threadId) : "")}
-        onClick={e => {
-          if (props.onNavigate) { e.preventDefault(); props.onNavigate(e.currentTarget.hash); }
-          onClose();
-        }}>Open full workspace ↗</a>
-      <AssistantDesk {...props} drafts={props.drafts ?? drafts.current} onNavigate={set} />
-    </Dialog>
-  </div> : null;
+  const root = worldId && branchId ? "#/w/" + id(worldId) + "/b/" + id(branchId) : "#";
+  const desktop=useMedia("(min-width: 1024px)");
+  const dock=useRef<HTMLElement>(null);
+  useLayoutEffect(()=>{
+    if (!desktop || !open) return;
+    const previous=document.activeElement;
+    dock.current?.focus({preventScroll:true});
+    return ()=>{if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll:true});};
+  },[open,desktop]);
+  if (!open) return null;
+  const body=<><a class="assistant-full" href={path ?? root + "/assistant" + (threadId ? "/" + id(threadId) : "")+
+    (scope==="general" ? "?scope=general" : "")}
+    onClick={e => {
+      if (props.onNavigate) { e.preventDefault(); props.onNavigate(e.currentTarget.hash); }
+      onClose();
+    }}>Open Full Assistant ↗</a>
+    <AssistantDesk {...props} drafts={props.drafts ?? drafts.current} onNavigate={set} />
+  </>;
+  return desktop ? <aside class="assistant-dock" aria-label="Assistant" ref={dock} tabIndex={-1}>
+    <button class="ghost dock-close" aria-label="Close Assistant" onClick={onClose}>×</button>{body}
+  </aside> : <div class="assistant-drawer">
+    <Dialog title="Assistant" drawer close={onClose}>{body}</Dialog>
+  </div>;
 }

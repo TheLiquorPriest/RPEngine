@@ -14,20 +14,24 @@ const pagePath = (path: string, size: number, cursor?: string) =>
   path + "?limit=" + (size + 1) + (cursor ? "&cursor=" + enc(cursor) : "");
 
 function Jobs({ client, onNavigate }: Host) {
-  const jobs = useRead(signal => client.get<{ items: Job[] }>("/jobs", signal), [client]);
+  const pages = usePages();
+  const jobs = useRead(signal => client.get<{ items: Job[]; nextCursor:string|null }>(
+    "/jobs?limit=25"+(pages.cursor?"&cursor="+enc(pages.cursor):""), signal), [client,pages.cursor]);
   const action = useAction();
   if (!jobs.data) return <ReadStatus label="Active jobs" {...jobs} />;
-  const active = jobs.data.items.filter(job => ["running", "queued", "working", "pending"].includes(job.status));
-  if (!active.length) return null;
+  const active = jobs.data.items.filter(job => ["starting", "active", "running", "queued", "working", "pending"].includes(job.status));
+  if (!active.length && !pages.previous && !jobs.data.nextCursor) return null;
   return <aside class="library-jobs row">
     <strong>Active Cross-World Jobs</strong>
-    {active.slice(0, 3).map(job => <div class="row" key={job.jobId}>
-      <span>{job.worldTitle && words(job.worldTitle, "World") + " · "}{words(job.title, "Background job")}</span>
-      <button disabled={action.busy} onClick={() => void action.run(async () => {
+    {active.map(job => <div class="row" key={job.jobId}>
+      <span>{job.worldTitle && words(job.worldTitle, "World") + " · "}{words(job.title ?? job.purpose ?? "", "Background job")}</span>
+      <button disabled={action.busy || job.status==="starting"} onClick={() => void action.run(async () => {
         await client.write("/jobs/" + enc(job.jobId) + "/cancel", {});
         jobs.refresh();
       })}>Cancel</button>
     </div>)}
+    {!active.length && <small>No active jobs on this page</small>}
+    <PageButtons {...pages} next={jobs.data.nextCursor}/>
     <button class="ghost" onClick={() => onNavigate("#/system/jobs")}>All jobs</button>
     {action.error && <p role="alert">{explain(action.error)}</p>}
   </aside>;
@@ -60,20 +64,21 @@ function WorldCard({ world, refresh, ...host }: Host & { world: World; refresh()
   return <article class="library-card stack" style={{ "--cover": shade }}>
     <div class="row library-imprint">
       <span><i aria-hidden="true" />{VOICES[world.surfaceVoice]}</span>
-      <small>Edited {dateEdited}</small>
+      <small>Last Edited {dateEdited}</small>
     </div>
     <h2>{title}</h2>
     {closed && <span class="pill">Archived</span>}
-    <dl class="library-counts">{["Entities", "Places", "Cast", "Active branches"].map((name, i) =>
+    <dl class="library-counts">{["Entities", "Places", "Cast", "Active Branches"].map((name, i) =>
       <div key={name}><dt>{name}</dt><dd>{counts[i].toLocaleString("en-US")}</dd></div>)}</dl>
+    <strong>Opening Scenes ({world.openings.length})</strong>
     {!closed && !!world.openings.length && <div class="stack">
-      <strong>Opening scenarios</strong>
       <div class="row">{world.openings.map(opening => <button key={opening.openingId} disabled={busy}
         onClick={() => void run(async () => {
           const branch = await client.write<Branch>(base + "/branches", {
             parentBranchId: "main", label: opening.label, openingId: opening.openingId,
           });
-          const path = { play: "play", table: "stage/campfire", showrun: "stage/story", workshop: "workshop/drafting" };
+          const path = { play:"play", table:"stage/campfire", showrun:"play", workshop:"workshop/drafting",
+            solo_play: "play", vtt_table: "stage/campfire", book_showrun: "play", world_forge: "workshop/drafting" };
           onNavigate(destination({ worldId: world.worldId, branchId: branch.branchId }, path[opening.modePreset]));
         })}>{words(opening.label, "Start a branch")}</button>)}</div>
     </div>}

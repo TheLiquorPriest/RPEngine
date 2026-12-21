@@ -1,6 +1,6 @@
 /* UX §§1–2, 9.2 and 11. Give the shared conversation the Studio voice and usable mobile space. */
 .assistant-desk {
-  height: calc(100dvh - var(--bar-height) - var(--safe-top) - var(--safe-bottom));
+  height: calc(var(--vvh,100dvh) - var(--tabs,0px) - var(--ribbon,0px) - var(--bar-height) - var(--safe-top) - var(--safe-bottom));
   min-height: 0;
 }
 .assistant-chat { height: 100%; min-height: 0; }
@@ -68,14 +68,21 @@
 .assistant-drawer > dialog[open] {
   display: flex;
   flex-direction: column;
-  width: min(720px, 100%);
-  height: 100dvh;
-  max-height: 100dvh;
+  width: 100%;
+  height: min(90dvh, var(--vvh, 90dvh));
+  max-height: var(--vvh, 90dvh);
+  margin: auto 0 var(--kb-inset, 0px);
   padding: var(--safe-top) 0 var(--safe-bottom);
 }
-.assistant-drawer > dialog > header, .assistant-full { margin-inline: var(--space-4); }
+.assistant-drawer > dialog > .dialog-head, .assistant-full { margin-inline: var(--space-4); }
 .assistant-full { color: var(--accent); display: flex; align-items: center; min-height: var(--tap-min); }
-.assistant-drawer .assistant-desk { flex: 1; height: auto; }
+.assistant-dock { position: fixed; inset: calc(var(--bar-height) + var(--safe-top) + var(--ribbon)) 0 var(--kb-inset,0px) auto;
+  width: min(38vw,420px); display: flex; flex-direction: column; background: var(--bg-elevated); border-left: 1px solid var(--border-control);
+  z-index: 5; overflow: auto; }
+.assistant-dock .dock-close { position: absolute; top: 0; right: 8px; }
+.assistant-dock .assistant-full { margin-right: 60px; }
+.assistant-dock .assistant-fallback { grid-template-columns: 1fr; align-content: start; }
+.assistant-dock .assistant-desk, .assistant-drawer .assistant-desk { flex: 1; height: auto; }
 @media (max-width: 767px) {
   .assistant-fallback { grid-template-columns: 1fr; height: auto; }
   .assistant-desk .rph .compose-wrap textarea { font-size: var(--text-base); max-height: 32dvh; }

@@ -25,6 +25,8 @@ export interface AssistantProps {
   baseUrl?: string;
   worldId?: string;
   branchId?: string;
+  veilOpen?: boolean;
+  seatId?: string;
   scope?: "story" | "general";
   threadId?: string;
   drafts?: Map<string, string>;
@@ -127,7 +129,7 @@ function Selected({ catalog, thread, library, client, story, drafts, update, und
   </Fallback>;
   return <div ref={ref} class="assistant-chat" onKeyDownCapture={e => {
     if (e.key === "Enter" && e.target instanceof HTMLTextAreaElement && e.target.closest(".compose-wrap")
-      && matchMedia("(max-width: 767px), (pointer: coarse)").matches) e.stopPropagation();
+      && matchMedia("(max-width: 1023px), (pointer: coarse)").matches) e.stopPropagation();
   }}>
     <RphChat mode="assistant" speakerName="Assistant" client={result.client} title={nameOf(thread)}
       drafts={drafts} slots={slots} />
@@ -248,13 +250,13 @@ export function AssistantDesk(props: AssistantProps) {
     if (next) remember(next);
     select(next);
     set(thread);
-    const path = pathFor(next, thread);
+    const path = !next && origin ? pathFor(origin, thread) + "?scope=general" : pathFor(next, thread);
     if (props.onNavigate) props.onNavigate(path);
     else location.hash = path;
   }
   return <section class="assistant-desk" aria-label="Assistant desk">
     <style>{RPH_UI_CSS}</style>
-    <Scoped key={pathFor(story)} {...{ catalog, story, client, initial, move, available }}
+    <Scoped key={JSON.stringify([pathFor(story),props.veilOpen,props.seatId])} {...{ catalog, story, client, initial, move, available }}
       drafts={props.drafts ?? drafts.current} undone={undone.current} />
   </section>;
 }

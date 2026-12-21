@@ -122,11 +122,27 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
       if (!document.hidden && !signal.aborted) show(navigator.onLine?"Reconnecting…":"Offline");
     },2500);
   }
+  let probe:AbortController|undefined,deadline:ReturnType<typeof setTimeout>|undefined;
   function foreground() {
     cancel();
+    clearTimeout(deadline);
+    probe?.abort();
     if (document.hidden) return;
     road?.wake();
-    update();
+    const attempt=probe=new AbortController();
+    deadline=setTimeout(()=>{
+      if (signal.aborted || document.hidden || attempt.signal.aborted) return;
+      attempt.abort();
+      show("Offline");
+      road?.close();
+    },2500);
+    void fetch("/api/v1/status",{signal:attempt.signal,cache:"no-store",headers:headers(current)})
+      .then(async response=>response.ok && (await response.json()).ready)
+      .then(ready=>{
+        if (!ready || attempt.signal.aborted) return;
+        clearTimeout(deadline);
+        update();
+      },()=>{ /* The grace timer owns the warning and transport recovery. */ });
   }
   document.addEventListener("visibilitychange",foreground,{signal});
   for (const name of ["pageshow","online","offline"]) window.addEventListener(name,foreground,{signal});
@@ -144,6 +160,8 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     },
     async close() {
       cancel();
+      clearTimeout(deadline);
+      probe?.abort();
       detach?.();
       controller.abort();
       road?.close();

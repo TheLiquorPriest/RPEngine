@@ -6,11 +6,12 @@ import { explain, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
 import { createHttpLibraryClient, destination, type Destination, type LibraryClient, type LibraryProps, type Starter } from "./client";
 
+const modes=["solo_play","vtt_table","book_showrun","world_forge"] as const;
 const choices = [
-  ["Play a Story", "Step into a character’s shoes and see what happens next.", "play"],
+  ["Solo Play", "Step into a character’s shoes and see what happens next.", "play"],
   ["Run a Table", "Gather players, assign seats and guide a shared scene.", "stage/campfire"],
-  ["Showrun a Book", "Direct the cast and shape a story across chapters.", "stage/story"],
-  ["Forge a Living World", "Build places, people and the rules that connect them.", "workshop/drafting"],
+  ["Book Showrun", "Direct the cast and shape a story across chapters.", "play"],
+  ["World Forge", "Build places, people and the rules that connect them.", "workshop/drafting"],
 ] as const;
 
 export function UpgradeBanner({ client, onNavigate }: Required<LibraryProps>) {
@@ -23,16 +24,36 @@ export function UpgradeBanner({ client, onNavigate }: Required<LibraryProps>) {
   </aside>;
 }
 
-export function StarterPicker({ client, onNavigate, path }: Required<LibraryProps> & { path: string }) {
+export function StarterPicker({ client, onNavigate, path, defaultPostureMode }: Required<LibraryProps> & {
+  path: string; defaultPostureMode?: typeof modes[number];
+}) {
   const starters = useRead(signal => client.get<Starter[]>("/worlds/starters", signal), [client]);
   const action = useAction();
+  const [term, search] = useState("");
+  const [title, name] = useState("");
+  const matches = starters.data?.filter(s => (s.title+" "+s.tagline+" "+VOICES[s.surfaceVoice]).toLowerCase()
+    .includes(term.trim().toLowerCase()));
   return <section class="stack">
-    <h2>Starter worlds</h2>
+    {defaultPostureMode && <form class="row" onSubmit={e => {
+      e.preventDefault();
+      void action.run(async () => {
+        const world = await client.write<Destination>("/worlds", { title: title.trim(), defaultPostureMode });
+        onNavigate(destination(world, path));
+      });
+    }}>
+      <label>World title <input required value={title} maxLength={512} onInput={e=>name(e.currentTarget.value)}/></label>
+      <button class="primary" disabled={!title.trim() || action.busy}>Start a blank world</button>
+    </form>}
+    <div class="row library-head">
+      <h2>Starter Templates</h2><input type="search" aria-label="Search starter templates" placeholder="Find a starter"
+        value={term} onInput={e=>search(e.currentTarget.value)}/>
+    </div>
     {!starters.data ? <ReadStatus {...starters} label="Starter worlds" /> :
       !starters.data.length ? <p>Start with your own world using the tools below.</p> :
-      <div class="library-starters">{starters.data.map(s =>
+      !matches?.length ? <p>No starter templates match that search.</p> :
+      <div class="library-starters">{matches.map(s =>
         <button key={s.starterId} disabled={action.busy} onClick={() => void action.run(async () => {
-          const world = await client.write<Destination>("/worlds", { starterId: s.starterId });
+          const world = await client.write<Destination>("/worlds", { starterId: s.starterId, defaultPostureMode });
           onNavigate(destination(world, path));
         })}>
           <span class="library-voice" style={{ color: PALETTES[s.surfaceVoice].light["--accent"],
@@ -63,7 +84,7 @@ export function WorkshopLaunch({ client, onNavigate }: Required<LibraryProps>) {
       <form class="stack" onSubmit={event => {
         event.preventDefault();
         void action.run(async () => {
-          const world = await client.write<Destination>("/worlds", { title: title.trim() });
+          const world = await client.write<Destination>("/worlds", { title: title.trim(), defaultPostureMode: "world_forge" });
           onNavigate(destination(world, "workshop/" + launch.path), launch.files);
           set(undefined);
           name("");
@@ -90,8 +111,8 @@ export function FirstRunOnboarding({ client: supplied, onNavigate }: LibraryProp
         <strong>{title}</strong><span>{body}</span>
       </button>)}</div>
     <WorkshopLaunch {...host} />
-    <p>Choose a starter to {choices[posture][0].toLowerCase()}.</p>
-    <StarterPicker {...host} path={choices[posture][2]} />
+    <p>Choose a world for {choices[posture][0]}.</p>
+    <StarterPicker {...host} path={choices[posture][2]} defaultPostureMode={modes[posture]} />
     <button class="ghost" onClick={() => onNavigate("#/worlds")}>World &amp; Story Library</button>
   </main>;
 }
