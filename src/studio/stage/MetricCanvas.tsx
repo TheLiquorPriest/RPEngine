@@ -1,7 +1,8 @@
 // UX §§4.1, 6.2, 11 & CORE §3.3. The authored geometry, pointers and
 // server-solved earshot radii share one metric coordinate system.
 import type { TargetedPointerEvent } from "preact";
-import { useId, useRef, useState } from "preact/hooks";
+import { Dialog } from "../components";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { Pose, PortalPermeability } from "../../kernel/types";
 import { human } from "./state";
 
@@ -9,6 +10,7 @@ export type Point = { x: number; y: number };
 type Shape = { name?: string; label?: string; x?: number; y?: number; width?: number; height?: number;
   posM?: Point & { z?: number }; at?: number[]; terrain?: string; item?: string };
 export type Plan = {
+  geometryMode?:"metric_grid"|"hex_grid"|"node_route_map";
   scaleMeters: number; rooms: Shape[]; fixtures: Shape[]; walls: { from: Point; to: Point }[];
   anchorZones: { name: string; posM: Point & { z: number }; portalId?: string }[];
 };
@@ -57,6 +59,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
 }) {
   const grid = useId();
   const scale = plan.scaleMeters;
+  const hex=plan.geometryMode==="hex_grid",nodes=plan.geometryMode==="node_route_map";
+  const [proposal,propose]=useState<{id:string;at:Point}>();
+  const timer=useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const held=useRef(false);
+  function cancel() {clearTimeout(timer.current);held.current=false;drag(undefined);}
+  useEffect(()=>()=>clearTimeout(timer.current),[]);
   const [camera, setCamera] = useState({ zoom: 1, x: 0, y: 0 });
   const [hearing, fit] = useState(false);
   const [ghost, drag] = useState<Point>();
@@ -85,6 +93,10 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
   type Pointer = TargetedPointerEvent<SVGSVGElement>;
   function point(e: Pointer) {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(e.currentTarget.getScreenCTM()!.inverse());
+    if (hex) {
+      const column=Math.round(p.x/(scale*1.5)), offset=(Math.abs(column)%2)*Math.sqrt(3)*scale/2;
+      return {x:column*scale*1.5,y:snap(p.y-offset,Math.sqrt(3)*scale)+offset};
+    }
     return { x: snap(p.x, scale), y: snap(p.y, scale) };
   }
   function down(e: Pointer) {
@@ -92,6 +104,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     gesture.current = { token: pointers.current.size === 1 ? el.closest("[data-token]")?.getAttribute("data-token") ?? undefined : undefined,
       moved: pointers.current.size > 1 };
+    cancel();
+    if (pointers.current.size>1) propose(undefined);
+    else if (gesture.current.token && e.pointerType==="touch") {
+      const token=gesture.current.token;
+      timer.current=setTimeout(()=>{held.current=true;select(token);},350);
+    }
     el.setPointerCapture(e.pointerId);
   }
   function move(e: Pointer) {
@@ -99,11 +117,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
     if (!prev) return;
     const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
     if (!gesture.current.moved && Math.hypot(dx, dy) < 4) return;
+    if (!held.current) clearTimeout(timer.current);
     gesture.current.moved = true;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const other = [...pointers.current].find(([id]) => id !== e.pointerId)?.[1];
     if (other) zoom(Math.hypot(e.clientX-other.x, e.clientY-other.y) / Math.max(1, Math.hypot(prev.x-other.x, prev.y-other.y)));
-    else if (gesture.current.token) drag(point(e));
+    else if (gesture.current.token && (e.pointerType!=="touch" || held.current)) drag(point(e));
     else {
       const unit = e.currentTarget.getScreenCTM()!.a;
       setCamera(c => ({ ...c, x: c.x - dx / unit, y: c.y - dy / unit }));
@@ -112,9 +131,14 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
   function up(e: Pointer) {
     if (!pointers.current.delete(e.pointerId)) return;
     const { token, moved } = gesture.current;
-    if (moved && token) place(token, point(e));
+    clearTimeout(timer.current);
+    if (moved && token) {
+      if (e.pointerType!=="touch") place(token,point(e));
+      else if (held.current) propose({id:token,at:point(e)});
+    }
     else if (!moved && !(e.target as Element).closest('[role="button"]')) {
-      if (editing === "Inspect") { clear(); fit(false); }
+      if (editing==="Inspect" && e.pointerType==="touch" && active) propose({id:active,at:point(e)});
+      else if (editing === "Inspect") { clear(); fit(false); }
       else draw(point(e));
     }
     drag(undefined);
@@ -131,18 +155,21 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
     <svg class="st-map" role="group" aria-label="Metric floor plan" viewBox={[left, top, width, height].join(" ")}
       onPointerDown={down} onPointerMove={move} onPointerUp={up}
       onClickCapture={e => { if (e.detail && gesture.current.moved) e.stopPropagation(); }}
-      onPointerCancel={e => { pointers.current.delete(e.pointerId); drag(undefined); }}>
-      <defs><pattern id={grid} width={scale} height={scale} patternUnits="userSpaceOnUse">
-        <path d={"M" + scale + " 0H0V" + scale} stroke="var(--border-control)" fill="none" stroke-width={scale * .035} />
+      onPointerCancel={e => { pointers.current.delete(e.pointerId); cancel(); gesture.current={moved:true}; }}>
+      <defs><pattern id={grid} width={hex ? 3*scale : scale} height={hex ? Math.sqrt(3)*scale : scale} patternUnits="userSpaceOnUse">
+        {hex ? <path transform={"scale("+scale+")"} d="M.5 0L1 .8660254H2L2.5 0M.5 1.73205L1 .8660254M2 .8660254L2.5 1.73205"
+          fill="none" stroke="var(--border-control)" stroke-width=".035"/> :
+          <path d={"M" + scale + " 0H0V" + scale} stroke="var(--border-control)" fill="none" stroke-width={scale * .035} />}
       </pattern></defs>
-      <rect x={left} y={top} width={width} height={height} fill={"url(#" + grid + ")"} />
+      <rect x={left} y={top} width={width} height={height} fill={nodes ? "transparent" : "url(#" + grid + ")"} />
       {plan.rooms.map((r,i) => <g {...shape("Room",i)} transform={transform(position(r, scale))}>
+        {nodes ? <circle r={scale*.65} fill="var(--bg-elevated)" stroke="var(--accent)" stroke-width={scale*.1}/> :
         <rect width={(r.width ?? 1)*scale} height={(r.height ?? 1)*scale} fill="var(--bg-surface)" fill-opacity=".64"
-          stroke="var(--border-control)" stroke-width={scale*.07} />
+          stroke="var(--border-control)" stroke-width={scale*.07} />}
         <text x={scale*.35} y={scale*.9} font-size={scale*.65}>{human(r.name ?? r.label, "Room " + (i+1))}</text>
       </g>)}
       {plan.walls.map(({ from, to },i) => <line {...shape("Wall",i)} x1={from.x} y1={from.y} x2={to.x} y2={to.y}
-        stroke="var(--fg-primary)" stroke-linecap="round" stroke-width={scale * .18} />)}
+        stroke="var(--fg-primary)" stroke-dasharray={nodes ? ".4 .18" : undefined} stroke-linecap="round" stroke-width={scale * .18} />)}
       {plan.fixtures.map((f,i) => <g {...shape("Fixture",i)} transform={transform(position(f, scale))}>
         <rect width={scale} height={scale} fill="var(--border-control)" />
         <text y={scale*1.6} font-size={scale*.55}>{human(f.name ?? f.terrain ?? f.item, "Fixture")}</text>
@@ -171,7 +198,12 @@ export function MetricCanvas({ plan, people, zone, active, editing, pick, select
       <button aria-label="Zoom out" onClick={() => zoom(.8)}>−</button><button onClick={() => reset(false)}>Fit</button>
       <button aria-label="Zoom in" onClick={() => zoom(1.25)}>+</button>
       {zone && <button aria-pressed={hearing} onClick={() => reset(!hearing)}>Fit earshot</button>}
-      <small>One square · {scale} m</small>
+      <small>{nodes ? "Route scale" : hex ? "Hex radius" : "One square"} · {scale} m</small>
+      {proposal && <Dialog title="Move here?" close={()=>propose(undefined)}>
+        <p>{people.find(t=>t.id===proposal.id)?.name} · {proposal.at.x.toFixed(2)}, {proposal.at.y.toFixed(2)} m</p>
+        <button onClick={()=>propose(undefined)}>Cancel</button>
+        <button onClick={()=>{place(proposal.id,proposal.at);propose(undefined);}}>Confirm move</button>
+      </Dialog>}
     </div>
   </div>;
 }

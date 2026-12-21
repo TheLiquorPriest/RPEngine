@@ -1,6 +1,7 @@
 // UX §§5.2, 10–12, CORE §6.2 and API ch. 3. Edit only the selected take and retain the
 // original revision through preview and confirmation. Use one-based labels over wire beat indexes.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { plainProse, thoughtRuns } from "./thought";
 import type { SwipeMode } from "../../kernel/types";
 import { Dialog } from "../components";
 import { explain, words } from "../workshop/http";
@@ -74,7 +75,7 @@ function Compare({ turn, client, takes, active, close }: {
       if (next === null) beats.delete(diff.beat_index);
       else beats.set(diff.beat_index, next);
     }
-    return [...beats].sort(([a], [b]) => a - b).map(([i, prose]) => <p key={i}>{prose}</p>);
+    return [...beats].sort(([a], [b]) => a - b).map(([i, prose]) => <p key={i}>{plainProse(prose)}</p>);
   }
   const sides = ["left", "right"] as const;
   return <Dialog drawer title={"Compare Takes · Turn " + turn.turnSeq} close={close}>
@@ -102,7 +103,7 @@ function Compare({ turn, client, takes, active, close }: {
             <h3>{label(s)}</h3>
             {tab === "state" ? <State value={data.stateDeltas[s]} /> : tab === "prose" ?
               data.proseChanges.length ? data.proseChanges.map(d => <div key={d.beat_index}>
-                <small>Beat {d.beat_index + 1}</small><p>{d[s] ?? "No text in this take."}</p>
+                <small>Beat {d.beat_index + 1}</small><p>{plainProse(d[s] ?? "No text in this take.")}</p>
               </div>) : <p>The prose is unchanged.</p> : text(s)}
           </section>)}
         </div>}
@@ -138,7 +139,10 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const takes = turn.takes;
   const active = takes?.findIndex(t => t.takeId === turn.activeTakeId) ?? -1;
   const prune = takes?.filter(t => !t.starred && t.takeId !== turn.activeTakeId).length;
+  type Flight={conflicts:{beatIndex:number;source:string;slug?:string}[];feedback?:string;expectedHeadSeq:number};
+  const [flight,confirm]=useState<Flight>();
   function dismiss() {
+    confirm(undefined);
     show(undefined);
     set("");
     review(undefined);
@@ -152,8 +156,15 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       host.changed(seq);
     });
   }
-  function swipe(mode: SwipeMode) {
-    change(() => client.write(path + "/swipe", { mode, feedback: feedback.trim() || undefined, expectedHeadSeq: head }));
+  function swipe(mode: SwipeMode, preview?: Flight) {
+    const input={feedback:feedback.trim() || undefined,expectedHeadSeq:head};
+    if (mode==="another_telling" && !preview) {
+      void action.run(async()=>{
+        const result=await client.write<Pick<Flight,"conflicts">>(path+"/swipe/preflight",{mode,...input});
+        confirm({...input,conflicts:result.conflicts});
+      });
+    } else change(()=>client.write(path+"/swipe",{mode,feedback:preview ? preview.feedback : input.feedback,
+      expectedHeadSeq:preview?.expectedHeadSeq ?? head,forceProseOnly:mode==="another_telling" || undefined}));
   }
   function cycle(delta: number) {
     if (!takes || active < 0 || takes.length < 2) return;
@@ -227,7 +238,15 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         <button class="danger" onClick={() => show("delete")}>Delete Turn</button>
       </div>
     </div>}
-    {!view && error}
+    {!view && !flight && error}
+    {flight && <Dialog title="Another Telling" busy={busy} close={dismiss}>
+      <p>Which outcomes should the new take carry forward?</p>
+      {flight.conflicts.map(c=><p data-tone="warn">Beat {c.beatIndex+1} · {c.slug ? "Continuity change in "+c.slug : "Your direction conflicts with a settled outcome."}</p>)}
+      <div class="stack">
+        <button disabled={busy} onClick={()=>swipe("another_telling",flight)}>Keep Outcomes — Rewrite Prose Only</button>
+        <button disabled={busy} onClick={()=>swipe("afresh",flight)}>Run Afresh From Turn {seq-1} — Allow New Outcomes</button>
+      </div>{error}
+    </Dialog>}
     {view === "compare" && takes && <Compare {...{ turn, client, takes, active }} close={dismiss} />}
     {view && view !== "compare" && <Dialog busy={busy} title={({
       prune: "Prune Unstarred", revise: revision === undefined ? "Revise Turn " + seq : "Revise From Beat #" + (from + 1),
@@ -249,7 +268,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       {view === "revise" && <>
         {from > 0 && <div class="play-kept">
           <strong>{from === 1 ? "Beat 1" : "Beats 1–" + from} kept untouched</strong>
-          {turn.beats.slice(0, from).map(b => <p key={b.beatIndex}>{b.proseLiteral}</p>)}
+          {turn.beats.slice(0, from).map(b => <p key={b.beatIndex}>{plainProse(b.proseLiteral)}</p>)}
         </div>}
         {input("Revision instructions")}
         {preview && <p>Turn {seq} will change. {preview.downstreamTurns} later {preview.downstreamTurns === 1 ? "turn" : "turns"} will be rebased. Their prose stays intact.</p>}
@@ -267,8 +286,8 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
           const i = Number(e.currentTarget.value);
           select(i); set(turn.beats[i].proseLiteral);
         }}>{turn.beats.map((b, i) => <option key={b.beatIndex} value={i}>Beat {i + 1}</option>)}</select></label>
-        {input("Prose")}
-        <button disabled={busy || !value.trim()} onClick={() => change(() => client.write(path + "/edit",
+        <ProseFields key={index} source={beat.proseLiteral} busy={busy} update={set}/>
+        <button disabled={busy || !plainProse(value).trim()} onClick={() => change(() => client.write(path + "/edit",
           { fromBeatIndex: beat.beatIndex, editedProse: value, expectedHeadSeq: head }, undefined, "PATCH"))}>Save Prose</button>
       </>}
       {view === "prefill" && <>{input("Begin the next reply with")}
@@ -342,4 +361,19 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
     {request && <Dialog title="Preserved Request" close={() => inspect(undefined)}><p>{request}</p></Dialog>}
     {error && <p role="alert">{explain(error)}</p>}
   </aside>;
+}
+
+// Keep POV delimiters outside the editable ranges, including when a field is cleared.
+function ProseFields({source,busy,update}:{source:string;busy:boolean;update(text:string):void}) {
+  const [original]=useState(source);
+  const runs=thoughtRuns(original);
+  if (!runs.length) runs.push({start:0,end:original.length,thought:false});
+  const [values,edit]=useState(()=>runs.map(r=>original.slice(r.start,r.end)));
+  return <>{runs.map((r,i)=><label key={i} class="stack">{r.thought ? "Inner thought" : "Prose"}
+    <textarea rows={4} disabled={busy} value={values[i]} onInput={e=>{
+      const next=values.slice();
+      next[i]=e.currentTarget.value;
+      edit(next);
+      update(runs.map((part,j)=>original.slice(runs[j-1]?.end ?? 0,part.start)+next[j]).join("")+original.slice(runs.at(-1)!.end));
+    }}/></label>)}</>;
 }

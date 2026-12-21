@@ -13,16 +13,18 @@ import "./stage.css";
 import type { StagePostureProps, StageRoute } from "./client";
 
 const routes = {
-  campfire: ["Campfire", CampfireStage], map: ["Map", FloorPlanMapEditor],
-  conservation: ["Belongings", ConservationExplorer], epistemics: ["Epistemics", EpistemicInspector],
-  cast: ["Cast", LivingMindSheet], story: ["Story", Story], gm: ["GM Desk", GmDesk],
-  turns: ["Turns", Turns], actors: ["Actors", Actors],
+  campfire: ["Campfire & Ensemble", CampfireStage], map: ["Map", FloorPlanMapEditor],
+  belongings:["Belongings",ConservationExplorer], conservation: ["Belongings", ConservationExplorer], epistemics: ["Epistemics", EpistemicInspector],
+  cast: ["Cast", LivingMindSheet], story: ["Story", Story], gm: ["GM Desk & Triage", GmDesk],
+  turns: ["Turn Forensics", Turns], actors: ["Standing Sessions", Actors],
 } as const;
 
 export function StagePosture(props: StagePostureProps) {
   const { worldId, branchId, subRoute, onNavigate } = props;
   const active = subRoute === "quests" ? "story" : subRoute && Object.hasOwn(routes, subRoute) ?
     subRoute as keyof typeof routes : "campfire";
+  const world=["map","belongings","conservation","cast","story"].includes(active);
+  const veilOpen=props.principalKind==="seat_player" ? false : props.veilOpen ?? true;
   const Body = routes[active][1];
   const tabs = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -34,11 +36,11 @@ export function StagePosture(props: StagePostureProps) {
     strip.scrollLeft += offset - (strip.clientWidth - tab.offsetWidth) / 2;
   }, [active]);
   return <div class="st-stage stack">
-    <nav ref={tabs} class="st-nav" aria-label="Stage">
-      {Object.entries(routes).map(([route,[label]]) => <button key={route}
-        aria-current={active === route ? "page" : undefined} onClick={() => onNavigate(route as StageRoute)}>{label}</button>)}
-    </nav>
-    <StageScope key={JSON.stringify([worldId, branchId])} props={props}>
+    {!world && <nav ref={tabs} class="st-nav" aria-label="Stage">
+      {(["campfire","turns","actors","gm"] as const).map(route => <button key={route}
+        aria-current={active === route ? "page" : undefined} onClick={() => onNavigate(route as StageRoute)}>{routes[route][0]}</button>)}
+    </nav>}
+    <StageScope key={JSON.stringify([worldId,branchId,veilOpen,props.seatId,props.principalKind])} props={{...props,veilOpen}}>
       <Body key={subRoute === "map" ? props.focusId : subRoute} />
     </StageScope>
   </div>;

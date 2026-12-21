@@ -73,7 +73,7 @@ function sharedReads(client: StageClient) {
 function useBranch(props: StagePostureProps) {
   const { worldId, branchId } = props;
   const root = "/worlds/" + enc(worldId) + "/branches/" + enc(branchId);
-  const client = useMemo(() => props.client ?? createHttpStageClient(), [props.client]);
+  const client = useMemo(() => props.client ?? createHttpStageClient(props), [props.client,props.seatId,props.veilOpen]);
   const get = useMemo(() => sharedReads(client), [client]);
   const [epoch, invalidate] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -190,7 +190,8 @@ export function useNarrowScreen(query: string) {
 
 export type Read<T> = { data?: T; error?: unknown; refresh(): void; pending: boolean };
 export function useStageRead<T>(suffix?: string, viewer?: string, delay = 0): Read<T> {
-  const { get, path, epoch, fail } = useStage();
+  const { get, path, epoch, fail, veilOpen, seatId } = useStage();
+  if (veilOpen===false) viewer=seatId;
   const url = suffix && path(suffix);
   const identity = useMemo(() => ({}), [get, url, viewer]);
   const [attempt, retry] = useState(0);

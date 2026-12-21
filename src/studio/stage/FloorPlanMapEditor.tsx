@@ -9,7 +9,7 @@ import { actorName, Confirm, Empty, human, Selection, Status, title, useList, us
 import { MetricCanvas, tools, locate, type ElementKey, type Plan, type Point, type Portal, type Token, type Tool, type Zone } from "./MetricCanvas";
 
 type Focus = { actorId: string } | { turnSeq: number; beatIndex: number };
-type Floor = Plan & { portals?: Portal[]; asOfTurnSeq?: number };
+type Floor = Plan & { portals?: Portal[]; asOfStateSeq?: number };
 type Envelope = { zones: Zone[]; partial: boolean };
 const blank: Plan = { scaleMeters: 1, rooms: [], walls: [], fixtures: [], anchorZones: [] };
 const permeability: PortalPermeability = {
@@ -62,34 +62,57 @@ function PortalForm({ portal, floorId, point, busy, commit, remove }: {
   </section>;
 }
 
+function KnownPlaces() {
+  const [q,find]=useState("");
+  const locations=useList<{displayName:string;entityId:string}>("entities/picker",{kinds:"place",q,limit:25},q ? 180 : 0);
+  const [place,set]=useState("");
+  const view=useStageRead<{displayName:string;location?:{displayName:string}}>(place ? "entities/"+enc(place)+"/quick-inspector" : undefined);
+  return <section class="stack"><h2>Atlas &amp; Maps</h2><h3>Room / Region List</h3>
+    <input type="search" aria-label="Find a place" value={q} onInput={e=>{find(e.currentTarget.value);locations.reset();}}/>
+    {!locations.data ? <Status read={locations} label="Places"/> : locations.data.items.map(p=>
+      <button aria-pressed={p.entityId===place} onClick={()=>set(p.entityId)}>{p.displayName}</button>)}
+    {locations.pagination}
+    {place && (!view.data ? <Status read={view} label="Place"/> : <article class="st-panel"><h3>{view.data.displayName}</h3>
+      {view.data.location?.displayName}</article>)}
+  </section>;
+}
 export function FloorPlanMapEditor() {
+  return useStage().veilOpen ? <Atlas/> : <KnownPlaces/>;
+}
+function Atlas() {
   const { focusId, busy, save } = useStage();
   const [chosen, choose] = useState(focusId);
   const [search, find] = useState("");
   const places = useList<EntityHead>("places", { limit: 100, q: search.trim() }, search ? 180 : 0);
   const [creating, create] = useState(false);
   const [name, edit] = useState("");
-  const mobile = useNarrowScreen("(max-width: 767px)");
+  const mobile = useNarrowScreen("(max-width: 1023px)");
   const [drawing, draw] = useState(false);
+  useEffect(()=>{
+    if (!drawing) return;
+    const exit=(e:KeyboardEvent)=>{if (e.key==="Escape" && !document.querySelector("dialog[open]")) draw(false);};
+    document.addEventListener("keydown",exit);
+    return ()=>document.removeEventListener("keydown",exit);
+  },[drawing]);
   if (!places.data && !search) return <Status label="Places" read={places} />;
   const floors = places.data?.items.toSorted((a,b) => floorOrder(a)-floorOrder(b) || actorName(a).localeCompare(actorName(b), "en", { numeric: true })) ?? [];
   const floorId = chosen ?? floors.find(f => f.place?.level === "floor" && floorOrder(f) === 0)?.entityId ?? floors[0]?.entityId;
   const clusters = mobile && !drawing;
-  return <section class="stack">
-    <div class="row st-heading"><h2>Map</h2>
-      {mobile && <button class="primary" onClick={() => draw(!drawing)}>{drawing ? "Zone Clusters" : "Floor Plan"}</button>}
+  return <section class={"stack"+(mobile && drawing ? " st-full-map" : "")}>
+    <div class="row st-heading"><h2>Atlas &amp; Maps</h2>
+      {mobile && <button class="primary" onClick={() => draw(!drawing)}>{drawing ? "Done" : "Interact / Fullscreen Map"}</button>}
       <button aria-expanded={creating} onClick={() => create(!creating)}>New floor</button>
     </div>
     {creating && <form class="row" onSubmit={async e => {
       e.preventDefault();
       const result = await save<{ placeId: string; headSeq: number }>("places", { canonicalName: name, level: "floor",
-        expectedHeadSeq: places.data?.asOfTurnSeq }, "Floor created");
+        expectedHeadSeq: places.data?.asOfStateSeq }, "Floor created");
       if (result) { choose(result.placeId); create(false); edit(""); }
     }}><input required aria-label="Floor name" value={name} onInput={e => edit(e.currentTarget.value)} />
       <button disabled={busy}>Create floor</button></form>}
     <div class="row"><input type="search" aria-label="Search floors" placeholder="Find a floor or room" value={search}
       onInput={e => { find(e.currentTarget.value); places.reset(); }} />{places.pagination}
-      <h3>{clusters ? "Spatial Zone Clusters" : "Floor Plan"} · {human(floors.find(p => p.entityId === floorId)?.canonicalName, "Selected place")}</h3>
+      <h3>{clusters ? "Room / Region List" : "Floor Plan"} · {human(floors.find(p => p.entityId === floorId)?.canonicalName, "Selected place")}</h3>
     </div>
     {!places.data ? <Status label="Places" read={places} /> : !floorId ? <Empty>Choose New floor to draw a plan.</Empty> :
       <div class="st-building">
@@ -133,8 +156,8 @@ function FloorView({ floorId, places, clusters }: { floorId: string; places: Pag
   if (!read.data && !missing) return <Status label="Floor plan" read={read} />;
   const data = read.data;
   const { scaleMeters, walls, rooms, fixtures, anchorZones } = data ?? blank;
-  const plan: Plan = { scaleMeters, walls, rooms, fixtures, anchorZones };
-  const revision = { expectedHeadSeq: data?.asOfTurnSeq ?? places.asOfTurnSeq, realityId: places.realityId };
+  const plan: Plan = { geometryMode:data?.geometryMode ?? "metric_grid", scaleMeters, walls, rooms, fixtures, anchorZones };
+  const revision = { expectedHeadSeq: data?.asOfStateSeq ?? places.asOfStateSeq, realityId: places.realityId };
   const tokens: Token[] = (roster.data?.items ?? []).flatMap(p => p.presence !== "away" && p.physicalParent?.mode === "at_place" ?
     [{ id: p.entityId, name: actorName(p), pose: p.physicalParent.pose }] : []);
   const portals = data?.portals ?? created;
@@ -253,8 +276,9 @@ function FloorView({ floorId, places, clusters }: { floorId: string; places: Pag
   }
   const legend = local && <div class="st-legend row">
     <span data-tone="warn">◢ Sightline</span>
-    <span>Solid ring = Clear · {local.acousticOverlay.clearRadiusM.toFixed(1)} m</span>
-    <span>Dashed ring = Muffled · {local.acousticOverlay.muffledRadiusM.toFixed(1)} m</span>
+    <span>Solid = Clear ≥ 38 dB · {local.acousticOverlay.clearRadiusM.toFixed(1)} m</span>
+    <span>Dashed = Muffled 24–37 dB · {local.acousticOverlay.muffledRadiusM.toFixed(1)} m</span>
+    <span>Below 24 dB · Out of Earshot</span>
     {!locate(plan,local.acousticOverlay.origin) && <small>Place the speaker on the plan to see their reach.</small>}
   </div>;
   const tokenButton = (t: Token) => <button aria-pressed={actor === t.id} onClick={() => set({ actorId: t.id })}>{t.name}</button>;
@@ -263,7 +287,11 @@ function FloorView({ floorId, places, clusters }: { floorId: string; places: Pag
       <button aria-pressed={editing} onClick={() => { edit(!editing); mode("Inspect"); }}>Edit Map</button>
       {legend}
       {missing && <small>No plan yet. Use Edit Map to start drawing.</small>}
-      {editing && <><label>Grid snap<select value={scaleMeters} disabled={busy} onChange={e =>
+      {editing && <><label>Geometry<select value={plan.geometryMode} disabled={busy}
+        onChange={e=>void persist({...plan,geometryMode:e.currentTarget.value as Plan["geometryMode"]})}>
+        <option value="metric_grid">Metric Grid</option><option value="hex_grid">Hex Grid</option>
+        <option value="node_route_map">Node &amp; Route Map</option>
+      </select></label><label>Grid snap<select value={scaleMeters} disabled={busy} onChange={e =>
         void persist({ ...plan, scaleMeters: Number(e.currentTarget.value) })}>
         {[.74, 1, 1.5, 3].map(value => <option value={value}>{value}m</option>)}</select></label>
         <label>Tool<select aria-label="Drawing tool" value={tool} onChange={e => mode(e.currentTarget.value as Tool)}>
@@ -292,12 +320,13 @@ function FloorView({ floorId, places, clusters }: { floorId: string; places: Pag
       remove={current && (() => void removePortal(current))} />}
     {!roster.data && <Status read={roster} label="People on this floor" />}
     {clusters ? <>
+      {rooms.map((room,i)=><article class="st-panel">{human(room.name ?? room.label,"Room "+(i+1))}</article>)}
       {[...new Set([...anchorZones.map(a => a.name), ...tokens.map(t => t.pose.anchorZone ?? "Elsewhere")])].map(group => {
         const here = tokens.filter(t => (t.pose.anchorZone ?? "Elsewhere") === group);
         return <article class="st-panel stack"><h3>{human(group,"Zone")} · {here.length} {here.length === 1 ? "person" : "people"}</h3>
           <div class="row">{here.map(tokenButton)}</div></article>;
       })}
-      {!tokens.length && !anchorZones.length && roster.data && <Empty>Use Floor Plan to add a zone or place a character.</Empty>}
+      {!tokens.length && !anchorZones.length && !rooms.length && roster.data && <Empty>Use Floor Plan to add a zone or place a character.</Empty>}
     </> : <>
       <MetricCanvas plan={plan} people={tokens} active={actor} zone={local} editing={editing ? tool : "Inspect"}
         origin={origin} pick={editing ? pick : clear} select={actorId => set({ actorId })} place={(id,p) => void place(id,p)} draw={draw} clear={clear} />

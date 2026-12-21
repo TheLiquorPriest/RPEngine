@@ -2,8 +2,12 @@
 // for the current perspective. The referee's draft and objections never follow it.
 import { useState } from "preact/hooks";
 import { resolveDialogueStyle } from "../tokens";
+import { EpistemicInspector } from "./EpistemicInspector";
+import { plainProse } from "../play/thought";
+import type { Round } from "../play/SceneTools";
+import { PageButtons, usePages } from "../workshop/state";
 import { Dialog } from "../components";
-import { enc, type Chronicle, type Person, type Perspective, type SceneLine, type CampfireScene, type Turn } from "./client";
+import { enc, query, type Chronicle, type Person, type Perspective, type SceneLine, type CampfireScene, type Turn } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Status, title, useList, useNarrowScreen, useStage, useStageRead } from "./state";
 import { StagePanels } from "./StagePanels";
 
@@ -61,19 +65,20 @@ function Outline({ draft }: { draft?: CampfireScene["draft"] }) {
     {draft.amendments.map(note => <p><strong>Amendment · </strong>{human(note)}</p>)}
     {draft.obligations.map(note => <p><strong>Required · </strong>{human(note)}</p>)}
     {draft.parts.toSorted((a,b) => a.orderIndex - b.orderIndex).map(part => <section key={part.partName} class="stack">
-      <h3>{title(part.partName)} · {title(part.status)}</h3><p class="st-prose">{human(part.prose, "Awaiting text")}</p>
+      <h3>{title(part.partName)} · {title(part.status)}</h3><p class="st-prose">{human(plainProse(part.prose), "Awaiting text")}</p>
     </section>)}
   </article>;
 }
 
 function TrialCard({ trial }: { trial: NonNullable<SceneLine["trial"]> }) {
   return <div class="st-trial row"><strong>Trial · {human(trial.notation)}</strong>
+    {trial.optionOdds?.map(o=><span class="pill">{o.label} · {(o.probability*100).toFixed(1)}%</span>)}
     {trial.modifiers.map(m => <span>{human(m)}</span>)}<strong>{trial.total}</strong>
     {trial.outcome !== String(trial.total) && <span class="pill">{human(trial.outcome)}</span>}</div>;
 }
 
 function Dialogue({ line, viewer, color, canvas }: { canvas: string; line: SceneLine; viewer?: Perspective; color?: string }) {
-  const { go } = useStage();
+  const [beat,inspect]=useState("");
   const members = line.participants;
   if (line.private && (!members?.length || (viewer && !members.some(p => p.seatId === viewer.seatId)))) return null;
   const hex = /^#[0-9a-f]{6}$/i;
@@ -85,8 +90,9 @@ function Dialogue({ line, viewer, color, canvas }: { canvas: string; line: Scene
     {line.trial && <TrialCard trial={line.trial} />}
     {!viewer && line.turnSeq != null && line.beatIndex != null ?
       <button class="st-prose st-speech" title="Inspect what each character heard"
-        onClick={() => go("epistemics", line.turnSeq + ":" + line.beatIndex)}>{human(line.text, "Inspect beat")}</button> :
-      line.text !== line.trial?.notation && <p class="st-prose">{human(line.text, "")}</p>}
+        onClick={() => inspect(line.turnSeq + ":" + line.beatIndex)}>{human(plainProse(line.text), "Inspect beat")}</button> :
+      line.text !== line.trial?.notation && <p class="st-prose">{human(plainProse(line.text), "")}</p>}
+    {beat && <Dialog title="Epistemic Divergence" drawer close={()=>inspect("")}><EpistemicInspector beatKey={beat}/></Dialog>}
   </article>;
 }
 function released(turn: Turn, cast: readonly Person[]): SceneLine[] {
@@ -125,10 +131,11 @@ export function CampfireStage() {
   const canvas = typeof document === "undefined" ? "" : getComputedStyle(document.querySelector("[data-voice]") ?? document.body).getPropertyValue("--bg-canvas").trim();
   const colors = new Map(people.map(p => [p.canonicalName, p.speakerColor]));
   return <section class="stack">
-    <div class="row st-heading"><h2>Campfire</h2>
+    <div class="row st-heading"><h2>Campfire &amp; Ensemble</h2>
       {read.data && <small>{scene ? scene.working ? "Working…" : "Idle" : "Activity unavailable"}
         {cast.data && <> · {onStage.length}{partial ? "+" : ""} on stage · {count}{partial ? "+" : ""} in world</>}</small>}
     </div>
+    {!viewer && read.data && <Seats people={people} next={cast.data?.nextCursor} head={read.data.headSeq}/>}
     <nav class="row st-perspectives" aria-label="View as">
       <span class="eyebrow">VIEW AS</span>
       <button aria-pressed={!viewer} onClick={() => choose()}>Referee (All)</button>
@@ -137,6 +144,7 @@ export function CampfireStage() {
     </nav>
     {picking && <Perspectives more={others} primary={primary} total={more} choose={choose} close={() => pick(false)} />}
     {viewer && <div class="row" data-tone="info">Viewing as {human(viewer.displayName)}
+      <button onClick={()=>stage.onStepIntoSeat(viewer.seatId,viewer.displayName)}>Step Into Seat</button>
       <button onClick={() => choose()}>Return to Referee</button></div>}
     {cast.error != null && <Status label="Cast" read={cast} />}
     {!read.data ? <Status read={read} label="Campfire" /> : <>
@@ -167,3 +175,38 @@ export function CampfireStage() {
   </section>;
 }
 type ChronicleCast = import("./client").Page<Person>;
+
+function Seats({people,head,next}:{people:readonly Person[];head:number;next?:string|null}) {
+  const {save,busy,onStepIntoSeat}=useStage(),round=useStageRead<Round>("table-turn");
+  const [person,pick]=useState<Person>(),[url,set]=useState(""),[q,find]=useState("");
+  const pages=usePages(),searching=!!q.trim() || pages.previous;
+  const seats=useStageRead<ChronicleCast>(searching ? query("cast",{q:q.trim(),limit:25,cursor:pages.cursor}) : undefined,undefined,q ? 180 : 0);
+  const seatId=person?.seatId ?? person?.entityId;
+  const viewed=searching ? seats.data?.items ?? [] : people;
+  const candidates=person && !viewed.some(p=>p.entityId===person.entityId) ? [person,...viewed] : viewed;
+  const ids=[...new Set([...(round.data?.turnOrderSeatIds ?? []),...(round.data?.staged ?? []).map(p=>p.seatId)])];
+  return <details class="st-panel"><summary>Table &amp; Seats</summary>
+    <div class="row">
+      <input type="search" placeholder="Find a player seat" aria-label="Find a player seat" value={q}
+        onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
+      <select aria-label="Player seat" value={seatId ?? ""} onChange={e=>{
+        pick(candidates.find(p=>(p.seatId ?? p.entityId)===e.currentTarget.value));set("");
+      }}>
+        <option value="">Choose a seat</option>{candidates.map(p=><option value={p.seatId ?? p.entityId}>{actorName(p)}</option>)}
+      </select><PageButtons {...pages} next={(searching ? seats.data?.nextCursor : next) ?? null}/>
+      {seats.error && <Status label="Seats" read={seats}/>}
+    <button disabled={busy || !person} onClick={async()=>{
+      const result=await save<{joinUrl:string;ok?:boolean}>("invites",{seatId,label:actorName(person)},"Invitation created","POST",{quiet:true,readOnly:true});
+      if (result) set(new URL(result.joinUrl,location.href).href);
+    }}>Create Invite</button>
+    {person && seatId && <button onClick={()=>onStepIntoSeat(seatId,actorName(person))}>Step Into Seat</button>}</div>
+    {url && <label>Private invitation<input readOnly value={url} onFocus={e=>e.currentTarget.select()}/></label>}
+    {!round.data ? <Status read={round} label="Round"/> : <>
+      <div class="row"><h4>Round {round.data.roundSeq}</h4><button onClick={round.refresh}>Refresh seats</button></div>
+      {ids.map((id,i)=><p>{human(people.find(p=>(p.seatId ?? p.entityId)===id)?.canonicalName,"Seat "+(i+1))} ·
+        {round.data!.staged.some(p=>p.seatId===id && p.ready) ? " Ready ✓" : " Waiting"}</p>)}
+      <button disabled={busy || !round.data.staged.some(p=>p.ready)} onClick={()=>void save("table-turn/resolve",
+        {roundSeq:round.data!.roundSeq,expectedHeadSeq:head},"Round resolved")}>Resolve Round</button>
+    </>}
+  </details>;
+}

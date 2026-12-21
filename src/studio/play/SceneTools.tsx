@@ -1,0 +1,170 @@
+// UX §§5.1–5.4 and API §§3–5. Scope each read and write to the active reader.
+import { useState } from "preact/hooks";
+import { Dialog } from "../components";
+import { ReadStatus, useAction, usePages, useRead, PageButtons } from "../workshop/state";
+import { StudioError, explain } from "../workshop/http";
+import { encode, type Persona, type PlayClient } from "./client";
+
+type Client=Pick<PlayClient,"get"|"write">;
+type Access={client:Client;head:number;changed():void};
+export function SceneStrip(p:{client:Client;placeId?:string;date?:string;clock?:number;weather?:string;
+  latest:number;jump(n:number|"latest"):void;book:boolean;folio:boolean;open():void;adjust():void}) {
+  const [info,show]=useState(false);
+  const site=useRead(async signal=>p.placeId ? p.client.get<{displayName:string}>("/entities/"+encode(p.placeId)+"/quick-inspector",signal) : undefined,
+    [p.placeId,p.client]);
+  const pact=useRead(async signal=>info ? p.client.get<{content:string}>("/table-pact",signal) : undefined,[p.client,info]);
+  const day=p.date || (p.clock!=null ? new Date(p.clock).toLocaleDateString(undefined,{dateStyle:"medium",timeZone:"UTC"}) : "");
+  const label=[site.data?.displayName || "Scene Info",day,p.weather].filter(Boolean).join(" · ");
+  const folio=p.book ? "Scene Roster & Focalizer" : "Story Folio";
+  return <div class="play-tools">
+    <button class="play-scene" aria-label={"Scene Info & Jump · "+label} onClick={()=>show(true)}>{label}</button>
+    <button aria-label="Reading Comfort" onClick={p.adjust}>Aa</button>
+    <button aria-label={folio} title={folio} aria-expanded={p.folio} onClick={p.open}>
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M11 5Q7 2 2 4V18Q7 16 11 19Q15 16 20 18V4Q15 2 11 5V19"/></svg>
+    </button>
+    {info && <Dialog title="Scene Info & Jump" close={()=>show(false)}>
+      <h3>{label}</h3>{site.error && <ReadStatus label="Location" {...site}/>}
+      {p.clock!=null && <time>{new Date(p.clock).toLocaleTimeString(undefined,{timeZone:"UTC"})}</time>}
+      <form class="row" onSubmit={e=>{e.preventDefault();p.jump(Number(new FormData(e.currentTarget).get("turn")));show(false);}}>
+        <input aria-label="Jump to turn" type="number" name="turn" required min={1} max={p.latest} placeholder="Turn"/>
+        <button>Jump Turn</button><button type="button" onClick={()=>{p.jump("latest");show(false);}}>Latest</button>
+      </form>
+      <details><summary>Table Pact</summary>{pact.data ? <p style={{whiteSpace:"pre-wrap"}}>{pact.data.content || "No agreements yet."}</p> :
+        <ReadStatus label="Table Pact" {...pact}/>}</details>
+    </Dialog>}
+  </div>;
+}
+
+interface Profile {observableIdentity:string;privateBackstory:string;outlets:{name:string;audience:"public"|"company"|"self";content:string}[]}
+export function PersonaEditor({client,head,actorId,changed}:Access & {actorId:string}) {
+  const path="/cast/"+encode(actorId)+"/persona",act=useAction();
+  const [draft,set]=useState<Profile>(),[saved,mark]=useState(false);
+  const profile=useRead(async signal=>{
+    try { return await client.get<Profile>(path,signal); }
+    catch(error) {
+      if (error instanceof StudioError && error.error.code==="not_found") return {observableIdentity:"",privateBackstory:"",outlets:[]};
+      throw error;
+    }
+  },[client,path,head]);
+  const value=draft ?? profile.data;
+  if (!value) return <ReadStatus label="My Persona" {...profile}/>;
+  const edit=(patch:Partial<Profile>)=>{mark(false);set({...value,...patch});};
+  return <section class="stack"><h3>My Persona</h3>
+    <label>Visible to Everyone<textarea value={value.observableIdentity} onInput={e=>edit({observableIdentity:e.currentTarget.value})}/></label>
+    <label>Private Background<textarea value={value.privateBackstory} onInput={e=>edit({privateBackstory:e.currentTarget.value})}/></label>
+    {value.outlets.map((item,i)=>{
+      const update=(patch:Partial<typeof item>)=>edit({outlets:value.outlets.map((o,j)=>i===j ? {...o,...patch} : o)});
+      return <fieldset><legend>Outlet {i+1}</legend>
+        <input aria-label="Outlet name" value={item.name} onInput={e=>update({name:e.currentTarget.value})}/>
+        <select aria-label="Visible to" value={item.audience} onChange={e=>update({audience:e.currentTarget.value as typeof item.audience})}>
+          <option value="public">Everyone</option><option value="company">Company</option><option value="self">Only me</option>
+        </select>
+        <textarea aria-label="Outlet text" value={item.content} onInput={e=>update({content:e.currentTarget.value})}/>
+        <button onClick={()=>edit({outlets:value.outlets.filter((_,j)=>i!==j)})}>Remove outlet</button>
+      </fieldset>;
+    })}
+    <button onClick={()=>edit({outlets:[...value.outlets,{name:"",audience:"self",content:""}]})}>Add outlet</button>
+    <button disabled={act.busy || !draft || value.outlets.some(o=>!o.name.trim())} onClick={()=>void act.run(async()=>{
+      const {observableIdentity,privateBackstory,outlets}=value;
+      await client.write(path,{observableIdentity,privateBackstory,outlets,expectedHeadSeq:head},undefined,"PUT");
+      set(undefined);mark(true);profile.refresh();changed();
+    })}>Save Persona</button>{saved && <small role="status">Persona saved</small>}
+    {act.error && <p role="alert">{explain(act.error)}</p>}
+  </section>;
+}
+
+export type Scene={onStage?:{displayName:string;seatId:string}[];draft?:{outline:string[]};
+  objections?:{objectionId:string;actorId:string;reason:string}[]};
+export function SceneBrief({client,head,changed,scene,close}:Access & {scene?:Scene;close():void}) {
+  type Note={scope:string;text:string};
+  const read=useRead(signal=>client.get<Note>("/director-note",signal),[client]);
+  const [draft,set]=useState<Note>(),[saved,mark]=useState(false),note=draft ?? read.data,act=useAction();
+  return <Dialog drawer title="Scene Brief & Director’s Note" close={close} busy={act.busy}>
+    <p>{scene?.onStage?.map(p=>p.displayName).join(" · ")}</p>
+    {scene?.draft?.outline?.map(line=><p>{line}</p>)}
+    {note ? <div class="stack">
+      <select aria-label="Note duration" value={note.scope} onChange={e=>{mark(false);set({text:note.text,scope:e.currentTarget.value});}}>
+        <option value="scene">This Scene</option><option value="chapter">This Chapter</option>
+        {read.data?.scope==="branch" && <option value="branch">This Branch</option>}
+      </select>
+      <textarea aria-label="Director’s Note" value={note.text} onInput={e=>{mark(false);set({text:e.currentTarget.value,scope:note.scope});}}/>
+      <button disabled={!draft || act.busy} onClick={()=>void act.run(async()=>{
+        await client.write("/director-note",draft!,undefined,"PUT");mark(true);read.refresh();set(undefined);
+      })}>Save Note</button>{saved && <small role="status">Note saved</small>}
+    </div> : <ReadStatus label="Director’s Note" {...read}/>}
+    {!!scene?.objections?.length && <h3>Cast Objections</h3>}
+    {scene?.objections?.map(o=><article key={o.objectionId}><p>{o.reason}</p>
+      {Object.entries({kept:"Keep Beat",ask:"Ask Character",revise:"Revise Beat"}).map(([disposition,title])=>
+        <button disabled={act.busy} onClick={()=>void act.run(async()=>{
+          await client.write("/cast/"+encode(o.actorId)+"/objections/"+encode(o.objectionId),{expectedHeadSeq:head,disposition});changed();
+        })}>{title}</button>)}</article>)}
+    {act.error && <p role="alert">{explain(act.error)}</p>}
+  </Dialog>;
+}
+
+type Page<T>={items:T[];nextCursor:string|null;totalCount:number};
+interface Adjustment {adjustmentId:string;receiptId:string;wordedSummary:string;includeInNextTurn:boolean}
+export function ChangesTray({client,head,changed}:Access) {
+  const pages=usePages(),act=useAction(),[open,show]=useState(false);
+  const path="/staged-adjustments";
+  const read=useRead(signal=>client.get<Page<Adjustment>>(path+"?limit=20"+(pages.cursor ? "&cursor="+encode(pages.cursor) : ""),signal),
+    [client,head,pages.cursor]);
+  const count=read.data?.totalCount ?? read.data?.items.length;
+  if (!count && !open && !read.error) return null;
+  return <>
+    <button aria-expanded={open} onClick={()=>show(!open)}>Between-Beat Changes ({count ?? "…"})</button>
+    {open && <Dialog title={"Between-Beat Changes ("+(count ?? "…")+")"} close={()=>show(false)} busy={act.busy}>
+      {!read.data ? <ReadStatus label="Changes" {...read}/> : <>
+        {read.data.items.map(item=><section class="stack" key={item.adjustmentId}>
+          <p>{item.wordedSummary}</p>
+          <label><input type="checkbox" checked={item.includeInNextTurn} disabled={act.busy} onChange={()=>void act.run(async()=>{
+            await client.write(path+"/"+encode(item.adjustmentId),{includeInNextTurn:!item.includeInNextTurn,expectedHeadSeq:head},undefined,"PATCH");
+            read.refresh();
+          })}/> Include in next turn</label>
+          <button disabled={act.busy} onClick={()=>void act.run(async()=>{
+            await client.write("/receipts/"+encode(item.receiptId)+"/undo",{expectedHeadSeq:head});
+            pages.reset();changed();read.refresh();
+          })}>Undo</button>
+        </section>)}
+        <PageButtons {...pages} next={read.data.nextCursor}/>
+      </>}{act.error && <p role="alert">{explain(act.error)}</p>}
+    </Dialog>}
+  </>;
+}
+
+export type Round={mode:"free_form"|"turn_order"|"simultaneous_collect";roundSeq:number;turnOrderSeatIds:string[];
+  staged:{seatId:string;ready:boolean;rawInput?:string}[]};
+const modes={free_form:"Free-Form",turn_order:"Turn Order",simultaneous_collect:"Collecting Moves"};
+export function TableChip({round,client,people,seatId,draft,owner,refresh}:{
+  round?:Round;client:Client;people:readonly Persona[];seatId?:string;draft:string;owner:boolean;refresh():void
+}) {
+  const [open,show]=useState(false),act=useAction();
+  if (!round) return open ? <Dialog title="Table Turn" close={()=>show(false)}>
+    <button onClick={refresh}>Refresh table</button>
+  </Dialog> : null;
+  const order=round.turnOrderSeatIds;
+  const ids=[...new Set([...(order.length ? order : people.map(p=>p.seatId)),...round.staged.map(p=>p.seatId),...seatId ? [seatId] : []])];
+  const active=round.mode==="turn_order" ? order[(round.roundSeq-1)%order.length] : undefined;
+  const label=modes[round.mode]+(round.mode==="simultaneous_collect" ? " ("+round.staged.filter(s=>s.ready).length+"/"+ids.length+" Ready)" : "");
+  return <>
+    <button onClick={()=>show(true)}>{label}</button>
+    {open && <Dialog title={"Table Turn · Round "+round.roundSeq} close={()=>show(false)} busy={act.busy}>
+      <button disabled={act.busy} onClick={refresh}>Refresh table</button>
+      {owner && <div class="row">{Object.entries(modes).map(([mode,name])=>
+        <button aria-pressed={mode===round.mode} disabled={act.busy || mode==="turn_order" && !ids.length}
+          onClick={()=>void act.run(async()=>{
+            await client.write("/table-turn",{mode,turnOrderSeatIds:ids},undefined,"PUT");refresh();
+          })}>{name}</button>)}</div>}
+      {ids.map((id,i)=>{
+        const staged=round.staged.find(s=>s.seatId===id),input=(!staged?.ready && id===seatId ? draft.trim() && draft : undefined) || undefined;
+        return <div class="row" key={id}><span>{people.find(p=>p.seatId===id)?.name ?? "Seat "+(i+1)}{active===id && " · Up next"}</span>
+          <button aria-pressed={!!staged?.ready} disabled={act.busy || (!owner && id!==seatId) || !!active && active!==id || !input && !staged}
+            onClick={()=>void act.run(async()=>{
+              await client.write("/table-turn/stage",{seatId:id,roundSeq:round.roundSeq,ready:!staged?.ready,rawInput:input});refresh();
+            })}>{staged?.ready ? "Ready ✓" : "Mark ready"}</button></div>;
+      })}
+      {act.error && <p role="alert">{explain(act.error)}</p>}
+    </Dialog>}
+  </>;
+}

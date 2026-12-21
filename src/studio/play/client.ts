@@ -19,6 +19,7 @@ export interface Beat {
   title?: string;
   placeId?: string | null;
   worldClockMs?: number;
+  retconContinuityBadge?: { effectiveTurnSeq: number; label?: string; fenceId?: string };
 }
 export interface Picture { mediaSha256: string; caption?: string; beatIndex?: number; state?: string }
 export interface Take { takeId: string; starred: boolean }
@@ -41,6 +42,7 @@ export interface Turn {
 export interface ChroniclePage extends KeysetPageReply<Turn> {
   headSeq: number;
   contextHorizonTurnSeq: number;
+  scene?: import("./SceneTools").Scene;
 }
 export interface Recovery {
   turnSeq: number;
@@ -90,6 +92,12 @@ export interface PlayPostureProps extends PlayScope {
   initialPage?: ChroniclePage;
   live?: LiveStory;
   active?: boolean;
+  defaultPostureMode?: import("../../kernel/types").PostureMode;
+  jumpTurnSeq?: number;
+  storyDate?: string;
+  weather?: string;
+  assistantOpen?: boolean;
+  onCloseAssistant?(): void;
 }
 export interface TurnInput {
   rawInput: string;

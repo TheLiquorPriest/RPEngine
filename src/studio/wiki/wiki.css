@@ -32,3 +32,15 @@
   .wiki-body > article, .wiki-rail { grid-area: auto; }
   .wiki-card { padding: var(--space-3); }
 }
+
+.wiki-explore { display:grid; gap:var(--space-4); align-items:start; grid-template-columns:minmax(0,1fr); }
+.wiki-explore[data-expanded="true"] { grid-template-columns:280px minmax(0,1fr); }
+.wiki-explore :is(aside,div,article,label,select), .living-wiki .split > * { min-width:0; overflow-wrap:anywhere; }
+.wiki-explore .wiki-links { max-height:44dvh; overflow-y:auto; }
+.wiki-links button { text-align:start; }
+.wiki-links [aria-current="page"] { border-inline-start:4px solid var(--accent); }
+.living-wiki .split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-3); }
+@media (max-width:900px) {
+  .wiki-explore[data-expanded="true"], .living-wiki .split { grid-template-columns:minmax(0,1fr); }
+  .wiki-explore > aside { max-height:38dvh; overflow:auto; }
+}

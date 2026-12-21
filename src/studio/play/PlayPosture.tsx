@@ -1,6 +1,6 @@
 // UX §§3.2–3.5, 5, 10–12 and API §§1–5, 10–12. One reader per viewer and branch.
 // The shell supplies live parts and navigation. Never open a second transport or replay a write.
-import { useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { KeysetPageReply } from "../../kernel/types";
 import { Dialog, type Receipt } from "../components";
 import { useMode } from "../tokens";
@@ -12,7 +12,8 @@ import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, type ActionHost } from "./TurnActions";
 import { createHttpPlayClient, encode, route, type PlayPostureProps, type Recovery, type TurnInput } from "./client";
-import { restoreAnchor, useChronicle } from "./window";
+import { ChangesTray, SceneBrief, SceneStrip, TableChip, type Round } from "./SceneTools";
+import { restoreAnchor, saveAnchor, useChronicle } from "./window";
 
 export function PlayPosture(props: PlayPostureProps) {
   const { worldId, branchId, seatId, principalKind } = props;
@@ -31,13 +32,28 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   // The journal is a character's view even when the host is running the table with the Veil open.
   const pov = useMemo(() => props.povClient ?? (veilOpen && seatId && !props.client ?
     createHttpPlayClient({ ...props, veilOpen: false }) : client), [client, props.povClient]);
-  const anchor = useMemo(() => restoreAnchor(storageKey), [storageKey]);
+  const jump=props.jumpTurnSeq ?? Number(new URLSearchParams(location.hash.split("?")[1]).get("turn"));
+  const original=useMemo(()=>restoreAnchor(storageKey),[storageKey]);
+  const anchor=jump>0 ? {seq:jump,offset:0} : original;
+  const [back,remember]=useState(()=>{
+    const prior=original && original.seq!==jump ? original : restoreAnchor(storageKey+":prior");
+    return prior && jump>0 && prior.seq>jump ? {prior,jump} : undefined;
+  });
   const position = useRef(anchor);
   const shelf = useChronicle(client, props.initialPage, active, position, live?.headSeq);
   const { page } = shelf;
   const latest = page?.asOfTurnSeq ?? 0;
   const head = page?.headSeq ?? 0;
   const [folio, open] = useState(false);
+  const [brief,briefing]=useState(false);
+  const [focalizer,focus]=useState("");
+  const book=props.defaultPostureMode==="book_showrun" && !seatId;
+  const vtt=props.defaultPostureMode==="vtt_table";
+  const table=useRead(async signal=>active && vtt ? client.get<Round>("/table-turn",signal) : undefined,[client,head,active,vtt]);
+  const stageMove=!!table.data && table.data.mode!=="free_form";
+  const order=table.data?.turnOrderSeatIds;
+  const waiting=table.data?.mode==="turn_order" && order?.[(table.data.roundSeq-1)%order.length]!==seatId;
+  useEffect(()=>{ if (props.assistantOpen) {open(false);briefing(false);} },[props.assistantOpen]);
   const [comfort, adjust] = useState(false);
   const [draft, edit] = useState("");
   const [prefill, prefix] = useState("");
@@ -99,7 +115,11 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
         refresh();
       });
     },
-    seek(seq) { void shelf.load(seq); },
+    seek(seq) {
+      const prior=position.current;
+      remember(prior && typeof seq==="number" && seq<prior.seq ? {prior,jump:seq} : undefined);
+      void shelf.load(seq);
+    },
     changed(seq) {
       if (seq > latest) void shelf.load("latest");
       else refresh();
@@ -132,7 +152,14 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   async function send(input: TurnInput) {
     sendingTurn(true);
     try {
-      await client.write("/turns/send", { ...input, expectedHeadSeq: head });
+      if (stageMove && table.data) {
+        if (!seatId || waiting) throw new StudioError({code:"schema_invalid",message:"Choose the active seat to stage a move."});
+        if (input.prefillPrefix || input.attachmentMediaHashes?.length || input.newestInputMode!=="normal" || input.workflowOverride)
+          throw new StudioError({code:"schema_invalid",message:"Stage a normal move without attachments, workflow changes or an opening."});
+        await client.write("/table-turn/stage",{seatId,roundSeq:table.data.roundSeq,rawInput:input.rawInput,ready:true});
+        table.refresh();announce("Move ready for this round.");return;
+      }
+      await client.write("/turns/send", { ...input, expectedHeadSeq: head,sceneFocalizerActorId:book && focalizer || undefined });
       prefix("");
       pause(undefined);
       void shelf.load("latest");
@@ -144,9 +171,9 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
     }
   }
   async function command(name: string, args: string) {
-    if (name === "branch") return host.fork(args, head);
+    if (name === "branch") return host.fork(args, latest);
     if (name === "rehearse") {
-      const result = await client.write<{ rehearsalId: string }>("/rehearsals", { label: args, forkTurnSeq: head });
+      const result = await client.write<{ rehearsalId: string }>("/rehearsals", { label: args, forkTurnSeq: latest });
       props.onNavigate(route(props, "workshop/rehearsal/" + encode(result.rehearsalId)));
     } else if (name === "whisper") {
       const match = /^@(?:"([^"]+)"|([^\s]+))\s+([\s\S]+)$/.exec(args);
@@ -184,11 +211,17 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
   }
   return <section class="play" aria-label="Play" data-voice={voice} data-mode={mode} hidden={!active}>
     <div class="play-reader">
-      <div class="play-tools row">
-        <button aria-label="Reading Comfort" onClick={() => adjust(true)}>Aa</button>
-        <button aria-expanded={folio} onClick={() => open(!folio)}>Story Folio</button>
-      </div>
+      {active && <SceneStrip {...{client,latest,book,folio}} placeId={newest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined}
+        date={props.storyDate} clock={newest?.beats.at(-1)?.worldClockMs} weather={props.weather}
+        adjust={()=>adjust(true)} open={()=>{props.onCloseAssistant?.();briefing(false);open(!folio);}} jump={host.seek}/>}
       <div class="play-notices">
+        {back && <button class="pill" onClick={()=>{
+          position.current=back.prior;remember(undefined);saveAnchor(storageKey+":prior");refresh();
+        }}>Jumped to Turn #{back.jump} · ← Back to Turn #{back.prior.seq}</button>}
+        {stageMove && !seatId && <span>Choose a seat to stage a move.</span>}
+        {waiting && seatId && <span>Waiting for the active seat.</span>}
+        {table.error && <ReadStatus label="Table turn" {...table}/>}
+
         {status && <span role="status" class="pill">{status}</span>}
         {faulted && <div class="row" data-tone="warn">
           <span>1 background update needs attention</span>
@@ -213,8 +246,14 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
         live={live && { ...live, parts, thinking: veilOpen ? live.thinking : undefined }} actors={actors.data}
         earlier={shelf.older} later={shelf.newer} load={edge => { if (!shelf.failure) void shelf.load(edge); }}
         onOpenStage={props.onOpenStage} /> : !shelf.failure && <div class="play-loading"><ReadStatus label="Chronicle" refresh={refresh} /></div>}
-      <FiveChannelComposer value={draft} update={edit} prefill={prefill} clearPrefill={() => prefix("")} owner={owner}
-        seatId={seatId} disabled={!page || !!staging && !recovery} send={send} upload={upload} command={command}
+      {brief && active && veilOpen && <SceneBrief {...{client,head}} scene={page?.scene} changed={refresh} close={()=>briefing(false)}/>}
+      <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
+        {vtt && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
+          people={props.personas ?? []} refresh={table.refresh}/>}
+        <ChangesTray {...{client,head}} changed={refresh}/>
+        {veilOpen && <button onClick={()=>{props.onCloseAssistant?.();open(false);briefing(true);}}>Scene Brief &amp; Director’s Note</button>}
+      </>} value={draft} update={edit} prefill={prefill} clearPrefill={() => prefix("")} owner={owner}
+        seatId={seatId} disabled={!page || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
         canWhisper={!!props.onWhisper} canRoll={veilOpen}
         snippets={Array.isArray(snippets) ? snippets.filter((s): s is Snippet => typeof s?.id === "string" &&
           typeof s.label === "string" && typeof s.text === "string") : []} />
@@ -223,7 +262,7 @@ function Reader(props: PlayPostureProps & { storageKey: string }) {
       </Dialog>}
       {comfort && settings.data && <ReadingComfort reading={reading} save={save} close={() => adjust(false)} />}
     </div>
-    {folio && active && <PovFolioDrawer {...{ head, seatId, owner }} client={pov} personas={props.personas ?? []}
+    {folio && active && <PovFolioDrawer {...{ head, seatId, owner, book, focalizer, focus }} outline={page?.scene?.draft?.outline} client={pov} personas={props.personas ?? []}
       onOpenReceipt={props.onOpenReceipt} veilOpen={veilOpen && pov === client} onSeatChange={props.onSeatChange} whispers={props.whispers} close={() => open(false)}
       onOpenWiki={props.onOpenWiki} changed={refresh} showReceipt={offer} />}
   </section>;

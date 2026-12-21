@@ -9,6 +9,9 @@ import type { TurnInput } from "./client";
 import type { Snippet } from "./ReadingComfort";
 
 interface Props {
+  tools?: import("preact").ComponentChildren;
+  book?: boolean;
+  stageMove?: boolean;
   value: string;
   update(value: string): void;
   prefill: string;
@@ -48,7 +51,7 @@ export function FiveChannelComposer(props: Props) {
   const { value, update, owner, seatId, snippets } = props;
   const [sheet, show] = useState(false);
   const [early, pace] = useState(true);
-  const [mode, change] = useState<NewestInputMode>("normal");
+  const [mode, change] = useState<NewestInputMode>(props.book ? "directive" : "normal");
   const [workflow, direct] = useState<typeof modes[number]>("Auto");
   const [ooc, ask] = useState<TurnInput["oocMode"]>();
   const [modified, configure] = useState(false);
@@ -133,6 +136,7 @@ export function FiveChannelComposer(props: Props) {
   return <div class="play-composer">
     <div class="play-options row">
       <button aria-label="Channels & Pacing" onClick={() => show(true)}>+ Channels &amp; Pacing</button>
+      {props.tools}
       {unsent && <button onClick={() => {
         update(unsent + (value ? "\n" + value : ""));
         restore(undefined);
@@ -154,7 +158,7 @@ export function FiveChannelComposer(props: Props) {
         <div class="play-mirror" ref={mirror} aria-hidden="true">
           {tokens.map((token, i) => <span key={i} data-channel={token.channel}>{token.text}</span>)}{"\n"}
         </div>
-        <textarea ref={field} rows={1} value={value} placeholder="What do you do?" aria-label="Your turn"
+        <textarea ref={field} rows={1} value={value} placeholder={props.book ? "Direct the next scene…" : "What do you do?"} aria-label="Your turn"
           onInput={e => { update(e.currentTarget.value); warn(""); }}
           onScroll={e => { mirror.current!.scrollTop = e.currentTarget.scrollTop; }}
           onKeyDown={e => {
@@ -164,7 +168,7 @@ export function FiveChannelComposer(props: Props) {
             if (!e.repeat) submit();
           }} />
       </div>
-      <button class="primary" disabled={blocked} onClick={submit}>Send</button>
+      <button class="primary" disabled={blocked} onClick={submit}>{props.stageMove ? "Ready ✓" : "Send"}</button>
     </div>
     {sheet && <Dialog title="Channels & Pacing" drawer close={() => show(false)}>
       <div class="play-sheet stack">

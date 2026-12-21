@@ -1,13 +1,21 @@
 // API §§3, 6. Bind images only after the vault fit, and resolve the Stage and player journal at the same cut.
 import { arr, bool, compile, map, num, obj, oneOf, opt, str, unknown, type Static } from "@earendil-works/pi-schema";
 import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMediaAsset } from "../../kernel/media";
-import { mutate } from "../../kernel/cow/write";
-import { storyRevisions } from "../../kernel/cow/read";
+import { lockBranch, mutate } from "../../kernel/cow/write";
+import { resolveGrowthProposal } from "../../minds/growth";
+import { lineage, transition } from "../../minds/tiers/access";
+import { blueprintRows } from "../../kernel/cow/projections";
+import { triageProvisionalEntity } from "../../kernel/entities";
+import { resolveCanonProposal } from "../../wiki/proposals";
+import { upsertWikiArticle } from "../../wiki/compiler";
+import { scope } from "../server/template";
+import { invoke } from "../server/blueprint";
+import { effective, readCut, storyRevisions } from "../../kernel/cow/read";
 import { commitKernelMutation, undoKernelReceipt, type StoryHorizon } from "../../kernel/cow";
 import { advanceRealityClock } from "../../kernel/realities";
 import { deriveDeterministicSeed, rollDiceNotation, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { createEntity, save } from "../server/entities";
-import { branch, denied, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
+import { branch, change, denied, head, id, invalid, key, label, missing, one, page, ref, revision, route, seq,
   shortId, slice, wire, write, type Context, type Route } from "../server/wire";
 
 const media = branch+"/media", pictures = branch+"/pictures";
@@ -88,11 +96,11 @@ async function readStory(c:Context,q:Static<ReturnType<typeof storyPage>>,kind:K
   return slice(items,limit,x=>x.id,h.at,h.r,h.cut.asOfTurnSeq);
 }
 const storyPage=()=>obj(page);
-async function saveStory(c:Context,q:Static<typeof create> | Static<typeof patch>,kind:Kind) {
+async function saveStory(c:Context,q:Static<typeof create> | Static<typeof patch>,kind:Kind,request?:Awaited<ReturnType<typeof write>>) {
   const horizonId=c.params.id ?? ("id" in q && q.id || key());
   // The kernel checks the merged story against protected unknowns under the same lock as the receipt.
   const { story: saved, ...receipt } = await commitKernelMutation(c.sql,{
-    ...await write(c,q), opKind:c.params.id ? "story.update" : "story.create",
+    ...request ?? await write(c,q), opKind:c.params.id ? "story.update" : "story.create",
     story:{ horizonId,kind,title:q.title,payload:q.payload,dueClockMs:q.dueClockMs,discoveredBySeatIds:q.discoveredBySeatIds },
   });
   return { ...saved,...receipt,worldId:c.w,branchId:shortId(c.b),id:horizonId,payloadJsonb:saved?.payload };
@@ -107,7 +115,150 @@ const storyRoutes = (["arc","thread","horizon","quest"] as const).flatMap(kind=>
   ];
 });
 
+// API §§4, 6. Each horizon has one home, including records written before the split.
+const homes=["chronicle-spine","tracks","agenda"] as const;
+type Home=typeof homes[number];
+function atHome(sql:Context["sql"],home:Home) {
+  return sql`coalesce(payload_jsonb->>'surface',case
+      when due_clock_ms is not null or payload_jsonb ?| array['standingRun','timeDue'] then 'agenda'
+      when payload_jsonb ? 'digest' or lower(payload_jsonb->>'category') in ('volume','arc','chapter','scene','beat','digest')
+        or horizon_id ~* '^(digest|lumibooks)' then 'chronicle-spine' else 'tracks' end)=${home}`;
+}
+async function homePage(c:Context,q:Static<ReturnType<typeof storyPage>>,home:Home) {
+  const {sql}=c,h=await head(c,q),limit=q.limit ?? 25,down=c.viewer.veilPolicy!=="open";
+  const rows=await sql`select horizon_id,kind,title,due_clock_ms,literary_turn_seq,
+    ${down ? sql`null::jsonb` : sql`payload_jsonb`} as body
+    from (${storyRevisions(sql,h.cut,{cursor:q.cursor,horizonId:c.params.id})}) s
+    where not deleted and ${atHome(sql,home)}
+    ${down ? sql`and kind in ('thread','quest') and ${c.viewer.seatId ?? ""}=any(discovered_by_seat_ids)
+      and coalesce(payload_jsonb->>'shown','')<>'none'` : sql``}
+    order by horizon_id limit ${limit+1}`;
+  return slice(rows.map(r=>({id:String(r.horizon_id),kind:String(r.kind),title:String(r.title),
+    turnSeq:Number(r.literary_turn_seq),dueClockMs:r.due_clock_ms,payload:r.body})),limit,x=>x.id,h.at,h.r,h.cut.asOfTurnSeq);
+}
+const makeStory=obj({...story,id:opt(id),title:label,kind:opt(oneOf(["arc","thread","quest","horizon","mystery","motif","seed"]))});
+const homesRoutes=homes.flatMap(home=>{
+  const path=branch+"/story/"+home;
+  return [
+    route("GET",path,"play",storyPage(),(c,q)=>homePage(c,q,home)),
+    route("GET",path+"/:id","play",storyPage(),async(c,q)=>one((await homePage(c,q,home)).items)),
+    route("POST",path,"owner",makeStory,(c,q)=>saveStory(c,{...q,payload:{...q.payload,surface:home}},
+      (q.kind ?? (home==="chronicle-spine" ? "arc" : home==="agenda" ? "horizon" : "thread")) as Kind)),
+    route("PATCH",path+"/:id","owner",patch,async(c,q)=>{
+      // Only the immutable kind is needed before the kernel's locked merge.
+      const {sql}=c,request=await write(c,q);
+      const cut=await readCut(sql,{...ref(c),realityId:request.realityId,asOfStateSeq:request.expectedHeadSeq});
+      const old=one(await sql`select kind from (${storyRevisions(sql,cut,{horizonId:c.params.id})}) s
+        where not deleted and ${atHome(sql,home)} limit 1`);
+      return saveStory(c,{...q,payload:{...q.payload,surface:home}},old.kind,request);
+    }),
+  ];
+});
+
+const decisionPage=obj({...page,kind:opt(oneOf(["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth"]))});
+async function decisions(c:Context,q:Static<typeof decisionPage>) {
+  const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
+  const rows=await sql`with ${lineage(sql,{...ref(c),asOfStateSeq:h.at,realityId:h.r})}, pending as (
+    select 'unconfirmed_mention' as kind,entity_id as id,canonical_name as title,jsonb_build_object('entityKind',kind) detail
+    from (${effective(sql,h.cut)}) e where not deleted and standing='provisional'
+    union all
+    select 'wiki_proposal',proposal_id::text,coalesce(after_slice#>>'{article,title}',after_slice#>>'{entity,canonical_name}','Canon proposal'),
+      jsonb_build_object('expectedCanonRev',expected_canon_rev)
+    from rpe_v5.rpe_canon_proposal where world_id=${c.w} and branch_id=${c.b} and state_seq<=${h.at}
+      and status='pending' and after_slice->>'realityId'=${h.r}
+    union all
+    select 'collective_motion',record_id,data_jsonb->>'title',jsonb_build_object('voters',(
+      select jsonb_agg(jsonb_build_object('actorEntityId',v->>'actorEntityId','label',v->>'label'))
+      from jsonb_array_elements(data_jsonb->'electorate') v where data_jsonb->'needsDecisionActorIds' ? (v->>'actorEntityId')))
+    from (${blueprintRows(sql,h.cut,"record",{blueprintId:"collectives-governance",componentId:"motions"})}) m
+      where status_key='open' and jsonb_array_length(data_jsonb->'needsDecisionActorIds')>0
+    union all
+    select 'cast_growth',p.proposal_id::text,p.proposed_text,jsonb_build_object('actorId',p.actor_id,'field',p.target_pillar)
+    from lineage l join rpe_v5.rpe_growth_proposal p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+    ${transition(sql,"growth",sql`p.proposal_id`,sql`p.actor_id`)}
+    where coalesce(revision.state->>'status',p.status)='pending'
+  ), counted as (select *,count(*) over() as total from pending ${q.kind ? sql`where kind=${q.kind}` : sql``})
+  select * from counted where kind||':'||id>${q.cursor ?? ""} order by kind||':'||id limit ${limit+1}`;
+  return {...slice(rows.map(({kind,id,title,detail})=>({kind,id,title,...detail})),limit,
+    x=>x.kind+":"+x.id,h.at,h.r,h.cut.asOfTurnSeq),totalCount:Number(rows[0]?.total ?? 0)};
+}
+const resolve=obj({...revision,decision:oneOf(["establish","merge","retract","file_note","approve","reject","for","against","accept","edit","strike"]),
+  actorId:opt(id),expectedCanonRev:opt(seq),mergeIntoEntityId:opt(id),editedText:opt(label)});
+async function decide(c:Context,q:Static<typeof resolve>) {
+  const {kind,id}=c.params,{decision,actorId,editedText}=q,wr=await write(c,q);
+  if (kind==="cast_growth" && actorId && (decision==="accept" || decision==="edit" || decision==="strike")) {
+    return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerRole:"Author"}));
+  }
+  if (kind==="collective_motion" && actorId && (decision==="for" || decision==="against")) {
+    return invoke(c,{blueprintId:"collectives-governance",verb:"castVote",args:{motionId:id,actorEntityId:actorId,vote:decision},
+      expectedHeadSeq:wr.expectedHeadSeq,realityId:wr.realityId});
+  }
+  if (kind==="wiki_proposal" && q.expectedCanonRev!=null && (decision==="approve" || decision==="reject")) {
+    return resolveCanonProposal(c.sql,scope(c,await head(c,q)),{proposalId:id,decision,expectedCanonRev:q.expectedCanonRev});
+  }
+  if (kind==="unconfirmed_mention" && (decision==="establish" || decision==="merge" || decision==="retract" || decision==="file_note")) {
+    const {sql}=c,h=await head(c,q);
+    const row=one(await sql`select canonical_name from (${effective(sql,h.cut,false,id)}) e where standing='provisional' and not deleted limit 1`);
+    return sql.begin(async tx=>{
+      const receipt=await triageProvisionalEntity(tx,{...wr,entityId:id,action:decision==="file_note" ? "retract" : decision,
+        mergeIntoEntityId:q.mergeIntoEntityId});
+      if (decision!=="file_note") return receipt;
+      const note=await upsertWikiArticle(tx,scope(c,h),{slug:key(),title:row.canonical_name,markdownTemplate:editedText ?? row.canonical_name,
+        epistemicTier:"objective_truth",layer:1,expectedHeadSeq:receipt.headSeq,worldClockMs:h.clock});
+      return {...note,headSeq:note.stateSeq};
+    });
+  }
+  invalid();
+}
+
+const tray=branch+"/staged-adjustments";
+function unsettled(c:Context,h:Awaited<ReturnType<typeof head>>) {
+  const {sql}=c;
+  return sql`a.world_id=${c.w} and a.branch_id=${c.b} and a.state_seq<=${h.at}
+    and a.consumed_by_turn_seq is null and not a.undone and r.world_id=a.world_id and r.branch_id=a.branch_id
+    and r.receipt_id=a.receipt_id and r.reality_id=${h.r} and r.superseded_by_receipt_id is null
+    ${c.viewer.veilPolicy==="open" ? sql`` : c.viewer.seatId ? sql`and r.actor_seat=${c.viewer.seatId}` : sql`and false`}`;
+}
+async function adjustments(c:Context,q:Static<ReturnType<typeof storyPage>>) {
+  const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
+  const rows=await sql`with waiting as (select a.adjustment_id,a.receipt_id,a.worded_summary,a.include_in_next_turn,count(*) over() as total
+    from rpe_v5.rpe_branch_staged_adjustment a,rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)})
+    select * from waiting where adjustment_id::text>${q.cursor ?? ""} order by adjustment_id::text limit ${limit+1}`;
+  return {...slice(rows.map(({total,...row})=>wire(row)),limit,x=>x.adjustmentId,h.at,h.r,h.cut.asOfTurnSeq),totalCount:Number(rows[0]?.total ?? 0)};
+}
+
+// Match both the receipt's actor and its still-unconsumed adjustment under the
+// same branch lock as the reversal. A dependent edit rolls back the tray change.
+async function undoChange(c:Context,q:Static<typeof undoAsk>) {
+  const {sql,params}=c,h=await head(c,q);
+  const wr=await write(c,{...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
+  return sql.begin(async tx=>{
+    await lockBranch(tx,wr);
+    const rows=await tx`update rpe_v5.rpe_branch_staged_adjustment a set undone=true
+      from rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)}
+      and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${params.receiptId}`}
+      returning a.receipt_id`;
+    if (!rows.length && (params.adjustmentId || wr.callerRole!=="owner")) denied();
+    return undoKernelReceipt(tx,{...wr,receiptId:rows[0]?.receipt_id ?? params.receiptId});
+  });
+}
+const undoAsk=obj(revision);
 export const stage:Route[]=[
+  ...homesRoutes,
+  route("GET",branch+"/decisions","owner",decisionPage,decisions),
+  route("POST",branch+"/decisions/:kind/:id/resolve","owner",resolve,decide),
+  route("GET",tray,"play",storyPage(),adjustments),
+  route("PATCH",tray+"/:adjustmentId","play",obj({...revision,includeInNextTurn:bool()}),async(c,q)=>{
+    const {sql}=c,h=await head(c,q);
+    return sql.begin(async tx=>{
+      await lockBranch(tx,ref(c));
+      return wire(one(await tx`update rpe_v5.rpe_branch_staged_adjustment a set include_in_next_turn=${q.includeInNextTurn}
+      from rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)} and a.adjustment_id=${c.params.adjustmentId}
+      and exists(select 1 from rpe_v5.rpe_branch b where b.world_id=a.world_id and b.branch_id=a.branch_id
+        and b.head_seq=${q.expectedHeadSeq ?? h.n}) returning a.adjustment_id,a.include_in_next_turn`));
+    });
+  },"main"),
+  route("DELETE",tray+"/:adjustmentId","play",undoAsk,undoChange,"main"),
   ...storyRoutes,
   route("GET",branch+"/play/quests","play",storyPage(),(c,q)=>readStory(c,q,"quest",true)),
   route("POST",media,"simulate",upload,bind,"main"),
@@ -149,6 +300,5 @@ export const stage:Route[]=[
   }),
   route("POST",branch+"/gm/undo","owner",obj({ ...revision,receiptId:id }),async (c,q)=>
     await undoKernelReceipt(c.sql,{ ...await write(c,q),receiptId:q.receiptId })),
-  route("POST",branch+"/receipts/:receiptId/undo","owner",obj(revision),async (c,q)=>
-    await undoKernelReceipt(c.sql,{ ...await write(c,q),receiptId:c.params.receiptId })),
+  route("POST",branch+"/receipts/:receiptId/undo","play",undoAsk,undoChange),
 ];

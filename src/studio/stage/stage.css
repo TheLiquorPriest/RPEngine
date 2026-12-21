@@ -102,7 +102,7 @@
   display: block;
   width: 100%;
   height: clamp(280px, 53dvh, 560px);
-  touch-action: none;
+  touch-action: pan-y;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-control);
   background: var(--bg-elevated);
@@ -169,3 +169,17 @@
 @media (prefers-reduced-motion: reduce) {
   .st-stage .studio-placeholder > div { animation: none; }
 }
+
+.st-stage, .st-stage :is(section, article, aside, div, label, fieldset) { min-width:0; }
+.st-stage :is(select, input) { max-width:100%; }
+.st-full-map { position:fixed; inset:0; z-index:30; padding: max(28px,var(--safe-top)) 28px max(28px,var(--safe-bottom)); background:var(--bg-canvas); overflow:auto; }
+.st-full-map .st-map { touch-action:none; }
+@media (max-width:1023px) {
+  .st-stage .st-building { grid-template-columns:minmax(0,1fr); }
+  .st-stage .st-floors { display:flex; overflow:auto; flex-direction:row; }
+  .st-stage .st-floors > button { flex:none; }
+}
+
+.st-tree > div { padding:6px; border-inline-start:1px solid var(--border-control); }
+.st-tree > div::before { content:""; width:16px; border-top:1px solid var(--border-control); }
+.st-tree a { margin-inline-end:auto; }

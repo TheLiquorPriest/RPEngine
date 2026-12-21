@@ -4,7 +4,7 @@ import type { CastObjection, KeysetPageReply, ReplyDraftPart, SeatTier, Understu
 import type { EntityHead } from "../../kernel/cow/read";
 import { SignInRequired, StudioError, studioRequests } from "../workshop/http";
 
-export type StageRoute = "campfire" | "map" | "conservation" | "epistemics" | "cast" | "story" | "quests" | "gm" | "turns" | "actors";
+export type StageRoute = "campfire" | "map" | "conservation" | "belongings" | "epistemics" | "cast" | "story" | "quests" | "gm" | "turns" | "actors";
 export interface StagePostureProps {
   worldId: string;
   branchId: string;
@@ -13,6 +13,13 @@ export interface StagePostureProps {
   onNavigate(route: StageRoute, focusId?: string): void;
   onStepIntoSeat(seatId: string, displayName: string): void;
   client?: StageClient;
+  veilOpen?: boolean;
+  seatId?: string;
+  principalKind?: import("../../kernel/types").PrincipalKind;
+  fleetLink?(entityId:string): string;
+  migrated?:boolean;
+  crystallize?:{completed:number;total:number;activeSceneReady:boolean};
+  storyCraftLink?: string;
 }
 export interface StageClient {
   get<T>(path: string, signal: AbortSignal, viewerSeatId?: string): Promise<T>;
@@ -25,11 +32,18 @@ export function query(path: string, fields: Record<string, string | number | und
   for (const [name, value] of Object.entries(fields)) if (value != null && value !== "") values.set(name, String(value));
   return path + (values.size ? "?" + values : "");
 }
-export function createHttpStageClient(): StageClient {
+import { createHttpPlayClient } from "../play/client";
+export function createHttpStageClient(scope?:StagePostureProps): StageClient {
   const http = studioRequests("");
+  const down=scope?.veilOpen===false ? createHttpPlayClient({...scope,veilOpen:false,principalKind:scope.principalKind ?? "owner"}) : undefined;
+  const prefix=scope && "/worlds/"+enc(scope.worldId)+"/branches/"+enc(scope.branchId);
   return {
-    write: http.write,
+    write<T>(path:string,body:object,signal?:AbortSignal,method?:string) {
+      if (down && prefix && path.startsWith(prefix+"/")) return down.write<T>(path.slice(prefix.length),body,signal,method);
+      return http.write<T>(path,body,signal,method);
+    },
     async get<T>(path: string, signal: AbortSignal, viewerSeatId?: string) {
+      if (down && prefix && path.startsWith(prefix+"/")) return down.get<T>(path.slice(prefix.length),signal);
       if (!viewerSeatId) return await http.get<T>(path, signal);
       const res = await fetch("/api/v1" + path, { credentials: "same-origin", signal,
         headers: { "X-Rpe-Veil": "down", "X-Rpe-Step-Into-Seat": viewerSeatId } });
@@ -58,7 +72,7 @@ export type Perspective = { seatId: string; displayName: string; actorId?: strin
 export type SceneLine = {
   displayName: string; text: string; turnSeq?: number; beatIndex?: number;
   private?: boolean; participants?: Perspective[];
-  trial?: { notation: string; modifiers: string[]; outcome: string; total: number };
+  trial?: { optionOdds?:{label:string;probability:number}[]; notation: string; modifiers: string[]; outcome: string; total: number };
 };
 export type CampfireScene = {
   working: boolean; turnSeq: number; onStage: Perspective[]; castCount: number;

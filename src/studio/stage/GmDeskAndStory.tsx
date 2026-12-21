@@ -1,30 +1,34 @@
 // UX §6.6, API §§2, 4, 6–7. Edit story records at their returned cut,
 // and bind the world-clock confirmation to the exact preview and reality.
 import { useState } from "preact/hooks";
+import { usePages, PageButtons } from "../workshop/state";
+import { StudioError } from "../workshop/http";
 import type { EntityHead } from "../../kernel/cow/read";
 import type { RealityHeader } from "../../kernel/types";
 import { enc, query, type Chronicle, type Mutation } from "./client";
 import { actorName, Confirm, Empty, human, Segments, Selection, Status, title, useList, useStage, useStageRead } from "./state";
+import { StoryBranches } from "./StoryBranches";
 import { StagePanels } from "./StagePanels";
 
-type Kind = "arcs" | "threads" | "horizons" | "quests";
-type StoryRecord = { id: string; title: string; dueClockMs?: number; payload: {
-  text?: string; order?: number; struck?: boolean; category?: string;
-} };
-const categories = { arcs: ["Arc","Premise","Chapter","Scene","Beat"], threads: ["Thread","Secret"],
-  horizons: ["Horizon"], quests: ["Quest"] };
+const categories={"chronicle-spine":["Volume","Arc","Chapter","Scene","Beat","Digest"],
+  tracks:["Thread","Arc","Quest","Mystery","Horizon","Motif","Seed"],agenda:["Time due","Standing run","Promise","Progress clock","Cycle dial"]};
+type Kind=keyof typeof categories;
+type StoryRecord={id:string;title:string;kind:string;turnSeq?:number;dueClockMs?:number;payload:{
+  text?:string;order?:number;struck?:boolean;category?:string;standingRun?:boolean;digest?:string;protectedMystery?:boolean
+}};
+const calendar=(ms:number)=>new Date(ms).toLocaleString(undefined,{timeZone:"UTC",dateStyle:"medium",timeStyle:"short"});
 function StoryForm({ kind, record, head, close }: { kind: Kind; record?: StoryRecord; head: number; close(): void }) {
   const { save, busy } = useStage();
   const [expectedHeadSeq] = useState(head);
   const [name, set] = useState(record?.title ?? "");
-  const [category, group] = useState(record?.payload.category ?? categories[kind][0]);
-  const [text, edit] = useState(record?.payload.text ?? "");
-  const [order, rank] = useState(record?.payload.order ?? 0);
-  const [due, schedule] = useState(String(record?.dueClockMs ?? ""));
+  const [category, group] = useState(record?.payload?.category ?? categories[kind][0]);
+  const [text, edit] = useState(record?.payload?.text ?? "");
+  const [order, rank] = useState(record?.payload?.order ?? 0);
+  const [due, schedule] = useState(record?.dueClockMs!=null ? new Date(record.dueClockMs).toISOString().slice(0,16) : "");
   return <form class="st-panel stack" onSubmit={async e => {
     e.preventDefault();
-    const body = { title: name.trim(), payload: { ...record?.payload, category, text, order }, expectedHeadSeq,
-      dueClockMs: due ? Number(due) : undefined };
+    const body = { kind:!record && kind==="tracks" ? category.toLowerCase() : undefined, title: name.trim(), payload: { ...record?.payload, category, text, order,standingRun:kind==="agenda" ? category==="Standing run" : undefined }, expectedHeadSeq,
+      dueClockMs: due ? Date.parse(due+"Z") : undefined };
     if (await save("story/" + kind + (record ? "/" + enc(record.id) : ""), body, category + " saved", record ? "PATCH" : "POST")) close();
   }}>
     <div class="row">
@@ -32,8 +36,8 @@ function StoryForm({ kind, record, head, close }: { kind: Kind; record?: StoryRe
         {categories[kind].map(c => <option>{c}</option>)}</select></label>
       <label>Title<input required maxLength={512} value={name} onInput={e => set(e.currentTarget.value)} /></label>
       <label>Order<input type="number" value={order} onInput={e => rank(e.currentTarget.valueAsNumber)} /></label>
-      {(kind === "horizons" || kind === "quests") && <label>Due at world time (ms)
-        <input type="number" value={due} onInput={e => schedule(e.currentTarget.value)} /></label>}
+      {kind==="agenda" && <label>Due on the story calendar
+        <input type="datetime-local" value={due} onInput={e => schedule(e.currentTarget.value)} /></label>}
     </div>
     <label>Notes<textarea rows={5} value={text} onInput={e => edit(e.currentTarget.value)} /></label>
     <div class="row"><button class="primary" disabled={busy || !name.trim()}>Save {human(category)}</button>
@@ -41,74 +45,109 @@ function StoryForm({ kind, record, head, close }: { kind: Kind; record?: StoryRe
   </form>;
 }
 function Records({ kind }: { kind: Kind }) {
-  const { save, busy } = useStage();
+  const { save, busy,veilOpen,worldId,branchId } = useStage();
   const list = useList<StoryRecord>("story/" + kind);
   const [editing, edit] = useState<StoryRecord | "new">();
   if (!list.data) return <Status label={title(kind)} read={list} />;
-  const head = list.data.asOfTurnSeq;
+  const head = list.data.asOfStateSeq;
   function strike(r: StoryRecord) {
-    void save("story/" + kind + "/" + enc(r.id), { expectedHeadSeq: head, payload: { ...r.payload, struck: !r.payload.struck } },
-      r.payload.struck ? "Restored" : "Entry struck", "PATCH");
+    void save("story/" + kind + "/" + enc(r.id), { expectedHeadSeq: head, payload: { ...r.payload, struck: !r.payload?.struck } },
+      r.payload?.struck ? "Restored" : "Entry struck", "PATCH");
   }
   const create = <button class="primary" onClick={() => edit("new")}>Add {categories[kind][0]}</button>;
   return <section class="stack">
-    {editing ? <StoryForm kind={kind} record={editing === "new" ? undefined : editing} head={head} close={() => edit(undefined)} /> :
+    {veilOpen && (editing ? <StoryForm kind={kind} record={editing === "new" ? undefined : editing} head={head} close={() => edit(undefined)} /> :
       <div class="row">{create}
-        {kind === "arcs" && <small>Choose Premise, Chapter, Scene or Beat in the editor.</small>}</div>}
-    {!list.data.items.length && !editing && <p>No {kind} yet. Add one above to begin.</p>}
-    {list.data.items.toSorted((a,b) => (a.payload.order ?? 0)-(b.payload.order ?? 0)).map(r =>
-      <article class="st-panel stack" key={r.id}><small>{human(r.payload.category,categories[kind][0])}</small>
-        <h3>{r.payload.struck ? <s>{human(r.title)}</s> : human(r.title)}</h3>
-        <p class="st-prose">{human(r.payload.text, "")}</p>
-        <div class="row"><button disabled={!!editing} onClick={() => edit(r)}>Edit</button>
-          {r.payload.struck ? <button disabled={busy} onClick={() => strike(r)}>Restore</button> :
-            <Confirm label="Strike" target={r.title} accept={() => strike(r)} />}</div>
+        {kind==="chronicle-spine" && <small>Choose Volume, Arc, Chapter, Scene, Beat or Digest.</small>}</div>)}
+    {!list.data.items.length && !editing && <p>No entries here yet.</p>}
+    {list.data.items.toSorted((a,b) => (a.payload?.order ?? 0)-(b.payload?.order ?? 0)).map(r =>
+      <article class="st-panel stack" key={r.id}><small>{human(r.payload?.category,title(r.kind))}</small>
+        <h3>{r.payload?.struck ? <s>{human(r.title)}</s> : human(r.title)}</h3>
+        {r.payload?.protectedMystery && <span class="pill">Protected Mystery</span>}
+        {kind==="agenda" && <p>{r.payload?.standingRun ? "Standing run · Mechanical" : "Time due · Narrative"}
+          {r.dueClockMs!=null && " · "+calendar(r.dueClockMs)}</p>}
+        {!!r.turnSeq && <a href={"#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/play?turn="+r.turnSeq}>Turn #{r.turnSeq}</a>}
+        <p class="st-prose">{human(r.payload?.text ?? r.payload?.digest, "")}</p>
+        {veilOpen && <div class="row"><button disabled={!!editing} onClick={() => edit(r)}>Edit</button>
+          {r.payload?.struck ? <button disabled={busy} onClick={() => strike(r)}>Restore</button> :
+            <Confirm label="Strike" target={r.title} accept={() => strike(r)} />}</div>}
       </article>)}
     {list.pagination}
   </section>;
 }
-function TriageItem({ item, head }: { item: EntityHead; head: number }) {
-  const { busy, save } = useStage();
-  const [mode, show] = useState("");
-  const [name, edit] = useState(item.canonicalName);
-  const [dest, select] = useState<EntityHead>();
-  const change = async (data: object) => {
-    if (await save("entities/" + enc(item.entityId), { ...data, expectedHeadSeq: head }, "Entity updated", "PATCH")) show("");
-  };
-  return <article class="st-panel stack"><h4>{actorName(item)} · {title(item.kind)}</h4>
-    <div class="row">
-      <button disabled={busy} onClick={() => void change({ standing: "canon" })}>Promote to Canon</button>
-      <button aria-pressed={mode === "edit"} onClick={() => show("edit")}>Edit</button>
-      <button aria-pressed={mode === "merge"} onClick={() => show("merge")}>Merge</button>
-      <Confirm label="Retract" target={actorName(item)} accept={() => void change({ retract: true })} />
-    </div>
-    {mode === "edit" && <div class="row">
-      <input aria-label="New name" value={name} onInput={e => edit(e.currentTarget.value)} />
-      <button disabled={busy || !name.trim()} onClick={() => void change({ canonicalName: name.trim() })}>Save name</button>
-    </div>}
-    {mode === "merge" && <><Selection list="entities" label="merge target" value={dest?.entityId} select={(_,v) => select(v)}
-      filter={e => e.kind === item.kind && e.entityId !== item.entityId} />
-      {dest && <Confirm label="Merge into" target={actorName(dest)} accept={() => void change({ mergeIntoEntityId: dest.entityId })} />}</>}
-  </article>;
+const sections=["Chronicle Spine & Digests","Dramatic Tracks & Living Horizons","World Agenda & Clocks","Branches & Modules"] as const;
+function Premise({href}:{href:string}) {
+  const {busy,save}=useStage();
+  const read=useStageRead<{content:string;revision:string}>("showrunner-notes");
+  const [draft,edit]=useState<{text:string;revision?:string}>();
+  const missing=read.error instanceof StudioError && read.error.error.code==="not_found";
+  if (!read.data && !missing) return <Status read={read} label="Premise"/>;
+  return <>
+    {draft ? <form class="stack" onSubmit={async e=>{
+      e.preventDefault();
+      if (await save("showrunner-notes",{content:draft.text,expectedRevision:draft.revision},"Premise saved","PUT")) edit(undefined);
+    }}>
+      <label>Premise<textarea value={draft.text} onInput={e=>edit({...draft,text:e.currentTarget.value})}/></label>
+      <div class="row"><button disabled={busy || !draft.text.trim()}>Save Premise</button>
+        <button type="button" disabled={busy} onClick={()=>edit(undefined)}>Cancel</button></div>
+    </form> : read.data?.content ? <p class="st-prose">{read.data.content}</p> :
+      <button onClick={()=>edit({text:"",revision:read.data?.revision})}>Write Your Premise</button>}
+    <a href={href}>Edit in Story Craft ↗</a>
+  </>;
 }
 export function Story() {
-  const { subRoute, go } = useStage();
-  const [kind, set] = useState<Kind>(subRoute === "quests" ? "quests" : "arcs");
-  const triage = useList<EntityHead>("entities", { standing: "provisional" });
-  return <section class="stack">
-    <h2>Story &amp; Quests</h2>
-    <div class="st-split">
-      <div class="stack">
-        <Segments items={["Arcs","Threads","Horizons","Quests"]} current={title(kind)} change={v => set(v.toLowerCase() as Kind)} />
-        <Records key={kind} kind={kind} />
-      </div>
-      <aside class="stack"><h3>Unconfirmed Mentions</h3>
-        {!triage.data ? <Status read={triage} label="Unconfirmed mentions" /> :
-          triage.data.items.length ? triage.data.items.map(item => <TriageItem item={item} head={triage.data!.asOfTurnSeq} key={item.entityId} />) :
-            <Empty action={<button onClick={() => go("gm")}>Create Person or Item</button>}>No mentions need confirmation.</Empty>}
-        {triage.pagination}
-      </aside>
+  const {worldId,branchId,subRoute,veilOpen,migrated,storyCraftLink,go}=useStage();
+  const [section,set]=useState<typeof sections[number]>(sections[subRoute==="quests" ? 1 : 0]);
+  const [banner,show]=useState(migrated);
+  const [expanded,expand]=useState(false);
+  const pact=useStageRead<{content:string}>(expanded ? "table-pact" : undefined);
+  const kind=(Object.keys(categories) as Kind[])[sections.indexOf(section)];
+  return <section class="stack"><h2>Story</h2>
+    <details class="st-panel" onToggle={e=>expand(e.currentTarget.open)}><summary>Premise &amp; Table Pact</summary>
+      {expanded && veilOpen && <Premise href={storyCraftLink ?? "#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/workshop/story-craft"}/>}
+      {expanded && (pact.data ? <p class="st-prose">{pact.data.content || "No agreements yet."}</p> : <Status read={pact} label="Table Pact"/>)}
+    </details>
+    {banner && <div class="row">Canon and Retcons are in Wiki. Boundaries are in Story Craft.
+      {veilOpen && <button onClick={()=>go("gm")}>Unconfirmed Mentions</button>}
+      <button onClick={()=>show(false)}>Dismiss</button></div>}
+    <Segments<typeof sections[number]> items={veilOpen ? sections : sections.slice(0,3)} current={section} change={set}/>
+    {kind ? <Records key={kind} kind={kind}/> : veilOpen && <StoryBranches/>}
+  </section>;
+}
+type Decision={kind:string;id:string;title:string;entityKind?:string;actorId?:string;expectedCanonRev?:number;
+  voters?:{actorEntityId:string;label:string}[]};
+function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:string}) {
+  const {save,busy}=useStage(),[merge,show]=useState(false),[editedText,edit]=useState<string>();
+  const resolve=(decision:string,actorId=row.actorId,mergeIntoEntityId?:string)=>void save(
+    "decisions/"+enc(row.kind)+"/"+enc(row.id)+"/resolve",{expectedHeadSeq:head,realityId,decision,actorId,mergeIntoEntityId,
+      editedText:decision==="edit" ? editedText : undefined,expectedCanonRev:row.expectedCanonRev},"Decision recorded");
+  const action=(key:string,label:string,actor?:string)=><button disabled={busy} onClick={()=>resolve(key,actor)}>{label}</button>;
+  return <article class="st-panel stack"><small>{title(row.kind.replaceAll("_"," "))}</small><h4>{row.title}</h4>
+    <div class="row">
+      {row.kind==="unconfirmed_mention" && <>{action("establish","Promote to Entity")}{action("file_note","File as Continuity Note")}
+        <button onClick={()=>show(!merge)}>Merge</button><Confirm label="Retract" target={row.title} accept={()=>resolve("retract")}/>
+        {merge && <Selection label="merge target" list="entities" filter={e=>e.kind===row.entityKind && e.entityId!==row.id}
+          select={id=>resolve("merge",undefined,id)}/>}</>}
+      {row.kind==="wiki_proposal" && <>{action("approve","Approve")}{action("reject","Reject")}</>}
+      {row.kind==="collective_motion" && row.voters?.map(v=><div class="row">{v.label}
+        {action("for","For",v.actorEntityId)}{action("against","Against",v.actorEntityId)}</div>)}
+      {row.kind==="cast_growth" && <>{action("accept","Accept")}<button onClick={()=>edit(row.title)}>Edit</button>{action("strike","Reject")}
+        {editedText!=null && <><textarea aria-label="Growth" value={editedText} onInput={e=>edit(e.currentTarget.value)}/>{action("edit","Save edit")}</>}</>}
     </div>
+  </article>;
+}
+function Decisions({realityId}:{realityId:string}) {
+  const [kind,filter]=useState("");
+  const list=useList<Decision>("decisions",{limit:25,kind,realityId});
+  const data=list.data as (typeof list.data & {totalCount:number}) | undefined;
+  return <section class="stack"><h3>Pending Decisions ({data?.totalCount ?? "…"})</h3>
+    <select aria-label="Decision type" value={kind} onChange={e=>{filter(e.currentTarget.value);list.reset();}}>
+      <option value="">All decisions</option>{["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth"].map(k=>
+        <option value={k}>{title(k.replaceAll("_"," "))}</option>)}
+    </select>
+    {!data ? <Status read={list} label="Pending Decisions"/> : data.items.map(row=>
+      <DecisionRow key={row.kind+row.id} row={row} head={data.asOfStateSeq} realityId={realityId}/>)}
+    {list.pagination}
   </section>;
 }
 
@@ -141,7 +180,7 @@ function Operations({ realityId }: { realityId: string }) {
     <form class="st-panel stack" onSubmit={async e => {
       e.preventDefault();
       const result = await save<Mutation & { total: number; notation: string }>("gm/trial", { realityId, notation },
-        "Trial resolved", "POST", { readOnly: true });
+        "Trial resolved", "POST");
       if (result) roll(result);
     }}>
       <h3>Manual Trial</h3>
@@ -153,8 +192,8 @@ function Operations({ realityId }: { realityId: string }) {
       <h3>Advance World Clock</h3>
       <div class="row"><label>Minutes<input type="number" min="0" step="any" value={minutes} disabled={busy}
         onInput={e => { setMinutes(e.currentTarget.value); review(undefined); }} /></label>
-        {preview && <p>World time · {preview.previousClockMs / 60000} → {preview.clockEpochMs / 60000} minutes</p>}
-        <button disabled={busy || !(elapsedMs > 0)} onClick={() => void advance()}>{preview ? "Advance World Clock" : "Preview"}</button>
+        {preview && <p>World time · {calendar(preview.previousClockMs)} → {calendar(preview.clockEpochMs)}</p>}
+        <button disabled={busy || !(elapsedMs > 0)} onClick={() => void advance()}>{preview ? "Advance World Clock" : "Test Preview"}</button>
         {preview && <button onClick={() => review(undefined)}>Cancel</button>}
       </div>
     </div>
@@ -175,18 +214,41 @@ function History({ realityId }: { realityId: string }) {
     {read.data && !rows.size && <p>Undoable changes will appear here.</p>}
   </div>;
 }
+function RealitySwitcher({items,active,select}:{items:RealityHeader[];active?:string;select(id:string):void}) {
+  const {save,busy}=useStage();
+  const [label,edit]=useState("");
+  return <div class="row">
+    <label>Reality<select value={active} onChange={e=>select(e.currentTarget.value)}>
+      {items.map(r=><option value={r.realityId}>{human(r.label,"Unnamed reality")}{r.activeScene && " · Active"}</option>)}
+    </select></label>
+    {active && !items.some(r=>r.realityId===active && r.activeScene) &&
+      <button disabled={busy} onClick={()=>void save("realities/"+enc(active),{activeScene:true},"Changed the active scene","PATCH")}>
+        Make active scene</button>}
+    <details><summary>New Reality</summary>
+      <form class="row" onSubmit={async e=>{
+        e.preventDefault();
+        if (await save("realities",{label:label.trim(),sourceKind:"blank_pocket"},"Reality created")) edit("");
+      }}>
+        <input aria-label="Reality name" value={label} required onInput={e=>edit(e.currentTarget.value)}/>
+        <button disabled={busy || !label.trim()}>Create</button>
+      </form>
+    </details>
+  </div>;
+}
 export function GmDesk() {
-  const realities = useStageRead<RealityHeader[]>("realities?limit=200");
+  const pages=usePages();
+  const realities = useStageRead<RealityHeader[]>(query("realities",{limit:26,cursor:pages.cursor}));
   const [id, select] = useState<string>();
   if (!realities.data) return <Status read={realities} label="Realities" />;
-  const active = id ?? realities.data.find(r => r.activeScene)?.realityId ?? realities.data[0]?.realityId;
+  const items=realities.data.slice(0,25);
+  const active = items.find(r=>r.realityId===id)?.realityId ?? items.find(r => r.activeScene)?.realityId ?? items[0]?.realityId;
   return <section class="stack">
-    <div class="row st-heading"><h2>GM Stewardship Desk</h2>
-      {realities.data.length > 1 && <label>Reality<select value={active} onChange={e => select(e.currentTarget.value)}>
-        {realities.data.map(r => <option value={r.realityId}>{human(r.label,"Unnamed reality")}</option>)}</select></label>}
+    <div class="row st-heading"><h2>GM Desk &amp; Triage</h2>
+      <RealitySwitcher {...{items,active,select}}/>
+      <PageButtons {...pages} next={realities.data.length>25 ? items[24].realityId : null}/>
     </div>
     {active ? <div class="st-split" key={active}>
-      <Operations realityId={active} />
+      <div class="stack"><Decisions realityId={active}/><Operations realityId={active} /></div>
       <aside class="stack"><StagePanels slot="gm.desk.panel" realityId={active} /><History realityId={active} /></aside>
     </div> : <Empty>No reality is available for this branch.</Empty>}
   </section>;

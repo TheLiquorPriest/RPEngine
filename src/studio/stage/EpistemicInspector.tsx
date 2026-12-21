@@ -5,7 +5,7 @@ import type { SensoryReceipt, Tier2KeystoneMemory } from "../../kernel/types";
 import { enc, query, type Chronicle, type Page, type Person } from "./client";
 import { Empty, human, Status, title, useStage, useStageRead } from "./state";
 
-export type Memory = Tier2KeystoneMemory & { dramaticIrony?: boolean; selfRationalized?: boolean; driftWarning?: boolean };
+export type Memory = Tier2KeystoneMemory & { episodeId?:string;mode?:string;rumorHops?:number; dramaticIrony?: boolean; selfRationalized?: boolean; driftWarning?: boolean };
 type Witness = SensoryReceipt & { memories: Memory[]; dramaticIrony: boolean; driftWarning: boolean };
 type Inspection = {
   anchor: { text: string; receiptId?: string; turnSeq: number; beatIndex: number; placeId?: string;
@@ -14,7 +14,7 @@ type Inspection = {
 };
 
 export function MemoryEntry({ memory, source }: { memory: Memory; source?: string }) {
-  const { go } = useStage();
+  const { go,veilOpen } = useStage();
   const { provenance: p } = memory;
   const { mode, hops } = p.epistemicChain;
   const irony = memory.dramaticIrony || p.confidence === "certain" && (p.fidelityState === "warped" || hops >= 2);
@@ -23,7 +23,10 @@ export function MemoryEntry({ memory, source }: { memory: Memory; source?: strin
   return <article class="st-memory stack">
     <div class="row"><span class="pill">{title(memory.retention)}</span>
       <span class="pill">{title(p.fidelityState)}</span>
-      {irony && <span class="pill" data-tone="warn">Dramatic Irony</span>}
+      {(memory.mode==="dreamed" || p.syntheticOrigin==="dream") && <span class="pill">[DREAMED — NOT WITNESSED]</span>}
+      {(memory.mode==="rumor" || mode==="rumor") && <span class="pill">[RUMOR · {memory.rumorHops ?? hops} HOPS]</span>}
+      {memory.mode==="overheard" && <span class="pill">[OVERHEARD MUFFLED]</span>}
+      {veilOpen && irony && <span class="pill" data-tone="warn">Dramatic Irony</span>}
       {rational && <span class="pill" data-tone="info">Self-Rationalized</span>}
       {drift && <span class="pill" data-tone="warn">⚠ Unverified Drift — Edit or Ground</span>}
     </div>
@@ -32,36 +35,36 @@ export function MemoryEntry({ memory, source }: { memory: Memory; source?: strin
     <small>{title(mode)}{source && " via " + human(source)} · {hops} {hops === 1 ? "hop" : "hops"} · {title(p.confidence)}</small>
     {p.warpedFrom && <details><summary>Warped from · Turn #{p.warpedFrom.warpedAtTurnSeq}</summary>
       <p>{human(p.warpedFrom.priorText)}</p><small>{human(p.warpedFrom.driftReason)}</small></details>}
-    <div class="row">{p.sourceReceiptIds.map((id,i) =>
+    <div class="row">{veilOpen && p.sourceReceiptIds.map((id,i) =>
       <button class="ghost" onClick={() => go("epistemics", id)}>Source receipt {i+1}</button>)}</div>
   </article>;
 }
 
 export function Encode({ actorId }: { actorId: string }) {
   const { busy, save } = useStage();
-  return <button disabled={busy} onClick={() => void save("cast/" + enc(actorId) + "/encode-now", {}, "Reflection requested")}>Encode Now</button>;
+  return <button disabled={busy} onClick={() => void save("cast/" + enc(actorId) + "/encode-now", {}, "Reflection requested")}>Reflect Now</button>;
 }
 
-export function EpistemicInspector() {
+export function EpistemicInspector({beatKey}:{beatKey?:string}={}) {
   const { focusId, go } = useStage();
   const recent = useStageRead<Chronicle>("chronicle?limit=10");
   const people = useStageRead<Page<Person>>("cast?limit=100");
   const [highlight, set] = useState<string>();
   const beats = recent.data?.items.flatMap(t => t.beats.map(b => ({ ...b, turnSeq: t.turnSeq, key: t.turnSeq + ":" + b.beatIndex })));
-  const key = focusId ?? beats?.[0]?.key;
+  const key = beatKey ?? focusId ?? beats?.[0]?.key;
   const beat = key && /^(\d+):(\d+)$/.exec(key);
   const report = useStageRead<Inspection>(key ? query("epistemics/inspect", beat ?
     { turnSeq: beat[1], beatIndex: beat[2] } : { receiptId: key }) : undefined);
   const name = (id?: string) => human(people.data?.items.find(p => p.entityId === id || p.seatId === id)?.canonicalName, "Witness");
   const data = report.data;
   return <section class="stack">
-    <div class="row st-heading"><h2>Epistemics</h2>
+    {!beatKey && <div class="row st-heading"><h2>Epistemics</h2>
       <select aria-label="Inspect a spoken line" value={key} onChange={e => go("epistemics", e.currentTarget.value)}>
         {!beats?.some(b => b.key === key) && <option value={key}>Selected receipt</option>}
         {beats?.map(b => <option value={b.key}>Turn #{b.turnSeq} · {human(b.proseLiteral, "Beat").slice(0,80)}</option>)}
       </select>
       <button onClick={() => go("turns")}>Browse turns</button>
-    </div>
+    </div>}
     {!key ? !recent.data ? <Status read={recent} label="Recent beats" /> :
       <Empty>No beats recorded yet. Choose a spoken line in Campfire to compare what each person heard.</Empty> :
       !data ? <Status read={report} label="Witness accounts" /> : <>

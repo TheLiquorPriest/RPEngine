@@ -3,14 +3,19 @@
 import { useState } from "preact/hooks";
 import type { EntityHead } from "../../kernel/cow/read";
 import type { KernelRelation, PhysicalParentEdge } from "../../kernel/types";
-import { enc } from "./client";
+import { usePages, PageButtons } from "../workshop/state";
+import { enc, query, type Page } from "./client";
 import { actorName, Empty, human, Selection, Status, title, useList, useStage, useStageRead } from "./state";
 
 type Load = { massKg: number; volumeL: number };
 type Hop = { entityId: string; name?: string };
-export type Conservation = {
+type Check={lastCheckedTurnSeq?:number;takenUnaware?:number};
+type Item=Check & {entityId:string;canonicalName:string};
+type Belongings=Page<Item> & Item & {
+  ownedVehicles?:{entityId:string;displayName:string}[];
+  outfits?:Page<{id:string;title:string;selection:string}>;
   breadcrumb: Hop[]; rollups: (Load & { entityId: string; capacity?: Partial<Load> })[];
-  legalRelations: KernelRelation[]; physicalParent?: PhysicalParentEdge; asOfTurnSeq?: number;
+  legalRelations: (KernelRelation & {displayName?:string})[]; physicalParent?: PhysicalParentEdge; asOfTurnSeq?: number;
 };
 export function Breadcrumb({ hops, select }: { hops: Hop[]; select(id: string): void }) {
   return <nav class="row st-trail" aria-label="Physical Location Breadcrumb">{hops.map((hop, i) => <>
@@ -19,7 +24,8 @@ export function Breadcrumb({ hops, select }: { hops: Hop[]; select(id: string): 
   </>)}</nav>;
 }
 const labels: Record<string,string[]> = {
-  owned_by: ["Owned by", "Owns"], granted_use: ["Granted Use", "May use"], home_place: ["Home", "Home of"],
+  legal_owner:["Owns","Owned by"], presumed_owner:["Presumed owner","Presumed owned by"],
+  held_in_trust_for:["Held in trust for","Holds in trust"], owned_by: ["Owned by", "Owns"], granted_use: ["Granted Use", "May use"], home_place: ["Home", "Home of"],
   leased_to: ["Leased to", "Leases"], held_in_trust: ["Held in trust", "Holds in trust"], borrowed_from: ["Borrowed from", "Lent to"],
 };
 function LoadBar({ value, capacity, unit }: { value: number; capacity?: number; unit: string }) {
@@ -49,61 +55,75 @@ function Transfer({ entityId, head, realityId }: { entityId: string; head: numbe
   </div>;
 }
 
+function Checked({item}:{item:Check}) {
+  const {veilOpen}=useStage();
+  if (veilOpen && item.takenUnaware!=null) return <span class="pill" data-tone="warn">Taken Turn #{item.takenUnaware} · Unaware</span>;
+  return item.lastCheckedTurnSeq==null ? null : <small>Last checked Turn #{item.lastCheckedTurnSeq}</small>;
+}
+
 export function ConservationExplorer() {
-  const { focusId, go } = useStage();
-  const [q, find] = useState("");
-  const list = useList<EntityHead>("entities", { q: q.trim(), limit: 50 }, q ? 180 : 0);
-  const items = list.data?.items ?? [];
-  const target = focusId ?? items.find(e => e.kind === "item" || e.kind === "container")?.entityId ?? items[0]?.entityId;
-  const read = useStageRead<Conservation>(target ? "entities/" + enc(target) + "/conservation" : undefined);
-  const data = read.data;
-  const select = (id: string) => go("conservation", id);
-  const name = (id: string) => human(items.find(e => e.entityId === id)?.canonicalName ??
-    data?.breadcrumb.find(h => h.entityId === id)?.name, "Selected item");
-  const item = items.find(e => e.entityId === target);
+  const stage=useStage(),{veilOpen,focusId,seatId,go,busy,save,worldId,branchId}=stage;
+  const [q,find]=useState("");
+  const list=useList<{entityId:string;displayName:string;kind:string}>("entities/picker",
+    {kinds:"person,container,item,vehicle",q:q.trim(),limit:25},q ? 180 : 0);
+  const target=focusId ?? (veilOpen ? undefined : seatId);
+  const pages=usePages(),outfits=usePages();
+  const read=useStageRead<Belongings>(query(target ? "entities/"+enc(target)+"/belongings" : "belongings",
+    {cursor:pages.cursor,outfitCursor:outfits.cursor,limit:25}));
+  const data=read.data;
+  const select=(id:string)=>{pages.reset();outfits.reset();go(stage.subRoute==="conservation" ? "conservation" : "belongings",id);};
+  const name=(id:string)=>human(id===data?.entityId ? data.canonicalName : data?.breadcrumb?.find(b=>b.entityId===id)?.name,"Selected item");
+  const link=(id:string)=>stage.fleetLink?.(id) ?? "#/w/"+enc(worldId)+"/b/"+enc(branchId)+"/world/systems/fleet-travel/"+enc(id);
   return <section class="stack">
     <h2>Belongings</h2>
     <div class="row">
-      <input type="search" placeholder="Find an item, person or place" aria-label="Find an entity" value={q}
-        onInput={e => { find(e.currentTarget.value); list.reset(); }} />
-      <select aria-label="Inspect entity" value={target} onChange={e => select(e.currentTarget.value)}>
-        {!item && <option value={target}>{target ? name(target) : "Choose an entity"}</option>}
-        {items.map(e => <option value={e.entityId}>{actorName(e)} · {title(e.kind)}</option>)}
+      <input type="search" aria-label="Find an item or person" placeholder="Find an item or person" value={q}
+        onInput={e=>{find(e.currentTarget.value);list.reset();}}/>
+      <select aria-label="Inspect belongings" value={target ?? ""} onChange={e=>select(e.currentTarget.value)}>
+        <option value="" disabled>Choose an item or person</option>
+        {list.data?.items.map(e=><option value={e.entityId}>{e.displayName} · {title(e.kind)}</option>)}
       </select>{list.pagination}
+      {list.error && <Status read={list} label="Search"/>}
     </div>
-    {!list.data ? <Status read={list} label="Entities" /> : !target ?
-      <Empty action={<button onClick={() => go("gm")}>Create Person or Item</button>}>No matching entities are here yet.</Empty> :
-      !data ? <Status read={read} label="Location" /> : <div class="st-split">
-        <article class="stack">
+    {!data ? <Status read={read} label="Belongings"/> : <div class="st-split">
+      <article class="stack">
+        {data.entityId && <>
           <h3>Physical location</h3>
-          <Breadcrumb hops={data.breadcrumb.map(h => ({ ...h, name: h.name ?? name(h.entityId) }))} select={select} />
-          {data.rollups.map((load,i) => <details class="st-panel" open={i === 0 || !!load.capacity} key={load.entityId}>
-            <summary>{name(load.entityId)} · Contents</summary>
-            <div class="stack">
-              <LoadBar value={load.massKg} capacity={load.capacity?.massKg} unit="kg" />
-              <LoadBar value={load.volumeL} capacity={load.capacity?.volumeL} unit="L" />
-              {items.filter(e => {
-                const p = e.physicalParent;
-                return p && (p.mode === "inside" ? p.parentEntityId : p.mode === "upon" ? p.surfaceEntityId :
-                  p.mode === "part_of" ? p.hostEntityId : undefined) === load.entityId;
-              }).map(child => <button onClick={() => select(child.entityId)}>{actorName(child)}</button>)}
-              {list.data?.nextCursor && <small>Contents shown from this page. Loads include all nested items.</small>}
-            </div>
-          </details>)}
-        </article>
-        <aside class="stack">
-          <h3>Rights &amp; home</h3>
+          <Breadcrumb hops={[{entityId:data.entityId,name:data.canonicalName},...data.breadcrumb]} select={select}/>
+          <Checked item={data}/>
+          {data.rollups.map(load=><div class="st-panel stack" key={load.entityId}>
+            <strong>{name(load.entityId)}</strong>
+            <LoadBar value={load.massKg} capacity={load.capacity?.massKg} unit="kg"/>
+            <LoadBar value={load.volumeL} capacity={load.capacity?.volumeL} unit="L"/>
+          </div>)}
+        </>}
+        <h3>{data.entityId ? "Contents" : "People and belongings"}</h3>
+        {!data.items.length && <Empty>Nothing stored here.</Empty>}
+        {data.items.map(item=><div class="row" key={item.entityId}>
+          <button onClick={()=>select(item.entityId)}>{item.canonicalName}</button><Checked item={item}/>
+        </div>)}
+        <PageButtons {...pages} next={data.nextCursor}/>
+      </article>
+      <aside class="stack">
+        {data.entityId && <><h3>Rights &amp; home</h3>
           {!data.legalRelations.length && <small>No ownership or home is recorded.</small>}
-          {data.legalRelations.map(r => {
-            const forward = r.fromEntityId === target;
-            const other = forward ? r.toEntityId : r.fromEntityId;
-            return <button class="st-right" onClick={() => select(other)}>
-              <span class="pill">{labels[r.type]?.[forward ? 0 : 1] ?? title(r.type)}</span> {name(other)}
-            </button>;
+          {data.legalRelations.map(r=>{
+            const forward=r.fromEntityId===data.entityId;
+            return <span class="st-right"><span class="pill">{labels[r.type]?.[forward ? 0 : 1] ?? title(r.type)}</span> {r.displayName}</span>;
           })}
-          {(!item || ["person","item","container","vehicle"].includes(item.kind)) &&
-            <Transfer key={target} entityId={target} head={data.asOfTurnSeq ?? list.data.asOfTurnSeq} realityId={list.data.realityId} />}
-        </aside>
-      </div>}
+          {veilOpen && <Transfer key={data.entityId} entityId={data.entityId} head={data.asOfStateSeq} realityId={data.realityId}/>}
+        </>}
+        {(!!data.outfits?.items.length || outfits.previous && data.outfits) && <><h3>Swap Outfit</h3>
+          {data.outfits?.items.map(o=><button disabled={busy} onClick={()=>void save("blueprints/outfits-edc/verbs/switchActiveLoadout/invoke",
+            {args:{loadoutId:o.id},expectedHeadSeq:data.asOfStateSeq,realityId:data.realityId,dryRun:false},"Outfit changed")}>
+            Swap Outfit · {o.title} · {human(o.selection)}</button>)}
+          <PageButtons {...outfits} next={data.outfits?.nextCursor ?? null}/>
+        </>}
+        <h3>Owned Vehicles</h3>
+        {!data.ownedVehicles?.length && <small>No vehicles listed here.</small>}
+        {data.ownedVehicles?.map(v=><article class="st-panel stack"><strong>{v.displayName}</strong>
+          <a href={link(v.entityId)}>Open in Fleet &amp; Travel ↗</a></article>)}
+      </aside>
+    </div>}
   </section>;
 }

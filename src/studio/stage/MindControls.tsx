@@ -1,0 +1,108 @@
+// UX §6.4 and API §5. Distinguish a present stance from its source testimony.
+import { useState } from "preact/hooks";
+import type { CastBeliefRevision as Claim } from "../../kernel/types";
+import { Dialog } from "../components";
+import { clampSpeakerColorOklch, toOklch, PALETTES } from "../tokens";
+import { useRead, ReadStatus } from "../workshop/state";
+import { enc, type Person } from "./client";
+import { actorName, human, title, useStage, useList, Status } from "./state";
+
+type Subject={root:string;head:number;actorId:string};
+function distance(a:string,b:string) {
+  const x=toOklch(a),y=toOklch(b);
+  return 100*Math.hypot(x.L-y.L,x.C*Math.cos(x.h)-y.C*Math.cos(y.h),x.C*Math.sin(x.h)-y.C*Math.sin(y.h));
+}
+export function Swatch({person,people,save}:{person?:Person;people:readonly Person[];save(hex:string):void}) {
+  const [draft,set]=useState("");
+  const color=draft || person?.speakerColor || PALETTES.parchment.light["--accent"];
+  const similar=people.find(other=>other.entityId!==person?.entityId && other.speakerColor && distance(other.speakerColor,color)<12);
+  return <fieldset class="stack"><legend>Dialogue color</legend>
+    <div class="row"><label>Speaker swatch<input type="color" value={color} onInput={e=>set(e.currentTarget.value)}/></label>
+      {(["light","dark"] as const).map(mode=>{
+        const background=PALETTES.parchment[mode]["--bg-canvas"];
+        return <p class="st-panel" style={{background,color:clampSpeakerColorOklch(color,background)}}>{title(mode)} · “Listen to the rain.”</p>;
+      })}
+      <button disabled={!draft} onClick={()=>save(color)}>Apply color</button>
+    </div>
+    {similar && <small role="status" data-tone="warn">Similar to {actorName(similar)} · ΔE &lt; 12</small>}
+  </fieldset>;
+}
+
+type Impact={episode:{summaryMd:string};solelySupportedBeliefs:Claim[];multiSourceBeliefs:Claim[];
+  scarsAndDeskNotes:{text:string;id:string}[];peerHearsayEchoes:{summaryMd:string;episodeId:string}[]};
+export function Strike({subject,episodeId,close}:{subject:Subject;episodeId:string;close():void}) {
+  const {client,path,save,busy}=useStage(),root=subject.root+"/episodes/"+enc(episodeId);
+  const [head]=useState(subject.head);
+  const read=useRead(signal=>client.write<Impact>(path(root+"/strike-preview"),{asOfStateSeq:head},signal),[root,client,head]);
+  const [choices,set]=useState<Record<string,string>>({}),[notes,remove]=useState<string[]>([]),[peers,cascade]=useState<string[]>([]);
+  const toggle=(list:string[],id:string)=>list.includes(id) ? list.filter(v=>v!==id) : [...list,id];
+  const data=read.data;
+  return <Dialog title="Causal Impact Triage · $0 preview" close={close} busy={busy}>
+    {!data ? <ReadStatus label="Affected memories" {...read}/> : <div class="stack">
+      <p>{data.episode.summaryMd}</p>
+      <h3>Solely Supported Beliefs ({data.solelySupportedBeliefs.length})</h3>
+      <small>These revert to the previous supported belief or clear automatically.</small>
+      {data.solelySupportedBeliefs.map(b=><p>{b.claimMd}</p>)}
+      <h3>Multi-Source / Inferred Beliefs ({data.multiSourceBeliefs.length})</h3>
+      {data.multiSourceBeliefs.map(b=><label>{b.claimMd}
+        <select value={choices[b.beliefRevId] ?? "keep"} onChange={e=>set({...choices,[b.beliefRevId]:e.currentTarget.value})}>
+          <option value="keep">Keep</option><option value="clear">Also strike</option>
+          <option value="downgrade_confidence">Keep as hunch</option><option value="mark_disputed">Mark disputed</option>
+          <option value="queue_keeper_rewrite">Queue background Keeper rewrite ($)</option>
+        </select></label>)}
+      <h3>Scars &amp; Private Desk Notes ({data.scarsAndDeskNotes.length})</h3>
+      {data.scarsAndDeskNotes.map(n=><label><input type="checkbox" checked={notes.includes(n.id)}
+        onChange={()=>remove(toggle(notes,n.id))}/> Remove · {n.text}</label>)}
+      <h3>Peer Hearsay &amp; Co-Witnesses ({data.peerHearsayEchoes.length})</h3>
+      {data.peerHearsayEchoes.map(n=><label><input type="checkbox" checked={peers.includes(n.episodeId)}
+        onChange={()=>cascade(toggle(peers,n.episodeId))}/> Also strike · {n.summaryMd}</label>)}
+      <button disabled={busy || subject.head!==head} onClick={async()=>{
+        if (await save(root+"/strike",{expectedHeadSeq:head,beliefChoices:choices,cascadeEpisodeIds:peers,removeNoteIds:notes},
+          "Memory struck")) close();
+      }}>Strike source memory</button>
+      {head!==subject.head && <p role="alert">The scene changed. Reopen the preview before deciding.</p>}
+    </div>}
+  </Dialog>;
+}
+
+function ClaimRow({b,subject}:{b:Claim;subject:Subject}) {
+  const {busy,save,veilOpen}=useStage(),[text,edit]=useState<string>(),[stance,choose]=useState(b.stance);
+  const [episode,inspect]=useState("");
+  return <article class="st-panel stack">
+    <div class="row"><span class="pill">{title(b.subjectKind)}</span><span class="pill">{human(b.claimFacet)}</span>{title(b.stance)}</div>
+    {text==null ? <><p>{b.claimMd}</p>{veilOpen && <button onClick={()=>edit(b.claimMd)}>Edit What They Believe</button>}</> :
+      <><textarea aria-label="Belief" value={text} onInput={e=>edit(e.currentTarget.value)}/>
+        <select aria-label="Stance" value={stance} onChange={e=>choose(e.currentTarget.value as Claim["stance"])}>
+          {["certain","suspects","rationalizing","doubts","dismisses","deceived"].map(v=><option value={v}>{title(v)}</option>)}
+        </select>
+        <button disabled={busy || !text.trim()} onClick={async()=>{
+          if (await save(subject.root+"/beliefs",{expectedHeadSeq:subject.head,subjectKind:b.subjectKind,subjectId:b.subjectId,
+            claimFacet:b.claimFacet,claimMd:text,stance,epistemicMode:"authored_stance",supportingEpisodeIds:b.supportingEpisodeIds},
+          "Belief updated","PATCH")) edit(undefined);
+        }}>Save belief</button><button onClick={()=>edit(undefined)}>Cancel</button></>}
+    {veilOpen && !!b.supportingEpisodeIds?.length && <details><summary>Source memories</summary>
+      {b.supportingEpisodeIds.map((id,i)=><button onClick={()=>inspect(id)}>Strike / Edit Source Memory {i+1}</button>)}
+    </details>}
+    {episode && <Strike subject={subject} episodeId={episode} close={()=>inspect("")}/>}
+  </article>;
+}
+
+export function Claims({subject}:{subject:Subject}) {
+  const [q,find]=useState(""),[kind,select]=useState("");
+  const list=useList<Claim>(subject.root+"/beliefs",{q:q.trim(),subjectKind:kind,limit:25,asOfStateSeq:subject.head},q ? 180 : 0);
+  const groups=["Grounded","Believes Wrongly / Warped","Rumor / Unconfirmed"];
+  const group=(b:Claim)=>b.divergenceNote || b.stance==="deceived" || b.warpedFromBeliefRevId ? 1 :
+    b.stance!=="certain" || ["hearsay","dreamed","inferred"].includes(b.epistemicMode) ? 2 : 0;
+  return <section class="stack">
+    <div class="row"><input type="search" value={q} aria-label="Search beliefs" onInput={e=>{find(e.currentTarget.value);list.reset();}}/>
+      <select aria-label="Subject kind" value={kind} onChange={e=>{select(e.currentTarget.value);list.reset();}}>
+        <option value="">All subjects</option>
+        {["person","collective","place","item","wiki"].map(v=><option value={v}>{title(v)}</option>)}
+      </select>
+    </div>
+    {!list.data ? <Status read={list} label="Beliefs"/> : groups.map((g,i)=><section class="stack">
+      <h3>{g} {i===1 && <small class="pill">Dramatic Irony</small>}</h3>
+      {list.data!.items.filter(b=>group(b)===i).map(b=><ClaimRow key={b.beliefRevId} b={b} subject={subject}/>)}
+    </section>)}{list.pagination}
+  </section>;
+}

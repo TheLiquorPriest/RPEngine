@@ -40,6 +40,10 @@ export function restoreAnchor(key: string): Anchor | undefined {
 }
 export function saveAnchor(key: string, anchor?: Anchor) {
   try {
+    if (anchor && key.startsWith('["play",') && !key.endsWith(":prior") && anchor.offset===0) {
+      const old=restoreAnchor(key);
+      if (old && old.seq>anchor.seq) sessionStorage.setItem(key+":prior",JSON.stringify(old));
+    }
     if (anchor) sessionStorage.setItem(key, JSON.stringify(anchor));
     else sessionStorage.removeItem(key);
   } catch { /* In-memory scrolling still works. */ }

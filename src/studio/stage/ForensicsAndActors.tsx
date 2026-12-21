@@ -1,5 +1,7 @@
 // UX §§1.2, 6.6, 10, 12 and API §§3, 5, 11. Reads never open a session.
 // Recovery carries the journal artifact and exact seat, never a new turn input.
+import { Dialog } from "../components";
+import { plainProse } from "../play/thought";
 import { useState } from "preact/hooks";
 import { PageButtons, usePages } from "../workshop/state";
 import { enc, query, type Actor, type Chronicle, type ContextEntry, type Interruption, type Mutation, type Page, type Turn } from "./client";
@@ -107,43 +109,84 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
   </section>;
 }
 
+type TraceBucket=string[] | {count:number} | number;
+type Trace={seatId:string;seatRole:string;beatIndex:number;zoneTokens:Record<string,number>;
+  rememberedSlugs:TraceBucket;enteredOrUpdatedSlugs:TraceBucket;availableOpenedSlugs:TraceBucket;
+  availableUnopenedSlugs:TraceBucket;withheldItems:TraceBucket;cacheBreakCause?:string};
+type Summary={summary:{totalCalls:number;weightedTokens:number;cacheHitRatio:number;cacheBreakCause?:string;keyStateChanges:string[]};
+  calls:{callId:string;seatId?:string;seatRole:string;beatIndex:number}[];seatContextTrace:Trace[];takeId:string};
+function ZoneSheet({path,close}:{path:string;close():void}) {
+  const read=useStageRead<{blocks:{text?:string;content?:string}[];canon?:unknown;toolPayloads?:unknown}>(path);
+  return <Dialog title="Prompt and tools" drawer close={close}>
+    {!read.data ? <Status read={read} label="Prompt layer"/> : <>
+      {read.data.blocks?.map(block=><p class="st-prose">{block.text ?? block.content ?? JSON.stringify(block,null,2)}</p>)}
+      {read.data.canon!=null && <details><summary>Canon</summary><pre>{JSON.stringify(read.data.canon,null,2)}</pre></details>}
+      {read.data.toolPayloads!=null && <details><summary>Tool activity</summary><pre>{JSON.stringify(read.data.toolPayloads,null,2)}</pre></details>}
+    </>}
+  </Dialog>;
+}
+function Layers({data,root}:{data:Summary;root:string}) {
+  const [filter,find]=useState(""),[seat,pick]=useState(""),[zone,open]=useState("");
+  const {summary,seatContextTrace:matrix,calls}=data;
+  const [naming,showNames]=useState(false);
+  const actors=useStageRead<Page<Actor>>(naming ? "actors?limit=100" : undefined);
+  const name=(m:Trace)=>actors.data?.items.find(a=>a.seatId===m.seatId)?.displayName ?? title(m.seatRole);
+  const bucket=(v:TraceBucket)=>Array.isArray(v) ? v.filter(s=>JSON.stringify(s).toLowerCase().includes(filter.trim().toLowerCase()))
+    .map(s=>typeof s==="string" ? s : JSON.stringify(s)).join(", ") || "None" : (typeof v==="number" ? v : v?.count ?? 0)+" entries · Open Scene for details";
+  const cues=["Static","Session","Scene","Current Turn"];
+  return <div class="stack">
+    <div class="row"><strong>{summary.totalCalls} total calls</strong> · {format(summary.weightedTokens)} weighted tokens ·
+      {Math.round(100*summary.cacheHitRatio)}% cache hit</div>
+    {summary.cacheHitRatio<.8 && <small>Cache-Break Cause · {summary.cacheBreakCause ?? "Cause unavailable"}</small>}
+    <h4>Key State Changes</h4>{summary.keyStateChanges.map(c=><p>{human(c)}</p>)}
+    <div class="row">Why did <select aria-label="Character or role" onFocus={()=>showNames(true)} value={seat} onChange={e=>pick(e.currentTarget.value)}>
+      <option value="">All characters and roles</option>
+      {matrix.map((m,i)=><option value={String(i+1)}>{name(m)} · Beat {m.beatIndex+1}</option>)}
+    </select> see/miss <input type="search" aria-label="Search slug" placeholder="Search slug" value={filter} onInput={e=>find(e.currentTarget.value)}/>?</div>
+    {actors.error && <Status read={actors} label="Seat names"/>}
+    {matrix.map((m,i)=>!seat || Number(seat)===i+1 ? <details class="st-panel" open={!!seat || !!filter}>
+      <summary>{name(m)} · Beat {m.beatIndex+1} · Canon Trace</summary>
+      <p>↺ Remembered in Session (Cached) · {bucket(m.rememberedSlugs)}</p>
+      <p>＋ New or Updated This Turn · {bucket(m.enteredOrUpdatedSlugs)}</p>
+      <p>◇ Available on Request · Opened · {bucket(m.availableOpenedSlugs)} · Unopened · {bucket(m.availableUnopenedSlugs)}</p>
+      <p>◈ Withheld (Protected Mystery / Continuity Retcon / Curtain) · {bucket(m.withheldItems)}</p>
+      <h4>Prompt Cache Layers</h4>
+      <div class="row">{cues.map((cue,j)=><label style={{flex:1}}>{cue} · {m.zoneTokens[j] ?? "Unreported"}
+        {m.zoneTokens[j]!=null && <progress value={m.zoneTokens[j]} max={Math.max(1,Object.values(m.zoneTokens).reduce((a,b)=>a+b,0))}/>}</label>)}</div>
+    </details> : null)}
+    <details><summary>Inspect call layers</summary>
+      {calls.filter(c=>!seat || c.beatIndex===matrix[Number(seat)-1]?.beatIndex &&
+        (c.seatId && matrix[Number(seat)-1].seatId ? c.seatId===matrix[Number(seat)-1].seatId : c.seatRole===matrix[Number(seat)-1].seatRole)).map(c=>
+        <div class="row">{title(c.seatRole)} · Beat {c.beatIndex+1}
+          {cues.map((cue,i)=><button onClick={()=>open(root+"/forensics/calls/"+enc(c.callId)+"/zone/z"+i)}>{cue}</button>)}
+        </div>)}
+    </details>
+    {zone && <ZoneSheet path={zone} close={()=>open("")}/>}
+  </div>;
+}
 function ForensicReport({ seq, turn }: { seq: number; turn?: Turn }) {
   const { save, busy, go, interruption } = useStage();
   const [ledger, reveal] = useState(false);
   const local = interruption?.turnSeq === seq ? interruption : undefined;
   const root = "turns/" + seq;
   const pages = usePages();
-  const report = useStageRead<Report>(query(root + "/forensics", { beforeReceiptId: pages.cursor, limit: 50 }));
-  const actors = useStageRead<Page<Actor>>("actors");
+  const report=useStageRead<Summary>(root+"/forensics");
+  const changes=useStageRead<Report>(ledger ? query(root+"/forensics",{
+    beforeReceiptId:pages.cursor ?? "ffffffff-ffff-ffff-ffff-ffffffffffff",limit:50}) : undefined);
   if (!report.data) return <section class="stack">
     {local && <><h3>Turn #{seq}</h3><Recovery root={root} fault={local} /></>}
     {(!local || report.error != null) && <Status read={report} label="Turn details" />}
   </section>;
-  const data = report.data;
-  const fault = data.interruption ?? local;
-  const created = turn?.createdAt ?? data.takes?.find(t => t.takeId === data.takeId)?.createdAt;
+  const data=changes.data;
+  const fault=data?.interruption ?? local;
   return <section class="stack">
-    <h3>{turn ? turnName({ ...turn, createdAt: created }) : "Turn #" + seq + " · " + date(created)}</h3>
-    {ids([data.turnId ?? turn?.turnId, data.messageId ?? turn?.messageId, data.takeId])}
+    <h3>{turn ? turnName(turn) : "Turn #"+seq}</h3>
+    <Layers data={report.data} root={root}/>
     {fault && <Recovery key={fault.artifactId} root={root} fault={fault} />}
     <div class="row"><button disabled={busy} onClick={() => void save(root + "/run-pending-updates", {}, "Pending updates processed")}>
       Run Pending Updates</button></div>
-    <details open><summary>Agent Call &amp; Token Waterfall</summary>
-      <div class="stack">{data.calls.map(call => <Provenance call={call} actors={actors.data?.items ?? []} />)}
-        {!data.calls.length && <p>No model calls recorded.</p>}</div>
-    </details>
-    <details><summary>4-Zone Prompt Snapshot</summary>
-      {data.calls.map((call,i) => <div class="st-panel stack"><strong>Call {i+1}</strong>
-        {call.breakdown.map(row => <div>
-          <p>Zone {row.zone} · {zones[row.zone]} · {format(row.estimatedTokens)} estimated tokens
-            {row.cacheBreakpointApplied && " · Cache breakpoint"}</p>
-          {row.text && <p class="st-prose">{human(row.text, "Prompt contains technical details")}</p>}
-        </div>)}
-      </div>)}
-      {!data.calls.length && <p>No snapshot recorded.</p>}
-    </details>
-    <details onToggle={e => reveal(e.currentTarget.open)}><summary>Causal Changes &amp; Hook Firings</summary>
-      <div class="stack">
+    <details onToggle={e=>reveal(e.currentTarget.open)}><summary>Causal Changes &amp; Hook Firings</summary>
+      {ledger && (!data ? <Status label="Changes" read={changes}/> : <div class="stack">
         {data.receipts.map(r => <button onClick={() => go("epistemics", r.receipt_id)}>
           {human(r.worded_summary, title(r.op_kind))}{r.blueprint_id && " · " + title(r.blueprint_id)}
           {r.superseded_by_receipt_id && " · Replaced"}</button>)}
@@ -153,10 +196,10 @@ function ForensicReport({ seq, turn }: { seq: number; turn?: Turn }) {
           {f.rollbackConfirmed && " No world state was changed."}</p>)}
         <PageButtons {...pages} next={data.receipts.length === 50 ? data.receipts.at(-1)!.receipt_id : null} />
         {ledger && <StagePanels slot="timeline.receipt.card" />}
-      </div>
+      </div>)}
     </details>
     {turn?.beats.map(b => <button class="st-speech st-prose" onClick={() => go("epistemics", seq + ":" + b.beatIndex)}>
-      {human(b.proseLiteral,"Inspect beat")}</button>)}
+      {human(plainProse(b.proseLiteral),"Inspect beat")}</button>)}
   </section>;
 }
 export function Turns() {
@@ -165,14 +208,14 @@ export function Turns() {
   const read = useStageRead<Chronicle>(query("chronicle", { limit: 15, cursor: pages.cursor }));
   const selected = focusId && /^\d+$/.test(focusId) ? Number(focusId) : read.data?.items[0]?.turnSeq;
   return <section class="stack">
-    <h2>Turn Forensic Inspector</h2>
+    <h2>Turn Forensics</h2>
     <div class="st-split st-turns">
       <aside class="stack">
         {!read.data ? <Status read={read} label="Turn history" /> : <>
           <nav class="stack st-turn-index" aria-label="Turn history">
             {read.data.items.map(t => <button aria-current={selected === t.turnSeq ? "page" : undefined}
               onClick={() => go("turns",String(t.turnSeq))}>{turnName(t)}
-              <span>{human(t.beats[0]?.proseLiteral ?? t.rulingAnswer,"No spoken beat").slice(0,100)}</span>
+              <span>{human(plainProse(t.beats[0]?.proseLiteral ?? t.rulingAnswer ?? ""),"No spoken beat").slice(0,100)}</span>
             </button>)}
           </nav>
           <PageButtons {...pages} next={read.data.nextCursor} />
@@ -238,7 +281,7 @@ export function Actors() {
   const { focusId, go } = useStage();
   const list = useList<Actor>("actors");
   const selected = focusId ? list.data?.items.find(a => a.seatId === focusId || a.actorId === focusId) : list.data?.items[0];
-  return <section class="stack"><h2>Actor Studio</h2>
+  return <section class="stack"><h2>Standing Sessions</h2>
     {!list.data ? <Status read={list} label="Actors" /> : <div class="st-split st-turns">
       <nav class="stack st-turn-index" aria-label="Standing actors">
         {list.data.items.map(a => <button aria-current={selected === a ? "page" : undefined}

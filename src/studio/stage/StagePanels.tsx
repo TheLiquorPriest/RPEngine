@@ -25,7 +25,7 @@ export function StagePanels({ slot, entityId, realityId }: { slot: HostSlot; ent
   const page = read.data;
   if (!page) return <Status label="Blueprint panels" read={read} />;
   function host(view: BoundView, slice: Page<BoundView>): ViewHost {
-    const revision = { expectedHeadSeq: slice.asOfTurnSeq, realityId: slice.realityId };
+    const revision = { expectedHeadSeq: slice.asOfStateSeq, realityId: slice.realityId };
     const route = (action: Action) => "blueprints/" + enc(view.blueprintId) + "/verbs/" + enc(action.verb) + "/invoke";
     const input = (action: Action, args: Args, dryRun: boolean) => ({ args, ...revision, audience: action.audience, dryRun });
     return {
@@ -50,7 +50,7 @@ export function StagePanels({ slot, entityId, realityId }: { slot: HostSlot; ent
         }
         return { summary, undo: async () => { await stage.undo(id, false, slice.realityId); } };
       },
-      openEntity: id => stage.go("conservation", id),
+      openEntity: id => stage.go("belongings", id),
       openReceipt: id => stage.go("epistemics", id),
       illustration: id => <img src={stage.media(id)} alt="" loading="lazy" />,
       page: cursor => pages.move(cursor),
@@ -62,7 +62,7 @@ export function StagePanels({ slot, entityId, realityId }: { slot: HostSlot; ent
       },
     };
   }
-  return <>{page.items.map((view,i) => <ViewSpecRenderer key={JSON.stringify([view.blueprintId,view.specId ?? i,page.asOfTurnSeq])} document={view.viewSpec}
+  return <>{page.items.map((view,i) => <ViewSpecRenderer key={JSON.stringify([view.blueprintId,view.specId ?? i,page.asOfStateSeq])} document={view.viewSpec}
     host={host(view, page)} scope={{ hostSlot: slot, audiences: slot === "gm.desk.panel" ?
       ["gm_steward", "author_horizon"] : ["pov_actor", "gm_steward", "author_horizon"] }} />)}
     <PageButtons {...pages} next={page.nextCursor} /></>;

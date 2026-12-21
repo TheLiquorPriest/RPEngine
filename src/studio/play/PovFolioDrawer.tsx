@@ -12,7 +12,14 @@ import { encode, type Persona, type PlayClient, type PlayPostureProps } from "./
 import { Illustration, Plate } from "./Media";
 import { useDesktop } from "./TurnActions";
 
+import { PersonaEditor } from "./SceneTools";
+
 interface Props {
+  book?:boolean;
+  focalizer?:string;
+  focus?(id:string):void;
+  outline?:string[];
+
   client: PlayClient;
   seatId?: string;
   owner: boolean;
@@ -100,7 +107,7 @@ function Gallery(props: Props) {
   return <section class="stack"><h3>Scene Media Gallery</h3>
     {!visible ? <ReadStatus label="Scene media" {...gallery} /> : visible.length ?
       visible.map(p => <Plate key={p.bindingId} picture={{ ...p, caption: p.caption ?? words(p.targetKind, "Scene illustration") }}
-        client={props.client} />) : <p>Portraits, maps and handouts will appear when your character sees them.</p>}
+        client={props.client} />) : <p>{props.book ? "No illustrations for this scene yet." : "Portraits, maps and handouts will appear when your character sees them."}</p>}
     {gallery.controls}
   </section>;
 }
@@ -172,12 +179,46 @@ function Panels(props: Props) {
   </>;
 }
 
+function SceneRoster(props:Props) {
+  const pages=usePages(),[q,find]=useState("");
+  const [selection,pick]=useState<Persona>();
+  const results=useRead(async signal=>{
+    if (!q.trim() && props.personas.length) return;
+    const params=new URLSearchParams({kinds:"person",q:q.trim(),limit:"25"});
+    if (pages.cursor) params.set("cursor",pages.cursor);
+    return props.client.get<KeysetPageReply<{entityId:string;displayName:string}>>("/entities/picker?"+params,signal);
+  },[props.client,props.head,q,pages.cursor,!!props.personas.length],q ? 180 : 0);
+  const people=results.data?.items.map(p=>({seatId:p.entityId,name:p.displayName})) ?? props.personas;
+  const choices=selection && !people.some(p=>p.seatId===selection.seatId) ? [selection,...people] : people;
+  return <section class="stack">
+    <h3>Scene Roster</h3>{props.personas.map(p=><span key={p.seatId}>{p.name}</span>)}
+    <input type="search" aria-label="Find focalizer" placeholder="Find a character" value={q}
+      onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
+    <label>Focalizer<select value={props.focalizer ?? ""} onChange={e=>{
+      const id=e.currentTarget.value;
+      pick(choices.find(p=>p.seatId===id));
+      props.focus?.(id);
+    }}>
+      <option value="">Omniscient</option>
+      {choices.map(p=><option key={p.seatId} value={p.seatId}>Close POV · {p.name}</option>)}
+    </select></label>
+    {results.error && <ReadStatus label="Characters" {...results}/>}
+    <PageButtons {...pages} next={results.data?.nextCursor ?? null}/>
+    <h3>Chapter Outline</h3>{props.outline?.length ? <ol>{props.outline.map(line=><li>{line}</li>)}</ol> : <p>No outline for this chapter yet.</p>}
+  </section>;
+}
+
 export function PovFolioDrawer(props: Props) {
   const wide = useDesktop();
+  const title=props.book ? "Scene Roster & Focalizer" : "Story Folio";
   const content = <div class="play-folio-body stack">
-    <Location {...props} />
-    <Panels {...props} />
-    <Journal {...props} />
+    {props.book ? <SceneRoster {...props}/> : <>
+      <Location {...props} />
+      {props.seatId && <details><summary>My Persona</summary>
+        <PersonaEditor key={props.seatId} {...props} actorId={props.seatId}/>
+      </details>}
+    </>}
+    {!props.book && <><Panels {...props} /><Journal {...props} /></>}
     {!!props.whispers?.length && <section class="stack"><h3>Private Whispers</h3>
       {props.whispers.map((line, i) => <p key={i}><strong>{words(line.from, "Player")}</strong> {line.text}</p>)}
     </section>}
@@ -185,7 +226,7 @@ export function PovFolioDrawer(props: Props) {
     <button onClick={() => props.onOpenWiki()}>Open Wiki</button>
   </div>;
   return wide ? <aside class="play-folio">
-    <div class="dialog-head row"><h2>Story Folio</h2><button aria-label="Close" onClick={props.close}>×</button></div>
+    <div class="dialog-head row"><h2>{title}</h2><button aria-label="Close" onClick={props.close}>×</button></div>
     {content}
-  </aside> : <Dialog title="Story Folio" drawer close={props.close}>{content}</Dialog>;
+  </aside> : <Dialog title={title} drawer close={props.close}>{content}</Dialog>;
 }

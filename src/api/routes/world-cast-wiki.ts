@@ -4,12 +4,14 @@ import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type St
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
 import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
 import { bindMediaAsset } from "../../kernel/media";
+import { relationsAt } from "../../kernel/entities/relations";
+import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
 import { effective, lineage, readCut, readState, storyRevisions, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, listPlaceSubtree, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
-import { transferPhysicalEntity } from "../../kernel/conservation";
+import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
 import { beliefSubjectKindSchema, beliefStanceSchema, playerPersonaSchema,
   cognitiveProvenanceSchema, memoryRetentionSchema, seatTierSchema, understudyModeSchema } from "../../kernel/types";
 import { consolidateSensoryInbox, readFourLensMindSheet, inspectEpistemicDivergence } from "../../minds/membrane";
@@ -22,14 +24,14 @@ import { recordChanges } from "../../minds/tiers/access";
 import { storedBeats } from "../../pipeline/phase-a/store";
 import { scope } from "../server/template";
 import { ref, write, change, branch, conflict, head, id, invalid, key, label, missing, one, page, revision, route, seq,
-  shortId, slice, wire, type Context, type Route } from "../server/wire";
-import { ask, belongingsPage, interaction, inventory, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
+  shortId, slice, wire, type Context, type Head, type Route } from "../server/wire";
+import { ask, interaction, inventory, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
 
 const entities = branch + "/entities", item = entities + "/:entityId", places = branch + "/places", place = places + "/:placeId";
 const portal = branch + "/portals", cast = branch + "/cast", actor = cast + "/:actorId", desk = actor + "/desk/*";
 const shapes = arr(map(unknown()));
 const xy = obj({ x:num(),y:num() });
-const floor = obj({ ...revision, scaleMeters: oneOf([0.74,1,1.5,3]), rooms: shapes, walls:arr(obj({ from:xy,to:xy })), fixtures: shapes,
+const floor = obj({ ...revision, geometryMode:opt(oneOf(["metric_grid","hex_grid","node_route_map"])), scaleMeters: oneOf([0.74,1,1.5,3]), rooms: shapes, walls:arr(obj({ from:xy,to:xy })), fixtures: shapes,
   anchorZones:arr(obj({ name:label,posM:obj({ x:num(),y:num(),z:num() }),portalId:opt(id) })) });
 const fields = { ...revision, kind: opt(crossRealityPortalKindSchema), fromRealityId: opt(id), toRealityId: opt(id),
   bidirectional: opt(bool()), transitRuleBlueprint: opt(id) };
@@ -139,16 +141,17 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
   const { sql,b,params,viewer } = c, actorId = params.actorId, h = await head(c,q), s = scope(c,h);
   const person = await entity(c,h,actorId,"person"), open = viewer.veilPolicy === "open";
   if (q.cursor != null && (!/^\d+\/[0-9a-f-]{36}$/.test(q.cursor) || !Number.isSafeInteger(Number(q.cursor.split("/")[0])))) invalid();
+  const self = (await selfRow(sql,{ ...ref(c),actorId,asOfStateSeq:h.at }))?.payloadJsonb;
+  if (!self) missing();
   const sheet = await readFourLensMindSheet(sql,{ ...q, worldId:c.w,branchId:b,realityId:h.r,asOfStateSeq:h.at,actorId,
     callerPrincipal:s.principal,veilState:viewer.veilPolicy });
   const { pendingGrowthProposals, ...now } = sheet.rightNow;
   const { blindTo, ...knowledge } = sheet.whatTheyKnow;
   const { pendingSensoryCount, ...timeline } = sheet.whatTheyRemember;
-  const self = (await selfRow(sql,{ ...ref(c),actorId,asOfStateSeq:h.at }))?.payloadJsonb;
   return {
-    actorId, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...(open ? self : { ideal:self.ideal }) }, slots:now.tier1Slots, competence:now.competenceEnvelope,
+    actorId, asOfStateSeq:h.at, rightNow:{ ...now, tier3:self && { ...JSON.parse(now.tier3Summary), ...(open ? self : { ideal:self.ideal }) }, slots:now.tier1Slots, competence:now.competenceEnvelope,
       ...(open && { growth:pendingGrowthProposals, pendingGrowthProposals }) },
-    whatTheyRemember:{ ...timeline,pendingCount:pendingSensoryCount,pendingSensoryCount },
+    whatTheyRemember:{ ...timeline,asOfStateSeq:h.at,pendingCount:pendingSensoryCount,pendingSensoryCount },
     whatTheyKnow:{ ...knowledge,...(open && { blindTo }),facts:timeline.items.map(m => ({ memoryId:m.memoryId,
       text:m.subjectiveText,basis:m.provenance.fidelityState === "warped" ? "warped" : m.provenance.epistemicChain.mode })) },
     inTheWorld:{ ...sheet.inTheWorld, pose:poseOf(person), inventory:sheet.inTheWorld.carriedItems,
@@ -175,6 +178,13 @@ async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: 
 const settings=obj({ ...revision,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(seatTierSchema),ensembleGroupId:opt(id),speakerColor:opt(label),
   understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
   portraitMediaSha256:opt(str({ pattern:"^[a-f0-9]{64}$" })),expressionMedia:opt(map(str({ pattern:"^[a-f0-9]{64}$" }))) });
+// Starter-world people may predate their first seat configuration. Preserve the
+// same tier, skills and self that the entity creation path uses (API §5).
+function initialSeat(person:EntityState) {
+  return {seatTier:"extra" as const,competenceEnvelope:person.competence,speakerColorOklch:person.speakerColor,
+    geologicalSelf:{voiceFingerprint:"",ideal:undefined,coreConvictions:[],scarsAndTraumas:[],instinctiveReflexes:[],
+      originLensIds:[],standingGraph:{},...person.attributes?.tier3 as object}};
+}
 async function configure(c:Context,q:Static<typeof settings>) {
   if (q.speakerColor && q.speakerColorOklch && q.speakerColor !== q.speakerColorOklch) invalid();
   const speakerColor = q.speakerColorOklch ?? q.speakerColor;
@@ -196,11 +206,12 @@ async function configure(c:Context,q:Static<typeof settings>) {
       bindings.push(bound.bindingId);
     }
     if (headSeq===request.expectedHeadSeq) headSeq=(await advance(tx,request)).headSeq;
-    const old=await storedSeat(tx,author(c)) ?? missing();
-    if (q.ensembleGroupId && old.ensembleGroupId !== q.ensembleGroupId) invalid();
+    const prior=await storedSeat(tx,author(c));
+    const old=prior ?? initialSeat(person);
+    if (q.ensembleGroupId && prior?.ensembleGroupId !== q.ensembleGroupId) invalid();
     const next=await upsertSeatConfig(tx,{ ...access(c),...author(c),realityId:request.realityId,literaryTurnSeq:null,
-      seatTier:q.seatTier,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
-      playerPersona:q.playerPersona,speakerColorOklch:speakerColor,geologicalSelf:{ ...old.geologicalSelf,
+      seatTier:q.seatTier ?? old.seatTier,competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
+      playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,geologicalSelf:{ ...old.geologicalSelf,
         ideal:q.ideal ?? old.geologicalSelf.ideal,voiceFingerprint:q.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint } });
     return { ...next.geologicalSelf,...next,branchId:shortId(c.b),speakerColor:next.speakerColorOklch ?? person.speakerColor,headSeq,bindings };
   });
@@ -236,12 +247,139 @@ async function readSeat(c: Context,q: Static<typeof seatRead>) {
 async function moved(c: Context, result: { headSeq:number;realityId:string;receiptId:string }) {
   return { ...await entity(c,await head(c,{ realityId:result.realityId,asOfStateSeq:result.headSeq }),c.params.entityId),...result };
 }
+
+// API §4. Search only the name the caller may see. Filtering an alias after
+// applying the page limit leaks the canonical name through counts and cursors.
+const picker = obj({ ...page, q:opt(str({maxLength:512})), kinds:opt(str({maxLength:160})) });
+const kinds = ["person","place","item","container","vehicle","collective","parcel","phenomenon"];
+function knownName({sql}:Context,h:Head,seat:string) {
+  return sql`coalesce((
+    select a->>'alias' from jsonb_array_elements(e.state_json->'aliases') with ordinality u(a,i)
+    where (a->>'knownByScope'='public' or (a->>'knownByScope'<>'collective' and a->'knownBySeatIds' ? ${seat}))
+      and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
+      and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
+    order by coalesce(a->'knownBySeatIds' ? ${seat},false) desc,i limit 1), e.canonical_name)`;
+}
+function visibleEntities(c:Context,h:Head,only?:string) {
+  const {sql}=c, seat=c.viewer.seatId ?? "", open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open";
+  const name=open ? sql`e.canonical_name` : knownName(c,h,seat);
+  return sql`select e.entity_id,e.kind,${name} as display_name,
+    ${open ? sql`e.place_id` : sql`case when e.entity_id=${seat} then e.place_id end`} place_id
+    from (${effective(sql,h.cut,false,only)}) e where not e.deleted
+    ${open ? sql`` : sql`and (e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+      or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})`}`;
+}
+async function pick(c:Context,q:Static<typeof picker>) {
+  const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
+  const requested=q.kinds?.split(",").map(k=>k.trim());
+  if (requested?.some(k=>!kinds.includes(k))) invalid("Choose a supported kind.");
+  const rows=await sql`select entity_id,kind,display_name,initcap(kind) subtitle from (${visibleEntities(c,h)}) names
+    where entity_id>${q.cursor ?? ""} ${requested ? sql`and kind=any(${requested}::text[])` : sql``}
+    ${q.q ? sql`and strpos(lower(display_name),lower(${q.q.trim()}))>0` : sql``}
+    order by entity_id limit ${limit+1}`;
+  return slice(rows.map(wire),limit,row=>row.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+}
+
+async function inspector(c:Context,q:Static<typeof seatRead>) {
+  const {sql}=c,h=await head(c,q),entityId=c.params.entityId;
+  const open=c.viewer.veilPolicy==="open", seat=c.viewer.seatId;
+  const row=one(await sql`select * from (${visibleEntities(c,h,entityId)}) names limit 1`);
+  const scopeAt={...ref(c),entityId,realityId:h.r,asOfStateSeq:h.at};
+  const facets=(hostSlot:"cast.dossier.tab"|"wiki.entity.infobox")=>bindHostSlotViewSpecs(sql,{
+    ...scopeAt,hostSlot,viewerMembrane:{veilState:c.viewer.veilPolicy,povEntityId:seat,
+      visibleEntityIds:[entityId],audiences:open ? ["gm_steward","author_horizon","pov_actor"] : ["pov_actor"]},
+  });
+  const [relations,cast,wiki,beliefs]=await Promise.all([
+    relationsAt(sql,h.cut,{rootEntityIds:[entityId],clockMs:h.clock,publicOnly:!open,
+      types:["legal_owner","presumed_owner","home_place","borrowed_from","holds_office_in"]}),
+    facets("cast.dossier.tab"),facets("wiki.entity.infobox"),
+    seat ? listCastBeliefs(sql,{...access(c),...scopeAt,actorId:seat,subjectId:entityId,limit:8}) : undefined,
+  ]);
+  const ids=relations.map(r=>r.fromEntityId===entityId ? r.toEntityId : r.fromEntityId);
+  if (row.place_id) ids.push(row.place_id);
+  const names=await namesOf(c,h,ids);
+  const edges=relations.flatMap(r=>{
+    const id=r.fromEntityId===entityId ? r.toEntityId : r.fromEntityId;
+    return names.has(id) ? [{type:r.type,entityId:id,displayName:names.get(id),
+      ...(r.type==="holds_office_in" && {officeTitle:r.attributes.officeTitle,authorityGrants:r.attributes.authorityGrants})}] : [];
+  });
+  return {entityId,displayName:row.display_name,kind:row.kind,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,
+    location:names.has(row.place_id) ? {entityId:row.place_id,displayName:names.get(row.place_id)} : null,
+    ownership:edges.filter(e=>e.type!=="holds_office_in"),roles:edges.filter(e=>e.type==="holds_office_in"),
+    perceivedStance:beliefs?.items.filter(b=>b.claimFacet!=="custody").map(b=>({claimFacet:b.claimFacet,stance:b.stance,claimMd:b.claimMd})),
+    facets:{"cast.dossier.tab":cast,"wiki.entity.infobox":wiki}};
+}
+async function namesOf(c:Context,h:Head,ids:string[]) {
+  const {sql}=c;
+  const names=new Map<string,string>();
+  if (ids.length) for (const x of await sql`select entity_id,display_name from (${visibleEntities(c,h)}) names
+    where entity_id=any(${ids}::text[]) limit ${ids.length}`) names.set(x.entity_id,x.display_name);
+  return names;
+}
+
+// CORE §3.3. Use the kernel's perceived tree, including its original
+// weights, breadcrumb and check dates. Never use objective children here.
+const packPage=obj({...page,viewerLens:opt(oneOf(["veil_open","veil_down"])),viewerActorId:opt(id),entityId:opt(id),outfitCursor:page.cursor});
+async function belongingsView(c:Context,q:Static<typeof packPage>) {
+  type Checked={entityId:string;canonicalName:string;lastCheckedTurnSeq:number;perceivedDiscrepancy?:{takenAtTurnSeq:number}};
+  type Index={items:{entityId:string}[];asOfStateSeq:number;nextCursor:string|null};
+  type Contents=Omit<Index,"items"> & Checked & {viewerLens:string;viewerActorId?:string;realityId:string;rollups:unknown[];items:Checked[];
+    breadcrumb:{entityId:string;name:string}[];legalRelations:Awaited<ReturnType<typeof relationsAt>>};
+  const {outfitCursor,...input}=q;
+  const result=await inventory(c,input) as Contents | Index;
+  if (!("rollups" in result)) return {...result,ownedVehicles:await vehicles(c,await head(c,{...q,asOfStateSeq:result.asOfStateSeq}),
+    result.items.map(i=>i.entityId))};
+  const {entityId,viewerLens,legalRelations,items,breadcrumb,asOfStateSeq,realityId}=result;
+  const down=viewerLens==="veil_down", seat=result.viewerActorId;
+  const view:Context=down ? {...c,viewer:{...c.viewer,veilPolicy:"down",seatId:seat}} : c;
+  const h=await head(view,{asOfStateSeq,realityId});
+  const carried=[entityId,...items.map(i=>i.entityId),...breadcrumb.map(b=>b.entityId)];
+  const names=await namesOf(view,h,[...legalRelations.flatMap(r=>[r.fromEntityId,r.toEntityId]),...down ? [] : carried]);
+  if (down && seat) {
+    const {sql}=c;
+    // A changed name or missing row in the objective graph would reveal an unseen transfer.
+    const rows=await sql`select entity_id,${knownName(view,h,seat)} as display_name
+      from (${belongings(sql,h.cut,{entityId,viewerLens:"veil_down",viewerActorId:seat})}) e
+      where entity_id=any(${carried}::text[]) and not deleted limit ${carried.length}`;
+    for (const row of rows) names.set(row.entity_id,row.display_name);
+  }
+  function check(item:{lastCheckedTurnSeq:number;perceivedDiscrepancy?:{takenAtTurnSeq:number}}) {
+    return !down && item.perceivedDiscrepancy ? {takenUnaware:item.perceivedDiscrepancy.takenAtTurnSeq} :
+      {lastCheckedTurnSeq:item.lastCheckedTurnSeq};
+  }
+  const rights=legalRelations.filter(r=>!down || names.has(r.fromEntityId) && names.has(r.toEntityId));
+  const vehicleIds=rights.flatMap(r=>r.fromEntityId===entityId && ["legal_owner","presumed_owner","granted_use","leased_to"].includes(r.type)
+    ? [r.toEntityId] : r.toEntityId===entityId && ["granted_use","leased_to"].includes(r.type) ? [r.fromEntityId] : []);
+  const [ownedVehicles,outfits]=await Promise.all([vehicles(view,h,vehicleIds),loadouts(view,h,entityId,outfitCursor)]);
+  return {...result,nextCursor:result.nextCursor,...check(result),ownedVehicles,outfits,canonicalName:names.get(entityId),
+    breadcrumb:breadcrumb.map(b=>({...b,name:names.get(b.entityId) ?? (down ? undefined : b.name)})),
+    legalRelations:rights.map(r=>({...r,displayName:names.get(r.fromEntityId===entityId ? r.toEntityId : r.fromEntityId)})),
+    items:items.map(i=>({...i,...check(i),canonicalName:names.get(i.entityId) ?? (down ? "Stored item" : i.canonicalName)}))};
+}
+async function vehicles(c:Context,h:Head,ids:string[]) {
+  const {sql}=c;
+  if (!ids.length) return [];
+  return (await sql`select entity_id,display_name from (${visibleEntities(c,h)}) v
+    where kind='vehicle' and entity_id=any(${ids}::text[]) order by entity_id limit ${ids.length}`).map(wire);
+}
+async function loadouts(c:Context,h:Head,entityId:string,cursor?:string) {
+  if (c.viewer.veilPolicy!=="open" && entityId!==c.viewer.seatId) return;
+  const {sql}=c,blueprintId="outfits-edc";
+  const rows=await sql`select record_id as id,data_jsonb->>'title' title,status_key as selection
+    from (${blueprintRows(sql,h.cut,"record",{blueprintId,componentId:"edc_loadouts"})}) r
+    where owner_entity_id=${entityId} and record_id>${cursor ?? ""} and exists(select 1 from (${blueprintRows(sql,h.cut,"mount",{blueprintId})}) m
+      where enabled and granularity<>'off') order by record_id limit 51`;
+  return slice(rows.map(wire),50,x=>x.id,h.at,h.r,h.cut.asOfTurnSeq);
+}
+
 export const graph: Route[] = [
+  route("GET",entities+"/picker","play",picker,pick,"main"),
+  route("GET",item+"/quick-inspector","play",seatRead,inspector,"main"),
   route("GET",entities,"play",ask,list),
   route("POST",entities,"owner",createEntity,save),
   route("PATCH",item,"owner",patchEntity,save),
-  route("GET",branch+"/belongings","play",belongingsPage,inventory),
-  route("GET",item+"/belongings","play",belongingsPage,inventory),
+  route("GET",branch+"/belongings","play",packPage,belongingsView,"main"),
+  route("GET",item+"/belongings","play",packPage,belongingsView,"main"),
   route("POST",item+"/belongings","play",interaction,inventory),
   route("GET",item+"/conservation","owner",obj(page),async (c,q) => conservation(c,await head(c,q),c.params.entityId)),
   route("POST",item+"/transfer","owner",union([obj({ ...revision,physicalParent:physicalParentEdgeSchema,portalId:opt(id) }),
@@ -263,8 +401,19 @@ export const graph: Route[] = [
   }),
   route("POST",places,"owner",createPlace,(c,q)=>save(c,q,"place")),
   route("PATCH",place,"owner",patchEntity,(c,q)=>save(c,q,"place")),
-  route("GET",place+"/floor-plan","owner",obj({ realityId:opt(id),asOfTurnSeq:opt(seq),asOfStateSeq:opt(seq) }),async (c,q)=>
-    await getPlaceFloorPlan(c.sql,{ ...ref(c),...q,placeId:c.params.placeId }) ?? missing()),
+  route("GET",place+"/floor-plan","owner",obj({ realityId:opt(id),asOfTurnSeq:opt(seq),asOfStateSeq:opt(seq) }),async (c,q)=>{
+    const h=await head(c,q),placeId=c.params.placeId,{sql}=c;
+    const plan=await getPlaceFloorPlan(sql,{...ref(c),placeId,realityId:h.r,asOfStateSeq:h.at}) ?? missing();
+    const ids=plan.anchorZones.flatMap(z=>z.portalId ? [z.portalId] : []);
+    const portals=ids.length ? await sql`select portal_id,from_place_id,to_place_id,
+      jsonb_build_object('traversal',traversal_jsonb,'visual',visual_jsonb,'acoustic',
+        jsonb_build_object('attenuationDb',attenuation_db)) permeability from (
+        select distinct on (p.portal_id) p.* from (${lineage(sql,h.cut)}) l join rpe_v5.rpe_portal p using(branch_id)
+        where p.world_id=${c.w} and p.state_seq<=l.max_seq and portal_id=any(${ids}::text[])
+        order by p.portal_id,l.ord desc,p.state_seq desc) latest where not deleted
+        and (from_place_id=${placeId} or to_place_id=${placeId}) limit ${ids.length}` : [];
+    return {...plan,asOfStateSeq:h.at,portals:portals.map(wire)};
+  }),
   route("PUT",place+"/floor-plan","owner",floor,async (c,q)=>{
     const { expectedHeadSeq,realityId,...plan } = q,placeId = c.params.placeId;
     return { placeId,...plan,...await savePlaceFloorPlan(c.sql,{ ...await write(c,q),placeId,plan }) };
@@ -280,10 +429,13 @@ export const graph: Route[] = [
   route("GET",actor+"/persona","mind",seatRead,async (c,q)=>(await readSeat(c,q)).playerPersona ?? missing()),
   route("PUT",actor+"/persona","mind",persona,(c,q)=>change(c,q,async (tx,stateSeq,realityId)=>{
     const key = access(c);
-    if (!await storedSeat(tx,key)) missing();
+    const person=await readState(tx,await readCut(tx,{...ref(c),realityId}),key.actorId);
+    if (person?.kind!=="person") missing();
+    const prior=await storedSeat(tx,key);
     const permission = c.viewer.seatId ? { callerSeatId:key.actorId } : author(c);
     const { observableIdentity,privateBackstory,outlets } = q;
     const next = await upsertSeatConfig(tx,{ ...key,...permission,stateSeq,realityId,literaryTurnSeq:null,
+      ...(!prior && initialSeat(person)),
       playerPersona:{ observableIdentity,privateBackstory,outlets } });
     return next.playerPersona!;
   })),

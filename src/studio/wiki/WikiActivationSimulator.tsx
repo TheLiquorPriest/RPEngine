@@ -1,106 +1,86 @@
 // UX §7.4 and API §6. Keep rule edits separate from a read-only beat simulation.
 // Show only the matches and exclusion details the current lens can inspect.
 import { useState } from "preact/hooks";
-import type { CanonActivationRule as Rule, KeysetPageReply } from "../../kernel/types";
+import type { NativeCanonActivation as Rule, KeysetPageReply } from "../../kernel/types";
 import { explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { enc, query, type Lens, type Person } from "./reader";
 
-export interface Collection { collectionId: string; title: string; enabled: boolean; activationRule?: Rule }
-const modes = { graph_bound: "Graph-Bound", always_on: "Stay Active", triggered: "Keyword", semantic_only: "Semantic", manual: "Manual" };
-const triggers = { ...modes, keyword: "Keyword", semantic: "Semantic", sticky_linger: "Stay Active", recursive: "Linked article" };
-const logic = { AND_ANY: "And any", AND_ALL: "And all", NOT_ANY: "None of", NOT_ALL: "Exclude when all match" };
+export interface Collection { collectionId: string; title: string; enabled: boolean }
+const policies={always_active:"Always Active",when_connected_to_scene:"When Connected to the Scene",reference_only:"Reference Only"};
+const triggers={...policies,graph_bound:"Scene connection",always_on:"Always Active",triggered:"Keyword",manual:"Reference Only",
+  semantic_only:"Meaning",keyword:"Keyword",semantic:"Meaning",sticky_linger:"Legacy rule",recursive:"Linked article"};
 interface Simulation {
   activated: { slug: string; title: string; trigger: keyof typeof triggers; estimatedTokens: number; cacheZone: number }[];
   zone2Tokens: number; membraneExcludedSlugs: string[] | number | null; partial: boolean;
   dropped?: { title: string; reason: string }[];
 }
-const manual: Rule = {
-  mode: "manual", caseSensitive: false, wholeWord: false, scanDepthTurns: 4, probability: 1,
-  vectorSemanticEnabled: false, persistence: { kind: "none" }, promptSlot: "ACTIVE_CANON",
-  recursion: { maxDepth: 4, noCascadeIn: false, noCascadeOut: false, cascadeOnly: false },
-  audienceLayers: ["company", "gm", "narrator", "public_cast"],
-};
+export const defaultRule:Rule={presencePolicy:"when_connected_to_scene",boundEntityIds:[],vectorSemanticEnabled:true,
+  audienceLayers:["company","gm","narrator","public_cast"]};
 
 interface Access { base: string; lens: Lens }
-function Subjects({ base, lens, selected, change }: Access & {
-  selected: readonly string[]; change(ids: string[]): void;
+export function Subjects({ base, lens, selected, change,kinds }: Access & {
+  kinds?:string; selected: readonly string[]; change(ids: string[]): void;
 }) {
   const pages = usePages();
-  const subjects = useRead(signal => lens.get<KeysetPageReply<Person>>(base + "/entities" +
-    query({ cursor: pages.cursor, limit: 30 }), signal), [base, pages.cursor]);
-  if (!subjects.data) return <ReadStatus {...subjects} label="Scene subjects" />;
+  const [q,find]=useState("");
+  const subjects=useRead(signal=>lens.get<KeysetPageReply<{entityId:string;displayName:string}>>(base+"/entities/picker"+
+    query({q,kinds,cursor:pages.cursor,limit:25}),signal),[base,pages.cursor,kinds,q],q ? 180 : 0);
   return <div class="row">
+    <input type="search" aria-label="Search scene subjects" value={q} onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
+    {!subjects.data ? <ReadStatus {...subjects} label="Scene subjects"/> : <>
     {subjects.data.items.map(s => <label>
       <input type="checkbox" checked={selected.includes(s.entityId)} onChange={e => change(e.currentTarget.checked ?
         [...selected, s.entityId] : selected.filter(id => id !== s.entityId))} />
-      {words(s.canonicalName, "World record")}
+      {words(s.displayName, "World record")}
     </label>)}
     {!subjects.data.items.length && <p>No visible subjects on this page.</p>}
-    <PageButtons {...pages} next={subjects.data.nextCursor} />
+    <PageButtons {...pages} next={subjects.data.nextCursor} /></>}
   </div>;
 }
 
-export function ActivationControls({ base, lens, rule = manual, save }: Access & { rule?: Rule; save(rule: Rule): void }) {
-  const patch = (delta: Partial<Rule>) => save({ ...rule, ...delta });
-  const persist = rule.persistence;
-  const keywords = (label: string, key: "primaryKeys" | "secondaryKeys") =>
-    <label class="stack">{label} · comma separated
-      <input defaultValue={rule[key]?.join(", ")} onInput={e =>
-        patch({ [key]: e.currentTarget.value.split(",").map(k => k.trim()).filter(Boolean) })} />
-    </label>;
+export function ActivationControls({base,lens,rule=defaultRule,save}:Access & {rule?:Rule;save(rule:Rule):void}) {
+  const custom=rule.customKeywordRule;
+  const [enabled,toggle]=useState(!!custom);
+  const [terms,set]=useState(custom?.terms.join("\n") ?? "");
+  const [matchMode,mode]=useState<"any"|"all"|"re2">(custom?.matchMode ?? "any");
+  const patch=(delta:Partial<Rule>)=>save({...rule,...delta});
+  function match(text:string,kind:typeof matchMode) {
+    const terms=text.split("\n").map(t=>t.trim()).filter(Boolean);
+    patch({customKeywordRule:terms.length ? {terms,matchMode:kind,caseSensitive:custom?.caseSensitive ?? false,wholeWord:custom?.wholeWord ?? false} : undefined});
+  }
   return <div class="stack">
-    <div class="row">{(Object.keys(modes) as Rule["mode"][]).map(mode =>
-      <button type="button" aria-pressed={mode === rule.mode} onClick={() =>
-        patch({ mode, vectorSemanticEnabled: mode === "semantic_only",
-          boundEntityIds: mode === "graph_bound" ? rule.boundEntityIds : undefined })}>{modes[mode]}</button>)}</div>
-    {rule.mode === "graph_bound" && <>
-      <h4>Activate when these subjects are present</h4>
-      <Subjects base={base} lens={lens} selected={rule.boundEntityIds ?? []}
-        change={boundEntityIds => patch({ boundEntityIds })} />
+    <label>Presence Policy<select value={rule.presencePolicy} onChange={e=>patch({presencePolicy:e.currentTarget.value as Rule["presencePolicy"]})}>
+      {Object.entries(policies).map(([id,label])=><option value={id}>{label}</option>)}
+    </select></label>
+    {rule.presencePolicy==="when_connected_to_scene" && <Subjects {...{base,lens}} selected={rule.boundEntityIds}
+      change={boundEntityIds=>patch({boundEntityIds})}/>}
+    <label><input type="checkbox" checked={enabled} onChange={()=>{toggle(!enabled);match(enabled ? "" : terms,matchMode);}}/>
+      Custom Keyword / Pattern Match</label>
+    {enabled && <><select aria-label="Match type" value={matchMode} onChange={e=>{
+      const value=e.currentTarget.value as typeof matchMode;mode(value);match(terms,value);
+    }}><option value="any">Any keyword</option><option value="all">All keywords</option><option value="re2">RE2 pattern</option></select>
+      <label>One keyword or pattern per line<textarea required value={terms} onInput={e=>{set(e.currentTarget.value);match(e.currentTarget.value,matchMode);}}/></label>
+      {custom && <div class="row">
+        <label><input type="checkbox" checked={custom.wholeWord} onChange={()=>patch({customKeywordRule:{...custom,wholeWord:!custom.wholeWord}})}/>Whole word</label>
+        <label><input type="checkbox" checked={custom.caseSensitive} onChange={()=>patch({customKeywordRule:{...custom,caseSensitive:!custom.caseSensitive}})}/>Case sensitive</label>
+      </div>}
     </>}
-    {rule.mode === "triggered" && <>
-      {keywords("Primary keywords", "primaryKeys")}
-      <select aria-label="Combine secondary keywords" value={rule.secondaryLogic ?? "AND_ANY"}
-        onChange={e => patch({ secondaryLogic: e.currentTarget.value as Rule["secondaryLogic"] })}>
-        {Object.entries(logic).map(([key, label]) => <option value={key}>{label}</option>)}
-      </select>
-      {keywords("Secondary keywords", "secondaryKeys")}
-      <div class="row">
-        <label><input type="checkbox" checked={rule.wholeWord} onChange={() => patch({ wholeWord: !rule.wholeWord })} /> Whole word</label>
-        <label><input type="checkbox" checked={rule.caseSensitive} onChange={() => patch({ caseSensitive: !rule.caseSensitive })} /> Case sensitive</label>
-      </div>
-    </>}
-    <div class="row">
-      <label>Stay Active for <input type="number" min="0" value={persist.kind === "turns" ? persist.value : 0}
-        onInput={e => {
-          const turns = Number(e.currentTarget.value);
-          patch({ persistence: { ...persist, kind: turns ? "turns" : "none", value: turns || undefined } });
-        }} /> turns</label>
-      <label>Rest for <input type="number" min="0" value={persist.cooldownTurns ?? 0}
-        onInput={e => patch({ persistence: { ...persist, cooldownTurns: Number(e.currentTarget.value) } })} /> turns</label>
-      <label>Follow links up to <input type="number" min="0" max="4" value={rule.recursion.maxDepth}
-        onInput={e => patch({ recursion: { ...rule.recursion, maxDepth: Number(e.currentTarget.value) } })} /> steps</label>
-    </div>
-    {(persist.kind === "scene" || persist.kind === "clock_duration") &&
-      <small>Active for {persist.kind === "scene" ? "this scene" : "a world clock interval"} until you choose a turn count.</small>}
   </div>;
 }
 
 function CollectionForm({ base, lens, item, save, busy }: Access & {
   item?: Collection; busy: boolean; save(fields: object): void;
 }) {
-  const [rule, set] = useState(item?.activationRule ?? manual);
   return <form class="stack" onSubmit={e => {
     e.preventDefault();
     if (!(e as SubmitEvent).submitter?.hasAttribute("data-save")) return;
     const data = new FormData(e.currentTarget);
-    save({ title: data.get("name"), enabled: data.has("active"), activationRule: rule });
+    save({ title: data.get("name"), enabled: data.has("active") });
   }}>
     <label class="stack">Collection name<input required name="name" defaultValue={item?.title} /></label>
     <label><input type="checkbox" name="active" defaultChecked={item?.enabled ?? true} /> Enabled in this branch</label>
-    <ActivationControls base={base} lens={lens} rule={rule} save={set} />
-    <button data-save class="primary" disabled={busy || rule.mode === "graph_bound" && !rule.boundEntityIds?.length}>{item ? "Save Collection" : "Create Collection"}</button>
+    <button data-save class="primary" disabled={busy}>{item ? "Save Collection" : "Create Collection"}</button>
   </form>;
 }
 
@@ -150,7 +130,7 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
           })} />}
       {change.error && <p role="alert">{explain(change.error)}</p>}
     </>}
-    <h3>Activation Simulator</h3>
+    <h3>Live Activation Simulator</h3>
     <label class="stack">Sample beat<textarea rows={3} value={beat} onInput={e => { set(e.currentTarget.value); test(undefined); }} /></label>
     <button aria-expanded={choosing} onClick={() => choose(!choosing)}>Present in this beat ({present.length})</button>
     {choosing && <Subjects base={base} lens={lens} selected={present}
