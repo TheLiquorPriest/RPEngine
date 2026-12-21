@@ -33,9 +33,9 @@ export function triggers(entry:Doc) {
 }
 export async function prepareBooks(tx:Tx) {
   await tx`create temp table v4_book_key(branch text,book text,uid text,slug text,primary key(branch,book,uid)) on commit drop`;
-  await tx`create temp table v4_text(branch text,slug text,norm text,hash text,trigrams int not null,primary key(branch,slug)) on commit drop`;
+  await tx`create temp table v4_text(branch text,slug text,norm text,hash text,primary key(branch,slug)) on commit drop`;
   await tx`create index on v4_text(branch,hash)`;
-  await tx`create index on v4_text using gin(norm gin_trgm_ops)`;
+  await tx`create index on v4_text using gin(norm gin_trgm_ops) with (fastupdate = off)`;
   await tx`select set_config('pg_trgm.similarity_threshold','0.85',true)`;
 }
 export async function* source(c:Scope,lumi:LumiverseReader|undefined,t:string,user?:string) {
@@ -83,6 +83,7 @@ const bookOf=(e:Doc)=>String(e.book_id ?? e.bookId ?? e.world_book_id ?? e.book 
 const uidOf=(e:Doc)=>String(e.entry_uid ?? e.entryUid ?? e.uid ?? e.entry_id ?? e.entry ?? e.id);
 export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user?:string) {
   const {tx}=c;
+  let inserted = 0;
   for await (const b of source(c,lumi,"world_books",user)) await collection(c,String(b.id),b.name ?? b.title ?? String(b.id));
   for (const t of ["world_book_entries","lore_index"]) for await (const row of source(c,lumi,t,user)) {
     const e={...row,...jsonOrText(row.doc_json ?? row.data_json ?? row.entry_json ?? {})};
@@ -98,14 +99,8 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
     let [twin]=prior || !norm ? []:await tx`select slug from v4_text
       where branch=${c.branch} and hash=${hash} order by slug limit 1`;
     if (!prior && !twin && norm) {
-      // Jaccard similarity cannot exceed the smaller distinct trigram count divided by the larger.
-      // Round outwards to retain boundary matches at pg_trgm's floating-point precision.
-      [twin]=await tx`with incoming as materialized (select cardinality(show_trgm(${norm})) as n),
-        matches as materialized (
-          select slug,similarity(norm,${norm}) as score from v4_text cross join incoming
-          where branch=${c.branch} and trigrams between floor(n*0.85)::int and ceil(n/0.85)::int
-            and norm % ${norm}
-        ) select slug from matches where score>=0.85 order by score desc,slug limit 1`;
+      [twin]=await tx`select slug from v4_text where branch=${c.branch} and norm % ${norm}
+        order by similarity(norm,${norm}) desc,slug limit 1`;
     }
     const slug=prior?.slug ?? twin?.slug ?? "book-"+uuid(book,uid);
     await collection(c,book,book);
@@ -114,13 +109,17 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
       await tx`insert into v4_book_key values(${c.branch},${book},${String(e.id)},${slug}) on conflict do nothing`;
     const present=await tx`select state_seq from pg_temp.rpe_wiki_article where branch_id=${c.branch}
       and slug=${slug} order by state_seq desc limit 1`;
-    if (!prior && !twin && present.length) {
-      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash},cardinality(show_trgm(${norm}))) on conflict do nothing`;
-      continue;
-    }
     if (!prior && !twin) {
+      const result=present.length
+        ? await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash}) on conflict do nothing`
+        : await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash})`;
+      // Autovacuum cannot collect planner statistics for temporary tables.
+      if (result.count) {
+        inserted++;
+        if (inserted === 50 || inserted === 250 || inserted === 750 || inserted === 1500) await tx`analyze v4_text`;
+      }
+      if (present.length) continue;
       const {native,facet}=triggers(codex ? {...e,key:list(e.key ?? e.keys).filter(k=>!/^know:r/.test(k))}:e);
-      await tx`insert into v4_text values(${c.branch},${slug},${norm},${hash},cardinality(show_trgm(${norm})))`;
       await put(tx,"wiki_article",{...revision(c),slug,collection_id:book,title,markdown_template:content,
         needs_public_review:true,epistemic_tier:"meta_secret",native_activation:native,legacy_trigger_facet:facet});
     }

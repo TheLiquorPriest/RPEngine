@@ -60,6 +60,8 @@ export const runOfflineV4Migration = defineAsyncOp({
     };
     await using pool = new AsyncDisposableHandle(createPostgresPool(q.connectionUrl,{max:1}),s => s.end({timeout:1}));
     const sql = pool.value;
+    // The pool factory sets a 20-second idle timeout. Keep this connection through pg_dump.
+    sql.options.idle_timeout = 0;
     const upgrade=await isV50(sql);
     if (q.upgradeFromV50 && !upgrade) throw Error("The v50 upgrade source changed");
     if (!upgrade && !q.backupOnly) {
