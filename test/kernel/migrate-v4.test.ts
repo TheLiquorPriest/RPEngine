@@ -24,6 +24,7 @@ import { compileWikiArticle, upsertWikiArticle } from "../../src/wiki/compiler";
 import { hybridSearch, indexSearchChunk } from "../../src/wiki/search";
 import { listTier1Slots, memoryTimeline } from "../../src/minds/tiers";
 import { readChronicleWindow } from "../../src/pipeline/situations";
+import { runPhaseA0Barrier } from "../../src/pipeline/phase-a";
 import { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../src/kernel/migrate";
 import { LumiverseReader, SourceUnavailable } from "../../src/kernel/migrate/lumiverse-reader";
 
@@ -487,7 +488,9 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(rows.length).toBeGreaterThanOrEqual(Object.keys(holdings).length - 2);
   const mounted = (await sql`SELECT DISTINCT blueprint_id FROM rpe_v5.rpe_blueprint_mount LIMIT 50`).map(r => r.blueprint_id);
   expect(mounted.some(b => b === "economy-core" || b === "economy")).toBe(true);
-  const actor = {...key,actorId:"pilot",callerSeatId:"pilot"};
+  // Wave 4B: store_proj_cast character_id='pilot' with person_id='p0' unifies onto canonical person 'p0'
+  expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='pilot' LIMIT 1`).toHaveLength(0);
+  const actor = {...key,actorId:"p0",callerSeatId:"p0"};
   expect(await listTier1Slots(sql,actor)).toHaveLength(12);
   const memories = await memoryTimeline(sql,actor);
   expect(memories.items.map(m => m.retention).sort()).toEqual(["oath","scar","scar","secret"]);
@@ -502,14 +505,14 @@ test("PG 17 projections, 35 nested cuts, 21 floors, literal swipes, signed money
   expect(consolidated.receipts).toHaveLength(1);
   expect((await listTier1Slots(sql,actor))[0].text).toBe("Sail west");
   expect((await memoryTimeline(sql,actor)).items).toHaveLength(3);
-  const [self] = await sql`SELECT geological_self FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='pilot' ORDER BY state_seq DESC LIMIT 1`;
+  const [self] = await sql`SELECT geological_self FROM rpe_v5.rpe_cast_seat_config WHERE actor_id='p0' ORDER BY state_seq DESC LIMIT 1`;
   expect(self.geological_self).toMatchObject({voiceFingerprint:"Short, bright sentences.",coreConvictions:["Keep watch"]});
   expect((await supervisor.dispatch(crystallizeLegacyMinds,{...key,connectionUrl})).processedActors).toBe(0);
   // Leave the scene. Only the migrated witness or an actor placed there can search it.
   await sql`UPDATE rpe_v5.rpe_branch SET active_reality_id='r2' WHERE branch_id=${key.branchId}`;
   await indexSearchChunk(sql,{...key,realityId:"r1",stateSeq:1,worldClockMs:0,layer:2,sourceKind:"beat",
     sourceId:"event",bodyText:"The bell.",membraneAcl:{visibility:"public"}});
-  for (const seatId of ["character:pilot","ensemble:pilot","understudy:pilot","understudy:p0","character:other"]) {
+  for (const seatId of ["character:p0","ensemble:p0","understudy:p0","character:other"]) {
     const hits = await hybridSearch(sql,{...key,realityId:"r1",principal:{...key,authenticated:true,
       principalKind:"seat_player",seatId,veilPolicy:"down",allowedPostures:["table_player"]}},{query:"bell"});
     expect(hits.items).toHaveLength(seatId==="character:other" ? 0 : 1);
@@ -902,5 +905,118 @@ test("absent messages retry from SQLite legacy intent and let the selected Lumiv
     const page = await readChronicleWindow(sql,key);
     expect(page.items[0].beats.map(b=>b.proseLiteral)).toEqual(["Blue"]);
     expect((await sql`SELECT updated_at::text FROM rpe_v5.rpe_branch`)[0].updated_at).toBe("1700000030000");
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("Wave 4B 1:1 parity: kinds, cast unification, door/route portals, lore bindings, selective_logic, hex_color, due clock, economy Reserve/Active, Veil DOWN & lazy Crystallize",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db, dataDir = await mkdtemp(join(tmpdir(),"wave4b-")), ownerKey = crypto.randomUUID();
+  const sqlitePath = join(dataDir,"rpe.db"), lumiverseSqlitePath = join(dataDir,"lumiverse.db");
+  try {
+    {
+      using legacy = new Database(sqlitePath,{create:true});
+      legacy.exec(`
+        CREATE TABLE world(id TEXT PRIMARY KEY,name TEXT,doc_json TEXT);
+        INSERT INTO world VALUES ('harbor','Harbor','{"id":"harbor","name":"Harbor","routes":[{"from":"place:dock","to":"place:tower","bidirectional":true}],"maps":{"m1":{"id":"m1","format":"lre-map-v1","scope":"dock","cellMeters":2,"layout":["AA+BB"],"legend":{"A":{"place":"dock"},"B":{"place":"loft"},"+":{"door":true}}}}}');
+        CREATE TABLE chat(id TEXT PRIMARY KEY,world TEXT,head TEXT,path TEXT,created INT);
+        INSERT INTO chat VALUES ('b1','harbor','n1','[{"turn":"t1","message":"m1","node":"n1"}]',1000);
+        CREATE TABLE turn(id TEXT PRIMARY KEY,chat TEXT,node TEXT,depth INT,kind TEXT,message TEXT,status TEXT,story_time REAL,created INT,text TEXT);
+        INSERT INTO turn VALUES ('t1','b1','n1',0,'reply','m1','settled',10,1000,NULL),('t2','b1','n1',1,'system','m2','settled',11,1001,NULL);
+        CREATE TABLE store_proj_entity(chat TEXT,node TEXT,reality TEXT,id TEXT,kind TEXT,name TEXT,place TEXT,doc_json TEXT);
+        INSERT INTO store_proj_entity VALUES
+          ('b1','n1','r1','entity:dock','place','Dock',NULL,'{"kind":"place","name":"Dock"}'),
+          ('b1','n1','r1','entity:loft','place','Loft',NULL,'{"kind":"place","name":"Loft"}'),
+          ('b1','n1','r1','entity:tower','place','Tower',NULL,'{"kind":"place","name":"Tower"}'),
+          ('b1','n1','r1','entity:north_bay','region','North Bay',NULL,'{"kind":"region","name":"North Bay"}'),
+          ('b1','n1','r1','entity:compass','thing','Brass Compass',NULL,'{"kind":"thing","name":"Brass Compass"}'),
+          ('b1','n1','r1','entity:guild','faction','Harbor Guild',NULL,'{"kind":"faction","name":"Harbor Guild"}'),
+          ('b1','n1','r1','entity:rowan','character','Rowan',NULL,'{"kind":"character","name":"Rowan"}'),
+          ('b1','n1','r1','entity:mira','character','Mira',NULL,'{"kind":"character","name":"Mira"}'),
+          ('b1','n1','r1','entity:acc1','account','Operating Account',NULL,'{"kind":"account","name":"Operating Account","fields":{"owner":"entity:rowan","balance_cents":5000}}'),
+          ('b1','n1','r1','entity:offset1','account','Opening Equity',NULL,'{"kind":"account","name":"Opening Equity","fields":{"kind":"contra","balance_cents":-5000}}'),
+          ('b1','n1','r1','entity:flow1','flow','Berth Rent',NULL,'{"kind":"flow","name":"Berth Rent","fields":{"payer":"entity:rowan","amount_cents":500,"status":"active"}}');
+        CREATE TABLE store_proj_cast(chat TEXT,node TEXT,reality TEXT,character_id TEXT,name TEXT,person_id TEXT,location TEXT,doc_json TEXT);
+        INSERT INTO store_proj_cast VALUES
+          ('b1','n1','r1','c-1','Rowan','entity:rowan','place:dock','{"mind":{"wants":["Check the tide","Check the tide"]},"memories":[{"text":"Swore to keep the light","oath":true}]}'),
+          ('b1','n1','r1','c-2','Mira','entity:mira','place:loft','{"mind":{"wants":["Mend the sail"]},"memories":[{"text":"Scar from winter storm","scar":true}]}');
+        CREATE TABLE store_proj_due(chat TEXT,node TEXT,reality TEXT,due_id TEXT,phase TEXT,doc_json TEXT);
+        INSERT INTO store_proj_due VALUES ('b1','n1','r1','due-1','next','{"title":"Tide Bell","at_time":120}');
+        CREATE TABLE lore_entry_number(n INT PRIMARY KEY,entry TEXT);
+        INSERT INTO lore_entry_number VALUES (7,'wb-entry-7');
+        CREATE TABLE lore_binding(chat TEXT,entry TEXT,record TEXT);
+        INSERT INTO lore_binding VALUES ('b1','e-7','entity:mira');
+      `);
+    }
+    {
+      using lumi = new Database(lumiverseSqlitePath,{create:true});
+      lumi.exec(`
+        CREATE TABLE chats(id TEXT PRIMARY KEY,name TEXT,user_id TEXT,character_id TEXT,metadata TEXT,updated_at INT);
+        INSERT INTO chats VALUES ('b1','Harbor Watch','u1','char1','{"active_persona_id":"p1","chat_world_book_ids":["wb1"]}',2000);
+        CREATE TABLE personas(id TEXT PRIMARY KEY,user_id TEXT,name TEXT,description TEXT,is_default INT,is_narrator INT);
+        INSERT INTO personas VALUES ('p1','u1','Rowan','Harbor pilot.',1,0);
+        CREATE TABLE memory_font_colors(id TEXT PRIMARY KEY,user_id TEXT,character_name TEXT,hex_color TEXT);
+        INSERT INTO memory_font_colors VALUES ('mc1','u1','Mira','#336699');
+        CREATE TABLE world_books(id TEXT PRIMARY KEY,user_id TEXT,name TEXT);
+        INSERT INTO world_books VALUES ('wb1','u1','Harbor Lore');
+        CREATE TABLE world_book_entries(id TEXT PRIMARY KEY,world_book_id TEXT,uid TEXT,comment TEXT,content TEXT,keys TEXT,secondary_keys TEXT,selective_logic INT,constant INT,enabled INT);
+        INSERT INTO world_book_entries VALUES ('wb-entry-7','wb1','7','Mira Note','Mira knows the reef.','["Mira"]','["reef"]',0,0,1);
+        CREATE TABLE messages(id TEXT PRIMARY KEY,chat_id TEXT,index_in_chat INT,is_user INT,content TEXT,swipes TEXT,swipe_id INT,send_date INT,swipe_dates TEXT,extra TEXT);
+        INSERT INTO messages VALUES
+          ('m0','b1',0,1,'I step onto the dock.','[]',0,1000,NULL,'{}'),
+          ('m1','b1',1,0,'The lantern glows over the dock.','["The lantern glows over the dock."]',0,1001,NULL,'{"hidden":true}'),
+          ('m2','b1',2,0,'System backstage directive.','["System backstage directive."]',0,1002,NULL,'{"spindle_role":"system"}');
+      `);
+    }
+    await writeFile(join(dataDir,"config.json"),JSON.stringify({lumiverse:{database:lumiverseSqlitePath}}));
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,dataDir,sqlitePath,lumiverseSqlitePath});
+    expect(report).toMatchObject({status:"completed",schemaPointerFlipped:true,errorMessage:null});
+    const branchId = "harbor:b1";
+    // 1. Entity kinds + zero bogus economy phenomenon rows + unified persons (0 duplicate c-1/c-2)
+    const persons = await sql`SELECT entity_id,place_id FROM rpe_v5.rpe_kernel_head_ptr WHERE branch_id=${branchId} AND kind='person' AND NOT deleted ORDER BY entity_id`;
+    expect(persons.map(p=>p.entity_id)).toEqual(["mira","rowan"]);
+    expect(persons.find(p=>p.entity_id==="rowan")?.place_id).toBe("dock");
+    expect(persons.find(p=>p.entity_id==="mira")?.place_id).toBe("loft");
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_kernel_head_ptr WHERE branch_id=${branchId} AND kind='phenomenon' AND NOT deleted LIMIT 1`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rpe_v5.rpe_cast_seat_config WHERE branch_id=${branchId} AND actor_id IN ('c-1','c-2') LIMIT 1`).toHaveLength(0);
+    // 2. Floor-plan '+' door adjacency + doc.routes -> rpe_portal
+    const portals = await sql`SELECT from_place_id,to_place_id FROM rpe_v5.rpe_portal WHERE branch_id=${branchId} AND NOT deleted`;
+    expect(portals.some(p => (p.from_place_id==="dock" && p.to_place_id==="loft") || (p.from_place_id==="loft" && p.to_place_id==="dock"))).toBeTrue();
+    expect(portals.some(p => p.from_place_id==="dock" && p.to_place_id==="tower")).toBeTrue();
+    // 3. lore_entry_number + lore_binding -> boundEntityIds & when_connected_to_scene + selective_logic 0 -> AND_ALL
+    const [wbArt] = await sql`SELECT native_activation,legacy_trigger_facet FROM rpe_v5.rpe_wiki_article WHERE branch_id=${branchId} AND title='Mira Note' LIMIT 1`;
+    expect(wbArt.legacy_trigger_facet.selectiveLogic).toBe("AND_ALL");
+    expect(wbArt.native_activation.boundEntityIds).toContain("mira");
+    expect(wbArt.native_activation.presencePolicy).toBe("when_connected_to_scene");
+    // 4. memory_font_colors.hex_color -> speaker_color_oklch
+    const [miraSeat] = await sql`SELECT speaker_color_oklch,crystallized_at_state_seq FROM rpe_v5.rpe_cast_seat_config WHERE branch_id=${branchId} AND actor_id='mira' LIMIT 1`;
+    expect(miraSeat.speaker_color_oklch).toBeTruthy();
+    expect(miraSeat.crystallized_at_state_seq).toBeNull();
+    // 5. store_proj_due at_time * 60_000 -> due_clock_ms
+    const [due] = await sql`SELECT title,due_clock_ms,payload_jsonb FROM rpe_v5.rpe_story_horizon WHERE branch_id=${branchId} AND horizon_id='story-due-due-1' LIMIT 1`;
+    expect(due.title).toContain("Tide Bell");
+    expect(Number(due.due_clock_ms)).toBe(120 * 60_000);
+    expect(due.payload_jsonb.calendarDate).toBe(new Date(120 * 60_000).toISOString());
+    // 6. economy-core Reserve contra & title-cased Active statusLabel
+    const econ = await sql`SELECT table_id,record_id,data_jsonb FROM rpe_v5.rpe_blueprint_record_rev WHERE branch_id=${branchId} AND blueprint_id='economy-core'`;
+    const contra = econ.find(r => r.table_id==="accounts" && r.record_id==="offset1");
+    expect(contra?.data_jsonb.positionTags).toEqual(["Reserve"]);
+    expect(contra?.data_jsonb.availableMinor).toBe(0);
+    const flow = econ.find(r => r.table_id==="recurring_flows" && r.record_id==="flow1");
+    expect(flow?.data_jsonb.statusLabel).toBe("Active");
+    // 7. Veil DOWN chronicle visibility (normal hidden=true turn visible; spindle_role=system hidden) + HUD current scene
+    const downWin = await readChronicleWindow(sql,{worldId:"harbor",branchId,veilOpen:false,viewerSeatId:"rowan"});
+    expect(downWin.items.some(t => t.beats.some(b => b.proseLiteral.includes("lantern glows")))).toBeTrue();
+    expect(downWin.items.some(t => t.beats.some(b => b.proseLiteral.includes("System backstage")))).toBeFalse();
+    await using app = await createRpeV5Server({dataDir,databaseUrl:connectionUrl,ownerKey,port:0});
+    const pair = await (await fetch(app.url+"/api/v1/hud/pair",{method:"POST",headers:{authorization:"Bearer "+ownerKey,"content-type":"application/json"},body:JSON.stringify({worldId:"harbor",branchId:"b1"})})).json();
+    const hudToken = pair.token ?? pair.hudToken;
+    const hudState = await (await fetch(app.url+"/api/v1/hud/state",{headers:{authorization:"Bearer "+hudToken}})).json();
+    expect(JSON.stringify(hudState)).toContain("Dock");
+    // 8. Lazy $0 scene-entry Crystallize in Phase A.0
+    const [br] = await sql`SELECT head_seq FROM rpe_v5.rpe_branch WHERE branch_id=${branchId} LIMIT 1`;
+    await runPhaseA0Barrier(sql,{worldId:"harbor",branchId,expectedHeadSeq:Number(br.head_seq),placeIds:["loft"],actorIds:["mira"]});
+    const [miraAfter] = await sql`SELECT crystallized_at_state_seq FROM rpe_v5.rpe_cast_seat_config WHERE branch_id=${branchId} AND actor_id='mira' ORDER BY state_seq DESC LIMIT 1`;
+    expect(miraAfter.crystallized_at_state_seq).not.toBeNull();
   } finally { await rm(dataDir,{recursive:true,force:true}); }
 },30_000);
