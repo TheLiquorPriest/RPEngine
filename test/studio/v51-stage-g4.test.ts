@@ -547,6 +547,142 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       expect(typeof idleStatus.data.channel).toBe("string");
       expect(typeof idleStatus.data.releaseSeq).toBe("number");
       expect(typeof idleStatus.data.restartAllowed).toBe("boolean");
+
+      // 21. Wave 3C: Veil DOWN X-Ray Room Occupancy & Sonar Firewall behind a Locked · 32 dB · Opaque portal
+      const lockedRoom = await req(`${branch}/places`, "POST", owner, {
+        canonicalName: "Sealed Vault Room",
+        level: "room",
+        parentPlaceIds: [parentRegion.data.entityId],
+        public: true,
+      });
+      expect(lockedRoom.status).toBe(200);
+      const lockedDoor = await req(`${branch}/portals`, "POST", owner, {
+        fromPlaceId: publicRoom.data.entityId,
+        toPlaceId: lockedRoom.data.entityId,
+        bidirectional: true,
+        permeability: {
+          traversal: { state: "locked" },
+          visual: { state: "opaque" },
+          acoustic: { attenuationDb: 32 },
+        },
+      });
+      expect(lockedDoor.status).toBe(200);
+      const hiddenNpc = await req(`${branch}/entities`, "POST", owner, {
+        kind: "person",
+        canonicalName: "Tarin Vale",
+        public: true,
+        pose: { realityId: "r1", placeId: lockedRoom.data.entityId, posM: { x: 2, y: 2, z: 0 } },
+      });
+      expect(hiddenNpc.status).toBe(200);
+      const hiddenPack = await req(`${branch}/entities`, "POST", owner, {
+        kind: "item",
+        canonicalName: "Sealed Dispatch Case",
+        public: true,
+        physicalParent: { mode: "inside", parentEntityId: hiddenNpc.data.entityId, slot: "hand" },
+      });
+      expect(hiddenPack.status).toBe(200);
+
+      for (const downHeaders of [player, ownerDownHeaders]) {
+        const listPlacesDown = await req(`${branch}/places`, "GET", downHeaders);
+        expect(listPlacesDown.status).toBe(200);
+        const vaultSummary = listPlacesDown.data.items.find((p: any) => p.entityId === lockedRoom.data.entityId);
+        expect(vaultSummary).toBeDefined();
+        expect(vaultSummary.occupantCount ?? 0).toBe(0);
+        expect(vaultSummary.occupants ?? []).toEqual([]);
+
+        const vaultDetailDown = await req(`${branch}/places/${lockedRoom.data.entityId}`, "GET", downHeaders);
+        expect(vaultDetailDown.status).toBe(200);
+        expect(vaultDetailDown.data.occupantCount ?? 0).toBe(0);
+        expect(vaultDetailDown.data.occupants).toEqual([]);
+        expect(vaultDetailDown.data.items ?? []).toEqual([]);
+
+        const castAtVaultDown = await req(`${branch}/cast?placeId=${lockedRoom.data.entityId}`, "GET", downHeaders);
+        expect(castAtVaultDown.status).toBe(200);
+        expect(castAtVaultDown.data.items).toEqual([]);
+
+        const envCheck = await req(`${branch}/places/${publicRoom.data.entityId}/sensory-envelope?focusActorId=${povId}`, "GET", downHeaders);
+        expect(envCheck.status).toBe(200);
+        expect(envCheck.data.zones.some((z: any) => z.actorId === hiddenNpc.data.entityId)).toBe(false);
+        expect(envCheck.data.zones.some((z: any) => !z.visible && z.clarity === "out_of_earshot" && z.actorId)).toBe(false);
+      }
+      // Solo Veil DOWN owner reading off-stage known NPC's /mind sees public identity ONLY (0 live place/pose/carriedItems!)
+      const offstageMind = await req(`${branch}/cast/${hiddenNpc.data.entityId}/mind`, "GET", ownerDownHeaders);
+      expect(offstageMind.status).toBe(200);
+      expect(offstageMind.data.displayName).toBe("Tarin Vale");
+      expect(offstageMind.data.inTheWorld.placeId).toBeUndefined();
+      expect(offstageMind.data.inTheWorld.pose).toBeUndefined();
+      expect(offstageMind.data.inTheWorld.carriedItems).toEqual([]);
+
+      // 22. Wave 3C: Rule-5 Collective blueprintTable picker under Veil DOWN for a non-proposer member + HUD quests envelope
+      const guild = await req(`${branch}/entities`, "POST", owner, {
+        kind: "collective",
+        canonicalName: "Harbor Guild",
+        public: true,
+      });
+      expect(guild.status).toBe(200);
+      const adopted = await req(`${branch}/blueprints/collectives-governance/verbs/adoptCharter/invoke`, "POST", owner, {
+        expectedHeadSeq: guild.data.headSeq,
+        dryRun: false,
+        args: {
+          collectiveEntityId: guild.data.entityId,
+          label: "Harbor Guild",
+          orgKind: "organization",
+          voteBasis: "members",
+          quorumBps: 5000,
+          passThresholdBps: 5000,
+          signatoryThreshold: 1,
+        },
+      });
+      expect(adopted.status).toBe(200);
+      const povOffice = await req(`${branch}/blueprints/collectives-governance/verbs/assignOffice/invoke`, "POST", owner, {
+        expectedHeadSeq: adopted.data.headSeq,
+        dryRun: false,
+        args: {
+          collectiveEntityId: guild.data.entityId,
+          title: "Dock Warden",
+          holderEntityId: povId,
+          status: "filled",
+          canVote: true,
+        },
+      });
+      expect(povOffice.status).toBe(200);
+      const allyOffice = await req(`${branch}/blueprints/collectives-governance/verbs/assignOffice/invoke`, "POST", owner, {
+        expectedHeadSeq: povOffice.data.headSeq,
+        dryRun: false,
+        args: {
+          collectiveEntityId: guild.data.entityId,
+          title: "Harbor Clerk",
+          holderEntityId: ally.data.entityId,
+          status: "filled",
+          canVote: true,
+        },
+      });
+      expect(allyOffice.status).toBe(200);
+      const motion = await req(`${branch}/blueprints/collectives-governance/verbs/proposeMotion/invoke`, "POST", owner, {
+        expectedHeadSeq: allyOffice.data.headSeq,
+        dryRun: false,
+        args: {
+          collectiveEntityId: guild.data.entityId,
+          proposerEntityId: ally.data.entityId,
+          title: "Rebuild North Slipway",
+          summary: "Approve winter repairs for the timber slipway.",
+          eligibleActorIds: [povId, ally.data.entityId],
+        },
+      });
+      expect(motion.status).toBe(200);
+      const motionPickerDown = await req(`${branch}/entities/picker?blueprintTable=collectives-governance:motions&q=Slipway`, "GET", player);
+      expect(motionPickerDown.status).toBe(200);
+      expect(motionPickerDown.data.items.some((i: any) => String(i.displayName ?? "").includes("Rebuild North Slipway"))).toBe(true);
+
+      // Verify GET /viewspecs/world.systems.workspace?blueprintId=... returns 200 (Blueprint Forge preview contract)
+      const wsSlot = await req(`${branch}/viewspecs/world.systems.workspace?blueprintId=economy-core`, "GET", owner);
+      expect(wsSlot.status).toBe(200);
+      expect(wsSlot.data.items.length).toBeGreaterThan(0);
+
+      // Verify HUD /hud/state returns quests envelope cleanly
+      const hudQuestRes = await req(`/hud/state?worldId=${worldId}&branchId=main`, "GET", hudAuth);
+      expect(hudQuestRes.status).toBe(200);
+      expect(hudQuestRes.data.quests).toBeDefined();
     } finally {
       await server.close();
       await rm(dataDir, { recursive: true, force: true });
@@ -766,56 +902,199 @@ describe("Stage G4 / Wave 3 end-to-end black-box suite", () => {
       } finally {
         recovery.stop(true);
       }
-      // 8. Wave 3B: Real stageAndApplyUpdateOp (including dot:true .agents/ & .prompts/ hidden files) + stale postmaster.pid & DROP SCHEMA CASCADE backup restore + real rpe-monitor faulted boot
+      // 8. Wave 3C: Genuine end-to-end execution of stageAndApplyUpdateOp (including dot:true .agents/ & .prompts/ hidden files, root symlinks, automatic pre-upgrade backup) + cross-schema rollbackUpdateOp + flat 4.1.1.4.02 app/current/rpe.js boot
       const hiddenAgent = Buffer.from("# Agent guidance dot-file\n");
       const hiddenPrompt = Buffer.from("# Closing craft reminder dot-file\n");
       const hiddenAgentSha = createHash("sha256").update(hiddenAgent).digest("hex");
       const hiddenPromptSha = createHash("sha256").update(hiddenPrompt).digest("hex");
-      const r52Bundle = Buffer.from(`#!/usr/bin/env bun
-if (process.argv.includes("--version")) { console.log("rpe 411502"); process.exit(0); }
+      // Produce a genuine gzip+tar+SHA-256 .rpe-backup archive for real stageAndApplyUpdateOp & rollbackUpdateOp verification
+      const validBkDir = await tempDir("rpe-g4-valid-bk-");
+      const validBkArchive = join(validBkDir, "seed.rpe-backup");
+      try {
+        const seedSrv = await createRpeV5Server({ dataDir: validBkDir, port: 0, uiDir: join(BUILD_DIST, "ui") });
+        await seedSrv.close();
+        await offlineBackup({ dataDir: validBkDir, out: validBkArchive });
+      } finally {
+        // Keep validBkArchive until e2eServer block finishes
+      }
+
+      const mockCliScript = (ver: string) => Buffer.from(`#!/usr/bin/env bun
+import { copyFile, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
+if (process.argv.includes("--version")) { console.log("rpe ${ver}"); process.exit(0); }
 if (process.argv.includes("backup")) {
   const out = process.argv[process.argv.indexOf("--out") + 1];
-  await Bun.write(out, "mock-backup");
+  await mkdir(dirname(out), { recursive: true });
+  await copyFile(${JSON.stringify(validBkArchive)}, out);
+  process.exit(0);
+}
+if (process.argv.includes("restore") || process.argv.includes("unit-prestart")) {
   process.exit(0);
 }
 process.exit(0);
 `);
-      const r52Sha = createHash("sha256").update(r52Bundle).digest("hex");
-      // Verify dot-file paths pass manifest validation and stageAndApplyUpdateOp preflight
-      currentManifest = makeSigned({
-        channel: "alpha",
-        version: "4.1.1.5.02",
-        schemaVersion: 51,
-        releaseSeq: 14,
-        files: [
-          { path: "dist/rpe.js", size: r52Bundle.length, sha256: r52Sha, url: `${base}/dist/rpe.js` },
-          { path: "guidance/.agents/narrator.md", size: hiddenAgent.length, sha256: hiddenAgentSha, url: `${base}/guidance/.agents/narrator.md` },
-          { path: "guidance/.prompts/closing-craft-reminder.md", size: hiddenPrompt.length, sha256: hiddenPromptSha, url: `${base}/guidance/.prompts/closing-craft-reminder.md` },
-        ],
+      const r51Mock = mockCliScript("4.1.1.5.00");
+      const r52Mock = mockCliScript("4.1.1.5.02");
+      const r52Sha = createHash("sha256").update(r52Mock).digest("hex");
+      const pubPemBuf = Buffer.from(pubPem);
+      const pubPemSha = createHash("sha256").update(pubPemBuf).digest("hex");
+
+      // Separate real end-to-end updater dataDir with a live loopback health + artifact server
+      const updDir = await tempDir("rpe-g4-e2e-upd-");
+      let activeHealthVer = "4.1.1.5.00";
+      let e2eManifest: { payload: string; signature: string };
+      const e2eServer = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch(req) {
+          const p = new URL(req.url).pathname;
+          if (p === "/manifest.json") return Response.json(e2eManifest, { headers: { connection: "close" } });
+          if (p === "/health") return Response.json({ ready: true, version: activeHealthVer }, { headers: { connection: "close" } });
+          if (p === "/dist/rpe.js") return new Response(r52Mock, { headers: { connection: "close" } });
+          if (p === "/dist/update-public.pem") return new Response(pubPemBuf, { headers: { connection: "close" } });
+          if (p === "/dist/guidance/.agents/narrator.md") return new Response(hiddenAgent, { headers: { connection: "close" } });
+          if (p === "/dist/guidance/.prompts/closing-craft-reminder.md") return new Response(hiddenPrompt, { headers: { connection: "close" } });
+          return new Response(null, { status: 404, headers: { connection: "close" } });
+        },
       });
-      const dotCheck = await supervisor.dispatch(checkUpdateOp, {
-        dataDir,
-        channel: "alpha",
-        manifestUrl: `${base}/manifest.json`,
-      });
-      expect(dotCheck.updateAvailable).toBe(true);
-      expect(dotCheck.version).toBe("4.1.1.5.02");
-      expect(dotCheck.releaseSeq).toBe(14);
-      // Equal releaseSeq (12 <= 12) for different version MUST also be rejected
-      currentManifest = makeSigned({
-        channel: "alpha",
-        version: "4.1.1.5.03",
-        schemaVersion: 51,
-        releaseSeq: 12,
-        files: [{ path: "dist/rpe.js", size: dummyBundle.length, sha256: bundleSha, url: `${base}/dist/rpe.js` }],
-      });
-      let equalErr = "";
       try {
-        await supervisor.dispatch(checkUpdateOp, { dataDir, channel: "alpha", manifestUrl: `${base}/manifest.json` });
-      } catch (e) {
-        equalErr = (e as Error).message;
+        const e2eBase = `http://127.0.0.1:${e2eServer.port}`;
+        const curRel = join(updDir, "app/releases/4.1.1.5.00");
+        await mkdir(join(curRel, "dist"), { recursive: true, mode: 0o700 });
+        await mkdir(join(updDir, "backups"), { recursive: true, mode: 0o700 });
+        await writeFile(join(curRel, "dist/rpe.js"), r51Mock, { mode: 0o700 });
+        await writeFile(join(curRel, "dist/update-public.pem"), pubPem, { mode: 0o600 });
+        await writeFile(join(curRel, "release-meta.json"), JSON.stringify({ version: "4.1.1.5.00", schemaVersion: 51, releaseSeq: 12, channel: "alpha" }));
+        await symlink("releases/4.1.1.5.00", join(updDir, "app/current"));
+        await symlink("releases/4.1.1.5.00", join(updDir, "app/known-good"));
+        await writeFile(join(updDir, "app/update.json"), JSON.stringify({
+          stage: "healthy", version: "4.1.1.5.00", current: "4.1.1.5.00", channel: "alpha",
+          schemaVersion: 51, releaseSeq: 12, highestReleaseSeq: 12,
+        }));
+        const e2eRestart = ["/usr/bin/true"];
+        const e2eFp = createHash("sha256").update(JSON.stringify(e2eRestart)).digest("hex");
+        await writeFile(join(updDir, "config.json"), JSON.stringify({ update: { restartCommand: e2eRestart } }), { mode: 0o600 });
+        await consent(updDir, "allow", "restart-command", e2eFp);
+
+        // Execute REAL cross-schema stageAndApplyUpdateOp (v51 -> v52, releaseSeq 12 -> 14, with dot-files!)
+        e2eManifest = makeSigned({
+          channel: "alpha",
+          version: "4.1.1.5.02",
+          schemaVersion: 52,
+          releaseSeq: 14,
+          files: [
+            { path: "dist/rpe.js", size: r52Mock.length, sha256: r52Sha, url: `${e2eBase}/dist/rpe.js` },
+            { path: "dist/update-public.pem", size: pubPemBuf.length, sha256: pubPemSha, url: `${e2eBase}/dist/update-public.pem` },
+            { path: "dist/guidance/.agents/narrator.md", size: hiddenAgent.length, sha256: hiddenAgentSha, url: `${e2eBase}/dist/guidance/.agents/narrator.md` },
+            { path: "dist/guidance/.prompts/closing-craft-reminder.md", size: hiddenPrompt.length, sha256: hiddenPromptSha, url: `${e2eBase}/dist/guidance/.prompts/closing-craft-reminder.md` },
+          ],
+        });
+        activeHealthVer = "4.1.1.5.02";
+        const applied = await supervisor.dispatch(stageAndApplyUpdateOp, {
+          dataDir: updDir,
+          channel: "alpha",
+          manifestUrl: `${e2eBase}/manifest.json`,
+          healthUrl: `${e2eBase}/health`,
+          startupMs: 5000,
+        });
+        expect(applied.stage).toBe("healthy");
+        expect(applied.version).toBe("4.1.1.5.02");
+        expect(applied.preUpgradeBackupId).toBeTruthy();
+        // Verify root-level flat compatibility symlinks AND hidden dot-files exist inside staged release!
+        expect(await Bun.file(join(updDir, "app/current/rpe.js")).exists()).toBe(true);
+        expect(await Bun.file(join(updDir, "app/current/guidance/.agents/narrator.md")).text()).toBe("# Agent guidance dot-file\n");
+        expect(await Bun.file(join(updDir, "app/current/guidance/.prompts/closing-craft-reminder.md")).text()).toBe("# Closing craft reminder dot-file\n");
+
+        // Equal releaseSeq (14 <= 14) for a different version MUST be rejected
+        e2eManifest = makeSigned({
+          channel: "alpha",
+          version: "4.1.1.5.03",
+          schemaVersion: 52,
+          releaseSeq: 14,
+          files: [{ path: "dist/rpe.js", size: r52Mock.length, sha256: r52Sha, url: `${e2eBase}/dist/rpe.js` }],
+        });
+        let equalErr = "";
+        try {
+          await supervisor.dispatch(checkUpdateOp, { dataDir: updDir, channel: "alpha", manifestUrl: `${e2eBase}/manifest.json` });
+        } catch (e) {
+          equalErr = (e as Error).message;
+        }
+        expect(equalErr).toMatch(/release sequence|older/i);
+
+        // Execute REAL cross-schema rollbackUpdateOp (v52 -> v51 with paired preUpgradeBackupId!)
+        activeHealthVer = "4.1.1.5.00";
+        const rolled = await supervisor.dispatch(rollbackUpdateOp, {
+          dataDir: updDir,
+          targetVersion: "4.1.1.5.00",
+          restoreBackupId: applied.preUpgradeBackupId!,
+          healthUrl: `${e2eBase}/health`,
+          startupMs: 5000,
+        });
+        expect(rolled.stage).toBe("rolled_back");
+        expect(rolled.version).toBe("4.1.1.5.00");
+        expect(rolled.restoredBackupId).toBe(applied.preUpgradeBackupId);
+      } finally {
+        e2eServer.stop(true);
+        await rm(updDir, { recursive: true, force: true });
+        await rm(validBkDir, { recursive: true, force: true });
       }
-      expect(equalErr).toMatch(/release sequence|older/i);
+
+      // 9. Wave 3C: Real simulated flat 4.1.1.4.02 <dataDir>/app/current/rpe.js boot & restart preserving app/known-good until healthy
+      const flatDir = await tempDir("rpe-g4-flat-");
+      try {
+        const flatCur = join(flatDir, "app/current");
+        const flatGood = join(flatDir, "app/releases/4.1.1.4.02");
+        await mkdir(flatGood, { recursive: true, mode: 0o700 });
+        await writeFile(join(flatGood, "marker.txt"), "prior-4.1.1.4.02");
+        await symlink("releases/4.1.1.4.02", join(flatDir, "app/known-good"));
+        // Copy built dist/* directly into flat app/current/ (exact 4.1.1.4.02 install layout)
+        const cpProc = Bun.spawn(["cp", "-cR", BUILD_DIST, flatCur]);
+        expect(await cpProc.exited).toBe(0);
+
+        const bootFlat = async () => {
+          const p = Bun.spawn([process.execPath, join(flatDir, "app/current/rpe.js"), "serve", "--data", flatDir, "--host", "127.0.0.1", "--port", "0"], {
+            env: { ...process.env, DATABASE_URL: "" },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          let buf = "";
+          let listenUrl = "";
+          const reader = (async () => {
+            for await (const chunk of p.stdout) {
+              buf += new TextDecoder().decode(chunk);
+              const m = buf.match(/Listening at (http:\/\/[^\s]+)/);
+              if (m) { listenUrl = m[1]; break; }
+            }
+          })();
+          await Promise.race([reader, Bun.sleep(25_000)]);
+          return { proc: p, url: listenUrl };
+        };
+
+        const run1 = await bootFlat();
+        try {
+          expect(run1.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+          const uiRes = await fetch(run1.url + "/ui/");
+          expect(uiRes.status).toBe(200);
+          const stRes = await fetch(run1.url + "/api/v1/status");
+          expect(stRes.status).toBe(200);
+          expect((await stRes.json()).ready).toBe(true);
+        } finally {
+          run1.proc.kill("SIGTERM");
+          await run1.proc.exited;
+        }
+        // Subsequent restart via the exact same <dataDir>/app/current/rpe.js systemd ExecStart path MUST also succeed!
+        const run2 = await bootFlat();
+        try {
+          expect(run2.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+          const uiRes2 = await fetch(run2.url + "/ui/");
+          expect(uiRes2.status).toBe(200);
+        } finally {
+          run2.proc.kill("SIGTERM");
+          await run2.proc.exited;
+        }
+      } finally {
+        await rm(flatDir, { recursive: true, force: true });
+      }
 
       // Verify real backup archive creation + restore after simulated SIGKILL (stale postmaster.pid + newer extra table dropped by CASCADE)
       const bkDir = await tempDir("rpe-g4-bk-");
@@ -920,9 +1199,6 @@ process.exit(0);
         await monProc.exited;
         await rm(monDir, { recursive: true, force: true });
       }
-      // Keep imports referenced for strict TS
-      expect(typeof rollbackUpdateOp.name).toBe("string");
-      expect(typeof stageAndApplyUpdateOp.name).toBe("string");
     } finally {
       manifestServer.stop(true);
       await supervisor.close();
