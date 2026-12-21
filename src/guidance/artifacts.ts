@@ -25,8 +25,9 @@ export function safePath(path:string) {
 }
 
 async function readDisk(root:string,path:string) {
-  const file=join(root,path);
   try {
+    const base=await realpath(root);
+    const file=join(base,path);
     if (!(await lstat(file)).isFile() || await realpath(file)!==file) throw new TypeError("Invalid guidance path");
     return await readFile(file,"utf8");
   } catch (e) {
