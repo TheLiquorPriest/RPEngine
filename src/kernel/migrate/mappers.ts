@@ -312,10 +312,10 @@ export async function repairBranches(tx: Tx, dataDir: string, lumi: LumiverseRea
   for (;;) {
     const [b] = await tx`SELECT world_id,branch_id,created_at,head_seq,active_reality_id FROM rpe_v5.rpe_branch b
       WHERE (world_id,branch_id)>(${world},${branch}) AND (label IN (split_part(branch_id,':',2),branch_id)
-        OR EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_beat r JOIN rpe_v5.rpe_chronicle_take k
+        OR EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k LEFT JOIN rpe_v5.rpe_chronicle_beat r
           USING(world_id,branch_id,turn_seq,take_id)
-          WHERE world_id=b.world_id AND branch_id=b.branch_id AND r.prose_literal=''
-            AND k.provenance->>'message' IS NOT NULL LIMIT 1))
+          WHERE k.world_id=b.world_id AND k.branch_id=b.branch_id AND k.provenance->>'message' IS NOT NULL
+            AND (r.take_id IS NULL OR r.prose_literal='') LIMIT 1))
       ORDER BY world_id,branch_id LIMIT 1 FOR UPDATE`;
     if (!b) break;
     sample();

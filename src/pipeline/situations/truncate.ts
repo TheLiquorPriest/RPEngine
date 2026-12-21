@@ -33,6 +33,17 @@ async function redirectDescendants(tx: TransactionSql, cut: Cut, undo: string) {
     FROM repaired r WHERE s.snapshot_id=r.snapshot_id`;
 }
 
+// Historical revisions can stamp surviving turns past the cut. Make them
+// visible before headers seeks the first removed turn's startClock.
+async function clampSurvivingTurns(tx: TransactionSql, cut: Cut, turn: number) {
+  const { worldId, branchId, seq } = cut;
+  const earlier = tx`world_id=${worldId} AND branch_id=${branchId} AND turn_seq<${turn}`;
+  await tx`UPDATE rpe_v5.rpe_chronicle_take SET post_turn_state_seq=${seq}
+    WHERE ${earlier} AND post_turn_state_seq>${seq}`;
+  await tx`UPDATE rpe_v5.rpe_chronicle_turn SET committed_state_seq=${seq}
+    WHERE ${earlier} AND committed_state_seq>${seq}`;
+}
+
 // Both reality and sovereignty have receipt preimages. Resolve them while the
 // original receipts and Chronicle take boundaries are still on the live branch.
 async function restoreHeaders(tx: TransactionSql, cut: Cut, undo: string) {
@@ -75,13 +86,6 @@ async function archiveSuffix(tx: TransactionSql, cut: Cut, turn: number, undo: s
     }
   }
   const own = tx`world_id=${worldId} AND branch_id=${branchId}`;
-  // A historical edit belongs to its earlier turn, even when it was made
-  // after the removed suffix began. Keep the take and its provenance together
-  // and bound its visibility stamp by the new head for both lineage readers.
-  await tx`UPDATE rpe_v5.rpe_chronicle_take SET post_turn_state_seq=${seq}
-    WHERE ${own} AND turn_seq<${turn} AND post_turn_state_seq>${seq}`;
-  await tx`UPDATE rpe_v5.rpe_chronicle_turn SET committed_state_seq=${seq}
-    WHERE ${own} AND turn_seq<${turn} AND committed_state_seq>${seq}`;
   await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=NULL WHERE ${own}
     AND superseded_by_receipt_id IN (SELECT receipt_id FROM rpe_v5.rpe_kernel_receipt WHERE branch_id=${undo})`;
   await tx`UPDATE rpe_v5.rpe_cast_episode SET struck_at_state_seq=NULL WHERE ${own} AND struck_at_state_seq>${seq}`;
@@ -174,6 +178,7 @@ export async function archiveFromTurn(tx:TransactionSql,ref:TurnRef & {expectedH
         scene_focalizer_actor_id,vtt_turn_mode,context_horizon_turn_seq,rph_session_id,${Date.now()},${Date.now()}
       FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}`;
     await redirectDescendants(tx,cut,undoBranchId);
+    await clampSurvivingTurns(tx,cut,turnSeq);
     await restoreHeaders(tx,cut,undoBranchId);
     const removedReceipts = await archiveSuffix(tx,cut,turnSeq,undoBranchId);
     await restorePointers(tx,cut,undoBranchId);
