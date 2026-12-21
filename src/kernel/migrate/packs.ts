@@ -38,6 +38,38 @@ function labelFor(status:string) {
   return status.charAt(0).toUpperCase()+status.slice(1).replaceAll("_"," ");
 }
 
+function accountKind(raw:string) {
+  if (raw==="business_checking") return "checking";
+  if (raw==="money_market" || raw==="brokerage") return "savings";
+  if (raw==="trust" || raw==="escrow") return "trust_escrow";
+  // Card and loan balances already carry their sign in v4.
+  return ["checking","savings","vault","receivable","payable","trust_escrow","clearing","fx_clearing","contra","system",
+    "opening_equity","book"].includes(raw) ? raw:"cash_wallet";
+}
+
+function owners(f:Doc) {
+  return (Array.isArray(f.owners) ? f.owners : []).flatMap(o=>{
+    const party=text(o?.party ?? o?.entityId ?? o?.id ?? o?.owner ?? o?.holder ?? (typeof o==="string" ? o:undefined));
+    return party ? [{party,role:String(o?.role ?? "owner").toLowerCase(),share:o?.share}] : [];
+  });
+}
+
+function interests(f:Doc,ownersList:ReturnType<typeof owners>,secret:boolean) {
+  const grants:Doc[]=Array.isArray(f.accessGrants) ? [...f.accessGrants] : [];
+  let {heldInTrustForEntityId,trustRevealed}=f;
+  for (const {party,role} of ownersList) {
+    if (role==="beneficiary") {
+      heldInTrustForEntityId ??= party;
+      trustRevealed ??= !secret;
+      continue;
+    }
+    const kind=role==="owner" || role==="joint" ? "legal_owner" : role==="custodian" ? "trustee" :
+      role==="authorized_user" ? "signatory" : undefined;
+    if (kind) grants.push({actorEntityId:party,kind});
+  }
+  return {heldInTrustForEntityId,trustRevealed:trustRevealed ?? undefined,accessGrants:grants.length ? grants:undefined};
+}
+
 // The shipped ledger computes category and available funds from the final
 // legal owner, trust beneficiary and signatories, after all redirects resolve.
 function describe(table:string,a:Doc) {
@@ -46,8 +78,21 @@ function describe(table:string,a:Doc) {
   a.statusLabel=labelFor(a.status);
   if (table==="recurring_flows" && a.status==="active" && a.paidAhead) a.statusLabel="Paid ahead";
   if (table!=="accounts" && table!=="holdings") return;
-  const tags=new Set<string>((a.tags ?? []).filter((tag:string)=>!tag.startsWith("trust_beneficiary:")));
+  const tags=new Set<string>((a.tags ?? []).filter((tag:string)=>!tag.startsWith("trust_beneficiary:") && !tag.startsWith("interest:")));
   if (a.heldInTrustForEntityId) tags.add("trust_beneficiary:"+a.heldInTrustForEntityId);
+  const parties=table==="holdings" ? [a.whoseOf?.legalEntityId,a.whoseOf?.presumedEntityId] : [a.presumedHolderEntityId];
+  for (const id of parties) if (id) tags.add("interest:"+id);
+  // Distinct v4 parties may redirect to one entity. Keep the explicit grant
+  // ahead of an inferred one so its spending limits and share survive.
+  const grants=new Map<string,Doc>();
+  for (const g of Array.isArray(a.accessGrants) ? a.accessGrants : []) {
+    if (!g?.actorEntityId) continue;
+    const key=g.actorEntityId+":"+g.kind;
+    if (!grants.has(key)) grants.set(key,g);
+    if (g.kind!=="bearer_access" && g.kind!=="view_only") tags.add("interest:"+g.actorEntityId);
+  }
+  if (grants.size) a.accessGrants=[...grants.values()];
+  else delete a.accessGrants;
   a.tags=[...tags];
   const trust=a.kind==="trust_escrow" || a.heldInTrustForEntityId || a.holdingKind==="trust_beneficiary";
   if (table==="holdings") {
@@ -117,7 +162,7 @@ export async function component(c:Scope,pack:string,kind:string,id:string,data:D
     return;
   }
   const {tx}=c;
-  const f={...data,...data.fields,...(typeof posted==="object" && posted)};
+  const f:Doc={...data,...data.fields,...(typeof posted==="object" && posted)};
   if (!replay) {
     const key=JSON.stringify([pack,kind,id]);
     const rid=uuid(c.world,c.branch,c.reality,c.seq,"v4.pack",key);
@@ -125,7 +170,12 @@ export async function component(c:Scope,pack:string,kind:string,id:string,data:D
       await receipt(c,"v4.pack",key,{pack,kind,id,data,posted},[],"v4",0,rid);
   }
   const label=String(f.label ?? f.name ?? f.canonicalName ?? id);
-  const owner=text(f.ownerEntityId ?? f.owner ?? f.owner_id ?? f.holder ?? f.whoseOf?.legalEntityId);
+  const ownersList=owners(f);
+  const owner=text(f.ownerEntityId ?? f.owner ?? f.owner_id ?? f.holder ?? f.whoseOf?.legalEntityId)
+    ?? ownersList.find(o=>o.role==="owner" || o.role==="joint")?.party
+    ?? ownersList.find(o=>o.role==="custodian")?.party
+    ?? ownersList.find(o=>o.role!=="beneficiary")?.party
+    ?? ownersList[0]?.party;
   const currency=String(f.currency ?? f.currency_id ?? "USD"),minorUnits=Number(f.minorUnits ?? f.minorUnitsScale ?? f.minor_units ?? 2);
   const [root,table]=organizations.test(kind) ? ["orgs","charters"] :
     Object.hasOwn(types,kind) ? types[kind] : [pack,kind];
@@ -141,14 +191,13 @@ export async function component(c:Scope,pack:string,kind:string,id:string,data:D
       f.balance ?? f.cents ?? f.amount_cents ?? f.opening ?? f.principal ?? 0;
     const amount=cents(raw);
     if (!Number.isInteger(minorUnits) || minorUnits<0 || minorUnits>100) throw Error("Invalid currency scale");
-    const rawKind=String(f.accountKind ?? f.account_type ?? f.type ?? f.kind).toLowerCase();
-    const accountKind=f.bareBalance && (amount<0n || !owner) ? "clearing":rawKind;
+    const rawKind=String(f.accountKind ?? f.account_type ?? f.product ?? f.type ?? f.kind ?? "").toLowerCase();
     value={...common,accountId:id,currency,minorUnits,amountMode:f.amountMode ?? "exact",ownerEntityId:owner ?? null,
-      kind:["checking","savings","vault","receivable","payable","trust_escrow","clearing","fx_clearing","contra","system",
-        "opening_equity","book"].includes(accountKind) ? accountKind:"cash_wallet",
+      kind:f.bareBalance && (amount<0n || !owner) ? "clearing":accountKind(rawKind),
+      ...interests(f,ownersList,data.secret===true || f.secret===true),
       balanceMinor:exact(amount),tags:f.tags ?? []};
-    for (const k of ["collectiveEntityId","presumedHolderEntityId","heldInTrustForEntityId","bearerItemEntityId","accessGrants",
-      "vagueProse","vagueBand","holdsMinor","signatoryThreshold","rollingDailyCapMinorUnits","trustRevealed","successionRequired"]) if (f[k]!=null) value[k]=f[k];
+    for (const k of ["collectiveEntityId","presumedHolderEntityId","bearerItemEntityId",
+      "vagueProse","vagueBand","holdsMinor","signatoryThreshold","rollingDailyCapMinorUnits","successionRequired"]) if (f[k]!=null) value[k]=f[k];
     if (!replay) await tx`insert into v4_money values(${c.branch},${c.reality},${id},${currency},${minorUnits},${String(amount)},${posted!=null})
       on conflict(branch,reality,id) do update set amount=excluded.amount,currency=excluded.currency,scale=excluded.scale,posted=v4_money.posted or excluded.posted`;
   } else if (table==="charters") {
@@ -178,15 +227,28 @@ export async function component(c:Scope,pack:string,kind:string,id:string,data:D
       currency,minorUnits,amountMinor:f.amountMinor ?? f.amount_cents ?? f.amount,scheduleId:f.scheduleId ?? f.schedule ?? id,
       paidMinor:f.paidMinor ?? f.paid ?? 0,arrearsMinor:f.arrearsMinor ?? 0};
   } else if (table==="holdings") {
-    const worth=f.valuationMinor ?? f.value ?? f.purchase_price ?? 0;
+    // A lot's cost is the total paid in minor units, regardless of quantity.
+    const lotsMinor=Array.isArray(f.lots) ? f.lots.reduce((sum,lot)=>{
+      const cost=Number(lot?.cost);
+      return Number.isSafeInteger(cost) ? sum+cost : sum;
+    },0) : 0;
+    const worth=f.valuationMinor ?? f.value ?? f.purchase_price ?? lotsMinor;
+    const basis=f.costBasisMinorUnits ?? f.purchase_price ?? (lotsMinor || undefined);
     value={...value,holdingId:id,holderEntityId:text(f.holderEntityId) ?? owner,assetEntityId:text(f.assetEntityId ?? f.asset) ??
       (kind==="property" ? id:undefined),assetLabel:label,holdingKind:f.holdingKind ?? (kind==="property" || kind==="lease" ? kind:"equity"),
-      currency,minorUnits,valuationMinor:worth};
-  } else if (table==="payment_cards") value={...value,cardId:id,accountId:text(f.accountId ?? f.account),
-    holderEntityId:text(f.holderEntityId ?? f.cardholder) ?? owner,network:f.network ?? f.issuer,
-    last4:f.last4 ?? f.last_four ?? f.number?.slice(-4),dailySpendLimitMinorUnits:f.daily_purchase_limit,
-    dailyAtmLimitMinorUnits:f.daily_atm_limit};
-  else if (table==="authorized_users") value={...value,authId:id,cardId:text(f.cardId ?? f.card),
+      ...interests(f,ownersList,data.secret===true || f.secret===true),account:text(f.account),
+      currency,minorUnits,valuationMinor:worth,costBasisMinorUnits:Number.isSafeInteger(basis) && basis>=0 ? basis:undefined};
+    if (kind==="property") {
+      const share=Number(ownersList.find(o=>o.party===owner)?.share);
+      if (share>0 && share<=100) value.shareBps=f.shareBps ?? Math.round(share*100);
+    }
+  } else if (table==="payment_cards") {
+    const cardStatus=String(f.status ?? f.state ?? "active");
+    value={...value,cardId:id,accountId:text(f.accountId ?? f.account),status:cardStatus,statusLabel:labelFor(cardStatus),
+      holderEntityId:text(f.holderEntityId ?? f.cardholder) ?? owner,network:f.network ?? f.issuer,
+      last4:f.last4 ?? f.last_four ?? f.number?.slice(-4),dailySpendLimitMinorUnits:f.daily_purchase_limit,
+      dailyAtmLimitMinorUnits:f.daily_atm_limit};
+  } else if (table==="authorized_users") value={...value,authId:id,cardId:text(f.cardId ?? f.card),
     actorEntityId:text(f.actorEntityId ?? f.actor) ?? owner,spentMinor:f.spentMinor ?? f.spent ?? 0};
   else if (table==="fleet_records") value={...value,vehicleEntityId:id,vehicleRecordId:id,
     placeId:text(f.placeId ?? f.place),vehicleClass:f.vehicleClass ?? f.type ?? label,propulsion:f.propulsion ?? f.engine,
@@ -240,6 +302,35 @@ export async function resolvePackReferences(tx:Tx) {
     left join v4_redirect a on a.branch=v.branch_id and a.reality=v.reality_id and a.id=x.ref
     where k like '%EntityId' and jsonb_typeof(v.data_jsonb->k)='string' and val<>coalesce(a.target,ref) group by v.rev_id
   ) update pg_temp.rpe_blueprint_record_rev v set data_jsonb=v.data_jsonb||l.fields from links l where v.rev_id=l.rev_id`;
+  await tx`with links as (
+    select v.rev_id,jsonb_agg(case when jsonb_typeof(g.item->'actorEntityId')='string'
+      then jsonb_set(g.item,'{actorEntityId}',to_jsonb(coalesce(a.target,x.ref))) else g.item end order by g.n) grants
+    from pg_temp.rpe_blueprint_record_rev v cross join lateral jsonb_array_elements(
+      case when jsonb_typeof(v.data_jsonb->'accessGrants')='array' then v.data_jsonb->'accessGrants' else '[]' end
+    ) with ordinality g(item,n)
+    cross join lateral (select regexp_replace(g.item->>'actorEntityId','^(entity|place|quest):','') ref) x
+    left join v4_redirect a on a.branch=v.branch_id and a.reality=v.reality_id and a.id=x.ref
+    group by v.rev_id
+  ) update pg_temp.rpe_blueprint_record_rev v set data_jsonb=jsonb_set(v.data_jsonb,'{accessGrants}',l.grants)
+    from links l where v.rev_id=l.rev_id and v.data_jsonb->'accessGrants' is distinct from l.grants`;
+  await tx`update pg_temp.rpe_blueprint_record_rev v set data_jsonb=jsonb_set(v.data_jsonb,'{collectiveEntityId}',v.data_jsonb->'ownerEntityId')
+    from pg_temp.rpe_kernel_head_ptr h where v.blueprint_id='economy-core' and v.table_id='accounts' and not v.deleted
+      and v.data_jsonb->>'collectiveEntityId' is null and h.branch_id=v.branch_id and h.reality_id=v.reality_id
+      and h.entity_id=v.data_jsonb->>'ownerEntityId' and h.kind='collective' and not h.deleted`;
+  // The temporary account link is only needed until the brokerage's resolved
+  // owner and grants have been copied into holdings without a direct holder.
+  await tx`with accounts as (
+    select distinct on (branch_id,reality_id,record_id) branch_id,reality_id,record_id,
+      data_jsonb->>'ownerEntityId' owner_id,data_jsonb->'accessGrants' grants
+    from pg_temp.rpe_blueprint_record_rev where blueprint_id='economy-core' and table_id='accounts' and not deleted
+    order by branch_id,reality_id,record_id,state_seq desc
+  ) update pg_temp.rpe_blueprint_record_rev h set data_jsonb=h.data_jsonb
+      ||jsonb_build_object('holderEntityId',a.owner_id,'ownerEntityId',a.owner_id)
+      ||case when h.data_jsonb#>'{accessGrants,0}' is null and a.grants->0 is not null
+        then jsonb_build_object('accessGrants',a.grants) else '{}'::jsonb end
+    from accounts a where h.blueprint_id='economy-core' and h.table_id='holdings' and not h.deleted
+      and h.data_jsonb->>'holderEntityId' is null and a.owner_id is not null
+      and h.branch_id=a.branch_id and h.reality_id=a.reality_id and h.data_jsonb->>'account'=a.record_id`;
 }
 
 export async function projectRecords(tx:Tx,sample:()=>void) {
@@ -254,6 +345,9 @@ export async function projectRecords(tx:Tx,sample:()=>void) {
     if (!r) break;
     last=r.rev_id;
     const d=r.data_jsonb, spec=catalog.get(r.blueprint_id+":"+r.table_id);
+    // Native revisions restored from v50 bypass component().
+    if (!r.deleted && r.blueprint_id==="economy-modern-banking" && r.table_id==="payment_cards" && d.status)
+      d.statusLabel ??= labelFor(d.status);
     if (!r.deleted && r.blueprint_id==="economy-core" &&
         ["accounts","recurring_flows","holdings","property_assets","leases"].includes(r.table_id)) describe(r.table_id,d);
     if (spec?.schema?.additionalProperties===false) {

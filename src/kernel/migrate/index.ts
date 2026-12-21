@@ -133,6 +133,8 @@ export const runOfflineV4Migration = defineAsyncOp({
           if (upgrade) Object.assign(summary,await restoreV50(work,old,baseline,sample));
           if (!baseline) Object.assign(summary,await checkMoney(work));
           Object.assign(summary,await finishCandidate(work,sample,lumi));
+          // Finalization resolves owners and can add offices. Project the complete
+          // revision set once, before publication copies it with its heads and edges.
           await projectRecords(work,sample);
           await lumi?.verify();
           await publish(work,!!q.simulateChecksumMismatch,tableDigests,sample);

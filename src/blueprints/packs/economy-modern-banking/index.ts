@@ -13,7 +13,7 @@ const cardFields = {
   accountId: text, holderEntityId: text, itemEntityId: link, network: text, last4, ...limits, label: text,
 };
 const card = obj({ ...cardFields, cardId: text, replacesCardId: link, status: oneOf(["active","frozen","lost","replaced","cancelled"]),
-  seriesId:opt(text),seriesTags:opt(arr(text)),day:opt(integer),spentToday:opt(natural),withdrawnToday:opt(natural) });
+  statusLabel:opt(text),seriesId:opt(text),seriesTags:opt(arr(text)),day:opt(integer),spentToday:opt(natural),withdrawnToday:opt(natural) });
 const day = int({minimum:1,maximum:31});
 const facilityFields = {
   accountId:text,institution:opt(text),accountClass:text,overdraftLimitMinorUnits:opt(natural),
@@ -101,7 +101,7 @@ export const economyModernBankingBlueprint = defineBlueprint({
       {key:"economy-modern-banking.terms",label:"Banking terms",specId:"facilities"},
       {key:"economy-modern-banking.payroll",label:"Payroll",specId:"payroll"}],
     joinedColumns:[{key:"economy-modern-banking.card",label:"Card",field:"label",query:"cards",sortable:false}],
-    badges:[{key:"economy-modern-banking.state",label:"Card status",field:"status",query:"cards"}],
+    badges:[{key:"economy-modern-banking.state",label:"Card status",field:"statusLabel",query:"cards"}],
     detailSections:[{key:"economy-modern-banking.credit",label:"Credit lines",query:"creditLines",specId:"credit"},
       {key:"economy-modern-banking.users",label:"Authorized users",specId:"users"}],
     rowActions:[{key:"economy-modern-banking.issue",label:"Issue a card",verb:"issuePaymentCard"}],

@@ -50,7 +50,7 @@ const flowFields = {
 const flow = obj({ ...flowFields, minorUnits:opt(scale), paidAhead:opt(bool()), flowId: text, lastPeriodKey: opt(text), paidMinor: natural, arrearsMinor: natural,
   statusLabel: text, lastAccruedClockMs:opt(integer) });
 const holdingFields = {
-  holderEntityId: text, assetEntityId: link, assetLabel: text, ...interest,
+  holderEntityId: text, assetEntityId: link, assetLabel: text, ...interest, accessGrants: opt(arr(grant)),
   holdingKind: oneOf(["equity","property","lease","trust_beneficiary","debt_note","royalty_right","mineral_interest","option",
     "real_property","equity_stake"]),
   whoseOf: opt(obj({legalEntityId:text,presumedEntityId:link})), costBasisMinorUnits: opt(natural), shareClass: opt(text),

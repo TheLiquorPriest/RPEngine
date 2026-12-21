@@ -164,7 +164,7 @@ function preset(p: Preset): StarterWorldManifest {
         physicalParent: { mode: "inside", parentEntityId: povEntityId, slot: "stowed" } });
       add("economy-modern-banking", "payment_cards", "debit", { cardId: "debit", accountId: "purse",
         holderEntityId: povEntityId, itemEntityId: "card", network: "Lakeside", label: "Lakeside debit card",
-        last4: "3052", status: "active" });
+        last4: "3052", status: "active", statusLabel: "Active" });
     }
   }
   if (p.blueprintIds.includes("vehicles")) {

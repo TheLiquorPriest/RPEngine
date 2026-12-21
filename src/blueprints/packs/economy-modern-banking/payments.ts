@@ -38,7 +38,7 @@ async function issuePaymentCard(args,prior) {
       throw Error("This physical card has already been issued.");
   }
   const seriesId=prior?.seriesId ?? prior?.cardId ?? cardId;
-  const card={...args,cardId,status:"active",replacesCardId:prior?.cardId,seriesId,seriesTags:["series:"+seriesId],
+  const card={...args,cardId,status:"active",statusLabel:labelFor("active"),replacesCardId:prior?.cardId,seriesId,seriesTags:["series:"+seriesId],
     day:prior?.day,spentToday:prior?.spentToday,withdrawnToday:prior?.withdrawnToday};
   return save("payment_cards",cardId,card,(prior ? "Replaced card · " : "Issued card · ")+card.label);
 }
@@ -46,7 +46,7 @@ async function replacePaymentCard(args) {
   const old=await getCard(args.cardId);
   if (!["active","frozen","lost"].includes(old.status)) throw Error("This card has already been retired.");
   if (old.itemEntityId && old.itemEntityId===args.itemEntityId) throw Error("Choose the new physical card.");
-  await bp.put("payment_cards",old.cardId,{...old,status:"replaced"});
+  await bp.put("payment_cards",old.cardId,{...old,status:"replaced",statusLabel:labelFor("replaced")});
   return issuePaymentCard({cardId:args.newCardId,accountId:old.accountId,holderEntityId:old.holderEntityId,
     network:args.network ?? old.network,last4:args.last4,itemEntityId:args.itemEntityId,
     label:args.label ?? old.label,spendingLimitMinor:args.spendingLimitMinor ?? old.spendingLimitMinor,
@@ -60,7 +60,8 @@ async function setCardStatus({cardId,status}) {
     if (!(await bp.readEntity(card.holderEntityId))?.aliveOrIntact) throw Error("The estate must be reviewed first.");
     await usableAccount(card.accountId);
   }
-  return save("payment_cards",cardId,{...card,status},card.label+" · "+labelFor(status));
+  const statusLabel=labelFor(status);
+  return save("payment_cards",cardId,{...card,status,statusLabel},card.label+" · "+statusLabel);
 }
 async function setAuthorizedUser(args) {
   const card=await getCard(args.cardId);
@@ -115,7 +116,7 @@ async function authorizeCardPayment(args) {
     fxRate:args.fxRate,memo:args.memo ?? card.label,tags:[channel],cardAuthorizationId:card.cardId,
   });
   if (authorization) await bp.put("authorized_users",authorization.authId,authorization);
-  await bp.put("payment_cards",card.cardId,{...card,day,spentToday,withdrawnToday});
+  await bp.put("payment_cards",card.cardId,{...card,statusLabel:labelFor(card.status),day,spentToday,withdrawnToday});
   return {output:{cardId,postingIds,amountMinor,centDrift},centDrift,wordedSummary:"Paid by "+card.label+" ending in "+card.last4};
 }
 async function upsertBankingFacility(args) {
@@ -188,7 +189,7 @@ async function reviewCards(id) {
   const cards=new Set();
   for await (const c of rows("payment_cards",{ownerEntityId:id,statusKey:["active","lost","frozen"]})) {
     if (c.status!=="frozen") {
-      await bp.put("payment_cards",c.cardId,{...c,status:"frozen"});
+      await bp.put("payment_cards",c.cardId,{...c,status:"frozen",statusLabel:labelFor("frozen")});
       frozen++;
     }
     cards.add(c.seriesId ?? c.cardId);
