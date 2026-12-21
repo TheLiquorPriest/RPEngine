@@ -72,7 +72,7 @@ function ClaimRow({b,subject}:{b:Claim;subject:Subject}) {
   const {busy,save,veilOpen}=useStage(),[text,edit]=useState<string>(),[stance,choose]=useState(b.stance);
   const [episode,inspect]=useState("");
   return <article class="st-panel stack">
-    <div class="row"><span class="pill">{title(b.subjectKind)}</span><span class="pill">{human(b.claimFacet)}</span>{(veilOpen || b.stance!=="deceived") && title(b.stance)}</div>
+    <div class="row"><span class="pill">{title(b.subjectKind)}</span><span class="pill">{title(b.claimFacet)}</span>{(veilOpen || b.stance!=="deceived") && title(b.stance)}</div>
     {text==null ? <><p>{b.claimMd}</p>{veilOpen && <button disabled={busy} onClick={()=>edit(b.claimMd)}>Edit What They Believe</button>}</> :
       <><textarea aria-label="Belief" value={text} onInput={e=>edit(e.currentTarget.value)}/>
         <select aria-label="Stance" value={stance} onChange={e=>choose(e.currentTarget.value as Claim["stance"])}>

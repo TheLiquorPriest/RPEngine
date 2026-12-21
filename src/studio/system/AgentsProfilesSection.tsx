@@ -169,7 +169,10 @@ export function AgentsProfilesSection({ client, story }: SectionProps) {
   const [dismissed, dismiss] = useState(false);
   const rows = agents.data?.items;
   if (!rows) return <ReadStatus {...agents} label="Company" />;
-  const groups = Map.groupBy(rows, a => title(a.tier) + " · " + title(a.desk));
+  const groups = Map.groupBy(rows, a => {
+    const desk = a.desk === "all_rw" ? "Read & Write" : a.desk === "all_read" ? "Read Only" : title(a.desk);
+    return title(a.tier) + " · " + desk;
+  });
   const updates = rows.filter(a => a.updateAvailable);
   const chosen = rows.filter(a => selected.includes(a.role));
   function toggle(group: Agent[], value: boolean) {
