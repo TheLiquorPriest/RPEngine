@@ -14,7 +14,6 @@
     "test/studio/system-assistant.test.ts": 5549,
     "test/api/system-ops.test.ts": 5375,
     "test/studio/stage-showrun.test.ts": 4805,
-    "test/pipeline/rph-host.test.ts": 4363,
     "test/studio/play-library.test.ts": 4186,
     "test/blueprints/sdk-cascade.test.ts": 4048,
     "test/supervisor/supervisor.test.ts": 3953,

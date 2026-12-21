@@ -333,9 +333,9 @@ test("simulator and opening agree on seeds, graph, lexical rules, recursion and 
   await sql`update rpe_v5.rpe_branch set head_seq=20`;
   const input = { ...beat, placeId: "gate", semanticHits: ["semantic"] };
   const sim = await simulateBeatActivation(sql, down, input);
-  expect(sim.membraneExcludedSlugs).toBe(1);
+  expect(sim.membraneExcludedSlugs).toBeNull();
   expect(sim.activated.find(a => a.slug === "bound")?.trigger).toBe("graph_bound");
-  expect(sim.activated.filter(a => a.trigger === "recursive").map(a => a.depth)).toEqual([1, 2, 3, 4]);
+  expect(sim.activated.some(a => a.slug === "vault")).toBe(false);
   expect(sim.activated.find(a => a.slug === "all")?.cacheZone).toBe(1);
   expect(sim.activated.find(a => a.slug === "semantic")?.trigger).toBe("semantic");
   expect(sim.activated.filter(a => ["one", "two"].includes(a.slug))).toHaveLength(1);

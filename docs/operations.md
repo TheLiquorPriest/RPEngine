@@ -26,6 +26,17 @@ Inputs — `proposedName?`, `claimSummary`, `scopeTags?`, `kind?`, `placeId?`, `
 | `placeId` | Relevant place for the fit check. |
 | `realityId` | Relevant reality when it differs from the active one. |
 
+### `canon_read`
+
+Open an available Living World Wiki article within your membrane.
+
+Inputs — `slug`, `asOfStateSeq?`
+
+| Field | Meaning |
+| --- | --- |
+| `slug` | Public slug or handle of the available article. |
+| `asOfStateSeq` | Optional branch state revision for historical inspection. |
+
 ### `cast_objection`
 
 Challenge a told beat that put words or action on your account.
@@ -36,7 +47,7 @@ Inputs — `turnSeq`, `beatIndex`, `reason`
 
 Find cited words, beats, receipts or Wiki passages within your view.
 
-Inputs — `query`, `lens?`, `characterSeatId?`, `limit?`, `cursor?`, `asOfTurnSeq?`, `asOfStateSeq?`, `realityId?`, `layers?`, `fromTurnSeq?`, `toTurnSeq?`, `fromClockMs?`, `toClockMs?`, `placeSubtreeId?`, `speakerIds?`, `blueprintId?`, `branchScope?`
+Inputs — `query`, `lens?`, `characterSeatId?`, `limit?`, `cursor?`, `asOfTurnSeq?`, `asOfStateSeq?`, `realityId?`, `layers?`, `fromTurnSeq?`, `toTurnSeq?`, `fromClockMs?`, `toClockMs?`, `placeSubtreeId?`, `speakerIds?`, `entityIds?`, `blueprintId?`, `branchScope?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/search`
 
@@ -130,7 +141,7 @@ Inputs — `slug?`, `entityId?`, `expectedCanonRev`
 
 Preview a permitted template as a particular reader at a particular turn.
 
-Inputs — `branchId`, `surface`, `template`, `audiences`, `realityId?`, `asOfTurnSeq?`, `cacheZone?`
+Inputs — `branchId`, `surface`, `template`, `audiences`, `realityId?`, `asOfTurnSeq?`, `asOfStateSeq?`, `allowLegacyOutlets?`, `cacheZone?`
 
 Shared route `POST /api/v1/worlds/:worldId/macros/evaluate`
 
@@ -234,7 +245,7 @@ Inputs — `roomId`, `to`, `text`
 
 Amend the authorized Wiki section, binding or template.
 
-Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `collectionId?`, `entityId?`, `humanHandle?`, `activationRule?`
+Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `collectionId?`, `entityId?`, `humanHandle?`, `publicTitle?`, `publicSlug?`, `epistemicTier?`, `nativeActivation?`, `tier3Scope?`, `retconFence?`, `needsPublicReview?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/wiki/articles`
 

@@ -10,4 +10,4 @@ Separate enduring character truth from change earned here. Tier 3 holds the endu
 
 For an ensemble bind who to memberEntityId. Promote that identity with all three tiers, private desk and sensory history intact. Check that a neighbor's recollection stayed behind. Keep trust for direct dialogue separate from casting and from permission to play a human seat.
 
-Read understudy.md before offering a player a mode. Off leaves the seat to them. Mind can keep the interior. Spirit stays inside their stated intent. Free covers only the open span they delegate. Check the first reserved decision, and keep private thought out of the room.
+Read the unified understudy role (.agents/understudy/system-prompt.md) before offering a player a mode. Off leaves the seat to them. Mind can keep the interior. Spirit stays inside their stated intent. Free covers only the open span they delegate. Check the first reserved decision, and keep private thought out of the room.

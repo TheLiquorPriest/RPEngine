@@ -362,8 +362,8 @@ test("all 20 situation transitions use the same branch and enforce player and gr
     .toMatchObject({ joined:true,beatIndex:1 });
   const impersonate = { situation:"impersonate" as const,input:{ ...branch,actorId:"reed",intent:"Leave." },
     understudy:async (_mode:"spirit"|"free",intent:string) => "I " + intent.toLowerCase() };
-  expect(await dispatch(impersonate)).toEqual({ parked:true,actorId:"reed" });
-  await sql`UPDATE rpe_v5.rpe_cast_tier3_self SET understudy_mode='spirit'`;
+  await expect(dispatch(impersonate)).rejects.toMatchObject({ code:"player_agency_violation",status:409 });
+  await sql`UPDATE rpe_v5.rpe_cast_seat_config SET understudy_mode='spirit' WHERE actor_id='reed'`;
   expect(await dispatch(impersonate)).toMatchObject({ playedBy:"understudy",prose:"I leave." });
   await dispatch({ situation:"swipe",input:{ ...head,mode:"another_telling",play:async () => ({ beats:[narrator("Tide.")] }) } });
   await dispatch({ situation:"revise",input:{ ...head,replacement:[narrator("Surf.")] } });

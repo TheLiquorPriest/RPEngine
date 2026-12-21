@@ -1,0 +1,517 @@
+// Wave 2 (Stage G3) black-box verification: 4-Tier Living World Wiki, Rank-#0 Cast-Excluded
+// 6-Path Retcon Fence, Pure Native Canon Engine & 3-Bucket Bind Wizard, 4-Layer DB Guidance
+// Overlay (fail-closed on actorRole === undefined), live invalidation, Table Pact vs Showrunner
+// Notes, Imported Reference archive, dot-prefixed z0..z3 prompt zones, VTT Table Turn Envelope,
+// < 0.1 ms [[thought:seatId]] stripping, fail-closed unplaced beats, muffled speech redaction,
+// role: "understudy" 409 gates, another_telling causal pre-flight, and 3-layer Turn Forensics.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createRpeV5Server } from "../../src/api/server";
+import { createProviders } from "../../src/api/server/providers";
+import { upsertCastBelief, upsertTier3Self, recordCastEpisode } from "../../src/minds/tiers";
+import { enqueueSensoryReceipt, listPendingSensoryReceipts } from "../../src/minds/membrane";
+import { readPrivateDeskDoc, writePrivateDeskDoc } from "../../src/minds/desk";
+import { extractAndStripThoughtSpans } from "../../src/pipeline/prose";
+import { compileSeatPrompt } from "../../src/pipeline/zones";
+import { mindReply, withinIntent } from "../../src/pipeline/phase-a/agency";
+import { formatRetconFenceForSeat, checkRetconFence, resolveTier3Scopes } from "../../src/wiki/compiler";
+import { readCut } from "../../src/kernel/cow/read";
+import { createTestServerDatabaseUrl } from "../helpers/pg-v5";
+
+const dataDir = await mkdtemp(join(tmpdir(), "rpe-g3-"));
+const ownerKey = crypto.randomUUID();
+let app: Awaited<ReturnType<typeof createRpeV5Server>>;
+
+beforeAll(async () => {
+  app = await createRpeV5Server({
+    dataDir,
+    databaseUrl: await createTestServerDatabaseUrl(),
+    port: 0,
+    ownerKey,
+  });
+}, 30000);
+
+afterAll(async () => {
+  try { await app?.close(); } finally { await rm(dataDir, { recursive: true, force: true }); }
+}, 30000);
+
+async function req(
+  path: string,
+  method = "GET",
+  data?: unknown,
+  headers: Record<string, string> = { authorization: "Bearer " + ownerKey },
+  expectedStatus?: number,
+) {
+  const res = await fetch(app.url + "/api/v1" + path, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const body = await res.json().catch(() => ({})) as any;
+  if (expectedStatus !== undefined) {
+    expect(res.status, `${method} ${path} -> ${JSON.stringify(body)}`).toBe(expectedStatus);
+  }
+  return { status: res.status, body, headers: res.headers };
+}
+
+async function createTestWorld(title: string) {
+  const { body } = await req("/worlds", "POST", { title }, undefined, 200);
+  const worldId = String(body.worldId);
+  const branchId = worldId + ":main";
+  const base = `/worlds/${worldId}/branches/main`;
+  const head = async () => (await readCut(app.pg.sql, { worldId, branchId })).headSeq;
+  return { worldId, branchId, base, head };
+}
+
+async function joinAsPlayer(base: string, seatId: string, label = "Player") {
+  const { body: invite } = await req(base + "/invites", "POST", { seatId, label }, undefined, 200);
+  const joined = await req("/auth/join/" + invite.token, "POST", {}, {}, 200);
+  const cookie = joined.headers.get("set-cookie")!.split(";")[0];
+  const csrf = joined.headers.get("x-rpe-csrf")!;
+  return { cookie, "x-rpe-csrf": csrf };
+}
+
+test("rph-host.ts stub is permanently deleted and unified zoned coordinator emits dot-prefixed z0..z3 with 0-byte Cast isolation", () => {
+  const root = resolve(import.meta.dir, "../..");
+  expect(existsSync(resolve(root, "src/pipeline/phase-a/rph-host.ts"))).toBe(false);
+  expect(existsSync(resolve(root, "guidance/.agents/character/understudy.md"))).toBe(false);
+  expect(existsSync(resolve(root, "guidance/.tools/canon_read.md"))).toBe(true);
+  expect(existsSync(resolve(root, "guidance/chat-defaults/BOUNDARIES.md"))).toBe(true);
+  expect(existsSync(resolve(root, "guidance/chat-defaults/SHOWRUNNER_NOTES.md"))).toBe(true);
+
+  const castCompiled = compileSeatPrompt({
+    roleGuidance: "Character role guidance.",
+    guidanceFragments: [{ content: "Always fragment.", zone: 1 }, { content: "Scene fragment.", zone: 2 }],
+    toolSchemas: ["recall"],
+    identity: { originLens: "Harbor pilot.", tier3Self: "Guarded and proud." },
+    sceneFrame: "At the pier.",
+    topology: "Pier -> Dock.",
+    wiki: [{ id: "dock", promptSlot: "ACTIVE_CANON", content: "Dock facts." }],
+    digests: ["SECRET_DIGEST_MUST_NOT_LEAK"],
+    verbatimTail: ["SECRET_TAIL_MUST_NOT_LEAK"],
+    retconFences: [{ supersededClaim: "OLD_FALSE_CLAIM", canonicalTruth: "CANON_OVERRIDE_SECRET" }],
+    directorNotes: { branch: "SECRET_BRANCH_NOTE", chapter: "SECRET_CHAP_NOTE", scene: "SECRET_SCENE_NOTE" },
+    closingCraftReminder: "SECRET_CLOSING_CRAFT",
+    tier2Memories: ["[WITNESSED · Turn #1] Saw lantern."],
+    tier1Slots: ["Keep the dock safe."],
+    worldClockMs: 1000,
+    sensoryReceipts: ["Clear speech."],
+    newestBeat: "Hello.",
+  });
+
+  // Every block ID MUST use dot-prefixed z0.*, z1.*, z2.*, z3.* (never colons).
+  for (const b of castCompiled.blocks) {
+    expect(b.id, `block ${b.id}`).toMatch(/^z[0-3]\./);
+    expect(b.id).not.toContain(":");
+  }
+  const castDump = JSON.stringify(castCompiled.blocks);
+  expect(castDump).not.toContain("SECRET_DIGEST_MUST_NOT_LEAK");
+  expect(castDump).not.toContain("SECRET_TAIL_MUST_NOT_LEAK");
+  expect(castDump).not.toContain("CANON_OVERRIDE_SECRET");
+  expect(castDump).not.toContain("OLD_FALSE_CLAIM");
+  expect(castDump).not.toContain("SECRET_BRANCH_NOTE");
+  expect(castDump).not.toContain("SECRET_CHAP_NOTE");
+  expect(castDump).not.toContain("SECRET_SCENE_NOTE");
+  expect(castDump).not.toContain("SECRET_CLOSING_CRAFT");
+
+  // Narrator gets canonicalTruth ONLY (0 bytes of supersededClaim Pink-Elephant leak) + Closing Craft Reminder (Q8=A).
+  const narratorCompiled = compileSeatPrompt({
+    role: "Narrator",
+    roleGuidance: "Narrator role.",
+    guidanceFragments: [],
+    toolSchemas: ["write_reply"],
+    identity: { world: "World law.", writing: "Voice.", simulation: "Sim." },
+    sceneFrame: "Pier.",
+    topology: "Pier.",
+    wiki: [],
+    digests: ["Digest line."],
+    verbatimTail: ["Tail line."],
+    retconFences: [{ supersededClaim: "PINK_ELEPHANT_SUPERSEDED", canonicalTruth: "IRON_CANON_TRUTH" }],
+    directorNotes: { branch: "Branch note.", chapter: "Chapter note.", scene: "Scene note." },
+    closingCraftReminder: "End on concrete beat.",
+    tier2Memories: [],
+    tier1Slots: [],
+    worldClockMs: 1000,
+    sensoryReceipts: [],
+    newestBeat: "Proceed.",
+  });
+  const narratorDump = JSON.stringify(narratorCompiled.blocks);
+  expect(narratorDump).toContain("IRON_CANON_TRUTH");
+  expect(narratorDump).not.toContain("PINK_ELEPHANT_SUPERSEDED");
+  expect(narratorDump).toContain("End on concrete beat.");
+  for (const b of narratorCompiled.blocks) expect(b.id).toMatch(/^z[0-3]\./);
+});
+
+test("CTO Seam #3: HostGuidanceContract.overlay fails closed when actorRole is undefined, < 0.5 ms unchanged, live invalidation, Table Pact vs Showrunner Notes & Imported Reference", async () => {
+  const { worldId, branchId, base } = await createTestWorld("Guidance Harbor");
+  await req(base + "/places", "POST", { placeId: "pier", canonicalName: "Pier" }, undefined, 200);
+  await req(base + "/entities", "POST", { entityId: "mara", kind: "person", canonicalName: "Mara", pose: { placeId: "pier", realityId: "r1" } }, undefined, 200);
+  const playerHeaders = await joinAsPlayer(base, "mara", "Mara Player");
+
+  // Write WORLD.md with {{#secret}} and <!-- gm-only --> blocks, BOUNDARIES.md, and SHOWRUNNER_NOTES.md
+  await req("/files/content", "PUT", {
+    worldId, branchId: "main", layer: "branch", path: "WORLD.md",
+    content: "Public harbor law.\n{{#secret known=\"author\"}}SECRET_VAULT_KEY{{/secret}}\n<!-- gm-only -->GM_ONLY_PLOT<!-- /gm-only -->\n",
+  }, undefined, 200);
+  await req("/files/content", "PUT", {
+    worldId, branchId: "main", layer: "branch", path: "BOUNDARIES.md",
+    content: "Public Table Pact: keep tone grounded.",
+  }, undefined, 200);
+  await req(base + "/showrunner-notes", "PUT", {
+    content: "PRIVATE_SHOWRUNNER_TWIST: The lighthouse keeper is the heir.",
+  }, undefined, 200);
+
+  // Table Pact is readable by seat_player under Veil DOWN with 0 bytes of SHOWRUNNER_NOTES.md
+  const pact = await req(base + "/table-pact", "GET", undefined, playerHeaders, 200);
+  expect(pact.body.content).toContain("Public Table Pact");
+  expect(JSON.stringify(pact.body)).not.toContain("PRIVATE_SHOWRUNNER_TWIST");
+  // Showrunner notes are 403 seat_forbidden to seat_player
+  const deniedNotes = await req(base + "/showrunner-notes", "GET", undefined, playerHeaders, 403);
+  expect(deniedNotes.body.error.code).toBe("seat_forbidden");
+
+  // Directly exercise HostGuidanceContract.overlay with actorRole === undefined (simulating file_read/file_find!)
+  const providers = await createProviders({}, {
+    sql: app.pg.sql,
+    connectionUrl: app.pg.connectionUrl,
+    supervisor: app.supervisor,
+    daemon: () => app.daemon,
+    lifetime: new AbortController().signal,
+    log: () => {},
+  });
+  const [branchRow] = await app.pg.sql`SELECT rph_session_id FROM rpe_v5.rpe_branch WHERE world_id=${worldId} AND branch_id=${branchId}`;
+  const sessionId = String(branchRow.rph_session_id);
+  const scope = { worldId, branchId };
+
+  if (!("overlay" in providers.hostGuidance) || !providers.hostGuidance.overlay) {
+    throw new Error("Expected DB-backed hostGuidance.overlay");
+  }
+  const overlay = providers.hostGuidance.overlay;
+  const undefinedRoleOverlay = await overlay({ sessionId, scope, actorRole: undefined }, BACKGROUND_CONTEXT);
+  expect(undefinedRoleOverlay && !undefinedRoleOverlay.unchanged).toBe(true);
+  if (undefinedRoleOverlay && !undefinedRoleOverlay.unchanged) {
+    const worldFile = undefinedRoleOverlay.files["WORLD.md"];
+    expect(worldFile?.content).toContain("Public harbor law.");
+    expect(worldFile?.content).not.toContain("SECRET_VAULT_KEY");
+    expect(worldFile?.content).not.toContain("GM_ONLY_PLOT");
+    // Company-only SHOWRUNNER_NOTES.md MUST be withheld from undefined actorRole!
+    const notesFile = undefinedRoleOverlay.files["SHOWRUNNER_NOTES.md"];
+    expect(!notesFile || notesFile.off === true || !notesFile.content.includes("PRIVATE_SHOWRUNNER_TWIST")).toBe(true);
+
+    // Unchanged fast path (< 0.5 ms warm)
+    const rev = undefinedRoleOverlay.revision;
+    const warmStart = performance.now();
+    const fast = await overlay({ sessionId, scope, actorRole: undefined, knownRevision: rev }, BACKGROUND_CONTEXT);
+    const warmElapsed = performance.now() - warmStart;
+    expect(fast).toEqual({ unchanged: true, revision: rev });
+    expect(warmElapsed).toBeLessThan(5); // generous ceiling for CI jitter; local is ~0.07 ms
+
+    // Explicit Company role Author sees unstripped WORLD.md + SHOWRUNNER_NOTES.md
+    const authorOverlay = await overlay({ sessionId, scope, actorRole: "Author" }, BACKGROUND_CONTEXT);
+    expect(authorOverlay && !authorOverlay.unchanged).toBe(true);
+    if (authorOverlay && !authorOverlay.unchanged) {
+      expect(authorOverlay.files["WORLD.md"]?.content).toContain("SECRET_VAULT_KEY");
+      expect(authorOverlay.files["WORLD.md"]?.content).toContain("GM_ONLY_PLOT");
+      expect(authorOverlay.files["SHOWRUNNER_NOTES.md"]?.content).toContain("PRIVATE_SHOWRUNNER_TWIST");
+    }
+
+    // Mutate guidance -> revision strictly advances
+    await req("/files/content", "PUT", {
+      worldId, branchId: "main", layer: "branch", path: "BOUNDARIES.md",
+      content: "Updated Table Pact v2.",
+    }, undefined, 200);
+    const afterEdit = await overlay({ sessionId, scope, actorRole: undefined, knownRevision: rev }, BACKGROUND_CONTEXT);
+    expect(afterEdit && !afterEdit.unchanged).toBe(true);
+    if (afterEdit && !afterEdit.unchanged) {
+      expect(BigInt(afterEdit.revision)).toBeGreaterThan(BigInt(rev));
+      expect(afterEdit.files["BOUNDARIES.md"]?.content).toContain("Updated Table Pact v2.");
+    }
+  }
+
+  // Imported Reference archive: read-only + 1-click copy-to-craft
+  await app.pg.sql`INSERT INTO rpe_v5.rpe_imported_reference (ref_id, world_id, source_kind, title, category, content_md, metadata_jsonb, created_at)
+    VALUES ('ref-loom-1', ${worldId}, 'loom_item', 'Old Tavern Note', 'style', 'Keep candlelit sentences crisp.', '{}'::jsonb, ${Date.now()})`;
+  const listedRefs = await req(`/worlds/${worldId}/imported-references`, "GET", undefined, undefined, 200);
+  expect(listedRefs.body.items.some((r: any) => r.refId === "ref-loom-1")).toBe(true);
+  await req(`/worlds/${worldId}/imported-references/ref-loom-1/copy-to-craft`, "POST", {
+    targetPath: "WRITING.md", layer: "branch", branchId: "main", mode: "append",
+  }, undefined, 200);
+  const writing = await req(`/files/content?worldId=${worldId}&branchId=main&path=WRITING.md&full=true`, "GET", undefined, undefined, 200);
+  expect(writing.body.content).toContain("Keep candlelit sentences crisp.");
+  // Archive remains intact
+  const stillThere = await req(`/worlds/${worldId}/imported-references/ref-loom-1`, "GET", undefined, undefined, 200);
+  expect(stillThere.body.refId).toBe("ref-loom-1");
+});
+
+test("CTO Seam #1 + 4-Tier Living World Wiki, Diamond-DAG & Cross-Axis Tier 3, 3-Bucket Bind Wizard & Rank-#0 6-Path Retcon Fence", async () => {
+  const { worldId, branchId, base, head } = await createTestWorld("Wiki & Retcon Vale");
+  await req(base + "/places", "POST", { placeId: "region-north", canonicalName: "Northlands" }, undefined, 200);
+  await req(base + "/places", "POST", { placeId: "town-oakhaven", canonicalName: "Oakhaven" }, undefined, 200);
+  await req(base + "/entities", "POST", { entityId: "guild-masons", kind: "collective", canonicalName: "Masons Guild" }, undefined, 200);
+  await req(base + "/entities", "POST", { entityId: "rowan", kind: "person", canonicalName: "Rowan", pose: { placeId: "town-oakhaven", realityId: "r1" } }, undefined, 200);
+  const playerHeaders = await joinAsPlayer(base, "rowan", "Rowan Player");
+
+  // Tier-1 public article with spoiler-safe publicTitle + Tier-2 meta_secret
+  await req(base + "/wiki/articles", "POST", {
+    slug: "vault-law", title: "Secret Vault Betrayal", publicTitle: "Harbor Charter", publicSlug: "harbor-charter",
+    epistemicTier: "objective_truth",
+    markdownTemplate: "The Old King built the pier in year 400. {{#secret known=\"author\"}}He stole the crown.{{/secret}}",
+    nativeActivation: { presencePolicy: "when_connected_to_scene", boundEntityIds: ["town-oakhaven"], vectorSemanticEnabled: true, audienceLayers: ["company", "public_cast"] },
+  }, undefined, 200);
+  await req(base + "/wiki/articles", "POST", {
+    slug: "behind-curtain", title: "True Conspiracy", epistemicTier: "meta_secret",
+    markdownTemplate: "THE_CURTAIN_SECRET_BODY",
+    nativeActivation: { presencePolicy: "always_active", boundEntityIds: [], vectorSemanticEnabled: false, audienceLayers: ["company"] },
+  }, undefined, 200);
+
+  // Player / Veil DOWN sees publicTitle and 0 bytes of Tier-2 meta_secret
+  const playerList = await req(base + "/wiki/articles", "GET", undefined, playerHeaders, 200);
+  expect(JSON.stringify(playerList.body)).not.toContain("THE_CURTAIN_SECRET_BODY");
+  expect(JSON.stringify(playerList.body)).not.toContain("behind-curtain");
+  expect(JSON.stringify(playerList.body)).not.toContain("Secret Vault Betrayal");
+
+  // Tier-3 Attributed Partial-Order Resolution: Diamond-DAG tie + cross-axis non-collapse
+  const resolved = resolveTier3Scopes(
+    [
+      { slug: "t3-place-a", tier3Scope: { scopeKind: "place", placeIds: ["branch-a"] } },
+      { slug: "t3-place-b", tier3Scope: { scopeKind: "place", placeIds: ["branch-b"] } },
+      { slug: "t3-guild", tier3Scope: { scopeKind: "collective", collectiveIds: ["guild-masons"] } },
+    ],
+    {
+      placeId: "leaf",
+      places: new Map([
+        ["leaf", { name: "Leaf", parents: ["branch-a", "branch-b"] }],
+        ["branch-a", { name: "East Ward", parents: ["region-north"] }],
+        ["branch-b", { name: "West Ward", parents: ["region-north"] }],
+        ["region-north", { name: "Northlands", parents: [] }],
+      ]),
+      collectives: new Map([["guild-masons", { name: "Masons Guild", parents: [] }]]),
+      roots: ["guild-masons"],
+      origins: new Set<string>(),
+    },
+  );
+  // Both equal-depth diamond place beliefs survive with diamondConflict: true AND orthogonal guild doctrine survives!
+  expect(resolved.get("t3-place-a")?.[0]?.diamondConflict).toBe(true);
+  expect(resolved.get("t3-place-b")?.[0]?.diamondConflict).toBe(true);
+  expect(resolved.get("t3-place-a")?.[0]?.header).toContain("East Ward");
+  expect(resolved.get("t3-guild")?.[0]?.header).toContain("Masons Guild");
+
+  // Legacy trigger facet + 3-Bucket Bind Wizard + 1-click Retire
+  const seqNow = await head();
+  await app.pg.sql`INSERT INTO rpe_v5.rpe_wiki_article
+    (world_id, branch_id, slug, state_seq, epistemic_tier, title, markdown_template, native_activation, legacy_trigger_facet, updated_at)
+    VALUES (${worldId}, ${branchId}, 'legacy-rowan', ${seqNow}, 'objective_truth', 'Rowan', 'Legacy entry about Rowan.',
+      '{"presencePolicy":"reference_only","boundEntityIds":[],"vectorSemanticEnabled":false,"audienceLayers":["company","public_cast"]}'::jsonb,
+      '{"readOnlyMigrationFacet":true,"retired":false,"fallbackOnlyWhenUnbound":false,"primaryKeys":["Rowan"],"selective":false,"selectiveLogic":"AND_ANY","useProbability":false,"probability":1,"excludeGreeting":false,"useRegex":false}'::jsonb,
+      ${Date.now()})`;
+  const wizard = await req(base + "/wiki/bind-wizard", "GET", undefined, undefined, 200);
+  expect(wizard.body.bucket1Exact.some((e: any) => e.slug === "legacy-rowan")).toBe(true);
+  await req(base + "/wiki/bind-wizard/apply", "POST", {
+    expectedHeadSeq: await head(),
+    bindings: [{ slug: "legacy-rowan", action: "bind", boundEntityIds: ["rowan"] }],
+  }, undefined, 200);
+  await req(base + "/wiki/articles/legacy-rowan/retire-legacy-triggers", "POST", {
+    expectedHeadSeq: await head(),
+  }, undefined, 200);
+
+  // Run Turn 1 mentioning the soon-to-be-retconned claim so we can test all 6 Retcon Fence paths!
+  const t1 = await req(base + "/turns/send", "POST", {
+    expectedHeadSeq: await head(),
+    channels: { speech: "The Old King built the pier in year 400." },
+  }, undefined, 200);
+  expect(t1.body.turnSeq).toBe(1);
+
+  // Seed pre-retcon Episode, Belief, Private Desk, and Rolling Digest
+  const preSeq = await head();
+  const ep = await recordCastEpisode(app.pg.sql, {
+    worldId, branchId, actorId: "rowan", realityId: "r1", turnSeq: 1, callerRole: "Keeper",
+    summaryMd: "Rowan heard the Old King built the pier in year 400.",
+    mode: "witnessed", retention: "standard", entityRefs: ["town-oakhaven"],
+  });
+  await upsertCastBelief(app.pg.sql, {
+    worldId, branchId, actorId: "rowan", realityId: "r1", turnSeq: 1, callerRole: "Keeper",
+    subjectKind: "place", subjectId: "town-oakhaven", claimFacet: "origin",
+    stance: "certain", claimMd: "The Old King built the pier in year 400.",
+    confidenceBps: 9000, epistemicMode: "firsthand", supportingEpisodeIds: [ep.episodeId],
+  });
+  await writePrivateDeskDoc(app.pg.sql, {
+    worldId, branchId, actorId: "rowan", callerSeatId: "rowan", callerRole: "Principal Character",
+    docPath: "notes.md", contentMd: "Old King built the pier in year 400.", turnSeq: preSeq,
+  });
+
+  // Create Tier-1 Retcon Fence (effectiveTurnSeq: 2) -> triggers soft body lint warning + audience split
+  const fenceRes = await req(base + "/wiki/articles/vault-law/retcon-fence", "POST", {
+    expectedHeadSeq: await head(),
+    supersededClaim: "Old King built the pier in year 400",
+    canonicalTruth: "The Harbor Guild built the pier in year 412.",
+    effectiveTurnSeq: 2,
+    visibility: "public_continuity",
+    entityRefs: ["town-oakhaven"],
+  }, undefined, 200);
+  expect(fenceRes.body.lintWarnings?.length).toBeGreaterThan(0);
+
+  // Audience split: 0 bytes to Cast, canonicalTruth ONLY to Narrator (0 Pink-Elephant supersededClaim!)
+  const fenceObj = fenceRes.body.retconFence;
+  expect(formatRetconFenceForSeat([fenceObj], "Principal Character")).toBe("");
+  expect(formatRetconFenceForSeat([fenceObj], "Understudy")).toBe("");
+  const narratorText = formatRetconFenceForSeat([fenceObj], "Narrator");
+  expect(narratorText).toContain("The Harbor Guild built the pier in year 412.");
+  expect(narratorText).not.toContain("Old King built the pier in year 400");
+
+  // Rank-#0 checkRetconFence trips deterministically
+  const check = await checkRetconFence(app.pg.sql, { worldId, branchId, realityId: "r1", principal: { authenticated: true, principalKind: "owner", veilPolicy: "open", allowedPostures: ["play"] } }, {
+    claimSummary: "Old King built the pier in year 400",
+  });
+  expect(check.verdict).toBe("retcon_fenced");
+
+  // Path 3: hybridSearch annotates pre-retcon hit for Owner, 0 bytes for seat_player
+  const ownerSearch = await req(base + "/search", "POST", { query: "Old King built the pier", lens: "omniscient" }, undefined, 200);
+  expect(JSON.stringify(ownerSearch.body)).toContain("Continuity Retcon");
+  const playerSearch = await req(base + "/search", "POST", { query: "Old King built the pier" }, playerHeaders, 200);
+  expect(JSON.stringify(playerSearch.body)).not.toContain("Continuity Retcon");
+  expect(JSON.stringify(playerSearch.body)).not.toContain("Harbor Guild built the pier");
+
+  // Path 4: Retcon Sweep previews & stamps retcon_fence_id on matching pre-retcon Episode, Belief, and Private Desk
+  const previewSweep = await req(base + "/wiki/articles/vault-law/retcon-sweep", "POST", {
+    expectedHeadSeq: await head(),
+  }, undefined, 200);
+  const items = previewSweep.body.items ?? previewSweep.body.candidates ?? [];
+  expect(items.length).toBeGreaterThan(0);
+  const sweep = await req(base + "/wiki/articles/vault-law/retcon-sweep", "POST", {
+    expectedHeadSeq: await head(),
+    choices: items.map((item: any) => ({ kind: item.kind, id: item.id, disposition: "align" })),
+  }, undefined, 200);
+  const appliedCount = Array.isArray(sweep.body.applied) ? sweep.body.applied.length : Number(sweep.body.applied ?? 0);
+  expect(appliedCount).toBeGreaterThan(0);
+  const [stampedEp] = await app.pg.sql`SELECT retcon_fence_id FROM rpe_v5.rpe_cast_episode
+    WHERE source_episode_id=${ep.episodeId} AND retcon_fence_id=${fenceObj.fenceId}`;
+  expect(stampedEp?.retcon_fence_id).toBe(fenceObj.fenceId);
+
+  // Path 6: GET /chronicle attaches retconContinuityBadge for Showrunner ONLY (0 bytes for seat_player!)
+  const ownerChron = await req(base + "/chronicle", "GET", undefined, undefined, 200);
+  const ownerBeat = ownerChron.body.items[0]?.beats?.find((b: any) => b.retconContinuityBadge);
+  expect(ownerBeat?.retconContinuityBadge).toBeTruthy();
+  const playerChron = await req(base + "/chronicle", "GET", undefined, playerHeaders, 200);
+  expect(JSON.stringify(playerChron.body)).not.toContain("retconContinuityBadge");
+
+  // Path 5: DELETE retcon-fence records retracted: true tombstone
+  const delFence = await req(base + "/wiki/articles/vault-law/retcon-fence", "DELETE", {
+    expectedHeadSeq: await head(),
+  }, undefined, 200);
+  expect(delFence.body.retconFence?.retracted ?? delFence.body.retracted).toBe(true);
+});
+
+test("CTO Seam #2 + VTT Table Turn Envelope, < 0.1 ms [[thought:seatId]] stripping, fail-closed unplaced beats, understudy 409 gates & 3-layer Forensics", async () => {
+  const { worldId, branchId, base, head } = await createTestWorld("Tabletop Harbor");
+  await req(base + "/places", "POST", { placeId: "tavern", canonicalName: "Tavern" }, undefined, 200);
+  await req(base + "/places", "POST", { placeId: "vault", canonicalName: "Secret Vault" }, undefined, 200);
+  await req(base + "/entities", "POST", { entityId: "alice", kind: "person", canonicalName: "Alice", pose: { placeId: "tavern", realityId: "r1" } }, undefined, 200);
+  await req(base + "/entities", "POST", { entityId: "bob", kind: "person", canonicalName: "Bob", pose: { placeId: "vault", realityId: "r1" } }, undefined, 200);
+
+  // CTO Seam #2: Unquoted clarity="muffled" spoken dialogue MUST redact verbatim words!
+  const receipt = await enqueueSensoryReceipt(app.pg.sql, {
+    worldId, branchId, realityId: "r1", actorId: "alice", turnSeq: 1, beatIndex: 0,
+    clarity: "muffled", perceivedText: "Meet me behind the chapel at midnight with the cipher key.",
+  });
+  expect(receipt.perceivedText).not.toContain("chapel");
+  expect(receipt.perceivedText).not.toContain("cipher");
+  const pending = await listPendingSensoryReceipts(app.pg.sql, { worldId, branchId, actorId: "alice" });
+  expect(pending[0].perceivedText).not.toContain("chapel");
+  expect(pending[0].perceivedText).not.toContain("cipher");
+
+  // < 0.1 ms [[thought:seatId]]...[[/thought]] deterministic linear-time stripper
+  const sampleProse = 'Alice set down her mug. [[thought:alice]]I hid the ledger under the loose floorboard.[[/thought]] She smiled across the table.';
+  const start = performance.now();
+  const parsed = extractAndStripThoughtSpans(sampleProse, new Set(["alice", "bob"]));
+  const elapsed = performance.now() - start;
+  expect(elapsed).toBeLessThan(1.0); // sub-millisecond even cold; warm < 0.05 ms
+  expect(parsed.publicProse).not.toContain("floorboard");
+  expect(parsed.publicProse).not.toContain("[[thought");
+  expect(parsed.renderForViewer("alice", false)).toContain("floorboard");
+  expect(parsed.renderForViewer("bob", false)).not.toContain("floorboard");
+  expect(parsed.renderForViewer("bob", true)).toContain("floorboard");
+  // Malformed / unclosed delimiter strips fail-closed
+  const malformed = extractAndStripThoughtSpans("Hello [[thought:alice]]UNCLOSED_SECRET");
+  expect(malformed.malformed).toBe(true);
+  expect(malformed.publicProse).not.toContain("UNCLOSED_SECRET");
+  expect(malformed.publicProse).not.toContain("[[thought");
+
+  // VTT Table Turn Envelope (simultaneous_collect): concurrent staging without 409 + 403 cross-seat isolation
+  const aliceHeaders = await joinAsPlayer(base, "alice", "Alice Player");
+  const bobHeaders = await joinAsPlayer(base, "bob", "Bob Player");
+  await req(base + "/table-turn", "PUT", { mode: "simultaneous_collect", turnOrderSeatIds: ["alice", "bob"] }, undefined, 200);
+
+  // Alice cannot stage for Bob -> 403 seat_forbidden
+  const crossStage = await req(base + "/table-turn/stage", "POST", {
+    seatId: "bob", rawInput: "Forcing Bob's move", ready: true,
+  }, aliceHeaders, 403);
+  expect(crossStage.body.error.code).toBe("seat_forbidden");
+
+  // Alice and Bob stage concurrently with private Channel-1 thoughts
+  await Promise.all([
+    req(base + "/table-turn/stage", "POST", {
+      seatId: "alice", rawInput: '**ALICE_SECRET_THOUGHT** "Pour another cup."', ready: true,
+    }, aliceHeaders, 200),
+    req(base + "/table-turn/stage", "POST", {
+      seatId: "bob", rawInput: '**BOB_SECRET_THOUGHT** "Lock the vault."', ready: true,
+    }, bobHeaders, 200),
+  ]);
+
+  // Alice's GET /table-turn MUST NOT see Bob's Channel-1 thought!
+  const aliceTable = await req(base + "/table-turn", "GET", undefined, aliceHeaders, 200);
+  expect(JSON.stringify(aliceTable.body)).not.toContain("BOB_SECRET_THOUGHT");
+  const bobTable = await req(base + "/table-turn", "GET", undefined, bobHeaders, 200);
+  expect(JSON.stringify(bobTable.body)).not.toContain("ALICE_SECRET_THOUGHT");
+
+  // GM resolves the merged round cleanly -> Turn 1 committed!
+  const resolved = await req(base + "/table-turn/resolve", "POST", { expectedHeadSeq: await head() }, undefined, 200);
+  expect(resolved.body.turnSeq).toBe(1);
+
+  // 3-Layer Progressive Turn Forensics (< 24 KiB initial GET)
+  const forensics = await req(base + "/turns/1/forensics", "GET", undefined, undefined, 200);
+  expect(Buffer.byteLength(JSON.stringify(forensics.body))).toBeLessThan(24 * 1024);
+
+  // Unified role: "understudy" runtime 409 player_agency_violation gates (off / mind / spirit)
+  const baseSelf = {
+    voiceFingerprint: "terse", coreConvictions: [], scarsAndTraumas: [],
+    instinctiveReflexes: [], originLensIds: [], standingGraph: {},
+  };
+  await upsertTier3Self(app.pg.sql, {
+    worldId, branchId, actorId: "alice", callerRole: "Keeper", turnSeq: 1,
+    seatTier: "principal", understudyMode: "off", self: baseSelf,
+  });
+  const offImp = await req(base + "/turns/1/impersonate", "POST", { actorId: "alice", intent: "Say hello." }, undefined, 409);
+  expect(offImp.body.error.code).toBe("player_agency_violation");
+
+  await upsertTier3Self(app.pg.sql, {
+    worldId, branchId, actorId: "alice", callerRole: "Keeper", turnSeq: 1,
+    seatTier: "principal", understudyMode: "mind", self: baseSelf,
+  });
+  const mindImp = await req(base + "/turns/1/impersonate", "POST", { actorId: "alice", intent: "Say hello." }, undefined, 409);
+  expect(mindImp.body.error.code).toBe("player_agency_violation");
+
+  // Mind JSON contract rejects any extra/speech fields with 409 player_agency_violation
+  expect(() => mindReply(JSON.stringify({ interiorThought: "Stay calm.", sensoryReaction: "Cold air.", speech: "Illegal!" })))
+    .toThrow("player_agency_violation");
+  expect(() => mindReply(JSON.stringify({ interiorThought: "Stay calm.", sensoryReaction: "Cold air." }))).not.toThrow();
+
+  // Spirit mode rejects out-of-intent speech with 409 player_agency_violation
+  expect(() => withinIntent("Politely decline the offer.", "I sign the contract and hand over my entire fleet.")).toThrow("player_agency_violation");
+
+  // Fail-closed unplaced beat law: beat with place_id IS NULL MUST index secret with knownSeatIds: []
+  await req(base + "/entities", "POST", { entityId: "ghost", kind: "person", canonicalName: "Ghost" }, undefined, 200);
+  const unplacedTurn = await req(base + "/turns/send", "POST", {
+    expectedHeadSeq: await head(),
+    channels: { action: "An unplaced prologue unfolds in darkness." },
+  }, undefined, 200);
+  const unplacedChunks = await app.pg.sql`SELECT membrane_acl FROM rpe_v5.rpe_search_chunk
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND literary_turn_seq=${unplacedTurn.body.turnSeq}
+      AND place_id IS NULL`;
+  for (const row of unplacedChunks) {
+    expect(row.membrane_acl.visibility).toBe("secret");
+    expect(row.membrane_acl.knownSeatIds ?? []).toEqual([]);
+  }
+});

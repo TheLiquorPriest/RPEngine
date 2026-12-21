@@ -15,7 +15,6 @@
     "test/blueprints/sdk-cascade.test.ts": 6865,
     "test/studio/system-assistant.test.ts": 5759,
     "test/blueprints/packs-econ-orgs.test.ts": 5751,
-    "test/pipeline/rph-host.test.ts": 5352,
     "test/kernel/migrate-v4.test.ts": 5248,
     "test/kernel/kernel.test.ts": 5238,
     "test/blueprints/packs-rules-starters.test.ts": 5183,

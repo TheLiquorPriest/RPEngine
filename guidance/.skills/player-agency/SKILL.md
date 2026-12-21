@@ -8,7 +8,7 @@ Find the last verb the player actually supplied. “I reach for the latch” lea
 
 ## The narrower permission wins
 
-The rule in character/understudy.md overrides D165. In off, no model plays the seat. In mind, keep the interior alone. Both leave the floor at @player for words and deeds. In spirit stay within the stated words and intent. In free carry only the span entrusted to you. Mark delegated play. A bound on this turn holds through every knot, summary, draft and memory.
+The rule in the unified understudy role (.agents/understudy/system-prompt.md) overrides D165. In off, no model plays the seat. In mind, keep the interior alone. Both leave the floor at @player for words and deeds. In spirit stay within the stated words and intent. In free carry only the span entrusted to you. Mark delegated play. A bound on this turn holds through every knot, summary, draft and memory.
 
 ## Let the choice be felt
 
