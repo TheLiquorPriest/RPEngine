@@ -14,7 +14,7 @@ import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { readChronicleWindow, readTurnForensics } from "../../pipeline/situations";
-import { compileWikiArticle } from "../../wiki/compiler";
+import { checkRetconFence, compileWikiArticle } from "../../wiki/compiler";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
 import { BlueprintAudienceSchema } from "../../blueprints";
@@ -173,6 +173,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
       case "canon_check": {
         const q=read(custom.canon_check,args);
+        const fence=await checkRetconFence(c.sql,scope(c,h),{claimSummary:q.claimSummary,proposedName:q.proposedName});
+        if (fence.verdict==="retcon_fenced") return fence;
         return await checkProtectedUnknowns(c.sql,{ ...ref(c),...q,scopeTags:[...q.scopeTags ?? [],q.kind,q.placeId,q.realityId].filter((v):v is string=>!!v) });
       }
       case "world_graph_query": return await queryRelations(c.sql,{ ...ref(c),...read(custom.world_graph_query,args) });

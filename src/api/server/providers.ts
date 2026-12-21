@@ -110,7 +110,7 @@ async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,lo
   return {hostGuidance,invalidateGuidance};
 }
 
-export async function createProviders(config: ModelSelection = {},host:GuidanceHost) {
+export async function createProviders(config: ModelSelection = {},host?: GuidanceHost) {
   const source = import.meta.url.endsWith(".ts");
   const base = resolve(import.meta.dir,source ? "../../.." : ".");
   const workspace = resolve(base,"guidance"),shipped = resolve(base,source ? "node_modules/rp-harness/guidance" : "guidance-harness");
@@ -166,5 +166,9 @@ export async function createProviders(config: ModelSelection = {},host:GuidanceH
     if (result.stopReason!=="stop" || !output) throw new ApiFault("provider_policy_refusal","The provider returned no picture.");
     return { bytes:Buffer.from(output.data,"base64"),mimeType:output.mimeType };
   }
-  return { tools:undefined as RphDaemonOptions["hostTools"],workspace,...await guidanceProvider(host,workspace,shipped),hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
+  const guidance=host ? await guidanceProvider(host,workspace,shipped) : {
+    hostGuidance:{ async roots() { return {shipped,workspace}; } },
+    async invalidateGuidance() { /* Filesystem roots have no revision listener. */ },
+  };
+  return { tools:undefined as RphDaemonOptions["hostTools"],workspace,...guidance,hostModels,retryModel,model:config.chat,transport,consolidation,draw,embedding };
 }

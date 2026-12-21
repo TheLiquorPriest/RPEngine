@@ -1,4 +1,4 @@
-// API §§1.4, 3 and CORE §§3.3, 5.2, 6.2. Pi owns the session, release fence and recovery journal.
+// API §§1.4, 3 and CORE §§3.3, 5.2, 6.2, 8.4. Pi owns the session, release fence and recovery journal.
 // Keep the branch actor's scene reads separate from the resident daemon handle.
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
@@ -16,7 +16,10 @@ import { projectWitnesses } from "../../pipeline/phase-a/spatial";
 import { readBranchArtifact, readScopedFile } from "../system/files";
 import { literalBrackets, extractAndStripThoughtSpans, parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
 import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
-import { beatSlice, lockBranch, takeAt } from "../../pipeline/phase-a/store";
+import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn } from "../../pipeline/phase-a/store";
+import { lineage } from "../../minds/tiers/access";
+import { matchingRetcons, readRetconFences, retconContinuityBadge } from "../../wiki/compiler";
+import { scope } from "./template";
 import { runPhaseB1Settlement } from "../../pipeline/phase-b1";
 import { runPhaseB2Consolidation } from "../../pipeline/phase-b2";
 import { preflightSwipe } from "../../pipeline/situations/causal";
@@ -40,6 +43,28 @@ const recover=obj({ artifactId:id,action:oneOf(["retry_beat","continue_from_here
   replacementConnectionId:opt(id),modelId:opt(str()) });
 const target=(c:Context)=>({ ...ref(c),turnSeq:Number(c.params.turnSeq) });
 const expected=async (c:Context,q:{expectedHeadSeq?:number})=>q.expectedHeadSeq ?? (await head(c,{})).n;
+
+// The public window omits entity IDs. Read just the selected takes' receipt
+// targets in one batch, following inherited turns and sparse take prefixes.
+async function beatTargets(c:Context,headSeq:number,realityId:string,turns:{turnSeq:number;activeTakeId:string;beats:unknown[]}[]) {
+  const {sql}=c;
+  const targets=new Map<string,string[]>();
+  if (!turns.length) return targets;
+  const rows=await sql`WITH ${lineage(sql,{...ref(c),asOfStateSeq:headSeq})}
+    SELECT b.turn_seq,b.beat_index,r.target_entity_ids FROM
+      unnest(${turns.map(t=>t.turnSeq)}::bigint[],${turns.map(t=>t.activeTakeId)}::text[]) page(seq,take)
+    CROSS JOIN LATERAL (
+      SELECT c.branch_id FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
+      WHERE c.turn_seq=page.seq AND c.active_take_id=page.take ORDER BY l.hop DESC LIMIT 1
+    ) chosen
+    CROSS JOIN LATERAL (${storedBeats(sql,{worldId:c.w,branchId:sql`chosen.branch_id`},sql`page.seq`,sql`page.take`)}) b
+    JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=b.receipt_ids[1] AND r.world_id=b.world_id
+    WHERE b.reality_id=${realityId} AND cardinality(r.target_entity_ids)>0
+    LIMIT ${turns.reduce((n,t)=>n+t.beats.length,0)}`;
+  for (const row of rows) targets.set(row.turn_seq+":"+row.beat_index,row.target_entity_ids);
+  return targets;
+}
+
 async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   if (q.cursor != null && (q.beforeTurnSeq!=null || q.afterTurnSeq!=null || !/^[1-9]\d*$/.test(q.cursor) ||
     !Number.isSafeInteger(Number(q.cursor)))) invalid();
@@ -49,6 +74,18 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
     veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId });
   const items=data.items.map(({workflow,rulingAnswer,...item})=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && {rulingAnswer}}));
+  if (open && items.length) {
+    const fences=(await readRetconFences(c.sql,scope(c,h),data.headSeq)).filter(f=>!f.retracted);
+    const candidates=items.filter(t=>t.beats.length && fences.some(f=>t.turnSeq<f.effectiveTurnSeq));
+    const targets=await beatTargets(c,data.headSeq,h.r,candidates.filter(t=>
+      fences.some(f=>f.entityRefs.length && t.turnSeq<f.effectiveTurnSeq)));
+    for (const item of candidates) for (const beat of item.beats) {
+      const ids=targets.get(item.turnSeq+":"+beat.beatIndex) ?? [];
+      const [match]=matchingRetcons(fences,item.turnSeq,ids,beat.proseLiteral);
+      const badge=match && retconContinuityBadge(match,item.turnSeq,open);
+      if (badge) Object.assign(beat,{retconContinuityBadge:badge});
+    }
+  }
   const page={...data,viewerSeatId:c.viewer.seatId,items,nextCursor:data.nextCursor};
   if (!includeScene) return page;
   const latest=q.afterTurnSeq==null ? items[0] : items.at(-1);
