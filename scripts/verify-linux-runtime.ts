@@ -584,7 +584,7 @@ async function previousSchema(key:string,pure:boolean) {
   verifySchema();
   assert.equal(offline(`select count(*) from rpe_v5.rpe_guidance_artifact where content='Tide chart' and updated_at=42;
     select count(*) from rpe_v5.rpe_system_setting where key='profile:coastal';
-    select count(*) from rpe_v5.rpe_seat_model_override where role='Editor' and profile_id='coastal';
+    select count(*) from rpe_v5.rpe_seat_model_override where role='editor' and profile_id='coastal';
     select count(*) from rpe_v5.rpe_blueprint_record_rev where record_id='lunch' and data_jsonb->>'balanceMinor'='3751'`),
     [pure ? 2:1,1,1,1].join("\n"));
   if (pure) assert.equal(offline(`select count(*) from rpe_v5.rpe_cast_episode where actor_id='warden' and world_clock_ms=55;
