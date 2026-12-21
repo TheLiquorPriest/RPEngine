@@ -59,12 +59,23 @@
 .assistant-change p { margin-block: var(--space-2); }
 .assistant-fallback {
   display: grid;
-  grid-template-columns: min(280px, 40%) 1fr;
+  grid-template-columns: min(280px, 40%) minmax(0,1fr);
   align-items: start;
   height: 100%;
   overflow-y: auto;
 }
 .assistant-fallback > * { padding: var(--space-4); max-height: 100%; overflow: auto; }
+.assistant-fallback > section:has(.assistant-welcome) { align-self: stretch; align-content: center; }
+.assistant-welcome { width: min(100%, 38rem); margin: auto; display: grid; gap: var(--space-4); }
+.assistant-welcome :is(h1,p) { margin: 0; }
+.assistant-welcome h1 { font: 600 clamp(1.45rem,2.6vw,2.15rem)/1.18 Georgia,serif; text-wrap: balance; }
+.assistant-welcome p { color: var(--fg-muted); line-height: 1.5; }
+.assistant-welcome .row button { font-size: var(--text-sm); text-align: start; padding-inline: 12px; }
+.assistant-welcome form { padding: 12px; border: 1px solid var(--border-control); border-radius: var(--radius-lg);
+  background: var(--bg-surface); }
+.assistant-welcome form:focus-within { border-color: var(--accent); }
+.assistant-welcome form textarea { width: 100%; resize: vertical; background: transparent; border: none; font-size: var(--text-base); }
+.assistant-welcome form button { justify-self: end; align-self: end; min-width: 92px; }
 .assistant-drawer > dialog[open] {
   display: flex;
   flex-direction: column;
@@ -81,9 +92,14 @@
   z-index: 5; overflow: auto; }
 .assistant-dock .dock-close { position: absolute; top: 0; right: 8px; }
 .assistant-dock .assistant-full { margin-right: 60px; }
-.assistant-dock .assistant-fallback { grid-template-columns: 1fr; align-content: start; }
+.assistant-dock .assistant-fallback, .assistant-drawer .assistant-fallback { grid-template-columns: minmax(0,1fr); align-content: start; }
+:is(.assistant-dock,.assistant-drawer) .assistant-fallback > nav { max-height: 28dvh; }
+:is(.assistant-dock,.assistant-drawer) .assistant-welcome { gap: 10px; }
+:is(.assistant-dock,.assistant-drawer) .assistant-welcome h1 { font-size: 1.4rem; }
 .assistant-dock .assistant-desk, .assistant-drawer .assistant-desk { flex: 1; height: auto; }
 @media (max-width: 767px) {
-  .assistant-fallback { grid-template-columns: 1fr; height: auto; }
+  .assistant-fallback { grid-template-columns: minmax(0,1fr); height: auto; }
+  .assistant-fallback > nav { max-height: 28dvh; }
+  .assistant-welcome { gap: 12px; }
   .assistant-desk .rph .compose-wrap textarea { font-size: var(--text-base); max-height: 32dvh; }
 }

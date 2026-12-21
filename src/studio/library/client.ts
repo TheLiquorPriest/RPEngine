@@ -61,3 +61,31 @@ export function createHttpLibraryClient(baseUrl = ""): LibraryClient {
     },
   };
 }
+
+// API §§1.3, 2. Array replies use one look-ahead row. A server cursor is
+// opaque and always refers to the entire page, including its last item.
+type Collection<T> = T[] | { items: T[]; nextCursor: string | null };
+type Read = Pick<LibraryClient, "get">;
+export async function collectionPage<T>(client: Read, path: string, size: number, cursor: string | undefined,
+  signal: AbortSignal, key: (item: T) => string) {
+  const params = new URLSearchParams({ limit: String(size + 1) });
+  if (cursor) params.set("cursor", cursor);
+  const result = await client.get<Collection<T>>(path + "?" + params, signal);
+  return Array.isArray(result) ? { items: result.slice(0, size),
+    nextCursor: result.length > size ? key(result[size - 1]) : null } : result;
+}
+
+export async function allPages<T>(client: Read, path: string, signal: AbortSignal) {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let url = path;
+  for (;;) {
+    signal.throwIfAborted();
+    const page = await client.get<Collection<T>>(url, signal);
+    items.push(...(Array.isArray(page) ? page : page.items));
+    if (Array.isArray(page) || !page.nextCursor) return items;
+    if (seen.has(page.nextCursor)) throw Error("Repeated page");
+    seen.add(page.nextCursor);
+    url = path + (path.includes("?") ? "&" : "?") + "cursor=" + enc(page.nextCursor);
+  }
+}

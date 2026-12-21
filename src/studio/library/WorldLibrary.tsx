@@ -5,13 +5,11 @@ import { VOICES, PALETTES } from "../tokens";
 import { explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { StarterPicker, UpgradeBanner, WorkshopLaunch } from "./FirstRunOnboarding";
-import { createHttpLibraryClient, destination, enc, type Branch, type Destination, type Job,
+import { collectionPage, createHttpLibraryClient, destination, enc, type Branch, type Destination, type Job,
   type LibraryClient, type LibraryProps, type World } from "./client";
 
 type Host = Required<LibraryProps>;
 const date = new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", year: "numeric" });
-const pagePath = (path: string, size: number, cursor?: string) =>
-  path + "?limit=" + (size + 1) + (cursor ? "&cursor=" + enc(cursor) : "");
 
 function Jobs({ client, onNavigate }: Host) {
   const pages = usePages();
@@ -39,15 +37,15 @@ function Jobs({ client, onNavigate }: Host) {
 
 function Branches({ world, client, onNavigate }: Host & { world: World }) {
   const pages = usePages();
-  const rows = useRead(signal => client.get<Branch[]>(pagePath("/worlds/" + enc(world.worldId) + "/branches", 40, pages.cursor),
-    signal), [world.worldId, client, pages.cursor]);
+  const rows = useRead(signal => collectionPage<Branch>(client, "/worlds/" + enc(world.worldId) + "/branches", 40, pages.cursor,
+    signal, b => b.branchId), [world.worldId, client, pages.cursor]);
   if (!rows.data) return <ReadStatus {...rows} label="Story branches" />;
-  const live = rows.data.slice(0, 40).filter(b => b.disposition === "live");
+  const live = rows.data.items.filter(b => b.disposition === "live");
   return <section class="stack">
     {live.length ? live.map(b => <button key={b.branchId} onClick={() => onNavigate(destination({ worldId: world.worldId, branchId: b.branchId }))}>
       {words(b.label, "Story branch")}{!b.parentBranchId && " · Main story"}
     </button>) : <p>No active stories on this page. Start a branch from an opening scenario.</p>}
-    <PageButtons {...pages} next={rows.data.length > 40 ? rows.data[39].branchId : null} />
+    <PageButtons {...pages} next={rows.data.nextCursor} />
   </section>;
 }
 
@@ -122,7 +120,7 @@ export function WorldLibrary({ client: supplied, onNavigate }: LibraryProps) {
   const client = useMemo<LibraryClient>(() => supplied ?? createHttpLibraryClient(), [supplied]);
   const host = { client, onNavigate };
   const pages = usePages();
-  const worlds = useRead(signal => client.get<World[]>(pagePath("/worlds", 12, pages.cursor), signal), [client, pages.cursor]);
+  const worlds = useRead(signal => collectionPage<World>(client, "/worlds", 12, pages.cursor, signal, w => w.worldId), [client, pages.cursor]);
   const input = useRef<HTMLInputElement>(null);
   const action = useAction();
   return <main class="library wrap stack">
@@ -140,11 +138,11 @@ export function WorldLibrary({ client: supplied, onNavigate }: LibraryProps) {
     {action.error && <p role="alert">{explain(action.error)}</p>}
     <Jobs {...host} />
     {!worlds.data ? <ReadStatus label="Worlds" {...worlds} /> : <>
-      {worlds.data.length ? <div class="library-grid">{worlds.data.slice(0, 12).map(world =>
+      {worlds.data.items.length ? <div class="library-grid">{worlds.data.items.map(world =>
         <WorldCard key={world.worldId} {...host} world={world} refresh={worlds.refresh} />)}</div> :
         <div class="empty stack"><h2>{pages.previous ? "No more worlds" : "Start your first story"}</h2>
           <p>Choose a starter or import a story below.</p></div>}
-      <PageButtons {...pages} next={worlds.data.length > 12 ? worlds.data[11].worldId : null} />
+      <PageButtons {...pages} next={worlds.data.nextCursor} />
     </>}
     <StarterPicker {...host} path="play" />
     <WorkshopLaunch {...host} />

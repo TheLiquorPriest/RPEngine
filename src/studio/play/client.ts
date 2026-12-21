@@ -54,8 +54,10 @@ export interface Recovery {
   fallbackConnectionId?: string;
 }
 export interface LiveStory {
+  scene?: ChroniclePage["scene"];
   headSeq?: number;
   turnSeq?: number;
+  working?: boolean;
   parts?: readonly ReplyDraftPart[];
   thinking?: string;
   phaseB1Status?: string;
@@ -96,6 +98,13 @@ export interface PlayPostureProps extends PlayScope {
   jumpTurnSeq?: number;
   storyDate?: string;
   weather?: string;
+  sceneInfo?: import("./SceneTools").SceneInfo;
+  place?: string;
+  asOfStateSeq?: number;
+  readOnly?: boolean;
+  createCharacter?(name:string): Promise<void>;
+  assistant?: import("preact").ComponentChildren;
+  onOpenAssistant?(): void;
   assistantOpen?: boolean;
   onCloseAssistant?(): void;
 }

@@ -4,10 +4,13 @@ import { createHttpPlayClient, type ChroniclePage, type PlayClient, type PlaySco
 import type { Receipt } from "../components";
 import { PermissionDenied } from "./lens";
 
-type Change={ok?:boolean;receiptId?:string;wordedSummary?:string;realityId?:string;headSeq?:number;dryRun?:boolean};
+type Change={ok?:boolean;activeTakeId?:string;receiptId?:string;wordedSummary?:string;realityId?:string;headSeq?:number;dryRun?:boolean};
 export function recordChange(result:unknown,path:string,show:(receipt:Receipt)=>void,refresh:()=>void,
   write:PlayClient["write"],prefix="") {
   const change=result as Change|undefined;
+  // An active take carries the first beat’s evidence, not an inverse
+  // operation for this edit. A take change restores its prior selection.
+  if (change?.activeTakeId) {refresh();return;}
   if (!change?.receiptId || change.dryRun || change.ok===false || path.endsWith("/undo")) return;
   const receiptId=change.receiptId;
   show({summary:change.wordedSummary || "Change saved",undo:async()=>{
@@ -30,13 +33,17 @@ export function storyClient(scope:PlayScope,turn:number|undefined,readOnly:boole
         const page=await client.get<ChroniclePage>(resource+"?"+q,signal);
         return {...page,items:page.items.filter(item=>item.turnSeq<=turn),asOfTurnSeq:turn} as T;
       }
+      if (resource==="/realities" || resource==="/table-pact" || q.has("asOfStateSeq")) return client.get<T>(path,signal);
       q.set("asOfTurnSeq",String(turn));
       return client.get<T>(resource+"?"+q,signal);
     },
     async write<T>(path:string,body:object,signal?:AbortSignal,method?:string) {
       if (readOnly) throw new PermissionDenied();
       const result=await client.write<T>(path,body,signal,method);
-      recordChange(result,path,show,refresh,client.write);
+      // These actions provide their own wording and Undo in the shell portal.
+      if (method==="DELETE" || path.endsWith("/invoke") || path.endsWith("/pose") || path.endsWith("/undo") || path.endsWith("/select")) {
+        if (!(body as Change).dryRun) refresh();
+      } else recordChange(result,path,show,refresh,client.write);
       return result;
     },
     async fork(name,seq) {

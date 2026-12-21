@@ -1,20 +1,48 @@
 // UX §§5.1–5.4 and API §§3–5. Scope each read and write to the active reader.
-import { useState } from "preact/hooks";
-import { Dialog } from "../components";
+import { createContext } from "preact";
+import { useContext, useState } from "preact/hooks";
+import { Dialog, type WorkspacePage } from "../components";
+import type { BoundView } from "../workshop/client";
+import type { KeysetPageReply } from "../../kernel/types";
 import { ReadStatus, useAction, usePages, useRead, PageButtons } from "../workshop/state";
 import { StudioError, explain } from "../workshop/http";
 import { encode, type Persona, type PlayClient } from "./client";
 
 type Client=Pick<PlayClient,"get"|"write">;
 type Access={client:Client;head:number;changed():void};
-export function SceneStrip(p:{client:Client;placeId?:string;date?:string;clock?:number;weather?:string;
+export type FolioView=BoundView & Omit<WorkspacePage,"spec"> & {specId?:string};
+type Inspection={displayName:string;realityId:string;location?:{entityId:string;displayName:string}};
+export function folioPath(at:number,seatId?:string) {
+  return "/viewspecs/play.pov.folio?asOfStateSeq="+at+(seatId ? "&entityId="+encode(seatId) : "");
+}
+export function useSceneInfo(client:Client,at?:number,seatId?:string,placeId?:string) {
+  const inspect=(id:string,signal:AbortSignal)=>client.get<Inspection>(
+    "/entities/"+encode(id)+"/quick-inspector?asOfStateSeq="+at,signal);
+  const person=useRead(async signal=>at!=null && seatId ? inspect(seatId,signal) : undefined,[client,seatId,at]);
+  const site=useRead(async signal=>{
+    if (at!=null && placeId && !person.data?.location && (!seatId || person.data || person.error))
+      return inspect(placeId,signal);
+  },[client,seatId,at,placeId,person.data,person.error]);
+  const panels=useRead(async signal=>at==null ? undefined :
+    client.get<KeysetPageReply<FolioView>>(folioPath(at,seatId),signal),[client,seatId,at]);
+  function entry(blueprint:string,label:string) {
+    for (const view of panels.data?.items ?? []) if (view.blueprintId===blueprint) {
+      for (const node of view.viewSpec.nodes) if (node.type==="KeyValueList") {
+        const value=node.entries.find(e=>e.label===label)?.value;
+        if (typeof value==="string") return value;
+      }
+    }
+  }
+  const date=entry("calendar-culture","Local date");
+  return {person,site,panels,place:person.data?.location?.displayName ?? site.data?.displayName,
+    storyDate:date && [date,entry("calendar-culture","Time")].filter(Boolean).join(" · "),weather:entry("weather","Sky")};
+}
+export type SceneInfo=ReturnType<typeof useSceneInfo>;
+export function SceneStrip(p:{client:Client;info?:SceneInfo;place?:string;date?:string;weather?:string;
   latest:number;jump(n:number|"latest"):void;book:boolean;folio:boolean;open():void;adjust():void}) {
   const [info,show]=useState(false);
-  const site=useRead(async signal=>p.placeId ? p.client.get<{displayName:string}>("/entities/"+encode(p.placeId)+"/quick-inspector",signal) : undefined,
-    [p.placeId,p.client]);
   const pact=useRead(async signal=>info ? p.client.get<{content:string}>("/table-pact",signal) : undefined,[p.client,info]);
-  const day=p.date || (p.clock!=null ? new Date(p.clock).toLocaleDateString(undefined,{dateStyle:"medium",timeZone:"UTC"}) : "");
-  const label=[site.data?.displayName || "Scene Info",day,p.weather].filter(Boolean).join(" · ");
+  const label=[p.place || "Scene Info",p.date,p.weather].filter(Boolean).join(" · ");
   const folio=p.book ? "Scene Roster & Focalizer" : "Story Folio";
   return <div class="play-tools">
     <button class="play-scene" aria-label={"Scene Info & Jump · "+label} onClick={()=>show(true)}>{label}</button>
@@ -24,8 +52,8 @@ export function SceneStrip(p:{client:Client;placeId?:string;date?:string;clock?:
         <path d="M11 5Q7 2 2 4V18Q7 16 11 19Q15 16 20 18V4Q15 2 11 5V19"/></svg>
     </button>
     {info && <Dialog title="Scene Info & Jump" close={()=>show(false)}>
-      <h3>{label}</h3>{site.error && <ReadStatus label="Location" {...site}/>}
-      {p.clock!=null && <time>{new Date(p.clock).toLocaleTimeString(undefined,{timeZone:"UTC"})}</time>}
+      <h3>{label}</h3>{p.info?.site.error && <ReadStatus label="Location" {...p.info.site}/>}
+      {p.info?.panels.error && <ReadStatus label="Scene details" {...p.info.panels}/>}
       <form class="row" onSubmit={e=>{e.preventDefault();p.jump(Number(new FormData(e.currentTarget).get("turn")));show(false);}}>
         <input aria-label="Jump to turn" type="number" name="turn" required min={1} max={p.latest} placeholder="Turn"/>
         <button>Jump Turn</button><button type="button" onClick={()=>{p.jump("latest");show(false);}}>Latest</button>
@@ -36,8 +64,10 @@ export function SceneStrip(p:{client:Client;placeId?:string;date?:string;clock?:
   </div>;
 }
 
+export const ReadOnlyStory=createContext(false);
 interface Profile {observableIdentity:string;privateBackstory:string;outlets:{name:string;audience:"public"|"company"|"self";content:string}[]}
-export function PersonaEditor({client,head,actorId,changed}:Access & {actorId:string}) {
+export function PersonaEditor({client,head,actorId,changed,readOnly}:Access & {actorId:string;readOnly?:boolean}) {
+  const preview=useContext(ReadOnlyStory);
   const path="/cast/"+encode(actorId)+"/persona",act=useAction();
   const [draft,set]=useState<Profile>(),[saved,mark]=useState(false);
   const profile=useRead(async signal=>{
@@ -49,6 +79,12 @@ export function PersonaEditor({client,head,actorId,changed}:Access & {actorId:st
   },[client,path,head]);
   const value=draft ?? profile.data;
   if (!value) return <ReadStatus label="My Persona" {...profile}/>;
+  if (preview || readOnly) return <section class="stack">
+    <h3>My Persona</h3>
+    <h4>Visible to Everyone</h4><p>{value.observableIdentity || "No description yet."}</p>
+    <h4>Private Background</h4><p>{value.privateBackstory || "No background yet."}</p>
+    {value.outlets.map(item=><article><strong>{item.name}</strong><p>{item.content}</p></article>)}
+  </section>;
   const edit=(patch:Partial<Profile>)=>{mark(false);set({...value,...patch});};
   return <section class="stack"><h3>My Persona</h3>
     <label>Visible to Everyone<textarea value={value.observableIdentity} onInput={e=>edit({observableIdentity:e.currentTarget.value})}/></label>
@@ -74,19 +110,52 @@ export function PersonaEditor({client,head,actorId,changed}:Access & {actorId:st
   </section>;
 }
 
-export type Scene={onStage?:{displayName:string;seatId:string}[];draft?:{outline:string[]};
+export type Scene={onStage?:{displayName:string;seatId:string}[];draft?:{outline:string[];parts?:readonly {status:string}[]};
   objections?:{objectionId:string;actorId:string;reason:string}[]};
-export function SceneBrief({client,head,changed,scene,close}:Access & {scene?:Scene;close():void}) {
+type Focus={client:Client;head:number;personas:readonly Persona[];focalizer?:string;focus?(id:string):void};
+export function FocalizerPicker({client,head,personas,focalizer,focus}:Focus) {
+  const pages=usePages(),[q,find]=useState("");
+  const [selection,pick]=useState<Persona>();
+  const results=useRead(async signal=>{
+    if (!q.trim() && personas.length) return;
+    const params=new URLSearchParams({kinds:"person",q:q.trim(),limit:"25",asOfStateSeq:String(head)});
+    if (pages.cursor) params.set("cursor",pages.cursor);
+    return client.get<KeysetPageReply<{entityId:string;displayName:string}>>("/entities/picker?"+params,signal);
+  },[client,head,q,pages.cursor,!!personas.length],q ? 180 : 0);
+  const people=results.data?.items.map(p=>({seatId:p.entityId,name:p.displayName})) ?? personas;
+  const choices=selection && !people.some(p=>p.seatId===selection.seatId) ? [selection,...people] : people;
+  return <div class="stack">
+    <input type="search" aria-label="Find focalizer" placeholder="Find a character" value={q}
+      onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
+    <label>Focalizer<select value={focalizer ?? ""} onChange={e=>{
+      const id=e.currentTarget.value;
+      pick(choices.find(p=>p.seatId===id));focus?.(id);
+    }}>
+      <option value="">Omniscient</option>
+      {choices.map(p=><option key={p.seatId} value={p.seatId}>Close POV · {p.name}</option>)}
+    </select></label>
+    {results.error && <ReadStatus label="Characters" {...results}/>}
+    <PageButtons {...pages} next={results.data?.nextCursor ?? null}/>
+  </div>;
+}
+export function SceneBrief({client,head,changed,scene,close,...picker}:Access & Focus & {scene?:Scene;close():void}) {
   type Note={scope:string;text:string};
   const read=useRead(signal=>client.get<Note>("/director-note",signal),[client]);
   const [draft,set]=useState<Note>(),[saved,mark]=useState(false),note=draft ?? read.data,act=useAction();
   return <Dialog drawer title="Scene Brief & Director’s Note" close={close} busy={act.busy}>
+    <div class="play-sheet play-brief stack">
     <p>{scene?.onStage?.map(p=>p.displayName).join(" · ")}</p>
     {scene?.draft?.outline?.map(line=><p>{line}</p>)}
+    {!!scene?.draft?.parts?.length && <small role="status">
+      {scene.draft.parts.filter(p=>p.status==="released").length} of {scene.draft.parts.length} beats released
+    </small>}
+    <FocalizerPicker {...{client,head}} {...picker}/>
+    {note && <span class="pill">{note.scope==="branch" ? "Whole branch · Refreshes the session cache once" :
+      note.scope==="chapter" ? "Carries across scenes" : "Instant · Keeps the cache"}</span>}
     {note ? <div class="stack">
       <select aria-label="Note duration" value={note.scope} onChange={e=>{mark(false);set({text:note.text,scope:e.currentTarget.value});}}>
         <option value="scene">This Scene</option><option value="chapter">This Chapter</option>
-        {read.data?.scope==="branch" && <option value="branch">This Branch</option>}
+        <option value="branch">Whole Branch</option>
       </select>
       <textarea aria-label="Director’s Note" value={note.text} onInput={e=>{mark(false);set({text:e.currentTarget.value,scope:note.scope});}}/>
       <button disabled={!draft || act.busy} onClick={()=>void act.run(async()=>{
@@ -100,6 +169,7 @@ export function SceneBrief({client,head,changed,scene,close}:Access & {scene?:Sc
           await client.write("/cast/"+encode(o.actorId)+"/objections/"+encode(o.objectionId),{expectedHeadSeq:head,disposition});changed();
         })}>{title}</button>)}</article>)}
     {act.error && <p role="alert">{explain(act.error)}</p>}
+    </div>
   </Dialog>;
 }
 

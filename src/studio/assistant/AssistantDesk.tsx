@@ -26,6 +26,7 @@ export interface AssistantProps {
   worldId?: string;
   branchId?: string;
   veilOpen?: boolean;
+  readOnly?: boolean;
   seatId?: string;
   scope?: "story" | "general";
   threadId?: string;
@@ -143,6 +144,66 @@ function Fallback({ library, children }: { library: ComponentChildren; children?
   </div>;
 }
 
+// Do not create a thread just for visiting Assistant. Keep the first message
+// with its story and lens, even if the dock closes while the session opens.
+function Welcome({catalog,story,client,drafts,created,readOnly}:{
+  catalog:RphCatalogClient;story?:Story;client:StudioClient;drafts:Map<string,string>;
+  created(thread:Thread):void;readOnly?:boolean;
+}) {
+  const key="welcome:"+pathFor(story);
+  const [text,set]=useState(()=>drafts.get(key) ?? "");
+  const [thread,retain]=useState<Thread>();
+  const attempt=useRef<{text:string;requestId:string}|undefined>(undefined);
+  const mounted=useRef(true);
+  const input=useRef<HTMLTextAreaElement>(null);
+  const action=useAction();
+  useLayoutEffect(()=>()=>{mounted.current=false;},[]);
+  function edit(value:string) {
+    if (value) drafts.set(key,value);
+    else drafts.delete(key);
+    set(value);
+  }
+  const ideas=story ? ["Recap the last scene","Who knows what happened?","Explore a character’s motives"] :
+    ["Brainstorm a setting","Plan a character arc","Help me get started"];
+  function send() {
+    if (!text.trim() || readOnly || action.busy) return;
+    void action.run(async()=>{
+      const row=thread ?? await client.write<Thread>(threads,{...story,scope:story ? "story" : "general",
+        title:Array.from(text.trim().split("\n")[0]).slice(0,72).join(""),pinnedContext:[]});
+      retain(row);
+      if (attempt.current?.text!==text) attempt.current={text,requestId:crypto.randomUUID()};
+      const session=await catalog.openSession(row.sessionId);
+      try {
+        await session.submit({...attempt.current,whenBusy:"steer"});
+        if (drafts.get(key)===text) drafts.delete(key);
+        if (mounted.current) created(row);
+      } finally {
+        await session.close();
+      }
+    });
+  }
+  return <div class="assistant-welcome">
+    <h1>{story ? "What’s on your mind about this story?" : "What would you like to explore?"}</h1>
+    <p>{story ? "Ask about a scene, a character, or an idea you’re still working out." :
+      "A space for ideas and questions outside any one story."}</p>
+    {readOnly ? <p>Return to live play to start a thread.</p> : <>
+      <div class="row">{ideas.map(idea=><button key={idea} disabled={action.busy} onClick={()=>{
+        edit(idea);input.current?.focus();
+      }}>{idea}</button>)}</div>
+      <form class="stack" onSubmit={e=>{e.preventDefault();send();}}>
+        <textarea ref={input} aria-label="Message" placeholder="Write a message…" rows={3} value={text} readOnly={action.busy}
+          onInput={e=>edit(e.currentTarget.value)} onKeyDown={e=>{
+            if (e.key!=="Enter" || e.isComposing || (!e.ctrlKey && !e.metaKey && (e.shiftKey || matchMedia("(pointer: coarse)").matches))) return;
+            e.preventDefault();
+            if (!e.repeat) send();
+          }}/>
+        <button class="primary" disabled={action.busy || !text.trim()}>{action.busy ? "Sending…" : "Send"}</button>
+        <Problem error={action.error}/>
+      </form>
+    </>}
+  </div>;
+}
+
 function ThreadRead({ client, threadId, library, render }: {
   client: StudioClient; threadId: string; library: ComponentChildren; render(thread: Thread): ComponentChildren;
 }) {
@@ -151,9 +212,9 @@ function ThreadRead({ client, threadId, library, render }: {
     <Fallback library={library}><ReadStatus {...read} label="Thread" /></Fallback>;
 }
 
-function Scoped({ catalog, story, client, initial, drafts, move, available, undone }: {
+function Scoped({ catalog, story, client, initial, drafts, move, available, undone, readOnly }: {
   catalog: RphCatalogClient; client: StudioClient; story?: Story; initial?: string; drafts: Map<string, string>;
-  available?: Story; move(story?: Story, threadId?: string): void; undone: Set<string>;
+  readOnly?:boolean; available?: Story; move(story?: Story, threadId?: string): void; undone: Set<string>;
 }) {
   const pages = usePages();
   const scope = story ? "story" : "general";
@@ -166,7 +227,7 @@ function Scoped({ catalog, story, client, initial, drafts, move, available, undo
   const [name, set] = useState("");
   const action = useAction();
   const items = list.data?.items;
-  const current = selected ?? items?.[0]?.threadId;
+  const current = selected;
   const thread = revision && revision.threadId === current ? revision : items?.find(row => row.threadId === current);
   useEffect(() => select(initial), [initial]);
   function open(next?: string) {
@@ -179,7 +240,7 @@ function Scoped({ catalog, story, client, initial, drafts, move, available, undo
       <button aria-pressed={!!story} onClick={() => available ? move(available) : pick(true)}>This Story</button>
       <button aria-pressed={!story} onClick={() => move()}>General</button>
     </div>
-    <button class="primary" onClick={() => show(true)}>+ New Thread</button>
+    {!readOnly && <button class="primary" onClick={() => show(true)}>+ New Thread</button>}
     {!items ? <ReadStatus {...list} label="Threads" /> : <>
       {!items.length && <p>Start a thread to keep your notes and replies together.</p>}
       {items.map(row => <button class="assistant-link" key={row.threadId}
@@ -190,7 +251,7 @@ function Scoped({ catalog, story, client, initial, drafts, move, available, undo
         pages.move(cursor);
       }} />
     </>}
-    {thread && <Action confirm={'Delete thread “' + nameOf(thread) + '” and its messages?'} perform={async () => {
+    {!readOnly && thread && <Action confirm={'Delete thread “' + nameOf(thread) + '” and its messages?'} perform={async () => {
       await client.write(threads + "/" + id(thread.threadId), {}, undefined, "DELETE");
       list.refresh();
       replace(undefined);
@@ -198,7 +259,7 @@ function Scoped({ catalog, story, client, initial, drafts, move, available, undo
     }}>Delete thread</Action>}
   </div>;
   const render = (item: Thread) => {
-    if (item.scope !== scope || story && (item.worldId !== story.worldId || item.branchId !== story.branchId)) {
+    if (item.scope !== scope || story && (item.worldId !== story.worldId || item.branchId !== story.branchId && item.branchId !== story.worldId+":"+story.branchId)) {
       return <Fallback library={library}><p role="alert">Choose a thread from this library.</p></Fallback>;
     }
     return <Conversation key={item.threadId}
@@ -206,7 +267,9 @@ function Scoped({ catalog, story, client, initial, drafts, move, available, undo
   };
   return <>
     {thread ? render(thread) : current ? <ThreadRead {...{ library, client, render }} threadId={current} />
-      : <Fallback library={library} />}
+      : <Fallback library={library}><Welcome {...{catalog,story,client,drafts,readOnly}} created={row=>{
+        pages.reset();list.refresh();replace(row);open(row.threadId);
+      }}/></Fallback>}
     {choosing && <Dialog title="Choose a story" close={() => pick(false)}>
       <StoryPicker client={client} story={target} choose={choose} />
       <button disabled={!target} onClick={() => move(target)}>Open story threads</button>
@@ -257,6 +320,6 @@ export function AssistantDesk(props: AssistantProps) {
   return <section class="assistant-desk" aria-label="Assistant desk">
     <style>{RPH_UI_CSS}</style>
     <Scoped key={JSON.stringify([pathFor(story),props.veilOpen,props.seatId])} {...{ catalog, story, client, initial, move, available }}
-      drafts={props.drafts ?? drafts.current} undone={undone.current} />
+      drafts={props.drafts ?? drafts.current} undone={undone.current} readOnly={props.readOnly} />
   </section>;
 }

@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { plainProse, thoughtRuns } from "./thought";
 import type { SwipeMode } from "../../kernel/types";
-import { Dialog } from "../components";
+import { Dialog, type Receipt } from "../components";
 import { explain, words } from "../workshop/http";
-import { ReadStatus, useAction, useRead } from "../workshop/state";
+import type { Connection, ModelList } from "../system/ConnectionsSection";
+import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { download, encode, type PlayClient, type Recovery, type Take, type Turn } from "./client";
 
 export interface ActionHost {
@@ -16,10 +17,12 @@ export interface ActionHost {
   seatId?: string;
   open: boolean;
   owner: boolean;
+  readOnly?:boolean;
   key: string;
   bookmark(turn: Turn): void;
   seek(seq: number | "latest"): void;
   changed(turn: number): void;
+  showReceipt?(receipt:Receipt):void;
   undoable(summary: string, result: { receiptId: string; headSeq: number; realityId?: string }): void;
   fork(label: string, seq: number): Promise<void>;
   prefill(text: string): void;
@@ -158,13 +161,28 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   }
   function swipe(mode: SwipeMode, preview?: Flight) {
     const input={feedback:feedback.trim() || undefined,expectedHeadSeq:head};
-    if (mode==="another_telling" && !preview) {
-      void action.run(async()=>{
-        const result=await client.write<Pick<Flight,"conflicts">>(path+"/swipe/preflight",{mode,...input});
-        confirm({...input,conflicts:result.conflicts});
-      });
-    } else change(()=>client.write(path+"/swipe",{mode,feedback:preview ? preview.feedback : input.feedback,
-      expectedHeadSeq:preview?.expectedHeadSeq ?? head,forceProseOnly:mode==="another_telling" || undefined}));
+    void action.run(async()=>{
+      try {
+        if (mode==="another_telling" && !preview) {
+          const result=await client.write<{compatible:boolean;conflicts?:Flight["conflicts"]}>(path+"/swipe/preflight",{mode,...input});
+          if (!result.compatible || (result.conflicts?.length ?? 0)>0) {
+            confirm({...input,conflicts:result.conflicts ?? []});
+            return;
+          }
+        }
+        const saved=await client.write<Turn & {headSeq:number}>(path+"/swipe",{mode,feedback:preview ? preview.feedback : input.feedback,
+          expectedHeadSeq:preview?.expectedHeadSeq ?? head,forceProseOnly:preview && mode==="another_telling" || undefined});
+        const original=turn.activeTakeId;
+        if (saved.takes?.some(t=>t.takeId===original) && saved.activeTakeId!==original) {
+          host.showReceipt?.({summary:"New take for Turn "+seq,async undo() {
+            await client.write(path+"/takes/"+encode(original)+"/select",{expectedHeadSeq:saved.headSeq});
+            host.changed(seq);
+          }});
+        }
+      } catch(error) {host.fault(error);throw error;}
+      dismiss();
+      host.changed(seq);
+    });
   }
   function cycle(delta: number) {
     if (!takes || active < 0 || takes.length < 2) return;
@@ -302,7 +320,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       {view === "branch" && <>
         <label class="stack">Branch name<input maxLength={512} value={value} onInput={e => set(e.currentTarget.value)} /></label>
         <button disabled={busy || !value.trim()} onClick={() => void action.run(async () => {
-          await host.fork(value, turn.stateSeq ?? (current ? head : seq)); dismiss();
+          await host.fork(value, seq); dismiss();
         })}>Create Branch</button>
       </>}
       {view === "export" && <>
@@ -327,11 +345,21 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
   const [switching, switchModel] = useState(false);
   const [request, inspect] = useState<string>();
   const { run, busy, error } = useAction();
+  const pages=usePages();
+  const connections=useRead(signal=>client.settings.get<Connection[]>("/connections",signal),[client]);
+  const selected=connections.data?.find(c=>c.id===fallback) ?? connections.data?.[0];
+  const models=useRead(async signal=>{
+    if (!switching || !selected) return;
+    return client.settings.get<ModelList>("/connections/"+encode(selected.id)+"/models"+
+      (pages.cursor ? "?cursor="+encode(pages.cursor) : ""),signal);
+  },[client,selected,switching,pages.cursor]);
+  const choices=new Map(models.data?.models.map(m=>[m.modelId,m.name || m.modelId]));
+  if (selected?.modelId && !choices.has(selected.modelId)) choices.set(selected.modelId,selected.modelId);
   const base = "/turns/" + fault.turnSeq;
   function retry(action: string) {
     void run(async () => {
       await client.write(base + "/recover", { action, artifactId: fault.artifactId,
-        replacementConnectionId: action === "fallback_connection_retry" ? fallback.trim() : undefined,
+        replacementConnectionId: action === "fallback_connection_retry" ? selected?.id : undefined,
         modelId: action === "switch_model_retry" ? model.trim() : undefined });
       recovered();
     });
@@ -339,12 +367,16 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
   return <aside class="callout stack" data-tone="warn">
     <h3>{fault.refused ? "Provider Declined This Call" : "Paused / Interrupted Turn"}</h3>
     <p>{fault.refused ? "The provider declined under its own policy." : words(fault.cause, "The reply was interrupted.")} Your draft and completed beats are preserved.</p>
+    {(switching || fault.refused && fault.fallbackAvailable!==false) && (!connections.data ?
+      <ReadStatus {...connections} label="Connections"/> : selected ?
+      <label>{switching ? "Browse models from" : "Fallback connection"} <select disabled={busy} value={selected.id}
+        onChange={e=>{choose(e.currentTarget.value);update("");pages.reset();}}>
+        {connections.data.map(c=><option key={c.id} value={c.id}>{words(c.label,"Saved connection")}</option>)}
+      </select></label> : <p>Save a connection in System to choose a model.</p>)}
     <div class="row">
       {fault.refused ? <>
         {fault.fallbackAvailable !== false && <>
-          {!fault.fallbackConnectionId && <label>Fallback connection <input value={fallback}
-            onInput={e => choose(e.currentTarget.value)} /></label>}
-          <button disabled={busy || !fallback.trim()} onClick={() => retry("fallback_connection_retry")}>Retry With Fallback Connection</button>
+          <button disabled={busy || !selected} onClick={() => retry("fallback_connection_retry")}>Retry With Fallback Connection</button>
         </>}
         {fault.preservedRequestId && <button disabled={busy} onClick={() => void run(async () => {
           const saved = await client.get<{ text: string }>("/requests/" + encode(fault.preservedRequestId!));
@@ -355,8 +387,16 @@ export function RecoveryCard({ fault, client, recovered }: { fault: Recovery; cl
         <button disabled={busy} onClick={() => retry("continue_from_here")}>Continue From Here</button>
       </>}
       {!switching && <button onClick={() => switchModel(true)}>{fault.refused ? "Switch Model" : "Switch Model & Retry"}</button>}
-      {switching && <><label>Model <input value={model} onInput={e => update(e.currentTarget.value)} /></label>
-        <button disabled={busy || !model.trim()} onClick={() => retry("switch_model_retry")}>Switch Model &amp; Retry</button></>}
+      {switching && selected && <>
+        <label>Model <select disabled={busy} value={model} onChange={e=>update(e.currentTarget.value)}>
+          <option value="">Choose a model</option>
+          {[...choices].map(([id,name])=><option key={id} value={id}>{name}</option>)}
+        </select></label>
+        {!models.data ? <ReadStatus {...models} label="Models"/> : !choices.size && <p>No models found.</p>}
+        {models.data?.liveUnavailable && <small>Showing known models. The provider is unavailable.</small>}
+        <PageButtons {...pages} move={cursor=>{update("");pages.move(cursor);}} next={models.data?.nextCursor ?? null}/>
+        <small>Retry uses the current connection. Choose a model it supports.</small>
+        <button disabled={busy || !choices.has(model)} onClick={() => retry("switch_model_retry")}>Switch Model &amp; Retry</button></>}
     </div>
     {request && <Dialog title="Preserved Request" close={() => inspect(undefined)}><p>{request}</p></Dialog>}
     {error && <p role="alert">{explain(error)}</p>}

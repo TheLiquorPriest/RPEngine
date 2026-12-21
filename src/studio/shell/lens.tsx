@@ -28,7 +28,9 @@ export function requests(identity:Identity,readOnly=false) {
   };
 }
 export type Client=ReturnType<typeof requests>;
-export class Unavailable extends Error {}
+export class Unavailable extends StudioError {
+  constructor() {super({code:"not_found",message:"We couldn’t find that record."});}
+}
 export class PermissionDenied extends StudioError {
   constructor() {super({code:"seat_forbidden",message:"Permission required. Return to an allowed view."});}
 }
@@ -50,7 +52,7 @@ export function Panel({error,refresh,home,missing,seat,turn,latest,keyhole,creat
   if (turn!=null) return <div class="callout"><h3>Did not exist yet at Turn #{turn}</h3>
     <button onClick={live}>Return to Live Turn #{latest}</button></div>;
   return <div class="callout"><h3>No active records yet</h3>
-    {create ? <button onClick={create}>Create or import</button> : <a href={home+"/world"}>Explore World</a>}</div>;
+    {create ? <button onClick={create}>Create or import</button> : <a class="shell-explore" href={home+"/world"}>Explore World</a>}</div>;
 }
 
 function saved(key:string) {

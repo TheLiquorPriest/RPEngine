@@ -1,8 +1,10 @@
 // UX §§3.2–3.5, 5, 10–12 and API §§1–5, 10–12. One reader per viewer and branch.
 // The shell supplies live parts and navigation. Never open a second transport or replay a write.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { KeysetPageReply } from "../../kernel/types";
-import { Dialog, type Receipt } from "../components";
+import { ReceiptPortal, Receipts, useReceipts } from "../shell/ReceiptPortal";
+import { allPages } from "../library/client";
+import { Dialog } from "../components";
 import { useMode } from "../tokens";
 import { explain, StudioError, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead, useRevision } from "../workshop/state";
@@ -10,9 +12,9 @@ import { ChronicleCanvas, compileDisplayStyles, type DisplayStyle } from "./Chro
 import { FiveChannelComposer } from "./FiveChannelComposer";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
-import { RecoveryCard, type ActionHost } from "./TurnActions";
+import { RecoveryCard, useDesktop, type ActionHost } from "./TurnActions";
 import { createHttpPlayClient, encode, route, type PlayPostureProps, type Recovery, type TurnInput } from "./client";
-import { ChangesTray, SceneBrief, SceneStrip, TableChip, type Round } from "./SceneTools";
+import { ChangesTray, SceneBrief, SceneStrip, useSceneInfo, TableChip, type Round } from "./SceneTools";
 import { restoreAnchor, saveAnchor, useChronicle, type Anchor } from "./window";
 
 interface ReaderProps extends PlayPostureProps {
@@ -33,7 +35,9 @@ export function PlayPosture(props: ReaderProps) {
 interface Actor { entityId: string; canonicalName: string; speakerColor?: string; portraitSha256?: string }
 function Reader(props: ReaderProps & { storageKey: string }) {
   const { worldId, branchId, seatId, principalKind, veilOpen, storageKey, active = true, live } = props;
-  const owner = principalKind === "owner";
+  const readOnly=!!props.readOnly || props.asOfTurnSeq!=null;
+  const owner = principalKind === "owner" && !readOnly;
+  const wide=useDesktop();
   const client = useMemo(() => props.client ?? createHttpPlayClient(props), [props.client]);
   // The journal is a character's view even when the host is running the table with the Veil open.
   const pov = useMemo(() => props.povClient ?? (veilOpen && seatId && !props.client ?
@@ -49,8 +53,16 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const shelf = useChronicle(client, props.initialPage, active, position, live?.headSeq);
   const { page } = shelf;
   const latest = page?.asOfTurnSeq ?? 0;
+  const scene=live?.scene ?? page?.scene;
   const head = page?.headSeq ?? 0;
+  const at=props.asOfStateSeq ?? head;
+  const localInfo=useSceneInfo(pov,props.sceneInfo || !active || !page ? undefined : at,seatId,
+    page?.items.at(-1)?.beats.findLast(b=>b.placeId)?.placeId ?? undefined);
+  const info=props.sceneInfo ?? localInfo;
   const [folio, open] = useState(false);
+  const assistant=!!props.assistantOpen;
+  const [visited,visit]=useState(false);
+  useEffect(()=>{if (wide && assistant) visit(true);},[wide,assistant]);
   const [brief,briefing]=useState(false);
   const [focalizer,focus]=useState("");
   const posture=props.postureMode ?? props.defaultPostureMode;
@@ -60,13 +72,15 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const stageMove=!!table.data && table.data.mode!=="free_form";
   const order=table.data?.turnOrderSeatIds;
   const waiting=table.data?.mode==="turn_order" && order?.[(table.data.roundSeq-1)%order.length]!==seatId;
-  useEffect(()=>{ if (props.assistantOpen) {open(false);briefing(false);} },[props.assistantOpen]);
+  useEffect(()=>{ if (assistant) {if (!wide) open(false);briefing(false);} },[assistant,wide]);
   const [comfort, adjust] = useState(false);
   const [draft, edit] = useState("");
   const [prefill, prefix] = useState("");
   const [notice, announce] = useState("");
   const [sending, sendingTurn] = useState(false);
-  const [receipt, offer] = useState<Receipt>();
+  const portal=useContext(Receipts);
+  const local=useReceipts(storageKey);
+  const offer=portal ?? local.show;
   const [problem, pause] = useState<Recovery>();
   const [recovered, resolve] = useState<string>();
   const [overrides, override] = useState<Settings>({});
@@ -98,19 +112,24 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const mode = reading.mode === "world" ? props.mode ?? "light" : reading.mode === "system" ? system : reading.mode;
   const voice = props.surfaceVoice ?? "parchment";
   const actors = useRead(async signal => {
-    if (!active || !settings.data || !reading.portraits) return;
+    if (!active || !settings.data || !reading.portraits || !page) return;
+    const cut="?asOfStateSeq="+at;
     const [cast, images] = await Promise.all([
-      client.get<KeysetPageReply<Actor>>("/cast?limit=100", signal),
-      client.get<KeysetPageReply<{ targetKind: string; targetId: string; mediaSha256: string }>>("/media?limit=100", signal),
+      allPages<Actor>(client,"/cast"+cut,signal),
+      allPages<{ targetKind: string; targetId: string; mediaSha256: string }>(client,"/media"+cut,signal),
     ]);
-    const portraits = new Map(images.items.filter(m => m.targetKind === "entity_portrait").map(m => [m.targetId, m.mediaSha256]));
-    return new Map(cast.items.map(a => [a.entityId, { ...a, portraitSha256: portraits.get(a.entityId) }]));
-  }, [client, active, !!settings.data, reading.portraits]);
+    const portraits = new Map(images.filter(m => m.targetKind === "entity_portrait").map(m => [m.targetId, m.mediaSha256]));
+    return new Map(cast.map(a => [a.entityId, { ...a, portraitSha256: portraits.get(a.entityId) }]));
+  }, [client, active, !!settings.data, reading.portraits, !!page, at]);
   const recovery = problem ?? (live?.recovery?.artifactId === recovered ? undefined : live?.recovery);
   const newest = page?.items.at(-1);
   const phase1 = live?.phaseB1Status ?? (newest?.turnSeq === latest ? newest.phaseB1Status : undefined);
   const phase2 = live?.phaseB2Status ?? (newest?.turnSeq === latest ? newest.phaseB2Status : undefined);
-  const parts = live?.turnSeq !== undefined && live.turnSeq <= latest ? undefined : live?.parts;
+  // The active scene can still point at the last committed turn while the
+  // next reply starts. Its first snapshot can also contain that old draft.
+  const settled=live?.turnSeq===latest && (!live.working || newest?.turnSeq===latest &&
+    live.parts?.length===newest.beats.length && live.parts.every((part,i)=>part.prose===newest.beats[i].proseLiteral));
+  const parts=settled || live?.turnSeq!=null && live.turnSeq<latest ? undefined : live?.parts;
   const inProgress = parts?.findIndex(p => p.status !== "released") ?? -1;
   const staging = inProgress >= 0;
   const status = staging && !recovery ? "Staging Beat " + (inProgress + 1) + " of " + parts!.length + "…" : phase1 === "pending" ? "Updating world…" :
@@ -129,7 +148,7 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   }
   const refresh = () => { void shelf.load("refresh"); };
   const host: ActionHost = {
-    client, head, latest, seatId, open: veilOpen, owner, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
+    client, head, latest, seatId, open: veilOpen, owner, readOnly, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
     bookmark(turn) {
       void action.run(async () => {
         await client.write("/turns/" + turn.turnSeq + "/bookmark", { bookmarked: !turn.bookmarked }, undefined, "PUT");
@@ -146,6 +165,7 @@ function Reader(props: ReaderProps & { storageKey: string }) {
       if (seq > latest) void shelf.load("latest");
       else refresh();
     },
+    showReceipt:offer,
     undoable(summary, result) {
       if (!result.receiptId) {
         announce("The turn was removed, but the server didn’t return an Undo receipt.");
@@ -181,7 +201,7 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         await client.write("/table-turn/stage",{seatId,roundSeq:table.data.roundSeq,rawInput:input.rawInput,ready:true});
         table.refresh();announce("Move ready for this round.");return;
       }
-      await client.write("/turns/send", { ...input, expectedHeadSeq: head,sceneFocalizerActorId:book && focalizer || undefined });
+      await client.write("/turns/send", { ...input, expectedHeadSeq: head,sceneFocalizerActorId:veilOpen && focalizer || undefined });
       prefix("");
       pause(undefined);
       void shelf.load("latest");
@@ -231,18 +251,27 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     await shelf.load("refresh");
     return saved.mediaSha256;
   }
+  const closeDock=()=>{props.onCloseAssistant?.();open(false);};
+  const showFolio=()=>{props.onCloseAssistant?.();briefing(false);open(true);};
+  const folioBody=<PovFolioDrawer {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
+    head={at} embedded={wide} outline={scene?.draft?.outline} client={pov} openClient={client}
+    personas={props.personas ?? []} createCharacter={owner ? props.createCharacter : undefined}
+    onOpenReceipt={props.onOpenReceipt} onSeatChange={readOnly ? undefined : props.onSeatChange} whispers={props.whispers}
+    close={closeDock} onOpenWiki={props.onOpenWiki} changed={refresh} showReceipt={offer}/>;
   return <section class="play" aria-label="Play" data-voice={voice} data-mode={mode} hidden={!active}>
+    {!portal && <ReceiptPortal {...local}/>}
     <div class="play-reader">
-      {active && <SceneStrip {...{client,latest,book,folio}} placeId={newest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined}
-        date={props.storyDate} clock={newest?.beats.at(-1)?.worldClockMs} weather={props.weather}
-        adjust={()=>adjust(true)} open={()=>{props.onCloseAssistant?.();briefing(false);open(!folio);}} jump={host.seek}/>}
-      <div class="play-notices">
+      {active && <SceneStrip {...{client,latest,book,info}} folio={folio && !assistant}
+        place={props.place ?? info.place} date={props.storyDate ?? info.storyDate} weather={props.weather ?? info.weather}
+        adjust={()=>adjust(true)} open={()=>folio && !assistant ? closeDock() : showFolio()} jump={host.seek}/>}
+      <div class="play-status">
         {back && <button class="pill" onClick={()=>{
           position.current=back.prior;remember(undefined);saveAnchor(storageKey+":prior");refresh();
         }}>Jumped to Turn #{back.jump} · ← Back to Turn #{back.prior.seq}</button>}
         {stageMove && !seatId && <span>Choose a seat to stage a move.</span>}
         {waiting && seatId && <span>Waiting for the active seat.</span>}
         {table.error && <ReadStatus label="Table turn" {...table}/>}
+        {actors.error && <ReadStatus label="Portraits" {...actors}/>}
         {styles.error && <ReadStatus label="Display Styles" {...styles}/>}
 
         {status && <span role="status" class="pill">{status}</span>}
@@ -254,11 +283,6 @@ function Reader(props: ReaderProps & { storageKey: string }) {
           })}>Run Pending Updates</button>}
         </div>}
         {notice && <div role="status" class="row">{notice}<button aria-label="Dismiss" onClick={() => announce("")}>×</button></div>}
-        {receipt && <div class="row"><span role="status">{receipt.summary}</span>
-          <button disabled={action.busy} onClick={() => void action.run(async () => {
-            await receipt.undo(); offer(undefined);
-          })}>{receipt.undoLabel ?? "Undo"}</button>
-          <button aria-label="Dismiss receipt" onClick={() => offer(undefined)}>×</button></div>}
         {action.error && <p role="alert">{explain(action.error)}</p>}
         {shelf.failure && <ReadStatus label="Chronicle" error={shelf.failure.error}
           refresh={() => void shelf.load(shelf.failure!.seek)} />}
@@ -269,8 +293,8 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         live={live && { ...live, parts, thinking: veilOpen ? live.thinking : undefined }} actors={actors.data}
         earlier={shelf.older} later={shelf.newer} load={edge => { if (!shelf.failure) void shelf.load(edge); }}
         onOpenStage={props.onOpenStage} /> : !shelf.failure && <div class="play-loading"><ReadStatus label="Chronicle" refresh={refresh} /></div>}
-      {brief && active && veilOpen && <SceneBrief {...{client,head}} scene={page?.scene} changed={refresh} close={()=>briefing(false)}/>}
-      {props.asOfTurnSeq==null && <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
+      {brief && active && veilOpen && <SceneBrief {...{client,head,focus,focalizer}} personas={props.personas ?? []} scene={scene} changed={refresh} close={()=>briefing(false)}/>}
+      {!readOnly && <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
         {vtt && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
           people={props.personas ?? []} refresh={table.refresh}/>}
         <ChangesTray {...{client,head}} changed={refresh}/>
@@ -285,8 +309,15 @@ function Reader(props: ReaderProps & { storageKey: string }) {
       </Dialog>}
       {comfort && settings.data && <ReadingComfort reading={reading} save={save} close={() => adjust(false)} />}
     </div>
-    {folio && active && <PovFolioDrawer {...{ head, seatId, owner, book, focalizer, focus }} outline={page?.scene?.draft?.outline} client={pov} personas={props.personas ?? []}
-      onOpenReceipt={props.onOpenReceipt} veilOpen={veilOpen && pov === client} onSeatChange={props.onSeatChange} whispers={props.whispers} close={() => open(false)}
-      onOpenWiki={props.onOpenWiki} changed={refresh} showReceipt={offer} />}
+    {wide && active && (folio || assistant) && <aside class="play-folio" aria-label="Reading companion">
+      <div class="play-dock-tabs">
+        <button aria-pressed={!assistant} onClick={showFolio}>{book ? "Scene Roster & Focalizer" : "Story Folio"}</button>
+        {props.onOpenAssistant && <button aria-pressed={assistant} onClick={props.onOpenAssistant}>Assistant</button>}
+        <button aria-label="Close" onClick={closeDock}>×</button>
+      </div>
+      <div hidden={assistant} class="play-dock-body">{folio && folioBody}</div>
+      <div hidden={!assistant} class="play-dock-body">{(visited || assistant) && props.assistant}</div>
+    </aside>}
+    {!wide && active && folio && !assistant && folioBody}
   </section>;
 }

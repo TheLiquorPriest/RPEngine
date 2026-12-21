@@ -53,6 +53,8 @@ export function SearchPage({params,home,base,client,at,realityId,turn,go}:Props 
 
 export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Props & {article:boolean;close():void}) {
   const [query,edit]=useState(""),[active,set]=useState(0);
+  const [bucket,filter]=useState(0);
+  const grouped=!!home && !article;
   const term=query.trim(),id=useId();
   const result=useRead(async signal=>{
     if (!home || article) return;
@@ -74,6 +76,7 @@ export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Pr
     groups.push({title:"Go to",options:links.filter(([name])=>name.toLowerCase().includes(term.toLowerCase()))
       .map(([title,path])=>({title,run:()=>go(path)}))});
   } else if (result.data) for (const key of keys) {
+    if (bucket && keys[bucket-1]!==key) continue;
     const {items,totalCount,viewAllRoute}=result.data[key];
     const options:Choice[]=items.map(hit=>({title:words(hit.title,"View result"),run:()=>go(withTurn(hit.route,turn))}));
     if (totalCount>items.length) options.push({title:"View all "+totalCount+" in "+surfaces[key],more:true,
@@ -81,6 +84,7 @@ export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Pr
     groups.push({title:surfaces[key],options});
   }
   const choices=groups.flatMap(g=>g.options);
+  const count=result.data ? keys.reduce((sum,key,i)=>sum+(!bucket || i===bucket-1 ? result.data![key].totalCount : 0),0) : choices.length;
   const current=choices[active]?id+"-"+active:undefined;
   useEffect(()=>{if (current) document.getElementById(current)?.scrollIntoView({block:"nearest"});},[current]);
   let index=0;
@@ -90,7 +94,10 @@ export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Pr
       aria-controls={id} aria-activedescendant={current} maxLength={512} autoFocus value={query}
       onInput={e=>{edit(e.currentTarget.value);set(0);}} onKeyDown={e=>{
         if (e.isComposing) return;
-        if (e.key==="Escape") close();
+        if (e.key==="Tab" && grouped && !e.ctrlKey && !e.altKey && !e.metaKey) {
+          filter(i=>(i+(e.shiftKey?keys.length:1))%(keys.length+1));
+          set(0);
+        } else if (e.key==="Escape") close();
         else if (e.key==="Enter") choices[active]?.run();
         else if ((e.key==="ArrowUp" || e.key==="ArrowDown") && choices.length)
           set((active+choices.length+(e.key==="ArrowUp"?-1:1))%choices.length);
@@ -98,6 +105,10 @@ export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Pr
         e.preventDefault();
         e.stopPropagation();
       }}/>
+    <small role="status" aria-live="polite" aria-atomic="true">
+      {grouped && (bucket ? surfaces[keys[bucket-1]] : "All results")+" · Tab to filter"}
+      {groups.length>0 && (grouped?" · ":"")+count+(count===1?" result":" results")}
+    </small>
     {!groups.length && <Panel home={home} {...result}/>}
     <div class="shell-results" role="listbox" aria-label={title} id={id}>
       {groups.map(group=><section role="group" aria-label={group.title}>

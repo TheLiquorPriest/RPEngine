@@ -178,7 +178,7 @@ export function FiveChannelComposer(props: Props) {
         <fieldset>
           <legend>Out of character</legend>
           <div class="row">
-            <button aria-pressed={ooc === "pure_ruling"} onClick={() => ask("pure_ruling")}>Ask GM / Table ($0 instant)</button>
+            <button aria-pressed={ooc === "pure_ruling"} onClick={() => ask("pure_ruling")}>Ask GM / Table (Instant · No story time)</button>
             <button aria-pressed={ooc === "turn_direction"} onClick={() => ask("turn_direction")}>Steer Next Beat</button>
           </div>
           <small>Ask separately to pause story time. Steer to guide the next reply.</small>

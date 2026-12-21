@@ -5,7 +5,7 @@ import { AssistantDesk, type AssistantProps } from "./AssistantDesk";
 import { useMedia } from "../shell/SheetStack";
 import { id } from "../system/controls";
 
-export function AssistantDrawer({ onClose, open = true, ...props }: AssistantProps & { onClose(): void; open?: boolean }) {
+export function AssistantDrawer({ onClose, open = true, embedded = false, ...props }: AssistantProps & { onClose(): void; open?: boolean; embedded?:boolean }) {
   const { worldId, branchId, threadId, scope } = props;
   const drafts = useRef(new Map<string, string>());
   const [path, set] = useState<string>();
@@ -18,7 +18,7 @@ export function AssistantDrawer({ onClose, open = true, ...props }: AssistantPro
     dock.current?.focus({preventScroll:true});
     return ()=>{if (previous instanceof HTMLElement && previous.isConnected) previous.focus({preventScroll:true});};
   },[open,desktop]);
-  if (!open) return null;
+  if (!open && !embedded) return null;
   const body=<><a class="assistant-full" href={path ?? root + "/assistant" + (threadId ? "/" + id(threadId) : "")+
     (scope==="general" ? "?scope=general" : "")}
     onClick={e => {
@@ -28,7 +28,7 @@ export function AssistantDrawer({ onClose, open = true, ...props }: AssistantPro
     <AssistantDesk {...props} drafts={props.drafts ?? drafts.current} onNavigate={set} />
   </>;
   return desktop ? <aside class="assistant-dock" aria-label="Assistant" ref={dock} tabIndex={-1}>
-    <button class="ghost dock-close" aria-label="Close Assistant" onClick={onClose}>×</button>{body}
+    {!embedded && <button class="ghost dock-close" aria-label="Close Assistant" onClick={onClose}>×</button>}{body}
   </aside> : <div class="assistant-drawer">
     <Dialog title="Assistant" drawer close={onClose}>{body}</Dialog>
   </div>;

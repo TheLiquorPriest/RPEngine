@@ -53,7 +53,7 @@ export function ReceiptPortal({list,remove}:ReturnType<typeof useReceipts>) {
     return el;
   });
   useLayoutEffect(()=>{
-    const host=parent?.isConnected ? parent : document.querySelector(".studio.shell");
+    const host=parent?.isConnected ? parent : document.querySelector(".studio.shell") ?? document.querySelector(".play");
     if (!host) return;
     host.append(portal);
     portal.hidden=!list.length;

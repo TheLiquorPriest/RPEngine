@@ -132,7 +132,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
   const { host, onOpenStage } = canvas;
   const [pill, reveal] = useState<number>();
   function openBeat(index: number, row: HTMLElement, y: number) {
-    if (!host.owner) return;
+    if (!host.owner && !host.open) return;
     const rect = row.getBoundingClientRect();
     const frame = row.closest(".play-scroll")!.getBoundingClientRect();
     const top = Math.min(y + 22, frame.bottom - 100);
@@ -174,10 +174,10 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
         if (matchMedia("(hover: hover)").matches && e.currentTarget.matches(":hover")) openBeat(i, e.currentTarget, e.clientY);
       }}
       onMouseLeave={e => { if (!e.currentTarget.contains(document.activeElement)) reveal(undefined); }}
-      onFocusIn={e => { if (e.target !== e.currentTarget && host.owner) reveal(i); }} onFocusOut={e => {
+      onFocusIn={e => { if (e.target !== e.currentTarget && (host.owner || host.open)) reveal(i); }} onFocusOut={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) reveal(undefined);
       }}>
-      {host.owner && <button class="play-tick" aria-label={"Beat " + (i + 1) + " actions"} aria-expanded={pill === i}
+      {(host.owner || host.open) && <button class="play-tick" aria-label={"Beat " + (i + 1) + " actions"} aria-expanded={pill === i}
         onClick={() => reveal(i)} />}
       <div onClick={e => {
         if (!window.getSelection()?.toString()) openBeat(i, e.currentTarget.parentElement!, e.clientY);
@@ -313,8 +313,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
       </article>)}
       <div class="play-after" style={{ height: heights.top(turns.length) - heights.top(end) + "px" }} />
       {!turns.length && !live?.parts?.length && <div class="empty stack">
-        <h2>Your story begins here</h2><p>Write an action or speak in character to begin the first scene.</p>
-        <button onClick={() => root().closest(".play")?.querySelector("textarea")?.focus()}>Write the first turn</button>
+        {host.readOnly ? <p>No turns to show at this point in the story.</p> : <>
+          <h2>Your story begins here</h2><p>Write an action or speak in character to begin the first scene.</p>
+          <button onClick={() => root().closest(".play")?.querySelector("textarea")?.focus()}>Write the first turn</button>
+        </>}
       </div>}
       {end === turns.length && !later && live && (live.parts?.length || live.thinking) ? <Draft live={live} style={style} /> : null}
     </div>
