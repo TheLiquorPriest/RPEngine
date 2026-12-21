@@ -340,8 +340,8 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
       union all select 0,case when default_posture_mode='book_showrun' then 'Manuscript' else 'Play' end,'play','','',''
         from rpe_v5.rpe_world where world_id=${c.w}
       union all select 0,title,'world/systems/'||blueprint_id,spec_id,'','' from mounts where not extension
-      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then 'world/systems/collectives-governance/charters'
-        when 'place' then 'world/map' else 'world/belongings' end,entity_id,'','' from people
+      union all select 1,known_name,case kind when 'person' then 'world/cast' when 'collective' then 'world/systems/collectives-governance/governance'
+        when 'place' then 'world/map' else 'world/belongings' end,case when kind='collective' then '' else entity_id end,'','' from people
       union all select 2,title,'world/wiki',slug,'','' from docs
       union all select 3,title,'world/systems/'||blueprint_id,spec_id,record_id,table_id from records
       union all select 4,'Turn #'||n,'play',n::text,'','' from turns

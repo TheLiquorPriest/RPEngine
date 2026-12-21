@@ -1,8 +1,9 @@
 // API §§4, 7 and CORE §9.2. A picker exposes the table's label, never its row payload.
-import { queryRecordsAt, type ViewerMembrane } from "../../blueprints";
+import { queryRecordsAt, type BlueprintTableSpec, type ViewerMembrane } from "../../blueprints";
+import { lookupPath } from "../../blueprints/forge/validate";
 import { blueprintRows } from "../../kernel/cow/projections";
 import type { Database } from "../../kernel/cow/read";
-import { denied, invalid, missing, slice, type Context, type Head } from "../server/wire";
+import { denied, invalid, missing, type Context, type Head } from "../server/wire";
 
 export function recordAudience(c:Context):ViewerMembrane {
   if (c.viewer.veilPolicy==="open" && !c.viewer.seatId && c.viewer.principalKind==="owner")
@@ -24,28 +25,32 @@ export async function recordPicker(c:Context,h:Head,table:string,q:{cursor?:stri
   if (parts.length!==2 || !blueprintId || !tableId) invalid("Choose a Blueprint and table.");
   const viewerMembrane=recordAudience(c),limit=Math.min(q.limit ?? 25,50);
   return c.sql.begin("isolation level repeatable read read only",async sql=>{
-    const [decl]=await sql`select t->'omnibarIndex' fields from (${blueprintRows(sql,h.cut,"mount",{blueprintId})}) m
+    const [decl]=await sql<Pick<BlueprintTableSpec,"omnibarIndex"|"indexMap">[]>`
+      select t->'omnibarIndex' "omnibarIndex",t->'indexMap' "indexMap" from (${blueprintRows(sql,h.cut,"mount",{blueprintId})}) m
       cross join lateral jsonb_array_elements(m.bundle_jsonb->'tables') t
       where enabled and granularity<>'off' and t->>'tableId'=${tableId}
       and (not t ? 'audiences' or t->'audiences' ?| ${[...viewerMembrane.audiences]}::text[]) limit 1`;
     if (!decl) missing();
-    const label=sql`coalesce(r.data_jsonb #>> string_to_array(${decl.fields?.label ?? null}::text,'.'),
-      r.data_jsonb->>'label',r.data_jsonb->>'title',r.data_jsonb->>'name',r.text_a,r.record_id)`;
-    const rows=await sql`select r.record_id,${label} name,
-      coalesce(r.data_jsonb #>> string_to_array(${decl.fields?.subtitle ?? null}::text,'.'),r.status_key,${tableId}) subtitle
-      from (${blueprintRows(sql,h.cut,"record",{blueprintId,componentId:tableId})}) r
-      where r.record_id>${q.cursor ?? ""} and r.state_seq<=${h.at}
-      ${viewerMembrane.veilState==="down" ? sql`and ${perceivedRecord(sql,viewerMembrane.povEntityId!)}` : sql``}
-      ${q.q ? sql`and strpos(lower(${label}),lower(${q.q.trim()}))>0` : sql``}
-      order by r.record_id limit ${limit+1}`;
-    const result=await queryRecordsAt(sql,h.cut,{blueprintId,tableId,viewerMembrane,limit,
-      filters:{recordId:rows.slice(0,limit).map(r=>r.record_id)}});
-    const labels=new Map(rows.map(r=>[r.record_id,r]));
-    const page=slice(result.items.map(({recordId})=>{
-      const row=labels.get(recordId)!;
-      return {entityId:recordId,displayName:row.name,kind:tableId,subtitle:row.subtitle};
-    }),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
-    if (rows.length>page.items.length && page.items.length) page.nextCursor=h.at+":"+page.items.at(-1)!.entityId;
-    return page;
+    let page;
+    try {
+      page=await queryRecordsAt(sql,h.cut,{blueprintId,tableId,viewerMembrane,limit,q:q.q,cursor:q.cursor});
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof RangeError || error instanceof TypeError)
+        invalid("Check the record search and page.");
+      throw error;
+    }
+    const {omnibarIndex,indexMap}=decl;
+    return {...page,items:page.items.map(({recordId,data})=>{
+      // Resolve paths only against the SDK's redacted payload.
+      function field(...paths:(string|undefined)[]) {
+        for (const path of paths) {
+          const value=path && lookupPath(data,path);
+          if (typeof value==="string" && value.trim()) return value;
+        }
+      }
+      const displayName=field(omnibarIndex?.label,"label","title","name",indexMap?.sortText,indexMap?.textA) ?? recordId;
+      const subtitle=field(omnibarIndex?.subtitle,indexMap?.statusKey) ?? tableId;
+      return {entityId:recordId,displayName,kind:tableId,subtitle};
+    })};
   });
 }

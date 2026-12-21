@@ -1,14 +1,13 @@
 // API §§4–5. Physical graph, cast memories and personal desks.
-import { bindHostSlotViewSpecs, computeWeatherPortalPermeability, readBlueprintComponents, readBlueprintMounts } from "../../blueprints";
+import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
-import { solveActorSensoryEnvelope, solveSensoryEnvelope, type SensoryInput } from "../../kernel/spatial/sensory";
 import { bindMediaAsset } from "../../kernel/media";
 import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
-import { effective, lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
+import { lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
@@ -23,10 +22,9 @@ import { selfRow, listTier1Slots, upsertTier1Slot, upsertSeatConfig, getSeatConf
 import { recordChanges } from "../../minds/tiers/access";
 import { storedBeats } from "../../pipeline/phase-a/store";
 import { sharedBeliefs } from "./shared-beliefs";
-import { position } from "./collections";
 import { contributions } from "./belongings";
 import { recordPicker, perceivedRecord } from "./records";
-import { pov } from "../server/blueprint";
+import { knownName, knownPortals, liveOccupancy, observedRows, perceptible, playContext, sensoryField, visibleEntities } from "./perception";
 import { allowed, viewer as wikiViewer, lineage as wikiLineage } from "../../wiki/search/scope";
 import { names as wikiNames, revisions, visibleDoc } from "../../wiki/compiler/articles";
 import { scope } from "../server/template";
@@ -79,68 +77,40 @@ async function focusBeat(c: Context, turnSeq: number, beatIndex: number,h:Head) 
 }
 
 export async function envelope(c: Context, q: Static<typeof focus>) {
-  const { sql,w,params,runSync } = c, origin = params.placeId;
-  if (!runSync) throw new Error("Sensory reads require the control plane.");
+  const {sql,params}=c,origin=params.placeId;
   if (q.focusActorId ? q.focusTurnSeq != null || q.focusBeatIndex != null : q.focusTurnSeq == null || q.focusBeatIndex == null) invalid();
   const base=await head(c,q);
   c=await playContext(c,base);
+  const open=c.viewer.veilPolicy==="open",me=c.viewer.seatId;
+  if (!open && (!me || q.focusActorId && q.focusActorId!==me)) denied();
   const beat=q.focusTurnSeq==null ? undefined : await focusBeat(c,q.focusTurnSeq,q.focusBeatIndex!,base);
   const h=beat ? await head(c,{...q,asOfStateSeq:beat.state_seq}) : base;
   if (beat && beat.reality_id !== h.r) missing();
   await knownPlace(c,h,origin);
-  const actorId = q.focusActorId ?? beat?.actor ?? missing();
-  const source=poseOf(one(await sql`select state_json from (${visibleEntities(c,h,actorId)}) e where kind='person' limit 1`).state_json);
-  if (source?.placeId !== origin) invalid("Select someone in this place.");
-  const paths = await sql`with recursive portals as (${knownPortals(c,h)}), edges as (
-      select from_reality_id a,from_place_id x,to_reality_id z,to_place_id y,permeability p,portal_id from portals
-      union all select to_reality_id,to_place_id,from_reality_id,from_place_id,permeability,portal_id from portals where bidirectional),
-    reach(reality_id,place_id,passages,hops) as (select ${h.r}::text,${origin}::text,'[]'::jsonb,0
-      union all select z,y,passages||jsonb_build_array(jsonb_build_object('base',p,'id',portal_id,'from',x,'to',y)),hops+1 from reach join edges on a=reality_id and x=place_id
-      where hops<2 and (z,y)<>(${h.r},${origin}))
-    select * from reach order by hops,place_id,reality_id limit 201`;
-  const scopeAtFocus={...ref(c),realityId:h.r,asOfStateSeq:h.at,blueprintId:"weather"};
-  const [mount]=await readBlueprintMounts(sql,scopeAtFocus);
-  type Base=SensoryInput["portals"][number];
-  type Sky=Parameters<typeof computeWeatherPortalPermeability>[1] & {outdoorPortals:{portalId:string;basePermeability:Base}[]};
-  const weather=new Map<string,Sky>();
-  if (mount?.bundle) {
-    const entityIds=[...new Set(paths.filter(p=>p.reality_id===h.r).map(p=>String(p.place_id)))];
-    for (const row of await readBlueprintComponents(sql,{...scopeAtFocus,entityIds,componentId:"weatherState"}))
-      weather.set(row.entityId,row.data as Sky);
-  }
-  const active=mount?.enabled && mount.granularity!=="off";
-  function passage({base,id,from,to}:{base:Base;id:string;from:string;to:string}) {
-    const skies=[weather.get(from),weather.get(to)].filter((s):s is Sky=>!!s);
-    const registered=skies.flatMap(s=>s.outdoorPortals).find(p=>p.portalId===id);
-    const sky=skies.sort((a,b)=>b.ambientNoiseDb-a.ambientNoiseDb || a.visibilityMeters-b.visibilityMeters)[0];
-    const dry=registered?.basePermeability ?? base;
-    return active && sky ? computeWeatherPortalPermeability(dry,sky) : dry;
-  }
-  const walls = (await getPlaceFloorPlan(sql,{ ...ref(c),placeId:origin,realityId:h.r,asOfStateSeq:h.at }))?.walls;
-  const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${visibleEntities(c,h)}) e
+  const actorId = (open ? q.focusActorId ?? beat?.actor : me) ?? missing();
+  const actor=one(await sql`select state_json from (${visibleEntities(c,h,actorId)}) e where kind='person'
+    ${open ? sql`` : sql`and state_json->>'presence' is distinct from 'away'`} limit 1`).state_json;
+  const source=poseOf(actor);
+  if (source?.placeId !== origin || source.realityId!==h.r) invalid("Select someone in this place.");
+  const field=await sensoryField(c,h,source),{routes,solve,partial}=field;
+  const listeners = await sql`select entity_id,physical_parent->'pose' pose from (${visibleEntities(c,h)}) k
     where kind='person' and state_json->>'presence' is distinct from 'away' and entity_id<>${actorId}
-      and physical_parent#>>'{pose,placeId}'=any(${paths.map(p => p.place_id)}::text[]) order by entity_id limit 201`;
-  function solve(listener: SensoryInput["listener"], portals: SensoryInput["portals"]) {
-    const local=active && !portals.length ? weather.get(origin) : undefined;
-    const input:SensoryInput = { source:source!,listener,portals,ambientNoiseDb:local?.ambientNoiseDb,visibilityMeters:local?.visibilityMeters,voice:"normal_speech",...(walls && { walls }) };
-    const result = Bun.isMainThread ? runSync!(solveSensoryEnvelope,input) : runSync!(solveActorSensoryEnvelope,input);
-    return { ...result, visible:result.lineOfSight, sensoryClarity:result.clarity,
-      clarity:result.clarity === "clear" || result.clarity === "muffled" ? result.clarity : "out_of_earshot" };
-  }
+      and physical_parent#>>'{pose,placeId}'=any(${routes.map(p=>p.placeId)}::text[])
+      ${open ? sql`` : sql`and ${observedRows(c,h,field)}`} order by entity_id limit 201`;
   const zones = new Map<string, ReturnType<typeof solve> & { realityId:string; placeId:string; hops:number; actorId?:string }>();
-  for (const path of paths.slice(0,200)) {
-    const { reality_id:realityId, place_id:placeId, hops, passages } = path;
+  for (const {realityId,placeId,hops,portals} of routes) {
     const present = listeners.slice(0,200).filter(p => p.pose.realityId === realityId && p.pose.placeId === placeId);
     const points = present.length ? present : [{ entity_id:undefined,pose:{ realityId,placeId,...source.anchorZone && { anchorZone:source.anchorZone } } }];
     for (const p of points) {
       const id = JSON.stringify([realityId,placeId,p.entity_id]);
-      const reading = solve(p.pose,passages.map(passage)), old = zones.get(id);
+      const reading = solve(p.pose,portals), old = zones.get(id);
+      if (!open && !perceptible(reading)) continue;
       if (old && (old.effectiveDb ?? -Infinity) >= (reading.effectiveDb ?? -Infinity)) {
         old.visible ||= reading.visible;
       } else zones.set(id,{ ...reading,realityId,placeId,hops,actorId:p.entity_id,visible:reading.visible || !!old?.visible });
     }
   }
-  return { ...clocks(h),focus:q,zones:[...zones.values()],partial:paths.length>200 || listeners.length>200 };
+  return { ...clocks(h),focus:q,zones:[...zones.values()],partial:partial || listeners.length>200 };
 }
 
 async function mind(c: Context, q: Static<typeof mindAsk>) {
@@ -151,8 +121,12 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
   const {sql,b,viewer}=c,s=scope(c,h);
   if (viewer.veilPolicy!=="open" && actorId!==viewer.seatId) {
     if (viewer.principalKind!=="owner") denied();
-    const actor=one(await sql`select display_name,place_id,physical_parent->'pose' pose
-      from (${visibleEntities(c,h,actorId)}) a where kind='person' limit 1`);
+    const {predicate:live}=await liveOccupancy(c,h);
+    const actor=one(await sql`select display_name,place_id,physical_parent->'pose' pose,${live} as perceptible
+      from (${visibleEntities(c,h,actorId)}) k where kind='person' limit 1`);
+    const identity={actorId,displayName:actor.display_name,...clocks(h)};
+    const location={realityId:h.r,displayName:actor.display_name};
+    if (!actor.perceptible) return {...identity,inTheWorld:{...location,carriedItems:[],inventory:[],nextCursor:null}};
     const [places,carried]=await Promise.all([
       namesOf(c,h,actor.place_id ? [actor.place_id] : []),
       sql`select entity_id,display_name name,kind,parent_mode as mode from (${visibleEntities(c,h)}) i
@@ -161,8 +135,7 @@ async function mind(c: Context, q: Static<typeof mindAsk>) {
     ]);
     const placeId=places.has(actor.place_id) ? actor.place_id : undefined;
     const inventory=slice(carried.map(wire),q.limit ?? 50,r=>r.entityId,h.at,h.r,h.cut.asOfTurnSeq);
-    return {actorId,displayName:actor.display_name,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,
-      inTheWorld:{realityId:h.r,displayName:actor.display_name,placeId,pose:placeId ? actor.pose : undefined,
+    return {...identity,inTheWorld:{...location,placeId,pose:placeId ? actor.pose : undefined,
         locationBreadcrumb:placeId ? [{entityId:placeId,name:places.get(placeId)}] : [],
         carriedItems:inventory.items,inventory:inventory.items,nextCursor:inventory.nextCursor}};
   }
@@ -277,41 +250,16 @@ async function moved(c: Context, result: { headSeq:number;realityId:string;recei
 
 // API §4. Search only the name the caller may see. Filtering an alias after
 // applying the page limit leaks the canonical name through counts and cursors.
-const picker = obj({ ...page, blueprintTable:opt(label), q:opt(str({maxLength:512})), kinds:opt(str({maxLength:160})) });
+const picker = obj({ ...page, cursor:opt(str({maxLength:8192})), blueprintTable:opt(label), q:opt(str({maxLength:512})), kinds:opt(str({maxLength:160})) });
 const kinds = ["person","place","item","container","vehicle","collective","parcel","phenomenon"];
-function knownName({sql}:Context,h:Head,seat:string) {
-  return sql`coalesce((
-    select a->>'alias' from jsonb_array_elements(e.state_json->'aliases') with ordinality u(a,i)
-    where (a->>'knownByScope'='public' or (a->>'knownByScope'<>'collective' and a->'knownBySeatIds' ? ${seat}))
-      and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
-      and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
-    order by coalesce(a->'knownBySeatIds' ? ${seat},false) desc,i limit 1), e.canonical_name)`;
-}
-export async function playContext(c:Context,h:Head):Promise<Context> {
-  if (c.viewer.veilPolicy==="open" && !c.viewer.seatId) return c;
-  const seatId=(await pov(c,h.cut))?.replace(/^(character|ensemble|understudy):/,"");
-  return {...c,viewer:{...c.viewer,seatId,veilPolicy:"down"}};
-}
-// Internal relation only. Routes project individual public fields at the boundary.
-export function visibleEntities(c:Context,h:Head,only?:string) {
-  const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open" && !seat;
-  const name=open ? sql`e.canonical_name` : knownName(c,h,seat);
-  return sql`select e.*,${name} as display_name from (${effective(sql,h.cut,false,only)}) e
-    ${open ? sql`` : sql`left join (${effective(sql,h.cut,false,seat)}) me on me.kind='person' and not me.deleted`}
-    where not e.deleted ${open ? sql`` : sql`and (e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
-      or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat}
-      or (e.kind='place' and (me.place_id=e.entity_id or me.state_json#>'{attributes,cellsSeen}' ? e.entity_id
-        or e.state_json#>'{attributes,visitedBySeatIds}' ? ${seat})))
-      and (e.kind<>'place' or me.place_id=e.entity_id or e.state_json#>>'{attributes,cellId}' is null
-        or me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}'))`}`;
-}
 async function pick(c:Context,q:Static<typeof picker>) {
-  const after=q.blueprintTable && q.cursor ? position(q.cursor) : undefined;
-  const {sql}=c,h=await head(c,after && q.asOfTurnSeq==null ? {...q,asOfStateSeq:q.asOfStateSeq ?? after.order} : q);
-  if (after && h.at!==after.order) invalid("Choose a page from this point in the story.");
+  let pinned;
+  try { pinned=q.blueprintTable ? pinnedScope({...ref(c),...q}) : q; }
+  catch { invalid("Check the record page."); }
+  const {sql}=c,h=await head(c,pinned);
   const limit=q.limit ?? 25;
   c=await playContext(c,h);
-  if (q.blueprintTable) return recordPicker(c,h,q.blueprintTable,{...q,cursor:after?.id});
+  if (q.blueprintTable) return recordPicker(c,h,q.blueprintTable,q);
   const requested=q.kinds?.split(",").map(k=>k.trim());
   if (requested?.some(k=>!kinds.includes(k))) invalid("Choose a supported kind.");
   const rows=await sql`select entity_id,kind,display_name,initcap(kind) subtitle from (${visibleEntities(c,h)}) names
@@ -431,18 +379,6 @@ const clocks=(h:Head)=>({asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,reality
 async function knownPlace(c:Context,h:Head,id:string) {
   return one(await c.sql`select entity_id from (${visibleEntities(c,h,id)}) e where kind='place' limit 1`);
 }
-function knownPortals(c:Context,h:Head) {
-  const {sql}=c,open=c.viewer.veilPolicy==="open";
-  return sql`with latest as (select distinct on (portal_id) p.*
-    from (${lineage(sql,h.cut)}) l join rpe_v5.rpe_portal p using(branch_id)
-    where p.world_id=${c.w} and p.state_seq<=l.max_seq order by portal_id,l.ord desc,p.state_seq desc)
-    ${open ? sql`` : sql`, known as (select entity_id from (${visibleEntities(c,h)}) v where kind='place')`}
-    select portal_id,from_place_id,to_place_id,from_reality_id,to_reality_id,bidirectional,
-      jsonb_build_object('traversal',${open ? sql`traversal_jsonb` : sql`traversal_jsonb-'keyEntityIds'-'requiredAuthorityGrant'`},
-        'visual',visual_jsonb,'acoustic',jsonb_build_object('attenuationDb',attenuation_db)) permeability
-    from latest where not deleted ${open ? sql`` : sql`and from_reality_id=${h.r} and to_reality_id=${h.r}
-      and from_place_id in (select entity_id from known) and to_place_id in (select entity_id from known)`}`;
-}
 
 const atlasPage=obj({...page,q:opt(str({maxLength:512})),contentsCursor:page.cursor,occupantCursor:page.cursor,portalCursor:page.cursor,
   wayCursor:page.cursor,wikiCursor:page.cursor});
@@ -450,9 +386,13 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
   const {sql}=c,h=await head(c,q),root=c.params.placeId,limit=q.limit ?? 50;
   c=await playContext(c,h);
   const open=c.viewer.veilPolicy==="open";
-  const a:Static<typeof atlasPage>=q,peopleLimit=root ? limit : Math.min(10,limit);
-  // A hidden intermediate room cannot connect two otherwise visible nodes.
-  const rows=await sql`with recursive known as materialized (${visibleEntities(c,h)}),
+  const a:Static<typeof atlasPage>=q,previewLimit=Math.min(10,limit);
+  const peopleLimit=root ? limit : previewLimit;
+  const {predicate:live}=await liveOccupancy(c,h);
+  // Keep the known DAG, but only an observed vehicle can locate a mobile
+  // interior. Counts and keysets use the same observed rows as the badges.
+  const rows=await sql`with recursive known as materialized (
+      select * from (${visibleEntities(c,h)}) k where k.kind='place' or ${live}),
     edges as (select p.entity_id child,j.id parent from known p
       cross join lateral jsonb_array_elements_text(p.state_json#>'{place,parentPlaceIds}') j(id)
       join known a on a.entity_id=j.id and a.kind='place' where p.kind='place'
@@ -481,24 +421,32 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
           and k.state_json->>'presence' is distinct from 'away'
           and k.entity_id>case when p.entity_id=${root ?? null} then ${a.occupantCursor ?? ""} else '' end
         order by k.entity_id limit ${peopleLimit+1}) o) occupants,
+      (select coalesce(jsonb_agg(o order by o."entityId"),'[]') from (
+        select k.entity_id "entityId",k.display_name "displayName",k.display_name "canonicalName",k.kind,
+          k.physical_parent->'pose' pose from known k where k.kind in ('vehicle','item','container')
+          and k.place_id=p.entity_id and k.parent_entity_id is null and k.state_json->>'presence' is distinct from 'away'
+          and k.entity_id>case when p.entity_id=${root ?? null} then ${a.contentsCursor ?? ""} else '' end
+        order by k.entity_id limit case when p.entity_id=${root ?? null} then ${limit+1}::int else ${previewLimit+1}::int end) o) contents,
       exists(select from page where entity_id=p.entity_id) in_page
     from selection p order by entity_id limit ${limit+2}`;
-  const project=(row:typeof rows[number])=>({...row.state_json,kind:"place",entityId:row.entity_id,placeId:row.entity_id,
-    canonicalName:row.display_name,displayName:row.display_name,standing:row.standing,placeType:row.place_type,
-    parentPlaceId:row.parents[0] ?? null,parentPlaceIds:row.parents,parentName:row.parent_name,
-    place:{...row.state_json?.place,level:row.place_type,parentPlaceIds:row.parents},occupantCount:row.occupant_count,
-    occupants:row.occupants.slice(0,peopleLimit),
-    nextOccupantCursor:row.occupants[peopleLimit] ? row.occupants[peopleLimit-1].entityId : null,
-    buildStatus:row.build_status,realityId:h.r});
+  const project=(row:typeof rows[number])=>{
+    const count=row.entity_id===root ? limit : previewLimit;
+    const here=row.contents.slice(0,count) as {kind:string;entityId:string}[];
+    return {...row.state_json,kind:"place",entityId:row.entity_id,placeId:row.entity_id,
+      canonicalName:row.display_name,displayName:row.display_name,standing:row.standing,placeType:row.place_type,
+      parentPlaceId:row.parents[0] ?? null,parentPlaceIds:row.parents,parentName:row.parent_name,
+      place:{...row.state_json?.place,level:row.place_type,parentPlaceIds:row.parents},occupantCount:row.occupant_count,
+      occupants:row.occupants.slice(0,peopleLimit),
+      nextOccupantCursor:row.occupants[peopleLimit] ? row.occupants[peopleLimit-1].entityId : null,
+      items:here.filter(e=>e.kind!=="vehicle"),vehicles:here.filter(e=>e.kind==="vehicle"),
+      nextContentsCursor:row.contents[count] ? here[count-1].entityId : null,
+      buildStatus:row.build_status,realityId:h.r};
+  };
   const page=slice(rows.filter(r=>r.in_page).map(project),limit,r=>r.entityId,h.at,h.r,h.cut.asOfTurnSeq);
   if (!root) return page;
   const place=project(rows.find(p=>p.entity_id===root) ?? missing());
   const s=scope(c,h),v=wikiViewer(s);
-  const [contents,portals,ways,wiki,weather,rights]=await Promise.all([
-    sql`select entity_id,kind,display_name,display_name canonical_name,physical_parent->'pose' pose
-      from (${visibleEntities(c,h)}) k where place_id=${root} and parent_entity_id is null
-        and state_json->>'presence' is distinct from 'away' and kind in ('vehicle','item','container')
-        and entity_id>${a.contentsCursor ?? ""} order by entity_id limit ${limit+1}`,
+  const [portals,ways,wiki,weather,rights]=await Promise.all([
     sql`with known as (select * from (${knownPortals(c,h)}) p where ((from_reality_id=${h.r} and from_place_id=${root})
         or (to_reality_id=${h.r} and to_place_id=${root})))
       select *, (select max((permeability#>>'{visual,ambientLux}')::float8) from known) light
@@ -528,10 +476,7 @@ async function atlas(c:Context,q:Static<typeof ask>|Static<typeof atlasPage>) {
     relationsAt(sql,h.cut,{rootEntityIds:[root],types:["legal_owner","presumed_owner"],publicOnly:!open,clockMs:h.clock}),
   ]);
   const owners=await namesOf(c,h,rights.flatMap(r=>[r.fromEntityId,r.toEntityId]));
-  const here=contents.slice(0,limit).map(wire);
   return {...place,...clocks(h),subtree:page.items,nextCursor:page.nextCursor,
-    items:here.filter(e=>["item","container"].includes(e.kind)),
-    vehicles:here.filter(e=>e.kind==="vehicle"),nextContentsCursor:contents[limit] ? contents[limit-1].entity_id : null,
     portals:portals.slice(0,limit).map(({light,...p})=>wire(p)),nextPortalCursor:portals[limit] ? portals[limit-1].portal_id : null,
     ways:ways.slice(0,limit).map(wire),nextWayCursor:ways[limit] ? ways[limit-1].record_id : null,
     linkedWiki:wiki.slice(0,limit),nextWikiCursor:wiki[limit] ? wiki[limit-1].slug : null,

@@ -6,17 +6,17 @@ import { blueprintGranularitySchema,ruleBindingPolicySchema } from "../../kernel
 import { readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../kernel";
 import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MANIFESTS,
   blueprintLabel as human, blueprintValue as display, BlueprintAudienceSchema, BlueprintBundleSchema, BlueprintEventSchema, ViewSpecDocumentSchema,
-  VIEW_SPEC_HOST_SLOTS, VIEW_SPEC_V2_HOST_SLOTS, hydrateViewSpecV2, readOnlyView, pinnedScope, configureBlueprint,
+  VIEW_SPEC_V2_HOST_SLOTS, hydrateViewSpecV2, readOnlyView, pinnedScope, configureBlueprint,
   type ViewerMembrane, type ViewSpecV2HostSlot, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
   mountBlueprintOp, mountFirstPartyOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
-  type BlueprintConfig, type HostSlot } from "../../blueprints";
+  type BlueprintConfig } from "../../blueprints";
 import { blueprintRows } from "../../kernel/cow/projections";
 import type { Cut } from "../../kernel/cow/read";
 import { scope } from "../server/template";
 import { advance, lineage, requireOwner } from "../../wiki/search/scope";
 import { revisions, writeArticle, type Article } from "../../wiki/compiler/articles";
-import { visibleEntities, playContext } from "./world-cast-wiki";
+import { visibleEntities, playContext } from "./perception";
 import { collectionView, reviewCounts } from "../../wiki/modules";
 import { branch, denied, empty, head, id, invalid, label, missing, page, ref, revision, route, slice, world,
   type Context, type Route, conflict, ApiFault } from "../server/wire";
@@ -537,8 +537,8 @@ export const blueprints:Route[]=[
   },"actor"),
   route("GET",branch+"/viewspecs/manifest","play",manifestAsk,manifest,"main"),
   route("GET",branch+"/viewspecs/:slotOrSpecId","play",viewAsk,async(c,q)=>{
-    const slot=c.params.slotOrSpecId as HostSlot;
-    if (!VIEW_SPEC_HOST_SLOTS.includes(slot)) return hydrate(c,q,slot);
+    const slot=VIEW_SPEC_V2_HOST_SLOTS.find(key=>key===c.params.slotOrSpecId);
+    if (!slot) return hydrate(c,q,c.params.slotOrSpecId);
     const down=restricted(c);
     if (down && slot==="gm.desk.panel") denied();
     let pinned;
@@ -560,7 +560,8 @@ export const blueprints:Route[]=[
       asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane};
     const views=await bindHostSlotViewSpecs(c.sql,request);
     const cards=views.map(v=>({
-      ...v,entityId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,
+      ...v,entityId:entityId ?? null,extensions:v.extensions ?? {},extensionFaults:v.extensionFaults ?? [],
+      asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,
       viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes},
     }));
     const key=(v:typeof cards[number])=>v.blueprintId+":"+v.specId;

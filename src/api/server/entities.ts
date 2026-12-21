@@ -8,6 +8,7 @@ import { upsertPlace } from "../../kernel/spatial";
 import { upsertTier3Self } from "../../minds/tiers";
 import { lineage, transition, seatRow } from "../../minds/tiers/access";
 import { pov } from "./blueprint";
+import { liveOccupancy, playContext, visibleEntities } from "../routes/perception";
 import { denied, conflict, head, id, invalid, key, label, missing, page, ref, revision, slice, wire, write,
   type Context, type Head } from "./wire";
 const data = map(unknown());
@@ -30,16 +31,17 @@ export async function entity(c: Context, h: Head, entityId: string, kind?: strin
   return e;
 }
 export async function list(c: Context, q: Static<typeof ask>, cast = false) {
-  const { sql,viewer } = c, h = await head(c,q), limit = q.limit ?? 50;
-  const seat = viewer.seatId ?? "", open = viewer.veilPolicy === "open";
+  const {sql}=c,h=await head(c,q),limit=q.limit ?? 50;
+  c=await playContext(c,h);
+  const seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
+  const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
   const result = open ? await listEntitiesHead(sql,{ ...ref(c),...q,asOfStateSeq:h.at,realityId:h.r }) :
-    slice((await sql`select entity_id,kind,canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
-        case when entity_id=${seat} then place_id end place_id from (${effective(sql,h.cut)}) e
-      where not deleted and entity_id>${q.cursor ?? ""} and (entity_id=${seat} or state_json#>>'{attributes,public}'='true'
-        or state_json#>'{attributes,knownBySeatIds}' ? ${seat})
+    slice((await sql`select entity_id,kind,display_name as canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
+        case when entity_id=${seat} then place_id end place_id from (${visibleEntities(c,h)}) k
+      where entity_id>${q.cursor ?? ""}
         ${q.kind ? sql`and kind=${q.kind}` : sql``} ${q.standing ? sql`and standing=${q.standing}` : sql``}
-        ${q.placeId ? sql`and place_id=${q.placeId}` : sql``}
-        ${q.q ? sql`and (canonical_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
+        ${live ? sql`and place_id=${q.placeId!} and ${live.predicate}` : sql``}
+        ${q.q ? sql`and (display_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
       order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r,h.cut.asOfTurnSeq);
   if (!cast || !result.items.length) return result;
   const settings = await sql`with ${lineage(sql,{ ...ref(c),asOfStateSeq:h.at })}

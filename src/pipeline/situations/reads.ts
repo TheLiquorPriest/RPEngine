@@ -17,7 +17,7 @@ interface WindowAsk extends BranchRef {
   veilOpen?: boolean;
 }
 export interface ChronicleItem {
-  turnSeq: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
+  turnSeq: number; createdAt: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
   beats: { sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
     realityId: string; worldClockMs: number }[];
@@ -83,7 +83,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
     ), view AS MATERIALIZED (
       SELECT t.turn_seq,jsonb_build_object('turnSeq',t.turn_seq,'workflow',t.workflow_kind,'activeTakeId',t.active_take_id,
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
-        'takeCount',siblings.total,'takes',siblings.takes,
+        'createdAt',a.created_at,'takeCount',siblings.total,'takes',siblings.takes,
         'starred',a.starred,'rulingAnswer',a.provenance->>'rulingAnswer',
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
