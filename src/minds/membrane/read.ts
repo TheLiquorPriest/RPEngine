@@ -209,7 +209,7 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
     ${receiptId === undefined ? sql`OR source_receipt_id IS NULL` : sql``})`;
   const senses = await sql`WITH ${sensory(sql, { ...input,realityId })} SELECT actor_id, sensory_id, source_receipt_id, clarity, perceived_text, encoding_state,
       tripped_stake_telemetry FROM sensory
-    WHERE reality_id = ${realityId} AND turn_seq = ${turnSeq} AND beat_index = ${beatIndex}
+    WHERE reality_id = ${realityId} AND literary_turn_seq = ${turnSeq} AND beat_index = ${beatIndex}
       AND ${matches} ORDER BY actor_id, sensory_id LIMIT 200`;
   const sources = [...ids, ...senses.filter(s => !s.source_receipt_id).map(s => s.sensory_id)];
   const [memories, occupants, horizons, drifts] = await Promise.all([
@@ -222,7 +222,7 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
         AND h.entity_id<>ALL(${scope.map(r => r.actor_seat)}::text[])
         AND ('character:' || h.entity_id)<>ALL(${scope.map(r => r.actor_seat)}::text[])
         AND NOT EXISTS (SELECT FROM sensory i WHERE i.reality_id=${realityId} AND i.actor_id=h.entity_id
-          AND i.turn_seq=${turnSeq} AND i.beat_index=${beatIndex} AND ${matches} LIMIT 1)
+          AND i.literary_turn_seq=${turnSeq} AND i.beat_index=${beatIndex} AND ${matches} LIMIT 1)
       ORDER BY entity_id LIMIT 200`,
     sql`WITH ${lineage(sql, input)} SELECT horizon_id,title,payload_jsonb FROM (
         SELECT DISTINCT ON (h.horizon_id) h.* FROM lineage l JOIN rpe_v5.rpe_story_horizon h
@@ -231,7 +231,7 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
       ) chosen WHERE NOT deleted AND literary_turn_seq=${turnSeq} ORDER BY horizon_id LIMIT 200`,
     // Surface orphan claims at turn granularity, never as a verified link to this receipt.
     sql`WITH ${memoryCut(sql, { ...input,realityId })} SELECT actor_id, memory_id FROM memories
-      WHERE world_id = ${worldId} AND branch_id = ${branchId} AND turn_seq = ${turnSeq}
+      WHERE world_id = ${worldId} AND branch_id = ${branchId} AND literary_turn_seq = ${turnSeq}
         AND actor_id = ANY(${senses.map(s => s.actor_id)}::text[]) AND cardinality(source_receipt_ids) = 0
         AND provenance->>'syntheticOrigin' IS NULL ORDER BY actor_id, memory_id LIMIT 200`,
   ]);

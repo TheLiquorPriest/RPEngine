@@ -263,9 +263,21 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_tick_ledger (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, reality_id TEXT NOT NULL,
   blueprint_id TEXT NOT NULL, schedule_id TEXT NOT NULL, entity_id TEXT NOT NULL,
   period_key TEXT NOT NULL, state_seq BIGINT NOT NULL, receipt_id UUID NOT NULL,
-  settled_at_clock_ms DOUBLE PRECISION NOT NULL,
-  PRIMARY KEY (branch_id, reality_id, blueprint_id, schedule_id, entity_id, period_key)
+  settled_at_clock_ms DOUBLE PRECISION NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+  PRIMARY KEY (world_id, branch_id, reality_id, blueprint_id, schedule_id, entity_id, period_key, state_seq)
 );
+
+-- Existing ledgers hold one live revision per period. Preserve it when enabling Undo.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='rpe_v5.rpe_blueprint_tick_ledger'::regclass
+    AND attname='deleted' AND NOT attisdropped) THEN
+    ALTER TABLE rpe_v5.rpe_blueprint_tick_ledger
+      ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT FALSE,
+      DROP CONSTRAINT rpe_blueprint_tick_ledger_pkey,
+      ADD PRIMARY KEY (world_id, branch_id, reality_id, blueprint_id, schedule_id, entity_id, period_key, state_seq);
+  END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_blueprint_archetype (
   world_id TEXT NOT NULL, branch_id TEXT NOT NULL, blueprint_id TEXT NOT NULL,

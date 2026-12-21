@@ -149,7 +149,7 @@ export async function runSalienceGate(sql: MindSql, input: {
     ARRAY(SELECT json_build_object('mode',e.mode,'summary_md',e.summary_md,'literary_turn_seq',e.literary_turn_seq,
       'rumor_hops',e.rumor_hops,'source_actor_id',e.source_actor_id) FROM (${episodes(sql,key)}) e WHERE e.actor_id=i.actor_id AND e.retention IN ('scar','oath')
       ORDER BY e.emotional_charge DESC,e.state_seq DESC,e.episode_id LIMIT 8) AS pinned FROM sensory i
-    WHERE i.reality_id=${realityId} AND i.turn_seq=${turnSeq} AND i.beat_index=${beatIndex}
+    WHERE i.reality_id=${realityId} AND coalesce(i.literary_turn_seq,i.state_seq)=${turnSeq} AND i.beat_index=${beatIndex}
       AND i.encoding_state='heard_waiting' AND i.sensory_id=ANY(${sensoryIds}::uuid[])
     ORDER BY actor_id,sensory_id LIMIT ${sensoryIds.length}`;
   if (!rows.length) return [];

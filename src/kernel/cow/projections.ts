@@ -81,7 +81,6 @@ export function blueprintRows(sql: Database, c: Cut, kind: BlueprintKind, filter
         WHERE p.branch_id=${c.branchId} AND NOT p.deleted AND ${match}`
     : sql`SELECT DISTINCT ON (${sort}) p.* FROM (${lineage(sql,c)}) l JOIN ${table(sql,kind)} p USING(branch_id)
         WHERE p.state_seq<=l.max_seq AND ${match} ORDER BY ${sort},l.ord DESC,p.state_seq DESC`;
-  if (kind === "tick") return latest;
   const columns = kind === "component" ? sql`,v.record_id AS entity_id,v.table_id AS component_id,
     v.state_seq AS turn_seq,m.semver` : kind === "archetype" ? sql`,v.default_records AS default_components`
     : kind === "mount" ? sql`,v.state_seq AS turn_seq` : sql``;
@@ -191,7 +190,7 @@ export async function projectBlueprintHeads(tx: TransactionSql, c: Cut, ids?: st
       rev_id=excluded.rev_id,state_seq=excluded.state_seq,deleted=false,to_ns=excluded.to_ns,to_id=excluded.to_id,on_delete=excluded.on_delete`;
 }
 
-export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: BlueprintDelta[]) {
+export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: BlueprintDelta[], receiptId?: string) {
   const rows = recordRows(changes);
   if (rows.length) {
     await checkBlueprintUniqueKeys(tx,c,changes);
@@ -207,14 +206,11 @@ export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: 
     if (kind === "record" || kind === "component") continue;
     const name = table(tx,kind);
     const common = { world_id:c.worldId, branch_id:c.branchId, state_seq:c.headSeq, literary_turn_seq:c.literaryTurnSeq };
-    if (kind === "tick") {
-      const absent = entries.filter(e=>!e.value).map(e=>e.key);
-      if (absent.length) await tx`DELETE FROM rpe_v5.rpe_blueprint_tick_ledger t USING
-        jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_tick_ledger,${json(tx,absent)}) k
-        WHERE t.branch_id=${c.branchId} AND (t.reality_id,t.blueprint_id,t.schedule_id,t.entity_id,t.period_key)=
-          (k.reality_id,k.blueprint_id,k.schedule_id,k.entity_id,k.period_key)`;
+    if (kind === "tick" && !receiptId && entries.some(d => !d.value)) {
+      throw new Error("Missing tick undo receipt");
     }
-    const data = entries.filter(e=>kind !== "tick" || e.value).map(d=>({
+    const data = entries.map(d=>({
+      ...(d.kind === "tick" && !d.value ? { receipt_id:receiptId,settled_at_clock_ms:0 } : {}),
       ...(kind === "mount" ? { semver:"",granularity:"off",rule_binding_policy:"log_and_reconcile",
         verb_approval_policies:{},paused_hooks:[],enabled:false,updated_at:Date.now() } : {}),
       ...(d.kind === "archetype" ? { label:"",entity_kind:"",default_records:d.value?.default_components ?? {},competence_tags:[] } : {}),
@@ -336,7 +332,7 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
         target_entity_ids,${json(tx,{id,actorId,previous})},${json(tx,{id,actorId,next})},'mind.memory',sovereignty_snapshot,created_at
       from rpe_v5.rpe_kernel_receipt where receipt_id=${receiptId!} limit 1`;
   }
-  if (d.blueprints?.length) await applyBlueprintDeltas(tx,c,d.blueprints);
+  if (d.blueprints?.length) await applyBlueprintDeltas(tx,c,d.blueprints,receiptId);
   for (const story of d.horizons ?? []) await applyProjections(tx,c,{ story });
   for (const portal of d.portals ?? []) await applyProjections(tx,c,{ portal });
   if (d.story) {

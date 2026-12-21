@@ -52,7 +52,7 @@ export const RPE_TABLE_LIFECYCLE_REGISTRY: readonly TableLifecycle[] = [
   table("rpe_cast_belief", "branch_cow", true, "belief_rev_id", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
   table("rpe_cast_sensory_inbox", "branch_cow", true, "sensory_id", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
   table("rpe_cast_private_desk", "branch_cow", true, "world_id,branch_id,actor_id,doc_path,state_seq", false, { stateSeqCol: "state_seq" }),
-  table("rpe_blueprint_tick_ledger", "branch_cow", true, "branch_id,reality_id,blueprint_id,schedule_id,entity_id,period_key", true, { stateSeqCol: "state_seq" }),
+  table("rpe_blueprint_tick_ledger", "branch_cow", true, "world_id,branch_id,reality_id,blueprint_id,schedule_id,entity_id,period_key,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_blueprint_archetype", "branch_cow", true, "world_id,branch_id,blueprint_id,archetype_id,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_wiki_article", "branch_cow", true, "world_id,branch_id,slug,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_wiki_activation_state", "branch_cow", true, "world_id,branch_id,slug,state_seq", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),

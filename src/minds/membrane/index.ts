@@ -44,7 +44,8 @@ export async function enqueueSensoryReceipt(sql: MindSql, input: Incoming) {
 
 export function sensory(sql: MindSql, key: BranchCut, actorId?: string) {
   return sql`${lineage(sql, key)}, sensory AS NOT MATERIALIZED (
-    SELECT i.sensory_id,${key.branchId}::text AS branch_id,i.reality_id,i.actor_id,i.state_seq,i.literary_turn_seq AS turn_seq,i.beat_index,
+    SELECT i.sensory_id,${key.branchId}::text AS branch_id,i.reality_id,i.actor_id,i.state_seq,
+      i.literary_turn_seq,i.literary_turn_seq AS turn_seq,i.beat_index,
       i.source_receipt_id,i.clarity,i.perceived_text,
       coalesce(revision.state->>'encodingState',i.encoding_state) AS encoding_state,
       CASE WHEN revision.state IS NULL THEN i.tripped_stake_telemetry

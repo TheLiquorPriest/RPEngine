@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_job (
 );
 CREATE INDEX IF NOT EXISTS rpe_job_recent ON rpe_v5.rpe_system_job(updated_at desc,job_id desc);
 CREATE INDEX IF NOT EXISTS rpe_receipt_job ON rpe_v5.rpe_kernel_receipt
-  (world_id,branch_id,(after_slice->>'jobId'),turn_seq desc,beat_index desc,receipt_id);
-CREATE INDEX IF NOT EXISTS rpe_receipt_take_job ON rpe_v5.rpe_kernel_receipt(world_id,branch_id,take_id,turn_seq desc);
+  (world_id,branch_id,(after_slice->>'jobId'),state_seq desc,beat_index desc,receipt_id);
+CREATE INDEX IF NOT EXISTS rpe_receipt_take_job ON rpe_v5.rpe_kernel_receipt(world_id,branch_id,take_id,state_seq desc);
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_system_rule (
   rule_id text primary key, name text not null, enabled boolean not null, priority int not null, trigger_facts jsonb not null,
   kind text not null, world_id text not null, branch_id text not null, fingerprint text, updated_at bigint not null

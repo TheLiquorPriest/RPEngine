@@ -92,7 +92,7 @@ async function visible(sql: Database, q: Viewer & { mediaSha256?: string; target
   return sql`WITH l AS (${lineage(sql, cut)}) SELECT binding_id,target_kind,target_id,expression_tag,
     picture_ledger_state,a.media_sha256,a.thumb_sha256,a.mime_type,a.width,a.height,a.byte_size
     FROM rpe_v5.rpe_media_binding m JOIN l USING(branch_id) JOIN rpe_v5.rpe_media_asset a USING(media_sha256)
-    WHERE m.world_id=${q.worldId} AND m.created_at_turn_seq<=l.max_seq
+    WHERE m.world_id=${q.worldId} AND m.state_seq<=l.max_seq AND NOT m.deleted
       AND coalesce((membrane_visibility->>'retiredAtTurnSeq')::bigint>l.max_seq,true)
       ${q.mediaSha256 === undefined ? sql`` : sql`AND m.media_sha256=${q.mediaSha256}`}
       ${q.targetId === undefined ? sql`` : sql`AND m.target_id=${q.targetId}`}
