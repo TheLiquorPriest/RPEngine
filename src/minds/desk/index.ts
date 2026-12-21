@@ -1,7 +1,8 @@
 // CORE §§2.1, 5.2, 7.1 and API ch. 5. Resolve desk authority before any path,
 // listing or content query. A bound player grant always outranks a seat hint.
+import type { Fragment } from "postgres";
 import {
-  canInspect, checkTurn, isOwnSeat, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges, versions,
+  canInspect, checkTurn, isOwnSeat, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges,
   type MindKey, type MindSql, type SeatCaller, type Viewer,
 } from "../tiers/access";
 
@@ -15,7 +16,7 @@ function writable(key: DeskAccess) {
     return isOwnSeat(callerPrincipal, key) || (!callerPrincipal.seatId && veilState === "open"
       && canInspect({ callerPrincipal, veilState }));
   }
-  if (callerRole === "Author" || callerRole === "Keeper") return true;
+  if (veilState !== "down" && (callerRole === "Author" || callerRole === "Keeper")) return true;
   if (!actorId) return false;
   if (callerRole === "Ensemble") return key.who === actorId;
   return (callerRole === undefined || callerRole === "Principal Character" || callerRole === "Understudy")
@@ -28,7 +29,7 @@ export function authorizeWrite(key: DeskAccess) {
 
 export function authorizeRead(key: DeskAccess) {
   if (writable(key)) return;
-  if (!key.callerPrincipal) {
+  if (!key.callerPrincipal && key.veilState !== "down") {
     switch (key.callerRole) {
       case "Co-Writer": case "GM": case "Co-GM": case "Clerk": case "Director": case "Workshop Architect": return;
       case "Narrator": case "Editor": if (key.briefed === true) return; break;
@@ -45,30 +46,29 @@ function checkPath(path: string) {
   }
 }
 
-function documents(sql: MindSql, input: MindKey, path?: string, after = "", limit = 1) {
-  return versions(sql, "desk", sql`${input.actorId}::text`, {
-    source: sql`rpe_v5.rpe_cast_private_desk`, item: sql`p.doc_path`,
-    value: path == null
-      ? sql`jsonb_build_object('bytes',octet_length(p.content_md),'updatedAtTurnSeq',p.updated_at_turn_seq)`
-      : sql`jsonb_build_object('contentMd',p.content_md,'updatedAtTurnSeq',p.updated_at_turn_seq)`,
-  }, limit, path == null ? sql`item>${after}` : sql`item=${path}`);
+export function documents(sql: MindSql, input: MindKey, path?: string, after = "", actor: Fragment = sql`${input.actorId}`) {
+  return sql`SELECT * FROM (
+    SELECT DISTINCT ON (p.doc_path) p.doc_path,p.content_md,p.state_seq,p.deleted,p.retcon_fence_id
+      FROM lineage l JOIN rpe_v5.rpe_cast_private_desk p ON p.world_id=l.wid AND p.branch_id=l.bid AND p.state_seq<=l.cap
+      WHERE p.actor_id=${actor} AND ${path == null ? sql`p.doc_path>${after}` : sql`p.doc_path=${path}`}
+      ORDER BY p.doc_path,l.hop DESC,p.state_seq DESC
+    ) latest WHERE NOT deleted AND retcon_fence_id IS NULL`;
 }
 
 export async function listPrivateDeskDocs(sql: MindSql, input: DeskAccess & { afterPath?: string; limit?: number }) {
   authorizeRead(input);
   const limit = pageSize(input.limit);
   const rows = await sql`WITH ${lineage(sql, input)}
-    SELECT item, value->>'updatedAtTurnSeq' AS seq,
-      coalesce((value->>'bytes')::int,octet_length(value->>'contentMd')) AS bytes
-    FROM (${documents(sql, input, undefined, input.afterPath, limit)}) docs ORDER BY item LIMIT ${limit}`;
-  return rows.map(r => ({ docPath: String(r.item), updatedAtTurnSeq: Number(r.seq), bytes: Number(r.bytes) }));
+    SELECT doc_path AS item,state_seq AS seq,octet_length(content_md) AS bytes
+    FROM (${documents(sql,input,undefined,input.afterPath)}) docs ORDER BY item LIMIT ${limit}`;
+  return rows.map(r => ({ docPath: String(r.item), stateSeq: Number(r.seq), updatedAtTurnSeq: Number(r.seq), bytes: Number(r.bytes) }));
 }
 
 export async function readPrivateDeskDoc(sql: MindSql, input: DeskAccess & { docPath: string }) {
   authorizeRead(input);
   checkPath(input.docPath);
-  const [row] = await sql`WITH ${lineage(sql, input)} ${documents(sql, input, input.docPath)}`;
-  if (row) return { docPath: input.docPath, contentMd: String(row.value.contentMd), updatedAtTurnSeq: Number(row.value.updatedAtTurnSeq) };
+  const [row] = await sql`WITH ${lineage(sql, input)} ${documents(sql, input, input.docPath)} LIMIT 1`;
+  if (row) return { docPath: input.docPath, contentMd: String(row.content_md), stateSeq: Number(row.state_seq), updatedAtTurnSeq: Number(row.state_seq) };
 }
 
 async function deskValue(sql: MindSql, input: DeskAccess & { docPath: string }) {
@@ -83,13 +83,13 @@ export async function writePrivateDeskDoc(sql: MindSql, input: DeskAccess & {
   checkPath(input.docPath);
   checkTurn(input.turnSeq);
   const { branchId, actorId, docPath, contentMd, turnSeq } = input;
-  return await onBranch(sql, input, async tx => {
+  return await onBranch(sql, input, async (tx, head) => {
     const previous = await deskValue(tx, input);
     const next = { contentMd, updatedAtTurnSeq: turnSeq };
-    await tx`INSERT INTO rpe_v5.rpe_cast_private_desk (branch_id, actor_id, doc_path, content_md, updated_at_turn_seq)
-      VALUES (${branchId}, ${actorId}, ${docPath}, ${contentMd}, ${turnSeq})
-      ON CONFLICT (branch_id, actor_id, doc_path) DO UPDATE SET content_md = excluded.content_md,
-        updated_at_turn_seq = excluded.updated_at_turn_seq`;
+    await tx`INSERT INTO rpe_v5.rpe_cast_private_desk (world_id,branch_id,actor_id,doc_path,content_md,state_seq)
+      VALUES (${input.worldId},${branchId},${actorId},${docPath},${contentMd},${head})
+      ON CONFLICT (world_id,branch_id,actor_id,doc_path,state_seq) DO UPDATE SET content_md=excluded.content_md,
+        deleted=false,retcon_fence_id=null`;
     await recordChanges(tx, input, "desk", turnSeq, [{ actorId, docPath, previous, next }]);
     return { docPath, ...next };
   });
@@ -102,8 +102,9 @@ export async function deletePrivateDeskDoc(sql: MindSql, input: DeskAccess & { d
     const previous = await deskValue(tx, input);
     if (!previous) return false;
     const { actorId, docPath } = input;
-    await tx`DELETE FROM rpe_v5.rpe_cast_private_desk
-      WHERE branch_id = ${input.branchId} AND actor_id = ${actorId} AND doc_path = ${docPath}`;
+    await tx`INSERT INTO rpe_v5.rpe_cast_private_desk (world_id,branch_id,actor_id,doc_path,content_md,state_seq,deleted)
+      VALUES (${input.worldId},${input.branchId},${actorId},${docPath},'',${head},true)
+      ON CONFLICT (world_id,branch_id,actor_id,doc_path,state_seq) DO UPDATE SET content_md='',deleted=true`;
     await recordChanges(tx, input, "desk", input.turnSeq ?? head, [{ actorId, docPath, previous, next: null }]);
     return true;
   });

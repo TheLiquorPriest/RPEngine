@@ -1,6 +1,6 @@
 // CORE §2.1 and §3.3. Typed reversible projections shared by commits and Undo.
 import type { TransactionSql } from "postgres";
-import type { BlueprintGranularity, RuleBindingPolicy, KernelRelation, RealityHeader, ProtectedUnknownLock, SovereigntyProfile } from "../types";
+import type { CastBeliefRevision, BlueprintGranularity, RuleBindingPolicy, KernelRelation, RealityHeader, ProtectedUnknownLock, SovereigntyProfile } from "../types";
 import type { ParcelMap, Portal } from "../spatial";
 import type { MediaBinding } from "../media";
 import { json, lineage, type Database, type Cut, type EntityState } from "./read";
@@ -226,7 +226,6 @@ export async function applyBlueprintDeltas(tx: TransactionSql, c: Cut, changes: 
 
 // CORE §10.1. The publication receipt owns the complete inverse. The kernel
 // knows projection keys and prior values, never an extractor or tray service.
-type Prior={actorId:string;previousRow?:object|null};
 export interface IngestionDelta {
   jobId:string;
   openings:string[];
@@ -235,8 +234,6 @@ export interface IngestionDelta {
   mindActorIds:string[];
   memoryIds:string[];
   sensoryIds:string[];
-  tier1Keys:(Prior & {slotKey:string})[];
-  tier3Keys:(Prior & {itemId:string})[];
   sceneTurnSeqs:number[];
 }
 async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptId:string) {
@@ -257,11 +254,10 @@ async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptI
     and collection_id=any(${d.collections.map(a=>a.collectionId)}::text[])`;
   await tx`delete from rpe_v5.rpe_cast_episode where ${scope} and episode_id=any(${d.memoryIds}::uuid[])`;
   await tx`delete from rpe_v5.rpe_cast_sensory_inbox where ${scope} and sensory_id=any(${d.sensoryIds}::uuid[])`;
-  const actors = [...new Set([...d.mindActorIds,...d.tier1Keys.map(v=>v.actorId),...d.tier3Keys.map(v=>v.actorId)])];
   await tx`delete from rpe_v5.rpe_cast_seat_config where ${scope} and state_seq>${job.base_seq}
-    and actor_id=any(${actors}::text[])`;
+    and actor_id=any(${d.mindActorIds}::text[])`;
   await tx`delete from rpe_v5.rpe_cast_belief where ${scope} and state_seq>${job.base_seq}
-    and actor_id=any(${actors}::text[])`;
+    and (actor_id=any(${d.mindActorIds}::text[]) or supporting_episode_ids && ${d.memoryIds}::uuid[])`;
   for (const table of ["rpe_chronicle_beat","rpe_chronicle_take","rpe_chronicle_turn"]) {
     if (d.sceneTurnSeqs.length) await tx`delete from ${tx.identifier("rpe_v5",table)} where ${scope}
       and turn_seq=any(${d.sceneTurnSeqs}::bigint[])`;
@@ -281,7 +277,20 @@ export interface Custody {
   claim: { lastContainerEntityId: string; lastSlot: string | null; lastKnownTurnSeq: number;
     takenAtTurnSeq: number; missing?: boolean };
 }
+// CORE §5.1. Undo appends the prior facet at the new clock, including a
+// tombstone when the original write was the first belief on that subject.
+export async function projectBelief(tx: TransactionSql, x: CastBeliefRevision) {
+  await tx`INSERT INTO rpe_v5.rpe_cast_belief (belief_rev_id,world_id,branch_id,reality_id,actor_id,
+    subject_kind,subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,
+    supporting_episode_ids,derived_from_belief_rev_ids,warped_from_belief_rev_id,contradicts_refs,divergence_note,deleted)
+    VALUES (${x.beliefRevId},${x.worldId},${x.branchId},${x.realityId},${x.actorId},${x.subjectKind},${x.subjectId},
+      ${x.claimFacet},${x.stateSeq},${x.literaryTurnSeq},${x.stance},${x.claimMd},${x.confidenceBps},${x.epistemicMode},
+      ${x.supportingEpisodeIds}::uuid[],${x.derivedFromBeliefRevIds}::uuid[],${x.warpedFromBeliefRevId ?? null},
+      ${x.contradictsRefs}::text[],${x.divergenceNote ?? null},${x.deleted})`;
+}
+
 export interface Delta {
+  belief?: CastBeliefRevision;
   custody?: Custody;
   ingestion?: IngestionDelta;
   memory?: {id:string;actorId:string;previous:object;next:object};
@@ -306,6 +315,8 @@ export interface Delta {
 }
 export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, receiptId?:string) {
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
+  if (d.belief) await projectBelief(tx, { ...d.belief, worldId: w, branchId: b, realityId: r,
+    stateSeq: n, literaryTurnSeq: c.literaryTurnSeq, beliefRevId: crypto.randomUUID() });
   if (d.custody) {
     const x = d.custody;
     await tx`INSERT INTO rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,
@@ -386,9 +397,9 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
   }
   if (d.lock) {
     const l = d.lock;
-    await tx`INSERT INTO rpe_v5.rpe_protected_unknown(lock_id,world_id,branch_id,state_seq,subject,scope_tags,
+    await tx`INSERT INTO rpe_v5.rpe_protected_unknown(lock_id,world_id,branch_id,state_seq,lock_tier,subject,scope_tags,
       forbidden_resolution_claims,locked_by,status,released_at_state_seq,released_at_turn_seq,created_at)
-      VALUES(${l.lockId},${w},${l.branchId ?? ""},${n},${l.subject},${[...l.scopeTags]},${[...l.forbiddenResolutionClaims]},
+      VALUES(${l.lockId},${w},${l.branchId ?? ""},${n},${l.lockTier ?? "hard_mystery_lock"},${l.subject},${[...l.scopeTags]},${[...l.forbiddenResolutionClaims]},
         ${l.lockedBy},${l.status},${l.status === "released" ? n : null},
         ${l.status === "released" ? c.headTurnSeq : null},${Date.now()})`;
   }

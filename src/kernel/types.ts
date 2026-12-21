@@ -209,7 +209,10 @@ export const portalPermeabilitySchema: Schema<PortalPermeability> = obj({
   acoustic: obj({ attenuationDb: nonnegative }),
 });
 
+export const lockTierSchema = oneOf(["cast_improv_lock", "hard_mystery_lock"]);
+export type LockTier = Static<typeof lockTierSchema>;
 export interface ProtectedUnknownLock {
+  readonly lockTier?: LockTier;
   readonly lockId: string;
   readonly worldId: string;
   readonly branchId: string | null;
@@ -222,7 +225,7 @@ export interface ProtectedUnknownLock {
   readonly releasedAtTurnSeq?: number;
 }
 export const protectedUnknownLockSchema: Schema<ProtectedUnknownLock> = obj({
-  lockId: str(), worldId: str(), branchId: nullable(str()), subject: str(), scopeTags: arr(str()),
+  lockTier: opt(lockTierSchema), lockId: str(), worldId: str(), branchId: nullable(str()), subject: str(), scopeTags: arr(str()),
   forbiddenResolutionClaims: arr(str()), lockedBy: oneOf(["owner", "ingestion", "author_ruling"]),
   status: oneOf(["locked", "released"]), releasedAtStateSeq: opt(seq), releasedAtTurnSeq: opt(seq),
 });
@@ -447,7 +450,7 @@ export const cognitiveProvenanceSchema = obj({
 export type CognitiveProvenance = Immutable<Static<typeof cognitiveProvenanceSchema>>;
 
 export const tier1WorkingSlotSchema = obj({
-  slotId: str(),
+  slotId: str(), slotIndex: opt(int({ minimum: 1, maximum: 12 })),
   kind: oneOf(["scene_read", "active_want", "acute_fear", "unspoken_subtext", "material_pressure", "active_plan"]),
   text: str(), sourceBlueprintId: opt(str()), updatedAtTurnSeq: seq,
 });
@@ -474,11 +477,11 @@ export type Tier3GeologicalSelf = Immutable<Static<typeof tier3GeologicalSelfSch
 export const castSeatConfigSchema = obj({
   ...mindScope, seatTier: seatTierSchema, ensembleGroupId: opt(name), understudyMode: understudyModeSchema,
   castLineTrusted: bool(), competenceEnvelope: competenceEnvelopeSchema, playerPersona: opt(playerPersonaSchema),
-  geologicalSelf: obj({ actorId: opt(name), voiceFingerprint: str(), coreConvictions: arr(str()),
+  geologicalSelf: obj({ actorId: opt(name), ideal: opt(str()), voiceFingerprint: str(), coreConvictions: arr(str()),
     scarsAndTraumas: arr(str()), instinctiveReflexes: arr(str()), originLensIds: ids,
     standingGraph: map(obj({ targetEntityId: opt(name), trust: num(), affection: num(), leverage: str(),
       summary: str(), updatedAtStateSeq: seq })), pendingGrowthProposals: arr(tier3GrowthProposalSchema) }),
-  workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq), deleted: bool(),
+  speakerColorOklch: opt(name), workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq), deleted: bool(),
 });
 export type CastSeatConfig = Immutable<Static<typeof castSeatConfigSchema>>;
 

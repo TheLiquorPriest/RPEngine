@@ -6,7 +6,7 @@ import { getEntityHead, listEntitiesHead, triageProvisionalEntity, upsertEntity 
 import { inspectConservation } from "../../kernel/conservation";
 import { upsertPlace } from "../../kernel/spatial";
 import { upsertTier3Self } from "../../minds/tiers";
-import { lineage, transition, versions } from "../../minds/tiers/access";
+import { lineage, transition, seatRow } from "../../minds/tiers/access";
 import { conflict, head, id, invalid, key, label, missing, page, ref, revision, slice, wire, write,
   type Context, type Head } from "./wire";
 const data = map(unknown());
@@ -24,7 +24,7 @@ export const ask = obj({ ...page, kind: opt(entityKindSchema), standing: opt(ent
 
 
 export async function entity(c: Context, h: Head, entityId: string, kind?: string) {
-  const e = await getEntityHead(c.sql,{ ...ref(c),realityId:h.r,asOfTurnSeq:h.at,entityId }) ?? missing();
+  const e = await getEntityHead(c.sql,{ ...ref(c),realityId:h.r,asOfStateSeq:h.at,entityId }) ?? missing();
   if (kind && e.kind !== kind) missing();
   return e;
 }
@@ -32,7 +32,7 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
   const { sql,viewer } = c, h = await head(c,q), limit = q.limit ?? 50;
   const seat = viewer.seatId ?? "", open = viewer.veilPolicy === "open";
   const result = open ? await listEntitiesHead(sql,{ ...ref(c),...q,realityId:h.r }) :
-    slice((await sql`select entity_id,kind,canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,turn_seq,reality_id,
+    slice((await sql`select entity_id,kind,canonical_name,human_handle,standing,state_json->>'speakerColor' speaker_color,literary_turn_seq AS turn_seq,reality_id,
         case when entity_id=${seat} then place_id end place_id from (${effective(sql,h.cut)}) e
       where not deleted and entity_id>${q.cursor ?? ""} and (entity_id=${seat} or state_json#>>'{attributes,public}'='true'
         or state_json#>'{attributes,knownBySeatIds}' ? ${seat})
@@ -41,25 +41,23 @@ export async function list(c: Context, q: Static<typeof ask>, cast = false) {
         ${q.q ? sql`and (canonical_name ilike ${"%"+q.q+"%"} or human_handle ilike ${q.q+"%"})` : sql``}
       order by entity_id limit ${limit+1}`).map(wire),limit,item=>item.entityId,h.at,h.r);
   if (!cast || !result.items.length) return result;
-  const settings = await sql`with ${lineage(sql,{ ...ref(c),asOfTurnSeq:result.asOfTurnSeq })}
-    select actor,value->>'seatTier' seat_tier,value->>'ensembleGroupId' ensemble_group_id,
-      value->>'understudyMode' understudy_mode
+  const settings = await sql`with ${lineage(sql,{ ...ref(c),asOfStateSeq:h.at })}
+    select actor,s.seat_tier,s.ensemble_group_id,s.understudy_mode,s.speaker_color_oklch
       ${open ? sql`,(select count(*)::int from lineage l join rpe_v5.rpe_growth_proposal g
-        on g.world_id=l.wid and g.branch_id=l.bid and g.turn_seq<=l.cap
+        on g.world_id=l.wid and g.branch_id=l.bid and g.state_seq<=l.cap
         ${transition(sql,"growth",sql`g.proposal_id`,sql`g.actor_id`)}
         where g.actor_id=actor and coalesce(revision.state->>'status',g.status)='pending' limit 1) growth,
         (select count(*)::int from lineage l join rpe_v5.rpe_cast_objection o
-        on o.world_id=l.wid and o.branch_id=l.bid and o.turn_seq<=l.cap
+        on o.world_id=l.wid and o.branch_id=l.bid and o.state_seq<=l.cap
         ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
         where o.actor_id=actor and coalesce(revision.state->>'disposition',o.disposition)='pending' limit 1) objections` : sql``}
       from unnest(${result.items.map(x=>x.entityId)}::text[]) actor
-    cross join lateral (${versions(sql,"tier3",sql`actor`,{ source:sql`rpe_v5.rpe_cast_tier3_self`,item:sql`p.actor_id`,
-      value:sql`jsonb_build_object('seatTier',p.seat_tier,'ensembleGroupId',p.ensemble_group_id,'understudyMode',p.understudy_mode)` },1)}) s
+    cross join lateral (${seatRow(sql,sql`actor`)}) s
     limit ${limit}`;
   const byId = new Map(settings.map(x=>[x.actor,x]));
   return { ...result,items:result.items.map(x=>{
     const s = byId.get(x.entityId);
-    return { ...x,seatTier:s?.seat_tier ?? "extra",...(open && { ensembleGroupId:s?.ensemble_group_id,understudyMode:s?.understudy_mode,
+    return { ...x,speakerColor:s?.speaker_color_oklch ?? x.speakerColor,seatTier:s?.seat_tier ?? "extra",...(open && { ensembleGroupId:s?.ensemble_group_id,understudyMode:s?.understudy_mode,
       pendingGrowthCount:s?.growth ?? 0,pendingObjectionCount:s?.objections ?? 0 }) };
   }) };
 }
@@ -93,7 +91,7 @@ export async function save(c: Context, q: Edit, kind?: "place") {
     type !== "person" || old ? await upsertEntity(c.sql,{ ...request,entity:e }) : await c.sql.begin(async tx=>{
       const result = await upsertEntity(tx,{ ...request,entity:e });
       await upsertTier3Self(tx,{ ...ref(c),actorId:entityId,callerRole:"Author",explicitShowrunnerEdit:true,
-        seatTier:"extra",turnSeq:result.headSeq,self:{ voiceFingerprint:"",coreConvictions:[],scarsAndTraumas:[],
+        seatTier:"extra",turnSeq:result.headSeq,speakerColor:e.speakerColor,competenceEnvelope:e.competence,self:{ voiceFingerprint:"",coreConvictions:[],scarsAndTraumas:[],
           instinctiveReflexes:[],originLensIds:[],standingGraph:{},...attributes.tier3 as object } });
       return result;
     });

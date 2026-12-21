@@ -1,80 +1,22 @@
 // CORE §§4.2, 5.1, 7.2. The three character-owned tiers. Only explicit warp changes
 // lived prose. Search, decay and receipt traversal never evaluate a stored macro.
-import type { Fragment, TransactionSql } from "postgres";
+import type { TransactionSql } from "postgres";
 import {
-  kernelValidators, type CognitiveProvenance, type MemoryRetention, type SeatTier,
-  type Tier1WorkingSlot, type Tier2KeystoneMemory, type Tier3GeologicalSelf, type UnderstudyMode,
+  kernelValidators, type CompetenceEnvelope, type CognitiveProvenance, type MemoryRetention, type SeatTier,
+  type EpisodeMode, type Tier2KeystoneMemory, type Tier3GeologicalSelf, type UnderstudyMode,
 } from "../../kernel/types";
 import { listPendingGrowthProposals } from "../growth";
 import {
-  checkTurn, isOwnSeat, lineage, versions, revisions, transition, recordChanges, onBranch, MembraneForbiddenError, pageSize, requireWriter,
+  checkTurn, historical, isOwnSeat, lineage, recordChanges, onBranch, MembraneForbiddenError, pageSize, requireWriter,
   type ActorKey, type BranchCut, type MindKey, type MindSql, type MindWrite, type SeatCaller,
 } from "./access";
-
-export type WorkingSlot = Tier1WorkingSlot & { slotIndex: number };
-
-export function slotVersions(sql: MindSql, actor: Fragment) {
-  return versions(sql, "tier1", actor, {
-    source: sql`rpe_v5.rpe_cast_tier1_slot`, item: sql`p.slot_index::text`,
-    value: sql`jsonb_build_object('slotId',p.slot_id,'kind',p.kind,'textVernacular',p.text_vernacular,
-      'sourceBlueprintId',p.source_blueprint_id,'updatedAtTurnSeq',p.updated_at_turn_seq)`,
-  }, 12);
-}
-
-export async function listTier1Slots(sql: MindSql, key: MindKey): Promise<WorkingSlot[]> {
-  const rows = await sql`WITH ${lineage(sql, key)}
-    SELECT * FROM (${slotVersions(sql, sql`${key.actorId}::text`)}) slots ORDER BY item::int LIMIT 12`;
-  return rows.map(({ item, value: v }) => ({
-    slotId: v.slotId, slotIndex: Number(item), kind: v.kind, text: v.textVernacular,
-    ...(v.sourceBlueprintId != null && { sourceBlueprintId: v.sourceBlueprintId }),
-    updatedAtTurnSeq: v.updatedAtTurnSeq,
-  }));
-}
-
-function slotValue(slot?: WorkingSlot) {
-  if (!slot) return null;
-  const { slotId, kind, text, sourceBlueprintId, updatedAtTurnSeq } = slot;
-  return { slotId, kind, textVernacular: text, sourceBlueprintId, updatedAtTurnSeq };
-}
-
-export async function upsertTier1Slot(sql: MindSql, input: MindWrite & WorkingSlot) {
-  requireWriter(input);
-  const { worldId, branchId, actorId, slotIndex, slotId, kind, text, sourceBlueprintId, updatedAtTurnSeq } = input;
-  const slot = { slotId, kind, text, updatedAtTurnSeq, ...(sourceBlueprintId != null && { sourceBlueprintId }) };
-  if (!kernelValidators.tier1WorkingSlot.check(slot) || !slotId || !text.trim()
-    || !Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > 12) throw new RangeError("Invalid working slot");
-  return await onBranch(sql, input, async tx => {
-    const occupied = await listTier1Slots(tx, input);
-    if (occupied.some(row => row.slotId === slotId && row.slotIndex !== slotIndex)) {
-      throw new RangeError("A named slot has a fixed position");
-    }
-    const previous = slotValue(occupied.find(row => row.slotIndex === slotIndex));
-    const next = { ...slot, slotIndex };
-    await tx`DELETE FROM rpe_v5.rpe_cast_tier1_slot WHERE world_id=${worldId} AND branch_id=${branchId}
-      AND actor_id=${actorId} AND (slot_index=${slotIndex} OR slot_id=${slotId})`;
-    await tx`INSERT INTO rpe_v5.rpe_cast_tier1_slot
-      (world_id, branch_id, actor_id, slot_id, slot_index, kind, text_vernacular, source_blueprint_id, updated_at_turn_seq)
-      VALUES (${worldId}, ${branchId}, ${actorId}, ${slotId}, ${slotIndex}, ${kind}, ${text}, ${sourceBlueprintId ?? null}, ${updatedAtTurnSeq})`;
-    await recordChanges(tx, input, "tier1", updatedAtTurnSeq, [
-      { actorId, slotId, slotIndex, previous, next: slotValue(next) },
-    ]);
-    return next;
-  });
-}
-
-export async function deleteTier1Slot(sql: MindSql, key: MindWrite & { slotId: string; turnSeq?: number }) {
-  requireWriter(key);
-  return await onBranch(sql, key, async (tx, head) => {
-    const slot = (await listTier1Slots(tx, key)).find(s => s.slotId === key.slotId);
-    if (!slot) return false;
-    await tx`DELETE FROM rpe_v5.rpe_cast_tier1_slot WHERE world_id=${key.worldId}
-      AND branch_id=${key.branchId} AND actor_id=${key.actorId} AND slot_index=${slot.slotIndex}`;
-    await recordChanges(tx, key, "tier1", key.turnSeq ?? head, [
-      { actorId: key.actorId, slotId: slot.slotId, slotIndex: slot.slotIndex, previous: slotValue(slot), next: null },
-    ]);
-    return true;
-  });
-}
+import { saveSeat, storedSeat } from "./seat";
+import { appendEpisode, episodes, formatEpisodeForPrompt } from "./episodes";
+import { writeBelief } from "./beliefs";
+export * from "./seat";
+export * from "./episodes";
+export * from "./beliefs";
+export * from "./strike";
 
 export function trustFlags(p: CognitiveProvenance) {
   return {
@@ -84,16 +26,23 @@ export function trustFlags(p: CognitiveProvenance) {
   };
 }
 
-export type LivedMemory = Tier2KeystoneMemory & ReturnType<typeof trustFlags>;
+export type LivedMemory = Tier2KeystoneMemory & ReturnType<typeof trustFlags> & {
+  episodeId: string; mode: EpisodeMode; rumorHops: number; stateSeq: number; literaryTurnSeq: number | null;
+  sourceActorId?: string; sourceEpisodeId?: string;
+};
 
 export function memoryColumns(sql: MindSql) {
   return sql`memory_id, branch_id, actor_id, turn_seq, world_clock_ms, subjective_text, emotional_charge,
-    retention, provenance, source_receipt_ids, entity_refs, place_id`;
+    retention, provenance, source_receipt_ids, entity_refs, place_id, episode_id, state_seq, literary_turn_seq, mode, rumor_hops, source_actor_id, source_episode_id`;
 }
 
 export function livedMemory(row: Record<string, any>): LivedMemory {
   const provenance: CognitiveProvenance = { ...row.provenance, sourceReceiptIds: row.source_receipt_ids };
   return {
+    episodeId: row.episode_id, mode: row.mode, rumorHops: row.rumor_hops, stateSeq: Number(row.state_seq),
+    literaryTurnSeq: row.literary_turn_seq == null ? null : Number(row.literary_turn_seq),
+    ...(row.source_actor_id && { sourceActorId: row.source_actor_id }),
+    ...(row.source_episode_id && { sourceEpisodeId: row.source_episode_id }),
     actorId: row.actor_id, branchId: row.branch_id, memoryId: row.memory_id,
     worldClockMs: row.world_clock_ms, turnSeq: Number(row.turn_seq), subjectiveText: row.subjective_text,
     emotionalCharge: row.emotional_charge, retention: row.retention, entityRefs: row.entity_refs,
@@ -123,49 +72,30 @@ export async function recordTier2Memory(sql: MindSql, input: MemoryInput) {
     || (provenance.fidelityState === "warped") !== !!provenance.warpedFrom
     || (provenance.warpedFrom && (!provenance.warpedFrom.priorText.trim() || !provenance.warpedFrom.driftReason.trim()))
     || !Number.isFinite(worldClockMs) || !Number.isFinite(emotionalCharge)) throw new TypeError("Invalid lived memory");
-  // A Keeper may consolidate this actor's perceptions, never arbitrary
-  // omniscient anchors, even when it knows their IDs through company tools.
-  const perceived = input.callerRole === "Keeper" && provenance.sourceReceiptIds.length
-    ? sql`WHERE NOT EXISTS (
-        SELECT FROM unnest(${provenance.sourceReceiptIds}::uuid[]) src(id)
-        WHERE NOT EXISTS (SELECT FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i
-          ON i.branch_id=l.bid AND i.turn_seq<=l.cap
-          WHERE i.actor_id=${actorId} AND i.turn_seq<=${turnSeq}
-            AND (i.source_receipt_id=src.id OR i.sensory_id=src.id) LIMIT 1) LIMIT 1)`
-    : sql``;
-  const [row] = await sql`WITH ${lineage(sql, input)} INSERT INTO rpe_v5.rpe_cast_tier2_memory
-    (memory_id, world_id, branch_id, actor_id, turn_seq, world_clock_ms, subjective_text, emotional_charge,
-      retention, source_receipt_ids, provenance, entity_refs, place_id)
-    SELECT ${memoryId}, ${worldId}, ${branchId}, ${actorId}, ${turnSeq}, ${worldClockMs}, ${subjectiveText},
-      ${emotionalCharge}, ${retention}, ${provenance.sourceReceiptIds}::uuid[], ${sql.json({ ...provenance })}::jsonb,
-      ${entityRefs}::text[], ${placeId ?? null} FROM cut ${perceived} LIMIT 1 RETURNING ${memoryColumns(sql)}`;
-  if (!row) throw new MembraneForbiddenError();
-  return livedMemory(row);
+  return onBranch(sql, input, async (tx, head) => {
+    const { epistemicChain: chain, syntheticOrigin } = provenance;
+    const mode = syntheticOrigin === "dream" ? "dreamed" : syntheticOrigin ? "ingested" :
+      chain.hops >= 2 ? "rumor" : chain.sourceSeatId ? "told_by" : chain.mode === "heard" ? "overheard" : "witnessed";
+    const stored = await appendEpisode(tx, { ...input, episodeId: memoryId, mode, summaryMd: subjectiveText, sourceActorId: chain.sourceSeatId,
+      sourceReceiptIds: provenance.sourceReceiptIds, agendaLens: provenance.agendaLens,
+      sensoryFidelity: provenance.fidelityState === "warped" ? "settled" : provenance.fidelityState }, head, provenance);
+    return { ...memory, ...trustFlags(provenance), episodeId: memoryId, stateSeq: head, mode,
+      rumorHops: stored.rumorHops, literaryTurnSeq: stored.literaryTurnSeq, sourceActorId: stored.sourceActorId };
+  });
 }
 
-// Keep the immutable source UUID and occurrence turn for links and keysets.
-// The branch-local version only changes the prose and fidelity of that memory.
 export function memories(sql: MindSql, key: BranchCut, actorId?: string) {
-  const source = sql`FROM lineage l JOIN rpe_v5.rpe_cast_tier2_memory m
-    ON m.world_id=l.wid AND m.branch_id=l.bid AND m.turn_seq<=l.cap`;
-  const fields = sql`m.memory_id,m.world_id,${key.branchId}::text AS branch_id,m.actor_id,m.turn_seq,
-    m.world_clock_ms,m.emotional_charge,m.source_receipt_ids,m.entity_refs,m.place_id`;
-  if (actorId == null) return sql`${lineage(sql, key)}, memories AS NOT MATERIALIZED (
-    SELECT ${fields},coalesce(revision.state->>'retention',m.retention) as retention,coalesce(revision.state->>'subjectiveText',m.subjective_text) AS subjective_text,
-      coalesce(revision.state->'provenance',m.provenance) AS provenance ${source}
-    ${transition(sql, "memory", sql`m.memory_id`, sql`m.actor_id`)}
-    WHERE revision.state->>'struck' IS DISTINCT FROM 'true'
-  )`;
-  // Search unmodified text directly through the generated tsvector GIN. Only
-  // changed memories need a new vector, and their superseded words cannot match.
-  return sql`${lineage(sql, key)}, changed AS MATERIALIZED (
-    ${revisions(sql, "memory", sql`${actorId}`)}
-  ), memories AS NOT MATERIALIZED (
-    SELECT ${fields},m.retention,m.subjective_text,m.provenance,m.tsv_en ${source}
-    WHERE m.actor_id=${actorId} AND NOT EXISTS (SELECT FROM changed WHERE id=m.memory_id LIMIT 1)
-    UNION ALL
-    SELECT ${fields},coalesce(c.state->>'retention',m.retention),c.state->>'subjectiveText',c.state->'provenance',to_tsvector('english',c.state->>'subjectiveText')
-    ${source} JOIN changed c ON c.id=m.memory_id WHERE m.actor_id=${actorId} AND c.state->>'struck' IS DISTINCT FROM 'true'
+  return sql`${lineage(sql,key)}, memories AS NOT MATERIALIZED (
+    SELECT v.*,episode_id AS memory_id,coalesce(literary_turn_seq,0) AS turn_seq,summary_md AS subjective_text,
+      coalesce(original_provenance,jsonb_strip_nulls(jsonb_build_object(
+        'sourceReceiptIds',source_receipt_ids,'agendaLens',agenda_lens,
+        'epistemicChain',jsonb_build_object('mode',CASE mode WHEN 'witnessed' THEN 'firsthand' WHEN 'rumor' THEN 'rumor'
+          WHEN 'dreamed' THEN 'inferred' WHEN 'ingested' THEN 'inferred' ELSE 'heard' END,
+          'hops',rumor_hops,'sourceSeatId',source_actor_id),
+        'syntheticOrigin',CASE mode WHEN 'dreamed' THEN 'dream' WHEN 'ingested' THEN 'ingested_testimony' END,
+        'fidelityState',CASE WHEN sensory_fidelity IN ('settled','faded') THEN sensory_fidelity ELSE 'vivid' END,
+        'confidence',CASE WHEN mode='witnessed' THEN 'certain' ELSE 'suspects' END))) AS provenance
+    FROM (${episodes(sql,key,actorId)}) v
   )`;
 }
 
@@ -173,13 +103,9 @@ async function reviseMemories(tx: TransactionSql, key: MindWrite & { turnSeq: nu
   memory: LivedMemory; next: { provenance: CognitiveProvenance; subjectiveText: string };
 }[]) {
   const revisions = changes.map(({ memory: { memoryId, actorId, provenance, subjectiveText, retention }, next }) => ({
-    id: memoryId, actorId, previous: { provenance, subjectiveText, retention }, next: { ...next, retention },
+    id: memoryId, actorId, previous: { provenance, subjectiveText, retention }, next: { ...next, retention, sourceReceiptIds: provenance.sourceReceiptIds },
   }));
   await recordChanges(tx, key, "memory", key.turnSeq, revisions);
-  await tx`UPDATE rpe_v5.rpe_cast_tier2_memory m
-    SET provenance=r.next->'provenance',subjective_text=r.next->>'subjectiveText'
-    FROM jsonb_to_recordset(${JSON.stringify(revisions)}::text::jsonb) AS r(id uuid,next jsonb)
-    WHERE m.world_id=${key.worldId} AND m.branch_id=${key.branchId} AND m.actor_id=${key.actorId} AND m.memory_id=r.id`;
 }
 
 export async function applyMemoryDecay(sql: MindSql, key: MindWrite & {
@@ -236,7 +162,7 @@ export async function findMemoriesByReceiptId(sql: MindSql, key: BranchCut & {
   worldId: string; receiptId: string; afterMemoryId?: string; limit?: number;
 }) {
   const rows = await sql`WITH ${memories(sql, key)} SELECT ${memoryColumns(sql)} FROM memories
-    WHERE source_receipt_ids @> ARRAY[${key.receiptId}]::uuid[]
+    WHERE indexed_receipt_ids @> ARRAY[${key.receiptId}]::uuid[] AND source_receipt_ids @> ARRAY[${key.receiptId}]::uuid[]
       AND world_id = ${key.worldId} AND branch_id = ${key.branchId}
       ${key.afterMemoryId ? sql`AND memory_id > ${key.afterMemoryId}` : sql``}
     ORDER BY memory_id LIMIT ${pageSize(key.limit ?? 200)}`;
@@ -251,16 +177,21 @@ export async function recallMemories(sql: MindSql, key: MindKey & SeatCaller & {
     throw new MembraneForbiddenError();
   }
   const refs = key.entityRefs ?? [];
-  const rows = await sql`WITH ${memories(sql, key, key.actorId)} SELECT ${memoryColumns(sql)}
+  const rows = await sql`WITH ${memories(sql, await historical(sql,key), key.actorId)} SELECT ${memoryColumns(sql)}
     FROM memories, websearch_to_tsquery('english', ${key.query}) cue
     WHERE world_id = ${key.worldId} AND branch_id = ${key.branchId} AND actor_id = ${key.actorId}
-      AND (tsv_en @@ cue ${refs.length ? sql`OR entity_refs && ${refs}::text[]` : sql``})
-    ORDER BY (entity_refs && ${refs}::text[]) DESC, ts_rank_cd(tsv_en, cue) DESC,
+      AND ((edited_text IS NULL AND tsv_en @@ cue) OR to_tsvector('english',edited_text) @@ cue ${refs.length ? sql`OR entity_refs && ${refs}::text[]` : sql``})
+    ORDER BY (entity_refs && ${refs}::text[]) DESC, ts_rank_cd(coalesce(to_tsvector('english',edited_text),tsv_en), cue) DESC,
       emotional_charge DESC, turn_seq DESC, memory_id DESC LIMIT ${pageSize(Math.min(8, key.limit ?? 8))}`;
-  return rows.map(livedMemory);
+  return rows.map(r => {
+    const memory = livedMemory(r);
+    const subjectiveText = formatEpisodeForPrompt({ ...memory, summaryMd: memory.subjectiveText });
+    return { ...memory, subjectiveText };
+  });
 }
 
 export interface MemoryPage {
+  asOfStateSeq?: number;
   cursor?: string;
   limit?: number;
   asOfTurnSeq?: number;
@@ -277,10 +208,10 @@ export async function memoryTimeline(sql: MindSql, key: MindKey & MemoryPage) {
   }
   // Two memory slices can share the API's 256 KiB envelope. Size the bounded
   // candidate page in PG, keeping space for the other lenses and trust flags.
-  const rows = await sql`WITH ${memories(sql, key, key.actorId)}, candidates AS (
+  const rows = await sql`WITH ${memories(sql, await historical(sql,key), key.actorId)}, candidates AS (
       SELECT ${memoryColumns(sql)} FROM memories
       WHERE world_id = ${key.worldId} AND branch_id = ${key.branchId} AND actor_id = ${key.actorId} ${before}
-        ${key.asOfTurnSeq != null ? sql`AND turn_seq <= ${key.asOfTurnSeq}` : sql``}
+        ${key.asOfStateSeq == null && key.asOfTurnSeq != null ? sql`AND turn_seq <= ${key.asOfTurnSeq}` : sql``}
       ORDER BY turn_seq DESC, memory_id DESC LIMIT ${limit + 1}
     ), sized AS (
       SELECT candidates.*, count(*) OVER () AS available, row_number() OVER (ORDER BY turn_seq DESC, memory_id DESC) AS position,
@@ -302,7 +233,7 @@ export type Tier3State = Omit<Tier3GeologicalSelf, "pendingGrowthProposals"> & {
   pendingGrowthProposals: Awaited<ReturnType<typeof listPendingGrowthProposals>>;
 };
 export type SelfInput = MindWrite & {
-  self: GeologicalCore; turnSeq: number; seatTier?: SeatTier; ensembleGroupId?: string;
+  self: GeologicalCore; turnSeq: number; speakerColor?: string; competenceEnvelope?: CompetenceEnvelope; seatTier?: SeatTier; ensembleGroupId?: string;
   understudyMode?: UnderstudyMode; castLineTrusted?: boolean;
 };
 interface SelfRow {
@@ -315,13 +246,17 @@ interface SelfRow {
 }
 
 export async function selfRow(sql: MindSql, key: ActorKey): Promise<SelfRow | undefined> {
-  const [row] = await sql`WITH ${lineage(sql, key)} ${versions(sql, "tier3", sql`${key.actorId}::text`, {
-    source: sql`rpe_v5.rpe_cast_tier3_self`, item: sql`p.actor_id`,
-    value: sql`jsonb_build_object('seatTier',p.seat_tier,'ensembleGroupId',p.ensemble_group_id,
-      'understudyMode',p.understudy_mode,'castLineTrusted',p.cast_line_trusted,
-      'payloadJsonb',p.payload_jsonb,'updatedAtTurnSeq',p.updated_at_turn_seq)`,
-  }, 1)}`;
-  return row?.value;
+  const row = await storedSeat(sql, key);
+  if (!row) return;
+  const { voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds, ideal } = row.geologicalSelf;
+  const standingGraph = Object.fromEntries(Object.entries(row.geologicalSelf.standingGraph).map(([id, s]) => {
+    const { updatedAtStateSeq, ...standing } = s;
+    return [id, { ...standing, targetEntityId: id, updatedAtTurnSeq: updatedAtStateSeq }];
+  }));
+  return { ...{ seatTier: row.seatTier, understudyMode: row.understudyMode, castLineTrusted: row.castLineTrusted },
+    ensembleGroupId: row.ensembleGroupId ?? null, updatedAtTurnSeq: row.stateSeq,
+    payloadJsonb: { voiceFingerprint, coreConvictions, scarsAndTraumas, instinctiveReflexes, originLensIds,
+      standingGraph, ...(ideal != null && { ideal }) } };
 }
 
 export async function getTier3Self(sql: MindSql, key: ActorKey): Promise<Tier3State | undefined> {
@@ -334,17 +269,21 @@ export async function getTier3Self(sql: MindSql, key: ActorKey): Promise<Tier3St
 // All self mutations, including promotions and Author decisions, share the same
 // lock, preserve settings and journal the exact state needed by suffix rollback.
 export async function writeSelf(tx: TransactionSql, key: MindKey & SeatCaller, turn: number,
-  previous: SelfRow | undefined, next: SelfRow) {
+  previous: SelfRow | undefined, next: SelfRow, settings?: Pick<SelfInput,"speakerColor" | "competenceEnvelope">) {
   const { seatTier, ensembleGroupId, understudyMode, castLineTrusted, payloadJsonb } = next;
-  await tx`INSERT INTO rpe_v5.rpe_cast_tier3_self
-    (branch_id, actor_id, seat_tier, ensemble_group_id, understudy_mode, cast_line_trusted, payload_jsonb, updated_at_turn_seq)
-    VALUES (${key.branchId}, ${key.actorId}, ${seatTier}, ${ensembleGroupId}, ${understudyMode}, ${castLineTrusted},
-      ${JSON.stringify(payloadJsonb)}::text::jsonb, ${next.updatedAtTurnSeq})
-    ON CONFLICT (branch_id, actor_id) DO UPDATE SET payload_jsonb=excluded.payload_jsonb,
-      updated_at_turn_seq=excluded.updated_at_turn_seq, seat_tier=excluded.seat_tier,
-      ensemble_group_id=excluded.ensemble_group_id, understudy_mode=excluded.understudy_mode,
-      cast_line_trusted=excluded.cast_line_trusted`;
-  await recordChanges(tx, key, "tier3", turn, [{ actorId: key.actorId, previous: previous ?? null, next }]);
+  const old = await storedSeat(tx,key);
+  const [cut] = await tx`WITH ${lineage(tx,key)} SELECT at_seq FROM cut LIMIT 1`;
+  const head = Number(cut.at_seq);
+  const standingGraph = Object.fromEntries(Object.entries(payloadJsonb.standingGraph).map(([id,s]) => {
+    const { updatedAtTurnSeq, ...standing } = s;
+    const updatedAtStateSeq = previous?.payloadJsonb.standingGraph[id]?.updatedAtTurnSeq === updatedAtTurnSeq
+      ? old?.geologicalSelf.standingGraph[id]?.updatedAtStateSeq ?? head : head;
+    return [id, { ...standing, updatedAtStateSeq }];
+  }));
+  await saveSeat(tx, { ...key, literaryTurnSeq: key.literaryTurnSeq ?? turn }, head, old, {
+    seatTier, ensembleGroupId, understudyMode, castLineTrusted, speakerColorOklch: settings?.speakerColor,
+    competenceEnvelope: settings?.competenceEnvelope, geologicalSelf: { ...old?.geologicalSelf, ...payloadJsonb, standingGraph },
+  });
 }
 
 export async function upsertTier3Self(sql: MindSql, input: SelfInput) {
@@ -365,7 +304,7 @@ export async function upsertTier3Self(sql: MindSql, input: SelfInput) {
       seatTier: seatTier ?? old?.seatTier ?? "principal", ensembleGroupId: ensembleGroupId ?? old?.ensembleGroupId ?? null,
       understudyMode: understudyMode ?? old?.understudyMode ?? "off", castLineTrusted: castLineTrusted ?? old?.castLineTrusted ?? false,
       updatedAtTurnSeq: turnSeq, payloadJsonb: { ...payload, ...(ideal !== undefined && { ideal }) },
-    });
+    }, input);
     return await getTier3Self(tx, input);
   });
 }
@@ -378,13 +317,15 @@ export async function updateStanding(sql: MindSql, input: MindWrite & {
   checkTurn(s.updatedAtTurnSeq);
   if (!s.targetEntityId || !Number.isFinite(s.trust) || Math.abs(s.trust) > 1 || !Number.isFinite(s.affection)
     || typeof s.leverage !== "string" || typeof s.summary !== "string") throw new TypeError("Invalid standing");
-  return await onBranch(sql, input, async tx => {
+  return await onBranch(sql, input, async (tx, head) => {
     const old = await selfRow(tx, input);
     if (!old) throw new RangeError("Missing geological self");
     await writeSelf(tx, input, s.updatedAtTurnSeq, old, {
       ...old, updatedAtTurnSeq: Math.max(old.updatedAtTurnSeq, s.updatedAtTurnSeq),
       payloadJsonb: { ...old.payloadJsonb, standingGraph: { ...old.payloadJsonb.standingGraph, [s.targetEntityId]: s } },
     });
+    await writeBelief(tx, { ...input, subjectKind: "person", subjectId: s.targetEntityId, claimFacet: "standing",
+      claimMd: s.summary, stance: "certain", confidenceBps: 10000, epistemicMode: "firsthand", turnSeq: s.updatedAtTurnSeq }, head, true);
     return s;
   });
 }

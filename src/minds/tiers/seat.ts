@@ -1,0 +1,118 @@
+// CORE §§5.1–5.2. A single copy-on-write row owns configuration, self and slots.
+// Live grants are folded only at read time, so vacating an office takes effect immediately.
+import type { TransactionSql } from "postgres";
+import { readCut } from "../../kernel/cow/read";
+import { listAuthorityGrantsForActor } from "../../kernel/entities/relations";
+import { kernelValidators, type CastSeatConfig, type Tier1WorkingSlot } from "../../kernel/types";
+import { lineage, seatRow, onBranch, recordChanges, requireWriter, type ActorKey, type MindKey,
+  type MindSql, type MindWrite, type SeatCaller, type Viewer, canInspect, isOwnSeat, MembraneForbiddenError } from "./access";
+
+export type WorkingSlot = Tier1WorkingSlot & { slotIndex: number };
+type Fields = Omit<CastSeatConfig, "worldId" | "branchId" | "actorId" | "stateSeq" | "deleted">;
+type Changes = Partial<Omit<Fields, "ensembleGroupId" | "playerPersona" | "speakerColorOklch" | "geologicalSelf">> & {
+  ensembleGroupId?: string | null; playerPersona?: Fields["playerPersona"] | null; speakerColorOklch?: string | null;
+  geologicalSelf?: Omit<Fields["geologicalSelf"], "pendingGrowthProposals"> & Partial<Pick<Fields["geologicalSelf"], "pendingGrowthProposals">>;
+};
+const emptySelf = { voiceFingerprint: "", coreConvictions: [], scarsAndTraumas: [], instinctiveReflexes: [],
+  originLensIds: [], standingGraph: {}, pendingGrowthProposals: [] };
+
+export async function storedSeat(sql: MindSql, key: ActorKey): Promise<CastSeatConfig | undefined> {
+  const [r] = await sql`WITH ${lineage(sql, key)} ${seatRow(sql, sql`${key.actorId}`)}`;
+  if (!r) return;
+  return { worldId: r.world_id, branchId: key.branchId, actorId: r.actor_id, stateSeq: Number(r.state_seq),
+    seatTier: r.seat_tier, understudyMode: r.understudy_mode, castLineTrusted: r.cast_line_trusted,
+    ...(r.ensemble_group_id != null && { ensembleGroupId: r.ensemble_group_id }),
+    ...(r.speaker_color_oklch != null && { speakerColorOklch: r.speaker_color_oklch }),
+    ...(r.player_persona != null && { playerPersona: r.player_persona }),
+    ...(r.crystallized_at_state_seq != null && { crystallizedAtStateSeq: Number(r.crystallized_at_state_seq) }),
+    competenceEnvelope: { entityId: key.actorId, domains: {}, hardLimitations: [], backgroundLensIds: [],
+      authorityGrants: [], ...r.competence_envelope },
+    geologicalSelf: { ...emptySelf, ...r.geological_self }, workingSlots: r.working_slots, deleted: false };
+}
+
+export async function getSeatConfig(sql: MindSql, key: MindKey & Partial<Viewer> & SeatCaller) {
+  const self = key.callerPrincipal ? isOwnSeat(key.callerPrincipal, key) ||
+    canInspect({ callerPrincipal: key.callerPrincipal, veilState: key.veilState ?? "down" })
+    : (!key.callerSeatId && !key.callerRole) || key.callerSeatId === key.actorId ||
+      key.callerSeatId === `character:${key.actorId}` || (key.callerRole === "Author" && key.veilState !== "down");
+  if (!self) throw new MembraneForbiddenError();
+  const cut = await readCut(sql, key);
+  const row = await storedSeat(sql, { ...key, asOfStateSeq: cut.seq });
+  if (!row) return;
+  const grants = await listAuthorityGrantsForActor(sql, cut, key.actorId);
+  const envelope = row.competenceEnvelope;
+  const authorityGrants = [...new Map([...envelope.authorityGrants, ...grants].map(g => [JSON.stringify(g), g])).values()];
+  return { ...row, competenceEnvelope: { ...envelope, authorityGrants } };
+}
+
+export function positions(slots: readonly Tier1WorkingSlot[]): WorkingSlot[] {
+  return slots.map((s, i) => ({ ...s, slotIndex: s.slotIndex ?? i + 1 })).sort((a,b) => a.slotIndex - b.slotIndex);
+}
+
+export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, head: number,
+  before: CastSeatConfig | undefined, patch: Changes) {
+  const actorId = key.actorId;
+  const slots = positions(patch.workingSlots ?? before?.workingSlots ?? []);
+  if (slots.length > 12 || new Set(slots.map(s => s.slotId)).size !== slots.length
+    || new Set(slots.map(s => s.slotIndex)).size !== slots.length
+    || slots.some(s => !s.slotId.trim() || !s.text.trim())) throw new RangeError("Invalid working slots");
+  const geologicalSelf = { ...emptySelf, ...(patch.geologicalSelf ?? before?.geologicalSelf) };
+  if (Math.ceil(Buffer.byteLength(JSON.stringify(geologicalSelf)) / 4) > 1200) throw new RangeError("Geological self exceeds 1200 tokens");
+  const competenceEnvelope = patch.competenceEnvelope ?? before?.competenceEnvelope ??
+    { entityId: actorId, domains: {}, hardLimitations: [], backgroundLensIds: [], authorityGrants: [] };
+  const group = patch.ensembleGroupId === undefined ? before?.ensembleGroupId : patch.ensembleGroupId;
+  const persona = patch.playerPersona === undefined ? before?.playerPersona : patch.playerPersona;
+  const color = patch.speakerColorOklch === undefined ? before?.speakerColorOklch : patch.speakerColorOklch;
+  const crystal = patch.crystallizedAtStateSeq ?? before?.crystallizedAtStateSeq;
+  const next: CastSeatConfig = { worldId: key.worldId, branchId: key.branchId, actorId, stateSeq: head, deleted: false,
+    seatTier: patch.seatTier ?? before?.seatTier ?? "principal", understudyMode: patch.understudyMode ?? before?.understudyMode ?? "off",
+    castLineTrusted: patch.castLineTrusted ?? before?.castLineTrusted ?? false, competenceEnvelope, geologicalSelf, workingSlots: slots,
+    ...(group != null && { ensembleGroupId: group }), ...(persona && { playerPersona: persona }),
+    ...(color != null && { speakerColorOklch: color }), ...(crystal != null && { crystallizedAtStateSeq: crystal }) };
+  if (!kernelValidators.castSeatConfig.check(next) || competenceEnvelope.entityId !== actorId
+    || (next.seatTier === "ensemble_member") !== !!group || (geologicalSelf.actorId && geologicalSelf.actorId !== actorId)
+    || (crystal != null && crystal > head)) throw new TypeError("Invalid seat configuration");
+  await tx`INSERT INTO rpe_v5.rpe_cast_seat_config (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,
+      understudy_mode,cast_line_trusted,competence_envelope,player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch)
+    VALUES (${key.worldId},${key.branchId},${actorId},${head},${next.seatTier},${group ?? null},${next.understudyMode},
+      ${next.castLineTrusted},${JSON.stringify(competenceEnvelope)}::text::jsonb,${persona ? JSON.stringify(persona) : null}::text::jsonb,
+      ${JSON.stringify(geologicalSelf)}::text::jsonb,${JSON.stringify(slots)}::text::jsonb,${crystal ?? null},${color ?? null})
+    ON CONFLICT (world_id,branch_id,actor_id,state_seq) DO UPDATE SET seat_tier=excluded.seat_tier,
+      ensemble_group_id=excluded.ensemble_group_id,understudy_mode=excluded.understudy_mode,cast_line_trusted=excluded.cast_line_trusted,
+      competence_envelope=excluded.competence_envelope,player_persona=excluded.player_persona,geological_self=excluded.geological_self,
+      working_slots=excluded.working_slots,crystallized_at_state_seq=excluded.crystallized_at_state_seq,
+      speaker_color_oklch=excluded.speaker_color_oklch,deleted=false`;
+  await recordChanges(tx, key, "seat", head, [{ actorId, previous: before ?? null, next }]);
+  return next;
+}
+
+export async function upsertSeatConfig(sql: MindSql, input: MindWrite & Changes) {
+  requireWriter(input);
+  return onBranch(sql, input, async (tx, head) => saveSeat(tx, input, head, await storedSeat(tx, input), input));
+}
+
+export async function listTier1Slots(sql: MindSql, key: MindKey) {
+  return positions((await storedSeat(sql, key))?.workingSlots ?? []);
+}
+
+export async function upsertTier1Slot(sql: MindSql, input: MindWrite & WorkingSlot) {
+  requireWriter(input);
+  const { slotId, slotIndex, kind, text, updatedAtTurnSeq, sourceBlueprintId } = input;
+  const next = { slotId, slotIndex, kind, text, updatedAtTurnSeq, ...(sourceBlueprintId != null && { sourceBlueprintId }) };
+  return onBranch(sql, input, async (tx, head) => {
+    const old = await storedSeat(tx, input);
+    const occupied = positions(old?.workingSlots ?? []).filter(s => s.slotIndex !== slotIndex);
+    await saveSeat(tx, input, head, old, { workingSlots: [...occupied, next] });
+    return next;
+  });
+}
+
+export async function deleteTier1Slot(sql: MindSql, input: MindWrite & { slotId: string; turnSeq?: number }) {
+  requireWriter(input);
+  return onBranch(sql, input, async (tx, head) => {
+    const old = await storedSeat(tx, input);
+    if (!old || !old.workingSlots.some(s => s.slotId === input.slotId)) return false;
+    await saveSeat(tx, input, head, old, { workingSlots: positions(old.workingSlots).filter(s => s.slotId !== input.slotId) });
+    return true;
+  });
+}

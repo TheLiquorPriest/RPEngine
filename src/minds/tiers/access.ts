@@ -2,12 +2,19 @@
 // never a character tool argument. SQL primitives also run inside the kernel commit transaction.
 import type { Fragment, Sql, TransactionSql } from "postgres";
 import type { AuthPrincipal, SeatRole } from "../../kernel/types";
+import { readCut } from "../../kernel/cow/read";
+import { advance, lockBranch } from "../../kernel/cow/write";
 
 export type MindSql = Sql | TransactionSql;
 export interface BranchCut {
   worldId?: string;
   branchId: string;
   asOfTurnSeq?: number;
+  asOfStateSeq?: number;
+  realityId?: string;
+  expectedHeadSeq?: number;
+  stateSeq?: number;
+  literaryTurnSeq?: number | null;
 }
 export interface ActorKey extends BranchCut {
   actorId: string;
@@ -66,13 +73,27 @@ export interface Viewer {
 }
 
 export function canInspect({ callerPrincipal: p, veilState }: Viewer) {
-  return p.authenticated && p.principalKind === "owner" && p.veilPolicy === "open" && veilState === "open";
+  return isShowrunner(p) && veilState === "open";
 }
 
 export function isOwnSeat(p: AuthPrincipal, key: MindKey) {
   return p.authenticated && p.principalKind !== "hud_companion"
     && (p.principalKind === "owner" || (p.worldId === key.worldId && p.branchId === key.branchId))
     && (p.seatId === key.actorId || p.seatId === `character:${key.actorId}`);
+}
+
+export function authorizeProjection(key: MindKey & SeatCaller & Partial<Viewer>) {
+  const p = key.callerPrincipal;
+  if (p && !isOwnSeat(p,key) && !(p.authenticated && p.principalKind === "owner" && !p.seatId))
+    throw new MembraneForbiddenError();
+  if (key.callerSeatId && key.callerSeatId !== key.actorId && key.callerSeatId !== `character:${key.actorId}`
+    && !(p && canInspect({ callerPrincipal:p, veilState:key.veilState ?? "down" }))) throw new MembraneForbiddenError();
+}
+
+export async function historical(sql: MindSql, key: MindKey) {
+  if (key.realityId != null || key.asOfStateSeq == null && key.asOfTurnSeq == null) return key;
+  const cut = await readCut(sql,key);
+  return { ...key, asOfStateSeq: cut.seq, realityId: cut.realityId };
 }
 
 export function pageSize(n = 50) {
@@ -88,47 +109,74 @@ export async function atomic<T>(sql: MindSql, fn: (tx: TransactionSql) => Promis
   return await ("savepoint" in sql ? sql.savepoint(fn) : sql.begin(fn));
 }
 
-export async function onBranch<T>(sql: MindSql, key: BranchCut,
+// A composed kernel mutation has already advanced the head. Standalone writes
+// allocate exactly one revision under the same branch lock, including nested work.
+export async function onBranch<T>(sql: MindSql, key: BranchCut & SeatCaller,
   fn: (tx: TransactionSql, head: number) => Promise<T>) {
+  if (key.asOfStateSeq != null || key.asOfTurnSeq != null) throw new RangeError("Historical minds are read-only");
   return await atomic(sql, async tx => {
-    const worldId = key.worldId ?? (await tx`SELECT world_id FROM rpe_v5.rpe_branch
-      WHERE branch_id=${key.branchId} LIMIT 1`)[0]?.world_id;
-    if (!worldId) throw new MembraneForbiddenError();
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${worldId + ":" + key.branchId}))`;
+    const candidates = key.worldId ? [{ world_id: key.worldId }] :
+      await tx`SELECT world_id FROM rpe_v5.rpe_branch WHERE branch_id=${key.branchId} LIMIT 2`;
+    if (candidates.length !== 1) throw new MembraneForbiddenError();
+    const branch = { worldId: String(candidates[0].world_id), branchId: key.branchId };
+    await lockBranch(tx, branch);
     const [row] = await tx`SELECT head_seq FROM rpe_v5.rpe_branch
-      WHERE world_id=${worldId} AND branch_id=${key.branchId} AND disposition IN ('live','rehearsal') LIMIT 1`;
+      WHERE world_id=${branch.worldId} AND branch_id=${branch.branchId} AND disposition IN ('live','rehearsal') LIMIT 1`;
     if (!row) throw new MembraneForbiddenError();
-    return await fn(tx, Number(row.head_seq));
+    let head = Number(row.head_seq);
+    if (!("savepoint" in sql)) {
+      const cut = await advance(tx, { ...branch, expectedHeadSeq: key.expectedHeadSeq ?? head,
+        actorSeat: key.callerSeatId ?? key.callerRole ?? "Keeper", literaryTurnSeq: key.literaryTurnSeq });
+      head = cut.headSeq;
+    }
+    if (key.stateSeq != null && key.stateSeq !== head) throw new RangeError("Wrong mind revision");
+    return await fn(tx, head);
   });
 }
 
-// CORE §2.1. A checkpoint keeps the older slice directory. Its last entry can
-// also be the first live slice. Collapse that overlap before joining any rows.
+// CORE §2.1. Resolve the active take against each frozen slice before capping
+// projections. Collapsing the checkpoint overlap prevents duplicate episodes.
 export function lineage(sql: MindSql, key: BranchCut) {
   if (key.asOfTurnSeq != null) checkTurn(key.asOfTurnSeq);
-  return sql`cut AS (
-    SELECT b.world_id, b.branch_id, b.fork_turn_seq, least(b.head_seq, ${key.asOfTurnSeq ?? null}::bigint) AS at_seq,
+  if (key.asOfStateSeq != null) checkTurn(key.asOfStateSeq);
+  return sql`directory AS (
+    SELECT b.world_id,b.branch_id,b.head_seq,b.active_reality_id AS current_reality,
       coalesce(s.payload_jsonb->'slices','[]'::jsonb) || b.ancestry ||
-        jsonb_build_object('branchId',b.branch_id,'fromSeq',coalesce(b.fork_turn_seq,0),'maxSeq',b.head_seq) AS slices
+        jsonb_build_object('branchId',b.branch_id,'fromStateSeq',coalesce(b.fork_state_seq,0),'maxStateSeq',b.head_seq) AS slices
     FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_branch_snapshot s
       ON s.world_id=b.world_id AND s.snapshot_id=b.base_snapshot_id
     WHERE b.branch_id=${key.branchId} AND b.disposition <> 'discarded'
-      ${key.worldId == null ? sql`` : sql`AND b.world_id=${key.worldId}`} LIMIT 1
+      ${key.worldId == null ? sql`AND NOT EXISTS (SELECT FROM rpe_v5.rpe_branch other
+        WHERE other.branch_id=b.branch_id AND other.world_id<>b.world_id LIMIT 1)` : sql`AND b.world_id=${key.worldId}`} LIMIT 1
+  ), slices AS (
+    SELECT world_id AS wid,e->>'branchId' AS bid,n AS hop,(e->>'fromStateSeq')::bigint AS start_seq,
+      (e->>'maxStateSeq')::bigint AS stop_seq FROM directory,
+      jsonb_array_elements(slices) WITH ORDINALITY AS parts(e,n)
+  ), cut AS (
+    SELECT world_id,branch_id,coalesce(${key.realityId ?? null}::text,current_reality) AS rid,
+      least(head_seq,${key.asOfStateSeq != null || key.asOfTurnSeq == null ? sql`${key.asOfStateSeq ?? null}::bigint` :
+        sql`coalesce((SELECT coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)
+          FROM slices l JOIN rpe_v5.rpe_chronicle_turn t ON t.world_id=l.wid AND t.branch_id=l.bid
+          LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=t.world_id AND k.branch_id=t.branch_id
+            AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
+          WHERE t.turn_seq=${key.asOfTurnSeq} AND coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,t.turn_seq)<=l.stop_seq
+          ORDER BY l.hop DESC LIMIT 1),${key.asOfTurnSeq}::bigint)`}) AS at_seq FROM directory
   ), lineage AS MATERIALIZED (
-    SELECT world_id AS wid, e->>'branchId' AS bid, max(n) AS hop,
-      max(least((e->>'maxSeq')::bigint,at_seq,CASE WHEN e->>'branchId'<>branch_id THEN fork_turn_seq END)) AS cap
-    FROM cut, jsonb_array_elements(slices) WITH ORDINALITY AS parts(e,n)
-    WHERE coalesce((e->>'fromSeq')::bigint,0)<=at_seq GROUP BY world_id,e->>'branchId'
-    LIMIT (SELECT jsonb_array_length(slices) FROM cut)
+    SELECT wid,bid,max(hop) AS hop,max(least(stop_seq,at_seq)) AS cap FROM slices,cut
+    WHERE start_seq<=at_seq GROUP BY wid,bid
   )`;
 }
 
-type Domain = "tier1" | "tier3" | "desk" | "sensory" | "growth" | "objection" | "memory";
+export function seatRow(sql: MindSql, actor: Fragment) {
+  return sql`SELECT * FROM (SELECT p.* FROM lineage l JOIN rpe_v5.rpe_cast_seat_config p
+    ON p.world_id=l.wid AND p.branch_id=l.bid AND p.actor_id=${actor} AND p.state_seq<=l.cap
+    ORDER BY l.hop DESC,p.state_seq DESC LIMIT 1) seat WHERE NOT deleted`;
+}
+
+type Domain = "seat" | "belief" | "desk" | "sensory" | "growth" | "objection" | "memory";
 export interface MindChange {
   actorId: string;
   id?: string;
-  slotId?: string;
-  slotIndex?: number;
   docPath?: string;
   previous: unknown;
   next: unknown;
@@ -144,45 +192,21 @@ export async function recordChanges(tx: TransactionSql, key: BranchCut & SeatCal
   if (Buffer.byteLength(payload) > 4 * 1024 * 1024) throw new RangeError("Mind batch exceeds receipt budget");
   const kind = "mind." + domain;
   const result = await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
-      (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,actor_seat,op_kind,
+      (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,world_clock_ms,actor_seat,op_kind,
         target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    SELECT gen_random_uuid(),b.world_id,b.branch_id,b.active_reality_id,${turn},'mind-' || gen_random_uuid()::text,
+    SELECT gen_random_uuid(),b.world_id,b.branch_id,coalesce(${key.realityId ?? null}::text,b.active_reality_id),b.head_seq,${key.literaryTurnSeq === undefined ? turn : key.literaryTurnSeq},null,
       coalesce(r.clock_epoch_ms,0),coalesce(${key.callerSeatId ?? key.callerRole ?? null}::text, change->>'actorId'),
-      ${kind},ARRAY[change->>'actorId'],change-'next',change-'previous',${kind},b.sovereignty_profile,
+      ${kind},ARRAY[change->>'actorId'],CASE WHEN ${domain === "belief"} THEN jsonb_build_object('belief',change->'previous') ELSE change-'next' END,
+      CASE WHEN ${domain === "belief"} THEN jsonb_build_object('belief',change->'next') ELSE change-'previous' END,${kind},b.sovereignty_profile,
       greatest(${Date.now()}::bigint, (SELECT max(k.created_at)+1 FROM rpe_v5.rpe_kernel_receipt k
-        WHERE k.world_id=b.world_id AND k.branch_id=b.branch_id AND k.turn_seq=${turn} AND k.op_kind=${kind} LIMIT 1))
+        WHERE k.world_id=b.world_id AND k.branch_id=b.branch_id AND k.state_seq=b.head_seq AND k.op_kind=${kind} LIMIT 1))
     FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id
-      AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id,
+      AND r.branch_id=b.branch_id AND r.reality_id=coalesce(${key.realityId ?? null}::text,b.active_reality_id),
       jsonb_array_elements(${payload}::text::jsonb) AS change
     WHERE b.branch_id=${key.branchId} ${key.worldId == null ? tx`` : tx`AND b.world_id=${key.worldId}`}
-    LIMIT ${changes.length}`;
+    LIMIT ${changes.length} RETURNING receipt_id`;
   if (result.count !== changes.length) throw new MembraneForbiddenError();
-}
-
-// Resolve one winner per fixed position, self or path. A null next value is a
-// real deletion. Pick the winner before suppressing it or applying a page limit.
-// The before image also covers imported projections without creation receipts.
-export function versions(sql: MindSql, domain: "tier1" | "desk" | "tier3", actor: Fragment,
-  projection: { source: Fragment; item: Fragment; value: Fragment }, limit: number, filter: Fragment = sql`true`) {
-  const field = { tier1: "slotIndex", desk: "docPath", tier3: "actorId" }[domain];
-  return sql`SELECT item, value FROM (
-    SELECT DISTINCT ON (item) item, value FROM (
-      SELECT ${projection.item},${projection.value},l.hop,p.updated_at_turn_seq,0::bigint
-      FROM lineage l JOIN ${projection.source} p ON p.branch_id=l.bid
-        ${domain === "tier1" ? sql`AND p.world_id=l.wid` : sql``}
-      WHERE p.actor_id=${actor} AND p.updated_at_turn_seq<=l.cap
-      UNION ALL
-      SELECT r.after_slice->>${field}::text,
-        CASE WHEN r.turn_seq<=l.cap THEN r.after_slice->'next' ELSE r.before_slice->'previous' END,
-        l.hop, CASE WHEN r.turn_seq<=l.cap THEN r.turn_seq ELSE (r.before_slice#>>'{previous,updatedAtTurnSeq}')::bigint END,
-        CASE WHEN r.turn_seq<=l.cap THEN r.created_at ELSE -r.created_at END
-      FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=l.wid AND r.branch_id=l.bid
-      WHERE r.op_kind=${'mind.' + domain} AND r.target_entity_ids @> ARRAY[${actor}::text]
-        AND r.after_slice->>'actorId'=${actor} AND r.superseded_by_receipt_id IS NULL
-        AND (r.turn_seq<=l.cap OR (r.before_slice#>>'{previous,updatedAtTurnSeq}')::bigint<=l.cap)
-    ) AS v(item,value,hop,seq,stamp) WHERE ${filter}
-    ORDER BY item, hop DESC, seq DESC, stamp DESC
-  ) winners WHERE value <> 'null'::jsonb ORDER BY item LIMIT ${limit}`;
+  return String(result[0].receipt_id);
 }
 
 // A globally keyed record keeps its original UUID. Only the receipt changes on
@@ -191,15 +215,16 @@ export function versions(sql: MindSql, domain: "tier1" | "desk" | "tier3", actor
 // A GIN receipt lookup or a specific beat already filters the UUIDs at source.
 type RevisionDomain = "memory" | "sensory" | "growth" | "objection";
 export function revisions(sql: MindSql, domain: RevisionDomain, actor: Fragment, id?: Fragment) {
-  return sql`SELECT DISTINCT ON (r.after_slice->>'id') (r.after_slice->>'id')::uuid AS id,
-      CASE WHEN r.turn_seq<=v.cap THEN r.after_slice->'next' ELSE r.before_slice->'previous' END AS state
+  return sql`SELECT DISTINCT ON (r.after_slice->>'id') (r.after_slice->>'id')::uuid AS id,r.state_seq,
+      CASE WHEN r.state_seq<=v.cap THEN r.after_slice->'next' ELSE r.before_slice->'previous' END AS state
     FROM lineage v JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=v.wid AND r.branch_id=v.bid
-    WHERE r.op_kind=${'mind.' + domain} AND r.target_entity_ids @> ARRAY[${actor}::text]
-      AND r.superseded_by_receipt_id IS NULL
+    WHERE ${domain === "memory" ? sql`r.state_seq<=v.cap AND` : sql``} r.after_slice ? 'id' AND r.op_kind=${'mind.' + domain} AND r.target_entity_ids @> ARRAY[${actor}::text]
+      AND (r.superseded_by_receipt_id IS NULL OR NOT EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt undo
+        WHERE undo.receipt_id=r.superseded_by_receipt_id AND undo.state_seq<=v.cap LIMIT 1))
       ${id ? sql`AND r.after_slice->>'id'=${id}::text` : sql``}
-    ORDER BY r.after_slice->>'id',v.hop DESC,(r.turn_seq<=v.cap) DESC,
-      CASE WHEN r.turn_seq<=v.cap THEN r.turn_seq ELSE -r.turn_seq END DESC,
-      CASE WHEN r.turn_seq<=v.cap THEN r.created_at ELSE -r.created_at END DESC
+    ORDER BY r.after_slice->>'id',v.hop DESC,(r.state_seq<=v.cap) DESC,
+      CASE WHEN r.state_seq<=v.cap THEN r.state_seq ELSE -r.state_seq END DESC,
+      CASE WHEN r.state_seq<=v.cap THEN r.created_at ELSE -r.created_at END DESC
       ${id ? sql`LIMIT 1` : sql``}`;
 }
 

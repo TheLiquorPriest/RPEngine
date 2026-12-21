@@ -11,6 +11,7 @@ import { kernelValidators, type SovereigntyProfile } from "../types";
 export interface WriteRequest extends Omit<Scope, "asOfTurnSeq" | "asOfStateSeq">, SnapshotOptions {
   expectedHeadSeq: number; literaryTurnSeq?: number | null; actorSeat: string; takeId?: string; beatIndex?: number;
   wordedSummary?: string; blueprintId?: string; blueprintSemver?: string;
+  callerRole?: string; confirmProtectedUnlock?: boolean;
   scopeTags?: string[]; claimSummary?: string; sourceReceiptIds?: string[]; signal?: AbortSignal;
 }
 type StoryEdit = Pick<StoryHorizon, "horizonId" | "kind"> &
@@ -124,9 +125,17 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       // inherited fields on a partial edit and facts restored by Undo.
       const { summary, scopeTags } = after.story?.payload ?? {};
       const tags = Array.isArray(scopeTags) ? scopeTags.filter(tag => typeof tag === "string") : [];
+      // Keep interrogative and speculative clauses separate from unrelated
+      // statements. JSON keys and numeric metadata are never resolutions.
+      const prose: string[] = [];
+      JSON.stringify(after, (key,value) => {
+        if (key !== "divergenceNote" && typeof value === "string") prose.push(value);
+        return value;
+      });
       const check = await checkProtectedUnknowns(tx, { ...c, scopeTags: [...q.scopeTags ?? [], ...tags],
-        proposedName: after.story?.title,
-        claimSummary: [typeof summary === "string" ? summary : "", q.claimSummary, change.wordedSummary ?? q.wordedSummary, JSON.stringify(after)].join(" ") });
+        callerRole: q.callerRole ?? (q.actorSeat === "owner" ? "owner" : undefined),
+        confirmProtectedUnlock: q.confirmProtectedUnlock, proposedName: after.story?.title,
+        claimSummary: [typeof summary === "string" ? summary : "", q.claimSummary, change.wordedSummary ?? q.wordedSummary, ...prose].join("\n") }, c);
       if (check.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(check.lockId);
     }
     if (Buffer.byteLength(JSON.stringify([before, after])) > 4 * 1024 * 1024) throw new RangeError("Receipt too large");

@@ -5,7 +5,7 @@ import { batch, type ModelExtractor } from "../model";
 import type { TransactionSql } from "postgres";
 import { kernelValidators } from "../../kernel/types";
 import { json, type Database } from "../../kernel/cow/read";
-import { listTier1Slots, recordTier2Memory, selfRow, upsertTier1Slot, upsertTier3Self } from "../../minds/tiers";
+import { positions, recordCastEpisode, storedSeat, upsertCastBelief, upsertSeatConfig } from "../../minds/tiers";
 import { IntakeError, type Evidence, type Keystone, type Mind } from "../stage1/model";
 
 const literal=(s:string)=>s.trim() && !/\{\{|<\/?font\b/i.test(s);
@@ -90,36 +90,43 @@ export class Minds {
   static async persist(tx:TransactionSql,key:{worldId:string;branchId:string},turnSeq:number,m:Mind,
     receipts:Map<string,string>,slice?:IngestionSlice) {
     const actorId=m.actorId, scope={...key,actorId,callerRole:"Keeper" as const};
-    const old=await selfRow(tx,scope), prior=old?.payloadJsonb;
-    const self=prior ? {...prior,coreConvictions:[...new Set([...prior.coreConvictions,...m.tier3.coreConvictions])],
-      scarsAndTraumas:[...new Set([...prior.scarsAndTraumas,...m.tier3.scarsAndTraumas])],
-      instinctiveReflexes:[...new Set([...prior.instinctiveReflexes,...m.tier3.instinctiveReflexes])]} : m.tier3;
-    if (slice) {
-      const [row]=await tx`SELECT to_jsonb(t) AS previous FROM rpe_v5.rpe_cast_tier3_self t
-        WHERE branch_id=${key.branchId} AND actor_id=${actorId} LIMIT 1 FOR UPDATE`;
-      slice.mindActorIds.push(actorId);
-      slice.tier3Keys.push({actorId,itemId:actorId,previousRow:row?.previous ?? null});
+    const old=await storedSeat(tx,scope), prior=old?.geologicalSelf;
+    const standingGraph={ ...prior?.standingGraph };
+    for (const [id,standing] of Object.entries(m.tier3.standingGraph)) {
+      const { updatedAtTurnSeq, ...facts }=standing;
+      standingGraph[id]={...facts,updatedAtStateSeq:turnSeq};
     }
-    await upsertTier3Self(tx,{...scope,turnSeq,self});
-    const used=await listTier1Slots(tx,scope);
-    const free=Array.from({length:12},(_,n)=>n+1).filter(n=>!used.some(s=>s.slotIndex===n));
+    const geologicalSelf={...m.tier3,...prior,standingGraph,
+      coreConvictions:[...new Set([...prior?.coreConvictions ?? [],...m.tier3.coreConvictions])],
+      scarsAndTraumas:[...new Set([...prior?.scarsAndTraumas ?? [],...m.tier3.scarsAndTraumas])],
+      instinctiveReflexes:[...new Set([...prior?.instinctiveReflexes ?? [],...m.tier3.instinctiveReflexes])]};
+    slice?.mindActorIds.push(actorId);
+    const workingSlots=positions(old?.workingSlots ?? []);
+    const free=Array.from({length:12},(_,n)=>n+1).filter(n=>!workingSlots.some(s=>s.slotIndex===n));
     for (const slot of m.tier1.slice(-free.length || m.tier1.length)) {
       const slotIndex=free.shift()!,slotId="intake-"+turnSeq+"-"+slotIndex;
-      // Only a free index is eligible. Occupied slots stay untouched.
-      slice?.tier1Keys.push({actorId,slotKey:slotId,previousRow:null});
-      await upsertTier1Slot(tx,{...scope,...slot,slotIndex,slotId,updatedAtTurnSeq:turnSeq});
+      workingSlots.push({...slot,slotIndex,slotId,updatedAtTurnSeq:turnSeq});
+    }
+    await upsertSeatConfig(tx,{ ...scope,geologicalSelf,workingSlots,crystallizedAtStateSeq:turnSeq,literaryTurnSeq:null });
+    for (const [id,standing] of Object.entries(m.tier3.standingGraph)) {
+      await upsertCastBelief(tx,{...scope,subjectKind:"person",subjectId:id,claimFacet:"standing",claimMd:standing.summary,
+        stance:"suspects",epistemicMode:"inferred",literaryTurnSeq:null});
     }
     for (const memory of m.tier2) {
       const receiptId=receipts.get(memory.sceneId) ?? IntakeError.invalid("Approve the cited scene before importing this mind.");
-      const provenance={...memory.provenance,sourceReceiptIds:[receiptId]};
       const [sensory]=await tx`INSERT INTO rpe_v5.rpe_cast_sensory_inbox
-        (sensory_id,branch_id,reality_id,actor_id,turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
-        SELECT gen_random_uuid(),branch_id,reality_id,${actorId},${turnSeq},beat_index,receipt_id,'clear',${memory.subjectiveText},'consolidated'
-        FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${receiptId} AND branch_id=${key.branchId} LIMIT 1 RETURNING sensory_id`;
+        (sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
+        SELECT gen_random_uuid(),world_id,branch_id,reality_id,${actorId},${turnSeq},literary_turn_seq,beat_index,receipt_id,'clear',${memory.subjectiveText},'consolidated'
+        FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${receiptId} AND world_id=${key.worldId} AND branch_id=${key.branchId} LIMIT 1 RETURNING sensory_id,literary_turn_seq,reality_id`;
       if (!sensory) IntakeError.stale();
       slice?.sensoryIds.push(sensory.sensory_id);
-      const stored=await recordTier2Memory(tx,{...scope,...memory,provenance,turnSeq,entityRefs:[actorId]});
-      slice?.memoryIds.push(stored.memoryId);
+      const {hops,sourceSeatId}=memory.provenance.epistemicChain;
+      const stored=await recordCastEpisode(tx,{...scope,realityId:sensory.reality_id,mode:hops>=2?"rumor":hops?"told_by":"ingested",
+        literaryTurnSeq:sensory.literary_turn_seq==null?null:Number(sensory.literary_turn_seq),worldClockMs:memory.worldClockMs,
+        sourceReceiptIds:[receiptId],sourceActorId:sourceSeatId,rumorHops:hops,retention:memory.retention,entityRefs:[actorId],
+        agendaLens:memory.provenance.agendaLens,emotionalCharge:memory.emotionalCharge,summaryMd:memory.subjectiveText,
+        sensoryFidelity:memory.provenance.fidelityState==="warped"?"settled":memory.provenance.fidelityState});
+      slice?.memoryIds.push(stored.episodeId);
     }
   }
 
@@ -129,14 +136,16 @@ export class Minds {
     // The anchor deliberately contains only the citation. The text lives in
     // the target's Layer 3, never in a public summary or a Canon article.
     const [anchor]=await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
-      (receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,world_clock_ms,actor_seat,op_kind,
+      (receipt_id,world_id,branch_id,reality_id,state_seq,take_id,world_clock_ms,actor_seat,op_kind,
        before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
       SELECT gen_random_uuid(),world_id,branch_id,${key.realityId},${turnSeq},${id},${clock},${actorId},
         'ingestion.testimony',${json(tx,{jobId:id,actorId})},${json(tx,{citation,targetActorId:actorId})},'ingestion.testimony',sovereignty_profile,${Date.now()}
       FROM rpe_v5.rpe_branch WHERE world_id=${key.worldId} AND branch_id=${key.branchId} LIMIT 1 RETURNING receipt_id`;
-    return await recordTier2Memory(tx,{...key,actorId,turnSeq,callerSeatId:actorId,worldClockMs:clock,subjectiveText:text,
-      emotionalCharge:0.9,retention:"secret",entityRefs:[actorId],provenance:{syntheticOrigin:"ingested_testimony",
-        agendaLens:text.slice(0,240),epistemicChain:{mode:"inferred",hops:0},fidelityState:"settled",
-        confidence:"rationalizing",sourceReceiptIds:[anchor.receipt_id]}});
+    const stored=await recordCastEpisode(tx,{...key,actorId,callerSeatId:actorId,mode:"ingested",worldClockMs:clock,
+      summaryMd:text,emotionalCharge:0.9,retention:"secret",entityRefs:[actorId],agendaLens:text.slice(0,240),
+      sensoryFidelity:"settled",sourceReceiptIds:[anchor.receipt_id],claims:[{
+        subjectKind:"person",subjectId:actorId,claimFacet:"testimony:"+anchor.receipt_id,claimMd:text,
+        stance:"rationalizing",epistemicMode:"testimony"}]});
+    return { ...stored,memoryId:stored.episodeId };
   }
 }

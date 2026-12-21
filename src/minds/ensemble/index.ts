@@ -2,7 +2,7 @@
 // the durable actor key. Promotion changes membership without copying any lived data.
 import { listPrivateDeskDocs } from "../desk";
 import { perception, sensoryColumns, sensory } from "../membrane";
-import { getTier3Self, listTier1Slots, memoryTimeline, selfRow, writeSelf, upsertTier3Self, type MemoryPage, type SelfInput } from "../tiers";
+import { listCastBeliefs, getTier3Self, listTier1Slots, memoryTimeline, selfRow, writeSelf, upsertTier3Self, type MemoryPage, type SelfInput } from "../tiers";
 import { atomic, checkTurn, MembraneForbiddenError, onBranch, pageSize, type MindSql } from "../tiers/access";
 
 interface Member {
@@ -30,9 +30,9 @@ export async function readEnsembleMemberMind(sql: MindSql, input: Member & Memor
   if (input.callerSeatId != null && input.callerSeatId !== actor.actorId) throw new MembraneForbiddenError();
   return await atomic(sql, async tx => {
     const [branch] = await tx`SELECT world_id FROM rpe_v5.rpe_branch WHERE branch_id=${actor.branchId}
-      AND disposition<>'discarded' LIMIT 1 FOR SHARE`;
+      AND disposition<>'discarded' ${input.worldId ? tx`AND world_id=${input.worldId}` : tx``} LIMIT 1 FOR SHARE`;
     if (!branch || (input.worldId != null && input.worldId !== branch.world_id)) throw new MembraneForbiddenError();
-    const key = { ...actor, worldId: String(branch.world_id), asOfTurnSeq: input.asOfTurnSeq };
+    const key = { ...actor, worldId: String(branch.world_id), asOfStateSeq: input.asOfStateSeq, asOfTurnSeq: input.asOfTurnSeq };
     const tier3 = await getTier3Self(tx, key);
     if (tier3?.seatTier !== "ensemble_member" || tier3.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
     const tier1 = await listTier1Slots(tx, key);
@@ -43,7 +43,7 @@ export async function readEnsembleMemberMind(sql: MindSql, input: Member & Memor
     const desk = await listPrivateDeskDocs(tx, {
       ...key, callerSeatId: actor.actorId, afterPath: input.afterPath, limit: input.limit,
     });
-    return { tier1, tier2, tier3, sensoryInbox: inbox.map(perception), desk };
+    return { tier1, tier2, tier3, beliefs: await listCastBeliefs(tx, { ...key, limit: input.limit }), sensoryInbox: inbox.map(perception), desk };
   });
 }
 
@@ -53,8 +53,7 @@ export async function promoteEnsembleToPrincipal(sql: MindSql, input: Member & {
   return await onBranch(sql, input, async tx => {
     const key = { ...actor, worldId: input.worldId };
     const old = await selfRow(tx, key);
-    if (old?.seatTier !== "ensemble_member" || old.ensembleGroupId !== input.groupId
-      || old.updatedAtTurnSeq > input.turnSeq) throw new MembraneForbiddenError();
+    if (old?.seatTier !== "ensemble_member" || old.ensembleGroupId !== input.groupId) throw new MembraneForbiddenError();
     await writeSelf(tx, key, input.turnSeq, old, {
       ...old, seatTier: "principal", ensembleGroupId: null, updatedAtTurnSeq: input.turnSeq,
     });

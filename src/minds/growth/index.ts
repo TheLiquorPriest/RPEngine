@@ -2,7 +2,7 @@
 // Author or Showrunner decisions affect only the branch being reviewed.
 import { compile, oneOf } from "@earendil-works/pi-schema";
 import type { CastObjection, Tier3GrowthProposal } from "../../kernel/types";
-import { selfRow, writeSelf } from "../tiers";
+import { selfRow, writeSelf, memories, writeBelief } from "../tiers";
 import {
   checkTurn, isShowrunner, lineage, onBranch, recordChanges, transition, MembraneForbiddenError, pageSize, requireAuthor, requireWriter,
   type ActorKey, type MindKey, type MindSql, type MindWrite,
@@ -34,7 +34,7 @@ function proposal(row: Record<string, any>): Proposal {
   }
   return {
     ...evidence, proposalId: row.proposal_id, actorId: row.actor_id, field: row.target_pillar,
-    proposedText: row.proposed_text, proposedAtTurnSeq: Number(row.turn_seq),
+    proposedText: row.proposed_text, proposedAtTurnSeq: Number(row.literary_turn_seq),
     sourceReceiptIds: row.source_receipt_ids, status: row.status === "edited" ? "accepted" : row.status,
     ...(row.resolved_at != null && { decidedAtTurnSeq: Number(row.resolved_at) }),
     ...(row.resolved_text != null && { resolvedText: row.resolved_text }),
@@ -50,23 +50,23 @@ export async function proposeTier3Growth(sql: MindSql, input: MindWrite & Eviden
   checkTurn(turnSeq);
   if (!validField.check(field) || !proposedText.trim() || !justification.trim()
     || (field === "standing_shift") !== !!targetEntityId) throw new TypeError("Invalid growth proposal");
-  if (!await selfRow(sql, { ...input, asOfTurnSeq: turnSeq })) throw new MembraneForbiddenError();
-  const evidence = JSON.stringify({ supportingMemoryIds, justification, targetEntityId });
-  const [row] = await sql`WITH ${lineage(sql, input)}, supporting AS (
-      SELECT memory_id, source_receipt_ids FROM lineage l JOIN rpe_v5.rpe_cast_tier2_memory m
-        ON m.world_id=l.wid AND m.branch_id=l.bid AND m.turn_seq<=l.cap
-      WHERE m.actor_id=${actorId} AND m.turn_seq<=${turnSeq} AND m.memory_id=ANY(${supportingMemoryIds}::uuid[])
-      LIMIT ${supportingMemoryIds.length}
-    )
-    INSERT INTO rpe_v5.rpe_growth_proposal
-      (proposal_id, world_id, branch_id, actor_id, turn_seq, target_pillar, proposed_text, justification, source_receipt_ids)
-    SELECT ${proposalId}, ${worldId}, ${branchId}, ${actorId}, ${turnSeq}, ${field}, ${proposedText}, ${evidence},
-      ARRAY(SELECT DISTINCT unnest(source_receipt_ids) FROM supporting
-        LIMIT (SELECT sum(cardinality(source_receipt_ids)) FROM supporting))
-    WHERE (SELECT count(*) FROM supporting) = ${supportingMemoryIds.length}
-    LIMIT 1 RETURNING *`;
-  if (!row) throw new MembraneForbiddenError();
-  return proposal(row);
+  return onBranch(sql,input,async (tx,head) => {
+    if (!await selfRow(tx, input)) throw new MembraneForbiddenError();
+    const evidence = JSON.stringify({ supportingMemoryIds, justification, targetEntityId });
+    const [row] = await tx`WITH ${memories(tx,input,actorId)}, supporting AS (
+        SELECT memory_id, source_receipt_ids FROM memories m WHERE m.actor_id=${actorId} AND m.memory_id=ANY(${supportingMemoryIds}::uuid[])
+        LIMIT ${supportingMemoryIds.length}
+      )
+      INSERT INTO rpe_v5.rpe_growth_proposal
+        (proposal_id, world_id, branch_id, actor_id, state_seq, literary_turn_seq, target_pillar, proposed_text, justification, source_receipt_ids)
+      SELECT ${proposalId}, ${worldId}, ${branchId}, ${actorId}, ${head}, ${turnSeq}, ${field}, ${proposedText}, ${evidence},
+        ARRAY(SELECT DISTINCT unnest(source_receipt_ids) FROM supporting
+          LIMIT (SELECT sum(cardinality(source_receipt_ids)) FROM supporting))
+      WHERE (SELECT count(*) FROM supporting) = ${supportingMemoryIds.length}
+      LIMIT 1 RETURNING *`;
+    if (!row) throw new MembraneForbiddenError();
+    return proposal(row);
+  });
 }
 
 async function pending(sql: MindSql, key: ActorKey & { limit?: number }, proposalId?: string) {
@@ -74,11 +74,11 @@ async function pending(sql: MindSql, key: ActorKey & { limit?: number }, proposa
     SELECT p.*, 'pending' AS status, NULL AS resolved_at, NULL AS resolved_text,
       coalesce(revision.state->>'justification',p.justification) AS justification
     FROM lineage l JOIN rpe_v5.rpe_growth_proposal p
-      ON p.world_id=l.wid AND p.branch_id=l.bid AND p.turn_seq<=l.cap
+      ON p.world_id=l.wid AND p.branch_id=l.bid AND p.state_seq<=l.cap
     ${transition(sql, "growth", sql`p.proposal_id`, sql`p.actor_id`, key.actorId)}
     WHERE p.actor_id=${key.actorId} AND coalesce(revision.state->>'status',p.status)='pending'
       ${proposalId ? sql`AND p.proposal_id=${proposalId}` : sql``}
-    ORDER BY p.turn_seq,p.proposal_id LIMIT ${proposalId ? 1 : pageSize(key.limit)}`;
+    ORDER BY p.state_seq,p.proposal_id LIMIT ${proposalId ? 1 : pageSize(key.limit)}`;
 }
 
 export async function listPendingGrowthProposals(sql: MindSql, key: ActorKey & { limit?: number }) {
@@ -95,11 +95,11 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
   const { branchId, actorId, worldId, proposalId, turnSeq, decision, editedText, reason } = input;
   if (!proposalId || !["accept", "edit", "strike"].includes(decision) ||
     (decision === "edit" ? !editedText?.trim() : editedText !== undefined)) throw new TypeError("Invalid growth decision");
-  return await onBranch(sql, input, async tx => {
+  return await onBranch(sql, input, async (tx,head) => {
     // Resolve the live state under the branch lock. An older decision turn
     // cannot reopen an already decided proposal through a historical read.
     const [row] = await pending(tx, { ...input, asOfTurnSeq: undefined }, proposalId);
-    if (!row || Number(row.turn_seq) > turnSeq) throw new RangeError("No matching pending proposal");
+    if (!row || Number(row.literary_turn_seq) > turnSeq) throw new RangeError("No matching pending proposal");
     const { field, targetEntityId, supportingMemoryIds, justification } = proposal(row);
     const next = {
       status: decision === "strike" ? "struck" : decision === "edit" ? "edited" : "accepted",
@@ -123,6 +123,8 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
       payload.standingGraph = { ...payload.standingGraph, [targetEntityId]: {
         ...payload.standingGraph[targetEntityId], summary: text, updatedAtTurnSeq: turnSeq,
       } };
+      await writeBelief(tx,{ ...input, subjectKind: "person", subjectId: targetEntityId, claimFacet: "standing",
+        claimMd: text, epistemicMode: "authored_stance", supportingEpisodeIds: supportingMemoryIds },head,true);
     } else if (field === "voice_shift") payload.voiceFingerprint = text;
     else if (field === "ideal") payload.ideal = text;
     else {
@@ -142,7 +144,7 @@ type Objection = Omit<CastObjection, "disposition"> & {
 function objection(row: Record<string, any>): Objection {
   return {
     objectionId: row.objection_id, actorId: row.actor_id, reason: row.reason_text, disposition: row.disposition,
-    turnSeq: Number(row.turn_seq), beatIndex: row.beat_index, beatId: `${row.turn_seq}:${row.beat_index}`,
+    turnSeq: Number(row.literary_turn_seq), beatIndex: row.beat_index, beatId: `${row.literary_turn_seq}:${row.beat_index}`,
   };
 }
 
@@ -153,11 +155,13 @@ export async function raiseCastObjection(sql: MindSql, input: MindWrite & {
   checkTurn(input.turnSeq);
   checkTurn(input.beatIndex);
   if (!input.reason.trim()) throw new TypeError("Missing objection reason");
-  const [row] = await sql`INSERT INTO rpe_v5.rpe_cast_objection
-    (objection_id, world_id, branch_id, actor_id, turn_seq, beat_index, reason_text, created_at)
-    VALUES (${crypto.randomUUID()}, ${input.worldId}, ${input.branchId}, ${input.actorId}, ${input.turnSeq},
-      ${input.beatIndex}, ${input.reason}, ${Date.now()}) RETURNING *`;
-  return objection(row);
+  return onBranch(sql,input,async (tx,head) => {
+    const [row] = await tx`INSERT INTO rpe_v5.rpe_cast_objection
+      (objection_id, world_id, branch_id, actor_id, state_seq, literary_turn_seq, beat_index, reason_text, created_at)
+      VALUES (${crypto.randomUUID()}, ${input.worldId}, ${input.branchId}, ${input.actorId}, ${head}, ${input.turnSeq},
+        ${input.beatIndex}, ${input.reason}, ${Date.now()}) RETURNING *`;
+    return objection(row);
+  });
 }
 
 export async function listCastObjections(sql: MindSql, key: MindKey & {
@@ -165,12 +169,12 @@ export async function listCastObjections(sql: MindSql, key: MindKey & {
 }) {
   const rows = await sql`WITH ${lineage(sql, key)}
     SELECT o.*, coalesce(revision.state->>'disposition',o.disposition) AS disposition
-    FROM lineage l JOIN rpe_v5.rpe_cast_objection o ON o.world_id=l.wid AND o.branch_id=l.bid AND o.turn_seq<=l.cap
+    FROM lineage l JOIN rpe_v5.rpe_cast_objection o ON o.world_id=l.wid AND o.branch_id=l.bid AND o.state_seq<=l.cap
     ${transition(sql, "objection", sql`o.objection_id`, sql`o.actor_id`, key.actorId)}
     WHERE o.actor_id=${key.actorId}
       ${key.pendingOnly ? sql`AND coalesce(revision.state->>'disposition',o.disposition)='pending'` : sql``}
       ${key.objectionId ? sql`AND o.objection_id=${key.objectionId}` : sql``}
-    ORDER BY o.turn_seq DESC,o.beat_index DESC,o.objection_id DESC LIMIT ${pageSize(key.limit)}`;
+    ORDER BY o.state_seq DESC,o.beat_index DESC,o.objection_id DESC LIMIT ${pageSize(key.limit)}`;
   return rows.map(objection);
 }
 

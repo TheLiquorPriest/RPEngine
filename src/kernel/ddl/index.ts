@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_kernel_receipt (
   superseded_by_receipt_id UUID, created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS rpe_receipt_branch_state_idx ON rpe_v5.rpe_kernel_receipt (world_id, branch_id, state_seq DESC);
+CREATE INDEX IF NOT EXISTS rpe_mind_revision_idx ON rpe_v5.rpe_kernel_receipt
+  (world_id,branch_id,op_kind,(after_slice->>'id'),state_seq DESC,created_at DESC) WHERE after_slice ? 'id';
 CREATE INDEX IF NOT EXISTS rpe_receipt_entities_gin ON rpe_v5.rpe_kernel_receipt USING GIN (target_entity_ids);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_rev (
@@ -188,9 +190,12 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_seat_config (
   competence_envelope JSONB NOT NULL DEFAULT '{}'::jsonb, player_persona JSONB,
   geological_self JSONB NOT NULL DEFAULT '{}'::jsonb,
   working_slots JSONB NOT NULL DEFAULT '[]'::jsonb, crystallized_at_state_seq BIGINT,
+  speaker_color_oklch TEXT,
   deleted BOOLEAN NOT NULL DEFAULT FALSE,
   PRIMARY KEY (world_id, branch_id, actor_id, state_seq)
 );
+
+ALTER TABLE rpe_v5.rpe_cast_seat_config ADD COLUMN IF NOT EXISTS speaker_color_oklch TEXT;
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_episode (
   episode_id UUID PRIMARY KEY,
@@ -243,6 +248,8 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_sensory_inbox (
   encoding_state TEXT NOT NULL CHECK (encoding_state IN ('heard_waiting','alerted_mid_scene','consolidated')),
   tripped_stake_telemetry TEXT
 );
+CREATE INDEX IF NOT EXISTS rpe_sensory_receipt_idx ON rpe_v5.rpe_cast_sensory_inbox
+  (world_id,branch_id,reality_id,actor_id,source_receipt_id);
 CREATE INDEX IF NOT EXISTS rpe_sensory_inbox_pending_idx ON rpe_v5.rpe_cast_sensory_inbox (branch_id, actor_id, encoding_state);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_private_desk (
@@ -391,6 +398,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_seat_grant (
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_protected_unknown (
   lock_id TEXT NOT NULL, world_id TEXT NOT NULL, branch_id TEXT NOT NULL DEFAULT '',
   state_seq BIGINT NOT NULL DEFAULT 0, subject TEXT NOT NULL,
+  lock_tier TEXT NOT NULL DEFAULT 'hard_mystery_lock' CHECK (lock_tier IN ('cast_improv_lock','hard_mystery_lock')),
   scope_tags TEXT[] NOT NULL DEFAULT '{}',
   forbidden_resolution_claims TEXT[] NOT NULL DEFAULT '{}',
   locked_by TEXT NOT NULL CHECK (locked_by IN ('owner','ingestion','author_ruling')),
@@ -398,6 +406,10 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_protected_unknown (
   released_at_state_seq BIGINT, released_at_turn_seq BIGINT, created_at BIGINT NOT NULL,
   PRIMARY KEY (world_id, branch_id, lock_id, state_seq)
 );
+
+ALTER TABLE rpe_v5.rpe_protected_unknown ADD COLUMN IF NOT EXISTS lock_tier TEXT NOT NULL
+  DEFAULT 'hard_mystery_lock' CHECK (lock_tier IN ('cast_improv_lock','hard_mystery_lock'));
+CREATE INDEX IF NOT EXISTS rpe_unknown_cut_idx ON rpe_v5.rpe_protected_unknown (world_id,lock_id,branch_id,state_seq DESC);
 
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_growth_proposal (
   proposal_id UUID PRIMARY KEY, world_id TEXT NOT NULL, branch_id TEXT NOT NULL,

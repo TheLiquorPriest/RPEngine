@@ -2,14 +2,17 @@
 // The Inspector is an owner surface. Its anchors, missing witnesses and telemetry
 // must never be joined into the character's prompt or recall tool.
 import type { Fragment } from "postgres";
+import { readCut } from "../../kernel/cow/read";
+import { listPrivateDeskDocs, documents } from "../desk";
 import { sensory } from "./index";
 import { listRealitiesForSeat } from "../../kernel/realities";
-import { kernelValidators, type CompetenceEnvelope } from "../../kernel/types";
+import { kernelValidators, type CastBeliefRevision } from "../../kernel/types";
 import {
-  getTier3Self, listTier1Slots, livedMemory, memories as memoryCut, memoryColumns, memoryTimeline, serializeTier3Self,
+  getSeatConfig, listCastBeliefs, belief, beliefRows, positions, livedMemory, memories as memoryCut, memoryColumns, memoryTimeline, serializeTier3Self,
   type LivedMemory, type MemoryPage,
 } from "../tiers";
-import { canInspect, isOwnSeat, lineage, SeatForbiddenError, type MindKey, type MindSql, type Viewer } from "../tiers/access";
+import { listPendingGrowthProposals } from "../growth";
+import { canInspect, seatRow, isOwnSeat, lineage, SeatForbiddenError, type MindKey, type MindSql, type Viewer } from "../tiers/access";
 
 export type SheetInput = MindKey & Viewer & MemoryPage & {
   realityId?: string;
@@ -29,18 +32,18 @@ function readPlaneResult<T>(result: T) {
 // winning entity before testing location, containment or deletion.
 function heads(sql: MindSql, realityId: string, id?: Fragment) {
   return sql`SELECT DISTINCT ON (h.entity_id) h.entity_id,
-    CASE WHEN h.turn_seq<=l.cap THEN h.canonical_name ELSE prior.canonical_name END AS canonical_name,
-    CASE WHEN h.turn_seq<=l.cap THEN h.place_id ELSE prior.physical_parent#>>'{pose,placeId}' END AS place_id,
-    CASE WHEN h.turn_seq<=l.cap THEN h.parent_entity_id ELSE coalesce(prior.physical_parent->>'parentEntityId',
+    CASE WHEN h.state_seq<=l.cap THEN h.canonical_name ELSE prior.canonical_name END AS canonical_name,
+    CASE WHEN h.state_seq<=l.cap THEN h.place_id ELSE prior.physical_parent#>>'{pose,placeId}' END AS place_id,
+    CASE WHEN h.state_seq<=l.cap THEN h.parent_entity_id ELSE coalesce(prior.physical_parent->>'parentEntityId',
       prior.physical_parent->>'hostEntityId',prior.physical_parent->>'surfaceEntityId') END AS parent_entity_id,
-    CASE WHEN h.turn_seq<=l.cap THEN h.parent_mode ELSE prior.physical_parent->>'mode' END AS parent_mode,
+    CASE WHEN h.state_seq<=l.cap THEN h.parent_mode ELSE prior.physical_parent->>'mode' END AS parent_mode,
     h.kind,coalesce(prior.deleted,h.deleted) AS deleted,coalesce(prior.receipt_id,h.receipt_id) AS receipt_id,
-    coalesce(prior.turn_seq,h.turn_seq) AS turn_seq
+    coalesce(prior.state_seq,h.state_seq) AS state_seq
     FROM lineage l JOIN rpe_v5.rpe_kernel_head_ptr h ON h.world_id=l.wid AND h.branch_id=l.bid
-    LEFT JOIN LATERAL (SELECT * FROM rpe_v5.rpe_entity_rev e WHERE h.turn_seq>l.cap AND e.world_id=l.wid
-      AND e.branch_id=l.bid AND e.reality_id=h.reality_id AND e.entity_id=h.entity_id AND e.turn_seq<=l.cap
-      ORDER BY e.turn_seq DESC LIMIT 1) prior ON true
-    WHERE h.reality_id=${realityId} AND (h.turn_seq<=l.cap OR prior.turn_seq IS NOT NULL)
+    LEFT JOIN LATERAL (SELECT * FROM rpe_v5.rpe_entity_rev e WHERE h.state_seq>l.cap AND e.world_id=l.wid
+      AND e.branch_id=l.bid AND e.reality_id=h.reality_id AND e.entity_id=h.entity_id AND e.state_seq<=l.cap
+      ORDER BY e.state_seq DESC LIMIT 1) prior ON true
+    WHERE h.reality_id=${realityId} AND (h.state_seq<=l.cap OR prior.state_seq IS NOT NULL)
       ${id ? sql`AND h.entity_id=${id}` : sql``}
     ORDER BY h.entity_id,l.hop DESC ${id ? sql`LIMIT 1` : sql``}`;
 }
@@ -59,7 +62,7 @@ async function physicalState(sql: MindSql, key: MindKey & { realityId: string })
     FROM path LEFT JOIN LATERAL (
       SELECT e.state_json FROM lineage l JOIN rpe_v5.rpe_entity_rev e ON e.world_id=l.wid AND e.branch_id=l.bid
       WHERE path.entity_id=${actorId} AND e.reality_id=${realityId} AND e.entity_id=path.entity_id
-        AND e.turn_seq=path.turn_seq AND e.receipt_id=path.receipt_id AND e.turn_seq<=l.cap LIMIT 1
+        AND e.state_seq=path.state_seq AND e.receipt_id=path.receipt_id AND e.state_seq<=l.cap LIMIT 1
     ) rev ON true ORDER BY cardinality(path.visited) LIMIT 200`;
   const carried = await sql`WITH ${lineage(sql, key)}
     SELECT entity_id,canonical_name,kind,parent_mode FROM (${heads(sql, realityId)}) h
@@ -89,39 +92,34 @@ async function blindSpots(sql: MindSql, input: SheetInput, realityId: string, pl
     ), twins AS (
       SELECT DISTINCT ON (s.source_ref,s.norm_sha256) s.*,a.entity_id
       FROM lineage l JOIN rpe_v5.rpe_secret_twin_hash s ON s.world_id=l.wid AND s.branch_id=l.bid
-      LEFT JOIN rpe_v5.rpe_wiki_article a ON a.world_id=l.wid AND a.branch_id=l.bid
-        AND a.slug=regexp_replace(s.source_ref,'^wiki:','')
-      WHERE (a.turn_seq IS NULL OR a.turn_seq<=l.cap) AND NOT EXISTS (
-        SELECT FROM lineage newer JOIN rpe_v5.rpe_wiki_article w ON w.world_id=newer.wid AND w.branch_id=newer.bid
-        WHERE newer.hop>l.hop AND w.slug=a.slug AND w.turn_seq<=newer.cap LIMIT 1)
-      ORDER BY s.source_ref,s.norm_sha256,l.hop DESC
+      LEFT JOIN LATERAL (SELECT a.entity_id,a.deleted,a.state_seq FROM lineage v JOIN rpe_v5.rpe_wiki_article a
+        ON a.world_id=v.wid AND a.branch_id=v.bid AND a.state_seq<=v.cap WHERE a.slug=regexp_replace(s.source_ref,'^wiki:','')
+        ORDER BY v.hop DESC,a.state_seq DESC LIMIT 1) a ON true
+      WHERE s.state_seq<=l.cap AND NOT coalesce(a.deleted,false) AND (a.state_seq IS NULL OR a.state_seq<=s.state_seq)
+      ORDER BY s.source_ref,s.norm_sha256,l.hop DESC,s.state_seq DESC
     )
     SELECT s.source_ref FROM twins s
-    WHERE (s.hidden_from_seat_ids && ${seats}::text[]
+    WHERE NOT s.deleted AND (s.hidden_from_seat_ids && ${seats}::text[]
         OR (cardinality(s.known_seat_ids)>0 AND NOT s.known_seat_ids && ${seats}::text[]))
       ${input.blindScope === "all_tracked" ? sql`` : sql`AND EXISTS (
         SELECT FROM scene WHERE id=s.source_ref OR id=s.entity_id LIMIT 1)`}
     UNION
-    SELECT u.lock_id FROM rpe_v5.rpe_protected_unknown u LEFT JOIN lineage l ON u.world_id=l.wid AND u.branch_id=l.bid
-    WHERE u.world_id=${worldId} AND (u.branch_id IS NULL OR l.bid IS NOT NULL)
-      AND (u.status='locked' OR u.released_at_turn_seq>l.cap)
-      AND NOT EXISTS (SELECT FROM rpe_v5.rpe_kernel_receipt k WHERE k.world_id=u.world_id AND k.branch_id=l.bid
-        AND k.op_kind='wiki.lock' AND k.after_slice->>'lockId'=u.lock_id AND k.after_slice->>'status'='locked'
-        AND k.turn_seq>l.cap LIMIT 1)
+    SELECT u.lock_id FROM (SELECT DISTINCT ON (u.lock_id) u.* FROM rpe_v5.rpe_protected_unknown u
+      LEFT JOIN lineage l ON u.world_id=l.wid AND u.branch_id=l.bid
+      WHERE u.world_id=${worldId} AND (u.branch_id='' OR u.state_seq<=l.cap)
+      ORDER BY u.lock_id,l.hop DESC NULLS LAST,u.state_seq DESC) u WHERE u.status='locked'
       ${input.blindScope === "all_tracked" ? sql`` : sql`AND EXISTS (
         SELECT FROM scene WHERE id=ANY(u.scope_tags) LIMIT 1)`}
     ORDER BY source_ref LIMIT 200`;
   return rows.map(r => String(r.source_ref));
 }
 
-function beliefs(items: LivedMemory[]) {
-  const grounded: LivedMemory[] = [], believesWronglyWarped: LivedMemory[] = [], rumor: LivedMemory[] = [];
-  for (const m of items) {
-    const p = m.provenance;
-    if (p.fidelityState === "warped" || m.dramaticIrony) believesWronglyWarped.push(m);
-    else if (p.epistemicChain.hops >= 2 || p.epistemicChain.mode === "rumor" || m.driftWarning
-      || p.confidence !== "certain" || m.selfRationalized) rumor.push(m);
-    else grounded.push(m);
+function beliefs(items: CastBeliefRevision[]) {
+  const grounded: CastBeliefRevision[] = [], believesWronglyWarped: CastBeliefRevision[] = [], rumor: CastBeliefRevision[] = [];
+  for (const b of items) {
+    if (b.divergenceNote || b.stance === "deceived" || b.warpedFromBeliefRevId) believesWronglyWarped.push(b);
+    else if (b.stance !== "certain" || ["hearsay","dreamed","inferred"].includes(b.epistemicMode)) rumor.push(b);
+    else grounded.push(b);
   }
   return { grounded, believesWronglyWarped, rumor };
 }
@@ -130,51 +128,47 @@ export async function readFourLensMindSheet(sql: MindSql, input: SheetInput) {
   const inspect = canInspect(input);
   if (!inspect && !isOwnSeat(input.callerPrincipal, input)) throw new SeatForbiddenError();
   const { worldId, branchId, actorId, blindScope = "in_scene" } = input;
-  const [branch] = await sql`SELECT active_reality_id, head_seq FROM rpe_v5.rpe_branch
-    WHERE world_id = ${worldId} AND branch_id = ${branchId} AND disposition<>'discarded' LIMIT 1`;
-  if (!branch) throw new RangeError("Missing branch");
-  const asOfTurnSeq = Math.min(input.asOfTurnSeq ?? Number(branch.head_seq), Number(branch.head_seq));
-  const key = { worldId, branchId, actorId, asOfTurnSeq };
-  let realityId: string = input.realityId ?? branch.active_reality_id;
+  const cut = await readCut(sql,input);
+  const asOfTurnSeq = cut.asOfTurnSeq, asOfStateSeq = cut.seq;
+  let realityId = cut.realityId;
   if (!inspect) {
-    const seen = await listRealitiesForSeat(sql, { worldId, branchId, asOfTurnSeq, viewerSeatId: actorId, limit: 200 });
-    if (!seen.length && realityId !== branch.active_reality_id) throw new SeatForbiddenError();
+    const seen = await listRealitiesForSeat(sql, { worldId, branchId, asOfStateSeq, viewerSeatId: actorId, limit: 200 });
+    if (!seen.length && realityId !== cut.activeRealityId) throw new SeatForbiddenError();
     if (seen.length && !seen.some(r => r.realityId === realityId)) {
       if (input.realityId != null) throw new SeatForbiddenError();
       realityId = seen[0].realityId;
     }
   }
-  // Independent cursors, but only one first-page read when the lenses coincide.
-  const [self, slots, timeline, knowledge, physical, counts] = await Promise.all([
-    getTier3Self(sql, key), listTier1Slots(sql, key), memoryTimeline(sql, { ...input, asOfTurnSeq }),
-    input.cursor === input.knowledgeCursor && input.limit == null ? undefined
-      : memoryTimeline(sql, { ...key, cursor: input.knowledgeCursor }),
-    physicalState(sql, { ...key, realityId }),
+  const key = { ...input, actorId, asOfStateSeq, realityId };
+  const [config, growth, timeline, known, physical, counts, privateDesk] = await Promise.all([
+    getSeatConfig(sql,key), listPendingGrowthProposals(sql,key), memoryTimeline(sql,key),
+    listCastBeliefs(sql,{ ...key,cursor:input.knowledgeCursor }), physicalState(sql,key),
     sql`WITH ${sensory(sql, key, key.actorId)} SELECT count(*)::int AS pending FROM sensory
       WHERE actor_id=${actorId} AND encoding_state='heard_waiting' LIMIT 1`,
+    listPrivateDeskDocs(sql,key),
   ]);
-  const known = knowledge ?? timeline;
-  if (!self) throw new RangeError("Missing geological self");
+  if (!config) throw new RangeError("Missing geological self");
   const { competence, ...location } = physical;
-  const competenceEnvelope: CompetenceEnvelope = competence ?? {
-    entityId: actorId, backgroundLensIds: self.originLensIds, domains: {}, hardLimitations: [], authorityGrants: [],
-  };
+  const competenceEnvelope = config.competenceEnvelope;
+  const self = config.geologicalSelf;
+  const standingGraph = Object.fromEntries(Object.entries(self.standingGraph).map(([targetEntityId,s]) =>
+    [targetEntityId,{ ...s,targetEntityId,updatedAtTurnSeq:s.updatedAtStateSeq }]));
   const sceneRefs = [actorId, ...location.locationBreadcrumb.map(p => p.entityId), ...(input.sceneSourceRefs ?? [])];
   if (location.placeId) sceneRefs.push(location.placeId);
-  const blindTo = inspect ? await blindSpots(sql, { ...input, asOfTurnSeq }, realityId, location.placeId, sceneRefs) : [];
+  const blindTo = inspect ? await blindSpots(sql, key, realityId, location.placeId, sceneRefs) : [];
   return readPlaneResult({
     rightNow: {
-      tier3Summary: serializeTier3Self(self), tier1Slots: slots, competenceEnvelope,
-      pendingGrowthProposals: self.pendingGrowthProposals,
+      tier3Summary: serializeTier3Self({ ...self, standingGraph }), tier1Slots: positions(config.workingSlots), competenceEnvelope,
+      pendingGrowthProposals: growth, privateDesk,
     },
     whatTheyKnow: { ...beliefs(known.items), blindScope, blindTo, nextCursor: known.nextCursor },
-    whatTheyRemember: { ...timeline, asOfTurnSeq, realityId, pendingSensoryCount: Number(counts[0].pending) },
-    inTheWorld: { ...location, realityId, seatTier: self.seatTier, understudyMode: self.understudyMode,
-      castLineTrusted: self.castLineTrusted, ensembleGroupId: self.ensembleGroupId },
+    whatTheyRemember: { ...timeline, asOfStateSeq, asOfTurnSeq, realityId, pendingSensoryCount: Number(counts[0].pending) },
+    inTheWorld: { ...location, realityId, seatTier: config.seatTier, understudyMode: config.understudyMode,
+      castLineTrusted: config.castLineTrusted, ensembleGroupId: config.ensembleGroupId },
   });
 }
 
-type InspectInput = Viewer & { asOfTurnSeq?: number; worldId: string; branchId: string; realityId?: string } & (
+type InspectInput = Viewer & { asOfStateSeq?: number; asOfTurnSeq?: number; worldId: string; branchId: string; realityId?: string } & (
   { receiptId: string; turnSeq?: never; beatIndex?: never } |
   { receiptId?: never; turnSeq: number; beatIndex: number }
 );
@@ -182,15 +176,15 @@ type InspectInput = Viewer & { asOfTurnSeq?: number; worldId: string; branchId: 
 export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInput) {
   if (!canInspect(input)) throw new SeatForbiddenError();
   const { worldId, branchId, receiptId } = input;
-  const anchors = await sql`WITH ${lineage(sql, input)} SELECT l.hop,r.receipt_id, r.turn_seq, r.beat_index, r.reality_id, r.take_id, r.actor_seat,
+  const anchors = await sql`WITH ${lineage(sql, input)} SELECT l.hop,r.receipt_id, r.literary_turn_seq AS turn_seq, r.beat_index, r.reality_id, r.take_id, r.actor_seat,
       r.target_place_id, r.worded_summary, r.op_kind, r.blueprint_id, r.blueprint_semver,
       r.before_slice, r.after_slice, r.target_entity_ids, b.prose_literal, b.place_id
-    FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=l.wid AND r.branch_id=l.bid AND r.turn_seq<=l.cap
-    LEFT JOIN rpe_v5.rpe_chronicle_turn t ON t.world_id = r.world_id AND t.branch_id = r.branch_id AND t.turn_seq = r.turn_seq
+    FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=l.wid AND r.branch_id=l.bid AND r.state_seq<=l.cap
+    LEFT JOIN rpe_v5.rpe_chronicle_turn t ON t.world_id = r.world_id AND t.branch_id = r.branch_id AND t.turn_seq = r.literary_turn_seq
     LEFT JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id = r.world_id AND b.branch_id = r.branch_id
-      AND b.turn_seq = r.turn_seq AND b.beat_index = r.beat_index AND b.take_id = r.take_id AND b.reality_id = r.reality_id
+      AND b.turn_seq = r.literary_turn_seq AND b.beat_index = r.beat_index AND b.take_id = r.take_id AND b.reality_id = r.reality_id
     WHERE r.op_kind NOT LIKE 'mind.%'
-      ${receiptId !== undefined ? sql`AND r.receipt_id = ${receiptId}` : sql`AND r.turn_seq = ${input.turnSeq}
+      ${receiptId !== undefined ? sql`AND r.receipt_id = ${receiptId}` : sql`AND r.literary_turn_seq = ${input.turnSeq}
         AND r.beat_index = ${input.beatIndex} AND r.superseded_by_receipt_id IS NULL
         AND (t.active_take_id IS NULL OR t.active_take_id = r.take_id)`}
       ${input.realityId != null ? sql`AND r.reality_id = ${input.realityId}` : sql``}
@@ -200,8 +194,8 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
   // anonymous sensory rows even when there was no state-changing kernel op.
   if (!first && receiptId === undefined) {
     [first] = await sql`WITH ${lineage(sql, input)} SELECT l.hop,b.turn_seq, b.beat_index, b.reality_id, b.take_id, b.prose_literal, b.place_id
-      FROM lineage l JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id=l.wid AND b.branch_id=l.bid AND b.turn_seq<=l.cap JOIN rpe_v5.rpe_chronicle_turn t USING (world_id, branch_id, turn_seq)
-      WHERE b.turn_seq = ${input.turnSeq}
+      FROM lineage l JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id=l.wid AND b.branch_id=l.bid JOIN rpe_v5.rpe_chronicle_turn t USING (world_id, branch_id, turn_seq)
+      WHERE coalesce(t.committed_state_seq,t.turn_seq)<=l.cap AND b.turn_seq = ${input.turnSeq}
         AND b.beat_index = ${input.beatIndex} AND b.take_id = t.active_take_id
         ${input.realityId != null ? sql`AND b.reality_id = ${input.realityId}` : sql``} ORDER BY l.hop DESC LIMIT 1`;
   }
@@ -213,16 +207,16 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
   const placeId = first.target_place_id ?? first.place_id;
   const matches = sql`(source_receipt_id = ANY(${ids}::uuid[])
     ${receiptId === undefined ? sql`OR source_receipt_id IS NULL` : sql``})`;
-  const senses = await sql`WITH ${sensory(sql, input)} SELECT actor_id, sensory_id, source_receipt_id, clarity, perceived_text, encoding_state,
+  const senses = await sql`WITH ${sensory(sql, { ...input,realityId })} SELECT actor_id, sensory_id, source_receipt_id, clarity, perceived_text, encoding_state,
       tripped_stake_telemetry FROM sensory
     WHERE reality_id = ${realityId} AND turn_seq = ${turnSeq} AND beat_index = ${beatIndex}
       AND ${matches} ORDER BY actor_id, sensory_id LIMIT 200`;
   const sources = [...ids, ...senses.filter(s => !s.source_receipt_id).map(s => s.sensory_id)];
   const [memories, occupants, horizons, drifts] = await Promise.all([
-    sql`WITH ${memoryCut(sql, input)} SELECT ${memoryColumns(sql)} FROM memories
+    sql`WITH ${memoryCut(sql, { ...input,realityId })} SELECT ${memoryColumns(sql)} FROM memories
       WHERE world_id = ${worldId} AND branch_id = ${branchId} AND source_receipt_ids && ${sources}::uuid[]
       ORDER BY actor_id, memory_id LIMIT 200`,
-    sql`WITH ${sensory(sql, { ...input, asOfTurnSeq: turnSeq })}
+    sql`WITH ${sensory(sql, { ...input, realityId, asOfStateSeq: undefined, asOfTurnSeq: turnSeq })}
       SELECT entity_id FROM (${heads(sql, realityId)}) h
       WHERE h.kind='person' AND NOT h.deleted AND h.place_id=${placeId ?? null}
         AND h.entity_id<>ALL(${scope.map(r => r.actor_seat)}::text[])
@@ -232,15 +226,24 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
       ORDER BY entity_id LIMIT 200`,
     sql`WITH ${lineage(sql, input)} SELECT horizon_id,title,payload_jsonb FROM (
         SELECT DISTINCT ON (h.horizon_id) h.* FROM lineage l JOIN rpe_v5.rpe_story_horizon h
-          ON h.world_id=l.wid AND h.branch_id=l.bid AND h.turn_seq<=l.cap
-        WHERE h.reality_id=${realityId} AND h.turn_seq=${turnSeq} ORDER BY h.horizon_id,l.hop DESC
-      ) chosen WHERE NOT deleted ORDER BY horizon_id LIMIT 200`,
+          ON h.world_id=l.wid AND h.branch_id=l.bid AND h.state_seq<=l.cap
+        WHERE h.reality_id=${realityId} ORDER BY h.horizon_id,l.hop DESC,h.state_seq DESC
+      ) chosen WHERE NOT deleted AND literary_turn_seq=${turnSeq} ORDER BY horizon_id LIMIT 200`,
     // Surface orphan claims at turn granularity, never as a verified link to this receipt.
-    sql`WITH ${memoryCut(sql, input)} SELECT actor_id, memory_id FROM memories
+    sql`WITH ${memoryCut(sql, { ...input,realityId })} SELECT actor_id, memory_id FROM memories
       WHERE world_id = ${worldId} AND branch_id = ${branchId} AND turn_seq = ${turnSeq}
         AND actor_id = ANY(${senses.map(s => s.actor_id)}::text[]) AND cardinality(source_receipt_ids) = 0
         AND provenance->>'syntheticOrigin' IS NULL ORDER BY actor_id, memory_id LIMIT 200`,
   ]);
+  const related = await sql`WITH ${lineage(sql,{ ...input,realityId })} SELECT actors.actor,
+      seat.seat_tier,seat.working_slots,b.*, ARRAY(SELECT d.doc_path FROM (${documents(sql,{ ...input,actorId: "" },undefined,"",sql`actors.actor`)}) d
+        WHERE EXISTS (SELECT FROM unnest(actors.ids) id WHERE position(id::text in d.content_md)>0 LIMIT 1)
+        ORDER BY d.doc_path LIMIT 50) AS desk_paths
+    FROM (SELECT actor,array_agg(id) AS ids FROM unnest(${memories.map(m=>m.actor_id)}::text[],
+        ${memories.map(m=>m.memory_id)}::uuid[]) x(actor,id) GROUP BY actor) actors
+    LEFT JOIN LATERAL (${seatRow(sql,sql`actors.actor`)}) seat ON true
+    LEFT JOIN LATERAL (${beliefRows(sql,sql`actors.actor`)}) b ON b.supporting_episode_ids && actors.ids
+    ORDER BY actors.actor,b.subject_kind,b.subject_id,b.claim_facet LIMIT 200`;
   const orphans = new Map<string, string[]>();
   for (const row of drifts) {
     const list = orphans.get(row.actor_id) ?? [];
@@ -270,7 +273,12 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
       const linked = byReceipt.get(s.actor_id)?.get(s.source_receipt_id ?? s.sensory_id) ?? [];
       const unlinkedAtTurn = orphans.get(s.actor_id) ?? [];
       return {
-        actorId: String(s.actor_id), sensoryId: s.sensory_id, sourceReceiptId: s.source_receipt_id,
+        actorId: String(s.actor_id),
+        beliefs: related.filter(row => row.actor===s.actor_id && row.belief_rev_id &&
+          linked.some(m => row.supporting_episode_ids.includes(m.memoryId))).map(row => belief(row,branchId,true)),
+        deskPaths: related.find(row=>row.actor===s.actor_id)?.desk_paths,
+        workingSlots: related.find(row=>row.actor===s.actor_id)?.working_slots,
+        sensoryId: s.sensory_id, sourceReceiptId: s.source_receipt_id,
         clarity: s.clarity, perceivedText: s.perceived_text, encodingState: s.encoding_state,
         trippedStakeTelemetry: s.tripped_stake_telemetry, memories: linked,
         dramaticIrony: linked.some(m => m.dramaticIrony), driftWarning: unlinkedAtTurn.length > 0, unlinkedAtTurn,

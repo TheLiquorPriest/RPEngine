@@ -2,7 +2,7 @@
 import type { Sql, TransactionSql } from "postgres";
 import { kernelValidators, type SwipeMode } from "../../kernel/types";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
-import { lineage } from "../../minds/tiers/access";
+import { lineage, transition } from "../../minds/tiers/access";
 import { sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
@@ -75,20 +75,31 @@ async function activate(tx: TransactionSql, target: TakeRef, situation: string, 
   }
 }
 
-// Retire source links for removed moments. A memory with surviving evidence
-// retains the evidence in both the GIN projection and cognitive provenance.
+// The immutable source index finds candidates. A branch-local receipt drops
+// just the retracted links and strikes an episode when no evidence remains.
 export async function detachMemories(tx: TransactionSql, ref: TurnRef, ids: string[]) {
   if (!ids.length) return;
   const { worldId, branchId } = ref;
-  await tx`DELETE FROM rpe_v5.rpe_cast_tier2_memory WHERE world_id=${worldId} AND branch_id=${branchId}
-    AND source_receipt_ids && ${ids}::uuid[] AND source_receipt_ids <@ ${ids}::uuid[]`;
-  await tx`WITH remaining AS (
-    SELECT memory_id,ARRAY(SELECT id FROM unnest(source_receipt_ids) id WHERE id<>ALL(${ids}::uuid[])) AS kept
-    FROM rpe_v5.rpe_cast_tier2_memory WHERE world_id=${worldId} AND branch_id=${branchId}
-      AND source_receipt_ids && ${ids}::uuid[])
-    UPDATE rpe_v5.rpe_cast_tier2_memory m SET source_receipt_ids=r.kept,
-      provenance=jsonb_set(m.provenance,'{sourceReceiptIds}',to_jsonb(r.kept))
-    FROM remaining r WHERE r.memory_id=m.memory_id`;
+  await tx`WITH ${lineage(tx,ref)}, candidates AS (
+      SELECT e.episode_id,e.actor_id,e.reality_id,e.world_clock_ms,coalesce(revision.state,'{}'::jsonb) AS prior,
+        CASE WHEN revision.state ? 'sourceReceiptIds' THEN ARRAY(SELECT jsonb_array_elements_text(
+          revision.state->'sourceReceiptIds')::uuid) ELSE e.source_receipt_ids END AS sources
+      FROM lineage l JOIN rpe_v5.rpe_cast_episode e ON e.world_id=l.wid AND e.branch_id=l.bid AND e.state_seq<=l.cap
+      ${transition(tx,"memory",tx`e.episode_id`,tx`e.actor_id`)}
+      WHERE e.source_receipt_ids && ${ids}::uuid[] AND revision.state->>'struck' IS DISTINCT FROM 'true'
+        AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
+    ), remaining AS (
+      SELECT c.*,ARRAY(SELECT id FROM unnest(c.sources) id WHERE id<>ALL(${ids}::uuid[])) AS kept
+        FROM candidates c WHERE sources && ${ids}::uuid[]
+    )
+    INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,
+      world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
+    SELECT gen_random_uuid(),b.world_id,b.branch_id,r.reality_id,b.head_seq,${ref.turnSeq},r.world_clock_ms,
+      'Keeper','mind.memory',ARRAY[r.actor_id],jsonb_build_object('id',r.episode_id,'actorId',r.actor_id,'previous',r.prior),
+      jsonb_build_object('id',r.episode_id,'actorId',r.actor_id,'next',r.prior || jsonb_build_object(
+        'sourceReceiptIds',r.kept,'struck',cardinality(r.kept)=0)),
+      'mind.memory',b.sovereignty_profile,${Date.now()} FROM remaining r CROSS JOIN rpe_v5.rpe_branch b
+    WHERE b.world_id=${worldId} AND b.branch_id=${branchId}`;
 }
 
 async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from: number) {
@@ -103,37 +114,37 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
       FROM old o LEFT JOIN current c USING(beat_index)
       WHERE o.beat_index>=${from} AND o.receipt_ids IS DISTINCT FROM c.receipt_ids
     ), drops AS (
-      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
         beat_index,world_clock_ms,actor_seat,op_kind,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-      SELECT d.drop_id,d.world_id,d.branch_id,d.reality_id,d.turn_seq,${takeId},d.beat_index,d.world_clock_ms,
+      SELECT d.drop_id,d.world_id,d.branch_id,d.reality_id,b.head_seq,d.turn_seq,${takeId},d.beat_index,d.world_clock_ms,
         'Keeper','revision_drop',jsonb_build_object('receiptIds',d.receipt_ids),
         jsonb_build_object('replacement',d.replacement,'wake',false),d.part_name,b.sovereignty_profile,${Date.now()}
       FROM delta d JOIN rpe_v5.rpe_branch b USING(world_id,branch_id)
     ), removedLocal AS (
       DELETE FROM rpe_v5.rpe_cast_sensory_inbox i USING delta d
-      WHERE i.branch_id=d.branch_id AND i.turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
+      WHERE i.world_id=d.world_id AND i.branch_id=d.branch_id AND i.literary_turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
     ), removed AS (
       SELECT i.actor_id,i.reality_id,i.beat_index,i.clarity,i.perceived_text
-      FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.branch_id=l.bid AND i.turn_seq<=l.cap
-        JOIN delta d ON i.turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
+      FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=l.wid AND i.branch_id=l.bid AND i.state_seq<=l.cap
+        JOIN delta d ON i.literary_turn_seq=d.turn_seq AND i.source_receipt_id=ANY(d.receipt_ids)
     ), notices AS (
-      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,turn_seq,take_id,
+      INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
         beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,before_slice,after_slice,
         worded_summary,sovereignty_snapshot,created_at)
-      SELECT gen_random_uuid(),d.world_id,d.branch_id,r.reality_id,d.turn_seq,${takeId},d.beat_index,d.world_clock_ms,
+      SELECT gen_random_uuid(),d.world_id,d.branch_id,r.reality_id,b.head_seq,d.turn_seq,${takeId},d.beat_index,d.world_clock_ms,
         'Keeper','turn:lived',ARRAY[r.actor_id],jsonb_build_object('receiptIds',d.receipt_ids),
         jsonb_build_object('replacement',d.replacement,'drop',d.drop_id,'wake',false),d.part_name,
         b.sovereignty_profile,${Date.now()} FROM removed r JOIN delta d USING(beat_index)
         JOIN rpe_v5.rpe_branch b ON b.world_id=d.world_id AND b.branch_id=d.branch_id
     ), lived AS (
-      INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,branch_id,reality_id,actor_id,turn_seq,beat_index,
+      INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,beat_index,
         source_receipt_id,clarity,perceived_text,encoding_state)
-      SELECT gen_random_uuid(),${branchId},r.reality_id,r.actor_id,${turnSeq},d.beat_index,
+      SELECT gen_random_uuid(),${worldId},${branchId},r.reality_id,r.actor_id,(SELECT at_seq FROM cut),${turnSeq},d.beat_index,
         d.replacement,r.clarity,d.prose,'heard_waiting'
       FROM removed r JOIN delta d USING(beat_index)
       WHERE r.clarity='clear' AND r.perceived_text=d.prose_literal AND d.prose IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i
-          ON i.branch_id=l.bid AND i.turn_seq<=l.cap
+          ON i.world_id=l.wid AND i.branch_id=l.bid AND i.state_seq<=l.cap
           WHERE i.actor_id=r.actor_id AND i.source_receipt_id=d.replacement LIMIT 1)
     ), superseded AS (
       UPDATE rpe_v5.rpe_kernel_receipt k SET superseded_by_receipt_id=d.drop_id
