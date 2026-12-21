@@ -1,18 +1,21 @@
-// CORE §§3.3, 9.2 #5 and UX §4. A single encounter owner holds the order.
+// CORE §§3.3, 9.3 #11 and UX §4. A single encounter owner holds the order.
 // Participants retain their own condition before and after the exchange.
 import { arr, bool, int, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema } from "../../../kernel/types";
-import { defineBlueprint, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
-import { bind, castAudiences, form, rules, training, verb } from "../sheets/authoring";
+import { defineBlueprint, defineBlueprintTable, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
+import { BoardViewSchema } from "../../viewspec";
+import { companion, details, fieldsFor, ledger, ownerRef, pageSource, parentRef, person, place, placeRef, record, rules,
+  steward, timeline, training, verb } from "../sheets/authoring";
 
 const natural = int({ minimum: 0 });
 const wound = obj({ id: text, label: text, severity: oneOf(["minor", "serious", "critical"]) });
-const combatant = obj({
+const health = {
   maxHealth: int({ minimum: 1 }), currentHealth: natural, wounds: arr(wound), stress: natural, armorClass: int(),
   cover: oneOf(["none", "half", "three_quarters", "full"]),
   stance: oneOf(["standard", "defensive", "aggressive", "incapacitated"]),
   woundLabel: opt(text), coverLabel: opt(text),
-});
+};
+const combatant = obj(health);
 const encounter = obj({
   active: bool(), round: int({ minimum: 1 }), regime: lit("micro_beat"), activeTurnIndex: natural,
   recoveringIds: opt(arr(text, { uniqueItems: true })),
@@ -31,195 +34,278 @@ const archetypes = [
   stencil("dockside_cutthroat", "Dockside cutthroat", 10, 10, ["stealth", "knives"], "aggressive", "half"),
   stencil("iron_sentinel", "Iron sentinel", 22, 16, ["guard", "shields"], "standard", "none"),
 ];
-const stamp = verb("stamp_archetype", "Apply an archetype", "Give a new character training and a combat record.",
-  "gm_steward", obj({ entityId: text, archetypeId: text }), combatant, "stamp");
+const match = { encounterId: text };
+const participant = { ...match, entityId: text };
+const battle = obj({ ...match, placeId: text, name: text, status: oneOf(["open","active","ended"]), regime: lit("micro_beat"),
+  round: int({ minimum: 1 }), turnEntityId: opt(text), acting: text, sequence: natural });
+const fighter = obj({ ...match, ...health, placeId: text, ownerEntityId: text, label: text, encounterName: text, activeKey: opt(text),
+  initiative: int(), bonus: int(), status: oneOf(["waiting","turn","ready","down","dead","ended"]), band: text,
+  actionsRemaining: natural, reactionAvailable: bool(), vitality: text, board: BoardViewSchema });
+const report = obj({ ...match, placeId: text, ownerEntityId: opt(text), title: text, body: text, sequence: int(),
+  round: int(), band: opt(text), status: text });
+const start = verb("startEncounter","Start encounter","Open a new encounter in Heartbeat time.","gm_steward",
+  obj({ placeId: text, name: text }), battle, "startEncounter");
+const join = verb("joinEncounter","Join encounter","Add a participant with a health track and initiative bonus.","gm_steward",
+  obj({ ...participant, maxHealth: opt(int({ minimum: 1 })), armorClass: opt(int()), bonus: opt(int()),
+    currentHealth: opt(natural), cover: opt(health.cover), stance: opt(health.stance) }),fighter,"joinEncounter");
+const stamp = verb("stamp_archetype","Stamp into scene","Apply a bestiary pattern to a new participant.","gm_steward",
+  obj({ ...participant, archetypeId: text }),fighter,"stamp");
+const roll = verb("rollInitiative","Roll initiative","Roll for new participants and begin the first turn.","gm_steward",
+  obj(match),battle,"rollInitiative");
+const harm = verb("applyDamageOrHealing","Adjust health","Apply harm or healing without erasing past injuries.","gm_steward",
+  obj({ ...participant, kind: oneOf(["damage","healing"]), amount: int({ minimum: 1 }), wound: opt(text) }),fighter,"applyDamageOrHealing");
+const next = verb("advanceTurn","Advance turn","Move to the next standing participant.","gm_steward",obj(match),battle,"advanceTurn");
+const finish = verb("endEncounter","End encounter","Close the encounter and begin recovery.","gm_steward",obj(match),battle,"endEncounter");
 const point = obj({ x: num(), y: num(), z: num() });
 // Adjacent rooms have distinct metric origins. The host supplies the live
 // portal in the direction of travel with both floor plan landing positions.
 const crossing = obj({ portalId: text, fromPlaceId: text, toPlaceId: text, fromPosM: point, toPosM: point,
   permeability: portalPermeabilitySchema });
 
+const act = verb("take_action","Take action","Check reach, cover, action and reaction availability before a strike or maneuver.",
+  "gm_steward",obj({ ...participant, targetEntityId: text, action: oneOf(["strike","maneuver"]), rangeMeters: opt(num({ exclusiveMinimum: 0 })),
+    reaction: opt(bool()), crossing: opt(crossing) }),obj({ distanceMeters: num(), attackRoll: int(), total: int(), defense: int(),
+    hit: bool(), damage: natural, stress: natural, clarity: opt(text) }),"takeAction");
+const pick = record("encounterId","Encounter","combat:encounters");
+const controls = [
+  fieldsFor(start,[place(),{ key: "name", kind: "text", label: "Encounter name", required: true }]),
+  fieldsFor(join,[pick,person(),{ key: "maxHealth", kind: "number", label: "Maximum health", step: 1, min: 1, required: true },
+    { key: "armorClass", kind: "number", label: "Armor", step: 1 },{ key: "bonus", kind: "number", label: "Initiative bonus", step: 1 }]),
+  fieldsFor(stamp,[pick,person(),{ kind: "entity", key: "archetypeId", label: "Archetype", required: true,
+    options: archetypes.map(a=>({ id: a.archetypeId, label: a.label })) }]),
+  fieldsFor(roll,[pick]),fieldsFor(act,[pick,person(),person("targetEntityId","Target"),
+    { key: "action", kind: "enum", label: "Action", options: ["strike","maneuver"], required: true },
+    { key: "rangeMeters", kind: "number", label: "Range in meters", min: 0 },{ key: "reaction", kind: "toggle", label: "Reaction" }]),
+  fieldsFor(harm,[pick,person(),{ key: "kind", kind: "enum", label: "Change", options: ["damage","healing"], required: true },
+    { key: "amount", kind: "number", label: "Points", min: 1, step: 1, required: true },{ key: "wound", kind: "text", label: "Injury" }]),
+  fieldsFor(next,[pick]),fieldsFor(finish,[pick]),
+];
+const refs = [ownerRef,placeRef,parentRef("encounterId","encounters")];
+const indexMap = { placeId: "placeId", ownerEntityId: "ownerEntityId", parentRecordId: "encounterId", statusKey: "status" };
 export const combatBlueprint: BlueprintBundle = defineBlueprint({
-  ...rules("combat", "Encounters", "Initiative, actions, protection and recovery in Heartbeat time."),
-  dependencies: ["d20"], archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
+  ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.0.0",
+  archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
   salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 }],
-  components: [{ componentId: "combatantState", schema: combatant }, { componentId: "combatEncounter", schema: encounter }],
-  verbs: [
-    stamp,
-    verb("start_encounter", "Begin encounter", "Roll initiative for the selected participants.", "gm_steward",
-      obj({ entityId: text, participantIds: arr(text, { minItems: 2, uniqueItems: true }) }), encounter, "start"),
-    verb("take_action", "Take action", "Strike or maneuver within reach.", "pov_actor",
-      obj({ entityId: text, encounterId: text, targetId: text, action: oneOf(["strike", "maneuver"]),
-        rangeMeters: opt(num({ exclusiveMinimum: 0 })), reaction: opt(bool()), crossing: opt(crossing) }),
-      obj({ distanceMeters: num(), attackRoll: int(), total: int(), defense: int(), hit: bool(),
-        damage: natural, stress: natural, wound: opt(wound), heard: opt(bool()) }), "act"),
-    verb("resolve_aftermath", "Resolve aftermath", "Close the encounter and ease immediate stress.", "gm_steward",
-      obj({ entityId: text }), encounter, "aftermath", "preview_before_commit"),
+  components: [{ componentId: "combatantState", schema: combatant },{ componentId: "combatEncounter", schema: encounter }],
+  tables: [
+    defineBlueprintTable({ tableId: "encounters", schema: battle, audiences: steward, refs: [placeRef,
+      { field: "turnEntityId", targetKind: "entity", onDelete: "restrict" }],
+      indexMap: { placeId: "placeId", ownerEntityId: "turnEntityId", statusKey: "status", sortText: "name", sortNum: "round" },
+      omnibarIndex: { label: "name", subtitle: "acting" } }),
+    defineBlueprintTable({ tableId: "combatants", schema: fighter, audiences: steward, refs, uniqueBy: "activeKey",
+      indexMap: { ...indexMap, sortNum: "initiative", sortText: "label" }, omnibarIndex: { label: "label", subtitle: "encounterName" } }),
+    defineBlueprintTable({ tableId: "combat_log", schema: report, refs, indexMap: { ...indexMap, sortNum: "sequence", sortText: "title" },
+      omnibarIndex: { label: "title", subtitle: "body" } }),
   ],
-  hooks: [{ hookId: "combat_round_advance", event: "onTurnClose", priority: 0, minGranularity: "detailed",
-    handlerSource: "advance" }],
+  verbs: [start,join,roll,harm,next,finish,stamp,act],
+  hooks: [{ hookId: "leaveInitiative", event: "onEntityDeath", priority: 0, minGranularity: "narrative", handlerSource: "death" },
+    { hookId: "combat_round_advance", event: "onTurnClose", priority: 0, minGranularity: "detailed", handlerSource: "closeTurn" }],
   viewSpecs: [
-    { hostSlot: "play.pov.folio", specId: "health", title: "Health and cover", audiences: ["pov_actor"],
-      nodes: [{ type: "ProgressBar", label: "Health", current: 0, max: 1 },
-        { type: "BadgeStrip", badges: [{ label: "Unhurt" }, { label: "No cover" }] }],
-      bindings: bind("combatantState", { "0.current": "currentHealth", "0.max": "maxHealth",
-        "1.badges.0.label": "woundLabel", "1.badges.1.label": "coverLabel" }) },
-    { hostSlot: "cast.dossier.tab", specId: "injuries", title: "Combat record", audiences: castAudiences,
-      nodes: [{ type: "ProgressBar", label: "Health", current: 0, max: 1 },
-        { type: "KeyValueList", entries: [{ label: "Wounds", value: "None" }, { label: "Stress", value: 0 },
-          { label: "Armor", value: 0 }] }],
-      bindings: bind("combatantState", { "0.current": "currentHealth", "0.max": "maxHealth",
-        "1.entries.0.value": "woundLabel", "1.entries.1.value": "stress", "1.entries.2.value": "armorClass" }) },
-    { hostSlot: "gm.desk.panel", specId: "bestiary", title: "Bestiary", audiences: ["gm_steward"],
-      nodes: [form(stamp, [{ kind: "entity", key: "archetypeId", label: "Archetype", required: true,
-        options: archetypes.map(a => ({ id: a.archetypeId, label: a.label })) }], "Apply")] },
+    { hostSlot: "world.systems.workspace", specId: "initiative", title: "Encounters", audiences: steward, ...companion,
+      workspace: { archetype: "board", query: "fighters", detailQuery: "selected" },
+      queries: { fighters: { tableId: "combatants", sortBy: "sortNum", direction: "desc", limit: 24,
+        filters: { statusKey: ["waiting","ready","turn","down","dead"] } },
+        selected: { tableId: "combatants", filters: { recordId: "$selectedId" } },
+        acting: { tableId: "combatants", filters: { statusKey: "turn" }, sortBy: "sortNum", direction: "desc" } },
+      $bind: { "BoardView.columns": "acting.board.columns", "ProgressBar.current": "fighters.currentHealth",
+        "ProgressBar.max": "fighters.maxHealth", "Health of": "fighters.label", "Selected wounds": "selected.woundLabel",
+        "Selected cover": "selected.coverLabel", "Current turn": "acting.label" },
+      nodes: [{ type: "BoardView", columns: [], emptyNotice: { type: "EmptyNotice", title: "No active turn", body: "Roll initiative to begin." } },
+        details("Current turn","Health of"),{ type: "ProgressBar", label: "Health", current: 0, max: 1 },
+        ledger({ label: "Participant", initiative: "Initiative", encounterName: "Encounter", status: "Turn", vitality: "Health", stress: "Stress" },
+          "No participants","Start an encounter and choose who joins."),details("Selected wounds","Selected cover"),...controls] },
+    { hostSlot: "gm.desk.panel", specId: "bestiary", title: "Encounter log and bestiary", audiences: steward, ...companion,
+      queries: { history: { tableId: "combat_log", sortBy: "sortNum", direction: "desc", limit: 16 } },
+      nodes: [timeline("No encounters","Start an encounter to follow each exchange."),...controls] },
+    { hostSlot: "play.pov.folio", specId: "health", title: "My injuries", audiences: ["pov_actor"], ...companion,
+      queries: { injuries: { tableId: "combat_log", sortBy: "sortNum", direction: "desc",
+        filters: { ownerEntityId: "$selectedId", statusKey: "condition" }, limit: 12 } },
+      $bind: { Condition: "injuries.band" }, nodes: [details("Condition"),timeline("No injuries","Your condition appears here during an encounter.")] },
   ],
-  guestSource: training + `
-function fighter(entityId) {
-  const state = bp.component(entityId, "combatantState");
-  if (!state) throw new Error("Missing combatant");
-  return state;
+  guestSource: training + pageSource + `
+const patterns = ${JSON.stringify(archetypes)};
+async function encounter(id) {
+  const row = await bp.get("encounters",id);
+  if (!row || row.data.status==="ended") throw Error("Choose an open encounter.");
+  return row.data;
 }
-function standing(entityId) {
-  const actor = bp.entity(entityId), state = fighter(entityId);
-  return actor.aliveOrIntact && actor.presence !== "away" && state.currentHealth > 0 && state.stance !== "incapacitated";
+async function fighter(id,owner) {
+  const row = await bp.get("combatants",keyFor(id,owner));
+  if (!row) throw Error("Choose a participant in this encounter.");
+  return row.data;
 }
-function record(entityId, state) {
-  const woundLabel = state.wounds.map(w => w.label).join(" · ") || "Unhurt";
-  const coverLabel = state.cover === "none" ? "No cover" : words(state.cover) + " cover";
-  return { entityId, componentId: "combatantState", data: { ...state, woundLabel, coverLabel } };
+async function write(f) {
+  const band = f.status==="dead" || f.band==="deceased" ? "deceased" : f.currentHealth===f.maxHealth ? "unhurt" :
+    f.currentHealth*4<=f.maxHealth ? "staggered" : f.currentHealth*2<=f.maxHealth ? "bloodied" : "grazed";
+  const vitality = f.currentHealth+"/"+f.maxHealth;
+  const coverLabel = f.cover==="none" ? "No cover" : words(f.cover)+" cover";
+  const woundLabel = f.wounds.map(w=>w.label).join(" · ") || "No wounds";
+  const board = {type:"BoardView",columns:[
+    {id:"action",label:"Actions",count:1,cards:[{id:"turn",title:f.label,body:f.actionsRemaining+" left · "+f.stance}]},
+    {id:"response",label:"Reaction",count:1,cards:[{id:"response",title:f.reactionAvailable ? "Available" : "Spent",body:coverLabel}]},
+    {id:"health",label:"Condition",count:1,cards:[{id:"health",title:band,body:vitality+" · "+woundLabel}]}
+  ],emptyNotice:{type:"EmptyNotice",title:"No active turn",body:"Roll initiative to begin."}};
+  const data = {...f,board,band,vitality,coverLabel,woundLabel};
+  await bp.put("combatants",keyFor(f.encounterId,f.ownerEntityId),data);
+  return data;
 }
-function order(entityId, data) {
-  return { entityId, componentId: "combatEncounter", data };
+async function log(e,body,f) {
+  const sequence = ++e.sequence, ownerEntityId = f?.ownerEntityId;
+  const row = {encounterId:e.encounterId,placeId:e.placeId,round:e.round,title:e.name+" · Round "+e.round,
+    sequence:snapshot.asOfStateSeq+1,status:f ? "condition" : "exchange",ownerEntityId,body,band:f?.band};
+  await bp.put("combat_log",keyFor(e.encounterId,sequence),row);
+  await bp.put("encounters",e.encounterId,e);
+  return {output:e,wordedSummary:body};
 }
-function stamp() {
-  const { entityId, archetypeId } = args;
-  const pattern = bp.archetype(archetypeId);
-  if (!pattern || pattern.entityKind !== bp.entity(entityId)?.kind) throw new Error("Unknown or incompatible archetype");
-  if (bp.component(entityId, "combatantState")) throw new Error("Already has a combat record");
-  const training = (pattern.competenceTags ?? []).map(key => [key, "competent", pattern.label]);
-  const write = record(entityId, pattern.defaultComponents.combatantState);
-  return { output: write.data, componentWrites: [write], entityPatches: [competencePatch(entityId, training)] };
+async function startEncounter() {
+  const {placeId,name} = args;
+  await requireEntity(placeId,"place");
+  const encounterId = keyFor(placeId,snapshot.asOfStateSeq+1);
+  return log({encounterId,placeId,name,regime:"micro_beat",round:1,status:"open",acting:"Awaiting initiative",sequence:0},
+    "Started "+name);
 }
-function modifier(id, ability) {
-  const score = bp.component(id, "d20Sheet", "d20")?.abilities[ability] ?? 10;
-  return Math.floor((score - 10) / 2);
+async function joinEncounter() { return enroll(); }
+async function enroll(pattern) {
+  const {entityId,encounterId} = args, e = await encounter(encounterId);
+  const actor = await requireEntity(entityId,"person");
+  if (!actor.aliveOrIntact || actor.presence==="away") throw Error("Participant unavailable.");
+  if (await bp.get("combatants",keyFor(encounterId,entityId))) throw Error("Already participating.");
+  const maxHealth = args.maxHealth ?? 10, currentHealth = args.currentHealth ?? maxHealth;
+  if (currentHealth>maxHealth || !currentHealth || args.stance==="incapacitated") throw Error("Choose a standing participant.");
+  const base = pattern?.defaultComponents?.combatantState ?? {maxHealth,currentHealth,wounds:[],stress:0,
+    armorClass:args.armorClass ?? 10,cover:args.cover ?? "none",stance:args.stance ?? "standard"};
+  const output = await write({...base,ownerEntityId:entityId,placeId:actor.physicalParent?.pose?.placeId ?? e.placeId,encounterId,
+    label:actor.canonicalName,encounterName:e.name,activeKey:entityId,status:"waiting",bonus:args.bonus ?? 0,initiative:0,
+    actionsRemaining:0,reactionAvailable:false});
+  const wordedSummary = output.label+" joined "+e.name;
+  await log(e,wordedSummary,output);
+  const entityPatches = pattern ? [competencePatch(actor,pattern.competenceTags.map(k=>[k,"competent",pattern.label]))] : [];
+  return {output,wordedSummary,entityPatches};
 }
-function start() {
-  const { entityId, participantIds } = args;
-  if (bp.component(entityId, "combatEncounter")?.active) throw new Error("Encounter in progress");
-  const initiativeOrder = participantIds.map(id => {
-    if (!standing(id) || !bp.entity(id).physicalParent?.pose?.posM) throw new Error("Participant unavailable");
-    return { entityId: id, initiative: bp.roll(20) + modifier(id, "agility"),
-      actionsRemaining: 1, reactionAvailable: true, acted: false };
-  }).sort((a,b) => b.initiative - a.initiative);
-  const output = { active: true, regime: "micro_beat", round: 1, initiativeOrder, activeTurnIndex: 0 };
-  return { output, componentWrites: [order(entityId, output)] };
+async function stamp() {
+  const pattern = patterns.find(p=>p.archetypeId===args.archetypeId);
+  if (!pattern) throw Error("Choose a bestiary pattern.");
+  return enroll(pattern);
 }
-function active(id) {
-  const encounter = bp.component(id, "combatEncounter");
-  if (!encounter?.active) throw new Error("No active encounter");
-  return encounter;
+async function rotate(e,previous) {
+  let first, next, passed = !previous;
+  for await (const {data:f} of records("combatants",{parentRecordId:e.encounterId},{sortBy:"sortNum",direction:"desc"})) {
+    if (f.ownerEntityId===previous) passed=true;
+    else if (passed && f.status==="ready") { next=f; break; }
+    if (!first && f.status==="ready") first=f;
+  }
+  if (!next && first) { next=first; if (previous) e.round++; }
+  e.turnEntityId=next?.ownerEntityId;
+  e.acting=next?.label ?? "No one standing";
+  if (next) await write({...next,status:"turn",actionsRemaining:1,reactionAvailable:true});
+}
+async function rollInitiative() {
+  const e = await encounter(args.encounterId);
+  let count = 0;
+  for await (const {data:f} of records("combatants",{parentRecordId:e.encounterId,statusKey:"waiting"})) {
+    await write({...f,initiative:bp.roll(20)+f.bonus,status:"ready",reactionAvailable:true});
+    count++;
+  }
+  if (!count) throw Error("Add a new participant before rolling initiative.");
+  e.status="active";
+  if (!e.turnEntityId) await rotate(e);
+  return log(e,"Rolled initiative · "+e.acting+" acts first");
+}
+async function advance(id) {
+  const e = await encounter(id);
+  if (!e.turnEntityId) throw Error("No active turn.");
+  const f = await fighter(id,e.turnEntityId);
+  await write({...f,status:"ready",actionsRemaining:0});
+  await rotate(e,f.ownerEntityId);
+  return log(e,"Round "+e.round+" · "+e.acting);
+}
+async function advanceTurn() { return advance(args.encounterId); }
+async function closeTurn() {
+  const advanced = [];
+  for await (const {data:e} of records("encounters",{statusKey:"active"})) {
+    if (e.turnEntityId && (!event.entityId || event.entityId===e.placeId || event.entityId===e.turnEntityId))
+      advanced.push((await advance(e.encounterId)).output);
+  }
+  return {output:{advanced}};
+}
+async function changeHealth(e,f,delta,reason,death=false) {
+  if (f.status==="dead") throw Error("This participant has died.");
+  const currentHealth=Math.max(0,Math.min(f.maxHealth,f.currentHealth+delta));
+  const wounds=[...f.wounds];
+  if (delta<0) {
+    const severity=!currentHealth ? "critical" : currentHealth*2<=f.maxHealth ? "serious" : "minor";
+    wounds.push({id:keyFor(f.ownerEntityId,wounds.length),label:reason ?? severity+" wound",severity});
+  }
+  const status=death ? "dead" : !currentHealth ? "down" : f.status==="down" ?
+    (e.status==="open" ? "waiting" : "ready") : f.status;
+  const output = await write({...f,currentHealth,wounds,status,
+    stance:!currentHealth ? "incapacitated" : f.stance==="incapacitated" ? "standard" : f.stance,
+    ...(!currentHealth && {actionsRemaining:0,reactionAvailable:false})});
+  if (!currentHealth && e.turnEntityId===f.ownerEntityId) await rotate(e,f.ownerEntityId);
+  if (currentHealth && !e.turnEntityId && e.status==="active" && status==="ready") await rotate(e);
+  const wordedSummary = f.label+" · "+output.band;
+  await log(e,wordedSummary,output);
+  return {output,wordedSummary};
+}
+async function applyDamageOrHealing() {
+  const e = await encounter(args.encounterId), f=await fighter(e.encounterId,args.entityId);
+  return changeHealth(e,f,args.kind==="damage" ? -args.amount : args.amount,args.wound);
+}
+async function death() {
+  if (!event.entityId) throw Error("Missing character for the change in initiative.");
+  const removed=[];
+  for await (const {data:f} of records("combatants",{ownerEntityId:event.entityId,statusKey:["ready","turn","waiting","down"]})) {
+    const e = await encounter(f.encounterId);
+    await changeHealth(e,f,-f.currentHealth,"Fatal injury",true);
+    removed.push(e.encounterId);
+  }
+  return {output:{removed}};
+}
+async function endEncounter() {
+  const e = await encounter(args.encounterId);
+  for await (const {data:f} of records("combatants",{parentRecordId:e.encounterId})) {
+    await write({...f,status:"ended",activeKey:undefined,actionsRemaining:0,reactionAvailable:false,stress:Math.max(0,f.stress-1)});
+  }
+  e.status="ended"; e.turnEntityId=undefined; e.acting="Encounter ended";
+  return log(e,"Ended "+e.name);
 }
 function distance(a,b) {
   return Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 }
-function reach() {
-  const { entityId, targetId, crossing, rangeMeters = 1.5 } = args;
-  const a = bp.entity(entityId).physicalParent?.pose, b = bp.entity(targetId).physicalParent?.pose;
-  if (!a?.posM || !b?.posM || a.realityId !== b.realityId) throw new Error("Missing shared metric position");
-  let distanceMeters = distance(a.posM, b.posM), heard;
-  if (a.placeId !== b.placeId) {
-    if (crossing?.fromPlaceId !== a.placeId || crossing.toPlaceId !== b.placeId) throw new Error("Missing connecting portal");
-    const { traversal, visual, acoustic } = crossing.permeability;
-    distanceMeters = distance(a.posM, crossing.fromPosM) + distance(b.posM, crossing.toPosM);
-    if (traversal.state !== "open" || traversal.clearanceM === 0 || ["opaque","obscured"].includes(visual.state) ||
-      visual.ambientLux === 0 || distanceMeters > (visual.lineOfSightMaxM ?? Infinity)) throw new Error("Blocked by portal");
-    heard = 62 - 20 * Math.log10(Math.max(1, distanceMeters)) - acoustic.attenuationDb >= 24;
-  } else if (crossing) throw new Error("Unexpected portal");
-  if (distanceMeters > rangeMeters) throw new Error("Beyond reach");
-  return { distanceMeters, heard };
-}
-function act() {
-  const { entityId, encounterId, targetId, action, reaction } = args;
-  const e = active(encounterId), turn = e.initiativeOrder[e.activeTurnIndex];
-  const actor = e.initiativeOrder.find(p => p.entityId === entityId);
-  if (!actor || entityId === targetId || !e.initiativeOrder.some(p => p.entityId === targetId) ||
-      !standing(entityId) || !standing(targetId)) throw new Error("Invalid participants");
-  if (reaction ? !actor.reactionAvailable || targetId !== turn.entityId : actor !== turn || actor.actionsRemaining < 1)
-    throw new Error("Action unavailable");
-  const target = fighter(targetId), attacker = fighter(entityId);
-  if (target.cover === "full") throw new Error("Full cover");
-  const spatial = reach();
-  const attackRoll = bp.roll(20);
-  const total = attackRoll + modifier(entityId, action === "strike" ? "might" : "agility") +
-    (bp.component(entityId, "d20Sheet", "d20")?.proficiencyBonus ?? 0) + (attacker.stance === "aggressive" ? 2 : 0);
-  const defense = target.armorClass + ({ none: 0, half: 2, three_quarters: 5 })[target.cover] +
-    (target.stance === "defensive" ? 2 : target.stance === "aggressive" ? -2 : 0);
-  const hit = attackRoll === 20 || (attackRoll !== 1 && total >= defense);
-  const damage = hit && action === "strike" ? Math.max(1, bp.roll(6) + modifier(entityId,"might")) * (attackRoll === 20 ? 2 : 1) : 0;
-  const currentHealth = Math.max(0, target.currentHealth - damage);
-  const stress = target.stress + (hit ? action === "maneuver" ? 2 : 1 : 0);
-  let wound;
-  const salienceSignals = [];
-  if (damage) {
-    const severity = !currentHealth || attackRoll === 20 ? "critical" :
-      damage * 3 >= target.maxHealth || currentHealth * 2 <= target.maxHealth ? "serious" : "minor";
-    wound = { id: targetId + "-" + (target.wounds.length + 1), label: severity + " wound", severity };
-    if (severity !== "minor") salienceSignals.push({ actorId: targetId, emitterId: "combat_wound", text: wound.label });
-  }
-  const initiativeOrder = e.initiativeOrder.map(p => p !== actor ? p : reaction ?
-    { ...p, reactionAvailable: false } : { ...p, acted: true, actionsRemaining: p.actionsRemaining - 1 });
-  const componentWrites = [order(encounterId, { ...e, initiativeOrder })];
-  if (hit) componentWrites.push(record(targetId, { ...target, currentHealth, stress,
-    cover: action === "maneuver" ? "none" : target.cover, stance: currentHealth ? target.stance : "incapacitated",
-    wounds: wound ? [...target.wounds, wound] : target.wounds }));
-  return { output: { ...spatial, attackRoll, total, defense, hit, damage, stress, wound }, componentWrites, salienceSignals,
-    wordedSummary: hit ? wound?.label ?? "Cover lost" : "Miss" };
-}
-// Recover immediate stress once per close. An old encounter cannot erase
-// wounds or relieve somebody fighting in another selected encounter.
-function ease(ids, componentWrites, occupied) {
-  const recoveringIds = [];
-  for (const id of ids) {
-    if (occupied.has(id)) continue;
-    occupied.add(id);
-    const state = fighter(id);
-    if (state.stress > 0) componentWrites.push(record(id, { ...state, stress: state.stress - 1 }));
-    if (state.stress > 1) recoveringIds.push(id);
-  }
-  return recoveringIds;
-}
-function advance() {
-  const componentWrites = [];
-  const encounters = components.filter(c => c.blueprintId === snapshot.blueprintId && c.componentId === "combatEncounter");
-  const occupied = new Set(encounters.flatMap(c => c.data.active ? c.data.initiativeOrder.map(p => p.entityId) : []));
-  for (const { entityId, data: e } of encounters) {
-    if (event.entityId && event.entityId !== entityId) continue;
-    if (!e.active) {
-      if (e.recoveringIds?.length) {
-        const recoveringIds = ease(e.recoveringIds, componentWrites, occupied);
-        if (recoveringIds.length !== e.recoveringIds.length) componentWrites.push(order(entityId, { ...e, recoveringIds }));
-      }
-      continue;
-    }
-    const entries = e.initiativeOrder;
-    let next = e.activeTurnIndex + 1;
-    while (next <= e.activeTurnIndex + entries.length && !standing(entries[next % entries.length].entityId)) next++;
-    if (next > e.activeTurnIndex + entries.length) continue;
-    const wrap = next >= entries.length;
-    const initiativeOrder = wrap ? entries.map(p => ({ ...p, acted: false, actionsRemaining: 1, reactionAvailable: true })) : entries;
-    componentWrites.push(order(entityId, { ...e, initiativeOrder,
-      round: e.round + Number(wrap), activeTurnIndex: next % entries.length }));
-  }
-  return { componentWrites };
-}
-function aftermath() {
-  const e = active(args.entityId), componentWrites = [];
-  const recoveringIds = ease(e.initiativeOrder.map(p => p.entityId), componentWrites, new Set());
-  const output = { ...e, active: false, recoveringIds };
-  componentWrites.push(order(args.entityId, output));
-  return { output, componentWrites };
+async function takeAction() {
+  const {entityId,targetEntityId,encounterId,action,reaction,crossing,rangeMeters=1.5} = args;
+  const e = await encounter(encounterId), attacker = await fighter(encounterId,entityId), target = await fighter(encounterId,targetEntityId);
+  if (entityId===targetEntityId || ![attacker,target].every(f=>["ready","turn"].includes(f.status)) ||
+    (reaction ? !attacker.reactionAvailable || e.turnEntityId!==targetEntityId : e.turnEntityId!==entityId || !attacker.actionsRemaining))
+    throw Error("Action unavailable.");
+  if (target.cover==="full") throw Error("Full cover.");
+  const a = (await requireEntity(entityId,"person")).physicalParent?.pose;
+  const b = (await requireEntity(targetEntityId,"person")).physicalParent?.pose;
+  if (!a?.posM || !b?.posM || a.realityId!==b.realityId) throw Error("Missing shared metric position.");
+  let distanceMeters=distance(a.posM,b.posM), clarity;
+  if (a.placeId!==b.placeId) {
+    if (crossing?.fromPlaceId!==a.placeId || crossing.toPlaceId!==b.placeId) throw Error("Missing connecting passage.");
+    const {traversal,visual,acoustic}=crossing.permeability;
+    distanceMeters=distance(a.posM,crossing.fromPosM)+distance(b.posM,crossing.toPosM);
+    if (traversal.state!=="open" || traversal.clearanceM===0 || ["opaque","obscured"].includes(visual.state) ||
+      visual.ambientLux===0 || distanceMeters>(visual.lineOfSightMaxM ?? Infinity)) throw Error("Passage blocked.");
+    const db=62-20*Math.log10(Math.max(1,distanceMeters))-acoustic.attenuationDb;
+    clarity=db>=38 ? "clear" : db>=24 ? "muffled" : "visual_only";
+  } else if (crossing) throw Error("Unexpected passage.");
+  if (distanceMeters>rangeMeters) throw Error("Beyond reach.");
+  const attackRoll=bp.roll(20), total=attackRoll+(attacker.stance==="aggressive" ? 2 : 0);
+  const defense=target.armorClass+({none:0,half:2,three_quarters:5})[target.cover]+
+    (target.stance==="defensive" ? 2 : target.stance==="aggressive" ? -2 : 0);
+  const hit=attackRoll===20 || attackRoll!==1 && total>=defense;
+  const damage=hit && action==="strike" ? bp.roll(6)*(attackRoll===20 ? 2 : 1) : 0;
+  const stress=target.stress+(hit ? action==="maneuver" ? 2 : 1 : 0);
+  await write({...attacker,...(reaction ? {reactionAvailable:false} : {actionsRemaining:0})});
+  const wordedSummary = attacker.label+" · "+(hit ? damage ? "Hit for "+damage : "Cover lost" : "Miss");
+  if (hit) await changeHealth(e,{...target,stress,cover:action==="maneuver" ? "none" : target.cover},-damage);
+  await log(e,wordedSummary);
+  const salienceSignals = damage && (target.currentHealth-damage)*2<=target.maxHealth ?
+    [{actorId:targetEntityId,emitterId:"combat_wound",text:"Serious wound"}] : [];
+  return {output:{distanceMeters,attackRoll,total,defense,hit,damage,stress,clarity},wordedSummary,salienceSignals};
 }
 `,
 });

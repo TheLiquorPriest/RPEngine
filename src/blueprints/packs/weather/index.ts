@@ -1,8 +1,10 @@
-// CORE §§3.1, 3.3, 9.2, 14.1 and UX §4. Weather adds masking to an
+// CORE §§3.1, 3.3, 9.3, 14.1 and UX §4. Weather adds masking to an
 // outdoor link's dry values. Only the current local sensation crosses to POV.
-import { arr, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
+import { arr, int, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema, type PortalPermeability } from "../../../kernel/types";
-import { defineBlueprint, text, type BlueprintBundle } from "../../sdk/schema";
+import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
+import { companion, details, fieldsFor, kernelReads, metrics, ownerRef, pageSource, parentRef, place, placeRef,
+  rules, timeline, verb } from "../sheets/authoring";
 
 type Visual = PortalPermeability["visual"]["state"];
 
@@ -17,14 +19,14 @@ export function computeWeatherPortalPermeability(base: PortalPermeability, weath
   if (weather.visualModifier !== "clear") {
     visual.lineOfSightMaxM = Math.min(visual.lineOfSightMaxM ?? Infinity, weather.visibilityMeters);
   }
-  return { ...base, visual, acoustic: { ...base.acoustic,
+  return { ...base, visual, acoustic: {
     attenuationDb: base.acoustic.attenuationDb + weather.ambientNoiseDb } };
 }
 
 const condition = oneOf(["clear","overcast","fog","light_rain","heavy_rain","storm","snow","gale"]);
 const nonnegative = num({ minimum: 0 });
 const sky = { condition, temperatureC: num(), windKph: nonnegative };
-const stagedCourse = arr(obj({ atClockMs: num(), ...sky }));
+const stagedCourse = arr(obj({ atClockMs: int(), ...sky }));
 const seasonalBaseline = obj({
   ...sky, alternatives: opt(arr(condition, { minItems: 1 })), persistence: opt(num({ minimum: 0, maximum: 1 })),
 });
@@ -37,10 +39,11 @@ const current = {
   ...sky, visibilityMeters: nonnegative, ambientNoiseDb: nonnegative,
   visualModifier: oneOf(["clear","tinted","obscured","opaque"]), sensorySummary: text,
 };
-const weatherState = obj({
+const state = {
   ...current, stagedCourse, seasonalBaseline, abnormalOverride: opt(abnormalOverride), underlying: opt(obj(sky)),
   outdoorPortals: outdoor, overrideSummary: text, acousticSummary: text,
-});
+};
+const weatherState = obj(state);
 const steward = ["gm_steward", "author_horizon", "workshop_architect"] as const;
 
 export const weatherConditions = {
@@ -53,11 +56,84 @@ export const weatherConditions = {
   snow:       [6, "tinted", 150, "Snow softens the sound of footsteps."],
   gale:       [22, "tinted", 500, "The wind tears at every sound."]
 } as const;
-const guestSource = `
+const observation = { ...current, temperature: text, acousticSummary: text, label: text, placeId: text, observedAt: int() };
+const region = obj({ ...state, ...observation, observerEntityIds: arr(text), phase: text, courseLength: int(), completed: int() });
+const report = obj({ ...observation, ownerEntityId: text });
+const forecast = obj({ ...sky, placeId: text, regionId: text, status: text, atClockMs: int(), title: text, body: text });
+const set = verb("setRegionWeather", "Set regional weather", "Choose conditions, observers and the next weather changes.", "gm_steward",
+  obj({ placeId: text, condition: opt(condition), temperatureC: opt(num()), windKph: opt(nonnegative),
+    seasonalBaseline: opt(seasonalBaseline), stagedCourse: opt(stagedCourse), abnormalOverride: opt(abnormalOverride),
+    nextCondition: opt(condition), hoursFromNow: opt(num({ exclusiveMinimum: 0 })),
+    portals: opt(outdoor), observerEntityIds: opt(arr(text,{ uniqueItems: true })) }), region, "setRegionWeather");
+const advance = verb("advanceWeatherFront", "Advance the weather", "Apply due forecasts or the next seasonal change.", "gm_steward",
+  obj({ placeId: text }), region, "advanceWeatherFront");
+const apply = verb("applyPortalSensoryModifiers", "Update outdoor passages", "Apply the sky to registered dry passages.",
+  "gm_steward", obj({ placeId: text, portals: opt(outdoor), portalIds: opt(arr(text,{ uniqueItems: true, minItems: 1 })) }),
+  obj({ portalModifiers: arr(obj({ portalId: text, permeability: portalPermeabilitySchema })) }), "applyPortalSensoryModifiers");
+const skyBindings = { Temperature: "sky.temperature", Wind: "sky.windKph", Visibility: "sky.visibilityMeters",
+  Sky: "sky.sensorySummary", "Background noise": "sky.acousticSummary", Region: "sky.label" };
+function skyMetrics() {
+  const row = metrics("Temperature","Wind","Visibility");
+  row.items[1].unit = "km/h";
+  row.items[2].unit = "m";
+  return row;
+}
+const conditions = Object.keys(weatherConditions).map(id => ({ id, label: id.replaceAll("_"," ") }));
+const indexMap = { placeId: "placeId", statusKey: "condition", sortNum: "observedAt", sortText: "label" };
+const regionQuery = { tableId: "region_weather", sortBy: "sortNum", direction: "desc", limit: 10 } as const;
+export const weatherBlueprint: BlueprintBundle = defineBlueprint({
+  ...rules("weather","Weather","Local skies, forecasts, outdoor visibility and sound."), semver: "2.0.0", defaultGranularity: "narrative",
+  components: [{ componentId: "weatherState", schema: weatherState, audiences: [...steward] },
+    { componentId: "localSky", schema: union([obj(current),obj({ observed: lit(false) })]) }],
+  tables: [
+    defineBlueprintTable({ tableId: "region_weather", schema: region, indexMap, refs: [placeRef], uniqueBy: "placeId",
+      omnibarIndex: { label: "label", subtitle: "sensorySummary" }, audiences: [...steward] }),
+    defineBlueprintTable({ tableId: "forecasts", schema: forecast, audiences: [...steward],
+      indexMap: { placeId: "placeId", statusKey: "status", sortNum: "atClockMs", sortText: "title", parentRecordId: "regionId" },
+      refs: [placeRef,parentRef("regionId","region_weather")], uniqueBy: ["placeId","atClockMs"], omnibarIndex: { label: "title", subtitle: "body" } }),
+    defineBlueprintTable({ tableId: "sensory_conditions", schema: report, refs: [ownerRef,placeRef], uniqueBy: "ownerEntityId",
+      indexMap: { ...indexMap, ownerEntityId: "ownerEntityId" }, omnibarIndex: { label: "label", subtitle: "sensorySummary" } }),
+  ],
+  verbs: [set,advance,apply,verb("read_sky","Look outside","Read the last observed sky.","pov_actor",
+    obj({ entityId: text }), report, "readSky")],
+  hooks: [
+    { hookId: "weather_course_tick", event: "onPeriodTick", scheduleId: "weather_step", priority: 10,
+      minGranularity: "narrative", handlerSource: "advanceWeatherFront" },
+    { hookId: "weather_arrival", event: "onEvent", eventFilter: "pose_move", priority: 10,
+      minGranularity: "narrative", handlerSource: "arrivalSky" },
+  ],
+  viewSpecs: [
+    { hostSlot: "world.systems.workspace", specId: "weatherCourse", title: "Weather and forecasts",
+      audiences: ["gm_steward"], ...companion, workspace: { archetype: "timeline", query: "forecast" },
+      queries: { forecast: { tableId: "forecasts", sortBy: "sortNum", limit: 20, filters: { statusKey: "planned" } }, sky: regionQuery },
+      $bind: { ...skyBindings, "CycleDial.segments": "sky.courseLength", "CycleDial.filled": "sky.completed",
+        "CycleDial.currentPhaseLabel": "sky.phase" },
+      nodes: [skyMetrics(),details("Region","Sky","Background noise"),
+        { type: "CycleDial", label: "Weather course", segments: 1, filled: 0, currentPhaseLabel: "No forecast" },
+        timeline("No scheduled changes","Set a regional forecast or advance the weather with the seasons."),
+        fieldsFor(set,[place(),{ kind: "entity", key: "condition", label: "Sky", required: true,
+          options: conditions },
+          { kind: "number", key: "temperatureC", label: "Temperature in °C" },
+          { kind: "number", key: "windKph", label: "Wind in kilometers per hour", min: 0 },
+          { kind: "entity", key: "nextCondition", label: "Next sky", options: conditions },
+          { kind: "number", key: "hoursFromNow", label: "Hours until the change", min: 1 },
+          { kind: "entity_query", key: "observerEntityIds", label: "Observers", entityKinds: ["person"], allowMultiple: true }]),
+        fieldsFor(advance,[place()]),fieldsFor(apply,[place()])] },
+    { hostSlot: "world.atlas.lens", specId: "localWeather", title: "Regional weather", audiences: [...steward], ...companion,
+      workspace: { archetype: "spatial_overlay", geometryMode: "node_route_map", query: "sky" },
+      queries: { sky: regionQuery }, $bind: { ...skyBindings, title: "sky.label", body: "sky.sensorySummary", "Unusual weather": "sky.overrideSummary" },
+      nodes: [skyMetrics(),details("Region","Sky","Background noise","Unusual weather"),
+        timeline("No weather reports","Set local conditions to see their reach here.")] },
+    { hostSlot: "play.pov.folio", specId: "outside", title: "Outside", audiences: ["pov_actor"], ...companion,
+      queries: { sky: { tableId: "sensory_conditions", filters: { ownerEntityId: "$selectedId" } } },
+      $bind: skyBindings, nodes: [skyMetrics(),details("Sky","Background noise")] },
+  ],
+  guestSource: kernelReads + pageSource + `
 const permeabilityFor = ${computeWeatherPortalPermeability.toString()};
 const conditions = ${JSON.stringify(weatherConditions)};
 function sensory(sky) {
-  const [ambientNoiseDb,visualModifier,visibilityMeters,sensorySummary] = conditions[sky.condition];
+  const [rain,visualModifier,visibilityMeters,sensorySummary] = conditions[sky.condition];
+  const ambientNoiseDb = Math.max(rain, Math.round(Math.max(0,sky.windKph-10)/5));
   return { ...sky, ambientNoiseDb, visualModifier, visibilityMeters, sensorySummary };
 }
 function seasonal(baseline) {
@@ -85,160 +161,114 @@ function modifiers(links, weather, ids) {
   if (selected && selected.size !== portals.length) throw Error("Missing dry portal values");
   return portals.map(p => ({ portalId: p.portalId, permeability: permeabilityFor(p.basePermeability,weather) }));
 }
-// Follow only selected parent links, nearest local sky first. An interior can
-// inherit from its vehicle's exterior without disclosing the route or driver.
-function localSky(person, changedId, changedSky) {
-  const start = person.physicalParent?.pose?.placeId;
-  if (!start || person.presence === "away") return;
-  const pending = new Set([start]);
-  for (const placeId of pending) {
-    if (placeId === changedId) return changedSky;
-    const cue = bp.component(placeId,"localSky");
-    if (cue?.sensorySummary) return cue;
-    const place = bp.entity(placeId)?.place;
-    for (const parent of place?.parentPlaceIds ?? []) pending.add(parent);
-    const frame = place?.mobileFrameEntityId ?? (placeId === start && person.attributes?.aboardVehicleId);
-    if (frame) {
-      const exterior = bp.entity(frame)?.physicalParent?.pose?.placeId;
-      if (exterior) pending.add(exterior);
+function observation(w) {
+  const {placeId,label,temperature,visibilityMeters,ambientNoiseDb,visualModifier,sensorySummary,acousticSummary,observedAt} = w;
+  return {...stage(w),placeId,label,temperature,visibilityMeters,ambientNoiseDb,visualModifier,sensorySummary,acousticSummary,observedAt};
+}
+async function localSky(actor) {
+  if (actor.presence === "away") return;
+  const placeId = await physicalPlace(actor);
+  if (!placeId) return;
+  const seen = new Set(), queue = [{id:placeId,depth:0}];
+  let batch = 1;
+  while (queue.length) {
+    const ids = [];
+    while (queue.length && ids.length<batch) {
+      const {id,depth} = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (depth === 32) continue;
+      const place = (await readEntity(id))?.place;
+      for (const parent of place?.parentPlaceIds ?? []) queue.push({id:parent,depth:depth+1});
+      if (place?.mobileFrameEntityId) {
+        const exterior = await physicalPlace(await readEntity(place.mobileFrameEntityId));
+        if (exterior) queue.push({id:exterior,depth:depth+1});
+      }
     }
+    if (!ids.length) break;
+    const regions = new Map();
+    for await (const {data} of records("region_weather",{placeId:ids})) regions.set(data.placeId,data);
+    for (const id of ids) if (regions.has(id)) return regions.get(id);
+    batch = Math.min(50,batch*2);
   }
 }
-// Folios bind the actor's components only. On arrival refresh that slice
-// inside the movement receipt, or retire the old cue if the sky is unknown.
-function arrivalSky() {
-  const componentWrites = [];
-  for (const person of entities) {
-    if (!event.entityId || person.kind !== "person" || (person.entityId !== event.entityId &&
-        person.attributes?.aboardVehicleId !== event.entityId)) continue;
-    const sky = localSky(person);
-    if (sky || bp.component(person.entityId,"localSky")?.sensorySummary)
-      componentWrites.push({ entityId: person.entityId, componentId: "localSky", data: sky ?? { observed: false } });
+async function observe(actor) {
+  const id = actor.entityId, sky = await localSky(actor);
+  if (sky) await bp.put("sensory_conditions",id,{...observation(sky),ownerEntityId:id});
+  else if (await bp.get("sensory_conditions",id)) await bp.tombstone("sensory_conditions",id);
+  return !!sky;
+}
+async function arrivalSky() {
+  if (!event.entityId) throw Error("Missing traveler for this weather report.");
+  const actor = await readEntity(event.entityId);
+  const observed = actor?.kind === "person" && await observe(actor);
+  return {output:{observed}};
+}
+async function readSky() {
+  const sky = (await bp.get("sensory_conditions",args.entityId))?.data;
+  if (!sky) throw Error("No local weather observation.");
+  return {output:sky,wordedSummary:sky.sensorySummary};
+}
+async function update(placeId, input, tick) {
+  const old = (await bp.get("region_weather",placeId))?.data;
+  if (tick && !old) {
+    if (event) return {output:{advanced:false}};
+    throw Error("Set regional weather first.");
   }
-  return { componentWrites };
-}
-function readSky() {
-  const actor = bp.entity(args.entityId);
-  if (actor?.kind !== "person" || entities.some(e => e.kind === "person" && e !== actor))
-    throw Error("Select one viewpoint");
-  const sky = localSky(actor);
-  if (!sky) throw Error("No local weather available");
-  return { output: sky };
-}
-function project(entityId, data, portalModifiers, horizonUpdates) {
-  const { condition, temperatureC, windKph, visibilityMeters, ambientNoiseDb, visualModifier, sensorySummary } = data;
-  const sky = { condition, temperatureC, windKph, visibilityMeters, ambientNoiseDb, visualModifier, sensorySummary };
-  const componentWrites = [{ entityId, componentId: "weatherState", data },
-    { entityId, componentId: "localSky", data: sky }];
-  for (const person of entities) if (person.kind === "person") {
-    const local = localSky(person,entityId,sky);
-    if (local) componentWrites.push({ entityId: person.entityId, componentId: "localSky", data: local });
-  }
-  return { componentWrites, portalModifiers, horizonUpdates, output: sky, wordedSummary: sensorySummary };
-}
-function weather() {
-  const entityId = event?.entityId ?? args.entityId;
-  const old = bp.component(entityId,"weatherState");
-  if (event && !old) return { output: { advanced: false } };
-  if (bp.entity(entityId)?.kind !== "place") throw Error("Select a place or region");
-  const input = event ? {} : args;
-  if (!event && Object.keys(input).length === 1) throw Error("Choose weather or a course");
-  const baseline = input.seasonalBaseline ?? old?.seasonalBaseline ?? { condition: "clear", temperatureC: 15, windKph: 5 };
+  const place = await requireEntity(placeId,"place");
+  const baseline = input.seasonalBaseline ?? old?.seasonalBaseline ?? {condition:"clear",temperatureC:15,windKph:5};
   const previous = old?.underlying ?? old ?? baseline;
-  let underlying = {
-    condition: input.condition ?? previous.condition, temperatureC: input.temperatureC ?? previous.temperatureC,
-    windKph: input.windKph ?? previous.windKph
-  };
-  const course = [...(input.stagedCourse ?? old?.stagedCourse ?? [])].sort((a,b) => a.atClockMs - b.atClockMs);
-  if (course.some((s,i) => i && s.atClockMs === course[i-1].atClockMs)) throw Error("Two weather stages start together");
-  const due = course.filter(s => s.atClockMs <= clockMs);
-  const stagedCourse = course.slice(due.length);
+  let underlying = stage({...previous,...input});
+  const course = [...(input.stagedCourse ?? old?.stagedCourse ?? [])];
+  if (!!input.nextCondition !== !!input.hoursFromNow) throw Error("Choose the next sky and how many hours from now.");
+  if (input.nextCondition) course.push({...underlying,condition:input.nextCondition,
+    atClockMs:clockMs+Math.round(input.hoursFromNow*3600000)});
+  course.sort((a,b)=>a.atClockMs-b.atClockMs);
+  if (course.some((s,i)=>i && s.atClockMs===course[i-1].atClockMs)) throw Error("Two weather stages start together.");
+  const due = course.filter(s=>s.atClockMs<=clockMs), stagedCourse = course.slice(due.length);
   const proposed = input.abnormalOverride ?? old?.abnormalOverride;
-  if (input.abnormalOverride && proposed.expiresAtClockMs <= clockMs) throw Error("Override already expired");
-  const active = proposed?.expiresAtClockMs > clockMs;
+  if (input.abnormalOverride && proposed.expiresAtClockMs<=clockMs) throw Error("Override already expired.");
+  const active = proposed?.expiresAtClockMs>clockMs;
   if (due.length) underlying = stage(due.at(-1));
-  else if (event && !course.length && !proposed) underlying = seasonal(baseline);
-  const visible = active ? stage({ ...underlying,...proposed }) : underlying;
+  else if (tick && !course.length && !proposed) underlying = seasonal(baseline);
+  const visible = sensory(active ? stage({...underlying,...proposed}) : underlying);
   const outdoorPortals = register(old?.outdoorPortals ?? [],input.portals);
-  const data = { ...sensory(visible), stagedCourse, seasonalBaseline: baseline, outdoorPortals,
-    ...(active ? { abnormalOverride: proposed, underlying } : {}),
-    overrideSummary: active ? proposed.reason : "None" };
-  data.acousticSummary = data.ambientNoiseDb ? data.ambientNoiseDb + " dB of masking" : "No added noise";
-  const horizons = [];
-  if (input.abnormalOverride || proposed && !active) {
-    horizons.push({ horizonId: "weather." + entityId, kind: "horizon", title: "Unusual weather",
-      dueClockMs: proposed.expiresAtClockMs, payload: { ...proposed, placeId: entityId, active } });
+  const courseLength = (input.stagedCourse ? course.length+1 : (old?.courseLength ?? 1)+(input.nextCondition ? 1 : 0));
+  const output = {...visible,placeId,label:place.canonicalName,observedAt:clockMs,stagedCourse,seasonalBaseline:baseline,
+    observerEntityIds:input.observerEntityIds ?? old?.observerEntityIds ?? [],outdoorPortals,
+    ...(active ? {abnormalOverride:proposed,underlying} : {}), overrideSummary:active ? proposed.reason : "None",
+    temperature:visible.temperatureC+" °C · "+Math.round(visible.temperatureC*1.8+32)+" °F",
+    acousticSummary:visible.ambientNoiseDb+" dB of masking",courseLength,completed:courseLength-stagedCourse.length,
+    phase:visible.condition.replaceAll("_"," ")};
+  await bp.put("region_weather",placeId,output);
+  if (input.stagedCourse) {
+    const keep = new Set(course.map(s=>s.atClockMs));
+    for (const s of old?.stagedCourse ?? []) if (!keep.has(s.atClockMs))
+      await bp.tombstone("forecasts",keyFor(placeId,s.atClockMs));
   }
-  return project(entityId,data,modifiers(outdoorPortals,data,input.portalIds),horizons);
+  for (const s of input.stagedCourse || input.nextCondition ? course : due) {
+    const at = new Date(s.atClockMs).toISOString().slice(0,16).replace("T"," ");
+    await bp.put("forecasts",keyFor(placeId,s.atClockMs),{...s,placeId,regionId:placeId,status:s.atClockMs<=clockMs ? "arrived" : "planned",
+      title:output.label+" · "+at,body:sensory(s).sensorySummary+" "+s.temperatureC+" °C"});
+  }
+  for (const id of output.observerEntityIds) await observe(await requireEntity(id,"person"));
+  for (const id of old?.observerEntityIds ?? []) if (!output.observerEntityIds.includes(id) &&
+    (await bp.get("sensory_conditions",id))?.data.placeId===placeId) await bp.tombstone("sensory_conditions",id);
+  const horizonUpdates = input.abnormalOverride || proposed && !active ? [{horizonId:"weather."+placeId,kind:"horizon",
+    title:"Unusual weather",dueClockMs:proposed.expiresAtClockMs,payload:{...proposed,placeId,active}}] : [];
+  return {output,portalModifiers:modifiers(outdoorPortals,output),horizonUpdates,wordedSummary:output.label+" · "+output.sensorySummary};
 }
-function applyPortals() {
-  const { entityId, portals } = args;
-  const old = bp.component(entityId,"weatherState");
-  if (!old) throw Error("Weather unavailable");
-  const data = { ...old, outdoorPortals: register(old.outdoorPortals,portals) };
-  const portalModifiers = modifiers(portals,data);
-  return { componentWrites: [{ entityId, componentId: "weatherState", data }], portalModifiers,
-    output: { portalModifiers }, wordedSummary: data.acousticSummary };
+async function setRegionWeather() { return update(args.placeId,args,false); }
+async function advanceWeatherFront() { return update(event?.entityId ?? args.placeId,{},true); }
+async function applyPortalSensoryModifiers() {
+  const old = (await bp.get("region_weather",args.placeId))?.data;
+  if (!old) throw Error("Set regional weather first.");
+  const outdoorPortals = register(old.outdoorPortals,args.portals);
+  const portalModifiers = modifiers(outdoorPortals,old,args.portalIds);
+  if (!portalModifiers.length) throw Error("Register outdoor passages with dry conditions first.");
+  await bp.put("region_weather",args.placeId,{...old,outdoorPortals});
+  return {output:{portalModifiers},portalModifiers,wordedSummary:old.label+" · "+old.acousticSummary};
 }
-`;
-
-export const weatherBlueprint: BlueprintBundle = defineBlueprint({
-  id: "weather", semver: "1.0.0", title: "Weather", description: "Local conditions and outdoor visibility and sound.",
-  dependencies: [], defaultGranularity: "narrative", defaultRuleBindingPolicy: "log_and_reconcile", guestSource,
-  guidanceFragments: [
-    { fragmentId: "weather-actor", audiences: ["pov_actor"], loadCondition: "scene_entity_present",
-      markdownPath: ".skills/blueprints/fragments/weather-actor.md" },
-    { fragmentId: "weather-steward", audiences: [...steward], loadCondition: "scene_entity_present",
-      markdownPath: ".skills/blueprints/fragments/weather-steward.md" },
-  ],
-  components: [
-    { componentId: "weatherState", schema: weatherState, audiences: [...steward] },
-    { componentId: "localSky", schema: union([obj(current),obj({ observed: lit(false) })]) },
-  ],
-  relations: [], archetypes: [],
-  verbs: [
-    { name: "set_weather", title: "Set weather", description: "Update current conditions, a course or an exceptional spell.",
-      audience: "gm_steward", approvalPolicy: "auto", handlerSource: "weather",
-      inputSchema: obj({ entityId: text, condition: opt(condition), temperatureC: opt(num()), windKph: opt(nonnegative),
-        stagedCourse: opt(stagedCourse), seasonalBaseline: opt(seasonalBaseline), abnormalOverride: opt(abnormalOverride),
-        portals: opt(outdoor), portalIds: opt(arr(text, { uniqueItems: true })) }), outputSchema: obj(current),
-      wordedReceiptTemplate: "{{output.sensorySummary}}" },
-    { name: "apply_portal_weather", title: "Apply outdoor conditions",
-      description: "Apply local weather to the original exposure of each outdoor passage.",
-      audience: "gm_steward", approvalPolicy: "auto", handlerSource: "applyPortals",
-      inputSchema: obj({ entityId: text, portals: arr(portal, { minItems: 1 }) }),
-      outputSchema: obj({ portalModifiers: arr(obj({ portalId: text, permeability: portalPermeabilitySchema })) }) },
-    { name: "read_sky", title: "Look outside", description: "Current local weather.",
-      audience: "pov_actor", approvalPolicy: "auto", handlerSource: "readSky",
-      inputSchema: obj({ entityId: text }), outputSchema: obj(current), wordedReceiptTemplate: "{{output.sensorySummary}}" },
-  ],
-  hooks: [
-    { hookId: "weather_course_tick", event: "onClockTick", scheduleId: "weather_step",
-      priority: 10, minGranularity: "narrative", handlerSource: "weather" },
-    { hookId: "weather_arrival", event: "onEvent", eventFilter: "pose_move",
-      priority: 10, minGranularity: "narrative", handlerSource: "arrivalSky" },
-  ],
-  viewSpecs: [
-    { hostSlot: "world.atlas.lens", specId: "localWeather", title: "Weather", audiences: [...steward],
-      entityKindFilter: "place", nodes: [
-        { type: "MetricRow", items: [
-          { label: "Temperature", unit: "°C", value: 0 }, { label: "Wind", unit: "km/h", value: 0 },
-          { label: "Visibility", unit: "m", value: 0 },
-        ] },
-        { type: "KeyValueList", entries: [
-          { label: "Sky", value: "Unknown" }, { label: "Background noise", value: "Unknown" },
-          { label: "Unusual weather", value: "None" },
-        ] },
-      ], bindings: [
-        ...["temperatureC","windKph","visibilityMeters"].map((path,i) => ({
-          target: "0.items."+i+".value", componentId: "weatherState", path,
-        })),
-        ...["sensorySummary","acousticSummary","overrideSummary"].map((path,i) => ({
-          target: "1.entries."+i+".value", componentId: "weatherState", path,
-        })),
-      ] },
-    { hostSlot: "play.pov.folio", specId: "outside", title: "Outside", audiences: ["pov_actor"],
-      nodes: [{ type: "Callout", tone: "info", title: "Weather", body: "No observation yet" }],
-      bindings: [{ target: "0.body", componentId: "localSky", path: "sensorySummary" }] },
-  ],
+`,
 });

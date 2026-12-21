@@ -1,4 +1,4 @@
-// CORE §9.2 #9 and CR1.7. QuickJS code. A payday has two dates. The nominal
+// CORE §9.3 #8 and CR1.7. QuickJS code. A payday has two dates. The nominal
 // one is the persistent key even when a workday rule moves the event.
 export const calendarSource = String.raw`
 const dayMs = 86400000;
@@ -9,7 +9,7 @@ const phases = ["New moon","Waxing crescent","First quarter","Waxing gibbous","F
 const mod = (n,d) => ((n % d) + d) % d;
 const pad = (n,digits=2) => String(n).padStart(digits,"0");
 
-function calendar(c) {
+function calendar(c, observances = []) {
   if (!c) throw Error("Calendar not configured");
   const custom = c.kind === "custom";
   if (custom && !c.months) throw Error("Custom calendars need months");
@@ -23,7 +23,15 @@ function calendar(c) {
     throw Error("Invalid workweek");
   const yearDays = custom ? c.months.reduce((sum,m)=>sum+m.days,0) : 0;
   const offset = ((c.offsetMinutes ?? 0) - (c.dayStartMinutes ?? 0))*60000 - (c.epochClockMs ?? 0);
-  const dayOf = ms => Math.floor((ms + offset)/dayMs);
+  const shifts = [...c.daylightSaving ?? []].sort((a,b)=>a.fromClockMs-b.fromClockMs);
+  if (shifts.some((r,i)=>r.fromClockMs>=r.toClockMs || i && shifts[i-1].toClockMs>r.fromClockMs))
+    throw Error("Check daylight saving dates.");
+  const clockOffset = ms => offset + (shifts.find(r=>ms>=r.fromClockMs && ms<r.toClockMs)?.offsetMinutes ?? 0)*60000;
+  const dayOf = ms => Math.floor((ms + clockOffset(ms))/dayMs);
+  const instant = index => {
+    const estimate = index*dayMs-offset;
+    return index*dayMs-clockOffset(estimate);
+  };
   const festivals = c.festivals ?? [];
   const eras = [...c.eras ?? []].sort((a,b)=>b.startYear-a.startYear);
   if (new Set(eras.map(e=>e.startYear)).size !== eras.length) throw Error("Two eras start together");
@@ -33,9 +41,65 @@ function calendar(c) {
   }
   const payDays = [...c.payDays ?? [1,15]].sort((a,b)=>a-b);
   const scheduleId = c.scheduleId ?? "payday_1_15";
+  if (scheduleId==="calendar_day") throw Error("Choose a separate payday schedule.");
   if ((c.payCycle === "custom" && !c.payDays) || (c.payCycle === "1st_and_15th" && c.payDays)
       || payDays.some(d=>!lengths.some(n=>d<=n))) throw Error("Invalid pay cycle");
 
+  // Compute a year's holidays once. Relative rules can cross either year boundary.
+  const years = new Map(), definitions = new Map(observances.map(o=>[o.name,o]));
+  function holidays(year) {
+    if (years.has(year)) return years.get(year);
+    const days = new Map(), visiting = new Set(), resolved = new Map();
+    const lens = [...lengths];
+    if (!custom && (year%4 || year%100===0 && year%400)) lens[1]=28;
+    function first(month) {
+      if (custom) return (year-(c.epochYear ?? 1))*yearDays + lens.slice(0,month-1).reduce((s,d)=>s+d,0);
+      const d = new Date(0);
+      d.setUTCFullYear(year,month-1,1);
+      return d.getTime()/dayMs;
+    }
+    function resolve(o) {
+      if (!o || visiting.has(o.name)) throw Error("Choose an existing holiday without a circular reference.");
+      if (resolved.has(o.name)) return resolved.get(o.name);
+      visiting.add(o.name);
+      let at;
+      if (o.kind==="easter") {
+        if (custom) throw Error("Easter needs a Gregorian calendar.");
+        const a=mod(year,19), b=Math.floor(year/100), d=mod(year,100);
+        const h=mod(19*a+b-Math.floor(b/4)-Math.floor((b-Math.floor((b+8)/25)+1)/3)+15,30);
+        const l=mod(32+2*mod(b,4)+2*Math.floor(d/4)-h-mod(d,4),7);
+        const n=h+l-7*Math.floor((a+11*h+22*l)/451)+114;
+        at=first(Math.floor(n/31))+mod(n,31);
+      } else if (o.kind==="relative") at=resolve(definitions.get(o.relativeTo));
+      else {
+        if (!lengths[o.month-1]) throw Error("Choose a valid month.");
+        const start=first(o.month), len=lens[o.month-1];
+        if (o.kind==="fixed") {
+          if (!o.day || o.day>lengths[o.month-1]) throw Error("Choose a valid day.");
+          if (o.day<=len) at=start+o.day-1;
+        } else {
+          if (!o.nth || !(o.weekday>=0 && o.weekday<week)) throw Error("Choose a weekday and occurrence.");
+          const weekday = i => mod(i+(c.epochWeekday ?? (custom ? 0 : 4)),week);
+          const end=start+len-1;
+          const match=o.nth>0 ? start+mod(o.weekday-weekday(start),week)+(o.nth-1)*week
+            : end-mod(weekday(end)-o.weekday,week)+(o.nth+1)*week;
+          if (match>=start && match<=end) at=match;
+        }
+      }
+      if (at!==undefined) at+=o.offsetDays ?? 0;
+      visiting.delete(o.name);
+      resolved.set(o.name,at);
+      return at;
+    }
+    for (const o of observances) {
+      const at=resolve(o);
+      if (at===undefined) continue;
+      if (!days.has(at)) days.set(at,[]);
+      days.get(at).push(o);
+    }
+    years.set(year,days);
+    return days;
+  }
   function date(dayIndex) {
     let year, month, day, monthName, season, length;
     if (custom) {
@@ -64,6 +128,7 @@ function calendar(c) {
     if (!Number.isSafeInteger(year)) throw Error("Date outside calendar range");
     const weekdayIndex = mod(dayIndex+(c.epochWeekday ?? (custom ? 0 : 4)),week);
     const today = festivals.filter(f=>f.month===month && f.day===day);
+    if (observances.length) for (const y of [year-1,year,year+1]) today.push(...holidays(y).get(dayIndex) ?? []);
     const workingDay = (working ? working.includes(weekdayIndex) : custom || weekdayIndex>0 && weekdayIndex<6)
       && !today.some(f=>f.holiday);
     const key = (year<0 ? "-" : "") + pad(Math.abs(year),4)+"-"+pad(month)+"-"+pad(day);
@@ -74,7 +139,7 @@ function calendar(c) {
   // moves forward, dates after the last open day still have to be paid.
   const shift = c.payAdjustment==="next_workday" ? 1 : c.payAdjustment==="previous_workday" ? -1 : 0;
   function openDay(index, direction) {
-    const limit = (festivals.length+1)*week;
+    const limit = (festivals.length+observances.length+1)*week;
     for (let i=0;i<=limit;i++,index+=direction) if (date(index).workingDay) return index;
     throw Error("Pay cycle has no reachable workday");
   }
@@ -84,7 +149,7 @@ function calendar(c) {
   }
   function payDate(index) {
     const paid = shift ? openDay(index,shift) : index;
-    // Every calendar targets the same economy hook. Namespace its ledger
+    // Calendar events address schedules only. Namespace its ledger
     // key by schedule while keeping the actual (adjusted) date separate.
     const nominal = date(index).key;
     const periodKey = scheduleId === "payday_1_15" ? nominal : scheduleId+":"+nominal;
@@ -127,10 +192,10 @@ function calendar(c) {
       for (const d of payDays) if (d>=m.day && d<=m.length && first+d-1<=last) {
         const {periodKey,paid,dateKey} = payDate(first+d-1);
         periodKeys.push(periodKey);
-        const data = {calendarEntityId:entityId, dateKey, dueClockMs:paid*dayMs-offset, scheduleId};
+        const data = {calendarEntityId:entityId, dateKey, dueClockMs:instant(paid), scheduleId};
         events.push({type:"calendar.payday",entityId,periodKey,scheduleId:data.scheduleId,data});
         for (const target of c.paydayEntityIds ?? [entityId]) {
-          events.push({type:"onClockTick",entityId:target,scheduleId:"payday_1_15",periodKey,data});
+          events.push({type:"onClockTick",entityId:target,scheduleId,periodKey,data});
         }
       }
       i = first+m.length;
@@ -141,45 +206,124 @@ function calendar(c) {
         for (const delta of [0,1]) {
           const boundary = first+f.day-1+delta;
           if (boundary>start && boundary<=end) events.push({type:"calendar.festival",entityId,
-            periodKey:date(boundary).key,data:{name:f.name,active:delta===0,dueClockMs:boundary*dayMs-offset}});
+            periodKey:date(boundary).key,data:{name:f.name,active:delta===0,dueClockMs:instant(boundary)}});
         }
       }
       i = first+m.length;
     }
+    const seen = new Set();
+    if (observances.length) for (let y=date(start).year-1;y<=date(end).year+1;y++) {
+      for (const [day,list] of holidays(y)) for (const o of list) for (const delta of [0,1]) {
+        const boundary = day+delta;
+        const key = keyFor(o.name,boundary,delta);
+        if (boundary<=start || boundary>end || seen.has(key)) continue;
+        seen.add(key);
+        events.push({type:"calendar.festival",entityId,periodKey:date(boundary).key,
+          data:{name:o.name,active:!delta,dueClockMs:instant(boundary)}});
+      }
+    }
     events.sort((a,b)=>a.data.dueClockMs-b.data.dueClockMs);
     return {output:{periodKeys,projection:projection(to)},emitEvents:events};
   }
-  return {projection,cross};
+  const localTime = ms => {
+    const minutes = mod(Math.floor((ms+clockOffset(ms))/60000)+(c.dayStartMinutes ?? 0),1440);
+    return pad(Math.floor(minutes/60))+":"+pad(minutes%60);
+  };
+  return {projection,cross,localTime,week,workweek:working ?? Array.from({length:week},(_,i)=>i).filter(i=>custom || i>0 && i<6),
+    weekday:i=>c.weekdays?.[i] ?? (week===7 ? weekdays[i] : "Day "+(i+1)),payDays};
 }
 
-function publish(entityId,config,data) {
-  return [...new Set([entityId,...config.observerEntityIds ?? []])].map(target=>({
-    componentId:"clockProjection",entityId:target,data
-  }));
+async function system(placeId,config) {
+  const list = [];
+  for await (const row of records("observances",{parentRecordId:placeId})) list.push(row.data);
+  return calendar(config,list);
 }
-function configureCalendar({args,clockMs}) {
-  const {entityId,...config} = args;
-  const output = calendar(config).projection(clockMs);
-  return {output,componentWrites:[{entityId,componentId:"calendarSystem",data:config},...publish(entityId,config,output)]};
+async function source(placeId,optional=false) {
+  const item = (await bp.get("calendars",placeId))?.data;
+  if (!item && optional) return;
+  if (!item?.config) throw Error("Set the local calendar first.");
+  return item;
 }
-function projectDate({args,clockMs,bp}) {
-  const source = args.calendarEntityId ?? args.entityId;
-  const config = bp.component(source,"calendarSystem");
-  if (source!==args.entityId && !config?.observerEntityIds?.includes(args.entityId))
-    throw Error("Calendar unavailable to this observer");
-  return {output:calendar(config).projection(args.clockMs ?? clockMs)};
+async function publish(placeId,name,config,engine,date) {
+  const cycleSummary = date.cycles.map(c=>c.name+" "+Math.floor(100*c.fraction)+"%").join(" · ") || "None";
+  const data = {placeId,name,date,cycleSummary,localTime:engine.localTime(date.clockMs)};
+  await bp.put("calendars",placeId,{...data,ownerEntityId:placeId,status:"local",config});
+  for (const id of config.observerEntityIds ?? []) {
+    await requireEntity(id,"person");
+    await bp.put("calendars",keyFor("observer",id),{...data,ownerEntityId:id,status:"observed"});
+  }
+  await bp.put("cultural_norms",placeId,{calendarId:placeId,name,placeId,
+    workweek:engine.workweek.map(engine.weekday).join(", ") || "No workdays",payCycle:engine.payDays.join(", "),
+    offsetMinutes:config.offsetMinutes ?? 0,status:date.workingDay ? "working" : "rest"});
 }
-function advance(entityId,from,to,bp) {
-  const config = bp.component(entityId,"calendarSystem");
-  const crossed = calendar(config).cross(entityId,from,to);
-  return {...crossed,componentWrites:publish(entityId,config,crossed.output.projection),
-    wordedSummary:crossed.output.projection.localDate};
+async function configureCalendar() {
+  const {placeId,name,...rules} = args;
+  const place = await requireEntity(placeId,"place");
+  const prior = (await bp.get("calendars",placeId))?.data;
+  const config = {...(prior?.config?.kind===rules.kind ? prior.config : {}),...rules};
+  const engine = await system(placeId,config);
+  const output = engine.projection(Math.max(clockMs,prior?.date.clockMs ?? clockMs));
+  for (const id of prior?.config?.observerEntityIds ?? []) if (!config.observerEntityIds?.includes(id)) {
+    const key = keyFor("observer",id);
+    if ((await bp.get("calendars",key))?.data.placeId===placeId) await bp.tombstone("calendars",key);
+  }
+  await publish(placeId,name ?? prior?.name ?? place.canonicalName,config,engine,output);
+  return {output,wordedSummary:output.localDate};
 }
-function advancePayPeriod({args,bp}) {
-  return advance(args.entityId,args.fromClockMs,args.toClockMs,bp);
+async function projectDate() {
+  const output = (await bp.get("calendars",keyFor("observer",args.entityId)))?.data.date;
+  if (!output) throw Error("No calendar for this observer.");
+  return {output,wordedSummary:output.localDate};
 }
-function tickDay({event,clockMs,bp}) {
-  const from = event.data?.fromClockMs ?? bp.component(event.entityId,"clockProjection")?.clockMs;
-  return advance(event.entityId,from,event.data?.toClockMs ?? clockMs,bp);
+async function addObservance() {
+  const {placeId,name} = args, settings = await source(placeId);
+  const output = {...args,calendarId:placeId};
+  await bp.put("observances",keyFor(placeId,name),output);
+  const engine = await system(placeId,settings.config);
+  await publish(placeId,settings.name,settings.config,engine,engine.projection(settings.date.clockMs));
+  return {output,wordedSummary:"Calendar updated for "+name};
+}
+async function scheduleEvent() {
+  const {placeId,name,dueClockMs,hoursFromNow,...fields} = args;
+  if ((dueClockMs===undefined)===(hoursFromNow===undefined)) throw Error("Choose one due date.");
+  const settings = await source(placeId);
+  const engine = await system(placeId,settings.config);
+  const due = dueClockMs ?? settings.date.clockMs+Math.round(hoursFromNow*3600000);
+  if (due<settings.date.clockMs) throw Error("Choose an upcoming date.");
+  const eventId = keyFor(placeId,name,due);
+  if (await bp.get("scheduled_events",eventId)) throw Error("Already scheduled.");
+  const title = name+" · "+engine.projection(due).localDate+" "+engine.localTime(due);
+  const output = {...fields,placeId,name,calendarId:placeId,eventId,dueClockMs:due,title,
+    body:fields.description ?? (fields.kind==="timeDue" ? "Decision needed when due" : "Standing action"),status:"scheduled"};
+  await bp.put("scheduled_events",eventId,output);
+  return {output,wordedSummary:title};
+}
+async function advanceCalendarDate() {
+  const placeId = event?.entityId ?? args.placeId;
+  const settings = await source(placeId,!!event && !event.scheduleId);
+  if (!settings) return {output:{advanced:false}};
+  const from = settings.date.clockMs;
+  const change = event ? event.data ?? {} : args;
+  if (change.toClockMs!==undefined && change.days) throw Error("Choose one end date.");
+  const to = change.toClockMs ?? (change.days ? from+change.days*dayMs : clockMs);
+  if (event && to<from) return {output:{through:from}};
+  const engine = await system(placeId,settings.config), crossed = engine.cross(placeId,from,to);
+  const date = crossed.output.projection;
+  await publish(placeId,settings.name,settings.config,engine,date);
+  const horizonUpdates = [];
+  let settled = 0;
+  for await (const {recordId,data} of records("scheduled_events",{parentRecordId:placeId,statusKey:"scheduled"},{sortBy:"sortNum"})) {
+    if (data.dueClockMs>to) break;
+    const decision = data.kind==="timeDue";
+    const next = {...data,status:decision ? "due" : "settled",body:(decision ? "Decision due · " : "Ran · ")+data.body};
+    await bp.put("scheduled_events",recordId,next);
+    if (decision) horizonUpdates.push({horizonId:"agenda."+recordId,kind:"horizon",title:data.name,payload:next,dueClockMs:data.dueClockMs});
+    else crossed.emitEvents.push({type:"calendar.standingRun",entityId:data.ownerEntityId ?? placeId,periodKey:recordId,data:next});
+    settled++;
+  }
+  crossed.emitEvents.sort((a,b)=>a.data.dueClockMs-b.data.dueClockMs);
+  crossed.emitEvents.push({type:"calendar.localDay",entityId:placeId,periodKey:date.dateKey,
+    data:{workingDay:date.workingDay,weekday:date.weekdayIndex,localTime:engine.localTime(to)}});
+  return {output:{...crossed.output,settled},emitEvents:crossed.emitEvents,horizonUpdates,wordedSummary:date.localDate+" · "+settled+" due"};
 }
 `;

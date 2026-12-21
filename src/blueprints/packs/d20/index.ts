@@ -1,8 +1,9 @@
-// CORE §§3.3, 9.2 #4 and UX §4. The odds and the committed card share
+// CORE §§3.3, 9.3 #10 and UX §4. The odds and the committed card share
 // a single calculation. Only a committed trial supplies a timeline projection.
 import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, text, type BlueprintBundle } from "../../sdk/schema";
-import { bind, castAudiences, form, rules, training, verb } from "../sheets/authoring";
+import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { castAudiences, companion, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
+  rules, steward, timeline, training, verb } from "../sheets/authoring";
 
 const abilities = ["might", "agility", "stamina", "reason", "intuition", "presence"] as const;
 const saves = ["fortitude", "reflex", "will"] as const;
@@ -25,69 +26,159 @@ const card = obj({
   modifierTotal: int(), modifierBreakdown, total: int(), dc: int(), margin: int(), oddsPercent: num(),
   outcome: oneOf(["critical_success", "success", "failure", "critical_failure"]), wordedSummary: text,
 });
-const roll = verb("roll_trial", "Roll a trial", "Ability, skill or saving throw against a difficulty.", "pov_actor",
-  trial, card, "rollTrial");
+const identity = { ownerEntityId: text, status: text, label: text };
+const profile = obj({ ...identity, ...fields, skillSummary: text, conditionLabel: text, abilitySummary: text, slotSummary: text });
+const level = int({ minimum: 1 }), capacity = int({ minimum: 0 });
+const slot = obj({ ...identity, profileId: text, level, remaining: capacity, capacity });
+const receipt = obj({ ...identity, profileId: text, sequence: int(), trial: card, body: text, breakdown: text });
+const setup = verb("setAbilityScores", "Set training", "Set ability scores and update training and spell slots.", "gm_steward",
+  obj({ entityId: text, abilities: opt(fields.abilities), ...Object.fromEntries(abilities.map(k => [k,opt(int())])),
+    skills: opt(fields.skills), saves: opt(fields.saves), proficiencyBonus: opt(fields.proficiencyBonus),
+    modifiers: opt(fields.modifiers), conditions: opt(fields.conditions), spellSlots: opt(arr(obj({ level, capacity, remaining: opt(capacity) }))),
+    skillName: opt(text), skillRank: opt(int({ minimum: 0 })), skillAbility: opt(ability), skillBonus: opt(int()),
+    slotLevel: opt(level), slotCapacity: opt(capacity) }), profile, "setAbilityScores");
+const challenge = { entityId: text, dc: int(), advantage: opt(bool()), disadvantage: opt(bool()) };
+const check = verb("rollCheck", "Roll a check", "Try a skill or ability against a difficulty.", "pov_actor",
+  obj({ ...challenge, ability: opt(ability), skill: opt(text) }), card, "rollCheck");
+const resist = verb("rollSavingThrow", "Roll a saving throw", "Resist an effect against a difficulty.", "pov_actor",
+  obj({ ...challenge, save }), card, "rollSavingThrow");
+const spend = verb("spendSpellSlot", "Spend a spell slot", "Use one spell slot at this level.", "pov_actor",
+  obj({ entityId: text, level }), slot, "spendSpellSlot");
+const rest = verb("completeRest", "Complete rest", "Restore expended spell slots.", "pov_actor",
+  obj({ entityId: text }), obj({ restored: capacity, slotSummary: text }), "completeRest");
+const effect = verb("apply_condition", "Change a condition", "Add or remove a named modifier.", "gm_steward",
+  obj({ entityId: text, condition: text, remove: opt(bool()), value: opt(int()), target: opt(text) }), profile, "condition");
+const trials = [check, resist].map(v => form(v, [
+  ...(v === resist ? [{ key: "save", label: "Saving throw", kind: "enum" as const, options: [...saves], required: true }] :
+    [{ key: "skill", label: "Skill", kind: "text" as const }, { key: "ability", label: "Ability", kind: "enum" as const, options: [...abilities] }]),
+  { key: "dc", label: "Difficulty", kind: "number", required: true, step: 1 },
+  { key: "advantage", label: "Advantage", kind: "toggle" }, { key: "disadvantage", label: "Disadvantage", kind: "toggle" },
+], "Roll"));
+function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
+  const workspace = hostSlot === "world.systems.workspace", pov = hostSlot === "play.pov.folio";
+  return { hostSlot, specId, title: "Trials and training", ...companion,
+    audiences: workspace ? steward : pov ? ["pov_actor"] : castAudiences,
+    workspace: { archetype: "dossier", query: "profiles" },
+    queries: { profiles: { tableId: "ability_profiles", sortBy: "sortText", limit: 16,
+      ...(!workspace && { filters: { ownerEntityId: "$selectedId" } }) } },
+    $bind: { Fortitude: "profiles.saves.fortitude", Reflex: "profiles.saves.reflex", Will: "profiles.saves.will",
+      Abilities: "profiles.abilitySummary", Skills: "profiles.skillSummary", Conditions: "profiles.conditionLabel",
+      "Spell slots": "profiles.slotSummary", Proficiency: "profiles.proficiencyBonus" },
+    nodes: [metrics("Fortitude","Reflex","Will"), details("Abilities","Skills","Conditions","Proficiency","Spell slots"),
+      ledger({ label: "Character", abilitySummary: "Abilities", skillSummary: "Skills", slotSummary: "Spell slots" },
+        "No training recorded", "Set ability scores to begin making checks."),
+      ...(pov ? [...trials, form(spend,[{ kind: "number", key: "level", label: "Spell level", min: 1, step: 1, required: true }],"Spend slot"),
+        form(rest,[],"Restore slots")] : workspace ? [
+        form(setup, [...abilities.map(key => ({ kind: "number" as const, key, label: key[0].toUpperCase()+key.slice(1), step: 1 })),
+          { kind: "number", key: "proficiencyBonus", label: "Proficiency bonus", min: 0, step: 1 },
+          { kind: "text", key: "skillName", label: "Skill" },
+          { kind: "enum", key: "skillAbility", label: "Ability for this skill", options: [...abilities] },
+          { kind: "number", key: "skillRank", label: "Skill rank", min: 0, step: 1 },
+          { kind: "number", key: "skillBonus", label: "Other training bonus", step: 1 },
+          { kind: "number", key: "slotLevel", label: "Spell level", min: 1, step: 1 },
+          { kind: "number", key: "slotCapacity", label: "Slots at this level", min: 0, step: 1 }],"Save training"),
+        form(effect,[{ kind: "text", key: "condition", label: "Condition", required: true },
+          { kind: "number", key: "value", label: "Modifier", step: 1 }, { kind: "toggle", key: "remove", label: "Remove" }],"Save effect")] : [])] };
+}
 
 export const d20Blueprint: BlueprintBundle = defineBlueprint({
-  ...rules("d20", "Trials and training", "Ability scores, skills, saving throws and the odds of a trial."),
+  ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.0.0",
   competenceContributors: ["d20.skills"],
   components: [{ componentId: "d20Sheet", schema: sheet }, { componentId: "trialCard", schema: card }],
-  verbs: [
-    verb("set_d20_sheet", "Set training", "Replace scores and training for a character.", "gm_steward",
-      obj({ entityId: text, ...fields }), sheet, "setSheet"),
-    roll,
-    verb("preview_odds", "Check the odds", "Chance of success with each contribution.", "pov_actor", trial, odds, "preview"),
-    verb("apply_condition", "Change a condition", "Add or remove a named effect on trials.", "gm_steward",
-      obj({ entityId: text, condition: text, remove: opt(bool()), value: opt(int()), target: opt(text) }), sheet, "condition"),
+  tables: [
+    defineBlueprintTable({ tableId: "ability_profiles", schema: profile, uniqueBy: "ownerEntityId", refs: [ownerRef],
+      indexMap: { ownerEntityId: "ownerEntityId", statusKey: "status", sortText: "label" }, omnibarIndex: { label: "label", subtitle: "skillSummary" } }),
+    ...(["skill_checks","spell_slots"] as const).map(tableId => defineBlueprintTable({ tableId,
+      schema: tableId === "skill_checks" ? receipt : slot, refs: [ownerRef,parentRef("profileId","ability_profiles")],
+      indexMap: { ownerEntityId: "ownerEntityId", parentRecordId: "profileId", statusKey: "status",
+        sortNum: tableId === "skill_checks" ? "sequence" : "level", sortText: "label" },
+      ...(tableId === "spell_slots" && { uniqueBy: ["ownerEntityId","level"] }), omnibarIndex: { label: "label" } })),
   ],
-  viewSpecs: [
-    { hostSlot: "cast.dossier.tab", specId: "training", title: "Trials and training", audiences: castAudiences,
-      nodes: [
-        { type: "MetricRow", items: [{ label: "Fortitude", value: 0 }, { label: "Reflex", value: 0 }, { label: "Will", value: 0 }] },
-        { type: "KeyValueList", entries: [{ label: "Skills", value: "None" }, { label: "Proficiency", value: 0 }] },
-        { type: "BadgeStrip", badges: [{ label: "No conditions" }] },
-      ],
-      bindings: bind("d20Sheet", { "0.items.0.value": "saves.fortitude", "0.items.1.value": "saves.reflex",
-        "0.items.2.value": "saves.will", "1.entries.0.value": "skillSummary", "1.entries.1.value": "proficiencyBonus",
-        "2.badges.0.label": "conditionLabel" }) },
-    { hostSlot: "play.pov.folio", specId: "attempt", title: "Trials", audiences: ["pov_actor"],
-      nodes: [form(roll, [
-        { key: "skill", kind: "text", label: "Skill" },
-        { key: "ability", kind: "enum", label: "Ability", options: [...abilities] },
-        { key: "save", kind: "enum", label: "Saving throw", options: [...saves] },
-        { key: "dc", kind: "number", label: "Difficulty", required: true, step: 1 },
-        { key: "advantage", kind: "toggle", label: "Advantage" },
-        { key: "disadvantage", kind: "toggle", label: "Disadvantage" },
-      ], "Roll")] },
-    { hostSlot: "timeline.receipt.card", specId: "trial", title: "Trial", audiences: castAudiences,
-      nodes: [{ type: "Callout", title: "Trial", tone: "info", body: "Trial result" }],
-      bindings: bind("trialCard", { "0.body": "wordedSummary" }) },
-  ],
-  guestSource: training + `
-function current() {
-  const sheet = bp.component(args.entityId, "d20Sheet");
-  if (!sheet) throw new Error("Missing training sheet");
-  return sheet;
+  verbs: [setup,check,resist,spend,rest,effect,
+    verb("preview_odds", "Check the odds", "Chance of success with each contribution.", "pov_actor", trial, odds, "preview")],
+  viewSpecs: [dossier("world.systems.workspace","abilities"),dossier("cast.dossier.tab","training"),dossier("play.pov.folio","attempt"),
+    { hostSlot: "timeline.receipt.card", specId: "trial", title: "Trial results", audiences: castAudiences, ...companion,
+      queries: { checks: { tableId: "skill_checks", sortBy: "sortNum", direction: "desc", limit: 12 } },
+      $bind: { title: "checks.label", body: "checks.body", Modifiers: "checks.breakdown",
+        "ProgressBar.current": "checks.trial.oddsPercent" },
+      nodes: [{ type: "ProgressBar", label: "Chance of success", current: 0, max: 100, unit: "%" }, details("Modifiers"),
+        timeline("No rolls yet","Committed checks and saving throws appear here.")] }],
+  guestSource: training + pageSource + `
+async function current() {
+  const row = await bp.get("ability_profiles",args.entityId);
+  if (!row) throw Error("Set training first.");
+  return row.data;
 }
-function store(entityId, sheet, entityPatches) {
-  if (new Set(sheet.modifiers.map(m => m.id)).size !== sheet.modifiers.length) throw new Error("Repeated modifier");
-  const data = { ...sheet, conditionLabel: sheet.conditions.map(words).join(" · ") || "No conditions",
-    skillSummary: Object.entries(sheet.skills).map(([k,s]) => words(k) + " " + s.rank).join(", ") || "None" };
-  return { output: data, componentWrites: [{ entityId, componentId: "d20Sheet", data }], entityPatches };
+async function save(data) {
+  if (new Set(data.modifiers.map(m=>m.id)).size !== data.modifiers.length) throw Error("Repeated modifier.");
+  const list = [];
+  for await (const row of records("spell_slots",{ownerEntityId:args.entityId},{sortBy:"sortNum"}))
+    list.push(row.data.label+" · "+row.data.remaining+"/"+row.data.capacity);
+  const output = {...data,slotSummary:list.join(" · ") || "None", conditionLabel:data.conditions.map(words).join(" · ") || "None",
+    abilitySummary:Object.entries(data.abilities).map(([k,v])=>words(k)+" "+v).join(" · "),
+    skillSummary:Object.entries(data.skills).map(([k,s])=>words(k)+" "+s.rank).join(", ") || "None"};
+  await bp.put("ability_profiles",args.entityId,output);
+  return {output,wordedSummary:output.label+" · "+output.abilitySummary+" · "+output.slotSummary};
 }
-function setSheet() {
-  const { entityId, ...sheet } = args;
-  const tiers = ["novice", "competent", "practitioner", "expert", "master"];
-  const domains = Object.entries(sheet.skills).filter(([,s]) => s.rank > 0)
-    .map(([key,s]) => [key, tiers[Math.min(s.rank, tiers.length)-1], words(key) + " rank " + s.rank]);
-  return store(entityId, sheet, [competencePatch(entityId, domains)]);
+async function writeSlot(level,capacity,remaining) {
+  if (remaining>capacity) throw Error("More slots than capacity.");
+  const output = {ownerEntityId:args.entityId,profileId:args.entityId,level,capacity,remaining,
+    status:remaining ? "ready" : "spent",label:"Level "+level};
+  await bp.put("spell_slots",keyFor(args.entityId,level),output);
+  return output;
 }
-function condition() {
-  const sheet = current(), name = args.condition, conditions = new Set(sheet.conditions);
+async function setAbilityScores() {
+  const {entityId,abilities,spellSlots,slotLevel,slotCapacity,skills,saves,conditions,proficiencyBonus,modifiers} = args;
+  const actor = await requireEntity(entityId,"person");
+  const old = (await bp.get("ability_profiles",entityId))?.data;
+  const stats = {...old?.abilities,...abilities};
+  for (const key of ["might","agility","stamina","reason","intuition","presence"]) {
+    if (args[key] !== undefined) stats[key] = args[key];
+    if (stats[key] === undefined) throw Error("Enter all six abilities on a new sheet.");
+  }
+  const data = {ownerEntityId:entityId,status:"active",label:actor.canonicalName,abilities:stats,skills:skills ?? old?.skills ?? {},
+    saves:saves ?? old?.saves ?? {fortitude:0,reflex:0,will:0},conditions:conditions ?? old?.conditions ?? [],
+    proficiencyBonus:proficiencyBonus ?? old?.proficiencyBonus ?? 0,modifiers:modifiers ?? old?.modifiers ?? []};
+  if (args.skillName) {
+    const before = data.skills[args.skillName];
+    const ability = args.skillAbility ?? before?.ability;
+    if (!ability) throw Error("Choose an ability for this skill.");
+    data.skills = {...data.skills,[args.skillName]:{ability,rank:args.skillRank ?? before?.rank ?? 0,
+      misc:args.skillBonus ?? before?.misc ?? 0}};
+  } else if ([args.skillAbility,args.skillRank,args.skillBonus].some(v=>v!==undefined)) throw Error("Name the skill.");
+  if ((slotLevel === undefined)!==(slotCapacity === undefined)) throw Error("Specify a spell level and its capacity.");
+  const slots = [...spellSlots ?? [],...(slotLevel ? [{level:slotLevel,capacity:slotCapacity}] : [])];
+  if (new Set(slots.map(r=>r.level)).size !== slots.length) throw Error("Repeated spell level.");
+  if (slots.length && !old) await save(data);
+  for (const s of slots) await writeSlot(s.level,s.capacity,s.remaining ?? s.capacity);
+  const tiers = ["novice","competent","practitioner","expert","master"];
+  const domains = Object.entries(data.skills).filter(([,s])=>s.rank>0)
+    .map(([key,s])=>[key,tiers[Math.min(s.rank,tiers.length)-1],words(key)+" rank "+s.rank]);
+  return {...await save(data),entityPatches:[competencePatch(actor,domains)]};
+}
+async function spendSpellSlot() {
+  const sheet = await current();
+  const slot = (await bp.get("spell_slots",keyFor(args.entityId,args.level)))?.data;
+  if (!slot?.remaining) throw Error("No spell slots remain at this level.");
+  const output = await writeSlot(slot.level,slot.capacity,slot.remaining-1);
+  await save(sheet);
+  return {output,wordedSummary:output.label+" · "+output.remaining+" remaining"};
+}
+async function completeRest() {
+  const sheet = await current();
+  let restored = 0;
+  for await (const {data:s} of records("spell_slots",{ownerEntityId:args.entityId})) {
+    if (s.remaining<s.capacity) { restored += s.capacity-s.remaining; await writeSlot(s.level,s.capacity,s.capacity); }
+  }
+  const {output} = await save(sheet);
+  return {output:{restored,slotSummary:output.slotSummary},wordedSummary:"Restored "+restored+" spell slots"};
+}
+async function condition() {
+  const sheet = await current(), name = args.condition, conditions = new Set(sheet.conditions);
   const id = "condition:" + name;
   let modifiers = [...sheet.modifiers];
   if (args.remove) {
-    conditions.delete(name);
+    if (!conditions.delete(name)) throw Error("Condition not found.");
     modifiers = modifiers.filter(m => m.id !== id || m.source !== name);
   } else {
     conditions.add(name);
@@ -97,10 +188,10 @@ function condition() {
         kind: args.value < 0 ? "penalty" : "bonus" });
     } else if (args.target !== undefined) throw new Error("A targeted condition needs a value");
   }
-  return store(args.entityId, { ...sheet, conditions: [...conditions], modifiers }, []);
+  return save({ ...sheet, conditions: [...conditions], modifiers });
 }
-function calculate() {
-  const s = current();
+async function calculate() {
+  const s = await current();
   const { skill, save, ability, dc, advantage, disadvantage } = args;
   if ([skill, save, ability].filter(Boolean).length !== 1) throw new Error("Choose one skill, ability or saving throw");
   if (skill && !Object.hasOwn(s.skills, skill)) throw new Error("Unknown skill");
@@ -132,15 +223,18 @@ function calculate() {
   // A natural twenty always succeeds and a one always fails. Count ordered
   // pairs as integers, avoiding floating point cancellation in the preview.
   const wins = Math.max(1, Math.min(19, 21 + modifierTotal - dc));
-  const successChancePercent = edge > 0 ? (400 - (20 - wins) ** 2) / 4 : edge < 0 ? wins ** 2 / 4 : wins * 5;
+  const w = BigInt(wins), losses = 20n - w;
+  const favorable = edge > 0 ? 400n - losses*losses : edge < 0 ? w*w : 20n*w;
+  const successChancePercent = Number(favorable*100n)/400;
   return { edge, label, odds: { successChancePercent, modifierBreakdown, modifierTotal } };
 }
-function preview() {
-  const { odds } = calculate();
+async function preview() {
+  const { odds } = await calculate();
   return { output: odds, wordedSummary: odds.successChancePercent + "% chance of success" };
 }
-function rollTrial() {
-  const { edge, label, odds } = calculate(), { entityId, dc } = args;
+async function trialRoll(isSave) {
+  const { edge, label, odds } = await calculate(), { entityId, dc } = args;
+  if (!!args.save !== isSave) throw Error("Choose the right kind of trial.");
   const dieRolls = [bp.roll(20)];
   if (edge) dieRolls.push(bp.roll(20));
   const chosenRoll = edge > 0 ? Math.max(...dieRolls) : Math.min(...dieRolls);
@@ -152,7 +246,14 @@ function rollTrial() {
     Math.abs(odds.modifierTotal) + " = " + total + " against " + dc + " · " + odds.successChancePercent + "% chance";
   const output = { dieRolls, chosenRoll, modifierTotal: odds.modifierTotal, modifierBreakdown: odds.modifierBreakdown,
     total, dc, outcome, margin: total - dc, oddsPercent: odds.successChancePercent, wordedSummary };
-  return { output, wordedSummary, componentWrites: [{ entityId, componentId: "trialCard", data: output }] };
+  const sequence = snapshot.asOfStateSeq+1, key = keyFor(entityId,sequence);
+  if (await bp.get("skill_checks",key)) throw Error("A roll already exists for this action.");
+  await bp.put("skill_checks",key,{ownerEntityId:entityId,profileId:entityId,sequence,status:outcome,
+    label:words(label)+" · "+words(outcome),body:wordedSummary,trial:output,
+    breakdown:odds.modifierBreakdown.map(m=>words(m.source)+" "+m.value).join(" · ")});
+  return {output,wordedSummary};
 }
+async function rollCheck() { return trialRoll(false); }
+async function rollSavingThrow() { return trialRoll(true); }
 `,
 });

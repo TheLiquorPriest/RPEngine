@@ -1,7 +1,9 @@
-// CORE §9.1–9.2 #9, CR1.7 and UX §4. Cultural rules live over a reality's
+// CORE §9.1–9.3 #8, CR1.7 and UX §4. Cultural rules live over a reality's
 // clock. Only configuration and ticks publish a new head projection.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, id, text, type BlueprintBundle } from "../../sdk/schema";
+import { defineBlueprint, defineBlueprintTable, id, text, type BlueprintBundle } from "../../sdk/schema";
+import { companion, details, fieldsFor, kernelReads, ownerRef, pageSource, parentRef, place, placeRef, rules as pack,
+  steward, timeline, verb } from "../sheets/authoring";
 import { calendarSource } from "./projection";
 
 const positive = int({ minimum: 1 });
@@ -15,7 +17,8 @@ const rules = {
   months: opt(arr(obj({ name: text, days: positive, season: text }), { minItems: 1 })),
   epochYear: opt(int()), epochClockMs: opt(num()), epochWeekday: opt(index),
   weekLength: opt(positive), weekdays: opt(names), workweekDays: opt(arr(index, { uniqueItems: true })),
-  offsetMinutes: opt(int()), dayStartMinutes: opt(int({ minimum: 0, maximum: 1439 })),
+  offsetMinutes: opt(int()), daylightSaving: opt(arr(obj({ fromClockMs: int(), toClockMs: int(), offsetMinutes: int() }))),
+  dayStartMinutes: opt(int({ minimum: 0, maximum: 1439 })),
   lunarCycleDays: opt(num({ exclusiveMinimum: 0 })), lunarAnchorClockMs: opt(num()),
   astronomicalCycles: opt(arr(cycle)), festivals: opt(arr(festival)),
   payCycle: opt(oneOf(["1st_and_15th", "custom"])), payDays: opt(arr(positive, { uniqueItems: true, minItems: 1 })),
@@ -29,56 +32,87 @@ const projection = obj({
   cycles: arr(obj({ name: text, fraction: num({ minimum: 0, maximum: 1 }) })),
   activeFestivals: names, festivalDisplay: text, payPeriodKey: text, nextPayday: text, nextPeriodKey: text,
 });
-const binding = (target: string, path: string) => ({ componentId: "clockProjection", target, path });
-
+const common = { placeId: text, name: text };
+const observance = { ...common, kind: oneOf(["fixed","nth_weekday","easter","relative"]), month: opt(positive),
+  day: opt(positive), nth: opt(int()), weekday: opt(index), relativeTo: opt(text), offsetDays: opt(int()), holiday: opt(bool()) };
+const event = { ...common, kind: oneOf(["timeDue","standingRun"]), ownerEntityId: opt(text), description: opt(text) };
+const calendar = obj({ ...common, ownerEntityId: text, status: oneOf(["local","observed"]), date: projection,
+  config: opt(obj(rules)), cycleSummary: text, localTime: text });
+const norm = obj({ ...common, calendarId: text, workweek: text, payCycle: text, offsetMinutes: int(), status: text });
+const scheduled = obj({ ...event, calendarId: text, eventId: text, dueClockMs: int(), title: text, body: text,
+  status: oneOf(["scheduled","due","settled"]) });
+const configure = verb("configureCalendar","Set local calendar","Set the local date, sky, workweek and paydays.","gm_steward",
+  obj({ placeId: text, name: opt(text), ...rules }),projection,"configureCalendar");
+const observe = verb("addObservance","Add an observance","Set a festival or a nonworking day.","gm_steward",
+  obj(observance),obj({ ...observance, calendarId: text }),"addObservance");
+const schedule = verb("scheduleEvent","Schedule an event","Flag a decision or run a scheduled action when it falls due.","gm_steward",
+  obj({ ...event, dueClockMs: opt(int()), hoursFromNow: opt(num({ minimum: 0 })) }),scheduled,"scheduleEvent");
+const advance = verb("advanceCalendarDate","Advance the calendar","Post due events and pay periods through the chosen date.","gm_steward",
+  obj({ placeId: text, toClockMs: opt(int()), days: opt(positive) }),
+  obj({ periodKeys: names, projection, settled: index }),"advanceCalendarDate");
+const dateBindings = { "Local date": "local.date.localDate", Time: "local.localTime", Season: "local.date.season",
+  "Moon phase": "local.date.lunarPhaseLabel", "Next payday": "local.date.nextPayday", "Festivals today": "local.date.festivalDisplay",
+  "CycleDial.filled": "local.date.lunarMarks", "CycleDial.currentPhaseLabel": "local.date.lunarPhaseLabel",
+  "Other cycles": "local.cycleSummary" };
+const dateNodes = () => [
+  { type: "CycleDial" as const, label: "Moon", segments: 8, filled: 0, currentPhaseLabel: "No sky observed" },
+  details("Local date","Time","Season","Moon phase","Other cycles","Festivals today","Next payday"),
+];
+const local = { tableId: "calendars", filters: { statusKey: "local" }, sortBy: "sortText" } as const;
+const parent = [placeRef,parentRef("calendarId","calendars")];
+const indexMap = { placeId: "placeId", statusKey: "status", sortText: "name", parentRecordId: "calendarId" };
 export const calendarCultureBlueprint: BlueprintBundle = defineBlueprint({
-  id: "calendar-culture", semver: "1.0.0", dependencies: [], title: "Calendar and customs",
-  description: "Local dates, workdays, festivals and pay periods.",
-  defaultGranularity: "narrative", defaultRuleBindingPolicy: "log_and_reconcile",
-  guidanceFragments: [
-    { fragmentId: "calendar-culture-actor", audiences: ["pov_actor"], loadCondition: "scene_entity_present",
-      markdownPath: ".skills/blueprints/fragments/calendar-culture-actor.md" },
-    { fragmentId: "calendar-culture-steward", audiences: ["gm_steward", "author_horizon", "workshop_architect"],
-      loadCondition: "scene_entity_present", markdownPath: ".skills/blueprints/fragments/calendar-culture-steward.md" },
+  ...pack("calendar-culture","Calendar and customs","Local dates, workdays, festivals and pay periods."),
+  semver: "2.0.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
+  components: [{ componentId: "calendarSystem", schema: obj(rules) }, { componentId: "clockProjection", schema: projection }],
+  tables: [
+    defineBlueprintTable({ tableId: "calendars", schema: calendar, refs: [placeRef,ownerRef],
+      indexMap: { placeId: "placeId", ownerEntityId: "ownerEntityId", statusKey: "status", sortText: "name", sortNum: "date.clockMs" },
+      uniqueBy: ["ownerEntityId","status"], omnibarIndex: { label: "name", subtitle: "date.localDate" } }),
+    defineBlueprintTable({ tableId: "observances", schema: observe.outputSchema, refs: parent, audiences: steward,
+      indexMap: { ...indexMap, statusKey: "kind" }, uniqueBy: ["calendarId","name"], omnibarIndex: { label: "name" } }),
+    defineBlueprintTable({ tableId: "cultural_norms", schema: norm, refs: parent, audiences: steward,
+      indexMap, uniqueBy: "calendarId", omnibarIndex: { label: "name", subtitle: "workweek" } }),
+    defineBlueprintTable({ tableId: "scheduled_events", schema: scheduled, refs: [...parent,ownerRef], audiences: steward,
+      indexMap: { ...indexMap, ownerEntityId: "ownerEntityId", sortNum: "dueClockMs", numB: "dueClockMs" },
+      uniqueBy: ["calendarId","name","dueClockMs"], omnibarIndex: { label: "title", subtitle: "body" } }),
   ],
-  components: [
-    { componentId: "calendarSystem", schema: obj(rules) },
-    { componentId: "clockProjection", schema: projection },
-  ],
-  relations: [], archetypes: [], guestSource: calendarSource,
-  verbs: [
-    { name: "configure_calendar", title: "Set the calendar", description: "Local calendar and payment rules.",
-      audience: "gm_steward", approvalPolicy: "auto", handlerSource: "configureCalendar",
-      inputSchema: obj({ entityId: text, ...rules }), outputSchema: projection,
-      wordedReceiptTemplate: "Calendar set for {{output.localDate}}." },
-    { name: "project_date", title: "Read the date", description: "Local date and sky at a given instant.",
-      audience: "pov_actor", approvalPolicy: "auto", handlerSource: "projectDate",
-      inputSchema: obj({ entityId: text, calendarEntityId: opt(text), clockMs: opt(num()) }), outputSchema: projection,
-      wordedReceiptTemplate: "{{output.localDate}} · {{output.season}}" },
-    { name: "advance_pay_period", title: "Settle pay periods", description: "Paydays after the start through the end.",
-      audience: "gm_steward", approvalPolicy: "preview_before_commit", handlerSource: "advancePayPeriod",
-      inputSchema: obj({ entityId: text, fromClockMs: num(), toClockMs: num() }),
-      outputSchema: obj({ periodKeys: names, projection }), wordedReceiptTemplate: "Paydays through {{output.projection.localDate}}." },
-  ],
-  hooks: [{ hookId: "calendar_day", event: "onClockTick", scheduleId: "calendar_day",
-    priority: 0, minGranularity: "narrative", handlerSource: "tickDay" }],
+  verbs: [configure,observe,schedule,advance,verb("project_date","Read the date","Read the local date and sky.",
+    "pov_actor",obj({ entityId: text }),projection,"projectDate")],
+  hooks: [{ hookId: "calendar_day", event: "onPeriodTick", scheduleId: "calendar_day", priority: 0,
+    minGranularity: "narrative", handlerSource: "advanceCalendarDate" }],
   viewSpecs: [
-    { hostSlot: "world.atlas.lens", specId: "localCalendar", title: "Local calendar",
-      audiences: ["pov_actor", "gm_steward", "author_horizon", "workshop_architect"],
-      nodes: [
-        { type: "CycleDial", label: "Moon", segments: 8, filled: 1, currentPhaseLabel: "Lunar cycle" },
-        { type: "KeyValueList", entries: [
-          { label: "Local date", value: "Unknown" }, { label: "Season", value: "Unknown" },
-          { label: "Moon phase", value: "Unknown" }, { label: "Next payday", value: "Unknown" },
-          { label: "Festivals today", value: "None" },
-        ] },
-        { type: "BadgeStrip", badges: [{ label: "Festival calendar", tooltip: "Celebrations follow the local day." }] },
-      ],
-      bindings: [binding("0.filled", "lunarMarks"), ...["localDate", "season", "lunarPhaseLabel", "nextPayday", "festivalDisplay"]
-        .map((path, i) => binding("1.entries." + i + ".value", path))] },
-    { hostSlot: "play.pov.folio", specId: "today", title: "Today", audiences: ["pov_actor"],
-      nodes: [{ type: "KeyValueList", dense: true, entries: [
-        { label: "Local date", value: "Unknown" }, { label: "Season", value: "Unknown" },
-      ] }], bindings: [binding("0.entries.0.value", "localDate"), binding("0.entries.1.value", "season")] },
+    { ...companion, hostSlot: "world.systems.workspace", specId: "calendar", title: "Calendar and customs", audiences: steward,
+      workspace: { archetype: "timeline", query: "events", detailQuery: "selected" },
+      queries: { local, events: { tableId: "scheduled_events", sortBy: "sortNum", limit: 20 },
+        selected: { tableId: "scheduled_events", filters: { recordId: "$selectedId" } },
+        customs: { tableId: "cultural_norms", sortBy: "sortText" } },
+      $bind: { ...dateBindings, Workweek: "customs.workweek", "Pay cycle": "customs.payCycle", "Selected event": "selected.body" },
+      nodes: [...dateNodes(),details("Workweek","Pay cycle"),timeline("No events","Schedule a gathering or a recurring duty."),
+        details("Selected event"),
+        fieldsFor(configure,[place(),{ key: "name", kind: "text", label: "Calendar name" },
+          { key: "kind", kind: "entity", label: "Calendar", options: [{ id: "gregorian", label: "Gregorian" },
+            { id: "custom", label: "Existing custom calendar" }], required: true },
+          { key: "offsetMinutes", kind: "number", label: "Local offset in minutes", step: 1 },
+          { key: "observerEntityIds", kind: "entity_query", label: "Observers", entityKinds: ["person"], allowMultiple: true }]),
+        fieldsFor(observe,[place(),{ key: "name", kind: "text", label: "Name", required: true },
+          { key: "kind", kind: "entity", label: "Rule", required: true, options: [{ id: "fixed", label: "Fixed date" },
+            { id: "nth_weekday", label: "Weekday of the month" },{ id: "easter", label: "Easter" },{ id: "relative", label: "From another holiday" }] },
+          ...["Month","Day","Weekday","Nth"].map(label=>({ key: label.toLowerCase(), kind: "number" as const, label, step: 1 })),
+          { key: "relativeTo", kind: "text", label: "Other holiday name" },
+          { key: "offsetDays", kind: "number", label: "Days before or after", step: 1 }, { key: "holiday", kind: "toggle", label: "Day off" }]),
+        fieldsFor(schedule,[place(),{ key: "name", kind: "text", label: "Event name", required: true },
+          { key: "kind", kind: "entity", label: "When due", required: true, options: [{ id: "timeDue", label: "Request a decision" },
+            { id: "standingRun", label: "Run a standing action" }] },
+          { key: "ownerEntityId", kind: "entity_query", entityKinds: ["person"], label: "Character" },
+          { key: "description", kind: "text", label: "Details" },
+          { key: "hoursFromNow", kind: "number", label: "Hours from now", min: 0, required: true }]),
+        fieldsFor(advance,[place(),{ key: "days", kind: "number", label: "Days to advance", min: 1, step: 1 }])] },
+    { ...companion, hostSlot: "world.atlas.lens", specId: "localCalendar", title: "Local calendars", audiences: steward,
+      queries: { local }, $bind: { ...dateBindings, title: "local.name", body: "local.date.localDate" },
+      nodes: [...dateNodes(),timeline("No local calendars","Set a calendar for a place.")] },
+    { ...companion, hostSlot: "play.pov.folio", specId: "today", title: "Today", audiences: ["pov_actor"],
+      queries: { local: { tableId: "calendars", filters: { ownerEntityId: "$selectedId", statusKey: "observed" } } },
+      $bind: dateBindings, nodes: dateNodes() },
   ],
 });

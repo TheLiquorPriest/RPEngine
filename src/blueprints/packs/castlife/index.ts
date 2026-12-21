@@ -1,7 +1,10 @@
-// CORE §§3.3, 6.1, 9.1–9.2 and UX §4. One agenda reducer for off-stage
+// CORE §§3.3, 6.1, 9.1–9.3 and UX §4. One agenda reducer for off-stage
 // clock ticks, intersecting actors and explicit stewardship. All times are world time.
-import { arr, bool, int, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { defineBlueprint, text, type BlueprintBundle } from "../../sdk/schema";
+import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { BoardViewSchema } from "../../viewspec";
+import { companion, details, fieldsFor, kernelReads, ledger, metrics, ownerRef, pageSource, person, place,
+  placeRef, record, rules, steward, timeline, verb } from "../sheets/authoring";
 
 const position = obj({ x: num(), y: num(), z: num() });
 const landing = { targetPlaceId: text, anchorZone: text, defaultPosM: opt(position) };
@@ -27,249 +30,277 @@ const agenda = obj({
 const score = num({ minimum: 0, maximum: 100 });
 const condition = { hunger: score, fatigue: score, stress: score, statusSummary: text };
 const needs = obj({ ...condition, lastUpdatedClockMs: num() });
-const schedule = obj({ currentRoutine: text, nextCommitment: text, physicalNeeds: obj(condition) });
-const target = obj({ entityId: text });
-const setRoutine = union([
-  obj({ entityId: text, routines: opt(lists.routines), commitments: opt(lists.commitments),
-    occasions: opt(lists.occasions), usualHaunts: opt(lists.usualHaunts) }),
-  obj({ entityId: text, ...routine }),
-]);
-const updateNeeds = obj({
-  entityId: text, hunger: opt(score), fatigue: opt(score), stress: opt(score),
-  elapsedHours: opt(num({ minimum: 0 })), meal: opt(bool()), restHours: opt(num({ minimum: 0 })), strain: opt(score),
-});
-
-// Guest functions share the SDK's frozen snapshot. No host callbacks, timers or
-// lookups outside the selected slice. Higher priority wins, then stable id.
-const guestSource = `
-const hourMs = 3600000;
-const active = c => ["pending", "scheduled", "confirmed"].includes(c.status);
-const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
-function routineAt(a) {
-  const hour = ((clockMs / hourMs) % 24 + 24) % 24;
-  return a.routines.filter(r => r.startHour < r.endHour
-    ? hour >= r.startHour && hour < r.endHour
-    : hour >= r.startHour || hour < r.endHour)
-    .sort((p,q) => q.priority - p.priority || compare(p.routineId,q.routineId))[0];
+const hours = num({ minimum: 0 });
+const rates = obj({ hunger: hours, fatigue: hours, stress: hours, social: hours });
+const physical = obj({ ...condition, social: score, rates, lastUpdatedClockMs: int() });
+const common = { ownerEntityId: text, placeId: text, label: text, title: text, body: text };
+const destination = { anchorZone: opt(text), defaultPosM: opt(position) };
+const time = { startHour: routine.startHour, endHour: routine.endHour, priority: routine.priority };
+const daily = obj({ ...common, ...destination, ...time, routineId: text, status: oneOf(["active","held","retired"]),
+  nextClockMs: int(), offsetMinutes: int(), workingDays: opt(arr(int({ minimum: 0, maximum: 6 }),{ uniqueItems: true })),
+  rates: opt(rates) });
+const duty = obj({ ...common, ...destination, obligationId: text, placeName: text,
+  dueClockMs: int(), nextSignalClockMs: int(), alertHours: hours, alerted: bool(),
+  status: oneOf(["scheduled","arrived","missed","fulfilled","cancelled"]), board: BoardViewSchema });
+const beat = obj({ ...common, sequence: int(), clockMs: int(), moved: bool(), status: text, needs: physical,
+  nextCommitment: text, currentRoutine: text, missed: int(), upcoming: int() });
+const where = { entityId: text, placeId: text, label: text, ...destination };
+const upsert = verb("upsertRoutine","Edit routine","Set a regular stop and its priority or put it on hold.","gm_steward",
+  obj({ ...where, ...time, routineId: opt(text), storyHold: opt(bool()), offsetMinutes: opt(int()),
+    workingDays: opt(arr(int({ minimum: 0, maximum: 6 }),{ uniqueItems: true })), rates: opt(rates) }),daily,"upsertRoutine");
+const add = verb("addObligation","Add a commitment","Schedule a visit or duty and choose when to give notice.","gm_steward",
+  obj({ ...where, dueClockMs: opt(int()), hoursFromNow: opt(hours), alertHours: opt(hours) }),duty,"addObligation");
+const complete = verb("completeObligation","Complete a commitment","Mark the selected duty as fulfilled.","gm_steward",
+  obj({ entityId: text, obligationId: text }),duty,"completeObligation");
+const simulate = verb("simulateOffscreenBeat","Follow the schedule","Update needs and settle the next off-stage stop.","gm_steward",
+  obj({ entityId: text, storyHold: opt(bool()), meal: opt(bool()), restHours: opt(hours), strain: opt(score),
+    companyHours: opt(hours), rates: opt(rates), hunger: opt(score), fatigue: opt(score), stress: opt(score), social: opt(score) }),
+  beat,"simulateOffscreenBeat");
+const check = verb("check_schedule","My day","Read the current routine and the next commitment.","pov_actor",
+  obj({ entityId: text }),obj({ currentRoutine: text, nextCommitment: text, physicalNeeds: physical }),"checkSchedule");
+const stopFields = [person(),place(),{ kind: "text" as const, key: "label", label: "Name", required: true },
+  { kind: "text" as const, key: "anchorZone", label: "Arrival point" }];
+const controls = [
+  fieldsFor(upsert,[...stopFields,{ ...record("routineId","Existing routine","castlife:routines"), required: false },
+    { kind: "number", key: "startHour", label: "Start hour", min: 0, max: 23, step: 1, required: true },
+    { kind: "number", key: "endHour", label: "End hour", min: 0, max: 24, step: 1, required: true },
+    { kind: "number", key: "priority", label: "Priority", required: true },{ kind: "toggle", key: "storyHold", label: "Put on hold" }]),
+  fieldsFor(add,[...stopFields,{ kind: "number", key: "hoursFromNow", label: "Hours from now", min: 0, required: true },
+    { kind: "number", key: "alertHours", label: "Hours of notice", min: 0 }]),
+  fieldsFor(complete,[person(),record("obligationId","Commitment","castlife:obligations")]),
+  fieldsFor(simulate,[person(),{ kind: "toggle", key: "storyHold", label: "Keep current position" },
+    { kind: "toggle", key: "meal", label: "Had a meal" },{ kind: "number", key: "restHours", label: "Hours of rest", min: 0 },
+    { kind: "number", key: "companyHours", label: "Hours with company", min: 0 }]),
+];
+function schedule(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): BlueprintViewSpecTemplate {
+  const cast = hostSlot==="cast.dossier.tab";
+  const filters = cast ? { ownerEntityId: "$selectedId" } : undefined;
+  return { hostSlot, specId, title: "Daily life", audiences: cast ? ["gm_steward","author_horizon"] : steward, ...companion,
+    workspace: { archetype: "board", query: "duties", ...(!cast && { detailQuery: "selected" }) },
+    queries: { duties: { tableId: "obligations", sortBy: "sortNum", limit: 20, filters },
+      ...(!cast && { selected: { tableId: "obligations", filters: { recordId: "$selectedId" } } }),
+      outstanding: { tableId: "obligations", filters: { ...filters,statusKey: "scheduled" }, aggregate: "count" },
+      missed: { tableId: "obligations", filters: { ...filters,statusKey: "missed" }, aggregate: "count" },
+      fulfilled: { tableId: "obligations", filters: { ...filters,statusKey: "fulfilled" }, aggregate: "count" },
+      latest: { tableId: "offscreen_beats", sortBy: "sortNum", direction: "desc", filters, limit: 8 },
+      routine: { tableId: "routines", sortBy: "sortNum", filters: { ...filters, statusKey: "active" } } },
+    $agg: { Scheduled: "outstanding", Missed: "missed", Completed: "fulfilled" },
+    $bind: { "BoardView.columns": "duties.board.columns", Routine: "routine.body",
+      ...(!cast && { "Selected commitment": "selected.body" }),
+      "Last update": "latest.body", Hunger: "latest.needs.hunger", Fatigue: "latest.needs.fatigue",
+      Stress: "latest.needs.stress", "Need for company": "latest.needs.social" },
+    nodes: [metrics("Scheduled","Missed","Completed"),{ type: "BoardView", columns: [], emptyNotice: { type: "EmptyNotice", title: "No commitments", body: "Plan a visit or a duty." } },
+      details("Routine","Last update"),metrics("Hunger","Fatigue","Stress","Need for company"),
+      timeline("Nothing scheduled","Visits and deadlines appear here in order."),...(cast ? [] : [details("Selected commitment"),...controls])] };
 }
-function next(a) {
-  return a.commitments.find(c => active(c) && c.dueClockMs >= clockMs)?.label ?? "Nothing booked";
-}
-function describe(a) {
-  return { ...a, nextCommitment: next(a),
-    routineSummary: a.routines.map(r => r.label).join(" · ") || "No regular plans",
-    hauntSummary: a.usualHaunts.join(" · ") || "No usual places" };
-}
-function person(id) {
-  const actor = bp.entity(id);
-  if (actor?.kind !== "person" || !actor.aliveOrIntact || actor.presence === "away") throw Error("Person unavailable");
+const refs = [ownerRef,placeRef];
+const indexMap = { ownerEntityId: "ownerEntityId", placeId: "placeId", statusKey: "status", sortText: "title" };
+const omnibarIndex = { label: "title", subtitle: "body" };
+export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
+  ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.0.0",defaultGranularity: "narrative",
+  components: [{ componentId: "routineAgenda", schema: agenda },{ componentId: "physicalNeeds", schema: needs }],
+  tables: [
+    defineBlueprintTable({ tableId: "routines", schema: daily, refs, omnibarIndex,
+      uniqueBy: ["ownerEntityId","label"], indexMap: { ...indexMap, sortNum: "nextClockMs", numB: "nextClockMs" } }),
+    defineBlueprintTable({ tableId: "obligations", schema: duty, refs, omnibarIndex,
+      uniqueBy: ["ownerEntityId","label","dueClockMs"], indexMap: { ...indexMap, sortNum: "nextSignalClockMs", numB: "dueClockMs" } }),
+    defineBlueprintTable({ tableId: "offscreen_beats", schema: beat, refs, omnibarIndex,
+      indexMap: { ...indexMap, sortNum: "sequence", numB: "clockMs" } }),
+  ],
+  salienceEmitters: [{ emitterId: "physical_need_pressure", maxSlotsPerActor: 4 },
+    { emitterId: "missed_commitment", maxSlotsPerActor: 2 },{ emitterId: "upcoming_commitment", maxSlotsPerActor: 2 }],
+  verbs: [upsert,add,complete,simulate,check],
+  hooks: [
+    { hookId: "castlife_waypoint_tick", event: "onPeriodTick", scheduleId: "castlife_hourly", priority: 0,
+      minGranularity: "narrative", handlerSource: "simulateOffscreenBeat" },
+    { hookId: "castlife_intersection_settle", event: "onEvent", eventFilter: "castlife.causal_intersection",
+      priority: 0, minGranularity: "narrative", handlerSource: "simulateOffscreenBeat" },
+    { hookId: "cancelCommitments", event: "onEntityDeath", priority: 0,
+      minGranularity: "narrative", handlerSource: "cancelCommitments" },
+  ],
+  viewSpecs: [schedule("world.systems.workspace","commitments"),schedule("cast.dossier.tab","dailyLife"),
+    schedule("gm.desk.panel","schedule"),
+    { hostSlot: "play.pov.folio", specId: "myDay", title: "My day", audiences: ["pov_actor"], ...companion,
+      queries: { journal: { tableId: "offscreen_beats", filters: { ownerEntityId: "$selectedId" }, sortBy: "sortNum", direction: "desc" } },
+      $bind: { Condition: "journal.needs.statusSummary", "Next commitment": "journal.nextCommitment" },
+      nodes: [details("Condition","Next commitment"),ledger({ title: "Activity", body: "Update" },
+        "No recent activity","Your daily updates appear here.")] }],
+  guestSource: kernelReads + pageSource + `
+const hour = 3600000;
+const mod = (n,d)=>((n%d)+d)%d;
+const stamp = ms=>new Date(ms).toISOString().slice(0,16).replace("T"," ");
+async function person(id) {
+  const actor = await requireEntity(id,"person");
+  if (!actor.aliveOrIntact || actor.presence==="away") throw Error("Choose a living character in this reality.");
   return actor;
 }
-function initial() {
-  return { hunger: 20, fatigue: 20, stress: 0, statusSummary: "Rested", lastUpdatedClockMs: clockMs };
+async function location() {
+  const actor = await person(args.entityId), place = await requireEntity(args.placeId,"place");
+  return {ownerEntityId:args.entityId,placeId:args.placeId,label:args.label,title:actor.canonicalName+" · "+args.label,
+    body:place.canonicalName,anchorZone:args.anchorZone ?? "entrance",defaultPosM:args.defaultPosM};
 }
-function emptyAgenda() {
-  return { routines: [], commitments: [], occasions: [], usualHaunts: [], lastSettledClockMs: clockMs, settled: false };
-}
-function setRoutine() {
-  const { entityId, ...input } = args;
-  person(entityId);
-  const a = bp.component(entityId,"routineAgenda") ?? emptyAgenda();
-  if (clockMs < a.lastSettledClockMs) throw Error("The clock has already passed this point");
-  if (!Object.keys(input).length) throw Error("Choose a routine or change a list");
-  const data = { ...a,settled: false };
-  if (input.routineId) {
-    const old = a.routines.find(r => r.routineId === input.routineId);
-    const same = old && old.targetPlaceId === input.targetPlaceId && old.anchorZone === input.anchorZone;
-    const replacement = same ? { ...old,...input } : input;
-    data.routines = [...a.routines.filter(r => r !== old),replacement];
-  } else Object.assign(data,input);
-  for (const [rows,key] of [[data.routines,"routineId"],[data.commitments,"commitmentId"],[data.occasions,"occasionId"]]) {
-    if (new Set(rows.map(r => r[key])).size !== rows.length) throw Error("Duplicate schedule entry");
+function nextStart(r) {
+  const local = clockMs+r.offsetMinutes*60000;
+  const midnight = Math.floor(local/(24*hour))*24*hour;
+  for (let i=0;i<=7;i++) {
+    const start = midnight+i*24*hour+Math.round(r.startHour*hour);
+    if (start>=local && (!r.workingDays || r.workingDays.includes(mod(Math.floor(start/(24*hour))+4,7))))
+      return start-r.offsetMinutes*60000;
   }
-  data.commitments = [...data.commitments].sort((p,q) => p.dueClockMs - q.dueClockMs || compare(p.commitmentId,q.commitmentId));
-  const componentWrites = [{ entityId, componentId: "routineAgenda", data: describe(data) }];
-  if (!bp.component(entityId,"physicalNeeds")) componentWrites.push({entityId, componentId: "physicalNeeds", data: initial()});
-  return { componentWrites, output: { routines: data.routines.length, nextCommitment: next(data) } };
+  throw Error("Choose a day for the routine.");
 }
-function physical(entityId, change = {}) {
-  const old = bp.component(entityId,"physicalNeeds") ?? initial();
-  if (clockMs < old.lastUpdatedClockMs) throw Error("The clock has already passed this point");
-  const hours = change.elapsedHours ?? (clockMs - old.lastUpdatedClockMs) / hourMs;
-  const rest = change.restHours ?? 0;
-  const clamp = n => Math.max(0,Math.min(100,n));
-  const data = {
-    hunger: change.meal ? 0 : clamp((change.hunger ?? old.hunger) + hours * 4),
-    fatigue: clamp((change.fatigue ?? old.fatigue) + 3 * Math.max(0,hours-rest) - rest * 12.5),
-    stress: clamp((change.stress ?? old.stress) + (change.strain ?? 0) - rest * 5),
-    lastUpdatedClockMs: clockMs
-  };
-  const cues = { hunger: "My stomach is growling.", fatigue: "I can barely keep my eyes open.",
-    stress: "I can't get my shoulders to relax." };
-  const acute = Object.keys(cues).filter(k => data[k] >= 75);
-  data.statusSummary = acute.length ? acute.map(k => cues[k]).join(" ")
-    : Math.max(data.hunger,data.fatigue,data.stress) >= 50 ? "Feeling the strain" : "Rested";
-  return { output: data, componentWrites: [{ entityId, componentId: "physicalNeeds", data }],
-    salienceSignals: acute.filter(k => old[k] < 75).map(k => ({
-      actorId: entityId, emitterId: "physical_need_pressure", text: cues[k] })) };
+async function upsertRoutine() {
+  const {entityId,priority,startHour,endHour,storyHold} = args;
+  const routineId = args.routineId ?? keyFor(entityId,args.label);
+  const old = (await bp.get("routines",routineId))?.data;
+  if (old && (old.ownerEntityId!==entityId || old.status==="retired")) throw Error("Choose this character’s routine.");
+  const base = await location();
+  const output = {...base,routineId,priority,startHour,endHour,status:(storyHold ?? old?.status==="held") ? "held" : "active",
+    offsetMinutes:args.offsetMinutes ?? old?.offsetMinutes ?? 0,workingDays:args.workingDays ?? old?.workingDays,
+    rates:args.rates ?? old?.rates,body:base.body+" · "+startHour+"–"+endHour};
+  output.nextClockMs = nextStart(output);
+  await bp.put("routines",routineId,output);
+  return {output,wordedSummary:output.title+" · "+output.body};
 }
-function updateNeeds() {
-  const { entityId } = args;
-  person(entityId);
-  const effects = physical(entityId,args);
-  if (!bp.component(entityId,"routineAgenda"))
-    effects.componentWrites.push({ entityId, componentId: "routineAgenda", data: describe(emptyAgenda()) });
-  return effects;
+async function writeDuty(item,status) {
+  const body = item.placeName+" · "+stamp(item.dueClockMs)+" · "+status;
+  const nextSignalClockMs = item.dueClockMs - (status==="scheduled" && !item.alerted ? Math.round(item.alertHours*hour) : 0);
+  const board = {type:"BoardView",emptyNotice:{type:"EmptyNotice",title:"No commitments",body:"Choose a commitment."},
+    columns:[{id:"duty",label:"Commitment",count:1,cards:[{id:"visit",title:item.title,body}]},
+      {id:"deadline",label:"Due",count:1,cards:[{id:"time",title:stamp(item.dueClockMs),body:item.alertHours+" hours of notice"}]},
+      {id:"state",label:"Progress",count:1,cards:[{id:"state",title:status,body:item.anchorZone}]}]};
+  const output = {...item,status,body,board,nextSignalClockMs};
+  await bp.put("obligations",item.obligationId,output);
+  return output;
 }
-function checkSchedule() {
-  const actor = person(args.entityId);
-  if (entities.some(e => e.kind === "person" && e !== actor)) throw Error("Select one viewpoint");
-  const a = bp.component(actor.entityId,"routineAgenda");
-  const n = bp.component(actor.entityId,"physicalNeeds");
-  if (!n) throw Error("No condition recorded");
-  const { hunger, fatigue, stress, statusSummary } = n;
-  return { output: { currentRoutine: a && routineAt(a)?.label || "Free time",
-    nextCommitment: a ? next(a) : "Nothing booked", physicalNeeds: { hunger, fatigue, stress, statusSummary } } };
+async function addObligation() {
+  const {dueClockMs,hoursFromNow,entityId,label} = args;
+  if ((dueClockMs===undefined)===(hoursFromNow===undefined)) throw Error("Choose one due date.");
+  const due = dueClockMs ?? clockMs+Math.round(hoursFromNow*hour);
+  const obligationId = keyFor(entityId,label,due);
+  if (await bp.get("obligations",obligationId)) throw Error("Already scheduled.");
+  const base = await location();
+  const output = await writeDuty({...base,obligationId,dueClockMs:due,alertHours:args.alertHours ?? 1,alerted:false,
+    placeName:base.body},"scheduled");
+  return {output,wordedSummary:output.title+" · "+output.body};
 }
-function waypoint(a) {
-  // Catch up to the last due waypoint without replaying every intermediate move.
-  const due = a.commitments.filter(c => active(c) && c.dueClockMs >= a.lastSettledClockMs && c.dueClockMs <= clockMs).at(-1);
-  if (due) return due;
-  const invite = a.occasions.filter(o => o.rsvp === "accepted" &&
-    (o.startClockMs > a.lastSettledClockMs || !a.settled && o.startClockMs === a.lastSettledClockMs)
-    && o.startClockMs <= clockMs)
-    .sort((p,q) => q.startClockMs - p.startClockMs || compare(p.occasionId,q.occasionId))[0];
-  if (invite) return { label: invite.label, targetPlaceId: invite.hostPlaceId, anchorZone: "entrance" };
-  return routineAt(a);
+async function completeObligation() {
+  const item = (await bp.get("obligations",args.obligationId))?.data;
+  if (!item || item.ownerEntityId!==args.entityId || !["scheduled","arrived"].includes(item.status))
+    throw Error("Choose an open commitment for this character.");
+  const output = await writeDuty(item,"fulfilled");
+  return {output,wordedSummary:"Completed "+item.label};
 }
-function settle(actor, a, target) {
-  const { entityId, physicalParent } = actor;
-  const old = physicalParent?.pose;
-  const effects = physical(entityId);
-  const output = { moved: false, statusSummary: effects.output.statusSummary };
-  if (a) {
-    if (a.lastSettledClockMs > clockMs) throw Error("Schedule already settled beyond this time");
-    const data = describe({ ...a, settled: true, lastSettledClockMs: clockMs, commitments: a.commitments.map(c =>
-      active(c) && c.dueClockMs <= clockMs ? { ...c, status: c === target ? "arrived" : "missed" } : c) });
-    effects.componentWrites.push({ entityId, componentId: "routineAgenda", data });
-    if (target) {
-      const placeId = target.targetPlaceId;
-      output.placeId = placeId;
-      output.moved = old?.placeId !== placeId;
-      if (output.moved || !old.posM || !old.anchorZone) {
-        const current = output.moved ? undefined : old;
-        const realityId = old?.realityId ?? components.find(c => c.entityId === entityId).realityId;
-        const pose = { ...old, realityId, placeId, anchorZone: current?.anchorZone ?? target.anchorZone ?? "entrance",
-          posM: current?.posM ?? target.defaultPosM ?? { x: 1.5, y: 1, z: 0 } };
-        effects.entityPatches = [{ entityId, physicalParent: { mode: "at_place", pose } }];
-        if (output.moved) effects.emitEvents = [{ type: "pose_move", phase: "onEvent", entityId }];
-      }
-    }
+async function cancelCommitments() {
+  const ownerEntityId=event.entityId;
+  if (!ownerEntityId) throw Error("Missing character for the schedule change.");
+  let cancelled=0, retired=0;
+  for await (const {data} of records("obligations",{ownerEntityId,statusKey:["scheduled","arrived"]})) {
+    await writeDuty(data,"cancelled"); cancelled++;
   }
-  return { ...effects, output, wordedSummary: target ? "Reached " + target.label : output.statusSummary };
-}
-function settleWaypoint() {
-  const entityId = event?.entityId ?? args.entityId;
-  const actor = bp.entity(entityId);
-  const a = bp.component(entityId,"routineAgenda");
-  const n = bp.component(entityId,"physicalNeeds");
-  if (event && (actor?.kind !== "person" || actor.presence === "away" || !actor.aliveOrIntact || !a && !n))
-    return { output: { settled: false } };
-  person(entityId);
-  if (!a && !n) throw Error("No schedule or needs recorded");
-  if (a?.settled && a.lastSettledClockMs === clockMs && n?.lastUpdatedClockMs === clockMs)
-    return { output: { moved: false, statusSummary: n.statusSummary }, wordedSummary: "Schedule already up to date" };
-  const here = actor.physicalParent?.pose?.placeId;
-  const target = a && waypoint(a);
-  const place = event?.data?.placeId;
-  if (event?.type === "castlife.causal_intersection" && place && place !== here && place !== target?.targetPlaceId)
-    return { output: { settled: false } };
-  // A reality's "away" flag is not an off-stage actor. Scene participants,
-  // passengers and carried people keep their physical parent.
-  const held = event?.data?.onStage || actor.attributes?.onStage || actor.attributes?.aboardVehicleId ||
-    actor.physicalParent && !here;
-  if (!held) return settle(actor,a,target);
-  const effects = settle(actor,undefined,undefined);
-  if (a && a.nextCommitment !== next(a)) {
-    effects.componentWrites.push({ entityId, componentId: "routineAgenda", data: describe(a) });
+  for await (const {recordId,data} of records("routines",{ownerEntityId,statusKey:["active","held"]})) {
+    await bp.put("routines",recordId,{...data,status:"retired"}); retired++;
   }
-  return effects;
+  return {output:{cancelled,retired}};
 }
-`;
-
-export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
-  id: "castlife", semver: "1.0.0", dependencies: [], title: "Daily life",
-  description: "Routines, commitments and physical needs.", defaultGranularity: "narrative",
-  defaultRuleBindingPolicy: "log_and_reconcile", guestSource,
-  guidanceFragments: [
-    { fragmentId: "castlife-actor", audiences: ["pov_actor"], loadCondition: "scene_entity_present",
-      markdownPath: ".skills/blueprints/fragments/castlife-actor.md" },
-    { fragmentId: "castlife-steward", audiences: ["gm_steward","author_horizon","workshop_architect"],
-      loadCondition: "scene_entity_present", markdownPath: ".skills/blueprints/fragments/castlife-steward.md" },
-  ],
-  components: [{ componentId: "routineAgenda", schema: agenda }, { componentId: "physicalNeeds", schema: needs }],
-  relations: [], archetypes: [], salienceEmitters: [{ emitterId: "physical_need_pressure", maxSlotsPerActor: 3 }],
-  verbs: [
-    { name: "set_routine", title: "Edit schedule", description: "Replace selected lists or edit one routine.",
-      inputSchema: setRoutine, outputSchema: obj({ routines: int(), nextCommitment: text }),
-      audience: "gm_steward", approvalPolicy: "auto", handlerSource: "setRoutine",
-      wordedReceiptTemplate: "Schedule updated. Next commitment is {{output.nextCommitment}}." },
-    { name: "settle_waypoint", title: "Follow schedule", description: "Apply the current stop and elapsed time.",
-      inputSchema: target, outputSchema: obj({ moved: bool(), placeId: opt(text), statusSummary: text }),
-      audience: "gm_steward", approvalPolicy: "auto", handlerSource: "settleWaypoint" },
-    { name: "update_needs", title: "Update condition", description: "Account for time, meals, rest or strain.",
-      inputSchema: updateNeeds, outputSchema: needs, audience: "gm_steward", approvalPolicy: "auto",
-      handlerSource: "updateNeeds", wordedReceiptTemplate: "Condition updated. {{output.statusSummary}}" },
-    { name: "check_schedule", title: "My day", description: "Current routine, next commitment and condition.",
-      inputSchema: target, outputSchema: schedule, audience: "pov_actor", approvalPolicy: "auto", handlerSource: "checkSchedule" },
-  ],
-  hooks: [
-    { event: "onClockTick", hookId: "castlife_waypoint_tick", scheduleId: "castlife_hourly",
-      priority: 0, minGranularity: "narrative", handlerSource: "settleWaypoint" },
-    { event: "onEvent", hookId: "castlife_intersection_settle", eventFilter: "castlife.causal_intersection",
-      priority: 0, minGranularity: "narrative", handlerSource: "settleWaypoint" },
-  ],
-  viewSpecs: [
-    { hostSlot: "play.pov.folio", specId: "myDay", title: "My day", audiences: ["pov_actor"],
-      nodes: [
-        { type: "KeyValueList", entries: [{ label: "Condition", value: "Unknown" }, { label: "Next commitment", value: "Nothing booked" }] },
-        { type: "ProgressBar", label: "Hunger", current: 0, max: 100, thresholds: [{ at: 75, tone: "warn" }] },
-        { type: "ProgressBar", label: "Fatigue", current: 0, max: 100, thresholds: [{ at: 75, tone: "warn" }] },
-        { type: "ProgressBar", label: "Stress", current: 0, max: 100, thresholds: [{ at: 75, tone: "warn" }] },
-      ],
-      bindings: [
-        { target: "0.entries.0.value", componentId: "physicalNeeds", path: "statusSummary" },
-        { target: "0.entries.1.value", componentId: "routineAgenda", path: "nextCommitment" },
-        ...["hunger","fatigue","stress"].map((path,i) => ({ target: (i+1)+".current", componentId: "physicalNeeds", path })),
-      ] },
-    { hostSlot: "cast.dossier.tab", specId: "dailyLife", title: "Daily life", audiences: ["gm_steward","author_horizon"],
-      nodes: [{ type: "KeyValueList", entries: [
-        { label: "Routines", value: "No regular plans" }, { label: "Usual haunts", value: "No usual places" },
-        { label: "Condition", value: "Unknown" }, { label: "Next commitment", value: "Nothing booked" },
-      ] }],
-      bindings: [
-        { target: "0.entries.0.value", componentId: "routineAgenda", path: "routineSummary" },
-        { target: "0.entries.1.value", componentId: "routineAgenda", path: "hauntSummary" },
-        { target: "0.entries.2.value", componentId: "physicalNeeds", path: "statusSummary" },
-        { target: "0.entries.3.value", componentId: "routineAgenda", path: "nextCommitment" },
-      ] },
-    { hostSlot: "gm.desk.panel", specId: "schedule", title: "Off-stage plans", audiences: ["gm_steward"],
-      nodes: [
-        { type: "VerbForm", title: "Follow schedule", triggerLabel: "Follow schedule", submitLabel: "Apply",
-          audience: "gm_steward", verb: "settle_waypoint", inputSchemaRef: "settle_waypoint", previewMode: "dry_run",
-          fields: [{ kind: "text", key: "entityId", label: "Person", required: true }] },
-        { type: "VerbForm", title: "Edit routine", triggerLabel: "Edit routine", submitLabel: "Save routine",
-          audience: "gm_steward", verb: "set_routine", inputSchemaRef: "set_routine", previewMode: "dry_run",
-          defaults: { anchorZone: "entrance", priority: 3 }, fields: [
-            { kind: "text", key: "entityId", label: "Person", required: true },
-            { kind: "text", key: "routineId", label: "Routine reference", required: true },
-            { kind: "text", key: "label", label: "Name", required: true },
-            { kind: "number", key: "startHour", label: "Start hour", min: 0, max: 23, step: 1, required: true },
-            { kind: "number", key: "endHour", label: "End hour", min: 0, max: 24, step: 1, required: true },
-            { kind: "text", key: "targetPlaceId", label: "Place", required: true },
-            { kind: "text", key: "anchorZone", label: "Arrival point", required: true },
-            { kind: "number", key: "priority", label: "Priority", required: true },
-          ] },
-      ] },
-  ],
+async function latest(ownerEntityId) {
+  const page = await bp.query("offscreen_beats",{filters:{ownerEntityId},sortBy:"sortNum",direction:"desc",limit:2});
+  return page.items[0]?.data;
+}
+async function routineAt(ownerEntityId) {
+  let best;
+  for await (const {recordId,data:r} of records("routines",{ownerEntityId,statusKey:"active"})) {
+    const local = clockMs/hour+r.offsetMinutes/60, h=mod(local,24);
+    const overnight = r.endHour<=r.startHour;
+    const day = mod(Math.floor(local/24)+4-(overnight && h<r.endHour ? 1 : 0),7);
+    if (r.nextClockMs<clockMs) await bp.put("routines",recordId,{...r,nextClockMs:nextStart(r)});
+    if (r.workingDays && !r.workingDays.includes(day)) continue;
+    if (overnight ? h>=r.startHour || h<r.endHour : h>=r.startHour && h<r.endHour)
+      if (!best || r.priority>best.priority || r.priority===best.priority && r.routineId<best.routineId) best=r;
+  }
+  return best;
+}
+function needsAt(old,change,routine,signals,actorId) {
+  const rates=change.rates ?? routine?.rates ?? old?.rates ?? {hunger:4,fatigue:3,stress:0,social:2};
+  const elapsed=(clockMs-(old?.lastUpdatedClockMs ?? clockMs))/hour;
+  if (elapsed<0) throw Error("This schedule already advanced beyond that time.");
+  const rest=change.restHours ?? 0, company=change.companyHours ?? 0;
+  const clamp=n=>Math.max(0,Math.min(100,n));
+  const next={rates,lastUpdatedClockMs:clockMs,
+    hunger:change.meal ? 0 : clamp((change.hunger ?? old?.hunger ?? 20)+elapsed*rates.hunger),
+    fatigue:clamp((change.fatigue ?? old?.fatigue ?? 20)+Math.max(0,elapsed-rest)*rates.fatigue-rest*12.5),
+    stress:clamp((change.stress ?? old?.stress ?? 0)+elapsed*rates.stress+(change.strain ?? 0)-rest*5),
+    social:clamp((change.social ?? old?.social ?? 0)+Math.max(0,elapsed-company)*rates.social-company*10)};
+  const cues = {hunger:"Hungry",fatigue:"Exhausted",stress:"Under strain",social:"Lonely"};
+  const acute = Object.keys(cues).filter(k=>next[k]>=75);
+  for (const k of acute) if ((old?.[k] ?? 0)<75) signals.push({actorId,emitterId:"physical_need_pressure",text:cues[k]});
+  return {...next,statusSummary:acute.map(k=>cues[k]).join(" · ") || "Comfortable"};
+}
+async function nextDuty(ownerEntityId) {
+  const filters={ownerEntityId,statusKey:"scheduled"};
+  const due=await bp.aggregate("obligations",{aggregate:"min",field:"numB",filters});
+  if (due==null) return "Nothing booked";
+  const first=await bp.query("obligations",{filters:{...filters,numB:due},limit:1});
+  return first.items[0].data.label;
+}
+async function checkSchedule() {
+  const row=await latest(args.entityId);
+  if (!row) throw Error("No recent schedule.");
+  return {output:{currentRoutine:row.currentRoutine,nextCommitment:await nextDuty(args.entityId),physicalNeeds:row.needs},
+    wordedSummary:row.body};
+}
+async function simulateOffscreenBeat() {
+  const ownerEntityId=event?.entityId ?? args.entityId, change=event ? event.data ?? {} : args;
+  if (!ownerEntityId) throw Error("Choose a character to update.");
+  const actor=await readEntity(ownerEntityId);
+  if (actor?.kind!=="person" || !actor.aliveOrIntact || actor.presence==="away") {
+    if (event) return {output:{settled:false}};
+    throw Error("Choose a living character in this reality.");
+  }
+  const prior=await latest(ownerEntityId), pose=actor.physicalParent?.pose;
+  if (event && prior?.clockMs===clockMs) return {output:prior};
+  const actualPlace=await physicalPlace(actor);
+  const routine=await routineAt(ownerEntityId);
+  const held=change.storyHold || change.onStage || actor.attributes?.storyHold || actor.attributes?.onStage ||
+    actor.attributes?.aboardVehicleId || actor.physicalParent && !pose;
+  const due=[], upcoming=[];
+  for await (const {data:d} of records("obligations",{ownerEntityId,statusKey:"scheduled"},{sortBy:"sortNum"})) {
+    if (d.nextSignalClockMs>clockMs) break;
+    if (d.dueClockMs<=clockMs) due.push(d);
+    else upcoming.push(d);
+  }
+  const current=due.filter(d=>d.dueClockMs===clockMs).at(-1), target=current ?? routine;
+  if (event?.type==="castlife.causal_intersection" && change.placeId && change.placeId!==actualPlace && change.placeId!==target?.placeId)
+    return {output:{settled:false}};
+  const placeId=(!held && target?.placeId) || actualPlace;
+  if (!placeId) {
+    if (event) return {output:{settled:false}};
+    throw Error("A daily update needs a current place.");
+  }
+  const signals=[], missed=[];
+  for (const d of due) {
+    const arrived=d.dueClockMs===clockMs && d.placeId===placeId;
+    await writeDuty(d,arrived ? "arrived" : "missed");
+    if (!arrived) missed.push(d);
+  }
+  for (const d of upcoming) await writeDuty({...d,alerted:true},"scheduled");
+  for (const [list,emitterId,label] of [[missed,"missed_commitment","Missed"],[upcoming,"upcoming_commitment","Upcoming"]])
+    if (list.length) signals.push({actorId:ownerEntityId,emitterId,text:label+" · "+list[0].label+(list.length>1 ? " and "+(list.length-1)+" more" : "")});
+  const needs=needsAt(prior?.needs,change,routine,signals,ownerEntityId);
+  const moved=placeId!==actualPlace && !held;
+  const entityPatches=[],emitEvents=[];
+  if (moved) {
+    const next={...pose,realityId:snapshot.realityId,placeId,anchorZone:target.anchorZone ?? "entrance"};
+    if (target.defaultPosM) next.posM=target.defaultPosM;
+    entityPatches.push({entityId:ownerEntityId,physicalParent:{mode:"at_place",pose:next}});
+    emitEvents.push({type:"pose_move",entityId:ownerEntityId});
+  }
+  const currentRoutine=held ? "On hold" : target?.label ?? "Free time", sequence=snapshot.asOfStateSeq+1;
+  const output={ownerEntityId,placeId,label:actor.canonicalName,title:actor.canonicalName+" · "+stamp(clockMs),sequence,clockMs,moved,
+    status:held ? "held" : "settled",needs,currentRoutine,nextCommitment:await nextDuty(ownerEntityId),
+    missed:missed.length,upcoming:upcoming.length,body:currentRoutine+" · "+needs.statusSummary+" · "+missed.length+" missed"};
+  await bp.put("offscreen_beats",keyFor(ownerEntityId,sequence),output);
+  return {output,entityPatches,emitEvents,salienceSignals:signals,wordedSummary:output.title+" · "+output.body};
+}
+`,
 });
