@@ -5,7 +5,8 @@ import { resolve } from "node:path";
 import { activateBeatCanon, simulateBeatActivation } from "../../wiki/activation";
 import { applyContinuity } from "../../wiki/compiler/fences";
 import { companyRole, reminderPath, visibleDocument } from "../../guidance/studio";
-import type { RetconFence } from "../../kernel/types";
+import { compileZonedPrompt, type CompileZonedPromptOptions } from "rp-harness";
+import type { CastSeatConfig, RetconFence } from "../../kernel/types";
 import type { WikiScope } from "../../wiki/search/scope";
 import { recallMemories } from "../../minds/tiers";
 import { storedSeat } from "../../minds/tiers/seat";
@@ -17,6 +18,75 @@ import { json, problem, storedBeats, visibleTurn, type BranchRef, type DB } from
 import type { Deliberation } from "./index";
 import type { RphHostOptions } from "./coordinator";
 import type { Participant } from "./agency";
+
+// CORE §§5.2, 8.3. Project only the stored self into the stable prefix.
+// Keep the original JSON byte-for-byte whenever it already fits.
+function formatTier3Self(geologicalSelf:CastSeatConfig["geologicalSelf"] | undefined,
+  fallbackName:string,config:CompileZonedPromptOptions) {
+  const fits=(content:string)=>compileZonedPrompt([{id:"z1.tier3",slot:"TIER3_SELF",role:"system",
+    content,zone:1,volatility:"session_stable"}],config).totalEstimatedTokens<=1150;
+  const original=JSON.stringify(geologicalSelf ?? {name:fallbackName});
+  if (fits(original)) return original;
+
+  function shorten(value:string,limit:number) {
+    if (value.length<=limit) return value;
+    let end=Math.max(0,limit-1);
+    while (end>0 && !/\s/u.test(value[end])) end--;
+    return value.slice(0,end).trimEnd()+"…";
+  }
+  // Search serialized candidates so JSON escaping and array overhead count too.
+  function largest(size:number,render:(size:number)=>string) {
+    let low=0,high=size,best=render(0);
+    if (!fits(best)) return undefined;
+    while (low<high) {
+      const mid=Math.ceil((low+high)/2);
+      const candidate=render(mid);
+      if (fits(candidate)) {
+        best=candidate;
+        low=mid;
+      } else high=mid-1;
+    }
+    return best;
+  }
+  const nameOnly=()=>largest(fallbackName.length,n=>JSON.stringify({name:shorten(fallbackName,n)}))
+    ?? JSON.stringify({name:"…"});
+  if (!geologicalSelf) return nameOnly();
+
+  const {pendingGrowthProposals,standingGraph,...identity}=geologicalSelf;
+  const graph=Object.fromEntries(Object.keys(standingGraph).sort().map(key=>{
+    const {trust,affection,summary}=standingGraph[key];
+    return [key,{trust,affection,summary:shorten(summary.trim(),80)}];
+  }));
+  const compact=JSON.stringify({...identity,standingGraph:graph});
+  if (fits(compact)) return compact;
+  const alone=JSON.stringify(identity);
+  if (fits(alone)) return alone;
+
+  const {voiceFingerprint,coreConvictions,scarsAndTraumas,instinctiveReflexes,...fixed}=identity;
+  const length=(items:readonly string[])=>items.reduce((n,item)=>n+item.length+1,0);
+  const convictions=length(coreConvictions),scars=length(scarsAndTraumas),reflexes=length(instinctiveReflexes);
+  const total=voiceFingerprint.length+convictions+scars+reflexes;
+  function prefix(items:readonly string[],remaining:number) {
+    const result:string[]=[];
+    for (const item of items) {
+      if (remaining<=item.length) {
+        result.push(shorten(item,Math.max(0,remaining-1)));
+        break;
+      }
+      result.push(item);
+      remaining-=item.length+1;
+    }
+    return result;
+  }
+  // Oversized metadata (including ideal or lens IDs) can itself exhaust the budget.
+  const project=(metadata:typeof fixed | {name:string})=>largest(total,n=>{
+    const share=(size:number)=>Math.floor(n/Math.max(1,total)*size);
+    return JSON.stringify({...metadata,voiceFingerprint:shorten(voiceFingerprint,share(voiceFingerprint.length)),
+      coreConvictions:prefix(coreConvictions,share(convictions)),scarsAndTraumas:prefix(scarsAndTraumas,share(scars)),
+      instinctiveReflexes:prefix(instinctiveReflexes,share(reflexes))});
+  });
+  return project(fixed) ?? project({name:shorten(fallbackName,80)}) ?? nameOnly();
+}
 
 export type SeatRun=Pick<Deliberation,"worldId"|"branchId"|"turnSeq"|"takeId"|"stateSeq"|"cast"|"realityId"|
   "endClock"|"alerts"|"entries"|"callPayloads"|"recordExternal"|"consulted"> &
@@ -120,18 +190,18 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     if (a.trigger==="retcon_fence") return [];
     return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(a.markdown,fences)}];
   });
+  const config={statelessWindow:stateless};
   const input:SeatPrompt={role,seatId:seat,roleGuidance,toolSchemas:[doc],guidanceFragments:[],boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
     personas:present.flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
     identity:cast ? {originLens:self?.geologicalSelf.originLensIds.join("\n") ?? "",
-      tier3Self:JSON.stringify(self?.geologicalSelf ?? {name:person.canonicalName})} : {world,writing,simulation},
+      tier3Self:formatTier3Self(self?.geologicalSelf,person.canonicalName,config)} : {world,writing,simulation},
     competence:self?.competenceEnvelope,sceneFrame:JSON.stringify({placeId,realityId,
       present:present.map(p=>({id:p.entityId,name:p.canonicalName}))}),topology:placeId ?? "",
     wiki,retconFences:fences,availableOnRequest:tools.includes("canon_read") ? availableOnRequest : [],
     digests:history.digests,verbatimTail:history.tail,tier2Memories:memories.map(m=>m.subjectiveText),
     tier1Slots:self?.workingSlots.map(s=>s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
     worldClockMs,sensoryReceipts:pending.map(r=>extractAndStripThoughtSpans(r.perceivedText).publicProse),newestBeat:text};
-  const config={statelessWindow:stateless};
   const prepared=plan?.preparePrompt?.(actor,input,config);
   const prompt=prepared?.prompt ?? compileSeatPrompt(input,config);
   const hashes=Object.fromEntries(prompt.breakdown.map(z=>[z.zone,z.prefixHash]));
