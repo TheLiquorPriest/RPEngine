@@ -682,14 +682,14 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   await post(b + "/entities", { entityId: "corin", kind: "person", canonicalName: "Corin", public: true, pose: { realityId: "r1", placeId: "tavern", posM: { x: 4, y: 4, z: 0 } } });
   await post(b + "/story/chronicle-spine", { expectedHeadSeq: await head(), title: "Arc Digest 1", payload: { digest: "They crossed the timber bridge at dusk.", category: "digest" } });
   await using parityHost = await room(scope, () => [{
-    ...narrator("The harbor bridge was built of timber in 1890.", "p0"),
+    ...narrator("The timber bridge was built in 1890.", "p0"),
     witnesses: [{ actorId: "rowan", clarity: "clear", perceivedText: "Rowan saw the timber bridge." }, { actorId: "mira", clarity: "muffled", perceivedText: "Muffled talk of a bridge." }],
   }]);
   const t1 = await runPhaseA1Turn(sql, { ...scope, expectedHeadSeq: await head(), rawInput: "Inspect the bridge." }, parityHost);
   await settleStages(sql, parityHost, {});
   await post(b + "/wiki/articles", {
     slug: "harbor-bridge", title: "Harbor Bridge", publicTitle: "Harbor Bridge",
-    epistemicTier: "objective_truth", markdownTemplate: "The harbor bridge was built of timber in 1890.",
+    epistemicTier: "objective_truth", markdownTemplate: "The timber bridge was built in 1890.",
   });
   const fenced = await changeRetconFence(sql, wiki, {
     slug: "harbor-bridge",
@@ -712,6 +712,15 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(sweep.candidates.length).toBeGreaterThanOrEqual(1);
   const searchWithFence = await hybridSearch(sql, wiki, { query: "timber bridge", limit: 10 });
   expect(searchWithFence.items.length).toBeGreaterThan(0);
+  expect(searchWithFence.items.some(hit => hit.retconAnnotations?.some(a => a.includes("granite")))).toBe(true);
+  await retconSweep(sql, wiki, {
+    slug: "harbor-bridge",
+    revId: sweep.revId,
+    expectedHeadSeq: sweep.headSeq,
+    choices: sweep.candidates.map(c => ({ kind: c.kind, id: c.id, disposition: "align" as const })),
+  });
+  const afterSweep = await retconSweep(sql, wiki, { slug: "harbor-bridge" });
+  expect(afterSweep.candidates).toHaveLength(0);
   // CR2.3: /swipe/preflight + another_telling witness preservation
   const preflightOk = await post(b + "/turns/" + t1.turnSeq + "/swipe/preflight", { mode: "another_telling", feedback: "tighter cadence" });
   expect(preflightOk.compatible).toBe(true);
@@ -735,7 +744,7 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   await api(b + "/table-turn", "PUT", { mode: "simultaneous_collect" });
   const st1 = await fetch(app.url + "/api/v1" + b + "/table-turn/stage", {
     method: "POST", headers: { "content-type": "application/json", ...p1 },
-    body: JSON.stringify({ seatId: "rowan", channels: { thought: "Vault cipher is 4419.", action: "Checks the iron latch." }, ready: true }),
+    body: JSON.stringify({ seatId: "rowan", channels: { thought: "Vault cipher is 4419.", speech: "Keep the iron latch shut.", action: "Checks the iron latch." }, ready: true }),
   });
   const st2 = await fetch(app.url + "/api/v1" + b + "/table-turn/stage", {
     method: "POST", headers: { "content-type": "application/json", ...p2 },
@@ -747,6 +756,11 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(resolvedRound.roundSeq).toBeGreaterThanOrEqual(2);
   const p2Chronicle = await (await fetch(app.url + "/api/v1" + b + "/chronicle", { headers: p2 })).text();
   expect(p2Chronicle).not.toContain("Vault cipher is 4419");
+  expect(p2Chronicle).not.toContain("Checks the iron latch");
+  const miraEarReceipts = await sql`select clarity, perceived_text from rpe_v5.rpe_cast_sensory_inbox
+    where branch_id=${scope.branchId} and actor_id='mira' and literary_turn_seq=${resolvedRound.turnSeq}`;
+  expect(miraEarReceipts.length).toBeGreaterThanOrEqual(1);
+  expect(miraEarReceipts.some(r => String(r.perceived_text).includes("Vault cipher"))).toBe(false);
   const p2Persona = await fetch(app.url + "/api/v1" + b + "/cast/mira/persona", {
     method: "PUT", headers: { "content-type": "application/json", ...p2 },
     body: JSON.stringify({ observableIdentity: "Tall navigator in oilskin.", privateBackstory: "Keeps the spare chart.", outlets: [] }),
@@ -764,6 +778,11 @@ gate("CR2 §14.2 parity — KV cache 0% bust, 6-path Retcon Fence, 2-player VTT 
   expect(dirTurn1.turnSeq).toBe(1);
   const dirTurn2 = await post(bb + "/turns/send", { expectedHeadSeq: dirTurn1.headSeq, rawInput: "Shift focus to the lantern watch on the jetty.", sceneFocalizerActorId: a2.entityId });
   expect(dirTurn2.turnSeq).toBe(2);
+  const bookChronicle = await api(bb + "/chronicle");
+  const bookTurns = [...bookChronicle.items].sort((x: any, y: any) => x.turnSeq - y.turnSeq);
+  expect(bookTurns[0].beats[0].sceneFocalizerActorId).toBe(a1.entityId);
+  expect(bookTurns[1].beats[0].sceneFocalizerActorId).toBe(a2.entityId);
+  expect(await sql`select 1 from rpe_v5.rpe_chronicle_beat where world_id=${bookWorld.worldId} and part_name like 'player%' limit 1`).toHaveLength(0);
   await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "WORLD.md", content: "Public coast.\n<!-- gm-only -->Hidden smugglers cove.<!-- /gm-only -->" });
   await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "BOUNDARIES.md", content: "Keep tone grounded." });
   await api("/files/content", "PUT", { layer: "world", worldId: scope.worldId, path: "SHOWRUNNER_NOTES.md", content: "Secret showrunner twist." });
