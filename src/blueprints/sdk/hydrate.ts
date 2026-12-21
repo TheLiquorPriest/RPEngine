@@ -246,7 +246,7 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
             return [col.key,lookupPath(item.data,"amountMode")==="vague" && typeof vague==="string" ?
               vague+" · "+currency : money(formats,value,currency,typeof scale==="number" ? scale : undefined)];
           }
-          return [col.key,display(value)];
+          return [col.key,display(value ?? "—")];
         }));
         const action=rowAction && !q.readOnlyCompanion && allowed.includes(rowAction.button.audience)
           && (!rowAction.when || lookupPath(item.data,rowAction.when.field)===rowAction.when.equals)
