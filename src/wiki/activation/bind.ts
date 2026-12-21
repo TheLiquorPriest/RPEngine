@@ -74,12 +74,15 @@ export async function applyBindWizard(sql:Db,s:WikiScope,q:Edit & {bindings:read
       const ids=item.boundEntityIds ?? (item.entityId ? [item.entityId] : choices.length===1 ? [choices[0].entityId] : []);
       if (bind ? !ids.length || ids.some(id=>!choices.some(c=>c.entityId===id)) : choices.length || ids.length)
         invalid("Choose a matching candidate or a conceptual action.");
-      const nativeActivation={...article.nativeActivation,presencePolicy:"when_connected_to_scene" as const,
+      const constant=article.nativeActivation.presencePolicy==="always_active";
+      const nativeActivation={...article.nativeActivation,
+        presencePolicy:constant ? "always_active" as const : "when_connected_to_scene" as const,
         boundEntityIds:ids,...(!bind && {vectorSemanticEnabled:true,...(facet.primaryKeys.length && {
           customKeywordRule:{terms:facet.primaryKeys,matchMode:facet.useRegex ? "re2" as const : "any" as const,
             caseSensitive:false,wholeWord:false},
         })})};
-      const legacyTriggerFacet={...facet,retired:item.retire ?? q.retire ?? false,fallbackOnlyWhenUnbound:bind};
+      const legacyTriggerFacet={...facet,retired:item.retire ?? q.retire ?? false,fallbackOnlyWhenUnbound:bind || constant,
+        ...((bind || constant) && {cooldownTurns:0,delayTurns:0,stickyTurns:0,useProbability:false})};
       articles.push(await writeArticle(tx,s,at,{...article,nativeActivation,legacyTriggerFacet,
         ...(promote && {epistemicTier:"shared_belief",tier3Scope:item.tier3Scope ?? {scopeKind:"everyone"}})},
         false,false,"bind"));

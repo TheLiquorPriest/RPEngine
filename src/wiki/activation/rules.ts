@@ -6,8 +6,13 @@ import { compileMacro } from "../../macros/parser/cache";
 import type { TemplateNode } from "../../macros/parser/ast";
 import { invalid, stripInteriority } from "../search/scope";
 
-type Keyword = NonNullable<NativeCanonActivation["customKeywordRule"]>;
 type Legacy = LegacyTriggerFacetReadOnly;
+type Keyword = NonNullable<NativeCanonActivation["customKeywordRule"]> &
+  Partial<Pick<Legacy,"secondaryKeys"|"selectiveLogic">>;
+export type ImportedRule = CanonActivationRule & {
+  useRegex?:boolean; excludeGreeting?:boolean; groupOverride?:boolean;
+  inclusionGroup?:NonNullable<CanonActivationRule["inclusionGroup"]> & {groupOverride?:boolean};
+};
 const forbidden = ["stickyTurns","cooldownTurns","delayTurns","probability","inclusionGroup","outletName"];
 export function rejectTimers(value: object) {
   if (forbidden.some(k => Object.hasOwn(value, k))) throw new TypeError("Invalid native activation field.");
@@ -26,17 +31,23 @@ export function validateNativeActivation(rule: NativeCanonActivation) {
 
 // The ingestion tray commits approved World Book entries as create-only Layer 1
 // records. Move the old trigger data into its read-only facet at that boundary.
-export function importedTriggers(r:CanonActivationRule) {
-  if (!kernelValidators.canonActivationRule.check(r)) throw new TypeError("Invalid imported activation.");
+export function importedTriggers(r:ImportedRule) {
+  // Only the migration facet accepts these fields. Validate the remaining
+  // closed rule and the optional booleans without widening native authoring.
+  const {useRegex=false,excludeGreeting=false,groupOverride=false,inclusionGroup,...rule}=r;
+  const {groupOverride:override=groupOverride,...group}=inclusionGroup ?? {};
+  if (![useRegex,excludeGreeting,groupOverride,override].every(v=>typeof v==="boolean") ||
+      !kernelValidators.canonActivationRule.check(inclusionGroup===undefined ? rule : {...rule,inclusionGroup:group}))
+    throw new TypeError("Invalid imported activation.");
   const outlet=r.promptSlot.startsWith("OUTLET:") ? r.promptSlot.slice(7) : undefined;
   const legacyTriggerFacet:Legacy={
     readOnlyMigrationFacet:true,retired:r.mode==="manual",fallbackOnlyWhenUnbound:false,
     primaryKeys:r.primaryKeys ?? [],secondaryKeys:r.secondaryKeys,selective:!!r.secondaryKeys?.length,
-    selectiveLogic:r.secondaryLogic ?? "AND_ANY",useRegex:false,excludeGreeting:false,
+    selectiveLogic:r.secondaryLogic ?? "AND_ANY",useRegex,excludeGreeting,
     probability:r.probability,useProbability:r.probability!==1,
     stickyTurns:r.persistence.kind==="turns" ? r.persistence.value : undefined,
     cooldownTurns:r.persistence.cooldownTurns,delayTurns:r.persistence.minTurnDelay,
-    inclusionGroup:r.inclusionGroup && {...r.inclusionGroup,groupOverride:false},outletName:outlet,
+    inclusionGroup:inclusionGroup && {...inclusionGroup,groupOverride:override},outletName:outlet,
   };
   const nativeActivation:NativeCanonActivation={
     presencePolicy:r.mode==="manual" ? "reference_only" : r.mode==="always_on" ? "always_active" : "when_connected_to_scene",
@@ -75,17 +86,30 @@ function matcher(term: string, options: Pick<Keyword,"caseSensitive"|"wholeWord"
 }
 
 export async function prepareRegex() { await initLinearRegexWasm(); }
+
+// Native keyword JSON has a closed schema. Join its deterministic secondary
+// conditions from the retained import facet even after retiring the timers.
+export function conceptualKeyword(rule:Keyword,facet:Legacy):Keyword {
+  if (!facet.selective || !facet.secondaryKeys?.length || rule.terms.length!==facet.primaryKeys.length ||
+      !rule.terms.every((key,i)=>key===facet.primaryKeys[i])) return rule;
+  return {...rule,secondaryKeys:facet.secondaryKeys,selectiveLogic:facet.selectiveLogic};
+}
+
 export function matchesNativeKeyword(rule: Keyword, text: string) {
   const match = (term: string) => matcher(term,rule,rule.matchMode==="re2")(text);
-  return rule.matchMode === "all" ? rule.terms.every(match) : rule.terms.some(match);
+  const primary=rule.matchMode==="all" ? rule.terms.every(match) : rule.terms.some(match);
+  return primary && matchesSecondary(rule.secondaryKeys,rule.selectiveLogic,match);
 }
 
 export function matchesLegacyTrigger(facet: Legacy, text: string) {
   const match = (term: string) => matcher(term,{caseSensitive:false,wholeWord:false},facet.useRegex)(text);
   if (facet.retired || !facet.primaryKeys.some(match)) return false;
-  const secondary = facet.secondaryKeys;
-  if (!facet.selective || !secondary?.length) return true;
-  switch (facet.selectiveLogic) {
+  return !facet.selective || matchesSecondary(facet.secondaryKeys,facet.selectiveLogic,match);
+}
+
+function matchesSecondary(secondary:Keyword["secondaryKeys"],logic:Keyword["selectiveLogic"],match:(term:string)=>boolean) {
+  if (!logic || !secondary?.length) return true;
+  switch (logic) {
     case "AND_ALL": return secondary.every(match);
     case "NOT_ANY": return !secondary.some(match);
     case "AND_ANY": return secondary.some(match);

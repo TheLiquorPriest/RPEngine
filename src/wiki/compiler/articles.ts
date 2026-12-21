@@ -3,7 +3,7 @@ import type { Fragment as SqlFragment, TransactionSql } from "postgres";
 import { kernelValidators, type CanonActivationRule, type WikiEpistemicTier, type Tier3SharedBeliefScope,
   type NativeCanonActivation, type LegacyTriggerFacetReadOnly, type RetconFence } from "../../kernel/types";
 import { isDeepStrictEqual } from "node:util";
-import { importedTriggers, nativeRule, hasOutlets, prepareRegex, rejectTimers } from "../activation/rules";
+import { importedTriggers, nativeRule, hasOutlets, prepareRegex, rejectTimers, type ImportedRule } from "../activation/rules";
 import { containsClaim, dirtyDigests, mintFence, type FenceInput } from "./fences";
 import { writeChunks } from "../search";
 import {
@@ -28,7 +28,7 @@ export interface Article {
   retconFence?: RetconFence | FenceInput | null;
   tier3Scope?: Tier3SharedBeliefScope;
   needsPublicReview?: boolean;
-  activationRule?: CanonActivationRule;
+  activationRule?: ImportedRule;
   membraneAcl?: MembraneAcl;
   layer?: 1 | 2;
 }
@@ -221,7 +221,7 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     needsPublicReview:a.needsPublicReview ?? false,nativeActivation,legacyTriggerFacet,retconFence,
     markdownTemplate,layer,membraneAcl:acl,...parsed,deleted};
   const receiptId=await receipt(tx,s,at,"wiki.article",before ?? null,doc,a.entityId ? [a.entityId] : []);
-  await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,collection_id,epistemic_tier,title,
+  const [written]=await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,collection_id,epistemic_tier,title,
     public_title,public_slug,entity_id,human_handle,markdown_template,retcon_fence,tier3_scope,native_activation,
     legacy_trigger_facet,needs_public_review,deleted,updated_at)
     values (${s.worldId},${s.branchId},${a.slug},${at.seq},${a.collectionId ?? null},${tier},${a.title},
@@ -234,7 +234,9 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
       entity_id=excluded.entity_id,human_handle=excluded.human_handle,markdown_template=excluded.markdown_template,
       retcon_fence=excluded.retcon_fence,tier3_scope=excluded.tier3_scope,native_activation=excluded.native_activation,
       legacy_trigger_facet=excluded.legacy_trigger_facet,needs_public_review=excluded.needs_public_review,
-      deleted=excluded.deleted,updated_at=excluded.updated_at`;
+      deleted=excluded.deleted,updated_at=excluded.updated_at
+    returning (select head_turn_seq from rpe_v5.rpe_branch
+      where world_id=${s.worldId} and branch_id=${s.branchId}) as head_turn_seq`;
   if (retconFence && retconFence.revId!==old?.revId) {
     await dirtyDigests(tx,s,at,retconFence);
     if (old && old.effectiveTurnSeq>retconFence.effectiveTurnSeq) await dirtyDigests(tx,s,at,old);
@@ -245,7 +247,7 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     const publicName=a.publicTitle ?? a.title;
     await writeChunks(tx,rows.map((p,i)=>({
       chunkId:i ? undefined : receiptId,worldId:s.worldId,branchId:s.branchId,realityId:s.realityId,
-      stateSeq:at.seq,literaryTurnSeq:at.literaryTurnSeq,worldClockMs:at.clock,layer,sourceKind:"wiki",sourceId:a.slug,
+      stateSeq:at.seq,literaryTurnSeq:Number(written.head_turn_seq),worldClockMs:at.clock,layer,sourceKind:"wiki",sourceId:a.slug,
       entityIds:a.entityId ? [a.entityId] : [],membraneAcl:{
         ...(tier==="meta_secret" || doc.needsPublicReview ? {visibility:"secret" as const,knownSeatIds:[]} : p.acl),
         ...(p.twinHash && {twinHash:p.twinHash}),

@@ -11,7 +11,7 @@ import { applyContinuity, formatRetconFenceForSeat, readRetconFences } from "../
 import { shelf } from "../modules";
 import { hybridSearch, type Embedding } from "../search";
 import { atomic, castRole, HeadSeqConflictError, lineage, requireOwner, viewer, type Db, type WikiScope } from "../search/scope";
-import { expandLegacyOutlets, matchesLegacyTrigger, matchesNativeKeyword, prepareRegex, scanText } from "./rules";
+import { conceptualKeyword, expandLegacyOutlets, matchesLegacyTrigger, matchesNativeKeyword, prepareRegex, scanText } from "./rules";
 import { recordSeatContextTrace } from "./trace";
 export { recordSeatContextTrace, markCanonSlugOpened, readCanonArticleForSeat, type SeatContextTrace } from "./trace";
 export { previewBindWizard, applyBindWizard, retireLegacyTriggers } from "./bind";
@@ -95,21 +95,23 @@ function select(rows:Candidate[],beat:BeatAsk,present:Set<string>,semantic:Set<s
   const groups=new Map<string,Candidate[]>();
   const draw=(key:string)=>new Xoshiro128StarStar(branchId,beat.turnSeq,key).nextFloat();
   const sample=scanText(beat.sampleText),prior=(beat.priorTurns ?? []).map(scanText);
+  const fullScan=[sample,...prior].join("\n"),afterGreeting=prior.join("\n");
   for (const c of rows) {
     const n=c.native, legacy=c.legacy;
+    const scan=legacy?.excludeGreeting && beat.greeting ? afterGreeting : fullScan;
     if (c.tier==="shared_belief" && !social.has(c.slug)) continue;
     let trigger:Trigger|undefined;
     if (n.presencePolicy==="always_active") trigger="always_on";
     else if (n.presencePolicy==="reference_only") {
       if (beat.manualSlugs?.includes(c.slug)) trigger="manual";
     } else if (n.boundEntityIds.some(id=>present.has(id)) || social.has(c.slug)) trigger="graph_bound";
-    else if (n.customKeywordRule && matchesNativeKeyword(n.customKeywordRule,[sample,...prior].join("\n"))) trigger="keyword";
+    else if (n.customKeywordRule && matchesNativeKeyword(n.customKeywordRule,scan)) trigger="keyword";
     else if (n.vectorSemanticEnabled && semantic.has(c.slug)) trigger="semantic";
-    if (legacy) {
+    if (legacy && trigger!=="always_on") {
       if (c.until!=null && beat.turnSeq<=c.until) trigger="sticky_linger";
       else {
-        if (beat.turnSeq<=(legacy.delayTurns ?? 0) || c.cooldown!=null && beat.turnSeq<=c.cooldown) continue;
-        const scan=[legacy.excludeGreeting && beat.greeting ? "" : sample,...prior].join("\n");
+        const delay=legacy.delayTurns ?? 0;
+        if (delay>0 && beat.turnSeq<delay || c.cooldown!=null && beat.turnSeq<=c.cooldown) continue;
         if (!trigger && matchesLegacyTrigger(legacy,scan)) trigger="keyword";
         if (legacy.useProbability && draw("activation:"+c.id)>=legacy.probability) continue;
       }
@@ -128,8 +130,10 @@ function select(rows:Candidate[],beat:BeatAsk,present:Set<string>,semantic:Set<s
     const sticky=bucket.filter(c=>selected.get(c)==="sticky_linger");
     const pool=sticky.length ? sticky : bucket;
     const override=pool.filter(c=>group(c).groupOverride).sort((a,b)=>group(b).priority-group(a).priority);
-    let pick=draw("group:"+id)*pool.reduce((n,c)=>n+group(c).weight,0);
-    const winner=override[0] ?? pool.find(c=>(pick-=group(c).weight)<0);
+    const total=pool.reduce((n,c)=>n+group(c).weight,0);
+    const fraction=draw("group:"+id);
+    let pick=fraction*total;
+    const winner=override[0] ?? (total===0 ? pool[Math.floor(fraction*pool.length)] : pool.find(c=>(pick-=group(c).weight)<0));
     for (const c of bucket) if (c!==winner) selected.delete(c);
   }
   return selected;
@@ -184,6 +188,8 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
         if (persist) withheldItems.push({slug:r.id,reason:r.needs_public_review ? "protected_mystery" : "curtain"});
         continue;
       }
+      if (r.legacy && r.native.customKeywordRule && !r.native.boundEntityIds.length)
+        r.native.customKeywordRule=conceptualKeyword(r.native.customKeywordRule,r.legacy);
       if (r.legacy?.retired || r.legacy?.fallbackOnlyWhenUnbound && r.native.boundEntityIds.length) r.legacy=undefined;
       rows.push(r as Candidate);
     }
@@ -195,7 +201,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   const selected=select(rows,beat,present,semantic,social,s.branchId);
   const activated:ActiveArticle[]=[],remembered:string[]=[],entered:string[]=[];
   const activeCanonRevs:Record<string,string>=Object.create(null);
-  const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq) : [];
+  const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq,true) : [];
   const availableOnRequest=rows.filter(c=>!selected.has(c) && (c.tier!=="shared_belief" || social.has(c.slug)))
     .map(c=>({slug:c.slug,title:applyContinuity(c.title,fences),estimatedTokens:c.tokens,opened:false}));
   const recalled=new Set([...present,...beat.recalledEntityIds ?? []]);

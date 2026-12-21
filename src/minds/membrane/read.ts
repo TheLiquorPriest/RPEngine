@@ -198,7 +198,9 @@ export async function inspectEpistemicDivergence(sql: MindSql, input: InspectInp
   if (!first && receiptId === undefined) {
     [first] = await sql`WITH ${lineage(sql, input)} SELECT l.hop,b.turn_seq, b.beat_index, b.reality_id, b.take_id, b.prose_literal, b.place_id
       FROM lineage l JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id=l.wid AND b.branch_id=l.bid JOIN rpe_v5.rpe_chronicle_turn t USING (world_id, branch_id, turn_seq)
-      WHERE coalesce(t.committed_state_seq,t.turn_seq)<=l.cap AND b.turn_seq = ${input.turnSeq}
+      LEFT JOIN rpe_v5.rpe_chronicle_take k ON k.world_id=t.world_id AND k.branch_id=t.branch_id
+        AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
+      WHERE coalesce(t.committed_state_seq,nullif(k.post_turn_state_seq,0))<=l.cap AND b.turn_seq = ${input.turnSeq}
         AND b.beat_index = ${input.beatIndex} AND b.take_id = t.active_take_id
         ${input.realityId != null ? sql`AND b.reality_id = ${input.realityId}` : sql``} ORDER BY l.hop DESC LIMIT 1`;
   }

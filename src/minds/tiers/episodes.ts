@@ -42,7 +42,9 @@ export function episode(row: Row): CastEpisode {
 }
 
 // Requires the shared lineage CTE. Apply the immutable row cut and winning
-// receipt together so inherited strikes survive both forks and rewind.
+// receipt together so inherited strikes survive both forks and rewind. A
+// same-actor shadow masks its source unless the Showrunner explicitly kept it.
+// Cross-actor source links are hearsay, never a withdrawal of the other mind.
 export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = false) {
   return sql`SELECT e.episode_id,e.world_id,${key.branchId}::text AS branch_id,e.reality_id,e.actor_id,e.state_seq,
       e.literary_turn_seq,e.undated,e.world_clock_ms,e.mode,e.rumor_hops,e.source_actor_id,e.source_episode_id,
@@ -62,7 +64,23 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
     ${transition(sql, "memory", sql`e.episode_id`, sql`e.actor_id`)}
     WHERE true ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
     ${audit ? sql`` : sql`AND e.retcon_fence_id IS NULL AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
-      AND revision.state->>'struck' IS DISTINCT FROM 'true' AND revision.state->>'struckAtStateSeq' IS NULL`}`;
+      AND revision.state->>'struck' IS DISTINCT FROM 'true' AND revision.state->>'struckAtStateSeq' IS NULL
+      AND NOT EXISTS (
+        SELECT FROM lineage x JOIN rpe_v5.rpe_cast_episode shadow
+          ON shadow.world_id=x.wid AND shadow.branch_id=x.bid AND shadow.state_seq<=x.cap
+        WHERE x.hop>=l.hop AND shadow.source_episode_id=e.episode_id AND shadow.retcon_fence_id IS NOT NULL
+          AND shadow.actor_id=e.actor_id AND shadow.reality_id=e.reality_id
+          AND (shadow.struck_at_state_seq<=x.cap OR NOT EXISTS (
+            SELECT FROM jsonb_array_elements((
+              SELECT r.after_slice->'choices' FROM rpe_v5.rpe_kernel_receipt r
+              WHERE r.world_id=shadow.world_id AND r.branch_id=shadow.branch_id AND r.reality_id=shadow.reality_id
+                AND r.state_seq=shadow.state_seq AND r.op_kind='wiki.retcon.sweep'
+                AND r.after_slice->>'fenceId'=shadow.retcon_fence_id
+            )) choice
+            WHERE choice->>'kind'='episode' AND choice->>'id'=shadow.source_episode_id::text
+              AND choice->>'disposition' IN ('align','leave_unaware')
+          ))
+      )`}`;
 }
 
 export async function listCastEpisodes(sql: MindSql, key: MindKey & SeatCaller & Partial<Viewer> & {

@@ -1,9 +1,8 @@
 // CORE §8.1, API ch. 6. Index committed literals, rank only eligible rows, then fuse independent lists.
 import type { TransactionSql } from "postgres";
-import { verifyTableLifecycleRegistry } from "../../kernel/ddl/registry";
 import { readCut } from "../../kernel/cow/read";
 import { safeNames } from "../compiler/articles";
-import { fenceRows, retconAnnotation } from "../compiler/fences";
+import { claimWords, fenceRows, retconAnnotation } from "../compiler/fences";
 import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
 import type { OntologicalLayer } from "../../kernel/types";
 import { seatKeys, stripInteriority, atomic, allowed, effectiveTwinAcl, invalid, lineage, noHiddenTwin, pageSize, viewer, VeilLockedError, type Db, type MembraneAcl, type WikiScope } from "./scope";
@@ -34,17 +33,6 @@ export interface SearchChunk {
 
 export interface SearchVector {
   worldId:string; branchId:string; stateSeq:number; chunkId:string; embedding:Embedding;
-}
-
-export async function pruneArchivedSearchVectors(tx:TransactionSql,chunkIds:readonly string[]) {
-  if (!chunkIds.length) return 0;
-  const {vectors}=await verifyTableLifecycleRegistry(tx);
-  let removed=0;
-  for (const name of vectors) {
-    const result=await tx`delete from ${tx.identifier("rpe_v5",name)} where chunk_id=any(${[...chunkIds]}::uuid[])`;
-    removed+=result.count;
-  }
-  return removed;
 }
 
 export async function upsertSearchVectors(sql:Db,input:readonly SearchVector[]) {
@@ -237,8 +225,11 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
     (await readCut(sql,{...s,asOfTurnSeq:q.asOfTurnSeq})).seq);
   const e = q.queryEmbedding;
   const table = e && partition(e);
+  const fences = (db:Db) => db`select f.*,${claimWords(db,db`f.retcon_fence->>'supersededClaim'`)} words
+    from (${fenceRows(db,s,all)}) f`;
   const search = (sql: Db, vector: boolean) => sql<SearchHit[]>`with recursive ${lineage(sql, s, v, seq, all)}
     ${q.placeSubtreeId ? places(sql, s, q) : sql``},
+    ${v.omniscient && !all ? sql`active_fences as materialized (${fences(sql)}),` : sql``}
     eligible as not materialized (
       select c.*,w.public_slug from lineage l join rpe_v5.rpe_search_chunk c
         on c.branch_id=l.branch_id and c.state_seq<=l.cap
@@ -328,10 +319,11 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         where r.receipt_id=any(g.receipts[1:2]::uuid[])
           and octet_length(r.before_slice::text)+octet_length(r.after_slice::text)<=512
         order by r.receipt_id limit 2) as "receiptDiffs",` : sql``}
-      ${v.omniscient ? sql`array(select retcon_fence from (${fenceRows(sql,s,all)}) f
-        where f.retcon_fence->>'retracted' is distinct from 'true' and c.literary_turn_seq<(f.retcon_fence->>'effectiveTurnSeq')::bigint
-        and ((f.retcon_fence->'entityRefs') ?| c.entity_ids or
-          strpos(lower(c.body_text),lower(f.retcon_fence->>'supersededClaim'))>0)
+      ${v.omniscient ? sql`array(with body as materialized (select ${claimWords(sql,sql`c.body_text`)} words)
+        select retcon_fence from ${all ? sql`(${fences(sql)})` : sql`active_fences`} f
+        where ((c.literary_turn_seq is not null and c.literary_turn_seq<(f.retcon_fence->>'effectiveTurnSeq')::bigint)
+          or (c.literary_turn_seq is null and c.state_seq<=f.fence_state_seq))
+        and ((f.retcon_fence->'entityRefs') ?| c.entity_ids or strpos((select words from body),f.words)>0)
         order by f.slug) as "fences",` : sql``}
       f.score,f.ranks,coalesce(g.receipts[1:16],'{}') as "receiptIds",coalesce(g.witnesses[1:16],'{}') as "witnessIds"
     from fused f join eligible c using(chunk_id) left join graph g using(chunk_id)
