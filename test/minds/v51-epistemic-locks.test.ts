@@ -200,7 +200,7 @@ test("6-mode episodes format exact provenance headers, multi-facet beliefs coexi
   expect(loyaltyCast.stance).toBe("certain");
   expect(JSON.stringify(castList)).not.toContain("smugglers");
 
-  // Contradiction triage: conflicting claim against confidence >= 0.7 marks belief disputed ("doubts") instead of silent overwrite.
+  // Contradiction triage: conflicting unverified hearsay against confidence >= 0.7 marks belief disputed ("doubts") while preserving challenger claimMd.
   const contested = await upsertCastBelief(sql, {
     ...key,
     actorId: "mara",
@@ -208,6 +208,7 @@ test("6-mode episodes format exact provenance headers, multi-facet beliefs coexi
     subjectKind: "person",
     subjectId: "fenn",
     claimFacet: "location",
+    epistemicMode: "hearsay",
     claimMd: "Fenn actually sleeps on the anchored barge.",
     confidenceBps: 8000,
   });

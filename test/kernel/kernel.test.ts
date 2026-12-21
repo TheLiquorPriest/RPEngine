@@ -82,7 +82,7 @@ test("head pointer room read on 252 entities, bounded cuts, historical shadowing
   console.log("forked head_ptr median ms (10 of 252)", median(branchTimes), "p95", branchTimes[18]);
   expect(median(branchTimes)).toBeLessThan(latencyLimit(1.5));
   for (const seq of [1, 4, 9, 10, 11]) {
-    expect(await cow.resolveEntitiesAsOf(sql, { ...query, branchId: parent, asOfTurnSeq: seq })).toHaveLength(11 - seq);
+    expect(await cow.resolveEntitiesAsOf(sql, { ...query, branchId: parent, asOfStateSeq: seq })).toHaveLength(11 - seq);
   }
   const results = await Promise.allSettled(["one", "two"].map(id => entities.upsertEntity(sql, { ...write(1), entity: entity(id) })));
   expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
@@ -112,7 +112,7 @@ test("Undo appends a reversal, preserves history and refuses downstream memories
   await expect(cow.undoKernelReceipt(sql, { ...write(2), receiptId: first.receiptId })).rejects.toThrow("downstream");
   const undo = await cow.undoKernelReceipt(sql, { ...write(2), receiptId: edit.receiptId });
   expect((await entities.getEntityHead(sql, { ...key, entityId: "a" }))?.canonicalName).toBe("a");
-  expect((await entities.getEntityHead(sql, { ...key, entityId: "a", asOfTurnSeq: 2 }))?.canonicalName).toBe("After");
+  expect((await entities.getEntityHead(sql, { ...key, entityId: "a", asOfStateSeq: 2 }))?.canonicalName).toBe("After");
   const [r] = await sql`SELECT superseded_by_receipt_id FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${edit.receiptId}`;
   expect(r.superseded_by_receipt_id).toBe(undo.receiptId);
   await remember(sql, "main", undo.receiptId);
@@ -215,7 +215,7 @@ test("world lock, JIT reversibility, recurring standing, aliases and bounded com
   await expect(entities.fencedImproviseEntity(sql, { ...write(2), ...q })).rejects.toMatchObject({
     status: 409, code: "protected_unknown_locked", lockId: "origin" });
   expect((await cow.branch(sql, key)).headSeq).toBe(2);
-  await entities.releaseProtectedUnknown(sql, { ...write(2), lockId: "origin" });
+  await entities.releaseProtectedUnknown(sql, { ...write(2), lockId: "origin", callerRole: "owner", confirmProtectedUnlock: true });
   await entities.fencedImproviseEntity(sql, { ...write(3), ...q });
   const recur = await entities.fencedImproviseEntity(sql, { ...write(4), ...q });
   expect((await entities.getEntityHead(sql, { ...key, entityId: "maker" }))?.standing).toBe("established");
@@ -437,8 +437,8 @@ test("a ninth fork and a 5,001st receipt dispatch committed cuts on the terminal
   const { baseSnapshotId } = await cow.branch(sql, cut);
   const [base] = await sql`SELECT at_state_seq FROM rpe_v5.rpe_branch_snapshot WHERE snapshot_id=${baseSnapshotId}`;
   expect(Number(base.at_state_seq)).toBe(3);
-  for (const [asOfTurnSeq, name] of [[1, "guide"], [2, "Guide 1"], [3, "Guide 2"]] as const) {
-    expect((await entities.getEntityHead(sql, { ...cut, asOfTurnSeq, entityId: "guide" }))?.canonicalName).toBe(name);
+  for (const [asOfStateSeq, name] of [[1, "guide"], [2, "Guide 1"], [3, "Guide 2"]] as const) {
+    expect((await entities.getEntityHead(sql, { ...cut, asOfStateSeq, entityId: "guide" }))?.canonicalName).toBe(name);
   }
   expect(baseSnapshotId).toBe((await supervisor.dispatch(k.branchBaseSnapshot, { ...cut, connectionUrl })).snapshotId);
   const nested = { ...fork("nested", "layer8"), ...worker };
@@ -476,10 +476,10 @@ test("a 5,001st receipt checkpoints in place and older cuts survive another chec
   expect(snapshot.atTurnSeq).toBe(0);
   expect(supervisor.resources()["worker-terminal"]?.completed).toBe(1);
   expect((await cow.branch(sql, key)).baseSnapshotId).toBe(snapshot.snapshotId);
-  const earlier = await cow.createBranch(sql, { ...fork("earlier"), forkTurnSeq: 5001 });
+  const earlier = await cow.createBranch(sql, { ...fork("earlier"), forkStateSeq: 5001 });
   expect((await entities.getEntityHead(sql, { ...earlier, entityId: "historian" }))?.canonicalName).toBe("Archivist");
-  for (const [asOfTurnSeq, name] of [[5000, "historian"], [5001, "Archivist"], [5002, "Curator"]] as const) {
-    expect((await entities.getEntityHead(sql, { ...key, entityId: "historian", asOfTurnSeq }))?.canonicalName).toBe(name);
+  for (const [asOfStateSeq, name] of [[5000, "historian"], [5001, "Archivist"], [5002, "Curator"]] as const) {
+    expect((await entities.getEntityHead(sql, { ...key, entityId: "historian", asOfStateSeq }))?.canonicalName).toBe(name);
   }
 });
 
@@ -498,7 +498,7 @@ test("older forks stay frozen through parent moves, child tombstones, rename and
   await entities.triageProvisionalEntity(sql, { ...write(2, "branch"), action: "retract", entityId: "assistant" });
   expect(await cow.resolveEntitiesAsOf(sql, { ...forked, placeId: "shop" })).toHaveLength(1);
   expect(await cow.resolveEntitiesAsOf(sql, { ...forked, q: "worker" })).toHaveLength(0);
-  expect(await cow.resolveEntitiesAsOf(sql, { ...forked, placeId: "shop", asOfTurnSeq: 1 })).toHaveLength(2);
+  expect(await cow.resolveEntitiesAsOf(sql, { ...forked, placeId: "shop", asOfStateSeq: 1 })).toHaveLength(2);
   expect(await cow.resolveEntitiesAsOf(sql, { ...key, placeId: "shop" })).toHaveLength(1);
   await expect(cow.createWorld(sql, { ...key, worldId: "other", title: "Elsewhere", rphSessionId: "other" }))
     .rejects.toThrow("already in use");

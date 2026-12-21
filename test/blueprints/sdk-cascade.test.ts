@@ -104,7 +104,7 @@ test("forked components, mounts, stencils and period ledger retain their cuts th
   expect(await store.readBlueprintTick(sql,tickKey)).toBeUndefined();
   await store.configureBlueprint(sql,{...scope,blueprintId:b.id,config:{granularity:"off"}});
   await store.writeBlueprintArchetype(sql,{...scope,blueprintId:b.id,archetype:{...b.archetypes[0],label:"Fruit"}});
-  for (const q of [child,{...scope,asOfTurnSeq:settled.headSeq}]) {
+  for (const q of [child,{...scope,asOfStateSeq:settled.headSeq}]) {
     expect(await buds(sql,q)).toEqual({count:3});
     expect((await store.readBlueprintMounts(sql,q))[0].granularity).toBe("detailed");
     expect((await store.readBlueprintArchetypes(sql,q))[0].label).toBe("Seed");
@@ -227,13 +227,13 @@ test("amendment visits only living inherited heads, freezes stamped history and 
   const [r] = await sql`SELECT op_kind,blueprint_semver FROM rpe_v5.rpe_kernel_receipt WHERE branch_id='child' LIMIT 1`;
   expect(r).toEqual({op_kind:"blueprint.evolve",blueprint_semver:"2.0.0"});
   expect((await store.readBlueprintComponents(sql,child)).map(row=>row.semver)).toEqual(["2.0.0","2.0.0"]);
-  const historical = {...child,asOfTurnSeq:last.headSeq};
+  const historical = {...child,asOfStateSeq:last.headSeq};
   expect((await store.readBlueprintMounts(sql,historical))[0].semver).toBe("1.0.0");
   expect((await store.readBlueprintComponents(sql,historical)).map(row=>row.data)).toEqual([{count:2},{count:3}]);
   await cow.undoKernelReceipt(sql,{...child,expectedHeadSeq:upgrade.headSeq,receiptId:upgrade.receiptId});
   expect((await store.readBlueprintMounts(sql,child))[0].semver).toBe("1.0.0");
   expect((await store.readBlueprintComponents(sql,child)).map(row=>row.data)).toEqual([{count:2},{count:3}]);
-  expect(await buds(sql,{...child,asOfTurnSeq:upgrade.headSeq})).toEqual({count:8});
+  expect(await buds(sql,{...child,asOfStateSeq:upgrade.headSeq})).toEqual({count:8});
   expect(await buds(sql)).toEqual({count:4});
 });
 
@@ -428,7 +428,7 @@ test("six inherited slot bindings preserve vague amounts, obey the membrane and 
   expect(Math.max(...timings)).toBeLessThan(latencyLimit(5));
   const wiki = {...scope,hostSlot:"wiki.entity.infobox" as const,entityId:"iris",viewerMembrane};
   expect((await sdk.bindHostSlotViewSpecs(sql,wiki))[0].nodes[0]).toMatchObject({items:[{label:"Balance",value:exact}]});
-  expect((await sdk.bindHostSlotViewSpecs(sql,{...wiki,asOfTurnSeq:prior.headSeq}))[0].nodes[0])
+  expect((await sdk.bindHostSlotViewSpecs(sql,{...wiki,asOfStateSeq:prior.headSeq}))[0].nodes[0])
     .toMatchObject({items:[{label:"Balance",value:amount}]});
   expect(await sdk.bindHostSlotViewSpecs(sql,{...wiki,hostSlot:"gm.desk.panel",
     viewerMembrane:{...viewerMembrane,veilState:"down"}})).toEqual([]);
@@ -460,7 +460,7 @@ test("promoted rehearsal overrides retain a reversible parent preimage and disca
       await cow.promoteRehearsalToCanon(sql,{...q,expectedHeadSeq:update.headSeq,expectedParentHeadSeq:initial.headSeq});
       expect((await store.readBlueprintMounts(sql,scope))[0].granularity).toBe("simulation");
       expect(await buds(sql)).toEqual({count:4});
-      expect(await buds(sql,{...scope,asOfTurnSeq:config.headSeq})).toEqual({count:2});
+      expect(await buds(sql,{...scope,asOfStateSeq:config.headSeq})).toEqual({count:2});
       await cow.undoKernelReceipt(sql,{...scope,expectedHeadSeq:update.headSeq,receiptId:update.receiptId!});
       expect(await buds(sql)).toEqual({count:2});
     }
