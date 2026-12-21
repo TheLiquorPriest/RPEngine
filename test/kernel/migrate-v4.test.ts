@@ -27,6 +27,7 @@ import { readChronicleWindow } from "../../src/pipeline/situations";
 import { runPhaseA0Barrier } from "../../src/pipeline/phase-a";
 import { runOfflineV4Migration, readMigrationReport, importLorebooksToWiki, crystallizeLegacyMinds } from "../../src/kernel/migrate";
 import { LumiverseReader, SourceUnavailable } from "../../src/kernel/migrate/lumiverse-reader";
+import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../src/blueprints";
 
 afterAll(closeV5TestPgCluster);
 type Sql = Awaited<ReturnType<typeof openV5TestDb>>["sql"];
@@ -1018,5 +1019,77 @@ test("Wave 4B 1:1 parity: kinds, cast unification, door/route portals, lore bind
     await runPhaseA0Barrier(sql,{worldId:"harbor",branchId,expectedHeadSeq:Number(br.head_seq),placeIds:["loft"],actorIds:["mira"]});
     const [miraAfter] = await sql`SELECT crystallized_at_state_seq FROM rpe_v5.rpe_cast_seat_config WHERE branch_id=${branchId} AND actor_id='mira' ORDER BY state_seq DESC LIMIT 1`;
     expect(miraAfter.crystallized_at_state_seq).not.toBeNull();
+  } finally { await rm(dataDir,{recursive:true,force:true}); }
+},30_000);
+
+test("Wave 4C 1:1 economy owners[], holding lots, post-finishCandidate offices projection and title-cased card badges",async () => {
+  await using db = await openV5TestDb();
+  await using supervisor = new KernelSupervisor();
+  const {sql,connectionUrl} = db, dataDir = await mkdtemp(join(tmpdir(),"wave4c-"));
+  const sqlitePath = join(dataDir,"rpe.db");
+  try {
+    {
+      using legacy = new Database(sqlitePath,{create:true});
+      legacy.exec(`
+        CREATE TABLE world(id TEXT PRIMARY KEY,name TEXT,doc_json TEXT);
+        INSERT INTO world VALUES ('harbor','Harbor','{"id":"harbor","name":"Harbor"}');
+        CREATE TABLE chat(id TEXT PRIMARY KEY,world TEXT,head TEXT,path TEXT,created INT);
+        INSERT INTO chat VALUES ('b1','harbor','n1','[{"turn":"t1","message":"m1","node":"n1"}]',1000);
+        CREATE TABLE turn(id TEXT PRIMARY KEY,chat TEXT,node TEXT,depth INT,kind TEXT,message TEXT,status TEXT,story_time REAL,created INT,text TEXT);
+        INSERT INTO turn VALUES ('t1','b1','n1',0,'reply','m1','settled',10,1000,NULL);
+        CREATE TABLE store_proj_entity(chat TEXT,node TEXT,reality TEXT,id TEXT,kind TEXT,name TEXT,place TEXT,doc_json TEXT);
+        INSERT INTO store_proj_entity VALUES
+          ('b1','n1','r1','entity:dock','place','Dock',NULL,'{"kind":"place","name":"Dock"}'),
+          ('b1','n1','r1','entity:rowan','character','Rowan','place:dock','{"kind":"character","name":"Rowan","fields":{"pov":true}}'),
+          ('b1','n1','r1','entity:mira','character','Mira','place:dock','{"kind":"character","name":"Mira"}'),
+          ('b1','n1','r1','entity:guild','business','Harbor Guild',NULL,'{"kind":"business","name":"Harbor Guild"}'),
+          ('b1','n1','r1','entity:acct_chk','account','Joint Checking',NULL,'{"kind":"account","name":"Joint Checking","fields":{"product":"checking","balance_cents":250000,"owners":[{"party":"entity:rowan","role":"owner"},{"party":"entity:mira","role":"authorized_user"}]}}'),
+          ('b1','n1','r1','entity:acct_brk','account','Brokerage',NULL,'{"kind":"account","name":"Brokerage","fields":{"product":"brokerage","balance_cents":100000,"owners":[{"party":"entity:rowan","role":"joint"}]}}'),
+          ('b1','n1','r1','entity:acct_org','account','Guild Treasury',NULL,'{"kind":"account","name":"Guild Treasury","fields":{"product":"business_checking","balance_cents":500000,"owners":[{"party":"entity:guild","role":"owner"},{"party":"entity:rowan","role":"custodian"}]}}'),
+          ('b1','n1','r1','entity:acct_trust','account','Harbor Trust',NULL,'{"kind":"account","name":"Harbor Trust","fields":{"product":"trust","balance_cents":300000,"owners":[{"party":"entity:guild","role":"custodian"},{"party":"entity:rowan","role":"beneficiary"}]}}'),
+          ('b1','n1','r1','entity:prop1','property','Pier Warehouse',NULL,'{"kind":"property","name":"Pier Warehouse","fields":{"value":400000,"owners":[{"party":"entity:rowan","role":"owner","share":50}]}}'),
+          ('b1','n1','r1','entity:hold1','holding','Harbor Co Shares',NULL,'{"kind":"holding","name":"Harbor Co Shares","fields":{"account":"entity:acct_brk","lots":[{"qty":10,"cost":75000},{"qty":5,"cost":25000}]}}'),
+          ('b1','n1','r1','entity:card1','payment_card','Rowan Card',NULL,'{"kind":"payment_card","name":"Rowan Card","fields":{"account":"entity:acct_chk","holder":"entity:rowan","network":"Visa","last4":"4242","status":"active"}}');
+        CREATE TABLE store_proj_relation(chat TEXT,node TEXT,reality TEXT,id TEXT,kind TEXT,from_id TEXT,to_id TEXT,doc_json TEXT);
+        INSERT INTO store_proj_relation VALUES
+          ('b1','n1','r1','rel-1','member_of','entity:rowan','entity:guild','{"role":"Treasurer"}');
+      `);
+    }
+    const report = await supervisor.dispatch(runOfflineV4Migration,{connectionUrl,dataDir,sqlitePath,
+      blueprintCatalog:JSON.stringify(ALL_FIRST_PARTY_BLUEPRINTS)});
+    expect(report).toMatchObject({status:"completed",schemaPointerFlipped:true,errorMessage:null,summary:{centDrift:0}});
+    const branchId = "harbor:b1";
+    const ptrs = await sql`SELECT h.blueprint_id,h.table_id,h.record_id,h.owner_entity_id,h.target_entity_id,h.num_a,h.num_b,h.tags,v.data_jsonb
+      FROM rpe_v5.rpe_blueprint_head_ptr h JOIN rpe_v5.rpe_blueprint_record_rev v USING(rev_id)
+      WHERE h.branch_id=${branchId} AND NOT h.deleted`;
+    const by = (bp:string,t:string,id:string) => ptrs.find(r => r.blueprint_id===bp && r.table_id===t && r.record_id===id);
+    const chk = by("economy-core","accounts","acct_chk");
+    expect(chk?.owner_entity_id).toBe("rowan");
+    expect(chk?.data_jsonb.kind).toBe("checking");
+    expect(chk?.tags).toContain("interest:rowan");
+    expect(chk?.tags).toContain("interest:mira");
+    expect(Number(chk?.num_b)).toBe(250000);
+    const org = by("economy-core","accounts","acct_org");
+    expect(org?.owner_entity_id).toBe("guild");
+    expect(org?.target_entity_id).toBe("guild");
+    expect(org?.data_jsonb.collectiveEntityId).toBe("guild");
+    expect(org?.tags).toContain("interest:rowan");
+    const trust = by("economy-core","accounts","acct_trust");
+    expect(trust?.data_jsonb.heldInTrustForEntityId).toBe("rowan");
+    expect(trust?.tags).toContain("trust_beneficiary:rowan");
+    const prop = by("economy-core","holdings","prop1");
+    expect(prop?.owner_entity_id).toBe("rowan");
+    expect(prop?.data_jsonb.shareBps).toBe(5000);
+    expect(prop?.data_jsonb.worthMinor).toBe(200000);
+    const hold = by("economy-core","holdings","hold1");
+    expect(hold?.owner_entity_id).toBe("rowan");
+    expect(hold?.data_jsonb.valuationMinor).toBe(100000);
+    expect(hold?.data_jsonb.costBasisMinorUnits).toBe(100000);
+    expect(hold?.tags).toContain("interest:rowan");
+    const card = by("economy-modern-banking","payment_cards","card1");
+    expect(card?.data_jsonb.statusLabel).toBe("Active");
+    const offices = ptrs.filter(r => r.blueprint_id==="collectives-governance" && r.table_id==="offices");
+    expect(offices.length).toBeGreaterThanOrEqual(1);
+    expect(offices[0]?.data_jsonb.holderEntityId).toBe("rowan");
   } finally { await rm(dataDir,{recursive:true,force:true}); }
 },30_000);
