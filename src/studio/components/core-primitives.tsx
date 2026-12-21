@@ -240,7 +240,7 @@ export function LedgerTable({ node }: Props<"LedgerTable">) {
   const count=pagination?.total ?? node.rows.length;
   const actionable=!!extensions.length || node.rows.some(r=>r.actions?.length);
   function badges(row:Entry,full=false) {
-    const base=row.badge ?? (status && row.cells[status.key] ? {label:displayText(row.cells[status.key])} : undefined);
+    const base=row.badge ?? ((mobile || full) && status && row.cells[status.key] ? {label:displayText(row.cells[status.key])} : undefined);
     const candidates=(composition?.badges ?? []).flatMap(p=>{
       const label=p.value(row.id);
       return label ? [{label,tooltip:p.label,tone:p.tone(row.id)}] : [];

@@ -1,4 +1,4 @@
-// CORE §§1.3, 13.1 and API §§1–3, 7, 10–12. Exercise the shipping bundle on
+// CORE §§1.3, 13.1, 13.3 and API §§1–3, 7, 10–12. Exercise the shipping bundle on
 // native Linux with a local PostgreSQL cluster and two independent SQLite WALs.
 import { createPublicKey, generateKeyPairSync, sign, verify as verifySignature } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
@@ -273,6 +273,28 @@ async function owner(key: string, proxy?: Record<string,string>) {
   };
 }
 type Owner = Awaited<ReturnType<typeof owner>>;
+
+async function restartConsent(json:Owner["json"]) {
+  const path=join(data,"config.json"), original=await Bun.file(path).text();
+  const configure=(restartCommand:string[])=>Bun.write(path,JSON.stringify({...JSON.parse(original),update:{restartCommand}}));
+  const argv=["/usr/bin/printf","%s","restart requested"];
+  try {
+    await configure(argv);
+    assert.equal((await json("/runtime/update/status")).restartAllowed,false);
+    command("bun",entry,"allow","restart-command","--data",data);
+    const {grants}=JSON.parse(command("bun",entry,"switches","--data",data));
+    const grant=grants.find((g:{capability:string})=>g.capability==="restart-command");
+    assert.equal(grant?.configFingerprint,sha(JSON.stringify(argv)));
+    assert.equal(grant.fingerprint,grant.configFingerprint);
+    assert.equal((await json("/runtime/update/status")).restartAllowed,true);
+    // Identical space-joined text with different argument boundaries needs fresh consent.
+    await configure(["/usr/bin/printf","%s","restart","requested"]);
+    assert.equal((await json("/runtime/update/status")).restartAllowed,false);
+  } finally {
+    await Bun.write(path,original);
+    command("bun",entry,"deny","restart-command","--data",data);
+  }
+}
 
 async function lineage(json:Owner["json"],base:string) {
   let after=0;
@@ -660,6 +682,7 @@ async function verify() {
   command("bun",entry,"allow","--recovery","--data",data);
   const warm = await serve(key,true,async ({json,guard}) => {
     await guard();
+    await restartConsent(json);
     const worlds = await json("/worlds");
     assert(worlds.items.some((w:{worldId:string})=>w.worldId==="island"));
     const resources = await json("/runtime/resources");

@@ -3,12 +3,14 @@
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createPostgresPool, openSessionClient, type RphDaemonHandle } from "rp-harness";
+import type { TransactionSql } from "postgres";
 import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema, turnWorkflowKindSchema } from "../../kernel/types";
 import { executeBlueprintGuestOp } from "../../blueprints";
 import { projectScene, whisper } from "./scene";
 import { liveSeats } from "../acp/live";
 import { pov } from "./blueprint";
 import { getEntityHead, resolveKnownName } from "../../kernel/entities";
+import { branch as readBranch } from "../../kernel/cow/read";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
 import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/phase-a/agency";
 import { canStage, readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
@@ -17,7 +19,7 @@ import { readScopedFile } from "../system/files";
 import { promptConfig } from "../system/company";
 import { literalBrackets, extractAndStripThoughtSpans, parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
 import { createRphTurnHost, recoverPhaseA1Turn, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
-import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn } from "../../pipeline/phase-a/store";
+import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn, type BranchHead, type BranchRef } from "../../pipeline/phase-a/store";
 import { lineage } from "../../minds/tiers/access";
 import { matchingRetcons, readRetconFences, retconContinuityBadge } from "../../wiki/compiler";
 import { scope } from "./template";
@@ -112,6 +114,30 @@ function filteredSpeech(clarity:Exclude<Witness["clarity"],"clear">,speaker?:str
   return clarity==="indistinct" ? "Indistinct speech carries from nearby." : "Muffled speech carries from nearby.";
 }
 
+// CORE §6.4. A direction without a player still has a room. Resolve the active
+// take (including sparse prefixes) before looking for its last placed beat.
+async function activeRoom(sql:TransactionSql,scope:BranchRef,head:BranchHead) {
+  const {sceneFocalizerActorId}=await readBranch(sql,scope);
+  if (sceneFocalizerActorId) {
+    const focus=await getEntityHead(sql,{...scope,realityId:head.realityId,entityId:sceneFocalizerActorId});
+    if (focus?.kind==="person" && focus.placeId) return focus.placeId;
+  }
+  const [room]=await sql<{place_id:string}[]>`WITH ${lineage(sql,{...scope,asOfStateSeq:head.headSeq})}
+    SELECT last.place_id FROM lineage l CROSS JOIN LATERAL (
+      SELECT c.turn_seq,beat.place_id FROM rpe_v5.rpe_chronicle_turn c
+      CROSS JOIN LATERAL (
+        SELECT b.place_id FROM (${storedBeats(sql,{worldId:scope.worldId,branchId:sql`c.branch_id`},
+          sql`c.turn_seq`,sql`c.active_take_id`)}) b
+        WHERE b.reality_id=${head.realityId} AND b.place_id IS NOT NULL ORDER BY b.beat_index DESC LIMIT 1
+      ) beat
+      WHERE c.world_id=l.wid AND c.branch_id=l.bid AND c.turn_seq<=${head.lastTurnSeq} AND (SELECT ${visibleTurn(sql)})
+        AND NOT EXISTS (SELECT FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
+          ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
+      ORDER BY c.turn_seq DESC LIMIT 1
+    ) last ORDER BY last.turn_seq DESC,l.hop DESC LIMIT 1`;
+  return room?.place_id;
+}
+
 // Read only the actor's current scene. This operation also authenticates attachment bindings before a draft starts.
 export const turnScene=defineAsyncOp({
   name:"api.turnScene",plane:"worker-actor",moduleUrl:import.meta.url,
@@ -120,12 +146,16 @@ export const turnScene=defineAsyncOp({
   async fn(ctx,{db,worldId:w,branchId:b,seatId,open,input}) {
     await using sql=createPostgresPool(db,{max:1});
     const scope={worldId:w,branchId:b};
-    const current=await sql.begin(tx=>lockBranch(tx,scope,input.expectedHeadSeq));
+    const current=await sql.begin(async tx=>{
+      const head=await lockBranch(tx,scope,input.expectedHeadSeq);
+      const room=!seatId && !input.sceneFocalizerActorId ? await activeRoom(tx,scope,head) : undefined;
+      return {...head,room};
+    });
     const actor=seatId && await getEntityHead(sql,{ ...scope,entityId:seatId,realityId:current.realityId });
     const focalizer=input.sceneFocalizerActorId && await getEntityHead(sql,{...scope,
       entityId:input.sceneFocalizerActorId,realityId:current.realityId});
     if (input.sceneFocalizerActorId && (!focalizer || focalizer.kind!=="person")) missing();
-    const placeId=(actor && actor.placeId) || (focalizer && focalizer.placeId) || undefined;
+    const placeId=(actor && actor.placeId) || (focalizer && focalizer.placeId) || current.room;
     const cast=actor ? [{ entityId:actor.entityId,canonicalName:actor.canonicalName,
       humanHandle:actor.humanHandle,speakerColor:actor.speakerColor }] : [];
     const hashes=[...new Set(input.attachmentMediaHashes ?? [])];

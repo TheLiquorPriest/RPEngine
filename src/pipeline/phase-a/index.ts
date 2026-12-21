@@ -1,5 +1,6 @@
 // CORE §§2.1, 5.2, 6.1–2 and API ch. 3. Short SQL barriers around the durable room's deliberation.
 import type { Sql, TransactionSql } from "postgres";
+import { crystallizeActorsForScene } from "../../kernel/migrate/crystallize";
 import { deriveDeterministicSeed, Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { kernelValidators, type FiveChannelInput, type NewestInputMode, type PacingPolicy,
   type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
@@ -35,6 +36,11 @@ export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId
     }
     const settled=await intersect(tx,input,head,executor);
     if (settled) head=await lockBranch(tx,input);
+    if (input.placeIds?.length || input.actorIds?.length) {
+      const seq=await crystallizeActorsForScene(tx,{worldId:input.worldId,branchId:input.branchId,realityId:head.realityId,
+        placeIds:input.placeIds ?? [],actorIds:input.actorIds ?? []});
+      if (seq!==undefined) head={...head,headSeq:seq};
+    }
     const counts = await consolidate(tx, input, head.realityId, head.lastTurnSeq, input, head.headSeq, head.clock);
     return { ...counts, head,turnFaults:settled?.faults ?? [],waypoints:settled?.changed ?? [] };
   });

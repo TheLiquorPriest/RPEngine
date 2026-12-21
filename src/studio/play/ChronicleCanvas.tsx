@@ -30,7 +30,7 @@ export async function compileDisplayStyles(rows:DisplayStyle[]) {
 }
 type Rules=Awaited<ReturnType<typeof compileDisplayStyles>>;
 
-// CORE §6.2 and UX §7.2. Source offsets always refer to the untouched literal.
+// CORE §6.4 and UX §7.2. Source offsets always refer to the untouched literal.
 // Resolve structural markers and attribution before styling visible text, with
 // one cumulative expansion budget across the entire beat and all its rules.
 function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) {
@@ -57,17 +57,20 @@ function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) 
   const active=rules?.filter(rule=>(rule.placement.includes("prose") || live && rule.placement.includes("assistant_output")) &&
     depth>=(rule.minDepth ?? 0) && depth<=(rule.maxDepth ?? Infinity));
   if (!active?.length) return {runs,capped:false};
-  const cap=Math.min(4*new TextEncoder().encode(text).byteLength+65_536,1_048_576);
+  const encoder=new TextEncoder();
+  const cap=Math.min(4*encoder.encode(text).byteLength+65_536,1_048_576);
   let used=0;
   for (const rule of active) {
     let finished=false;
     for (const {pieces} of runs) for (const piece of pieces) {
       let output=piece.styled ?? piece.raw;
       if (!finished) {
+        const inputBytes=encoder.encode(output).byteLength;
         const result=replaceLinearRegex(output,rule.compiled,rule.replacementTemplate,
-          {maxOutputBytes:Math.min(cap,rule.maxOutputBytes ?? cap),cumulativeOutputBytes:used});
-        if (result.truncatedByCap) return {runs,capped:true};
-        used+=result.outputBytes;
+          {maxOutputBytes:Math.min(cap,rule.maxOutputBytes ?? cap)});
+        const growth=Math.max(0,result.outputBytes-inputBytes);
+        used+=growth;
+        if (result.truncatedByCap || used>cap) return {runs,capped:true};
         output=result.output;
         finished=result.matchCount>0 && !rule.compiled.global;
       }
