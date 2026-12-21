@@ -50,7 +50,7 @@ test("the connection and persona probes have exactly five active guides", () => 
 });
 
 test("each RPE tool has exactly one guide, and built-ins come from RPH", () => {
-  expect(new Set(RPE_V5_TOOL_NAMES).size).toBe(28);
+  expect(new Set(RPE_V5_TOOL_NAMES).size).toBe(29);
   exact(".tools", RPE_V5_TOOL_NAMES.map(name => name + ".md"));
   const reader = guidanceText(GUIDANCE_ROOT, resolveShippedGuidanceDir());
   for (const name of RPE_V5_TOOL_NAMES) {
@@ -132,28 +132,28 @@ test("12 active Blueprints each supply separate actor and steward guidanceFragme
 type Role = typeof CANONICAL_16_ROLES[number];
 const company = "say listen window tool_search ";
 const studio = "window tool_search file_read file_write ";
-const gm = company + "world_graph_query canon_check epistemic_query reality_link reality_shift pose_move item_transfer " +
+const gm = company + "world_graph_query canon_check canon_read epistemic_query reality_link reality_shift pose_move item_transfer " +
   "portal_set trial_roll clock_advance bp_invoke picture_draw friction";
-const cast = "recall say listen whisper_bid desk_read desk_write cast_objection write_reply bp_invoke";
+const cast = "recall canon_read say listen whisper_bid desk_read desk_write cast_objection write_reply bp_invoke";
 const grants: Record<Role, string> = {
-  author: company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check write_reply " +
+  author: company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check canon_read write_reply " +
     "reply_edit reply_release lore_propose picture_draw friction macro_eval bp_invoke desk_read desk_write",
-  "co-writer": company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check lore_propose friction",
+  "co-writer": company + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check canon_read lore_propose friction",
   gm, "co-gm": gm,
-  narrator: company + "write_reply chronicle_span picture_draw friction",
-  editor: company + "reply_edit chronicle_search canon_check friction",
-  keeper: company + "chronicle_search chronicle_span epistemic_query mind_consolidate growth_propose friction",
+  narrator: company + "write_reply chronicle_span canon_read picture_draw friction",
+  editor: company + "reply_edit chronicle_search canon_check canon_read friction",
+  keeper: company + "chronicle_search chronicle_span epistemic_query canon_read mind_consolidate growth_propose friction",
   clerk: company + "world_graph_query canon_check bp_invoke wiki_edit friction",
   director: company + "epistemic_query pose_move portal_set friction",
   referee: company + "trial_roll canon_check friction",
   character: cast, ensemble: cast, understudy: cast,
-  assistant: studio + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check lore_propose " +
+  assistant: studio + "chronicle_search chronicle_span world_graph_query epistemic_query canon_check canon_read lore_propose " +
     "macro_eval bp_invoke wiki_edit friction desk_read picture_draw",
-  "workshop-architect": studio + "bp_invoke wiki_edit canon_check world_graph_query macro_eval lore_propose friction",
+  "workshop-architect": studio + "bp_invoke wiki_edit canon_check canon_read world_graph_query macro_eval lore_propose friction",
   "corpus-excavator": "file_read file_write",
 };
 
-const override = ".agents/character/understudy.md";
+const understudyPrompt = ".agents/understudy/system-prompt.md";
 const castSeat = { tier: "cast", layers: [1, 3], rooms: ["play"], presence: "required", canon: "public", desk: "self" };
 const studioSeat = { tier: "studio", rooms: [], outboundMcp: "OwnerGate" };
 const briefed = { layers: [1, 2, 3], scope: "briefed", desk: "read_briefed" };
@@ -168,9 +168,9 @@ const seats: Record<Role, object> = {
   clerk: { layers: [1, 2], phase: "post_reply" },
   director: { rooms: ["company", "play"], knots: "all" },
   referee: { layers: [1, 2, 3], rooms: ["table", "play"], scope: "active_scene", knots: "active_scene", desk: "read_scene_cast" },
-  character: { ...castSeat, knots: "own", scope: "self", canon: "public_origin", understudy: override },
+  character: { ...castSeat, knots: "own", scope: "self", canon: "public_origin" },
   ensemble: { ...castSeat, knots: "member", scope: "memberEntityId", who: "memberEntityId", desk: "active_who" },
-  understudy: { ...castSeat, knots: "player", scope: "player", understudy: override, modes: ["off", "mind", "spirit", "free"] },
+  understudy: { ...castSeat, knots: "player", scope: "player", modes: ["off", "mind", "spirit", "free"] },
   assistant: { ...studioSeat, session: "showrunner_desk", scope: "veil", mutations: "approvalPolicy" },
   "workshop-architect": { ...studioSeat, layers: [1, 2, 4], session: "workshop_forge" },
   "corpus-excavator": { tier: "studio", layers: ["SourceCorpus", "Staging"], rooms: [], desk: "staging",
@@ -194,7 +194,7 @@ const limits: Partial<Record<Role, object>> = {
 test("16 seats resolve with exact layers, rooms, desks, outbound gates, verbs and restrictions", async () => {
   const definitions = ["agent.yml", "tools.yml", "skills.yml", "system-prompt.md"];
   expect(new Set(CANONICAL_16_ROLES).size).toBe(16);
-  exact(".agents", ["character/understudy.md", ...CANONICAL_16_ROLES.flatMap(role => definitions.map(f => role + "/" + f))]);
+  exact(".agents", CANONICAL_16_ROLES.flatMap(role => definitions.map(f => role + "/" + f)));
   const offered = new Set<string>();
   const used = new Set<string>();
   for (const agent of CANONICAL_16_ROLES) {
@@ -238,11 +238,11 @@ test("16 seats resolve with exact layers, rooms, desks, outbound gates, verbs an
 test("D165 belongs to independent lives and yields to player agency", async () => {
   for (const role of ["character", "ensemble"]) {
     includes(".agents/" + role + "/system-prompt.md", "D165", "Protagonist-Ego", "main character of your own lived life",
-      "pride", "grudges", "leverage", "whisper_bid", "understudy.md");
+      "pride", "grudges", "leverage", "whisper_bid", "understudy");
   }
   includes(".agents/ensemble/system-prompt.md", "who = memberEntityId", "carry nothing across", "promotion");
-  includes(".agents/understudy/system-prompt.md", override, "overrides D165");
-  includes(override, "supersedes D165 unconditionally", "off | mind | spirit | free", "No model call",
+  expect(files).not.toContain(".agents/character/understudy.md");
+  includes(understudyPrompt, "supersedes D165 unconditionally", "off | mind | spirit | free", "No model call",
     "Interiority only", "@player", "stated words and intent", "delegated open span", 'playedBy: "understudy"',
     "Channel-1 Thought Firewall", "telepathy_intercept");
   expect(await guidance.prompt("cast-stakes", {})).toBe("");
@@ -257,8 +257,8 @@ test("D165 belongs to independent lives and yields to player agency", async () =
 test("copy-on-override, company profiles and stable prompt slots", () => {
   const config = parseYaml(read("RPE-global.yml"));
   expect(config.schema).toBe("rpe_v5");
-  exact("chat-defaults", ["WORLD.md", "WRITING.md", "SIMULATION.md", "TURN.md", "AGENTS.md"]);
-  exact(".prompts", ["cast-stakes.md", "salience-gate.md", "skills.md"]);
+  exact("chat-defaults", ["WORLD.md", "WRITING.md", "SIMULATION.md", "TURN.md", "AGENTS.md", "BOUNDARIES.md", "SHOWRUNNER_NOTES.md"]);
+  exact(".prompts", ["cast-stakes.md", "closing-craft-reminder.md", "salience-gate.md", "skills.md"]);
   exact(".rules", ["perceptions.md", "improvising.md", "sovereignty.md"]);
   expect(config.stack).toMatchObject({ layered: ["AGENTS"], off: [] });
   expect(config.promptSlots).toEqual({
@@ -279,7 +279,7 @@ test("copy-on-override, company profiles and stable prompt slots", () => {
   includes("chat-defaults/AGENTS.md", "layered:");
   includes("chat-defaults/WORLD.md", "Hard Limits (What Never Happens Here)");
   const truth = read("chat-defaults/SIMULATION.md");
-  expect(truth).toMatch(/1\. Established Story Prose & Settled Rolls.*\n2\. Layer-1 Enduring Canon.*\n3\. Active Tier-1 Blueprint Rules.*\n4\. World-Bound Common Sense/);
+  expect(truth).toMatch(/0\. Active Tier-1 Retcon Fences.*\n1\. Established Story Prose & Settled Rolls.*\n2\. Layer-1 Enduring Canon.*\n3\. Active Tier-1 Blueprint Rules.*\n4\. World-Bound Common Sense/);
   includes("chat-defaults/SIMULATION.md", "Cold World (0.0)", "Plausible Drama (0.50", "Story First (1.0)",
     "off | narrative | detailed | simulation", "trial_roll", "TrialCard");
   includes(".rules/sovereignty.md", "Sovereignty Dial", "Per-Blueprint Granularity", "Settled Rolls");

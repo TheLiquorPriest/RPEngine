@@ -10,5 +10,4 @@ outboundMcp: false
 scope: player
 canon: public
 presence: required
-understudy: .agents/character/understudy.md
 modes: ["off", mind, spirit, free]

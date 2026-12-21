@@ -2,6 +2,7 @@ tools:
   - reply_edit
   - chronicle_search
   - canon_check
+  - canon_read
   - friction
   - say
   - listen

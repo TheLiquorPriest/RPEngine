@@ -10,4 +10,3 @@ outboundMcp: false
 scope: self
 canon: public_origin
 presence: required
-understudy: .agents/character/understudy.md

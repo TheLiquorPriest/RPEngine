@@ -1,5 +1,6 @@
 tools:
   - recall
+  - canon_read
   - say
   - listen
   - whisper_bid

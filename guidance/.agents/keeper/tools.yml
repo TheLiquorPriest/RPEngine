@@ -2,6 +2,7 @@ tools:
   - chronicle_search
   - chronicle_span
   - epistemic_query
+  - canon_read
   - mind_consolidate
   - growth_propose
   - friction

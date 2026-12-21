@@ -2,6 +2,7 @@
 
 ## Truth Precedence Hierarchy
 
+0. Active Tier-1 Retcon Fences. An active Retcon Fence unconditionally supersedes pre-effectiveTurnSeq Story Prose, Rolling Digests and pre-retcon episodes for Company seats.
 1. Established Story Prose & Settled Rolls. A recorded draw stands. A spoken claim establishes speech, with its truth still to be weighed.
 2. Layer-1 Enduring Canon & WORLD.md Hard Limits, including the active branch overlays.
 3. Active Tier-1 Blueprint Rules for what those leave open.

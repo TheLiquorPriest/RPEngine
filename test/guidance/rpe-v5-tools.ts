@@ -1,7 +1,7 @@
 // Shipped surface for CORE-LOGIC-SPEC §§6.2, 7, 9 and 11. Keep independent of the
 // files on disk so deleting both a grant and a reference still fails the gate.
 export const RPE_V5_TOOL_NAMES = [
-  "chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "recall", "canon_check",
+  "chronicle_search", "chronicle_span", "world_graph_query", "epistemic_query", "recall", "canon_check", "canon_read",
   "write_reply", "reply_edit", "reply_release", "picture_draw", "friction", "lore_propose", "cast_objection",
   "mind_consolidate", "growth_propose", "desk_read", "desk_write", "whisper_bid", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "wiki_edit", "macro_eval",

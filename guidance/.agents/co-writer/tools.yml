@@ -4,6 +4,7 @@ tools:
   - world_graph_query
   - epistemic_query
   - canon_check
+  - canon_read
   - lore_propose
   - friction
   - say

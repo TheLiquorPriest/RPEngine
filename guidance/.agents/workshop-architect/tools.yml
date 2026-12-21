@@ -2,6 +2,7 @@ tools:
   - bp_invoke
   - wiki_edit
   - canon_check
+  - canon_read
   - world_graph_query
   - macro_eval
   - lore_propose
