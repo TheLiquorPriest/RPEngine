@@ -109,7 +109,10 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
       && viewer.audiences.includes("pov_actor") ? [viewer.povEntityId] : [];
     where=sql`${where} AND COALESCE(data_jsonb#>>'{whoseOf,presumedEntityId}',data_jsonb#>>'{whoseOf,legalEntityId}',
       data_jsonb->>'presumedHolderEntityId',data_jsonb->>'primaryHolderEntityId',owner_entity_id)=ANY(${ids}::text[])
-      AND (data_jsonb->>'heldInTrustForEntityId' IS NULL OR data_jsonb->>'trustRevealed'='true')
+      AND (data_jsonb->'trustRevealed'='true'::jsonb OR
+        (data_jsonb->>'heldInTrustForEntityId' IS NULL
+          AND data_jsonb->>'kind' IS DISTINCT FROM 'trust_escrow'
+          AND data_jsonb->>'holdingKind' IS DISTINCT FROM 'trust_beneficiary'))
       AND COALESCE(data_jsonb->>'lens','')<>'legal_omniscient'`;
   }
   // A cursor or extension may explicitly pin the current head. Only an

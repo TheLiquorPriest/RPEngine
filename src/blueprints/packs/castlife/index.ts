@@ -3,7 +3,7 @@
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { BoardViewSchema } from "../../viewspec";
-import { companion, details, fieldsFor, kernelReads, ledger, metrics, ownerRef, pageSource, person, place,
+import { companion, workspaceAudiences, details, fieldsFor, kernelReads, ledger, metrics, ownerRef, pageSource, person, place,
   placeRef, record, rules, steward, timeline, verb } from "../sheets/authoring";
 
 const position = obj({ x: num(), y: num(), z: num() });
@@ -75,7 +75,8 @@ const controls = [
 function schedule(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): BlueprintViewSpecTemplate {
   const cast = hostSlot==="cast.dossier.tab";
   const filters = cast ? { ownerEntityId: "$selectedId" } : undefined;
-  return { hostSlot, specId, title: "Daily life", audiences: cast ? ["gm_steward","author_horizon"] : steward, ...companion,
+  return { hostSlot, specId, title: "Daily life", audiences: cast ? ["gm_steward","author_horizon"] :
+      hostSlot === "world.systems.workspace" ? workspaceAudiences : steward, ...companion,
     workspace: { archetype: "board", query: "duties", ...(!cast && { detailQuery: "selected" }) },
     queries: { duties: { tableId: "obligations", sortBy: "sortNum", limit: 20, filters },
       ...(!cast && { selected: { tableId: "obligations", filters: { recordId: "$selectedId" } } }),

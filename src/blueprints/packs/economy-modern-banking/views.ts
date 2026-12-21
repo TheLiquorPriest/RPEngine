@@ -1,4 +1,5 @@
 // UX §4.3. Banking, account terms and payroll live within Money & Property.
+import { workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const card = pick("cardId","Card","economy-modern-banking:payment_cards");
@@ -60,7 +61,7 @@ export const bankingViews: Panel[] = [
     form("replacePaymentCard","Replace a card",[card,digits,item,...limits]),
     form("setCardStatus","Change card status",[card,choice("status","Status",["active","frozen","lost","cancelled"])]),
     pay("card_present","Pay in person"),pay("card_not_present","Pay remotely"),pay("account_transfer","Pay from account"),access,open,
-  ],{
+  ],{audiences:workspaceAudiences,
     workspace:{id:"banking",archetype:"ledger",query:"cards"},
     queries:{cards:{tableId:"payment_cards",sortBy:"sortText",limit:25},
       creditLines,

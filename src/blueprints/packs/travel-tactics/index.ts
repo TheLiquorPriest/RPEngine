@@ -4,7 +4,7 @@ import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema"
 import { portalPermeabilitySchema } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { ParcelMapSchema, SpatialGeometryModeSchema as geometryMode } from "../../viewspec";
-import { companion, details, fieldsFor, kernelReads, ledger, pageSource, parentRef, person, place, placeRef, record, rules, steward, verb } from "../sheets/authoring";
+import { companion, workspaceAudiences, details, fieldsFor, kernelReads, ledger, pageSource, parentRef, person, place, placeRef, record, rules, steward, verb } from "../sheets/authoring";
 
 const gridScaleMeters = oneOf([0.74, 1, 1.5]);
 const terrainKind = oneOf(["road", "cobble", "mud", "forest", "mountain", "interior"]);
@@ -71,7 +71,7 @@ const controls = [
 const mapFields = ["geometryMode","parcels","routes","gridMeta","hexMeta","tokens","lenses","portals","focusOverlay"];
 function panel(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): BlueprintViewSpecTemplate {
   const workspace = hostSlot==="world.systems.workspace", pov = hostSlot==="play.pov.folio";
-  return { hostSlot, specId, ...companion, title: pov ? "My journey" : "Travel and tactics", audiences: pov ? ["pov_actor"] : steward,
+  return { hostSlot, specId, ...companion, title: pov ? "My journey" : "Travel and tactics", audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : steward,
     workspace: { archetype: "spatial_overlay", geometryMode: "node_route_map", query: "routes", detailQuery: "waypoints" },
     queries: { routes: { tableId: "routes", sortBy: "sortText", limit: 10,
       ...(pov && { filters: { ownerEntityId: "$selectedId" } }) },

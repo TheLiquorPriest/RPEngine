@@ -2,8 +2,8 @@
 // arithmetic and bounded clocks run in the same guest transaction.
 import { arr, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
-import { castAudiences, companion, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
-  record, rules, steward, training, verb } from "./authoring";
+import { castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
+  record, rules, training, verb } from "./authoring";
 
 const numericFields = map(num()), textFields = map(str());
 const clocks = arr(obj({ id: text, label: text, filled: int({ minimum: 0 }), segments: int({ minimum: 1 }) }));
@@ -57,7 +57,7 @@ function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string
   const workspace = hostSlot === "world.systems.workspace", pov = hostSlot === "play.pov.folio";
   const filters = workspace ? undefined : { ownerEntityId: "$selectedId" };
   return { hostSlot, specId, title: pov ? "My sheet" : "Character sheets", ...companion,
-    audiences: workspace ? steward : pov ? ["pov_actor"] : castAudiences,
+    audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "sheets", detailQuery: "selected" },
     queries: { sheets: { tableId: "character_sheets", sortBy: "sortText", filters, limit: 12 },
       selected: { tableId: "character_sheets", filters: { ownerEntityId: "$selectedId" } } },
@@ -72,7 +72,7 @@ function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string
 function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
   const workspace = hostSlot === "world.systems.workspace";
   const filters = workspace ? undefined : { ownerEntityId: "$selectedId" };
-  return { hostSlot, specId, title: "Personal clocks", ...companion, audiences: workspace ? steward :
+  return { hostSlot, specId, title: "Personal clocks", ...companion, audiences: workspace ? workspaceAudiences :
     hostSlot === "play.pov.folio" ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "clocks" },
     // A page advances the dial as well as its row. The cursor walks every clock.

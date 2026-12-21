@@ -1,6 +1,7 @@
 // UX §§4.2, 6.6–6.7. Motion cards and voting graphs share one pinned page.
 // Vacancies and the desk queue each have their own keyset and search.
 import type { NodeOf } from "../../viewspec";
+import { workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const group = pick("collectiveEntityId","Group","collective");
@@ -56,8 +57,13 @@ export const governanceViews: Panel[] = [
     $bind:{"Constellation.nodes":"motions.graphNodes","Constellation.edges":"motions.graphEdges"},
     $agg:{"Groups":"groups","Offices to fill":"vacant","Open votes":"pending"},
   }),
+  panel("openVotes","Collectives & Orgs","pending_votes",[
+    ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
+      "No votes due","Open proposals that need your vote appear here."),
+  ],{audiences:workspaceAudiences,
+    queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{statusKey:"open"}}}}),
   panel("offices","Offices & Succession","offices",[
-    ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),office]),
+    ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),office],{audiences:workspaceAudiences}),
   panel("charters","Group charters","charters",[
     ledger({label:"Charter",orgKind:"Group type",signatoryThreshold:"Signatures required",status:"Status"},
       "No charters here","Set the rules for a group to start a vote."),charter]),

@@ -1,5 +1,6 @@
 // UX §§4.1–4.4, 6.2, 6.6. All changes live in Fleet & Travel. Belongings
 // and the story panels share its records but expose no vehicle editors.
+import { workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const vehicle = pick("vehicleRecordId","Vehicle","vehicles:fleet_records");
@@ -39,7 +40,7 @@ export const vehicleViews: Panel[] = [
     space,cargo,
     form("serviceVehicle","Manage vehicle",[vehicle,choice("action","Change",["purchase","repair","damage","seize"]),
       pick("buyerEntityId","Buyer","person collective",false),numberField("amountPct","Damage or repair (%)",0,false),words("note","Note",false)]),
-  ],{workspace:{id:"fleet",title:"Fleet & Travel",archetype:"ledger",query:"fleet",detailQuery:"selected"},
+  ],{audiences:workspaceAudiences,workspace:{id:"fleet",title:"Fleet & Travel",archetype:"ledger",query:"fleet",detailQuery:"selected"},
     queries:{fleet,selected:{tableId:"fleet_records",filters:{recordId:"$selectedId"}},
       total:{tableId:"fleet_records",aggregate:"count"},parked:{tableId:"fleet_records",aggregate:"count",filters:{statusKey:"parked"}},
       aboard:{tableId:"passengers",aggregate:"count",filters:{statusKey:"boarded"}}},
@@ -47,7 +48,7 @@ export const vehicleViews: Panel[] = [
   panel("cargo","Cargo spaces","compartments",[
     ledger({label:"Compartment",itemLabel:"Contents",loadKg:"Load in kilograms",capacityKg:"Capacity in kilograms",lockLabel:"Access"},
       "No cargo spaces","Choose a vehicle and add a compartment."),space,cargo]),
-  panel("passengers","People aboard","passengers",[occupants,board,leave],{
+  panel("passengers","People aboard","passengers",[occupants,board,leave],{audiences:workspaceAudiences,
     queries:{entries:{tableId:"passengers",sortBy:"sortText",limit:25,filters:{statusKey:"boarded"}}}}),
   panel("owned","Owned Vehicles","fleet_records",[
     vehicles,{type:"Callout",title:"Open in Fleet & Travel ↗",body:"Manage passengers, cargo and travel in World Systems.",tone:"info"},

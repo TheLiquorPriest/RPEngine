@@ -2,8 +2,8 @@
 // a single calculation. Only a committed trial supplies a timeline projection.
 import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
-import { castAudiences, companion, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
-  rules, steward, timeline, training, verb } from "../sheets/authoring";
+import { castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
+  rules, timeline, training, verb } from "../sheets/authoring";
 
 const abilities = ["might", "agility", "stamina", "reason", "intuition", "presence"] as const;
 const saves = ["fortitude", "reflex", "will"] as const;
@@ -57,7 +57,7 @@ const trials = [check, resist].map(v => form(v, [
 function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
   const workspace = hostSlot === "world.systems.workspace", pov = hostSlot === "play.pov.folio";
   return { hostSlot, specId, title: "Trials and training", ...companion,
-    audiences: workspace ? steward : pov ? ["pov_actor"] : castAudiences,
+    audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "profiles" },
     queries: { profiles: { tableId: "ability_profiles", sortBy: "sortText", limit: 16,
       ...(!workspace && { filters: { ownerEntityId: "$selectedId" } }) } },

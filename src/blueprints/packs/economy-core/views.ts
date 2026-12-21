@@ -1,5 +1,6 @@
 // UX §§4.1–4.4, 6.6. Keep each collection on its own searchable cursor.
 // The actor panels never use a world-wide monetary total.
+import { workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "./authoring";
 
 const account = (key: string,label: string) => pick(key,label,"economy-core:accounts");
@@ -79,7 +80,7 @@ export const economyViews: Panel[] = [
       {kind:"entity",key:"lens",label:"Perspective",options:[{id:"presumed_self",label:"What the holder knows"},
         {id:"legal_omniscient",label:"Full ownership records"}]}]),
     schedule,property,
-  ],{
+  ],{audiences:workspaceAudiences,
     workspace:{id:"money",title:"Money & Property",archetype:"ledger",query:"entries",detailQuery:"account"},
     queries:{entries:accountPage,account:{tableId:"accounts",filters:{recordId:"$selectedId"}},
       active:{tableId:"accounts",aggregate:"count",filters:{statusKey:"active",tags:"Customer account"}},
@@ -95,9 +96,9 @@ export const economyViews: Panel[] = [
   panel("upcoming","Invoices & Upcoming","recurring_flows",[
     ledger({label:"Payment",amountMinor:"Amount",currency:"Currency",arrearsMinor:"Overdue",statusLabel:"Status"},
       "No payments scheduled","Schedule regular payments to track income and bills."),schedule,
-    form("run_payday_cycle","Run scheduled payments",[owner("payerEntityId","Payer"),words("periodKey","Pay period"),...signatures])]),
+    form("run_payday_cycle","Run scheduled payments",[owner("payerEntityId","Payer"),words("periodKey","Pay period"),...signatures])],{audiences:workspaceAudiences}),
   panel("property","Property & Shares","holdings",[
     ledger({assetLabel:"Property",worthMinor:"Share value",currency:"Currency",statusLabel:"Status"},
-      "No holdings here","Record a property or share to track its value."),property]),
+      "No holdings here","Record a property or share to track its value."),property],{audiences:workspaceAudiences}),
   finances("play.pov.folio","purse"),finances("cast.dossier.tab","finances"),finances("wiki.entity.infobox","assets"),
 ];

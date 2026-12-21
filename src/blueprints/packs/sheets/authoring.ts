@@ -120,6 +120,7 @@ export const placeRef = { field: "placeId", targetKind: "entity", onDelete: "res
 export function parentRef(field: string, targetTableId: string) {
   return { field, targetKind: "blueprint_record", targetTableId, onDelete: "cascade" } as const;
 }
+export const workspaceAudiences: BlueprintAudience[] = ["gm_steward", "pov_actor"];
 export const steward: BlueprintAudience[] = ["gm_steward"];
 export const companion = { readOnlyMode: "strip_with_fallback", readOnlyCopy: "Manage in Full Studio ↗" } as const;
 
