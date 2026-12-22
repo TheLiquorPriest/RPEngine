@@ -62,7 +62,8 @@ export function redactSecrets(value: unknown): unknown {
       const prop = Object.getOwnPropertyDescriptor(v,key);
       const name = key.length > 128 ? hidden : scrub(key);
       chars -= name.length;
-      if (secret.test(key) || privateText.test(key) || !prop || !("value" in prop)) {
+      if (!prop || !("value" in prop) || secret.test(key) ||
+        (privateText.test(key) && typeof prop.value !== "number" && typeof prop.value !== "boolean")) {
         out[name] = hidden;
         --remaining;
       } else out[name] = visit(prop.value, depth + 1);

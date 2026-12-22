@@ -1,5 +1,6 @@
 // UX §§9.10–9.11 and API §11.8–9. Keep maintenance explicit, preview retention and never replay a write.
 import { StudioError } from "../workshop/http";
+import type { FlightLogArea } from "../../kernel/log";
 import { useEffect, useState } from "preact/hooks";
 import { Action, Checks, Choice, count, date, id, PageButtons, Problem, query, ReadStatus, Search, stamp, title,
   storyHome, useAction, useGet, usePages, useRead, useWatch, words, WorldPicker, type Page, type SectionProps } from "./controls";
@@ -93,17 +94,30 @@ const logFilters = [
 const levels = new Map([
   ["error", ["✕ Error", "neg"]], ["warn", ["▲ Warn", "warn"]], ["info", ["● Info", "info"]], ["debug", ["○ Debug", "muted"]],
 ]);
+const areaLabels = new Map(Object.entries({
+  runtime: "Runtime", migration: "Migration", turn: "Turn", seat: "Character & Role", draft: "Story Draft",
+  chord: "Live Sync", http: "Network", update: "Update", store: "Storage", blueprint: "Blueprint",
+} satisfies Record<FlightLogArea | "store" | "blueprint", string>));
+const areaLabel = (area: string) => areaLabels.get(area) ?? title(area, "Runtime");
+const levelOptions = [
+  ["", "All levels"], ["warn,error", "Warnings & Errors"], ["error", "Error"],
+  ["warn", "Warning"], ["info", "Info"], ["debug", "Debug"],
+] as const;
+const areaOptions = [
+  ["", "All areas"], ["turn,seat,draft", "Turns & Roles"],
+  ...["turn", "seat", "draft", "migration", "chord", "http", "runtime", "update"].map(area => [area, areaLabel(area)] as const),
+] as const;
 const logTime = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true });
 function LogEntry({ row }: { row: Log }) {
   const [level, tone] = levels.get(row.level.toLowerCase()) ?? ["○ " + title(row.level, "Log"), "muted"];
   const at = new Date(row.ts ?? row.timestamp).getTime();
   const role = row.role || row.seatId;
   const name = role && (/^[a-z][a-z_ -]*$/i.test(role) ? title(role) :
-    role.startsWith("character:") ? "Character" : "Seat");
+    role.startsWith("character:") ? "Character" : "Role");
   return <article class="sys-line sys-log">
     <div class="row">
       <span class="pill" data-tone={tone}>{level}</span>
-      <strong>{title(row.area, "System")}</strong>
+      <strong>{areaLabel(row.area)}</strong>
       {row.turnSeq != null && <span class="pill">Turn #{row.turnSeq}</span>}
       {name && <span class="pill">{name}</span>}
       {row.modelId && <span class="pill">{words(row.modelId, "Model")}</span>}
@@ -150,8 +164,10 @@ function Logs({ client,story }: SectionProps) {
         aria-pressed={filters.level === level && filters.area === area}
         onClick={() => filter({level,area})}>{label}</button>)}
     </div>
-    <div class="sys-grid">{Object.entries({ level: "Level", area: "Area", turnSeq: "Turn" })
-      .map(([key,label]) => <Search key={key} label={label} value={filters[key] ?? ""} change={value => filter({[key]: value},true)} />)}
+    <div class="sys-grid">
+      <Choice label="Level" value={filters.level} options={levelOptions} onChange={level => filter({level})} />
+      <Choice label="Area" value={filters.area} options={areaOptions} onChange={area => filter({area})} />
+      <Search label="Turn" value={filters.turnSeq ?? ""} change={value => filter({turnSeq: value.replace(/\D/g, "")}, true)} />
       <WorldPicker client={client} value={filters.worldId ?? ""} choose={worldId => filter({worldId})} />
       <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => filter({jobId})} />
     </div>

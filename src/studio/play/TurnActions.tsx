@@ -408,38 +408,39 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
   const text = fault.restorableDraft;
   const alreadyRestored = !!text && (draft === text || draft.startsWith(text + "\n"));
   const hasNotes = !!draft && !alreadyRestored;
+  const primary = switching ? undefined : "primary";
   return <aside class="play-recovery stack" data-tone={stopped ? "info" : "warn"}>
     <h3>{stopped ? "■ " : "▲ "}{heading}</h3>
     <p>{stopped && hasNotes ? "Nothing was saved to the story. Your current draft is unchanged." :
-      stopped && !text ? "Nothing was saved to the story." : detail}</p>
+      stopped && !alreadyRestored ? "Nothing was saved to the story." : detail}</p>
     <div class="row">
       {kind === "auth" && <button disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>}
       {kind === "gateway" && <>
-        <button disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>
+        <button class="primary" disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>
         <button disabled={busy} onClick={() => void run(async () => { await check(); })}>Check Turn Status</button>
       </>}
-      {kind === "refusal" && <button disabled={busy} aria-expanded={fault.fallbackConnectionId ? undefined : fallback}
+      {kind === "refusal" && <button class={primary} disabled={busy} aria-expanded={fault.fallbackConnectionId ? undefined : fallback}
         onClick={() => fault.fallbackConnectionId ? retry("fallback_connection_retry", fault.fallbackConnectionId) :
           selectConnection("fallback")}>{fallback ? "Cancel fallback" : "Retry With Fallback Connection"}</button>}
       {kind === "stall" && <>
-        <button disabled={busy} onClick={() => retry("retry_beat")}>Retry Beat</button>
+        <button class={primary} disabled={busy} onClick={() => retry("retry_beat")}>Retry Beat</button>
         <button disabled={busy} onClick={() => retry("continue_from_here")}>Continue From Here</button>
       </>}
       {swap && <button disabled={busy} onClick={() => retry("retry_seat")}>Re-Authenticate &amp; Retry Seat</button>}
-      {!stopped && kind !== "gateway" && <button disabled={busy} aria-expanded={!!switching && !fallback}
+      {!stopped && kind !== "gateway" && <button class={kind === "auth" || swap ? primary : undefined}
+        disabled={busy} aria-expanded={!!switching && !fallback}
         onClick={() => selectConnection(swap ? "connection" : "model")}>{switching && !fallback ? "Cancel switch" : switchLabel}</button>}
-      {(kind === "auth" || swap) && <a href={home + "system/connections"}>Connections ↗</a>}
-      {kind === "auth" && showrunner && <a href={home + "workshop/guidance"}>Role Roster ↗</a>}
       {kind === "refusal" && <button disabled={busy || !fault.preservedRequestId} onClick={() => void run(async () => {
         const saved = await client.get<{ preservedRequest: unknown }>("/requests/" + encode(fault.preservedRequestId!));
         if (saved.preservedRequest == null) throw Error("The preserved request is unavailable.");
         inspect(JSON.stringify(saved.preservedRequest, null, 2));
       })}>Inspect Preserved Request</button>}
-      {kind === "stall" && showrunner && <a href={home + "system/runtime"}>View Live Logs ↗</a>}
-      {(!stopped || hasNotes && text) && <button disabled={busy || !text || alreadyRestored} onClick={() => {
-        if (text && text !== draft) restore(text + (draft ? "\n" + draft : ""));
-      }}>Restore Draft</button>}
+      {!!text && !alreadyRestored && <button disabled={busy} onClick={() =>
+        restore(text + (draft ? "\n" + draft : ""))}>Restore Draft</button>}
       <button disabled={busy} onClick={() => retry("dismiss")}>Dismiss</button>
+      {(kind === "auth" || swap) && <a href={home + "system/connections"}>Connections ↗</a>}
+      {kind === "auth" && showrunner && <a href={home + "workshop/guidance"}>Role Roster ↗</a>}
+      {kind === "stall" && showrunner && <a href={home + "system/runtime"}>View Live Logs ↗</a>}
     </div>
     {kind === "refusal" && fault.fallbackAvailable === false && !fault.fallbackConnectionId &&
       <p>No fallback connection is configured. <a href={home + "system/connections"}>Connections ↗</a></p>}
@@ -459,7 +460,7 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
           {models.data?.liveUnavailable && <small>Showing known models. The provider is unavailable.</small>}
           <PageButtons {...pages} move={cursor => { update(""); pages.move(cursor); }} next={models.data?.nextCursor ?? null}/>
         </>}
-        <button disabled={busy || !swap && !fallback && !names.has(model)} onClick={() =>
+        <button class="primary" disabled={busy || !swap && !fallback && !names.has(model)} onClick={() =>
           retry(fallback ? "fallback_connection_retry" : swap ? "swap_seat_connection" : "switch_model_retry", selected.id)}>
           {fallback ? "Retry With Fallback Connection" : switchLabel}
         </button>

@@ -25,10 +25,10 @@ export const faultKey = (fault?: Fault | null) => fault &&
   JSON.stringify([fault.turnSeq, fault.faultKind, fault.artifactId, fault.atMs]);
 const turnKey = (turn: ActiveTurnSnapshot) => JSON.stringify([turn.turnSeq, turn.takeId, turn.startedAtMs]);
 
-export function useLiveTurn({ client, live, latest, page, load, draft, edit, offer, owner }: {
+export function useLiveTurn({ client, live, latest, page, load, draft, edit, offer, owner, follow }: {
   client: PlayClient; live?: LiveStory; latest: number; page?: ChroniclePage;
   load(seek: "latest" | "refresh", followOnly?: boolean): Promise<void>; draft: string; edit(value: string): void;
-  offer(receipt: Receipt): void; owner: boolean;
+  offer(receipt: Receipt): void; owner: boolean; follow(): void;
 }) {
   const [pending, start] = useState<Pending>();
   const [submitting, dispatch] = useState<Submission>();
@@ -111,6 +111,12 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     } });
   }, [page]);
 
+  // A Chronicle probe can confirm the same operation after a lost acknowledgement.
+  function accepted(op: Submission) {
+    if (op.path.endsWith("/send") || op.path.endsWith("/continue") || op.path.endsWith("/recover") ||
+      (op.path.endsWith("/swipe") && op.turnSeq === latest)) follow();
+    op.accepted?.();
+  }
   function attach(snapshot: ActiveTurnSnapshot) {
     attempt.current = undefined;
     start({ ...snapshot, snapshot, revision: live?.refresh() });
@@ -150,7 +156,7 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     const active = result.scene?.activeTurn;
     if (running(active)) {
       attach(active);
-      if (active.turnSeq === seq) op?.accepted?.();
+      if (active.turnSeq === seq && op) accepted(op);
       return true;
     }
     const failed = result.scene?.recovery ?? result.recovery;
@@ -171,7 +177,7 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
       pause(undefined);
       attempt.current = undefined;
       dismiss(faultKey(fault));
-      op?.accepted?.();
+      if (op) accepted(op);
       live?.refresh();
       void load("latest", true);
       return true;
@@ -226,7 +232,7 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
       if (op.rawInput != null && op.turnSeq !== result.turnSeq) save({ turnSeq: result.turnSeq, text: op.rawInput });
       if (op.previous && op.path.endsWith("/swipe"))
         undo.current = { seq: result.turnSeq, original: op.previous.activeTakeId, take: result.takeId };
-      op.accepted?.();
+      accepted(op);
       dismiss(faultKey(reported));
       pause(undefined);
       start({ turnSeq: result.turnSeq, workflowLabel: op.workflowLabel, startedAtMs, revision: live?.refresh() });

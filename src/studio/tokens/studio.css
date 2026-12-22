@@ -126,7 +126,7 @@ button.primary, button[aria-pressed="true"], button[aria-checked="true"], button
 button.danger { color: var(--tone-neg); border-color: currentColor; }
 button.ghost, button.tree, button.dial, th button { border-color: transparent; background: transparent; color: var(--accent); }
 button.ghost { text-decoration: underline; text-underline-offset: 3px; }
-[aria-label="Close"], [aria-label="Dismiss receipt"] { text-decoration: none; font-size: var(--text-lg); }
+button[aria-label="Close"], button[aria-label="Dismiss receipt"] { text-decoration: none; font-size: var(--text-lg); }
 [data-tone="pos"] { color: var(--tone-pos); }
 [data-tone="warn"] { color: var(--tone-warn); }
 [data-tone="info"] { color: var(--tone-info); }

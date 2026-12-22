@@ -82,7 +82,8 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const portal=useContext(Receipts);
   const local=useReceipts(storageKey);
   const offer=portal ?? local.show;
-  const work = useLiveTurn({ client, live, page, latest, load: shelf.load, draft, edit, offer, owner });
+  const work = useLiveTurn({ client, live, page, latest, load: shelf.load, draft, edit, offer, owner,
+    follow() { following.current = true; } });
   const { recovery } = work;
   const [overrides, override] = useState<Settings>({});
   const action = useAction();

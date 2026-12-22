@@ -17,12 +17,16 @@ const seats = {
   ready: ["✓", "pos"], faulted: ["✕", "neg"],
 } as const;
 
-function Seat({ seat }: { seat: ActiveTurnSeatSnapshot }) {
+function Seat({ seat, showRole = false }: { seat: ActiveTurnSeatSnapshot; showRole?: boolean }) {
   const [glyph, tone] = seats[seat.status];
   const name = words(seat.displayName, seat.kind === "narrator" ? "Narrator" : "Character");
-  return <span class="pill" data-tone={tone} title={name + " · " + seat.status}>
-    <span role="img" aria-label={seat.status}>{glyph}</span> {name}
-  </span>;
+  const role = showRole && seat.role && words(seat.role, "Role").replace(/\b(?:gm\b|[a-z])/gi, part => part.toUpperCase());
+  return <>
+    <span class="pill" data-tone={tone} title={name + " · " + seat.status}>
+      <span role="img" aria-label={seat.status}>{glyph}</span> {name}
+    </span>
+    {role && role.toLowerCase() !== name.toLowerCase() && <small>{role}</small>}
+  </>;
 }
 
 function clock(ms: number) {
@@ -34,23 +38,22 @@ function Details({ turn }: { turn: ActiveTurnSnapshot }) {
   return <div class="play-live-details stack">
     <div class="play-live-cards">
       {turn.seats.map(seat => <article class="stack" key={seat.seatId}>
-        <div class="row"><Seat seat={seat} />
-          {seat.role && <small>{words(seat.role, "Role")}</small>}
+        <div class="row"><Seat seat={seat} showRole />
           {seat.placeName && <span class="pill">{words(seat.placeName, "Location")}</span>}
           {seat.elapsedMs != null && <small>{clock(seat.elapsedMs)}</small>}
         </div>
         <p>{[seat.connectionName, seat.modelId, seat.effort].filter(Boolean).map(s => words(s!, "Unavailable")).join(" · ")}</p>
-        {(seat.currentToolLabel || seat.toolCount != null) && <small>
+        {(seat.currentToolLabel || (seat.toolCount ?? 0) > 0) && <small>
           {seat.currentToolLabel && words(seat.currentToolLabel, "Working")}
-          {seat.currentToolLabel && seat.toolCount != null && " · "}
-          {seat.toolCount != null && seat.toolCount + (seat.toolCount === 1 ? " tool call" : " tool calls")}
+          {seat.currentToolLabel && !!seat.toolCount && " · "}
+          {!!seat.toolCount && seat.toolCount + (seat.toolCount === 1 ? " tool call" : " tool calls")}
         </small>}
         {seat.thinkingPreview && <details><summary>Thinking preview</summary><p>{seat.thinkingPreview}</p></details>}
         {seat.errorSummary && <p data-tone="neg">✕ {words(seat.errorSummary, "This call was interrupted.")}</p>}
       </article>)}
     </div>
     {!!turn.activity?.length && <section><strong>Recent activity</strong>
-      <ol>{turn.activity.slice(-20).map((event, i) => <li key={event.atMs + ":" + i}>
+      <ol>{turn.activity.slice(-20).reverse().map((event, i) => <li key={event.atMs + ":" + i}>
         <small>{clock(event.atMs - turn.startedAtMs)}</small>{" "}
         {event.displayName && words(event.displayName, "Character") + " · "}{words(event.summary, "Activity recorded")}
       </li>)}</ol>
@@ -103,7 +106,7 @@ export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop
         <span class="play-elapsed" aria-label="Elapsed time">{clock(now - current.startedAtMs)}</span>
         {(owner || turn?.canStop) && <button class="danger" disabled={stopping} onClick={stop}>■ Stop Turn</button>}
         {showrunner && <>
-          {turn && <button aria-expanded={expanded} onClick={() => expand(!expanded)}>Details ▾</button>}
+          {turn && <button aria-expanded={expanded} onClick={() => expand(!expanded)}>{expanded ? "Details ▴" : "Details ▾"}</button>}
           <a href={stage}>Stage ↗</a>
         </>}
       </div>

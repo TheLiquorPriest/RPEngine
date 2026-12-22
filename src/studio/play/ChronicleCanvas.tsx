@@ -236,6 +236,7 @@ export function ChronicleCanvas(canvas: CanvasProps) {
   const style = { rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
   const heights = useMemo(() => new Heights(turns.length), [turns]);
   const pending = useRef<Anchor | undefined>(undefined);
+  const lastClientHeight = useRef(0);
   const [range, setRange] = useState<{ first: number; count: number; heights: Heights }>();
   const [, resize] = useState(0);
 
@@ -267,7 +268,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     const el = root();
     const rows = el.querySelectorAll<HTMLElement>("[data-turn]");
     const measure = () => {
-      if (!el.clientHeight) return;
+      const height = el.clientHeight;
+      const shrink = lastClientHeight.current - height;
+      lastClientHeight.current = height;
+      if (!height) return;
       // Restoring a long chapter against estimates would clamp the offset to the wrong row.
       const restore = pending.current;
       const anchor = restore ? locate(turns, restore.seq) : heights.index(el.scrollTop + 0.5);
@@ -284,9 +288,16 @@ export function ChronicleCanvas(canvas: CanvasProps) {
         bottom.style.height = (heights.top(turns.length) - heights.top(end)) + "px";
         resize(n => n + 1);
       }
-      if (restore || changed) {
+      const following = canvas.following.current && !later;
+      if (restore) {
+        // A latest-page refresh replaces the streaming draft with measured chapters.
+        // Explicit jumps and saved reading positions always keep their own offset.
+        el.scrollTop = following && !target ? el.scrollHeight : heights.top(anchor) + offset;
         pending.current = undefined;
-        el.scrollTop = heights.top(anchor) + offset;
+      } else {
+        const top = changed ? heights.top(anchor) + offset : el.scrollTop;
+        if (following && shrink > 0) el.scrollTop = Math.min(el.scrollHeight - height, top + shrink);
+        else if (changed) el.scrollTop = top;
       }
       remember();
     };
@@ -295,7 +306,7 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     rows.forEach(row => observer.observe(row));
     observer.observe(el);
     return () => observer.disconnect();
-  }, [heights, start, end, target]);
+  }, [heights, start, end, target, later]);
   useLayoutEffect(() => {
     // A short page or a seek to the first row may produce no scroll event.
     const frame = requestAnimationFrame(() => {
@@ -307,10 +318,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     return () => cancelAnimationFrame(frame);
   }, [turns, earlier, later]);
   useLayoutEffect(() => {
-    if (!later && canvas.following.current && (beats.length || live?.parts?.length)) {
+    if (!later && canvas.following.current && (canvas.progress || beats.length || live?.parts?.length)) {
       root().scrollTop = root().scrollHeight;
     }
-  }, [live?.parts, beats.length, later, end]);
+  }, [canvas.progress?.turnSeq, live?.parts, beats.length, later, end]);
 
   return <div class="play-canvas" style={{ "--play-family": canvas.reading.font === "serif" ? "serif" : "var(--font-" + canvas.reading.font + ")",
     "--play-size": canvas.reading.size + "px", "--play-leading": canvas.reading.leading,

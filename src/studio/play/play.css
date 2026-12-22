@@ -136,13 +136,13 @@
 .play-live-dock .pill { max-width: 100%; white-space: normal; }
 .play-seat-pills button.pill { color: var(--accent); }
 .play-live-details {
-  max-height: 34dvh; overflow-y: auto; padding: 8px 4px; overscroll-behavior: contain;
+  max-height: 40dvh; overflow-y: auto; padding: 8px 4px; overscroll-behavior: contain;
   border-block-start: 1px solid var(--border-subtle);
 }
 .play-live-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 8px; }
 .play-live-cards article {
   border: 1px solid var(--border-subtle); border-radius: var(--radius-md);
-  background: var(--bg-elevated); padding: var(--space-3);
+  background: var(--bg-elevated); padding: var(--space-2) var(--space-3);
 }
 .play-live-details ol { list-style: none; padding: 0; }
 .play-live-details li { padding-block-start: 4px; }
@@ -152,6 +152,9 @@
 .play-recovery p, .play-recovery pre, .play-replacements { color: var(--fg-primary); }
 .play-recovery pre { font: var(--text-sm)/1.5 var(--font-mono); margin: 0; max-height: 24dvh; overflow: auto; }
 .play-recovery > .row { gap: 4px 8px; }
+.play .play-live-dock .play-recovery button[aria-expanded="true"] {
+  background: transparent; border-color: var(--border-control); color: var(--fg-primary);
+}
 .play-recovery .play-replacements { align-items: end; }
 .play-replacements label { display: grid; flex: 1 1 12rem; gap: 4px; }
 .play-replacements select { width: 100%; }
@@ -161,6 +164,9 @@
   max-height: calc(38dvh + 58px); font-size: var(--text-sm);
 }
 .play-compose-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.play-compose-line button.primary:disabled {
+  opacity: 1; background: var(--bg-surface); border-color: var(--border-control); color: var(--fg-muted);
+}
 .play-options { gap: 4px; flex-wrap: nowrap; overflow-x: auto; }
 .play-options > :not(dialog) { flex: none; white-space: nowrap; }
 .play-options > button:focus-visible { outline-offset: -3px; }
@@ -238,7 +244,8 @@
   .play-beat-menu { max-height: 30dvh; overflow-y: auto; }
   .play-compare { padding: var(--space-2); }
   .play-switch button { font-size: 13px; padding-inline: 4px; }
-  .play-live-header { gap: 4px; }
+  .play-live-header { gap: 6px 10px; }
+  .play-live-details { max-height: 34dvh; }
   .play-live-header:has(a) > strong { flex-basis: 100%; }
   .play-live-header:not(:has(a)) > strong { flex-basis: 10rem; }
   .play-live-controls { gap: 6px; }

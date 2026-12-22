@@ -384,7 +384,8 @@ async function startRuntime(options:RpeV5Options) {
         const meta:RequestMeta={area:"http",data:{method,path:api ? "/api/v1/*":"other"}};
         const disconnect=()=>{
           const active=meta.branchId && turnsFor(daemon).active.get(meta.branchId);
-          flightLog.warn({...meta,event:"http.client_disconnect",message:"The client disconnected.",
+          flightLog.log(method==="GET" || method==="HEAD" ? "debug" : "warn",{
+            ...meta,event:"http.client_disconnect",message:"The client disconnected.",
             ...active && {turnSeq:active.turnSeq,takeId:active.takeId},durationMs:Date.now()-start});
         };
         if (api) {
