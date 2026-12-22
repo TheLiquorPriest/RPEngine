@@ -211,6 +211,7 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
       choose(nextTier);
       if (nextTier === "meta_secret") {
         save(prev => ({ ...prev, audienceLayers: ["company", "gm", "narrator"] }));
+        if (article?.needsPublicReview) setReviewed(false);
       } else if (nextTier === "objective_truth" || nextTier === "shared_belief") {
         save(prev => tier === "meta_secret" || !prev.audienceLayers.includes("public_cast")
           ? { ...prev, audienceLayers: defaultRule.audienceLayers } : prev);

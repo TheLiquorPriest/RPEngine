@@ -282,6 +282,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       if (r.legacy && r.native.customKeywordRule && !r.native.boundEntityIds.length)
         r.native.customKeywordRule=conceptualKeyword(r.native.customKeywordRule,r.legacy);
       if (r.legacy?.retired && r.legacy.outletOnly) continue;
+      if (r.native.presencePolicy==="reference_only" && r.legacy?.retired===true && !beat.manualSlugs?.includes(r.slug)) continue;
       if (r.legacy?.retired) r.legacy=undefined;
       rows.push(r as Candidate);
     }

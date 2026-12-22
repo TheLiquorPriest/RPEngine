@@ -53,8 +53,10 @@ export interface SeatPrompt {
 const TIER3_BUDGET_ERROR = "Tier 3 exceeds the live seat budget";
 
 function formatAtHandCatalog(entries: NonNullable<SeatPrompt["availableOnRequest"]>): string {
-  const handles = entries.map(({ slug, title, estimatedTokens }) =>
+  const handles = entries.slice(0, 64).map(({ slug, title, estimatedTokens }) =>
     `[${slug}] ${title.replace(/\s+/gu, " ").trim()} (~${estimatedTokens} tok) — canon_read`);
+  const remaining = entries.length - handles.length;
+  if (remaining > 0) handles.push(`...and ${remaining} more canon articles (use chronicle_search and canon_read)`);
   return "Available on Request\n" + handles.join("\n");
 }
 

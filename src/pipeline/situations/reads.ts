@@ -181,14 +181,23 @@ export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: numbe
     postTurnStateSeq:Number(take.post_turn_state_seq),phaseB1Status:take.phase_b1_status,phaseB2Status:take.phase_b2_status,
     summary,calls,seatContextTrace:matrix.map(({withheldItems,...m})=>({...m,
       withheldItems,withheldCount:Array.isArray(withheldItems) ? withheldItems.length:Number(withheldItems)}))};
-  // Retain all call links and bucket sizes. Large slug lists are in the lazy
-  // payload alongside their zone, never a reason to drop a seat from Layer 2.
-  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+  // Keep active canon searchable when the unopened or withheld lists alone
+  // push the initial report over budget. The stored trace stays intact.
+  function countBuckets(keys: readonly string[]) {
     for (const row of report.seatContextTrace) {
       const fields=row as Record<string,unknown>;
-      for (const [k,v] of Object.entries(fields)) if (Array.isArray(v)) fields[k]={count:v.length};
+      for (const key of keys) {
+        const value=fields[key];
+        if (Array.isArray(value)) fields[key]={count:value.length};
+      }
     }
-    for (const c of calls) {delete c.modelId; delete c.cacheBreakCause;}
+  }
+  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+    countBuckets(["availableUnopenedSlugs","withheldItems"]);
+    if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
+      countBuckets(["rememberedSlugs","enteredOrUpdatedSlugs","availableOpenedSlugs"]);
+      for (const c of calls) {delete c.modelId; delete c.cacheBreakCause;}
+    }
   }
   if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
     for (const row of report.seatContextTrace) {
