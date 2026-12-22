@@ -8,7 +8,7 @@ import { names, revisions, visibleDoc, visibleText } from "../compiler/articles"
 import { renderer, type MacroEvaluator } from "../compiler/markup";
 import { socialGraph, resolveTier3Scopes, readWikiPerspectives, type Attribution } from "../compiler/perspectives";
 import { applyContinuity, formatRetconFenceForSeat, readRetconFences } from "../compiler/fences";
-import { shelf } from "../modules";
+import { inEnabledCollection, shelf } from "../modules";
 import { hybridSearch, type Embedding } from "../search";
 import { atomic, castRole, HeadSeqConflictError, lineage, requireOwner, viewer, type Db, type WikiScope } from "../search/scope";
 import { conceptualKeyword, expandLegacyOutlets, matchesLegacyTrigger, matchesNativeKeyword, prepareRegex, scanText } from "./rules";
@@ -24,6 +24,20 @@ export function promptCacheZone(slot: Rule["promptSlot"]): PromptCacheZone {
   if (slot === "WORLD_LAW" || slot === "CRAFT_VOICE") return 1;
   if (slot === "POST_HISTORY_CRAFT") return 3;
   return 2;
+}
+export async function readWikiSettings(sql:Db,scope:{worldId:string;branchId:string}) {
+  const {worldId:w,branchId}=scope;
+  const fullBranchId=branchId.startsWith(w+":") ? branchId : w+":"+branchId;
+  const rows=await sql`select distinct on (key) key,value from rpe_v5.rpe_system_setting
+    where (scope,world_id,branch_id) in (('global','',''),('world',${w},''),('branch',${w},${fullBranchId}))
+      and key in ('wiki.inlineTokenBudget','wiki.scanDepthTurns','wiki.maxRecursionPasses')
+    order by key,case scope when 'branch' then 0 when 'world' then 1 else 2 end limit 3`;
+  const settings={inlineTokenBudget:50000,scanDepthTurns:2,maxRecursionPasses:3};
+  for (const key of Object.keys(settings) as (keyof typeof settings)[]) {
+    const value=rows.find(r=>r.key==="wiki."+key)?.value;
+    if (Number.isInteger(value) && value>=0) settings[key]=value;
+  }
+  return settings;
 }
 export interface BeatAsk {
   sampleText: string;
@@ -51,13 +65,18 @@ export interface BeatAsk {
   horizonIds?: readonly string[];
   /** Newest first, already projected for the same seat. */
   priorTurns?: readonly string[];
+  inlineTokenBudget?: number;
+  maxRecursionPasses?: number;
   queryEmbedding?: Embedding;
   semanticHits?: readonly string[];
   manualSlugs?: readonly string[];
   audience?: Rule["audienceLayers"][number];
   macroEvaluator?: MacroEvaluator;
 }
-type Trigger = "graph_bound"|"always_on"|"keyword"|"semantic"|"sticky_linger"|"manual"|"retcon_fence"|"perspective";
+type Trigger = "graph_bound"|"always_on"|"keyword"|"semantic"|"recursive"|"sticky_linger"|"manual"|"retcon_fence"|"perspective";
+type Match = {trigger:Trigger;depth:number};
+type DropReason = "inline_budget"|"outlet_only"|"inclusion_group"|"cooldown"|"probability";
+type Dropped = {slug:string;title:string;estimatedTokens:number;reason:DropReason};
 interface Candidate {
   id:string;
   slug:string;
@@ -90,53 +109,120 @@ export interface ActiveArticle {
 
 export function estimatedTokens(text:string) { return Math.ceil(Buffer.byteLength(text)/4); }
 
-function select(rows:Candidate[],beat:BeatAsk,present:Set<string>,semantic:Set<string>,social:Map<string,Attribution[]>,branchId:string) {
-  const selected=new Map<Candidate,Trigger>();
+// Binding retires the fallback triggers and clocks. Keep the import facet
+// itself for rank, recursion boundaries and outlet rendering.
+function fallbackTriggers(c:Candidate) {
+  return c.legacy?.fallbackOnlyWhenUnbound && c.native.boundEntityIds.length ? undefined : c.legacy;
+}
+
+function keyword(c:Candidate,text:string) {
+  const rule=c.native.customKeywordRule,legacy=fallbackTriggers(c);
+  return rule && matchesNativeKeyword(rule,text) || legacy &&
+    matchesLegacyTrigger(legacy,text,{caseSensitive:rule?.caseSensitive,wholeWord:rule?.wholeWord});
+}
+
+async function select(rows:Candidate[],beat:BeatAsk,present:Set<string>,semantic:Set<string>,
+  social:Map<string,Attribution[]>,branchId:string,maxPasses:number,loadBodies:(rows:Candidate[])=>Promise<Map<string,string>>,
+  drop:(c:Candidate,reason:DropReason)=>void) {
+  const selected=new Map<Candidate,Match>(),blocked=new Set<Candidate>();
   const groups=new Map<string,Candidate[]>();
   const draw=(key:string)=>new Xoshiro128StarStar(branchId,beat.turnSeq,key).nextFloat();
+  function choose(c:Candidate,trigger:Trigger,depth:number) {
+    const legacy=fallbackTriggers(c);
+    if (legacy && trigger!=="always_on" && trigger!=="sticky_linger") {
+      const delay=legacy.delayTurns ?? 0;
+      if (beat.turnSeq<delay || c.cooldown!=null && beat.turnSeq<=c.cooldown) {
+        blocked.add(c);
+        drop(c,"cooldown");
+        return;
+      }
+      if (legacy.useProbability && draw("activation:"+c.id)>=legacy.probability) {
+        blocked.add(c);
+        drop(c,"probability");
+        return;
+      }
+    }
+    selected.set(c,{trigger,depth});
+  }
   const sample=scanText(beat.sampleText),prior=(beat.priorTurns ?? []).map(scanText);
   const fullScan=[sample,...prior].join("\n"),afterGreeting=prior.join("\n");
   for (const c of rows) {
-    const n=c.native, legacy=c.legacy;
-    const scan=legacy?.excludeGreeting && beat.greeting ? afterGreeting : fullScan;
+    const n=c.native,legacy=fallbackTriggers(c);
     if (c.tier==="shared_belief" && !social.has(c.slug)) continue;
     let trigger:Trigger|undefined;
     if (n.presencePolicy==="always_active") trigger="always_on";
+    else if (legacy && c.until!=null && beat.turnSeq<=c.until) trigger="sticky_linger";
     else if (n.presencePolicy==="reference_only") {
       if (beat.manualSlugs?.includes(c.slug)) trigger="manual";
     } else if (n.boundEntityIds.some(id=>present.has(id)) || social.has(c.slug)) trigger="graph_bound";
-    else if (n.customKeywordRule && matchesNativeKeyword(n.customKeywordRule,scan)) trigger="keyword";
-    else if (n.vectorSemanticEnabled && semantic.has(c.slug)) trigger="semantic";
-    if (legacy && trigger!=="always_on") {
-      if (c.until!=null && beat.turnSeq<=c.until) trigger="sticky_linger";
-      else {
-        const delay=legacy.delayTurns ?? 0;
-        if (delay>0 && beat.turnSeq<delay || c.cooldown!=null && beat.turnSeq<=c.cooldown) continue;
-        if (!trigger && matchesLegacyTrigger(legacy,scan)) trigger="keyword";
-        if (legacy.useProbability && draw("activation:"+c.id)>=legacy.probability) continue;
+    else {
+      if (!legacy?.delayUntilRecursion) {
+        const skipSample=legacy?.excludeGreeting && beat.greeting;
+        let scan=skipSample ? afterGreeting : fullScan;
+        if (legacy?.scanDepthMessages && legacy.scanDepthMessages>0) {
+          const priorSlice=prior.slice(0,Math.ceil(legacy.scanDepthMessages/2));
+          scan=(skipSample ? priorSlice : [sample,...priorSlice]).join("\n");
+        }
+        if (keyword(c,scan)) trigger="keyword";
       }
+      if (!trigger && n.vectorSemanticEnabled && semantic.has(c.slug)) trigger="semantic";
     }
-    if (!trigger) continue;
-    const group=legacy?.inclusionGroup;
+    if (trigger) choose(c,trigger,0);
+  }
+
+  // A candidate joins exactly one frontier. Its seeded draw and clocks are
+  // constant within the beat, even if several paths reach the same article.
+  let frontier=[...selected.keys()].filter(c=>!c.legacy?.preventRecursion);
+  for (let pass=1;pass<=maxPasses && frontier.length;pass++) {
+    const bodies=await loadBodies(frontier);
+    const scan=frontier.map(c=>scanText(bodies.get(c.id)!)).filter(Boolean).join("\n");
+    if (!scan.trim()) break;
+    const next:Candidate[]=[];
+    for (const c of rows) {
+      if (selected.has(c) || blocked.has(c) || c.tier==="shared_belief" && !social.has(c.slug) ||
+          c.native.presencePolicy!=="when_connected_to_scene" || c.legacy?.excludeRecursion) continue;
+      if (!keyword(c,scan)) continue;
+      choose(c,"recursive",pass);
+      if (selected.has(c) && !c.legacy?.preventRecursion) next.push(c);
+    }
+    frontier=next;
+  }
+
+  for (const c of selected.keys()) {
+    const group=fallbackTriggers(c)?.inclusionGroup;
     if (group) {
       const bucket=groups.get(group.groupId) ?? [];
       bucket.push(c);
       groups.set(group.groupId,bucket);
     }
-    selected.set(c,trigger);
   }
   for (const [id,bucket] of groups) {
-    const group=(c:Candidate)=>c.legacy!.inclusionGroup!;
-    const sticky=bucket.filter(c=>selected.get(c)==="sticky_linger");
+    const group=(c:Candidate)=>fallbackTriggers(c)!.inclusionGroup!;
+    const sticky=bucket.filter(c=>selected.get(c)?.trigger==="sticky_linger");
     const pool=sticky.length ? sticky : bucket;
     const override=pool.filter(c=>group(c).groupOverride).sort((a,b)=>group(b).priority-group(a).priority);
     const total=pool.reduce((n,c)=>n+group(c).weight,0);
     const fraction=draw("group:"+id);
     let pick=fraction*total;
     const winner=override[0] ?? (total===0 ? pool[Math.floor(fraction*pool.length)] : pool.find(c=>(pick-=group(c).weight)<0));
-    for (const c of bucket) if (c!==winner) selected.delete(c);
+    for (const c of bucket) if (c!==winner) {
+      selected.delete(c);
+      drop(c,"inclusion_group");
+    }
   }
   return selected;
+}
+
+function priorityOrder(selected:Map<Candidate,Match>) {
+  const rank=(trigger:Trigger)=>trigger==="always_on" ? 0 :
+    trigger==="graph_bound" || trigger==="manual" || trigger==="sticky_linger" ? 1 : 2;
+  return (a:Candidate,b:Candidate)=>{
+    const x=selected.get(a)!,y=selected.get(b)!;
+    return rank(x.trigger)-rank(y.trigger) || x.depth-y.depth ||
+      (b.legacy?.priority ?? 100)-(a.legacy?.priority ?? 100) ||
+      (a.legacy?.orderValue ?? 100)-(b.legacy?.orderValue ?? 100) ||
+      (a.slug<b.slug ? -1 : a.slug>b.slug ? 1 : 0);
+  };
 }
 
 async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudiences=false) {
@@ -145,7 +231,11 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   const s=cast ? {...initial,viewerSeatId:initial.viewerSeatId ?? initial.principal.seatId ?? beat.seatId,
     veilState:"down" as const} : initial;
   const v=viewer(s),seat=v.seat || beat.seatId || role;
-  const audience=!v.omniscient ? "public_cast" : beat.audience ?? (role==="Narrator" ? "narrator" : role==="GM" ? "gm" : "company");
+  const normRole=String(role).toLowerCase();
+  const audience=!v.omniscient ? "public_cast" : beat.audience ?? (normRole==="narrator" ? "narrator" : normRole==="gm" ? "gm" : "company");
+  const settings=beat.inlineTokenBudget==null || beat.maxRecursionPasses==null ? await readWikiSettings(sql,s) : undefined;
+  const inlineTokenBudget=beat.inlineTokenBudget ?? settings!.inlineTokenBudget;
+  const maxRecursionPasses=beat.maxRecursionPasses ?? settings!.maxRecursionPasses;
   const cut=await readCut(sql,{...s,asOfStateSeq:beat.asOfStateSeq ?? beat.stateSeq});
   if (persist && (cut.seq!==cut.headSeq || !["live","rehearsal"].includes(cut.disposition))) throw new HeadSeqConflictError();
   const graph=await socialGraph(sql,s,v,cut.seq,beat);
@@ -167,11 +257,10 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
         select slug as id,${names(sql,v)},state_seq,native_activation as native,legacy_trigger_facet as legacy,
           epistemic_tier as tier,tier3_scope as scope,needs_public_review,
           retcon_fence is not null and not coalesce((retcon_fence->>'retracted')::boolean,false) as fenced,
-          ceil(octet_length(${v.omniscient ? sql`markdown_template` : visibleText(sql,v)})/4.0)::int tokens,
+          ceil(octet_length(${visibleText(sql,v)})/4.0)::int tokens,
           branch_id||':'||state_seq::text as revision,
           (${visibleDoc(sql,v)} and (${v.omniscient && allAudiences} or native_activation->'audienceLayers' ? ${audience})) permitted
-        from latest where not deleted and not exists(select from collections c where c.collection_id=latest.collection_id
-          and (not c.enabled or c.deleted))
+        from latest where not deleted and ${inEnabledCollection(sql)}
         order by id limit 200
       )
       select a.*,z.last_activated_turn_seq::float8 active,z.sticky_until_turn_seq::float8 until,
@@ -180,7 +269,9 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
           and state.state_seq<=x.cap and state.literary_turn_seq<${beat.turnSeq}
         where state.world_id=${s.worldId} and state.slug=a.id and state.state_seq>=a.state_seq
         order by x.hop desc,state.state_seq desc limit 1
-      ) z on a.permitted and a.legacy is not null order by a.id limit 200`;
+      ) z on a.permitted and a.legacy is not null and a.legacy->>'retired' is distinct from 'true'
+        and (a.legacy->>'fallbackOnlyWhenUnbound' is distinct from 'true' or jsonb_array_length(a.native->'boundEntityIds')=0)
+      order by a.id limit 200`;
     for (const r of page) {
       if (persist && r.fenced && !v.omniscient) withheldItems.push({slug:r.id,reason:"continuity_retcon"});
       if (!r.permitted) {
@@ -190,20 +281,38 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       }
       if (r.legacy && r.native.customKeywordRule && !r.native.boundEntityIds.length)
         r.native.customKeywordRule=conceptualKeyword(r.native.customKeywordRule,r.legacy);
-      if (r.legacy?.retired || r.legacy?.fallbackOnlyWhenUnbound && r.native.boundEntityIds.length) r.legacy=undefined;
+      if (r.legacy?.retired && r.legacy.outletOnly) continue;
+      if (r.legacy?.retired) r.legacy=undefined;
       rows.push(r as Candidate);
     }
     if (page.length<200) break;
     cursor=page.at(-1)!.id;
   }
-  if (rows.some(c=>c.native.customKeywordRule || c.legacy?.useRegex)) await prepareRegex();
+  if (rows.some(c=>c.native.customKeywordRule || fallbackTriggers(c)?.useRegex)) await prepareRegex();
   const social=resolveTier3Scopes(rows.flatMap(c=>c.tier==="shared_belief" && c.scope ? [{slug:c.slug,tier3Scope:c.scope}] : []),graph);
-  const selected=select(rows,beat,present,semantic,social,s.branchId);
+  const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq,true) : [];
+  const dropped:Dropped[]=[];
+  function drop(c:Candidate,reason:DropReason,tokens=c.tokens) {
+    dropped.push({slug:c.slug,title:applyContinuity(c.title,fences),estimatedTokens:tokens,reason});
+  }
+  const bodies=new Map<string,string>();
+  async function loadBodies(candidates:Candidate[]) {
+    const missing=candidates.filter(c=>!bodies.has(c.id));
+    for (let offset=0;offset<missing.length;offset+=100) {
+      const ids=missing.slice(offset,offset+100).map(c=>c.id);
+      const docs=await sql`with ${lineage(sql,s,v,cut.seq)},
+        latest as (${revisions(sql,s,sql`a.slug=any(${ids}::text[])`)})
+        select slug,${visibleText(sql,v)} body from latest where ${visibleDoc(sql,v)} limit ${ids.length}`;
+      if (docs.length!==ids.length) throw new HeadSeqConflictError();
+      for (const doc of docs) bodies.set(doc.slug,v.omniscient ? applyContinuity(doc.body,fences) : doc.body);
+    }
+    return bodies;
+  }
+  const scanBeat=allAudiences && fences.length && beat.priorTurns
+    ? {...beat,priorTurns:beat.priorTurns.map(text=>applyContinuity(text,fences))} : beat;
+  const selected=await select(rows,scanBeat,present,semantic,social,s.branchId,maxRecursionPasses,loadBodies,drop);
   const activated:ActiveArticle[]=[],remembered:string[]=[],entered:string[]=[];
   const activeCanonRevs:Record<string,string>=Object.create(null);
-  const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq,true) : [];
-  const availableOnRequest=rows.filter(c=>!selected.has(c) && (c.tier!=="shared_belief" || social.has(c.slug)))
-    .map(c=>({slug:c.slug,title:applyContinuity(c.title,fences),estimatedTokens:c.tokens,opened:false}));
   const recalled=new Set([...present,...beat.recalledEntityIds ?? []]);
   for (const c of selected.keys()) for (const id of c.native.boundEntityIds) recalled.add(id);
   function deliver(article:ActiveArticle,revision:string) {
@@ -222,36 +331,54 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
     deliver({slug:f.slug,title:"",markdown,trigger:"retcon_fence",rank:0,cacheZone:2,promptSlot:"ACTIVE_CANON",
       public:false,estimatedTokens:estimatedTokens(markdown),depth:0},f.revId);
   }
-  const bodies=new Map<string,string>(),providers=new Map<string,string>();
-  const choices=[...selected.keys()];
-  for (let offset=0;offset<choices.length;offset+=100) {
-    const ids=choices.slice(offset,offset+100).map(c=>c.id);
-    const docs=await sql`with ${lineage(sql,s,v,cut.seq)},
-      latest as (${revisions(sql,s,sql`a.slug=any(${ids}::text[])`)})
-      select slug,${visibleText(sql,v)} body from latest where ${visibleDoc(sql,v)} limit ${ids.length}`;
-    if (docs.length!==ids.length) throw new HeadSeqConflictError();
-    for (const doc of docs) bodies.set(doc.slug,doc.body);
-  }
-  for (const c of choices) {
+  const providers=new Map<string,string>(),outletOnly:Candidate[]=[],standalone:Candidate[]=[];
+  await loadBodies([...selected.keys()]);
+  for (const c of selected.keys()) {
     const outlet=c.legacy?.outletName;
     if (outlet) providers.set(outlet,[providers.get(outlet),bodies.get(c.id)].filter(Boolean).join("\n"));
+    if (c.legacy?.outletOnly) {
+      outletOnly.push(c);
+      drop(c,"outlet_only");
+    } else standalone.push(c);
   }
-  for (let offset=0;offset<choices.length;offset+=50) {
-    const batch=choices.slice(offset,offset+50);
+  // Charge the full rendered match before checking what this seat remembers.
+  // All social attributions for one article are admitted together.
+  standalone.sort(priorityOrder(selected));
+  const budgetKept:Candidate[]=[],budgetOverflow:{c:Candidate;estimatedTokens:number}[]=[];
+  let usedTokens=0;
+  for (let offset=0;offset<standalone.length;offset+=50) {
+    const batch=standalone.slice(offset,offset+50);
     const texts=batch.map(c=>c.legacy ? expandLegacyOutlets(bodies.get(c.id)!,providers) : bodies.get(c.id)!);
     const render=await renderer(sql,s,v,cut.seq,texts,beat.macroEvaluator,beat.turnSeq);
     for (const [index,c] of batch.entries()) {
       const body=applyContinuity(render(c.slug,texts[index]).resolvedText,fences);
-      const parts=social.get(c.slug) ?? [undefined];
-      for (const attribution of parts) {
+      const {trigger,depth}=selected.get(c)!;
+      const parts:ActiveArticle[]=(social.get(c.slug) ?? [undefined]).map(attribution=>{
         const markdown=attribution ? attribution.header+"\n"+body : body;
-        const revision=createHash("sha256").update(c.revision).update(markdown).digest("hex");
-        deliver({slug:c.slug,title:applyContinuity(c.title,fences),markdown,epistemicTier:c.tier,trigger:selected.get(c)!,depth:0,
+        return {slug:c.slug,title:applyContinuity(c.title,fences),markdown,epistemicTier:c.tier,trigger,depth,
           promptSlot:"ACTIVE_CANON",cacheZone:2,public:c.tier!=="meta_secret" && c.native.audienceLayers.includes("public_cast"),
-          estimatedTokens:estimatedTokens(markdown),...(attribution && {attribution,diamondConflict:attribution.diamondConflict})},revision);
+          estimatedTokens:estimatedTokens(markdown),...(attribution && {attribution,diamondConflict:attribution.diamondConflict})};
+      });
+      const tokens=parts.reduce((sum,p)=>sum+p.estimatedTokens,0);
+      if (trigger!=="always_on" && inlineTokenBudget>0 && usedTokens+tokens>inlineTokenBudget) {
+        budgetOverflow.push({c,estimatedTokens:tokens});
+        drop(c,"inline_budget",tokens);
+        continue;
+      }
+      usedTokens+=tokens;
+      budgetKept.push(c);
+      for (const part of parts) {
+        const revision=createHash("sha256").update(c.revision).update(part.markdown).digest("hex");
+        deliver(part,revision);
       }
     }
   }
+  const available=(c:Candidate,tokens=c.tokens)=>({
+    slug:c.slug,title:applyContinuity(c.title,fences),estimatedTokens:tokens,opened:false,
+  });
+  const availableOnRequest=budgetOverflow.map(({c,estimatedTokens})=>available(c,estimatedTokens));
+  for (const c of rows) if (!selected.has(c) && !c.legacy?.outletOnly && (c.tier!=="shared_belief" || social.has(c.slug)))
+    availableOnRequest.push(available(c));
   if (!v.omniscient && v.seat && present.size) {
     const actor=v.seat.replace(/^(character|ensemble|understudy):/,"");
     let cursor:string|undefined;
@@ -269,11 +396,12 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   for (const f of fences) if (f.retracted) activeCanonRevs[f.slug]="retracted";
   const zone2Tokens=activated.reduce((n,a)=>n+a.estimatedTokens,0);
   if (persist && "savepoint" in sql) {
-    const states=choices.flatMap(c=>{
-      if (!c.legacy) return [];
-      const start=selected.get(c)==="sticky_linger" ? c.active! : beat.turnSeq;
-      const until=start+Math.max(0,(c.legacy.stickyTurns ?? 0)-1);
-      return [{slug:c.id,start,until,cooldown:until+(c.legacy.cooldownTurns ?? 0)}];
+    const states=[...budgetKept,...outletOnly].flatMap(c=>{
+      const legacy=fallbackTriggers(c);
+      if (!legacy) return [];
+      const start=selected.get(c)?.trigger==="sticky_linger" ? c.active! : beat.turnSeq;
+      const until=start+Math.max(0,(legacy.stickyTurns ?? 0)-1);
+      return [{slug:c.id,start,until,cooldown:until+(legacy.cooldownTurns ?? 0)}];
     });
     if (states.length) await sql`insert into rpe_v5.rpe_wiki_activation_state
       (world_id,branch_id,slug,state_seq,literary_turn_seq,last_activated_turn_seq,sticky_until_turn_seq,cooldown_until_turn_seq)
@@ -290,7 +418,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       cacheBreakCause:beat.cacheBreakCause,zoneTokens:beat.zoneTokens ?? {2:zone2Tokens},
       zoneHashes:beat.zoneHashes ?? {2:createHash("sha256").update(JSON.stringify(activated)).digest("hex")}});
   }
-  return {activated,zone2Tokens,activeCanonRevs,availableOnRequest,rememberedSlugs:remembered,
+  return {activated,zone2Tokens,inlineTokenBudget,dropped,activeCanonRevs,availableOnRequest,rememberedSlugs:remembered,
     ...(v.omniscient && {retractedSlugs}),membraneExcludedSlugs:v.omniscient ? excluded : null};
 }
 

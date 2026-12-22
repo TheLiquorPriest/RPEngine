@@ -10,7 +10,10 @@ import { macroContext, outletProvider, projection } from "../../wiki/compiler/pr
 import { compileMacro } from "../../macros/parser/cache";
 import { hybridSearch } from "../../wiki/search";
 import { compileWikiArticle, upsertWikiArticle } from "../../wiki/compiler";
-import { simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
+import { readWikiSettings, simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
+import { priorSensoryTurns } from "../../pipeline/phase-a/material";
+import { storedBeats } from "../../pipeline/phase-a/store";
+import { extractAndStripThoughtSpans } from "../../pipeline/prose";
 import { applyBindWizard, previewBindWizard, retireLegacyTriggers } from "../../wiki/activation/bind";
 import { scanText } from "../../wiki/activation/rules";
 import { changeRetconFence, retconSweep } from "../../wiki/compiler/sweep";
@@ -46,7 +49,7 @@ const patch = obj({ ...fields,title: opt(label),markdownTemplate: opt(str()) });
 const search = obj({ ...lens,...page,query: label,layers: opt(arr(ontologicalLayerSchema,{ minItems: 1,maxItems: 4 })),
   fromTurnSeq: opt(seq),toTurnSeq: opt(seq),fromClockMs: opt(num()),toClockMs: opt(num()),placeSubtreeId: opt(id),
   speakerIds: opt(arr(id)),entityIds: opt(arr(id)),blueprintId: opt(id),branchScope: opt(oneOf(["current","all"])),limit: opt(int({ minimum: 1,maximum: 50 })) });
-const simulate = obj({ ...lens,...page,sampleText: str(), placeId: opt(id), presentEntityIds: opt(arr(id)) });
+const simulate = obj({ ...lens,...page,sampleText: str(), priorTurns:opt(arr(str())), placeId: opt(id), presentEntityIds: opt(arr(id)) });
 const context = { branchId:id,realityId:opt(id),asOfTurnSeq:opt(seq),asOfStateSeq:opt(seq),surface:macroSurfaceSchema };
 const audience: Schema<MacroAudience> = { type:"string",pattern:"^(omniscient|spoiler_safe|character:[a-zA-Z0-9_@.:-]+)$" };
 const evaluate = obj({ ...context,template:str(),allowLegacyOutlets:opt(bool()),cacheZone:opt(oneOf([0,1,2,3])),
@@ -171,8 +174,33 @@ async function activation(c: Context, q: Static<typeof simulate>) {
   const v=viewer(initial,q.lens,q.characterSeatId);
   const s=v.omniscient ? initial : {...initial,viewerSeatId:v.seat,veilState:"down" as const};
   const sample=scanText(q.sampleText);
+  const {sql}=c;
+  const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=await readWikiSettings(sql,s);
+  let priorTurns=q.priorTurns;
+  if (priorTurns===undefined && scanDepthTurns>0) {
+    if (v.omniscient) {
+      const turns=await sql<{beats:string[]}[]>`with recent as (
+        select distinct on (t.turn_seq) t.turn_seq,t.branch_id,t.active_take_id
+        from (${kernelLineage(sql,h.cut)}) l join rpe_v5.rpe_chronicle_turn t
+          on t.world_id=${s.worldId} and t.branch_id=l.branch_id
+        join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=t.branch_id
+          and k.turn_seq=t.turn_seq and k.take_id=t.active_take_id
+        where t.turn_seq between ${h.cut.contextHorizonTurnSeq} and ${h.cut.asOfTurnSeq}
+          and coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq)<=l.max_seq
+        order by t.turn_seq desc,l.ord desc limit ${scanDepthTurns})
+        select t.turn_seq,array_agg(b.prose_literal order by b.beat_index) beats
+        from recent t cross join lateral
+          (${storedBeats(sql,{worldId:s.worldId,branchId:sql`t.branch_id`},sql`t.turn_seq`,sql`t.active_take_id`)}) b
+        where b.reality_id=${s.realityId}
+        group by t.turn_seq order by t.turn_seq desc limit ${scanDepthTurns}`;
+      priorTurns=turns.map(r=>r.beats.map(text=>extractAndStripThoughtSpans(text).publicProse).join("\n"));
+    } else if (v.seat) {
+      priorTurns=await priorSensoryTurns(sql,{...s,asOfStateSeq:h.at},
+        v.seat.replace(/^(character|ensemble|understudy):/,""),turnSeq,scanDepthTurns);
+    }
+  }
   const result=await simulateBeatActivation(c.sql,s,{
-    ...q,allAudiences:v.omniscient,turnSeq,asOfStateSeq:h.at,worldClockMs:h.clock,
+    ...q,priorTurns,inlineTokenBudget,maxRecursionPasses,allAudiences:v.omniscient,turnSeq,asOfStateSeq:h.at,worldClockMs:h.clock,
     queryEmbedding:sample.trim() ? await c.embedQuery?.(c,sample) : undefined,
   });
   const key=(a:typeof result.activated[number])=>JSON.stringify([a.rank,a.slug,a.attribution?.axis,a.attribution?.id]);
@@ -431,7 +459,8 @@ export const library: Route[] = [
   route("PATCH",collections+"/:collectionId","owner",obj({ ...collection,title:opt(label) }),async (c,q)=>{
     const h = await head(c,q),old = await getCollection(c,q);
     const input = { collectionId:c.params.collectionId,title:q.title ?? old.title,enabled:q.enabled ?? old.enabled,
-      activationRule:q.activationRule ?? old.activation_rule ?? undefined };
+      activationRule:q.activationRule ?? (typeof old.activation_rule==="object" && old.activation_rule!==null &&
+        "mode" in old.activation_rule ? old.activation_rule : undefined) };
     return { ...input,headSeq:await upsertWikiCollection(c.sql,scope(c,h),{ ...input,expectedHeadSeq:q.expectedHeadSeq ?? h.n }) };
   }),
   route("DELETE",collections+"/:collectionId","owner",obj(revision),

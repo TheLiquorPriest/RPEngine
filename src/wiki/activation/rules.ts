@@ -101,8 +101,9 @@ export function matchesNativeKeyword(rule: Keyword, text: string) {
   return primary && matchesSecondary(rule.secondaryKeys,rule.selectiveLogic,match);
 }
 
-export function matchesLegacyTrigger(facet: Legacy, text: string) {
-  const match = (term: string) => matcher(term,{caseSensitive:false,wholeWord:false},facet.useRegex)(text);
+export function matchesLegacyTrigger(facet: Legacy, text: string, options?: {caseSensitive?:boolean; wholeWord?:boolean}) {
+  const flags={caseSensitive:options?.caseSensitive ?? false,wholeWord:options?.wholeWord ?? false};
+  const match = (term: string) => matcher(term,flags,facet.useRegex)(text);
   if (facet.retired || !facet.primaryKeys.some(match)) return false;
   return !facet.selective || matchesSecondary(facet.secondaryKeys,facet.selectiveLogic,match);
 }

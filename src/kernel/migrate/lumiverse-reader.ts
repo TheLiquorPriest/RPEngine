@@ -104,6 +104,54 @@ async function openSource(path: string, queries: string[]) {
   }
 }
 
+export const wikiBooksMarker="migration.v51.wiki_chat_books_v1";
+
+export interface LumiverseWorldInfoSettings {
+  forceCaseSensitive:boolean;
+  forceMatchWholeWords:boolean;
+  globalScanDepth:number|null;
+  maxRecursionPasses:number;
+  maxTokenBudget:number;
+}
+
+export const bookOf=(e:Doc)=>String(e.book_id ?? e.bookId ?? e.world_book_id ?? e.book ?? "lore");
+export const uidOf=(e:Doc)=>String(e.entry_uid ?? e.entryUid ?? e.uid ?? e.entry_id ?? e.entry ?? e.id);
+
+// CORE §§8.2–8.4, 13.1. The compiler and the one-time repair must agree on
+// the imported switches, including forces applied above the individual entry.
+export function extractLegacyEntryTriggers(entry:Doc,wi?:LumiverseWorldInfoSettings) {
+  const e={...jsonOrText(entry.extensions),...entry};
+  const groupName=String(e.group_name || e.group || "").trim();
+  return {
+    caseSensitive:!!(wi?.forceCaseSensitive || e.case_sensitive || e.caseSensitive),
+    wholeWord:!!(wi?.forceMatchWholeWords || e.match_whole_words || e.matchWholeWords || e.wholeWord),
+    facet:{
+      priority:Number(e.priority ?? 100),orderValue:Number(e.order_value ?? e.order ?? 100),
+      scanDepthMessages:e.scan_depth!=null && Number(e.scan_depth)>0 ? Math.trunc(Number(e.scan_depth)):undefined,
+      preventRecursion:!!(e.prevent_recursion ?? e.preventRecursion),
+      excludeRecursion:!!(e.exclude_recursion ?? e.excludeRecursion),
+      delayUntilRecursion:!!(e.delay_until_recursion ?? e.delayUntilRecursion),
+      outletOnly:Number(e.position)===8,
+      inclusionGroup:groupName ? {groupId:groupName,groupOverride:Boolean(e.group_override ?? e.groupOverride),
+        priority:Number(e.group_weight ?? e.priority ?? 100),weight:Number(e.group_weight ?? e.weight ?? 100)}:undefined,
+    }
+  };
+}
+
+export async function seedWikiSettings(tx:Tx,world:string,wi:LumiverseWorldInfoSettings) {
+  const [table]=await tx`select to_regclass('rpe_v5.rpe_system_setting') as settings`;
+  if (!table.settings) return;
+  const depth=wi.globalScanDepth!=null && wi.globalScanDepth>0 ? Math.max(1,Math.ceil(wi.globalScanDepth/2)):2;
+  await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value) values
+    ('world',${world},'','wiki.inlineTokenBudget',to_jsonb(${wi.maxTokenBudget}::numeric)),
+    ('world',${world},'','wiki.scanDepthTurns',to_jsonb(${depth}::numeric)),
+    ('world',${world},'','wiki.maxRecursionPasses',to_jsonb(${wi.maxRecursionPasses}::numeric))
+    on conflict do nothing`;
+}
+
+const nonempty=(id:unknown):id is string=>typeof id==="string" && !!id.trim();
+const ids=(value:unknown):string[]=>Array.isArray(value) ? value.filter(nonempty):[];
+
 export class LumiverseReader {
   private constructor(private source: NonNullable<Awaited<ReturnType<typeof openSource>>>) {}
 
@@ -142,6 +190,77 @@ export class LumiverseReader {
       return {name:clean(row.name ?? "").trim() || undefined,updatedAt:milliseconds(row.updated_at),
         metadata,characterId:row.character_id,userId:row.user_id,active:row.active_branch_id ?? metadata.active_branch_id};
     }
+  }
+
+  private setting(key:string,userId?:string) {
+    const where:Record<string,string>={key};
+    if (userId && this.columns("settings").has("user_id")) where.user_id=userId;
+    for (const row of this.records("settings",where,["value"])) return jsonOrText(row.value);
+  }
+
+  worldInfoSettings(userId?:string):LumiverseWorldInfoSettings|undefined {
+    const v=this.setting("worldInfoSettings",userId);
+    if (v===undefined) return;
+    const natural=(n:unknown,fallback:number)=>typeof n==="number" && Number.isFinite(n) && n>=0 ? Math.floor(n):fallback;
+    return {
+      forceCaseSensitive:v?.forceCaseSensitive===true,forceMatchWholeWords:v?.forceMatchWholeWords===true,
+      globalScanDepth:Number.isFinite(v?.globalScanDepth) && v.globalScanDepth>0 ? Math.floor(v.globalScanDepth):null,
+      maxRecursionPasses:natural(v?.maxRecursionPasses,3),maxTokenBudget:natural(v?.maxTokenBudget,50000),
+    };
+  }
+
+  private personaBook(active:unknown,userId?:string) {
+    const where:Record<string,string>={};
+    if (userId && this.columns("personas").has("user_id")) where.user_id=userId;
+    const fields=["id","attached_world_book_id"];
+    const find=(id:string)=>{
+      for (const row of this.records("personas",{...where,id},fields)) return row;
+    };
+    if (nonempty(active)) {
+      const persona=find(active);
+      if (persona) return persona.attached_world_book_id;
+    }
+    for (const key of ["activePersonaId","active_persona_id"]) {
+      const id=this.setting(key,userId);
+      if (!nonempty(id)) continue;
+      const persona=find(id.replace(/^"|"$/g,""));
+      if (persona) return persona.attached_world_book_id;
+    }
+    for (const p of this.records("personas",{...where,is_default:"1"},fields)) return p.attached_world_book_id;
+    let only:Doc|undefined;
+    for (const p of this.records("personas",where,fields)) {
+      if (only) return;
+      only=p;
+    }
+    return only?.attached_world_book_id;
+  }
+
+  chatWorldBookAttachments(chatId:string) {
+    const chat=this.chat(chatId);
+    if (!chat) return;
+    const meta=chat.metadata,attachedBookIds=new Set(ids(meta.chat_world_book_ids));
+    let characters:string[]=[];
+    if (meta.group===true || meta.group===1) {
+      let mode=meta.group_lorebook_mode ?? "follow_card_mode";
+      if (mode==="follow_card_mode") mode=meta.group_card_mode==="merge" ? "all":
+        meta.group_card_mode==="merge_ignore_muted" ? "all_unmuted":"active_character";
+      if (mode==="all" || mode==="all_unmuted") {
+        const muted=new Set(ids(meta.group_muted_ids));
+        characters=ids(meta.character_ids).filter(id=>mode==="all" || !muted.has(id));
+      }
+    }
+    if (!characters.length && nonempty(chat.characterId)) characters.push(chat.characterId);
+    for (const id of new Set(characters)) for (const row of this.records("characters",{id},["extensions"])) {
+      const ext=jsonOrText(row.extensions),books=ids(ext?.world_book_ids);
+      if (!books.length && nonempty(ext?.world_book_id)) books.push(ext.world_book_id);
+      for (const book of books) attachedBookIds.add(book);
+    }
+    const persona=this.personaBook(meta.active_persona_id,chat.userId);
+    if (nonempty(persona)) attachedBookIds.add(persona);
+    for (const book of ids(this.setting("globalWorldBooks",chat.userId))) attachedBookIds.add(book);
+    if (nonempty(meta.lumibooks_codex_book_id)) attachedBookIds.add(meta.lumibooks_codex_book_id);
+    return {attachedBookIds,lumibooksDigestBookId:meta.lumibooks_book_id ? String(meta.lumibooks_book_id):undefined,
+      worldInfoSettings:this.worldInfoSettings(chat.userId),userId:chat.userId};
   }
 
   *forks() {

@@ -7,7 +7,9 @@ import type { Sql, TransactionSql } from "postgres";
 import type { KernelSupervisor } from "../../supervisor";
 import { backfillV4Prose, proseMarker, repairSeatConnections, repairV4Prose } from "../../kernel/migrate";
 import { flightLog, flushFlightLog } from "../../kernel/log";
-import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
+import { bookOf, configuredLumiverse, extractLegacyEntryTriggers, LumiverseReader, seedWikiSettings,
+  SourceUnavailable, uidOf, wikiBooksMarker, type LumiverseWorldInfoSettings } from "../../kernel/migrate/lumiverse-reader";
+import { jsonOrText, uuid } from "../../kernel/migrate/staging";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { profile, type Profile } from "../acp/connections";
 import { editSecrets } from "../acp/store";
@@ -224,10 +226,187 @@ export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supe
   }
   // A restored installation may already have the system marker. A missing
   // source can appear on a later boot, so only mark a successful import.
-  if ((await sql`select 1 from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
-      and key=${proseMarker} limit 1`).length) return;
-  const lumiverseSqlitePath = await configuredLumiverse(dataDir);
-  if (!lumiverseSqlitePath) return;
-  if (runtime) await runtime.supervisor.dispatch(backfillV4Prose,{connectionUrl:runtime.connectionUrl,dataDir,lumiverseSqlitePath});
-  else await repairV4Prose(sql,dataDir,lumiverseSqlitePath);
+  if (!(await sql`select 1 from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
+      and key=${proseMarker} limit 1`).length) {
+    const lumiverseSqlitePath = await configuredLumiverse(dataDir);
+    if (lumiverseSqlitePath && runtime)
+      await runtime.supervisor.dispatch(backfillV4Prose,{connectionUrl:runtime.connectionUrl,dataDir,lumiverseSqlitePath});
+    else if (lumiverseSqlitePath) await repairV4Prose(sql,dataDir,lumiverseSqlitePath);
+  }
+  await repairMigratedV51WikiState(sql,dataDir);
+}
+
+const audienceMarker="migration.v51.wiki_audience_v1";
+
+async function claimRepair(tx:TransactionSql,key:string) {
+  const [row]=await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+    values ('global','','',${key},'true'::jsonb) on conflict do nothing returning key`;
+  return !!row;
+}
+
+// Match the exact revision. A later public edit must never open a previous
+// secret revision, a restricted seat list or a fragment inside a secret block.
+async function repairAudience(tx:TransactionSql) {
+  if (!await claimRepair(tx,audienceMarker)) return;
+  const [counts]=await tx`with widened as (
+    update rpe_v5.rpe_wiki_article set native_activation=jsonb_set(native_activation,'{audienceLayers}',
+      case when epistemic_tier='meta_secret' or needs_public_review then '["company","gm","narrator"]'::jsonb
+        else '["company","gm","narrator","public_cast"]'::jsonb end)
+    where native_activation->'audienceLayers'='["company"]'::jsonb
+      and (epistemic_tier in ('meta_secret','objective_truth','shared_belief') or needs_public_review)
+    returning world_id,branch_id,slug,state_seq,epistemic_tier,needs_public_review,
+      position('{{' in markdown_template)=0 as plain
+  ), published as (
+    select * from widened where epistemic_tier in ('objective_truth','shared_belief') and not needs_public_review
+  ), unlocked as (
+    update rpe_v5.rpe_kernel_receipt k set after_slice=jsonb_set(
+      case when a.plain and k.after_slice#>'{parts,0,acl}'=k.after_slice->'membraneAcl'
+        and jsonb_array_length(k.after_slice->'parts')=1
+        then jsonb_set(k.after_slice,'{parts,0,acl}','{"visibility":"public"}')
+        else k.after_slice end,'{membraneAcl}','{"visibility":"public"}')
+    from published a where k.world_id=a.world_id and k.branch_id=a.branch_id and k.state_seq=a.state_seq
+      and k.op_kind='wiki.article' and k.after_slice->>'slug'=a.slug
+      and k.after_slice#>>'{membraneAcl,visibility}'='secret'
+      and coalesce(k.after_slice#>'{membraneAcl,knownSeatIds}','[]')='[]'::jsonb
+      and coalesce(k.after_slice#>'{membraneAcl,hiddenFromSeatIds}','[]')='[]'::jsonb
+  ), refreshed as (
+    update rpe_v5.rpe_search_chunk c set membrane_acl=
+      (c.membrane_acl-'knownSeatIds'-'hiddenFromSeatIds')||'{"visibility":"public"}'::jsonb
+    from published a where a.epistemic_tier='objective_truth' and a.plain and c.source_kind='wiki'
+      and c.world_id=a.world_id and c.branch_id=a.branch_id and c.source_id=a.slug and c.state_seq=a.state_seq
+      and c.membrane_acl->>'visibility'='secret' and not (c.membrane_acl ? 'twinHash')
+      and coalesce(c.membrane_acl->'knownSeatIds','[]')='[]'::jsonb
+      and coalesce(c.membrane_acl->'hiddenFromSeatIds','[]')='[]'::jsonb
+      and not exists(select 1 from rpe_v5.rpe_kernel_receipt k where k.world_id=a.world_id and k.branch_id=a.branch_id
+        and k.state_seq=a.state_seq and k.op_kind='wiki.article' and k.after_slice->>'slug'=a.slug
+        and (k.after_slice#>>'{membraneAcl,visibility}'='restricted'
+          or coalesce(k.after_slice#>'{membraneAcl,knownSeatIds}','[]')<>'[]'::jsonb
+          or coalesce(k.after_slice#>'{membraneAcl,hiddenFromSeatIds}','[]')<>'[]'::jsonb))
+  ) select count(*)::int as n from widened`;
+  return Number(counts.n);
+}
+
+async function repairCollections(tx:TransactionSql,w:string,b:string,enabled:string[]) {
+  const [counts]=await tx`with changed as (
+    update rpe_v5.rpe_wiki_collection c set enabled=(c.collection_id=any(${enabled}::text[]))
+    where c.world_id=${w} and c.branch_id=${b} and not c.deleted and c.activation_rule->>'triage_status'='unclassified'
+      and c.enabled is distinct from (c.collection_id=any(${enabled}::text[]))
+      and not exists(select 1 from rpe_v5.rpe_kernel_receipt k where k.world_id=c.world_id and k.branch_id=c.branch_id
+        and k.op_kind='wiki.collection' and k.after_slice->'record'->>'collection_id'=c.collection_id)
+    returning c.enabled
+  ) select count(*) filter(where enabled)::int as enabled,count(*) filter(where not enabled)::int as disabled from changed`;
+
+  // Resolve both heads before looking at enablement. A manual toggle on a
+  // newer collection revision wins even when the imported row was enabled.
+  if (enabled.length) await tx`with collections as (
+    select distinct on (collection_id) collection_id,enabled,deleted from rpe_v5.rpe_wiki_collection
+    where world_id=${w} and branch_id=${b} order by collection_id,state_seq desc
+  ), articles as (
+    select distinct on (slug) slug,collection_id,state_seq,deleted,legacy_trigger_facet->'memberCollectionIds' members
+    from rpe_v5.rpe_wiki_article where world_id=${w} and branch_id=${b} order by slug,state_seq desc
+  ), moves as (
+    select a.slug,a.state_seq,m.id,m.n from articles a join collections c using(collection_id)
+    cross join lateral (
+      select x.id,x.n from jsonb_array_elements_text(a.members) with ordinality x(id,n)
+      join collections other on other.collection_id=x.id and other.enabled and not other.deleted
+      where x.id=any(${enabled}::text[]) order by x.n limit 1
+    ) m where not a.deleted and not c.enabled
+  ) update rpe_v5.rpe_wiki_article a set collection_id=m.id,legacy_trigger_facet=jsonb_set(a.legacy_trigger_facet,
+      array['memberCollectionIds',(m.n-1)::text],to_jsonb(a.collection_id))
+    from moves m where a.world_id=${w} and a.branch_id=${b} and a.slug=m.slug and a.state_seq=m.state_seq`;
+  return counts;
+}
+
+type BookTargets={roots:{w:string;b:string}[];settings?:LumiverseWorldInfoSettings};
+
+// Share one source walk per user across the root page. Send only the trigger
+// fields and stable entry identity to Postgres, never the source body.
+async function backfillBookTriggers(tx:TransactionSql,lumi:LumiverseReader,user:string|undefined,targets:BookTargets) {
+  const where:Record<string,string>={};
+  if (user && lumi.columns("world_book_entries").has("user_id")) where.user_id=user;
+  const entries:{slug:string;facet:ReturnType<typeof extractLegacyEntryTriggers>["facet"];
+    flags:{caseSensitive:boolean;wholeWord:boolean}}[]=[];
+  let total=0;
+  const roots=JSON.stringify(targets.roots);
+  async function flush() {
+    const changed=await tx`with entries as (
+      select * from jsonb_to_recordset(${JSON.stringify(entries)}::text::jsonb) as e(slug text,facet jsonb,flags jsonb)
+    ), roots as (
+      select * from jsonb_to_recordset(${roots}::text::jsonb) as r(w text,b text)
+    )
+    update rpe_v5.rpe_wiki_article a set legacy_trigger_facet=a.legacy_trigger_facet||e.facet,
+      native_activation=case when jsonb_typeof(a.native_activation->'customKeywordRule')='object'
+        then jsonb_set(a.native_activation,'{customKeywordRule}',(a.native_activation->'customKeywordRule')||e.flags)
+        else a.native_activation end
+      from entries e,roots r where a.world_id=r.w and a.branch_id=r.b and a.slug=e.slug
+        and a.legacy_trigger_facet->>'readOnlyMigrationFacet'='true'
+        and (not (a.legacy_trigger_facet @> e.facet) or (jsonb_typeof(a.native_activation->'customKeywordRule')='object'
+          and not ((a.native_activation->'customKeywordRule') @> e.flags)))`;
+    total+=changed.count;
+    entries.length=0;
+  }
+  for (const row of lumi.records("world_book_entries",where)) {
+    const e={...row,...jsonOrText(row.doc_json ?? row.data_json ?? row.entry_json ?? {})};
+    const {facet,...flags}=extractLegacyEntryTriggers(e,targets.settings);
+    entries.push({slug:"book-"+uuid(bookOf(e),uidOf(e)),facet,flags});
+    if (entries.length===200) await flush();
+  }
+  if (entries.length) await flush();
+  return total;
+}
+
+async function repairChatBooks(tx:TransactionSql,lumi:LumiverseReader) {
+  if (!await claimRepair(tx,wikiBooksMarker)) return;
+  let world="",branch="",enabledCollections=0,disabledCollections=0,backfilledTriggers=0;
+  for (;;) {
+    const roots=await tx`select world_id,branch_id from rpe_v5.rpe_branch
+      where parent_branch_id is null and disposition='live' and (world_id,branch_id)>(${world},${branch})
+      order by world_id,branch_id limit 100`;
+    const targets=new Map<string|undefined,BookTargets>();
+    for (const {world_id:w,branch_id:b} of roots) {
+      world=w;
+      branch=b;
+      const sourceBranch=b.startsWith(w+":") ? b.slice(w.length+1) : b;
+      const attached=lumi.chatWorldBookAttachments(sourceBranch);
+      if (!attached) continue;
+      if (attached.worldInfoSettings) await seedWikiSettings(tx,w,attached.worldInfoSettings);
+      const enabled=[...attached.attachedBookIds].filter(id=>id!==attached.lumibooksDigestBookId);
+      const counts=await repairCollections(tx,w,b,enabled);
+      enabledCollections+=counts.enabled;
+      disabledCollections+=counts.disabled;
+      const target:BookTargets=targets.get(attached.userId) ?? {roots:[],settings:attached.worldInfoSettings};
+      target.roots.push({w,b});
+      targets.set(attached.userId,target);
+    }
+    for (const [user,target] of targets) backfilledTriggers+=await backfillBookTriggers(tx,lumi,user,target);
+    if (roots.length<100) break;
+  }
+  await lumi.verify();
+  return {enabledCollections,disabledCollections,backfilledTriggers};
+}
+
+async function repairMigratedV51WikiState(sql:Sql,dataDir:string) {
+  const markers=await sql`select key from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''
+    and key in (${audienceMarker},${wikiBooksMarker}) limit 2`;
+  if (markers.length===2) return;
+  const updated=markers.some(r=>r.key===audienceMarker) ? undefined : await sql.begin(repairAudience);
+  let books:Awaited<ReturnType<typeof repairChatBooks>>;
+  try {
+    if (!markers.some(r=>r.key===wikiBooksMarker)) {
+      using lumi=await LumiverseReader.open(await configuredLumiverse(dataDir));
+      if (lumi) books=await sql.begin(tx=>repairChatBooks(tx,lumi));
+    }
+  } catch (error) {
+    if (!(error instanceof SourceUnavailable)) throw error;
+    flightLog.warn({area:"migration",event:"migration.wiki_repair_deferred",message:error.message});
+    await flushFlightLog();
+  } finally {
+    if (updated!==undefined || books) {
+      flightLog.info({area:"migration",event:"migration.wiki_repair",
+        message:"Repaired imported World Book canon activation and story book attachments.",
+        data:{updatedArticles:updated ?? 0,enabledCollections:books?.enabledCollections ?? 0,
+          disabledCollections:books?.disabledCollections ?? 0,backfilledTriggers:books?.backfilledTriggers ?? 0}});
+      await flushFlightLog();
+    }
+  }
 }

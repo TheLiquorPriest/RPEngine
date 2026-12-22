@@ -3,7 +3,7 @@
 import { sanitizeProseAndExtractSpeakers } from "../../prose";
 import { hideIntent } from "../chronicle";
 import { seat } from "../cast";
-import type { LumiverseReader } from "../lumiverse-reader";
+import { wikiBooksMarker, type LumiverseReader } from "../lumiverse-reader";
 import { record, resolvePackReferences } from "../packs";
 import { entity } from "../spatial";
 import { uuid, type Scope, type Tx } from "../staging";
@@ -234,7 +234,8 @@ export async function finishCandidate(tx:Tx,sample:()=>void,lumi?:LumiverseReade
       on b.branch_id=r.branch_id and b.active_reality_id=r.reality_id where b.branch_id>${cursor} order by b.branch_id limit 1`;
     if (!b) break;
     cursor=b.branch_id;
-    const c:Scope={tx,world:b.world_id,branch:cursor,sourceBranch:cursor.slice(b.world_id.length+1),reality:b.active_reality_id,
+    const sourceBranch=cursor.startsWith(b.world_id+":") ? cursor.slice(b.world_id.length+1):cursor;
+    const c:Scope={tx,world:b.world_id,branch:cursor,sourceBranch,reality:b.active_reality_id,
       seq:Number(b.head_seq),turn:Number(b.head_turn_seq),node:"~",created:Number(b.updated_at),clock:b.clock_epoch_ms ?? 0,sample};
     for (;;) {
       const [missing]=await tx`select actor_id from pg_temp.rpe_cast_episode e where branch_id=${cursor} and not exists
@@ -259,6 +260,12 @@ export async function finishCandidate(tx:Tx,sample:()=>void,lumi?:LumiverseReade
     world=c.world;
     sample();
   }
+  // A fresh import can see v4_input.lore_index attachments that a later
+  // SQLite-only repair cannot recover. Publication and source verification
+  // commit this marker together. Existing v50 rows still need the backfill.
+  if (lumi && !old.upgrading && (await tx`select to_regclass('rpe_v5.rpe_system_setting') as settings`)[0].settings)
+    await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+      values ('global','','',${wikiBooksMarker},'true'::jsonb) on conflict do nothing`;
   await tx`update pg_temp.rpe_cast_seat_config s set speaker_color_oklch=e.speaker_color
     from pg_temp.rpe_entity_rev e where s.branch_id=e.branch_id and s.actor_id=e.entity_id and e.speaker_color is not null`;
   await tx`insert into v4_system_message

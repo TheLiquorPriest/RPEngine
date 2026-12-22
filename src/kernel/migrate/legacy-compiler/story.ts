@@ -3,7 +3,7 @@ import { put, receipt, scope, unref, uuid, type Doc, type Scope } from "../stagi
 
 export function activation(secret=true) {
   return {presencePolicy:"reference_only",boundEntityIds:[],vectorSemanticEnabled:false,
-    audienceLayers:secret ? ["company"]:["company","gm","narrator","public_cast"]};
+    audienceLayers:secret ? ["company","gm","narrator"]:["company","gm","narrator","public_cast"]};
 }
 export function revision(c:Scope) {
   return {world_id:c.world,branch_id:c.branch,state_seq:c.seq,updated_at:c.created};

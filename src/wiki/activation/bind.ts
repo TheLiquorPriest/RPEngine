@@ -1,5 +1,5 @@
 // CORE §8.3 and API §6. Preview and apply classify the same immutable article and entity revisions.
-import { currentArticle, revisions, writeArticle } from "../compiler/articles";
+import { currentArticle, publicLayers, revisions, writeArticle } from "../compiler/articles";
 import { advance, atomic, HeadSeqConflictError, invalid, lineage, missing, pageSize, requireOwner,
   type Db, type Edit, type WikiScope } from "../search/scope";
 import type { Tier3SharedBeliefScope } from "../../kernel/types";
@@ -76,15 +76,17 @@ export async function applyBindWizard(sql:Db,s:WikiScope,q:Edit & {bindings:read
         invalid("Choose a matching candidate or a conceptual action.");
       const constant=article.nativeActivation.presencePolicy==="always_active";
       const nativeActivation={...article.nativeActivation,
+        ...(promote && {audienceLayers:publicLayers}),
         presencePolicy:constant ? "always_active" as const : "when_connected_to_scene" as const,
         boundEntityIds:ids,...(!bind && {vectorSemanticEnabled:true,...(facet.primaryKeys.length && {
           customKeywordRule:{terms:facet.primaryKeys,matchMode:facet.useRegex ? "re2" as const : "any" as const,
-            caseSensitive:false,wholeWord:false},
+            caseSensitive:article.nativeActivation.customKeywordRule?.caseSensitive ?? false,
+            wholeWord:article.nativeActivation.customKeywordRule?.wholeWord ?? false},
         })})};
       const legacyTriggerFacet={...facet,retired:item.retire ?? q.retire ?? false,fallbackOnlyWhenUnbound:bind || constant,
         ...((bind || constant) && {cooldownTurns:0,delayTurns:0,stickyTurns:0,useProbability:false})};
       articles.push(await writeArticle(tx,s,at,{...article,nativeActivation,legacyTriggerFacet,
-        ...(promote && {epistemicTier:"shared_belief",tier3Scope:item.tier3Scope ?? {scopeKind:"everyone"}})},
+        ...(promote && {epistemicTier:"shared_belief",needsPublicReview:false,tier3Scope:item.tier3Scope ?? {scopeKind:"everyone"}})},
         false,false,"bind"));
     }
     if (s.branchId==="main" || s.branchId===s.worldId+":main")

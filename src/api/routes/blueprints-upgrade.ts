@@ -15,9 +15,9 @@ import { blueprintRows } from "../../kernel/cow/projections";
 import type { Cut } from "../../kernel/cow/read";
 import { scope } from "../server/template";
 import { advance, lineage, requireOwner } from "../../wiki/search/scope";
-import { revisions, writeArticle, type Article } from "../../wiki/compiler/articles";
+import { bareSecret, revisions, writeArticle, type Article } from "../../wiki/compiler/articles";
 import { visibleEntities, playContext } from "./perception";
-import { collectionView, reviewCounts } from "../../wiki/modules";
+import { collectionView, reviewCounts, saveCollection } from "../../wiki/modules";
 import { branch, denied, empty, head, id, invalid, label, missing, page, ref, revision, route, slice, world,
   type Context, type Route, conflict, ApiFault } from "../server/wire";
 import { architectProposal, fieldRows, invoke, changes, pov } from "../server/blueprint";
@@ -348,8 +348,11 @@ async function assignBooks(c:Context,q:Static<typeof triage>) {
   return c.sql.begin(async tx=>{
     const at=await advance(tx,s,{expectedHeadSeq:q.expectedHeadSeq ?? h.n,worldClockMs:h.clock});
     const books=await tx`with ${lineage(tx,s,viewer,h.n)}
-      select collection_id from (${collectionView(tx,s)}) b where collection_id=any(${ids}::text[]) limit ${ids.length}`;
+      select collection_id,title,enabled,activation_rule->>'triage_status' status from (${collectionView(tx,s)}) b
+      where collection_id=any(${ids}::text[]) limit ${ids.length}`;
     if (books.length!==ids.length) missing();
+    for (const b of books) if (b.status==="unclassified")
+      await saveCollection(tx,s,{collectionId:b.collection_id,title:b.title,enabled:b.enabled},at);
     const member=tx`(collection_id=any(${ids}::text[]) or
       coalesce(legacy_trigger_facet->'memberCollectionIds','[]'::jsonb) ?| ${ids}::text[])`;
     let cursor="",updatedArticles=0,canon=false;
@@ -366,7 +369,11 @@ async function assignBooks(c:Context,q:Static<typeof triage>) {
         const tier=tiers.get(article.collectionId!) ?? ids.filter(id=>article.legacyTriggerFacet?.memberCollectionIds?.includes(id))
           .map(id=>tiers.get(id)).find(Boolean)!;
         cursor=slug;
-        if (article.epistemicTier===tier && !article.needsPublicReview) continue;
+        const layers=article.nativeActivation!.audienceLayers;
+        const inconsistent=tier==="meta_secret"
+          ? layers.includes("public_cast") || !layers.includes("gm") || !layers.includes("narrator")
+          : !layers.includes("public_cast") || bareSecret(article.membraneAcl);
+        if (article.epistemicTier===tier && !article.needsPublicReview && !inconsistent) continue;
         await writeArticle(tx,s,at,{...article,epistemicTier:tier,needsPublicReview:false,
           tier3Scope:tier==="shared_belief" ? article.tier3Scope ?? {scopeKind:"everyone"} : undefined});
         canon ||= article.layer===1;
@@ -392,13 +399,14 @@ async function wayfinding(c:Context,q:Static<typeof reportAsk>) {
   const limit=q.limit ?? 200;
   if (q.asOfStateSeq!=null && q.asOfStateSeq!==Number(seq)) conflict();
   const [books,[desk],[references]]=await Promise.all([
-    sql`with books as (select distinct on (collection_id) collection_id,title,deleted
+    sql`with books as (select distinct on (collection_id) collection_id,title,deleted,enabled
         from rpe_v5.rpe_wiki_collection where world_id=${w} and branch_id=${b} and state_seq<=${seq}
         order by collection_id,state_seq desc),
-      entries as (select distinct on (slug) collection_id,needs_public_review,deleted
+      entries as (select distinct on (slug) collection_id,legacy_trigger_facet,needs_public_review,deleted
         from rpe_v5.rpe_wiki_article where world_id=${w} and branch_id=${b} and state_seq<=${seq} order by slug,state_seq desc)
-      select collection_id as "collectionId",title from books b where not b.deleted and b.collection_id>${q.cursor ?? ""}
-        and exists(select from entries e where not e.deleted and e.needs_public_review and e.collection_id=b.collection_id)
+      select collection_id as "collectionId",title from books b where not b.deleted and b.enabled and b.collection_id>${q.cursor ?? ""}
+        and exists(select from entries e where not e.deleted and e.needs_public_review and (e.collection_id=b.collection_id
+          or coalesce(e.legacy_trigger_facet->'memberCollectionIds','[]'::jsonb) ? b.collection_id))
       order by b.collection_id limit ${limit+1}`,
     sql`select count(*) filter(where kind='canon')::int canon,count(*) filter(where kind='retcon')::int retcons,
         count(*) filter(where kind='player')::int "tableBoundaries",count(*) filter(where kind='record')::int "unconfirmedMentions"

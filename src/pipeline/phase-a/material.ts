@@ -2,7 +2,7 @@
 // its perceptual cut. Only the turn owner can inspect the raw per-call archive.
 import type { Sql } from "postgres";
 import { resolve } from "node:path";
-import { activateBeatCanon, simulateBeatActivation } from "../../wiki/activation";
+import { activateBeatCanon, readWikiSettings, simulateBeatActivation } from "../../wiki/activation";
 import { applyContinuity } from "../../wiki/compiler/fences";
 import { companyRole, reminderPath, visibleDocument } from "../../guidance/studio";
 import { compileZonedPrompt, type CompileZonedPromptOptions } from "rp-harness";
@@ -144,6 +144,21 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
   }
   return {tail,digests};
 }
+// Select turn keys first, so long sensory histories never have their bodies
+// aggregated before the requested window. The simulator uses this same cut.
+export async function priorSensoryTurns(sql:DB,ref:BranchRef & {realityId:string;asOfStateSeq?:number},
+  seat:string,turnSeq:number,depth:number) {
+  const visible=sql`i.world_id=l.wid and i.branch_id=l.bid and i.state_seq<=l.cap
+    and i.actor_id=${seat} and i.reality_id=${ref.realityId} and i.literary_turn_seq<${turnSeq}`;
+  const rows=await sql<{beats:string[]}[]>`with ${lineage(sql,ref)}, recent as (
+    select distinct i.literary_turn_seq from lineage l join rpe_v5.rpe_cast_sensory_inbox i on ${visible}
+    order by i.literary_turn_seq desc limit ${depth})
+    select i.literary_turn_seq,array_agg(i.perceived_text order by i.beat_index,l.hop,i.state_seq,i.sensory_id) beats
+    from lineage l join rpe_v5.rpe_cast_sensory_inbox i on ${visible} join recent using(literary_turn_seq)
+    group by i.literary_turn_seq order by i.literary_turn_seq desc limit ${depth}`;
+  return rows.map(r=>r.beats.map(text=>extractAndStripThoughtSpans(text).publicProse).join("\n"));
+}
+
 export async function materialize(sql:Sql,options:RphHostOptions,actor:string,role:string,text:string,stateless:boolean,
   tools:string[],toolSchema:string,
   plan?:SeatRun,person?:Participant,placeId?:string,beatIndex=0) {
@@ -170,21 +185,34 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   // Stateless calls need the complete working set. Standing actors use the
   // Wiki compiler's actual per-render hashes, including retraction tombstones.
   const previous=stateless ? {} : plan?.entries[actor]?.activeCanonRevs ?? {};
-  const [self,memories,pending,history,activation,revisions]=await Promise.all([
+  const [self,memories,pending,history,revisions,wikiSettings]=await Promise.all([
     cast ? storedSeat(sql,context) : undefined,
     cast ? recallMemories(sql,{...context,query:text,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
     cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
     plan && !cast ? chronicle(sql,plan,placeId) : {tail:[],digests:[]},
-    (plan && !plan.historical && turnSeq===Number(branch.head_turn_seq)+1 ? activateBeatCanon : simulateBeatActivation)(sql,scope,
-      {seatId:actor,seatRole:role,takeId:plan?.takeId,beatIndex,activeCanonRevs:previous,
-        sampleText:text,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
-        audience:cast?"public_cast":role==="gm"?"gm":role==="narrator"?"narrator":"company"}),
-    cast ? [] : canonRevisions(sql,ref,[],true)]);
+    cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
+  const fences:RetconFence[]=revisions.flatMap(r=>
+    !cast && !r.deleted && r.retcon_fence && !r.retcon_fence.retracted ? [r.retcon_fence] : []);
+  const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=wikiSettings;
+  let priorTurns:string[]=[];
+  if (scanDepthTurns>0 && cast) priorTurns=await priorSensoryTurns(sql,context,seat!,turnSeq,scanDepthTurns);
+  else if (scanDepthTurns>0) {
+    const beats=new Map<number,string[]>();
+    for (const item of history.tail) {
+      const turn=beats.get(item.turnSeq) ?? [];
+      turn.push(item.text);
+      beats.set(item.turnSeq,turn);
+    }
+    priorTurns=[...beats.keys()].sort((a,b)=>b-a).slice(0,scanDepthTurns)
+      .map(seq=>applyContinuity(beats.get(seq)!.join("\n"),fences));
+  }
+  const activate=plan && !plan.historical && turnSeq===Number(branch.head_turn_seq)+1 ? activateBeatCanon : simulateBeatActivation;
+  const activation=await activate(sql,scope,{seatId:actor,seatRole:role,takeId:plan?.takeId,beatIndex,activeCanonRevs:previous,
+    sampleText:text,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
+    priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast ? "public_cast":undefined});
   const {activeCanonRevs,rememberedSlugs:remembered,availableOnRequest}=activation;
   const entered=[...new Set(activation.activated.map(a=>a.slug))];
   const unopened=availableOnRequest.map(a=>a.slug);
-  const fences:RetconFence[]=revisions.flatMap(r=>
-    !cast && !r.deleted && r.retcon_fence && !r.retcon_fence.retracted ? [r.retcon_fence] : []);
   const wiki=activation.activated.flatMap(a=>{
     if (a.trigger==="retcon_fence") return [];
     return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(a.markdown,fences)}];

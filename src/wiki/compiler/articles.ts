@@ -32,11 +32,12 @@ export interface Article {
   membraneAcl?: MembraneAcl;
   layer?: 1 | 2;
 }
+export const publicLayers=["company","gm","narrator","public_cast"] as const;
 export const manualRule: CanonActivationRule = {
   mode: "manual", caseSensitive: false, wholeWord: false, scanDepthTurns: 4, probability: 1,
   vectorSemanticEnabled: false, persistence: { kind: "none" }, promptSlot: "ACTIVE_CANON",
   recursion: { maxDepth: 4, noCascadeIn: false, noCascadeOut: false, cascadeOnly: false },
-  audienceLayers: ["company", "gm", "narrator", "public_cast"],
+  audienceLayers: publicLayers,
 };
 
 export function validateRule(rule: CanonActivationRule) {
@@ -182,6 +183,10 @@ async function checkTitles(tx:TransactionSql,s:WikiScope,at:Stamp,a:Article,pars
   if (collision) invalid("Handle already in use.");
 }
 
+export function bareSecret(acl?:MembraneAcl) {
+  return acl?.visibility==="secret" && !acl.knownSeatIds?.length && !acl.hiddenFromSeatIds?.length;
+}
+
 export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, a: Article, deleted = false,
   createOnly = false, migrationAction?: "bind"|"retire"|"promote") {
   rejectTimers(a);
@@ -203,8 +208,22 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
     throw new TypeError("Invalid legacy directive in native article.");
   if (a.nativeActivation?.customKeywordRule) await prepareRegex();
-  const nativeActivation=imported?.nativeActivation ?? nativeRule(a);
-  const acl=a.membraneAcl ?? publicAcl;
+  const needsReview=a.needsPublicReview ?? false;
+  let nativeActivation=imported?.nativeActivation ?? nativeRule(a);
+  let acl=a.membraneAcl ?? before?.membraneAcl ?? publicAcl;
+  if (tier==="meta_secret" || needsReview) {
+    const layers=nativeActivation.audienceLayers.filter(layer=>layer!=="public_cast");
+    nativeActivation={...nativeActivation,audienceLayers:layers.includes("gm") && layers.includes("narrator")
+      ? layers : ["company","gm","narrator"]};
+    acl={visibility:"secret",knownSeatIds:acl.knownSeatIds ?? [],hiddenFromSeatIds:acl.hiddenFromSeatIds ?? []};
+  } else {
+    const widening=!before || before.epistemicTier==="meta_secret" || before.needsPublicReview ||
+      !before.nativeActivation.audienceLayers.includes("public_cast");
+    const requested=(a.nativeActivation ?? a.activationRule)?.audienceLayers;
+    if (widening || !requested || publicLayers.every(layer=>requested.includes(layer)))
+      nativeActivation={...nativeActivation,audienceLayers:publicLayers};
+    if (nativeActivation.audienceLayers.includes("public_cast") && bareSecret(acl)) acl=publicAcl;
+  }
   const old=before?.retconFence;
   const retract=deleted || a.retconFence===null;
   const retconFence=retract && old ? {...old,retracted:true,revId:"retracted"} :
@@ -218,7 +237,7 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
   const layer=a.layer ?? (s.branchId==="main" || s.branchId===s.worldId+":main" ? 1 : 2);
   const doc={slug:a.slug,title:a.title,publicSlug:a.publicSlug,publicTitle:a.publicTitle,entityId:a.entityId,
     humanHandle:a.humanHandle,collectionId:a.collectionId,epistemicTier:tier,tier3Scope:a.tier3Scope,
-    needsPublicReview:a.needsPublicReview ?? false,nativeActivation,legacyTriggerFacet,retconFence,
+    needsPublicReview:needsReview,nativeActivation,legacyTriggerFacet,retconFence,
     markdownTemplate,layer,membraneAcl:acl,...parsed,deleted};
   const receiptId=await receipt(tx,s,at,"wiki.article",before ?? null,doc,a.entityId ? [a.entityId] : []);
   const [written]=await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,collection_id,epistemic_tier,title,

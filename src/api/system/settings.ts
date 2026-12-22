@@ -10,8 +10,8 @@ const natural = int({minimum:0});
 const positive = num({exclusiveMinimum:0});
 const aliases:Record<string,string> = {"ui.reading.fontSize":"ui.reading.size","ui.reading.lineHeight":"ui.reading.leading"};
 const family = (key:string)=>[key,...Object.entries(aliases).flatMap(([a,k])=>key===a ? [k] : key===k ? [a] : [])];
-function setting(key:string,label:string,value:unknown,schema:Schema<unknown>,unit?:string) {
-  return {key,label,default:value,section:key.split(".")[0],unit,schema,validator:compile(schema)};
+function setting(key:string,label:string,value:unknown,schema:Schema<unknown>,unit?:string,advice?:string) {
+  return {key,label,default:value,section:key.split(".")[0],unit,advice,schema,validator:compile(schema)};
 }
 // Describe the editor controls with the same schema vocabulary as native settings.
 // The harness still validates its own values on both read and write.
@@ -47,6 +47,9 @@ const registry = [
   setting("story.from","Story source","everyone",oneOf(["everyone","replies"])),
   setting("story.newest","Newest input","normal",oneOf(["normal","directive","leave_out"])),
 
+  setting("wiki.inlineTokenBudget","Inline canon budget",50000,natural,"tokens","Matched articles beyond this limit stay available on request. Set 0 for unlimited."),
+  setting("wiki.scanDepthTurns","Recent turns to scan for canon",2,natural,"turns","How many recent turns are checked for keyword matches before the current beat."),
+  setting("wiki.maxRecursionPasses","Linked-article scan passes",3,natural,"passes","How many rounds matched articles can pull in linked articles by keyword. Set 0 to disable."),
   setting("retention.keepBackups","Backups to retain",6,int({minimum:1}),"backups"),
   setting("retention.days","Keep expired sessions and older backups for",30,natural,"days"),
   ...SETTINGS.map(def=>({
@@ -90,7 +93,8 @@ const put = obj({...scope,key:opt(str()),value:opt(unknown()),values:opt(map(unk
 async function search(c:Context,q:Scope & {q?:string;changed?:string|boolean;cursor?:string;limit?:number}) {
   if (q.q==="update.restartCommand") invalid("Choose a listed setting.");
   const {scope,values,sources} = await readSystemSettings(c.sql,q,Object.keys(byKey));
-  const items = registry.filter(s=>!q.q || (s.key+" "+s.label+" "+s.section+("about" in s ? " "+s.about : "")).toLowerCase().includes(q.q.toLowerCase()))
+  const items = registry.filter(s=>!q.q || [s.key,s.label,s.section,"about" in s && s.about,"advice" in s && s.advice]
+    .filter(Boolean).join(" ").toLowerCase().includes(q.q.toLowerCase()))
     .map(({validator,...s})=>({...s,value:values[s.key],source:sources[s.key] ?? "default",
       changed:JSON.stringify(values[s.key])!==JSON.stringify(s.default)}))
     .filter(s=>s.key>(q.cursor ?? "") && (String(q.changed)!=="true" || s.changed))

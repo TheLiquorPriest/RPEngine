@@ -35,11 +35,13 @@ export function shelf(sql: Db, s: WikiScope, kind: "collection" | "module" | "te
 }
 export function collectionView(sql: Db, s: WikiScope) { return shelf(sql, s, "collection"); }
 
-async function saveCollection(tx: TransactionSql, s: WikiScope, c: WikiCollection, at: Stamp, deleted = false) {
-  if (c.activationRule) validateRule(c.activationRule);
+export async function saveCollection(tx: TransactionSql, s: WikiScope, c: WikiCollection, at: Stamp, deleted = false) {
+  const rule=c.activationRule && typeof c.activationRule==="object" && !("mode" in c.activationRule)
+    ? undefined : c.activationRule;
+  if (!deleted && rule) validateRule(rule);
   const [record] = await tx`insert into rpe_v5.rpe_wiki_collection (world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at,state_seq,deleted)
     values (${s.worldId},${s.branchId},${c.collectionId},${c.title},${c.enabled},
-      ${JSON.stringify(c.activationRule ?? null)}::text::jsonb,${at.now},${at.seq},${deleted}) returning *`;
+      ${JSON.stringify(rule ?? null)}::text::jsonb,${at.now},${at.seq},${deleted}) returning *`;
   await receipt(tx, s, at, "wiki.collection", null, { record });
 }
 export async function upsertWikiCollection(sql: Db, s: WikiScope, c: WikiCollection & Edit) {
@@ -60,9 +62,20 @@ export function deleteWikiCollection(sql: Db, s: WikiScope, input: Edit & { coll
     return { collectionId:input.collectionId, deleted:true, headSeq:at.seq };
   });
 }
+// Both callers resolve the shelf (including tombstones) and article revisions
+// first. One live membership suffices, and a shared entry counts only once.
+export function inEnabledCollection(sql:Db) {
+  return sql`(latest.collection_id is null or
+    (not exists(select 1 from collections c where c.collection_id=latest.collection_id)
+      and jsonb_array_length(coalesce(latest.legacy_trigger_facet->'memberCollectionIds','[]'::jsonb))=0)
+    or exists(select 1 from collections c where c.enabled and not c.deleted and
+      (c.collection_id=latest.collection_id or
+        coalesce(latest.legacy_trigger_facet->'memberCollectionIds','[]'::jsonb) ? c.collection_id)))`;
+}
 export function reviewCounts(sql:Db,s:WikiScope) {
-  return sql`select collection_id,count(*)::int n from (${revisions(sql,s)}) a
-    where not deleted and needs_public_review group by collection_id`;
+  return sql`with collections as (${shelf(sql,s,"collection",true)})
+    select collection_id,count(*)::int n from (${revisions(sql,s)}) latest
+    where not deleted and needs_public_review and ${inEnabledCollection(sql)} group by collection_id`;
 }
 export async function listWikiCollections(sql:Db,s:WikiScope,after="",limit=50,q="",at?:number) {
   const rows=await sql`with ${lineage(sql,s,requireOwner(s),at)}, counts as materialized (${reviewCounts(sql,s)}),

@@ -3,9 +3,9 @@
 import { compileMacro } from "../../../macros/parser/cache";
 import type { TemplateNode } from "../../../macros/parser/ast";
 import { normalizeSecretText, secretDigest } from "../../../macros/secrets/twins";
-import { json } from "../../cow/read";
 import { jsonOrText, put, rows, scope, unref, uuid, type Doc, type Scope, type Tx } from "../staging";
-import type { LumiverseReader } from "../lumiverse-reader";
+import { bookOf, extractLegacyEntryTriggers, seedWikiSettings, uidOf, type LumiverseReader,
+  type LumiverseWorldInfoSettings } from "../lumiverse-reader";
 import { activation, proposal, revision } from "./story";
 
 const list=(v:any):string[]=>{
@@ -16,22 +16,22 @@ export function textOf(nodes:readonly TemplateNode[],source:string):string {
   return nodes.map(n=>n.kind==="text" ? n.value:n.kind==="secret" ? textOf(n.body,source):
     n.kind==="if" ? textOf(n.yes,source)+textOf(n.no,source):source.slice(n.start,n.end)).join("");
 }
-export function triggers(entry:Doc) {
+export function triggers(entry:Doc,wiSettings?:LumiverseWorldInfoSettings) {
   const e={...jsonOrText(entry.extensions),...entry};
+  const {facet:options,caseSensitive,wholeWord}=extractLegacyEntryTriggers(e,wiSettings);
   const primaryKeys=list(e.key ?? e.keys ?? e.primary_keys ?? e.primaryKeys),secondaryKeys=list(e.keysecondary ?? e.secondary_keys ?? e.secondaryKeys);
   const logic=e.selective_logic ?? e.selectiveLogic ?? e.secondaryLogic ?? 0;
   const probability=Number(e.probability ?? 100),useRegex=!!(e.use_regex ?? e.useRegex);
   const isDisabled=Boolean(e.disabled) || e.enabled===0 || e.enabled===false;
   const facet={readOnlyMigrationFacet:true,retired:isDisabled,fallbackOnlyWhenUnbound:true,primaryKeys,secondaryKeys,
     selective:!!e.selective,selectiveLogic:["AND_ALL","NOT_ANY","AND_ANY","NOT_ALL"][logic] ?? logic,
-    inclusionGroup:e.group ? {groupId:String(e.group),groupOverride:Boolean(e.group_override ?? e.groupOverride),
-      priority:Number(e.group_weight ?? e.priority ?? 100),weight:Number(e.group_weight ?? e.weight ?? 100)}:undefined,
+    ...options,
     useProbability:!!(e.use_probability ?? e.useProbability ?? probability<100),probability:probability>1 ? probability/100:probability,
     stickyTurns:Number(e.sticky ?? 0),cooldownTurns:Number(e.cooldown ?? 0),delayTurns:Number(e.delay ?? 0),
     excludeGreeting:!!e.exclude_greeting,useRegex,outletName:e.outlet_name || e.outletName || undefined};
   const native={...activation(),presencePolicy:isDisabled ? "reference_only":e.constant ? "always_active":"when_connected_to_scene",
     customKeywordRule:primaryKeys.length ? {matchMode:useRegex ? "re2":"any",terms:primaryKeys,
-      caseSensitive:!!(e.case_sensitive ?? e.caseSensitive),wholeWord:!!(e.match_whole_words ?? e.matchWholeWords ?? e.wholeWord)}:undefined};
+      caseSensitive,wholeWord}:undefined};
   return {native,facet};
 }
 export async function prepareBooks(tx:Tx) {
@@ -52,9 +52,9 @@ export async function* source(c:Scope,lumi:LumiverseReader|undefined,t:string,us
   for await (const {d} of rows(tx,tx`t=${t} and (b is null or b=${c.sourceBranch} or b=${c.branch})
     and coalesce(d->>'world',d->>'world_id',${c.world})=${c.world}`,c.sample)) yield d;
 }
-async function collection(c:Scope,book:string,title:string) {
+async function collection(c:Scope,book:string,title:string,enabled:boolean) {
   await c.tx`insert into pg_temp.rpe_wiki_collection(world_id,branch_id,collection_id,title,enabled,activation_rule,updated_at,state_seq)
-    values(${c.world},${c.branch},${book},${title},true,'{"triage_status":"unclassified"}',${c.created},${c.seq})
+    values(${c.world},${c.branch},${book},${title},${enabled},'{"triage_status":"unclassified"}',${c.created},${c.seq})
     on conflict do nothing`;
 }
 async function twins(c:Scope,slug:string,source:string,nodes:readonly TemplateNode[]) {
@@ -84,8 +84,21 @@ async function twins(c:Scope,slug:string,source:string,nodes:readonly TemplateNo
     await twins(c,slug,source,n.body);
   }
 }
-const bookOf=(e:Doc)=>String(e.book_id ?? e.bookId ?? e.world_book_id ?? e.book ?? "lore");
-const uidOf=(e:Doc)=>String(e.entry_uid ?? e.entryUid ?? e.uid ?? e.entry_id ?? e.entry ?? e.id);
+async function addMember(c:Scope,slug:string,book:string,enabled:(book:string)=>boolean) {
+  const {tx}=c;
+  const [article]=await tx`select collection_id,legacy_trigger_facet->'memberCollectionIds' members
+    from pg_temp.rpe_wiki_article where world_id=${c.world} and branch_id=${c.branch} and slug=${slug}
+      and state_seq=${c.seq} and collection_id<>${book} limit 1`;
+  if (!article) return;
+  const members=new Set<string>(article.members),primary=article.collection_id;
+  const promote=!enabled(primary) && enabled(book);
+  if (!promote && members.has(book)) return;
+  members.delete(promote ? book:primary);
+  members.add(promote ? primary:book);
+  await tx`update pg_temp.rpe_wiki_article set collection_id=${promote ? book:primary},
+    legacy_trigger_facet=jsonb_set(legacy_trigger_facet,'{memberCollectionIds}',to_jsonb(${[...members]}::text[]))
+    where world_id=${c.world} and branch_id=${c.branch} and slug=${slug} and state_seq=${c.seq}`;
+}
 async function register(c:Scope,book:string,uid:string,slug:string,e:Doc) {
   const keys=[...new Set([uid,...(e.id!=null ? [String(e.id)]:[])])];
   await c.tx`insert into v4_book_key
@@ -133,6 +146,13 @@ async function activationState(c:Scope,slug:string,wi:Doc|number|undefined) {
 
 export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user?:string) {
   const {tx}=c;
+  const attached=lumi?.chatWorldBookAttachments(c.sourceBranch);
+  const unpack=(row:Doc)=>({...row,...jsonOrText(row.doc_json ?? row.data_json ?? row.entry_json ?? {})});
+  if (attached) {
+    for await (const row of source(c,undefined,"lore_index")) attached.attachedBookIds.add(bookOf(unpack(row)));
+    if (attached.worldInfoSettings) await seedWikiSettings(tx,c.world,attached.worldInfoSettings);
+  }
+  const enabled=(book:string)=>!attached || attached.attachedBookIds.has(book) && book!==attached.lumibooksDigestBookId;
   let inserted = 0;
   const all=jsonOrText(meta.wi_state) ?? {},state=all.entries ?? all;
   await tx`truncate v4_lore_bridge`;
@@ -142,9 +162,10 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
       and coalesce(d->>'world',d->>'world_id',${c.world})=${c.world}
       and d->>'entry' is not null and (case when t='lore_entry_number' then d->>'n' else d->>'id' end) is not null
     order by n on conflict do nothing`;
-  for await (const b of source(c,lumi,"world_books",user)) await collection(c,String(b.id),b.name ?? b.title ?? String(b.id));
+  for await (const b of source(c,lumi,"world_books",user))
+    await collection(c,String(b.id),b.name ?? b.title ?? String(b.id),enabled(String(b.id)));
   for (const t of ["world_book_entries","lore_index"]) for await (const row of source(c,lumi,t,user)) {
-    const e={...row,...jsonOrText(row.doc_json ?? row.data_json ?? row.entry_json ?? {})};
+    const e=unpack(row);
     const book=bookOf(e),uid=uidOf(e),title=String(e.comment || e.title || e.name || uid);
     const raw=String(e.content ?? e.text ?? e.body ?? e.line ?? e.markdown_template ?? e.entry_text ?? "");
     const codex=book===String(meta.lumibooks_codex_book_id),extensions=jsonOrText(row.extensions);
@@ -160,7 +181,13 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
     }
     const [prior]=await tx`select slug from v4_book_key where branch=${c.branch} and (book=${book}
       or (${t==="lore_index"} and book='*')) and uid=${uid} order by (book=${book}) desc limit 1`;
-    if (t==="lore_index" && prior) await register(c,book,uid,prior.slug,e);
+    if (t==="lore_index" && prior) {
+      await register(c,book,uid,prior.slug,e);
+      if (e.book_id!=null || e.bookId!=null || e.world_book_id!=null || e.book!=null) {
+        await collection(c,book,book,enabled(book));
+        await addMember(c,prior.slug,book,enabled);
+      }
+    }
     if (t==="lore_index" && !raw.trim()) continue;
     const content=(codex ? raw.replace(/^know:r[\w.:-]*\s*/gim,""):raw)
       .replace(/\{\{\/\/\s*secret(?:\s*\(known to ([^)]+)\))?\s*:\s*([^{}]*)\}\}/gi,
@@ -178,12 +205,9 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
         order by similarity(norm,${norm}) desc,slug limit 1`;
     }
     const slug=prior?.slug ?? twin?.slug ?? "book-"+uuid(book,uid);
-    await collection(c,book,book);
+    await collection(c,book,book,enabled(book));
     await register(c,book,uid,slug,e);
-    if (prior || twin) await tx`update pg_temp.rpe_wiki_article set legacy_trigger_facet=jsonb_set(
-      legacy_trigger_facet,'{memberCollectionIds}',coalesce(legacy_trigger_facet->'memberCollectionIds','[]')||${json(tx,[book])})
-      where branch_id=${c.branch} and slug=${slug} and state_seq=${c.seq} and collection_id<>${book}
-        and not (coalesce(legacy_trigger_facet->'memberCollectionIds','[]') ? ${book})`;
+    if (prior || twin) await addMember(c,slug,book,enabled);
     const present=await tx`select state_seq from pg_temp.rpe_wiki_article where branch_id=${c.branch}
       and slug=${slug} order by state_seq desc limit 1`;
     if (!prior && !twin) {
@@ -199,7 +223,7 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
     if (!present.length) {
       const {native,facet}=triggers(codex ? {...e,
         key:list(e.key ?? e.keys ?? e.primary_keys ?? e.primaryKeys).filter(k=>!/^know:r/.test(k)),
-        keysecondary:list(e.keysecondary ?? e.secondary_keys ?? e.secondaryKeys).filter(k=>!/^know:r/.test(k))}:e);
+        keysecondary:list(e.keysecondary ?? e.secondary_keys ?? e.secondaryKeys).filter(k=>!/^know:r/.test(k))}:e,attached?.worldInfoSettings);
       await put(tx,"wiki_article",{...revision(c),slug,collection_id:book,title,markdown_template:content,
         needs_public_review:true,epistemic_tier:"meta_secret",native_activation:native,legacy_trigger_facet:facet});
     }

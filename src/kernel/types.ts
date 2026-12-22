@@ -171,6 +171,8 @@ export const legacyTriggerFacetReadOnlySchema = obj({ readOnlyMigrationFacet: li
   fallbackOnlyWhenUnbound: bool(), primaryKeys: arr(str()), secondaryKeys: opt(arr(str())), selective: bool(),
   selectiveLogic: secondaryKeyLogicSchema, useProbability: bool(), probability: fraction, stickyTurns: opt(seq),
   cooldownTurns: opt(seq), delayTurns: opt(seq), excludeGreeting: bool(), useRegex: bool(), outletName: opt(str()),
+  priority: opt(num()), orderValue: opt(num()), scanDepthMessages: opt(seq), preventRecursion: opt(bool()),
+  excludeRecursion: opt(bool()), delayUntilRecursion: opt(bool()), outletOnly: opt(bool()),
   inclusionGroup: opt(obj({ groupId: name, weight: nonnegative, priority: num(), groupOverride: bool() })) });
 export type LegacyTriggerFacetReadOnly = Immutable<Static<typeof legacyTriggerFacetReadOnlySchema>>;
 

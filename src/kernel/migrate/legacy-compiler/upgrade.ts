@@ -49,7 +49,7 @@ async function transfer(tx:Tx,name:string,stage:boolean,baseline=false) {
     fork_state_seq:"coalesce(d->'fork_state_seq',d->'fork_turn_seq')",head_turn_seq:"coalesce((d->>'head_turn_seq')::bigint,(d->>'fork_turn_seq')::bigint,0)",
     plan_jsonb:"coalesce(d->'plan_jsonb',jsonb_build_object('rooms',d->'rooms','walls',d->'walls','fixtures',d->'fixtures','anchorZones',d->'anchor_zones'))",
     mode_preset:"case when d->>'mode_preset' in ('solo_play','vtt_table','book_showrun','world_forge') then d->>'mode_preset' else 'solo_play' end",
-    native_activation:`coalesce(d->'native_activation','{"presencePolicy":"reference_only","boundEntityIds":[],"vectorSemanticEnabled":false,"audienceLayers":["company"]}'::jsonb)`,
+    native_activation:`coalesce(d->'native_activation','{"presencePolicy":"reference_only","boundEntityIds":[],"vectorSemanticEnabled":false,"audienceLayers":["company","gm","narrator"]}'::jsonb)`,
     epistemic_tier:"coalesce(d->>'epistemic_tier','meta_secret')",needs_public_review:"coalesce((d->>'needs_public_review')::boolean,true)",
     encoding_state:"'consolidated'::text",relation_type:"coalesce(d->>'relation_type',d->>'kind')",
     ancestry:`coalesce((select jsonb_agg((s-'fromTurnSeq'-'maxTurnSeq')||jsonb_build_object(
