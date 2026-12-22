@@ -1,7 +1,8 @@
-// UX §§9.9, 9.12 and API §11.7, §11.9. Search one scoped registry locally and page measured call usage.
+// UX §§9.4, 9.8 and API §11. Search one scoped registry locally and page measured call usage.
 import { useMemo, useState } from "preact/hooks";
+import { allPages } from "../library/client";
 import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, storyHome, title,
-  useAction, useGet, usePages, words, WorldPicker, type Page, type SectionProps } from "./controls";
+  useAction, useGet, usePages, useRead, words, WorldPicker, type Page, type SectionProps } from "./controls";
 
 type Field = { enum?: string[]; type?: string; minimum?: number; maximum?: number };
 type Setting = {
@@ -9,7 +10,7 @@ type Setting = {
   changed: boolean; source: string; schema?: Field & { anyOf?: Field[] }; orNone?: boolean; none?: string;
 };
 const scopes: Record<string,string> = { global: "Global", world: "This World", branch: "This Story" };
-const sectionLabels: Record<string,string> = { ui: "Reading & display", rph: "Context & tools" };
+const sectionLabels: Record<string,string> = { ui: "Reading & display", wiki: "Living Wiki & canon", rph: "Context & tools" };
 const presentation = { parchment: "Frame letters", redactions: "Cover marked redactions" };
 type Rules = Record<keyof typeof presentation, boolean>;
 const ruleKeys = Object.keys(presentation) as (keyof Rules)[];
@@ -36,6 +37,8 @@ function SettingRow({ item, address, client, record }: SectionProps & { item: Se
   const [input, change] = useState(() => draft(item.key, item.value));
   const action = useAction();
   const label = words(item.label, "Setting");
+  const unit = words(item.unit ?? "", "").trim();
+  const advice = words(item.advice ?? "", "").trim();
   const { key, orNone } = item;
   const schema = item.schema?.anyOf?.find(s => s.type !== "null") ?? item.schema ?? {};
   const numeric = schema.type === "integer" || schema.type === "number" || typeof item.default === "number";
@@ -71,8 +74,8 @@ function SettingRow({ item, address, client, record }: SectionProps & { item: Se
         <button type="button" disabled={action.busy} onClick={() => save(true)}>Reset to Default</button>
       </div>
     </div>
-    <small>Default · {display(item)} {item.unit && words(item.unit,"")} · {scopes[item.source] ?? "Shipped"}
-      {item.advice && " · " + words(item.advice, "")}</small>
+    <small>Default · {display(item)}{unit && " " + unit} · {scopes[item.source] ?? "Shipped"}
+      {advice && " · " + advice}</small>
     {structured && action.error instanceof SyntaxError ? <p role="alert">Check the brackets, commas and quotation marks.</p> :
       <Problem error={action.error} />}
   </form>;
@@ -81,9 +84,11 @@ function SettingRow({ item, address, client, record }: SectionProps & { item: Se
 function Registry({ client, address }: SectionProps & { address: Address }) {
   const [text, search] = useState("");
   const [changed, filter] = useState(false);
-  const registry = useGet<{ items: Setting[] }>(client, "/settings" + query(address));
+  // The fixed settings registry now extends past the default page, with Wiki keys sorted last.
+  const path = "/settings" + query({ ...address, limit: 200 });
+  const registry = useRead(signal => allPages<Setting>(client, path, signal), [client, path]);
   const [updated, change] = useState<Record<string,Setting>>({});
-  const index = useMemo(() => registry.data?.items.map(item => updated[item.key] ?? item).map(row => ({ row,
+  const index = useMemo(() => registry.data?.map(item => updated[item.key] ?? item).map(row => ({ row,
     text: [row.label,row.key,row.section,row.unit,row.advice,sectionLabels[row.section]].join(" ").toLowerCase(),
   })), [registry.data, updated]);
   if (!index) return <ReadStatus {...registry} label="Settings" />;

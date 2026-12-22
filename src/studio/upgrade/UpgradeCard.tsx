@@ -1,4 +1,4 @@
-// UX-SPEC §§3.1, 9.15 and CORE-LOGIC-SPEC §13.1. Show the verified report
+// UX-SPEC §§3.1, 9.10 and CORE-LOGIC-SPEC §13.1. Show the verified report
 // independently from the owner's optional, post-upgrade work.
 import { useState } from "preact/hooks";
 import { collectionPage,type CollectionPage, explain, words } from "../workshop/http";
@@ -182,7 +182,8 @@ function Books({ books,client,transport,story,expectedHeadSeq,unclassified }: {
     ({ collectionId:book.collectionId,epistemicTier:edits[book.collectionId] ?? book.epistemicTier ?? "meta_secret" as Tier }));
   return <section class="stack">
     <h3>World Book Tier Checklist · {remaining.length} remaining</h3>
-    <p>{unclassified ? "Unclassified books stay Behind the Curtain until you choose otherwise." :
+    <p>{unclassified ?
+      "Showing active World Books attached to this story. Unclassified books stay Behind the Curtain—active for the Narrator and GM, hidden from players—until you move them to Objective Truth or Shared Belief. Unattached books from other chats stay disabled in Wiki Collections." :
       "Select the books to review. Unselected collections keep their current access."}</p>
     {saved.size > 0 && <p role="status">Saved access for {saved.size} books.</p>}
     {remaining.length > 0 && <fieldset class="stack" disabled={save.busy}>
@@ -196,15 +197,24 @@ function Books({ books,client,transport,story,expectedHeadSeq,unclassified }: {
         {tiers.map(([tier,label]) => <button onClick={() => assign([...selected],tier)}>{label}</button>)}
       </div>}
       <div class="upgrade-books">
+        {/* Reserve the mobile three-column grid for the tier buttons. Checks also renders a row. */}
+        <style>{`
+          .upgrade-book > .row:first-child, .upgrade-book label.row { display: flex; width: auto; }
+          .upgrade-book label.row { flex-wrap: nowrap; }
+          .upgrade-book .pill { color: var(--fg-muted); }
+        `}</style>
         {visible.map(book => {
           const key = book.collectionId;
           const value = edits[key] ?? book.epistemicTier ?? "meta_secret";
           return <div class="upgrade-book" key={key}>
-            <Checks label={words(book.title,"World book")} selected={selected.has(key)} change={on => {
-              const next = new Set(selected);
-              if (on) next.add(key); else next.delete(key);
-              select(next);
-            }} />
+            <div class="row">
+              <Checks label={words(book.title,"World book")} selected={selected.has(key)} change={on => {
+                const next = new Set(selected);
+                if (on) next.add(key); else next.delete(key);
+                select(next);
+              }} />
+              {book.enabled === false && <span class="pill">Off in this branch</span>}
+            </div>
             <div class="row" role="group" aria-label={words(book.title,"Book access")}>{tiers.map(([tier,label]) =>
               <button aria-pressed={value === tier} onClick={() => assign([key],tier)}>{label}</button>)}</div>
           </div>;

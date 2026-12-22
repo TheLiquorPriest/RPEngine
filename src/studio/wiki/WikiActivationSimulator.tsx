@@ -1,4 +1,4 @@
-// UX §7.4 and API §6. Keep rule edits separate from a read-only beat simulation.
+// UX §6.5 and API §6. Keep rule edits separate from a read-only beat simulation.
 // Show only the matches and exclusion details the current lens can inspect.
 import { useState } from "preact/hooks";
 import type { NativeCanonActivation as Rule, KeysetPageReply } from "../../kernel/types";
@@ -9,11 +9,21 @@ import { enc, query, type Lens, type Person } from "./reader";
 export interface Collection { collectionId: string; title: string; enabled: boolean }
 const policies={always_active:"Always Active",when_connected_to_scene:"When Connected to the Scene",reference_only:"Reference Only"};
 const triggers={...policies,graph_bound:"Scene connection",always_on:"Always Active",triggered:"Keyword",manual:"Reference Only",
-  semantic_only:"Meaning",keyword:"Keyword",semantic:"Meaning",sticky_linger:"Legacy rule",recursive:"Linked article"};
+  semantic_only:"Meaning",keyword:"Keyword",semantic:"Meaning",sticky_linger:"Legacy rule",recursive:"Linked article",
+  retcon_fence:"Continuity Retcon",perspective:"Character perspective"};
+const dropReasons: Record<string, string> = {
+  outlet_only: "Included through a named outlet",
+  inclusion_group: "Another article in the same group was chosen",
+  cooldown: "Waiting for cooldown",
+  probability: "Skipped by chance roll",
+};
 interface Simulation {
   activated: { slug: string; title: string; trigger: keyof typeof triggers; estimatedTokens: number; cacheZone: number }[];
-  zone2Tokens: number; membraneExcludedSlugs: string[] | number | null; partial: boolean;
-  dropped?: { title: string; reason: string }[];
+  zone2Tokens: number;
+  inlineTokenBudget?: number;
+  membraneExcludedSlugs: string[] | number | null;
+  partial: boolean;
+  dropped?: { slug?: string; title: string; estimatedTokens?: number; reason: string }[];
 }
 export const defaultRule:Rule={presencePolicy:"when_connected_to_scene",boundEntityIds:[],vectorSemanticEnabled:true,
   audienceLayers:["company","gm","narrator","public_cast"]};
@@ -84,8 +94,9 @@ function CollectionForm({ base, lens, item, save, busy }: Access & {
   </form>;
 }
 
-export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
+export function WikiActivationSimulator({ base, lens, open, refresh, head, titles }: {
   base: string; lens: Lens; open(slug: string): void; refresh(): void; head: number;
+  titles: ReadonlyMap<string, string>;
 }) {
   const pages = usePages();
   const [editing, edit] = useState<string>();
@@ -106,6 +117,8 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
     [sample, base, lens.full, lens.step, head]);
   const result = matches.data;
   const excluded = result?.membraneExcludedSlugs;
+  const overflow = (result?.dropped ?? []).filter(d => d.reason === "inline_budget");
+  const otherDropped = (result?.dropped ?? []).filter(d => d.reason !== "inline_budget");
   return <section class="stack wiki-card">
     {lens.full && <>
       <details onToggle={e => expand(e.currentTarget.open)}>
@@ -138,17 +151,30 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head }: {
     <button class="primary" disabled={!beat.trim()} onClick={() =>
       test({ sampleText: beat, presentEntityIds: present })}>Test What Activates on This Beat</button>
     {sample && (!result ? <ReadStatus {...matches} label="Activation" /> : <div class="stack" aria-live="polite">
-      <strong>Zone 2 · {result.zone2Tokens} tokens</strong>
+      <strong>Active Canon · {result.zone2Tokens.toLocaleString("en-US")}
+        {result.inlineTokenBudget && result.inlineTokenBudget > 0 ? " / " + result.inlineTokenBudget.toLocaleString("en-US") : ""} tokens</strong>
       {!result.activated.length && <p>No articles activated for this beat.</p>}
       {result.activated.map(a => <div class="row">
-        <button onClick={() => open(a.slug)}>{words(a.title, "Article")}</button>
-        <span class="pill">{triggers[a.trigger]}</span>Zone {a.cacheZone} · {a.estimatedTokens} tokens
+        {a.trigger === "perspective" ? <span>{words(a.title, "Belief")}</span> :
+          <button type="button" onClick={() => open(a.slug)}>{words(a.title || titles.get(a.slug) || "", "Article")}</button>}
+        <span class="pill">{triggers[a.trigger] ?? "Active"}</span>Zone {a.cacheZone} · {a.estimatedTokens.toLocaleString("en-US")} tokens
       </div>)}
-      {result.partial && <p>Showing the first {result.activated.length} matches.</p>}
-      {result.dropped?.map(d => <p>{words(d.title, "Article")} · {words(d.reason, "Excluded by activation rules")}</p>)}
-      {excluded != null && <p>{Array.isArray(excluded) ? excluded.length : excluded} excluded by the Spoiler Veil</p>}
-      {lens.full && Array.isArray(excluded) && excluded.map(slug =>
-        <button onClick={() => open(slug)}>{words(slug, "Review excluded article")}</button>)}
+      {result.partial && <p>Showing the first {result.activated.length.toLocaleString("en-US")} matches.</p>}
+      {overflow.length > 0 && <details class="stack">
+        <summary>Available on request · {overflow.length.toLocaleString("en-US")} matched {overflow.length === 1 ? "article" : "articles"} over the inline budget</summary>
+        <p>Matched by this beat, kept out of the inline prompt by your Inline canon budget, and placed first in Available on Request so the Narrator or GM can open them when needed.</p>
+        <div class="stack">
+          {overflow.map(({ slug, title, estimatedTokens }) => <div class="row" key={slug ?? title}>
+            {slug ? <button type="button" onClick={() => open(slug)}>{words(title, "Article")}</button> : <span>{words(title, "Article")}</span>}
+            {estimatedTokens != null && <small>~{estimatedTokens.toLocaleString("en-US")} tokens</small>}
+          </div>)}
+        </div>
+      </details>}
+      {otherDropped.map(d => <p key={d.slug ?? d.title}>{words(d.title, "Article")} · {Object.hasOwn(dropReasons, d.reason)
+        ? dropReasons[d.reason] : "Excluded by activation rules"}</p>)}
+      {excluded != null && <p>{(Array.isArray(excluded) ? excluded.length : excluded).toLocaleString("en-US")} excluded by the Spoiler Veil</p>}
+      {lens.full && Array.isArray(excluded) && excluded.map((slug, i) =>
+        <button type="button" key={slug} onClick={() => open(slug)}>{words(titles.get(slug) ?? "", "Review excluded article " + (i + 1))}</button>)}
     </div>)}
   </section>;
 }

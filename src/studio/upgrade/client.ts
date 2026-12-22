@@ -1,8 +1,8 @@
-// API-SPEC ch. 11 §10. Counts and per-table digests come from the offline migration report.
+// API-SPEC ch. 11 and UX §9.10. Counts and per-table digests come from the offline migration report.
 import { collectionPage,type CollectionPage,studioRequests } from "../workshop/http";
 
 export type Tier = "objective_truth" | "meta_secret" | "shared_belief";
-export type Book = { collectionId:string;title:string;epistemicTier?:Tier };
+export type Book = { collectionId:string;title:string;epistemicTier?:Tier;enabled?:boolean };
 export type Assignment = { collectionId:string;epistemicTier:Tier };
 export type Triage = { worldId:string;branchId:string;assignments:Assignment[];expectedHeadSeq?:number };
 export interface UpgradeReport {

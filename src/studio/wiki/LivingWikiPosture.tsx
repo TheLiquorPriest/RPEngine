@@ -1,6 +1,6 @@
-// UX §§3.4, 4, 7.4, 8 and API §§2, 6–8. Every projection, including
+// UX §§3.4, 4, 6.5, 8 and API §§2, 6–8. Every projection, including
 // historical comparisons and bound panels, belongs to one authenticated lens.
-import { useContext, useEffect, useState } from "preact/hooks";
+import { useContext, useEffect, useId, useState } from "preact/hooks";
 import { Receipts } from "../shell/ReceiptPortal";
 import type { NativeCanonActivation, Tier3SharedBeliefScope, RetconFence, LegacyTriggerFacetReadOnly, KeysetPageReply } from "../../kernel/types";
 import { ViewSpecRenderer, type ViewHost } from "../components";
@@ -17,6 +17,11 @@ import { WithReader, ReceiptInspector, CharacterPicker, branchPath, enc, home, q
 import "./wiki.css";
 
 const tiers={objective_truth:"Objective Truth",meta_secret:"Behind the Curtain",shared_belief:"Shared & Faction Belief"};
+const tierVisibility: Record<keyof typeof tiers, string> = {
+  meta_secret: "Active for Showrunner, GM, and Narrator. Hidden from characters and players under the Spoiler Veil.",
+  objective_truth: "Active for the Narrator, GM, and players with the Spoiler Veil down. Inline secret blocks stay hidden.",
+  shared_belief: "Active for the Narrator, GM, and matching groups, places, or origins.",
+};
 type Link = { slug: string; title: string; epistemicTier?:keyof typeof tiers;needsPublicReview?:boolean;collectionId?:string;
   overriddenAtNarrowerScope?:boolean;
   attributions?:{header:string;hops:number;diamondConflict:boolean}[];diamondConflict?:boolean };
@@ -171,6 +176,8 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
   const migratedBook=article?.migratedBook ?? (!!article?.legacyTriggerFacet?.readOnlyMigrationFacet && !article.legacyTriggerFacet.retired);
   const [rule, save] = useState<NativeCanonActivation>(article?.nativeActivation ?? defaultRule);
   const [tier,choose]=useState(article?.epistemicTier ?? "objective_truth");
+  const [reviewed, setReviewed] = useState(false);
+  const visibilityId = useId();
   const [audience,set]=useState<Tier3SharedBeliefScope>(article?.tier3Scope ?? {scopeKind:"everyone"});
   const [revision]=useState(ctx.head);
   const [collection, group] = useState(article?.collectionId ?? "");
@@ -190,7 +197,7 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
         slug: article ? undefined : slug, title: fields.get("title"), markdownTemplate: source, nativeActivation: rule,
         publicTitle:fields.get("publicTitle") || undefined,publicSlug:fields.get("publicSlug") || undefined,
         epistemicTier:tier,tier3Scope:tier==="shared_belief" ? audience : undefined,
-        needsPublicReview:article?.needsPublicReview ? !fields.has("reviewed") : undefined,
+        needsPublicReview: article?.needsPublicReview ? !reviewed : undefined,
         collectionId: collection || undefined, expectedHeadSeq: revision,
       }, undefined, article ? "PATCH" : "POST");
       refresh(slug);
@@ -199,9 +206,21 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
     <label>Title <input required name="title" value={title} onInput={e=>setTitle(e.currentTarget.value)} /></label>
     <label>Public title<input name="publicTitle" value={publicTitle} onInput={e=>setPublicTitle(e.currentTarget.value)}/></label>
     <label>Public handle<input name="publicSlug" defaultValue={article?.publicSlug}/></label>
-    <label>Tier<select value={tier} onChange={e=>choose(e.currentTarget.value as keyof typeof tiers)}>
+    <label>Tier<select value={tier} aria-describedby={visibilityId} onChange={e => {
+      const nextTier = e.currentTarget.value as keyof typeof tiers;
+      choose(nextTier);
+      if (nextTier === "meta_secret") {
+        save(prev => ({ ...prev, audienceLayers: ["company", "gm", "narrator"] }));
+      } else if (nextTier === "objective_truth" || nextTier === "shared_belief") {
+        save(prev => tier === "meta_secret" || !prev.audienceLayers.includes("public_cast")
+          ? { ...prev, audienceLayers: defaultRule.audienceLayers } : prev);
+        if (article?.needsPublicReview) setReviewed(true);
+      }
+    }}>
       {Object.entries(tiers).map(([k,v])=><option value={k}>{v}</option>)}</select></label>
-    {article?.needsPublicReview && <label><input type="checkbox" name="reviewed"/>Public review complete</label>}
+    <small id={visibilityId}>{tierVisibility[tier]}</small>
+    {article?.needsPublicReview && <label><input type="checkbox" name="reviewed" checked={reviewed}
+      onChange={e => setReviewed(e.currentTarget.checked)} />Public review complete</label>}
     {tier==="shared_belief" && <fieldset class="stack"><legend>Whose belief?</legend>
       <select aria-label="Source of belief" value={audience.scopeKind} onChange={e=>set({scopeKind:e.currentTarget.value as Tier3SharedBeliefScope["scopeKind"]})}>
         <option value="everyone">Everyone</option><option value="place">Common talk in a place</option>
