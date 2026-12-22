@@ -56,7 +56,7 @@ A question mark marks an optional field.
 | `kernelEntity` | `entityId`, `kind`, `canonicalName`, `humanHandle?`, `aliases`, `pronouns`, `speakerColor?`, `voiceStyleTag?`, `standing`, `collectiveMeta?`, `isPublicBaseline?`, `createdAtStateSeq?`, `originBlueprintId?`, `aliveOrIntact`, `createdAtTurnSeq` |
 | `kernelRelation` | `relationId`, `type`, `fromEntityId`, `toEntityId`, `attributes`, `validFromClockMs`, `validUntilClockMs?`, `visibility` |
 | `keysetPageAsk` | `cursor?`, `q?`, `asOfStateSeq?`, `limit?`, `asOfTurnSeq?`, `realityId?` |
-| `legacyTriggerFacetReadOnly` | `readOnlyMigrationFacet`, `retired`, `memberCollectionIds?`, `fallbackOnlyWhenUnbound`, `primaryKeys`, `secondaryKeys?`, `selective`, `selectiveLogic`, `useProbability`, `probability`, `stickyTurns?`, `cooldownTurns?`, `delayTurns?`, `excludeGreeting`, `useRegex`, `outletName?`, `inclusionGroup?` |
+| `legacyTriggerFacetReadOnly` | `readOnlyMigrationFacet`, `retired`, `memberCollectionIds?`, `fallbackOnlyWhenUnbound`, `primaryKeys`, `secondaryKeys?`, `selective`, `selectiveLogic`, `useProbability`, `probability`, `stickyTurns?`, `cooldownTurns?`, `delayTurns?`, `excludeGreeting`, `useRegex`, `outletName?`, `priority?`, `orderValue?`, `scanDepthMessages?`, `preventRecursion?`, `excludeRecursion?`, `delayUntilRecursion?`, `outletOnly?`, `inclusionGroup?` |
 | `lockTier` | `cast_improv_lock`, `hard_mystery_lock` |
 | `macroDiagnostic` | `code`, `severity`, `message`, `start`, `end` |
 | `macroEvalContext` | `worldId`, `branchId`, `realityId`, `asOfTurnSeq`, `viewerSeatId`, `viewerRole`, `veilState`, `cacheZone?`, `surface`, `prngSeed`, `maxDepth` |

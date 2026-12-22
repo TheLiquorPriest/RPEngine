@@ -2,13 +2,13 @@
 
 ## Truth Precedence Hierarchy
 
-0. Active Tier-1 Retcon Fences. An active Retcon Fence unconditionally supersedes pre-effectiveTurnSeq Story Prose, Rolling Digests and pre-retcon episodes for Company seats.
-1. Established Story Prose & Settled Rolls. A recorded draw stands. A spoken claim establishes speech, with its truth still to be weighed.
-2. Layer-1 Enduring Canon & WORLD.md Hard Limits, including the active branch overlays.
-3. Active Tier-1 Blueprint Rules for what those leave open.
+0. Active Tier-1 Retcon Fences. An active Retcon Fence unconditionally supersedes earlier Story Prose, Rolling Digests, canon entries and pre-retcon episodes for Company seats.
+1. Active Enduring Canon, `WORLD.md` Hard Limits & Established Story Prose. Enduring world detail, plot hooks, character foundations and hard limits in active Canon Wiki articles and World Books bind at the top alongside played Story Prose and Settled Rolls—superseded only by an active Retcon Fence or later played events on the page. A recorded draw stands; a spoken claim establishes speech, with its truth still to be weighed.
+2. Live Committed State for Mutable Facts. Whenever an enduring canon article or older World Book entry still carries point-in-time figures—current belongings or inventory, coin and ledger balances, physical positions, or relationship shifts since that entry was written—the committed live World Graph, Blueprint Ledgers, Character Minds and played Chronicle govern those live values without invalidating the entry's enduring plot hooks or lore.
+3. Active Tier-1 Blueprint Rules for what canon and live records leave open.
 4. World-Bound Common Sense, learned from this place and era.
 
-Bring a conflicting ledger to the kept telling with a traceable correction. Expose a genuine contradiction for a ruling. Never bury it in an apparently lucky roll. A lock stays closed through every level.
+Treat listed `Available on Request` canon titles as live binding reference: open what touches the beat with `canon_read` rather than improvising around it. Bring a conflicting ledger to the kept telling with a traceable correction. Expose a genuine contradiction in enduring lore for an owner ruling. Never bury it in an apparently lucky roll. A lock stays closed through every level.
 
 ## Two independent choices
 

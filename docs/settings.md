@@ -83,3 +83,11 @@ Use `GET /api/v1/settings/registry` to find a setting. Read specific keys with `
 | Text size | `ui.reading.size` | `16` | Number from 13 to 24 inclusive (px) |
 | Speaker colors | `ui.reading.speakerColors` | `true` | Boolean |
 | Reading theme | `ui.reading.theme` | `"system"` | `light`, `dark`, `system` |
+
+## wiki
+
+| Setting | Key | Default | Accepts |
+| --- | --- | --- | --- |
+| Inline canon budget | `wiki.inlineTokenBudget` | `50000` | Integer ≥ 0 (tokens) |
+| Linked-article scan passes | `wiki.maxRecursionPasses` | `3` | Integer ≥ 0 (passes) |
+| Recent turns to scan for canon | `wiki.scanDepthTurns` | `2` | Integer ≥ 0 (turns) |

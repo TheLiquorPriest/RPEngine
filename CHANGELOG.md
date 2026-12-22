@@ -2,6 +2,28 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.6.01 "Ferumbras" (alpha), 22 Dec 2026
+
+Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.6.01` applies a quick, non-destructive startup repair to worlds already upgraded to `4.1.1.6.00`, refreshing imported World Book visibility, active campaign book attachments, and keyword settings automatically without needing a backup restore or re-migration.
+
+### Added
+
+- **Living Wiki & Canon Settings:** Added three new controls in **System -> General Settings** under **Living Wiki & canon**—**Inline canon budget** (default `50,000` tokens, or `0` for unlimited), **Recent turns to scan for canon** (default `2` turns), and **Linked-article scan passes** (default `3` passes).
+- **Clearer Tier Guidance & Budget Overflow Grouping:** The Wiki article editor now explains who sees each tier before saving and keeps audience settings aligned automatically when promoting or hiding an article. The **Live Activation Simulator** now shows active canon against your inline budget and groups over-budget matches cleanly under a collapsible **Available on request** list.
+
+### Changed
+
+- **Priority-Budgeted Canon Activation & Multi-Turn Scanning:** World Book activation now honors case-sensitivity and whole-word matching settings, scans recent story turns before the current beat, runs bounded linked-article keyword passes, supports named outlets without duplicate injection, and fills the inline canon budget in priority order while placing any remaining matches at the top of **Available on Request** so the Narrator and GM can still open them.
+- **Exact Campaign World Book Scoping:** Imported World Books now mirror Lumiverse's active attachments for the story (chat, character, persona, global, and codex books), keeping unattached books from other chats disabled in **Wiki Collections** and focusing the **World Book Tier Checklist** on active campaign books.
+- **Canon & Live World Precedence:** Updated storytelling guidance so active World Book canon defines enduring world detail, backstory, and plot hooks alongside played turns, while live inventory, balances, positions, and newer story developments follow committed world state and played turns.
+
+### Mended
+
+- Fixed imported **Behind the Curtain** World Books failing to activate for the Narrator and GM during live turns, while keeping them hidden from characters and players under the Spoiler Veil.
+- Fixed promoting an article or book out of **Behind the Curtain** into **Objective Truth** or **Shared & Faction Belief** leaving reader visibility restricted, while continuing to protect inline secret blocks and character-specific restrictions.
+
 ## 4.1.1.6.00 "Ferumbras" (alpha), 21 Dec 2026
 
 Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
