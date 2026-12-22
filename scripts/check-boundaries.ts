@@ -2,6 +2,7 @@
 // CORE §§1.1–1.4 and CONTRACT §1.3. Check the whole source tree, even files
 // that do not participate in the current server, worker or browser bundles.
 import { join, resolve } from "node:path";
+import { stat } from "node:fs/promises";
 import { API, type Checker } from "typescript/unstable/async";
 import * as ts from "typescript/unstable/ast";
 import { TOMBSTONED_LEGACY_PATHS } from "./build";
@@ -151,12 +152,142 @@ function nameOfBinding(binding: ts.BindingElement) {
   if (name && (ts.isIdentifier(name) || ts.isStringLiteralLikeNode(name))) return name.text;
 }
 
+function fieldName(node: ts.Node): string {
+  if (ts.isIdentifier(node) || ts.isStringLiteralLikeNode(node)) return node.text;
+  if (ts.isPropertyAccessExpression(node)) return node.name.text;
+  if (ts.isElementAccessExpression(node)) return fieldName(node.argumentExpression);
+  if (ts.isComputedPropertyName(node)) return fieldName(node.expression);
+  return "";
+}
+
+// Resolve the declarative seat table from this checkout's AST. Importing the
+// inspected module would execute runtime code and cache results across roots.
+async function checkSeatTools(root: string, source: ts.SourceFile, report: Report) {
+  const dir = join(root,"guidance/.agents");
+  const folder = await stat(dir).catch((error: NodeJS.ErrnoException)=>{
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!folder) return;
+  const values = new Map<string,ts.Expression>();
+  for (const statement of source.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const d of statement.declarationList.declarations) {
+      if (ts.isIdentifier(d.name) && d.initializer) values.set(d.name.text,d.initializer);
+    }
+  }
+  function resolveValue(expr?: ts.Expression): ts.Expression | undefined {
+    const seen = new Set<ts.Expression>();
+    while (expr && !seen.has(expr)) {
+      seen.add(expr);
+      const node = ts.skipOuterExpressions(expr);
+      if (ts.isIdentifier(node)) expr = values.get(node.text);
+      else if (ts.isCallExpression(node) && node.expression.getText(source) === "Object.freeze") expr = node.arguments[0];
+      else return node;
+    }
+  }
+  function tools(expr?: ts.Expression, ancestors = new Set<ts.Expression>()): string[] | undefined {
+    const list = resolveValue(expr);
+    if (!list || !ts.isArrayLiteralExpression(list) || ancestors.has(list)) return;
+    const out: string[] = [];
+    for (const item of list.elements) {
+      if (ts.isSpreadElement(item)) {
+        const names = tools(item.expression,new Set(ancestors).add(list));
+        if (!names) return;
+        out.push(...names);
+      } else {
+        const name = resolveValue(item);
+        if (!name || !ts.isStringLiteralLikeNode(name)) return;
+        out.push(name.text);
+      }
+    }
+    return out;
+  }
+  const matrix = resolveValue(values.get("SEAT_EPISTEMIC_MATRIX"));
+  if (!matrix || !ts.isObjectLiteralExpression(matrix) || !matrix.properties.length)
+    return report(source,"cannot inspect SEAT_EPISTEMIC_MATRIX");
+  for (const member of matrix.properties) {
+    if (!ts.isPropertyAssignment(member)) {
+      report(member,"cannot resolve role in SEAT_EPISTEMIC_MATRIX");
+      continue;
+    }
+    const name = fieldName(member.name);
+    const slug = name === "Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-");
+    const seat = resolveValue(member.initializer);
+    const field = seat && ts.isObjectLiteralExpression(seat) &&
+      seat.properties.find(p=>ts.isPropertyAssignment(p) && fieldName(p.name)==="tools");
+    const list = seat && ts.isCallExpression(seat) && fieldName(seat.expression)==="seat" ? seat.arguments[2] :
+      field && ts.isPropertyAssignment(field) ? field.initializer : undefined;
+    const expected = tools(list);
+    if (!expected || !/^[a-z0-9_-]+$/.test(slug)) {
+      report(member,"cannot resolve tools for seat "+name);
+      continue;
+    }
+    const file = "guidance/.agents/"+slug+"/tools.yml";
+    let saved: unknown;
+    try {
+      const doc = Bun.YAML.parse(await Bun.file(join(root,file)).text()) as {tools?: unknown};
+      saved = doc?.tools;
+    } catch {
+      report(member,"missing or unreadable "+file);
+      continue;
+    }
+    if (!Array.isArray(saved) || !saved.every(t=>typeof t==="string")) {
+      report(member,file+" must contain a tools list of names");
+      continue;
+    }
+    const matrixTools = new Set(expected), allowed = new Set<string>(saved);
+    const missing = [...matrixTools].filter(t=>!allowed.has(t));
+    const extra = [...allowed].filter(t=>!matrixTools.has(t));
+    if (missing.length || extra.length) report(member,file+" differs from SEAT_EPISTEMIC_MATRIX for "+name+
+      (missing.length ? " (missing "+missing.join(", ")+")" : "")+(extra.length ? " (extra "+extra.join(", ")+")" : ""));
+  }
+}
+
+const promptZone = /^src\/(?:pipeline|guidance|minds|wiki|ingestion)\//;
+const promptKey = /^(?:systemPrompt|prompt|instructions|roleGuidance|closingCraftReminder|directive)$/;
+const modelCall = /^(?:submit|submitToModel|submitPrompt|prompt|speak|ensureActor|classify|complete|completeSimple|stream|streamSimple|generate|generateText|streamText|callModel|invokeModel|sendMessage)$/;
+const instruction = /\b(?:you|your|must|should|never|always|do not|avoid|ensure|respond|reply|write|return|output|include|exclude|keep|preserve|describe|follow|generate|summarize|classify|use|read|consider|select|choose|provide|produce|maintain|continue|act as|imagine|answer|remember|ignore|check|explain|format|extract|treat|limit|create|only|stay)\b/i;
+
+function promptLiteral(node: ts.Node): string {
+  const expr = ts.skipOuterExpressions(node);
+  if (ts.isStringLiteralLikeNode(expr)) return expr.text;
+  if (ts.isTemplateExpression(expr)) return expr.head.text + expr.templateSpans.map(span=>span.literal.text).join(" ");
+  if (ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.PlusToken)
+    return promptLiteral(expr.left) + promptLiteral(expr.right);
+  return "";
+}
+
+function checkPrompt(node: ts.Node, report: Report) {
+  if (!ts.isStringLiteralLikeNode(node) && !ts.isTemplateExpression(node)) return;
+  let expr: ts.Node = node;
+  for (let p=node.parent; p && !ts.isSourceFile(p); p=p.parent) {
+    if (ts.isFunctionLikeDeclaration(p) || ts.isTypeNode(p) || ts.isStatement(p)) return;
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind===ts.SyntaxKind.PlusToken) {
+      if (p.right===expr && promptLiteral(p.left)) return;
+      expr=p;
+    }
+    const key = ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isVariableDeclaration(p) ||
+      ts.isParameterDeclaration(p) ? p.name : undefined;
+    if (key===node) return;
+    if (key && promptKey.test(fieldName(key)) ||
+        ts.isBinaryExpression(p) && ts.isAssignmentOperator(p.operatorToken.kind) && promptKey.test(fieldName(p.left)) ||
+        ts.isCallExpression(p) && modelCall.test(fieldName(p.expression))) {
+      const text = promptLiteral(expr).replace(/\s+/g," ").trim();
+      if (text.length >= 120 && text.split(/[.!?]+(?:\s+|$)/).filter(s=>/[a-z]/i.test(s)).length >= 2 &&
+          instruction.test(text)) report(expr,"move model instructions into guidance/");
+      return;
+    }
+  }
+}
+
 export async function checkBoundaries(root = ROOT) {
   const files = sourceFiles(root).filter(file => extensions.test(file));
   const violations: string[] = [];
   await inspectSources(root, files, violations, async (file, source, report, checker) => {
     const bare: ts.Identifier[] = [];
     const hud = file.startsWith("src/studio/hud/");
+    const prompts = promptZone.test(file);
+    if (file==="src/pipeline/seats/index.ts") await checkSeatTools(root,source,report);
     function visit(node: ts.Node) {
       const specifier = moduleSpecifier(node);
       if (specifier) {
@@ -165,6 +296,7 @@ export async function checkBoundaries(root = ROOT) {
         else if (file !== "src/supervisor/planes/index.ts") report(node, "cannot check nonliteral import");
       }
       if (!hud) checkSpindle(node, bare, report);
+      if (prompts) checkPrompt(node,report);
       node.forEachChild(visit);
     }
     visit(source);

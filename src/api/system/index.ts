@@ -41,6 +41,7 @@ const selection = {includeChronicle:opt(flag),includeBranches:opt(flag)};
 const target = {newWorldId:opt(id),title:opt(label)};
 const chronicle = obj({format:oneOf(["markdown","epub","json"]),fromTurnSeq:opt(natural),toTurnSeq:opt(natural)});
 const channel = obj({channel:opt(channelSchema),expectedVersion:opt(id)});
+const logFilter = str({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_,-]+$" });
 const base = (c:Context)=>({connectionUrl:c.connectionUrl,dataDir:c.owner!.dataDir});
 const select = (q:{includeChronicle?:string|boolean;includeBranches?:string|boolean})=>({
   includeChronicle:String(q.includeChronicle)==="true",includeBranches:String(q.includeBranches)==="true",
@@ -246,7 +247,7 @@ const operations:Route[] = [
   }),
   opsRoute("POST","/backups/restore",obj({id}),async (c,{id})=>recovery(c,{operation:"restore",id})),
   opsRoute("POST","/backups/:id/restore",empty,c=>recovery(c,{operation:"restore",id:c.params.id})),
-  opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(id),area:opt(id),
+  opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(logFilter),area:opt(logFilter),
     turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)}),async (c,q)=>
     readRuntimeLogs(c.signal,{dataDir:c.owner!.dataDir,...q})),
   opsRoute("GET","/runtime/update",channel,(c,q)=>q.channel || q.expectedVersion ? check(c,q) : updateStatus(c)),

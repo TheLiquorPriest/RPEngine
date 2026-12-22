@@ -7,7 +7,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createPostgresPool, ensurePostgresConnection } from "rp-harness";
 import type { Sql } from "postgres";
-import { RPE_V5_CORE_TABLES } from "../../kernel/ddl";
+import { RPE_SCHEMA_VERSION, RPE_V5_CORE_TABLES } from "../../kernel/ddl";
+import { isV50 } from "../../kernel/migrate/legacy-compiler/backup";
 import { restartCommand } from "../../kernel/update/restart";
 import { TrackedTimerRegistry } from "../../supervisor";
 import { ownerKey } from "../auth";
@@ -138,9 +139,20 @@ export async function localPg(dataDir: string, databaseUrl = "", maxConnections 
   return ensurePostgresConnection({ ...options, databaseName: "rph" });
 }
 
+export async function pendingSchema(dataDir: string) {
+  const state = await readObject(dataDir,"pg/schema-state.json");
+  return typeof state?.schemaVersion === "number" && state.schemaVersion < RPE_SCHEMA_VERSION;
+}
+function awaiting(v50: boolean, version?: string) {
+  const status = v50 ? "Awaiting v50 -> v51 Legacy Compiler upgrade" : "Awaiting 4.1.1 -> rpe_v5 boot migration";
+  return {schema:"rpe_v5",version,status,missing:[],needsMigration:true,ok:true};
+}
 export async function databaseCheck(dataDir: string, databaseUrl?: string, migration = false) {
-  if (!databaseUrl && !await Bun.file(join(dataDir,"pg/data/PG_VERSION")).exists())
-    return { schema: "rpe_v5", status: "Awaiting first boot", ok: true };
+  if (!databaseUrl && !await Bun.file(join(dataDir,"pg/data/PG_VERSION")).exists()) {
+    if (await pendingSchema(dataDir)) return awaiting(true);
+    if (await Bun.file(join(dataDir,"rpe.db")).exists()) return awaiting(false);
+    return { schema: "rpe_v5", status: "Awaiting first boot", needsMigration:false, ok: true };
+  }
   if (databaseUrl) return inspect(dataDir,databaseUrl,migration);
   return exclusive(dataDir, () => inspect(dataDir,undefined,migration));
 }
@@ -228,20 +240,30 @@ async function inspect(dataDir: string, databaseUrl: string | undefined, migrati
 }
 
 async function inspectSchema(sql:Sql, version:string|undefined, dataDir:string, migration:boolean) {
+  const [pending,legacy] = await Promise.all([pendingSchema(dataDir),isV50(sql)]);
+  if (pending || legacy) return awaiting(true,version);
   const rows = await sql`select table_name from information_schema.tables
     where table_schema='rpe_v5' and table_name=any(${[...RPE_V5_CORE_TABLES]}::text[]) limit ${RPE_V5_CORE_TABLES.length}`;
   const names = new Set(rows.map(row => row.table_name));
-  if (!names.size && version?.startsWith("17.")) {
-    const [old] = await sql`select to_regnamespace('rpe_v5') is null or to_regclass('public.world') is not null
-      or to_regclass('public.chat') is not null or to_regclass('public.migration') is not null as ready`;
-    if (old.ready || await Bun.file(join(dataDir,"rpe.db")).exists())
-      return { schema:"rpe_v5", version, status:"Awaiting 4.1.1 -> rpe_v5 boot migration", missing:[], ok:true };
-  }
-  const missing = RPE_V5_CORE_TABLES.filter(t => !names.has(t));
   const reports = migration && names.has("rpe_migration_report") ?
     await sql`select migration_id,source_kind,status,schema_pointer_flipped,started_at,completed_at,error_message
       from rpe_v5.rpe_migration_report order by started_at desc,migration_id desc limit 10` : undefined;
-  return { schema: "rpe_v5", version, missing, reports,
+  if (version?.startsWith("17.")) {
+    // The old source remains after publication. Match migrateV4's two
+    // cutover markers, including an installation whose last world was removed.
+    const [state] = await sql`select to_regnamespace('rpe_v5') is null as fresh,
+      ${names.has("rpe_world") ? sql`exists(select 1 from rpe_v5.rpe_world limit 1)` : false}
+      or ${names.has("rpe_migration_report") ?
+        sql`exists(select 1 from rpe_v5.rpe_migration_report where schema_pointer_flipped limit 1)` : false} as ready,
+      to_regclass('public.world') is not null or to_regclass('public.chat') is not null
+      or to_regclass('public.world_part') is not null or to_regclass('public.world_file') is not null
+      or to_regclass('public.migration') is not null as has_legacy`;
+    if (!state.ready && (state.has_legacy || await Bun.file(join(dataDir,"rpe.db")).exists()))
+      return {...awaiting(false,version),reports,ok:reports?.[0]?.status!=="aborted"};
+    if (state.fresh) return {schema:"rpe_v5",version,status:"Awaiting first boot",needsMigration:false,missing:[],ok:true};
+  }
+  const missing = RPE_V5_CORE_TABLES.filter(t => !names.has(t));
+  return { schema: "rpe_v5", version, missing, reports, needsMigration:false,
     ok: !missing.length && version?.startsWith("17.") === true && reports?.[0]?.status !== "aborted" };
 }
 

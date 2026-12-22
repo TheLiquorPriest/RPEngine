@@ -5,21 +5,8 @@ import { readRuntimeLogs } from "./logs";
 import { localJson } from "./restart";
 import { activeChannel, home, release } from "./releases";
 
-// Match credential values in headers, JSON, connection strings and plain
-// diagnostics. A SQL key error or a parser's "Unexpected token" is useful.
-const field=/((?<!unexpected |duplicate |foreign )\b(?:[a-z0-9]+_)*(?:password|passwd|passphrase|(?:client[-_ ]?)?secret|(?:api|owner|private|connection)[-_ ]?key|(?:access|owner|auth|refresh|session|csrf|bearer)[-_ ]?token|token|sessionid|credential|rpe_sid|rpe_recovery|x-rpe-csrf|sign[-_ ]?in code|key)\b["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&"']+)/gi;
-const token=/(\b(?:bearer|owner[-_ ]?(?:key|token)|api[-_ ]?key)\s+)(?!missing\b|required\b|invalid\b|at\b)[a-z0-9._~+\/=-]+/gi;
-const opaque=/(?<![\w./\\-])(?:sk-[a-z0-9_-]+|[a-z0-9_-]{43})(?![\w/\\-]|\.[a-z0-9])/gi;
-export function cleanMessage(value:unknown) {
-  if (typeof value!=="string") return;
-  return value.replace(/(\b(?:set-cookie|cookie)\s*:\s*)[^\r\n]+/gi,"$1[REDACTED]")
-    .replace(/[\x00-\x1f\x7f]/g," ")
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)[^\s/]*@/gi,"$1[REDACTED]@")
-    .replace(/(\b(?:authorization|proxy-authorization)\s*["']?\s*[:=]\s*["']?(?:bearer\s+|basic\s+)?)[^\s,;"']+/gi,"$1[REDACTED]")
-    .replace(token,"$1[REDACTED]")
-    .replace(field,"$1[REDACTED]")
-    .replace(opaque,"[REDACTED]").slice(0,2048);
-}
+import { cleanMessage } from "../log/redact";
+export { cleanMessage };
 const label=(v:unknown)=>typeof v==="string" && /^[a-zA-Z0-9._-]{1,128}$/.test(v) ? v : undefined;
 const number=(n:unknown)=>Number.isSafeInteger(n) ? n as number : undefined;
 export async function updateInfo(dataDir:string) {
@@ -50,7 +37,8 @@ export async function logTail(dataDir:string,signal:AbortSignal,limit:number) {
   do {
     const page=await readRuntimeLogs(signal,{dataDir,cursor,limit:limit-logs.length});
     logs.push(...page.items.map(row));
-    cursor=page.nextCursor ?? undefined;
+    // Never walk a corrupt journal looking for the first readable row.
+    cursor=page.items.length ? page.nextCursor ?? undefined : undefined;
   } while (cursor && logs.length<limit);
   return logs;
 }

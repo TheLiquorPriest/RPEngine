@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
 import type { Sql, TransactionSql } from "postgres";
 import type { KernelSupervisor } from "../../supervisor";
-import { backfillV4Prose, proseMarker, repairV4Prose } from "../../kernel/migrate";
+import { backfillV4Prose, proseMarker, repairSeatConnections, repairV4Prose } from "../../kernel/migrate";
+import { flightLog, flushFlightLog } from "../../kernel/log";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { profile, type Profile } from "../acp/connections";
@@ -24,7 +25,8 @@ interface LegacyConnection {
 }
 type Models = {connections?:LegacyConnection[];default?:string};
 type Secrets = {keys?:Record<string,string>;signins?:Record<string,Credential>};
-type Choice = {connection?:string;model?:string;effort?:string;limits?:Record<string,unknown>;sampling?:Record<string,unknown>};
+type Choice = {connection?:string;model?:string;effort?:string;connectionId?:string;modelId?:string;thinkingLevel?:string;
+  enabled?:boolean;limits?:Record<string,unknown>;sampling?:Record<string,unknown>};
 type Binding = {connectionId:string;modelId:string;effort:string};
 const tokens = (v?:Limit) => typeof v === "number" ? v : v?.tokens;
 function connection(c:LegacyConnection) {
@@ -75,11 +77,20 @@ async function importConnections(tx:TransactionSql,dataDir:string,models:Record<
       preferred ??= find(list,settings.default);
     }
   });
-  return (config:Choice):Binding|undefined=>{
-    const c = config.connection && config.connection!=="default" ? find(all,config.connection) : preferred;
-    const modelId = config.model || c?.model;
-    if (c && modelId) return {connectionId:c.id,modelId,effort:config.effort || c.effort || "high"};
+  const [fallback] = await tx<{id:string;model:string|null;effort:string|null}[]>`
+    select id,profile->>'modelId' model,profile->>'effort' effort from rpe_v5.rpe_connection
+    where profile->>'kind' is distinct from 'antigravity_acp'
+    order by case when id=${preferred?.id ?? null} then 0 else 1 end,id limit 1`;
+  const bind = (config:Choice):Binding|undefined=>{
+    const ref = config.connectionId || config.connection;
+    const named = ref && ref!=="default" ? find(all,ref) : undefined;
+    const c = named ?? fallback;
+    if (!c || !ref && !preferred && !config.modelId && !config.model) return;
+    const deleted = ref && ref!=="default" && !named;
+    const modelId = deleted && c.model || config.modelId || config.model || c.model;
+    if (modelId) return {connectionId:c.id,modelId,effort:config.effort || config.thinkingLevel || c.effort || "high"};
   };
+  return {bind,fallback};
 }
 
 function yaml<T>(files:Map<string,string>,path:string):Partial<T> {
@@ -122,15 +133,18 @@ async function importFiles(tx:TransactionSql,root:string) {
 
 async function importCompany(tx:TransactionSql,dataDir:string,files:Map<string,string>) {
   const global = yaml<{models:Record<string,Models>}>(files,"RPE-global.yml");
-  const bind = await importConnections(tx,dataDir,global.models ?? {});
+  const {bind,fallback} = await importConnections(tx,dataDir,global.models ?? {});
   const roles = Object.keys(SEAT_EPISTEMIC_MATRIX).map(name=>name==="Principal Character" ?
     "character" : name.toLowerCase().replaceAll(" ","-"));
   const choice = (root:string,role:string)=>yaml<Choice>(files,root+"/"+role+"/config.yml");
   const common = choice(".agents","_all");
   for (const role of roles) {
     const local = choice(".agents",role);
-    const config:Partial<Binding> & {limits?:Record<string,number>;sampling?:Record<string,number>} =
-      bind({...common,...local}) ?? {};
+    const settings = {...common,...local};
+    const config:Partial<Binding> & {enabled?:boolean;limits?:Record<string,number>;sampling?:Record<string,number>} =
+      bind(settings) ?? {};
+    if (typeof settings.enabled==="boolean") config.enabled=settings.enabled;
+    if (!config.effort && (settings.effort || settings.thinkingLevel)) config.effort=settings.effort || settings.thinkingLevel;
     // Null means inheritance in the old folder settings. Keep numeric
     // overrides even for roles whose provider has not been selected yet.
     for (const name of ["limits","sampling"] as const) {
@@ -140,7 +154,8 @@ async function importCompany(tx:TransactionSql,dataDir:string,files:Map<string,s
       }
     }
     if (Object.keys(config).length) await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-      values(${role},${tx.json(config)},null,${Date.now()}) on conflict do nothing`;
+      values(${role},${tx.json(config)},null,${Date.now()}) on conflict(role) do update
+        set config=excluded.config || rpe_seat_model_override.config`;
   }
   for (const path of files.keys()) {
     const slug = /^\.profiles\/([^/]+)\/profile\.yml$/.exec(path)?.[1];
@@ -159,6 +174,7 @@ async function importCompany(tx:TransactionSql,dataDir:string,files:Map<string,s
     await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','',${"profile:"+slug},${tx.json({name:meta.name || slug,bindings,updatedAt:Date.now()})}) on conflict do nothing`;
   }
+  return repairSeatConnections(tx,fallback ? [{role:"default",id:fallback.id,model:fallback.model}] : []);
 }
 
 async function importKeys(tx:TransactionSql,dataDir:string) {
@@ -185,7 +201,7 @@ async function importKeys(tx:TransactionSql,dataDir:string) {
 }
 
 export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supervisor:KernelSupervisor;connectionUrl:string}) {
-  await sql.begin(async tx=>{
+  const repaired = await sql.begin(async tx=>{
     const [labels] = await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','','migration.v4.timeline','true'::jsonb) on conflict do nothing returning key`;
     if (labels) await tx`update rpe_v5.rpe_reality set label='Main timeline' where reality_id='r1' and label='r1'`;
@@ -197,9 +213,15 @@ export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supe
     await tx`create index if not exists rpe_branch_recent_live on rpe_v5.rpe_branch(updated_at desc,branch_id)
       where disposition='live'`;
     const files = await importFiles(tx,join(dataDir,"files"));
-    await importCompany(tx,dataDir,files);
+    const count=await importCompany(tx,dataDir,files);
     await importKeys(tx,dataDir);
+    return count;
   });
+  if (repaired!==undefined) {
+    flightLog.info({area:"migration",event:"migration.step",message:"Imported company settings and checked role connections.",
+      data:{repaired}});
+    await flushFlightLog();
+  }
   // A restored installation may already have the system marker. A missing
   // source can appear on a later boot, so only mark a successful import.
   if ((await sql`select 1 from rpe_v5.rpe_system_setting where scope='global' and world_id='' and branch_id=''

@@ -1,6 +1,7 @@
 // CORE 13.1, 13.3. Keep the old rows on the transaction's connection until
 // the registry, projections and account reconciliation have all succeeded.
 import { rebuildSchema } from "../../backups/schema";
+import { seatRoleSchema, type SeatRole } from "../../types";
 import { dropSupersededV50Tables, RPE_TABLE_LIFECYCLE_REGISTRY, SUPERSEDED_V50_TABLES } from "../../ddl";
 import { ident, rows, tables, type Doc, type Scope, type Tx } from "../staging";
 import { episode, seat } from "../cast";
@@ -27,7 +28,7 @@ export async function preserveV50(tx:Tx) {
     }
   }
   await dropSupersededV50Tables(tx);
-  await rebuildSchema(tx,[...old,"rpe_system_setting"]);
+  await rebuildSchema(tx,[...old,"rpe_system_setting","rpe_connection"]);
   return old;
 }
 
@@ -282,31 +283,62 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
       coalesce(d->>'content',d->>'text',d->>'body',''),coalesce((d->>'off_flag')::boolean,false),
       coalesce((d->>'updated_at')::bigint,0)
     from v4_input where t='rpe_system_file' and nullif(coalesce(d->>'rel_path',d->>'path',d->>'file_path'),'') is not null`;
-  await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
-    select 'global','','','profile:'||coalesce(d->>'profile_id',d->>'id',d->>'name'),
-      d||jsonb_build_object('bindings',coalesce(d->'bindings',d->'bindings_jsonb',d->'config'),
-      'updatedAt',d->'updated_at') from v4_input where t='rpe_system_profile' on conflict do nothing`;
+  // The kernel role schema is also the key type of SEAT_EPISTEMIC_MATRIX.
+  // Keep this downward dependency so the compiler never loads the pipeline.
+  const roles = (seatRoleSchema.enum as readonly SeatRole[]).map(name=>name==="Principal Character" ?
+    "character" : name.toLowerCase().replaceAll(" ","-"));
   const role=tx`case lower(replace(replace(key,'_','-'),' ','-'))
     when 'principal-cast' then 'character' when 'principal-character' then 'character'
     when 'excavator' then 'corpus-excavator' when 'salience-gate' then 'salience_gate'
     else lower(replace(replace(key,'_','-'),' ','-')) end`;
-  await tx`insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-    select ${role},coalesce(d->'config',d->'config_jsonb',d->'value',d),
-      d->>'profile_id',coalesce((d->>'updated_at')::bigint,0) from v4_input
-      cross join lateral (select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name') as key) a
-      where t='rpe_system_agent_config' and nullif(key,'') is not null on conflict do nothing`;
-  await tx`with profiles as (
-      select coalesce(d->>'profile_id',d->>'id',d->>'name') id,coalesce((d->>'updated_at')::bigint,0) updated,
-        coalesce(d->>'active',d->>'is_active',d->>'selected','false') in ('true','1') active,
-        coalesce(d->'bindings',d->'bindings_jsonb',d->'config') bindings
-      from v4_input where t='rpe_system_profile'
-    ), chosen as (
-      select * from profiles p where jsonb_typeof(bindings)='object' and bindings<>'{}'::jsonb
-      order by active desc,exists(select from rpe_v5.rpe_seat_model_override where profile_id=p.id) desc,
-        updated desc,id limit 1
+  // Null selectors mean inheritance. Preserve independent settings (including
+  // enabled=false) and let a canonical selector win over its former name.
+  const normalized=tx`(value - 'connection' - 'model' - 'thinkingLevel' - 'connectionId' - 'modelId' - 'effort')
+    || jsonb_strip_nulls(jsonb_build_object(
+      'connectionId',coalesce(nullif(value->>'connectionId',''),nullif(value->>'connection','')),
+      'modelId',coalesce(nullif(value->>'modelId',''),nullif(value->>'model','')),
+      'effort',coalesce(nullif(value->>'effort',''),nullif(value->>'thinkingLevel',''))))`;
+  await tx`create temp table v50_profiles on commit drop as
+    select d,coalesce(d->>'profile_id',d->>'id',d->>'name') id,coalesce((d->>'updated_at')::bigint,0) updated,
+      coalesce(d->>'active',d->>'is_active',d->>'selected','false') in ('true','1') active,
+      coalesce((select jsonb_object_agg(${role},${normalized} order by (key=${role}),key)
+        from jsonb_each(case when jsonb_typeof(raw)='object' then raw else '{}'::jsonb end)
+        where key<>'' and jsonb_typeof(value)='object'),'{}'::jsonb) bindings
+    from v4_input cross join lateral (select coalesce(nullif(d->'bindings','null'::jsonb),
+      nullif(d->'bindings_jsonb','null'::jsonb),d->'config') raw) source
+    where t='rpe_system_profile'`;
+  await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+    select 'global','','','profile:'||id,d||jsonb_build_object('bindings',bindings,'updatedAt',updated)
+    from v50_profiles order by active desc,updated desc,id on conflict do nothing`;
+  await tx`update rpe_v5.rpe_seat_model_override a set config=${normalized}
+    from (select role,config as value from rpe_v5.rpe_seat_model_override) o
+    where o.role=a.role and jsonb_typeof(value)='object'`;
+  await tx`with agents as (
+      select ${role} role,${normalized} config,d->>'profile_id' profile_id,
+        coalesce((d->>'updated_at')::bigint,0) updated_at,n
+      from v4_input cross join lateral (select coalesce(d->>'role',d->>'agent',d->>'agent_id',d->>'agent_name') as key,
+        coalesce(nullif(d->'config','null'::jsonb),nullif(d->'config_jsonb','null'::jsonb),d->'value',d) as value) a
+      where t='rpe_system_agent_config' and nullif(key,'') is not null and jsonb_typeof(value)='object'
     ) insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
-      select ${role},value,id,updated from chosen cross join lateral jsonb_each(bindings)
-      where key<>'' and jsonb_typeof(value)='object' order by key on conflict(role) do nothing`;
+      select distinct on (role) role,config,profile_id,updated_at from agents order by role,updated_at desc,n
+      on conflict(role) do update set config=excluded.config || rpe_seat_model_override.config,
+        profile_id=coalesce(rpe_seat_model_override.profile_id,excluded.profile_id),
+        updated_at=greatest(rpe_seat_model_override.updated_at,excluded.updated_at)`;
+  // Even an empty active profile outranks all historical selections.
+  await tx`create temp table v50_chosen on commit drop as
+    select id,updated,bindings from v50_profiles where active or bindings<>'{}'::jsonb
+      order by active desc,updated desc,id limit 1`;
+  await tx`with seats as (
+      select key as role,value as config,id,updated from v50_chosen cross join lateral jsonb_each(bindings)
+        where key<>'default'
+      union all
+      select role,bindings->'default',id,updated from v50_chosen cross join unnest(${roles}::text[]) as s(role)
+        where bindings ? 'default' and not (bindings ? role)
+    ) insert into rpe_v5.rpe_seat_model_override(role,config,profile_id,updated_at)
+      select role,config,id,updated from seats
+      on conflict(role) do update set config=excluded.config || rpe_seat_model_override.config,
+        profile_id=coalesce(rpe_seat_model_override.profile_id,excluded.profile_id),
+        updated_at=greatest(rpe_seat_model_override.updated_at,excluded.updated_at)`;
   await tx`update rpe_v5.rpe_guidance_artifact a set base_shipped_sha256=coalesce(i.d->>'base_shipped_sha256',i.d->>'sha256')
     from v4_input i where i.t='rpe_system_file_pin' and a.rel_path=coalesce(i.d->>'path',i.d->>'rel_path')
       and a.world_id=coalesce(i.d->>'world_id','') and a.branch_id=coalesce(i.b,'')`;
@@ -316,4 +348,7 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
         else 'global' end,
       coalesce(d->>'world_id',''),coalesce(b,''),'.prompts/studio.json',coalesce(d->'config',d->'config_jsonb',d)::text,
       coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_prompt_config'`;
+  return await tx<{role:string;id:string;model:string|null}[]>`select key as role,value->>'connectionId' id,
+    value->>'modelId' model from v50_chosen cross join lateral jsonb_each(bindings)
+    where key=any(${[...roles,"default"]}::text[]) and value->>'connectionId' is not null limit ${roles.length+1}`;
 }

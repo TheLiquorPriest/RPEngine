@@ -3,6 +3,7 @@
 import { chmod, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { TrackedTimerRegistry } from "../../supervisor";
+import { configureFlightLog, flightLog, flushFlightLog } from "../../kernel/log";
 import { runRpeCli, type RpeCliDeps } from "../cli/rpe-cli";
 import { apiClient, flags, segment, streams } from "../cli/io";
 import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
@@ -14,7 +15,7 @@ import { approvedRestart, fault, runProgram } from "../../kernel/update/restart"
 import { ownerKey } from "../auth";
 import { gateway } from "../cli/gateway";
 import { failure, invalid } from "./wire";
-import { assets, checkInstallation, exclusive, readObject, readOptional, runningDatabase, startServer } from "../cli/local";
+import { assets, checkInstallation, exclusive, pendingSchema, readObject, readOptional, runningDatabase, startServer } from "../cli/local";
 import { listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits,
   checkUpdateOp, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
 import { localRequest, socketDirectory } from "./socket";
@@ -33,11 +34,21 @@ async function client(dir:string) {
   const key = process.env.RPE_TOKEN || (!process.env.RPE_URL ? (await readOptional(join(dir,"owner-key.txt")))?.trim() : undefined);
   return apiClient({},url,key);
 }
+const buildVersion = process.env.LRE_BUILD_ID ?? "dev";
+function boot(dataDir:string,command:string) {
+  configureFlightLog(dataDir);
+  flightLog.info({area:"runtime",event:"runtime.boot",message:"Starting "+command+".",data:{command,version:buildVersion}});
+}
 function shutdown(stop:()=>Promise<void>) {
+  async function close() {
+    flightLog.info({area:"runtime",event:"runtime.shutdown",message:"Shutting down."});
+    try { await stop(); }
+    finally { await flushFlightLog(); }
+  }
   const finish=()=>{
     process.off("SIGTERM",finish);
     process.off("SIGINT",finish);
-    void stop().catch(e=>{console.error(e);process.exitCode=1;});
+    void close().catch(e=>{console.error(cleanMessage(String(e)));process.exitCode=1;});
   };
   process.once("SIGTERM",finish);
   process.once("SIGINT",finish);
@@ -47,6 +58,7 @@ function shutdown(stop:()=>Promise<void>) {
 // disappear for an entire compile or restore without taking recovery down.
 async function monitor(q:Lifecycle) {
   const {dataDir}=q,managed=process.env.RPE_MANAGED_UNIT==="1";
+  boot(dataDir,"monitor");
   await mkdir(dataDir,{recursive:true,mode:0o700});
   const dir=socketDirectory(dataDir);
   await mkdir(dir,{recursive:true,mode:0o700});
@@ -291,7 +303,8 @@ async function monitor(q:Lifecycle) {
   try {
     await chmod(unix,0o600);
     shutdown(stop);
-    console.log("Recovery available at "+http.url.origin+"/recovery");
+    flightLog.info({area:"runtime",event:"runtime.ready",message:"Recovery is available at /recovery.",
+      data:{url:http.url.origin,port:http.port,version:buildVersion}});
     background(resume);
   } catch (e) { await listener.stop(true);await http.stop(true);throw e; }
 }
@@ -303,6 +316,7 @@ async function storage<T>(dir:string,run:Parameters<typeof withStorage<T>>[2]) {
 }
 export async function serveInstallation(q:Lifecycle) {
     if (q.monitor) return monitor(q);
+    boot(q.dataDir,"serve");
     if (!process.send && !process.env.RPE_MANAGED_UNIT) await exclusive(q.dataDir,()=>initializeRelease(q.dataDir));
     const mode=await readObject(join(q.dataDir,"app"),"recovery-mode.json");
     if (mode?.readOnly) {
@@ -317,19 +331,18 @@ export async function serveInstallation(q:Lifecycle) {
     const initial=journal?.stage==="starting" || journal?.stage==="rolling_back" ? null : await release(app,"current");
     const runtime=await startServer(q);
     try {
-      if (initial) {
-        const response=await fetch(runtime.url+"/api/v1/status",{signal:AbortSignal.timeout(30000),redirect:"error"});
-        const status=await response.json();
-        if (!response.ok || !status.ready) throw Error("Release failed startup health check");
-        if (status.version===initial || status.version===await releaseBuild(app,initial)) await promoteRelease(app,initial);
-      }
+      const response=await fetch(runtime.url+"/api/v1/status",{signal:AbortSignal.timeout(30000),redirect:"error"});
+      const status=await response.json();
+      if (!response.ok || !status.ready) throw Error("Release failed startup health check");
+      if (initial && (status.version===initial || status.version===await releaseBuild(app,initial))) await promoteRelease(app,initial);
+      flightLog.info({area:"runtime",event:"runtime.ready",message:"Studio is listening.",
+        data:{url:runtime.url,port:runtime.port,version:status.version}});
       if (process.send) process.send({studio:runtime.url});
     } catch (error) { await runtime.close();throw error; }
     shutdown(async()=>{
       try { await runtime.close(); }
       finally { if (process.connected) process.disconnect?.(); }
     });
-    console.log("Listening at "+runtime.url);
 }
 type ReleaseControl={monitorToken?:string;targetVersion?:string;expectedVersion?:string};
 let delegated:ReleaseControl|undefined;
@@ -362,6 +375,8 @@ const deps:RpeCliDeps={
     return action==="test" ? http.json(base+"/test","POST",{}) : http.json(base,action==="remove"?"DELETE":"GET");
   },
   async update({dataDir,channel="alpha",check,rollback,restoreBackupId}) {
+    if (delegated) boot(dataDir,"unit-update");
+    else configureFlightLog(dataDir);
     if (!check && !delegated) {
       const action=rollback ? {operation:"rollback",restoreBackupId} : {operation:"update",channel};
       const monitored=await hasSocket(dataDir,true);
@@ -398,24 +413,33 @@ if (Bun.isMainThread && import.meta.main) {
   const amend=args[0]==="allow" || args[0]==="deny";
   let record="";
   const code=await runRpeCli(args,resuming ? {...deps,async check({dataDir}) {
+    boot(dataDir,"unit-resume");
     const kernel=createSupervisor();
     try { return await kernel.dispatch(resumeUpdateOp,{dataDir,...delegated}); }
     finally { await kernel.close(); }
   }} : amend ? {...deps,stdout:s=>{record+=s;}} :
     prestart ? {...deps,async check({dataDir}) {
+      boot(dataDir,"unit-prestart");
       const app=join(dataDir,"app");
       const journal=await readObject(app,"update.json");
       if ((await readObject(app,"recovery-mode.json"))?.readOnly)
         return {readOnly:true,workers:await assets()};
-      if (journal?.schemaPending && journal.stage==="unit-prestart") {
-        // Use the staged build's actual boot path for schema installation,
-        // legacy import and system-state migration, with no public listener.
+      if (journal?.stage==="restoring" || journal?.schemaPending && journal.stage!=="unit-prestart")
+        throw Error("Recovery must finish before Studio can start.");
+      // checkInstallation runs databaseCheck once on the warm path. The
+      // installer journal and a local pre-v51 marker independently require
+      // the same isolated compiler window, even on a direct systemd start.
+      if (!(journal?.schemaPending && journal.stage==="unit-prestart") && !await pendingSchema(dataDir)) {
+        const check=await checkInstallation(dataDir,database);
+        if (!check.storage?.needsMigration || !check.ok) return check;
+      } else {
         await assets();
-        const runtime=await startServer({dataDir,host:"127.0.0.1",port:0});
-        await runtime.close();
       }
+      const runtime=await startServer({dataDir,host:"127.0.0.1",port:0});
+      await runtime.close();
       return await checkInstallation(dataDir,database);
     }} : deps);
+  await flushFlightLog();
   process.exitCode=code;
   if (amend && !code) {
     const {args:items,has,value}=flags(args.slice(1),["data"],["list","recovery"]);

@@ -11,6 +11,7 @@ import { branch, empty, id, invalid, key, label, one, page, slice, wire, type Co
 import { opsRoute } from "./schema";
 import { readScopedFile, writeBranchArtifact } from "./files";
 import { lockBranch } from "../../kernel/cow/write";
+import { flightLog } from "../../kernel/log";
 import { artifactCut, resolveArtifact, shipped } from "../../guidance/artifacts";
 import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
 import { directorNote as note, normalizeSlots, parseStudio, reminderPath, seatStudio, studioInput as studio,
@@ -50,7 +51,8 @@ async function agents(c:Context,q:Static<typeof agentPage>={}) {
     loaded = defaults(root).catch(e=>{agentDefaults.delete(root);throw e;});
     agentDefaults.set(root,loaded);
   }
-  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_seat_model_override where role<>'salience_gate' limit ${roles.length}`;
+  const rows = await c.sql`select role,config,profile_id from rpe_v5.rpe_seat_model_override
+    where role=any(${roles.map(r=>r.role)}::text[]) limit ${roles.length}`;
   const model = c.owner!.providers.model;
   const items=(await loaded).filter(item=>item.role>(q.cursor ?? "")).sort((a,b)=>a.role<b.role?-1:1).map(item=>{
     const row = rows.find(r=>r.role===item.role);
@@ -78,11 +80,12 @@ function expand(bindings:Record<string,Static<typeof binding>>) {
     return {role,value};
   });
 }
-async function settingsChange<T>(c:Context,change:(tx:TransactionSql)=>Promise<T>) {
+async function settingsChange<T>(c:Context,change:(tx:TransactionSql)=>Promise<T>,committed?:(result:T)=>void) {
   const {result,revision}=await c.sql.begin(async tx=>{
     const result=await change(tx);
     return {result,revision:await advanceSettingsRevision(tx)};
   });
+  committed?.(result);
   await c.owner!.providers.invalidateGuidance(revision);
   return result;
 }
@@ -205,7 +208,9 @@ export const companyRoutes:Route[] = [
     const selected = new Set([c.params.role,...more ?? []].map(roleName));
     await settingsChange(c,async tx=>{
       for (const role of [...selected].sort()) await upsert(tx,role,patch);
-    });
+    },()=>flightLog.info({area:"runtime",event:"runtime.roster_updated",message:"Updated role settings.",
+      role:roleName(c.params.role),connectionId:patch.connectionId,modelId:patch.modelId,effort:patch.effort,
+      data:{roles:[...selected]}}));
     return await agents(c);
   }),
   opsRoute("GET","/profiles",obj({cursor:page.cursor,limit:page.limit}),async (c,q)=>{
@@ -242,7 +247,8 @@ export const companyRoutes:Route[] = [
         await upsert(tx,role,keepModel ? {effort:value.effort} : value,profileId);
       }
       return {profileId,applied:roles.length};
-    });
+    },()=>flightLog.info({area:"runtime",event:"runtime.roster_updated",message:"Applied a company profile.",
+      data:{roles:roles.map(r=>r.role),profileId}}));
   })),
   opsRoute("GET",branch+"/prompt-cache-layers",preview,inspect),
   opsRoute("GET",branch+"/prompt-studio",preview,inspect),

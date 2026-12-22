@@ -65,8 +65,8 @@ async function* dump(tx:Tx,q:Request):AsyncGenerator<Entry> {
   yield* files(join(q.dataDir,"media"),"media");
 }
 
-export async function preUpgradeBackup(sql:Sql,q:Request,signal:AbortSignal) {
-  const id=q.backupId ?? Date.now()+"-"+crypto.randomUUID();
+export async function preUpgradeBackup(sql:Sql,q:Request,signal:AbortSignal,newId:string) {
+  const id=q.backupId ?? newId;
   let expected=q.backupSha256;
   if (!q.backupId) {
     const path=backupPath(q.dataDir,id);
