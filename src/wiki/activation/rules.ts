@@ -1,9 +1,10 @@
-// CORE §§4.1, 8.3. Only the migration facet owns timer, lottery and outlet semantics.
+// CORE §§1.3, 4.1, 8.3. Only the migration facet owns timer, lottery and outlet semantics.
 import { compileLinearRegex, initLinearRegexWasm } from "rp-harness/helpers";
 import { kernelValidators, type NativeCanonActivation, type LegacyTriggerFacetReadOnly,
   type CanonActivationRule } from "../../kernel/types";
 import { compileMacro } from "../../macros/parser/cache";
 import type { TemplateNode } from "../../macros/parser/ast";
+import { BoundedLru } from "../../supervisor/lru";
 import { invalid, stripInteriority } from "../search/scope";
 
 type Legacy = LegacyTriggerFacetReadOnly;
@@ -73,15 +74,42 @@ export function nativeRule(a: { nativeActivation?: NativeCanonActivation; activa
   });
 }
 
+const wordChar = /[\p{L}\p{N}_]/u;
+const regexTests = new BoundedLru<string, (text: string) => boolean>({
+  maxEntries: 256,
+  maxBytes: 1_048_576,
+  sizeOf: (_, key) => key.length * 2,
+});
+
 function matcher(term: string, options: Pick<Keyword,"caseSensitive"|"wholeWord">, regex: boolean) {
-  if (!regex && !options.wholeWord) {
+  if (!regex) {
     const key = options.caseSensitive ? term : term.toLowerCase();
-    return (text: string) => !!key && (options.caseSensitive ? text : text.toLowerCase()).includes(key);
+    if (!key) return () => false;
+    if (!options.wholeWord) return (text: string) => (options.caseSensitive ? text : text.toLowerCase()).includes(key);
+    return (text: string) => {
+      const haystack = options.caseSensitive ? text : text.toLowerCase();
+      let pos = 0;
+      while (pos <= haystack.length - key.length) {
+        const idx = haystack.indexOf(key, pos);
+        if (idx < 0) return false;
+        const end = idx + key.length;
+        // Each adjacent Unicode code point can occupy two UTF-16 code units.
+        const before = idx > 0 ? Array.from(haystack.slice(Math.max(0, idx - 2), idx)).at(-1)! : "";
+        const after = end < haystack.length ? Array.from(haystack.slice(end, Math.min(haystack.length, end + 2)))[0]! : "";
+        if ((!before || !wordChar.test(before)) && (!after || !wordChar.test(after))) return true;
+        pos = idx + 1;
+      }
+      return false;
+    };
   }
-  const source = regex ? term : term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
-  const pattern = options.wholeWord ? "(?:^|[^\\p{L}\\p{N}_])(?:" + source + ")(?:$|[^\\p{L}\\p{N}_])" : source;
-  const result = compileLinearRegex(pattern, options.caseSensitive ? "u" : "iu");
+  const pattern = options.wholeWord ? "(?:^|[^\\p{L}\\p{N}_])(?:" + term + ")(?:$|[^\\p{L}\\p{N}_])" : term;
+  const flags = options.caseSensitive ? "u" : "iu";
+  const cacheKey = `${flags}\0${pattern}`;
+  const cached = regexTests.get(cacheKey);
+  if (cached) return cached;
+  const result = compileLinearRegex(pattern, flags);
   if (!result.ok) throw new TypeError("Invalid linear regular expression. " + result.message);
+  regexTests.set(cacheKey, result.compiled.test);
   return result.compiled.test;
 }
 

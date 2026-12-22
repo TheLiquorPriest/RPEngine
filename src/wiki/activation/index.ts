@@ -289,7 +289,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
     if (page.length<200) break;
     cursor=page.at(-1)!.id;
   }
-  if (rows.some(c=>c.native.customKeywordRule || fallbackTriggers(c)?.useRegex)) await prepareRegex();
+  if (rows.some(c=>c.native.customKeywordRule?.matchMode==="re2" || fallbackTriggers(c)?.useRegex)) await prepareRegex();
   const social=resolveTier3Scopes(rows.flatMap(c=>c.tier==="shared_belief" && c.scope ? [{slug:c.slug,tier3Scope:c.scope}] : []),graph);
   const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq,true) : [];
   const dropped:Dropped[]=[];
