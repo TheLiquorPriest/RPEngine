@@ -16,7 +16,7 @@ import type { BlueprintExecutor,BlueprintBudgetFault,BlueprintEvent } from "../.
 import { settleLocked } from "../phase-b1";
 import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
 import type { CompileZonedPromptOptions, PromptZoneBreakdown } from "rp-harness";
-import { recordInterruptedTurn, recoverTurn, type Interruption, type RecoveryRequest, type ResumePoint } from "../situations/recovery";
+import { recordInterruptedTurn, recoverTurn, type CastResult, type Interruption, type RecoveryRequest, type ResumePoint } from "../situations/recovery";
 import { consolidate, type Intersection } from "../phase-b2";
 import { composeDraft, lockOutline, stageSettlement, type DraftHost } from "./draft";
 import { insertTake, json, lockBranch, problem, receipt, setClock, storeBeat,
@@ -94,6 +94,7 @@ export interface Deliberation extends TakeRef {
   realityId:string;
   stateSeq:number;
   consulted:Set<string>;
+  castResults:CastResult[];
   alerts:Map<string,string>;
   entries:EntryPoints;
   callPayloads:Record<string,unknown>;
@@ -218,7 +219,9 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
   if (plan.workflow==="line" && (!plan.active.length || plan.active.some(p=>p.human && ["off","mind"].includes(p.mode)))) violation();
   const active=new Set(plan.active.map(p=>p.entityId));
   for (const id of telemetry.keys()) if (!active.has(id)) telemetry.delete(id);
-  await Promise.all(alerts.filter(a=>active.has(a.receipt.actorId)).map(a=>host.salience?.wake(a.receipt,a.frame)));
+  const finished=new Set(plan.castResults.map(b=>b.actor));
+  await Promise.all(alerts.filter(a=>active.has(a.receipt.actorId) && !finished.has("character:"+a.receipt.actorId))
+    .map(a=>host.salience?.wake(a.receipt,a.frame)));
   return telemetry;
 }
 async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?: ResumePoint) {
@@ -243,7 +246,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   if (!Number.isFinite(delta) || delta < 0) throw problem("schema_invalid");
   if (recovery && (recovery.turnSeq !== barrier.head.lastTurnSeq + 1 || recovery.checkpoint?.priorTake !== barrier.head.lastTurnActiveTake ||
     recovery.checkpoint.startClock !== clock)) throw problem("head_seq_conflict",409);
-  const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? crypto.randomUUID() };
+  const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? host.progress?.takeId ?? crypto.randomUUID() };
   const { turnSeq, takeId } = ref;
   const seed = recovery ? BigInt(recovery.seed) : deriveDeterministicSeed(branchId, turnSeq, realityId);
   const calls: Data[] = recovery?.checkpoint?.calls ?? [];
@@ -265,7 +268,8 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   if (players.length===1 && input.rawInput)
     players[0]={...players[0],quotedSpeech:quotedSpeech(input.rawInput,players[0].channels)};
   const plan: Deliberation = { ...ref, workflow, players,cast:[],active:[],places:input.placeIds ?? [],parts:input.playerParts ?? [],
-    consulted:new Set(),alerts:new Map(),entries:{...priorEntries},callPayloads:{},realityId,stateSeq:expectedHeadSeq,
+    consulted:new Set(),castResults:recovery?.checkpoint?.castResults ?? [],alerts:new Map(),
+    entries:{...priorEntries,...recovery?.checkpoint?.entries},callPayloads:{},realityId,stateSeq:expectedHeadSeq,
     focalizer:input.sceneFocalizerActorId,
     remaining:()=>budget[workflow][1]-charges,
     charge(){ if (++charges>budget[workflow][1]) throw problem("conflicts_unresolved",409); }, outline: input.outline, lineActorId: input.lineActorId,
@@ -286,11 +290,13 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   let draft: Awaited<ReturnType<typeof composeDraft>> | undefined;
   const completed = recovery?.checkpoint?.beats ?? [];
   const interrupt = async (cause: unknown): Promise<never> => {
-    const fault = cause as (Partial<Interruption> & {reported?:boolean}) | undefined;
+    const fault = cause as (Partial<Interruption> & {reported?:boolean;details?:{preservedRequestId?:string}}) | undefined;
+    const preservedRequestId=fault?.preservedRequestId ?? fault?.details?.preservedRequestId;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
       checkpoint: { input: { ...input,expectedHeadSeq,preTurnStateSeq,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
+        castResults:plan.castResults,entries:plan.entries,
         priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
-      ...(fault?.preservedRequestId && { preservedRequestId: fault.preservedRequestId }),
+      ...(preservedRequestId && { preservedRequestId }),
       ...(fault?.seatFault && { seatFault: fault.seatFault }) },fault?.reported);
     throw Object.assign(cause instanceof Error ? cause : new Error(String(cause)), { artifactId, turnSeq, takeId, seed: String(seed) });
   };
@@ -419,12 +425,14 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       await setClock(tx, ref, realityId, plan.endClock);
     }
     await recordSideEffects(tx, input, ref, stateSeq);
+    host.context.abortSignal?.throwIfAborted();
   }).catch(error => {
     // Pi's release and the world transaction have separate commit points. A
     // failed world write must retry the same locked draft without playing it again.
     if (draft) return interrupt(error);
     throw error;
   });
+  host.progress?.onCommitted?.();
   await stageSettlement(host, ref);
   return { ...ref, headSeq: expectedHeadSeq + 1, alerted:alerted.size, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
     beats: draft?.beats ?? [], worldClockMs: plan.endClock, prngSeed: String(seed), outcomes: plan.outcomes,turnFaults, barrier };

@@ -10,6 +10,7 @@ import { beatAudience, type BeatMembraneAcl, problem, type Beat, type TakeRef } 
 
 export type ReplyDraftPart=KernelPart & {membraneAcl:BeatMembraneAcl;sceneFocalizerActorId?:string;playedBy?:"understudy"};
 export interface DraftHost {
+  progress?: import("./progress").TurnProgress;
   session: Partial<Pick<Session,"commit">> & {
     snapshot<T extends JsonObject>(token: MuxFamily<T>, key: string, ctx: Context): Promise<Readonly<T> | undefined>;
   };
@@ -81,6 +82,16 @@ export type DraftBeat = Beat & ReturnType<typeof sanitizeProseAndExtractSpeakers
 
 export async function composeDraft(host: DraftHost, id: string, beats: AsyncIterable<Beat> | readonly Beat[], opts: DraftOptions) {
   const prior = opts.recovering && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
+  const result = opts.completed;
+  const parts: ReplyDraftPart[] = result.map((b,orderIndex) => ({
+    partName:b.partName, orderIndex, authorSeatId:b.authorSeatId, beatIds:[b.beatId!], status:"ready",
+    membraneAcl:beatAudience(b),sceneFocalizerActorId:b.sceneFocalizerActorId,playedBy:b.playedBy,revision:b.partRevision, prose:b.prose, speakerSpans:b.speakerSpans,
+  }));
+  // Restore the verified released prefix to the new live view without
+  // repeating a room publication or granting an unreleased table beat.
+  const released=prior ? prior.partOrder.indexOf(prior.releasedThroughPart ?? "")+1 : 0;
+  if (released && prior && parts.slice(0,released).every((p,i)=>p.partName===prior.partOrder[i]))
+    host.progress?.onReleasedPrefix?.(parts.slice(0,released));
   if (opts.lockedRevision !== undefined) {
     if (!prior || !prior.locked || prior.revision !== opts.lockedRevision || !requireSignOff(prior,[host.author]).ok ||
       prior.partOrder.length !== opts.completed.length || prior.partOrder.some((p,i) => p !== opts.completed[i].partName))
@@ -88,11 +99,6 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     return { beats: opts.completed, artifact: prior };
   }
   const edit = artifactWriter(host, id, prior ? prior.revision : 0);
-  const result = opts.completed;
-  const parts: ReplyDraftPart[] = result.map((b,orderIndex) => ({
-    partName:b.partName, orderIndex, authorSeatId:b.authorSeatId, beatIds:[b.beatId!], status:"ready",
-    membraneAcl:beatAudience(b),sceneFocalizerActorId:b.sceneFocalizerActorId,playedBy:b.playedBy,revision:b.partRevision, prose:b.prose, speakerSpans:b.speakerSpans,
-  }));
   const cast = opts.cast ?? [];
   const clean = (s: string) => sanitizeProseAndExtractSpeakers(s, cast);
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
@@ -167,9 +173,9 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   }
   if (!parts.length) throw problem("empty_reply");
   if (prior && parts.length < prior.partOrder.length) throw problem("incomplete_reply");
-  if (!early) {
+  if (!early && released<parts.length) {
     const { artifact } = await edit({ action: "releaseThrough", partId: parts.at(-1)!.partName });
-    for (const part of parts) await host.onRelease?.({ ...part, status: "released" }, artifact);
+    for (const part of parts.slice(released)) await host.onRelease?.({ ...part, status: "released" }, artifact);
   }
   await edit({ action: "signOff", seatId: host.author });
   const { artifact } = await edit({ action: "lock", seatId: host.author });

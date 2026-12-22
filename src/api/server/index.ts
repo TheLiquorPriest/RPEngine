@@ -23,6 +23,7 @@ import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
 import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
 import { createProviders, type ModelSelection } from "./providers";
+import { consoleFlight, drainTurns, turnsFor, type FlightLogger } from "./active-turns";
 import { defaultSavedModel } from "./history";
 import { hostTools } from "./tools";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
@@ -37,6 +38,7 @@ export interface RpeV5Options {
   models?: ModelSelection;
   services?: RpeV5ServiceHooks;
   log?: (line: string) => void;
+  flightLog?: FlightLogger;
 }
 const version = process.env.LRE_BUILD_ID ?? "dev";
 const source = import.meta.url.endsWith(".ts");
@@ -224,6 +226,7 @@ async function startRuntime(options:RpeV5Options) {
   let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
   const lifetime=new AbortController();
+  const flightLog=options.flightLog ?? consoleFlight;
   const close = (drain=false) => closing ??= (async () => {
     // Recovery can originate on this listener. Keep that request alive for
     // the socket's response while the successor opens on the original port.
@@ -231,11 +234,11 @@ async function startRuntime(options:RpeV5Options) {
     const stop = http?.stop(!drain);
     if (drain) void stop?.catch(log);
     await remote?.[Symbol.asyncDispose]().catch(log);
-    if (rph) { cancelSignIns(rph); await closeAcp(rph).catch(log); }
+    if (rph) { cancelSignIns(rph); await closeAcp(rph).catch(log); await drainTurns(rph); }
     try { await bridge?.close(); } finally {
       try { if (!drain) await stop; } finally {
         try { await kernel?.close(); } finally {
-          try { await rph?.close(); } finally { await pg.close(); }
+          try { await rph?.close(); } finally { await pg.close(); await flightLog.flush(); }
         }
       }
     }
@@ -285,10 +288,12 @@ async function startRuntime(options:RpeV5Options) {
       ...!source && { workerMode:"prebuilt",workerBundlePath:resolve(import.meta.dir,"workers/rph-worker.js") } });
     await daemon.migrateLegacy();
     await provisionBranchSessions(daemon);
-    const chord = bridge = await chordBridge(daemon, log);
+    const chord = bridge = await chordBridge(daemon, log,b=>turnsFor(daemon).activity(b),flightLog);
+    const events={lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
-    async function fetch(req: Request, server: Bun.Server<Viewer>) {
+    type RequestMeta={area:"http";worldId?:string;branchId?:string;turnSeq?:number;data:{path:string;method:string}};
+    async function fetch(req: Request, server: Bun.Server<Viewer>,meta:RequestMeta) {
       const url = effectiveRequestUrl(req, server), path = url.pathname, method = req.method;
       if (method === "GET" && (path === "/" || path === "/ui" || path.startsWith("/ui/"))) return studio(uiDir, url);
       const origin = req.headers.get("origin");
@@ -334,15 +339,20 @@ async function startRuntime(options:RpeV5Options) {
         missing();
       }
       const { route, params } = found;
+      meta.data.path="/api/v1"+route.path;
       const type=req.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
       const media=route.path.endsWith("/media"),bundle=route.path==="/worlds/import";
       const upload = method==="POST" && (bundle || media || route.path==="/backups/restore") &&
         (type==="application/octet-stream" || type==="application/gzip" || media && (type==="multipart/form-data" || type?.startsWith("image/")));
       if (upload && url.search) invalid();
-      if (upload || bundle || route.path.startsWith("/backups") || route.path.endsWith("/turns/send"))
+      const turn=method==="POST" && /\/(?:turns\/(?:send|:turnSeq\/(?:swipe|revise|continue|recover))|table-turn\/resolve)$/.test(route.path);
+      const stopTurn=method==="POST" && route.path.endsWith("/turns/:turnSeq/abort");
+      if (upload || bundle || route.path.startsWith("/backups") || turn || stopTurn)
         server.timeout(req,0);
       if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{});
       const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536);
+      if (turn && input.async===undefined && req.headers.get("prefer")?.split(",")
+        .some(p=>p.trim().split(";")[0].trim().toLowerCase()==="respond-async")) input.async=true;
       // Play requests only the fixed reading preferences without query parameters.
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
       if (reading) input.keys = ["font","size","leading","ink","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
@@ -352,18 +362,38 @@ async function startRuntime(options:RpeV5Options) {
         if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
       }
-      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined);
+      if (params.worldId) meta.worldId=params.worldId;
+      if (params.worldId && params.branchId) meta.branchId=branchKey(params.worldId,params.branchId);
+      if (params.turnSeq) meta.turnSeq=Number(params.turnSeq);
+      const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined,events);
       if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
       if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
         inbound.changed(branchKey(params.worldId,params.branchId ?? String(input.branchId ?? "main")));
-      if (method !== "GET" && params.branchId) chord.changed(branchKey(params.worldId, params.branchId));
+      if (method !== "GET" && params.branchId && !turn && !stopTurn) chord.changed(branchKey(params.worldId, params.branchId));
       if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches")) chord.disconnect(params);
       return data instanceof Response ? data : json(data);
     }
     const listener = http = Bun.serve<Viewer>({
       hostname: host, port, websocket: chord.websocket, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
       async fetch(req, server) {
-        const result = await fetch(req, server).catch(e => req.signal.aborted ? new Response(null,{status:499}) : failure(e, log));
+        const path=new URL(req.url).pathname,method=req.method,start=Date.now();
+        const api=path.startsWith("/api/v1/");
+        // Route templates omit invite tokens, document paths and other user input.
+        const meta:RequestMeta={area:"http",data:{method,path:api ? "/api/v1/*":"other"}};
+        const disconnect=()=>{
+          const active=meta.branchId && turnsFor(daemon).active.get(meta.branchId);
+          flightLog.warn({...meta,event:"http.client_disconnect",message:"The client disconnected.",
+            ...active && {turnSeq:active.turnSeq,takeId:active.takeId},durationMs:Date.now()-start});
+        };
+        if (api) {
+          if (req.signal.aborted) disconnect();
+          else req.signal.addEventListener("abort",disconnect,{once:true,passive:true});
+        }
+        const result = await fetch(req, server,meta).catch(e => req.signal.aborted ? new Response(null,{status:499}) : failure(e, log))
+          .finally(()=>req.signal.removeEventListener("abort",disconnect));
+        if (api && method!=="GET" && method!=="HEAD" && result && result.status>=400)
+          flightLog.log(result.status>=500 ? "error":"warn",{...meta,event:"http.fault",
+            message:"Request failed.",status:result.status,durationMs:Date.now()-start});
         if (result) for (const [name, value] of Object.entries(security)) {
           if (name !== "cache-control" || !result.headers.has(name)) result.headers.set(name, value);
         }

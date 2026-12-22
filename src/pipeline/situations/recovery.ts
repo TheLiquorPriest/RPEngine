@@ -5,18 +5,26 @@ import { muxFamily, MuxArtifactDocFamily, MuxArtifactPartDocFamily, MuxSeatsDocT
   type SeatFaultRecord } from "pi-multiplex";
 import { artifactWriter, onSession, type DraftHost, type DraftBeat } from "../phase-a/draft";
 import type { TurnInput } from "../phase-a";
-import { problem, type Data } from "../phase-a/store";
+import { problem, type Data, type EntryPoints } from "../phase-a/store";
 
 const Interruptions = muxFamily("rpe.interrupted", obj({
   artifactId: str(), turnSeq: int(), takeId: str(), seed: str(), outcomes: str(), worldId: str(), branchId: str(),
   preservedRequestId: opt(str()), seatId: opt(str()), autoMends: int(), running: bool(), completed: bool(),
   checkpoint: opt(str()),
 }));
+// Private to the interruption journal. A completed cast call can have side
+// effects, so a retry resumes at the failed seat with the same preceding bids.
+export interface CastResult {
+  actor:string;
+  placeId?:string;
+  consulted:boolean;
+  reply?:string;
+}
 export interface Interruption {
   artifactId: string; turnSeq: number; takeId: string; seed: string; outcomes: Data;
   worldId: string; branchId: string; preservedRequestId?: string; seatFault?: SeatFaultRecord;
   checkpoint?: { input: TurnInput; beats: DraftBeat[]; priorTake: string | null; startClock: number;
-    calls: Data[]; lockedRevision?: number };
+    calls: Data[]; lockedRevision?: number; castResults?: CastResult[]; entries?: EntryPoints };
 }
 type Journal = ReturnType<typeof Interruptions.parse>;
 

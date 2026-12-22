@@ -19,7 +19,7 @@ import { stage, uploadMedia } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
-import { branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
+import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
 export const routes: Route[] = [...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
@@ -89,16 +89,21 @@ export function lookup(method: string, parts: string[]) {
 }
 export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervisor, providers:import('./providers').Providers,
   dataDir:string, services: RpeV5ServiceHooks,
-  route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal, upload?: Request) {
+  route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal, upload?: Request,
+  events?: Pick<NonNullable<Context["owner"]>,"lifetimeSignal" | "notifyBranch" | "flightLog">) {
   const { path, method, plane } = route;
+  if (path===branch+"/turns/send" && raw.role==="understudy")
+    throw new ApiFault("player_agency_violation","A player must choose their own action.");
   const input = upload ? {} : route.parse(raw) as Record<string, unknown>;
   const w = params.worldId ?? viewer.worldId ?? String(input.worldId ?? key()), b = branchKey(w, params.branchId ?? viewer.branchId ?? String(input.branchId ?? "main"));
-  const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
+  const c: Context = { sql: daemon.pg.sql,connectionUrl:daemon.pg.connectionUrl,supervisor,owner:{dataDir,daemon,kernel:supervisor,providers,...events}, w, b, viewer, params, signal, runSync: supervisor.runSync.bind(supervisor),
     embedQuery: services.embedQuery ?? providers.embedding?.embedQuery,
-    macroBatch: ask => supervisor.dispatch(apiTerminal, {
-      db: daemon.pg.connectionUrl, path: world + "/macros/evaluate", method: "POST", params, input: { ...ask },
-      w, b, viewer: { ...viewer },
-    }, { signal }),
+    macroBatch(ask) {
+      return supervisor.dispatch(apiTerminal, {
+        db: daemon.pg.connectionUrl, path: world + "/macros/evaluate", method: "POST", params, input: { ...ask },
+        w, b, viewer: { ...this.viewer },
+      }, { signal:this.signal });
+    },
   };
   if ([branch+"/chronicle",branch+"/media",branch+"/media/:sha256",branch+"/pictures",branch+"/whispers"].includes(route.path) && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
     c.viewer=viewer={...viewer,seatId:await pov(c,(await head(c,{})).cut)};

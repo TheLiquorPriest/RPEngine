@@ -15,6 +15,9 @@ import { projectWitnesses } from "../../pipeline/phase-a/spatial";
 import { literalBrackets, projectProse, type SpeakerSpan } from "../../pipeline/prose";
 import { lockBranch } from "../../pipeline/phase-a/store";
 import { pov } from "./blueprint";
+import { knownName, liveOccupancy } from "../routes/perception";
+import { humanizeToolName, phases, turnsFor, type ActiveTurnSeatSnapshot, type ActiveTurnSnapshot,
+  type ActiveTurnState, type TurnRecoverySnapshot } from "./active-turns";
 
 type Perspective={seatId:string;actorId?:string;displayName:string};
 type Line={displayName:string;text:string;turnSeq?:number;beatIndex?:number;private?:true;participants?:Perspective[];
@@ -24,21 +27,18 @@ type Turn={turnSeq:number;activeTakeId:string;rulingAnswer?:string|null;beats:{
 }[]};
 
 async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
-  const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.veilPolicy==="open";
+  const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open";
+  const {predicate}=await liveOccupancy(c,h,here ?? undefined);
   // Resolve the location once, but defer the seat's alias lookups until
   // after the visible cast has been ordered and limited.
   const names=await sql`with people as not materialized (
-    select e.entity_id,e.place_id,e.state_seq,e.state_json->>'presence' as presence,
+    select e.entity_id,e.place_id,e.state_seq,e.state_json,e.physical_parent,e.state_json->>'presence' as presence,
       e.entity_id ~ '_ret$' or e.standing in ('retired','archived') or e.state_json#>>'{attributes,retired}'='true'
         or e.state_json#>>'{attributes,archived}'='true' as retired,
       case when ${open} then left(coalesce(nullif(e.human_handle,''),e.state_json->>'humanHandle'),48) end as handle,
-      left(coalesce(${open ? sql`null::text` : sql`(select a->>'alias' from jsonb_array_elements(e.state_json->'aliases')
-        with ordinality as aliases(a,i) where (a->'knownBySeatIds' ? ${seat} or a->>'knownByScope'='public')
-        and coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${h.clock}
-        and coalesce((a->>'validUntilClockMs')::float8,'Infinity')>${h.clock}
-        order by (a->'knownBySeatIds' ? ${seat}) desc nulls last,i limit 1)`},e.canonical_name),256) as name
+      left(${open ? sql`e.canonical_name`:knownName(c,h,seat)},256) as name
     from (${effective(sql,h.cut,{kind:"person"})}) e
-    where (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
+    where not e.deleted and (${open} or e.entity_id=${seat} or e.state_json#>>'{attributes,public}'='true'
         or e.state_json#>'{attributes,knownBySeatIds}' ? ${seat})
   ), focus as materialized (
     select coalesce((select place_id from people where entity_id=${povId ?? ""}
@@ -46,10 +46,10 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
       (select place_id from people where retired is not true and place_id is not null
         and presence in ('present','on_stage') order by state_seq desc,entity_id limit 1)) as here
   )
-    select entity_id,name,handle,retired is not true and presence is distinct from 'away'
+    select entity_id,name,handle,(${predicate}) and retired is not true and presence is distinct from 'away'
       and case when here is null then coalesce(presence in ('present','on_stage'),false)
         else place_id is not distinct from here end as on_stage
-    from people cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
+    from people k cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
   // Qualify only visible names. A private handle must never undo a cover
   // identity, and an existing name may itself look like a qualified name.
   const used=new Set<string>(),duplicates=new Set<string>();
@@ -173,14 +173,14 @@ async function whispers(c:Context,h:Head,people:Perspective[]) {
   return lines;
 }
 
-async function draft(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
+async function draft(c:Context,h:Head,turn:Turn|undefined,activeTake?:string) {
   const {sql}=c,id=h.cut.rphSessionId;
-  if (!working && !turn) return;
+  if (!activeTake && !turn) return;
   // A settled turn already names its artifact. Seek the exact family key
   // even when a migrated session has no draft for that take.
   const [latest]=await sql`select key_value from rph_documents where session_id=${id} and kind='mux.artifact'
     and scope_kind='session' and owner_id=0 and family=1 and retired_at is null
-    ${working ? sql`and key_value like 'reply-%' order by id desc` : sql`and key_value=${"reply-"+turn!.activeTakeId}`}
+    and key_value=${"reply-"+(activeTake ?? turn!.activeTakeId)}
     limit 1`;
   if (!latest) return;
   const key=latest.key_value;
@@ -240,11 +240,97 @@ export function sceneReceipts(sql:Context["sql"],cut:Head["cut"],open:boolean,se
     order by state_seq desc,created_at desc limit 20`;
 }
 
-export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:boolean) {
+type Perceived=Map<string,Perspective>;
+function visibleSeat(id:string,onStage:Perceived) {
+  if (id==="narrator") return {seatId:"narrator",displayName:"Narrator"};
+  return id.startsWith("character:") ? onStage.get(id.slice("character:".length)) : undefined;
+}
+function projectRecovery(c:Context,s:TurnRecoverySnapshot|undefined,open:boolean,onStage:Perceived):TurnRecoverySnapshot|null {
+  if (!s) return null;
+  if (open) return s;
+  const owner=c.viewer.principalKind==="owner",seat=s.seatId ? visibleSeat(s.seatId,onStage):undefined;
+  const hidden=!!s.seatId && !seat;
+  const headline=hidden ? "Turn paused before finishing" : seat && s.faultKind==="stall"
+    ? seat.displayName+" stopped responding":s.headline;
+  return {turnSeq:s.turnSeq,faultKind:s.faultKind,headline,atMs:s.atMs,
+    detail:hidden ? "You can retry the turn or choose another model.":s.detail,
+    ...seat && {seatId:seat.seatId,seatDisplayName:seat.displayName},
+    ...owner && {restorableDraft:s.restorableDraft,artifactId:s.artifactId,refused:s.refused,
+      fallbackAvailable:s.fallbackAvailable}};
+}
+
+function phaseLabel(t:ActiveTurnState,seats:ActiveTurnSeatSnapshot[],open:boolean) {
+  if (t.phase==="stopping") return "Stopping Turn #"+t.turnSeq+"…";
+  if (t.phase==="narrator" && open) return "Writing Beat "+((t.beat ?? 0)+1)+"…";
+  if (t.phase==="cast") {
+    const cast=seats.filter(s=>s.kind==="character");
+    const ready=cast.filter(s=>s.status==="ready").length;
+    if (open) return "Characters reacting · "+ready+" of "+cast.length+" ready";
+    if (ready===cast.length) return "Scene unfolding…";
+  }
+  return phases[t.phase];
+}
+
+async function placesFor(c:Context,h:Head,active?:ActiveTurnState) {
+  const {sql}=c;
+  const places=new Set<string>();
+  for (const seat of active?.seats.values() ?? []) if (seat.placeId) places.add(seat.placeId);
+  const names=new Map<string,string>();
+  if (places.size) {
+    const rows=await sql`select entity_id,canonical_name from (${effective(sql,h.cut,{kind:"place"})}) p
+      where not deleted and entity_id=any(${[...places]}::text[]) limit ${places.size}`;
+    for (const row of rows) names.set(row.entity_id,row.canonical_name);
+  }
+  return names;
+}
+
+// Use explicit allowlists for both lenses. The live state also holds prompts'
+// private attribution, conversation handles and the original submitted input.
+function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean,onStage:Perceived,
+  places?:Map<string,string>):ActiveTurnSnapshot|null {
+  if (!t) return null;
+  const now=Date.now(),viewer=c.viewer.seatId;
+  const seats:ActiveTurnSeatSnapshot[]=[];
+  for (const s of t.seats.values()) {
+    const {seatId,displayName,kind,status}=s;
+    if (open) {
+      seats.push({seatId,displayName,kind,status,role:s.role,
+        placeName:s.placeId && !visibleSeat(seatId,onStage) ? places?.get(s.placeId):undefined,
+        connectionName:s.connectionName,modelId:s.modelId,effort:s.effort,currentTool:s.currentTool,
+        currentToolLabel:s.currentTool && humanizeToolName(s.currentTool),toolCount:s.toolCount,
+        elapsedMs:s.startedAtMs ? (s.finishedAtMs ?? now)-s.startedAtMs : 0,
+        thinkingPreview:s.thinkingPreview,errorSummary:s.errorSummary});
+    } else {
+      const person=visibleSeat(seatId,onStage);
+      if (person && (kind==="character" || kind==="narrator"))
+        seats.push({seatId:person.seatId,displayName:person.displayName,kind,status});
+    }
+  }
+  const completedBeats=t.completedBeats.flatMap(part=>{
+    const acl=part.membraneAcl;
+    if (!open && acl.visibility!=="public" &&
+      !(viewer && acl.visibility==="restricted" && acl.knownSeatIds.includes(viewer))) return [];
+    const view=projectProse(part.prose,part.speakerSpans,viewer,open);
+    if (!view.proseLiteral) return [];
+    const speakerSpans=view.speakerSpans.flatMap(span=>{
+      const person=onStage.get(span.speakerEntityId);
+      return person ? [{...span,speakerName:person.displayName}] : open ? [span] : [];
+    });
+    const partName=!open && part.partName.startsWith("player-") ? "player-"+part.orderIndex:part.partName;
+    return [{beatIndex:part.orderIndex,partName,proseLiteral:view.proseLiteral,speakerSpans}];
+  });
+  return {turnSeq:t.turnSeq,takeId:t.takeId,status:t.status,workflowLabel:t.workflowLabel,
+    phase:t.phase,phaseLabel:phaseLabel(t,seats,open),startedAtMs:t.startedAtMs,elapsedMs:now-t.startedAtMs,
+    lastEventAtMs:t.lastEventAtMs,canStop:c.viewer.principalKind==="owner",completedBeats,seats,
+    ...open && {activity:t.activity.slice()}};
+}
+
+export async function projectScene(c:Context,h:Head,turn:Turn|undefined) {
+  const registry=turnsFor(c.owner!.daemon),current=registry.active.get(c.b);
   const {sql}=c,open=c.viewer.veilPolicy==="open" && c.viewer.principalKind==="owner";
   const here=turn?.beats.findLast(b=>b.placeId)?.placeId;
   const povId=c.viewer.seatId ?? (here ? undefined : await pov(c,h.cut));
-  const [{people,onStage},receipts,objections,artifact,actors]=await Promise.all([
+  const [{people,onStage},receipts,objections,artifact,actors,places]=await Promise.all([
     cast(c,h,here,povId),
     sceneReceipts(sql,h.cut,open,c.viewer.seatId ?? ""),
     open ? sql`with ${lineage(sql,{...ref(c),asOfStateSeq:h.at})}
@@ -252,8 +338,9 @@ export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:
         left(o.reason_text,2048) reason from lineage l join rpe_v5.rpe_cast_objection o on o.world_id=l.wid
         and o.branch_id=l.bid and o.state_seq<=l.cap ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
       where coalesce(revision.state->>'disposition',o.disposition)='pending' order by o.state_seq desc,o.beat_index desc limit 20` : [],
-    open || c.viewer.seatId ? draft(c,h,turn,working) : undefined,
+    open || !current && c.viewer.seatId ? draft(c,h,turn,current?.takeId) : undefined,
     open ? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId) : [],
+    open ? placesFor(c,h,current):undefined,
   ]);
   const lines:Line[]=turn?.beats.map(b=>({displayName:people.find(p=>p.actorId===b.speakerSpans[0]?.speakerEntityId)?.displayName ?? "Narrator",
     text:b.proseLiteral,beatIndex:b.beatIndex,turnSeq:turn.turnSeq})) ?? [];
@@ -265,5 +352,10 @@ export async function projectScene(c:Context,h:Head,turn:Turn|undefined,working:
   const company=actors.filter(a=>!a.id.includes(":")).slice(0,32).map(a=>({seatId:a.id,displayName:a.name}));
   const gmEdits=open ? receipts.filter(r=>["gm","steward"].includes(r.actor_seat.toLowerCase())).map(r=>
     ({receiptId:r.receipt_id,summary:r.summary,realityId:r.reality_id})) : [];
-  return {gmEdits,scene:{working,turnSeq:turn?.turnSeq ?? 0,onStage,castCount:people.length,company,lines,objections,draft:artifact}};
+  const visible=new Map(onStage.map(p=>[p.seatId,p]));
+  const live=registry.active.get(c.b);
+  const activeTurn=projectActive(c,live,open,visible,live===current ? places:undefined);
+  const recovery=live ? null:projectRecovery(c,registry.recovery.get(c.b)?.snapshot,open,visible);
+  return {gmEdits,scene:{working:!!activeTurn,activeTurn,recovery,turnSeq:turn?.turnSeq ?? 0,onStage,
+    castCount:open ? people.length:onStage.length,company,lines,objections,draft:live===current ? artifact:undefined}};
 }

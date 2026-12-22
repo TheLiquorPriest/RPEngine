@@ -13,7 +13,7 @@ import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setC
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
 import { clearBeatIndex } from "../phase-b2";
 
-interface EditRef extends TurnRef { expectedHeadSeq: number; cast?: readonly CastSpeaker[] }
+interface EditRef extends TurnRef { takeId?: string; signal?: AbortSignal; expectedHeadSeq: number; cast?: readonly CastSpeaker[] }
 export interface Rewrite {
   beats: readonly Beat[];
   outcomes?: Data;
@@ -224,7 +224,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     return await takeAt(tx,ask);
   });
   if (previous.workflow_kind === "ruling") throw problem("invalid_workflow");
-  const target = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
+  const target = { worldId, branchId, turnSeq, takeId: ask.takeId ?? crypto.randomUUID() };
   const carry = ask.mode === "another_telling";
   const flight=carry ? await preflightSwipe(sql,ask) : undefined;
   if (flight && !flight.compatible && !ask.forceProseOnly)
@@ -289,6 +289,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     await writeSuffix(tx,target,previous,0,rewrite.beats,ask.cast ?? [],"beat");
     if (carry) await syncLived(tx,target,previous,0);
     await activate(tx,target,"swipe",head.lastTurnSeq);
+    ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
 }
@@ -309,7 +310,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
     return { ...preview, previewOnly: true as const, takeId: old.take_id };
   }
   const kept = ask.editedProse !== undefined;
-  const ref = { worldId, branchId, turnSeq, takeId: crypto.randomUUID() };
+  const ref = { worldId, branchId, turnSeq, takeId: ask.takeId ?? crypto.randomUUID() };
   const beats = kept ? [{ partName: anchor.part_name, prose: ask.editedProse!, authorSeatId: "player",
     placeId: anchor.place_id ?? undefined,sceneFocalizerActorId:anchor.scene_focalizer_actor_id ?? undefined }] : ask.replacement ?? await ask.write?.(ask.instructions ?? "",from,ref.takeId);
   if (!beats?.length) throw problem("missing_revision");
@@ -336,6 +337,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
     }
     const dropped = await syncLived(tx,ref,old,from);
     await activate(tx,ref,kept ? historical ? "earlier" : "edited" : "revise",head.lastTurnSeq);
+    ask.signal?.throwIfAborted();
     return { ...preview, ...ref, replacedTakeId:old.take_id,kept, dropped, previewOnly: false as const };
   });
 }

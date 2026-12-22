@@ -25,7 +25,10 @@ export interface Context {
   connectionUrl: string;
   supervisor: Pick<import("../../supervisor").KernelSupervisor,"dispatch">;
   owner?: { dataDir:string; daemon: import("rp-harness").RphDaemonHandle; kernel: import("../../supervisor").KernelSupervisor;
-    providers: import("./providers").Providers };
+    providers: import("./providers").Providers;
+    lifetimeSignal?: AbortSignal;
+    notifyBranch?: (branchKey: string) => void;
+    flightLog?: import("./active-turns").FlightLogger };
   embedQuery?: (context: Context, query: string) => Promise<import("../../wiki").Embedding | undefined>;
   macroBatch?: (input: import("../../macros").MacroEvaluateRequest) => Promise<unknown>;
   runSync?: import("../../supervisor").KernelSupervisor["runSync"];
@@ -36,7 +39,7 @@ export interface Context {
   b: string;
   session?: string;
 }
-export type Access = "simulate" | "open" | "play" | "mind" | "desk" | "owner" | "session" | "hud";
+export type Access = "simulate" | "open" | "play" | "mind" | "desk" | "owner" | "owner_any_veil" | "session" | "hud";
 export type Route = {
   path: string;
   method: string;

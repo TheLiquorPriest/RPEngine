@@ -12,7 +12,7 @@ const company = ["say", "listen", "window", "tool_search"];
 const studio = ["window", "tool_search", "file_read", "file_write"];
 const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction", ...company];
-const cast = ["recall", "canon_read", "say", "listen", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+const cast = ["recall", "canon_read", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
   return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -25,7 +25,7 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
   "Co-Writer": seat(all, ["company"], [...story, "lore_propose", "friction", ...company], "all_read"),
   GM: seat(all, ["company", "table"], gm, "all_read", "none", true),
   "Co-GM": seat([1, 2, 4], ["company", "table"], gm, "all_read"),
-  Narrator: seat([1, 2, 3], ["company"], ["write_reply", "chronicle_span", "canon_read", "picture_draw", "friction", ...company], "briefed"),
+  Narrator: seat([1, 2, 3], ["company"], ["chronicle_span", "canon_read", "picture_draw", "friction", "window", "tool_search"], "briefed"),
   Editor: seat([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "canon_read", "friction", ...company],
     "briefed", "none", false, "tier_a_analytic"),
   Keeper: seat(all, ["company"], ["chronicle_search", "chronicle_span", "epistemic_query", "canon_read", "mind_consolidate",
@@ -126,7 +126,7 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (p.knots === "own") {
     checkActor(role, scope);
     if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted)) forbidden();
-    if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "listen", "desk_read", "cast_objection"].includes(toolName)) forbidden();
+    if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "desk_read", "cast_objection"].includes(toolName)) forbidden();
   }
   if (toolName.startsWith("mcp:")) {
     if (!p.outboundMcp || !scope.ownerApproved) forbidden();

@@ -145,6 +145,7 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
   return {tail,digests};
 }
 export async function materialize(sql:Sql,options:RphHostOptions,actor:string,role:string,text:string,stateless:boolean,
+  tools:string[],toolSchema:string,
   plan?:SeatRun,person?:Participant,placeId?:string,beatIndex=0) {
   const {worldId,branchId}=options;
   const ref={worldId,branchId},seat=person?.entityId,cast=!!person;
@@ -152,13 +153,11 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   const load=(file:string)=>read("chat-defaults/"+file+".md");
   const company=cast ? undefined : companyRole(role);
   const pillar=(name:string)=>visibleDocument(name+".md",company,[]) ? load(name) : "";
-  const [roleGuidance,doc,world,boundaries,writing,simulation,showrunnerNotes,closingCraftReminder]=await Promise.all([
-    read(".agents/"+role+"/system-prompt.md"),read(".agents/"+role+"/tools.yml"),load("WORLD"),load("BOUNDARIES"),
+  const [roleGuidance,world,boundaries,writing,simulation,showrunnerNotes,closingCraftReminder]=await Promise.all([
+    read(".agents/"+role+"/system-prompt.md"),load("WORLD"),load("BOUNDARIES"),
     pillar("WRITING"),pillar("SIMULATION"),pillar("SHOWRUNNER_NOTES"),
     options.studio ? options.studio.reminder : company==="narrator" ? read(reminderPath) : undefined]);
-  if (!roleGuidance || !doc) throw problem("seat_fault",502);
-  const tools=(Bun.YAML.parse(doc) as {tools?:unknown})?.tools;
-  if (!Array.isArray(tools) || tools.some(t=>typeof t!=="string")) throw problem("schema_invalid");
+  if (!roleGuidance) throw problem("seat_fault",502);
   const [branch]=await sql`SELECT b.active_reality_id,b.head_turn_seq,b.head_seq,r.clock_epoch_ms FROM rpe_v5.rpe_branch b
     LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
     WHERE b.world_id=${worldId} AND b.branch_id=${branchId} LIMIT 1`;
@@ -191,7 +190,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(a.markdown,fences)}];
   });
   const config={statelessWindow:stateless};
-  const input:SeatPrompt={role,seatId:seat,roleGuidance,toolSchemas:[doc],guidanceFragments:[],boundaries,
+  const input:SeatPrompt={role,seatId:seat,roleGuidance,toolSchemas:[toolSchema],guidanceFragments:[],boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
     personas:present.flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
     identity:cast ? {originLens:self?.geologicalSelf.originLensIds.join("\n") ?? "",
@@ -224,5 +223,5 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     return cause;
   }
   await trace(0);
-  return {tools:tools as string[],prompt,activeCanonRevs,trace,canon:{remembered,entered,unopened,withheld}};
+  return {prompt,activeCanonRevs,trace,canon:{remembered,entered,unopened,withheld}};
 }

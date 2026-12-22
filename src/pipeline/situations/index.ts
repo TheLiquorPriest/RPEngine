@@ -79,6 +79,7 @@ async function joinReply(sql: Sql, host: TurnHost, action: Extract<Editorial,{ s
     await tx`UPDATE rpe_v5.rpe_chronicle_turn SET phase_b1_status='pending',phase_b2_status='pending',
         situations=array_append(array_remove(situations,'continue'),'continue')
       WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
+    host.context.abortSignal?.throwIfAborted();
   });
   return { ...ref, joined: true, beatIndex: index };
 }
@@ -99,6 +100,9 @@ async function growth(sql: Sql, input: Extract<Editorial,{ situation: "growth" }
 const stageTarget = compile(obj({ worldId: str(), branchId: str(), turnSeq: int(), takeId: str() }));
 export async function settleStages(sql: Sql, host: TurnHost, hooks: ConsolidationHooks) {
   for (const stage of ["post_release_b1","post_release_b2"] as const) {
+    host.context.abortSignal?.throwIfAborted();
+    const phase=stage==="post_release_b1" ? "b1":"b2";
+    host.progress?.onPhase?.(phase);
     const messages = await drainSettlement(host,stage);
     for (const message of messages) {
       const ref = message.payload;
@@ -122,6 +126,8 @@ export async function settleStages(sql: Sql, host: TurnHost, hooks: Consolidatio
           if (result.status === "faulted") return result;
         } else await runPhaseB2Consolidation(sql,ref,hooks);
         status = "settled";
+        if (ref.turnSeq===host.progress?.turnSeq && ref.takeId===host.progress?.takeId)
+          host.progress.onSettledStage?.(phase);
       } finally { await finish(status); }
     }
   }
@@ -169,6 +175,7 @@ async function send(sql: Sql, host: TurnHost, action: NewSituation, hooks: Conso
 
 async function afterEdit<T extends TurnRef & { takeId: string }>(sql: Sql, host: TurnHost, result: T,
   hooks: ConsolidationHooks) {
+  host.progress?.onCommitted?.();
   await stageSettlement(host,result);
   return { ...result, settlement: settleStages(sql,host,hooks)
     .catch(error => ({ status: "faulted" as const, error: String(error) })) };
@@ -181,11 +188,13 @@ export async function dispatchTurnSituation(sql: Sql, host: TurnHost, action: Si
     case "new": case "line": case "scene": case "production": case "skip": case "ruling":
     case "prefill": case "group": case "request": case "no-premise": case "base-older":
       return send(sql,host,action,hooks);
-    case "swipe": return afterEdit(sql,host,await swipeTurn(sql,action.input),hooks);
+    case "swipe": return afterEdit(sql,host,await swipeTurn(sql,{...action.input,
+      takeId:host.progress?.takeId,signal:host.context.abortSignal}),hooks);
     case "revise": {
       if (action.input.editedProse !== undefined) await host.checkProse?.(action.input.editedProse);
-      const result = await reviseTurn(sql,action.input);
+      const result = await reviseTurn(sql,{...action.input,takeId:host.progress?.takeId,signal:host.context.abortSignal});
       if (result.previewOnly) return result;
+      host.progress?.onCommitted?.();
       await host.replaceSpan?.(result);
       return afterEdit(sql,host,result,hooks);
     }
@@ -193,6 +202,7 @@ export async function dispatchTurnSituation(sql: Sql, host: TurnHost, action: Si
       await host.checkProse?.(action.input.editedProse);
       const result = await editTurnProse(sql,action.input);
       if (result.previewOnly) return result;
+      host.progress?.onCommitted?.();
       await host.replaceSpan?.(result);
       return afterEdit(sql,host,result,hooks);
     }

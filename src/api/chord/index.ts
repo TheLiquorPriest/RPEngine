@@ -8,6 +8,7 @@ import type { RphDaemonHandle } from "rp-harness";
 import { BoundedLru, TrackedTimerRegistry } from "../../supervisor";
 import { branchKey, bytes, denied, id, invalid, json, missing, one, type Viewer } from "../server/wire";
 
+import type { FlightLogger } from "../server/active-turns";
 import { pendingDecisions } from "../routes/decisions";
 import { readCut } from "../../kernel/cow/read";
 import { scopedAccess } from "./access";
@@ -23,7 +24,9 @@ const relayAsk = compile(obj({
 const maxLinks = 128, queueLimit = 4 * 1024 * 1024;
 type Socket = Bun.ServerWebSocket<Viewer>;
 
-export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown) => void) {
+export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown) => void,
+  getBranchActivity: (branchKey:string)=>{working:boolean;activeTurnSeq:number|null;phase:string|null;updatedAtMs:number},
+  flightLog:FlightLogger) {
   const timers = new TrackedTimerRegistry();
   const changes = new EventEmitter();
   changes.setMaxListeners(maxLinks);
@@ -33,16 +36,34 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
   let stopped = false;
 
   async function snapshot(w: string, b: string, open: boolean) {
-    return daemon.pg.sql.begin("isolation level repeatable read read only",async sql=>{
-    const cut=open ? await readCut(sql,{worldId:w,branchId:b}) : undefined;
-    return one(await sql`select ${cut ? sql`(select count(*)::int from (${pendingDecisions(sql,cut)}) pending)` : sql`null`} as "pendingDecisionsCount",
-      b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
-      t.phase_b2_status as "phaseB2Status",case when ${open} then (select count(*)::int from
-        rpe_v5.rpe_pending_external_request where world_id=${w} and branch_id=${b} and status='pending') end as "pendingExternalRequests"
-      from rpe_v5.rpe_branch b left join lateral (select phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
-        where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
-      where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
+    const activity=getBranchActivity(b);
+    const values=await daemon.pg.sql.begin("isolation level repeatable read read only",async sql=>{
+      const cut=open ? await readCut(sql,{worldId:w,branchId:b}) : undefined;
+      return one(await sql`select ${cut ? sql`(select count(*)::int from (${pendingDecisions(sql,cut)}) pending)` : sql`null`} as "pendingDecisionsCount",
+        b.head_seq::float8 as "headSeq",t.phase_b1_status as "phaseB1Status",
+        t.phase_b2_status as "phaseB2Status",case when ${open} then (select count(*)::int from
+          rpe_v5.rpe_pending_external_request where world_id=${w} and branch_id=${b} and status='pending') end as "pendingExternalRequests"
+        from rpe_v5.rpe_branch b left join lateral (select phase_b1_status,phase_b2_status from rpe_v5.rpe_chronicle_turn
+          where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
+        where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
     });
+    return {...values,...activity};
+  }
+
+  // All watchers with the same lens can share the current SQL read. A
+  // transition during that read still needs a fresh cut on the next pass.
+  const reads=new BoundedLru<string,ReturnType<typeof snapshot>>({
+    maxEntries:maxLinks*2,maxBytes:maxLinks*2*bytes,sizeOf:()=>bytes,
+  });
+  function shared(w:string,b:string,open:boolean) {
+    const key=Number(open)+b;
+    const pending=reads.get(key);
+    if (pending) return pending;
+    const read=snapshot(w,b,open).finally(()=>{
+      if (reads.get(key)===read) reads.delete(key);
+    });
+    reads.set(key,read);
+    return read;
   }
 
   const facet = defineFacet(service => {
@@ -51,7 +72,7 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
         const viewer = caller as Principal & { worldId?: string; branchId?: string; veilState: string };
         if (viewer.worldId && (viewer.worldId !== worldId || viewer.branchId !== branchId)) denied();
         const b = branchKey(worldId, branchId);
-        const load = () => snapshot(worldId, b, viewer.veilState === "open");
+        const load = () => shared(worldId, b, viewer.kind==="owner" && viewer.veilState === "open");
         let dirty = false, reading = true, detached = false;
         const detach = () => { detached = true; changes.off(b, refresh); };
         function refresh() {
@@ -74,6 +95,8 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
           const value = await load();
           reading = false;
           if (dirty) refresh();
+          flightLog.info({area:"chord",event:"chord.branch_watch_attached",message:"Branch watch attached.",
+            worldId,branchId:b,turnSeq:value.activeTurnSeq ?? undefined,data:{working:value.working}});
           return { value, detach };
         } catch (error) { detach(); throw error; }
       }),
@@ -258,7 +281,11 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
       if (op === "open") { await road.tail; if (road.closed) denied(); }
       return json({ op, linkId });
     },
-    changed(b: string) { changes.emit(b); },
+    changed(b: string) {
+      reads.delete("0"+b);
+      reads.delete("1"+b);
+      changes.emit(b);
+    },
     disconnect(scope: Partial<Viewer>) {
       for (const road of [...active]) if (Object.entries(scope).every(([k, v]) => road.viewer[k as keyof Viewer] === v)) road.close();
     },

@@ -1,9 +1,11 @@
 // CORE §§3.3, 5–6, 7.2, 8.4, RPH §§2,8. Chord owns the standing seats and publishes each
 // draft revision. SQL settlement consumes Pi's staged envelopes without waking a model.
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import { createSession, type EntryRecord } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import { createSession, type LiveState, type EntryRecord } from "@earendil-works/pi-durable";
 import { openSessionClient, openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
+import { flightEvents, type TurnProgress } from "./progress";
+import { resolveSeat as lookupSeat, identity } from "./standing";
 import { projectWitnesses } from "./spatial";
 import { mapParallel } from "pi-multiplex";
 import { budget, mindContract, mindReply, playerIntent, quotedSpeech, roster, agency, violation, withinIntent, type Participant, type PlayerInput } from "./agency";
@@ -28,7 +30,8 @@ export interface RphTurnHost extends TurnHost, AsyncDisposable {
     player_channels?:PlayerInput["channels"];takeId?:string;mode?:"play_carry"|"afresh";lockedReceipts?:readonly Data[];feedback?: readonly string[]; seed?: string; outcomes?: Data; preceding?: string }) => Promise<Beat[]>;
   impersonate: (actorId: string, mode: "spirit" | "free", intent: string) => Promise<string>;
 }
-export interface RphHostOptions extends BranchRef {
+export interface RphHostOptions extends BranchRef, TurnProgress {
+  retryModel?: Model & {role:string;seatId?:string;external?:boolean};
   guidance?:(path:string)=>Promise<string>;
   studio?:{config:StudioConfig;reminder?:string|null};
   project?:TurnHost["project"];
@@ -46,28 +49,61 @@ export interface RphHostOptions extends BranchRef {
   editor?: TurnHost["editor"];
   observe?: (plan: Deliberation, beat: Beat) => Promise<Pick<Beat,"placeId" | "entityIds" | "witnesses">>;
 }
-type Live = {
-  run?: { taskId: number; inputs: number[] };
-  runFailure?: { inputs: number[]; reason: string; detail?: string };
+type Observation = {
+  tool(name:string):void;
+  thinking(preview:string|undefined,writing:boolean):void;
 };
 
 // Attach the observer before submission. A fast model may already be done
 // when the request receipt arrives, and intermediate tool calls are not prose.
-async function submit(client: SessionClient, text: string, requestId: string, signal?: AbortSignal) {
+async function submit(client: SessionClient, text: string, requestId: string, progress: Observation, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const initial = client.getSnapshot().view.entries.at(-1)?.id ?? 0;
   const answer = Promise.withResolvers<Reply>();
   let receipt: number | undefined, task: number | undefined;
+  let lastEntry=initial,preview="",written=0;
+  const tools=new Set<string>();
+  function tool(id:string,name:string) {
+    if (!id || !name || tools.has(id)) return;
+    tools.add(id);
+    progress.tool(name);
+  }
   const observe = () => {
     if (receipt === undefined) return;
     const { view, status } = client.getSnapshot();
     if (status === "disconnected" || status === "failed") return answer.reject(problem("seat_disconnected",503));
-    const live = view.docs["pi.live"] as Live | undefined;
-    if (live?.runFailure?.inputs.includes(receipt))
+    const live = view.docs["pi.live"] as LiveState | undefined;
+    // Pi can publish a completed assistant entry between two live snapshots.
+    // Walk only this submission's new suffix and count the same call ID once.
+    let first=view.entries.length;
+    while (first && view.entries[first-1].id>lastEntry) first--;
+    for (const entry of view.entries.slice(first)) {
+      lastEntry=entry.id;
+      for (const m of entry.model ?? []) if (m.role==="assistant") for (const part of m.content) {
+        if (part.type==="toolCall") tool(part.id,part.name);
+        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
+          preview=part.thinking.slice(-480);
+          progress.thinking(preview,false);
+        }
+      }
+    }
+    if (live?.runFailure?.inputs.some(id=>id===receipt))
       return answer.reject(Object.assign(new Error(live.runFailure.detail || live.runFailure.reason),
         {runFailureReason:live.runFailure.reason}));
-    if (live?.run?.inputs.includes(receipt)) {
+    if (live?.run?.inputs.some(id=>id===receipt)) {
       task = live.run.taskId;
+      for (const slot of [...live.tools ?? [],...live.nestedTools ?? []]) tool(slot.callId,slot.name);
+      for (const part of live.generation?.message?.content ?? []) {
+        if (part.type==="toolCall") tool(part.id,part.name);
+        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
+          preview=part.thinking.slice(-480);
+          progress.thinking(preview,false);
+        }
+        if (part.type==="text" && part.text && written!==part.text.length) {
+          written=part.text.length;
+          progress.thinking(undefined,true);
+        }
+      }
       return;
     }
     const entry = view.entries.findLast(e => e.id > initial && e.kind === "pi.assistant" &&
@@ -82,7 +118,7 @@ async function submit(client: SessionClient, text: string, requestId: string, si
   const unsubscribe = client.subscribe(observe);
   const abort = () => answer.reject(signal?.reason);
   try {
-    receipt = (await client.submit({ text,requestId,whenBusy:"reject",onAbort:"keep" })).id;
+    receipt = (await client.submit({ text,requestId,whenBusy:"reject" })).id;
     signal?.throwIfAborted();
     signal?.addEventListener("abort",abort,{ once:true });
     observe();
@@ -90,7 +126,7 @@ async function submit(client: SessionClient, text: string, requestId: string, si
   } finally {
     unsubscribe();
     signal?.removeEventListener("abort",abort);
-    if (signal?.aborted && receipt !== undefined) await client.abort({ submissionId: receipt });
+    if (signal?.aborted && receipt !== undefined) await client.abort({});
   }
 }
 
@@ -100,14 +136,44 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
   const summary = await daemon.catalog.getSession(id);
   if (!summary || summary.scope?.worldId !== worldId || summary.scope.branchId !== branchId)
     throw problem("seat_forbidden",403);
-  const client = await openSessionClient(daemon.hostInstance,id,context,() => ({ worldId,branchId }));
+  const client = await openSessionClient(daemon.hostInstance,id,withoutAbortSignal(context),() => ({ worldId,branchId }));
   const close = new AsyncDisposableStack();
   close.defer(() => client.close());
   try {
     const author = "lead", narrator = "narrator", clerk = "clerk", keeper = "keeper", company = "company";
     const members = [author,narrator,clerk,keeper];
-    const model = options.model ?? client.getSnapshot().view.docs["pi.agent"]?.model as Model | undefined;
-    await client.ensureActor({id:narrator,role:narrator,name:narrator,standing:true,model});
+    const model=options.model,events=flightEvents(options);
+    options.onSession?.(()=>client.getSnapshot().taskGraph);
+    close.defer(()=>options.onSession?.(undefined));
+    const resolveSeat=async(actor:string,person?:Participant)=>{
+      context.abortSignal?.throwIfAborted();
+      try { return await lookupSeat(sql,options,actor,person); }
+      catch (e) {
+        if (!context.abortSignal?.aborted) events.fault(identity(actor,person),e,0);
+        throw e;
+      }
+    };
+    type Seat=Awaited<ReturnType<typeof resolveSeat>>;
+    const ensure=async(seat:Seat,systemPrompt?:string,limit?:number)=>{
+      context.abortSignal?.throwIfAborted();
+      const maxTurns=limit && Math.min(limit,seat.settings.limits?.maxTurns ?? limit);
+      const actor=await client.ensureActor({...seat.settings,...systemPrompt && {systemPrompt},
+        tools:maxTurns===1 || seat.disabled ? []:seat.tools,
+        limits:maxTurns ? {...seat.settings.limits,maxTurns}:seat.settings.limits});
+      options.onConversation?.(actor.conversationId);
+      return actor;
+    };
+    const refresh=async(actor:string,person?:Participant)=>{
+      const seat=await resolveSeat(actor,person);
+      try { await ensure(seat); return seat.info; }
+      catch (e) {
+        if (!context.abortSignal?.aborted) events.fault(seat.info,e,0);
+        throw e;
+      }
+    };
+    const authorInfo=await refresh(author);
+    const narratorInfo=await refresh(narrator);
+    await refresh("gm");
     for (const id of [clerk,keeper]) {
       if (!client.getSnapshot().rooms.find(r => r.id === company)?.members.includes(id))
         await client.registerSeat({ id,name:id,kind:"external" });
@@ -142,16 +208,6 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         await target.postMessage({actorId:author,to:actor,text,delivery:"passive"});
       } finally { await target.close(); }
     };
-    const resolveSeat=async (actor:string,person?:Participant)=>{
-      const role=person?.role ?? (actor===author ? "author" : actor);
-      if (role==="understudy" && person?.mode==="off") violation();
-      const external=options.external?.bound(actor,role) ?? false;
-      const [binding]=await sql`select a.config,p.id,p.profile->>'modelId' model from rpe_v5.rpe_seat_model_override a
-        left join rpe_v5.rpe_connection p on p.id=a.config->>'connectionId' where a.role=${role} limit 1`;
-      const selected=binding?.id && !external ? {provider:binding.id,modelId:binding.config.modelId ?? binding.model}:model;
-      if (binding?.config?.enabled===false) throw problem("seat_fault",502);
-      return {actor,person,role,external,selected,binding,offline:!selected && !external};
-    };
     const worldProse=async (clock?:number,opening=false)=>{
       clock??=(await realityAt(sql,await readCut(sql,{worldId,branchId})))?.clockEpochMs;
       const [world]=await sql`SELECT w.title,(SELECT o.prose_template FROM rpe_v5.rpe_world_opening o
@@ -161,96 +217,131 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       const prose=publicWorld(world.prose ?? "");
       return prose.trim() ? prose : [world.title,new Date(clock).toISOString()].join(" · ");
     };
-    const speak=async (seat:Awaited<ReturnType<typeof resolveSeat>>,text:string,callId:string,plan?:SeatRun & {parts?:readonly Beat[]},
+    const speak=async (seat:Seat,text:string,callId:string,plan?:SeatRun & {parts?:readonly Beat[]},
       placeId?:string,index=0,anchor?:number,entries=plan?.entries,allowance?:number,conversationId?:number,
-      recovery?:{initialDone?:()=>void;canWrap:()=>boolean;allowPartialOnTurnLimit?:boolean})=>{
-      const {actor,person,role,external,selected,binding,offline}=seat;
-      const maxTurns=allowance ?? plan?.remaining?.();
-      plan?.charge?.();
-      const {prompt,trace,tools,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,external || offline,plan,person,placeId,index);
-      const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
-      const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
-      const configure=(limit=maxTurns)=>client.ensureActor({id:actor,role,name:person?.canonicalName ?? actor,standing:true,
-        model:external ? undefined : selected,systemPrompt,tools:limit===1 && tools.length ? []:tools,
-        limits:limit ? {...binding?.config?.limits,maxTurns:limit}:binding?.config?.limits,
-        ...(binding?.config?.thinkingLevel && {thinkingLevel:binding.config.thinkingLevel})});
-      const standing=await configure();
-      let reply:string,record:Data,toolPayloads:unknown[]=[],ratio=0,weightedTokens=prompt.totalEstimatedTokens;
-      if (offline) {
-        reply=await worldProse(plan?.endClock,plan?.turnSeq===1 && index===plan.parts?.length);
-        record={transport:"offline",source:"estimated",costUsd:0};
-      } else if (external) {
-        const result=await options.external!.speak(host,actor,join(prompt.systemBlocks),plan,role);
-        recovery?.initialDone?.();
-        reply=result.text;
-        record={...result.provenance,source:"estimated"};
-      } else {
-        const parent=conversationId ?? standing.conversationId;
-        const conversation=anchor==null ? {conversationId:parent} : await client.fork({conversationId:parent,entryId:anchor});
-        const child=await client.openChild(conversation.conversationId);
-        try {
-          const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
-          const sinceStart=()=>child.getSnapshot().view.entries.filter(e=>e.id>before);
-          let result:Reply;
-          const initial=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,context.abortSignal)
-            .then(reply=>({reply}),error=>({error}));
-          let span=sinceStart();
-          let messages=span.flatMap(e=>e.model ?? []);
-          const assistant=messages.filter(m=>m.role==="assistant");
-          for (let n=1;n<assistant.length;n++) plan?.charge?.();
+      recovery?:{initialDone?:()=>void;canWrap:()=>boolean;allowPartialOnTurnLimit?:boolean},signal=context.abortSignal)=>{
+      signal?.throwIfAborted();
+      const {actor,person,role,external,selected,offline,info}=seat;
+      const started=Date.now(),elapsed=()=>Date.now()-started;
+      const observer:Observation={
+        tool:name=>events.tool(info,name,elapsed()),
+        thinking:(preview,writing)=>options.onSeatThinking?.(info,preview,writing),
+      };
+      if (!person) options.onPhase?.("narrator",Math.max(0,index-(plan?.parts?.length ?? 0)));
+      events.start(info);
+      try {
+        if (seat.disabled) throw problem("seat_fault",502);
+        if (role==="understudy" && person?.mode==="off") violation();
+        if (offline && !options.offline) throw problem("no_model",502);
+        const maxTurns=allowance ?? plan?.remaining?.();
+        plan?.charge?.();
+        const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,external || offline,
+          seat.tools,seat.toolSchema,plan,person,placeId,index);
+        const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
+        const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
+        const configure=(limit=maxTurns)=>ensure(seat,systemPrompt,limit);
+        const standing=await configure();
+        signal?.throwIfAborted();
+        let reply:string,record:Data,toolPayloads:unknown[]=[],ratio=0,weightedTokens=prompt.totalEstimatedTokens;
+        if (offline) {
+          reply=await worldProse(plan?.endClock,plan?.turnSeq===1 && index===plan.parts?.length);
+          record={transport:"offline",source:"estimated",costUsd:0};
+        } else if (external) {
+          const result=await options.external!.speak(host,actor,join(prompt.systemBlocks),plan,role);
           recovery?.initialDone?.();
-          if ("reply" in initial) result=initial.reply;
-          else {
-            if (initial.error?.runFailureReason!=="turn_limit") throw initial.error;
-            if (recovery ? recovery.canWrap() : (plan?.remaining?.() ?? 0)>=1) {
-              plan?.charge?.();
-              await configure(1);
-              try {
-                result=await submit(child,"Tool limit reached. Reply now in plain text with your final response using what you already know and recalled.",
-                  callId+"/wrapup",context.abortSignal);
-              } finally { await configure(); }
-              span=sinceStart();
-              messages=span.flatMap(e=>e.model ?? []);
-            } else {
-              if (!recovery?.allowPartialOnTurnLimit) throw initial.error;
-              result={text:assistant.map(m=>m.content.map(c=>c.type==="text" ? c.text:"").join("")).join("\n").trim()};
-            }
-          }
-          const usage=messages.reduce((total,m)=>{
-            if (m.role==="assistant") {
-              total.cacheRead+=m.usage.cacheRead;
-              total.input+=m.usage.input;
-              total.output+=m.usage.output;
-              total.cacheWrite+=m.usage.cacheWrite;
-              total.cost+=m.usage.cost.total;
-            }
-            return total;
-          },{input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
-          ratio=usage.cacheRead/Math.max(1,usage.cacheRead+usage.cacheWrite+usage.input);
-          weightedTokens=usage.input+usage.output+usage.cacheWrite+usage.cacheRead*0.1;
-          toolPayloads=messages.flatMap((m):unknown[]=>m.role==="toolResult" ? [m] :
-            m.role==="assistant" ? m.content.filter(c=>c.type==="toolCall") : []);
-          if (entries && span.length) entries[actor]={entryId:String(span.at(-1)!.id),firstEntryId:String(span[0].id),
-            previousEntryId:String(before),conversationId:conversation.conversationId,activeCanonRevs};
           reply=result.text;
-          record={connectionId:selected?.provider ?? result.provider,modelId:selected?.modelId ?? result.model,
-            transport:"direct",source:"providerBilled",usage,costUsd:usage.cost,timestamp:Date.now()};
-        } finally { await child.close(); }
+          record={...result.provenance,source:"estimated"};
+        } else {
+          const parent=conversationId ?? standing.conversationId;
+          const conversation=anchor==null ? {conversationId:parent} : await client.fork({conversationId:parent,entryId:anchor});
+          options.onConversation?.(conversation.conversationId);
+          const child=await client.openChild(conversation.conversationId);
+          try {
+            if (conversation.conversationId!==standing.conversationId && selected)
+              await child.configure({model:selected,thinkingLevel:standing.thinkingLevel});
+            // The same take resumes its saved prefix, but the failed submission
+            // is already terminal. Reusing its Pi request ID cannot start a run.
+            if (plan && "recovery" in plan && plan.recovery) callId+="/retry/"+crypto.randomUUID();
+            const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
+            const sinceStart=()=>child.getSnapshot().view.entries.filter(e=>e.id>before);
+            let result:Reply;
+            const initial=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,observer,signal)
+              .then(reply=>({reply}),error=>({error}));
+            let span=sinceStart();
+            let messages=span.flatMap(e=>e.model ?? []);
+            const assistant=messages.filter(m=>m.role==="assistant");
+            for (let n=1;n<assistant.length;n++) plan?.charge?.();
+            recovery?.initialDone?.();
+            if ("reply" in initial) result=initial.reply;
+            else {
+              if (initial.error?.runFailureReason!=="turn_limit") throw initial.error;
+              if (recovery ? recovery.canWrap() : (plan?.remaining?.() ?? 0)>=1) {
+                plan?.charge?.();
+                await configure(1);
+                try {
+                  result=await submit(child,"Tool limit reached. Reply now in plain text with your final response using what you already know and recalled.",
+                    callId+"/wrapup",observer,signal);
+                } finally { await configure(); }
+                span=sinceStart();
+                messages=span.flatMap(e=>e.model ?? []);
+              } else {
+                if (!recovery?.allowPartialOnTurnLimit) throw initial.error;
+                result={text:assistant.map(m=>m.content.map(c=>c.type==="text" ? c.text:"").join("")).join("\n").trim()};
+              }
+            }
+            const usage=messages.reduce((total,m)=>{
+              if (m.role==="assistant") {
+                total.cacheRead+=m.usage.cacheRead;
+                total.input+=m.usage.input;
+                total.output+=m.usage.output;
+                total.cacheWrite+=m.usage.cacheWrite;
+                total.cost+=m.usage.cost.total;
+              }
+              return total;
+            },{input:0,output:0,cacheRead:0,cacheWrite:0,cost:0});
+            ratio=usage.cacheRead/Math.max(1,usage.cacheRead+usage.cacheWrite+usage.input);
+            weightedTokens=usage.input+usage.output+usage.cacheWrite+usage.cacheRead*0.1;
+            toolPayloads=messages.flatMap((m):unknown[]=>m.role==="toolResult" ? [m] :
+              m.role==="assistant" ? m.content.filter(c=>c.type==="toolCall") : []);
+            if (entries && span.length) entries[actor]={entryId:String(span.at(-1)!.id),firstEntryId:String(span[0].id),
+              previousEntryId:String(before),conversationId:conversation.conversationId,activeCanonRevs};
+            reply=result.text;
+            record={connectionId:selected?.provider ?? result.provider,modelId:selected?.modelId ?? result.model,
+              transport:"direct",source:"providerBilled",usage,costUsd:usage.cost,timestamp:Date.now()};
+          } finally { await child.close(); }
+        }
+        if (plan) {
+          const cause=await trace(ratio);
+          const snapshot=await recordSeatPrompt(context.telemetry,id,actor,prompt,ratio);
+          const traceId=crypto.randomUUID();
+          plan.callPayloads[traceId]=Object.fromEntries(prompt.breakdown.map(z=>["z"+z.zone,
+            {blocks:prompt.blocks.filter(b=>b.zone===z.zone),...(z.zone===2 && {canon}),...(z.zone===3 && {toolPayloads})}]));
+          plan.recordExternal?.({...snapshot,...record,callId:traceId,beatIndex:index,seatRole:role,weightedTokens,
+            cacheHitRatio:ratio,cacheBreakCause:cause});
+          if (person && reply.trim()) plan.consulted.add(person.entityId);
+        }
+        events.done(info,elapsed(),record.usage);
+        return reply;
+      } catch (error) {
+        if (!signal?.aborted) events.fault(info,error,elapsed());
+        throw error;
       }
-      if (plan) {
-        const cause=await trace(ratio);
-        const snapshot=await recordSeatPrompt(context.telemetry,id,actor,prompt,ratio);
-        const traceId=crypto.randomUUID();
-        plan.callPayloads[traceId]=Object.fromEntries(prompt.breakdown.map(z=>["z"+z.zone,
-          {blocks:prompt.blocks.filter(b=>b.zone===z.zone),...(z.zone===2 && {canon}),...(z.zone===3 && {toolPayloads})}]));
-        plan.recordExternal?.({...snapshot,...record,callId:traceId,beatIndex:index,seatRole:role,weightedTokens,
-          cacheHitRatio:ratio,cacheBreakCause:cause});
-        if (person && reply.trim()) plan.consulted.add(person.entityId);
-      }
-      return reply;
     };
+    // mapParallel rejects on the first failure. Drain siblings before closing
+    // their parent session or letting a retry reuse their standing conversations.
+    async function parallel<T>(people:Participant[],maxConcurrency:number,
+      work:(person:Participant,signal:AbortSignal)=>Promise<T>) {
+      const pending:Promise<T>[]=[];
+      try {
+        return await mapParallel(people,(person,_,signal)=>{
+          const job=work(person,signal);
+          pending.push(job);
+          return job;
+        },{maxConcurrency:Math.max(1,maxConcurrency),signal:context.abortSignal});
+      } finally { await Promise.allSettled(pending); }
+    }
     const host: RphTurnHost = {
-      author,narrator,clerk,keeper,company,context,session,
+      author,narrator,clerk,keeper,company,context,session,progress:options,
       multiplex: { id }, rph: { client,room },
       async canonCheck(plan) {
         if (plan.worldId !== worldId || plan.branchId !== branchId) throw problem("seat_forbidden",403);
@@ -263,18 +354,19 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       },
       editor: options.editor,project:options.project,
       async onRelease(part,artifact) {
+        events.released(part);
         revision = Math.max(revision,room.getSnapshot().room.revision);
         if (!await room.updatePart({ actorId: author, part: "released", revision,
           text: JSON.stringify({ artifactId: artifact.id, part: part.partName, revision: artifact.revision }) }))
           throw problem("head_seq_conflict",409);
         revision++;
-        for (const actorId of part.membraneAcl.knownSeatIds) {
-          const actor="character:"+actorId;
-          if (!client.getSnapshot().actors.some(a=>a.id===actor)) {
-            const [seat]=await roster(sql,options,[],[actorId]);
-            if (!seat) continue;
-            await client.ensureActor({id:actor,role:seat.role,name:seat.canonicalName,standing:true,model});
-          }
+        const recipients=part.membraneAcl.knownSeatIds;
+        const participants=recipients.length ? await roster(sql,options,[],recipients):[];
+        const known=new Map(participants.map(p=>[p.entityId,p]));
+        for (const actorId of recipients) {
+          const actor="character:"+actorId,person=known.get(actorId);
+          if (!person) continue;
+          await refresh(actor,person);
           const view=projectProse(part.prose,part.speakerSpans,actorId);
           if (view.proseLiteral) await deliver(actorId,JSON.stringify({...view,partName:part.partName,
             sceneFocalizerActorId:part.sceneFocalizerActorId,playedBy:part.playedBy}));
@@ -285,6 +377,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       async *play(plan) {
         const line=plan.workflow==="line";
         const inputCount=plan.parts.length,offset=plan.recovery?.nextBeat ?? 0;
+        if (line && offset) return;
         const writer=!model && options.external?.bound(author,"author") && !options.external.bound(narrator,"narrator") ? author:narrator;
         if (!model && options.offline) {
           const seat=line ? await resolveSeat("character:"+plan.lineActorId,plan.active[0]) : await resolveSeat(writer);
@@ -297,17 +390,25 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const scenes=plan.places.length ? [...new Set(plan.places)] : [undefined];
         const pieces=scenes.flatMap(placeId=>(plan.outline?.length ? plan.outline : [undefined]).map(outline=>({placeId,outline})));
         const remaining=line ? 0:Math.max(0,pieces.length-offset);
-        if (remaining+plan.active.length>plan.remaining()) throw problem("conflicts_unresolved",409);
-        const perSeat=Math.floor((plan.remaining()-remaining)/Math.max(1,plan.active.length));
+        const ready=new Map(plan.castResults.map(result=>[result.actor,result]));
+        const pending=plan.active.filter(p=>{
+          const done=ready.get("character:"+p.entityId);
+          if (done?.consulted) plan.consulted.add(p.entityId);
+          return !done;
+        });
+        if (remaining+pending.length>plan.remaining()) throw problem("conflicts_unresolved",409);
+        const perSeat=Math.floor((plan.remaining()-remaining)/Math.max(1,pending.length));
         // A seat still resolving its binding has not charged its first call yet.
-        let pendingFirst=plan.active.length;
-        let inFlightExtra=plan.active.length*Math.max(0,perSeat-1);
+        let pendingFirst=pending.length;
+        let inFlightExtra=pending.length*Math.max(0,perSeat-1);
         const initialDone=()=>{ inFlightExtra-=Math.max(0,perSeat-1); };
-        const bids=await mapParallel(plan.active,async person=>{
+        for (const p of pending) options.onSeatQueued?.(identity("character:"+p.entityId,p));
+        if (!line) options.onSeatQueued?.(writer===narrator ? narratorInfo : authorInfo);
+        if (pending.length) options.onPhase?.("cast");
+        await parallel(pending,budget[plan.workflow][0],async (person,signal)=>{
           const actor="character:"+person.entityId;
           const castSeat=await resolveSeat(actor,person);
           pendingFirst--;
-          if (castSeat.offline && !line) { initialDone(); return; }
           const own=plan.players.find(p=>p.seatId===person.entityId);
           const perceptions=plan.parts.flatMap(b=>(b.witnesses ?? []).filter(w=>w.actorId===person.entityId)
             .map(w=>({clarity:w.clarity,text:extractAndStripThoughtSpans(w.perceivedText).publicProse})));
@@ -319,13 +420,19 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             plan.takeId+"/cast/"+person.entityId,plan,person.placeId,inputCount+offset,undefined,plan.entries,perSeat,undefined,{
               initialDone,allowPartialOnTurnLimit:!line && !mind,
               canWrap:()=>plan.remaining()-remaining-inFlightExtra-pendingFirst>=1,
-            });
-          if (mind) { mindReply(reply); return; }
-          if (!line && !reply.trim()) return;
-          if (person.human && person.mode==="spirit")
+            },signal);
+          if (mind) mindReply(reply);
+          else if (person.human && person.mode==="spirit" && (line || reply.trim()))
             withinIntent(playerIntent(own),reply);
-          return {actor,placeId:person.placeId,reply};
-        },{maxConcurrency:Math.max(1,budget[plan.workflow][0]),signal:context.abortSignal});
+          const result={actor,placeId:person.placeId,consulted:plan.consulted.has(person.entityId),
+            reply:!mind && reply.trim() ? reply:undefined};
+          plan.castResults.push(result);
+          ready.set(actor,result);
+        });
+        const bids=plan.active.flatMap(p=>{
+          const result=ready.get("character:"+p.entityId);
+          return result?.reply ? [{actor:result.actor,placeId:result.placeId,reply:result.reply}]:[];
+        });
         if (line) {
           const bid=bids[0] ?? violation();
           yield {authorSeatId:bid.actor,partName:"0",prose:bid.reply,placeId:bid.placeId,mode:"asked" as const};
@@ -441,61 +548,66 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const originalActors=new Set(Object.entries(points).filter(([index])=>Number(index)>=from).flatMap(([,p])=>Object.keys(p)));
         for (const call of prior.provenance.calls ?? []) if (typeof call.seatId==="string" && Number(call.beatIndex)>=from)
           originalActors.add(call.seatId);
-        const writer=lineActor ? await resolveSeat("character:"+lineActor.entityId,lineActor) : await resolveSeat(narrator);
+        const writerSeat=()=>lineActor ? resolveSeat("character:"+lineActor.entityId,lineActor) : resolveSeat(narrator);
+        const writer=await writerSeat();
         const limit=budget[prior.workflow_kind];
         const generated=suffix.filter(r=>continuing || !playerId(r.part_name)).length;
         if (generated>remaining) throw problem("conflicts_unresolved",409);
         const revisiting=!line && (change.operation==="revise" || fresh) ?
           cast.filter(p=>!p.human && originalActors.has("character:"+p.entityId)).slice(0,Math.min(limit[0],remaining-generated)):[];
-        const bids=await mapParallel(revisiting,async p=>{
+        options.onSeatQueued?.(writer.info);
+        const waking=revisiting.filter(p=>anchorFor("character:"+p.entityId).entryId);
+        for (const p of waking) options.onSeatQueued?.(identity("character:"+p.entityId,p));
+        if (waking.length || line) options.onPhase?.("cast");
+        const bids=await parallel(waking,limit[0],async (p,signal)=>{
           const actor="character:"+p.entityId,{entryId,conversationId}=anchorFor(actor);
           if (!entryId) return;
           const seat=await resolveSeat(actor,p);
-          if (seat.offline) return;
           const perceptions=await sql`SELECT i.clarity,i.perceived_text FROM rpe_v5.rpe_cast_sensory_inbox i
             WHERE i.world_id=${worldId} AND i.branch_id=${prior.branch_id} AND i.actor_id=${p.entityId}
               AND i.literary_turn_seq=${ref.turnSeq} AND i.beat_index<${from}
             ORDER BY i.beat_index,i.sensory_id LIMIT 32`;
           const reply=await speak(seat,JSON.stringify({perceptions:perceptions.map(w=>w.clarity==="clear" ?
             extractAndStripThoughtSpans(w.perceived_text).publicProse:"…")}),request+"/"+actor,plan,p.placeId,from,
-            entryId,entries,Math.floor((limit[1]-generated)/Math.max(1,revisiting.length)),conversationId);
+            entryId,entries,Math.floor((limit[1]-generated)/Math.max(1,revisiting.length)),conversationId,undefined,signal);
           return {actor,reply,placeId:p.placeId};
-        },{maxConcurrency:Math.max(1,limit[0]),signal:context.abortSignal});
+        });
         const consulted=new Set(plan.consulted);
         if (change.mode==="play_carry") {
           for (const actor of originalActors) if (actor.startsWith("character:")) consulted.add(actor.slice(10));
         }
         for (const p of players) if (playerIntent(p).trim() && cast.some(a=>a.entityId===p.seatId && a.mode==="spirit"))
           consulted.add(p.seatId);
-        const beats:Beat[]=[];
-        const anchor=anchorFor(writer.actor);
-        let callsLeft=generated;
-        for (const row of suffix) {
-          const placeId=row.place_id ?? undefined,submitted=!continuing && playerId(row.part_name);
-          const partName=continuing ? "joined-"+(row.beat_index+1) : row.part_name;
-          const part={partName,placeId,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
-          if (submitted) {
-            beats.push({...part,authorSeatId:author,playerSeatId:submitted,prose:row.prose_literal,
-              speakerSpans:row.speaker_spans,entryPoints:{...entries}});
-            continue;
+        async function* rewrite() {
+          const anchor=anchorFor(writer.actor);
+          let callsLeft=generated;
+          for (const row of suffix) {
+            const placeId=row.place_id ?? undefined,submitted=!continuing && playerId(row.part_name);
+            const partName=continuing ? "joined-"+(row.beat_index+1) : row.part_name;
+            const part={partName,placeId,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
+            if (submitted) {
+              yield {...part,authorSeatId:author,playerSeatId:submitted,prose:row.prose_literal,
+                speakerSpans:row.speaker_spans,entryPoints:{...entries}};
+              continue;
+            }
+            const local=players.filter(p=>!p.placeId || p.placeId===placeId);
+            const own=lineActor ? players.find(p=>p.seatId===lineActor.entityId) : undefined;
+            const visible=local.length===1 ? local[0].channels : !players.length ? channels : {};
+            const body=lineActor ? {line:channels.speech,mode:lineActor.mode,
+              intent:own && {speech:own.channels.speech,action:own.channels.action}} : {
+              ...instructions,bids:bids.filter(b=>b && b.placeId===placeId),worldClockMs:plan.endClock,
+              original:fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
+              speech:visible.speech,action:visible.action,
+              players:local.map(({seatId,channels})=>({seatId,speech:channels.speech,action:channels.action}))};
+            const firstBeat=callsLeft===generated;
+            const prose=await speak(await writerSeat(),JSON.stringify(body),request+"/"+row.beat_index,plan,
+              placeId,row.beat_index+Number(continuing),firstBeat ? anchor.entryId : undefined,
+              entries,remaining-(--callsLeft),firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
+            if (lineActor) consulted.add(lineActor.entityId);
+            yield {...part,prose,authorSeatId:writer.actor,entryPoints:{...entries}};
           }
-          const local=players.filter(p=>!p.placeId || p.placeId===placeId);
-          const own=lineActor ? players.find(p=>p.seatId===lineActor.entityId) : undefined;
-          const visible=local.length===1 ? local[0].channels : !players.length ? channels : {};
-          const body=lineActor ? {line:channels.speech,mode:lineActor.mode,
-            intent:own && {speech:own.channels.speech,action:own.channels.action}} : {
-            ...instructions,bids:bids.filter(b=>b && b.placeId===placeId),worldClockMs:plan.endClock,
-            original:fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
-            speech:visible.speech,action:visible.action,
-            players:local.map(({seatId,channels})=>({seatId,speech:channels.speech,action:channels.action}))};
-          const firstBeat=callsLeft===generated;
-          const prose=await speak(writer,JSON.stringify(body),request+"/"+row.beat_index,plan,
-            placeId,row.beat_index+Number(continuing),firstBeat ? anchor.entryId : undefined,
-            entries,remaining-(--callsLeft),firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
-          if (lineActor) consulted.add(lineActor.entityId);
-          beats.push({...part,prose,authorSeatId:writer.actor,entryPoints:{...entries}});
         }
-        const draft=await composeDraft(host,"reply-"+request,beats,{workflow:prior.workflow_kind,completed:[],cast,
+        const draft=await composeDraft(host,"reply-"+request,rewrite(),{workflow:prior.workflow_kind,completed:[],cast,
           lineSeat:line ? writer.actor : undefined,verifyLine:host.verifyLine,validSeatIds:new Set(cast.map(p=>p.entityId)),
           async finalize(beat,_,source) {
             if (source.playerSeatId && source.prose!==beat.prose) violation();
@@ -512,7 +624,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         if (!person || !person.human || person.mode==="off" || person.mode==="mind" || person.mode!==mode ||
           mode==="spirit" && !intent.trim()) violation();
         const seat=await resolveSeat("character:"+actorId,person);
-        const prose=seat.offline ? intent : await speak(seat,JSON.stringify({mode,intent}),crypto.randomUUID(),undefined,person.placeId);
+        const prose=await speak(seat,JSON.stringify({mode,intent}),crypto.randomUUID(),undefined,person.placeId);
         if (mode==="spirit") withinIntent(intent,prose);
         if (await claim(prose)!=="clear") throw problem("protected_unknown_locked",409);
         return prose;
@@ -520,8 +632,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       verifyLine:options.verifyLine ?? (async prose=>(await claim(prose))==="clear"),
       async ruling(query,plan) {
         const seat=await resolveSeat("gm");
-        if (seat.offline && await claim(query)!=="clear") throw problem("protected_unknown_locked",409);
-        const answer=seat.offline ? await worldProse(plan?.endClock) : await speak(seat,query,crypto.randomUUID(),plan);
+        const answer=await speak(seat,query,crypto.randomUUID(),plan);
         if (await claim(answer)!=="clear") throw problem("protected_unknown_locked",409);
         return {answer};
       },
@@ -529,7 +640,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       salience:options.salience ?? {async wake(receipt) {
         const [person]=await roster(sql,options,[],[receipt.actorId]);
         if (!person || person.human && person.mode==="off") return;
-        await client.ensureActor({id:"character:"+person.entityId,role:person.role,name:person.canonicalName,standing:true,model});
+        await refresh("character:"+person.entityId,person);
         await deliver(receipt.actorId,receipt.perceivedText);
       }},
       [Symbol.asyncDispose]: () => close.disposeAsync(),

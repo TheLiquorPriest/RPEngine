@@ -39,6 +39,10 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
   for (const field of ["worldId", "branchId"] as const) {
     if (viewer[field] && [params[field], input[field]].some(v => v !== undefined && v !== viewer[field])) denied();
   }
+  if (access === "owner_any_veil") {
+    if (!viewer.authenticated || viewer.principalKind !== "owner") denied();
+    return;
+  }
   if (viewer.veilPolicy === "open") return;
   const refuse = () => player ? denied() : locked();
   if (access === "owner" || access === "open") refuse();
