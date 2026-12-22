@@ -207,8 +207,35 @@ async function activation(c: Context, q: Static<typeof simulate>) {
   const offset=q.cursor ? result.activated.findIndex(a=>key(a)===q.cursor)+1 : 0;
   if (q.cursor && !offset) invalid();
   const {items,...page}=slice(result.activated.slice(offset),q.limit ?? 200,key,h.at,h.r,h.cut.asOfTurnSeq);
-  return { ...result,...page,activated:items,partial:!!page.nextCursor,delivery:curateActivatedCanon(turnSeq,items),
+  const reply={ ...result,...page,activated:items,partial:!!page.nextCursor,delivery:curateActivatedCanon(turnSeq,items),
     estimatedTokens:result.zone2Tokens };
+  const replyLimit=220 * 1024;
+  const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
+  if (bytes(reply)<=replyLimit) return reply;
+
+  // Keep the simulator's triggers and token counts while removing duplicate article bodies.
+  const compact={
+    ...reply,
+    activated:items.map(a=>({...a,markdown:""})),
+    delivery:curateActivatedCanon(turnSeq,items,Object.fromEntries(items.map(a=>[a.slug,"drop_to_ref" as const]))),
+    availableOnRequest:result.availableOnRequest.slice(0,64),
+  };
+  // Keep exclusion details unless they overflow even without the dropped rows.
+  let membraneExcludedSlugs:string[]|number|null=result.membraneExcludedSlugs;
+  const baseBytes=()=>bytes({...compact,membraneExcludedSlugs,dropped:[]});
+  let used=baseBytes();
+  if (used>replyLimit && Array.isArray(membraneExcludedSlugs)) {
+    membraneExcludedSlugs=membraneExcludedSlugs.length;
+    used=baseBytes();
+  }
+  // The empty array already accounts for both brackets. Charge only rows and commas.
+  let count=0;
+  for (const row of result.dropped) {
+    used+=bytes(row)+(count ? 1 : 0);
+    if (used>replyLimit) break;
+    count++;
+  }
+  return {...compact,membraneExcludedSlugs,dropped:result.dropped.slice(0,count)};
 }
 
 const wizard=branch+"/wiki/bind-wizard",sweep=branch+"/wiki/retcon-sweep";
