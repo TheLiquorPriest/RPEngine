@@ -38,6 +38,11 @@ export class CascadeEffects {
   private readonly horizons = new Map<string,NonNullable<CausalEnvelope["horizonUpdates"]>[number]>();
   constructor(readonly c: Cut, readonly snapshot: Awaited<ReturnType<typeof loadSnapshot>>) {}
 
+  hasChanges(): boolean {
+    return this.edits.size > 0 || this.ticks.size > 0 || this.entities.size > 0 ||
+      this.portals.size > 0 || this.horizons.size > 0 || this.signals.length > 0;
+  }
+
   private entity(id: string) {
     const entity = this.snapshot.entities.find(e=>e.entityId===id);
     if (!entity) throw new RangeError("Entity outside the selected live snapshot");

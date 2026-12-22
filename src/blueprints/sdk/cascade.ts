@@ -239,6 +239,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     if (dryRun) await tx.rollback();
     return result;
   }
+  if (!root && !effects.hasChanges() && !kernel.hasChanges() && !rolls.length && !summaries.length && !journal) {
+    if (dryRun) await tx.rollback();
+    return result;
+  }
   const op = root ? "blueprint.verb" : effects.ticks.size ? "blueprint.tick" : "blueprint.hook";
   await mutate(tx,{ ...q,expectedHeadSeq:c.seq,blueprintId:root?.m.blueprintId ?? calls[0].blueprintId,blueprintSemver:root?.m.semver ?? calls[0].semver },op,
     async (inner,cut,receiptId)=>{

@@ -1,8 +1,9 @@
-// UX §§1.2, 6.6, 10, 12 and API §§3, 5, 11. Reads never open a session.
+// UX §§1.2, 6.7, 10, 12 and API §§3, 5, 11. Reads never open a session.
 // Recovery carries the journal artifact and exact seat, never a new turn input.
 import { Dialog } from "../components";
 import { plainProse } from "../play/thought";
 import { useState } from "preact/hooks";
+import { words } from "../workshop/http";
 import { PageButtons, usePages } from "../workshop/state";
 import { enc, query, type Actor, type Chronicle, type ContextEntry, type Interruption, type Mutation, type Page, type Turn } from "./client";
 import type { Connection, ModelList } from "../system/ConnectionsSection";
@@ -124,7 +125,8 @@ function Recovery({ root, fault }: { root: string; fault: Interruption }) {
 
 type Withheld = {slug: string; reason: string};
 type TraceBucket=(string | Withheld)[] | {count:number} | number;
-type Trace={seatId:string;seatRole:string;beatIndex:number;zoneTokens:Record<string,number>;
+type Trace={seatId?:string;seatRole:string;seatDisplayName?:string;beatIndex:number;zoneTokens:Record<string,number>;
+  rememberedBeliefCount?:number;enteredBeliefCount?:number;
   rememberedSlugs:TraceBucket;enteredOrUpdatedSlugs:TraceBucket;availableOpenedSlugs:TraceBucket;
   availableUnopenedSlugs:TraceBucket;withheldItems:TraceBucket;cacheBreakCause?:string};
 type StateChange = string | { opKind: string; wordedSummary?: string | null };
@@ -137,7 +139,7 @@ function changeLabel(kind = "", summary?: string | null) {
   // A receipt without authored prose can carry the operation name as its summary.
   const text = summary?.trim() || kind.trim();
   if (changeLabels.has(text)) return changeLabels.get(text)!;
-  if (/^[\w-]+(?:\.[\w-]+)+$/.test(text)) return title(text.replaceAll(".", " "));
+  if (/^[\w-]+(?:[._][\w-]+)+$/.test(text)) return title(text.replaceAll(/[._]+/g, " "));
   return human(text, changeLabels.get(kind) ?? "State updated");
 }
 function groupedChanges(changes: StateChange[]) {
@@ -149,7 +151,8 @@ function groupedChanges(changes: StateChange[]) {
   return Array.from(counts, ([label, count]) => <p key={label}>{label}{count > 1 && " (×" + count + ")"}</p>);
 }
 type Summary={summary:{totalCalls:number;weightedTokens:number;cacheHitRatio:number;cacheBreakCause?:string;keyStateChanges:StateChange[]};
-  calls:{callId:string;seatId?:string;seatRole:string;beatIndex:number}[];seatContextTrace:Trace[];takeId:string};
+  calls:{callId:string;seatId?:string;seatRole:string;seatDisplayName?:string;beatIndex:number}[];
+  seatContextTrace:Trace[];slugTitles?:Record<string,string>;takeId:string};
 function ZoneSheet({path,close}:{path:string;close():void}) {
   const read=useStageRead<{blocks:{text?:string;content?:string}[];canon?:unknown;toolPayloads?:unknown}>(path);
   return <Dialog title="Prompt and tools" drawer close={close}>
@@ -165,14 +168,34 @@ function Layers({data,root}:{data:Summary;root:string}) {
   const {summary,seatContextTrace:matrix,calls}=data;
   const [naming,showNames]=useState(false);
   const names = usePages();
-  const actors=useStageRead<Page<Actor>>(naming ? query("actors",{limit:25,cursor:names.cursor}) : undefined);
-  const name=(m:Trace)=>actors.data?.items.find(a=>a.seatId===m.seatId)?.displayName ?? title(m.seatRole);
-  function bucket(value: TraceBucket) {
-    if (!Array.isArray(value)) return (typeof value==="number" ? value : value?.count ?? 0)+" entries · Open Scene for details";
-    const labels = value.map(item => typeof item === "string" ? item : item.slug + " · " +
-      (item.reason === "protected_mystery" ? "Protected mystery" : item.reason === "continuity_retcon" ? "Continuity retcon" : "Behind the curtain"))
-      .filter(label => label.toLowerCase().includes(filter.trim().toLowerCase()));
-    return labels.length ? labels.map(label => <span class="pill">{label}</span>) : "None";
+  const actors=useStageRead<Page<Actor>>(naming && matrix.some(m=>m.seatId && !m.seatDisplayName)
+    ? query("actors",{limit:25,cursor:names.cursor}) : undefined);
+  const name=(m:Trace)=>m.seatDisplayName || actors.data?.items.find(a=>a.seatId===m.seatId)?.displayName || title(m.seatRole);
+  const search=filter.trim().toLowerCase();
+  function slugLabel(slug: string) {
+    const raw=data.slugTitles?.[slug];
+    const label=typeof raw==="string" ? raw.trim() : "";
+    if (label && !/^(?:belief:|book-)[0-9a-f-]{20,}$/i.test(label)) return label;
+    if (/^belief:/i.test(slug)) return "Personal belief";
+    if (/^book-[0-9a-f-]{20,}$/i.test(slug)) return "World Book article";
+    return words(slug,"Article");
+  }
+  function bucket(value: TraceBucket, beliefCount = 0) {
+    const beliefs=beliefCount>0 && (!Array.isArray(value) || !search || "personal beliefs memories perspective".includes(search))
+      ? <span class="pill">{format(beliefCount)} personal {beliefCount===1 ? "belief" : "beliefs"}</span> : null;
+    if (!Array.isArray(value)) {
+      const count=typeof value==="number" ? value : value?.count ?? 0;
+      return <>{beliefs}{beliefs && " "}{count} entries · Open Scene for details</>;
+    }
+    const labels=value.flatMap(item=>{
+      const slug=typeof item==="string" ? item : item.slug;
+      const reason=typeof item==="string" ? "" : item.reason==="protected_mystery" ? "Protected mystery" :
+        item.reason==="continuity_retcon" ? "Continuity retcon" : "Behind the curtain";
+      const label=slugLabel(slug)+(reason ? " · "+reason : "");
+      return !search || label.toLowerCase().includes(search) || slug.toLowerCase().includes(search)
+        ? [<span class="pill">{label}</span>] : [];
+    });
+    return beliefs || labels.length ? <>{beliefs}{labels}</> : "None";
   }
   const cues=["Static","Session","Scene","Current Turn"];
   return <div class="stack">
@@ -186,10 +209,10 @@ function Layers({data,root}:{data:Summary;root:string}) {
     </select> see/miss <input type="search" aria-label="Search article or subject" placeholder="Search article or subject" value={filter} onInput={e=>find(e.currentTarget.value)}/>?</div>
     <PageButtons {...names} next={actors.data?.nextCursor ?? null}/>
     {actors.error && <Status read={actors} label="Seat names"/>}
-    {matrix.map((m,i)=>!seat || Number(seat)===i+1 ? <details class="st-panel" open={!!seat || !!filter}>
+    {matrix.map((m,i)=>!seat || Number(seat)===i+1 ? <details class="st-panel" open={!!seat || !!filter ? true : undefined}>
       <summary>{name(m)} · Beat {m.beatIndex+1} · Canon Trace</summary>
-      <p>↺ Remembered in Session (Cached) · {bucket(m.rememberedSlugs)}</p>
-      <p>＋ New or Updated This Turn · {bucket(m.enteredOrUpdatedSlugs)}</p>
+      <p>↺ Remembered in Session (Cached) · {bucket(m.rememberedSlugs, m.rememberedBeliefCount ?? 0)}</p>
+      <p>＋ New or Updated This Turn · {bucket(m.enteredOrUpdatedSlugs, m.enteredBeliefCount ?? 0)}</p>
       <p>◇ Available on Request · Opened · {bucket(m.availableOpenedSlugs)} · Unopened · {bucket(m.availableUnopenedSlugs)}</p>
       <p>◈ Withheld · {bucket(m.withheldItems)}</p>
       <h4>Prompt Cache Layers</h4>
@@ -199,7 +222,7 @@ function Layers({data,root}:{data:Summary;root:string}) {
     <details><summary>Inspect call layers</summary>
       {calls.filter(c=>!seat || c.beatIndex===matrix[Number(seat)-1]?.beatIndex &&
         (c.seatId && matrix[Number(seat)-1].seatId ? c.seatId===matrix[Number(seat)-1].seatId : c.seatRole===matrix[Number(seat)-1].seatRole)).map(c=>
-        <div class="row">{title(c.seatRole)} · Beat {c.beatIndex+1}
+        <div class="row">{c.seatDisplayName ?? title(c.seatRole)} · Beat {c.beatIndex+1}
           {cues.map((cue,i)=><button onClick={()=>open(root+"/forensics/calls/"+enc(c.callId)+"/zone/z"+i)}>{cue}</button>)}
         </div>)}
     </details>

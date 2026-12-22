@@ -1,4 +1,4 @@
-// CORE §§1.3, 2.1, 3.2, 6.2 and API §§1.3–4, 3. Read selected takes directly on the read plane.
+// CORE §§1.3, 2.1, 3.2, 6.2, 8.4 and API §§1.3–4, 3. Read selected takes directly on the read plane.
 import type { Sql } from "postgres";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { defineAsyncOp, type KernelSupervisor } from "../../supervisor";
@@ -148,11 +148,32 @@ export async function readCallZone(sql:Sql,ref:TurnRef,callId:string,zone:string
   return {callId,zone:key,...row.payload};
 }
 
+type ForensicCall = {
+  callId:string; seatId?:string; seatRole:string; beatIndex:number;
+  weightedTokens?:number; cacheHitRatio?:number; cacheBreakCause?:string; modelId?:string; transport?:string;
+};
+const activeBuckets = ["rememberedSlugs","enteredOrUpdatedSlugs","availableOpenedSlugs"] as const;
+const otherBuckets = ["availableUnopenedSlugs","withheldItems"] as const;
+type BucketKey = typeof activeBuckets[number] | typeof otherBuckets[number];
+type TraceItem = string | {slug:string; reason:string};
+type TraceSeat = {
+  seatId?:string; seatRole:string; beatIndex:number; zoneTokens:Record<string,number>;
+  cacheHitRatio:number; cacheBreakCause?:string|null;
+};
+type TraceRow = TraceSeat & {
+  rememberedSlugs:string[]; enteredOrUpdatedSlugs:string[]; availableOpenedSlugs:string[];
+  availableUnopenedSlugs:string[]; withheldItems:TraceItem[]|number;
+};
+type ReportRow = TraceSeat & Record<BucketKey,TraceItem[]|{count:number}|number> & {
+  seatDisplayName:string; rememberedBeliefCount:number; enteredBeliefCount:number; withheldCount:number;
+};
+
 export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string; includeReceipts?:boolean }) {
   const {worldId,turnSeq}=ref;
   if (ref.includeReceipts ?? ref.limit!=null) return receiptReport(sql,ref);
   const [take]=await sql`WITH ${turnAt(sql,ref)} SELECT t.branch_id,t.active_take_id,k.prng_seed::text,
     k.provenance->'calls' calls,k.pre_turn_state_seq,k.post_turn_state_seq,t.phase_b1_status,t.phase_b2_status,
+    k.provenance->>'realityId' reality_id,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) label_seq,
     ARRAY(SELECT left(r.worded_summary,160) FROM lineage l JOIN rpe_v5.rpe_kernel_receipt r
       ON r.world_id=l.wid AND r.branch_id=l.bid AND r.state_seq<=l.cap
       WHERE r.literary_turn_seq=t.turn_seq AND r.op_kind NOT IN ('beat','mind.sensory','turn:lived')
@@ -160,56 +181,128 @@ export async function readTurnForensics(sql: Sql, ref: TurnRef & { limit?: numbe
     FROM chosen t JOIN rpe_v5.rpe_chronicle_take k USING(world_id,branch_id,turn_seq)
     WHERE k.take_id=t.active_take_id LIMIT 1`;
   if (!take) throw problem("not_found",404);
-  const calls=(take.calls ?? []).map((c:Record<string,unknown>)=>({callId:c.callId,seatId:c.seatId,seatRole:c.seatRole,
-    beatIndex:c.beatIndex,weightedTokens:Number(c.weightedTokens ?? 0),cacheHitRatio:Number(c.cacheHitRatio ?? 0),
-    cacheBreakCause:c.cacheBreakCause,modelId:c.modelId,transport:c.transport}));
-  const matrix=await sql`SELECT seat_id AS "seatId",seat_role AS "seatRole",beat_index AS "beatIndex",
+  const storedCalls:ForensicCall[]=take.calls ?? [];
+  const matrix=await sql<TraceRow[]>`SELECT seat_id AS "seatId",seat_role AS "seatRole",beat_index AS "beatIndex",
     zone_tokens AS "zoneTokens",cache_hit_ratio AS "cacheHitRatio",cache_break_cause AS "cacheBreakCause",
     remembered_slugs AS "rememberedSlugs",entered_or_updated_slugs AS "enteredOrUpdatedSlugs",
     available_opened_slugs AS "availableOpenedSlugs",available_unopened_slugs AS "availableUnopenedSlugs",
     withheld_items AS "withheldItems" FROM rpe_v5.rpe_turn_seat_context_trace
     WHERE world_id=${worldId} AND branch_id=${take.branch_id} AND literary_turn_seq=${turnSeq} AND take_id=${take.active_take_id}
     ORDER BY beat_index,seat_id LIMIT 24`;
+  // Pin both label lookups to this take. Later renames and sibling branches
+  // must not rewrite an earlier trace. Resolve tombstones before filtering.
+  const atTurn={...ref,asOfStateSeq:Number(take.label_seq),realityId:take.reality_id};
+  const entityId=(seatId?:string)=>typeof seatId==="string" ? seatId.trim().replace(/^(character|ensemble|understudy):/,"") : "";
+  const entityIds=[...new Set([...matrix,...storedCalls].map(row=>entityId(row.seatId)).filter(Boolean))];
+  const names=new Map<string,string>();
+  if (entityIds.length) {
+    const rows=await sql`WITH ${turnAt(sql,atTurn)}
+      SELECT entity_id,canonical_name FROM (
+        SELECT DISTINCT ON (e.entity_id) e.entity_id,e.canonical_name,e.deleted
+        FROM lineage l JOIN rpe_v5.rpe_entity_rev e ON e.world_id=l.wid AND e.branch_id=l.bid AND e.state_seq<=l.cap
+        WHERE e.reality_id=(SELECT rid FROM cut) AND e.entity_id=ANY(${entityIds}::text[])
+        ORDER BY e.entity_id,l.hop DESC,e.state_seq DESC
+      ) latest WHERE NOT deleted LIMIT ${entityIds.length}`;
+    for (const row of rows) if (row.canonical_name.trim()) names.set(row.entity_id,row.canonical_name.trim());
+  }
+  function displaySeat(seatId:string|undefined, seatRole:string) {
+    const name=names.get(entityId(seatId));
+    if (name) return name;
+    const role=seatRole?.trim().toLowerCase().replace(/[-_\s]+/g," ") || "unspecified";
+    if (role==="gm") return "GM";
+    if (role==="co gm") return "Co-GM";
+    return role.replace(/\b[a-z]/g,letter=>letter.toUpperCase());
+  }
+  const calls:(ForensicCall & {seatDisplayName:string})[]=storedCalls.map(c=>({
+    callId:c.callId,seatId:c.seatId,seatRole:c.seatRole,seatDisplayName:displaySeat(c.seatId,c.seatRole),beatIndex:c.beatIndex,
+    weightedTokens:Number(c.weightedTokens ?? 0),cacheHitRatio:Number(c.cacheHitRatio ?? 0),
+    cacheBreakCause:c.cacheBreakCause,modelId:c.modelId,transport:c.transport}));
   let tokens=0,hits=0;
-  for (const c of calls) {tokens+=c.weightedTokens;hits+=c.cacheHitRatio;}
+  for (const c of calls) {tokens+=c.weightedTokens ?? 0;hits+=c.cacheHitRatio ?? 0;}
   const cacheHitRatio=calls.length ? hits/calls.length:0;
-  const cause=matrix.find(t=>t.cacheBreakCause)?.cacheBreakCause ?? calls.find((c:{cacheBreakCause?:string})=>c.cacheBreakCause)?.cacheBreakCause;
+  const cause=matrix.find(t=>t.cacheBreakCause)?.cacheBreakCause ?? calls.find(c=>c.cacheBreakCause)?.cacheBreakCause;
   const summary={totalCalls:calls.length,weightedTokens:Math.round(tokens),cacheHitRatio,
     ...(cacheHitRatio<0.8 && {cacheBreakCause:String(cause ?? "Cold prefix").replace(/[\r\n]/g," ").slice(0,160)}),
     keyStateChanges:take.changes};
+  const seatContextTrace:ReportRow[]=matrix.map(m=>{
+    const rememberedSlugs=m.rememberedSlugs.filter(slug=>!slug.startsWith("belief:"));
+    const enteredOrUpdatedSlugs=m.enteredOrUpdatedSlugs.filter(slug=>!slug.startsWith("belief:"));
+    return {...m,seatDisplayName:displaySeat(m.seatId,m.seatRole),rememberedSlugs,enteredOrUpdatedSlugs,
+      rememberedBeliefCount:m.rememberedSlugs.length-rememberedSlugs.length,
+      enteredBeliefCount:m.enteredOrUpdatedSlugs.length-enteredOrUpdatedSlugs.length,
+      withheldCount:Array.isArray(m.withheldItems) ? m.withheldItems.length : Number(m.withheldItems)};
+  });
   const report={turnSeq,takeId:take.active_take_id,seed:take.prng_seed,preTurnStateSeq:Number(take.pre_turn_state_seq),
     postTurnStateSeq:Number(take.post_turn_state_seq),phaseB1Status:take.phase_b1_status,phaseB2Status:take.phase_b2_status,
-    summary,calls,seatContextTrace:matrix.map(({withheldItems,...m})=>({...m,
-      withheldItems,withheldCount:Array.isArray(withheldItems) ? withheldItems.length:Number(withheldItems)}))};
+    summary,calls,seatContextTrace,slugTitles:{} as Record<string,string>};
+  const limit=23*1024;
+  const reportBytes=()=>Buffer.byteLength(JSON.stringify(report));
   // Keep active canon searchable when the unopened or withheld lists alone
   // push the initial report over budget. The stored trace stays intact.
-  function countBuckets(keys: readonly string[]) {
-    for (const row of report.seatContextTrace) {
-      const fields=row as Record<string,unknown>;
-      for (const key of keys) {
-        const value=fields[key];
-        if (Array.isArray(value)) fields[key]={count:value.length};
+  function countBuckets(keys: readonly BucketKey[]) {
+    for (const row of seatContextTrace) for (const key of keys) {
+      const value=row[key];
+      if (Array.isArray(value) && value.length) row[key]={count:value.length};
+    }
+  }
+  if (reportBytes()>=limit) {
+    countBuckets(otherBuckets);
+    if (reportBytes()>=limit) {
+      countBuckets(activeBuckets);
+      for (const c of calls) {delete c.modelId; delete c.cacheBreakCause;}
+    }
+    if (reportBytes()>=limit) {
+      for (const row of seatContextTrace) delete row.cacheBreakCause;
+      report.calls=calls.map(({callId,seatId,seatRole,seatDisplayName,beatIndex})=>({callId,seatId,seatRole,seatDisplayName,beatIndex}));
+    }
+    if (reportBytes()>=limit) {
+      for (const row of seatContextTrace) delete row.seatId;
+      for (const c of report.calls) delete c.seatId;
+    }
+  }
+  function visibleSlugs() {
+    const slugs=new Set<string>();
+    for (const key of [...activeBuckets,...otherBuckets]) for (const row of seatContextTrace) {
+      const items=row[key];
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        const slug=typeof item==="string" ? item : item.slug;
+        if (slug && !slug.startsWith("belief:")) slugs.add(slug);
+      }
+    }
+    return [...slugs];
+  }
+  const slugs=visibleSlugs();
+  if (slugs.length) {
+    const titles=new Map<string,string>();
+    for (let i=0;i<slugs.length;i+=200) {
+      const rows=await sql`WITH ${turnAt(sql,atTurn)}
+        SELECT slug,title FROM (
+          SELECT DISTINCT ON (a.slug) a.slug,a.title,a.deleted
+          FROM lineage l JOIN rpe_v5.rpe_wiki_article a ON a.world_id=l.wid AND a.branch_id=l.bid AND a.state_seq<=l.cap
+          WHERE a.slug=ANY(${slugs.slice(i,i+200)}::text[])
+          ORDER BY a.slug,l.hop DESC,a.state_seq DESC
+        ) latest WHERE NOT deleted LIMIT 200`;
+      for (const row of rows) if (row.title.trim()) titles.set(row.slug,row.title.trim());
+    }
+    report.slugTitles=Object.fromEntries(titles);
+    if (reportBytes()>=limit) {
+      countBuckets(otherBuckets);
+      // Spend the remaining bytes on titles still in view, in bucket order.
+      // Count the colon and comma for each pair, minus the first comma.
+      report.slugTitles=Object.create(null);
+      let bytes=reportBytes()-1;
+      for (const slug of visibleSlugs()) {
+        const title=titles.get(slug);
+        if (!title) continue;
+        const cost=Buffer.byteLength(JSON.stringify(slug))+Buffer.byteLength(JSON.stringify(title))+2;
+        if (bytes+cost>=limit) continue;
+        report.slugTitles[slug]=title;
+        bytes+=cost;
       }
     }
   }
-  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
-    countBuckets(["availableUnopenedSlugs","withheldItems"]);
-    if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
-      countBuckets(["rememberedSlugs","enteredOrUpdatedSlugs","availableOpenedSlugs"]);
-      for (const c of calls) {delete c.modelId; delete c.cacheBreakCause;}
-    }
-  }
-  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
-    for (const row of report.seatContextTrace) {
-      const fields=row as Record<string,unknown>;
-      delete fields.cacheBreakCause;
-      delete fields.seatId;
-    }
-  }
-  if (Buffer.byteLength(JSON.stringify(report))>=23*1024) {
-    report.calls=calls.map((c:{callId:string;seatRole:string;beatIndex:number})=>({
-      callId:c.callId,seatRole:c.seatRole,beatIndex:c.beatIndex}));
-  }
+  if (reportBytes()>=limit) throw problem("page_too_large",413);
   return report;
 }
 async function receiptReport(sql: Sql, ref: TurnRef & { limit?: number; beforeReceiptId?: string }) {

@@ -38,6 +38,10 @@ export class KernelCursors {
   constructor(private records:RecordSession, private entities:EntityState[], private clockMs:number,
     private budget:GuestBudget) {}
 
+  hasChanges(): boolean {
+    return this.after.size > 0;
+  }
+
   async readEntity(id:string,target:Target) {
     this.budget.query(target);
     const known=this.entities.find(e=>e.entityId===id);
