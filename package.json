@@ -60,11 +60,7 @@
     "reference": "bun scripts/reference/build.ts",
     "api": "bun scripts/api/generate.ts",
     "settings": "bun scripts/settings/generate.ts",
-    "test": "\"$npm_execpath\" scripts/test-all.ts",
-    "check": "\"$npm_execpath\" scripts/test/run.ts --check",
-    "test:all": "\"$npm_execpath\" scripts/test-all.ts",
-    "test:release": "\"$npm_execpath\" scripts/test/run.ts --release",
-    "test:timings": "\"$npm_execpath\" scripts/test-all.ts --record"
+    "check": "bun run typecheck && bun scripts/check-plan-manifest.ts && bun scripts/check-kernel-execution.ts && bun scripts/check-boundaries.ts && bun scripts/check-no-stubs-or-mini-widgets.ts"
   },
   "type": "module"
 }

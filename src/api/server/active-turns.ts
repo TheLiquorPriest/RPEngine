@@ -2,6 +2,7 @@
 // work and cancellation have drained. Only idle recovery records are evictable.
 import { ROOT_CONVERSATION_ID, type TaskGraph } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, openSessionClient, type RphDaemonHandle } from "rp-harness";
+import { flightLog, type FlightLogArea, type FlightLogFields, type FlightLogLevel, type FlightLogger } from "../../kernel/log";
 import { BoundedLru } from "../../supervisor";
 import { humanizeToolName, type SeatProgress, type TurnProgress } from "../../pipeline/phase-a/progress";
 import type { ReplyDraftPart } from "../../pipeline/phase-a/draft";
@@ -10,46 +11,7 @@ import { ApiFault, conflict, ref, type Context } from "./wire";
 import type { TurnSubmission } from "./history";
 
 export { humanizeToolName };
-export type FlightLogLevel = "debug" | "info" | "warn" | "error";
-export type FlightLogArea = "runtime" | "migration" | "http" | "turn" | "seat" | "draft" | "chord" | "update";
-export interface FlightLogFields {
-  readonly area: FlightLogArea;
-  readonly event: string;
-  readonly message: string;
-  readonly worldId?: string;
-  readonly branchId?: string;
-  readonly turnSeq?: number;
-  readonly takeId?: string;
-  readonly jobId?: string;
-  readonly seatId?: string;
-  readonly role?: string;
-  readonly connectionId?: string;
-  readonly connectionName?: string;
-  readonly modelId?: string;
-  readonly effort?: string;
-  readonly tool?: string;
-  readonly toolLabel?: string;
-  readonly durationMs?: number;
-  readonly status?: number | string;
-  readonly data?: Readonly<Record<string, unknown>>;
-}
-export interface FlightLogger {
-  log(level: FlightLogLevel, fields: FlightLogFields): void;
-  debug(fields: FlightLogFields): void;
-  info(fields: FlightLogFields): void;
-  warn(fields: FlightLogFields): void;
-  error(fields: FlightLogFields): void;
-  flush(): Promise<void>;
-}
-
-export const consoleFlight:FlightLogger={
-  log(level,fields) { console[level](JSON.stringify({atMs:Date.now(),level,...fields})); },
-  debug(fields) { this.log("debug",fields); },
-  info(fields) { this.log("info",fields); },
-  warn(fields) { this.log("warn",fields); },
-  error(fields) { this.log("error",fields); },
-  flush() { return Promise.resolve(); }, // Lines are written directly, without a queue.
-};
+export type { FlightLogArea, FlightLogFields, FlightLogLevel, FlightLogger };
 
 export type ActiveTurnPhase = "a0" | "cast" | "narrator" | "b1" | "b2" | "stopping";
 export type ActiveTurnStatus = "running" | "stopping" | "aborted" | "faulted";
@@ -259,7 +221,7 @@ function update(c:Context,t:ActiveTurnState,event?:Omit<ActiveTurnActivityEvent,
 }
 const fields=(c:Context,t:ActiveTurnState)=>({...ref(c),turnSeq:t.turnSeq,takeId:t.takeId,area:"turn" as const});
 export function progress(c:Context,t:ActiveTurnState):TurnProgress {
-  const log=c.owner!.flightLog ?? consoleFlight;
+  const log=c.owner!.flightLog ?? flightLog;
   const base=fields(c,t);
   const event=(kind:ActiveTurnActivityEvent["kind"],summary:string,s?:SeatProgress)=>
     update(c,t,{kind,summary,seatId:s?.seatId,displayName:s?.displayName});
@@ -353,7 +315,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
 
 export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|undefined,
   run:(context:Context,turn:ActiveTurnState)=>Promise<unknown>) {
-  const {daemon,lifetimeSignal,flightLog:log=consoleFlight}=c.owner!;
+  const {daemon,lifetimeSignal,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon);
   registry.requireIdle(c.b);
   const controller=new AbortController(),now=Date.now();
@@ -443,7 +405,7 @@ async function abortSession(c:Context,sessionId:string,conversations:Set<number>
 }
 
 export async function abortTurn(c:Context,turnSeq:number) {
-  const {daemon,notifyBranch,flightLog:log=consoleFlight}=c.owner!;
+  const {daemon,notifyBranch,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon),pending=registry.stops.get(c.b);
   if (pending) return pending.turnSeq===turnSeq ? pending.done : conflict();
   const t=registry.active.get(c.b);

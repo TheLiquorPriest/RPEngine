@@ -22,8 +22,9 @@ import { authentication, authorizeRequest, ownerKey } from "../auth";
 import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
 import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
+import { configureFlightLog, flightLog as defaultFlightLog } from "../../kernel/log";
 import { createProviders, type ModelSelection } from "./providers";
-import { consoleFlight, drainTurns, turnsFor, type FlightLogger } from "./active-turns";
+import { drainTurns, turnsFor, type FlightLogger } from "./active-turns";
 import { defaultSavedModel } from "./history";
 import { hostTools } from "./tools";
 import { execute, lookup, type RpeV5ServiceHooks } from "./operations";
@@ -226,7 +227,8 @@ async function startRuntime(options:RpeV5Options) {
   let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
   const lifetime=new AbortController();
-  const flightLog=options.flightLog ?? consoleFlight;
+  if (!options.flightLog) configureFlightLog(dataDir);
+  const flightLog=options.flightLog ?? defaultFlightLog;
   const close = (drain=false) => closing ??= (async () => {
     // Recovery can originate on this listener. Keep that request alive for
     // the socket's response while the successor opens on the original port.

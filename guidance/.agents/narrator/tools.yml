@@ -1,11 +1,8 @@
 tools:
-  - write_reply
   - chronicle_span
   - canon_read
   - picture_draw
   - friction
-  - say
-  - listen
   - window
   - tool_search
 restrictions:

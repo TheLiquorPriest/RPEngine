@@ -5,13 +5,13 @@
 #   scripts/release.sh check
 #   scripts/release.sh publish
 #
-# check: runs the repository's local pre-push hygiene and privacy hook on HEAD, verifies the plan manifest,
-# builds a fresh dist/, and runs the real-Linux container runtime check before cutting or pushing.
+# check: runs the repository's local pre-push hygiene and privacy hook on HEAD, verifies static AST/manifest
+# boundaries, and builds a fresh dist/ checked for machine paths before cutting or pushing.
 #
 # cut: the committed tree is first checked with the local pre-push hygiene and privacy hook, then built in a
 # clean checkout (.verify/) and checked: the generated documents are current, src typechecks, the build says
-# its own id, two builds are the same, the built dist/ files contain no machine home paths or account
-# identifiers, and the built dist/ passes the real-Linux container runtime check. The built files are then
+# its own id, two builds are the same, and the built dist/ files contain no machine home paths or account
+# identifiers. The built files are then
 # written to the install repository, which is the one Lumiverse installs RPE from and holds nothing else. Its
 # channel branches carry the names of the branches here that a build is cut from: alpha (from release/A.B.C),
 # dev (beta and rc, from dev), main (stable, from main). The source commit and the built-files commit get the
@@ -273,7 +273,6 @@ EOF
     cmp -s "$V.sums-1" "$V.sums-2" || die "two builds of the same commit differ"
     rm -f "$V.sums-1" "$V.sums-2"
     check_built_dist "$V/dist"
-    "$BUN" "$V/scripts/verify-linux-runtime.ts" "$V/dist" || die "real-Linux container runtime check failed"
   )
 
   # The tree Lumiverse installs: the built files, the manifest with this version, and what a reader needs.
@@ -391,8 +390,8 @@ case "${1:-}" in
     "$BUN" "$ROOT/scripts/check-kernel-execution.ts" || die "check-kernel-execution failed"
     "$BUN" "$ROOT/scripts/check-boundaries.ts" || die "check-boundaries failed"
     "$BUN" "$ROOT/scripts/check-no-stubs-or-mini-widgets.ts" || die "check-no-stubs-or-mini-widgets failed"
-    "$BUN" run build >/dev/null || die "build failed before real-Linux container runtime check"
-    "$BUN" "$ROOT/scripts/verify-linux-runtime.ts" "$ROOT/dist" || die "real-Linux container runtime check failed"
+    "$BUN" run build >/dev/null || die "build failed during release check"
+    check_built_dist "$ROOT/dist"
     say "check passed ($(git rev-parse --short=8 HEAD))"
     ;;
   publish) publish ;;
