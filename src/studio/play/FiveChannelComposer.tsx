@@ -20,7 +20,7 @@ interface Props {
   seatId?: string;
   disabled: boolean;
   snippets: readonly Snippet[];
-  send(input: TurnInput): Promise<void>;
+  send(input: TurnInput, accepted: () => void): Promise<void>;
   upload(file: File): Promise<string>;
   command(name: string, args: string): Promise<void>;
   canWhisper: boolean;
@@ -57,7 +57,6 @@ export function FiveChannelComposer(props: Props) {
   const [modified, configure] = useState(false);
   const [files, attach] = useState<{ title: string; hash: string }[]>([]);
   const [warning, warn] = useState("");
-  const [unsent, restore] = useState<string>();
   const action = useAction(), upload = useAction();
   const field = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
@@ -116,20 +115,15 @@ export function FiveChannelComposer(props: Props) {
           return warn("Send your question separately or choose Steer Next Beat.");
         }
         const workflowOverride = owner && workflow !== "Auto" ? workflow.toLowerCase() as TurnWorkflowKind : undefined;
-        // Free the editor for the next draft now. A late response must never erase work in progress.
-        currentDraft.current = "";
-        update("");
-        try {
-          await props.send({ rawInput, newestInputMode: mode, oocMode: outside || cmd ? ooc : undefined,
-            pacingPolicy: early ? "reply_first_stream_early" : "full_table_before_release",
-            workflowOverride, lineActorId: workflowOverride === "line" ? seatId : undefined,
-            prefillPrefix: props.prefill || undefined, attachmentMediaHashes: files.length ? files.map(f => f.hash) : undefined });
+        // Keep the original until acceptance. Never erase typing during a slow acknowledgement.
+        await props.send({ rawInput, newestInputMode: mode, oocMode: outside || cmd ? ooc : undefined,
+          pacingPolicy: early ? "reply_first_stream_early" : "full_table_before_release",
+          workflowOverride, lineActorId: workflowOverride === "line" ? seatId : undefined,
+          prefillPrefix: props.prefill || undefined, attachmentMediaHashes: files.length ? files.map(f => f.hash) : undefined }, () => {
+          if (currentDraft.current === value) update("");
           attach(old => old.filter(f => !files.includes(f)));
-        } catch (error) {
-          if (currentDraft.current) restore(old => old ? old + "\n" + value : value);
-          else update(value);
-          throw error;
-        }
+          if (props.prefill) props.clearPrefill();
+        });
       }
     });
   }
@@ -137,10 +131,6 @@ export function FiveChannelComposer(props: Props) {
     <div class="play-options row">
       <button aria-label="Channels & Pacing" onClick={() => show(true)}>+ Channels &amp; Pacing</button>
       {props.tools}
-      {unsent && <button onClick={() => {
-        update(unsent + (value ? "\n" + value : ""));
-        restore(undefined);
-      }}>Restore previous draft</button>}
       {thought && <span class="pill" data-tone="info">Private to your character</span>}
       {outside && <span class="pill">{ooc === "turn_direction" ? "Steer Next Beat" :
         ooc === "pure_ruling" ? "Ask GM / Table" : "OOC"}</span>}

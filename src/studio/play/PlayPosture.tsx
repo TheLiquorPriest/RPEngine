@@ -7,13 +7,15 @@ import { allPages } from "../library/client";
 import { Dialog } from "../components";
 import { useMode } from "../tokens";
 import { explain, StudioError, words } from "../workshop/http";
-import { ReadStatus, useAction, useRead, useRevision } from "../workshop/state";
+import { ReadStatus, useAction, useRead } from "../workshop/state";
 import { ChronicleCanvas, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
 import { FiveChannelComposer } from "./FiveChannelComposer";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, useDesktop, type ActionHost } from "./TurnActions";
-import { createHttpPlayClient, encode, route, type PlayPostureProps, type Recovery, type TurnInput } from "./client";
+import { createHttpPlayClient, encode, route, type PlayPostureProps, type TurnInput } from "./client";
+import { LiveTurnStage } from "./LiveTurnStage";
+import { faultKey, useLiveTurn } from "./liveTurn";
 import { ChangesTray, SceneBrief, SceneStrip, useSceneInfo, TableChip, type Round } from "./SceneTools";
 import { restoreAnchor, saveAnchor, useChronicle, type Anchor } from "./window";
 
@@ -24,12 +26,10 @@ interface ReaderProps extends PlayPostureProps {
 }
 
 export function PlayPosture(props: ReaderProps) {
-  const { worldId, branchId, seatId, principalKind } = props;
+  const { worldId, branchId, explicitStepSeatId, principalKind } = props;
   const veilOpen = principalKind === "owner" && props.veilOpen;
-  const key = JSON.stringify(["play", worldId, branchId, principalKind, seatId, veilOpen, ...props.asOfTurnSeq == null ? [] : [props.asOfTurnSeq]]);
-  const version = useRevision(props.client);
-  const povVersion = useRevision(props.povClient);
-  return <Reader key={key + version + "/" + povVersion} {...props} veilOpen={veilOpen} storageKey={key} />;
+  const key = JSON.stringify(["play", worldId, branchId, principalKind, veilOpen, explicitStepSeatId, ...props.asOfTurnSeq == null ? [] : [props.asOfTurnSeq]]);
+  return <Reader key={key} {...props} veilOpen={veilOpen} storageKey={key} />;
 }
 
 interface Actor { entityId: string; canonicalName: string; speakerColor?: string; portraitSha256?: string }
@@ -38,10 +38,10 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const readOnly=!!props.readOnly || props.asOfTurnSeq!=null;
   const owner = principalKind === "owner" && !readOnly;
   const wide=useDesktop();
-  const client = useMemo(() => props.client ?? createHttpPlayClient(props), [props.client]);
+  const client = useMemo(() => props.client ?? createHttpPlayClient(props), [props.client, seatId]);
   // The journal is a character's view even when the host is running the table with the Veil open.
   const pov = useMemo(() => props.povClient ?? (veilOpen && seatId && !props.client ?
-    createHttpPlayClient({ ...props, veilOpen: false }) : client), [client, props.povClient]);
+    createHttpPlayClient({ ...props, veilOpen: false }) : client), [client, props.povClient, seatId]);
   const jump=props.jumpTurnSeq ?? Number(new URLSearchParams(location.hash.split("?")[1]).get("turn"));
   const original=useMemo(()=>props.jumpFrom ?? restoreAnchor(storageKey),[storageKey,props.jumpFrom]);
   const anchor=jump>0 ? {seq:jump,offset:0} : original;
@@ -50,7 +50,8 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     return prior && jump>0 && prior.seq>jump ? {prior,jump} : undefined;
   });
   const position = useRef(anchor);
-  const shelf = useChronicle(client, props.initialPage, active, position, live?.headSeq);
+  const following = useRef(!anchor);
+  const shelf = useChronicle(client, props.initialPage, active, position, live?.headSeq, following);
   const { page } = shelf;
   const latest = page?.asOfTurnSeq ?? 0;
   const scene=live?.scene ?? page?.scene;
@@ -81,8 +82,8 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const portal=useContext(Receipts);
   const local=useReceipts(storageKey);
   const offer=portal ?? local.show;
-  const [problem, pause] = useState<Recovery>();
-  const [recovered, resolve] = useState<string>();
+  const work = useLiveTurn({ client, live, page, latest, load: shelf.load, draft, edit, offer, owner });
+  const { recovery } = work;
   const [overrides, override] = useState<Settings>({});
   const action = useAction();
   const settings = useRead(async signal => {
@@ -121,7 +122,6 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     const portraits = new Map(images.filter(m => m.targetKind === "entity_portrait").map(m => [m.targetId, m.mediaSha256]));
     return new Map(cast.map(a => [a.entityId, { ...a, portraitSha256: portraits.get(a.entityId) }]));
   }, [client, active, !!settings.data, reading.portraits, !!page, at]);
-  const recovery = problem ?? (live?.recovery?.artifactId === recovered ? undefined : live?.recovery);
   const newest = page?.items.at(-1);
   const phase1 = live?.phaseB1Status ?? (newest?.turnSeq === latest ? newest.phaseB1Status : undefined);
   const phase2 = live?.phaseB2Status ?? (newest?.turnSeq === latest ? newest.phaseB2Status : undefined);
@@ -129,23 +129,12 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   // next reply starts. Its first snapshot can also contain that old draft.
   const settled=live?.turnSeq===latest && (!live.working || newest?.turnSeq===latest &&
     live.parts?.length===newest.beats.length && live.parts.every((part,i)=>part.prose===newest.beats[i].proseLiteral));
-  const parts=settled || live?.turnSeq!=null && live.turnSeq<latest ? undefined : live?.parts;
+  const parts=work.current || settled || live?.turnSeq!=null && live.turnSeq<latest ? undefined : live?.parts;
   const inProgress = parts?.findIndex(p => p.status !== "released") ?? -1;
   const staging = inProgress >= 0;
-  const status = staging && !recovery ? "Staging Beat " + (inProgress + 1) + " of " + parts!.length + "…" : phase1 === "pending" ? "Updating world…" :
-    phase2 === "pending" ? "Settling memories…" : sending ? "Sending…" : "";
+  const status = work.current ? "" : staging && !recovery ? "Staging Beat " + (inProgress + 1) + " of " + parts!.length + "…" :
+    phase1 === "pending" ? "Updating world…" : phase2 === "pending" ? "Settling memories…" : "";
   const faulted = phase1 === "faulted" || phase2 === "faulted";
-  function fault(error: unknown) {
-    if (!(error instanceof StudioError)) return;
-    const { details, code } = error.error;
-    if (typeof details?.artifactId === "string" && typeof details.turnSeq === "number") {
-      pause({ artifactId: details.artifactId, turnSeq: details.turnSeq, cause: error.message,
-        refused: code === "provider_policy_refusal",
-        preservedRequestId: typeof details.preservedRequestId === "string" ? details.preservedRequestId : undefined,
-        fallbackConnectionId: typeof details.fallbackConnectionId === "string" ? details.fallbackConnectionId : undefined,
-        fallbackAvailable: details.fallbackAvailable !== false });
-    }
-  }
   const refresh = () => { void shelf.load("refresh"); };
   const host: ActionHost = {
     client, head, latest, seatId, open: veilOpen, owner, readOnly, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
@@ -165,7 +154,6 @@ function Reader(props: ReaderProps & { storageKey: string }) {
       if (seq > latest) void shelf.load("latest");
       else refresh();
     },
-    showReceipt:offer,
     undoable(summary, result) {
       if (!result.receiptId) {
         announce("The turn was removed, but the server didn’t return an Undo receipt.");
@@ -185,13 +173,13 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     prefill: prefix,
     insert: text => edit(old => old ? old + "\n" + text : text),
     notice: announce,
-    fault,
+    fault: work.fault, submit: work.submit, working: !!work.current || !!work.submitting || sending,
   };
   async function save(values: Settings) {
     if (owner) await client.settings.write("/settings/values", { scope: "global", values }, undefined, "PUT");
     override(old => ({ ...old, ...values }));
   }
-  async function send(input: TurnInput) {
+  async function send(input: TurnInput, accepted: () => void) {
     sendingTurn(true);
     try {
       if (stageMove && table.data) {
@@ -199,15 +187,11 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         if (input.prefillPrefix || input.attachmentMediaHashes?.length || input.newestInputMode!=="normal" || input.workflowOverride)
           throw new StudioError({code:"schema_invalid",message:"Stage a normal move without attachments, workflow changes or an opening."});
         await client.write("/table-turn/stage",{seatId,roundSeq:table.data.roundSeq,rawInput:input.rawInput,ready:true});
-        table.refresh();announce("Move ready for this round.");return;
+        table.refresh();announce("Move ready for this round.");return accepted();
       }
-      await client.write("/turns/send", { ...input, expectedHeadSeq: head,sceneFocalizerActorId:veilOpen && focalizer || undefined });
-      prefix("");
-      pause(undefined);
-      void shelf.load("latest");
-    } catch (error) {
-      fault(error);
-      throw error;
+      await work.submit({ path: "/turns/send", turnSeq: latest + 1, rawInput: input.rawInput, accepted,
+        workflowLabel: input.oocMode === "pure_ruling" ? "Answering ruling" : input.workflowOverride === "line" ? "Direct line" : "Writing scene",
+        body: { ...input, expectedHeadSeq: head, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
     } finally {
       sendingTurn(false);
     }
@@ -284,23 +268,35 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         </div>}
         {notice && <div role="status" class="row">{notice}<button aria-label="Dismiss" onClick={() => announce("")}>×</button></div>}
         {action.error && <p role="alert">{explain(action.error)}</p>}
+        {!!live?.error && !work.current && !recovery && <ReadStatus label="Turn status" error={live.error} refresh={live.refresh} />}
         {shelf.failure && <ReadStatus label="Chronicle" error={shelf.failure.error}
           refresh={() => void shelf.load(shelf.failure!.seek)} />}
-        {owner && recovery && <RecoveryCard key={recovery.artifactId} fault={recovery} client={client}
-          recovered={() => { resolve(recovery.artifactId); pause(undefined); void shelf.load("latest"); }} />}
       </div>
-      {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, storageKey }} turns={page.items} target={shelf.target}
-        live={live && { ...live, parts, thinking: veilOpen ? live.thinking : undefined }} actors={actors.data}
+      {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, following, storageKey }} turns={page.items} target={shelf.target}
+        live={live && { ...live, parts, recovery, thinking: veilOpen && !work.current ? live.thinking : undefined,
+          activeTurn: work.turn ?? (live.activeTurn?.status === "faulted" && recovery ? live.activeTurn : undefined) }}
+        progress={work.current} restored={!!recovery?.restorableDraft && draft===recovery.restorableDraft} actors={actors.data}
         earlier={shelf.older} later={shelf.newer} load={edge => { if (!shelf.failure) void shelf.load(edge); }}
         onOpenStage={props.onOpenStage} /> : !shelf.failure && <div class="play-loading"><ReadStatus label="Chronicle" refresh={refresh} /></div>}
       {brief && active && veilOpen && <SceneBrief {...{client,head,focus,focalizer}} personas={props.personas ?? []} scene={scene} changed={refresh} close={()=>briefing(false)}/>}
+      <div class="play-live-dock">
+        {!readOnly && work.current ? <LiveTurnStage key={work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
+          visible={active} showrunner={veilOpen && owner} stage={route(props,"stage/campfire")}
+          stopping={work.stopping} stop={() => void work.stop()} error={work.stopError} /> :
+          !readOnly && recovery && (owner || work.localGateway) ? <RecoveryCard key={faultKey(recovery)} fault={recovery} client={client}
+            home={route(props,"")} showrunner={veilOpen} draft={draft} restore={edit}
+            check={() => work.checkStatus(recovery)} recover={body => work.recover(recovery,body)} /> :
+          work.submitting ? <strong data-tone="info">◔ Turn #{work.submitting.turnSeq}
+            {veilOpen && owner && " · " + work.submitting.workflowLabel} · Setting the scene</strong> :
+          sending && stageMove ? <strong data-tone="info">◔ Staging move…</strong> : null}
+      </div>
       {!readOnly && <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
         {vtt && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
           people={props.personas ?? []} refresh={table.refresh}/>}
         <ChangesTray {...{client,head}} changed={refresh}/>
         {veilOpen && <button onClick={()=>{props.onCloseAssistant?.();open(false);briefing(true);}}>Scene Brief &amp; Director’s Note</button>}
-      </>} value={draft} update={edit} prefill={prefill} clearPrefill={() => prefix("")} owner={owner}
-        seatId={seatId} disabled={!page || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
+      </>} value={draft} update={edit} prefill={prefill} clearPrefill={() => prefix(current => current === prefill ? "" : current)} owner={owner}
+        seatId={seatId} disabled={!page || host.working || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
         canWhisper={!!props.onWhisper} canRoll={veilOpen}
         snippets={Array.isArray(snippets) ? snippets.filter((s): s is Snippet => typeof s?.id === "string" &&
           typeof s.label === "string" && typeof s.text === "string") : []} />}

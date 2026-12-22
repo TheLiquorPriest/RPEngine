@@ -12,9 +12,54 @@ export function words(value: string, fallback: string): string {
 export class SignInRequired extends Error {}
 
 export class StudioError extends Error {
-  constructor(readonly error: ApiErrorEnvelope["error"]) {
+  constructor(readonly error: ApiErrorEnvelope["error"] | {
+    code: "gateway_timeout"; message: string; details: Record<string, unknown> & { status: number; gateway: true };
+  }) {
     super(words(error.message, "Check the latest values and try again."));
   }
+}
+
+// API §12.1. A lost response says nothing about whether a write ran. Never
+// retry here, and never surface proxy HTML or a raw parser error as story text.
+export class GatewayError extends StudioError {
+  constructor(status = 0, readonly upstream?: StudioError) {
+    super({ code: "gateway_timeout", message: "The server connection was interrupted.",
+      details: { status, gateway: true } });
+  }
+}
+export async function studioFetch(url: string, init: RequestInit) {
+  try {
+    const response = await fetch(url, init);
+    // A provider refusal or a disconnected local app can also use 502
+    // (API §1.3). Keep that evidence for recovery if Chronicle has no row.
+    if ([502, 504, 524].includes(response.status)) {
+      const body = await readJson<ApiErrorEnvelope>(response, init.signal);
+      const upstream = typeof body?.error?.message === "string" ? new StudioError(body.error) : undefined;
+      throw new GatewayError(response.status, upstream);
+    }
+    if (response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw new GatewayError(response.status);
+    return response;
+  } catch (error) {
+    if (init.signal?.aborted || error instanceof GatewayError) throw error;
+    throw new GatewayError();
+  }
+}
+export async function readJson<T>(response: Response, signal?: AbortSignal | null): Promise<T> {
+  try {
+    const text = await response.text();
+    const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (type !== "application/json" && !type?.endsWith("+json")) throw new GatewayError(response.status);
+    return JSON.parse(text) as T;
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    throw new GatewayError(response.status);
+  }
+}
+export async function studioJson<T>(response: Response, signal?: AbortSignal | null): Promise<T> {
+  if (response.ok) return readJson<T>(response, signal);
+  const body = await readJson<ApiErrorEnvelope>(response, signal);
+  if (typeof body?.error?.message === "string") throw new StudioError(body.error);
+  throw Error("Unexpected response");
 }
 
 export function explain(error: unknown) {
@@ -35,17 +80,12 @@ export function studioRequests(baseUrl: string) {
   const root = baseUrl.replace(/\/+$/, "") + "/api/v1";
   let session: Promise<string> | undefined;
   async function read<T>(path: string, init: RequestInit): Promise<T> {
-    const res = await fetch(root + path, { credentials: "same-origin", ...init });
+    const res = await studioFetch(root + path, { credentials: "same-origin", ...init });
     if (res.status === 401 || res.status === 403) {
       session = undefined;
       throw new SignInRequired();
     }
-    const body = await res.json();
-    if (!res.ok) {
-      if (typeof body?.error?.message === "string") throw new StudioError(body.error);
-      throw Error("Unexpected response");
-    }
-    return body;
+    return studioJson<T>(res, init.signal);
   }
   async function token() {
     try {

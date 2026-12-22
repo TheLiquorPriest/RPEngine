@@ -4,13 +4,14 @@ import { createHttpPlayClient, type ChroniclePage, type PlayClient, type PlaySco
 import type { Receipt } from "../components";
 import { PermissionDenied } from "./lens";
 
-type Change={ok?:boolean;activeTakeId?:string;receiptId?:string;wordedSummary?:string;realityId?:string;headSeq?:number;dryRun?:boolean};
+type Change={ok?:boolean;accepted?:boolean;aborted?:boolean;dismissed?:boolean;activeTakeId?:string;receiptId?:string;
+  wordedSummary?:string;realityId?:string;headSeq?:number;dryRun?:boolean};
 export function recordChange(result:unknown,path:string,show:(receipt:Receipt)=>void,refresh:()=>void,
   write:PlayClient["write"],prefix="") {
   const change=result as Change|undefined;
   // An active take carries the first beat’s evidence, not an inverse
   // operation for this edit. A take change restores its prior selection.
-  if (change?.activeTakeId) {refresh();return;}
+  if (change?.accepted===true || change?.aborted===true || change?.dismissed===true || change?.activeTakeId) {refresh();return;}
   if (!change?.receiptId || change.dryRun || change.ok===false || path.endsWith("/undo")) return;
   const receiptId=change.receiptId;
   show({summary:change.wordedSummary || "Change saved",undo:async()=>{

@@ -1,7 +1,7 @@
 // UX §§1, 9–12 and API §§1–2. Shared owner controls, bounded reads and story selection.
 import type { RphCatalogClient } from "rp-harness/client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Dialog } from "../components/interactive-primitives";
 import { collectionPage, type CollectionPage, explain, studioRequests, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
@@ -60,39 +60,54 @@ export function useGet<T>(client: StudioClient, path: string, delay = 0) {
 }
 
 // Only watch while this surface is visible. Keep the last successful sample on a slow or failed refresh.
-export function useWatch<T>(client: StudioClient, path: string, period: number | false) {
+export function useWatch<T>(client: StudioClient, path: string, period: number | false, delay = 0) {
   const [attempt, retry] = useState(0);
-  const [sample, set] = useState<{ path: string; data?: T; error?: unknown }>();
+  const [hidden, hide] = useState(document.hidden);
+  const [sample, set] = useState<{ client: StudioClient; path: string; data?: T; error?: unknown }>();
+  const previous = useRef<{ client: StudioClient; path: string; attempt: number; period: number | false } | undefined>(undefined);
+  const visible = sample?.client === client && sample.path === path ? sample : undefined;
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let interval: ReturnType<typeof setInterval> | undefined;
     const controller = new AbortController();
     let running = false;
-    let started = false;
+    const prior = previous.current;
+    previous.current = { client, path, attempt, period };
+    const same = prior?.client === client && prior.path === path;
+    let started = !!(same && prior.period && !period && visible && prior.attempt === attempt);
     async function read() {
       if (running || document.hidden || controller.signal.aborted) return;
-      clearTimeout(timer);
       running = true;
       started = true;
       try {
         const data = await client.get<T>(path, controller.signal);
-        if (!controller.signal.aborted) set({ path, data });
+        if (!controller.signal.aborted) set({ client, path, data });
       } catch (error) {
-        if (!controller.signal.aborted) set(old => ({ path, error, data: old?.path === path ? old.data : undefined }));
+        if (!controller.signal.aborted) set(old => ({ client, path, error,
+          data: old?.client === client && old.path === path ? old.data : undefined }));
       } finally {
         running = false;
-        if (period && !controller.signal.aborted) timer = setTimeout(() => void read(), period);
       }
     }
-    const resume = () => { if (period || !started) void read(); };
-    void read();
+    const resume = () => {
+      hide(document.hidden);
+      clearTimeout(timer);
+      clearInterval(interval);
+      if (document.hidden) return;
+      if (period || !started) void read();
+      if (period) interval = setInterval(read, period);
+    };
+    if (delay && !same) timer = setTimeout(resume, delay);
+    else resume();
     document.addEventListener("visibilitychange", resume);
     return () => {
       controller.abort();
       clearTimeout(timer);
+      clearInterval(interval);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [client, path, period, attempt]);
-  return { ...(sample?.path === path ? sample : {}), refresh: () => retry(n => n + 1) };
+  }, [client, path, period, attempt, delay]);
+  return { ...visible, hidden, refresh: () => retry(n => n + 1) };
 }
 
 export function Problem({ error }: { error?: unknown }) {

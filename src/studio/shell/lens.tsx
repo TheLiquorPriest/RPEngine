@@ -1,23 +1,18 @@
 // API 1.4 and UX 3.5, 10.1. Bind reads, mutations and failures to the same lens.
 import { useLayoutEffect, useState } from "preact/hooks";
-import { SignInRequired, StudioError, explain } from "../workshop/http";
+import { SignInRequired, StudioError, explain, studioFetch, studioJson } from "../workshop/http";
 import { ReadStatus } from "../workshop/state";
 import { headers, type Identity } from "./transport";
 
 export function requests(identity:Identity,readOnly=false) {
   async function request<T>(path:string,signal?:AbortSignal,seat?:string,body?:object,method="GET"):Promise<T> {
     const who=seat && !identity.down ? {...identity,down:true,seatId:seat} : identity;
-    const response=await fetch("/api/v1"+path,{signal,headers:headers(who),credentials:"same-origin",method,
+    const response=await studioFetch("/api/v1"+path,{signal,headers:headers(who),credentials:"same-origin",method,cache:"no-store",
       body:body && JSON.stringify(body)});
     if (response.status===401) throw new SignInRequired();
-    const data=await response.json();
-    if (!response.ok) {
-      if (response.status===403) throw new PermissionDenied();
-      if (response.status===404) throw new Unavailable();
-      if (data.error?.message) throw new StudioError(data.error);
-      throw Error("Unexpected response");
-    }
-    return data;
+    if (response.status===403) throw new PermissionDenied();
+    if (response.status===404) throw new Unavailable();
+    return studioJson<T>(response,signal);
   }
   return {
     get:<T,>(path:string,signal?:AbortSignal,seat?:string)=>request<T>(path,signal,seat),

@@ -67,7 +67,7 @@ interface Shelf {
 }
 const size = 32;
 export function useChronicle(client: PlayClient, initial: ChroniclePage | undefined, active: boolean,
-  position: { current: Anchor | undefined }, liveHead?: number) {
+  position: { current: Anchor | undefined }, liveHead: number | undefined, following: {current: boolean}) {
   const [shelf, set] = useState<Shelf>(() => ({ page: initial, older: !!initial?.nextCursor,
     newer: !!initial && (initial.items.at(-1)?.turnSeq ?? 0) < initial.asOfTurnSeq, target: position.current }));
   const current = useRef(shelf);
@@ -77,7 +77,8 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
   const dirty = useRef(false);
   const visible = useRef(active);
   visible.current = active;
-  async function load(seek: Seek) {
+  async function load(requested: Seek, followOnly = false) {
+    const seek = followOnly && !following.current ? "refresh" : requested;
     const edge = seek === "older" || seek === "newer";
     if (!visible.current || document.hidden) {
       if (!edge) dirty.current = true;
@@ -122,7 +123,7 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
         older = old.older || rows.length < items.length + fetched.length;
         newer = !!page.nextCursor;
       }
-      const target = edge ? position.current : anchor ?? (seq ? { seq, offset: 0 } : undefined);
+      const target = edge || followOnly && !following.current ? position.current : anchor ?? (seq ? { seq, offset: 0 } : undefined);
       current.current = { page: { ...page, items: rows }, older, newer, target };
       set(current.current);
       dirty.current = false;
@@ -139,18 +140,24 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
     function resume() {
       if (!active || document.hidden) return;
       const page = current.current.page;
-      if (!page || dirty.current || (liveHead !== undefined && liveHead !== page.headSeq)) void load("refresh");
+      if (running.current) return;
+      if (!page) void load("refresh");
+      else if (dirty.current || liveHead != null && liveHead > page.headSeq) void load("latest", true);
     }
     resume();
     document.addEventListener("visibilitychange", resume);
     return () => {
       document.removeEventListener("visibilitychange", resume);
+    };
+  }, [client, active, liveHead, shelf.page?.headSeq]);
+  useEffect(() => {
+    return () => {
       if (running.current) {
         dirty.current = true;
         running.current.abort();
         running.current = undefined;
       }
     };
-  }, [client, active, liveHead]);
+  }, [client, active]);
   return { ...shelf, load, loading, failure };
 }

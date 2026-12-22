@@ -1,4 +1,4 @@
-// UX §§9.13–9.14 and API §11.10–11. Keep maintenance explicit, preview retention and never replay a write.
+// UX §§9.10–9.11 and API §11.8–9. Keep maintenance explicit, preview retention and never replay a write.
 import { StudioError } from "../workshop/http";
 import { useEffect, useState } from "preact/hooks";
 import { Action, Checks, Choice, count, date, id, PageButtons, Problem, query, ReadStatus, Search, stamp, title,
@@ -81,7 +81,40 @@ function Runtime({ client }: SectionProps) {
   </section>;
 }
 
-type Log = { level: string; area: string; message: string; timestamp: number; turnSeq?: number; jobId?: string; worldId?: string };
+type Log = {
+  ts?: number; timestamp: number | string; iso?: string; level: string; area: string; event?: string; message: string;
+  turnSeq?: number; jobId?: string; worldId?: string; branchId?: string; takeId?: string; seatId?: string;
+  role?: string; connectionName?: string; modelId?: string; effort?: string; tool?: string; toolLabel?: string;
+  durationMs?: number; status?: string | number; data?: unknown;
+};
+const logFilters = [
+  ["All", "", ""], ["Turns", "", "turn,seat,draft"], ["Errors", "warn,error", ""], ["Migration", "", "migration"],
+] as const;
+const levels = new Map([
+  ["error", ["✕ Error", "neg"]], ["warn", ["▲ Warn", "warn"]], ["info", ["● Info", "info"]], ["debug", ["○ Debug", "muted"]],
+]);
+const logTime = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true });
+function LogEntry({ row }: { row: Log }) {
+  const [level, tone] = levels.get(row.level.toLowerCase()) ?? ["○ " + title(row.level, "Log"), "muted"];
+  const at = new Date(row.ts ?? row.timestamp).getTime();
+  const role = row.role || row.seatId;
+  const name = role && (/^[a-z][a-z_ -]*$/i.test(role) ? title(role) :
+    role.startsWith("character:") ? "Character" : "Seat");
+  return <article class="sys-line sys-log">
+    <div class="row">
+      <span class="pill" data-tone={tone}>{level}</span>
+      <strong>{title(row.area, "System")}</strong>
+      {row.turnSeq != null && <span class="pill">Turn #{row.turnSeq}</span>}
+      {name && <span class="pill">{name}</span>}
+      {row.modelId && <span class="pill">{words(row.modelId, "Model")}</span>}
+      {row.durationMs != null && <span class="pill">{count(row.durationMs)} ms</span>}
+      {row.status != null && <span class="pill">{title(String(row.status), "Status")}</span>}
+      {Number.isFinite(at) && <time dateTime={row.iso ?? new Date(at).toISOString()}>{date(at)} {logTime.format(at)}</time>}
+    </div>
+    <p>{words(row.message, "See details")}</p>
+    <details><summary>Technical IDs</summary><pre>{JSON.stringify(row,null,2)}</pre></details>
+  </article>;
+}
 function LogJob({client,selected,choose}:SectionProps & {selected:string;choose(id:string):void}) {
   const pages = usePages();
   const jobs = useGet<Page<{jobId:string;purpose:string;createdAt:number}>>(client,"/jobs" + query({cursor:pages.cursor}));
@@ -94,28 +127,45 @@ function LogJob({client,selected,choose}:SectionProps & {selected:string;choose(
 }
 function Logs({ client,story }: SectionProps) {
   const pages = usePages();
-  const [filters, change] = useState<Record<string,string>>({worldId:story?.worldId ?? ""});
-  const read = useGet<Page<Log>>(client, "/runtime/logs" + query({ ...filters, cursor: pages.cursor }), 250);
-  return <section class="sys-card stack">
-    <div class="row"><h2>Structured Logs</h2><button onClick={read.refresh}>Refresh</button></div>
-    <div class="sys-grid">{Object.entries({ level: "Level", area: "Area", turnSeq: "Turn" })
-      .map(([key,label]) => <Search key={key} label={label} value={filters[key] ?? ""} change={value => {
-        change({ ...filters, [key]: value });
-        pages.reset();
-      }} />)}
-      <WorldPicker client={client} value={filters.worldId ?? ""} choose={worldId => { change({...filters,worldId}); pages.reset(); }} />
-      <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => { change({...filters,jobId});pages.reset(); }} />
+  const [filters, change] = useState<Record<string,string>>({worldId:story?.worldId ?? "",level:"",area:""});
+  const [liveTail, follow] = useState(true);
+  const [typing, type] = useState(false);
+  const read = useWatch<Page<Log>>(client, "/runtime/logs" + query({ ...filters, cursor: pages.cursor, limit: 50 }),
+    liveTail && !pages.cursor ? 2000 : false, typing ? 250 : 0);
+  const following = liveTail && !pages.cursor && !read.hidden;
+  function filter(next: Record<string,string>, input = false) {
+    type(input);
+    change({ ...filters, ...next });
+    pages.reset();
+  }
+  const repeated = new Map<string,number>();
+  return <section class="sys-card sys-logs stack">
+    <div class="row"><h2>Structured Logs</h2>
+      <button aria-pressed={liveTail} onClick={() => follow(!liveTail)}>Live Tail</button>
+      <span class="pill" data-tone={following ? "info" : "muted"}>{following ? "◔ Following (2s)" : "Paused"}</span>
+      <button onClick={read.refresh}>Refresh</button>
     </div>
-    {read.data ? <>
-      {read.data.items.map(row => <article class="sys-line">
-        <div class="row"><span class="pill">{title(row.level, "Log")}</span><strong>{title(row.area, "System")}</strong>
-          {row.timestamp != null && <small>{stamp(row.timestamp)}</small>}</div>
-        <p>{words(row.message, "See details")}</p>
-        <details><summary>Technical IDs</summary><pre>{JSON.stringify(row,null,2)}</pre></details>
-      </article>)}
-      {!read.data.items.length && <p>No matching entries on this page.</p>}
+    <div class="row sys-log-chips" role="group" aria-label="Quick filters">
+      {logFilters.map(([label,level,area]) => <button key={label}
+        aria-pressed={filters.level === level && filters.area === area}
+        onClick={() => filter({level,area})}>{label}</button>)}
+    </div>
+    <div class="sys-grid">{Object.entries({ level: "Level", area: "Area", turnSeq: "Turn" })
+      .map(([key,label]) => <Search key={key} label={label} value={filters[key] ?? ""} change={value => filter({[key]: value},true)} />)}
+      <WorldPicker client={client} value={filters.worldId ?? ""} choose={worldId => filter({worldId})} />
+      <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => filter({jobId})} />
+    </div>
+    {(!read.data || read.error) && <ReadStatus {...read} label="Logs" />}
+    {read.data && <>
+      {read.data.items.map(row => {
+        const key = JSON.stringify([row.ts ?? row.timestamp,row.event,row.area,row.seatId,row.turnSeq,row.jobId,row.message]);
+        const occurrence = repeated.get(key) ?? 0;
+        repeated.set(key, occurrence + 1);
+        return <LogEntry key={key + occurrence} row={row}/>;
+      })}
+      {!read.error && !read.data.items.length && <p>No log entries match these filters.</p>}
       <PageButtons {...pages} next={read.data.nextCursor} />
-    </> : <ReadStatus {...read} label="Logs" />}
+    </>}
   </section>;
 }
 

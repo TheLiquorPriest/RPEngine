@@ -1,7 +1,7 @@
 // API §§1–5, 7, 10–12 and CORE §6. The shell owns the Chord watch. HTTP reads and writes
 // here share one branch, viewer and Veil. Keep the story turn number separate from the write revision.
 import type { KeysetPageReply, NewestInputMode, PacingPolicy, PrincipalKind, ReplyDraftPart, TurnWorkflowKind } from "../../kernel/types";
-import { studioRequests, StudioError, SignInRequired } from "../workshop/http";
+import { studioFetch, studioJson, studioRequests, SignInRequired } from "../workshop/http";
 import type { Voice, Mode } from "../tokens";
 
 export interface Speaker {
@@ -42,16 +42,85 @@ export interface Turn {
 export interface ChroniclePage extends KeysetPageReply<Turn> {
   headSeq: number;
   contextHorizonTurnSeq: number;
-  scene?: import("./SceneTools").Scene;
+  scene?: import("./SceneTools").Scene & {
+    activeTurn?: ActiveTurnSnapshot | null;
+    recovery?: TurnRecoverySnapshot | null;
+  };
+  recovery?: TurnRecoverySnapshot | null;
 }
-export interface Recovery {
-  turnSeq: number;
-  artifactId: string;
-  cause: string;
-  refused?: boolean;
-  preservedRequestId?: string;
-  fallbackAvailable?: boolean;
-  fallbackConnectionId?: string;
+
+// API §3. Only the open owner projection includes private seat details.
+export type ActiveTurnPhase = "a0" | "cast" | "narrator" | "b1" | "b2" | "stopping";
+export type ActiveTurnStatus = "running" | "stopping" | "aborted" | "faulted";
+export type ActiveTurnSeatKind = "character" | "narrator" | "referee" | "gm" | "author" | "other";
+export type ActiveTurnSeatStatus = "waiting" | "thinking" | "ready" | "writing" | "faulted";
+export interface ActiveTurnSeatSnapshot {
+  readonly seatId: string;
+  readonly displayName: string;
+  readonly kind: ActiveTurnSeatKind;
+  readonly status: ActiveTurnSeatStatus;
+  readonly role?: string;
+  readonly placeName?: string;
+  readonly connectionName?: string;
+  readonly modelId?: string;
+  readonly effort?: string;
+  readonly currentTool?: string;
+  readonly currentToolLabel?: string;
+  readonly toolCount?: number;
+  readonly elapsedMs?: number;
+  readonly thinkingPreview?: string;
+  readonly errorSummary?: string;
+}
+export interface ActiveTurnActivityEvent {
+  readonly atMs: number;
+  readonly seatId?: string;
+  readonly displayName?: string;
+  readonly kind: "phase" | "seat_start" | "tool" | "seat_done" | "beat" | "fault" | "abort";
+  readonly summary: string;
+}
+export interface ActiveTurnSnapshot {
+  readonly turnSeq: number;
+  readonly takeId: string;
+  readonly status: ActiveTurnStatus;
+  readonly workflowLabel: string;
+  readonly phase: ActiveTurnPhase;
+  readonly phaseLabel: string;
+  readonly startedAtMs: number;
+  readonly elapsedMs: number;
+  readonly lastEventAtMs: number;
+  readonly canStop: boolean;
+  readonly completedBeats: readonly {
+    readonly beatIndex: number;
+    readonly partName: string;
+    readonly proseLiteral: string;
+    readonly speakerSpans: readonly Speaker[];
+  }[];
+  readonly seats: readonly ActiveTurnSeatSnapshot[];
+  readonly activity?: readonly ActiveTurnActivityEvent[];
+}
+export function running(turn?: ActiveTurnSnapshot | null): turn is ActiveTurnSnapshot {
+  return turn?.status === "running" || turn?.status === "stopping";
+}
+export type TurnRecoveryFaultKind = "auth" | "refusal" | "gateway" | "stall" | "acp" | "stopped";
+export interface TurnRecoverySnapshot {
+  readonly turnSeq: number;
+  readonly artifactId?: string;
+  readonly faultKind: TurnRecoveryFaultKind;
+  readonly headline: string;
+  readonly detail: string;
+  readonly technicalDetail?: string;
+  readonly seatId?: string;
+  readonly seatDisplayName?: string;
+  readonly role?: string;
+  readonly connectionId?: string;
+  readonly connectionName?: string;
+  readonly modelId?: string;
+  readonly restorableDraft?: string;
+  readonly refused?: boolean;
+  readonly preservedRequestId?: string;
+  readonly fallbackAvailable?: boolean;
+  readonly fallbackConnectionId?: string;
+  readonly atMs: number;
 }
 export interface LiveStory {
   scene?: ChroniclePage["scene"];
@@ -62,7 +131,12 @@ export interface LiveStory {
   thinking?: string;
   phaseB1Status?: string;
   phaseB2Status?: string;
-  recovery?: Recovery;
+  activeTurn?: ActiveTurnSnapshot | null;
+  recovery?: TurnRecoverySnapshot | null;
+  refresh(): number;
+  revision: number;
+  asOfTurnSeq: number;
+  error?: unknown;
 }
 export interface Persona {
   seatId: string;
@@ -77,6 +151,7 @@ export interface PlayScope {
   principalKind: PrincipalKind;
 }
 export interface PlayPostureProps extends PlayScope {
+  explicitStepSeatId?: string;
   onNavigate(hash: string): void;
   onOpenStage(turnSeq: number, beatIndex: number, view: "stage" | "heard"): void;
   onOpenWiki(entityId?: string): void;
@@ -143,7 +218,7 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
   const headers = veilHeaders(scope);
   let session: Promise<{ csrfToken: string }> | undefined;
   async function request(path: string, init: RequestInit) {
-    const res = await fetch(root + path, { credentials: "same-origin", ...init,
+    const res = await studioFetch(root + path, { credentials: "same-origin", ...init,
       headers: { ...headers, ...init.headers }, cache: "no-store" });
     if (res.status === 401) {
       session = undefined;
@@ -151,9 +226,7 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
     }
     if (!res.ok) {
       if (res.status === 403) session = undefined;
-      const { error } = await res.json();
-      if (error?.message) throw new StudioError(error);
-      throw Error("Unexpected response");
+      return studioJson<never>(res, init.signal);
     }
     return res;
   }
@@ -165,12 +238,12 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
     if (!csrfToken) throw new SignInRequired();
     const response = await request(path, { method, signal, body: body instanceof FormData ? body : JSON.stringify(body),
       headers: { ...!(body instanceof FormData) && { "content-type": "application/json" }, "x-rpe-csrf": csrfToken } });
-    return await response.json() as T;
+    return studioJson<T>(response, signal);
   }
   return {
     settings: http,
     async get<T>(path: string, signal?: AbortSignal) {
-      return await (await request(branch + path, { signal })).json() as T;
+      return studioJson<T>(await request(branch + path, { signal }), signal);
     },
     write: (path, body, signal, method) => write(branch + path, body, signal, method),
     async media(hash, thumb, signal) {

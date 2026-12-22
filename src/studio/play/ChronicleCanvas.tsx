@@ -10,6 +10,7 @@ import { Heights, locate, saveAnchor, type Anchor } from "./window";
 import type { Reading } from "./ReadingComfort";
 import type { Beat, LiveStory, PlayClient, PlayPostureProps, Speaker, Turn } from "./client";
 import { TurnActions, type ActionHost } from "./TurnActions";
+import type { StartingTurn } from "./LiveTurnStage";
 
 export interface DisplayStyle {
   pattern:string; flags:string; replacementTemplate:string; placement:string[]; enabled:boolean;
@@ -86,6 +87,9 @@ interface CanvasProps {
   turns: readonly Turn[];
   target?: Anchor;
   position: { current: Anchor | undefined };
+  following: { current: boolean };
+  progress?: StartingTurn;
+  restored: boolean;
   storageKey: string;
   reading: Reading;
   voice: Voice;
@@ -209,10 +213,11 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
   </section>;
 }
 
-function Draft({ live, style }: { live: LiveStory; style: Style }) {
+function Draft({ live, style, beats }: { live: LiveStory; style: Style; beats: readonly Beat[] }) {
   const parts = [...(live.parts ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
   return <div class="play-draft" aria-label="Reply in progress">
-    {parts.map(part => <Prose key={part.partName} style={style} live
+    {beats.map(beat => <Prose key={beat.beatIndex} style={style} live beat={beat} />)}
+    {!beats.length && parts.map(part => <Prose key={part.partName} style={style} live
       beat={{ beatIndex: part.orderIndex, proseLiteral: part.prose, speakerSpans: part.speakerSpans }} />)}
     {live.thinking && <details><summary>Thinking…</summary><p>{live.thinking}</p></details>}
   </div>;
@@ -220,6 +225,13 @@ function Draft({ live, style }: { live: LiveStory; style: Style }) {
 
 export function ChronicleCanvas(canvas: CanvasProps) {
   const { turns, position, target, storageKey, host, live, earlier, later } = canvas;
+  const activeTurn = live?.activeTurn;
+  const beats = useMemo(() => {
+    const committed = turns.find(t => t.turnSeq === activeTurn?.turnSeq);
+    const released = new Map(committed?.beats.map(beat => [beat.beatIndex, beat.proseLiteral]));
+    return activeTurn?.completedBeats.filter(beat => released.get(beat.beatIndex) !== beat.proseLiteral)
+      .sort((a,b) => a.beatIndex - b.beatIndex) ?? [];
+  }, [activeTurn?.completedBeats, activeTurn?.turnSeq, turns]);
   const container = useRef<HTMLDivElement>(null);
   const style = { rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
   const heights = useMemo(() => new Heights(turns.length), [turns]);
@@ -295,10 +307,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     return () => cancelAnimationFrame(frame);
   }, [turns, earlier, later]);
   useLayoutEffect(() => {
-    if (!later && live?.parts?.length && root().scrollHeight - root().clientHeight - root().scrollTop < 100) {
+    if (!later && canvas.following.current && (beats.length || live?.parts?.length)) {
       root().scrollTop = root().scrollHeight;
     }
-  }, [live?.parts, later]);
+  }, [live?.parts, beats.length, later, end]);
 
   return <div class="play-canvas" style={{ "--play-family": canvas.reading.font === "serif" ? "serif" : "var(--font-" + canvas.reading.font + ")",
     "--play-size": canvas.reading.size + "px", "--play-leading": canvas.reading.leading,
@@ -306,6 +318,7 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     <div class="play-scroll" ref={container} role="feed" aria-label="Chronicle" onScroll={() => {
       remember();
       const el = root();
+      canvas.following.current = !later && el.scrollHeight - el.clientHeight - el.scrollTop < 100;
       if (earlier && el.scrollTop < 100) canvas.load("older");
       else if (later && el.scrollHeight - el.scrollTop - el.clientHeight < 100) canvas.load("newer");
     }}>
@@ -315,40 +328,60 @@ export function ChronicleCanvas(canvas: CanvasProps) {
         <Chapter turn={turn} canvas={canvas} style={style} />
       </article>)}
       <div class="play-after" style={{ height: heights.top(turns.length) - heights.top(end) + "px" }} />
-      {!turns.length && !live?.parts?.length && <div class="empty stack">
+      {!turns.length && !canvas.progress && !live?.parts?.length && <div class="empty stack">
         {host.readOnly ? <p>No turns to show at this point in the story.</p> : <>
           <h2>Your story begins here</h2><p>Write an action or speak in character to begin the first scene.</p>
           <button onClick={() => root().closest(".play")?.querySelector("textarea")?.focus()}>Write the first turn</button>
         </>}
       </div>}
-      {end === turns.length && !later && live && (live.parts?.length || live.thinking) ? <Draft live={live} style={style} /> : null}
+      {end === turns.length && !later && live && (beats.length || live.parts?.length || live.thinking) ?
+        <Draft live={live} style={style} beats={beats} /> : null}
     </div>
-    <BeatAnnouncer live={live} latest={host.latest} final={turns.at(-1)} />
+    <BeatAnnouncer live={live} progress={canvas.progress} restored={canvas.restored} latest={host.latest} />
   </div>;
 }
 
-// A published part can appear in many stream snapshots. Read only transitions.
-function BeatAnnouncer({live,latest,final}:{live?:LiveStory;latest:number;final?:Turn}) {
-  const seen=useRef({turn:0,parts:new Set<number>(),complete:latest});
-  const [notice,say]=useState("");
-  useEffect(()=>{
-    const state=seen.current, turn=live?.turnSeq ?? latest+1;
-    const messages:string[]=[];
-    if (turn>state.turn && live?.parts?.length) { state.turn=turn; state.parts.clear(); }
-    if (turn===state.turn) for (const part of live?.parts ?? []) {
-      if (part.status!=="released" || state.parts.has(part.orderIndex)) continue;
-      state.parts.add(part.orderIndex);
-      messages.push("Turn "+turn+", beat "+(part.orderIndex+1)+" released.");
-    }
-    if (latest>state.complete) {
-      if (final?.turnSeq===latest) for (const beat of final.beats) {
-        if (state.turn===latest && state.parts.has(beat.beatIndex)) continue;
-        messages.push("Turn "+latest+", beat "+(beat.beatIndex+1)+" released.");
+// A clock tick or a seat changing tools must never speak over the story.
+function BeatAnnouncer({ live, progress, restored, latest }: Pick<CanvasProps,"live" | "progress" | "restored"> & {latest:number}) {
+  const seen = useRef({ turn: 0, cast: false, beats: new Set<number>(), fault: "", complete: latest });
+  const [notice, say] = useState("");
+  useEffect(() => {
+    if (!live) return;
+    const state = seen.current, active = live.activeTurn, fault = live.recovery;
+    const messages: string[] = [];
+    if (progress && !progress.reattaching) {
+      const seq = progress.turnSeq;
+      if (seq !== state.turn) {
+        state.turn = seq;
+        state.beats.clear();
+        state.cast = false;
+        state.fault = "";
+        messages.push("Turn #" + seq + " started.");
       }
-      state.complete=latest;
-      messages.push("Turn "+latest+" complete.");
+      if (active?.phase === "cast" && !state.cast) {
+        state.cast = true;
+        messages.push("Turn #" + seq + ": Characters reacting.");
+      }
+      for (const beat of active?.completedBeats ?? []) {
+        if (state.beats.has(beat.beatIndex)) continue;
+        state.beats.add(beat.beatIndex);
+        messages.push("Turn #" + seq + ": Beat " + (beat.beatIndex + 1) + " ready.");
+      }
+    } else if (fault) {
+      // The abort reply and its subsequent Chronicle projection describe one stop.
+      const key = JSON.stringify([fault.turnSeq, fault.faultKind]);
+      if (state.fault !== key) {
+        state.fault = key;
+        messages.push("Turn #" + fault.turnSeq + (fault.faultKind === "stopped" ?
+          " stopped." + (restored ? " Your draft is restored." : "") : " needs attention."));
+      }
+      state.turn = 0;
+    } else if (!progress && !live.error && (state.turn || latest > state.complete)) {
+      messages.push("Turn #" + (state.turn || latest) + " complete.");
+      state.complete = Math.max(latest, live.asOfTurnSeq);
+      state.turn = 0;
     }
     if (messages.length) say(messages.join(" "));
-  },[live?.parts,live?.turnSeq,latest,final]);
+  }, [progress, live?.recovery, live?.error, live?.asOfTurnSeq, latest, restored]);
   return <span class="play-announcer" aria-live="polite" aria-atomic="true">{notice}</span>;
 }

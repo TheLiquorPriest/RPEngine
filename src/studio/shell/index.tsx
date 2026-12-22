@@ -8,7 +8,7 @@ import { allPages, collectionPage, FirstRunOnboarding, TableJoinScreen, WorldLib
 import type { CampfireScene } from "../stage/client";
 import { readComfort, ReadingComfort, type Settings } from "../play/ReadingComfort";
 import { ReadOnlyStory, useSceneInfo } from "../play/SceneTools";
-import { PlayPosture, type LiveStory, type ChroniclePage } from "../play";
+import { PlayPosture, running, type LiveStory, type ChroniclePage } from "../play";
 import { restoreAnchor, type Anchor } from "../play/window";
 import { StagePosture, type StageClient } from "../stage";
 import { recordChange, storyClient } from "./storyClient";
@@ -159,56 +159,82 @@ function useCatalog(session:Session,identity:Identity) {
     return ()=>{active=false;void connection.close().catch(console.error);};
   },[session.sessionId]);
   useLayoutEffect(()=>manager.current?.identify(identity),[identity.down,identity.seatId,identity.csrfToken]);
-  return {catalog,status};
+  return {catalog,status,manager};
 }
-function useLiveStory(base:string,identity:Identity,catalog:CatalogClient|undefined,play:boolean) {
+function useLiveStory(base:string,identity:Identity,{catalog,manager}:ReturnType<typeof useCatalog>,
+  worldId:string,branchId:string,play:boolean) {
   const key=useMemo(()=>({base}),[base,identity.seatId,identity.down]);
-  const [state,set]=useState<{key:typeof key;page?:WindowPage;initial?:WindowPage;error?:unknown}>();
+  const [state,set]=useState<{key:typeof key;page?:WindowPage;initial?:WindowPage;error?:unknown;revision:number}>();
   const primed=useRef<typeof key|undefined>(undefined);
-  const reload=useRef<()=>void>(undefined);
+  const reload=useRef<()=>number>(undefined);
+  const version=useRef(0);
+  const refresh=()=>reload.current?.() ?? version.current;
   useEffect(()=>{
     if (!base) return;
     const controller=new AbortController(),{signal}=controller;
-    let dirty=false,reading=false,graceUntil=0;
-    let warning:ReturnType<typeof setTimeout>|undefined;
+    let dirty=false,reading=false,graceUntil=0,working=false;
+    let warning:ReturnType<typeof setTimeout>|undefined,queued:ReturnType<typeof setTimeout>|undefined;
+    let poll:ReturnType<typeof setInterval>|undefined;
+    function safety() {
+      if (!working || document.hidden || signal.aborted) {clearInterval(poll);poll=undefined;}
+      else poll??=setInterval(()=>{if (!reading) refresh();},1500);
+    }
     function wake() {
+      safety();
       if (document.hidden) return;
       graceUntil=performance.now()+2500;
       refresh();
     }
-    function refresh() {
-      if (document.hidden || signal.aborted) return;
+    function schedule() {
+      if (signal.aborted) return version.current;
+      if (!dirty) version.current++;
       dirty=true;
-      if (reading) return;
+      if (!document.hidden && !reading) queued??=setTimeout(read,0);
+      return version.current;
+    }
+    async function read() {
+      queued=undefined;
+      if (document.hidden || signal.aborted) return;
+      const revision=version.current;
+      dirty=false;
       reading=true;
-      void (async()=>{
-        while (dirty && !signal.aborted) {
-          dirty=false;
-          const first=primed.current!==key;
-          const initial=first && play;
-          const data=await requests(identity).get<WindowPage>(base+"/chronicle?limit="+(initial?32:1),signal);
-          if (signal.aborted) return;
-          clearTimeout(warning);
-          primed.current=key;
-          const page={...data,items:[...data.items].sort((a,b)=>a.turnSeq-b.turnSeq)};
-          set({key,page,initial:initial?page:undefined});
-        }
-      })().catch(error=>{
+      try {
+        const initial=primed.current!==key && play;
+        const data=await requests(identity).get<WindowPage>(base+"/chronicle?limit="+(initial?32:1),signal);
+        if (signal.aborted) return;
+        clearTimeout(warning);
+        primed.current=key;
+        const page={...data,items:[...data.items].sort((a,b)=>a.turnSeq-b.turnSeq)};
+        working=running(page.scene?.activeTurn);
+        safety();
+        set({key,page,initial:initial?page:undefined,revision});
+      } catch(error) {
+        if (signal.aborted) return;
         clearTimeout(warning);
         warning=setTimeout(()=>{
-          if (!signal.aborted && !document.hidden) set(old=>old?.key===key && old.page ? {...old,error} : {key,error});
+          if (!signal.aborted && !document.hidden) set(old=>old?.key===key && old.page ? {...old,error,revision} : {key,error,revision});
         },Math.max(0,graceUntil-performance.now()));
-      }).finally(()=>{reading=false;if (dirty) refresh();});
+      } finally {
+        reading=false;
+        if (dirty) schedule();
+      }
     }
-    reload.current=refresh;
-    const detach=catalog?.subscribe(refresh);
-    if (!catalog || primed.current!==key) refresh();
+    reload.current=schedule;
+    const unwatch=manager.current?.watch(worldId,branchId,schedule,error=>{
+      console.error("Branch watch interrupted",error);
+      schedule();
+    });
+    schedule();
     document.addEventListener("visibilitychange",wake,{signal});
     window.addEventListener("online",wake,{signal});
     window.addEventListener("pageshow",wake,{signal});
-    return ()=>{controller.abort();clearTimeout(warning);detach?.();reload.current=undefined;};
-  },[key,catalog]);
-  return {...(state?.key===key ? state : {}),refresh:()=>reload.current?.()};
+    return ()=>{
+      controller.abort();clearTimeout(warning);clearTimeout(queued);clearInterval(poll);
+      unwatch?.();reload.current=undefined;
+    };
+  },[key]);
+  useEffect(()=>catalog?.subscribe(refresh),[catalog,key]);
+  return {...(state?.key===key ? state : {}),refresh};
 }
 function Reading({close,saved}:{close():void;saved(values:Settings):void}) {
   const read=useRead(signal=>http.get<{values:Settings}>("/settings/values",signal),[]);
@@ -288,9 +314,10 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const identity:Identity={csrfToken:session.csrfToken,down:!!home && !veilOpen,
     seatId:session.seatId ?? seat?.id ?? (!veilOpen ? selected : undefined)};
   const [auto,bound]=useState<{home:string;id?:string}>();
-  const {catalog,status}=useCatalog(session,{...identity,seatId:identity.down ?
+  const connectionState=useCatalog(session,{...identity,seatId:identity.down ?
     identity.seatId ?? (auto?.home===home ? auto.id : undefined) : undefined});
-  const live=useLiveStory(ready?base:"",identity,catalog,section==="play" && turn==null);
+  const {catalog,status}=connectionState;
+  const live=useLiveStory(ready?base:"",identity,connectionState,worldId,branchId,section==="play" && turn==null);
   const page=live.page;
   useLayoutEffect(()=>{if (identity.down && !identity.seatId && page) bound({home,id:page.viewerSeatId});},
     [home,identity.down,identity.seatId,page?.viewerSeatId]);
@@ -302,6 +329,8 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     return client.get<{asOfStateSeq:number}>(base+"/entities?limit=1&asOfTurnSeq="+turn,signal);
   },[base,turn,!!page,client]);
   const epoch=JSON.stringify([home,veilOpen,viewer,turn,!!seat]);
+  const explicitStepSeatId=seat?.id ?? session.seatId ?? selected;
+  const readerEpoch=JSON.stringify([home,veilOpen,explicitStepSeatId,turn]);
   const retained=useRef<{epoch:string;at:number}|undefined>(undefined);
   const revision=turn==null ? page?.headSeq : historical.data?.asOfStateSeq;
   const at=utility && retained.current?.epoch===epoch ? retained.current.at : revision;
@@ -332,7 +361,9 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     watch:(_w,_b,refresh)=>catalog?.subscribe(()=>{if (!paused.current && turn==null) refresh();}) ?? (()=>{}),
   }),[client,catalog,turn,at]);
   const latest=page?.items.at(-1);
-  const phase=turn!=null ? "Read-only" : !page ? "…" : latest?.phaseB1Status==="faulted" || latest?.phaseB2Status==="faulted" ? "Needs attention" :
+  const interruption=(page?.scene?.recovery ?? page?.recovery)?.faultKind;
+  const phase=turn!=null ? "Read-only" : !page ? "…" : running(page.scene?.activeTurn) ? "Working…" :
+    latest?.phaseB1Status==="faulted" || latest?.phaseB2Status==="faulted" || interruption && interruption!=="stopped" ? "Needs attention" :
     latest?.phaseB1Status==="pending"?"Updating world":latest?.phaseB2Status==="pending"?"Settling":"Settled";
   const branchPage=usePages();
   const branches=useRead(signal=>worldId && !restricted ?
@@ -414,7 +445,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     window.scrollTo(0,!utility && story ? offset.current : 0);
     close();
   },[hash]);
-  useEffect(()=>{if (section==="play") remember(epoch);},[section,epoch]);
+  useEffect(()=>{if (section==="play") remember(readerEpoch);},[section,readerEpoch]);
   useEffect(()=>{branchPage.reset();castPages.reset();find("");},[home]);
   useEffect(()=>{
     function keys(event:KeyboardEvent) {
@@ -445,7 +476,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     return ()=>window.removeEventListener("keydown",keys);
   },[home,modal,preview,restricted,section,dock,sub]);
   const solo=world.data?.defaultPostureMode==="solo_play";
-  const needsPov=mounted==="play" || visited===epoch;
+  const needsPov=mounted==="play" || visited===readerEpoch;
   const autoPov=useRead(async signal=>{
     if (!solo || selected || !veilOpen || !page || !needsPov) return;
     return requests({...identity,down:true}).get<WindowPage>(base+"/chronicle?limit=1",signal);
@@ -454,7 +485,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     seatId:viewer ?? selected ?? page?.viewerSeatId ?? autoPov.data?.viewerSeatId,principalKind:session.principalKind,veilOpen,onNavigate:go};
   useEffect(()=>{document.title=(home ? name+" · " : "")+"RPE Studio";},[home,name]);
   const readerKind=restricted ? "seat_player" : session.principalKind;
-  const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,scope.seatId,veilOpen,...turn==null ? [] : [turn]]);
+  const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,veilOpen,explicitStepSeatId,...turn==null ? [] : [turn]]);
   const target=Number(params.get("turn"));
   const jump=mounted==="play" && Number.isSafeInteger(target) && target>0 ? target : undefined;
   const requested=jump ? anchorKey+":"+jump : "";
@@ -469,9 +500,9 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   };
   const showPlay=section==="play" && area!=="wiki";
   const reading=useMemo(()=>storyClient({...scope,principalKind:readerKind},turn,!!readOnly,receipts.show,live.refresh),
-    [epoch,scope.seatId]);
+    [epoch]);
   const pov=useMemo(()=>veilOpen && scope.seatId ? storyClient({...scope,veilOpen:false},turn,!!readOnly,receipts.show,live.refresh) :
-    reading,[reading]);
+    reading,[reading,scope.seatId]);
   const sceneInfo=useSceneInfo(pov,showPlay && (scope.seatId || veilOpen && !solo) ? at : undefined,
     scope.seatId,turn==null ? latest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined : undefined);
   async function createCharacter(canonicalName:string) {
@@ -490,7 +521,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     return cast.map(a=>({seatId:a.entityId,name:a.canonicalName}));
   },[pov,needCast,at]);
   const personas=onStage?.length ? onStage.map(a=>({seatId:a.seatId,name:a.displayName})) : people.data;
-  const whispers=turn!=null ? undefined : page?.scene?.lines.filter(line=>line.private && scope.seatId &&
+  const whispers=turn!=null ? undefined : page?.scene?.lines?.filter(line=>line.private && scope.seatId &&
     line.participants?.some(p=>p.seatId===scope.seatId)).map(line=>({from:line.displayName,text:line.text}));
   async function whisper(recipient:string,body:string) {
     const name=recipient.toLocaleLowerCase();
@@ -526,8 +557,9 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   if (root==="hud" && !player && w==="w" && b==="b" && marker && area)
     return <Companion worldId={marker} branchId={area} csrfToken={session.csrfToken}/>;
   if (root==="showcase" && !player) return <ShowcaseApp/>;
-  const play=home && (showPlay || visited===epoch) && jumped.key===requested &&
-    <PlayPosture key={epoch+requested} {...scope} principalKind={readerKind} active={showPlay}
+  const play=home && (showPlay || visited===readerEpoch) && jumped.key===requested &&
+    <PlayPosture key={JSON.stringify([home,veilOpen,explicitStepSeatId,turn,requested])} {...scope}
+      explicitStepSeatId={explicitStepSeatId} principalKind={readerKind} active={showPlay}
       postureMode={world.data?.defaultPostureMode} asOfTurnSeq={turn} jumpFrom={jumped.from} jumpTurnSeq={jump}
       assistantOpen={showDock} onCloseAssistant={()=>toggle(false)} onOpenAssistant={()=>toggle(true)}
       assistant={companion} sceneInfo={sceneInfo}
@@ -537,10 +569,11 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
       onSeatChange={showPlay && !restricted && !readOnly ? id=>choosePersona({home,id}) : undefined}
       initialPage={showPlay && turn==null && !jump && !restoreAnchor(anchorKey) ? live.initial : undefined}
-      live={showPlay && turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,
+      live={turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,
         phaseB2Status:latest?.phaseB2Status,scene:page.scene,working:page.scene?.working,turnSeq:page.scene?.turnSeq,
         parts:page.scene?.draft?.parts,thinking:page.scene?.thinking ?? page.thinking,
-        recovery:page.scene?.recovery ?? page.recovery}:undefined}
+        activeTurn:page.scene?.activeTurn ?? null,recovery:page.scene?.recovery ?? page.recovery ?? null,
+        refresh:live.refresh,revision:live.revision!,asOfTurnSeq:page.asOfTurnSeq,error:live.error}:undefined}
       onOpenStage={openStage} onOpenWiki={id=>go(home+"/world/wiki"+(id?"/"+enc(id):"")+atTurn)}/>;
   return <div class={"studio shell"+(home?" in-story":"")+(seat?" seat-preview":"")+
     (turn!=null?" time-preview":"")+(showDock && !embedded?" docked":"")} data-voice={world.data?.surfaceVoice ?? "parchment"} data-mode={mode}>
@@ -569,9 +602,9 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     <Receipts.Provider value={receipts.show}>
       <ReceiptPortal {...receipts}/>
       <ReadOnlyStory.Provider value={!!readOnly}>
-      <div class="shell-content" ref={content} tabIndex={-1} key={epoch}>
+      <div class="shell-content" ref={content} tabIndex={-1} key={readerEpoch}>
         {!pageReady ? gate : <>
-          {!!live.error && <Panel {...live} home={home}/>}
+          {!!live.error && (!showPlay || turn!=null) && <Panel {...live} home={home}/>}
           {play}
           {autoPov.error && showPlay && <Panel {...autoPov} home={home}/>}
           {people.error && showPlay && <Panel {...people} home={home}/>}

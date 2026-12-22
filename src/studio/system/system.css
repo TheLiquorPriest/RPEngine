@@ -50,6 +50,15 @@
 }
 .sys-main > .callout { border-inline-start-color: var(--tone-info); background: var(--bg-surface); }
 .sys-line { border-top: 1px solid var(--border-subtle); padding-top: var(--space-3); }
+.sys-logs :is(button, summary, select, input) { min-height: 44px; min-width: 44px; }
+.sys-logs [data-tone="muted"] { color: var(--fg-muted); }
+.sys-log-chips button { border-radius: var(--radius-pill); }
+.sys-log { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.sys-log .pill { max-width: 100%; white-space: normal; }
+.sys-log time { margin-inline-start: auto; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.sys-log p { padding-top: var(--space-2); line-height: var(--leading-ui); }
+.sys-log summary { width: fit-content; color: var(--accent); padding-inline: 0; border-color: transparent; }
+.sys-log pre { background: var(--bg-surface); padding: var(--space-3); border-radius: var(--radius-sm); }
 .sys-main > h1 { padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-subtle); }
 .sys-card > h2, .sys-card > .row > h2 { margin-right: auto; }
 .sys .sys-main :where(p, small) { max-width: 78ch; }
@@ -135,7 +144,7 @@
 .sys [draggable=true] > .row > strong { cursor: grab; }
 .sys h4 + pre { margin-top: var(--space-3); }
 @media (max-width: 1023px) {
-  .sys { grid-template-columns: 1fr; gap: var(--space-4); padding-top: var(--space-4); }
+  .sys { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); padding-top: var(--space-4); }
   .sys > nav { position: static; border: none; padding: 0; overflow: visible; }
   .sys-links, .sys > nav h2 { display: none; }
   .sys-select { display: block; }
@@ -145,6 +154,9 @@
 @media (max-width: 767px) {
   .sys-main.stack { gap: var(--space-4); }
   .sys-card, .sys-bulk { padding: var(--space-3); }
+  .sys-logs > .row > h2 { width: 100%; }
+  .sys-log-chips button { flex: 1 1 auto; padding-inline: 8px; }
+  .sys-log time { margin-inline-start: 0; }
   .sys .sys-card :is(input:not([type=checkbox]), select) { font-size: var(--text-base); }
   .sys .row > label:not(.row) { flex: 1 1 100%; }
   .sys-files { grid-template-columns: 1fr; }

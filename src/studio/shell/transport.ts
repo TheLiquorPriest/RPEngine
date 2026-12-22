@@ -1,6 +1,13 @@
-// CORE §§1, 10, 12, API §12.1 and UX §3.5. RPH owns the catalog,
-// reconnect schedule and protocol. A road carries ordered binary messages.
-import { connectRphDaemon, type CatalogClient, type Link } from "rp-harness/client";
+// CORE §§1, 10, 12, API §12.1 and UX §3.6. The RPH catalog and branch
+// observation share a single Chord host across direct and relay reconnects.
+import { createHost, remote, str, unknown } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createCatalogClient, lifetime, ServerKind, type CatalogClient, type Link } from "rp-harness/client";
+import { studioFetch, studioJson } from "../workshop/http";
+
+const BranchWatch = remote("rpe.branch.watch", {
+  version: 1, params: { worldId: str(), branchId: str() }, hostAddress: () => ServerKind({}), state: { snapshot: unknown() },
+});
 export type Transport = "Direct" | "Relay" | "Reconnecting…" | "Offline";
 export interface Identity { csrfToken:string; down:boolean; seatId?:string }
 export function headers(identity:Identity) {
@@ -14,7 +21,7 @@ function encode(frame:Uint8Array) {
   for (let i=0;i<frame.length;i+=8192) text+=String.fromCharCode(...frame.subarray(i,i+8192));
   return btoa(text);
 }
-function link(identity:Identity,connected:(route:Transport)=>void):Link & { wake():void } {
+function link(identity:Identity,connected:(route:Transport)=>void,dropped:()=>void):Link & { wake():void } {
   const controller=new AbortController(), {signal}=controller;
   const id=crypto.randomUUID(), pending:Uint8Array[]=[], early:Uint8Array[]=[];
   let receive:((message:Uint8Array)=>void)|undefined, finish:(()=>void)|undefined;
@@ -24,11 +31,10 @@ function link(identity:Identity,connected:(route:Transport)=>void):Link & { wake
     if (!signal.aborted) receive ? receive(bytes) : early.push(bytes);
   }
   async function exchange(op:string,frames?:Segment[]) {
-    const response=await fetch("/api/v1/rph/chord",{method:"POST",headers:headers(identity),
+    const response=await studioFetch("/api/v1/rph/chord",{method:"POST",headers:headers(identity),
       signal:op==="close" ? undefined : signal,keepalive:op==="close",cache:"no-store",
       body:JSON.stringify({op,linkId:id,frames})});
-    if (!response.ok) throw Error("Relay unavailable");
-    return await response.json() as {frames:Segment[];pending:boolean};
+    return studioJson<{frames:Segment[];pending:boolean}>(response,op==="close" ? undefined : signal);
   }
   function close() {
     if (signal.aborted) return;
@@ -38,6 +44,7 @@ function link(identity:Identity,connected:(route:Transport)=>void):Link & { wake
     if (road==="relay" || opening) void exchange("close").catch(()=>undefined);
     pending.length=early.length=0;
     finish?.();
+    dropped();
   }
   function wake() {
     if (polling || document.hidden || road!=="relay" || signal.aborted) return;
@@ -110,11 +117,27 @@ function link(identity:Identity,connected:(route:Transport)=>void):Link & { wake
 export function transport(initial:Identity,show:(state:Transport)=>void) {
   let current=initial,road:ReturnType<typeof link>|undefined,via:Transport="Reconnecting…";
   const controller=new AbortController(), {signal}=controller;
+  const host=createHost({onError:console.error});
+  const scope=lifetime();
+  let retry:ReturnType<typeof setTimeout>|undefined,backoff=250;
+  function connect() {
+    clearTimeout(retry);
+    retry=undefined;
+    if (signal.aborted) return;
+    road=link(current,state=>{via=state;update();},()=>{
+      if (signal.aborted) return;
+      update();
+      retry=setTimeout(connect,backoff);
+      backoff=Math.min(10000,2*backoff);
+    });
+    host.connect(road,{principal:{kind:"server"}},scope.context);
+  }
   let client:CatalogClient|undefined,detach:(()=>void)|undefined,grace:ReturnType<typeof setTimeout>|undefined;
   function cancel() { clearTimeout(grace);grace=undefined; }
   function update() {
     if (signal.aborted || document.hidden) return;
     if (navigator.onLine && client?.getSnapshot().status==="live") {
+      backoff=250;
       cancel();
       show(via);
     } else if (!grace) grace=setTimeout(()=>{
@@ -128,6 +151,7 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     clearTimeout(deadline);
     probe?.abort();
     if (document.hidden) return;
+    if (retry!==undefined) connect();
     road?.wake();
     const attempt=probe=new AbortController();
     deadline=setTimeout(()=>{
@@ -136,9 +160,9 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
       show("Offline");
       road?.close();
     },2500);
-    void fetch("/api/v1/status",{signal:attempt.signal,cache:"no-store",headers:headers(current)})
-      .then(async response=>response.ok && (await response.json()).ready)
-      .then(ready=>{
+    void studioFetch("/api/v1/status",{signal:attempt.signal,cache:"no-store",headers:headers(current)})
+      .then(response=>studioJson<{ready:boolean}>(response,attempt.signal))
+      .then(({ready})=>{
         if (!ready || attempt.signal.aborted) return;
         clearTimeout(deadline);
         update();
@@ -146,13 +170,35 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
   }
   document.addEventListener("visibilitychange",foreground,{signal});
   for (const name of ["pageshow","online","offline"]) window.addEventListener(name,foreground,{signal});
-  const opened=connectRphDaemon({signal,openLink:()=>road=link(current,state=>{via=state;update();})})
-    .then(c=>{
-      client=c;
-      if (!signal.aborted) { detach=c.subscribe(update);update(); }
-      return c;
-    });
+  const ready=host.load([],scope.context).then(connect);
+  const opened=ready.then(async()=>{
+    signal.throwIfAborted();
+    client=await createCatalogClient(host);
+    if (!signal.aborted) { detach=client.subscribe(update);update(); }
+    else await client.close();
+    return client;
+  });
   return {opened,
+    watch(worldId:string,branchId:string,refresh:()=>void,fail:(error:unknown)=>void) {
+      const watch=lifetime(scope.context);
+      void ready.then(async()=>{
+        watch.context.abortSignal?.throwIfAborted();
+        const ref=host.hold(BranchWatch,{worldId,branchId},watch.context);
+        watch.own(()=>ref.release());
+        const state=await ref.state.watch(watch.context);
+        const check=()=>{
+          const status=ref.state.value;
+          if (status.kind==="failed" || status.kind==="ended") fail(status);
+        };
+        state.start(async()=>check());
+        check();
+        const changes=await ref.snapshot.watch(watch.context);
+        changes.start(async change=>change.kind==="failed" ? fail(change.error) : refresh());
+        // Catch changes that landed between the first HTTP read and attachment.
+        if (!watch.context.abortSignal?.aborted) refresh();
+      }).catch(error=>{if (!watch.context.abortSignal?.aborted) fail(error);});
+      return watch.cancel;
+    },
     identify(next:Identity) {
       const changed=current.down!==next.down || current.seatId!==next.seatId || current.csrfToken!==next.csrfToken;
       current=next;
@@ -164,9 +210,11 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
       probe?.abort();
       detach?.();
       controller.abort();
+      clearTimeout(retry);
+      scope.cancel();
       road?.close();
-      const client=await opened.catch(()=>undefined);
       if (client) await client.close();
+      await host.close(BACKGROUND_CONTEXT);
     },
   };
 }
