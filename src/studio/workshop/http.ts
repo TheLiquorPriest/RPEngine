@@ -31,16 +31,17 @@ export async function studioFetch(url: string, init: RequestInit) {
   try {
     const response = await fetch(url, init);
     // A provider refusal or a disconnected local app can also use 502
-    // (API §1.3). Keep that evidence for recovery if Chronicle has no row.
+    // (API §1.3). Keep structured RPE envelopes distinct from proxy HTML.
     if ([502, 504, 524].includes(response.status)) {
       const body = await readJson<ApiErrorEnvelope>(response, init.signal);
-      const upstream = typeof body?.error?.message === "string" ? new StudioError(body.error) : undefined;
-      throw new GatewayError(response.status, upstream);
+      if (typeof body?.error?.code === "string" && typeof body?.error?.message === "string")
+        throw new StudioError(body.error);
+      throw new GatewayError(response.status);
     }
     if (response.headers.get("content-type")?.toLowerCase().startsWith("text/html")) throw new GatewayError(response.status);
     return response;
   } catch (error) {
-    if (init.signal?.aborted || error instanceof GatewayError) throw error;
+    if (init.signal?.aborted || error instanceof StudioError) throw error;
     throw new GatewayError();
   }
 }

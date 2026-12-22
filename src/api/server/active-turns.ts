@@ -431,7 +431,7 @@ export async function abortTurn(c:Context,turnSeq:number) {
     const base={...ref(c),area:"turn" as const,turnSeq:seq,takeId:t?.takeId};
     try {
       const tasksAborted=await abortSession(c,t?.sessionId ?? h!.sessionId,conversations,tasks);
-      if (t) await t.promise;
+      if (t) await Promise.allSettled([t.promise]);
       const recovery=registry.recovery.get(c.b);
       const saved=recovery?.snapshot.turnSeq===seq ? recovery:undefined;
       if (saved?.snapshot.faultKind!=="stopped") registry.recovery.set(c.b,{...saved,snapshot:{

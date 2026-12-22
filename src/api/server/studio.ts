@@ -41,7 +41,7 @@ export const studioRoutes: Route[] = [
     if (!kernel.resources()["worker-terminal"]?.tasks.some(t=>t.id===id) || !await kernel.cancel(id)) missing();
     return {cancelled:id};
   },"main"),
-  route("GET",branch+"/requests/:reqId","owner",empty,async c=>{ await head(c,{}); return refused(c); }),
+  route("GET",branch+"/requests/:reqId","owner_any_veil",empty,async c=>{ await head(c,{}); return refused(c); }),
   route("GET",actors,"owner",obj(page),async (c,q)=>{
     const {id,seats,plane,h} = await standing(c), limit = q.limit ?? 50;
     const start = q.cursor ? seats.findIndex(a=>a.id===q.cursor)+1 : 0;

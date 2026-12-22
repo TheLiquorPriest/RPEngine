@@ -580,7 +580,8 @@ async function recoverTurn(c:Context,q:Static<typeof recover>) {
   const artifactId=q.artifactId ?? saved?.snapshot.artifactId;
   const retry=await retryChoice(c,q,saved);
   if (!artifactId) {
-    if (!saved?.lastSubmission || !["retry","switch_model","switch_model_retry","continue"].includes(q.action)) missing();
+    if (!saved?.lastSubmission || !["retry","switch_model","switch_model_retry","continue",
+      "retry_beat","continue_from_here","fallback_connection_retry","retry_seat","swap_seat_connection"].includes(q.action)) missing();
     return admit(c,saved.lastSubmission,q.async,retry);
   }
   const action=q.action==="continue" ? "continue_from_here" : q.action==="retry" ? "retry_beat" :

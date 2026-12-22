@@ -346,10 +346,11 @@ function recoveryCopy(fault: TurnRecoverySnapshot, showrunner: boolean) {
   const seat = words(fault.seatDisplayName || fault.role || "", "A character");
   switch (fault.faultKind) {
     case "auth": {
+      const actor = words(fault.seatDisplayName || fault.role || "", "A background seat");
       const connection = words(fault.connectionName || "", "the connection");
       const model = fault.modelId ? " (" + words(fault.modelId, "model") + ")" : "";
-      return ["Connection couldn't sign in", showrunner ?
-        seat + " couldn't reach " + connection + model + " — the provider rejected sign-in. Your draft is safe and nothing was saved to the story." :
+      return ["Connection couldn't sign in", fault.connectionName || fault.modelId || showrunner ?
+        actor + " couldn't reach " + connection + model + " — the provider rejected sign-in. Your draft is safe and nothing was saved to the story." :
         "The provider rejected sign-in. Your draft is safe and nothing was saved to the story."];
     }
     case "refusal": return ["Provider declined this call",
@@ -380,7 +381,7 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
   const connections = useRead(async signal => {
     if (switching) return client.settings.get<Connection[]>("/connections", signal);
   }, [client, !!switching]);
-  const choices = connections.data?.filter(c => !(swap || fallback) || c.id !== fault.connectionId);
+  const choices = connections.data?.filter(c => (swap || c.kind !== "antigravity_acp") && (!(swap || fallback) || c.id !== fault.connectionId));
   const configured = connections.data?.find(c => c.id === fault.connectionId)?.fallbackConnectionId;
   const selected = choices?.find(c => c.id === chosen) ??
     (fallback ? choices?.find(c => c.id === configured) : undefined) ?? choices?.[0];
@@ -412,6 +413,7 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
     <p>{stopped && hasNotes ? "Nothing was saved to the story. Your current draft is unchanged." :
       stopped && !text ? "Nothing was saved to the story." : detail}</p>
     <div class="row">
+      {kind === "auth" && <button disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>}
       {kind === "gateway" && <>
         <button disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>
         <button disabled={busy} onClick={() => void run(async () => { await check(); })}>Check Turn Status</button>

@@ -66,21 +66,21 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 
 | Method | Path | Access | Execution plane |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/connections` | owner | `control-main` |
+| `GET` | `/api/v1/connections` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/connections` | owner | `control-main` |
 | `DELETE` | `/api/v1/connections/:id` | owner | `control-main` |
-| `GET` | `/api/v1/connections/:id` | owner | `control-main` |
+| `GET` | `/api/v1/connections/:id` | owner_any_veil | `control-main` |
 | `PATCH` | `/api/v1/connections/:id` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/acp-probe` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/d61-fallback` | owner | `control-main` |
-| `GET` | `/api/v1/connections/:id/models` | owner | `control-main` |
+| `GET` | `/api/v1/connections/:id/models` | owner_any_veil | `control-main` |
 | `GET` | `/api/v1/connections/:id/signin` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/signin/finish` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/signin/start` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/test` | owner | `control-main` |
 | `POST` | `/api/v1/connections/:id/test-format` | owner | `control-main` |
 | `POST` | `/api/v1/connections/models` | owner | `control-main` |
-| `GET` | `/api/v1/connections/refused-requests/:reqId` | owner | `control-main` |
+| `GET` | `/api/v1/connections/refused-requests/:reqId` | owner_any_veil | `control-main` |
 | `POST` | `/api/v1/connections/tts/synthesize` | owner | `control-main` |
 | `POST` | `/api/v1/connections/web/search` | owner | `control-main` |
 
@@ -530,7 +530,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 
 | Method | Path | Access | Execution plane |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/requests/:reqId` | owner | `control-main` |
+| `GET` | `/api/v1/worlds/:worldId/branches/:branchId/requests/:reqId` | owner_any_veil | `control-main` |
 
 ### worlds / branches / search
 

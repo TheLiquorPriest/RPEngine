@@ -14,9 +14,9 @@ export { resolveConnectionModel, preserveRefusal } from "./models";
 const root="/connections",item=root+"/:id";
 const test=obj({modelId:opt(label)});
 export const connectionsAcpRoutes:Route[]=[
-  route("GET",root,"owner",empty,c=>list(c)),
+  route("GET",root,"owner_any_veil",empty,c=>list(c)),
   route("POST",root,"owner",create,save,"main"),
-  route("GET",item,"owner",empty,async c=>(await list(c,c.params.id))[0]),
+  route("GET",item,"owner_any_veil",empty,async c=>(await list(c,c.params.id))[0]),
   route("PATCH",item,"owner",patch,async(c,q)=>{
     const saved=await save(c,q);
     cancelSignIns(c.owner!.daemon,c.params.id);
@@ -29,7 +29,7 @@ export const connectionsAcpRoutes:Route[]=[
     await closeAcp(c.owner!.daemon,c.params.id);
     return deleted;
   },"main"),
-  route("GET",item+"/models","owner",obj({...catalogPage,live:opt(oneOf(["true","false","1","0"]))}),async(c,q)=>
+  route("GET",item+"/models","owner_any_veil",obj({...catalogPage,live:opt(oneOf(["true","false","1","0"]))}),async(c,q)=>
     enumerate(c,await connection(c),q.live!=="false" && q.live!=="0",undefined,q)),
   route("POST",root+"/models","owner",discover,async(c,q)=>{
     if (q.connectionId) {
@@ -54,6 +54,6 @@ export const connectionsAcpRoutes:Route[]=[
   },"main"),
   route("POST",item+"/test-format","owner",test,async(c,q)=>testProvider(c,await connection(c),true,q.modelId),"main"),
   route("POST",item+"/acp-probe","owner",obj({modelId:opt(label),harnessVersion:opt(label)}),probe,"main"),
-  route("GET",root+"/refused-requests/:reqId","owner",empty,refused),
+  route("GET",root+"/refused-requests/:reqId","owner_any_veil",empty,refused),
   route("POST",item+"/d61-fallback","owner",obj({fallbackConnectionId:opt(id)}),(c,q)=>fallback(c,q.fallbackConnectionId),"main"),
 ];

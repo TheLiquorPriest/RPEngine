@@ -256,7 +256,9 @@ function projectRecovery(c:Context,s:TurnRecoverySnapshot|undefined,open:boolean
     detail:hidden ? "You can retry the turn or choose another model.":s.detail,
     ...seat && {seatId:seat.seatId,seatDisplayName:seat.displayName},
     ...owner && {restorableDraft:s.restorableDraft,artifactId:s.artifactId,refused:s.refused,
-      fallbackAvailable:s.fallbackAvailable}};
+      fallbackAvailable:s.fallbackAvailable,connectionId:s.connectionId,connectionName:s.connectionName,
+      modelId:s.modelId,fallbackConnectionId:s.fallbackConnectionId,preservedRequestId:s.preservedRequestId,
+      ...!hidden && {role:s.role,technicalDetail:s.technicalDetail}}};
 }
 
 function phaseLabel(t:ActiveTurnState,seats:ActiveTurnSeatSnapshot[],open:boolean) {

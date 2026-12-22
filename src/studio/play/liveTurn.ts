@@ -76,6 +76,11 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     }
     if (updated || turn && pending && !pending.snapshot) start(undefined);
     if (turn) pause(undefined);
+    if (local?.faultKind === "gateway" && !live?.error && live && live.asOfTurnSeq >= local.turnSeq) {
+      pause(undefined);
+      attempt.current = undefined;
+      void load("latest", true);
+    }
     if (remoteFault && local && remoteFault.turnSeq === local.turnSeq) pause(undefined);
     if (turn || remoteFault) attempt.current = undefined;
     if (!current && previous.current && !live?.error && !stopping) {
@@ -87,13 +92,13 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
       previous.current = undefined;
     }
     if (current && !("reattaching" in current && current.reattaching)) previous.current = current;
-  }, [current, updated, live?.error, remoteFault, stopping]);
+  }, [current, updated, live?.error, live?.asOfTurnSeq, local, remoteFault, stopping]);
   useLayoutEffect(() => {
     if (turn) restored.current = undefined;
-    if (!owner || recovery?.faultKind !== "stopped" || !restorableDraft || restored.current === recovery.turnSeq) return;
+    if (!owner || !recovery || (recovery.artifactId && recovery.faultKind !== "stopped") || !restorableDraft || restored.current === recovery.turnSeq) return;
     restored.current = recovery.turnSeq;
     if (!editor.current) edit(restorableDraft);
-  }, [owner, turn, recovery?.faultKind, recovery?.turnSeq, restorableDraft]);
+  }, [owner, turn, recovery?.faultKind, recovery?.artifactId, recovery?.turnSeq, restorableDraft]);
   useEffect(() => {
     const match = undo.current;
     if (!match || !page) return;
@@ -258,7 +263,9 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     } else if (body.action === "retry" && localGateway) {
       await checkStatus(fault, true);
     } else {
-      await submit({ path, body, turnSeq: fault.turnSeq, workflowLabel: "Resuming turn" });
+      await submit({ path, body, turnSeq: fault.turnSeq, workflowLabel: "Resuming turn",
+        rawInput: fault.restorableDraft,
+        accepted: () => { if (fault.restorableDraft && editor.current === fault.restorableDraft) edit(""); } });
     }
   }
   async function stop() {
