@@ -2,6 +2,17 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.6.02 "Ferumbras" (alpha), 22 Dec 2026
+
+Paired with RPH `2.1.1.14.01` "Greenholm" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: no database migration is required—startup proceeds straight to Studio with your saved worlds intact, and any existing story session whose saved lead model still pointed at a deleted connection heals automatically onto your active connection on the very next turn.
+
+### Mended
+
+- **Automatic Recovery From Deleted Connections on Existing Stories:** Fixed a startup crash when opening a story session whose saved root seat still referenced a connection that had been removed, which previously caused a turn to wait a full minute before pausing. The session worker now finishes loading before checking host models and automatically switches an unresolved root seat onto your active default model.
+- **Fast Fault Reporting & Non-Sticky Worker Recovery:** Fixed failed session workers staying locked until a server restart and fixed turn and stop requests waiting sixty seconds after a worker failed to start. Worker startup errors are now written directly into the runtime flight-recorder log (`runtime.jsonl`) and turn fault records, surface in Play in under a second with your draft preserved, and recover cleanly on the very next retry without restarting RPE.
+
 ## 4.1.1.6.01 "Ferumbras" (alpha), 22 Dec 2026
 
 Paired with RPH `2.1.1.14.00` "Greenholm" and `pi-multiplex` `1.0.0`.
