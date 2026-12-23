@@ -28,7 +28,7 @@
     "pi-multiplex": "github:TheLiquorPriest/pi-multiplex#963c1d3b04feb65250d7e1c726340fdd2b8352bc",
     "postgres": "4.3.0",
     "preact": "11.0.1",
-    "rp-harness": "github:TheLiquorPriest/RPHarness#5fda15f08e0585eed389e2e0b8e54a2e730c6477",
+    "rp-harness": "github:TheLiquorPriest/RPHarness#ea67c14a6c35f8eef7ba77f0bde279c19cd2df5f",
     "typescript": "7.0.2",
     "ws": "8.23.0"
   },
