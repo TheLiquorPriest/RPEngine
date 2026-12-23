@@ -220,15 +220,19 @@ async function startRuntime(options:RpeV5Options) {
   const host = options.host ?? ((typeof cfg?.address === "string" && cfg.address.trim()) || "127.0.0.1");
   const databaseUrl = options.databaseUrl ?? process.env.RPE_DATABASE_URL ?? process.env.RPH_DATABASE_URL ?? process.env.DATABASE_URL;
   const uiDir = options.uiDir ?? resolve(import.meta.dir, source ? "../../../dist/ui" : "ui");
-  const log = (e: unknown) => (options.log ?? console.error)(formatChordError(e));
+  if (!options.flightLog) configureFlightLog(dataDir);
+  const flightLog = options.flightLog ?? defaultFlightLog;
+  const log = (e: unknown) => {
+    const text = formatChordError(e);
+    flightLog.error({ area: "runtime", event: "rph.error", message: text });
+    options.log?.(text);
+  };
   const secret = await ownerKey(dataDir, options.ownerKey);
   const pg = await localPg(dataDir, databaseUrl, 16);
   let kernel: KernelSupervisor | undefined, rph: RphDaemonHandle | undefined, bridge: Awaited<ReturnType<typeof chordBridge>> | undefined;
   let remote:Awaited<ReturnType<typeof mcp>>|undefined;
   let http: Bun.Server<Viewer> | undefined, closing: Promise<void> | undefined;
   const lifetime=new AbortController();
-  if (!options.flightLog) configureFlightLog(dataDir);
-  const flightLog=options.flightLog ?? defaultFlightLog;
   const close = (drain=false) => closing ??= (async () => {
     // Recovery can originate on this listener. Keep that request alive for
     // the socket's response while the successor opens on the original port.

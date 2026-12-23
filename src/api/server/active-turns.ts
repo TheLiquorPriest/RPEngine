@@ -1,9 +1,10 @@
 // CORE §6.1 and API §§3, 12.1. One daemon owns each live turn until its
 // work and cancellation have drained. Only idle recovery records are evictable.
 import { ROOT_CONVERSATION_ID, type TaskGraph } from "@earendil-works/pi-durable";
-import { BACKGROUND_CONTEXT, openSessionClient, type RphDaemonHandle } from "rp-harness";
+import { BACKGROUND_CONTEXT, formatChordError, type RphDaemonHandle } from "rp-harness";
 import { flightLog, type FlightLogArea, type FlightLogFields, type FlightLogLevel, type FlightLogger } from "../../kernel/log";
 import { BoundedLru } from "../../supervisor";
+import { openManagedSessionClient } from "../../pipeline/phase-a/coordinator";
 import { humanizeToolName, type SeatProgress, type TurnProgress } from "../../pipeline/phase-a/progress";
 import type { ReplyDraftPart } from "../../pipeline/phase-a/draft";
 import { lockBranch } from "../../pipeline/phase-a/store";
@@ -329,11 +330,13 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       signal.throwIfAborted();
       const value=await run(detached,turn);
       signal.throwIfAborted();
-      const status=(value as {settlement?:string})?.settlement;
+      const result=value as {settlement?:string;error?:unknown;detail?:unknown};
+      const status=result?.settlement;
       if (status==="faulted") {
         const snapshot=recoveryFor(turn,new Error("settlement"));
         registry.recovery.set(c.b,{snapshot,takeId,workflowKind});
-        log.error({...base,event:"turn.fault",message:"The story was saved but settlement needs attention.",status});
+        log.error({...base,event:"turn.fault",message:"The story was saved but settlement needs attention.",status,
+          data:{error:formatChordError(result.error ?? result.detail ?? "settlement")}});
       } else log.info({...base,event:"turn.settled",message:"Turn finished.",durationMs:Date.now()-now,
         data:{beats:turn.completedBeats.length,seats:turn.seats.size}});
       return value;
@@ -346,7 +349,8 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       if (!controller.signal.aborted) {
         log.log(stopped ? "warn":"error",{...base,event:stopped ? "turn.aborted":"turn.fault",
           message:stopped ? "Turn stopped.":"Turn paused before finishing.",status:snapshot.faultKind,durationMs:Date.now()-now,
-          seatId:snapshot.seatId,role:snapshot.role,connectionId:snapshot.connectionId,modelId:snapshot.modelId});
+          seatId:snapshot.seatId,role:snapshot.role,connectionId:snapshot.connectionId,modelId:snapshot.modelId,
+          ...!stopped && {data:{error:formatChordError(turn.seatFailure ?? error)}}});
       }
       if (stopped) return {aborted:true,turnSeq,restorableDraft:turn.restorableDraft};
       if (respondAsync) return snapshot;
@@ -383,7 +387,9 @@ function captureTasks(graph:TaskGraph,conversations:Set<number>,tasks:Set<number
 
 async function abortSession(c:Context,sessionId:string,conversations:Set<number>,tasks:Set<number>) {
   const {daemon}=c.owner!;
-  const client=await openSessionClient(daemon.hostInstance,sessionId,BACKGROUND_CONTEXT,()=>ref(c));
+  if (daemon.workers.state()[sessionId]?.status==="failed")
+    await daemon.workers.retry(sessionId,BACKGROUND_CONTEXT).catch(()=>{});
+  const client=await openManagedSessionClient(daemon,sessionId,BACKGROUND_CONTEXT,()=>ref(c));
   try {
     const {actors,taskGraph,view}=client.getSnapshot();
     captureTasks(taskGraph,conversations,tasks);
@@ -448,7 +454,8 @@ export async function abortTurn(c:Context,turnSeq:number) {
           atMs:Date.now(),faultKind:"stall",headline:"Could not confirm the stop",
           detail:"Check the connection and stop the turn again before retrying."}});
       }
-      log.error({...base,event:"turn.fault",message:"Could not confirm cancellation of every conversation."});
+      log.error({...base,event:"turn.fault",message:"Could not confirm cancellation of every conversation.",
+        data:{error:formatChordError(error)}});
       throw error;
     }
   }

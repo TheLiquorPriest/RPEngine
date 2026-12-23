@@ -1,6 +1,6 @@
 // CORE §§3.3, 5–6, 7.2, 8.4, RPH §§2,8. Chord owns the standing seats and publishes each
 // draft revision. SQL settlement consumes Pi's staged envelopes without waking a model.
-import { BACKGROUND_CONTEXT, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withCancel, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
 import { createSession, type LiveState, type EntryRecord } from "@earendil-works/pi-durable";
 import { openSessionClient, openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
@@ -130,13 +130,74 @@ async function submit(client: SessionClient, text: string, requestId: string, pr
   }
 }
 
+// CORE §§1.4, 6.1. Observe worker failure before Chord starts connecting.
+// Once connected, keep the session alive for abort and cleanup until close.
+export async function openManagedSessionClient(
+  daemon: RphDaemonHandle,
+  id: string,
+  context: Context,
+  sessionScope?: () => Record<string, string> | undefined,
+): Promise<SessionClient> {
+  context.abortSignal?.throwIfAborted();
+  if (daemon.workers.state()[id]?.status === "failed")
+    await daemon.workers.retry(id, withoutAbortSignal(context));
+
+  const connectScope = withCancel(withoutAbortSignal(context));
+  let settled = false;
+  let abortedEarly = false;
+  const failed = Promise.withResolvers<never>();
+  function failConnect(error: unknown) {
+    if (settled) return;
+    settled = true;
+    abortedEarly = true;
+    connectScope.cancel();
+    failed.reject(error);
+  }
+  const obs = await daemon.workers.changes.follow({
+    advance(call) {
+      if (call.kind !== "value") return;
+      const state = (call.value as Record<string, { status?: string; error?: string } | undefined>)[id];
+      if (state?.status === "failed") failConnect(new Error(state.error || "worker_unavailable"));
+    },
+    end() {},
+  });
+  const onAbort = () => failConnect(context.abortSignal?.reason ?? new Error("aborted"));
+  try {
+    const state = obs.value[id];
+    if (state?.status === "failed") failConnect(new Error(state.error || "worker_unavailable"));
+    if (context.abortSignal?.aborted) onAbort();
+    else context.abortSignal?.addEventListener("abort", onAbort, { once: true });
+
+    const opening = openSessionClient(daemon.hostInstance, id, connectScope.context, sessionScope);
+    void opening.then(client => {
+      if (abortedEarly) void client.close().catch(() => {});
+    }, () => {});
+    const client = await Promise.race([opening, failed.promise]);
+    settled = true;
+    const closeClient = client.close.bind(client);
+    return {
+      ...client,
+      async close() {
+        try { await closeClient(); }
+        finally { connectScope.cancel(); }
+      },
+    };
+  } catch (error) {
+    connectScope.cancel();
+    throw error;
+  } finally {
+    obs.detach();
+    context.abortSignal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
   const { daemon, worldId, branchId, context = BACKGROUND_CONTEXT } = options;
   const { rphSessionId: id } = await branch(sql,{ worldId,branchId });
   const summary = await daemon.catalog.getSession(id);
   if (!summary || summary.scope?.worldId !== worldId || summary.scope.branchId !== branchId)
     throw problem("seat_forbidden",403);
-  const client = await openSessionClient(daemon.hostInstance,id,withoutAbortSignal(context),() => ({ worldId,branchId }));
+  const client = await openManagedSessionClient(daemon, id, context, () => ({ worldId, branchId }));
   const close = new AsyncDisposableStack();
   close.defer(() => client.close());
   try {
