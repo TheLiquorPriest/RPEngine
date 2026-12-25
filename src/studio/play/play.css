@@ -179,7 +179,7 @@
 .play-editor { position: relative; background: var(--bg-elevated); border-radius: var(--radius-md); }
 .play-editor textarea, .play-mirror {
   font: var(--text-base)/1.45 var(--font-ui); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
-  min-height: 69px; max-height: 38dvh; border: 1px solid var(--border-control); tab-size: 4;
+  min-height: max(69px, calc(1.45em + 24px)); max-height: 38dvh; border: 1px solid var(--border-control); tab-size: 4;
   border-radius: var(--radius-md); word-break: normal; scrollbar-width: none;
 }
 .play-editor textarea { position: relative; resize: none; color: transparent; background: transparent; caret-color: var(--fg-primary); }
