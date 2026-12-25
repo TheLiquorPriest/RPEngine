@@ -43,9 +43,10 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const company = ask.veilOpen===undefined && ask.viewerSeatId===undefined;
   const open = !!ask.veilOpen && ask.viewerSeatId === undefined;
   const owner=ask.reader==="owner";
-  const author=sql`coalesce(c.player_channels->>'authorSeatId',a.provenance->>'playerSeatId')`;
-  const own=sql`(${owner} OR (${!!seat} AND NOT c.exclude_player_input AND
-    coalesce(c.player_channels->>'authorKind','seat_player')='seat_player' AND ${author}=${seat}))`;
+  // A historical Host POV is not evidence of authorship by a later seat holder.
+  const player=sql`coalesce(c.player_channels->>'authorKind','owner')='seat_player'`;
+  const author=sql`CASE WHEN ${player} THEN coalesce(c.player_channels->>'authorSeatId',a.provenance->>'playerSeatId') END`;
+  const own=sql`(${owner} OR (${!!seat} AND NOT c.exclude_player_input AND ${author}=${seat}))`;
   const seen = !open && seat ? await listRealitiesForSeat(sql,{ worldId,branchId,viewerSeatId:seat,asOfStateSeq:ask.asOfStateSeq,limit:200 }) : [];
   const visibleIds = seen.map(r => r.realityId);
   if (visibleIds.length && ask.realityId != null && !visibleIds.includes(ask.realityId)) throw problem("not_found",404);
@@ -100,7 +101,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
         'createdAt',a.created_at,'takeCount',siblings.total,'takes',siblings.takes,
         ${ask.reader ? sql`'attribution',jsonb_strip_nulls(jsonb_build_object(
-          'seatId',coalesce(mine.move->>'seatId',CASE WHEN ${owner} OR NOT c.exclude_player_input THEN ${author} END),
+          'seatId',CASE WHEN ${owner} OR NOT c.exclude_player_input THEN ${author} END,
           'table',jsonb_typeof(a.provenance->'tableSeats')='array',
           'channels',CASE WHEN mine.move IS NOT NULL THEN mine.move->'channels' WHEN ${own} THEN c.player_channels END,
           'raw',CASE WHEN ${own} AND coalesce(nullif(c.player_channels,'null'::jsonb),'{}'::jsonb)='{}'::jsonb
@@ -111,7 +112,9 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'sceneFocalizerActorId',b.scene_focalizer_actor_id,
-          ${ask.reader ? sql`'playerSeatId',substring(b.part_name from '^player-(?:action|speech)-(.+)$'),` : sql``}
+          ${ask.reader ? sql`'playerSeatId',CASE WHEN ${player} OR jsonb_typeof(a.provenance->'tableSeats')='array'
+            THEN substring(b.part_name from '^player-(?:action|speech)-(.+)$')
+            WHEN b.part_name LIKE 'player-%' THEN 'owner' END,` : sql``}
           'playerChannel',CASE WHEN b.part_name LIKE 'player-action%' THEN 'action'
             WHEN b.part_name LIKE 'player-speech%' THEN 'speech' ELSE NULL END,
           'playedBy',(SELECT r.after_slice->>'playedBy' FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=b.receipt_ids[1]),

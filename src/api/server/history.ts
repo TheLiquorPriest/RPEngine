@@ -98,8 +98,8 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   // up names for published player beats or the authenticated submitter.
   const ids=new Set<string>(),names=new Map<string,string>();
   for (const {beats,attribution:a} of data.items) {
-    if (a?.seatId && (!owner || a.channels?.authorKind==="seat_player")) ids.add(a.seatId);
-    for (const b of beats) if (b.playerSeatId && (!owner || a?.table)) ids.add(b.playerSeatId);
+    if (a?.seatId) ids.add(a.seatId);
+    for (const b of beats) if (b.playerSeatId && b.playerSeatId!=="owner" && (!owner || a?.table)) ids.add(b.playerSeatId);
   }
   if (ids.size) {
     const {sql}=c;
@@ -111,24 +111,24 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   const items=data.items.flatMap(({workflow,rulingAnswer,attribution:a,...item})=>{
     const beats=item.beats.filter(b=>b.realityId===h.r).map(({playerSeatId,...beat})=>({
       ...beat,...playerSeatId && (!owner || a?.table) &&
-        {authorName:names.get(playerSeatId) ?? (playerSeatId==="owner" ? "Host":"Player")}}));
+        {authorName:playerSeatId==="owner" ? "Host" : names.get(playerSeatId) ?? "Player"}}));
     if (!owner && !beats.length) return [];
     const ch:Record<string,unknown>=a?.raw ? parseFiveChannelInput(a.raw).channels : a?.channels ?? {};
-    const authorName=!owner || ch.authorKind==="seat_player" ? names.get(a?.seatId ?? "") ??
-      (a?.seatId ? "Player" : a?.table ? "Players" : "Host") : undefined;
+    const authorName=a?.seatId ? names.get(a.seatId) ?? "Player" : undefined;
     // Peer channels can only come from the already projected, witnessed
     // beats. Raw channels may contain private intent or an excluded half.
     const visible=(side:"action"|"speech")=>beats.filter(b=>b.playerChannel===side).map(b=>b.proseLiteral).join("\n") || undefined;
     const ooc=strVal(ch.ooc);
-    const summary={authorName,action:strVal(ch.action) ?? (!owner ? visible("action"):undefined),
+    const values={action:strVal(ch.action) ?? (!owner ? visible("action"):undefined),
       speech:strVal(ch.speech) ?? (!owner ? visible("speech"):undefined),thought:strVal(ch.thought),
-      directorsNote:strVal(ch.directorsNote ?? ch.direction ?? ch.director ?? ch.proseGuidance),
+      whisper:strVal(ch.whisper),replyText:strVal(ch.replyText ?? ch.reply),ooc,
+      directorsNote:strVal(ch.directorsNote ?? ch.direction ?? ch.director ?? ch.proseGuidance)};
+    const summary={authorName,...values,
       targetedReplySeatId:strVal(ch.targetedReplySeatId),targetedReplySeatName:strVal(ch.targetedReplySeatName),
-      replyText:strVal(ch.replyText ?? ch.reply),ooc,
       oocMode:ch.oocMode==="pure_ruling" || ch.oocMode==="turn_direction" ? ch.oocMode :
         ooc ? workflow==="ruling" ? "pure_ruling" : "turn_direction" : undefined};
     return [{...item,beats,workflowKind:workflow,...authorName && {authorName},
-      ...Object.values(summary).some(Boolean) && {authorChannelSummary:summary},
+      ...Object.values(values).some(Boolean) && {authorChannelSummary:summary},
       ...(open || owner && workflow==="ruling") && {rulingAnswer}}];
   });
   if (open && items.length) {
@@ -192,45 +192,54 @@ async function activeRoom(sql:TransactionSql,scope:BranchRef,head:BranchHead) {
   return room?.place_id;
 }
 
-// API §3, CORE §6.6. Only a new send can advance its expected cut. Inspect
-// this branch under the same lock as its literary head. The Keeper index
-// and the Clerk and Castlife checkpoints can advance without a mutation.
+// API §3, CORE §6.6. Under the branch lock every intervening revision
+// must prove settlement. An index, checkpoint or lone manual mind edit
+// cannot stand in for a receipt, even beside a valid settlement revision.
 async function checkSettlementAdvance(tx:TransactionSql,{worldId,branchId}:BranchRef,current:BranchHead,expected:number) {
   const {headSeq,lastTurnSeq,lastTurnActiveTake,lastCommittedStateSeq}=current;
   if (expected===headSeq) return;
   if (expected>headSeq || !lastTurnActiveTake || lastCommittedStateSeq>expected) conflict();
-  const [evidence]=await tx`WITH delta AS MATERIALIZED (
-    SELECT state_seq,op_kind,actor_seat FROM rpe_v5.rpe_kernel_receipt
+  const [evidence]=await tx`WITH delta AS (
+    SELECT state_seq,actor_seat,op_kind,take_id,
+      CASE WHEN actor_seat='lead' THEN op_kind='settlement.author_notebook' AND take_id IS NOT NULL
+        WHEN actor_seat IN ('Clerk','Keeper','Stage Director','Castlife') THEN
+          op_kind LIKE 'settlement.%' OR (take_id IS NOT NULL AND
+            (op_kind LIKE 'promise%' OR op_kind='blueprint.tick' OR op_kind LIKE 'castlife%' OR op_kind LIKE 'mind.%'))
+        ELSE false END AS settlement
+    FROM rpe_v5.rpe_kernel_receipt
     WHERE world_id=${worldId} AND branch_id=${branchId} AND state_seq>${expected} AND state_seq<=${headSeq}
-  ), latest AS (
-    SELECT k.provenance FROM rpe_v5.rpe_chronicle_take k
-    WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.turn_seq=${lastTurnSeq}
-      AND k.take_id=${lastTurnActiveTake} LIMIT 1
   ), covered AS (
-    SELECT state_seq FROM delta
-    UNION SELECT (provenance#>>'{clerkSummary,stateSeq}')::bigint FROM latest
-    UNION SELECT (provenance->>'settledStateSeq')::bigint FROM latest
-    UNION SELECT s.state_seq FROM rpe_v5.rpe_search_chunk s JOIN rpe_v5.rpe_chronicle_turn t
-      ON t.world_id=s.world_id AND t.branch_id=s.branch_id AND t.turn_seq=s.literary_turn_seq
-      AND starts_with(s.source_id,t.active_take_id||':') AND t.committed_state_seq<=${expected}
-      WHERE s.world_id=${worldId} AND s.branch_id=${branchId} AND s.reality_id=${current.realityId}
-        AND s.state_seq>${expected} AND s.state_seq<=${headSeq} AND s.source_kind IN ('beat','interiority')
-    UNION SELECT w.state_seq FROM rpe_v5.rpe_workspace_artifact w JOIN rpe_v5.rpe_chronicle_turn t
-      ON t.world_id=w.world_id AND t.branch_id=w.branch_id AND t.turn_seq=(w.metadata_jsonb->>'turnSeq')::bigint
-      AND t.active_take_id=w.metadata_jsonb->>'takeId' AND t.path_epoch=(w.metadata_jsonb->>'pathEpoch')::bigint
-      WHERE w.world_id=${worldId} AND w.branch_id=${branchId} AND w.scope_kind='window_desk'
-        AND w.rel_path='windows/author-notebook/parts/horizon.md' AND w.owner_seat_id='lead'
-        AND NOT w.deleted AND w.state_seq>${expected} AND w.state_seq<=${headSeq}
+    SELECT state_seq FROM delta GROUP BY state_seq
+    -- A Clerk posting can share a delivery revision for the same take.
+    -- The verb alone never establishes settlement.
+    HAVING bool_and(settlement) OR (
+      bool_or(op_kind='promise_delivery') AND min(take_id)=max(take_id)
+      AND bool_and(actor_seat='Clerk' AND take_id IS NOT NULL AND op_kind IN ('promise_delivery','blueprint.verb')))
   )
   SELECT NOT EXISTS (SELECT FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k
       USING(world_id,branch_id,turn_seq) WHERE t.world_id=${worldId} AND t.branch_id=${branchId}
       AND t.turn_seq=${lastTurnSeq} AND (t.committed_state_seq>${expected} OR k.post_turn_state_seq>${expected}))
-    AND NOT EXISTS (SELECT FROM delta WHERE actor_seat IN ('owner','Author','seat')
-      OR op_kind IN ('beat','kept_edit','revision_replace','revision_drop','ruling','outcome')
-      OR NOT (actor_seat IN ('Clerk','Keeper','Stage Director','Castlife') OR op_kind LIKE 'promise%'
-        OR op_kind LIKE 'settlement.%' OR op_kind='blueprint.tick' OR op_kind LIKE 'mind.%' OR op_kind LIKE 'castlife%'))
-    AND (SELECT count(*) FROM covered WHERE state_seq>${expected} AND state_seq<=${headSeq})=${headSeq-expected} AS safe`;
+    AND (SELECT count(*) FROM covered)=${headSeq-expected} AS safe`;
   if (!evidence?.safe) conflict();
+}
+
+async function rewriteHead(c:Context,expectedHeadSeq?:number) {
+  const scope=ref(c);
+  return c.sql.begin(async tx=>{
+    const current=await lockBranch(tx,scope);
+    if (expectedHeadSeq!==undefined) await checkSettlementAdvance(tx,scope,current,expectedHeadSeq);
+    return current;
+  });
+}
+
+// API §3. Only the daemon can drain the branch. The actor still owns the
+// full archive transaction and rechecks this exact cut before truncation.
+export async function withTurnDeletion<T>(c:Context,input:{expectedHeadSeq?:number},
+  dispatch:(input:{expectedHeadSeq:number})=>Promise<T>) {
+  using intake=turnsFor(c.owner!.daemon).beginRewrite(c,target(c).turnSeq);
+  await intake.drained;
+  const current=await rewriteHead(c,input.expectedHeadSeq);
+  return await dispatch({...input,expectedHeadSeq:current.headSeq});
 }
 
 // Admission needs the input and the current branch cut. The sensory solver
@@ -319,7 +328,7 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
     const {loadWorkflow}=await import("../../pipeline/company");
     await loadWorkflow(workflow,async path=>(await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true})).content,"intake");
   }
-  return {current,actor,placeId,seatId,cast,parsed,rawInput,workflow,input,targetedReplySeatName};
+  return {current,actor,placeId,seatId,cast,parsed,rawInput,channels,workflow,input,targetedReplySeatName};
 }
 type Prepared=Awaited<ReturnType<typeof prepare>>;
 async function sceneParts(c:Context,prepared:Prepared) {
@@ -391,7 +400,7 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,turn?:Act
       c.sql.begin("isolation level repeatable read read only",tx=>promptConfig(tx,c))]);
     c.signal.throwIfAborted();
     await using host=await createRphTurnHost(c.sql,{...ref(c),daemon,model,external,studio,retryModel,continuation:turn?.workflowKind==="continue",
-      trackHorizon:work=>registry.trackHorizon(work),
+      trackHorizon:turn ? work=>registry.trackHorizon(c.b,turn,work) : undefined,
       flightLog:c.owner!.flightLog,...turn && progress(c,turn),
       async guidance(path) {
         const file=await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true});
@@ -465,7 +474,10 @@ async function submit(c:Context,host:RphTurnHost,prepared:Prepared,authorKind:"o
   includeInput(host);
   const input={ ...ref(c),...q,newestInputMode:scene.newestInputMode,playerParts:scene.parts,
     authorKind,authorSeatId:seatId,targetedReplySeatName:prepared.targetedReplySeatName,oocMode:prepared.parsed.oocMode ?? q.oocMode,
-    players:seatId && scene.newestInputMode==="normal" ? [{seatId,channels:scene.channels,placeId:scene.placeId}]:[],rawInput:scene.rawInput,channels:scene.channels,cast:scene.cast,advanceMs:q.advanceMs ?? 1000,
+    players:seatId && scene.newestInputMode==="normal" ? [{seatId,channels:scene.channels,placeId:scene.placeId}]:[],rawInput:scene.rawInput,
+    // Re-parsing extracted speech as an explicit override would regroup a
+    // quoted directive and lose its original order and quotation marks.
+    channels:scene.newestInputMode==="directive" ? prepared.channels : scene.channels,cast:scene.cast,advanceMs:q.advanceMs ?? 1000,
     actorIds:seatId ? [seatId] : [],placeIds:scene.placeId ? [scene.placeId] : [] };
   return await play(c,host,q.prefillPrefix ? { situation:"prefill",input:{ ...input,prefillPrefix:q.prefillPrefix } } :
     { situation:"new",input },scene.clock);
@@ -574,10 +586,13 @@ async function admit(c:Context,submission:TurnSubmission,respondAsync?:boolean,r
   registry.requireIdle(c.b);
   const s=structuredClone(submission);
   if (s.kind!=="recover") delete s.input.async;
+  using intake=s.kind==="swipe" || s.kind==="continue" || (s.kind==="revise" && !s.input.previewOnly)
+    ? registry.beginRewrite(c,target(c).turnSeq) : undefined;
+  if (intake) await intake.drained;
   const prepared=s.kind==="send" ? await prepare(c,s.input,s.seatId,!s.player && c.viewer.veilPolicy==="open"):undefined;
   const staged=s.kind==="resolve" ? await prepareTable(c,s.input):undefined;
   const current=prepared?.current ?? staged?.current ??
-    await c.sql.begin(tx=>lockBranch(tx,ref(c),s.kind==="recover" ? undefined:s.input.expectedHeadSeq));
+    await rewriteHead(c,s.kind==="recover" ? undefined:s.input.expectedHeadSeq);
   const {headSeq,sessionId,lastTurnSeq}=current;
   const turnSeq=prepared || staged ? lastTurnSeq+1:target(c).turnSeq;
   let takeId:string=key(),workflowKind:ActiveTurnState["workflowKind"]="scene";
@@ -630,7 +645,7 @@ async function admit(c:Context,submission:TurnSubmission,respondAsync?:boolean,r
             narrate:async preceding=>(await host.retell(at,{operation:"continue",preceding}))[0]});
         }
       },turn,retry?.model);
-    });
+    },intake);
 }
 
 async function sendTurn(c:Context,q:Static<typeof send>) {

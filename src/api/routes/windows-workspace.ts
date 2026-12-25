@@ -136,6 +136,7 @@ async function catalog(c:Context,q:Static<typeof directory>) {
 }
 async function target(c:Context,sql:Database,cut:Cut,revision?:number) {
   const rows=await sql`select * from (${windowRows(sql,cut,c.params.windowId,revision)}) w limit 2`;
+  if (!rows.length && cut.seq===0 && cut.headSeq>0) conflict();
   if (rows.length!==1) missing();
   return rows[0];
 }
@@ -180,12 +181,13 @@ async function chooseDeskPart(sql:Database,cut:Cut,win:string,partId?:string) {
 
 // Live panes use a single revision and a byte cursor over the ordered desk.
 export async function deskPane(sql:Database,cut:Cut,win:string,offset:number,revision?:number) {
-  if (revision!==undefined && (revision<1 || revision>cut.seq)) conflict();
+  if (revision!==undefined && (revision<0 || revision>cut.seq)) conflict();
   const viewCut=revision===undefined ? cut : {...cut,seq:revision};
   const [row]=await sql`select * from (select rel_path,byte_size,
       sum(byte_size) over(order by pos,rel_path) as stop,sum(byte_size) over() as total,max(win_rev) over() rev
     from (${deskParts(sql,viewCut)}) p where win=${win}) d
     where stop>${offset} or stop=total and total=${offset} order by stop limit 1`;
+  if (!row && revision===0 && cut.seq>0) conflict();
   if (!row) missing();
   const rev=revision ?? Number(row.rev),base=Number(row.stop)-Number(row.byte_size),totalBytes=Number(row.total);
   const p=await deskPage(sql,viewCut,row.rel_path,offset-base,chunk);
@@ -252,10 +254,12 @@ async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
   // Only a desk uses the branch state clock. Resolve its name and tombstones
   // at the pin too, even if the last part has since been archived.
   const requested=q.revision==null ? undefined : Number(q.revision);
-  if (requested!==undefined && (requested<1 || kind==="desk" && requested>cut.seq)) conflict();
+  if (requested!==undefined && (requested<0 || kind==="desk" && requested>cut.seq)) conflict();
+  // A zero-turn import can have real desk parts at state zero. Resolve
+  // those parts at the pin even after a later turn advances the branch.
   const viewCut=kind==="desk" && requested!==undefined ? {...cut,seq:requested} : cut;
   const meta=await target(c,c.sql,viewCut,detail ? requested : undefined);
-  if (kind!=="desk" && requested!==undefined && requested>meta.revision) conflict();
+  if (kind!=="desk" && requested!==undefined && (requested>meta.revision || requested===0 && meta.revision>0)) conflict();
   const revision=requested ?? meta.revision;
   if (kind==="seat") {
     if (q.partId) {

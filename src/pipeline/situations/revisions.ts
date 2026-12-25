@@ -275,10 +275,10 @@ async function writeSuffix(tx: TransactionSql, ref: TakeRef, prior: Take, from: 
 // Only tools requiring a writable head need a CoW slice. This is the
 // running take's private SQL suffix, never a second playable session.
 // Its key is outside the API's worldId:branchId namespace.
-async function openReplay(sql:Sql,ref:TakeRef,base:number,cutSeq:number) {
+async function openReplay(sql:Sql,ref:TakeRef,expectedHeadSeq:number,cutSeq:number) {
   const {worldId,branchId,turnSeq}=ref,key="!"+crypto.randomUUID();
   return sql.begin(async tx=>{
-    await lockBranch(tx,ref,base);
+    await lockBranch(tx,ref,expectedHeadSeq);
     const cut=await readCut(tx,{worldId,branchId,asOfStateSeq:cutSeq,asOfTurnSeq:turnSeq-1});
     const {ancestry,base:snapshot}=await slicesAt(tx,cut,cutSeq);
     const label="b"+Buffer.from(key).toString("hex");
@@ -301,13 +301,13 @@ async function openReplay(sql:Sql,ref:TakeRef,base:number,cutSeq:number) {
 // Install only the replay's new revisions and their head pointers. Unlike
 // user rehearsal promotion, the parent may itself be a rehearsal and keeps
 // its own harness, grants, command receipts and structural leases.
-async function installReplay(tx:TransactionSql,ref:TakeRef,key:string,base:number) {
+async function installReplay(tx:TransactionSql,ref:TakeRef,key:string,preTurnStateSeq:number) {
   const {worldId,branchId,takeId,turnSeq}=ref;
   const staged=await lockBranch(tx,{worldId,branchId:key});
   const [same]=await tx`SELECT 1 FROM rpe_v5.rpe_branch s JOIN rpe_v5.rpe_branch p
     ON p.world_id=s.world_id AND p.branch_id=s.parent_branch_id AND p.rph_session_id=s.rph_session_id
     WHERE s.world_id=${worldId} AND s.branch_id=${key} AND s.label=${takeId} AND s.disposition='rehearsal'
-      AND p.branch_id=${branchId} AND s.fork_state_seq=${base} AND p.head_seq=${base} LIMIT 1`;
+      AND p.branch_id=${branchId} AND s.fork_state_seq=${preTurnStateSeq} AND p.head_seq=${preTurnStateSeq} LIMIT 1`;
   if (!same) throw problem("head_seq_conflict",409);
   await tx`UPDATE rpe_v5.rpe_kernel_receipt SET take_id=${takeId},literary_turn_seq=${turnSeq}
     WHERE world_id=${worldId} AND branch_id=${key} AND take_id IS NULL`;
@@ -332,12 +332,15 @@ async function installReplay(tx:TransactionSql,ref:TakeRef,key:string,base:numbe
 }
 
 export async function swipeTurn(sql: Sql, ask: Swipe) {
-  const { worldId, branchId, turnSeq } = ask;
+  const { worldId, branchId, turnSeq, expectedHeadSeq } = ask;
+  // Admission has drained settlement and rebased the live head. Pin that
+  // exact value through generation. The replay fork itself starts earlier.
+  const base={worldId,branchId,turnSeq,expectedHeadSeq};
   if (!kernelValidators.swipeMode.check(ask.mode)) throw problem("schema_invalid");
   const previous = await sql.begin(async tx => {
-    const head = await lockBranch(tx,ask,ask.expectedHeadSeq);
+    const head = await lockBranch(tx,base,expectedHeadSeq);
     if (turnSeq !== head.lastTurnSeq) throw problem("head_seq_conflict",409);
-    return await takeAt(tx,ask);
+    return await takeAt(tx,base);
   });
   if (previous.workflow_kind === "ruling") throw problem("invalid_workflow");
   const target = { worldId, branchId, turnSeq, takeId: ask.takeId ?? crypto.randomUUID() };
@@ -364,8 +367,8 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   if (ask.feedback) feedback.push(ask.feedback);
   const cut=Number(previous.pre_turn_state_seq);
   let replay:Promise<string>|undefined,committed=false;
-  const scope:SwipeScope={takeId:target.takeId,priorTakeId:previous.take_id,expectedHeadSeq:ask.expectedHeadSeq,
-    ...!carry && {asOfStateSeq:cut,replayBranch:()=>replay??=openReplay(sql,target,ask.expectedHeadSeq,cut)}};
+  const scope:SwipeScope={takeId:target.takeId,priorTakeId:previous.take_id,expectedHeadSeq,
+    ...!carry && {asOfStateSeq:cut,replayBranch:()=>replay??=openReplay(sql,target,expectedHeadSeq,cut)}};
   await using cleanup=new AsyncDisposableStack();
   cleanup.defer(async()=>{
     if (committed || !scope.run) return;
@@ -404,7 +407,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   const key=await replay;
   // No pooled connection or advisory lock crosses Company generation.
   const result=await sql.begin(async tx => {
-    const head = await checkBase(tx,ask,previous,true);
+    const head = await checkBase(tx,base,previous,true);
     await scope.run?.claims?.assertOwned(tx);
     const undo=carry ? undefined : await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq});
     ask.signal?.throwIfAborted();
@@ -412,7 +415,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     let endClock=previous.provenance.endClock;
     if (undo) {
       if (undo.headSeq!==cut) throw problem("head_seq_conflict",409);
-      const staged=key && await installReplay(tx,target,key,cut);
+      const staged=key && await installReplay(tx,target,key,undo.headSeq);
       if (staged) {
         head.stateSeq=Math.max(head.stateSeq,staged.headSeq+1);
         if (staged.realityId===previous.provenance.realityId && staged.clock!==previous.provenance.startClock)

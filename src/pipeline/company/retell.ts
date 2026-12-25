@@ -127,7 +127,7 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   // Old single-player takes predate the recorded seat id. Never grant one
   // player's mandate to several PCs when the original owner is ambiguous.
   const owner=cast.find(p=>p.entityId===seatId) ?? (!seatId && humans.length===1 ? humans[0] : undefined);
-  const players:PlayerInput[]=table.length ? [...table] : owner ? [{seatId:owner.entityId,channels,
+  const players:PlayerInput[]=table.length ? [...table] : owner && newestInputMode!=="directive" ? [{seatId:owner.entityId,channels,
     placeId:recorded?.place_id ?? owner.placeId,quotedSpeech:!player_channels && quotedSpeech(input?.player_input_raw,channels)}] : [];
   for (const p of cast) if (players.some(player=>player.seatId===p.entityId)) {
     p.human=true;
@@ -137,7 +137,15 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   if (lineActor && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
   if (line && (!lineActor || lineActor.human && ["off","mind"].includes(lineActor.mode))) violation();
   const trace={calls:[] as Data[],callPayloads:{}};
-  const parsed=parseFiveChannelInput(input?.player_input_raw ?? "",channels,oocMode,newestInputMode);
+  // With no raw source the saved note is the whole directive. Pass it as
+  // one literal piece so embedded quotes and markers stay part of the note.
+  const raw=input?.player_input_raw;
+  const explicit={...channels};
+  if (newestInputMode==="directive" && !raw?.trim() && channels.proseGuidance?.trim()) {
+    explicit.action=channels.proseGuidance;
+    delete explicit.speech;
+  }
+  const parsed=parseFiveChannelInput(raw ?? "",explicit,oocMode,newestInputMode);
   const parts:Beat[]=continuing?[]:suffix.flatMap(row=>{
     const playerSeatId=playerId(row.part_name);
     return playerSeatId ? [{playerSeatId,partName:row.part_name,prose:row.prose_literal,speakerSpans:row.speaker_spans,

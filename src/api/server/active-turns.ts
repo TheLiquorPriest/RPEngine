@@ -118,6 +118,7 @@ interface LiveSeat extends SeatProgress {
   errorSummary?:string;
 }
 export interface ActiveTurnState extends TurnIdentity {
+  supersededFrom?:number;
   workflowLabel:string;
   status:ActiveTurnStatus;
   phase:ActiveTurnPhase;
@@ -142,14 +143,25 @@ export interface Recovery {
   workflowKind?:Workflow;
   takeId?:string;
 }
+interface RewriteIntake extends Disposable {
+  from:number;
+  drained:Promise<void>;
+}
 class BranchTurnRegistry {
+  // Direct review owns a separate Chord handle and may outlive B1/B2.
+  readonly horizons=new Map<string,Map<Promise<void>,ActiveTurnState>>();
+  trackHorizon(b:string,turn:ActiveTurnState,work:Promise<void>) {
+    const group=this.horizons.get(b) ?? new Map<Promise<void>,ActiveTurnState>();
+    this.horizons.set(b,group);
+    group.set(work,turn);
+    const finished=()=>{
+      group.delete(work);
+      if (!group.size) this.horizons.delete(b);
+    };
+    void work.then(finished,finished);
+  }
   // branchId is the world-qualified branch key. Late settling events may
   // belong to an older run, so they can only advance this watermark.
-  readonly horizons=new Set<Promise<void>>();
-  trackHorizon(work:Promise<void>) {
-    this.horizons.add(work);
-    void work.finally(()=>this.horizons.delete(work));
-  }
   readonly lastHeadEventSeq=new Map<string,number>();
   observeHead(branchId:string,seq?:number) {
     const before=this.lastHeadEventSeq.get(branchId) ?? 0;
@@ -163,9 +175,36 @@ class BranchTurnRegistry {
   readonly exclusive=new Set<string>();
   readonly stops=new Map<string,{turnSeq:number;done:Promise<unknown>}>();
   readonly recovery=new BoundedLru<string,Recovery>({maxEntries:256,maxBytes:16*1024*1024});
-  requireIdle(b:string) {
-    if (this.active.has(b) || this.stops.has(b) || this.exclusive.has(b))
+  readonly rewrites=new Map<string,RewriteIntake>();
+  requireIdle(b:string,intake?:RewriteIntake) {
+    if (this.active.has(b) || this.stops.has(b) || this.exclusive.has(b) || this.rewrites.get(b)!==intake)
       throw new ApiFault("head_seq_conflict","A turn is already running on this branch.");
+  }
+  supersededTurnSeq(b:string):number|undefined {
+    return this.rewrites.get(b)?.from ?? this.active.get(b)?.supersededFrom;
+  }
+  // CORE §6.2, UX §5.1. Reserve the branch synchronously through admission.
+  // A second request must not see an empty settlement group and race ahead.
+  beginRewrite(c:Context,turnSeq:number):RewriteIntake {
+    const {b}=c;
+    this.requireIdle(b);
+    const pending=new Set(this.settling.get(b)?.values());
+    for (const turn of this.horizons.get(b)?.values() ?? []) pending.add(turn);
+    let from=turnSeq;
+    for (const turn of pending) from=Math.min(from,turn.turnSeq);
+    const intake:RewriteIntake={from,drained:Promise.resolve().then(()=>drainSettlementTurns(c,pending)),
+      [Symbol.dispose]:()=>{
+        this.rewrites.delete(b);
+        if (!this.active.has(b)) c.owner!.notifyBranch?.(b);
+      }};
+    this.rewrites.set(b,intake);
+    this.settling.delete(b);
+    for (const turn of pending) {
+      turn.status="stopping";
+      turn.controller.abort(new Error("Settlement superseded by a story change"));
+    }
+    c.owner!.notifyBranch?.(b);
+    return intake;
   }
   activity(b:string) {
     const turn=this.active.get(b);
@@ -180,9 +219,10 @@ export function turnsFor(daemon:RphDaemonHandle) {
   return registry;
 }
 export async function drainTurns(daemon:RphDaemonHandle) {
-  const {active,stops,settling,horizons}=turnsFor(daemon);
-  await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done)]);
-  await Promise.allSettled(horizons);
+  const {active,stops,settling,horizons,rewrites}=turnsFor(daemon);
+  await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),
+    ...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done),...Array.from(rewrites.values(),r=>r.drained)]);
+  await Promise.allSettled([...horizons.values()].flatMap(group=>[...group.keys()]));
 }
 
 function faultOf(error:unknown,stopped=false) {
@@ -266,6 +306,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
       update(c,t);
     },
     onCommitted() {
+      if (t.committed) return;
       t.committed=true;
       t.restorableDraft=undefined;
       const registry=turnsFor(c.owner!.daemon);
@@ -346,10 +387,10 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
 }
 
 export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|undefined,
-  run:(context:Context,turn:ActiveTurnState)=>Promise<unknown>) {
+  run:(context:Context,turn:ActiveTurnState)=>Promise<unknown>,intake?:RewriteIntake) {
   const {daemon,lifetimeSignal,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon);
-  registry.requireIdle(c.b);
+  registry.requireIdle(c.b,intake);
   const controller=new AbortController(),now=Date.now();
   const signal=lifetimeSignal ? AbortSignal.any([lifetimeSignal,controller.signal]) : controller.signal;
   signal.throwIfAborted();
@@ -398,7 +439,7 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       }
     }
   });
-  const turn:ActiveTurnState={...identity,promise,controller,startedAtMs:now,lastEventAtMs:now,
+  const turn:ActiveTurnState={...identity,supersededFrom:intake?.from,promise,controller,startedAtMs:now,lastEventAtMs:now,
     status:"running",phase:"a0",workflowLabel:workflowLabels[workflowKind],committed:false,
     seats:new Map(),completedBeats:[],activity:[],conversations:new Set()};
   registry.active.set(c.b,turn);
@@ -424,7 +465,7 @@ async function abortSession(c:Context,sessionId:string,conversations:Set<number>
   const client=await openManagedSessionClient(daemon,sessionId,BACKGROUND_CONTEXT,()=>ref(c));
   try {
     const {actors,taskGraph,view}=client.getSnapshot();
-    captureTasks(taskGraph,conversations,tasks);
+    if (!epochOnly || !runId) captureTasks(taskGraph,conversations,tasks);
     if (runId) {
       const result=await client.abortEpoch({runEpochId:runId,silent:true});
       if (!result.ok) throw new Error("Could not stop the selected turn.");
@@ -447,10 +488,29 @@ async function abortSession(c:Context,sessionId:string,conversations:Set<number>
   } finally { await client.close(); }
 }
 
+async function drainSettlementTurns(c:Context,pending:Set<ActiveTurnState>) {
+  if (!pending.size) return;
+  const {daemon,flightLog:log=flightLog}=c.owner!;
+  // Do not hold the SQL lock here. A transaction already at COMMIT must
+  // finish before we can prove the new cut. Drain only these exact epochs.
+  const stopped=await Promise.allSettled(Array.from(pending,async turn=>{
+    const runId=turn.company?.runId;
+    if (runId) await abortSession(c,turn.sessionId,turn.conversations,new Set(),runId,true);
+    log.info({...fields(c,turn),event:"settlement.epoch_aborted",message:"Stopped settlement for a story change."});
+  }));
+  await Promise.allSettled(Array.from(pending,t=>t.promise));
+  // onCommitted precedes postRelease. A horizon may have been registered
+  // while the old turn was yielding its claims, after intake began.
+  await Promise.allSettled(turnsFor(daemon).horizons.get(c.b)?.keys() ?? []);
+  const errors=stopped.flatMap(r=>r.status==="rejected" ? [r.reason] : []);
+  if (errors.length) throw new AggregateError(errors,"Could not confirm settlement cancellation.");
+}
+
 export async function abortTurn(c:Context,turnSeq:number) {
   const {daemon,notifyBranch,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon),pending=registry.stops.get(c.b);
   if (pending) return pending.turnSeq===turnSeq ? pending.done : conflict();
+  if (registry.rewrites.has(c.b)) conflict();
   const live=registry.active.get(c.b);
   const t=live?.turnSeq===turnSeq ? live : [...registry.settling.get(c.b)?.values() ?? []].find(t=>t.turnSeq===turnSeq);
   if (live && !t) conflict();

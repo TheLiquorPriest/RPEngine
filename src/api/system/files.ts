@@ -431,8 +431,7 @@ function validateWorkflow(q:Static<typeof validation>) {
   return {...result,workflowObligations:result.required};
 }
 const workflowQuery=obj({q:opt(str({maxLength:200})),limit:page.limit,cursor:page.cursor});
-const outline=new Map([["auto",true],["line",false],["scene",true],["production",true],["skip",false],["ruling",false]]);
-const builtIns=[...outline.keys()];
+const builtIns=["auto","line","scene","production","skip","ruling"];
 const workflowFile=(id:string)=>"workflows/"+id+".md";
 const reserved=[...builtIns,"base-older","continue","delete","earlier","edited","group","growth","impersonate",
   "new","no-premise","prefill","request","revise","swipe","unplayed"].map(workflowFile);
@@ -452,7 +451,7 @@ function workflowDefaults(c:Context) {
 async function workflows(c:Context,q:Static<typeof workflowQuery>) {
   const {sql,w,b}=c,limit=q.limit ?? 25,term=q.q?.trim().toLowerCase() ?? "";
   const [cut,defaults]=await Promise.all([readCut(sql,{worldId:w,branchId:b}),workflowDefaults(c)]);
-  const customCursor=q.cursor && !outline.has(q.cursor);
+  const customCursor=q.cursor && !builtIns.includes(q.cursor);
   const after=customCursor ? workflowFile(q.cursor!) : "workflows/";
   const paths=customCursor ? [] : builtIns.slice(q.cursor ? builtIns.indexOf(q.cursor)+1 : 0)
     .filter(id=>id.includes(term)).map(workflowFile);
@@ -479,12 +478,12 @@ async function workflows(c:Context,q:Static<typeof workflowQuery>) {
     from (${overrides(sql,w,cut,paths)}) f limit ${3*paths.length}` : [];
   const byPath=Map.groupBy(rows,row=>row.path);
   const active=paths.flatMap(path=>{
-    const id=path.slice(10,-3),custom=!outline.has(id);
+    const id=path.slice(10,-3),custom=!builtIns.includes(id);
     const part=resolveParts(path,byPath.get(path) ?? [],defaults.get(path));
     if (part?.off || !part && id!=="auto") return [];
     const metadata=part && parseFrontmatter(part.content);
     if (metadata?.disabled) return [];
-    const requiresOutline=outline.get(id) ?? parseWorkflow(part!.content,id).required.some(r=>r.kind==="BeatOutline");
+    const requiresOutline=id==="auto" || parseWorkflow(part!.content,id).required.some(r=>r.kind==="BeatOutline");
     const label=id.replace(/[-_]+/g," ").replace(/\b\w/g,ch=>ch.toUpperCase());
     const description=part?.layer==="shipped" || c.viewer.veilPolicy==="open" ?
       metadata?.header.summary ?? metadata?.header.when : undefined;

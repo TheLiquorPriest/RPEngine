@@ -297,8 +297,10 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     input={...input,...await host.refreshScene(expectedHeadSeq)};
   const { clock, realityId, rate, sessionId } = barrier.head;
   if (host.multiplex.id !== sessionId) throw problem("seat_forbidden", 403);
-  const parsed = parseFiveChannelInput(input.rawInput, input.channels, input.oocMode,
+  const parsedInput = parseFiveChannelInput(input.rawInput, input.channels, input.oocMode,
     input.newestInputMode ?? (barrier.head.storySource === "replies" || await directiveDefault(sql,{worldId,branchId}) ? "directive" : "normal"));
+  const parsed = parsedInput.newestInputMode==="directive" && !parsedInput.directive && !input.rawInput?.trim()
+    ? {...parsedInput,directive:parsedInput.channels.proseGuidance} : parsedInput;
   const self = input.lineActorId && await getTier3Self(sql, { ...input, actorId: input.lineActorId });
   let workflow = routeTurn(input, parsed, !!self && self.castLineTrusted && self.seatTier === "principal");
   let ruling = workflow === "ruling";
@@ -511,9 +513,10 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     if (!updated.count) throw problem("head_seq_conflict", 409);
     const stateSeq = Number(updated[0].head_seq);
     const channels={...parsed.channels};
-    if (parsed.newestInputMode==="directive" && channels.action && !channels.proseGuidance?.trim()) {
-      channels.proseGuidance=channels.action;
+    if (parsed.newestInputMode==="directive" && !channels.proseGuidance?.trim()) {
+      if (parsed.directive) channels.proseGuidance=parsed.directive;
       delete channels.action;
+      delete channels.speech;
     }
     const playerChannels={...channels,oocMode:ruling ? "pure_ruling" : parsed.oocMode ?? input.oocMode,
       newestInputMode:parsed.newestInputMode,authorSeatId:input.authorSeatId,authorKind:input.authorKind,
