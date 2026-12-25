@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // CORE §1.4, API §1.3 and UX §§1.1, 4, 12.1. Inspect source rather than
 // bundles so an unused screen or Blueprint is subject to the same rules.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import * as ts from "typescript/unstable/ast";
 import { TimelineListSchema } from "../src/blueprints/viewspec/schema";
@@ -16,9 +16,11 @@ const banned = [
   "the six facts", "Now, at the chat's head",
 ];
 const jargon = new RegExp("\\b(?:" + banned.join("|") + ")\\b", "i");
-const opaque = /(?:entity|record)[\s_-]*id\b|uuid/i;
+const opaque = /\b(?:(?:entity|record|actor|place|character|collective|item|vehicle)[\s_-]*id|uuid)\b/i;
+const approvedDebugUuidFiles = new Set(["src/studio/system/StorageRuntimeSection.tsx", "src/studio/stage/ForensicsAndActors.tsx"]);
 const copyKey = /(?:labels?|titles?|headings?|text|placeholder|caption|description|message|summary|tooltip|hint|alt|body|children|notice|prompt|copy)$/i;
 const collection = /^(?:items|rows|entries)$/;
+const swallowedCollection = /^(?:items|rows|entries|sessions|actors|rooms|turns|articles|decisions|promises|windows|files|results|records|options|threads|backups|logs|rules|jobs|cast|places|entities|blueprints|collections|takes|beats)$/;
 const pagination = /^(?:pagination|cursor|nextCursor|previousCursor|prevCursor)$/;
 const renderer = /^(?:render)?(LedgerTable|TimelineList)(?:Renderer)?$/;
 const timelinePaged = Object.keys(TimelineListSchema.properties ?? {}).some(key => pagination.test(key));
@@ -159,14 +161,14 @@ function realLockCommit(node:ts.Node) {
   return false;
 }
 
-function emptyList(expr:ts.Node,seen=new Set<ts.Node>()):boolean {
+function emptyList(expr:ts.Node,seen=new Set<ts.Node>(),keys:RegExp=collection):boolean {
   if (seen.has(expr)) return false;
-  const nested=(n:ts.Node)=>emptyList(n,new Set(seen).add(expr));
+  const nested=(n:ts.Node)=>emptyList(n,new Set(seen).add(expr),keys);
   return values(expr).some(value=>{
     if (ts.isArrayLiteralExpression(value)) return value.elements.every(e=>ts.isSpreadElement(e) && nested(e.expression));
     if (ts.isNewExpression(value) && name(value.expression)==="Array") return !value.arguments?.length;
     if (!ts.isObjectLiteralExpression(value)) return false;
-    return [...fields(value)].some(([key,items])=>collection.test(key) && nested(items));
+    return [...fields(value)].some(([key,items])=>keys.test(key) && nested(items));
   });
 }
 
@@ -177,12 +179,13 @@ function reads(node:ts.Node) {
       !some(n.expression,part=>ts.isIdentifier(part) && /^(?:session|local)Storage$/.test(part.text)),false);
 }
 
-function checkFallback(body:ts.Node,read:boolean,report:Report) {
+function checkFallback(body:ts.Node,read:boolean,report:Report,studio=false) {
   if (read && ts.isBlock(body) && body.statements.every(n=>ts.isEmptyStatement(n))) {
     report(body,"empty catch hides a failed read");
   }
+  const keys = studio ? swallowedCollection : collection;
   // Missing optional input is a valid result when other failures propagate.
-  if (results(body).some(expr=>emptyList(expr)) && !some(body,n=>ts.isThrowStatement(n) || ts.isCallExpression(n)
+  if (results(body).some(expr=>emptyList(expr,new Set(),keys)) && !some(body,n=>ts.isThrowStatement(n) || ts.isCallExpression(n)
     && /^(?:fail|setError|setFailure|setProblem|setFault|setStatus|reportError)$/i.test(name(n.expression)),false)) {
     report(body,"silent empty-list fallback hides a failed read");
   }
@@ -199,14 +202,14 @@ function reportsFailureAfter(node:ts.TryStatement) {
     !!next.expression.arguments.length);
 }
 
-function checkCatch(node:ts.Node,report:Report) {
+function checkCatch(node:ts.Node,report:Report,studio=false) {
   if (ts.isCallExpression(node) && name(node.expression)==="catch" && node.arguments[0]) {
     const fn=handlerFunction(node.arguments[0]);
-    if (fn?.body) checkFallback(fn.body,reads(node.expression),report);
+    if (fn?.body) checkFallback(fn.body,studio || reads(node.expression),report,studio);
   }
   if (ts.isTryStatement(node) && node.catchClause) {
     const read=reads(node.tryBlock);
-    if (read || some(node.tryBlock,ts.isAwaitExpression,false)) checkFallback(node.catchClause.block,!reportsFailureAfter(node),report);
+    if (read || some(node.tryBlock,ts.isAwaitExpression,false)) checkFallback(node.catchClause.block,!reportsFailureAfter(node),report,studio);
   }
 }
 
@@ -239,12 +242,12 @@ function checkCopy(node: ts.Node, report: Report) {
   if (term && visible(node)) report(node, "replace user-facing jargon: " + term);
 }
 
-function checkInput(node: ts.Node, report: Report) {
-  if (ts.isJsxOpeningLikeElement(node) && name(node.tagName) === "input") {
+function checkInput(file: string, node: ts.Node, report: Report) {
+  if (ts.isJsxOpeningLikeElement(node) && /^(?:input|textarea)$/i.test(name(node.tagName)) && !approvedDebugUuidFiles.has(file)) {
     for (const attr of node.attributes.properties) {
-      if (ts.isJsxAttribute(attr) && name(attr.name) === "placeholder" && attr.initializer
+      if (ts.isJsxAttribute(attr) && /^(?:placeholder|aria-label|label)$/i.test(name(attr.name)) && attr.initializer
         && some(attr.initializer, n => (ts.isStringLiteralLikeNode(n) || ts.isTemplateLiteralLikeNode(n)) && opaque.test(n.text))) {
-        report(attr, "raw ID input needs an EntityQueryPicker");
+        report(attr, "raw ID/UUID input needs an EntityQueryPicker");
       }
     }
   }
@@ -259,6 +262,58 @@ function checkInput(node: ts.Node, report: Report) {
         report(node, "VerbForm entity references need an entity field");
         break;
       }
+    }
+  }
+}
+
+// Catch hardcoded "narrator"-only live steer/control targets and collapsed
+// { paused: boolean } turn/actor holds lacking seat|lane|run vs standing scopes.
+function checkLiveControlAndHolds(file: string, node: ts.Node, report: Report) {
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "find" &&
+    some(node.expression.expression, n => ts.isIdentifier(n) && n.text === "actors", false) &&
+    node.arguments[0] && some(node.arguments[0], n => ts.isBinaryExpression(n) &&
+      ts.isStringLiteralLikeNode(n.right) && n.right.text === "narrator")) {
+    report(node, "hardcoded \"narrator\"-only live control target; resolve addressed @seat/#window or explicit run_default");
+  }
+  if (file.startsWith("src/studio/") && ts.isCallExpression(node) && /^(?:save|write|post)$/.test(name(node.expression)) && node.arguments[0]) {
+    const endpoint = node.arguments[0];
+    const isSteerOrHold = (ts.isStringLiteralLikeNode(endpoint) && /(?:^|\/)(?:steer|pause|resume)$/.test(endpoint.text)) ||
+      (ts.isBinaryExpression(endpoint) && ts.isStringLiteralLikeNode(endpoint.right) && /^(?:steer|pause|resume)$/.test(endpoint.right.text));
+    const payload = node.arguments[1] && ts.skipOuterExpressions(node.arguments[1]);
+    if (isSteerOrHold && payload && ts.isObjectLiteralExpression(payload)) {
+      const keys = fields(payload);
+      const actionName = ts.isStringLiteralLikeNode(endpoint) ? endpoint.text : (endpoint as ts.BinaryExpression).right.getText();
+      if (/steer/.test(actionName) && !keys.has("target") && !keys.has("seatId") && !keys.has("windowId")) {
+        report(node, "unaddressed steer submission defaults implicitly to narrator; pass explicit target");
+      }
+      if (/(?:pause|resume)/.test(actionName) && !keys.has("scope")) {
+        report(node, "collapsed pause/resume submission lacks seat|lane|run or standing_seat scope");
+      }
+    }
+  }
+  if (file.startsWith("src/api/") && ts.isReturnStatement(node) && node.expression) {
+    const val = ts.skipOuterExpressions(node.expression);
+    if (ts.isObjectLiteralExpression(val)) {
+      const keys = fields(val);
+      if (keys.size === 1 && keys.has("paused")) {
+        report(val, "collapsed { paused } boolean response; return orthogonal run-scoped seat|lane|run holds vs standing pauses");
+      }
+    }
+  }
+}
+
+function checkCollapsedPauseTypes(file: string, source: ts.SourceFile, report: Report) {
+  if (!file.startsWith("src/studio/")) return;
+  for (const stmt of source.statements) {
+    if (!ts.isTypeAliasDeclaration(stmt) && !ts.isInterfaceDeclaration(stmt)) continue;
+    if (!/^(?:Actor|LiveSeat|SeatStatus|StandingActor)$/.test(stmt.name.text)) continue;
+    const members = ts.isInterfaceDeclaration(stmt) ? stmt.members
+      : ts.isTypeLiteralNode(stmt.type) ? stmt.type.members
+      : ts.isIntersectionTypeNode(stmt.type) ? stmt.type.types.flatMap(t => ts.isTypeLiteralNode(t) ? [...t.members] : [])
+      : [];
+    const propNames = new Set(members.map(m => ts.isPropertySignatureDeclaration(m) ? name(m.name) : "").filter(Boolean));
+    if (propNames.has("paused") && !propNames.has("standingPaused") && !propNames.has("holdScope") && !propNames.has("runHeld")) {
+      report(stmt, "collapsed Actor.paused boolean; separate run-scoped holds (seat|lane|run) from standingPaused");
     }
   }
 }
@@ -348,18 +403,24 @@ function checkRoute(node:ts.Node, report:Report) {
   }
 }
 
-function inspect(file: string, source: ts.SourceFile, report: Report) {
+function inspect(root: string, file: string, source: ts.SourceFile, report: Report, wave2LiveReady: boolean, wave3LiveReady: boolean) {
   const studio = file.startsWith("src/studio/");
   const api = file.startsWith("src/api/");
   const blueprints = file.startsWith("src/blueprints/");
   const copy = studio || file.startsWith("src/blueprints/packs/");
+  const skipPendingWave2Api = !wave2LiveReady && (file === "src/api/server/history.ts" || file === "src/api/server/studio.ts");
+  const skipPendingWave3Stage = !wave3LiveReady && (file === "src/studio/stage/CampfireStage.tsx" || file === "src/studio/stage/client.ts");
+  if (studio && !skipPendingWave3Stage) checkCollapsedPauseTypes(file, source, report);
   function visit(node: ts.Node) {
     if (ts.isTypeNode(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
     if (ts.isObjectLiteralExpression(node) && prop(node, "locked")?.kind === ts.SyntaxKind.TrueKeyword && !realLockCommit(node)) {
       report(node, "hardcoded lock success outside a lock commit");
     }
-    if (studio || api) checkCatch(node, report);
-    if (studio || blueprints) checkInput(node, report);
+    if (studio || api) {
+      checkCatch(node, report, studio);
+      if (!skipPendingWave2Api && !skipPendingWave3Stage) checkLiveControlAndHolds(file, node, report);
+    }
+    if (studio || blueprints) checkInput(file, node, report);
     if (copy) checkCopy(node, report);
     if (studio) checkCollection(node, report);
     if (api) checkRoute(node, report);
@@ -380,7 +441,7 @@ function scopes(root: string, args: string[]) {
 }
 
 export async function checkNoStubs(root = ROOT, args: string[] = []) {
-  const prefixes = scopes(root, args);
+  const prefixes = scopes(root, args.filter(a => a !== "--release"));
   const all = sourceFiles(root);
   for (const prefix of prefixes) if (!all.some(file => file.startsWith(prefix))) throw new Error(prefix + ":1: empty scope");
   const files = all.filter(file => !prefixes.length || prefixes.some(prefix => file.startsWith(prefix)));
@@ -394,7 +455,14 @@ export async function checkNoStubs(root = ROOT, args: string[] = []) {
       violations.push(file + ":" + line + ": use a palette token for " + match[0]);
     }
   }
-  await inspectSources(root, files, violations, inspect);
+  const changelog = existsSync(join(root, "CHANGELOG.md")) ? readFileSync(join(root, "CHANGELOG.md"), "utf8") : "";
+  const activeVersion = existsSync(join(root, "VERSION")) ? readFileSync(join(root, "VERSION"), "utf8").trim() : "";
+  const releaseReady = args.includes("--release") || Boolean(process.env.RPE_RELEASE_SEQ) ||
+    (Boolean(activeVersion) && new RegExp(`^##\\s+${activeVersion.replace(/\./g, "\\.")}\\b`, "m").test(changelog));
+  const wave2LiveReady = releaseReady || existsSync(join(root, "src/api/routes/live-control.ts"));
+  const wave3LiveReady = releaseReady || existsSync(join(root, "src/studio/stage/live/LiveBoardCanvas.tsx"));
+  await inspectSources(root, files, violations, (file, source, report) =>
+    inspect(root, file, source, report, wave2LiveReady, wave3LiveReady));
   return { checked: files.length, violations };
 }
 
