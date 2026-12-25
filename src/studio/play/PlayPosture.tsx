@@ -191,7 +191,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const faulted = phase1 === "faulted" || phase2 === "faulted";
   const refresh = () => { void store?.refresh(); void shelf.load("refresh"); };
   const host: ActionHost = {
-    client, head, latest, seatId, open: veilOpen, owner, readOnly, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
+    client, head: expectedHeadSeq, latest, seatId, open: veilOpen, owner, readOnly, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
     bookmark(turn) {
       void action.run(async () => {
         await client.write("/turns/" + turn.turnSeq + "/bookmark", { bookmarked: !turn.bookmarked }, undefined, "PUT");
@@ -269,13 +269,13 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
       await props.onWhisper(match[1] ?? match[2], match[3]);
       announce("Whisper sent.");
     } else if (name === "roll") {
-      const result = await client.write<{ total: number }>("/gm/trial", { notation: args, expectedHeadSeq: head });
+      const result = await client.write<{ total: number }>("/gm/trial", { notation: args, expectedHeadSeq });
       announce("Roll · " + result.total);
     } else throw Error("Unknown command");
   }
   async function upload(file: File) {
     // The inline binding accepts JSON bodies up to 64 KiB including base64 and metadata.
-    const binding = { targetId: mintClientOpId(), targetKind: "chat_attachment", expectedHeadSeq: head,
+    const binding = { targetId: mintClientOpId(), targetKind: "chat_attachment", expectedHeadSeq,
       membraneVisibility: seatId ? { allowSeatIds: [seatId] } : {} };
     let body: object;
     if (file.size > 47 * 1024) {

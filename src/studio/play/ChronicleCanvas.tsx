@@ -233,8 +233,10 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
         </>}
         {host.owner && <>
           <button onClick={() => { revise(i); reveal(undefined); }}>Revise From Beat #{i + 1}</button>
-          <button onClick={() => { fork(true); reveal(undefined); }}>Branch Here</button>
-          {host.open && <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>}
+          {host.open && <>
+            <button onClick={() => { fork(true); reveal(undefined); }}>Branch Here</button>
+            <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>
+          </>}
         </>}
         <button aria-label="Close beat actions" onClick={() => reveal(undefined)}>×</button>
       </div>}

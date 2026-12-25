@@ -53,7 +53,8 @@ export function PagedText({route,revision,takeId,partId,initial,cold,searchable=
   const [jump,change]=useState(""),[term,find]=useState("");
   const pos=trail.at(-1);
   const read=useStageRead<Slice>(initial && !pos ? undefined : query(route,{
-    revision,partId,takeId,byteOffset:pos?.offset ?? 0,q:pos?.search,maxBytes:partId!=null ? maxBytes : undefined,
+    revision:revision>0 ? revision : undefined,partId,takeId,byteOffset:pos?.offset ?? 0,
+    q:pos?.search,maxBytes:partId!=null ? maxBytes : undefined,
   }),undefined,0,true);
   const page=pos ? read.data : initial ?? read.data;
   function move(offset:number,search?:string) {

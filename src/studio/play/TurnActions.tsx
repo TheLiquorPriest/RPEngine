@@ -142,7 +142,8 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const current = seq === latest;
   const busy = action.busy || host.working;
-  const view = revision !== undefined ? "revise" : branch ? "branch" : panel;
+  const requested = revision !== undefined ? "revise" : branch ? "branch" : panel;
+  const view = !host.open && (requested === "branch" || requested === "export") ? undefined : requested;
   const beat = turn.beats[revision ?? index];
   const takes = turn.takes;
   const active = takes?.findIndex(t => t.takeId === turn.activeTakeId) ?? -1;
@@ -285,13 +286,13 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
           <button onClick={() => show("prefill")}>Prefill Opening</button>
           {host.seatId && <button onClick={() => show("impersonate")}>Impersonate Seat</button>}
         </>}
-        <button onClick={() => show("branch")}>Branch From Here</button>
         {host.open && <>
+          <button onClick={() => show("branch")}>Branch From Here</button>
           <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>
           <button disabled={busy} onClick={() => change(() => client.write("/chronicle/context-horizon",
             { contextHorizonTurnSeq: seq }, undefined, "PUT"))}>Context Horizon</button>
+          <button onClick={() => show("export")}>Export</button>
         </>}
-        <button onClick={() => show("export")}>Export</button>
         <button class="danger" onClick={() => show("delete")}>Delete Turn</button>
       </div>
     </div>}

@@ -235,7 +235,8 @@
   .play-composer:focus-within { --draft-height:calc(var(--visible) * .4); }
   .play-editor:focus-within textarea { min-height:calc(var(--visible) * .3); }
   .play-editor textarea, .play-mirror {
-    min-height: 46px; max-height: max(46px, calc(var(--draft-height) - 56px - var(--safe-bottom)));
+    min-height: max(46px, calc(1.45em + 22px));
+    max-height: max(calc(1.45em + 22px), calc(var(--draft-height) - 56px - var(--safe-bottom)));
   }
   .play-composer {
     --draft-height: max(98px, calc(var(--visible) * .18));

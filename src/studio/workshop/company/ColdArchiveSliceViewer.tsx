@@ -39,7 +39,8 @@ export function ColdArchiveSliceViewer({client,path,revision,initial,partId,cold
   const marker=useRef<HTMLElement>(null);
   const action=useAction();
   const position=positions.at(-1);
-  const url=path+"/slice"+query({partId,revision,byteOffset:position?.byteOffset ?? 0,maxBytes:sliceBytes,q:position?.q});
+  const url=path+"/slice"+query({partId,revision:revision>0 ? revision : undefined,
+    byteOffset:position?.byteOffset ?? 0,maxBytes:sliceBytes,q:position?.q});
   const read=useRead(signal=>!position && initial ? Promise.resolve(initial) : client.get<WindowSlice>(url,signal),
     [client,url,initial]);
   const page=read.data;

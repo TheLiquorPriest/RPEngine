@@ -75,9 +75,14 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
   const [loading, wait] = useState(false);
   const [failure, fail] = useState<{ error: unknown; seek: Seek }>();
   const running = useRef<AbortController | undefined>(undefined);
+  const pendingHead = useRef(0);
   const dirty = useRef(false);
   const visible = useRef(active);
   visible.current = active;
+  // A live change can arrive while a read is returning the same head we already show.
+  useLayoutEffect(() => {
+    if (running.current) pendingHead.current = liveHead ?? 0;
+  }, [liveHead]);
   async function load(requested: Seek, followOnly = false) {
     const seek = followOnly && !following.current ? "refresh" : requested;
     const edge = seek === "older" || seek === "newer";
@@ -134,6 +139,9 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
       if (running.current === ctrl) {
         running.current = undefined;
         wait(false);
+        const pending = pendingHead.current;
+        pendingHead.current = 0;
+        if (pending > (current.current.page?.headSeq ?? 0)) void load("latest", true);
       }
     }
   }
@@ -155,6 +163,7 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
     return () => {
       if (running.current) {
         dirty.current = true;
+        pendingHead.current = 0;
         running.current.abort();
         running.current = undefined;
       }

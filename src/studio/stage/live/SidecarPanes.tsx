@@ -48,7 +48,8 @@ function Difference({route,takeId,before,revision}:{route:string;takeId?:string;
 
 function Versioned({desk,editor,chronicle,windowId}:{desk:Desk;editor:OutlineEditor;chronicle?:Chronicle;windowId:keyof typeof windows}) {
   const {view,memory}=desk;
-  const latest=view.panes.find(p=>p.windowId===windowId)?.revision ?? 0;
+  const pane=view.panes.find(p=>p.windowId===windowId);
+  const latest=pane?.revision ?? 0;
   const takeId=windowId==="reply" || windowId==="outline" ? view.runEnvelope?.takeId ?? chronicle?.items[0]?.activeTakeId : undefined;
   const key=memory+"revision:"+JSON.stringify([windowId,takeId]);
   const {revision,controls,pin,pinned}=useRevisionChoice(key,latest);
@@ -65,7 +66,7 @@ function Versioned({desk,editor,chronicle,windowId}:{desk:Desk;editor:OutlineEdi
   return <section class="stack">
     <div class="row"><h3>{windows[windowId]}</h3>{revision>0 && <span class="pill">v{revision}</span>}</div>
     {windowId==="outline" && <Outline desk={desk} editor={editor} scene={chronicle?.scene} pinned={pinned && latest!==revision}/>}
-    {revision ? <>
+    {revision>0 || !history && pane?.revision!=null ? <>
       {controls}
       {history && revision>1 && <div class="row">
         <input type="number" aria-label="Earlier revision" value={version} min={1} max={revision-1} placeholder={"v"+old}

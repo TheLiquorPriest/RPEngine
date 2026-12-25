@@ -41,7 +41,7 @@ type Workflow = { id: string; label: string; requiresOutline: boolean };
 type Target = { entityId: string; canonicalName: string; seatTier?: string; castLineTrusted?: boolean };
 type Page<T> = { items: T[]; nextCursor?: string | null };
 const modes: Workflow[] = ["Auto", "Line", "Scene", "Production", "Skip", "Ruling"].map(label =>
-  ({ id: label.toLowerCase(), label, requiresOutline: !["Line", "Skip", "Ruling"].includes(label) }));
+  ({ id: label.toLowerCase(), label, requiresOutline: !["Line", "Ruling"].includes(label) }));
 
 function WorkflowPicker({client, selected, choose}: {client: PlayClient; selected: Workflow; choose(item: Workflow): void}) {
   const pages = usePages();
@@ -137,7 +137,8 @@ export function FiveChannelComposer(props: Props) {
   const tokens = useMemo(() => highlight(value), [value]);
   const thought = tokens.some(t => t.channel === "thought");
   const outside = tokens.some(t => t.channel === "ooc");
-  const commands = [props.canRoll && "/roll", props.canWhisper && "/whisper", "/ooc", owner && "/branch", owner && "/rehearse"]
+  const commands = [props.canRoll && "/roll", props.canWhisper && "/whisper", "/ooc",
+    props.canRoll && "/branch", props.canRoll && "/rehearse"]
     .filter((x): x is string => !!x);
   const cmd = /^\/(\w+)\b\s*([\s\S]*)$/.exec(value);
   const ruling = workflow.id === "ruling" || !!(outside || cmd?.[1] === "ooc") &&
