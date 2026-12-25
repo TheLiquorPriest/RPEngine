@@ -260,8 +260,11 @@ async function configure(c:Context,q:Static<typeof settings>) {
     const next=await upsertSeatConfig(tx,{ ...access(c),...author(c),realityId:request.realityId,literaryTurnSeq:null,
       seatTier:q.seatTier ?? old.seatTier,competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
       spiritHardHaltTriggers:q.spiritHardHaltTriggers,
-      playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,geologicalSelf:{ ...old.geologicalSelf,
-        ideal:q.ideal ?? old.geologicalSelf.ideal,voiceFingerprint:q.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint } });
+      playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,
+      ...((!prior || q.ideal !== undefined || q.voiceFingerprint !== undefined) && {
+        geologicalSelf:{ ...old.geologicalSelf,ideal:q.ideal ?? old.geologicalSelf.ideal,
+          voiceFingerprint:q.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint }
+      }) });
     return { ...next.geologicalSelf,...next,branchId:shortId(c.b),speakerColor:next.speakerColorOklch ?? person.speakerColor,headSeq,bindings };
   });
 }
