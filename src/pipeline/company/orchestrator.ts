@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import { createSession } from "@earendil-works/pi-durable";
 import { openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
-import { flightEvents, type TurnProgress } from "../phase-a/progress";
+import { flightEvents, seatFaultMessage, type SeatProgress, type TurnProgress } from "../phase-a/progress";
 import { resolveSeat as lookupSeat, identity, roles } from "../phase-a/standing";
 import { acousticCue } from "../phase-a/spatial";
 import { compile, obj, oneOf, bool, opt, str, arr } from "@earendil-works/pi-schema";
@@ -74,6 +74,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
     throw problem("seat_forbidden",403);
   const client = await openManagedSessionClient(daemon, id, context, () => ({ worldId, branchId }));
   const close = new AsyncDisposableStack();
+  let hostDisposing = false;
+  let initializing = false;
   close.defer(() => client.close());
   try {
     const author = "lead", narrator = "narrator", clerk = "clerk", keeper = "keeper", company = "company";
@@ -97,11 +99,17 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
     close.defer(()=>run.disposeAmendment());
     options.onSession?.(()=>client.getSnapshot().taskGraph);
     close.defer(()=>options.onSession?.(undefined));
+    function reportSeatFault(info: SeatProgress, error: unknown) {
+      if (context.abortSignal?.aborted || hostDisposing) return;
+      events.fault(info, error, 0);
+      // Sibling RPCs can reject before Promise.all reaches the host catch.
+      if (initializing) hostDisposing = true;
+    }
     const resolveSeat=async(actor:string,person?:Participant)=>{
       context.abortSignal?.throwIfAborted();
       try { return await lookupSeat(sql,options,actor,person); }
       catch (e) {
-        if (!context.abortSignal?.aborted) events.fault(identity(actor,person),e,0);
+        reportSeatFault(identity(actor, person), e);
         throw e;
       }
     };
@@ -128,11 +136,14 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       const seat=await resolveSeat(actor,person);
       try { await ensure(seat); return seat.info; }
       catch (e) {
-        if (!context.abortSignal?.aborted) events.fault(seat.info,e,0);
+        reportSeatFault(seat.info, e);
         throw e;
       }
     };
-    await Promise.all([...members,"referee"].map(actor=>refresh(actor)));
+    initializing = true;
+    try {
+      await Promise.all([...members, "referee"].map(actor => refresh(actor)));
+    } finally { initializing = false; }
     async function channel(id:string,seats:string[],controlOnly=false) {
       const existing=await client.listRoomsForActor({actorId:seats[0]});
       const [stored]=controlOnly ? await sql`SELECT 1 FROM rph_documents WHERE session_id=${summary!.id}
@@ -627,7 +638,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         };
         const pending=horizon().catch(error=>{
           log.error({worldId,branchId,turnSeq,takeId,area:"seat",seatId:author,role:"author",event:"seat.fault",
-            message:"The saved reply still needs Author review.",data:{runId,stage:"horizon",code:error?.code ?? "review_failed"}});
+            message: "The saved reply still needs Author review.",
+            data: { runId, stage: "horizon", code: error?.code ?? "review_failed", error: seatFaultMessage(error) } });
         });
         options.trackHorizon?.(pending);
       },
@@ -744,8 +756,10 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       }},
       [Symbol.asyncDispose]: () => close.disposeAsync(),
     };
+    close.defer(() => { hostDisposing = true; });
     return host;
   } catch (error) {
+    hostDisposing = true;
     await close.disposeAsync();
     throw error;
   }

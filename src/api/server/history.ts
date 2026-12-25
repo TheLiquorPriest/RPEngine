@@ -16,6 +16,8 @@ import { pov } from "./blueprint";
 import { getEntityHead } from "../../kernel/entities";
 import { branch as readBranch, readCut } from "../../kernel/cow/read";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
+import { restoreTranscripts } from "../../pipeline/company/checkpoints";
+import { openManagedSessionClient } from "../../pipeline/company/orchestrator";
 import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/company/workflows";
 import { canStage, readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
 import { projectWitnesses } from "../../pipeline/phase-a/spatial";
@@ -232,14 +234,38 @@ async function rewriteHead(c:Context,expectedHeadSeq?:number) {
   });
 }
 
-// API §3. Only the daemon can drain the branch. The actor still owns the
-// full archive transaction and rechecks this exact cut before truncation.
+// API §3, CORE §6.2. Hold the daemon's rewrite reservation across the actor's
+// archive transaction and the subsequent rewind of the live session.
 export async function withTurnDeletion<T>(c:Context,input:{expectedHeadSeq?:number},
   dispatch:(input:{expectedHeadSeq:number})=>Promise<T>) {
-  using intake=turnsFor(c.owner!.daemon).beginRewrite(c,target(c).turnSeq);
+  const { daemon } = c.owner!;
+  const { sql } = c, { turnSeq } = target(c);
+  if (!Number.isSafeInteger(turnSeq) || turnSeq < 1) invalid();
+  const registry = turnsFor(daemon);
+  registry.requireIdle(c.b);
+  using intake = registry.beginRewrite(c, turnSeq);
   await intake.drained;
-  const current=await rewriteHead(c,input.expectedHeadSeq);
-  return await dispatch({...input,expectedHeadSeq:current.headSeq});
+  const current = await rewriteHead(c, input.expectedHeadSeq);
+  const b = await readBranch(sql, ref(c));
+  if (b.headSeq !== current.headSeq || b.rphSessionId !== current.sessionId) conflict();
+  const [firstDeleted] = await sql`WITH ${lineage(sql, { ...ref(c), asOfStateSeq: b.headSeq })}
+    SELECT first_turn.* FROM lineage l CROSS JOIN LATERAL (
+      SELECT c.turn_seq, c.active_take_id, c.branch_id FROM rpe_v5.rpe_chronicle_turn c
+      WHERE c.turn_seq >= ${turnSeq} AND ${visibleTurn(sql)}
+      ORDER BY c.turn_seq ASC LIMIT 1
+    ) first_turn ORDER BY first_turn.turn_seq ASC, l.hop DESC LIMIT 1`;
+  // DELETE rechecks this cut under lock. Only local rows move to the undo branch.
+  const undo = await dispatch({ ...input, expectedHeadSeq: b.headSeq });
+  if (firstDeleted?.active_take_id && b.rphSessionId) {
+    const { undoBranchId } = undo as Awaited<ReturnType<typeof deleteTurnFromSeq>>;
+    const takeBranchId = firstDeleted.branch_id === c.b ? undoBranchId : firstDeleted.branch_id;
+    const client = await openManagedSessionClient(daemon, b.rphSessionId, BACKGROUND_CONTEXT, () => ref(c));
+    try {
+      await restoreTranscripts(sql, { worldId: c.w, branchId: takeBranchId, turnSeq: Number(firstDeleted.turn_seq) },
+        firstDeleted.active_take_id, b.rphSessionId, client, true);
+    } finally { await client.close(); }
+  }
+  return undo;
 }
 
 // Admission needs the input and the current branch cut. The sensory solver

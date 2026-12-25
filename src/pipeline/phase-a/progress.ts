@@ -1,6 +1,7 @@
 // CORE §§6.1, 7.1 and API §3. Report actual Pi work without logging prompts,
 // arguments, model output or connection credentials. The API owns viewer policy.
 import type { TaskGraph } from "@earendil-works/pi-durable";
+import { redactSecrets } from "../../kernel/log/redact";
 import type { ReplyDraftPart } from "./draft";
 import type { BranchRef } from "./store";
 
@@ -75,6 +76,19 @@ export function humanizeToolName(tool: string) {
   }
 }
 
+// CORE §1.4. Scrub complete credentials before shortening the message, even
+// when the worker is using the console fallback instead of the flight log.
+export function seatFaultMessage(error: unknown) {
+  const message = (error as { message?: unknown })?.message;
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error :
+    typeof message === "string" ? message : String(error ?? "Seat could not finish.");
+  const redacted = raw.replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/Basic\s+\S+/gi, "Basic [REDACTED]")
+    .replace(/eyJ[\w-]+\.[\w-]+\.[\w-]+/g, "[REDACTED]")
+    .replace(/sk-[A-Za-z0-9_-]+/gi, "[REDACTED]");
+  return String(redactSecrets(redacted)).replace(/\s+/g, " ").trim().slice(0, 400) || "Seat could not finish.";
+}
+
 export function flightEvents(options: BranchRef & TurnProgress) {
   const {worldId,branchId,turnSeq,takeId}=options;
   const ref={worldId,branchId,turnSeq,takeId};
@@ -100,11 +114,13 @@ export function flightEvents(options: BranchRef & TurnProgress) {
       options.onSeatDone?.(seat);
       log.info({...fields(seat),event:"seat.done",message:"Seat finished.",durationMs,data:{usage}});
     },
-    fault(seat:SeatProgress,error:unknown,durationMs:number) {
-      options.onSeatFault?.(seat,error);
-      const e=error as {status?:number;message?:string};
-      const status=e?.status ?? /\b([45]\d\d)\b/.exec(e?.message ?? "")?.[1];
-      log.error({...fields(seat),event:"seat.fault",message:"Seat could not finish.",durationMs,status});
+    fault(seat: SeatProgress, error: unknown, durationMs: number) {
+      options.onSeatFault?.(seat, error);
+      const e = error as { status?: number; message?: string };
+      const status = e?.status ?? /\b([45]\d\d)\b/.exec(e?.message ?? "")?.[1];
+      const safeError = seatFaultMessage(error);
+      log.error({ ...fields(seat), event: "seat.fault", message: "Seat could not finish.",
+        durationMs, status, data: { error: safeError } });
     },
     released(part:ReplyDraftPart) {
       options.onBeatReleased?.(part);
