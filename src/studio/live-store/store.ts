@@ -55,6 +55,12 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     } catch (cause) { console.warn("Unable to read pending operation IDs",cause); }
   }
   if (!switching) restorePending();
+  function clearSeatView() {
+    snapshot=null;
+    decisions=[];
+    commands.clear();pending.clear();answered.clear();
+    mark=new EventWatermark();
+  }
   function uncertain() {
     for (const [id,receipt] of commands)
       if (pending.has(id) || receipt.status==="waiting_to_send" || receipt.status==="held_at_seat")
@@ -110,10 +116,13 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     for (const id of answered) if (!snapshot.needsYouNow.some(i=>i.itemId===id)) answered.delete(id);
     decisions=snapshot.needsYouNow.filter(i=>!answered.has(i.itemId)).sort((a,b)=>a.createdAtMs-b.createdAtMs);
   }
-  async function catchUp() {
+  // A late POV binding replaces the watermark while the store stays mounted.
+  // Don't apply a page or snapshot requested for the previous seat.
+  async function catchUp(start:EventWatermark) {
     let gap=false,emptyHead:number|undefined;
     if (snapshot) {
       const page=await read<EventPage>("/live/events?afterEventSeq="+mark.headEventSeq+"&limit=200");
+      if (start!==mark) return;
       gap=page.gapDetected;
       if (!page.events.length) emptyHead=page.headEventSeq;
       let structural=gap;
@@ -127,6 +136,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       if (!structural && page.events.length && mark.headEventSeq===page.headEventSeq && !dirty) return;
     }
     const data=await read<LiveSnapshot>("/live");
+    if (start!==mark) return;
     // A closed worker may have advanced the durable head without leaving a ring.
     apply(data,gap || emptyHead!==undefined && emptyHead>mark.headEventSeq && emptyHead>=data.headEventSeq);
   }
@@ -144,11 +154,14 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     flight=(async()=>{
       do {
         dirty=false;
+        const start=mark;
         try {
-          await catchUp();
+          await catchUp(start);
+          if (start!==mark) continue;
           error=undefined;
         } catch (cause) {
           if (signal.aborted) return;
+          if (start!==mark) continue;
           error=cause;
           if (cause instanceof GatewayError) uncertain();
           break;
@@ -188,17 +201,27 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     schedule();
   }
   const unobserve=connection.observe(state=>{
-    if (state==="identity" && switching) {
+    if (state==="identity") {
       const next=connection.identity();
-      if (identity.down===next.down && identity.csrfToken===next.csrfToken) {
+      const sameSession=identity.csrfToken===next.csrfToken || (!identity.csrfToken && !!next.csrfToken);
+      if (identity.down!==next.down || !sameSession) return store.clearAuthScopedState();
+      identity.csrfToken=next.csrfToken;
+      const seatChanged=identity.seatId!==next.seatId;
+      if (seatChanged) {
         identity.seatId=next.seatId;
-        switching=false;
-        restorePending();
-        if (listeners.size) {attach();void refresh();}
-        return;
+        clearSeatView();
       }
+      switching=false;
+      restorePending();
+      if (listeners.size) {
+        if (seatChanged) detach();
+        attach();
+        void refresh();
+        if (seatChanged) publish();
+      }
+      return;
     }
-    if (state==="identity" || state==="close") return store.clearAuthScopedState();
+    if (state==="close") return store.clearAuthScopedState();
     if (state==="drop") return uncertain();
     if (state==="wake") {if (listeners.size) {attach();void refresh();}return;}
     transport=state==="Direct" ? "direct_ws" : state==="Relay" ? "relay_fallback" : state==="Offline" ? "offline" : "reconnecting";
@@ -211,6 +234,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
   async function command<T>(path:string,input:object|undefined,method="POST",opId=mintClientOpId(),steer=false):Promise<T> {
     signal.throwIfAborted();
     if (pending.has(opId)) throw new Error("This command is already in flight.");
+    const start=mark;
     const previous=commands.get(opId);
     const local:CommandReceiptView={opId,targetLabel:previous?.targetLabel ?? "",updatedAtMs:Date.now(),status:"waiting_to_send",kind:path};
     pending.set(opId,local);
@@ -220,6 +244,8 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     try {
       const keyed=method==="POST" && !path.startsWith("/live/outline-");
       const result=await read<T>(path,method,input && (keyed ? {...input,opId} : input));
+      // Report the outcome to the caller without copying it into another seat's receipts.
+      if (start!==mark) return result;
       if (steer) receipt(result as CommandReceiptView);
       else {
         const status=result && typeof result==="object" && "status" in result ? result.status : undefined;
@@ -229,21 +255,27 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       }
       return result;
     } catch (cause) {
-      if (!signal.aborted) {
+      if (start===mark && !signal.aborted) {
         if (cause instanceof StudioError && !(cause instanceof GatewayError)) {
           commands.set(opId,previous ?? {...local,status:"rejected"});
-          if (String(cause.error.code)==="already_delivered") void verify(opId).catch(e=>{error=e;publish();});
+          if (String(cause.error.code)==="already_delivered") void verify(opId).catch(e=>{
+            if (start===mark) {error=e;publish();}
+          });
         } else commands.set(opId,{...local,status:"verify_status"});
       }
       throw cause;
     } finally {
-      pending.delete(opId);
-      if (!signal.aborted) {persist();publish();void refresh();}
+      if (start===mark && !signal.aborted) {
+        pending.delete(opId);
+        persist();publish();void refresh();
+      }
     }
   }
   async function verify(opId:string) {
+    const start=mark;
     const value=await read<CommandReceiptView>("/live/receipts/"+enc(opId));
     if (value.opId!==opId) throw new Error("This receipt belongs to another command.");
+    if (start!==mark) return value;
     receipt(value);
     publish();
     return value;
@@ -282,6 +314,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     requestStop:input=>command("/live/stop",input),
     hotSwapModel:input=>command("/live/hotswap",input),
     async resolveNeedsYouNow(id,input) {
+      const start=mark;
       const item=decisions.find(i=>i.itemId===id);
       if (pin || !item || item.runId!==input.runId || item.callId!==input.callId || item.seatId!==input.seatId ||
         item.revision!==input.expectedRevision || item.digest!==input.digest) throw new Error("This decision changed. Refresh the queue.");
@@ -290,10 +323,10 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       try {
         const result=await command<Awaited<ReturnType<ObservableLiveTurnStore["resolveNeedsYouNow"]>>>(
           "/needs-you-now/"+enc(id)+"/resolve",input);
-        if (result.status==="resolved" || result.status==="already_answered") answered.add(id);
+        if (start===mark && (result.status==="resolved" || result.status==="already_answered")) answered.add(id);
         return result;
       } catch (cause) {
-        if (cause instanceof StudioError && String(cause.error.code)==="already_answered") answered.add(id);
+        if (start===mark && cause instanceof StudioError && String(cause.error.code)==="already_answered") answered.add(id);
         throw cause;
       } finally {
         pin=null;
@@ -311,12 +344,10 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       detach();
       unobserve();
       forget();
-      commands.clear();pending.clear();answered.clear();
+      clearSeatView();
       persist();
-      mark=new EventWatermark();
       headStateSeq=headTurnSeq=0;
-      snapshot=pin=null;
-      decisions=[];
+      pin=null;
       error=undefined;
       transport="offline";
       publish();
