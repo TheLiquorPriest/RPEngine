@@ -2,10 +2,18 @@
 // Oversize lines are scanned as bytes. No JSON decoder sees the source line.
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
+import { isUtf8 } from "node:buffer";
 import type { Tx } from "./staging";
 
 const block = 256 * 1024, highWaterMark = 64 * 1024;
-const decode = (value:Uint8Array)=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);
+class BinaryContent extends Error {
+  constructor() { super("Window content contains NUL or invalid UTF-8."); }
+}
+const binary=(value:Uint8Array)=>value.includes(0) || !isUtf8(value);
+function decode(value:Uint8Array) {
+  if (binary(value)) throw new BinaryContent();
+  return new TextDecoder("utf-8",{ignoreBOM:true}).decode(value);
+}
 
 export type WindowText = {
   text:string; hash:string; size:number; cold:boolean; metadata:Record<string,unknown>;
@@ -33,13 +41,16 @@ class Cold {
   }
   private async flush() {
     let end=Math.min(block,this.length);
-    while (end<this.length && (this.bytes[end]&0xc0)===0x80) end--;
-    if (!end) throw Error("Invalid window UTF-8");
+    while (end<this.length && (this.bytes[end]&0xc0)===0x80) {
+      if (block-end===3) throw new BinaryContent();
+      end--;
+    }
     const payload=this.bytes.subarray(0,end);
+    const text=decode(payload);
     this.digest.update(payload);
     await this.tx`insert into rpe_v5.rpe_window_cold_chunk
       (world_id,content_sha256,chunk_index,byte_start,byte_end,payload_text)
-      values(${this.world},${this.key},${this.index++},${this.written},${this.written+end},${decode(payload)})`;
+      values(${this.world},${this.key},${this.index++},${this.written},${this.written+end},${text})`;
     this.bytes.copy(this.bytes,0,end,this.length);
     this.length-=end;
     this.written+=end;
@@ -75,8 +86,8 @@ type Journal = {
 };
 type Line={record:Journal;body?:WindowText;old?:WindowText;replacement?:WindowText};
 type Sample=()=>void;
-function inline(text:string):WindowText {
-  return {text,size:Buffer.byteLength(text),hash:createHash("sha256").update(text).digest("hex"),cold:false,metadata:{}};
+function inline(text:string,metadata:Record<string,unknown>={}):WindowText {
+  return {text,size:Buffer.byteLength(text),hash:createHash("sha256").update(text).digest("hex"),cold:false,metadata};
 }
 
 // Keep string payloads separate. A version often contains both the authoritative
@@ -157,6 +168,26 @@ async function scan(tx:Tx,world:string,input:AsyncIterable<Buffer>,sample:Sample
   return {record:row.record,old:await old?.finish({}),replacement:await replacement?.finish({})};
 }
 
+// A journal can fail on its last byte, after earlier records changed the
+// desk. Validate the stream before folding anything. Preserve unsafe input
+// as one raw history record, including NUL escapes that jsonb cannot store.
+async function readableJournal(file:string,sample:Sample) {
+  const decoder=new TextDecoder("utf-8",{fatal:true});
+  let pending="";
+  for await (const chunk of createReadStream(file,{highWaterMark})) {
+    sample();
+    let text:string;
+    try { text=pending+decoder.decode(chunk,{stream:true}); }
+    catch (e) { if (e instanceof TypeError) return false; throw e; }
+    if (text.includes("\0") || /(?:^|[^\\])(?:\\\\)*\\u0000/.test(text)) return false;
+    // Only an unpaired backslash can start an escape split across reads.
+    pending=/(?:^|[^\\])(?:\\\\)*(\\(?:u0{0,3})?)$/.exec(text)?.[1] ?? "";
+  }
+  try { decoder.decode(); }
+  catch (e) { if (e instanceof TypeError) return false; throw e; }
+  return true;
+}
+
 async function* windowLines(tx:Tx,world:string,file:string,sample:Sample) {
   const line=Buffer.allocUnsafe(block);
   let offset=0,size=0,number=0;
@@ -191,15 +222,64 @@ async function* windowLines(tx:Tx,world:string,file:string,sample:Sample) {
   }
 }
 
-export async function windowPart(tx:Tx,world:string,file:string,bytes:number,sample:Sample) {
-  if (bytes>block) return archiveBytes(tx,world,createReadStream(file,{highWaterMark}),sample);
-  return inline(decode(await Bun.file(file).bytes()));
+type Source=Iterable<Buffer>|AsyncIterable<Buffer>;
+async function archiveBytes(tx:Tx,world:string,bytes:Source,sample:Sample,metadata:Record<string,unknown>={raw:true}) {
+  const sink=new Cold(tx,world,sample);
+  try {
+    for await (const part of bytes) {
+      // UTF-8 sequences may straddle reads. Validate only on aligned flushes.
+      if (part.includes(0)) throw new BinaryContent();
+      await sink.write(part);
+    }
+    return await sink.finish(metadata);
+  } catch (error) {
+    await sink.discard();
+    throw error;
+  }
 }
 
-export async function archiveBytes(tx:Tx,world:string,bytes:Iterable<Buffer>|AsyncIterable<Buffer>,sample:Sample) {
-  const sink=new Cold(tx,world,sample);
-  for await (const part of bytes) await sink.write(part);
-  return sink.finish({raw:true});
+// Short reads must not introduce base64 padding before the last chunk.
+async function* base64Chunks(source:Source) {
+  const raw=Buffer.allocUnsafe(48*1024);
+  let used=0;
+  for await (const chunk of source) {
+    for (let offset=0;offset<chunk.length;) {
+      const n=chunk.copy(raw,used,offset,offset+Math.min(raw.length-used,chunk.length-offset));
+      used+=n;
+      offset+=n;
+      if (used===raw.length) {
+        yield Buffer.from(raw.toString("base64"),"ascii");
+        used=0;
+      }
+    }
+  }
+  if (used) yield Buffer.from(raw.toString("base64",0,used),"ascii");
+}
+
+const encoded={raw:true,encoding:"base64"};
+// A file and a SQLite history row both support a fresh bounded read after
+// a late encoding failure. I/O, cancellation and database failures propagate.
+export async function archiveSource(tx:Tx,world:string,bytes:number,open:()=>Source,sample:Sample):Promise<WindowText> {
+  try { return await archiveBytes(tx,world,open(),sample); }
+  catch (error) { if (!(error instanceof BinaryContent)) throw error; }
+  if (bytes<=16*1024*1024) return archiveBytes(tx,world,base64Chunks(open()),sample,encoded);
+  const digest=createHash("sha256");
+  for await (const chunk of open()) {
+    digest.update(chunk);
+    sample();
+  }
+  return {text:"",hash:digest.digest("hex"),size:bytes,cold:false,metadata:{raw:true,binarySkipped:true}};
+}
+
+export async function inlinePart(tx:Tx,world:string,data:Buffer,sample:Sample) {
+  if (!binary(data)) return inline(data.toString("utf8"));
+  if (data.length<=block*3/4) return inline(data.toString("base64"),encoded);
+  return archiveBytes(tx,world,base64Chunks([data]),sample,encoded);
+}
+
+export async function windowPart(tx:Tx,world:string,file:string,bytes:number,sample:Sample) {
+  if (bytes>block) return archiveSource(tx,world,bytes,()=>createReadStream(file,{highWaterMark}),sample);
+  return inlinePart(tx,world,Buffer.from(await Bun.file(file).bytes()),sample);
 }
 
 async function* chunks(tx:Tx,world:string,body:WindowText,start=0,end=body.size) {
@@ -306,7 +386,8 @@ const role=(id:string)=>id==="director" ? "stage-director" : id==="author" ? "le
 const members=(value:unknown)=>Array.isArray(value) ? value.filter((x):x is string=>typeof x==="string").map(role) :
   typeof value==="string" ? [role(value)] : [];
 function bodyOf(r:Record<string,unknown>):WindowText {
-  return {hash:String(r.hash),text:String(r.body),size:Number(r.bytes),cold:!!r.cold,metadata:{}};
+  return {hash:String(r.hash),text:String(r.body),size:Number(r.bytes),cold:!!r.cold,
+    metadata:(r.metadata ?? {}) as Record<string,unknown>};
 }
 type Desk={world:string;branch:string;seq:string;name:string};
 class JournalFold {
@@ -402,11 +483,11 @@ class JournalFold {
       await tx`insert into campaign_part_versions(part,version,turn,body,bytes,hash,cold)
         values(${part},${version},${r.turn ?? null},${body.text},${body.size},${body.hash},${body.cold})`;
     }
-    await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,updated)
+    await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,metadata,updated)
       values(${part},${position},${version},${!!removed},${body?.text ?? ""},${body?.size ?? 0},${body?.hash ?? null},
-        ${body?.cold ?? false},${updated})
+        ${body?.cold ?? false},${JSON.stringify(body?.metadata ?? {})}::text::jsonb,${updated})
       on conflict(part) do update set version=excluded.version,deleted=excluded.deleted,body=excluded.body,
-        bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,updated=excluded.updated
+        bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,metadata=excluded.metadata,updated=excluded.updated
       where not campaign_parts.removed and (${versions || journal} or campaign_parts.hash is null)`;
   }
 
@@ -435,7 +516,7 @@ export async function* foldWindows(tx:Tx,sample:Sample) {
   await tx`create temp table campaign_hash(world text,hash text,primary key(world,hash)) on commit drop`;
   await tx`create temp table campaign_parts(part text primary key,ordinal bigint generated always as identity,
     position bigint,version bigint default 0,title text,removed boolean default false,deleted boolean default false,
-    body text,bytes bigint,hash text,cold boolean,updated bigint) on commit drop`;
+    body text,bytes bigint,hash text,cold boolean,metadata jsonb,updated bigint) on commit drop`;
   await tx`create temp table campaign_part_versions(part text,seq bigint generated always as identity,
     version bigint,turn text,body text,bytes bigint,hash text,cold boolean,primary key(part,seq)) on commit drop`;
   await tx`create index on campaign_part_versions(part,turn,version,seq)`;
@@ -459,8 +540,9 @@ export async function* foldWindows(tx:Tx,sample:Sample) {
         source=file.source;
         priority=file.priority;
         if (source.endsWith(".jsonl")) {
-          let history=false;
-          for await (const line of windowLines(tx,world,file.file,sample)) {
+          let history=!await readableJournal(file.file,sample);
+          const lines=history ? [] : windowLines(tx,world,file.file,sample);
+          for await (const line of lines) {
             // Unaddressed speech is a window log, never a desk part or a
             // version of an unrelated part. Preserve the original log once.
             if (source==="said.jsonl" && !line.record.part && !line.record.name) {

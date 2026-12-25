@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { arr, compile, str } from "@earendil-works/pi-schema";
+import { cleanMessage } from "../log/redact";
 
 export async function localJson(path:string) {
   let data:string;
@@ -36,11 +37,28 @@ export async function approvedRestart(dataDir:string) {
     throw fault("owner_consent_required","Review the restart command on the server and run rpe allow restart-command.");
   return command.argv;
 }
+// Drain until EOF even if the child emits much more than a pipe can hold.
+// Copy into fixed storage so a small suffix never pins a large source buffer.
+export async function drainStderr(stream:AsyncIterable<Uint8Array>,mirror=false) {
+  const tail=new Uint8Array(4096);
+  let used=0;
+  for await (const chunk of stream) {
+    if (mirror) process.stderr.write(chunk);
+    const suffix=chunk.subarray(Math.max(0,chunk.length-tail.length));
+    const keep=Math.min(used,tail.length-suffix.length);
+    tail.copyWithin(0,used-keep,used);
+    tail.set(suffix,keep);
+    used=keep+suffix.length;
+  }
+  const detail=new TextDecoder().decode(tail.subarray(0,used)).trim();
+  return cleanMessage(detail.length>2000 ? detail.slice(-2000) : detail);
+}
 export async function runProgram(argv:string[],signal:AbortSignal,label:string) {
   // Bun.spawn takes argv directly (shell: false). A local backup must never
   // inherit a remote CLI destination from the operator's environment.
-  const options={shell:false,stdin:"ignore",stdout:"ignore",stderr:"ignore",signal,
+  const options={shell:false,stdin:"ignore",stdout:"ignore",stderr:"pipe",signal,
     env:{...process.env,RPE_URL:undefined,RPE_TOKEN:undefined}} as const;
   const child=Bun.spawn(argv,options);
-  if (await child.exited!==0) throw Error(label+" failed. Check the server log.");
+  const [code,detail]=await Promise.all([child.exited,drainStderr(child.stderr)]);
+  if (code!==0) throw Error(detail ? label+" failed: "+detail : label+" failed. Check the server log.");
 }

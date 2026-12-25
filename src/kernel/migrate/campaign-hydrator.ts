@@ -8,15 +8,23 @@ import { flightLog } from "../log";
 import { sha, uuid, type Tx } from "./staging";
 import { stagePath, upgradeCampaignRoles } from "../ddl/roles";
 import { isUtf8 } from "node:buffer";
-import { archiveBytes, foldWindows, windowPart, type WindowText } from "./window-stream";
+import { archiveSource, foldWindows, inlinePart, windowPart, type WindowText } from "./window-stream";
 
 type Target={world:string;branch:string;seq:number;path:string};
 type Source={text:string;updated:number;source:string};
 const marker="migration.v52.campaign_files_v1";
 const layer=(t:Target)=>t.branch ? "branch" : t.world ? "world" : "global";
 function logical(path:string) {
-  return stagePath(path.replace(/^(agents|prompts|rules|skills)\//,".$1/").replace(
+  return stagePath(path.replace(/^\.workflows\//,"workflows/").replace(/^(agents|prompts|rules|skills)\//,".$1/").replace(
     /^chat-defaults\/(WORLD|BOUNDARIES|SHOWRUNNER_NOTES|WRITING|SIMULATION)\.md$/,"$1.md"));
+}
+const relativePath=(path:string)=>path.replace(/^\/+|\/+$/g,"").replace(/^(?:\.\/)?files\/+/,"");
+function isIgnoredRuntimePath(relPath:string):boolean {
+  const path=relPath.replace(/^\/+|\/+$/g,"");
+  return /^(?:rph(?:\.pre-[^/]+)?\.sqlite.*|index\.sqlite.*|lock\.db.*|.*\.(?:sqlite3?|db)(?:-(?:wal|shm|journal)|\.telemetry)?)$/i.test(basename(path))
+    || /(?:^|\/)(?:\.hooks|hooks|\.tools|tools)(?:\/|$)/.test(path)
+    || /^chats\/[^/]+\/[^/]+\/(?:sessions|turns|jobs)(?:\/|$)/.test(path)
+    || /^(?:defaults|\.profiles|jobs)(?:\/|$)/.test(path);
 }
 async function exists(path:string) {
   try { return await lstat(path); }
@@ -27,8 +35,9 @@ async function* walk(root:string,dir=""):AsyncGenerator<string> {
   if (!(await exists(folder))?.isDirectory()) return;
   for await (const entry of await opendir(folder)) {
     const path=dir ? dir+"/"+entry.name : entry.name;
+    if (isIgnoredRuntimePath(path)) continue;
     if (entry.isDirectory()) {
-      if (dir || [".agents",".rules",".skills",".prompts","chats","persistent-workspace","imported"].includes(path))
+      if (dir || [".agents",".rules",".skills",".prompts",".workflows","workflows","chats","persistent-workspace","imported"].includes(path))
         yield* walk(root,path);
     } else if (entry.isFile() && (dir || /\.(md|ya?ml)$/i.test(path))) yield path;
   }
@@ -62,8 +71,8 @@ function* folders(db:Database) {
 }
 
 function* versionsOf(db:Database) {
-  const read=db.query<{file:string;at:bigint;user:string;bytes:bigint;rid:bigint},[string,string,bigint,bigint]>(
-    `select rowid rid,"user",file,at,length(cast(text as blob)) bytes from file_version
+  const read=db.query<{file:string;at:bigint;user:string;rid:bigint},[string,string,bigint,bigint]>(
+    `select rowid rid,"user",file,at from file_version
       where ("user",file,-at,rowid)>(?,?,?,?) order by "user",file,at desc,rowid limit 64`);
   let cursor:[string,string,bigint,bigint]=["","",-9223372036854775808n,0n];
   for (;;) {
@@ -76,8 +85,8 @@ function* versionsOf(db:Database) {
 }
 
 function* carriedRows(db:Database) {
-  const read=db.query<{rid:bigint;level:string;scope_key:string;key_json:string;value_json:string;at:bigint},[bigint]>(
-    "select rowid rid,level,scope_key,key_json,value_json,at from tree_carried where rowid>? order by rowid limit 1");
+  const read=db.query<{rid:bigint;level:string;scope_key:string;key_json:string;at:bigint},[bigint]>(
+    "select rowid rid,level,scope_key,key_json,at from tree_carried where rowid>? order by rowid limit 1");
   let cursor=0n;
   for (;;) {
     const row=read.get(cursor);
@@ -105,7 +114,7 @@ async function targets(tx:Tx,path:string):Promise<Target[]> {
   const rows=await tx`select world,branch,seq from campaign_chats where person=${person} and folder=${folder} limit 2`;
   if (rows.length===1 && tail.length)
     return [{world:rows[0].world,branch:rows[0].branch,seq:Number(rows[0].seq),path:logical(tail.join("/"))}];
-  if (rows.length || tail.length && !/^(agents|skills|rules|prompts|persistent-workspace|workspace|\.agents|\.skills|\.rules)$/.test(folder)) return [];
+  if (rows.length || tail.length && !/^(agents|skills|rules|prompts|workflows|persistent-workspace|workspace|\.agents|\.skills|\.rules|\.prompts|\.workflows)$/.test(folder)) return [];
   const found:Target[]=[];
   let after="";
   for (;;) {
@@ -209,31 +218,39 @@ async function reconcile(tx:Tx,db:Database,root:string,sample:()=>void) {
   const has=(name:string)=>db.query("select 1 from sqlite_schema where name=? limit 1").get(name);
   let versions=0,carried=0;
   if (has("file_version")) {
+    const measure=db.query<{bytes:bigint},[bigint]>(
+      "select length(cast(text as blob)) bytes from file_version where rowid=? limit 1");
+    const read=db.query<{piece:Uint8Array},[number,bigint]>(
+      "select substr(cast(text as blob),?,65536) piece from file_version where rowid=? limit 1");
+    const small=db.query<{data:Uint8Array},[bigint]>("select cast(text as blob) data from file_version where rowid=? limit 1");
     for (const row of versionsOf(db)) {
-      const path=row.file.replace(/^(\.\/)?files\//,"");
+      const path=relativePath(row.file);
+      if (isIgnoredRuntimePath(path)) continue;
       const mapped=await targets(tx,path);
       if (!mapped.length) mapped.push({world:"",branch:"",seq:0,path:"unmapped/"+path});
-      if (row.bytes>262144) {
-        const read=db.query<{piece:Uint8Array},[number,bigint]>(
-          "select substr(cast(text as blob),?,65536) piece from file_version where rowid=? limit 1");
-        for (const t of mapped) {
-          const body=await archiveBytes(tx,t.world,(function*(){
-            for (let i=0;i<row.bytes;i+=65536) yield Buffer.from(read.get(1+i,row.rid)!.piece);
-          })(),sample);
+      const bytes=Number(measure.get(row.rid)!.bytes);
+      const data=bytes<=262144 ? Buffer.from(small.get(row.rid)!.data) : undefined;
+      for (const t of mapped) {
+        const body=data ? await inlinePart(tx,t.world,data,sample)
+          : await archiveSource(tx,t.world,bytes,function*(){
+            for (let i=0;i<bytes;i+=65536) yield Buffer.from(read.get(1+i,row.rid)!.piece);
+          },sample);
+        if (body.metadata.raw) {
           await workspace(tx,{...t,path:"history/"+body.hash+"/"+t.path},body,Number(row.at),{source:"file_version",path:t.path});
-        }
-      } else {
-        const text=db.query<{text:string},[bigint]>("select text from file_version where rowid=? limit 1").get(row.rid)!.text;
-        for (const t of mapped) await save(tx,root,t,{text,updated:Number(row.at),source:"file_version"});
+        } else await save(tx,root,t,{text:body.text,updated:Number(row.at),source:"file_version"});
       }
       versions++;
       sample();
     }
   }
   if (has("tree_carried")) {
+    const read=db.query<{value_json:string},[bigint]>("select value_json from tree_carried where rowid=? limit 1");
     for (const row of carriedRows(db)) {
-      const key=JSON.parse(row.key_json),value=JSON.parse(row.value_json);
-      const path=typeof key==="string" ? key : Array.isArray(key) ? key.join("/") : key?.file ?? key?.path;
+      const key=JSON.parse(row.key_json);
+      const raw=typeof key==="string" ? key : Array.isArray(key) ? key.join("/") : key?.file ?? key?.path;
+      const path=typeof raw==="string" ? relativePath(raw) : undefined;
+      if (path && (isIgnoredRuntimePath(path) || row.level==="chat" && /^(?:sessions|turns|jobs)(?:\/|$)/.test(path))) continue;
+      const value=JSON.parse(read.get(row.rid)!.value_json);
       const text=typeof value==="string" ? value : value?.text ?? value?.content;
       const scopes=await tx`select distinct world,branch,seq from campaign_chats where
         ${row.level==="chat" ? tx`(person || '/' || folder)=${row.scope_key} or chat=${row.scope_key}` :
@@ -241,8 +258,8 @@ async function reconcile(tx:Tx,db:Database,root:string,sample:()=>void) {
       const match=scopes.length===1 ? scopes[0] : undefined;
       const branch=match && ["branch","chat"].includes(row.level) ? match.branch : "";
       const t={world:match?.world ?? "",branch,seq:branch ? Number(match!.seq) : 0};
-      if ((match || row.level==="global") && typeof text==="string" && typeof path==="string"
-        && !path.includes("..") && /^(?:[^/]+\.(md|ya?ml)|\.?(?:agents|rules|skills|prompts)\/|workspace\/|persistent-workspace\/)/i.test(path)) {
+      if ((match || row.level==="global") && typeof text==="string" && !text.includes("\0") && typeof path==="string" && !path.includes("\0")
+        && !path.includes("..") && /^(?:[^/]+\.(md|ya?ml)|\.?(?:agents|rules|skills|prompts|workflows)\/|workspace\/|persistent-workspace\/)/i.test(path)) {
         await save(tx,root,{...t,path:logical(path)},{text,updated:Number(row.at),source:"tree_carried"});
       } else {
         await save(tx,root,{...t,path:"carried/"+uuid(row.level,row.scope_key,row.key_json)},
@@ -292,7 +309,9 @@ export async function hydrateCampaign(tx:Tx,dataDir:string,check?:()=>void) {
           : relative.replace(/\.(jsonl|md)$/i,"");
         const source=relative.includes("/") ? relative.slice(name.length+1) : relative;
         await tx`insert into campaign_windows values(${t.world},${t.branch},${t.seq},${name},${source},${file},${stat.size},${updated})`;
-      } else if (t.path.startsWith("unmapped/") || /^(persistent-workspace|workspace)\//.test(t.path) && stat.size>262144) {
+      } else if (t.path.startsWith("unmapped/") || stat.size>4*1024*1024 ||
+        stat.size>262144 && (/^(persistent-workspace|workspace)\//.test(t.path) ||
+          !/\.(md|ya?ml)$/i.test(t.path) && t.path!==".prompts/studio.json")) {
         await workspace(tx,t,await windowPart(tx,t.world,file,stat.size,sample),updated,{source:rel});
       } else {
         const bytes=await Bun.file(file).bytes();

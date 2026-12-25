@@ -6,11 +6,12 @@ import { apiClient, flags, segment, streams, Usage, writeDownload, type CliIo } 
 import { changeKeys, checkInstallation, consent, databaseCheck, readOptional } from "./local";
 import { command, down, hasSocket, serve, up, type Lifecycle } from "./lifecycle";
 import { compile, type Static } from "@earendil-works/pi-schema";
-import { activeChannel, backupId, channelSchema } from "../../kernel/update";
+import { backupId, channelSchema } from "../../kernel/update";
 import { offlineBackup, offlineRestore } from "./archive";
 
 type Service<Q> = (options: Q & { dataDir:string }) => Promise<unknown>;
 export interface RpeCliDeps extends CliIo {
+  onError?: (error:unknown) => void | Promise<void>;
   databaseUrl?: string;
   workerDigests?: Record<string,string>;
   serve?: Service<Lifecycle>;
@@ -145,7 +146,7 @@ async function run(argv:string[], deps:RpeCliDeps) {
           return (await http()).json("/runtime/update/rollback","POST",{restoreBackupId});
         }
         const check = has("check");
-        if (deps.update && !env.RPE_URL) return deps.update({dataDir,channel:channel ?? await activeChannel(dataDir),check});
+        if (deps.update && !env.RPE_URL) return deps.update({dataDir,channel,check});
         const client = await http();
         return check ? client.json("/runtime/update","POST",{channel,action:"check"}) :
           client.json("/runtime/update","POST",{channel,action:"apply"});
@@ -170,6 +171,7 @@ async function run(argv:string[], deps:RpeCliDeps) {
 export async function runRpeCli(argv: string[], deps: RpeCliDeps = {}): Promise<number> {
   try { return await run(argv,deps); }
   catch (e) {
+    if (!(e instanceof Usage)) await deps.onError?.(e);
     const { print,fail } = streams(deps);
     if (argv.includes("--json") && !(e instanceof Usage)) print({ok:false,error:(e as Error).message},true);
     else fail(e);

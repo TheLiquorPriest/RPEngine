@@ -9,14 +9,14 @@ import { apiClient, flags, segment, streams } from "../cli/io";
 import { down, hasSocket, up, type Lifecycle } from "../cli/lifecycle";
 import { recoveryShell, type EmergencyAction } from "../../kernel/update/recovery-shell";
 import { cleanMessage } from "../../kernel/update/diagnostics";
-import { backupPath, home, release, save, verifyArchive, verifyRestore } from "../../kernel/update/releases";
+import { activeChannel, backupPath, home, installed, release, save, verifyArchive, verifyRestore } from "../../kernel/update/releases";
 import { initializeRelease, promoteRelease, releaseBuild } from "../../kernel/update/installation";
-import { approvedRestart, fault, runProgram } from "../../kernel/update/restart";
+import { approvedRestart, drainStderr, fault, runProgram } from "../../kernel/update/restart";
 import { ownerKey } from "../auth";
 import { gateway } from "../cli/gateway";
 import { failure, invalid } from "./wire";
 import { assets, checkInstallation, exclusive, pendingSchema, readObject, readOptional, runningDatabase, startServer } from "../cli/local";
-import { listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits,
+import { canRecoverPrestart, listBackups, parseRecovery, removeStale, rollbackPlan, systemdUnits,
   checkUpdateOp, rollbackUpdateOp, stageAndApplyUpdateOp, resumeUpdateOp } from "../system";
 import { localRequest, socketDirectory } from "./socket";
 import { syncGrants, withStorage } from "./control";
@@ -35,9 +35,27 @@ async function client(dir:string) {
   return apiClient({},url,key);
 }
 const buildVersion = process.env.LRE_BUILD_ID ?? "dev";
+let flightCommand:string|undefined;
 function boot(dataDir:string,command:string) {
   configureFlightLog(dataDir);
+  flightCommand=command;
   flightLog.info({area:"runtime",event:"runtime.boot",message:"Starting "+command+".",data:{command,version:buildVersion}});
+}
+async function cliFault(e:unknown) {
+  const command=flightCommand;
+  if (!command) return;
+  flightLog.error({area:"runtime",event:"runtime.cli_fault",
+    message:cleanMessage(e instanceof Error ? e.message : String(e)) || "Startup check failed.",data:{command}});
+  await flushFlightLog();
+}
+async function prestartCheck(dataDir:string) {
+  const check=await checkInstallation(dataDir,database);
+  if (check.ok===false) {
+    const storage=check.storage;
+    const missing=storage && "missing" in storage && storage.missing?.length ? "Missing tables: "+storage.missing.join(", ") : "";
+    await cliFault(check.errors.join(" ") || missing || "Startup check failed.");
+  }
+  return check;
 }
 function shutdown(stop:()=>Promise<void>) {
   async function close() {
@@ -173,13 +191,14 @@ async function monitor(q:Lifecycle) {
   // /child/* travels on a private pipe, never in argv or the environment.
   async function changeRelease(args:string[],control:ReleaseControl={}) {
     monitorToken=managed ? undefined : crypto.randomUUID();
-    const options={shell:false,stdin:"ignore",stdout:"ignore",stderr:"inherit",
+    const options={shell:false,stdin:"ignore",stdout:"ignore",stderr:"pipe",
       env:{...process.env,RPE_TOKEN:undefined,RPE_URL:undefined},
-      ipc(message:unknown,proc:Bun.Subprocess) {
+      ipc(message:unknown,proc:Pick<Bun.Subprocess,"send">) {
         if (message==="ready") proc.send({...control,monitorToken});
       }} as const;
     const task=Bun.spawn([process.execPath,program,...args,"--data",dataDir],options);
-    if (await task.exited!==0) throw Error("The release operation stopped. Check the server log.");
+    const [code,detail]=await Promise.all([task.exited,drainStderr(task.stderr,true)]);
+    if (code!==0) throw Error(detail ? "The release operation stopped: "+detail : "The release operation stopped. Check the server log.");
   }
   async function resume() {
     await ownerKey(dataDir);
@@ -203,8 +222,11 @@ async function monitor(q:Lifecycle) {
     try {
       const pending=await readObject(app,"update.json");
       const interrupted=pending?.schemaPending || pending?.stage==="restoring";
-      if (action!=="rollback" && action!=="safe" && interrupted)
-        throw fault("schema_rollback_requires_backup","Restore the matching pre-upgrade backup before restarting.");
+      if (action!=="rollback" && action!=="safe" && interrupted) {
+        const current=action==="update" && pending.stage==="failed" ? await release(app,"current").catch(()=>null) : null;
+        if (!current || !canRecoverPrestart(pending,current,await installed(app,current,pending)))
+          throw fault("schema_rollback_requires_backup","Restore the matching pre-upgrade backup before restarting.");
+      }
       if (action==="rollback") {
         const input={dataDir,targetVersion:q.targetVersion,restoreBackupId:q.restoreBackupId};
         // Refuse incompatible binaries synchronously, before issuing a 202.
@@ -345,8 +367,18 @@ export async function serveInstallation(q:Lifecycle) {
     });
 }
 type ReleaseControl={monitorToken?:string;targetVersion?:string;expectedVersion?:string};
-let delegated:ReleaseControl|undefined;
+const unitUpdate=process.argv[2]==="unit-update";
+async function releaseControl() {
+  if (!process.send) throw Error("Start release operations through the monitor.");
+  const control=await new Promise<ReleaseControl>(resolve=>{
+    process.once("message",resolve);
+    process.send!("ready");
+  });
+  process.disconnect?.();
+  return control;
+}
 const deps:RpeCliDeps={
+  onError:cliFault,
   serve:serveInstallation,
   up,
   async down(q) {
@@ -374,9 +406,14 @@ const deps:RpeCliDeps={
     const base="/connections"+(id?"/"+segment(id):""), http=await client(dataDir);
     return action==="test" ? http.json(base+"/test","POST",{}) : http.json(base,action==="remove"?"DELETE":"GET");
   },
-  async update({dataDir,channel="alpha",check,rollback,restoreBackupId}) {
-    if (delegated) boot(dataDir,"unit-update");
-    else configureFlightLog(dataDir);
+  async update({dataDir,channel:requested,check,rollback,restoreBackupId}) {
+    if (unitUpdate) boot(dataDir,"unit-update");
+    else {
+      configureFlightLog(dataDir);
+      flightCommand="update";
+    }
+    const delegated=unitUpdate ? await releaseControl() : undefined;
+    const channel=requested ?? (rollback ? "alpha" : await activeChannel(dataDir));
     if (!check && !delegated) {
       const action=rollback ? {operation:"rollback",restoreBackupId} : {operation:"update",channel};
       const monitored=await hasSocket(dataDir,true);
@@ -399,13 +436,10 @@ const deps:RpeCliDeps={
 if (Bun.isMainThread && import.meta.main) {
   const args=process.argv.slice(2);
   const resuming=args[0]==="unit-resume";
-  if (resuming || args[0]==="unit-update") {
-    if (!process.send) throw Error("Start release operations through the monitor.");
-    delegated=await new Promise<ReleaseControl>(resolve=>{
-      process.once("message",resolve);
-      process.send!("ready");
-    });
-    process.disconnect?.();
+  if (resuming || unitUpdate) {
+    // Keep the IPC handshake inside the configured CLI fault boundary.
+    // A monitor-only operation must never be sent to a remote CLI target.
+    deps.env={...process.env,RPE_URL:undefined,RPE_TOKEN:undefined};
     args[0]=resuming ? "check" : "update";
   }
   const prestart=args[0]==="unit-prestart";
@@ -414,6 +448,7 @@ if (Bun.isMainThread && import.meta.main) {
   let record="";
   const code=await runRpeCli(args,resuming ? {...deps,async check({dataDir}) {
     boot(dataDir,"unit-resume");
+    const delegated=await releaseControl();
     const kernel=createSupervisor();
     try { return await kernel.dispatch(resumeUpdateOp,{dataDir,...delegated}); }
     finally { await kernel.close(); }
@@ -430,14 +465,14 @@ if (Bun.isMainThread && import.meta.main) {
       // installer journal and a local pre-v51 marker independently require
       // the same isolated compiler window, even on a direct systemd start.
       if (!(journal?.schemaPending && journal.stage==="unit-prestart") && !await pendingSchema(dataDir)) {
-        const check=await checkInstallation(dataDir,database);
+        const check=await prestartCheck(dataDir);
         if (!check.storage?.needsMigration || !check.ok) return check;
       } else {
         await assets();
       }
       const runtime=await startServer({dataDir,host:"127.0.0.1",port:0});
       await runtime.close();
-      return await checkInstallation(dataDir,database);
+      return await prestartCheck(dataDir);
     }} : deps);
   await flushFlightLog();
   process.exitCode=code;

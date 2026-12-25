@@ -214,6 +214,13 @@ export const rollbackUpdateOp=defineAsyncOp({
   ...windowed,name:"rollbackUpdate",inputSchema:rollbackInput,
   async fn({signal},q) { return await exclusive(q,()=>rollback(q,signal)); },
 });
+// Both monitor admission and the locked updater must pair a failed compiler
+// with the release that can read and restore its pre-upgrade archive.
+export function canRecoverPrestart(state:Record<string,unknown>|undefined,current:string,meta:Meta) {
+  return state?.schemaPending===true && state.stage==="failed" && state.failedAt==="unit-prestart" &&
+    typeof state.preUpgradeBackupId==="string" && state.backupVersion===current &&
+    (state.backupSchemaVersion===undefined || state.backupSchemaVersion===meta.schemaVersion);
+}
 export const stageAndApplyUpdateOp = defineAsyncOp({
   ...windowed,name:"stageAndApplyUpdate",inputSchema:ask,
   async fn({signal},q) {
@@ -226,10 +233,13 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
       await approvedRestart(q.dataDir);
       const {schemaVersion,releaseSeq}=summary;
       const {meta,high,state}=installed;
-      if (state?.schemaPending || state?.stage==="restoring") throw Error("Finish the pending recovery before updating.");
+      const recoverablePrestart=canRecoverPrestart(state,current,meta);
+      if (state?.stage==="restoring" || state?.schemaPending && !recoverablePrestart)
+        throw Error("Finish the pending recovery before updating.");
       const cross=schemaVersion!==meta.schemaVersion;
-      let currentMeta=meta,highestReleaseSeq=high,schemaPending=false,selected=current;
-      let next:Meta={schemaVersion,releaseSeq,channel:q.channel,...pair(meta)};
+      const priorBackup=recoverablePrestart ? pair(state) : pair(meta);
+      let currentMeta=meta,highestReleaseSeq=high,schemaPending=recoverablePrestart,selected=current;
+      let next:Meta={schemaVersion,releaseSeq,channel:q.channel,...priorBackup};
       const progress=(elapsedMs?:number)=>journal(app,{stage,version,current:selected,...currentMeta,channel:q.channel,
         ...pair(next),highestReleaseSeq,schemaPending,elapsedMs,targetSchemaVersion:schemaVersion,targetReleaseSeq:releaseSeq});
       await record(app,current,meta);
@@ -279,6 +289,16 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
         stage="draining";
         await progress();
         await service(q,"stop",signal);
+        if (recoverablePrestart) {
+          const restoreId=state.preUpgradeBackupId;
+          const sha=await verifyArchive(q.dataDir,restoreId,signal);
+          if (state.backupSha256 && sha!==state.backupSha256) throw Error("The selected backup has changed.");
+          stage="restoring";
+          await progress();
+          await runProgram([process.execPath,join(tree(app,current),"dist/rpe.js"),"restore",
+            backupPath(q.dataDir,restoreId),"--data",q.dataDir],signal,"Restoring the pre-upgrade backup");
+          schemaPending=false;
+        }
         stage="backup";
         await progress();
         const id=Date.now()+"-"+crypto.randomUUID();
@@ -311,8 +331,11 @@ export const stageAndApplyUpdateOp = defineAsyncOp({
         await journal(app,status);
         return status;
       } catch (error) {
-        if (stage!=="rolling_back") await journal(app,{stage:"failed",failedAt:stage,version,current:selected,
-          ...currentMeta,channel:q.channel,...pair(next),highestReleaseSeq,schemaPending});
+        if (stage!=="rolling_back" && stage!=="restoring") {
+          const failedAt=recoverablePrestart && (stage==="downloading" || stage==="draining") ? "unit-prestart" : stage;
+          await journal(app,{stage:"failed",failedAt,version,current:selected,
+            ...currentMeta,channel:q.channel,...pair(next),highestReleaseSeq,schemaPending});
+        }
         throw error;
       } finally { await rm(tmp,{recursive:true,force:true}); }
     });
