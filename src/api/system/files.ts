@@ -2,13 +2,13 @@
 // sparse overrides, a frozen shipped preimage and a line-based three-way merge.
 import { realpath } from "node:fs/promises";
 import { arr, bool, compile, int, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { createPostgresPool } from "rp-harness";
+import { createPostgresPool, parseFrontmatter } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { BoundedLru, defineAsyncOp } from "../../supervisor";
-import { branch } from "../../kernel/cow/read";
+import { branch, lineage, readCut } from "../../kernel/cow/read";
 import { parseWorkflow, workflowPath } from "../../guidance/workflows";
 import { compositionMode, appendContent, artifactCut, layers, logicalPath, overrides, resolveParts, resolveArtifact, safePath, shipped,
-  shippedFiles, spellings, type Layer } from "../../guidance/artifacts";
+  shippedFiles, spellings, type Layer, type Part } from "../../guidance/artifacts";
 import { stripWorldGuidanceMembraneOp, type ImportedReference } from "../../guidance";
 import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
 import { filePins, pinnedText, normalizeSlots, parseStudio, studioPath } from "../../guidance/studio";
@@ -430,32 +430,74 @@ function validateWorkflow(q:Static<typeof validation>) {
   const result=parseWorkflow(q.content,q.workflowId ?? q.path?.slice(10,-3) ?? "draft");
   return {...result,workflowObligations:result.required};
 }
+const workflowQuery=obj({q:opt(str({maxLength:200})),limit:page.limit,cursor:page.cursor});
+const outline=new Map([["auto",true],["line",false],["scene",true],["production",true],["skip",false],["ruling",false]]);
+const builtIns=[...outline.keys()];
+const workflowFile=(id:string)=>"workflows/"+id+".md";
+const reserved=[...builtIns,"base-older","continue","delete","earlier","edited","group","growth","impersonate",
+  "new","no-premise","prefill","request","revise","swipe","unplayed"].map(workflowFile);
+// Only the immutable shipped basis is cached. Auto is a routing choice even
+// without a shipped file. A user can suppress it like any other workflow.
+const bases=new WeakMap<NonNullable<Context["owner"]>["providers"],Promise<Map<string,string|null>>>();
+function workflowDefaults(c:Context) {
+  const {providers}=c.owner!;
+  const known=bases.get(providers);
+  if (known) return known;
+  const task=Promise.all(builtIns.map(workflowFile).map(async path=>
+    [path,await shipped(providers.workspace,path)] as const)).then(rows=>new Map(rows));
+  bases.set(providers,task);
+  void task.catch(()=>bases.delete(providers));
+  return task;
+}
+async function workflows(c:Context,q:Static<typeof workflowQuery>) {
+  const {sql,w,b}=c,limit=q.limit ?? 25,term=q.q?.trim().toLowerCase() ?? "";
+  const [cut,defaults]=await Promise.all([readCut(sql,{worldId:w,branchId:b}),workflowDefaults(c)]);
+  const customCursor=q.cursor && !outline.has(q.cursor);
+  const after=customCursor ? workflowFile(q.cursor!) : "workflows/";
+  const paths=customCursor ? [] : builtIns.slice(q.cursor ? builtIns.indexOf(q.cursor)+1 : 0)
+    .filter(id=>id.includes(term)).map(workflowFile);
+  // Seek just the workflow directory on each visible lineage slice, then
+  // resolve the winning revisions (including branch resets) in one batch.
+  const names=await sql<{path:string}[]>`with levels(layer,world_id,branch_id,max_seq) as (
+      select 'global','','',null::bigint union all select 'world',${w},'',null
+      union all select 'branch',${w},branch_id,max_seq from (${lineage(sql,cut)}) l
+    )
+    select distinct d.rel_path as path from levels l cross join lateral (
+      select distinct a.rel_path from rpe_v5.rpe_guidance_artifact a
+      where (a.layer,a.world_id,a.branch_id)=(l.layer,l.world_id,l.branch_id)
+        and a.state_seq<=coalesce(l.max_seq,9223372036854775807)
+        and a.rel_path>${after} and a.rel_path like 'workflows/%.md'
+        and a.rel_path ~ '^workflows/[a-zA-Z0-9_.-]{1,128}[.]md$' and a.rel_path not like '%..%'
+        and a.rel_path<>all(${reserved}::text[])
+        ${term ? sql`and (position(${term} in lower(left(substr(a.rel_path,11),-3)))>0
+          or position(${term} in regexp_replace(lower(left(substr(a.rel_path,11),-3)),'[-_]+',' ','g'))>0)` : sql``}
+      order by a.rel_path limit ${limit+1}
+    ) d order by path limit ${limit+1}`;
+  paths.push(...names.slice(0,limit).map(row=>row.path));
+  c.signal.throwIfAborted();
+  const rows=paths.length ? await sql<(Part & {path:string})[]>`select path,layer,content,off,mode
+    from (${overrides(sql,w,cut,paths)}) f limit ${3*paths.length}` : [];
+  const byPath=Map.groupBy(rows,row=>row.path);
+  const active=paths.flatMap(path=>{
+    const id=path.slice(10,-3),custom=!outline.has(id);
+    const part=resolveParts(path,byPath.get(path) ?? [],defaults.get(path));
+    if (part?.off || !part && id!=="auto") return [];
+    const metadata=part && parseFrontmatter(part.content);
+    if (metadata?.disabled) return [];
+    const requiresOutline=outline.get(id) ?? parseWorkflow(part!.content,id).required.some(r=>r.kind==="BeatOutline");
+    const label=id.replace(/[-_]+/g," ").replace(/\b\w/g,ch=>ch.toUpperCase());
+    const description=part?.layer==="shipped" || c.viewer.veilPolicy==="open" ?
+      metadata?.header.summary ?? metadata?.header.when : undefined;
+    const summary=typeof description==="string" && description.trim() ? description.trim() :
+      id==="auto" ? "Let the Author choose the workflow." : requiresOutline ? "Requires a beat outline." : "No outline required.";
+    return [{id,label,summary,requiresOutline,custom}];
+  });
+  const {items,nextCursor}=slice(active,limit,row=>row.id,cut.seq,cut.realityId);
+  // Suppressed and deleted entries still advance a short or empty page.
+  return {items,nextCursor:nextCursor ?? (names.length>limit ? names[limit-1].path.slice(10,-3) : null)};
+}
 export const fileRoutes:Route[] = [
-  route("GET",branchPath+"/guidance/workflows","play",obj({q:opt(str({maxLength:200})),limit:page.limit,cursor:page.cursor}),async (c,q)=>{
-    const listed=await listFiles(c,{worldId:c.w,branchId:c.params.branchId,limit:100});
-    const builtIns=[
-      {id:"auto",label:"Auto",requiresOutline:false},
-      {id:"line",label:"Line",requiresOutline:false},
-      {id:"scene",label:"Scene",requiresOutline:false},
-      {id:"production",label:"Production",requiresOutline:true},
-      {id:"skip",label:"Skip",requiresOutline:true},
-      {id:"ruling",label:"Ruling",requiresOutline:false},
-    ];
-    const seen=new Set(builtIns.map(w=>w.id));
-    const custom=listed.items.filter(f=>workflowPath(f.path) && !f.off).flatMap(f=>{
-      const id=f.path.slice(10,-3);
-      if (!id || seen.has(id)) return [];
-      seen.add(id);
-      const label=id.replace(/[-_]+/g," ").replace(/\b\w/g,(ch:string)=>ch.toUpperCase());
-      return [{id,label,requiresOutline:true}];
-    });
-    const term=q.q?.trim().toLowerCase() ?? "";
-    const all=[...builtIns,...custom].filter(w=>!term || w.label.toLowerCase().includes(term) || w.id.toLowerCase().includes(term));
-    const start=q.cursor ? all.findIndex(w=>w.id===q.cursor)+1 : 0;
-    const limit=q.limit ?? 25;
-    const items=all.slice(start,start+limit);
-    return {items,nextCursor:start+limit<all.length ? items.at(-1)?.id ?? null : null};
-  }),
+  route("GET",branchPath+"/guidance/workflows","play",workflowQuery,workflows),
   ...["/guidance/workflows/validate",branchPath+"/guidance/workflows/validate"].map(path=>
     route("POST",path,"owner",validation,async (_,q)=>validateWorkflow(q),"main")),
   ...documentRoutes("/files"),...documentRoutes("/guidance/artifacts"),

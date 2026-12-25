@@ -1,12 +1,13 @@
 // UX §§3, 5–11, API §§1, 12 and CORE §§10, 12. Authentication owns
 // the catalog. A hash change selects a view without replacing the connection.
+import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CatalogClient } from "rp-harness/client";
 import { ShowcaseApp } from "../showcase/ShowcaseApp";
 import { Dialog } from "../components";
 import { allPages, collectionPage, FirstRunOnboarding, TableJoinScreen, WorldLibrary, type World, type Branch } from "../library";
 import type { CampfireScene } from "../stage/client";
-import { readComfort, ReadingComfort, type Settings } from "../play/ReadingComfort";
+import type { Settings } from "../play/ReadingComfort";
 import { ReadOnlyStory, useSceneInfo } from "../play/SceneTools";
 import { PlayPosture, running, type LiveStory, type ChroniclePage } from "../play";
 import { restoreAnchor, type Anchor } from "../play/window";
@@ -16,7 +17,7 @@ import { useMode } from "../tokens";
 import { TransitionContext, useTransitionGuard, useUnsavedChanges, useMedia, useViewport, useTabCentering } from "./SheetStack";
 import { ReceiptPortal, Receipts, useReceipts } from "./ReceiptPortal";
 import { WorldRail, worldRoute } from "./WorldRail";
-import { Panel, requests, useVeil, forgetVeil, readingPath, ShowrunnerGateContext, type Client } from "./lens";
+import { Panel, requests, useVeil, forgetVeil, ShowrunnerGateContext } from "./lens";
 import { SculptingChat, WorkshopPosture } from "../workshop";
 import { AssistantDesk, AssistantDrawer } from "../assistant";
 import { SystemPosture } from "../system";
@@ -152,15 +153,22 @@ function Companion({worldId,branchId,csrfToken}:{worldId:string;branchId:string;
 function useCatalog(session:Session,identity:Identity) {
   const [catalog,set]=useState<CatalogClient>();
   const [status,show]=useState<Transport>("Reconnecting…");
+  const [binding,bind]=useState<Identity>();
   const manager=useRef<ReturnType<typeof transport>|undefined>(undefined);
   useEffect(()=>{
     let active=true;
     const connection=manager.current=transport(identity,show);
+    bind(connection.identity());
     void connection.opened.then(client=>{if(active)set(client);},()=>{if(active)show("Offline");});
     return ()=>{active=false;void connection.close().catch(console.error);};
   },[session.sessionId]);
-  useLayoutEffect(()=>manager.current?.identify(identity),[identity.down,identity.seatId,identity.csrfToken]);
-  return {catalog,status,manager};
+  useLayoutEffect(()=>{
+    if (!manager.current) return;
+    manager.current.identify(identity);
+    // identify retires existing stores synchronously, including on a late POV.
+    bind(manager.current.identity());
+  },[identity.down,identity.seatId,identity.csrfToken]);
+  return {catalog,status,manager,binding};
 }
 function useLiveStory(base:string,identity:Identity,{catalog,manager}:ReturnType<typeof useCatalog>,
   worldId:string,branchId:string,play:boolean) {
@@ -237,13 +245,6 @@ function useLiveStory(base:string,identity:Identity,{catalog,manager}:ReturnType
   useEffect(()=>catalog?.subscribe(refresh),[catalog,key]);
   return {...(state?.key===key ? state : {}),refresh};
 }
-function Reading({close,saved,client}:{client:Client;close():void;saved(values:Settings):void}) {
-  const read=useRead(signal=>client.get<{values:Settings}>(readingPath,signal),[client]);
-  return read.data ? <ReadingComfort reading={readComfort(read.data.values)} close={close} save={async values=>{
-    await client.write("/settings/values",{scope:"global",values},undefined,"PUT");
-    saved(values);
-  }}/> : <Dialog title="Reading Comfort" close={close}><ReadStatus label="Reading Comfort" {...read}/></Dialog>;
-}
 function Home({session}:{session:Session}) {
   const first=useRead(signal=>collectionPage<World>(http,"/worlds",1,undefined,signal,w=>w.worldId),[]);
   useEffect(()=>{
@@ -268,7 +269,7 @@ const signals={Direct:["●","Direct"],Relay:["◐","Relay"],"Reconnecting…":[
 function numberParam(value:string|null) {
   return value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 }
-function Shell({session,hash,signout}:{session:Session;hash:string;signout():void}) {
+function Shell({session,hash,signout,transition}:{session:Session;hash:string;signout():void;transition:ComponentChildren}) {
   const [root,w,marker,b,area,utilityPart]=parts(hash);
   const player=session.principalKind==="seat_player";
   const story=root==="w" && marker==="b" && !!w && !!b;
@@ -331,7 +332,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const live=useLiveStory(ready?base:"",identity,connectionState,worldId,branchId,section==="play" && turn==null);
   const page=live.page;
   useLayoutEffect(()=>{if (identity.down && !identity.seatId && page) bound({home,id:page.viewerSeatId});},
-    [home,identity.down,identity.seatId,page?.viewerSeatId]);
+    [home,identity.down,identity.seatId,!!page,page?.viewerSeatId]);
   const viewer=identity.down ? identity.seatId ?? page?.viewerSeatId : undefined;
   const readOnly=seat ? "Read-only keyhole preview" : turn!=null ? "Read-only at Turn #"+turn : undefined;
   const client=useMemo(()=>requests({...identity,seatId:viewer},!!readOnly),[session,home,identity.down,viewer,readOnly]);
@@ -587,13 +588,15 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   if (root==="hud" && !player && w==="w" && b==="b" && marker && area)
     return <Companion worldId={marker} branchId={area} csrfToken={session.csrfToken}/>;
   if (root==="showcase" && !player) return <ShowcaseApp/>;
-  const liveStore=useMemo(()=>home && !restricted && connectionState.manager.current ?
-    getLiveTurnStore({worldId,branchId,veil:veilOpen ? "showrunner" : "down"},connectionState.manager.current) : undefined,
-    [home,restricted,worldId,branchId,veilOpen,connectionState.manager.current]);
+  const {binding,manager}=connectionState;
+  const liveStore=mounted==="world" && home && pageReady && !restricted && manager.current &&
+    binding && binding.down===!veilOpen && binding.seatId===viewer && binding.csrfToken===session.csrfToken ?
+    getLiveTurnStore({worldId,branchId,veil:veilOpen ? "showrunner" : "down"},manager.current) : undefined;
   const play=home && (showPlay || visited===readerEpoch) && jumped.key===requested &&
     <PlayPosture key={JSON.stringify([home,veilOpen,explicitStepSeatId,turn,requested])} {...scope}
       explicitStepSeatId={explicitStepSeatId} principalKind={readerKind} active={showPlay}
-      connection={connectionState.manager.current} onOpenLiveBoard={()=>go(home+"/stage/live")}
+      connection={connectionState.manager.current} onRequestShowrunner={restricted ? undefined : showrunner.requestShowrunner}
+      onOpenLiveBoard={()=>go(home+"/stage/live")}
       postureMode={world.data?.defaultPostureMode} asOfTurnSeq={turn} jumpFrom={jumped.from} jumpTurnSeq={jump}
       assistantOpen={showDock} onCloseAssistant={()=>toggle(false)} onOpenAssistant={()=>toggle(true)}
       assistant={companion} sceneInfo={sceneInfo}
@@ -651,21 +654,20 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
             connection={connectionState.manager.current} onRequestShowrunner={()=>dialog("peek")}
             subRoute={sub==="forensics"?"turns":sub} focusId={focus}
             onNavigate={(route,id)=>go(worldRoute(home,route,id)+atTurn)} onStepIntoSeat={enter}/></div>}
-          {mounted==="workshop" && veilOpen && <div hidden={section!=="workshop"} ref={fileRoot} class="wrap shell-page">
+          {section==="workshop" && veilOpen && <div ref={fileRoot} class="wrap shell-page">
             <SculptingChat.Provider value={catalog && page?.rphSessionId ?
               {catalog,sessionId:page.rphSessionId,drafts} : undefined}>
-              <WorkshopPosture {...scope} active={section==="workshop"} modePreset={world.data?.defaultPostureMode} subRoute={sub} focusId={focus}/>
+              <WorkshopPosture {...scope} active modePreset={world.data?.defaultPostureMode} subRoute={sub} focusId={focus}/>
             </SculptingChat.Provider>
           </div>}
           {!restricted && <>
             {!root && <Home session={session}/>}
             {root==="start" && <FirstRunOnboarding onNavigate={go}/>}
             {root==="worlds" && <WorldLibrary onNavigate={go}/>}
-            {system && home && (systemPart==="reading" || systemPart==="upgrade") &&
+            {system && home && systemPart==="upgrade" &&
               <a class="system-back" href={returnTo}>← Back to {name} · {label}</a>}
             {veilOpen && (root==="upgrade" || system && systemPart==="upgrade") ? <main class="wrap"><Upgrade/></main> :
-              system && systemPart==="reading" ? <Reading client={client} saved={apply} close={()=>go(returnTo)}/> :
-              (system || root==="upgrade") && <SystemPosture returnTo={returnTo} client={veilOpen ? undefined : client}
+              (system || root==="upgrade") && <SystemPosture returnTo={returnTo} client={veilOpen ? undefined : client} onReadingSaved={apply}
                 veilOpen={veilOpen} onRequestShowrunner={()=>dialog("peek")} worldId={worldId || undefined} branchId={branchId || undefined}
                 worldTitle={world.data?.title} branchLabel={label}
                 section={root==="upgrade" || systemPart==="storage"?"database":systemPart || "settings"} onNavigate={to=>go(home && to===home+"/play" ? returnTo : home?to.replace("#/system",home+"/system"):to)} catalog={catalog}/>}
@@ -724,6 +726,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
       <button onClick={()=>dialog("keys")}>Keyboard shortcuts</button>
       <button onClick={signout}>Sign out</button>
     </div></Dialog>}
+    {transition}
   </div></ShowrunnerGateContext.Provider>;
 }
 
@@ -756,8 +759,10 @@ export function Studio() {
   }
   if (root==="join" && token) return <div class="studio" data-voice="parchment" data-mode="light">
     <Invitation token={token} joined={auth.refresh}/></div>;
-  if (auth.data) return <TransitionContext.Provider value={registry}><Shell key={auth.data.sessionId} session={auth.data} hash={root==="signin"?"#/":hash} signout={()=>registry.guard(()=>void signout())}/>
-    {dialog && <div class="studio shell">{dialog}</div>}</TransitionContext.Provider>;
+  if (auth.data) return <TransitionContext.Provider value={registry}>
+    <Shell key={auth.data.sessionId} session={auth.data} hash={root==="signin"?"#/":hash} transition={dialog}
+      signout={()=>registry.guard(()=>void signout())}/>
+  </TransitionContext.Provider>;
   return <main class="studio shell-gate" data-voice="parchment" data-mode="light">
     {auth.error instanceof SignInRequired ? <SignIn done={signedIn}/> : <ReadStatus label="Studio" {...auth}/>}</main>;
 }

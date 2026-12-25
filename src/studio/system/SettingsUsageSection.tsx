@@ -1,6 +1,7 @@
 // UX §§9.4, 9.8 and API §11. Search one scoped registry locally and page measured call usage.
 import { useMemo, useState } from "preact/hooks";
 import { allPages } from "../library/client";
+import { useUnsavedChanges } from "../shell/SheetStack";
 import { Action, Checks, Choice, count, date, PageButtons, Problem, query, ReadStatus, Search, storyHome, title,
   useAction, useGet, usePages, useRead, words, WorldPicker, type Page, type SectionProps } from "./controls";
 
@@ -36,6 +37,7 @@ type Address = { scope: string; worldId?: string; branchId?: string };
 function SettingRow({ item, address, client, record }: SectionProps & { item: Setting; address: Address; record(item: Setting): void }) {
   const [input, change] = useState(() => draft(item.key, item.value));
   const action = useAction();
+  useUnsavedChanges(JSON.stringify(input)!==JSON.stringify(draft(item.key,item.value)),action.busy);
   const label = words(item.label, "Setting");
   const unit = words(item.unit ?? "", "").trim();
   const advice = words(item.advice ?? "", "").trim();
@@ -58,7 +60,7 @@ function SettingRow({ item, address, client, record }: SectionProps & { item: Se
       change(draft(key, result));
     });
   }
-  return <form class="sys-line stack" onSubmit={e => { e.preventDefault(); void save(false); }}>
+  return <form class="sys-line stack" data-draft-owner onSubmit={e => { e.preventDefault(); void save(false); }}>
     <div class="row">
       {typeof input === "object" ? <div role="group" aria-label={label}>
         <strong>{label}</strong>
@@ -126,6 +128,7 @@ export type Usage = {
   zoneCacheHitPercent?: (number | null)[]; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number;
 };
 const raw = { input: "Input", cacheRead: "Cache Read", cacheWrite: "Cache Write", output: "Output", reasoning: "Reasoning" };
+export const cacheLayers = ["Static", "Session", "Scene", "Current Turn"] as const;
 const metric = (value?: number | null) => value == null ? "—" : count(value);
 
 function Ledger({ row }: { row: Usage }) {
@@ -139,7 +142,7 @@ function Ledger({ row }: { row: Usage }) {
         {row.costUsd != null && <small>{row.costUsd.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6})}</small>}
       </td>
       <td>{row.cacheHitPercent == null ? "Not measured" : metric(row.cacheHitPercent) + "%"}
-        {row.zoneCacheHitPercent?.map((value,i) => <p>Zone {i} · {value == null ? "—" : metric(value) + "%"}</p>)}</td>
+        {cacheLayers.map((name,i) => <p>{name} · {row.zoneCacheHitPercent?.[i] == null ? "—" : metric(row.zoneCacheHitPercent[i]) + "%"}</p>)}</td>
     </>}
   </tr>;
 }
@@ -163,7 +166,7 @@ export function UsageSection({ client,story }: SectionProps) {
     <div class="row"><button onClick={() => { end(Date.now()); pages.reset(); }}>Refresh</button></div>
     {read.data ? <>
       {!read.data.items.length ? <p>No calls in this period.</p> : <div class="sys-table">
-        <table><thead><tr><th>Day · World</th><th>Agent</th><th>Weighted Tokens &amp; raw usage</th><th>4-Zone KV-Cache Hit Rate</th></tr></thead>
+        <table><thead><tr><th>Day · World</th><th>Agent</th><th>Weighted Tokens &amp; raw usage</th><th>Prompt Cache Layers · Hit rate</th></tr></thead>
           <tbody>{read.data.items.map(row => <Ledger row={row} />)}</tbody></table>
       </div>}
       <PageButtons {...pages} next={read.data.nextCursor} />

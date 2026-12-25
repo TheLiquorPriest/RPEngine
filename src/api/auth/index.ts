@@ -34,7 +34,13 @@ export async function ownerKey(dataDir: string, initial?: string) {
 
 const appSetting=(key:string)=>/^(ui\.|accessibility\.|general\.|retention\.|turn\.(pacing|autoMendOnFault|settlementPolicy)$)/.test(key);
 export const createdUnderVeil=(viewer:Viewer)=>viewer.veilPolicy==="open"?"showrunner":"down";
+export const appLogAreas=["runtime","migration","update","http","chord"] as const;
 function appControl(path:string,method:string,input:Record<string,unknown>) {
+  if (path==="/runtime/logs") {
+    if (input.turnSeq!=null || input.jobId!=null || input.worldId!=null ||
+      input.area!=null && String(input.area).toLowerCase().split(",").some(area=>!appLogAreas.some(a=>a===area))) locked();
+    return method==="GET";
+  }
   if (/^\/settings(?:\/values)?$/.test(path)) {
     const keys=[...String(input.key ?? input.keys ?? "").split(",").filter(Boolean),
       ...Object.keys(input.values ?? {}),...Array.isArray(input.resetToDefault)?input.resetToDefault:[]];
@@ -89,7 +95,7 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
   }
   if (viewer.veilPolicy==="down" && viewer.principalKind==="owner") {
     if (path.endsWith("/firing-log") || path.endsWith("/simulate-activation") || path.startsWith("/jobs") ||
-      path==="/runtime/logs" || path==="/usage" && (input.groupBy==="seat" || input.seatRole)) locked();
+      path==="/usage" && (input.groupBy==="seat" || input.seatRole)) locked();
     if (viewer.authenticated && appControl(path,method,input)) return;
   }
   if (access === "owner_any_veil") {
@@ -262,15 +268,20 @@ export function authentication(sql: Sql, secret: string, disconnect: (scope: Par
       disconnect({ sessionId: viewer.sessionId });
       return json({ authenticated: false }, { "set-cookie": cookie(url, "", 0) });
     }
-    authorizeRequest(viewer, "owner", {}, input);
+    const sessions=path==="/auth/sessions" && method==="GET" || !!revoke && method==="DELETE";
+    authorizeRequest(viewer, sessions ? "owner_any_veil" : "owner", {}, input);
+    const ownerOnly=viewer.veilPolicy==="down";
     if (path === "/auth/sessions" && method === "GET") {
-      return json((await sql`select s.session_id,s.principal_kind,s.device_label,s.world_id,s.branch_id,s.seat_id,s.created_at,s.last_seen_at,s.expires_at
+      return json((await sql`select s.session_id,s.principal_kind,s.device_label,s.created_at,s.last_seen_at,s.expires_at
+        ${ownerOnly ? sql`` : sql`,s.world_id,s.branch_id,s.seat_id`}
         from rpe_v5.rpe_auth_session s left join rpe_v5.rpe_seat_grant g using(grant_id)
         where s.revoked_at is null and s.expires_at>${Date.now()} and g.revoked_at is null and (g.expires_at is null or g.expires_at>${Date.now()})
+          ${ownerOnly ? sql`and s.principal_kind='owner'` : sql``}
         order by s.last_seen_at desc,s.session_id limit 200`).map(wire));
     }
     if (revoke && method === "DELETE") {
       one(await sql`update rpe_v5.rpe_auth_session set revoked_at=${Date.now()} where session_id=${revoke.sessionId}
+        ${ownerOnly ? sql`and principal_kind='owner'` : sql``}
         and revoked_at is null returning session_id`);
       disconnect({ sessionId: revoke.sessionId });
       return json({ revoked: revoke.sessionId });

@@ -139,9 +139,9 @@ function LogJob({client,selected,choose}:SectionProps & {selected:string;choose(
     <PageButtons {...pages} next={jobs.data.nextCursor} move={v => { choose(""); pages.move(v); }} />
   </div>;
 }
-function Logs({ client,story }: SectionProps) {
+function Logs({ client,story,veilOpen }: SectionProps & {veilOpen?:boolean}) {
   const pages = usePages();
-  const [filters, change] = useState<Record<string,string>>({worldId:story?.worldId ?? "",level:"",area:""});
+  const [filters, change] = useState<Record<string,string>>({worldId:veilOpen ? story?.worldId ?? "" : "",level:"",area:""});
   const [liveTail, follow] = useState(true);
   const [typing, type] = useState(false);
   const read = useWatch<Page<Log>>(client, "/runtime/logs" + query({ ...filters, cursor: pages.cursor, limit: 50 }),
@@ -160,16 +160,17 @@ function Logs({ client,story }: SectionProps) {
       <button onClick={read.refresh}>Refresh</button>
     </div>
     <div class="row sys-log-chips" role="group" aria-label="Quick filters">
-      {logFilters.map(([label,level,area]) => <button key={label}
+      {logFilters.filter(([, ,area])=>veilOpen || area!=="turn,seat,draft").map(([label,level,area]) => <button key={label}
         aria-pressed={filters.level === level && filters.area === area}
         onClick={() => filter({level,area})}>{label}</button>)}
     </div>
     <div class="sys-grid">
       <Choice label="Level" value={filters.level} options={levelOptions} onChange={level => filter({level})} />
-      <Choice label="Area" value={filters.area} options={areaOptions} onChange={area => filter({area})} />
-      <Search label="Turn" value={filters.turnSeq ?? ""} change={value => filter({turnSeq: value.replace(/\D/g, "")}, true)} />
+      <Choice label="Area" value={filters.area} options={areaOptions.filter(([value])=>
+        veilOpen || !["turn,seat,draft","turn","seat","draft"].includes(value))} onChange={area => filter({area})} />
+      {veilOpen && <><Search label="Turn" value={filters.turnSeq ?? ""} change={value => filter({turnSeq: value.replace(/\D/g, "")}, true)} />
       <WorldPicker client={client} value={filters.worldId ?? ""} choose={worldId => filter({worldId})} />
-      <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => filter({jobId})} />
+      <LogJob client={client} selected={filters.jobId ?? ""} choose={jobId => filter({jobId})} /></>}
     </div>
     {(!read.data || read.error) && <ReadStatus {...read} label="Logs" />}
     {read.data && <>
@@ -330,9 +331,9 @@ function Updates({ client }: SectionProps) {
 export function RuntimeSection(props: SectionProps & {veilOpen?:boolean}) {
   return <>
     <Runtime {...props} />
-    {props.veilOpen && <Logs {...props} />}
+    <Logs {...props} />
     <Updates {...props} />
-    {props.veilOpen && <Sessions {...props} />}
+    <Sessions {...props} />
   </>;
 }
 

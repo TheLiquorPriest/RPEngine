@@ -59,14 +59,28 @@ export function useTransitionGuard() {
         !field.matches("textarea,input:not([type=search]):not([type=file]),form select,[contenteditable=true]")) return;
       registry.inputs.add(field);
     }
+    function submitted(e:Event) {
+      const form=e.target;
+      if (!(form instanceof HTMLFormElement)) return;
+      for (const field of registry.inputs) {
+        if (form.contains(field) || "form" in field && field.form===form) registry.inputs.delete(field);
+      }
+    }
     document.addEventListener("input",changed,true);
-    return ()=>document.removeEventListener("input",changed,true);
+    document.addEventListener("submit",submitted,true);
+    document.addEventListener("reset",submitted,true);
+    return ()=>{
+      document.removeEventListener("input",changed,true);
+      document.removeEventListener("submit",submitted,true);
+      document.removeEventListener("reset",submitted,true);
+    };
   },[registry]);
   const stay=()=>ask(undefined);
   return {registry,dialog:pending && <Dialog title={pending.busy?"Saving edits":"Discard unsaved edits?"} close={stay}>
     <p>{pending.busy?"Wait for the save to finish before switching.":"Switching will discard your unsaved changes."}</p>
     <div class="row"><button onClick={stay}>Stay Here</button>
       {!pending.busy && <button class="danger" onClick={()=>{
+        if ([...registry.editors.values()].some(Boolean)) return ask({...pending,busy:true});
         registry.inputs.clear();
         stay();
         pending.next();

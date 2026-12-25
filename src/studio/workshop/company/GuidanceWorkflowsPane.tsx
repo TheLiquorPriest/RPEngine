@@ -19,7 +19,7 @@ function TierTwo(p:Workspace) {
   const read=useGet<Page<Article>>(p.client,branch(p.story)+"/wiki/articles"+
     query({lens:"omniscient",tier:"meta_secret",q:q.trim(),cursor:pages.cursor,limit:25}),q ? 200 : 0);
   return <section class="sys-card stack">
-    <h2>3-Facet Tier 2</h2>
+    <h2>Behind the Curtain</h2>
     <p>Review backstage material in the Living Wiki. Quarantined imports still need review.</p>
     <div class="row">{Object.values(facets).map(label=><span class="pill">{label}</span>)}</div>
     <Search label="Find backstage articles" value={q} change={v=>{search(v);pages.reset();}}/>
@@ -35,7 +35,7 @@ function TierTwo(p:Workspace) {
 }
 
 export function GuidanceWorkflowsPane(p:Workspace) {
-  const panels={workflows:"Guidance Files",company:"Role Roster",layers:"Prompt Cache Layers",archive:"Imported Reference",facets:"3-Facet Tier 2"};
+  const panels={workflows:"Guidance Files",company:"Role Roster",layers:"Prompt Cache Layers",archive:"Imported Reference",facets:"Behind the Curtain"};
   const current=p.focusId && Object.hasOwn(panels,p.focusId) ? p.focusId : "workflows";
   return <section class="stack">
     <h2>Guidance &amp; Workflows</h2>

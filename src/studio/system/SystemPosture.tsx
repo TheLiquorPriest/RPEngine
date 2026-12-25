@@ -1,18 +1,15 @@
 // UX §§3.2, 9.1–9.15, 10–11 and API §11. Load only the selected System workspace.
 import type { RphCatalogClient } from "rp-harness/client";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { UpgradeCard, type UpgradeClient, type UpgradeReport } from "../upgrade";
 import { collectionPage,type CollectionPage } from "../workshop/http";
 import { useRevision } from "../workshop/state";
 import { ReadingComfort, readComfort } from "../play/ReadingComfort";
 import { readingPath } from "../shell/lens";
-import { AgentsProfilesSection } from "./AgentsProfilesSection";
-import { PromptStudioSection } from "./PromptStudioSection";
-import { FilesSection } from "./FilesSection";
 import { ConnectionsSection } from "./ConnectionsSection";
 import { IntegrationsMcpSection } from "./IntegrationsMcpSection";
 import { JobsSection, RulesSection } from "./JobsRulesSection";
-import { SettingsSection, UsageSection } from "./SettingsUsageSection";
+import { cacheLayers, SettingsSection, UsageSection, type Usage } from "./SettingsUsageSection";
 import { StorageSection, RuntimeSection } from "./StorageRuntimeSection";
 import { Action, Choice, count, id, PageButtons, query, stamp, usePages, useWatch, type Page, storyHome, title, words, ReadStatus, StoryPicker, useClient, useGet, useRead, type SectionProps,
   type Story, type StudioClient, type World } from "./controls";
@@ -40,7 +37,7 @@ function Upgrade({ client,story, veilOpen }: SectionProps & {veilOpen?:boolean})
 function Storage(props: SectionProps & {veilOpen?:boolean}) {
   return <><Upgrade {...props} /><StorageSection {...props} /></>;
 }
-function Comfort({client}: SectionProps) {
+function Comfort({client,onReadingSaved}: SectionProps & Pick<SystemProps,"onReadingSaved">) {
   const [open, show] = useState(false);
   const read = useGet<{values:Record<string,unknown>}>(client,readingPath);
   if (!read.data) return <ReadStatus {...read} label="Reading preferences" />;
@@ -67,6 +64,7 @@ function Comfort({client}: SectionProps) {
     <button class="primary" onClick={() => show(true)}>Edit reading defaults</button>
     {open && <ReadingComfort reading={reading} close={() => show(false)} save={async values => {
       await client.write("/settings/values",{scope:"global",values},undefined,"PUT");
+      onReadingSaved?.(values);
       read.refresh();
     }} />}
   </section>;
@@ -95,8 +93,7 @@ function SafeInbox({client}: SectionProps) {
   </section>;
 }
 
-type Totals = {day?:string; calls:number; input?:number; output?:number; reasoning?:number; weightedTokens?:number;
-  cacheRead?:number; cacheWrite?:number; cacheHitPercent?:number; costUsd?:number; zoneCacheHitPercent?:(number|null)[]};
+type Totals = Omit<Usage,"seatRole">;
 function AggregateUsage({client,story}:SectionProps) {
   const [days,choose]=useState("30");
   const [to,end]=useState(Date.now);
@@ -112,12 +109,19 @@ function AggregateUsage({client,story}:SectionProps) {
       {!read.data.items.length && <p>No calls in this period.</p>}
       {read.data.items.map(row=><article class="sys-card stack">
         <h2>{row.day || "Period total"} · {metric(row.calls)} calls</h2>
+        <strong>{words(row.modelId,"Model unavailable")}</strong>
+        {row.lane==="Tracked in Antigravity" ? <p>Tracked in Antigravity</p> : <>
         <strong>{metric(row.weightedTokens)} weighted tokens</strong>
         <p>Input {metric(row.input)} · Output {metric(row.output)} · Reasoning {metric(row.reasoning)}</p>
         <p>Cache read {metric(row.cacheRead)} · Write {metric(row.cacheWrite)} · Hit rate {row.cacheHitPercent==null ?
           "unavailable" : metric(row.cacheHitPercent)+"%"}</p>
-        <div class="row">{row.zoneCacheHitPercent?.map((n,i)=><span class="pill">Zone {i} · {n==null?"—":metric(n)+"%"}</span>)}</div>
+        <h3>Prompt Cache Layers</h3>
+        <div class="row">{cacheLayers.map((name,i)=>{
+          const rate=row.zoneCacheHitPercent?.[i];
+          return <span class="pill">{name} · {rate==null?"—":metric(rate)+"%"}</span>;
+        })}</div>
         {row.costUsd!=null && <p>{row.costUsd.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6})}</p>}
+        </>}
       </article>)}
       <PageButtons {...pages} next={read.data.nextCursor}/>
     </>}
@@ -134,18 +138,21 @@ const sections = {
   reading: ["Reading Comfort", Comfort],
   rules: ["Rules & Hook Firing Log", RulesSection],
   jobs: ["Jobs & Undo", JobsSection],
-  prompts: ["Prompt Studio", PromptStudioSection],
-  files: ["Story Files", FilesSection],
-  agents: ["Agents & Profiles", AgentsProfilesSection],
 } as const;
 export type SystemSection = keyof typeof sections;
 export const systemSections = (Object.keys(sections) as SystemSection[]).map(key => [key, sections[key][0]] as const);
 const aliases = new Map<string,SystemSection>([["upgrade","storage"],["database","storage"],["external-tools","integrations"],
-  ["prompt-studio","prompts"],["story-files","files"],["agents-profiles","agents"],["reading-comfort","reading"],["general","settings"]]);
+  ["reading-comfort","reading"],["general","settings"]]);
+const workshopLinks = new Map([
+  ["files","guidance/workflows"],["story-files","guidance/workflows"],
+  ["agents","guidance/company"],["agents-profiles","guidance/company"],
+  ["prompts","directing/prompt"],["prompt-studio","directing/prompt"],
+]);
 export interface SystemProps {
   baseUrl?: string; client?: StudioClient; catalog?: RphCatalogClient; worldId?: string; branchId?: string;
   worldTitle?: string; branchLabel?: string; returnTo?: string;
   veilOpen: boolean; onRequestShowrunner?(): void;
+  onReadingSaved?(values:Record<string,unknown>):void;
   section?: string; onNavigate?(path: string): void;
 }
 function hashSection() {
@@ -187,11 +194,11 @@ export function SystemPosture(props: SystemProps) {
   const active = systemSections.find(([key]) => key === selected)?.[0] ?? aliases.get(selected) ?? "settings";
   const [name, Section] = sections[active];
   const {veilOpen,onRequestShowrunner}=props;
-  const sensitive=["rules","jobs","prompts","files","agents"].includes(active);
+  const sensitive=["rules","jobs"].includes(active);
   const locked=sensitive && !veilOpen;
   const Panel=!veilOpen && active==="integrations" ? SafeInbox : !veilOpen && active==="usage" ? AggregateUsage : Section;
   const details=new Map([["connections","web, image and voice tools"],["integrations","request details, approvals and access grants"],
-    ["storage","story imports and world bundles"],["usage","agent breakdowns"],["runtime","logs, terminal tasks and sessions"]]).get(active);
+    ["storage","story imports and world bundles"],["usage","agent breakdowns"],["runtime","turn logs and terminal tasks"]]).get(active);
   const identity = useRevision(client);
   useEffect(() => {
     if (props.onNavigate) return;
@@ -205,7 +212,14 @@ export function SystemPosture(props: SystemProps) {
     if (props.onNavigate) props.onNavigate(path);
     else location.hash = path;
   }
-  const previous = new Map([["files","guidance/workflows"],["agents","guidance/company"],["prompts","directing/prompt"]]).get(active);
+  const previous = workshopLinks.get(selected);
+  useLayoutEffect(()=>{
+    if (previous && story) location.replace(base+"/workshop/"+previous);
+  },[previous,base]);
+  if (previous) return story ? <p role="status">Opening Workshop…</p> :
+    <section class="sys-card stack"><h1>Choose a story to open Workshop</h1>
+      <StoryPicker client={client} choose={next=>{if(next) location.replace(storyHome(next)+"/workshop/"+previous);}}/>
+    </section>;
   return <section class="sys" aria-label="System">
     {story && <Return {...props} client={client} story={story} />}
     <nav aria-label="System sections">
@@ -224,11 +238,10 @@ export function SystemPosture(props: SystemProps) {
     </nav>
     <div class="sys-main stack" data-safe-connections={!veilOpen && active==="connections" ? "" : undefined} key={identity + active + veilOpen}>
       <h1>{name}</h1>
-      {veilOpen && previous && <a href={story ? base + "/workshop/" + previous : "#/worlds"}>Open this editor in Workshop ↗</a>}
-      {veilOpen && !supplied && ["connections","integrations","rules","settings","storage","jobs","prompts","files","agents"].includes(active) &&
+      {veilOpen && !supplied && ["connections","integrations","rules","settings","storage","jobs"].includes(active) &&
         <StoryScope client={client} story={story} choose={change} />}
       {!locked && <Panel key={JSON.stringify(story)} client={client} story={story} veilOpen={veilOpen}
-        catalog={props.catalog} baseUrl={props.baseUrl} />}
+        catalog={props.catalog} baseUrl={props.baseUrl} onReadingSaved={props.onReadingSaved} />}
       {!veilOpen && (locked || details) && <aside class="sys-card stack" data-tone="info">
         <h2>{locked ? "Story details are hidden" : "More in Showrunner"}</h2>
         <p>{locked ? name+" can reveal events your character hasn’t seen." : "Switch perspectives to review "+details+"."}</p>

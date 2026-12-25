@@ -19,9 +19,14 @@ const verbs = {
 const buckets = ["World & Character Truths", "Story Horizons"];
 
 const distance = (n: number) => n + (n === 1 ? " turn" : " turns") + " since the fork";
+const latest = (c:Chronicle) => c.headTurnSeq ?? c.asOfTurnSeq ?? c.items[0]?.turnSeq ?? 0;
+const headConflict = (error:unknown) => error instanceof StudioError && error.error.code==="head_seq_conflict";
+const readParent = (http:ReturnType<typeof studioRequests>,scope:StudioScope) =>
+  http.get<Chronicle>(branchPath(scope)+"/chronicle?limit=1");
 
-function SettlementDialog({ take, action, finish, close, scope, http }: {
+function SettlementDialog({ take, action, finish, close, scope, http, parent, compare }: {
   scope:StudioScope; http:ReturnType<typeof studioRequests>;
+  parent:Chronicle; compare():void;
   take: Branch; action: Settlement; finish(data: object): Promise<void>; close(): void;
 }) {
   const [checked, check] = useState([true, true]);
@@ -30,7 +35,33 @@ function SettlementDialog({ take, action, finish, close, scope, http }: {
   const [index,review]=useState(0);
   const keep = action === "keep-discoveries";
   const save = useAction();
+  useUnsavedChanges(false,save.busy);
+  const [expectedParentHeadSeq,updateHead]=useState<number|null>(parent.headSeq);
+  const [diverged,blockPromotion]=useState(false);
+  const stale=action!=="discard" && (expectedParentHeadSeq===null || headConflict(save.error));
   const entries = notes.map((text, i) => checked[i] ? text.split("\n").map(s => s.trim()).filter(Boolean) : []);
+  function confirm() {
+    return save.run(async ()=>{
+      if (action==="discard") return finish({});
+      let head=expectedParentHeadSeq;
+      if (head===null || stale) {
+        updateHead(null);
+        const fresh=await readParent(http,scope);
+        head=fresh.headSeq;
+        updateHead(head);
+        // Promotion can only replace the exact parent revision at the fork.
+        if (!keep && head!==(take.forkStateSeq ?? parent.headSeq)) {
+          blockPromotion(true);
+          return;
+        }
+      }
+      await finish({expectedParentHeadSeq:head,...keep && {
+        promoteReferencedEntityIds:promote.map(p=>p.entityId),
+        layer1Truths: entries[0].map(text => ({ title: text.slice(0, 512), text })),
+        layer4Horizons: entries[1].map(text => ({ title: text.slice(0, 512), text })),
+      }});
+    });
+  }
   const conflict=save.error instanceof StudioError && save.error.error.code==="referential_closure_conflict";
   const details=conflict && save.error instanceof StudioError ? save.error.error.details as {unresolved?:string[]} : undefined;
   const links=details?.unresolved ?? [];
@@ -40,7 +71,7 @@ function SettlementDialog({ take, action, finish, close, scope, http }: {
   const record=useRead(signal=>target ? http.get<{displayName:string;kind:string}>(
     branchPath(scope,take.branchId)+"/entities/"+enc(target)+"/quick-inspector",signal) : Promise.resolve(undefined),
     [http,target,take.branchId]);
-  return <Dialog title={conflict?"Resolve discovery links":verbs[action]} busy={save.busy} close={close}>
+  return <Dialog title={conflict?"Resolve discovery links":verbs[action]} busy={save.busy} close={diverged ? compare : close}>
     {conflict && <div class="rehearsal-info stack" role="alert">
       <strong>The parent story is missing records these discoveries refer to.</strong>
       <p>Nothing was moved. Your rehearsal and notes are intact. Revise the references below or include the missing records.</p>
@@ -78,14 +109,16 @@ function SettlementDialog({ take, action, finish, close, scope, http }: {
       <p class="rehearsal-info">This will erase the rehearsal’s events and character memories.</p>
     </> : <p>{action === "discard" ? "Discard the take and its discoveries permanently?" :
       "Make the events and memories of Take B part of the parent story?"}</p>}
-    {save.error && !conflict && <p role="alert">{explain(save.error)}</p>}
-    <div class="row"><button class="sheet-cancel" disabled={save.busy} onClick={close}>Cancel</button>
-      <button class="primary" disabled={save.busy || keep && !entries.some(group => group.length)}
-        onClick={() => void save.run(() => finish(keep ? {
-          promoteReferencedEntityIds:promote.map(p=>p.entityId),
-          layer1Truths: entries[0].map(text => ({ title: text.slice(0, 512), text })),
-          layer4Horizons: entries[1].map(text => ({ title: text.slice(0, 512), text })),
-        } : {}))}>Confirm {keep ? "Discoveries" : verbs[action]}</button>
+    {diverged ? <p role="alert">The parent has changed since the fork. Both takes are intact.
+      Compare them again or keep selected discoveries without replacing the parent story.</p> :
+      stale && <p role="alert">{keep ? "The parent changed. Your notes and selections are intact. Refresh to save them against the latest parent." :
+        "Promotion stopped because the story changed. We’ll check the parent again and promote only if it still matches the fork."}</p>}
+    {save.error && !conflict && !(stale && headConflict(save.error)) && <p role="alert">{explain(save.error)}</p>}
+    <div class="row">{!diverged && <button class="sheet-cancel" disabled={save.busy} onClick={close}>Cancel</button>}
+      {diverged ? <button class="primary" onClick={compare}>Refresh comparison</button> :
+        <button class="primary" disabled={save.busy || keep && !entries.some(group => group.length)}
+          onClick={confirm}>{save.busy ? "Working…" : stale ? "Refresh parent & retry" :
+            "Confirm "+(keep ? "Discoveries" : verbs[action])}</button>}
     </div>
   </Dialog>;
 }
@@ -94,7 +127,7 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const http = useMemo(() => studioRequests(""), [scope.worldId, scope.branchId]);
   const path = branchPath(scope) + "/rehearsals";
   const route = home(scope) + "/workshop/rehearsal";
-  const [id, select] = useState(scope.focusId);
+  const id = scope.focusId;
   const [choice, show] = useState<Settlement>();
   const [notice, report] = useState("");
   const [pane, switchTo] = useState(1);
@@ -102,6 +135,10 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const start = useAction();
   const pages = usePages();
   const [draft,mark]=useState(false);
+  const [name,rename]=useState("");
+  const [turn,chooseTurn]=useState<string>();
+  const [updated,updateParent]=useState<Chronicle>();
+  const [drift,flag]=useState(false);
   useUnsavedChanges(draft,start.busy);
   const takePath = path + "/" + enc(id ?? "");
   const read = useRead(async signal => {
@@ -116,12 +153,12 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const { parent, branches, take, diff } = read.data;
   const {items,nextCursor} = collectionPage(branches);
   const navigation = <PageButtons {...pages} next={nextCursor}/>;
-  const latest = (c:Chronicle) => c.headTurnSeq ?? c.asOfTurnSeq ?? c.items[0]?.turnSeq ?? 0;
-  const headTurnSeq = items.find(b=>b.branchId===scope.branchId)?.headTurnSeq ?? latest(parent);
+  const basis=updated ?? parent;
+  const headTurnSeq = latest(basis);
+  const stale=drift || headConflict(start.error);
   const open = items.filter(b => b.parentBranchId === scope.branchId && b.disposition === "rehearsal");
   const active = open.find(b => b.branchId === id);
   function navigate(next?: string) {
-    select(next);
     scope.onNavigate(route + (next ? "/" + enc(next) : ""));
   }
   if (!id) return <section class="stack workshop-page" data-draft-owner>
@@ -129,10 +166,22 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
     {notice && <p role="status">{notice}</p>}
     <form class="stack workshop-sheet" onInput={()=>mark(true)} onSubmit={e => {
       e.preventDefault();
-      const form = new FormData(e.currentTarget);
+      const forkTurnSeq=Number(turn ?? headTurnSeq);
       void start.run(async () => {
+        chooseTurn(String(forkTurnSeq));
+        if (stale) flag(true);
+        const fresh=await readParent(http,scope);
+        if (!stale && fresh.headSeq!==basis.headSeq) {
+          flag(true);
+          return;
+        }
+        updateParent(fresh);
+        flag(false);
+        if (forkTurnSeq>latest(fresh)) return;
+        // The creation route accepts a turn and label. Check drift before
+        // submitting and keep the user's chosen turn through an explicit retry.
         const child = await http.write<{ rehearsalId: string }>(path, {
-          forkTurnSeq: Number(form.get("turn")), label: String(form.get("label")).trim() || undefined,
+          forkTurnSeq,label:name.trim() || undefined,
         });
         mark(false);
         navigate(child.rehearsalId);
@@ -140,11 +189,15 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
     }}>
       <p class="rehearsal-info">Pre-flight · One private take, no changes to canon. Only new scenes add work.</p>
       <div class="row">
-        <label>Fork from turn <input name="turn" type="number" min={0} max={headTurnSeq} value={headTurnSeq} required /></label>
-        <input name="label" aria-label="Rehearsal name" placeholder="Name this rehearsal" />
-        <button class="primary" disabled={start.busy}>Start Rehearsal</button>
+        <label>Fork from turn <input name="turn" type="number" min={0} max={headTurnSeq} value={turn ?? headTurnSeq}
+          onInput={e=>chooseTurn(e.currentTarget.value)} disabled={start.busy} required /></label>
+        <input name="label" aria-label="Rehearsal name" placeholder="Name this rehearsal" value={name}
+          onInput={e=>rename(e.currentTarget.value)} disabled={start.busy}/>
+        <button class="primary" disabled={start.busy}>{start.busy ? "Starting…" : stale ? "Refresh parent & retry" : "Start Rehearsal"}</button>
       </div>
-      {start.error && <p role="alert">{explain(start.error)}</p>}
+      {stale && <p role="alert">The parent story changed. Refresh to retry with the same turn and name.</p>}
+      {turn!=null && Number(turn)>headTurnSeq && <p role="alert">Choose an available turn through Turn #{headTurnSeq}.</p>}
+      {start.error && !headConflict(start.error) && <p role="alert">{explain(start.error)}</p>}
     </form>
     {open.length > 0 && <h3>Return to a take</h3>}
     {open.map(b => <button onClick={() => navigate(b.branchId)}>{words(b.label, "Take")} · Forked at Turn #{b.forkTurnSeq}</button>)}
@@ -177,9 +230,9 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
     <div class="row">{(Object.keys(verbs) as Settlement[]).map(action =>
       <button class={action === "promote" ? "primary" : ""}
         disabled={action === "promote" && !unchanged} onClick={() => show(action)}>{verbs[action]}</button>)}</div>
-    {choice && (choice!=="promote" || unchanged) && <SettlementDialog {...{scope,http}} take={{...active,headTurnSeq:takeTurn}} action={choice} close={() => show(undefined)} finish={async payload => {
-      const body = choice === "discard" ? payload : { ...payload, expectedParentHeadSeq: parent.headSeq };
-      await http.write(takePath + "/" + choice, body);
+    {choice && (choice!=="promote" || unchanged) && <SettlementDialog {...{scope,http,parent}} take={{...active,headTurnSeq:takeTurn}} action={choice}
+      close={() => show(undefined)} compare={()=>{show(undefined);read.refresh();}} finish={async payload => {
+      await http.write(takePath + "/" + choice, payload);
       report(choice === "promote" ? "Take promoted to canon." :
         choice === "discard" ? "Rehearsal discarded." : "Discoveries saved. The rehearsal was discarded.");
       show(undefined); navigate();

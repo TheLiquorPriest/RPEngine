@@ -1,7 +1,7 @@
 // UX §7.3 and API §11. Keep private desk identities separate from public
 // paths. Saving a comparison always requires an explicit revision choice.
 import { useState } from "preact/hooks";
-import { branch, Checks, Choice, count, Dialog, EntityPicker, id, PageButtons, Problem, query, ReadStatus,
+import { branch, Choice, count, Dialog, EntityPicker, id, PageButtons, Problem, query, ReadStatus,
   Search, stamp, useAction, useGet, usePages, words, type EntityChoice, type Page } from "../../system/controls";
 import { useUnsavedChanges } from "../../shell/SheetStack";
 import { byteLength } from "../client";
@@ -44,14 +44,16 @@ function Editor({p,url,finish,initial,person}:FileProps & {initial?:Document;per
   const [content,edit]=useState(base?.content ?? "");
   const [scope,choose]=useState<Visibility>(base?.visibility ?? (person ? "private_cast" : "company"));
   const [owner,pick]=useState(person);
-  const [housekeepingCheckpoint,check]=useState(true);
+  const [checkpoint,check]=useState(base?.housekeepingCheckpoint ?? true);
   const [deleting,confirm]=useState(false);
   const [compare,show]=useState(false);
   const action=useAction();
   const privateDesk=scope==="private_cast";
+  const housekeepingCheckpoint=privateDesk || checkpoint;
   const ownerSeatId=privateDesk ? base?.ownerSeatId ?? owner?.entityId : undefined;
   const address={path:base?.path ?? path,ownerSeatId};
-  const changed=base ? content!==base.content || scope!==base.visibility : !!(path || content);
+  const changed=base ? content!==base.content || scope!==base.visibility ||
+    housekeepingCheckpoint!==base.housekeepingCheckpoint : !!(path || content);
   const guard=useUnsavedChanges(changed,action.busy);
   const valid=(!!base || relative(path)) && (!privateDesk || !!ownerSeatId);
   function save(remove=false) {
@@ -91,8 +93,10 @@ function Editor({p,url,finish,initial,person}:FileProps & {initial?:Document;per
           rebase(doc);choose(doc.visibility);show(false);
         }}/>}
       </div>
-      <Checks label="Save edits as housekeeping checkpoint" selected={housekeepingCheckpoint} change={check}/>
-      <small>{housekeepingCheckpoint ? "Keep these edits across narrative swipes." : "These edits will follow story history."}</small>
+      <label class="row"><input type="checkbox" checked={housekeepingCheckpoint} disabled={privateDesk}
+        onChange={e=>check(e.currentTarget.checked)}/>Save edits as housekeeping checkpoint</label>
+      <small>{privateDesk ? "Character private desk (always checkpointed)" :
+        housekeepingCheckpoint ? "Keep these edits across narrative swipes." : "These edits will follow story history."}</small>
       <div class="row">
         <button class="primary" disabled={!valid || !changed} onClick={()=>save()}>{action.busy?"Working…":"Save file"}</button>
         {base && <button onClick={()=>show(!compare)}>{compare?"Close comparison":"Compare latest"}</button>}

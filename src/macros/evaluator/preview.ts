@@ -9,7 +9,7 @@ import { evaluateMacro } from "./evaluate";
 export class MacroAudienceError extends Error {
   readonly status = 403;
   constructor(readonly code: "veil_locked" | "seat_forbidden") {
-    super(code === "veil_locked" ? "Lift the curtain to preview this view." : "This view is unavailable to your seat.");
+    super(code === "veil_locked" ? "Switch to Showrunner to preview this view." : "This view is unavailable to your seat.");
     this.name = "MacroAudienceError";
   }
 }

@@ -16,6 +16,7 @@ import { runProgram } from "../../kernel/update/restart";
 import { buildRelease } from "../../kernel/update/installation";
 import { home, release, selection as selectedRelease } from "../../kernel/update/releases";
 import { socketDirectory } from "../server/socket";
+import { appLogAreas } from "../auth";
 import { ApiFault, branch, denied, empty, id, invalid, label, page, seq, world, type Context, type Route } from "../server/wire";
 import { ensureSystemOpsSchema, opsRoute } from "./schema";
 import { fileRoutes } from "./files";
@@ -42,6 +43,47 @@ const target = {newWorldId:opt(id),title:opt(label)};
 const chronicle = obj({format:oneOf(["markdown","epub","json"]),fromTurnSeq:opt(natural),toTurnSeq:opt(natural)});
 const channel = obj({channel:opt(channelSchema),expectedVersion:opt(id)});
 const logFilter = str({ minLength: 1, maxLength: 128, pattern: "^[a-zA-Z0-9_,-]+$" });
+const logQuery=obj({cursor:page.cursor,limit:page.limit,level:opt(logFilter),area:opt(logFilter),
+  turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)});
+// An app event can still contain a story path, a provider error, or a
+// migration diagnostic in its message or data. Only expose known labels.
+const appEvents=new Map([
+  ["runtime.boot","Starting the server."],["runtime.ready","Server ready."],["runtime.shutdown","Shutting down."],
+  ["rph.error","Session service error."],["http.client_disconnect","Client disconnected."],
+  ["http.fault","Network request failed."],["chord.branch_watch_attached","Live sync connected."],
+  ["migration.start","Starting the upgrade."],["migration.step","Upgrade step recorded."],
+  ["migration.done","Upgrade complete."],["migration.fault","Upgrade failed. Check the upgrade report."],
+  ["migration.wiki_repair","Wiki repair completed."],["migration.wiki_repair_deferred","Wiki repair deferred."],
+  ["hydrate.campaign_summary","Campaign import completed."],
+]);
+const migrationSteps=new Map([
+  ["catalog","Checking the source database."],["backup","Preparing the pre-upgrade backup."],
+  ["sources","Reading legacy records and media."],["compile","Converting legacy records."],
+  ["publish","Verifying and publishing the converted records."],["roster","Restoring company profiles."],
+  ["campaign","Restoring campaign files and windows."],
+]);
+async function runtimeLogs(c:Context,q:Static<typeof logQuery>) {
+  const dataDir=c.owner!.dataDir;
+  if (c.viewer.veilPolicy==="open") return readRuntimeLogs(c.signal,{dataDir,...q});
+  const requested=q.area?.toLowerCase().split(",");
+  const area=appLogAreas.filter(a=>!requested || requested.includes(a)).join(",");
+  if (!area) denied();
+  const {items,nextCursor}=await readRuntimeLogs(c.signal,{dataDir,area,level:q.level,cursor:q.cursor,limit:q.limit});
+  return {nextCursor,items:items.flatMap(row=>{
+    if (row.turnSeq!=null || row.seatId!=null || row.takeId!=null || row.role!=null) return [];
+    const area=appLogAreas.find(a=>typeof row.area==="string" && a===row.area.toLowerCase());
+    const level=typeof row.level==="string" && row.level.toLowerCase();
+    if (!area || !level || !["info","debug","warn","error"].includes(level)) return [];
+    const event=typeof row.event==="string" && appEvents.has(row.event) ? row.event : undefined;
+    const stage=(row.data as {stage?:unknown}|null)?.stage;
+    const step=event==="migration.step" && typeof stage==="string" ? migrationSteps.get(stage) : undefined;
+    const message=step ?? (event ? appEvents.get(event) : undefined) ?? {runtime:"Server activity",migration:"Migration activity",
+      update:"Update activity",http:"Network activity",chord:"Live sync activity"}[area];
+    return [{area,level,event,message,timestamp:typeof row.timestamp==="number" ? row.timestamp : undefined,
+      durationMs:typeof row.durationMs==="number" ? row.durationMs : undefined,
+      status:typeof row.status==="number" ? row.status : undefined}];
+  })};
+}
 const base = (c:Context)=>({connectionUrl:c.connectionUrl,dataDir:c.owner!.dataDir});
 const select = (q:{includeChronicle?:string|boolean;includeBranches?:string|boolean})=>({
   includeChronicle:String(q.includeChronicle)==="true",includeBranches:String(q.includeBranches)==="true",
@@ -247,9 +289,7 @@ const operations:Route[] = [
   }),
   opsRoute("POST","/backups/restore",obj({id}),async (c,{id})=>recovery(c,{operation:"restore",id})),
   opsRoute("POST","/backups/:id/restore",empty,c=>recovery(c,{operation:"restore",id:c.params.id})),
-  opsRoute("GET","/runtime/logs",obj({cursor:page.cursor,limit:page.limit,level:opt(logFilter),area:opt(logFilter),
-    turnSeq:opt(seq),worldId:opt(id),jobId:opt(id)}),async (c,q)=>
-    readRuntimeLogs(c.signal,{dataDir:c.owner!.dataDir,...q})),
+  opsRoute("GET","/runtime/logs",logQuery,runtimeLogs),
   opsRoute("GET","/runtime/update",channel,(c,q)=>q.channel || q.expectedVersion ? check(c,q) : updateStatus(c)),
   opsRoute("POST","/runtime/update",obj({channel:opt(channelSchema),expectedVersion:opt(id),action:opt(oneOf(["check","apply"]))}),
     async (c,{action,...q})=>action==="apply" ? recovery(c,{operation:"update",...q,channel:q.channel ?? await activeChannel(c.owner!.dataDir)}) : check(c,q)),
