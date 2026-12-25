@@ -119,7 +119,7 @@ export interface LiveTurnStore {
   requestStop(input: Omit<StopRunRequest, "opId">): Promise<StopRunReplyView>;
   hotSwapModel(input: Omit<HotSwapRequest, "opId">): Promise<HotSwapReplyView>;
   resolveNeedsYouNow(itemId: string, input: Omit<ResolveDecisionRequest, "opId">): Promise<ResolveDecisionReply>;
-  toggleOutlineHold(armed: boolean): Promise<OutlineHoldReply>;
+  toggleOutlineHold(armed: boolean, turnSeq?: number): Promise<OutlineHoldReply>;
   amendOutline(input: OutlineAmendRequest): Promise<OutlineAmendReply>;
   clearAuthScopedState(): void; // Invoked immediately on sign-out / 401 / grant revocation (S-CDO-4)
 }

@@ -53,8 +53,6 @@ export function SpoilerSafeSceneView({store,view}:{store:Store;view:SpoilerSafeS
       {view.roomFloorPlan && <PerceivedRoom room={view.roomFloorPlan}/>}
     </div>
     <div class="row">
-      <button disabled={!canSwitch} onClick={()=>onRequestShowrunner?.()}>Hold at Outline</button>
-      <small>Requires Showrunner mode. You’ll be asked before switching.</small>
       <button class="primary" disabled={!canSwitch} onClick={()=>onRequestShowrunner?.()}>Switch to Showrunner</button>
     </div>
   </section>;

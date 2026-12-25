@@ -91,7 +91,7 @@ function Contents({item,revision}:{item:Summary;revision:number}) {
   const pages=usePages(),[part,select]=useState<string>(),[filter,set]=useState("");
   const standing=item.kind==="standing";
   const path="windows/"+enc(item.windowId);
-  const read=useStageRead<Detail>(query(path,{revision,limit:25,cursor:pages.cursor,maxBytes,q:filter.trim()}),undefined,filter ? 180 : 0,true);
+  const read=useStageRead<Detail>(query(path,{revision:revision || undefined,limit:25,cursor:pages.cursor,maxBytes,q:filter.trim()}),undefined,filter ? 180 : 0,true);
   const data=read.data;
   const key=part ?? data?.meta.partId ?? item.windowId;
   const parts=data?.meta.parts;
@@ -108,7 +108,7 @@ function Contents({item,revision}:{item:Summary;revision:number}) {
       <PageButtons {...pages} move={cursor=>{pages.move(cursor);select(undefined);}}
         next={data.nextCursor ?? data.meta.nextCursor ?? null}/>
       {(!standing || part) && <PagedText key={key} route={path+"/slice"} revision={revision} partId={key}
-        initial={part ? undefined : data.initialSlice} cold={item.isColdArchive} searchable={!standing}/>}
+        initial={part ? undefined : data.initialSlice} cold={data.meta.isColdArchive} searchable={!standing}/>}
     </>}
   </section>;
 }

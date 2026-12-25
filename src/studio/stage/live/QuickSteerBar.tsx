@@ -25,7 +25,8 @@ function options({view}:Desk,kind:Intent):Choice[] {
 }
 const normalized=(text:string)=>text.toLocaleLowerCase().trim().replaceAll(/[ -]/g,"");
 function resolve(list:Choice[],prefix:string) {
-  const named=list.filter(c=>normalized(c.label)===normalized(prefix) || c.target.kind==="window" && c.key===prefix);
+  const named=list.filter(c=>normalized(c.label)===normalized(prefix) ||
+    c.target.kind==="window" && c.key.toLowerCase()===prefix.toLowerCase());
   const matches=named.length ? named : list.filter(c=>normalized(c.label).startsWith(normalized(prefix)));
   if (matches.length===1) return matches[0];
 }
@@ -135,7 +136,7 @@ export function QuickSteerBar({desk,focus,intent,invoke,multiple,pending}:SteerP
       </>}
       <button onClick={()=>open("")}>Close</button>
     </div>}
-    <form class="row" onSubmit={e=>{e.preventDefault();void command.run(send);}}>
+    <form class="row live-steer-send" onSubmit={e=>{e.preventDefault();void command.run(send);}}>
       <textarea ref={text} aria-label="Steering message" rows={1} value={draft} disabled={command.busy || !!readOnly}
         onInput={e=>edit(e.currentTarget.value)} placeholder={view.runEnvelope ? "Direct the next move…" : "Draft a direction for the next turn…"}/>
       <button class="primary" disabled={!!readOnly || command.busy || !draft.trim() ||

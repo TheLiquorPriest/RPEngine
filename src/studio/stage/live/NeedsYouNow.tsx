@@ -15,7 +15,8 @@ function stamp(i:WaitingDecisionItem) {
 }
 function Answer({item,send,busy}:{item:WaitingDecisionItem;busy:boolean;
   send(verb:Verb,text?:string,dollars?:number):void}) {
-  const [text,edit]=useState(""),[amount,set]=useState("");
+  const [text,edit]=useState("");
+  const [nextLimit,setLimit]=useState<number>();
   const question=item.kind==="player_question";
   const choice=question && item.choices?.length===2 && item.choices.includes("approve") && item.choices.includes("deny");
   const spend=item.spendSnapshot;
@@ -31,10 +32,13 @@ function Answer({item,send,busy}:{item:WaitingDecisionItem;busy:boolean;
         <button class="primary" disabled={busy || !text.trim()} onClick={()=>send("send_answer",text)}>Send Answer</button></div>
     </> : item.kind==="spend_limit" ? <>
       {spend && <p>${spend.currentUsd.toFixed(2)} spent of ${spend.limitUsd.toFixed(2)} · {spend.tokensUsed.toLocaleString()} tokens</p>}
-      <label>New spending limit in dollars<input type="number" min="0" step="any" inputMode="decimal"
-        disabled={busy} value={amount} onInput={e=>set(e.currentTarget.value)}/></label>
-      <div class="row"><button disabled={busy || !Number.isFinite(+amount) || !(+amount>(spend?.currentUsd ?? 0))}
-        onClick={()=>send("approve_spend_limit",undefined,+amount)}>Approve Spend Limit</button>
+      <label>New spending limit in dollars (optional)<input type="number" min="0" step="any" inputMode="decimal"
+        disabled={busy} onInput={e=>{
+          const input=e.currentTarget;
+          setLimit(input.value==="" && !input.validity.badInput ? undefined : input.valueAsNumber);
+        }}/></label>
+      <div class="row"><button disabled={busy || nextLimit!==undefined && (!Number.isFinite(nextLimit) || nextLimit<=(spend?.currentUsd ?? 0))}
+        onClick={()=>send("approve_spend_limit",undefined,nextLimit)}>Approve Spend Limit</button>
         {button("End job","end_job")}</div>
     </> : item.kind==="claim_contention" ? <>
       <p>Resume the earlier update, let this turn go first and queue the update again, or hold this turn.</p>

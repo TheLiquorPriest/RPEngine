@@ -649,16 +649,22 @@ export const liveControlRoutes:Route[]=[
   route("POST",live+"/stop","owner_any_veil",stopAsk,stop,"main"),
   route("POST",live+"/hotswap","owner",swapAsk,swap,"main"),
   route("POST",live+"/outline-hold","owner",obj({armed:bool(),turnSeq:opt(seq)}),async(c,q)=>{
-    if (!active(c)) {
+    const observed=active(c);
+    if (!observed || q.turnSeq!==undefined && q.turnSeq>observed.turnSeq) {
       return c.sql.begin(async tx=>{
-        const h=await lockBranch(tx,ref(c)),turnSeq=h.lastTurnSeq+1;
-        if (active(c) || q.turnSeq!==undefined && q.turnSeq!==turnSeq) changed();
+        const h=await lockBranch(tx,ref(c)),running=active(c);
+        // A fresh turn has not advanced the branch yet. A continuation
+        // already owns the head. Intake reads this key after release.
+        if (running && (running!==observed || running.status!=="running" || !running.company?.lockedRevision)) changed();
+        const turnSeq=Math.max(h.lastTurnSeq,running?.turnSeq ?? 0)+1;
+        if (q.turnSeq!==undefined && q.turnSeq!==turnSeq) changed();
         const now=Date.now(),opId="outline-hold:"+turnSeq;
-        await tx`insert into rpe_v5.rpe_command_idempotency
+        const written=await tx`insert into rpe_v5.rpe_command_idempotency
           (world_id,branch_id,op_id,op_kind,target_key,status,response_jsonb,created_at,updated_at)
           values(${c.w},${c.b},${opId},'hold','outline','acted_on',${tx.json({armed:q.armed,turnSeq})},${now},${now})
           on conflict(world_id,branch_id,op_id) do update set response_jsonb=excluded.response_jsonb,updated_at=excluded.updated_at
           where rpe_command_idempotency.target_key='outline' and rpe_command_idempotency.op_kind='hold'`;
+        if (!written.count) changed();
         return {armed:q.armed,turnSeq};
       });
     }

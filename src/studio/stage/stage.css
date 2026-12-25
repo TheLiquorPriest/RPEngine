@@ -196,8 +196,12 @@
   width: 100%; max-width: none;
   padding: 0 clamp(8px,1vw,18px) var(--safe-bottom);
   gap: 6px;
-  --live-height: calc(var(--vvh,100dvh) - var(--bar-height) - var(--ribbon,0px) - var(--tabs,0px)
-    - var(--safe-top) - var(--safe-bottom) - 76px);
+}
+/* Fit the whole posture to the shell. Navigation and receipts take their
+   actual height, leaving the remainder for the board's reading surfaces. */
+.st-stage.st-operations:has(> .live-board) {
+  display: flex; flex-direction: column;
+  height: calc(var(--vvh,100dvh) - var(--bar-height) - var(--ribbon,0px) - var(--tabs,0px) - var(--safe-top));
 }
 .st-nav .pill { margin-inline-start: 8px; }
 .st-nav button[aria-current="page"] .pill {
@@ -207,14 +211,16 @@
 }
 .st-stage .live-board {
   display: flex; flex-direction: column; gap: 8px;
-  height: max(620px,var(--live-height));
+  flex: 1; min-height: 0;
   font-size: var(--text-sm); font-variant-numeric: tabular-nums;
 }
 .live-board :is(.row,.stack) { gap: 6px; }
+.st-operations :is(button,summary,select) { min-height: 44px; }
 .live-board :is(button,summary,select) { padding-inline: 9px; }
 .live-board :is(button,small,strong,p,label,span,pre) { max-width: 100%; overflow-wrap: anywhere; }
 .live-board pre { white-space: pre-wrap; }
 .st-stage .live-head, .live-safe > header {
+  flex: none;
   top: calc(var(--bar-height) + var(--safe-top) + var(--ribbon,0px));
   z-index: 3; padding: 6px 10px; border-radius: var(--radius-md);
   background: var(--bg-surface); border: 1px solid var(--border-subtle);
@@ -236,7 +242,7 @@
 .live-navigation > button { flex: 1 1 8rem; }
 .live-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .live-workspace {
-  display: grid; flex: 1 1 auto; min-height: 0;
+  display: grid; flex: 1; min-height: 0; grid-template-rows: minmax(0,1fr);
   grid-template-columns: minmax(0,1fr);
 }
 .live-workspace[data-layout=split] {
@@ -250,7 +256,7 @@
   display: flex; flex-direction: column; min-height: 0; gap: 6px;
 }
 .live-columns {
-  flex: 1 1 auto; min-height: 0; display: grid; gap: 8px; overflow: auto;
+  flex: 1; min-height: 0; display: grid; gap: 8px; overflow: auto;
   grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr));
   grid-auto-rows: minmax(232px,1fr);
 }
@@ -259,6 +265,7 @@
   border-radius: var(--radius-md); box-shadow: var(--shadow-card);
 }
 .live-column > header, .live-side-tools {
+  flex: none;
   position: static; padding: 5px 8px; border-bottom: 1px solid var(--border-subtle);
   border-radius: var(--radius-md) var(--radius-md) 0 0;
 }
@@ -286,7 +293,7 @@
   border-top: 1px dashed var(--border-subtle); padding-block: 6px;
 }
 .live-stream > small { color: var(--accent); }
-.live-side { container: panel / inline-size; }
+.live-side { container: panel / inline-size; overflow-y: auto; }
 .live-side-tools select { flex: 1 1 10rem; }
 .live-side-body { overflow-anchor: none; padding-top: 6px; }
 .live-side-body .st-heading, .live-side-body header { position: static; }
@@ -306,16 +313,30 @@
   .live-side-body .st-places { position: static; max-height: 28dvh; }
   .live-side-body .st-map { height: 36dvh; }
 }
-.live-footer {
+.live-board .live-footer {
+  display: flex; flex-direction: column; flex: none;
   position: sticky; z-index: 2; bottom: var(--tabs,0px);
   background: var(--bg-canvas); padding-block: 4px;
   max-height: 40dvh; overflow: auto;
 }
+.live-history { min-height: 0; overflow-y: auto; }
+.live-history:empty { display: none; }
 .live-steer {
+  flex: none;
   padding: 8px; border-radius: var(--radius-md);
   border: 1px solid var(--border-control); background: var(--bg-surface);
 }
-.live-steer form textarea, .live-chip textarea { flex: 1 1 140px; }
+.live-footer .live-steer {
+  display: flex; flex-direction: column; max-height: calc(40dvh - 8px);
+}
+.live-footer .live-steer > :not(.live-targets) { flex: none; }
+.live-footer .live-targets { min-height: 0; }
+.live-chip textarea { flex: 1 1 140px; }
+.live-steer .live-steer-send { display: flex; flex-flow: row nowrap; }
+.live-steer .live-steer-send textarea {
+  flex: 1 1 auto; width: auto; min-width: 0; min-height: 44px; max-height: 96px;
+}
+.live-steer .live-steer-send button { flex: 0 0 auto; min-height: 44px; }
 .live-steer .pill { color: var(--accent); margin-inline-end: auto; }
 .live-targets { padding: 8px; max-height: 25dvh; overflow: auto; background: var(--bg-elevated); }
 .live-chips { display: flex; gap: 6px; flex-wrap: wrap; max-height: 20dvh; overflow: auto; }
@@ -334,7 +355,7 @@
 .live-queue > section { max-height: 60dvh; overflow-y: auto; }
 @media (min-width: 960px) and (pointer: fine) {
   .studio .live-board :is(.live-head,.live-column,.live-footer,.live-side-tools) :is(button,summary,select) {
-    min-height: 32px; padding-block: 4px; font-size: 13px;
+    min-height: 44px; padding-block: 4px; font-size: 13px;
   }
 }
 @media (max-width: 1199px) {
@@ -348,7 +369,6 @@
   .live-head button { padding-inline: 6px; }
   .live-operators > .row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr)); }
   .live-board .live-scene { min-height: 210px; }
-  .st-stage .live-board { height: max(480px,var(--live-height)); }
 }
 @media (max-width: 767px) {
   .st-stage .st-nav {
@@ -357,7 +377,7 @@
   }
   .st-stage .st-nav button { max-width: 100%; height: 100%; padding: 4px; font-size: 13px; }
   .st-nav .pill { margin-inline: 0; padding: 2px 4px; border: none; display: block; margin: auto; }
-  .st-stage .live-board { height: max(460px,calc(var(--live-height) - 48px)); }
+  .st-stage.st-operations:has(> .live-board) { padding-bottom: 0; }
 }
 @media (max-width: 639px) {
   .st-stage.st-operations { padding-inline: 8px; }
@@ -367,15 +387,14 @@
   .live-head > .row > h2 { flex: 1 0 auto; }
   .live-head > .row > .pill { margin-inline-end: 8px; }
   .live-board .live-footer { padding-block: 6px; max-height: none; overflow: visible; }
-  .live-footer > :is(.live-receipts,.live-chips) { max-height: 15dvh; overflow-y: auto; }
+  .live-footer > .live-history { max-height: 15dvh; }
   .live-thumb { display: grid; gap: 4px; grid-template-columns: repeat(4,minmax(0,1fr)); }
   .live-thumb button { padding-inline: 3px; font-size: 13px; }
   .live-thumb .primary { grid-column: 1/-1; font-size: var(--text-base); }
   .live-board :is(button,summary,select,input,textarea), .live-safe :is(button,summary) {
     min-width: 44px; min-height: 44px;
   }
-  .live-board .live-steer :is(select,textarea) { width: 100%; flex-basis: 100%; }
-  .live-board .live-steer form button { flex: 1; }
+  .live-board .live-steer select { width: 100%; flex-basis: 100%; }
   .live-steer { padding: 6px; }
   .live-board .live-scene { padding: 12px; gap: 14px; }
   .live-board .live-seat > .stack { padding-inline: 4px; }

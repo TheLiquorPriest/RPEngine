@@ -19,7 +19,8 @@ const expanded:Group[]=[
 function working(s:LiveSeat) {return s.status!=="idle" && !ended(s);}
 export function columnGroups(view:Board,onlyRun:boolean):Column[] {
   const active=(lane:Lane)=>view.seats.some(s=>lane.seatIds.includes(s.seatId) && working(s)) ||
-    lane.laneId==="world" && view.settlement.stage!=="idle";
+    lane.laneId==="world" && view.settlement.stage!=="idle" ||
+    lane.laneId==="stage-director" && view.settlement.stage==="castlife";
   const open=expanded.filter(([,ids])=>view.lanes.some(l=>ids.includes(l.laneId) && active(l)));
   const groups=open.length>2 ? expanded : starter;
   const columns=groups.map(([name,ids])=>({name,lanes:ids.flatMap(id=>view.lanes.filter(l=>l.laneId===id))}));
@@ -49,7 +50,7 @@ export function rowsBySource(store:Desk["store"]):Streams {
   }
   return streams;
 }
-export type ColumnProps={desk:Desk;column:Column;scene?:CampfireScene;focus?:Focus;
+export type ColumnProps={desk:Desk;column:Column;columnTake?:string;scene?:CampfireScene;focus?:Focus;
   select(focus:Focus):void;inspect(focus:Focus):void;follow:number;sourceIds:Map<string,string>;streams:Streams};
 type Anchor={item:string|null;offset:number;top:number};
 function Seat({seat,props}:{seat:LiveSeat;props:ColumnProps}) {
@@ -84,7 +85,7 @@ function Seat({seat,props}:{seat:LiveSeat;props:ColumnProps}) {
 export function SwimlaneColumn(props:ColumnProps) {
   const {desk:{store,view,memory},sourceIds,column,select,focus,follow}=props;
   const ids=[...new Set(column.lanes.flatMap(l=>[l.laneId,...l.seatIds.flatMap(id=>[id,sourceIds.get(id) ?? id])]))];
-  const key=memory+"column:"+JSON.stringify([view.runEnvelope?.takeId,column.name]);
+  const key=memory+"column:"+JSON.stringify([props.columnTake,column.name]);
   const port=useRef<HTMLDivElement>(null);
   const [initial]=useState(()=>recall<Anchor|undefined>(key,undefined));
   const saved=useRef(initial);
@@ -136,8 +137,8 @@ export function SwimlaneColumn(props:ColumnProps) {
       missing(!!savedRow.item && !row);
       if (row) el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top-savedRow.offset;
       else el.scrollTop=savedRow.top;
-    } else if (!frozen) el.scrollTop=el.scrollHeight;
-    else mark(anchor());
+    } else if (frozen) mark(anchor());
+    else if (ids.some(id=>props.streams.has(id))) el.scrollTop=el.scrollHeight;
   },[key,follow,JSON.stringify(ids),store.headEventSeq,props.scene,frozen]);
   useLayoutEffect(()=>{
     const active=port.current?.querySelector<HTMLElement>("[data-selected=true]");

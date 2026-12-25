@@ -89,11 +89,14 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     const transition=before!==after || polling!==data.pollActive || !!snapshot && stage(snapshot)!==stage(data.view);
     const advanced=data.headStateSeq>headStateSeq || data.headTurnSeq>headTurnSeq;
     if (!advanced && !transition && data.headStateSeq<headStateSeq) return;
-    const finished=before!==after || data.pollActive===false || !after && stage(data.view)==="idle" &&
+    // Release detaches the run envelope while the same company is still
+    // streaming settlement into the session's event ring.
+    const settling=!after && data.view.veil==="showrunner" && data.view.settlement.stage!=="idle" && data.pollActive!==false;
+    const finished=before!==after && !settling || data.pollActive===false || !after && stage(data.view)==="idle" &&
       (data.view.veil==="showrunner" || !data.view.canStop);
     // Events may land between the page and the snapshot. Drain them from the
     // ring instead of skipping a partial call when the same turn is running.
-    const drain=!gap && after && before===after && mark.headEventSeq<data.headEventSeq;
+    const drain=!gap && !!snapshot && (settling || after && before===after) && mark.headEventSeq<data.headEventSeq;
     if (!mark.resync(drain ? mark.headEventSeq : data.headEventSeq,advanced || transition,finished)) return;
     if (drain) dirty=true;
     polling=data.pollActive;
@@ -298,7 +301,9 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
         publish();
       }
     },
-    toggleOutlineHold:armed=>command("/live/outline-hold",{armed}),
+    toggleOutlineHold:(armed,turnSeq)=>command("/live/outline-hold",{
+      armed,turnSeq:turnSeq ?? (snapshot?.veil==="showrunner" ? snapshot.runEnvelope?.turnSeq : undefined),
+    }),
     amendOutline:input=>command("/live/outline-amend",input),
     clearAuthScopedState() {
       controller.abort();

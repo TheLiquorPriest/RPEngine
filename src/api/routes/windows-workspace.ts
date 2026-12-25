@@ -66,10 +66,14 @@ export function deskRevisions(sql:Database,cut:Cut,names:readonly string[]) {
   return sql`select win,max(win_rev)::float8 revision from (${deskParts(sql,cut)}) p
     where win=any(${[...names]}::text[]) group by win limit ${names.length}`;
 }
-function windowRows(sql:Database,cut:Cut,selection?:string) {
+function windowRows(sql:Database,cut:Cut,selection?:string,revision?:number) {
   const session=cut.rphSessionId;
   const numeric=Number(selection?.split(".")[1]);
   const doc=Number.isSafeInteger(numeric) ? numeric : -1;
+  // Retain the real tip for range validation, but size only the parts or
+  // entries belonging to this snapshot. Catalog and curation use the tip.
+  const partCap=selection?.startsWith("part.") ? revision : undefined;
+  const seatCap=selection?.startsWith("seat.") ? revision : undefined;
   // Campaign hydration hashes the original name. Match both spellings and
   // their UUID mirrors while keeping the source path intact for byte reads.
   return sql`with desk as (${deskParts(sql,cut,true)}), spellings as (
@@ -82,10 +86,15 @@ function windowRows(sql:Database,cut:Cut,selection?:string) {
     select 'window-'||substr(h,1,8)||'-'||substr(h,9,4)||'-5'||substr(h,14,3)||'-a'||substr(h,18,3)||'-'||substr(h,21,12) artifact
     from names union select win from names
   ), mux as (
-    select split_part(d.key_value,':',1) artifact,d.id,d.created_at,r.seq,r.size
+    select split_part(d.key_value,':',1) artifact,d.id,d.created_at,r.seq,
+      ${partCap===undefined ? sql`r.size` : sql`case when r.seq<=${partCap} then r.size else (
+        select octet_length(content) from rph_document_revisions where session_id=d.session_id
+          and document_id=d.id and seq<=${partCap} order by seq desc limit 1) end`} as size
     from rph_documents d cross join lateral (select seq,octet_length(content) as size from rph_document_revisions
       where session_id=d.session_id and document_id=d.id order by seq desc limit 1) r
     where d.session_id=${session} and d.kind='mux.artifact.part' and d.scope_kind='session' and d.retired_at is null
+      ${selection ? sql`and split_part(d.key_value,':',1)=(select split_part(key_value,':',1) from rph_documents
+        where session_id=${session} and id=${doc} and kind='mux.artifact.part')` : sql``}
       and not exists(select from mirrors where artifact=split_part(d.key_value,':',1))
   )
     select 'desk.'||md5(win) as "windowId",'desk.'||win as cursor,'window_desk' as kind,
@@ -98,7 +107,8 @@ function windowRows(sql:Database,cut:Cut,selection?:string) {
     from desk where not deleted ${selection ? sql`and 'desk.'||md5(win)=${selection}` : sql``} group by win
     union all
     select 'part.'||min(id),'part.'||lpad(min(id)::text,20,'0'),'mux.artifact.part',artifact,null,null,max(seq)::float8,
-      sum(size)::float8,bool_or(size>262144),max(created_at)::float8,count(*)::int,null,ceil(sum(size)/4.0),null
+      sum(size)::float8,bool_or(size>262144),(max(created_at) filter(where size is not null))::float8,
+      count(size)::int,null,ceil(sum(size)/4.0),null
     from mux group by artifact ${selection ? sql`having min(id)=${doc} and 'part.'||min(id)=${selection}` : sql``}
     union all
     select 'seat.'||d.owner_id,'seat.'||lpad(d.owner_id::text,20,'0'),'standing',coalesce(r.actor->>'name',r.actor->>'id'),
@@ -106,9 +116,13 @@ function windowRows(sql:Database,cut:Cut,selection?:string) {
       d.created_at::float8,coalesce(t.parts,0)::int,null,ceil(coalesce(t.bytes,0)/4.0),null
     from rph_documents d cross join lateral (select content::jsonb actor from rph_document_revisions
       where session_id=d.session_id and document_id=d.id and kind='base' order by seq desc limit 1) r
-    left join lateral (select max(e.id) id,sum(octet_length(e.record)) bytes,count(*) parts from rph_entries e
-      where e.session_id=d.session_id and e.conversation_id=d.owner_id and e.id>=coalesce((
+    left join lateral (select ${seatCap===undefined ? sql`max(e.id)` : sql`(select id from rph_entries
+        where session_id=d.session_id and conversation_id=d.owner_id order by id desc limit 1)`} id,
+      sum(octet_length(e.record)) bytes,count(*) parts from rph_entries e
+      where e.session_id=d.session_id and e.conversation_id=d.owner_id
+        ${seatCap===undefined ? sql`` : sql`and e.id<=${seatCap}`} and e.id>=coalesce((
         select head from rph_entries where session_id=d.session_id and conversation_id=d.owner_id and head is not null
+        ${seatCap===undefined ? sql`` : sql`and id<=${seatCap}`}
         order by id desc limit 1),0)) t on true
     where d.session_id=${session} and d.kind='rph.actor.state' and d.scope_kind='conversation'
       and d.retired_at is null and r.actor->>'standing'='true'
@@ -120,8 +134,8 @@ async function catalog(c:Context,q:Static<typeof directory>) {
     ${q.q ? sql`and (strpos(lower(title),lower(${q.q}))>0 or strpos(lower(path),lower(${q.q}))>0)` : sql``} order by cursor limit ${limit+1}`;
   return slice(rows,limit,r=>r.cursor,cut.seq,cut.realityId,cut.asOfTurnSeq);
 }
-async function target(c:Context,sql:Database,cut:Cut) {
-  const rows=await sql`select * from (${windowRows(sql,cut,c.params.windowId)}) w limit 2`;
+async function target(c:Context,sql:Database,cut:Cut,revision?:number) {
+  const rows=await sql`select * from (${windowRows(sql,cut,c.params.windowId,revision)}) w limit 2`;
   if (rows.length!==1) missing();
   return rows[0];
 }
@@ -166,14 +180,15 @@ async function chooseDeskPart(sql:Database,cut:Cut,win:string,partId?:string) {
 
 // Live panes use a single revision and a byte cursor over the ordered desk.
 export async function deskPane(sql:Database,cut:Cut,win:string,offset:number,revision?:number) {
+  if (revision!==undefined && (revision<1 || revision>cut.seq)) conflict();
+  const viewCut=revision===undefined ? cut : {...cut,seq:revision};
   const [row]=await sql`select * from (select rel_path,byte_size,
       sum(byte_size) over(order by pos,rel_path) as stop,sum(byte_size) over() as total,max(win_rev) over() rev
-    from (${deskParts(sql,cut)}) p where win=${win}) d
+    from (${deskParts(sql,viewCut)}) p where win=${win}) d
     where stop>${offset} or stop=total and total=${offset} order by stop limit 1`;
   if (!row) missing();
-  const rev=Number(row.rev),base=Number(row.stop)-Number(row.byte_size),totalBytes=Number(row.total);
-  if (revision!==undefined && revision!==rev) conflict();
-  const p=await deskPage(sql,cut,row.rel_path,offset-base,chunk);
+  const rev=revision ?? Number(row.rev),base=Number(row.stop)-Number(row.byte_size),totalBytes=Number(row.total);
+  const p=await deskPage(sql,viewCut,row.rel_path,offset-base,chunk);
   return {...p,windowId:win,revision:rev,seq:rev,totalBytes,byteOffset:base+p.byteOffset,
     nextByteOffset:p.nextByteOffset!==null ? base+p.nextByteOffset : Number(row.stop)<totalBytes ? Number(row.stop) : null};
 }
@@ -230,20 +245,27 @@ async function searchPages(c:Context,read:(offset:number,max:number)=>Promise<Pa
 }
 
 async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
-  const {cut}=await head(c,{}),meta=await target(c,c.sql,cut),plane=c.owner!.daemon.readPlane;
+  const {cut}=await head(c,{}),plane=c.owner!.daemon.readPlane;
   const offset=Number(q.byteOffset ?? 0),max=Number(q.maxBytes ?? chunk);
   if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(max) || max<1 || max>chunk) invalid();
-  if (q.revision!=null && Number(q.revision)!==meta.revision) conflict();
   const [kind,n]=c.params.windowId.split(".");
+  // Only a desk uses the branch state clock. Resolve its name and tombstones
+  // at the pin too, even if the last part has since been archived.
+  const requested=q.revision==null ? undefined : Number(q.revision);
+  if (requested!==undefined && (requested<1 || kind==="desk" && requested>cut.seq)) conflict();
+  const viewCut=kind==="desk" && requested!==undefined ? {...cut,seq:requested} : cut;
+  const meta=await target(c,c.sql,viewCut,detail ? requested : undefined);
+  if (kind!=="desk" && requested!==undefined && requested>meta.revision) conflict();
+  const revision=requested ?? meta.revision;
   if (kind==="seat") {
     if (q.partId) {
       const entry=Number(q.partId);
-      if (!Number.isSafeInteger(entry) || entry<1 || entry>meta.revision) missing();
+      if (!Number.isSafeInteger(entry) || entry<1 || entry>revision) missing();
       // Use the selected conversation's ancestry bounds, including the head
       // marker, and page the durable record itself. Inventory previews are lossy.
       const sql=c.sql;
       const [record]=await sql`with recursive chain as (
-        select id,record::jsonb->'parent' parent,${meta.revision}::bigint cap
+        select id,record::jsonb->'parent' parent,${revision}::bigint cap
         from rph_conversations where session_id=${cut.rphSessionId} and id=${Number(n)}
         union all
         select p.id,p.record::jsonb->'parent',least(s.cap,(s.parent->>'at')::bigint)
@@ -258,21 +280,37 @@ async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
         limit 1`;
       if (!record) missing();
       if (offset>record.size) invalid();
-      return pageText(record.bytes,offset,record.size,max,meta.revision);
+      return pageText(record.bytes,offset,record.size,max,revision);
     }
-    const inventory=await plane.readContextInventory({id:cut.rphSessionId,conversationId:Number(n)},ctx(c)) ?? missing();
     if (!detail) invalid("Choose a window entry.");
-    const limit=q.limit ?? 50;
-    const items=inventory.items.filter(i=>i.entryId>Number(q.cursor ?? 0) && (!q.q || i.preview.toLowerCase().includes(q.q.toLowerCase())))
-      .sort((a,b)=>a.entryId-b.entryId).slice(0,limit+1);
-    return {meta:{...meta,capacityTokens:inventory.capacity,tokenEstimate:inventory.tokens},
-      ...slice(items,limit,i=>String(i.entryId),cut.seq,cut.realityId)};
+    const inventory=await plane.readContextInventory({id:cut.rphSessionId,conversationId:Number(n)},ctx(c)) ?? missing();
+    const limit=q.limit ?? 50,cursor=Number(q.cursor ?? 0),term=q.q?.toLowerCase();
+    // The read plane orders entries by ascending ID. Seek past the cursor
+    // and stop at the pin or the first matching entry beyond this page.
+    const entries=inventory.items;
+    let start=0,end=entries.length;
+    while (start<end) {
+      const mid=Math.floor((start+end)/2);
+      if (entries[mid].entryId<=cursor) start=mid+1;
+      else end=mid;
+    }
+    const items=[];
+    for (let i=start;i<entries.length && items.length<=limit;i++) {
+      const item=entries[i];
+      if (requested!==undefined && item.entryId>requested) break;
+      if (!term || item.preview.toLowerCase().includes(term)) items.push(item);
+    }
+    // A newer inventory's total includes messages outside the pin. Use
+    // the same capped byte estimate as the window directory in that case.
+    const tokenEstimate=requested!==undefined && (entries.at(-1)?.entryId ?? 0)>requested ? meta.tokenEstimate : inventory.tokens;
+    return {meta:{...meta,revision,capacityTokens:inventory.capacity,tokenEstimate},
+      ...slice(items,limit,i=>String(i.entryId),cut.seq,cut.realityId,cut.asOfTurnSeq)};
   }
   const partId=q.partId===meta.windowId ? undefined : q.partId;
   let read:(start:number,size:number)=>Promise<Page>,coldHash:string|undefined;
   if (kind==="part") {
     const [doc]=await c.sql`select d.id,r.seq from rph_documents d cross join lateral (select seq from rph_document_revisions
-      where session_id=d.session_id and document_id=d.id order by seq desc limit 1) r
+      where session_id=d.session_id and document_id=d.id and seq<=${revision} order by seq desc limit 1) r
       where d.session_id=${cut.rphSessionId} and d.kind='mux.artifact.part' and d.scope_kind='session'
         and d.retired_at is null and split_part(d.key_value,':',1)=${meta.title}
         ${partId ? c.sql`and d.key_value=${meta.title+":"+partId}` : c.sql`and d.id=${Number(n)}`} limit 1`;
@@ -280,23 +318,24 @@ async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
     read=async(byteOffset,maxBytes)=>await plane.readDocumentSlice({id:cut.rphSessionId,documentId:Number(doc.id),
       seq:Number(doc.seq),byteOffset,maxBytes},ctx(c)) ?? missing();
   } else {
-    const part=await chooseDeskPart(c.sql,cut,meta.path,partId);
+    const part=await chooseDeskPart(c.sql,viewCut,meta.path,partId);
     if (part.is_cold_archive) coldHash=part.cold_content_sha256;
     meta.partId=part.part;
     meta.relPath=part.rel_path;
-    read=(start,size)=>deskPage(c.sql,cut,part.rel_path,start,size);
+    read=(start,size)=>deskPage(c.sql,viewCut,part.rel_path,start,size);
     if (detail) {
       const limit=q.limit ?? 50;
       const rows=await c.sql`select part as "partId",rel_path path,byte_size::float8 as "byteSize",is_cold_archive as "isColdArchive"
-        from (${deskParts(c.sql,cut)}) d where win=${meta.path} and rel_path>${q.cursor ?? ""}
+        from (${deskParts(c.sql,viewCut)}) d where win=${meta.path} and rel_path>${q.cursor ?? ""}
         order by rel_path limit ${limit+1}`;
-      const parts=slice(rows,limit,p=>p.path,cut.seq,cut.realityId);
+      const parts=slice(rows,limit,p=>p.path,viewCut.seq,viewCut.realityId);
       meta.parts=parts.items;
       meta.nextCursor=parts.nextCursor;
     }
   }
   const initialSlice=await searchPages(c,read,offset,max,q.q,coldHash);
-  return detail ? {meta,isColdArchive:meta.isColdArchive,...meta.isColdArchive && {badge:"Cold Archive (Paged View)"},initialSlice} : initialSlice;
+  return detail ? {meta:{...meta,revision},isColdArchive:meta.isColdArchive,
+    ...meta.isColdArchive && {badge:"Cold Archive (Paged View)"},initialSlice} : initialSlice;
 }
 
 type Artifact={path:string;ownerSeatId?:string|null;visibility:string;content:string;deleted?:boolean;

@@ -9,6 +9,7 @@ import { plainProse } from "../../play/thought";
 import type { Chronicle } from "../client";
 import { human, title, useNarrowScreen, useStage, useStageRead } from "../state";
 import { SpoilerSafeSceneView } from "./SpoilerSafeSceneView";
+import { useOutline, type OutlineEditor } from "./Outline";
 import { decisionTitle, NeedsYouNow } from "./NeedsYouNow";
 import { QuickSteerBar, Receipts, type Intent, type QueuedSteer, type Slash } from "./QuickSteerBar";
 import { paneNames, panes, SidecarPanes, windowNames, type Pane } from "./SidecarPanes";
@@ -18,7 +19,7 @@ import { StopBlastDialog } from "./StopBlastDialog";
 import { changed, clearScope, matches, problem, prose, retain, seatName, target, useCommand, useRetained,
   type Board, type Desk, type Focus, type Store, type Target } from "./board";
 
-const connections={direct_ws:"Live",relay_fallback:"Live · Relay",offline:"Offline",reconnecting:"Reconnecting…"};
+const connections={direct_ws:null,relay_fallback:null,offline:"Offline",reconnecting:"Reconnecting…"};
 const links=[["map","Atlas & Maps"],["cast","Cast dossiers"],["belongings","Belongings"],
   ["story","Story"],["story","Branches & Modules","branches"],["epistemics","Epistemics"]] as const;
 
@@ -77,21 +78,36 @@ function useSources({sessionId,view,store}:Desk) {
   const {connection,worldId,branchId}=useStage();
   const [catalog,set]=useState<CatalogClient>();
   const [,changed]=useState(0);
+  const streaming=!!view.runEnvelope || view.settlement.stage!=="idle";
+  // The same take keeps its column anchors and source IDs through release.
+  // A board opened during settlement can also start directly from the roster.
+  const lastRun=useRef<Board["runEnvelope"]>(null);
+  const sourceRun=view.runEnvelope ?? (streaming && lastRun.current?.turnSeq===view.settlement.settlingTurnSeq ? lastRun.current : null);
+  useLayoutEffect(()=>{lastRun.current=sourceRun;},[sourceRun]);
+  const columnTake=sourceRun?.takeId;
+  const columnKey=JSON.stringify([columnTake,sourceRun?.pathEpoch]);
   const actors=useRead(async signal=>{
     if (!connection) throw Error("Studio is disconnected.");
     const current=await connection.opened;
     signal.throwIfAborted();
     set(current);
-    const rows=sessionId && view.runEnvelope ? await current.readActors({id:sessionId}) : [];
+    const rows=sessionId && streaming ? await current.readActors({id:sessionId}) : [];
     return new Map(rows.map(a=>[a.id,String(a.conversationId)]));
-  },[connection,sessionId,view.runEnvelope?.takeId,JSON.stringify(view.seats.map(s=>s.seatId))]);
+  },[connection,sessionId,streaming,columnKey,JSON.stringify(view.seats.map(s=>s.seatId))]);
+  const prior=useRef<{store:Store;sessionId:string;ids:Map<string,string>} | undefined>(undefined);
+  useLayoutEffect(()=>{
+    if (!streaming || !sessionId) prior.current=undefined;
+    else if (actors.data) prior.current={store,sessionId,ids:actors.data};
+  },[store,sessionId,streaming,actors.data]);
+  const sourceIds=actors.data ?? (view.settlement.stage!=="idle" && prior.current?.store===store &&
+    prior.current.sessionId===sessionId ? prior.current.ids : new Map<string,string>());
   useLayoutEffect(()=>catalog?.subscribe(()=>changed(n=>n+1)),[catalog]);
   const snapshot=catalog?.getSnapshot();
   const assistants=snapshot?.sessions.filter(s=>!s.archived && s.kind==="assistant" &&
     (s.scope.scope==="general" || s.scope.worldId===worldId && s.scope.branchId===worldId+":"+branchId) &&
     ["running","starting"].includes(snapshot.workers[s.id]?.status)) ?? [];
   const streams=useMemo(()=>rowsBySource(store),[store,store.headEventSeq,store.streams.size,view.runEnvelope?.takeId]);
-  return {actors,assistants,streams};
+  return {actors,assistants,streams,sourceIds,columnTake,columnKey};
 }
 function Elapsed({since}:{since:number}) {
   const [now,tick]=useState(Date.now());
@@ -102,34 +118,45 @@ function Elapsed({since}:{since:number}) {
   const sec=Math.floor(Math.max(0,now-since)/1000);
   return <span>{Math.floor(sec/60)}m {sec%60}s</span>;
 }
-function OutlineHold({desk,chronicle,open}:{desk:Desk;chronicle?:Chronicle;open():void}) {
-  const {readOnly}=useStage();
+function OutlineHold({desk,chronicle,open,editor}:{desk:Desk;chronicle?:Chronicle;open():void;editor:OutlineEditor}) {
+  const {readOnly,connection}=useStage();
   const {store,view}=desk;
   const run=view.runEnvelope;
-  const seq=run?.turnSeq ?? store.headTurnSeq+1;
-  const [armed,mark]=useRetained(desk.memory+"hold:"+seq,false);
   const command=useCommand();
-  const locked=view.obligations?.lockedRevision;
+  const [lockReceipt,record]=useState<number>();
+  const locked=!!run && (!!view.obligations?.lockedRevision || !!lockReceipt);
+  const seq=run && !locked ? run.turnSeq : Math.max(store.headTurnSeq,run?.turnSeq ?? 0)+1;
+  const [armed,mark]=useRetained(desk.memory+"hold:"+seq,false);
   const free=run && (["line","ruling","direct_passthrough"].includes(run.workflowId) ||
     chronicle?.scene?.activeTurn?.provisionalAuthorReview);
+  const busy=!!readOnly || command.busy || !!store.error;
   async function toggle() {
-    if (store.snapshot?.veil!=="showrunner" || store.snapshot.runEnvelope?.takeId!==run?.takeId) return changed;
-    const result=await store.toggleOutlineHold(!armed);
+    const now=store.snapshot;
+    if (now?.veil!=="showrunner" || now.runEnvelope?.takeId!==run?.takeId ||
+      now.runEnvelope?.pathEpoch!==run?.pathEpoch || now.runEnvelope?.turnSeq!==run?.turnSeq) return changed;
+    const result=await store.toggleOutlineHold(!armed,seq);
     if (result.alreadyLocked) {
-      open();
-      return "Outline already locked. Amend this version or set a hold after the turn.";
+      record(result.lockedRevision);
+      return "Outline already locked for Turn #"+seq;
     }
     if (result.armed==null) return "Refresh to check whether the hold was set.";
     mark(result.armed);
     return result.armed ? "Hold requested for Turn #"+seq : "Outline hold cleared";
   }
-  if (free) return <div class="row"><button disabled>Hold at Outline</button><small>This workflow has no outline.</small></div>;
-  if (locked) return <button onClick={open}>Outline locked · v{locked} · {readOnly ? "Review" : "Amend"}</button>;
-  return <>
-    <button aria-pressed={armed} disabled={!!readOnly || command.busy || !!store.error}
-      onClick={()=>void command.run(toggle)}>{armed ? "Clear Outline Hold" : "Hold at Outline"}{!run && " · Next turn"}</button>
+  return <div class="row">
+    {locked ? <>
+      {!command.note && <small>Outline already locked for Turn #{run.turnSeq}</small>}
+      {readOnly || editor.draft ? <button onClick={open}>{readOnly ? "Review outline" : "Review amendment"}</button> :
+        <button disabled={busy || editor.busy || !desk.sessionId || !connection || !view.obligations?.lockedRevision}
+          onClick={()=>{open();void editor.amend();}}>Amend Outline</button>}
+      <button aria-pressed={armed} disabled={busy} onClick={()=>void command.run(toggle)}>
+        {armed ? "Clear Next Turn Hold" : "Hold Next Turn"}</button>
+    </> : free ? <>
+      <button disabled>Hold at Outline</button><small>This workflow has no outline.</small>
+    </> : <button aria-pressed={armed} disabled={busy}
+      onClick={()=>void command.run(toggle)}>{armed ? "Clear Outline Hold" : "Hold at Outline"}{!run && " · Next turn"}</button>}
     {command.note && <small role="status">{command.note}</small>}
-  </>;
+  </div>;
 }
 
 type Modal={kind:"stop"|"swap";pin:Target};
@@ -199,13 +226,15 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
   const [operator,operators]=useState(!phone);
   const [tab,switchTo]=useState("");
   const command=useCommand();
-  const {actors,streams,assistants}=useSources(desk);
+  const editor=useOutline(desk);
+  const {actors,streams,assistants,sourceIds,columnTake,columnKey}=useSources(desk);
   const [savedRows,saveRows]=useState<typeof streams>();
   const groups=columnGroups(view,onlyRun && (!!run || settlement.stage!=="idle"));
   const lanes=groups.flatMap(c=>c.lanes);
   const seats=lanes.flatMap(l=>l.seatIds.flatMap(id=>view.seats.filter(s=>s.seatId===id)));
   const queue=store.needsYouNow;
-  const fault=chronicle?.scene?.recovery;
+  const rawRecovery=chronicle?.scene?.recovery;
+  const fault=rawRecovery && rawRecovery.faultKind!=="stopped" ? rawRecovery : null;
   const current=chronicle?.items[0];
   const picked=focus && target(view,focus);
   const all=target(view);
@@ -239,7 +268,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     snap(n=>n+1);
     for (const [id,record] of store.columnFollow) if (record.followMode==="user_frozen") store.returnColumnLive(id);
     for (const column of columnGroups(view,false))
-      retain(memory+"column:"+JSON.stringify([run?.takeId,column.name]),undefined);
+      retain(memory+"column:"+JSON.stringify([columnTake,column.name]),undefined);
   }
   function update() {
     if (paused) jump();
@@ -271,7 +300,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     if (busy) return command.report("Controls are unavailable while this view is read-only or waiting for a response.");
     if (action==="retry" || action==="go") {
       if (run) return command.report("A turn is already running.");
-      if (action==="retry" && !fault?.artifactId) return command.report("No interrupted turn is ready to retry.");
+      if (action==="retry" && !fault) return command.report("No interrupted turn is ready to retry.");
       if (action==="go" && (!current || !chronicle || fault)) return command.report("Open Play to review this scene first.");
       close();
       const path="turns/"+(action==="retry" ? fault!.turnSeq+"/recover" : current!.turnSeq+"/continue");
@@ -324,11 +353,11 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
   });
   useLayoutEffect(()=>{operators(!phone);},[phone]);
   useLayoutEffect(()=>{if (!tablet && (sheet==="steer" || sheet==="side")) close();},[tablet]);
-  useLayoutEffect(()=>{pause(false);saveRows(undefined);filter(false);},[key]);
+  useLayoutEffect(()=>{pause(false);saveRows(undefined);filter(false);},[columnKey]);
 
   const pending=useRef(new Map<string,QueuedSteer>()).current;
   const steerProps={desk,focus,intent,invoke,multiple,pending};
-  const panelProps={desk,chronicle,pane,focus,select:choose,open,close};
+  const panelProps={desk,editor,chronicle,pane,focus,select:choose,open,close};
   const metrics=view.seats.flatMap(s=>s.zoneTokens ?? []);
   const spend=queue.find(item=>item.spendSnapshot)?.spendSnapshot;
   const actionButtons=<div class="row live-controls">
@@ -337,7 +366,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     <button disabled={!picked || busy} onClick={()=>hold(focus)}>{held(view,focus) ? "Resume" : "Pause"} {focus?.kind==="lane" ? "lane" : "seat"}</button>
     <button disabled={!picked || frozen} onClick={keys.s}>Stop selection</button>
     <button disabled={picked?.scope!=="seat" || frozen} onClick={keys.m}>Model</button>
-    <button disabled={!fault?.artifactId || !!run || busy} onClick={keys.r}>Retry</button>
+    <button disabled={!fault || !!run || busy} onClick={keys.r}>Retry</button>
     <button disabled={busy || !current || !!run || !!fault} onClick={()=>invoke("go")}>Continue · /go</button>
     <button disabled={busy || !run} onClick={keys.P}>{view.holds.sessionHeld ? "Resume" : "Pause"} run</button>
     <button onClick={jump}>Follow</button>
@@ -359,7 +388,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     {!onlyRun && assistants.map(s=><span class="pill">Assistant · {human(s.title,"Session")}</span>)}
     {settlement.stage!=="idle" && <button onClick={()=>open("promises")}>{title(settlement.stage)} · {settlement.pendingWorldDetailsCount} pending</button>}
   </div>;
-  const holdButton=<OutlineHold {...{desk,chronicle}} open={()=>open("outline")}/>;
+  const holdButton=<OutlineHold key={key} {...{desk,chronicle,editor}} open={()=>open("outline")}/>;
   const answer=<button class={queue.length ? "primary" : ""} onClick={keys.a}>
     {queue.length ? "Needs You Now ("+queue.length+")" : "Answer (0)"}</button>;
   const controls=<div class="stack">
@@ -370,11 +399,15 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     </div>}
     {filters}{holdButton}{actionButtons}{navigation}
   </div>;
+  const badge=paused ? "Updates paused" : store.error ? "Last known state" : connections[store.transportState];
+  const lifecycle=run ? "Running · Turn #"+run.turnSeq : settlement.stage==="idle" ? "Idle" :
+    settlement.settlingTurnSeq!=null ? "Settling · Turn #"+settlement.settlingTurnSeq : "Settling";
   return <section class="live-board" ref={root} aria-label="Live turn">
     <header class="live-head stack">
       <div class="row">
-        <h2>{run ? "Turn #"+run.turnSeq+" · Beat "+(run.beatIndex+1) : settlement.stage!=="idle" ? "Settling" : "Live"}</h2>
-        <span class="pill">{paused ? "Updates paused" : store.error ? "Last known state" : connections[store.transportState]}</span>
+        <h2>{lifecycle}</h2>
+        {run && <span>Beat {run.beatIndex+1}</span>}
+        {badge && <span class="pill">{badge}</span>}
         {!phone && <>
           {run && <strong>{human(chronicle?.scene?.activeTurn?.workflowLabel,title(run.workflowId))}</strong>}
           {run?.startedAtMs && <Elapsed since={run.startedAtMs}/>}
@@ -412,8 +445,8 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
           <div class="live-columns">
             {!groups.length && <p>No active lanes. Choose All to inspect idle seats.</p>}
             {groups.map(column=>(!compact || column===shown) && <SwimlaneColumn
-              key={key+column.name} {...{desk,column,focus,follow,inspect}} scene={chronicle?.scene}
-              select={choose} streams={paused && savedRows ? savedRows : streams} sourceIds={actors.data ?? new Map()}/>)}
+              key={columnKey+column.name} {...{desk,column,columnTake,focus,follow,inspect,sourceIds}} scene={chronicle?.scene}
+              select={choose} streams={paused && savedRows ? savedRows : streams}/>)}
           </div>
         </div>}
         {!tablet && !hide && <>
@@ -423,7 +456,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
         </>}
       </div>}
     <footer class="live-footer stack">
-      <Receipts store={store} pending={pending}/>
+      <div class="live-history stack"><Receipts store={store} pending={pending}/></div>
       {!tablet && <QuickSteerBar {...steerProps}/>}
       {phone && <nav class="live-thumb" aria-label="Live tools">
         <button aria-pressed={!operator} onClick={()=>operators(false)}>Scene</button>

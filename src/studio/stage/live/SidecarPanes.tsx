@@ -8,7 +8,7 @@ import { human, title, useList, useStage, useStageRead } from "../state";
 import { FloorPlanMapEditor } from "../FloorPlanMapEditor";
 import { ForensicReport } from "../ForensicsAndActors";
 import { Campfire } from "./Campfire";
-import { Outline } from "./Outline";
+import { Outline, type OutlineEditor } from "./Outline";
 import { ContextWindows, displaySlice, PagedText, useRevisionChoice, type Slice } from "./WindowReader";
 import { laneHeld, nameOf, prose, retain, seatName, useRetained, type Desk, type Focus } from "./board";
 
@@ -17,11 +17,11 @@ export const windows={
   "stage-director-tables":"Stage Director Tables","clerk-desk":"Clerk Desk",plot:"Plot",
 };
 export const panes={...windows,inspector:"Agent Inspector",context:"Context Windows",campfire:"Campfire",
-  spatial:"Spatial Tabletop",promises:"Pending World Details",effects:"Blueprint & Wiki Effects"};
+  spatial:"Spatial Tabletop",promises:"Pending world details",effects:"Blueprint & Wiki Effects"};
 export type Pane=keyof typeof panes;
 export const paneNames=Object.keys(panes) as Pane[];
 export const windowNames=Object.keys(windows) as (keyof typeof windows)[];
-export type PanelProps={desk:Desk;chronicle?:Chronicle;focus?:Focus;select(focus:Focus):void;
+export type PanelProps={desk:Desk;editor:OutlineEditor;chronicle?:Chronicle;focus?:Focus;select(focus:Focus):void;
   pane:Pane;open(pane:Pane):void;wide?:boolean;expand?():void;close():void};
 
 // Compare complete short revisions at line boundaries, in linear time.
@@ -46,7 +46,7 @@ function Difference({route,takeId,before,revision}:{route:string;takeId?:string;
   </div>;
 }
 
-function Versioned({desk,chronicle,windowId}:{desk:Desk;chronicle?:Chronicle;windowId:keyof typeof windows}) {
+function Versioned({desk,editor,chronicle,windowId}:{desk:Desk;editor:OutlineEditor;chronicle?:Chronicle;windowId:keyof typeof windows}) {
   const {view,memory}=desk;
   const latest=view.panes.find(p=>p.windowId===windowId)?.revision ?? 0;
   const takeId=windowId==="reply" || windowId==="outline" ? view.runEnvelope?.takeId ?? chronicle?.items[0]?.activeTakeId : undefined;
@@ -64,7 +64,7 @@ function Versioned({desk,chronicle,windowId}:{desk:Desk;chronicle?:Chronicle;win
   const before=+version>0 && +version<revision ? +version : old;
   return <section class="stack">
     <div class="row"><h3>{windows[windowId]}</h3>{revision>0 && <span class="pill">v{revision}</span>}</div>
-    {windowId==="outline" && <Outline desk={desk} scene={chronicle?.scene} pinned={pinned && latest!==revision}/>}
+    {windowId==="outline" && <Outline desk={desk} editor={editor} scene={chronicle?.scene} pinned={pinned && latest!==revision}/>}
     {revision ? <>
       {controls}
       {history && revision>1 && <div class="row">
@@ -149,29 +149,30 @@ function Promises({desk}:{desk:Desk}) {
   const [status,set]=useState(""),[filter,turn]=useState("");
   const {stage,pendingWorldDetailsCount,settlingTurnSeq}=desk.view.settlement;
   const list=useList<PromiseRow>("promises",{limit:25,status,turnSeq:filter || undefined},filter ? 180 : 0);
+  const statusLabel=(s:string)=>s==="promised" ? "Pending" : title(s);
   return <div class="stack">
-    <h3>Pending World Details ({pendingWorldDetailsCount})</h3>
+    <h3>Pending world details ({pendingWorldDetailsCount})</h3>
     <p>{stage==="idle" ? "No updates running." : title(stage)+" · Turn #"+settlingTurnSeq}</p>
     <div class="row">
-      <select aria-label="Promise status" value={status} onChange={e=>{set(e.currentTarget.value);list.reset();}}>
-        <option value="">All promises</option>
-        {["promised","claimed","settled","landed_otherwise","superseded","dropped"].map(s=><option value={s}>{title(s)}</option>)}
+      <select aria-label="Pending world details status" value={status} onChange={e=>{set(e.currentTarget.value);list.reset();}}>
+        <option value="">All pending details</option>
+        {["promised","claimed","settled","landed_otherwise","superseded","dropped"].map(s=><option value={s}>{statusLabel(s)}</option>)}
       </select>
       <input aria-label="Turn number" type="number" min={1} value={filter} placeholder="Turn" onInput={e=>{
         turn(e.currentTarget.value);list.reset();
       }}/>
     </div>
-    {!list.data ? <ReadStatus label="Promises" {...list}/> : <>
-      {!list.data.items.length && <p>No promises match this view.</p>}
+    {!list.data ? <ReadStatus label="Pending world details" {...list}/> : <>
+      {!list.data.items.length && <p>No pending world details match this view.</p>}
       {list.data.items.map(p=><article class="st-panel stack" key={p.promiseId}>
         <small>Turn #{p.turnSeq} · Beat {p.beatIndex+1} · Wave {p.wave}</small>
-        <strong>{human(p.publicTitle,"World update")} · {title(p.status)}</strong>
+        <strong>{human(p.publicTitle,"World update")} · {statusLabel(p.status)}</strong>
         {p.dependsOnIds.map(id=>{
           const prior=list.data!.items.find(other=>other.promiseId===id);
-          return <p>↳ Depends on {prior ? human(prior.publicTitle,"another update")+" · "+title(prior.status) : "an update outside this page"}</p>;
+          return <p>↳ Depends on {prior ? human(prior.publicTitle,"another update")+" · "+statusLabel(prior.status) : "an update outside this page"}</p>;
         })}
         {p.status==="landed_otherwise" && <>
-          <p>{human(p.landedOtherwise?.source,"The final result differs from the promise.")}</p>
+          <p>{human(p.landedOtherwise?.source,"The final result differs from the planned update.")}</p>
           <button onClick={()=>go("gm")}>Review in GM Desk & Triage</button>
         </>}
         <button onClick={()=>go("turns",String(p.turnSeq))}>Inspect turn</button>
@@ -211,7 +212,7 @@ export function SidecarPanes(props:PanelProps) {
     </div>
     <div class="live-side-body" ref={port} tabIndex={0} onScroll={e=>retain(key,e.currentTarget.scrollTop)}>
       <div class="stack" key={pane}>
-        {Object.hasOwn(windows,pane) && <Versioned desk={desk} chronicle={chronicle} windowId={pane as keyof typeof windows}/>}
+        {Object.hasOwn(windows,pane) && <Versioned desk={desk} editor={props.editor} chronicle={chronicle} windowId={pane as keyof typeof windows}/>}
         {pane==="inspector" && <Inspector {...props}/>}
         {pane==="context" && <ContextWindows desk={desk}/>}
         {pane==="campfire" && <Campfire desk={desk}/>}

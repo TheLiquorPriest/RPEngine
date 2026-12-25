@@ -9,7 +9,9 @@ import { changed, retain, useCommand, useRetained, type Desk } from "./board";
 type Beat={id:string;content:string};
 type Draft={revision:number;source:Beat[];beats:Beat[]};
 type Requirements=Awaited<ReturnType<SessionClient["listArtifacts"]>>["obligations"];
-export function Outline({desk,scene,pinned}:{desk:Desk;scene?:CampfireScene;pinned:boolean}) {
+// The locked-turn receipt and sidecar enter the same revision-checked editor.
+// Opening the sidecar alone must never engage the drafting hold.
+export function useOutline(desk:Desk) {
   const {connection,show,readOnly}=useStage();
   const {store,view,sessionId}=desk;
   const {runEnvelope:run,obligations:plan}=view;
@@ -54,7 +56,7 @@ export function Outline({desk,scene,pinned}:{desk:Desk;scene?:CampfireScene;pinn
     const result=held ? plan : await store.amendOutline({action:"begin",expectedRevision:plan.lockedRevision});
     if (result.lockState!=="amending" || result.draftRevision==null || store.snapshot?.veil!=="showrunner") return changed;
     save({revision:result.draftRevision,source,beats:source});
-    show({summary:"Release & Drafting Hold · Review each beat before relocking."});
+    show({summary:"Release & Drafting Hold · Review each beat before resuming."});
   }
   async function finish(action:"save_relock"|"cancel") {
     if (!held || !valid() || plan.draftRevision==null || action==="save_relock" && !draft) return changed;
@@ -65,6 +67,17 @@ export function Outline({desk,scene,pinned}:{desk:Desk;scene?:CampfireScene;pinn
     show({summary:action==="cancel" ? "Amendment cancelled · Drafting resumed" :
       "BeatOutline v"+plan.lockedRevision+" → v"+result.lockedRevision+" · Drafting resumed"});
   }
+  const amend=()=>command.run(()=>readOutline(true));
+  return {busy,command,amend,readOutline,finish,draft,save,changedBeats,facts,stamp};
+}
+
+export type OutlineEditor=ReturnType<typeof useOutline>;
+export function Outline({desk,scene,pinned,editor}:{desk:Desk;scene?:CampfireScene;pinned:boolean;editor:OutlineEditor}) {
+  const {connection,readOnly}=useStage();
+  const {view,sessionId}=desk;
+  const {runEnvelope:run,obligations:plan}=view;
+  const {busy,command,amend,readOutline,finish,draft,save,changedBeats,facts,stamp}=editor;
+  const held=plan?.lockState==="amending";
   const reply=view.panes.find(p=>p.windowId==="reply");
   return <div class="stack live-obligations">
     <h4>Workflow obligations</h4>
@@ -106,10 +119,10 @@ export function Outline({desk,scene,pinned}:{desk:Desk;scene?:CampfireScene;pinn
           {changedBeats.includes(beat) && <del>{draft.source[i].content}</del>}
         </label>)}
         <button class="primary" disabled={!changedBeats.length || draft.beats.some(b=>!b.content.trim())}
-          onClick={()=>void command.run(()=>finish("save_relock"))}>Save & Relock</button>
+          onClick={()=>void command.run(()=>finish("save_relock"))}>Save & Resume</button>
         <small>Relocking resumes drafting for affected movements.</small>
       </fieldset> : <>
-        <button disabled={busy || !sessionId || !connection || pinned} onClick={()=>void command.run(()=>readOutline(true))}>
+        <button disabled={busy || !sessionId || !connection || pinned} onClick={()=>void amend()}>
           {held ? "Open amendment" : "Amend Outline"}</button>
         {pinned && <small>Follow latest to amend the current outline.</small>}
         {!sessionId && <small>Waiting for the active session.</small>}
