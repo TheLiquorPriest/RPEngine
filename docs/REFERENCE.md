@@ -20,7 +20,7 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
 | `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor` |
@@ -28,7 +28,7 @@ A question mark marks an optional field.
 | `beatExecutionMode` | `told`, `asked`, `campfire`, `tabletop`, `ruled` |
 | `beatMembraneAcl` | `visibility`, `knownSeatIds` |
 | `beliefEpistemicMode` | `firsthand`, `hearsay`, `testimony`, `authored_stance`, `inferred`, `dreamed`, `rationalized` |
-| `beliefStance` | `certain`, `suspects`, `rationalizing`, `doubts`, `dismisses`, `deceived` |
+| `beliefStance` | `certain`, `suspects`, `rationalizing`, `conflicted`, `doubts`, `dismisses`, `deceived` |
 | `beliefSubjectKind` | `person`, `collective`, `place`, `item`, `wiki` |
 | `blueprintAudience` | `pov_actor`, `gm_steward`, `author_horizon`, `workshop_architect` |
 | `blueprintBudgetFault` | `blueprintId`, `hookOrVerb`, `limitKind`, `rollbackConfirmed`, `plainRemediation` |
@@ -38,7 +38,7 @@ A question mark marks an optional field.
 | `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
 | `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
-| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `deleted` |
+| `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `spiritHardHaltTriggers?`, `deleted` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
 | `cognitiveProvenance` | `sourceReceiptIds`, `syntheticOrigin?`, `agendaLens`, `epistemicChain`, `fidelityState`, `confidence`, `warpedFrom?` |
 | `collectiveKind` | `string` |

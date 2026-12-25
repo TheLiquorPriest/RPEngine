@@ -137,7 +137,8 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
       <button class={action === "discard" ? "danger" : action === "promote" ? "primary" : ""}
         disabled={action === "promote" && !unchanged} onClick={() => show(action)}>{verbs[action]}</button>)}</div>
     {choice && (choice!=="promote" || unchanged) && <SettlementDialog take={{...active,headTurnSeq:takeTurn}} action={choice} close={() => show(undefined)} finish={async payload => {
-      await http.write(takePath + "/" + choice, payload);
+      const body = choice === "discard" ? payload : { ...payload, expectedParentHeadSeq: parent.headSeq };
+      await http.write(takePath + "/" + choice, body);
       report(choice === "promote" ? "Take promoted to canon." :
         choice === "discard" ? "Rehearsal discarded." : "Discoveries saved. The rehearsal was discarded.");
       show(undefined); navigate();

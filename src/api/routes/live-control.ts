@@ -20,7 +20,6 @@ import { branch,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,t
 import { graph } from "./world-cast-wiki";
 import { stage } from "./stage";
 import { deskPane,deskRevisions } from "./windows-workspace";
-import { BoundedLru } from "../../supervisor";
 import { advance } from "../../kernel/cow/write";
 import { lineage } from "../../kernel/cow/read";
 
@@ -265,7 +264,7 @@ async function swap(c:Context,q:Static<typeof swapAsk>) {
   const ask={actorId:actor.id,expectedExecutionRev:q.expectedExecutionRev,model:{provider:q.connectionId,modelId:q.modelId},
     thinkingLevel:q.effort,persistDefault:q.persistAsDefault,previewOnly:q.previewOnly};
   async function apply() {
-    const result=await client.hotSwapModel(ask);
+    const result=await run.hotSwapModel(ask);
     if (result.status==="target_changed") changed(result);
     if (!result.ok) return {...result};
     if (!q.previewOnly && q.persistAsDefault) {
@@ -521,14 +520,8 @@ async function perception(c:Context,h:Head,t?:ActiveTurnState) {
       beatIndex,text:proseLiteral,partName,speakerSpans:speakerSpans?.map(({start,end,speakerEntityId})=>({start,end,speakerEntityId}))}))};
 }
 type Snapshot=ReturnType<SessionClient["getSnapshot"]>;
-const heads=new WeakMap<ReturnType<typeof registry>,BoundedLru<string,number>>();
 function observeHead(c:Context,seq:number) {
-  const owner=registry(c);
-  let cache=heads.get(owner);
-  if (!cache) heads.set(owner,cache=new BoundedLru({maxEntries:1024,maxBytes:1048576}));
-  const n=Math.max(seq,cache.get(c.b) ?? 0);
-  cache.set(c.b,n);
-  return n;
+  return registry(c).observeHead(c.b,seq);
 }
 async function passiveState(c:Context,sessionId:string) {
   // RPH reserves event numbers in blocks. The end of a reservation is

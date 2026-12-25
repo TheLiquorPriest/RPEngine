@@ -90,7 +90,7 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   const open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open",h=await head(c,q);
   if (!["live","rehearsal"].includes(h.cut.disposition)) missing();
   const data=await readChronicleWindow(c.sql,{ ...ref(c),...q,beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,
-    veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId });
+    veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId,includeExcluded:true });
   const items=data.items.map(({workflow,rulingAnswer,...item})=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && {rulingAnswer}}));
   if (items.length) {

@@ -288,7 +288,7 @@ Inputs — `roomId`, `to`, `text`
 
 Amend the authorized Wiki section, binding or template.
 
-Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `collectionId?`, `entityId?`, `humanHandle?`, `publicTitle?`, `publicSlug?`, `epistemicTier?`, `nativeActivation?`, `tier3Scope?`, `retconFence?`, `needsPublicReview?`
+Inputs — `slug`, `title`, `markdownTemplate`, `expectedHeadSeq?`, `realityId?`, `collectionId?`, `entityId?`, `humanHandle?`, `publicTitle?`, `publicSlug?`, `epistemicTier?`, `nativeActivation?`, `tier2Subfacet?`, `tier3Scope?`, `retconFence?`, `needsPublicReview?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/wiki/articles`
 

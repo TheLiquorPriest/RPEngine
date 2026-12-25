@@ -18,6 +18,7 @@ import { proposePromise } from "../../pipeline/company/filings";
 import { lineage } from "../../minds/tiers/access";
 import { visibleTurn, storedBeats, promiseSuccessor } from "../../pipeline/phase-a/store";
 import { readChronicleWindow } from "../../pipeline/situations";
+import { readCanonArticleForSeat } from "../../wiki/activation/trace";
 import { checkRetconFence, compileWikiArticle, readRetconFences } from "../../wiki/compiler";
 import { applyContinuity } from "../../wiki/compiler/fences";
 import { createCanonProposal } from "../../wiki/proposals";
@@ -236,20 +237,18 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
       case "canon_read": {
         const q=read(custom.canon_read,args);
+        if (q.asOfStateSeq!=null && q.asOfStateSeq>h.at) denied();
+        const at=q.asOfStateSeq==null ? h : await head(c,{asOfStateSeq:q.asOfStateSeq});
+        if (!systemAccess && live) {
+          return await readCanonArticleForSeat(c.sql,scope(c,at,role),{
+            slug:q.slug,asOfStateSeq:at.at,seatId:call.actorId,takeId:live.takeId,
+          });
+        }
         return await c.sql.begin(async tx=>{
-          if (q.asOfStateSeq!=null && q.asOfStateSeq>h.at) denied();
-          const at=q.asOfStateSeq==null ? h : await head(c,{asOfStateSeq:q.asOfStateSeq},tx);
           const article=await compileWikiArticle(tx,scope(c,at,role),{slugOrHandle:q.slug,asOfStateSeq:at.at,
             lens:actor ? "character" : veiled ? "spoiler_safe" : "omniscient",characterSeatId:actor ? actorId:undefined});
-          // Only return rendered seat material. The editor document contains
-          // the original template and the fence's superseded claim.
           const {slug,epistemicTier,stateSeq,asOfStateSeq}=article;
           const fences=actor || veiled ? [] : (await readRetconFences(tx,scope(c,at,role),at.at)).filter(f=>!f.retracted);
-          if (!systemAccess) await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET
-            available_opened_slugs=array_append(array_remove(available_opened_slugs,${slug}),${slug}),
-            available_unopened_slugs=array_remove(available_unopened_slugs,${slug})
-            WHERE ctid=(SELECT ctid FROM rpe_v5.rpe_turn_seat_context_trace WHERE world_id=${w} AND branch_id=${b}
-              AND seat_id=${call.actorId} AND take_id=${live?.takeId ?? null} ORDER BY literary_turn_seq DESC,state_seq DESC,beat_index DESC LIMIT 1 FOR UPDATE)`;
           return {slug,epistemicTier,stateSeq,asOfStateSeq,opened:true,
             title:applyContinuity(article.title,fences),markdown:applyContinuity(article.markdown,fences)};
         });
@@ -287,7 +286,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         // return forensic payloads for excluded sides or a different take.
         const rows=await sql`WITH ${lineage(sql,ask)}, selected AS (
           SELECT DISTINCT ON (c.turn_seq) c.turn_seq,c.active_take_id,c.branch_id,
-            c.exclude_player_input OR c.send_time_leave_out AS hide_input,c.exclude_ai_reply AS hide_reply
+            c.exclude_player_input AS hide_input,c.exclude_ai_reply AS hide_reply
           FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
           WHERE c.turn_seq=ANY(${data.items.map(i=>i.turnSeq)}::bigint[]) ORDER BY c.turn_seq,l.hop DESC)
           SELECT t.*, ARRAY(SELECT b.beat_index FROM

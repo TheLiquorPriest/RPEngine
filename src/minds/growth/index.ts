@@ -89,8 +89,9 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
   proposalId: string; decision: "accept" | "edit" | "strike"; turnSeq: number; editedText?: string; reason?: string;
 }) {
   const { callerRole, callerPrincipal: principal, explicitShowrunnerEdit } = input;
+  const isOwner = principal?.authenticated && principal.principalKind === "owner";
   const isMatchingPlayer = principal?.authenticated && principal.principalKind === "seat_player" && principal.seatId === input.actorId;
-  if (principal ? (!isShowrunner(principal) && !isMatchingPlayer)
+  if (principal ? (!isShowrunner(principal) && !isOwner && !isMatchingPlayer)
     : callerRole !== "Author" && !(callerRole == null && explicitShowrunnerEdit === true)) throw new MembraneForbiddenError();
   checkTurn(input.turnSeq);
   const { branchId, actorId, worldId, proposalId, turnSeq, decision, editedText, reason } = input;
@@ -131,6 +132,8 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
           code: "player_agency_violation", status: 403,
         });
       }
+    } else if (principal && !isShowrunner(principal)) {
+      throw new MembraneForbiddenError();
     }
     // Resolve the live state under the branch lock. An older decision turn
     // cannot reopen an already decided proposal through a historical read.

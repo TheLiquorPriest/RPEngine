@@ -663,7 +663,7 @@ For MCP, send the bearer token to `/mcp` over Streamable HTTP. POST sends reques
 | `PUT` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/bookmark` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/continue` | owner | `control-main` |
 | `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/edit` | owner | `control-main` |
-| `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/exclusion` | owner | `control-main` |
+| `PATCH` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/exclusion` | owner_any_veil | `control-main` |
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/forensics` | owner | `control-main` |
 | `GET` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/forensics/calls/:callId/zone/:zone` | owner | `control-main` |
 | `POST` | `/api/v1/worlds/:worldId/branches/:branchId/turns/:turnSeq/impersonate` | owner | `control-main` |

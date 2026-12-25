@@ -12,6 +12,7 @@ import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type Cast
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
 import { clearBeatIndex } from "../promises/clerk";
+import { commitRetellFilings } from "../company";
 
 interface EditRef extends TurnRef { takeId?: string; signal?: AbortSignal; expectedHeadSeq: number; cast?: readonly CastSpeaker[] }
 export interface Rewrite {
@@ -347,6 +348,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     await writeSuffix(tx,target,previous,0,rewrite.beats,ask.cast ?? [],"beat");
     if (carry) await syncLived(tx,target,previous,0);
     await activate(tx,target,"swipe",head.lastTurnSeq,carry ? 0 : undefined);
+    await commitRetellFilings(tx,target,rewrite.beats);
     ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
@@ -395,6 +397,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
     }
     const dropped = await syncLived(tx,ref,old,from);
     await activate(tx,ref,kept ? historical ? "earlier" : "edited" : "revise",head.lastTurnSeq,historical ? undefined : from);
+    await commitRetellFilings(tx,ref,beats);
     ask.signal?.throwIfAborted();
     return { ...preview, ...ref, replacedTakeId:old.take_id,kept, dropped, previewOnly: false as const };
   });

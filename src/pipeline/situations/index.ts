@@ -5,6 +5,7 @@ import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
 import { drainSettlement, runPhaseA1Turn, type TurnInput, type TurnHost } from "../phase-a";
+import { commitRetellFilings } from "../company";
 import { assertGrowthAuthority, roster, violation, withinIntent } from "../company/workflows";
 import { stageSettlement } from "../phase-a/draft";
 import { beatSlice, json, localizeTurn, lockBranch, problem, setClock, storeBeat, takeAt,
@@ -68,6 +69,7 @@ async function joinReply(sql: Sql, host: TurnHost, action: Extract<Editorial,{ s
     await localizeTurn(tx,input,old);
     const clock = head.clock + (input.advanceMs ?? 0) * head.rate;
     await storeBeat(tx,ref,{ ...beat, prose: clean.proseLiteral },index,clock,head.realityId,beat.speakerSpans ?? clean.speakerSpans,"joined");
+    await commitRetellFilings(tx,ref,[beat]);
     await setClock(tx,ref,head.realityId,clock);
     await tx`UPDATE rpe_v5.rpe_chronicle_take SET
       beat_actor_entry_points=beat_actor_entry_points || ${json(tx,{[index]:beat.entryPoints ?? {}})}::jsonb,
