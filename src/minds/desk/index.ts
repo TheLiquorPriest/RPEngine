@@ -31,7 +31,7 @@ export function authorizeRead(key: DeskAccess) {
   if (writable(key)) return;
   if (!key.callerPrincipal && key.veilState !== "down") {
     switch (key.callerRole) {
-      case "Co-Writer": case "GM": case "Co-GM": case "Clerk": case "Director": case "Workshop Architect": return;
+      case "Co-Writer": case "GM": case "Co-GM": case "Clerk": case "Stage Director": case "Workshop Architect": return;
       case "Narrator": case "Editor": if (key.briefed === true) return; break;
       case "Referee": if (key.scene === true || key.inScene === true) return; break;
       case "Assistant": if (key.veilState === "open") return; break;

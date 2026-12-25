@@ -72,7 +72,7 @@ export interface MacroResult {
 
 const omniscientRoles: readonly Lens["viewerRole"][] = [
   "omniscient", "owner", "Showrunner", "Author", "Co-Writer", "GM", "Co-GM", "Keeper",
-  "Director", "Assistant", "Workshop Architect",
+  "Stage Director", "Assistant", "Workshop Architect",
 ];
 
 export function omniscient(lens: Lens): boolean {

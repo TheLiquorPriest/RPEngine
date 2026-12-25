@@ -152,7 +152,7 @@ function Canvas({ data, story, client, refresh }: Scoped & { data: Breakdown; re
   </>;
 }
 
-const roles = ["narrator","author","co-writer","editor","gm","co-gm","keeper","clerk","director","referee","workshop-architect"];
+const roles = ["narrator","author","co-writer","editor","gm","co-gm","keeper","clerk","stage-director","referee","workshop-architect"];
 function Reminder({ client, story, data, refresh }: Scoped & { data: Breakdown; refresh(): void }) {
   const saved = data.closingCraftReminder;
   const [chosen, choose] = useState<string[]>(saved?.roles ?? ["narrator"]);

@@ -160,7 +160,7 @@ export async function loadBlueprintGuidance(mounts:BlueprintMount[],present:Set<
   function zoned(seat:string) {
     const role=seat.toLowerCase().replaceAll(" ","_");
     const audience:BlueprintAudience|undefined=/^(lead|author|co[-_]writer)$/.test(role) ? "author_horizon" :
-      /^(gm|co[-_]gm|clerk|director|referee)$/.test(role) ? "gm_steward" :
+      /^(gm|co[-_]gm|clerk|stage[-_]director|director|referee)$/.test(role) ? "gm_steward" :
       /^workshop[-_]architect$/.test(role) ? "workshop_architect" :
       /^(character|principal_character|ensemble|understudy)(:.+)?$/.test(role) ? "pov_actor" : undefined;
     const byContent = new Map<string, 1 | 2>();

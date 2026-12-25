@@ -9,7 +9,7 @@ import { configureFlightLog, createFlightLogger, flushFlightLog } from "../log";
 import { isV50, preUpgradeBackup } from "./legacy-compiler/backup";
 import { preserveV50, restoreV50, restoreSystemTables } from "./legacy-compiler/upgrade";
 import { finishCandidate, wayfinding } from "./legacy-compiler/finish";
-import { verifyTableLifecycleRegistry, ensureRpeV5Schema } from "../ddl";
+import { verifyTableLifecycleRegistry, ensureRpeV5Schema, RPE_SCHEMA_VERSION } from "../ddl";
 import { indexInput, publish, setupInput, setup, type TableDigest, type Doc, type Tx } from "./staging";
 import { fileHash, readSqlite } from "./sqlite-reader";
 import { configuredLumiverse, LumiverseReader, SourceUnavailable } from "./lumiverse-reader";
@@ -111,7 +111,7 @@ export const runOfflineV4Migration = defineAsyncOp({
 
     async function run(): Promise<MigrationReport> {
       const tableDigests: TableDigest[] = [];
-      const summary: MigrationReport["summary"] = {schemaVersion:51,backupVerified:false,worlds:0,branches:0,turns:0,entities:0,floorPlans:0,castMinds:0,
+      const summary: MigrationReport["summary"] = {schemaVersion:RPE_SCHEMA_VERSION,backupVerified:false,worlds:0,branches:0,turns:0,entities:0,floorPlans:0,castMinds:0,
         economyAccounts:0,totalCentsSource:0,totalCentsTarget:0,centDrift:0,sourceUntouched:true};
       let peak = 0;
       const sample = () => {

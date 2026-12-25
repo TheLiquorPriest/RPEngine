@@ -131,7 +131,7 @@ export function registerDomains(registry:McpActionRegistry,s:Scope) {
     return;
   }
   const write=writePolicy!=="read_only";
-  const company=!role || ["Author","GM","Co-Writer","Assistant","Keeper","Director"].includes(role);
+  const company=!role || ["Author","GM","Co-Writer","Assistant","Keeper","Stage Director"].includes(role);
   const story=!role || ["Author","GM","Assistant"].includes(role);
   const concordance:McpDomainAction[]=[];
   if (has("chronicle_search")) concordance.push(tool("chronicle_search",search.schema,c,async(ctx,q)=>{

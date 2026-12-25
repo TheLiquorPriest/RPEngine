@@ -9,7 +9,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints/packs";
 import { isV50 } from "../../kernel/migrate/legacy-compiler/backup";
 import { runOfflineV4Migration } from "../../kernel";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
-import { ensureRpeV5Schema } from "../../kernel/ddl";
+import { ensureRpeV5Schema, RPE_SCHEMA_VERSION } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { ensureAcpSchema, resolveConnectionModel } from "../acp";
 import { closeAcp } from "../acp/driver";
@@ -167,7 +167,7 @@ export async function createRpeV5Server(options: RpeV5Options) {
       const info = source ? undefined : await readObject(join(import.meta.dir,"ui/_runtime"),"identity.json");
       const build = info?.state === "verified" && info.id === version && info.identity?.commit?.startsWith(version)
         ? info.identity.version : "4.1.1.4.00";
-      await privateWrite(join(dataDir,"pg/schema-state.json"),JSON.stringify({schemaVersion:51,build}));
+      await privateWrite(join(dataDir,"pg/schema-state.json"),JSON.stringify({schemaVersion:RPE_SCHEMA_VERSION,build}));
     }
     const app = join(dataDir,"app");
     await rm(join(app,"swapped.json"),{force:true});

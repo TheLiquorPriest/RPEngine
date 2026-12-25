@@ -7,6 +7,7 @@ import {
   rename, rm, stat,
 } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { RPE_SCHEMA_VERSION } from "../src/kernel/ddl/registry";
 import { fileURLToPath } from "node:url";
 import pkg from "../package.json";
 import { packageIdentity, stageIdentity } from "./build-identity";
@@ -210,7 +211,7 @@ async function statement(out: string, build: string, channel: string) {
   const version = (await readFile(join(ROOT, "VERSION"), "utf8")).trim();
   const releaseSeq = Number(process.env.RPE_RELEASE_SEQ ?? 1);
   if (!Number.isSafeInteger(releaseSeq) || releaseSeq < 1) throw Error("Invalid RPE_RELEASE_SEQ");
-  const text = JSON.stringify({ build, version, channel, schemaVersion: 51, releaseSeq, files }, null, 2) + "\n";
+  const text = JSON.stringify({ build, version, channel, schemaVersion: RPE_SCHEMA_VERSION, releaseSeq, files }, null, 2) + "\n";
   await Bun.write(join(out, "rpe.files.json"), text);
   return Bun.SHA256.hash(text, "hex");
 }

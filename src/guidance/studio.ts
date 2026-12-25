@@ -8,7 +8,7 @@ import type { PromptZoneBlock } from "rp-harness";
 
 const company = {
   Author:"author", "Co-Writer":"co-writer", GM:"gm", "Co-GM":"co-gm", Narrator:"narrator",
-  Editor:"editor", Keeper:"keeper", Clerk:"clerk", Director:"director", Referee:"referee", "Workshop Architect":"workshop-architect",
+  Editor:"editor", Keeper:"keeper", Clerk:"clerk", "Stage Director":"stage-director", Referee:"referee", "Workshop Architect":"workshop-architect",
 } as const;
 type Role = typeof company[keyof typeof company];
 const slugs = new Set<string>(Object.values(company));

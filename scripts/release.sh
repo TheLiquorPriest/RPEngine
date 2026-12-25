@@ -317,7 +317,9 @@ EOF
       const statement = await Bun.file(join(treeDir,"dist/rpe.files.json")).json();
       if (statement.releaseSeq !== seqNum || statement.channel !== channel || statement.version !== version)
         throw Error("The installed release identity does not match the cut");
-      const payload = JSON.stringify({ channel, version, schemaVersion: 51, releaseSeq: seqNum, files });
+      if (typeof statement.schemaVersion !== "number" || statement.schemaVersion < 52)
+        throw Error("The installed release schemaVersion must be >= 52");
+      const payload = JSON.stringify({ channel, version, schemaVersion: statement.schemaVersion, releaseSeq: seqNum, files });
       const key = createPrivateKey(await Bun.file(keyPath).text());
       const signature = sign(null, Buffer.from(payload), key).toString("base64");
       const publicKey = await Bun.file(join(treeDir,"dist/update-public.pem")).text();

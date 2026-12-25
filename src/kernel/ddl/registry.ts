@@ -2,7 +2,7 @@
 // Credentials, private minds, working sessions and import staging only travel in full backups.
 import type { Sql, TransactionSql } from "postgres";
 
-export const RPE_SCHEMA_VERSION = 51;
+export const RPE_SCHEMA_VERSION = 52;
 export const SUPERSEDED_V50_TABLES = [
   "rpe_blueprint_component",
   "rpe_cast_tier1_slot",

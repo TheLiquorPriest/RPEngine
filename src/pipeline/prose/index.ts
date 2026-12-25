@@ -72,7 +72,7 @@ export function inputForSeat(parsed: ParsedInput, role: import("../../kernel/typ
   const writer = ["Author", "Narrator", "Editor"].includes(role);
   const pov = alignedPov && ["Principal Character", "Understudy", "Narrator", "Ensemble"].includes(role);
   return { story: parsed.diegeticText, ...(writer && { proseGuidance }),
-    ...(["Author", "Director"].includes(role) && { ooc, directive: parsed.directive }), ...(pov && { thought }) };
+    ...(["Author", "Stage Director"].includes(role) && { ooc, directive: parsed.directive }), ...(pov && { thought }) };
 }
 
 // CORE §6.2. Only the writer can introduce an interiority delimiter. Preserve

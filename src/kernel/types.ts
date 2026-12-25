@@ -67,7 +67,7 @@ export const turnSituationSchema = oneOf(["new", "line", "scene", "production", 
   "base-older", "growth"]);
 export type TurnSituation = Static<typeof turnSituationSchema>;
 export const seatRoleSchema = oneOf(["Author", "Co-Writer", "GM", "Co-GM", "Narrator", "Editor",
-  "Keeper", "Clerk", "Director", "Referee", "Principal Character", "Ensemble",
+  "Keeper", "Clerk", "Stage Director", "Referee", "Principal Character", "Ensemble",
   "Understudy", "Assistant", "Workshop Architect", "Corpus Excavator"]);
 export type SeatRole = Static<typeof seatRoleSchema>;
 export const macroSurfaceSchema = oneOf(["markdown_prose", "plain_text", "viewspec_label"]);

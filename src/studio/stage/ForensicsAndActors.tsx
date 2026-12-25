@@ -32,7 +32,7 @@ const zones = ["Static · Role & tools", "Session-Stable · Identity & canon", "
 function Provenance({ call, actors }: { call: Call; actors: readonly Actor[] }) {
   const { busy, undo, fail } = useStage();
   const actor = actors.find(a => a.seatId === call.seatId);
-  const role = ["author", "director", "gm", "narrator", "editor", "clerk", "keeper", "referee"].includes(call.seatId) ?
+  const role = ["author", "stage-director", "director", "gm", "narrator", "editor", "clerk", "keeper", "referee"].includes(call.seatId) ?
     title(call.seatId) : "Character";
   return <article class="st-panel stack">
     <strong>{human(call.displayName ?? actor?.displayName, role)}</strong>

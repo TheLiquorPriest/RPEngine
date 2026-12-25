@@ -31,7 +31,7 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
   Keeper: seat(all, ["company"], ["chronicle_search", "chronicle_span", "epistemic_query", "canon_read", "mind_consolidate",
     "growth_propose", "friction", ...company], "all_rw"),
   Clerk: seat([1, 2], ["company"], ["world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction", ...company], "all_read"),
-  Director: seat(all, ["company", "play", "knot"], ["epistemic_query", "pose_move", "portal_set",
+  "Stage Director": seat(all, ["company", "play", "knot"], ["epistemic_query", "pose_move", "portal_set",
     "friction", ...company], "all_read", "all"),
   Referee: seat([1, 2, 3], ["table", "play", "knot"], ["trial_roll", "canon_check",
     "friction", ...company], "scene", "scene"),
@@ -47,8 +47,9 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
     "staging", "none", false, "tier_a_analytic"),
 } satisfies Record<SeatRole, ReturnType<typeof seat>>);
 
-type Role = SeatRole | "character" | "ensemble" | "understudy" | `character:${string}` | `ensemble:${string}`;
+type Role = SeatRole | "Director" | "director" | "stage-director" | "character" | "ensemble" | "understudy" | `character:${string}` | `ensemble:${string}`;
 function canonical(role: Role): SeatRole {
+  if (role === "Director" || role === "director" || role === "stage-director") return "Stage Director";
   if (role === "character" || role.startsWith("character:")) return "Principal Character";
   if (role === "ensemble" || role.startsWith("ensemble:")) return "Ensemble";
   if (role === "understudy") return "Understudy";
