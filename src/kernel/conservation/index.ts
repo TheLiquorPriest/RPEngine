@@ -26,7 +26,7 @@ function loads(sql: Database) {
       UNION ALL SELECT c.root,e.entity_id,c.depth+1 FROM contents c JOIN e ON e.parent_entity_id=c.id
         WHERE NOT e.deleted AND c.depth<=32
     ), totals AS (
-      SELECT c.root,coalesce(sum((e.state_json#>>'{physical,massKg}')::float8 *
+      SELECT c.root,count(*)::int AS item_count,coalesce(sum((e.state_json#>>'{physical,massKg}')::float8 *
           (e.state_json#>>'{physical,quantity}')::float8),0) AS mass,
         coalesce(sum((e.state_json#>>'{physical,volumeL}')::float8 *
           (e.state_json#>>'{physical,quantity}')::float8),0) AS volume
@@ -161,28 +161,31 @@ export async function discoverCustody(tx: TransactionSql, c: Cut, q: WriteReques
       LEFT JOIN (${effective(tx,c)}) o ON o.entity_id=b.subject_id AND NOT o.deleted
       WHERE b.claim_md::jsonb ? 'lastContainerEntityId'
         ${target ? tx`AND (b.subject_id=${target} OR b.claim_md::jsonb->>'lastContainerEntityId'=${target})` : tx``}
-        AND (o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
-          OR o.physical_parent->>'slot' IS DISTINCT FROM b.claim_md::jsonb->>'lastSlot')
+        AND (coalesce((b.claim_md::jsonb->>'unawarePlanted')::boolean,false) <>
+          (o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
+            OR o.physical_parent->>'slot' IS DISTINCT FROM b.claim_md::jsonb->>'lastSlot'))
     ), e AS NOT MATERIALIZED (${pointers(tx,c)}), path AS (
       SELECT s.subject_id,p.parent_entity_id,p.place_id,1 AS depth FROM suspects s
       JOIN e p ON p.entity_id=s.container AND p.kind='container' AND NOT p.deleted
       UNION ALL SELECT a.subject_id,p.parent_entity_id,p.place_id,a.depth+1 FROM path a
       JOIN e p ON p.entity_id=a.parent_entity_id AND p.kind<>'person' AND NOT p.deleted WHERE a.depth<33
     ), alerts AS (
-      SELECT gen_random_uuid() AS id,s.*,jsonb_build_object('actorId',${actorId}::text,'itemId',s.subject_id,
+      SELECT gen_random_uuid() AS id,s.*,case when s.claim @> '{"unawarePlanted":true}' then 'surprise_planted' else 'surprise_missing' end as surprise,jsonb_build_object('actorId',${actorId}::text,'itemId',s.subject_id,
         'stance','deceived','claim',s.claim) AS prior FROM suspects s
       ${room ? tx`WHERE EXISTS (SELECT FROM path p WHERE p.subject_id=s.subject_id AND p.parent_entity_id IS NULL
         AND p.place_id=${room})` : tx``}
     ), journal AS (
       INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
         beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
-        worded_summary,sovereignty_snapshot,created_at)
+        worded_summary,sovereignty_snapshot,created_at,conservation_group_id,write_version_vector)
       SELECT id,${c.worldId},${c.branchId},${c.realityId},${c.headSeq},${c.literaryTurnSeq},${q.takeId ?? null},
-        ${q.beatIndex ?? 0},${clock.clockEpochMs},${q.actorSeat},'surprise_missing',ARRAY[${actorId},subject_id,container],
+        ${q.beatIndex ?? 0},${clock.clockEpochMs},${q.actorSeat},surprise,ARRAY[${actorId},subject_id,container],
         ${room ?? null},jsonb_build_object('custody',prior),jsonb_build_object('sourceReceiptIds',jsonb_build_array(${source}::uuid),
-          'custody',prior||jsonb_build_object('stance','certain','claim',claim||'{"missing":true}'::jsonb)),
-        'surprise_missing',${json(tx,c.sovereigntyProfile)},${Date.now()} FROM alerts
-      RETURNING receipt_id,after_slice->'custody' AS custody
+          'custody',prior||jsonb_build_object('stance','certain','claim',claim||jsonb_build_object(
+            'missing',surprise='surprise_missing','unawarePlanted',false,'lastCheckedTurnSeq',${c.literaryTurnSeq ?? c.headTurnSeq}::bigint))),
+        surprise,${json(tx,c.sovereigntyProfile)},${Date.now()},${q.conservationGroupId ?? source}::uuid,
+        jsonb_build_object('custody:'||${actorId}::text||':'||subject_id,${c.seq}::bigint) FROM alerts
+      RETURNING receipt_id,op_kind,after_slice->'custody' AS custody
     ), corrected AS (
       INSERT INTO rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,subject_kind,subject_id,
         claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode)
@@ -192,7 +195,7 @@ export async function discoverCustody(tx: TransactionSql, c: Cut, q: WriteReques
     INSERT INTO rpe_v5.rpe_cast_sensory_inbox(sensory_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
       beat_index,source_receipt_id,clarity,perceived_text,encoding_state)
     SELECT gen_random_uuid(),${c.worldId},${c.branchId},${c.realityId},${actorId},${c.headSeq},${c.literaryTurnSeq ?? c.headTurnSeq},
-      ${q.beatIndex ?? 0},receipt_id,'clear',jsonb_build_object('kind','surprise_missing','itemId',custody->>'itemId',
+      ${q.beatIndex ?? 0},receipt_id,'clear',jsonb_build_object('kind',op_kind,'itemId',custody->>'itemId',
         'containerEntityId',custody#>>'{claim,lastContainerEntityId}','action',${action}::text)::text,'heard_waiting'
     FROM journal`;
   return rows.count;
@@ -213,21 +216,38 @@ export function transferPhysicalEntity(sql: Database, q: Transfer) {
       (prior?.mode !== "at_place" || prior.pose.placeId !== physicalParent.pose.placeId)) {
       await discoverCustody(tx,c,q,receiptId,{ actorId:state.entityId,action:"enter",placeId:physicalParent.pose.placeId });
     }
-    let custody: Custody | undefined;
-    if (state.kind === "item" && prior?.mode === "inside" && (edge?.mode !== "inside" ||
-        prior.parentEntityId !== edge.parentEntityId || prior.slot !== edge.slot)) {
-      const actorId = await priorHolder(tx,c,prior);
-      if (actorId && !q.witnessActorIds?.includes(actorId)) {
-        const [row] = await tx`SELECT literary_turn_seq FROM (${effective(tx,c,false,state.entityId)}) e LIMIT 1`;
-        custody = { actorId, itemId: state.entityId, stance:"deceived", claim: {
-          lastContainerEntityId:prior.parentEntityId, lastSlot:prior.slot ?? null,
-          lastKnownTurnSeq:Number(row.literary_turn_seq ?? state.createdAtTurnSeq),
-          takenAtTurnSeq:c.literaryTurnSeq ?? c.headTurnSeq,
-        } };
+    const before:Custody[]=[],after:Custody[]=[];
+    if (state.kind==="item" && (edge?.mode!=="inside" || prior?.mode!=="inside" ||
+        prior.parentEntityId!==edge.parentEntityId || prior.slot!==edge.slot)) {
+      const from=prior?.mode==="inside" ? await priorHolder(tx,c,prior) : undefined;
+      const to=edge?.mode==="inside" ? await priorHolder(tx,c,edge) : undefined;
+      const turn=c.literaryTurnSeq ?? c.headTurnSeq;
+      const [row]=await tx`select literary_turn_seq from (${effective(tx,c,false,state.entityId)}) e limit 1`;
+      const known=Number(row?.literary_turn_seq ?? state.createdAtTurnSeq);
+      for (const actorId of new Set([from,to,...q.witnessActorIds ?? []])) {
+        if (!actorId) continue;
+        const [old]=await tx`select claim_md::jsonb claim from (${custodyAt(tx,c,actorId,state.entityId)}) x limit 1`;
+        const observed=q.actorEntityId===actorId || q.witnessActorIds?.includes(actorId);
+        if (!old && observed) continue;
+        let next:Custody|undefined;
+        if (!observed && actorId===from && prior?.mode==="inside" && !old?.claim.unawarePlanted) {
+          next={actorId,itemId:state.entityId,stance:"deceived",claim:old?.claim ?? {
+            lastContainerEntityId:prior.parentEntityId,lastSlot:prior.slot ?? null,
+            lastKnownTurnSeq:known,lastCheckedTurnSeq:known,takenAtTurnSeq:turn}};
+        } else if (!observed && actorId===to && edge?.mode==="inside") {
+          if (old && !old.claim.unawarePlanted && (old.claim.lastContainerEntityId!==edge.parentEntityId ||
+              old.claim.lastSlot!==(edge.slot ?? null))) continue;
+          if (!old || old.claim.unawarePlanted) next={actorId,itemId:state.entityId,stance:"deceived",claim:{
+            unawarePlanted:true,plantedAtTurnSeq:turn,lastKnownTurnSeq:known,lastCheckedTurnSeq:known,
+            lastContainerEntityId:edge.parentEntityId,lastSlot:edge.slot ?? null}};
+        }
+        if (!old && !next) continue;
+        const previous:Custody=old ? {actorId,itemId:state.entityId,stance:"deceived",claim:old.claim} : {...next!,deleted:true};
+        before.push(previous);
+        after.push(next ?? {...previous,stance:"certain",deleted:true});
       }
     }
-    return { before: custody ? { custody:{ ...custody,deleted:true } } : {},
-      after: { revisions: [revision(c, updated)], custody },
+    return {before:{custodies:before},after:{revisions:[revision(c,updated)],custodies:after},
       targetPlaceId: edge?.mode === "at_place" ? edge.pose.placeId : undefined };
   });
 }
@@ -261,12 +281,13 @@ export function belongings(sql: Database,c: Cut,q: Pick<Inspection,"entityId" | 
   return sql`WITH objective AS NOT MATERIALIZED (${truth}), missing AS (
     SELECT DISTINCT ON (b.subject_id) b.subject_id,b.actor_id,b.state_seq,b.claim_md::jsonb AS claim
     FROM (${custodyAt(sql,c,q.viewerActorId)}) b LEFT JOIN objective o ON o.entity_id=b.subject_id
-    WHERE o.deleted OR o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
+    WHERE b.claim_md::jsonb @> '{"unawarePlanted":true}' OR o.deleted OR o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
       OR o.physical_parent->>'slot' IS DISTINCT FROM b.claim_md::jsonb->>'lastSlot'
     ORDER BY b.subject_id,b.state_seq DESC,b.actor_id
   ) SELECT e.entity_id,e.canonical_name,e.state_json,e.physical_parent,e.parent_entity_id,e.place_id,e.deleted,e.literary_turn_seq,
       ${down ? sql`NULL::jsonb` : sql`CASE WHEN m.actor_id IS NOT NULL THEN jsonb_build_object(
-        'takenAtTurnSeq',m.claim->'takenAtTurnSeq','unawareActorId',m.actor_id) END`} AS discrepancy
+        'takenAtTurnSeq',m.claim->'takenAtTurnSeq','plantedAtTurnSeq',m.claim->'plantedAtTurnSeq',
+        'unawarePlanted',m.claim->'unawarePlanted','unawareActorId',m.actor_id) END`} AS discrepancy
     FROM objective e LEFT JOIN missing m ON m.subject_id=e.entity_id
     ${down ? sql`WHERE m.subject_id IS NULL UNION ALL
       SELECT r.entity_id,r.canonical_name,r.state_json,r.physical_parent,m.claim->>'lastContainerEntityId',NULL,false,
@@ -276,7 +297,7 @@ export function belongings(sql: Database,c: Cut,q: Pick<Inspection,"entityId" | 
             AND v.state_seq<=l.max_seq AND v.state_seq<m.state_seq AND NOT v.deleted
             AND v.physical_parent->>'parentEntityId'=m.claim->>'lastContainerEntityId'
           ORDER BY l.ord DESC,v.state_seq DESC LIMIT 1
-        ) r ON true` : sql``}`;
+        ) r ON true where not (m.claim @> '{"unawarePlanted":true}')` : sql``}`;
 }
 
 // Resolve the requested root on the viewer’s perceived tree. An ownership
@@ -303,7 +324,7 @@ export async function mayInspectBelongings(sql: Database, c: Cut, actorId: strin
 
 function perceived(row: Row) {
   return { lastCheckedTurnSeq:Number(row.literary_turn_seq ?? row.created_at_turn_seq ?? 0),
-    ...(row.discrepancy && {perceivedDiscrepancy:row.discrepancy as { takenAtTurnSeq:number; unawareActorId:string }}) };
+    ...(row.discrepancy && {perceivedDiscrepancy:row.discrepancy as { takenAtTurnSeq?:number; plantedAtTurnSeq?:number; unawarePlanted?:boolean; unawareActorId:string }}) };
 }
 
 async function inspect(sql: TransactionSql, q: Inspection) {
@@ -317,7 +338,7 @@ async function inspect(sql: TransactionSql, q: Inspection) {
       containers AS (SELECT entity_id AS root FROM ancestors), ${loads(sql)}
       SELECT a.entity_id,a.parent_entity_id,e.canonical_name,e.physical_parent,e.state_json->'capacity' AS capacity,
         e.literary_turn_seq,e.state_json->>'createdAtTurnSeq' AS created_at_turn_seq,e.discrepancy,
-        coalesce(t.mass,0) AS mass,coalesce(t.volume,0) AS volume,p.canonical_name AS place_name,a.place_id
+        coalesce(t.item_count,0) as item_count,coalesce(t.mass,0) AS mass,coalesce(t.volume,0) AS volume,p.canonical_name AS place_name,a.place_id
         FROM ancestors a JOIN e USING(entity_id) LEFT JOIN totals t ON t.root=a.entity_id
         LEFT JOIN e p ON p.entity_id=a.place_id AND a.parent_entity_id IS NULL ORDER BY cardinality(a.path) LIMIT ${size}`;
     if (!page.length) throw new Error("Entity not found");
@@ -328,7 +349,7 @@ async function inspect(sql: TransactionSql, q: Inspection) {
   const breadcrumb = rows.slice(1).map(x => ({ entityId: x.entity_id as string, name: x.canonical_name as string }));
   if (last.place_id) breadcrumb.push({ entityId: last.place_id, name: last.place_name });
   const rollups = rows.map(x => ({ entityId: String(x.entity_id), massKg: Number(x.mass),
-    volumeL: Number(x.volume), capacity: x.capacity ?? undefined }));
+    volumeL: Number(x.volume), itemCount:Number(x.item_count), capacity: x.capacity ?? undefined }));
   const legalRelations = await relationsAt(sql, c, { rootEntityIds: [q.entityId],
     publicOnly:q.viewerLens === "veil_down",
     types: ["legal_owner", "presumed_owner", "held_in_trust_for", "leased_to", "granted_use", "home_place", "borrowed_from"] });
@@ -367,7 +388,7 @@ export function discoverMissingItem(sql: Database, q: WriteRequest & {
     const container = "containerEntityId" in q ? q.containerEntityId : undefined;
     const [belief] = await tx`SELECT b.subject_id,b.claim_md FROM (${custodyAt(tx,c,q.actorId,item)}) b
       LEFT JOIN (${effective(tx,c,false,item)}) o ON o.entity_id=b.subject_id AND NOT o.deleted
-      WHERE ${container ? tx`b.claim_md::jsonb->>'lastContainerEntityId'=${container}` : tx`true`}
+      WHERE not (b.claim_md::jsonb @> '{"unawarePlanted":true}') and ${container ? tx`b.claim_md::jsonb->>'lastContainerEntityId'=${container}` : tx`true`}
         AND (o.parent_entity_id IS DISTINCT FROM b.claim_md::jsonb->>'lastContainerEntityId'
           OR o.physical_parent->>'slot' IS DISTINCT FROM b.claim_md::jsonb->>'lastSlot')
       ORDER BY b.subject_id LIMIT 1`;

@@ -88,7 +88,12 @@ export function lineage(sql: Database, cut: Cut) {
 // committed it. Use the turn key for the seek and the take for the cutoff.
 function turnInSlice(sql: Database, worldId: string, branchId: Fragment, stop: Fragment, turnSeq?: number) {
   return sql`SELECT t.branch_id,t.turn_seq,t.active_take_id,t.phase_b1_status,t.phase_b2_status,
-      k.provenance->>'seat' AS seat,coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) AS state_seq
+      k.provenance->>'seat' AS seat,case
+        when t.phase_b2_status='settled' and (k.provenance->>'settledStateSeq')::bigint<=${stop}
+          and not exists (select 1 from rpe_v5.rpe_chronicle_turn n where n.world_id=t.world_id
+            and n.branch_id=t.branch_id and n.turn_seq>t.turn_seq and n.committed_state_seq<=(k.provenance->>'settledStateSeq')::bigint)
+        then greatest((k.provenance->>'settledStateSeq')::bigint,k.post_turn_state_seq,t.committed_state_seq)
+        else coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq) end AS state_seq
     FROM rpe_v5.rpe_chronicle_turn t LEFT JOIN rpe_v5.rpe_chronicle_take k
       ON k.world_id=t.world_id AND k.branch_id=t.branch_id AND k.turn_seq=t.turn_seq AND k.take_id=t.active_take_id
     WHERE t.world_id=${worldId} AND t.branch_id=${branchId}

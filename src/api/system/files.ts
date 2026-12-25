@@ -6,7 +6,8 @@ import { createPostgresPool } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { BoundedLru, defineAsyncOp } from "../../supervisor";
 import { branch } from "../../kernel/cow/read";
-import { appendContent, artifactCut, layers, logicalPath, overrides, resolveParts, resolveArtifact, safePath, shipped,
+import { parseWorkflow, workflowPath } from "../../guidance/workflows";
+import { compositionMode, appendContent, artifactCut, layers, logicalPath, overrides, resolveParts, resolveArtifact, safePath, shipped,
   shippedFiles, spellings, type Layer } from "../../guidance/artifacts";
 import { stripWorldGuidanceMembraneOp, type ImportedReference } from "../../guidance";
 import { advanceSettingsRevision, guidanceRevision } from "../../guidance/revision";
@@ -171,7 +172,7 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
   if (offset>row.bytes || (bytes[full?offset:0]&192)===128) invalid();
   let end=full ? bytes.length : Math.min(bytes.length,65536);
   while (end>0 && (bytes[end]&192)===128) end--;
-  return {path:q.path,layer:row.layer,mode:row.mode,revision:row.revision,off:row.off,
+  return {path:q.path,compositionMode:compositionMode({layer:row.layer,mode:row.mode,off:row.off}),layer:row.layer,mode:row.mode,revision:row.revision,off:row.off,
     content:bytes.toString("utf8",full?offset:0,end),byteSize:row.bytes,offset,
     nextOffset:full || offset+end===row.bytes ? null : offset+end};
 }
@@ -214,7 +215,7 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
   }
   if (reset) content="";
   const off = "off" in q && q.off!=null ? q.off : old?.off ?? false;
-  let mode = ("mode" in q && q.mode) || old?.mode || "replace";
+  let mode = ("mode" in q && q.mode) || old?.mode || (q.path===studioPath ? "replace" : "append");
   // Rules toggles echo the effective document. Keep the saved suffix when
   // only visibility changed, or re-enabling would append the base twice.
   if (action==="write" && "off" in q && !("mode" in q) && old?.mode==="append"
@@ -222,6 +223,8 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
     content=old.content;
   }
   if (content===undefined) invalid();
+  if (workflowPath(q.path) && !reset && !off && (mode==="replace" || content.startsWith("---")))
+    parseWorkflow(content,q.path.slice(10,-3));
   if (action==="copy" && mode==="append" && old) {
     content=appendContent(q.path,old.content,content);
     mode=old.mode;
@@ -244,6 +247,10 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
     if (!reset) await tx`insert into rpe_v5.rpe_guidance_artifact
       (artifact_id,layer,world_id,rel_path,content,off_flag,base_shipped_sha256,mode,updated_at)
       values(gen_random_uuid(),${level},${world},${logicalPath(q.path)},${content},${off},${base},${mode},${Date.now()})`;
+  }
+  if (workflowPath(q.path)) {
+    const effective=await resolveArtifact(tx,world,await artifactCut(tx,world,branch),q.path,current);
+    if (effective && !effective.off) parseWorkflow(effective.content,q.path.slice(10,-3));
   }
   if (action==="notes") {
     const document=await getFile(tx,{...q,layer:undefined,full:true},current);
@@ -286,6 +293,18 @@ async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
   if (updates) {
     const root=await realpath(c.owner!.providers.workspace);
     await Promise.all(rows.map(async row=>{ row.newShipped=await shipped(root,row.path); }));
+  }
+  for (const row of rows) row.compositionMode=compositionMode({layer:row.layer,mode:row.mode,off:row.off});
+  const selected=rows.filter(row=>workflowPath(row.path));
+  if (selected.length) {
+    const tree=await shippedFiles(await realpath(c.owner!.providers.workspace));
+    const parts=await sql`select path,layer,content,off,mode from (${overrides(sql,files.w,files.cut,selected.map(r=>r.path))}) f limit ${selected.length*3}`;
+    for (const row of selected) {
+      const visible=parts.filter(p=>p.path===row.path && layers.indexOf(p.layer)<=layers.indexOf(row.layer));
+      const part=resolveParts(row.path,visible.map(p=>({layer:p.layer,mode:p.mode,off:p.off,content:p.content})),
+        tree.find(f=>f.path===row.path)?.content);
+      if (part && !part.off) row.workflowObligations=parseWorkflow(part.content,row.path.slice(10,-3)).required;
+    }
   }
   return slice(rows,limit,r=>r.path+":"+r.layer,files.cut?.seq ?? 0,files.cut?.realityId ?? "r1",files.cut?.asOfTurnSeq);
 }
@@ -405,7 +424,15 @@ const documentRoutes=(base:string)=>[
 const pins = { ...scope,path:file };
 const pinRoles = Object.keys(SEAT_EPISTEMIC_MATRIX).map(name=>
   name==="Principal Character" ? "character" : name.toLowerCase().replaceAll(" ","-"));
+const validation=obj({content:str(),path:opt(file),workflowId:opt(id)});
+function validateWorkflow(q:Static<typeof validation>) {
+  if (q.path && !workflowPath(q.path)) invalid();
+  const result=parseWorkflow(q.content,q.workflowId ?? q.path?.slice(10,-3) ?? "draft");
+  return {...result,workflowObligations:result.required};
+}
 export const fileRoutes:Route[] = [
+  ...["/guidance/workflows/validate",branchPath+"/guidance/workflows/validate"].map(path=>
+    route("POST",path,"owner",validation,async (_,q)=>validateWorkflow(q),"main")),
   ...documentRoutes("/files"),...documentRoutes("/guidance/artifacts"),
   opsRoute("POST","/guidance/merge",merge,(c,q)=>run(c,"merge",q)),
   route("GET",branchPath+"/table-pact","play",empty,c=>storyFile(c,"BOUNDARIES.md")),

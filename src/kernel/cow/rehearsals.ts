@@ -2,12 +2,14 @@
 import type { TransactionSql } from "postgres";
 import { kernelValidators, type NativeCanonActivation, type CanonActivationRule } from "../types";
 import { branchTables, pruneSearchVectors } from "../ddl/registry";
-import { atomic, branch, json, realityAt, type Database, type BranchHeader } from "./read";
-import { advance, HeadSeqConflictError, lockBranch, type WriteRequest } from "./write";
+import { flightLog } from "../log";
+import { atomic, branch, json, realityAt, effective, lineage, readCut, type Cut, type EntityState, type Database, type BranchHeader } from "./read";
+import { advance, commitKernelMutation, HeadSeqConflictError, lockBranch, type WriteRequest } from "./write";
 import { checkProtectedUnknowns, ProtectedUnknownLockedError } from "../entities/locks";
 
 type Exit = WriteRequest & { expectedParentHeadSeq: number };
 type Discoveries = Exit & {
+  promoteReferencedEntityIds?:string[];
   layer1Truths: { slug: string; title: string; markdownTemplate: string; entityId?: string; nativeActivation?: NativeCanonActivation; activationRule?: CanonActivationRule }[];
   layer4Horizons: { horizonId: string; title: string; kind: "arc" | "thread" | "horizon" | "quest";
     payload: Record<string, unknown>; dueClockMs?: number }[];
@@ -33,7 +35,7 @@ async function settle(tx: TransactionSql, h: BranchHeader, parentId?: string) {
       await tx`DELETE FROM ${name} WHERE ${own}`;
       continue;
     }
-    if (t.scope === "branch_head_ptr") {
+    if (t.scope === "branch_head_ptr" || (!t.stateSeqCol && t.pkCols.includes("branch_id"))) {
       const equal = t.pkCols.filter(k=>k !== "branch_id")
         .map(k=>tx`p.${tx(k)}=c.${tx(k)}`).reduce((a,b)=>tx`${a} AND ${b}`);
       await tx`DELETE FROM ${name} p USING ${name} c WHERE p.branch_id=${parentId}
@@ -62,18 +64,104 @@ export function promoteRehearsalToCanon(sql: Database, q: Exit) {
       active_reality_id=${h.activeRealityId},updated_at=${Date.now()} WHERE world_id=${h.worldId}
       AND branch_id=${h.parentBranchId} AND disposition='live' AND head_seq=${q.expectedParentHeadSeq}
       AND head_seq=${h.forkStateSeq} RETURNING head_seq`;
-    if (!updated) throw new HeadSeqConflictError(q.expectedParentHeadSeq);
+    if (!updated) throw new HeadSeqConflictError(q.expectedParentHeadSeq,{options:["promote_as_branch","rebase","archive_swap"]});
     const result = await settle(tx, h, h.parentBranchId);
     await tx`UPDATE rpe_v5.rpe_branch SET rph_session_id=${archivedParentRphSessionId}
       WHERE world_id=${h.worldId} AND branch_id=${h.branchId}`;
+    flightLog.info({...parent,area:"turn",event:"rehearsal.promoted",message:"Rehearsal promoted",data:{headSeq:h.headSeq}});
     return { ...result, archivedParentRphSessionId, headTurnSeq: h.headTurnSeq, parentBranchId: h.parentBranchId, headSeq: Number(updated.head_seq) };
   });
 }
+function closureFault(handles:string[]):never {
+  throw Object.assign(new Error("Unresolved discovery links"),{code:"referential_closure_conflict",status:409,
+    details:{unresolved:handles}});
+}
+
+async function referenced(tx:TransactionSql,q:Discoveries,parent:Cut,child:Cut) {
+  const entities=new Set<string>(),relations=new Set<string>(),wiki=new Set<string>();
+  const requested=new Set(q.promoteReferencedEntityIds);
+  const supplied=new Set(q.layer1Truths.map(t=>t.slug));
+  const unresolved=new Set<string>();
+  function visit(value:unknown,field="") {
+    if (Array.isArray(value)) {for (const v of value) visit(v,field);return;}
+    if (value && typeof value==="object") {
+      for (const [k,v] of Object.entries(value)) visit(v,k);
+      return;
+    }
+    if (typeof value!=="string" || !value) return;
+    if (/(?:entity|actor|place|owner|subject|target|person|item|vehicle|container)Ids?$/i.test(field)) entities.add(value);
+    if (/relationIds?$/i.test(field)) relations.add(value);
+    if (/(?:wiki|article)Slugs?$/i.test(field)) wiki.add(value);
+    for (const match of value.matchAll(/(?:^|[\s([{])(entity|relation|wiki):([\w@:.-]+)/gu))
+      (match[1]==="wiki" ? wiki : match[1]==="relation" ? relations : entities).add(match[2].replace(/\.$/,""));
+    for (const match of value.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/gu)) {
+      const key=match[1].trim();
+      if (!/^(?:entity|relation|wiki):/.test(key)) wiki.add(key);
+    }
+    for (const match of value.matchAll(/\{\{\s*(?:entity|name|place|pronoun)\s*\(\s*["']([^"']+)["']/gu)) entities.add(match[1]);
+  }
+  visit(q.layer1Truths);
+  visit(q.layer4Horizons);
+  const promoted:EntityState[]=[];
+  const seen=new Set<string>();
+  // Walk the approved subgraph in breadth-first batches. Never pull unrelated
+  // entities or allow an approval to overwrite a live parent identity.
+  while (entities.size) {
+    const ids=[...entities].filter(id=>!seen.has(id));
+    entities.clear();
+    if (!ids.length) break;
+    const existing=await tx`select entity_id,deleted from (${effective(tx,parent)}) e
+      where entity_id=any(${ids}::text[]) limit ${ids.length}`;
+    const known=new Set(existing.map(e=>e.entity_id));
+    for (const e of existing) if (e.deleted) unresolved.add("entity:"+e.entity_id);
+    const missing=ids.filter(id=>!known.has(id));
+    const selected=missing.filter(id=>requested.has(id));
+    const rows=selected.length ? await tx`select entity_id,state_json from (${effective(tx,child)}) e
+      where entity_id=any(${selected}::text[]) and not deleted limit ${selected.length}` : [];
+    for (const id of ids) seen.add(id);
+    for (const row of rows) {
+      const e=row.state_json as EntityState;
+      visit(e);
+      known.add(e.entityId);
+      promoted.push(e);
+    }
+    for (const id of missing) if (!known.has(id)) unresolved.add("entity:"+id);
+  }
+  for (const id of requested) if (!promoted.some(e=>e.entityId===id)) unresolved.add("entity:"+id);
+  if (relations.size) {
+    const rows=await tx`select distinct on (relation_id) relation_id,deleted from (${lineage(tx,parent)}) l
+      join rpe_v5.rpe_relation_rev r using(branch_id) where r.world_id=${parent.worldId}
+      and r.reality_id=${parent.realityId} and r.state_seq<=l.max_seq and relation_id=any(${[...relations]}::text[])
+      order by relation_id,l.ord desc,r.state_seq desc limit ${relations.size}`;
+    for (const row of rows) if (!row.deleted) relations.delete(row.relation_id);
+    for (const id of relations) unresolved.add("relation:"+id);
+  }
+  if (wiki.size) {
+    const rows=await tx`select distinct on (slug) slug,deleted from (${lineage(tx,parent)}) l
+      join rpe_v5.rpe_wiki_article a using(branch_id) where a.world_id=${parent.worldId} and a.state_seq<=l.max_seq
+        and slug=any(${[...wiki]}::text[]) order by slug,l.ord desc,a.state_seq desc limit ${wiki.size}`;
+    for (const row of rows) if (!row.deleted) wiki.delete(row.slug);
+    for (const slug of wiki) if (!supplied.has(slug)) unresolved.add("wiki:"+slug);
+  }
+  if (unresolved.size) closureFault([...unresolved]);
+  return promoted;
+}
+
 export function keepDiscoveriesAndDiscardTake(sql: Database, q: Discoveries) {
   return atomic(sql, async tx => {
     const h = await rehearsal(tx, q);
     if (!q.layer1Truths.length && !q.layer4Horizons.length) throw new Error("Select a discovery");
-    const p = await advance(tx, { ...q, branchId: h.parentBranchId, expectedHeadSeq: q.expectedParentHeadSeq });
+    const request={...q,branchId:h.parentBranchId,expectedHeadSeq:q.expectedParentHeadSeq};
+    await lockBranch(tx,request);
+    const parent=await readCut(tx,request);
+    if (parent.headSeq!==q.expectedParentHeadSeq || parent.disposition!=="live")
+      throw new HeadSeqConflictError(q.expectedParentHeadSeq);
+    const entities=await referenced(tx,q,parent,await readCut(tx,q));
+    if (entities.length) {
+      const committed=await commitKernelMutation(tx,{...request,opKind:"rehearsal.discovery",entities});
+      request.expectedHeadSeq=committed.headSeq;
+    }
+    const p=await advance(tx,request);
     if (!await realityAt(tx, p)) throw new Error("Parent reality not found");
     const truths = q.layer1Truths.map(t => {
       const a = t.activationRule;
@@ -87,7 +175,7 @@ export function keepDiscoveriesAndDiscardTake(sql: Database, q: Discoveries) {
       return { ...t,nativeActivation };
     });
     await tx`SELECT pg_advisory_xact_lock_shared(2,hashtext(${p.worldId}))`;
-    const hit = await checkProtectedUnknowns(tx, { ...p, claimSummary: JSON.stringify(q.layer1Truths) });
+    const hit = await checkProtectedUnknowns(tx, { ...p, claimSummary: JSON.stringify([q.layer1Truths,q.layer4Horizons]) });
     if (hit.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(hit.lockId);
     if (q.layer1Truths.length) {
       await tx`INSERT INTO rpe_v5.rpe_wiki_article(world_id,branch_id,slug,title,entity_id,markdown_template,

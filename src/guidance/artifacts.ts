@@ -136,11 +136,15 @@ export function appendContent(path:string,base:string,text:string) {
   return (Object.keys(header).length ? "---\n"+JSON.stringify(header,null,2)+"\n---\n" : "")+joinText(a.body,b.body);
 }
 
+export function compositionMode(part:Pick<Part,"off"|"layer"|"mode">) {
+  return part.off ? "suppressed" : part.layer==="shipped" ? "inherited" :
+    part.mode==="replace" ? "full_override" : "append_supplement";
+}
 export function resolveParts(path:string,parts:Part[],current?:string|null): Part|undefined {
   let result:Part|undefined = current==null ? undefined : {layer:"shipped",off:false,mode:"replace",content:current};
-  for (const part of parts.sort((a,b)=>layers.indexOf(a.layer)-layers.indexOf(b.layer))) {
-    const inherit = !part.off && !result?.off && part.mode==="append";
-    result={...part,content:inherit && result ? appendContent(path,result.content,part.content) : part.content};
+  for (const part of parts.toSorted((a,b)=>layers.indexOf(a.layer)-layers.indexOf(b.layer))) {
+    const inherit = !part.off && !result?.off && (part.mode ?? "append")==="append";
+    result={...part,mode:part.mode ?? "append",content:inherit && result ? appendContent(path,result.content,part.content) : part.content};
   }
   return result;
 }

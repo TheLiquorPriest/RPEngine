@@ -14,6 +14,8 @@ import { pov } from "./blueprint";
 import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
+import { promiseRoutes } from "../routes/promises";
+import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
 import { history } from "./history";
 import { stage, uploadMedia } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
@@ -21,7 +23,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -156,6 +158,12 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   } catch (e) {
     if (c.session && !(await c.sql`select 1 from rpe_v5.rpe_branch where world_id=${w} and rph_session_id=${c.session} limit 1`).length)
       await daemon.catalog.deleteSession(c.session);
+    const fault=e as {code?:string;details?:Record<string,unknown>};
+    if (fault?.code==="conservation_undo_conflict" || fault?.code==="referential_closure_conflict") {
+      const message=fault.code==="conservation_undo_conflict" ? "One part of this change has moved on. Review the affected records." :
+        "Some discoveries refer to records outside the parent branch.";
+      return Response.json({error:{code:fault.code,message,details:fault.details}},{status:409});
+    }
     throw e;
   }
 }

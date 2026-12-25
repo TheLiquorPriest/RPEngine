@@ -33,7 +33,7 @@ export const BlueprintVerbSpecSchema = obj({
 export type BlueprintVerbSpec = Static<typeof BlueprintVerbSpecSchema>;
 export const hookEventSchema = oneOf(["beforeEvent","onEvent","onClockTick","onTurnClose","onBeforeVerb","onAfterVerb","onPeriodTick","onEntityDeath"]);
 export const BlueprintHookSpecSchema = obj({
-  hookId: id, event: hookEventSchema, priority: int(), eventFilter: opt(text), scheduleId: opt(id),
+  hookId: id, hookClass: opt(oneOf(["transactional","advisory"])), event: hookEventSchema, priority: int(), eventFilter: opt(text), scheduleId: opt(id),
   minGranularity: oneOf(["narrative","detailed","simulation"]), handlerSource: text,
 });
 export type BlueprintHookSpec = Static<typeof BlueprintHookSpecSchema>;

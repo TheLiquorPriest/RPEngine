@@ -6,6 +6,7 @@ import { cursorHost, KernelCursors } from "./host";
 import { RecordSession, recordConflict } from "./records";
 import type { ViewerMembrane } from "./query";
 import { atomic, json, realityAt, type Cut, type Database } from "../../kernel/cow/read";
+import { flightLog } from "../../kernel/log";
 import { mutate } from "../../kernel/cow/write";
 import type { Delta } from "../../kernel/cow/projections";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
@@ -15,7 +16,13 @@ import { budgetFault, GuestBudget, topologicalRanks, type BlueprintExecutor, typ
 import type { BlueprintBundle, BlueprintEvent, BlueprintVerbSpec } from "./schema";
 import { configureBlueprint, loadSnapshot, lockedCut, mountsAt, tickAt, type BlueprintMount, type BlueprintWrite } from "./store";
 
+export const advisoryChannel="rpe_blueprint_advisory";
+const deferred=Symbol("postCommitHook");
+type Deferred={blueprintId:string;semver:string;hookId:string;event:BlueprintEvent;ancestors:string[];args:unknown};
 export interface CascadeOptions extends BlueprintWrite {
+  literaryTurnSeq?:number;
+  pathEpoch?:number;
+  [deferred]?:Deferred;
   seed?: bigint;
   limits?:BlueprintLimits;
   viewerMembrane?:ViewerMembrane;
@@ -141,7 +148,8 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   const calls: NonNullable<Delta["blueprintCalls"]> = [];
   const rolls: {sides:number;value:number}[] = [];
   const summaries: string[] = [];
-  const args = "args" in q ? q.args : {};
+  const task=q[deferred],pending:Deferred[]=[];
+  const args = "args" in q ? q.args : task?.args ?? {};
   let output: unknown;
   function snapshot(m: Active,event?: BlueprintEvent,inputs=args) {
     if (m.bundle.tables?.length) return {granularity:m.granularity,sovereignty:c.sovereigntyProfile,args:inputs,event,
@@ -207,10 +215,25 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
       ["onClockTick","onTurnClose","beforeEvent","onEvent","onBeforeVerb","onAfterVerb","onEntityDeath","onPeriodTick"].includes(event.type) ? [event.type] : ["beforeEvent","onEvent"];
     for (const phase of phases) for (const {m,h} of hooks) {
       if (h.event!==phase || (h.eventFilter && h.eventFilter!==event.type && h.eventFilter!==phase)) continue;
+      const selected=task?.event===event;
+      if (selected && (task.blueprintId!==m.blueprintId || task.semver!==m.semver || task.hookId!==h.hookId)) continue;
+      const advisory=h.hookClass==="advisory" || (h.hookClass==null &&
+        phase!=="onBeforeVerb" && phase!=="onEntityDeath" &&
+        (m.blueprintId==="castlife" || /(?:^|_)(?:flavor|rumor|suggestion)(?:_|$)/.test(h.hookId)));
+      if (selected && !advisory) throw new Error("Advisory hook definition changed");
+      if (advisory && !selected) {
+        if (event.scheduleId && (phase==="onClockTick" || phase==="onPeriodTick") && event.scheduleId!==h.scheduleId) continue;
+        if (dryRun) continue;
+        const key=JSON.stringify([m.blueprintId,h.hookId,event.entityId]);
+        const ancestors=task?.ancestors ?? [];
+        if (ancestors.includes(key) || ancestors.length>=64 || pending.length>=64) throw new Error("Advisory hook cycle or cascade limit");
+        pending.push({blueprintId:m.blueprintId,semver:m.semver,hookId:h.hookId,event,ancestors:[...ancestors,key],args});
+        continue;
+      }
       if (phase==="onClockTick" || phase==="onPeriodTick") {
         if (event.scheduleId && event.scheduleId!==h.scheduleId) continue;
         if (!event.periodKey || !event.entityId || !h.scheduleId) throw new Error("A tick needs an entity, schedule and period");
-        const key = {blueprintId:m.blueprintId,scheduleId:h.scheduleId,entityId:event.entityId,periodKey:event.periodKey};
+        const key = {blueprintId:m.blueprintId,scheduleId:selected ? h.scheduleId+":"+h.hookId : h.scheduleId,entityId:event.entityId,periodKey:event.periodKey};
         const identity = JSON.stringify(key);
         if (!posting.has(identity)) {
           if (effects.ticks.has(identity) || await tickAt(tx,c,key)) continue;
@@ -225,6 +248,19 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
 
   if (root) output=await call(root.m,root.verb.name,root.verb.handlerSource,1,args,undefined,root.verb);
   if ("events" in q) for (const event of q.events) await emit(event,0);
+  if (task && !hooks.some(({m,h})=>m.blueprintId===task.blueprintId && m.semver===task.semver && h.hookId===task.hookId))
+    throw new Error("Advisory hook no longer available");
+  // NOTIFY is transactional. The listener cannot see an entry until the entire
+  // owning transaction commits. Recovery uses the same firing ID and row lock.
+  for (const [order,item] of pending.entries()) {
+    const facts={item,order,actorSeat:q.actorSeat,takeId:q.takeId,beatIndex:q.beatIndex,pathEpoch:q.pathEpoch,
+      literaryTurnSeq:q.literaryTurnSeq,entityIds:ids,realityId:c.realityId,clockMs,seed:String(seed),viewerMembrane:viewer};
+    await tx`with queued as (insert into rpe_v5.rpe_system_firing_log
+      (rule_id,world_id,branch_id,turn_seq,entity_id,trigger_facts,outcome,created_at)
+      values('blueprint.hook.queued',${c.worldId},${c.branchId},${q.literaryTurnSeq ?? c.headTurnSeq},
+        ${item.event.entityId ?? null},${json(tx,facts)},'blueprint.hook.queued',${Date.now()}) returning firing_id)
+      select pg_notify(${advisoryChannel},firing_id::text) from queued limit 1`;
+  }
   const hookCalls=hookOrder.length;
   const values = { args,output,bp:root ? { [root.m.blueprintId]:snapshot(root.m).state } : {} };
   const render = (template: string)=>worded(template,values,c,q.actorSeat,seed,root?.verb.audience);
@@ -313,4 +349,47 @@ export function invokeBlueprintVerb(sql: Database,q: BlueprintInvocation,executo
 }
 export function runBlueprintHooks(sql: Database,q: HookInvocation,executor: BlueprintExecutor) {
   return cascade(sql,q,executor);
+}
+
+export async function runAdvisoryHook(sql:Database,firingId:string,executor:BlueprintExecutor,
+  onSuccess:(tx:TransactionSql,scope:{worldId:string;branchId:string},result:BlueprintSuccess)=>Promise<void>) {
+  await atomic(sql,async tx=>{
+    const [row]=await tx`select * from rpe_v5.rpe_system_firing_log where firing_id=${firingId}
+      and rule_id='blueprint.hook.queued' and outcome='blueprint.hook.queued' limit 1 for update`;
+    if (!row) return;
+    const {item,seed,...request}=row.trigger_facts as HookInvocation & {item:Deferred;seed:string};
+    const scope={worldId:String(row.world_id),branchId:String(row.branch_id)};
+    const key="hook:"+item.blueprintId+":"+item.hookId;
+    let outcome="blueprint.hook.advisory_settled";
+    let reason:string|undefined;
+    try {
+      await tx.savepoint(async sub=>{
+        const q={...request,...scope,seed:BigInt(seed),events:[item.event],[deferred]:item};
+        await lockedCut(sub,q);
+        if (q.takeId && q.literaryTurnSeq!=null) {
+          const [active]=await sub`select 1 from rpe_v5.rpe_chronicle_turn where world_id=${scope.worldId}
+            and branch_id=${scope.branchId} and turn_seq=${q.literaryTurnSeq} and active_take_id=${q.takeId}
+            and (${q.pathEpoch ?? null}::int is null or path_epoch=${q.pathEpoch ?? null}) limit 1`;
+          if (!active) {outcome="settlement.epoch_aborted";return;}
+        }
+        if (item.blueprintId==="castlife" && item.event.entityId) {
+          const [busy]=await sub`select 1 from rpe_v5.rpe_structural_claim_lease where world_id=${scope.worldId}
+            and branch_id=${scope.branchId} and claim_key=${"actor:"+item.event.entityId}
+            and holder_stage='live_turn' and expires_at>${Date.now()} limit 1`;
+          if (busy) {outcome="castlife.yielded";return;}
+        }
+        const result=await runBlueprintHooks(sub,q,executor);
+        if (!result.ok) throw new Error(result.fault?.limitKind ?? "Advisory hook refused");
+        await onSuccess(sub,scope,result);
+      });
+    } catch (error) {
+      outcome="blueprint.hook.advisory_fault";
+      reason=error instanceof Error ? error.name : "Error";
+      flightLog.warn({...scope,area:"runtime",event:outcome,turnSeq:Number(row.turn_seq),message:"Advisory hook failed",
+        data:{firingId,blueprintId:item.blueprintId,hookId:item.hookId,reason}});
+    }
+    await tx`update rpe_v5.rpe_system_firing_log set rule_id=${key},outcome=${outcome},
+      trigger_facts=${json(tx,{hookId:item.hookId,blueprintId:item.blueprintId,semver:item.semver,
+        event:item.event.type,takeId:request.takeId,reason})} where firing_id=${firingId}`;
+  });
 }

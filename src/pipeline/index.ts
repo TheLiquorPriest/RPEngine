@@ -3,7 +3,7 @@
 export { pipelineOperations } from "./ops";
 export { SEAT_EPISTEMIC_MATRIX } from "./seats";
 export type * from "./phase-a";
-export type * from "./phase-b2";
+export type * from "./promises";
 export type * from "./prose";
 export type * from "./seats";
 export type * from "./zones";

@@ -9,6 +9,7 @@ import { defineAsyncOp } from "../supervisor/planes";
 import { artifactCut, artifactPage, logicalPath, overrides, resolveParts, safePath, shippedFiles, spellings, type Part } from "./artifacts";
 import { companyRole, filePins, pinnedText, pinRole, parseStudio, reminderPath, reminderRoles, seatStudio, studioPath, visibleDocument } from "./studio";
 import { guidanceRevision } from "./revision";
+import { workflowPath, parseWorkflow } from "./workflows";
 import { publicWorld } from "./world";
 import { castRole } from "../wiki/search/scope";
 
@@ -84,6 +85,7 @@ export const guidanceOverlayOp = defineAsyncOp({
     const files:Record<string,HostGuidanceOverlayFile>=Object.create(null);
     if (!role) files[studioPath]={content:"",off:true,mode:"replace"};
     for (const [path,part] of tree) {
+      if (!part.off && workflowPath(path)) parseWorkflow(part.content,path.slice(10,-3));
       const roles=snapshot.pins.get(path);
       const visible=!part.off && visibleDocument(path,role,reminder) && (!roles?.length || roles.includes(target));
       if (visible && roles?.length) {

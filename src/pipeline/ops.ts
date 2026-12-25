@@ -8,8 +8,8 @@ import { defineAsyncOp } from "../supervisor";
 import { localPlane } from "../supervisor/ipc";
 import { recoverPhaseA1Turn, runPhaseA0Barrier, type RphTurnHost } from "./phase-a";
 import { lockBranch, problem } from "./phase-a/store";
-import { runPhaseB1Settlement } from "./phase-b1";
-import { runPhaseB2Consolidation, type ConsolidationHooks } from "./phase-b2";
+import { runPhaseB1Settlement, runPromiseDag } from "./promises/dag";
+import { runPhaseB2Consolidation, type ConsolidationHooks } from "./promises/clerk";
 import { dispatchTurnSituation, settleStages, deleteTurnFromSeq, selectTake, starTake,
   pruneUnstarredTakes, type SituationAction } from "./situations";
 import { pipelineReads } from "./situations/reads";
@@ -20,7 +20,7 @@ const branch = { worldId:id,branchId:id };
 const turn = { ...branch,turnSeq:seq };
 const checked = { ...turn,expectedHeadSeq:seq };
 const scope = { actorIds:opt(arr(id)),placeIds:opt(arr(id)),entityIds:opt(arr(id)) };
-const take = obj({ ...turn,takeId:opt(id) });
+const take = obj({ ...turn,takeId:opt(id),pathEpoch:opt(seq) });
 const send = obj({ ...branch,...scope,expectedHeadSeq:seq,rawInput:opt(str()),channels:opt(fiveChannelInputSchema),
   oocMode:opt(oneOf(["turn_direction","pure_ruling"])),newestInputMode:opt(newestInputModeSchema),
   workflowOverride:opt(turnWorkflowKindSchema),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
@@ -94,6 +94,8 @@ export function pipelineOperations(sql: Sql, host: RphTurnHost, hooks: Consolida
         const result = await recoverPhaseA1Turn(sql,host,q);
         return { ...result,settlement:await settleStages(sql,host,hooks) };
       } }),
+    settlement: defineAsyncOp({ ...execution,name:"pipeline.settlement",inputSchema:take,
+      fn:async (_,q)=>await runPromiseDag(sql,q,hooks,host.blueprintExecutor) }),
     b1: defineAsyncOp({ ...execution,name:"pipeline.b1",inputSchema:take,
       fn:async (_,q) => await runPhaseB1Settlement(sql,q,host.blueprintExecutor) }),
     b2: defineAsyncOp({ ...execution,name:"pipeline.b2",inputSchema:take,

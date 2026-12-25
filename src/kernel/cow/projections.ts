@@ -283,7 +283,7 @@ async function undoPublication(tx:TransactionSql,c:Cut,d:IngestionDelta,receiptI
 export interface Custody {
   actorId: string; itemId: string; stance: "deceived" | "certain"; deleted?: boolean;
   claim: { lastContainerEntityId: string; lastSlot: string | null; lastKnownTurnSeq: number;
-    takenAtTurnSeq: number; missing?: boolean };
+    takenAtTurnSeq?: number; plantedAtTurnSeq?:number; unawarePlanted?:boolean; lastCheckedTurnSeq?:number; missing?: boolean };
 }
 // CORE §5.1. Undo appends the prior facet at the new clock, including a
 // tombstone when the original write was the first belief on that subject.
@@ -300,6 +300,7 @@ export async function projectBelief(tx: TransactionSql, x: CastBeliefRevision) {
 export interface Delta {
   belief?: CastBeliefRevision;
   custody?: Custody;
+  custodies?: Custody[];
   ingestion?: IngestionDelta;
   memory?: {id:string;actorId:string;previous:object;next:object};
   trial?: { notation:string;total:number;seed:string };
@@ -325,8 +326,7 @@ export async function applyProjections(tx: TransactionSql, c: Cut, d: Delta, rec
   const { worldId: w, branchId: b, realityId: r, headSeq: n } = c;
   if (d.belief) await projectBelief(tx, { ...d.belief, worldId: w, branchId: b, realityId: r,
     stateSeq: n, literaryTurnSeq: c.literaryTurnSeq, beliefRevId: crypto.randomUUID() });
-  if (d.custody) {
-    const x = d.custody;
+  for (const x of d.custodies ?? (d.custody ? [d.custody] : [])) {
     await tx`INSERT INTO rpe_v5.rpe_cast_belief(belief_rev_id,world_id,branch_id,reality_id,actor_id,
       subject_kind,subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,deleted)
       VALUES(gen_random_uuid(),${w},${b},${r},${x.actorId},'item',${x.itemId},'custody',${n},${c.literaryTurnSeq},

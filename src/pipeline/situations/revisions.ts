@@ -11,7 +11,7 @@ import { beatAudience, json } from "../phase-a/store";
 import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
-import { clearBeatIndex } from "../phase-b2";
+import { clearBeatIndex } from "../promises/clerk";
 
 interface EditRef extends TurnRef { takeId?: string; signal?: AbortSignal; expectedHeadSeq: number; cast?: readonly CastSpeaker[] }
 export interface Rewrite {
@@ -57,14 +57,41 @@ async function position(tx: TransactionSql, ref: TurnRef, lastTurnSeq: number) {
   return { historical: ref.turnSeq < lastTurnSeq, downstreamTurns: row.n as number };
 }
 
-async function activate(tx: TransactionSql, target: TakeRef, situation: string, head: number) {
+async function activate(tx: TransactionSql, target: TakeRef, situation: string, head: number, reopenFrom?:number) {
   const { worldId, branchId, turnSeq, takeId } = target;
-  await tx`UPDATE rpe_v5.rpe_chronicle_turn SET active_take_id=${takeId},phase_b2_status='pending',
+  const [previous]=await tx`select active_take_id,path_epoch from rpe_v5.rpe_chronicle_turn
+    where world_id=${worldId} and branch_id=${branchId} and turn_seq=${turnSeq} for update`;
+  const [current]=await tx`UPDATE rpe_v5.rpe_chronicle_turn SET path_epoch=path_epoch+1,active_take_id=${takeId},phase_b2_status='pending',
       committed_state_seq=(SELECT post_turn_state_seq FROM rpe_v5.rpe_chronicle_take
         WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${takeId}),
       phase_b1_status=CASE WHEN turn_seq=${head} THEN 'pending' ELSE phase_b1_status END,
       situations=array_append(array_remove(situations,${situation}),${situation})
-    WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq}`;
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} returning path_epoch`;
+  await tx`update rpe_v5.rpe_chronicle_take set path_epoch=${current.path_epoch}
+    where world_id=${worldId} and branch_id=${branchId} and turn_seq=${turnSeq} and take_id=${takeId}`;
+  // A selection restores that take's ledger. A rewrite inherits the prefix and
+  // reopens only its suffix. Keep receipts as evidence against double posting.
+  const source=reopenFrom===undefined ? takeId : previous.active_take_id;
+  const reopen=tx`p.beat_index>=${reopenFrom ?? null}::int and p.status<>'superseded'`;
+  await tx`with ${lineage(tx,target)}, latest as (
+    select distinct on (d.promise_id) d.promise_id,d.state_seq,d.branch_id from lineage l
+      join rpe_v5.rpe_promise_ledger d on d.world_id=l.wid and d.branch_id=l.bid and d.state_seq<=l.cap
+      where d.literary_turn_seq=${turnSeq} and d.take_id=${source}
+      order by d.promise_id,l.hop desc,d.state_seq desc)
+    insert into rpe_v5.rpe_promise_ledger
+    select (jsonb_populate_record(p,jsonb_build_object('path_epoch',${current.path_epoch}::int,
+      'take_id',${takeId}::text,'branch_id',${branchId}::text,'state_seq',b.head_seq,'created_at',${Date.now()}::bigint,
+      'patches_jsonb',case when ${reopen} then '[]'::jsonb else p.patches_jsonb end,
+      'prose_additions_md',case when ${reopen} then '' else p.prose_additions_md end,
+      'landed_otherwise_jsonb',case when ${reopen} then null else p.landed_otherwise_jsonb end,
+      'settled_at_state_seq',case when ${reopen} then null else p.settled_at_state_seq end,
+      'spec_jsonb',case when ${reopen} and p.reconciliation_unit_key is not null
+        and p.patches_jsonb->-1 ? 'receiptId' then p.spec_jsonb||jsonb_build_object(
+          'priorPostingReceiptId',p.patches_jsonb->-1->>'receiptId') else p.spec_jsonb end,
+      'status',case when ${reopen} or p.status='claimed' then 'promised' else p.status end))).*
+    from latest d join rpe_v5.rpe_promise_ledger p using(branch_id,promise_id,state_seq)
+      join rpe_v5.rpe_branch b on b.world_id=p.world_id and b.branch_id=${branchId}
+    where p.world_id=${worldId} and not p.deleted`;
   await clearBeatIndex(tx,target);
   if (turnSeq < head) {
     // Repoint each downstream causal link to the selected predecessor. Existing
@@ -134,7 +161,7 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
       const heard=new Map(projected.map(w=>[w.actorId,w]));
       for (const old of row.place_id ? row.heard : []) {
         const next=heard.get(old.actorId);
-        if (!next || old.clarity!=="clear") heard.set(old.actorId,{...old,perceivedText:old.clarity==="clear" ? beat.prose:"…"});
+        if (!next || old.clarity!=="clear") heard.set(old.actorId,{...old,perceivedText:old.clarity==="clear" ? beat.prose : next?.clarity===old.clarity ? next.perceivedText : old.perceivedText});
       }
       const stored=await tx`WITH ${lineage(tx,ref)} SELECT i.actor_id,i.clarity,i.perceived_text
         FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=l.wid AND i.branch_id=l.bid
@@ -266,9 +293,9 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
       head.stateSeq=next.seq;
       await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,committed_state_seq,
         prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,phase_b1_status,phase_b2_status,
-        bookmarked,chapter_title,created_at)
+        bookmarked,chapter_title,created_at,path_epoch,exclude_player_input,exclude_ai_reply,send_time_leave_out)
         SELECT world_id,${branchId},turn_seq,${target.takeId},${next.seq},prior_committed_state_seq,workflow_kind,situations,
-          player_input_raw,player_channels,'pending','pending',bookmarked,chapter_title,created_at
+          player_input_raw,player_channels,'pending','pending',bookmarked,chapter_title,created_at,path_epoch,exclude_player_input,exclude_ai_reply,send_time_leave_out
         FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND turn_seq=${turnSeq}`;
       await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET branch_id=${branchId},state_seq=${next.seq}
         WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND take_id=${target.takeId}`;
@@ -288,7 +315,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
       realityId: previous.provenance.realityId, clock: previous.provenance.startClock, after: outcomes });
     await writeSuffix(tx,target,previous,0,rewrite.beats,ask.cast ?? [],"beat");
     if (carry) await syncLived(tx,target,previous,0);
-    await activate(tx,target,"swipe",head.lastTurnSeq);
+    await activate(tx,target,"swipe",head.lastTurnSeq,carry ? 0 : undefined);
     ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });
@@ -336,7 +363,7 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
         WHERE beat_index>${from} ORDER BY beat_index`;
     }
     const dropped = await syncLived(tx,ref,old,from);
-    await activate(tx,ref,kept ? historical ? "earlier" : "edited" : "revise",head.lastTurnSeq);
+    await activate(tx,ref,kept ? historical ? "earlier" : "edited" : "revise",head.lastTurnSeq,historical ? undefined : from);
     ask.signal?.throwIfAborted();
     return { ...preview, ...ref, replacedTakeId:old.take_id,kept, dropped, previewOnly: false as const };
   });

@@ -1,6 +1,6 @@
 // CORE §2.1, §3.1 and §3.3. One lock, CAS and causal receipt for a complete mutation.
-import type { TransactionSql } from "postgres";
-import { materializeBranchSnapshot, snapshotWorker, type SnapshotOptions } from "./index";
+import type { TransactionSql, Row } from "postgres";
+import { materializeBranchSnapshot, storyTimeCut, snapshotWorker, type SnapshotOptions } from "./index";
 import { atomic, branchHeader, effective, json, lineage, realityAt, scopeAt, storyRevisions,
   type Scope, type EntityState, type Cut, type Database } from "./read";
 import { applyProjections, checkBlueprintUniqueKeys, type Delta, type Revision, type StoryHorizon } from "./projections";
@@ -11,6 +11,8 @@ import { kernelValidators, type SovereigntyProfile } from "../types";
 export interface WriteRequest extends Omit<Scope, "asOfTurnSeq" | "asOfStateSeq">, SnapshotOptions {
   expectedHeadSeq: number; literaryTurnSeq?: number | null; actorSeat: string; takeId?: string; beatIndex?: number;
   wordedSummary?: string; blueprintId?: string; blueprintSemver?: string;
+  conservationGroupId?:string;
+  readVersionVector?:Readonly<Record<string,number>>;
   callerRole?: string; confirmProtectedUnlock?: boolean;
   scopeTags?: string[]; claimSummary?: string; sourceReceiptIds?: string[]; signal?: AbortSignal;
 }
@@ -28,7 +30,7 @@ export interface MutationResult {
 export class HeadSeqConflictError extends Error {
   readonly status = 409;
   readonly code = "head_seq_conflict";
-  constructor(readonly expectedHeadSeq: number) {
+  constructor(readonly expectedHeadSeq: number,readonly details?:Record<string,unknown>) {
     super("The branch changed. Refresh it and try again.");
     this.name = "HeadSeqConflictError";
   }
@@ -75,11 +77,12 @@ function validate(state: EntityState) {
   }
 }
 
-async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
+async function capture(tx: TransactionSql, c: Cut, revisions: Revision[],reads:Record<string,number>) {
   const keys = revisions.map(v => [v.realityId, v.entity.entityId]);
   if (new Set(keys.map(k => JSON.stringify(k))).size !== keys.length) throw new Error("Duplicate revision");
-  const rows = await tx`SELECT e.state_json,e.reality_id,e.entity_id FROM (${effective(tx, c, true)}) e
+  const rows = await tx`SELECT e.state_json,e.reality_id,e.entity_id,e.state_seq FROM (${effective(tx, c, true)}) e
     JOIN jsonb_array_elements(${json(tx, keys)}) k ON e.entity_id=k->>1 AND e.reality_id=k->>0 LIMIT ${keys.length}`;
+  for (const row of rows) reads["entity:"+row.reality_id+":"+row.entity_id] ??= Number(row.state_seq);
   const byId = new Map(rows.map(r => [JSON.stringify([r.reality_id, r.entity_id]), r.state_json as EntityState]));
   return revisions.map(({ realityId, entity }, i) => {
     validate(entity);
@@ -94,6 +97,16 @@ async function capture(tx: TransactionSql, c: Cut, revisions: Revision[]) {
       isPublicBaseline: entity.isPublicBaseline ?? false };
     return { realityId, entity: old ?? { ...revisions[i].entity, deleted: true } };
   });
+}
+
+function vectorKeys(d:Delta) {
+  return [
+    ...d.revisions?.map(r=>"entity:"+r.realityId+":"+r.entity.entityId) ?? [],
+    ...d.relations?.map(r=>"relation:"+r.relationId) ?? [],
+    ...(d.custodies ?? (d.custody ? [d.custody] : [])).map(x=>"custody:"+x.actorId+":"+x.itemId),
+    ...d.blueprints?.map(({kind,key})=>"store:"+kind+":"+JSON.stringify(Object.entries(key).sort(([a],[b])=>a.localeCompare(b)))) ?? [],
+    ...d.realities?.map(r=>"clock:"+r.realityId) ?? [],
+  ];
 }
 
 export async function mutate(sql: Database, q: WriteRequest, opKind: string, build: Build, journalId?: string): Promise<MutationResult> {
@@ -118,7 +131,8 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       after.sourceReceiptIds = ids;
     }
     const revs = after.revisions ?? [];
-    if (revs.length) before.revisions = await capture(tx, c, revs);
+    let reads={...q.readVersionVector};
+    if (revs.length) before.revisions = await capture(tx, c, revs,reads);
     const ids = [...new Set([...(change.targetEntityIds ?? []), ...revs.map(v => v.entity.entityId)])];
     if (!after.lock && !after.story?.deleted) {
       // Check the complete proposed text under the world fence, including
@@ -139,13 +153,25 @@ export async function mutate(sql: Database, q: WriteRequest, opKind: string, bui
       if (check.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(check.lockId);
     }
     if (Buffer.byteLength(JSON.stringify([before, after])) > 4 * 1024 * 1024) throw new RangeError("Receipt too large");
+    const keys=vectorKeys(after);
+    const conserved=revs.some(r=>r.entity.physicalParent || r.entity.physical) ||
+      before.revisions?.some(r=>r.entity.physicalParent || r.entity.physical) || after.relations?.length ||
+      after.custody || after.custodies?.length || after.blueprints?.some(b=>b.kind==="record") ||
+      opKind==="physical.transfer" || opKind.startsWith("belongings.");
+    const group=q.conservationGroupId ?? (conserved && !before.ingestion ? id : null);
+    const writes=Object.fromEntries(keys.map(key=>[key,n]));
+    if (q.sourceReceiptIds?.length) {
+      const sources=await tx`select write_version_vector from rpe_v5.rpe_kernel_receipt
+        where receipt_id=any(${q.sourceReceiptIds}::uuid[]) order by state_seq limit ${q.sourceReceiptIds.length}`;
+      reads=Object.assign({},...sources.map(s=>s.write_version_vector),reads);
+    }
     await tx`INSERT INTO rpe_v5.rpe_kernel_receipt(receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,
       beat_index,world_clock_ms,actor_seat,op_kind,target_entity_ids,target_place_id,before_slice,after_slice,
-      worded_summary,sovereignty_snapshot,blueprint_id,blueprint_semver,created_at)
+      worded_summary,sovereignty_snapshot,blueprint_id,blueprint_semver,created_at,conservation_group_id,read_version_vector,write_version_vector)
       VALUES(${id},${c.worldId},${c.branchId},${c.realityId},${n},${c.literaryTurnSeq},${q.takeId ?? null},${q.beatIndex ?? 0},
         ${change.clockMs ?? h.clockEpochMs},${q.actorSeat},${opKind},${ids},${change.targetPlaceId ?? null},
         ${json(tx, before)},${json(tx, after)},${change.wordedSummary ?? q.wordedSummary ?? opKind},${json(tx, c.sovereigntyProfile)},
-        ${change.blueprintId ?? q.blueprintId ?? null},${change.blueprintSemver ?? q.blueprintSemver ?? null},${Date.now()})`;
+        ${change.blueprintId ?? q.blueprintId ?? null},${change.blueprintSemver ?? q.blueprintSemver ?? null},${Date.now()},${group},${json(tx,reads)},${json(tx,writes)})`;
     if (revs.length) await projectPhysicalChanges(tx, c, revs, id);
     await applyProjections(tx, c, after,id);
     if (supersedes) await tx`UPDATE rpe_v5.rpe_kernel_receipt SET superseded_by_receipt_id=${id}
@@ -197,12 +223,120 @@ export async function commitKernelMutation(sql: Database, q: KernelMutation) {
   }));
 }
 
+function conservationConflict(groupId:string,changedBy:"settling_turn"|"newer_edit",beats:Row[]) {
+  return Object.assign(new Error("A conservation leg has changed."),{status:409,code:"conservation_undo_conflict",
+    details:{conservationGroupId:groupId,changedBy,beats}});
+}
+
+// The first preimage and last postimage of each identity are the endpoints of
+// the whole operation. Restore each identity once even when legs share a store.
+function combine(legs:Row[],side:"before_slice"|"after_slice",groupId:string) {
+  const out:Delta={};
+  const seen=new Set<string>();
+  for (const row of side==="before_slice" ? legs : legs.toReversed()) {
+    const d=row[side] as Delta;
+    for (const v of d.revisions ?? []) {
+      const k=vectorKeys({revisions:[v]})[0];
+      if (!seen.has(k)) (out.revisions ??= []).push(v);
+      seen.add(k);
+    }
+    for (const v of d.relations ?? []) {
+      const k=vectorKeys({relations:[v]})[0];
+      if (!seen.has(k)) (out.relations ??= []).push(v);
+      seen.add(k);
+    }
+    for (const v of d.blueprints ?? []) {
+      const k=vectorKeys({blueprints:[v]})[0];
+      if (!seen.has(k)) (out.blueprints ??= []).push(v);
+      seen.add(k);
+    }
+    for (const v of d.custodies ?? (d.custody ? [d.custody] : [])) {
+      const k=vectorKeys({custody:v})[0];
+      if (!seen.has(k)) (out.custodies ??= []).push(v);
+      seen.add(k);
+    }
+    for (const [key,value] of Object.entries(d)) {
+      if (["revisions","relations","blueprints","custody","custodies","sourceReceiptIds","journal","blueprintCalls"].includes(key)) continue;
+      if (Object.hasOwn(out,key)) throw conservationConflict(groupId,"newer_edit",[]);
+      Object.assign(out,{[key]:value});
+    }
+  }
+  return out;
+}
+
+async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string) {
+  const legs:Row[]=[];
+  for (;;) {
+    const last=legs.at(-1);
+    const page=await tx`select * from rpe_v5.rpe_kernel_receipt where world_id=${c.worldId}
+    and branch_id=${c.branchId} and conservation_group_id=${groupId}
+      ${last ? tx`and (state_seq,receipt_id)>(${last.state_seq},${last.receipt_id})` : tx``}
+      order by state_seq,receipt_id limit 100 for update`;
+    legs.push(...page);
+    if (page.length<100) break;
+  }
+  const ids=legs.map(r=>r.receipt_id);
+  const writes:Record<string,number>=Object.assign({},...legs.map(r=>r.write_version_vector));
+  const keys=Object.keys(writes);
+  const after=combine(legs,"after_slice",groupId);
+  const before=combine(legs,"before_slice",groupId);
+  const targets=[...new Set<string>(legs.flatMap(r=>r.target_entity_ids))];
+  const [newer]=await tx`select actor_seat from rpe_v5.rpe_kernel_receipt k where world_id=${c.worldId}
+    and branch_id=${c.branchId} and state_seq>=${legs[0].state_seq} and receipt_id<>all(${ids}::uuid[])
+    and (k.write_version_vector ?| ${keys}::text[] or k.read_version_vector ?| ${keys}::text[]
+      or k.after_slice->'sourceReceiptIds' ?| ${ids}::text[])
+    order by state_seq desc limit 1`;
+  const beats:Row[]=[];
+  for (;;) {
+    const last=beats.at(-1);
+    const page=await tx`select b.turn_seq::float8 as "turnSeq",b.take_id as "takeId",b.beat_index as "beatIndex"
+    from rpe_v5.rpe_chronicle_beat b where b.world_id=${c.worldId} and b.branch_id=${c.branchId}
+    and (b.receipt_ids && ${ids}::uuid[] or exists (select 1 from rpe_v5.rpe_kernel_receipt r
+      where r.receipt_id=any(b.receipt_ids) and r.state_seq>=${legs[0].state_seq} and r.read_version_vector ?| ${keys}::text[]))
+    ${last ? tx`and (b.turn_seq,b.take_id,b.beat_index)>(${last.turnSeq},${last.takeId},${last.beatIndex})` : tx``}
+    order by b.turn_seq,b.take_id,b.beat_index limit 100`;
+    beats.push(...page);
+    if (page.length<100) break;
+  }
+  const [episode]=await tx`select 1 from rpe_v5.rpe_cast_episode where world_id=${c.worldId}
+    and branch_id=${c.branchId} and source_receipt_ids && ${ids}::uuid[] limit 1`;
+  const pointers=(after.blueprints ?? []).flatMap(v=>v.kind==="record" || v.kind==="component" ? [{
+    bp:v.key.blueprint_id,reality:v.key.reality_id,tableId:v.kind==="record" ? v.key.table_id : v.key.component_id,
+    recordId:v.kind==="record" ? v.key.record_id : v.key.entity_id,seq:writes[vectorKeys({blueprints:[v]})[0]]}] : []);
+  const [moved]=await tx`select 1 where exists (
+    select 1 from jsonb_array_elements(${json(tx,after.revisions ?? [])}) e
+    left join rpe_v5.rpe_kernel_head_ptr h on h.branch_id=${c.branchId} and h.reality_id=e->>'realityId'
+      and h.entity_id=e#>>'{entity,entityId}'
+    where h.state_seq is distinct from (${json(tx,writes)}::jsonb->>('entity:'||(e->>'realityId')||':'||(e#>>'{entity,entityId}')))::bigint)
+    or exists (select 1 from jsonb_array_elements(${json(tx,pointers)}) p
+      left join rpe_v5.rpe_blueprint_head_ptr h on h.branch_id=${c.branchId} and h.reality_id=p->>'reality'
+      and h.blueprint_id=p->>'bp' and h.table_id=p->>'tableId' and h.record_id=p->>'recordId'
+      where h.state_seq is distinct from (p->>'seq')::bigint)
+    or exists (select 1 from jsonb_array_elements(${json(tx,after.relations ?? [])}) p
+      where (select max(state_seq) from rpe_v5.rpe_relation_rev where world_id=${c.worldId} and branch_id=${c.branchId}
+        and reality_id=${c.realityId} and relation_id=p->>'relationId') is distinct from
+        (${json(tx,writes)}::jsonb->>('relation:'||(p->>'relationId')))::bigint)
+    or exists (select 1 from jsonb_array_elements(${json(tx,after.custodies ?? [])}) p
+      where (select max(state_seq) from rpe_v5.rpe_cast_belief where world_id=${c.worldId} and branch_id=${c.branchId}
+        and reality_id=${c.realityId} and actor_id=p->>'actorId' and subject_id=p->>'itemId'
+        and subject_kind='item' and claim_facet='custody') is distinct from
+        (${json(tx,writes)}::jsonb->>('custody:'||(p->>'actorId')||':'||(p->>'itemId')))::bigint)`;
+  const preimages=new Set(vectorKeys(before));
+  if (moved || newer || beats.length || episode || !keys.length || legs.some(r=>r.superseded_by_receipt_id ||
+      r.reality_id!==c.realityId || vectorKeys(r.after_slice).some(k=>!preimages.has(k) || r.write_version_vector[k]!==Number(r.state_seq))))
+    throw conservationConflict(groupId,["Keeper","Clerk","Stage Director"].includes(newer?.actor_seat) ? "settling_turn" : "newer_edit",beats);
+  if (before.blueprints?.length) await checkBlueprintUniqueKeys(tx,c,before.blueprints);
+  await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=${id} where receipt_id=any(${ids}::uuid[])`;
+  return {before:after,after:before,targetEntityIds:targets};
+}
+
 export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: string }) {
-  return mutate(sql, q, "undo", async (tx, c) => {
+  return mutate(sql, q, "undo", async (tx, c, id) => {
     const [r] = await tx`SELECT * FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${q.receiptId}
       AND world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}
-      AND superseded_by_receipt_id IS NULL LIMIT 1 FOR UPDATE`;
-    if (!r || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
+      LIMIT 1 FOR UPDATE`;
+    if (r?.conservation_group_id) return reverseGroup(tx,c,r.conservation_group_id,id);
+    if (!r || r.superseded_by_receipt_id || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
     const publication:Delta["ingestion"]=r.before_slice.ingestion;
     if (publication && (r.op_kind!=="ingestion.commit" || publication.jobId!==r.take_id ||
       Number(r.state_seq)!==q.expectedHeadSeq)) throw new Error("Receipt has downstream effects");
@@ -246,5 +380,24 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
         { status: 409, code: "blueprint_unique_key_conflict" });
     }
     throw error;
+  });
+}
+
+// A trial does not write a clock. The GM can commit exactly that span only
+// between beats, under both its original head and original clock.
+export function advanceStoryTime(sql:Database,q:WriteRequest & {
+  trial:Awaited<ReturnType<typeof storyTimeCut>>;betweenBeats:boolean;
+}) {
+  const {trial}=q;
+  if (!q.betweenBeats || q.actorSeat!=="GM" || q.expectedHeadSeq!==trial.expectedHeadSeq ||
+      q.worldId!==trial.worldId || q.branchId!==trial.branchId || q.realityId && q.realityId!==trial.realityId)
+    throw new HeadSeqConflictError(trial.expectedHeadSeq);
+  return mutate(sql,{...q,realityId:trial.realityId,readVersionVector:{
+    ...q.readVersionVector,["clock:"+trial.realityId]:trial.expectedHeadSeq}},"clock.advance",async(tx,c)=>{
+    const old=await realityAt(tx,c);
+    if (!old || old.clockEpochMs!==trial.fromClockMs) throw new HeadSeqConflictError(q.expectedHeadSeq);
+    const span=await storyTimeCut(tx,c,old.clockEpochMs,trial.toClockMs);
+    if (span.nextClockMs!==trial.nextClockMs) throw new HeadSeqConflictError(q.expectedHeadSeq);
+    return {clockMs:span.nextClockMs,before:{realities:[old]},after:{realities:[{...old,clockEpochMs:span.nextClockMs}]}};
   });
 }

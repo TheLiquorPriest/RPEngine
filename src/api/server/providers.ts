@@ -2,14 +2,16 @@
 import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Sql } from "postgres";
-import { BoundedLru, type KernelSupervisor } from "../../supervisor";
+import { advisoryChannel, runAdvisoryHook } from "../../blueprints/sdk/cascade";
+import { writePressures } from "../../pipeline/blueprints";
+import { BlueprintWorkerPool, BoundedLru, type KernelSupervisor } from "../../supervisor";
 import { guidanceOverlayOp, overlayRevision } from "../../guidance/overlay";
 import { guidanceRevision, revisionChannel } from "../../guidance/revision";
 import { SessionContract, type RphDaemonHandle, type HostGuidanceOverlayResult, builtinProviders, createRphModels, resolveModelInfo, type RphModels, type EmbeddingModel,
   type RphDaemonOptions } from "rp-harness";
 import { createPiEmbeddingDriver, upsertSearchVectors } from "../../wiki/search";
 import { createPiSalienceTransport } from "../../minds/salience";
-import type { ConsolidationHooks } from "../../pipeline/phase-b2";
+import type { ConsolidationHooks } from "../../pipeline/promises/clerk";
 import { ApiFault, type Context } from "./wire";
 
 type Target = { provider:string;modelId:string };
@@ -29,6 +31,35 @@ interface GuidanceHost {
   daemon:()=>RphDaemonHandle|undefined;
   lifetime:AbortSignal;
   log:(error:unknown)=>void;
+}
+
+// Coalesce notifications. Attach before catch-up so an outer commit cannot
+// slip through the subscription gap. A cold, empty queue starts no isolate.
+async function advisoryProvider({sql,lifetime,log}:GuidanceHost) {
+  let draining=false,dirty=false;
+  async function drain() {
+    dirty=true;
+    if (draining || lifetime.aborted) return;
+    draining=true;
+    try {
+      do {
+        dirty=false;
+        const rows=await sql`select firing_id from rpe_v5.rpe_system_firing_log where rule_id='blueprint.hook.queued'
+          and outcome='blueprint.hook.queued' order by created_at,(trigger_facts->>'order')::int,firing_id limit 32`;
+        if (!rows.length) continue;
+        await using pool=new BlueprintWorkerPool();
+        for (const row of rows) {
+          if (lifetime.aborted) return;
+          await runAdvisoryHook(sql,row.firing_id,pool,writePressures);
+        }
+        dirty ||= rows.length===32;
+      } while (dirty && !lifetime.aborted);
+    } finally {draining=false;}
+  }
+  const wake=()=>{void drain().catch(log);};
+  const listener=await sql.listen(advisoryChannel,wake,wake,error=>{if (!lifetime.aborted) log(error);});
+  lifetime.addEventListener("abort",()=>{void listener.unlisten().catch(log);},{once:true});
+  wake();
 }
 
 async function guidanceProvider({sql,connectionUrl,supervisor,daemon,lifetime,log}:GuidanceHost,root:string,shipped:string) {
@@ -148,6 +179,7 @@ export async function createProviders(config: ModelSelection = {},host?: Guidanc
     if (result.stopReason!=="stop" || !output) throw new ApiFault("provider_policy_refusal","The provider returned no picture.");
     return { bytes:Buffer.from(output.data,"base64"),mimeType:output.mimeType };
   }
+  if (host) await advisoryProvider(host);
   const guidance=host ? await guidanceProvider(host,workspace,shipped) : {
     hostGuidance:{ async roots() { return {shipped,workspace}; } },
     async invalidateGuidance() { /* Filesystem roots have no revision listener. */ },

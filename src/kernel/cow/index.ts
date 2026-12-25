@@ -6,12 +6,12 @@ import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, type KernelSupervisor } from "../../supervisor";
 import { kernelValidators, type PostureMode, type SovereigntyProfile, type WorldSurfaceVoice } from "../types";
-import { readCut, atomic, branch, branchHeader, effective, lineage, json, pageSize, scopeAt, slicesAt,
+import { readCut, atomic, branch, branchHeader, effective, lineage, json, pageSize, scopeAt, slicesAt, storyRevisions, type Cut,
   type Database, type BranchKey, type BranchHeader } from "./read";
 
 export { branch, betweenBeatReceipts, entityPage, readCut, type Cut, resolveEntitiesAsOf, type BranchHeader, type BranchKey, type Scope, type Database,
   type EntityQuery, type EntityState, type EntityHead, type PlaceLevel } from "./read";
-export { commitKernelMutation, HeadSeqConflictError, undoKernelReceipt, type KernelMutation,
+export { advanceStoryTime, commitKernelMutation, HeadSeqConflictError, undoKernelReceipt, type KernelMutation,
   type WriteRequest, type MutationResult } from "./write";
 export type { StoryHorizon } from "./projections";
 export { promoteRehearsalToCanon, keepDiscoveriesAndDiscardTake, discardRehearsal } from "./rehearsals";
@@ -248,4 +248,32 @@ export async function clearBranch(tx: TransactionSql, w: string, b?: string) {
       tx`branch_id IN (SELECT branch_id FROM rpe_v5.rpe_branch WHERE world_id=${w})`}
       ${b ? tx`AND branch_id=${b}` : tx``}`;
   }
+}
+
+// CORE §§3.3, 6.6. One frozen query regardless of elapsed minutes. Never treat
+// indexed money amounts or arbitrary sort keys as dates. A period that has
+// already posted is outside the trial even when its due field has not moved.
+export async function storyTimeCut(sql:Database,cut:Cut,fromClockMs:number,toClockMs:number) {
+  if (!Number.isFinite(fromClockMs) || !Number.isFinite(toClockMs) || toClockMs<fromClockMs)
+    throw new RangeError("Invalid story clock span");
+  const rows=await sql<{kind:string;nextClockMs:number;count:number}[]>`with candidates as (
+    select 'horizon' as kind,h.due_clock_ms as due from (${storyRevisions(sql,cut)}) h where not h.deleted
+    union all
+    select d.kind,d.due from (${blueprintRows(sql,cut,"record")}) r cross join lateral (values
+      ('obligation',case when r.table_id='obligations' then r.num_b
+        when jsonb_typeof(r.data_jsonb->'dueAtClockMs')='number' then (r.data_jsonb->>'dueAtClockMs')::float8 end),
+      ('travel',case when r.table_id='travel_segments' then r.num_b
+        when jsonb_typeof(r.data_jsonb->'arrivalClockMs')='number' then (r.data_jsonb->>'arrivalClockMs')::float8 end),
+      ('expiry',case when jsonb_typeof(r.data_jsonb->'expiresAtClockMs')='number' then (r.data_jsonb->>'expiresAtClockMs')::float8
+        when jsonb_typeof(r.data_jsonb#>'{abnormalOverride,expiresAtClockMs}')='number'
+        then (r.data_jsonb#>>'{abnormalOverride,expiresAtClockMs}')::float8 end)
+    ) d(kind,due)
+    where d.due>${fromClockMs} and d.due<=${toClockMs} and coalesce(r.status_key,'') not in ('closed','disputed','suspended','completed','expired')
+      and not exists(select 1 from (${blueprintRows(sql,cut,"tick")}) t
+        where t.blueprint_id=r.blueprint_id and t.entity_id=coalesce(r.owner_entity_id,r.record_id)
+          and t.schedule_id=r.data_jsonb->>'scheduleId' and t.settled_at_clock_ms>=d.due)
+  ) select kind,min(due)::float8 as "nextClockMs",count(*)::int as count from candidates
+    where due>${fromClockMs} and due<=${toClockMs} group by kind order by min(due),kind limit 4`;
+  return {worldId:cut.worldId,branchId:cut.branchId,realityId:cut.realityId,expectedHeadSeq:cut.seq,
+    fromClockMs,toClockMs,nextClockMs:rows[0]?.nextClockMs ?? toClockMs,thresholds:[...rows]};
 }

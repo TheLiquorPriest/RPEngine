@@ -1,0 +1,286 @@
+// API §§3.5, 12.1 and UX §§3.6, 6.7. Subscribe through the shell's existing host.
+// Reads coalesce. A lost acknowledgement only permits a receipt lookup.
+import { headers, mintClientOpId, type StudioTransport } from "../shell/transport";
+import { GatewayError, SignInRequired, StudioError, studioFetch, studioJson } from "../workshop/http";
+import { EventWatermark } from "./watermark";
+import type { CommandReceiptView, EventPage, LiveScope, LiveSnapshot, ObservableLiveTurnStore,
+  TransportState, WaitingDecisionItem } from "./types";
+
+const enc=encodeURIComponent;
+const registry=new WeakMap<StudioTransport,Map<string,ObservableLiveTurnStore>>();
+export function getLiveTurnStore(scope:LiveScope,connection:StudioTransport):ObservableLiveTurnStore {
+  let stores=registry.get(connection);
+  if (!stores) registry.set(connection,stores=new Map());
+  const key=JSON.stringify([scope.worldId,scope.branchId,scope.veil]);
+  const existing=stores.get(key);
+  if (existing) return existing;
+  const store=createStore(Object.freeze({...scope}),connection,()=>stores.delete(key));
+  stores.set(key,store);
+  return store;
+}
+export function clearLiveTurnStores(connection:StudioTransport) {
+  for (const store of registry.get(connection)?.values() ?? []) store.clearAuthScopedState();
+}
+
+function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void):ObservableLiveTurnStore {
+  const identity=connection.identity();
+  if (identity.down!==(scope.veil==="down")) throw new Error("The viewing mode changed.");
+  const base="/api/v1/worlds/"+enc(scope.worldId)+"/branches/"+enc(scope.branchId);
+  const storageKey="rpe.live.pending."+JSON.stringify([scope.worldId,scope.branchId,scope.veil,identity.seatId]);
+  const controller=new AbortController(),{signal}=controller;
+  const listeners=new Set<()=>void>(),answered=new Set<string>();
+  const commands=new Map<string,CommandReceiptView>(),pending=new Map<string,CommandReceiptView>();
+  let mark=new EventWatermark(),snapshot:LiveSnapshot["view"]|null=null;
+  let decisions:readonly WaitingDecisionItem[]=[],pin:string|null=null;
+  let transport:TransportState="reconnecting",revision=0,error:unknown;
+  let headStateSeq=0,headTurnSeq=0,flight:Promise<void>|undefined,dirty=false;
+  let reattach:ReturnType<typeof setTimeout>|undefined,watchGeneration=0;
+  let stopWatch:(()=>void)|undefined,poll:ReturnType<typeof setTimeout>|undefined;
+  const publish=()=>{revision++;for (const listener of listeners) listener();};
+  function persist() {
+    // Only operation IDs survive reload. Never serialize command text, labels or credentials.
+    const ids=[...commands.values()].filter(c=>pending.has(c.opId) || c.status==="verify_status").map(c=>c.opId);
+    try {
+      if (ids.length) sessionStorage.setItem(storageKey,JSON.stringify(ids));
+      else sessionStorage.removeItem(storageKey);
+    } catch (cause) { console.warn("Unable to retain pending operation IDs",cause); }
+  }
+  try {
+    const ids:unknown=JSON.parse(sessionStorage.getItem(storageKey) ?? "[]");
+    if (Array.isArray(ids)) for (const opId of ids) if (typeof opId==="string" && /^[a-f0-9-]{36}$/i.test(opId))
+      commands.set(opId,{opId,status:"verify_status",targetLabel:"",updatedAtMs:Date.now()});
+  } catch (cause) { console.warn("Unable to read pending operation IDs",cause); }
+  function uncertain() {
+    for (const [id,receipt] of commands)
+      if (pending.has(id) || receipt.status==="waiting_to_send" || receipt.status==="held_at_seat")
+        commands.set(id,{...receipt,status:"verify_status"});
+    persist();
+    publish();
+  }
+  function receipt(value:CommandReceiptView) {
+    const old=commands.get(value.opId);
+    if (old && !pending.has(value.opId) && old.status!=="verify_status" && old.updatedAtMs>value.updatedAtMs) return;
+    commands.set(value.opId,value.status==="needs_check" ? {...value,status:"verify_status"} : value);
+    persist();
+  }
+  async function read<T>(path:string,method="GET",body?:object):Promise<T> {
+    signal.throwIfAborted();
+    const response=await studioFetch(base+path,{method,headers:headers(identity),signal,cache:"no-store",
+      body:body && JSON.stringify(body)});
+    if (response.status===401 || response.status===403) {
+      if (response.status===401) clearLiveTurnStores(connection);
+      else store.clearAuthScopedState();
+      throw new SignInRequired();
+    }
+    const data=await studioJson<T>(response,signal);
+    signal.throwIfAborted();
+    return data;
+  }
+  function apply(data:LiveSnapshot) {
+    if (data.view.veil!==scope.veil) throw new Error("The viewing mode changed.");
+    if (data.headStateSeq<headStateSeq || !mark.resync(data.headEventSeq)) return;
+    headStateSeq=data.headStateSeq;
+    headTurnSeq=data.headTurnSeq;
+    snapshot=data.view;
+    if (snapshot.veil==="showrunner") for (const value of snapshot.commandReceipts ?? []) receipt(value);
+    for (const id of answered) if (!snapshot.needsYouNow.some(i=>i.itemId===id)) answered.delete(id);
+    decisions=snapshot.needsYouNow.filter(i=>!answered.has(i.itemId)).sort((a,b)=>a.createdAtMs-b.createdAtMs);
+  }
+  async function catchUp() {
+    if (snapshot) {
+      const page=await read<EventPage>("/live/events?afterEventSeq="+mark.headEventSeq+"&limit=200");
+      let structural=page.gapDetected;
+      if (!structural) for (const event of page.events) {
+        const result=mark.accept(event);
+        if (result==="gap") {structural=true;break;}
+        if (result==="duplicate") continue;
+        if (event.receipt) receipt(event.receipt);
+        if (event.kind!=="delta") structural=true;
+      }
+      if (!structural && page.events.length && mark.headEventSeq===page.headEventSeq && !dirty) return;
+    }
+    apply(await read<LiveSnapshot>("/live"));
+  }
+  function schedule() {
+    clearTimeout(poll);
+    if (!listeners.size || signal.aborted || document.hidden) return;
+    const active=snapshot?.veil==="showrunner" ? snapshot.runEnvelope || snapshot.settlement.stage!=="idle"
+      : snapshot?.settlementStatus==="updating";
+    if (active || error) poll=setTimeout(refresh,error ? 5000 : 1500);
+  }
+  function refresh():Promise<void> {
+    if (signal.aborted || document.hidden) return Promise.resolve();
+    if (flight) {dirty=true;return flight;}
+    clearTimeout(poll);
+    flight=(async()=>{
+      do {
+        dirty=false;
+        try {
+          await catchUp();
+          error=undefined;
+        } catch (cause) {
+          if (signal.aborted) return;
+          error=cause;
+          if (cause instanceof GatewayError) uncertain();
+          break;
+        }
+        publish();
+      } while (dirty && !signal.aborted && !document.hidden);
+    })().finally(()=>{flight=undefined;schedule();if (error && !signal.aborted) publish();});
+    return flight;
+  }
+  function detach() {
+    watchGeneration++;
+    clearTimeout(reattach);
+    reattach=undefined;
+    stopWatch?.();
+    stopWatch=undefined;
+  }
+  function attach() {
+    if (signal.aborted || stopWatch || !listeners.size) return;
+    const generation=++watchGeneration;
+    stopWatch=connection.watch(scope.worldId,scope.branchId,()=>{
+      if (generation!==watchGeneration) return;
+      const current=connection.status();
+      if (current==="Relay" || current==="Direct") transport=current==="Relay" ? "relay_fallback" : "direct_ws";
+      void refresh();
+    },cause=>{
+      if (generation!==watchGeneration) return;
+      detach();
+      disconnect(cause);
+      reattach=setTimeout(attach,2500);
+    });
+  }
+  function disconnect(cause:unknown) {
+    if (signal.aborted) return;
+    transport="reconnecting";
+    error=cause;
+    uncertain();
+    schedule();
+  }
+  const unobserve=connection.observe(state=>{
+    if (state==="identity" || state==="close") return store.clearAuthScopedState();
+    if (state==="drop") return uncertain();
+    if (state==="wake") {if (listeners.size) {attach();void refresh();}return;}
+    transport=state==="Direct" ? "direct_ws" : state==="Relay" ? "relay_fallback" : state==="Offline" ? "offline" : "reconnecting";
+    if (transport==="offline" || transport==="reconnecting") uncertain();
+    else {
+      publish();
+      if (listeners.size) void refresh();
+    }
+  });
+  async function command<T>(path:string,input:object|undefined,method="POST",opId=mintClientOpId(),steer=false):Promise<T> {
+    signal.throwIfAborted();
+    if (pending.has(opId)) throw new Error("This command is already in flight.");
+    const previous=commands.get(opId);
+    const local:CommandReceiptView={opId,targetLabel:previous?.targetLabel ?? "",updatedAtMs:Date.now(),status:"waiting_to_send",kind:path};
+    pending.set(opId,local);
+    commands.set(opId,local);
+    persist();
+    publish();
+    try {
+      const keyed=method==="POST" && !path.startsWith("/live/outline-");
+      const result=await read<T>(path,method,input && (keyed ? {...input,opId} : input));
+      if (steer) receipt(result as CommandReceiptView);
+      else {
+        const status=result && typeof result==="object" && "status" in result ? result.status : undefined;
+        if (status==="preview" || input && "previewOnly" in input && input.previewOnly) commands.delete(opId);
+        else commands.set(opId,{...local,status:status==="target_changed" || status==="expired" ||
+          status==="invalid_effort" ? "rejected" : "applied",updatedAtMs:Date.now()});
+      }
+      return result;
+    } catch (cause) {
+      if (!signal.aborted) {
+        if (cause instanceof StudioError && !(cause instanceof GatewayError)) {
+          commands.set(opId,previous ?? {...local,status:"rejected"});
+          if (String(cause.error.code)==="already_delivered") void verify(opId).catch(e=>{error=e;publish();});
+        } else commands.set(opId,{...local,status:"verify_status"});
+      }
+      throw cause;
+    } finally {
+      pending.delete(opId);
+      if (!signal.aborted) {persist();publish();void refresh();}
+    }
+  }
+  async function verify(opId:string) {
+    const value=await read<CommandReceiptView>("/live/receipts/"+enc(opId));
+    if (value.opId!==opId) throw new Error("This receipt belongs to another command.");
+    receipt(value);
+    publish();
+    return value;
+  }
+  const store:ObservableLiveTurnStore={
+    scope,locallyAnsweredIds:answered,commandReceipts:commands,
+    get transportState(){return transport;},get headEventSeq(){return mark.headEventSeq;},
+    get headStateSeq(){return headStateSeq;},get headTurnSeq(){return headTurnSeq;},
+    get snapshot(){return snapshot;},get needsYouNow(){return decisions;},get pendingAnswerPin(){return pin;},
+    get columnFollow(){return mark.columns;},get streams(){return mark.streams;},
+    get error(){return error;},get revision(){return revision;},
+    subscribe(listener) {
+      signal.throwIfAborted();
+      listeners.add(listener);
+      attach();
+      return ()=>{
+        listeners.delete(listener);
+        if (!listeners.size) {clearTimeout(poll);detach();}
+      };
+    },
+    refresh,
+    setColumnFrozen(id,anchorItemId) {
+      Object.assign(mark.column(id),{followMode:"user_frozen",anchorItemId});
+      publish();
+    },
+    returnColumnLive(id) {
+      Object.assign(mark.column(id),{followMode:"live_following",anchorItemId:null,unreadCount:0});
+      publish();
+    },
+    sendSteer:input=>command("/live/steers",{...input,observedEventSeq:mark.headEventSeq},"POST",mintClientOpId(),true),
+    editSteer:(id,text)=>command("/live/steers/"+enc(id),{text},"PATCH",id,true),
+    withdrawSteer:id=>command("/live/steers/"+enc(id),undefined,"DELETE",id,true),
+    wakeSteerNow:id=>command("/live/steers/"+enc(id)+"/wake",undefined,"POST",id,true),
+    verifyReceipt:verify,
+    changeHold:input=>command("/live/holds",input),
+    requestStop:input=>command("/live/stop",input),
+    hotSwapModel:input=>command("/live/hotswap",input),
+    async resolveNeedsYouNow(id,input) {
+      const item=decisions.find(i=>i.itemId===id);
+      if (pin || !item || item.runId!==input.runId || item.callId!==input.callId || item.seatId!==input.seatId ||
+        item.revision!==input.expectedRevision || item.digest!==input.digest) throw new Error("This decision changed. Refresh the queue.");
+      pin=id;
+      publish();
+      try {
+        const result=await command<Awaited<ReturnType<ObservableLiveTurnStore["resolveNeedsYouNow"]>>>(
+          "/needs-you-now/"+enc(id)+"/resolve",input);
+        if (result.status==="resolved" || result.status==="already_answered") answered.add(id);
+        return result;
+      } catch (cause) {
+        if (cause instanceof StudioError && String(cause.error.code)==="already_answered") answered.add(id);
+        throw cause;
+      } finally {
+        pin=null;
+        decisions=decisions.filter(i=>!answered.has(i.itemId));
+        publish();
+      }
+    },
+    toggleOutlineHold:armed=>command("/live/outline-hold",{armed}),
+    amendOutline:input=>command("/live/outline-amend",input),
+    clearAuthScopedState() {
+      controller.abort();
+      clearTimeout(poll);
+      detach();
+      unobserve();
+      forget();
+      commands.clear();pending.clear();answered.clear();
+      persist();
+      mark=new EventWatermark();
+      headStateSeq=headTurnSeq=0;
+      snapshot=pin=null;
+      decisions=[];
+      error=undefined;
+      transport="offline";
+      publish();
+      listeners.clear();
+    },
+  };
+  return store;
+}

@@ -15,6 +15,14 @@ export function headers(identity:Identity) {
     "x-rpe-veil":identity.down ? "down" : "open",
     ...identity.seatId && identity.down && {"X-Rpe-Step-Into-Seat":identity.seatId} };
 }
+// randomUUID is absent on plain HTTP LAN origins. getRandomValues is available there.
+export function mintClientOpId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  return [...bytes].map((n,i)=>([4,6,8,10].includes(i) ? "-" : "")+n.toString(16).padStart(2,"0")).join("");
+}
 type Segment = string | {data:string;more:boolean};
 function encode(frame:Uint8Array) {
   let text="";
@@ -23,7 +31,7 @@ function encode(frame:Uint8Array) {
 }
 function link(identity:Identity,connected:(route:Transport)=>void,dropped:()=>void):Link & { wake():void } {
   const controller=new AbortController(), {signal}=controller;
-  const id=crypto.randomUUID(), pending:Uint8Array[]=[], early:Uint8Array[]=[];
+  const id=mintClientOpId(), pending:Uint8Array[]=[], early:Uint8Array[]=[];
   let receive:((message:Uint8Array)=>void)|undefined, finish:(()=>void)|undefined;
   let socket:WebSocket|undefined, road:"direct"|"relay"|undefined, opening=false, polling=false;
   let queued=0, partial="", timer:ReturnType<typeof setTimeout>|undefined, tail=Promise.resolve();
@@ -41,7 +49,7 @@ function link(identity:Identity,connected:(route:Transport)=>void,dropped:()=>vo
     clearTimeout(timer);
     controller.abort();
     socket?.close();
-    if (road==="relay" || opening) void exchange("close").catch(()=>undefined);
+    if (road==="relay" || opening) void exchange("close").catch(error=>console.warn("Relay close failed",error));
     pending.length=early.length=0;
     finish?.();
     dropped();
@@ -114,9 +122,19 @@ function link(identity:Identity,connected:(route:Transport)=>void,dropped:()=>vo
   };
 }
 
-export function transport(initial:Identity,show:(state:Transport)=>void) {
+export function transport(initial:Identity,display:(state:Transport)=>void) {
   let current=initial,road:ReturnType<typeof link>|undefined,via:Transport="Reconnecting…";
   const controller=new AbortController(), {signal}=controller;
+  type Notice=Transport|"drop"|"wake"|"identity"|"close";
+  const observers=new Set<(state:Notice)=>void>();
+  let shown:Transport="Reconnecting…";
+  function announce(state:Notice) { for (const observer of observers) observer(state); }
+  function show(state:Transport) {
+    if (shown===state) return;
+    shown=state;
+    display(state);
+    announce(state);
+  }
   const host=createHost({onError:console.error});
   const scope=lifetime();
   let retry:ReturnType<typeof setTimeout>|undefined,backoff=250;
@@ -126,6 +144,8 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     if (signal.aborted) return;
     road=link(current,state=>{via=state;update();},()=>{
       if (signal.aborted) return;
+      via="Reconnecting…";
+      announce("drop");
       update();
       retry=setTimeout(connect,backoff);
       backoff=Math.min(10000,2*backoff);
@@ -153,6 +173,7 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     if (document.hidden) return;
     if (retry!==undefined) connect();
     road?.wake();
+    announce("wake");
     const attempt=probe=new AbortController();
     deadline=setTimeout(()=>{
       if (signal.aborted || document.hidden || attempt.signal.aborted) return;
@@ -179,6 +200,13 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     return client;
   });
   return {opened,
+    identity:()=>current,
+    status:()=>shown,
+    observe(listener:(state:Notice)=>void) {
+      observers.add(listener);
+      listener(shown);
+      return ()=>observers.delete(listener);
+    },
     watch(worldId:string,branchId:string,refresh:()=>void,fail:(error:unknown)=>void) {
       const watch=lifetime(scope.context);
       void ready.then(async()=>{
@@ -202,9 +230,11 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     identify(next:Identity) {
       const changed=current.down!==next.down || current.seatId!==next.seatId || current.csrfToken!==next.csrfToken;
       current=next;
-      if (changed) road?.close();
+      if (changed) { announce("identity"); road?.close(); }
     },
     async close() {
+      announce("close");
+      observers.clear();
       cancel();
       clearTimeout(deadline);
       probe?.abort();
@@ -218,3 +248,5 @@ export function transport(initial:Identity,show:(state:Transport)=>void) {
     },
   };
 }
+
+export type StudioTransport=ReturnType<typeof transport>;

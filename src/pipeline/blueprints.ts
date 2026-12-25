@@ -11,7 +11,7 @@ import { kernelValidators, type AuthorityGrant, type CompetenceEnvelope } from "
 import { listTier1Slots, upsertTier1Slot, type WorkingSlot } from "../minds/tiers";
 import { loadBlueprintGuidance } from "./zones";
 import type { BranchRef, BranchHead } from "./phase-a/store";
-import type { Intersection } from "./phase-b2";
+import type { Intersection } from "./promises/clerk";
 
 export async function writePressures(tx:TransactionSql,ref:BranchRef,result:BlueprintSuccess,mounts?:BlueprintMount[]) {
   if (result.dryRun || !result.salienceSignals.length) return;
