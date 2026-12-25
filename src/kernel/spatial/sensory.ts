@@ -11,11 +11,46 @@ export const PORTAL_ACOUSTIC_PRESETS = {
 const soundCue = /^(?:muffled|indistinct) (?:speech|voices?|sounds?|whispers?|footsteps)(?: (?:carry|carries) from nearby| nearby| (?:behind|through|beyond) (?:the |a )?(?:closed )?(?:door|wall|window))?[.!]?$/iu;
 const visibleSpeaker = /^[\p{L}\p{M}][\p{L}\p{M} ’'-]* speaks, but the words are (?:muffled|indistinct)\.$/u;
 
+const durationBands = new Set(["brief", "short", "extended"]);
+const volumeBands = new Set(["hushed", "steady", "raised", "sharp"]);
+const familiarityBands = new Set(["unknown", "familiar_guess", "recognized"]);
+const cadenceTags = new Set(["urgent", "argumentative", "laughter", "sobbing", "measured"]);
+
+function safeAcousticPayload(text: string, clarity: SensoryClarity): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed); } catch { return; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const obj = parsed as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (clarity === "visual_only" && keys.length === 1 && obj.visualOnly === true) {
+    return JSON.stringify({ visualOnly: true });
+  }
+  if ((clarity === "muffled" || clarity === "indistinct") &&
+    durationBands.has(String(obj.durationBand)) &&
+    volumeBands.has(String(obj.volumePitchBand)) &&
+    familiarityBands.has(String(obj.voiceFamiliarity)) &&
+    (obj.guessedActorId === undefined || typeof obj.guessedActorId === "string") &&
+    (obj.cadenceTag === undefined || cadenceTags.has(String(obj.cadenceTag))) &&
+    keys.every(k => ["durationBand", "volumePitchBand", "voiceFamiliarity", "guessedActorId", "cadenceTag"].includes(k))) {
+    return JSON.stringify({
+      durationBand: obj.durationBand,
+      volumePitchBand: obj.volumePitchBand,
+      voiceFamiliarity: obj.voiceFamiliarity,
+      ...(obj.guessedActorId !== undefined && { guessedActorId: obj.guessedActorId }),
+      ...(obj.cadenceTag !== undefined && { cadenceTag: obj.cadenceTag }),
+    });
+  }
+}
+
 // Separate quoted speech from visible actions. An unmarked speech payload
 // has no safe words. A mixed receipt may already contain nonverbal cues.
 export function redactMuffledSpeech(text: string, clarity: SensoryClarity, mixed = false) {
   if (clarity === "clear") return text;
   if (clarity === "inaudible") return "";
+  const token = safeAcousticPayload(text, clarity);
+  if (token !== undefined) return token;
   const marker = "…";
   const redacted = text.replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|«[^»]*(?:»|$)|「[^」]*(?:」|$)|(?<![\p{L}\p{N}])['‘][\s\S]*?(?:['’](?![\p{L}\p{N}])|$)/gu,marker);
   if (mixed) return redacted;

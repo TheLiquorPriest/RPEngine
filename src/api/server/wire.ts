@@ -87,7 +87,9 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     owner_consent_required: 403, not_found: 404, head_seq_conflict: 409, protected_unknown_locked: 409,
     blueprint_unique_key_conflict: 409, branch_job_active: 409,
     player_agency_violation: 409, ref_restrict_conflict: 409, swipe_causal_conflict: 409,
-    schema_rollback_requires_backup: 409, conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
+    schema_rollback_requires_backup: 409, conservation_undo_conflict: 409, referential_closure_conflict: 409,
+    target_changed: 409, already_answered: 409, already_delivered: 409,
+    conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
     seat_fault: 502, internal_fault: 500 };
   // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
   if (fault?.code === "blueprint_unique_key_conflict" || fault?.code === "branch_job_active") {
@@ -95,9 +97,13 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     return Response.json(makeApiError(fault.code,message,fault.details), { status: status[fault.code] });
   }
   if (fault?.name === "Error" && Object.hasOwn(status,fault.code)) {
-    const interrupted = error as { artifactId?: string; turnSeq?: number };
-    return failure(new ApiFault(fault.code, fault.code === "head_seq_conflict" ? "This branch changed. Refresh it and try again."
-      : "The operation could not be completed.",interrupted.artifactId ? { artifactId:interrupted.artifactId,turnSeq:interrupted.turnSeq } : undefined),log);
+    const interrupted = error as { artifactId?: string; turnSeq?: number; status?: number };
+    const codeStatus = interrupted.status ?? status[fault.code];
+    const details = interrupted.artifactId
+      ? { ...fault.details, artifactId: interrupted.artifactId, turnSeq: interrupted.turnSeq }
+      : fault.details;
+    return Response.json(makeApiError(fault.code, fault.code === "head_seq_conflict" ? "This branch changed. Refresh it and try again."
+      : fault.message || "The operation could not be completed.", details), { status: codeStatus });
   }
   if (["ApiFault", "ProtectedUnknownLockedError", "WikiError", "SeatForbiddenError", "HeadSeqConflictError", "VeilLockedError",
     "MembraneForbiddenError", "MacroAudienceError"].includes(fault?.name) && Object.hasOwn(status, fault.code)) {

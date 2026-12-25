@@ -25,7 +25,9 @@ const preset = { play:"solo_play", table:"vtt_table", showrun:"book_showrun", wo
 const openingFields = { initialPlaceId:opt(id),initialClockMs:opt(num()),sortOrder:opt(int()),
   initialPovEntityIds:opt(arr(id)),initialCastPlacements:opt(arr(obj({entityId:id,pose:opt(map(unknown()))}))) };
 const discovery = union([label,obj({ title:label,text:str(),slug:opt(id) })]);
-const discoveries = obj({ layer1Truths:opt(arr(discovery)),layer4Horizons:opt(arr(discovery)) });
+const discoveries = obj({ expectedParentHeadSeq: opt(seq), promoteReferencedEntityIds: opt(arr(id)),
+  layer1Truths: opt(arr(discovery)), layer4Horizons: opt(arr(discovery)) });
+const promoteAsk = obj({ expectedParentHeadSeq: opt(seq) });
 const take = branch + "/rehearsals/:rehearsalId";
 
 
@@ -49,13 +51,15 @@ async function rehearsalHead(c: Context) {
 async function settle(c: Context, mode: string, q: Static<typeof discoveries> = {}) {
   const child = await rehearsalHead(c);
   const ask = { ...await write(c,{}), branchId:child.branchId,expectedHeadSeq:child.headSeq,
-    expectedParentHeadSeq:(await readBranch(c.sql,ref(c))).headSeq,realityId:child.activeRealityId };
+    expectedParentHeadSeq:q.expectedParentHeadSeq ?? (await readBranch(c.sql,ref(c))).headSeq,realityId:child.activeRealityId };
   const result = mode === "discard" ? await discardRehearsal(c.sql,ask) :
     mode === "promote" ? await promoteRehearsalToCanon(c.sql,ask) :
       await c.sql.begin(async tx=>{
       const layer1Truths=(q.layer1Truths ?? []).map(d => ({ slug:typeof d === "string" ? key() : d.slug ?? key(),
           title:typeof d === "string" ? d : d.title,markdownTemplate:typeof d === "string" ? d : d.text,activationRule:manualRule }));
-      const kept=await keepDiscoveriesAndDiscardTake(tx,{ ...ask,layer1Truths,
+      const kept=await keepDiscoveriesAndDiscardTake(tx,{ ...ask,
+        ...(q.promoteReferencedEntityIds && { promoteReferencedEntityIds: q.promoteReferencedEntityIds }),
+        layer1Truths,
         layer4Horizons:(q.layer4Horizons ?? []).map(d => ({ horizonId:key(),kind:"horizon",title:typeof d === "string" ? d : d.title,
           payload:typeof d === "string" ? { text:d } : d })),
       });
@@ -229,7 +233,7 @@ export const worlds: Route[] = [
   }),"main"),
   route("POST",branch+"/rehearsals","owner",rehearsal,fork,"main"),
   route("GET",take+"/diff","owner",empty,async c => await compareBranches(c.sql,{ worldId:c.w,left:c.b,right:(await rehearsalHead(c)).branchId })),
-  route("POST",take+"/promote","owner",empty,async c => await settle(c,"promote"),"main"),
+  route("POST",take+"/promote","owner",promoteAsk,async (c,q) => await settle(c,"promote",q),"main"),
   route("POST",take+"/discard","owner",empty,async c => await settle(c,"discard"),"main"),
   route("POST",take+"/keep-discoveries","owner",discoveries,async (c,q) => await settle(c,"keep",q)),
 ];

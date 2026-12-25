@@ -19,7 +19,7 @@ import type { CompanyRun } from "../company/lanes";
 import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
 import type { CompileZonedPromptOptions, PromptZoneBreakdown } from "rp-harness";
 import { recordInterruptedTurn, recoverTurn, type CastResult, type Interruption, type RecoveryRequest, type ResumePoint } from "../situations/recovery";
-import { consolidate, type Intersection } from "../phase-b2";
+import { consolidate, filePromise, type Intersection, type PromiseFiling } from "../promises";
 import { composeDraft, stageSettlement, type DraftHost } from "./draft";
 import { insertTake, json, lockBranch, problem, receipt, setClock, storeBeat,
   type Beat, type BranchRef, type Data, type Schedule, type TakeRef } from "./store";
@@ -75,6 +75,7 @@ export interface TurnInput extends BarrierInput {
   schedules?: Schedule[];
   changedEntities?: string[];
   promises?: { summary: string; placeId?: string; entityIds: string[]; delivery: Data }[];
+  promiseFilings?: PromiseFiling[];
   friction?: { actor: string; surface: string; needed: string; instead: string; blueprintId?: string }[];
   pictures?: { mediaSha256: string; state: "kept" | "lost"; visibility: Data }[];
 }
@@ -252,7 +253,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   const delta = ruling ? 0 : (input.advanceMs ?? 0) * rate;
   if (!Number.isFinite(delta) || delta < 0) throw problem("schema_invalid");
   if (recovery && (recovery.turnSeq !== barrier.head.lastTurnSeq + 1 || recovery.checkpoint?.priorTake !== barrier.head.lastTurnActiveTake ||
-    recovery.checkpoint.startClock !== clock)) throw problem("head_seq_conflict",409);
+    recovery.checkpoint?.startClock !== clock)) throw problem("head_seq_conflict",409);
   const ref = { worldId, branchId, turnSeq: barrier.head.lastTurnSeq + 1, takeId: recovery?.takeId ?? host.progress?.takeId ?? crypto.randomUUID() };
   const { turnSeq, takeId } = ref;
   const seed = recovery ? BigInt(recovery.seed) : deriveDeterministicSeed(branchId, turnSeq, realityId);
@@ -465,8 +466,23 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
           await tx`UPDATE rpe_v5.rpe_cast_sensory_inbox SET encoding_state='alerted_mid_scene',
             tripped_stake_telemetry=${alerted.get(w.actorId) ?? null} WHERE sensory_id=${sensoryIds[i]}`;
       }
-      for (const item of input.promises ?? []) await receipt(tx, ref, { kind: "promise", actor: host.clerk, clock: plan.endClock,
-        realityId, summary: item.summary, placeId: item.placeId, entityIds: item.entityIds, after: item.delivery });
+      const master = now.sovereigntyProfile?.master ?? 0.5;
+      const pole = master <= 0.33 ? "cold_entropy" : master >= 0.67 ? "story_defined" : "plausible_drama";
+      for (const [idx, item] of (input.promises ?? []).entries()) {
+        await receipt(tx, ref, { kind: "promise", actor: host.clerk, clock: plan.endClock,
+          realityId, summary: item.summary, placeId: item.placeId, entityIds: item.entityIds, after: item.delivery });
+        await filePromise(tx, ref, {
+          promiseId: "p-" + takeId + "-" + idx,
+          kind: "entity_detail",
+          publicTitle: item.summary,
+          beatIndex: 0,
+          canonicalTargetId: item.placeId ?? item.entityIds[0],
+          witnessSeatIds: item.entityIds,
+          sovereigntyPole: pole,
+          spec: { preReleasePlan: item.delivery as Record<string, unknown> },
+        });
+      }
+      for (const filing of input.promiseFilings ?? []) await filePromise(tx, ref, filing);
       await setClock(tx, ref, realityId, plan.endClock);
     }
     await recordSideEffects(tx, input, ref, stateSeq);

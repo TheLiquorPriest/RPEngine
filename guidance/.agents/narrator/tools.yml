@@ -1,4 +1,7 @@
 tools:
+  - write_reply
+  - say
+  - listen
   - chronicle_span
   - canon_read
   - picture_draw

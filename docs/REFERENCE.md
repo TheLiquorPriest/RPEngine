@@ -20,7 +20,7 @@ A question mark marks an optional field.
 
 | Type | Values or fields |
 | --- | --- |
-| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `internal_fault` |
+| `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
 | `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor` |
@@ -35,8 +35,8 @@ A question mark marks an optional field.
 | `blueprintGranularity` | `off`, `narrative`, `detailed`, `simulation` |
 | `canonActivationRule` | `mode`, `boundEntityIds?`, `primaryKeys?`, `secondaryKeys?`, `secondaryLogic?`, `caseSensitive`, `wholeWord`, `scanDepthTurns`, `probability`, `vectorSemanticEnabled`, `persistence`, `inclusionGroup?`, `recursion`, `promptSlot`, `audienceLayers` |
 | `canonicalRelationType` | `string` |
-| `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
-| `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?` |
+| `castBeliefRevision` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `beliefRevId`, `subjectKind`, `subjectId`, `claimFacet`, `stance`, `claimMd`, `confidenceBps`, `epistemicMode`, `supportingEpisodeIds`, `derivedFromBeliefRevIds`, `warpedFromBeliefRevId?`, `contradictsRefs`, `divergenceNote?`, `deleted` |
+| `castEpisode` | `worldId`, `branchId`, `actorId`, `stateSeq`, `realityId`, `literaryTurnSeq`, `retconFenceId?`, `retconDisposition?`, `rootClaimId?`, `episodeId`, `undated`, `worldClockMs`, `mode`, `rumorHops`, `sourceActorId?`, `sourceEpisodeId?`, `sourceReceiptIds`, `summaryMd`, `agendaLens`, `emotionalCharge`, `sensoryFidelity`, `retention`, `entityRefs`, `placeId?`, `struckAtStateSeq?`, `inferredByUnderstudy?` |
 | `castObjection` | `objectionId`, `actorId`, `beatId`, `reason`, `disposition` |
 | `castSeatConfig` | `worldId`, `branchId`, `actorId`, `stateSeq`, `seatTier`, `ensembleGroupId?`, `understudyMode`, `castLineTrusted`, `competenceEnvelope`, `playerPersona?`, `geologicalSelf`, `speakerColorOklch?`, `workingSlots`, `crystallizedAtStateSeq?`, `deleted` |
 | `clockRegime` | `micro_beat`, `scene`, `downtime`, `macro_epoch` |
@@ -80,10 +80,11 @@ A question mark marks an optional field.
 | `realityHeader` | `worldId`, `branchId`, `realityId`, `label`, `sourceKind`, `sourceWorldId`, `sourceRevisionId?`, `sourceTurnSeq?`, `clockEpochMs`, `clockRateRatio`, `activeScene`, `linkedWorldId?` |
 | `realityId` | `string` |
 | `replyDraftPart` | `partName`, `orderIndex`, `beatIds`, `authorSeatId`, `status`, `prose`, `speakerSpans`, `revision` |
+| `retconDisposition` | `aligned`, `excised`, `permitted_character_error` |
 | `retconFence` | `fenceId`, `supersededClaim`, `canonicalTruth`, `effectiveTurnSeq`, `visibility`, `entityRefs`, `revId`, `retracted?` |
 | `ruleBindingPolicy` | `log_and_reconcile`, `hard_stop_before_release` |
 | `scalarAmount` | `kind`, `value`, `unit`, `minorUnits?` **or** `kind`, `prose`, `band` |
-| `seatRole` | `Author`, `Co-Writer`, `GM`, `Co-GM`, `Narrator`, `Editor`, `Keeper`, `Clerk`, `Director`, `Referee`, `Principal Character`, `Ensemble`, `Understudy`, `Assistant`, `Workshop Architect`, `Corpus Excavator` |
+| `seatRole` | `Author`, `Co-Writer`, `GM`, `Co-GM`, `Narrator`, `Editor`, `Keeper`, `Clerk`, `Stage Director`, `Referee`, `Principal Character`, `Ensemble`, `Understudy`, `Assistant`, `Workshop Architect`, `Corpus Excavator` |
 | `seatTier` | `principal`, `ensemble_member`, `extra`, `parked` |
 | `secondaryKeyLogic` | `AND_ANY`, `AND_ALL`, `NOT_ANY`, `NOT_ALL` |
 | `sensoryClarity` | `clear`, `muffled`, `visual_only`, `indistinct`, `inaudible` |
@@ -94,6 +95,7 @@ A question mark marks an optional field.
 | `surfaceMode` | `light`, `dark` |
 | `swipeMode` | `another_telling`, `afresh` |
 | `tier1WorkingSlot` | `slotId`, `slotIndex?`, `kind`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq` |
+| `tier2BackstageSubfacet` | `atmosphere_voice`, `unreviewed_import_quarantine`, `locked_mystery_twist` |
 | `tier2KeystoneMemory` | `memoryId`, `actorId`, `branchId`, `worldClockMs`, `turnSeq`, `subjectiveText`, `emotionalCharge`, `retention`, `provenance`, `entityRefs`, `placeId?` |
 | `tier3GeologicalSelf` | `actorId`, `voiceFingerprint`, `coreConvictions`, `scarsAndTraumas`, `instinctiveReflexes`, `originLensIds`, `standingGraph`, `pendingGrowthProposals` |
 | `tier3GrowthProposal` | `proposalId`, `actorId`, `proposedAtTurnSeq`, `field`, `proposedText`, `supportingMemoryIds`, `status`, `decidedAtTurnSeq?`, `decisionReason?` |
@@ -132,6 +134,7 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_chronicle_beat`
 - `rpe_chronicle_take`
 - `rpe_chronicle_turn`
+- `rpe_command_idempotency`
 - `rpe_display_style_rule`
 - `rpe_engine_friction`
 - `rpe_entity_rev`
@@ -157,6 +160,7 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_pending_external_request`
 - `rpe_place_floor_plan`
 - `rpe_portal`
+- `rpe_promise_ledger`
 - `rpe_protected_unknown`
 - `rpe_reality`
 - `rpe_relation_rev`
@@ -165,6 +169,7 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_seat_model_override`
 - `rpe_secret_twin_hash`
 - `rpe_story_horizon`
+- `rpe_structural_claim_lease`
 - `rpe_table_turn_staging`
 - `rpe_turn_seat_context_trace`
 - `rpe_wiki_activation_state`
@@ -172,6 +177,8 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_wiki_backlink`
 - `rpe_wiki_collection`
 - `rpe_wiki_template`
+- `rpe_window_cold_chunk`
+- `rpe_workspace_artifact`
 - `rpe_world`
 - `rpe_world_opening`
 

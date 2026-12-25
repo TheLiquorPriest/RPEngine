@@ -1,6 +1,7 @@
 ---
 situations: [scene]
 when: "A focused exchange depends on a particular fact, choice or ruling."
+requiredArtifacts: []
 ---
 Locate the pressure in the last words. A hand is still stretched out for the key. Check whose key it is with the Co-Writer, whose pocket holds it with the GM, and ask the person at the door what they attempt. Separate an offered hand from a completed transfer.
 

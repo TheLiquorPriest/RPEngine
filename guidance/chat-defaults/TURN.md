@@ -15,7 +15,7 @@ Wait for the prior turn's B1 commit. At the causal intersection, settle the outs
 - Channel 4, `[writing guidance]`, goes only to Author, Narrator and Editor. Keep a scoped Director's Note with Author, Narrator and GM.
 - Dual-mode Channel 5, `(((OOC)))`. Inline 5a `(((OOC: linger here)))` steers the turn and drops out of diegetic history. Standalone 5b `(((OOC: Who can hear me?)))` is a ruling with 0 ms of WorldClock advance and zero story beats.
 
-Check lore and `canon_check` before invention. Respect `beforeEvent` guards. Give GM the material question, Co-Writer the continuity question and Director the people whose choices intersect. Wake the people on stage who have business here and those the salience check alerts. A summons confers no knowledge. Distinguish a person's actual silence from a seat that failed.
+Check lore and `canon_check` before invention. Respect `beforeEvent` guards. Give GM the material question, Co-Writer the continuity question and Stage Director the people whose choices intersect. Wake the people on stage who have business here and those the salience check alerts. A summons confers no knowledge. Distinguish a person's actual silence from a seat that failed.
 
 ### D63 · impact routing
 

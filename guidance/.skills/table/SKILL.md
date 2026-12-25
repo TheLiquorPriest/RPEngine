@@ -10,4 +10,4 @@ At a campfire, let people address each other. Follow an interruption where there
 
 Use say and listen in the assigned rooms with actual roster IDs. Keep company deliberation outside play. Route a whisper_bid to a private knot. An observer might see a note change hands without reading it. Let independent knots run together. Bring the room together on an event that genuinely reaches it. Nobody gets a private exchange as a recap.
 
-Respect the human's turn and delegation. A failed seat needs recovery, never implied assent. Under D98 call an empty deferral back to the stake at hand. When the beat's question is answered, send Director and Author the outcome, changes and open obligations. Keep the underlying words for the writer and the separate sensory receipts for Keeper.
+Respect the human's turn and delegation. A failed seat needs recovery, never implied assent. Under D98 call an empty deferral back to the stake at hand. When the beat's question is answered, send Stage Director and Author the outcome, changes and open obligations. Keep the underlying words for the writer and the separate sensory receipts for Keeper.

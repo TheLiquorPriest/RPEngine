@@ -107,14 +107,14 @@ export async function canonRevisions(sql:DB,ref:BranchRef,slugs:readonly string[
 async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
   const cut=lineage(sql,{worldId:p.worldId,branchId:p.branchId});
   const [rows,rolling]=await Promise.all([sql`WITH ${cut}, recent AS (
-    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
+    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply,c.send_time_leave_out FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
     ON ${visibleTurn(sql)} WHERE c.turn_seq<${p.turnSeq} AND c.turn_seq>=(
       SELECT context_horizon_turn_seq FROM rpe_v5.rpe_branch WHERE world_id=${p.worldId} AND branch_id=${p.branchId})
     ORDER BY c.turn_seq DESC,l.hop DESC LIMIT 12)
     SELECT c.turn_seq,b.prose_literal,r.target_entity_ids,b.speaker_spans FROM recent c CROSS JOIN LATERAL
       (${storedBeats(sql,{worldId:p.worldId,branchId:sql`c.branch_id`},sql`c.turn_seq`,sql`c.active_take_id`)}) b
     LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=b.world_id AND r.receipt_id=b.receipt_ids[1]
-    WHERE NOT (CASE WHEN b.part_name LIKE 'player-%' THEN c.exclude_player_input ELSE c.exclude_ai_reply END)
+    WHERE NOT (CASE WHEN b.part_name LIKE 'player-%' THEN (c.exclude_player_input OR c.send_time_leave_out) ELSE c.exclude_ai_reply END)
       AND b.reality_id=${p.realityId} AND (${placeId ?? null}::text IS NULL OR b.place_id=${placeId ?? null})
     ORDER BY c.turn_seq DESC,b.beat_index DESC LIMIT 64`,
     // A dirty or deleted winning revision must shadow a clean inherited digest.
@@ -133,7 +133,7 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
           ~* '(digest|lumibooks?)')
     ) SELECT body FROM clean WHERE through_turn<${p.turnSeq} AND body<>'' AND NOT EXISTS (
         SELECT FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
-        WHERE c.turn_seq<=through_turn AND (c.exclude_player_input OR c.exclude_ai_reply))
+        WHERE c.turn_seq<=through_turn AND (c.exclude_player_input OR c.send_time_leave_out OR c.exclude_ai_reply))
       ORDER BY through_turn DESC,horizon_id LIMIT 12`]);
   const tail:{turnSeq:number;text:string;entityIds:string[]}[]=[];
   const digests=rolling.map(row=>String(row.body)).reverse();

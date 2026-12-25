@@ -144,7 +144,7 @@ export async function pendingSchema(dataDir: string) {
   return typeof state?.schemaVersion === "number" && state.schemaVersion < RPE_SCHEMA_VERSION;
 }
 function awaiting(v50: boolean, version?: string) {
-  const status = v50 ? "Awaiting v50 -> v51 Legacy Compiler upgrade" : "Awaiting 4.1.1 -> rpe_v5 boot migration";
+  const status = v50 ? "Awaiting Legacy Compiler schema upgrade" : "Awaiting 4.1.1 -> rpe_v5 boot migration";
   return {schema:"rpe_v5",version,status,missing:[],needsMigration:true,ok:true};
 }
 export async function databaseCheck(dataDir: string, databaseUrl?: string, migration = false) {

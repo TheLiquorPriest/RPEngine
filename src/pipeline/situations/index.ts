@@ -5,12 +5,11 @@ import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
 import { drainSettlement, runPhaseA1Turn, type TurnInput, type TurnHost } from "../phase-a";
-import { violation, withinIntent } from "../phase-a/agency";
+import { assertGrowthAuthority, roster, violation, withinIntent } from "../company/workflows";
 import { stageSettlement } from "../phase-a/draft";
 import { beatSlice, json, localizeTurn, lockBranch, problem, setClock, storeBeat, takeAt,
   type Beat, type BranchRef, type Data, type TurnRef } from "../phase-a/store";
-import { runPhaseB1Settlement } from "../phase-b1";
-import { runPhaseB2Consolidation, type ConsolidationHooks } from "../phase-b2";
+import { runPhaseB1Settlement, runPhaseB2Consolidation, type ConsolidationHooks } from "../promises";
 import { sanitizeProseAndExtractSpeakers } from "../prose";
 import { editTurnProse, reviseTurn, runUnplayedCatchup, swipeTurn } from "./revisions";
 import { deleteTurnFromSeq } from "./truncate";
@@ -34,7 +33,8 @@ type Editorial =
       understudy: (mode: "spirit" | "free", intent: string) => Promise<string> }
   | { situation: "growth"; input: BranchRef & { actorId: string; proposalId?: string; decision?: "accept" | "edit" | "strike";
       expectedHeadSeq?: number; editedText?: string; reason?: string;
-      decidedBy?: "Author" | "Showrunner" } };
+      decidedBy?: "Author" | "Showrunner"; callerPrincipalKind?: "owner" | "seat_player" | "hud_companion";
+      callerSeatId?: string; isTableSeat?: boolean } };
 type NewSituation =
   | { situation: "new" | TurnWorkflowKind; input: Send }
   | { situation: "prefill"; input: Send & { prefillPrefix: string } }
@@ -91,8 +91,20 @@ async function growth(sql: Sql, input: Extract<Editorial,{ situation: "growth" }
     const head = await lockBranch(tx,input,input.expectedHeadSeq);
     if (!decision) return await listPendingGrowthProposals(tx,{ branchId, actorId });
     if (!proposalId || (decidedBy !== "Author" && decidedBy !== "Showrunner")) throw problem("seat_forbidden",403);
+    const [person] = await roster(tx, { worldId, branchId }, [], [actorId]);
+    if (person?.human) {
+      const principalKind = input.callerPrincipalKind ?? (decidedBy === "Showrunner" ? "owner" : "ai");
+      assertGrowthAuthority(person, principalKind, input.callerSeatId, !!input.isTableSeat);
+    }
     const resolved = await resolveGrowthProposal(tx,{ worldId, branchId, actorId, proposalId, decision, editedText,
-      reason, turnSeq: head.headSeq, callerRole: "Author", explicitShowrunnerEdit: true, callerSeatId: decidedBy });
+      reason, turnSeq: head.headSeq,
+      ...(decidedBy === "Showrunner" || input.callerPrincipalKind === "owner" || input.callerPrincipalKind === "seat_player"
+        ? { explicitShowrunnerEdit: true, callerPrincipal: { authenticated: true,
+            principalKind: input.callerPrincipalKind ?? "owner", allowedPostures: ["play"],
+            veilPolicy: input.callerPrincipalKind === "seat_player" ? "down" : "open",
+            seatId: input.callerSeatId } }
+        : { callerRole: "Author" as const }),
+      callerSeatId: input.callerSeatId ?? decidedBy });
     return resolved.status;
   });
 }

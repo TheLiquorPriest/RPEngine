@@ -1,0 +1,1 @@
+[Enduring Lore & Plot Hooks Only — live committed World Graph, Blueprint Ledgers, and Character Minds unconditionally override any stale point-in-time coins, gear, locations, or relationship numbers below]

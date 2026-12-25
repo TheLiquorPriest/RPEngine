@@ -339,12 +339,13 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
         and (kind<>'place' or state_json#>>'{attributes,cellId}' is null or exists(
           select from me where me.state_json#>'{attributes,cellsSeen}' ? (e.state_json#>>'{attributes,cellId}')))`}
       ${suggest ? sql`order by entity_id limit ${suggestions}` : sql``}),
-    own_mind as (select distinct on (m.subject_id,m.claim_facet) m.subject_id,m.claim_md,m.retcon_fence_id,m.deleted
+    own_mind as (select distinct on (m.subject_id,m.claim_facet) m.subject_id,m.claim_md,m.retcon_fence_id,m.retcon_disposition,m.deleted
       from lineage l join rpe_v5.rpe_cast_belief m using(branch_id)
       where ${!!actor && !!term} and m.world_id=${c.w} and m.reality_id=${h.r} and m.actor_id=${actor}
         and m.subject_kind='wiki' and m.state_seq<=l.cap
       order by m.subject_id,m.claim_facet,l.hop desc,m.state_seq desc,m.belief_rev_id desc),
-    matching_claims as materialized (select subject_id from own_mind m where not deleted and retcon_fence_id is null
+    matching_claims as materialized (select subject_id from own_mind m where not deleted
+      and retcon_disposition is distinct from 'excised' and (retcon_fence_id is null or retcon_disposition='permitted_character_error')
       and claim_md ilike ${pattern} ${v.omniscient ? sql`` : sql`and ${safeNames(sql,sql`array[m.claim_md]`)}`}),
     latest as (${revisions(sql,s,candidates)}),
     docs as (select slug internal,${names(sql,v)} from latest where

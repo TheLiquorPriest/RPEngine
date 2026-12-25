@@ -1,6 +1,7 @@
 ---
 situations: [skip]
 when: "A long interval passes or the player chooses Timelapse."
+requiredArtifacts: []
 ---
 Find the requested duration, destination or stopping event. Have the GM trace the route, light, weather, obligations and due work before committing time. Ask the Co-Writer what can change without the player's unmade choice. A letter arriving halfway through a voyage matters only if it can reach the ship.
 

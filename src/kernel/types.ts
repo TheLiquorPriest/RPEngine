@@ -74,7 +74,8 @@ export const macroSurfaceSchema = oneOf(["markdown_prose", "plain_text", "viewsp
 export type MacroSurface = Static<typeof macroSurfaceSchema>;
 export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
   "head_seq_conflict", "blueprint_unique_key_conflict", "branch_job_active", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
-  "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup", "internal_fault"]);
+  "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup",
+  "conservation_undo_conflict", "referential_closure_conflict", "target_changed", "already_answered", "already_delivered", "internal_fault"]);
 export type ApiErrorCode = Static<typeof apiErrorCodeSchema>;
 export const principalKindSchema = oneOf(["owner", "seat_player", "hud_companion"]);
 export type PrincipalKind = Static<typeof principalKindSchema>;
@@ -126,13 +127,17 @@ export const episodeModeSchema = oneOf(["witnessed", "overheard", "told_by", "ru
 export type EpisodeMode = Static<typeof episodeModeSchema>;
 export const episodeRetentionSchema = oneOf(["ephemeral", "standard", "scar", "oath", "secret"]);
 export type EpisodeRetention = Static<typeof episodeRetentionSchema>;
+export const retconDispositionSchema = oneOf(["aligned", "excised", "permitted_character_error"]);
+export type RetconDisposition = Static<typeof retconDispositionSchema>;
 const mindScope = { worldId: name, branchId: name, actorId: name, stateSeq: seq };
-const datedMind = { ...mindScope, realityId: name, literaryTurnSeq: nullable(seq), retconFenceId: opt(name) };
+const datedMind = { ...mindScope, realityId: name, literaryTurnSeq: nullable(seq), retconFenceId: opt(name),
+  retconDisposition: opt(retconDispositionSchema), rootClaimId: opt(name) };
 export const castEpisodeSchema = obj({
   ...datedMind, episodeId: uuid, undated: bool(), worldClockMs: num(), mode: episodeModeSchema, rumorHops: seq,
   sourceActorId: opt(name), sourceEpisodeId: opt(uuid), sourceReceiptIds: arr(uuid), summaryMd: str(), agendaLens: str(),
   emotionalCharge: fraction, sensoryFidelity: oneOf(["vivid", "settled", "faded", "muffled", "visual_only"]),
   retention: episodeRetentionSchema, entityRefs: ids, placeId: opt(name), struckAtStateSeq: opt(seq),
+  inferredByUnderstudy: opt(bool()),
 });
 export type CastEpisode = Immutable<Static<typeof castEpisodeSchema>>;
 export const beliefSubjectKindSchema = oneOf(["person", "collective", "place", "item", "wiki"]);
@@ -154,6 +159,8 @@ export type PlayerPersona = Immutable<Static<typeof playerPersonaSchema>>;
 
 export const wikiEpistemicTierSchema = oneOf(["objective_truth", "meta_secret", "shared_belief", "character_perspective"]);
 export type WikiEpistemicTier = Static<typeof wikiEpistemicTierSchema>;
+export const tier2BackstageSubfacetSchema = oneOf(["atmosphere_voice", "unreviewed_import_quarantine", "locked_mystery_twist"]);
+export type Tier2BackstageSubfacet = Static<typeof tier2BackstageSubfacetSchema>;
 export const retconFenceSchema = obj({ fenceId: name, supersededClaim: name, canonicalTruth: name, effectiveTurnSeq: seq,
   visibility: oneOf(["public_continuity", "behind_curtain"]), entityRefs: ids, revId: name, retracted: opt(bool()) });
 export type RetconFence = Immutable<Static<typeof retconFenceSchema>>;

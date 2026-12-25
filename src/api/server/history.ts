@@ -27,8 +27,7 @@ import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn, type BranchHea
 import { lineage } from "../../minds/tiers/access";
 import { matchingRetcons, readRetconFences, retconContinuityBadge } from "../../wiki/compiler";
 import { scope } from "./template";
-import { runPhaseB1Settlement } from "../../pipeline/phase-b1";
-import { runPhaseB2Consolidation } from "../../pipeline/phase-b2";
+import { runPromiseDag } from "../../pipeline/promises";
 import { preflightSwipe } from "../../pipeline/situations/causal";
 import { readCallZone } from "../../pipeline/situations/reads";
 import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
@@ -607,9 +606,7 @@ export const history:Route[]=[
     c=>abortTurn(c,target(c).turnSeq),"main"),
   route("POST",turn+"/recover","owner_any_veil",recover,recoverTurn,"main"),
   route("POST",turn+"/run-pending-updates","owner",obj({}),async c=>{
-    const input=target(c),b1=await runPhaseB1Settlement(c.sql,input);
-    if (b1.status==="faulted") return b1;
-    return await runPhaseB2Consolidation(c.sql,input,c.owner!.providers.consolidation(c));
+    return await runPromiseDag(c.sql,target(c),c.owner!.providers.consolidation(c));
   },"main"),
   route("POST",chronicle+"/unplayed-catchup","owner",obj({ fromTurnSeq:opt(seq),toTurnSeq:opt(seq),...revision }),async (c,q)=>{
     const h=await c.sql.begin(tx=>lockBranch(tx,ref(c),q.expectedHeadSeq));

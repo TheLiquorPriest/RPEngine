@@ -17,7 +17,7 @@ import { cancelSignIns } from "../acp/signin";
 import { ensureSystemOpsSchema, provisionBranchSessions } from "../system";
 import { commandOwner, syncGrants } from "./control";
 import { localPg, privateWrite, readObject } from "../cli/local";
-import { migrateV4SystemState } from "./v4-state";
+import { finalizeCampaignSessions, migrateV4SystemState } from "./v4-state";
 import { assertGrowthAuthority, roster } from "../../pipeline/company/workflows";
 import { LiveFault } from "../routes/live-control";
 import { authentication, authorizeRequest, ownerKey, projectSystem } from "../auth";
@@ -259,6 +259,22 @@ async function startRuntime(options:RpeV5Options) {
     const upgradeFromV50 = await isV50(pg.sql);
     const supervisor = kernel = createSupervisor();
     if (upgradeFromV50) await migrateV4(pg, supervisor, dataDir, true);
+    else {
+      const schemaState = await readObject(dataDir, "pg/schema-state.json");
+      const [existingV5] = await pg.sql`SELECT to_regclass('rpe_v5.rpe_world') IS NOT NULL AS has_v5,
+        to_regclass('rpe_v5.rpe_promise_ledger') IS NOT NULL AS has_v52`;
+      const needsPreV52Backup = existingV5?.has_v5 && (!existingV5.has_v52 ||
+        (typeof schemaState?.schemaVersion === "number" && schemaState.schemaVersion < RPE_SCHEMA_VERSION));
+      if (needsPreV52Backup) {
+        const journal = await readObject(join(dataDir, "app"), "update.json");
+        const paired = journal?.schemaPending && journal.stage === "unit-prestart" && journal.preUpgradeBackupId;
+        const archive = await supervisor.dispatch(runOfflineV4Migration, {
+          connectionUrl: pg.connectionUrl, dataDir, upgradeFromV50: false, sourceKind: "pg_v4", backupOnly: true,
+          ...(paired && { backupId: paired, backupSha256: journal.backupSha256 }),
+        });
+        if (!archive.summary.backupVerified) throw new Error("Pre-v52 backup verification failed");
+      }
+    }
     const pgvector = await ensureRpeV5Schema(pg.sql);
     await ensureSystemOpsSchema(pg.sql,pg.connectionUrl);
     await ensureGuidanceRevision(pg.sql);
@@ -300,6 +316,7 @@ async function startRuntime(options:RpeV5Options) {
       ...!source && { workerMode:"prebuilt",workerBundlePath:resolve(import.meta.dir,"workers/rph-worker.js") } });
     await daemon.migrateLegacy();
     await provisionBranchSessions(daemon);
+    await finalizeCampaignSessions(daemon);
     const chord = bridge = await chordBridge(daemon, log,b=>turnsFor(daemon).activity(b),flightLog);
     const events={lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);

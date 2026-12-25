@@ -133,12 +133,14 @@ async function priorHolder(tx: TransactionSql, c: Cut, edge: Extract<PhysicalPar
 
 function custodyAt(sql: Database, c: Cut, actorId?: string, itemId?: string) {
   return sql`SELECT * FROM (SELECT DISTINCT ON (actor_id,subject_id) actor_id,subject_id,stance,claim_md,
-      state_seq,deleted,retcon_fence_id FROM (${lineage(sql,c)}) l JOIN rpe_v5.rpe_cast_belief v USING(branch_id)
+      state_seq,deleted,retcon_fence_id,retcon_disposition FROM (${lineage(sql,c)}) l JOIN rpe_v5.rpe_cast_belief v USING(branch_id)
       WHERE v.world_id=${c.worldId} AND reality_id=${c.realityId} AND state_seq<=l.max_seq
         AND subject_kind='item' AND claim_facet='custody'
         ${actorId ? sql`AND actor_id=${actorId}` : sql``} ${itemId ? sql`AND subject_id=${itemId}` : sql``}
       ORDER BY actor_id,subject_id,l.ord DESC,state_seq DESC,belief_rev_id DESC) b
-      WHERE NOT deleted AND retcon_fence_id IS NULL AND stance='deceived' AND claim_md IS JSON OBJECT`;
+      WHERE NOT deleted AND retcon_disposition IS DISTINCT FROM 'excised'
+        AND (retcon_fence_id IS NULL OR retcon_disposition='permitted_character_error')
+        AND stance='deceived' AND claim_md IS JSON OBJECT`;
 }
 
 type DiscoveryAction = "reach" | "draw" | "use" | "inspect";

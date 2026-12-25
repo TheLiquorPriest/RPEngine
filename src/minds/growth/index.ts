@@ -89,13 +89,49 @@ export async function resolveGrowthProposal(sql: MindSql, input: MindWrite & {
   proposalId: string; decision: "accept" | "edit" | "strike"; turnSeq: number; editedText?: string; reason?: string;
 }) {
   const { callerRole, callerPrincipal: principal, explicitShowrunnerEdit } = input;
-  if (principal ? !isShowrunner(principal)
+  const isMatchingPlayer = principal?.authenticated && principal.principalKind === "seat_player" && principal.seatId === input.actorId;
+  if (principal ? (!isShowrunner(principal) && !isMatchingPlayer)
     : callerRole !== "Author" && !(callerRole == null && explicitShowrunnerEdit === true)) throw new MembraneForbiddenError();
   checkTurn(input.turnSeq);
   const { branchId, actorId, worldId, proposalId, turnSeq, decision, editedText, reason } = input;
   if (!proposalId || !["accept", "edit", "strike"].includes(decision) ||
     (decision === "edit" ? !editedText?.trim() : editedText !== undefined)) throw new TypeError("Invalid growth decision");
   return await onBranch(sql, input, async (tx,head) => {
+    const [humanCheck] = await tx`WITH ${lineage(tx, input)}
+      SELECT (
+        EXISTS (
+          SELECT 1 FROM lineage l JOIN rpe_v5.rpe_entity_rev e
+            ON e.world_id=l.wid AND e.branch_id=l.bid AND e.state_seq<=l.cap
+          WHERE e.entity_id=${actorId} AND NOT e.deleted
+            AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user')
+        ) OR EXISTS (
+          SELECT 1 FROM lineage l JOIN rpe_v5.rpe_cast_seat_config s
+            ON s.world_id=l.wid AND s.branch_id=l.bid AND s.state_seq<=l.cap
+          WHERE s.actor_id=${actorId} AND NOT s.deleted
+            AND (s.player_persona IS NOT NULL OR s.understudy_mode<>'off')
+        ) OR EXISTS (
+          SELECT 1 FROM rpe_v5.rpe_seat_grant g
+          WHERE g.world_id=${worldId} AND g.seat_id=${actorId} AND g.revoked_at IS NULL
+            AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})
+            AND g.branch_id=ANY(${[branchId, branchId.slice(branchId.indexOf(":")+1)]}::text[])
+        )
+      ) AS is_human,
+      EXISTS (
+        SELECT 1 FROM rpe_v5.rpe_seat_grant g
+        WHERE g.world_id=${worldId} AND g.seat_id=${actorId} AND g.revoked_at IS NULL
+          AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})
+          AND g.branch_id=ANY(${[branchId, branchId.slice(branchId.indexOf(":")+1)]}::text[])
+      ) AS is_vtt_seat`;
+    if (humanCheck?.is_human) {
+      const authorizedHuman = humanCheck.is_vtt_seat
+        ? isMatchingPlayer
+        : (principal ? principal.authenticated && principal.principalKind === "owner" : callerRole == null && explicitShowrunnerEdit === true);
+      if (!authorizedHuman) {
+        throw Object.assign(new Error("Human PC growth requires explicit player approval."), {
+          code: "player_agency_violation", status: 403,
+        });
+      }
+    }
     // Resolve the live state under the branch lock. An older decision turn
     // cannot reopen an already decided proposal through a historical read.
     const [row] = await pending(tx, { ...input, asOfTurnSeq: undefined }, proposalId);
