@@ -133,19 +133,21 @@ export const settingsRoutes:Route[] = [
     return await readSystemSettings(sql,q,keys);
   }),
   opsRoute("GET","/usage",obj({worldId:opt(id),seatRole:opt(str()),connectionId:opt(str()),modelId:opt(str()),
-    from:opt(range),to:opt(range),limit:page.limit,cursor:page.cursor}),async ({sql},q)=>{
+    from:opt(range),to:opt(range),limit:page.limit,cursor:page.cursor}),async ({sql,viewer},q)=>{
     const end = Number(q.to ?? Date.now()+1),start = Number(q.from ?? end-30*86400000),limit = q.limit ?? 50;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end<=start) invalid();
+    const down = viewer.veilPolicy === "down";
     const rows = await sql`with calls as (
       select to_char(to_timestamp(k.created_at/1000.0) at time zone 'UTC','YYYY-MM-DD') as day,k.world_id,
-        coalesce(c->>'seatRole',c->>'seatId') seat,coalesce(c->>'connectionId',c->>'provider') conn,c->>'modelId' model,
+        ${down ? sql`null::text` : sql`coalesce(c->>'seatRole',c->>'seatId')`} seat,
+        coalesce(c->>'connectionId',c->>'provider') conn,c->>'modelId' model,
         coalesce(c->>'transport'='acp' or c->>'driver'='acp' or c->>'provider'='antigravity',false) acp,
         c,coalesce(c->'usage',c) u
       from rpe_v5.rpe_chronicle_take k cross join lateral jsonb_array_elements(k.provenance->'calls') c
       where k.provenance ? 'calls' and k.created_at>=${start} and k.created_at<${end}
         ${q.worldId ? sql`and k.world_id=${q.worldId}` : sql``}
     ), grouped as (
-      select day,world_id as "worldId",seat as "seatRole",conn as "connectionId",model as "modelId",
+      select day,world_id as "worldId",${down ? sql`` : sql`seat as "seatRole",`}conn as "connectionId",model as "modelId",
         case when acp then 'Tracked in Antigravity' else 'direct' end lane,
         count(*)::int calls,sum((c->>'weightedTokens')::float8) as "weightedTokens",
         sum(coalesce(u->>'input',u->>'inputTokens')::float8) as input,
@@ -169,7 +171,7 @@ export const settingsRoutes:Route[] = [
         count(*) filter(where c->>'source'='estimated')::int as "estimatedCalls",
         jsonb_build_array(day,world_id,seat,conn,model,acp)::text as position
       from calls where true
-        ${q.seatRole ? sql`and seat=${q.seatRole}` : sql``}
+        ${!down && q.seatRole ? sql`and seat=${q.seatRole}` : sql``}
         ${q.connectionId ? sql`and conn=${q.connectionId}` : sql``}
         ${q.modelId ? sql`and model=${q.modelId}` : sql``}
       group by day,world_id,seat,conn,model,acp)

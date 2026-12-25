@@ -1,5 +1,5 @@
 // API §11.2b, CORE §§2.2, 2.3 and CONTRACT §8.9. Metadata first. No session opens on this plane.
-import { arr, compile, int, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { TransactionSql } from "postgres";
 import { lineage, json, type Cut, type Database } from "../../kernel/cow/read";
@@ -18,11 +18,12 @@ const directory=obj({limit:page.limit,cursor:opt(str({maxLength:1024})),q:opt(qu
 const range=obj({byteOffset:opt(number),maxBytes:opt(number),partId:opt(path),revision:opt(number),q:opt(query),
   cursor:page.cursor,limit:page.limit});
 const curate=obj({action:oneOf(["drop_entry","restore_entry","handoff","edit_part","replace_slice","archive_part"]),
-  expectedRevision:seq,entryIds:opt(arr(int({minimum:1}))),partId:opt(path),text:opt(str()),byteOffset:opt(seq),byteLength:opt(seq)});
+  expectedRevision:seq,entryIds:opt(arr(int({minimum:1}))),partId:opt(path),text:opt(str()),byteOffset:opt(seq),byteLength:opt(seq),
+  housekeepingCheckpoint:opt(bool())});
 type RangeAsk=Static<typeof range>;
 const visibility=oneOf(["company","shared_room","private_cast"]);
 const fileFields={path,ownerSeatId:opt(id)};
-const fileWrite={...fileFields,expectedStateSeq:seq,visibility:opt(visibility)};
+const fileWrite={...fileFields,expectedStateSeq:seq,visibility:opt(visibility),housekeepingCheckpoint:opt(bool())};
 type FileInput=Static<ReturnType<typeof writeSchema>>;
 function writeSchema() {return obj({...fileWrite,content:str()});}
 const ctx=(c:Context)=>withAbortSignal(c.signal,BACKGROUND_CONTEXT);
@@ -299,15 +300,16 @@ async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
 }
 
 type Artifact={path:string;ownerSeatId?:string|null;visibility:string;content:string;deleted?:boolean;
-  metadata?:object;cold?:{hash:string;size:number}};
+  metadata?:object;cold?:{hash:string;size:number};housekeepingCheckpoint?:boolean};
 async function save(tx:TransactionSql,c:Context,cut:Cut,a:Artifact,desk:boolean) {
   const next=await advance(tx,{...ref(c),expectedHeadSeq:cut.headSeq,actorSeat:c.viewer.seatId ?? "owner"});
   const hash=a.cold?.hash ?? digest(a.content),size=a.cold?.size ?? Buffer.byteLength(a.content);
+  const checkpoint=a.housekeepingCheckpoint ?? true;
   await tx`insert into rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,visibility,
     content_inline,cold_content_sha256,byte_size,is_cold_archive,housekeeping_checkpoint,content_sha256,metadata_jsonb,deleted,updated_at)
     values(${c.w},${c.b},${desk ? "window_desk" : "branch"},${a.path},${next.seq},${a.ownerSeatId ?? null},${a.visibility},
-    ${a.content},${a.cold?.hash ?? null},${size},${!!a.cold},true,${hash},${json(tx,a.metadata ?? {})},${!!a.deleted},${Date.now()})`;
-  return {stateSeq:next.seq,revision:next.seq,housekeepingCheckpoint:true,byteSize:size};
+    ${a.content},${a.cold?.hash ?? null},${size},${!!a.cold},${checkpoint},${hash},${json(tx,a.metadata ?? {})},${!!a.deleted},${Date.now()})`;
+  return {stateSeq:next.seq,revision:next.seq,housekeepingCheckpoint:checkpoint,byteSize:size};
 }
 
 // Immutable archives share chunks by digest. Rebuild a changed archive incrementally,
@@ -364,12 +366,13 @@ async function curateWindow(c:Context,q:Static<typeof curate>) {
     if (q.expectedRevision!==meta.revision) conflict();
     if (q.action!=="drop_entry" && q.action!=="restore_entry" && q.action!=="handoff") invalid();
     if (q.action==="handoff" ? !q.text?.trim() : !q.entryIds?.length) invalid();
+    const checkpoint=q.housekeepingCheckpoint ?? true;
     const result=await c.owner!.daemon.readPlane.curateWindowDirect({id:cut.rphSessionId,
       conversationId:Number(c.params.windowId.split(".")[1]),expectedHeadEntryId:q.expectedRevision,
       action:q.action==="drop_entry" ? "let_go" : q.action==="restore_entry" ? "bring_back" : "handoff",
-      text:q.text,entryIds:q.entryIds,housekeepingCheckpoint:true},ctx(c));
+      text:q.text,entryIds:q.entryIds,housekeepingCheckpoint:checkpoint},ctx(c));
     if (!result.ok) conflict();
-    return {...result,revision:result.newHeadEntryId,housekeepingCheckpoint:true};
+    return {...result,revision:result.newHeadEntryId,housekeepingCheckpoint:checkpoint};
   }
   return c.sql.begin(async tx=>{
     await lockBranch(tx,ref(c));
@@ -385,7 +388,8 @@ async function curateWindow(c:Context,q:Static<typeof curate>) {
     const patch=q.action==="replace_slice" ? await replaceRange(tx,c,cut,part.rel_path,Number(part.byte_size),q) :
       q.action==="archive_part" ? {content:"",deleted:true} :
       q.action==="edit_part" && q.text!==undefined ? {content:q.text} : invalid();
-    return save(tx,c,cut,{path:part.rel_path,visibility:d.visibility,ownerSeatId:part.owner_seat_id,metadata:d.metadata_jsonb,...patch},true);
+    return save(tx,c,cut,{path:part.rel_path,visibility:d.visibility,ownerSeatId:part.owner_seat_id,metadata:d.metadata_jsonb,
+      housekeepingCheckpoint:q.housekeepingCheckpoint,...patch},true);
   });
 }
 
@@ -461,7 +465,8 @@ async function writeFile(c:Context,q:FileInput|Omit<FileInput,"content">) {
       return {stateSeq:next.seq,revision:next.seq,housekeepingCheckpoint:true,byteSize:Buffer.byteLength(content)};
     }
     const result=await save(tx,c,cut,{path:q.path,content,deleted,ownerSeatId:row?.owner_seat_id,
-      visibility:q.visibility ?? row?.visibility ?? "company",metadata:row?.metadata_jsonb},false);
+      visibility:q.visibility ?? row?.visibility ?? "company",metadata:row?.metadata_jsonb,
+      housekeepingCheckpoint:q.housekeepingCheckpoint},false);
     return result;
   });
 }

@@ -7,6 +7,7 @@ import { blueprintRows } from "../../kernel/cow/projections";
 import { pov } from "../server/blueprint";
 import { hybridSearch } from "../../wiki/search";
 import { scope } from "../server/template";
+import { turnsFor } from "../server/active-turns";
 import { branchKey, conflict, denied, head, id, invalid, one, page, route, seq, slice, ref, wire, type Context, type Head, type Route } from "../server/wire";
 export { spindleBackendHelper } from "../../studio/hud/proxy";
 
@@ -80,7 +81,14 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
   const calendar=[summary("calendar-culture","Local date"),summary("calendar-culture","Time")].filter(Boolean).join(" · ");
   const sky=summary("weather","Sky");
   const openFullStudioUrl="#/w/"+c.w+"/b/"+c.viewer.branchId+"/play";
-  return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky},
+  const reg=c.owner?.daemon ? turnsFor(c.owner.daemon) : undefined;
+  const runningTurn=reg?.active.get(c.b);
+  const run=runningTurn?.company;
+  const pendingPlayer=run ? [...run.pending.values()].filter(p=>p.kind==="player_question" && (!seat || p.seatId==="character:"+seat)) : [];
+  const settling=Boolean(reg?.settling.get(c.b)?.size || live && (live.phase_b1_status==="pending" || live.phase_b2_status==="pending"));
+  return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky,
+    activeTurn:runningTurn ? {turnSeq:runningTurn.turnSeq,phase:runningTurn.phase,startedAtMs:runningTurn.startedAtMs} : null,
+    settling,needsYouNow:{count:pendingPlayer.length,oldestPrompt:pendingPlayer[0]?.promptText}},
     headSeq:h.n,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,cast,
     pov:cast.pov,tracks,folio,quests:{items:quests.slice(0,limit).map(row=>({title:row.title})),
       nextCursor:quests.length>limit ? h.at+"."+quests[limit-1].anchor : null},live:live ? wire(live) : null,

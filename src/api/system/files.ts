@@ -431,6 +431,31 @@ function validateWorkflow(q:Static<typeof validation>) {
   return {...result,workflowObligations:result.required};
 }
 export const fileRoutes:Route[] = [
+  route("GET",branchPath+"/guidance/workflows","play",obj({q:opt(str({maxLength:200})),limit:page.limit,cursor:page.cursor}),async (c,q)=>{
+    const listed=await listFiles(c,{worldId:c.w,branchId:c.params.branchId,limit:100});
+    const builtIns=[
+      {id:"auto",label:"Auto",requiresOutline:false},
+      {id:"line",label:"Line",requiresOutline:false},
+      {id:"scene",label:"Scene",requiresOutline:false},
+      {id:"production",label:"Production",requiresOutline:true},
+      {id:"skip",label:"Skip",requiresOutline:true},
+      {id:"ruling",label:"Ruling",requiresOutline:false},
+    ];
+    const seen=new Set(builtIns.map(w=>w.id));
+    const custom=listed.items.filter(f=>workflowPath(f.path) && !f.off).flatMap(f=>{
+      const id=f.path.slice(10,-3);
+      if (!id || seen.has(id)) return [];
+      seen.add(id);
+      const label=id.replace(/[-_]+/g," ").replace(/\b\w/g,(ch:string)=>ch.toUpperCase());
+      return [{id,label,requiresOutline:true}];
+    });
+    const term=q.q?.trim().toLowerCase() ?? "";
+    const all=[...builtIns,...custom].filter(w=>!term || w.label.toLowerCase().includes(term) || w.id.toLowerCase().includes(term));
+    const start=q.cursor ? all.findIndex(w=>w.id===q.cursor)+1 : 0;
+    const limit=q.limit ?? 25;
+    const items=all.slice(start,start+limit);
+    return {items,nextCursor:start+limit<all.length ? items.at(-1)?.id ?? null : null};
+  }),
   ...["/guidance/workflows/validate",branchPath+"/guidance/workflows/validate"].map(path=>
     route("POST",path,"owner",validation,async (_,q)=>validateWorkflow(q),"main")),
   ...documentRoutes("/files"),...documentRoutes("/guidance/artifacts"),

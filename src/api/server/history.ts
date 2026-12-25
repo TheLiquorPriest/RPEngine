@@ -40,7 +40,7 @@ const chronicle=branch+"/chronicle",turns=branch+"/turns",turn=turns+"/:turnSeq"
 const revision={ expectedHeadSeq:opt(seq) };
 const send=obj({ async:opt(bool()),rawInput:opt(str()),channels:opt(fiveChannelInputSchema),expectedHeadSeq:seq,
   oocMode:opt(oneOf(["turn_direction","pure_ruling"])),newestInputMode:opt(newestInputModeSchema),
-  workflowOverride:opt(id),directPassThroughSeatId:opt(id),holdAtOutline:opt(bool()),leaveOut:opt(bool()),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
+  workflowOverride:opt(id),directPassThroughSeatId:opt(id),targetedReplySeatId:opt(id),holdAtOutline:opt(bool()),leaveOut:opt(bool()),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
   attachmentMediaHashes:opt(arr(str({ pattern:"^[a-f0-9]{64}$" }))),advanceMs:opt(num({minimum:0})),
   outline:opt(arr(label)),lineActorId:opt(id),sceneFocalizerActorId:opt(id) });
 const windowAsk=obj({ realityId:opt(id),cursor:page.cursor,beforeTurnSeq:opt(seq),afterTurnSeq:opt(seq),limit:opt(int({minimum:1,maximum:100})) });
@@ -91,16 +91,30 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   if (!["live","rehearsal"].includes(h.cut.disposition)) missing();
   const data=await readChronicleWindow(c.sql,{ ...ref(c),...q,beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,
     veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId,includeExcluded:true });
+  const owner=c.viewer.principalKind==="owner";
   const items=data.items.map(({workflow,rulingAnswer,...item})=>({
-    ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && {rulingAnswer}}));
+    ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,
+    ...(open || owner && workflow==="ruling") && {rulingAnswer}}));
   if (items.length) {
-    const flags=await c.sql`SELECT turn_seq,exclude_player_input,exclude_ai_reply,send_time_leave_out
+    const flags=await c.sql`SELECT turn_seq,exclude_player_input,exclude_ai_reply,send_time_leave_out,
+        player_input_raw,player_channels
       FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${c.w} AND branch_id=${c.b}
         AND turn_seq=ANY(${items.map(t=>t.turnSeq)}::bigint[]) LIMIT ${items.length}`;
     for (const r of flags) {
       const item=items.find(t=>t.turnSeq===Number(r.turn_seq));
-      if (item) Object.assign(item,{excludePlayerInput:r.exclude_player_input,excludeAiReply:r.exclude_ai_reply,
-        sendTimeLeaveOut:r.send_time_leave_out});
+      if (!item) continue;
+      const ch=(r.player_channels ?? {}) as Record<string,unknown>;
+      const strVal=(v:unknown)=>typeof v==="string" && v.trim() ? v : undefined;
+      const summary=owner ? {
+        action:strVal(ch.action),speech:strVal(ch.speech),thought:strVal(ch.thought),
+        directorsNote:strVal(ch.directorsNote ?? ch.direction ?? ch.director),
+        targetedReplySeatId:strVal(ch.targetedReplySeatId),targetedReplySeatName:strVal(ch.targetedReplySeatName),
+        replyText:strVal(ch.replyText ?? ch.reply),ooc:strVal(ch.ooc),
+        oocMode:ch.oocMode==="pure_ruling" || ch.oocMode==="turn_direction" ? ch.oocMode : undefined,
+      } : undefined;
+      const hasSummary=summary && Object.values(summary).some(Boolean);
+      Object.assign(item,{excludePlayerInput:r.exclude_player_input,excludeAiReply:r.exclude_ai_reply,
+        sendTimeLeaveOut:r.send_time_leave_out,...hasSummary && {authorChannelSummary:summary}});
     }
   }
   if (open && items.length) {

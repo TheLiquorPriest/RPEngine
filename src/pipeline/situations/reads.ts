@@ -64,11 +64,11 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
         ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
     ${ask.includeExcluded ? sql`` : sql`AND NOT (c.exclude_player_input AND c.exclude_ai_reply)`}
-    ${open || company ? sql`` : sql`AND (SELECT coalesce(bool_or(${beatVisible} ${ask.includeExcluded ? sql`` : sql`AND NOT CASE
+    ${open || company ? sql`` : sql`AND (c.workflow_kind='ruling' AND ${!!ask.includeExcluded} OR (SELECT coalesce(bool_or(${beatVisible} ${ask.includeExcluded ? sql`` : sql`AND NOT CASE
       WHEN b.part_name LIKE 'player-%' OR b.membrane_acl->>'side'='player' THEN c.exclude_player_input
       ELSE c.exclude_ai_reply END`}),false) FROM (
       ${storedBeats(sql,{ worldId,branchId:sql`c.branch_id` },sql`c.turn_seq`,sql`c.active_take_id`)}
-    ) b)`}`;
+    ) b))`}`;
   // The newest page already contains the last visible turn. For a cursor
   // page, seek it separately using the same nonnegative key range.
   const latest = beforeTurnSeq == null && afterTurnSeq == null
@@ -98,6 +98,8 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'sceneFocalizerActorId',b.scene_focalizer_actor_id,
+          'playerChannel',CASE WHEN b.part_name LIKE 'player-action%' THEN 'action'
+            WHEN b.part_name LIKE 'player-speech%' THEN 'speech' ELSE NULL END,
           'playedBy',(SELECT r.after_slice->>'playedBy' FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=b.receipt_ids[1]),
           'realityId',b.reality_id) ORDER BY b.beat_index)
           FROM (${storedBeats(sql, { worldId, branchId: sql`t.branch_id` },sql`t.turn_seq`,sql`t.active_take_id`)}) b
@@ -143,7 +145,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   if (rows[0].size >= singleTurnBytes) throw problem("page_too_large",413);
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
   for (const turn of items) {
-    if (!open) turn.rulingAnswer=null;
+    if (!open && !(ask.includeExcluded && turn.workflow === "ruling")) turn.rulingAnswer=null;
     for (const beat of turn.beats) Object.assign(beat,projectProse(beat.proseLiteral,beat.speakerSpans,seat,open));
   }
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;

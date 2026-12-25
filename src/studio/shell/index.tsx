@@ -27,6 +27,7 @@ import { PageButtons, usePages, ReadStatus, useRead } from "../workshop/state";
 import { StudioError, SignInRequired, studioRequests, words } from "../workshop/http";
 import { Omnibar, SearchPage, Shortcuts } from "./Omnibar";
 import { transport, type Transport, type Identity } from "./transport";
+import { getLiveTurnStore } from "../live-store";
 import "./shell.css";
 
 const enc=encodeURIComponent;
@@ -586,9 +587,13 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   if (root==="hud" && !player && w==="w" && b==="b" && marker && area)
     return <Companion worldId={marker} branchId={area} csrfToken={session.csrfToken}/>;
   if (root==="showcase" && !player) return <ShowcaseApp/>;
+  const liveStore=useMemo(()=>home && !restricted && connectionState.manager.current ?
+    getLiveTurnStore({worldId,branchId,veil:veilOpen ? "showrunner" : "down"},connectionState.manager.current) : undefined,
+    [home,restricted,worldId,branchId,veilOpen,connectionState.manager.current]);
   const play=home && (showPlay || visited===readerEpoch) && jumped.key===requested &&
     <PlayPosture key={JSON.stringify([home,veilOpen,explicitStepSeatId,turn,requested])} {...scope}
       explicitStepSeatId={explicitStepSeatId} principalKind={readerKind} active={showPlay}
+      connection={connectionState.manager.current} onOpenLiveBoard={()=>go(home+"/stage/live")}
       postureMode={world.data?.defaultPostureMode} asOfTurnSeq={turn} jumpFrom={jumped.from} jumpTurnSeq={jump}
       assistantOpen={showDock} onCloseAssistant={()=>toggle(false)} onOpenAssistant={()=>toggle(true)}
       assistant={companion} sceneInfo={sceneInfo}
@@ -639,10 +644,12 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
           {people.error && showPlay && <Panel {...people} home={home}/>}
           {mounted==="world" && home && <div hidden={section!=="world"}>{params.has("omnibar") ?
             <SearchPage {...searchProps} at={numberParam(params.get("asOfStateSeq")) ?? at} params={params} key={behind}/> :
-            <WorldRail scope={scope} client={client} worldClient={stage} at={at!} turn={turn} latest={page!.asOfTurnSeq}
+            <WorldRail scope={scope} client={client} worldClient={stage} liveStore={liveStore} at={at!} turn={turn} latest={page!.asOfTurnSeq}
               refresh={live.refresh} live={returnLive} keyhole={seat?.name} readOnly={readOnly} params={params}
               sub={sub==="atlas"?"map":sub} focus={focus} specId={specId} recordId={recordId} enter={enter} jump={()=>dialog("search")} seat={()=>dialog("seats")}/>}</div>}
-          {mounted==="stage" && !restricted && (veilOpen || safeStage) && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage} subRoute={sub==="forensics"?"turns":sub} focusId={focus}
+          {mounted==="stage" && !restricted && (veilOpen || safeStage) && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage}
+            connection={connectionState.manager.current} onRequestShowrunner={()=>dialog("peek")}
+            subRoute={sub==="forensics"?"turns":sub} focusId={focus}
             onNavigate={(route,id)=>go(worldRoute(home,route,id)+atTurn)} onStepIntoSeat={enter}/></div>}
           {mounted==="workshop" && veilOpen && <div hidden={section!=="workshop"} ref={fileRoot} class="wrap shell-page">
             <SculptingChat.Provider value={catalog && page?.rphSessionId ?

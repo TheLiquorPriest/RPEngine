@@ -2,6 +2,7 @@
 // in one branch, with the same cut on the rail, record page and extensions.
 import { useContext, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Dialog, ViewSpecRenderer, type ViewHost, type WorkspacePage } from "../components";
+import type { ObservableLiveTurnStore } from "../live-store";
 import { readWorkspaceManifest, workspacePanels as siblings, type WorkspaceSummary as Summary } from "../components/reads";
 import { StagePosture, type StageClient } from "../stage";
 import { LivingWikiPosture } from "../wiki";
@@ -18,7 +19,7 @@ const core=[["map","Atlas & Maps"],["belongings","Belongings"],["cast","Cast"],[
 type Legacy={items:Summary[];nextCursor:string|null;asOfStateSeq:number};
 type Workspace=WorkspacePage & {asOfStateSeq:number};
 interface Props {
-  scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;sub?:string;focus?:string;at:number;turn?:number;latest:number;
+  scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;liveStore?:ObservableLiveTurnStore;sub?:string;focus?:string;at:number;turn?:number;latest:number;
   enter(id:string,name:string):void;jump():void;refresh():void;live():void;keyhole?:string;readOnly?:string;
   seat():void;params:URLSearchParams;specId?:string;recordId?:string;
 }
@@ -177,7 +178,7 @@ function Systems({client,scope,item,at,readOnly,params,refresh,...rest}:Props & 
     };
   }
   const panel={home:root,refresh:read.refresh,turn:rest.turn,latest:rest.latest,keyhole:rest.keyhole,live:rest.live};
-  const workspace=result && <ViewSpecRenderer document={result.spec} {...{...result,specId:selected,
+  const workspace=result && <ViewSpecRenderer document={result.spec} {...{...result,liveStore:rest.liveStore,specId:selected,
     blueprintId:item.blueprintId,entityId:entityId ?? scope.seatId,asOfStateSeq:at,extensions:result.extensions,extensionFaults:result.extensionFaults}} host={hostFor(item.blueprintId)} scope={{hostSlot:slot,
     audiences:scope.veilOpen?["pov_actor","gm_steward","author_horizon","workshop_architect"]:["pov_actor"],readOnly:!!readOnly}}/>;
   const title=words(result?.spec?.title ?? item.title,"World system");

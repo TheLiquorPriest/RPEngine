@@ -41,7 +41,8 @@ function appControl(path:string,method:string,input:Record<string,unknown>) {
     if (keys.some(k=>!appSetting(k))) locked();
     return method==="GET" || method==="PUT" && path==="/settings/values";
   }
-  if (path==="/runtime/resources" || path==="/status" || path==="/upgrade/report") return method==="GET";
+  if (path==="/runtime/resources" || path==="/status" || path==="/upgrade/report" ||
+    path==="/usage" && input.groupBy!=="seat" && !input.seatRole) return method==="GET";
   if (/^\/(runtime\/(update|restart)|backups|storage|integrations\/pending-requests)(\/|$)/.test(path))
     return method==="GET" || method==="POST";
   if (path.startsWith("/connections/refused-requests")) locked();
