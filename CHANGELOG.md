@@ -2,6 +2,19 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.7.02 "Gorbadoc" (alpha), 25 Dec 2026
+
+Paired with RPH `2.1.1.15.01` "Hardbottle" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.7.02` fixes replaying and deleting turns that were originally played on earlier builds before `4.1.1.7.00`. Your saved stories, worlds, and reading view stay intact with no manual repair needed.
+
+### Mended
+
+- **Replaying Earlier-Build Turns Without Seat Errors:** Fixed **Replay Afresh** and **Another Telling** failing immediately on turns carried forward from `4.1.1.6` builds when background company seats switched back to managed play, and prevented pre-switch room chatter from replaying unexpectedly.
+- **Rewinding Story Memory on Earlier-Build Replays & Turn Deletion:** Fixed **Replay Afresh**, **Another Telling**, and deleting a turn leaving stale entries behind in standing company and cast memory for turns originally played before `4.1.1.7.00`. Deleting a turn now waits for background world updates to settle and rewinds standing seat memory cleanly to the turn before it.
+- **Branched Conversation Room & Shared Draft Access:** Fixed temporary branched conversations losing access to their parent seat's shared rooms, workflow checks, and shared drafts.
+- **Clearer Seat Fault Logs:** Included a redacted error summary on seat failure entries in the runtime log and suppressed duplicate disconnect noise when a turn setup call fails.
+
 ## 4.1.1.7.01 "Gorbadoc" (alpha), 25 Dec 2026
 
 Paired with RPH `2.1.1.15.00` "Hardbottle" and `pi-multiplex` `1.0.0`.
