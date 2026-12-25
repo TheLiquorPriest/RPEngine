@@ -1,5 +1,6 @@
 // UX §§1.2, 6.7, 10, 12 and API §§3, 5, 11. Reads never open a session.
 // Recovery carries the journal artifact and exact seat, never a new turn input.
+import { mintClientOpId } from "../live-store";
 import { Dialog } from "../components";
 import { plainProse } from "../play/thought";
 import { useState } from "preact/hooks";
@@ -229,7 +230,7 @@ function Layers({data,root}:{data:Summary;root:string}) {
     {zone && <ZoneSheet path={zone} close={()=>open("")}/>}
   </div>;
 }
-function ForensicReport({ seq, turn }: { seq: number; turn?: Turn }) {
+export function ForensicReport({ seq, turn }: { seq: number; turn?: Turn }) {
   const { save, busy, go, interruption } = useStage();
   const [ledger, reveal] = useState(false);
   const local = interruption?.turnSeq === seq ? interruption : undefined;
@@ -273,14 +274,14 @@ export function Turns() {
   const read = useStageRead<Chronicle>(query("chronicle", { limit: 15, cursor: pages.cursor }));
   const selected = focusId && /^\d+$/.test(focusId) ? Number(focusId) : read.data?.items[0]?.turnSeq;
   return <section class="stack">
-    <h2>Turn Forensics</h2>
+    <div class="row st-heading"><h2>Turn Forensics</h2><button onClick={()=>go("epistemics")}>Epistemic Divergence</button></div>
     <div class="st-split st-turns">
       <aside class="stack">
         {!read.data ? <Status read={read} label="Turn history" /> : <>
           <nav class="stack st-turn-index" aria-label="Turn history">
             {read.data.items.map(t => <button aria-current={selected === t.turnSeq ? "page" : undefined}
               onClick={() => go("forensics",String(t.turnSeq))}>{turnName(t)}
-              <span>{human(plainProse(t.beats[0]?.proseLiteral ?? t.rulingAnswer ?? ""),"No spoken beat").slice(0,100)}</span>
+              <span class="st-turn-caption">{human(plainProse(t.beats[0]?.proseLiteral ?? t.rulingAnswer ?? ""),"No spoken beat")}</span>
             </button>)}
           </nav>
           <PageButtons {...pages} next={read.data.nextCursor} />
@@ -295,9 +296,9 @@ export function Turns() {
 
 function actorLabels(actor: Actor) {
   const role = title(actor.role);
-  const display = human(actor.displayName, role).trim();
+  const display = actor.seatId==="stage-director" ? "Stage Director" : human(actor.displayName, role).trim();
   const name = actor.actorId ? display : display.replace(/^./, c => c.toUpperCase());
-  const status = actor.paused ? "Paused" : actor.working ? "Working…" : "Idle";
+  const status = actor.standingPaused ? "Standing pause" : actor.working ? "Working…" : "Idle";
   const capacity = actor.capacity ?? 0;
   const usage = capacity > 0 ? format(actor.used) + " / " + format(capacity) + " tokens" :
     actor.used > 0 ? format(actor.used) + (actor.used === 1 ? " token used" : " tokens used") : "No tokens used";
@@ -305,7 +306,26 @@ function actorLabels(actor: Actor) {
   return { name, role: name.toLowerCase() === role.toLowerCase() ? undefined : role, status, usage, model, capacity };
 }
 function ActorDetails({ actor }: { actor: Actor }) {
-  const { busy, save, go } = useStage();
+  const { busy, save, go, live, fail, refresh, show: notify } = useStage();
+  const [changing, change] = useState(false);
+  const view = live?.snapshot?.veil === "showrunner" ? live.snapshot : undefined;
+  const seat = view?.seats.find(s => s.seatId === actor.seatId);
+  const holds = view?.holds ?? actor.holds;
+  const standing = view ? view.holds.standingPausedActorIds.includes(actor.seatId) : actor.standingPaused;
+  async function toggleStanding() {
+    const summary = standing ? "Standing session resumed" : "Standing session paused";
+    if (!live) {
+      await save(root + (standing ? "resume" : "pause"), {}, summary);
+      return;
+    }
+    change(true);
+    try {
+      await live.changeHold({scope:"standing_seat",targetId:actor.seatId,action:standing ? "resume" : "hold"});
+      notify({summary});
+      refresh();
+    } catch (error) { fail(error); }
+    finally { change(false); }
+  }
   const [text, set] = useState("");
   const [speaking, show] = useState(false);
   const [reply, receive] = useState<Call>();
@@ -319,21 +339,28 @@ function ActorDetails({ actor }: { actor: Actor }) {
   }
   return <section class="st-panel stack">
     <div class="row"><h3>{labels.name}</h3>{labels.role && <span class="pill">{labels.role}</span>}
-      <small>{labels.status}</small></div>
+      <small>{standing ? "Standing pause" : actor.working ? "Working…" : "Idle"}</small></div>
+    <div class="row">
+      {holds?.sessionHeld && <span class="pill">Run held</span>}
+      {holds?.actorHeldIds?.includes(actor.seatId) && <span class="pill">Seat held this run</span>}
+      {seat && holds?.roomHeldIds?.includes("lane-"+seat.laneId+(seat.laneId==="cast" ? "-"+view?.runEnvelope?.takeId : "")) &&
+        <span class="pill">Lane held this run</span>}
+    </div>
+    <small>A standing pause lasts across turns. Resuming it keeps any holds on this run.</small>
     <small>{labels.model}</small>
     {labels.capacity > 0 ? <label>{labels.usage}<progress value={actor.used} max={labels.capacity} /></label> :
       <small>{labels.usage}</small>}
     <div class="row">
       <button aria-expanded={speaking} onClick={() => show(!speaking)}>Speak to character</button>
       <button disabled={busy} onClick={() => void save(root + "tidy", {}, "Memory tidied")}>Tidy memory</button>
-      <button disabled={busy} onClick={() => void save(root + (actor.paused ? "resume" : "pause"), {},
-        actor.paused ? "Resumed" : "Paused")}>{actor.paused ? "Resume" : "Pause"}</button>
+      <button disabled={busy || changing} onClick={() => void toggleStanding()}>
+        {changing ? "Updating…" : standing ? "Resume standing session" : "Pause standing session"}</button>
       <button aria-expanded={!!window} disabled={busy} onClick={() => window ? display(undefined) : void context("read")}>Context Window</button>
       {actor.actorId && <button onClick={() => go("cast",actor.actorId)}>Open Living Mind Sheet</button>}
     </div>
     {speaking && <form class="stack" onSubmit={async e => {
       e.preventDefault();
-      const result = await save<Mutation & { reply?: Call }>(root + "speak", { text, requestId: crypto.randomUUID() }, "Message submitted");
+      const result = await save<Mutation & { reply?: Call }>(root + "speak", { text, requestId: mintClientOpId() }, "Message submitted");
       if (result) { set(""); receive(result.reply); }
     }}>
       {reply && <Provenance call={reply} actors={[actor]} />}
@@ -355,17 +382,19 @@ function ActorDetails({ actor }: { actor: Actor }) {
   </section>;
 }
 export function Actors() {
-  const { focusId, go } = useStage();
+  const { focusId, go, live } = useStage();
+  const view=live?.snapshot?.veil==="showrunner" ? live.snapshot : undefined;
   const list = useList<Actor>("actors", {limit:25});
   const selected = focusId ? list.data?.items.find(a => a.seatId === focusId || a.actorId === focusId) : list.data?.items[0];
   return <section class="stack"><h2>Standing Sessions</h2>
     {!list.data ? <Status read={list} label="Actors" /> : <div class="st-split st-turns">
       <nav class="stack st-turn-index" aria-label="Standing actors">
         {list.data.items.map(a => {
-          const { name, role, status, model, usage, capacity } = actorLabels(a);
+          const { name, role, status, model, usage } = actorLabels(view ?
+            {...a,standingPaused:view.holds.standingPausedActorIds.includes(a.seatId)} : a);
           return <button key={a.seatId} aria-current={selected === a ? "page" : undefined}
-            onClick={() => go("sessions",a.seatId)}>{name}{role && " · " + role}
-            <span>{model}</span><span>{!a.used && capacity <= 0 && status + " · "}{usage}</span></button>;
+            onClick={() => go("actors",a.seatId)}>{name}{role && " · " + role}
+            <span>{model}</span><span>{status + " · "}{usage}</span></button>;
         })}
         {list.pagination}
       </nav>

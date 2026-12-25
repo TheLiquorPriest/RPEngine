@@ -2,9 +2,10 @@
 // Paths are relative to /api/v1. Perspective reads never reuse the referee response.
 import type { CastObjection, KeysetPageReply, ReplyDraftPart, SeatTier, UnderstudyMode } from "../../kernel/types";
 import type { EntityHead } from "../../kernel/cow/read";
-import { SignInRequired, StudioError, studioRequests } from "../workshop/http";
+import type { ScopedHoldStateView } from "../live-store";
+import { SignInRequired, studioFetch, studioJson, studioRequests } from "../workshop/http";
 
-export type StageRoute = "campfire" | "map" | "conservation" | "belongings" | "epistemics" | "cast" | "story" | "quests" | "desk" | "sessions" | "forensics" | "gm" | "turns" | "actors";
+export type StageRoute = "live" | "standing" | "campfire" | "map" | "conservation" | "belongings" | "epistemics" | "cast" | "story" | "quests" | "desk" | "sessions" | "forensics" | "gm" | "turns" | "actors";
 export interface StagePostureProps {
   worldId: string;
   branchId: string;
@@ -14,6 +15,8 @@ export interface StagePostureProps {
   onStepIntoSeat(seatId: string, displayName: string): void;
   client?: StageClient;
   veilOpen?: boolean;
+  onRequestShowrunner?: () => void;
+  connection?: import("../shell/transport").StudioTransport;
   readOnly?: boolean | string;
   asOfStateSeq?: number;
   asOfTurnSeq?: number;
@@ -50,12 +53,10 @@ export function createHttpStageClient(scope?:StagePostureProps): StageClient {
     async get<T>(path: string, signal: AbortSignal, viewerSeatId?: string) {
       if (down && prefix && path.startsWith(prefix+"/")) return down.get<T>(path.slice(prefix.length),signal);
       if (!viewerSeatId) return await http.get<T>(path, signal);
-      const res = await fetch("/api/v1" + path, { credentials: "same-origin", signal,
+      const res = await studioFetch("/api/v1" + path, { credentials: "same-origin", signal,
         headers: { "X-Rpe-Veil": "down", "X-Rpe-Step-Into-Seat": viewerSeatId } });
       if (res.status === 401) throw new SignInRequired();
-      const value = await res.json();
-      if (!res.ok) throw new StudioError(value.error);
-      return value as T;
+      return studioJson<T>(res, signal);
     },
   };
 }
@@ -81,6 +82,8 @@ export type SceneLine = {
   trial?: { optionOdds?:{label:string;probability:number}[]; notation: string; modifiers: string[]; outcome: string; total: number };
 };
 export type CampfireScene = {
+  activeTurn?: import("../play/client").ActiveTurnSnapshot & {provisionalAuthorReview?:boolean};
+  recovery?: import("../play/client").TurnRecoverySnapshot;
   working: boolean; turnSeq: number; onStage: Perspective[]; castCount: number;
   company: Perspective[]; lines: SceneLine[];
   objections?: Omit<CastObjection, "disposition">[];
@@ -88,14 +91,15 @@ export type CampfireScene = {
     obligations: string[]; parts: ReplyDraftPart[] };
 };
 export type Edit = { receiptId: string; summary: string; realityId?: string };
-export type Chronicle = Page<Turn> & { headSeq: number; scene?: CampfireScene; gmEdits?: Edit[] };
+export type Chronicle = Page<Turn> & { headSeq: number; rphSessionId?: string; scene?: CampfireScene; gmEdits?: Edit[] };
 export type Actor = Perspective & {
   role: string; connection?: string; model?: string; used: number; capacity?: number;
-  paused: boolean; working: boolean;
+  standingPaused: boolean; working: boolean;
+  holds?: ScopedHoldStateView;
 };
 export type Mutation = {
   headSeq?: number; realityId?: string; receiptId?: string; wordedSummary?: string;
-  ok?: boolean; dryRun?: boolean; paused?: boolean; aborted?: boolean; status?: string;
+  ok?: boolean; dryRun?: boolean; aborted?: boolean; status?: string;
 };
 export type ContextEntry = { id: string; kind: string; role: string; preview: string; tokens: number; dropped: boolean };
 export type Interruption = {

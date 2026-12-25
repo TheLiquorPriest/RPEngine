@@ -110,12 +110,13 @@ export function Story() {
     {banner && <div class="row">Canon and Retcons are in Wiki. Boundaries are in Story Craft.
       {veilOpen && <button onClick={()=>go("desk")}>Unconfirmed Mentions</button>}
       <button onClick={()=>show(false)}>Dismiss</button></div>}
-    <Segments<typeof sections[number]> items={veilOpen ? sections : sections.slice(0,3)} current={section} change={set}/>
+    <Segments<typeof sections[number]> items={veilOpen ? sections : sections.filter(item=>item!=="Branches & Modules")} current={section} change={set}/>
     {kind ? <Records key={kind} kind={kind}/> : veilOpen && <StoryBranches/>}
   </section>;
 }
 type Decision={kind:string;id:string;title:string;entityKind?:string;actorId?:string;expectedCanonRev?:number;
   requestId?:string;sourceProtocol?:string;toolName?:string;scopeSummary?:string;status?:string;
+  turnSeq?:number; landedOtherwise?:{source?:string;wave?:number;witnesses?:string[];receiptId?:string};
   voters?:{actorEntityId:string;label:string}[]};
 function toolTitle(row: Decision) {
   const name = human(row.toolName, human(row.title, "External tool")).trim();
@@ -126,7 +127,7 @@ function toolTitle(row: Decision) {
   return human(label, "External tool");
 }
 function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:string}) {
-  const {save,busy}=useStage(),[merge,show]=useState(false),[editedText,edit]=useState<string>();
+  const {save,busy,go}=useStage(),[merge,show]=useState(false),[editedText,edit]=useState<string>();
   if (row.kind === "external_request") {
     const protocol = row.sourceProtocol?.toLowerCase();
     const source = protocol === "mcp" ? "MCP" : protocol === "acp" ? "ACP" : "Blueprint · Owner confirmation";
@@ -147,7 +148,18 @@ function DecisionRow({row,head,realityId}:{row:Decision;head:number;realityId:st
     "decisions/"+enc(row.kind)+"/"+enc(row.id)+"/resolve",{expectedHeadSeq:head,realityId,decision,actorId,mergeIntoEntityId,
       editedText:decision==="edit" ? editedText : undefined,expectedCanonRev:row.expectedCanonRev},"Decision recorded");
   const action=(key:string,label:string,actor?:string)=><button disabled={busy} onClick={()=>resolve(key,actor)}>{label}</button>;
-  return <article class="st-panel stack"><small>{title(row.kind.replaceAll("_"," "))}</small><h4>{row.title}</h4>
+  return <article class="st-panel stack"><small>{title(row.kind.replaceAll("_"," "))}</small><h4>{human(row.title,"Review this change")}</h4>
+    {row.kind==="landed_otherwise" && <div class="stack">
+      <strong>Landed Otherwise · Turn #{row.turnSeq}</strong>
+      <p>The settled detail differs from the plan. Marking it reviewed keeps the world change and its history.</p>
+      {row.landedOtherwise && <small>{title(row.landedOtherwise.source)} · Wave {(row.landedOtherwise.wave ?? 0)+1}
+        {row.landedOtherwise.witnesses && " · "+row.landedOtherwise.witnesses.length+" witnesses"}</small>}
+      <div class="row">
+        {row.landedOtherwise?.receiptId && <button onClick={()=>go("epistemics",row.landedOtherwise!.receiptId)}>Inspect discovery</button>}
+        <button onClick={()=>go("turns",String(row.turnSeq))}>Review turn</button>
+        {action("acknowledge","Mark reviewed")}
+      </div>
+    </div>}
     <div class="row">
       {row.kind==="unconfirmed_mention" && <>{action("establish","Promote to Entity")}{action("file_note","File as Continuity Note")}
         <button onClick={()=>show(!merge)}>Merge</button><Confirm label="Retract" target={row.title} accept={()=>resolve("retract")}/>
@@ -165,12 +177,12 @@ function Decisions({realityId}:{realityId:string}) {
   const [kind,filter]=useState("");
   const list=useList<Decision>("decisions",{limit:25,kind,realityId});
   const data=list.data as (typeof list.data & {totalCount:number}) | undefined;
-  return <section class="stack"><h3>Pending Decisions ({data?.totalCount ?? "…"})</h3>
+  return <section class="stack"><h3>Review Later ({data?.totalCount ?? "…"})</h3>
     <select aria-label="Decision type" value={kind} onChange={e=>{filter(e.currentTarget.value);list.reset();}}>
-      <option value="">All decisions</option>{["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","external_request"].map(k=>
+      <option value="">All decisions</option>{["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","landed_otherwise","external_request"].map(k=>
         <option value={k}>{title(k.replaceAll("_"," "))}</option>)}
     </select>
-    {!data ? <Status read={list} label="Pending Decisions"/> : data.items.map(row=>
+    {!data ? <Status read={list} label="Review Later"/> : data.items.map(row=>
       <DecisionRow key={row.kind+(row.requestId ?? row.id)} row={row} head={data.asOfStateSeq} realityId={realityId}/>)}
     {list.pagination}
   </section>;

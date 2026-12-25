@@ -2,6 +2,7 @@
 // drafts, submitted changes and undo receipts to the selected branch.
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { getLiveTurnStore } from "../live-store";
 import { Dialog } from "../components";
 import { ReadStatus, usePages, PageButtons } from "../workshop/state";
 import { budgetFault, explain, StudioError, words } from "../workshop/http";
@@ -76,6 +77,10 @@ function useBranch(props: StagePostureProps) {
   const root = "/worlds/" + enc(worldId) + "/branches/" + enc(branchId);
   const client = useMemo(() => props.client ?? createHttpStageClient(props), [props.client,props.seatId,props.veilOpen,worldId,branchId,props.principalKind]);
   const get = useMemo(() => sharedReads(client), [client]);
+  const observing = ["live","actors"].includes(props.subRoute ?? "");
+  const live = useMemo(() => observing && props.connection ? getLiveTurnStore({
+    worldId, branchId, veil: props.veilOpen ? "showrunner" : "down",
+  }, props.connection) : undefined, [observing, props.connection, worldId, branchId, props.veilOpen, props.seatId]);
   const [epoch, invalidate] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState<unknown>();
@@ -86,7 +91,29 @@ function useBranch(props: StagePostureProps) {
   const refresh = () => invalidate(n => n + 1);
   const path = (suffix: string) => suffix.startsWith("/") ? suffix : root + "/" + suffix;
   const media = (sha: string) => "/api/v1" + root + "/media/" + enc(sha) + "?thumbnail=true";
+  const watchingLive = !!live;
+  const [, publish] = useState(0);
   useLayoutEffect(() => {
+    if (!watchingLive || !live) return;
+    function boundary() {
+      const view=live?.snapshot;
+      const run=view?.veil==="showrunner" ? view.runEnvelope : undefined;
+      return JSON.stringify([live?.headStateSeq,run?.takeId,run?.pathEpoch,run?.beatIndex,run?.workflowId,
+        view?.veil==="showrunner" && view.obligations?.lockedRevision]);
+    }
+    let current=boundary();
+    const release = live.subscribe(() => {
+      const next=boundary();
+      if (current!==next) {
+        current=next;
+        refresh();
+      }
+      publish(live.revision);
+    });
+    return release;
+  }, [live, watchingLive]);
+  useLayoutEffect(() => {
+    if (watchingLive) return;
     let dirty = false, frame = 0;
     const notify = () => {
       dirty = true;
@@ -103,7 +130,7 @@ function useBranch(props: StagePostureProps) {
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [client, worldId, branchId]);
+  }, [client, worldId, branchId, watchingLive]);
 
   // The owner sees a receipt only after the server acknowledges the write.
   async function save<T extends Mutation = Mutation>(suffix: string, body: object, summary: string, method = "POST",
@@ -118,7 +145,7 @@ function useBranch(props: StagePostureProps) {
     fail(undefined);
     try {
       const result = await client.write<T>(path(suffix), body, undefined, method);
-      if (result?.ok === false || (suffix.endsWith("/pause") && result?.paused === false) ||
+      if (result?.ok === false ||
           (suffix.endsWith("/abort") && result?.aborted === false) || result?.status === "faulted") {
         fail(new StudioError({ code: "internal_fault", message: "The change wasn’t applied. Check the current state before trying again." }));
         return;
@@ -132,7 +159,7 @@ function useBranch(props: StagePostureProps) {
           const restored = await undo(receiptId, false, realityId, options.afterUndo && result.headSeq);
           if (options.afterUndo) await options.afterUndo(restored);
         } : undefined });
-        if (receiptId) history(list => [{ summary: display, receiptId, realityId }, ...list].slice(0, 50));
+        if (receiptId) history(list => [{ summary: display, receiptId, realityId }, ...list]);
         if (options.undo) history(list => list.filter(e => e.receiptId !== options.undo));
         refresh();
       }
@@ -152,7 +179,7 @@ function useBranch(props: StagePostureProps) {
     if (!result) throw Error("Couldn’t undo the change.");
     return result;
   }
-  return { ...props, client, get, path, epoch, busy: busy || !!props.readOnly, error, interruption, edits, media, refresh, save, undo, notice, show, fail, go: props.onNavigate };
+  return { ...props, live, client, get, path, epoch, busy: busy || !!props.readOnly, error, interruption, edits, media, refresh, save, undo, notice, show, fail, go: props.onNavigate };
 }
 const Context = createContext<ReturnType<typeof useBranch> | undefined>(undefined);
 export function useStage() {
@@ -194,11 +221,14 @@ export function useNarrowScreen(query: string) {
 }
 
 export type Read<T> = { data?: T; error?: unknown; refresh(): void; pending: boolean };
-export function useStageRead<T>(suffix?: string, viewer?: string, delay = 0): Read<T> {
-  const { get, path, epoch, fail, veilOpen, seatId } = useStage();
+export function useStageRead<T>(suffix?: string, viewer?: string, delay = 0, pinned = false): Read<T> {
+  const { get, path, epoch: branchEpoch, fail, veilOpen, seatId } = useStage();
+  const epoch = pinned ? 0 : branchEpoch;
   if (veilOpen===false) viewer=seatId;
   const url = suffix && path(suffix);
-  const identity = useMemo(() => ({}), [get, url, viewer]);
+  // StageScope is keyed by branch, lens and principal. The shell can replace
+  // its client at each new head without invalidating a pinned revision.
+  const identity = useMemo(() => ({}), [url, viewer]);
   const [attempt, retry] = useState(0);
   const [result, set] = useState<{ identity: object; data?: T; error?: unknown; epoch: number; attempt: number }>();
   useEffect(() => {
@@ -230,7 +260,7 @@ export function useStageRead<T>(suffix?: string, viewer?: string, delay = 0): Re
     document.addEventListener("visibilitychange", start);
     start();
     return () => { document.removeEventListener("visibilitychange", start); clearTimeout(timer); controller.abort(); };
-  }, [identity, epoch, attempt, delay]);
+  }, [identity, epoch, attempt, delay, pinned ? undefined : get]);
   const current = result?.identity === identity ? result : undefined;
   return { ...current, pending: current?.epoch !== epoch || current?.attempt !== attempt, refresh: () => retry(n => n + 1) };
 }
