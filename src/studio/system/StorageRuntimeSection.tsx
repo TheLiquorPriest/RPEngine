@@ -61,7 +61,7 @@ function Memory({ sample }: { sample: Resources }) {
   </>;
 }
 
-function Runtime({ client }: SectionProps) {
+function Runtime({ client, veilOpen }: SectionProps & {veilOpen?:boolean}) {
   const read = useWatch<Resources>(client, "/runtime/resources", 4000);
   const tasks = read.data?.["worker-terminal"]?.tasks;
   if (!read.data) return <ReadStatus {...read} label="Resources" />;
@@ -69,7 +69,7 @@ function Runtime({ client }: SectionProps) {
     <div class="row"><h2>Runtime &amp; Resources</h2><button onClick={read.refresh}>Refresh</button></div>
     <Problem error={read.error} />
     <Memory sample={read.data} />
-    <h3>Terminal Tasks</h3>
+    {veilOpen && <><h3>Terminal Tasks</h3>
     {tasks?.length ? tasks.map(task => <div class="row" key={task.id}>
       <strong>{title(task.name.replace(/([a-z])([A-Z])/g, "$1 $2"), "Background task")}</strong>
       <small>Running · {Math.max(0, Math.floor((Date.now() - task.startMs) / 1000))} s</small>
@@ -78,7 +78,7 @@ function Runtime({ client }: SectionProps) {
         await client.write("/runtime/resources/tasks/" + id(task.id) + "/cancel", {});
         read.refresh();
       }}>Cancel</Action>
-    </div>) : <p>No active terminal tasks.</p>}
+    </div>) : <p>No active terminal tasks.</p>}</>}
   </section>;
 }
 
@@ -327,12 +327,12 @@ function Updates({ client }: SectionProps) {
   </section>;
 }
 
-export function RuntimeSection(props: SectionProps) {
+export function RuntimeSection(props: SectionProps & {veilOpen?:boolean}) {
   return <>
     <Runtime {...props} />
-    <Logs {...props} />
+    {props.veilOpen && <Logs {...props} />}
     <Updates {...props} />
-    <Sessions {...props} />
+    {props.veilOpen && <Sessions {...props} />}
   </>;
 }
 
@@ -341,7 +341,7 @@ function Retention({ client, story, refresh }: SectionProps & { refresh(): void 
   const [result, show] = useState<Preview>();
   const action = useAction();
   return <div class="stack">
-    <div class="row"><h3>Retention</h3><a href={storyHome(story) + "/system/settings"}>Retention settings</a>
+    <div class="row sys-retention"><h3>Retention</h3><a href={storyHome(story) + "/system/settings"}>Retention settings</a>
       <button disabled={action.busy} onClick={() => action.run(async () => {
         set(undefined);
         show(undefined);
@@ -428,7 +428,7 @@ function Bundles({ client, story }: SectionProps) {
   </section>;
 }
 
-export function StorageSection(props: SectionProps) {
+export function StorageSection(props: SectionProps & {veilOpen?:boolean}) {
   const { client } = props;
   const status = useGet<{ storage: { mode: string } }>(client, "/status");
   const db = useGet<Database>(client, "/storage");
@@ -456,6 +456,6 @@ export function StorageSection(props: SectionProps) {
       <Retention story={props.story} client={client} refresh={() => { db.refresh(); set(n => n + 1); }} />
     </section>
     <Backups key={revision} client={client} refresh={db.refresh} />
-    <Bundles {...props} />
+    {props.veilOpen && <Bundles {...props} />}
   </>;
 }

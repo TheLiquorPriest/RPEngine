@@ -1,4 +1,5 @@
 // UX §9.5 and API §11.3. One binding per role, with atomic multi-role and named profile changes.
+import { useUnsavedChanges } from "../shell/SheetStack";
 import { useState } from "preact/hooks";
 import { Action, Checks, Choice, count, Dialog, effort, id, PageButtons, Problem, query, ReadStatus, title,
   useAction, useGet, usePages, words, type Page, type SectionProps, type StudioClient } from "./controls";
@@ -16,6 +17,7 @@ type Props = { client: StudioClient; rows: Agent[]; refresh(): void };
 
 function Profiles({ client, rows, refresh }: Props) {
   const [name, set] = useState("");
+  useUnsavedChanges(!!name);
   const pages = usePages();
   const read = useGet<Page<Profile>>(client, "/profiles" + query({ cursor: pages.cursor }));
   const ready = rows.length && rows.every(a => a.connectionId && a.modelId && a.effort);
@@ -47,7 +49,7 @@ function Profiles({ client, rows, refresh }: Props) {
       })}
       <PageButtons {...pages} next={read.data.nextCursor} />
       <div class="row">
-        <label>Profile name<input value={name} onInput={e => set(e.currentTarget.value)} /></label>
+        <label data-draft-owner>Profile name<input value={name} onInput={e => set(e.currentTarget.value)} /></label>
         <Action disabled={!name.trim() || !ready} perform={async () => {
           await client.write("/profiles", { name: name.trim(), bindings });
           set("");
@@ -162,7 +164,8 @@ function Edit({ client, rows, refresh, connections, close }: Props & { connectio
 }
 
 export function AgentsProfilesSection({ client, story }: SectionProps) {
-  const agents = useGet<{ items: Agent[] }>(client, "/agents");
+  const pages = usePages();
+  const agents = useGet<Page<Agent>>(client, "/agents"+query({cursor:pages.cursor,limit:200}));
   const connections = useGet<Connection[]>(client, "/connections");
   const [selected, select] = useState<string[]>([]);
   const [editing, open] = useState<Agent[]>([]);
@@ -200,6 +203,7 @@ export function AgentsProfilesSection({ client, story }: SectionProps) {
         return <div class="sys-line sys-seat" key={a.role}>
           <Checks label={agentName(a)} selected={selected.includes(a.role)} change={v => toggle([a],v)} />
           <div>
+            {a.role==="stage-director" && <span class="pill">Roleplay lane #9</span>}
             <strong>{connection ? connectionName(connection) : words(a.connectionId ?? "", "Select connection")} ·
               {" "}{words(a.modelId ?? "", "Choose model")} · {effort(words(a.effort ?? "", "Unspecified"))}</strong>
             <p>{count(a.promptTokens + a.toolTokens)} tokens ({count(a.promptTokens)} prompt · {count(a.toolTokens)} tools)</p>
@@ -209,6 +213,7 @@ export function AgentsProfilesSection({ client, story }: SectionProps) {
         </div>;
       })}
     </section>)}
+    <PageButtons {...pages} next={agents.data?.nextCursor ?? null} move={cursor=>{select([]);pages.move(cursor);}}/>
     {editing.length > 0 && <Edit client={client} rows={editing} connections={connections.data ?? []} refresh={refresh} close={() => open([])} />}
   </>;
 }

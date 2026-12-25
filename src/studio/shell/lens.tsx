@@ -1,8 +1,24 @@
 // API 1.4 and UX 3.5, 10.1. Bind reads, mutations and failures to the same lens.
-import { useLayoutEffect, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useLayoutEffect, useState } from "preact/hooks";
 import { SignInRequired, StudioError, explain, studioFetch, studioJson } from "../workshop/http";
 import { ReadStatus } from "../workshop/state";
-import { headers, type Identity } from "./transport";
+import { headers, type StudioTransport, type Identity } from "./transport";
+
+export interface ShowrunnerGate {
+  veilOpen: boolean;
+  requestShowrunner(): void;
+  connection?: StudioTransport;
+}
+export const ShowrunnerGateContext=createContext<ShowrunnerGate | undefined>(undefined);
+export function useShowrunnerGate(): ShowrunnerGate {
+  const gate=useContext(ShowrunnerGateContext);
+  if (!gate) throw Error("Showrunner controls require the Studio shell.");
+  return gate;
+}
+
+export const readingPath="/settings/values?keys="+["font","size","leading","measure","ink","mode","portraits","displayStyles"]
+  .map(key=>"ui.reading."+key).concat("ui.presentationRules").join(",");
 
 export function requests(identity:Identity,readOnly=false) {
   async function request<T>(path:string,signal?:AbortSignal,seat?:string,body?:object,method="GET"):Promise<T> {
@@ -12,7 +28,13 @@ export function requests(identity:Identity,readOnly=false) {
     if (response.status===401) throw new SignInRequired();
     if (response.status===403) throw new PermissionDenied();
     if (response.status===404) throw new Unavailable();
-    return studioJson<T>(response,signal);
+    const result=await studioJson<T>(response,signal);
+    if (path.startsWith("/assistant/threads")) {
+      const envelope=result as {items?:{createdUnderVeil?:string}[];createdUnderVeil?:string};
+      const expected=who.down ? "down" : "showrunner";
+      if ((envelope.items ?? [envelope]).some(row=>row.createdUnderVeil!==expected)) throw new PermissionDenied();
+    }
+    return result;
   }
   return {
     get:<T,>(path:string,signal?:AbortSignal,seat?:string)=>request<T>(path,signal,seat),

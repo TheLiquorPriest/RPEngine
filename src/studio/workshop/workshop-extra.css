@@ -90,3 +90,22 @@
   .workshop-posture > nav.row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workshop-posture > nav button { white-space: normal; height: 100%; overflow-wrap: anywhere; }
 }
+
+/* UX §7.3. Keep the active document readable beside a bounded navigator. */
+.company-workspace, .company-workspace :is(section, article, nav, fieldset, label) { min-width: 0; }
+.company-workspace fieldset { border: 0; padding: 0; margin: 0; }
+.company-workspace :is(pre,textarea) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.company-workspace pre { max-height: 52dvh; overflow: auto; overscroll-behavior: contain; }
+.company-workspace .sys-file { gap: var(--space-1); justify-items: start; min-height: 44px; }
+.company-workspace .sys-file .pill { white-space: normal; text-align: start; }
+.company-workspace .archive-view mark { background: var(--accent); color: var(--fg-on-accent); }
+.company-compare { display: grid; gap: var(--space-3); grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (max-width: 1023px) {
+  .workshop-posture { min-width: 0; }
+  .workshop-posture nav.row {
+    display: flex; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain;
+    padding-block: var(--space-2); scroll-padding-inline: var(--space-2); max-width: 100%;
+  }
+  .workshop-posture nav.row > button { flex: 0 0 auto; min-height: 44px; }
+  .company-compare { grid-template-columns: minmax(0,1fr); }
+}

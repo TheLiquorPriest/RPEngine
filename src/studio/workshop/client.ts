@@ -166,3 +166,30 @@ export function createHttpWorkshopClient(baseUrl: string, worldId: string, branc
     seedFromFriction: frictionIds => http.write(forge + "/seed-from-friction", { frictionIds }),
   };
 }
+
+// API §11. Context inventories and current desk parts have independent cursors.
+// A revision identifies a whole window, not the selected entry or byte range.
+export type WindowMeta = {
+  windowId:string; kind:"standing"|"window_desk"|"mux.artifact.part"; title:string; role?:string|null;
+  revision:number; tokenEstimate?:number|null; capacityTokens?:number|null; byteSize:number;
+  partCount:number; updatedAtMs:number; isColdArchive:boolean;
+};
+export type WindowPart = {partId:string; path:string; byteSize:number; isColdArchive:boolean};
+export type WindowSlice = {
+  byteOffset:number; nextByteOffset:number|null; totalBytes:number; sliceText:string; matchByteOffset?:number|null;
+};
+export type WindowEdit =
+  | {action:"drop_entry"|"restore_entry"; entryIds:number[]}
+  | {action:"handoff"; text:string; entryIds?:number[]}
+  | {action:"replace_slice"; partId:string; byteOffset:number; byteLength:number; text:string}
+  | {action:"archive_part"; partId:string};
+export type ContextEntry = {
+  entryId:number; kind:string; role?:string; tool?:string; inContext:boolean; tokens?:number;
+  attachment?:"required_read"|"required_outlined"|"missing"|"reference"; preview:string;
+};
+export type WindowDetail = {
+  meta:WindowMeta & {relPath?:string; parts?:WindowPart[]; nextCursor?:string|null};
+  initialSlice?:WindowSlice; items?:ContextEntry[]; nextCursor?:string|null;
+};
+export const sliceBytes=64*1024;
+export const byteLength=(text:string)=>new TextEncoder().encode(text).byteLength;

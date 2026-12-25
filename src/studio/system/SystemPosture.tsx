@@ -5,15 +5,19 @@ import { UpgradeCard, type UpgradeClient, type UpgradeReport } from "../upgrade"
 import { collectionPage,type CollectionPage } from "../workshop/http";
 import { useRevision } from "../workshop/state";
 import { ReadingComfort, readComfort } from "../play/ReadingComfort";
+import { readingPath } from "../shell/lens";
+import { AgentsProfilesSection } from "./AgentsProfilesSection";
+import { PromptStudioSection } from "./PromptStudioSection";
+import { FilesSection } from "./FilesSection";
 import { ConnectionsSection } from "./ConnectionsSection";
 import { IntegrationsMcpSection } from "./IntegrationsMcpSection";
 import { JobsSection, RulesSection } from "./JobsRulesSection";
 import { SettingsSection, UsageSection } from "./SettingsUsageSection";
 import { StorageSection, RuntimeSection } from "./StorageRuntimeSection";
-import { Choice, id, storyHome, title, words, ReadStatus, StoryPicker, useClient, useGet, useRead, type SectionProps,
+import { Action, Choice, count, id, PageButtons, query, stamp, usePages, useWatch, type Page, storyHome, title, words, ReadStatus, StoryPicker, useClient, useGet, useRead, type SectionProps,
   type Story, type StudioClient, type World } from "./controls";
 
-function Upgrade({ client,story }: SectionProps) {
+function Upgrade({ client,story, veilOpen }: SectionProps & {veilOpen?:boolean}) {
   const read = useGet<UpgradeReport | { status: "not_run" }>(client, "/upgrade/report");
   const report = read.data;
   const card = useMemo<UpgradeClient | undefined>(() => report && "tables" in report ? {
@@ -24,15 +28,21 @@ function Upgrade({ client,story }: SectionProps) {
   } : undefined, [client, report]);
   if (!report) return <ReadStatus {...read} label="Upgrade report" />;
   if (!card) return <section class="empty">There’s no previous database to review. <a href="#/worlds">Open your library</a></section>;
+  if (!veilOpen && "tables" in report) return <section class="sys-card stack">
+    <h2>Upgrade report</h2>
+    <p>{report.worlds} worlds · {report.branches} branches · {report.turns} turns</p>
+    <p>{report.tables.filter(row=>row.verified).length} of {report.tables.length} tables verified</p>
+    <p>{report.backupVerified ? "Backup verified" : "Backup verification unconfirmed"}</p>
+  </section>;
   return <UpgradeCard story={story} transport={client} client={card} />;
 }
 
-function Storage(props: SectionProps) {
+function Storage(props: SectionProps & {veilOpen?:boolean}) {
   return <><Upgrade {...props} /><StorageSection {...props} /></>;
 }
 function Comfort({client}: SectionProps) {
   const [open, show] = useState(false);
-  const read = useGet<{values:Record<string,unknown>}>(client,"/settings/values");
+  const read = useGet<{values:Record<string,unknown>}>(client,readingPath);
   if (!read.data) return <ReadStatus {...read} label="Reading preferences" />;
   const reading = readComfort(read.data.values);
   const fonts = { editorial:"var(--font-editorial)",serif:"Georgia, serif",ui:"var(--font-ui)",dyslexia:"OpenDyslexic, Verdana, sans-serif" };
@@ -61,24 +71,81 @@ function Comfort({client}: SectionProps) {
     }} />}
   </section>;
 }
+function SafeInbox({client}: SectionProps) {
+  type Pending = {requestId:string; createdAt:number; sourceProtocol:string; status:string};
+  const pages=usePages();
+  const path="/integrations/pending-requests";
+  const read=useWatch<CollectionPage<Pending>>(client,path+query({cursor:pages.cursor}),pages.cursor ? false : 5000);
+  const inbox=read.data && collectionPage(read.data);
+  return <section class="sys-card stack">
+    <div class="row"><h2>Pending External Requests</h2><button onClick={read.refresh}>Refresh</button></div>
+    {(!inbox || read.error) && <ReadStatus {...read} label="External requests" />}
+    {inbox && <>
+      {!inbox.items.length && <p>No requests are waiting for approval.</p>}
+      {inbox.items.map(row=><div class="row" key={row.requestId}>
+        <strong>{words(row.sourceProtocol,"External request")}</strong>
+        <span>{stamp(row.createdAt)} · {title(row.status,"Pending")}</span>
+        <Action confirm="Deny this request?" perform={async ()=>{
+          await client.write(path+"/"+id(row.requestId)+"/deny",{});
+          read.refresh();
+        }}>Deny</Action>
+      </div>)}
+      <PageButtons {...pages} next={inbox.nextCursor}/>
+    </>}
+  </section>;
+}
+
+type Totals = {day?:string; calls:number; input?:number; output?:number; reasoning?:number; weightedTokens?:number;
+  cacheRead?:number; cacheWrite?:number; cacheHitPercent?:number; costUsd?:number; zoneCacheHitPercent?:(number|null)[]};
+function AggregateUsage({client,story}:SectionProps) {
+  const [days,choose]=useState("30");
+  const [to,end]=useState(Date.now);
+  const pages=usePages();
+  const read=useGet<Page<Totals>>(client,"/usage"+query({from:to-Number(days)*86400000,to,
+    worldId:story?.worldId,cursor:pages.cursor}));
+  const metric=(n?:number|null)=>n==null ? "—" : count(n);
+  return <>
+    <div class="row"><Choice label="Period" value={days} options={[["1","Last day"],["7","Last 7 days"],
+      ["30","Last 30 days"],["90","Last 90 days"]]} onChange={v=>{choose(v);pages.reset();}}/>
+      <button onClick={()=>{end(Date.now());pages.reset();}}>Refresh</button></div>
+    {!read.data ? <ReadStatus {...read} label="Usage"/> : <>
+      {!read.data.items.length && <p>No calls in this period.</p>}
+      {read.data.items.map(row=><article class="sys-card stack">
+        <h2>{row.day || "Period total"} · {metric(row.calls)} calls</h2>
+        <strong>{metric(row.weightedTokens)} weighted tokens</strong>
+        <p>Input {metric(row.input)} · Output {metric(row.output)} · Reasoning {metric(row.reasoning)}</p>
+        <p>Cache read {metric(row.cacheRead)} · Write {metric(row.cacheWrite)} · Hit rate {row.cacheHitPercent==null ?
+          "unavailable" : metric(row.cacheHitPercent)+"%"}</p>
+        <div class="row">{row.zoneCacheHitPercent?.map((n,i)=><span class="pill">Zone {i} · {n==null?"—":metric(n)+"%"}</span>)}</div>
+        {row.costUsd!=null && <p>{row.costUsd.toLocaleString("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6})}</p>}
+      </article>)}
+      <PageButtons {...pages} next={read.data.nextCursor}/>
+    </>}
+  </>;
+}
+
 const sections = {
   settings: ["General Settings", SettingsSection],
   connections: ["Connections", ConnectionsSection],
   integrations: ["External Tools (MCP)", IntegrationsMcpSection],
-  rules: ["Rules & Hook Firing Log", RulesSection],
   storage: ["Storage, Backups & Upgrade Report", Storage],
   usage: ["Usage & Cache", UsageSection],
-  jobs: ["Jobs & Undo", JobsSection],
   runtime: ["Runtime, Logs & Updates", RuntimeSection],
   reading: ["Reading Comfort", Comfort],
+  rules: ["Rules & Hook Firing Log", RulesSection],
+  jobs: ["Jobs & Undo", JobsSection],
+  prompts: ["Prompt Studio", PromptStudioSection],
+  files: ["Story Files", FilesSection],
+  agents: ["Agents & Profiles", AgentsProfilesSection],
 } as const;
 export type SystemSection = keyof typeof sections;
 export const systemSections = (Object.keys(sections) as SystemSection[]).map(key => [key, sections[key][0]] as const);
 const aliases = new Map<string,SystemSection>([["upgrade","storage"],["database","storage"],["external-tools","integrations"],
-  ["reading-comfort","reading"],["general","settings"]]);
+  ["prompt-studio","prompts"],["story-files","files"],["agents-profiles","agents"],["reading-comfort","reading"],["general","settings"]]);
 export interface SystemProps {
   baseUrl?: string; client?: StudioClient; catalog?: RphCatalogClient; worldId?: string; branchId?: string;
   worldTitle?: string; branchLabel?: string; returnTo?: string;
+  veilOpen: boolean; onRequestShowrunner?(): void;
   section?: string; onNavigate?(path: string): void;
 }
 function hashSection() {
@@ -115,42 +182,58 @@ export function SystemPosture(props: SystemProps) {
   const {worldId,branchId} = props;
   const [local,change] = useState<Story>();
   const supplied = useMemo(() => worldId && branchId ? {worldId,branchId} : undefined,[worldId,branchId]);
-  const story = supplied ?? local;
+  const story = supplied ?? (props.veilOpen ? local : undefined);
   const selected = props.section ?? route ?? "";
   const active = systemSections.find(([key]) => key === selected)?.[0] ?? aliases.get(selected) ?? "settings";
-  const [name, Panel] = sections[active];
+  const [name, Section] = sections[active];
+  const {veilOpen,onRequestShowrunner}=props;
+  const sensitive=["rules","jobs","prompts","files","agents"].includes(active);
+  const locked=sensitive && !veilOpen;
+  const Panel=!veilOpen && active==="integrations" ? SafeInbox : !veilOpen && active==="usage" ? AggregateUsage : Section;
+  const details=new Map([["connections","web, image and voice tools"],["integrations","request details, approvals and access grants"],
+    ["storage","story imports and world bundles"],["usage","agent breakdowns"],["runtime","logs, terminal tasks and sessions"]]).get(active);
   const identity = useRevision(client);
   useEffect(() => {
+    if (props.onNavigate) return;
     const navigate = () => set(hashSection());
     addEventListener("hashchange", navigate);
     return () => removeEventListener("hashchange", navigate);
-  }, []);
+  }, [!!props.onNavigate]);
   const base = storyHome(story);
   function open(page: SystemSection) {
     const path = base + "/system/" + page;
     if (props.onNavigate) props.onNavigate(path);
     else location.hash = path;
   }
-  const previous = new Map([["files","guidance/files"],["agents","guidance"],["prompts","directing/prompt"]]).get(selected);
+  const previous = new Map([["files","guidance/workflows"],["agents","guidance/company"],["prompts","directing/prompt"]]).get(active);
   return <section class="sys" aria-label="System">
     {story && <Return {...props} client={client} story={story} />}
     <nav aria-label="System sections">
       <h2>System</h2>
-      <div class="sys-links">{systemSections.map(([key,label]) => <a key={key}
+      <div class="sys-links">{systemSections.map(([key,label]) => <>
+        {key==="settings" && <h3>App &amp; reading</h3>}
+        {key==="rules" && <h3>Story diagnostics</h3>}
+        <a key={key}
         href={base + "/system/" + key} aria-current={key === active ? "page" : undefined}
         onClick={e => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
           open(key);
-        }}>{label}</a>)}</div>
+        }}>{label}</a></>)}</div>
       <div class="sys-select"><Choice label="Section" value={active} options={systemSections} onChange={open} /></div>
     </nav>
-    <div class="sys-main stack" key={identity + active}>
+    <div class="sys-main stack" data-safe-connections={!veilOpen && active==="connections" ? "" : undefined} key={identity + active + veilOpen}>
       <h1>{name}</h1>
-      {previous && <a href={story ? base + "/workshop/" + previous : "#/worlds"}>Open this editor in Workshop ↗</a>}
-      {!supplied && ["connections","integrations","rules","settings","storage","jobs"].includes(active) &&
+      {veilOpen && previous && <a href={story ? base + "/workshop/" + previous : "#/worlds"}>Open this editor in Workshop ↗</a>}
+      {veilOpen && !supplied && ["connections","integrations","rules","settings","storage","jobs","prompts","files","agents"].includes(active) &&
         <StoryScope client={client} story={story} choose={change} />}
-      <Panel key={JSON.stringify(story)} client={client} story={story} catalog={props.catalog} baseUrl={props.baseUrl} />
+      {!locked && <Panel key={JSON.stringify(story)} client={client} story={story} veilOpen={veilOpen}
+        catalog={props.catalog} baseUrl={props.baseUrl} />}
+      {!veilOpen && (locked || details) && <aside class="sys-card stack" data-tone="info">
+        <h2>{locked ? "Story details are hidden" : "More in Showrunner"}</h2>
+        <p>{locked ? name+" can reveal events your character hasn’t seen." : "Switch perspectives to review "+details+"."}</p>
+        <div class="row"><button class="primary" onClick={()=>onRequestShowrunner?.()}>Switch to Showrunner</button></div>
+      </aside>}
     </div>
   </section>;
 }

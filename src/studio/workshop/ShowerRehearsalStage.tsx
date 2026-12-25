@@ -3,8 +3,10 @@
 import { useMemo, useState } from "preact/hooks";
 import { Dialog } from "../components";
 import { branchPath, enc, home, query, worldPath, type StudioScope } from "../wiki/reader";
-import { collectionPage, type CollectionPage, studioRequests, explain, words } from "./http";
+import { collectionPage, StudioError, type CollectionPage, studioRequests, explain, words } from "./http";
 import { usePages, PageButtons, ReadStatus, useAction, useRead } from "./state";
+import { useUnsavedChanges } from "../shell/SheetStack";
+import { type EntityChoice } from "../system/controls";
 import { DeltaStrip, useMobile, type Branch, type BranchDiff } from "./StoryTree";
 
 type Chronicle = { headSeq: number; headTurnSeq?: number; asOfTurnSeq?: number; items: { turnSeq: number; beats: { proseLiteral: string }[] }[] };
@@ -18,33 +20,69 @@ const buckets = ["World & Character Truths", "Story Horizons"];
 
 const distance = (n: number) => n + (n === 1 ? " turn" : " turns") + " since the fork";
 
-function SettlementDialog({ take, action, finish, close }: {
+function SettlementDialog({ take, action, finish, close, scope, http }: {
+  scope:StudioScope; http:ReturnType<typeof studioRequests>;
   take: Branch; action: Settlement; finish(data: object): Promise<void>; close(): void;
 }) {
   const [checked, check] = useState([true, true]);
   const [notes, edit] = useState(["", ""]);
+  const [promote,include]=useState<EntityChoice[]>([]);
+  const [index,review]=useState(0);
   const keep = action === "keep-discoveries";
   const save = useAction();
   const entries = notes.map((text, i) => checked[i] ? text.split("\n").map(s => s.trim()).filter(Boolean) : []);
-  return <Dialog title={verbs[action]} busy={save.busy} close={close}>
+  const conflict=save.error instanceof StudioError && save.error.error.code==="referential_closure_conflict";
+  const details=conflict && save.error instanceof StudioError ? save.error.error.details as {unresolved?:string[]} : undefined;
+  const links=details?.unresolved ?? [];
+  const entities=links.filter(link=>link.startsWith("entity:")).map(link=>link.substring(7));
+  const position=Math.min(index,entities.length-1);
+  const target=entities[position];
+  const record=useRead(signal=>target ? http.get<{displayName:string;kind:string}>(
+    branchPath(scope,take.branchId)+"/entities/"+enc(target)+"/quick-inspector",signal) : Promise.resolve(undefined),
+    [http,target,take.branchId]);
+  return <Dialog title={conflict?"Resolve discovery links":verbs[action]} busy={save.busy} close={close}>
+    {conflict && <div class="rehearsal-info stack" role="alert">
+      <strong>The parent story is missing records these discoveries refer to.</strong>
+      <p>Nothing was moved. Your rehearsal and notes are intact. Revise the references below or include the missing records.</p>
+      {!!entities.length && <>
+        <div class="row">
+          <button disabled={position<=0} onClick={()=>review(position-1)}>Previous record</button>
+          <span>Record {position+1} of {entities.length}</span>
+          <button disabled={position+1>=entities.length} onClick={()=>review(position+1)}>Next record</button>
+        </div>
+        {record.data ? <div class="row">
+          <strong>{words(record.data.displayName,"Referenced record")}</strong>
+          <button disabled={promote.some(item=>item.entityId===target)} onClick={()=>include([...promote,{
+            entityId:target,canonicalName:record.data!.displayName,kind:record.data!.kind,
+          }])}>Include this record in canon</button>
+        </div> : <ReadStatus {...record} label="Referenced record"/>}
+      </>}
+      {links.some(link=>link.startsWith("wiki:")) && <p>Revise the wiki links to name articles in the parent story.</p>}
+      {links.some(link=>link.startsWith("relation:")) && <p>Describe the relationship in words or remove its link.</p>}
+    </div>}
+    {promote.map(item=><div class="row" key={item.entityId}>
+      Include in canon · {words(item.canonicalName,"Referenced record")}
+      <button disabled={save.busy} onClick={()=>include(promote.filter(p=>p!==item))}>Remove</button>
+    </div>)}
     <p>{words(take.label, "Rehearsal")} · {distance(take.headTurnSeq - (take.forkTurnSeq ?? 0))}</p>
     {keep ? <>
       <p>Write one discovery per line. Only the checked groups will carry over.</p>
       {buckets.map((title, i) => <section class="stack" key={title}>
-        <label class="row"><input type="checkbox" checked={checked[i]} onChange={() =>
+        <label class="row"><input type="checkbox" disabled={save.busy} checked={checked[i]} onChange={() =>
           check(checked.map((on, j) => i === j ? !on : on))} />{title}</label>
-        <textarea aria-label={title} rows={3} value={notes[i]} disabled={!checked[i]} onInput={e => {
+        <textarea aria-label={title} rows={3} value={notes[i]} disabled={save.busy || !checked[i]} onInput={e => {
           const value = e.currentTarget.value;
           edit(notes.map((text, j) => i === j ? value : text));
         }} />
       </section>)}
-      <p data-tone="neg">This will erase the rehearsal’s events and character memories.</p>
+      <p class="rehearsal-info">This will erase the rehearsal’s events and character memories.</p>
     </> : <p>{action === "discard" ? "Discard the take and its discoveries permanently?" :
       "Make the events and memories of Take B part of the parent story?"}</p>}
-    {save.error && <p role="alert">{explain(save.error)}</p>}
-    <div class="row"><button disabled={save.busy} onClick={close}>Cancel</button>
-      <button class="danger" disabled={save.busy || keep && !entries.some(group => group.length)}
+    {save.error && !conflict && <p role="alert">{explain(save.error)}</p>}
+    <div class="row"><button class="sheet-cancel" disabled={save.busy} onClick={close}>Cancel</button>
+      <button class="primary" disabled={save.busy || keep && !entries.some(group => group.length)}
         onClick={() => void save.run(() => finish(keep ? {
+          promoteReferencedEntityIds:promote.map(p=>p.entityId),
           layer1Truths: entries[0].map(text => ({ title: text.slice(0, 512), text })),
           layer4Horizons: entries[1].map(text => ({ title: text.slice(0, 512), text })),
         } : {}))}>Confirm {keep ? "Discoveries" : verbs[action]}</button>
@@ -63,6 +101,8 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const mobile = useMobile();
   const start = useAction();
   const pages = usePages();
+  const [draft,mark]=useState(false);
+  useUnsavedChanges(draft,start.busy);
   const takePath = path + "/" + enc(id ?? "");
   const read = useRead(async signal => {
     const chronicle = (branch: string) => http.get<Chronicle>(branchPath(scope, branch) + "/chronicle?limit=1", signal);
@@ -84,20 +124,21 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
     select(next);
     scope.onNavigate(route + (next ? "/" + enc(next) : ""));
   }
-  if (!id) return <section class="stack workshop-page">
+  if (!id) return <section class="stack workshop-page" data-draft-owner>
     <h2>Shower Rehearsals</h2>
     {notice && <p role="status">{notice}</p>}
-    <form class="stack workshop-sheet" onSubmit={e => {
+    <form class="stack workshop-sheet" onInput={()=>mark(true)} onSubmit={e => {
       e.preventDefault();
       const form = new FormData(e.currentTarget);
       void start.run(async () => {
         const child = await http.write<{ rehearsalId: string }>(path, {
           forkTurnSeq: Number(form.get("turn")), label: String(form.get("label")).trim() || undefined,
         });
+        mark(false);
         navigate(child.rehearsalId);
       });
     }}>
-      <p>Pre-flight · One private take, no changes to canon. Only new scenes add work.</p>
+      <p class="rehearsal-info">Pre-flight · One private take, no changes to canon. Only new scenes add work.</p>
       <div class="row">
         <label>Fork from turn <input name="turn" type="number" min={0} max={headTurnSeq} value={headTurnSeq} required /></label>
         <input name="label" aria-label="Rehearsal name" placeholder="Name this rehearsal" />
@@ -117,7 +158,7 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
   const takeTurn = active.headTurnSeq ?? latest(take);
   const labels = ["Take A", "Take B", "Differences"];
   return <section class="stack rehearsal-stage">
-    <div class="rehearsal-ribbon">Rehearsal Stage · Forked from Turn #{fork.toLocaleString("en-US")} · Canon Untouched</div>
+    <div class="rehearsal-ribbon" data-tone="info">Rehearsal Stage · Forked from Turn #{fork.toLocaleString("en-US")} · Canon Untouched</div>
     <div class="row"><h2>{words(active.label, "Rehearsal")}</h2>
       <button onClick={() => scope.onNavigate(home(scope, id) + "/play")}>Play Take B</button>
       <button onClick={read.refresh}>Refresh</button>
@@ -132,11 +173,11 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
           {words(b.proseLiteral, "Open the story to read this passage.")}</p>) :
           <p>No scene has been played here. {i ? "Play Take B to explore a different outcome." : "This story is at its opening."}</p>}
       </article>)}</div>
-    {!unchanged && <p data-tone="warn">The parent story moved on. Keep discoveries to preserve its events.</p>}
+    {!unchanged && <p class="rehearsal-info">The parent story moved on. Keep discoveries to preserve its events.</p>}
     <div class="row">{(Object.keys(verbs) as Settlement[]).map(action =>
-      <button class={action === "discard" ? "danger" : action === "promote" ? "primary" : ""}
+      <button class={action === "promote" ? "primary" : ""}
         disabled={action === "promote" && !unchanged} onClick={() => show(action)}>{verbs[action]}</button>)}</div>
-    {choice && (choice!=="promote" || unchanged) && <SettlementDialog take={{...active,headTurnSeq:takeTurn}} action={choice} close={() => show(undefined)} finish={async payload => {
+    {choice && (choice!=="promote" || unchanged) && <SettlementDialog {...{scope,http}} take={{...active,headTurnSeq:takeTurn}} action={choice} close={() => show(undefined)} finish={async payload => {
       const body = choice === "discard" ? payload : { ...payload, expectedParentHeadSeq: parent.headSeq };
       await http.write(takePath + "/" + choice, body);
       report(choice === "promote" ? "Take promoted to canon." :

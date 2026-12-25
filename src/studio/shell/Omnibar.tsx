@@ -86,7 +86,13 @@ export function Omnibar({home,base,at,realityId,turn,client,close,article,go}:Pr
   const choices=groups.flatMap(g=>g.options);
   const count=result.data ? keys.reduce((sum,key,i)=>sum+(!bucket || i===bucket-1 ? result.data![key].totalCount : 0),0) : choices.length;
   const current=choices[active]?id+"-"+active:undefined;
-  useEffect(()=>{if (current) document.getElementById(current)?.scrollIntoView({block:"nearest"});},[current]);
+  useEffect(()=>{
+    const option=current && document.getElementById(current),list=document.getElementById(id);
+    if (!option || !list) return;
+    const row=option.getBoundingClientRect(),box=list.getBoundingClientRect();
+    if (row.bottom>box.bottom) list.scrollTop+=row.bottom-box.bottom;
+    else if (row.top<box.top) list.scrollTop+=row.top-box.top;
+  },[current,id]);
   let index=0;
   const title=article?"Find in this article":home?"Search this story":"Quick navigation";
   return <Dialog title={title} close={close}>

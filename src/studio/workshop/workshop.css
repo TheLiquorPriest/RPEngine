@@ -126,3 +126,12 @@
 @media (prefers-reduced-motion: reduce) {
   .studio-placeholder > div { animation: none; }
 }
+
+/* UX §7.5. A private take and unresolved links are informational states. */
+.rehearsal-info, .rehearsal-stage .rehearsal-ribbon {
+  border-inline-start: var(--space-1) solid var(--tone-info);
+  background: color-mix(in srgb, var(--tone-info) 8%, var(--bg-elevated));
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+}
+.rehearsal-info strong { color: var(--tone-info); }

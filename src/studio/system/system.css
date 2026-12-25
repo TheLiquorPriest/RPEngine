@@ -181,3 +181,11 @@
 
 .sys .cache-stack { align-items: stretch; }
 .sys .cache-stack > article { align-content: start; border-block-start: 3px solid var(--tone-info); }
+
+.sys .sys-retention { align-items: baseline; gap: var(--space-3); }
+.sys .sys-retention :is(h3,a) { margin-block: 0; line-height: 1.4; }
+.sys .sys-retention a { display: inline-block; min-block-size: 44px; padding-block: var(--space-3); }
+/* External service previews submit story content. The owner can open those
+   tools from the perspective switch beside the connection controls. */
+.sys-main[data-safe-connections] > details.sys-card { display: none; }
+.sys-links h3 { padding: var(--space-3) var(--space-3) var(--space-1); color: var(--fg-muted); font-size: var(--text-xs); }

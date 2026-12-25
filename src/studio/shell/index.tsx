@@ -13,10 +13,10 @@ import { restoreAnchor, type Anchor } from "../play/window";
 import { StagePosture, type StageClient } from "../stage";
 import { recordChange, storyClient } from "./storyClient";
 import { useMode } from "../tokens";
-import { useMedia, useViewport } from "./SheetStack";
+import { TransitionContext, useTransitionGuard, useUnsavedChanges, useMedia, useViewport, useTabCentering } from "./SheetStack";
 import { ReceiptPortal, Receipts, useReceipts } from "./ReceiptPortal";
 import { WorldRail, worldRoute } from "./WorldRail";
-import { Panel, requests, useVeil, forgetVeil } from "./lens";
+import { Panel, requests, useVeil, forgetVeil, readingPath, ShowrunnerGateContext, type Client } from "./lens";
 import { SculptingChat, WorkshopPosture } from "../workshop";
 import { AssistantDesk, AssistantDrawer } from "../assistant";
 import { SystemPosture } from "../system";
@@ -236,10 +236,10 @@ function useLiveStory(base:string,identity:Identity,{catalog,manager}:ReturnType
   useEffect(()=>catalog?.subscribe(refresh),[catalog,key]);
   return {...(state?.key===key ? state : {}),refresh};
 }
-function Reading({close,saved}:{close():void;saved(values:Settings):void}) {
-  const read=useRead(signal=>http.get<{values:Settings}>("/settings/values",signal),[]);
+function Reading({close,saved,client}:{client:Client;close():void;saved(values:Settings):void}) {
+  const read=useRead(signal=>client.get<{values:Settings}>(readingPath,signal),[client]);
   return read.data ? <ReadingComfort reading={readComfort(read.data.values)} close={close} save={async values=>{
-    await http.write("/settings/values",{scope:"global",values},undefined,"PUT");
+    await client.write("/settings/values",{scope:"global",values},undefined,"PUT");
     saved(values);
   }}/> : <Dialog title="Reading Comfort" close={close}><ReadStatus label="Reading Comfort" {...read}/></Dialog>;
 }
@@ -288,6 +288,8 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const back=useRef(""),offset=useRef(0);
   const returnTo=!home ? "#/worlds" : back.current.startsWith(home+"/") ? back.current : home+"/play";
   const behind=story && utility ? returnTo : hash;
+  const tabChange=!utility && story && (section==="stage" || section==="workshop") &&
+    back.current.startsWith(home+"/"+section) && back.current!==hash;
   const [,,,,prior,sub,focus,specId,recordId]=parts(behind);
   const mounted=utility && story ? prior : section;
   const params=new URLSearchParams(behind.split("?")[1]);
@@ -295,28 +297,36 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   const atTurn=turn==null ? "" : "?asOfTurnSeq="+turn;
   useLayoutEffect(()=>{
     if (utility || !story) return;
-    if (hash!==back.current) offset.current=0;
+    if (hash!==back.current && !tabChange) offset.current=0;
     back.current=hash;
     const save=()=>{offset.current=window.scrollY;};
     window.addEventListener("scroll",save);
     return ()=>window.removeEventListener("scroll",save);
   },[hash]);
   const desktop=useMedia("(min-width: 1024px)");
-  const gm=section==="stage" || section==="workshop";
+  const safeStage=!sub || sub==="live" || sub==="campfire";
+  const gm=section==="workshop" || section==="stage" && !safeStage;
+  const guard=useUnsavedChanges(false);
   const world=useRead(signal=>worldId && !player ? http.get<World>("/worlds/"+enc(worldId),signal):Promise.resolve(undefined),
     [worldId,player]);
   const ready=!home || player || !!world.data;
   const veil=useVeil(session.sessionId,home,["vtt_table","book_showrun","world_forge"].includes(world.data?.defaultPostureMode ?? ""));
-  const veilOpen=!restricted && !!home && ready && veil.open;
+  const veilOpen=!restricted && ready && veil.open;
+  useLayoutEffect(()=>{
+    if (!veil.open) step(undefined);
+    if (veil.open && (modal==="peek" || modal==="confirm")) close();
+  },[veil.open]);
   const needsPeek=!!home && gm && !restricted && !veilOpen;
   const [persona,choosePersona]=useState<{home:string;id:string}>();
   const selected=persona?.home===home ? persona.id : undefined;
-  const identity:Identity={csrfToken:session.csrfToken,down:!!home && !veilOpen,
+  const identity:Identity={csrfToken:session.csrfToken,down:!veilOpen,
     seatId:session.seatId ?? seat?.id ?? (!veilOpen ? selected : undefined)};
   const [auto,bound]=useState<{home:string;id?:string}>();
   const connectionState=useCatalog(session,{...identity,seatId:identity.down ?
     identity.seatId ?? (auto?.home===home ? auto.id : undefined) : undefined});
   const {catalog,status}=connectionState;
+  const showrunner=useMemo(()=>({veilOpen,requestShowrunner:()=>{if (!restricted) dialog("peek");},
+    connection:connectionState.manager.current}),[veilOpen,restricted,connectionState.manager.current]);
   const live=useLiveStory(ready?base:"",identity,connectionState,worldId,branchId,section==="play" && turn==null);
   const page=live.page;
   useLayoutEffect(()=>{if (identity.down && !identity.seatId && page) bound({home,id:page.viewerSeatId});},
@@ -329,6 +339,19 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     return client.get<{asOfStateSeq:number}>(base+"/entities?limit=1&asOfTurnSeq="+turn,signal);
   },[base,turn,!!page,client]);
   const epoch=JSON.stringify([home,veilOpen,viewer,turn,!!seat]);
+  // Never carry an explicit thread URL, pinned context or a composer into
+  // another perspective. History entries keep their originating partition.
+  const partition=JSON.stringify([session.sessionId,home,veilOpen,viewer,!!seat]);
+  const last=useRef<{home:string;partition:string}|undefined>(undefined);
+  const thread=fullAssistant ? story ? utilityPart : w : undefined;
+  const foreign=!!thread && (last.current?.home===home && last.current.partition!==partition ||
+    history.state?.assistantPartition && history.state.assistantPartition!==partition);
+  useLayoutEffect(()=>{
+    if (!ready || home && !page) return;
+    last.current={home,partition};
+    if (foreign) location.replace((home || "#")+"/assistant"+(hash.includes("?scope=general")?"?scope=general":""));
+    else if (thread) history.replaceState({...history.state,assistantPartition:partition},"",location.href);
+  },[ready,!!page,partition,hash]);
   const explicitStepSeatId=seat?.id ?? session.seatId ?? selected;
   const readerEpoch=JSON.stringify([home,veilOpen,explicitStepSeatId,turn]);
   const retained=useRef<{epoch:string;at:number}|undefined>(undefined);
@@ -402,14 +425,20 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   }
   function enter(id:string,name:string) {
     if (!veilOpen || readOnly) return;
-    step({home,seat:{id,name},from:hash});
-    go(home+"/play");
+    guard(()=>{step({home,seat:{id,name},from:hash});go(home+"/play");});
   }
   function exit() {step(undefined);go(preview?.from ?? home+"/play");}
-  function lower() {veil.change(false);if(gm)go(home+"/play");}
+  function lower() {
+    guard(()=>{
+      step(undefined);
+      veil.change(false);
+      close();
+      if(gm) go(home+(section==="stage"?"/stage/live":"/play"));
+    });
+  }
   function keepDown() {
     close();
-    if (needsPeek) {retain(undefined);location.replace(home+"/play");}
+    if (needsPeek) {retain(undefined);location.replace(home+(section==="stage"?"/stage/live":"/play"));}
   }
   function returnLive() {params.delete("asOfTurnSeq");go(hash.split("?")[0]+(params.size?"?"+params:""));}
   function assistantDock() {close();toggle(value=>!value);}
@@ -442,7 +471,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
     if (home!==preview?.home) step(undefined);
     if (home!==persona?.home) choosePersona(undefined);
     if (story && !restricted && !system) try {localStorage.setItem("studio:"+session.sessionId,hash);} catch { /* Private browsing */ }
-    window.scrollTo(0,!utility && story ? offset.current : 0);
+    if (!tabChange) window.scrollTo(0,!utility && story ? offset.current : 0);
     close();
   },[hash]);
   useEffect(()=>{if (section==="play") remember(readerEpoch);},[section,readerEpoch]);
@@ -542,10 +571,10 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
   </>;
   const search=<button aria-label={home?"Search this story":"Quick navigation"} onClick={()=>dialog("search")}>
     <Icon name="search"/><kbd>⌘K</kbd><span>Search</span></button>;
-  const lens=home && !restricted && <>
+  const lens=(home || utility || root==="upgrade") && !restricted && <>
     {veilOpen ? <button class="shell-lift" title="Return to Play Veil" onClick={lower}>Showrunner</button> :
-      <button title="Peek Behind the Curtain" onClick={()=>dialog("peek")}>Veil<span> down</span></button>}
-    {veilOpen && !readOnly && <button aria-label="Step Into Seat" title="Step Into Seat" onClick={()=>dialog("seats")}><Icon name="seat"/><span>Step Into Seat</span></button>}
+      <button title="Switch to Showrunner" onClick={()=>dialog("peek")}>Veil<span> down</span></button>}
+    {home && veilOpen && !readOnly && <button aria-label="Step Into Seat" title="Step Into Seat" onClick={()=>dialog("seats")}><Icon name="seat"/><span>Step Into Seat</span></button>}
   </>;
   const branch=home && !restricted && <button title={label} onClick={()=>dialog("branches")}>{label} ▾</button>;
   const searchProps={base,home,client,at,turn,realityId:params.get("realityId") ?? undefined,go};
@@ -567,7 +596,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
       createCharacter={solo && !restricted && !readOnly && !scope.seatId && (!veilOpen || !!autoPov.data) ? createCharacter : undefined}
       mode={mode} client={reading} povClient={pov} surfaceVoice={world.data?.surfaceVoice}
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
-      onSeatChange={showPlay && !restricted && !readOnly ? id=>choosePersona({home,id}) : undefined}
+      onSeatChange={showPlay && !restricted && !readOnly ? id=>guard(()=>choosePersona({home,id})) : undefined}
       initialPage={showPlay && turn==null && !jump && !restoreAnchor(anchorKey) ? live.initial : undefined}
       live={turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,
         phaseB2Status:latest?.phaseB2Status,scene:page.scene,working:page.scene?.working,turnSeq:page.scene?.turnSeq,
@@ -575,7 +604,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
         activeTurn:page.scene?.activeTurn ?? null,recovery:page.scene?.recovery ?? page.recovery ?? null,
         refresh:live.refresh,revision:live.revision!,asOfTurnSeq:page.asOfTurnSeq,error:live.error}:undefined}
       onOpenStage={openStage} onOpenWiki={id=>go(home+"/world/wiki"+(id?"/"+enc(id):"")+atTurn)}/>;
-  return <div class={"studio shell"+(home?" in-story":"")+(seat?" seat-preview":"")+
+  return <ShowrunnerGateContext.Provider value={showrunner}><div class={"studio shell"+(home?" in-story":"")+(seat?" seat-preview":"")+
     (turn!=null?" time-preview":"")+(showDock && !embedded?" docked":"")} data-voice={world.data?.surfaceVoice ?? "parchment"} data-mode={mode}>
     <header class="shell-bar">
       <div class="shell-place">
@@ -583,7 +612,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
         {branch}
       </div>
       {home && <nav aria-label="Postures" class="shell-tabs">
-        {postures.slice(0,restricted?2:4).map(tab=>
+        {postures.filter(tab=>!restricted || tab==="Play" || tab==="World").map(tab=>
           <a key={tab} aria-current={section===tab.toLowerCase()?"page":undefined} href={home+"/"+tab.toLowerCase()+(tab==="Workshop" ? "" : atTurn)}>
             {tab==="Play" && world.data?.defaultPostureMode==="book_showrun" ? "Manuscript" : tab}</a>)}
       </nav>}
@@ -613,12 +642,12 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
             <WorldRail scope={scope} client={client} worldClient={stage} at={at!} turn={turn} latest={page!.asOfTurnSeq}
               refresh={live.refresh} live={returnLive} keyhole={seat?.name} readOnly={readOnly} params={params}
               sub={sub==="atlas"?"map":sub} focus={focus} specId={specId} recordId={recordId} enter={enter} jump={()=>dialog("search")} seat={()=>dialog("seats")}/>}</div>}
-          {mounted==="stage" && veilOpen && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage} subRoute={sub==="forensics"?"turns":sub} focusId={focus}
+          {mounted==="stage" && !restricted && (veilOpen || safeStage) && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage} subRoute={sub==="forensics"?"turns":sub} focusId={focus}
             onNavigate={(route,id)=>go(worldRoute(home,route,id)+atTurn)} onStepIntoSeat={enter}/></div>}
           {mounted==="workshop" && veilOpen && <div hidden={section!=="workshop"} ref={fileRoot} class="wrap shell-page">
             <SculptingChat.Provider value={catalog && page?.rphSessionId ?
               {catalog,sessionId:page.rphSessionId,drafts} : undefined}>
-              <WorkshopPosture {...scope} subRoute={sub} focusId={focus}/>
+              <WorkshopPosture {...scope} active={section==="workshop"} modePreset={world.data?.defaultPostureMode} subRoute={sub} focusId={focus}/>
             </SculptingChat.Provider>
           </div>}
           {!restricted && <>
@@ -627,13 +656,14 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
             {root==="worlds" && <WorldLibrary onNavigate={go}/>}
             {system && home && (systemPart==="reading" || systemPart==="upgrade") &&
               <a class="system-back" href={returnTo}>← Back to {name} · {label}</a>}
-            {(root==="upgrade" || system && systemPart==="upgrade") ? <main class="wrap"><Upgrade/></main> :
-              system && systemPart==="reading" ? <Reading saved={apply} close={()=>go(returnTo)}/> :
-              system && <SystemPosture {...{returnTo}} worldId={worldId || undefined} branchId={branchId || undefined}
+            {veilOpen && (root==="upgrade" || system && systemPart==="upgrade") ? <main class="wrap"><Upgrade/></main> :
+              system && systemPart==="reading" ? <Reading client={client} saved={apply} close={()=>go(returnTo)}/> :
+              (system || root==="upgrade") && <SystemPosture returnTo={returnTo} client={veilOpen ? undefined : client}
+                veilOpen={veilOpen} onRequestShowrunner={()=>dialog("peek")} worldId={worldId || undefined} branchId={branchId || undefined}
                 worldTitle={world.data?.title} branchLabel={label}
-                section={systemPart==="storage"?"database":systemPart} onNavigate={to=>go(home && to===home+"/play" ? returnTo : home?to.replace("#/system",home+"/system"):to)} catalog={catalog}/>}
+                section={root==="upgrade" || systemPart==="storage"?"database":systemPart || "settings"} onNavigate={to=>go(home && to===home+"/play" ? returnTo : home?to.replace("#/system",home+"/system"):to)} catalog={catalog}/>}
           </>}
-          {fullAssistant && (catalog ? <AssistantDesk {...assistant} catalog={catalog} threadId={story?utilityPart:w}
+          {fullAssistant && (catalog ? <AssistantDesk key={epoch} {...assistant} catalog={catalog} threadId={foreign ? undefined : thread}
             scope={new URLSearchParams(hash.split("?")[1]).get("scope")==="general"?"general":undefined}/> : <p role="status">Connecting…</p>)}
         </>}
       </div>
@@ -641,16 +671,17 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
       {showDock && !embedded && pageReady && companion}
     </Receipts.Provider>
     {!restricted && <>
-      {ready && (needsPeek || modal==="peek" || modal==="confirm") &&
-        <Dialog title={modal==="confirm"?"Lift Curtain":"Peek Behind the Curtain"} close={keepDown}>
-          {modal==="confirm" ? <>
-            <p>Reveal hidden agendas, objective receipts, and future horizons?</p>
-            <button class="primary" onClick={()=>{veil.change(true);close();}}>Lift Curtain</button>
-          </> : <>
-            <p>Showrunner view reveals information your character may not know.</p>
-            <button onClick={()=>dialog("confirm")}>Showrunner (Veil Open)</button>
-          </>}
-          <button onClick={keepDown}>Keep Veil down</button>
+      {ready && !veilOpen && (needsPeek || modal==="peek" || modal==="confirm") &&
+        <Dialog title="Switch to Showrunner?" close={keepDown}>
+          <small>{modal==="confirm" ? "Step 2 of 2" : "Step 1 of 2"}</small>
+          <p>{modal==="confirm" ? "Reveals hidden agendas, backstage company lanes, objective receipts, and future horizons you cannot un-read." :
+            "Showrunner lets you see and edit the story beyond your character’s perspective."}</p>
+          <div class="row">
+            <button onClick={keepDown}>Keep Veil down</button>
+            <button class="primary" onClick={()=>modal==="confirm" ?
+              guard(()=>{veil.change(true);close();}) : dialog("confirm")}>
+              {modal==="confirm" ? "Switch to Showrunner" : "Continue"}</button>
+          </div>
         </Dialog>}
       {modal==="seats" && <Dialog title={veilOpen?"Step Into Seat":"Choose a character"} close={close}>
         <input placeholder="Find a character" aria-label="Find a character" type="search" value={filter}
@@ -658,7 +689,7 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
         {!cast.data ? <Panel home={home} {...cast}/> : <>
           <div class="stack">{cast.data.items.map(a=><button onClick={()=>{
             if (veilOpen) enter(a.entityId,a.canonicalName);
-            else {choosePersona({home,id:a.entityId});close();}
+            else guard(()=>{choosePersona({home,id:a.entityId});close();});
           }}>{words(a.canonicalName,"Character")}</button>)}</div>
           {!cast.data.items.length && (filter ? <p>No matches</p> :
             <button onClick={()=>go(home+"/world/cast")}>Create Your Character</button>)}
@@ -686,19 +717,31 @@ function Shell({session,hash,signout}:{session:Session;hash:string;signout():voi
       <button onClick={()=>dialog("keys")}>Keyboard shortcuts</button>
       <button onClick={signout}>Sign out</button>
     </div></Dialog>}
-  </div>;
+  </div></ShowrunnerGateContext.Provider>;
 }
 
 export function Studio() {
   useViewport();
+  useTabCentering();
+  const {registry,dialog}=useTransitionGuard();
   const [hash,change]=useState(path);
   const [root,token]=parts(hash);
   const auth=useRead(signal=>http.get<Session>("/auth/session",signal),[]);
   useEffect(()=>{
-    const moved=()=>change(path());
+    const moved=()=>{
+      const next=path();
+      if (next===hash) return;
+      let allowed=false;
+      registry.guard(()=>{
+        allowed=true;
+        if (path()!==next) history.replaceState(null,"",next);
+        change(next);
+      });
+      if (!allowed) history.replaceState(null,"",hash || "#/");
+    };
     addEventListener("hashchange",moved);
     return ()=>removeEventListener("hashchange",moved);
-  },[]);
+  },[hash,registry]);
   function signedIn() { if (root==="signin") location.replace("#/");auth.refresh(); }
   async function signout() {
     const response=await fetch("/api/v1/auth/signout",{method:"POST",headers:{"x-rpe-csrf":auth.data!.csrfToken}});
@@ -706,7 +749,8 @@ export function Studio() {
   }
   if (root==="join" && token) return <div class="studio" data-voice="parchment" data-mode="light">
     <Invitation token={token} joined={auth.refresh}/></div>;
-  if (auth.data) return <Shell key={auth.data.sessionId} session={auth.data} hash={root==="signin"?"#/":hash} signout={()=>void signout()}/>;
+  if (auth.data) return <TransitionContext.Provider value={registry}><Shell key={auth.data.sessionId} session={auth.data} hash={root==="signin"?"#/":hash} signout={()=>registry.guard(()=>void signout())}/>
+    {dialog && <div class="studio shell">{dialog}</div>}</TransitionContext.Provider>;
   return <main class="studio shell-gate" data-voice="parchment" data-mode="light">
     {auth.error instanceof SignInRequired ? <SignIn done={signedIn}/> : <ReadStatus label="Studio" {...auth}/>}</main>;
 }

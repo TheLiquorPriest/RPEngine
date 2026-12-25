@@ -1,5 +1,7 @@
 // UX 3.4–3.5. The shell coordinates native sheets opened by every posture.
-import { useLayoutEffect, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { Dialog } from "../components/interactive-primitives";
+import { useContext, useLayoutEffect, useMemo, useState } from "preact/hooks";
 
 export function useMedia(query:string) {
   const [matches,set]=useState(()=>matchMedia(query).matches);
@@ -33,59 +35,151 @@ export function useViewport() {
   },[]);
 }
 
-const dirty=new WeakSet<HTMLDialogElement>();
-function mayClose(sheet:HTMLDialogElement) {
-  if (!dirty.has(sheet)) return true;
-  if (!window.confirm("Discard unsaved changes?")) return false;
-  dirty.delete(sheet);
-  return true;
+// Editors own their saved baseline. An in-flight save must finish before its
+// editor can be discarded, including on hardware Back and hash navigation.
+type Switch = (next:()=>void)=>void;
+export function useTransitionGuard() {
+  const [pending,ask]=useState<{next:()=>void;busy:boolean}>();
+  const registry=useMemo(()=>{
+    const editors=new Map<symbol,boolean>();
+    const inputs=new Set<HTMLElement>();
+    const guard:Switch=next=>{
+      for (const field of inputs) if (!field.isConnected) inputs.delete(field);
+      if (editors.size || inputs.size) ask({next,busy:[...editors.values()].some(Boolean)});
+      else next();
+    };
+    return {editors,inputs,guard};
+  },[]);
+  useLayoutEffect(()=>{
+    // Also cover native authoring forms outside the revision-aware editors.
+    function changed(e:Event) {
+      const field=e.target;
+      if (!(field instanceof HTMLElement) || !field.closest(".workshop-posture,.sys-main form") ||
+        field.closest("[data-draft-owner],dialog,.compose-wrap,[role=combobox]") ||
+        !field.matches("textarea,input:not([type=search]):not([type=file]),form select,[contenteditable=true]")) return;
+      registry.inputs.add(field);
+    }
+    document.addEventListener("input",changed,true);
+    return ()=>document.removeEventListener("input",changed,true);
+  },[registry]);
+  const stay=()=>ask(undefined);
+  return {registry,dialog:pending && <Dialog title={pending.busy?"Saving edits":"Discard unsaved edits?"} close={stay}>
+    <p>{pending.busy?"Wait for the save to finish before switching.":"Switching will discard your unsaved changes."}</p>
+    <div class="row"><button onClick={stay}>Stay Here</button>
+      {!pending.busy && <button class="danger" onClick={()=>{
+        registry.inputs.clear();
+        stay();
+        pending.next();
+      }}>Discard &amp; Switch</button>}</div>
+  </Dialog>};
+}
+export const TransitionContext=createContext<ReturnType<typeof useTransitionGuard>["registry"]|undefined>(undefined);
+export function useUnsavedChanges(changed:boolean,busy=false) {
+  const registry=useContext(TransitionContext);
+  useLayoutEffect(()=>{
+    if (!registry || !changed && !busy) return;
+    const id=Symbol();
+    registry.editors.set(id,busy);
+    return ()=>registry.editors.delete(id);
+  },[registry,changed,busy]);
+  return registry?.guard ?? ((next:()=>void)=>next());
 }
 
+// Keep the page's vertical anchor intact, even on route changes or resize.
+export function useTabCentering() {
+  useLayoutEffect(()=>{
+    const selected='[aria-current=page],[aria-pressed=true],[role=tab][aria-selected=true]';
+    function center(tab:Element) {
+      const strip=tab.parentElement;
+      if (!strip?.matches("nav,.segments,[role=tablist],.sys-links") || strip.scrollWidth<=strip.clientWidth) return;
+      const item=tab.getBoundingClientRect(),box=strip.getBoundingClientRect();
+      strip.scrollLeft+=item.left-box.left+(item.width-box.width)/2;
+    }
+    const all=()=>document.querySelectorAll(selected).forEach(center);
+    const observer=new MutationObserver(records=>{
+      for (const r of records) {
+        if (r.type==="attributes" && r.target instanceof Element && r.target.matches(selected)) center(r.target);
+        for (const node of r.addedNodes) if (node instanceof Element) {
+          if (node.matches(selected)) center(node);
+          node.querySelectorAll(selected).forEach(center);
+        }
+      }
+    });
+    observer.observe(document.body,{subtree:true,childList:true,attributeFilter:["aria-current","aria-pressed","aria-selected"]});
+    all();
+    addEventListener("resize",all);
+    return ()=>{observer.disconnect();removeEventListener("resize",all);};
+  },[]);
+}
+
+const dirty=new WeakSet<HTMLDialogElement>();
 export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
+  const [discard,ask]=useState<{close():void}>();
   const closer=':scope > .dialog-head :is([aria-label="Close"],[aria-label="Done"])';
   useLayoutEffect(()=>{
     const controller=new AbortController(),options={capture:true,signal:controller.signal};
     const stack:HTMLDialogElement[]=[];
     let popping=false;
-    const suspended=new WeakSet<HTMLDialogElement>();
+    function dismiss(sheets:HTMLDialogElement[],hardware=false) {
+      if (sheets.some(sheet=>sheet.querySelector<HTMLButtonElement>(closer)?.disabled)) {
+        if (hardware) push();
+        return;
+      }
+      const close=()=>{
+        for (const sheet of sheets) {
+          dirty.delete(sheet);
+          sheet.dispatchEvent(new Event("cancel",{cancelable:true}));
+        }
+      };
+      if (!sheets.some(sheet=>dirty.has(sheet))) close();
+      else {
+        if (hardware) push();
+        ask({close});
+      }
+    }
+    function discardSheet(sheet:HTMLDialogElement) {
+      return !!sheet.querySelector(":scope > .sheet-discard");
+    }
     function push() {
       history.pushState({...history.state,studioSheets:stack.length,studioRoute:location.hash},"",location.href);
     }
     function reconcile() {
       const route=history.state?.studioRoute===location.hash;
       const depth=route ? Number(history.state.studioSheets) : 0;
-      for (let i=stack.length-1;i>=0;i--) if (!stack[i].isConnected || !stack[i].open && !suspended.has(stack[i])) stack.splice(i,1);
+      for (let i=stack.length-1;i>=0;i--) if (!stack[i].isConnected || !stack[i].open) stack.splice(i,1);
       for (const sheet of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
         if (stack.includes(sheet)) continue;
         stack.push(sheet);
         if (stack.length>depth) push();
       }
-      // Temporarily take replaced sheets out of the top layer. The original
-      // component stays mounted, preserving form state and its native close path.
-      const visible=stack.length>2 ? [stack[0],stack.at(-1)!] : stack;
-      for (const sheet of stack) if (!visible.includes(sheet) && sheet.open) {
-        suspended.add(sheet);
-        sheet.dataset.sheetCovered="";
-        sheet.close();
-      }
-      for (const sheet of visible) if (suspended.has(sheet)) {
-        suspended.delete(sheet);
-        delete sheet.dataset.sheetCovered;
-        sheet.showModal();
-      }
+      // Only confirmation modals overlay another page. Keep the underlying
+      // native dialogs mounted and retain their scroll, fields and focus return.
+      const top=stack.at(-1);
+      const overlay=top?.matches(".modal") && !top.querySelector("textarea,input,select,[contenteditable]");
       stack.forEach((sheet,i)=>{
-        sheet.toggleAttribute("data-sheet-under",sheet!==stack.at(-1));
+        sheet.toggleAttribute("data-sheet-under",sheet!==top);
+        sheet.toggleAttribute("data-sheet-covered",sheet!==top && !(overlay && i===stack.length-2));
+        sheet.toggleAttribute("data-sheet-page",i>0 && (sheet!==top || !overlay));
         const head=sheet.querySelector(":scope > .dialog-head");
-        const back=head?.querySelector(".sheet-back");
-        if (i<2) back?.remove();
-        else if (head && !back) {
-          const button=document.createElement("button");
-          button.type="button";
-          button.className="sheet-back";
-          button.textContent="← Back to "+(stack[i-1].querySelector(":scope > .dialog-head h3")?.textContent ?? "previous");
-          button.onclick=()=>sheet.querySelector<HTMLButtonElement>(closer)?.click();
-          head.prepend(button);
+        const existing=head?.querySelector(".sheet-pager");
+        if (!i || discardSheet(sheet)) {existing?.remove();return;}
+        if (!head) return;
+        const nav=existing ?? document.createElement("div");
+        if (!existing) {
+          nav.className="sheet-pager";
+          for (const label of ["← Back","Close All"]) {
+            const button=document.createElement("button");
+            button.type="button";
+            button.textContent=label;
+            nav.append(button);
+          }
+          head.append(nav);
         }
+        const [back,all]=nav.querySelectorAll("button");
+        const parent=stack[i-1].querySelector(":scope > .dialog-head h3")?.textContent;
+        back.title=parent ? "Back to "+parent : "Back";
+        back.onclick=()=>dismiss([sheet]);
+        all.onclick=()=>dismiss([...stack].reverse());
       });
       onTop(stack.at(-1));
       if (!popping && depth>stack.length) {
@@ -97,10 +191,7 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       if (popping) {popping=false;return;}
       const top=stack.at(-1);
       if (!top) return;
-      const close=top.querySelector<HTMLButtonElement>(closer);
-      if (close?.disabled || !mayClose(top)) {push();return;}
-      top.dispatchEvent(new Event("cancel",{cancelable:true}));
-      requestAnimationFrame(()=>{if (top.isConnected && top.open && stack.at(-1)===top) push();});
+      dismiss([top],true);
     }
     document.addEventListener("input",e=>{
       const input=e.target;
@@ -114,10 +205,11 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       const sheet=target.closest("dialog");
       if (!sheet || e.type==="click" && !target.closest('[aria-label="Close"],[aria-label="Done"],a[href],.sheet-cancel')) return;
       if (e.type==="lostpointercapture" && (!target.matches(".grab") || parseFloat(sheet.style.translate.split(" ")[1] || "0")<=80)) return;
-      if (!mayClose(sheet)) {
+      if (dirty.has(sheet)) {
         e.preventDefault();
         e.stopImmediatePropagation();
         sheet.style.translate="";
+        dismiss([sheet]);
       }
     }
     for (const event of ["cancel","click","lostpointercapture"]) document.addEventListener(event,guard,options);
@@ -131,11 +223,11 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
     return ()=>{
       controller.abort();
       observer.disconnect();
-      for (const sheet of stack) if (suspended.has(sheet) && sheet.isConnected) {
-        delete sheet.dataset.sheetCovered;
-        sheet.showModal();
-      }
     };
   },[onTop]);
-  return null;
+  return discard ? <Dialog title="Discard unsaved changes?" close={()=>ask(undefined)}>
+    <p class="sheet-discard">Keep the draft open to finish editing or save your work.</p>
+    <div class="row"><button onClick={()=>ask(undefined)}>Keep Draft</button>
+      <button class="danger" onClick={()=>{ask(undefined);discard.close();}}>Discard</button></div>
+  </Dialog> : null;
 }

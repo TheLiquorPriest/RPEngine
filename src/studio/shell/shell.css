@@ -134,8 +134,19 @@
 .shell .world-up, .shell .world-error { display: none; }
 .world-body > .st-stage { padding: 0; }
 .shell dialog { max-height: min(95dvh, var(--vvh,100dvh)); }
-.shell dialog[data-sheet-covered] { display: contents; }
-.shell dialog[data-sheet-covered] > :not(dialog[open]):not(:has(dialog[open])) { display: none; }
+.shell dialog[open] { visibility: visible; }
+.shell dialog[data-sheet-covered] { visibility: hidden; pointer-events: none; }
+.shell dialog[data-sheet-covered] dialog[open]:not([data-sheet-covered]) { pointer-events: auto; }
+.shell .dialog-head:has(> .sheet-pager) { flex-wrap: wrap; }
+.shell .dialog-head:has(> .sheet-pager) h3 { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.shell .sheet-pager {
+  display: flex; align-items: center; justify-content: space-between; flex-basis: 100%; gap: var(--space-2);
+}
+.shell .sheet-pager button { min-inline-size: 44px; min-block-size: 44px; }
+@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+  .shell dialog[data-sheet-page]:not([data-sheet-under]) { animation: sheet-page-in 160ms ease-out; }
+  @keyframes sheet-page-in { from { transform: translateX(24px); opacity: .6; } }
+}
 .receipt-portal { margin: 0; padding: 4px; position: fixed; inset: auto 12px calc(12px + var(--tabs) + var(--kb-inset,0px)) auto;
   width: min(420px,calc(100vw - 24px)); background: transparent; color: var(--fg-primary); border: 0;
   max-height: min(50dvh, var(--vvh,100dvh)); overflow-y: auto; }

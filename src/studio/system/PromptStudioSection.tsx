@@ -1,4 +1,5 @@
 // UX §§8, 9.4, API §§8, 11.2. Arrange monotone slots and compare the compiler’s measured prefixes.
+import { useUnsavedChanges } from "../shell/SheetStack";
 import { useState } from "preact/hooks";
 import type { Reader, StudioScope } from "../wiki/reader";
 import { MacroField } from "../macros/UniformMacroEditor";
@@ -26,6 +27,7 @@ function Director({ client, story, refresh, reader, scope }: Scoped & Options & 
   const read = useGet<Note>(client, path);
   const [draft, edit] = useState<Note>();
   const value = draft ?? read.data;
+  useUnsavedChanges(!!draft);
   if (!value) return <ReadStatus {...read} label="Director’s Note" />;
   return <section class="sys-card stack">
     <h2>Director’s Notes</h2>
@@ -70,6 +72,7 @@ function Canvas({ data, story, client, refresh }: Scoped & { data: Breakdown; re
   const [checks, mark] = useState<Record<string, { content: string; zone: number; valid: boolean }>>({});
   const slots = draft ?? data.slots;
   const save = useAction();
+  useUnsavedChanges(!!draft,save.busy);
   function move(key: string, zone: number, before?: string) {
     const item = slots.find(s => s.id === key);
     if (!item || key === before || item.slot === closingSlot && zone !== 3) return;
@@ -159,6 +162,8 @@ function Reminder({ client, story, data, refresh }: Scoped & { data: Breakdown; 
   const [enabled, set] = useState(saved?.enabled ?? true);
   const slot = data.slots.find(s => s.slot === closingSlot);
   const [text, edit] = useState<string>();
+  useUnsavedChanges(text!=null || enabled!==(saved?.enabled ?? true) ||
+    JSON.stringify(chosen)!==JSON.stringify(saved?.roles ?? ["narrator"]));
   const file = useRead(async signal => {
     if (slot) return slot.content;
     try {
@@ -251,5 +256,6 @@ function Studio(props: Scoped & Options) {
 
 export function PromptStudioSection(props: SectionProps & Options) {
   if (!props.story) return <p>Choose a story to arrange its prompt.</p>;
-  return props.inspector ? <Inspector {...props} story={props.story} /> : <Studio {...props} story={props.story} />;
+  return <div class="stack" data-draft-owner>{props.inspector ? <Inspector {...props} story={props.story} /> :
+    <Studio {...props} story={props.story} />}</div>;
 }

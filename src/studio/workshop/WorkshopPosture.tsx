@@ -3,11 +3,13 @@
 import type { ComponentChildren } from "preact";
 import { useMemo, useState } from "preact/hooks";
 import { WithReader, ReceiptInspector, type Reader, branchPath, enc, home, type StudioScope } from "../wiki/reader";
-import { AgentsProfilesSection, FilesSection, PromptStudioSection, createSystemClient } from "../system";
+import { PromptStudioSection, createSystemClient } from "../system";
 import { useRead, type SectionProps } from "../system/controls";
 import { StoryCraft } from "./StoryCraft";
 import { DisplayStyles } from "./DisplayStyles";
-import { References } from "./References";
+import { GuidanceWorkflowsPane } from "./company/GuidanceWorkflowsPane";
+import { ContextWindowsCurator } from "./company/ContextWindowsCurator";
+import { WorkspaceFilesPane } from "./company/WorkspaceFilesPane";
 import { Gallery } from "./Gallery";
 import { FullCast } from "./FullCast";
 import { ReadStatus } from "./state";
@@ -22,6 +24,7 @@ import "./workshop-extra.css";
 
 export interface WorkshopPostureProps extends StudioScope {
   subRoute?: string;
+  active?: boolean;
   entityCount?: number;
   modePreset?: string;
   focusId?: string;
@@ -56,17 +59,15 @@ function ImportForge(p: Workspace) {
 }
 
 function Guidance(p: Workspace) {
-  const panels = { company: "Role Roster", layers: "Prompt Cache Layers", files: "Guidance Files", archive: "Imported Reference" };
-  const active = p.focusId && Object.hasOwn(panels,p.focusId) ? p.focusId : "company";
-  return <div class="stack">
-    <nav class="row" aria-label="Company and guidance">{Object.entries(panels).map(([key,name]) =>
-      <button key={key} aria-pressed={key === active}
-        onClick={() => p.onNavigate(home(p) + "/workshop/guidance/" + key)}>{name}</button>)}</nav>
-    {active === "company" && <AgentsProfilesSection {...p} />}
-    {active === "layers" && <PromptStudioSection {...p} inspector />}
-    {active === "files" && <FilesSection {...p} />}
-    {active === "archive" && <References {...p} />}
-  </div>;
+  const pillars={workflows:"Guidance & Workflows",windows:"Context Windows",workspace:"Workspace Files"};
+  const active=p.focusId==="windows" || p.focusId==="workspace" ? p.focusId : "workflows";
+  return <section class="stack company-workspace">
+    <nav class="row" aria-label="Company and guidance">{Object.entries(pillars).map(([key,name]) =>
+      <button key={key} aria-pressed={key===active}
+        onClick={()=>p.onNavigate(home(p)+"/workshop/guidance/"+key)}>{name}</button>)}</nav>
+    {active==="windows" ? <ContextWindowsCurator {...p}/> :
+      active==="workspace" ? <WorkspaceFilesPane {...p}/> : <GuidanceWorkflowsPane {...p}/>}
+  </section>;
 }
 
 function Directing(p: Workspace) {
