@@ -6,6 +6,7 @@ import { projectBelief } from "../../kernel/cow/projections";
 import { beliefEpistemicModeSchema, kernelValidators, type CastBeliefRevision, type BeliefSubjectKind } from "../../kernel/types";
 import { authorizeProjection, canInspect, historical, isShowrunner, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges,
   requireWriter, type MindKey, type MindSql, type MindWrite, type SeatCaller, type Viewer } from "./access";
+import { disclosure, dispositionTemplate, type Disposition } from "./disposition";
 import { episodes } from "./episodes";
 
 export const claimModeSchema = union([beliefEpistemicModeSchema,oneOf(["direct_witness","read_document","rumor"])]);
@@ -32,7 +33,8 @@ export function beliefRows(sql: MindSql, actor: Fragment, filter: Fragment = sql
     FROM lineage l JOIN rpe_v5.rpe_cast_belief b ON b.world_id=l.wid AND b.branch_id=l.bid AND b.state_seq<=l.cap
     WHERE b.reality_id=(SELECT rid FROM cut) AND b.actor_id=${actor} AND (${filter})
     ORDER BY b.subject_kind,b.subject_id,b.claim_facet,l.hop DESC,b.state_seq DESC,b.belief_rev_id DESC
-  ) current_beliefs WHERE NOT deleted AND retcon_fence_id IS NULL`;
+  ) current_beliefs WHERE NOT deleted AND retcon_disposition IS DISTINCT FROM 'excised'
+    AND (retcon_fence_id IS NULL OR retcon_disposition='permitted_character_error')`;
 }
 
 function visibleCustody(text: string) {
@@ -71,9 +73,16 @@ export async function listCastBeliefs(sql: MindSql, key: MindKey & Partial<Viewe
   const rows = await sql`WITH ${lineage(sql,await historical(sql,key))}
     SELECT * FROM (${beliefRows(sql,sql`${key.actorId}`,filter)}) b
       WHERE true ${key.q ? sql`AND (strpos(lower(subject_id),lower(${key.q}))>0 OR strpos(lower(claim_md),lower(${key.q}))>0)` : sql``}
-      ${open ? sql`` : sql`AND NOT (subject_kind='item' AND claim_facet='custody' AND stance='deceived')`}
+      ${open ? sql`` : sql`AND NOT (subject_kind='item' AND claim_facet='custody' AND stance='deceived')
+        AND (subject_kind<>'wiki' OR EXISTS (
+          SELECT FROM (SELECT a.deleted,a.epistemic_tier,a.needs_public_review FROM lineage l
+            JOIN rpe_v5.rpe_wiki_article a ON a.world_id=l.wid AND a.branch_id=l.bid AND a.state_seq<=l.cap
+            WHERE a.slug=b.subject_id ORDER BY l.hop DESC,a.state_seq DESC LIMIT 1) article
+          WHERE NOT deleted AND epistemic_tier<>'meta_secret' AND NOT needs_public_review))`}
       ORDER BY subject_kind,subject_id,claim_facet LIMIT ${limit+1}`;
-  const items = rows.slice(0,limit).map(r => belief(r,key.branchId,open)), last = items.at(-1);
+  const template=await dispositionTemplate(sql,key,rows);
+  const items = rows.slice(0,limit).map((r):CastBeliefRevision & Disposition =>
+    ({...belief(r,key.branchId,open),...disclosure(r,template)})), last = items.at(-1);
   return { items, nextCursor: last && rows.length>limit ? JSON.stringify([last.subjectKind,last.subjectId,last.claimFacet]) : null };
 }
 
@@ -82,6 +91,13 @@ export async function commitBelief(tx: TransactionSql, key: MindWrite, previous:
   if (!kernelValidators.castBeliefRevision.check(next) || !next.claimMd.trim() || !next.claimFacet.trim())
     throw new TypeError("Invalid belief revision");
   await projectBelief(tx, next);
+  // Confidence, strike and support changes do not turn a permitted error into
+  // objective truth or sever its root. New words constitute a fresh claim.
+  if (previous && !next.deleted && previous.claimMd===next.claimMd) await tx`
+    update rpe_v5.rpe_cast_belief n set root_claim_id=b.root_claim_id,
+      retcon_disposition=b.retcon_disposition,retcon_fence_id=b.retcon_fence_id
+    from rpe_v5.rpe_cast_belief b where b.belief_rev_id=${previous.beliefRevId} and n.belief_rev_id=${next.beliefRevId}
+      and (b.root_claim_id is not null or b.retcon_disposition is not null)`;
   const receiptId = await recordChanges(tx, { ...key, literaryTurnSeq: next.literaryTurnSeq }, "belief", next.stateSeq,
     [{ actorId: next.actorId, previous: previous ?? { ...next, deleted: true }, next }]);
   return { ...next, receiptId };
@@ -89,6 +105,17 @@ export async function commitBelief(tx: TransactionSql, key: MindWrite, previous:
 
 export async function writeBelief(tx: TransactionSql, input: Write, head: number, override = false) {
   const { worldId, branchId, actorId, subjectKind, subjectId, claimFacet = "general" } = input;
+  if (subjectKind==="wiki") {
+    const slug=subjectId.replace(/^wiki:/,"");
+    const [hidden]=await tx`WITH ${lineage(tx,input)}, heads AS (
+      SELECT DISTINCT ON (w.slug) w.slug,w.human_handle,w.public_slug,w.epistemic_tier,w.needs_public_review,w.deleted
+      FROM lineage l JOIN rpe_v5.rpe_wiki_article w ON w.world_id=l.wid AND w.branch_id=l.bid AND w.state_seq<=l.cap
+      WHERE w.slug IN (SELECT slug FROM rpe_v5.rpe_wiki_article WHERE world_id=${worldId}
+        AND ${slug} IN (slug,public_slug,human_handle)) ORDER BY w.slug,l.hop DESC,w.state_seq DESC)
+      SELECT FROM heads WHERE NOT deleted AND ${slug} IN (slug,public_slug,human_handle)
+        AND (epistemic_tier='meta_secret' OR needs_public_review) LIMIT 1`;
+    if (hidden) throw new MembraneForbiddenError();
+  }
   const [row] = await tx`WITH ${lineage(tx,input)} SELECT rid,v.* FROM cut LEFT JOIN LATERAL
     (${beliefRows(tx,tx`${actorId}`,tx`b.subject_kind=${subjectKind} AND b.subject_id=${subjectId} AND b.claim_facet=${claimFacet}`)}) v
     ON true LIMIT 1`;

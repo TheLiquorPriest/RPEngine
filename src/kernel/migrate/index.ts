@@ -6,6 +6,7 @@ import type { Sql } from "postgres";
 import { dirname } from "node:path";
 import { AsyncDisposableHandle, defineAsyncOp } from "../../supervisor";
 import { configureFlightLog, createFlightLogger, flushFlightLog } from "../log";
+import { hydrateCampaign } from "./campaign-hydrator";
 import { isV50, preUpgradeBackup } from "./legacy-compiler/backup";
 import { preserveV50, restoreV50, restoreSystemTables } from "./legacy-compiler/upgrade";
 import { finishCandidate, wayfinding } from "./legacy-compiler/finish";
@@ -210,6 +211,11 @@ export const runOfflineV4Migration = defineAsyncOp({
               const repaired=await repairSeatConnections(work,preferred);
               log.info({...base,event:"migration.step",message:"Checked role connections.",data:{repaired}});
             }
+            if (q.dataDir && (await work`select to_regclass('rpe_v5.rpe_system_setting') is not null as ready limit 1`)[0].ready) {
+              step("campaign","Restoring guidance, campaign files and windows.");
+              const campaign=await hydrateCampaign(work,q.dataDir,sample);
+              if (campaign) Object.assign(summary,{campaign});
+            }
             if (lumi && (await work`select to_regclass('rpe_v5.rpe_system_setting') is not null as ready limit 1`)[0].ready)
               await work`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
                 values('global','','',${proseMarker},'true') on conflict do nothing`;
@@ -231,7 +237,7 @@ export const runOfflineV4Migration = defineAsyncOp({
         const [result]=await tx`insert into rpe_v5.rpe_migration_report(migration_id,source_kind,status,started_at,
           from_schema_version,to_schema_version,pre_upgrade_backup_id,created_at,schema_pointer_flipped,peak_rss_bytes,
           summary_jsonb,table_digests_jsonb,error_message,completed_at)
-          values(${migrationId},${kind},${error ? "aborted":"completed"},${start},${upgrade ? 50:4},51,${summary.backupId ?? ""},
+          values(${migrationId},${kind},${error ? "aborted":"completed"},${start},${upgrade ? 50:4},${RPE_SCHEMA_VERSION},${summary.backupId ?? ""},
             ${start},${!error},${peak},${JSON.stringify(summary)}::text::jsonb,${JSON.stringify(tableDigests)}::text::jsonb,
             ${error},${Date.now()}) returning *`;
         return report(result);

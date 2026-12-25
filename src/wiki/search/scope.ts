@@ -14,6 +14,8 @@ export interface WikiScope {
   veilState?: "down" | "open";
   viewerSeatId?: string;
   seatRole?: string;
+  /** Trusted running turn or replay, never a search parameter. */
+  currentTurnSeq?:number;
 }
 export interface MembraneAcl {
   visibility: "public" | "restricted" | "secret";
@@ -40,7 +42,17 @@ export function castRole(role?: string) {
 export function seatKeys(seat:string) {
   return [...new Set([seat,seat.replace(/^(?:character|ensemble|understudy):/,"")].filter(Boolean))];
 }
-export interface Viewer { seat: string; omniscient: boolean }
+export interface Viewer { seat: string; omniscient: boolean; seatRole?:string }
+export const tier2Subfacets=["atmosphere_voice","unreviewed_import_quarantine","locked_mystery_twist"] as const;
+export type Tier2BackstageSubfacet=typeof tier2Subfacets[number];
+
+export function visibleTier(sql:Db,v:Viewer) {
+  const role=v.seatRole?.toLowerCase().replace(/[ _]/g,"-");
+  if (v.omniscient && (!role || ["author","co-writer","gm","lead","company","showrunner"].includes(role))) return sql`true`;
+  const atmosphere=v.omniscient && (role==="narrator" || role==="editor");
+  return sql`(not needs_public_review and (epistemic_tier<>'meta_secret'
+    or (${atmosphere} and tier2_subfacet='atmosphere_voice')))`;
+}
 export class WikiError extends Error {
   constructor(readonly status: number, readonly code: ApiErrorCode, message: string) {
     super(message);
@@ -74,7 +86,7 @@ export function viewer(s: WikiScope, lens?: "omniscient" | "spoiler_safe" | "cha
     return { seat: character, omniscient: false };
   }
   if (character) invalid("Choose the character lens first.");
-  return { seat, omniscient: open && lens !== "spoiler_safe" };
+  return { seat, seatRole:s.seatRole, omniscient: open && lens !== "spoiler_safe" };
 }
 export function requireOwner(s: WikiScope, allowVeil = false) {
   if (s.principal.principalKind !== "owner") throw new SeatForbiddenError();

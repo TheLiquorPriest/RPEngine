@@ -89,7 +89,8 @@ async function unaffectedPriors(sql: MindSql, q: Target, ids: string[]) {
       AND b.actor_id=cur.actor_id AND b.reality_id=cur.reality_id AND b.subject_kind=cur.subject_kind
       AND b.subject_id=cur.subject_id AND b.claim_facet=cur.claim_facet
     WHERE cur.belief_rev_id=ANY(${ids}::uuid[]) AND b.belief_rev_id<>cur.belief_rev_id
-      AND NOT b.deleted AND b.retcon_fence_id IS NULL
+      AND NOT b.deleted AND b.retcon_disposition IS DISTINCT FROM 'excised'
+      AND (b.retcon_fence_id IS NULL OR b.retcon_disposition='permitted_character_error')
   ), dependencies(root,id) AS (
     SELECT belief_rev_id,belief_rev_id FROM candidates
     UNION
@@ -101,7 +102,8 @@ async function unaffectedPriors(sql: MindSql, q: Target, ids: string[]) {
     SELECT d.root FROM dependencies d LEFT JOIN rpe_v5.rpe_cast_belief b ON b.belief_rev_id=d.id
       AND b.actor_id=${q.actorId} AND b.reality_id=(SELECT rid FROM cut)
     LEFT JOIN lineage l ON b.world_id=l.wid AND b.branch_id=l.bid AND b.state_seq<=l.cap
-    WHERE d.id IS NOT NULL AND (l.bid IS NULL OR b.deleted OR b.retcon_fence_id IS NOT NULL OR EXISTS (
+    WHERE d.id IS NOT NULL AND (l.bid IS NULL OR b.deleted OR b.retcon_disposition='excised'
+      OR (b.retcon_fence_id IS NOT NULL AND b.retcon_disposition IS DISTINCT FROM 'permitted_character_error') OR EXISTS (
       SELECT FROM unnest(b.supporting_episode_ids) s(id) WHERE NOT EXISTS (
         SELECT FROM (${episodes(sql,q,q.actorId)}) e WHERE e.episode_id=s.id)))
   )

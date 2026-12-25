@@ -1,0 +1,361 @@
+// CORE §13.1 #3. One read-only legacy snapshot and a one-shot transaction.
+// Disk heads take precedence. Keep older distinct SQLite versions as private history.
+import { Database } from "bun:sqlite";
+import { lstat, opendir, readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { flightLog } from "../log";
+import { sha, uuid, type Tx } from "./staging";
+import { stagePath, upgradeCampaignRoles } from "../ddl/roles";
+import { isUtf8 } from "node:buffer";
+import { archiveBytes, windowLines, windowPart, type WindowText } from "./window-stream";
+
+type Target={world:string;branch:string;seq:number;path:string};
+type Source={text:string;updated:number;source:string};
+const marker="migration.v52.campaign_files_v1";
+const headings=(text:string)=>new Set([...text.matchAll(/^##[ \t]+(.+)$/gm)].map(m=>m[1].trim().toLowerCase()));
+const layer=(t:Target)=>t.branch ? "branch" : t.world ? "world" : "global";
+function logical(path:string) {
+  return stagePath(path.replace(/^(agents|prompts|rules|skills)\//,".$1/").replace(
+    /^chat-defaults\/(WORLD|BOUNDARIES|SHOWRUNNER_NOTES|WRITING|SIMULATION)\.md$/,"$1.md"));
+}
+async function exists(path:string) {
+  try { return await lstat(path); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code!=="ENOENT") throw e; }
+}
+async function* walk(root:string,dir=""):AsyncGenerator<string> {
+  const folder=join(root,dir);
+  if (!(await exists(folder))?.isDirectory()) return;
+  for await (const entry of await opendir(folder)) {
+    const path=dir ? dir+"/"+entry.name : entry.name;
+    if (entry.isDirectory()) {
+      if (dir || [".agents",".rules",".skills",".prompts","chats","persistent-workspace","imported"].includes(path))
+        yield* walk(root,path);
+    } else if (entry.isFile() && (dir || /\.(md|ya?ml)$/i.test(path))) yield path;
+  }
+}
+
+async function supplement(root:string,t:Target,text:string,base?:string) {
+  if (t.branch || !/\.md$/i.test(t.path)) return;
+  for (const path of new Set([t.path,t.path.replace(/^\./,""),"chat-defaults/"+t.path])) {
+    const file=resolve(root,"defaults",path);
+    if (!file.startsWith(resolve(root,"defaults")+"/") || !(await exists(file))?.isFile() || await realpath(file)!==file) continue;
+    const shipped=await readFile(file,"utf8");
+    if (sha(shipped)===base) return false;
+    const original=headings(shipped), user=headings(text);
+    const overlap=[...original].filter(s=>user.has(s)).length;
+    return Buffer.byteLength(text)<0.4*Buffer.byteLength(shipped) || overlap<0.25*original.size;
+  }
+}
+
+function* folders(db:Database) {
+  const read=db.query<{rid:number;person:string;folder:string;chat:string;world:string|null},[number]>(
+    `select t.rowid rid,t."character" person,t.folder,t.chat,c.world from tree_chat t left join chat c
+      on t."user"=c."user" and t.chat=c.id where t.rowid>? order by t.rowid limit 100`);
+  let cursor=0;
+  for (;;) {
+    const page=read.all(cursor);
+    yield* page;
+    if (page.length<100) return;
+    cursor=page.at(-1)!.rid;
+  }
+}
+
+function* versionsOf(db:Database) {
+  const read=db.query<{file:string;at:number;user:string;bytes:number;rid:number},[string,string,number]>(
+    `select rowid rid,"user",file,at,length(cast(text as blob)) bytes from file_version
+      where ("user",file,-at)>(?,?,?) order by "user",file,at desc limit 64`);
+  let cursor:[string,string,number]=["","",-Number.MAX_SAFE_INTEGER];
+  for (;;) {
+    const page=read.all(...cursor);
+    yield* page;
+    if (page.length<64) return;
+    const last=page.at(-1)!;
+    cursor=[last.user,last.file,-last.at];
+  }
+}
+
+function* carriedRows(db:Database) {
+  const read=db.query<{rid:number;level:string;scope_key:string;key_json:string;value_json:string;at:number},[number]>(
+    "select rowid rid,level,scope_key,key_json,value_json,at from tree_carried where rowid>? order by rowid limit 1");
+  let cursor=0;
+  for (;;) {
+    const row=read.get(cursor);
+    if (!row) return;
+    yield row;
+    cursor=row.rid;
+  }
+}
+
+async function mapFolders(tx:Tx,db?:Database) {
+  await tx`create temp table campaign_chats(person text,folder text,chat text,world text,branch text,seq bigint,
+    primary key(person,folder,branch)) on commit drop`;
+  if (db?.query("select 1 from sqlite_schema where name='tree_chat' limit 1").get()) {
+    for (const row of folders(db)) {
+      await tx`insert into campaign_chats select ${row.person},${row.folder},${row.chat},world_id,branch_id,head_seq
+        from rpe_v5.rpe_branch where (branch_id=world_id||':'||${row.chat} or branch_id=${row.chat})
+          and (${row.world}::text is null or world_id=${row.world}) on conflict do nothing`;
+    }
+  }
+}
+async function targets(tx:Tx,path:string):Promise<Target[]> {
+  if (!path.startsWith("chats/")) return [{world:"",branch:"",seq:0,path:logical(path)}];
+  const [,person,folder,...tail]=path.split("/");
+  if (!folder) return [];
+  const rows=await tx`select world,branch,seq from campaign_chats where person=${person} and folder=${folder} limit 2`;
+  if (rows.length===1 && tail.length)
+    return [{world:rows[0].world,branch:rows[0].branch,seq:Number(rows[0].seq),path:logical(tail.join("/"))}];
+  if (rows.length || tail.length && !/^(agents|skills|rules|prompts|persistent-workspace|workspace|\.agents|\.skills|\.rules)$/.test(folder)) return [];
+  const found:Target[]=[];
+  let after="";
+  for (;;) {
+    const worlds=await tx`select distinct world from campaign_chats where person=${person} and world>${after} order by world limit 100`;
+    for (const row of worlds) found.push({world:row.world,branch:"",seq:0,path:logical([folder,...tail].join("/"))});
+    if (worlds.length<100) return found;
+    after=worlds.at(-1)!.world;
+  }
+}
+
+function owner(path:string) {
+  const [scope,id,third]=path.split("/");
+  if (scope==="unmapped") return {visibility:"private_cast",seat:null};
+  if (scope==="workspace" && id==="cast") return {visibility:"private_cast",seat:third};
+  if (scope==="workspace" && id==="shared") return {visibility:"shared_room",seat:null};
+  if (scope==="workspace" && (id==="agents" || id==="ensembles")) return {visibility:"company",seat:third};
+  return {visibility:"company",seat:["persistent-workspace","windows"].includes(scope) && path.split("/").length>2 ? id : null};
+}
+async function workspace(tx:Tx,t:Target,body:WindowText,updated:number,meta:Record<string,unknown>,window=false) {
+  const {seat,visibility}=owner(t.path.startsWith("history/") && typeof meta.path==="string" ? meta.path : t.path);
+  await tx`insert into rpe_v5.rpe_workspace_artifact
+    (world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,visibility,content_inline,
+      cold_content_sha256,byte_size,is_cold_archive,content_sha256,metadata_jsonb,updated_at)
+    values(${t.world},${t.branch},${window ? "window_desk" : layer(t)},${t.path},${t.seq},${seat ?? null},
+      ${visibility},${body.text},${body.cold ? body.hash : null},${body.size},${body.cold},${body.hash},
+      ${JSON.stringify({...meta,...body.metadata})}::text::jsonb,${updated}) on conflict do nothing`;
+}
+
+async function save(tx:Tx,root:string,t:Target,file:Source) {
+  const {text,updated,source}=file, hash=sha(text),scope=layer(t);
+  const body={text,size:Buffer.byteLength(text),hash,cold:false,metadata:{}};
+  const [first]=await tx`insert into campaign_seen values(${scope},${t.world},${t.branch},${t.path},${hash})
+    on conflict do nothing returning path`;
+  if (!first) return false;
+  const history=()=>workspace(tx,{...t,path:"history/"+hash+"/"+t.path},body,updated,{source,path:t.path});
+  if (source!=="disk" && (await tx`select from campaign_seen where scope=${scope} and world=${t.world}
+    and branch=${t.branch} and path=${t.path} and digest<>${hash} limit 1`).length) {
+    await history();
+  } else if (t.path.startsWith("imported/")) {
+    const result=await tx`insert into rpe_v5.rpe_imported_reference(ref_id,world_id,source_kind,title,category,content_md,metadata_jsonb,created_at)
+      select ${uuid("file",t.path,hash)},world_id,'imported_codex',${basename(t.path)},${dirname(t.path)},${text},
+        ${tx.json({source,path:t.path,sha256:hash})},${updated} from rpe_v5.rpe_world
+        where (${t.world}='' or world_id=${t.world}) on conflict do nothing`;
+    if (!result.count) await history();
+  } else if (t.branch && t.path.startsWith("workspace/cast/")) {
+    const [,,slug,...rest]=t.path.split("/");
+    const [actor]=await tx`select min(actor_id) as id from rpe_v5.rpe_cast_seat_config c
+      where c.world_id=${t.world} and c.branch_id=${t.branch} and c.state_seq<=${t.seq}
+      and (c.actor_id=${slug} or c.geological_self->>'slug'=${slug}
+        or exists(select from rpe_v5.rpe_kernel_head_ptr h where h.world_id=c.world_id and h.branch_id=c.branch_id
+          and h.entity_id=c.actor_id and (h.human_handle=${slug} or
+            trim(both '-' from regexp_replace(lower(h.canonical_name),'[^[:alnum:]]+','-','g'))=${slug}))
+        or exists(select from rpe_v5.rpe_cast_private_desk d where d.world_id=c.world_id and d.branch_id=c.branch_id
+          and d.actor_id=c.actor_id and d.doc_path='migration/v4.json' and d.state_seq<=${t.seq}
+          and case when d.content_md is json object then ${slug} in
+            (d.content_md::jsonb->>'id',d.content_md::jsonb->>'slug',d.content_md::jsonb->>'character_id') else false end))
+      having count(distinct actor_id)=1 limit 1`;
+    if (!actor || !rest.length) await workspace(tx,t,body,updated,{source,unresolvedCast:true});
+    else {
+      const result=await tx`insert into rpe_v5.rpe_cast_private_desk(world_id,branch_id,actor_id,doc_path,state_seq,content_md)
+        values(${t.world},${t.branch},${actor.id},${rest.join("/")},${t.seq},${text}) on conflict do nothing`;
+      if (!result.count) await workspace(tx,t,body,updated,{source});
+    }
+  } else if (/^(workspace|persistent-workspace|history|carried|unmapped)\//.test(t.path)
+    || !/\.(md|ya?ml)$/i.test(t.path) && t.path!==".prompts/studio.json") {
+    await workspace(tx,t,body,updated,{source});
+  } else {
+    const additive=await supplement(root,t,text);
+    const mode=additive===false || t.path===".prompts/studio.json" ? "replace" : "append";
+    const inserted=await tx`insert into rpe_v5.rpe_guidance_artifact
+      (artifact_id,layer,world_id,branch_id,rel_path,state_seq,mode,content,updated_at)
+      select gen_random_uuid(),${scope},${t.world},${t.branch},${t.path},${t.seq},${mode},${text},${updated}
+      where not exists (select from rpe_v5.rpe_guidance_artifact where layer=${scope} and world_id=${t.world}
+        and branch_id=${t.branch} and rel_path=${t.path})`;
+    if (!inserted.count && !(await tx`select from rpe_v5.rpe_guidance_artifact where layer=${scope} and world_id=${t.world}
+        and branch_id=${t.branch} and rel_path=${t.path} and content=${text} limit 1`).length) await history();
+  }
+  return true;
+}
+
+async function repairSupplements(tx:Tx,root:string,sample:()=>void) {
+  let after="00000000-0000-0000-0000-000000000000", repaired=0;
+  for (;;) {
+    const [row]=await tx`select artifact_id,rel_path,world_id,base_shipped_sha256,content from rpe_v5.rpe_guidance_artifact
+      where layer in ('global','world') and mode='replace' and rel_path ilike '%.md' and not deleted
+        and artifact_id>${after} order by artifact_id limit 1`;
+    if (!row) return repaired;
+    after=row.artifact_id;
+    if (await supplement(root,{path:row.rel_path,world:row.world_id,seq:0,branch:""},row.content,row.base_shipped_sha256)) {
+      await tx`update rpe_v5.rpe_guidance_artifact set mode='append' where artifact_id=${after}`;
+      repaired++;
+    }
+    sample();
+  }
+}
+
+async function reconcile(tx:Tx,db:Database,root:string,sample:()=>void) {
+  const has=(name:string)=>db.query("select 1 from sqlite_schema where name=? limit 1").get(name);
+  let versions=0,carried=0;
+  if (has("file_version")) {
+    for (const row of versionsOf(db)) {
+      const path=row.file.replace(/^(\.\/)?files\//,"");
+      const mapped=await targets(tx,path);
+      if (!mapped.length) mapped.push({world:"",branch:"",seq:0,path:"unmapped/"+path});
+      if (row.bytes>262144) {
+        const read=db.query<{piece:Uint8Array},[number,number]>(
+          "select substr(cast(text as blob),?,65536) piece from file_version where rowid=? limit 1");
+        for (const t of mapped) {
+          const body=await archiveBytes(tx,t.world,(function*(){
+            for (let i=0;i<row.bytes;i+=65536) yield Buffer.from(read.get(1+i,row.rid)!.piece);
+          })(),sample);
+          await workspace(tx,{...t,path:"history/"+body.hash+"/"+t.path},body,row.at,{source:"file_version",path:t.path});
+        }
+      } else {
+        const text=db.query<{text:string},[number]>("select text from file_version where rowid=? limit 1").get(row.rid)!.text;
+        for (const t of mapped) await save(tx,root,t,{text,updated:row.at,source:"file_version"});
+      }
+      versions++;
+      sample();
+    }
+  }
+  if (has("tree_carried")) {
+    for (const row of carriedRows(db)) {
+      const key=JSON.parse(row.key_json),value=JSON.parse(row.value_json);
+      const path=typeof key==="string" ? key : Array.isArray(key) ? key.join("/") : key?.file ?? key?.path;
+      const text=typeof value==="string" ? value : value?.text ?? value?.content;
+      const scopes=await tx`select distinct world,branch,seq from campaign_chats where chat=${row.scope_key}
+          or branch=${row.scope_key} or world=${row.scope_key} or person=${row.scope_key} limit 2`;
+      const match=scopes.length===1 ? scopes[0] : undefined;
+      const branch=match && ["branch","chat"].includes(row.level) ? match.branch : "";
+      const t={world:match?.world ?? "",branch,seq:branch ? Number(match!.seq) : 0};
+      if ((match || row.level==="global") && typeof text==="string" && typeof path==="string"
+        && !path.includes("..") && /^(?:[^/]+\.(md|ya?ml)|\.?(?:agents|rules|skills|prompts)\/|workspace\/|persistent-workspace\/)/i.test(path)) {
+        await save(tx,root,{...t,path:logical(path)},{text,updated:row.at,source:"tree_carried"});
+      } else {
+        await save(tx,root,{...t,path:"carried/"+uuid(row.level,row.scope_key,row.key_json)},
+          {text:JSON.stringify({level:row.level,scope:row.scope_key,key,value}),updated:row.at,source:"tree_carried"});
+      }
+      carried++;
+      sample();
+    }
+  }
+  return {versions,carried};
+}
+
+export async function hydrateCampaign(tx:Tx,dataDir:string,check?:()=>void) {
+  const [first]=await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+    values('global','','',${marker},'true'::jsonb) on conflict do nothing returning key`;
+  if (!first) return;
+  const root=join(dataDir,"files"),sqlite=join(dataDir,"rpe.db");
+  const stats={files:0,unmapped:0,unresolvedCast:0,inline:0,cold:0,coldBytes:0,versions:0,carried:0,repaired:0,peakRssBytes:0};
+  const sample=()=>{
+    if (process.memoryUsage.rss()>384*1024*1024) Bun.gc(true);
+    stats.peakRssBytes=Math.max(stats.peakRssBytes,process.memoryUsage.rss());
+    if (stats.peakRssBytes>512*1024*1024) throw Error("Campaign hydration exceeded 512 MiB RSS");
+    check?.();
+  };
+  await tx`create temp table campaign_seen(scope text,world text,branch text,path text,digest text,
+    primary key(scope,world,branch,path,digest)) on commit drop`;
+  using db=(await exists(sqlite))?.isFile() ? new Database(sqlite,{readonly:true}) : undefined;
+  if (db) {
+    db.run("pragma query_only=ON");
+    db.run("pragma cache_size=-2048");
+    db.run("begin");
+  }
+  await mapFolders(tx,db);
+  for await (const rel of walk(root)) {
+    sample();
+    const file=join(root,rel), stat=await lstat(file), updated=Math.trunc(stat.mtimeMs);
+    const mapped=await targets(tx,rel);
+    if (!mapped.length) {
+      stats.unmapped++;
+      mapped.push({world:"",branch:"",seq:0,path:"unmapped/"+rel});
+    }
+    stats.files++;
+    for (const t of mapped) {
+      if (t.path.startsWith("windows/") || t.path.startsWith("unmapped/") && rel.includes("/windows/")) {
+        const windowName=dirname(t.path).replace(/^windows\//,"").replace(/\/parts$/,"");
+        const saveWindow=async(body:WindowText,number?:number)=>{
+          const path=number ? t.path+"#"+String(number).padStart(12,"0") : t.path;
+          await workspace(tx,{...t,path},body,updated,{windowName,source:t.path,number},true);
+          if (body.cold) { stats.cold++; stats.coldBytes+=body.size; }
+          else stats.inline++;
+        };
+        if (/\.jsonl$/i.test(file)) {
+          for await (const {number,body} of windowLines(tx,t.world,file,sample)) await saveWindow(body,number);
+        } else await saveWindow(await windowPart(tx,t.world,file,stat.size,sample));
+      } else if (t.path.startsWith("unmapped/") || /^(persistent-workspace|workspace)\//.test(t.path) && stat.size>262144) {
+        await workspace(tx,t,await windowPart(tx,t.world,file,stat.size,sample),updated,{source:rel});
+      } else {
+        const bytes=await Bun.file(file).bytes();
+        const binary=bytes.includes(0) || !isUtf8(bytes);
+        const text=binary ? Buffer.from(bytes).toString("base64") : new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+        await save(tx,root,t,{text,updated,source:binary ? "base64" : "disk"});
+      }
+    }
+  }
+  if (db) Object.assign(stats,await reconcile(tx,db,root,sample));
+  const [desks]=await tx`select count(*)::int as unresolved from rpe_v5.rpe_workspace_artifact
+    where visibility='private_cast' and metadata_jsonb->>'unresolvedCast'='true' limit 1`;
+  stats.unresolvedCast=desks.unresolved;
+  await resolveWindowOwners(tx);
+  await upgradeCampaignRoles(tx);
+  stats.repaired=await repairSupplements(tx,root,sample);
+  sample();
+  await tx`update rpe_v5.rpe_system_setting set value=${tx.json(stats)}
+    where scope='global' and world_id='' and branch_id='' and key=${marker}`;
+  flightLog.info({area:"migration",event:"hydrate.campaign_summary",message:"Hydrated campaign files and windows.",data:stats});
+  return stats;
+}
+
+// Window paths name desks, not necessarily seats. Replay the membership
+// journal before granting access to any part, irrespective of directory order.
+async function resolveWindowOwners(tx:Tx) {
+  const role=(id:string)=>id==="director" ? "stage-director" : id==="author" ? "lead" : id;
+  const members=(value:unknown)=>Array.isArray(value) ? value.filter((x):x is string=>typeof x==="string").map(role) :
+    typeof value==="string" ? [role(value)] : [];
+  let world="",branch="",name="";
+  for (;;) {
+    const [next]=await tx`select world_id,branch_id,metadata_jsonb->>'windowName' as name
+      from rpe_v5.rpe_workspace_artifact where scope_kind='window_desk' and branch_id<>''
+        and (world_id,branch_id,metadata_jsonb->>'windowName')>(${world},${branch},${name})
+      order by world_id,branch_id,name limit 1`;
+    if (!next) return;
+    world=next.world_id;
+    branch=next.branch_id;
+    name=next.name;
+    const scope=tx`world_id=${world} and branch_id=${branch} and scope_kind='window_desk'
+      and metadata_jsonb->>'windowName'=${name}`;
+    const seats=new Set<string>();
+    let seat=role(name.includes("/") ? name.split("/")[0] : "lead"),path="";
+    for (;;) {
+      const records=await tx`select rel_path,metadata_jsonb#>'{record}' as entry from rpe_v5.rpe_workspace_artifact
+        where ${scope} and metadata_jsonb->>'source'=${"windows/"+name+"/record.jsonl"}
+          and rel_path>${path} order by rel_path limit 64`;
+      for (const {rel_path,entry} of records) {
+        path=rel_path;
+        if (entry?.op==="made") {
+          seat=members(entry.owner)[0] ?? members(entry.by)[0] ?? seat;
+          seats.clear();
+          for (const id of [...members(entry.readers),...members(entry.writers)]) seats.add(id);
+        } else if (entry?.op==="members") {
+          for (const id of members(entry.add)) seats.add(id);
+          for (const id of members(entry.remove)) seats.delete(id);
+        }
+      }
+      if (records.length<64) break;
+    }
+    seats.add(seat);
+    await tx`update rpe_v5.rpe_workspace_artifact set owner_seat_id=${seat},
+      metadata_jsonb=metadata_jsonb||jsonb_build_object('allowSeats',${[...seats]}::text[])
+      where ${scope}`;
+  }
+}

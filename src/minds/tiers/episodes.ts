@@ -5,13 +5,14 @@ import { readCut, realityAt } from "../../kernel/cow/read";
 import { kernelValidators, type CastEpisode, type CognitiveProvenance } from "../../kernel/types";
 import { authorizeProjection, canInspect, historical, lineage, MembraneForbiddenError, onBranch, pageSize, recordChanges, requireWriter, transition,
   type BranchCut, type MindKey, type MindSql, type MindWrite, type SeatCaller, type Viewer } from "./access";
+import { disclosure, dispositionTemplate, type Disposition } from "./disposition";
 import { writeBelief, type Claim } from "./beliefs";
 
 export type EpisodeInput = MindWrite & Pick<CastEpisode, "mode" | "summaryMd"> &
-  Partial<Omit<CastEpisode, "struckAtStateSeq" | "retconFenceId">> & { turnSeq?: number; claims?: readonly Claim[] };
+  Partial<Omit<CastEpisode, "struckAtStateSeq" | "retconFenceId">> & { turnSeq?: number; claims?: readonly Claim[]; rootClaimId?:string; inferredByUnderstudy?:boolean };
 
 type LabelledEpisode = Pick<CastEpisode, "mode" | "summaryMd" | "sourceActorId"> & {
-  literaryTurnSeq?: number | null; turnSeq?: number; rumorHops?: number; sourceActorName?: string;
+  literaryTurnSeq?: number | null; turnSeq?: number; rumorHops?: number; sourceActorName?: string; retconBadge?:string;
 };
 
 function provenanceLabel(e: LabelledEpisode, sourceName = e.sourceActorName ?? e.sourceActorId) {
@@ -27,7 +28,7 @@ function provenanceLabel(e: LabelledEpisode, sourceName = e.sourceActorName ?? e
 }
 
 export function formatEpisodeForPrompt(e: LabelledEpisode, sourceName?: string) {
-  return provenanceLabel(e,sourceName) + " " + e.summaryMd;
+  return [e.retconBadge,provenanceLabel(e,sourceName),e.summaryMd].filter(Boolean).join(" ");
 }
 
 export function episode(row: Row): CastEpisode {
@@ -37,8 +38,7 @@ export function episode(row: Row): CastEpisode {
     sourceReceiptIds: row.source_receipt_ids, summaryMd: row.summary_md, agendaLens: row.agenda_lens,
     emotionalCharge: row.emotional_charge, sensoryFidelity: row.sensory_fidelity, retention: row.retention, entityRefs: row.entity_refs,
     ...(row.source_actor_id && { sourceActorId: row.source_actor_id }), ...(row.source_episode_id && { sourceEpisodeId: row.source_episode_id }),
-    ...(row.place_id && { placeId: row.place_id }), ...(row.struck_at_state_seq != null && { struckAtStateSeq: Number(row.struck_at_state_seq) }),
-    ...(row.retcon_fence_id && { retconFenceId: row.retcon_fence_id }) };
+    ...(row.place_id && { placeId: row.place_id }), ...(row.struck_at_state_seq != null && { struckAtStateSeq: Number(row.struck_at_state_seq) }) };
 }
 
 // Requires the shared lineage CTE. Apply the immutable row cut and winning
@@ -50,7 +50,11 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
       e.literary_turn_seq,e.undated,e.world_clock_ms,e.mode,e.rumor_hops,e.source_actor_id,e.source_episode_id,
       CASE WHEN revision.state ? 'sourceReceiptIds' THEN ARRAY(SELECT jsonb_array_elements_text(
         revision.state->'sourceReceiptIds')::uuid) ELSE e.source_receipt_ids END AS source_receipt_ids,
-      e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.retcon_fence_id,
+      e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.root_claim_id,e.inferred_by_understudy,
+      ${audit ? sql`e.retcon_fence_id,e.retcon_disposition` : sql`
+        case when shadow.retcon_disposition='permitted_character_error' then shadow.retcon_fence_id
+          when shadow.retcon_disposition is null then e.retcon_fence_id end as retcon_fence_id,
+        coalesce(shadow.retcon_disposition,e.retcon_disposition) as retcon_disposition`},
       coalesce((revision.state->>'struckAtStateSeq')::bigint,
         CASE WHEN revision.state->>'struck'='true' THEN revision.state_seq
           WHEN e.struck_at_state_seq<=l.cap THEN e.struck_at_state_seq END) AS struck_at_state_seq,
@@ -75,25 +79,24 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
           (state_json->>'presence' IN ('present','away') OR physical_parent IS NOT NULL)
       )`})
     ${transition(sql, "memory", sql`e.episode_id`, sql`e.actor_id`)}
+    ${audit ? sql`` : sql`LEFT JOIN LATERAL (
+      SELECT h.retcon_fence_id,h.retcon_disposition,h.struck_at_state_seq<=x.cap as struck
+      FROM lineage x JOIN rpe_v5.rpe_cast_episode h ON h.world_id=x.wid AND h.branch_id=x.bid AND h.state_seq<=x.cap
+      WHERE x.hop>=l.hop AND h.source_episode_id=e.episode_id AND h.retcon_fence_id IS NOT NULL
+        AND h.actor_id=e.actor_id AND h.reality_id=e.reality_id
+      ORDER BY x.hop DESC,h.state_seq DESC LIMIT 1
+    ) shadow ON true`}
     WHERE true ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
-    ${audit ? sql`` : sql`AND e.retcon_fence_id IS NULL AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
+    ${audit ? sql`` : sql`AND (e.retcon_fence_id IS NULL OR e.retcon_disposition='permitted_character_error')
+      AND e.retcon_disposition IS DISTINCT FROM 'excised'
+      AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
       AND revision.state->>'struck' IS DISTINCT FROM 'true' AND revision.state->>'struckAtStateSeq' IS NULL
-      AND NOT EXISTS (
-        SELECT FROM lineage x JOIN rpe_v5.rpe_cast_episode shadow
-          ON shadow.world_id=x.wid AND shadow.branch_id=x.bid AND shadow.state_seq<=x.cap
-        WHERE x.hop>=l.hop AND shadow.source_episode_id=e.episode_id AND shadow.retcon_fence_id IS NOT NULL
-          AND shadow.actor_id=e.actor_id AND shadow.reality_id=e.reality_id
-          AND (shadow.struck_at_state_seq<=x.cap OR NOT EXISTS (
-            SELECT FROM jsonb_array_elements((
-              SELECT r.after_slice->'choices' FROM rpe_v5.rpe_kernel_receipt r
-              WHERE r.world_id=shadow.world_id AND r.branch_id=shadow.branch_id AND r.reality_id=shadow.reality_id
-                AND r.state_seq=shadow.state_seq AND r.op_kind='wiki.retcon.sweep'
-                AND r.after_slice->>'fenceId'=shadow.retcon_fence_id
-            )) choice
-            WHERE choice->>'kind'='episode' AND choice->>'id'=shadow.source_episode_id::text
-              AND choice->>'disposition' IN ('align','leave_unaware')
-          ))
-      )`}`;
+      AND (shadow.retcon_fence_id IS NULL OR (shadow.struck IS NOT TRUE AND
+        shadow.retcon_disposition IN ('aligned','permitted_character_error')))
+      AND NOT (e.retcon_fence_id IS NOT NULL AND e.source_episode_id IS NOT NULL AND EXISTS (
+        SELECT FROM rpe_v5.rpe_cast_episode original WHERE original.episode_id=e.source_episode_id
+          AND original.actor_id=e.actor_id AND original.world_id=e.world_id AND original.reality_id=e.reality_id
+      ))`}`;
 }
 
 export async function listCastEpisodes(sql: MindSql, key: MindKey & SeatCaller & Partial<Viewer> & {
@@ -109,7 +112,9 @@ export async function listCastEpisodes(sql: MindSql, key: MindKey & SeatCaller &
     WHERE true ${id ? sql`AND (state_seq,episode_id)<(${state}::bigint,${id}::uuid)` : sql``}
     ${key.mode ? sql`AND mode=${key.mode}` : sql``} ${key.episodeId ? sql`AND episode_id=${key.episodeId}` : sql``}
     ORDER BY state_seq DESC,episode_id DESC LIMIT ${limit+1}`;
-  const items = rows.slice(0,limit).map(episode), last = items.at(-1);
+  const template=await dispositionTemplate(sql,slice,rows);
+  const items=rows.slice(0,limit).map((r):CastEpisode & Disposition =>
+    ({...episode(r),...disclosure(r,template)})), last=items.at(-1);
   return { items, nextCursor: rows.length>limit && last ? `${last.stateSeq}/${last.episodeId}` : null };
 }
 
@@ -129,10 +134,12 @@ export async function appendEpisode(tx: TransactionSql, input: EpisodeInput, hea
   if (!kernelValidators.castEpisode.check(e) || !e.summaryMd.trim() ||
     (mode === "rumor" ? e.rumorHops < 2 : mode === "told_by" ? e.rumorHops !== 1 || !sourceActorId : e.rumorHops !== 0))
     throw new TypeError("Invalid episode or provenance");
+  let rootClaimId=input.rootClaimId;
   if (sourceEpisodeId) {
-    const [source] = await tx`WITH ${lineage(tx,input)} SELECT actor_id FROM (${episodes(tx,input)}) v
+    const [source] = await tx`WITH ${lineage(tx,input)} SELECT actor_id,root_claim_id FROM (${episodes(tx,input)}) v
       WHERE episode_id=${sourceEpisodeId} LIMIT 1`;
     if (!source || (sourceActorId && sourceActorId !== source.actor_id)) throw new MembraneForbiddenError();
+    rootClaimId=source.root_claim_id ?? sourceEpisodeId;
   }
   if (input.callerRole === "Keeper" && e.sourceReceiptIds.length) {
     const [unknown] = await tx`WITH ${lineage(tx,input)} SELECT FROM unnest(${e.sourceReceiptIds}::uuid[]) src(id)
@@ -143,10 +150,11 @@ export async function appendEpisode(tx: TransactionSql, input: EpisodeInput, hea
   }
   await tx`INSERT INTO rpe_v5.rpe_cast_episode (episode_id,world_id,branch_id,reality_id,actor_id,state_seq,literary_turn_seq,
     undated,world_clock_ms,mode,rumor_hops,source_actor_id,source_episode_id,source_receipt_ids,summary_md,agenda_lens,
-    emotional_charge,sensory_fidelity,retention,entity_refs,place_id)
+    emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,inferred_by_understudy)
     VALUES (${e.episodeId},${worldId},${branchId},${e.realityId},${actorId},${head},${turn},${e.undated},${e.worldClockMs},
       ${mode},${e.rumorHops},${sourceActorId ?? null},${sourceEpisodeId ?? null},${e.sourceReceiptIds}::uuid[],${e.summaryMd},
-      ${e.agendaLens},${e.emotionalCharge},${e.sensoryFidelity},${e.retention},${e.entityRefs}::text[],${placeId ?? null})`;
+      ${e.agendaLens},${e.emotionalCharge},${e.sensoryFidelity},${e.retention},${e.entityRefs}::text[],${placeId ?? null},
+      ${rootClaimId ?? null},${input.inferredByUnderstudy ?? false})`;
   await recordChanges(tx, { ...input, literaryTurnSeq: turn }, "memory", head,
     [{ id: e.episodeId, actorId, previous: null, next: { provenance, episodeId: e.episodeId } }]);
   for (const claim of claims ?? []) {

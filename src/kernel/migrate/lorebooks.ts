@@ -100,11 +100,11 @@ async function article(tx: Tx, c: Awaited<ReturnType<typeof edit>>, book: string
     AND claim<>'' AND strpos(lower(${entry.content}),lower(claim))>0 LIMIT 1`;
   if (gate.length) throw new Error("Protected unknown blocks lorebook import");
   const parsed = await markup(tx,c,entry.content), {native,facet} = triggers(entry);
-  const doc = {slug,title,collectionId:book,nativeActivation:native,legacyTriggerFacet:facet,epistemicTier:"meta_secret",needsPublicReview:true,layer:2,membraneAcl:closed,deleted:false,...parsed};
+  const doc = {slug,title,collectionId:book,nativeActivation:native,legacyTriggerFacet:facet,epistemicTier:"meta_secret",tier2Subfacet:"unreviewed_import_quarantine",needsPublicReview:true,layer:2,membraneAcl:closed,deleted:false,...parsed};
   const rid = await journal(tx,c,"wiki.article",null,doc);
   await tx`INSERT INTO rpe_v5.rpe_wiki_article
-    (world_id,branch_id,slug,collection_id,title,markdown_template,native_activation,state_seq,updated_at,legacy_trigger_facet,epistemic_tier,needs_public_review)
-    VALUES(${w},${b},${slug},${book},${title},${doc.markdownTemplate},${json(tx,native)},${c.seq},${Date.now()},${json(tx,facet)},'meta_secret',true)`;
+    (world_id,branch_id,slug,collection_id,title,markdown_template,native_activation,state_seq,updated_at,legacy_trigger_facet,epistemic_tier,needs_public_review,tier2_subfacet)
+    VALUES(${w},${b},${slug},${book},${title},${doc.markdownTemplate},${json(tx,native)},${c.seq},${Date.now()},${json(tx,facet)},'meta_secret',true,'unreviewed_import_quarantine')`;
   for (const {hash,acl} of parsed.secrets) {
     await tx`INSERT INTO rpe_v5.rpe_secret_twin_hash(world_id,branch_id,norm_sha256,state_seq,known_seat_ids,hidden_from_seat_ids,source_ref) VALUES(${w},${b},${hash},${c.seq},${acl.knownSeatIds}::text[],${acl.hiddenFromSeatIds}::text[],${"wiki:"+slug})`;
   }

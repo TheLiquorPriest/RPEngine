@@ -20,7 +20,19 @@ export function promptSlotZone(slot: Slot): PromptCacheZone {
   return 2;
 }
 
+export type ChronicleContext = {
+  text:string; turnSeq:number; side?:"player"|"reply"|"both"; entityIds?:readonly string[];
+  excludePlayerInput?:boolean; excludeAiReply?:boolean; sendTimeLeaveOut?:boolean;
+};
+
+export function includeChronicleContext(part:ChronicleContext,currentTurnSeq=Infinity) {
+  if (part.turnSeq>=currentTurnSeq) return true;
+  const side=part.side ?? "reply";
+  return !(side!=="reply" && (part.excludePlayerInput || part.sendTimeLeaveOut) || side!=="player" && part.excludeAiReply);
+}
+
 export interface SeatPrompt {
+  currentTurnSeq?:number;
   role?: string;
   seatId?: string;
   boundaries?: string;
@@ -28,10 +40,10 @@ export interface SeatPrompt {
   showrunnerNotes?: string;
   personas?: readonly { seatId:string; observableIdentity:string; privateBackstory?:string }[];
   retconFences?: readonly RetconFence[];
-  availableOnRequest?: readonly { slug:string; title:string; estimatedTokens:number }[];
+  availableOnRequest?: readonly { slug:string; title:string; estimatedTokens:number; category?:string; proximity?:number }[];
   studio?: StudioConfig;
   directorNotes?: Partial<Record<"branch" | "chapter" | "scene",string>>;
-  verbatimTail?: readonly (string | {text:string; turnSeq:number; entityIds:string[]})[];
+  verbatimTail?: readonly (string | ChronicleContext)[];
   closingCraftReminder?: string | null;
   salience?: readonly string[];
   roleGuidance: string;
@@ -42,7 +54,7 @@ export interface SeatPrompt {
   sceneFrame: string;
   topology: string;
   wiki: readonly { id: string; promptSlot: Slot; content: string; volatility?: PromptZoneBlock["volatility"] }[];
-  digests: readonly string[];
+  digests: readonly (string | ChronicleContext)[];
   tier2Memories: readonly string[];
   tier1Slots: readonly string[];
   worldClockMs: number;
@@ -52,12 +64,55 @@ export interface SeatPrompt {
 
 const TIER3_BUDGET_ERROR = "Tier 3 exceeds the live seat budget";
 
-function formatAtHandCatalog(entries: NonNullable<SeatPrompt["availableOnRequest"]>): string {
-  const handles = entries.slice(0, 64).map(({ slug, title, estimatedTokens }) =>
-    `[${slug}] ${title.replace(/\s+/gu, " ").trim()} (~${estimatedTokens} tok) — canon_read`);
-  const remaining = entries.length - handles.length;
-  if (remaining > 0) handles.push(`...and ${remaining} more canon articles (use chronicle_search and canon_read)`);
-  return "Available on Request\n" + handles.join("\n");
+export function formatAtHandCatalog(entries: NonNullable<SeatPrompt["availableOnRequest"]>,options?:CompileZonedPromptOptions) {
+  type Handle=typeof entries[number];
+  const categories=new Map<string,{count:number;first:Handle}>();
+  const hooks:Handle[]=[];
+  for (const entry of entries) {
+    const key=entry.category || entry.slug.split(/[-/:]/,1)[0];
+    const group=categories.get(key);
+    if (!group) categories.set(key,{count:1,first:entry});
+    else {
+      group.count++;
+      if ((entry.proximity ?? 0)>(group.first.proximity ?? 0)) group.first=entry;
+    }
+    if (entry.proximity===undefined || entry.proximity>0) hooks.push(entry);
+  }
+  const compact=(value:string)=>value.replace(/\s+/gu," ").trim();
+  const catalog=[...categories].sort((a,b)=>b[1].count-a[1].count || a[0].localeCompare(b[0]));
+  const fits=(content:string)=>Buffer.byteLength(content)<=32000 && compileZonedPrompt([{
+    id:"z2.at_hand.0",zone:2,role:"system",slot:"at_hand",content,volatility:"working_set",
+  }],options).totalEstimatedTokens<=8000;
+  let content="";
+  function append(lines:Iterable<string>,budget:number) {
+    const items:string[]=[];
+    let bytes=Buffer.byteLength(content);
+    for (const line of lines) {
+      const n=Buffer.byteLength(line)+1;
+      if (n>budget) continue;
+      if (bytes+n>budget) break;
+      items.push(line);
+      bytes+=n;
+    }
+    const prefix=(n:number)=>[content,...items.slice(0,n)].filter(Boolean).join("\n");
+    let lo=0,hi=items.length;
+    while (lo<hi) {
+      const mid=Math.ceil((lo+hi)/2);
+      if (fits(prefix(mid))) lo=mid;
+      else hi=mid-1;
+    }
+    content=prefix(lo);
+  }
+  append((function*(){
+    for (const [key,{count,first}] of catalog)
+      yield JSON.stringify({category:compact(key),count,canon_read:first.slug});
+  })(),hooks.length ? 12000 : 32000);
+  hooks.sort((a,b)=>(b.proximity ?? 0)-(a.proximity ?? 0));
+  append((function*(){
+    for (const {slug,title,estimatedTokens} of hooks)
+      yield JSON.stringify({canon_read:slug,title:compact(title),estimatedTokens});
+  })(),32000);
+  return content;
 }
 
 export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromptOptions,
@@ -102,7 +157,9 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   const fences=company ? (input.retconFences ?? []).filter(f=>!f.retracted) : [];
   const substitutions=fences.filter(f=>f.supersededClaim);
   const current=(text:string)=>company==="narrator" ? applyContinuity(text,substitutions) : text;
+  let memorySlots=8;
   for (const entry of input.wiki) {
+    if (cast && entry.id.startsWith("belief:") && memorySlots--<=0) continue;
     if (!visible(entry.id) || cast && ["CRAFT_VOICE","DIRECTOR_NOTE","POST_HISTORY_CRAFT","PERSONA"].includes(entry.promptSlot)) continue;
     if (entry.promptSlot==="POST_HISTORY_CRAFT" && (!company || !reminder.includes(company)) || entry.promptSlot==="DIRECTOR_NOTE" && !director) continue;
     const zone = promptSlotZone(entry.promptSlot);
@@ -112,11 +169,12 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   }
   add(2,"retcon",fences.map(f=>f.canonicalTruth));
   if (input.availableOnRequest?.length) {
-    add(2,"at_hand",[formatAtHandCatalog(input.availableOnRequest)]);
+    add(2,"at_hand",[formatAtHandCatalog(input.availableOnRequest,options)]);
   }
   const publicText = (text:string)=>current(extractAndStripThoughtSpans(text).publicProse);
-  if (director || (!cast && role==="clerk")) add(2,"digest",input.digests.map(publicText));
-  add(2,"tier2",input.tier2Memories.slice(0,8));
+  if (director || (!cast && role==="clerk")) add(2,"digest",input.digests.map(part=>typeof part==="string" ? publicText(part) :
+    includeChronicleContext({...part,side:part.side ?? "both"},input.currentTurnSeq) ? publicText(part.text) : undefined));
+  add(2,"tier2",input.tier2Memories.slice(0,Math.max(0,memorySlots)));
   if (director) add(2,"director-note",[input.directorNotes?.chapter]);
   add(3,"tier1",input.tier1Slots.slice(0,12));
   add(3,"salience",input.salience ?? []);
@@ -125,9 +183,10 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   if (director) {
     add(3,"tail",input.verbatimTail?.map(beat=>{
       if (typeof beat==="string") return publicText(beat);
+      if (!includeChronicleContext(beat,input.currentTurnSeq)) return;
       const text=publicText(beat.text);
       if (company==="narrator") return text;
-      const matches=matchingRetcons(fences,beat.turnSeq,beat.entityIds,text);
+      const matches=matchingRetcons(fences,beat.turnSeq,[...beat.entityIds ?? []],text);
       return [text,...matches.map(retconAnnotation)].join("\n");
     }) ?? []);
     add(3,"director-note",[input.directorNotes?.scene]);

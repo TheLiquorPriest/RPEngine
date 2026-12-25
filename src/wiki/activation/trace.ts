@@ -1,8 +1,9 @@
 // CORE §§7.2, 8.4. One row per seat and beat. Concurrent opens survive a late statistics update.
 import type { TransactionSql } from "postgres";
 import { applyContinuity, readRetconFences } from "../compiler/fences";
+import { revisions, suppressedLegacy, unboundLegacy, visibleDoc, worldBookDisclaimer } from "../compiler/articles";
 import { compileWikiArticle } from "../compiler";
-import { atomic, castRole, missing, SeatForbiddenError, viewer, type Db, type WikiScope } from "../search/scope";
+import { atomic, lineage, castRole, missing, SeatForbiddenError, viewer, type Db, type WikiScope } from "../search/scope";
 
 interface SeatKey {
   worldId:string;
@@ -72,14 +73,24 @@ export async function readCanonArticleForSeat(sql:Db,s:WikiScope,q:{
       order by state_seq desc,literary_turn_seq desc,beat_index desc limit 1 for update`;
     if (!trace) missing();
     const cast=castRole(trace.seat_role) || castRole(seatId);
-    const scope=cast ? {...s,viewerSeatId:seatId,veilState:"down" as const} : s;
+    const scope=cast ? {...s,viewerSeatId:seatId,veilState:"down" as const} : {...s,seatRole:trace.seat_role};
     const doc=await compileWikiArticle(tx,scope,{slugOrHandle:q.slug,
       asOfStateSeq:Number(trace.state_seq),lens:viewer(scope).omniscient ? "omniscient" : "spoiler_safe"});
+    const lens=viewer(scope);
+    const [info]=await tx`with ${lineage(tx,scope,lens,doc.asOfStateSeq)},
+      latest as (${revisions(tx,scope,tx`a.slug=${doc.slug} or a.public_slug=${doc.slug}`)})
+      select native_activation,legacy_trigger_facet,${suppressedLegacy(tx,scope)} suppressed
+      from latest where ${visibleDoc(tx,lens)} and state_seq=${doc.stateSeq} and
+        ${lens.omniscient ? tx`slug` : tx`coalesce(public_slug,slug)`}=${doc.slug} limit 1`;
+    if (!info || info.suppressed) missing();
+    const stamp=unboundLegacy(info.native_activation,info.legacy_trigger_facet)
+      ? await worldBookDisclaimer(tx,scope,doc.asOfStateSeq) : undefined;
     const opened=await markCanonSlugOpened(tx,{worldId:s.worldId,branchId:s.branchId,seatId,slug:doc.slug,
       turnSeq:Number(trace.literary_turn_seq),takeId:trace.take_id,beatIndex:trace.beat_index});
     if (!opened) missing();
     const fences=await readRetconFences(tx,scope,doc.asOfStateSeq);
-    return {slug:doc.slug,title:applyContinuity(doc.title,fences),markdown:applyContinuity(doc.markdown,fences),
+    return {slug:doc.slug,title:applyContinuity(doc.title,fences),markdown:[stamp,applyContinuity(doc.markdown,fences)].filter(Boolean).join("\n\n"),
+      ...(stamp && {rank:2}),
       epistemicTier:doc.epistemicTier,
       stateSeq:doc.stateSeq,asOfStateSeq:doc.asOfStateSeq,opened};
   });

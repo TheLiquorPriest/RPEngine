@@ -185,7 +185,10 @@ export function expandLegacyOutlets(text: string, providers: ReadonlyMap<string,
 
 // Prior speech and action may contain editor marks. Unclosed private ranges run to EOF.
 export function scanText(raw: string) {
-  const ast = compileMacro(stripInteriority(raw));
+  const visible=stripInteriority(raw)
+    .replace(/\[\[\s*(?:whisper|ooc)\b[^\]]*\]\][\s\S]*?(?:\[\[\s*\/(?:whisper|ooc)\s*\]\]|$)/gi," ")
+    .replace(/<(whisper|ooc)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi," ");
+  const ast = compileMacro(visible);
   if (ast.diagnostics.some(d=>d.code.endsWith("_LIMIT"))) return "";
   return ast.nodes.map(n=>n.kind==="text" ? n.value : " ").join("")
     .replace(/<wi-exclude\b[^>]*>[\s\S]*?(?:<\/wi-exclude>|$)|\(\(\(\s*OOC\b[\s\S]*?(?:\)\)\)|$)|\*\*[\s\S]*?(?:\*\*|$)|\[[^\]]*(?:\]|$)/gi," ");

@@ -1,5 +1,6 @@
 // CORE 13.1, 13.3. Keep the old rows on the transaction's connection until
 // the registry, projections and account reconciliation have all succeeded.
+import { upgradeCampaignRoles } from "../../ddl/roles";
 import { rebuildSchema } from "../../backups/schema";
 import { seatRoleSchema, type SeatRole } from "../../types";
 import { dropSupersededV50Tables, RPE_TABLE_LIFECYCLE_REGISTRY, SUPERSEDED_V50_TABLES } from "../../ddl";
@@ -288,7 +289,7 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
   const roles = (seatRoleSchema.enum as readonly SeatRole[]).map(name=>name==="Principal Character" ?
     "character" : name.toLowerCase().replaceAll(" ","-"));
   const role=tx`case lower(replace(replace(key,'_','-'),' ','-'))
-    when 'principal-cast' then 'character' when 'principal-character' then 'character'
+    when 'director' then 'stage-director' when 'principal-cast' then 'character' when 'principal-character' then 'character'
     when 'excavator' then 'corpus-excavator' when 'salience-gate' then 'salience_gate'
     else lower(replace(replace(key,'_','-'),' ','-')) end`;
   // Null selectors mean inheritance. Preserve independent settings (including
@@ -326,8 +327,8 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
         updated_at=greatest(rpe_seat_model_override.updated_at,excluded.updated_at)`;
   // Even an empty active profile outranks all historical selections.
   await tx`create temp table v50_chosen on commit drop as
-    select id,updated,bindings from v50_profiles where active or bindings<>'{}'::jsonb
-      order by active desc,updated desc,id limit 1`;
+    select id,updated,bindings from v50_profiles where active is true
+      order by updated desc,id limit 1`;
   await tx`with seats as (
       select key as role,value as config,id,updated from v50_chosen cross join lateral jsonb_each(bindings)
         where key<>'default'
@@ -348,6 +349,7 @@ export async function restoreSystemTables(tx:Tx,old:Set<string>) {
         else 'global' end,
       coalesce(d->>'world_id',''),coalesce(b,''),'.prompts/studio.json',coalesce(d->'config',d->'config_jsonb',d)::text,
       coalesce((d->>'updated_at')::bigint,0) from v4_input where t='rpe_system_prompt_config'`;
+  await upgradeCampaignRoles(tx);
   return await tx<{role:string;id:string;model:string|null}[]>`select key as role,value->>'connectionId' id,
     value->>'modelId' model from v50_chosen cross join lateral jsonb_each(bindings)
     where key=any(${[...roles,"default"]}::text[]) and value->>'connectionId' is not null limit ${roles.length+1}`;

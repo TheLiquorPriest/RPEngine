@@ -46,7 +46,9 @@ function ingested(tx:Tx,cut:Cut) {
       ORDER BY r.after_slice->>'id',x.ord DESC,r.state_seq DESC,r.created_at DESC
     ) m ON m.episode_id=e.episode_id
     WHERE e.world_id=${cut.worldId} AND e.reality_id=${cut.realityId} AND e.actor_id=s.actor_id
-      AND e.mode='ingested' AND e.retcon_fence_id IS NULL
+      AND e.mode='ingested' AND e.retcon_disposition IS DISTINCT FROM 'excised'
+      AND (e.retcon_fence_id IS NULL OR e.retcon_disposition='permitted_character_error' AND NOT EXISTS (
+        SELECT FROM rpe_v5.rpe_cast_episode source WHERE source.episode_id=e.source_episode_id AND source.actor_id=e.actor_id))
       AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.max_seq)
       AND m.state->>'struck' IS DISTINCT FROM 'true' AND m.state->>'struckAtStateSeq' IS NULL`;
 }

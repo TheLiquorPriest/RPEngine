@@ -4,13 +4,13 @@ import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { readCut } from "../../kernel/cow/read";
 import type { CanonActivationRule as Rule, NativeCanonActivation, LegacyTriggerFacetReadOnly,
   Tier3SharedBeliefScope, WikiEpistemicTier } from "../../kernel/types";
-import { names, revisions, visibleDoc, visibleText } from "../compiler/articles";
+import { suppressedLegacy, unboundLegacy, worldBookDisclaimer, names, revisions, visibleDoc, visibleText } from "../compiler/articles";
 import { renderer, type MacroEvaluator } from "../compiler/markup";
 import { socialGraph, resolveTier3Scopes, readWikiPerspectives, type Attribution } from "../compiler/perspectives";
 import { applyContinuity, formatRetconFenceForSeat, readRetconFences } from "../compiler/fences";
 import { inEnabledCollection, shelf } from "../modules";
 import { hybridSearch, type Embedding } from "../search";
-import { atomic, castRole, HeadSeqConflictError, lineage, requireOwner, viewer, type Db, type WikiScope } from "../search/scope";
+import { atomic, castRole, HeadSeqConflictError, lineage, requireOwner, viewer, type Tier2BackstageSubfacet, type Db, type WikiScope } from "../search/scope";
 import { conceptualKeyword, expandLegacyOutlets, matchesLegacyTrigger, matchesNativeKeyword, prepareRegex, scanText } from "./rules";
 import { recordSeatContextTrace } from "./trace";
 export { recordSeatContextTrace, markCanonSlugOpened, readCanonArticleForSeat, type SeatContextTrace } from "./trace";
@@ -83,6 +83,8 @@ interface Candidate {
   title:string;
   revision:string;
   tier:WikiEpistemicTier;
+  subfacet?:Tier2BackstageSubfacet;
+  category?:string;
   scope?:Tier3SharedBeliefScope;
   native:NativeCanonActivation;
   legacy?:LegacyTriggerFacetReadOnly;
@@ -103,6 +105,7 @@ export interface ActiveArticle {
   depth:number;
   rank?:number;
   epistemicTier?:WikiEpistemicTier;
+  tier2Subfacet?:Tier2BackstageSubfacet;
   attribution?:Attribution;
   diamondConflict?:boolean;
 }
@@ -229,7 +232,8 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   const role=beat.seatRole ?? initial.seatRole ?? beat.audience ?? "company";
   const cast=castRole(role) || castRole(initial.seatRole) || castRole(beat.seatId) || beat.audience==="public_cast";
   const s=cast ? {...initial,viewerSeatId:initial.viewerSeatId ?? initial.principal.seatId ?? beat.seatId,
-    veilState:"down" as const} : initial;
+    veilState:"down" as const} : {...initial,currentTurnSeq:beat.turnSeq,
+      seatRole:/^(narrator|editor)$/i.test(role) ? role : initial.seatRole ?? role};
   const v=viewer(s),seat=v.seat || beat.seatId || role;
   const normRole=String(role).toLowerCase();
   const audience=!v.omniscient ? "public_cast" : beat.audience ?? (normRole==="narrator" ? "narrator" : normRole==="gm" ? "gm" : "company");
@@ -255,7 +259,8 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       latest as (${revisions(sql,s,sql`a.slug>${cursor}`)}),
       catalog as (
         select slug as id,${names(sql,v)},state_seq,native_activation as native,legacy_trigger_facet as legacy,
-          epistemic_tier as tier,tier3_scope as scope,needs_public_review,
+          epistemic_tier as tier,tier2_subfacet as subfacet,tier3_scope as scope,needs_public_review,
+          coalesce(collection_id,tier3_scope->>'axis') as category,${suppressedLegacy(sql,s)} as suppressed,
           retcon_fence is not null and not coalesce((retcon_fence->>'retracted')::boolean,false) as fenced,
           ceil(octet_length(${visibleText(sql,v)})/4.0)::int tokens,
           branch_id||':'||state_seq::text as revision,
@@ -274,6 +279,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
       order by a.id limit 200`;
     for (const r of page) {
       if (persist && r.fenced && !v.omniscient) withheldItems.push({slug:r.id,reason:"continuity_retcon"});
+      if (r.suppressed) continue;
       if (!r.permitted) {
         if (v.omniscient) excluded.push(r.id);
         if (persist) withheldItems.push({slug:r.id,reason:r.needs_public_review ? "protected_mystery" : "curtain"});
@@ -289,8 +295,17 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
     if (page.length<200) break;
     cursor=page.at(-1)!.id;
   }
-  if (rows.some(c=>c.native.customKeywordRule?.matchMode==="re2" || fallbackTriggers(c)?.useRegex)) await prepareRegex();
-  const social=resolveTier3Scopes(rows.flatMap(c=>c.tier==="shared_belief" && c.scope ? [{slug:c.slug,tier3Scope:c.scope}] : []),graph);
+  const topic=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+  const bound=new Set<string>();
+  for (const c of rows) if (c.native.boundEntityIds.length) {
+    bound.add(topic(c.title));
+    for (const id of c.native.boundEntityIds) bound.add(topic(id));
+  }
+  bound.delete("");
+  const legacy=(c:Candidate)=>unboundLegacy(c.native,c.legacy);
+  const eligible=rows.filter(c=>!legacy(c) || ![c.title,...c.legacy?.primaryKeys ?? []].some(k=>bound.has(topic(k))));
+  if (eligible.some(c=>c.native.customKeywordRule?.matchMode==="re2" || fallbackTriggers(c)?.useRegex)) await prepareRegex();
+  const social=resolveTier3Scopes(eligible.flatMap(c=>c.tier==="shared_belief" && c.scope ? [{slug:c.slug,tier3Scope:c.scope}] : []),graph);
   const fences=v.omniscient ? await readRetconFences(sql,s,cut.seq,true) : [];
   const dropped:Dropped[]=[];
   function drop(c:Candidate,reason:DropReason,tokens=c.tokens) {
@@ -311,7 +326,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   }
   const scanBeat=allAudiences && fences.length && beat.priorTurns
     ? {...beat,priorTurns:beat.priorTurns.map(text=>applyContinuity(text,fences))} : beat;
-  const selected=await select(rows,scanBeat,present,semantic,social,s.branchId,maxRecursionPasses,loadBodies,drop);
+  const selected=await select(eligible,scanBeat,present,semantic,social,s.branchId,maxRecursionPasses,loadBodies,drop);
   const activated:ActiveArticle[]=[],remembered:string[]=[],entered:string[]=[];
   const activeCanonRevs:Record<string,string>=Object.create(null);
   const recalled=new Set([...present,...beat.recalledEntityIds ?? []]);
@@ -334,9 +349,11 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   }
   const providers=new Map<string,string>(),outletOnly:Candidate[]=[],standalone:Candidate[]=[];
   await loadBodies([...selected.keys()]);
+  const stamp=[...selected.keys()].some(legacy) ? await worldBookDisclaimer(sql,s,cut.seq) : undefined;
+  const stamped=(c:Candidate,body:string)=>legacy(c) ? stamp+"\n\n"+body : body;
   for (const c of selected.keys()) {
     const outlet=c.legacy?.outletName;
-    if (outlet) providers.set(outlet,[providers.get(outlet),bodies.get(c.id)].filter(Boolean).join("\n"));
+    if (outlet) providers.set(outlet,[providers.get(outlet),stamped(c,bodies.get(c.id)!)].filter(Boolean).join("\n"));
     if (c.legacy?.outletOnly) {
       outletOnly.push(c);
       drop(c,"outlet_only");
@@ -352,11 +369,12 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
     const texts=batch.map(c=>c.legacy ? expandLegacyOutlets(bodies.get(c.id)!,providers) : bodies.get(c.id)!);
     const render=await renderer(sql,s,v,cut.seq,texts,beat.macroEvaluator,beat.turnSeq);
     for (const [index,c] of batch.entries()) {
-      const body=applyContinuity(render(c.slug,texts[index]).resolvedText,fences);
+      const body=stamped(c,applyContinuity(render(c.slug,texts[index]).resolvedText,fences));
       const {trigger,depth}=selected.get(c)!;
       const parts:ActiveArticle[]=(social.get(c.slug) ?? [undefined]).map(attribution=>{
         const markdown=attribution ? attribution.header+"\n"+body : body;
         return {slug:c.slug,title:applyContinuity(c.title,fences),markdown,epistemicTier:c.tier,trigger,depth,
+          ...(legacy(c) && {rank:2}),...(v.omniscient && c.subfacet && {tier2Subfacet:c.subfacet}),
           promptSlot:"ACTIVE_CANON",cacheZone:2,public:c.tier!=="meta_secret" && c.native.audienceLayers.includes("public_cast"),
           estimatedTokens:estimatedTokens(markdown),...(attribution && {attribution,diamondConflict:attribution.diamondConflict})};
       });
@@ -376,23 +394,22 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
   }
   const available=(c:Candidate,tokens=c.tokens)=>({
     slug:c.slug,title:applyContinuity(c.title,fences),estimatedTokens:tokens,opened:false,
+    category:(v.omniscient && c.category) || c.tier,
+    proximity:4*c.native.boundEntityIds.filter(id=>present.has(id)).length +
+      (social.has(c.slug) ? 3 : 0)+(semantic.has(c.slug) ? 2 : 0)+(selected.has(c) ? 1 : 0),
   });
   const availableOnRequest=budgetOverflow.map(({c,estimatedTokens})=>available(c,estimatedTokens));
-  for (const c of rows) if (!selected.has(c) && !c.legacy?.outletOnly && (c.tier!=="shared_belief" || social.has(c.slug)))
+  for (const c of eligible) if (!selected.has(c) && !c.legacy?.outletOnly && (c.tier!=="shared_belief" || social.has(c.slug)))
     availableOnRequest.push(available(c));
   if (!v.omniscient && v.seat && present.size) {
     const actor=v.seat.replace(/^(character|ensemble|understudy):/,"");
-    let cursor:string|undefined;
-    do {
-      const page=await readWikiPerspectives(sql,s,actor,{asOfStateSeq:cut.seq,subjectIds:[...present],cursor,limit:200});
-      for (const belief of page.items) {
-        const markdown="["+belief.epistemicMode+"] "+belief.claimMd;
-        deliver({slug:"belief:"+belief.beliefRevId,title:belief.claimFacet,markdown,epistemicTier:"character_perspective",
-          trigger:"perspective",depth:0,promptSlot:"ACTIVE_CANON",cacheZone:2,public:false,estimatedTokens:estimatedTokens(markdown)},
-          belief.beliefRevId);
-      }
-      cursor=page.nextCursor ?? undefined;
-    } while (cursor);
+    const page=await readWikiPerspectives(sql,s,actor,{asOfStateSeq:cut.seq,subjectIds:[...present],limit:8});
+    for (const belief of page.items) {
+      const markdown="["+belief.epistemicMode+"] "+belief.claimMd;
+      deliver({slug:"belief:"+belief.beliefRevId,title:belief.claimFacet,markdown,epistemicTier:"character_perspective",
+        trigger:"perspective",depth:0,promptSlot:"ACTIVE_CANON",cacheZone:2,public:false,estimatedTokens:estimatedTokens(markdown)},
+        belief.beliefRevId);
+    }
   }
   for (const f of fences) if (f.retracted) activeCanonRevs[f.slug]="retracted";
   const zone2Tokens=activated.reduce((n,a)=>n+a.estimatedTokens,0);

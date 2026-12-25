@@ -2,12 +2,15 @@
 import type { Fragment as SqlFragment, TransactionSql } from "postgres";
 import { kernelValidators, type CanonActivationRule, type WikiEpistemicTier, type Tier3SharedBeliefScope,
   type NativeCanonActivation, type LegacyTriggerFacetReadOnly, type RetconFence } from "../../kernel/types";
+import { resolve } from "node:path";
+import { readCut } from "../../kernel/cow/read";
+import { resolveArtifact, shipped } from "../../guidance/artifacts";
 import { isDeepStrictEqual } from "node:util";
 import { importedTriggers, nativeRule, hasOutlets, prepareRegex, rejectTimers, type ImportedRule } from "../activation/rules";
-import { containsClaim, dirtyDigests, mintFence, type FenceInput } from "./fences";
+import { claimWords, fenceRows, containsClaim, dirtyDigests, mintFence, type FenceInput } from "./fences";
 import { writeChunks } from "../search";
 import {
-  advance, allowed, atomic, effectiveTwinAcl, invalid, lineage, noHiddenTwin, receipt, requireOwner, WikiError,
+  visibleTier, tier2Subfacets, type Tier2BackstageSubfacet, advance, allowed, atomic, effectiveTwinAcl, invalid, lineage, noHiddenTwin, receipt, requireOwner, WikiError,
   type Db, type Edit, type MembraneAcl, type Stamp, type Viewer, type WikiScope
 } from "../search/scope";
 import { projectedTwins } from "./projection";
@@ -23,6 +26,7 @@ export interface Article {
   publicTitle?: string;
   publicSlug?: string;
   epistemicTier?: Exclude<WikiEpistemicTier,"character_perspective">;
+  tier2Subfacet?: Tier2BackstageSubfacet;
   nativeActivation?: NativeCanonActivation;
   legacyTriggerFacet?: LegacyTriggerFacetReadOnly;
   retconFence?: RetconFence | FenceInput | null;
@@ -54,7 +58,7 @@ export function revisions(sql: Db, s: WikiScope, predicate: SqlFragment = sql`tr
     jsonb_strip_nulls(jsonb_build_object(
       'slug',w.slug,'title',w.title,'markdownTemplate',w.markdown_template,'nativeActivation',w.native_activation,
       'publicTitle',w.public_title,'publicSlug',w.public_slug,'epistemicTier',w.epistemic_tier,
-      'legacyTriggerFacet',w.legacy_trigger_facet,'retconFence',w.retcon_fence,'tier3Scope',w.tier3_scope,
+      'tier2Subfacet',w.tier2_subfacet,'legacyTriggerFacet',w.legacy_trigger_facet,'retconFence',w.retcon_fence,'tier3Scope',w.tier3_scope,
       'needsPublicReview',w.needs_public_review,'entityId',w.entity_id,'collectionId',w.collection_id,
       'humanHandle',w.human_handle,'deleted',w.deleted,'layer',coalesce((r.after_slice->>'layer')::int,2),
       'parts',r.after_slice->'parts','membraneAcl',coalesce(r.after_slice->'membraneAcl',
@@ -100,7 +104,7 @@ export function safeNames(sql:Db, fields:SqlFragment) {
       where claim<>'' and strpos(lower(name),lower(claim))>0)))`;
 }
 export function visibleDoc(sql: Db, v: Viewer) {
-  return sql`not deleted and epistemic_tier<>'character_perspective' and ${allowed(sql, sql`(doc->'membraneAcl')`, v)}
+  return sql`not deleted and epistemic_tier<>'character_perspective' and ${visibleTier(sql,v)} and ${allowed(sql, sql`(doc->'membraneAcl')`, v)}
     ${v.omniscient ? sql`` : sql`and epistemic_tier<>'meta_secret' and not needs_public_review
       and native_activation->'audienceLayers' ? 'public_cast'
       and ${safeNames(sql,sql`array[coalesce(public_slug,slug),coalesce(public_title,title),
@@ -209,6 +213,10 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     throw new TypeError("Invalid legacy directive in native article.");
   if (a.nativeActivation?.customKeywordRule) await prepareRegex();
   const needsReview=a.needsPublicReview ?? false;
+  if (a.tier2Subfacet!==undefined && !tier2Subfacets.includes(a.tier2Subfacet)) invalid("Invalid Tier 2 subfacet.");
+  const tier2Subfacet=needsReview ? "unreviewed_import_quarantine" : tier==="meta_secret"
+    ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist")
+    : undefined;
   let nativeActivation=imported?.nativeActivation ?? nativeRule(a);
   let acl=a.membraneAcl ?? before?.membraneAcl ?? publicAcl;
   if (tier==="meta_secret" || needsReview) {
@@ -236,20 +244,20 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
   if (!deleted) await checkTitles(tx,s,at,a,parsed);
   const layer=a.layer ?? (s.branchId==="main" || s.branchId===s.worldId+":main" ? 1 : 2);
   const doc={slug:a.slug,title:a.title,publicSlug:a.publicSlug,publicTitle:a.publicTitle,entityId:a.entityId,
-    humanHandle:a.humanHandle,collectionId:a.collectionId,epistemicTier:tier,tier3Scope:a.tier3Scope,
+    humanHandle:a.humanHandle,collectionId:a.collectionId,epistemicTier:tier,tier2Subfacet,tier3Scope:a.tier3Scope,
     needsPublicReview:needsReview,nativeActivation,legacyTriggerFacet,retconFence,
     markdownTemplate,layer,membraneAcl:acl,...parsed,deleted};
   const receiptId=await receipt(tx,s,at,"wiki.article",before ?? null,doc,a.entityId ? [a.entityId] : []);
   const [written]=await tx`insert into rpe_v5.rpe_wiki_article(world_id,branch_id,slug,state_seq,collection_id,epistemic_tier,title,
     public_title,public_slug,entity_id,human_handle,markdown_template,retcon_fence,tier3_scope,native_activation,
-    legacy_trigger_facet,needs_public_review,deleted,updated_at)
+    legacy_trigger_facet,needs_public_review,tier2_subfacet,deleted,updated_at)
     values (${s.worldId},${s.branchId},${a.slug},${at.seq},${a.collectionId ?? null},${tier},${a.title},
       ${a.publicTitle ?? null},${a.publicSlug ?? null},${a.entityId ?? null},${a.humanHandle ?? null},${markdownTemplate},
       ${JSON.stringify(retconFence) ?? null}::text::jsonb,${JSON.stringify(a.tier3Scope) ?? null}::text::jsonb,
       ${JSON.stringify(nativeActivation)}::text::jsonb,${JSON.stringify(legacyTriggerFacet) ?? null}::text::jsonb,
-      ${doc.needsPublicReview},${deleted},${at.now})
+      ${doc.needsPublicReview},${tier2Subfacet ?? null},${deleted},${at.now})
     on conflict(world_id,branch_id,slug,state_seq) do update set collection_id=excluded.collection_id,
-      epistemic_tier=excluded.epistemic_tier,title=excluded.title,public_title=excluded.public_title,public_slug=excluded.public_slug,
+      epistemic_tier=excluded.epistemic_tier,tier2_subfacet=excluded.tier2_subfacet,title=excluded.title,public_title=excluded.public_title,public_slug=excluded.public_slug,
       entity_id=excluded.entity_id,human_handle=excluded.human_handle,markdown_template=excluded.markdown_template,
       retcon_fence=excluded.retcon_fence,tier3_scope=excluded.tier3_scope,native_activation=excluded.native_activation,
       legacy_trigger_facet=excluded.legacy_trigger_facet,needs_public_review=excluded.needs_public_review,
@@ -299,4 +307,31 @@ export async function deleteWikiArticle(sql: Db, s: WikiScope, a: Edit & { slug:
     }
     return writeArticle(tx, s, at, current, true);
   });
+}
+
+export function unboundLegacy(native?:NativeCanonActivation,facet?:LegacyTriggerFacetReadOnly) {
+  return !!facet?.readOnlyMigrationFacet && !facet.retired && !!native && !native.boundEntityIds.length &&
+    native.presencePolicy==="when_connected_to_scene";
+}
+export async function worldBookDisclaimer(sql:Db,s:WikiScope,seq:number) {
+  const path=".prompts/world-book-disclaimer.md";
+  const base=await shipped(resolve(import.meta.dir,import.meta.url.endsWith(".ts") ? "../../../guidance" : "guidance"),path);
+  const cut=await readCut(sql,{...s,asOfStateSeq:seq});
+  const stamp=await resolveArtifact(sql,s.worldId,cut,path,base);
+  if (stamp?.off || !stamp?.content.trim()) throw Error("Required World Book disclaimer unavailable");
+  return stamp.content.trim();
+}
+
+// Apply the rank-zero gate at the winning cut, even to a public lens. Only
+// the Boolean decision may leave SQL for a Cast caller.
+export function suppressedLegacy(sql:Db,s:WikiScope) {
+  return sql`(legacy_trigger_facet->>'readOnlyMigrationFacet'='true'
+    and legacy_trigger_facet->>'retired' is distinct from 'true'
+    and native_activation->>'presencePolicy'='when_connected_to_scene'
+    and jsonb_array_length(native_activation->'boundEntityIds')=0
+    and exists(select from (${fenceRows(sql,s)}) fence
+      where nullif(fence.retcon_fence->>'supersededClaim','') is not null
+        and strpos(${claimWords(sql,sql`latest.title||' '||latest.markdown_template||' '||
+          coalesce(latest.legacy_trigger_facet->>'primaryKeys','')`)},
+          ${claimWords(sql,sql`fence.retcon_fence->>'supersededClaim'`)})>0))`;
 }

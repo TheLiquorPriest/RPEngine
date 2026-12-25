@@ -1,5 +1,10 @@
 // CORE §§11–13 and API §§11.8,12.3. Carry forward owner settings once,
 // independently of the world cutover (an installation can have no worlds).
+import { createSession, type Storage } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT, openPostgresStorage, type RphDaemonHandle } from "rp-harness";
+import { bindLineage, MuxArtifactDocFamily, MuxLineageDocToken, mutateMuxArtifact } from "pi-multiplex";
+import { hydrateCampaign } from "../../kernel/migrate/campaign-hydrator";
+import { stagePath } from "../../kernel/ddl/roles";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
@@ -101,32 +106,19 @@ function yaml<T>(files:Map<string,string>,path:string):Partial<T> {
   try { return (Bun.YAML.parse(text) ?? {}) as Partial<T>; }
   catch { throw Error("Check the YAML in files/" + path + "."); }
 }
-async function importFiles(tx:TransactionSql,root:string) {
-  const config = new Map<string,string>();
+async function companyFiles(root:string) {
+  const config=new Map<string,string>();
   async function walk(dir:string) {
-    const entries = await readdir(join(root,dir),{withFileTypes:true}).catch((e:NodeJS.ErrnoException)=>{
-      if (e.code!=="ENOENT") throw e;
-      return [];
-    });
+    let entries;
+    try { entries=await readdir(join(root,dir),{withFileTypes:true}); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code==="ENOENT") return; throw e; }
     for (const entry of entries) {
-      const name = entry.name, path = dir ? dir+"/"+name : name;
-      if (entry.isDirectory()) {
-        if (!dir && ![".agents",".rules",".skills",".prompts",".profiles"].includes(name)) continue;
-        if (["defaults","chats","imported","jobs","persistent-workspace"].includes(name)) continue;
-        await walk(path);
-        continue;
+      const path=dir ? dir+"/"+entry.name : entry.name;
+      if (entry.isDirectory() && (dir || path===".agents" || path===".profiles")) await walk(path);
+      else if (entry.isFile() && (path==="RPE-global.yml" || dir && ["profile.yml","config.yml"].includes(entry.name))) {
+        const target=stagePath(path);
+        if (path===target || !config.has(target)) config.set(target,await readFile(join(root,path),"utf8"));
       }
-      if (!entry.isFile() || !/\.(?:md|ya?ml)$/i.test(name)) continue;
-      if (!dir && !["RPE-global.yml","ALL-AGENTS.md","AGENTS.md"].includes(name)) continue;
-      const isProfile = path.startsWith(".profiles/");
-      const stub = (isProfile || path.startsWith(".agents/")) && name === "config.yml";
-      if (isProfile && name!=="profile.yml" && !stub) continue;
-      const content = await readFile(join(root,path),"utf8");
-      if (isProfile || stub || path==="RPE-global.yml") config.set(path,content);
-      if (isProfile || stub) continue;
-      await tx`insert into rpe_v5.rpe_guidance_artifact(artifact_id,layer,rel_path,content,updated_at)
-        select gen_random_uuid(),'global',${path},${content},${Date.now()} where not exists (
-          select 1 from rpe_v5.rpe_guidance_artifact where layer='global' and world_id='' and branch_id='' and rel_path=${path})`;
     }
   }
   await walk("");
@@ -204,6 +196,7 @@ async function importKeys(tx:TransactionSql,dataDir:string) {
 
 export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supervisor:KernelSupervisor;connectionUrl:string}) {
   const repaired = await sql.begin(async tx=>{
+    await hydrateCampaign(tx,dataDir);
     const [labels] = await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','','migration.v4.timeline','true'::jsonb) on conflict do nothing returning key`;
     if (labels) await tx`update rpe_v5.rpe_reality set label='Main timeline' where reality_id='r1' and label='r1'`;
@@ -214,7 +207,7 @@ export async function migrateV4SystemState(sql:Sql,dataDir:string,runtime?:{supe
     if (!first) return;
     await tx`create index if not exists rpe_branch_recent_live on rpe_v5.rpe_branch(updated_at desc,branch_id)
       where disposition='live'`;
-    const files = await importFiles(tx,join(dataDir,"files"));
+    const files = await companyFiles(join(dataDir,"files"));
     const count=await importCompany(tx,dataDir,files);
     await importKeys(tx,dataDir);
     return count;
@@ -409,4 +402,62 @@ async function repairMigratedV51WikiState(sql:Sql,dataDir:string) {
       await flushFlightLog();
     }
   }
+}
+
+// CORE §13.1 #3. Synthetic v4 session IDs are replaced by provisionBranchSessions.
+// Pi commits precede the marker. A restart skips already committed parts.
+export async function finalizeCampaignSessions(daemon:RphDaemonHandle) {
+  const {sql}=daemon.pg;
+  await sql.begin(async tx=>{
+    if (!await claimRepair(tx,"migration.v52.campaign_sessions_v1")) return;
+    let after="";
+    for (;;) {
+      const [branch]=await tx`select b.world_id,b.branch_id,b.rph_session_id from rpe_v5.rpe_branch b
+        where b.branch_id>${after} and b.disposition in ('live','rehearsal') and exists(
+          select from rpe_v5.rpe_workspace_artifact a where a.world_id=b.world_id and a.branch_id=b.branch_id
+          and a.scope_kind='window_desk' and not a.is_cold_archive and not a.deleted and a.metadata_jsonb ? 'windowName')
+        order by b.branch_id limit 1`;
+      if (!branch) break;
+      after=branch.branch_id;
+      const sessionId=branch.rph_session_id;
+      const storage=await openPostgresStorage(sql,sessionId,{ownsPool:false});
+      const writer=createSession(storage), parents=new Map<string,Storage>();
+      try {
+        const lineage=await writer.snapshot(MuxLineageDocToken,"header",BACKGROUND_CONTEXT);
+        if (!lineage || lineage.sessionId!==sessionId) throw Error("Missing branch lineage during window hydration");
+        for (const parent of lineage.ancestry) if (!parents.has(parent.sessionId))
+          parents.set(parent.sessionId,await openPostgresStorage(sql,parent.sessionId,{ownsPool:false}));
+        let cursor="";
+        for (;;) {
+          const [part]=await tx`select rel_path,content_inline,metadata_jsonb,owner_seat_id,content_sha256,updated_at
+            from rpe_v5.rpe_workspace_artifact where world_id=${branch.world_id} and branch_id=${after}
+              and scope_kind='window_desk' and not is_cold_archive and not deleted and metadata_jsonb ? 'windowName'
+              and rel_path>${cursor} order by rel_path,state_seq desc limit 1`;
+          if (!part) break;
+          cursor=part.rel_path;
+          const id="window-"+uuid(branch.world_id,branch.branch_id,part.metadata_jsonb.windowName);
+          const partId=uuid(cursor,part.content_sha256);
+          const prior=await writer.snapshot(MuxArtifactDocFamily,id,BACKGROUND_CONTEXT);
+          if (prior?.partOrder.includes(partId)) continue;
+          const seat=part.owner_seat_id;
+          const allowSeats:string[]=part.metadata_jsonb.allowSeats;
+          if (!seat || !Array.isArray(allowSeats) || !allowSeats.includes(seat)) throw Error("Missing migrated window membership");
+          await writer.commit(async edit=>{
+            if (lineage.ancestry.length) await bindLineage(edit,parents,BACKGROUND_CONTEXT);
+            if (!prior) {
+              const created=await mutateMuxArtifact(edit,{action:"create",artifactId:id,kind:"Window",expectedRevision:0,
+                membrane:{allowSeats},now:Number(part.updated_at)});
+              if (!created.ok) throw Error("Window creation failed: "+created.error);
+            }
+            const saved=await mutateMuxArtifact(edit,{action:"upsertPart",artifactId:id,partId,authorSeatId:seat,
+              expectedRevision:prior?.revision ?? 1,content:part.content_inline,metadata:part.metadata_jsonb,now:Number(part.updated_at)});
+            if (!saved.ok) throw Error("Window hydration failed: "+saved.error);
+          },BACKGROUND_CONTEXT);
+        }
+      } finally {
+        await writer.close(BACKGROUND_CONTEXT);
+        await Promise.all([...parents.values()].map(parent=>parent.close(BACKGROUND_CONTEXT)));
+      }
+    }
+  });
 }

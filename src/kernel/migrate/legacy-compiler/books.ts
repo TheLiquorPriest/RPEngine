@@ -225,7 +225,7 @@ export async function books(c:Scope,lumi:LumiverseReader|undefined,meta:Doc,user
         key:list(e.key ?? e.keys ?? e.primary_keys ?? e.primaryKeys).filter(k=>!/^know:r/.test(k)),
         keysecondary:list(e.keysecondary ?? e.secondary_keys ?? e.secondaryKeys).filter(k=>!/^know:r/.test(k))}:e,attached?.worldInfoSettings);
       await put(tx,"wiki_article",{...revision(c),slug,collection_id:book,title,markdown_template:content,
-        needs_public_review:true,epistemic_tier:"meta_secret",native_activation:native,legacy_trigger_facet:facet});
+        needs_public_review:true,epistemic_tier:"meta_secret",tier2_subfacet:"unreviewed_import_quarantine",native_activation:native,legacy_trigger_facet:facet});
     }
     if (ast.hasSecrets) await twins(c,slug,content,ast.nodes);
     if (codex) {

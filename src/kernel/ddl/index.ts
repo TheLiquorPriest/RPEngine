@@ -1,6 +1,8 @@
 // CORE §§2, 8.1, 9.1, 10 and API §§1–6, 9. Serialize native schema setup across isolates.
 import { probePgVector, type PgVectorProbeResult } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
+import { upgradeCampaignRoles } from "./roles";
+import { v52Ddl } from "./v52";
 import { verifyTableLifecycleRegistry } from "./registry";
 export * from "./registry";
 
@@ -340,7 +342,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_guidance_artifact (
   layer TEXT NOT NULL CHECK (layer IN ('global','world','branch')),
   world_id TEXT NOT NULL DEFAULT '', branch_id TEXT NOT NULL DEFAULT '',
   rel_path TEXT NOT NULL, state_seq BIGINT NOT NULL DEFAULT 0,
-  mode TEXT NOT NULL DEFAULT 'replace' CHECK (mode IN ('replace','append')),
+  mode TEXT NOT NULL DEFAULT 'append' CHECK (mode IN ('replace','append')),
   off_flag BOOLEAN NOT NULL DEFAULT FALSE, content TEXT NOT NULL, base_shipped_sha256 TEXT,
   deleted BOOLEAN NOT NULL DEFAULT FALSE, updated_at BIGINT NOT NULL
 );
@@ -753,7 +755,15 @@ function locked<T>(sql: Sql | TransactionSql, fn: (tx: TransactionSql) => Promis
 
 export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { allowPendingV50Drop?: boolean } = {}): Promise<PgVectorProbeResult> {
   return locked(sql, async tx => {
+    // v50 is rebuilt from the verified spool. A live v51 installation
+    // migrates its persisted roles in the very same transaction as its DDL.
+    const [old]=await tx`select to_regclass('rpe_v5.rpe_chronicle_turn') is not null
+      and to_regclass('rpe_v5.rpe_system_setting') is not null
+      and to_regclass('rpe_v5.rpe_system_profile') is null
+      and to_regclass('rpe_v5.rpe_promise_ledger') is null as v51 limit 1`;
     await tx.unsafe(ddl).simple();
+    await tx.unsafe(v52Ddl).simple();
+    if (old.v51) await upgradeCampaignRoles(tx);
     await verifyTableLifecycleRegistry(tx,options);
     // RPH isolates a denied optional extension install in its own savepoint.
     return probePgVector(tx);

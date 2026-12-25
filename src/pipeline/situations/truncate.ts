@@ -74,6 +74,22 @@ async function archiveSuffix(tx: TransactionSql, cut: Cut, turn: number, undo: s
     // The registry groups Chronicle turns, takes and beats by turn_seq.
     // Only state-bearing records use the mutation clock.
     if (!t.stateSeqCol && !t.turnSeqCol) continue;
+    if (t.tableName==="rpe_workspace_artifact") {
+      // Preserve the last human edit per path, including deliberate tombstones.
+      // Automated revisions after that edit still belong to the abandoned suffix.
+      await tx`insert into rpe_v5.rpe_workspace_artifact
+        (world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,visibility,content_inline,cold_content_sha256,
+          byte_size,is_cold_archive,housekeeping_checkpoint,content_sha256,metadata_jsonb,deleted,updated_at)
+        select distinct on (scope_kind,rel_path) world_id,branch_id,scope_kind,rel_path,${seq},owner_seat_id,visibility,
+          content_inline,cold_content_sha256,byte_size,is_cold_archive,true,content_sha256,metadata_jsonb,deleted,updated_at
+        from rpe_v5.rpe_workspace_artifact where world_id=${worldId} and branch_id=${branchId}
+          and housekeeping_checkpoint and state_seq>${seq} order by scope_kind,rel_path,state_seq desc
+        on conflict(world_id,branch_id,scope_kind,rel_path,state_seq) do update set owner_seat_id=excluded.owner_seat_id,
+          visibility=excluded.visibility,content_inline=excluded.content_inline,cold_content_sha256=excluded.cold_content_sha256,
+          byte_size=excluded.byte_size,is_cold_archive=excluded.is_cold_archive,housekeeping_checkpoint=true,
+          content_sha256=excluded.content_sha256,metadata_jsonb=excluded.metadata_jsonb,deleted=excluded.deleted,
+          updated_at=excluded.updated_at`;
+    }
     if (t.hnswVectorCleanup) await pruneSearchVectors(tx,vectors,worldId,branchId,seq);
     const name = tx.identifier("rpe_v5",t.tableName);
     const where = tx`branch_id=${branchId} ${t.hasWorldId ? tx`AND world_id=${worldId}` : tx``}

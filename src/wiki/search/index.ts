@@ -5,7 +5,7 @@ import { safeNames } from "../compiler/articles";
 import { claimWords, fenceRows, retconAnnotation } from "../compiler/fences";
 import { ensureHalfvecPartitionTable } from "../../kernel/ddl";
 import type { OntologicalLayer } from "../../kernel/types";
-import { seatKeys, stripInteriority, atomic, allowed, invalid, lineage, pageSize, viewer, VeilLockedError, type Db, type MembraneAcl, type WikiScope } from "./scope";
+import { visibleTier, seatKeys, stripInteriority, atomic, allowed, invalid, lineage, pageSize, viewer, VeilLockedError, type Db, type MembraneAcl, type WikiScope } from "./scope";
 import { partition, type Embedding } from "./embed";
 export { createPiEmbeddingDriver, type Embedding } from "./embed";
 
@@ -20,6 +20,7 @@ export interface SearchChunk {
   layer: OntologicalLayer;
   sourceKind: "prose" | "dialogue" | "beat" | "receipt" | "wiki" | "blueprint" | "memory" | "episode" | "interiority";
   sourceId: string;
+  side?:"player"|"reply";
   placeId?: string;
   speakerId?: string;
   entityIds?: readonly string[];
@@ -80,7 +81,7 @@ export async function writeChunks(tx: TransactionSql, chunks: readonly SearchChu
     const {embedding,...fields}=c;
     const bodyText=c.sourceKind==="interiority" ? c.bodyText : stripInteriority(c.bodyText);
     if (embedding && bodyText===c.bodyText) vectors.push({worldId:c.worldId,branchId:c.branchId,stateSeq:c.stateSeq,chunkId,embedding});
-    return {...fields,chunkId,bodyText,titleOrHandle:c.publicTitle ?? c.titleOrHandle,
+    return {...fields,chunkId,bodyText,membraneAcl:c.side ? {...c.membraneAcl,side:c.side} : c.membraneAcl,titleOrHandle:c.publicTitle ?? c.titleOrHandle,
       sourceKind:c.sourceKind==="memory" ? "episode" : c.sourceKind};
   });
   const data = JSON.stringify(rows);
@@ -247,6 +248,19 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         and (${allowed(sql,sql`c.membrane_acl`,v)} ${v.omniscient ? sql`` : sql`or
           (c.source_kind='wiki' and c.membrane_acl ? 'twinHash' and
            c.membrane_acl->>'twinHash' in (select norm_sha256 from twin_access where access='known'))`})
+        and (c.literary_turn_seq is null or c.source_kind not in ('prose','dialogue','beat','interiority','receipt')
+          or c.literary_turn_seq>=${s.currentTurnSeq ?? null}::bigint or not exists (
+          select from (
+            select t.exclude_player_input,t.exclude_ai_reply,t.send_time_leave_out from lineage y
+              join rpe_v5.rpe_chronicle_turn t on t.world_id=c.world_id and t.branch_id=y.branch_id
+                and t.turn_seq=c.literary_turn_seq and t.committed_state_seq<=y.cap
+            where (not ${all} or y.branch_id=c.branch_id) order by y.hop desc limit 1
+          ) flags where case
+            when c.membrane_acl->>'side'='player' then flags.exclude_player_input or flags.send_time_leave_out
+            when c.source_kind in ('prose','dialogue','beat','interiority') then flags.exclude_ai_reply
+            when c.source_kind='receipt' then flags.exclude_ai_reply and exists (
+              select from rpe_v5.rpe_kernel_receipt k where k.receipt_id=c.chunk_id and k.op_kind in ('beat','v4.beat'))
+            else false end))
         and (c.source_kind<>'interiority' or c.membrane_acl->'knownSeatIds' ?| ${seats}::text[])
         and c.layer=any(${[...(q.layers ?? (v.omniscient ? [1, 2, 3, 4] : [1, 2, 3]))]}::smallint[])
         ${v.omniscient ? sql`` : sql`and (c.layer<>3 or c.membrane_acl->'knownSeatIds' ?| ${seats}::text[])`}
@@ -272,14 +286,15 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
     ), article_heads as materialized (
       -- Resolve each matching slug once at the cut. A tombstone must win
       -- before any public-title or audience check on the selected revision.
-      select distinct on (a.slug${all ? sql`,a.branch_id` : sql``}) a.slug,a.branch_id,a.state_seq,a.deleted
-        ${v.omniscient ? sql`` : sql`,a.epistemic_tier,a.needs_public_review,a.public_slug,a.public_title,a.title,a.native_activation`}
+      select distinct on (a.slug${all ? sql`,a.branch_id` : sql``}) a.slug,a.branch_id,a.state_seq,a.deleted,
+        a.epistemic_tier,a.needs_public_review,a.tier2_subfacet
+        ${v.omniscient ? sql`` : sql`,a.public_slug,a.public_title,a.title,a.native_activation`}
       from lineage x join rpe_v5.rpe_wiki_article a on a.branch_id=x.branch_id and a.state_seq<=x.cap
       where a.world_id=${s.worldId} ${term && !vector ? sql`and a.slug in (
         select source_id from pool where source_kind='wiki')` : sql``}
       order by a.slug${all ? sql`,a.branch_id` : sql``},x.hop desc,a.state_seq desc
     ), articles as materialized (
-      select * from article_heads w where not w.deleted
+      select * from article_heads w where not w.deleted and ${visibleTier(sql,v)}
         ${v.omniscient ? sql`` : sql`and w.epistemic_tier in ('objective_truth','shared_belief') and not w.needs_public_review
         and w.native_activation->'audienceLayers' ? 'public_cast'
         and ((not exists(select from twins) and not exists(select from active_locks)) or

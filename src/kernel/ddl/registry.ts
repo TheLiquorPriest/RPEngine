@@ -47,6 +47,11 @@ export const RPE_TABLE_LIFECYCLE_REGISTRY: readonly TableLifecycle[] = [
   table("rpe_chronicle_turn", "branch_cow", true, "world_id,branch_id,turn_seq", true, { turnSeqCol: "turn_seq" }),
   table("rpe_chronicle_take", "branch_cow", true, "world_id,branch_id,turn_seq,take_id", true, { turnSeqCol: "turn_seq" }),
   table("rpe_chronicle_beat", "branch_cow", true, "world_id,branch_id,turn_seq,take_id,beat_index", true, { turnSeqCol: "turn_seq" }),
+  table("rpe_promise_ledger", "branch_cow", true, "world_id,branch_id,promise_id,state_seq", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
+  table("rpe_workspace_artifact", "branch_cow", true, "world_id,branch_id,scope_kind,rel_path,state_seq", true, { stateSeqCol: "state_seq" }),
+  table("rpe_window_cold_chunk", "world", true, "world_id,content_sha256,chunk_index", false),
+  table("rpe_structural_claim_lease", "branch_ephemeral", true, "world_id,branch_id,claim_key", false),
+  table("rpe_command_idempotency", "branch_ephemeral", true, "world_id,branch_id,op_id", false),
   table("rpe_cast_seat_config", "branch_cow", true, "world_id,branch_id,actor_id,state_seq", false, { stateSeqCol: "state_seq" }),
   table("rpe_cast_episode", "branch_cow", true, "episode_id", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
   table("rpe_cast_belief", "branch_cow", true, "belief_rev_id", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
@@ -136,7 +141,7 @@ export async function verifyTableLifecycleRegistry(sql: Sql | TransactionSql, op
     }
     if (rows.length < 200) break;
   }
-  if (missing.length) throw new Error("Unregistered tables in RPE_TABLE_LIFECYCLE_REGISTRY for schema v51: " + missing.join(", "));
+  if (missing.length) throw new Error("Unregistered tables in RPE_TABLE_LIFECYCLE_REGISTRY for schema v" + RPE_SCHEMA_VERSION + ": " + missing.join(", "));
   return { live, vectors };
 }
 

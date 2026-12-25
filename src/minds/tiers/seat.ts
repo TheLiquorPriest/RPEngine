@@ -73,10 +73,13 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
     || (next.seatTier === "ensemble_member") !== !!group || (geologicalSelf.actorId && geologicalSelf.actorId !== actorId)
     || (crystal != null && crystal > head)) throw new TypeError("Invalid seat configuration");
   await tx`INSERT INTO rpe_v5.rpe_cast_seat_config (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,
-      understudy_mode,cast_line_trusted,competence_envelope,player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch)
+      understudy_mode,cast_line_trusted,competence_envelope,player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,
+      spirit_hard_halt_triggers)
     VALUES (${key.worldId},${key.branchId},${actorId},${head},${next.seatTier},${group ?? null},${next.understudyMode},
       ${next.castLineTrusted},${JSON.stringify(competenceEnvelope)}::text::jsonb,${persona ? JSON.stringify(persona) : null}::text::jsonb,
-      ${JSON.stringify(geologicalSelf)}::text::jsonb,${JSON.stringify(slots)}::text::jsonb,${crystal ?? null},${color ?? null})
+      ${JSON.stringify(geologicalSelf)}::text::jsonb,${JSON.stringify(slots)}::text::jsonb,${crystal ?? null},${color ?? null},
+      ${before ? tx`(WITH ${lineage(tx,key)} SELECT spirit_hard_halt_triggers FROM (${seatRow(tx,tx`${actorId}`)}) previous)` :
+        tx`DEFAULT`})
     ON CONFLICT (world_id,branch_id,actor_id,state_seq) DO UPDATE SET seat_tier=excluded.seat_tier,
       ensemble_group_id=excluded.ensemble_group_id,understudy_mode=excluded.understudy_mode,cast_line_trusted=excluded.cast_line_trusted,
       competence_envelope=excluded.competence_envelope,player_persona=excluded.player_persona,geological_self=excluded.geological_self,
