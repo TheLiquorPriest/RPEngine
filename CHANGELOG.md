@@ -2,6 +2,18 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.7.01 "Gorbadoc" (alpha), 25 Dec 2026
+
+Paired with RPH `2.1.1.15.00` "Hardbottle" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.7.01` keeps long-lived upgrades well within memory limits by skipping old background database and session trace files left behind from earlier releases while preserving all of your campaign notes, workflows, guidance, and story windows. If a previous upgrade stopped during startup preparation after saving a pre-upgrade backup, updating directly to `4.1.1.7.01` restores that verified backup automatically before applying the new build.
+
+### Mended
+
+- **Long-Lived Upgrade Memory Safety & Custom Workflows:** Fixed upgrades running out of memory on installations with large legacy database or session trace folders under campaign files, streamed oversized non-guidance files safely without buffering them whole in memory, and preserved custom workflow files from `.workflows/` folders so they appear cleanly in **Workshop** and the **Play** workflow picker.
+- **Clearer Startup & Update Error Reporting:** Fixed startup preparation and release update failures hiding their real cause behind a generic message. Faults now write a clear, redacted summary directly into the runtime log and emergency recovery status screen so you can see immediately why startup stopped.
+- **Automatic Recovery When Retrying a Stopped Upgrade:** Fixed updating forward after a stopped startup preparation step requiring a manual rollback first. When a verified pre-upgrade backup matches the installed release, RPE now restores that backup automatically before running the new upgrade cleanly.
+
 ## 4.1.1.7.00 "Gorbadoc" (alpha), 25 Dec 2026
 
 Paired with RPH `2.1.1.15.00` "Hardbottle" and `pi-multiplex` `1.0.0`.
