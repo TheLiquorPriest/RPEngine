@@ -21,6 +21,7 @@ export async function storedSeat(sql: MindSql, key: ActorKey): Promise<CastSeatC
   if (!r) return;
   return { worldId: r.world_id, branchId: key.branchId, actorId: r.actor_id, stateSeq: Number(r.state_seq),
     seatTier: r.seat_tier, understudyMode: r.understudy_mode, castLineTrusted: r.cast_line_trusted,
+    spiritHardHaltTriggers: r.spirit_hard_halt_triggers,
     ...(r.ensemble_group_id != null && { ensembleGroupId: r.ensemble_group_id }),
     ...(r.speaker_color_oklch != null && { speakerColorOklch: r.speaker_color_oklch }),
     ...(r.player_persona != null && { playerPersona: r.player_persona }),
@@ -64,29 +65,32 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
   const persona = patch.playerPersona === undefined ? before?.playerPersona : patch.playerPersona;
   const color = patch.speakerColorOklch === undefined ? before?.speakerColorOklch : patch.speakerColorOklch;
   const crystal = patch.crystallizedAtStateSeq ?? before?.crystallizedAtStateSeq;
+  const triggers = patch.spiritHardHaltTriggers ?? before?.spiritHardHaltTriggers;
   const next: CastSeatConfig = { worldId: key.worldId, branchId: key.branchId, actorId, stateSeq: head, deleted: false,
     seatTier: patch.seatTier ?? before?.seatTier ?? "principal", understudyMode: patch.understudyMode ?? before?.understudyMode ?? "off",
+    ...(triggers && { spiritHardHaltTriggers: triggers }),
     castLineTrusted: patch.castLineTrusted ?? before?.castLineTrusted ?? false, competenceEnvelope, geologicalSelf, workingSlots: slots,
     ...(group != null && { ensembleGroupId: group }), ...(persona && { playerPersona: persona }),
     ...(color != null && { speakerColorOklch: color }), ...(crystal != null && { crystallizedAtStateSeq: crystal }) };
   if (!kernelValidators.castSeatConfig.check(next) || competenceEnvelope.entityId !== actorId
     || (next.seatTier === "ensemble_member") !== !!group || (geologicalSelf.actorId && geologicalSelf.actorId !== actorId)
     || (crystal != null && crystal > head)) throw new TypeError("Invalid seat configuration");
-  await tx`INSERT INTO rpe_v5.rpe_cast_seat_config (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,
+  const [saved] = await tx`INSERT INTO rpe_v5.rpe_cast_seat_config (world_id,branch_id,actor_id,state_seq,seat_tier,ensemble_group_id,
       understudy_mode,cast_line_trusted,competence_envelope,player_persona,geological_self,working_slots,crystallized_at_state_seq,speaker_color_oklch,
       spirit_hard_halt_triggers)
     VALUES (${key.worldId},${key.branchId},${actorId},${head},${next.seatTier},${group ?? null},${next.understudyMode},
       ${next.castLineTrusted},${JSON.stringify(competenceEnvelope)}::text::jsonb,${persona ? JSON.stringify(persona) : null}::text::jsonb,
       ${JSON.stringify(geologicalSelf)}::text::jsonb,${JSON.stringify(slots)}::text::jsonb,${crystal ?? null},${color ?? null},
-      ${before ? tx`(WITH ${lineage(tx,key)} SELECT spirit_hard_halt_triggers FROM (${seatRow(tx,tx`${actorId}`)}) previous)` :
-        tx`DEFAULT`})
+      ${triggers === undefined ? tx`DEFAULT` : tx`${triggers}::text[]`})
     ON CONFLICT (world_id,branch_id,actor_id,state_seq) DO UPDATE SET seat_tier=excluded.seat_tier,
       ensemble_group_id=excluded.ensemble_group_id,understudy_mode=excluded.understudy_mode,cast_line_trusted=excluded.cast_line_trusted,
       competence_envelope=excluded.competence_envelope,player_persona=excluded.player_persona,geological_self=excluded.geological_self,
       working_slots=excluded.working_slots,crystallized_at_state_seq=excluded.crystallized_at_state_seq,
-      speaker_color_oklch=excluded.speaker_color_oklch,deleted=false`;
-  await recordChanges(tx, key, "seat", head, [{ actorId, previous: before ?? null, next }]);
-  return next;
+      spirit_hard_halt_triggers=excluded.spirit_hard_halt_triggers,speaker_color_oklch=excluded.speaker_color_oklch,deleted=false
+    RETURNING spirit_hard_halt_triggers`;
+  const stored={...next,spiritHardHaltTriggers:saved.spirit_hard_halt_triggers};
+  await recordChanges(tx, key, "seat", head, [{ actorId, previous: before ?? null, next:stored }]);
+  return stored;
 }
 
 export async function upsertSeatConfig(sql: MindSql, input: MindWrite & Changes) {

@@ -209,6 +209,16 @@ function dense(sql: Db, table: string, e: Embedding, k: number) {
     ), semantic as (select chunk_id,row_number() over(order by distance,chunk_id) pos from nearest order by pos limit ${k}),`;
 }
 
+// Keeper keys interiority by take:beat:span and receipt projections by UUID.
+// Older indexes can lack a side tag, including after a take inherited a prefix.
+export function playerChunk(sql:Db) {
+  return sql`(c.membrane_acl->>'side'='player' or exists (
+    select from rpe_v5.rpe_chronicle_beat b where b.world_id=c.world_id and b.branch_id=c.branch_id
+      and b.turn_seq=c.literary_turn_seq and (b.part_name like 'player-%' or b.membrane_acl->>'side'='player')
+      and (c.source_id=b.take_id||':'||b.beat_index or starts_with(c.source_id,b.take_id||':'||b.beat_index||':')
+        or c.chunk_id=any(b.receipt_ids))))`;
+}
+
 export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
   const v = viewer(s, q.lens, q.characterSeatId);
   if (q.layers?.includes(4) && !v.omniscient) {
@@ -251,12 +261,12 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         and (c.literary_turn_seq is null or c.source_kind not in ('prose','dialogue','beat','interiority','receipt')
           or c.literary_turn_seq>=${s.currentTurnSeq ?? null}::bigint or not exists (
           select from (
-            select t.exclude_player_input,t.exclude_ai_reply,t.send_time_leave_out from lineage y
+            select t.exclude_player_input,t.exclude_ai_reply from lineage y
               join rpe_v5.rpe_chronicle_turn t on t.world_id=c.world_id and t.branch_id=y.branch_id
                 and t.turn_seq=c.literary_turn_seq and t.committed_state_seq<=y.cap
             where (not ${all} or y.branch_id=c.branch_id) order by y.hop desc limit 1
-          ) flags where case
-            when c.membrane_acl->>'side'='player' then flags.exclude_player_input or flags.send_time_leave_out
+          ) flags where (flags.exclude_player_input or flags.exclude_ai_reply) and case
+            when ${playerChunk(sql)} then flags.exclude_player_input
             when c.source_kind in ('prose','dialogue','beat','interiority') then flags.exclude_ai_reply
             when c.source_kind='receipt' then flags.exclude_ai_reply and exists (
               select from rpe_v5.rpe_kernel_receipt k where k.receipt_id=c.chunk_id and k.op_kind in ('beat','v4.beat'))
@@ -335,6 +345,8 @@ export async function hybridSearch(sql: Db, s: WikiScope, q: SearchAsk) {
         and r.reality_id=c.reality_id and r.state_seq=c.state_seq and r.superseded_by_receipt_id is null
         and (r.target_entity_ids && c.entity_ids or r.receipt_id::text=c.source_id)
         and r.op_kind not like 'wiki.%'
+        and (r.op_kind not in ('beat','v4.beat') or exists (
+          select from scoped projection where projection.chunk_id=r.receipt_id))
       left join rpe_v5.rpe_cast_sensory_inbox i on i.source_receipt_id=r.receipt_id and i.branch_id=r.branch_id
         and i.reality_id=r.reality_id and i.world_id=r.world_id and i.state_seq<= (select cap from lineage where branch_id=r.branch_id) and (${v.omniscient} or i.actor_id=any(${seats}::text[]))
       ${v.omniscient ? sql`` : sql`left join rpe_v5.rpe_search_chunk projection on projection.chunk_id=r.receipt_id

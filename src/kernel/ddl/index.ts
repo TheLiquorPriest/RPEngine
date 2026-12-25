@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_cast_belief (
   subject_kind TEXT NOT NULL CHECK (subject_kind IN ('person','collective','place','item','wiki')),
   subject_id TEXT NOT NULL, claim_facet TEXT NOT NULL DEFAULT 'general',
   state_seq BIGINT NOT NULL, literary_turn_seq BIGINT,
-  stance TEXT NOT NULL CHECK (stance IN ('certain','suspects','rationalizing','doubts','dismisses','deceived')),
+  stance TEXT NOT NULL CHECK (stance IN ('certain','suspects','rationalizing','conflicted','doubts','dismisses','deceived')),
   claim_md TEXT NOT NULL,
   confidence_bps INTEGER NOT NULL CHECK (confidence_bps BETWEEN 0 AND 10000),
   epistemic_mode TEXT NOT NULL CHECK (epistemic_mode IN ('firsthand','hearsay','testimony','authored_stance','inferred','dreamed','rationalized')),

@@ -3,7 +3,7 @@ import type { TransactionSql } from "postgres";
 import { applyContinuity, readRetconFences } from "../compiler/fences";
 import { revisions, suppressedLegacy, unboundLegacy, visibleDoc, worldBookDisclaimer } from "../compiler/articles";
 import { compileWikiArticle } from "../compiler";
-import { atomic, lineage, castRole, missing, SeatForbiddenError, viewer, type Db, type WikiScope } from "../search/scope";
+import { atomic, lineage, castRole, missing, seatKeys, SeatForbiddenError, viewer, visibleTier, type Db, type WikiScope } from "../search/scope";
 
 interface SeatKey {
   worldId:string;
@@ -61,7 +61,8 @@ export async function readCanonArticleForSeat(sql:Db,s:WikiScope,q:{
 }) {
   return atomic(sql,async tx=>{
     const v=viewer(s);
-    if (!v.omniscient && q.seatId && q.seatId!==v.seat) throw new SeatForbiddenError();
+    if (!v.omniscient && q.seatId && !seatKeys(q.seatId).some(id=>seatKeys(v.seat).includes(id)))
+      throw new SeatForbiddenError();
     const seatId=q.seatId ?? v.seat;
     if (!seatId) missing();
     const [trace]=await tx`select state_seq,seat_role,literary_turn_seq,take_id,beat_index
@@ -72,15 +73,18 @@ export async function readCanonArticleForSeat(sql:Db,s:WikiScope,q:{
       ${q.beatIndex==null ? tx`` : tx`and beat_index=${q.beatIndex}`}
       order by state_seq desc,literary_turn_seq desc,beat_index desc limit 1 for update`;
     if (!trace) missing();
-    const cast=castRole(trace.seat_role) || castRole(seatId);
-    const scope=cast ? {...s,viewerSeatId:seatId,veilState:"down" as const} : {...s,seatRole:trace.seat_role};
+    // A historical handle can only narrow the running seat's authority.
+    // Check both roles so a stale high-privilege trace cannot widen a tool.
+    const cast=castRole(s.seatRole) || castRole(trace.seat_role) || castRole(seatId);
+    const scope=cast ? {...s,viewerSeatId:v.seat || seatId,veilState:"down" as const} : s;
     const doc=await compileWikiArticle(tx,scope,{slugOrHandle:q.slug,
       asOfStateSeq:Number(trace.state_seq),lens:viewer(scope).omniscient ? "omniscient" : "spoiler_safe"});
     const lens=viewer(scope);
     const [info]=await tx`with ${lineage(tx,scope,lens,doc.asOfStateSeq)},
       latest as (${revisions(tx,scope,tx`a.slug=${doc.slug} or a.public_slug=${doc.slug}`)})
       select native_activation,legacy_trigger_facet,${suppressedLegacy(tx,scope)} suppressed
-      from latest where ${visibleDoc(tx,lens)} and state_seq=${doc.stateSeq} and
+      from latest where ${visibleDoc(tx,lens)} and ${visibleTier(tx,{...lens,seatRole:trace.seat_role})}
+        and state_seq=${doc.stateSeq} and
         ${lens.omniscient ? tx`slug` : tx`coalesce(public_slug,slug)`}=${doc.slug} limit 1`;
     if (!info || info.suppressed) missing();
     const stamp=unboundLegacy(info.native_activation,info.legacy_trigger_facet)

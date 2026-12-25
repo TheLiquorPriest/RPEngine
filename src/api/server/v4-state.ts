@@ -4,7 +4,7 @@ import { createSession, type Storage } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT, openPostgresStorage, type RphDaemonHandle } from "rp-harness";
 import { bindLineage, MuxArtifactDocFamily, MuxLineageDocToken, mutateMuxArtifact } from "pi-multiplex";
 import { hydrateCampaign } from "../../kernel/migrate/campaign-hydrator";
-import { stagePath } from "../../kernel/ddl/roles";
+import { stagePath, upgradeStandingActors } from "../../kernel/ddl/roles";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
@@ -410,14 +410,26 @@ export async function finalizeCampaignSessions(daemon:RphDaemonHandle) {
   const {sql}=daemon.pg;
   await sql.begin(async tx=>{
     if (!await claimRepair(tx,"migration.v52.campaign_sessions_v1")) return;
-    let after="";
+    // The daemon may have imported legacy RPH documents after schema upgrade.
+    await upgradeStandingActors(tx);
+    await tx`create temp table campaign_session_parts on commit drop as
+      select world_id,branch_id,rel_path,state_seq,row_number() over (partition by world_id,branch_id
+        order by meta->>'windowName',(meta->>'order')::bigint,rel_path) as ordinal
+      from (select distinct on (a.world_id,a.branch_id,a.rel_path) a.world_id,a.branch_id,a.rel_path,a.state_seq,
+        a.metadata_jsonb meta,a.deleted from rpe_v5.rpe_workspace_artifact a join rpe_v5.rpe_branch b
+          on a.world_id=b.world_id and a.branch_id=b.branch_id and a.state_seq<=b.head_seq
+        where a.scope_kind='window_desk' and b.disposition in ('live','rehearsal')
+        order by a.world_id,a.branch_id,a.rel_path,a.state_seq desc) current
+      where not deleted and meta ? 'windowName' and meta ? 'partName'`;
+    await tx`create unique index on campaign_session_parts(world_id,branch_id,ordinal)`;
+    let world="",after="";
     for (;;) {
       const [branch]=await tx`select b.world_id,b.branch_id,b.rph_session_id from rpe_v5.rpe_branch b
-        where b.branch_id>${after} and b.disposition in ('live','rehearsal') and exists(
-          select from rpe_v5.rpe_workspace_artifact a where a.world_id=b.world_id and a.branch_id=b.branch_id
-          and a.scope_kind='window_desk' and not a.is_cold_archive and not a.deleted and a.metadata_jsonb ? 'windowName')
-        order by b.branch_id limit 1`;
+        where (b.world_id,b.branch_id)>(${world},${after}) and exists(
+          select from campaign_session_parts a where a.world_id=b.world_id and a.branch_id=b.branch_id)
+        order by b.world_id,b.branch_id limit 1`;
       if (!branch) break;
+      world=branch.world_id;
       after=branch.branch_id;
       const sessionId=branch.rph_session_id;
       const storage=await openPostgresStorage(sql,sessionId,{ownsPool:false});
@@ -427,16 +439,19 @@ export async function finalizeCampaignSessions(daemon:RphDaemonHandle) {
         if (!lineage || lineage.sessionId!==sessionId) throw Error("Missing branch lineage during window hydration");
         for (const parent of lineage.ancestry) if (!parents.has(parent.sessionId))
           parents.set(parent.sessionId,await openPostgresStorage(sql,parent.sessionId,{ownsPool:false}));
-        let cursor="";
+        let cursor=0;
         for (;;) {
-          const [part]=await tx`select rel_path,content_inline,metadata_jsonb,owner_seat_id,content_sha256,updated_at
-            from rpe_v5.rpe_workspace_artifact where world_id=${branch.world_id} and branch_id=${after}
-              and scope_kind='window_desk' and not is_cold_archive and not deleted and metadata_jsonb ? 'windowName'
-              and rel_path>${cursor} order by rel_path,state_seq desc limit 1`;
+          const [part]=await tx`select ordinal,rel_path,content_inline,metadata_jsonb,owner_seat_id,
+              cold_content_sha256,byte_size,updated_at from campaign_session_parts p
+            join rpe_v5.rpe_workspace_artifact a using(world_id,branch_id,rel_path,state_seq)
+            where world_id=${world} and branch_id=${after} and scope_kind='window_desk'
+              and ordinal>${cursor} order by ordinal limit 1`;
           if (!part) break;
-          cursor=part.rel_path;
+          cursor=Number(part.ordinal);
           const id="window-"+uuid(branch.world_id,branch.branch_id,part.metadata_jsonb.windowName);
-          const partId=uuid(cursor,part.content_sha256);
+          const partId=uuid(id,part.metadata_jsonb.partName);
+          const metadata={...part.metadata_jsonb,path:part.rel_path,byteSize:Number(part.byte_size),
+            ...(part.cold_content_sha256 && {isColdArchive:true,coldContentSha256:part.cold_content_sha256})};
           const prior=await writer.snapshot(MuxArtifactDocFamily,id,BACKGROUND_CONTEXT);
           if (prior?.partOrder.includes(partId)) continue;
           const seat=part.owner_seat_id;
@@ -450,7 +465,7 @@ export async function finalizeCampaignSessions(daemon:RphDaemonHandle) {
               if (!created.ok) throw Error("Window creation failed: "+created.error);
             }
             const saved=await mutateMuxArtifact(edit,{action:"upsertPart",artifactId:id,partId,authorSeatId:seat,
-              expectedRevision:prior?.revision ?? 1,content:part.content_inline,metadata:part.metadata_jsonb,now:Number(part.updated_at)});
+              expectedRevision:prior?.revision ?? 1,content:part.content_inline,metadata,now:Number(part.updated_at)});
             if (!saved.ok) throw Error("Window hydration failed: "+saved.error);
           },BACKGROUND_CONTEXT);
         }

@@ -48,7 +48,7 @@ function snapshot(path: string, transientWal: boolean) {
   }
 }
 
-async function openSnapshot(path: string, walSize: number|undefined) {
+export async function openSnapshot(path: string, walSize?: number) {
   try { return snapshot(path,false); }
   catch (error) {
     // A checkpointed WAL database may need SQLite to create its own index.

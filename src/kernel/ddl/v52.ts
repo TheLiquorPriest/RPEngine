@@ -29,6 +29,16 @@ ALTER TABLE rpe_v5.rpe_cast_belief
     CHECK (retcon_disposition IN ('aligned','excised','permitted_character_error')),
   ADD COLUMN IF NOT EXISTS root_claim_id TEXT;
 
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='rpe_v5.rpe_cast_belief'::regclass
+    AND conname='rpe_cast_belief_stance_check' AND position('conflicted' in pg_get_constraintdef(oid))=0) THEN
+    ALTER TABLE rpe_v5.rpe_cast_belief DROP CONSTRAINT rpe_cast_belief_stance_check,
+      ADD CONSTRAINT rpe_cast_belief_stance_check CHECK
+      (stance IN ('certain','suspects','rationalizing','conflicted','doubts','dismisses','deceived'));
+  END IF;
+END $$;
+
 ALTER TABLE rpe_v5.rpe_cast_episode
   ADD COLUMN IF NOT EXISTS retcon_disposition TEXT
     CHECK (retcon_disposition IN ('aligned','excised','permitted_character_error')),
@@ -120,6 +130,14 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_window_cold_chunk (
 );
 CREATE INDEX IF NOT EXISTS rpe_window_cold_range_idx
   ON rpe_v5.rpe_window_cold_chunk (world_id, content_sha256, byte_start);
+-- Global and unmapped private archives use the empty scope key. Only real
+-- world IDs have parents. Keep the key non-null for content deduplication.
+ALTER TABLE rpe_v5.rpe_window_cold_chunk
+  ADD COLUMN IF NOT EXISTS owning_world_id TEXT GENERATED ALWAYS AS (nullif(world_id,'')) STORED
+    REFERENCES rpe_v5.rpe_world(world_id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS rpe_window_cold_owner_idx ON rpe_v5.rpe_window_cold_chunk (owning_world_id);
+CREATE INDEX IF NOT EXISTS rpe_workspace_cold_idx ON rpe_v5.rpe_workspace_artifact (world_id,cold_content_sha256,branch_id)
+  WHERE cold_content_sha256 IS NOT NULL;
 
 -- 8. Dynamic Lease-Epoch Structural Claim Gate Table (branch_ephemeral — C5):
 CREATE TABLE IF NOT EXISTS rpe_v5.rpe_structural_claim_lease (

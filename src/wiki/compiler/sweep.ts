@@ -97,7 +97,7 @@ export async function retconSweep(sql:Db,s:WikiScope,q:SweepAsk) {
   return atomic(sql,async tx=>{
     if (q.choices) await tx`select pg_advisory_xact_lock(hashtext(${s.worldId+":"+s.branchId}))`;
     const article=await currentArticle(tx,s,q.slug);
-    if ((article?.epistemicTier==="meta_secret" || article?.needsPublicReview) &&
+    if ((article?.retconFence?.visibility==="behind_curtain" || article?.epistemicTier==="meta_secret" || article?.needsPublicReview) &&
         q.choices?.some(c=>c.disposition==="align" || c.disposition==="aligned")) throw new MembraneForbiddenError();
     const f=article?.retconFence;
     if (!f || f.retracted) missing();

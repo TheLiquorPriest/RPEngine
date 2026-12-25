@@ -3,6 +3,7 @@ import type { Tier3SharedBeliefScope } from "../../kernel/types";
 import { readCut } from "../../kernel/cow/read";
 import { lineage as mindLineage, authorizeProjection } from "../../minds/tiers/access";
 import { belief, beliefRows } from "../../minds/tiers/beliefs";
+import { disclosure, dispositionTemplate } from "../../minds/tiers/disposition";
 import { episodes } from "../../minds/tiers/episodes";
 import { lineage, viewer, invalid, pageSize, SeatForbiddenError, type Db, type Viewer, type WikiScope } from "../search/scope";
 import { names, revisions, visibleDoc, visibleText } from "./articles";
@@ -204,14 +205,24 @@ export async function readWikiPerspectives(sql:Db,s:WikiScope,actorId:string,ask
       ${ask.q ? sql`and (exposed ilike ${"%"+ask.q+"%"} or claim_md ilike ${"%"+ask.q+"%"})` : sql``}
       ${Array.isArray(cursor) ? sql`and (subject_kind,exposed,claim_facet)>(${cursor[0]},${cursor[1]},${cursor[2]})` : sql``}
     order by subject_kind,exposed,claim_facet limit ${limit+1}`;
-  const items=rows.slice(0,limit).map(r=>belief({...r,subject_id:r.exposed},s.branchId,v.omniscient));
-  const last=items.at(-1);
-  const page={items,nextCursor:rows.length>limit && last ? JSON.stringify([last.subjectKind,last.subjectId,last.claimFacet]) : null};
-  const ids=page.items.flatMap(b=>b.supportingEpisodeIds);
-  const provenance=ids.length ? await sql`with ${mindLineage(sql,key)}
+  const selected=rows.slice(0,limit);
+  const ids=[...new Set(selected.flatMap(r=>r.supporting_episode_ids as string[]))];
+  const evidence=ids.length ? await sql<{
+    episodeId:string;mode:string;sourceActorId:string|null;summaryMd:string;literaryTurnSeq:number|null;stateSeq:number;
+    retcon_disposition:string|null;retcon_fence_id:string|null;
+  }[]>`with ${mindLineage(sql,key)}
     select episode_id as "episodeId",mode,source_actor_id as "sourceActorId",summary_md as "summaryMd",
+      retcon_disposition,retcon_fence_id,
       literary_turn_seq::float8 as "literaryTurnSeq",state_seq::float8 as "stateSeq"
     from (${episodes(sql,key,actorId)}) e where episode_id=any(${ids}::uuid[]) limit ${ids.length}` : [];
+  const template=await dispositionTemplate(sql,{...key,callerPrincipal:s.principal,veilState:v.omniscient ? "open" : "down"},
+    [...selected,...evidence]);
+  const items=selected.map(r=>({...belief({...r,subject_id:r.exposed},s.branchId,v.omniscient),...disclosure(r,template)}));
+  const last=items.at(-1);
+  const page={items,nextCursor:rows.length>limit && last ? JSON.stringify([last.subjectKind,last.subjectId,last.claimFacet]) : null};
+  const provenance=evidence.map(({retcon_disposition,retcon_fence_id,...episode})=>({
+    ...episode,...disclosure({retcon_disposition,retcon_fence_id},template)
+  }));
   const subjects=page.items.map(b=>b.subjectId);
   const reality=v.omniscient && subjects.length ? await sql`with ${lineage(sql,s,v,cut.seq)},
     docs as (${revisions(sql,s,sql`a.slug=any(${subjects}::text[]) or a.slug in (select slug from rpe_v5.rpe_wiki_article

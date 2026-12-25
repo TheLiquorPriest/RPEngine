@@ -373,8 +373,10 @@ async function assignBooks(c:Context,q:Static<typeof triage>) {
         const inconsistent=tier==="meta_secret"
           ? layers.includes("public_cast") || !layers.includes("gm") || !layers.includes("narrator")
           : !layers.includes("public_cast") || bareSecret(article.membraneAcl);
-        if (article.epistemicTier===tier && !article.needsPublicReview && !inconsistent) continue;
+        const quarantined=article.tier2Subfacet==="unreviewed_import_quarantine";
+        if (article.epistemicTier===tier && !article.needsPublicReview && !quarantined && !inconsistent) continue;
         await writeArticle(tx,s,at,{...article,epistemicTier:tier,needsPublicReview:false,
+          tier2Subfacet:tier==="meta_secret" ? (quarantined ? "locked_mystery_twist" : article.tier2Subfacet) : undefined,
           tier3Scope:tier==="shared_belief" ? article.tier3Scope ?? {scopeKind:"everyone"} : undefined});
         canon ||= article.layer===1;
         updatedArticles++;

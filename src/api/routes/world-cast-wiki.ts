@@ -176,6 +176,7 @@ async function writeDesk(c: Context, q: { contentMd?: string; expectedHeadSeq?: 
   });
 }
 const settings=obj({ ...revision,speakerColorOklch:opt(label),playerPersona:opt(playerPersonaSchema),seatTier:opt(seatTierSchema),ensembleGroupId:opt(id),speakerColor:opt(label),
+  spiritHardHaltTriggers:opt(arr(oneOf(["irreversible_financial","violence","oath_or_contract","secret_disclosure","relational_rupture"]),{uniqueItems:true})),
   understudyMode:opt(understudyModeSchema),castLineTrusted:opt(bool()),ideal:opt(str()),voiceFingerprint:opt(str()),
   portraitMediaSha256:opt(str({ pattern:"^[a-f0-9]{64}$" })),expressionMedia:opt(map(str({ pattern:"^[a-f0-9]{64}$" }))) });
 // Starter-world people may predate their first seat configuration. Preserve the
@@ -211,6 +212,7 @@ async function configure(c:Context,q:Static<typeof settings>) {
     if (q.ensembleGroupId && prior?.ensembleGroupId !== q.ensembleGroupId) invalid();
     const next=await upsertSeatConfig(tx,{ ...access(c),...author(c),realityId:request.realityId,literaryTurnSeq:null,
       seatTier:q.seatTier ?? old.seatTier,competenceEnvelope:old.competenceEnvelope,ensembleGroupId:q.ensembleGroupId,understudyMode:q.understudyMode,castLineTrusted:q.castLineTrusted,
+      spiritHardHaltTriggers:q.spiritHardHaltTriggers,
       playerPersona:q.playerPersona,speakerColorOklch:speakerColor ?? old.speakerColorOklch,geologicalSelf:{ ...old.geologicalSelf,
         ideal:q.ideal ?? old.geologicalSelf.ideal,voiceFingerprint:q.voiceFingerprint ?? old.geologicalSelf.voiceFingerprint } });
     return { ...next.geologicalSelf,...next,branchId:shortId(c.b),speakerColor:next.speakerColorOklch ?? person.speakerColor,headSeq,bindings };
@@ -218,6 +220,7 @@ async function configure(c:Context,q:Static<typeof settings>) {
 }
 
 const claimFields = { ...revision,subjectKind:beliefSubjectKindSchema,subjectId:id,claimFacet:opt(id),
+  rootClaimId:opt(id),
   claimMd:str({ minLength:1 }),stance:opt(beliefStanceSchema),confidenceBps:opt(int({ minimum:0,maximum:10000 })),
   supportingEpisodeIds:opt(arr(id)),derivedFromBeliefRevIds:opt(arr(id)),warpedFromBeliefRevId:opt(id),
   contradictsRefs:opt(arr(id)),divergenceNote:opt(str()) };
@@ -671,7 +674,7 @@ export const graph: Route[] = [
   route("POST",actor+"/growth/:proposalId","owner",obj({ ...revision,decision:oneOf(["accept","edit","strike"]),
     editedText:opt(label),reason:opt(label) }),(c,q)=>change(c,q,async (tx,turnSeq)=>{
     if ((q.decision==="edit")!==!!q.editedText) invalid();
-    return await resolveGrowthProposal(tx,{ ...author(c),...q,turnSeq,proposalId:c.params.proposalId });
+    return await resolveGrowthProposal(tx,{ ...ref(c),actorId:c.params.actorId,callerPrincipal:c.viewer,...q,turnSeq,proposalId:c.params.proposalId });
   })),
   route("POST",actor+"/objections/:objectionId","owner",obj({ ...revision,disposition:oneOf(["kept","ask","revise"]) }),
     (c,q)=>change(c,q,async (tx,turnSeq)=>await resolveCastObjection(tx,{ ...author(c),...q,turnSeq,objectionId:c.params.objectionId }))),

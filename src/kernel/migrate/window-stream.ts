@@ -49,66 +49,78 @@ class Cold {
     await this.tx`delete from rpe_v5.rpe_window_cold_chunk where world_id=${this.world} and content_sha256=${this.key}`;
   }
   async finish(metadata:Record<string,unknown>):Promise<WindowText> {
-    if (this.length) await this.flush();
+    while (this.length) await this.flush();
     const hash=this.digest.digest("hex");
     await this.tx`insert into rpe_v5.rpe_window_cold_chunk
       (world_id,content_sha256,chunk_index,byte_start,byte_end,payload_text)
       select world_id,${hash},chunk_index,byte_start,byte_end,payload_text from rpe_v5.rpe_window_cold_chunk
-      where world_id=${this.world} and content_sha256=${this.key} on conflict do nothing`;
+      where world_id=${this.world} and content_sha256=${this.key} and not exists (
+        select from rpe_v5.rpe_window_cold_chunk where world_id=${this.world} and content_sha256=${hash})`;
     await this.discard();
     return {hash,size:this.written,text:"",cold:true,metadata};
   }
 }
 
 const escaped:Record<number,number>={34:34,47:47,92:92,98:8,102:12,110:10,114:13,116:9};
-type Field = {key:string;start:number;end:number};
+type Journal = {
+  op?:string; part?:string; name?:string; order?:number|string[]; version?:number; n?:number;
+  text?:string|null; edit?:{old?:string;new?:string;delete?:boolean;deleted?:boolean};
+  deleted?:boolean; title?:string; owner?:string; by?:string; readers?:string[]; writers?:string[];
+  add?:string[]; remove?:string[];
+};
+type Line={record:Journal;body?:WindowText;old?:WindowText;replacement?:WindowText};
+type Sample=()=>void;
+function inline(text:string):WindowText {
+  return {text,size:Buffer.byteLength(text),hash:createHash("sha256").update(text).digest("hex"),cold:false,metadata:{}};
+}
 
-// Preserve the envelope and byte ranges so that an edit with two large
-// strings can be recovered exactly. Unknown formats are archived verbatim.
-async function scan(input:AsyncIterable<Buffer>,sink:Cold) {
-  const fields:Field[]=[];
-  const envelope=Buffer.allocUnsafe(highWaterMark);
-  let output=Buffer.allocUnsafe(highWaterMark+8);
+// Keep string payloads separate. A version often contains both the authoritative
+// text and an edit describing the change. Concatenating them corrupts its hash.
+// Only the bounded envelope, with body strings removed, reaches the SQL decoder.
+async function scan(tx:Tx,world:string,input:AsyncIterable<Buffer>,sample:Sample):Promise<Line> {
+  const envelope=Buffer.allocUnsafe(block);
+  const output=Buffer.allocUnsafe(highWaterMark+8);
   let len=0,start=-1,key="",value=false,escape=false,unicode="",high=0;
-  let current:Field|undefined;
+  const fields=new Map<string,Cold>();
+  let current:Cold|undefined;
   for await (const chunk of input) {
-    if (chunk.length+8>output.length) output=Buffer.allocUnsafe(chunk.length+8);
     let used=0;
     for (const byte of chunk) {
       if (current) {
         if (unicode) {
           unicode+=String.fromCharCode(byte);
           if (unicode.length<5) continue;
-          if (!/^u[0-9a-f]{4}$/i.test(unicode)) return;
+          if (!/^u[0-9a-f]{4}$/i.test(unicode)) throw Error("Invalid window Unicode escape");
           let point=parseInt(unicode.slice(1),16);
           unicode="";
           if (high) {
-            if (point<0xdc00 || point>0xdfff) return;
+            if (point<0xdc00 || point>0xdfff) throw Error("Invalid window surrogate pair");
             point=0x10000+(high-0xd800)*1024+point-0xdc00;
             high=0;
           } else if (point>=0xd800 && point<=0xdbff) { high=point; continue; }
-          else if (!point || point>=0xdc00 && point<=0xdfff) return;
+          else if (!point || point>=0xdc00 && point<=0xdfff) throw Error("Invalid window code point");
           used+=output.write(String.fromCodePoint(point),used);
           continue;
         }
         if (escape) {
           escape=false;
           if (byte===117) { unicode="u"; continue; }
-          if (high || escaped[byte]===undefined) return;
+          if (high || escaped[byte]===undefined) throw Error("Invalid window escape");
           output[used++]=escaped[byte];
           continue;
         }
         if (byte===92) { escape=true; continue; }
-        if (high || byte<32) return;
+        if (high || byte<32) throw Error("Invalid character in window string");
         if (byte!==34) { output[used++]=byte; continue; }
-        current.end=sink.size+used;
+        if (used) await current.write(output.subarray(0,used));
+        used=0;
         current=undefined;
         key="";
-        if (len===envelope.length) return;
+        if (len===block) throw Error("Window journal metadata exceeds 256 KiB");
         envelope[len++]=byte;
         continue;
       }
-      if (len===envelope.length) return;
+      if (len===block) throw Error("Window journal metadata exceeds 256 KiB");
       envelope[len++]=byte;
       if (start>=0) {
         if (escape) escape=false;
@@ -118,47 +130,41 @@ async function scan(input:AsyncIterable<Buffer>,sink:Cold) {
           start=-1;
         }
       } else if (byte===34) {
-        if (value && ["text","old","new"].includes(key)) {
-          current={key,start:sink.size+used,end:0};
-          fields.push(current);
+        if (value && (key==="text" || key==="old" || key==="new")) {
+          if (fields.has(key)) throw Error("Duplicate window body");
+          current=new Cold(tx,world,sample);
+          fields.set(key,current);
         } else start=len;
         value=false;
       } else if (byte>32) value=byte===58;
     }
-    if (used) await sink.write(output.subarray(0,used));
+    if (current && used) await current.write(output.subarray(0,used));
+    sample();
   }
-  if (current || start>=0 || !fields.length || !sink.size) return;
-  return {envelope:decode(envelope.subarray(0,len)),fields};
+  if (current || start>=0) throw Error("Truncated window journal");
+  const [row]=await tx`select ${decode(envelope.subarray(0,len))}::text::jsonb as record`;
+  const text=fields.get("text"),old=fields.get("old"),replacement=fields.get("new");
+  if (text) {
+    await old?.discard();
+    await replacement?.discard();
+    return {record:row.record,body:await text.finish({})};
+  }
+  return {record:row.record,old:await old?.finish({}),replacement:await replacement?.finish({})};
 }
 
-async function coldLine(tx:Tx,world:string,file:string,start:number,end:number,sample:()=>void,raw=false) {
-  const stream=()=>createReadStream(file,{start,end:end-1,highWaterMark});
-  if (!raw) {
-    const sink=new Cold(tx,world,sample);
-    const meta=await scan(stream(),sink);
-    if (meta) return sink.finish(meta);
-    await sink.discard();
-  }
-  const sink=new Cold(tx,world,sample);
-  for await (const bytes of stream()) await sink.write(bytes);
-  return sink.finish({raw:true});
-}
-
-export async function* windowLines(tx:Tx,world:string,file:string,sample:()=>void) {
+async function* windowLines(tx:Tx,world:string,file:string,sample:Sample) {
   const line=Buffer.allocUnsafe(block);
   let offset=0,size=0,number=0;
-  async function record() {
+  async function record():Promise<Line|undefined> {
     const start=offset;
     offset+=size+1;
     number++;
-    if (size>block) return coldLine(tx,world,file,start,start+size,sample);
+    if (size>block) return scan(tx,world,createReadStream(file,{start,end:start+size-1,highWaterMark}),sample);
     const raw=decode(line.subarray(0,size));
     if (!raw.trim()) return;
-    const data=JSON.parse(raw);
-    const text=typeof data?.text==="string" ? data.text : raw;
-    if (data && typeof data==="object") delete data.text;
-    return {text,size:Buffer.byteLength(text),hash:createHash("sha256").update(text).digest("hex"),
-      cold:false,metadata:{record:data}};
+    const data:Journal=JSON.parse(raw);
+    if (!data || typeof data!=="object") throw Error("Invalid window journal entry");
+    return {record:data,body:typeof data.text==="string" ? inline(data.text) : undefined};
   }
   for await (const chunk of createReadStream(file,{highWaterMark})) {
     let pos=0;
@@ -167,27 +173,236 @@ export async function* windowLines(tx:Tx,world:string,file:string,sample:()=>voi
       if (size+end-pos<=block) chunk.copy(line,size,pos,end);
       size+=end-pos;
       if (newline<0) break;
-      const body=await record();
-      if (body) yield {number,body};
+      const entry=await record();
+      if (entry) yield {number,...entry};
       size=0;
       pos=end+1;
     }
     sample();
   }
   if (size) {
-    const body=await record();
-    if (body) yield {number,body};
+    const entry=await record();
+    if (entry) yield {number,...entry};
   }
 }
 
-export async function windowPart(tx:Tx,world:string,file:string,bytes:number,sample:()=>void) {
-  if (bytes>block) return coldLine(tx,world,file,0,bytes,sample,true);
-  const data=await Bun.file(file).bytes();
-  return {text:decode(data),hash:createHash("sha256").update(data).digest("hex"),size:data.length,cold:false,metadata:{}};
+export async function windowPart(tx:Tx,world:string,file:string,bytes:number,sample:Sample) {
+  if (bytes>block) return archiveBytes(tx,world,createReadStream(file,{highWaterMark}),sample);
+  return inline(decode(await Bun.file(file).bytes()));
 }
 
-export async function archiveBytes(tx:Tx,world:string,bytes:Iterable<Buffer>,sample:()=>void) {
+export async function archiveBytes(tx:Tx,world:string,bytes:Iterable<Buffer>|AsyncIterable<Buffer>,sample:Sample) {
   const sink=new Cold(tx,world,sample);
-  for (const part of bytes) await sink.write(part);
+  for await (const part of bytes) await sink.write(part);
   return sink.finish({raw:true});
+}
+
+async function* chunks(tx:Tx,world:string,body:WindowText,start=0,end=body.size) {
+  if (start>=end) return;
+  if (!body.cold) { yield Buffer.from(body.text).subarray(start,end); return; }
+  while (start<end) {
+    const [row]=await tx`select payload_text,byte_start,byte_end from rpe_v5.rpe_window_cold_chunk
+      where world_id=${world} and content_sha256=${body.hash} and byte_start<=${start}
+      order by byte_start desc limit 1`;
+    if (!row || Number(row.byte_end)<=start) throw Error("Incomplete window archive");
+    const base=Number(row.byte_start),bytes=Buffer.from(row.payload_text);
+    if (bytes.length!==Number(row.byte_end)-base) throw Error("Invalid window archive range");
+    yield bytes.subarray(start-base,end-base);
+    start=Number(row.byte_end);
+  }
+}
+
+// Search for a bounded prefix, then compare a multi-block candidate with
+// the original digest. The match and both edits can all exceed one block.
+async function locate(tx:Tx,world:string,prior:WindowText,old:WindowText) {
+  if (!old.size) return 0;
+  if (old.size>prior.size) throw Error("Window edit exceeds its base version");
+  const pieces:Buffer[]=[];
+  for await (const chunk of chunks(tx,world,old,0,Math.min(block,old.size))) pieces.push(chunk);
+  const needle=Buffer.concat(pieces);
+  let tail:Buffer=Buffer.alloc(0),offset=0;
+  for await (const chunk of chunks(tx,world,prior)) {
+    const data=Buffer.concat([tail,chunk]);
+    for (let i=data.indexOf(needle);i>=0 && offset+i+old.size<=prior.size;i=data.indexOf(needle,i+1)) {
+      if (needle.length===old.size) return offset+i;
+      const digest=createHash("sha256").update(needle);
+      for await (const bytes of chunks(tx,world,prior,offset+i+needle.length,offset+i+old.size)) digest.update(bytes);
+      if (digest.digest("hex")===old.hash) return offset+i;
+    }
+    const stop=Math.max(0,data.length-needle.length+1);
+    tail=data.subarray(stop);
+    offset+=stop;
+  }
+  throw Error("Window edit does not match its base version");
+}
+
+// A patch-only edit replaces the first literal occurrence. A normal
+// version's text is already final, even when it also describes an edit.
+async function editPart(tx:Tx,world:string,prior:WindowText,old:WindowText,replacement:WindowText,sample:Sample) {
+  if (old.hash===prior.hash) return replacement;
+  const at=await locate(tx,world,prior,old);
+  async function* replace() {
+    yield* chunks(tx,world,prior,0,at);
+    yield* chunks(tx,world,replacement);
+    yield* chunks(tx,world,prior,at+old.size);
+  }
+  if (prior.size-old.size+replacement.size>block || replacement.cold || old.cold)
+    return archiveBytes(tx,world,replace(),sample);
+  const bytes:Buffer[]=[];
+  for await (const piece of replace()) bytes.push(piece);
+  return inline(decode(Buffer.concat(bytes)));
+}
+
+const role=(id:string)=>id==="director" ? "stage-director" : id==="author" ? "lead" : id;
+const members=(value:unknown)=>Array.isArray(value) ? value.filter((x):x is string=>typeof x==="string").map(role) :
+  typeof value==="string" ? [role(value)] : [];
+function bodyOf(r:Record<string,unknown>):WindowText {
+  return {hash:String(r.hash),text:String(r.body),size:Number(r.bytes),cold:!!r.cold,metadata:{}};
+}
+type Desk={world:string;branch:string;seq:string;name:string};
+class JournalFold {
+  readonly seats=new Set<string>();
+  owner:string;
+  title:string;
+  constructor(readonly tx:Tx,readonly desk:Desk,readonly sample:Sample) {
+    this.owner=desk.name.includes("/") ? role(desk.name.split("/")[0]) : "lead";
+    this.title=desk.name;
+  }
+
+  async apply(source:string,line:Line,number:number,updated:number) {
+    const {tx,desk}=this, r=line.record;
+    for (const body of [line.body,line.old,line.replacement])
+      if (body?.cold) await tx`insert into campaign_hash values(${desk.world},${body.hash}) on conflict do nothing`;
+    if (r.op==="made") {
+      this.owner=members(r.owner)[0] ?? members(r.by)[0] ?? this.owner;
+      this.seats.clear();
+      for (const id of [...members(r.readers),...members(r.writers)]) this.seats.add(id);
+      this.title=r.title || this.title;
+      return;
+    }
+    if (r.op==="members") {
+      for (const id of members(r.add)) this.seats.add(id);
+      for (const id of members(r.remove)) this.seats.delete(id);
+      return;
+    }
+    if (Array.isArray(r.order)) {
+      await tx`insert into campaign_parts(part,position)
+        select name,n from unnest(${r.order}::text[]) with ordinality as names(name,n)
+        on conflict(part) do update set position=excluded.position`;
+    }
+    const journal=source==="record.jsonl",versions=source==="versions.jsonl";
+    const part=r.part ?? (journal || versions ? undefined : r.name ?? source.replace(/\.jsonl$/i,""));
+    if (!part) {
+      if (versions) throw Error("Window version has no part");
+      if (r.title) this.title=r.title;
+      return;
+    }
+    if (typeof part!=="string" || part.split("/").some(p=>!p || p==="." || p===".."))
+      throw Error("Invalid window part name");
+    const removed=r.deleted || r.text===null || r.edit?.delete || r.edit?.deleted ||
+      ["delete","deleted","remove","removed","drop","dropped","archive","excise"].includes(r.op ?? "");
+    const position=typeof r.order==="number" ? r.order : null;
+    const version=versions ? r.version ?? r.n ?? number : 0;
+    if (journal) {
+      await tx`insert into campaign_parts(part,position,removed,title)
+        values(${part},${position},${!!removed},${r.title ?? null})
+        on conflict(part) do update set position=coalesce(excluded.position,campaign_parts.position),
+          title=coalesce(excluded.title,campaign_parts.title),removed=excluded.removed`;
+    }
+    if (removed && journal) return;
+    let body=line.body;
+    if (!removed && !body && r.edit) {
+      const [previous]=await tx`select * from campaign_parts where part=${part} limit 1`;
+      if (previous && (previous.removed || Number(previous.version)>version)) return;
+      const old=line.old ?? (typeof r.edit.old==="string" ? inline(r.edit.old) : undefined);
+      const replacement=line.replacement ?? (typeof r.edit.new==="string" ? inline(r.edit.new) : undefined);
+      if (!old || !replacement || !previous?.hash) throw Error("Missing window edit text or base");
+      body=await editPart(tx,desk.world,bodyOf(previous),old,replacement,this.sample);
+      if (body.cold) await tx`insert into campaign_hash values(${desk.world},${body.hash}) on conflict do nothing`;
+    }
+    if (!body && !removed) return;
+    await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,updated)
+      values(${part},${position},${version},${!!removed},${body?.text ?? ""},${body?.size ?? 0},${body?.hash ?? null},
+        ${body?.cold ?? false},${updated})
+      on conflict(part) do update set version=excluded.version,deleted=excluded.deleted,body=excluded.body,
+        bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,updated=excluded.updated
+      where not campaign_parts.removed and excluded.version>=campaign_parts.version
+        and (${versions || journal} or campaign_parts.hash is null)`;
+  }
+
+  async *parts() {
+    const {tx,desk:{world,branch,seq,name}}=this;
+    this.seats.add(this.owner);
+    let after="";
+    for (;;) {
+      const [row]=await tx`select * from campaign_parts where part>${after} and not deleted and not removed and hash is not null
+        order by part limit 1`;
+      if (!row) break;
+      after=row.part;
+      const meta={windowName:name,partName:row.part,order:Number(row.position ?? row.ordinal),version:Number(row.version),
+        title:this.title,owner:this.owner,allowSeats:[...this.seats],...(row.title && {partTitle:row.title})};
+      const target={world,branch,seq:Number(seq),path:"windows/"+name+"/parts/"+row.part+".md"};
+      yield {target,body:bodyOf(row),updated:Number(row.updated),meta};
+      this.sample();
+    }
+  }
+}
+
+// Sort the file inventory in PostgreSQL, independent of directory traversal.
+// Keep just one winning body per part in a transaction-local spill table.
+export async function* foldWindows(tx:Tx,sample:Sample) {
+  await tx`create temp table campaign_hash(world text,hash text,primary key(world,hash)) on commit drop`;
+  await tx`create temp table campaign_parts(part text primary key,ordinal bigint generated always as identity,
+    position bigint,version bigint default 0,title text,removed boolean default false,deleted boolean default false,
+    body text,bytes bigint,hash text,cold boolean,updated bigint) on commit drop`;
+  let world="",branch="",name="";
+  for (;;) {
+    const [desk]=await tx<Desk[]>`select world,branch,name,seq from campaign_windows
+      where (world,branch,name)>(${world},${branch},${name}) order by world,branch,name limit 1`;
+    if (!desk) break;
+    ({world,branch,name}=desk);
+    await tx`truncate campaign_parts restart identity`;
+    const fold=new JournalFold(tx,desk,sample);
+    let priority=-1,source="";
+    for (;;) {
+      const files=await tx`select * from (select *,case source when 'record.jsonl' then 0 when 'said.jsonl' then 2
+          when 'versions.jsonl' then 3 else 1 end priority from campaign_windows
+          where world=${world} and branch=${branch} and name=${name}) sources
+        where (priority,source)>(${priority},${source}) order by priority,source limit 64`;
+      for (const file of files) {
+        source=file.source;
+        priority=file.priority;
+        if (source.endsWith(".jsonl")) {
+          let history=false;
+          for await (const line of windowLines(tx,world,file.file,sample)) {
+            // Unaddressed speech is a window log, never a desk part or a
+            // version of an unrelated part. Preserve the original log once.
+            if (source==="said.jsonl" && !line.record.part && !line.record.name) {
+              history=true;
+              for (const body of [line.body,line.old,line.replacement]) if (body?.cold)
+                await tx`insert into campaign_hash values(${world},${body.hash}) on conflict do nothing`;
+            } else await fold.apply(source,line,line.number,Number(file.updated));
+          }
+          if (history) {
+            const body=await windowPart(tx,world,file.file,Number(file.bytes),sample);
+            const path="windows/"+name+"/"+source;
+            yield {target:{world,branch,seq:Number(desk.seq),path:"history/"+body.hash+"/"+path},
+              body,updated:Number(file.updated),meta:{windowName:name,path,source,partName:undefined}};
+          }
+        } else {
+          const body=await windowPart(tx,world,file.file,Number(file.bytes),sample);
+          const part=source.replace(/^parts\//,"").replace(/\.md$/i,"");
+          await fold.apply(source,{record:{part},body},0,Number(file.updated));
+        }
+        sample();
+      }
+      if (files.length<64) break;
+    }
+    yield* fold.parts();
+  }
+  // Superseded versions and tombstones never leak orphan payloads. A hash
+  // shared with another surviving part or private archive remains live.
+  await tx`delete from rpe_v5.rpe_window_cold_chunk c using campaign_hash h
+    where c.world_id=h.world and c.content_sha256=h.hash and not exists (
+      select from rpe_v5.rpe_workspace_artifact a where a.world_id=h.world and a.cold_content_sha256=h.hash)`;
 }

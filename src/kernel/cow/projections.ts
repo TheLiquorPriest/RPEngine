@@ -290,11 +290,13 @@ export interface Custody {
 export async function projectBelief(tx: TransactionSql, x: CastBeliefRevision) {
   await tx`INSERT INTO rpe_v5.rpe_cast_belief (belief_rev_id,world_id,branch_id,reality_id,actor_id,
     subject_kind,subject_id,claim_facet,state_seq,literary_turn_seq,stance,claim_md,confidence_bps,epistemic_mode,
-    supporting_episode_ids,derived_from_belief_rev_ids,warped_from_belief_rev_id,contradicts_refs,divergence_note,deleted)
+    supporting_episode_ids,derived_from_belief_rev_ids,warped_from_belief_rev_id,contradicts_refs,divergence_note,
+    root_claim_id,retcon_fence_id,retcon_disposition,deleted)
     VALUES (${x.beliefRevId},${x.worldId},${x.branchId},${x.realityId},${x.actorId},${x.subjectKind},${x.subjectId},
       ${x.claimFacet},${x.stateSeq},${x.literaryTurnSeq},${x.stance},${x.claimMd},${x.confidenceBps},${x.epistemicMode},
       ${x.supportingEpisodeIds}::uuid[],${x.derivedFromBeliefRevIds}::uuid[],${x.warpedFromBeliefRevId ?? null},
-      ${x.contradictsRefs}::text[],${x.divergenceNote ?? null},${x.deleted})`;
+      ${x.contradictsRefs}::text[],${x.divergenceNote ?? null},${x.rootClaimId ?? null},${x.retconFenceId ?? null},
+      ${x.retconDisposition ?? null},${x.deleted})`;
 }
 
 export interface Delta {

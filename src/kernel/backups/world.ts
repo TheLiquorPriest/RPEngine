@@ -21,8 +21,8 @@ const from = { ...db,worldId:id,includeChronicle:opt(bool()),includeBranches:opt
 const to = { ...db,newWorldId:opt(id),title:opt(str({minLength:1,maxLength:512})) };
 const exportAsk = obj({...from,path:str()});
 const importAsk = obj({...to,path:str()});
-function portableParts(chronicle: boolean, media: boolean) {
-  return RPE_TABLE_LIFECYCLE_REGISTRY.filter(t=>t.worldExportIncluded &&
+function portableParts(chronicle: boolean, media: boolean, cold: boolean) {
+  return RPE_TABLE_LIFECYCLE_REGISTRY.filter(t=>(t.worldExportIncluded || cold && t.tableName==="rpe_window_cold_chunk") &&
     (chronicle || !t.tableName.startsWith("rpe_chronicle_")) && (media || !t.tableName.startsWith("rpe_media_")))
     .map(t=>t.tableName.slice(4));
 }
@@ -46,7 +46,7 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string,ma
   for (;;) {
     signal.throwIfAborted();
     const page = await tx`with candidates as materialized (
-      select (to_jsonb(t)-'tsv_en'-'tsv_simple'||${clean})::text as body
+      select (to_jsonb(t)-'tsv_en'-'tsv_simple'-'owning_world_id'||${clean})::text as body
       from ${table} t ${last ? tx`cross join jsonb_populate_record(null::${table},${last}::text::jsonb) p` : tx``}
       where ${part==="media_asset" ? tx`exists(select 1 from rpe_v5.rpe_media_binding b
         where b.media_sha256=t.media_sha256 and b.world_id=${q.worldId}
@@ -54,6 +54,11 @@ async function* rows(tx:TransactionSql,q:Static<typeof exportAsk>,part:string,ma
       ${last ? tx`and (${key("t")})>(${key("p")})` : tx``}
       ${q.includeBranches || (part!=="branch" && !entry.scope.startsWith("branch_")) ? tx`` :
         tx`and (t.branch_id=${main} or t.branch_id='')`}
+      ${part==="workspace_artifact" ? tx`and t.visibility<>'private_cast'` : tx``}
+      ${part==="window_cold_chunk" ? tx`and exists (
+        select from rpe_v5.rpe_workspace_artifact a where a.world_id=t.world_id
+          and a.cold_content_sha256=t.content_sha256 and a.visibility<>'private_cast'
+          ${q.includeBranches ? tx`` : tx`and a.branch_id in (${main},'')`})` : tx``}
       ${part==="search_chunk" ? tx`and ((t.layer=1 and t.source_kind='wiki') or (${chronicle} and t.source_kind in ('prose','beat','dialogue')))` : tx``}
       ${part==="chronicle_take" ? tx`and exists(select 1 from rpe_v5.rpe_chronicle_turn z
         where z.world_id=t.world_id and z.branch_id=t.branch_id and z.turn_seq=t.turn_seq and z.active_take_id=t.take_id)` : tx``}
@@ -75,8 +80,8 @@ async function* bundle(tx:TransactionSql,q:Static<typeof exportAsk>, signal:Abor
   if (!root) throw new Error("World not found");
   const main = String(root.branch_id);
   yield { name:"world/manifest",data:[Buffer.from(JSON.stringify({schemaVersion:RPE_SCHEMA_VERSION,
-    worldId:q.worldId,main,chronicle:!!q.includeChronicle,media:true}))] };
-  for (const part of portableParts(!!q.includeChronicle,true)) {
+    worldId:q.worldId,main,chronicle:!!q.includeChronicle,media:true,cold:true}))] };
+  for (const part of portableParts(!!q.includeChronicle,true,true)) {
     yield {name:"world/"+part,data:rows(tx,q,part,main,signal)};
   }
   let after = "";
@@ -110,9 +115,9 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
   const path = (name:string)=>join(archive.root,"world",name);
   const manifest = Bun.file(path("manifest"));
   if (manifest.size>1024) throw new Error("Invalid world manifest");
-  const {schemaVersion,worldId:source,main,chronicle,media:hasMedia} = await manifest.json();
+  const {schemaVersion,worldId:source,main,chronicle,media:hasMedia,cold} = await manifest.json();
   if (schemaVersion!==RPE_SCHEMA_VERSION || typeof main!=="string" || !main) throw new Error("Invalid world schema");
-  const parts = portableParts(chronicle,hasMedia);
+  const parts = portableParts(chronicle,hasMedia,cold===true);
   if (typeof source!=="string" || !source) throw new Error("Invalid world manifest");
   const worldId = q.newWorldId ?? crypto.randomUUID();
   const branch = (b:string)=>{
@@ -130,6 +135,11 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
       if (hasMedia) await mkdir(join(q.dataDir,"media"),{mode:0o700,recursive:true});
       let blobs=0;
       for (const part of parts) {
+        let archiveHash:string|undefined,offset=0,index=0;
+        let digest=createHash("sha256");
+        const finishContent=()=>{
+          if (archiveHash && digest.digest("hex")!==archiveHash) throw new Error("Window archive digest mismatch");
+        };
         const table = tx.identifier("rpe_v5","rpe_"+part);
         const columns = await tx`select attname from pg_attribute where attrelid=${"rpe_v5.rpe_"+part}::regclass
           and attnum>0 and not attisdropped and attgenerated='' order by attnum limit 200`;
@@ -166,6 +176,22 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
             continue;
           }
           if (r.world_id!==source) throw new Error("Invalid world scope");
+          if (part==="workspace_artifact" && r.visibility==="private_cast") continue;
+          if (part==="window_cold_chunk") {
+            if (archiveHash!==r.content_sha256) {
+              finishContent();
+              if (!(await tx`select from rpe_v5.rpe_workspace_artifact
+                where world_id=${worldId} and cold_content_sha256=${r.content_sha256} and visibility<>'private_cast' limit 1`).length)
+                throw new Error("Unreferenced window archive");
+              archiveHash=r.content_sha256;
+              offset=index=0;
+              digest=createHash("sha256");
+            }
+            if (r.chunk_index!==index++ || r.byte_start!==offset || r.byte_end!==offset+Buffer.byteLength(r.payload_text)
+              || r.byte_end-offset>262144) throw new Error("Invalid window archive range");
+            digest.update(r.payload_text);
+            offset=r.byte_end;
+          }
           // Preserve native JSON numbers (including 64-bit PRNG seeds) in PostgreSQL.
           const patch:Record<string,unknown> = {world_id:worldId};
           if (r.branch_id) patch.branch_id = branch(r.branch_id);
@@ -212,7 +238,13 @@ async function load(q:Static<typeof importAsk>,signal:AbortSignal) {
           await tx`insert into ${table} (${fields}) select ${fields}
             from jsonb_populate_record(null::${table},${text}::text::jsonb || ${JSON.stringify(patch)}::text::jsonb) limit 1`;
         }
+        finishContent();
       }
+      if (cold && (await tx`select from rpe_v5.rpe_workspace_artifact a
+        where a.world_id=${worldId} and a.cold_content_sha256 is not null and a.byte_size>0
+          and a.byte_size is distinct from (select c.byte_end from rpe_v5.rpe_window_cold_chunk c
+            where c.world_id=a.world_id and c.content_sha256=a.cold_content_sha256 order by c.chunk_index desc limit 1)
+        limit 1`).length) throw new Error("Incomplete window archive");
       if (parts.length+1+blobs!==archive.entries || !title || !sessions.length || !(await tx`select 1 from rpe_v5.rpe_branch
         where world_id=${worldId} and branch_id=${worldId+":main"} limit 1`).length) throw new Error("Invalid world root");
       signal.throwIfAborted();

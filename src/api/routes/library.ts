@@ -8,7 +8,7 @@ import { evaluateMacroForAudiences } from "../../macros/evaluator/preview";
 import { defineSyncOp, TRANSFERABLE_THRESHOLD_BYTES, type ControlMainCtx } from "../../supervisor";
 import { macroContext, outletProvider, projection } from "../../wiki/compiler/projection";
 import { compileMacro } from "../../macros/parser/cache";
-import { hybridSearch } from "../../wiki/search";
+import { hybridSearch, playerChunk } from "../../wiki/search";
 import { compileWikiArticle, upsertWikiArticle } from "../../wiki/compiler";
 import { readWikiSettings, simulateBeatActivation, curateActivatedCanon } from "../../wiki/activation";
 import { priorSensoryTurns } from "../../pipeline/phase-a/material";
@@ -28,7 +28,7 @@ import { perceivedRecord } from "./records";
 import { effective, lineage as kernelLineage } from "../../kernel/cow/read";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { pov } from "../server/blueprint";
-import { allowed, noHiddenTwin, seatKeys, lineage, viewer } from "../../wiki/search/scope";
+import { allowed, noHiddenTwin, seatKeys, lineage, viewer, tier2Subfacets } from "../../wiki/search/scope";
 import { branch, write, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, world, type Context, type Route } from "../server/wire";
 import { position } from "./collections";
@@ -43,6 +43,7 @@ const fence = { fenceId:opt(id),supersededClaim:label,canonicalTruth:label,effec
   visibility:oneOf(["public_continuity","behind_curtain"]),entityRefs:arr(id) };
 const fields = { ...revision,collectionId:opt(id),entityId:opt(id),humanHandle:opt(id),publicTitle:opt(label),publicSlug:opt(id),
   epistemicTier:opt(oneOf(["objective_truth","meta_secret","shared_belief"])),nativeActivation:opt(nativeCanonActivationSchema),
+  tier2Subfacet:opt(oneOf(tier2Subfacets)),
   tier3Scope:opt(tier3SharedBeliefScopeSchema),retconFence:opt(obj(fence)),needsPublicReview:opt(bool()) };
 const create = obj({ ...fields,slug: id,title: label,markdownTemplate: str() });
 const patch = obj({ ...fields,title: opt(label),markdownTemplate: opt(str()) });
@@ -139,7 +140,7 @@ async function wiki(c: Context, q: Static<typeof read>) {
     const rows = await sql`with ${lineage(sql,s,v,h.at)},
       latest as (${revisions(sql,s)}), visible as (
         select ${names(sql,v)},epistemic_tier,collection_id,state_seq,literary_turn_seq,tier3_scope
-          ${v.omniscient ? sql`,needs_public_review,(retcon_fence is not null and
+          ${v.omniscient ? sql`,tier2_subfacet,needs_public_review,(retcon_fence is not null and
             not coalesce((retcon_fence->>'retracted')::boolean,false)) as has_retcon` : sql``}
         from latest where ${visibleDoc(sql,v)}
       )
@@ -180,7 +181,7 @@ async function activation(c: Context, q: Static<typeof simulate>) {
   if (priorTurns===undefined && scanDepthTurns>0) {
     if (v.omniscient) {
       const turns=await sql<{beats:string[]}[]>`with recent as (
-        select distinct on (t.turn_seq) t.turn_seq,t.branch_id,t.active_take_id
+        select distinct on (t.turn_seq) t.turn_seq,t.branch_id,t.active_take_id,t.exclude_player_input,t.exclude_ai_reply
         from (${kernelLineage(sql,h.cut)}) l join rpe_v5.rpe_chronicle_turn t
           on t.world_id=${s.worldId} and t.branch_id=l.branch_id
         join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=t.branch_id
@@ -192,6 +193,8 @@ async function activation(c: Context, q: Static<typeof simulate>) {
         from recent t cross join lateral
           (${storedBeats(sql,{worldId:s.worldId,branchId:sql`t.branch_id`},sql`t.turn_seq`,sql`t.active_take_id`)}) b
         where b.reality_id=${s.realityId}
+          and not case when b.part_name like 'player-%' or b.membrane_acl->>'side'='player'
+            then t.exclude_player_input else t.exclude_ai_reply end
         group by t.turn_seq order by t.turn_seq desc limit ${scanDepthTurns}`;
       priorTurns=turns.map(r=>r.beats.map(text=>extractAndStripThoughtSpans(text).publicProse).join("\n"));
     } else if (v.seat) {
@@ -248,7 +251,7 @@ const binding=obj({slug:id,entityId:opt(id),boundEntityIds:opt(arr(id)),retire:o
   action:opt(oneOf(["bind","keep_semantic_keyword","promote_tier3_shared_belief"])),tier3Scope:opt(tier3SharedBeliefScopeSchema)});
 const sweepFields={...revision,revId:opt(id),limit:page.limit,cursor:page.cursor};
 const choices=arr(obj({kind:oneOf(["episode","belief","desk"]),id:str({minLength:1}),
-  disposition:oneOf(["align","excise","leave_unaware"])}),{minItems:1,maxItems:200});
+  disposition:oneOf(["align","excise","leave_unaware","aligned","excised","permitted_character_error"])}),{minItems:1,maxItems:200});
 
 const collections = branch+"/wiki/collections",modules = branch+"/branch-modules",templates = branch+"/wiki/templates";
 const list = obj({ limit:page.limit,cursor:page.cursor,realityId:opt(id) });
@@ -289,6 +292,9 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
   // Empty searches are a fixed set of suggestions. Fetch the same indexed
   // slice for every page, including when View all changes the page size.
   const suggest=!term;
+  const winningTurn=sql`not exists (select from lineage y join rpe_v5.rpe_chronicle_turn newer
+    on newer.world_id=t.world_id and newer.branch_id=y.branch_id and newer.turn_seq=t.turn_seq
+      and newer.committed_state_seq<=y.cap where y.hop>l.hop)`;
   const pattern="%"+term.replace(/[\\%_]/g,"\\$&")+"%";
   const local=!cut.parentBranchId && !cut.historical;
   // On an unbranched live world the owner already has the exact current
@@ -380,15 +386,18 @@ async function findOmnibar(c:Context,q:Static<typeof omnibar>) {
         ${suggest ? sql`order by r.blueprint_id,r.table_id,r.record_id limit ${suggestions}` : sql``}),
     turns as (${!term ? sql`select t.turn_seq n from lineage l cross join lateral (
       select t.turn_seq from rpe_v5.rpe_chronicle_turn t where t.world_id=${c.w} and t.branch_id=l.branch_id
-        and t.turn_seq<=${h.cut.asOfTurnSeq} and t.committed_state_seq<=l.cap and exists (
+        and t.turn_seq<=${h.cut.asOfTurnSeq} and t.committed_state_seq<=l.cap and ${winningTurn} and exists (
           select from rpe_v5.rpe_chronicle_beat b where b.world_id=t.world_id and b.branch_id=t.branch_id
             and b.turn_seq=t.turn_seq and b.take_id=t.active_take_id and b.reality_id=${h.r}
+            and not case when b.part_name like 'player-%' or b.membrane_acl->>'side'='player'
+              then t.exclude_player_input else t.exclude_ai_reply end
             and ${allowed(sql,sql`b.membrane_acl`,v)} and ${noHiddenTwin(sql,sql`b.membrane_acl->'digests'`,v)})
         order by t.turn_seq desc limit ${suggestions}) t order by n desc limit ${suggestions}` : sql`select distinct c.literary_turn_seq n from lineage l join rpe_v5.rpe_search_chunk c using(branch_id)
       join rpe_v5.rpe_chronicle_turn t on t.world_id=c.world_id and t.branch_id=c.branch_id and t.turn_seq=c.literary_turn_seq
         and t.committed_state_seq<=l.cap and starts_with(c.source_id,t.active_take_id||':')
       where c.world_id=${c.w} and c.reality_id=${h.r} and c.state_seq<=l.cap and c.literary_turn_seq<=${h.cut.asOfTurnSeq}
         and c.source_kind in ('beat','prose','dialogue') and (c.layer=2 or (${v.omniscient} and c.layer=1)) and ${allowed(sql,sql`c.membrane_acl`,v)}
+        and ${winningTurn} and not case when ${playerChunk(sql)} then t.exclude_player_input else t.exclude_ai_reply end
         and ${noHiddenTwin(sql,sql`c.membrane_acl->'digests'`,v)}
         and (c.tsv_simple @@ plainto_tsquery('simple',${term}) or c.tsv_en @@ plainto_tsquery('english',${term}))`}),
     candidates(bucket,title,path,focus,record,tab) as (

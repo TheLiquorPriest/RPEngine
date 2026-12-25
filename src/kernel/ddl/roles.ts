@@ -1,6 +1,7 @@
 // CORE §§2, 13.1. Rewrite role selectors, never names or authored prose.
 // v50 prompt configs have already become .prompts/studio.json at this point.
 import type { TransactionSql as Tx } from "postgres";
+import { apply } from "@earendil-works/chord/delta";
 
 export const stagePath=(path:string)=>path.replace(/^((?:\.?agents|\.profiles\/[^/]+|windows|workspace\/agents|persistent-workspace)\/)director(?=\/|$)/,"$1stage-director");
 
@@ -22,8 +23,9 @@ export async function upgradeCampaignRoles(tx:Tx) {
       and x.literary_turn_seq=t.literary_turn_seq and x.take_id=t.take_id and x.beat_index=t.beat_index
       and x.seat_id='stage-director') then 'stage-director' else seat_id end
     where seat_role in ('Director','director')`;
-  await tx`update rpe_v5.rpe_guidance_artifact set rel_path=replace(rel_path,'/director/','/stage-director/')
-    where rel_path like '.agents/director/%' or rel_path like 'agents/director/%'`;
+  await tx`update rpe_v5.rpe_guidance_artifact set rel_path=regexp_replace(rel_path,
+      '^([.]?agents|[.]profiles/[^/]+)/director/','\\1/stage-director/')
+    where rel_path ~ '^([.]?agents|[.]profiles/[^/]+)/director/'`;
   await tx.unsafe(`create or replace function pg_temp.v52_roles(j jsonb, field text default '') returns jsonb
     language plpgsql as $$
     declare result jsonb;
@@ -49,17 +51,7 @@ export async function upgradeCampaignRoles(tx:Tx) {
     geological_self=pg_temp.v52_roles(geological_self),working_slots=pg_temp.v52_roles(working_slots),
     player_persona=pg_temp.v52_roles(player_persona)
     where (competence_envelope::text || geological_self::text || working_slots::text || coalesce(player_persona::text,'')) ilike '%"director"%'`;
-  // RPH checkpoints these three documents on every change. Leave all
-  // earlier checkpoints and non-branch sessions intact.
-  const [catalog]=await tx`select to_regclass('public.rph_document_revisions') is not null
-    and to_regclass('public.rph_documents') is not null as ready limit 1`;
-  if (catalog.ready) await tx`with live as (
-    select d.session_id,d.id,r.seq from rpe_v5.rpe_branch b join public.rph_documents d on d.session_id=b.rph_session_id
-    cross join lateral (select seq,content from public.rph_document_revisions
-      where session_id=d.session_id and document_id=d.id and kind='base' order by seq desc limit 1) r
-    where d.retired_at is null and d.kind in ('pi.agent','rph.actor.state','rph.actors') and r.content ilike '%"director"%'
-  ) update public.rph_document_revisions r set content=pg_temp.v52_roles(r.content::jsonb)::text from live
-    where r.session_id=live.session_id and r.document_id=live.id and r.seq=live.seq`;
+  await upgradeStandingActors(tx);
   // Earlier sweeps recorded the decision on the receipt. Preserve the identity
   // of the original episode and attach the decision to its CoW audit shadow.
   await tx`with decisions as (
@@ -85,4 +77,82 @@ export async function upgradeCampaignRoles(tx:Tx) {
   await tx`update rpe_v5.rpe_wiki_article set tier2_subfacet=case when needs_public_review
       then 'unreviewed_import_quarantine' else 'locked_mystery_twist' end
     where tier2_subfacet is null and (needs_public_review or epistemic_tier='meta_secret')`;
+}
+
+const newSeat=(id:string)=>id==="actor:director" ? "actor:stage-director" : id==="director" ? "stage-director" : id;
+const seatLists=new Set(["members","observers","allowSeats","denySeats","targetSeatIds","satisfiedBy","signOffs"]);
+const selectors=new Set(["seatId","actorId","waitingSeatId","authorSeatId","lockedBy","role","seatRole","agentRole"]);
+
+function renameStanding(value:unknown,kind:string,field=""):unknown {
+  if (Array.isArray(value)) {
+    const values=value.map(item=>renameStanding(item,kind,field));
+    return seatLists.has(field) ? [...new Set(values)] : values;
+  }
+  if (!value || typeof value!=="object") {
+    if (typeof value!=="string" || !(seatLists.has(field) || selectors.has(field))) return value;
+    return field==="role" && value==="Director" ? "Stage Director" : newSeat(value);
+  }
+  const obj=value as Record<string,unknown>;
+  const dictionary=field==="byId" && kind==="rph.actors" || field==="seats" || field==="faults";
+  const entries=Object.entries(obj).map(([key,val])=>{
+    const replacement=dictionary ? newSeat(key) : key;
+    const item=renameStanding(val,kind,key);
+    return [replacement,item] as const;
+  });
+  const next=Object.fromEntries(entries);
+  if (dictionary) {
+    for (const key of ["director","actor:director"]) {
+      const name=newSeat(key);
+      if (Object.hasOwn(obj,key) && Object.hasOwn(obj,name))
+        next[name]=renameStanding(obj[name],kind,name);
+    }
+  }
+  const actor=kind==="rph.actor.state" && !field || kind==="rph.actors" && field==="actor:director";
+  if (actor && (field==="actor:director" || obj.id==="director" || obj.id==="actor:director"))
+    Object.assign(next,{id:"stage-director",name:"Stage Director",role:"stage-director"});
+  if (kind==="mux.seats" && (field==="director" || field==="actor:director"))
+    Object.assign(next,{id:newSeat(field),name:"Stage Director"});
+  return next;
+}
+
+// RPH stores addresses twice. Rebase affected Chord deltas at their original
+// sequence so a historical cut and the latest read agree, even for array edits.
+export async function upgradeStandingActors(tx:Tx) {
+  const [catalog]=await tx`select to_regclass('public.rph_document_revisions') is not null
+    and to_regclass('public.rph_documents') is not null as ready limit 1`;
+  if (!catalog.ready) return;
+  let session="",id="0";
+  for (;;) {
+    const docs=await tx`select d.session_id,d.id,d.kind,d.key_value from public.rph_documents d
+      where (d.session_id,d.id)>(${session},${id}::bigint) and d.retired_at is null
+        and exists(select from rpe_v5.rpe_branch b where b.rph_session_id=d.session_id)
+        and d.kind in ('rph.actors','rph.actor.state','rph.rooms','pi.agent','rph.room.inbox',
+          'mux.seats','mux.channel','mux.cursor','mux.stage','mux.artifact','mux.barrier')
+        and (d.key_value in ('actor:director','director') or d.kind='mux.cursor' and d.key_value like 'director:%'
+          or exists(select from public.rph_document_revisions r where r.session_id=d.session_id
+            and r.document_id=d.id and (r.content ilike '%"director"%' or r.content like '%"actor:director"%')))
+      order by d.session_id,d.id limit 64`;
+    for (const d of docs) {
+      session=d.session_id;
+      id=d.id;
+      const key=d.kind==="mux.cursor" ? d.key_value.replace(/^director:/,"stage-director:") : newSeat(d.key_value);
+      if (key!==d.key_value) await tx`update public.rph_documents set key_value=${key},
+        record=jsonb_set(record::jsonb,'{key}',to_jsonb(${key}::text))::text where session_id=${session} and id=${id}`;
+      let seq="-1",value:unknown;
+      for (;;) {
+        const [r]=await tx`select seq,kind,content from public.rph_document_revisions
+          where session_id=${session} and document_id=${id} and seq>${seq}
+          order by seq limit 1`;
+        if (!r) break;
+        seq=r.seq;
+        const content=JSON.parse(r.content);
+        value=r.kind==="base" ? content : apply(value,content);
+        const renamed=JSON.stringify(renameStanding(value,d.kind));
+        if (r.kind==="delta" || renamed!==JSON.stringify(value))
+          await tx`update public.rph_document_revisions set kind='base',content=${renamed}
+            where session_id=${session} and document_id=${id} and seq=${seq}`;
+      }
+    }
+    if (docs.length<64) return;
+  }
 }

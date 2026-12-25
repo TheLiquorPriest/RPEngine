@@ -37,7 +37,7 @@ export function stripInteriority(text:string) {
 }
 
 export function castRole(role?: string) {
-  return /^(?:principal[ _-]?character|character|ensemble(?:[ _-]?member)?|understudy|public_cast|spoiler_safe|veil[ _-]?down)(:|$)/i.test(role ?? "");
+  return /^(?:principal[ _-]?character|character|cast|ensemble(?:[ _-]?member)?|understudy|public_cast|spoiler_safe|veil[ _-]?down)(:|$)/i.test(role ?? "");
 }
 export function seatKeys(seat:string) {
   return [...new Set([seat,seat.replace(/^(?:character|ensemble|understudy):/,"")].filter(Boolean))];
@@ -48,7 +48,7 @@ export type Tier2BackstageSubfacet=typeof tier2Subfacets[number];
 
 export function visibleTier(sql:Db,v:Viewer) {
   const role=v.seatRole?.toLowerCase().replace(/[ _]/g,"-");
-  if (v.omniscient && (!role || ["author","co-writer","gm","lead","company","showrunner"].includes(role))) return sql`true`;
+  if (v.omniscient && role && ["author","co-writer","gm","lead","showrunner"].includes(role)) return sql`true`;
   const atmosphere=v.omniscient && (role==="narrator" || role==="editor");
   return sql`(not needs_public_review and (epistemic_tier<>'meta_secret'
     or (${atmosphere} and tier2_subfacet='atmosphere_voice')))`;

@@ -10,13 +10,17 @@ import { storedBeats, problem, promiseSuccessor, turnAt, visibleTurn, type Branc
 
 interface WindowAsk extends BranchRef {
   realityId?: string;
+  asOfStateSeq?: number;
   beforeTurnSeq?: number;
   afterTurnSeq?: number;
   limit?: number;
   viewerSeatId?: string;
   veilOpen?: boolean;
+  /** Only the human Chronicle includes muted halves. Never accepted from a tool. */
+  includeExcluded?: boolean;
 }
 export interface ChronicleItem {
+  excludePlayerInput?:boolean; excludeAiReply?:boolean; sendTimeLeaveOut?:boolean;
   turnSeq: number; createdAt: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
   beats: { sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
@@ -55,13 +59,16 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   // Keep the take check correlated to one indexed turn. Before the first
   // ANALYZE a flattened semi-join can rescan the branch for each candidate.
   const visible = sql`c.world_id=l.wid AND c.branch_id=l.bid AND (SELECT ${visibleTurn(sql)})`;
-  const eligible = open || company ? visible : sql`${visible}
+  const eligible = (open || company) && ask.includeExcluded ? visible : sql`${visible}
     AND NOT EXISTS (
       SELECT 1 FROM (SELECT c.turn_seq,l.hop FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
         ON ${visibleTurn(sql)}) newer WHERE newer.hop>l.hop AND newer.turn_seq=c.turn_seq)
-    AND (SELECT coalesce(bool_or(${beatVisible}),false) FROM (
+    ${ask.includeExcluded ? sql`` : sql`AND NOT (c.exclude_player_input AND c.exclude_ai_reply)`}
+    ${open || company ? sql`` : sql`AND (SELECT coalesce(bool_or(${beatVisible} ${ask.includeExcluded ? sql`` : sql`AND NOT CASE
+      WHEN b.part_name LIKE 'player-%' OR b.membrane_acl->>'side'='player' THEN c.exclude_player_input
+      ELSE c.exclude_ai_reply END`}),false) FROM (
       ${storedBeats(sql,{ worldId,branchId:sql`c.branch_id` },sql`c.turn_seq`,sql`c.active_take_id`)}
-    ) b)`;
+    ) b)`}`;
   // The newest page already contains the last visible turn. For a cursor
   // page, seek it separately using the same nonnegative key range.
   const latest = beforeTurnSeq == null && afterTurnSeq == null
@@ -70,9 +77,10 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         SELECT c.turn_seq FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible} AND c.turn_seq > -1
         ORDER BY c.turn_seq DESC LIMIT 1) last`;
   const rows = await sql<{ head: number; latest: number; reality: string; horizon: number; item: ChronicleItem | null; size: number }[]>`
-    WITH ${lineage(sql,{worldId,branchId})}, candidates AS (
+    WITH ${lineage(sql,{worldId,branchId,asOfStateSeq:ask.asOfStateSeq})}, candidates AS (
       SELECT page.*,l.hop,l.cap FROM lineage l CROSS JOIN LATERAL (
-        SELECT c.turn_seq,c.branch_id,c.committed_state_seq,c.active_take_id,c.workflow_kind,c.phase_b1_status,c.phase_b2_status,c.bookmarked
+        SELECT c.turn_seq,c.branch_id,c.committed_state_seq,c.active_take_id,c.workflow_kind,c.phase_b1_status,c.phase_b2_status,c.bookmarked,
+          c.exclude_player_input,c.exclude_ai_reply,c.send_time_leave_out
         FROM rpe_v5.rpe_chronicle_turn c WHERE ${eligible}
           AND c.turn_seq<coalesce(${beforeTurnSeq ?? null}::bigint,9223372036854775807)
           AND c.turn_seq>${afterTurnSeq ?? -1}
@@ -84,14 +92,18 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       SELECT t.turn_seq,jsonb_build_object('turnSeq',t.turn_seq,'workflow',t.workflow_kind,'activeTakeId',t.active_take_id,
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
         'createdAt',a.created_at,'takeCount',siblings.total,'takes',siblings.takes,
-        'starred',a.starred,'rulingAnswer',a.provenance->>'rulingAnswer',
+        'starred',a.starred,'rulingAnswer',case when ${!!ask.includeExcluded} or not t.exclude_ai_reply then a.provenance->>'rulingAnswer' end,
+        ${ask.includeExcluded ? sql`'excludePlayerInput',t.exclude_player_input,'excludeAiReply',t.exclude_ai_reply,
+          'sendTimeLeaveOut',t.send_time_leave_out,` : sql``}
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'sceneFocalizerActorId',b.scene_focalizer_actor_id,
           'playedBy',(SELECT r.after_slice->>'playedBy' FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=b.receipt_ids[1]),
           'realityId',b.reality_id) ORDER BY b.beat_index)
           FROM (${storedBeats(sql, { worldId, branchId: sql`t.branch_id` },sql`t.turn_seq`,sql`t.active_take_id`)}) b
-          WHERE ${beatVisible}),'[]'),
+          WHERE ${beatVisible} ${ask.includeExcluded ? sql`` : sql`AND NOT CASE
+            WHEN b.part_name LIKE 'player-%' OR b.membrane_acl->>'side'='player' THEN t.exclude_player_input
+            ELSE t.exclude_ai_reply END`}),'[]'),
         'turnPictures',coalesce((SELECT jsonb_agg(jsonb_build_object('mediaSha256',p.media_sha256,
           'state',p.picture_ledger_state) ORDER BY p.binding_id) FROM (
           SELECT m.binding_id,m.media_sha256,m.picture_ledger_state FROM (
@@ -119,7 +131,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       SELECT *,sum(octet_length(payload::text)+1) OVER (ORDER BY turn_seq ${order}) AS bytes,
         row_number() OVER (ORDER BY turn_seq ${order}) AS rn FROM view
     )
-    SELECT branch.head_seq::float8 AS head,active_reality_id AS reality,
+    SELECT cut.at_seq::float8 AS head,active_reality_id AS reality,
       coalesce((${latest}),0)::float8 AS latest,context_horizon_turn_seq::float8 AS horizon,
       CASE WHEN bytes<260000 OR (rn=1 AND bytes<${singleTurnBytes}) THEN payload END AS item, bytes::float8 AS size
     FROM cut JOIN rpe_v5.rpe_branch branch USING(world_id,branch_id)
@@ -362,7 +374,7 @@ export function pipelineReads(sql: Sql,
     chronicle: defineAsyncOp({
       ...budgets, name: "pipeline.chronicle", plane: "control-main", inputSchema: obj({
         ...branch, beforeTurnSeq: opt(seq), afterTurnSeq: opt(seq), limit: opt(int({ minimum:1, maximum:100 })),
-        viewerSeatId: opt(str()), veilOpen: opt(bool()), realityId: opt(str()),
+        viewerSeatId: opt(str()), veilOpen: opt(bool()), realityId: opt(str()), asOfStateSeq: opt(seq),
       }),
       fn: async (_,ask) => readChronicleWindow(sql,ask),
     }),

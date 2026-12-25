@@ -107,14 +107,14 @@ export async function canonRevisions(sql:DB,ref:BranchRef,slugs:readonly string[
 async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
   const cut=lineage(sql,{worldId:p.worldId,branchId:p.branchId});
   const [rows,rolling]=await Promise.all([sql`WITH ${cut}, recent AS (
-    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply,c.send_time_leave_out FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
+    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
     ON ${visibleTurn(sql)} WHERE c.turn_seq<${p.turnSeq} AND c.turn_seq>=(
       SELECT context_horizon_turn_seq FROM rpe_v5.rpe_branch WHERE world_id=${p.worldId} AND branch_id=${p.branchId})
     ORDER BY c.turn_seq DESC,l.hop DESC LIMIT 12)
     SELECT c.turn_seq,b.prose_literal,r.target_entity_ids,b.speaker_spans FROM recent c CROSS JOIN LATERAL
       (${storedBeats(sql,{worldId:p.worldId,branchId:sql`c.branch_id`},sql`c.turn_seq`,sql`c.active_take_id`)}) b
     LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=b.world_id AND r.receipt_id=b.receipt_ids[1]
-    WHERE NOT (CASE WHEN b.part_name LIKE 'player-%' THEN (c.exclude_player_input OR c.send_time_leave_out) ELSE c.exclude_ai_reply END)
+    WHERE NOT (CASE WHEN b.part_name LIKE 'player-%' OR b.membrane_acl->>'side'='player' THEN c.exclude_player_input ELSE c.exclude_ai_reply END)
       AND b.reality_id=${p.realityId} AND (${placeId ?? null}::text IS NULL OR b.place_id=${placeId ?? null})
     ORDER BY c.turn_seq DESC,b.beat_index DESC LIMIT 64`,
     // A dirty or deleted winning revision must shadow a clean inherited digest.
@@ -122,18 +122,25 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
       SELECT DISTINCT ON (h.horizon_id) h.horizon_id,h.literary_turn_seq,h.payload_jsonb,h.deleted
       FROM lineage l JOIN rpe_v5.rpe_story_horizon h ON h.world_id=l.wid AND h.branch_id=l.bid AND h.state_seq<=l.cap
       WHERE h.reality_id=${p.realityId} ORDER BY h.horizon_id,l.hop DESC,h.state_seq DESC
-    ), clean AS (
+    ), spans AS (
       SELECT horizon_id,coalesce((payload_jsonb->>'toTurnSeq')::bigint,(payload_jsonb->>'endTurnSeq')::bigint,
         literary_turn_seq,0) AS through_turn,
+        coalesce((payload_jsonb->>'fromTurnSeq')::bigint,(payload_jsonb->>'startTurnSeq')::bigint)-1 AS prior,
+        coalesce((payload_jsonb->>'dirty')::boolean,false) AS dirty,
         coalesce(CASE WHEN jsonb_typeof(payload_jsonb->'digest')='string' THEN payload_jsonb->>'digest' END,
           payload_jsonb#>>'{digest,text}',payload_jsonb->>'summary',payload_jsonb->>'text',payload_jsonb->>'content') AS body
-      FROM latest WHERE NOT deleted AND coalesce((payload_jsonb->>'dirty')::boolean,false)=false
+      FROM latest WHERE NOT deleted
         AND (payload_jsonb ? 'digest' OR horizon_id ~* '^(digest|lumibooks?)[:/.-]' OR
           concat_ws(' ',payload_jsonb->>'kind',payload_jsonb->>'type',payload_jsonb->>'sourceKind',payload_jsonb->>'source')
           ~* '(digest|lumibooks?)')
-    ) SELECT body FROM clean WHERE through_turn<${p.turnSeq} AND body<>'' AND NOT EXISTS (
-        SELECT FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
-        WHERE c.turn_seq<=through_turn AND (c.exclude_player_input OR c.send_time_leave_out OR c.exclude_ai_reply))
+    ), digests AS (
+      SELECT *,coalesce(prior,max(through_turn) over (order by through_turn groups between unbounded preceding and 1 preceding),-1)
+        AS prev_through_turn FROM spans
+    ) SELECT body FROM digests d WHERE NOT dirty AND through_turn<${p.turnSeq} AND body<>'' AND NOT EXISTS (
+        SELECT FROM (SELECT DISTINCT ON (c.turn_seq) c.exclude_player_input,c.exclude_ai_reply
+          FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
+          WHERE c.turn_seq>d.prev_through_turn AND c.turn_seq<=d.through_turn ORDER BY c.turn_seq,l.hop DESC) flags
+        WHERE flags.exclude_player_input OR flags.exclude_ai_reply)
       ORDER BY through_turn DESC,horizon_id LIMIT 12`]);
   const tail:{turnSeq:number;text:string;entityIds:string[]}[]=[];
   const digests=rolling.map(row=>String(row.body)).reverse();
@@ -152,7 +159,15 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
 export async function priorSensoryTurns(sql:DB,ref:BranchRef & {realityId:string;asOfStateSeq?:number},
   seat:string,turnSeq:number,depth:number) {
   const visible=sql`i.world_id=l.wid and i.branch_id=l.bid and i.state_seq<=l.cap
-    and i.actor_id=${seat} and i.reality_id=${ref.realityId} and i.literary_turn_seq<${turnSeq}`;
+    and i.actor_id=${seat} and i.reality_id=${ref.realityId} and i.literary_turn_seq<${turnSeq}
+    and not exists (select from (
+      select c.exclude_player_input,c.exclude_ai_reply from lineage l join rpe_v5.rpe_chronicle_turn c
+        on ${visibleTurn(sql)} where c.turn_seq=i.literary_turn_seq order by l.hop desc limit 1
+    ) flags where (flags.exclude_player_input or flags.exclude_ai_reply) and case when exists (
+      select from rpe_v5.rpe_chronicle_beat b where b.world_id=i.world_id and b.branch_id=i.branch_id
+        and b.turn_seq=i.literary_turn_seq and b.beat_index=i.beat_index and i.source_receipt_id=any(b.receipt_ids)
+        and (b.part_name like 'player-%' or b.membrane_acl->>'side'='player'))
+      then flags.exclude_player_input else flags.exclude_ai_reply end)`;
   const rows=await sql<{beats:string[]}[]>`with ${lineage(sql,ref)}, recent as (
     select distinct i.literary_turn_seq from lineage l join rpe_v5.rpe_cast_sensory_inbox i on ${visible}
     order by i.literary_turn_seq desc limit ${depth})
@@ -180,9 +195,8 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
     WHERE b.world_id=${worldId} AND b.branch_id=${branchId} LIMIT 1`;
   const realityId=plan?.realityId ?? branch.active_reality_id,worldClockMs=plan?.endClock ?? branch.clock_epoch_ms;
-  const direct=role==="narrator" && plan?.directPassThroughSeatId==="narrator";
-  const scope:WikiScope={...ref,realityId,principal:{authenticated:true,principalKind:"owner",
-    allowedPostures:["play"],veilPolicy:cast || direct?"down":"open"},veilState:cast || direct?"down":"open",viewerSeatId:cast ? actor : undefined};
+  const scope:WikiScope={...ref,realityId,seatRole:role,principal:{authenticated:true,principalKind:"owner",
+    allowedPostures:["play"],veilPolicy:cast?"down":"open"},veilState:cast?"down":"open",viewerSeatId:cast ? actor : undefined};
   const present=plan?.cast.filter(p=>p.placeId===placeId) ?? [];
   const turnSeq=plan?.turnSeq ?? Number(branch.head_turn_seq);
   const context={...ref,realityId,callerSeatId:seat,actorId:seat!,asOfStateSeq:plan?.historical ? plan.stateSeq:undefined};
@@ -194,7 +208,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     cast ? recallMemories(sql,{...context,query:text,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
     cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
     plan && !cast ? chronicle(sql,plan,placeId) : {tail:[],digests:[]},
-    cast || direct ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
+    cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
   const fences:RetconFence[]=revisions.flatMap(r=>
     !cast && !r.deleted && r.retcon_fence && !r.retcon_fence.retracted ? [r.retcon_fence] : []);
   const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=wikiSettings;
@@ -213,7 +227,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   const activate=plan && !plan.historical && turnSeq===Number(branch.head_turn_seq)+1 ? activateBeatCanon : simulateBeatActivation;
   const activation=await activate(sql,scope,{seatId:actor,seatRole:role,takeId:plan?.takeId,beatIndex,activeCanonRevs:previous,
     sampleText:text,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
-    priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast || direct ? "public_cast":undefined});
+    priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast ? "public_cast":undefined});
   const {activeCanonRevs,rememberedSlugs:remembered,availableOnRequest}=activation;
   const entered=[...new Set(activation.activated.map(a=>a.slug))];
   const unopened=availableOnRequest.map(a=>a.slug);
@@ -230,7 +244,9 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     competence:self?.competenceEnvelope,sceneFrame:JSON.stringify({placeId,realityId,
       present:present.map(p=>({id:p.entityId,name:p.canonicalName}))}),topology:placeId ?? "",
     wiki,retconFences:fences,availableOnRequest:tools.includes("canon_read") ? availableOnRequest : [],
-    digests:history.digests,verbatimTail:history.tail,tier2Memories:memories.map(m=>m.subjectiveText),
+    digests:role==="narrator" ? history.digests.map(d=>applyContinuity(d,fences)) : history.digests,
+    verbatimTail:role==="narrator" ? history.tail.map(b=>({...b,text:applyContinuity(b.text,fences)})) : history.tail,
+    tier2Memories:memories.map(m=>m.subjectiveText),
     tier1Slots:self?.workingSlots.map(s=>s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
     worldClockMs,sensoryReceipts:pending.map(r=>extractAndStripThoughtSpans(r.perceivedText).publicProse),newestBeat:!cast && plan?.workflowText ? plan.workflowText+"\n\n"+text:text};
   const prepared=plan?.preparePrompt?.(actor,input,config);
