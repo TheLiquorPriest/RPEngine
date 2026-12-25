@@ -149,6 +149,11 @@ export function FiveChannelComposer(props: Props) {
     const area = field.current!;
     const size = () => {
       if (!area.clientWidth) return;
+      if (!value) {
+        area.style.height = "";
+        mirror.current!.scrollTop = 0;
+        return;
+      }
       area.style.height = "auto";
       area.style.height = area.scrollHeight + 2 + "px";
       mirror.current!.scrollTop = area.scrollTop;

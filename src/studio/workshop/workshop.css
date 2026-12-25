@@ -24,6 +24,9 @@
 .forge :is(button[aria-current="page"], button[aria-pressed="true"]) {
   background: var(--accent); color: var(--fg-on-accent); border-color: var(--accent);
 }
+.forge :is(button[aria-current="page"], button[aria-pressed="true"]) .pill {
+  background: var(--bg-canvas); color: var(--fg-primary); border-color: transparent;
+}
 .forge-roster button[aria-current] .forge-health { color: inherit; }
 .forge-content { gap: var(--space-4); scroll-margin-top: var(--space-4); }
 .forge-content:focus-visible { box-shadow: none; }
