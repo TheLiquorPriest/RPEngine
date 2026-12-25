@@ -13,6 +13,7 @@ export interface Speaker {
   portraitSha256?: string;
 }
 export interface Beat {
+  playerChannel?: "action" | "speech";
   beatIndex: number;
   proseLiteral: string;
   speakerSpans?: readonly Speaker[];
@@ -23,7 +24,27 @@ export interface Beat {
 }
 export interface Picture { mediaSha256: string; caption?: string; beatIndex?: number; state?: string }
 export interface Take { takeId: string; starred: boolean }
+// The server projects private channels for the authenticated author only (also in VTT).
+export interface AuthorChannels {
+  authorName?: string;
+  hasAction?: boolean;
+  hasSpeech?: boolean;
+  hasThought?: boolean;
+  action?: string;
+  speech?: string;
+  thought?: string;
+  directorsNote?: string;
+  targetedReplySeatId?: string;
+  targetedReplySeatName?: string;
+  replyText?: string;
+  ooc?: string;
+  oocMode?: TurnInput["oocMode"];
+}
 export interface Turn {
+  authorChannelSummary?: AuthorChannels;
+  excludePlayerInput?: boolean;
+  excludeAiReply?: boolean;
+  sendTimeLeaveOut?: boolean;
   turnSeq: number;
   activeTakeId: string;
   takeCount: number;
@@ -150,7 +171,11 @@ export interface PlayScope {
   seatId?: string;
   principalKind: PrincipalKind;
 }
-export interface PlayPostureProps extends PlayScope {
+export interface PlayPostureProps extends Omit<PlayScope, "veilOpen"> {
+  connection?: import("../shell/transport").StudioTransport;
+  veilOpen?: boolean;
+  onRequestShowrunner?(): void;
+  onOpenLiveBoard?(): void;
   explicitStepSeatId?: string;
   onNavigate(hash: string): void;
   onOpenStage(turnSeq: number, beatIndex: number, view: "stage" | "heard"): void;
@@ -188,12 +213,17 @@ export interface TurnInput {
   newestInputMode: NewestInputMode;
   oocMode?: "turn_direction" | "pure_ruling";
   pacingPolicy: PacingPolicy;
-  workflowOverride?: TurnWorkflowKind;
+  workflowOverride?: string;
+  targetedReplySeatId?: string;
+  directPassThroughSeatId?: string;
+  holdAtOutline?: boolean;
+  leaveOut?: boolean;
   lineActorId?: string;
   prefillPrefix?: string;
   attachmentMediaHashes?: string[];
 }
 export interface PlayClient {
+  sessionId?(): Promise<string>;
   get<T>(path: string, signal?: AbortSignal): Promise<T>;
   write<T>(path: string, body: object, signal?: AbortSignal, method?: string): Promise<T>;
   settings: ReturnType<typeof studioRequests>;
@@ -216,7 +246,12 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
   const branches = "/worlds/" + encode(scope.worldId) + "/branches";
   const branch = branches + "/" + encode(scope.branchId);
   const headers = veilHeaders(scope);
-  let session: Promise<{ csrfToken: string }> | undefined;
+  type Session = { csrfToken: string; sessionId: string };
+  let session: Promise<Session> | undefined;
+  const identify = () => session ??= http.get<Session>("/auth/session").catch(error => {
+    session = undefined;
+    throw error;
+  });
   async function request(path: string, init: RequestInit) {
     const res = await studioFetch(root + path, { credentials: "same-origin", ...init,
       headers: { ...headers, ...init.headers }, cache: "no-store" });
@@ -231,10 +266,7 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
     return res;
   }
   async function write<T>(path: string, body: object, signal?: AbortSignal, method = "POST") {
-    const { csrfToken } = await (session ??= http.get<{ csrfToken: string }>("/auth/session").catch(error => {
-      session = undefined;
-      throw error;
-    }));
+    const { csrfToken } = await identify();
     if (!csrfToken) throw new SignInRequired();
     const response = await request(path, { method, signal, body: body instanceof FormData ? body : JSON.stringify(body),
       headers: { ...!(body instanceof FormData) && { "content-type": "application/json" }, "x-rpe-csrf": csrfToken } });
@@ -242,6 +274,7 @@ export function createHttpPlayClient(scope: PlayScope, baseUrl = ""): PlayClient
   }
   return {
     settings: http,
+    sessionId: async () => (await identify()).sessionId,
     async get<T>(path: string, signal?: AbortSignal) {
       return studioJson<T>(await request(branch + path, { signal }), signal);
     },

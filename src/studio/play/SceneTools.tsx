@@ -5,7 +5,7 @@ import { Dialog, type WorkspacePage } from "../components";
 import type { BoundView } from "../workshop/client";
 import type { KeysetPageReply } from "../../kernel/types";
 import { ReadStatus, useAction, usePages, useRead, PageButtons } from "../workshop/state";
-import { StudioError, explain } from "../workshop/http";
+import { StudioError, explain, words } from "../workshop/http";
 import { encode, type Persona, type PlayClient } from "./client";
 
 type Client=Pick<PlayClient,"get"|"write">;
@@ -142,7 +142,7 @@ export function SceneBrief({client,head,changed,scene,close,...picker}:Access & 
   type Note={scope:string;text:string};
   const read=useRead(signal=>client.get<Note>("/director-note",signal),[client]);
   const [draft,set]=useState<Note>(),[saved,mark]=useState(false),note=draft ?? read.data,act=useAction();
-  return <Dialog drawer title="Scene Brief & Director’s Note" close={close} busy={act.busy}>
+  return <Dialog drawer title="Scene Brief & Your Director's Note" close={close} busy={act.busy}>
     <div class="play-sheet play-brief stack">
     <p>{scene?.onStage?.map(p=>p.displayName).join(" · ")}</p>
     {scene?.draft?.outline?.map(line=><p>{line}</p>)}
@@ -157,11 +157,11 @@ export function SceneBrief({client,head,changed,scene,close,...picker}:Access & 
         <option value="scene">This Scene</option><option value="chapter">This Chapter</option>
         <option value="branch">Whole Branch</option>
       </select>
-      <textarea aria-label="Director’s Note" value={note.text} onInput={e=>{mark(false);set({text:e.currentTarget.value,scope:note.scope});}}/>
+      <textarea aria-label="Your Director's Note" value={note.text} onInput={e=>{mark(false);set({text:e.currentTarget.value,scope:note.scope});}}/>
       <button disabled={!draft || act.busy} onClick={()=>void act.run(async()=>{
         await client.write("/director-note",draft!,undefined,"PUT");mark(true);read.refresh();set(undefined);
       })}>Save Note</button>{saved && <small role="status">Note saved</small>}
-    </div> : <ReadStatus label="Director’s Note" {...read}/>}
+    </div> : <ReadStatus label="Your Director's Note" {...read}/>}
     {!!scene?.objections?.length && <h3>Cast Objections</h3>}
     {scene?.objections?.map(o=><article key={o.objectionId}><p>{o.reason}</p>
       {Object.entries({kept:"Keep Beat",ask:"Ask Character",revise:"Revise Beat"}).map(([disposition,title])=>
@@ -175,30 +175,58 @@ export function SceneBrief({client,head,changed,scene,close,...picker}:Access & 
 
 type Page<T>={items:T[];nextCursor:string|null;totalCount:number};
 interface Adjustment {adjustmentId:string;receiptId:string;wordedSummary:string;includeInNextTurn:boolean}
+interface UndoConflict {
+  conflictingLegs: {receiptId:string;changedBy:"newer_edit"|"settling_turn";conflictingTurnSeq?:number}[];
+  readByProseTurnSeqs?:number[];
+}
+function UndoExplanation({error,items}:{error:Error;items?:Adjustment[]}) {
+  if (!(error instanceof StudioError) || error.error.code!=="conservation_undo_conflict")
+    return <p role="alert">{explain(error)}</p>;
+  const details=error.error.details as UndoConflict|undefined;
+  return <div class="stack" role="alert">
+    <strong>These edits move together. Nothing was undone.</strong>
+    {details?.conflictingLegs.map((leg,index)=>{
+      const edit=items?.find(item=>item.receiptId===leg.receiptId);
+      const cause=leg.changedBy==="settling_turn" ? "a world update" : "a newer edit";
+      return <p key={index}>{words(edit?.wordedSummary ?? "","Part "+(index+1))} changed in {cause}
+        {leg.conflictingTurnSeq!=null && " on Turn #"+leg.conflictingTurnSeq}.</p>;
+    })}
+    {!!details?.readByProseTurnSeqs?.length && <p>The story already used this change in
+      {details.readByProseTurnSeqs.map(seq=>" Turn #"+seq).join(",")}.</p>}
+    <p>Review the later change before undoing this one.</p>
+  </div>;
+}
 export function ChangesTray({client,head,changed}:Access) {
   const pages=usePages(),act=useAction(),[open,show]=useState(false);
-  const path="/staged-adjustments";
-  const read=useRead(signal=>client.get<Page<Adjustment>>(path+"?limit=20"+(pages.cursor ? "&cursor="+encode(pages.cursor) : ""),signal),
-    [client,head,pages.cursor]);
+  const [receipt,report]=useState("");
+  const path="/manual-edits";
+  const read=useRead(signal=>client.get<Page<Adjustment>>(path+"?limit="+(open ? "20":"1")+"&asOfStateSeq="+head+(pages.cursor ? "&cursor="+encode(pages.cursor) : ""),signal),
+    [client,head,pages.cursor,open]);
   const count=read.data?.totalCount ?? read.data?.items.length;
   if (!count && !open && !read.error) return null;
   return <>
-    <button aria-expanded={open} onClick={()=>show(!open)}>Between-Beat Changes ({count ?? "…"})</button>
-    {open && <Dialog title={"Between-Beat Changes ("+(count ?? "…")+")"} close={()=>show(false)} busy={act.busy}>
+    <button aria-expanded={open} onClick={()=>show(true)}>Manual World Edits ({count ?? "…"})</button>
+    {open && <Dialog drawer title={"Manual World Edits ("+(count ?? "…")+")"} close={()=>{pages.reset();show(false);}} busy={act.busy}>
+      {receipt && <p role="status">{receipt}</p>}
+      {read.data && !count && <p>No edits waiting for the next turn.</p>}
       {!read.data ? <ReadStatus label="Changes" {...read}/> : <>
         {read.data.items.map(item=><section class="stack" key={item.adjustmentId}>
-          <p>{item.wordedSummary}</p>
+          <p>{words(item.wordedSummary,"Manual edit")}</p>
           <label><input type="checkbox" checked={item.includeInNextTurn} disabled={act.busy} onChange={()=>void act.run(async()=>{
+            report("");
             await client.write(path+"/"+encode(item.adjustmentId),{includeInNextTurn:!item.includeInNextTurn,expectedHeadSeq:head},undefined,"PATCH");
             read.refresh();
           })}/> Include in next turn</label>
           <button disabled={act.busy} onClick={()=>void act.run(async()=>{
-            await client.write("/receipts/"+encode(item.receiptId)+"/undo",{expectedHeadSeq:head});
-            pages.reset();changed();read.refresh();
+            report("");
+            const result=await client.write<{undoneReceiptIds:string[]}>("/receipts/"+encode(item.receiptId)+"/undo",{expectedHeadSeq:head});
+            const undone=result.undoneReceiptIds;
+            report(undone.length>1 ? "Undid all "+undone.length+" linked edits together." : "Edit undone.");
+            pages.reset();changed();
           })}>Undo</button>
         </section>)}
         <PageButtons {...pages} next={read.data.nextCursor}/>
-      </>}{act.error && <p role="alert">{explain(act.error)}</p>}
+      </>}{act.error && <UndoExplanation error={act.error} items={read.data?.items}/>}
     </Dialog>}
   </>;
 }

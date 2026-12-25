@@ -30,6 +30,8 @@ export interface ActionHost {
   notice(text: string): void;
   fault(error: unknown): void;
   working: boolean;
+  stopLive?(): Promise<boolean | undefined>;
+  showrunner?(): void;
   submit(op: Submission): Promise<boolean>;
 }
 
@@ -210,8 +212,26 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const input = (label: string) => <label class="stack">{label}
     <textarea rows={4} disabled={busy} value={value} onInput={e => { set(e.currentTarget.value); review(undefined); }} /></label>;
   const from = revision ?? 0;
+  const inputHidden = !!turn.excludePlayerInput, replyHidden = !!turn.excludeAiReply;
+  const excluded = inputHidden || replyHidden;
+  const paired = inputHidden && replyHidden;
+  function exclusion(excludePlayerInput: boolean, excludeAiReply: boolean, mode: "coupled_pair" | "single_side" = "coupled_pair") {
+    void action.run(async () => {
+      const result = await client.write<{turnSeq:number;danglingExchangeWarning:boolean}>(
+        path + "/exclusion", { mode, excludePlayerInput, excludeAiReply }, undefined, "PATCH");
+      if (result.danglingExchangeWarning) host.notice("Only one side is hidden. A future prompt may contain an unanswered question or a reply without its question.");
+      host.changed(result.turnSeq);
+    });
+  }
+  const gated = (view === "revise" || view === "delete") && host.working;
   const total = latest - seq + 1;
   return <div class="play-actions" ref={ref}>
+    {excluded && <div class="row play-exclusion">
+      <span>{paired ? "Hidden from future prompts · World unchanged" : inputHidden ?
+        "Player input hidden · Story reply kept" : "Story reply hidden · Player input kept"}</span>
+      <button disabled={action.busy} onClick={() => exclusion(false, false)}>Restore</button>
+      {!!turn.beats.length && <button onClick={() => show("revise")}>Revise Turn Instead</button>}
+    </div>}
     <div class="row">
       <button aria-expanded={expanded} onClick={() => expand(!expanded)}>Turn Actions</button>
       {turn.takeCount > 1 && <>
@@ -225,8 +245,20 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       {host.open && turn.takeCount > 1 && active >= 0 && <button onClick={() => show("compare")}>State Changes</button>}
     </div>
     {expanded && <div class="stack">
+      <div class="row">
+        {!paired && <button disabled={action.busy} onClick={() => exclusion(true, true)}>Exclude from context</button>}
+        <details class="play-advanced">
+          <summary>Advanced</summary>
+          <p>Keeping both sides together preserves the exchange. Hiding only one half can leave a dangling question or answer in future prompts.</p>
+          <label><input type="checkbox" disabled={action.busy} checked={inputHidden}
+            onChange={() => exclusion(!inputHidden, replyHidden, "single_side")}/>Player input only</label>
+          <label><input type="checkbox" disabled={action.busy} checked={replyHidden}
+            onChange={() => exclusion(inputHidden, !replyHidden, "single_side")}/>Story reply only</label>
+        </details>
+      </div>
       {turn.takeCount > 1 && active < 0 && <p>Take details are unavailable.</p>}
-      {current && <div class="stack">
+      {!host.open && host.showrunner && <button onClick={host.showrunner}>Switch to Showrunner for story changes</button>}
+      {current && host.open && <div class="stack">
         <label class="stack">What to Change<input value={feedback} onInput={e => {
           const text = e.currentTarget.value;
           setFeedback(text);
@@ -244,9 +276,9 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         </>}
         {turn.beats.length > 0 && <>
           <button onClick={() => show("revise")}>Revise</button>
-          <button onClick={() => { set(turn.beats[0].proseLiteral); show("edit"); }}>Edit Prose</button>
+          {host.open && <button onClick={() => { set(turn.beats[0].proseLiteral); show("edit"); }}>Edit Prose</button>}
         </>}
-        {current && <>
+        {current && host.open && <>
           <button disabled={busy} onClick={() => submit("continue", { expectedHeadSeq: head })}>Continue</button>
           <button onClick={() => show("prefill")}>Prefill Opening</button>
           {host.seatId && <button onClick={() => show("impersonate")}>Impersonate Seat</button>}
@@ -262,7 +294,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
     {!view && !flight && error}
     {flight && <Dialog title="Another Telling" busy={action.busy} close={dismiss}>
       <p>Which outcomes should the new take carry forward?</p>
-      {flight.conflicts.map(c=><p data-tone="warn">Beat {c.beatIndex+1} · {c.slug ? "Continuity change in "+c.slug : "Your direction conflicts with a settled outcome."}</p>)}
+      {flight.conflicts.map(c=><p data-tone="warn">Beat {c.beatIndex+1} · {c.slug ? "Continuity change in "+words(c.slug,"a story record") : "Your direction conflicts with a settled outcome."}</p>)}
       <div class="stack">
         <button disabled={busy} onClick={()=>swipe("another_telling",flight)}>Keep Outcomes — Rewrite Prose Only</button>
         <button disabled={busy} onClick={()=>swipe("afresh",flight)}>Run Afresh From Turn {seq-1} — Allow New Outcomes</button>
@@ -279,17 +311,29 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
         <button class="danger" disabled={busy} onClick={() => change(() => client.write(path + "/takes/prune-unstarred",
           { confirmed: true }))}>Confirm Prune</button>
       </>}
-      {view === "delete" && <>
+      {gated && <div class="stack">
+        <p>A live turn is in progress. Stopping before the story is saved restores your draft.</p>
+        {host.stopLive && <button disabled={action.busy} onClick={() => void action.run(async () => {
+          if (await host.stopLive!()) review(undefined);
+          else throw Error("Stop was not confirmed");
+        })}>{view === "delete" ? "Stop Live Turn & Delete" : "Stop Live Turn & Revise"}</button>}
+        <button onClick={dismiss}>Wait Until Turn Finishes</button>
+      </div>}
+      {!gated && !host.open && (view === "revise" || view === "delete") && <div class="stack">
+        <p>Story changes require Showrunner.</p>
+        {host.showrunner && <button onClick={host.showrunner}>Switch to Showrunner</button>}
+      </div>}
+      {!gated && host.open && view === "delete" && <>
         <p>Remove {total} {total === 1 ? "turn" : "turns"} from this branch, starting at Turn {seq}? You can undo this change.</p>
         <button class="danger" disabled={busy} onClick={() => change(async () => {
           const saved = await client.write<{ receiptId: string; headSeq: number }>(path, { expectedHeadSeq: head }, undefined, "DELETE");
           host.undoable("Removed " + total + (total === 1 ? " turn." : " turns."), saved);
         })}>Confirm Delete</button>
       </>}
-      {view === "revise" && <>
+      {!gated && host.open && view === "revise" && <>
         {from > 0 && <div class="play-kept">
           <strong>{from === 1 ? "Beat 1" : "Beats 1–" + from} kept untouched</strong>
-          {turn.beats.slice(0, from).map(b => <p key={b.beatIndex}>{plainProse(b.proseLiteral)}</p>)}
+          {turn.beats.filter((_,i) => i < from).map(b => <p key={b.beatIndex}>{plainProse(b.proseLiteral)}</p>)}
         </div>}
         {input("Revision instructions")}
         {preview && <p>Turn {seq} will change. {preview.downstreamTurns} later {preview.downstreamTurns === 1 ? "turn" : "turns"} will be rebased. Their prose stays intact.</p>}
@@ -343,6 +387,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
 }
 
 function recoveryCopy(fault: TurnRecoverySnapshot, showrunner: boolean) {
+  if (!showrunner && fault.faultKind !== "stopped") return ["Turn paused — connection issue", "Your draft is safe."];
   const seat = words(fault.seatDisplayName || fault.role || "", "A character");
   switch (fault.faultKind) {
     case "auth": {
@@ -364,13 +409,16 @@ function recoveryCopy(fault: TurnRecoverySnapshot, showrunner: boolean) {
   }
 }
 
-export function RecoveryCard({ fault, client, home, showrunner, draft, restore, check, recover }: {
+export function RecoveryCard({ fault, client, home, showrunner, draft, restore, check, recover, requestShowrunner }: {
   fault: TurnRecoverySnapshot; client: PlayClient; home: string; showrunner: boolean; draft: string;
+  requestShowrunner?(): void;
   restore(text: string): void; check(): Promise<boolean>; recover(body: RecoveryRequest): Promise<void>;
 }) {
   const kind = fault.faultKind;
   const stopped = kind === "stopped", swap = kind === "acp";
   const [heading, detail] = recoveryCopy(fault, showrunner);
+  const [expanded, expand] = useState(false);
+  const [persist, remember] = useState(true);
   const [model, update] = useState("");
   const [chosen, choose] = useState("");
   const [switching, switchModel] = useState<"connection" | "model" | "fallback">();
@@ -394,7 +442,8 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
   if (selected?.modelId && !names.has(selected.modelId)) names.set(selected.modelId, selected.modelId);
 
   function retry(action: RecoveryAction, replacementConnectionId?: string) {
-    void run(() => recover({ action, artifactId: fault.artifactId,
+    // switch_model_retry persists the binding. A plain retry uses the supplied model just once.
+    void run(() => recover({ action: action === "switch_model_retry" && !persist ? "retry" : action, artifactId: fault.artifactId,
       seatId: action === "retry_seat" || action === "swap_seat_connection" ? fault.seatId : undefined,
       replacementConnectionId, modelId: action === "switch_model_retry" ? model : undefined }));
   }
@@ -409,40 +458,50 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
   const alreadyRestored = !!text && (draft === text || draft.startsWith(text + "\n"));
   const hasNotes = !!draft && !alreadyRestored;
   const primary = switching ? undefined : "primary";
-  return <aside class="play-recovery stack" data-tone={stopped ? "info" : "warn"}>
-    <h3>{stopped ? "■ " : "▲ "}{heading}</h3>
+  const canFallback = fault.fallbackAvailable || !!fault.fallbackConnectionId;
+  return <aside class="play-recovery" data-tone={stopped ? "info" : "neg"}>
+    <div class="play-dock-line">
+      <button class="play-summary" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+        {stopped ? "■ " : "▲ "}{heading} {expanded ? "▴" : "▾"}</button>
+      {stopped ? <button disabled={busy} onClick={() => retry("dismiss")}>Dismiss</button> :
+        canFallback ? <button disabled={busy} onClick={() => retry("fallback_connection_retry", fault.fallbackConnectionId)}>Retry with fallback</button> :
+        <button disabled={busy} onClick={() => retry(swap ? "retry_seat" : "retry")}>Retry Turn</button>}
+    </div>
+    {!expanded && !error && <p class="play-one-line">{stopped && !alreadyRestored ? "Nothing was saved to the story." : detail}</p>}
+    {expanded && <div class="stack">
+    <strong>{heading}</strong>
+    {showrunner && <small>{[fault.seatDisplayName, fault.connectionName, fault.modelId]
+      .filter(Boolean).map(v => words(v!, "Unavailable")).join(" · ")}</small>}
     <p>{stopped && hasNotes ? "Nothing was saved to the story. Your current draft is unchanged." :
       stopped && !alreadyRestored ? "Nothing was saved to the story." : detail}</p>
     <div class="row">
-      {kind === "auth" && <button disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>}
-      {kind === "gateway" && <>
-        <button class="primary" disabled={busy} onClick={() => retry("retry")}>Retry Turn</button>
-        <button disabled={busy} onClick={() => void run(async () => { await check(); })}>Check Turn Status</button>
-      </>}
-      {kind === "refusal" && <button class={primary} disabled={busy} aria-expanded={fault.fallbackConnectionId ? undefined : fallback}
-        onClick={() => fault.fallbackConnectionId ? retry("fallback_connection_retry", fault.fallbackConnectionId) :
-          selectConnection("fallback")}>{fallback ? "Cancel fallback" : "Retry With Fallback Connection"}</button>}
+      {!showrunner && !stopped && requestShowrunner && <button onClick={requestShowrunner}>Switch to Showrunner</button>}
+      {kind === "gateway" && <button disabled={busy} onClick={() => void run(async () => {
+        await check();
+      })}>Check Turn Status</button>}
+      {showrunner && kind === "refusal" && !canFallback && <button class={primary} disabled={busy} aria-expanded={fallback}
+        onClick={() => selectConnection("fallback")}>{fallback ? "Cancel fallback" : "Retry With Fallback Connection"}</button>}
       {kind === "stall" && <>
         <button class={primary} disabled={busy} onClick={() => retry("retry_beat")}>Retry Beat</button>
         <button disabled={busy} onClick={() => retry("continue_from_here")}>Continue From Here</button>
       </>}
-      {swap && <button disabled={busy} onClick={() => retry("retry_seat")}>Re-Authenticate &amp; Retry Seat</button>}
-      {!stopped && kind !== "gateway" && <button class={kind === "auth" || swap ? primary : undefined}
+      {showrunner && swap && <button disabled={busy} onClick={() => retry("retry_seat")}>Re-Authenticate &amp; Retry Seat</button>}
+      {showrunner && !stopped && <button class={kind === "auth" || swap ? primary : undefined}
         disabled={busy} aria-expanded={!!switching && !fallback}
         onClick={() => selectConnection(swap ? "connection" : "model")}>{switching && !fallback ? "Cancel switch" : switchLabel}</button>}
-      {kind === "refusal" && <button disabled={busy || !fault.preservedRequestId} onClick={() => void run(async () => {
+      {showrunner && kind === "refusal" && <button disabled={busy || !fault.preservedRequestId} onClick={() => void run(async () => {
         const saved = await client.get<{ preservedRequest: unknown }>("/requests/" + encode(fault.preservedRequestId!));
         if (saved.preservedRequest == null) throw Error("The preserved request is unavailable.");
         inspect(JSON.stringify(saved.preservedRequest, null, 2));
       })}>Inspect Preserved Request</button>}
       {!!text && !alreadyRestored && <button disabled={busy} onClick={() =>
         restore(text + (draft ? "\n" + draft : ""))}>Restore Draft</button>}
-      <button disabled={busy} onClick={() => retry("dismiss")}>Dismiss</button>
-      {(kind === "auth" || swap) && <a href={home + "system/connections"}>Connections ↗</a>}
+      {!stopped && <button disabled={busy} onClick={() => retry("dismiss")}>Dismiss</button>}
+      {showrunner && (kind === "auth" || swap) && <a href={home + "system/connections"}>Connections ↗</a>}
       {kind === "auth" && showrunner && <a href={home + "workshop/guidance"}>Role Roster ↗</a>}
       {kind === "stall" && showrunner && <a href={home + "system/runtime"}>View Live Logs ↗</a>}
     </div>
-    {kind === "refusal" && fault.fallbackAvailable === false && !fault.fallbackConnectionId &&
+    {showrunner && kind === "refusal" && fault.fallbackAvailable === false && !fault.fallbackConnectionId &&
       <p>No fallback connection is configured. <a href={home + "system/connections"}>Connections ↗</a></p>}
     {switching && (!choices ? <ReadStatus {...connections} label="Connections"/> : !selected ?
       <p>Save another connection in <a href={home + "system/connections"}>Connections ↗</a> to switch.</p> :
@@ -454,10 +513,12 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
         {!swap && !fallback && <>
           <label>Model<select disabled={busy} value={model} onChange={e => update(e.currentTarget.value)}>
             <option value="">Choose a model</option>
-            {[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+            {[...names].map(([id, name]) => <option key={id} value={id}>{words(name, "Model")}</option>)}
           </select></label>
           {!models.data ? <ReadStatus {...models} label="Models"/> : !names.size && <p>No models found.</p>}
           {models.data?.liveUnavailable && <small>Showing known models. The provider is unavailable.</small>}
+          <label><input type="checkbox" checked={persist} disabled={busy} onChange={e => remember(e.currentTarget.checked)}/>
+            Also set as default for future turns</label>
           <PageButtons {...pages} move={cursor => { update(""); pages.move(cursor); }} next={models.data?.nextCursor ?? null}/>
         </>}
         <button class="primary" disabled={busy || !swap && !fallback && !names.has(model)} onClick={() =>
@@ -465,9 +526,10 @@ export function RecoveryCard({ fault, client, home, showrunner, draft, restore, 
           {fallback ? "Retry With Fallback Connection" : switchLabel}
         </button>
       </div>)}
-    {fault.technicalDetail && <details><summary>Technical details</summary><pre>{fault.technicalDetail}</pre></details>}
+    {showrunner && fault.technicalDetail && <details><summary>Technical details</summary><pre>{fault.technicalDetail}</pre></details>}
     {request && <Dialog title="Preserved Request" close={() => inspect(undefined)}><pre>{request}</pre></Dialog>}
-    {error && <p role="alert">{explain(error)}</p>}
+    </div>}
+    {error && <p role="alert">{showrunner ? explain(error) : "Couldn’t confirm the result. Check turn status."}</p>}
   </aside>;
 }
 

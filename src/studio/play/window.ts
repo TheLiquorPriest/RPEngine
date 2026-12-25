@@ -1,6 +1,7 @@
 // UX §§3.5, 5.1 and API ch. 3. Keep a bounded two-way keyset window around the reader.
 // Heights are sparse differences from an estimate. Prefix sums and offset lookup are logarithmic.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { mintClientOpId } from "../live-store";
 import type { ChroniclePage, PlayClient, Turn } from "./client";
 
 export class Heights {
@@ -160,4 +161,134 @@ export function useChronicle(client: PlayClient, initial: ChroniclePage | undefi
     };
   }, [client, active]);
   return { ...shelf, load, loading, failure };
+}
+
+// UX §5.3. Keep the editor local when another tab writes. A late admission
+// may clear only the exact revision it submitted, including after an A-B-A edit.
+interface DraftRecord { revision: string; text: string }
+export function usePlayerDraft(scope?: string, seatId?: string) {
+  const key = scope && JSON.stringify([scope,seatId ?? null]);
+  const previous = useRef<{scope?:string; seatId?:string}>({});
+  const [text, render] = useState("");
+  const [other, conflict] = useState<DraftRecord>();
+  const [last, recall] = useState("");
+  const [warning, warn] = useState("");
+  const local = useRef({ text: "", revision: "", key, dirty: false });
+  const deferred = useRef<DraftRecord | undefined>(undefined);
+  const base = useRef("");
+  const unresolved = useRef(false);
+  function read(scope: string, tab = false): DraftRecord | undefined {
+    try {
+      const raw = (tab ? sessionStorage : localStorage).getItem(scope);
+      if (!raw) return;
+      const row: DraftRecord = JSON.parse(raw);
+      if (typeof row?.revision === "string" && typeof row.text === "string") return row;
+    } catch {
+      warn("Draft sync unavailable. Keep this tab open.");
+    }
+  }
+  function persist(scope: string, row: DraftRecord) {
+    try { localStorage.setItem(scope, JSON.stringify(row)); }
+    catch { warn("Draft sync unavailable. Keep this tab open."); }
+  }
+  function protect(incoming?: DraftRecord) {
+    unresolved.current = !!incoming;
+    conflict(incoming);
+    const row = local.current;
+    if (!row.key) return;
+    try {
+      if (incoming) sessionStorage.setItem(row.key, JSON.stringify({ text: row.text, revision: row.revision }));
+      else sessionStorage.removeItem(row.key);
+    } catch { warn("This tab can’t store a draft copy. Keep the tab open."); }
+  }
+  function save() {
+    const row = local.current;
+    if (!row.key || !row.dirty) return;
+    const saved = read(row.key);
+    if (saved && (unresolved.current || saved.revision !== base.current) && saved.text !== row.text) {
+      protect(saved);
+      return;
+    }
+    if (saved?.revision !== row.revision) persist(row.key, { revision: row.revision, text: row.text });
+    base.current = row.revision;
+  }
+  function edit(value: string | ((old: string) => string)) {
+    const next = typeof value === "string" ? value : value(local.current.text);
+    local.current = { key: local.current.key, revision: mintClientOpId(), text: next, dirty: true };
+    render(next);
+  }
+  useLayoutEffect(() => {
+    if (!key) return;
+    const saved = read(key);
+    const old = local.current;
+    const copy = read(key, true);
+    const resolvingSeat = previous.current.scope === scope && !previous.current.seatId && !!seatId;
+    previous.current = {scope,seatId};
+    base.current = saved?.revision ?? "";
+    if (old.dirty && (!old.key || old.key === key || resolvingSeat)) {
+      old.key = key;
+      protect(saved && saved.text !== old.text ? saved : undefined);
+    } else if (copy && copy.text !== saved?.text) {
+      local.current = { ...copy, key, dirty: true };
+      render(copy.text);
+      protect(saved);
+    } else {
+      unresolved.current = false;
+      conflict(undefined);
+      local.current = { text: saved?.text ?? "", revision: base.current, key, dirty: false };
+      render(local.current.text);
+    }
+    if (deferred.current) {
+      persist(key + ".sent", deferred.current);
+      deferred.current = undefined;
+    }
+    recall(read(key + ".sent")?.text ?? "");
+    function changed(event: StorageEvent) {
+      if (event.key === key + ".sent") recall(read(key + ".sent")?.text ?? "");
+      if (event.key !== key) return;
+      const incoming = read(key!);
+      if (!incoming || incoming.revision === base.current) return;
+      if (local.current.dirty && incoming.text !== local.current.text) { protect(incoming); return; }
+      protect(undefined);
+      local.current = { ...incoming, key, dirty: false };
+      base.current = incoming.revision;
+      render(incoming.text);
+    }
+    window.addEventListener("storage", changed);
+    window.addEventListener("pagehide", save);
+    return () => {
+      save();
+      window.removeEventListener("storage", changed);
+      window.removeEventListener("pagehide", save);
+    };
+  }, [key]);
+  useEffect(() => {
+    if (!key) return;
+    if (other) { protect(other); return; }
+    const timer = setTimeout(save, 200);
+    return () => clearTimeout(timer);
+  }, [text, key, other]);
+  function submitted() {
+    const sent = local.current;
+    return () => {
+      if (sent.text) {
+        const row = { text: sent.text, revision: sent.revision };
+        if (sent.key) persist(sent.key + ".sent", row);
+        else deferred.current = row;
+        if (sent.key === local.current.key) recall(sent.text);
+      }
+      if (local.current !== sent) return;
+      edit("");
+      save();
+      local.current.dirty = unresolved.current;
+    };
+  }
+  function resolve(copy: boolean) {
+    if (!other) return;
+    base.current = other.revision;
+    protect(undefined);
+    if (copy && other.text) edit(old => old ? old + "\n\n" + other.text : other.text);
+    save();
+  }
+  return { text, edit, last, other, resolve, warning, submitted };
 }

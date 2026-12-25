@@ -1,6 +1,6 @@
 // UX §§3.2–3.5, 5, 10–12 and API §§1–5, 10–12. One reader per viewer and branch.
 // The shell supplies live parts and navigation. Never open a second transport or replay a write.
-import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { KeysetPageReply } from "../../kernel/types";
 import { ReceiptPortal, Receipts, useReceipts } from "../shell/ReceiptPortal";
 import { allPages } from "../library/client";
@@ -8,16 +8,17 @@ import { Dialog } from "../components";
 import { useMode } from "../tokens";
 import { explain, StudioError, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
-import { ChronicleCanvas, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
+import { mintClientOpId, type WaitingDecisionItem, type ResolveDecisionReply } from "../live-store";
+import { ChronicleCanvas, type SentInput, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
 import { FiveChannelComposer } from "./FiveChannelComposer";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, useDesktop, type ActionHost } from "./TurnActions";
-import { createHttpPlayClient, encode, route, type PlayPostureProps, type TurnInput } from "./client";
-import { LiveTurnStage } from "./LiveTurnStage";
-import { faultKey, useLiveTurn } from "./liveTurn";
+import { createHttpPlayClient, encode, route, type PlayPostureProps, type TurnInput, type AuthorChannels } from "./client";
+import { LiveTurnStage, NeedsYouNow } from "./LiveTurnStage";
+import { faultKey, useLiveTurn, usePlayStore, useSeatDecision } from "./liveTurn";
 import { ChangesTray, SceneBrief, SceneStrip, useSceneInfo, TableChip, type Round } from "./SceneTools";
-import { restoreAnchor, saveAnchor, useChronicle, type Anchor } from "./window";
+import { restoreAnchor, saveAnchor, useChronicle, usePlayerDraft, type Anchor } from "./window";
 
 interface ReaderProps extends PlayPostureProps {
   postureMode?: PlayPostureProps["defaultPostureMode"];
@@ -27,17 +28,19 @@ interface ReaderProps extends PlayPostureProps {
 
 export function PlayPosture(props: ReaderProps) {
   const { worldId, branchId, explicitStepSeatId, principalKind } = props;
-  const veilOpen = principalKind === "owner" && props.veilOpen;
+  const veilOpen = principalKind === "owner" && !!props.veilOpen;
   const key = JSON.stringify(["play", worldId, branchId, principalKind, veilOpen, explicitStepSeatId, ...props.asOfTurnSeq == null ? [] : [props.asOfTurnSeq]]);
   return <Reader key={key} {...props} veilOpen={veilOpen} storageKey={key} />;
 }
 
 interface Actor { entityId: string; canonicalName: string; speakerColor?: string; portraitSha256?: string }
-function Reader(props: ReaderProps & { storageKey: string }) {
+function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) {
   const { worldId, branchId, seatId, principalKind, veilOpen, storageKey, active = true, live } = props;
   const readOnly=!!props.readOnly || props.asOfTurnSeq!=null;
   const owner = principalKind === "owner" && !readOnly;
   const wide=useDesktop();
+  const store = usePlayStore(worldId, branchId, veilOpen, owner && active ? props.connection : undefined);
+  const board = props.onOpenLiveBoard ?? (() => props.onNavigate(route(props, "stage/live")));
   const client = useMemo(() => props.client ?? createHttpPlayClient(props), [props.client, seatId]);
   // The journal is a character's view even when the host is running the table with the Veil open.
   const pov = useMemo(() => props.povClient ?? (veilOpen && seatId && !props.client ?
@@ -51,7 +54,7 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   });
   const position = useRef(anchor);
   const following = useRef(!anchor);
-  const shelf = useChronicle(client, props.initialPage, active, position, live?.headSeq, following);
+  const shelf = useChronicle(client, props.initialPage, active, position, Math.max(live?.headSeq ?? 0, store?.headStateSeq ?? 0), following);
   const { page } = shelf;
   const latest = page?.asOfTurnSeq ?? 0;
   const scene=live?.scene ?? page?.scene;
@@ -71,20 +74,57 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   const vtt=props.asOfTurnSeq==null && (posture==="vtt_table" || !posture && principalKind==="seat_player");
   const table=useRead(async signal=>active && vtt ? client.get<Round>("/table-turn",signal) : undefined,[client,head,active,vtt]);
   const stageMove=!!table.data && table.data.mode!=="free_form";
+  const staged = stageMove && seatId ? table.data?.staged.find(move => move.seatId===seatId && move.ready) : undefined;
   const order=table.data?.turnOrderSeatIds;
   const waiting=table.data?.mode==="turn_order" && order?.[(table.data.roundSeq-1)%order.length]!==seatId;
   useEffect(()=>{ if (assistant) {if (!wide) open(false);briefing(false);} },[assistant,wide]);
   const [comfort, adjust] = useState(false);
-  const [draft, edit] = useState("");
+  const session = useRead(async signal => {
+    if (!readOnly && active) return client.sessionId ? client.sessionId() :
+      (await client.settings.get<{sessionId: string}>("/auth/session",signal)).sessionId;
+  },[readOnly,client,active]);
+  const draftKey = session.data && JSON.stringify(["play.draft",session.data,worldId,branchId,principalKind]);
+  const drafts = usePlayerDraft(draftKey,props.explicitStepSeatId ?? seatId);
+  const {text:draft,edit} = drafts;
+  const [hold,setHold] = useState(false);
+  const [sent,echo] = useState<SentInput>();
+  const [heldTake, rememberHold] = useState<string>();
+  const seat = useRead(async signal => {
+    if (active && !readOnly && seatId && page) return pov.get<{inTheWorld?: {understudyMode?:string}}>(
+      "/cast/"+encode(seatId)+"/mind?limit=1&asOfStateSeq="+head,signal);
+  },[pov,seatId,active,readOnly,!!page,head]);
+  const delegated = seat.data?.inTheWorld?.understudyMode === "free";
   const [prefill, prefix] = useState("");
   const [notice, announce] = useState("");
   const [sending, sendingTurn] = useState(false);
   const portal=useContext(Receipts);
   const local=useReceipts(storageKey);
   const offer=portal ?? local.show;
-  const work = useLiveTurn({ client, live, page, latest, load: shelf.load, draft, edit, offer, owner,
+  const work = useLiveTurn({ client, store, live, page, latest, load: shelf.load, draft, edit, offer, owner,
     follow() { following.current = true; } });
   const { recovery } = work;
+  const view = store?.snapshot;
+  const run = view?.veil === "showrunner" ? view.runEnvelope : undefined;
+  useEffect(() => {
+    const committed = heldTake && page?.items.find(turn => turn.activeTakeId === heldTake);
+    if (heldTake && (run?.takeId === heldTake && run.workflowId === "line" || committed && committed.workflowKind === "line")) {
+      announce("Resolved as quick line · No outline to hold.");
+      rememberHold(undefined);
+    }
+  },[heldTake,run?.takeId,run?.workflowId,page]);
+  useLayoutEffect(() => {
+    if (!sent) return;
+    if (recovery?.faultKind === "stopped" || work.turn && work.turn.turnSeq === sent.turnSeq &&
+        work.turn.takeId !== sent.takeId || latest >= sent.turnSeq && page?.items.some(turn =>
+        turn.turnSeq === sent.turnSeq && (turn.authorChannelSummary || turn.activeTakeId !== sent.takeId))) echo(undefined);
+  },[sent,recovery?.faultKind,work.turn?.takeId,latest,page]);
+  const playerQueue = useSeatDecision(client,!owner && active && !readOnly && !!page,live?.revision);
+  const pinned = store?.pendingAnswerPin;
+  const shown = useRef<WaitingDecisionItem | undefined>(undefined);
+  const next = store?.needsYouNow[0] ?? playerQueue.item;
+  const decision = pinned ? (shown.current?.itemId === pinned ? shown.current :
+    store?.needsYouNow.find(item=>item.itemId===pinned)) : next;
+  shown.current = decision;
   const [overrides, override] = useState<Settings>({});
   const action = useAction();
   const settings = useRead(async signal => {
@@ -132,11 +172,15 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     live.parts?.length===newest.beats.length && live.parts.every((part,i)=>part.prose===newest.beats[i].proseLiteral));
   const parts=work.current || settled || live?.turnSeq!=null && live.turnSeq<latest ? undefined : live?.parts;
   const inProgress = parts?.findIndex(p => p.status !== "released") ?? -1;
-  const staging = inProgress >= 0;
-  const status = work.current ? "" : staging && !recovery ? "Staging Beat " + (inProgress + 1) + " of " + parts!.length + "…" :
-    phase1 === "pending" ? "Updating world…" : phase2 === "pending" ? "Settling memories…" : "";
+  const staging = inProgress >= 0 && !!live?.working;
+  const settlement = view?.veil === "showrunner" && veilOpen ? view.settlement : undefined;
+  const settling = settlement ? settlement.stage !== "idle" : view?.veil === "down" ?
+    view.settlementStatus === "updating" : phase1 === "pending" || phase2 === "pending";
+  const status = settling ? settlement && settlement.settlingTurnSeq != null ?
+    "Settling Turn #" + settlement.settlingTurnSeq + " · " + settlement.pendingWorldDetailsCount +
+    " Pending World Details" : "World updating…" : "";
   const faulted = phase1 === "faulted" || phase2 === "faulted";
-  const refresh = () => { void shelf.load("refresh"); };
+  const refresh = () => { void store?.refresh(); void shelf.load("refresh"); };
   const host: ActionHost = {
     client, head, latest, seatId, open: veilOpen, owner, readOnly, key: storageKey, horizon: page?.contextHorizonTurnSeq ?? 0,
     bookmark(turn) {
@@ -174,13 +218,14 @@ function Reader(props: ReaderProps & { storageKey: string }) {
     prefill: prefix,
     insert: text => edit(old => old ? old + "\n" + text : text),
     notice: announce,
+    stopLive: owner && work.current && !work.stopping ? work.stop : undefined, showrunner: props.onRequestShowrunner,
     fault: work.fault, submit: work.submit, working: !!work.current || !!work.submitting || sending,
   };
   async function save(values: Settings) {
     if (owner) await client.settings.write("/settings/values", { scope: "global", values }, undefined, "PUT");
     override(old => ({ ...old, ...values }));
   }
-  async function send(input: TurnInput, accepted: () => void) {
+  async function send(input: TurnInput, author: AuthorChannels, accepted: () => void) {
     sendingTurn(true);
     try {
       if (stageMove && table.data) {
@@ -188,9 +233,16 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         if (input.prefillPrefix || input.attachmentMediaHashes?.length || input.newestInputMode!=="normal" || input.workflowOverride)
           throw new StudioError({code:"schema_invalid",message:"Stage a normal move without attachments, workflow changes or an opening."});
         await client.write("/table-turn/stage",{seatId,roundSeq:table.data.roundSeq,rawInput:input.rawInput,ready:true});
-        table.refresh();announce("Move ready for this round.");return accepted();
+        table.refresh();
+        announce("Move ready for this round.");
+        return accepted();
       }
-      await work.submit({ path: "/turns/send", turnSeq: latest + 1, rawInput: input.rawInput, accepted,
+      await work.submit({ path: "/turns/send", turnSeq: latest + 1, rawInput: input.rawInput,
+        accepted(receipt) {
+          rememberHold(input.holdAtOutline ? receipt.takeId : undefined);
+          echo({turnSeq:receipt.turnSeq,takeId:receipt.takeId,author,direct:!!input.directPassThroughSeatId});
+          accepted();
+        },
         workflowLabel: input.oocMode === "pure_ruling" ? "Answering ruling" : input.workflowOverride === "line" ? "Direct line" : "Writing scene",
         body: { ...input, expectedHeadSeq: head, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
     } finally {
@@ -214,7 +266,7 @@ function Reader(props: ReaderProps & { storageKey: string }) {
   }
   async function upload(file: File) {
     // The inline binding accepts JSON bodies up to 64 KiB including base64 and metadata.
-    const binding = { targetId: crypto.randomUUID(), targetKind: "chat_attachment", expectedHeadSeq: head,
+    const binding = { targetId: mintClientOpId(), targetKind: "chat_attachment", expectedHeadSeq: head,
       membraneVisibility: seatId ? { allowSeatIds: [seatId] } : {} };
     let body: object;
     if (file.size > 47 * 1024) {
@@ -259,10 +311,14 @@ function Reader(props: ReaderProps & { storageKey: string }) {
         {actors.error && <ReadStatus label="Portraits" {...actors}/>}
         {styles.error && <ReadStatus label="Display Styles" {...styles}/>}
 
-        {status && <span role="status" class="pill">{status}</span>}
+        {session.error && <ReadStatus label="Draft sync" {...session}/>}
+        {seat.error && <ReadStatus label="Character control" {...seat}/>}
+        {playerQueue.error && <ReadStatus label="Waiting decisions" {...playerQueue}/>}
+        {!!store?.error && <ReadStatus label="Live status" error={store.error} refresh={() => void store.refresh()}/>}
+        {decision && !!work.stopError && <p role="alert">{explain(work.stopError)}</p>}
         {faulted && <div class="row" data-tone="warn">
           <span>1 background update needs attention</span>
-          {owner && <button disabled={action.busy} onClick={() => void action.run(async () => {
+          {owner && veilOpen && <button disabled={action.busy} onClick={() => void action.run(async () => {
             await client.write("/turns/" + latest + "/run-pending-updates", {});
             refresh();
           })}>Run Pending Updates</button>}
@@ -276,28 +332,47 @@ function Reader(props: ReaderProps & { storageKey: string }) {
       {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, following, storageKey }} turns={page.items} target={shelf.target}
         live={live && { ...live, parts, recovery, thinking: veilOpen && !work.current ? live.thinking : undefined,
           activeTurn: work.turn ?? (live.activeTurn?.status === "faulted" && recovery ? live.activeTurn : undefined) }}
+        sent={sent} stagedMove={staged?.rawInput}
         progress={work.current} restored={!!recovery?.restorableDraft && draft===recovery.restorableDraft} actors={actors.data}
         earlier={shelf.older} later={shelf.newer} load={edge => { if (!shelf.failure) void shelf.load(edge); }}
         onOpenStage={props.onOpenStage} /> : !shelf.failure && <div class="play-loading"><ReadStatus label="Chronicle" refresh={refresh} /></div>}
       {brief && active && veilOpen && <SceneBrief {...{client,head,focus,focalizer}} personas={props.personas ?? []} scene={scene} changed={refresh} close={()=>briefing(false)}/>}
       <div class="play-live-dock">
-        {!readOnly && work.current ? <LiveTurnStage key={work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
-          visible={active} showrunner={veilOpen && owner} stage={route(props,"stage/campfire")}
-          stopping={work.stopping} stop={() => void work.stop()} error={work.stopError} /> :
-          !readOnly && recovery && (owner || work.localGateway) ? <RecoveryCard key={faultKey(recovery)} fault={recovery} client={client}
-            home={route(props,"")} showrunner={veilOpen} draft={draft} restore={edit}
+        {readOnly || !active ? null :
+          recovery ? owner || work.localGateway ? <RecoveryCard key={faultKey(recovery)} fault={recovery} client={client}
+            home={route(props,"")} showrunner={veilOpen} draft={draft} restore={edit} requestShowrunner={props.onRequestShowrunner}
             check={() => work.checkStatus(recovery)} recover={body => work.recover(recovery,body)} /> :
+            <p role="status">Host's story engine paused — GM notified · Your move is saved</p> :
+          pinned && !decision ? <span role="status">Confirming answer…</span> :
+          decision ? <NeedsYouNow key={JSON.stringify([decision.itemId,decision.revision,decision.digest])}
+            item={decision} count={store?.needsYouNow.length ?? 1} store={store} board={owner ? board : undefined}
+            notice={announce} stop={owner && work.current ? () => void work.stop() : undefined} stopping={work.stopping}
+            resolve={input => store ? store.resolveNeedsYouNow(decision.itemId,input) :
+              client.write<ResolveDecisionReply>("/needs-you-now/"+encode(decision.itemId)+"/resolve",{...input,opId:mintClientOpId()})}
+            refresh={() => { if (!store) playerQueue.refresh(); }}/> :
+          work.current ? <LiveTurnStage key={work.turn?.takeId ?? work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
+            visible={active} showrunner={veilOpen && owner} {...{board,store}} notice={announce}
+            initiallyArmed={!!heldTake && heldTake===run?.takeId}
+            direct={!!sent?.direct && sent.takeId===run?.takeId}
+            holdNext={() => {setHold(true);announce("Hold at Outline is on for the next turn.");}}
+            stopping={work.stopping} stop={() => void work.stop()} error={work.stopError} /> :
           work.submitting ? <strong data-tone="info">◔ Turn #{work.submitting.turnSeq}
             {veilOpen && owner && " · " + work.submitting.workflowLabel} · Setting the scene</strong> :
-          sending && stageMove ? <strong data-tone="info">◔ Staging move…</strong> : null}
+          sending && stageMove ? <strong data-tone="info">◔ Staging move…</strong> :
+          staging ? <span role="status">Staging Beat {inProgress + 1} of {parts!.length}…</span> :
+          stageMove ? <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
+            people={props.personas ?? []} refresh={table.refresh}/> :
+          page && <div class="play-dock-line play-settlement">
+            {status && <span role="status" data-tone="info">{status}</span>}
+            <ChangesTray {...{client,head}} changed={refresh}/>
+          </div>}
       </div>
-      {!readOnly && <FiveChannelComposer {...{book,stageMove}} tools={active && page && <>
-        {vtt && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
+      {!readOnly && <FiveChannelComposer {...{book,stageMove,client,head,drafts,hold,setHold,delegated}} tools={active && page && <>
+        {vtt && !stageMove && <TableChip round={table.data} {...{client,seatId,draft}} owner={veilOpen}
           people={props.personas ?? []} refresh={table.refresh}/>}
-        <ChangesTray {...{client,head}} changed={refresh}/>
-        {veilOpen && <button onClick={()=>{props.onCloseAssistant?.();open(false);briefing(true);}}>Scene Brief &amp; Director’s Note</button>}
+        {veilOpen && <button onClick={()=>{props.onCloseAssistant?.();open(false);briefing(true);}}>Scene Brief &amp; Your Director's Note</button>}
       </>} value={draft} update={edit} prefill={prefill} clearPrefill={() => prefix(current => current === prefill ? "" : current)} owner={owner}
-        seatId={seatId} disabled={!page || host.working || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
+        seatId={seatId} disabled={!page || host.working || !!decision || !!pinned || !!recovery && recovery.faultKind !== "stopped" || vtt && !table.data || stageMove && (!seatId || waiting) || !!staging && !recovery} send={send} upload={upload} command={command}
         canWhisper={!!props.onWhisper} canRoll={veilOpen}
         snippets={Array.isArray(snippets) ? snippets.filter((s): s is Snippet => typeof s?.id === "string" &&
           typeof s.label === "string" && typeof s.text === "string") : []} />}

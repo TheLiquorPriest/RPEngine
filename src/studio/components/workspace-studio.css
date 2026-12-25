@@ -54,3 +54,8 @@
 @media(pointer:coarse) {
   :is(.studio,[data-voice]) .view :is(button,input,select),:is(.studio,[data-voice]) .drawer :is(button,input,select),:is(.studio,[data-voice]) .full-stage button { min-height:44px; }
 }
+
+:is(.studio,[data-voice]) .workspace-settlement {
+  margin:0; padding:var(--space-2) var(--space-3); border-inline-start:3px solid var(--tone-info);
+  color:var(--tone-info); background:var(--bg-surface); font:var(--text-sm)/var(--leading-ui) var(--font-ui);
+}

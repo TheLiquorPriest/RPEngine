@@ -2,6 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { BlueprintBundle } from "../../blueprints/sdk/schema";
 import type { FormArgs, MountScope, ViewSpecV2Document, ViewNode } from "../../blueprints/viewspec";
+import type { ObservableLiveTurnStore, SettlementSummary } from "../live-store";
+import { useRead } from "../workshop/state";
 import { words } from "../workshop/http";
 import { Dialog, type ViewHost } from "./interactive-primitives";
 import { branchBase, readPage, slotParams } from "./reads";
@@ -12,6 +14,7 @@ type Slots=NonNullable<BlueprintBundle["extendsWorkspace"]>;
 type Row={tableId?:string;recordId:string;parentRecordId?:string|null;data:unknown;aggregate?:number|null};
 type Extension={status:"ok";slots?:Slots;data?:Row[];queries?:Record<string,Row[]>}|{status:"faulted";error?:unknown};
 export interface WorkspacePage {
+  liveStore?: ObservableLiveTurnStore;
   spec?:ViewSpecV2Document|null;
   asOfStateSeq?:number;
   realityId?:string;
@@ -153,6 +156,33 @@ function project(page:WorkspacePage) {
   }
   return {...spec,nodes};
 }
+// UX §5.1. The DOWN live pulse is branch-wide. Only the witnessed projection
+// can associate that pulse with this particular workspace, even for the owner.
+type PromiseStatus = {veil:"down";updating:boolean;witnessedWorkspaceIds:readonly string[]} |
+  ({veil:"showrunner"} & SettlementSummary);
+function WorkspaceSettlement({id,host,store}:{id:string;host:Host;store?:ObservableLiveTurnStore}) {
+  const [,redraw]=useState(0);
+  const veil=host.veil==="open" ? "showrunner" : "down";
+  const scoped=store && store.scope.worldId===host.worldId && store.scope.branchId===host.branchId &&
+    store.scope.veil===veil ? store : undefined;
+  useEffect(()=>scoped?.subscribe(()=>redraw(n=>n+1)),[scoped]);
+  const snapshot=scoped?.snapshot;
+  const read=!!host.get && (!scoped || snapshot?.veil==="down" && snapshot.settlementStatus==="updating");
+  const status=useRead(async signal=>{
+    if (read) return host.get!<PromiseStatus>("/promises?limit=1",signal);
+  },[read,scoped,host.worldId,host.branchId,host.seatId,host.realityId,veil,scoped?.headStateSeq ?? host.asOfStateSeq]);
+  const result=status.data;
+  if (read && status.error) return <div class="row" role="status">Update status unavailable.
+    <button onClick={status.refresh}>Retry</button></div>;
+  if (veil==="down") {
+    if (!read || result?.veil!=="down" || !result.updating || !result.witnessedWorkspaceIds.includes(id)) return null;
+  } else {
+    const settlement=snapshot?.veil==="showrunner" ? snapshot.settlement : result?.veil==="showrunner" ? result : undefined;
+    if (!settlement || settlement.stage==="idle" || !settlement.affectedWorkspaceIds.includes(id)) return null;
+  }
+  return <p class="workspace-settlement" role="status">{veil==="down" ? "World updating…" : "Updating world details…"}</p>;
+}
+
 export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) {
   const [active,show]=useState<{input:WorkspacePage;page:WorkspacePage;trail:string[];filter:Filter}>();
   const current=useMemo(()=>active?.input===input ? active : {page:input,trail:[],filter:empty},[active,input]);
@@ -244,6 +274,8 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   }
   const tab=selection && !selection.id ? selection.part : undefined;
   const header=<>
+    {scope?.hostSlot==="world.systems.workspace" && !scope.readOnly && !scope.readOnlyCompanion &&
+      !embedded && specId && host.veil && <WorkspaceSettlement id={specId} host={host} store={input.liveStore}/>}
     {[...parts.faults].map(id=><div class="row extension-warning" role="status" key={id}>
       {words(id.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[.-]/g," ").replace(/^./,c=>c.toUpperCase()),"This addition")} couldn’t load ·
       <button disabled={pending} onClick={()=>retry(id)}>Retry</button></div>)}
@@ -251,11 +283,11 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
     {pending && <small role="status">Updating…</small>}
     {!!parts.tabs.length && <nav class="row segments" aria-label="Views">
       <button aria-pressed={!tab} onClick={()=>select(undefined)}>{page.spec?.title ?? "Overview"}</button>
-      {parts.tabs.slice(0,4).map(p=><button aria-pressed={p.key===tab?.key} onClick={()=>select({part:p})}>{p.label}</button>)}
+      {parts.tabs.length<=4 && parts.tabs.map(p=><button aria-pressed={p.key===tab?.key} onClick={()=>select({part:p})}>{p.label}</button>)}
       {parts.tabs.length>4 && <select aria-label="More views" value={tab?.key ?? ""} onChange={e=>{
         const part=parts.tabs.find(t=>t.key===e.currentTarget.value);
         select(part ? {part} : undefined);
-      }}><option value="">More views ▾</option>{parts.tabs.slice(4).map(p=><option value={p.key}>{p.label}</option>)}</select>}
+      }}><option value="">Choose view ▾</option>{parts.tabs.map(p=><option value={p.key}>{p.label}</option>)}</select>}
     </nav>}
   </>;
   const panel=selection && <ExtensionView key={selection.part.key+selection.id} selection={selection} host={host} scope={scope}/>;

@@ -5,11 +5,63 @@ import { GatewayError, StudioError, explain } from "../workshop/http";
 import type { StartingTurn } from "./LiveTurnStage";
 import { encode, running, type ActiveTurnSnapshot, type ChroniclePage, type LiveStory, type PlayClient,
   type Turn, type TurnRecoverySnapshot } from "./client";
+import { getLiveTurnStore, type WaitingDecisionItem, type ObservableLiveTurnStore } from "../live-store";
+import type { StudioTransport } from "../shell/transport";
 import type { Receipt } from "../components";
+
+// A transport identity change retires the old store, including on late POV resolution.
+export function usePlayStore(worldId: string, branchId: string, open: boolean, connection?: StudioTransport) {
+  const veil = open ? "showrunner" : "down";
+  const [binding, bind] = useState<{ connection: StudioTransport; store: ObservableLiveTurnStore }>();
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    if (!connection) { bind(undefined); return; }
+    let detach: (() => void) | undefined;
+    function attach(transport: StudioTransport) {
+      detach?.();
+      if (transport.identity().down === open) { bind(undefined); return; }
+      const store = getLiveTurnStore({ worldId, branchId, veil }, transport);
+      detach = store.subscribe(() => redraw(n => n + 1));
+      bind({ connection: transport, store });
+    }
+    attach(connection);
+    let closed = false;
+    const unobserve = connection.observe(state => {
+      if (state === "close") { closed = true; bind(undefined); }
+      if (state === "identity") {
+        bind(undefined);
+        queueMicrotask(() => { if (!closed) attach(connection); });
+      }
+    });
+    return () => { closed = true; unobserve(); detach?.(); };
+  }, [worldId, branchId, veil, connection]);
+  const scope = binding?.store.scope;
+  if (binding && binding.connection === connection && scope?.worldId === worldId &&
+      scope.branchId === branchId && scope.veil === veil) return binding.store;
+}
+
+// A delegated seat may read only /needs-you-now. Keep the current exact call
+// mounted while the shell refreshes, so the answer field survives catch-up.
+export function useSeatDecision(client: PlayClient, active: boolean, revision?: number) {
+  const [request, retry] = useState(0);
+  const [queue, update] = useState<{client: PlayClient; item?: WaitingDecisionItem; error?: unknown}>();
+  useEffect(() => {
+    if (!active) { update(undefined); return; }
+    const controller = new AbortController();
+    const {signal} = controller;
+    void client.get<{items: WaitingDecisionItem[]}>("/needs-you-now?limit=1",signal).then(page => {
+      if (!signal.aborted) update({client,item:page.items[0]});
+    }, error => {
+      if (!signal.aborted) update({client,error});
+    });
+    return () => controller.abort();
+  }, [client,active,revision,request]);
+  return {...(active && queue?.client === client ? queue : undefined), refresh: () => retry(n => n+1)};
+}
 
 export type Submission = {
   path: string; body: object; turnSeq: number; workflowLabel: string;
-  previous?: Turn; rawInput?: string; accepted?(): void;
+  previous?: Turn; rawInput?: string; accepted?(receipt: Accepted): void;
 };
 export type RecoveryAction = "retry" | "dismiss" | "retry_beat" | "continue_from_here" |
   "switch_model_retry" | "fallback_connection_retry" | "retry_seat" | "swap_seat_connection";
@@ -25,8 +77,8 @@ export const faultKey = (fault?: Fault | null) => fault &&
   JSON.stringify([fault.turnSeq, fault.faultKind, fault.artifactId, fault.atMs]);
 const turnKey = (turn: ActiveTurnSnapshot) => JSON.stringify([turn.turnSeq, turn.takeId, turn.startedAtMs]);
 
-export function useLiveTurn({ client, live, latest, page, load, draft, edit, offer, owner, follow }: {
-  client: PlayClient; live?: LiveStory; latest: number; page?: ChroniclePage;
+export function useLiveTurn({ client, store, live, latest, page, load, draft, edit, offer, owner, follow }: {
+  client: PlayClient; store?: ObservableLiveTurnStore; live?: LiveStory; latest: number; page?: ChroniclePage;
   load(seek: "latest" | "refresh", followOnly?: boolean): Promise<void>; draft: string; edit(value: string): void;
   offer(receipt: Receipt): void; owner: boolean; follow(): void;
 }) {
@@ -47,19 +99,26 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     checking.current?.abort();
   }, []);
   const awaiting = useRef(false);
+  const stopInFlight = useRef(false);
   const undo = useRef<{ seq: number; original: string; take: string } | undefined>(undefined);
   const editor = useRef(draft);
   editor.current = draft;
-  const remote = live?.activeTurn;
+  const remote = live ? live.activeTurn : page?.scene?.activeTurn;
+  const released = remote && (remote.phase === "b1" || remote.phase === "b2") && remote.turnSeq <= latest;
   const updated = pending?.revision != null && live && live.revision >= pending.revision;
   const starting = updated && !live.error ? undefined : pending;
   const stale = stopped && remote && stopped.seq === remote.turnSeq && (stopped.key === turnKey(remote) ||
-    stopped.revision != null && live.revision < stopped.revision);
-  const turn = running(remote) && !stale ? remote : starting?.snapshot;
+    stopped.revision != null && live && live.revision < stopped.revision);
+  const turn = running(remote) && !released && !stale ? remote : starting?.snapshot;
   const current = turn && live?.error ? { ...turn, reattaching: true } : turn ?? starting ?? (stopping ? previous.current : undefined);
-  const reported = live?.recovery;
-  const remoteFault = reported && faultKey(reported) !== dismissed ? reported : undefined;
-  const problem = current ? undefined : remoteFault ?? local;
+  const reported = live ? live.recovery : page?.scene?.recovery ?? page?.recovery;
+  // A failed background update has its own retry in row two. It must
+  // never replay prose or restore the submitted input over the next draft.
+  const releasedFault = reported && reported.turnSeq === latest &&
+    (live?.phaseB1Status === "faulted" || live?.phaseB2Status === "faulted");
+  const remoteFault = !releasedFault && reported && faultKey(reported) !== dismissed ? reported : undefined;
+  const problem = remoteFault && (!current || remoteFault.atMs >= current.startedAtMs) ? remoteFault :
+    current ? undefined : local;
   const localGateway = problem === local && local?.faultKind === "gateway";
   const restorableDraft = problem && (problem.restorableDraft ??
     (lastSubmittedDraft?.turnSeq === problem.turnSeq ? lastSubmittedDraft.text : undefined));
@@ -111,11 +170,12 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     } });
   }, [page]);
 
-  // A Chronicle probe can confirm the same operation after a lost acknowledgement.
-  function accepted(op: Submission) {
+  // An observed turn number alone cannot prove which tab won admission.
+  function accepted(op: Submission, receipt: Accepted) {
     if (op.path.endsWith("/send") || op.path.endsWith("/continue") || op.path.endsWith("/recover") ||
       (op.path.endsWith("/swipe") && op.turnSeq === latest)) follow();
-    op.accepted?.();
+    op.accepted?.(receipt);
+    void store?.refresh();
   }
   function attach(snapshot: ActiveTurnSnapshot) {
     attempt.current = undefined;
@@ -136,6 +196,7 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     checking.current?.abort();
     const probe = checking.current = new AbortController();
     if ("path" in issue) start({ turnSeq: seq, workflowLabel: issue.workflowLabel, startedAtMs: Date.now(), reattaching: true });
+    void store?.refresh();
     let result: ChroniclePage;
     let row: Turn | undefined;
     try {
@@ -156,7 +217,6 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     const active = result.scene?.activeTurn;
     if (running(active)) {
       attach(active);
-      if (active.turnSeq === seq && op) accepted(op);
       return true;
     }
     const failed = result.scene?.recovery ?? result.recovery;
@@ -177,7 +237,6 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
       pause(undefined);
       attempt.current = undefined;
       dismiss(faultKey(fault));
-      if (op) accepted(op);
       live?.refresh();
       void load("latest", true);
       return true;
@@ -232,10 +291,11 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
       if (op.rawInput != null && op.turnSeq !== result.turnSeq) save({ turnSeq: result.turnSeq, text: op.rawInput });
       if (op.previous && op.path.endsWith("/swipe"))
         undo.current = { seq: result.turnSeq, original: op.previous.activeTakeId, take: result.takeId };
-      accepted(op);
+      accepted(op, result);
       dismiss(faultKey(reported));
       pause(undefined);
-      start({ turnSeq: result.turnSeq, workflowLabel: op.workflowLabel, startedAtMs, revision: live?.refresh() });
+      if (live) start({ turnSeq: result.turnSeq, workflowLabel: op.workflowLabel, startedAtMs, revision: live.refresh() });
+      else await load("latest", true);
       return true;
     } catch (error) {
       if (issued !== generation.current) return false;
@@ -275,27 +335,38 @@ export function useLiveTurn({ client, live, latest, page, load, draft, edit, off
     }
   }
   async function stop() {
-    if (!current || isStopping) return;
+    if (!current || isStopping || stopInFlight.current) return;
+    stopInFlight.current = true;
     const seq = current.turnSeq;
     stopPending(true);
     failStop(undefined);
     try {
-      const result = await client.write<{ aborted: boolean; turnSeq: number; restorableDraft?: string }>("/turns/" + seq + "/abort", {});
-      if (!result.aborted || result.turnSeq !== seq) throw Error("Stop was not confirmed");
+      // Play's turn-scoped abort returns the authoritative post-race commit and restored text.
+      const result = await client.write<{ aborted: boolean; committed?: boolean; turnSeq: number; restorableDraft?: string }>("/turns/" + seq + "/abort", {});
+      if ((!result.aborted && !result.committed) || result.turnSeq !== seq) throw Error("Stop was not confirmed");
       generation.current++;
       checking.current?.abort();
       aborted({ seq, key: turn && turnKey(turn), revision: live?.refresh() });
       start(undefined);
+      void store?.refresh();
+      if (result.committed) {
+        pause(undefined);
+        await load("latest", true);
+        return true;
+      }
       const text = result.restorableDraft ?? (lastSubmittedDraft?.turnSeq === seq ? lastSubmittedDraft.text : undefined);
       if (text) save({ turnSeq: seq, text });
       if (text && !editor.current) edit(text);
       restored.current = seq;
       pause({ turnSeq: seq, atMs: Date.now(), faultKind: "stopped", restorableDraft: text,
         headline: "Turn stopped", detail: stoppedDetail });
+      return true;
     } catch (error) {
       failStop(error);
+      void store?.refresh();
       live?.refresh();
     } finally {
+      stopInFlight.current = false;
       stopPending(false);
     }
   }

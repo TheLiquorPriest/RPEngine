@@ -8,7 +8,7 @@ import { words } from "../workshop/http";
 import { Plate, Illustration } from "./Media";
 import { Heights, locate, saveAnchor, type Anchor } from "./window";
 import type { Reading } from "./ReadingComfort";
-import type { Beat, LiveStory, PlayClient, PlayPostureProps, Speaker, Turn } from "./client";
+import type { AuthorChannels, Beat, LiveStory, PlayClient, PlayPostureProps, Speaker, Turn } from "./client";
 import { TurnActions, type ActionHost } from "./TurnActions";
 import type { StartingTurn } from "./LiveTurnStage";
 
@@ -82,7 +82,10 @@ function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) 
   return {runs,capped:false};
 }
 
+export type SentInput = { turnSeq: number; takeId: string; author: AuthorChannels; direct?: boolean };
 interface CanvasProps {
+  sent?: SentInput;
+  stagedMove?: string;
   rules?: Rules;
   turns: readonly Turn[];
   target?: Anchor;
@@ -135,6 +138,30 @@ function Prose({ beat, style, depth=0, live=false }: { beat: Beat; style: Style;
     })}</>;
 }
 
+function Authorship({ author, excluded, beats }: { author?: AuthorChannels; excluded?: boolean; beats?: readonly Beat[] }) {
+  if (!author) return null;
+  // A diegetic action can itself be a beat. Keep its anchors and illustration
+  // in place and show each word just once, including when actions are revised.
+  const action = beats?.some(b => b.playerChannel === "action") ? undefined : author.action;
+  const speech = beats?.some(b => b.playerChannel === "speech") ? undefined : author.speech;
+  const recipient = author.targetedReplySeatId && words(author.targetedReplySeatName ?? "", "the selected character");
+  if (!action && !speech && !recipient && !author.thought && !author.directorsNote && !author.ooc && !author.replyText) return null;
+  return <aside class="play-author" aria-label="Your input" data-muted={!!excluded}>
+    <div class="eyebrow">{words(author.authorName ?? "", "You")}{recipient && " · Reply to " + recipient}</div>
+    {author.replyText && <p>{author.replyText}</p>}
+    {action && action !== author.replyText && <p>{action}</p>}
+    {speech && speech !== author.replyText && <p>“{speech}”</p>}
+    {author.thought && <p><em>{author.thought}</em></p>}
+    {author.directorsNote && <details>
+      <summary>Your Director's Note</summary><p>{author.directorsNote}</p>
+    </details>}
+    {author.ooc && <div class="play-ooc">
+      <small>OOC · {author.oocMode === "pure_ruling" ? "Pure OOC Ruling · No story time" : "Turn Direction"}</small>
+      <p>{author.ooc}</p>
+    </div>}
+  </aside>;
+}
+
 function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; style: Style }) {
   const { host, onOpenStage } = canvas;
   const [pill, reveal] = useState<number>();
@@ -158,6 +185,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
   }, [turn.beats]);
   const pictures = turn.turnPictures?.filter(p => p.state !== "lost");
   const seq = turn.turnSeq;
+  const local = canvas.sent?.turnSeq === seq && canvas.sent.takeId === turn.activeTakeId ? canvas.sent.author : undefined;
   return <section class="play-chapter" ref={ref} onKeyDown={e => {
     if (e.key === "Escape") reveal(undefined);
   }}>
@@ -173,10 +201,13 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
           const row = ref.current?.querySelector<HTMLElement>('[data-beat="' + beat.beatIndex + '"]');
           row?.scrollIntoView({ block: "start" });
           row?.focus({ preventScroll: true });
-        }}>Beat {i + 1} · {words(beat.title ?? plainProse(beat.proseLiteral).trim().split(/\s+/).slice(0, 5).join(" "), "Story")}</button>)}</nav>
+        }}>Beat {i + 1} · {words(beat.title ?? plainProse(beat.proseLiteral).trim().match(/^(?:\S+\s*){1,5}/)?.[0] ?? "", "Story")}</button>)}</nav>
     </details>}
-    {turn.rulingAnswer && <p class="play-prose">{turn.rulingAnswer}</p>}
-    {turn.beats.map((beat, i) => <div key={beat.beatIndex} class="play-beat" data-beat={beat.beatIndex} tabIndex={-1}
+    <Authorship author={turn.authorChannelSummary ?? local} excluded={turn.excludePlayerInput} beats={turn.beats}/>
+    {turn.rulingAnswer && <aside class="play-ooc" data-muted={!!turn.excludeAiReply}>
+      <small>Ruling · No story time</small><p class="play-prose">{turn.rulingAnswer}</p></aside>}
+    {turn.beats.map((beat, i) => <div key={beat.beatIndex} class={beat.playerChannel ? "play-beat play-author" : "play-beat"}
+      data-muted={!!(beat.playerChannel ? turn.excludePlayerInput : turn.excludeAiReply)} data-beat={beat.beatIndex} tabIndex={-1}
       onMouseEnter={e => {
         if (matchMedia("(hover: hover)").matches && e.currentTarget.matches(":hover")) openBeat(i, e.currentTarget, e.clientY);
       }}
@@ -191,6 +222,8 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
       }}>
         {host.open && beat.retconContinuityBadge && turn.turnSeq < beat.retconContinuityBadge.effectiveTurnSeq &&
           <small class="play-continuity">Continuity note · Turn #{beat.retconContinuityBadge.effectiveTurnSeq}</small>}
+        {beat.playerChannel && <div class="eyebrow">{words(turn.authorChannelSummary?.authorName ?? "", "You")}
+          {beat.playerChannel === "speech" ? " · Speech" : " · Action"}</div>}
         <Prose beat={beat} style={style} depth={Math.max(0,host.latest-seq)} />
       </div>
       {pill === i && <div class="play-beat-menu row">
@@ -318,10 +351,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
     return () => cancelAnimationFrame(frame);
   }, [turns, earlier, later]);
   useLayoutEffect(() => {
-    if (!later && canvas.following.current && (canvas.progress || beats.length || live?.parts?.length)) {
+    if (!later && canvas.following.current && (canvas.stagedMove || canvas.sent && canvas.sent.turnSeq > host.latest || canvas.progress || beats.length || live?.parts?.length)) {
       root().scrollTop = root().scrollHeight;
     }
-  }, [canvas.progress?.turnSeq, live?.parts, beats.length, later, end]);
+  }, [canvas.stagedMove, canvas.sent, canvas.progress?.turnSeq, live?.parts, beats.length, later, end]);
 
   return <div class="play-canvas" style={{ "--play-family": canvas.reading.font === "serif" ? "serif" : "var(--font-" + canvas.reading.font + ")",
     "--play-size": canvas.reading.size + "px", "--play-leading": canvas.reading.leading,
@@ -339,7 +372,12 @@ export function ChronicleCanvas(canvas: CanvasProps) {
         <Chapter turn={turn} canvas={canvas} style={style} />
       </article>)}
       <div class="play-after" style={{ height: heights.top(turns.length) - heights.top(end) + "px" }} />
-      {!turns.length && !canvas.progress && !live?.parts?.length && <div class="empty stack">
+      {end === turns.length && !later && canvas.sent && canvas.sent.turnSeq > host.latest &&
+        <div class="play-draft"><Authorship author={canvas.sent.author}/></div>}
+      {end === turns.length && !later && canvas.stagedMove && <div class="play-draft">
+        <aside class="play-author"><div class="eyebrow">You · Ready for this round</div><p>{canvas.stagedMove}</p></aside>
+      </div>}
+      {!turns.length && !canvas.stagedMove && !canvas.sent && !canvas.progress && !live?.parts?.length && <div class="empty stack">
         {host.readOnly ? <p>No turns to show at this point in the story.</p> : <>
           <h2>Your story begins here</h2><p>Write an action or speak in character to begin the first scene.</p>
           <button onClick={() => root().closest(".play")?.querySelector("textarea")?.focus()}>Write the first turn</button>

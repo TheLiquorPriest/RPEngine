@@ -14,9 +14,9 @@
 .hud-road.offline { color: var(--tone-neg); }
 .hud-link { display: inline-flex; align-items: center; flex: none; min-height: 44px;
   color: var(--accent); font-weight: 650; text-underline-offset: 3px; }
-.hud > nav { display: grid; grid-template-columns: 1fr 1fr 1.25fr; gap: var(--space-1);
+.hud > nav { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr); gap: var(--space-1);
   margin: 0 var(--space-2); height: 36px; border-radius: var(--radius-md); background: var(--bg-surface); }
-.hud > nav button { padding-block: 0 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
+.hud > nav button { padding: 0 4px 8px; position: relative; border: 0; background: transparent; isolation: isolate; }
 .hud > nav button[aria-pressed=true]::before { content: ""; position: absolute; inset: 0 0 8px;
   z-index: -1; background: var(--accent); border-radius: var(--radius-sm); }
 .hud-body { padding: var(--space-4); gap: var(--space-5); }
@@ -63,3 +63,17 @@
 .hud .view .spatial { grid-template-columns: minmax(0, 1fr); }
 .hud .view .facts > div { grid-template-columns: minmax(0, 1fr); }
 .hud .view .clocks { overflow-x: auto; display: flex; scroll-snap-type: x proximity; }
+
+.hud, .hud *, .hud *::before, .hud *::after { box-sizing: border-box; }
+.hud .hud-body, .hud .hud-line > *, .hud > div, .hud .hud-body .row { min-width: 0; }
+.hud .hud-body { grid-template-columns: minmax(0,1fr); }
+.hud header .hud-link { min-width: 44px; max-width: 45%; line-height: 1.2; }
+.hud .hud-now {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: var(--space-2);
+  border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
+}
+.hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
+.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
+.hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
+.hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }

@@ -1,7 +1,8 @@
 // API §12.3, UX §§3.3, 3.5. Share one read between the badge and
 // the drawer. Hidden documents and unmounted panels do no background work.
 import { useEffect, useState } from "preact/hooks";
-import { channel, type Answer, type Companion, type Pairing, type Snapshot } from "./proxy";
+import type { ObservableLiveTurnStore } from "../live-store";
+import { channel, playLink, type Answer, type Companion, type Pairing, type Snapshot } from "./proxy";
 import studio from "../tokens/studio.css" with { type: "text" };
 import hud from "./hud.css" with { type: "text" };
 
@@ -73,8 +74,15 @@ export function spindleClient(ctx: SpindleContext) {
   };
 }
 
+export type HudSnapshot = Snapshot & {
+  now: Snapshot["now"] & {
+    activeTurn?: {turnSeq:number;phase:string;startedAtMs:number} | null;
+    settling?: boolean;
+    needsYouNow?: {count:number;oldestPrompt?:string};
+  };
+};
 export interface FeedState {
-  snapshot?: Snapshot;
+  snapshot?: HudSnapshot;
   status: "connecting" | "direct" | "relay" | "offline" | "pair" | "skew";
   rejected?: boolean;
 }
@@ -84,6 +92,7 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
   let grace: ReturnType<typeof setTimeout> | undefined;
   let reading: Promise<void> | undefined;
   let wakePending=false;
+  let sharedReaders=0;
   const listeners = new Set<(s: FeedState) => void>();
   function publish(value: FeedState) {
     state = value;
@@ -117,7 +126,7 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
         if (state.status!=="pair" && state.status!=="skew") wake();
         return;
       }
-      if (listeners.size && !document.hidden && state.status !== "pair")
+      if (listeners.size && !sharedReaders && !document.hidden && state.status !== "pair")
         next = setTimeout(wake, state.status === "direct" || state.status === "relay" ? 5000 : 10000);
     });
     return reading;
@@ -155,13 +164,53 @@ export function hudFeed(client: Companion, initial?: Snapshot) {
       window.removeEventListener("pageshow", wake);
     };
   }
-  return { current: () => state, refresh, subscribe, ask: client.ask.bind(client),
+  // While mounted in Studio the existing store drives state refreshes.
+  // Re-read the folio only on structural changes, never per streamed token.
+  function follow(store: ObservableLiveTurnStore, redraw: () => void) {
+    let prior = "";
+    sharedReaders++;
+    clearTimeout(next);
+    function update() {
+      const scene = store.snapshot;
+      if (scene?.veil !== "down") return;
+      const current = JSON.stringify([store.headStateSeq,store.headTurnSeq,scene.canStop,scene.settlementStatus,
+        store.needsYouNow[0]?.itemId,store.needsYouNow.length,store.transportState]);
+      if (current === prior) return;
+      const first = !prior;
+      prior = current;
+      redraw();
+      if (!first || state.snapshot?.headSeq !== store.headStateSeq) wake();
+    }
+    const detach = store.subscribe(update);
+    update();
+    return () => {
+      detach();
+      if (--sharedReaders === 0 && listeners.size && !document.hidden) wake();
+    };
+  }
+  return { current: () => state, refresh, subscribe, follow, ask: client.ask.bind(client),
     castPage: client.castPage?.bind(client),
     update: () => client.update?.() ?? Promise.reject(Error("unavailable")) };
 }
 export type HudFeed = ReturnType<typeof hudFeed>;
-export function useFeed(feed: HudFeed, visible = true) {
+// A paired extension receives only /hud/state. A mounted Studio HUD can
+// share its own branch's DOWN store without authorizing any companion writes.
+export function useFeed(feed: HudFeed, visible = true, liveStore?: ObservableLiveTurnStore) {
   const [state, set] = useState(feed.current);
   useEffect(() => visible ? feed.subscribe(set) : undefined, [feed, visible]);
+  const [,redraw]=useState(0);
+  const snapshot=state.snapshot;
+  const scope=liveStore?.scope;
+  const path=scope && snapshot && new URL(playLink(snapshot.studioUrl,snapshot.headSeq)).hash.split("?")[0];
+  const store=visible && scope?.veil==="down" && path==="#/w/"+scope.worldId+"/b/"+scope.branchId+"/play" ?
+    liveStore : undefined;
+  useEffect(()=>store && feed.follow(store,()=>redraw(n=>n+1)),[feed,store]);
+  const scene=store?.snapshot;
+  if (snapshot && store && scene?.veil==="down") {
+    const first=store.needsYouNow[0];
+    return {...state,snapshot:{...snapshot,now:{...snapshot.now,activeTurn:scene.canStop ? snapshot.now.activeTurn : null,
+      settling:scene.settlementStatus==="updating",
+      needsYouNow:{count:store.needsYouNow.length,oldestPrompt:first?.promptText}}}};
+  }
   return state;
 }

@@ -4,7 +4,7 @@ import { useRef, useState } from "preact/hooks";
 import { type MountScope } from "../../blueprints/viewspec";
 import { ViewSpecRenderer, type ViewHost } from "../components";
 import { auditHumanCopy, placeTitle, useMode } from "../tokens";
-import { type HudFeed, useFeed } from "./client";
+import { type HudFeed, type HudSnapshot, useFeed } from "./client";
 import { parsePairing, playLink, type Answer, type Snapshot } from "./proxy";
 
 function human(value: string | undefined, fallback = "") {
@@ -14,13 +14,13 @@ function heading(value?: string | null) {
   const label = human(value?.trim());
   return /^r\d+$/.test(label) ? "" : label;
 }
-export function settlement(snapshot?: Snapshot) {
+export function settlement(snapshot?: HudSnapshot) {
   if (!snapshot) return "Connecting…";
+  if (snapshot.now.settling) return "World updating…";
   if (!snapshot.live) return "Idle";
   const { phaseB1Status: first, phaseB2Status: second } = snapshot.live;
   if (first === "faulted" || second === "faulted") return "Update needs attention";
-  if (first === "pending") return "Updating the scene…";
-  if (second === "pending") return "Updating memories…";
+  if (first === "pending" || second === "pending") return snapshot.now.settling === false ? "Idle" : "World updating…";
   return first === "settled" && second === "settled" ? "Idle" : "Checking updates…";
 }
 export function StudioLink({ snapshot }: { snapshot: Snapshot }) {
@@ -62,15 +62,29 @@ function Cast({snapshot,feed}:{snapshot:Snapshot;feed:HudFeed}) {
     finally { wait(false); }
   }
   return <div class="row" aria-label="On stage">
-    {names.slice(0,5).map(name=><span class="hud-pill">{name}</span>)}
-    {names.length>5 && <details><summary>More people ({names.length-5})</summary>
-      <div class="row">{names.slice(5).map(name=><span class="hud-pill">{name}</span>)}</div></details>}
+    {names.map((name,index)=><span key={index} class="hud-pill">{name}</span>)}
     {!!trail.length && <button disabled={busy} onClick={()=>go(trail.slice(0,-1))}>Previous</button>}
     {current?.nextCursor && feed.castPage && <button disabled={busy} onClick={()=>go([...trail,current.nextCursor!])}>Next people</button>}
     {error && <div role="alert">Couldn’t load the cast. <button onClick={()=>feed.refresh()}>Refresh</button></div>}
   </div>;
 }
-function Now({ snapshot,feed }: { snapshot: Snapshot;feed:HudFeed }) {
+function NowStrip({ snapshot }: { snapshot: HudSnapshot }) {
+  const {activeTurn,needsYouNow} = snapshot.now;
+  const pending = !!needsYouNow && needsYouNow.count > 0;
+  const phase = activeTurn?.phase;
+  const label = phase === "cast" ? "Characters reacting" : phase === "narrator" ? "Writing the scene" :
+    phase === "stopping" ? "Stopping…" : phase === "b1" || phase === "b2" ? "World updating…" : "Setting the scene";
+  const status = activeTurn ? "Turn #" + activeTurn.turnSeq + " · " + label : settlement(snapshot);
+  if (!pending && status === "Idle") return null;
+  return <aside class="hud-now" data-tone={pending ? "warn" : "info"}>
+    <div role="status">{pending && <strong>Needs You Now</strong>}
+      {pending && human(needsYouNow.oldestPrompt) && <p>{human(needsYouNow.oldestPrompt)}</p>}
+      {status !== "Idle" && <small>{status}</small>}</div>
+    {pending && <a class="hud-link" href={playLink(snapshot.studioUrl,snapshot.headSeq).split("?")[0]}
+      target="_blank" rel="noopener noreferrer">Answer in Play ↗</a>}
+  </aside>;
+}
+function Now({ snapshot,feed }: { snapshot: HudSnapshot;feed:HudFeed }) {
   const { now, cast, quests: q } = snapshot;
   const quests = Array.isArray(q) ? q : (q?.items ?? []);
   const clock = new Date(now.clockEpochMs);
@@ -78,6 +92,7 @@ function Now({ snapshot,feed }: { snapshot: Snapshot;feed:HudFeed }) {
   const title = placeTitle(heading(cast?.place), scene === "Main timeline" ? "" : scene)
     || heading(cast?.branchLabel) || heading(cast?.worldTitle) || "Current scene";
   return <div class="hud-body stack">
+    <NowStrip snapshot={snapshot} />
     <section class="hud-scene stack">
       <div class="hud-line"><span class="eyebrow">Current scene</span>
         {!now.calendar && <time title="Story time">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" })}</time>}</div>
@@ -197,9 +212,9 @@ function Update({ feed }: { feed: HudFeed }) {
     </article>
   </section>;
 }
-export interface HudProps { feed: HudFeed; visible?: boolean }
-export function HudApp({ feed, visible }: HudProps) {
-  const { snapshot, status, rejected } = useFeed(feed, visible);
+export interface HudProps { feed: HudFeed; visible?: boolean; liveStore?: import("../live-store").ObservableLiveTurnStore }
+export function HudApp({ feed, visible, liveStore }: HudProps) {
+  const { snapshot, status, rejected } = useFeed(feed, visible, liveStore);
   const [tab, select] = useState("Now");
   const cast = snapshot?.cast;
   const title = heading(cast?.worldTitle) || heading(snapshot?.now.label) || "Story Companion";
