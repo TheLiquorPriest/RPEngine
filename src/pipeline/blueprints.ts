@@ -13,12 +13,12 @@ import { loadBlueprintGuidance } from "./zones";
 import type { BranchRef, BranchHead } from "./phase-a/store";
 import type { Intersection } from "./promises/clerk";
 
-export async function writePressures(tx:TransactionSql,ref:BranchRef,result:BlueprintSuccess,mounts?:BlueprintMount[]) {
+export async function writePressures(tx:TransactionSql,ref:BranchRef & {takeId?:string},result:BlueprintSuccess,mounts?:BlueprintMount[]) {
   if (result.dryRun || !result.salienceSignals.length) return;
   const bundles = new Map((mounts ?? await readBlueprintMounts(tx,ref)).map(m=>[m.blueprintId,m.bundle]));
   const byActor = new Map<string,WorkingSlot[]>();
   for (const {actorId,blueprintId,emitterId,text} of result.salienceSignals) {
-    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const};
+    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const,takeId:ref.takeId};
     const slots = byActor.get(actorId) ?? await listTier1Slots(tx,key);
     const emitters = bundles.get(blueprintId)?.salienceEmitters;
     const capacity = emitters?.find(e=>e.emitterId===emitterId)?.maxSlotsPerActor ?? 1;

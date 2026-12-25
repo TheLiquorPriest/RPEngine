@@ -16,7 +16,7 @@ import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
-import { history } from "./history";
+import { history, withTurnDeletion } from "./history";
 import { stage, uploadMedia } from "../routes/stage";
 import { worlds } from "../routes/worlds-chronicle";
 import { graph } from "../routes/world-cast-wiki";
@@ -133,9 +133,13 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   }
   if (create) c.session = await provision(c, daemon, input, path);
   try {
-    const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) : await supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
-      { db: daemon.pg.connectionUrl, method, path, params, input, w, b, viewer: { ...viewer }, session: c.session },
+    const dispatchWorker = (payload: Record<string, unknown>) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
+      { db: daemon.pg.connectionUrl, method, path, params, input: payload, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
+    const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) :
+      method === "DELETE" && path === branch + "/turns/:turnSeq"
+        ? await withTurnDeletion(c, input as { expectedHeadSeq?: number }, dispatchWorker)
+        : await dispatchWorker(input);
     if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };
       for (const id of archiveSessions) {

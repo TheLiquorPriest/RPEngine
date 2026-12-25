@@ -27,6 +27,7 @@ export interface SeatCaller {
   callerRole?: SeatRole;
   explicitShowrunnerEdit?: boolean;
   callerPrincipal?: AuthPrincipal;
+  takeId?: string;
 }
 export type MindWrite = MindKey & SeatCaller;
 
@@ -195,7 +196,7 @@ export async function recordChanges(tx: TransactionSql, key: BranchCut & SeatCal
   const result = await tx`INSERT INTO rpe_v5.rpe_kernel_receipt
       (receipt_id,world_id,branch_id,reality_id,state_seq,literary_turn_seq,take_id,world_clock_ms,actor_seat,op_kind,
         target_entity_ids,before_slice,after_slice,worded_summary,sovereignty_snapshot,created_at)
-    SELECT gen_random_uuid(),b.world_id,b.branch_id,coalesce(${key.realityId ?? null}::text,b.active_reality_id),b.head_seq,${key.literaryTurnSeq === undefined ? turn : key.literaryTurnSeq},null,
+    SELECT gen_random_uuid(),b.world_id,b.branch_id,coalesce(${key.realityId ?? null}::text,b.active_reality_id),b.head_seq,${key.literaryTurnSeq === undefined ? turn : key.literaryTurnSeq},${key.takeId ?? null}::text,
       coalesce(r.clock_epoch_ms,0),coalesce(${key.callerSeatId ?? key.callerRole ?? null}::text, change->>'actorId'),
       ${kind},ARRAY[change->>'actorId'],CASE WHEN ${domain === "belief"} THEN jsonb_build_object('belief',change->'previous') ELSE change-'next' END,
       CASE WHEN ${domain === "belief"} THEN jsonb_build_object('belief',change->'next') ELSE change-'previous' END,${kind},b.sovereignty_profile,

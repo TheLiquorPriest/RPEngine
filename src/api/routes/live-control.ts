@@ -557,12 +557,15 @@ async function receipts(c:Context) {
 }
 async function settlement(c:Context,h:Head) {
   const sql=c.sql;
+  const cut=registry(c).supersededTurnSeq(c.b);
   const [row]=await sql`with slices as (${lineage(sql,h.cut)}), waiting as (
     select t.turn_seq,t.active_take_id,t.path_epoch,case when t.phase_b1_status<>'settled' then 'clerk'
       when k.provenance->>'settlementStage'='castlife' then 'castlife' else 'keeper' end stage
     from slices l join rpe_v5.rpe_chronicle_turn t on t.world_id=${c.w} and t.branch_id=l.branch_id and t.committed_state_seq<=l.max_seq
     join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=t.branch_id and k.turn_seq=t.turn_seq and k.take_id=t.active_take_id
-    where (t.phase_b1_status<>'settled' or t.phase_b2_status<>'settled') and not exists(
+    where (t.phase_b1_status<>'settled' or t.phase_b2_status<>'settled')
+      ${cut===undefined ? sql`` : sql`and t.turn_seq<${cut}`}
+      and not exists(
       select from slices n join rpe_v5.rpe_chronicle_turn v on v.world_id=t.world_id and v.branch_id=n.branch_id
         and v.turn_seq=t.turn_seq and v.committed_state_seq<=n.max_seq where n.ord>l.ord)
     order by t.turn_seq limit 1

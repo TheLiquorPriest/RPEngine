@@ -32,7 +32,7 @@ interface Waiting { sensoryId: string; actorId: string; perceivedText: string; c
 type Subjective = Pick<Reflection,"sensoryId" | "subjectiveText"> &
   Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge" | "claims">>;
 
-async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string, seq: number,
+async function encodeActor(tx: TransactionSql, ref: BranchRef & { takeId?: string }, realityId: string, seq: number,
   actorId: string, page: Waiting[], stateSeq: number, reflected?: readonly Subjective[] | void) {
   const key = { worldId: ref.worldId, branchId: ref.branchId, actorId };
   const slots = await listTier1Slots(tx,key);
@@ -43,7 +43,7 @@ async function encodeActor(tx: TransactionSql, ref: BranchRef, realityId: string
   const reflections = new Map(reflected?.map(r => [r.sensoryId,r]));
   if (reflected && (reflections.size !== page.length || reflected.length !== page.length ||
     reflected.some(r => !byId.has(r.sensoryId)))) throw problem("membrane_forbidden",403);
-  const input = { ...key, callerRole: "Keeper" as const, realityId, turnSeq: seq, literaryTurnSeq: seq, stateSeq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
+  const input = { ...key, callerRole: "Keeper" as const, takeId: ref.takeId, realityId, turnSeq: seq, literaryTurnSeq: seq, stateSeq, throughTurnSeq: seq, sensoryIds: [...byId.keys()],
     encode(perceptions: readonly Perception[]): Reflection[] {
       return perceptions.map(p => {
         const source = byId.get(p.sensoryId);
@@ -105,9 +105,9 @@ async function waiting(sql: DB, ref: BranchRef, reality: string, seq: number, cl
 
 // One replacement per seat, after all its immutable evidence is recorded. Keep older
 // episodes addressable when a scene pressure is displaced or the scene closes.
-async function takeIn(tx:TransactionSql,ref:BranchRef,seq:number,stateSeq:number,scene:Map<string,string>,close=false) {
+async function takeIn(tx:TransactionSql,ref:BranchRef & { takeId?: string },seq:number,stateSeq:number,scene:Map<string,string>,close=false) {
   for (const [actorId,text] of scene) {
-    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const,literaryTurnSeq:seq};
+    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const,literaryTurnSeq:seq,takeId:ref.takeId};
     const seat=await storedSeat(tx,key);
     if (!seat) continue;
     const slots=positions(seat.workingSlots);
@@ -135,7 +135,7 @@ async function takeIn(tx:TransactionSql,ref:BranchRef,seq:number,stateSeq:number
   }
 }
 
-export async function consolidate(tx: TransactionSql, ref: BranchRef, reality: string, seq: number,
+export async function consolidate(tx: TransactionSql, ref: BranchRef & { takeId?: string }, reality: string, seq: number,
   scope: Intersection | undefined, stateSeq: number, clock: number, scene=new Map<string,string>(),close=false) {
   if (scope && !scope.placeIds?.length && !scope.actorIds?.length && !scope.entityIds?.length)
     return { sensory: 0, promises: 0, intersectionMs: 0 };

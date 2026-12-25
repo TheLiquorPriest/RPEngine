@@ -197,7 +197,7 @@ async function encodeBatch(sql: MindSql, input: Consolidation, waiting: Percepti
     })));
     for (const r of successful) for (const claim of r.claims) {
       await writeBelief(tx,{ ...claim, worldId, branchId, actorId, realityId:r.realityId, callerRole: "Keeper",
-        turnSeq:r.turnSeq, supportingEpisodeIds:[r.memoryId], epistemicMode:claim.epistemicMode ?? "firsthand" },head);
+        takeId: input.takeId, turnSeq:r.turnSeq, supportingEpisodeIds:[r.memoryId], epistemicMode:claim.epistemicMode ?? "firsthand" },head);
     }
     return rows.count;
   });
