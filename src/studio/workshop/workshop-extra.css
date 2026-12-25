@@ -98,6 +98,9 @@
 .company-workspace pre { max-height: 52dvh; overflow: auto; overscroll-behavior: contain; }
 .company-workspace .sys-file { gap: var(--space-1); justify-items: start; min-height: 44px; }
 .company-workspace .sys-file .pill { white-space: normal; text-align: start; }
+.company-workspace .sys-file[aria-pressed="true"] .pill {
+  background: var(--bg-canvas); color: var(--fg-primary); border-color: transparent;
+}
 .company-workspace .archive-view mark { background: var(--accent); color: var(--fg-on-accent); }
 .company-compare { display: grid; gap: var(--space-3); grid-template-columns: repeat(2,minmax(0,1fr)); }
 @media (max-width: 1023px) {
