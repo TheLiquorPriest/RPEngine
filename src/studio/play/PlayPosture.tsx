@@ -90,8 +90,13 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const [sent,echo] = useState<SentInput>();
   const [heldTake, rememberHold] = useState<string>();
   const seat = useRead(async signal => {
-    if (active && !readOnly && seatId && page) return pov.get<{inTheWorld?: {understudyMode?:string}}>(
-      "/cast/"+encode(seatId)+"/mind?limit=1&asOfStateSeq="+head,signal);
+    if (!active || readOnly || !seatId || !page) return undefined;
+    try {
+      return await pov.get<{inTheWorld?: {understudyMode?:string}}>("/cast/"+encode(seatId)+"/mind?limit=1&asOfStateSeq="+head,signal);
+    } catch (error) {
+      if (error instanceof StudioError && error.error.code === "not_found") return undefined;
+      throw error;
+    }
   },[pov,seatId,active,readOnly,!!page,head]);
   const delegated = seat.data?.inTheWorld?.understudyMode === "free";
   const [prefill, prefix] = useState("");

@@ -200,6 +200,11 @@
     - var(--safe-top) - var(--safe-bottom) - 76px);
 }
 .st-nav .pill { margin-inline-start: 8px; }
+.st-nav button[aria-current="page"] .pill {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  color: inherit;
+  border-color: color-mix(in srgb, currentColor 32%, transparent);
+}
 .st-stage .live-board {
   display: flex; flex-direction: column; gap: 8px;
   height: max(620px,var(--live-height));
@@ -215,6 +220,8 @@
   background: var(--bg-surface); border: 1px solid var(--border-subtle);
 }
 .live-board .live-head h2 { font-size: var(--text-xl); margin-inline-end: auto; }
+.live-head > .row { flex-wrap: wrap; }
+.live-head button { white-space: nowrap; overflow-wrap: normal; flex: 0 0 auto; }
 .live-head > .row > .pill { color: var(--tone-info); }
 .live-head > .row > small, .live-controls > strong { margin-inline-end: auto; }
 .live-controls > strong { color: var(--accent); }
@@ -356,8 +363,8 @@
   .st-stage.st-operations { padding-inline: 8px; }
   .live-board .live-head { padding: 4px; }
   .live-board .live-head h2 { font-size: var(--text-lg); }
-  .live-head > .row > button { flex: 1; font-size: 13px; padding-inline: 4px; }
-  .live-head > .row > h2 { flex: 1 0 52%; }
+  .live-head > .row > button { flex: 1 1 auto; font-size: 13px; padding-inline: 8px; }
+  .live-head > .row > h2 { flex: 1 0 auto; }
   .live-head > .row > .pill { margin-inline-end: 8px; }
   .live-board .live-footer { padding-block: 6px; max-height: none; overflow: visible; }
   .live-footer > :is(.live-receipts,.live-chips) { max-height: 15dvh; overflow-y: auto; }

@@ -8,8 +8,9 @@
   grid-template-rows: auto auto minmax(0, 1fr) auto auto; position: relative;
 }
 .play-canvas { display: contents; }
-.play-tools { grid-area: 1/1; display:grid; align-items:center; grid-template-columns:minmax(0,1fr) 44px 44px; height:44px; padding-inline:var(--gutter); }
-.play-tools > button { min-width:0; width:100%; min-height:44px; }
+.play-tools { grid-area: 1/1; display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto auto; min-height:44px; padding-inline:var(--gutter); }
+.play-tools > button { min-width:44px; width:100%; min-height:44px; }
+.play-tools > button:not(.play-scene) { white-space:nowrap; overflow-wrap:normal; }
 .play-brief label { display: grid; gap: 6px; }
 .play-brief .pill { justify-self: start; }
 .play-tools dialog form.row { display:flex; flex-flow:row wrap; }
