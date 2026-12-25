@@ -515,14 +515,19 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const finished=Promise.allSettled(jobs);
         const feeds=async(m:typeof selected.movements[number])=>{
           const sections=run.sections.filter(b=>m.feedsFromSectionIds.includes(b.id));
-          const needed=new Set([...m.commitments,...sections.flatMap(b=>b.members ?? [])]);
+          // Only active seats select bids. The writer receives the remaining commitments as prose.
+          const knownActors=new Set(requests.flatMap(({actor,person})=>person ? [actor,person.entityId] : [actor]));
+          const seatCommitments=m.commitments.filter(c=>knownActors.has(c) || knownActors.has(c.replace(/^character:/,"")));
+          const proseCommitments=m.commitments.filter(c=>!knownActors.has(c) && !knownActors.has(c.replace(/^character:/,"")));
+          const needed=new Set([...seatCommitments,...seatCommitments.map(c=>c.replace(/^character:/,"")),
+            ...sections.flatMap(b=>b.members ?? [])]);
           const bids=await Promise.all(jobs.filter((_,i)=>{
             const {actor,person}=requests[i];
             if (needed.has(actor) || person && needed.has(person.entityId)) return true;
-            return person ? (!person.placeId || person.placeId===m.placeId) : !m.commitments.length;
+            return person ? (!person.placeId || person.placeId===m.placeId) : !seatCommitments.length;
           }));
-          run.closeFeeds([...sections.map(b=>b.id),...bids.flatMap(b=>[b.actor,b.actor.replace(/^character:/,"")])]);
-          return bids;
+          run.closeFeeds([...sections.map(b=>b.id),...bids.flatMap(b=>[b.actor,b.actor.replace(/^character:/,"")]),...proseCommitments]);
+          return {bids,proseCommitments};
         };
         try {
           const concurrentAuthor=requests.findIndex(r=>r.actor===author);
@@ -539,7 +544,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
               const index=inputCount+selected.movements.findIndex(item=>item.partId===m.partId);
               let prose:string;
               do {
-                const bids=await feeds(m);
+                const {bids,proseCommitments}=await feeds(m);
                 await respond(plan);
                 await run.ready();
                 await run.check("draft.accept");
@@ -548,6 +553,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
                 movement.revision=run.lockedRevision;
                 const sections=run.sections.filter(b=>m.feedsFromSectionIds.includes(b.id) || b.id==="owner-note");
                 const request={partId:m.partId,artifactId:run.replyId,sections,revision:movement.revision,
+                  commitments:proseCommitments,
                   expectedRevision:(await client.readArtifact({id:run.replyId}))?.revision,
                   input:plan.inputFor(roles[writer.role]),outcomes:plan.outcomes,retelling:plan.retelling,
                   revisionNote:notes.get(m.partId),bids:bids.filter(b=>b.reply && (!b.placeId || b.placeId===m.placeId))
