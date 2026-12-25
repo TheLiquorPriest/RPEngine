@@ -1,6 +1,8 @@
 // CORE §§5.2–3, 6.1, 6.4. Declarative company plans, workflow obligations and player authority.
 import type { Sql } from "postgres";
-import { compile, obj, str, opt, arr, bool, num, oneOf, union } from "@earendil-works/pi-schema";
+import { compile, obj, str, opt, arr, bool, num, oneOf } from "@earendil-works/pi-schema";
+import { parseFrontmatter } from "rp-harness";
+import { parseWorkflow, workflowPath as validPath } from "../../guidance/workflows";
 import { effective, readCut } from "../../kernel/cow/read";
 import type { FiveChannelInput, UnderstudyMode } from "../../kernel/types";
 import { lineage, seatRow } from "../../minds/tiers/access";
@@ -122,7 +124,7 @@ export async function directiveDefault(sql:Sql,ref:BranchRef) {
   return !!row.directive;
 }
 export function agency(beat:Beat,cast:readonly Participant[],players:readonly PlayerInput[],consulted:ReadonlySet<string>,
-  submitted?:Beat) {
+  submitted?:Beat,approved?:(actorId:string,action:string)=>boolean) {
   for (const thought of extractAndStripThoughtSpans(beat.prose).thoughts) {
     const person=cast.find(p=>p.entityId===thought.seatId);
     if (!person?.human) continue;
@@ -138,7 +140,7 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
     if (channel==="speech" && submitted?.playerSeatId===id && submitted.prose===beat.prose) return;
     if (seat?.human || players.some(p=>p.seatId===id)) {
       if (!seat || seat.mode==="off" || seat.mode==="mind") violation();
-      if (seat.mode==="spirit") {
+      if (seat.mode==="spirit" && !approved?.(id,action)) {
         const player=players.find(p=>p.seatId===id);
         if (channel==="speech" && !player?.channels.speech && silence.test(player?.channels.action?.toLowerCase() ?? "")) violation();
         withinIntent(channel==="speech" ? playerIntent(player) : player?.channels.action,action);
@@ -147,6 +149,9 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
     }
     if (!consulted.has(id) && (!seat?.human || seat.mode!=="free" || beat.mode==="told")) violation();
   };
+  for (const act of attributedActs(beat)) check(act.actorId,act.action,act.channel);
+}
+export function attributedActs(beat:Beat) {
   // One declared line can span several attributions in the final prose.
   const utterances=new Map<string,string[]>();
   for (const span of beat.speakerSpans ?? []) {
@@ -154,8 +159,8 @@ export function agency(beat:Beat,cast:readonly Participant[],players:readonly Pl
     lines.push(beat.prose.slice(span.start,span.end));
     utterances.set(span.speakerEntityId,lines);
   }
-  for (const [id,lines] of utterances) check(id,lines.join("\n"),"speech");
-  for (const m of [...beat.mutations ?? [],...attributedMutations(beat.receipts)]) check(m.actorId,m.action,"action");
+  return [...Array.from(utterances,([actorId,lines])=>({actorId,action:lines.join("\n"),channel:"speech" as const})),
+    ...[...beat.mutations ?? [],...attributedMutations(beat.receipts)].map(m=>({...m,channel:"action" as const}))];
 }
 
 // Mechanical receipts can come from a resolution or a host tool. Only an
@@ -190,24 +195,16 @@ export function assertGrowthAuthority(person:Participant,principalKind:string,se
     throw problem("player_agency_violation",403);
 }
 const name=str({minLength:1});
-const fact=union([str(),num(),bool()]);
-const requirement=obj({id:name,kind:name,mustLock:opt(bool()),requiresFreshLock:opt(name),before:opt(arr(name)),
-  when:opt(obj({field:name,op:oneOf(["gt","gte","eq","lt","lte"]),value:fact}))});
-const obligations=compile(arr(requirement));
 export function workflowPath(id:string) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id)) throw problem("schema_invalid");
-  return "workflows/"+id+".md";
+  const path="workflows/"+id+".md";
+  if (!validPath(path)) throw problem("schema_invalid");
+  return path;
 }
 export async function loadWorkflow(id:string,read:(path:string)=>Promise<string>,takeId:string) {
   const text=await read(workflowPath(id));
-  const block=/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
-  if (!block || !text.slice(block[0].length).trim()) throw problem("schema_invalid");
-  const data=Bun.YAML.parse(block[1]) as {requiredArtifacts?:unknown};
-  if (!data || typeof data!=="object" || Array.isArray(data)) throw problem("schema_invalid");
-  const raw=data.requiredArtifacts ?? [];
-  if (!obligations.check(raw) || new Set(raw.map(r=>r.id)).size!==raw.length) throw problem("schema_invalid");
-  if (["line","ruling"].includes(id) && raw.length) throw problem("invalid_workflow",409);
-  const ids=new Map(raw.map(r=>[r.id,r.kind==="BeatOutline"?"outline-"+takeId:r.id+"-"+takeId]));
+  const {required:raw}=parseWorkflow(text,id);
+  if (parseFrontmatter(text).disabled || ["line","ruling"].includes(id) && raw.length) throw problem("invalid_workflow",409);
+  const ids=new Map(raw.map(r=>[r.id,(r.kind==="BeatOutline"?"outline":r.kind==="ReplyDraft"?"reply":r.id)+"-"+takeId]));
   const required=raw.map(r=>({...r,id:ids.get(r.id)!,...r.requiresFreshLock &&
     {requiresFreshLock:ids.get(r.requiresFreshLock) ?? r.requiresFreshLock}}));
   return {workflow:id,turnId:takeId,required,text};

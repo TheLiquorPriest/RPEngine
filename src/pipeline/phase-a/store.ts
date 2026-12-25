@@ -15,6 +15,7 @@ export interface BranchHead {
   sovereigntyProfile?: import("../../kernel/types").SovereigntyProfile;
   storySource: "replies" | "everyone"; lastTurnSeq: number; lastTurnBranchId: string | null;
   lastTurnActiveTake: string | null; lastTurnB1Status: string | null; lastTurnRevision: number;
+  lastTurnEpoch:number;
   lastCommittedStateSeq: number;
 }
 export type Data = Record<string, unknown>;
@@ -34,14 +35,14 @@ export async function lockBranch(tx: TransactionSql, ref: BranchRef, expectedHea
       b.sovereignty_profile AS "sovereigntyProfile",b.story_source_mode AS "storySource", r.clock_epoch_ms AS clock, r.clock_rate_ratio AS rate,
       coalesce(nullif(k.post_turn_state_seq,0),t.committed_state_seq,0)::float8 AS "lastCommittedStateSeq",
       b.head_turn_seq::float8 AS "lastTurnSeq",t.branch_id AS "lastTurnBranchId",
-      t.active_take_id AS "lastTurnActiveTake",t.phase_b1_status AS "lastTurnB1Status",
+      coalesce(t.path_epoch,0)::float8 AS "lastTurnEpoch",t.active_take_id AS "lastTurnActiveTake",t.phase_b1_status AS "lastTurnB1Status",
       coalesce((k.provenance->>'revision')::int,0) AS "lastTurnRevision"
     FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_reality r
       ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
     LEFT JOIN LATERAL (
       SELECT latest.* FROM lineage l
       CROSS JOIN LATERAL (
-        SELECT c.branch_id,c.turn_seq,c.active_take_id,c.phase_b1_status,c.committed_state_seq FROM rpe_v5.rpe_chronicle_turn c
+        SELECT c.branch_id,c.turn_seq,c.active_take_id,c.path_epoch,c.phase_b1_status,c.committed_state_seq FROM rpe_v5.rpe_chronicle_turn c
         WHERE c.turn_seq=b.head_turn_seq AND ${visibleTurn(tx)}
         ORDER BY c.turn_seq DESC LIMIT 1
       ) latest ORDER BY latest.turn_seq DESC,l.hop DESC LIMIT 1
@@ -77,6 +78,8 @@ export function perceived(w:Witness) {
   return w.clarity==="muffled" || w.clarity==="indistinct" ? JSON.stringify(w.token ?? muffledToken(text)) : text;
 }
 export interface Beat {
+  filings?:import("../company/lanes").Filing[];
+  reviewedObjections?:import("../company/lanes").ReviewedObjection[];
   sceneFocalizerActorId?:string;
   membraneAcl?:BeatMembraneAcl;
   entryPoints?:EntryPoints;

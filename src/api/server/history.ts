@@ -22,7 +22,7 @@ import { projectWitnesses } from "../../pipeline/phase-a/spatial";
 import { readScopedFile } from "../system/files";
 import { promptConfig } from "../system/company";
 import { literalBrackets, extractAndStripThoughtSpans, parseFiveChannelInput, sanitizeProseAndExtractSpeakers } from "../../pipeline/prose";
-import { createRphTurnHost, recoverPhaseA1Turn, routeTurn, type RphHostOptions, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
+import { checkPredecessor, createRphTurnHost, recoverPhaseA1Turn, routeTurn, type RphHostOptions, type Beat, type RphTurnHost, type Witness } from "../../pipeline/phase-a";
 import { beatSlice, lockBranch, storedBeats, takeAt, visibleTurn, type BranchHead, type BranchRef } from "../../pipeline/phase-a/store";
 import { lineage } from "../../minds/tiers/access";
 import { matchingRetcons, readRetconFences, retconContinuityBadge } from "../../wiki/compiler";
@@ -182,9 +182,12 @@ export const turnScene=defineAsyncOp({
   },
 });
 
-async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=false) {
+async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=false,admitted?:BranchHead) {
   const {sql}=c,scope=ref(c);
-  const current=await sql.begin(tx=>lockBranch(tx,scope,input.expectedHeadSeq));
+  // Only the initial request compares the caller's state revision. Scene
+  // refreshes are part of that admitted turn, even while B1 or B2 advances.
+  const current=await sql.begin(tx=>lockBranch(tx,scope,admitted ? undefined : input.expectedHeadSeq));
+  if (admitted) checkPredecessor(current,admitted);
   const actor=seatId && await getEntityHead(sql,{ ...scope,entityId:seatId,realityId:current.realityId });
   const focalizer=input.sceneFocalizerActorId && await getEntityHead(sql,{...scope,
     entityId:input.sceneFocalizerActorId,realityId:current.realityId});
@@ -291,6 +294,9 @@ async function externalSeats(c:Context,retry?:RetryModel):Promise<NonNullable<Rp
     speak:(host,actor,text,plan,role)=>forSeat(actor,role).speak(host,actor,text,plan,role),
   };
 }
+function blueprintExecutor(c:Context):import("../../blueprints").BlueprintExecutor {
+  return {execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})};
+}
 async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,turn?:ActiveTurnState,retryModel?:RetryModel) {
   const {daemon,providers}=c.owner!,registry=turnsFor(daemon);
   if (!turn) {
@@ -301,18 +307,26 @@ async function withHost<T>(c:Context,fn:(host:RphTurnHost)=>Promise<T>,turn?:Act
     const [external,model,studio]=await Promise.all([externalSeats(c,retryModel),providers.model ?? defaultSavedModel(c.sql),
       c.sql.begin("isolation level repeatable read read only",tx=>promptConfig(tx,c))]);
     c.signal.throwIfAborted();
-    await using host=await createRphTurnHost(c.sql,{...ref(c),daemon,model,external,studio,retryModel,
+    await using host=await createRphTurnHost(c.sql,{...ref(c),daemon,model,external,studio,retryModel,continuation:turn?.workflowKind==="continue",
+      trackHorizon:work=>registry.trackHorizon(work),
       flightLog:c.owner!.flightLog,...turn && progress(c,turn),
       async guidance(path) {
         const file=await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true});
         return file.off ? "" : file.content;
+      },
+      async editor(part,{client,artifactId,input,review}) {
+        const draft=await client.readArtifact({id:artifactId});
+        const current=draft?.parts?.find(p=>p.partId===part.partName);
+        if (!draft || draft.locked || current?.revision!==part.revision) conflict();
+        await review({artifactId,part:part.partName,expectedRevision:draft.revision,prose:part.prose,
+          speakerSpans:part.speakerSpans,beatIds:part.beatIds,input});
       },
       async project(beat,plan) {
         if (!beat.witnesses) beat.witnesses=await projectWitnesses(c.sql,ref(c),beat,plan.stateSeq);
       },
       context:withAbortSignal(c.signal,BACKGROUND_CONTEXT) });
     if (host.salience && providers.transport) host.salience.transport=providers.transport;
-    host.blueprintExecutor={execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})};
+    host.blueprintExecutor=blueprintExecutor(c);
     host.guidanceRoot=providers.workspace;
     c.session=host.multiplex.id;
     return await fn(host);
@@ -356,10 +370,11 @@ function includeInput(host:RphTurnHost) {
 }
 async function submit(c:Context,host:RphTurnHost,prepared:Prepared) {
   const {seatId,input:q}=prepared;
+  host.admissionHead=prepared.current;
   const scene=await sceneParts(c,prepared);
   // The barrier can move a speaker or a witness. Checkpoint only the post-settlement parts.
   host.refreshScene=async seq=>{
-    const next=await sceneParts(c,await prepare(c,{...q,expectedHeadSeq:seq},seatId,c.viewer.veilPolicy==="open"));
+    const next=await sceneParts(c,await prepare(c,{...q,expectedHeadSeq:seq},seatId,c.viewer.veilPolicy==="open",prepared.current));
     scene.parts.splice(0,scene.parts.length,...next.parts);
     if (input.players[0]) input.players[0].placeId=next.placeId;
     return {placeIds:next.placeId ? [next.placeId] : []};
@@ -384,8 +399,9 @@ async function prepareTable(c:Context,q:Static<typeof resolve>) {
   return {current,ready,round};
 }
 async function resolveTable(c:Context,host:RphTurnHost,{current,ready,round}:Awaited<ReturnType<typeof prepareTable>>) {
+  host.admissionHead=current;
   const gather=async (expectedHeadSeq:number)=>Promise.all(ready.map(async s=>sceneParts(c,await prepare(c,
-    {expectedHeadSeq,channels:s.channels,newestInputMode:"normal",oocMode:"turn_direction"},s.seatId))));
+    {expectedHeadSeq,channels:s.channels,newestInputMode:"normal",oocMode:"turn_direction"},s.seatId,false,current))));
   const scenes=await gather(current.headSeq);
   const players=scenes.map((s,i)=>({seatId:ready[i].seatId,channels:s.channels,placeId:s.placeId,
     quotedSpeech:quotedSpeech(ready[i].rawInput,s.channels)}));
@@ -459,7 +475,7 @@ async function resume(c:Context,host:RphTurnHost,turn:ActiveTurnState,q:Recovery
   if (journal.completed || journal.running || !journal.checkpoint) conflict();
   const {input}=JSON.parse(journal.checkpoint);
   if (input.worldId!==c.w || input.branchId!==c.b) denied();
-  if (input.expectedHeadSeq!==turn.headSeq) conflict();
+  if (!input.predecessor && input.expectedHeadSeq!==turn.headSeq) conflict();
   if (input.playerParts) includeInput(host);
   if (retry?.persist && retry.model) await persistModel(c,retry.model);
   const appRetry=journal.seatId && retry?.saved?.snapshot.faultKind==="acp" &&
@@ -520,10 +536,10 @@ async function admit(c:Context,submission:TurnSubmission,respondAsync?:boolean,r
           case "send": return submit(context,host,prepared!);
           case "resolve": return resolveTable(context,host,staged!);
           case "recover": return resume(context,host,turn,s.input,retry);
-          case "swipe": return play(context,host,{situation:"swipe",input:{...at,...s.input,expectedHeadSeq:headSeq,
+          case "swipe": return play(context,host,{situation:"swipe",input:{...at,...s.input,takeId,expectedHeadSeq:headSeq,
             play:async plan=>({beats:await host.retell(at,{operation:"swipe",takeId:plan.takeId,mode:plan.mode,
               lockedReceipts:plan.lockedReceipts,feedback:plan.feedback,seed:plan.seed,outcomes:plan.outcomes}),outcomes:plan.outcomes})}});
-          case "revise": return play(context,host,{situation:"revise",input:{...at,...s.input,expectedHeadSeq:headSeq,
+          case "revise": return play(context,host,{situation:"revise",input:{...at,...s.input,takeId,expectedHeadSeq:headSeq,
             write:async (instructions,fromBeatIndex,takeId)=>host.retell(at,{operation:"revise",takeId,
               feedback:[instructions],fromBeatIndex})}});
           case "continue": return play(context,host,{situation:"continue",input:{...at,...s.input,expectedHeadSeq:headSeq},
@@ -606,7 +622,7 @@ export const history:Route[]=[
     c=>abortTurn(c,target(c).turnSeq),"main"),
   route("POST",turn+"/recover","owner_any_veil",recover,recoverTurn,"main"),
   route("POST",turn+"/run-pending-updates","owner",obj({}),async c=>{
-    return await runPromiseDag(c.sql,target(c),c.owner!.providers.consolidation(c));
+    return await runPromiseDag(c.sql,target(c),c.owner!.providers.consolidation(c),blueprintExecutor(c));
   },"main"),
   route("POST",chronicle+"/unplayed-catchup","owner",obj({ fromTurnSeq:opt(seq),toTurnSeq:opt(seq),...revision }),async (c,q)=>{
     const h=await c.sql.begin(tx=>lockBranch(tx,ref(c),q.expectedHeadSeq));

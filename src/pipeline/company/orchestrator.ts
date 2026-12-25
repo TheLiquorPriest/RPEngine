@@ -1,40 +1,53 @@
 // CORE §§3.3, 5–6, 7.2, 8.4, RPH §§2,8. Chord owns the standing seats and publishes each
 // draft revision. SQL settlement consumes Pi's staged envelopes without waking a model.
-import { BACKGROUND_CONTEXT, withCancel, withoutAbortSignal, type Context } from "@earendil-works/chord/context";
-import { createSession, type LiveState, type EntryRecord } from "@earendil-works/pi-durable";
-import { openSessionClient, openPostgresStorage, seatId, type RphDaemonHandle,
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { createSession } from "@earendil-works/pi-durable";
+import { openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
 import { flightEvents, type TurnProgress } from "../phase-a/progress";
-import { resolveSeat as lookupSeat, identity } from "../phase-a/standing";
-import { projectWitnesses, acousticCue } from "../phase-a/spatial";
-import { mapParallel } from "pi-multiplex";
-import { companyPlan, companyPlanSchema, loadWorkflow, skipTrial, skipTrialSchema, mindContract, mindReply, playerIntent, quotedSpeech, roster, agency, violation, withinIntent, type Participant, type PlayerInput } from "./workflows";
+import { resolveSeat as lookupSeat, identity, roles } from "../phase-a/standing";
+import { acousticCue } from "../phase-a/spatial";
+import { compile, obj, oneOf, bool, opt, str, arr } from "@earendil-works/pi-schema";
+import { getTier3Self } from "../../minds/tiers";
+import { resolveCastObjection } from "../../minds/growth";
+import { flightLog } from "../../kernel/log";
+import { submit, openManagedSessionClient, type Observation } from "./session";
+export { openManagedSessionClient } from "./session";
+import { companyPlan, companyPlanSchema, loadWorkflow, skipTrial, skipTrialSchema, mindContract, mindReply, playerIntent, roster, violation, withinIntent, type Participant, type PlayerInput } from "./workflows";
 import { materialize, type SeatRun } from "../phase-a/material";
-import { extractAndStripThoughtSpans, projectProse } from "../prose";
+import { extractAndStripThoughtSpans, projectProse, sanitizeProseAndExtractSpeakers } from "../prose";
 import { recordSeatPrompt } from "../zones";
 import { resolve } from "node:path";
 import { laneRoles, CompanyRun, claimSteers } from "./lanes";
-import { restoreTranscripts, runEpoch } from "./checkpoints";
+import { retell } from "./retell";
+import { runEpoch } from "./checkpoints";
 import { ClaimGate, claimKeys } from "../claims";
-import { trustedSpeaker, directInput, takeIn } from "./passthrough";
+import { trustedSpeaker, directInput, takeIn, saveHorizon } from "./passthrough";
 import type { StudioConfig } from "../../guidance/studio";
 import type { EntryPoints } from "../phase-a/store";
 import type { Sql } from "postgres";
 import { checkProtectedUnknowns } from "../../kernel/entities/locks";
 import { branch } from "../../kernel/cow/read";
 import type { TurnHost, Deliberation } from "../phase-a/index";
-import { composeDraft } from "../phase-a/draft";
-import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data, type StoredBeat } from "../phase-a/store";
+import type { ReplyDraftPart } from "../phase-a/draft";
+import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, type Data } from "../phase-a/store";
 
+const lineReviewSchema=obj({voiceTrue:bool(),spontaneousTransfer:bool(),bindingCommitment:bool(),
+  clerkPromiseIds:arr(str({minLength:1})),returnToSpeaker:opt(str({minLength:1}))});
+const objectionSchema=obj({disposition:oneOf(["kept","ask","revise"]),reason:str({minLength:1})});
+const releaseSchema=obj({decision:oneOf(["release","revise"]),partIds:opt(arr(str({minLength:1}))),reason:opt(str())});
+const clerkEscalationSchema=obj({clerkPromiseIds:arr(str({minLength:1}),{minItems:1})});
+const validEscalation=compile(clerkEscalationSchema);
+const validLine=compile(lineReviewSchema),validObjection=compile(objectionSchema),validRelease=compile(releaseSchema);
 type Model = { provider: string; modelId: string };
-type Assistant = Extract<NonNullable<EntryRecord["model"]>[number],{ role:"assistant" }>;
-type Reply = { text:string } & Partial<Pick<Assistant,"usage" | "model" | "provider">>;
 export interface RphTurnHost extends TurnHost, AsyncDisposable {
   retell: (ref: TurnRef, change: { operation: "swipe" | "revise" | "continue"; fromBeatIndex?: number;
     player_channels?:PlayerInput["channels"];takeId?:string;mode?:"play_carry"|"afresh";lockedReceipts?:readonly Data[];feedback?: readonly string[]; seed?: string; outcomes?: Data; preceding?: string }) => Promise<Beat[]>;
   impersonate: (actorId: string, mode: "spirit" | "free", intent: string) => Promise<string>;
 }
 export interface RphHostOptions extends BranchRef, TurnProgress {
+  continuation?:boolean;
+  trackHorizon?:(work:Promise<void>)=>void;
   retryModel?: Model & {role:string;seatId?:string;external?:boolean};
   guidance?:(path:string)=>Promise<string>;
   studio?:{config:StudioConfig;reminder?:string|null};
@@ -49,176 +62,10 @@ export interface RphHostOptions extends BranchRef, TurnProgress {
   onRelease?: TurnHost["onRelease"];
   salience?: TurnHost["salience"];
   verifyLine?: TurnHost["verifyLine"];
-  editor?: TurnHost["editor"];
+  editor?:(part:ReplyDraftPart,draft:{client:SessionClient;artifactId:string;input:ReturnType<Deliberation["inputFor"]>;
+    review:(request:Data)=>Promise<string>})=>Promise<void>;
   observe?: (plan: Deliberation, beat: Beat) => Promise<Pick<Beat,"placeId" | "entityIds" | "witnesses">>;
 }
-type Observation = {
-  input(id:number):void;
-  tool(name:string):void;
-  thinking(preview:string|undefined,writing:boolean):void;
-};
-
-// Attach the observer before submission. A fast model may already be done
-// when the request receipt arrives, and intermediate tool calls are not prose.
-async function submit(client: SessionClient, text: string, requestId: string, progress: Observation, signal: AbortSignal | undefined,runEpochId:string,
-  standing?:{client:SessionClient;actorId:string}) {
-  signal?.throwIfAborted();
-  const initial = client.getSnapshot().view.entries.at(-1)?.id ?? 0;
-  const answer = Promise.withResolvers<Reply>();
-  let answerId:number|undefined,receipt: number | undefined, task: number | undefined;
-  let lastEntry=initial,preview="",written=0;
-  const tools=new Set<string>();
-  function tool(id:string,name:string) {
-    if (!id || !name || tools.has(id)) return;
-    tools.add(id);
-    progress.tool(name);
-  }
-  const observe = () => {
-    if (receipt === undefined) return;
-    const { view, status } = client.getSnapshot();
-    if (status === "disconnected" || status === "failed") return answer.reject(problem("seat_disconnected",503));
-    const live = view.docs["pi.live"] as LiveState | undefined;
-    // Pi can publish a completed assistant entry between two live snapshots.
-    // Walk only this submission's new suffix and count the same call ID once.
-    let first=view.entries.length;
-    while (first && view.entries[first-1].id>lastEntry) first--;
-    for (const entry of view.entries.slice(first)) {
-      lastEntry=entry.id;
-      for (const m of entry.model ?? []) if (m.role==="assistant") for (const part of m.content) {
-        if (part.type==="toolCall") tool(part.id,part.name);
-        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
-          preview=part.thinking.slice(-480);
-          progress.thinking(preview,false);
-        }
-      }
-    }
-    if (live?.runFailure?.inputs.some(id=>id===receipt))
-      return answer.reject(Object.assign(new Error(live.runFailure.detail || live.runFailure.reason),
-        {runFailureReason:live.runFailure.reason}));
-    if (live?.run?.inputs.some(id=>id===receipt)) {
-      task = live.run.taskId;
-      progress.input(live.run.inputs[0]);
-      for (const slot of [...live.tools ?? [],...live.nestedTools ?? []]) tool(slot.callId,slot.name);
-      for (const part of live.generation?.message?.content ?? []) {
-        if (part.type==="toolCall") tool(part.id,part.name);
-        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
-          preview=part.thinking.slice(-480);
-          progress.thinking(preview,false);
-        }
-        if (part.type==="text" && part.text && written!==part.text.length) {
-          written=part.text.length;
-          progress.thinking(undefined,true);
-        }
-      }
-      return;
-    }
-    if (standing && !answerId) return;
-    const entry = view.entries.findLast(e => e.kind==="pi.assistant" &&
-      (standing ? e.id===answerId : e.id>initial && (task===undefined || e.byTaskId===task)));
-    if (entry) complete(entry);
-  };
-  function complete(entry:EntryRecord) {
-    const message=entry.model?.find(m=>m.role==="assistant");
-    if (!message || message.content.some(c => c.type === "toolCall")) return;
-    if (message.stopReason === "error" || message.stopReason === "aborted")
-      return answer.reject(new Error(message.errorMessage || message.stopReason));
-    const { usage,model,provider } = message;
-    answer.resolve({ text:message.content.map(c => c.type === "text" ? c.text : "").join(""),usage,model,provider });
-  };
-  const unsubscribe = client.subscribe(observe);
-  const abort = () => answer.reject(signal?.reason);
-  try {
-    if (standing) {
-      const {client:parent,actorId}=standing;
-      const {woken}=await parent.wakeActors({runEpochId,targets:[{actorId,text,requestId,sliceTag:runEpochId}]});
-      const wake=woken.find(w=>w.actorId===actorId);
-      if (!wake || wake.conversationId!==client.getSnapshot().view.conversation.id) throw problem("target_changed",409);
-      receipt=wake.submissionId;
-      const joined=parent.joinActors({actorIds:[actorId],submissionIds:{[actorId]:receipt},mode:"all"});
-      void joined.then(async result=>{
-        const settled=result.settled.find(s=>s.actorId===actorId && s.submissionId===receipt);
-        if (result.status!=="settled" || settled?.status!=="done" || !settled.answer)
-          return answer.reject(problem("seat_fault",502));
-        answerId=settled.answer;
-        const entry=client.getSnapshot().view.entries.find(e=>e.id===answerId) ??
-          (await client.entries({minEntryId:answerId,maxEntryId:answerId,limit:1})).items[0];
-        if (!entry || entry.id!==answerId || entry.kind!=="pi.assistant") throw problem("seat_fault",502);
-        complete(entry);
-      }).catch(answer.reject);
-    } else receipt=(await client.submit({text,requestId,runEpochId,whenBusy:"reject"})).id;
-    signal?.throwIfAborted();
-    signal?.addEventListener("abort",abort,{ once:true });
-    observe();
-    return await answer.promise;
-  } finally {
-    unsubscribe();
-    signal?.removeEventListener("abort",abort);
-    if (signal?.aborted && receipt !== undefined) await client.abort({});
-  }
-}
-
-// CORE §§1.4, 6.1. Observe worker failure before Chord starts connecting.
-// Once connected, keep the session alive for abort and cleanup until close.
-export async function openManagedSessionClient(
-  daemon: RphDaemonHandle,
-  id: string,
-  context: Context,
-  sessionScope?: () => Record<string, string> | undefined,
-): Promise<SessionClient> {
-  context.abortSignal?.throwIfAborted();
-  if (daemon.workers.state()[id]?.status === "failed")
-    await daemon.workers.retry(id, withoutAbortSignal(context));
-
-  const connectScope = withCancel(withoutAbortSignal(context));
-  let settled = false;
-  let abortedEarly = false;
-  const failed = Promise.withResolvers<never>();
-  function failConnect(error: unknown) {
-    if (settled) return;
-    settled = true;
-    abortedEarly = true;
-    connectScope.cancel();
-    failed.reject(error);
-  }
-  const obs = await daemon.workers.changes.follow({
-    advance(call) {
-      if (call.kind !== "value") return;
-      const state = (call.value as Record<string, { status?: string; error?: string } | undefined>)[id];
-      if (state?.status === "failed") failConnect(new Error(state.error || "worker_unavailable"));
-    },
-    end() {},
-  });
-  const onAbort = () => failConnect(context.abortSignal?.reason ?? new Error("aborted"));
-  try {
-    const state = obs.value[id];
-    if (state?.status === "failed") failConnect(new Error(state.error || "worker_unavailable"));
-    if (context.abortSignal?.aborted) onAbort();
-    else context.abortSignal?.addEventListener("abort", onAbort, { once: true });
-
-    const opening = openSessionClient(daemon.hostInstance, id, connectScope.context, sessionScope);
-    const guarded=opening.then(async client=>{
-      if (abortedEarly) await client.close();
-      return client;
-    });
-    const client = await Promise.race([guarded, failed.promise]);
-    settled = true;
-    const closeClient = client.close.bind(client);
-    return {
-      ...client,
-      async close() {
-        try { await closeClient(); }
-        finally { connectScope.cancel(); }
-      },
-    };
-  } catch (error) {
-    connectScope.cancel();
-    throw error;
-  } finally {
-    obs.detach();
-    context.abortSignal?.removeEventListener("abort", onAbort);
-  }
-}
-
 export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
   const { daemon, worldId, branchId, context = BACKGROUND_CONTEXT } = options;
   const { rphSessionId: id } = await branch(sql,{ worldId,branchId });
@@ -237,11 +84,17 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} LIMIT 1` : [];
     const pathEpoch=Number(row?.path_epoch ?? 0)+1;
     const runId=runEpoch({worldId,branchId,takeId,turnSeq},pathEpoch);
-    const run=new CompanyRun(client,runId,takeId,pathEpoch,context.abortSignal,options.changed);
+    const log=options.flightLog ?? flightLog;
+    const audit=(event:string,message:string,data?:Data)=>log.info({worldId,branchId,turnSeq,takeId,
+      area:"draft",event,message,data:{runId,pathEpoch,...data}});
+    const run=new CompanyRun(client,runId,takeId,pathEpoch,context.abortSignal,options.changed,audit,
+      options.continuation ? takeId+"-continue-"+crypto.randomUUID():takeId);
     run.claims=close.use(new ClaimGate(sql,{worldId,branchId},runId,author,"live_turn",context.abortSignal,
       options.flightLog,options.changed));
     options.onCompany?.(run);
-    if (options.changed) close.defer(client.subscribe(options.changed));
+    audit("run.opened","The Company opened a turn.");
+    close.defer(client.subscribe(()=>{run.observeHolds();options.changed?.();}));
+    close.defer(()=>run.disposeAmendment());
     options.onSession?.(()=>client.getSnapshot().taskGraph);
     close.defer(()=>options.onSession?.(undefined));
     const resolveSeat=async(actor:string,person?:Participant)=>{
@@ -253,13 +106,24 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       }
     };
     type Seat=Awaited<ReturnType<typeof resolveSeat>>;
-    const ensure=async(seat:Seat,systemPrompt?:string)=>{
+    const ensure=(seat:Seat,systemPrompt?:string,sessionClient=client)=>run.configure(seat.actor,async()=>{
       context.abortSignal?.throwIfAborted();
-      const actor=await client.ensureActor({...seat.settings,...systemPrompt && {systemPrompt},
+      const override=run.modelOverrides.get(seat.actor);
+      if (override && !seat.disabled) {
+        const {model,thinkingLevel,sampling}=override;
+        seat.settings={...seat.settings,model,thinkingLevel:thinkingLevel ?? seat.settings.thinkingLevel,
+          sampling:sampling===undefined ? seat.settings.sampling : sampling};
+        seat.selected=model;
+        seat.external=false;
+        seat.offline=false;
+        seat.info={...seat.info,connectionId:model.provider,connectionName:model.provider,
+          modelId:model.modelId,effort:seat.settings.thinkingLevel ?? undefined,fallbackConnectionId:undefined};
+      }
+      const actor=await sessionClient.ensureActor({...seat.settings,...systemPrompt && {systemPrompt},
         tools:seat.disabled ? []:seat.tools});
       options.onConversation?.(actor.conversationId);
       return actor;
-    };
+    });
     const refresh=async(actor:string,person?:Participant)=>{
       const seat=await resolveSeat(actor,person);
       try { await ensure(seat); return seat.info; }
@@ -295,6 +159,15 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       if (!room.getSnapshot().room.members.includes(actorId)) await room.addMember({ actorId });
     }
     let revision = room.getSnapshot().room.revision;
+    let readThrough=room.getSnapshot().room.messageCount;
+    async function authorMail(peek=false) {
+      const end=room.getSnapshot().room.messageCount;
+      if (end<=readThrough) return [];
+      const page=await room.listMessages({actorId:author,before:end+1,limit:end-readThrough});
+      const messages=page.filter(m=>m.id>readThrough && m.actorId!==author && m.delivery!=="staged");
+      if (!peek || !messages.length) readThrough=end;
+      return messages;
+    }
     // A fresh read-only snapshot sees the worker's latest commit. All writes
     // stay on SessionContract: two Pi writers would race document allocation.
     const session: TurnHost["session"] = {
@@ -304,7 +177,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         finally { await reader.close(BACKGROUND_CONTEXT); }
       },
     };
-    const claim = async (claimSummary: string) => (await checkProtectedUnknowns(sql,{ worldId,branchId,claimSummary })).verdict;
+    const claim = async (claimSummary: string) => (await checkProtectedUnknowns(sql,{ worldId,branchId,claimSummary,asOfStateSeq:run.asOfStateSeq })).verdict;
     const deliver=async (actorId:string,text:string)=>{
       const actor="character:"+actorId,channel="perception/"+actorId;
       const existing=(await client.listRoomsForActor({actorId:author})).find(r=>r.id===channel);
@@ -317,49 +190,56 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         await target.postMessage({actorId:author,to:actor,text,delivery:"passive"});
       } finally { await target.close(); }
     };
-    const speak=async (seat:Seat,text:string,callId:string,plan?:SeatRun & {parts?:readonly Beat[]},
-      placeId?:string,index=0,anchor?:number,entries=plan?.entries,conversationId?:number,signal=context.abortSignal)=>{
+    const speak=async (seat:Seat,text:string,callId:string,plan?:SeatRun & Pick<Partial<Deliberation>,"parts"|"anchorFor">,
+      placeId?:string,index=0,sessionClient=client)=>{
+      const signal=context.abortSignal;
       signal?.throwIfAborted();
-      const {actor,person,role,external,selected,offline,info}=seat;
+      const {actor,person,role}=seat;
+      const {entryId:anchor,conversationId}=plan?.anchorFor?.(actor) ?? {};
+      const entries=plan?.entries;
+      const eventsForCall=sessionClient===client ? events : flightEvents({worldId,branchId,takeId,turnSeq,flightLog:log});
       const started=Date.now(),elapsed=()=>Date.now()-started;
       const observer:Observation={
         input:id=>{run.activeInputs.set(actor,id);},
-        tool:name=>events.tool(info,name,elapsed()),
-        thinking:(preview,writing)=>options.onSeatThinking?.(info,preview,writing),
+        tool:name=>eventsForCall.tool(seat.info,name,elapsed()),
+        thinking:(preview,writing)=>{if (sessionClient===client) options.onSeatThinking?.(seat.info,preview,writing);},
       };
       if (person) options.onPhase?.("cast");
       if (actor===narrator) options.onPhase?.("narrator",Math.max(0,index-(plan?.parts?.length ?? 0)));
-      events.start(info);
       try {
         if (seat.disabled) throw problem("seat_fault",502);
         if (role==="understudy" && person?.mode==="off") violation();
-        if (offline) throw problem("no_model",502);
+        if (seat.offline && !run.modelOverrides.has(actor)) throw problem("no_model",502);
         if (plan && "recovery" in plan && plan.recovery) callId+="/retry/"+crypto.randomUUID();
-        const parked=await claimSteers(sql,options,id,actor,callId);
+        const parked=sessionClient===client && await claimSteers(sql,options,id,actor,callId);
         if (parked) text=JSON.stringify({input:text,steers:parked.steers});
-        const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,external || offline,
+        const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,!!seat.external && !run.modelOverrides.has(actor),
           seat.tools,seat.toolSchema,plan,person,placeId,index);
         const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
         const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
-        const standing=await ensure(seat,systemPrompt);
+        const standing=await ensure(seat,systemPrompt,sessionClient);
+        const {external,selected,info}=seat;
+        eventsForCall.start(info);
         signal?.throwIfAborted();
         let reply:string,record:Data,toolPayloads:unknown[]=[],ratio=0,weightedTokens=prompt.totalEstimatedTokens;
         if (external) {
-          const result=await options.external!.speak(host,actor,join(prompt.systemBlocks),plan,role);
+          run.conversations.set(actor,standing.conversationId);
+          const result=await options.external!.speak({...host,rph:{client:sessionClient,room}},actor,join(prompt.systemBlocks),plan,role);
           reply=result.text;
           record={...result.provenance,source:"estimated"};
         } else {
           const parent=conversationId ?? standing.conversationId;
-          const conversation=anchor==null ? {conversationId:parent} : await client.fork({conversationId:parent,entryId:anchor});
+          const conversation=anchor==null ? {conversationId:parent} : await sessionClient.fork({conversationId:parent,entryId:anchor});
           options.onConversation?.(conversation.conversationId);
-          const child=await client.openChild(conversation.conversationId);
+          run.conversations.set(actor,conversation.conversationId);
+          const child=await sessionClient.openChild(conversation.conversationId);
           try {
             if (conversation.conversationId!==standing.conversationId && selected)
               await child.configure({model:selected,thinkingLevel:standing.thinkingLevel});
             const before=child.getSnapshot().view.entries.at(-1)?.id ?? 0;
             const sinceStart=()=>child.getSnapshot().view.entries.filter(e=>e.id>before);
             const result=await submit(child,join([...prompt.workingSetBlocks,...prompt.volatileBlocks]),callId,observer,signal,runId,
-              conversation.conversationId===standing.conversationId?{client,actorId:actor}:undefined);
+              conversation.conversationId===standing.conversationId?{client:sessionClient,actorId:actor}:undefined);
             const span=sinceStart(),messages=span.flatMap(e=>e.model ?? []);
             const usage=messages.reduce((total,m)=>{
               if (m.role==="assistant") {
@@ -393,27 +273,33 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             cacheHitRatio:ratio,cacheBreakCause:cause});
           if (person && reply.trim()) plan.consulted.add(person.entityId);
         }
-        await parked?.acknowledge();
-        events.done(info,elapsed(),record.usage);
+        if (parked) await parked.acknowledge();
+        eventsForCall.done(info,elapsed(),record.usage);
         return reply;
       } catch (error) {
-        if (!signal?.aborted) events.fault(info,error,elapsed());
+        if (!signal?.aborted) eventsForCall.fault(seat.info,error,elapsed());
         throw error;
+      } finally { run.conversations.delete(actor); }
+    };
+    let activePlan:Deliberation|undefined,lineFeedback:string|undefined,reviewedLine:string|undefined;
+    const respond=async(plan:Deliberation)=>{
+      while (run.objections.length) {
+        const objection=run.objections[0];
+        const raw=await speak(await resolveSeat(author),JSON.stringify({room:company,runEpochId:runId,
+          messages:await authorMail(),cast_objection:objection,outline:{artifactId:run.outlineId,...run.view(),beats:run.sections},
+          input:plan.inputFor("Author"),outputSchema:objectionSchema}),
+          run.artifactKey+"/objection/"+objection.objectionId,plan);
+        const verdict:unknown=JSON.parse(raw);
+        if (!validObjection.check(verdict) || run.amendingByAuthor) throw problem("conflicts_unresolved",409);
+        await run.ready();
+        if (run.retelling) run.reviewedObjections.push({...objection,disposition:verdict.disposition});
+        else await resolveCastObjection(sql,{worldId,branchId,actorId:objection.actorId,objectionId:objection.objectionId,
+          turnSeq,disposition:verdict.disposition,callerRole:"Author",callerSeatId:author});
+        run.objections.shift();
+        await room.postMessage({actorId:author,to:author,delivery:"passive",text:JSON.stringify({
+          runEpochId:runId,objectionId:objection.objectionId,...verdict})});
       }
     };
-    // mapParallel rejects on the first failure. Drain siblings before closing
-    // their parent session or letting a retry reuse their standing conversations.
-    async function parallel<T>(people:Participant[],maxConcurrency:number,
-      work:(person:Participant,signal:AbortSignal)=>Promise<T>) {
-      const pending:Promise<T>[]=[];
-      try {
-        return await mapParallel(people,(person,_,signal)=>{
-          const job=work(person,signal);
-          pending.push(job);
-          return job;
-        },{maxConcurrency:Math.max(1,maxConcurrency),signal:context.abortSignal});
-      } finally { await Promise.allSettled(pending); }
-    }
     const host: RphTurnHost = {
       author,narrator,clerk,keeper,company,context,session,progress:options,run,
       multiplex: { id }, rph: { client,room },
@@ -426,7 +312,25 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       async checkProse(prose) {
         if (await claim(prose) !== "clear") throw problem("protected_unknown_locked",409);
       },
-      editor: options.editor,project:options.project,
+      project:options.project,
+      async editor(part) {
+        const plan=activePlan;
+        if (!plan || !options.editor || !plan.company?.seats.includes("editor")) throw problem("seat_forbidden",403);
+        run.editing=part.partName;
+        try {
+          await options.editor(part,{client,artifactId:run.replyId,input:plan.inputFor("Editor"),
+            async review(request) {
+              const result=await speak(await resolveSeat("editor"),JSON.stringify(request),
+                run.artifactKey+"/editor/"+part.partName+"/"+part.revision,plan,run.movements.get(part.partName)?.placeId,part.orderIndex);
+              run.editorNotes.set(part.partName,result);
+              return result;
+            }});
+          const live=await client.readArtifact({id:run.replyId});
+          const edited=live?.parts?.find(p=>p.partId===part.partName);
+          if (!edited) throw problem("target_changed",409);
+          return edited.revision===part.revision ? part.prose : edited.content;
+        } finally {run.editing=undefined;}
+      },
       async onRelease(part,artifact) {
         events.released(part);
         revision = Math.max(revision,room.getSnapshot().room.revision);
@@ -439,15 +343,20 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       },
       async prepareCompany(plan) {
         const read=options.guidance ?? ((path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
+        activePlan=plan;
         run.direct=!!plan.directPassThroughSeatId;
+        run.workflowId=plan.workflow;
         const target=plan.directPassThroughSeatId;
         const selected=target ? undefined : plan.company ?? companyPlan(await speak(await resolveSeat(author),JSON.stringify({
           runEpochId:runId,workflowId:plan.workflow,outline:plan.outline,lineActorId:plan.lineActorId,
-          input:plan.inputFor("Author"),players:plan.players,places:plan.places,
-          cast:plan.cast.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode})),
-          outputSchema:companyPlanSchema}),takeId+"/author",plan));
+          input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
+          room:company,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
+          cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode})),
+          outputSchema:companyPlanSchema}),run.artifactKey+"/author",plan));
         if (selected && plan.workflow!=="auto" && selected.workflowId!==plan.workflow) throw problem("invalid_workflow",409);
+        if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
         plan.company=selected;
+        if (!selected?.seats.includes("editor") || !options.editor) host.editor=undefined;
         plan.workflow=target ? target==="narrator"?"scene":"line" : selected!.workflowId;
         run.workflowId=run.direct?"direct_passthrough":plan.workflow;
         if (plan.workflow==="line") {
@@ -457,13 +366,18 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           plan.lineActorId=run.lineActorId=speaker.entityId;
           plan.parts=[];
         }
-        const {text,...workflow}=await loadWorkflow(plan.workflow,read,takeId);
+        if (["line","ruling"].includes(plan.workflow) && run.lockedRevision ||
+          plan.workflow==="ruling" && run.filings.size) throw problem("invalid_workflow",409);
+        const {text,...workflow}=await loadWorkflow(plan.workflow,read,run.artifactKey);
         plan.workflowText=text;
-        if (!await client.setWorkflow({...workflow,...run.direct && {workflow:run.workflowId,required:[]},
-          facts:{beatCount:selected?.beats.length ?? 1}})) throw problem("invalid_workflow",409);
+        const beatCount=run.lockedRevision ? run.sections.filter(b=>b.id!=="owner-note").length : selected?.beats.length ?? 1;
+        await run.bind({...workflow,turnId:takeId,...run.direct && {workflow:run.workflowId,required:[]},facts:{beatCount}});
         if (!run.direct && selected && !["line","ruling"].includes(plan.workflow)) {
           await run.prepare(selected,author,!!plan.recovery);
-          if (run.lockedRevision) plan.outlineId=run.outlineId;
+          if (run.lockedRevision) {
+            plan.outlineId=run.outlineId;
+            selected.beats=run.sections.filter(b=>b.id!=="owner-note");
+          }
           await run.check("phase.play");
         }
       },
@@ -480,23 +394,63 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
             run.lanes.set("Cast",[actor]);
             await channel(run.laneRoom("Cast"),[actor],true);
           }
-          const prose=await speak(seat,JSON.stringify({...directInput(plan,actor),partId:"0",artifactId:run.replyId,
-            expectedRevision:(await client.readArtifact({id:run.replyId}))?.revision}),takeId+"/direct/"+actor,plan,p?.placeId,inputCount);
-          if (p?.human && p.mode==="spirit") withinIntent(playerIntent(plan.players.find(s=>s.seatId===p.entityId)),prose);
+          let prose="",attempt=0;
+          do {
+            const draft=await client.readArtifact({id:run.replyId});
+            run.writing="0";
+            let raw:string;
+            try {
+              raw=await speak(seat,JSON.stringify({...directInput(plan,actor),partId:"0",artifactId:run.replyId,
+                expectedRevision:draft?.revision,returnToSpeaker:lineFeedback}),
+                run.artifactKey+"/direct/"+actor+"/"+attempt++,plan,p?.placeId,inputCount);
+            } finally {run.writing=undefined;}
+            const next=await client.readArtifact({id:run.replyId});
+            if (!draft || !next) throw problem("target_changed",409);
+            const saved=next.parts?.find(b=>b.partId==="0");
+            if (next.revision!==draft.revision) {
+              if (!saved || saved.authorSeatId!==seatId(actor)) throw problem("target_changed",409);
+              prose=saved.content;
+            } else {
+              if (!raw.trim()) throw problem("empty_reply",409);
+              prose=raw;
+              // The speaker may have returned the line as the final Pi
+              // message. Keep the reviewed artifact in sync on every pass.
+              const written=await client.mutateArtifact({action:"upsertPart",artifactId:run.replyId,
+                expectedRevision:next.revision,authorSeatId:seatId(actor),partId:"0",content:prose});
+              if (!written.ok) throw problem("target_changed",409);
+            }
+            const literal=sanitizeProseAndExtractSpeakers((inputCount?"":plan.prefix ?? "")+prose,plan.cast);
+            if (p && literal.speakerSpans.some(s=>s.speakerEntityId!==p.entityId)) violation();
+            if (p?.human && p.mode==="spirit" && !await run.confirmSpirit(p,literal.proseLiteral))
+              withinIntent(playerIntent(plan.players.find(s=>s.seatId===p.entityId)),literal.proseLiteral);
+            if (!p || run.direct) break;
+            if (await host.verifyLine!(literal.proseLiteral)) {
+              reviewedLine=literal.proseLiteral;
+              break;
+            }
+          } while (lineFeedback);
+          if (!run.direct && p && !reviewedLine) throw problem("line_review_required",409);
+          if (p) plan.consulted.add(p.entityId);
           yield {authorSeatId:actor,partName:"0",prose,placeId:p?.placeId ?? plan.places[0],mode:"asked" as const};
           return;
         }
         if (!selected || !selected.movements.length) throw problem("empty_reply",409);
-        const crew=[...new Set(selected.seats)];
-        if (crew.some(s=>![...members,"referee"].includes(s) || s===author || s===narrator)) throw problem("seat_forbidden",403);
-        const actors=[...new Set(selected.cast)].map(id=>plan.active.find(p=>p.entityId===id) ?? violation());
+        const seats=new Set(selected.seats.map(s=>s==="author"?author:s));
+        if ([...seats].some(s=>![...members,"referee"].includes(s))) throw problem("seat_forbidden",403);
+        // Narrator owns assigned movements. Editor receives only existing
+        // parts. The Author can confer in parallel before reading the seams.
+        const crew=[...seats].filter(s=>s!=="editor" && s!==narrator);
+        const requested=new Set(selected.cast.map(id=>id.replace(/^character:/,"")));
+        const actors=plan.active.filter(p=>requested.has(p.entityId));
+        if ([...requested].some(id=>!plan.cast.some(p=>p.entityId===id))) throw problem("seat_forbidden",403);
         const available=new Set(actors.map(p=>p.entityId));
         const castSeats=actors.map(p=>"character:"+p.entityId);
         run.lanes.set("Cast",castSeats);
+        await run.claims?.acquire(claimKeys({actorIds:[...available]}));
         await Promise.all(actors.map(p=>refresh("character:"+p.entityId,p)));
         if (castSeats.length) await channel(run.laneRoom("Cast"),castSeats,true);
         await run.check("table.seat");
-        await run.openKnots(selected,available,close);
+        await run.openKnots({...selected,beats:run.sections.map(b=>({...b,members:b.members?.filter(id=>available.has(id))}))},available,close);
         await run.check("beat.dispatch");
         const requests=[...crew.map(actor=>({actor,person:undefined as Participant|undefined})),
           ...actors.map(person=>({actor:"character:"+person.entityId,person}))];
@@ -506,15 +460,23 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           const seat=await resolveSeat(actor,person),placeId=person?.placeId;
           const own=plan.players.find(p=>p.seatId===person?.entityId);
           const mind=person?.human && person.mode==="mind";
-          const body=person ? {who:person.entityId,mode:person.human?person.mode:undefined,
+          const memories=person && plan.historical ? await sql`SELECT i.clarity,i.perceived_text FROM rpe_v5.rpe_cast_sensory_inbox i
+            WHERE i.world_id=${worldId} AND i.branch_id=${branchId} AND i.actor_id=${person.entityId}
+              AND i.literary_turn_seq=${turnSeq} AND i.beat_index<${Number(plan.retelling?.fromBeatIndex ?? 0)}
+              AND i.state_seq<=${plan.stateSeq} ORDER BY i.beat_index,i.sensory_id LIMIT 32` : [];
+          const body=person ? {who:person.entityId,turnSeq,mode:person.human?person.mode:undefined,
+            preceding:memories.map(w=>w.clarity==="clear" ? extractAndStripThoughtSpans(w.perceived_text).publicProse:
+              w.clarity==="muffled" ? acousticCue(w.perceived_text):{visualOnly:true}),
             perceptions:plan.parts.flatMap(b=>b.witnesses?.filter(w=>w.actorId===person.entityId).map(w=>({
               clarity:w.clarity,token:w.token,text:w.token?undefined:extractAndStripThoughtSpans(w.perceivedText).publicProse})) ?? []),
             thought:own?.channels.thought,intent:own && {speech:own.channels.speech,action:own.channels.action},
-            outputSchema:mind?mindContract:undefined} : {beats:run.sections,outcomes:plan.outcomes,input:plan.inputFor("GM")};
-          const raw=await speak(seat,JSON.stringify(body),takeId+"/company/"+actor,plan,placeId,inputCount);
+            outputSchema:mind?mindContract:undefined} : {room:actor==="referee"?run.laneRoom("GM"):company,
+            runEpochId:runId,beats:run.sections,lockedRevision:run.lockedRevision,outcomes:plan.outcomes,
+            input:plan.inputFor(roles[seat.role]),...actor===author && {seats:[...seats],cast:[...available],movements:selected.movements}};
+          const raw=await speak(seat,JSON.stringify(body),run.artifactKey+"/company/"+actor,plan,placeId,inputCount);
           if (person?.human && person.mode==="spirit" && raw.trim()) {
-            withinIntent(playerIntent(own),raw);
-            await run.confirmSpirit(person,raw);
+            const {proseLiteral}=sanitizeProseAndExtractSpeakers(raw,plan.cast);
+            if (!await run.confirmSpirit(person,proseLiteral)) withinIntent(playerIntent(own),proseLiteral);
           }
           const result={actor,placeId,consulted:!!person && plan.consulted.has(person.entityId),
             reply:mind?undefined:raw,...mind && {mind:mindReply(raw),inferredByUnderstudy:true}};
@@ -534,33 +496,76 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           return bids;
         };
         try {
-        for (const prior of selected.movements.slice(0,offset)) {await feeds(prior);await run.accept(prior.partId);}
-        const queue=selected.movements.slice(offset);
-        while (queue.length || run.superseded().length) {
-          const m=queue.shift() ?? run.superseded()[0];
-          const bids=await feeds(m);
-          run.writing=m.partId;
-          await run.ready();
-          await run.check("draft.accept");
-          const writer=await resolveSeat(m.writer);
-          const movement=run.movements.get(m.partId)!;
-          let prose:string;
-          do {
-            movement.readiness="drafting";
-            movement.revision=run.lockedRevision;
-            const sections=run.sections.filter(b=>m.feedsFromSectionIds.includes(b.id) || b.id==="owner-note");
-            prose=await speak(writer,JSON.stringify({partId:m.partId,artifactId:run.replyId,sections,
-              expectedRevision:(await client.readArtifact({id:run.replyId}))?.revision,
-              input:plan.inputFor(m.writer===author?"Author":"Narrator"),outcomes:plan.outcomes,
-              bids:bids.filter(b=>b.reply && (!b.placeId || b.placeId===m.placeId)).map(({actor,reply})=>({actor,reply}))}),
-              takeId+"/movement/"+m.partId+"/"+movement.revision,plan,m.placeId,inputCount+selected.movements.indexOf(m));
+          const concurrentAuthor=requests.findIndex(r=>r.actor===author);
+          if (concurrentAuthor>=0) await jobs[concurrentAuthor];
+          if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+          run.closeFeeds([author,"author"]);
+          for (const prior of selected.movements.slice(0,offset)) {await feeds(prior);await run.accept(prior.partId);}
+          const queue=selected.movements.slice(offset),notes=new Map<string,string>();
+          let pass=0;
+          for (;;) {
+            while (queue.length || run.superseded().length) {
+              const m=queue.shift() ?? run.superseded()[0];
+              const movement=run.movements.get(m.partId)!;
+              const index=inputCount+selected.movements.findIndex(item=>item.partId===m.partId);
+              let prose:string;
+              do {
+                const bids=await feeds(m);
+                await respond(plan);
+                await run.ready();
+                await run.check("draft.accept");
+                const writer=await resolveSeat(m.writer);
+                movement.readiness="drafting";
+                movement.revision=run.lockedRevision;
+                const sections=run.sections.filter(b=>m.feedsFromSectionIds.includes(b.id) || b.id==="owner-note");
+                const request={partId:m.partId,artifactId:run.replyId,sections,revision:movement.revision,
+                  expectedRevision:(await client.readArtifact({id:run.replyId}))?.revision,
+                  input:plan.inputFor(roles[writer.role]),outcomes:plan.outcomes,retelling:plan.retelling,
+                  revisionNote:notes.get(m.partId),bids:bids.filter(b=>b.reply && (!b.placeId || b.placeId===m.placeId))
+                    .map(({actor,reply})=>({actor,reply}))};
+                run.writing=m.partId;
+                prose=await speak(writer,JSON.stringify(request),
+                  run.artifactKey+"/movement/"+m.partId+"/"+movement.revision+"/"+pass++,plan,m.placeId,index);
+                run.writing=undefined;
+                if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+                await run.ready();
+              } while (run.superseded().includes(movement));
+              yield {authorSeatId:m.writer,partName:m.partId,prose,placeId:m.placeId,sceneFocalizerActorId:m.sceneFocalizerActorId,
+                entryPoints:{...plan.entries},mode:"asked" as const};
+            }
+            // Finish independent calls even if the last movement did not
+            // depend on them. A late objection can still change the outline.
+            for (const result of await finished) if (result.status==="rejected") throw result.reason;
+            await respond(plan);
             await run.ready();
-          } while (run.lockedRevision!==movement.revision || run.view().movements.some(v=>v===movement && v.readiness==="superseded"));
-          yield {authorSeatId:m.writer,partName:m.partId,prose,placeId:m.placeId,sceneFocalizerActorId:m.sceneFocalizerActorId,
-            entryPoints:{...plan.entries},mode:"asked" as const};
-          run.writing=undefined;
-        }
-        for (const result of await finished) if (result.status==="rejected") throw result.reason;
+            if (run.superseded().length) continue;
+            const draft=await client.readArtifact({id:run.replyId});
+            if (!draft?.parts?.length) throw problem("empty_reply",409);
+            const lockedRevision=run.lockedRevision;
+            const messages=await authorMail();
+            run.reviewing=true;
+            run.releaseRequested=undefined;
+            let raw:string;
+            try {
+              raw=await speak(await resolveSeat(author),JSON.stringify({room:company,runEpochId:runId,
+                artifactId:run.replyId,expectedRevision:draft.revision,lockedRevision,messages,
+                parts:draft.parts.map(({partId,content})=>({partId,content,editor:run.editorNotes.get(partId)})),
+                input:plan.inputFor("Author"),outputSchema:releaseSchema}),run.artifactKey+"/release/"+pass++,plan);
+            } finally {run.reviewing=false;}
+            if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+            await run.ready();
+            if (lockedRevision!==run.lockedRevision || run.objections.length) continue;
+            if ((await authorMail(true)).length) continue;
+            if (run.releaseRequested) break;
+            const review:unknown=JSON.parse(raw);
+            if (!validRelease.check(review)) throw problem("draft_unapproved",409);
+            if (review.decision==="release") break;
+            if (!review.partIds?.length || !review.reason) throw problem("draft_unapproved",409);
+            for (const part of review.partIds) {
+              notes.set(part,review.reason);
+              run.redraft(part);
+            }
+          }
         } finally {run.writing=undefined;await finished;}
       },
       postRelease(plan,beats) {
@@ -571,13 +576,25 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           if (outcome.status==="rejected") throw outcome.reason;
         });
         if (!run.direct) return;
-        const review=resolveSeat(author).then(seat=>speak(seat,JSON.stringify({runEpochId:runId,
-          provisionalAuthorReview:true,reply:beats.map(b=>b.prose)}),takeId+"/horizon",plan));
-        const joined=review.then(text=>room.postMessage({actorId:author,text,delivery:"passive"}))
-          .catch(error=>{options.flightLog?.error({worldId,branchId,area:"seat",event:"seat.fault",
-            message:"The saved reply still needs Author review.",data:{runId,error:String(error)}});throw error;});
-        const outcome=Promise.allSettled([joined]);
-        close.defer(async()=>{const [r]=await outcome;if (r.status==="rejected") throw r.reason;});
+        // Own a separate Chord handle. withHost may dispose the release
+        // session as soon as settlement finishes, even on a slow provider.
+        const horizon=async()=>{
+          const review=await openManagedSessionClient(daemon,id,context,()=>({worldId,branchId}));
+          try {
+            const seat=await lookupSeat(sql,options,author);
+            const body=await speak(seat,JSON.stringify({runEpochId:runId,provisionalAuthorReview:true,
+              window:"author-notebook",turnSeq,reply:beats.map(b=>extractAndStripThoughtSpans(b.prose).publicProse)}),
+              takeId+"/horizon",plan,undefined,beats.length,review);
+            context.abortSignal?.throwIfAborted();
+            await saveHorizon(sql,review,plan,pathEpoch,body);
+            options.changed?.();
+          } finally {await review.close();}
+        };
+        const pending=horizon().catch(error=>{
+          log.error({worldId,branchId,turnSeq,takeId,area:"seat",seatId:author,role:"author",event:"seat.fault",
+            message:"The saved reply still needs Author review.",data:{runId,stage:"horizon",code:error?.code ?? "review_failed"}});
+        });
+        options.trackHorizon?.(pending);
       },
       async replaceSpan(ref) {
         const old=await takeAt(sql,ref,ref.replacedTakeId),points=old.beat_actor_entry_points ?? {};
@@ -610,139 +627,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           } finally { await child.close(); }
         }
       },
-      async retell(ref,change) {
-        if (ref.worldId!==worldId || ref.branchId!==branchId) throw problem("seat_forbidden",403);
-        const prior=await takeAt(sql,ref),from=change.fromBeatIndex ?? 0;
-        const restored=change.operation==="swipe" && await restoreTranscripts(sql,{...ref,branchId:prior.branch_id},
-          prior.take_id,id,client,change.mode==="afresh");
-        const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
-        for (;;) {
-          const page=await sql<typeof rows>`SELECT beat_index,part_name,place_id,scene_focalizer_actor_id,speaker_spans,
-            CASE WHEN beat_index>=${from} THEN prose_literal ELSE '' END AS prose_literal
-            FROM (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index>${rows.at(-1)?.beat_index ?? -1}
-            ORDER BY beat_index LIMIT 32`;
-          rows.push(...page);
-          if (page.length<32) break;
-        }
-        const continuing=change.operation==="continue",line=prior.workflow_kind==="line";
-        const suffix=continuing ? rows.slice(-1) : rows.filter(r=>r.beat_index>=from);
-        if (!suffix.length || !continuing && suffix[0].beat_index!==from) throw problem("not_found",404);
-        const [input]=await sql`SELECT player_channels,player_input_raw FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId}
-          AND branch_id=${prior.branch_id} AND turn_seq=${ref.turnSeq} LIMIT 1`;
-        const {player_channels, ...instructions}=change;
-        const channels=player_channels ?? input?.player_channels ?? {};
-        const playerId=(name:string)=>/^player-(?:action|speech)-(.+)$/.exec(name)?.[1];
-        const recorded=rows.find(r=>playerId(r.part_name));
-        const seatId=prior.provenance.playerSeatId ?? (recorded && playerId(recorded.part_name));
-        const lineId=line ? suffix[0].speaker_spans[0]?.speakerEntityId : undefined;
-        const places=[...new Set(rows.flatMap(row=>row.place_id ? [row.place_id] : []))];
-        const points=prior.beat_actor_entry_points ?? {};
-        const last=(p:Record<number,EntryPoints>)=>Object.values(p ?? {}).at(-1) ?? {};
-        const prev=ref.turnSeq>1 ? last((await takeAt(sql,{...ref,turnSeq:ref.turnSeq-1})).beat_actor_entry_points):{};
-        const entries:EntryPoints={...(continuing ? last(points) : from ? points[from-1] : prev)};
-        const anchorFor=(actor:string)=>{
-          if (restored) return {entryId:undefined,conversationId:restored.seats[actor]?.conversationId};
-          const first=Object.values(points).find(p=>p[actor])?.[actor];
-          const before=entries[actor]?.entryId ?? (Number(first?.previousEntryId)>0 ? first?.previousEntryId:first?.firstEntryId);
-          return {entryId:!continuing && Number(before)>0 ? Number(before) : undefined,
-            conversationId:entries[actor]?.conversationId ?? first?.conversationId};
-        };
-        const request=change.takeId ?? crypto.randomUUID(),fresh=change.mode==="afresh";
-        const stateSeq=Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
-        const table=prior.provenance.tableSeats ?? [];
-        const cast=await roster(sql,ref,places,[...table.map(p=>p.seatId),...seatId ? [seatId] : [],
-          ...lineId ? [lineId] : []],stateSeq);
-        const humans=cast.filter(p=>p.human);
-        // Old single-player takes predate the recorded seat id. Never grant one
-        // player's mandate to several PCs when the original owner is ambiguous.
-        const owner=cast.find(p=>p.entityId===seatId) ?? (!seatId && humans.length===1 ? humans[0] : undefined);
-        const players:readonly PlayerInput[]=table.length ? table : owner ? [{seatId:owner.entityId,channels,
-          placeId:recorded?.place_id ?? owner.placeId,quotedSpeech:!player_channels && quotedSpeech(input?.player_input_raw,channels)}] : [];
-        for (const p of cast) if (players.some(player=>player.seatId===p.entityId)) {
-          p.human=true;
-          p.role="understudy";
-        }
-        const lineActor=line && cast.find(p=>p.entityId===lineId);
-        if (lineActor && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
-        if (line && (!lineActor || lineActor.human && ["off","mind"].includes(lineActor.mode))) violation();
-        const trace={calls:[] as Data[],callPayloads:{}};
-        const plan:SeatRun={...ref,takeId:change.takeId ?? prior.take_id,stateSeq,cast,historical:true,
-          realityId:prior.provenance.realityId,endClock:fresh ? prior.provenance.startClock:prior.provenance.endClock,
-          alerts:new Map(),entries,consulted:new Set(),callPayloads:trace.callPayloads,recordExternal(call){trace.calls.push(call);}};
-        const originalActors=new Set(Object.entries(points).filter(([index])=>Number(index)>=from).flatMap(([,p])=>Object.keys(p)));
-        for (const call of prior.provenance.calls ?? []) if (typeof call.seatId==="string" && Number(call.beatIndex)>=from)
-          originalActors.add(call.seatId);
-        const writerSeat=()=>lineActor ? resolveSeat("character:"+lineActor.entityId,lineActor) : resolveSeat(narrator);
-        const writer=await writerSeat();
-        const generated=suffix.filter(r=>continuing || !playerId(r.part_name)).length;
-        const revisiting=!line && (change.operation==="revise" || fresh) ?
-          cast.filter(p=>!p.human && originalActors.has("character:"+p.entityId)):[];
-        options.onSeatQueued?.(writer.info);
-        const waking=revisiting.filter(p=>restored || anchorFor("character:"+p.entityId).entryId);
-        for (const p of waking) options.onSeatQueued?.(identity("character:"+p.entityId,p));
-        if (waking.length || line) options.onPhase?.("cast");
-        const bids=await parallel(waking,waking.length,async (p,signal)=>{
-          const actor="character:"+p.entityId,{entryId,conversationId}=anchorFor(actor);
-          if (!entryId && !restored) return;
-          const seat=await resolveSeat(actor,p);
-          const perceptions=await sql`SELECT i.clarity,i.perceived_text FROM rpe_v5.rpe_cast_sensory_inbox i
-            WHERE i.world_id=${worldId} AND i.branch_id=${prior.branch_id} AND i.actor_id=${p.entityId}
-              AND i.literary_turn_seq=${ref.turnSeq} AND i.beat_index<${from}
-            ORDER BY i.beat_index,i.sensory_id LIMIT 32`;
-          const reply=await speak(seat,JSON.stringify({perceptions:perceptions.map(w=>w.clarity==="clear" ?
-            extractAndStripThoughtSpans(w.perceived_text).publicProse:w.clarity==="muffled" ?
-            acousticCue(w.perceived_text):{visualOnly:true})}),request+"/"+actor,plan,p.placeId,from,
-            entryId,entries,conversationId,signal);
-          return {actor,reply,placeId:p.placeId};
-        });
-        const consulted=new Set(plan.consulted);
-        if (change.mode==="play_carry") {
-          for (const actor of originalActors) if (actor.startsWith("character:")) consulted.add(actor.slice(10));
-        }
-        for (const p of players) if (playerIntent(p).trim() && cast.some(a=>a.entityId===p.seatId && a.mode==="spirit"))
-          consulted.add(p.seatId);
-        async function* rewrite() {
-          const anchor=anchorFor(writer.actor);
-          let callsLeft=generated;
-          for (const row of suffix) {
-            const placeId=row.place_id ?? undefined,submitted=!continuing && playerId(row.part_name);
-            const partName=continuing ? "joined-"+(row.beat_index+1) : row.part_name;
-            const part={partName,placeId,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
-            if (submitted) {
-              yield {...part,authorSeatId:author,playerSeatId:submitted,prose:row.prose_literal,
-                speakerSpans:row.speaker_spans,entryPoints:{...entries}};
-              continue;
-            }
-            const local=players.filter(p=>!p.placeId || p.placeId===placeId);
-            const own=lineActor ? players.find(p=>p.seatId===lineActor.entityId) : undefined;
-            const visible=local.length===1 ? local[0].channels : !players.length ? channels : {};
-            const body=lineActor ? {line:channels.speech,mode:lineActor.mode,
-              intent:own && {speech:own.channels.speech,action:own.channels.action}} : {
-              ...instructions,bids:bids.filter(b=>b && b.placeId===placeId),worldClockMs:plan.endClock,
-              original:fresh ? undefined : extractAndStripThoughtSpans(row.prose_literal).publicProse,
-              speech:visible.speech,action:visible.action,
-              players:local.map(({seatId,channels})=>({seatId,speech:channels.speech,action:channels.action}))};
-            const firstBeat=callsLeft--===generated;
-            const prose=await speak(await writerSeat(),JSON.stringify(body),request+"/"+row.beat_index,plan,
-              placeId,row.beat_index+Number(continuing),firstBeat ? anchor.entryId : undefined,
-              entries,firstBeat ? anchor.conversationId : entries[writer.actor]?.conversationId);
-            if (lineActor) consulted.add(lineActor.entityId);
-            yield {...part,prose,authorSeatId:writer.actor,entryPoints:{...entries}};
-          }
-        }
-        const draft=await composeDraft(host,"reply-"+request,rewrite(),{workflow:prior.workflow_kind,completed:[],cast,
-          lineSeat:line ? writer.actor : undefined,verifyLine:host.verifyLine,validSeatIds:new Set(cast.map(p=>p.entityId)),
-          async finalize(beat,_,source) {
-            if (source.playerSeatId && source.prose!==beat.prose) violation();
-            if (lineActor && !beat.speakerSpans?.length)
-              beat.speakerSpans=[{speakerEntityId:lineActor.entityId,start:0,end:beat.prose.length}];
-            agency(beat,cast,players,consulted,source.playerSeatId ? source : undefined);
-            if (!source.playerSeatId) await run.checkMandates(beat,cast);
-            beat.witnesses=await projectWitnesses(sql,ref,beat,stateSeq);
-          }});
-        draft.beats[0].trace=trace;
-        return draft.beats;
-      },
+      retell:(ref,change)=>retell(sql,host,run,worldId,branchId,ref,change),
       async impersonate(actorId,mode,intent) {
         const [person]=await roster(sql,options,[],[actorId]);
         if (!person || !person.human || person.mode==="off" || person.mode==="mind" || person.mode!==mode ||
@@ -753,7 +638,51 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         if (await claim(prose)!=="clear") throw problem("protected_unknown_locked",409);
         return prose;
       },
-      verifyLine:options.verifyLine ?? (async prose=>(await claim(prose))==="clear"),
+      async verifyLine(prose) {
+        if (prose===reviewedLine) return true;
+        const plan=activePlan,actorId=plan?.lineActorId;
+        if (!plan || !actorId || await claim(prose)!=="clear") throw problem("line_review_required",409);
+        if (options.verifyLine) return options.verifyLine(prose);
+        await respond(plan);
+        const self=await getTier3Self(sql,{worldId,branchId,actorId,asOfStateSeq:plan.stateSeq});
+        if (!self?.castLineTrusted) throw problem("line_review_required",409);
+        const draft=await client.readArtifact({id:run.replyId});
+        const priorFilings=new Set(run.filings.keys());
+        run.reviewing=true;
+        let raw:string;
+        try {
+          raw=await speak(await resolveSeat(author),JSON.stringify({workflowId:"line",actorId,prose,messages:await authorMail(),
+            voiceFingerprint:self.voiceFingerprint,artifactId:run.replyId,expectedRevision:draft?.revision,
+            input:plan.inputFor("Author"),outputSchema:lineReviewSchema}),run.artifactKey+"/voice/"+crypto.randomUUID(),plan);
+        } finally {run.reviewing=false;}
+        const result:unknown=JSON.parse(raw);
+        if (!validLine.check(result)) throw problem("line_review_required",409);
+        if (!result.voiceTrue) {
+          if (!result.returnToSpeaker) throw problem("line_review_required",409);
+          // A rejected reading cannot authorize a later transfer.
+          for (const id of run.filings.keys()) if (!priorFilings.has(id)) run.filings.delete(id);
+          lineFeedback=result.returnToSpeaker;
+          return false;
+        }
+        if (result.spontaneousTransfer || result.bindingCommitment) {
+          const filed=(ids:string[])=>{
+            const promised=ids.map(id=>run.filings.get(id));
+            return promised.length>0 && promised.every(p=>p && p.actorSeat===author && p.beatIndex===0) &&
+              (!result.spontaneousTransfer || promised.some(p=>p?.kind==="inventory_currency" && p.reconciliationUnitKey)) &&
+              (!result.bindingCommitment || promised.some(p=>p?.kind==="consequence_ruling" || p?.kind==="clock_obligation"));
+          };
+          if (!filed(result.clerkPromiseIds)) {
+            const raw=await speak(await resolveSeat(author),JSON.stringify({workflowId:"line",actorId,prose,
+              clerk:{tool:"promise_file",beatIndex:0,spontaneousTransfer:result.spontaneousTransfer,
+                bindingCommitment:result.bindingCommitment,pending:[...run.filings.keys()]},
+              outputSchema:clerkEscalationSchema}),run.artifactKey+"/clerk/"+crypto.randomUUID(),plan);
+            const escalation:unknown=JSON.parse(raw);
+            if (!validEscalation.check(escalation) || !filed(escalation.clerkPromiseIds))
+              throw problem("line_scene_required",409);
+          }
+        }
+        return true;
+      },
       async ruling(query,plan) {
         const seat=await resolveSeat(author);
         const answer=await speak(seat,query,crypto.randomUUID(),plan);

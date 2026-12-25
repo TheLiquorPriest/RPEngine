@@ -103,9 +103,9 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   const cast = opts.cast ?? [];
   const clean = (s: string) => sanitizeProseAndExtractSpeakers(s, cast);
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
-    membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
+    membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.run && opts.workflow!=="line"?["editor"]:[]), ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
-  const early = opts.pacing !== "full_table_before_release" && !host.run?.lockedRevision;
+  const early = opts.pacing !== "full_table_before_release" && (!host.run || host.run.direct);
   const names = new Set(parts.map(p => p.partName));
   async function append(beat: Beat, authored?: Readonly<MuxArtifactPartDoc>) {
     host.context.abortSignal?.throwIfAborted();
@@ -123,14 +123,27 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     const links = authored?.metadata?.beatIds;
     const beatIds = Array.isArray(links) && links.length && links.every((id): id is string => typeof id === "string" && !!id.trim())
       ? links : [beat.beatId ?? crypto.randomUUID()];
-    const saved = authored ?? (await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
+    let saved = authored ?? (await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
       content: literal.proseLiteral, metadata: { beatIds } })).part!;
     let part: ReplyDraftPart = { partName, orderIndex: index, authorSeatId, beatIds, status: "ready",
       membraneAcl:beatAudience(beat),sceneFocalizerActorId:beat.sceneFocalizerActorId,revision: saved.revision, prose: literal.proseLiteral, speakerSpans: literal.speakerSpans };
-    const next = host.editor && opts.workflow !== "line" ? await host.editor(part) : part.prose;
+    const review=host.editor && opts.workflow!=="line" && !beat.playerSeatId && !/^player-(action|speech)-/.test(partName);
+    const next = review ? await host.editor!(part) : part.prose;
+    // The Editor may have committed reply_edit through a separate client.
+    // Compare its exact part, then keep the new artifact and part revisions.
+    if (review && host.rph) {
+      const after=await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
+      if (!after) throw problem("target_changed",409);
+      if (edit.sync(after)) {
+        const current=await host.session.snapshot(MuxArtifactPartDocFamily,id+":"+partName,host.context);
+        if (!current || current.content!==next) throw problem("target_changed",409);
+        saved=current;
+        part={...part,revision:current.revision,status:"edited"};
+      }
+    }
     // Recovery compares the checkpoint with the stored part, including any prefill or hygiene changes.
+    if (next !== part.prose) literal=clean(next);
     if (next !== part.prose || saved.content !== part.prose) {
-      if (next !== part.prose) literal = clean(next);
       if (!literal.proseLiteral.startsWith(prefix) || !literal.proseLiteral.trim()) throw problem("invalid_edit");
       const edited = await edit({ action: "editPart", partId: partName, expectedPartRevision: part.revision,
         content: literal.proseLiteral });
@@ -138,7 +151,8 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
         speakerSpans: literal.speakerSpans };
     }
     await host.checkProse?.(part.prose);
-    if (opts.workflow === "line" && !await opts.verifyLine?.(part.prose)) throw problem("line_review_required");
+    if (opts.workflow === "line" && !host.run?.direct && !await opts.verifyLine?.(part.prose))
+      throw problem("line_review_required",409);
     const final={...beat,...literal,prose:part.prose,beatId:beatIds[0],partRevision:part.revision};
     if (!authored && next===beat.prose && !literal.speakerSpans.length && beat.speakerSpans?.length)
       final.speakerSpans=beat.speakerSpans;

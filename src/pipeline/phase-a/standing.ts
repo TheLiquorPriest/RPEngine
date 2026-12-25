@@ -53,6 +53,8 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const tools=spec.tools.filter(t=>permitted.includes(t) &&
     (role!=="understudy" || person?.mode!=="off" && (person?.mode!=="mind" ||
       ["canon_read","recall","desk_read","cast_objection"].includes(t))));
+  // delegate is RPH's native tool, independent of the host tool catalog.
+  if (permitted.includes("delegate") && !tools.includes("delegate")) tools.push("delegate");
   const info:SeatProgress={...seat,connectionId:selected?.provider,modelId:selected?.modelId,
     connectionName:(useBinding ? binding.label : binding.default_label) ?? selected?.provider,
     fallbackConnectionId:(useBinding ? binding.fallback_connection_id : binding.default_fallback) ?? undefined,

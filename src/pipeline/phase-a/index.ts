@@ -14,6 +14,7 @@ import { runSalienceGate } from "../../minds/salience";
 import { cascade,intersect,material } from "../blueprints";
 import type { BlueprintExecutor,BlueprintBudgetFault,BlueprintEvent } from "../../blueprints";
 import { claimKeys } from "../claims";
+import { commitFiling, filingFootprint } from "../company/filings";
 import { checkpoint } from "../company/checkpoints";
 import type { CompanyRun } from "../company/lanes";
 import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
@@ -22,14 +23,27 @@ import { recordInterruptedTurn, recoverTurn, type CastResult, type Interruption,
 import { consolidate, filePromise, type Intersection, type PromiseFiling } from "../promises";
 import { composeDraft, stageSettlement, type DraftHost } from "./draft";
 import { insertTake, json, lockBranch, problem, receipt, setClock, storeBeat,
-  type Beat, type BranchRef, type Data, type Schedule, type TakeRef } from "./store";
+  type Beat, type BranchHead, type BranchRef, type Data, type Schedule, type TakeRef } from "./store";
 
 export interface BarrierInput extends BranchRef, Intersection { expectedHeadSeq: number }
 
-export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId?: string, executor?:BlueprintExecutor) {
+function predecessor(head:BranchHead) {
+  const {lastTurnSeq,lastTurnEpoch,lastTurnBranchId,lastTurnRevision,lastTurnActiveTake,clock,realityId,sessionId}=head;
+  return {lastTurnSeq,lastTurnEpoch,lastTurnBranchId,lastTurnRevision,lastTurnActiveTake,clock,realityId,sessionId};
+}
+type Predecessor=ReturnType<typeof predecessor>;
+export function checkPredecessor(now:BranchHead,expected:Predecessor) {
+  if (now.lastTurnSeq!==expected.lastTurnSeq || now.lastTurnEpoch!==expected.lastTurnEpoch ||
+    now.lastTurnBranchId!==expected.lastTurnBranchId || now.lastTurnRevision!==expected.lastTurnRevision ||
+    now.lastTurnActiveTake!==expected.lastTurnActiveTake || now.clock!==expected.clock ||
+    now.realityId!==expected.realityId || now.sessionId!==expected.sessionId) throw problem("head_seq_conflict",409);
+}
+export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId?: string, executor?:BlueprintExecutor,
+  admitted?:Predecessor) {
   const started = performance.now();
   const result = await sql.begin(async tx => {
-    let head = await lockBranch(tx, input, input.expectedHeadSeq);
+    let head = await lockBranch(tx, input, admitted ? undefined : input.expectedHeadSeq);
+    if (admitted) checkPredecessor(head,admitted);
     if (sessionId !== undefined && head.sessionId !== sessionId) throw problem("seat_forbidden",403);
     const settled=await intersect(tx,input,head,executor);
     if (settled) head=await lockBranch(tx,input);
@@ -47,6 +61,9 @@ export async function runPhaseA0Barrier(sql: Sql, input: BarrierInput, sessionId
 export interface TurnInput extends BarrierInput {
   /** Captured before this take's hooks, retained through interrupted drafts. */
   preTurnStateSeq?: number;
+  predecessor?:Predecessor;
+  pendingFilings?:import("../company/lanes").Filing[];
+  pendingObjections?:import("../company/lanes").CompanyRun["objections"];
   savedPlan?:import("../company/workflows").CompanyPlan;
   preDraftCheckpoint?:import("../company/checkpoints").Checkpoint;
   playerParts?: Beat[];
@@ -101,6 +118,9 @@ export interface Deliberation extends TakeRef {
   entries:EntryPoints;
   callPayloads:Record<string,unknown>;
   workflow:string;
+  historical?:boolean;
+  retelling?:Data;
+  anchorFor?:(actor:string)=>{entryId?:number;conversationId?:number};
   company?:import("../company/workflows").CompanyPlan;
   workflowText?:string;
   directPassThroughSeatId?:string;
@@ -124,6 +144,7 @@ export interface Deliberation extends TakeRef {
 }
 export interface TurnHost extends DraftHost {
   run?:CompanyRun;
+  admissionHead?:BranchHead;
   prepareCompany?:(plan:Deliberation)=>Promise<void>;
   postRelease?:(plan:Deliberation,beats:Beat[])=>void;
   guidanceRoot?:string;
@@ -234,11 +255,18 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   if (!Number.isSafeInteger(expectedHeadSeq) || expectedHeadSeq < 0 ||
     input.pacingPolicy && !kernelValidators.pacingPolicy.check(input.pacingPolicy)) throw problem("schema_invalid");
   const run=host.run;
-  await run?.claims?.acquire(claimKeys({placeIds:input.placeIds,actorIds:[...input.actorIds ?? [],
-    ...input.lineActorId?[input.lineActorId]:[]],entityIds:input.changedEntities}));
+  if (run) {
+    for (const f of input.pendingFilings ?? []) run.filings.set(f.promiseId,f);
+    run.objections.push(...input.pendingObjections ?? []);
+    await run.claims?.acquire([...claimKeys({placeIds:input.placeIds,actorIds:[...input.actorIds ?? [],
+      ...input.lineActorId?[input.lineActorId]:[]],entityIds:input.changedEntities}),
+      ...[...input.promiseFilings ?? [],...run.filings.values()].flatMap(f=>claimKeys(filingFootprint(f)))]);
+  }
   const before=recovery?.checkpoint?.input.preDraftCheckpoint ?? (run && await checkpoint(sql,{worldId,branchId},host.multiplex.id,run.client));
+  if (before) run?.audit?.("run.checkpoint","Saved the pre-draft checkpoint.",{stage:"pre_draft",seats:Object.keys(before.seats).length});
   const barrier = await runPhaseA0Barrier(sql, input.lineActorId
-    ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id,host.blueprintExecutor);
+    ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id,host.blueprintExecutor,
+    recovery?.checkpoint?.input.predecessor ?? host.admissionHead);
   expectedHeadSeq=barrier.head.headSeq;
   const preTurnStateSeq = recovery?.checkpoint?.input.preTurnStateSeq ?? expectedHeadSeq;
   if (!recovery && expectedHeadSeq!==input.expectedHeadSeq && host.refreshScene)
@@ -300,6 +328,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     const preservedRequestId=fault?.preservedRequestId ?? fault?.details?.preservedRequestId;
     await recordInterruptedTurn(host, { ...ref, artifactId, seed: String(seed), outcomes: plan.outcomes,
       checkpoint: { input: { ...input,expectedHeadSeq,preTurnStateSeq,preDraftCheckpoint:before,savedPlan:plan.company,
+          pendingFilings:run && [...run.filings.values()],pendingObjections:run?.objections,predecessor:predecessor(barrier.head),
           lineActorId:plan.lineActorId,changedEntities:[...new Set([...input.changedEntities ?? [],...barrier.waypoints])], workflowOverride: workflow }, beats: completed, calls,
         castResults:plan.castResults,entries:plan.entries,
         priorTake: barrier.head.lastTurnActiveTake, startClock: clock, lockedRevision: draft?.artifact.revision },
@@ -324,6 +353,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       }
     }
     if (lockedWorkflow()) {
+      if (!ruling) alerted=await preDraft(sql,plan,host);
       await host.prepareCompany?.(plan);
       workflow=plan.workflow;
       ruling=workflow==="ruling";
@@ -344,8 +374,12 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       const events=input.events ?? [{type:"turn",entityId:input.actorIds?.[0],data:{workflow,placeIds:input.placeIds}}];
       if (resources.mounts.some(m=>m.bundle!.hooks.some(h=>["beforeEvent","onEvent"].includes(h.event) &&
         !m.pausedHooks.includes(h.hookId) && (!h.eventFilter || events.some(e=>e.type===h.eventFilter))))) {
-        const applied=await sql.begin(tx=>cascade(tx,{...ref,realityId,actorSeat:"GM",clockMs:clock,seed,expectedHeadSeq,
-          events,entityIds:resources.entityIds,signal:host.context.abortSignal},host.blueprintExecutor,resources.mounts));
+        const applied=await sql.begin(async tx=>{
+          const now=await lockBranch(tx,ref);
+          checkPredecessor(now,barrier.head);
+          return cascade(tx,{...ref,realityId,actorSeat:"GM",clockMs:clock,seed,expectedHeadSeq:now.headSeq,
+            events,entityIds:resources.entityIds,signal:host.context.abortSignal},host.blueprintExecutor,resources.mounts);
+        });
         if (expectedHeadSeq!==applied.headSeq && host.refreshScene)
           input={...input,...await host.refreshScene(applied.headSeq)};
         expectedHeadSeq=applied.headSeq;
@@ -356,7 +390,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       if (turnFaults.length) {
         plan.outcomes.turnFaults=turnFaults;
         if (host.ruling) plan.outcomes.adjudication=(await host.ruling(JSON.stringify({turnFaults,workflow,
-          sovereignty:barrier.head.sovereigntyProfile,guidanceFragments:plan.guidanceFor("GM"),channels:plan.inputFor("GM")}),plan)).answer;
+          sovereignty:barrier.head.sovereigntyProfile,guidanceFragments:plan.guidanceFor("Author"),channels:plan.inputFor("Author")}),plan)).answer;
       }
       await host.beforeEvent?.(plan);
     }
@@ -375,7 +409,6 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       plan.stateSeq=expectedHeadSeq;
       plan.places=input.placeIds ?? [];
       const cast=[...plan.cast,...(input.cast ?? []).filter(s=>!plan.cast.some(p=>p.entityId===s.entityId))];
-      if (lockedRevision===undefined) alerted=await preDraft(sql,plan,host);
       const beats = lockedRevision === undefined ? await host.play(plan) : [];
       draft = await composeDraft(host, artifactId, beats, { workflow, cast, completed, recovering: !!recovery, lockedRevision,
         validSeatIds:new Set(cast.map(p=>p.entityId)),
@@ -400,9 +433,9 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
           }
           await run?.claims?.acquire(claimKeys({entityIds:beat.entityIds,placeIds:beat.placeId?[beat.placeId]:[],
             actorIds:beat.speakerSpans?.map(s=>s.speakerEntityId)}));
-          agency(beat,plan.cast,players,plan.consulted,submitted && {...submitted,prose:beat.prose});
+          if (!submitted) await run?.checkMandates(beat,plan.cast);
+          agency(beat,plan.cast,players,plan.consulted,submitted && {...submitted,prose:beat.prose},run?.approved);
           if (!submitted) {
-            await run?.checkMandates(beat,plan.cast);
             // Mind output is private to that player. Never put it in a bid
             // visible to another seat or in the public sensory projection.
             for (const result of plan.castResults) if (result.mind && result.placeId===beat.placeId) {
@@ -426,19 +459,22 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   await run?.claims?.acquire(claimKeys({placeIds:plan.places,actorIds:plan.company?.cast,
     entityIds:draft?.beats.flatMap(b=>b.entityIds ?? [])})).catch(interrupt);
   const release=run && await checkpoint(sql,ref,sessionId,run.client).catch(interrupt);
-  const changed = [...new Set([...barrier.waypoints,...(input.changedEntities ?? []), ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? []])];
+  if (release) run?.audit?.("run.checkpoint","Saved the pre-release checkpoint.",{stage:"pre_release",seats:Object.keys(release.seats).length});
+  const filings=[...input.promiseFilings ?? [],...run?.filings.values() ?? []];
+  const changed = [...new Set([...barrier.waypoints,...(input.changedEntities ?? []),
+    ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? [],...filings.flatMap(f=>filingFootprint(f).entityIds)])];
   const situations = [...new Set([input.situation ?? "new", workflow])];
 
-  await sql.begin(async tx => {
+  const committedHead=await sql.begin(async tx => {
     host.context.abortSignal?.throwIfAborted();
-    const now = await lockBranch(tx, ref, expectedHeadSeq);
+    // B1/B2 may have committed disjoint state since intake. Only the
+    // literary predecessor and its active take authorize this release.
+    const now = await lockBranch(tx, ref);
     await run?.claims?.assertOwned(tx);
-    if (now.clock !== clock || now.realityId !== realityId || now.lastTurnRevision !== barrier.head.lastTurnRevision ||
-      now.lastTurnActiveTake !== barrier.head.lastTurnActiveTake || now.sessionId !== sessionId)
-      throw problem("head_seq_conflict", 409);
+    checkPredecessor(now,barrier.head);
     if (input.tableRound) await advanceRound(tx,ref,input.tableRound);
     const updated = await tx`UPDATE rpe_v5.rpe_branch SET head_seq=head_seq+1,head_turn_seq=head_turn_seq+1,updated_at=${Date.now()}
-      WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${expectedHeadSeq}
+      WHERE world_id=${worldId} AND branch_id=${branchId} AND head_seq=${now.headSeq}
         AND head_turn_seq=${turnSeq-1} RETURNING head_seq`;
     if (!updated.count) throw problem("head_seq_conflict", 409);
     const stateSeq = Number(updated[0].head_seq);
@@ -469,7 +505,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       const master = now.sovereigntyProfile?.master ?? 0.5;
       const pole = master <= 0.33 ? "cold_entropy" : master >= 0.67 ? "story_defined" : "plausible_drama";
       for (const [idx, item] of (input.promises ?? []).entries()) {
-        await receipt(tx, ref, { kind: "promise", actor: host.clerk, clock: plan.endClock,
+        const promiseReceiptId=await receipt(tx, ref, { kind: "promise", actor: host.clerk, clock: plan.endClock,
           realityId, summary: item.summary, placeId: item.placeId, entityIds: item.entityIds, after: item.delivery });
         await filePromise(tx, ref, {
           promiseId: "p-" + takeId + "-" + idx,
@@ -479,14 +515,19 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
           canonicalTargetId: item.placeId ?? item.entityIds[0],
           witnessSeatIds: item.entityIds,
           sovereigntyPole: pole,
-          spec: { preReleasePlan: item.delivery as Record<string, unknown> },
+          spec: { promiseReceiptId, preReleasePlan: item.delivery as Record<string, unknown> },
         });
       }
-      for (const filing of input.promiseFilings ?? []) await filePromise(tx, ref, filing);
+      for (const filing of filings) {
+        const beat=draft!.beats[filing.beatIndex];
+        if (!beat) throw problem("invalid_promise");
+        await commitFiling(tx,ref,filing,pole,realityId,plan.endClock,beat);
+      }
       await setClock(tx, ref, realityId, plan.endClock);
     }
     await recordSideEffects(tx, input, ref, stateSeq);
     host.context.abortSignal?.throwIfAborted();
+    return stateSeq;
   }).catch(error => {
     // Pi's release and the world transaction have separate commit points. A
     // failed world write must retry the same locked draft without playing it again.
@@ -498,7 +539,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   await run?.claims?.yield("released");
   host.postRelease?.(plan,draft?.beats ?? []);
   if (!ruling) await stageSettlement(host, ref);
-  return { ...ref, headSeq: expectedHeadSeq + 1, alerted:alerted.size, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
+  return { ...ref, headSeq: committedHead, alerted:alerted.size, workflow, situations, artifact: draft?.artifact, answer: answer?.answer,
     beats: draft?.beats ?? [], worldClockMs: plan.endClock, prngSeed: String(seed), outcomes: plan.outcomes,turnFaults, barrier };
 }
 

@@ -143,6 +143,20 @@ export interface Recovery {
   takeId?:string;
 }
 class BranchTurnRegistry {
+  // branchId is the world-qualified branch key. Late settling events may
+  // belong to an older run, so they can only advance this watermark.
+  readonly horizons=new Set<Promise<void>>();
+  trackHorizon(work:Promise<void>) {
+    this.horizons.add(work);
+    void work.finally(()=>this.horizons.delete(work));
+  }
+  readonly lastHeadEventSeq=new Map<string,number>();
+  observeHead(branchId:string,seq?:number) {
+    const before=this.lastHeadEventSeq.get(branchId) ?? 0;
+    if (seq===undefined || !Number.isSafeInteger(seq) || seq<=before) return before;
+    this.lastHeadEventSeq.set(branchId,seq);
+    return seq;
+  }
   // These holds are owned by outstanding calls only, never a history cache.
   readonly settling=new Map<string,Map<string,ActiveTurnState>>();
   readonly active=new Map<string,ActiveTurnState>();
@@ -166,8 +180,9 @@ export function turnsFor(daemon:RphDaemonHandle) {
   return registry;
 }
 export async function drainTurns(daemon:RphDaemonHandle) {
-  const {active,stops,settling}=turnsFor(daemon);
+  const {active,stops,settling,horizons}=turnsFor(daemon);
   await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done)]);
+  await Promise.allSettled(horizons);
 }
 
 function faultOf(error:unknown,stopped=false) {
@@ -217,6 +232,7 @@ function recoveryFor(turn:ActiveTurnState,error:unknown,stopped=turn.controller.
 
 function update(c:Context,t:ActiveTurnState,event?:Omit<ActiveTurnActivityEvent,"atMs">) {
   t.lastEventAtMs=Date.now();
+  if (t.company) turnsFor(c.owner!.daemon).observeHead(c.b,t.company.client.getSnapshot().headEventSeq);
   if (event) {
     t.activity.push({...event,atMs:t.lastEventAtMs});
     if (t.activity.length>20) t.activity.shift();

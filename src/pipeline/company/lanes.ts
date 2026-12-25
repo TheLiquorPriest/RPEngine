@@ -3,9 +3,10 @@
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import type { BranchRef, Beat } from "../phase-a/store";
-import type { SessionClient } from "rp-harness";
+import { seatId, type SessionClient } from "rp-harness";
 import { problem } from "../phase-a/store";
-import { spiritTriggers, violation, type Participant, type CompanyPlan } from "./workflows";
+import type { PromiseFiling } from "../promises";
+import { attributedActs, spiritTriggers, violation, type Participant, type CompanyPlan } from "./workflows";
 import type { ClaimGate } from "../claims";
 
 export const laneRoles={
@@ -16,17 +17,56 @@ export const laneRoles={
 type Movement=CompanyPlan["movements"][number] & {
   readiness:"drafting"|"anchored"|"superseded"|"released";revision:number;
 };
+type Swap=Parameters<SessionClient["hotSwapModel"]>[0];
+type Objection=Awaited<ReturnType<typeof import("../../minds/growth").raiseCastObjection>>;
+export type ReviewedObjection=Omit<Objection,"disposition"> & {disposition:Exclude<Objection["disposition"],"pending">};
+export type Filing=Omit<PromiseFiling,"sovereigntyPole"> & {actorSeat:string};
 type Section=CompanyPlan["beats"][number];
 type Gate={itemId:string;runId:string;seatId:string;callId:string;revision:number;createdAtMs:number;
   kind:"outline_hold"|"player_question";promptText:string;choices?:string[];resolve:(answer:string)=>Promise<void>};
 export class CompanyRun {
   workflowId="auto";
+  asOfStateSeq?:number;
+  readonly filings=new Map<string,Filing>();
+  retelling=false;
+  readonly objections:Objection[]=[];
+  readonly reviewedObjections:ReviewedObjection[]=[];
+  readonly modelOverrides=new Map<string,Pick<Swap,"model"|"thinkingLevel"|"sampling">>();
+  private configs=new Map<string,Promise<void>>();
+  private approvals=new Set<string>();
+  readonly conversations=new Map<string,number>();
+  private watchedHolds=new Set<string>();
+  private authorAmending=false;
+  private amendReason?:string;
+  private lockBusy=false;
+  private workflow?:Parameters<SessionClient["setWorkflow"]>[0];
   armed=false;
   closed=false;
   lockedRevision=0;
   draftRevision?:number;
   lineActorId?:string;
   writing?:string;
+  editing?:string;
+  reviewing=false;
+  readonly editorNotes=new Map<string,string>();
+  releaseRequested?:{through:string;revision:number};
+  get holdingReply() {return !!this.held;}
+  get amendingByAuthor() {return this.authorAmending;}
+  async disposeAmendment() {
+    if (!this.held) return;
+    try {
+      if (this.draftRevision!==undefined) {
+        const result=await this.client.mutateArtifact({action:"cancelAmend",artifactId:this.outlineId,
+          expectedDraftRevision:this.draftRevision});
+        if (!result.ok) throw problem("target_changed",409);
+      }
+    } finally {
+      const resumed=await this.client.holdScope({scope:"room",targetId:"reply-amend",action:"resume",runEpochId:this.runId});
+      if (!resumed.ok) throw problem("target_changed",409);
+      this.held.resolve();
+      this.held=undefined;
+    }
+  }
   direct=false;
   claims?:ClaimGate;
   sections:Section[]=[];
@@ -44,9 +84,54 @@ export class CompanyRun {
   readonly outlineId:string;
   readonly replyId:string;
   constructor(readonly client:SessionClient,readonly runId:string,readonly takeId:string,readonly pathEpoch:number,
-    readonly signal?:AbortSignal,readonly changed?:()=>void) {
-    this.outlineId="outline-"+takeId;
-    this.replyId="reply-"+takeId;
+    readonly signal?:AbortSignal,readonly changed?:()=>void,
+    readonly audit?:(event:string,message:string,data?:Record<string,unknown>)=>void,
+    readonly artifactKey=takeId) {
+    this.outlineId="outline-"+artifactKey;
+    this.replyId="reply-"+artifactKey;
+  }
+  async configure<T>(actor:string,work:()=>Promise<T>) {
+    const prior=this.configs.get(actor),done=Promise.withResolvers<void>();
+    this.configs.set(actor,done.promise);
+    await prior;
+    try {return await work();}
+    finally {
+      done.resolve();
+      if (this.configs.get(actor)===done.promise) this.configs.delete(actor);
+    }
+  }
+  hotSwapModel(ask:Swap) {
+    return this.configure(ask.actorId,async()=>{
+      this.signal?.throwIfAborted();
+      const result=await this.client.hotSwapModel({...ask,persistDefault:ask.persistDefault ?? false});
+      if (!result.ok || ask.previewOnly || result.status==="preview") return result;
+      const {actorId,model}=ask,prior=this.modelOverrides.get(actorId);
+      const thinkingLevel=ask.thinkingLevel ?? prior?.thinkingLevel;
+      const sampling=ask.sampling===undefined ? prior?.sampling : ask.sampling;
+      this.modelOverrides.set(actorId,{model,thinkingLevel,sampling});
+      this.audit?.("model.hot_swapped","Seat model changed.",{actorId,modelId:model.modelId,connectionId:model.provider,
+        thinkingLevel,temperature:sampling?.temperature,status:result.status,configGeneration:result.configGeneration});
+      this.changed?.();
+      return result;
+    });
+  }
+  async pauseClaims(actorId:string) {
+    this.watchedHolds.add(actorId);
+    await this.claims?.yield("paused");
+    this.observeHolds();
+  }
+  observeHolds() {
+    if (!this.watchedHolds.size) return;
+    const {actors,rooms,holds}=this.client.getSnapshot();
+    for (const actor of this.watchedHolds) {
+      const held=holds?.sessionHold?.runEpochId===this.runId || holds?.actorHolds[actor]?.runEpochId===this.runId ||
+        actors.some(a=>a.id===actor && a.standingPaused) ||
+        rooms.some(r=>holds?.roomHolds[r.id]?.runEpochId===this.runId && r.members.includes(seatId(actor)));
+      if (!held) this.watchedHolds.delete(actor);
+    }
+    if (!this.watchedHolds.size) void this.claims?.resumePaused()?.catch(()=>{
+      this.audit?.("lease.fault","Structural claims could not resume.");
+    });
   }
   laneRoom(lane:string) {
     return lane==="Cast"?"lane-cast-"+this.takeId:"lane-"+lane.toLowerCase().replaceAll(" ","-");
@@ -88,14 +173,19 @@ export class CompanyRun {
     try { await this.wait(ready.promise);return answer; }
     finally {this.pending.delete(itemId);this.changed?.();}
   }
+  approved=(actorId:string,action:string)=>this.approvals.has(JSON.stringify([actorId,action,this.lockedRevision]));
   async confirmSpirit(person:Participant,text:string) {
-    if (!person.human || person.mode!=="spirit" || !spiritTriggers(person,text).length) return;
-    if (await this.ask("player_question","character:"+person.entityId,text,this.lockedRevision)!=="approve") violation();
+    if (!person.human || person.mode!=="spirit" || !spiritTriggers(person,text).length) return false;
+    const revision=this.lockedRevision;
+    if (!this.approved(person.entityId,text)) {
+      if (await this.ask("player_question","character:"+person.entityId,text,revision)!=="approve") violation();
+      if (revision!==this.lockedRevision) throw problem("target_changed",409);
+      this.approvals.add(JSON.stringify([person.entityId,text,revision]));
+    }
+    return true;
   }
   async checkMandates(beat:Beat,cast:readonly Participant[]) {
-    const acts=[...(beat.speakerSpans ?? []).map(s=>({actorId:s.speakerEntityId,
-      action:beat.prose.slice(s.start,s.end)})),...beat.mutations ?? []];
-    for (const {actorId,action} of acts) {
+    for (const {actorId,action} of attributedActs(beat)) {
       const person=cast.find(p=>p.entityId===actorId);
       if (person) await this.confirmSpirit(person,action);
     }
@@ -134,37 +224,48 @@ export class CompanyRun {
       knot.joinedAtSeq=client.getSnapshot().headEventSeq;
     }
   }
-  async prepare(plan:CompanyPlan,author:string,recovery=false) {
-    this.sections=plan.beats;
+  async bind(workflow:Parameters<SessionClient["setWorkflow"]>[0]) {
+    if (!await this.client.setWorkflow(workflow)) throw problem("invalid_workflow",409);
+    this.workflow=workflow;
+  }
+  async lockOutline(beats:Section[],expectedRevision?:number,recovery=false) {
+    if (this.closed || this.direct || this.lockBusy || this.lockedRevision || ["line","ruling"].includes(this.workflowId))
+      throw problem("target_changed",409);
+    if (!beats.length || beats.some(b=>!b.content.trim()) || new Set(beats.map(b=>b.id)).size!==beats.length)
+      throw problem("missing_outline",409);
+    if ([...this.movements.values()].some(m=>m.feedsFromSectionIds.some(id=>!beats.some(b=>b.id===id))))
+      throw problem("invalid_workflow",409);
+    this.lockBusy=true;
     const {client,outlineId:artifactId}=this;
-    const list=await client.listArtifacts({limit:1});
-    const need=list.obligations.some(o=>o.active && o.kind==="BeatOutline");
-    if (need && !plan.beats.length) throw problem("missing_outline",409);
-    if (need || this.armed && plan.beats.length) {
-      const prior=recovery && await client.readArtifact({id:artifactId});
-      if (prior && prior.locked) {
+    const author="lead";
+    try {
+      const prior=await client.readArtifact({id:artifactId});
+      if (prior && prior.kind!=="BeatOutline" || !recovery && (prior?.revision ?? 0)!==(expectedRevision ?? 0))
+        throw problem("target_changed",409);
+      if (recovery && prior?.locked) {
         this.lockedRevision=prior.lockedRevision ?? prior.revision;
-        this.sections=(prior.parts ?? []).map(p=>({...plan.beats.find(b=>b.id===p.partId),id:p.partId,content:p.content}));
-      }
-      else {
-        const create=prior || (await client.mutateArtifact({action:"create",kind:"BeatOutline",artifactId,
-          membrane:{allowSeats:[author,"co-writer","gm","stage-director","narrator","editor"]}})).artifact;
+        this.sections=(prior.parts ?? []).map(p=>({...beats.find(b=>b.id===p.partId),...p.metadata,id:p.partId,content:p.content}));
+      } else {
+        if (prior?.locked || prior?.lockState==="amending" || prior?.parts?.some((p,i)=>p.partId!==beats[i]?.id))
+          throw problem("target_changed",409);
+        const create=prior ?? (await client.mutateArtifact({action:"create",kind:"BeatOutline",artifactId,
+          expectedRevision:0,membrane:{allowSeats:[author,"co-writer","gm","co-gm","stage-director","narrator","editor"]}})).artifact;
         if (!create) throw problem("invalid_artifact",409);
         let revision=create.revision;
-        for (const beat of plan.beats) {
-          const part=await client.mutateArtifact({action:"upsertPart",artifactId,expectedRevision:revision,partId:beat.id,
-            content:beat.content,authorSeatId:author});
+        const parts=[...beats];
+        const upsert=async({id,content,...metadata}:Section)=>{
+          const part=await client.mutateArtifact({action:"upsertPart",artifactId,expectedRevision:revision,partId:id,
+            content,metadata,authorSeatId:author});
           if (!part.ok || !part.artifact) throw problem("target_changed",409);
           revision=part.artifact.revision;
-        }
+        };
+        for (const beat of parts) await upsert(beat);
         if (this.armed) {
           const answer=await this.ask("outline_hold",author,"Review the outline before the scene continues.",revision);
           if (answer) {
-            const revised=await client.mutateArtifact({action:"upsertPart",artifactId,expectedRevision:revision,
-              partId:"owner-note",content:answer,authorSeatId:author});
-            if (!revised.ok || !revised.artifact) throw problem("target_changed",409);
-            revision=revised.artifact.revision;
-            this.sections=[...this.sections,{id:"owner-note",content:answer}];
+            const note={id:"owner-note",content:answer};
+            await upsert(note);
+            parts.push(note);
           }
         }
         const sign=await client.mutateArtifact({action:"signOff",artifactId,expectedRevision:revision,seatId:author});
@@ -172,17 +273,38 @@ export class CompanyRun {
         const lock=await client.mutateArtifact({action:"lock",artifactId,expectedRevision:sign.artifact.revision,seatId:author});
         if (!lock.ok || !lock.artifact?.locked) throw problem("missing_outline",409);
         this.lockedRevision=lock.lockedRevision ?? lock.artifact.revision;
+        this.sections=parts;
+        this.audit?.("workflow.locked","The Author locked the beat outline.",{artifactId,lockedRevision:this.lockedRevision});
       }
-    }
+      if (this.workflow) await this.bind({...this.workflow,facts:{...this.workflow.facts,
+        beatCount:this.sections.filter(s=>s.id!=="owner-note").length}});
+      for (const m of this.movements.values()) {
+        if (this.released.has(m.partId) || m.partId===this.writing) this.redraft(m.partId);
+        m.revision=this.lockedRevision;
+      }
+      this.changed?.();
+      return {artifactId,...this.view()};
+    } finally {this.lockBusy=false;}
+  }
+  async prepare(plan:CompanyPlan,author:string,recovery=false) {
+    if (author!=="lead") throw problem("seat_forbidden",403);
+    const list=await this.client.listArtifacts({limit:1});
+    const need=list.obligations.some(o=>o.active && o.kind==="BeatOutline");
+    if (!this.lockedRevision && (need || this.armed && plan.beats.length || recovery && await this.client.readArtifact({id:this.outlineId})))
+      await this.lockOutline(plan.beats,undefined,recovery);
+    if (!this.lockedRevision) this.sections=plan.beats;
+    if (plan.movements.some(m=>m.feedsFromSectionIds.some(id=>!this.sections.some(s=>s.id===id))))
+      throw problem("invalid_workflow",409);
     for (const m of plan.movements) this.movements.set(m.partId,{...m,readiness:"drafting",revision:this.lockedRevision});
     this.changed?.();
   }
   async check(stage:string) {
+    const normalize=(name:string)=>name.replaceAll("_",".");
     const {obligations,turnId}=await this.client.listArtifacts({limit:1});
     if (turnId!==this.takeId || obligations.some(o=>o.active && !o.satisfied &&
-      (!o.before?.length || o.before.includes(stage)))) throw problem("workflow_obligation_pending",409);
+      (!o.before?.length || o.before.some(name=>normalize(name)===normalize(stage))))) throw problem("workflow_obligation_pending",409);
   }
-  async amend(action:"begin"|"save_relock"|"cancel",expectedRevision:number,beats?:Section[]) {
+  async amend(action:"begin"|"save_relock"|"cancel",expectedRevision:number,beats?:Section[],source:"author"|"owner"="owner",reason?:string) {
     if (this.changing || this.closed || !this.lockedRevision) throw problem("target_changed",409);
     this.changing=true;
     const artifactId=this.outlineId;
@@ -196,25 +318,36 @@ export class CompanyRun {
         this.held=Promise.withResolvers<void>();
         try {
           await hold("hold");
+          this.audit?.("outline_amend_hold","Reply work held for outline amendment.",{artifactId,expectedRevision,source});
           const result=await this.client.mutateArtifact({action:"beginAmend",artifactId,expectedLockedRevision:expectedRevision,
             actorSeatId:"lead"});
           if (!result.ok) throw problem("target_changed",409);
           this.draftRevision=result.draftRevision ?? result.item?.draftRevision;
+          this.authorAmending=source==="author";
+          this.amendReason=reason;
         } catch (e) {
           try {await hold("resume");} finally {this.held.resolve();this.held=undefined;}
           throw e;
         }
       } else {
-        if (!this.held || this.draftRevision!==expectedRevision) throw problem("target_changed",409);
+        if (!this.held || this.draftRevision!==expectedRevision || this.authorAmending!==(source==="author")) throw problem("target_changed",409);
         const cancel=action==="cancel";
         if (!cancel && (!beats?.length || new Set(beats.map(b=>b.id)).size!==beats.length ||
-          [...this.movements.values()].some(m=>m.feedsFromSectionIds.some(id=>!beats.some(b=>b.id===id)))))
+          [...this.movements.values()].some(m=>m.feedsFromSectionIds.some(id=>!beats!.some(b=>b.id===id)))))
           throw problem("schema_invalid",422);
+        if (!cancel) {
+          beats=beats!.map(b=>({...this.sections.find(s=>s.id===b.id),...b}));
+          const note=this.sections.find(b=>b.id==="owner-note");
+          if (note && !beats.some(b=>b.id===note.id)) beats.splice(this.sections.indexOf(note),0,note);
+          if (source==="author" && beats.find(b=>b.id==="owner-note")?.content!==note?.content) throw problem("seat_forbidden",403);
+          if (this.sections.some((b,i)=>beats![i]?.id!==b.id)) throw problem("schema_invalid",422);
+        }
         const changed=cancel?[]:beats!.filter(b=>JSON.stringify(b)!==JSON.stringify(this.sections.find(s=>s.id===b.id))).map(b=>b.id);
         let draft=expectedRevision;
         if (!cancel) for (const b of beats!) if (changed.includes(b.id)) {
+          const {id,content,...metadata}=b;
           const staged=await this.client.mutateArtifact({action:"upsertPart",artifactId,partId:b.id,
-            authorSeatId:"lead",expectedRevision:draft-1,content:b.content});
+            authorSeatId:"lead",expectedRevision:draft-1,content,metadata:{...metadata,...(reason ?? this.amendReason) && {reason:reason ?? this.amendReason}}});
           if (!staged.ok || !staged.draftRevision) throw problem("target_changed",409);
           this.draftRevision=draft=staged.draftRevision;
         }
@@ -224,16 +357,22 @@ export class CompanyRun {
         this.lockedRevision=result.lockedRevision ?? result.item?.lockedRevision ?? result.artifact.revision;
         if (!cancel) {
           this.sections=beats!;
+          this.audit?.("workflow.amended","The Author relocked the beat outline.",{artifactId,source,
+            lockedRevision:this.lockedRevision,changedSections:changed.length});
           for (const m of this.movements.values()) {
             if (changed.some(id=>m.feedsFromSectionIds.includes(id))) {
               m.readiness="superseded";
               if (this.released.delete(m.partId)) this.replacing.add(m.partId);
-            } else if (m.readiness!=="drafting") m.readiness="anchored";
+            } else if (m.readiness!=="drafting" && m.readiness!=="superseded") m.readiness="anchored";
             m.revision=this.lockedRevision;
           }
         }
-        await hold("resume");
         this.draftRevision=undefined;
+        if (!cancel && this.workflow) await this.bind({...this.workflow,facts:{...this.workflow.facts,
+          beatCount:this.sections.filter(s=>s.id!=="owner-note").length}});
+        await hold("resume");
+        this.authorAmending=false;
+        this.amendReason=undefined;
         this.held.resolve();
         this.held=undefined;
       }
@@ -243,6 +382,12 @@ export class CompanyRun {
   view() {
     return {lockState:this.held?"amending":this.lockedRevision?"locked":"drafting",lockedRevision:this.lockedRevision,
       draftRevision:this.draftRevision,movements:[...this.movements.values()]};
+  }
+  redraft(partId:string) {
+    const m=this.movements.get(partId);
+    if (!m) throw problem("movement_not_ready",409);
+    m.readiness="superseded";
+    if (this.released.delete(partId)) this.replacing.add(partId);
   }
   superseded() {return [...this.movements.values()].filter(m=>m.readiness==="superseded");}
   closeFeeds(ids:string[]) { for (const id of ids) this.closedFeeds.add(id); }
@@ -264,7 +409,7 @@ export class CompanyRun {
     if (this.closed) return;
     await this.ready();
     await this.check("reply.release");
-    if (this.held || this.changing || [...this.movements.values()].some(m=>!this.released.has(m.partId) ||
+    if (this.held || this.changing || this.objections.length || [...this.movements.values()].some(m=>!this.released.has(m.partId) ||
       m.readiness!=="anchored" || m.revision!==this.lockedRevision)) throw problem("movement_not_ready",409);
     this.closed=true;
   }

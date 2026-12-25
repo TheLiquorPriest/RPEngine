@@ -21,6 +21,28 @@ export class ClaimGate implements AsyncDisposable {
   private timers=new TrackedTimerRegistry();
   private epochs=new Map<string,number>();
   private renew?:Promise<void>;
+  private suspended?:"paused"|"faulted";
+  private transition=Promise.resolve();
+  private resumed?:ReturnType<typeof Promise.withResolvers<void>>;
+  private async waitForOwner() {
+    while (this.suspended && !this.stopped && !this.lost) {
+      if (this.suspended==="faulted") throw problem("target_changed",409);
+      this.signal?.throwIfAborted();
+      const resumed=this.resumed!;
+      const abort=()=>resumed.resolve();
+      this.signal?.addEventListener("abort",abort,{once:true});
+      try {await resumed.promise;} finally {this.signal?.removeEventListener("abort",abort);}
+    }
+    if (this.stopped || this.lost) throw this.lost ?? problem("target_changed",409);
+  }
+  private schedule() {
+    this.timers.scheduleInterval(()=>{
+      if (!this.renew && !this.lost && !this.suspended) this.renew=this.heartbeat().catch(error=>{
+        this.lost=error;
+        this.change?.();
+      }).finally(()=>{this.renew=undefined;});
+    },ttl/3);
+  }
   private required=new Set<string>();
   private serial=Promise.resolve();
   private generation=0;
@@ -47,6 +69,7 @@ export class ClaimGate implements AsyncDisposable {
   }
   async acquire(keys:readonly string[]) {
     if (this.stopped || this.lost) throw this.lost ?? problem("target_changed",409);
+    if (this.suspended) await this.waitForOwner();
     for (const key of keys) this.required.add(key);
     if (this.required.size===this.epochs.size) return;
     // Parallel tool calls can discover the same key on the same turn.
@@ -54,7 +77,10 @@ export class ClaimGate implements AsyncDisposable {
     this.serial=done.promise;
     await previous;
     try {
-      do { await this.take([...this.required]); } while (this.required.size!==this.epochs.size);
+      do {
+        await this.waitForOwner();
+        await this.take([...this.required]);
+      } while (this.required.size!==this.epochs.size || this.suspended);
     } finally { done.resolve(); }
   }
   private async take(keys:string[]) {
@@ -87,12 +113,7 @@ export class ClaimGate implements AsyncDisposable {
           await this.releaseEpochs(rows.map(r=>[r.claim_key,Number(r.lease_epoch)]),"released");
           return;
         }
-        if (!this.epochs.size) this.timers.scheduleInterval(()=>{
-          if (!this.renew && !this.lost) this.renew=this.heartbeat().catch(error=>{
-            this.lost=error;
-            this.change?.();
-          }).finally(()=>{this.renew=undefined;});
-        },ttl/3);
+        if (!this.epochs.size) this.schedule();
         for (const row of rows) this.epochs.set(row.claim_key,Number(row.lease_epoch));
         this.event("lease.checked","Structural claims acquired.",start);
         return;
@@ -155,6 +176,7 @@ export class ClaimGate implements AsyncDisposable {
   }
   resumeWait() { if (this.held) {this.held=false;this.wake?.();} }
   async assertOwned(tx:TransactionSql) {
+    if (this.suspended || this.stopped) throw problem("target_changed",409);
     if (this.lost) throw this.lost;
     if (this.epochs.size!==this.required.size) throw problem("target_changed",409);
     if (!this.epochs.size) return;
@@ -169,17 +191,61 @@ export class ClaimGate implements AsyncDisposable {
     if (!entries.length) return;
     const {worldId,branchId}=this.ref;
     await this.sql`UPDATE rpe_v5.rpe_structural_claim_lease l SET holder_status=${status==="released"?"active":status},
-      expires_at=${Date.now()} FROM unnest(${entries.map(e=>e[0])}::text[],${entries.map(e=>e[1])}::bigint[]) r(k,epoch)
+      expires_at=CASE WHEN ${status==="released"} THEN ${Date.now()} ELSE l.expires_at END FROM unnest(${entries.map(e=>e[0])}::text[],${entries.map(e=>e[1])}::bigint[]) r(k,epoch)
       WHERE l.world_id=${worldId} AND l.branch_id=${branchId} AND l.holder_run_id=${this.runId}
         AND l.claim_key=r.k AND l.lease_epoch=r.epoch`;
   }
-  async yield(status:"paused"|"faulted"|"released") {
+  yield(status:"paused"|"faulted"|"released") {
+    if (status!=="released" && this.stopped) return this.transition;
     this.generation++;
     this.timers.clearAll();
-    await this.renew;
-    const entries=[...this.epochs];
-    this.epochs.clear();
-    await this.releaseEpochs(entries,status);
+    if (status!=="released") {
+      this.suspended=status;
+      this.resumed??=Promise.withResolvers<void>();
+      if (status==="faulted") this.resumed.resolve();
+    }
+    return this.serialize(async()=>{
+      await this.renew;
+      await this.releaseEpochs([...this.epochs],status);
+      // Retain both keys and epochs through a hold. Disposal must still
+      // release the exact rows even if the actor never wakes again.
+      if (status==="released") {
+        this.epochs.clear();
+        this.required.clear();
+        this.suspended=undefined;
+        this.resumed?.resolve();
+      }
+    });
+  }
+  private serialize(work:()=>Promise<void>) {
+    const result=this.transition.then(work);
+    this.transition=result.catch(error=>{
+      this.lost=error;
+      this.resumed?.resolve();
+      this.change?.();
+    });
+    return result;
+  }
+  resumePaused() {
+    if (this.suspended!=="paused" || this.stopped) return;
+    const generation=this.generation;
+    return this.serialize(async()=>{
+      if (generation!==this.generation || this.suspended!=="paused") return;
+      const {worldId,branchId}=this.ref,entries=[...this.epochs],now=Date.now();
+      if (entries.length) {
+        const rows=await this.sql`UPDATE rpe_v5.rpe_structural_claim_lease l SET
+          holder_status='active',heartbeat_at=${now},expires_at=${now+ttl}
+          FROM unnest(${entries.map(e=>e[0])}::text[],${entries.map(e=>e[1])}::bigint[]) r(k,epoch)
+          WHERE l.world_id=${worldId} AND l.branch_id=${branchId} AND l.holder_run_id=${this.runId}
+            AND l.claim_key=r.k AND l.lease_epoch=r.epoch AND l.holder_status='paused'`;
+        if (rows.count!==entries.length) throw problem("target_changed",409);
+      }
+      if (generation!==this.generation) return;
+      if (entries.length) this.schedule();
+      this.suspended=undefined;
+      this.resumed?.resolve();
+      this.resumed=undefined;
+    });
   }
   async [Symbol.asyncDispose]() {
     this.stopped=true;

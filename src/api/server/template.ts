@@ -18,9 +18,10 @@ const { evaluate } = defineMacroOperations<ControlMainCtx>(defineSyncOp, () => {
   return value;
 });
 
-export function scope(c: Context, h: Head): WikiScope {
+export function scope(c: Context & {viewer:Context["viewer"] & {seatRole?:string}}, h: Head, seatRole=c.viewer.seatRole): WikiScope {
   return { worldId: c.w, branchId: c.b, realityId: h.r,
     principal: { ...c.viewer, ...(c.viewer.branchId && { branchId: c.b }) },
+    seatRole:seatRole ?? (c.viewer.principalKind==="owner"?"showrunner":"character"),
     viewerSeatId: c.viewer.seatId, veilState: c.viewer.veilPolicy };
 }
 
