@@ -133,16 +133,25 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
   useLayoutEffect(()=>{
     const controller=new AbortController(),options={capture:true,signal:controller.signal};
     const stack:HTMLDialogElement[]=[];
-    let popping=false;
+    let popping=false,dismissing=false;
     function dismiss(sheets:HTMLDialogElement[],hardware=false) {
+      if (dismissing) return;
       if (sheets.some(sheet=>sheet.querySelector<HTMLButtonElement>(closer)?.disabled)) {
         if (hardware) push();
         return;
       }
       const close=()=>{
-        for (const sheet of sheets) {
-          dirty.delete(sheet);
-          sheet.dispatchEvent(new Event("cancel",{cancelable:true}));
+        if (dismissing) return;
+        dismissing=true;
+        try {
+          for (const sheet of sheets) {
+            dirty.delete(sheet);
+            const idx=stack.indexOf(sheet);
+            if (idx>=0) stack.splice(idx,1);
+            if (sheet.isConnected && sheet.open) sheet.dispatchEvent(new Event("cancel",{cancelable:true}));
+          }
+        } finally {
+          dismissing=false;
         }
       };
       if (!sheets.some(sheet=>dirty.has(sheet))) close();
@@ -203,6 +212,7 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
     }
     function back() {
       if (popping) {popping=false;return;}
+      if (dismissing) return;
       const top=stack.at(-1);
       if (!top) return;
       dismiss([top],true);
