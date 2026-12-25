@@ -5,7 +5,7 @@ import { advance } from "../../kernel/cow/write";
 import { flightLog } from "../../kernel/log";
 import { lineage } from "../../minds/tiers/access";
 import type { BlueprintExecutor } from "../../blueprints";
-import { json, localizeTurn, lockBranch, takeAt, visibleTurn, type BranchHead, type TurnRef } from "../phase-a/store";
+import { json, localizeTurn, lockBranch, receipt, takeAt, visibleTurn, type BranchHead, type TurnRef } from "../phase-a/store";
 import { settlementClaims } from "./castlife";
 import { runEpoch } from "../company/checkpoints";
 import { reconcile, settleHooks } from "./clerk";
@@ -26,6 +26,8 @@ export async function settleLocked(tx: TransactionSql, ref: SettlementRequest, h
   try {
     return await tx.savepoint(async sub => {
       await advance(sub,{...target,expectedHeadSeq:head.headSeq,actorSeat:"Clerk",literaryTurnSeq:ref.turnSeq});
+      await receipt(sub,target,{actor:"Clerk",kind:"settlement.clerk",summary:"Clerk settled pending world details",
+        realityId,clock:take.provenance.endClock});
       const promises=await reconcile(sub,target,take.provenance,executor);
       const {ticks,changedEntityIds,seq,nextDueClockMs}=await settleHooks(sub,target,take.provenance,executor);
       // The internal projection writes the full index. ACLs on each chunk

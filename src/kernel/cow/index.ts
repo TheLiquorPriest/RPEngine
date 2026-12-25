@@ -1,7 +1,7 @@
 // CORE §2.1 and API ch. 2. Branch headers, checkpoints and divergence over immutable cuts.
 import { blueprintRows } from "./projections";
 import { branchTables, pruneSearchVectors } from "../ddl/registry";
-import { lockBranch } from "./write";
+import { HeadSeqConflictError, lockBranch } from "./write";
 import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, type KernelSupervisor } from "../../supervisor";
@@ -92,7 +92,7 @@ export function snapshotWorker(sql: Database, { supervisor, connectionUrl }: Sna
 
 interface Fork extends SnapshotOptions {
   worldId: string; parentBranchId: string; branchId?: string; forkStateSeq?: number; forkTurnSeq?: number;
-  label: string; rphSessionId: string; openingId?: string;
+  expectedParentHeadSeq?: number; label: string; rphSessionId: string; openingId?: string;
 }
 export async function createBranch(sql: Database, q: Fork, disposition: "live" | "rehearsal" = "live") {
   const dispatch = snapshotWorker(sql, q);
@@ -102,6 +102,9 @@ export async function createBranch(sql: Database, q: Fork, disposition: "live" |
     await lockBranch(tx, key);
     const parent = await readCut(tx, { ...key, asOfStateSeq: q.forkStateSeq, asOfTurnSeq: q.forkTurnSeq });
     if (parent.disposition !== "live") throw new Error("Cannot fork an inactive timeline");
+    if (q.expectedParentHeadSeq !== undefined && parent.headSeq !== q.expectedParentHeadSeq) {
+      throw new HeadSeqConflictError(q.expectedParentHeadSeq);
+    }
     const { seq, asOfTurnSeq: turn, realityId: active } = parent;
     if (q.rphSessionId === parent.rphSessionId) throw new Error("A fork requires its own harness session");
     if (!q.rphSessionId) throw new Error("Missing harness session");

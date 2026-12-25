@@ -3,7 +3,7 @@
 import type { Sql } from "postgres";
 import type { SessionClient } from "rp-harness";
 import { advance } from "../../kernel/cow/write";
-import { lockBranch, json } from "../phase-a/store";
+import { lockBranch, json, receipt } from "../phase-a/store";
 import { getTier3Self } from "../../minds/tiers";
 import { projectProse } from "../prose";
 import { beatAudience, perceived, problem, type Beat } from "../phase-a/store";
@@ -67,6 +67,8 @@ export async function saveHorizon(sql:Sql,client:SessionClient,plan:Deliberation
         AND active_take_id=${takeId} AND path_epoch=${pathEpoch} LIMIT 1`;
     if (!current) return false;
     const next=await advance(tx,{worldId,branchId,expectedHeadSeq:head.headSeq,actorSeat:"lead"});
+    await receipt(tx,plan,{actor:"lead",kind:"settlement.author_notebook",summary:"Author updated notebook horizon",
+      realityId:plan.realityId,clock:plan.endClock});
     const hash=new Bun.CryptoHasher("sha256").update(body).digest("hex");
     await tx`INSERT INTO rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,
       owner_seat_id,visibility,content_inline,byte_size,content_sha256,metadata_jsonb,updated_at)

@@ -35,7 +35,7 @@ function Standing({client,path,row,curate}:Pane) {
   const drafting=!!notes.Compact || !!notes["Start fresh window"];
   const action=useAction();
   useUnsavedChanges(drafting || !!selected.length,action.busy);
-  const read=useGet<WindowDetail>(client,path+query({revision:row.revision,q:q.trim(),cursor:pages.cursor,limit:25}),q ? 220 : 0);
+  const read=useGet<WindowDetail>(client,path+query({revision:row.revision>0 ? row.revision : undefined,q:q.trim(),cursor:pages.cursor,limit:25}),q ? 220 : 0);
   const data=read.data;
   return <>
     <Search label="Search entry previews" value={q} change={v=>{search(v.substring(0,256));show(undefined);pages.reset();}}/>
@@ -96,7 +96,7 @@ function Desk({client,path,row,curate}:Pane) {
   const pages=usePages();
   const [part,choose]=useState<string>();
   const guard=useUnsavedChanges(false);
-  const read=useGet<WindowDetail>(client,path+query({revision:row.revision,cursor:pages.cursor,limit:25,
+  const read=useGet<WindowDetail>(client,path+query({revision:row.revision>0 ? row.revision : undefined,cursor:pages.cursor,limit:25,
     maxBytes:pages.cursor ? 4 : sliceBytes}));
   if (!read.data) return <ReadStatus {...read} label="Shared desk"/>;
   const {meta,initialSlice}=read.data;

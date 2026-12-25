@@ -7,7 +7,8 @@ import type { CompanyRun } from "./lanes";
 import { restoreTranscripts } from "./checkpoints";
 import { playerIntent, quotedSpeech, roster, agency, violation, type PlayerInput } from "./workflows";
 import { beatSlice, lockBranch, problem, takeAt, type Beat, type Data, type EntryPoints, type StoredBeat } from "../phase-a/store";
-import { extractAndStripThoughtSpans, inputForSeat, parseFiveChannelInput } from "../prose";
+import { extractAndStripThoughtSpans, inputForSeat, parseFiveChannelInput, type OocMode } from "../prose";
+import type { FiveChannelInput, NewestInputMode } from "../../kernel/types";
 import { compileSeatPrompt, recordSeatPrompt } from "../zones";
 import { composeDraft } from "../phase-a/draft";
 import { projectWitnesses } from "../phase-a/spatial";
@@ -95,7 +96,14 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   const [input]=await sql`SELECT player_channels,player_input_raw FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId}
     AND branch_id=${prior.branch_id} AND turn_seq=${ref.turnSeq} LIMIT 1`;
   const {player_channels, ...instructions}=change;
-  const channels=player_channels ?? input?.player_channels ?? {};
+  const rawChannels=(player_channels ?? input?.player_channels ?? {}) as Record<string,unknown>;
+  const channels=Object.fromEntries((["action","speech","thought","proseGuidance","ooc"] as const)
+    .flatMap(key=>typeof rawChannels[key]==="string" ? [[key,rawChannels[key]]] : [])) as FiveChannelInput;
+  const oocMode=rawChannels.oocMode==="pure_ruling" || rawChannels.oocMode==="turn_direction" ? rawChannels.oocMode as OocMode : undefined;
+  const newestInputMode=rawChannels.newestInputMode==="normal" || rawChannels.newestInputMode==="directive" || rawChannels.newestInputMode==="leave_out"
+    ? rawChannels.newestInputMode as NewestInputMode : undefined;
+  const targetedReplySeatId=typeof rawChannels.targetedReplySeatId==="string" ? rawChannels.targetedReplySeatId : undefined;
+  const targetedReplySeatName=typeof rawChannels.targetedReplySeatName==="string" ? rawChannels.targetedReplySeatName : undefined;
   const playerId=(name:string)=>/^player-(?:action|speech)-(.+)$/.exec(name)?.[1];
   const recorded=rows.find(r=>playerId(r.part_name));
   const seatId=prior.provenance.playerSeatId ?? (recorded && playerId(recorded.part_name));
@@ -129,7 +137,7 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   if (lineActor && lineActor.mode==="spirit" && !playerIntent(players.find(p=>p.seatId===lineId)).trim()) violation();
   if (line && (!lineActor || lineActor.human && ["off","mind"].includes(lineActor.mode))) violation();
   const trace={calls:[] as Data[],callPayloads:{}};
-  const parsed=parseFiveChannelInput(input?.player_input_raw ?? "",channels);
+  const parsed=parseFiveChannelInput(input?.player_input_raw ?? "",channels,oocMode,newestInputMode);
   const parts:Beat[]=continuing?[]:suffix.flatMap(row=>{
     const playerSeatId=playerId(row.part_name);
     return playerSeatId ? [{playerSeatId,partName:row.part_name,prose:row.prose_literal,speakerSpans:row.speaker_spans,
@@ -158,7 +166,8 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
       return anchorFor(actor);
     },
     outcomes:change.outcomes ?? {},turnFaults:[],castResults:[],alerts:new Map(),entries,consulted,
-    inputFor:(role,aligned)=>inputForSeat(parsed,role,aligned),
+    inputFor:(role,aligned)=>({...inputForSeat(parsed,role,aligned),
+      ...targetedReplySeatId && (role==="Author" || role==="Stage Director") && {targetedReplySeatId,targetedReplySeatName}}),
     guidanceFor:resources.fragments,competenceFor:resources.competence,callPayloads:trace.callPayloads,
     recordExternal(call){trace.calls.push(call);},
     preparePrompt(actor,input,options) {

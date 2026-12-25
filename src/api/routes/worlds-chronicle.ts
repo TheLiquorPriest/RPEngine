@@ -17,7 +17,7 @@ import type { TransactionSql } from "postgres";
 const worldFields = { surfaceVoice: opt(worldSurfaceVoiceSchema), defaultSovereignty: opt(sovereigntyProfileSchema),
   defaultPostureMode: opt(postureModeSchema) };
 const forkAsk = obj({ parentBranchId: id, forkTurnSeq: opt(seq), label, openingId: opt(id), branchId: opt(id) });
-const rehearsal = obj({ forkTurnSeq: opt(seq), label: opt(label) });
+const rehearsal = obj({ forkTurnSeq: opt(seq), label: opt(label), expectedParentHeadSeq: opt(seq) });
 
 const openings = world + "/openings", opening = openings + "/:openingId";
 const modes = union([postureModeSchema,oneOf(["play","table","showrun","workshop"])]);

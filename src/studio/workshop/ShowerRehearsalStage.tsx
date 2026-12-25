@@ -178,10 +178,8 @@ export function ShowerRehearsalStage(scope: StudioScope & { focusId?: string }) 
         updateParent(fresh);
         flag(false);
         if (forkTurnSeq>latest(fresh)) return;
-        // The creation route accepts a turn and label. Check drift before
-        // submitting and keep the user's chosen turn through an explicit retry.
         const child = await http.write<{ rehearsalId: string }>(path, {
-          forkTurnSeq,label:name.trim() || undefined,
+          forkTurnSeq,label:name.trim() || undefined,expectedParentHeadSeq:fresh.headSeq,
         });
         mark(false);
         navigate(child.rehearsalId);

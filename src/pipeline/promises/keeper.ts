@@ -11,7 +11,7 @@ import { getTier3Self, listTier1Slots } from "../../minds/tiers";
 import { lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans } from "../prose";
 import { BoundedLru } from "../../supervisor";
-import { localizeTurn, lockBranch, problem, turnAt, storedBeats, takeAt, visibleTurn,
+import { localizeTurn, lockBranch, problem, receipt, turnAt, storedBeats, takeAt, visibleTurn,
   type BranchRef, type DB, type TurnRef } from "../phase-a/store";
 
 export type SettlementRequest=TurnRef & {takeId?:string;pathEpoch?:number};
@@ -232,6 +232,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
         const current=await ensureActive(tx);
         if (!current) return null;
         stateSeq=(await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Keeper",literaryTurnSeq:turnSeq})).seq;
+        await receipt(tx,ref,{actor:"Keeper",kind:"settlement.keeper",summary:"Keeper indexed turn beats",
+          realityId,clock:take.provenance.endClock});
         await clearBeatIndex(tx, ref);
         // A receipt and its beat have one audience even while asynchronous embedding
         // is running. Only the speaker and witnesses of the full text can search it.
@@ -292,6 +294,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
               const current=await ensureActive(tx);
               if (!current) return 0;
               const head=await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Keeper",literaryTurnSeq:turnSeq});
+              await receipt(tx,ref,{actor:"Keeper",kind:"settlement.keeper",summary:"Keeper consolidated witness reflections",
+                realityId,clock:take.provenance.endClock});
               const reflections=answers.every(a=>a===undefined) ? undefined : answers.flatMap(a=>a ?? []);
               const count=await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,head.seq,reflections);
               await leases.assert(tx);
@@ -322,6 +326,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
         const current=await ensureActive(tx);
         if (!current) return;
         const head=await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Keeper",literaryTurnSeq:turnSeq});
+        await receipt(tx,ref,{actor:"Keeper",kind:"settlement.keeper",summary:"Keeper consolidated scene memories",
+          realityId,clock:take.provenance.endClock});
         // A retry after persisting an episode must still include its seat in the unified pass.
         let after="";
         for (;;) {
@@ -359,6 +365,8 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
       const current=await ensureActive(tx);
       if (!current) return {stage,status:"settled" as const,indexed:0};
       const settled=await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Stage Director",literaryTurnSeq:turnSeq});
+      await receipt(tx,ref,{actor:"Stage Director",kind:"settlement.castlife",summary:"Stage Director settled background cast life",
+        realityId,clock:take.provenance.endClock});
       const castlife=await stageCastlife(tx,ref,take.provenance,hooks.executor);
       await tx`update rpe_v5.rpe_chronicle_take set provenance=provenance||jsonb_build_object(
         'settlementStage','idle','castlifeUpdates',${castlife}::int,'settledStateSeq',${settled.seq}::bigint)
