@@ -32,12 +32,64 @@ export async function ownerKey(dataDir: string, initial?: string) {
   return value;
 }
 
-export function authorizeRequest(viewer: Viewer, access: Access, params: Params, input: Record<string, unknown>) {
+const appSetting=(key:string)=>/^(ui\.|accessibility\.|general\.|retention\.|turn\.(pacing|autoMendOnFault|settlementPolicy)$)/.test(key);
+export const createdUnderVeil=(viewer:Viewer)=>viewer.veilPolicy==="open"?"showrunner":"down";
+function appControl(path:string,method:string,input:Record<string,unknown>) {
+  if (/^\/settings(?:\/values)?$/.test(path)) {
+    const keys=[...String(input.key ?? input.keys ?? "").split(",").filter(Boolean),
+      ...Object.keys(input.values ?? {}),...Array.isArray(input.resetToDefault)?input.resetToDefault:[]];
+    if (keys.some(k=>!appSetting(k))) locked();
+    return method==="GET" || method==="PUT" && path==="/settings/values";
+  }
+  if (path==="/runtime/resources" || path==="/status") return method==="GET";
+  if (/^\/(runtime\/(update|restart)|backups|storage|integrations\/pending-requests)(\/|$)/.test(path))
+    return method==="GET" || method==="POST";
+  if (path.startsWith("/connections/refused-requests")) locked();
+  return /^\/connections(?:\/|$)/.test(path) && !/^\/connections\/(web|tts)\//.test(path);
+}
+export function projectSystem(viewer:Viewer,path:string,data:unknown):unknown {
+  if (!data || typeof data!=="object" || data instanceof Response) return data;
+  const result=data as Record<string,unknown>;
+  if (path.startsWith("/assistant/threads")) {
+    const stamp=(row:unknown)=>{
+      const scope=(row as Record<string,unknown>).spoilerScope;
+      if (scope!==undefined && scope!==viewer.veilPolicy) denied();
+      return {...row as object,createdUnderVeil:createdUnderVeil(viewer)};
+    };
+    return Array.isArray(result.items)?{...result,items:result.items.map(stamp)}:stamp(data);
+  }
+  if (viewer.veilPolicy==="open") return data;
+  if (path==="/settings" && Array.isArray(result.items))
+    return {...result,items:result.items.filter(row=>appSetting(row.key))};
+  if (path.startsWith("/connections")) {
+    const clean=(value:unknown):unknown=>Array.isArray(value)?value.map(clean):value && typeof value==="object"?
+      Object.fromEntries(Object.entries(value).filter(([key])=>!/(role|binding|seat|prompt|refusedRequest)/i.test(key))
+        .map(([key,v])=>[key,clean(v)])):value;
+    return clean(result);
+  }
+  if (path.startsWith("/integrations/pending-requests")) {
+    const safe=(q:Record<string,unknown>)=>({requestId:q.requestId,status:q.status,createdAt:q.createdAt,
+      sourceProtocol:q.sourceProtocol,actionName:"External request"});
+    return Array.isArray(result.items)?{items:result.items.map(safe),nextCursor:result.nextCursor}:safe(result);
+  }
+  return data;
+}
+
+export function authorizeRequest(viewer: Viewer, access: Access, params: Params, input: Record<string, unknown>,path="",method="") {
   const player = viewer.principalKind === "seat_player";
   if (viewer.principalKind === "hud_companion" && access !== "hud" && access !== "session") denied();
   if (player && (access === "simulate" || access === "owner" || access === "hud" || access === "open")) denied();
   for (const field of ["worldId", "branchId"] as const) {
     if (viewer[field] && [params[field], input[field]].some(v => v !== undefined && v !== viewer[field])) denied();
+  }
+  if (path.startsWith("/assistant/threads")) {
+    assistantScope(viewer,input);
+    delete input.createdUnderVeil;
+  }
+  if (viewer.veilPolicy==="down" && viewer.principalKind==="owner") {
+    if (path.endsWith("/firing-log") || path.endsWith("/simulate-activation") || path.startsWith("/jobs") ||
+      path==="/runtime/logs" || path==="/usage" && (input.groupBy==="seat" || input.seatRole)) locked();
+    if (viewer.authenticated && appControl(path,method,input)) return;
   }
   if (access === "owner_any_veil") {
     if (!viewer.authenticated || viewer.principalKind !== "owner") denied();
@@ -64,6 +116,7 @@ export function authorizeRequest(viewer: Viewer, access: Access, params: Params,
 export function assistantScope(viewer:Viewer, input:Record<string,unknown>) {
   const {principalKind,seatId,worldId,branchId,veilPolicy:spoilerScope}=viewer;
   if (principalKind==="hud_companion" || !viewer.authenticated) denied();
+  if (input.createdUnderVeil!==undefined && input.createdUnderVeil!==createdUnderVeil(viewer)) denied();
   if (input.seatId!==undefined && input.seatId!==seatId ||
       input.viewerSeatId!==undefined && input.viewerSeatId!==seatId ||
       input.spoilerScope!==undefined && input.spoilerScope!==spoilerScope) denied();

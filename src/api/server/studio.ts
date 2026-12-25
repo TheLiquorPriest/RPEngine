@@ -3,6 +3,8 @@
 import { obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { withAbortSignal, BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openSessionClient } from "rp-harness";
+import { turnsFor } from "./active-turns";
+import { liveControlRoutes } from "../routes/live-control";
 import { verifyBackupOp } from "../system";
 import { refused } from "../acp/models";
 import { branch, conflict, empty, head, id, invalid, key, missing, page, ref, route, slice, type Context, type Route } from "./wire";
@@ -34,6 +36,7 @@ async function operate(c:Context,{id,conversationId}:Target,run:(client:Awaited<
 }
 
 export const studioRoutes: Route[] = [
+  ...liveControlRoutes,
   route("POST","/backups/:id/verify","owner",empty,c=>c.supervisor.dispatch(verifyBackupOp,
     {dataDir:c.owner!.dataDir,id:c.params.id},{signal:c.signal}),"main"),
   route("POST","/runtime/resources/tasks/:id/cancel","owner",empty,async c=>{
@@ -51,12 +54,11 @@ export const studioRoutes: Route[] = [
       const {conversationId} = seat;
       const summary = await plane.readStandingSummary({id,conversationId},withAbortSignal(c.signal,BACKGROUND_CONTEXT)) ?? missing();
       if (!summary.actor.standing) return;
-      const [last] = await c.sql`select status from rph_submissions where session_id=${id} and conversation_id=${conversationId}
-        order by id desc limit 1`;
+      const holds=turnsFor(c.owner!.daemon).active.get(c.b)?.company?.client.getSnapshot().holds;
       const [role,...rest] = seat.id.split(":"),actorId=rest.join(":") || undefined;
       return {seatId:seat.id,actorId,role,displayName:seat.name,connection:summary.model?.connectionName ?? summary.model?.provider,
         model:summary.model?.modelId,used:summary.contextInventory.tokens,capacity:summary.contextInventory.capacity ?? 0,
-        working:summary.activeRun,paused:!summary.activeRun && last?.status==="unanswered"};
+        working:summary.activeRun,standingPaused:!!seat.standingPaused,holds};
     }));
     const result = slice(items.filter(item=>item!==undefined),limit,a=>a.seatId,h.n,h.r);
     if (!result.nextCursor && start+limit<seats.length) result.nextCursor=window.at(-1)!.id;
@@ -67,9 +69,9 @@ export const studioRoutes: Route[] = [
   ...(["tidy","pause","resume"] as const).map(op=>route("POST",action+op,"owner",empty,async c=>
     operate(c,await target(c),async client=>{
       if (op==="tidy") return client.compact({});
-      if (op==="resume") return client.continueRun({requestId:key()});
-      if (!await client.abort({})) conflict();
-      return {paused:true};
+      const receipt=await client.holdScope({scope:"standing_actor",targetId:c.params.seatId,action:op==="pause"?"hold":"resume"});
+      if (!receipt.ok) conflict();
+      return receipt;
     }),"main")),
   route("POST",action+"window","owner",obj({action:oneOf(["read","drop","restore"]),entryId:opt(id),
     limit:page.limit,cursor:page.cursor}),async (c,q)=>{

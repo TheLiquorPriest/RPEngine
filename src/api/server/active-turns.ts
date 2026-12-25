@@ -4,7 +4,7 @@ import { ROOT_CONVERSATION_ID, type TaskGraph } from "@earendil-works/pi-durable
 import { BACKGROUND_CONTEXT, formatChordError, type RphDaemonHandle } from "rp-harness";
 import { flightLog, type FlightLogArea, type FlightLogFields, type FlightLogLevel, type FlightLogger } from "../../kernel/log";
 import { BoundedLru } from "../../supervisor";
-import { openManagedSessionClient } from "../../pipeline/phase-a/coordinator";
+import { openManagedSessionClient } from "../../pipeline/company/orchestrator";
 import { humanizeToolName, type SeatProgress, type TurnProgress } from "../../pipeline/phase-a/progress";
 import type { ReplyDraftPart } from "../../pipeline/phase-a/draft";
 import { lockBranch } from "../../pipeline/phase-a/store";
@@ -46,6 +46,7 @@ export interface ActiveTurnActivityEvent {
 }
 
 export interface ActiveTurnSnapshot {
+  readonly provisionalAuthorReview?:boolean;
   readonly turnSeq: number;
   readonly takeId: string;
   readonly status: ActiveTurnStatus;
@@ -122,6 +123,7 @@ export interface ActiveTurnState extends TurnIdentity {
   phase:ActiveTurnPhase;
   beat?:number;
   committed:boolean;
+  company?:import("../../pipeline/company").CompanyRun;
   startedAtMs:number;
   lastEventAtMs:number;
   controller:AbortController;
@@ -142,6 +144,7 @@ export interface Recovery {
 }
 class BranchTurnRegistry {
   // These holds are owned by outstanding calls only, never a history cache.
+  readonly settling=new Map<string,Map<string,ActiveTurnState>>();
   readonly active=new Map<string,ActiveTurnState>();
   readonly exclusive=new Set<string>();
   readonly stops=new Map<string,{turnSeq:number;done:Promise<unknown>}>();
@@ -163,8 +166,8 @@ export function turnsFor(daemon:RphDaemonHandle) {
   return registry;
 }
 export async function drainTurns(daemon:RphDaemonHandle) {
-  const {active,stops}=turnsFor(daemon);
-  await Promise.allSettled([...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done)]);
+  const {active,stops,settling}=turnsFor(daemon);
+  await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done)]);
 }
 
 function faultOf(error:unknown,stopped=false) {
@@ -238,13 +241,25 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
   return {
     turnSeq:t.turnSeq,takeId:t.takeId,flightLog:log,
     onConversation(id) { t.conversations.add(id); },
+    changed(){update(c,t);},
+    onCompany(run){t.company=run;update(c,t);},
     onSession(tasks) { t.tasks=tasks; },
     onReleasedPrefix(parts) {
       if (t.status!=="running") return;
       t.completedBeats=parts.slice();
       update(c,t);
     },
-    onCommitted() { t.committed=true; },
+    onCommitted() {
+      t.committed=true;
+      t.restorableDraft=undefined;
+      const registry=turnsFor(c.owner!.daemon);
+      if (registry.active.get(c.b)===t) registry.active.delete(c.b);
+      const group=registry.settling.get(c.b) ?? new Map<string,ActiveTurnState>();
+      group.set(t.takeId,t);
+      registry.settling.set(c.b,group);
+      log.info({...base,event:"run.released",message:"The story reply was saved."});
+      update(c,t);
+    },
     onPhase(phase,beat) {
       if (t.status!=="running") return;
       t.phase=phase;
@@ -334,7 +349,7 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       const status=result?.settlement;
       if (status==="faulted") {
         const snapshot=recoveryFor(turn,new Error("settlement"));
-        registry.recovery.set(c.b,{snapshot,takeId,workflowKind});
+        if (!registry.active.has(c.b)) registry.recovery.set(c.b,{snapshot,takeId,workflowKind});
         log.error({...base,event:"turn.fault",message:"The story was saved but settlement needs attention.",status,
           data:{error:formatChordError(result.error ?? result.detail ?? "settlement")}});
       } else log.info({...base,event:"turn.settled",message:"Turn finished.",durationMs:Date.now()-now,
@@ -344,7 +359,7 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       const snapshot=recoveryFor(turn,error,signal.aborted);
       const stopped=snapshot.faultKind==="stopped";
       turn.status=stopped ? "aborted":"faulted";
-      registry.recovery.set(c.b,{snapshot,takeId,workflowKind,
+      if (!turn.committed || !registry.active.has(c.b) && !stopped) registry.recovery.set(c.b,{snapshot,takeId,workflowKind,
         lastSubmission:turn.committed ? undefined : turn.lastSubmission});
       if (!controller.signal.aborted) {
         log.log(stopped ? "warn":"error",{...base,event:stopped ? "turn.aborted":"turn.fault",
@@ -358,8 +373,11 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
     } finally {
       // Stop owns the branch through the entire sweep, even if the current
       // model acknowledged cancellation before other conversations closed.
+      const group=registry.settling.get(c.b);
+      if (group?.get(turn.takeId)===turn) group.delete(turn.takeId);
+      if (group && !group.size) registry.settling.delete(c.b);
       if (!controller.signal.aborted || !registry.stops.has(c.b)) {
-        registry.active.delete(c.b);
+        if (registry.active.get(c.b)===turn) registry.active.delete(c.b);
         update(detached,turn);
       }
     }
@@ -385,14 +403,17 @@ function captureTasks(graph:TaskGraph,conversations:Set<number>,tasks:Set<number
   }
 }
 
-async function abortSession(c:Context,sessionId:string,conversations:Set<number>,tasks:Set<number>) {
+async function abortSession(c:Context,sessionId:string,conversations:Set<number>,tasks:Set<number>,runId?:string,epochOnly=false) {
   const {daemon}=c.owner!;
-  if (daemon.workers.state()[sessionId]?.status==="failed")
-    await daemon.workers.retry(sessionId,BACKGROUND_CONTEXT).catch(()=>{});
   const client=await openManagedSessionClient(daemon,sessionId,BACKGROUND_CONTEXT,()=>ref(c));
   try {
     const {actors,taskGraph,view}=client.getSnapshot();
     captureTasks(taskGraph,conversations,tasks);
+    if (runId) {
+      const result=await client.abortEpoch({runEpochId:runId,silent:true});
+      if (!result.ok) throw new Error("Could not stop the selected turn.");
+      if (epochOnly) return result.tasksAborted;
+    }
     const ids=Array.from(new Set<number>([ROOT_CONVERSATION_ID,view.conversation.id,
       ...actors.map(a=>a.conversationId),...conversations]));
     const failures:unknown[]=[];
@@ -414,14 +435,17 @@ export async function abortTurn(c:Context,turnSeq:number) {
   const {daemon,notifyBranch,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon),pending=registry.stops.get(c.b);
   if (pending) return pending.turnSeq===turnSeq ? pending.done : conflict();
-  const t=registry.active.get(c.b);
+  const live=registry.active.get(c.b);
+  const t=live?.turnSeq===turnSeq ? live : [...registry.settling.get(c.b)?.values() ?? []].find(t=>t.turnSeq===turnSeq);
+  if (live && !t) conflict();
   const start=Date.now();
   async function stop() {
     // The active handle already proves the session. Do not queue the stop
     // behind an advisory lock held by that turn's own settlement.
     const h=t?.turnSeq===turnSeq ? undefined : await c.sql.begin(tx=>lockBranch(tx,ref(c)));
-    if (h && turnSeq!==h.lastTurnSeq && turnSeq!==h.lastTurnSeq+1) conflict();
-    if (t && registry.active.get(c.b)!==t) conflict();
+    if (h && turnSeq===h.lastTurnSeq) return {aborted:false,turnSeq,committed:true};
+    if (h && turnSeq!==h.lastTurnSeq+1) conflict();
+    if (t && !t.committed && registry.active.get(c.b)!==t) conflict();
     const conversations=t?.conversations ?? new Set<number>(),tasks=new Set<number>();
     if (t) {
       if (t.tasks) captureTasks(t.tasks(),conversations,tasks);
@@ -436,8 +460,12 @@ export async function abortTurn(c:Context,turnSeq:number) {
     const restorableDraft=t?.restorableDraft ?? (prior?.snapshot.turnSeq===seq ? prior.snapshot.restorableDraft:undefined);
     const base={...ref(c),area:"turn" as const,turnSeq:seq,takeId:t?.takeId};
     try {
-      const tasksAborted=await abortSession(c,t?.sessionId ?? h!.sessionId,conversations,tasks);
+      const tasksAborted=await abortSession(c,t?.sessionId ?? h!.sessionId,conversations,tasks,t?.company?.runId,!!t?.committed);
       if (t) await Promise.allSettled([t.promise]);
+      if (t?.committed) {
+        log.info({...base,event:"settlement.epoch_aborted",message:"Post-release work stopped. The reply was kept."});
+        return {aborted:true,turnSeq:seq,committed:true};
+      }
       const recovery=registry.recovery.get(c.b);
       const saved=recovery?.snapshot.turnSeq===seq ? recovery:undefined;
       if (saved?.snapshot.faultKind!=="stopped") registry.recovery.set(c.b,{...saved,snapshot:{
@@ -450,7 +478,7 @@ export async function abortTurn(c:Context,turnSeq:number) {
       if (t) {
         await Promise.allSettled([t.promise]);
         const saved=registry.recovery.get(c.b);
-        registry.recovery.set(c.b,{...saved,snapshot:{...saved?.snapshot,turnSeq:seq,restorableDraft,
+        registry.recovery.set(c.b,{...saved,snapshot:{...saved?.snapshot,turnSeq:seq,restorableDraft:t.committed?undefined:restorableDraft,
           atMs:Date.now(),faultKind:"stall",headline:"Could not confirm the stop",
           detail:"Check the connection and stop the turn again before retrying."}});
       }
@@ -462,7 +490,7 @@ export async function abortTurn(c:Context,turnSeq:number) {
   const done=stop().finally(async()=>{
     if (t?.controller.signal.aborted) {
       await Promise.allSettled([t.promise]);
-      registry.active.delete(c.b);
+      if (registry.active.get(c.b)===t) registry.active.delete(c.b);
     }
     registry.stops.delete(c.b);
     notifyBranch?.(c.b);

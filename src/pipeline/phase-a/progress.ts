@@ -51,6 +51,8 @@ export interface TurnProgress {
   onSeatFault?(seat: SeatProgress, error: unknown): void;
   onBeatReleased?(part: ReplyDraftPart): void;
   onConversation?(id: number): void;
+  changed?():void;
+  onCompany?(run:import("../company/lanes").CompanyRun):void;
   onSession?(tasks: (()=>TaskGraph) | undefined): void;
   onReleasedPrefix?(parts: readonly ReplyDraftPart[]): void;
   onSettledStage?(stage: "b1" | "b2"): void;

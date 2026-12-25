@@ -30,7 +30,7 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
   }
   const actor=viewer.seatId && "character:"+viewer.seatId;
   const assistant=({kind,scope}: {kind?:string;scope?:Record<string,string>})=>{
-    if (kind!=="assistant" || scope?.spoilerScope!=="down" || scope.seatId!==viewer.seatId ||
+    if (kind!=="assistant" || scope?.spoilerScope!==viewer.veilPolicy || scope?.createdUnderVeil!==undefined && scope.createdUnderVeil!==(viewer.veilPolicy==="down"?"down":"showrunner") || scope.seatId!==viewer.seatId ||
         scope.principalKind!==viewer.principalKind) return false;
     if (viewer.principalKind==="owner") return true;
     return viewer.principalKind==="seat_player" && viewer.veilPolicy==="down" && !!viewer.seatId &&
@@ -139,7 +139,12 @@ export function scopedAccess(daemon:RphDaemonHandle,viewer:Viewer) {
       case "view": return { conversation:value.conversation,docs:{},entries:value.entries.filter((e:any)=>e.actorId===actor && actor) };
       case "multiplexSummary": return { ...value,coordinationSummary:value.coordinationSummary.filter((s:string)=>s===actor),
         parentSessionId:undefined,label:undefined };
-      case "pendingApprovals": case "pendingQuestions": return value.filter((x:any)=>actor && x.actorId===actor);
+      case "headEventSeq": return value;
+      case "waitGraph": return {edges:{},revision:value.revision};
+      case "holds": return {runEpochId:"",revision:value.revision,roomHolds:{},
+        actorHolds:actor && value.actorHolds[actor]?{[actor]:value.actorHolds[actor]}:{}};
+      case "pendingApprovals": return [];
+      case "pendingQuestions": return value.filter((x:any)=>actor && x.actorId===actor && x.kind==="question");
       case "taskGraph": case "contextInventory": return { conversationId:value?.conversationId };
       case "ready": case "pid": case "ping": case "listMessages": case "entries": return value;
       default: denied();

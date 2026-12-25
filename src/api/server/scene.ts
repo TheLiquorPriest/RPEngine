@@ -10,7 +10,7 @@ import { effective } from "../../kernel/cow/read";
 import { lineage, transition } from "../../minds/tiers/access";
 import { denied, head, invalid, missing, ref, type Context, type Head } from "./wire";
 import { enqueueSensoryReceipt } from "../../minds/membrane";
-import { roster } from "../../pipeline/phase-a/agency";
+import { roster } from "../../pipeline/company/workflows";
 import { projectWitnesses } from "../../pipeline/phase-a/spatial";
 import { literalBrackets, projectProse, type SpeakerSpan } from "../../pipeline/prose";
 import { lockBranch } from "../../pipeline/phase-a/store";
@@ -26,7 +26,7 @@ type Turn={turnSeq:number;activeTakeId:string;rulingAnswer?:string|null;beats:{
   placeId:string|null;beatIndex:number;proseLiteral:string;speakerSpans:{speakerEntityId:string}[];
 }[]};
 
-async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
+export async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
   const {sql}=c,seat=c.viewer.seatId ?? "",open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open";
   const {predicate}=await liveOccupancy(c,h,here ?? undefined);
   // Resolve the location once, but defer the seat's alias lookups until
@@ -46,7 +46,7 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
       (select place_id from people where retired is not true and place_id is not null
         and presence in ('present','on_stage') order by state_seq desc,entity_id limit 1)) as here
   )
-    select entity_id,name,handle,(${predicate}) and retired is not true and presence is distinct from 'away'
+    select entity_id,name,handle,place_id,(${predicate}) and retired is not true and presence is distinct from 'away'
       and case when here is null then coalesce(presence in ('present','on_stage'),false)
         else place_id is not distinct from here end as on_stage
     from people k cross join focus order by (entity_id=${seat}) desc,on_stage desc,entity_id limit 200`;
@@ -58,7 +58,7 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
     used.add(name);
   }
   const ordinal=new Map<string,number>();
-  const people=names.map(({entity_id,name,handle})=>{
+  const people=names.map(({entity_id,name,handle,place_id})=>{
     let displayName=name;
     if (duplicates.has(name)) {
       const tag=handle?.trim();
@@ -69,7 +69,7 @@ async function cast(c:Context,h:Head,here?:string|null,povId=c.viewer.seatId) {
       ordinal.set(name,n);
       used.add(displayName);
     }
-    return {seatId:String(entity_id),actorId:String(entity_id),displayName:String(displayName)};
+    return {seatId:String(entity_id),actorId:String(entity_id),displayName:String(displayName),placeId:place_id as string|undefined};
   });
   const onStage=people.filter((_,i)=>names[i].on_stage);
   return {people,onStage};
@@ -90,7 +90,7 @@ export async function whisper(c:Context,q:{recipientSeatId:string;body:string}) 
   const source=seats.find(p=>p.entityId===from);
   const body=literalBrackets(q.body);
   const heard=source ? await projectWitnesses(c.sql,ref(c),{partName:"whisper",authorSeatId:source.entityId,
-    placeId:source.placeId,prose:body},h.at,"whisper",source.entityId) : [];
+    placeId:source.placeId,prose:body},h.at,"whisper",source.entityId,new Set([source.entityId,q.recipientSeatId])) : [];
   const sender=from ? "character:"+from : "lead",recipient="character:"+q.recipientSeatId;
   const members=[seatId(sender),seatId(recipient)].sort();
   const roomId=whisperId(h.r,members);
@@ -242,7 +242,6 @@ export function sceneReceipts(sql:Context["sql"],cut:Head["cut"],open:boolean,se
 
 type Perceived=Map<string,Perspective>;
 function visibleSeat(id:string,onStage:Perceived) {
-  if (id==="narrator") return {seatId:"narrator",displayName:"Narrator"};
   return id.startsWith("character:") ? onStage.get(id.slice("character:".length)) : undefined;
 }
 function projectRecovery(c:Context,s:TurnRecoverySnapshot|undefined,open:boolean,onStage:Perceived):TurnRecoverySnapshot|null {
@@ -256,9 +255,7 @@ function projectRecovery(c:Context,s:TurnRecoverySnapshot|undefined,open:boolean
     detail:hidden ? "You can retry the turn or choose another model.":s.detail,
     ...seat && {seatId:seat.seatId,seatDisplayName:seat.displayName},
     ...owner && {restorableDraft:s.restorableDraft,artifactId:s.artifactId,refused:s.refused,
-      fallbackAvailable:s.fallbackAvailable,connectionId:s.connectionId,connectionName:s.connectionName,
-      modelId:s.modelId,fallbackConnectionId:s.fallbackConnectionId,preservedRequestId:s.preservedRequestId,
-      ...!hidden && {role:s.role,technicalDetail:s.technicalDetail}}};
+      fallbackAvailable:s.fallbackAvailable}};
 }
 
 function phaseLabel(t:ActiveTurnState,seats:ActiveTurnSeatSnapshot[],open:boolean) {
@@ -288,7 +285,7 @@ async function placesFor(c:Context,h:Head,active?:ActiveTurnState) {
 
 // Use explicit allowlists for both lenses. The live state also holds prompts'
 // private attribution, conversation handles and the original submitted input.
-function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean,onStage:Perceived,
+export function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean,onStage:Perceived,
   places?:Map<string,string>):ActiveTurnSnapshot|null {
   if (!t) return null;
   const now=Date.now(),viewer=c.viewer.seatId;
@@ -304,7 +301,7 @@ function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean,onStag
         thinkingPreview:s.thinkingPreview,errorSummary:s.errorSummary});
     } else {
       const person=visibleSeat(seatId,onStage);
-      if (person && (kind==="character" || kind==="narrator"))
+      if (person && kind==="character")
         seats.push({seatId:person.seatId,displayName:person.displayName,kind,status});
     }
   }
@@ -324,7 +321,7 @@ function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean,onStag
   return {turnSeq:t.turnSeq,takeId:t.takeId,status:t.status,workflowLabel:t.workflowLabel,
     phase:t.phase,phaseLabel:phaseLabel(t,seats,open),startedAtMs:t.startedAtMs,elapsedMs:now-t.startedAtMs,
     lastEventAtMs:t.lastEventAtMs,canStop:c.viewer.principalKind==="owner",completedBeats,seats,
-    ...open && {activity:t.activity.slice()}};
+    ...t.company?.direct && {provisionalAuthorReview:true},...open && {activity:t.activity.slice()}};
 }
 
 export async function projectScene(c:Context,h:Head,turn:Turn|undefined) {
@@ -358,6 +355,6 @@ export async function projectScene(c:Context,h:Head,turn:Turn|undefined) {
   const live=registry.active.get(c.b);
   const activeTurn=projectActive(c,live,open,visible,live===current ? places:undefined);
   const recovery=live ? null:projectRecovery(c,registry.recovery.get(c.b)?.snapshot,open,visible);
-  return {gmEdits,scene:{working:!!activeTurn,activeTurn,recovery,turnSeq:turn?.turnSeq ?? 0,onStage,
+  return {gmEdits,scene:{working:!!activeTurn,activeTurn,recovery,turnSeq:turn?.turnSeq ?? 0,onStage:open?onStage:onStage.map(({placeId,...person})=>person),
     castCount:open ? people.length:onStage.length,company,lines,objections,draft:live===current ? artifact:undefined}};
 }

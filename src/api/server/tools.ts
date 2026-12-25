@@ -19,6 +19,8 @@ import { applyContinuity } from "../../wiki/compiler/fences";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
 import { BlueprintAudienceSchema } from "../../blueprints";
+import { turnsFor } from "./active-turns";
+import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
 import { invoke as invokeVerb } from "./blueprint";
 import { scope } from "./template";
@@ -105,13 +107,20 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     const c:Context={ w,b,params,sql:d.pg.sql,connectionUrl:d.pg.connectionUrl,signal,session:call.sessionId,
       supervisor:kernel,owner:{ dataDir,daemon:d,kernel,providers },viewer:systemAccess?.viewer ?? { authenticated:true,principalKind:"owner",
         allowedPostures:["play"],veilPolicy:actor ? "down" : "open",seatId:actor ? actorId : undefined } };
-    const veiled=systemAccess?.viewer?.veilPolicy==="down";
     const h=await head(c,{});
     if (!systemAccess && h.cut.rphSessionId!==call.sessionId) denied();
     // Promotion changes the member's seat tier before the standing conversation
     // is next ensured. Keep Understudy restrictions independent of that tier.
     const self=actor && await selfRow(c.sql,{...ref(c),actorId,asOfStateSeq:h.at});
     const role=sessionRole==="Ensemble" && self && self.seatTier==="principal" ? "Principal Character" : sessionRole;
+    const live=turnsFor(d).active.get(b)?.company;
+    const veiled=systemAccess?.viewer?.veilPolicy==="down" || !!live?.direct && role==="Narrator";
+    if (live && !systemAccess) {
+      const keys=(...fields:string[])=>fields.flatMap(k=>typeof args[k]==="string"?[args[k]]:[]);
+      await live.claims?.acquire(claimKeys({placeIds:keys("placeId","fromPlaceId","toPlaceId"),
+        actorIds:keys("actorId","actorEntityId"),entityIds:keys("entityId","itemId"),
+        storeIds:keys("storeId","sourceStoreId","targetStoreId"),promiseIds:keys("promiseId")}));
+    }
     const mind={ ...ref(c),actorId,callerRole:role,callerSeatId:actorId,who:actorId };
     if (name==="bp_invoke") {
       const q=read(custom.bp_invoke,args);
@@ -128,6 +137,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
     }
     const line=actor && name==="write_reply";
+    if (line && (!live || live.lineActorId!==actorId)) denied();
     assertSeatToolAllowed(role,name,{ actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",assigned:role==="Co-GM",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
@@ -141,7 +151,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       const input={ ...args };
       if (name==="item_transfer" || name==="pose_move") {
         const ids=[args.actorEntityId,args.entityId].filter((id):id is string=>typeof id==="string");
-        const {roster,violation}=await import("../../pipeline/phase-a/agency");
+        const {roster,violation}=await import("../../pipeline/company/workflows");
         for (const seat of await roster(c.sql,ref(c),[],ids)) {
           if (seat.human && seat.mode!=="free") violation();
           const [consulted]=await c.sql`SELECT 1 FROM rpe_v5.rpe_turn_seat_context_trace t
@@ -235,6 +245,8 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
             finally { await room.close(); }
           }
           const {artifactId,expectedRevision}=read<{artifactId:string;expectedRevision:number}>(custom[name],args);
+          if (!live || live.replyId!==artifactId || live.closed) denied();
+          await live.ready();
           const reader=createSession(await openPostgresStorage(d.pg.sql,call.sessionId,{ ownsPool:false }));
           try {
           const draft=await reader.snapshot(MuxArtifactDocFamily,artifactId,BACKGROUND_CONTEXT);
@@ -242,8 +254,12 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
           if (line && (!draft.membrane.allowSeats?.includes(seatId(call.actorId)) || draft.partOrder.length>0)) denied();
           if (name==="write_reply") {
             const q=read(custom.write_reply,args);
+            const movement=live.movements.get(q.part);
+            if (live.movements.size && (!movement || live.writing!==q.part || movement.writer!==call.actorId ||
+              movement.feedsFromSectionIds.some(id=>!q.beats.includes(id)))) denied();
             return await client.mutateArtifact({ action:"upsertPart",artifactId,expectedRevision,partId:q.part,
-              content:q.content,authorSeatId:seatId(call.actorId),metadata:{ beatIds:q.beats } });
+              content:q.content,authorSeatId:seatId(call.actorId),metadata:{ beatIds:q.beats },
+              ...movement && {feedsFromSectionIds:movement.feedsFromSectionIds,basedOnArtifactRevision:movement.revision} });
           }
           if (name==="reply_release") {
             const q=read(custom.reply_release,args);
@@ -265,6 +281,17 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     }
   }
   return {
+    async onActorHeld({sessionId,actorId}) {
+      const d=daemon(),summary=await d.catalog.getSession(sessionId);
+      const branch=summary?.scope?.branchId;
+      if (!branch || !summary?.scope?.worldId) return;
+      const registry=turnsFor(d);
+      const run=registry.active.get(branch)?.company;
+      if (run) await run.claims?.yield("released");
+      await d.pg.sql`UPDATE rpe_v5.rpe_structural_claim_lease SET holder_status='paused',expires_at=${Date.now()}
+        WHERE world_id=${summary!.scope!.worldId} AND branch_id=${branch} AND holder_seat=${actorId}
+          AND holder_status='active' AND expires_at>${Date.now()}`;
+    },
     async definitions({sessionId}) { return systemToolDefinitions(daemon().catalog,sessionId,definitions); },
     async invoke(call,ctx) {
       const output=await invoke(call,ctx.abortSignal ?? new AbortController().signal);

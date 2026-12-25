@@ -4,12 +4,13 @@ import type { Session, Tx, JsonObject } from "@earendil-works/pi-durable";
 import { drainStage, mutateMuxArtifact, postChannelMessage, requireLocked, requireSignOff, MuxArtifactDocFamily,
   MuxArtifactPartDocFamily, type MuxFamily, type MuxArtifactAction, type MuxArtifactDoc, type MuxArtifactPartDoc } from "pi-multiplex";
 import { actorIdOf, seatId, type Multiplex, type SessionClient, type RoomClient } from "rp-harness";
-import type { PacingPolicy, ReplyDraftPart as KernelPart, TurnWorkflowKind } from "../../kernel/types";
+import type { PacingPolicy, ReplyDraftPart as KernelPart } from "../../kernel/types";
 import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
 import { beatAudience, type BeatMembraneAcl, problem, type Beat, type TakeRef } from "./store";
 
 export type ReplyDraftPart=KernelPart & {membraneAcl:BeatMembraneAcl;sceneFocalizerActorId?:string;playedBy?:"understudy"};
 export interface DraftHost {
+  run?:import("../company/lanes").CompanyRun;
   progress?: import("./progress").TurnProgress;
   session: Partial<Pick<Session,"commit">> & {
     snapshot<T extends JsonObject>(token: MuxFamily<T>, key: string, ctx: Context): Promise<Readonly<T> | undefined>;
@@ -66,7 +67,7 @@ export async function lockOutline(host: DraftHost, id: string, outline: readonly
 }
 
 export interface DraftOptions {
-  workflow: TurnWorkflowKind;
+  workflow: string;
   validSeatIds?:ReadonlySet<string>;
   finalize?:(beat:Beat,index:number,original:Beat)=>Promise<void>;
   pacing?: PacingPolicy;
@@ -104,17 +105,19 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
     membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
-  const early = opts.pacing !== "full_table_before_release";
+  const early = opts.pacing !== "full_table_before_release" && !host.run?.lockedRevision;
   const names = new Set(parts.map(p => p.partName));
   async function append(beat: Beat, authored?: Readonly<MuxArtifactPartDoc>) {
     host.context.abortSignal?.throwIfAborted();
     const { partName, authorSeatId } = beat;
-    if (!partName.trim() || names.has(partName)) throw problem("duplicate_part");
-    if (prior && prior.partOrder[parts.length] && prior.partOrder[parts.length] !== partName)
+    const replacing=host.run?.replacingPart(partName) && names.has(partName);
+    const index=replacing ? parts.findIndex(p=>p.partName===partName):parts.length;
+    if (!partName.trim() || names.has(partName) && !replacing) throw problem("duplicate_part");
+    if (prior && prior.partOrder[index] && prior.partOrder[index] !== partName)
       throw problem("head_seq_conflict",409);
     if (opts.workflow === "line" && (parts.length || authorSeatId !== opts.lineSeat)) throw problem("invalid_workflow");
     names.add(partName);
-    const prefix = !parts.length && opts.prefix ? clean(opts.prefix).proseLiteral : "";
+    const prefix = !index && opts.prefix ? clean(opts.prefix).proseLiteral : "";
     let literal = clean(prefix + beat.prose);
     if (!literal.proseLiteral.trim()) throw problem("empty_part");
     const links = authored?.metadata?.beatIds;
@@ -122,7 +125,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       ? links : [beat.beatId ?? crypto.randomUUID()];
     const saved = authored ?? (await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
       content: literal.proseLiteral, metadata: { beatIds } })).part!;
-    let part: ReplyDraftPart = { partName, orderIndex: parts.length, authorSeatId, beatIds, status: "ready",
+    let part: ReplyDraftPart = { partName, orderIndex: index, authorSeatId, beatIds, status: "ready",
       membraneAcl:beatAudience(beat),sceneFocalizerActorId:beat.sceneFocalizerActorId,revision: saved.revision, prose: literal.proseLiteral, speakerSpans: literal.speakerSpans };
     const next = host.editor && opts.workflow !== "line" ? await host.editor(part) : part.prose;
     // Recovery compares the checkpoint with the stored part, including any prefill or hygiene changes.
@@ -141,18 +144,21 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       final.speakerSpans=beat.speakerSpans;
     if (final.speakerSpans.some(s=>s.start<0 || s.start>=s.end || s.end>final.prose.length)) throw problem("schema_invalid");
     if (extractAndStripThoughtSpans(final.proseLiteral,opts.validSeatIds).malformed) throw problem("invalid_edit");
-    await opts.finalize?.(final,parts.length,beat);
+    await opts.finalize?.(final,index,beat);
+    final.proseLiteral=final.prose;
     final.membraneAcl=beatAudience(final);
     const metadata={beatIds,membraneAcl:final.membraneAcl,speakerSpans:[...final.speakerSpans],
       ...(final.sceneFocalizerActorId && {sceneFocalizerActorId:final.sceneFocalizerActorId}),
-      ...(final.playedBy && {playedBy:final.playedBy})};
+      ...(final.playedBy && {playedBy:final.playedBy}),...final.inferredByUnderstudy && {inferredByUnderstudy:true}};
     const updated=await edit({action:"editPart",partId:partName,expectedPartRevision:part.revision,
       content:final.prose,metadata});
     final.partRevision=updated.part!.revision;
-    part={...part,...metadata,revision:final.partRevision};
-    result.push(final);
-    parts.push(part);
+    part={...part,...metadata,prose:final.prose,revision:final.partRevision};
+    await host.run?.accept(partName);
+    result[index]=final;
+    parts[index]=part;
     if (early) {
+      await host.run?.ready();
       const { artifact } = await edit({ action: "releaseThrough", partId: partName });
       await host.onRelease?.({ ...part, status: "released" }, artifact);
     }
@@ -161,10 +167,11 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     // During play a seat can write several parts and return only a backstage handoff.
     const live = host.rph && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
     if (live && edit.sync(live)) {
-      const authoredIds = live.partOrder.filter(p => !names.has(p));
+      const authoredIds = live.partOrder.filter(p => !names.has(p) || p===beat.partName && host.run?.replacingPart(p));
       for (const partName of authoredIds) {
         const part = await host.session.snapshot(MuxArtifactPartDocFamily,id + ":" + partName,host.context);
         if (!part) throw problem("head_seq_conflict",409);
+        if (host.run?.movements.size && beat.partName!==partName) throw problem("movement_not_ready",409);
         await append({ ...beat, partName, prose:part.content, authorSeatId:part.authorSeatId ? actorIdOf(part.authorSeatId) : beat.authorSeatId },part);
       }
       if (authoredIds.length) continue;
@@ -173,7 +180,9 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   }
   if (!parts.length) throw problem("empty_reply");
   if (prior && parts.length < prior.partOrder.length) throw problem("incomplete_reply");
+  if (host.run && host.run.replyId===id && host.run.workflowId!=="auto") await host.run.fence();
   if (!early && released<parts.length) {
+    await host.run?.ready();
     const { artifact } = await edit({ action: "releaseThrough", partId: parts.at(-1)!.partName });
     for (const part of parts.slice(released)) await host.onRelease?.({ ...part, status: "released" }, artifact);
   }

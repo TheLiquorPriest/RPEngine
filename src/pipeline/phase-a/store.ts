@@ -1,7 +1,8 @@
 // CORE §§2.1, 6.1–2. Chronicle writes share the kernel's branch lock and checked head.
 import type { Sql, TransactionSql, Fragment } from "postgres";
 import { branch, realityAt, scopeAt } from "../../kernel/cow/read";
-import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
+import { installRevision } from "../company/checkpoints";
+import { muffledToken, type MuffledAcousticToken } from "./spatial";
 import type { BeatExecutionMode, TurnWorkflowKind } from "../../kernel/types";
 import { lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans, type SpeakerSpan } from "../prose";
@@ -73,7 +74,7 @@ export function beatAudience(beat:Beat):BeatMembraneAcl {
 }
 export function perceived(w:Witness) {
   const text=extractAndStripThoughtSpans(w.perceivedText).publicProse;
-  return w.clarity==="muffled" || w.clarity==="indistinct" ? redactMuffledSpeech(text,w.clarity) : text;
+  return w.clarity==="muffled" || w.clarity==="indistinct" ? JSON.stringify(w.token ?? muffledToken(text)) : text;
 }
 export interface Beat {
   sceneFocalizerActorId?:string;
@@ -81,6 +82,7 @@ export interface Beat {
   entryPoints?:EntryPoints;
   trace?:{calls:Data[];callPayloads:Record<string,unknown>};
   playedBy?:"understudy";
+  inferredByUnderstudy?:boolean;
   playerSeatId?:string;
   speakerSpans?:readonly SpeakerSpan[];
   receipts?:readonly Data[];
@@ -91,6 +93,7 @@ export interface Beat {
   witnesses?: readonly Witness[];
 }
 export interface Witness {
+  token?:MuffledAcousticToken;
   actorId: string;
   perceivedText: string;
   addressed?: boolean;
@@ -108,7 +111,7 @@ export interface Schedule {
 export interface TakeState {
   beatActorEntryPoints?:Record<number,EntryPoints>;
   callPayloads?:Record<string,unknown>;
-  tableSeats?:readonly import("./agency").PlayerInput[];
+  tableSeats?:readonly import("../company/workflows").PlayerInput[];
   playerSeatId?:string;
   stateSeq?: number;
   turnFaults?: import("../../kernel/types").BlueprintBudgetFault[];
@@ -181,9 +184,9 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   const source = tx`world_id=${worldId} AND branch_id=${take.branch_id} AND turn_seq=${turnSeq}`;
   const copied = await tx`INSERT INTO rpe_v5.rpe_chronicle_turn
     (world_id,branch_id,turn_seq,active_take_id,committed_state_seq,prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,
-      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at)
+      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at,exclude_player_input,exclude_ai_reply,send_time_leave_out,path_epoch)
     SELECT world_id,${branchId},turn_seq,active_take_id,committed_state_seq,prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,
-      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at
+      phase_b1_status,phase_b2_status,bookmarked,chapter_title,created_at,exclude_player_input,exclude_ai_reply,send_time_leave_out,path_epoch
     FROM rpe_v5.rpe_chronicle_turn t WHERE ${source} AND active_take_id=${take.active_take_id}
       AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE ${source} AND k.take_id=t.active_take_id
         AND coalesce((k.provenance->>'revision')::int,0)=${take.provenance.revision ?? 0} LIMIT 1 FOR SHARE)
@@ -193,9 +196,9 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   for (;;) {
     const [page]: { take_id: string; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_take
       (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,
-        prng_seed,provenance,created_at)
+        prng_seed,provenance,created_at,path_epoch,pre_draft_checkpoint_jsonb,pre_release_checkpoint_jsonb)
       SELECT world_id,${branchId},turn_seq,take_id,swipe_mode,regeneration_feedback,starred,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,
-        prng_seed,provenance,created_at FROM rpe_v5.rpe_chronicle_take WHERE ${source}
+        prng_seed,provenance,created_at,path_epoch,pre_draft_checkpoint_jsonb,pre_release_checkpoint_jsonb FROM rpe_v5.rpe_chronicle_take WHERE ${source}
         AND coalesce(nullif(post_turn_state_seq,0),${take.post_turn_state_seq}::bigint)<=${take.cap}
         AND (${after}::text IS NULL OR take_id>${after}) ORDER BY take_id LIMIT 200 RETURNING take_id)
       SELECT take_id,count(*) OVER()::int AS size FROM copied ORDER BY take_id DESC LIMIT 1`;
@@ -277,7 +280,7 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
   const prose=extractAndStripThoughtSpans(beat.prose).publicProse;
   const id = await receipt(tx, ref, { actor: beat.authorSeatId, kind, summary: prose,
     realityId, clock, index, placeId: beat.placeId, entityIds: beat.entityIds, before,
-    after: { prose, membraneAcl, playedBy:beat.playedBy, mode:beat.mode,beatId:beat.beatId,wake:false } });
+    after: { prose, membraneAcl, playedBy:beat.playedBy,inferredByUnderstudy:beat.inferredByUnderstudy, mode:beat.mode,beatId:beat.beatId,wake:false } });
   await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
     (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,membrane_acl,world_clock_ms,prose_literal,speaker_spans,receipt_ids)
     VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${index},${beat.partName},${realityId},
@@ -293,6 +296,7 @@ export async function insertTake(tx: TransactionSql, ref: TakeRef, mode: string,
     (world_id,branch_id,turn_seq,take_id,swipe_mode,regeneration_feedback,pre_turn_state_seq,post_turn_state_seq,beat_actor_entry_points,prng_seed,provenance,created_at)
     VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${mode},${feedback ?? null},${preTurnStateSeq},${state.stateSeq},
       ${json(tx,state.beatActorEntryPoints ?? {})},${seed},${json(tx,state)},${Date.now()})`;
+  if (mode!=="initial") await installRevision(tx,ref,mode,state.stateSeq);
 }
 
 export async function setClock(tx: TransactionSql, ref: BranchRef, reality: string, clock: number) {

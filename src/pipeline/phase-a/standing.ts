@@ -4,13 +4,15 @@ import { resolve } from "node:path";
 import type { Sql } from "postgres";
 import type { SessionClient } from "rp-harness";
 import { SEAT_EPISTEMIC_MATRIX } from "../seats";
-import type { Participant } from "./agency";
-import type { RphHostOptions } from "./coordinator";
+import type { Participant } from "../company/workflows";
+import type { RphHostOptions } from "../company/orchestrator";
 import type { SeatProgress } from "./progress";
 import { problem } from "./store";
 
 type Actor = Parameters<SessionClient["ensureActor"]>[0];
-const roles = {author:"Author",narrator:"Narrator",gm:"GM",understudy:"Understudy",
+export const roles = {"stage-director":"Stage Director","co-writer":"Co-Writer","co-gm":"Co-GM",
+  referee:"Referee",clerk:"Clerk",keeper:"Keeper",editor:"Editor",assistant:"Assistant",
+  "workshop-architect":"Workshop Architect","corpus-excavator":"Corpus Excavator",author:"Author",narrator:"Narrator",gm:"GM",understudy:"Understudy",
   character:"Principal Character",ensemble:"Ensemble"} as const;
 const modes = ["off","minimal","low","medium","high","xhigh","max"] as const;
 
@@ -48,7 +50,7 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const thinkingLevel=modes.find(m=>m===effort) ?? null;
   if (effort && !thinkingLevel) throw problem("schema_invalid");
   const permitted=SEAT_EPISTEMIC_MATRIX[roles[role]].tools;
-  const tools=spec.tools.filter(t=>permitted.includes(t) && !["say","listen","write_reply"].includes(t) &&
+  const tools=spec.tools.filter(t=>permitted.includes(t) &&
     (role!=="understudy" || person?.mode!=="off" && (person?.mode!=="mind" ||
       ["canon_read","recall","desk_read","cast_objection"].includes(t))));
   const info:SeatProgress={...seat,connectionId:selected?.provider,modelId:selected?.modelId,

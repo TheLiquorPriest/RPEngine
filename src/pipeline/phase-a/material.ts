@@ -16,8 +16,8 @@ import { extractAndStripThoughtSpans } from "../prose";
 import { compileSeatPrompt, type SeatPrompt } from "../zones";
 import { json, problem, storedBeats, visibleTurn, type BranchRef, type DB } from "./store";
 import type { Deliberation } from "./index";
-import type { RphHostOptions } from "./coordinator";
-import type { Participant } from "./agency";
+import type { RphHostOptions } from "../company/orchestrator";
+import type { Participant } from "../company/workflows";
 
 // CORE §§5.2, 8.3. Project only the stored self into the stable prefix.
 // Keep the original JSON byte-for-byte whenever it already fits.
@@ -90,7 +90,7 @@ function formatTier3Self(geologicalSelf:CastSeatConfig["geologicalSelf"] | undef
 
 export type SeatRun=Pick<Deliberation,"worldId"|"branchId"|"turnSeq"|"takeId"|"stateSeq"|"cast"|"realityId"|
   "endClock"|"alerts"|"entries"|"callPayloads"|"recordExternal"|"consulted"> &
-  Partial<Pick<Deliberation,"preparePrompt"|"charge"|"remaining">> & {historical?:boolean};
+  Partial<Pick<Deliberation,"preparePrompt"|"directPassThroughSeatId"|"workflowText">> & {historical?:boolean};
 export async function canonRevisions(sql:DB,ref:BranchRef,slugs:readonly string[],fences:boolean) {
   const rows:import("postgres").Row[]=[];
   for (;;) {
@@ -107,14 +107,15 @@ export async function canonRevisions(sql:DB,ref:BranchRef,slugs:readonly string[
 async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
   const cut=lineage(sql,{worldId:p.worldId,branchId:p.branchId});
   const [rows,rolling]=await Promise.all([sql`WITH ${cut}, recent AS (
-    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
+    SELECT DISTINCT ON(c.turn_seq) c.turn_seq,c.branch_id,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c
     ON ${visibleTurn(sql)} WHERE c.turn_seq<${p.turnSeq} AND c.turn_seq>=(
       SELECT context_horizon_turn_seq FROM rpe_v5.rpe_branch WHERE world_id=${p.worldId} AND branch_id=${p.branchId})
     ORDER BY c.turn_seq DESC,l.hop DESC LIMIT 12)
     SELECT c.turn_seq,b.prose_literal,r.target_entity_ids,b.speaker_spans FROM recent c CROSS JOIN LATERAL
       (${storedBeats(sql,{worldId:p.worldId,branchId:sql`c.branch_id`},sql`c.turn_seq`,sql`c.active_take_id`)}) b
     LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.world_id=b.world_id AND r.receipt_id=b.receipt_ids[1]
-    WHERE b.reality_id=${p.realityId} AND (${placeId ?? null}::text IS NULL OR b.place_id=${placeId ?? null})
+    WHERE NOT (CASE WHEN b.part_name LIKE 'player-%' THEN c.exclude_player_input ELSE c.exclude_ai_reply END)
+      AND b.reality_id=${p.realityId} AND (${placeId ?? null}::text IS NULL OR b.place_id=${placeId ?? null})
     ORDER BY c.turn_seq DESC,b.beat_index DESC LIMIT 64`,
     // A dirty or deleted winning revision must shadow a clean inherited digest.
     sql`WITH ${cut}, latest AS (
@@ -130,7 +131,9 @@ async function chronicle(sql:Sql,p:SeatRun,placeId?:string) {
         AND (payload_jsonb ? 'digest' OR horizon_id ~* '^(digest|lumibooks?)[:/.-]' OR
           concat_ws(' ',payload_jsonb->>'kind',payload_jsonb->>'type',payload_jsonb->>'sourceKind',payload_jsonb->>'source')
           ~* '(digest|lumibooks?)')
-    ) SELECT body FROM clean WHERE through_turn<${p.turnSeq} AND body<>''
+    ) SELECT body FROM clean WHERE through_turn<${p.turnSeq} AND body<>'' AND NOT EXISTS (
+        SELECT FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
+        WHERE c.turn_seq<=through_turn AND (c.exclude_player_input OR c.exclude_ai_reply))
       ORDER BY through_turn DESC,horizon_id LIMIT 12`]);
   const tail:{turnSeq:number;text:string;entityIds:string[]}[]=[];
   const digests=rolling.map(row=>String(row.body)).reverse();
@@ -177,8 +180,9 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
     WHERE b.world_id=${worldId} AND b.branch_id=${branchId} LIMIT 1`;
   const realityId=plan?.realityId ?? branch.active_reality_id,worldClockMs=plan?.endClock ?? branch.clock_epoch_ms;
+  const direct=role==="narrator" && plan?.directPassThroughSeatId==="narrator";
   const scope:WikiScope={...ref,realityId,principal:{authenticated:true,principalKind:"owner",
-    allowedPostures:["play"],veilPolicy:cast?"down":"open"},veilState:cast?"down":"open",viewerSeatId:cast ? actor : undefined};
+    allowedPostures:["play"],veilPolicy:cast || direct?"down":"open"},veilState:cast || direct?"down":"open",viewerSeatId:cast ? actor : undefined};
   const present=plan?.cast.filter(p=>p.placeId===placeId) ?? [];
   const turnSeq=plan?.turnSeq ?? Number(branch.head_turn_seq);
   const context={...ref,realityId,callerSeatId:seat,actorId:seat!,asOfStateSeq:plan?.historical ? plan.stateSeq:undefined};
@@ -190,7 +194,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     cast ? recallMemories(sql,{...context,query:text,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
     cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
     plan && !cast ? chronicle(sql,plan,placeId) : {tail:[],digests:[]},
-    cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
+    cast || direct ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
   const fences:RetconFence[]=revisions.flatMap(r=>
     !cast && !r.deleted && r.retcon_fence && !r.retcon_fence.retracted ? [r.retcon_fence] : []);
   const {scanDepthTurns,inlineTokenBudget,maxRecursionPasses}=wikiSettings;
@@ -209,7 +213,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   const activate=plan && !plan.historical && turnSeq===Number(branch.head_turn_seq)+1 ? activateBeatCanon : simulateBeatActivation;
   const activation=await activate(sql,scope,{seatId:actor,seatRole:role,takeId:plan?.takeId,beatIndex,activeCanonRevs:previous,
     sampleText:text,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
-    priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast ? "public_cast":undefined});
+    priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast || direct ? "public_cast":undefined});
   const {activeCanonRevs,rememberedSlugs:remembered,availableOnRequest}=activation;
   const entered=[...new Set(activation.activated.map(a=>a.slug))];
   const unopened=availableOnRequest.map(a=>a.slug);
@@ -228,7 +232,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     wiki,retconFences:fences,availableOnRequest:tools.includes("canon_read") ? availableOnRequest : [],
     digests:history.digests,verbatimTail:history.tail,tier2Memories:memories.map(m=>m.subjectiveText),
     tier1Slots:self?.workingSlots.map(s=>s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
-    worldClockMs,sensoryReceipts:pending.map(r=>extractAndStripThoughtSpans(r.perceivedText).publicProse),newestBeat:text};
+    worldClockMs,sensoryReceipts:pending.map(r=>extractAndStripThoughtSpans(r.perceivedText).publicProse),newestBeat:!cast && plan?.workflowText ? plan.workflowText+"\n\n"+text:text};
   const prepared=plan?.preparePrompt?.(actor,input,config);
   const prompt=prepared?.prompt ?? compileSeatPrompt(input,config);
   const hashes=Object.fromEntries(prompt.breakdown.map(z=>[z.zone,z.prefixHash]));

@@ -18,7 +18,9 @@ import { ensureSystemOpsSchema, provisionBranchSessions } from "../system";
 import { commandOwner, syncGrants } from "./control";
 import { localPg, privateWrite, readObject } from "../cli/local";
 import { migrateV4SystemState } from "./v4-state";
-import { authentication, authorizeRequest, ownerKey } from "../auth";
+import { assertGrowthAuthority, roster } from "../../pipeline/company/workflows";
+import { LiveFault } from "../routes/live-control";
+import { authentication, authorizeRequest, ownerKey, projectSystem } from "../auth";
 import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
 import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
@@ -224,7 +226,11 @@ async function startRuntime(options:RpeV5Options) {
   const flightLog = options.flightLog ?? defaultFlightLog;
   const log = (e: unknown) => {
     const text = formatChordError(e);
-    flightLog.error({ area: "runtime", event: "rph.error", message: text });
+    const message=/401|403|auth|credential/i.test(text)?"The provider could not sign in. Check the connection.":
+      /timeout|timed out|gateway/i.test(text)?"The connection timed out. Retry when the provider is available.":
+      /worker|disconnect|closed/i.test(text)?"The session disconnected. Reconnect to continue.":
+      "The session could not finish the request. Check the runtime log for details.";
+    flightLog.error({ area: "runtime", event: "rph.error", message, data:{detail:text} });
     options.log?.(text);
   };
   const secret = await ownerKey(dataDir, options.ownerKey);
@@ -335,7 +341,7 @@ async function startRuntime(options:RpeV5Options) {
         invalid("Open a WebSocket connection to use this address.");
       }
       if (method === "GET" && path === "/api/v1/runtime/resources") {
-        authorizeRequest(viewer, "owner", {}, {});
+        authorizeRequest(viewer, "owner", {}, {},"/runtime/resources",method);
         if (url.search) invalid();
         return json(supervisor.resources());
       }
@@ -352,10 +358,10 @@ async function startRuntime(options:RpeV5Options) {
         (type==="application/octet-stream" || type==="application/gzip" || media && (type==="multipart/form-data" || type?.startsWith("image/")));
       if (upload && url.search) invalid();
       const turn=method==="POST" && /\/(?:turns\/(?:send|:turnSeq\/(?:swipe|revise|continue|recover))|table-turn\/resolve)$/.test(route.path);
-      const stopTurn=method==="POST" && route.path.endsWith("/turns/:turnSeq/abort");
+      const stopTurn=method==="POST" && (route.path.endsWith("/turns/:turnSeq/abort") || route.path.endsWith("/live/stop"));
       if (upload || bundle || route.path.startsWith("/backups") || turn || stopTurn)
         server.timeout(req,0);
-      if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{});
+      if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{},route.path,method);
       const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536);
       if (turn && input.async===undefined && req.headers.get("prefer")?.split(",")
         .some(p=>p.trim().split(";")[0].trim().toLowerCase()==="respond-async")) input.async=true;
@@ -363,7 +369,9 @@ async function startRuntime(options:RpeV5Options) {
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
       if (reading) input.keys = ["font","size","leading","ink","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
-      authorizeRequest(viewer, reading ? "play" : route.access, params, input);
+      if (method==="GET" && route.path.includes("/live/")) for (const k of ["afterEventSeq","revision","byteOffset"])
+        if (typeof input[k]==="string" && /^\d+$/.test(input[k])) input[k]=Number(input[k]);
+      authorizeRequest(viewer,reading?"play":route.access,params,input,route.path,method);
       for (const [name, value] of Object.entries(params)) {
         if (name === "docPath" ? value.length > 1024 : !checkId(value)) invalid();
         if (name === "turnSeq" && (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
@@ -371,13 +379,27 @@ async function startRuntime(options:RpeV5Options) {
       if (params.worldId) meta.worldId=params.worldId;
       if (params.worldId && params.branchId) meta.branchId=branchKey(params.worldId,params.branchId);
       if (params.turnSeq) meta.turnSeq=Number(params.turnSeq);
+      if (method==="POST" && (route.path.endsWith("/growth/:proposalId") ||
+        params.kind==="cast_growth" && route.path.endsWith("/resolve"))) {
+        const actorId=params.actorId ?? input.actorId;
+        if (typeof actorId!=="string" || !checkId(actorId)) invalid();
+        const branchId=branchKey(params.worldId,params.branchId);
+        const [person]=await roster(pg.sql,{worldId:params.worldId,branchId},[],[actorId]);
+        if (!person) missing();
+        if (person.human) {
+          const [grant]=await pg.sql`SELECT 1 FROM rpe_v5.rpe_seat_grant WHERE world_id=${params.worldId}
+            AND branch_id=ANY(${[branchId,params.branchId]}::text[]) AND seat_id=${actorId} AND revoked_at IS NULL
+            AND (expires_at IS NULL OR expires_at>${Date.now()}) LIMIT 1`;
+          assertGrowthAuthority(person,viewer.principalKind,viewer.seatId,!!grant);
+        }
+      }
       const data = await execute(daemon, supervisor, providers, dataDir, services, route, params, viewer, input, req.signal, upload ? req : undefined,events);
       if (method==="DELETE" && params.grantId) inbound.revoke(params.grantId);
       if (route.path.endsWith("/config") || route.path.endsWith("/evolve-commit"))
         inbound.changed(branchKey(params.worldId,params.branchId ?? String(input.branchId ?? "main")));
       if (method !== "GET" && params.branchId && !turn && !stopTurn) chord.changed(branchKey(params.worldId, params.branchId));
       if (method === "DELETE" && (parts.length === 2 || parts.length === 4 && parts[2] === "branches")) chord.disconnect(params);
-      return data instanceof Response ? data : json(data);
+      return data instanceof Response ? data : json(projectSystem(viewer,route.path,data));
     }
     const listener = http = Bun.serve<Viewer>({
       hostname: host, port, websocket: chord.websocket, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
@@ -396,7 +418,12 @@ async function startRuntime(options:RpeV5Options) {
           if (req.signal.aborted) disconnect();
           else req.signal.addEventListener("abort",disconnect,{once:true,passive:true});
         }
-        const result = await fetch(req, server,meta).catch(e => req.signal.aborted ? new Response(null,{status:499}) : failure(e, log))
+        const result = await fetch(req, server,meta).catch(e => req.signal.aborted ? new Response(null,{status:499}) :
+          e instanceof LiveFault || e?.code==="player_agency_violation" && e.status===403 ||
+          ["target_changed","already_answered","movement_not_ready","workflow_obligation_pending","outline_free_workflow"].includes(e?.code)
+            ? Response.json({error:{code:e.code,message:e instanceof LiveFault?e.message:
+              e.code==="outline_free_workflow"?"This workflow has no outline to hold.":"Review the current turn before continuing.",
+              details:e.details}},{status:e.status}) : failure(e, log))
           .finally(()=>req.signal.removeEventListener("abort",disconnect));
         if (api && method!=="GET" && method!=="HEAD" && result && result.status>=400)
           flightLog.log(result.status>=500 ? "error":"warn",{...meta,event:"http.fault",

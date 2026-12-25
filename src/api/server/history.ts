@@ -2,9 +2,9 @@
 // Keep the branch actor's scene reads separate from the resident daemon handle.
 import { arr, bool, int, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import { createPostgresPool, actorIdOf, openSessionClient, seatId as muxSeatId } from "rp-harness";
+import { createPostgresPool, actorIdOf, seatId as muxSeatId } from "rp-harness";
 import type { TransactionSql } from "postgres";
-import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema, turnWorkflowKindSchema } from "../../kernel/types";
+import { fiveChannelInputSchema, newestInputModeSchema, pacingPolicySchema, swipeModeSchema } from "../../kernel/types";
 import { executeBlueprintGuestOp } from "../../blueprints";
 import { advanceSettingsRevision } from "../../guidance/revision";
 import { storedSeat } from "../../minds/tiers/seat";
@@ -13,10 +13,10 @@ import { abortTurn, progress, startTurn, turnsFor, type ActiveTurnState, type Re
 import { projectScene, whisper } from "./scene";
 import { liveSeats } from "../acp/live";
 import { pov } from "./blueprint";
-import { getEntityHead, resolveKnownName } from "../../kernel/entities";
+import { getEntityHead } from "../../kernel/entities";
 import { branch as readBranch, readCut } from "../../kernel/cow/read";
 import { KernelSupervisor, defineAsyncOp } from "../../supervisor";
-import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/phase-a/agency";
+import { directiveDefault, quotedSpeech, roster, violation } from "../../pipeline/company/workflows";
 import { canStage, readTable, tableView, updateTable } from "../../pipeline/phase-a/table";
 import { projectWitnesses } from "../../pipeline/phase-a/spatial";
 import { readScopedFile } from "../system/files";
@@ -41,7 +41,7 @@ const chronicle=branch+"/chronicle",turns=branch+"/turns",turn=turns+"/:turnSeq"
 const revision={ expectedHeadSeq:opt(seq) };
 const send=obj({ async:opt(bool()),rawInput:opt(str()),channels:opt(fiveChannelInputSchema),expectedHeadSeq:seq,
   oocMode:opt(oneOf(["turn_direction","pure_ruling"])),newestInputMode:opt(newestInputModeSchema),
-  workflowOverride:opt(turnWorkflowKindSchema),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
+  workflowOverride:opt(id),directPassThroughSeatId:opt(id),holdAtOutline:opt(bool()),leaveOut:opt(bool()),pacingPolicy:opt(pacingPolicySchema),prefillPrefix:opt(str()),
   attachmentMediaHashes:opt(arr(str({ pattern:"^[a-f0-9]{64}$" }))),advanceMs:opt(num({minimum:0})),
   outline:opt(arr(label)),lineActorId:opt(id),sceneFocalizerActorId:opt(id) });
 const windowAsk=obj({ realityId:opt(id),cursor:page.cursor,beforeTurnSeq:opt(seq),afterTurnSeq:opt(seq),limit:opt(int({minimum:1,maximum:100})) });
@@ -94,6 +94,16 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
     veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId });
   const items=data.items.map(({workflow,rulingAnswer,...item})=>({
     ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,...open && {rulingAnswer}}));
+  if (items.length) {
+    const flags=await c.sql`SELECT turn_seq,exclude_player_input,exclude_ai_reply,send_time_leave_out
+      FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${c.w} AND branch_id=${c.b}
+        AND turn_seq=ANY(${items.map(t=>t.turnSeq)}::bigint[]) LIMIT ${items.length}`;
+    for (const r of flags) {
+      const item=items.find(t=>t.turnSeq===Number(r.turn_seq));
+      if (item) Object.assign(item,{excludePlayerInput:r.exclude_player_input,excludeAiReply:r.exclude_ai_reply,
+        sendTimeLeaveOut:r.send_time_leave_out});
+    }
+  }
   if (open && items.length) {
     const fences=(await readRetconFences(c.sql,scope(c,h),data.headSeq)).filter(f=>!f.retracted);
     const candidates=items.filter(t=>t.beats.length && fences.some(f=>t.turnSeq<f.effectiveTurnSeq));
@@ -131,12 +141,6 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
   return result;
 }
 
-function filteredSpeech(clarity:Exclude<Witness["clarity"],"clear">,speaker?:string) {
-  if (clarity==="visual_only") return `${speaker || "Someone"} speaks out of earshot.`;
-  if (speaker) return `${speaker} speaks, but the words are ${clarity}.`;
-  return clarity==="indistinct" ? "Indistinct speech carries from nearby." : "Muffled speech carries from nearby.";
-}
-
 // CORE §6.4. A direction without a player still has a room. Resolve the active
 // take (including sparse prefixes) before looking for its last placed beat.
 async function activeRoom(sql:TransactionSql,scope:BranchRef,head:BranchHead) {
@@ -165,14 +169,17 @@ async function activeRoom(sql:TransactionSql,scope:BranchRef,head:BranchHead) {
 // belongs on the worker and can run after the client has its receipt.
 export const turnScene=defineAsyncOp({
   name:"api.turnScene",plane:"worker-actor",moduleUrl:import.meta.url,
-  inputSchema:obj({db:str(),worldId:id,branchId:str(),seatId:id,placeId:id}),
+  inputSchema:obj({db:str(),worldId:id,branchId:str(),seatId:id,placeId:id,speech:opt(str()),at:seq}),
   timeoutMs:30000,memoryBudgetMiB:128,maxInputBytes:262144,
-  async fn(ctx,{db,worldId:w,branchId:b,seatId,placeId}) {
+  async fn(ctx,{db,worldId:w,branchId:b,seatId,placeId,speech,at}) {
     await using sql=createPostgresPool(db,{max:1});
     await using worker=new KernelSupervisor();
-    return await envelope({sql,w,b,params:{placeId},signal:ctx.signal,connectionUrl:db,
+    const {zones}=await envelope({sql,w,b,params:{placeId},signal:ctx.signal,connectionUrl:db,
       supervisor:worker,runSync:worker.runSync.bind(worker),viewer:{
         principalKind:"owner",authenticated:true,veilPolicy:"open",allowedPostures:["play"] } },{focusActorId:seatId});
+    const witnesses=speech?await projectWitnesses(sql,{worldId:w,branchId:b},
+      {partName:"speech",authorSeatId:"lead",placeId,prose:speech},at,"normal_speech",seatId):[];
+    return {zones,witnesses};
   },
 });
 
@@ -201,6 +208,9 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
   const clean=(text:string)=>literalBrackets(sanitizeProseAndExtractSpeakers(text,cast).proseLiteral);
   const rawInput=input.rawInput && clean(input.rawInput);
   const channels=input.channels && Object.fromEntries(Object.entries(input.channels).map(([k,v])=>[k,clean(v)]));
+  if (input.newestInputMode==="leave_out") {input.leaveOut=true;input.newestInputMode="normal";}
+  if (input.directPassThroughSeatId && input.directPassThroughSeatId!=="narrator")
+    input.lineActorId=input.directPassThroughSeatId.replace(/^character:/,"");
   const parsed=parseFiveChannelInput(rawInput,channels,input.oocMode,input.newestInputMode ??
     (current.storySource==="replies" || await directiveDefault(sql,scope) ? "directive" : "normal"));
   if (!rawInput?.trim() && !Object.values(parsed.channels).some(v=>v.trim()) && !hashes.length) invalid();
@@ -216,7 +226,14 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
     const self=await storedSeat(sql,{...scope,actorId:input.lineActorId,asOfStateSeq:current.headSeq});
     trusted=!!self && self.castLineTrusted && self.seatTier==="principal";
   }
+  if (input.directPassThroughSeatId && (input.holdAtOutline || parsed.oocMode==="pure_ruling" ||
+    input.workflowOverride && input.workflowOverride!=="auto")) invalid();
+  if (input.directPassThroughSeatId && input.directPassThroughSeatId!=="narrator" && !trusted) denied();
   const workflow=routeTurn(input,parsed,trusted);
+  if (workflow!=="auto") {
+    const {loadWorkflow}=await import("../../pipeline/company");
+    await loadWorkflow(workflow,async path=>(await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true})).content,"intake");
+  }
   return {current,actor,placeId,seatId,cast,parsed,rawInput,workflow,input};
 }
 type Prepared=Awaited<ReturnType<typeof prepare>>;
@@ -224,41 +241,20 @@ async function sceneParts(c:Context,prepared:Prepared) {
   const {actor,seatId,parsed,cast,current,rawInput,input,workflow}=prepared;
   const placeId=prepared.placeId ?? (!seatId && !input.sceneFocalizerActorId ?
     await c.sql.begin(tx=>activeRoom(tx,ref(c),current)):undefined);
-  const clean=(text:string)=>literalBrackets(sanitizeProseAndExtractSpeakers(text,cast).proseLiteral);
   const parts:Beat[]=[];
   if (parsed.diegeticText && workflow!=="line") {
     const heard=placeId && seatId ? await c.supervisor.dispatch(turnScene,
-      {...ref(c),db:c.connectionUrl,seatId,placeId},{actorKey:c.b,signal:c.signal}) : undefined;
+      {...ref(c),db:c.connectionUrl,seatId,placeId,at:current.headSeq,speech:parsed.channels.speech},{actorKey:c.b,signal:c.signal}) : undefined;
     for (const name of ["action","speech"] as const) {
       const text=parsed.channels[name];
       if (!text?.trim()) continue;
       const prose=name==="speech" && seatId && actor ? '<span speaker="'+seatId+'">'+text+"</span>" : text;
-      const witnesses:Witness[]=[];
-      let literal:string|undefined;
-      for (const {actorId,sensoryClarity:clarity,visible} of heard?.zones ?? []) {
-        if (!actorId) continue;
-        if (name==="action") {
-          if (visible) witnesses.push({actorId,perceivedText:text,clarity:"visual_only"});
-          continue;
-        }
-        if (!clarity || clarity==="inaudible") continue;
-        if (clarity==="clear") {
-          witnesses.push({actorId,perceivedText:text,clarity});
-          continue;
-        }
-        // An alias unknown at this clock must not fall back to an undercover name.
-        const speaker=visible && actor ? resolveKnownName(actor.aliases.length ? {...actor,canonicalName:""} : actor,
-          actorId,current.clock) : undefined;
-        let perceivedText=filteredSpeech(clarity,speaker);
-        // B2 grants visible actions by exact equality. A spoken line matching
-        // the visual cue, including any draft prefix, must never grant access.
-        if (clarity==="visual_only") {
-          literal??=clean((!parts.length && input.prefillPrefix ? clean(input.prefillPrefix) : "")+prose);
-          if (perceivedText===literal) perceivedText="Someone is speaking beyond earshot.";
-        }
-        witnesses.push({actorId,clarity,perceivedText});
+      const witnesses:Witness[]=name==="speech"?[...heard?.witnesses ?? []]:[];
+      if (name==="action") {
+        for (const {actorId,visible} of heard?.zones ?? []) if (actorId && visible && actorId!==seatId)
+          witnesses.push({actorId,perceivedText:text,clarity:"visual_only"});
+        if (seatId && placeId) witnesses.push({actorId:seatId,perceivedText:text,clarity:"clear"});
       }
-      if (seatId && placeId) witnesses.push({actorId:seatId,perceivedText:text,clarity:"clear"});
       parts.push({partName:"player-"+name+"-"+(seatId ?? "owner"),playerSeatId:seatId,authorSeatId:"lead",
         prose,placeId,witnesses,entityIds:seatId ? [seatId] : []});
     }
@@ -376,23 +372,6 @@ async function submit(c:Context,host:RphTurnHost,prepared:Prepared) {
   return await play(c,host,q.prefillPrefix ? { situation:"prefill",input:{ ...input,prefillPrefix:q.prefillPrefix } } :
     { situation:"new",input },scene.clock);
 }
-async function control(c:Context,command:string,q:{ text?:string;requestId?:string;submissionId?:number;whenBusy?:"steer"|"followUp" }) {
-  const h=await c.sql.begin(tx=>lockBranch(tx,ref(c)));
-  const active=turnsFor(c.owner!.daemon).active.get(c.b);
-  if (target(c).turnSeq!==(active?.turnSeq ?? h.lastTurnSeq)) conflict();
-  const client=await openSessionClient(c.owner!.daemon.hostInstance,h.sessionId,BACKGROUND_CONTEXT,()=>ref(c));
-  try {
-    const actor=client.getSnapshot().actors.find(a=>a.id==="narrator");
-    if (!actor) missing();
-    const child=await client.openChild(actor.conversationId);
-    try {
-      if (command==="steer") return await child.submit({ text:q.text!,requestId:q.requestId ?? key(),whenBusy:q.whenBusy ?? "steer",onAbort:"keep" });
-      if (command==="resume") return await child.continueRun({ requestId:q.requestId ?? key() });
-      return { paused:await child.abort({ submissionId:q.submissionId }) };
-    } finally { await child.close(); }
-  } finally { await client.close(); }
-}
-
 const table=branch+"/table-turn";
 function projectTable(c:Context,round:Awaited<ReturnType<typeof readTable>>) {
   return tableView(round,c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open",c.viewer.seatId);
@@ -558,7 +537,7 @@ async function admit(c:Context,submission:TurnSubmission,respondAsync?:boolean,r
 async function sendTurn(c:Context,q:Static<typeof send>) {
   turnsFor(c.owner!.daemon).requireIdle(c.b);
   const player=c.viewer.principalKind==="seat_player";
-  if (player && (q.sceneFocalizerActorId || q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs!=null)) denied();
+  if (player && (q.leaveOut || q.holdAtOutline || q.directPassThroughSeatId || q.sceneFocalizerActorId || q.lineActorId || q.workflowOverride || q.prefillPrefix || q.outline || q.advanceMs!=null)) denied();
   const seatId=c.viewer.seatId ?? await pov(c,await readCut(c.sql,ref(c)));
   return admit(c,{kind:"send",input:q,seatId,player},q.async);
 }
@@ -623,10 +602,7 @@ export const history:Route[]=[
     return withHost(c,host=>play(c,host,{situation:"impersonate",input:{...ref(c),...q},
       understudy:async (mode,intent)=>host.impersonate(q.actorId,mode,intent)}));
   },"main"),
-  route("POST",turn+"/steer","owner",obj({ text:label,whenBusy:opt(oneOf(["steer","followUp"])),requestId:opt(id) }),
-    (c,q)=>control(c,"steer",q),"main"),
-  ...["pause","resume"].map(cmd=>route("POST",turn+"/"+cmd,"owner",obj({ requestId:opt(id),submissionId:opt(seq) }),
-    (c,q)=>control(c,cmd,q),"main")),
+
   route("POST",turn+"/abort","owner_any_veil",obj({requestId:opt(id),submissionId:opt(seq)}),
     c=>abortTurn(c,target(c).turnSeq),"main"),
   route("POST",turn+"/recover","owner_any_veil",recover,recoverTurn,"main"),

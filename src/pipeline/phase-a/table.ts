@@ -4,7 +4,7 @@ import type { Sql, TransactionSql } from "postgres";
 import type { FiveChannelInput } from "../../kernel/types";
 import { parseFiveChannelInput } from "../prose";
 import { json, lockBranch, problem, type BranchRef, type DB } from "./store";
-import { roster } from "./agency";
+import { roster } from "../company/workflows";
 
 export type TableMode="free_form"|"turn_order"|"simultaneous_collect";
 type Staged={seatId:string;rawInput:string;channels:FiveChannelInput;ready:boolean;submittedAt:number};

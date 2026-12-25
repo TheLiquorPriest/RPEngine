@@ -12,7 +12,7 @@ const company = ["say", "listen", "window", "tool_search"];
 const studio = ["window", "tool_search", "file_read", "file_write"];
 const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "bp_invoke", "picture_draw", "friction", ...company];
-const cast = ["recall", "canon_read", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+const cast = ["say", "listen", "recall", "canon_read", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
   return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -25,7 +25,7 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
   "Co-Writer": seat(all, ["company"], [...story, "lore_propose", "friction", ...company], "all_read"),
   GM: seat(all, ["company", "table"], gm, "all_read", "none", true),
   "Co-GM": seat([1, 2, 4], ["company", "table"], gm, "all_read"),
-  Narrator: seat([1, 2, 3], ["company"], ["chronicle_span", "canon_read", "picture_draw", "friction", "window", "tool_search"], "briefed"),
+  Narrator: seat([1, 2, 3], ["company"], ["chronicle_span", "canon_read", "picture_draw", "friction", "write_reply", ...company], "briefed"),
   Editor: seat([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "canon_read", "friction", ...company],
     "briefed", "none", false, "tier_a_analytic"),
   Keeper: seat(all, ["company"], ["chronicle_search", "chronicle_span", "epistemic_query", "canon_read", "mind_consolidate",
@@ -47,9 +47,9 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
     "staging", "none", false, "tier_a_analytic"),
 } satisfies Record<SeatRole, ReturnType<typeof seat>>);
 
-type Role = SeatRole | "Director" | "director" | "stage-director" | "character" | "ensemble" | "understudy" | `character:${string}` | `ensemble:${string}`;
+type Role = SeatRole | "stage-director" | "character" | "ensemble" | "understudy" | `character:${string}` | `ensemble:${string}`;
 function canonical(role: Role): SeatRole {
-  if (role === "Director" || role === "director" || role === "stage-director") return "Stage Director";
+  if (role === "stage-director") return "Stage Director";
   if (role === "character" || role.startsWith("character:")) return "Principal Character";
   if (role === "ensemble" || role.startsWith("ensemble:")) return "Ensemble";
   if (role === "understudy") return "Understudy";
@@ -85,7 +85,7 @@ export interface SeatScope {
 function checkActor(role: Role, scope: SeatScope) {
   const member = canonical(role) === "Ensemble";
   const self = role.startsWith("character:") ? role.slice(10) : scope.actorId;
-  if (member && (!scope.who || !scope.member)) forbidden();
+  if (member && (!scope.who || !scope.member || scope.who!==scope.actorId)) forbidden();
   if (scope.targetActorId && scope.targetActorId !== (member ? scope.who : self)) forbidden();
   if (canonical(role) === "Understudy" && (!scope.understudy || scope.understudy === "off")) forbidden();
 }

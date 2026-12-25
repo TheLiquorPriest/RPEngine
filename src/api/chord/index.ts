@@ -35,7 +35,7 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
   const active: Road[] = [];
   let stopped = false;
 
-  async function snapshot(w: string, b: string, open: boolean) {
+  async function snapshot(w: string, b: string, open: boolean):Promise<Record<string,string|number|boolean|null>> {
     const activity=getBranchActivity(b);
     const values=await daemon.pg.sql.begin("isolation level repeatable read read only",async sql=>{
       const cut=open ? await readCut(sql,{worldId:w,branchId:b}) : undefined;
@@ -47,7 +47,10 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
           where world_id=${w} and branch_id=${b} and turn_seq<=b.head_turn_seq order by turn_seq desc limit 1) t on true
         where b.world_id=${w} and b.branch_id=${b} and disposition in ('live','rehearsal') limit 1`);
     });
-    return {...values,...activity};
+    if (open) return {...values,...activity};
+    const updating=values.phaseB1Status==="pending" || values.phaseB2Status==="pending";
+    return {headSeq:values.headSeq,working:activity.working,activeTurnSeq:activity.activeTurnSeq,
+      updatedAtMs:activity.updatedAtMs,settlementStatus:updating?"updating":"idle"};
   }
 
   // All watchers with the same lens can share the current SQL read. A
@@ -96,7 +99,7 @@ export async function chordBridge(daemon: RphDaemonHandle, log: (error: unknown)
           reading = false;
           if (dirty) refresh();
           flightLog.info({area:"chord",event:"chord.branch_watch_attached",message:"Branch watch attached.",
-            worldId,branchId:b,turnSeq:value.activeTurnSeq ?? undefined,data:{working:value.working}});
+            worldId,branchId:b,turnSeq:typeof value.activeTurnSeq==="number"?value.activeTurnSeq:undefined,data:{working:value.working}});
           return { value, detach };
         } catch (error) { detach(); throw error; }
       }),
