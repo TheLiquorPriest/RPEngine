@@ -1,11 +1,108 @@
 // CORE §6.6. Only offstage actors without a live claim may move at the saved literary clock.
-import type { TransactionSql } from "postgres";
+import type { Sql,TransactionSql } from "postgres";
 import { readBlueprintMounts, type BlueprintEvent, type BlueprintExecutor } from "../../blueprints";
 import { blueprintRows } from "../../kernel/cow/projections";
-import { effective, readCut } from "../../kernel/cow/read";
+import { effective, readCut, type Database } from "../../kernel/cow/read";
 import { flightLog } from "../../kernel/log";
 import { cascade } from "../blueprints";
-import type { TakeRef, TakeState } from "../phase-a/store";
+import { beatSlice,problem,turnAt,type TakeRef,type TakeState } from "../phase-a/store";
+import { ClaimGate,claimKeys } from "../claims";
+import { runEpoch } from "../company/checkpoints";
+
+type Envelope=TakeRef & {pathEpoch:number};
+type Stage="clerk"|"keeper"|"castlife";
+const seatFor=(stage:Stage)=>stage==="castlife" ? "stage-director" : stage;
+
+// Keep the originally filed witnesses, even after Clerk narrows the audience
+// for a delivery. A canonical place can also be addressed as an entity.
+async function footprint(sql:Sql,ref:Envelope) {
+  const keys=new Set<string>();
+  let cursor="";
+  for (;;) {
+    const rows=await sql`with ${turnAt(sql,ref)}, filed as (
+      select distinct on (p.promise_id) p.promise_id,p.beat_index,p.canonical_target_id target,
+        p.reconciliation_unit_key unit,p.witness_seat_ids witnesses,p.spec_jsonb spec,p.depends_on_ids parents
+      from lineage l join rpe_v5.rpe_promise_ledger p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+      join chosen t on t.active_take_id=p.take_id and t.path_epoch=p.path_epoch and t.turn_seq=p.literary_turn_seq
+      where p.literary_turn_seq=${ref.turnSeq} and p.take_id=${ref.takeId} and p.path_epoch=${ref.pathEpoch}
+        and p.promise_id>${cursor} and not p.deleted and p.status not in ('superseded','dropped')
+      order by p.promise_id,l.hop desc,p.state_seq limit 100)
+      select f.*,b.place_id,b.scene_focalizer_actor_id,b.speaker_spans from filed f
+      left join (${beatSlice(sql,ref,ref.turnSeq,ref.takeId)}) b using(beat_index) order by f.promise_id limit 100`;
+    for (const p of rows) {
+      const actors=new Set<string>(p.witnesses),entities=new Set<string>(p.witnesses);
+      const places=new Set<string>(),stores=new Set<string>();
+      if (p.target) {
+        entities.add(p.target);
+        places.add(p.target);
+        actors.add(p.target);
+      }
+      if (p.place_id) places.add(p.place_id);
+      if (p.scene_focalizer_actor_id) actors.add(p.scene_focalizer_actor_id);
+      for (const span of p.speaker_spans ?? []) if (span.speakerEntityId) actors.add(span.speakerEntityId);
+      if (p.unit) stores.add(p.unit);
+      for (const detail of [p.spec,p.spec.preReleasePlan,p.spec.releasedProse]) {
+        if (!detail) continue;
+        for (const e of detail.entities ?? []) if (e.entityId) entities.add(e.entityId);
+        for (const id of detail.posting?.entityIds ?? []) entities.add(id);
+        for (const [name,id] of Object.entries({...detail,...detail.facts,...detail.posting?.args})) {
+          if (typeof id!=="string" || !id) continue;
+          if (/placeId$/i.test(name)) places.add(id);
+          if (/actorId$/i.test(name)) actors.add(id);
+          if (/entityId$/i.test(name)) entities.add(id);
+          if (/storeId$/i.test(name)) stores.add(id);
+        }
+      }
+      for (const k of claimKeys({promiseIds:[p.promise_id,...p.parents],placeIds:[...places],entityIds:[...entities],
+        actorIds:[...actors].map(a=>a.replace(/^character:/,"")),storeIds:[...stores]})) keys.add(k);
+      cursor=p.promise_id;
+    }
+    if (rows.length<100) return [...keys];
+  }
+}
+
+export async function settlementClaims(sql:Sql,ref:Envelope,stage:Stage,signal?:AbortSignal) {
+  const stop=new AbortController(),seat=seatFor(stage),runId=runEpoch(ref,ref.pathEpoch)+":"+stage+":"+crypto.randomUUID();
+  const lifecycle=signal ? AbortSignal.any([signal,stop.signal]) : stop.signal;
+  // A background stage has no interactive gate. Leave it retryable when a
+  // different paused path already owns a key. Live intake owns the decision.
+  const gate=new ClaimGate(sql,ref,runId,seat,stage,lifecycle,flightLog,()=>{
+    if (gate.contention) stop.abort(problem("claim_contention",409));
+  });
+  try {
+    await gate.acquire(await footprint(sql,ref));
+    lifecycle.throwIfAborted();
+  } catch (error) {
+    await gate[Symbol.asyncDispose]();
+    throw error;
+  }
+  let paused=false;
+  async function checkHold(db:Database=sql) {
+    lifecycle.throwIfAborted();
+    const [row]=await db`select 1 from rpe_v5.rpe_branch b join rph_documents d on d.session_id=b.rph_session_id
+      cross join lateral (select content::jsonb doc from rph_document_revisions where session_id=d.session_id
+        and document_id=d.id and kind='base' order by seq desc limit 1) r
+      where b.world_id=${ref.worldId} and b.branch_id=${ref.branchId} and d.retired_at is null and d.scope_kind='session'
+        and d.kind in ('rph.actors','rph.holds') and d.owner_id=0 and d.key_value=''
+        and ((d.kind='rph.actors' and r.doc->'byId'->${"actor:"+seat}::text->>'standingPaused'='true') or
+          (d.kind='rph.holds' and (r.doc ? 'sessionHold' or r.doc->'actorHolds' ? ${seat} or
+            r.doc->'roomHolds' ? ${stage==="castlife"?"lane-stage-director":"lane-world"}))) limit 1`;
+    if (row) {paused=true;throw problem("settlement_held",409);}
+  }
+  return {
+    checkHold,
+    async assert(tx:TransactionSql) {
+      await checkHold(tx);
+      await gate.assertOwned(tx);
+    },
+    async fault() {
+      const [held]=await sql`select 1 from rpe_v5.rpe_structural_claim_lease where world_id=${ref.worldId}
+        and branch_id=${ref.branchId} and holder_run_id=${runId} and holder_status='paused' limit 1`;
+      await gate.yield(paused || held || signal?.aborted ? "paused" : "faulted");
+    },
+    [Symbol.asyncDispose]:()=>gate[Symbol.asyncDispose](),
+  };
+}
 
 export async function stageCastlife(tx:TransactionSql,ref:TakeRef & {pathEpoch:number},state:TakeState,executor?:BlueprintExecutor) {
   const {realityId,endClock,startClock}=state;

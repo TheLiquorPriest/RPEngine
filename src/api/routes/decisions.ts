@@ -3,6 +3,20 @@ import { lineage, transition } from "../../minds/tiers/access";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { effective, type Database, type Cut } from "../../kernel/cow/read";
 
+// Look up the winning CoW row before filtering. A reviewed deviation stays
+// landed otherwise for the DAG and forensics, but leaves the open inbox.
+export function reviewable(sql:Database,cut:Cut,id?:string) {
+  return sql`select p.* from (select distinct on (p.promise_id) p.*
+    from lineage l join rpe_v5.rpe_promise_ledger p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+    ${id ? sql`where p.promise_id=${id}` : sql``} order by p.promise_id,l.hop desc,p.state_seq desc) p
+    where not p.deleted and p.status='landed_otherwise' and p.reality_id=${cut.realityId}
+      and p.landed_otherwise_jsonb->>'review' is distinct from 'reviewed'
+      and exists(select from (select t.active_take_id,t.path_epoch from lineage l join rpe_v5.rpe_chronicle_turn t
+        on t.world_id=l.wid and t.branch_id=l.bid and t.committed_state_seq<=l.cap
+        where t.turn_seq=p.literary_turn_seq order by l.hop desc limit 1) t
+        where t.active_take_id=p.take_id and t.path_epoch=p.path_epoch)`;
+}
+
 export function pendingDecisions(sql:Database,cut:Cut) {
   const c={w:cut.worldId,b:cut.branchId},h={cut,at:cut.seq,r:cut.realityId};
   return sql`with ${lineage(sql,{worldId:c.w,branchId:c.b,asOfStateSeq:h.at,realityId:h.r})}
@@ -24,6 +38,10 @@ export function pendingDecisions(sql:Database,cut:Cut) {
     from lineage l join rpe_v5.rpe_growth_proposal p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
     ${transition(sql,"growth",sql`p.proposal_id`,sql`p.actor_id`)}
     where coalesce(revision.state->>'status',p.status)='pending'
+    union all
+    select 'landed_otherwise',promise_id,public_title,jsonb_build_object('turnSeq',literary_turn_seq,
+      'takeId',take_id,'stateSeq',state_seq,'landedOtherwise',landed_otherwise_jsonb)
+    from (${reviewable(sql,cut)}) deviations
     union all
     select 'external_request',request_id::text,action_name,jsonb_build_object(
       'requestId',request_id,'sourceProtocol',source_protocol,'toolName',action_name,'status',status,

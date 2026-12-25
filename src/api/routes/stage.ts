@@ -3,7 +3,8 @@ import { arr, bool, compile, map, num, obj, oneOf, opt, str, unknown, type Stati
 import { bindMediaAsset, listMediaBindingsForSeat, readMediaAssetBytes, storeMediaAsset } from "../../kernel/media";
 import { lockBranch, mutate } from "../../kernel/cow/write";
 import { resolveGrowthProposal } from "../../minds/growth";
-import { pendingDecisions } from "./decisions";
+import { lineage } from "../../minds/tiers/access";
+import { pendingDecisions, reviewable } from "./decisions";
 import { resolveRequest } from "../mcp/approval";
 import { invokeBlueprintVerbOp, readBlueprintMounts } from "../../blueprints";
 import { triageProvisionalEntity } from "../../kernel/entities";
@@ -156,7 +157,7 @@ const homesRoutes=homes.flatMap(home=>{
   ];
 });
 
-const decisionPage=obj({...page,kind:opt(oneOf(["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","external_request"]))});
+const decisionPage=obj({...page,kind:opt(oneOf(["unconfirmed_mention","wiki_proposal","collective_motion","cast_growth","landed_otherwise","external_request"]))});
 async function decisions(c:Context,q:Static<typeof decisionPage>) {
   const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
   const rows=await sql`with pending as (
@@ -165,10 +166,24 @@ async function decisions(c:Context,q:Static<typeof decisionPage>) {
   return {...slice(rows.map(({kind,id,title,detail})=>({kind,id,title,...detail})),limit,
     x=>x.kind+":"+x.id,h.at,h.r,h.cut.asOfTurnSeq),totalCount:Number(rows[0]?.total ?? 0)};
 }
-const resolve=obj({...revision,decision:oneOf(["establish","merge","retract","file_note","approve","deny","reject","for","against","accept","edit","strike"]),
+const resolve=obj({...revision,decision:oneOf(["establish","merge","retract","file_note","approve","deny","reject","for","against","accept","edit","strike","acknowledge"]),
   actorId:opt(id),expectedCanonRev:opt(seq),mergeIntoEntityId:opt(id),editedText:opt(label)});
 async function decide(c:Context,q:Static<typeof resolve>) {
   const {kind,id}=c.params,{decision,actorId,editedText}=q,wr=await write(c,q);
+  if (kind==="landed_otherwise" && (decision==="accept" || decision==="acknowledge")) {
+    return change(c,wr,async(tx,stateSeq)=>{
+      const cut=await readCut(tx,wr);
+      const [review]=await tx`with ${lineage(tx,ref(c))}
+        insert into rpe_v5.rpe_promise_ledger
+        select (jsonb_populate_record(p,jsonb_build_object('state_seq',${stateSeq}::bigint,
+          'branch_id',${c.b}::text,'landed_otherwise_jsonb',coalesce(p.landed_otherwise_jsonb,'{}'::jsonb)||
+            jsonb_build_object('review','reviewed','reviewedAt',${Date.now()}::bigint)))).*
+        from rpe_v5.rpe_promise_ledger p join (${reviewable(tx,cut,id)}) d using(world_id,branch_id,promise_id,state_seq)
+        returning promise_id`;
+      if (!review) conflict();
+      return {status:"resolved",kind,id};
+    });
+  }
   if (kind==="external_request" && (decision==="approve" || decision==="deny")) {
     const {sql}=c;
     const row=one(await sql`select source_protocol,action_name,args_preview,status from rpe_v5.rpe_pending_external_request
@@ -193,7 +208,7 @@ async function decide(c:Context,q:Static<typeof resolve>) {
     return {...approval,...result};
   }
   if (kind==="cast_growth" && actorId && (decision==="accept" || decision==="edit" || decision==="strike")) {
-    return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerRole:"Author"}));
+    return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerPrincipal:c.viewer,explicitShowrunnerEdit:true}));
   }
   if (kind==="collective_motion" && actorId && (decision==="for" || decision==="against")) {
     return invoke(c,{blueprintId:"collectives-governance",verb:"castVote",args:{motionId:id,actorEntityId:actorId,vote:decision},
@@ -245,7 +260,11 @@ async function undoChange(c:Context,q:Static<typeof undoAsk>) {
       and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${params.receiptId}`}
       returning a.receipt_id`;
     if (!rows.length && (params.adjustmentId || wr.callerRole!=="owner")) denied();
-    return undoKernelReceipt(tx,{...wr,receiptId:rows[0]?.receipt_id ?? params.receiptId});
+    const undo=await undoKernelReceipt(tx,{...wr,receiptId:rows[0]?.receipt_id ?? params.receiptId});
+    if (undo.conservationGroupId) await tx`update rpe_v5.rpe_branch_staged_adjustment set undone=true
+      where world_id=${c.w} and branch_id=${c.b} and receipt_id=any(${undo.undoneReceiptIds}::uuid[])
+        and consumed_by_turn_seq is null and not undone`;
+    return undo;
   });
 }
 const undoAsk=obj(revision);

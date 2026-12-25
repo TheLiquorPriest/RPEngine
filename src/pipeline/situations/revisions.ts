@@ -57,22 +57,44 @@ async function position(tx: TransactionSql, ref: TurnRef, lastTurnSeq: number) {
   return { historical: ref.turnSeq < lastTurnSeq, downstreamTurns: row.n as number };
 }
 
-async function activate(tx: TransactionSql, target: TakeRef, situation: string, head: number, reopenFrom?:number) {
+async function activate(tx: TransactionSql, target: TakeRef, situation: string, head: number, reopenFrom?:number, installed=true) {
   const { worldId, branchId, turnSeq, takeId } = target;
   const [previous]=await tx`select active_take_id,path_epoch from rpe_v5.rpe_chronicle_turn
     where world_id=${worldId} and branch_id=${branchId} and turn_seq=${turnSeq} for update`;
-  const [current]=await tx`UPDATE rpe_v5.rpe_chronicle_turn SET path_epoch=path_epoch+1,active_take_id=${takeId},phase_b2_status='pending',
+  // insertTake installs the epoch and local Another Telling rows. Only an
+  // explicit selection of an existing take still needs an epoch bump here.
+  const [current]=await tx`UPDATE rpe_v5.rpe_chronicle_turn SET path_epoch=path_epoch+${installed ? 0 : 1},active_take_id=${takeId},phase_b2_status='pending',
       committed_state_seq=(SELECT post_turn_state_seq FROM rpe_v5.rpe_chronicle_take
         WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${takeId}),
       phase_b1_status=CASE WHEN turn_seq=${head} THEN 'pending' ELSE phase_b1_status END,
       situations=array_append(array_remove(situations,${situation}),${situation})
     WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} returning path_epoch`;
-  await tx`update rpe_v5.rpe_chronicle_take set path_epoch=${current.path_epoch}
+  await tx`update rpe_v5.rpe_chronicle_take set path_epoch=${current.path_epoch},
+    provenance=(provenance-'settledStateSeq'-'settlementConflict')||jsonb_build_object('settlementStage',${turnSeq===head?"clerk":"keeper"}::text)
     where world_id=${worldId} and branch_id=${branchId} and turn_seq=${turnSeq} and take_id=${takeId}`;
+  // Fence old paused and faulted owners as well as still-beating workers.
+  await tx`update rpe_v5.rpe_structural_claim_lease set holder_status='active',expires_at=0,lease_epoch=lease_epoch+1
+    where world_id=${worldId} and branch_id=${branchId} and holder_stage in ('clerk','keeper','castlife')
+      and starts_with(holder_run_id,${branchId+":"+turnSeq+":"})
+      and not starts_with(holder_run_id,${branchId+":"+turnSeq+":"+takeId+":e"+current.path_epoch+":"})`;
   // A selection restores that take's ledger. A rewrite inherits the prefix and
   // reopens only its suffix. Keep receipts as evidence against double posting.
   const source=reopenFrom===undefined ? takeId : previous.active_take_id;
   const reopen=tx`p.beat_index>=${reopenFrom ?? null}::int and p.status<>'superseded'`;
+  // The checkpoint installer clears patches on local rows. Carry the
+  // delivery receipt forward from the old take before consuming those rows.
+  if (installed && situation==="swipe" && reopenFrom===0) await tx`
+    with prior as (
+      select distinct on (p.promise_id) p.promise_id,p.patches_jsonb->-1->>'receiptId' delivery
+      from rpe_v5.rpe_promise_ledger p where p.world_id=${worldId} and p.branch_id=${branchId}
+        and p.literary_turn_seq=${turnSeq} and p.take_id=${previous.active_take_id}
+      order by p.promise_id,p.state_seq desc)
+    update rpe_v5.rpe_promise_ledger d set spec_jsonb=d.spec_jsonb||jsonb_build_object('priorPostingReceiptId',p.delivery)
+    from prior p,rpe_v5.rpe_branch b where d.world_id=${worldId} and d.branch_id=${branchId} and d.take_id=${takeId}
+      and d.literary_turn_seq=${turnSeq} and d.promise_id=p.promise_id and d.path_epoch=${current.path_epoch}
+      and b.world_id=d.world_id and b.branch_id=d.branch_id and d.state_seq=b.head_seq
+      and d.reconciliation_unit_key is not null and p.delivery is not null`;
+  // Inherited promises and partial revisions have no installed local row.
   await tx`with ${lineage(tx,target)}, latest as (
     select distinct on (d.promise_id) d.promise_id,d.state_seq,d.branch_id from lineage l
       join rpe_v5.rpe_promise_ledger d on d.world_id=l.wid and d.branch_id=l.bid and d.state_seq<=l.cap
@@ -91,7 +113,9 @@ async function activate(tx: TransactionSql, target: TakeRef, situation: string, 
       'status',case when ${reopen} or p.status='claimed' then 'promised' else p.status end))).*
     from latest d join rpe_v5.rpe_promise_ledger p using(branch_id,promise_id,state_seq)
       join rpe_v5.rpe_branch b on b.world_id=p.world_id and b.branch_id=${branchId}
-    where p.world_id=${worldId} and not p.deleted`;
+    where p.world_id=${worldId} and not p.deleted and not exists (
+      select from rpe_v5.rpe_promise_ledger installed where installed.world_id=b.world_id and installed.branch_id=b.branch_id
+        and installed.promise_id=p.promise_id and installed.state_seq=b.head_seq and installed.take_id=${takeId})`;
   await clearBeatIndex(tx,target);
   if (turnSeq < head) {
     // Repoint each downstream causal link to the selected predecessor. Existing
@@ -272,7 +296,7 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
   }
   const feedback: string[] = attempts.flatMap(a => a.regeneration_feedback ? [a.regeneration_feedback] : []);
   if (ask.feedback) feedback.push(ask.feedback);
-  const rewrite = await ask.play({ takeId:target.takeId,mode: carry ? "play_carry" : "afresh", seed, feedback,lockedReceipts:flight?.locks,
+  const play = () => ask.play({ takeId:target.takeId,mode: carry ? "play_carry" : "afresh", seed, feedback,lockedReceipts:flight?.locks,
     priorAttempts: attempts.map(t => t.take_id), baseTurnSeq: carry ? turnSeq : turnSeq-1,
     async readAttempt(id, after = -1) {
       if (!attempts.some(t => t.take_id === id)) throw problem("not_found",404);
@@ -281,24 +305,31 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     },
     ...(carry ? { outcomes: structuredClone(previous.provenance.outcomes), outlineId: previous.provenance.outlineId }
       : { rng: new Xoshiro128StarStar(BigInt(seed)) }) });
-  const outcomes = carry ? previous.provenance.outcomes : rewrite.outcomes;
-  if (!carry && Object.keys(previous.provenance.outcomes ?? {}).length && !outcomes) throw problem("missing_outcomes");
+  const carried=carry ? await play() : undefined;
   return sql.begin(async tx => {
     const head = await checkBase(tx,ask,previous,true);
-    if (!carry) {
-      // The replacement is prepared against the frozen pre-turn cut. Do not
-      // archive the new trace with the suffix it replaces.
-      const undo=await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq});
-      const next=await advance(tx,{worldId,branchId,expectedHeadSeq:undo.headSeq,actorSeat:"owner",literaryTurnSeq:turnSeq});
-      head.stateSeq=next.seq;
+    // Stage the entire rewind before generation. The original take remains
+    // readable to the transcript restorer until commit. An interruption rolls
+    // back the archive, pointers and head together.
+    const undo=carry ? undefined : await archiveFromTurn(tx,{...target,expectedHeadSeq:head.stateSeq});
+    ask.signal?.throwIfAborted();
+    const rewrite=carried ?? await play();
+    ask.signal?.throwIfAborted();
+    const outcomes=carry ? previous.provenance.outcomes : rewrite.outcomes;
+    if (undo) {
+      // Reuse the revision reserved by checkBase, never an old state number.
+      const [next]=await tx`update rpe_v5.rpe_branch set head_seq=${head.stateSeq},head_turn_seq=${turnSeq}
+        where world_id=${worldId} and branch_id=${branchId} and head_seq=${undo.headSeq}
+        returning head_seq as seq`;
+      if (!next) throw problem("head_seq_conflict",409);
       await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,committed_state_seq,
         prior_committed_state_seq,workflow_kind,situations,player_input_raw,player_channels,phase_b1_status,phase_b2_status,
         bookmarked,chapter_title,created_at,path_epoch,exclude_player_input,exclude_ai_reply,send_time_leave_out)
         SELECT world_id,${branchId},turn_seq,${target.takeId},${next.seq},prior_committed_state_seq,workflow_kind,situations,
           player_input_raw,player_channels,'pending','pending',bookmarked,chapter_title,created_at,path_epoch,exclude_player_input,exclude_ai_reply,send_time_leave_out
         FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND turn_seq=${turnSeq}`;
-      await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET branch_id=${branchId},state_seq=${next.seq}
-        WHERE world_id=${worldId} AND branch_id=${undo.undoBranchId} AND take_id=${target.takeId}`;
+      await tx`UPDATE rpe_v5.rpe_turn_seat_context_trace SET state_seq=${next.seq}
+        WHERE world_id=${worldId} AND branch_id=${branchId} AND literary_turn_seq=${turnSeq} AND take_id=${target.takeId}`;
       await setClock(tx,target,previous.provenance.realityId,previous.provenance.endClock);
     }
     const causalTake = carry ? previous.provenance.causalTake ?? previous.take_id : target.takeId;
@@ -383,7 +414,7 @@ export async function selectTake(sql: Sql, ask: TakeRef & { expectedHeadSeq: num
       await localizeTurn(tx,ask,prior);
       await advance(tx,{ ...ask,actorSeat:"owner" });
       await syncLived(tx,ask,prior,0);
-      await activate(tx,ask,historical ? "earlier" : "swipe",downstreamTurns ? head.lastTurnSeq : ask.turnSeq);
+      await activate(tx,ask,historical ? "earlier" : "swipe",downstreamTurns ? head.lastTurnSeq : ask.turnSeq,undefined,false);
       if (!historical && selected.provenance.endClock !== prior.provenance.endClock)
         await setClock(tx,ask,selected.provenance.realityId,selected.provenance.endClock);
     }

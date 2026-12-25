@@ -223,9 +223,31 @@ export async function commitKernelMutation(sql: Database, q: KernelMutation) {
   }));
 }
 
-function conservationConflict(groupId:string,changedBy:"settling_turn"|"newer_edit",beats:Row[]) {
+function conservationConflict(groupId:string,legs:Row[],beats:Row[],newer?:Row) {
+  const changedBy=["Keeper","Clerk","Stage Director","keeper","clerk","stage-director"].includes(newer?.actor_seat)
+    ? "settling_turn" : "newer_edit";
+  const touched=new Set([...Object.keys(newer?.write_version_vector ?? {}),...Object.keys(newer?.read_version_vector ?? {})]);
+  function targetId(leg:Row,key:string) {
+    for (const item of (leg.after_slice as Delta).blueprints ?? []) {
+      if (vectorKeys({blueprints:[item]})[0]!==key) continue;
+      if (item.kind==="record") return item.key.record_id;
+      if (item.kind==="component" || item.kind==="tick") return item.key.entity_id;
+      return item.kind==="archetype" ? item.key.archetype_id : item.key.blueprint_id;
+    }
+    return key.replace(/^(?:entity|custody):[^:]+:|^(?:relation|clock):/,"");
+  }
+  const conflict=(leg:Row,key:string)=>({receiptId:leg.receipt_id,entityOrStoreId:targetId(leg,key),changedBy,
+    ...newer?.literary_turn_seq!=null && {conflictingTurnSeq:Number(newer.literary_turn_seq)}});
+  const all=legs.flatMap(leg=>{
+    const keys=Object.keys(leg.write_version_vector);
+    return (keys.length ? keys : leg.target_entity_ids.length ? leg.target_entity_ids : [leg.receipt_id])
+      .map((key:string)=>({key,leg}));
+  });
+  const affected=all.filter(({key,leg})=>touched.has(key) || leg.superseded_by_receipt_id);
+  const conflictingLegs=(affected.length ? affected : all).map(({key,leg})=>conflict(leg,key));
+  const readByProseTurnSeqs=[...new Set(beats.map(b=>Number(b.turnSeq)))];
   return Object.assign(new Error("A conservation leg has changed."),{status:409,code:"conservation_undo_conflict",
-    details:{conservationGroupId:groupId,changedBy,beats}});
+    details:{conservationGroupId:groupId,conflictingLegs,readByProseTurnSeqs}});
 }
 
 // The first preimage and last postimage of each identity are the endpoints of
@@ -257,15 +279,14 @@ function combine(legs:Row[],side:"before_slice"|"after_slice",groupId:string) {
     }
     for (const [key,value] of Object.entries(d)) {
       if (["revisions","relations","blueprints","custody","custodies","sourceReceiptIds","journal","blueprintCalls"].includes(key)) continue;
-      if (Object.hasOwn(out,key)) throw conservationConflict(groupId,"newer_edit",[]);
+      if (Object.hasOwn(out,key)) throw conservationConflict(groupId,legs,[]);
       Object.assign(out,{[key]:value});
     }
   }
   return out;
 }
 
-async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string) {
-  const legs:Row[]=[];
+async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string,legs:Row[]) {
   for (;;) {
     const last=legs.at(-1);
     const page=await tx`select * from rpe_v5.rpe_kernel_receipt where world_id=${c.worldId}
@@ -281,7 +302,7 @@ async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string) {
   const after=combine(legs,"after_slice",groupId);
   const before=combine(legs,"before_slice",groupId);
   const targets=[...new Set<string>(legs.flatMap(r=>r.target_entity_ids))];
-  const [newer]=await tx`select actor_seat from rpe_v5.rpe_kernel_receipt k where world_id=${c.worldId}
+  const [newer]=await tx`select actor_seat,literary_turn_seq,read_version_vector,write_version_vector from rpe_v5.rpe_kernel_receipt k where world_id=${c.worldId}
     and branch_id=${c.branchId} and state_seq>=${legs[0].state_seq} and receipt_id<>all(${ids}::uuid[])
     and (k.write_version_vector ?| ${keys}::text[] or k.read_version_vector ?| ${keys}::text[]
       or k.after_slice->'sourceReceiptIds' ?| ${ids}::text[])
@@ -324,18 +345,25 @@ async function reverseGroup(tx:TransactionSql,c:Cut,groupId:string,id:string) {
   const preimages=new Set(vectorKeys(before));
   if (moved || newer || beats.length || episode || !keys.length || legs.some(r=>r.superseded_by_receipt_id ||
       r.reality_id!==c.realityId || vectorKeys(r.after_slice).some(k=>!preimages.has(k) || r.write_version_vector[k]!==Number(r.state_seq))))
-    throw conservationConflict(groupId,["Keeper","Clerk","Stage Director"].includes(newer?.actor_seat) ? "settling_turn" : "newer_edit",beats);
+    throw conservationConflict(groupId,legs,beats,newer);
   if (before.blueprints?.length) await checkBlueprintUniqueKeys(tx,c,before.blueprints);
   await tx`update rpe_v5.rpe_kernel_receipt set superseded_by_receipt_id=${id} where receipt_id=any(${ids}::uuid[])`;
-  return {before:after,after:before,targetEntityIds:targets};
+  return {before:after,after:before,targetEntityIds:targets,undoneReceiptIds:ids as string[]};
 }
 
 export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: string }) {
+  const legs:Row[]=[];
+  let undoneReceiptIds=[q.receiptId],conservationGroupId:string|undefined;
   return mutate(sql, q, "undo", async (tx, c, id) => {
     const [r] = await tx`SELECT * FROM rpe_v5.rpe_kernel_receipt WHERE receipt_id=${q.receiptId}
       AND world_id=${c.worldId} AND branch_id=${c.branchId} AND reality_id=${c.realityId}
       LIMIT 1 FOR UPDATE`;
-    if (r?.conservation_group_id) return reverseGroup(tx,c,r.conservation_group_id,id);
+    if (r?.conservation_group_id) {
+      conservationGroupId=r.conservation_group_id;
+      const group=await reverseGroup(tx,c,r.conservation_group_id,id,legs);
+      undoneReceiptIds=group.undoneReceiptIds;
+      return group;
+    }
     if (!r || r.superseded_by_receipt_id || !Object.keys(r.before_slice).length) throw new Error("No reversible receipt");
     const publication:Delta["ingestion"]=r.before_slice.ingestion;
     if (publication && (r.op_kind!=="ingestion.commit" || publication.jobId!==r.take_id ||
@@ -370,12 +398,13 @@ export function undoKernelReceipt(sql: Database, q: WriteRequest & { receiptId: 
     return { before: r.after_slice, after: r.before_slice, targetEntityIds: r.target_entity_ids,
       blueprintId: r.blueprint_id, blueprintSemver: r.blueprint_semver,
       targetPlaceId: r.target_place_id, supersedes: q.receiptId };
-  }).catch((error: unknown) => {
+  }).then(result=>({...result,undoneReceiptIds,conservationGroupId})).catch((error: unknown) => {
     // A collision can be found by the inherited-key check or while publishing
     // the restored pointers. Let the transaction roll back before mapping it.
     if (error instanceof Error && (error.message.startsWith("Blueprint unique_key conflict") ||
       "code" in error && error.code === "23505" && ("constraint_name" in error
         ? error.constraint_name === "rpe_bp_head_unique_key_idx" : error.message.includes("rpe_bp_head_unique_key_idx")))) {
+      if (conservationGroupId) throw Object.assign(conservationConflict(conservationGroupId,legs,[]),{cause:error});
       throw Object.assign(new Error("Another live record already uses this value.", { cause: error }),
         { status: 409, code: "blueprint_unique_key_conflict" });
     }

@@ -1,12 +1,13 @@
 // API §11.2b, CORE §§2.2, 2.3 and CONTRACT §8.9. Metadata first. No session opens on this plane.
-import { arr, int, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
+import { arr, compile, int, obj, oneOf, opt, str, union, type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { TransactionSql } from "postgres";
 import { lineage, json, type Cut, type Database } from "../../kernel/cow/read";
 import { advance, lockBranch } from "../../kernel/cow/write";
 import { safePath } from "../../guidance/artifacts";
-import { isShowrunner, MembraneForbiddenError } from "../../minds/tiers/access";
-import { writePrivateDeskDoc, deletePrivateDeskDoc, readPrivateDeskDoc, listPrivateDeskDocs } from "../../minds/desk";
+import { pov } from "../server/blueprint";
+import { isShowrunner, lineage as mindLineage, MembraneForbiddenError } from "../../minds/tiers/access";
+import { writePrivateDeskDoc, deletePrivateDeskDoc, readPrivateDeskDoc, authorizeRead, documents } from "../../minds/desk";
 import { branch, conflict, head, id, invalid, missing, page, ref, route, seq, slice, type Context, type Route } from "../server/wire";
 
 const windows=branch+"/windows",workspace=branch+"/workspace-files";
@@ -29,7 +30,7 @@ const digest=(text:string)=>new Bun.CryptoHasher("sha256").update(text).digest("
 const chunk=65536;
 
 // Resolve tombstones before filtering. The catalog never selects archive payloads.
-function artifacts(sql:Database,cut:Cut,desk:boolean,content=false,atPath?:string) {
+function artifacts(sql:Database,cut:Cut,desk:boolean,content=false,atPath?:string,tombstones=false) {
   return sql`select * from (select distinct on(a.rel_path)
     a.rel_path,a.scope_kind,a.owner_seat_id,a.visibility,a.byte_size,a.state_seq,a.updated_at,a.is_cold_archive,
     a.cold_content_sha256,a.metadata_jsonb,a.deleted,a.housekeeping_checkpoint,a.world_id,a.branch_id
@@ -40,28 +41,53 @@ function artifacts(sql:Database,cut:Cut,desk:boolean,content=false,atPath?:strin
     join rpe_v5.rpe_workspace_artifact a on a.world_id=s.wid and a.branch_id=s.bid and a.state_seq<=s.max_seq
     where ${desk ? sql`a.scope_kind='window_desk'` : sql`a.scope_kind in ('branch','world','global')`}
       ${atPath ? sql`and a.rel_path=${atPath}` : sql``}
-    order by a.rel_path,s.ord desc,a.state_seq desc) current where not deleted`;
+    order by a.rel_path,s.ord desc,a.state_seq desc) current ${tombstones ? sql`` : sql`where not deleted`}`;
+}
+// A migrated desk is one ordered collection, even if it also has an RPH mirror.
+function deskParts(sql:Database,cut:Cut,tombstones=false) {
+  return sql`select * from (select d.*,max(state_seq) over(partition by win) win_rev
+    from (select a.*,coalesce(nullif(metadata_jsonb->>'windowName',''),
+      case when rel_path like 'windows/%/parts/%' then split_part(substr(rel_path,9),'/parts/',1)
+        when rel_path like 'windows/%/%' then split_part(rel_path,'/',2)
+        when rel_path like '%/parts/%' then split_part(rel_path,'/parts/',1) end,rel_path) win,
+    coalesce(metadata_jsonb->>'partName',rel_path) part,
+    case when metadata_jsonb->>'order' ~ '^[0-9]+$' then (metadata_jsonb->>'order')::numeric end pos
+    from (${artifacts(sql,cut,true,false,undefined,true)}) a) d) revisions
+    ${tombstones ? sql`` : sql`where not deleted`}`;
+}
+export function deskRevisions(sql:Database,cut:Cut,names:readonly string[]) {
+  return sql`select win,max(win_rev)::float8 revision from (${deskParts(sql,cut)}) p
+    where win=any(${[...names]}::text[]) group by win limit ${names.length}`;
 }
 function windowRows(sql:Database,cut:Cut,selection?:string) {
   const session=cut.rphSessionId;
   const numeric=Number(selection?.split(".")[1]);
   const doc=Number.isSafeInteger(numeric) ? numeric : -1;
-  return sql`select 'desk.'||md5(rel_path) as "windowId",'desk.'||rel_path as cursor,
-      'window_desk' as kind,coalesce(metadata_jsonb->>'title',rel_path) title,owner_seat_id as "ownerSeatId",
-      metadata_jsonb->>'role' as role,state_seq::float8 as revision,byte_size::float8 as "byteSize",
-      is_cold_archive as "isColdArchive",updated_at::float8 as "updatedAtMs",
-      coalesce((metadata_jsonb->>'partCount')::int,1) as "partCount",rel_path as path,
-      coalesce((metadata_jsonb->>'tokenEstimate')::float8,ceil(byte_size/4.0)) as "tokenEstimate",
-      (metadata_jsonb->>'capacityTokens')::int as "capacityTokens"
-    from (${artifacts(sql,cut,true)}) d
-    ${selection ? sql`where 'desk.'||md5(rel_path)=${selection}` : sql``}
-    union all
-    select 'part.'||d.id,'part.'||lpad(d.id::text,20,'0'),d.kind,d.key_value,null,null,r.seq::float8,
-      r.size::float8,r.size>262144,d.created_at::float8,1,null,ceil(r.size/4.0),null
+  return sql`with desk as (${deskParts(sql,cut,true)}), names as (
+    select win,encode(sha256(convert_to('['||to_json(world_id)::text||','||to_json(branch_id)::text||','||
+      to_json(win)::text||']','UTF8')),'hex') h from desk group by world_id,branch_id,win
+  ), mirrors as (
+    select 'window-'||substr(h,1,8)||'-'||substr(h,9,4)||'-5'||substr(h,14,3)||'-a'||substr(h,18,3)||'-'||substr(h,21,12) artifact
+    from names union select win from names
+  ), mux as (
+    select split_part(d.key_value,':',1) artifact,d.id,d.created_at,r.seq,r.size
     from rph_documents d cross join lateral (select seq,octet_length(content) as size from rph_document_revisions
       where session_id=d.session_id and document_id=d.id order by seq desc limit 1) r
     where d.session_id=${session} and d.kind='mux.artifact.part' and d.scope_kind='session' and d.retired_at is null
-      ${selection ? sql`and d.id=${doc} and 'part.'||d.id=${selection}` : sql``}
+      and not exists(select from mirrors where artifact=split_part(d.key_value,':',1))
+  )
+    select 'desk.'||md5(win) as "windowId",'desk.'||win as cursor,'window_desk' as kind,
+      coalesce(min(metadata_jsonb->>'title'),win) title,min(owner_seat_id) as "ownerSeatId",
+      min(metadata_jsonb->>'role') as role,max(win_rev)::float8 as revision,sum(byte_size)::float8 as "byteSize",
+      bool_or(is_cold_archive) as "isColdArchive",max(updated_at)::float8 as "updatedAtMs",
+      count(*)::int as "partCount",win as path,
+      sum(coalesce((metadata_jsonb->>'tokenEstimate')::float8,ceil(byte_size/4.0))) as "tokenEstimate",
+      max((metadata_jsonb->>'capacityTokens')::int) as "capacityTokens"
+    from desk where not deleted ${selection ? sql`and 'desk.'||md5(win)=${selection}` : sql``} group by win
+    union all
+    select 'part.'||min(id),'part.'||lpad(min(id)::text,20,'0'),'mux.artifact.part',artifact,null,null,max(seq)::float8,
+      sum(size)::float8,bool_or(size>262144),max(created_at)::float8,count(*)::int,null,ceil(sum(size)/4.0),null
+    from mux group by artifact ${selection ? sql`having min(id)=${doc} and 'part.'||min(id)=${selection}` : sql``}
     union all
     select 'seat.'||d.owner_id,'seat.'||lpad(d.owner_id::text,20,'0'),'standing',coalesce(r.actor->>'name',r.actor->>'id'),
       r.actor->>'id',r.actor->>'role',coalesce(t.id,0)::float8,coalesce(t.bytes,0)::float8,false,
@@ -79,7 +105,7 @@ function windowRows(sql:Database,cut:Cut,selection?:string) {
 async function catalog(c:Context,q:Static<typeof directory>) {
   const {sql}=c,{cut}=await head(c,q),limit=q.limit ?? 50;
   const rows=await sql`select * from (${windowRows(sql,cut)}) w where cursor>${q.cursor ?? ""}
-    ${q.q ? sql`and strpos(lower(title),lower(${q.q}))>0` : sql``} order by cursor limit ${limit+1}`;
+    ${q.q ? sql`and (strpos(lower(title),lower(${q.q}))>0 or strpos(lower(path),lower(${q.q}))>0)` : sql``} order by cursor limit ${limit+1}`;
   return slice(rows,limit,r=>r.cursor,cut.seq,cut.realityId,cut.asOfTurnSeq);
 }
 async function target(c:Context,sql:Database,cut:Cut) {
@@ -119,6 +145,78 @@ async function deskPage(sql:Database,cut:Cut,name:string,offset:number,max:numbe
   }
   return pageText(data,offset,Number(d.byte_size),max,Number(d.state_seq));
 }
+async function chooseDeskPart(sql:Database,cut:Cut,win:string,partId?:string) {
+  const [part]=await sql`select rel_path,part,byte_size,is_cold_archive,cold_content_sha256,owner_seat_id from (${deskParts(sql,cut)}) d
+    where win=${win} ${partId ? sql`and (part=${partId} or rel_path=${partId})` : sql``}
+    order by pos,rel_path limit 1`;
+  return part ?? missing();
+}
+
+// Live panes use a single revision and a byte cursor over the ordered desk.
+export async function deskPane(sql:Database,cut:Cut,win:string,offset:number,revision?:number) {
+  const [row]=await sql`select * from (select rel_path,byte_size,
+      sum(byte_size) over(order by pos,rel_path) as stop,sum(byte_size) over() as total,max(win_rev) over() rev
+    from (${deskParts(sql,cut)}) p where win=${win}) d
+    where stop>${offset} or stop=total and total=${offset} order by stop limit 1`;
+  if (!row) missing();
+  const rev=Number(row.rev),base=Number(row.stop)-Number(row.byte_size),totalBytes=Number(row.total);
+  if (revision!==undefined && revision!==rev) conflict();
+  const p=await deskPage(sql,cut,row.rel_path,offset-base,chunk);
+  return {...p,windowId:win,revision:rev,seq:rev,totalBytes,byteOffset:base+p.byteOffset,
+    nextByteOffset:p.nextByteOffset!==null ? base+p.nextByteOffset : Number(row.stop)<totalBytes ? Number(row.stop) : null};
+}
+
+type Page=Awaited<ReturnType<typeof deskPage>>;
+// Seek on the archive range index and compare bytes in PostgreSQL. A match
+// may need the first needle.length-1 bytes of several following short chunks.
+async function coldMatch(c:Context,hash:string,offset:number,needle:Buffer) {
+  let from=Math.max(0,offset-262144);
+  for (;;) {
+    c.signal.throwIfAborted();
+    const page=await c.sql`with chunks as materialized (
+      select byte_start,byte_end,payload_text from rpe_v5.rpe_window_cold_chunk
+      where world_id=${c.w} and content_sha256=${hash} and byte_start>=${from} and byte_end>${offset}
+      order by byte_start limit 16)
+      select d.byte_start,d.byte_end,greatest(d.byte_start,${offset}::bigint) as base,
+        position(${needle}::bytea in substring(convert_to(d.payload_text,'UTF8')
+          from greatest(1,${offset}::bigint-d.byte_start+1)::int) || coalesce((
+            select string_agg(substring(convert_to(n.payload_text,'UTF8') from 1
+                for (d.byte_end+${needle.length-1}-n.byte_start)::int),''::bytea order by n.byte_start)
+            from rpe_v5.rpe_window_cold_chunk n where n.world_id=${c.w} and n.content_sha256=${hash}
+              and n.byte_start>=d.byte_end and n.byte_start<d.byte_end+${needle.length-1}
+          ),''::bytea)) as hit from chunks d order by d.byte_start limit 16`;
+    for (const row of page) {
+      if (Number(row.byte_start)>Math.max(from,offset)) throw new Error("Cold archive range is incomplete");
+      if (row.hit) return Number(row.base)+Number(row.hit)-1;
+      from=Number(row.byte_end);
+    }
+    if (page.length<16) return null;
+  }
+}
+
+async function searchPages(c:Context,read:(offset:number,max:number)=>Promise<Page>,offset:number,max:number,q?:string,coldHash?:string) {
+  const initial=await read(offset,max);
+  if (!q) return initial;
+  const needle=Buffer.from(q);
+  if (coldHash) {
+    const matchByteOffset=await coldMatch(c,coldHash,initial.byteOffset,needle);
+    const found=matchByteOffset!==null && !initial.sliceText.includes(q) ? await read(matchByteOffset,max) : initial;
+    return {...found,matchByteOffset};
+  }
+  let tail=Buffer.alloc(0),page=initial;
+  for (;;) {
+    c.signal.throwIfAborted();
+    const bytes=Buffer.concat([tail,Buffer.from(page.sliceText)]),hit=bytes.indexOf(needle);
+    if (hit>=0) {
+      const matchByteOffset=page.byteOffset-tail.length+hit;
+      return {...(page===initial ? initial : await read(matchByteOffset,max)),matchByteOffset};
+    }
+    if (page.nextByteOffset===null) return {...initial,matchByteOffset:null};
+    tail=bytes.subarray(Math.max(0,bytes.length-needle.length+1));
+    page=await read(page.nextByteOffset,chunk);
+  }
+}
+
 async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
   const {cut}=await head(c,{}),meta=await target(c,c.sql,cut),plane=c.owner!.daemon.readPlane;
   const offset=Number(q.byteOffset ?? 0),max=Number(q.maxBytes ?? chunk);
@@ -158,13 +256,34 @@ async function openWindow(c:Context,q:RangeAsk,detail:boolean) {
     return {meta:{...meta,capacityTokens:inventory.capacity,tokenEstimate:inventory.tokens},
       ...slice(items,limit,i=>String(i.entryId),cut.seq,cut.realityId)};
   }
-  if (q.partId && q.partId!==meta.path && q.partId!==meta.title && q.partId!==meta.windowId) missing();
-  const result=kind==="part" ? await plane.readDocumentSlice({id:cut.rphSessionId,documentId:Number(n),
-    seq:meta.revision,byteOffset:offset,maxBytes:max},ctx(c)) ?? missing() :
-    await deskPage(c.sql,cut,meta.path,offset,max);
-  const hit=q.q ? result.sliceText.indexOf(q.q) : -1;
-  const initialSlice={...result,...q.q && {matchByteOffset:hit<0 ? null :
-    result.byteOffset+Buffer.byteLength(result.sliceText.slice(0,hit))}};
+  const partId=q.partId===meta.windowId ? undefined : q.partId;
+  let read:(start:number,size:number)=>Promise<Page>,coldHash:string|undefined;
+  if (kind==="part") {
+    const [doc]=await c.sql`select d.id,r.seq from rph_documents d cross join lateral (select seq from rph_document_revisions
+      where session_id=d.session_id and document_id=d.id order by seq desc limit 1) r
+      where d.session_id=${cut.rphSessionId} and d.kind='mux.artifact.part' and d.scope_kind='session'
+        and d.retired_at is null and split_part(d.key_value,':',1)=${meta.title}
+        ${partId ? c.sql`and d.key_value=${meta.title+":"+partId}` : c.sql`and d.id=${Number(n)}`} limit 1`;
+    if (!doc) missing();
+    read=async(byteOffset,maxBytes)=>await plane.readDocumentSlice({id:cut.rphSessionId,documentId:Number(doc.id),
+      seq:Number(doc.seq),byteOffset,maxBytes},ctx(c)) ?? missing();
+  } else {
+    const part=await chooseDeskPart(c.sql,cut,meta.path,partId);
+    if (part.is_cold_archive) coldHash=part.cold_content_sha256;
+    meta.partId=part.part;
+    meta.relPath=part.rel_path;
+    read=(start,size)=>deskPage(c.sql,cut,part.rel_path,start,size);
+    if (detail) {
+      const limit=q.limit ?? 50;
+      const rows=await c.sql`select part as "partId",rel_path path,byte_size::float8 as "byteSize",is_cold_archive as "isColdArchive"
+        from (${deskParts(c.sql,cut)}) d where win=${meta.path} and rel_path>${q.cursor ?? ""}
+        order by rel_path limit ${limit+1}`;
+      const parts=slice(rows,limit,p=>p.path,cut.seq,cut.realityId);
+      meta.parts=parts.items;
+      meta.nextCursor=parts.nextCursor;
+    }
+  }
+  const initialSlice=await searchPages(c,read,offset,max,q.q,coldHash);
   return detail ? {meta,isColdArchive:meta.isColdArchive,...meta.isColdArchive && {badge:"Cold Archive (Paged View)"},initialSlice} : initialSlice;
 }
 
@@ -245,46 +364,62 @@ async function curateWindow(c:Context,q:Static<typeof curate>) {
     await lockBranch(tx,ref(c));
     const {cut}=await head(c,{},tx),meta=await target(c,tx,cut);
     if (meta.revision!==q.expectedRevision) conflict();
-    if (meta.isColdArchive && q.action==="edit_part") return Response.json({error:{
+    if (!meta.path || meta.partCount>1 && (!q.partId || q.partId===meta.windowId)) invalid("Choose a window part.");
+    const part=await chooseDeskPart(tx,cut,meta.path,q.partId===meta.windowId ? undefined : q.partId);
+    if (part.is_cold_archive && q.action==="edit_part") return Response.json({error:{
       code:"cold_archive_pull_refused",message:"Edit a page of this archive instead."}},{status:422});
     if (q.action==="edit_part" && q.text!==undefined && Buffer.byteLength(q.text)>262144)
       invalid("Use a range replacement to create a paged archive.");
-    if (!meta.path || q.partId && q.partId!==meta.path && q.partId!==meta.windowId) invalid();
-    const [d]=await tx`select visibility,metadata_jsonb from (${artifacts(tx,cut,true,false,meta.path)}) d limit 1`;
-    const patch=q.action==="replace_slice" ? await replaceRange(tx,c,cut,meta.path,meta.byteSize,q) :
+    const [d]=await tx`select visibility,metadata_jsonb from (${artifacts(tx,cut,true,false,part.rel_path)}) d limit 1`;
+    const patch=q.action==="replace_slice" ? await replaceRange(tx,c,cut,part.rel_path,Number(part.byte_size),q) :
       q.action==="archive_part" ? {content:"",deleted:true} :
       q.action==="edit_part" && q.text!==undefined ? {content:q.text} : invalid();
-    return save(tx,c,cut,{path:meta.path,visibility:d.visibility,ownerSeatId:meta.ownerSeatId,metadata:d.metadata_jsonb,...patch},true);
+    return save(tx,c,cut,{path:part.rel_path,visibility:d.visibility,ownerSeatId:part.owner_seat_id,metadata:d.metadata_jsonb,...patch},true);
   });
 }
 
-function privateKey(c:Context,ownerSeatId?:string) {
+async function privateKey(c:Context,cut:Cut,ownerSeatId?:string) {
   if (!ownerSeatId && isShowrunner(c.viewer)) return;
-  const actorId=(ownerSeatId ?? c.viewer.seatId)?.replace(/^character:/,"");
+  const seatId=c.viewer.seatId ?? (c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="down" ?
+    await pov(c,cut) : undefined);
+  const actorId=(ownerSeatId ?? seatId)?.replace(/^character:/,"");
   if (!actorId) throw new MembraneForbiddenError();
-  return {...ref(c),actorId,callerPrincipal:{...c.viewer,branchId:c.b},veilState:c.viewer.veilPolicy};
+  const key={...ref(c),actorId,callerPrincipal:{...c.viewer,seatId,branchId:c.b},veilState:c.viewer.veilPolicy};
+  authorizeRead(key);
+  return key;
+}
+const actorKey=compile(id);
+function fileTarget(c:Context,cut:Cut,q:{path:string;ownerSeatId?:string}) {
+  const m=/^(?:workspace\/)?cast\/([^/]+)\/(.+)$/.exec(q.path);
+  const actor=m?.[1].replace(/^character:/,""),docPath=m?.[2] ?? q.path;
+  if (!safePath(docPath) || m && (!actorKey.check(actor) || !safePath(actor.replaceAll(":","_")))) invalid();
+  if (actor && q.ownerSeatId && actor!==q.ownerSeatId.replace(/^character:/,"")) throw new MembraneForbiddenError();
+  return privateKey(c,cut,actor ?? q.ownerSeatId).then(key=>({key,docPath}));
 }
 const tree=obj({ownerSeatId:opt(id),q:opt(query),limit:page.limit,cursor:page.cursor,asOfStateSeq:page.asOfStateSeq});
 async function files(c:Context,q:Static<typeof tree>) {
-  const {cut}=await head(c,q),key=privateKey(c,q.ownerSeatId),limit=q.limit ?? 50;
-  if (key) {
-    const rows=await listPrivateDeskDocs(c.sql,{...key,asOfStateSeq:cut.seq,afterPath:q.cursor,limit:Math.min(limit+1,200)});
-    const values=rows.slice(0,limit).filter(r=>!q.q || r.docPath.includes(q.q)).map(r=>({
-      path:r.docPath,visibility:"private_cast",ownerSeatId:key.actorId,byteSize:r.bytes,stateSeq:r.stateSeq}));
-    return {items:values,nextCursor:rows.length>limit || rows.length===200 ? rows[limit-1].docPath : null,asOfStateSeq:cut.seq};
-  }
-  const rows=await c.sql`select rel_path path,scope_kind as "scopeKind",visibility,owner_seat_id as "ownerSeatId",
-    byte_size::float8 as "byteSize",state_seq::float8 as "stateSeq",updated_at::float8 as "updatedAtMs",
-    housekeeping_checkpoint as "housekeepingCheckpoint" from (${artifacts(c.sql,cut,false)}) a
-    where rel_path>${q.cursor ?? ""} ${q.q ? c.sql`and strpos(lower(rel_path),lower(${q.q}))>0` : c.sql``}
-    order by rel_path limit ${limit+1}`;
+  const {sql}=c,{cut}=await head(c,q),key=await privateKey(c,cut,q.ownerSeatId),limit=q.limit ?? 50;
+  const privateFiles=key ? sql`select doc_path path,${key.actorId}::text owner,state_seq,octet_length(content_md) bytes
+    from (${documents(sql,key,undefined,q.cursor)}) d` : sql`
+    select 'cast/'||actor_id||'/'||doc_path path,actor_id owner,state_seq,octet_length(content_md) bytes
+    from (select distinct on (actor_id,doc_path) actor_id,doc_path,state_seq,deleted,retcon_fence_id,content_md
+      from lineage l join rpe_v5.rpe_cast_private_desk p on p.world_id=l.wid and p.branch_id=l.bid and p.state_seq<=l.cap
+      order by actor_id,doc_path,l.hop desc,state_seq desc) d where not deleted and retcon_fence_id is null`;
+  const rows=await sql`with ${mindLineage(sql,{...ref(c),asOfStateSeq:cut.seq})}, files as (
+    select path,'branch' as "scopeKind",'private_cast' as visibility,owner as "ownerSeatId",
+      bytes::float8 as "byteSize",state_seq::float8 as "stateSeq",null::float8 as "updatedAtMs",true as "housekeepingCheckpoint"
+      from (${privateFiles}) p
+    ${key ? sql`` : sql`union all select rel_path,scope_kind,visibility,owner_seat_id,byte_size::float8,
+        state_seq::float8,updated_at::float8,housekeeping_checkpoint from (${artifacts(sql,cut,false)}) a
+      where rel_path not like 'cast/%' and rel_path not like 'workspace/cast/%'`})
+    select * from files where path>${q.cursor ?? ""} ${q.q ? sql`and strpos(lower(path),lower(${q.q}))>0` : sql``}
+    order by path limit ${limit+1}`;
   return slice(rows,limit,r=>r.path,cut.seq,cut.realityId);
 }
 async function readFile(c:Context,q:{path:string;ownerSeatId?:string;asOfStateSeq?:number}) {
-  if (!safePath(q.path)) invalid();
-  const {cut}=await head(c,q),key=privateKey(c,q.ownerSeatId);
+  const {cut}=await head(c,q),{key,docPath}=await fileTarget(c,cut,q);
   if (key) {
-    const doc=await readPrivateDeskDoc(c.sql,{...key,docPath:q.path,asOfStateSeq:cut.seq}) ?? missing();
+    const doc=await readPrivateDeskDoc(c.sql,{...key,docPath,asOfStateSeq:cut.seq}) ?? missing();
     return {path:q.path,ownerSeatId:key.actorId,visibility:"private_cast",stateSeq:doc.stateSeq,content:doc.contentMd,housekeepingCheckpoint:true};
   }
   const [file]=await c.sql`select rel_path path,visibility,owner_seat_id as "ownerSeatId",content_inline content,
@@ -293,25 +428,29 @@ async function readFile(c:Context,q:{path:string;ownerSeatId?:string;asOfStateSe
   return file ?? missing();
 }
 async function writeFile(c:Context,q:FileInput|Omit<FileInput,"content">) {
-  if (!safePath(q.path)) invalid();
-  const key=privateKey(c,q.ownerSeatId),deleted=!("content" in q);
-  if ((key && q.visibility && q.visibility!=="private_cast") || (!key && q.visibility==="private_cast")) throw new MembraneForbiddenError();
+  const deleted=!("content" in q);
+  // Resolve an implicit POV without waiting for another connection under
+  // the write lock. A changed head invalidates that choice of private desk.
+  const current=await head(c,{}),{key,docPath}=await fileTarget(c,current.cut,q);
   return c.sql.begin(async tx=>{
     await lockBranch(tx,ref(c));
     const {cut}=await head(c,{},tx);
-    const [row]=key ? [] : await tx`select state_seq,visibility,metadata_jsonb from (${artifacts(tx,cut,false,false,q.path)}) a limit 1`;
-    const desk=key && await readPrivateDeskDoc(tx,{...key,docPath:q.path});
+    if (key && !c.viewer.seatId && c.viewer.veilPolicy==="down" && cut.seq!==current.at) conflict();
+    if ((key && q.visibility && q.visibility!=="private_cast") || (!key && q.visibility==="private_cast")) throw new MembraneForbiddenError();
+    const [row]=key ? [] : await tx`select state_seq,visibility,metadata_jsonb,owner_seat_id from (${artifacts(tx,cut,false,false,q.path)}) a limit 1`;
+    const desk=key && await readPrivateDeskDoc(tx,{...key,docPath});
     if (!key && (row?.visibility==="private_cast" || q.path.startsWith("cast/"))) throw new MembraneForbiddenError();
     if (Number(desk?.stateSeq ?? row?.state_seq ?? 0)!==q.expectedStateSeq || deleted && !desk && !row) conflict();
     const content="content" in q ? q.content : "";
-    const result=await save(tx,c,cut,{path:key ? "cast/"+key.actorId+"/"+q.path : q.path,content,deleted,
-      ownerSeatId:key?.actorId,visibility:key ? "private_cast" : q.visibility ?? row?.visibility ?? "company",
-      metadata:row?.metadata_jsonb},false);
     if (key) {
-      const input={...key,docPath:q.path,turnSeq:cut.headTurnSeq};
+      const next=await advance(tx,{...ref(c),expectedHeadSeq:cut.headSeq,actorSeat:c.viewer.seatId ?? "owner"});
+      const input={...key,docPath,turnSeq:cut.headTurnSeq,stateSeq:next.seq};
       if (deleted) await deletePrivateDeskDoc(tx,input);
       else await writePrivateDeskDoc(tx,{...input,contentMd:content});
+      return {stateSeq:next.seq,revision:next.seq,housekeepingCheckpoint:true,byteSize:Buffer.byteLength(content)};
     }
+    const result=await save(tx,c,cut,{path:q.path,content,deleted,ownerSeatId:row?.owner_seat_id,
+      visibility:q.visibility ?? row?.visibility ?? "company",metadata:row?.metadata_jsonb},false);
     return result;
   });
 }

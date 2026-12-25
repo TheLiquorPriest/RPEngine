@@ -1,6 +1,6 @@
 // CORE §§5.1–2, 6.2, API ch. 3. Exhaustive editorial, seat and new-turn transitions.
 import type { Sql } from "postgres";
-import { compile, int, obj, str } from "@earendil-works/pi-schema";
+import { compile, int, obj, opt, str } from "@earendil-works/pi-schema";
 import { kernelValidators, type TurnSituation, type TurnWorkflowKind } from "../../kernel/types";
 import { listPendingGrowthProposals, resolveGrowthProposal } from "../../minds/growth";
 import { selfRow } from "../../minds/tiers";
@@ -109,7 +109,7 @@ async function growth(sql: Sql, input: Extract<Editorial,{ situation: "growth" }
   });
 }
 
-const stageTarget = compile(obj({ worldId: str(), branchId: str(), turnSeq: int(), takeId: str() }));
+const stageTarget = compile(obj({ worldId: str(), branchId: str(), turnSeq: int(), takeId: str(), pathEpoch:opt(int()) }));
 export async function settleStages(sql: Sql, host: TurnHost, hooks: ConsolidationHooks) {
   for (const stage of ["post_release_b1","post_release_b2"] as const) {
     host.context.abortSignal?.throwIfAborted();
@@ -124,20 +124,24 @@ export async function settleStages(sql: Sql, host: TurnHost, hooks: Consolidatio
       };
       if (!stageTarget.check(ref) || message.fromSeatId !== host.author || message.channelId !== host.company)
         throw problem("membrane_forbidden",403);
-      const current = await sql`SELECT t.active_take_id FROM rpe_v5.rpe_chronicle_turn t
+      const current = await sql`SELECT t.active_take_id,t.path_epoch FROM rpe_v5.rpe_chronicle_turn t
         JOIN rpe_v5.rpe_branch b USING(world_id,branch_id) WHERE t.world_id=${ref.worldId} AND t.branch_id=${ref.branchId}
           AND t.turn_seq=${ref.turnSeq} AND b.rph_session_id=${host.multiplex.id} LIMIT 1`;
-      if (current[0]?.active_take_id !== ref.takeId) {
+      const pathEpoch=ref.pathEpoch ?? current[0]?.path_epoch;
+      if (current[0]?.active_take_id !== ref.takeId || current[0].path_epoch!==pathEpoch) {
         await finish("superseded");
         continue;
       }
       let status = "faulted";
       try {
-        if (stage === "post_release_b1") {
-          const result = await runPhaseB1Settlement(sql,ref,host.blueprintExecutor);
-          if (result.status === "faulted") return result;
-        } else await runPhaseB2Consolidation(sql,ref,hooks);
-        status = "settled";
+        const executor=host.blueprintExecutor ?? hooks.executor;
+        const signal=host.context.abortSignal;
+        const envelope={...ref,pathEpoch};
+        const result=stage==="post_release_b1" ? await runPhaseB1Settlement(sql,envelope,executor,signal) :
+          await runPhaseB2Consolidation(sql,envelope,{...hooks,executor,signal});
+        status=result.status;
+        if (status==="superseded") continue;
+        if (result.status==="faulted") return result;
         if (ref.turnSeq===host.progress?.turnSeq && ref.takeId===host.progress?.takeId)
           host.progress.onSettledStage?.(phase);
       } finally { await finish(status); }
@@ -176,6 +180,13 @@ async function send(sql: Sql, host: TurnHost, action: NewSituation, hooks: Conso
       break;
     }
     case "base-older": break;
+  }
+  if (input.holdAtOutline===undefined && !input.directPassThroughSeatId &&
+      input.workflowOverride!=="line" && input.workflowOverride!=="ruling" && input.oocMode!=="pure_ruling") {
+    const [arm]=await sql`select a.response_jsonb from rpe_v5.rpe_branch b join rpe_v5.rpe_command_idempotency a
+      using(world_id,branch_id) where b.world_id=${input.worldId} and b.branch_id=${input.branchId}
+        and a.op_id='outline-hold:'||(b.head_turn_seq+1) and a.op_kind='hold' and a.target_key='outline' limit 1`;
+    if (arm) input.holdAtOutline=arm.response_jsonb.armed;
   }
   const released = await runPhaseA1Turn(sql,input,host);
   const settlement = settleStages(sql,host,hooks).then(async result => {

@@ -25,7 +25,7 @@ const preset = { play:"solo_play", table:"vtt_table", showrun:"book_showrun", wo
 const openingFields = { initialPlaceId:opt(id),initialClockMs:opt(num()),sortOrder:opt(int()),
   initialPovEntityIds:opt(arr(id)),initialCastPlacements:opt(arr(obj({entityId:id,pose:opt(map(unknown()))}))) };
 const discovery = union([label,obj({ title:label,text:str(),slug:opt(id) })]);
-const discoveries = obj({ expectedParentHeadSeq: opt(seq), promoteReferencedEntityIds: opt(arr(id)),
+const discoveries = obj({ expectedParentHeadSeq: seq, promoteReferencedEntityIds: opt(arr(id)),
   layer1Truths: opt(arr(discovery)), layer4Horizons: opt(arr(discovery)) });
 const promoteAsk = obj({ expectedParentHeadSeq: opt(seq) });
 const take = branch + "/rehearsals/:rehearsalId";
@@ -48,10 +48,11 @@ async function rehearsalHead(c: Context) {
   if (child.parentBranchId !== c.b || child.disposition !== "rehearsal") missing();
   return child;
 }
-async function settle(c: Context, mode: string, q: Static<typeof discoveries> = {}) {
+async function settle(c: Context, mode: string, q: Partial<Static<typeof discoveries>> = {}) {
   const child = await rehearsalHead(c);
-  const ask = { ...await write(c,{}), branchId:child.branchId,expectedHeadSeq:child.headSeq,
-    expectedParentHeadSeq:q.expectedParentHeadSeq ?? (await readBranch(c.sql,ref(c))).headSeq,realityId:child.activeRealityId };
+  const parent=await write(c,{});
+  const ask = { ...parent, branchId:child.branchId,expectedHeadSeq:child.headSeq,
+    expectedParentHeadSeq:q.expectedParentHeadSeq ?? (mode==="keep" ? invalid() : parent.expectedHeadSeq),realityId:child.activeRealityId };
   const result = mode === "discard" ? await discardRehearsal(c.sql,ask) :
     mode === "promote" ? await promoteRehearsalToCanon(c.sql,ask) :
       await c.sql.begin(async tx=>{

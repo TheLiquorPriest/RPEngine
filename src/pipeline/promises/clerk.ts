@@ -2,7 +2,6 @@
 import type { TransactionSql } from "postgres";
 import { json, problem, receipt, storedBeats, witness, type Data, type TakeState, type Schedule, type TakeRef } from "../phase-a/store";
 import { flightLog } from "../../kernel/log";
-import { BlueprintWorkerPool } from "../../supervisor";
 import { invokeBlueprintVerb } from "../../blueprints";
 import { storyTimeCut } from "../../kernel/cow";
 import { commitKernelMutation } from "../../kernel/cow/write";
@@ -209,7 +208,11 @@ async function delivery(tx:TransactionSql,ref:TakeRef,state:TakeState,p:Pending,
   const prose=p.prose_literal && extractAndStripThoughtSpans(p.prose_literal).publicProse;
   const told=!!released?.quote.trim() && !!prose?.includes(released.quote);
   if (spec.speculative && (!p.prose_literal || (released && !told))) return {status:"dropped" as const};
-  const detail=told ? released! : spec.preReleasePlan ?? spec;
+  const plan=spec.preReleasePlan;
+  // The phase-A delivery map may carry bare facts. Keep structural postings
+  // and entity changes typed, including validation of empty deliveries.
+  const flat=plan && Object.keys(plan).length && !["posting","entities","facts"].some(k=>Object.hasOwn(plan,k));
+  const detail:Detail=told ? released! : flat ? {facts:{...plan}} : plan ?? spec;
   const ids=detail.entities?.map(e=>e.entityId) ?? (p.canonical_target_id ? [p.canonical_target_id] : []);
   const scope={...ref,realityId,literaryTurnSeq:ref.turnSeq,beatIndex:p.beat_index,actorSeat:"Clerk"};
   let source="pre_release_plan",effectId:string|undefined;
@@ -238,10 +241,10 @@ async function delivery(tx:TransactionSql,ref:TakeRef,state:TakeState,p:Pending,
     }
     if (detail.posting && !postingReceiptId) {
       if (!p.reconciliation_unit_key) throw problem("missing_reconciliation_unit",409);
-      await using pool=executor ? undefined : new BlueprintWorkerPool();
+      if (!executor) throw problem("blueprint_executor_unavailable",503);
       const result=await invokeBlueprintVerb(tx,{...scope,blueprintId:detail.posting.blueprintId,
         entityIds:detail.posting.entityIds ?? ids,verb:detail.posting.verb,args:detail.posting.args,
-        audience:"gm_steward",clockMs:endClock,expectedHeadSeq:(await readCut(tx,scope)).seq},executor ?? pool!);
+        audience:"gm_steward",clockMs:endClock,expectedHeadSeq:(await readCut(tx,scope)).seq},executor);
       if (!result.ok || result.dryRun || !result.receiptId) throw problem("promise_posting_conflict",409);
       postingReceiptId=result.receiptId;
     }
@@ -324,13 +327,16 @@ export async function reconcile(tx:TransactionSql,ref:TakeRef & {pathEpoch:numbe
     if (page.length<100) break;
   }
   const keys=(p:{reconciliation_unit_key:string|null;canonical_target_id:string|null})=>
-    p.reconciliation_unit_key ? ["unit:"+p.reconciliation_unit_key] : p.canonical_target_id ? ["target:"+p.canonical_target_id] : [];
+    [...p.reconciliation_unit_key ? ["unit:"+p.reconciliation_unit_key] : [],
+      ...p.canonical_target_id ? ["target:"+p.canonical_target_id] : []];
   for (const p of settled) for (const k of keys({reconciliation_unit_key:p.reconciliation_unit_key,canonical_target_id:p.canonical_target_id}))
     owners.set(k,p.promise_id);
   const dropped=new Set<string>();
   const summary=[];
   for (const [wave,group] of waves(rows,new Set(settled.map(p=>p.promise_id))).entries()) for (const p of group) {
-    const owner=keys(p).map(k=>owners.get(k)).find(Boolean);
+    const matches=new Set(keys(p).map(k=>owners.get(k)).filter(Boolean));
+    if (matches.size>1) throw Object.assign(problem("promise_canon_conflict",409),{promiseId:p.promise_id});
+    const owner=matches.values().next().value;
     const result=p.depends_on_ids.some(id=>dropped.has(id)) ? {status:"dropped" as const} :
       owner ? {status:"settled" as const,owner,witnesses:[]} : await delivery(tx,ref,state,p,executor);
     if (result.status==="dropped") dropped.add(p.promise_id);

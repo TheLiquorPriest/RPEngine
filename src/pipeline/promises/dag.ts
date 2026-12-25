@@ -6,6 +6,8 @@ import { flightLog } from "../../kernel/log";
 import { lineage } from "../../minds/tiers/access";
 import type { BlueprintExecutor } from "../../blueprints";
 import { json, localizeTurn, lockBranch, takeAt, visibleTurn, type BranchHead, type TurnRef } from "../phase-a/store";
+import { settlementClaims } from "./castlife";
+import { runEpoch } from "../company/checkpoints";
 import { reconcile, settleHooks } from "./clerk";
 import { activeEpoch, runPhaseB2Consolidation, type ConsolidationHooks, type SettlementRequest } from "./keeper";
 
@@ -59,10 +61,30 @@ export async function settleLocked(tx: TransactionSql, ref: SettlementRequest, h
   }
 }
 
-export async function runPhaseB1Settlement(sql: Sql, ref: SettlementRequest, executor?:BlueprintExecutor) {
-  const start = performance.now();
-  const result = await sql.begin(async tx => settleLocked(tx, ref, await lockBranch(tx, ref), ref.takeId,executor));
-  return { ...result, elapsedMs: performance.now() - start };
+export async function runPhaseB1Settlement(sql:Sql,ref:SettlementRequest,executor?:BlueprintExecutor,signal?:AbortSignal) {
+  const start=performance.now(),stage="post_release_b1" as const;
+  const pathEpoch=await activeEpoch(sql,ref);
+  if (!pathEpoch) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
+  const take=await takeAt(sql,ref);
+  if (ref.takeId && ref.takeId!==take.take_id) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
+  if (take.phase_b1_status==="settled") return {stage,status:"settled" as const,ticks:0,articles:0,elapsedMs:performance.now()-start};
+  const target={...ref,takeId:take.take_id,pathEpoch};
+  await using leases=await settlementClaims(sql,target,"clerk",signal);
+  try {
+    await leases.checkHold();
+    const result=await sql.begin(async tx=>{
+      const head=await lockBranch(tx,target);
+      const result=await settleLocked(tx,target,head,target.takeId,executor);
+      if (result.status==="settled") await leases.assert(tx);
+      return result;
+    });
+    if (result.status==="faulted") await leases.fault();
+    return {...result,elapsedMs:performance.now()-start};
+  } catch (error) {
+    if (!await activeEpoch(sql,target)) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
+    await leases.fault();
+    throw error;
+  }
 }
 
 export async function runPromiseDag(sql:Sql,ref:SettlementRequest,hooks:ConsolidationHooks={},executor?:BlueprintExecutor) {
@@ -78,7 +100,12 @@ export async function runPromiseDag(sql:Sql,ref:SettlementRequest,hooks:Consolid
       order by t.turn_seq,l.hop desc limit 1`;
     if (!next) return {status:"settled" as const,drained};
     const target={worldId:ref.worldId,branchId:ref.branchId,turnSeq:next.seq,takeId:next.active_take_id,pathEpoch:next.path_epoch};
-    const clerk=await runPhaseB1Settlement(sql,target,executor);
+    // An explicit retry fences failed owners of this exact take only.
+    await sql`update rpe_v5.rpe_structural_claim_lease set holder_status='active',expires_at=0,lease_epoch=lease_epoch+1
+      where world_id=${target.worldId} and branch_id=${target.branchId}
+        and starts_with(holder_run_id,${runEpoch(target,target.pathEpoch)+":"})
+        and holder_stage in ('clerk','keeper','castlife') and holder_status in ('paused','faulted')`;
+    const clerk=await runPhaseB1Settlement(sql,target,executor ?? hooks.executor,hooks.signal);
     if (clerk.status!=="settled") return {...clerk,drained};
     const keeper=await runPhaseB2Consolidation(sql,target,{...hooks,executor:executor ?? hooks.executor});
     if (keeper.status!=="settled") return {...keeper,drained};

@@ -23,33 +23,38 @@ export function clearLiveTurnStores(connection:StudioTransport) {
 }
 
 function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void):ObservableLiveTurnStore {
-  const identity=connection.identity();
-  if (identity.down!==(scope.veil==="down")) throw new Error("The viewing mode changed.");
+  const identity={...connection.identity(),down:scope.veil==="down"};
+  let switching=identity.down!==connection.identity().down;
   const base="/api/v1/worlds/"+enc(scope.worldId)+"/branches/"+enc(scope.branchId);
-  const storageKey="rpe.live.pending."+JSON.stringify([scope.worldId,scope.branchId,scope.veil,identity.seatId]);
+  const storageKey=()=>"rpe.live.pending."+JSON.stringify([scope.worldId,scope.branchId,scope.veil,identity.seatId]);
   const controller=new AbortController(),{signal}=controller;
   const listeners=new Set<()=>void>(),answered=new Set<string>();
   const commands=new Map<string,CommandReceiptView>(),pending=new Map<string,CommandReceiptView>();
   let mark=new EventWatermark(),snapshot:LiveSnapshot["view"]|null=null;
   let decisions:readonly WaitingDecisionItem[]=[],pin:string|null=null;
   let transport:TransportState="reconnecting",revision=0,error:unknown;
+  let polling:boolean|undefined;
   let headStateSeq=0,headTurnSeq=0,flight:Promise<void>|undefined,dirty=false;
   let reattach:ReturnType<typeof setTimeout>|undefined,watchGeneration=0;
   let stopWatch:(()=>void)|undefined,poll:ReturnType<typeof setTimeout>|undefined;
   const publish=()=>{revision++;for (const listener of listeners) listener();};
   function persist() {
+    if (switching) return;
     // Only operation IDs survive reload. Never serialize command text, labels or credentials.
     const ids=[...commands.values()].filter(c=>pending.has(c.opId) || c.status==="verify_status").map(c=>c.opId);
     try {
-      if (ids.length) sessionStorage.setItem(storageKey,JSON.stringify(ids));
-      else sessionStorage.removeItem(storageKey);
+      if (ids.length) sessionStorage.setItem(storageKey(),JSON.stringify(ids));
+      else sessionStorage.removeItem(storageKey());
     } catch (cause) { console.warn("Unable to retain pending operation IDs",cause); }
   }
-  try {
-    const ids:unknown=JSON.parse(sessionStorage.getItem(storageKey) ?? "[]");
-    if (Array.isArray(ids)) for (const opId of ids) if (typeof opId==="string" && /^[a-f0-9-]{36}$/i.test(opId))
-      commands.set(opId,{opId,status:"verify_status",targetLabel:"",updatedAtMs:Date.now()});
-  } catch (cause) { console.warn("Unable to read pending operation IDs",cause); }
+  function restorePending() {
+    try {
+      const ids:unknown=JSON.parse(sessionStorage.getItem(storageKey()) ?? "[]");
+      if (Array.isArray(ids)) for (const opId of ids) if (typeof opId==="string" && /^[a-f0-9-]{36}$/i.test(opId))
+        commands.set(opId,{opId,status:"verify_status",targetLabel:"",updatedAtMs:Date.now()});
+    } catch (cause) { console.warn("Unable to read pending operation IDs",cause); }
+  }
+  if (!switching) restorePending();
   function uncertain() {
     for (const [id,receipt] of commands)
       if (pending.has(id) || receipt.status==="waiting_to_send" || receipt.status==="held_at_seat")
@@ -57,15 +62,15 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     persist();
     publish();
   }
-  function receipt(value:CommandReceiptView) {
+  function receipt(value:CommandReceiptView,save=true) {
     const old=commands.get(value.opId);
     if (old && !pending.has(value.opId) && old.status!=="verify_status" && old.updatedAtMs>value.updatedAtMs) return;
     commands.set(value.opId,value.status==="needs_check" ? {...value,status:"verify_status"} : value);
-    persist();
+    if (save) persist();
   }
   async function read<T>(path:string,method="GET",body?:object):Promise<T> {
     signal.throwIfAborted();
-    const response=await studioFetch(base+path,{method,headers:headers(identity),signal,cache:"no-store",
+    const response=await studioFetch(base+path,{method,headers:headers({...connection.identity(),down:scope.veil==="down"}),signal,cache:"no-store",
       body:body && JSON.stringify(body)});
     if (response.status===401 || response.status===403) {
       if (response.status===401) clearLiveTurnStores(connection);
@@ -76,40 +81,61 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     signal.throwIfAborted();
     return data;
   }
-  function apply(data:LiveSnapshot) {
-    if (data.view.veil!==scope.veil) throw new Error("The viewing mode changed.");
-    if (data.headStateSeq<headStateSeq || !mark.resync(data.headEventSeq)) return;
-    headStateSeq=data.headStateSeq;
+  function apply(data:LiveSnapshot & {pollActive?:boolean},gap=false) {
+    if (data.view.veil!==scope.veil) throw new Error("The server returned a different viewing mode.");
+    const before=snapshot?.veil==="showrunner" ? snapshot.runEnvelope?.takeId : undefined;
+    const after=data.view.veil==="showrunner" ? data.view.runEnvelope?.takeId : undefined;
+    const stage=(v:LiveSnapshot["view"])=>v.veil==="down" ? v.settlementStatus : v.settlement.stage;
+    const transition=before!==after || polling!==data.pollActive || !!snapshot && stage(snapshot)!==stage(data.view);
+    const advanced=data.headStateSeq>headStateSeq || data.headTurnSeq>headTurnSeq;
+    if (!advanced && !transition && data.headStateSeq<headStateSeq) return;
+    const finished=before!==after || data.pollActive===false || !after && stage(data.view)==="idle" &&
+      (data.view.veil==="showrunner" || !data.view.canStop);
+    // Events may land between the page and the snapshot. Drain them from the
+    // ring instead of skipping a partial call when the same turn is running.
+    const drain=!gap && after && before===after && mark.headEventSeq<data.headEventSeq;
+    if (!mark.resync(drain ? mark.headEventSeq : data.headEventSeq,advanced || transition,finished)) return;
+    if (drain) dirty=true;
+    polling=data.pollActive;
+    headStateSeq=Math.max(headStateSeq,data.headStateSeq);
     headTurnSeq=data.headTurnSeq;
     snapshot=data.view;
-    if (snapshot.veil==="showrunner") for (const value of snapshot.commandReceipts ?? []) receipt(value);
+    if (snapshot.veil==="showrunner" && snapshot.commandReceipts) {
+      for (const value of snapshot.commandReceipts) if (!pending.has(value.opId)) receipt(value,false);
+      persist();
+    }
     for (const id of answered) if (!snapshot.needsYouNow.some(i=>i.itemId===id)) answered.delete(id);
     decisions=snapshot.needsYouNow.filter(i=>!answered.has(i.itemId)).sort((a,b)=>a.createdAtMs-b.createdAtMs);
   }
   async function catchUp() {
+    let gap=false,emptyHead:number|undefined;
     if (snapshot) {
       const page=await read<EventPage>("/live/events?afterEventSeq="+mark.headEventSeq+"&limit=200");
-      let structural=page.gapDetected;
+      gap=page.gapDetected;
+      if (!page.events.length) emptyHead=page.headEventSeq;
+      let structural=gap;
       if (!structural) for (const event of page.events) {
         const result=mark.accept(event);
-        if (result==="gap") {structural=true;break;}
+        if (result==="gap") {gap=true;structural=true;break;}
         if (result==="duplicate") continue;
         if (event.receipt) receipt(event.receipt);
         if (event.kind!=="delta") structural=true;
       }
       if (!structural && page.events.length && mark.headEventSeq===page.headEventSeq && !dirty) return;
     }
-    apply(await read<LiveSnapshot>("/live"));
+    const data=await read<LiveSnapshot>("/live");
+    // A closed worker may have advanced the durable head without leaving a ring.
+    apply(data,gap || emptyHead!==undefined && emptyHead>mark.headEventSeq && emptyHead>=data.headEventSeq);
   }
   function schedule() {
     clearTimeout(poll);
     if (!listeners.size || signal.aborted || document.hidden) return;
     const active=snapshot?.veil==="showrunner" ? snapshot.runEnvelope || snapshot.settlement.stage!=="idle"
       : snapshot?.settlementStatus==="updating";
-    if (active || error) poll=setTimeout(refresh,error ? 5000 : 1500);
+    if ((polling ?? active) || error) poll=setTimeout(refresh,error ? 5000 : 1500);
   }
   function refresh():Promise<void> {
-    if (signal.aborted || document.hidden) return Promise.resolve();
+    if (switching || signal.aborted || document.hidden) return Promise.resolve();
     if (flight) {dirty=true;return flight;}
     clearTimeout(poll);
     flight=(async()=>{
@@ -137,7 +163,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     stopWatch=undefined;
   }
   function attach() {
-    if (signal.aborted || stopWatch || !listeners.size) return;
+    if (switching || signal.aborted || stopWatch || !listeners.size) return;
     const generation=++watchGeneration;
     stopWatch=connection.watch(scope.worldId,scope.branchId,()=>{
       if (generation!==watchGeneration) return;
@@ -159,6 +185,16 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     schedule();
   }
   const unobserve=connection.observe(state=>{
+    if (state==="identity" && switching) {
+      const next=connection.identity();
+      if (identity.down===next.down && identity.csrfToken===next.csrfToken) {
+        identity.seatId=next.seatId;
+        switching=false;
+        restorePending();
+        if (listeners.size) {attach();void refresh();}
+        return;
+      }
+    }
     if (state==="identity" || state==="close") return store.clearAuthScopedState();
     if (state==="drop") return uncertain();
     if (state==="wake") {if (listeners.size) {attach();void refresh();}return;}

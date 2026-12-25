@@ -15,13 +15,13 @@ export class EventWatermark {
     }
     return state;
   }
-  resync(seq:number) {
-    if (!Number.isSafeInteger(seq) || seq<this.headEventSeq) return false;
-    if (seq>this.headEventSeq) {
+  resync(seq:number,advanced=false,finished=false) {
+    if (!Number.isSafeInteger(seq) || seq<0 || (seq<this.headEventSeq && !advanced)) return false;
+    if (finished || seq>this.headEventSeq) {
       this.tails.clear();
       this.streams.clear();
       this.calls.clear();
-      this.headEventSeq=seq;
+      this.headEventSeq=Math.max(this.headEventSeq,seq);
     }
     return true;
   }
@@ -33,11 +33,7 @@ export class EventWatermark {
     const column=this.column(columnId);
     const key=JSON.stringify([e.sourceId,e.callId]);
     const previous=column.seenSourceSeq.get(e.sourceId) ?? -1;
-    if (previous>=e.sourceSeq && e.kind==="delta") {
-      this.headEventSeq=e.eventSeq;
-      return "duplicate";
-    }
-    const terminal=e.kind==="call_state" && ["completed","ended","failed","call_ended","call_failed"].includes(e.status ?? "");
+    const terminal=e.kind==="call_state" && ["completed","aborted","ended","failed","call_ended","call_failed"].includes(e.status ?? "");
     let body="",tail="";
     if (e.kind==="delta" && e.deltaText) {
       body=(this.tails.get(key) ?? "")+e.deltaText;

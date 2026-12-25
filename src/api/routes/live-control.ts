@@ -3,7 +3,11 @@
 import { createHash } from "node:crypto";
 import { arr,bool,num,obj,oneOf,opt,str,type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
-import type { SessionClient } from "rp-harness";
+import { openSessionClient,type SessionClient } from "rp-harness";
+import { executeBlueprintGuestOp,type BlueprintExecutor } from "../../blueprints";
+import { runPhaseB1Settlement,runPhaseB2Consolidation } from "../../pipeline/promises";
+import type { ClaimHolder,ClaimVerb } from "../../pipeline/claims";
+import { runEpoch } from "../../pipeline/company/checkpoints";
 import { laneRoles,type CompanyRun } from "../../pipeline/company";
 import { roster,assertGrowthAuthority } from "../../pipeline/company/workflows";
 import { lockBranch,localizeTurn,takeAt } from "../../pipeline/phase-a/store";
@@ -15,6 +19,10 @@ import { pov } from "../server/blueprint";
 import { branch,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
 import { graph } from "./world-cast-wiki";
 import { stage } from "./stage";
+import { deskPane,deskRevisions } from "./windows-workspace";
+import { BoundedLru } from "../../supervisor";
+import { advance } from "../../kernel/cow/write";
+import { lineage } from "../../kernel/cow/read";
 
 const live=branch+"/live",needs=branch+"/needs-you-now";
 const hash=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -42,11 +50,15 @@ function current(c:Context) {
   return {t,run:t.company,client:t.company.client};
 }
 type Actor=ReturnType<SessionClient["getSnapshot"]>["actors"][number];
-function targetActor(run:CompanyRun,id?:string) {
-  const matches=run.client.getSnapshot().actors.filter(a=>a.id===(id==="author"?"lead":id) &&
-    [...run.lanes.values()].some(ids=>ids.includes(a.id)));
+function matchActor(actors:readonly Actor[],id?:string) {
+  const key=id?.replace(/^@/,"");
+  const matches=actors.filter(a=>a.id===(key==="author"?"lead":key) || a.id==="character:"+key);
   if (matches.length!==1) invalid("Choose one active seat.");
   return matches[0];
+}
+function targetActor(run:CompanyRun,id?:string) {
+  const members=new Set([...run.lanes.values()].flat());
+  return matchActor(run.client.getSnapshot().actors.filter(a=>members.has(a.id)),id);
 }
 async function revisions(c:Context,sessionId:string,actors:readonly Actor[]) {
   const rows=await c.sql`SELECT n,coalesce((SELECT s.id FROM rph_submissions s
@@ -89,6 +101,10 @@ async function command(c:Context,opId:string,kind:Kind,target:string,input:unkno
     const row=await lookup(c,opId);
     if (row.meta.digest!==digest || row.op_kind!==kind || row.target_key!==target) changed();
     if (row.response.error) throw new LiveFault(row.response.error.code,row.response.error.message,row.response.error.status);
+    if (kind!=="steer") {
+      if (row.response.opId!==opId || row.status==="needs_check") changed();
+      return row.response;
+    }
     return receipt(c,opId);
   }
   async function save(status:string,result:unknown) {
@@ -100,7 +116,9 @@ async function command(c:Context,opId:string,kind:Kind,target:string,input:unkno
   try {
     const data=await execute();
     const result={opId,targetLabel:target,updatedAtMs:Date.now(),status:"acted_on",...data};
-    await save(result.status,result);
+    const status=kind==="steer" ? result.status :
+      ["invalid_effort","expired","target_changed"].includes(result.status) ? "rejected" : "acted_on";
+    await save(status,result);
     return result;
   } catch (error) {
     const fault=error instanceof LiveFault ? error:undefined;
@@ -184,15 +202,22 @@ function lane(run:CompanyRun,target?:string) {
   return {room:run.laneRoom(match),actors:run.lanes.get(match)!};
 }
 async function holds(c:Context,q:Static<typeof holdAsk>) {
-  const {client,run}=current(c);
   const scope=({run_all:"session",run_lane:"room",standing_seat:"standing_actor",run_seat:"actor"} as const)[q.scope];
   if (scope==="session" && q.targetId) invalid();
-  const targetId=scope==="room"?lane(run,q.targetId).room:scope==="session"?undefined:targetActor(run,q.targetId).id;
+  const run=scope==="standing_actor" ? active(c)?.company : current(c).run;
+  const sessionId=run ? undefined : (await head(c,{})).cut.rphSessionId;
+  const targetId=scope==="room"?lane(run!,q.targetId).room:scope==="session"?undefined:
+    scope==="standing_actor" ? matchActor((run?.client.getSnapshot().actors ??
+      await c.owner!.daemon.readPlane.readActors(sessionId!)).filter(a=>a.standing),q.targetId).id : targetActor(run!,q.targetId).id;
   return command(c,q.opId,"hold",targetId ?? "session",q,async()=>{
-    const result=await client.holdScope({scope,targetId,action:q.action,runEpochId:run.runId,expectedExecutionRev:q.expectedExecutionRev});
-    if (!result.ok) changed({currentExecutionRev:result.currentExecutionRev});
-    if (q.action==="resume" && scope==="session") run.claims?.resumeWait();
-    return {...result};
+    const client=run?.client ?? await openSessionClient(c.owner!.daemon.hostInstance,sessionId!,
+      withAbortSignal(c.signal,BACKGROUND_CONTEXT),()=>ref(c));
+    try {
+      const result=await client.holdScope({scope,targetId,action:q.action,runEpochId:run?.runId,expectedExecutionRev:q.expectedExecutionRev});
+      if (!result.ok) changed({currentExecutionRev:result.currentExecutionRev});
+      if (q.action==="resume" && scope==="session") run?.claims?.resumeWait();
+      return {...result.activeHolds};
+    } finally { if (!run) await client.close(); }
   });
 }
 const stopAsk=obj({opId:id,scope:oneOf(["seat","lane","run_all"]),targetId:opt(id),
@@ -208,7 +233,7 @@ async function stop(c:Context,q:Static<typeof stopAsk>) {
   const affectedSeats=q.scope==="run_all"?all:laneTarget?.actors ?? [targetActor(run!,q.targetId).id];
   const preview={affectedSeats,unaffectedSeats:all.filter(id=>!affectedSeats.includes(id)),beforeReleaseCommitPoint:!t.committed};
   const lead=affectedSeats.includes("lead");
-  if (q.previewOnly) return open(c)?preview:{beforeReleaseCommitPoint:!t.committed};
+  if (q.previewOnly) return open(c)?preview:{affectedSeats:[],unaffectedSeats:[],beforeReleaseCommitPoint:!t.committed};
   if (open(c) && lead && q.scope!=="run_all" && q.confirmTurnSeq!==t.turnSeq)
     throw new LiveFault("turn_lead_stop_confirm_required","Stopping the Author stops this turn. Confirm the turn number.",409,preview);
   if (q.confirmTurnSeq!==undefined && q.confirmTurnSeq!==t.turnSeq) changed();
@@ -220,12 +245,15 @@ async function stop(c:Context,q:Static<typeof stopAsk>) {
       if (q.expectedExecutionRev!==rev) changed();
     }
     if (active(c)!==t && !t.committed) changed();
-    if (lead || q.scope==="run_all") return {...await abortTurn(c,t.turnSeq) as object};
+    if (lead || q.scope==="run_all") {
+      const result=await abortTurn(c,t.turnSeq);
+      return {...preview,...!open(c) && {affectedSeats:[],unaffectedSeats:[]},stopped:(result as {aborted:boolean}).aborted};
+    }
     await Promise.all(actors.filter(a=>affectedSeats.includes(a.id)).map(async a=>{
       const child=await run!.client.openChild(a.conversationId);
       try { if (!await child.abort({})) changed(); } finally {await child.close();}
     }));
-    return preview;
+    return {...preview,stopped:true};
   });
 }
 const swapAsk=obj({opId:id,seatId:id,expectedExecutionRev:requiredText,connectionId:id,modelId:requiredText,
@@ -238,8 +266,8 @@ async function swap(c:Context,q:Static<typeof swapAsk>) {
     thinkingLevel:q.effort,persistDefault:q.persistAsDefault,previewOnly:q.previewOnly};
   async function apply() {
     const result=await client.hotSwapModel(ask);
-    if (result.status==="invalid_effort") invalid("Choose an effort supported by this model.");
-    if (!result.ok) changed(result);
+    if (result.status==="target_changed") changed(result);
+    if (!result.ok) return {...result};
     if (!q.previewOnly && q.persistAsDefault) {
       const revision=await c.sql.begin(async tx=>{
         const config={connectionId:q.connectionId,modelId:q.modelId,effort:q.effort};
@@ -251,7 +279,7 @@ async function swap(c:Context,q:Static<typeof swapAsk>) {
       });
       await c.owner!.providers.invalidateGuidance(revision);
     }
-    return {...result,swapStatus:result.status,status:"acted_on"};
+    return {...result,status:result.status};
   }
   return q.previewOnly?apply():command(c,q.opId,"hotswap",actor.id,q,apply);
 }
@@ -265,6 +293,61 @@ interface Item {
   kind:string;promptText:string;choices?:readonly string[];createdAtMs:number;spendSnapshot?:unknown;claimHolderInfo?:unknown;
 }
 type Decision={item:Item;resolve:(q:Answer)=>Promise<void>};
+async function resolveClaim(c:Context,run:CompanyRun,holder:ClaimHolder,verb:ClaimVerb) {
+  const gate=run.claims ?? changed(),holderId=holder.holder_run_id;
+  if (verb==="hold_turn") {
+    return gate.resolve(holder,verb,async()=>{
+      const result=await run.client.holdScope({scope:"session",runEpochId:run.runId,action:"hold"});
+      if (!result.ok) changed();
+    });
+  }
+  const match=holderId.startsWith(c.b+":") && /^(\d+):([^:]+):e(\d+)(?::|$)/.exec(holderId.slice(c.b.length+1));
+  if (!match || !["clerk","keeper","castlife"].includes(holder.holder_stage)) changed();
+  const target={...ref(c),turnSeq:Number(match[1]),takeId:match[2],pathEpoch:Number(match[3])};
+  const [row]=await c.sql`select active_take_id,path_epoch from rpe_v5.rpe_chronicle_turn
+    where world_id=${c.w} and branch_id=${c.b} and turn_seq=${target.turnSeq} limit 1`;
+  if (!row || row.active_take_id!==target.takeId || row.path_epoch!==target.pathEpoch) changed();
+  if (verb==="supersede_requeue") {
+    return gate.resolve(holder,verb,async()=>{
+      const result=await run.client.abortEpoch({runEpochId:runEpoch(target,target.pathEpoch),silent:true});
+      if (!result.ok) changed();
+      const room=await run.client.openRoom("company");
+      try {
+        const text=JSON.stringify(target);
+        if (holder.holder_stage==="clerk") await room.postMessage({actorId:"lead",to:"clerk",delivery:"staged",stage:"post_release_b1",text});
+        await room.postMessage({actorId:"lead",to:"keeper",delivery:"staged",stage:"post_release_b2",text});
+      } finally {await room.close();}
+    });
+  }
+  // Park the waiting turn while retrying the holder. Never run settlement
+  // inside the gate's SELECT FOR UPDATE or behind the waiter's own claims.
+  await gate.resolve(holder,"hold_turn",async()=>{
+    const snap=run.client.getSnapshot(),targetId=holder.holder_seat;
+    const actor=snap.actors.find(a=>a.id===targetId);
+    if (actor?.standingPaused && !(await run.client.holdScope({scope:"standing_actor",targetId,action:"resume"})).ok) changed();
+    const room=run.laneRoom(holder.holder_stage==="castlife"?"Stage Director":"World");
+    const laneHold=snap.holds?.roomHolds[room],session=snap.holds?.sessionHold;
+    if (session && !(await run.client.holdScope({scope:"session",runEpochId:session.runEpochId,action:"resume"})).ok) changed();
+    if (laneHold && !(await run.client.holdScope({scope:"room",targetId:room,runEpochId:laneHold.runEpochId,action:"resume"})).ok) changed();
+    const prior=snap.holds?.actorHolds[targetId];
+    if (prior && !(await run.client.holdScope({scope:"actor",targetId,runEpochId:prior.runEpochId,action:"resume"})).ok) changed();
+  });
+  try {
+    await gate.yield("released");
+    const rows=await c.sql`update rpe_v5.rpe_structural_claim_lease set holder_status='active',expires_at=0,lease_epoch=lease_epoch+1
+      where world_id=${c.w} and branch_id=${c.b} and holder_run_id=${holderId} and holder_status=${holder.holder_status}
+      and exists (select from rpe_v5.rpe_structural_claim_lease where world_id=${c.w} and branch_id=${c.b}
+        and claim_key=${holder.claim_key} and holder_run_id=${holderId} and lease_epoch=${holder.lease_epoch})`;
+    if (!rows.count) changed();
+    const signal=run.signal ?? c.signal;
+    const executor:BlueprintExecutor={execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal})};
+    const first=await runPhaseB1Settlement(c.sql,target,executor,signal);
+    if (first.status!=="settled") changed();
+    const hooks=c.owner!.providers.consolidation({...c,signal,session:active(c)?.sessionId});
+    const last=await runPhaseB2Consolidation(c.sql,target,{...hooks,executor,signal});
+    if (last.status!=="settled") changed();
+  } finally {gate.resumeWait();}
+}
 async function decisions(c:Context,h:Head):Promise<Decision[]> {
   const t=active(c),run=t?.company,snap=run?.client.getSnapshot(),out:Decision[]=[];
   const seat=c.viewer.seatId ?? await pov(c,h.cut);
@@ -300,8 +383,9 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
       add(item,async q=>{
         if (run.pending.get(g.itemId)!==g) answered();
         if (g.kind==="player_question") {
-          if (q.verb!=="approve" && q.verb!=="deny") invalid();
-          return resolve(q.verb);
+          const answer=q.verb==="send_answer"?q.answerText:q.verb;
+          if (answer!=="approve" && answer!=="deny") invalid();
+          return resolve(answer);
         }
         if (q.verb!=="go_on_no_note" && q.verb!=="send_answer" || q.verb==="send_answer" && !q.answerText) invalid();
         await resolve(q.verb==="send_answer"?q.answerText!:"");
@@ -314,29 +398,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
         promptText:"A paused or failed world update needs the same record.",createdAtMs:holder.createdAtMs,claimHolderInfo:holder,
         choices:["resume_holder","supersede_requeue","hold_turn"]},async({verb})=>{
         if (verb!=="resume_holder" && verb!=="supersede_requeue" && verb!=="hold_turn") invalid();
-        await run.claims!.resolve(holder,verb,async action=>{
-          if (action==="supersede_requeue") {
-            const holderId=holder.holder_run_id;
-            const target=holderId.startsWith(c.b+":") && /^(\d+):([^:]+):e(\d+)(?::|$)/.exec(holderId.slice(c.b.length+1));
-            const [row]=target ? await c.sql`SELECT active_take_id,path_epoch FROM rpe_v5.rpe_chronicle_turn
-              WHERE world_id=${c.w} AND branch_id=${c.b} AND turn_seq=${Number(target[1])} LIMIT 1`:[];
-            if (!target || !row || row.active_take_id!==target[2] || Number(row.path_epoch)!==Number(target[3])) changed();
-            const result=await run.client.abortEpoch({runEpochId:holderId,silent:true});
-            if (!result.ok) changed();
-            const room=await run.client.openRoom("company");
-            try {
-              const clerk=holder.holder_stage==="clerk";
-              await room.postMessage({actorId:"lead",to:clerk?"clerk":"keeper",delivery:"staged",
-                stage:clerk?"post_release_b1":"post_release_b2",
-                text:JSON.stringify({...ref(c),turnSeq:Number(target[1]),takeId:target[2]})});
-            } finally {await room.close();}
-          } else {
-            const hold=action==="hold_turn";
-            const result=await run.client.holdScope({scope:hold?"session":"actor",targetId:hold?undefined:holder.holder_seat,
-              runEpochId:hold?run.runId:holder.holder_run_id,action:hold?"hold":"resume"});
-            if (!result.ok) changed();
-          }
-        });
+        await resolveClaim(c,run,holder,verb);
       });
     }
     for (const g of [...snap.pendingApprovals,...snap.pendingQuestions]) {
@@ -345,7 +407,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
       add({itemId:hash([g.id,g.taskId,g.callId]),runId:run.runId,seatId:g.actorId,callId:g.callId,
         revision:g.revision,kind:g.kind==="question"?"player_question":g.kind==="artifact_hold"?"outline_hold":
           g.kind==="spend_limit"?"spend_limit":"tool_consent",createdAtMs:g.createdAt,
-        promptText:ask?g.question:g.kind==="spend_limit"?"Review the spending limit.":"Allow "+g.tool+"?",
+        promptText:ask?g.question:g.kind==="spend_limit"?"Review the spending limit.":"Allow "+humanizeToolName(g.tool ?? "action")+"?",
         ...ask?{choices:g.choices}:{spendSnapshot:g.spendSnapshot}},async q=>{
         const base={taskId:g.taskId,key:g.key,callId:g.callId,expectedRevision:g.revision};
         let result;
@@ -357,7 +419,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
           const decision=q.verb;
           if (decision!=="approve" && decision!=="deny" && decision!=="approve_spend_limit" && decision!=="end_job") invalid();
           if ((g.kind==="spend_limit")!==(decision==="approve_spend_limit" || decision==="end_job") ||
-            decision==="approve_spend_limit" && !(q.nextSpendLimitUsd!>(g.spendSnapshot?.currentUsd ?? 0))) invalid();
+            decision==="approve_spend_limit" && q.nextSpendLimitUsd!==undefined && !(q.nextSpendLimitUsd>(g.spendSnapshot?.currentUsd ?? 0))) invalid();
           result=await run.client.answerApproval({...base,digest:g.digest,decision,nextSpendLimitUsd:q.nextSpendLimitUsd});
         }
         if (result.status==="target_changed") changed(result);
@@ -384,7 +446,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
           AND (expires_at IS NULL OR expires_at>${Date.now()}) LIMIT 1`;
         assertGrowthAuthority(person,c.viewer.principalKind,c.viewer.seatId,!!grant);
         await change(c,{expectedHeadSeq:h.n},(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,
-          explicitShowrunnerEdit:true,proposalId:p.proposalId,decision:q.verb==="approve"?"accept":"strike"}));
+          explicitShowrunnerEdit:true,callerPrincipal:c.viewer,proposalId:p.proposalId,decision:q.verb==="approve"?"accept":"strike"}));
       });
     }
   }
@@ -392,7 +454,7 @@ async function decisions(c:Context,h:Head):Promise<Decision[]> {
 }
 async function resolve(c:Context,q:Answer) {
   const {itemId}=c.params;
-  return command(c,q.opId,"cas_resolve",itemId,q,async()=>{
+  await command(c,q.opId,"cas_resolve",itemId,q,async()=>{
     const h=await head(c,{}),pending=await decisions(c,h);
     const selected=pending.find(d=>d.item.itemId===itemId);
     if (!selected) answered();
@@ -400,8 +462,9 @@ async function resolve(c:Context,q:Answer) {
     if (item.runId!==q.runId || item.seatId!==q.seatId || item.callId!==q.callId || item.revision!==q.expectedRevision) answered();
     if (q.digest!==item.digest) changed({current:item,headStateSeq:h.n});
     await selected.resolve(q);
-    return {itemId,resolved:true};
+    return {status:"resolved",itemId};
   });
+  return {status:"resolved",itemId};
 }
 
 function paneKey(windowId:string,takeId?:string) {
@@ -410,20 +473,22 @@ function paneKey(windowId:string,takeId?:string) {
 }
 async function windows(c:Context,h:Head,takeId?:string) {
   if (!takeId && h.cut.asOfTurnSeq) {
-    const [head]=await c.sql`SELECT active_take_id FROM rpe_v5.rpe_chronicle_turn
-      WHERE world_id=${c.w} AND branch_id=${c.b} AND turn_seq=${h.cut.asOfTurnSeq} LIMIT 1`;
-    takeId=head?.active_take_id;
+    takeId=(await takeAt(c.sql,{...ref(c),turnSeq:h.cut.asOfTurnSeq})).take_id;
   }
   const keys=panes.map(([key])=>paneKey(key,takeId));
+  const desks=await deskRevisions(c.sql,h.cut,keys.slice(0,5));
   const rows=await c.sql`SELECT k,(SELECT split_part(d.key_value,':',3)::bigint FROM rph_documents d
     WHERE d.session_id=${h.cut.rphSessionId} AND d.kind='rph.artifact.revision' AND d.retired_at IS NULL
       AND starts_with(d.key_value,'artifact:'||k||':') ORDER BY d.id DESC LIMIT 1) revision
-    FROM unnest(${keys}::text[]) k LIMIT ${keys.length}`;
+    FROM unnest(${keys.slice(5)}::text[]) k LIMIT 2`;
   const revs=new Map(rows.map(r=>[r.k,r.revision]));
+  for (const d of desks) revs.set(d.win,d.revision);
   return panes.map(([windowId,title,seatId],i)=>({windowId,title,seatId,artifactId:keys[i],revision:Number(revs.get(keys[i]) ?? 0)}));
 }
 async function pane(c:Context,q:{revision?:number;byteOffset?:number;takeId?:string}) {
   const h=await head(c,{}),sessionId=h.cut.rphSessionId;
+  const windowId=c.params.windowId;
+  if (windowId!=="outline" && windowId!=="reply") return deskPane(c.sql,h.cut,paneKey(windowId),q.byteOffset ?? 0,q.revision);
   const take=q.takeId ?? active(c)?.takeId ?? (h.cut.asOfTurnSeq ? (await takeAt(c.sql,{...ref(c),turnSeq:h.cut.asOfTurnSeq})).take_id:undefined);
   const key="artifact:"+paneKey(c.params.windowId,take)+":";
   const [doc]=await c.sql`SELECT id,key_value FROM rph_documents WHERE session_id=${sessionId}
@@ -451,24 +516,91 @@ async function perception(c:Context,h:Head,t?:ActiveTurnState) {
     onStage.length?roster(c.sql,ref(c),[],onStage.map(p=>p.seatId),h.at):[],
   ]);
   const ink=new Map(colors.map(p=>[p.entityId,p.speakerColor]));
-  return {onStageSpeakers:onStage.map(p=>({seatId:p.seatId,knownName:p.displayName,speakerColor:ink.get(p.seatId)})),
-    roomFloorPlan:plan,streamedBeats:stream?.completedBeats ?? []};
+  return {onStageSpeakers:onStage.map(p=>({knownName:p.displayName,speakerColor:ink.get(p.seatId)})),
+    roomFloorPlan:plan ?? undefined,streamedBeats:(stream?.completedBeats ?? []).map(({beatIndex,partName,proseLiteral,speakerSpans})=>({
+      beatIndex,text:proseLiteral,partName,speakerSpans:speakerSpans?.map(({start,end,speakerEntityId})=>({start,end,speakerEntityId}))}))};
+}
+type Snapshot=ReturnType<SessionClient["getSnapshot"]>;
+const heads=new WeakMap<ReturnType<typeof registry>,BoundedLru<string,number>>();
+function observeHead(c:Context,seq:number) {
+  const owner=registry(c);
+  let cache=heads.get(owner);
+  if (!cache) heads.set(owner,cache=new BoundedLru({maxEntries:1024,maxBytes:1048576}));
+  const n=Math.max(seq,cache.get(c.b) ?? 0);
+  cache.set(c.b,n);
+  return n;
+}
+async function passiveState(c:Context,sessionId:string) {
+  // RPH reserves event numbers in blocks. The end of a reservation is
+  // NOT a published event. Retain the observed head above its durable floor.
+  const docs=await c.sql`select d.kind,r.content::jsonb doc from rph_documents d cross join lateral (
+      select content from rph_document_revisions where session_id=d.session_id and document_id=d.id and kind='base'
+      order by seq desc limit 1) r
+    where d.session_id=${sessionId} and d.kind in ('rph.holds','rph.event-seq') and d.scope_kind='session'
+      and d.retired_at is null and d.owner_id=0 and d.key_value='' limit 2`;
+  // The next 65,536 slots are reserved halfway through the current block.
+  // A cold read must never jump past a session still using that earlier block.
+  const sequence=docs.find(d=>d.kind==="rph.event-seq")?.doc;
+  const floor=Math.max(0,Number(sequence?.reservedUntil ?? 0)-65536-32768);
+  return {headEventSeq:observeHead(c,floor),holds:docs.find(d=>d.kind==="rph.holds")?.doc as Snapshot["holds"]};
+}
+async function receipts(c:Context) {
+  const rows=await c.sql`select a.op_id,a.op_kind,a.status,a.target_key,a.updated_at,
+      a.response_jsonb->>'targetLabel' label,a.response_jsonb->>'submissionId' input,s.status submission
+    from (select * from rpe_v5.rpe_command_idempotency where world_id=${c.w} and branch_id=${c.b}
+      order by updated_at desc,op_id desc limit 50) a
+    left join lateral (select status from rph_submissions where session_id=a.observed_rev_jsonb->>'sessionId'
+      and conversation_id=(a.observed_rev_jsonb->>'conversationId')::bigint and request_id=a.op_id limit 1) s
+      on a.op_kind='steer' and a.status in ('waiting_to_send','held_at_seat')
+      and a.observed_rev_jsonb->>'parked' is distinct from 'true'
+    order by a.updated_at,a.op_id limit 50`;
+  return rows.map(r=>({opId:r.op_id,kind:r.op_kind,targetLabel:r.label ?? r.target_key,updatedAtMs:Number(r.updated_at),
+    status:r.submission==="done"?"acted_on":r.submission==="unanswered"?"rejected":
+      r.submission==="placed" && active(c)?.company?.activeInputs.get(r.target_key)===Number(r.input)?"delivered_to_model":r.status}));
+}
+async function settlement(c:Context,h:Head) {
+  const sql=c.sql;
+  const [row]=await sql`with slices as (${lineage(sql,h.cut)}), waiting as (
+    select t.turn_seq,t.active_take_id,t.path_epoch,case when t.phase_b1_status<>'settled' then 'clerk'
+      when k.provenance->>'settlementStage'='castlife' then 'castlife' else 'keeper' end stage
+    from slices l join rpe_v5.rpe_chronicle_turn t on t.world_id=${c.w} and t.branch_id=l.branch_id and t.committed_state_seq<=l.max_seq
+    join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=t.branch_id and k.turn_seq=t.turn_seq and k.take_id=t.active_take_id
+    where (t.phase_b1_status<>'settled' or t.phase_b2_status<>'settled') and not exists(
+      select from slices n join rpe_v5.rpe_chronicle_turn v on v.world_id=t.world_id and v.branch_id=n.branch_id
+        and v.turn_seq=t.turn_seq and v.committed_state_seq<=n.max_seq where n.ord>l.ord)
+    order by t.turn_seq limit 1
+  ), latest as (
+    select distinct on(p.promise_id) p.status,p.deleted,p.affected_workspace_ids from waiting w cross join slices l
+    join rpe_v5.rpe_promise_ledger p on p.world_id=${c.w} and p.branch_id=l.branch_id and p.state_seq<=l.max_seq
+    where p.literary_turn_seq=w.turn_seq and p.take_id=w.active_take_id and p.path_epoch=w.path_epoch
+    order by p.promise_id,l.ord desc,p.state_seq desc
+  ), pending as (select * from latest where not deleted and status in ('promised','claimed'))
+  select turn_seq::float8 seq,stage,(select count(*)::int from pending) n,
+    array(select distinct unnest(affected_workspace_ids) from pending order by 1) ids from waiting`;
+  return {settlingTurnSeq:row?.seq ?? null,stage:row?.stage ?? "idle",pendingWorldDetailsCount:row?.n ?? 0,
+    affectedWorkspaceIds:row?.ids ?? []};
 }
 async function board(c:Context) {
-  const h=await head(c,{}),t=active(c),run=t?.company,snap=run?.client.getSnapshot();
+  const h=await head(c,{}),t=active(c),run=t?.company;
   const settling=registry(c).settling.get(c.b)?.values().next().value;
-  const header={headStateSeq:h.n,headTurnSeq:h.cut.asOfTurnSeq,headEventSeq:snap?.headEventSeq ?? 0};
-  const needsYouNow=(await decisions(c,h)).map(d=>d.item);
+  const snap=(run ?? settling?.company)?.client.getSnapshot();
+  const [state,actors,summary,queue]=await Promise.all([snap ?? passiveState(c,h.cut.rphSessionId),
+    snap?.actors ?? c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId),settlement(c,h),decisions(c,h)]);
+  const holds=state.holds,needsYouNow=queue.map(d=>d.item);
+  const scoped={sessionHeld:!!holds?.sessionHold,roomHeldIds:open(c)?Object.keys(holds?.roomHolds ?? {}):[],
+    actorHeldIds:open(c)?Object.keys(holds?.actorHolds ?? {}):[],
+    standingPausedActorIds:open(c)?actors.filter(a=>a.standingPaused).map(a=>a.id):[]};
+  const header={headStateSeq:h.n,headTurnSeq:h.cut.asOfTurnSeq,headEventSeq:observeHead(c,state.headEventSeq),
+    holds:scoped,pollActive:!!(t || settling)};
   if (!open(c)) return {...header,view:{veil:"down",...await perception(c,h,t),needsYouNow,
-    settlementStatus:settling?"updating":"idle",canStop:true,canSwitchToShowrunner:true}};
-  const actors=snap?.actors ?? await c.owner!.daemon.readPlane.readActors(h.cut.rphSessionId);
-  const [revs,summaries,pending]=await Promise.all([revisions(c,h.cut.rphSessionId,actors),windows(c,h,t?.takeId),
-    c.sql`SELECT count(DISTINCT promise_id)::int n,array_agg(DISTINCT w) FILTER (WHERE w IS NOT NULL) ids FROM (
-      SELECT DISTINCT ON(promise_id) promise_id,status,affected_workspace_ids,deleted FROM rpe_v5.rpe_promise_ledger
-      WHERE world_id=${c.w} AND branch_id=${c.b} AND literary_turn_seq=${settling?.turnSeq ?? h.cut.asOfTurnSeq}
-      ORDER BY promise_id,state_seq DESC) p LEFT JOIN LATERAL unnest(affected_workspace_ids) w ON true
-      WHERE NOT deleted AND status IN ('promised','claimed')`]);
-  const holds=snap?.holds;
+    settlementStatus:settling || summary.stage!=="idle"?"updating":"idle",canStop:header.pollActive,canSwitchToShowrunner:true}};
+  const [revs,summaries,commandReceipts]=await Promise.all([revisions(c,h.cut.rphSessionId,actors),windows(c,h,t?.takeId),receipts(c)]);
+  const lanes=Object.keys(laneRoles).map(id=>{
+    const laneId=id.toLowerCase().replaceAll(" ","-");
+    const seatIds=run?.lanes.get(id) ?? actors.filter(a=>laneRoles[id as keyof typeof laneRoles].includes(a.id) ||
+      id==="Cast" && a.id.startsWith("character:")).map(a=>a.id);
+    return {laneId,label:id,seatIds,executionRev:groupRev("room:"+(run?.laneRoom(id) ?? "lane-"+laneId),seatIds,revs)};
+  });
   const seats=actors.map(a=>{
     const s=t?.seats.get(a.id),metrics=run?.metrics.get(a.id);
     const roomHeld=Object.keys(holds?.roomHolds ?? {}).some(room=>snap?.rooms.some(r=>r.id===room && r.members.includes(a.id)) ||
@@ -477,34 +609,34 @@ async function board(c:Context) {
     const status=a.standingPaused || holds?.sessionHold || holds?.actorHolds[a.id] || roomHeld?"paused":
       needsYouNow.some(d=>d.seatId===a.id)?"asking":s?.status==="faulted"?"failed":s?.status==="ready"?"done":
       s?.currentTool?"tool":s?.status ?? "idle";
-    return {seatId:a.id,seatDisplayName:a.name,role:a.role,status,executionRev:revs.get(a.id),standingPaused:a.standingPaused,
+    const laneId=lanes.find(l=>l.seatIds.includes(a.id))?.laneId;
+    return {seatId:a.id,laneId,seatDisplayName:a.name,role:a.role,status,executionRev:revs.get(a.id),standingPaused:a.standingPaused,
       connectionName:s?.connectionName ?? a.model?.provider,modelId:s?.modelId ?? a.model?.modelId,effort:s?.effort ?? a.thinkingLevel,
-      currentToolLabel:s?.currentTool && humanizeToolName(s.currentTool),...metrics};
-  });
-  const lanes=Object.keys(laneRoles).map(id=>{
-    const seatIds=run?.lanes.get(id) ?? actors.filter(a=>laneRoles[id as keyof typeof laneRoles].includes(a.role ?? a.id)).map(a=>a.id);
-    return {id:id.toLowerCase().replaceAll(" ","-"),label:id,seatIds,
-      executionRev:groupRev("room:"+(run?.laneRoom(id) ?? "lane-"+id.toLowerCase().replaceAll(" ","-")),seatIds,revs)};
-  });
+      currentToolLabel:s?.currentTool && humanizeToolName(s.currentTool),cacheHitRatio:metrics?.cacheHitRatio,
+      zoneTokens:metrics && [0,1,2,3].map(i=>metrics.zoneTokens[i] ?? 0)};
+  }).filter(a=>a.laneId);
   const waitEdges=Object.values(snap?.waitGraph?.edges ?? {}).map(e=>({fromNodeId:e.waiterNodeId,toNodeIds:e.targetNodeIds,kind:e.kind}));
-  return {...header,view:{veil:"showrunner",runEnvelope:t && {turnSeq:t.turnSeq,takeId:t.takeId,beatIndex:t.beat ?? 0,
-    pathEpoch:run?.pathEpoch,stateSeq:t.headSeq,workflowId:run?.workflowId,runId:run?.runId,
-    executionRev:groupRev("session",actors.map(a=>a.id),revs)},lanes,seats,knots:run?.knots ?? [],waitEdges,
-    obligations:run?.view(),panes:summaries,holds,needsYouNow,settlement:{settlingTurnSeq:settling?.turnSeq,
-      stage:settling?settling.phase==="b2"?"keeper":"clerk":"idle",pendingWorldDetailsCount:pending[0].n,
-      affectedWorkspaceIds:pending[0].ids ?? []}}};
+  return {...header,view:{veil:"showrunner",runEnvelope:t ? {turnSeq:t.turnSeq,takeId:t.takeId,beatIndex:t.beat ?? 0,
+    pathEpoch:run?.pathEpoch ?? 1,stateSeq:t.headSeq,workflowId:run?.workflowId ?? t.workflowKind,startedAtMs:t.startedAtMs,
+    executionRev:groupRev("session",actors.map(a=>a.id),revs)} : null,lanes,seats,knots:run?.knots ?? [],waitEdges,
+    obligations:run?.view() ?? null,panes:summaries,holds:scoped,needsYouNow,commandReceipts,settlement:summary}};
 }
 async function events(c:Context,q:{afterEventSeq:number;limit?:number}) {
+  if (!Number.isSafeInteger(q.afterEventSeq)) invalid();
   const t=active(c) ?? registry(c).settling.get(c.b)?.values().next().value,run=t?.company;
-  if (!run) return {events:[],headEventSeq:0,gapDetected:q.afterEventSeq!==0};
-  const page=await run.client.readEvents(q);
+  if (!run) {
+    const {headEventSeq}=await passiveState(c,(await head(c,{})).cut.rphSessionId);
+    return {events:[],headEventSeq,gapDetected:q.afterEventSeq!==headEventSeq};
+  }
+  const result=await run.client.readEvents(q);
+  const page={...result,headEventSeq:observeHead(c,result.headEventSeq)};
   if (!open(c)) {
     const visible=await perception(c,await head(c,{}),t);
     return {...page,events:page.events.filter(e=>e.kind==="structural").map(e=>({eventSeq:e.eventSeq,
       sourceId:"scene",sourceSeq:e.eventSeq,callId:"turn",kind:"structural",state:"changed"})),
       streamedBeats:visible.streamedBeats};
   }
-  return {...page,events:page.events.map(({text,...event})=>({...event,...text!==undefined && {deltaText:text.toWellFormed()}}))};
+  return {...page,events:page.events.map(({text,state,...event})=>({...event,status:state,...text!==undefined && {deltaText:text}}))};
 }
 const amend=obj({action:oneOf(["begin","save_relock","cancel"]),expectedRevision:seq,
   outlineDraft:opt(obj({beats:arr(obj({id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
@@ -520,6 +652,19 @@ export const liveControlRoutes:Route[]=[
   route("POST",live+"/stop","owner_any_veil",stopAsk,stop,"main"),
   route("POST",live+"/hotswap","owner",swapAsk,swap,"main"),
   route("POST",live+"/outline-hold","owner",obj({armed:bool(),turnSeq:opt(seq)}),async(c,q)=>{
+    if (!active(c)) {
+      return c.sql.begin(async tx=>{
+        const h=await lockBranch(tx,ref(c)),turnSeq=h.lastTurnSeq+1;
+        if (active(c) || q.turnSeq!==undefined && q.turnSeq!==turnSeq) changed();
+        const now=Date.now(),opId="outline-hold:"+turnSeq;
+        await tx`insert into rpe_v5.rpe_command_idempotency
+          (world_id,branch_id,op_id,op_kind,target_key,status,response_jsonb,created_at,updated_at)
+          values(${c.w},${c.b},${opId},'hold','outline','acted_on',${tx.json({armed:q.armed,turnSeq})},${now},${now})
+          on conflict(world_id,branch_id,op_id) do update set response_jsonb=excluded.response_jsonb,updated_at=excluded.updated_at
+          where rpe_command_idempotency.target_key='outline' and rpe_command_idempotency.op_kind='hold'`;
+        return {armed:q.armed,turnSeq};
+      });
+    }
     const {t,run}=current(c);
     if (q.turnSeq!==undefined && q.turnSeq!==t.turnSeq) changed();
     return run.arm(q.armed);
@@ -534,17 +679,32 @@ export const liveControlRoutes:Route[]=[
     return {items,nextCursor:start+limit<pending.length?items.at(-1)?.itemId:undefined};
   }),
   route("POST",needs+"/:itemId/resolve","play",cas,resolve,"main"),
-  route("PATCH",branch+"/turns/:turnSeq/exclusion","owner",obj({mode:oneOf(["coupled_pair","single_side"]),
+  route("PATCH",branch+"/turns/:turnSeq/exclusion","owner_any_veil",obj({mode:oneOf(["coupled_pair","single_side"]),
     excludePlayerInput:bool(),excludeAiReply:bool()}),async(c,q)=>{
     const turnSeq=Number(c.params.turnSeq),target={...ref(c),turnSeq};
     const danglingExchangeWarning=q.excludePlayerInput!==q.excludeAiReply;
     if (q.mode==="coupled_pair" && danglingExchangeWarning) invalid("Choose the same setting for both halves of the turn.");
     await c.sql.begin(async tx=>{
-      await lockBranch(tx,target);
+      const h=await lockBranch(tx,target);
       await localizeTurn(tx,target,await takeAt(tx,target));
       const rows=await tx`UPDATE rpe_v5.rpe_chronicle_turn SET exclude_player_input=${q.excludePlayerInput},
         exclude_ai_reply=${q.excludeAiReply} WHERE world_id=${c.w} AND branch_id=${c.b} AND turn_seq=${turnSeq}`;
       if (!rows.count) missing();
+      const cut=await advance(tx,{...target,expectedHeadSeq:h.headSeq,actorSeat:"owner"});
+      await tx`with latest as (
+        select distinct on(d.reality_id,d.horizon_id) d.* from (${lineage(tx,cut)}) l
+        join rpe_v5.rpe_story_horizon d on d.world_id=${c.w} and d.branch_id=l.branch_id and d.state_seq<=l.max_seq
+        order by d.reality_id,d.horizon_id,l.ord desc,d.state_seq desc)
+        insert into rpe_v5.rpe_story_horizon (world_id,branch_id,reality_id,horizon_id,state_seq,literary_turn_seq,
+          kind,title,payload_jsonb,due_clock_ms,discovered_by_seat_ids)
+        select world_id,${c.b},reality_id,horizon_id,${cut.seq},literary_turn_seq,kind,title,
+          payload_jsonb||'{"dirty":true}'::jsonb,due_clock_ms,discovered_by_seat_ids from latest
+        where not deleted and payload_jsonb->>'dirty' is distinct from 'true'
+          and (payload_jsonb ? 'digest' or horizon_id ~* '^(digest|lumibooks?)[:/.-]' or
+            concat_ws(' ',payload_jsonb->>'kind',payload_jsonb->>'type',payload_jsonb->>'sourceKind',
+              payload_jsonb->>'source',payload_jsonb->>'category') ~* '(digest|lumibooks?)')
+          and ${turnSeq} between coalesce((payload_jsonb->>'fromTurnSeq')::bigint,(payload_jsonb->>'startTurnSeq')::bigint,0)
+            and coalesce((payload_jsonb->>'toTurnSeq')::bigint,(payload_jsonb->>'endTurnSeq')::bigint,literary_turn_seq,${turnSeq})`;
     });
     c.owner?.flightLog?.info({...target,area:"turn",event:"chronicle.exclusion_updated",message:"Future prompt visibility changed."});
     return {turnSeq,...q,danglingExchangeWarning};
