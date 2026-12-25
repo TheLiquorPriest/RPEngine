@@ -269,7 +269,7 @@
 }
 @media (max-width: 480px) {
   .play-composer:not(:focus-within) { --draft-height: max(calc(148px + var(--safe-bottom)), calc(var(--visible) * .18)); }
-  .play-options { width: 100%; max-width: calc(100vw - 24px); flex-wrap: wrap; overflow: visible; }
+  .play-options { width: 100%; max-width: calc(100vw - 24px); flex-wrap: wrap; overflow: visible; margin-block-end: var(--space-1); }
   .play-options > :not(dialog), .play-beat-menu > button {
     max-width: 100%; flex-shrink: 1; white-space: normal; overflow-wrap: anywhere;
   }

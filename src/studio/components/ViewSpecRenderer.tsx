@@ -73,7 +73,7 @@ export function ViewSpecRenderer(props: {
     return {...page,spec:spec as ViewSpecV2Document};
   },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.specId,props.entityId,props.items,props.realityId]);
   const view=useWorkspace(input,host,scope);
-  const result=useMemo(()=>validateViewSpec(view.document,scope),[view.document,scope]);
+  const result=useMemo(()=>validateViewSpec(view.document,{...scope,runtimeBound:scope?.runtimeBound ?? true}),[view.document,scope]);
   if (result.ok && !result.value.nodes.length || input.spec===null) return null;
   const workspace=result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some(n=>
     n.type==="MatrixGrid" || n.type==="BoardView" || n.type==="Constellation" && n.poolBar) ? "wide" : undefined));

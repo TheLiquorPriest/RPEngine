@@ -8,6 +8,7 @@ import { HOST_SLOT_ALLOWED_AUDIENCES, readOnlyView, validateViewSpec, type ViewS
 import { aggregateAt, joinedAt, pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
 import { atReadCut } from "./store";
 import { blueprintRows } from "../../kernel/cow/projections";
+import { flightLog } from "../../kernel/log";
 import type { BlueprintBundle, BlueprintTableSpec, BlueprintViewSpecTemplate } from "./schema";
 
 export interface HydrationRequest extends Scope {
@@ -17,7 +18,7 @@ export interface HydrationRequest extends Scope {
 type Template=BlueprintViewSpecTemplate;
 // A slot read only needs table permissions from the parent, never its guest source.
 type QueryOwner={id:string;tables?:Pick<BlueprintTableSpec,"tableId"|"audiences"|"refs"|"indexMap">[]};
-type SlotPanel=QueryOwner & {spec:Template;verbs:Record<string,BlueprintAudience>;contributors:BlueprintBundle[]};
+type SlotPanel=QueryOwner & {spec:Template;verbs:Record<string,BlueprintAudience>;contributors:BlueprintBundle[];itemFields?:string[]};
 type NamedQuery=NonNullable<Template["queries"]>[string];
 type Page=Awaited<ReturnType<typeof queryRecordsAt>>;
 type ExtensionData=Awaited<ReturnType<typeof joinedAt>>;
@@ -25,13 +26,23 @@ type Fault={blueprintId:string;status:"faulted";reason:string};
 type Contribution={status:"ok";data:ExtensionData;queries:Record<string,ExtensionData>;
   slots:BlueprintBundle["extendsWorkspace"]}|{status:"faulted";error:string};
 const size=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
+
+// Both the kernel inventory and Blueprint workspaces report the same isolated
+// fault. Database diagnostics can quote stored values, so keep those out of logs.
+export function extensionFault(b:BlueprintBundle,error:unknown):Fault {
+  const reason=error instanceof Error ? error.name+": "+("severity" in error ? "Database query failed" :
+    error instanceof SyntaxError ? "Invalid data" : error.message.slice(0,120)) : "Error";
+  flightLog.warn({area:"runtime",event:"blueprint.extension_fault",message:"Workspace extension failed to load",
+    data:{blueprintId:b.id,reason}});
+  return {blueprintId:b.id,status:"faulted",reason:b.title+" couldn’t load. Try again."};
+}
 function permitted(viewer:ViewerMembrane,a:BlueprintAudience) {
   return viewer.audiences.includes(a) && (viewer.veilState==="open" || a==="pov_actor");
 }
 function access(spec:Template,viewer:ViewerMembrane) {
   return spec.audiences.some(a=>permitted(viewer,a) && HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a));
 }
-function source(q:HydrationRequest,b:QueryOwner,query:NamedQuery) {
+export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId">,b:QueryOwner,query:NamedQuery) {
   const table=b.tables?.find(t=>t.tableId===query.tableId);
   if (!table || table.audiences && !table.audiences.some(a=>permitted(q.viewerMembrane,a))) throw new Error("Unavailable table");
   const filters={...query.filters};
@@ -45,10 +56,20 @@ function source(q:HydrationRequest,b:QueryOwner,query:NamedQuery) {
       else filters[key]=viewer.povEntityId ?? [];
     }
   }
-  const parent=table.refs?.find(ref=>ref.targetKind==="blueprint_record" && ref.field===table.indexMap?.parentRecordId);
-  const collective=table.refs?.some(ref=>ref.field==="collectiveEntityId");
   return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters,
-    parentField:parent?.field ?? null,collective:!!collective};
+    parentField:table.refs?.find(r=>r.targetKind==="blueprint_record" && r.field===table.indexMap?.parentRecordId)?.field ?? null,
+    collective:Boolean(table.refs?.some(r=>r.field==="collectiveEntityId"))};
+}
+
+// Embedded ledgers and joins only need their declared fields on the wire.
+// Project after the membrane and binding, retaining page keys and cursor order.
+export function projectViewRows<T extends {data:unknown}>(rows:T[],fields:string[]) {
+  const keys=[...new Set(fields.map(path=>path.split(".")[0]))];
+  return rows.map(row=>{
+    const data=row.data;
+    if (!data || typeof data!=="object") return row;
+    return {...row,data:Object.fromEntries(keys.filter(key=>Object.hasOwn(data,key)).map(key=>[key,Reflect.get(data,key)]))};
+  });
 }
 
 // Only data fields may come from records. In particular a board cannot add
@@ -246,7 +267,7 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
             return [col.key,lookupPath(item.data,"amountMode")==="vague" && typeof vague==="string" ?
               vague+" · "+currency : money(formats,value,currency,typeof scale==="number" ? scale : undefined)];
           }
-          return [col.key,display(value ?? "—")];
+          return [col.key,display(value==null || typeof value==="string" && !value.trim() ? "—" : value)];
         }));
         const action=rowAction && !q.readOnlyCompanion && allowed.includes(rowAction.button.audience)
           && (!rowAction.when || lookupPath(item.data,rowAction.when.field)===rowAction.when.equals)
@@ -274,13 +295,13 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
   // complete document, including every nested action, against the active lens.
   const nodes=spec.nodes.filter(node=>node.type!=="VerbForm" && node.type!=="ActionButton" || allowed.includes(node.audience));
   const result=validateViewSpec({...document,title,nodes:nodes.flatMap(expand)},{hostSlot:q.hostSlot,
-    audiences:allowed,
+    audiences:allowed,runtimeBound:true,
     verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined});
   if (!result.ok) throw new TypeError(result.errors.join(" "));
   return {...result.value,specId,title};
 }
 
-async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,raw:Template,verbs:SlotPanel["verbs"]) {
+async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,raw:Template,verbs:SlotPanel["verbs"],itemFields?:string[]) {
   if (b.id!==q.blueprintId || raw.specId!==q.specId || !access(raw,q.viewerMembrane) || q.hostSlot && raw.hostSlot!==q.hostSlot)
     throw new Error("Workspace unavailable to this viewer");
   let spec=q.readOnlyCompanion ? readOnlyView(raw) : raw;
@@ -293,7 +314,7 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   const queries=Object.entries(spec.queries ?? {});
   const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate)?.[0];
   if (!primary || !spec.queries?.[primary] || queries.length>64) throw new TypeError("Choose a primary workspace query");
-  const ask=source(q,b,spec.queries[primary]);
+  const ask=viewQuerySource(q,b,spec.queries[primary]);
   for (const key of Object.keys(q.filters ?? {})) if (Object.hasOwn(ask.filters,key)) throw new TypeError("Fixed filter");
   const page=await queryRecordsAt(tx,c,{...ask,filters:{...ask.filters,...q.filters},q:q.q,cursor:q.cursor,limit:q.limit ?? ask.limit});
   const pages:Record<string,Page>=Object.create(null),aggregations:Record<string,unknown>=Object.create(null);
@@ -302,7 +323,7 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   const relatedQueries=queries.filter(([name])=>name!==primary && (name!==spec.workspace?.detailQuery || q.selectedId));
   for (let i=0;i<relatedQueries.length;i+=4) {
     await Promise.all(relatedQueries.slice(i,i+4).map(async ([name,query])=>{
-      const request=source(q,b,query);
+      const request=viewQuerySource(q,b,query);
       for (const [key,value] of Object.entries(request.filters))
         if (value==="$pageIds") request.filters[key]=q.selectedId ? [q.selectedId] : page.items.map(item=>item.recordId);
       if (query.aggregate) {
@@ -314,6 +335,7 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   }
   const { [primary]:main,...related }=pages;
   const response={...main,spec:bind(spec,primary,pages,aggregations,q,verbs),related,aggregations,
+    items:itemFields ? projectViewRows(main.items,itemFields) : main.items,
     extensions:Object.create(null) as Record<string,Contribution>,extensionFaults:[] as Fault[]};
   if (size(response)>262144) throw new RangeError("Narrow the workspace selection");
   return response;
@@ -331,7 +353,8 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
     if (!name || queries.length>64) throw new Error("Missing extension query");
     const data:Record<string,ExtensionData>=Object.create(null);
     for (const [key,query] of queries) {
-      data[key]=await joinedAt(sub,c,source(q,b,query),pageIds);
+      const request=viewQuerySource(q,b,query);
+      data[key]=pageIds.length ? await joinedAt(sub,c,request,pageIds) : [];
       if (size(data)>262144) throw new RangeError("Narrow this extension");
     }
     if (!data[name]) throw new Error("Unknown extension query");
@@ -355,15 +378,15 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
 async function compose(sql:Database,c:Cut,q:HydrationRequest,response:NonNullable<Awaited<ReturnType<typeof parent>>>,
   contributors:BlueprintBundle[]) {
   if (!contributors.length) return response;
-  const fail=(b:BlueprintBundle)=>{
-    const reason=b.title+" couldn’t load. Try again.";
-    response.extensionFaults.push({blueprintId:b.id,reason,status:"faulted"});
-    response.extensions[b.id]={status:"faulted",error:reason};
+  const fail=(b:BlueprintBundle,error:unknown)=>{
+    const fault=extensionFault(b,error);
+    response.extensionFaults.push(fault);
+    response.extensions[b.id]={status:"faulted",error:fault.reason};
   };
   let ordered:BlueprintBundle[];
   try {ordered=compositionOrder(contributors);}
-  catch {
-    for (const b of contributors) fail(b);
+  catch (error) {
+    for (const b of contributors) fail(b,error);
     return response;
   }
   const pageIds=response.items.map(r=>r.recordId);
@@ -372,18 +395,18 @@ async function compose(sql:Database,c:Cut,q:HydrationRequest,response:NonNullabl
       if ("savepoint" in sql) return await extension(sql,c,b,q,pageIds);
       return await atReadCut(sql,{...q,asOfStateSeq:response.asOfStateSeq,realityId:response.realityId},
         (tx,c)=>extension(tx,c,b,q,pageIds));
-    } catch {return null;}
+    } catch (error) {return {status:"faulted" as const,error};}
   };
   // Savepoints form a stack on a single connection. A pool can dispatch all
   // four pinned reads in parallel, a caller-owned transaction must serialize.
-  const results:(Contribution|null)[]=[];
+  const results:Awaited<ReturnType<typeof run>>[]=[];
   if ("savepoint" in sql) for (const b of ordered) results.push(await run(b));
   else results.push(...await Promise.all(ordered.map(run)));
   ordered.forEach((b,i)=>{
     const result=results[i];
-    if (!result) return fail(b);
+    if (result.status==="faulted") return fail(b,result.error);
     response.extensions[b.id]=result;
-    if (size(response)>262144) fail(b);
+    if (size(response)>262144) fail(b,new RangeError("Narrow the extension page"));
   });
   return response;
 }
@@ -463,7 +486,7 @@ export type Panel={
 };
 
 export async function hydrateViewSpecAt(tx:TransactionSql,c:Cut,panel:SlotPanel,q:HydrationRequest) {
-  const response=await parent(tx,c,q,panel,panel.spec,panel.verbs);
+  const response=await parent(tx,c,q,panel,panel.spec,panel.verbs,panel.itemFields);
   return response && compose(tx,c,q,response,panel.contributors);
 }
 

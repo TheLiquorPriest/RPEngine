@@ -12,6 +12,7 @@ const executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|
 const inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
 const primary = /^(?:title|subtitle|label|summary|triggerLabel|submitLabel|leftLabel|rightLabel|currentPhaseLabel|nextThresholdLabel|readOnlyCopy|placeholder|kindBadge|aliasUsed)$/;
 const keyName = /\b[a-z][a-z0-9]*[A-Z]\w*\b/;
+const recordContainers = new Set(["rows", "cells", "cards", "items", "defaults", "args", "tokens", "parcels", "routes"]);
 
 export function isPlainViewText(text: string) {
   return !executable.test(text) && !inlineStyle.test(text);
@@ -21,6 +22,8 @@ export interface MountScope {
   hostSlot?: ViewSpecV2HostSlot;
   readOnly?:boolean|string;
   readOnlyCompanion?:boolean;
+  // Only the host may distinguish hydrated record text from authored panel copy.
+  runtimeBound?: boolean;
   // Taken from the host's active veil / viewer membrane, never from Blueprint data.
   audiences?: readonly BlueprintAudience[];
   verbAudience?: (verb: string) => BlueprintAudience | undefined;
@@ -158,21 +161,21 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
       hostSlot === "timeline.receipt.card" ? ["pov_actor"] : permissions);
     const allowed = permissions.filter(a => viewer.includes(a));
 
-    function visit(value: unknown, key = "") {
+    function visit(value: unknown, key = "", recordText = false) {
       if (typeof value === "string") {
         if (!isPlainViewText(value)) errors.add("Use plain text. Remove markup, styles and scripts.");
-        if (primary.test(key) && (keyName.test(value) || auditHumanCopy(value).length)) {
+        if (!recordText && primary.test(key) && (keyName.test(value) || auditHumanCopy(value).length)) {
           errors.add("Use a readable name such as “Soil fertility” in place of an internal key or identifier.");
         }
       } else if (Array.isArray(value)) {
-        for (const item of value) visit(item);
+        for (const item of value) visit(item, "", recordText);
       } else if (value && typeof value === "object") {
         if ("type" in value && typeof value.type === "string" && key !== "cells" && key !== "defaults" && key !== "args") {
           inspect(value as ViewNode, allowed, scope, errors);
         }
         for (const [name, item] of Object.entries(value)) {
           if (!isPlainViewText(name)) errors.add("Remove markup and styles from field names.");
-          visit(item, name);
+          visit(item, name, recordText || (scope.runtimeBound === true && recordContainers.has(name)));
         }
       }
     }

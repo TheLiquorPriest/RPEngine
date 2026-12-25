@@ -234,7 +234,7 @@
 .live-banner { border-inline-start: 4px solid var(--tone-warn); text-align: start; }
 .live-nav { position: relative; }
 .live-nav .live-navigation {
-  position: absolute; z-index: 4; top: 100%; right: 0;
+  position: absolute; z-index: 6; top: 100%; right: 0;
   background: var(--bg-elevated); box-shadow: var(--shadow-popover); padding: 12px;
   border: 1px solid var(--border-control); border-radius: var(--radius-md);
   width: min(44vw,448px); max-height: 38dvh; overflow-y: auto;
@@ -242,6 +242,8 @@
 .live-navigation > button { flex: 1 1 8rem; }
 .live-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .live-workspace {
+  /* Keep column headers inside the workspace, below the Live toolbar and its menu. */
+  isolation: isolate;
   display: grid; flex: 1; min-height: 0; grid-template-rows: minmax(0,1fr);
   grid-template-columns: minmax(0,1fr);
 }
