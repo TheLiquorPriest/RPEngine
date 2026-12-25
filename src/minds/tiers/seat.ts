@@ -58,7 +58,9 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
     || new Set(slots.map(s => s.slotIndex)).size !== slots.length
     || slots.some(s => !s.slotId.trim() || !s.text.trim())) throw new RangeError("Invalid working slots");
   const geologicalSelf = { ...emptySelf, ...(patch.geologicalSelf ?? before?.geologicalSelf) };
-  if (Math.ceil(Buffer.byteLength(JSON.stringify(geologicalSelf)) / 4) > 1200) throw new RangeError("Geological self exceeds 1200 tokens");
+  // Migrated selves can exceed the budget. Carry them forward on unrelated seat updates.
+  if (patch.geologicalSelf !== undefined && Math.ceil(Buffer.byteLength(JSON.stringify(geologicalSelf)) / 4) > 1200)
+    throw new RangeError("Geological self exceeds 1200 tokens");
   const competenceEnvelope = patch.competenceEnvelope ?? before?.competenceEnvelope ??
     { entityId: actorId, domains: {}, hardLimitations: [], backgroundLensIds: [], authorityGrants: [] };
   const group = patch.ensembleGroupId === undefined ? before?.ensembleGroupId : patch.ensembleGroupId;
