@@ -344,25 +344,54 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       async prepareCompany(plan) {
         const read=options.guidance ?? ((path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
         activePlan=plan;
-        run.direct=!!plan.directPassThroughSeatId;
-        run.workflowId=plan.workflow;
+        const requestedWorkflow=plan.workflow;
         const target=plan.directPassThroughSeatId;
-        const selected=target ? undefined : plan.company ?? companyPlan(await speak(await resolveSeat(author),JSON.stringify({
-          runEpochId:runId,workflowId:plan.workflow,outline:plan.outline,lineActorId:plan.lineActorId,
-          input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
-          room:company,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
-          cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode})),
-          outputSchema:companyPlanSchema}),run.artifactKey+"/author",plan));
-        if (selected && plan.workflow!=="auto" && selected.workflowId!==plan.workflow) throw problem("invalid_workflow",409);
+        run.direct=!!target;
+        run.workflowId=requestedWorkflow;
+        const eligibleForLine=(p:Participant)=>p.castLineTrusted && p.tier==="principal" && p.placeId &&
+          plan.places.includes(p.placeId) && (!p.human || p.mode!=="off" && p.mode!=="mind");
+        const checkSpeaker=(actorId=plan.lineActorId ?? violation())=>{
+          if (plan.lineActorId && actorId.replace(/^character:/,"")!==plan.lineActorId) violation();
+          return trustedSpeaker(sql,plan,actorId);
+        };
+        const withoutLine=["scene","production","skip","ruling"];
+        const askAuthor=async (escalate=false)=>{
+          const lineEligible=requestedWorkflow==="auto" && !escalate && plan.active.some(eligibleForLine);
+          const payload={
+            runEpochId:runId,workflowId:requestedWorkflow,outline:plan.outline,lineActorId:plan.lineActorId,
+            input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
+            room:company,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
+            cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode,castLineTrusted:!!p.castLineTrusted})),
+            ...requestedWorkflow==="auto" && {allowedWorkflows:lineEligible ? ["line",...withoutLine] : withoutLine},
+            ...escalate && {escalationReason:"line_requires_cast_line_trusted_principal"},
+            outputSchema:companyPlanSchema};
+          return companyPlan(await speak(await resolveSeat(author),JSON.stringify(payload),
+            run.artifactKey+(escalate ? "/author/escalate" : "/author"),plan));
+        };
+        let selected=target ? undefined : plan.company ?? await askAuthor();
+        if (selected && requestedWorkflow!=="auto" && selected.workflowId!==requestedWorkflow) throw problem("invalid_workflow",409);
+        let speaker:Participant|undefined;
+        if (requestedWorkflow==="auto" && !target && selected?.workflowId==="line") {
+          if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+          try {
+            const candidate=await checkSpeaker(selected.lineActorId);
+            if (!plan.active.some(p=>p.entityId===candidate.entityId && eligibleForLine(p))) throw problem("line_review_required",409);
+            speaker=candidate;
+          } catch (error) {
+            const code=(error as {code?:string})?.code;
+            if (code!=="line_review_required" && code!=="membrane_forbidden" && code!=="player_agency_violation") throw error;
+            audit("workflow.escalated","The selected speaker cannot carry a Line. Author is choosing another workflow.",{code});
+            selected=await askAuthor(true);
+            if (!withoutLine.includes(selected.workflowId)) throw problem("invalid_workflow",409);
+          }
+        }
         if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
         plan.company=selected;
         if (!selected?.seats.includes("editor") || !options.editor) host.editor=undefined;
         plan.workflow=target ? target==="narrator"?"scene":"line" : selected!.workflowId;
         run.workflowId=run.direct?"direct_passthrough":plan.workflow;
         if (plan.workflow==="line") {
-          const actorId=target ?? selected?.lineActorId ?? plan.lineActorId ?? violation();
-          if (plan.lineActorId && actorId.replace(/^character:/,"")!==plan.lineActorId) violation();
-          const speaker=await trustedSpeaker(sql,plan,actorId);
+          speaker??=await checkSpeaker(target ?? selected?.lineActorId);
           plan.lineActorId=run.lineActorId=speaker.entityId;
           plan.parts=[];
         }

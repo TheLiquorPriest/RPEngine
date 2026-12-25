@@ -10,7 +10,7 @@ import { extractAndStripThoughtSpans, parseFiveChannelInput, type CastSpeaker } 
 import { problem, type Beat, type BranchRef, type DB } from "../phase-a/store";
 
 export type PlayerInput={seatId:string;channels:FiveChannelInput;placeId?:string;quotedSpeech?:boolean};
-export type Participant=CastSpeaker & {placeId?:string;human:boolean;mode:UnderstudyMode;tier:string;triggers?:SpiritHardHaltTrigger[];
+export type Participant=CastSpeaker & {placeId?:string;human:boolean;mode:UnderstudyMode;tier:string;castLineTrusted?:boolean;triggers?:SpiritHardHaltTrigger[];
   role:"understudy"|"character"|"ensemble";persona?:{observableIdentity:string;privateBackstory:string}};
 export const mindContract=obj({interiorThought:str(),sensoryReaction:str()});
 const mind=compile(mindContract);
@@ -95,6 +95,7 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
   for (;;) {
   const rows=await sql`WITH ${lineage(sql,cut)}
     SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.player_persona,s.spirit_hard_halt_triggers,
+      coalesce(s.cast_line_trusted,false) AS cast_line_trusted,
       coalesce(s.understudy_mode,'off') AS mode,coalesce(e.state_json#>>'{attributes,pov}'='true',false)
       OR e.state_json#>>'{attributes,playing}'='user' OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'
       OR EXISTS(SELECT 1 FROM rpe_v5.rpe_seat_grant g WHERE g.world_id=${ref.worldId}
@@ -105,7 +106,7 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
       AND e.entity_id>${cast.at(-1)?.entityId ?? ""}
     ORDER BY e.entity_id LIMIT 200`;
   cast.push(...rows.map((r):Participant=>({entityId:r.entity_id,canonicalName:r.canonical_name,humanHandle:r.human_handle,
-    speakerColor:r.speaker_color_oklch ?? undefined,placeId:r.place_id ?? undefined,human:!!r.human,mode:r.mode,
+    speakerColor:r.speaker_color_oklch ?? undefined,placeId:r.place_id ?? undefined,human:!!r.human,mode:r.mode,castLineTrusted:!!r.cast_line_trusted,
     triggers:r.spirit_hard_halt_triggers,tier:r.seat_tier,persona:r.player_persona,role:r.human?"understudy":r.seat_tier==="ensemble_member"?"ensemble":"character"})));
     if (rows.length<200) return cast;
   }
