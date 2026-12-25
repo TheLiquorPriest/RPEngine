@@ -69,7 +69,7 @@ class Cold {
 const escaped:Record<number,number>={34:34,47:47,92:92,98:8,102:12,110:10,114:13,116:9};
 type Journal = {
   op?:string; part?:string; name?:string; order?:number|string[]; version?:number; n?:number;
-  text?:string|null; edit?:{old?:string;new?:string;delete?:boolean;deleted?:boolean};
+  turn?:string; text?:string|null; edit?:{old?:string;new?:string;all?:boolean;delete?:boolean;deleted?:boolean};
   deleted?:boolean; title?:string; owner?:string; by?:string; readers?:string[]; writers?:string[];
   add?:string[]; remove?:string[];
 };
@@ -217,45 +217,89 @@ async function* chunks(tx:Tx,world:string,body:WindowText,start=0,end=body.size)
   }
 }
 
-// Search for a bounded prefix, then compare a multi-block candidate with
-// the original digest. The match and both edits can all exceed one block.
-async function locate(tx:Tx,world:string,prior:WindowText,old:WindowText) {
-  if (!old.size) return 0;
-  if (old.size>prior.size) throw Error("Window edit exceeds its base version");
-  const pieces:Buffer[]=[];
-  for await (const chunk of chunks(tx,world,old,0,Math.min(block,old.size))) pieces.push(chunk);
-  const needle=Buffer.concat(pieces);
-  let tail:Buffer=Buffer.alloc(0),offset=0;
-  for await (const chunk of chunks(tx,world,prior)) {
-    const data=Buffer.concat([tail,chunk]);
-    for (let i=data.indexOf(needle);i>=0 && offset+i+old.size<=prior.size;i=data.indexOf(needle,i+1)) {
-      if (needle.length===old.size) return offset+i;
-      const digest=createHash("sha256").update(needle);
-      for await (const bytes of chunks(tx,world,prior,offset+i+needle.length,offset+i+old.size)) digest.update(bytes);
-      if (digest.digest("hex")===old.hash) return offset+i;
+// Emit unchanged bytes and the absolute byte offset of each non-overlapping
+// match. Keep at most half a block of overlap so even a boundary hit fits.
+// A longer literal is checked by streaming the rest into its digest.
+async function* segments(tx:Tx,world:string,prior:WindowText,old:WindowText,start:number,sample:Sample) {
+  const stride=prior.cold ? block/2 : block;
+  const needle=Buffer.allocUnsafe(Math.min(old.size,stride));
+  let filled=0;
+  for await (const piece of chunks(tx,world,old,0,needle.length)) filled+=piece.copy(needle,filled);
+  let tail:Buffer=Buffer.alloc(0),base=start,resume=start;
+  for await (const chunk of chunks(tx,world,prior,start)) {
+    sample();
+    for (let pos=0;pos<chunk.length;pos+=stride) {
+      const next=chunk.subarray(pos,pos+stride);
+      const data=tail.length ? Buffer.concat([tail,next]) : next;
+      let from=Math.max(0,resume-base);
+      for (let i=data.indexOf(needle,from);i>=0 && base+i+old.size<=prior.size;) {
+        if (needle.length<old.size) {
+          const digest=createHash("sha256").update(needle);
+          for await (const bytes of chunks(tx,world,prior,base+i+needle.length,base+i+old.size)) {
+            digest.update(bytes);
+            sample();
+          }
+          if (digest.digest("hex")!==old.hash) {
+            i=data.indexOf(needle,i+1);
+            continue;
+          }
+        }
+        if (i>from) yield data.subarray(from,i);
+        yield base+i;
+        // The matched suffix may extend past several more source chunks.
+        resume=base+i+old.size;
+        from=resume-base;
+        i=data.indexOf(needle,from);
+      }
+      const stop=Math.max(from,data.length-needle.length+1);
+      if (stop>from) yield data.subarray(from,stop);
+      tail=data.subarray(stop);
+      base+=data.length-tail.length;
     }
-    const stop=Math.max(0,data.length-needle.length+1);
-    tail=data.subarray(stop);
-    offset+=stop;
   }
-  throw Error("Window edit does not match its base version");
+  if (tail.length) yield tail;
 }
 
-// A patch-only edit replaces the first literal occurrence. A normal
-// version's text is already final, even when it also describes an edit.
-async function editPart(tx:Tx,world:string,prior:WindowText,old:WindowText,replacement:WindowText,sample:Sample) {
-  if (old.hash===prior.hash) return replacement;
-  const at=await locate(tx,world,prior,old);
-  async function* replace() {
-    yield* chunks(tx,world,prior,0,at);
-    yield* chunks(tx,world,replacement);
-    yield* chunks(tx,world,prior,at+old.size);
+async function findOffset(tx:Tx,world:string,prior:WindowText,old:WindowText,sample:Sample):Promise<number|undefined> {
+  if (old.size>prior.size) return;
+  if (!old.size || old.hash===prior.hash) return 0;
+  if (!prior.cold) {
+    const at=Buffer.from(prior.text).indexOf(old.text);
+    return at<0 ? undefined : at;
   }
-  if (prior.size-old.size+replacement.size>block || replacement.cold || old.cold)
-    return archiveBytes(tx,world,replace(),sample);
-  const bytes:Buffer[]=[];
-  for await (const piece of replace()) bytes.push(piece);
-  return inline(decode(Buffer.concat(bytes)));
+  for await (const part of segments(tx,world,prior,old,0,sample)) if (typeof part==="number") return part;
+}
+
+// Direct snapshots are already final. For patch-only records, never search
+// the inserted text, and keep an empty old string a single insertion.
+async function editPart(tx:Tx,world:string,prior:WindowText,at:number,old:WindowText,replacement:WindowText,
+  all:boolean,sample:Sample) {
+  if (old.hash===prior.hash) return replacement;
+  const repeat=all && old.size>0;
+  const maxHits=repeat ? Math.floor(prior.size/old.size) : 1;
+  if (!prior.cold && !old.cold && !replacement.cold &&
+      prior.size+maxHits*Math.max(0,replacement.size-old.size)<=block) {
+    const literal=()=>replacement.text;
+    return inline(repeat ? prior.text.replaceAll(old.text,literal) : prior.text.replace(old.text,literal));
+  }
+  async function* replace() {
+    const start=at+old.size;
+    const insert=replacement.cold ? undefined : Buffer.from(replacement.text);
+    yield* chunks(tx,world,prior,0,at);
+    if (insert) yield insert;
+    else yield* chunks(tx,world,replacement);
+    if (!repeat || start+old.size>prior.size) {
+      yield* chunks(tx,world,prior,start);
+      return;
+    }
+    for await (const piece of segments(tx,world,prior,old,start,sample)) {
+      if (typeof piece!=="number") yield piece;
+      else if (insert) yield insert;
+      else yield* chunks(tx,world,replacement);
+    }
+  }
+  // Cold.finish still returns an inline body when the actual result fits.
+  return archiveBytes(tx,world,replace(),sample);
 }
 
 const role=(id:string)=>id==="director" ? "stage-director" : id==="author" ? "lead" : id;
@@ -272,6 +316,33 @@ class JournalFold {
   constructor(readonly tx:Tx,readonly desk:Desk,readonly sample:Sample) {
     this.owner=desk.name.includes("/") ? role(desk.name.split("/")[0]) : "lead";
     this.title=desk.name;
+  }
+
+  // A retry can reuse a version, and a recreated desk can skip versions.
+  // Seek each priority separately so a normal edit reads just its base, even
+  // on a long journal. Exclude earlier tiers, including when turn is NULL.
+  private async editBase(part:string,version:number,turn:string|undefined,old:WindowText) {
+    const {tx,desk:{world}}=this, predecessor=version-1;
+    const other=turn ? tx`turn is distinct from ${turn}` : tx`true`;
+    const tiers=[
+      ...(turn ? [tx`turn=${turn} and version=${predecessor}`,tx`turn=${turn} and version<>${predecessor}`] : []),
+      tx`${other} and version=${predecessor}`,tx`${other} and version<>${predecessor}`,
+    ];
+    for (const tier of tiers) {
+      let before:string|undefined;
+      for (;;) {
+        const [row]=await tx`select seq,body,bytes,hash,cold from campaign_part_versions
+          where part=${part} and bytes>=${old.size} and ${tier}
+          ${before ? tx`and seq<${before}` : tx``} order by seq desc limit 1`;
+        if (!row) break;
+        before=row.seq;
+        this.sample();
+        const prior=bodyOf(row);
+        const at=await findOffset(tx,world,prior,old,this.sample);
+        if (at!==undefined) return {prior,at};
+      }
+    }
+    throw Error("Window edit does not match its base version");
   }
 
   async apply(source:string,line:Line,number:number,updated:number) {
@@ -317,22 +388,26 @@ class JournalFold {
     if (removed && journal) return;
     let body=line.body;
     if (!removed && !body && r.edit) {
-      const [previous]=await tx`select * from campaign_parts where part=${part} limit 1`;
-      if (previous && (previous.removed || Number(previous.version)>version)) return;
+      const [previous]=await tx`select removed from campaign_parts where part=${part} limit 1`;
+      if (previous?.removed) return;
       const old=line.old ?? (typeof r.edit.old==="string" ? inline(r.edit.old) : undefined);
       const replacement=line.replacement ?? (typeof r.edit.new==="string" ? inline(r.edit.new) : undefined);
-      if (!old || !replacement || !previous?.hash) throw Error("Missing window edit text or base");
-      body=await editPart(tx,desk.world,bodyOf(previous),old,replacement,this.sample);
+      if (!old || !replacement) throw Error("Missing window edit text");
+      const {prior,at}=await this.editBase(part,version,r.turn,old);
+      body=await editPart(tx,desk.world,prior,at,old,replacement,!!r.edit.all,this.sample);
       if (body.cold) await tx`insert into campaign_hash values(${desk.world},${body.hash}) on conflict do nothing`;
     }
     if (!body && !removed) return;
+    if (body && !removed) {
+      await tx`insert into campaign_part_versions(part,version,turn,body,bytes,hash,cold)
+        values(${part},${version},${r.turn ?? null},${body.text},${body.size},${body.hash},${body.cold})`;
+    }
     await tx`insert into campaign_parts(part,position,version,deleted,body,bytes,hash,cold,updated)
       values(${part},${position},${version},${!!removed},${body?.text ?? ""},${body?.size ?? 0},${body?.hash ?? null},
         ${body?.cold ?? false},${updated})
       on conflict(part) do update set version=excluded.version,deleted=excluded.deleted,body=excluded.body,
         bytes=excluded.bytes,hash=excluded.hash,cold=excluded.cold,updated=excluded.updated
-      where not campaign_parts.removed and excluded.version>=campaign_parts.version
-        and (${versions || journal} or campaign_parts.hash is null)`;
+      where not campaign_parts.removed and (${versions || journal} or campaign_parts.hash is null)`;
   }
 
   async *parts() {
@@ -354,19 +429,25 @@ class JournalFold {
 }
 
 // Sort the file inventory in PostgreSQL, independent of directory traversal.
-// Keep just one winning body per part in a transaction-local spill table.
+// Retain alternate bases only for the current desk. The last journal entry
+// wins in campaign_parts, regardless of the version number on its take.
 export async function* foldWindows(tx:Tx,sample:Sample) {
   await tx`create temp table campaign_hash(world text,hash text,primary key(world,hash)) on commit drop`;
   await tx`create temp table campaign_parts(part text primary key,ordinal bigint generated always as identity,
     position bigint,version bigint default 0,title text,removed boolean default false,deleted boolean default false,
     body text,bytes bigint,hash text,cold boolean,updated bigint) on commit drop`;
+  await tx`create temp table campaign_part_versions(part text,seq bigint generated always as identity,
+    version bigint,turn text,body text,bytes bigint,hash text,cold boolean,primary key(part,seq)) on commit drop`;
+  await tx`create index on campaign_part_versions(part,turn,version,seq)`;
+  await tx`create index on campaign_part_versions(part,turn,seq)`;
+  await tx`create index on campaign_part_versions(part,version,seq)`;
   let world="",branch="",name="";
   for (;;) {
     const [desk]=await tx<Desk[]>`select world,branch,name,seq from campaign_windows
       where (world,branch,name)>(${world},${branch},${name}) order by world,branch,name limit 1`;
     if (!desk) break;
     ({world,branch,name}=desk);
-    await tx`truncate campaign_parts restart identity`;
+    await tx`truncate campaign_parts,campaign_part_versions restart identity`;
     const fold=new JournalFold(tx,desk,sample);
     let priority=-1,source="";
     for (;;) {
