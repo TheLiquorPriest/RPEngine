@@ -226,15 +226,16 @@ export class CompanyRun {
   async openKnots(plan:CompanyPlan,available:Set<string>,close:AsyncDisposableStack) {
     for (const [beatIndex,b] of plan.beats.entries()) {
       if (!b.members?.length) continue;
-      if (!b.acousticZoneId || b.members.some(m=>!available.has(m))) throw problem("seat_forbidden",403);
-      const partitionKey=JSON.stringify([this.runId,beatIndex,b.acousticZoneId]);
+      if (b.members.some(m => !available.has(m))) throw problem("seat_forbidden", 403);
+      const acousticZoneId = b.acousticZoneId?.trim() || (b.placeId ? "place:" + b.placeId : "scene");
+      const partitionKey = JSON.stringify([this.runId, beatIndex, acousticZoneId]);
       const id="knot-"+this.takeId+"-"+beatIndex;
       const {client}=this;
       if (!client.getSnapshot().rooms.some(r=>r.id===id))
         await client.createChannel({id,archetype:"private",members:["lead","stage-director"]});
       const room=await client.openRoom(id);
       const members=b.members.map(id=>"character:"+id);
-      const knot:CompanyRun["knots"][number]={id,beatIndex,acousticZoneId:b.acousticZoneId,
+      const knot:CompanyRun["knots"][number]={id,beatIndex,acousticZoneId,
         joinedAtSeq:client.getSnapshot().headEventSeq,members:[]};
       this.knots.push(knot);
       close.defer(async()=>{
