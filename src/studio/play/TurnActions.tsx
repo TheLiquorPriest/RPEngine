@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { plainProse, thoughtRuns } from "./thought";
 import type { SwipeMode } from "../../kernel/types";
 import { Dialog } from "../components";
-import { explain, words } from "../workshop/http";
+import { explain, StudioError, words } from "../workshop/http";
 import type { Connection, ModelList } from "../system/ConnectionsSection";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
 import { download, encode, type PlayClient, type TurnRecoverySnapshot, type Take, type Turn } from "./client";
@@ -132,6 +132,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   const [feedback, setFeedback] = useState(() => preference(key, turn.feedback));
   const action = useAction();
   const [panel, show] = useState<Panel>();
+  const [agency, explainAgency] = useState(false);
   const [value, set] = useState("");
   const [preview, review] = useState<{ expectedHeadSeq: number; downstreamTurns: number; takeId: string }>();
   const [index, select] = useState(0);
@@ -149,6 +150,7 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
   type Flight={conflicts:{beatIndex:number;source:string;slug?:string}[];feedback?:string;expectedHeadSeq:number};
   const [flight,confirm]=useState<Flight>();
   function dismiss() {
+    explainAgency(false);
     confirm(undefined);
     show(undefined);
     set("");
@@ -284,9 +286,11 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
           {host.seatId && <button onClick={() => show("impersonate")}>Impersonate Seat</button>}
         </>}
         <button onClick={() => show("branch")}>Branch From Here</button>
-        <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>
-        <button disabled={busy} onClick={() => change(() => client.write("/chronicle/context-horizon",
-          { contextHorizonTurnSeq: seq }, undefined, "PUT"))}>Context Horizon</button>
+        {host.open && <>
+          <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>
+          <button disabled={busy} onClick={() => change(() => client.write("/chronicle/context-horizon",
+            { contextHorizonTurnSeq: seq }, undefined, "PUT"))}>Context Horizon</button>
+        </>}
         <button onClick={() => show("export")}>Export</button>
         <button class="danger" onClick={() => show("delete")}>Delete Turn</button>
       </div>
@@ -358,12 +362,19 @@ export function TurnActions({ turn, host, revision, branch, close }: Props) {
       {view === "prefill" && <>{input("Begin the next reply with")}
         <button disabled={!value.trim()} onClick={() => { host.prefill(value); dismiss(); }}>Use Opening</button></>}
       {view === "impersonate" && <>{input("What do you want your character to do?")}
+        {agency && <p role="status">This character’s settings keep their actions in your hands. Write the move yourself or change their Understudy mode.</p>}
         <button disabled={busy || !value.trim()} onClick={() => void action.run(async () => {
-          const reply = await client.write<{ parked: boolean; prose: string }>(path + "/impersonate", { actorId: host.seatId, intent: value });
-          if (reply.parked) host.notice("This character’s settings keep their actions in your hands.");
-          else host.insert(reply.prose);
-          dismiss();
-        })}>Draft as Character</button></>}
+          explainAgency(false);
+          try {
+            const reply = await client.write<{ parked: boolean; prose: string }>(path + "/impersonate", { actorId: host.seatId, intent: value });
+            if (reply.parked) return explainAgency(true);
+            host.insert(reply.prose);
+            dismiss();
+          } catch (error) {
+            if (!(error instanceof StudioError) || !["understudy_violation","player_agency_violation"].includes(error.error.code)) throw error;
+            explainAgency(true);
+          }
+        })}>Draft for Me</button></>}
       {view === "branch" && <>
         <label class="stack">Branch name<input maxLength={512} value={value} onInput={e => set(e.currentTarget.value)} /></label>
         <button disabled={busy || !value.trim()} onClick={() => void action.run(async () => {

@@ -146,7 +146,7 @@ function Authorship({ author, excluded, beats }: { author?: AuthorChannels; excl
   const speech = beats?.some(b => b.playerChannel === "speech") ? undefined : author.speech;
   const recipient = author.targetedReplySeatId && words(author.targetedReplySeatName ?? "", "the selected character");
   if (!action && !speech && !recipient && !author.thought && !author.directorsNote && !author.ooc && !author.replyText) return null;
-  return <aside class="play-author" aria-label="Your input" data-muted={!!excluded}>
+  return <aside class="play-author" aria-label={author.authorName ? "Player input" : "Your input"} data-muted={!!excluded}>
     <div class="eyebrow">{words(author.authorName ?? "", "You")}{recipient && " · Reply to " + recipient}</div>
     {author.replyText && <p>{author.replyText}</p>}
     {action && action !== author.replyText && <p>{action}</p>}
@@ -190,8 +190,8 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
     if (e.key === "Escape") reveal(undefined);
   }}>
     <div class="play-chapter-title row">
-      <span class="eyebrow">Turn {seq}{turn.bookmarked && " · Bookmarked"}</span>
-      {host.horizon === seq && <span class="pill">Context Horizon</span>}
+      <span class="eyebrow">Turn {seq}{host.open && turn.bookmarked && " · Bookmarked"}</span>
+      {host.open && host.horizon === seq && <span class="pill">Context Horizon</span>}
     </div>
     {long && <details class="play-scrubber">
       <summary>Beat Jump Scrubber</summary>
@@ -222,7 +222,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
       }}>
         {host.open && beat.retconContinuityBadge && turn.turnSeq < beat.retconContinuityBadge.effectiveTurnSeq &&
           <small class="play-continuity">Continuity note · Turn #{beat.retconContinuityBadge.effectiveTurnSeq}</small>}
-        {beat.playerChannel && <div class="eyebrow">{words(turn.authorChannelSummary?.authorName ?? "", "You")}
+        {beat.playerChannel && <div class="eyebrow">{words(beat.authorName ?? turn.authorName ?? turn.authorChannelSummary?.authorName ?? "", "You")}
           {beat.playerChannel === "speech" ? " · Speech" : " · Action"}</div>}
         <Prose beat={beat} style={style} depth={Math.max(0,host.latest-seq)} />
       </div>
@@ -234,7 +234,7 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
         {host.owner && <>
           <button onClick={() => { revise(i); reveal(undefined); }}>Revise From Beat #{i + 1}</button>
           <button onClick={() => { fork(true); reveal(undefined); }}>Branch Here</button>
-          <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>
+          {host.open && <button onClick={() => host.bookmark(turn)}>{turn.bookmarked ? "Remove Bookmark" : "Bookmark"}</button>}
         </>}
         <button aria-label="Close beat actions" onClick={() => reveal(undefined)}>×</button>
       </div>}

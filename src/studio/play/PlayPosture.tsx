@@ -3,6 +3,7 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { KeysetPageReply } from "../../kernel/types";
 import { ReceiptPortal, Receipts, useReceipts } from "../shell/ReceiptPortal";
+import { ShowrunnerGateContext } from "../shell/lens";
 import { allPages } from "../library/client";
 import { Dialog } from "../components";
 import { useMode } from "../tokens";
@@ -38,6 +39,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const { worldId, branchId, seatId, principalKind, veilOpen, storageKey, active = true, live } = props;
   const readOnly=!!props.readOnly || props.asOfTurnSeq!=null;
   const owner = principalKind === "owner" && !readOnly;
+  const gate = useContext(ShowrunnerGateContext);
+  const onRequestShowrunner = owner ? props.onRequestShowrunner ?? gate?.requestShowrunner : undefined;
   const wide=useDesktop();
   const store = usePlayStore(worldId, branchId, veilOpen, owner && active ? props.connection : undefined);
   const board = props.onOpenLiveBoard ?? (() => props.onNavigate(route(props, "stage/live")));
@@ -59,6 +62,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const latest = page?.asOfTurnSeq ?? 0;
   const scene=live?.scene ?? page?.scene;
   const head = page?.headSeq ?? 0;
+  const expectedHeadSeq = Math.max(page?.headSeq ?? 0, live?.headSeq ?? 0, store?.headStateSeq ?? 0);
   const at=props.asOfStateSeq ?? head;
   const localInfo=useSceneInfo(pov,props.sceneInfo || !active || !page ? undefined : at,seatId,
     page?.items.at(-1)?.beats.findLast(b=>b.placeId)?.placeId ?? undefined);
@@ -182,8 +186,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const settling = settlement ? settlement.stage !== "idle" : view?.veil === "down" ?
     view.settlementStatus === "updating" : phase1 === "pending" || phase2 === "pending";
   const status = settling ? settlement && settlement.settlingTurnSeq != null ?
-    "Settling Turn #" + settlement.settlingTurnSeq + " · " + settlement.pendingWorldDetailsCount +
-    " Pending World Details" : "World updating…" : "";
+    "Settling Turn #" + settlement.settlingTurnSeq + (settlement.pendingWorldDetailsCount > 0 ?
+      " · " + settlement.pendingWorldDetailsCount + " Pending World Details" : "") : "World updating…" : "";
   const faulted = phase1 === "faulted" || phase2 === "faulted";
   const refresh = () => { void store?.refresh(); void shelf.load("refresh"); };
   const host: ActionHost = {
@@ -223,7 +227,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
     prefill: prefix,
     insert: text => edit(old => old ? old + "\n" + text : text),
     notice: announce,
-    stopLive: owner && work.current && !work.stopping ? work.stop : undefined, showrunner: props.onRequestShowrunner,
+    stopLive: owner && work.current && !work.stopping ? work.stop : undefined, showrunner: onRequestShowrunner,
     fault: work.fault, submit: work.submit, working: !!work.current || !!work.submitting || sending,
   };
   async function save(values: Settings) {
@@ -249,7 +253,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
           accepted();
         },
         workflowLabel: input.oocMode === "pure_ruling" ? "Answering ruling" : input.workflowOverride === "line" ? "Direct line" : "Writing scene",
-        body: { ...input, expectedHeadSeq: head, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
+        body: { ...input, expectedHeadSeq, sceneFocalizerActorId: veilOpen && focalizer || undefined } });
     } finally {
       sendingTurn(false);
     }
@@ -345,18 +349,19 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
       <div class="play-live-dock">
         {readOnly || !active ? null :
           recovery ? owner || work.localGateway ? <RecoveryCard key={faultKey(recovery)} fault={recovery} client={client}
-            home={route(props,"")} showrunner={veilOpen} draft={draft} restore={edit} requestShowrunner={props.onRequestShowrunner}
+            home={route(props,"")} showrunner={veilOpen} draft={draft} restore={edit} requestShowrunner={onRequestShowrunner}
             check={() => work.checkStatus(recovery)} recover={body => work.recover(recovery,body)} /> :
             <p role="status">Host's story engine paused — GM notified · Your move is saved</p> :
           pinned && !decision ? <span role="status">Confirming answer…</span> :
           decision ? <NeedsYouNow key={JSON.stringify([decision.itemId,decision.revision,decision.digest])}
             item={decision} count={store?.needsYouNow.length ?? 1} store={store} board={owner ? board : undefined}
+            showrunner={veilOpen && owner} onRequestShowrunner={onRequestShowrunner}
             notice={announce} stop={owner && work.current ? () => void work.stop() : undefined} stopping={work.stopping}
             resolve={input => store ? store.resolveNeedsYouNow(decision.itemId,input) :
               client.write<ResolveDecisionReply>("/needs-you-now/"+encode(decision.itemId)+"/resolve",{...input,opId:mintClientOpId()})}
             refresh={() => { if (!store) playerQueue.refresh(); }}/> :
           work.current ? <LiveTurnStage key={work.turn?.takeId ?? work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
-            visible={active} showrunner={veilOpen && owner} {...{board,store}} notice={announce}
+            visible={active} showrunner={veilOpen && owner} {...{board,store,onRequestShowrunner}} notice={announce}
             initiallyArmed={!!heldTake && heldTake===run?.takeId}
             direct={!!sent?.direct && sent.takeId===run?.takeId}
             holdNext={() => {setHold(true);announce("Hold at Outline is on for the next turn.");}}

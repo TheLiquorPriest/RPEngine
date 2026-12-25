@@ -14,6 +14,7 @@ export interface Speaker {
 }
 export interface Beat {
   playerChannel?: "action" | "speech";
+  authorName?: string;
   beatIndex: number;
   proseLiteral: string;
   speakerSpans?: readonly Speaker[];
@@ -41,6 +42,7 @@ export interface AuthorChannels {
   oocMode?: TurnInput["oocMode"];
 }
 export interface Turn {
+  authorName?: string;
   authorChannelSummary?: AuthorChannels;
   excludePlayerInput?: boolean;
   excludeAiReply?: boolean;
@@ -174,7 +176,7 @@ export interface PlayScope {
 export interface PlayPostureProps extends Omit<PlayScope, "veilOpen"> {
   connection?: import("../shell/transport").StudioTransport;
   veilOpen?: boolean;
-  onRequestShowrunner?(): void;
+  onRequestShowrunner?: () => void;
   onOpenLiveBoard?(): void;
   explicitStepSeatId?: string;
   onNavigate(hash: string): void;

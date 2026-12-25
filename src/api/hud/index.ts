@@ -8,6 +8,8 @@ import { pov } from "../server/blueprint";
 import { hybridSearch } from "../../wiki/search";
 import { scope } from "../server/template";
 import { turnsFor } from "../server/active-turns";
+import { listPendingGrowthProposals } from "../../minds/growth";
+import { roster } from "../../pipeline/company/workflows";
 import { branchKey, conflict, denied, head, id, invalid, one, page, route, seq, slice, ref, wire, type Context, type Head, type Route } from "../server/wire";
 export { spindleBackendHelper } from "../../studio/hud/proxy";
 
@@ -34,6 +36,52 @@ async function context(c:Context) {
   return {c:person ? {...c,viewer:{...c.viewer,seatId:seat}} : c,h};
 }
 
+// Same human-PC and delegation boundary as Needs You Now. A paired HUD
+// cannot resolve a gate or inspect another player's private proposal.
+async function attention(c:Context,h:Head,seat:string|undefined,run?:import("../../pipeline/company").CompanyRun) {
+  const pending=[...run?.pending.values() ?? []];
+  const actors=pending.filter(g=>g.kind==="player_question").map(g=>g.seatId.replace(/^character:/,""));
+  if (seat) actors.push(seat);
+  const [[person],grants]=await Promise.all([
+    seat ? roster(c.sql,ref(c),[],[seat],h.at) : [],
+    actors.length ? c.sql`SELECT DISTINCT seat_id FROM rpe_v5.rpe_seat_grant WHERE world_id=${c.w}
+      AND branch_id=ANY(${[c.b,c.viewer.branchId!]}::text[]) AND seat_id=ANY(${actors}::text[])
+      AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>${Date.now()}) LIMIT ${actors.length}` : [],
+  ]);
+  const delegated=new Set(grants.map(g=>g.seat_id));
+  const proposals=seat && person?.human && !delegated.has(seat)
+    ? await listPendingGrowthProposals(c.sql,{...ref(c),actorId:seat,asOfStateSeq:h.at,limit:32}) : [];
+  const backstage="Switch to Showrunner to review this decision.";
+  const privateQuestion="Open Studio to review this question.";
+  let count=proposals.length,oldestPrompt:string|undefined=proposals[0]?.proposedText;
+  let oldest=count ? 0 : Infinity;
+  function add(at:number,prompt:string) {
+    count++;
+    if (at<oldest) {oldest=at;oldestPrompt=prompt;}
+  }
+  if (run) {
+    const mine=(id:string)=>!!seat && (id===seat || id==="character:"+seat);
+    for (const g of pending) {
+      if (!run.pending.has(g.itemId)) continue;
+      if (g.kind==="outline_hold") add(g.createdAtMs,backstage);
+      else if (!delegated.has(g.seatId.replace(/^character:/,"")))
+        add(g.createdAtMs,mine(g.seatId) ? g.promptText : privateQuestion);
+    }
+    const holder=run.claims?.contention;
+    if (holder) add(holder.createdAtMs,backstage);
+    const snapshot=run.client.getSnapshot();
+    for (const g of snapshot.pendingQuestions) {
+      if (g.runEpochId && g.runEpochId!==run.runId) continue;
+      add(g.createdAt,g.actorId.startsWith("character:") && !mine(g.actorId) ? privateQuestion : g.question);
+    }
+    for (const g of snapshot.pendingApprovals) {
+      if (g.runEpochId && g.runEpochId!==run.runId) continue;
+      add(g.createdAt,g.kind==="spend_limit" ? "Review the spending limit." : backstage);
+    }
+  }
+  return {count,oldestPrompt};
+}
+
 async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:number;asOfStateSeq?:number}) {
   const {c,h}=await context(input);
   const seat=paired(c),{sql}=c;
@@ -42,7 +90,9 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
   if (cursor && !/^\d+\.[a-f0-9]{32}$/.test(cursor)) invalid();
   if (cursor && !cursor.startsWith(h.at+".")) conflict();
   const hostSlot="play.pov.folio";
-  const [cast,[live],quests,views,policies]=await Promise.all([
+  const reg=c.owner?.daemon ? turnsFor(c.owner.daemon) : undefined;
+  const runningTurn=reg?.active.get(c.b);
+  const [cast,[live],quests,views,policies,needsYouNow]=await Promise.all([
     scene(c,h,{limit:25}),
     sql`select turn_seq,phase_b1_status,phase_b2_status from (${visibleTurn(sql,h.cut)}) t limit 1`,
     seat ? sql`select left(title,512) title,md5(horizon_id) anchor from (${storyRevisions(sql,h.cut)}) t
@@ -54,6 +104,7 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
     seat ? sql`select blueprint_id,v->>'specId' as spec,v->>'readOnlyMode' as mode,v->>'readOnlyCopy' as copy
       from (${blueprintRows(sql,h.cut,"mount")}) m cross join lateral jsonb_array_elements(m.bundle_jsonb->'viewSpecs') v
       where m.enabled and m.granularity<>'off' and v->>'hostSlot'=${hostSlot} and v->'audiences' ? 'pov_actor' limit 200` : [],
+    attention(c,h,seat,runningTurn?.company),
   ]);
   const modes=new Map(policies.map(r=>[r.blueprint_id+":"+r.spec,r]));
   const folio=views.flatMap(({blueprintId,specId,title,nodes})=>{
@@ -81,14 +132,10 @@ async function state(input:Context,q:{cursor?:string;questCursor?:string;limit?:
   const calendar=[summary("calendar-culture","Local date"),summary("calendar-culture","Time")].filter(Boolean).join(" · ");
   const sky=summary("weather","Sky");
   const openFullStudioUrl="#/w/"+c.w+"/b/"+c.viewer.branchId+"/play";
-  const reg=c.owner?.daemon ? turnsFor(c.owner.daemon) : undefined;
-  const runningTurn=reg?.active.get(c.b);
-  const run=runningTurn?.company;
-  const pendingPlayer=run ? [...run.pending.values()].filter(p=>p.kind==="player_question" && (!seat || p.seatId==="character:"+seat)) : [];
   const settling=Boolean(reg?.settling.get(c.b)?.size || live && (live.phase_b1_status==="pending" || live.phase_b2_status==="pending"));
   return {now:{label:cast.place ?? h.reality.label,clockEpochMs:h.clock,calendar:calendar || undefined,sky,
     activeTurn:runningTurn ? {turnSeq:runningTurn.turnSeq,phase:runningTurn.phase,startedAtMs:runningTurn.startedAtMs} : null,
-    settling,needsYouNow:{count:pendingPlayer.length,oldestPrompt:pendingPlayer[0]?.promptText}},
+    settling,needsYouNow},
     headSeq:h.n,asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r,cast,
     pov:cast.pov,tracks,folio,quests:{items:quests.slice(0,limit).map(row=>({title:row.title})),
       nextCursor:quests.length>limit ? h.at+"."+quests[limit-1].anchor : null},live:live ? wire(live) : null,

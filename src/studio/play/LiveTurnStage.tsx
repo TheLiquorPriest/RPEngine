@@ -86,16 +86,32 @@ type DecisionProps = {
   refresh(): void;
   notice(text: string): void;
   board?: () => void;
+  showrunner: boolean;
+  onRequestShowrunner?: () => void;
   stop?: () => void;
   stopping?: boolean;
 };
 
-export function NeedsYouNow({ item, count, store, resolve, refresh, notice, board, stop, stopping }: DecisionProps) {
+export function NeedsYouNow({ item, count, store, resolve, refresh, notice, board, stop, stopping,
+  showrunner, onRequestShowrunner }: DecisionProps) {
   const [expanded, expand] = useState(false);
   const [answer, edit] = useState("");
   const [limit, setLimit] = useState("");
   const action = useAction();
   const { itemId, runId, seatId, callId, revision, digest, kind, choices, spendSnapshot: spend } = item;
+  if (!showrunner && (kind === "outline_hold" || kind === "tool_consent" || kind === "claim_contention")) {
+    return <section class="play-question" data-tone="warn">
+      <div class="play-dock-line">
+        <strong class="play-one-line">Needs You Now</strong>
+        {stop && <button class="danger" disabled={stopping} onClick={stop}>■ Stop Turn</button>}
+      </div>
+      {onRequestShowrunner ? <>
+        <p>Switch to Showrunner to review this decision.</p>
+        <button onClick={onRequestShowrunner}>Switch to Showrunner</button>
+      </> : <p role="status">Waiting for the host to review this decision.</p>}
+    </section>;
+  }
+  const nextLimit = limit.trim() ? Number(limit) : undefined;
   const uncertain = store && [...store.commandReceipts.values()].find(r =>
     r.kind === "/needs-you-now/" + encodeURIComponent(itemId) + "/resolve" && r.status === "verify_status");
   const busy = action.busy || !!store?.pendingAnswerPin;
@@ -109,7 +125,7 @@ export function NeedsYouNow({ item, count, store, resolve, refresh, notice, boar
       try {
         const result = await resolve({ runId, seatId, callId, expectedRevision: revision, digest, verb,
           answerText: verb === "send_answer" ? answer.trim() : undefined,
-          nextSpendLimitUsd: verb === "approve_spend_limit" ? Number(limit) : undefined });
+          nextSpendLimitUsd: verb === "approve_spend_limit" ? nextLimit : undefined });
         status = result.status;
       } catch (e) {
         status = e instanceof StudioError ? e.error.code : "";
@@ -141,10 +157,10 @@ export function NeedsYouNow({ item, count, store, resolve, refresh, notice, boar
             {button("send_answer", "Send Answer", !answer.trim())}</div>
         </> : kind === "spend_limit" ? <>
           {spend && <p>Spent ${spend.currentUsd} · Limit ${spend.limitUsd} · {spend.tokensUsed} tokens</p>}
-          <label>New limit in USD <input type="number" inputMode="decimal" step="any" min="0" disabled={busy}
+          <label>New limit in USD (optional) <input type="number" inputMode="decimal" step="any" min="0" disabled={busy}
             value={limit} onInput={e => setLimit(e.currentTarget.value)}/></label>
           <div class="row">{button("approve_spend_limit", "Approve Spend Limit",
-            !Number.isFinite(Number(limit)) || Number(limit) <= Math.max(spend?.currentUsd ?? 0, spend?.limitUsd ?? 0))}
+            nextLimit !== undefined && (!Number.isFinite(nextLimit) || nextLimit <= Math.max(spend?.currentUsd ?? 0, spend?.limitUsd ?? 0)))}
             {button("end_job", "End Job")}</div>
         </> : kind === "claim_contention" ? <div class="row">
           {button("resume_holder", "Resume waiting work")}{button("supersede_requeue", "Replace and requeue")}
@@ -205,10 +221,11 @@ function Outline({ store, turnSeq, holdNext, board, notice, initiallyArmed }: {
   </>;
 }
 
-export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop, board, error, visible, store,
+export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop, board, error, visible, store, onRequestShowrunner,
   holdNext, notice, initiallyArmed, direct }: {
   current: StartingTurn; turn?: ActiveTurnSnapshot; owner: boolean; showrunner: boolean; stopping: boolean;
   direct: boolean; stop(): void; board(): void; error?: unknown; visible: boolean; store?: Store;
+  onRequestShowrunner?: () => void;
   holdNext(): void; notice(text: string): void; initiallyArmed: boolean;
 }) {
   const [expanded, expand] = useState(false);
@@ -238,6 +255,7 @@ export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop
     </div>
     <div class="play-dock-line play-live-controls">
       {owner && <button onClick={board}>Live Board ↗</button>}
+      {owner && !showrunner && onRequestShowrunner && <button onClick={onRequestShowrunner}>Switch to Showrunner</button>}
       {showrunner && !direct && store && <Outline {...{store, holdNext, notice, board, initiallyArmed}} turnSeq={current.turnSeq}/>}
       {showrunner && turn && <button aria-expanded={expanded} onClick={() => expand(!expanded)}>Details {expanded ? "▴" : "▾"}</button>}
       {quiet && <span class="play-reassurance">Longer scenes can take a minute.</span>}

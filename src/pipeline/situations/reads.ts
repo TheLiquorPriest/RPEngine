@@ -18,12 +18,15 @@ interface WindowAsk extends BranchRef {
   veilOpen?: boolean;
   /** Only the human Chronicle includes muted halves. Never accepted from a tool. */
   includeExcluded?: boolean;
+  /** Bound by the HTTP handler. Internal attribution is removed before serialization. */
+  reader?: "owner" | "seat_player";
 }
 export interface ChronicleItem {
+  attribution?: {seatId?:string;channels?:Record<string,unknown>;raw?:string;table?:boolean};
   excludePlayerInput?:boolean; excludeAiReply?:boolean; sendTimeLeaveOut?:boolean;
   turnSeq: number; createdAt: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
-  beats: { sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
+  beats: { playerChannel?:"speech"|"action"; playerSeatId?:string; sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
     realityId: string; worldClockMs: number }[];
   takes?: readonly {takeId:string;starred:boolean}[];
   turnPictures: { mediaSha256: string; state: string }[];
@@ -39,7 +42,11 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   // decision, including for a down-veil owner without a POV seat.
   const company = ask.veilOpen===undefined && ask.viewerSeatId===undefined;
   const open = !!ask.veilOpen && ask.viewerSeatId === undefined;
-  const seen = !open && seat ? await listRealitiesForSeat(sql,{ worldId,branchId,viewerSeatId:seat,limit:200 }) : [];
+  const owner=ask.reader==="owner";
+  const author=sql`coalesce(c.player_channels->>'authorSeatId',a.provenance->>'playerSeatId')`;
+  const own=sql`(${owner} OR (${!!seat} AND NOT c.exclude_player_input AND
+    coalesce(c.player_channels->>'authorKind','seat_player')='seat_player' AND ${author}=${seat}))`;
+  const seen = !open && seat ? await listRealitiesForSeat(sql,{ worldId,branchId,viewerSeatId:seat,asOfStateSeq:ask.asOfStateSeq,limit:200 }) : [];
   const visibleIds = seen.map(r => r.realityId);
   if (visibleIds.length && ask.realityId != null && !visibleIds.includes(ask.realityId)) throw problem("not_found",404);
   const realityVisible = !seat ? sql`true` : visibleIds.length
@@ -92,12 +99,19 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
       SELECT t.turn_seq,jsonb_build_object('turnSeq',t.turn_seq,'workflow',t.workflow_kind,'activeTakeId',t.active_take_id,
         'phaseB1Status',t.phase_b1_status,'phaseB2Status',t.phase_b2_status,'bookmarked',t.bookmarked,
         'createdAt',a.created_at,'takeCount',siblings.total,'takes',siblings.takes,
+        ${ask.reader ? sql`'attribution',jsonb_strip_nulls(jsonb_build_object(
+          'seatId',coalesce(mine.move->>'seatId',CASE WHEN ${owner} OR NOT c.exclude_player_input THEN ${author} END),
+          'table',jsonb_typeof(a.provenance->'tableSeats')='array',
+          'channels',CASE WHEN mine.move IS NOT NULL THEN mine.move->'channels' WHEN ${own} THEN c.player_channels END,
+          'raw',CASE WHEN ${own} AND coalesce(nullif(c.player_channels,'null'::jsonb),'{}'::jsonb)='{}'::jsonb
+            THEN c.player_input_raw END)),` : sql``}
         'starred',a.starred,'rulingAnswer',case when ${!!ask.includeExcluded} or not t.exclude_ai_reply then a.provenance->>'rulingAnswer' end,
         ${ask.includeExcluded ? sql`'excludePlayerInput',t.exclude_player_input,'excludeAiReply',t.exclude_ai_reply,
           'sendTimeLeaveOut',t.send_time_leave_out,` : sql``}
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
           'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'sceneFocalizerActorId',b.scene_focalizer_actor_id,
+          ${ask.reader ? sql`'playerSeatId',substring(b.part_name from '^player-(?:action|speech)-(.+)$'),` : sql``}
           'playerChannel',CASE WHEN b.part_name LIKE 'player-action%' THEN 'action'
             WHEN b.part_name LIKE 'player-speech%' THEN 'speech' ELSE NULL END,
           'playedBy',(SELECT r.after_slice->>'playedBy' FROM rpe_v5.rpe_kernel_receipt r WHERE r.receipt_id=b.receipt_ids[1]),
@@ -120,6 +134,10 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
           ORDER BY m.binding_id LIMIT 200) p),'[]')) AS payload
       FROM selected t JOIN rpe_v5.rpe_chronicle_take a ON a.world_id=${worldId} AND a.branch_id=t.branch_id
         AND a.turn_seq=t.turn_seq AND a.take_id=t.active_take_id
+      ${ask.reader ? sql`JOIN rpe_v5.rpe_chronicle_turn c ON c.world_id=a.world_id AND c.branch_id=t.branch_id
+        AND c.turn_seq=t.turn_seq AND c.active_take_id=t.active_take_id
+        LEFT JOIN LATERAL (SELECT move FROM jsonb_array_elements(nullif(a.provenance->'tableSeats','null'::jsonb)) move
+          WHERE ${!!seat} AND move->>'seatId'=${seat} AND NOT c.exclude_player_input LIMIT 1) mine ON true` : sql``}
       CROSS JOIN LATERAL (
         SELECT max(k.total) AS total,jsonb_agg(jsonb_build_object('takeId',k.take_id,'starred',k.starred)
           ORDER BY k.created_at,k.take_id) AS takes FROM (

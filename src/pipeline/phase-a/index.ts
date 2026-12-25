@@ -7,6 +7,7 @@ import { kernelValidators, type FiveChannelInput, type NewestInputMode, type Pac
 import { literalBrackets, inputForSeat, parseFiveChannelInput, sanitizeProseAndExtractSpeakers,
   type CastSpeaker, type OocMode, type ParsedInput } from "../prose";
 import { getTier3Self } from "../../minds/tiers";
+import { lineage, seatRow } from "../../minds/tiers/access";
 import { advanceRound, type TableRound } from "./table";
 import { agency, attributedMutations, workflowPath, directiveDefault, playerIntent, quotedSpeech, roster, violation, type Participant, type PlayerInput } from "../company/workflows";
 import { perceived, type EntryPoints } from "./store";
@@ -72,6 +73,10 @@ export interface TurnInput extends BarrierInput {
   sceneFocalizerActorId?:string;
   rawInput?: string;
   channels?: FiveChannelInput;
+  authorSeatId?: string;
+  authorKind?: "owner" | "seat_player";
+  targetedReplySeatId?: string;
+  targetedReplySeatName?: string;
   oocMode?: OocMode;
   newestInputMode?: NewestInputMode;
   workflowOverride?: string;
@@ -140,7 +145,8 @@ export interface Deliberation extends TakeRef {
     prompt: ReturnType<typeof compileSeatPrompt>;
     recordUsage: (usage: SeatUsage) => Promise<void>;
   };
-  inputFor: (role: Parameters<typeof inputForSeat>[1], alignedPov?: boolean) => ReturnType<typeof inputForSeat>;
+  inputFor: (role: Parameters<typeof inputForSeat>[1], alignedPov?: boolean) => ReturnType<typeof inputForSeat> &
+    Pick<TurnInput,"targetedReplySeatId"|"targetedReplySeatName">;
 }
 export interface TurnHost extends DraftHost {
   run?:CompanyRun;
@@ -204,6 +210,8 @@ export function recoverPhaseA1Turn(sql: Sql, host: TurnHost, request: RecoveryRe
 async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
   const {worldId,branchId,turnSeq,realityId,parts,cast}=plan;
   const projection=new Map<string,{text:string[];clarity:import("./store").Witness["clarity"]}>(),direct=new Set<string>();
+  const {targetedReplySeatId}=plan.inputFor("Author");
+  if (targetedReplySeatId) direct.add(targetedReplySeatId);
   for (const part of parts) for (const w of part.witnesses ?? []) {
     if (part.playerSeatId===w.actorId) continue;
     const list=projection.get(w.actorId) ?? {text:[] as string[],clarity:w.clarity};
@@ -235,13 +243,28 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
       });
     } catch (e) { if (e!==discard) throw e; }
   }
-  const eligible=cast.filter(p=>plan.workflow==="line" ? p.entityId===plan.lineActorId :
+  // Author chooses an unpinned Line. Offer only trusted principals in the
+  // room, never a human whose mandate forbids supplying that line.
+  const speakers=new Set<string>();
+  if (plan.workflow==="line") {
+    const candidates=cast.filter(p=>(!plan.lineActorId || plan.lineActorId===p.entityId) &&
+      p.placeId && plan.places.includes(p.placeId) && (!p.human || p.mode==="free" ||
+        p.mode==="spirit" && playerIntent(plan.players.find(s=>s.seatId===p.entityId)).trim()));
+    if (candidates.length) {
+      const ids=candidates.map(p=>p.entityId);
+      const rows=await sql`WITH ${lineage(sql,{worldId,branchId,asOfStateSeq:plan.stateSeq})}
+        SELECT actor FROM unnest(${ids}::text[]) actor CROSS JOIN LATERAL (${seatRow(sql,sql`actor`)}) s
+        WHERE s.cast_line_trusted AND s.seat_tier='principal' LIMIT ${ids.length}`;
+      for (const row of rows) speakers.add(row.actor);
+    }
+    if (!speakers.size) throw problem("line_review_required",409);
+  }
+  const eligible=cast.filter(p=>plan.workflow==="line" ? speakers.has(p.entityId) :
     (plan.alerts.has(p.entityId) || p.placeId && plan.places.includes(p.placeId) || plan.players.some(s=>s.seatId===p.entityId))
       && (!p.human || p.mode!=="spirit" || plan.players.some(s=>s.seatId===p.entityId))
       && p.tier!=="parked" && (p.human ? p.mode!=="off" : p.tier==="principal" || p.tier==="ensemble_member" || plan.alerts.has(p.entityId)));
   const priority=(p:Participant)=>direct.has(p.entityId)?0:plan.alerts.has(p.entityId)?1:p.human?2:3;
   plan.active=eligible.sort((a,b)=>priority(a)-priority(b));
-  if (plan.workflow==="line" && (!plan.active.length || plan.active.some(p=>p.human && ["off","mind"].includes(p.mode)))) violation();
   const active=new Set(plan.active.map(p=>p.entityId));
   for (const id of telemetry.keys()) if (!active.has(id)) telemetry.delete(id);
   const finished=new Set(plan.castResults.map(b=>b.actor));
@@ -251,6 +274,9 @@ async function preDraft(sql:Sql,plan:Deliberation,host:TurnHost) {
 }
 async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?: ResumePoint) {
   const { worldId, branchId } = input;
+  const {targetedReplySeatId,targetedReplySeatName}=input;
+  const actorIds=[...new Set([...input.actorIds ?? [],...input.lineActorId ? [input.lineActorId] : [],
+    ...targetedReplySeatId ? [targetedReplySeatId] : []])];
   let {expectedHeadSeq}=input;
   if (!Number.isSafeInteger(expectedHeadSeq) || expectedHeadSeq < 0 ||
     input.pacingPolicy && !kernelValidators.pacingPolicy.check(input.pacingPolicy)) throw problem("schema_invalid");
@@ -258,14 +284,12 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   if (run) {
     for (const f of input.pendingFilings ?? []) run.filings.set(f.promiseId,f);
     run.objections.push(...input.pendingObjections ?? []);
-    await run.claims?.acquire([...claimKeys({placeIds:input.placeIds,actorIds:[...input.actorIds ?? [],
-      ...input.lineActorId?[input.lineActorId]:[]],entityIds:input.changedEntities}),
+    await run.claims?.acquire([...claimKeys({placeIds:input.placeIds,actorIds,entityIds:input.changedEntities}),
       ...[...input.promiseFilings ?? [],...run.filings.values()].flatMap(f=>claimKeys(filingFootprint(f)))]);
   }
   const before=recovery?.checkpoint?.input.preDraftCheckpoint ?? (run && await checkpoint(sql,{worldId,branchId},host.multiplex.id,run.client));
   if (before) run?.audit?.("run.checkpoint","Saved the pre-draft checkpoint.",{stage:"pre_draft",seats:Object.keys(before.seats).length});
-  const barrier = await runPhaseA0Barrier(sql, input.lineActorId
-    ? { ...input, actorIds: [...input.actorIds ?? [], input.lineActorId] } : input, host.multiplex.id,host.blueprintExecutor,
+  const barrier = await runPhaseA0Barrier(sql,{...input,actorIds},host.multiplex.id,host.blueprintExecutor,
     recovery?.checkpoint?.input.predecessor ?? host.admissionHead);
   expectedHeadSeq=barrier.head.headSeq;
   const preTurnStateSeq = recovery?.checkpoint?.input.preTurnStateSeq ?? expectedHeadSeq;
@@ -295,7 +319,7 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     for (const call of prior?.calls ?? []) if (call.breakdown) previous.set(call.seatId,call.breakdown);
     priorEntries=Object.entries(prior?.beat_actor_entry_points ?? {}).sort(([a],[b])=>Number(b)-Number(a))[0]?.[1] as EntryPoints ?? {};
   }
-  const resources=await material(sql,{...input,actorIds:[...input.actorIds ?? [],...input.lineActorId ? [input.lineActorId] : []]},barrier.head,host.guidanceRoot);
+  const resources=await material(sql,{...input,actorIds},barrier.head,host.guidanceRoot);
   const savedFaults=recovery?.outcomes.turnFaults as BlueprintBudgetFault[]|undefined;
   const turnFaults:BlueprintBudgetFault[]=[...savedFaults ?? [],...barrier.turnFaults];
   const players:PlayerInput[]=input.players ?? (input.playerParts?.length && input.actorIds?.length===1 && parsed.newestInputMode==="normal" ?
@@ -318,7 +342,8 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         calls.push({ ...snapshot, ...usage });
       } };
     },
-    prefix: input.prefillPrefix, inputFor: (role, aligned) => inputForSeat(parsed, role, aligned) };
+    prefix: input.prefillPrefix, inputFor: (role, aligned) => ({...inputForSeat(parsed, role, aligned),
+      ...targetedReplySeatId && (role==="Author" || role==="Stage Director") && {targetedReplySeatId,targetedReplySeatName}}) };
   const artifactId = "reply-" + takeId;
   let answer: { answer: string; canon?: Data } | undefined;
   let draft: Awaited<ReturnType<typeof composeDraft>> | undefined;
@@ -340,8 +365,8 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
   try {
     if (run) run.armed=input.holdAtOutline ?? run.armed;
     if (!ruling) {
-      plan.cast=await roster(sql,ref,plan.places,[...input.actorIds ?? [],...plan.parts.flatMap(b=>b.witnesses?.map(w=>w.actorId) ?? []),
-        ...input.cast?.map(c=>c.entityId) ?? [],...input.lineActorId ? [input.lineActorId] : [],
+      plan.cast=await roster(sql,ref,plan.places,[...actorIds,...plan.parts.flatMap(b=>b.witnesses?.map(w=>w.actorId) ?? []),
+        ...input.cast?.map(c=>c.entityId) ?? [],
         ...plan.focalizer ? [plan.focalizer] : []]);
       for (const seat of plan.cast) if (players.some(p=>p.seatId===seat.entityId)) {
         seat.human=true;
@@ -356,6 +381,13 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
       if (!ruling) alerted=await preDraft(sql,plan,host);
       await host.prepareCompany?.(plan);
       workflow=plan.workflow;
+      // A speaker chosen by Author was unknown at the admission barrier.
+      if (workflow==="line" && plan.lineActorId && !input.lineActorId) {
+        const speaker=plan.cast.find(p=>p.entityId===plan.lineActorId);
+        if (speaker?.human && speaker.mode==="spirit" &&
+          !playerIntent(players.find(p=>p.seatId===speaker.entityId)).trim()) violation();
+        await run?.claims?.acquire(claimKeys({actorIds:[plan.lineActorId]}));
+      }
       ruling=workflow==="ruling";
       if (ruling) plan.endClock=clock;
     }
@@ -478,10 +510,18 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         AND head_turn_seq=${turnSeq-1} RETURNING head_seq`;
     if (!updated.count) throw problem("head_seq_conflict", 409);
     const stateSeq = Number(updated[0].head_seq);
+    const channels={...parsed.channels};
+    if (parsed.newestInputMode==="directive" && channels.action && !channels.proseGuidance?.trim()) {
+      channels.proseGuidance=channels.action;
+      delete channels.action;
+    }
+    const playerChannels={...channels,oocMode:ruling ? "pure_ruling" : parsed.oocMode ?? input.oocMode,
+      newestInputMode:parsed.newestInputMode,authorSeatId:input.authorSeatId,authorKind:input.authorKind,
+      targetedReplySeatId,targetedReplySeatName};
     await tx`INSERT INTO rpe_v5.rpe_chronicle_turn(world_id,branch_id,turn_seq,active_take_id,workflow_kind,situations,
       committed_state_seq,prior_committed_state_seq,player_input_raw,player_channels,phase_b1_status,phase_b2_status,created_at,exclude_player_input,exclude_ai_reply,send_time_leave_out,path_epoch)
       VALUES(${worldId},${branchId},${turnSeq},${takeId},${workflow},${situations},${stateSeq},${now.lastCommittedStateSeq},${input.rawInput ?? null},
-        ${json(tx,parsed.channels)},${ruling?"settled":"pending"},${ruling?"settled":"pending"},${Date.now()},
+        ${json(tx,playerChannels)},${ruling?"settled":"pending"},${ruling?"settled":"pending"},${Date.now()},
         ${!!input.leaveOut},false,${!!input.leaveOut},${run?.pathEpoch ?? 1})`;
     await insertTake(tx, ref, "initial", String(seed), preTurnStateSeq, { stateSeq, realityId, startClock: clock, endClock: plan.endClock,
       outcomes: plan.outcomes,turnFaults, calls, callPayloads:plan.callPayloads,tableSeats:input.tableRound ? players : undefined,

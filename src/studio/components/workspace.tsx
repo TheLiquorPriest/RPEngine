@@ -92,6 +92,9 @@ function request(host:Host,specId:string,blueprintId:string|undefined,signal:Abo
   return readPage<WorkspacePage>(host,"/viewspecs/"+encodeURIComponent(specId),params,signal);
 }
 const empty:Filter={q:"",filters:{}};
+function aborted(error:unknown) {
+  return error instanceof Error && error.name==="AbortError";
+}
 function ExtensionView({selection,host,scope}:{selection:Selection;host:Host;scope?:MountScope}) {
   const {part,id}=selection;
   const [page,load]=useState<WorkspacePage>();
@@ -114,9 +117,9 @@ function ExtensionView({selection,host,scope}:{selection:Selection;host:Host;sco
         }
         next.spec={...next.spec,nodes:[form]};
       }
-      load(next);
+      if (!signal.aborted) load(next);
     }
-    void fetchPanel().catch(()=>{if (!signal.aborted) fail(true);});
+    void fetchPanel().catch(error=>{if (!signal.aborted && !aborted(error)) fail(true);});
     return ()=>controller.abort();
   },[attempt,part.key,id,host.asOfStateSeq]);
   if (failed) return <div role="alert">{part.label} couldn’t load. <button onClick={()=>retry(attempt+1)}>Retry</button></div>;
@@ -160,27 +163,42 @@ function project(page:WorkspacePage) {
 // can associate that pulse with this particular workspace, even for the owner.
 type PromiseStatus = {veil:"down";updating:boolean;witnessedWorkspaceIds:readonly string[]} |
   ({veil:"showrunner"} & SettlementSummary);
-function WorkspaceSettlement({id,host,store}:{id:string;host:Host;store?:ObservableLiveTurnStore}) {
+function WorkspaceSettlement({specId,blueprintId,host,store}:{
+  specId:string;blueprintId?:string;host:Host;store?:ObservableLiveTurnStore;
+}) {
   const [,redraw]=useState(0);
   const veil=host.veil==="open" ? "showrunner" : "down";
   const scoped=store && store.scope.worldId===host.worldId && store.scope.branchId===host.branchId &&
     store.scope.veil===veil ? store : undefined;
-  useEffect(()=>scoped?.subscribe(()=>redraw(n=>n+1)),[scoped]);
+  useEffect(()=>{
+    if (!scoped) return;
+    // A lens change may dispose the old store before this effect attaches.
+    try {
+      const detach=scoped.subscribe(()=>redraw(n=>n+1));
+      return ()=>{try {detach();} catch (error) {if (!aborted(error)) throw error;}};
+    } catch (error) {if (!aborted(error)) throw error;}
+  },[scoped]);
   const snapshot=scoped?.snapshot;
   const read=!!host.get && (!scoped || snapshot?.veil==="down" && snapshot.settlementStatus==="updating");
   const status=useRead(async signal=>{
     if (read) return host.get!<PromiseStatus>("/promises?limit=1",signal);
   },[read,scoped,host.worldId,host.branchId,host.seatId,host.realityId,veil,scoped?.headStateSeq ?? host.asOfStateSeq]);
   const result=status.data;
+  if (aborted(status.error)) return null;
   if (read && status.error) return <div class="row" role="status">Update status unavailable.
     <button onClick={status.refresh}>Retry</button></div>;
+  const matches=(ids:readonly string[])=>ids.includes(specId) || !!blueprintId &&
+    (ids.includes(blueprintId) || ids.includes(blueprintId+":"+specId));
+  let turnSeq:number|null|undefined;
   if (veil==="down") {
-    if (!read || result?.veil!=="down" || !result.updating || !result.witnessedWorkspaceIds.includes(id)) return null;
+    if (!read || result?.veil!=="down" || !result.updating || !matches(result.witnessedWorkspaceIds)) return null;
   } else {
     const settlement=snapshot?.veil==="showrunner" ? snapshot.settlement : result?.veil==="showrunner" ? result : undefined;
-    if (!settlement || settlement.stage==="idle" || !settlement.affectedWorkspaceIds.includes(id)) return null;
+    if (!settlement || settlement.stage==="idle" || !matches(settlement.affectedWorkspaceIds)) return null;
+    turnSeq=settlement.settlingTurnSeq;
   }
-  return <p class="workspace-settlement" role="status">{veil==="down" ? "World updating…" : "Updating world details…"}</p>;
+  return <p class="workspace-settlement" role="status">{veil==="down" ? "World updating…" :
+    turnSeq!=null ? "Settling Turn #"+turnSeq+" · updating…" : "Updating world details…"}</p>;
 }
 
 export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) {
@@ -226,9 +244,9 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
         result={...page,extensions:{...page.extensions,[extension]:fixed},
           extensionFaults:page.extensionFaults?.filter(f=>f.blueprintId!==extension)};
       }
-      show({input,page:result,trail:next,filter:search});
-    } catch {
-      if (!signal.aborted) fail(extension ? "This addition is still unavailable." : "Couldn’t update this view. Refresh to try again.");
+      if (!signal.aborted) show({input,page:result,trail:next,filter:search});
+    } catch (error) {
+      if (!signal.aborted && !aborted(error)) fail(extension ? "This addition is still unavailable." : "Couldn’t update this view. Refresh to try again.");
     } finally {if (!signal.aborted) wait(false);}
   }
   useEffect(()=>{wait(false);fail("");return ()=>controller.current?.abort();},[input]);
@@ -239,7 +257,9 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
       clearTimeout(timer);
       if (globalThis.document.visibilityState==="hidden") return;
       timer=setTimeout(()=>{
-        if (source.refresh) void Promise.resolve().then(()=>source.refresh!()).catch(()=>fail("Couldn’t refresh this view."));
+        if (source.refresh) void Promise.resolve().then(()=>source.refresh!()).catch(error=>{
+          if (!aborted(error)) fail("Couldn’t refresh this view.");
+        });
         else void load([],filter,undefined,true);
       },40);
     };
@@ -270,12 +290,13 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
       else if (remote) await load(trail,filter,id);
       else if (source.refresh) await source.refresh();
       else fail("Reconnect to the world to retry this addition.");
-    } catch {fail("This addition is still unavailable.");}
+    } catch (error) {if (!aborted(error)) fail("This addition is still unavailable.");}
   }
   const tab=selection && !selection.id ? selection.part : undefined;
   const header=<>
     {scope?.hostSlot==="world.systems.workspace" && !scope.readOnly && !scope.readOnlyCompanion &&
-      !embedded && specId && host.veil && <WorkspaceSettlement id={specId} host={host} store={input.liveStore}/>}
+      !embedded && specId && host.veil && <WorkspaceSettlement specId={specId} blueprintId={page.blueprintId ?? input.blueprintId}
+        host={host} store={input.liveStore}/>}
     {[...parts.faults].map(id=><div class="row extension-warning" role="status" key={id}>
       {words(id.replace(/([a-z])([A-Z])/g,"$1 $2").replace(/[.-]/g," ").replace(/^./,c=>c.toUpperCase()),"This addition")} couldn’t load ·
       <button disabled={pending} onClick={()=>retry(id)}>Retry</button></div>)}

@@ -1,7 +1,7 @@
 // API §§4–5. Physical graph, cast memories and personal desks.
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { crossRealityPortalKindSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
+import { crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
 import { bindMediaAsset } from "../../kernel/media";
 import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
@@ -19,7 +19,7 @@ import { listPrivateDeskDocs, readPrivateDeskDoc, writePrivateDeskDoc, deletePri
 import { promoteEnsembleToPrincipal } from "../../minds/ensemble";
 import { selfRow, listTier1Slots, upsertTier1Slot, upsertSeatConfig, getSeatConfig, storedSeat,
   listCastBeliefs, previewEpisodeStrike, strikeEpisode, strikeChoices, upsertCastBelief, claimModeSchema, recordTier2Memory, memories, memoryColumns, livedMemory } from "../../minds/tiers";
-import { recordChanges } from "../../minds/tiers/access";
+import { lineage as seatLineage, recordChanges, seatRow, transition } from "../../minds/tiers/access";
 import { storedBeats } from "../../pipeline/phase-a/store";
 import { sharedBeliefs } from "./shared-beliefs";
 import { contributions } from "./belongings";
@@ -46,6 +46,53 @@ const focus = obj({ realityId: opt(id), asOfStateSeq: opt(seq), focusActorId: op
 const cutFields = { asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,realityId:page.realityId };
 const mindAsk = obj({ ...page, q:opt(str({maxLength:512})), knowledgeCursor:page.cursor,sharedWikiCursor:page.cursor, blindScope: opt(oneOf(["in_scene","all_tracked"])) });
 
+// GET query values arrive as strings. Resolve the latest seat (including
+// tombstones) before testing trust, and apply the cursor to eligible actors.
+const castAsk=obj({...page,kind:opt(entityKindSchema),standing:opt(entityStandingSchema),q:opt(label),placeId:opt(id),
+  trustedOnly:opt(union([bool(),oneOf(["true","false"])]))});
+async function castPage(c:Context,{trustedOnly,...q}:Static<typeof castAsk>) {
+  const {sql}=c,limit=q.limit ?? 50;
+  if (trustedOnly!==true && trustedOnly!=="true") {
+    const result=await list(c,{...q,kind:"person"},true);
+    if (!result.items.length) return result;
+    const people=result.items.map(p=>({...p,entityId:"entityId" in p ? p.entityId : missing()}));
+    const rows=await sql`WITH ${seatLineage(sql,{...ref(c),asOfStateSeq:result.asOfStateSeq})}
+      SELECT actor,s.cast_line_trusted FROM unnest(${people.map(p=>p.entityId)}::text[]) actor
+      CROSS JOIN LATERAL (${seatRow(sql,sql`actor`)}) s LIMIT ${limit}`;
+    const trust=new Map(rows.map(r=>[r.actor,r.cast_line_trusted]));
+    const enriched=slice(people.map(p=>({...p,castLineTrusted:Boolean(trust.get(p.entityId))})),
+      limit,p=>p.entityId,result.asOfStateSeq,result.realityId,result.asOfTurnSeq);
+    return {...enriched,nextCursor:enriched.nextCursor ?? result.nextCursor};
+  }
+  const h=await head(c,q);
+  c=await playContext(c,h);
+  const open=c.viewer.veilPolicy==="open",seat=c.viewer.seatId ?? "";
+  const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
+  const pattern=q.q && "%"+q.q.replace(/[\\%_]/g,ch=>"\\"+ch)+"%";
+  const rows=await sql`WITH ${seatLineage(sql,{...ref(c),asOfStateSeq:h.at})}, eligible AS (
+    SELECT k.entity_id,k.display_name AS canonical_name,k.human_handle,k.kind,k.standing,k.reality_id,
+      k.literary_turn_seq AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} THEN k.place_id END place_id,
+      coalesce(s.speaker_color_oklch,k.state_json->>'speakerColor') speaker_color,s.seat_tier,s.cast_line_trusted
+      ${open ? sql`,s.ensemble_group_id,s.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq` : sql``}
+    FROM (${visibleEntities(c,h,undefined,"person")}) k
+    CROSS JOIN LATERAL (${seatRow(sql,sql`k.entity_id`)}) s
+    WHERE k.entity_id>${q.cursor ?? ""} AND coalesce(s.cast_line_trusted,false)=true
+      ${q.standing ? sql`AND k.standing=${q.standing}` : sql``}
+      ${q.placeId ? sql`AND k.place_id=${q.placeId}` : sql``} ${live ? sql`AND ${live.predicate}` : sql``}
+      ${pattern ? sql`AND (k.display_name ILIKE ${pattern} OR k.human_handle ILIKE ${pattern})` : sql``}
+    ORDER BY k.entity_id LIMIT ${limit+1})
+    SELECT e.* ${open ? sql`,
+      (SELECT count(*)::int FROM lineage l JOIN rpe_v5.rpe_growth_proposal g
+        ON g.world_id=l.wid AND g.branch_id=l.bid AND g.state_seq<=l.cap
+        ${transition(sql,"growth",sql`g.proposal_id`,sql`g.actor_id`)}
+        WHERE g.actor_id=e.entity_id AND coalesce(revision.state->>'status',g.status)='pending') pending_growth_count,
+      (SELECT count(*)::int FROM lineage l JOIN rpe_v5.rpe_cast_objection o
+        ON o.world_id=l.wid AND o.branch_id=l.bid AND o.state_seq<=l.cap
+        ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
+        WHERE o.actor_id=e.entity_id AND coalesce(revision.state->>'disposition',o.disposition)='pending') pending_objection_count` : sql``}
+    FROM eligible e ORDER BY e.entity_id LIMIT ${limit+1}`;
+  return slice(rows.map(r=>wire({...r,cast_line_trusted:Boolean(r.cast_line_trusted)})),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+}
 
 async function writePortal(c: Context, q: Static<typeof create> | Static<typeof patch>) {
   const portalId = c.params.portalId ?? ("portalId" in q && q.portalId || key());
@@ -556,7 +603,7 @@ export const graph: Route[] = [
   route("DELETE",portal+"/:portalId","owner",obj(revision),async (c,q)=>
     await deletePortal(c.sql,{ ...await write(c,q),portalId:c.params.portalId })),
   route("GET",place+"/sensory-envelope","play",focus,envelope),
-  route("GET",cast,"play",ask,(c,q)=>list(c,{ ...q,kind:"person" },true)),
+  route("GET",cast,"play",castAsk,castPage),
   route("GET",actor+"/mind","play",mindAsk,mind),
   route("GET",actor+"/settings","owner",seatRead,readSeat),
   route("GET",actor+"/persona","mind",seatRead,async (c,q)=>(await readSeat(c,q)).playerPersona ?? missing()),

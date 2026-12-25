@@ -33,6 +33,7 @@ import { readCallZone } from "../../pipeline/situations/reads";
 import { compareTakes, deleteTurnFromSeq, dispatchTurnSituation, pruneUnstarredTakes, readChronicleWindow,
   readTurnForensics, runUnplayedCatchup, selectTake, settleStages, starTake, type SituationAction } from "../../pipeline/situations";
 import { envelope } from "../routes/world-cast-wiki";
+import { playContext, visibleEntities } from "../routes/perception";
 import { ApiFault, branch, conflict, denied, head, id, invalid, key, label, missing, one, page, ref, route, seq, shortId, wire,
   type Context, type Route } from "./wire";
 
@@ -89,34 +90,47 @@ async function window(c:Context,q:Static<typeof windowAsk>,includeScene=true) {
     !Number.isSafeInteger(Number(q.cursor)))) invalid();
   const open=c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open",h=await head(c,q);
   if (!["live","rehearsal"].includes(h.cut.disposition)) missing();
-  const data=await readChronicleWindow(c.sql,{ ...ref(c),...q,beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,
-    veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId,includeExcluded:true });
   const owner=c.viewer.principalKind==="owner";
-  const items=data.items.map(({workflow,rulingAnswer,...item})=>({
-    ...item,beats:item.beats.filter(b=>b.realityId===h.r),workflowKind:workflow,
-    ...(open || owner && workflow==="ruling") && {rulingAnswer}}));
-  if (items.length) {
-    const flags=await c.sql`SELECT turn_seq,exclude_player_input,exclude_ai_reply,send_time_leave_out,
-        player_input_raw,player_channels
-      FROM rpe_v5.rpe_chronicle_turn WHERE world_id=${c.w} AND branch_id=${c.b}
-        AND turn_seq=ANY(${items.map(t=>t.turnSeq)}::bigint[]) LIMIT ${items.length}`;
-    for (const r of flags) {
-      const item=items.find(t=>t.turnSeq===Number(r.turn_seq));
-      if (!item) continue;
-      const ch=(r.player_channels ?? {}) as Record<string,unknown>;
-      const strVal=(v:unknown)=>typeof v==="string" && v.trim() ? v : undefined;
-      const summary=owner ? {
-        action:strVal(ch.action),speech:strVal(ch.speech),thought:strVal(ch.thought),
-        directorsNote:strVal(ch.directorsNote ?? ch.direction ?? ch.director),
-        targetedReplySeatId:strVal(ch.targetedReplySeatId),targetedReplySeatName:strVal(ch.targetedReplySeatName),
-        replyText:strVal(ch.replyText ?? ch.reply),ooc:strVal(ch.ooc),
-        oocMode:ch.oocMode==="pure_ruling" || ch.oocMode==="turn_direction" ? ch.oocMode : undefined,
-      } : undefined;
-      const hasSummary=summary && Object.values(summary).some(Boolean);
-      Object.assign(item,{excludePlayerInput:r.exclude_player_input,excludeAiReply:r.exclude_ai_reply,
-        sendTimeLeaveOut:r.send_time_leave_out,...hasSummary && {authorChannelSummary:summary}});
-    }
+  const data=await readChronicleWindow(c.sql,{...ref(c),...q,realityId:h.r,asOfStateSeq:h.at,
+    beforeTurnSeq:q.cursor ? Number(q.cursor) : q.beforeTurnSeq,reader:owner ? "owner":"seat_player",
+    veilOpen:open,viewerSeatId:open ? undefined : c.viewer.seatId,includeExcluded:owner});
+  // Metadata came from the exact CoW winner used for the page. Only look
+  // up names for published player beats or the authenticated submitter.
+  const ids=new Set<string>(),names=new Map<string,string>();
+  for (const {beats,attribution:a} of data.items) {
+    if (a?.seatId && (!owner || a.channels?.authorKind==="seat_player")) ids.add(a.seatId);
+    for (const b of beats) if (b.playerSeatId && (!owner || a?.table)) ids.add(b.playerSeatId);
   }
+  if (ids.size) {
+    const {sql}=c;
+    const rows=await sql`SELECT entity_id,display_name FROM (${visibleEntities(c,h,undefined,"person")}) p
+      WHERE entity_id=ANY(${[...ids]}::text[]) LIMIT ${ids.size}`;
+    for (const row of rows) names.set(row.entity_id,row.display_name);
+  }
+  const strVal=(v:unknown)=>typeof v==="string" && v.trim() ? v : undefined;
+  const items=data.items.flatMap(({workflow,rulingAnswer,attribution:a,...item})=>{
+    const beats=item.beats.filter(b=>b.realityId===h.r).map(({playerSeatId,...beat})=>({
+      ...beat,...playerSeatId && (!owner || a?.table) &&
+        {authorName:names.get(playerSeatId) ?? (playerSeatId==="owner" ? "Host":"Player")}}));
+    if (!owner && !beats.length) return [];
+    const ch:Record<string,unknown>=a?.raw ? parseFiveChannelInput(a.raw).channels : a?.channels ?? {};
+    const authorName=!owner || ch.authorKind==="seat_player" ? names.get(a?.seatId ?? "") ??
+      (a?.seatId ? "Player" : a?.table ? "Players" : "Host") : undefined;
+    // Peer channels can only come from the already projected, witnessed
+    // beats. Raw channels may contain private intent or an excluded half.
+    const visible=(side:"action"|"speech")=>beats.filter(b=>b.playerChannel===side).map(b=>b.proseLiteral).join("\n") || undefined;
+    const ooc=strVal(ch.ooc);
+    const summary={authorName,action:strVal(ch.action) ?? (!owner ? visible("action"):undefined),
+      speech:strVal(ch.speech) ?? (!owner ? visible("speech"):undefined),thought:strVal(ch.thought),
+      directorsNote:strVal(ch.directorsNote ?? ch.direction ?? ch.director ?? ch.proseGuidance),
+      targetedReplySeatId:strVal(ch.targetedReplySeatId),targetedReplySeatName:strVal(ch.targetedReplySeatName),
+      replyText:strVal(ch.replyText ?? ch.reply),ooc,
+      oocMode:ch.oocMode==="pure_ruling" || ch.oocMode==="turn_direction" ? ch.oocMode :
+        ooc ? workflow==="ruling" ? "pure_ruling" : "turn_direction" : undefined};
+    return [{...item,beats,workflowKind:workflow,...authorName && {authorName},
+      ...Object.values(summary).some(Boolean) && {authorChannelSummary:summary},
+      ...(open || owner && workflow==="ruling") && {rulingAnswer}}];
+  });
   if (open && items.length) {
     const fences=(await readRetconFences(c.sql,scope(c,h),data.headSeq)).filter(f=>!f.retracted);
     const candidates=items.filter(t=>t.beats.length && fences.some(f=>t.turnSeq<f.effectiveTurnSeq));
@@ -178,6 +192,47 @@ async function activeRoom(sql:TransactionSql,scope:BranchRef,head:BranchHead) {
   return room?.place_id;
 }
 
+// API §3, CORE §6.6. Only a new send can advance its expected cut. Inspect
+// this branch under the same lock as its literary head. The Keeper index
+// and the Clerk and Castlife checkpoints can advance without a mutation.
+async function checkSettlementAdvance(tx:TransactionSql,{worldId,branchId}:BranchRef,current:BranchHead,expected:number) {
+  const {headSeq,lastTurnSeq,lastTurnActiveTake,lastCommittedStateSeq}=current;
+  if (expected===headSeq) return;
+  if (expected>headSeq || !lastTurnActiveTake || lastCommittedStateSeq>expected) conflict();
+  const [evidence]=await tx`WITH delta AS MATERIALIZED (
+    SELECT state_seq,op_kind,actor_seat FROM rpe_v5.rpe_kernel_receipt
+    WHERE world_id=${worldId} AND branch_id=${branchId} AND state_seq>${expected} AND state_seq<=${headSeq}
+  ), latest AS (
+    SELECT k.provenance FROM rpe_v5.rpe_chronicle_take k
+    WHERE k.world_id=${worldId} AND k.branch_id=${branchId} AND k.turn_seq=${lastTurnSeq}
+      AND k.take_id=${lastTurnActiveTake} LIMIT 1
+  ), covered AS (
+    SELECT state_seq FROM delta
+    UNION SELECT (provenance#>>'{clerkSummary,stateSeq}')::bigint FROM latest
+    UNION SELECT (provenance->>'settledStateSeq')::bigint FROM latest
+    UNION SELECT s.state_seq FROM rpe_v5.rpe_search_chunk s JOIN rpe_v5.rpe_chronicle_turn t
+      ON t.world_id=s.world_id AND t.branch_id=s.branch_id AND t.turn_seq=s.literary_turn_seq
+      AND starts_with(s.source_id,t.active_take_id||':') AND t.committed_state_seq<=${expected}
+      WHERE s.world_id=${worldId} AND s.branch_id=${branchId} AND s.reality_id=${current.realityId}
+        AND s.state_seq>${expected} AND s.state_seq<=${headSeq} AND s.source_kind IN ('beat','interiority')
+    UNION SELECT w.state_seq FROM rpe_v5.rpe_workspace_artifact w JOIN rpe_v5.rpe_chronicle_turn t
+      ON t.world_id=w.world_id AND t.branch_id=w.branch_id AND t.turn_seq=(w.metadata_jsonb->>'turnSeq')::bigint
+      AND t.active_take_id=w.metadata_jsonb->>'takeId' AND t.path_epoch=(w.metadata_jsonb->>'pathEpoch')::bigint
+      WHERE w.world_id=${worldId} AND w.branch_id=${branchId} AND w.scope_kind='window_desk'
+        AND w.rel_path='windows/author-notebook/parts/horizon.md' AND w.owner_seat_id='lead'
+        AND NOT w.deleted AND w.state_seq>${expected} AND w.state_seq<=${headSeq}
+  )
+  SELECT NOT EXISTS (SELECT FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_take k
+      USING(world_id,branch_id,turn_seq) WHERE t.world_id=${worldId} AND t.branch_id=${branchId}
+      AND t.turn_seq=${lastTurnSeq} AND (t.committed_state_seq>${expected} OR k.post_turn_state_seq>${expected}))
+    AND NOT EXISTS (SELECT FROM delta WHERE actor_seat IN ('owner','Author','seat')
+      OR op_kind IN ('beat','kept_edit','revision_replace','revision_drop','ruling','outcome')
+      OR NOT (actor_seat IN ('Clerk','Keeper','Stage Director','Castlife') OR op_kind LIKE 'promise%'
+        OR op_kind LIKE 'settlement.%' OR op_kind='blueprint.tick' OR op_kind LIKE 'mind.%' OR op_kind LIKE 'castlife%'))
+    AND (SELECT count(*) FROM covered WHERE state_seq>${expected} AND state_seq<=${headSeq})=${headSeq-expected} AS safe`;
+  if (!evidence?.safe) conflict();
+}
+
 // Admission needs the input and the current branch cut. The sensory solver
 // belongs on the worker and can run after the client has its receipt.
 export const turnScene=defineAsyncOp({
@@ -200,8 +255,22 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
   const {sql}=c,scope=ref(c);
   // Only the initial request compares the caller's state revision. Scene
   // refreshes are part of that admitted turn, even while B1 or B2 advances.
-  const current=await sql.begin(tx=>lockBranch(tx,scope,admitted ? undefined : input.expectedHeadSeq));
-  if (admitted) checkPredecessor(current,admitted);
+  const current=await sql.begin(async tx=>{
+    const locked=await lockBranch(tx,scope);
+    if (admitted) checkPredecessor(locked,admitted);
+    else await checkSettlementAdvance(tx,scope,locked,input.expectedHeadSeq);
+    return locked;
+  });
+  input.expectedHeadSeq=current.headSeq;
+  let targetedReplySeatName:string|undefined;
+  if (input.targetedReplySeatId) {
+    const h=await head(c,{asOfStateSeq:current.headSeq,realityId:current.realityId});
+    const viewer=await playContext(c,h);
+    const [target]=await sql`SELECT display_name FROM (${visibleEntities(viewer,h,input.targetedReplySeatId)}) p
+      WHERE p.kind='person' LIMIT 1`;
+    if (!target) missing();
+    targetedReplySeatName=target.display_name;
+  }
   const actor=seatId && await getEntityHead(sql,{ ...scope,entityId:seatId,realityId:current.realityId });
   const focalizer=input.sceneFocalizerActorId && await getEntityHead(sql,{...scope,
     entityId:input.sceneFocalizerActorId,realityId:current.realityId});
@@ -250,7 +319,7 @@ async function prepare(c:Context,input:Static<typeof send>,seatId?:string,open=f
     const {loadWorkflow}=await import("../../pipeline/company");
     await loadWorkflow(workflow,async path=>(await readScopedFile(c,{path,worldId:c.w,branchId:shortId(c.b),full:true})).content,"intake");
   }
-  return {current,actor,placeId,seatId,cast,parsed,rawInput,workflow,input};
+  return {current,actor,placeId,seatId,cast,parsed,rawInput,workflow,input,targetedReplySeatName};
 }
 type Prepared=Awaited<ReturnType<typeof prepare>>;
 async function sceneParts(c:Context,prepared:Prepared) {
@@ -382,7 +451,7 @@ function includeInput(host:RphTurnHost) {
     for await (const part of await generate({ ...plan,recovery })) yield part;
   };
 }
-async function submit(c:Context,host:RphTurnHost,prepared:Prepared) {
+async function submit(c:Context,host:RphTurnHost,prepared:Prepared,authorKind:"owner"|"seat_player") {
   const {seatId,input:q}=prepared;
   host.admissionHead=prepared.current;
   const scene=await sceneParts(c,prepared);
@@ -395,6 +464,7 @@ async function submit(c:Context,host:RphTurnHost,prepared:Prepared) {
   };
   includeInput(host);
   const input={ ...ref(c),...q,newestInputMode:scene.newestInputMode,playerParts:scene.parts,
+    authorKind,authorSeatId:seatId,targetedReplySeatName:prepared.targetedReplySeatName,oocMode:prepared.parsed.oocMode ?? q.oocMode,
     players:seatId && scene.newestInputMode==="normal" ? [{seatId,channels:scene.channels,placeId:scene.placeId}]:[],rawInput:scene.rawInput,channels:scene.channels,cast:scene.cast,advanceMs:q.advanceMs ?? 1000,
     actorIds:seatId ? [seatId] : [],placeIds:scene.placeId ? [scene.placeId] : [] };
   return await play(c,host,q.prefillPrefix ? { situation:"prefill",input:{ ...input,prefillPrefix:q.prefillPrefix } } :
@@ -547,7 +617,7 @@ async function admit(c:Context,submission:TurnSubmission,respondAsync?:boolean,r
         if (host.multiplex.id!==sessionId) conflict();
         const at={...ref(context),turnSeq};
         switch (s.kind) {
-          case "send": return submit(context,host,prepared!);
+          case "send": return submit(context,host,prepared!,s.player ? "seat_player":"owner");
           case "resolve": return resolveTable(context,host,staged!);
           case "recover": return resume(context,host,turn,s.input,retry);
           case "swipe": return play(context,host,{situation:"swipe",input:{...at,...s.input,takeId,expectedHeadSeq:headSeq,

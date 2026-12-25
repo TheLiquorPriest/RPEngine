@@ -37,11 +37,11 @@ const channels = [
   ["Action", "", ""], ["Speech", '"', '"'], ["Inner Thought", "**", "**"],
   ["Your Director's Note", "[", "]"], ["OOC", "(((OOC: ", ")))"],
 ] as const;
-type Workflow = { id: string; label: string; requiresOutline?: boolean };
+type Workflow = { id: string; label: string; requiresOutline: boolean };
 type Target = { entityId: string; canonicalName: string; seatTier?: string; castLineTrusted?: boolean };
 type Page<T> = { items: T[]; nextCursor?: string | null };
 const modes: Workflow[] = ["Auto", "Line", "Scene", "Production", "Skip", "Ruling"].map(label =>
-  ({ id: label.toLowerCase(), label, requiresOutline: !["Line", "Ruling"].includes(label) }));
+  ({ id: label.toLowerCase(), label, requiresOutline: !["Line", "Skip", "Ruling"].includes(label) }));
 
 function WorkflowPicker({client, selected, choose}: {client: PlayClient; selected: Workflow; choose(item: Workflow): void}) {
   const pages = usePages();
@@ -52,31 +52,35 @@ function WorkflowPicker({client, selected, choose}: {client: PlayClient; selecte
     if (query.trim()) params.set("q", query.trim());
     return client.get<Page<Workflow>>("/guidance/workflows?" + params, signal);
   }, [client, query, pages.cursor], query ? 180 : 0);
-  const choices = new Map(modes.map(item => [item.id, item]));
-  choices.set(selected.id, selected);
-  for (const item of read.data?.items ?? []) choices.set(item.id, item);
+  const loaded = useRef(false);
+  if (read.data) loaded.current = true;
+  const choices = new Map((read.data?.items ?? (read.error && !loaded.current ? modes : [])).map(item => [item.id, item]));
   return <fieldset class="stack">
     <legend>Workflow</legend>
     <input type="search" aria-label="Find custom workflows" placeholder="Find a workflow" value={query}
       onInput={e => { search(e.currentTarget.value); pages.reset(); }}/>
-    <select aria-label="Workflow" value={selected.id} onChange={e => choose(choices.get(e.currentTarget.value)!)}>
+    <select aria-label="Workflow" disabled={!choices.size} value={choices.has(selected.id) ? selected.id : ""}
+      onChange={e => choose(choices.get(e.currentTarget.value)!)}>
+      {!choices.has(selected.id) && <option value="" disabled>{choices.size ? "Choose a workflow" :
+        read.error ? "Workflows unavailable" : read.data ? "No matching workflows" : "Loading workflows…"}</option>}
       {[...choices.values()].map(item => <option key={item.id} value={item.id}>{words(item.label, "Custom workflow")}</option>)}
     </select>
     {!read.data && <ReadStatus label="Custom workflows" {...read}/>}
     <PageButtons {...pages} next={read.data?.nextCursor ?? null}/>
   </fieldset>;
 }
-function CastPicker({ client, head, selected, choose, trusted }: {
-  client: PlayClient; head: number; selected?: Target; choose(target?: Target): void; trusted: boolean;
+function CastPicker({ client, head, selected, choose, trusted, optional }: {
+  client: PlayClient; head: number; selected?: Target; choose(target?: Target): void; trusted: boolean; optional?: boolean;
 }) {
   const [query, search] = useState("");
   const pages = usePages();
   const read = useRead(signal => {
-    const params = new URLSearchParams({ limit: "25", asOfStateSeq: String(head) });
+    const params = new URLSearchParams(trusted ? "trustedOnly=true&limit=100" : "limit=25");
+    params.set("asOfStateSeq", String(head));
     if (query.trim()) params.set("q", query.trim());
     if (pages.cursor) params.set("cursor", pages.cursor);
     return client.get<Page<Target>>("/cast?" + params, signal);
-  }, [client, head, query, pages.cursor], query ? 180 : 0);
+  }, [client, head, trusted, query, pages.cursor], query ? 180 : 0);
   const choices = new Map<string,Target>();
   if (selected) choices.set(selected.entityId, selected);
   for (const actor of read.data?.items ?? []) {
@@ -87,7 +91,7 @@ function CastPicker({ client, head, selected, choose, trusted }: {
       onInput={e => { search(e.currentTarget.value); pages.reset(); }}/>
     <label>{trusted ? "Cast seat" : "Reply to"} <select value={selected?.entityId ?? ""}
       onChange={e => choose(choices.get(e.currentTarget.value))}>
-      <option value="">{trusted ? "Choose an eligible character" : "No specific seat"}</option>
+      <option value="">{optional ? "Let Author choose the speaker" : trusted ? "Choose an eligible character" : "No specific seat"}</option>
       {[...choices.values()].map(person => <option key={person.entityId} value={person.entityId}>
         {words(person.canonicalName, "Character")}</option>)}
     </select></label>
@@ -138,8 +142,8 @@ export function FiveChannelComposer(props: Props) {
   const cmd = /^\/(\w+)\b\s*([\s\S]*)$/.exec(value);
   const ruling = workflow.id === "ruling" || !!(outside || cmd?.[1] === "ooc") &&
     (ooc === "pure_ruling" || !ooc && (!!cmd || tokens.every(t => t.channel === "ooc" || !t.text.trim())));
-  const canHold = props.canRoll && !props.stageMove && pass === "off" && !ruling && workflow.requiresOutline !== false;
-  const needsSeat = pass === "cast" || workflow.id === "line";
+  const canHold = props.canRoll && !props.stageMove && pass === "off" && !ruling && workflow.requiresOutline;
+  const needsSeat = pass === "cast";
   const blocked = props.disabled || !!drafts.other || !props.stageMove && needsSeat && !actor || action.busy || upload.busy || !value.trim() && !files.length;
   useLayoutEffect(() => {
     const area = field.current!;
@@ -222,32 +226,34 @@ export function FiveChannelComposer(props: Props) {
     });
   }
   return <div class="play-composer">
-    <div class="play-options row">
-      <button disabled={action.busy} aria-label="Channels & Pacing" onClick={() => show(true)}>+ Channels &amp; Pacing</button>
-      {owner && !props.stageMove && <button aria-pressed={leaveOut} onClick={() => exclude(!leaveOut)}
-        disabled={action.busy} title="Guide this turn, then omit your input from future prompts. The story reply stays.">Leave Out</button>}
-      {props.delegated && <span class="pill" data-tone="warn">Delegated · Auto-playing PC</span>}
-      {canHold && hold && <button aria-pressed="true" onClick={() => setHold(false)}>Hold at Outline ×</button>}
-      {pass !== "off" && <button onClick={() => direct("off")}>Direct · {pass === "narrator" ? "Narrator" : words(actor?.canonicalName ?? "", "Choose seat")} ×</button>}
-      {workflow.id !== "auto" && <button disabled={action.busy} onClick={() => show(true)}>{words(workflow.label, "Custom workflow")}</button>}
-      {reply && <button onClick={() => target(undefined)}>Reply to {words(reply.canonicalName, "Character")} ×</button>}
-      {props.tools}
-      {thought && <span class="pill" data-tone="info">Private to your character</span>}
-      {outside && <span class="pill">{ooc === "turn_direction" ? "Steer Next Beat" :
-        ooc === "pure_ruling" ? "Ask GM / Table" : "OOC"}</span>}
-      {mode !== "normal" && <span class="pill">Your Director's Note</span>}
-      {props.prefill && <button onClick={props.clearPrefill}>Remove opening</button>}
-      {files.map((f, i) => <button key={f.hash} onClick={() => attach(files.filter((_, j) => j !== i))}>
-        {words(f.title, "Attachment")} ×</button>)}
+    <div class="play-compose-extras">
+      <div class="play-options row">
+        <button disabled={action.busy} aria-label="Channels & Pacing" onClick={() => show(true)}>+ Channels &amp; Pacing</button>
+        {owner && !props.stageMove && <button aria-pressed={leaveOut} onClick={() => exclude(!leaveOut)}
+          disabled={action.busy} title="Guide this turn, then omit your input from future prompts. The story reply stays.">Leave Out</button>}
+        {props.delegated && <span class="pill" data-tone="warn">Delegated · Auto-playing PC</span>}
+        {canHold && hold && <button aria-pressed="true" onClick={() => setHold(false)}>Hold at Outline ×</button>}
+        {pass !== "off" && <button onClick={() => direct("off")}>Direct · {pass === "narrator" ? "Narrator" : words(actor?.canonicalName ?? "", "Choose seat")} ×</button>}
+        {workflow.id !== "auto" && <button disabled={action.busy} onClick={() => show(true)}>{words(workflow.label, "Custom workflow")}</button>}
+        {reply && <button onClick={() => target(undefined)}>Reply to {words(reply.canonicalName, "Character")} ×</button>}
+        {props.tools}
+        {thought && <span class="pill" data-tone="info">Private to your character</span>}
+        {outside && <span class="pill">{ooc === "turn_direction" ? "Steer Next Beat" :
+          ooc === "pure_ruling" ? "Ask GM / Table" : "OOC"}</span>}
+        {mode !== "normal" && <span class="pill">Your Director's Note</span>}
+        {props.prefill && <button onClick={props.clearPrefill}>Remove opening</button>}
+        {files.map((f, i) => <button key={f.hash} onClick={() => attach(files.filter((_, j) => j !== i))}>
+          {words(f.title, "Attachment")} ×</button>)}
+      </div>
+      {/^\/\w*$/.test(value) && <div class="play-commands row">{commands.filter(c => c.startsWith(value)).map(c =>
+        <button key={c} onClick={() => quick(c)}>{c}</button>)}</div>}
+      {props.prefill && <p class="play-prefix">{props.prefill}</p>}
+      {drafts.other && <div class="row play-draft-conflict" role="alert">Another tab changed this draft.
+        {!!drafts.other.text && <button onClick={() => drafts.resolve(true)}>Keep other tab's draft as copy</button>}
+        <button onClick={() => drafts.resolve(false)}>Keep my draft</button></div>}
+      {drafts.warning && <p role="status">{drafts.warning}</p>}
+      {(warning || action.error) && <p role="alert">{warning || explain(action.error)}</p>}
     </div>
-    {/^\/\w*$/.test(value) && <div class="play-commands row">{commands.filter(c => c.startsWith(value)).map(c =>
-      <button key={c} onClick={() => quick(c)}>{c}</button>)}</div>}
-    {props.prefill && <p class="play-prefix">{props.prefill}</p>}
-    {drafts.other && <div class="row play-draft-conflict" role="alert">Another tab changed this draft.
-      {!!drafts.other.text && <button onClick={() => drafts.resolve(true)}>Keep other tab's draft as copy</button>}
-      <button onClick={() => drafts.resolve(false)}>Keep my draft</button></div>}
-    {drafts.warning && <p role="status">{drafts.warning}</p>}
-    {(warning || action.error) && <p role="alert">{warning || explain(action.error)}</p>}
     <div class="play-compose-line">
       <div class="play-editor">
         <div class="play-mirror" ref={mirror} aria-hidden="true">
@@ -290,14 +296,14 @@ export function FiveChannelComposer(props: Props) {
         </select></label>}
         <label class="row"><input type="checkbox" checked={early} onChange={e => pace(e.currentTarget.checked)} />Reply-First Pacing</label>
         {owner && !props.stageMove && <>
-          <WorkflowPicker {...{client,selected:workflow}} choose={item => { choose(item); direct("off"); }}/>
+          <WorkflowPicker {...{client,selected:workflow}} choose={item => { choose(item); direct("off"); pick(undefined); }}/>
           <label class="stack">Direct Pass-Through<select value={pass} onChange={e => {
             direct(e.currentTarget.value as typeof pass); choose(modes[0]); pick(undefined);
           }}>
             <option value="off">Off · Use workflow</option><option value="narrator">Narrator</option>
             <option value="cast">Eligible Cast seat</option>
           </select></label>
-          {needsSeat && <CastPicker {...{client,head}} selected={actor} choose={pick} trusted/>}
+          {(needsSeat || workflow.id === "line") && <CastPicker {...{client,head}} selected={actor} choose={pick} trusted optional={!needsSeat}/>}
           <details><summary>Replies{reply && " · " + words(reply.canonicalName, "Character")}</summary>
             <CastPicker {...{client,head}} selected={reply} choose={target} trusted={false}/></details>
           {props.canRoll && <>
