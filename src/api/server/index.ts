@@ -437,10 +437,10 @@ async function startRuntime(options:RpeV5Options) {
         }
         const result = await fetch(req, server,meta).catch(e => req.signal.aborted ? new Response(null,{status:499}) :
           e instanceof LiveFault || e?.code==="player_agency_violation" && e.status===403 ||
-          ["target_changed","already_answered","movement_not_ready","workflow_obligation_pending","outline_free_workflow"].includes(e?.code)
+          ["target_changed","already_answered","already_delivered","movement_not_ready","workflow_obligation_pending","outline_free_workflow","turn_lead_stop_confirm_required","promise_epoch_conflict","promise_state_conflict","missing_reconciliation_unit"].includes(e?.code)
             ? Response.json({error:{code:e.code,message:e instanceof LiveFault?e.message:
               e.code==="outline_free_workflow"?"This workflow has no outline to hold.":"Review the current turn before continuing.",
-              details:e.details}},{status:e.status}) : failure(e, log))
+              details:e.details}},{status:e.code==="outline_free_workflow"||e.code==="missing_reconciliation_unit"?422:e.status ?? 409}) : failure(e, log))
           .finally(()=>req.signal.removeEventListener("abort",disconnect));
         if (api && method!=="GET" && method!=="HEAD" && result && result.status>=400)
           flightLog.log(result.status>=500 ? "error":"warn",{...meta,event:"http.fault",

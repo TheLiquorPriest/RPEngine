@@ -72,7 +72,7 @@ export function conflict(): never {
   throw new ApiFault("head_seq_conflict", "This record changed. Refresh it and try again.");
 }
 export function denied(): never { throw new ApiFault("seat_forbidden", "This seat can’t use that view or action."); }
-export function locked(): never { throw new ApiFault("veil_locked", "Lift the curtain to use this view."); }
+export function locked(): never { throw new ApiFault("veil_locked", "Switch to Showrunner to use this view."); }
 export function required(): never { throw new ApiFault("auth_required", "Sign in to continue."); }
 export function one<T>(rows: readonly T[]): T { return rows[0] ?? missing(); }
 
@@ -89,8 +89,13 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     player_agency_violation: 409, ref_restrict_conflict: 409, swipe_causal_conflict: 409,
     schema_rollback_requires_backup: 409, conservation_undo_conflict: 409, referential_closure_conflict: 409,
     target_changed: 409, already_answered: 409, already_delivered: 409,
-    conflicts_unresolved: 409, blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
-    seat_fault: 502, internal_fault: 500 };
+    turn_lead_stop_confirm_required: 409, workflow_obligation_pending: 409, movement_not_ready: 409,
+    promise_epoch_conflict: 409, promise_state_conflict: 409, line_review_required: 409,
+    missing_outline: 409, missing_outcomes: 409, missing_turn_checkpoint: 409,
+    conflicts_unresolved: 409, outline_free_workflow: 422, missing_reconciliation_unit: 422,
+    invalid_workflow: 422, invalid_skip_span: 422, invalid_promise: 422, empty_reply: 422,
+    blueprint_budget_fault: 422, schema_invalid: 422, provider_policy_refusal: 502,
+    seat_fault: 502, claim_schema_unavailable: 503, internal_fault: 500 };
   // The supervisor serializes errors across worker boundaries. Keep only named domain faults.
   if (fault?.code === "blueprint_unique_key_conflict" || fault?.code === "branch_job_active") {
     const message = fault.code === "branch_job_active" ? "This branch has an active job." : "Another live record already uses this value.";

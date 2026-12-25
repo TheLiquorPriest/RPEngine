@@ -5,6 +5,7 @@ tools:
   - epistemic_query
   - canon_check
   - canon_read
+  - delegate
   - lore_propose
   - friction
   - say

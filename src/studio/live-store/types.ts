@@ -66,8 +66,8 @@ export interface LiveSeat {
   cacheHitRatio?:number; currentToolLabel?:string;
 }
 export interface ShowrunnerLiveBoardView {
-  veil:"showrunner"; runEnvelope:{turnSeq:number;takeId:string;beatIndex:number;pathEpoch:number;stateSeq:number;workflowId:string;startedAtMs?:number}|null;
-  lanes:readonly {laneId:string;label:string;seatIds:readonly string[]}[]; seats:readonly LiveSeat[];
+  veil:"showrunner"; runEnvelope:{turnSeq:number;takeId:string;beatIndex:number;pathEpoch:number;stateSeq:number;workflowId:string;startedAtMs?:number;executionRev?:string}|null;
+  lanes:readonly {laneId:string;label:string;seatIds:readonly string[];executionRev?:string}[]; seats:readonly LiveSeat[];
   knots:readonly {beatIndex:number;acousticZoneId:string;joinedAtSeq:number;partedAtSeq?:number}[];
   waitEdges:readonly {fromNodeId:string;toNodeIds:readonly string[]}[];
   obligations:OutlineAmendReply|null; panes:readonly {windowId:string;title:string;revision:number}[];
@@ -76,7 +76,8 @@ export interface ShowrunnerLiveBoardView {
 }
 export interface SpoilerSafeSceneLiveView {
   veil:"down"; onStageSpeakers:readonly {knownName:string;speakerColor?:string}[];
-  roomFloorPlan?:Readonly<Record<string,unknown>>; streamedBeats:readonly {beatIndex:number;text:string}[];
+  roomFloorPlan?:Readonly<Record<string,unknown>>;
+  streamedBeats:readonly {beatIndex:number;text:string;partName?:string;speakerSpans?:readonly {start:number;end:number;speakerEntityId:string}[]}[];
   needsYouNow:readonly WaitingDecisionItem[]; settlementStatus:"idle"|"updating"; canStop:boolean; canSwitchToShowrunner:boolean;
 }
 export interface LiveSnapshot {

@@ -2,19 +2,6 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
-## 4.1.1.7.00 "Gorbadoc" (alpha), 25 Dec 2026
-
-Paired with RPH `2.1.1.15.00` "Hardbottle" and `pi-multiplex` `1.0.0`.
-
-Before you press Update: this build upgrades the local world database to schema version 52 and automatically takes a verified pre-upgrade backup before migrating.
-
-### Added
-
-- **Autonomous parallel Company runtime:** The Author leads the full 16-role Company—including the renamed Stage Director—in parallel over RPH's quiescence-safe room waits, wait-graph cycle protection, membership intervals, and live Beat Outline amendments with release holds, alongside opt-in Direct Pass-Through and Pre-Draft / Pre-Release checkpoints for Another Telling and Replay Afresh.
-- **Live controls, steering and exact-call decision gates:** Added live steering with pre-admission edit/withdraw/wake, orthogonal run holds and standing pauses, mid-run model and effort hot-swaps, target-checked stop controls, dynamic structural claim leases for pipelined turns, and exact-call Needs You Now decision resolution.
-- **Serialized world settlement and worker-free context curation:** Replaced background settlement shortcuts with a serialized Clerk, Keeper and Stage Director pipeline over a durable pending world-details ledger, paired with zero-worker Context Windows and Workspace Files browsing, paged UTF-8 slices for large cold archives, and per-half turn context exclusion.
-- **Streaming campaign hydration and epistemic safeguards:** Added streaming campaign and cold-chunk window hydration with additive supplement classification, atomic conservation-group Undo, symmetric theft and planting inventory awareness, muffled acoustic tokens, Permitted Character Error retcon preservation, and a Day-1 World Book mutable-state disclaimer.
-
 ## 4.1.1.6.02 "Ferumbras" (alpha), 22 Dec 2026
 
 Paired with RPH `2.1.1.14.01` "Greenholm" and `pi-multiplex` `1.0.0`.

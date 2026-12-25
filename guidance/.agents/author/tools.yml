@@ -8,6 +8,10 @@ tools:
   - write_reply
   - reply_edit
   - reply_release
+  - outline_lock
+  - outline_amend
+  - promise_file
+  - delegate
   - lore_propose
   - picture_draw
   - friction

@@ -75,7 +75,11 @@ export type MacroSurface = Static<typeof macroSurfaceSchema>;
 export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "membrane_forbidden", "veil_locked", "owner_consent_required", "not_found",
   "head_seq_conflict", "blueprint_unique_key_conflict", "branch_job_active", "protected_unknown_locked", "conflicts_unresolved", "blueprint_budget_fault", "schema_invalid", "provider_policy_refusal",
   "seat_fault", "player_agency_violation", "ref_restrict_conflict", "swipe_causal_conflict", "schema_rollback_requires_backup",
-  "conservation_undo_conflict", "referential_closure_conflict", "target_changed", "already_answered", "already_delivered", "internal_fault"]);
+  "conservation_undo_conflict", "referential_closure_conflict", "target_changed", "already_answered", "already_delivered",
+  "turn_lead_stop_confirm_required", "outline_free_workflow", "workflow_obligation_pending", "movement_not_ready",
+  "missing_reconciliation_unit", "promise_epoch_conflict", "promise_state_conflict", "line_review_required",
+  "invalid_workflow", "invalid_skip_span", "invalid_promise", "missing_outline", "empty_reply", "missing_outcomes",
+  "missing_turn_checkpoint", "claim_schema_unavailable", "internal_fault"]);
 export type ApiErrorCode = Static<typeof apiErrorCodeSchema>;
 export const principalKindSchema = oneOf(["owner", "seat_player", "hud_companion"]);
 export type PrincipalKind = Static<typeof principalKindSchema>;
@@ -142,7 +146,7 @@ export const castEpisodeSchema = obj({
 export type CastEpisode = Immutable<Static<typeof castEpisodeSchema>>;
 export const beliefSubjectKindSchema = oneOf(["person", "collective", "place", "item", "wiki"]);
 export type BeliefSubjectKind = Static<typeof beliefSubjectKindSchema>;
-export const beliefStanceSchema = oneOf(["certain", "suspects", "rationalizing", "doubts", "dismisses", "deceived"]);
+export const beliefStanceSchema = oneOf(["certain", "suspects", "rationalizing", "conflicted", "doubts", "dismisses", "deceived"]);
 export type BeliefStance = Static<typeof beliefStanceSchema>;
 export const beliefEpistemicModeSchema = oneOf(["firsthand", "hearsay", "testimony", "authored_stance", "inferred", "dreamed", "rationalized"]);
 export type BeliefEpistemicMode = Static<typeof beliefEpistemicModeSchema>;
@@ -490,7 +494,8 @@ export const castSeatConfigSchema = obj({
     scarsAndTraumas: arr(str()), instinctiveReflexes: arr(str()), originLensIds: ids,
     standingGraph: map(obj({ targetEntityId: opt(name), trust: num(), affection: num(), leverage: str(),
       summary: str(), updatedAtStateSeq: seq })), pendingGrowthProposals: arr(tier3GrowthProposalSchema) }),
-  speakerColorOklch: opt(name), workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq), deleted: bool(),
+  speakerColorOklch: opt(name), workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq),
+  spiritHardHaltTriggers: opt(arr(str())), deleted: bool(),
 });
 export type CastSeatConfig = Immutable<Static<typeof castSeatConfigSchema>>;
 

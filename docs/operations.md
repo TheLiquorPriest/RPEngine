@@ -153,6 +153,30 @@ Inputs — `actorId`, `expectedHeadSeq?`, `realityId?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/cast/:actorId/encode-now`
 
+### `outline_amend`
+
+Begin, relock or cancel an incremental amendment of the locked Beat Outline.
+
+Inputs — `action`, `expectedRevision`, `beats?`, `reason?`
+
+| Field | Meaning |
+| --- | --- |
+| `action` | Amendment transition: begin, save_relock or cancel. |
+| `expectedRevision` | Current outline revision being amended. |
+| `beats` | Updated beats when saving and relocking the amended outline. |
+| `reason` | Why play or a cast objection required amending the plan. |
+
+### `outline_lock`
+
+Create or lock the Beat Outline before dispatching live beats or releasing prose.
+
+Inputs — `beats`, `expectedRevision?`
+
+| Field | Meaning |
+| --- | --- |
+| `beats` | Ordered list of beats with id, content and optional placeId, acousticZoneId and members. |
+| `expectedRevision` | Expected current outline revision when updating an existing draft. |
+
 ### `picture_draw`
 
 Draw a moment from the story as the intended viewer could see it.
@@ -176,6 +200,25 @@ Place a body or vehicle at a reachable position.
 Inputs — `entityId`, `input`
 
 Shared route `PUT /api/v1/worlds/:worldId/branches/:branchId/entities/:entityId/pose`
+
+### `promise_file`
+
+File a world detail promise to settle in topological order after release.
+
+Inputs — `promiseId?`, `kind`, `publicTitle`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec`
+
+| Field | Meaning |
+| --- | --- |
+| `promiseId` | Optional stable identifier for this promise. |
+| `kind` | Promise category: inventory_currency, spatial_travel, entity_detail, clock_obligation or consequence_ruling. |
+| `publicTitle` | Plain-language title for the pending world detail. |
+| `beatIndex` | Zero-based beat index this promise belongs to. |
+| `canonicalTargetId` | Canonical entity, place or target identifier for deduplication. |
+| `reconciliationUnitKey` | Single-owner key required for monetary or inventory postings. |
+| `dependsOnIds` | Parent promise IDs that must settle before this promise. |
+| `affectedWorkspaceIds` | World workspace identifiers affected during settlement. |
+| `witnessSeatIds` | Seat identifiers witnessing this detail. |
+| `spec` | Structured delivery payload reconciled against released prose and canon. |
 
 ### `reality_link`
 

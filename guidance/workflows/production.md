@@ -6,7 +6,7 @@ requiredArtifacts:
     kind: BeatOutline
     mustLock: true
     requiresFreshLock: outline
-    before: [reply_release]
+    before: [reply.release]
 ---
 Build the Beat Outline back from the question the reply must leave open. Set each beat's people, place, hour, mode, dependencies and burden. The GM grounds the room, the Co-Writer traces obligations and the Stage Director seats the collision. Lock the current revision before dispatch. Give each participant only their view.
 

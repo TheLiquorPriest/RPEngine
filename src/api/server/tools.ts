@@ -2,7 +2,7 @@
 // Reuse route schemas for shared operations. Private calls use the mind's own caller checks.
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
 import { join } from "node:path";
-import { arr, bool, compile, int, map, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, map, oneOf, unknown, obj, opt, str, type Schema } from "@earendil-works/pi-schema";
 import { createSession } from "@earendil-works/pi-durable";
 import { MuxArtifactDocFamily, MuxArtifactPartDocFamily } from "pi-multiplex";
 import { openPostgresStorage, openSessionClient, seatId, type RphDaemonHandle, type RphDaemonOptions } from "rp-harness";
@@ -56,6 +56,28 @@ const custom={
   write_reply:obj({ artifactId:id,part:id,content:str({minLength:1}),beats:arr(id),expectedRevision:seq }),
   reply_edit:obj({ artifactId:id,part:id,expectedRevision:seq,patch:str({minLength:1}) }),
   reply_release:obj({ artifactId:id,through:opt(id),expectedRevision:seq }),
+  promise_file:obj({
+    promiseId:opt(id),
+    kind:oneOf(["inventory_currency","spatial_travel","entity_detail","clock_obligation","consequence_ruling"]),
+    publicTitle:label,
+    beatIndex:opt(seq),
+    canonicalTargetId:opt(id),
+    reconciliationUnitKey:opt(id),
+    dependsOnIds:opt(arr(id)),
+    affectedWorkspaceIds:opt(arr(id)),
+    witnessSeatIds:opt(arr(id)),
+    spec:map(unknown()),
+  }),
+  outline_lock:obj({
+    beats:arr(obj({ id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) })),
+    expectedRevision:opt(seq),
+  }),
+  outline_amend:obj({
+    action:oneOf(["begin","save_relock","cancel"]),
+    expectedRevision:seq,
+    beats:opt(arr(obj({ id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) }))),
+    reason:opt(label),
+  }),
 };
 function roleFor(actor:string):SeatRole {
   if (actor==="lead") return "Author";
