@@ -23,7 +23,7 @@ import { LiveFault } from "../routes/live-control";
 import { authentication, authorizeRequest, ownerKey, projectSystem } from "../auth";
 import { chordBridge } from "../chord";
 import { mcp } from "../mcp";
-import { branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
+import { ApiFault, branchKey, checkId, denied, failure, invalid, json, missing, pathParts, readInput, type Viewer } from "./wire";
 import { configureFlightLog, flightLog as defaultFlightLog } from "../../kernel/log";
 import { createProviders, type ModelSelection } from "./providers";
 import { drainTurns, turnsFor, type FlightLogger } from "./active-turns";
@@ -45,6 +45,21 @@ export interface RpeV5Options {
 }
 const version = process.env.LRE_BUILD_ID ?? "dev";
 const source = import.meta.url.endsWith(".ts");
+const turnMessages = {
+  outline_free_workflow: "This workflow has no outline to hold.",
+  missing_reconciliation_unit: "Choose a unit for this change before continuing.",
+  promise_dependency_conflict: "Review the dependencies between pending world details.",
+  promise_canon_conflict: "A pending world detail conflicts with canon.",
+  promise_posting_conflict: "The pending change could not be recorded. Review the current state.",
+  missing_promise_delivery: "The pending world detail has no change to apply.",
+  line_scene_required: "Continue as a scene to resolve this change.",
+  draft_unapproved: "The draft still needs approval before release.",
+  invalid_artifact: "The outline or draft could not be saved.",
+  auto_mend_unavailable: "Automatic repair is unavailable. Choose another recovery action.",
+  missing_revision: "Supply a revision before continuing.",
+  confirmation_required: "Confirm before removing unstarred takes.",
+  page_too_large: "Choose a smaller page or a narrower selection.",
+};
 const security = {
   "content-security-policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store",
@@ -435,12 +450,20 @@ async function startRuntime(options:RpeV5Options) {
           if (req.signal.aborted) disconnect();
           else req.signal.addEventListener("abort",disconnect,{once:true,passive:true});
         }
-        const result = await fetch(req, server,meta).catch(e => req.signal.aborted ? new Response(null,{status:499}) :
-          e instanceof LiveFault || e?.code==="player_agency_violation" && e.status===403 ||
-          ["target_changed","already_answered","already_delivered","movement_not_ready","workflow_obligation_pending","outline_free_workflow","turn_lead_stop_confirm_required","promise_epoch_conflict","promise_state_conflict","missing_reconciliation_unit"].includes(e?.code)
-            ? Response.json({error:{code:e.code,message:e instanceof LiveFault?e.message:
-              e.code==="outline_free_workflow"?"This workflow has no outline to hold.":"Review the current turn before continuing.",
-              details:e.details}},{status:e.code==="outline_free_workflow"||e.code==="missing_reconciliation_unit"?422:e.status ?? 409}) : failure(e, log))
+        const result = await fetch(req, server,meta).catch(e => {
+          if (req.signal.aborted) return new Response(null,{status:499});
+          if (Object.hasOwn(turnMessages,e?.code)) {
+            const code=e.code as keyof typeof turnMessages;
+            const details=e.artifactId ? {...e.details,artifactId:e.artifactId,turnSeq:e.turnSeq} : e.details;
+            return failure(new ApiFault(code,turnMessages[code],details),log);
+          }
+          if (e instanceof LiveFault || e?.code==="player_agency_violation" && e.status===403 ||
+            ["target_changed","already_answered","already_delivered","movement_not_ready","workflow_obligation_pending",
+              "turn_lead_stop_confirm_required","promise_epoch_conflict","promise_state_conflict"].includes(e?.code))
+            return Response.json({error:{code:e.code,message:e instanceof LiveFault ? e.message :
+              "Review the current turn before continuing.",details:e.details}},{status:e.status ?? 409});
+          return failure(e, log);
+        })
           .finally(()=>req.signal.removeEventListener("abort",disconnect));
         if (api && method!=="GET" && method!=="HEAD" && result && result.status>=400)
           flightLog.log(result.status>=500 ? "error":"warn",{...meta,event:"http.fault",

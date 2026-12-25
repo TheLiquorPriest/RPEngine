@@ -78,6 +78,9 @@ export const apiErrorCodeSchema = oneOf(["auth_required", "seat_forbidden", "mem
   "conservation_undo_conflict", "referential_closure_conflict", "target_changed", "already_answered", "already_delivered",
   "turn_lead_stop_confirm_required", "outline_free_workflow", "workflow_obligation_pending", "movement_not_ready",
   "missing_reconciliation_unit", "promise_epoch_conflict", "promise_state_conflict", "line_review_required",
+  "promise_dependency_conflict", "promise_canon_conflict", "promise_posting_conflict", "missing_promise_delivery",
+  "line_scene_required", "draft_unapproved", "invalid_artifact", "auto_mend_unavailable",
+  "missing_revision", "confirmation_required", "page_too_large",
   "invalid_workflow", "invalid_skip_span", "invalid_promise", "missing_outline", "empty_reply", "missing_outcomes",
   "missing_turn_checkpoint", "claim_schema_unavailable", "internal_fault"]);
 export type ApiErrorCode = Static<typeof apiErrorCodeSchema>;

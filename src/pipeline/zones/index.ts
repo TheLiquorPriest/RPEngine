@@ -28,7 +28,7 @@ export type ChronicleContext = {
 export function includeChronicleContext(part:ChronicleContext,currentTurnSeq=Infinity) {
   if (part.turnSeq>=currentTurnSeq) return true;
   const side=part.side ?? "reply";
-  return !(side!=="reply" && (part.excludePlayerInput || part.sendTimeLeaveOut) || side!=="player" && part.excludeAiReply);
+  return !(side!=="reply" && part.excludePlayerInput || side!=="player" && part.excludeAiReply);
 }
 
 export interface SeatPrompt {

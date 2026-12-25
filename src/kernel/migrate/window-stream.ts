@@ -49,6 +49,11 @@ class Cold {
     await this.tx`delete from rpe_v5.rpe_window_cold_chunk where world_id=${this.world} and content_sha256=${this.key}`;
   }
   async finish(metadata:Record<string,unknown>):Promise<WindowText> {
+    // The edit history can overflow one block even when the surviving text fits.
+    if (!this.written && this.length<=block) {
+      const payload=this.bytes.subarray(0,this.length);
+      return {hash:this.digest.update(payload).digest("hex"),size:this.length,text:decode(payload),cold:false,metadata};
+    }
     while (this.length) await this.flush();
     const hash=this.digest.digest("hex");
     await this.tx`insert into rpe_v5.rpe_window_cold_chunk

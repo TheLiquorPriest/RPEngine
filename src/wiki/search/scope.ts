@@ -48,7 +48,8 @@ export type Tier2BackstageSubfacet=typeof tier2Subfacets[number];
 
 export function visibleTier(sql:Db,v:Viewer) {
   const role=v.seatRole?.toLowerCase().replace(/[ _]/g,"-");
-  if (v.omniscient && role && ["author","co-writer","gm","lead","showrunner"].includes(role)) return sql`true`;
+  if (v.omniscient && role && ["author","co-writer","gm","co-gm","keeper","stage-director",
+    "workshop-architect","workshop","assistant","lead","company","showrunner"].includes(role)) return sql`true`;
   const atmosphere=v.omniscient && (role==="narrator" || role==="editor");
   return sql`(not needs_public_review and (epistemic_tier<>'meta_secret'
     or (${atmosphere} and tier2_subfacet='atmosphere_voice')))`;
@@ -60,7 +61,7 @@ export class WikiError extends Error {
   }
 }
 export class VeilLockedError extends WikiError {
-  constructor() { super(403, "veil_locked", "Lift the curtain to see full canon."); }
+  constructor() { super(403, "veil_locked", "Switch to Showrunner to see full canon."); }
 }
 export class SeatForbiddenError extends WikiError {
   constructor() { super(403, "seat_forbidden", "This view is unavailable to your seat."); }

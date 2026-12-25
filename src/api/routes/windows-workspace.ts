@@ -46,13 +46,19 @@ function artifacts(sql:Database,cut:Cut,desk:boolean,content=false,atPath?:strin
 // A migrated desk is one ordered collection, even if it also has an RPH mirror.
 function deskParts(sql:Database,cut:Cut,tombstones=false) {
   return sql`select * from (select d.*,max(state_seq) over(partition by win) win_rev
-    from (select a.*,coalesce(nullif(metadata_jsonb->>'windowName',''),
+    from (select a.*,aliases.legacy,coalesce(aliases.canonical,nullif(metadata_jsonb->>'windowName',''),
       case when rel_path like 'windows/%/parts/%' then split_part(substr(rel_path,9),'/parts/',1)
         when rel_path like 'windows/%/%' then split_part(rel_path,'/',2)
         when rel_path like '%/parts/%' then split_part(rel_path,'/parts/',1) end,rel_path) win,
     coalesce(metadata_jsonb->>'partName',rel_path) part,
     case when metadata_jsonb->>'order' ~ '^[0-9]+$' then (metadata_jsonb->>'order')::numeric end pos
-    from (${artifacts(sql,cut,true,false,undefined,true)}) a) d) revisions
+    from (${artifacts(sql,cut,true,false,undefined,true)}) a
+    left join (values ('author/notebook','author-notebook'),('gm/table','gm-table'),
+      ('stage-director/tables','stage-director-tables'),('clerk/desk','clerk-desk')) aliases(legacy,canonical)
+      on case when nullif(metadata_jsonb->>'windowName','') is not null
+        then metadata_jsonb->>'windowName' in (aliases.legacy,aliases.canonical)
+        else starts_with(rel_path,'windows/'||aliases.legacy||'/') or starts_with(rel_path,aliases.legacy||'/parts/')
+          or starts_with(rel_path,'windows/'||aliases.canonical||'/') end) d) revisions
     ${tombstones ? sql`` : sql`where not deleted`}`;
 }
 export function deskRevisions(sql:Database,cut:Cut,names:readonly string[]) {
@@ -63,9 +69,14 @@ function windowRows(sql:Database,cut:Cut,selection?:string) {
   const session=cut.rphSessionId;
   const numeric=Number(selection?.split(".")[1]);
   const doc=Number.isSafeInteger(numeric) ? numeric : -1;
-  return sql`with desk as (${deskParts(sql,cut,true)}), names as (
+  // Campaign hydration hashes the original name. Match both spellings and
+  // their UUID mirrors while keeping the source path intact for byte reads.
+  return sql`with desk as (${deskParts(sql,cut,true)}), spellings as (
+    select world_id,branch_id,win from desk
+    union select world_id,branch_id,legacy from desk where legacy is not null
+  ), names as (
     select win,encode(sha256(convert_to('['||to_json(world_id)::text||','||to_json(branch_id)::text||','||
-      to_json(win)::text||']','UTF8')),'hex') h from desk group by world_id,branch_id,win
+      to_json(win)::text||']','UTF8')),'hex') h from spellings
   ), mirrors as (
     select 'window-'||substr(h,1,8)||'-'||substr(h,9,4)||'-5'||substr(h,14,3)||'-a'||substr(h,18,3)||'-'||substr(h,21,12) artifact
     from names union select win from names

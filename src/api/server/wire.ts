@@ -91,6 +91,9 @@ export function failure(error: unknown, log: (e: unknown) => void) {
     target_changed: 409, already_answered: 409, already_delivered: 409,
     turn_lead_stop_confirm_required: 409, workflow_obligation_pending: 409, movement_not_ready: 409,
     promise_epoch_conflict: 409, promise_state_conflict: 409, line_review_required: 409,
+    promise_dependency_conflict: 409, promise_canon_conflict: 409, promise_posting_conflict: 409,
+    missing_promise_delivery: 409, line_scene_required: 409, draft_unapproved: 409, invalid_artifact: 409,
+    auto_mend_unavailable: 409, confirmation_required: 409, missing_revision: 422, page_too_large: 413,
     missing_outline: 409, missing_outcomes: 409, missing_turn_checkpoint: 409,
     conflicts_unresolved: 409, outline_free_workflow: 422, missing_reconciliation_unit: 422,
     invalid_workflow: 422, invalid_skip_span: 422, invalid_promise: 422, empty_reply: 422,
@@ -103,7 +106,7 @@ export function failure(error: unknown, log: (e: unknown) => void) {
   }
   if (fault?.name === "Error" && Object.hasOwn(status,fault.code)) {
     const interrupted = error as { artifactId?: string; turnSeq?: number; status?: number };
-    const codeStatus = interrupted.status ?? status[fault.code];
+    const codeStatus = status[fault.code] ?? interrupted.status;
     const details = interrupted.artifactId
       ? { ...fault.details, artifactId: interrupted.artifactId, turnSeq: interrupted.turnSeq }
       : fault.details;

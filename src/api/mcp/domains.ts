@@ -6,7 +6,9 @@ import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
 import type { Database } from "../../kernel/cow/read";
 import { lockBranch } from "../../kernel/cow/write";
 import { recallMemories, selfRow } from "../../minds/tiers";
+import { lineage } from "../../minds/tiers/access";
 import { inspectEpistemicDivergence } from "../../minds/membrane/read";
+import { visibleTurn } from "../../pipeline/phase-a/store";
 import { SEAT_EPISTEMIC_MATRIX, assertSeatToolAllowed } from "../../pipeline/seats";
 import { readChronicleWindow, readTurnForensics } from "../../pipeline/situations";
 import { createCanonProposal } from "../../wiki/proposals";
@@ -144,11 +146,27 @@ export function registerDomains(registry:McpActionRegistry,s:Scope) {
   if (has("chronicle_span")) concordance.push(tool("chronicle_span",obj({fromTurnSeq:seq,toTurnSeq:seq,
     includeReceipts:opt(bool()),includeDiffs:opt(bool())}),c,async(ctx,q)=>{
     if (q.fromTurnSeq>q.toTurnSeq || q.toTurnSeq-q.fromTurnSeq>=100) invalid();
-    const result=await readChronicleWindow(ctx.sql,{...ref(ctx),afterTurnSeq:q.fromTurnSeq-1,beforeTurnSeq:q.toTurnSeq+1,limit:100});
+    const {sql}=ctx;
+    const result=await readChronicleWindow(sql,{...ref(ctx),veilOpen:company,
+      afterTurnSeq:q.fromTurnSeq-1,beforeTurnSeq:q.toTurnSeq+1,limit:100});
     if (!q.includeDiffs && !q.includeReceipts) return result;
     if (!company) denied();
+    if (!result.items.length) return result;
+    // Tool pages omit the flags as well as the muted prose. Resolve the
+    // winning take first so an excluded child never exposes its parent.
+    const cut={...ref(ctx),asOfStateSeq:result.headSeq};
+    const rows=await sql`WITH ${lineage(sql,cut)}, selected AS (
+      SELECT DISTINCT ON (c.turn_seq) c.turn_seq,c.active_take_id,c.exclude_player_input,c.exclude_ai_reply
+      FROM lineage l JOIN rpe_v5.rpe_chronicle_turn c ON ${visibleTurn(sql)}
+      WHERE c.turn_seq=ANY(${result.items.map(item=>item.turnSeq)}::bigint[])
+      ORDER BY c.turn_seq,l.hop DESC)
+      SELECT turn_seq,active_take_id FROM selected WHERE NOT exclude_player_input AND NOT exclude_ai_reply
+      LIMIT ${result.items.length}`;
+    const allowed=new Map(rows.map(r=>[Number(r.turn_seq),r.active_take_id]));
     const items=await Promise.all(result.items.map(async item=>{
-      const {receipts}=await readTurnForensics(ctx.sql,{...ref(ctx),turnSeq:item.turnSeq,limit:Math.ceil(200/result.items.length)});
+      if (allowed.get(item.turnSeq)!==item.activeTakeId) return item;
+      const {receipts,takeId}=await readTurnForensics(sql,{...cut,turnSeq:item.turnSeq,limit:Math.ceil(200/result.items.length)});
+      if (takeId!==item.activeTakeId) return item;
       return {...item,...q.includeReceipts && {receipts},...q.includeDiffs && {
         diffs:receipts.map((r:Args)=>({before:r.before_slice,after:r.after_slice}))}};
     }));

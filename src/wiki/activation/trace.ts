@@ -64,38 +64,39 @@ export async function readCanonArticleForSeat(sql:Db,s:WikiScope,q:{
     if (!v.omniscient && q.seatId && !seatKeys(q.seatId).some(id=>seatKeys(v.seat).includes(id)))
       throw new SeatForbiddenError();
     const seatId=q.seatId ?? v.seat;
-    if (!seatId) missing();
-    const [trace]=await tx`select state_seq,seat_role,literary_turn_seq,take_id,beat_index
+    // A live trace records the pending commit, one state beyond the caller's
+    // read cut. Standing reads must not mark an unrelated previous take.
+    const [trace]=seatId && (q.takeId || q.turnSeq!=null) ? await tx`select seat_role,literary_turn_seq,take_id,beat_index
       from rpe_v5.rpe_turn_seat_context_trace where world_id=${s.worldId} and branch_id=${s.branchId}
-      and seat_id=${seatId} ${q.asOfStateSeq==null ? tx`` : tx`and state_seq<=${q.asOfStateSeq}`}
+      and seat_id=${seatId} ${q.takeId || q.asOfStateSeq==null ? tx`` : tx`and state_seq<=${q.asOfStateSeq}`}
       ${q.turnSeq==null ? tx`` : tx`and literary_turn_seq=${q.turnSeq}`}
       ${q.takeId ? tx`and take_id=${q.takeId}` : tx``}
       ${q.beatIndex==null ? tx`` : tx`and beat_index=${q.beatIndex}`}
-      order by state_seq desc,literary_turn_seq desc,beat_index desc limit 1 for update`;
-    if (!trace) missing();
+      order by state_seq desc,literary_turn_seq desc,beat_index desc limit 1 for update` : [];
     // A historical handle can only narrow the running seat's authority.
     // Check both roles so a stale high-privilege trace cannot widen a tool.
-    const cast=castRole(s.seatRole) || castRole(trace.seat_role) || castRole(seatId);
+    const cast=castRole(s.seatRole) || castRole(trace?.seat_role) || castRole(seatId);
     const scope=cast ? {...s,viewerSeatId:v.seat || seatId,veilState:"down" as const} : s;
-    const doc=await compileWikiArticle(tx,scope,{slugOrHandle:q.slug,
-      asOfStateSeq:Number(trace.state_seq),lens:viewer(scope).omniscient ? "omniscient" : "spoiler_safe"});
     const lens=viewer(scope);
+    const doc=await compileWikiArticle(tx,scope,{slugOrHandle:q.slug,
+      asOfStateSeq:q.asOfStateSeq,lens:lens.omniscient ? "omniscient" : "spoiler_safe"});
     const [info]=await tx`with ${lineage(tx,scope,lens,doc.asOfStateSeq)},
       latest as (${revisions(tx,scope,tx`a.slug=${doc.slug} or a.public_slug=${doc.slug}`)})
       select native_activation,legacy_trigger_facet,${suppressedLegacy(tx,scope)} suppressed
-      from latest where ${visibleDoc(tx,lens)} and ${visibleTier(tx,{...lens,seatRole:trace.seat_role})}
+      from latest where ${visibleDoc(tx,lens)}
+        ${trace ? tx`and ${visibleTier(tx,{...lens,seatRole:trace.seat_role})}` : tx``}
         and state_seq=${doc.stateSeq} and
         ${lens.omniscient ? tx`slug` : tx`coalesce(public_slug,slug)`}=${doc.slug} limit 1`;
     if (!info || info.suppressed) missing();
     const stamp=unboundLegacy(info.native_activation,info.legacy_trigger_facet)
       ? await worldBookDisclaimer(tx,scope,doc.asOfStateSeq) : undefined;
-    const opened=await markCanonSlugOpened(tx,{worldId:s.worldId,branchId:s.branchId,seatId,slug:doc.slug,
+    // Remembered and newly written articles need no available-on-request entry.
+    if (trace) await markCanonSlugOpened(tx,{worldId:s.worldId,branchId:s.branchId,seatId,slug:doc.slug,
       turnSeq:Number(trace.literary_turn_seq),takeId:trace.take_id,beatIndex:trace.beat_index});
-    if (!opened) missing();
     const fences=await readRetconFences(tx,scope,doc.asOfStateSeq);
     return {slug:doc.slug,title:applyContinuity(doc.title,fences),markdown:[stamp,applyContinuity(doc.markdown,fences)].filter(Boolean).join("\n\n"),
       ...(stamp && {rank:2}),
       epistemicTier:doc.epistemicTier,
-      stateSeq:doc.stateSeq,asOfStateSeq:doc.asOfStateSeq,opened};
+      stateSeq:doc.stateSeq,asOfStateSeq:doc.asOfStateSeq,opened:true};
   });
 }
