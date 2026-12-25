@@ -47,7 +47,7 @@ export class ClaimGate implements AsyncDisposable {
   private serial=Promise.resolve();
   private generation=0;
   private resolving=false;
-  private held=false;
+  private held?:"hold_turn"|"resume_holder";
   private stopped=false;
   private lost?:unknown;
   private wake?:()=>void;
@@ -152,6 +152,13 @@ export class ClaimGate implements AsyncDisposable {
     const {worldId,branchId}=this.ref;
     this.resolving=true;
     try {
+      if (verb==="resume_holder") {
+        // take() is parked on wake. Stop renewal before reserving a
+        // connection, then retry the entire footprint after settlement.
+        this.generation++;
+        this.timers.clearAll();
+        await this.renew;
+      }
       await this.sql.begin(async tx=>{
         const [same]=await tx`SELECT 1 FROM rpe_v5.rpe_structural_claim_lease
           WHERE world_id=${worldId} AND branch_id=${branchId} AND claim_key=${holder.claim_key}
@@ -160,6 +167,7 @@ export class ClaimGate implements AsyncDisposable {
         if (!same) throw problem("target_changed",409);
         await act(verb);
         if (verb==="hold_turn") return;
+        if (verb==="resume_holder") await this.releaseEpochs([...this.epochs],"released",tx);
         // Resume and supersede both fence stale writes. The holder must
         // reacquire an epoch before publishing any new work.
         const now=Date.now();
@@ -169,12 +177,21 @@ export class ClaimGate implements AsyncDisposable {
           AND holder_status=${holder.holder_status}`;
       });
       this.contention=undefined;
-      this.held=verb==="hold_turn";
-      if (!this.held) this.wake();
+      if (verb==="resume_holder") this.epochs.clear();
+      if (verb==="supersede_requeue") this.wake();
+      else this.held=verb;
       this.change?.();
+    } catch (error) {
+      if (verb==="resume_holder" && this.epochs.size && !this.suspended && !this.stopped) {
+        this.timers.clearAll();
+        this.schedule();
+      }
+      throw error;
     } finally {this.resolving=false;}
   }
-  resumeWait() { if (this.held) {this.held=false;this.wake?.();} }
+  resumeWait(reason:"hold_turn"|"resume_holder"="hold_turn") {
+    if (this.held===reason) {this.held=undefined;this.wake?.();}
+  }
   async assertOwned(tx:TransactionSql) {
     if (this.suspended || this.stopped) throw problem("target_changed",409);
     if (this.lost) throw this.lost;
@@ -187,10 +204,10 @@ export class ClaimGate implements AsyncDisposable {
     if (rows.length!==this.epochs.size || rows.some(r=>this.epochs.get(r.claim_key)!==Number(r.lease_epoch)))
       throw problem("target_changed",409);
   }
-  private async releaseEpochs(entries:[string,number][],status:"paused"|"faulted"|"released") {
+  private async releaseEpochs(entries:[string,number][],status:"paused"|"faulted"|"released",sql:Sql|TransactionSql=this.sql) {
     if (!entries.length) return;
     const {worldId,branchId}=this.ref;
-    await this.sql`UPDATE rpe_v5.rpe_structural_claim_lease l SET holder_status=${status==="released"?"active":status},
+    await sql`UPDATE rpe_v5.rpe_structural_claim_lease l SET holder_status=${status==="released"?"active":status},
       expires_at=CASE WHEN ${status==="released"} THEN ${Date.now()} ELSE l.expires_at END FROM unnest(${entries.map(e=>e[0])}::text[],${entries.map(e=>e[1])}::bigint[]) r(k,epoch)
       WHERE l.world_id=${worldId} AND l.branch_id=${branchId} AND l.holder_run_id=${this.runId}
         AND l.claim_key=r.k AND l.lease_epoch=r.epoch`;
@@ -207,8 +224,7 @@ export class ClaimGate implements AsyncDisposable {
     return this.serialize(async()=>{
       await this.renew;
       await this.releaseEpochs([...this.epochs],status);
-      // Retain both keys and epochs through a hold. Disposal must still
-      // release the exact rows even if the actor never wakes again.
+      // Retain keys and epochs through a hold so a live actor can resume.
       if (status==="released") {
         this.epochs.clear();
         this.required.clear();
@@ -250,7 +266,13 @@ export class ClaimGate implements AsyncDisposable {
   async [Symbol.asyncDispose]() {
     this.stopped=true;
     this.wake?.();
-    await this.yield("released");
-    this.timers[Symbol.dispose]();
+    this.resumed?.resolve();
+    try {
+      // A failed settlement hands ownership to the explicit retry or
+      // supersession decision. Expiring it here would let N+1 pass silently.
+      const settlement=this.stage==="clerk" || this.stage==="keeper" || this.stage==="castlife";
+      if (settlement && this.suspended) await this.transition;
+      else await this.yield("released");
+    } finally {this.timers[Symbol.dispose]();}
   }
 }

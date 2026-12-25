@@ -27,6 +27,7 @@ type Gate={itemId:string;runId:string;seatId:string;callId:string;revision:numbe
 export class CompanyRun {
   workflowId="auto";
   asOfStateSeq?:number;
+  replayBranch?:()=>Promise<string>;
   readonly filings=new Map<string,Filing>();
   retelling=false;
   readonly objections:Objection[]=[];
@@ -34,6 +35,8 @@ export class CompanyRun {
   readonly modelOverrides=new Map<string,Pick<Swap,"model"|"thinkingLevel"|"sampling">>();
   private configs=new Map<string,Promise<void>>();
   private approvals=new Set<string>();
+  private approvedBids=new Map<string,number>();
+  private beatApprovals=new Map<string,{revision:number;person:Participant;speech?:string}>();
   readonly conversations=new Map<string,number>();
   private watchedHolds=new Set<string>();
   private authorAmending=false;
@@ -145,8 +148,8 @@ export class CompanyRun {
     try { await Promise.race([promise,stop.promise]); }
     finally { this.signal?.removeEventListener("abort",abort); }
   }
-  async ask(kind:Gate["kind"],seatId:string,promptText:string,revision:number) {
-    const itemId=createHash("sha256").update(JSON.stringify([this.runId,kind,seatId,promptText,revision])).digest("hex");
+  async ask(kind:Gate["kind"],seatId:string,promptText:string,revision:number,decisionKey=promptText) {
+    const itemId=createHash("sha256").update(JSON.stringify([this.runId,kind,seatId,decisionKey,revision])).digest("hex");
     const artifactId="gate-"+itemId,ready=Promise.withResolvers<void>(),client=this.client;
     const prior=await client.readArtifact({id:artifactId});
     const saved=prior?.parts?.find(p=>p.partId==="answer");
@@ -173,21 +176,44 @@ export class CompanyRun {
     try { await this.wait(ready.promise);return answer; }
     finally {this.pending.delete(itemId);this.changed?.();}
   }
-  approved=(actorId:string,action:string)=>this.approvals.has(JSON.stringify([actorId,action,this.lockedRevision]));
-  async confirmSpirit(person:Participant,text:string) {
-    if (!person.human || person.mode!=="spirit" || !spiritTriggers(person,text).length) return false;
+  approved=(actorId:string,action:string)=>{
+    const beat=this.beatApprovals.get(actorId);
+    if (beat?.revision!==this.lockedRevision) return false;
+    const categories=spiritTriggers(beat.person,action);
+    return categories.length ? categories.every(category=>
+      this.approvals.has(JSON.stringify([actorId,category,beat.revision]))) : action===beat.speech;
+  };
+  async confirmSpirit(person:Participant,text:string,bid=true) {
+    if (!person.human || person.mode!=="spirit") return false;
     const revision=this.lockedRevision;
-    if (!this.approved(person.entityId,text)) {
-      if (await this.ask("player_question","character:"+person.entityId,text,revision)!=="approve") violation();
+    const keys=spiritTriggers(person,text).map(category=>JSON.stringify([person.entityId,category,revision]));
+    if (!keys.length) return false;
+    const pending=keys.filter(key=>!this.approvals.has(key));
+    if (pending.length) {
+      if (await this.ask("player_question","character:"+person.entityId,text,revision,JSON.stringify(pending))!=="approve") violation();
       if (revision!==this.lockedRevision) throw problem("target_changed",409);
-      this.approvals.add(JSON.stringify([person.entityId,text,revision]));
+      for (const key of pending) this.approvals.add(key);
     }
+    if (bid) this.approvedBids.set(person.entityId,revision);
     return true;
   }
   async checkMandates(beat:Beat,cast:readonly Participant[]) {
-    for (const {actorId,action} of attributedActs(beat)) {
+    // agency() immediately checks these same attributions. Carry a bid to
+    // its speaker's beat only, never to an unrelated mutation or later line.
+    const revision=this.lockedRevision,acts=attributedActs(beat);
+    this.beatApprovals.clear();
+    for (const {actorId,action} of acts) {
       const person=cast.find(p=>p.entityId===actorId);
-      if (person) await this.confirmSpirit(person,action);
+      if (!person || !person.human || person.mode!=="spirit") continue;
+      const triggered=await this.confirmSpirit(person,action,false);
+      if (revision!==this.lockedRevision) throw problem("target_changed",409);
+      if (!triggered && this.approvedBids.get(actorId)!==revision) continue;
+      this.beatApprovals.set(actorId,{revision,person});
+    }
+    for (const {actorId,action,channel} of acts) {
+      const approval=this.beatApprovals.get(actorId);
+      if (approval && channel==="speech") approval.speech=action;
+      this.approvedBids.delete(actorId);
     }
   }
   async arm(armed:boolean) {

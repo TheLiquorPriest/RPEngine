@@ -98,7 +98,8 @@ export async function settlementClaims(sql:Sql,ref:Envelope,stage:Stage,signal?:
     async fault() {
       const [held]=await sql`select 1 from rpe_v5.rpe_structural_claim_lease where world_id=${ref.worldId}
         and branch_id=${ref.branchId} and holder_run_id=${runId} and holder_status='paused' limit 1`;
-      await gate.yield(paused || held || signal?.aborted ? "paused" : "faulted");
+      if (signal?.aborted) return;
+      await gate.yield(paused || held ? "paused" : "faulted");
     },
     [Symbol.asyncDispose]:()=>gate[Symbol.asyncDispose](),
   };

@@ -75,12 +75,14 @@ export async function runPhaseB1Settlement(sql:Sql,ref:SettlementRequest,executo
     const result=await sql.begin(async tx=>{
       const head=await lockBranch(tx,target);
       const result=await settleLocked(tx,target,head,target.takeId,executor);
+      signal?.throwIfAborted();
       if (result.status==="settled") await leases.assert(tx);
       return result;
     });
     if (result.status==="faulted") await leases.fault();
     return {...result,elapsedMs:performance.now()-start};
   } catch (error) {
+    if (signal?.aborted) throw error;
     if (!await activeEpoch(sql,target)) return {stage,status:"superseded" as const,elapsedMs:performance.now()-start};
     await leases.fault();
     throw error;

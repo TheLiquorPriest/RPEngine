@@ -70,9 +70,9 @@ export async function saveHorizon(sql:Sql,client:SessionClient,plan:Deliberation
     const hash=new Bun.CryptoHasher("sha256").update(body).digest("hex");
     await tx`INSERT INTO rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,
       owner_seat_id,visibility,content_inline,byte_size,content_sha256,metadata_jsonb,updated_at)
-      VALUES(${worldId},${branchId},'window_desk',${"windows/author/notebook/"+takeId},${next.seq},
+      VALUES(${worldId},${branchId},'window_desk','windows/author-notebook/parts/horizon.md',${next.seq},
         'lead','company',${body},${Buffer.byteLength(body)},${hash},
-        ${json(tx,{title:"Author Notebook",role:"author",turnSeq,takeId,pathEpoch})},${Date.now()})`;
+        ${json(tx,{windowName:"author-notebook",title:"Author Notebook",role:"author",turnSeq,takeId,pathEpoch})},${Date.now()})`;
     return head.lastTurnSeq===turnSeq;
   });
   if (!publish) return;

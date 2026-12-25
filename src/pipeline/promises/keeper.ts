@@ -370,6 +370,7 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
     });
   } catch (error) {
     if (error instanceof EpochChanged) return superseded(ref);
+    if (hooks.signal?.aborted) throw error;
     const current=await sql.begin(async tx=>{
       await lockBranch(tx,ref);
       if (!await activeEpoch(tx,ref)) return false;

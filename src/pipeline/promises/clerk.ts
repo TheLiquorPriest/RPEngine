@@ -149,7 +149,9 @@ export async function filePromise(tx:TransactionSql,ref:TakeRef,item:PromiseFili
   if ((item.spec.posting || item.spec.preReleasePlan?.posting || item.spec.releasedProse?.posting) &&
       !item.reconciliationUnitKey?.trim()) throw problem("missing_reconciliation_unit",409);
   if (!item.promiseId || !item.publicTitle.trim() || item.dependsOnIds?.includes(item.promiseId)) throw problem("invalid_promise");
-  const inserted=await tx`insert into rpe_v5.rpe_promise_ledger
+  // Another Telling reopens the old suffix at this same head. Replace
+  // the filing, retaining delivery evidence only for the same posting unit.
+  const inserted=await tx`insert into rpe_v5.rpe_promise_ledger as prior
     (world_id,branch_id,promise_id,state_seq,reality_id,literary_turn_seq,take_id,beat_index,path_epoch,kind,status,
       canonical_target_id,reconciliation_unit_key,depends_on_ids,public_title,spec_jsonb,sovereignty_pole,sovereignty_snapshot,
       affected_workspace_ids,witness_seat_ids,created_at)
@@ -158,7 +160,20 @@ export async function filePromise(tx:TransactionSql,ref:TakeRef,item:PromiseFili
       ${item.dependsOnIds ?? []},${item.publicTitle},${json(tx,item.spec)},${item.sovereigntyPole},b.sovereignty_profile,
       ${item.affectedWorkspaceIds ?? []},${item.witnessSeatIds ?? []},${Date.now()}
     from rpe_v5.rpe_branch b join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id)
-    where b.world_id=${ref.worldId} and b.branch_id=${ref.branchId} and t.turn_seq=${ref.turnSeq} and t.active_take_id=${ref.takeId}`;
+    where b.world_id=${ref.worldId} and b.branch_id=${ref.branchId} and t.turn_seq=${ref.turnSeq} and t.active_take_id=${ref.takeId}
+    ON CONFLICT (world_id,branch_id,promise_id,state_seq) DO UPDATE SET
+      reality_id=excluded.reality_id,beat_index=excluded.beat_index,kind=excluded.kind,status=excluded.status,
+      canonical_target_id=excluded.canonical_target_id,reconciliation_unit_key=excluded.reconciliation_unit_key,
+      depends_on_ids=excluded.depends_on_ids,public_title=excluded.public_title,
+      spec_jsonb=case when prior.reconciliation_unit_key=excluded.reconciliation_unit_key
+        and prior.spec_jsonb ? 'priorPostingReceiptId' then excluded.spec_jsonb||jsonb_build_object(
+          'priorPostingReceiptId',prior.spec_jsonb->'priorPostingReceiptId') else excluded.spec_jsonb end,
+      sovereignty_pole=excluded.sovereignty_pole,sovereignty_snapshot=excluded.sovereignty_snapshot,
+      affected_workspace_ids=excluded.affected_workspace_ids,witness_seat_ids=excluded.witness_seat_ids,
+      patches_jsonb=excluded.patches_jsonb,prose_additions_md=excluded.prose_additions_md,
+      landed_otherwise_jsonb=null,settled_at_state_seq=null,deleted=false,created_at=excluded.created_at
+    where prior.literary_turn_seq=excluded.literary_turn_seq and prior.take_id=excluded.take_id
+      and prior.path_epoch=excluded.path_epoch and prior.status='promised'`;
   if (!inserted.count) throw problem("head_seq_conflict",409);
   flightLog.info({...ref,area:"turn",event:"promise.opened",message:"World detail filed",data:{promiseId:item.promiseId}});
 }

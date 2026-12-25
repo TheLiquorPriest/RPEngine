@@ -1,6 +1,7 @@
 // CORE §§6.1–3. Reuse the Company at the selected take's perceptual cut.
 // The change supplies the fork points and constraints, never the casting order.
 import type { Sql } from "postgres";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { RphTurnHost } from "./orchestrator";
 import type { CompanyRun } from "./lanes";
 import { restoreTranscripts } from "./checkpoints";
@@ -14,6 +15,30 @@ import { material } from "../blueprints";
 import { claimKeys } from "../claims";
 import type { Deliberation } from "../phase-a";
 
+// The swipe callback crosses the API's host boundary. Keep its trusted
+// cut and cleanup with that invocation, out of the model-facing change.
+export interface SwipeScope {
+  takeId:string; priorTakeId:string; expectedHeadSeq:number; asOfStateSeq?:number;
+  run?:CompanyRun; replayBranch?:()=>Promise<string>; rollback?:()=>Promise<void>;
+}
+export const swipeScope=new AsyncLocalStorage<SwipeScope>();
+
+// A just-forked seat can still have no local entry. Its inherited head is
+// the fork point. A seat with neither is genuinely empty.
+async function seatHeads(sql:Sql,id:string,run:CompanyRun) {
+  const actors=run.client.getSnapshot().actors;
+  const pins=await sql`SELECT c.id,e.id entry,c.record::jsonb->'parent' parent FROM rph_conversations c
+    LEFT JOIN LATERAL (SELECT id FROM rph_entries WHERE session_id=c.session_id AND conversation_id=c.id
+      ORDER BY id DESC LIMIT 1) e ON true
+    WHERE c.session_id=${id} AND c.id=ANY(${actors.map(a=>a.conversationId)}::bigint[]) LIMIT ${actors.length}`;
+  const byId=new Map(pins.map(p=>[Number(p.id),p]));
+  return new Map(actors.map(actor=>{
+    const pin=byId.get(actor.conversationId);
+    if (!pin) throw problem("missing_turn_checkpoint",409);
+    return [actor.id,{actor,entryId:Number(pin.entry ?? pin.parent?.at ?? 0)}];
+  }));
+}
+
 export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:string,branchId:string,
   ...[ref,change]:Parameters<RphTurnHost["retell"]>) {
   const {client}=run,id=host.multiplex.id;
@@ -21,6 +46,38 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   if (change.takeId && change.takeId!==run.takeId) throw problem("target_changed",409);
   run.retelling=true;
   const prior=await takeAt(sql,ref),from=change.fromBeatIndex ?? 0;
+  const fresh=change.mode==="afresh",swipe=change.operation==="swipe" ? swipeScope.getStore() : undefined;
+  const stateSeq=Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
+  if (fresh && !swipe) throw problem("missing_turn_checkpoint",409);
+  const head=await sql.begin(tx=>lockBranch(tx,ref,swipe?.expectedHeadSeq));
+  if (head.sessionId!==id) throw problem("target_changed",409);
+  if (swipe) {
+    if (swipe.takeId!==run.takeId || swipe.priorTakeId!==prior.take_id ||
+      fresh && swipe.asOfStateSeq!==stateSeq) throw problem("head_seq_conflict",409);
+    swipe.run=run;
+    run.asOfStateSeq=swipe.asOfStateSeq;
+    run.replayBranch=swipe.replayBranch;
+    // Pi forks rebind the standing seats independently of the Chronicle
+    // transaction. Keep their old heads available if generation or CAS fails.
+    const before=await seatHeads(sql,id,run);
+    swipe.rollback=async()=>{
+      const aborted=await client.abortEpoch({runEpochId:run.runId,silent:true});
+      if (!aborted.ok) throw problem("target_changed",409);
+      const after=await seatHeads(sql,id,run);
+      const restored=await Promise.allSettled([...after].map(async([seat,{actor,entryId}])=>{
+        const pin=before.get(seat);
+        if (!pin && !run.conversations.has(seat)) return;
+        if (pin && pin.actor.conversationId===actor.conversationId && pin.entryId===entryId) return;
+        if (pin?.entryId) {
+          await client.fork({conversationId:pin.actor.conversationId,entryId:pin.entryId,
+            rebindActorId:seat,actorName:pin.actor.name,standing:pin.actor.standing});
+        } else if (entryId && !await client.windowOp({conversationId:actor.conversationId,
+          action:"handoff",expectedHeadEntryId:entryId})) throw problem("target_changed",409);
+      }));
+      const errors=restored.flatMap(r=>r.status==="rejected"?[r.reason]:[]);
+      if (errors.length) throw new AggregateError(errors,"Could not restore all standing seats after the interrupted swipe.");
+    };
+  }
   const restored=change.operation==="swipe" && await restoreTranscripts(sql,{...ref,branchId:prior.branch_id},
     prior.take_id,id,client,change.mode==="afresh");
   const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
@@ -55,9 +112,6 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     return {entryId:!continuing && Number(before)>0 ? Number(before) : undefined,
       conversationId:entries[actor]?.conversationId ?? first?.conversationId};
   };
-  const fresh=change.mode==="afresh";
-  const stateSeq=Number(fresh ? prior.pre_turn_state_seq:prior.post_turn_state_seq);
-  if (fresh) run.asOfStateSeq=stateSeq;
   const table=prior.provenance.tableSeats ?? [];
   const cast=await roster(sql,ref,places,[...table.map(p=>p.seatId),...seatId ? [seatId] : [],
     ...lineId ? [lineId] : []],stateSeq);
@@ -81,7 +135,6 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     return playerSeatId ? [{playerSeatId,partName:row.part_name,prose:row.prose_literal,speakerSpans:row.speaker_spans,
       placeId:row.place_id ?? undefined,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined,authorSeatId:host.author}]:[];
   });
-  const head=await sql.begin(tx=>lockBranch(tx,ref));
   const realityId=prior.provenance.realityId,startClock=prior.provenance.startClock;
   const resources=await material(sql,{...ref,placeIds:places,actorIds:players.map(p=>p.seatId)},
     {...head,headSeq:stateSeq,realityId,clock:startClock},host.guidanceRoot);

@@ -51,13 +51,18 @@ function current(c:Context) {
 type Actor=ReturnType<SessionClient["getSnapshot"]>["actors"][number];
 function matchActor(actors:readonly Actor[],id?:string) {
   const key=id?.replace(/^@/,"");
+  if (!key) invalid("Choose one active seat.");
   const matches=actors.filter(a=>a.id===(key==="author"?"lead":key) || a.id==="character:"+key);
   if (matches.length!==1) invalid("Choose one active seat.");
   return matches[0];
 }
 function targetActor(run:CompanyRun,id?:string) {
+  const actors=run.client.getSnapshot().actors;
   const members=new Set([...run.lanes.values()].flat());
-  return matchActor(run.client.getSnapshot().actors.filter(a=>members.has(a.id)),id);
+  if (!run.lanes.has("Cast")) for (const actor of actors) {
+    if (actor.id.startsWith("character:")) members.add(actor.id);
+  }
+  return matchActor(actors.filter(a=>members.has(a.id)),id);
 }
 async function revisions(c:Context,sessionId:string,actors:readonly Actor[]) {
   const rows=await c.sql`SELECT n,coalesce((SELECT s.id FROM rph_submissions s
@@ -99,7 +104,10 @@ async function command(c:Context,opId:string,kind:Kind,target:string,input:unkno
   if (!reserved.count) {
     const row=await lookup(c,opId);
     if (row.meta.digest!==digest || row.op_kind!==kind || row.target_key!==target) changed();
-    if (row.response.error) throw new LiveFault(row.response.error.code,row.response.error.message,row.response.error.status);
+    if (row.response.error) {
+      const {code,message,status,details}=row.response.error;
+      throw new LiveFault(code,message,status,details);
+    }
     if (kind!=="steer") {
       if (row.response.opId!==opId || row.status==="needs_check") changed();
       return row.response;
@@ -121,7 +129,9 @@ async function command(c:Context,opId:string,kind:Kind,target:string,input:unkno
     return result;
   } catch (error) {
     const fault=error instanceof LiveFault ? error:undefined;
-    await save(fault?"rejected":"needs_check",fault?{error:{code:fault.code,message:fault.message,status:fault.status}}:{opId});
+    await save(fault?"rejected":"needs_check",fault?{error:{
+      code:fault.code,message:fault.message,status:fault.status,details:fault.details,
+    }}:{opId});
     throw error;
   }
 }
@@ -320,7 +330,7 @@ async function resolveClaim(c:Context,run:CompanyRun,holder:ClaimHolder,verb:Cla
   }
   // Park the waiting turn while retrying the holder. Never run settlement
   // inside the gate's SELECT FOR UPDATE or behind the waiter's own claims.
-  await gate.resolve(holder,"hold_turn",async()=>{
+  await gate.resolve(holder,verb,async()=>{
     const snap=run.client.getSnapshot(),targetId=holder.holder_seat;
     const actor=snap.actors.find(a=>a.id===targetId);
     if (actor?.standingPaused && !(await run.client.holdScope({scope:"standing_actor",targetId,action:"resume"})).ok) changed();
@@ -332,12 +342,6 @@ async function resolveClaim(c:Context,run:CompanyRun,holder:ClaimHolder,verb:Cla
     if (prior && !(await run.client.holdScope({scope:"actor",targetId,runEpochId:prior.runEpochId,action:"resume"})).ok) changed();
   });
   try {
-    await gate.yield("released");
-    const rows=await c.sql`update rpe_v5.rpe_structural_claim_lease set holder_status='active',expires_at=0,lease_epoch=lease_epoch+1
-      where world_id=${c.w} and branch_id=${c.b} and holder_run_id=${holderId} and holder_status=${holder.holder_status}
-      and exists (select from rpe_v5.rpe_structural_claim_lease where world_id=${c.w} and branch_id=${c.b}
-        and claim_key=${holder.claim_key} and holder_run_id=${holderId} and lease_epoch=${holder.lease_epoch})`;
-    if (!rows.count) changed();
     const signal=run.signal ?? c.signal;
     const executor:BlueprintExecutor={execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal})};
     const first=await runPhaseB1Settlement(c.sql,target,executor,signal);
@@ -345,7 +349,7 @@ async function resolveClaim(c:Context,run:CompanyRun,holder:ClaimHolder,verb:Cla
     const hooks=c.owner!.providers.consolidation({...c,signal,session:active(c)?.sessionId});
     const last=await runPhaseB2Consolidation(c.sql,target,{...hooks,executor,signal});
     if (last.status!=="settled") changed();
-  } finally {gate.resumeWait();}
+  } finally {gate.resumeWait("resume_holder");}
 }
 async function decisions(c:Context,h:Head):Promise<Decision[]> {
   const t=active(c),run=t?.company,snap=run?.client.getSnapshot(),out:Decision[]=[];
