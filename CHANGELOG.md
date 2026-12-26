@@ -2,6 +2,29 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.9.00 "Isengrim" (alpha), 26 Dec 2026
+
+Paired with RPH `2.1.1.16.00` "Long Cleeve" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.9.00` keeps your existing database schema, saved prose, worlds, and agent effort settings untouched with no migration pause required. Existing installations with a cached local PostgreSQL folder will automatically activate vector search on startup.
+
+### Added
+
+- **Steward Direct Writes, In-Place Client Editing & Batch Approval for External Tools (MCP):** In **System → External Tools (MCP)**, you can now grant steward roles (**Assistant**, **Workshop Architect**, **GM**, **Co-GM**, **Author**, **Clerk**) **Allow Direct Writes** (highlighted with an amber badge and inline protection note; never available for character seats) so connected tools apply changes immediately with full **Undo** receipts while agent effort settings and your player character's private mind stay protected. Click **Edit** on any connected client to update its name, role, or write policy in place without replacing or disconnecting its token, and use checkboxes plus **Select all on page** and **Approve Selected / Approve All on Page** in **Pending External Requests** to confirm multiple non-conflicting changes together while leaving any conflicted request clearly explained in place.
+- **Duplicate Character Merge & Expanded Steward Curation Over MCP:** Connected steward tools can now preview and merge duplicate character records into a single canonical character in one reversible step (carrying over aliases, belongings, relationships, memories without restoring struck entries, non-destructive beliefs with conflict notes, private desk notes, World Book bindings, and world system records while protecting player characters from being merged into non-player characters), batch-triage up to 100 World Book entries at once, manage collections and legacy trigger retirement, edit cast seats/personas/minds and world graph entities, save long guidance files (`> 64 KiB`) across global, world, and branch layers, and restore archived legacy overrides across all three layers.
+- **Universal Built-In World System Upgrades & Account / Payroll Stewardship:** Built-in world systems can now upgrade cleanly together in dependency order from earlier versions (including `2.0.0 → 2.1.1`), **Finances** adds steward **Edit account** actions (rename, freeze, or close zero-balance accounts without erasing payment history), and **Cards & Credit** adds **Retire payroll** to retire old payroll profiles (and optionally stop their linked scheduled payment) so they leave your active Finances view while remaining auditable in Showrunner.
+
+### Changed
+
+- **Era-Appropriate Finances Title & Cleaner Comms Actions:** Worlds without modern banking mounted now display **Finances & Holdings** in **My World** and the **World** rail (keeping **Finances, Banking & Holdings** whenever modern banking is mounted), and **Broadcast notice** in an empty **Comms, News & Broadcasts** inbox now uses secondary button framing so **Draft / Queue Message** stays the clear primary action.
+- **Accurate Reading Comfort Preview & Stdio Bridge Copy:** **Reading Comfort** and **System → Reading defaults** now share a live dialogue preview matching **Play** across **Colored Dialogue**, **Subtle Bar + Name**, and **Plain Narration**, and the MCP **Stdio Bridge** card now notes that it requires the `lumirpengine` CLI on your PATH.
+
+### Mended
+
+- **Automatic Vector Search Setup on Existing Portable Caches:** Fixed installations that already had a cached local PostgreSQL folder from an earlier build skipping automatic `pgvector` companion installation on startup.
+- **Replay Afresh Location Fallback, Progressive Streaming & Hand Back:** Fixed **Replay Afresh** on earlier-build turns with missing beat locations starving co-present cast and world pressures, enabled beat-by-beat progressive streaming and clean **Hand Back After This Beat** cutoff on solo replays, and matched inner-thought handling with live turns.
+- **Archive Diff Drawer Spacing & Live Turn Pill Contrast:** Added comfortable inner padding inside the **Review archive** diff drawer in **Workshop → Company & Guidance**, and fixed the **Play** live turn pill's focused, active, and expanded text contrast behind the sheet backdrop in both Light and Dark modes.
+
 ## 4.1.1.8.00 "Hamfast" (alpha), 25 Dec 2026
 
 Paired with RPH `2.1.1.16.00` "Long Cleeve" and `pi-multiplex` `1.0.0`.

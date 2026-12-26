@@ -47,7 +47,7 @@ A question mark marks an optional field.
 | `crossRealityPortalKind` | `dimensional`, `temporal`, `dream`, `astral` |
 | `crossRealityPortal` | `portalId`, `fromRealityId`, `fromPlaceId`, `toRealityId`, `toPlaceId`, `kind`, `bidirectional`, `permeability`, `transitRuleBlueprint?` |
 | `entityKind` | `person`, `place`, `item`, `container`, `vehicle`, `collective`, `parcel`, `phenomenon` |
-| `entityStanding` | `provisional`, `established`, `canon` |
+| `entityStanding` | `provisional`, `established`, `canon`, `retired` |
 | `episodeMode` | `witnessed`, `overheard`, `told_by`, `rumor`, `dreamed`, `ingested` |
 | `episodeRetention` | `ephemeral`, `standard`, `scar`, `oath`, `secret` |
 | `epistemicConfidence` | `verified_canon`, `character_testimony`, `rumor_chain`, `unresolved_contradiction` |
@@ -263,7 +263,7 @@ Keep contacts, send messages and follow the news on your devices.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `comms-media` `1.0.0` |
+| Identity | `comms-media` `1.0.1` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
@@ -297,16 +297,16 @@ Track balances, payments, property and spending rights in each currency.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-core` `2.1.0` |
+| Identity | `economy-core` `2.1.1` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `transfer_funds`, `pay_obligation`, `log_purchase_expense`, `sign_or_amend_contract`, `calibrate_vague_note`, `dispute_obligation`, `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `payFlow`, `run_payday_cycle`, `fx_exchange` |
+| Verbs | `transfer_funds`, `pay_obligation`, `log_purchase_expense`, `sign_or_amend_contract`, `calibrate_vague_note`, `dispute_obligation`, `createAccount`, `update_account`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `payFlow`, `run_payday_cycle`, `fx_exchange` |
 | Hooks | `recordExtractedReceipt` on `onEvent`, `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
-| Views | Finances, Banking & Holdings (`world.systems.workspace`), My finances (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
+| Views | Finances & Holdings (`world.systems.workspace`), My finances (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
 
 ### Cards & Credit
 
@@ -314,16 +314,16 @@ Manage cards, authorized users and borrowing alongside the accounts they use.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-modern-banking` `2.1.0` |
+| Identity | `economy-modern-banking` `2.1.1` |
 | Dependencies | `economy-core` |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `freeze_or_unfreeze_card`, `adjust_card_limit`, `manage_authorized_user`, `set_autopay_preference`, `record_card_spend`, `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine`, `upsertBankingFacility`, `upsertPayrollProfile` |
+| Verbs | `freeze_or_unfreeze_card`, `adjust_card_limit`, `manage_authorized_user`, `set_autopay_preference`, `record_card_spend`, `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine`, `upsertBankingFacility`, `upsertPayrollProfile`, `retire_payroll_profile` |
 | Hooks | `reviewCards` on `onEntityDeath` |
-| Views | Cards & Access (`world.systems.workspace`), My cards (`play.pov.folio`) |
+| Views | Cards & Access (`world.systems.workspace`), Retired payroll (`world.systems.workspace`), My cards (`play.pov.folio`) |
 
 ### Projects and crafting
 

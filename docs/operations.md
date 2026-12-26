@@ -437,6 +437,7 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | `set_opening_baseline` | Open a group of accounts with balanced starting entries. | `gm_steward` | `auto` | `accounts` |
 | `sign_or_amend_contract` | Sign the current terms or propose revised terms for everyone to sign. | `pov_actor` | `auto` | `actorId`, `contractId?`, `partyEntityId?`, `partyEntityIds?`, `terms?` |
 | `transfer_funds` | Send money with your own or delegated spending rights. | `pov_actor` | `auto` | `sourceAccountId`, `destAccountId`, `amountMinor`, `actorId`, `currency?`, `memo?`, `fxRate?`, `cardAuthorizationId?`, `channel?` |
+| `update_account` | Change account details, access or status while keeping the payment history. | `gm_steward` | `auto` | `accountId`, `status?`, `label?`, `kind?`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `presumedHolderEntityId?`, `accessGrants?` |
 | `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `accessGrants?`, `whoseOf?`, `costBasisMinorUnits?`, `shareClass?`, `totalShares?`, `percentBps?`, `votingWeightBps?`, `shareBps?`, `status?`, `holdingId?` |
 | `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `cadence?`, `dueAtClockMs?`, `invoiceRef?`, `shares?`, `splits?`, `lateFeeMinorUnits?`, `daysLate?`, `shortfallPolicy?`, `flowId?`, `actorEntityId?`, `signatoryEntityIds?` |
 
@@ -454,6 +455,7 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | `record_card_spend` | Check the card, its spending limits and the payment channel. | `pov_actor` | `auto` | `cardId`, `destAccountId`, `amountMinor`, `channel`, `actorId`, `currency?`, `memo?`, `atmWithdrawal?` |
 | `repayCreditLine` | Reduce the outstanding debt from the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?`, `actorEntityId?`, `signatoryEntityIds?` |
 | `replacePaymentCard` | Retire the old card and link its replacement. | `gm_steward` | `auto` | `cardId`, `last4`, `newCardId?`, `itemEntityId?`, `label?`, `network?`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?` |
+| `retire_payroll_profile` | Remove a profile from active payroll and optionally stop its scheduled payment. | `gm_steward` | `auto` | `profileId`, `retireLinkedRecurringFlow?`, `note?` |
 | `setAuthorizedUser` | Grant or withdraw permission to use a card. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `status`, `monthlyCapMinor?` |
 | `setCardStatus` | Report a loss, freeze, reactivate or cancel a card. | `gm_steward` | `auto` | `cardId`, `status` |
 | `set_autopay_preference` | Choose how to pay the statement. | `pov_actor` | `auto` | `facilityId`, `autopayMode`, `actorId` |
