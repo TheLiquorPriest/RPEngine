@@ -1,5 +1,5 @@
 // CORE §§5.1, 6.3, 8.3 and RPH §§3.1, 8.1. Assemble already membrane-filtered seat material.
-import { compileZonedPrompt, diffPromptZoneBreakdowns, recordPromptZonesSpan,
+import { parseFrontmatter,compileZonedPrompt, diffPromptZoneBreakdowns, recordPromptZonesSpan,
   type CompileZonedPromptOptions, type CompiledZonedPrompt, type PromptCacheZone, type PromptZoneBlock,
   type PromptZoneBreakdown } from "rp-harness";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
@@ -132,6 +132,8 @@ export function compileCharacterZones(input:SeatPrompt,options?:CompileZonedProm
   };
   add(0,"role",[input.roleGuidance]);
   add(0,"tools",input.toolSchemas);
+  for (const zone of [1,2] as const) add(zone,"blueprint",input.guidanceFragments.flatMap(f=>
+    typeof f==="string" ? zone===1 ? [f] : [] : f.zone===zone ? [f.content] : []));
   add(1,"tier3",[input.identity.tier3Self]);
   if (compileZonedPrompt(blocks.filter(b=>b.slot==="tier3"),options).totalEstimatedTokens>1200)
     throw new RangeError(TIER3_BUDGET_ERROR);
@@ -211,7 +213,7 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   add(3,"salience",input.salience ?? []);
   add(3,"clock",[String(input.worldClockMs)]);
   add(3,"inbox",input.sensoryReceipts);
-  if (director) {
+  if (director || company==="editor") {
     add(3,"tail",input.verbatimTail?.map(beat=>{
       if (typeof beat==="string") return publicText(beat);
       if (!includeChronicleContext(beat,input.currentTurnSeq)) return;
@@ -220,7 +222,7 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
       const matches=matchingRetcons(fences,beat.turnSeq,[...beat.entityIds ?? []],text);
       return [text,...matches.map(retconAnnotation)].join("\n");
     }) ?? []);
-    add(3,"director-note",[input.directorNotes?.scene]);
+    if (director) add(3,"director-note",[input.directorNotes?.scene]);
   }
   blocks.push(...studio.blocks);
   add(3,"beat",[current(input.newestBeat)],"user");
@@ -237,16 +239,16 @@ export async function recordSeatPrompt(context: TelemetryContext, sessionId: str
 }
 
 export async function loadBlueprintGuidance(mounts:BlueprintMount[],present:Set<string>,root=resolve(import.meta.dir,
-  import.meta.url.endsWith(".ts") ? "../../../guidance" : "guidance"),toolSearch=false) {
+  import.meta.url.endsWith(".ts") ? "../../../guidance" : "guidance"),toolSearch=false,witnesses?:ReadonlyMap<string,Set<string>>) {
   const fragments=mounts.flatMap(m=>!m.enabled || m.granularity==="off" || !m.bundle ? [] :
     m.bundle.guidanceFragments.filter(f=>f.loadCondition==="always_when_active" ||
-      (f.loadCondition==="scene_entity_present" ? present.has(m.blueprintId) : toolSearch)));
+      (f.loadCondition==="scene_entity_present" ? present.has(m.blueprintId) : toolSearch)).map(f=>({...f,blueprintId:m.blueprintId})));
   const files=new Map<string,Promise<string>>();
   for (const {markdownPath:path} of fragments) {
     if (!/^\.skills\/blueprints\/fragments\/[a-zA-Z0-9_-]+\.md$/.test(path)) throw new RangeError("Invalid guidance fragment");
     if (!files.has(path)) files.set(path,Bun.file(resolve(root,path)).text());
   }
-  const loaded=await Promise.all(fragments.map(async f=>({...f,body:await files.get(f.markdownPath)!})));
+  const loaded=await Promise.all(fragments.map(async f=>({...f,body:parseFrontmatter(await files.get(f.markdownPath)!).body.trim()})));
   function zoned(seat:string) {
     const role=seat.toLowerCase().replaceAll(" ","_");
     const audience:BlueprintAudience|undefined=/^(lead|author|co[-_]writer)$/.test(role) ? "author_horizon" :
@@ -254,7 +256,9 @@ export async function loadBlueprintGuidance(mounts:BlueprintMount[],present:Set<
       /^workshop[-_]architect$/.test(role) ? "workshop_architect" :
       /^(character|principal_character|ensemble|understudy)(:.+)?$/.test(role) ? "pov_actor" : undefined;
     const byContent = new Map<string, 1 | 2>();
-    for (const f of loaded) if (audience && f.audiences.includes(audience)) {
+    const actor=seat.slice(seat.indexOf(":")+1);
+    for (const f of loaded) if (f.body && audience && f.audiences.includes(audience)) {
+      if (audience==="pov_actor" && f.loadCondition==="scene_entity_present" && !witnesses?.get(actor)?.has(f.blueprintId)) continue;
       // A second scene reference cannot move an always-active fragment.
       if (f.loadCondition==="always_when_active") byContent.set(f.body,1);
       else if (!byContent.has(f.body)) byContent.set(f.body,2);

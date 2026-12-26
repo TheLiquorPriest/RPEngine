@@ -44,7 +44,7 @@ export async function readPage<T extends {asOfStateSeq?:number}>(host:Reader,pat
   return result;
 }
 
-export type WorkspaceSummary={blueprintId:string;specId:string;specIds?:string[];specs?:{specId:string;title:string}[];title:string;favoritePinned?:boolean;viewSpec?:WorkspacePage["spec"]};
+export type WorkspaceSummary={workspaceAppId?:string;suiteId?:string;blueprintId:string;specId:string;specIds?:string[];specs?:{specId:string;title:string}[];title:string;favoritePinned?:boolean;viewSpec?:WorkspacePage["spec"]};
 const names:Record<string,string>={journal:"Payment history",upcoming:"Invoices & Upcoming",property:"Property & Shares",
   offices:"Offices & Succession",charters:"Group charters",cargo:"Cargo spaces",passengers:"People aboard",
   clocks:"Personal clocks",openVotes:"Open votes",observedCalendar:"Observed calendar",observedWeather:"Observed weather"};

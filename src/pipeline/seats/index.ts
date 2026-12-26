@@ -21,7 +21,8 @@ const studio = ["window", "tool_search", "file_read", "file_write"];
 const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query", "reality_link", "reality_shift",
   "pose_move", "item_transfer", "portal_set", "trial_roll", "clock_advance", "promise_file", "delegate",
   "bp_invoke", "picture_draw", "friction", ...company];
-const cast = ["say", "listen", "recall", "canon_read", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
+const cast = ["say", "listen", "recall", "canon_read", "desk_read", "desk_write", "cast_objection", "bp_invoke"];
+const lineCast = [...cast, "write_reply"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
   knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic", phase:"phase_a"|"post_reply"="phase_a") {
   return Object.freeze({ phase,layers: Object.freeze(layers), rooms: Object.freeze(rooms),
@@ -45,9 +46,9 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
     "promise_file", "delegate", "friction", ...company], "all_read", "all"),
   Referee: seat([1, 2, 3], ["table", "play", "knot"], ["trial_roll", "canon_check",
     "friction", ...company], "scene", "scene"),
-  "Principal Character": seat([1, 3], ["play", "knot"], cast, "self", "own"),
+  "Principal Character": seat([1, 3], ["play", "knot"], lineCast, "self", "own"),
   Ensemble: seat([1, 3], ["play", "knot"], cast, "member", "own"),
-  Understudy: seat([1, 3], ["play", "knot"], cast, "self", "own"),
+  Understudy: seat([1, 3], ["play", "knot"], lineCast, "self", "own"),
   Assistant: seat(all, ["desk"], [...story, "lore_propose", "macro_eval", "bp_invoke",
     "wiki_edit", "friction", "desk_read", "picture_draw", ...studio],
     "veil_open", "none", true, "tier_a_analytic"),
@@ -136,7 +137,7 @@ export function assertSeatToolAllowed(role: Role, toolName: string, scope: SeatS
   if (name === "Assistant" && scope.writing && !scope.ownerApproved) forbidden();
   if (p.knots === "own") {
     checkActor(role, scope);
-    if (toolName === "write_reply" && (scope.workflow !== "line" || !scope.trusted)) forbidden();
+    if (toolName === "write_reply" && (name === "Ensemble" || scope.workflow !== "line" || !scope.trusted)) forbidden();
     if (name === "Understudy" && scope.understudy === "mind" && !["canon_read", "recall", "desk_read", "cast_objection"].includes(toolName)) forbidden();
   }
   if (toolName.startsWith("mcp:")) {

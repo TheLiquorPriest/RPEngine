@@ -87,6 +87,12 @@ export async function instantiateStarterWorld(sql: Database, q: StarterWorldRequ
       defaultSovereignty: m.defaultSovereignty, initialClockMs: m.openings[0]?.initialClockMs });
     let head = await commitKernelMutation(tx, { ...scope, expectedHeadSeq: main.headSeq, opKind: "opening",
       entities: [...m.initialPlaces.map(p => p.entity), ...founders(m)] });
+    if (m.preset) {
+      await tx`update rpe_v5.rpe_branch set pacing_posture=${m.preset.defaultPacingPosture},active_pov_entity_id=${m.povEntityId}
+        where world_id=${worldId} and branch_id=${scope.branchId}`;
+      await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
+        values('branch',${worldId},${scope.branchId},'starter.preset',${tx.json(m.preset)})`;
+    }
     for (const relation of m.initialRelations) {
       head = await upsertRelation(tx, { ...scope, expectedHeadSeq: head.headSeq, relation });
     }
@@ -107,8 +113,9 @@ export async function instantiateStarterWorld(sql: Database, q: StarterWorldRequ
     const mounts: BlueprintMount[] = [];
     for (const b of bundles) {
       const cut = await readCut(tx, scope), seq = cut.seq + 1;
+      const granularity=m.preset?.defaultGranularity;
       const mount: BlueprintMount = { blueprintId: b.id, semver: b.semver, turnSeq: seq, updatedAt: Date.now(), bundle: b,
-        granularity: b.defaultGranularity, ruleBindingPolicy: b.defaultRuleBindingPolicy,
+        granularity:typeof granularity==="string" ? granularity : granularity?.[b.id] ?? b.defaultGranularity, ruleBindingPolicy: b.defaultRuleBindingPolicy,
         verbApprovalPolicies: {}, pausedHooks: [], pausedVerbs: [], enabled: true };
       mounts.push(mount);
       const records = new RecordSession(tx, cut, mounts);

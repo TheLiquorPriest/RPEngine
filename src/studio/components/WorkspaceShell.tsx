@@ -1,26 +1,35 @@
 // UX §13.3. The same workspace and drawer controls serve authored and installed packs.
-import { useState } from "preact/hooks";
+import { useEffect,useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import type { Action, Args, NodeOf, ViewNode } from "../../blueprints/viewspec";
+import { validateViewSpec, type Action, type Args, type NodeOf, type ViewNode } from "../../blueprints/viewspec";
 import { Dialog, useView } from "./interactive-primitives";
 import { MetricRow, ProgressBar } from "./core-primitives";
 import { CycleDial } from "./expressive-primitives";
 import type { WorkspacePage } from "./workspace";
 
 type Switch=(wholeWorld:boolean,office?:string)=>void;
+function portfolio(page:WorkspacePage) {
+  return page.spec?.nodes.find((n):n is NodeOf<"PortfolioHeader">=>n.type==="PortfolioHeader");
+}
 export function ScopeSwitcher({page,change}:{page:WorkspacePage;change?:Switch}) {
   const {host}=useView();
-  if (host.veil!=="open" || !page.povEntityId) return null;
+  const scope=portfolio(page)?.scopeSwitcher;
+  if (scope?.enabled===false || host.veil!=="open" || !page.povEntityId) return null;
   return <label>Scope<select disabled={!change} value={page.wholeWorld?"world":"mine"}
     onChange={e=>change?.(e.currentTarget.value==="world")}>
-    <option value="mine">My {page.spec?.title ?? "world"}</option><option value="world">Whole World</option>
+    <option value="mine">{scope?.povLabelTemplate.replace("{title}",page.spec?.title ?? "world") ?? ("My "+(page.spec?.title ?? "world"))}</option><option value="world">{scope?.worldLabel ?? "Whole World"}</option>
   </select></label>;
 }
 export function ActingAs({page,change}:{page:WorkspacePage;change?:Switch}) {
-  if (!page.offices?.length) return null;
+  const acting=portfolio(page)?.actingAs;
+  const grants=new Set<string>(acting?.enabled ? acting.grants : []);
+  for (const ext of Object.values(page.extensions ?? {})) if (ext.status==="ok")
+    for (const kind of ext.grants ?? []) grants.add(kind);
+  const offices=page.offices?.filter(o=>!acting && !grants.size || o.grants?.some(k=>grants.has(k)));
+  if (!offices?.length && !page.actingAsOfficeId) return null;
   return <label>Acting as<select disabled={!change} value={page.actingAsOfficeId ?? ""}
     onChange={e=>change?.(false,e.currentTarget.value || undefined)}>
-    <option value="">Myself</option>{page.offices.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
+    <option value="">{acting?.personalLabel ?? "Myself"}</option>{offices?.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
   </select></label>;
 }
 export function ToolbarActions({actions}:{actions:Action[]}) {
@@ -32,7 +41,8 @@ export function RowActions({actions}:{actions:Action[]}) {
   return !readOnly && actions.length ? <details><summary>Actions</summary><div class="row">{render(actions)}</div></details> : null;
 }
 export function PortfolioHeader({node}:{node:NodeOf<"PortfolioHeader">}) {
-  return <header><MetricRow node={{...node,type:"MetricRow"}}/></header>;
+  return <header>{node.hero && <><h3>{node.hero.label}</h3><strong class="ws-stat">{node.hero.value.toString()}</strong>
+    {node.hero.subtitle && <p>{node.hero.subtitle}</p>}</>}{node.items.length>0 && <MetricRow node={{type:"MetricRow",items:node.items}}/>}</header>;
 }
 export function WorkspaceShell({page,change,nodes,children}:{page?:WorkspacePage;change?:Switch;nodes:ViewNode[];children?:ComponentChildren}) {
   const {render,host}=useView();
@@ -48,7 +58,12 @@ export function WorkspaceShell({page,change,nodes,children}:{page?:WorkspacePage
 }
 export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
   const {render}=useView();
-  const [id,select]=useState("");
+  const [id,select]=useState(()=>new URLSearchParams(location.hash.split("?")[1]).get("tab") ?? node.defaultTabId ?? "");
+  useEffect(()=>{
+    const open=(event:Event)=>{const target=(event as CustomEvent<string>).detail;if (node.tabs.some(t=>t.id===target)) select(target);};
+    window.addEventListener("workspace-tab",open);
+    return ()=>window.removeEventListener("workspace-tab",open);
+  },[node.tabs]);
   const tab=node.tabs.find(t=>t.id===id) ?? node.tabs[0];
   return tab && <section class="stack">
     <nav class="ws-tabs" aria-label="Workspace sections">{node.tabs.map(t=>
@@ -60,12 +75,45 @@ export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
     <div key={tab.id} class="stack">{render(tab.children)}</div>
   </section>;
 }
+function PageControls({pagination}:{pagination:NodeOf<"CardGrid">["pagination"]}) {
+  const {host,composition}=useView();
+  if (!pagination || !pagination.next && !composition?.previous) return null;
+  return <nav class="row" aria-label="Collection pages">
+    {composition?.previous && <button onClick={composition.previous}>Previous</button>}
+    {pagination.next && <button onClick={()=>host.page(pagination.next!,host.asOfStateSeq)}>Next</button>}
+  </nav>;
+}
+function CardDetails({id}:{id:string}) {
+  const {render,composition,host}=useView();
+  const [nodes,show]=useState<ViewNode[]>(),[failed,fail]=useState(false),[attempt,retry]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    fail(false);
+    void composition?.detail?.(id,controller.signal).then(spec=>{
+      if (controller.signal.aborted) return;
+      const result=validateViewSpec(spec,{runtimeBound:true,povEntityId:host.povEntityId,
+        audiences:host.veil==="down"?["pov_actor"]:undefined});
+      if (result.ok) show(result.value.nodes);
+      else fail(true);
+    }).catch(()=>{if (!controller.signal.aborted) fail(true);});
+    return ()=>controller.abort();
+  },[id,host.asOfStateSeq,attempt]);
+  if (failed) return <p role="alert">Details couldn’t load. <button onClick={()=>retry(attempt+1)}>Retry</button></p>;
+  return nodes ? <>{render(nodes)}</> : <p role="status">Loading details…</p>;
+}
 export function CardGrid({node}:{node:NodeOf<"CardGrid">}) {
-  const {render,host}=useView();
-  return node.cards.length ? <div class="ws-grid">{node.cards.map(c=><article class="ws-panel stack" key={c.id}>
+  const {render,host,composition}=useView();
+  const [id,inspect]=useState<string>();
+  const selected=node.cards.find(c=>id && c.detailId===id);
+  return node.cards.length ? <><div class="ws-grid">{node.cards.map(c=><article class="ws-panel stack" key={c.id}>
     {c.imageMediaId && host.illustration(c.imageMediaId)}<h3>{c.title}</h3>{c.subtitle && <small>{c.subtitle}</small>}
-    <p>{c.body}</p><RowActions actions={c.actions ?? []}/>
-  </article>)}</div> : <>{render([node.emptyNotice])}</>;
+    {c.detailId && composition?.detail && <button onClick={()=>inspect(c.detailId)}>View details</button>}
+    {c.entityId && <button onClick={()=>host.openEntity(c.entityId!)}>View profile</button>}
+    {c.badge && <span class="pill" data-tone={c.badge.tone}>{c.badge.label}</span>}
+    {c.body && <p>{c.body}</p>}{c.gauges?.map(g=><ProgressBar node={g}/>)}<RowActions actions={c.actions ?? []}/>
+  </article>)}</div><PageControls pagination={node.pagination}/>
+    {selected && id && <Dialog drawer title={selected.title} close={()=>inspect(undefined)}><CardDetails key={id} id={id}/></Dialog>}
+  </> : <>{render([node.emptyNotice])}</>;
 }
 
 export function withArgs(action:Action,args:Args):Action {
@@ -88,7 +136,7 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
   };
   const item=(i:Board["items"][number])=><div key={i.id} class="row ws-item">
     <span>{i.label}{i.quantity!=null && " × "+i.quantity}{i.detail && <small>{i.detail}</small>}</span>
-    {node.moveAction && !readOnly && <button onClick={()=>{search("");move(i.id);}}>Move to…</button>}
+    <RowActions actions={i.actions ?? []}/>{node.moveAction && !readOnly && <button onClick={()=>{search("");move(i.id);}}>{node.moveLabel ?? "Move to…"}</button>}
   </div>;
   const loose=node.items.filter(i=>!i.slotId && !containers.has(i.containerId ?? ""));
   return <section class="stack">
@@ -119,7 +167,7 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
   </section>;
 }
 export function ClockAndTrackGrid({node}:{node:NodeOf<"ClockAndTrackGrid">}) {
-  return <section class="ws-grid">
+  return <><section class="ws-grid">
     {node.clocks?.map(c=><CycleDial node={c}/>)}
     {node.tracks.map(t=><article key={t.id} class="ws-panel stack" data-tone={t.tone}>
       {t.kind==="clock" ? <CycleDial node={{type:"CycleDial",label:t.label,segments:t.max,filled:t.current,
@@ -129,7 +177,7 @@ export function ClockAndTrackGrid({node}:{node:NodeOf<"ClockAndTrackGrid">}) {
       {t.kind!=="clock" && t.detail && <p>{t.detail}</p>}
       <ToolbarActions actions={t.actions ?? []}/>
     </article>)}
-  </section>;
+  </section><PageControls pagination={node.pagination}/></>;
 }
 export function ThreadedChannelDeck({node}:{node:NodeOf<"ThreadedChannelDeck">}) {
   const {mobile,render,readOnly}=useView();
@@ -148,10 +196,10 @@ export function ThreadedChannelDeck({node}:{node:NodeOf<"ThreadedChannelDeck">})
       {!channels.length && <p>No matching conversations.</p>}
     </nav>}
     {channel && <section class="stack" key={channel.id}>
-      {mobile && <button onClick={()=>open("")}>← Back to Inbox</button>}
-      <h3>{channel.label}</h3>
+      {mobile && <button onClick={()=>open("")}>{node.backLabel ?? "← Back to Inbox"}</button>}
+      <h3>{channel.label}</h3><ToolbarActions actions={channel.actions ?? []}/>
       <div class="ws-thread stack">{thread.map(m=><article key={m.id} class="ws-panel" data-outgoing={m.outgoing}>
-        <strong>{m.sender}</strong> <small>{m.time} {m.queued && "Queued for next turn"}</small><p>{m.body}</p>
+        <strong>{m.sender}</strong> <small>{m.time} {m.queued && "Queued for next turn"}</small><p>{m.body}</p><RowActions actions={m.actions ?? []}/>
       </article>)}{!thread.length && <p>No messages yet.</p>}</div>
       {node.compose && !readOnly && render([withArgs(node.compose,{[node.channelArg ?? "channelId"]:channel.id})])}
     </section>}

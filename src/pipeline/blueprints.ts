@@ -6,40 +6,19 @@ import { castText } from "../guidance/world";
 import { resolveArtifact, shipped } from "../guidance/artifacts";
 import { BlueprintWorkerPool } from "../supervisor";
 import { readBlueprintMounts, runBlueprintHooks, type BlueprintExecutor,
-  type BlueprintEvent, type BlueprintMount, type BlueprintSuccess, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
+  type BlueprintEvent, type BlueprintMount, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
+import { witnessedPacks } from "../blueprints/sdk/query";
 import { atReadCut, mountsAt } from "../blueprints/sdk/store";
 import { blueprintRows } from "../kernel/cow/projections";
 import { readCut, effective, type Cut, type Database } from "../kernel/cow/read";
 import { relationsAt } from "../kernel/entities/relations";
 import { kernelValidators, type AuthorityGrant, type CompetenceEnvelope } from "../kernel/types";
-import { listTier1Slots, upsertTier1Slot, type WorkingSlot } from "../minds/tiers";
+import { writePressures } from "../blueprints/sdk/effects";
 import { loadBlueprintGuidance } from "./zones";
 import type { BranchRef, BranchHead } from "./phase-a/store";
 import type { Intersection } from "./promises/clerk";
 
-export async function writePressures(tx:TransactionSql,ref:BranchRef & {takeId?:string},result:BlueprintSuccess,mounts?:BlueprintMount[]) {
-  if (result.dryRun || !result.salienceSignals.length) return;
-  const bundles = new Map((mounts ?? await readBlueprintMounts(tx,ref)).map(m=>[m.blueprintId,m.bundle]));
-  const byActor = new Map<string,WorkingSlot[]>();
-  for (const {actorId,blueprintId,emitterId,text} of result.salienceSignals) {
-    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const,takeId:ref.takeId};
-    const slots = byActor.get(actorId) ?? await listTier1Slots(tx,key);
-    const emitters = bundles.get(blueprintId)?.salienceEmitters;
-    const capacity = emitters?.find(e=>e.emitterId===emitterId)?.maxSlotsPerActor ?? 1;
-    // SDK identifiers exclude colons. Keep the source ID intact for readers,
-    // and reclaim old UUID slots only when their emitter is unambiguous.
-    const prefix = "pressure:"+blueprintId+":"+emitterId+":";
-    slots.sort((a,b)=>a.updatedAtTurnSeq-b.updatedAtTurnSeq);
-    const owned = slots.filter(s=>s.kind==="material_pressure" && s.sourceBlueprintId===blueprintId &&
-      (s.slotId.startsWith(prefix) || (emitters?.length ?? 0)<=1 && !s.slotId.startsWith("pressure:")));
-    const match = owned.find(s=>s.text===text);
-    const free = Array.from({length:12},(_,i)=>i+1).find(i=>!slots.some(s=>s.slotIndex===i));
-    const slotIndex = match?.slotIndex ?? (owned.length>=capacity ? owned[0].slotIndex : free ?? slots[0].slotIndex);
-    const next = await upsertTier1Slot(tx,{...key,slotId:prefix+slotIndex,slotIndex,kind:"material_pressure",
-      text,sourceBlueprintId:blueprintId,updatedAtTurnSeq:result.headSeq});
-    byActor.set(actorId,[...slots.filter(s=>s.slotIndex!==slotIndex),next]);
-  }
-}
+export { writePressures } from "../blueprints/sdk/effects";
 
 export async function cascade(tx:TransactionSql,q:HookInvocation,executor?:BlueprintExecutor,mounts?:BlueprintMount[]) {
   await using pool=executor ? undefined : new BlueprintWorkerPool();
@@ -93,16 +72,17 @@ export async function intersect(tx:TransactionSql,input:BranchRef & Intersection
 export async function material(sql:Database,ref:BranchRef & Intersection,head:BranchHead,root?:string) {
   const scope={worldId:ref.worldId,branchId:ref.branchId,realityId:head.realityId};
   const entityIds=sceneIds(ref);
-  const {mounts,present,envelopes}=await atReadCut(sql,scope,async (tx,current)=>{
+  const {mounts,present,envelopes,witnesses}=await atReadCut(sql,scope,async (tx,current)=>{
     const cut=current.seq===head.headSeq ? current : await readCut(tx,{...scope,asOfStateSeq:head.headSeq});
     return materialAt(tx,cut,entityIds,head.clock);
   });
-  const fragments=await loadBlueprintGuidance(mounts,present,root);
+  const fragments=await loadBlueprintGuidance(mounts,present,root,false,witnesses);
   return {mounts,entityIds,fragments,competence:(seat:string)=>envelopes.get(seat.replace(/^(character|ensemble|understudy):/,""))};
 }
 
 async function materialAt(sql:TransactionSql,cut:Cut,entityIds:string[],clock:number) {
   const mounts=(await mountsAt(sql,cut)).filter(m=>m.enabled && m.bundle && m.granularity!=="off");
+  const witnesses=new Map<string,Set<string>>();
   const envelopes=new Map<string,CompetenceEnvelope>(), present=new Set<string>();
   if (entityIds.length) {
     const rows=await sql`select entity_id,state_json->'competence' as base from (${effective(sql,cut)}) e
@@ -117,6 +97,14 @@ async function materialAt(sql:TransactionSql,cut:Cut,entityIds:string[],clock:nu
           record_id=any(${entityIds}::text[]) or owner_entity_id=any(${entityIds}::text[])
           or target_entity_id=any(${entityIds}::text[]) or place_id=any(${entityIds}::text[]))) limit ${guidance.length}`;
       for (const row of matches) present.add(row.bp);
+      const tables=guidance.filter(m=>present.has(m.blueprintId)).flatMap(m=>[
+        ...m.bundle!.tables ?? [],...m.bundle!.components
+      ].filter(t=>!t.audiences || t.audiences.includes("pov_actor")).map(t=>({
+        bp:m.blueprintId,tbl:"tableId" in t ? t.tableId : t.componentId,component:"componentId" in t})));
+      for (const {actor,bp} of await witnessedPacks(sql,cut,actors,entityIds,tables)) {
+        const packs=witnesses.get(actor) ?? new Set<string>();
+        packs.add(bp);witnesses.set(actor,packs);
+      }
     }
 
     // Offices describe appointments. Only live Tier-0 links confer powers,
@@ -163,7 +151,7 @@ async function materialAt(sql:TransactionSql,cut:Cut,entityIds:string[],clock:nu
         authorityGrants:[...base?.authorityGrants ?? [],...grants.get(entityId) ?? []]});
     }
   }
-  return {mounts,present,envelopes};
+  return {mounts,present,envelopes,witnesses};
 }
 
 // CORE §15.3, API §13.1. This projection has no guest, executor or worker.
@@ -218,10 +206,11 @@ function materialProjection(actorId:string,place:string|null,placeName:string,al
   const health=new Set<string>(),vows=new Set<string>(),office=new Set<string>();
   const balances=new Map<string,{amount:bigint;units:number}>();
   let weather="",cardAlert="",unreadComms=0,vehicle:{label:string;fuelPct?:number;conditionPct?:number}|undefined;
-  let localVehicle=false;
+  let vehicleRank=-1,lastObserved=-1;
   function apply(page:MaterialRow[]) {
     for (const {blueprint_id:pack,table_id:table,body:d,status_key:status,owner_entity_id:owner} of page) {
-      if (d.hidden===true || d.revealed===false || d.visibility==="secret" || d.audience==="gm_steward") continue;
+      if (d.hidden===true || d.revealed===false || d.visibility==="secret" || d.audience==="gm_steward" ||
+        d.lens==="legal_omniscient" || d.discoveredByPov===false || d.discoveredByHolder===false) continue;
       if (pack==="economy-core" && table==="accounts") {
         if ((d.presumedHolderEntityId ?? owner)!==actorId || d.collectiveEntityId || d.kind==="trust_escrow" ||
           d.heldInTrustForEntityId || d.holdingKind==="trust_beneficiary" || d.amountMode==="vague" ||
@@ -236,14 +225,20 @@ function materialProjection(actorId:string,place:string|null,placeName:string,al
         balances.set(currency,account);
       } else if (pack==="economy-modern-banking" && owner===actorId && ["lost","frozen"].includes(status))
         cardAlert=[words(d.label),words(d.statusLabel,status)].filter(Boolean).join(" · ");
-      else if (pack==="vehicles" && table==="fleet_records" && owner===actorId && (!vehicle || !localVehicle && d.placeId===place)) {
+      else if (pack==="vehicles" && owner===actorId && (table==="vehicle_sightings" || table==="fleet_records")) {
+        if ((d.observerEntityId ?? d.observerId ?? owner)!==actorId) continue;
+        const sighting=table==="vehicle_sightings";
+        const rank=(sighting ? 2 : 0)+(place && (sighting ? d.observedPlaceId : d.placeId)===place ? 1 : 0);
+        const observed=Number(d.observedClockMs ?? d.observedTurnSeq ?? 0);
+        if (rank<vehicleRank || rank===vehicleRank && observed<=lastObserved) continue;
+        vehicleRank=rank;
+        lastObserved=observed;
         vehicle={label:words(d.label,d.vehicleClass),fuelPct:typeof d.fuelPct==="number"?d.fuelPct:undefined,
           conditionPct:typeof d.conditionPct==="number"?d.conditionPct:undefined};
-        localVehicle=d.placeId===place;
       } else if (pack==="weather" && d.placeId===place && (table==="region_weather" && !weather ||
           table==="sensory_conditions" && owner===actorId))
         weather=words(d.sensorySummary,d.condition,d.label);
-      else if (pack==="comms-media" && (d.recipientEntityId ?? owner)===actorId)
+      else if (pack==="comms-media" && table==="channel_threads" && owner===actorId && !d.muted && status!=="muted")
         unreadComms+=Number.isSafeInteger(d.unreadCount) ? Math.max(0,Number(d.unreadCount)) :
           d.unread===true || status==="unread" ? 1:0;
       else if (pack==="health-vitality" && owner===actorId)

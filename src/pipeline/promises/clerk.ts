@@ -103,6 +103,25 @@ export async function settleHooks(tx:TransactionSql,ref:TakeRef,state:TakeState,
       schedule(place,"weather_step",[...weather.stagedCourse.map((s:{atClockMs:number})=>s.atClockMs),
         weather.abnormalOverride?.expiresAtClockMs ?? Infinity]);
   }
+  // First-party period handlers page the actor's records. A single event
+  // covers the elapsed interval, including skips that cross several deadlines.
+  for (const m of active) {
+    const schedules=new Set(m.bundle!.hooks.filter(h=>h.event==="onPeriodTick" && h.scheduleId &&
+      ["property_upkeep","endeavor_progress","commitment_deadline"].includes(h.scheduleId)).map(h=>h.scheduleId!));
+    if (!schedules.size) continue;
+    const owners=await tx`select distinct owner_entity_id from
+      (${blueprintRows(tx,cut,"record",{blueprintId:m.blueprintId})}) r
+      where not deleted and owner_entity_id is not null
+        and coalesce(status_key,'') not in ('cancelled','expired','fulfilled','completed','closed','archived')
+      order by owner_entity_id limit 201`;
+    if (owners.length>200) throw new RangeError("Too many scheduled owners for one settlement");
+    for (const {owner_entity_id:entityId} of owners) for (const scheduleId of schedules) {
+      if (events.some(e=>e.entityId===entityId && e.scheduleId===scheduleId)) continue;
+      ids.add(entityId);
+      events.push({type:"onClockTick",scheduleId,entityId,periodKey:"turn-"+ref.turnSeq+"-"+endClock,
+        data:{fromClockMs:startClock,toClockMs:endClock,elapsedDays:endDay-startDay}});
+    }
+  }
   // Combat's onTurnClose guest selects active encounters through its own indexed cursor.
   if (active.some(m=>m.bundle!.hooks.some(h=>h.event==="onTurnClose"))) events.push({type:"onTurnClose"});
   if (events.length) {
@@ -257,8 +276,22 @@ async function delivery(tx:TransactionSql,ref:TakeRef,state:TakeState,p:Pending,
     if (detail.posting && !postingReceiptId) {
       if (!p.reconciliation_unit_key) throw problem("missing_reconciliation_unit",409);
       if (!executor) throw problem("blueprint_executor_unavailable",503);
+      let args=detail.posting.args;
+      if (detail.posting.blueprintId==="oaths-quests" && args && typeof args==="object") {
+        const [mount]=await readBlueprintMounts(tx,{...scope,blueprintId:detail.posting.blueprintId});
+        const schema=mount?.bundle?.verbs.find(v=>v.name===detail.posting?.verb)?.inputSchema;
+        const declares=(s:Record<string,unknown>):boolean=>{
+          const variants=s.anyOf ?? s.oneOf;
+          return Object.hasOwn(s.properties ?? {},"storyPromiseId") ||
+            Array.isArray(variants) && variants.some(v=>v && typeof v==="object" && declares(v));
+        };
+        if (schema && declares(schema)) {
+          if ("storyPromiseId" in args && args.storyPromiseId!==p.promise_id) throw problem("promise_posting_conflict",409);
+          args={...args,storyPromiseId:p.promise_id};
+        }
+      }
       const result=await invokeBlueprintVerb(tx,{...scope,blueprintId:detail.posting.blueprintId,
-        entityIds:detail.posting.entityIds ?? ids,verb:detail.posting.verb,args:detail.posting.args,
+        entityIds:detail.posting.entityIds ?? ids,verb:detail.posting.verb,args,
         audience:"gm_steward",clockMs:endClock,expectedHeadSeq:(await readCut(tx,scope)).seq},executor);
       if (!result.ok || result.dryRun || !result.receiptId) throw problem("promise_posting_conflict",409);
       postingReceiptId=result.receiptId;

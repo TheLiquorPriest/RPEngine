@@ -57,6 +57,19 @@ export async function saveSeat(tx: TransactionSql, key: MindKey & SeatCaller, he
   if (slots.length > 12 || new Set(slots.map(s => s.slotId)).size !== slots.length
     || new Set(slots.map(s => s.slotIndex)).size !== slots.length
     || slots.some(s => !s.slotId.trim() || !s.text.trim())) throw new RangeError("Invalid working slots");
+  // Preserve pre-upgrade plans on unrelated writes. Every new motivation
+  // belongs to the person whose seat is changing.
+  for (const s of slots) {
+    const previous=before?.workingSlots.find(p=>p.slotId===s.slotId);
+    if (s.kind==="active_plan" && (previous?.kind!==s.kind || previous.text!==s.text || previous.because!==s.because ||
+      previous.updatedAtTurnSeq!==s.updatedAtTurnSeq)) {
+      if (!s.because?.trim()) throw new TypeError("An active plan needs a reason");
+      if (key.callerSeatId?.replace(/^(character|ensemble|understudy|player):/,"")!==actorId && key.callerRole!=="Keeper" && !key.explicitShowrunnerEdit)
+        throw new MembraneForbiddenError();
+    }
+    if (s.kind==="material_pressure" && before?.workingSlots.some(p=>p.kind==="active_plan" &&
+        (p.slotIndex===s.slotIndex || p.slotId===s.slotId))) throw new RangeError("A plan occupies this slot");
+  }
   const geologicalSelf = { ...emptySelf, ...(patch.geologicalSelf ?? before?.geologicalSelf) };
   // Migrated selves can exceed the budget. Carry them forward on unrelated seat updates.
   if (patch.geologicalSelf !== undefined && Math.ceil(Buffer.byteLength(JSON.stringify(geologicalSelf)) / 4) > 1200)
@@ -107,10 +120,11 @@ export async function listTier1Slots(sql: MindSql, key: MindKey) {
 export async function upsertTier1Slot(sql: MindSql, input: MindWrite & WorkingSlot) {
   requireWriter(input);
   const { slotId, slotIndex, kind, text, updatedAtTurnSeq, sourceBlueprintId } = input;
-  const next = { slotId, slotIndex, kind, text, updatedAtTurnSeq, ...(sourceBlueprintId != null && { sourceBlueprintId }) };
+  if (kind==="active_plan" && !input.because?.trim()) throw new TypeError("An active plan needs a reason");
+  const next = { slotId, slotIndex, kind, text, updatedAtTurnSeq, ...(kind==="active_plan" && {because:input.because}), ...(sourceBlueprintId != null && { sourceBlueprintId }) };
   return onBranch(sql, input, async (tx, head) => {
     const old = await storedSeat(tx, input);
-    const occupied = positions(old?.workingSlots ?? []).filter(s => s.slotIndex !== slotIndex);
+    const occupied = positions(old?.workingSlots ?? []).filter(s => s.slotIndex !== slotIndex && s.slotId !== slotId);
     await saveSeat(tx, input, head, old, { workingSlots: [...occupied, next] });
     return next;
   });

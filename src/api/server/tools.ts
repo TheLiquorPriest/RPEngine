@@ -12,19 +12,20 @@ import type { SeatRole } from "../../kernel/types";
 import { inspectEpistemicDivergence } from "../../minds/membrane";
 import { deskOwner, readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/desk";
 import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds/growth";
-import { recallMemories, selfRow } from "../../minds/tiers";
+import { memories,memoryColumns,livedMemory,recallMemories,selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { promisePole } from "../../kernel/promises";
 import { movementFields } from "../../pipeline/company/workflows";
 import { proposePromise } from "../../pipeline/company/filings";
-import { lineage } from "../../minds/tiers/access";
+import { curateCompanyCanon } from "../../pipeline/phase-a/material";
+import { canInspect,lineage } from "../../minds/tiers/access";
 import { visibleTurn, storedBeats, promiseSuccessor } from "../../pipeline/phase-a/store";
 import { readChronicleWindow } from "../../pipeline/situations";
 import { readCanonArticleForSeat } from "../../wiki/activation/trace";
 import { checkRetconFence } from "../../wiki/compiler";
 import { createCanonProposal } from "../../wiki/proposals";
 import type { KernelSupervisor } from "../../supervisor";
-import { BlueprintAudienceSchema } from "../../blueprints";
+import { BlueprintAudienceSchema,isInspection,readBlueprintMounts } from "../../blueprints";
 import { turnsFor } from "./active-turns";
 import { claimKeys } from "../../pipeline/claims";
 import { ApiFault } from "./wire";
@@ -49,7 +50,8 @@ const custom={
   canon_read:obj({slug:id,asOfStateSeq:opt(seq)}),
   canon_check:obj({ proposedName:opt(label),claimSummary:label,scopeTags:opt(arr(id)),kind:opt(id),placeId:opt(id),realityId:opt(id) }),
   chronicle_span:obj({ fromTurnSeq:seq,toTurnSeq:seq,includeReceipts:opt(bool()),includeDiffs:opt(bool()) }),
-  epistemic_query:obj({ factOrReceiptId:id }),
+  epistemic_query:obj({factOrReceiptId:id,mode:opt(oneOf(["who_knows","earshot_of","witness_divergence","rumor_path"]))}),
+  curate_activated_canon:obj({action:oneOf(["keep","drop_to_ref","bring_back"]),slugs:arr(label,{minItems:1,uniqueItems:true}),reason:opt(label)}),
   world_graph_query:obj({ rootEntityIds:arr(id),types:opt(arr(id)),hops:opt(int({minimum:1})),asOfTurnSeq:opt(seq),realityId:opt(id),limit:opt(seq) }),
   recall:obj({ query:label,entityRefs:opt(arr(id)),limit:opt(int({minimum:1,maximum:8})) }),
   desk_read:obj({ actorId:id,docPath:label }),
@@ -58,10 +60,9 @@ const custom={
   growth_propose:obj({ field:growthField,actorId:id,justification:label,supportingMemoryIds:arr(id),proposedText:label,targetEntityId:opt(id) }),
   cast_objection:obj({ turnSeq:seq,beatIndex:seq,reason:label }),
   lore_propose:obj({ slug:opt(id),entityId:opt(id),expectedCanonRev:seq }),
-  whisper_bid:obj({ roomId:id,to:id,text:label }),
-  write_reply:obj({ artifactId:id,part:id,content:str({minLength:1}),beats:arr(id),expectedRevision:seq }),
-  reply_edit:obj({ artifactId:id,part:id,expectedRevision:seq,patch:str({minLength:1}) }),
-  reply_release:obj({ artifactId:id,through:opt(id),expectedRevision:seq }),
+  write_reply:obj({artifactId:opt(id),part:id,content:opt(str({pattern:"\\S"})),beats:arr(id),brief:opt(unknown()),attach:opt(unknown()),expectedRevision:opt(seq)}),
+  reply_edit:obj({artifactId:opt(id),part:id,expectedRevision:seq,patch:str({minLength:1})}),
+  reply_release:obj({artifactId:opt(id),through:opt(id),expectedRevision:opt(seq)}),
   promise_file:obj({
     promiseId:opt(id),
     kind:oneOf(["inventory_currency","spatial_travel","entity_detail","clock_obligation","consequence_ruling"]),
@@ -160,6 +161,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
   function shared(method:string,suffix:string) {
     return routes.find(r=>r.path===(suffix.startsWith(world) ? suffix : branch+suffix) && r.method===method) ?? missing();
   }
+  const briefs=new WeakMap<object,Map<string,{revision:number;beats:string[];brief:unknown;attach:unknown}>>();
   const definitions:HostToolSpec[]=[];
   for (const name of [...Object.keys(paths),...Object.keys(custom)]) {
     const text=await Bun.file(join(providers.workspace,".tools",name+".md")).text();
@@ -224,7 +226,10 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     // carries it through the same trusted viewer into template.scope.
     const toolViewer={...c.viewer,seatRole:role};
     c.viewer=toolViewer;
-    if (live && !systemAccess) {
+    const bp=name==="bp_invoke" ? read(custom.bp_invoke,args) : undefined;
+    const spec=bp && (await readBlueprintMounts(c.sql,{...ref(c),asOfStateSeq:h.at,blueprintId:bp.blueprintId}))[0]?.bundle?.verbs.find(v=>v.name===bp.verb);
+    const inspecting=!!spec && isInspection(spec);
+    if (live && !systemAccess && !inspecting) {
       const keys=(...fields:string[])=>fields.flatMap(k=>typeof args[k]==="string"?[args[k]]:[]);
       const claims=claimKeys({placeIds:keys("placeId","fromPlaceId","toPlaceId"),
         actorIds:keys("actorId","actorEntityId"),entityIds:keys("entityId","itemId"),
@@ -241,21 +246,23 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     };
     const mind={ ...ref(c),asOfStateSeq,actorId,callerRole:role,callerSeatId:actorId,who:actorId };
     if (name==="bp_invoke") {
-      const q=read(custom.bp_invoke,args);
+      const q=bp ?? denied();
       const audience=actor ? "pov_actor" : role==="Author" ? "author_horizon" : role==="Workshop Architect"
         ? "workshop_architect" : role==="Assistant" ? undefined : "gm_steward";
-      const dryRun=q.dryRun || (role==="Assistant" && !call.approved);
+      const dryRun=inspecting || q.dryRun || (role==="Assistant" && !call.approved);
       authorize({actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",
         audience,understudy:self ? self.understudyMode : undefined,writing:!dryRun,ownerApproved:call.approved});
       try {
-        return await invokeVerb(await writable(),{...q,dryRun},{seat:call.actorId,audience,approved:call.approved});
+        return await invokeVerb(inspecting ? c : await writable(),{...q,dryRun,...inspecting && {expectedHeadSeq:h.at}},
+          {seat:role==="Assistant"?undefined:call.actorId,audience,approved:call.approved});
       } catch (error) {
         if (error instanceof ApiFault && error.code==="blueprint_budget_fault") return {ok:false,fault:error.details};
         throw error;
       }
     }
     const line=actor && name==="write_reply";
-    if (line && (!live || live.lineActorId!==actorId)) denied();
+    if (line && (!live || live.workflowId!=="line" || live.lineActorId!==actorId || live.writing!=="0" ||
+      sessionRole==="Ensemble" || !self || self.seatTier!=="principal" || !self.castLineTrusted)) denied();
     authorize({ actorId,who:actorId,member:!!self && self.seatTier==="ensemble_member",...line && { workflow:"line" },targetActorId:typeof args.actorId==="string" ? args.actorId : undefined,
       writing:!["chronicle_search","chronicle_span","world_graph_query","recall","canon_read","canon_check","epistemic_query","desk_read","macro_eval"].includes(name),
       ownerApproved:call.approved,veilOpen:c.viewer.veilPolicy==="open",trusted:!!self && self.castLineTrusted,understudy:self ? self.understudyMode : undefined });
@@ -392,9 +399,37 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         });
         return evidence ? items : {...data,items};
       }
-      case "epistemic_query": return inspectEpistemicDivergence(c.sql,{...ref(c),asOfStateSeq,
-        callerPrincipal:{...c.viewer,branchId:b},veilState:c.viewer.veilPolicy,
-        receiptId:read(custom.epistemic_query,args).factOrReceiptId});
+      case "curate_activated_canon": {
+        if (!live || live.closed || helper || role!=="Author") denied();
+        return curateCompanyCanon(live,read(custom.curate_activated_canon,args));
+      }
+      case "epistemic_query": {
+        const {factOrReceiptId:key,mode}=read(custom.epistemic_query,args);
+        const viewer={callerPrincipal:{...c.viewer,branchId:b},veilState:c.viewer.veilPolicy};
+        if (!canInspect(viewer)) denied();
+        const cut={...ref(c),asOfStateSeq:h.at,realityId:h.r};
+        const {sql}=c;
+        const evidence=await sql`WITH ${memories(sql,cut)}
+          SELECT ${memoryColumns(sql)} FROM memories WHERE source_artifact_id=${key}
+          ORDER BY actor_id,episode_id LIMIT 201`;
+        if (evidence.length>200) invalid("Select a smaller group of witnesses.");
+        const artifact=evidence.map(livedMemory);
+        const receiptId=artifact[0]?.provenance.sourceReceiptIds[0] ?? key;
+        if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(receiptId)) invalid("Choose a receipt or artifact.");
+        const result=await inspectEpistemicDivergence(sql,{...cut,...viewer,receiptId});
+        const witnesses=artifact.length ? [...Map.groupBy(artifact,m=>m.actorId)].map(([actorId,memories])=>{
+          const witness=result.witnesses.find(w=>w.actorId===actorId);
+          return {actorId,clarity:witness?.clarity ?? "visual_clear",memories,perceivedText:memories[0].subjectiveText,
+            beliefs:witness?.beliefs.filter(b=>b.supportingEpisodeIds.some(id=>memories.some(m=>m.episodeId===id))) ?? []};
+        }) : result.witnesses;
+        const heard=new Set(witnesses.map(w=>w.actorId));
+        const outOfEarshotActorIds=result.outOfEarshotActorIds.filter(id=>!heard.has(id));
+        if (mode==="who_knows" && role!=="Co-GM") return {actors:[...new Set(witnesses.filter(w=>w.memories.length).map(w=>w.actorId))]};
+        if (mode==="earshot_of" || role==="Co-GM") return {witnesses:witnesses.map(({actorId,clarity})=>({actorId,clarity})),outOfEarshotActorIds};
+        if (mode==="rumor_path") return {sources:witnesses.flatMap(w=>w.memories.map(m=>({actorId:w.actorId,provenance:m.provenance,
+          sourceActorId:m.sourceActorId,sourceEpisodeId:m.sourceEpisodeId})))};
+        return artifact.length ? {sourceArtifactId:key,receiptId,witnesses,outOfEarshotActorIds} : result;
+      }
       case "recall": return await recallMemories(c.sql,{ ...mind,...read(custom.recall,args) });
       case "desk_read": {
         const q=read(custom.desk_read,args),ownerId=deskOwner(role,q.actorId),latest=live?.deskWrites.get(ownerId);
@@ -427,24 +462,19 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
       }
       case "lore_propose": return await createCanonProposal(c.sql,scope(await writable(),h,role),read(custom.lore_propose,args));
       case "friction": return await run("POST","/friction",{ ...read(custom.friction,args),turnSeq:h.cut.asOfTurnSeq,actorSeat:call.actorId });
-      case "write_reply": case "reply_edit": case "reply_release": case "whisper_bid": {
+      case "write_reply": case "reply_edit": case "reply_release": {
         const client=await openSessionClient(d.hostInstance,call.sessionId,withAbortSignal(signal,BACKGROUND_CONTEXT),()=>ref(c));
         try {
-          if (name==="whisper_bid") {
-            const {roomId,to,text}=read(custom.whisper_bid,args);
-            if (!client.getSnapshot().rooms.some(r=>r.id===roomId && r.members.includes(seatId(call.actorId)) && r.members.includes(seatId(to)))) denied();
-            const room=await client.openRoom(roomId);
-            try { return await room.postMessage({ actorId:call.actorId,to,text,delivery:"passive" }); }
-            finally { await room.close(); }
-          }
-          const {artifactId,expectedRevision}=read<{artifactId:string;expectedRevision:number}>(custom[name],args);
-          if (!live || live.replyId!==artifactId || live.closed) denied();
+          const supplied=read<{artifactId?:string;expectedRevision?:number}>(custom[name],args);
+          const artifactId=supplied.artifactId ?? live?.replyId;
+          if (!live || !artifactId || live.replyId!==artifactId || live.closed) denied();
           if (live.amendingByAuthor && role==="Author") denied();
           await live.ready();
           const reader=createSession(await openPostgresStorage(d.pg.sql,call.sessionId,{ ownsPool:false }));
           try {
           const draft=await reader.snapshot(MuxArtifactDocFamily,artifactId,BACKGROUND_CONTEXT);
           if (!draft || draft.kind!=="ReplyDraft" || draft.locked) denied();
+          const expectedRevision=supplied.expectedRevision ?? draft.revision;
           if (line && (!draft.membrane.allowSeats?.includes(seatId(call.actorId)) ||
             draft.partOrder.some(part=>part!==live.writing))) denied();
           if (name==="write_reply") {
@@ -453,9 +483,26 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
             const movement=live.movements.get(q.part);
             if (live.movements.size && (!movement || live.writing!==q.part || movement.writer!==call.actorId ||
               movement.feedsFromSectionIds.some(id=>!q.beats.includes(id)))) denied();
-            return await client.mutateArtifact({ action:"upsertPart",artifactId,expectedRevision,partId:q.part,
-              content:q.content,authorSeatId:seatId(call.actorId),metadata:{ beatIds:q.beats },
+            const key=JSON.stringify([call.actorId,q.part]);
+            const pending=briefs.get(live) ?? new Map();
+            const prior=pending.get(key);
+            if (!q.content) {
+              if (!q.brief || draft.revision!==expectedRevision) invalid("Supply the movement brief or finished prose for this revision.");
+              const sections=movement && !line ? q.beats.map(id=>{
+                if (!movement.feedsFromSectionIds.includes(id)) denied();
+                return live.sections.find(s=>s.id===id) ?? missing();
+              }) : undefined;
+              pending.set(key,{revision:expectedRevision,beats:q.beats,brief:q.brief,attach:q.attach});
+              briefs.set(live,pending);
+              return {artifactId,expectedRevision,part:q.part,beats:q.beats,brief:q.brief,attach:q.attach,sections,status:"awaiting_prose"};
+            }
+            if (prior && (prior.revision!==expectedRevision || !Bun.deepEquals(prior.beats,q.beats)))
+              invalid("Read the revised movement before submitting the prose.");
+            const saved=await client.mutateArtifact({ action:"upsertPart",artifactId,expectedRevision,partId:q.part,
+              content:q.content,authorSeatId:seatId(call.actorId),metadata:JSON.parse(JSON.stringify({beatIds:q.beats,brief:q.brief ?? prior?.brief,attach:q.attach ?? prior?.attach})),
               ...movement && {feedsFromSectionIds:movement.feedsFromSectionIds,basedOnArtifactRevision:movement.revision} });
+            pending.delete(key);
+            return saved;
           }
           if (name==="reply_release") {
             const q=read(custom.reply_release,args);

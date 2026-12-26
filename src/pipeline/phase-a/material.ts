@@ -2,7 +2,7 @@
 // its perceptual cut. Only the turn owner can inspect the raw per-call archive.
 import type { Sql } from "postgres";
 import { resolve } from "node:path";
-import { activateBeatCanon, readWikiSettings, simulateBeatActivation } from "../../wiki/activation";
+import { curateActivatedCanon,type ActiveArticle,activateBeatCanon, readWikiSettings, simulateBeatActivation } from "../../wiki/activation";
 import { applyContinuity } from "../../wiki/compiler/fences";
 import { companyRole, reminderPath, visibleDocument } from "../../guidance/studio";
 import { compileZonedPrompt, type CompileZonedPromptOptions } from "rp-harness";
@@ -189,9 +189,20 @@ async function sceneParticipants(sql:Sql,scope:BranchRef,place:string) {
   }
 }
 
+type Choice="keep"|"drop_to_ref"|"bring_back";
+type ActiveCanon={turnSeq:number;articles:Map<string,ActiveArticle>;actions:Record<string,Choice>};
+const canonByRun=new WeakMap<object,ActiveCanon>();
+export function curateCompanyCanon(run:object,request:{action:Choice;slugs:string[];reason?:string}) {
+  const state=canonByRun.get(run);
+  if (!state || request.slugs.some(slug=>!state.articles.has(slug))) throw new RangeError("Select activated articles from this turn");
+  const articles=request.slugs.map(slug=>state.articles.get(slug)!);
+  for (const a of articles) state.actions[a.slug]=a.rank===0 || a.trigger==="retcon_fence" ? "keep" : request.action;
+  return {...curateActivatedCanon(state.turnSeq,articles,state.actions),reason:request.reason};
+}
+
 export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|"branchId"|"guidance"|"studio">,actor:string,role:string,text:string,stateless:boolean,
   tools:string[],toolSchema:string,
-  plan?:SeatRun,person?:Participant,placeId?:string,beatIndex=0) {
+  plan?:SeatRun,person?:Participant,placeId?:string,beatIndex=0,run?:object) {
   const {worldId,branchId}=options;
   const ref={worldId,branchId},seat=person?.entityId,cast=!!person;
   const read=options.guidance ?? (async (path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
@@ -260,15 +271,24 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
   const {activeCanonRevs,rememberedSlugs:remembered,availableOnRequest}=activation;
   const entered=[...new Set(activation.activated.map(a=>a.slug))];
   const unopened=availableOnRequest.map(a=>a.slug);
-  const wiki=activation.activated.flatMap(a=>{
+  const state=run && !cast ? canonByRun.get(run) : undefined;
+  const canon=state?.turnSeq===turnSeq ? state : {turnSeq,articles:new Map<string,ActiveArticle>(),actions:Object.create(null) as Record<string,Choice>};
+  if (run && company==="author") {
+    for (const a of activation.activated) canon.articles.set(a.slug,{...a,markdown:applyContinuity(a.markdown,fences)});
+    canonByRun.set(run,canon);
+  }
+  const delivery=curateActivatedCanon(turnSeq,activation.activated,canon.actions);
+  const wiki=activation.activated.flatMap((a,i)=>{
     if (a.trigger==="retcon_fence") return [];
-    return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(a.markdown,fences)}];
+    return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(delivery.entries[i].text,fences)}];
   });
   const config={statelessWindow:stateless};
   if (person && !arrival) arrival=castText(self?.workingSlots.find(s=>s.kind==="scene_read")?.text ||
     person.persona?.observableIdentity || self?.geologicalSelf.voiceFingerprint || person.canonicalName);
   const castStakes=person ? renderCastStakes(template,person.canonicalName,self?.workingSlots ?? [],pressures) : undefined;
-  const input:SeatPrompt={role,seatId:seat,roleGuidance,arrival,castStakes,toolSchemas:cast ? tools.map(castText).filter(Boolean):[toolSchema],guidanceFragments:[],boundaries,
+  const input:SeatPrompt={role,seatId:seat,roleGuidance,arrival,castStakes,toolSchemas:cast ?
+    tools.filter(t=>t!=="write_reply" || person.role!=="ensemble" && person.castLineTrusted &&
+      person.tier==="principal" && plan?.lineActorId===person.entityId && !plan.directPassThroughSeatId).map(castText).filter(Boolean):[toolSchema],guidanceFragments:[],boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
     personas:(person?[person]:present).flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
     identity:cast ? {originLens:"",
@@ -278,8 +298,8 @@ export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|
     wiki,retconFences:fences,availableOnRequest:tools.includes("canon_read") ? availableOnRequest : [],
     digests:role==="narrator" ? history.digests.map(d=>applyContinuity(d,fences)) : history.digests,
     verbatimTail:role==="narrator" ? history.tail.map(b=>({...b,text:applyContinuity(b.text,fences)})) : history.tail,
-    tier2Memories:memories.map(m=>m.subjectiveText),
-    tier1Slots:self?.workingSlots.map(s=>s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
+    tier2Memories:memories.map(m=>[m.subjectiveText,...m.beliefs.map(b=>JSON.stringify({source:b.sourceLabel,stance:b.stance,claim:b.claimMd}))].join("\n")),
+    tier1Slots:self?.workingSlots.map(s=>s.kind==="active_plan" ? JSON.stringify({active_plan:s.text,because:s.because}) : s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
     worldClockMs,sensoryReceipts:pending.filter(r=>r.turnSeq>=turnSeq).map(r=>sensation(sensoryDescription(r.perceivedText,r.clarity))),newestBeat:!cast && plan?.workflowText ? plan.workflowText+"\n\n"+text:text};
   const prepared=plan?.preparePrompt?.(actor,input,config);
   const prompt=prepared?.prompt ?? compileSeatPrompt(input,config);

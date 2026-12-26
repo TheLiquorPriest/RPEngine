@@ -86,7 +86,7 @@ export function ViewSpecRenderer(props: {
     if (document && typeof document==="object" && "spec" in document) return document as WorkspacePage;
     const {document:spec,host,scope,compact,...page}=props;
     return {...page,spec:spec as ViewSpecV2Document};
-  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.specId,props.entityId,props.items,props.realityId,props.offices,props.povEntityId,props.actingAsOfficeId,props.wholeWorld]);
+  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.related,props.activePlaceId,props.selectedId,props.blueprintId,props.specId,props.entityId,props.items,props.realityId,props.offices,props.povEntityId,props.actingAsOfficeId,props.wholeWorld]);
   const view=useWorkspace(input,host,scope);
   const result=useMemo(()=>validateViewSpec(view.document,{...scope,povEntityId:view.host.povEntityId,
     audiences:host.veil==="down" ? ["pov_actor"] : scope?.audiences,runtimeBound:scope?.runtimeBound ?? true}),[view.document,scope,host.veil,view.host.povEntityId]);

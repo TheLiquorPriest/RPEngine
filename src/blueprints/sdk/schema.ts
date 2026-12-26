@@ -5,7 +5,7 @@ import {
   physicalParentEdgeSchema, competenceEnvelopeSchema, scalarAmountSchema, type ScalarAmount,
 } from "../../kernel/types";
 import { formatMacroValue } from "../../macros/evaluator/render";
-import { WORKSPACE_APP_IDS, OFFICE_AUTHORITY_GRANTS, MapOverlayProjectionSchema, BlueprintAudienceSchema, VIEW_SPEC_V2_HOST_SLOTS, ViewNodeSchema, viewMetadata } from "../viewspec";
+import { SUITE_IDS, ViewSpecV3NodeSchema, WORKSPACE_APP_IDS, OFFICE_AUTHORITY_GRANTS, MapOverlayProjectionSchema, BlueprintAudienceSchema, VIEW_SPEC_V2_HOST_SLOTS, ViewNodeSchema, viewMetadata } from "../viewspec";
 
 export type { BlueprintGranularity, RuleBindingPolicy, ScalarAmount } from "../../kernel/types";
 export { scalarAmountSchema } from "../../kernel/types";
@@ -28,11 +28,19 @@ export const approvalPolicySchema = oneOf(["auto","preview_before_commit","owner
 export const BlueprintVerbSpecSchema = obj({
   name: id, title: text, description: text, inputSchema: schema, outputSchema: schema,
   audience: BlueprintAudienceSchema, approvalPolicy: approvalPolicySchema,
+  readOnly:opt(bool()),
   authorityGrant:opt(oneOf(OFFICE_AUTHORITY_GRANTS)),
   authorityTargets:opt(arr(obj({arg:id,tableId:opt(id),blueprintId:opt(id)}),{minItems:1})),
   public:opt(bool()), wordedStepTemplate: opt(text), wordedReceiptTemplate: opt(text), handlerSource: text,
 });
 export type BlueprintVerbSpec = Static<typeof BlueprintVerbSpecSchema>;
+// CORE §15.4. The named inspections also cover already mounted definitions.
+export const inspections = new Set(["preview_odds","check_authority","read_sky","check_schedule","project_date","lint_loadout",
+  "check_language_fluency","trace_known_bridge","inspect_room_stash","check_local_etiquette","check_local_forecast",
+  "inspect_cover_and_range","inspect_charter_and_laws"]);
+export function isInspection(spec:Pick<BlueprintVerbSpec,"name"|"readOnly">) {
+  return spec.readOnly===true || inspections.has(spec.name);
+}
 export const hookEventSchema = oneOf(["beforeEvent","onEvent","onClockTick","onTurnClose","onBeforeVerb","onAfterVerb","onPeriodTick","onEntityDeath"]);
 export const BlueprintHookSpecSchema = obj({
   hookId: id, hookClass: opt(oneOf(["transactional","advisory"])), event: hookEventSchema, priority: int(), eventFilter: opt(text), scheduleId: opt(id),
@@ -45,9 +53,13 @@ export type BlueprintHookSpec = Static<typeof BlueprintHookSpecSchema>;
 const binding = obj({ target: text, componentId: id, path: str() });
 export const BlueprintViewSpecTemplateSchema = obj({
   ...viewMetadata, hostSlot, specId: id, title: text, entityKindFilter: opt(entityKindSchema), audiences,
-  nodes: arr(ViewNodeSchema,{ minItems: 1 }), bindings: opt(arr(binding)),
+  nodes: arr(union([ViewNodeSchema,ViewSpecV3NodeSchema]),{ minItems: 1 }), bindings: opt(arr(binding)),
 });
-export type BlueprintViewSpecTemplate = Static<typeof BlueprintViewSpecTemplateSchema>;
+export type BlueprintPackViewSpec=Static<typeof BlueprintViewSpecTemplateSchema>;
+// A v52 authoring helper builds bound nodes directly. Declarations are
+// validated as a whole and expanded by the host after the named reads.
+export type BlueprintViewSpecTemplate<Node extends BlueprintPackViewSpec["nodes"][number]=Static<typeof ViewNodeSchema>> =
+  Omit<BlueprintPackViewSpec,"nodes">&{nodes:Node[]};
 export const BlueprintComponentSpecSchema = obj({ componentId: id, schema, audiences: opt(audiences) });
 export const BlueprintRelationSpecSchema = obj({ relationId: id, schema, audiences: opt(audiences) });
 export const BlueprintArchetypeSchema = obj({
@@ -63,7 +75,7 @@ export const BlueprintConfigSchema = obj({
 export type BlueprintConfig = Static<typeof BlueprintConfigSchema>;
 
 const creative = {
-  suiteId:opt(id),workspaceAppId:opt(oneOf(WORKSPACE_APP_IDS)),mapOverlayProjections:opt(arr(MapOverlayProjectionSchema)),
+  suiteId:opt(oneOf(SUITE_IDS)),workspaceAppId:opt(oneOf(WORKSPACE_APP_IDS)),mapOverlayProjections:opt(arr(MapOverlayProjectionSchema)),
   id, semver, defaultGranularity: blueprintGranularitySchema,
   guidanceFragments: arr(obj({
     fragmentId: id, audiences, loadCondition: oneOf(["always_when_active","scene_entity_present","on_tool_search"]),
@@ -139,6 +151,24 @@ export function defineBlueprint(definition: BlueprintDefinition): BlueprintBundl
   if (new Set(ids).size!==(ids?.length ?? 0) || [...ranges.keys()].some(k=>!ids?.includes(k)))
     throw new TypeError("Check dependency names and ranges");
   const {dependencies:declared,...fields}=definition;
+  const declaredWorkspace=definition.viewSpecs.find(s=>s.partialAudienceStrip);
+  if (declaredWorkspace) {
+    fields.workspaceAppId??=declaredWorkspace.workspaceAppId;
+    fields.suiteId??=declaredWorkspace.suiteId;
+  }
+  const panels=definition.viewSpecs.filter(s=>s.extendsWorkspace);
+  if (panels.length) {
+    const target=panels[0].extendsWorkspace!.target;
+    if (panels.some(s=>s.extendsWorkspace!.target!==target) || fields.extendsWorkspace && fields.extendsWorkspace.target!==target)
+      throw new TypeError("Choose a single provider for this workspace extension");
+    const subTabs=[...fields.extendsWorkspace?.subTabs ?? []];
+    for (const panel of panels) if (!subTabs.some(t=>t.specId===panel.specId)) {
+      const {tabId,priority}=panel.extendsWorkspace!;
+      subTabs.push({key:definition.id+"."+(tabId ?? panel.specId),label:panel.title,specId:panel.specId,priority});
+    }
+    if (subTabs.length>5) throw new TypeError("Choose up to five workspace tabs");
+    fields.extendsWorkspace={...fields.extendsWorkspace,target,subTabs};
+  }
   return {...fields,...(declared && {dependencies:ids}),...(ranges.size && {dependencyRanges:Object.fromEntries(ranges)})};
 }
 export function creativeExports(b: BlueprintBundle): BlueprintCreativeExports {
@@ -153,7 +183,7 @@ export const BlueprintEventSchema = obj({
 });
 export type BlueprintEvent = Static<typeof BlueprintEventSchema>;
 export const CausalEnvelopeSchema = obj({
-  output: opt(unknown()), centDrift: opt(union([num(),map(num())])),
+  output: opt(unknown()), hasMore:opt(bool()),remainingSteps:opt(int({minimum:0})), centDrift: opt(union([num(),map(num())])),
   componentWrites: opt(arr(obj({ componentId: id, entityId: text, data: unknown() }))),
   archetypeWrites: opt(arr(BlueprintArchetypeSchema)),
   entityPatches: opt(arr(obj({ entityId: text, attributes: opt(map(unknown())), physicalParent: opt(physicalParentEdgeSchema),

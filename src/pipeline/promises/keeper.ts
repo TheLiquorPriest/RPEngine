@@ -9,7 +9,7 @@ import { artifactTranscript, syncArtifact, type DiegeticArtifact } from "../../b
 import type { BlueprintExecutor } from "../../blueprints";
 import type { Sql, TransactionSql } from "postgres";
 import { consolidateSensoryInbox, sensory, type Perception, type Reflection } from "../../minds/membrane";
-import { getTier3Self, listTier1Slots } from "../../minds/tiers";
+import { getTier3Self, listTier1Slots, updateStanding, upsertTier1Slot, type Tier3State } from "../../minds/tiers";
 import { recordChanges, lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans } from "../prose";
 import { BoundedLru } from "../../supervisor";
@@ -31,8 +31,9 @@ export interface Intersection {
 }
 
 interface Waiting { sensoryId: string; actorId: string; perceivedText: string; clock: number }
+type Regard=Omit<Tier3State["standingGraph"][string],"updatedAtTurnSeq">;
 type Subjective = Pick<Reflection,"sensoryId" | "subjectiveText"> &
-  Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge" | "claims">>;
+  Partial<Pick<Reflection,"agendaLens" | "confidence" | "retention" | "emotionalCharge" | "claims">> & {regard?:Regard;active_plan?:{text:string;because:string}};
 
 async function encodeActor(tx: TransactionSql, ref: BranchRef & { takeId?: string }, realityId: string, seq: number,
   actorId: string, page: Waiting[], stateSeq: number, reflected?: readonly Subjective[] | void) {
@@ -49,16 +50,37 @@ async function encodeActor(tx: TransactionSql, ref: BranchRef & { takeId?: strin
     encode(perceptions: readonly Perception[]): Reflection[] {
       return perceptions.map(p => {
         const source = byId.get(p.sensoryId);
-        if (!source || source.perceivedText !== p.perceivedText) throw problem("head_seq_conflict",409);
+        if (!source || source.perceivedText !== extractAndStripThoughtSpans(p.perceivedText).publicProse) throw problem("head_seq_conflict",409);
         const answer = reflections.get(p.sensoryId);
         return { sensoryId: p.sensoryId, worldClockMs: source.clock,
-          subjectiveText: answer?.subjectiveText ?? p.perceivedText, claims:answer?.claims,
+          subjectiveText: answer?.subjectiveText ?? source.perceivedText, claims:answer?.claims,
+          entityRefs:answer?.claims?.filter(c=>c.subjectKind!=="wiki").map(c=>c.subjectId),
           agendaLens: answer?.agendaLens ?? (lens || actorId), emotionalCharge: answer?.emotionalCharge ?? 0,
           confidence: answer?.confidence ?? (p.clarity === "clear" ? "certain" : "suspects"),
           retention: answer?.retention ?? "ephemeral" };
       });
     } };
-  return await consolidateSensoryInbox(tx,input);
+  const count=await consolidateSensoryInbox(tx,input);
+  if (reflected && count) {
+    if (count!==page.length) throw problem("head_seq_conflict",409);
+    const writer={...key,callerRole:"Keeper" as const,stateSeq,takeId:ref.takeId,literaryTurnSeq:seq,realityId};
+    const regards=new Map<string,Regard>();
+    for (const answer of reflected) if (answer.regard) regards.set(answer.regard.targetEntityId,answer.regard);
+    for (const [targetEntityId,standing] of regards) {
+      if (!self || !Object.hasOwn(self.standingGraph,targetEntityId) || targetEntityId===actorId)
+        throw problem("membrane_forbidden",403);
+      await updateStanding(tx,{...writer,standing:{...standing,updatedAtTurnSeq:seq}});
+    }
+    const plan=reflected.findLast(r=>r.active_plan)?.active_plan;
+    if (plan) {
+      const old=slots.find(s=>s.kind==="active_plan");
+      const slotIndex=old?.slotIndex ?? Array.from({length:12},(_,i)=>i+1).find(i=>!slots.some(s=>s.slotIndex===i))
+        ?? slots.find(s=>s.kind==="material_pressure")?.slotIndex;
+      if (!slotIndex) throw new RangeError("Choose a free slot for this plan");
+      await upsertTier1Slot(tx,{...writer,...plan,slotIndex,slotId:old?.slotId ?? crypto.randomUUID(),kind:"active_plan",updatedAtTurnSeq:seq});
+    }
+  }
+  return count;
 }
 
 // Test only the requested edges, but mask them with any newer version,
@@ -174,7 +196,8 @@ export interface ConsolidationHooks {
   executor?:BlueprintExecutor;
   dream?:boolean;
   sceneClose?:boolean;
-  reflect?: (receipts: readonly { sensoryId: string; actorId: string; perceivedText: string }[]) => Promise<void | readonly Subjective[]>;
+  reflect?: (receipts: readonly { sensoryId: string; actorId: string; perceivedText: string;clarity:string }[],
+    person:Pick<Tier3State,"voiceFingerprint"|"standingGraph"|"coreConvictions"> & {slots:Awaited<ReturnType<typeof listTier1Slots>>}) => Promise<void | readonly Subjective[]>;
   embed?: (chunks: readonly { chunkId: string; text: string; stateSeq: number }[]) => Promise<void>;
   digest?: (ref: TurnRef & { takeId: string }) => Promise<void>;
 }
@@ -243,7 +266,11 @@ async function bindArtifacts(tx:TransactionSql,ref:TurnRef & {takeId:string;path
     if (!rows.length) continue;
     await recordChanges(tx,{...ref,realityId,literaryTurnSeq:turnSeq,callerRole:"Keeper"},"memory",stateSeq,
       rows.map(r=>({id:r.episode_id,actorId:r.actor_id,previous:null,next:{episodeId:r.episode_id,sourceArtifactId:a.artifactId}})));
-    const sync=await syncArtifact(tx,{...ref,realityId,beatIndex:beat.beat_index,clockMs:beat.world_clock_ms},a);
+    const witnesses=new Set(rows.map(r=>r.actor_id));
+    const visibleToEntityIds=actorIds.filter(id=>witnesses.has(id));
+    const sync=await syncArtifact(tx,{...ref,realityId,beatIndex:beat.beat_index,clockMs:beat.world_clock_ms,
+      sourceReceiptId:beat.source_id},{...a,participants:{...a.participants,visibleToEntityIds,
+        recipientEntityIds:a.participants.recipientEntityIds.filter(id=>visibleToEntityIds.includes(id))}});
     flightLog.info({...ref,area:"turn",event:"keeper.witness_bound",message:"Artifact witnesses recorded",
       data:{artifactId:a.artifactId,witnesses:rows.map(r=>r.actor_id),...sync}});
   }
@@ -335,22 +362,27 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
         for (;;) {
           const page=await waiting(sql,ref,realityId,turnSeq,take.provenance.endClock);
           if (!page.length) break;
-          for (const [actorId,rows] of Map.groupBy(page,row=>row.actorId)) {
-            const batches=Array.from({length:Math.ceil(rows.length/24)},(_,i)=>rows.slice(i*24,i*24+24));
-            const answers=await Promise.all(batches.map(batch=>hooks.reflect!(batch.map(({sensoryId,actorId,perceivedText})=>
-              ({sensoryId,actorId,perceivedText})))));
+          const actors=Map.groupBy(page,row=>row.actorId);
+          // Defer a possible partial final group until its next complete page.
+          if (page.length===200 && actors.size>1) actors.delete(page.at(-1)!.actorId);
+          for (const [actorId,rows] of actors) {
+            const key={worldId,branchId,actorId};
+            const [self,slots]=await Promise.all([getTier3Self(sql,key),listTier1Slots(sql,key)]);
+            const reflections=await hooks.reflect(rows.map(({sensoryId,actorId,perceivedText,clarity})=>
+              ({sensoryId,actorId,perceivedText,clarity})),{voiceFingerprint:self?.voiceFingerprint ?? "",
+              standingGraph:self?.standingGraph ?? {},coreConvictions:self?.coreConvictions ?? [],slots});
             const encoded=await sql.begin(async tx=>{
               const current=await ensureActive(tx);
-              if (!current) return 0;
+              if (!current) return null;
               const head=await advance(tx,{...ref,realityId,expectedHeadSeq:current.headSeq,actorSeat:"Keeper",literaryTurnSeq:turnSeq});
               await receipt(tx,ref,{actor:"Keeper",kind:"settlement.keeper",summary:"Keeper consolidated witness reflections",
                 realityId,clock:take.provenance.endClock});
-              const reflections=answers.every(a=>a===undefined) ? undefined : answers.flatMap(a=>a ?? []);
               const count=await encodeActor(tx,ref,realityId,turnSeq,actorId,rows,head.seq,reflections);
               await leases.assert(tx);
               return count;
             });
-            if (encoded) scene.set(actorId,answers.at(-1)?.at(-1)?.subjectiveText ?? rows.at(-1)!.perceivedText);
+            if (encoded===null) return superseded(ref);
+            if (encoded) scene.set(actorId,reflections?.at(-1)?.subjectiveText ?? rows.at(-1)!.perceivedText);
             reflected+=encoded;
           }
           if (page.length<200) break;

@@ -1,5 +1,7 @@
 // CORE §§3.3, 9.1–9.3, API ch. 2 and UX §2. Founding data belongs
 // to the manifest. Each opening uses the same living cast and geography.
+import { arr,compile,map,obj,str,union,type Static } from "@earendil-works/pi-schema";
+import { blueprintGranularitySchema,pacingPostureSchema,worldSurfaceVoiceSchema } from "../../kernel/types";
 import type { EntityState, createOpening } from "../../kernel/cow";
 import type { ParcelMap, Portal } from "../../kernel/spatial";
 import type { AuthorityGrant, KernelRelation, SovereigntyProfile, WorldSurfaceVoice } from "../../kernel/types";
@@ -11,7 +13,14 @@ type Opening = Omit<Parameters<typeof createOpening>[1], "worldId">;
 type Place = { entity: EntityState; floorPlan: ParcelMap };
 type Origin = { lensId: string; entityId: string; title: string; background: string };
 
+const name=str({pattern:"\\S"});
+const genrePreset=obj({presetId:name,title:name,tagline:name,description:name,surfaceVoice:worldSurfaceVoiceSchema,
+  defaultPacingPosture:pacingPostureSchema,defaultGranularity:union([blueprintGranularitySchema,map(blueprintGranularitySchema)]),
+  blueprintIds:arr(name,{uniqueItems:true}),eraVocabularySkins:map(name),enabledArtifactArchetypes:arr(name,{uniqueItems:true}),
+  recommendedStarterWorkspaceOrder:arr(name,{uniqueItems:true})});
+type GenrePreset=Static<typeof genrePreset>;
 export interface StarterWorldManifest {
+  preset?:GenrePreset;
   starterId: string;
   title: string;
   tagline: string;
@@ -232,7 +241,7 @@ function preset(p: Preset): StarterWorldManifest {
   };
 }
 
-export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[] = [
+const original: StarterWorldManifest[] = [
   preset({
     starterId: "fantasy_town", title: "The Last Sack of Flour", tagline: "The mill wheel has stopped. The bell has started.",
     description: "At the river ford, three households claim the same sack of flour on the eve of the harvest feast.",
@@ -281,6 +290,47 @@ export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[] = [
     kit: ["Cloakroom cabinet", "Travel coat", "Inspection lamp"], scale: 0.74, closed: true, clock: "Rising water",
   }),
 ];
+
+// Literal imports let the production bundler include each available pack.
+// Missing optional files are tolerated during independent catalog assembly.
+function genres() {
+  const sources:unknown[]=[];
+  function unavailable(e:unknown) {
+    if (!(e instanceof Error && "code" in e && (e.code==="MODULE_NOT_FOUND" || e.code==="ENOENT"))) throw e;
+  }
+  // Keep each literal inside its own guarded load so missing optional files
+  // do not prevent bundling, or hide malformed or unreadable presets.
+  try { sources.push(require("../../../data-src/presets/contemporary_drama.json")); } catch(e) { unavailable(e); }
+  try { sources.push(require("../../../data-src/presets/fantasy_intrigue.json")); } catch(e) { unavailable(e); }
+  try { sources.push(require("../../../data-src/presets/scifi_frontier.json")); } catch(e) { unavailable(e); }
+  try { sources.push(require("../../../data-src/presets/noir_mystery.json")); } catch(e) { unavailable(e); }
+  try { sources.push(require("../../../data-src/presets/pure_literary.json")); } catch(e) { unavailable(e); }
+  const valid=compile(genrePreset);
+  const known=new Set(original.map(m=>m.starterId));
+  return sources.flatMap((value):StarterWorldManifest[]=>{
+    if (!valid.check(value)) throw new TypeError("Invalid starter preset");
+    const {presetId:starterId,title,description,tagline,surfaceVoice,blueprintIds}=value;
+    if (known.has(starterId)) throw new TypeError("Duplicate starter preset");
+    known.add(starterId);
+    const base=starterId==="contemporary_drama" ? original[1] : starterId==="fantasy_intrigue" ? original[0] :
+      starterId==="noir_mystery" ? original[2] : undefined;
+    const common={starterId,title,description,tagline,surfaceVoice,blueprintIds,preset:value};
+    if (base) return [{...base,...common,initialRecords:base.initialRecords.filter(r=>blueprintIds.includes(r.blueprintId)),
+      initialComponents:base.initialComponents.filter(c=>blueprintIds.includes(c.blueprintId))}];
+    const povEntityId="viewpoint",place=room("arrival",title,"Threshold",1,8);
+    const pose={realityId:"r1",placeId:place.entity.entityId,anchorZone:"Threshold",posM:{x:3,y:1.5,z:0},
+      footprintM:{w:0.55,d:0.45},posture:"standing" as const,facingDeg:0};
+    // One independent opening. No borrowed factions, accounts or equipment.
+    place.floorPlan.anchorZones=place.floorPlan.anchorZones.filter(a=>!a.portalId);
+    return [{...common,povEntityId,defaultSovereignty:{master:0.5},initialPlaces:[place],portals:[],
+      initialEntities:[{...entity(povEntityId,"Traveler","person"),presence:"present",seatIds:["character:"+povEntityId],
+        physicalParent:{mode:"at_place",pose}}],initialRelations:[],initialRecords:[],initialComponents:[],
+      originLenses:[{entityId:povEntityId,lensId:"arrival",title,background:description}],
+      openings:[{openingId:"arrival",label:title,proseTemplate:tagline,modePreset:"play",initialPlaceId:pose.placeId,
+        initialPovEntityIds:[povEntityId],initialCastPlacements:[{entityId:povEntityId,pose}],sortOrder:0}]}];
+  });
+}
+export const STARTER_WORLD_MANIFESTS: readonly StarterWorldManifest[]=[...original,...genres()];
 
 export function buildCustomForgeStarter(options: Partial<StarterWorldManifest> & { baseStarterId: string }): StarterWorldManifest {
   const { baseStarterId, ...changes } = options;

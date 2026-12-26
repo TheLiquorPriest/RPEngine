@@ -3,7 +3,7 @@
 import type { Database, Cut } from "../../kernel/cow/read";
 import { blueprintRows } from "../../kernel/cow/projections";
 import type { NodeOf, ViewNode, MapOverlayProjection, BlueprintAudience } from "../viewspec";
-import type { ViewerMembrane } from "./query";
+import { revealedRow, type ViewerMembrane } from "./query";
 
 type MapNode=NodeOf<"MapCanvas">;
 type Pin=NonNullable<MapNode["maps"][number]["pins"]>[number];
@@ -35,17 +35,20 @@ async function project(tx:Database,c:Cut,viewer:ViewerMembrane,{p,blueprint_id}:
   const known=open(viewer) || p.fogPolicy==="public_territory";
   const last=p.fogPolicy==="last_known_turn" && actor ? tx`g->'lastKnownBy'->${actor}::text` : tx`null::jsonb`;
   const rows=await tx`with input as (
-      select record_id,data_jsonb#>${p.geometryField.split(".")}::text[] g,
+      select record_id,r.owner_entity_id=${actor ?? ""} as owned,data_jsonb#>${p.geometryField.split(".")}::text[] g,
         ${p.placeRefField?tx`data_jsonb#>>${p.placeRefField.split(".")}::text[]`:tx`null::text`} place_id
       from (${blueprintRows(tx,c,"record",{blueprintId:blueprint_id,componentId:p.tableId})}) r
       where not deleted and record_id>${cursor}
+        ${open(viewer) ? tx`` : tx`and ${revealedRow(tx,tx`r.data_jsonb`)}
+          ${p.tableId==="vehicle_sightings" ? tx`and coalesce(r.data_jsonb->>'observerEntityId',
+            r.data_jsonb->>'observerId',r.owner_entity_id)=${actor ?? null}` : tx``}`}
     ), projected as (
       select record_id,case when seen then g else ${last} end as point,case when seen then place_id end as place_id,seen
       from input cross join lateral (select coalesce(${known} or (${!!actor}
-        and (g->'visibleToEntityIds' ? ${actor ?? ""} or g->>'entityId'=${actor ?? ""})),false) as seen) v
+        and (owned or g->'visibleToEntityIds' ? ${actor ?? ""} or g->>'entityId'=${actor ?? ""})),false) as seen) v
     ) select record_id,point->'x' x,point->'y' y,point->>'label' label,point->>'detail' detail,
       point->'lastSeenTurn' turn,coalesce(point->>'placeId',place_id) place_id
-    from projected where jsonb_typeof(point->'x')='number' and jsonb_typeof(point->'y')='number'
+    from projected where ${open(viewer) ? tx`` : tx`${revealedRow(tx,tx`point`)} and`} jsonb_typeof(point->'x')='number' and jsonb_typeof(point->'y')='number'
       and (seen or jsonb_typeof(point->'lastSeenTurn')='number')
       ${search?tx`and strpos(lower(coalesce(point->>'label',${p.label})),lower(${search}))>0`:tx``}
     order by record_id limit 51`;

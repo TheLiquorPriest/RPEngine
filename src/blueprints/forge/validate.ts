@@ -2,7 +2,7 @@
 // before allowing the batch arena to evaluate an otherwise inert declaration.
 import { auditHumanCopy } from "../viewspec/human-copy";
 import { compile } from "@earendil-works/pi-schema";
-import { HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type BlueprintAudience, type ViewNode } from "../viewspec";
+import { validateDeclaration,HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type BlueprintAudience, type ViewNode } from "../viewspec";
 import { creativeExports, defineBlueprint, type BlueprintBundle, type BlueprintDefinition, type BlueprintViewSpecTemplate } from "../sdk/schema";
 import { compileGuest, topologicalRanks, type BlueprintExecutor } from "../sdk/runtime";
 
@@ -17,7 +17,7 @@ export function lookupPath(source: unknown, path: string): unknown {
 
 // Bind only existing display fields. In particular a value may never supply an
 // action, a path, an identifier, a node type or a viewer permission.
-export function bindValue(nodes: ViewNode[], target: string, value: unknown) {
+export function bindValue(nodes: unknown[], target: string, value: unknown) {
   const parts = target.split("."), key = parts.pop()!;
   const parent = lookupPath(nodes,parts.join("."));
   const dial = parent && typeof parent === "object" && "type" in parent && parent.type === "CycleDial"
@@ -29,7 +29,7 @@ export function bindValue(nodes: ViewNode[], target: string, value: unknown) {
   (parent as Record<string,unknown>)[key] = value;
 }
 
-export function validatePanel(spec: BlueprintViewSpecTemplate, verbs: Record<string,BlueprintAudience>,
+export function validatePanel(spec: BlueprintBundle["viewSpecs"][number], verbs: Record<string,BlueprintAudience>,
   audiences: readonly BlueprintAudience[] = spec.audiences) {
   const {hostSlot,nodes,title,queries,workspace,$bind,$agg,readOnlyMode,readOnlyCopy} = spec;
   if ((queries || workspace) && spec.bindings?.length) throw new TypeError("Choose named bindings for this workspace");
@@ -44,11 +44,13 @@ function unique(ids: string[]) {
   if (new Set(ids).size!==ids.length) throw new TypeError("Duplicate Blueprint definition");
 }
 
-export function validateExtension(b:BlueprintBundle) {
+export function validateExtension(b:BlueprintBundle,providers:readonly {id:string;workspaceAppId?:string;viewSpecs:Pick<BlueprintViewSpecTemplate,"specId"|"hostSlot">[]}[]=[]) {
   const x=b.extendsWorkspace;
   if (!x) return;
   const [owner,workspace,...extra]=x.target.split(":");
-  if (!workspace || extra.length || owner!=="kernel" && !b.dependencies?.includes(owner))
+  const match=providers.some(p=>p.workspaceAppId===owner && b.dependencies?.includes(p.id) &&
+    p.viewSpecs.some(s=>s.specId===workspace && s.hostSlot==="world.systems.workspace"));
+  if (!workspace || extra.length || owner!=="kernel" && !b.dependencies?.includes(owner) && !match)
     throw new TypeError("Choose a workspace provided by a declared dependency");
   const slots=[...x.joinedColumns ?? [],...x.badges ?? [],...x.detailSections ?? [],...x.rowActions ?? [],...x.subTabs ?? []];
   unique(slots.map(s=>s.key));
@@ -92,11 +94,16 @@ export function compositionOrder(contributors:BlueprintBundle[]) {
   return out;
 }
 
+function declares(schema:Record<string,unknown>,field:string):boolean {
+  const variants=schema.anyOf ?? schema.oneOf;
+  return Object.hasOwn(schema.properties ?? {},field) ||
+    Array.isArray(variants) && variants.some(arm=>arm && typeof arm==="object" && declares(arm,field));
+}
 export async function validateBlueprintBundle(bundle: BlueprintDefinition, executor: BlueprintExecutor,
   peers: readonly BlueprintBundle[] = [], signal?: AbortSignal) {
   const b = defineBlueprint(bundle);
   topologicalRanks([...peers.filter(p=>p.id!==b.id),b]);
-  validateExtension(b);
+  validateExtension(b,peers);
   if (b.extendsWorkspace) compositionOrder([...peers.filter(p=>p.id!==b.id && p.extendsWorkspace?.target===b.extendsWorkspace!.target),b]);
   for (const label of [b.title,...b.verbs.map(v=>v.title),...b.archetypes.map(a=>a.label)])
     if (auditHumanCopy(label).length) throw new TypeError("Use a readable Blueprint label");
@@ -128,7 +135,7 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
     if (v.authorityTargets) {
       unique(v.authorityTargets.map(t=>t.arg));
       for (const t of v.authorityTargets) {
-        if (!Object.hasOwn(v.inputSchema.properties ?? {},t.arg) ||
+        if (!declares(v.inputSchema,t.arg) ||
           t.blueprintId && (!t.tableId || t.blueprintId!==b.id && !b.dependencies?.includes(t.blueprintId)) ||
           t.tableId && (!t.blueprintId || t.blueprintId===b.id) && !b.tables?.some(table=>table.tableId===t.tableId))
           throw new TypeError("Declare the authority source on this verb and its owning table.");
@@ -142,9 +149,15 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
   for (const spec of b.viewSpecs) {
     if (spec.audiences.some(a=>!HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a)))
       throw new TypeError("Audience outside host slot");
-    validatePanel(b.workspaceAppId ? {...spec,version:3} : spec,verbs);
+    if (spec.partialAudienceStrip) {
+      if (spec.blueprintId!==b.id || spec.workspaceAppId!==b.workspaceAppId || spec.suiteId!==b.suiteId)
+        throw new TypeError("Match this workspace to its provider");
+      validateDeclaration(spec,verbs);
+    } else validatePanel(b.workspaceAppId ? {...spec,version:3} : spec,verbs);
     for (const [name,query] of Object.entries(spec.queries ?? {})) {
-      const table=b.tables?.find(t=>t.tableId===query.tableId);
+      const provider=query.blueprintId && query.blueprintId!==b.id ?
+        peers.find(p=>p.id===query.blueprintId && b.dependencies?.includes(p.id)) : b;
+      const table=provider?.tables?.find(t=>t.tableId===query.tableId);
       if (!/^[A-Za-z][\w-]*$/.test(name) || !table || table.audiences && spec.audiences.some(a=>(!query.veilOpenOnly || a!=="pov_actor") && !table.audiences!.includes(a)))
         throw new TypeError("Choose a table available to everyone who can see this panel");
     }

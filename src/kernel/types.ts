@@ -115,7 +115,8 @@ export type CanonicalRelationType = "member_of" | "holds_office_in" | "legal_own
   "granted_use" | "wiki_ref" | (string & {});
 export const canonicalRelationTypeSchema: Schema<CanonicalRelationType> = name;
 export const authorityGrantKindSchema = oneOf(["disburse_up_to", "hire_or_dismiss", "enter_restricted_place",
-  "speak_for", "inspect_ledgers", "vote", "proxy", "command", "executor"]);
+  "speak_for", "inspect_ledgers", "vote", "proxy", "command", "executor",
+  "treasury_spend", "fleet_dispatch", "property_access", "roster_assign", "policy_directive", "comms_broadcast"]);
 export type AuthorityGrantKind = Static<typeof authorityGrantKindSchema>;
 export const authorityGrantSchema = obj({ kind: authorityGrantKindSchema, scopeEntityIds: opt(ids),
   capMinorUnits: opt(seq), currency: opt(name), note: opt(str()) });
@@ -469,12 +470,18 @@ export const cognitiveProvenanceSchema = obj({
 });
 export type CognitiveProvenance = Immutable<Static<typeof cognitiveProvenanceSchema>>;
 
-export const tier1WorkingSlotSchema = obj({
+const slotFields = {
   slotId: str(), slotIndex: opt(int({ minimum: 1, maximum: 12 })),
-  kind: oneOf(["scene_read", "active_want", "acute_fear", "unspoken_subtext", "material_pressure", "active_plan"]),
   text: str(), sourceBlueprintId: opt(str()), updatedAtTurnSeq: seq,
-});
-export type Tier1WorkingSlot = Immutable<Static<typeof tier1WorkingSlotSchema>>;
+};
+const slotKinds=["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure"] as const;
+export const tier1WorkingSlotSchema = union([
+  obj({ ...slotFields, kind:oneOf(slotKinds) }),
+  obj({ ...slotFields, kind:lit("active_plan"), because:name }),
+]);
+// Existing v52 plans retain their original wording until their owner revises them.
+const storedWorkingSlotSchema=obj({...slotFields,kind:oneOf([...slotKinds,"active_plan"]),because:opt(name)});
+export type Tier1WorkingSlot = Immutable<Static<typeof storedWorkingSlotSchema>>;
 
 export const tier2KeystoneMemorySchema = obj({
   memoryId: str(), actorId: str(), branchId: str(), worldClockMs: num(), turnSeq: seq,
@@ -501,7 +508,7 @@ export const castSeatConfigSchema = obj({
     scarsAndTraumas: arr(str()), instinctiveReflexes: arr(str()), originLensIds: ids,
     standingGraph: map(obj({ targetEntityId: opt(name), trust: num(), affection: num(), leverage: str(),
       summary: str(), updatedAtStateSeq: seq })), pendingGrowthProposals: arr(tier3GrowthProposalSchema) }),
-  speakerColorOklch: opt(name), workingSlots: arr(tier1WorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq),
+  speakerColorOklch: opt(name), workingSlots: arr(storedWorkingSlotSchema, { maxItems: 12 }), crystallizedAtStateSeq: opt(seq),
   spiritHardHaltTriggers: opt(arr(str())), deleted: bool(),
 });
 export type CastSeatConfig = Immutable<Static<typeof castSeatConfigSchema>>;

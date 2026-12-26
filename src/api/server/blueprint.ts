@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { openSessionClient, type SessionClient } from "rp-harness";
-import { BlueprintBundleSchema, changedFields, blueprintValue as display, blueprintLabel as human, invokeBlueprintVerbOp, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience, type BlueprintBundle,
+import { compile } from "@earendil-works/pi-schema";
+import { isInspection, revealedRow, BlueprintBundleSchema, changedFields, blueprintValue as display, blueprintLabel as human, invokeBlueprintVerbOp, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience, type BlueprintBundle,
   type BlueprintSuccess, type BlueprintVerbSpec, type OfficeAuthorityGrant } from "../../blueprints";
 import { flightLog } from "../../kernel/log";
 import { blueprintRows } from "../../kernel/cow/projections";
@@ -106,7 +107,7 @@ export async function pov(c:Context,cut:Cut) {
 function references(input:unknown,ids:Set<string>,actor?:string) {
   if (!input || typeof input!=="object") return;
   for (const [key,v] of Object.entries(input)) {
-    if (actor && ["entityId","actorId"].includes(key) && v!==actor) denied();
+    if (actor && ["entityId","actorId","actorEntityId"].includes(key) && v!==actor) denied();
     if (typeof v==="string" && /(?:entity|actor|place|org|vehicle|item|signer|person|passenger|occupant)Id$/i.test(key)) ids.add(v);
     else if (Array.isArray(v) && /(?:Entity|Actor|Item)Ids$/i.test(key)) {
       for (const id of v) if (typeof id==="string") ids.add(id);
@@ -150,7 +151,29 @@ export async function selectEntities(c:Context,cut:Cut,args:Record<string,unknow
   if (ids.size>200) invalid("Choose a smaller group.");
   return [...ids].sort();
 }
-export const inspections = new Set(["preview_odds","check_authority","read_sky","check_schedule","project_date","lint_loadout"]);
+export { inspections, isInspection } from "../../blueprints";
+
+// Resolve the matching union arm before injecting fields. Adding every arm's
+// actor keys at once would invalidate closed objects with different shapes.
+export function bindPov(spec:BlueprintVerbSpec,args:Record<string,unknown>,actor:string,office?:string) {
+  const identities=["entityId","actorId","actorEntityId","observerEntityId","senderEntityId","proposerEntityId"];
+  for (const key of identities) if (Object.hasOwn(args,key) && args[key]!==actor) denied();
+  function* arms(schema:Record<string,unknown>):Generator<Record<string,unknown>> {
+    const variants=schema.anyOf ?? schema.oneOf;
+    if (Array.isArray(variants)) {
+      for (const variant of variants) yield* arms(variant);
+    } else yield schema;
+  }
+  for (const arm of arms(spec.inputSchema)) {
+    const candidate={...args},props=arm.properties as Record<string,unknown>|undefined;
+    if (props) {
+      for (const key of identities) if (Object.hasOwn(props,key)) candidate[key]=actor;
+      if (office && Object.hasOwn(props,"actingAsOfficeId")) candidate.actingAsOfficeId=office;
+    }
+    if (compile(arm).check(candidate) && compile(spec.inputSchema).check(candidate)) return candidate;
+  }
+  return invalid("Check the fields for this action.");
+}
 // CORE §15.4. A title or possession of the office record alone grants nothing.
 // Match the current office and the time-valid relation at this same write cut.
 type Grant={kind:string;scopeEntityIds?:string[];capMinorUnits?:number;currency?:string};
@@ -206,22 +229,39 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   for (const name of ["actorEntityId","actorId","observerEntityId","senderEntityId","proposerEntityId"])
     if (args[name]!=null && args[name]!==actor) denied();
   if (args.signatoryEntityIds!=null && (!Array.isArray(args.signatoryEntityIds) || args.signatoryEntityIds.some(s=>s!==actor))) denied();
+  const declaredGrants=new Set<OfficeAuthorityGrant>();
   function* fields(value:unknown):Generator<import("../../blueprints").Field> {
     if (!value || typeof value!=="object") return;
-    if ("type" in value && value.type==="VerbForm") {
+    if ("type" in value && value.type==="VerbForm" || "kind" in value && value.kind==="drawer") {
       const form=value as import("../../blueprints").NodeOf<"VerbForm">;
-      if (form.verb===spec.name || form.verb==="bp."+bundle.id+"."+spec.name) yield* form.fields;
+      if (form.verb===spec.name || form.verb==="bp."+bundle.id+"."+spec.name) {
+        if (form.requiredAuthorityGrant) declaredGrants.add(form.requiredAuthorityGrant);
+        yield* form.fields;
+      }
     } else for (const v of Object.values(value)) yield* fields(v);
   }
   const pickers=new Map([...fields(bundle.viewSpecs)].map(f=>[f.key,f]));
-  const targets=spec.authorityTargets ?? Object.keys(args).flatMap<{arg:string;blueprintId?:string;tableId?:string}>(arg=>{
-    if (typeof args[arg]!=="string" || !/Id$/.test(arg) ||
-      /^(?:dest(?:ination)?|recipient|to[A-Z]|payee|target|counterparty|newOwner|newHolder|actor|sender|observer|proposer)/.test(arg)) return [];
+  type Target={arg:string;blueprintId?:string;tableId?:string};
+  function source(arg:string):Target|undefined {
     const field=pickers.get(arg);
     const ref=field?.kind==="entity_query" && field.blueprintTable;
-    const [bp,table]=ref ? ref.split(":") : [];
-    if (ref) return [{arg,blueprintId:table ? bp : bundle.id,tableId:table ?? bp}];
-    if (/^(?:sourceAccount|debitAccount|account|fromAccount)Id$/.test(arg)) return [{arg,blueprintId:"economy-core",tableId:"accounts"}];
+    if (ref) {
+      const [bp,table]=ref.split(":");
+      return {arg,blueprintId:table ? bp : bundle.id,tableId:table ?? bp};
+    }
+    if (/^(?:sourceAccount|debitAccount|account|fromAccount)Id$/.test(arg))
+      return {arg,blueprintId:"economy-core",tableId:"accounts"};
+    if (arg==="languageId" && bundle.id==="calendar-culture") return {arg,tableId:"language_fluency"};
+    if (arg==="modifierId" && bundle.id==="d20") return {arg,tableId:"ability_profiles"};
+    const table=bundle.tables?.find(t=>t.uniqueBy===arg && !/EntityId$/.test(arg));
+    if (table) return {arg,blueprintId:bundle.id,tableId:table.tableId};
+    if (arg==="vehicleRecordId" && bundle.id==="vehicles") return {arg,tableId:"fleet_records"};
+  }
+  const targets=spec.authorityTargets?.map(t=>t.tableId ? t : source(t.arg) ?? t) ?? Object.keys(args).flatMap<Target>(arg=>{
+    if (typeof args[arg]!=="string" || !/Id$/.test(arg) ||
+      /^(?:dest(?:ination)?|recipient|to[A-Z]|payee|target|counterparty|newOwner|newHolder|actor|sender|observer|proposer)/.test(arg)) return [];
+    const target=source(arg);
+    if (target) return [target];
     if (/^(?:entity|item|asset|assetEntity|ownerEntity|holderEntity|vehicle|vehicleEntity|collectiveEntity|propertyEntity|custodianEntity|payerEntity|person|subjectEntity|itemEntity|character)Id$/.test(arg))
       return [{arg,blueprintId:undefined,tableId:undefined}];
     // A declaration is required when neither a picker nor the legacy entity
@@ -231,7 +271,8 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   });
   if (targets.length>50) denied();
   const {sql}=c;
-  const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents;
+  const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents ??
+    (args.amount && typeof args.amount==="object" ? Reflect.get(args.amount,"minorUnits") : args.amount);
   const assets:Asset[]=await Promise.all(targets.map(async t=>{
     const id=args[t.arg];
     if (typeof id!=="string" || !id) denied();
@@ -244,9 +285,28 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
       return {id,owner,group:row.a?.collectiveEntityId,direct:owner===actor || row.parent_entity_id===actor ||
         row.a?.custodianEntityId===actor || row.a?.holderEntityId===actor};
     }
-    const [row]=await sql`select data_jsonb,owner_entity_id from (${blueprintRows(sql,cut,"record",
-      {blueprintId:t.blueprintId ?? bundle.id,componentId:t.tableId,entityIds:[id]})}) r
-      where record_id=${id} and not deleted limit 1`;
+    const blueprintId=t.blueprintId ?? bundle.id,componentId=t.tableId;
+    const sighting=blueprintId==="vehicles" && componentId==="vehicle_sightings" && t.arg==="vehicleRecordId";
+    const fluency=blueprintId==="calendar-culture" && componentId==="language_fluency" && t.arg==="languageId";
+    const modifier=blueprintId==="d20" && componentId==="ability_profiles" && t.arg==="modifierId";
+    // Validate the submitted domain key against this actor's row. A sighting
+    // establishes knowledge, while the live fleet record establishes custody.
+    const keys=sighting ? [JSON.stringify([id,actor])] : modifier ? [actor] : fluency ? undefined : [id];
+    const [option,other]=await sql`select record_id,data_jsonb,owner_entity_id from
+      (${blueprintRows(sql,cut,"record",{blueprintId,componentId,entityIds:keys})}) r
+      where ${sighting || fluency || modifier ? revealedRow(sql,sql`r.data_jsonb`) : sql`true`}
+        ${fluency ? sql`and coalesce(r.data_jsonb->>'actorEntityId',r.owner_entity_id)=${actor}
+          and coalesce(r.data_jsonb->>'languageId',r.record_id)=${id}` : sql``} limit 2`;
+    if (!option || other) denied();
+    const domain=option.data_jsonb?.[t.arg];
+    if ((sighting || fluency) && (typeof domain==="string" ? domain : option.record_id)!==id) denied();
+    if (modifier && (option.owner_entity_id!==actor || !Array.isArray(option.data_jsonb.modifiers) ||
+      !option.data_jsonb.modifiers.some((m:{id?:string;hidden?:boolean;revealed?:boolean;lens?:string})=>
+        m.id===id && !m.hidden && m.revealed!==false && m.lens!=="legal_omniscient"))) denied();
+    if (fluency) return {id,owner:actor,direct:true};
+    if (sighting && option.owner_entity_id!==actor) denied();
+    const row=sighting ? (await sql`select data_jsonb,owner_entity_id from
+      (${blueprintRows(sql,cut,"record",{blueprintId,componentId:"fleet_records",entityIds:[id]})}) f limit 1`)[0] : option;
     if (!row) denied();
     const d=row.data_jsonb,owner=d.whoseOf?.legalEntityId ?? d.ownerEntityId ?? row.owner_entity_id;
     const signer=Array.isArray(d.accessGrants) && d.accessGrants.some((g:Record<string,unknown>)=>
@@ -257,11 +317,11 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
       Array.isArray(d.signatoryEntityIds) && d.signatoryEntityIds.includes(actor)};
   }));
   if (!actingAsOfficeId) {
-    if (assets.length ? assets.some(a=>!a.direct) : !["actorEntityId","actorId","senderEntityId","observerEntityId"].some(k=>args[k]===actor))
+    if (assets.length ? assets.some(a=>!a.direct) : !["entityId","actorEntityId","actorId","senderEntityId","observerEntityId"].some(k=>args[k]===actor))
       denied();
     return;
   }
-  const kind=grantFor(spec);
+  const kind=grantFor(spec) ?? (declaredGrants.size===1 ? [...declaredGrants][0] : undefined);
   const [office]=await heldOffices(c,cut,actor,actingAsOfficeId);
   if (!kind || !office || office.officeId!==actingAsOfficeId) denied();
   const subjects=assets.filter(a=>a.id!==actor);
@@ -300,24 +360,23 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   if (mount.pausedVerbs.includes(verb)) invalid("This action is paused. Resume it in the Workshop before trying again.");
   const policy=mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy;
   if (access.expectedPolicy && access.expectedPolicy!==policy) conflict();
-  const args={...q.args};
+  let args={...q.args};
+  const inspection=isInspection(spec);
   const actor=audience==="pov_actor" ? await pov(c,cut) ?? denied() : undefined;
   const office=q.actingAsOfficeId ?? args.actingAsOfficeId;
   if (office!==undefined && (typeof office!=="string" || !office || !actor ||
     q.actingAsOfficeId && args.actingAsOfficeId && args.actingAsOfficeId!==q.actingAsOfficeId)) denied();
   delete args.actingAsOfficeId;
-  if (audience==="pov_actor") {
-    const properties=spec.inputSchema.properties as Record<string,unknown>|undefined;
-    for (const field of ["entityId","actorId","actorEntityId","observerEntityId","senderEntityId"]) if (properties && Object.hasOwn(properties,field))
-      args[field] ??= actor;
-    if (properties && Object.hasOwn(properties,"actingAsOfficeId") && office) args.actingAsOfficeId=office;
-    if (!inspections.has(verb)) await authorizePovBlueprintVerb(c,cut,mount.bundle!,spec,args,actor!,office as string|undefined);
+  if (actor) {
+    args=bindPov(spec,args,actor,office as string|undefined);
+    if (!inspection) await authorizePovBlueprintVerb(c,cut,mount.bundle!,spec,args,actor,office as string|undefined);
+    else if (office && !(await heldOffices(c,cut,actor,String(office))).length) denied();
   }
-  const entityIds=await selectEntities(c,cut,args,actor,verb==="read_sky" || verb==="check_schedule",!!actor && !inspections.has(verb));
+  const entityIds=await selectEntities(c,cut,args,actor,verb==="read_sky" || verb==="check_schedule");
   const actorSeat=access.seat ?? (actor ? "player:"+actor : "owner");
   let approvalRequestId=q.approvalRequestId;
   if (approvalRequestId && policy!=="owner_confirm") denied();
-  if (!q.dryRun && policy==="owner_confirm" && !approvalRequestId) {
+  if (!inspection && !q.dryRun && policy==="owner_confirm" && !approvalRequestId) {
     // Reuse the SDK's single pending request. The worker repeats the exact match under the branch lock.
     const match={args,semver:mount.semver,realityId:r,headSeq:n,actorSeat,entityIds};
     const [prior]=await c.sql`select request_id,status from rpe_v5.rpe_pending_external_request
@@ -329,15 +388,18 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
   }
   const result=await c.supervisor.dispatch(invokeBlueprintVerbOp,{...ref(c),connectionUrl:c.connectionUrl,blueprintId,verb,args,
     actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:actor ? true : q.noteForNextTurn,
-    dryRun:!!q.dryRun || inspections.has(verb),approved:!!access.approved,approvalRequestId,pauseOnFault:true},
+    viewerMembrane:actor ? {audiences:["pov_actor"],veilState:"down",povEntityId:actor,visibleEntityIds:[actor]} : undefined,
+    dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true},
     {signal:c.signal});
   if (!result.ok) {
     if (result.fault) throw new ApiFault("blueprint_budget_fault",result.fault.plainRemediation,{...result.fault});
     return result;
   }
-  const {output,dryRun,wordedPreview,wordedStep,estimatedCascadeCalls,receiptId,headSeq}=result;
+  const {output,dryRun,wordedStep,estimatedCascadeCalls,receiptId,headSeq}=result;
+  const wordedPreview=inspection && result.wordedPreview===spec.title && output!=null ?
+    spec.title+" · "+display(output) : result.wordedPreview;
   if (receiptId && !dryRun) flightLog.info({area:"runtime",event:"bp.verb.committed",message:"Manual World Edit",
     worldId:c.w,branchId:c.b,data:{blueprintId,verb,audience,actorSeat,receiptId,headSeq,actingAsOfficeId:office}});
   return {ok:true,output,dryRun,wordedPreview,wordedStep,estimatedCascadeCalls,receiptId,headSeq,
-    wordedSummary:wordedPreview,realityId:r,beforeAfterDiff:restricted ? [] : changes(result.beforeAfterDiff)};
+    wordedSummary:wordedPreview,realityId:r,beforeAfterDiff:restricted || actor ? [] : changes(result.beforeAfterDiff)};
 }

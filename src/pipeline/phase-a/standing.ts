@@ -23,7 +23,7 @@ export function identity(actor:string,person?:Participant):SeatProgress {
   return {seatId:actor,role,displayName,placeId:person?.placeId};
 }
 
-export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,person?:Participant) {
+export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,person?:Participant,lineActorId?:string) {
   const seat=identity(actor,person),role=seat.role as keyof typeof roles;
   const override=options.retryModel;
   const retry=override && (!override.seatId ? override.role===role : override.seatId===actor) ? override : undefined;
@@ -50,7 +50,10 @@ export async function resolveSeat(sql:Sql,options:RphHostOptions,actor:string,pe
   const thinkingLevel=modes.find(m=>m===effort) ?? null;
   if (effort && !thinkingLevel) throw problem("schema_invalid");
   const permitted=SEAT_EPISTEMIC_MATRIX[roles[role]].tools;
+  const lent=person?.tier==="principal" && person.castLineTrusted && person.entityId===lineActorId &&
+    actor==="character:"+lineActorId && (role==="character" || role==="understudy");
   const tools=spec.tools.filter(t=>permitted.includes(t) &&
+    (t!=="write_reply" || role==="author" || role==="narrator" || lent) &&
     (role!=="understudy" || person?.mode!=="off" && (person?.mode!=="mind" ||
       ["canon_read","recall","desk_read","cast_objection"].includes(t))));
   // delegate is RPH's native tool, independent of the host tool catalog.

@@ -6,7 +6,7 @@ import { relationsAt } from "../../kernel/entities/relations";
 import { arrivalPose } from "../../kernel/spatial";
 import { authorityGrantSchema, type KernelRelation } from "../../kernel/types";
 import type { Delta } from "../../kernel/cow/projections";
-import { aggregateAt, queryRecordsAt, type ViewerMembrane } from "./query";
+import { aggregateAt, queryRecordsAt, projectPovOutput, type ViewerMembrane } from "./query";
 import type { RecordSession } from "./records";
 import type { GuestBudget, HostRpc, Nested } from "./runtime";
 import { id, text, type BlueprintBundle } from "./schema";
@@ -136,8 +136,44 @@ export class KernelCursors {
   }
 }
 
+// A trusted handler can work on hidden contra entries, but returning a cursor
+// row does not confer access. Re-read returned rows at this exact staged cut.
+export async function outwardResult(value:unknown,viewer:ViewerMembrane,records:RecordSession,budget:GuestBudget,target:Target) {
+  const requests=new Map<string,{blueprintId:string;tableId:string;ids:Set<string>}>();
+  const projected=new Map<string,unknown>();
+  function walk(v:unknown,collect:boolean):unknown {
+    if (!v || typeof v!=="object") return v;
+    if (Array.isArray(v)) return v.map(item=>walk(item,collect)).filter(item=>item!==undefined);
+    const row=v as Record<string,unknown>;
+    const {blueprintId,tableId,recordId}=row;
+    if (typeof blueprintId==="string" && typeof tableId==="string" && typeof recordId==="string" && "data" in row) {
+      const key=blueprintId+":"+tableId;
+      if (!collect) return projected.get(key+":"+recordId);
+      const group=requests.get(key) ?? {blueprintId,tableId,ids:new Set<string>()};
+      group.ids.add(recordId);
+      requests.set(key,group);
+      return;
+    }
+    return Object.fromEntries(Object.entries(v).map(([k,child])=>[k,walk(child,collect)]));
+  }
+  walk(value,true);
+  for (const [key,{blueprintId,tableId,ids}] of requests) {
+    const table=records.table({blueprintId,tableId});
+    if (table.audiences && !table.audiences.includes("pov_actor")) continue;
+    const keys=[...ids];
+    for (let i=0;i<keys.length;i+=50) {
+      budget.query(target);
+      const page=await queryRecordsAt(records.tx,records.cut,{blueprintId,tableId,viewerMembrane:viewer,
+        filters:{recordId:keys.slice(i,i+50)},limit:50},records.edits.values());
+      if (page.nextCursor) throw new RangeError("Narrow the records returned by this action");
+      for (const row of page.items) projected.set(key+":"+row.recordId,row);
+    }
+  }
+  return projectPovOutput(requests.size ? walk(value,false) : value,viewer.povEntityId);
+}
+
 export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,budget:GuestBudget,viewer:ViewerMembrane,kernel:KernelCursors,
-  invoke:(bp:string,verb:string,args:unknown,nested:Nested)=>Promise<unknown>):HostRpc {
+  invoke:(bp:string,verb:string,args:unknown,nested:Nested)=>Promise<unknown>,trustedPov=false,inspection=false):HostRpc {
   const target={blueprintId:b.id,hookOrVerb:name};
   const permitted=(bp:string)=>bp===b.id || b.dependencies?.includes(bp);
   const restricted=viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor");
@@ -146,10 +182,11 @@ export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,b
     if (!frame.check(input)) throw new TypeError("Invalid host cursor");
     const {method,args}=input,[first,second,third]=args;
     if (method==="readEntity" || method==="queryRelations" || method==="authorityGrants" || method==="assignOffice" || method==="arrivalPose") {
-      if (restricted && method==="authorityGrants" && typeof first==="string" && first===viewer.povEntityId)
+      if (restricted && trustedPov && method==="authorityGrants" && typeof first==="string" && first===viewer.povEntityId)
         return kernel.grants(first,second ?? {},target);
-      if (restricted || !viewer.audiences.includes("gm_steward")) throw new Error("Objective world data requires a steward");
+      if (restricted ? !trustedPov || method==="authorityGrants" || method==="assignOffice" : !viewer.audiences.includes("gm_steward")) throw new Error("Objective world data requires a steward");
       if (method==="queryRelations") return kernel.relations(first,target);
+      if (method==="assignOffice" && inspection) throw new Error("An inspection cannot assign an office");
       if (method==="assignOffice") return kernel.assignOffice(first,target);
       if (typeof first!=="string" || !first.trim()) throw new TypeError("Choose an entity");
       if (method==="arrivalPose") {
@@ -185,9 +222,13 @@ export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,b
     if (!recordAsk.check(ask)) throw new TypeError("Invalid record request");
     const blueprintId=ask.blueprintId ?? b.id;
     if (!permitted(blueprintId)) throw new Error("Undeclared Blueprint dependency");
-    const query={...ask,blueprintId,viewerMembrane:viewer};
+    // Only verified catalog code reached through an authorized verb receives
+    // the working copy. Dependencies still have to publish the referenced table.
+    const internal=trustedPov && restricted;
+    const membrane=internal ? undefined : viewer;
+    const query={...ask,blueprintId,viewerMembrane:membrane};
     const table=records.table(query);
-    if (blueprintId!==b.id && !table.public || table.audiences && !table.audiences.some(a=>viewer.audiences.includes(a) && (!restricted || a==="pov_actor")))
+    if (blueprintId!==b.id && !table.public || !internal && table.audiences && !table.audiences.some(a=>viewer.audiences.includes(a) && (!restricted || a==="pov_actor")))
       throw new Error("Table unavailable to this viewer");
     if (single && !ask.recordId) throw new TypeError("Choose a record");
     const key={tableId:query.tableId,blueprintId,recordId:ask.recordId!};
@@ -195,13 +236,14 @@ export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,b
       budget.query(target);
       return records.get(key,membrane);
     };
-    if (method==="get") return await get(viewer);
+    if (method==="get") return await get(membrane);
     if (method==="put" || method==="tombstone") {
+      if (inspection) throw new Error("An inspection cannot change records");
       if (blueprintId!==b.id) throw new Error("Only the owning Blueprint can change this table");
-      if (restricted && await get() && !await get(viewer))
+      if (restricted && !internal && await get() && !await get(viewer))
         throw new Error("Record unavailable to this viewer");
       const result=method==="put" ? await records.put(key,ask.data) : await records.tombstone(key);
-      if (restricted && method==="put" && !await get(viewer))
+      if (restricted && !internal && method==="put" && !await get(viewer))
         throw new Error("Record unavailable to this viewer");
       return result;
     }

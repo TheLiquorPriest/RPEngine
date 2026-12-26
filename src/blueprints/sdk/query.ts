@@ -87,7 +87,7 @@ function liveFork(sql:Database,c:Cut,q:RecordQuery,cols:Fragment,skip:Fragment,w
 
 // CORE §§3.3, 9.3. Find only the actor's candidate relationships, then resolve
 // their winning revisions before checking either endpoint, expiry or authority.
-function memberships(sql:Database,c:Cut,actor:string) {
+function memberships(sql:Database,c:Cut,actor:string|Fragment) {
   if (c.seq===c.headSeq && !c.parentBranchId) return sql`
     SELECT e.to_entity_id,e.relation_type,e.attributes_jsonb
     FROM rpe_v5.rpe_relation_rev e JOIN rpe_v5.rpe_reality h USING(world_id,branch_id,reality_id)
@@ -117,37 +117,68 @@ function memberships(sql:Database,c:Cut,actor:string) {
         OR (e.attributes_jsonb->>'validUntilClockMs')::float8>ms)`;
 }
 
-function visible(sql:Database,actor:string,field?:string|null,collective=true,parent=false):Fragment {
+function presumedOwner(sql:Database,alias:"p"|"r") {
+  const data=alias==="p" ? sql`p.data_jsonb` : sql`r.data_jsonb`;
+  const owner=alias==="p" ? sql`p.owner_entity_id` : sql`r.owner_entity_id`;
+  return sql`coalesce(${data}#>>'{whoseOf,presumedEntityId}',${data}->>'presumedHolderEntityId',
+    ${data}#>>'{whoseOf,legalEntityId}',${data}->>'primaryHolderEntityId',${owner},${data}->>'ownerEntityId',${data}->>'holderEntityId')`;
+}
+// Apply before any page, aggregate or projection, including a public
+// overlay, a parent join or a newly staged record in the same transaction.
+export function revealedRow(sql:Database,data:Fragment) {
+  return sql`(${data}->'hidden' IS DISTINCT FROM 'true'::jsonb
+    AND ${data}->'revealed' IS DISTINCT FROM 'false'::jsonb
+    AND ${data}->>'lens' IS DISTINCT FROM 'legal_omniscient'
+    AND ${data}->'discoveredByPov' IS DISTINCT FROM 'false'::jsonb
+    AND ${data}->'discoveredByHolder' IS DISTINCT FROM 'false'::jsonb)`;
+}
+function visible(sql:Database,actor:string|Fragment,q:TableKey|null,field?:string|null,collective=true,parent=false):Fragment {
   const data=parent ? sql`parent.data_jsonb` : sql`p.data_jsonb`;
   const owner=parent ? sql`parent.owner_entity_id` : sql`p.owner_entity_id`;
-  const tags=parent ? sql`parent.tags` : sql`p.tags`;
+  const pack=parent ? sql`parent.blueprint_id` : q ? sql`${q.blueprintId}::text` : sql`p.blueprint_id`;
+  const table=parent ? sql`parent.table_id` : q ? sql`${q.tableId}::text` : sql`p.table_id`;
   const id=parent ? sql`parent.record_id` : sql`p.record_id`;
   const grants=sql`CASE WHEN jsonb_typeof(${data}->'accessGrants')='array' THEN ${data}->'accessGrants' ELSE '[]'::jsonb END`;
   const presumed=sql`coalesce(${data}#>>'{whoseOf,presumedEntityId}',${data}->>'presumedHolderEntityId')`;
   const trust=sql`(${data}->>'heldInTrustForEntityId' IS NOT NULL OR coalesce(${data}->>'kind','')='trust_escrow'
     OR coalesce(${data}->>'holdingKind','')='trust_beneficiary')`;
   const group=sql`coalesce(${data}->>'collectiveEntityId',${owner})`;
-  return sql`(${data}->>'lens' IS DISTINCT FROM 'legal_omniscient'
+  return sql`((${table}<>'vehicle_sightings' OR coalesce(${data}->>'observerEntityId',${data}->>'observerId',${owner})=${actor})
+    AND (${pack}<>'comms-media' OR ${table} NOT IN ('message_records','channel_threads') OR ${owner} IS NULL OR ${owner}=${actor})
+    AND ${revealedRow(sql,data)}
     AND (NOT ${trust} OR ${data}->'trustRevealed'='true'::jsonb OR ${data}->>'trusteeEntityId'=${actor}
       OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE g->>'actorEntityId'=${actor} AND g->>'kind'='trustee'))
     AND (coalesce(${presumed},${data}#>>'{whoseOf,legalEntityId}',${data}->>'primaryHolderEntityId',
            ${owner},${data}->>'ownerEntityId',${data}->>'holderEntityId')=${actor}
+      OR (${pack}='calendar-culture' AND ${table}='language_fluency' AND ${data}->>'actorEntityId'=${actor})
+      OR ((${pack}='calendar-culture' AND ${table} IN ('calendars','observances','scheduled_events','cultural_norm_entries')
+        OR ${pack}='weather' AND ${table}='forecasts' OR ${pack}='combat' AND ${table}='encounters')
+        AND (${data}->>'lens'='public' OR ${data}->'public'='true'::jsonb OR ${data}->>'visibility'='public'))
       OR ${data}->'signatoryEntityIds' ? ${actor}
       OR ${data}->'visibleToEntityIds' ? ${actor} OR ${data}->>'custodianEntityId'=${actor}
-      OR ${data}->>'senderEntityId'=${actor} OR ${data}->'recipientEntityIds' ? ${actor}
+      OR ((${owner} IS NULL OR ${owner}=${actor}) AND
+        (${data}->>'senderEntityId'=${actor} OR ${data}->'recipientEntityIds' ? ${actor}))
       OR ${data}->>'trusteeEntityId'=${actor}
       OR (${data}->>'heldInTrustForEntityId'=${actor} AND ${data}->'trustRevealed'='true'::jsonb)
-      OR ${tags} @> ARRAY[${actor}::text] OR ${data}->'tags' @> jsonb_build_array(${actor}::text)
       OR ${data}->'useGrants' @> jsonb_build_array(${actor}::text)
       OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE
         (g=to_jsonb(${actor}::text) OR g->>'actorEntityId'=${actor}) AND g->>'kind' IS DISTINCT FROM 'bearer_access'
         AND (g->>'kind' IS DISTINCT FROM 'legal_owner' OR ${presumed} IS NULL))
-      ${!collective ? sql`` : sql`OR (${data} ?| ARRAY['charterId','motionId','officeId'] AND ${data} ? 'collectiveEntityId'
+      ${!collective ? sql`` : sql`OR (${table}<>'jurisdiction_laws' AND ${data} ?| ARRAY['charterId','motionId','officeId'] AND ${data} ? 'collectiveEntityId'
         AND ${group} IN (SELECT to_entity_id FROM memberships))
-      OR (${data} ? 'accountId' AND ${data} ? 'balanceMinor' AND EXISTS (
+      OR (EXISTS (
         SELECT FROM memberships m CROSS JOIN LATERAL jsonb_array_elements(m.attributes_jsonb->'authorityGrants') g
         WHERE m.relation_type='holds_office_in' AND m.to_entity_id=${group}
-          AND coalesce(g->>'kind',g#>>'{}') IN ('inspect_ledgers','disburse_up_to','treasury_spend')
+          AND CASE ${pack}
+            WHEN 'economy-core' THEN ${table} IN ('accounts','holdings','recurring_flows')
+              AND coalesce(g->>'kind',g#>>'{}') IN ('inspect_ledgers','disburse_up_to','treasury_spend')
+            WHEN 'economy-modern-banking' THEN coalesce(g->>'kind',g#>>'{}')='treasury_spend'
+            WHEN 'properties-strongholds' THEN coalesce(g->>'kind',g#>>'{}')='property_access'
+            WHEN 'vehicles' THEN coalesce(g->>'kind',g#>>'{}')='fleet_dispatch'
+            WHEN 'collectives-governance' THEN coalesce(g->>'kind',g#>>'{}')=CASE
+              WHEN ${table} IN ('jurisdiction_laws','charters','motions','directives') THEN 'policy_directive' ELSE 'roster_assign' END
+            WHEN 'comms-media' THEN coalesce(g->>'kind',g#>>'{}')='comms_broadcast'
+            ELSE false END
           AND (g->>'currency' IS NULL OR g->>'currency'=${data}->>'currency')
           AND (NOT g ? 'scopeEntityIds' OR g->'scopeEntityIds' ? ${group} OR g->'scopeEntityIds' ? ${id})))`}
       ${parent || field===null ? sql`` : sql`OR (p.parent_record_id IS NOT NULL AND EXISTS (
@@ -157,9 +188,24 @@ function visible(sql:Database,actor:string,field?:string|null,collective=true,pa
             AND pr.table_id=split_part(ref->>'toNs',':',2) AND pr.record_id=p.parent_record_id
         ) parent WHERE ref->>'toId'=p.parent_record_id AND ref->>'toNs'<>'kernel_entity'
           ${field ? sql`AND ref->>'fieldName'=${field}` : sql``}
-          AND ${visible(sql,actor,null,true,true)}
+          AND ${visible(sql,actor,q,null,true,true)}
       ))`}
     ))`;
+}
+
+// A fragment can reveal the existence of a record. Resolve the same live
+// actor, parent and grant predicates as a workspace read before activating it.
+export async function witnessedPacks(sql:Database,c:Cut,actors:string[],scene:string[],tables:{bp:string;tbl:string;component:boolean}[]) {
+  if (!tables.length || !actors.length) return [];
+  const records=blueprintRows(sql,c,"record");
+  return sql<{actor:string;bp:string}[]>`select distinct a.actor,t.bp from unnest(${actors}::text[]) a(actor)
+    cross join jsonb_to_recordset(${json(sql,tables)}) t(bp text,tbl text,component boolean)
+    where exists(with memberships as (${memberships(sql,c,sql`a.actor`)}),
+      parent_records as not materialized (select * from (${records}) pr where not deleted)
+      select from (${records}) p where not p.deleted and p.blueprint_id=t.bp and p.table_id=t.tbl
+        and (p.record_id=any(${scene}::text[]) or p.owner_entity_id=any(${scene}::text[]) or
+          p.target_entity_id=any(${scene}::text[]) or p.place_id=any(${scene}::text[]))
+        and ((t.component and p.record_id=a.actor and ${revealedRow(sql,sql`p.data_jsonb`)}) or ${visible(sql,sql`a.actor`,null)}) limit 1) limit ${actors.length*tables.length}`;
 }
 
 function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,window=sql``) {
@@ -178,7 +224,11 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     const literal=q.q.replace(/[\\%_]/g,"\\$&");
     const pattern=sql`'%' || ${literal}::text || '%'`;
     where=sql`${where} AND (p.text_a ILIKE ${pattern} OR p.record_id ILIKE ${pattern}
-      OR p.data_jsonb->>'sort_text' ILIKE ${pattern} OR p.data_jsonb->>'sortText' ILIKE ${pattern})`;
+      OR p.data_jsonb->>'sort_text' ILIKE ${pattern} OR p.data_jsonb->>'sortText' ILIKE ${pattern}
+      ${q.blueprintId==="d20" && q.tableId==="ability_profiles" ? sql`OR EXISTS (
+        SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.data_jsonb->'modifiers')='array'
+          THEN p.data_jsonb->'modifiers' ELSE '[]'::jsonb END) m
+        WHERE ${revealedRow(sql,sql`m`)} AND (m->>'label' ILIKE ${pattern} OR m->>'source' ILIKE ${pattern}))` : sql``})`;
   }
   const viewer=q.viewerMembrane;
   const restricted=!!viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
@@ -186,7 +236,7 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     // Filtering a player-visible portfolio must use the same owner the
     // player can see. A legal owner hidden by a presumed one is not a match.
     const col=key==="ownerEntityId" && restricted
-      ? sql`coalesce(p.data_jsonb#>>'{whoseOf,presumedEntityId}',p.data_jsonb->>'presumedHolderEntityId',p.owner_entity_id)`
+      ? presumedOwner(sql,"p")
       : sql.identifier(indexed(key));
     if (key==="tags") {
       if (typeof v==="number") throw new TypeError("Choose text tags");
@@ -200,7 +250,9 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
   const permitted=actor && viewer.audiences.includes("pov_actor") &&
     (!viewer.visibleEntityIds || viewer.visibleEntityIds.includes(actor));
   const field=q.tableId==="pending_votes" ? null : q.parentField;
-  if (restricted) where=sql`${where} AND ${permitted ? visible(sql,actor,field,q.collective) : sql`FALSE`}`;
+  const collective=q.collective!==false || ["economy-core","economy-modern-banking","properties-strongholds",
+    "vehicles","collectives-governance","comms-media"].includes(q.blueprintId);
+  if (restricted) where=sql`${where} AND ${permitted ? visible(sql,actor,q,field,collective) : sql`FALSE`}`;
   // A cursor or extension may explicitly pin the current head. Only an
   // earlier state cut needs the full historical projection.
   const payload=restricted || q.q ? sql`p.data_jsonb` : sql`(SELECT v.data_jsonb
@@ -219,7 +271,7 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
     jsonb_populate_recordset(NULL::rpe_v5.rpe_blueprint_record_rev,${json(sql,staged)}) p
     WHERE NOT p.deleted AND ${where}` : source;
   if (!restricted || !permitted) return rows;
-  if (field===null) return q.collective===false ? rows : sql`WITH memberships AS (${memberships(sql,c,actor)}) ${rows}`;
+  if (field===null) return !collective ? rows : sql`WITH memberships AS (${memberships(sql,c,actor)}) ${rows}`;
   // Only a declared, same-reality record reference can convey visibility.
   // Currency codes and schedules also occupy parent_record_id but are not links.
   const pending=changes.flatMap(d=>d.kind==="record" && d.key.reality_id===c.realityId ?
@@ -237,26 +289,43 @@ function selection(sql:Database,c:Cut,q:RecordQuery,edits:Pending,seek=sql``,win
 function decode(cursor:string) {
   if (typeof cursor!=="string" || cursor.length>8192) throw new TypeError("Invalid record cursor");
   const v=JSON.parse(Buffer.from(cursor,"base64url").toString());
-  if (!Array.isArray(v) || v.length!==4 || !Number.isSafeInteger(v[0]) || typeof v[1]!=="string" ||
+  if (!Array.isArray(v) || v.length!==4 && (v.length!==5 || typeof v[4]!=="string") || !Number.isSafeInteger(v[0]) || typeof v[1]!=="string" ||
     v[2]!==null && typeof v[2]!=="string" || typeof v[3]!=="string") throw new TypeError("Invalid record cursor");
-  return {seq:Number(v[0]),scope:String(v[1]),value:v[2] as string|null,id:String(v[3])};
+  return {seq:Number(v[0]),scope:String(v[1]),value:v[2] as string|null,id:String(v[3]),query:v[4] as string|undefined};
+}
+// Related grids share the same head cut but have independent orderings.
+export function cursorQuery(cursor:string) { return decode(cursor).query; }
+export function namedCursor(name:string,cursor:string) {
+  const {seq,scope,value,id}=decode(cursor);
+  return Buffer.from(JSON.stringify([seq,scope,value,id,name])).toString("base64url");
 }
 export function pinnedScope<T extends Scope & {cursor?:string}>(q:T):T {
   return q.cursor && q.asOfStateSeq==null && q.asOfTurnSeq==null ? {...q,asOfStateSeq:decode(q.cursor).seq} : q;
 }
+// Only outward reads pass this boundary. The transaction must retain grant
+// lists, legal holders and lookup tags for subsequent edits and linked calls.
+export function projectPovOutput(value:unknown,actor?:string):unknown {
+  if (!value || typeof value!=="object") return value;
+  if (Array.isArray(value)) return value.map(v=>projectPovOutput(v,actor)).filter((v,i)=>v!==undefined || value[i]===undefined);
+  const data=value as Record<string,unknown>;
+  const observer=data.observerEntityId ?? data.observerId;
+  if (actor && observer && observer!==actor || data.lens==="legal_omniscient" || data.audience==="gm_steward" ||
+      data.hidden===true || data.revealed===false || data.discoveredByPov===false || data.discoveredByHolder===false) return;
+  const presumed=data.presumedHolderEntityId || (data.whoseOf as {presumedEntityId?:string})?.presumedEntityId;
+  return Object.fromEntries(Object.entries(data).flatMap(([key,v])=>{
+    if (key==="visibleToEntityIds") return actor && Array.isArray(v) && v.includes(actor) ? [[key,[actor]]] : [];
+    if (["accessGrants","useGrants","authorityGrants","lastKnownBy"].includes(key) ||
+        presumed && ["ownerEntityId","primaryHolderEntityId","holderEntityId","legalEntityId"].includes(key) ||
+        data.presumedEntityId && key==="legalEntityId") return [];
+    if ((key==="tags" || key==="positionTags") && Array.isArray(v))
+      return [[key,v.filter(t=>typeof t==="string" && !/^(interest|trust_beneficiary):/.test(t))]];
+    const shown=projectPovOutput(v,actor);
+    return shown===undefined ? [] : [[key,shown]];
+  }));
+}
 function record(q:TableKey,c:Cut,r:Row,viewer?:ViewerMembrane) {
-  const data=r.data_jsonb;
   const restricted=viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
-  if (restricted && data && typeof data==="object") {
-    if (data.whoseOf?.presumedEntityId) delete data.whoseOf.legalEntityId;
-    if (data.presumedHolderEntityId) delete data.primaryHolderEntityId;
-    delete data.accessGrants;
-    delete data.useGrants;
-    if (data.presumedHolderEntityId) delete data.ownerEntityId;
-    if (data.whoseOf?.presumedEntityId) delete data.holderEntityId;
-    if (Array.isArray(data.tags)) data.tags=data.tags.filter((tag:unknown)=>typeof tag==="string"
-      && !tag.startsWith("interest:") && !tag.startsWith("trust_beneficiary:"));
-  }
+  const data=restricted ? projectPovOutput(r.data_jsonb,viewer.povEntityId) : r.data_jsonb;
   return {blueprintId:q.blueprintId,tableId:q.tableId,recordId:String(r.record_id),realityId:c.realityId,
     stateSeq:Number(r.state_seq),parentRecordId:r.parent_record_id as string|null,data:data as unknown};
 }
@@ -289,7 +358,10 @@ export async function queryRecordsAt(sql:Database,c:Cut,q:RecordQuery,edits:Pend
 export async function aggregateAt(sql:Database,c:Cut,q:AggregateQuery,edits:Pending=[]) {
   const key=indexed(q.field ?? "sortNum");
   if (!["num_a","num_b"].includes(key)) throw new TypeError("Choose a numeric column");
-  const field=sql.identifier(key),group=q.groupBy && sql.identifier(indexed(q.groupBy));
+  const viewer=q.viewerMembrane;
+  const restricted=viewer && (viewer.veilState!=="open" || !viewer.audiences.some(a=>a!=="pov_actor"));
+  const field=sql.identifier(key),group=q.groupBy==="ownerEntityId" && restricted
+    ? presumedOwner(sql,"r") : q.groupBy && sql.identifier(indexed(q.groupBy));
   const op=q.aggregate ?? "count",limit=pageLimit(q.limit);
   const expr=op==="sum" ? sql`sum(${field})` : op==="min" ? sql`min(${field})` :
     op==="max" ? sql`max(${field})` : op==="count" ? sql`count(*)` : undefined;

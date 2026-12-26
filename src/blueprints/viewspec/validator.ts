@@ -3,10 +3,39 @@
 import { compile } from "@earendil-works/pi-schema";
 import {
   HOST_SLOT_ALLOWED_AUDIENCES, ViewSpecDocumentSchema, type BlueprintAudience, type ViewSpecV2HostSlot,
-  type ViewSpecV2Document, type ViewSpecDocument, type HostSlot, type ViewNode,
+  ViewSpecV3DocumentSchema, type ViewSpecV3Document, type ViewSpecV2Document, type ViewSpecDocument, type HostSlot, type ViewNode,
 } from "./schema";
 import { auditHumanCopy } from "./human-copy";
 
+const declarations=compile(ViewSpecV3DocumentSchema);
+export function validateDeclaration(input:unknown,verbs?:Record<string,BlueprintAudience>):ViewSpecV3Document {
+  const result=declarations.validate(input);
+  if (!result.ok) throw new TypeError("Check the workspace declaration at "+result.errors[0].path);
+  const spec=result.value;
+  function visit(v:unknown,k="") {
+    if (typeof v==="string") {
+      if (!isPlainViewText(v) || primary.test(k) && auditHumanCopy(v).length) throw new TypeError("Use plain, readable workspace copy");
+      if ((k==="query" || k.endsWith("Query")) && !Object.hasOwn(spec.queries,v)) throw new TypeError("Unknown named read");
+    }
+    if (!v || typeof v!=="object") return;
+    const o=v as Record<string,unknown>;
+    if (o.type==="TabGroup" && Array.isArray(o.tabs) && (!unique(o.tabs.map(t=>t.id)) || !o.tabs.some(t=>t.id===o.defaultTabId)))
+      throw new TypeError("Choose a default tab from this group");
+    if (o.type==="PortfolioHeader" && Array.isArray(o.kpis) && o.kpis.filter(i=>i.mobilePriority).length>3)
+      throw new TypeError("Choose up to three priority figures");
+    if (o.kind==="drawer") {
+      const errors=new Set<string>();
+      const form={...o,type:"VerbForm",triggerLabel:o.label} as NodeForm;
+      inspect(form,spec.audiences,{verbAudience:verbs ? name=>verbs[name] : undefined},errors);
+      humanFields(structuredClone(form),true,errors);
+      if (errors.size) throw new TypeError([...errors].join(" "));
+    }
+    for (const [key,value] of Object.entries(v)) visit(value,key);
+  }
+  visit(spec);
+  return spec;
+}
+type NodeForm=Extract<ViewNode,{type:"VerbForm"}>;
 const documentValidator = compile(ViewSpecDocumentSchema);
 const executable = /<\s*(?:\/?\s*[a-z][\w:-]*(?:\s|\/?>|$)|[!?])|javascript\s*:|\bon\w+\s*=|@import\b|url\s*\(|[{}]\s*[-\w]+\s*:/i;
 const inlineStyle = /(?:^|[;\s])(?:--[\w-]+|(?:background|border|font|margin|padding|text|grid|flex|animation)(?:-[\w-]+)?|display|position|color|opacity|width|height|transform|visibility|z-index)\s*:/i;
@@ -40,7 +69,7 @@ function unique(values: string[]) {
 
 function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: MountScope, errors: Set<string>) {
   if (node.type === "ActionButton" || node.type === "VerbForm") {
-    if (!allowed.includes(node.audience) || (scope.verbAudience && scope.verbAudience(node.verb) !== node.audience)) {
+    if (!allowed.includes(node.audience) || (!(node.type==="ActionButton" && node.shortcut) && scope.verbAudience && scope.verbAudience(node.verb) !== node.audience)) {
       errors.add("Match the action to its declared audience and panel.");
     }
     if (node.type === "VerbForm" && (!unique(node.fields.map(f => f.key)) || node.fields.some(f =>
@@ -144,7 +173,7 @@ export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
 export function projectAudience<T extends ViewSpecV2Document>(input:T,allowed:readonly BlueprintAudience[],pov?:string):T {
   const view=structuredClone(input);
   const down=!allowed.some(a=>a!=="pov_actor");
-  const hidden=new Set(Object.entries(view.queries ?? {}).filter(([,q])=>down && q.veilOpenOnly).map(([name])=>name));
+  const hidden=new Set(Object.entries(view.queries ?? {}).filter(([,q])=>down && (q.veilOpenOnly || q.lens==="legal_omniscient")).map(([name])=>name));
   const privateLabels=new Set<string>();
   for (const bindings of [view.$agg,view.$bind]) for (const [key,path] of Object.entries(bindings ?? {})) {
     if (hidden.has(path.split(".")[0])) {
@@ -188,7 +217,8 @@ export function projectAudience<T extends ViewSpecV2Document>(input:T,allowed:re
       value.type="WorkspaceShell";value.children=children;
     }
     if (value.type==="LedgerTable" && value.rowAction && !Object.hasOwn(value.rowAction,"button")) delete value.rowAction;
-    if (value.type==="MetricRow" || value.type==="PortfolioHeader") return !!(value.items as unknown[]).length;
+    if (value.type==="MetricRow" || value.type==="PortfolioHeader") return !!value.hero || !!(value.items as unknown[]).length;
+    if (down && (value.hiddenInVeilDown || value.lens==="legal_omniscient")) return false;
     if (value.type==="RowActions" || value.type==="ToolbarActions") return !!(value.actions as unknown[]).length;
     if (value.type==="TabGroup") return !!(value.tabs as unknown[]).length;
     return !Array.isArray(value.children) || !!value.children.length;
@@ -210,7 +240,7 @@ function humanFields(value:unknown,strict:boolean,errors:Set<string>) {
       const percent=/(bps|basispoints)$/i.test(field.key) || /parts per ten thousand|\bbps\b/i.test(field.label);
       if (!percent && !/(?:cents|minor(?:units)?)$/i.test(field.key) && !/smallest (?:currency )?unit|\bcents\b/i.test(field.label)) return [field];
       if (strict) errors.add("Use a formatted amount or percentage for this input.");
-      if (field.key==="minorUnits") return [{...field,label:"Decimal places"}];
+      if (field.key==="minorUnits" && field.kind==="number") return [{...field,label:"Decimal places"}];
       const label=field.label.replace(/ in (?:the smallest (?:currency )?unit|parts per ten thousand).*$/i,"").replace(/\b(cents|bps)\b/gi,"").trim();
       const {key,required}=field;
       const limits=field.kind==="number" ? {min:field.min,max:field.max,step:field.step} : {};
@@ -248,7 +278,7 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
     if ((view.workspace || view.queries) && !view.readOnlyMode) errors.add("Choose how this panel appears on a read-only screen.");
     for (const binding of [...Object.values(view.$bind ?? {}),...Object.values(view.$agg ?? {})]) {
       const [query]=binding.split(".");
-      if (/(^|\.)\d+(\.|$)/.test(binding) || query!=="$selectedId" && query!=="$povEntityId" && !Object.hasOwn(view.queries ?? {},query))
+      if (/(^|\.)\d+(\.|$)/.test(binding) || !["$selectedId","$povEntityId","$activePlaceId","$activeOfficeId"].includes(query) && !Object.hasOwn(view.queries ?? {},query))
         errors.add("Bind the panel to a named query without numbered positions.");
     }
     if (scope.hostSlot && hostSlot !== scope.hostSlot) errors.add("Choose a view made for this panel.");

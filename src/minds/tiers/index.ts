@@ -12,7 +12,7 @@ import {
 } from "./access";
 import { saveSeat, storedSeat } from "./seat";
 import { appendEpisode, episodes, formatEpisodeForPrompt } from "./episodes";
-import { writeBelief } from "./beliefs";
+import { writeBelief, actorBeliefFilter, belief, beliefRows } from "./beliefs";
 export * from "./seat";
 export * from "./episodes";
 export * from "./beliefs";
@@ -28,12 +28,12 @@ export function trustFlags(p: CognitiveProvenance) {
 
 export type LivedMemory = Tier2KeystoneMemory & ReturnType<typeof trustFlags> & {
   episodeId: string; mode: EpisodeMode; rumorHops: number; stateSeq: number; literaryTurnSeq: number | null;
-  sourceActorId?: string; sourceEpisodeId?: string;
+  sourceActorId?: string; sourceEpisodeId?: string;sourceArtifactId?:string;
 };
 
 export function memoryColumns(sql: MindSql) {
   return sql`memory_id, branch_id, actor_id, turn_seq, world_clock_ms, subjective_text, emotional_charge,
-    retention, provenance, source_receipt_ids, entity_refs, place_id, episode_id, state_seq, literary_turn_seq, mode, rumor_hops, source_actor_id, source_episode_id`;
+    retention, provenance, source_receipt_ids, entity_refs, place_id, episode_id, state_seq, literary_turn_seq, mode, rumor_hops, source_actor_id, source_episode_id,source_artifact_id`;
 }
 
 export function livedMemory(row: Record<string, any>): LivedMemory {
@@ -41,6 +41,7 @@ export function livedMemory(row: Record<string, any>): LivedMemory {
   return {
     episodeId: row.episode_id, mode: row.mode, rumorHops: row.rumor_hops, stateSeq: Number(row.state_seq),
     literaryTurnSeq: row.literary_turn_seq == null ? null : Number(row.literary_turn_seq),
+    ...(row.source_artifact_id && {sourceArtifactId:row.source_artifact_id}),
     ...(row.source_actor_id && { sourceActorId: row.source_actor_id }),
     ...(row.source_episode_id && { sourceEpisodeId: row.source_episode_id }),
     actorId: row.actor_id, branchId: row.branch_id, memoryId: row.memory_id,
@@ -177,16 +178,33 @@ export async function recallMemories(sql: MindSql, key: MindKey & SeatCaller & {
     throw new MembraneForbiddenError();
   }
   const refs = key.entityRefs ?? [];
-  const rows = await sql`WITH ${memories(sql, await historical(sql,key), key.actorId)} SELECT ${memoryColumns(sql)}
+  const cut=await historical(sql,key),limit=pageSize(Math.min(8,key.limit ?? 8));
+  const rows = await sql`WITH ${memories(sql,cut,key.actorId)} SELECT ${memoryColumns(sql)}
     FROM memories, websearch_to_tsquery('english', ${key.query}) cue
     WHERE world_id = ${key.worldId} AND branch_id = ${key.branchId} AND actor_id = ${key.actorId}
       AND ((edited_text IS NULL AND tsv_en @@ cue) OR to_tsvector('english',edited_text) @@ cue ${refs.length ? sql`OR entity_refs && ${refs}::text[]` : sql``})
     ORDER BY (entity_refs && ${refs}::text[]) DESC, ts_rank_cd(coalesce(to_tsvector('english',edited_text),tsv_en), cue) DESC,
-      emotional_charge DESC, turn_seq DESC, memory_id DESC LIMIT ${pageSize(Math.min(8, key.limit ?? 8))}`;
-  return rows.map(r => {
-    const memory = livedMemory(r);
-    const subjectiveText = formatEpisodeForPrompt({ ...memory, summaryMd: memory.subjectiveText });
-    return { ...memory, subjectiveText };
+      emotional_charge DESC, turn_seq DESC, memory_id DESC LIMIT ${limit}`;
+  const ids=rows.map(r=>r.episode_id);
+  const linked=ids.length && limit>1 ? await sql`WITH ${lineage(sql,cut)}
+    SELECT b.* FROM (${beliefRows(sql,sql`${key.actorId}`)}) b
+    WHERE b.supporting_episode_ids && ${ids}::uuid[] AND ${actorBeliefFilter(sql)}
+    ORDER BY b.state_seq DESC,b.belief_rev_id DESC LIMIT ${limit-1}` : [];
+  const seen=new Set<string>();
+  let remaining=limit;
+  return rows.flatMap(r=>{
+    if (!remaining) return [];
+    remaining--;
+    const memory=livedMemory(r);
+    const beliefs=linked.filter(b=>!seen.has(b.belief_rev_id) && b.supporting_episode_ids.includes(memory.episodeId))
+      .slice(0,remaining).map(b=>{
+        seen.add(b.belief_rev_id);
+        const item=belief(b,key.branchId);
+        return {...item,sourceLabel:item.epistemicMode};
+      });
+    remaining-=beliefs.length;
+    const subjectiveText=formatEpisodeForPrompt({...memory,summaryMd:memory.subjectiveText});
+    return [{...memory,subjectiveText,beliefs}];
   });
 }
 

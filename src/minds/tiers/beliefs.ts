@@ -59,6 +59,16 @@ export function belief(r: Row, branchId: string, open = false): CastBeliefRevisi
     ...(open && r.divergence_note != null && { divergenceNote: r.divergence_note }), deleted: r.deleted };
 }
 
+// Filter after selecting the live revision so an old belief can never
+// reappear when a newer revision loses disclosure permission.
+export function actorBeliefFilter(sql:MindSql) {
+  return sql`NOT (subject_kind='item' AND claim_facet='custody' AND stance='deceived')
+    AND (subject_kind<>'wiki' OR EXISTS (
+      SELECT FROM (SELECT a.deleted,a.epistemic_tier,a.needs_public_review FROM lineage l
+        JOIN rpe_v5.rpe_wiki_article a ON a.world_id=l.wid AND a.branch_id=l.bid AND a.state_seq<=l.cap
+        WHERE a.slug=b.subject_id ORDER BY l.hop DESC,a.state_seq DESC LIMIT 1) article
+      WHERE NOT deleted AND epistemic_tier<>'meta_secret' AND NOT needs_public_review))`;
+}
 export async function listCastBeliefs(sql: MindSql, key: MindKey & Partial<Viewer> & SeatCaller & {
   subjectKind?: BeliefSubjectKind; subjectId?: string; claimFacet?: string; q?: string; cursor?: string; limit?: number;
 }) {
@@ -76,12 +86,7 @@ export async function listCastBeliefs(sql: MindSql, key: MindKey & Partial<Viewe
   const rows = await sql`WITH ${lineage(sql,await historical(sql,key))}
     SELECT * FROM (${beliefRows(sql,sql`${key.actorId}`,filter)}) b
       WHERE true ${key.q ? sql`AND (strpos(lower(subject_id),lower(${key.q}))>0 OR strpos(lower(claim_md),lower(${key.q}))>0)` : sql``}
-      ${open ? sql`` : sql`AND NOT (subject_kind='item' AND claim_facet='custody' AND stance='deceived')
-        AND (subject_kind<>'wiki' OR EXISTS (
-          SELECT FROM (SELECT a.deleted,a.epistemic_tier,a.needs_public_review FROM lineage l
-            JOIN rpe_v5.rpe_wiki_article a ON a.world_id=l.wid AND a.branch_id=l.bid AND a.state_seq<=l.cap
-            WHERE a.slug=b.subject_id ORDER BY l.hop DESC,a.state_seq DESC LIMIT 1) article
-          WHERE NOT deleted AND epistemic_tier<>'meta_secret' AND NOT needs_public_review))`}
+      ${open ? sql`` : sql`AND ${actorBeliefFilter(sql)}`}
       ORDER BY subject_kind,subject_id,claim_facet LIMIT ${limit+1}`;
   const template=await dispositionTemplate(sql,key,rows);
   const items = rows.slice(0,limit).map((r):CastBeliefRevision & Disposition =>

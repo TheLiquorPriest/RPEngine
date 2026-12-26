@@ -1,5 +1,6 @@
-// API §§4, 7 and CORE §9.2. A picker exposes the table's label, never its row payload.
+// API §§4, 7 and CORE §9.2. A picker exposes a label and only the declared option keys.
 import { queryRecordsAt, type BlueprintTableSpec, type ViewerMembrane } from "../../blueprints";
+import { revealedRow } from "../../blueprints/sdk/query";
 import { lookupPath } from "../../blueprints/forge/validate";
 import { blueprintRows } from "../../kernel/cow/projections";
 import type { Database } from "../../kernel/cow/read";
@@ -13,7 +14,7 @@ export function recordAudience(c:Context):ViewerMembrane {
 }
 
 export function perceivedRecord(sql:Database,actor:string) {
-  return sql`${!!actor} and coalesce(r.data_jsonb#>>'{whoseOf,presumedEntityId}',r.data_jsonb#>>'{whoseOf,legalEntityId}',
+  return sql`${!!actor} and ${revealedRow(sql,sql`r.data_jsonb`)} and coalesce(r.data_jsonb#>>'{whoseOf,presumedEntityId}',r.data_jsonb#>>'{whoseOf,legalEntityId}',
     r.data_jsonb->>'presumedHolderEntityId',r.data_jsonb->>'primaryHolderEntityId',r.owner_entity_id)=${actor}
     and (r.data_jsonb->'trustRevealed'='true'::jsonb or (r.data_jsonb->>'heldInTrustForEntityId' is null
       and r.data_jsonb->>'kind' is distinct from 'trust_escrow'
@@ -50,7 +51,18 @@ export async function recordPicker(c:Context,h:Head,table:string,q:{cursor?:stri
       }
       const displayName=field(omnibarIndex?.label,"label","title","name",indexMap?.sortText,indexMap?.textA) ?? recordId;
       const subtitle=field(omnibarIndex?.subtitle,indexMap?.statusKey) ?? tableId;
-      return {entityId:recordId,displayName,kind:tableId,subtitle};
+      // Compound record keys address private rows. The corresponding
+      // action takes the domain key, never the other half of that tuple.
+      const key=table==="vehicles:vehicle_sightings" ? "vehicleRecordId" :
+        table==="calendar-culture:language_fluency" ? "languageId" : undefined;
+      const modifiers=table==="d20:ability_profiles" && lookupPath(data,"modifiers");
+      const options=key && field(key) ? {[key]:field(key)} : Array.isArray(modifiers) ? {
+        modifiers:modifiers.flatMap(m=>{
+          if (!m || typeof m.id!=="string" || !m.id.trim()) return [];
+          return [{id:m.id,...typeof m.label==="string" && {label:m.label},...typeof m.source==="string" && {source:m.source}}];
+        }),
+      } : undefined;
+      return {entityId:recordId,displayName,kind:tableId,subtitle,...options && {data:options}};
     })};
   });
 }

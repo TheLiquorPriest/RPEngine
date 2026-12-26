@@ -1,4 +1,9 @@
 // CORE §§1.2, 5.2, 8.1, 11.1 and CONTRACT §8.2. Pi owns auth and provider dispatch for standing and stateless calls.
+import { arr,compile,int,num,obj,oneOf,opt,str } from "@earendil-works/pi-schema";
+import { contentText } from "@earendil-works/pi-ai";
+import { parseFrontmatter } from "rp-harness";
+import { beliefStanceSchema,beliefSubjectKindSchema,memoryConfidenceSchema,memoryRetentionSchema } from "../../kernel/types";
+import { resolveArtifact,shipped as shippedFile } from "../../guidance/artifacts";
 import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Sql } from "postgres";
@@ -12,8 +17,19 @@ import { SessionContract, type RphDaemonHandle, type HostGuidanceOverlayResult, 
 import { createPiEmbeddingDriver, upsertSearchVectors } from "../../wiki/search";
 import { createPiSalienceTransport } from "../../minds/salience";
 import type { ConsolidationHooks } from "../../pipeline/promises/clerk";
-import { ApiFault, type Context } from "./wire";
+import { ApiFault,head,type Context } from "./wire";
 
+const nonempty=str({pattern:"\\S"}),regardScore=num({minimum:-1,maximum:1});
+const takeInSchema=obj({reflections:arr(obj({
+  sensoryId:nonempty,subjectiveText:nonempty,agendaLens:nonempty,confidence:memoryConfidenceSchema,
+  retention:memoryRetentionSchema,emotionalCharge:num({minimum:0,maximum:1}),
+  claims:arr(obj({subjectKind:beliefSubjectKindSchema,subjectId:nonempty,claimFacet:nonempty,claimMd:nonempty,
+    stance:beliefStanceSchema,confidenceBps:int({minimum:0,maximum:10000}),
+    epistemicMode:oneOf(["firsthand","hearsay","testimony","inferred","rationalized"])})),
+  regard:opt(obj({targetEntityId:nonempty,trust:regardScore,affection:regardScore,leverage:str(),summary:nonempty})),
+  active_plan:opt(obj({text:nonempty,because:nonempty})),
+}),{minItems:1,maxItems:200})});
+const takeIn=compile(takeInSchema);
 type Target = { provider:string;modelId:string };
 export interface ModelSelection {
   models?:RphModels;
@@ -162,14 +178,35 @@ export async function createProviders(config: ModelSelection = {},host?: Guidanc
   if (gate && !classifier) throw new Error("Unknown salience model");
   const transport = gate && classifier && createPiSalienceTransport({ models,model:classifier,...gate });
   function consolidation(c: Context): ConsolidationHooks {
-    if (!embedding) return {};
-    return { async embed(chunks) {
+    const hooks:ConsolidationHooks={};
+    if (config.chat) {
+      const model=models.getModel(config.chat.provider,config.chat.modelId);
+      if (!model) throw new ApiFault("seat_fault","Choose an available Keeper connection.");
+      hooks.reflect=async (receipts,person)=>{
+        const {cut}=await head(c,{});
+        const parts=await Promise.all([".agents/keeper/system-prompt.md",".tools/mind_consolidate.md"].map(async path=>{
+          const doc=await resolveArtifact(c.sql,c.w,cut,path,await shippedFile(workspace,path));
+          if (!doc?.content) throw new ApiFault("seat_fault","Keeper guidance is unavailable.");
+          return parseFrontmatter(doc.content).body;
+        }));
+        c.signal.throwIfAborted();
+        const reply=await models.completeSimple(model,{systemPrompt:parts.join("\n\n"),messages:[{role:"user",timestamp:Date.now(),
+          content:JSON.stringify({person,receipts,responseSchema:takeInSchema})}]},{signal:c.signal});
+        c.signal.throwIfAborted();
+        if (reply.stopReason!=="stop") throw new Error(reply.errorMessage ?? reply.stopReason);
+        const answer=takeIn.validate(JSON.parse(contentText(reply.content)));
+        if (!answer.ok) throw new TypeError("Invalid witness reflection");
+        return answer.value.reflections;
+      };
+    }
+    if (embedding) hooks.embed=async chunks=>{
       const vectors = await embedding.embedMany(chunks.map(chunk=>chunk.text),{ signal:c.signal,sessionId:c.session });
       if (vectors.length!==chunks.length) throw new Error("Incomplete embedding batch");
       await upsertSearchVectors(c.sql,chunks.map(({chunkId,stateSeq},i)=>({
         worldId:c.w,branchId:c.b,chunkId,stateSeq,embedding:vectors[i],
       })));
-    } };
+    };
+    return hooks;
   }
   async function draw(prompt:string,signal:AbortSignal) {
     const image = config.image && models.getModelOfType("image",config.image.provider,config.image.modelId);

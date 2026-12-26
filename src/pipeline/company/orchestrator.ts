@@ -106,9 +106,9 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       // Sibling RPCs can reject before Promise.all reaches the host catch.
       if (initializing) hostDisposing = true;
     }
-    const resolveSeat=async(actor:string,person?:Participant)=>{
+    const resolveSeat=async(actor:string,person?:Participant,lineActorId?:string)=>{
       context.abortSignal?.throwIfAborted();
-      try { return await lookupSeat(sql,options,actor,person); }
+      try { return await lookupSeat(sql,options,actor,person,lineActorId); }
       catch (e) {
         reportSeatFault(identity(actor, person), e);
         throw e;
@@ -234,7 +234,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const parked=sessionClient===client && await claimSteers(sql,options,id,actor,callId);
         if (parked) text=JSON.stringify({input:text,steers:parked.steers});
         const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,!!seat.external && !run.modelOverrides.has(actor),
-          seat.tools,seat.toolSchema,plan,person,placeId,index);
+          seat.tools,seat.toolSchema,plan,person,placeId,index,run);
         const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
         if (person) audit("cast.membrane","Compiled witnessed arrival and personal stakes.",{
           actorId:person.entityId,zoneTokens:prompt.breakdown.map(z=>z.estimatedTokens),
@@ -401,9 +401,11 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           return trustedSpeaker(sql,plan,actorId);
         };
         const withoutLine=["scene","production","skip","ruling"];
+        let turnGuidance:string|undefined;
         const askAuthor=async (escalate=false)=>{
           const lineEligible=requestedWorkflow==="auto" && !escalate && plan.active.some(eligibleForLine);
           const payload={
+            turnGuidance:turnGuidance??=await read("chat-defaults/TURN.md"),
             runEpochId:runId,workflowId:requestedWorkflow,outline:plan.outline,lineActorId:plan.lineActorId,
             input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
             room:company,pacingPosture:run.pacingPosture,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
@@ -469,7 +471,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           if (offset) return;
           const p=plan.lineActorId?await trustedSpeaker(sql,plan,plan.lineActorId):undefined;
           const actor=p?"character:"+p.entityId:narrator;
-          const seat=await resolveSeat(actor,p);
+          const seat=await resolveSeat(actor,p,run.workflowId==="line" ? run.lineActorId : undefined);
           if (p) {
             await ensure(seat);
             run.lanes.set("Cast",[actor]);

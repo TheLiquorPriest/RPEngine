@@ -1,31 +1,38 @@
 // CORE §9.2, API ch. 7, UX §§4.1–4.3. Resolve the parent before any
 // contributors. Only page keys, never an extension predicate, cross the join.
 import type { TransactionSql } from "postgres";
+import { bindDeclarations } from "./declarations";
+import { isInspection } from "./schema";
 import { projectMaps, scrubSupplement } from "./overlays";
 import { effective,type Scope,type Database,type Cut } from "../../kernel/cow/read";
 import { compositionOrder, lookupPath, validateExtension } from "../forge/validate";
 import { HOST_SLOT_ALLOWED_AUDIENCES, projectAudience, readOnlyView, validateViewSpec, type ViewSpecV2HostSlot, type BlueprintAudience,
-  type DisplayValue, type NodeOf, type ViewNode } from "../viewspec";
-import { aggregateAt, joinedAt, pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
+  type ViewSpecV3Node,type OfficeAuthorityGrant,type DisplayValue, type NodeOf, type ViewNode } from "../viewspec";
+import { aggregateAt, joinedAt, cursorQuery,namedCursor,pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
 import { atReadCut } from "./store";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { flightLog } from "../../kernel/log";
-import type { BlueprintBundle, BlueprintTableSpec, BlueprintViewSpecTemplate } from "./schema";
+import type { BlueprintBundle, BlueprintTableSpec, BlueprintPackViewSpec as BlueprintViewSpecTemplate } from "./schema";
 
 export interface HydrationRequest extends Scope {
   blueprintId:string;specId:string;hostSlot?:ViewSpecV2HostSlot;viewerMembrane:ViewerMembrane;
-  portfolioId?:string;wholeWorld?:boolean;cursor?:string;limit?:number;q?:string;filters?:RecordQuery["filters"];selectedId?:string;readOnlyCompanion?:boolean;
+  workspaceAppId?:BlueprintBundle["workspaceAppId"];activePlaceId?:string;activeOfficeId?:string;portfolioId?:string;wholeWorld?:boolean;cursor?:string;limit?:number;q?:string;filters?:RecordQuery["filters"];selectedId?:string;readOnlyCompanion?:boolean;
 }
-type Template=BlueprintViewSpecTemplate;
+type FormInfo={objects:string[];inspection:boolean};
+type Template=Omit<BlueprintViewSpecTemplate,"nodes">&{nodes:ViewNode[];declarations?:ViewSpecV3Node[];formInfo?:Record<string,FormInfo>};
+function template(raw:BlueprintViewSpecTemplate,formInfo?:Record<string,FormInfo>):Template {
+  if (raw.partialAudienceStrip) return {...raw,nodes:[],declarations:raw.nodes as ViewSpecV3Node[],formInfo};
+  return {...raw,nodes:raw.nodes as ViewNode[],formInfo};
+}
 // A slot read only needs table permissions from the parent, never its guest source.
 type QueryOwner={id:string;tables?:Pick<BlueprintTableSpec,"tableId"|"audiences"|"refs"|"indexMap">[]};
-type SlotPanel=QueryOwner & {spec:Template;verbs:Record<string,BlueprintAudience>;contributors:BlueprintBundle[];itemFields?:string[]};
+type SlotPanel=QueryOwner & {spec:BlueprintViewSpecTemplate;verbs:Record<string,BlueprintAudience>;contributors:BlueprintBundle[];itemFields?:string[]};
 type NamedQuery=NonNullable<Template["queries"]>[string];
 type Page=Awaited<ReturnType<typeof queryRecordsAt>>;
 type ExtensionData=Awaited<ReturnType<typeof joinedAt>>;
 type Fault={blueprintId:string;status:"faulted";reason:string};
 type Contribution={status:"ok";data:ExtensionData;queries:Record<string,ExtensionData>;
-  slots:BlueprintBundle["extendsWorkspace"]}|{status:"faulted";error:string};
+  grants?:OfficeAuthorityGrant[];slots:BlueprintBundle["extendsWorkspace"]}|{status:"faulted";error:string};
 const size=(v:unknown)=>Buffer.byteLength(JSON.stringify(v));
 
 // Both the kernel inventory and Blueprint workspaces report the same isolated
@@ -40,15 +47,17 @@ export function extensionFault(b:BlueprintBundle,error:unknown):Fault {
 function permitted(viewer:ViewerMembrane,a:BlueprintAudience) {
   return viewer.audiences.includes(a) && (viewer.veilState==="open" || a==="pov_actor");
 }
-function access(spec:Template,viewer:ViewerMembrane) {
+function access(spec:BlueprintViewSpecTemplate,viewer:ViewerMembrane) {
   return spec.audiences.some(a=>permitted(viewer,a) && HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a));
 }
-export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId"|"wholeWorld"|"portfolioId">,b:QueryOwner,query:NamedQuery) {
+export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId"|"wholeWorld"|"portfolioId"|"activeOfficeId"|"activePlaceId">,b:QueryOwner,query:NamedQuery) {
   const table=b.tables?.find(t=>t.tableId===query.tableId);
   if (!table || table.audiences && !table.audiences.some(a=>permitted(q.viewerMembrane,a))) throw new Error("Unavailable table");
   const filters={...query.filters};
   for (const [key,v] of Object.entries(filters)) {
-    if (v==="$selectedId") {
+    if (v==="$activeOfficeId") filters[key]=q.activeOfficeId ?? [];
+    else if (v==="$activePlaceId") filters[key]=q.activePlaceId ?? [];
+    else if (v==="$selectedId") {
       if (!q.selectedId) throw new Error("Choose a record first");
       filters[key]=q.selectedId;
     } else if (v==="$povEntityId") {
@@ -57,7 +66,8 @@ export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"select
       else filters[key]=q.portfolioId ?? viewer.povEntityId ?? [];
     }
   }
-  return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters,
+  const viewerMembrane=query.lens && query.lens!=="legal_omniscient" ? {...q.viewerMembrane,veilState:"down" as const} : q.viewerMembrane;
+  return {...query,blueprintId:b.id,viewerMembrane,filters,
     parentField:table.refs?.find(r=>r.targetKind==="blueprint_record" && r.field===table.indexMap?.parentRecordId)?.field ?? null,
     collective:Boolean(table.refs?.some(r=>r.field==="collectiveEntityId"))};
 }
@@ -104,8 +114,7 @@ function money(formats:CurrencyFormats,value:number,unit:string,scale?:number) {
   if (currencies.has(unit) && !formats.has(unit))
     formats.set(unit,new Intl.NumberFormat("en-US",{style:"currency",currency:unit}));
   const format=formats.get(unit);
-  const places=scale ?? format?.resolvedOptions().maximumFractionDigits;
-  if (places==null) return value+" minor units · "+unit;
+  const places=scale ?? 2;
   if (!Number.isInteger(places) || places<0 || places>100) throw new RangeError("Check this currency scale");
   const digits=String(Math.abs(value)).padStart(places+1,"0");
   const whole=digits.slice(0,digits.length-places).replace(/\B(?=(\d{3})+(?!\d))/g,",");
@@ -133,6 +142,8 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
   const resolve=(path:string,row?:Page["items"][number],rowQuery=primary)=>{
     if (path==="$povEntityId") return q.viewerMembrane.povEntityId;
     if (path==="$selectedId") return q.selectedId;
+    if (path==="$activeOfficeId") return q.activeOfficeId;
+    if (path==="$activePlaceId") return q.activePlaceId;
     const [query,...parts]=path.split(".");
     const item=query===rowQuery && row ? row : pages[query]?.items[0];
     if (!item) return;
@@ -300,58 +311,121 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
     if (node.type==="KeyValueList") return {...node,entries:node.entries.map(metric)};
     return node;
   }
-  const {specId,audiences,title,bindings:legacy,entityKindFilter,...document}=spec;
+  const {specId,audiences,title,bindings:legacy,entityKindFilter,declarations,formInfo,...document}=spec;
   if (legacy?.length) throw new TypeError("Choose named bindings for this workspace");
   // Shared workspaces declare their editors alongside the display nodes.
   // Omit inaccessible controls before binding. Validation still checks the
   // complete document, including every nested action, against the active lens.
   const nodes=spec.nodes.filter(node=>node.type!=="VerbForm" && node.type!=="ActionButton" || allowed.includes(node.audience));
-  const expanded=nodes.flatMap(expand);
+  const named=(path:string)=>resolve(spec.$bind?.[path] ?? path);
+  const totals={...aggregations,...Object.fromEntries(Object.entries(spec.$agg ?? {}).map(([name,query])=>[name,aggregations[query]]))};
+  const expanded=declarations ? bindDeclarations(declarations,{allowed,resolve:named,primary,pages,aggregates:totals,
+    readOnly:q.readOnlyCompanion,selectedId:q.selectedId,money:(n,c,s)=>money(formats,n,c,s),
+    maps:()=>spec.$bind?.["MapCanvas.maps"] ? collection(spec.$bind["MapCanvas.maps"]) : project("MapCanvas.maps")}) : nodes.flatMap(expand);
+  function prepare(v:unknown) {
+    if (!v || typeof v!=="object") return;
+    if ("type" in v && v.type==="ActionButton") {
+      const button=v as NodeOf<"ActionButton">;
+      if (!button.shortcut) {
+        button.inspection=formInfo?.[button.verb]?.inspection;
+        const prefix="bp."+q.blueprintId+".";
+        if (button.verb.startsWith(prefix)) button.verb=button.verb.slice(prefix.length);
+      }
+    } else if ("type" in v && v.type==="VerbForm") {
+      const form=v as NodeOf<"VerbForm">,info=formInfo?.[form.verb];
+      if (info) { form.amountObjects=info.objects;form.inspection=info.inspection; }
+      const prefix="bp."+q.blueprintId+".";
+      if (form.verb.startsWith(prefix)) form.verb=form.verb.slice(prefix.length);
+      for (const f of form.fields) if (f.autoBind) {
+        const value=f.autoBind==="$selectedId" && form.defaults?.[f.key] || resolve(f.autoBind);
+        if (typeof value==="string") (form.defaults??={})[f.key]=value;
+      }
+    } else for (const item of Object.values(v)) prepare(item);
+  }
+  prepare(expanded);
   if (!expanded.length) expanded.push({type:"EmptyNotice",title,body:"No entries match this view."});
   const result=validateViewSpec({...document,title,nodes:expanded},{hostSlot:q.hostSlot,
-    audiences:allowed,povEntityId:q.viewerMembrane.povEntityId,runtimeBound:true,
+    audiences:allowed,povEntityId:q.viewerMembrane.povEntityId,runtimeBound:true,readOnlyCompanion:q.readOnlyCompanion,
     verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined});
   if (!result.ok) throw new TypeError(result.errors.join(" "));
-  return {...result.value,specId,title};
+  const shell=declarations?.find(n=>n.type==="WorkspaceShell");
+  const tile=shell?.quickDockTile;
+  const scalar=(v:unknown)=>typeof v==="string" || typeof v==="number" || typeof v==="boolean" ? v : undefined;
+  const quickDockTile=tile && {tileId:tile.tileId,label:tile.label,icon:tile.icon,workspaceAppId:tile.workspaceAppId,
+    primary:scalar(named(tile.primaryBind)),secondary:tile.secondaryBind && scalar(named(tile.secondaryBind)),
+    alert:tile.alertAggKey && scalar(totals[tile.alertAggKey])};
+  if (quickDockTile) dataOnly(quickDockTile);
+  return {...result.value,specId,title,...(quickDockTile && {quickDockTile})};
 }
 
 async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,raw:Template,verbs:SlotPanel["verbs"],itemFields?:string[]) {
   if (b.id!==q.blueprintId || raw.specId!==q.specId || !access(raw,q.viewerMembrane) || q.hostSlot && raw.hostSlot!==q.hostSlot)
     throw new Error("Workspace unavailable to this viewer");
-  let spec=q.readOnlyCompanion ? readOnlyView(raw) : raw;
+  if (q.readOnlyCompanion && raw.readOnlyMode==="omit_panel") return null;
+  let spec=q.readOnlyCompanion && !raw.declarations ? readOnlyView(raw) : raw;
   if (!spec) return null;
   const allowed=spec.audiences.filter(a=>permitted(q.viewerMembrane,a));
   spec=projectAudience(spec,allowed,q.viewerMembrane.povEntityId);
-  if (!spec.nodes.length) return null;
+  if (!spec.nodes.length && !spec.declarations?.length) return null;
+  if (!q.activePlaceId && q.viewerMembrane.povEntityId && JSON.stringify(spec).includes("$activePlaceId")) {
+    const [actor]=await tx`select place_id from (${effective(tx,c,false,q.viewerMembrane.povEntityId)}) e where not deleted limit 1`;
+    q={...q,activePlaceId:actor?.place_id ?? undefined};
+  }
   const queries=Object.entries(spec.queries ?? {});
-  const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate)?.[0];
-  if (!primary || !spec.queries?.[primary] || queries.length>64) throw new TypeError("Choose a primary workspace query");
-  const ask=viewQuerySource(q,b,spec.queries[primary]);
-  for (const key of Object.keys(q.filters ?? {})) if (Object.hasOwn(ask.filters,key)) throw new TypeError("Fixed filter");
-  const page=await queryRecordsAt(tx,c,{...ask,filters:{...ask.filters,...q.filters},q:q.q,cursor:q.cursor,limit:q.limit ?? ask.limit});
+  const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate &&
+    !Object.values(v.filters ?? {}).some(f=>f==="$selectedId" || f==="$pageIds"))?.[0] ?? "";
+  if ((!primary && !spec.declarations || primary && !spec.queries?.[primary]) || queries.length>64)
+    throw new TypeError("Choose a primary workspace query");
+  const relatedCursor=q.cursor ? cursorQuery(q.cursor) : undefined;
+  if (relatedCursor && (relatedCursor===primary || !spec.queries?.[relatedCursor] || spec.queries[relatedCursor].aggregate))
+    throw new TypeError("Choose a visible collection");
+  const owners=new Map<string,QueryOwner>([[b.id,b]]);
+  const ids=[...new Set(queries.flatMap(([,v])=>v.blueprintId && v.blueprintId!==b.id ? [v.blueprintId] : []))];
+  if (ids.length) {
+    const sources=await tx`select m.blueprint_id,m.bundle_jsonb->'tables' tables from (${blueprintRows(tx,c,"mount")}) m
+      where m.enabled and m.granularity<>'off' and m.blueprint_id=any(${ids}::text[])
+      and exists(select from (${blueprintRows(tx,c,"mount",{blueprintId:b.id})}) owner
+        where owner.bundle_jsonb->'dependencies' ? m.blueprint_id) limit 64`;
+    for (const r of sources) owners.set(r.blueprint_id,{id:r.blueprint_id,tables:r.tables});
+  }
+  function source(query:NamedQuery) {
+    const owner=owners.get(query.blueprintId ?? b.id);
+    if (!owner) throw new TypeError("Unavailable query provider");
+    return viewQuerySource(q,owner,query);
+  }
+  const ask=primary ? source(spec.queries![primary]) : undefined;
+  for (const key of Object.keys(q.filters ?? {})) if (!ask || Object.hasOwn(ask.filters,key)) throw new TypeError("Fixed filter");
+  const page:Page=ask ? await queryRecordsAt(tx,c,{...ask,filters:{...ask.filters,...q.filters},q:q.q,
+    cursor:relatedCursor ? undefined : q.cursor,limit:q.limit ?? ask.limit}) :
+    {items:[],nextCursor:null,asOfStateSeq:c.seq,asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId};
   const pages:Record<string,Page>=Object.create(null),aggregations:Record<string,unknown>=Object.create(null);
   pages[primary]=page;
   // Pipeline independent named reads in small batches inside the same snapshot.
-  const relatedQueries=queries.filter(([name])=>name!==primary && (name!==spec.workspace?.detailQuery || q.selectedId));
+  const relatedQueries=queries.filter(([name])=>name!==primary && ((name!==spec.workspace?.detailQuery && !Object.values(spec.queries?.[name].filters ?? {}).includes("$selectedId")) || q.selectedId));
   for (let i=0;i<relatedQueries.length;i+=4) {
     await Promise.all(relatedQueries.slice(i,i+4).map(async ([name,query])=>{
-      const request=viewQuerySource(q,b,query);
+      const request=source(query);
       for (const [key,value] of Object.entries(request.filters))
         if (value==="$pageIds") request.filters[key]=q.selectedId ? [q.selectedId] : page.items.map(item=>item.recordId);
       if (query.aggregate) {
         const values=await aggregateAt(tx,c,request);
         aggregations[name]=query.groupBy ? values : values[0].value;
-      } else pages[name]=await queryRecordsAt(tx,c,request);
+      } else {
+        const child=await queryRecordsAt(tx,c,{...request,cursor:relatedCursor===name?q.cursor:undefined});
+        pages[name]=child.nextCursor ? {...child,nextCursor:namedCursor(name,child.nextCursor)} : child;
+      }
     }));
     if (size(pages)+size(aggregations)>262144) throw new RangeError("Narrow the workspace selection");
   }
   const down=!allowed.some(a=>a!=="pov_actor");
   const { [primary]:main,...related }=pages;
-  const response={...main,spec:bind(spec,primary,pages,aggregations,q,verbs),related,aggregations,
+  const {quickDockTile,...bound}=bind(spec,primary,pages,aggregations,q,verbs);
+  const response={...main,selectedId:q.selectedId,activePlaceId:q.activePlaceId,spec:bound,related,aggregations,quickDockTile,
     items:itemFields ? projectViewRows(main.items,itemFields) : main.items,
     extensions:Object.create(null) as Record<string,Contribution>,extensionFaults:[] as Fault[]};
   await projectMaps(tx,c,q.viewerMembrane,response.spec.nodes);
   if (down) {
+    scrubSupplement(response.quickDockTile);
     scrubSupplement(response.items);
     scrubSupplement(response.related);
   }
@@ -361,12 +435,21 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
 
 async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRequest,pageIds:string[]):Promise<Contribution> {
   return tx.savepoint(async sub=>{
-    validateExtension(b);
+    validateExtension(b,[{id:q.blueprintId,workspaceAppId:q.workspaceAppId,viewSpecs:[{specId:q.specId,hostSlot:"world.systems.workspace"}]}]);
     const x=b.extendsWorkspace!;
     const panels=b.viewSpecs.filter(s=>access(s,q.viewerMembrane) && (!q.readOnlyCompanion || s.readOnlyMode!=="omit_panel"))
-      .map(s=>projectAudience(s,s.audiences.filter(a=>permitted(q.viewerMembrane,a)),q.viewerMembrane.povEntityId))
-      .filter(s=>s.nodes.length);
+      .map(s=>projectAudience(template(s),s.audiences.filter(a=>permitted(q.viewerMembrane,a)),q.viewerMembrane.povEntityId))
+      .filter(s=>s.nodes.length || s.declarations?.length);
     if (!panels.length) return {status:"ok" as const,data:[],queries:{},slots:{target:x.target}};
+    const grants=panels.flatMap(p=>p.declarations?.flatMap(n=>n.type==="WorkspaceShell" && n.header.actingAs?.enabled ?
+      n.header.actingAs.grants : []) ?? []);
+    const visible=new Set(panels.map(s=>s.specId));
+    const available=(slot:{specId?:string})=>!slot.specId || visible.has(slot.specId);
+    const slots={...x};
+    if (slots.subTabs) slots.subTabs=slots.subTabs.filter(available);
+    if (slots.detailSections) slots.detailSections=slots.detailSections.filter(available);
+    if (!x.joinedColumns?.length && !x.badges?.length && !x.rowActions?.length)
+      return {status:"ok" as const,data:[],queries:{},slots,grants};
     const spec=panels.find(s=>s.queries && (!x.query || Object.hasOwn(s.queries,x.query)));
     const queries=Object.entries(spec?.queries ?? {});
     if (!queries.length && x.tableId) queries.push(["rows",{tableId:x.tableId}]);
@@ -379,11 +462,6 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
       if (size(data)>262144) throw new RangeError("Narrow this extension");
     }
     if (!data[name]) throw new Error("Unknown extension query");
-    const slots={...x};
-    const visible=new Set(panels.map(s=>s.specId));
-    const available=(slot:{specId?:string})=>!slot.specId || visible.has(slot.specId);
-    if (slots.subTabs) slots.subTabs=slots.subTabs.filter(available);
-    if (slots.detailSections) slots.detailSections=slots.detailSections.filter(available);
     if (slots.joinedColumns) slots.joinedColumns=slots.joinedColumns.filter(available);
     if (slots.badges) slots.badges=slots.badges.filter(available);
     if (slots.rowActions) {
@@ -393,7 +471,7 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
     }
     if (q.viewerMembrane.veilState==="down") scrubSupplement(data);
     const {[name]:rows,...other}=data;
-    return {status:"ok" as const,data:rows,queries:other,slots};
+    return {status:"ok" as const,data:rows,queries:other,slots,grants};
   });
 }
 
@@ -445,7 +523,7 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
         components jsonb,"extendsWorkspace" jsonb)
       WHERE m.enabled AND m.granularity<>'off' ORDER BY m.blueprint_id LIMIT 201
     ), panels AS MATERIALIZED (
-      SELECT m.blueprint_id,v.spec,v.i
+      SELECT m.blueprint_id,m.bundle_jsonb->>'workspaceAppId' app,v.spec,v.i
       FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m."viewSpecs") WITH ORDINALITY v(spec,i)
       WHERE ${q.hostSlot ? sql`v.spec->>'hostSlot'=${q.hostSlot} AND` : sql``} v.spec->'audiences' ?| ${audiences}::text[]
         ${q.blueprintId ? sql`AND m.blueprint_id=${q.blueprintId}` : sql``}
@@ -460,7 +538,8 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
       FROM panels GROUP BY blueprint_id
     ), inputs AS (
       SELECT m.blueprint_id,CASE WHEN g.specs IS NOT NULL THEN jsonb_build_object(
-          'semver',m.semver,'specs',g.specs,
+          'semver',m.semver,'specs',g.specs,'app',m.bundle_jsonb->>'workspaceAppId',
+          'inputs',(SELECT jsonb_object_agg(v->>'name',jsonb_build_object('schema',v->'inputSchema','readOnly',v->'readOnly')) FROM jsonb_array_elements(m.verbs) v),
           'verbs',(SELECT jsonb_object_agg(verb->>'name',verb->'audience') FROM jsonb_array_elements(m.verbs) verb),
           'tables',CASE WHEN g.named THEN (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
             'tableId',t->'tableId','audiences',t->'audiences','indexMap',t->'indexMap','refs',t->'refs'))) FROM jsonb_array_elements(m.tables) t) END,
@@ -468,7 +547,8 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
             WHERE NOT field ? 'audiences' OR field->'audiences' ?| ${audiences}::text[]) END
         ) END AS slot,
         CASE WHEN m."extendsWorkspace"->>'target' IN (
-          SELECT blueprint_id||':'||coalesce(spec#>>'{workspace,id}',spec->>'specId') FROM panels WHERE spec ? 'queries')
+          SELECT unnest(array[blueprint_id||':'||coalesce(spec#>>'{workspace,id}',spec->>'specId'),
+            blueprint_id||':'||(spec->>'specId'),app||':'||(spec->>'specId')]) FROM panels WHERE spec ? 'queries')
           THEN m.bundle_jsonb END AS contributor
       FROM mounts m LEFT JOIN grouped g USING(blueprint_id)
     ), sized AS (
@@ -494,21 +574,46 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
     const {semver,specs,tables,components}=row.slot;
     const verbs:Record<string,BlueprintAudience>=row.slot.verbs ?? {};
     for (const name of Object.keys(verbs)) verbs["bp."+row.blueprint_id+"."+name]=verbs[name];
-    for (const spec of specs) panels.push({blueprint_id:row.blueprint_id,semver,spec,verbs,tables,components});
+    const info:Record<string,FormInfo>=Object.create(null);
+    for (const [name,input] of Object.entries(row.slot.inputs ?? {}) as [string,{schema:object;readOnly:boolean}][]) {
+      const objects=new Set<string>();
+      function scan(s:object,key?:string) {
+        if (!s || typeof s!=="object") return;
+        const props=Reflect.get(s,"properties");
+        if (key && props?.minorUnits && props.currency) objects.add(key);
+        if (!key && props) for (const [k,v] of Object.entries(props)) scan(v as object,k);
+        for (const arm of Reflect.get(s,"anyOf") ?? Reflect.get(s,"oneOf") ?? []) scan(arm,key);
+      }
+      scan(input.schema);
+      info["bp."+row.blueprint_id+"."+name]=info[name]={objects:[...objects],inspection:isInspection({name,readOnly:input.readOnly})};
+    }
+    for (const raw of specs) {
+      const spec=template(raw,info);
+      spec.workspaceAppId??=row.slot.app ?? undefined;
+      panels.push({blueprint_id:row.blueprint_id,semver,spec,verbs,tables,components});
+    }
   }
   if (panels.length>200) throw new RangeError("Select a smaller panel");
-  return {panels,extensions,bytes};
+  const grouped=new Map<string,BlueprintBundle[]>();
+  for (const {blueprint_id:id,spec} of panels) {
+    const key=id+":"+(spec.workspace?.id ?? spec.specId);
+    const targets=[key,id+":"+spec.specId,spec.workspaceAppId+":"+spec.specId];
+    grouped.set(key,[...new Set(targets.flatMap(t=>extensions.get(t) ?? []))].filter(b=>b.dependencies?.includes(id)));
+  }
+  return {panels,extensions:grouped,bytes};
 }
 
 export type Panel={
-  blueprint_id:string;semver:string;spec:BlueprintViewSpecTemplate;verbs:Record<string,BlueprintAudience>;
+  blueprint_id:string;semver:string;spec:Template;verbs:Record<string,BlueprintAudience>;
   tables:QueryOwner["tables"]|null;
   components:string[]|null;
   data?:Record<string,unknown>;
 };
 
 export async function hydrateViewSpecAt(tx:TransactionSql,c:Cut,panel:SlotPanel,q:HydrationRequest) {
-  const response=await parent(tx,c,q,panel,panel.spec,panel.verbs,panel.itemFields);
+  const spec="declarations" in panel.spec ? panel.spec as Template : template(panel.spec,(panel.spec as Template).formInfo);
+  q={...q,workspaceAppId:spec.workspaceAppId};
+  const response=await parent(tx,c,q,panel,spec,panel.verbs,panel.itemFields);
   return response && compose(tx,c,q,response,panel.contributors);
 }
 
@@ -525,6 +630,7 @@ export async function hydrateViewSpecV2(sql:Database,input:HydrationRequest) {
     const row=panels[0];
     if (!row || panels.length!==1) throw new Error("Workspace unavailable to this viewer");
     const target=row.blueprint_id+":"+(row.spec.workspace?.id ?? row.spec.specId);
+    q.workspaceAppId=row.spec.workspaceAppId;
     const owner={id:row.blueprint_id,tables:row.tables ?? undefined};
     return {c,response:await parent(tx,c,q,owner,row.spec,row.verbs),contributors:extensions.get(target) ?? []};
   });

@@ -3,7 +3,9 @@
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Action, Args, FormArgs, Field, NodeOf, ViewNode } from "../../blueprints/viewspec";
-import { PermissionRequired, readPage } from "./reads";
+import { PinToCaseboard } from "../graphs/PinToCaseboard";
+import { createHttpPlayClient } from "../play/client";
+import { PermissionRequired, readPage, readWorkspaceManifest } from "./reads";
 import { explain, words } from "../workshop/http";
 import { isPlainViewText } from "../../blueprints/viewspec";
 
@@ -12,7 +14,8 @@ export interface Receipt {
   undoLabel?: string;
   undo: () => Promise<void>;
 }
-export type PickerRow={entityId:string;displayName:string;kind:string;subtitle?:string;portraitThumbSha256?:string};
+export type PickerRow={entityId:string;displayName:string;kind:string;subtitle?:string;portraitThumbSha256?:string;
+  recordId?:string;data?:Record<string,unknown>};
 type PickerField=Extract<Field,{kind:"entity_query"}>;
 export type PickerPage={items:PickerRow[];nextCursor?:string|null;asOfStateSeq?:number};
 export interface ViewHost<Values extends FormArgs=Args> {
@@ -25,6 +28,8 @@ export interface ViewHost<Values extends FormArgs=Args> {
   entityId?:string;
   povEntityId?:string;
   actingAsOfficeId?:string;
+  grants?:string[];activePlaceId?:string;selectedId?:string;
+  account?(id:string):{currency:string;minorUnits:number}|undefined;
   specId?:string;
   blueprintId?:string;
   get?<T>(branchPath:string,signal:AbortSignal,headers?:Record<string,string>):Promise<T>;
@@ -151,9 +156,36 @@ function useChange() {
   return { run, busy, result, receipt, begin, reason };
 }
 
+function Shortcut({node}:{node:NodeOf<"ActionButton">}) {
+  const {host,readOnly}=useView(),s=node.shortcut!;
+  const [error,fail]=useState("");
+  const {branchId,worldId,seatId,veil}=host;
+  if (readOnly) return null;
+  if (s.kind==="pin_to_caseboard" && s.ref && s.sourceKind && worldId && branchId)
+    return <PinToCaseboard client={createHttpPlayClient({worldId,branchId,seatId,veilOpen:veil==="open",
+      principalKind:veil==="open"?"owner":"seat_player"})} source={{sourceRef:s.ref,sourceKind:s.sourceKind,title:s.title ?? node.label}}/>;
+  async function go() {
+    if (s.kind==="open_mind" && s.ref) return host.openEntity(s.ref);
+    const root=location.hash.match(/^#\/w\/[^/]+\/b\/[^/?]+/)?.[0];
+    if (s.kind==="jump_atlas" && s.ref && root) { location.hash=root+"/world/map/"+encodeURIComponent(s.ref);return; }
+    if (s.kind==="navigate") {
+      if (!s.app && !s.spec && s.tab) {window.dispatchEvent(new CustomEvent("workspace-tab",{detail:s.tab}));return;}
+      const {rail}=await readWorkspaceManifest(host,new AbortController().signal);
+      const item=rail.find(i=>(!s.app || i.workspaceAppId===s.app) && (!s.spec || i.specId===s.spec || i.specIds?.includes(s.spec)));
+      if (item && root) {
+        location.hash=root+"/world/systems/"+encodeURIComponent(item.blueprintId)+"/"+encodeURIComponent(s.spec ?? item.specId)+
+          (s.tab?"?tab="+encodeURIComponent(s.tab):"");
+        return;
+      }
+    }
+    throw Error("Open this workspace in Studio to continue.");
+  }
+  return <><button type="button" onClick={()=>void go().catch(e=>fail(explain(e)))}>{node.label}</button>{error && <p role="alert">{error}</p>}</>;
+}
 export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
   const {workspace}=useView();
-  if (workspace) return <ActionDrawer node={{type:"VerbForm",triggerLabel:node.label,title:node.confirm?.title ?? node.label,
+  if (node.shortcut) return <Shortcut node={node}/>;
+  if (workspace || node.inspection) return <ActionDrawer node={{type:"VerbForm",inspection:node.inspection,triggerLabel:node.label,title:node.confirm?.title ?? node.label,
     inputSchemaRef:node.verb,verb:node.verb,audience:node.audience,fields:[],previewMode:"dry_run",submitLabel:node.label,
     defaults:node.args}} description={node.confirm?.body}/>;
   return <DirectButton node={node}/>;
@@ -184,7 +216,7 @@ function DirectButton({ node }: { node: NodeOf<"ActionButton"> }) {
 
 type Input = { field: Field; value: FormArgs[string] | undefined; set(value?: FormArgs[string]): void };
 function AmountInput({ field, value, set }: Input & { field: Extract<Field, { kind: "amount" }> }) {
-  const estimate = typeof value === "object" && !Array.isArray(value) && value.kind === "vague";
+  const estimate = typeof value === "object" && !Array.isArray(value) && "kind" in value && value.kind === "vague";
   return <fieldset><legend>{field.label}</legend>
     <div class="row">
       <button type="button" aria-pressed={!estimate} onClick={() => estimate && set()}>Exact</button>
@@ -197,7 +229,7 @@ function AmountInput({ field, value, set }: Input & { field: Extract<Field, { ki
         {["trivial", "modest", "significant", "heavy", "ruinous"].map(b => <option value={b}>{b[0].toUpperCase() + b.slice(1)}</option>)}
       </select></label>
     </> : <label>{field.unit}<input type="number" inputMode="decimal" required={field.required}
-      value={typeof value === "object" && !Array.isArray(value) && value.kind === "exact" ? value.value : ""} min={field.min} max={field.max} step={field.step ?? "any"}
+      value={typeof value === "object" && !Array.isArray(value) && "kind" in value && value.kind === "exact" ? value.value : ""} min={field.min} max={field.max} step={field.step ?? "any"}
       onInput={e => set(e.currentTarget.value ? { kind: "exact", unit: field.unit, value: e.currentTarget.valueAsNumber } : undefined)} /></label>}
   </fieldset>;
 }
@@ -211,8 +243,28 @@ async function pickerPage(host:ViewHost<FormArgs>,field:PickerField,q:string,cur
   const page=host.pickEntities ? await host.pickEntities(field,q,cursor,signal,host.asOfStateSeq) :
     await readPage<PickerPage>(host,"/entities/picker",params,signal);
   if (host.asOfStateSeq!=null && page.asOfStateSeq!=null && host.asOfStateSeq!==page.asOfStateSeq) throw Error("The scene changed.");
-  if (!Array.isArray(page.items) || page.items.some(r=>!r.displayName || !r.entityId)) throw Error("Invalid search results");
-  return page;
+  if (!Array.isArray(page.items) || page.items.some(r=>!r.displayName || !r.entityId && !(field.blueprintTable && r.recordId))) throw Error("Invalid search results");
+  if (!field.blueprintTable) return page;
+  const options=new Map<string,PickerRow>();
+  for (const row of page.items) {
+    if (field.key==="modifierId" && field.blueprintTable==="d20:ability_profiles") {
+      if (host.povEntityId && row.entityId!==host.povEntityId) continue;
+      const modifiers=row.data?.modifiers;
+      if (!Array.isArray(modifiers)) continue;
+      for (const m of modifiers) {
+        if (!m || typeof m.id!=="string" || !m.id.trim()) continue;
+        const displayName=m.label ?? m.source ?? m.id;
+        if (typeof displayName!=="string" || q && ![displayName,m.source].some(s=>
+          typeof s==="string" && s.toLowerCase().includes(q.toLowerCase()))) continue;
+        options.set(m.id,{entityId:m.id,displayName,kind:"Modifier",subtitle:row.displayName});
+      }
+    } else {
+      const value=row.data?.[field.key];
+      const entityId=typeof value==="string" ? value : row.recordId ?? row.entityId;
+      options.set(entityId,{...row,entityId});
+    }
+  }
+  return {...page,items:[...options.values()]};
 }
 
 type ChoiceField=Extract<Field,{kind:"entity_query"|"entity"}>;
@@ -317,7 +369,7 @@ function HumanAmount({field,value,set}:Input & {field:Extract<Field,{kind:"curre
   const code=!percent && (field.currency ?? field.unit);
   const currency=code && /^[A-Z]{3}$/.test(code) && Intl.supportedValuesOf("currency").includes(code)
     ? new Intl.NumberFormat("en-US",{style:"currency",currency:code}):undefined;
-  const places=percent ? 2 : field.minorUnits ?? currency?.resolvedOptions().maximumFractionDigits ?? 2;
+  const places=percent ? 2 : field.minorUnits ?? 2;
   const unit=percent?"%":currency?.formatToParts(0).find(p=>p.type==="currency")?.value ?? (code || "$");
   const format=(n:unknown)=>{
     if (typeof n!=="number") return "";
@@ -340,12 +392,12 @@ function HumanAmount({field,value,set}:Input & {field:Extract<Field,{kind:"curre
         else if (!percent && s.startsWith(unit)) s=s.slice(unit.length).trim();
         const [whole,frac=""]=s.split(".");
         const n=(signed?-1:1)*Number(whole.replaceAll(",","")+frac.padEnd(places,"0"));
-        const ok=/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$/.test(s) && frac.length<=places && Number.isSafeInteger(n);
+        const ok=/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$/.test(s) && frac.length<=places && Number.isSafeInteger(n) && (!percent || n>=0 && n<=10000);
         invalid(!ok && !!source);
         e.currentTarget.setCustomValidity(!ok && source ? "Check the amount and decimal places." : "");
         set(ok ? n : undefined);
       }}/>
-    {bad && <small role="alert">Use up to {places} decimal places.</small>}
+    {bad && <small role="alert">{percent?"Use 0 to 100% with up to two decimals.":"Use up to "+places+" decimal places."}</small>}
   </label>;
 }
 function Duration({field,value,set}:Input & {field:Extract<Field,{kind:"duration"}>}) {
@@ -361,8 +413,8 @@ function InputField({ field, value, set }: Input) {
   switch (field.kind) {
     case "currency": case "percent_bps": return <HumanAmount {...{field,value,set}}/>;
     case "duration": return <Duration {...{field,value,set}}/>;
-    case "date_story": return field.format==="story" ? <label>{field.label}<input required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label> : <label>{field.label}<input required={field.required} type="date"
-      value={typeof value==="number"?new Date(value).toISOString().slice(0,10):String(value ?? "")}
+    case "date_story": return field.format==="story" ? <label>{field.label}<input required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label> : <label>{field.label}<input required={field.required} type={field.includeTime?"datetime-local":"date"}
+      value={typeof value==="number"?new Date(value).toISOString().slice(0,field.includeTime?16:10):String(value ?? "")}
       onInput={e=>set(!e.currentTarget.value?undefined:field.format==="clock_ms"?e.currentTarget.valueAsNumber:e.currentTarget.value)}/></label>;
     case "entity":
     case "entity_query": return <EntityQueryPicker field={field} value={value} set={set} />;
@@ -371,6 +423,8 @@ function InputField({ field, value, set }: Input) {
       {field.options.map(choice => <button type="button" aria-pressed={choice === value} onClick={() => set(choice)}>{choice}</button>)}
     </div></fieldset>;
     case "toggle_pill":
+      if (field.options) return <fieldset><legend>{field.label}</legend>{field.options.map(o=>
+        <button class="pill" type="button" aria-pressed={value===o.id} onClick={()=>set(o.id)}>{o.label}</button>)}</fieldset>;
     case "toggle": return <button class="pill" type="button" role="switch" aria-checked={!!value} onClick={() => set(!value)}>
       {field.label} · {value ? "On" : "Off"}
     </button>;
@@ -388,7 +442,8 @@ function InputField({ field, value, set }: Input) {
     case "text": {
       if (/(?:^id$|I(?:d|D)s?$|_ids?$|uuid$|UUID$)/.test(field.key) || /\b(?:UUIDs?|(?:entity|record|actor|character) IDs?)\b/i.test(field.label))
         return <EntityQueryPicker field={{...field,kind:"entity_query",allowMultiple:/Ids$|_ids$/.test(field.key)}} value={value} set={set}/>;
-      return <label>{field.label}<input value={String(value ?? "")} required={field.required} onInput={e => set(e.currentTarget.value)} /></label>;
+      if (field.multiline) return <label>{field.label}<textarea placeholder={field.placeholder} required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label>;
+      return <label>{field.label}<input placeholder={field.placeholder} value={String(value ?? "")} required={field.required} onInput={e => set(e.currentTarget.value)} /></label>;
     }
   }
 }
@@ -401,15 +456,21 @@ function ready(fields: Field[], args: FormArgs) {
       case "currency": case "duration": case "percent_bps":
       case "amount":
       case "number": {
-        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "vague") return !!v.prose.trim() && isPlainViewText(v.prose);
-        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && "kind" in v && v.kind === "vague") return !!v.prose.trim() && isPlainViewText(v.prose);
+        const n = f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && "kind" in v && v.kind === "exact" && v.unit === f.unit ? v.value : v;
+        if (f.kind==="percent_bps") return typeof n==="number" && Number.isSafeInteger(n) && n>=0 && n<=10000 &&
+          n/100>=(f.minPct ?? 0) && n/100<=(f.maxPct ?? 100) && n>=(f.min ?? 0) && n<=(f.max ?? 10000) &&
+          (f.stepPct==null || (n-Math.round((f.minPct ?? 0)*100))%Math.round(f.stepPct*100)===0);
+        if (f.kind==="currency" && (typeof n!=="number" || !Number.isSafeInteger(n) ||
+          n/10**(f.minorUnits ?? 2)<(f.minMajor ?? -Infinity) || n/10**(f.minorUnits ?? 2)>(f.maxMajor ?? Infinity))) return false;
         return typeof n === "number" && Number.isFinite(n) && n >= (f.min ?? -Infinity) && n <= (f.max ?? Infinity);
       }
       case "enum": return typeof v === "string" && f.options.includes(v);
       case "entity_query": return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v==="string" && !!v;
       case "entity": return f.options.some(o => o.id === v);
       case "date_story": return f.format==="clock_ms" ? typeof v==="number" && Number.isFinite(v) : typeof v==="string" && !!v.trim();
-      case "toggle_pill": case "toggle": return typeof v === "boolean";
+      case "toggle_pill": if (f.options) return f.options.some(o=>o.id===v);
+      case "toggle": return typeof v === "boolean";
       case "text": return Array.isArray(v) ? !!v.length && /Ids$|_ids$/.test(f.key) : typeof v === "string" && (!f.required || !!v.trim());
     }
   });
@@ -417,12 +478,21 @@ function ready(fields: Field[], args: FormArgs) {
 
 export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;description?:string }) {
   const { host,workspace } = useView();
+  const token=(field:Field)=>field.autoBind ?? (node.audience==="pov_actor" &&
+    ["actorEntityId","actorId","entityId","observerEntityId","senderEntityId","proposerEntityId"].includes(field.key) ? "$povEntityId" : undefined);
   const defaults=()=>{
     const values:FormArgs={...node.defaults};
     for (const field of node.fields) {
-      if (field.kind==="toggle_pill" && values[field.key]===undefined) values[field.key]=false;
-      if (node.audience==="pov_actor" && host.povEntityId && ["actorEntityId","actorId","observerEntityId","senderEntityId"].includes(field.key))
-        values[field.key]=host.povEntityId;
+      if (field.kind==="toggle_pill" && !field.options && values[field.key]===undefined) values[field.key]=false;
+      const amount=values[field.key];
+      if (field.kind==="currency" && amount && typeof amount==="object" && "currency" in amount) values[field.key]=amount.minorUnits;
+      const t=token(field);
+      if (t) {
+        const id=t==="$povEntityId"?host.povEntityId:t==="$selectedId"?host.selectedId:t==="$activeOfficeId"?host.actingAsOfficeId:host.activePlaceId;
+        if (t==="$selectedId" && values[field.key] && values[field.key]!==t) continue;
+        if (id) values[field.key]=id;
+        else delete values[field.key];
+      }
     }
     return values;
   };
@@ -430,9 +500,39 @@ export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;de
   const [open, setOpen] = useState(false);
   const [trial, setTrial] = useState<{ inputs: FormArgs; summary?: string; key:string; error?:string }>();
   const change = useChange();
-  const dry = workspace || node.previewMode === "dry_run";
-  const valid = ready(node.fields, args);
-  const key=JSON.stringify([host.worldId,host.branchId,host.realityId,host.povEntityId,host.actingAsOfficeId,host.asOfStateSeq,node.verb,node.defaults]);
+  const dry = node.inspection || workspace || node.previewMode === "dry_run";
+  const accountId=args.sourceAccountId ?? args.accountId ?? args.payerAccountId ?? args.destAccountId ?? host.selectedId;
+  const currentAccount=typeof accountId==="string" ? host.account?.(accountId) : undefined;
+  const lookup=open && node.fields.some(f=>f.kind==="currency") && !currentAccount && typeof accountId==="string" &&
+    host.get && host.specId && host.blueprintId && accountId!==host.selectedId ? accountId : undefined;
+  const [account,loaded]=useState<{id:string;currency?:string;minorUnits?:number;error?:string}>();
+  useEffect(()=>{
+    if (!lookup) return;
+    const controller=new AbortController();
+    const params=new URLSearchParams({blueprintId:host.blueprintId!,currencyAccountId:lookup});
+    void readPage<{currency:string;minorUnits:number;asOfStateSeq:number}>(host,"/viewspecs/"+encodeURIComponent(host.specId!),params,controller.signal)
+      .then(data=>loaded({...data,id:lookup}),e=>{if (!controller.signal.aborted) loaded({id:lookup,error:explain(e)});});
+    return ()=>controller.abort();
+  },[lookup,host.asOfStateSeq,host.specId,host.blueprintId]);
+  const scale=currentAccount ?? (lookup && lookup===account?.id ? account : undefined);
+  const submitted={...args};
+  const fields=node.fields.map((f):Field=>{
+    if (f.kind!=="currency") return f;
+    const code=args[f.currencyKey ?? "currency"];
+    const prior=node.defaults?.[f.key];
+    const denomination=prior && typeof prior==="object" && "currency" in prior ? prior.currency : undefined;
+    const currency=scale?.currency ?? (typeof code==="string" ? code : denomination ?? f.currency ?? f.defaultCurrency ?? f.unit);
+    const minorUnits=scale?.minorUnits ?? (typeof args.minorUnits==="number"?args.minorUnits:f.minorUnits ?? 2);
+    const minor=args[f.key];
+    if (node.amountObjects?.includes(f.key) && typeof minor==="number" && currency)
+      submitted[f.key]={minorUnits:minor,currency};
+    return {...f,currency,minorUnits};
+  });
+  const missingGrant=node.requiredAuthorityGrant && host.actingAsOfficeId && !host.grants?.includes(node.requiredAuthorityGrant);
+  const missingContext=fields.find(f=>token(f) && f.required && !args[f.key]);
+  const valid=!missingContext && (!lookup || !!scale?.currency) && !missingGrant && ready(fields,args) &&
+    fields.every(f=>f.kind!=="currency" || args[f.key]===undefined || !node.amountObjects?.includes(f.key) || !!f.currency);
+  const key=JSON.stringify([host.worldId,host.branchId,host.realityId,host.povEntityId,host.actingAsOfficeId,host.asOfStateSeq,node.verb,node.defaults,submitted,valid]);
   const current = trial?.inputs === args && trial.key===key ? trial : undefined;
   useEffect(() => {
     if (change.reason) { setOpen(false); setTrial(undefined); return; }
@@ -440,7 +540,7 @@ export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;de
     const controller = new AbortController();
     const { signal } = controller;
     const timer=window.setTimeout(()=>{
-      void host.preview(node,args,signal).then(summary=>{
+      void host.preview(node,submitted,signal).then(summary=>{
         if (!signal.aborted) setTrial({inputs:args,summary,key});
       }).catch(e=>{
         if (!signal.aborted) setTrial({inputs:args,error:explain(e),key});
@@ -460,28 +560,38 @@ export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;de
       {change.receipt ? <div class="fields">{change.result}<button onClick={() => setOpen(false)}>Done</button></div> :
         <form onSubmit={e => {
           e.preventDefault();
-          if (!disabled) void change.run(node, args).then(ok => {
+          if (node.inspection) {setOpen(false);return;}
+          if (!disabled) void change.run(node, submitted).then(ok => {
             if (ok && host.showReceipt) setOpen(false);
           });
         }}>
-          {description && <p>{description}</p>}
+          {(description ?? node.description) && <p>{description ?? node.description}</p>}
+          {lookup && !scale?.currency && <p role="status">{account?.id===lookup ? account.error : "Reading the account currency…"}</p>}
+          {missingContext && <p role="alert">{token(missingContext)==="$activeOfficeId" ? "Choose an office first." :
+            token(missingContext)==="$selectedId" ? "Select an entry first." :
+            token(missingContext)==="$activePlaceId" ? "Choose a location first." : "Choose a viewpoint character first."}</p>}
+          {missingGrant && <p role="alert">This office doesn’t have permission for this action.</p>}
           <fieldset class="fields" disabled={change.busy}>
-            {node.fields.filter(field=>!(node.audience==="pov_actor" && host.povEntityId && ["actorEntityId","actorId","observerEntityId","senderEntityId"].includes(field.key))).map(field => <InputField key={field.key} field={field} value={args[field.key]} set={v => {
+            {fields.filter(field=>!token(field)).map(field => <div key={field.key}>
+              {field.helpText && <small>{field.helpText}</small>}
+              {!(field.kind==="currency" && lookup && !scale?.currency) && <InputField key={field.key+(field.kind==="currency"?String(field.minorUnits)+field.currency+accountId:"")} field={field} value={args[field.key]} set={v => {
               const next = { ...args };
               if (v === undefined) delete next[field.key];
               else next[field.key] = v;
+              if (["accountId","sourceAccountId","currency","minorUnits"].includes(field.key))
+                for (const f of fields) if (f.kind==="currency") delete next[f.key];
               setArgs(next);
-            }} />)}
+            }} />}</div>)}
           </fieldset>
           <footer>
-            {dry && <div role="status"><strong>Preview</strong>
+            {dry && <div role="status"><strong>{node.inspection ? "Result" : "Preview"}</strong>
               <p>{!valid ? "Check the required details to preview." : !current ? "Calculating…" :
                 current.summary ?? current.error ?? "The preview failed. Check the values and try again."}</p>
             </div>}
             {change.result}
             <div class="row">
               {dry && <button type="button" disabled={!valid || change.busy} onClick={() => setArgs({ ...args })}>Preview</button>}
-              <button class="primary" type="submit" disabled={disabled}>{change.busy ? "Saving…" : node.submitLabel}</button>
+              <button class="primary" type="submit" disabled={disabled}>{node.inspection ? "Done" : change.busy ? "Saving…" : node.submitLabel}</button>
             </div>
           </footer>
         </form>}
@@ -527,6 +637,7 @@ export function TimelineList({ node }: { node: NodeOf<"TimelineList"> }) {
       <small>{i.storyDate} {i.wallTime !== undefined && <time>{wallTime.format(i.wallTime)}</time>}</small>
       <h4>{i.title}</h4>{i.body && <p>{i.body}</p>}
       {i.badges?.length ? render([{ type: "BadgeStrip", badges: i.badges }]) : null}
+      {i.actions && render(i.actions)}
       {i.sourceReceiptRef && <button class="ghost" onClick={() => host.openReceipt(i.sourceReceiptRef!)}>View receipt ↗</button>}
     </li>)}</ol> : render([node.emptyNotice])}
     {pagination && <nav class="row" aria-label="Timeline pages">

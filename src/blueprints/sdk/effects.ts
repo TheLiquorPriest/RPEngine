@@ -1,7 +1,10 @@
 // CORE §§2, 4, 9.1. Fold each envelope into the next guest's snapshot and
 // emit one reversible set of final values, even when several hooks touch a key.
+import { listTier1Slots, upsertTier1Slot, type WorkingSlot } from "../../minds/tiers/seat";
+import { readBlueprintMounts, type BlueprintMount } from "./store";
+import type { BlueprintSuccess } from "./cascade";
 import type { TransactionSql } from "postgres";
-import { storyRevisions, type Cut, type EntityState } from "../../kernel/cow/read";
+import { readCut, storyRevisions, type Cut, type EntityState } from "../../kernel/cow/read";
 import { captureBlueprintDeltas, type BlueprintDelta, type Delta, type StoryHorizon } from "../../kernel/cow/projections";
 import { revision } from "../../kernel/cow/write";
 import { portalAt } from "../../kernel/spatial";
@@ -125,5 +128,31 @@ export class CascadeEffects {
       (after.horizons ??= []).push(next);
     }
     return { before,after,targetEntityIds,beforeAfterDiff:{ before:{...before,blueprints:captured.visible},after:{...after} } };
+  }
+}
+
+export async function writePressures(tx:TransactionSql,ref:{worldId:string;branchId:string;takeId?:string},result:BlueprintSuccess,mounts?:BlueprintMount[]) {
+  if (result.dryRun || !result.salienceSignals.length) return;
+  const turn=(await readCut(tx,{worldId:ref.worldId,branchId:ref.branchId})).headTurnSeq;
+  const bundles = new Map((mounts ?? await readBlueprintMounts(tx,ref)).map(m=>[m.blueprintId,m.bundle]));
+  const byActor = new Map<string,WorkingSlot[]>();
+  for (const {actorId,blueprintId,emitterId,text} of result.salienceSignals) {
+    const key={worldId:ref.worldId,branchId:ref.branchId,actorId,callerRole:"Keeper" as const,takeId:ref.takeId};
+    const slots = byActor.get(actorId) ?? await listTier1Slots(tx,key);
+    const emitters = bundles.get(blueprintId)?.salienceEmitters;
+    const capacity = emitters?.find(e=>e.emitterId===emitterId)?.maxSlotsPerActor ?? 1;
+    // SDK identifiers exclude colons. Keep the source ID intact for readers,
+    // and reclaim old UUID slots only when their emitter is unambiguous.
+    const prefix = "pressure:"+blueprintId+":"+emitterId+":";
+    slots.sort((a,b)=>a.updatedAtTurnSeq-b.updatedAtTurnSeq);
+    const owned = slots.filter(s=>s.kind==="material_pressure" && s.sourceBlueprintId===blueprintId &&
+      (s.slotId.startsWith(prefix) || (emitters?.length ?? 0)<=1 && !s.slotId.startsWith("pressure:")));
+    const match = owned.find(s=>s.text===text);
+    const free = Array.from({length:12},(_,i)=>i+1).find(i=>!slots.some(s=>s.slotIndex===i));
+    const slotIndex = match?.slotIndex ?? (owned.length>=capacity ? owned[0].slotIndex : free ?? slots.find(s=>s.kind!=="active_plan")?.slotIndex);
+    if (!slotIndex) throw new RangeError("No room for a material pressure alongside the active plans");
+    const next = await upsertTier1Slot(tx,{...key,slotId:prefix+slotIndex,slotIndex,kind:"material_pressure",
+      text,sourceBlueprintId:blueprintId,updatedAtTurnSeq:turn});
+    byActor.set(actorId,[...slots.filter(s=>s.slotIndex!==slotIndex),next]);
   }
 }

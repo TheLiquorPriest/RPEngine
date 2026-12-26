@@ -3,17 +3,20 @@
 import { arr, bigint, bool, int, map, num, obj, oneOf, opt, str, union, unknown, type Schema } from "@earendil-works/pi-schema";
 import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../supervisor";
 import { blueprintRows } from "../kernel/cow/projections";
-import { atomic, type Cut, type Database } from "../kernel/cow/read";
+import type { TransactionSql } from "postgres";
+import { recordDelta } from "./sdk/records";
+import { revealedRow } from "./sdk/query";
+import { atomic,headers,type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
 import { hydrateViewSpecV2 } from "./sdk/hydrate";
-import { configureBlueprint, lockedCut, mountBlueprint, mountsAt } from "./sdk/store";
+import { type BlueprintMount,configureBlueprint, lockedCut, mountBlueprint, mountsAt, persistDeltas } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
 import type { BlueprintExecutor } from "./sdk/runtime";
 import { runBlueprintSandbox } from "./sandbox";
-import { commitBlueprintEvolution, previewBlueprintEvolution } from "./evolve";
+import { type EvolutionRequest,commitBlueprintEvolution,previewBlueprintEvolution } from "./evolve";
 import { bindHostSlotViewSpecs, seedBlueprintFromFriction, validateBlueprintBundle } from "./forge";
 
 import { instantiateStarterWorld } from "./starters";
@@ -24,6 +27,7 @@ export * from "./packs";
 export * from "./viewspec";
 export * from "./artifacts";
 export * from "./sdk/schema";
+export { definePackV53,type PackV53Declarations } from "./sdk/declarations";
 export * from "./sdk/query";
 export * from "./sdk/hydrate";
 export { putBlueprintRecord, tombstoneBlueprintRecord, planBlueprintEntityTombstone, omnibarFields } from "./sdk/records";
@@ -125,9 +129,92 @@ export const invokeBlueprintVerbOp = operation("blueprint.verb",worker,
 const hooks = obj({...options,events:arr(BlueprintEventSchema)});
 export const blueprintHooksOp = operation("blueprint.hooks",worker,hooks,runBlueprintHooks);
 export const blueprintGuardOp = operation("blueprint.guard",actor,hooks,runBlueprintHooks);
-export const previewBlueprintEvolutionOp = operation("blueprint.evolve.preview",worker,obj(evolution),previewBlueprintEvolution);
+// CORE §15.4. Stage the provider and dependent under one branch lock. A
+// preview uses the same evolution code and rolls both revisions back.
+const bank="economy-modern-banking",core="economy-core";
+export function pairedUpgrade(m?:BlueprintMount) {
+  return !!m?.bundle && (m.blueprintId===core || m.blueprintId===bank) && m.semver==="2.0.0" &&
+    FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)?.semver==="2.1.0";
+}
+// CORE §15.4. Seed from the last owner-visible fleet cut, before the new
+// pack separates the legal record from observations. A fork inherits both.
+export function vehicleUpgrade(m?:BlueprintMount) {
+  const next=FIRST_PARTY_BLUEPRINT_MAP.get("vehicles");
+  return !!m?.bundle && m.blueprintId==="vehicles" && !m.bundle.tables?.some(t=>t.tableId==="vehicle_sightings") &&
+    !!next?.tables?.some(t=>t.tableId==="vehicle_sightings") && Bun.semver.order(next.semver,m.semver)>0;
+}
+async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHeadSeq:number},executor:BlueprintExecutor) {
+  const cut=await lockedCut(tx,q);
+  const table=q.bundle.tables?.find(t=>t.tableId==="vehicle_sightings");
+  const [prior]=await mountsAt(tx,cut,"vehicles");
+  const result=await commitBlueprintEvolution(tx,q,executor);
+  if (!table || !prior?.bundle || prior.bundle.tables?.some(t=>t.tableId===table.tableId)) return result;
+  const blueprintId="vehicles",tableId=table.tableId;
+  const fleet=blueprintRows(tx,{...cut,historical:true},"record",{blueprintId,componentId:"fleet_records",allRealities:true});
+  let cursor=["",""],seeded=0;
+  for (;;) {
+    q.signal?.throwIfAborted();
+    const current=await lockedCut(tx,{...q,expectedHeadSeq:result.headSeq});
+    const page=await tx`select f.reality_id,f.record_id,f.data_jsonb d,(h.header->>'clockEpochMs')::float8 as clock
+      from (${fleet}) f join (${headers(tx,cut)}) h using(reality_id)
+      where (f.reality_id,f.record_id)>(${cursor[0]},${cursor[1]})
+        and f.owner_entity_id is not null and f.place_id is not null
+        and ${revealedRow(tx,tx`f.data_jsonb`)}
+      order by f.reality_id,f.record_id limit 50`;
+    if (!page.length) break;
+    const batch=page.map(({d,record_id,reality_id,clock})=>{
+      const vehicleRecordId=d.vehicleRecordId ?? record_id,ownerEntityId=d.ownerEntityId;
+      const sightingId=JSON.stringify([vehicleRecordId,ownerEntityId]);
+      return recordDelta({...current,realityId:reality_id},{blueprintId,tableId,recordId:sightingId},table,{
+        sightingId,vehicleRecordId,ownerEntityId,vehicleEntityId:d.vehicleEntityId,label:d.label,propulsion:d.propulsion,
+        observedPlaceId:d.placeId,observedPlaceLabel:d.placeLabel || "Known location",
+        observedTurnSeq:d.lastKnownTurn ?? cut.asOfTurnSeq,observedClockMs:clock,fuelPct:d.fuelPct,
+        conditionPct:d.conditionPct,statusLabel:d.statusLabel,...(d.position && {geometry:d.position})});
+    });
+    const existing=await tx`select reality_id,record_id from (${blueprintRows(tx,current,"record",{
+      blueprintId,componentId:tableId,allRealities:true,entityIds:batch.map(r=>r.key.record_id)})}) s
+      where (reality_id,record_id) in (select * from unnest(${batch.map(r=>r.key.reality_id)}::text[],
+        ${batch.map(r=>r.key.record_id)}::text[])) limit ${batch.length}`;
+    const edits=batch.filter(({key:k})=>!existing.some(r=>r.reality_id===k.reality_id && r.record_id===k.record_id));
+    if (edits.length) {
+      Object.assign(result,await persistDeltas(tx,current,q,q.bundle,"blueprint.evolve",edits));
+      result.batches++;
+      seeded+=edits.length;
+    }
+    if (page.length<50) break;
+    cursor=[page.at(-1)!.reality_id,page.at(-1)!.record_id];
+  }
+  return {...result,seededSightings:seeded};
+}
+async function evolvePair(sql:Database,q:EvolutionRequest,executor:BlueprintExecutor,preview:boolean) {
+  return atomic(sql,tx=>tx.savepoint(async sub=>{
+    const cut=await lockedCut(sub,q);
+    let expectedHeadSeq=cut.seq;
+    if (q.bundle.id===bank && q.bundle.semver==="2.1.0") {
+      const [provider]=await mountsAt(sub,cut,core);
+      if (pairedUpgrade(provider)) {
+        const result=await commitBlueprintEvolution(sub,{worldId:q.worldId,branchId:q.branchId,realityId:q.realityId,
+          actorSeat:q.actorSeat,signal:q.signal,expectedHeadSeq,bundle:FIRST_PARTY_BLUEPRINT_MAP.get(core)!,oldVersion:provider.semver},executor);
+        expectedHeadSeq=result.headSeq;
+      }
+    }
+    const request={...q,expectedHeadSeq};
+    if (q.bundle.id==="vehicles" && q.bundle.tables?.some(t=>t.tableId==="vehicle_sightings")) {
+      const result=await evolveVehicles(sub,request,executor);
+      if (!preview) return result;
+      const {receiptId,headSeq,stateSeq,turnSeq,literaryTurnSeq,realityId,...summary}=result;
+      await sub.rollback();
+      return summary;
+    }
+    const result=preview ? await previewBlueprintEvolution(sub,request,executor) : await commitBlueprintEvolution(sub,request,executor);
+    if (preview) await sub.rollback();
+    return {...result,expectedHeadSeq:cut.seq};
+  }));
+}
+export const previewBlueprintEvolutionOp = operation("blueprint.evolve.preview",worker,obj(evolution),
+  (sql,q,executor)=>evolvePair(sql,q,executor,true));
 export const commitBlueprintEvolutionOp = operation("blueprint.evolve.commit",worker,
-  obj({...evolution,expectedHeadSeq:nonnegative}),commitBlueprintEvolution);
+  obj({...evolution,expectedHeadSeq:nonnegative}),(sql,q,executor)=>evolvePair(sql,q,executor,false));
 export const seedBlueprintFromFrictionOp = operation("blueprint.friction",actor,
   obj({...scope,connectionUrl:text,frictionIds:arr(text),title:opt(text)}),seedBlueprintFromFriction);
 export const blueprintSandboxOp = operation("blueprint.sandbox",worker,
@@ -175,10 +262,18 @@ export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({..
     async function install(key:string) {
       const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
       if (!bundle) throw new RangeError("Unknown Blueprint");
-      for (const dep of bundle.dependencies ?? []) if (!mounted.has(dep)) await install(dep);
+      for (const dep of bundle.dependencies ?? []) if (!mounted.has(dep) ||
+          key===bank && bundle.semver==="2.1.0" && dep===core && pairedUpgrade(prior.get(dep))) await install(dep);
       const existing=prior.get(key);
       const settings=key===q.blueprintId ? q.config : {enabled:true,
         ...(existing?.granularity==="off" && {granularity:existing.bundle!.defaultGranularity})};
+      if (existing && (pairedUpgrade(existing) || vehicleUpgrade(existing))) {
+        const evolve=key==="vehicles" ? evolveVehicles : commitBlueprintEvolution;
+        const result=await evolve(tx,{...q,bundle,expectedHeadSeq,oldVersion:existing.semver},executor);
+        expectedHeadSeq=result.headSeq;
+        prior.set(key,{...existing,bundle,semver:bundle.semver});
+        if (mounted.has(key) && (key!==q.blueprintId || !Object.keys(settings).length)) return result;
+      }
       const request={...q,blueprintId:key,expectedHeadSeq,config:settings};
       const result=existing ? await configureBlueprint(tx,request) : await mountBlueprint(tx,{...request,bundle},executor);
       expectedHeadSeq=result.headSeq;

@@ -2,9 +2,10 @@
 // a committed artifact to a mounted Blueprint, never a speculative preview.
 import type { TransactionSql } from "postgres";
 import type { DiegeticArtifact } from "../../kernel/prose";
-import { json, readCut } from "../../kernel/cow/read";
+import { blueprintRows } from "../../kernel/cow/projections";
+import { effective, json, readCut, type Cut } from "../../kernel/cow/read";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
-import { mountsAt, persistDeltas } from "../sdk/store";
+import { mountsAt, persistDeltas, type BlueprintMount } from "../sdk/store";
 import { RecordSession } from "../sdk/records";
 import { advisoryChannel } from "../sdk/cascade";
 export { ARTIFACT_ARCHETYPES, extractProseArtifactsAndSpeakers, type ArtifactSpec, type DiegeticArtifact } from "../../kernel/prose";
@@ -19,7 +20,53 @@ export function artifactTranscript(a:DiegeticArtifact) {
   visit(a.payload);
   return text.join("\n");
 }
-type Origin={worldId:string;branchId:string;realityId:string;turnSeq:number;takeId:string;pathEpoch:number;beatIndex:number;clockMs:number};
+type Origin={sourceReceiptId:string;worldId:string;branchId:string;realityId:string;turnSeq:number;takeId:string;pathEpoch:number;beatIndex:number;clockMs:number};
+// A pack with an advisory handler owns delivery. For a table-only pack,
+// never borrow the sender's thread for a different witness's inbox.
+async function deliverCopies(tx:TransactionSql,cut:Cut,mount:BlueprintMount,origin:Origin,a:DiegeticArtifact,body:string) {
+  const {blueprintId,bundle}=mount,tableId="message_records";
+  const messages=bundle?.tables?.find(t=>t.tableId===tableId);
+  const {senderEntityId,channelId,medium,visibleToEntityIds}=a.participants;
+  if (!bundle || !messages || !senderEntityId || !visibleToEntityIds.length) return;
+  const [sender]=await tx`select 1 from (${effective(tx,cut,false,senderEntityId)}) e where not deleted limit 1`;
+  if (!sender) return;
+  const hasThreads=bundle.tables?.some(t=>t.tableId==="channel_threads");
+  const needsThread=messages.refs?.some(r=>r.field==="threadId" && r.targetTableId==="channel_threads");
+  const {worldId,branchId,realityId,takeId,beatIndex,clockMs}=origin;
+  let receiptId:string|undefined;
+  for (let i=0;i<visibleToEntityIds.length;i+=40) {
+    const ids=visibleToEntityIds.slice(i,i+40);
+    const records=new RecordSession(tx,cut,[mount]);
+    const threads=hasThreads ? await tx`select owner_entity_id,record_id,data_jsonb from (
+        select t.*,count(*) over (partition by owner_entity_id) as choices
+        from (${blueprintRows(tx,cut,"record",{blueprintId,componentId:"channel_threads"})}) t
+        where owner_entity_id=any(${ids}::text[]) and
+          (record_id=${channelId ?? null} or (${!channelId} and data_jsonb->>'medium'=${medium}
+            and data_jsonb->>'title'=${a.title} and data_jsonb->'participantEntityIds' ? ${senderEntityId}))
+      ) candidates where choices=1 limit ${ids.length}` : [];
+    for (const ownerEntityId of ids) {
+      const thread=threads.find(t=>t.owner_entity_id===ownerEntityId);
+      if (!thread && needsThread) continue;
+      const threadId=thread?.record_id ?? JSON.stringify([channelId ?? a.artifactId,ownerEntityId]);
+      const messageId=JSON.stringify([a.artifactId,ownerEntityId]),outgoing=ownerEntityId===senderEntityId;
+      const key={blueprintId,tableId,recordId:messageId};
+      if (await records.get(key)) continue;
+      await records.put(key,{messageId,threadId,ownerEntityId,senderEntityId,visibleToEntityIds:[ownerEntityId],
+        threadTitle:thread?.data_jsonb.title ?? a.title,body,clockMs,sourceArtifactId:a.artifactId,messageIndex:0,
+        status:outgoing ? "sent" : "delivered",inboxState:outgoing ? "outgoing" : "unread"});
+      if (thread) await records.put({blueprintId,tableId:"channel_threads",recordId:threadId},{...thread.data_jsonb,
+        unreadCount:thread.data_jsonb.unreadCount+(outgoing ? 0 : 1),
+        lastMessageClockMs:Math.max(thread.data_jsonb.lastMessageClockMs,clockMs)});
+    }
+    if (!records.edits.size) continue;
+    const result=await persistDeltas(tx,cut,{worldId,branchId,realityId,takeId,beatIndex,actorSeat:"Keeper"},
+      bundle,"blueprint.record",[...records.edits.values()]);
+    receiptId=result.receiptId;
+    cut={...cut,seq:result.headSeq,headSeq:result.headSeq,asOfStateSeq:result.headSeq};
+  }
+  return receiptId;
+}
+
 export async function syncArtifact(tx:TransactionSql,origin:Origin,a:DiegeticArtifact) {
   const messaging=["MessageThread","TransmissionLog","BroadcastClip"].includes(a.archetype);
   const blueprintId=messaging ? "comms-media" : a.archetype==="ReceiptLedger" ? "economy-core" : undefined;
@@ -27,35 +74,24 @@ export async function syncArtifact(tx:TransactionSql,origin:Origin,a:DiegeticArt
   const {worldId,branchId,realityId,turnSeq,takeId,pathEpoch,beatIndex,clockMs}=origin;
   const c=await readCut(tx,{worldId,branchId,realityId});
   const mounts=await mountsAt(tx,c,blueprintId);
-  const b=mounts.find(m=>m.enabled && m.granularity!=="off")?.bundle;
-  if (!b) return;
-  const p=a.participants;
-  const record={blueprintId,tableId:"message_record",recordId:a.artifactId};
-  let receiptId:string|undefined;
-  if (messaging && b.tables?.some(t=>t.tableId===record.tableId)) {
-    const records=new RecordSession(tx,c,mounts);
-    if (!await records.get(record)) {
-      const audience=new Set(p.visibleToEntityIds);
-      await records.put(record,{messageId:a.artifactId,channelId:p.channelId ?? a.artifactId,
-        ...(p.senderEntityId && audience.has(p.senderEntityId) && {senderEntityId:p.senderEntityId}),
-        recipientEntityIds:p.recipientEntityIds.filter(id=>audience.has(id)),
-        medium:p.medium,title:a.title,bodyText:artifactTranscript(a),sentAt:clockMs,sourceArtifactId:a.artifactId});
-      const result=await persistDeltas(tx,c,{worldId,branchId,realityId,takeId,beatIndex,actorSeat:"Keeper"},
-        b,"blueprint.record",[...records.edits.values()]);
-      receiptId=result.receiptId;
-    }
-  }
+  const mount=mounts.find(m=>m.enabled && m.granularity!=="off");
+  if (!mount?.bundle) return;
+  const b=mount.bundle,p=a.participants,transcript=artifactTranscript(a);
+  const levels={off:0,narrative:1,detailed:2,simulation:3};
+  const handlers=b.hooks.filter(h=>h.event==="onEvent" && h.hookClass==="advisory" &&
+    (!h.eventFilter || h.eventFilter==="artifact.extracted" || h.eventFilter==="onEvent"));
+  const receiptId=messaging && !handlers.length ? await deliverCopies(tx,c,mount,origin,a,transcript) : undefined;
   // A receipt is evidence, never a second financial posting. Store the
   // advisory and wake only declared post-commit handlers for its owning pack.
   const event={type:"artifact.extracted",phase:"onEvent",data:{sourceArtifactId:a.artifactId,
-    archetype:a.archetype,artifactKind:a.artifactKind,receiptId}};
+    archetype:a.archetype,artifactKind:a.artifactKind,title:a.title,participants:p,transcript,payload:a.payload,
+    clockMs,turnSeq,beatIndex,receiptId:receiptId ?? origin.sourceReceiptId}};
   const [logged]=await tx`insert into rpe_v5.rpe_system_firing_log
     (rule_id,world_id,branch_id,turn_seq,trigger_facts,outcome,created_at)
     values(${blueprintId+".artifact"},${worldId},${branchId},${turnSeq},${json(tx,{event,takeId,beatIndex})},
       'artifact.advisory',${Date.now()}) returning firing_id`;
-  for (const hook of b.hooks) {
-    if (hook.event!=="onEvent" || hook.hookClass!=="advisory" || hook.eventFilter!==event.type ||
-      mounts[0].pausedHooks.includes(hook.hookId)) continue;
+  for (const hook of handlers) {
+    if (mount.pausedHooks.includes(hook.hookId) || levels[mount.granularity]<levels[hook.minGranularity]) continue;
     const item={blueprintId,hookId:hook.hookId,semver:b.semver,args:{},event,ancestors:[]};
     const facts={item,order:0,actorSeat:"Keeper",takeId,pathEpoch,beatIndex,literaryTurnSeq:turnSeq,
       entityIds:p.visibleToEntityIds,realityId,clockMs,seed:String(deriveDeterministicSeed(branchId,c.seq,a.artifactId))};

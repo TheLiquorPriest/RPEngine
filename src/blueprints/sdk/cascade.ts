@@ -2,8 +2,10 @@
 // causal receipt across the root verb and the complete event tree.
 import { compile } from "@earendil-works/pi-schema";
 import type { TransactionSql } from "postgres";
-import { cursorHost, KernelCursors } from "./host";
+import { cursorHost, outwardResult, KernelCursors } from "./host";
 import { RecordSession, recordConflict } from "./records";
+import { FIRST_PARTY_BLUEPRINT_MAP } from "../packs";
+import { isInspection } from "./schema";
 import type { ViewerMembrane } from "./query";
 import { atomic, json, realityAt, type Cut, type Database } from "../../kernel/cow/read";
 import { flightLog } from "../../kernel/log";
@@ -11,7 +13,8 @@ import { mutate } from "../../kernel/cow/write";
 import type { Delta } from "../../kernel/cow/projections";
 import { deriveDeterministicSeed } from "../../kernel/sovereignty/prng";
 import type { BlueprintAudience } from "../viewspec";
-import { CascadeEffects, worded } from "./effects";
+import { readPromise } from "../../kernel/promises";
+import { CascadeEffects, worded, writePressures } from "./effects";
 import { budgetFault, GuestBudget, topologicalRanks, type BlueprintExecutor, type BlueprintLimits, type Nested } from "./runtime";
 import type { BlueprintBundle, BlueprintEvent, BlueprintVerbSpec } from "./schema";
 import { configureBlueprint, loadSnapshot, lockedCut, mountsAt, tickAt, type BlueprintMount, type BlueprintWrite } from "./store";
@@ -102,7 +105,7 @@ function selectedIds(q: Invocation) {
   return [...ids];
 }
 
-async function povEntity(tx:TransactionSql,c:Cut,q:Invocation,ids:string[]) {
+async function povEntity(tx:TransactionSql,c:Cut,q:Invocation) {
   const seat=q.actorSeat;
   const prefix=/^(?:character|ensemble|understudy|player):/;
   if (prefix.test(seat)) return seat.replace(prefix,"");
@@ -118,13 +121,9 @@ async function povEntity(tx:TransactionSql,c:Cut,q:Invocation,ids:string[]) {
     return String(grant.seat_id).replace(prefix,"");
   }
   if (q.viewerMembrane?.povEntityId) return q.viewerMembrane.povEntityId;
-  if ("args" in q && q.args && typeof q.args==="object") {
-    for (const key of ["entityId","actorEntityId","observerEntityId","actorId"]) {
-      const id=Reflect.get(q.args,key);
-      if (typeof id==="string" && id) return id;
-    }
-  }
-  return c.sceneFocalizerActorId ?? ids[0];
+  const [branch]=await tx`select active_pov_entity_id from rpe_v5.rpe_branch
+    where world_id=${c.worldId} and branch_id=${c.branchId}`;
+  return branch?.active_pov_entity_id ?? c.sceneFocalizerActorId;
 }
 
 async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: BlueprintMount[], active: Active[], executor: BlueprintExecutor,
@@ -133,14 +132,38 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   if (clockMs==null || !Number.isFinite(clockMs)) throw new Error("Missing world clock");
   const seed = q.seed ?? deriveDeterministicSeed(c.branchId,c.seq+1,"blueprint");
   const budget = new GuestBudget({ executor,seed,clockMs,signal:q.signal,limits:q.limits });
-  const hooks = orderHooks(active);
+  const inspection=!!root && isInspection(root.verb);
+  const hooks = inspection ? [] : orderHooks(active);
   const ids=selectedIds(q);
   const legacy=!!(root && !root.m.bundle.tables?.length) || hooks.some(h=>!h.m.bundle.tables?.length);
   const effects = new CascadeEffects(c,await loadSnapshot(tx,c,ids,legacy));
   const viewer:ViewerMembrane=root?.verb.audience==="pov_actor"
-    ? {...q.viewerMembrane,veilState:"down",povEntityId:await povEntity(tx,c,q,ids),
+    ? {...q.viewerMembrane,veilState:"down",povEntityId:await povEntity(tx,c,q),
       audiences:q.viewerMembrane?.audiences.filter(a=>a==="pov_actor") ?? ["pov_actor"]}
     : q.viewerMembrane ?? {audiences:root ? [root.verb.audience] : ["gm_steward"],veilState:"open"};
+  // Installation IDs are authorable. Compare the entire persisted definition
+  // with its shipped JSON, including the module body, schemas and caller graph.
+  const verified=new Map<BlueprintBundle,boolean>();
+  function firstParty(bundle:BlueprintBundle) {
+    if (!verified.has(bundle)) {
+      const shipped=FIRST_PARTY_BLUEPRINT_MAP.get(bundle.id);
+      verified.set(bundle,!!shipped && Bun.deepEquals(bundle,JSON.parse(JSON.stringify(shipped))));
+    }
+    return verified.get(bundle)!;
+  }
+  const pov=root?.verb.audience==="pov_actor";
+  if (pov) {
+    const actor=viewer.povEntityId;
+    if (!actor || q.viewerMembrane?.povEntityId && q.viewerMembrane.povEntityId!==actor ||
+      !viewer.audiences.includes("pov_actor") || viewer.visibleEntityIds && !viewer.visibleEntityIds.includes(actor))
+      throw Object.assign(new Error("Unavailable to this viewer"),{status:403,code:"seat_forbidden"});
+    if ("args" in q && q.args && typeof q.args==="object")
+      for (const field of ["actorId","actorEntityId","entityId","observerEntityId","senderEntityId","proposerEntityId"])
+        if (Object.hasOwn(q.args,field) && Reflect.get(q.args,field)!==actor)
+          throw Object.assign(new Error("Unavailable to this viewer"),{status:403,code:"seat_forbidden"});
+  }
+  const authorized=pov && q.expectedHeadSeq===c.seq && (q.viewerMembrane?.povEntityId===viewer.povEntityId ||
+    "approvalRequestId" in q && !!q.approvalRequestId && !!("verb" in q && root?.verb.approvalPolicy==="owner_confirm"));
   const hookOrder:string[]=[];
   let current={blueprintId:"",hookOrVerb:""};
   const records=new RecordSession(tx,c,all,effects.edits,()=>budget.write(current));
@@ -152,7 +175,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   const args = "args" in q ? q.args : task?.args ?? {};
   let output: unknown;
   function snapshot(m: Active,event?: BlueprintEvent,inputs=args) {
-    if (m.bundle.tables?.length) return {granularity:m.granularity,sovereignty:c.sovereigntyProfile,args:inputs,event,
+    if (m.bundle.tables?.length) return {granularity:m.granularity,sovereignty:c.sovereigntyProfile,args:inputs,event,viewer,povEntityId:viewer.povEntityId,
       state:{},asOfStateSeq:c.seq,asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId};
     const data = effects.snapshot;
     const ids = new Set([m.blueprintId,...m.bundle.dependencies ?? []]);
@@ -171,7 +194,7 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   }
 
   async function call(m:Active,name:string,source:string,depth:number,inputs:unknown,event?:BlueprintEvent,
-    verb?:BlueprintVerbSpec,nested?:Nested,caller?:{callerBlueprintId:string;callerVerb?:string}):Promise<unknown> {
+    verb?:BlueprintVerbSpec,nested?:Nested,caller?:{callerBlueprintId:string;callerVerb?:string},trustedChain=authorized):Promise<unknown> {
     const target={blueprintId:m.blueprintId,hookOrVerb:name};
     const selection=event?.data ?? inputs;
     const recordId=selection && typeof selection==="object" ?
@@ -180,29 +203,43 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     const previous=current;
     current=target;
     try {
-      if (verb) await emit({phase:"onBeforeVerb",type:name,data:inputs},depth,nested);
+      const trusted=!!verb && trustedChain && firstParty(m.bundle);
+      const reading=!!verb && isInspection(verb);
+      if (verb && !reading) await emit({phase:"onBeforeVerb",type:name,data:inputs},depth,nested);
       const rpc=cursorHost(m.bundle,name,records,budget,viewer,kernel,async(blueprintId,childVerb,child,run)=>{
-        const audience=root?.verb.audience ?? "gm_steward";
+        const provider=active.find(p=>p.blueprintId===blueprintId)?.bundle;
+        const linked=trusted && !!provider && firstParty(provider);
+        const audience=linked ? provider.verbs.find(v=>v.name===childVerb)?.audience ?? "pov_actor" :
+          root?.verb.audience ?? "gm_steward";
+        if (linked && audience!=="pov_actor" && audience!=="gm_steward") throw new Error("Invalid delegated audience");
         const next=verbAt(active,{...q,blueprintId,verb:childVerb,audience,args:child});
         if (blueprintId!==m.blueprintId && !next.verb.public) throw new Error("Private Blueprint verb");
-        if (!dryRun && next.policy!=="auto") throw new Error("Nested action requires separate approval");
+        if (reading && !isInspection(next.verb)) throw new Error("An inspection cannot invoke a mutation");
+        if (!dryRun && !isInspection(next.verb) && next.policy!=="auto") throw new Error("Nested action requires separate approval");
         // A hook ID must never stand in for a trusted verb name.
         return await call(next.m,childVerb,next.verb.handlerSource,depth+1,child,undefined,next.verb,run,
-          {callerBlueprintId:m.blueprintId,callerVerb:verb?.name});
-      });
+          {callerBlueprintId:m.blueprintId,callerVerb:verb?.name},linked);
+      },trusted,reading);
       const input={...snapshot(m,event,inputs),...caller};
       const {envelope,rolls:draws,seed:drawSeed}=await budget.invoke(m.bundle,name,source,input,false,rpc,nested);
       calls.push({blueprintId:m.blueprintId,semver:m.semver,hookOrVerb:name,seed:drawSeed,envelope});
       if (verb && !compile(verb.outputSchema).check(envelope.output)) throw new TypeError("Invalid verb output");
+      if (reading) {
+        if (envelope.emitEvents?.length || envelope.componentWrites?.length || envelope.archetypeWrites?.length ||
+          envelope.entityPatches?.length || envelope.authorityGrants?.length || envelope.portalModifiers?.length ||
+          envelope.horizonUpdates?.length || envelope.salienceSignals?.length) throw new Error("Inspection returned changes");
+        if (envelope.wordedSummary && (!pov || depth===1 && verb)) summaries.push(envelope.wordedSummary);
+        return envelope.output;
+      }
       for (const draw of draws) rolls.push(draw);
       for (const edits of [envelope.componentWrites,envelope.archetypeWrites,envelope.entityPatches,envelope.authorityGrants,
         envelope.portalModifiers,envelope.horizonUpdates]) if (edits) budget.write(target,edits.length);
       const deaths=effects.apply(m.bundle,envelope);
-      if (envelope.wordedSummary) summaries.push(envelope.wordedSummary);
+      if (envelope.wordedSummary && (!pov || depth===1 && verb)) summaries.push(envelope.wordedSummary);
       for (const entityId of deaths) await emit({type:"onEntityDeath",phase:"onEntityDeath",entityId},depth,nested);
       for (const next of envelope.emitEvents ?? []) await emit(next,depth,nested);
       if (verb) await emit({phase:"onAfterVerb",type:name,data:inputs},depth,nested);
-      return envelope.output;
+      return !verb && (envelope.hasMore || envelope.remainingSteps) ? envelope : envelope.output;
     } finally {
       current=previous;
       leave();
@@ -241,12 +278,20 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
           posting.add(identity);
         }
       }
-      hookOrder.push(m.blueprintId+"."+h.hookId);
-      await call(m,h.hookId,h.handlerSource,depth,args,event,undefined,nested);
+      // The durable key covers the complete posting. Each continuation sees
+      // staged writes and debits this same cascade's hook, query and fuel limits.
+      let result:unknown;
+      do {
+        hookOrder.push(m.blueprintId+"."+h.hookId);
+        result=await call(m,h.hookId,h.handlerSource,depth,args,event,undefined,nested);
+      } while ((phase==="onClockTick" || phase==="onPeriodTick") && result && typeof result==="object" &&
+        (Reflect.get(result,"hasMore")===true || Number(Reflect.get(result,"remainingSteps"))>0));
     }
   }
 
   if (root) output=await call(root.m,root.verb.name,root.verb.handlerSource,1,args,undefined,root.verb);
+  if (pov && root) output=await outwardResult(output,viewer,records,budget,
+    {blueprintId:root.m.blueprintId,hookOrVerb:root.verb.name});
   if ("events" in q) for (const event of q.events) await emit(event,0);
   if (task && !hooks.some(({m,h})=>m.blueprintId===task.blueprintId && m.semver===task.semver && h.hookId===task.hookId))
     throw new Error("Advisory hook no longer available");
@@ -271,6 +316,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     hookCalls,hookOrder,salienceSignals:effects.signals,
     beforeAfterDiff:{ before:{},after:{},entityLabels:{} } as {before:Delta;after:Delta;entityLabels:Record<string,string>},
     headSeq:c.seq,receiptId:undefined as string|undefined };
+  if (inspection) {
+    await tx.rollback();
+    return result;
+  }
   if (!calls.length) {
     if (dryRun) await tx.rollback();
     return result;
@@ -278,6 +327,17 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   if (!root && !effects.hasChanges() && !kernel.hasChanges() && !rolls.length && !summaries.length && !journal) {
     if (dryRun) await tx.rollback();
     return result;
+  }
+  // Oaths may only name a real Story Promise at the posting cut. The
+  // original revision and delivery remain owned by the promise ledger.
+  for (const d of effects.edits.values()) if (d.kind==="record" && d.key.blueprint_id==="oaths-quests" &&
+    d.value && !d.value.deleted) {
+    const id=(d.value.data_jsonb as {storyPromiseId?:string}).storyPromiseId;
+    if (id==null) continue;
+    const linked=await readPromise(tx,{worldId:c.worldId,branchId:c.branchId,asOfStateSeq:c.seq,realityId:c.realityId},id);
+    if (!linked || linked.realityId!==c.realityId || ["dropped","superseded"].includes(linked.status) ||
+        pov && !linked.witnessSeatIds.some(s=>s.replace(/^(player|character|ensemble|understudy):/,"")===viewer.povEntityId))
+      throw new RangeError("Choose a live Story Promise for this commitment");
   }
   const op = root ? "blueprint.verb" : effects.ticks.size ? "blueprint.tick" : "blueprint.hook";
   await mutate(tx,{ ...q,expectedHeadSeq:c.seq,blueprintId:root?.m.blueprintId ?? calls[0].blueprintId,blueprintSemver:root?.m.semver ?? calls[0].semver },op,
@@ -293,11 +353,14 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
       if (!dryRun) {
         result.headSeq = cut.seq;
         result.receiptId = receiptId;
-        if (journal) after.journal = {...journal,result};
+        if (journal) after.journal = {...journal,result:pov ? {...result,
+          beforeAfterDiff:{before:{},after:{},entityLabels:{}},
+          salienceSignals:effects.signals.filter(s=>s.actorId===viewer.povEntityId)} : result};
       }
       after.blueprintCalls = calls;
       return {before,after,targetEntityIds:[...touched],clockMs,wordedSummary:wordedPreview || calls[0].hookOrVerb};
     },journal?.receiptId);
+  if (root && result.receiptId) await writePressures(tx,q,result,all);
   // Only a settled mutation has a receipt. Keep the note in the same savepoint.
   if (result.receiptId && "verb" in q && q.noteForNextTurn) {
     const [staged]=await tx`insert into rpe_v5.rpe_branch_staged_adjustment
@@ -308,6 +371,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
     if (!staged) throw new Error("Could not stage the change for the next turn.");
   }
   if (dryRun) await tx.rollback();
+  if (pov) {
+    result.beforeAfterDiff={before:{},after:{},entityLabels:{}};
+    result.salienceSignals=result.salienceSignals.filter(s=>s.actorId===viewer.povEntityId);
+  }
   return result;
 }
 
@@ -319,7 +386,7 @@ async function cascade(sql: Database,q: Invocation,executor: BlueprintExecutor,j
     const all=await mountsAt(tx,c);
     const active = all.filter((m):m is Active=>m.enabled && !!m.bundle);
     const root = "verb" in q ? verbAt(active,q) : undefined;
-    const dryRun = !!q.dryRun || (root?.policy==="preview_before_commit" && "verb" in q && !q.approved);
+    const dryRun = !!q.dryRun || !!root && isInspection(root.verb) || (root?.policy==="preview_before_commit" && "verb" in q && !q.approved);
     if (!dryRun && root?.policy==="owner_confirm" && "verb" in q && !q[sandboxTrial]) {
       const requestId = await ownerRequest(tx,c,q,root.m);
       if (requestId) return {ok:false as const,pending:true as const,requestId};

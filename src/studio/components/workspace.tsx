@@ -12,9 +12,10 @@ import { ViewSpecRenderer } from "./ViewSpecRenderer";
 type Host=ViewHost<FormArgs>;
 type Slots=NonNullable<BlueprintBundle["extendsWorkspace"]>;
 type Row={tableId?:string;recordId:string;parentRecordId?:string|null;data:unknown;aggregate?:number|null};
-type Extension={status:"ok";slots?:Slots;data?:Row[];queries?:Record<string,Row[]>}|{status:"faulted";error?:unknown};
+type Extension={status:"ok";slots?:Slots;grants?:string[];data?:Row[];queries?:Record<string,Row[]>}|{status:"faulted";error?:unknown};
 export interface WorkspacePage {
-  offices?:{id:string;label:string}[];
+  offices?:{id:string;label:string;grants?:string[]}[];
+  selectedId?:string;activePlaceId?:string;related?:Record<string,{items:Row[]}>;
   povEntityId?:string;wholeWorld?:boolean;actingAsOfficeId?:string;workspaceAppId?:string;suiteId?:string;
   liveStore?: ObservableLiveTurnStore;
   spec?:ViewSpecV2Document|null;
@@ -109,11 +110,22 @@ function ExtensionView({selection,host,scope}:{selection:Selection;host:Host;sco
     fail(false);
     async function fetchPanel() {
       if (!part.specId) throw Error("Choose a view.");
-      const next=await request(host,part.specId,part.blueprintId,signal,empty,undefined,id);
+      const next=await request(host,part.specId,part.blueprintId,signal,{...empty,actingAsOfficeId:host.actingAsOfficeId},undefined,id);
       if (!next.spec) throw Error("View unavailable.");
       if (part.verb) {
-        const form=next.spec.nodes.find(n=>(n.type==="VerbForm" || n.type==="ActionButton") &&
-          (n.verb===part.verb || n.verb.endsWith("."+part.verb)));
+        function action(value:unknown):Extract<ViewNode,{type:"VerbForm"|"ActionButton"}>|undefined {
+          if (!value || typeof value!=="object") return;
+          if ("type" in value && (value.type==="VerbForm" || value.type==="ActionButton")) {
+            const n=value as Extract<ViewNode,{type:"VerbForm"|"ActionButton"}>;
+            if (n.verb===part.verb || n.verb.endsWith("."+part.verb)) return n;
+            return;
+          }
+          for (const [key,child] of Object.entries(value)) if (!["defaults","args","cells"].includes(key)) {
+            const result=action(child);
+            if (result) return result;
+          }
+        }
+        const form=action(next.spec.nodes);
         if (!form) throw Error("Action unavailable.");
         if (form.type==="VerbForm" && selection.parentTable && id) {
           const references=form.fields.filter(f=>f.kind==="entity_query" && f.blueprintTable===selection.parentTable && !f.allowMultiple);
@@ -125,7 +137,7 @@ function ExtensionView({selection,host,scope}:{selection:Selection;host:Host;sco
     }
     void fetchPanel().catch(error=>{if (!signal.aborted && !aborted(error)) fail(true);});
     return ()=>controller.abort();
-  },[attempt,part.key,id,host.asOfStateSeq]);
+  },[attempt,part.key,id,host.asOfStateSeq,host.actingAsOfficeId]);
   if (failed) return <div role="alert">{part.label} couldn’t load. <button onClick={()=>retry(attempt+1)}>Retry</button></div>;
   if (!page) return <p role="status">Loading {part.label}…</p>;
   const owner=host.forBlueprint?.(part.blueprintId);
@@ -139,7 +151,7 @@ function project(page:WorkspacePage) {
   const records=new Map(page.items?.map(r=>[r.recordId,r.data]));
   const nodes=spec.nodes.map((node):ViewNode=>{
     if (node.type!=="TimelineList" && node.type!=="LedgerTable" && node.type!=="MatrixGrid") return node;
-    const pagination={...node.pagination,...(page.nextCursor && {next:page.nextCursor})};
+    const pagination={...node.pagination,...(!spec.partialAudienceStrip && page.nextCursor && {next:page.nextCursor})};
     if (node.type==="TimelineList" && Array.isArray(node.items) && node.items.every(i=>i && typeof i==="object")) return {...node,pagination,items:node.items.map(i=>{
       const data=records.get(i.id),turn=field(data,"turnSeq"),date=field(data,"storyDate");
       const receipt=field(data,"sourceReceiptRef") ?? field(data,"receiptId");
@@ -219,9 +231,15 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   const connected=!!source.get || !!branchBase(source);
   const remote=!!specId && connected && !scope?.readOnlyCompanion;
   const host=useMemo(()=>({...source,specId,blueprintId:page.blueprintId,povEntityId:page.povEntityId ?? source.povEntityId ?? source.seatId,
+    activePlaceId:page.activePlaceId,selectedId:page.selectedId,grants:page.offices?.find(o=>o.id===page.actingAsOfficeId)?.grants,
+    account(id:string) {
+      const r=[...page.items ?? [],...Object.values(page.related ?? {}).flatMap(p=>p.items)].find(r=>r.recordId===id && r.tableId==="accounts");
+      const currency=field(r?.data,"currency"),minorUnits=field(r?.data,"minorUnits");
+      return typeof currency==="string" && typeof minorUnits==="number" ? {currency,minorUnits} : undefined;
+    },
     actingAsOfficeId:page.actingAsOfficeId,entityId:page.entityId ?? source.entityId,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
     realityId:page.realityId ?? source.realityId,...(connected && !scope?.readOnlyCompanion && {openEntity:inspect})}),
-    [source,specId,page.blueprintId,page.povEntityId,page.actingAsOfficeId,page.entityId,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
+    [source,specId,page,page.blueprintId,page.povEntityId,page.actingAsOfficeId,page.entityId,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
   const parts=useMemo(()=>combine(page),[page]);
   const document=useMemo(()=>project(page),[page]);
   async function load(next:string[],search:Filter,extension?:string,wake=false) {
@@ -287,12 +305,12 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   },
     actions:scope?.readOnly || scope?.readOnlyCompanion || !source.forBlueprint ? [] : parts.actions,
     previous:remote && trail.length ? ()=>void load(trail.slice(0,-1),filter) : undefined,
-    detail:remote && !embedded && page.spec?.workspace?.detailQuery ? async(id,signal)=>{
+    detail:remote && !embedded && (page.spec?.workspace?.detailQuery || page.spec?.partialAudienceStrip) ? async(id,signal)=>{
       const result=await request(host,specId,page.blueprintId,signal,filter,trail.at(-1),id);
       if (!result.spec) throw Error("Unavailable");
       return {...result.spec,nodes:result.spec.nodes.filter(n=>n.type!=="LedgerTable")};
     } : undefined,
-    search:remote && !embedded && page.spec?.workspace?.query ? search=>void load([],{...filter,...search}) : undefined};
+    search:remote && !embedded && (page.spec?.workspace?.query || page.spec?.partialAudienceStrip) ? search=>void load([],{...filter,...search}) : undefined};
   async function retry(id:string) {
     try {
       if (source.retryExtension) await source.retryExtension(id,host.asOfStateSeq);
