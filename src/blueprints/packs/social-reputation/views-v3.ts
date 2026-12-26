@@ -97,7 +97,7 @@ const perspective = { ownerEntityId: "$povEntityId" } as const;
 export const socialReputationViewsV3: readonly ViewSpecV3Document[] = [{
   version: 3, specId: "social", blueprintId: "social-reputation", title: "Social & Reputation",
   suiteId: "society-intrigue", workspaceAppId: "orgs-governance-people", hostSlot: "world.systems.workspace",
-  extendsWorkspace: { target: "orgs-governance-people:governance", tabId: "social", priority: 30 },
+  extendsWorkspace: { target: "orgs-governance-people:orgs", tabId: "social", priority: 30 },
   audiences: ["pov_actor", "gm_steward"], partialAudienceStrip: true, readOnlyMode: "strip_with_fallback",
   readOnlyCopy: "Open Social & Reputation in Full Studio to record impressions and follow up on reports.",
   queries: {

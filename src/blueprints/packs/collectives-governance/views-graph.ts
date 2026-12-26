@@ -88,7 +88,7 @@ const hierarchy: GraphCanvasNode = {
 export const governanceGraphViewsV3: readonly ViewSpecV3Document[] = [{
   version: 3, specId: "hierarchy", blueprintId: "collectives-governance", title: "Offices & Authority",
   suiteId: "society-intrigue", workspaceAppId: "orgs-governance-people", hostSlot: "world.systems.workspace",
-  extendsWorkspace: { target: "orgs-governance-people:governance", tabId: "hierarchy", priority: 20 },
+  extendsWorkspace: { target: "orgs-governance-people:orgs", tabId: "hierarchy", priority: 20 },
   audiences: ["pov_actor", "gm_steward"], partialAudienceStrip: true, readOnlyMode: "strip_with_fallback",
   readOnlyCopy: "Browse the offices and powers you know. Open Organizations in Full Studio to act.",
   queries: {
