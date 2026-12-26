@@ -1,5 +1,5 @@
-// CORE §15.4.4, UX §§2, 13.4. Both the historical reader and live messages use
-// the same thread. A delivery label is not a grant to see another person's mail.
+// CORE §15.4.4, UX §§2, 13.4. Historical and live messages share the same
+// one-to-one and group skins. A delivery label grants no access to another person's mail.
 import { defineArtifactSkin, SURFACE_VOICE_IDS, type ArtifactSkinSpec } from "../views-v3-contract";
 
 const common = {
@@ -9,7 +9,7 @@ const common = {
   keeperWitnessContract: {
     witnessFields: ["senderEntityId", "recipientEntityIds", "visibleToEntityIds"],
     overTheShoulderRequiresVisualClear: true,
-    syncBlueprintTable: "comms-media:message_record",
+    syncBlueprintTable: "comms-media:message_records",
   },
 } as const;
 
@@ -48,7 +48,7 @@ export const commsMediaArtifacts: readonly ArtifactSkinSpec[] = [
     label: "Phone messages",
     description: "A private conversation with a time and delivery mark on each message.",
     genreTags: ["contemporary_drama", "pure_literary"], eraTags: ["modern"],
-    historicalAdapterTokens: ["[phone]", "[/phone]", "[imsg]", "[/imsg]", "[dcmsg]", "[/dcmsg]"],
+    historicalAdapterTokens: ["[phone]", "[/phone]", "[imsg]", "[/imsg]"],
     plainTranscriptHeaderTemplate: "Phone messages · {title}",
     samplePayload: {
       archetype: thread.archetype, title: "The last ferry",
@@ -71,7 +71,8 @@ export const commsMediaArtifacts: readonly ArtifactSkinSpec[] = [
     label: "Group conversation",
     description: "Each message carries its sender’s name and a contrasting badge.",
     genreTags: ["contemporary_drama", "scifi_frontier"], eraTags: ["modern", "future"],
-    // The host resolves badges by senderEntityId on neutral surfaces, outside solid bubbles.
+    // Clamp each senderEntityId badge to the neutral surface outside solid accent fills.
+    historicalAdapterTokens: ["[dcmsg]", "[/dcmsg]"],
     plainTranscriptHeaderTemplate: "Group conversation · {title}",
     samplePayload: {
       archetype: thread.archetype, title: "Roof garden volunteers",

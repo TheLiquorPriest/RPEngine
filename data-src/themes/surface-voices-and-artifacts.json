@@ -228,10 +228,22 @@
       "”"
     ],
     "inlineNameSplice": false,
+    "inkPresets": {
+      "colored_dialogue": {
+        ".play-quote": { "border-inline-start": "none", "padding-inline-start": 0 }
+      },
+      "subtle_bar_name": {
+        ".play-quote": { "border-inline-start": "2px solid var(--speaker)", "padding-inline-start": "6px" }
+      },
+      "plain_narration": {
+        ".play-quote": { "border-inline-start": "none", "padding-inline-start": 0 }
+      }
+    },
     "styleOrder": [
       "Resolve the saved ink preset, using Colored Dialogue when unset.",
+      "Apply the .play-quote left border and padding-inline-start strictly to Subtle Bar + Name. Reserve no bar or indent for Colored Dialogue or Plain Narration.",
       "Use the selected Dialogue Voice for colored speech. Preserve the reader’s accessible font choice.",
-      "Apply Leave Out to the affected side only. Preserve speaker ink and the selected attribution cues."
+      "On Leave Out (data-muted=\"true\"), dim only excluded narration via --fg-muted. Keep attributed speaker ink at opacity: 1 with no ancestor fade and preserve the selected attribution cues."
     ],
     "muted": {
       "attribute": "data-muted",
@@ -260,12 +272,27 @@
     }
   },
   "castColorAllocator": {
-    "scope": "active_world_cast",
+    "scope": "full_world_cast",
     "field": "speaker_color_oklch",
-    "backfill": "Only missing person and Cast seat colors, in stable entity ID order. Reserve existing assignments first.",
-    "coverageTarget": "Entire active world, including casts of 54 or more",
-    "minDeltaE": 15,
+    "backfill": "Reserve existing assignments first. Apply the same priority order to missing person and rpe_cast_seat_config colors during v53 backfill and fresh world seeding.",
+    "priorityOrder": "Sort seat_tier === \"principal\" first, then active-scene presence first and historical speaking-turn frequency descending. Give core co-speaking actors the widest slots 1..11 before ensemble_member, extra and parked actors. Never sort by name or UUID.",
+    "tier1": {
+      "scope": "Active Scene / Co-Present Cast & first 10..11 Principals",
+      "maxSpeakers": 11,
+      "minDeltaE": 15
+    },
+    "tier2": {
+      "scope": "Full World Cast (54–60+ actors in 8-bit sRGB), including Tier 1",
+      "strategy": "Deterministic maximin OKLab",
+      "provenSlots": 60,
+      "minDeltaE": 6.2
+    },
+    "gamut": {
+      "fallback": "8-bit sRGB",
+      "enhancement": "Use oklch() under @media (color-gamut: p3) only when the enhanced ink preserves contrast, separation and status-hue exclusions."
+    },
     "metric": "100 × Euclidean distance in OKLab after sRGB quantization and clamping, independently in every palette and state",
+    "contrastInvariant": "100% of cast speaker colors MUST achieve >= 4.5:1 WCAG-AA across --bg-canvas, --bg-surface and --bg-elevated in all 8 Light/Dark palettes AND on data-muted=\"true\" turns.",
     "minContrast": 4.5,
     "contrastSurfaces": [
       "--bg-canvas",
@@ -288,24 +315,30 @@
       "stepMillidegrees": 137508,
       "period": 30000,
       "sectorDegrees": 1,
-      "startingHueDeg": 341.088,
+      "startingHueDeg": 93.804,
       "hueOrder": "Retain the first allowed hue per sector in (k × 137508 mod 360000) / 1000, starting at k = 0. Rotate the retained list to the starting hue. Use a different hue for each speaker.",
       "chroma": [0.18, 0.02, 0.05, 0.08, 0.11, 0.14, 0.21, 0.24, 0.27, 0.3, 0.33],
       "lightness": {
         "light": [0.54, 0.51, 0.48, 0.45, 0.42, 0.39, 0.36, 0.33, 0.3, 0.27, 0.24, 0.21, 0.18, 0.15, 0.12, 0.09],
         "dark": [0.64, 0.67, 0.7, 0.73, 0.76, 0.79, 0.82, 0.85, 0.88, 0.91, 0.94, 0.97]
       },
-      "initialTier": "First lightness and chroma in each mode. When no hue meets the separation target, open all lightness and chroma tiers together.",
-      "clamp": "For each hue, enumerate lightness then chroma in listed order. Reduce chroma to gamut with fromOklch. Clamp the sRGB result with clampSpeakerColorOklch on Noir Light or Arcane Dark respectively, then on the current palette. Reject reserved hues before and after clamping.",
-      "selection": "For each hue, maximize nearest-neighbor distance independently in Light and Dark. Choose the hue maximizing the smaller distance. Break ties by traversal order. Keep the same hue and both tiers across the world.",
-      "acceptance": "Measure all rendered pairs and surfaces including muted turns. Report a collision on any shortfall or exhausted candidate set. Preserve existing assignments and keep every speaker identifiable by name."
+      "initialTier": { "light": 0.3, "dark": 0.88, "chroma": 0.18 },
+      "clamp": "For each hue, enumerate lightness then chroma in listed order. Reduce chroma to gamut with fromOklch. Clamp the sRGB result with clampSpeakerColorOklch on Noir Light or Arcane Dark respectively, then on the current palette. Reject semantic red, amber and green status hues before and after clamping.",
+      "selection": "Seed an empty cast at startingHueDeg with initialTier. For each subsequent slot, use all tiers of every unused hue. Maximize nearest-neighbor distance independently in Light and Dark, then choose the hue maximizing the smaller distance. Break ties by traversal order. Keep the same hue and both tiers across the world.",
+      "acceptance": "Require pairwise ΔE >= 15 for slots 1..11 and ΔE >= 6.2 across all 60 slots in all eight palettes, including muted turns. Report a collision on any shortfall or exhausted candidate set. Preserve existing assignments and keep every speaker identifiable by name."
     },
     "swatchPicker": {
       "preview": [
         "light",
         "dark"
       ],
-      "warnBeforeApplyBelowDeltaE": 15,
+      "scope": "Entire world cast across all pages, excluding the actor being edited",
+      "warnBeforeApplyBelowDeltaE": {
+        "principalOrInCurrentScene": 15,
+        "offStageSupporting": 8
+      },
+      "warningTone": "--tone-warn",
+      "warning": "Name the closest conflicting character before Apply.",
       "action": "Apply",
       "preserveSavedColorUntilApply": true
     }
@@ -331,7 +364,20 @@
     ],
     "historical": {
       "packId": "comms-media",
-      "artifactKind": "phone-thread",
+      "archetype": "MessageThread",
+      "mappings": [
+        {
+          "tokens": ["[phone]", "[/phone]", "[imsg]", "[/imsg]"],
+          "artifactKind": "phone-thread",
+          "conversation": "1:1"
+        },
+        {
+          "tokens": ["[dcmsg]", "[/dcmsg]"],
+          "artifactKind": "group-channel",
+          "conversation": "multi-sender",
+          "senderBadge": "Use artifacts.senderBadge for each sender’s clamped speaker ink outside solid accent fills."
+        }
+      ],
       "readOnly": true,
       "lossless": true,
       "linearTime": true

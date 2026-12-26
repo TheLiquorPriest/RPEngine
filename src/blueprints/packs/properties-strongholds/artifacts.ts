@@ -17,7 +17,7 @@ const record = {
   keeperWitnessContract: {
     witnessFields: ["senderEntityId", "recipientEntityIds", "visibleToEntityIds"],
     overTheShoulderRequiresVisualClear: true,
-    syncBlueprintTable: "properties-strongholds:property_record",
+    syncBlueprintTable: "properties-strongholds:property_records",
   },
 } as const;
 

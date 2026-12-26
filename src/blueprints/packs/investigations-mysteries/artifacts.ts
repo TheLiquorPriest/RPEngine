@@ -17,7 +17,7 @@ const exhibit = {
   keeperWitnessContract: {
     witnessFields: ["senderEntityId", "recipientEntityIds", "visibleToEntityIds"],
     overTheShoulderRequiresVisualClear: true,
-    syncBlueprintTable: "investigations-mysteries:clue_pin",
+    syncBlueprintTable: "investigations-mysteries:clue_pins",
   },
 } as const;
 

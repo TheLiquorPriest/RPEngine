@@ -14,7 +14,7 @@ const clip = {
   keeperWitnessContract: {
     witnessFields: ["senderEntityId", "recipientEntityIds", "visibleToEntityIds"],
     overTheShoulderRequiresVisualClear: true,
-    syncBlueprintTable: "social-reputation:press_item",
+    syncBlueprintTable: "social-reputation:press_items",
   },
 } as const;
 
