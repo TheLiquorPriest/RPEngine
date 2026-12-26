@@ -11,6 +11,9 @@ const layers = ledger({label:"Clothing",slotLabel:"Position",layerOrder:"Layer",
 const entries = {tableId:"garments",sortBy:"sortNum",limit:25} as const;
 const daily = ledger({title:"Set",itemLabel:"Items",currentCarryGrams:"Weight in grams",maxCarryGrams:"Limit in grams",selection:"Use"},
   "No saved sets","Choose the things to wear and carry together.");
+daily.rowAction={recordArg:"loadoutId",when:{field:"selection",equals:"Saved"},
+  button:{type:"ActionButton",label:"Swap outfit",verb:"switchActiveLoadout",variant:"primary",audience:"gm_steward",
+    confirm:{title:"Swap outfit?",body:"Wear this set and put away anything it replaces."}}};
 function wardrobe(hostSlot: Panel["hostSlot"],specId: string): Panel {
   const filters={ownerEntityId:"$selectedId",statusKey:"Wearing"};
   return panel(specId,"Clothing & Everyday Carry","garments",[
@@ -27,21 +30,26 @@ function wardrobe(hostSlot: Panel["hostSlot"],specId: string): Panel {
 
 export const outfitViews: Panel[] = [
   panel("layers","Outfits & Layers","garments",[
-    layers,form("registerGarment","Add clothing",[
-      pick("itemEntityId","Item","item container"),owner,words("label","Name"),
-      choice("slot","Position",["head","outer","mid","base","hands","legs","feet","accessory","holster bag"]),
-      numberField("layerOrder","Layer from the inside"),condition,choice("concealment","Visibility",["visible","under layer","hidden"]),
-      numberField("warmthRating","Warmth"),
-    ],{condition:"pristine",concealment:"visible"}),
+    {type:"ComparisonSplit",leftLabel:"Clothing",rightLabel:"Wardrobe care",rightVeilOpenOnly:true,
+      left:[layers],right:[
+        {type:"Accordion",summary:"Add clothing or record wear",defaultOpen:false,children:[
+          form("registerGarment","Add clothing",[
+            pick("itemEntityId","Item","item container"),owner,words("label","Name"),
+            choice("slot","Position",["head","outer","mid","base","hands","legs","feet","accessory","holster bag"]),
+            numberField("layerOrder","Layer from the inside"),condition,choice("concealment","Visibility",["visible","under layer","hidden"]),
+            numberField("warmthRating","Warmth"),
+          ],{condition:"pristine",concealment:"visible"}),
+          form("updateItemCondition","Update condition",[garment,condition]),
+        ]},
+      ],deltaSummary:"Clothing is listed from the innermost layer out."},
     form("wearOrRemoveGarment","Change clothing",[garment,choice("action","Change",["wear","remove"])]),
-    form("updateItemCondition","Update condition",[garment,condition]),
   ],{audiences:workspaceAudiences,workspace:{id:"layers",archetype:"dossier",query:"garments"},queries:{garments:entries}}),
-  panel("loadouts","EDC Loadouts","edc_loadouts",[
+  panel("loadouts","Outfit presets","edc_loadouts",[
     daily,form("saveEdcLoadout","Save a loadout",[
       pick("loadoutId","Existing set","outfits-edc:edc_loadouts",false),owner,words("title","Set name"),
       pick("itemEntityIds","Clothing and equipment","item container",true,true),
       numberField("maxCarryGrams","Carry limit in grams"),words("notes","Notes",false),{kind:"toggle",key:"isActive",label:"Wear now"},
-    ]),form("switchActiveLoadout","Swap outfit",[pick("loadoutId","Set to wear","outfits-edc:edc_loadouts")]),
+    ]),
   ],{audiences:workspaceAudiences}),
   wardrobe("play.pov.folio","worn"),wardrobe("cast.dossier.tab","wardrobe"),
 ];

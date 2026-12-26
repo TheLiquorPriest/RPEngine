@@ -1,0 +1,65 @@
+{
+  "version": 3,
+  "presets": {
+    "contemporary_drama": {
+      "workspaceTabs": {
+        "finances-holdings": ["accounts", "cards", "holdings", "recurring", "ledger"],
+        "fleet-transit": ["garage", "cargo", "trips"],
+        "belongings-wardrobe": ["worn", "carry", "storage"],
+        "orgs-governance-people": ["organizations", "companions", "social", "votes"],
+        "character-vitality-endeavors": ["sheet", "health", "projects", "tactics"],
+        "comms-broadcasts": ["messages", "news", "devices"],
+        "caseboard-vows-calendar": ["caseboard", "vows", "calendar", "culture"]
+      },
+      "quickDockTiles": ["unread", "spendable", "ride", "wardrobe", "vitality", "calendar", "organizations", "vows"]
+    },
+    "fantasy_intrigue": {
+      "workspaceTabs": {
+        "finances-holdings": ["accounts", "holdings", "recurring", "ledger"],
+        "fleet-transit": ["garage", "cargo", "trips"],
+        "belongings-wardrobe": ["worn", "carry", "storage"],
+        "orgs-governance-people": ["organizations", "companions", "social", "votes"],
+        "character-vitality-endeavors": ["sheet", "health", "projects", "tactics"],
+        "comms-broadcasts": ["messages", "news", "devices"],
+        "caseboard-vows-calendar": ["caseboard", "vows", "calendar", "culture"]
+      },
+      "quickDockTiles": ["vows", "organizations", "companions", "vitality", "trials", "spendable", "ride", "unread", "wardrobe", "culture"]
+    },
+    "scifi_frontier": {
+      "workspaceTabs": {
+        "finances-holdings": ["accounts", "holdings", "recurring", "ledger"],
+        "fleet-transit": ["garage", "cargo", "trips"],
+        "belongings-wardrobe": ["worn", "carry", "storage"],
+        "orgs-governance-people": ["organizations", "companions", "social", "votes"],
+        "character-vitality-endeavors": ["sheet", "health", "projects", "tactics"],
+        "comms-broadcasts": ["messages", "news", "devices"],
+        "caseboard-vows-calendar": ["caseboard", "vows", "calendar", "culture"]
+      },
+      "quickDockTiles": ["ride", "companions", "unread", "vitality", "projects", "spendable", "tactics", "vows"]
+    },
+    "noir_mystery": {
+      "workspaceTabs": {
+        "finances-holdings": ["accounts", "holdings", "recurring", "ledger"],
+        "fleet-transit": ["garage", "cargo", "trips"],
+        "belongings-wardrobe": ["worn", "carry", "storage"],
+        "orgs-governance-people": ["organizations", "companions", "social", "votes"],
+        "character-vitality-endeavors": ["sheet", "health", "projects", "tactics"],
+        "comms-broadcasts": ["messages", "news", "devices"],
+        "caseboard-vows-calendar": ["caseboard", "vows", "calendar", "culture"]
+      },
+      "quickDockTiles": ["vows", "unread", "calendar", "ride", "spendable", "organizations", "wardrobe", "vitality"]
+    },
+    "pure_literary": {
+      "workspaceTabs": {
+        "finances-holdings": ["accounts", "holdings", "recurring", "ledger"],
+        "fleet-transit": ["garage", "cargo", "trips"],
+        "belongings-wardrobe": ["worn", "carry", "storage"],
+        "orgs-governance-people": ["organizations", "companions", "social", "votes"],
+        "character-vitality-endeavors": ["sheet", "health", "projects"],
+        "comms-broadcasts": ["messages", "news", "devices"],
+        "caseboard-vows-calendar": ["caseboard", "vows", "calendar", "culture"]
+      },
+      "quickDockTiles": ["character", "companions", "calendar", "vows", "wardrobe", "culture", "vitality", "unread", "spendable", "ride"]
+    }
+  }
+}

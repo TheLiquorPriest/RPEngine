@@ -1,0 +1,193 @@
+// CORE §15.4 and UX §§4, 13.3, 13.9. Each ride links back to the last place the viewer knew.
+import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+
+const workspace = { suiteId: "material-economy", workspaceAppId: "fleet-transit" } as const;
+const base = {
+  ...workspace, version: 3, blueprintId: "vehicles", partialAudienceStrip: true,
+  readOnlyMode: "strip_with_fallback", readOnlyCopy: "Manage in Full Studio ↗",
+} as const;
+const edit = {
+  kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
+} as const;
+const actor = {
+  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
+} as const;
+
+const vehicle = { kind: "entity_query", key: "vehicleRecordId", label: "Vehicle", blueprintTable: "vehicles:fleet_records", required: true } as const;
+const destination = { kind: "entity_query", key: "destinationPlaceId", label: "Destination", entityKinds: ["place"], required: true } as const;
+const selectRide: ActionDrawerSpec = {
+  ...edit, id: "selectRide", label: "Choose ride", title: "Choose ride", variant: "primary",
+  verb: "select_active_ride", inputSchemaRef: "select_active_ride",
+  fields: [actor, vehicle],
+  submitLabel: "Use this ride",
+};
+const board: ActionDrawerSpec = {
+  ...edit, id: "board", label: "Board or leave", title: "Board or leave",
+  verb: "board_or_disembark", inputSchemaRef: "board_or_disembark",
+  fields: [
+    actor, vehicle,
+    { key: "action", kind: "toggle_pill", label: "Travel", required: true,
+      options: [{ id: "board", label: "Board" }, { id: "disembark", label: "Disembark" }] },
+    { key: "role", kind: "toggle_pill", label: "Role aboard", options: [
+      { id: "driver", label: "Driver" }, { id: "crew", label: "Crew" }, { id: "passenger", label: "Passenger" },
+    ] },
+  ],
+  submitLabel: "Update passengers",
+};
+const dispatch: ActionDrawerSpec = {
+  ...edit, id: "dispatch", label: "Dispatch driver", title: "Dispatch driver",
+  verb: "dispatch_driver", inputSchemaRef: "dispatch_driver", requiredAuthorityGrant: "fleet_dispatch",
+  fields: [
+    actor, vehicle, { kind: "entity_query", key: "driverEntityId", label: "Driver", entityKinds: ["person"], required: true },
+    destination, { key: "departureClockMs", label: "Depart at", kind: "date_story", includeTime: true },
+  ],
+  submitLabel: "Dispatch driver",
+};
+const service: ActionDrawerSpec = {
+  ...edit, id: "service", label: "Refuel or repair", title: "Refuel or repair",
+  verb: "refuel_or_maintain", inputSchemaRef: "refuel_or_maintain",
+  recordArg: "vehicleRecordId",
+  fields: [
+    actor, { key: "action", kind: "toggle_pill", label: "Service", required: true,
+      options: [{ id: "refuel", label: "Refuel or charge" }, { id: "repair", label: "Repair" }] },
+    { key: "amountPct", kind: "number", min: 0, max: 100, label: "Amount to restore (%)", required: true },
+    { key: "note", kind: "text", label: "Notes" },
+  ],
+  submitLabel: "Record service",
+};
+const trip: ActionDrawerSpec = {
+  ...edit, id: "trip", label: "Log trip", title: "Log trip",
+  verb: "log_trip", inputSchemaRef: "log_trip",
+  fields: [
+    actor, vehicle, destination,
+    { key: "distanceKm", label: "Distance in kilometres", kind: "number", min: 0, required: true },
+    { key: "fuelUsedPct", label: "Fuel or charge used (%)", kind: "number", min: 0, max: 100 },
+    { key: "durationMinutes", label: "Travel time", kind: "duration", unit: "minutes", min: 0 },
+  ],
+  submitLabel: "Log trip",
+};
+const cargo: ActionDrawerSpec = {
+  ...edit, id: "cargo", label: "Load cargo", title: "Load cargo",
+  verb: "stashInCompartment", inputSchemaRef: "stashInCompartment",
+  audience: "gm_steward",
+  fields: [
+    actor, { key: "itemEntityId", label: "Item", kind: "entity_query", entityKinds: ["item", "container"], required: true },
+    { key: "compartmentId", label: "Compartment", kind: "entity_query", blueprintTable: "vehicles:compartments", required: true },
+  ],
+  submitLabel: "Load cargo",
+};
+
+const aboard = {
+  tableId: "passengers", filters: { ownerEntityId: "$povEntityId", statusKey: "boarded" }, limit: 1,
+} as const;
+const fleet = { tableId: "fleet_records", sortBy: "sortText", limit: 25 } as const;
+const cargoLink = {
+  kind: "navigate", id: "belongings", label: "Move belongings", targetWorkspaceAppId: "belongings-wardrobe", targetTabId: "storage",
+} as const;
+
+export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
+  defineViewSpecV3({
+    ...base, specId: "fleet", title: "Fleet & Transit", hostSlot: "world.systems.workspace",
+    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    queries: {
+      fleet, aboard,
+      vehicles: { tableId: "fleet_records", aggregate: "count" },
+      parked: { tableId: "fleet_records", aggregate: "count", filters: { statusKey: "parked" } },
+      passengers: { tableId: "passengers", sortBy: "sortText", limit: 25, filters: { statusKey: "boarded" } },
+      riders: { tableId: "passengers", aggregate: "count", filters: { statusKey: "boarded" } },
+      compartments: { tableId: "compartments", sortBy: "sortText", limit: 25, lens: "presumed_self" },
+      trips: { tableId: "trip_log", sortBy: "sortNum", direction: "desc", limit: 25 },
+    },
+    mapOverlayProjections: [{
+      layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "fleet_records",
+      geometryField: "place_centroid", placeRefField: "placeId", fogPolicy: "last_known_turn",
+      iconGlyph: "◆", semanticToken: "--accent", defaultVisible: true,
+      scales: ["world_region", "settlement_compound", "interior_floorplan"],
+    }],
+    nodes: [{
+      type: "WorkspaceShell", ...workspace,
+      header: {
+        type: "PortfolioHeader",
+        hero: { label: "Active ride", valueBind: "aboard.vehicleLabel", format: "text" },
+        kpis: [
+          { label: "Vehicles", valueAgg: "vehicles", mobilePriority: true },
+          { label: "Parked", valueAgg: "parked", mobilePriority: true },
+          { label: "People aboard", valueAgg: "riders", mobilePriority: true },
+        ],
+        scopeSwitcher: {
+          enabled: true, povLabelTemplate: "My Fleet ($povName)", worldLabel: "Whole World", defaultScope: "pov",
+        },
+        actingAs: { enabled: true, grants: ["fleet_dispatch"], personalLabel: "Myself" },
+        toolbarActions: [selectRide, board, dispatch, trip],
+      },
+      quickDockTile: { tileId: "ride", label: "Active ride", workspaceAppId: workspace.workspaceAppId,
+        primaryBind: "aboard.vehicleLabel", secondaryBind: "aboard.placeLabel", icon: "route" },
+      tabs: { type: "TabGroup", defaultTabId: "garage", localHorizontalScroll: true, tabs: [
+        { id: "garage", label: "Garage / Fleet", nodes: [
+          { type: "CardGrid", query: "fleet", columns: { desktop: 3, tablet: 2, mobile: 1 },
+            card: { idField: "vehicleRecordId", titleField: "label", subtitleField: "placeLabel", badgeField: "statusLabel",
+              avatarEntityField: "vehicleEntityId", metrics: [
+                { label: "Driver", field: "driverLabel" }, { label: "Seats", field: "passengerSeatCount", format: "number" },
+              ],
+              gauges: [
+                { label: "Fuel or charge", currentField: "fuelPct", maxLiteral: 100, unit: "%",
+                  toneThresholds: [{ below: 10, tone: "neg" }, { below: 25, tone: "warn" }] },
+                { label: "Condition", currentField: "conditionPct", maxLiteral: 100, unit: "%",
+                  toneThresholds: [{ below: 25, tone: "neg" }, { below: 50, tone: "warn" }] },
+              ], footerAction: { kind: "jump_atlas", id: "locate", label: "Show on Atlas", placeField: "placeId" } },
+            rowActions: [service],
+            emptyNotice: { type: "EmptyNotice", title: "No vehicles in view", body: "Vehicles you own or have permission to use appear here." } },
+        ] },
+        { id: "cargo", label: "Cargo & Trunks", nodes: [
+          { type: "Callout", tone: "info", title: "Pack or unload",
+            body: "Open Belongings to move gear between your bags, vehicles and storage.", actions: [cargoLink] },
+          { type: "TransferAndSlotBoard", mobileMoveSheetLabel: "Move to…",
+            containers: [{ id: "vehicle_trunks", label: "Cargo spaces", query: "compartments",
+              capacityUsedField: "loadKg", capacityMaxField: "capacityKg", unit: "kg",
+              presumedLensNote: "Loads reflect the contents you last checked." }],
+            transferAction: cargo,
+            emptyNotice: { type: "EmptyNotice", title: "No cargo spaces", body: "Accessible compartments appear here with their remaining capacity." } },
+        ] },
+        { id: "trips", label: "Passengers & Trips", nodes: [
+          { type: "LedgerTable", query: "passengers", primaryColumn: "label", secondaryColumn: "vehicleLabel",
+            columns: [
+              { key: "label", label: "Person" },
+              { key: "vehicleLabel", label: "Vehicle" },
+              { key: "role", label: "Role" },
+              { key: "placeLabel", label: "Location" },
+            ],
+            emptyNotice: { type: "EmptyNotice", title: "No one aboard", body: "Board a vehicle to see its passengers.", primaryAction: board } },
+          { type: "TimelineList", query: "trips", rowActions: [
+              { kind: "jump_atlas", id: "arrival", label: "Show destination", placeField: "destinationPlaceId" }],
+            emptyNotice: { type: "EmptyNotice", title: "No trips yet", body: "Record a trip to trace your route.", primaryAction: trip } },
+        ] },
+      ] },
+      detailDrawer: { titleField: "label", subtitleField: "vehicleClass", sections: [
+        { id: "tripDetails", title: "Travel details", query: "fleet", fields: [
+          { label: "Location", field: "placeLabel" }, { label: "Power", field: "propulsion" },
+          { label: "Cargo capacity in kilograms", field: "cargoCapacityKg", format: "number" },
+          { label: "Distance travelled in kilometres", field: "odometerKm", format: "number" },
+          { label: "Registration", field: "registrationNote" },
+        ] },
+      ], actions: [service, { kind: "jump_atlas", id: "interior", label: "View interior", placeField: "interiorPlaceId" }] },
+    }],
+  }),
+  defineViewSpecV3({
+    ...base, specId: "aboard", title: "My ride", hostSlot: "play.pov.folio", audiences: ["pov_actor"],
+    queries: { aboard, fleet: { ...fleet, filters: { ownerEntityId: "$povEntityId" }, lens: "presumed_self" } },
+    nodes: [{ type: "KeyValueList", dense: true, entries: [
+      { label: "On board", valueBind: "aboard.vehicleLabel" },
+      { label: "Location", valueBind: "aboard.placeLabel" },
+      { label: "Role", valueBind: "aboard.role" },
+    ] },
+      { type: "LedgerTable", query: "fleet", primaryColumn: "label", secondaryColumn: "placeLabel",
+        columns: [
+          { key: "label", label: "Vehicle" },
+          { key: "placeLabel", label: "Last location" },
+          { key: "conditionPct", label: "Condition (%)" },
+        ],
+        emptyNotice: { type: "EmptyNotice", title: "No vehicles here", body: "Your vehicles appear here with their last known locations." } },
+    ],
+  }),
+];

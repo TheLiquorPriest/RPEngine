@@ -8,8 +8,8 @@ const group = pick("collectiveEntityId","Group","collective");
 const charter = form("adoptCharter","Adopt a charter",[
   group,words("label","Charter name"),choice("orgKind","Group type",["organization","business","household","faction","trust","government","party"]),
   choice("voteBasis","Voting rights",["members","trustees","shares"]),
-  numberField("quorumBps","Quorum in parts per ten thousand",0,true,10000),
-  numberField("passThresholdBps","Approval in parts per ten thousand",1,true,10000),
+  numberField("quorumBps","Quorum (%)",0,true,10000),
+  numberField("passThresholdBps","Approval (%)",1,true,10000),
   numberField("signatoryThreshold","Signatures required",1),words("bylawsSummary","Rules",false),
   pick("headquartersPlaceId","Headquarters","place",false),pick("primaryStoreId","Primary account","economy-core:accounts",false),
 ],{voteBasis:"members"});
@@ -17,7 +17,7 @@ const office = form("assignOffice","Assign an office",[
   group,pick("officeId","Existing office","collectives-governance:offices",false),words("title","Office title"),
   words("department","Department",false),pick("holderEntityId","Officer","person",false),
   choice("status","Appointment",["filled","vacant","suspended"]),{kind:"toggle",key:"canVote",label:"May vote"},
-  numberField("spendingLimitMinor","Spending limit in the smallest currency unit",0,false),words("currency","Currency",false),
+  numberField("spendingLimitMinor","Spending limit",0,false),words("currency","Currency",false),
 ]);
 const propose = form("proposeMotion","Propose a motion",[
   group,pick("proposerEntityId","Proposed by","person"),words("title","Motion title"),words("summary","What would change"),
@@ -42,24 +42,34 @@ const diagram: NodeOf<"Constellation"> = {
 const motions = ledger({title:"Motion",voteLabel:"Votes",groupLabel:"Group",status:"Status",decisionLabel:"Awaiting decisions from"},
   "No motions here","Propose a motion to open a vote.");
 export const governanceViews: Panel[] = [
-  panel("myDecisions","Needs Your Decision","pending_votes",[
-    ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
-      "No votes due","Open proposals that need your vote appear here."),
-  ],{hostSlot:"play.pov.folio",audiences:["pov_actor"],readOnlyMode:"strip_with_fallback",
-    queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{ownerEntityId:"$selectedId",statusKey:"open"}}}}),
-  panel("governance","Collectives & Orgs","motions",[
-    metrics("Groups","Offices to fill","Open votes"),diagram,
-    {type:"MatrixGrid",title:"Voting alignment",rows:[],columns:[],cells:[],emptyNotice:{type:"EmptyNotice",
-      title:"No ballots to compare",body:"Member positions will appear when a group opens a vote."}},
-    motions,charter,office,propose,vote,
+  panel("governance","Your Organizations & Households","charters",[
+    metrics("Groups","Offices to fill","Open votes"),
+    ledger({label:"Organization or household",orgKind:"Group type",status:"Status",voteBasis:"Voting rights"},
+      "No organizations yet","Groups you belong to appear here with their offices and voting rules."),
+    {type:"KeyValueList",entries:[{label:"Charter rules",value:"—"},{label:"Signatures required",value:"—"}]},
+    charter,
   ],{
     audiences:workspaceAudiences,
-    workspace:{id:"governance",archetype:"constellation",query:"motions",detailQuery:"selected"},
-    queries:{motions:{tableId:"motions",sortBy:"sortText",limit:10},selected:{tableId:"motions",filters:{recordId:"$selectedId"}},
-      charters:{tableId:"charters",sortBy:"sortText",limit:50},
-      offices:{tableId:"offices",sortBy:"sortText",limit:50},
+    workspace:{id:"governance",archetype:"ledger",query:"charters",detailQuery:"selected"},
+    queries:{
+      charters:{tableId:"charters",sortBy:"sortText",limit:25},
+      selected:{tableId:"charters",filters:{recordId:"$selectedId"}},
       groups:{tableId:"charters",aggregate:"count"},vacant:{tableId:"offices",aggregate:"count",filters:{statusKey:"vacant"}},
       pending:{tableId:"motions",aggregate:"count",filters:{statusKey:"open"}}},
+    $bind:{"Charter rules":"selected.bylawsSummary","Signatures required":"selected.signatoryThreshold"},
+    $agg:{"Groups":"groups","Offices to fill":"vacant","Open votes":"pending"},
+  }),
+  panel("motions","Proposals & Votes","motions",[
+    motions,propose,
+    {type:"Accordion",summary:"Voting alignment",defaultOpen:false,children:[
+      diagram,
+      {type:"MatrixGrid",title:"Votes by member",rows:[],columns:[],cells:[],emptyNotice:{type:"EmptyNotice",
+        title:"No ballots to compare",body:"Member positions appear when a group opens a vote."}},
+    ]},
+  ],{audiences:workspaceAudiences,workspace:{id:"motions",archetype:"constellation",query:"motions"},
+    queries:{motions:{tableId:"motions",sortBy:"sortText",limit:10},
+      charters:{tableId:"charters",sortBy:"sortText",limit:50},
+      offices:{tableId:"offices",sortBy:"sortText",limit:50}},
     $bind:{"Constellation.nodes":"motions.graphNodes","Constellation.edges":"motions.graphEdges",
       "Constellation.nodes.group.entityId":"charters.collectiveEntityId","Constellation.nodes.group.label":"charters.label",
       "Constellation.nodes.group.summary":"charters.orgKind","Constellation.nodes.group.badge":"charters.status",
@@ -68,17 +78,21 @@ export const governanceViews: Panel[] = [
       "Constellation.edges.group.person.office.from":"offices.collectiveEntityId","Constellation.edges.group.person.office.to":"offices.holderEntityId",
       "Constellation.edges.group.person.office.label":"offices.title",
       "MatrixGrid.links.ballot":"motions.graphEdges","MatrixGrid.points":"motions.graphNodes"},
-    $agg:{"Groups":"groups","Offices to fill":"vacant","Open votes":"pending"},
   }),
-  panel("openVotes","Open Votes","pending_votes",[
+  panel("myDecisions","Needs Your Decision","pending_votes",[
     ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
       "No votes due","Open proposals that need your vote appear here."),
+  ],{hostSlot:"play.pov.folio",audiences:["pov_actor"],readOnlyMode:"strip_with_fallback",
+    queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{ownerEntityId:"$selectedId",statusKey:"open"}}}}),
+  panel("openVotes","Open Votes","pending_votes",[
+    ledger({title:"Motion",groupLabel:"Group",summary:"What would change"},
+      "No votes due","Open proposals that need your vote appear here."),vote,
   ],{audiences:workspaceAudiences,
     queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{statusKey:"open"}}}}),
   panel("offices","Offices & Succession","offices",[
     ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),office],{audiences:workspaceAudiences}),
   panel("charters","Group charters","charters",[
-    ledger({label:"Charter",orgKind:"Group type",signatoryThreshold:"Signatures required",status:"Status"},
+    ledger({label:"Charter",bylawsSummary:"Rules",signatoryThreshold:"Signatures required",status:"Status"},
       "No charters here","Set the rules for a group to start a vote."),charter],{audiences:workspaceAudiences}),
   panel("decisions","Pending Decisions","motions",[
     metrics("Open votes"),motions,vote,
