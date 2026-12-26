@@ -4,7 +4,7 @@ import { obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { resolveArtifact, shipped } from "../../guidance/artifacts";
 import { castColorDistance } from "../../kernel/ddl/colors-v53";
 import { castRoster } from "./world-cast-wiki";
-import { effective } from "../../kernel/cow/read";
+import { effective, visibleTurn, type Cut } from "../../kernel/cow/read";
 import { nativePresencePolicySchema, pacingPostureSchema, type PacingPosture } from "../../kernel/types";
 import { readFourLensMindSheet } from "../../minds/membrane";
 import { beliefRows, episodes } from "../../minds/tiers";
@@ -76,11 +76,37 @@ async function quickDock(c:Context) {
     unreadComms,conditions,urgentVows,workspaceBadges:badges};
 }
 
-async function dossier(c:Context,q:{peek?:string;cursor?:string;limit?:number;knowledgeCursor?:string;q?:string}) {
+// API §§1.3, 13.1. A seat grant or Keyhole stays pinned to that person.
+// The branch POV is mutable. For an unbound historical read use the winning
+// take's player, then the original player markers at that cut (CORE §15.1).
+async function dossierPov(c:Context,cut:Cut):Promise<string> {
+  if (!cut.historical) return (await branchPov(c)).activePovEntityId ?? denied();
+  const {sql}=c;
+  let actor=seat(c)?.replace(/^player:/,"");
+  if (!actor) {
+    if (c.viewer.principalKind!=="owner") denied();
+    const [turn]=await sql`select coalesce(t.player_channels->>'authorSeatId',k.provenance->>'playerSeatId',
+        z.scene_focalizer_actor_id) actor
+      from (${visibleTurn(sql,cut)}) v join rpe_v5.rpe_chronicle_turn t
+        on t.world_id=${c.w} and t.branch_id=v.branch_id and t.turn_seq=v.turn_seq
+      join rpe_v5.rpe_chronicle_take k on k.world_id=t.world_id and k.branch_id=v.branch_id
+        and k.turn_seq=v.turn_seq and k.take_id=v.active_take_id
+      left join rpe_v5.rpe_chronicle_beat z on z.world_id=k.world_id and z.branch_id=k.branch_id
+        and z.turn_seq=k.turn_seq and z.take_id=k.take_id and z.beat_index=0 limit 1`;
+    actor=turn?.actor?.replace(/^(character|understudy|ensemble|player):/,"");
+  }
+  const [person]=await sql`select entity_id from (${effective(sql,cut,{kind:"person"},actor)}) p
+    where not deleted ${actor ? sql`` : sql`and (state_json#>>'{attributes,pov}'='true' or state_json#>>'{attributes,playing}'='user')`}
+    order by (state_json#>>'{attributes,pov}'='true') desc nulls last,entity_id limit 1`;
+  return person?.entity_id ?? denied();
+}
+
+async function dossier(c:Context,q:{peek?:string;cursor?:string;limit?:number;knowledgeCursor?:string;q?:string;
+  asOfStateSeq?:number;asOfTurnSeq?:number}) {
   const inspect=full(c,q.peek),actorId=c.params.actorId,{sql}=c;
-  const h=await head(c,{}),key={...ref(c),realityId:h.r,asOfStateSeq:h.at};
+  const h=await head(c,q),key={...ref(c),realityId:h.r,asOfStateSeq:h.at};
   if (!inspect) {
-    const pov=(await branchPov(c)).activePovEntityId ?? denied();
+    const pov=await dossierPov(c,h.cut);
     const view={...c,viewer:{...c.viewer,veilPolicy:"down" as const,seatId:pov}};
     const person=one(await sql`select display_name from (${visibleEntities(view,h,actorId,"person")}) p limit 1`);
     const limit=q.limit ?? 50;
@@ -244,7 +270,8 @@ export const hamfastRoutes:Route[]=[
   route("GET",branch+"/pov","play",empty,branchPov),
   route("PATCH",branch+"/pov","play",obj({activePovEntityId:opt(id),pacingPosture:opt(pacingPostureSchema),expectedHeadSeq:opt(seq)}),patchPov),
   route("GET",branch+"/pov/quick-dock","play",empty,quickDock),
-  route("GET",cast+"/mind-dossier","play",obj({...paging,peek,knowledgeCursor:page.cursor,q:opt(str())}),dossier),
+  route("GET",cast+"/mind-dossier","play",obj({...paging,peek,knowledgeCursor:page.cursor,q:opt(str()),
+    asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq}),dossier),
   route("GET",cast+"/waking-context-preview","owner_any_veil",obj({peek}),preview),
   route("POST",branch+"/epistemics/who-knows","owner_any_veil",
     obj({...paging,peek,receiptId:opt(id),artifactId:opt(id),wikiSlug:opt(str()),claimId:opt(id)}),whoKnows,"main"),

@@ -168,7 +168,7 @@ async function verifyGrant(token: string, signal: AbortSignal) {
 function config(bridge: boolean, token: string) {
   const origin = window.location.origin;
   const rpengine = bridge ? {
-    command: "bun", args: ["dist/lumirpengine.js", "mcp"], env: { RPE_URL: origin, RPE_TOKEN: token },
+    command: "lumirpengine", args: ["mcp"], env: { RPE_URL: origin, RPE_TOKEN: token },
   } : { url: origin + "/mcp", headers: { Authorization: "Bearer " + token } };
   return JSON.stringify({ mcpServers: { rpengine } }, null, 2);
 }

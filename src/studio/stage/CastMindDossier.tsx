@@ -63,7 +63,7 @@ function Knowledge({data}:{data:FullMind}) {
 
 type Zone="z0"|"z1"|"z2"|"z3";
 const zones:Record<Zone,string>={z0:"Static",z1:"Session",z2:"Scene",z3:"Current Turn"};
-const checks={fourthWallHits:"Fourth-wall language",unexpandedMacros:"Unexpanded macros",foreignPersonaHits:"Other personas"};
+const checks={fourthWallHits:"Fourth-wall hits",unexpandedMacros:"Unexpanded macros",foreignPersonaHits:"Foreign persona hits"};
 type Preview={zones:Record<Zone,{tokens:number;percentage:number}>;totalTokens:number;
   sections:{"cast-stakes"?:string;"z3.beat.0"?:string};membraneAudit?:Partial<Record<keyof typeof checks,string[]>>};
 function Waking({root}:{root:string}) {
@@ -76,30 +76,40 @@ function Waking({root}:{root:string}) {
     <h3>Waking Context Preview</h3>
     <strong>{p.totalTokens.toLocaleString()} tokens</strong>
     <div class="mind-ratio" aria-hidden="true">{keys.map(k=><span style={{width:(p.zones[k]?.percentage ?? 0)+"%"}}/>)}</div>
-    <div class="mind-zones">{keys.map(k=><div><strong>{k} · {zones[k]}</strong>
+    <div class="mind-zones">{keys.map(k=><div key={k}><strong>{zones[k]}</strong>
       <small>{p.zones[k] ? p.zones[k].tokens.toLocaleString()+" ("+p.zones[k].percentage.toFixed(1)+"%)" : "Unavailable"}</small></div>)}</div>
-    {clean ? <strong data-tone="pos">✓ No leaks found</strong> : audit.map(k=>{
-      const hits=p.membraneAudit?.[k];
-      return !Array.isArray(hits) ? <p data-tone="warn">{checks[k]} check unavailable</p> : hits.length ?
-        <article data-tone="warn"><strong>▲ {checks[k]}</strong>{hits.map(text=><p>{text}</p>)}</article> : null;
-    })}
-    <h4>Current stakes</h4><Lines text={p.sections["cast-stakes"] || "No stakes supplied."}/>
-    <h4>Arrival</h4><Lines text={p.sections["z3.beat.0"] || "No arrival supplied."}/>
+    <div class="mind-audit" role="status" aria-busy={read.pending}>
+      <div class="row">
+        <strong data-tone={clean ? "pos" : "warn"}>{clean ? "✓ No leaks found" : "▲ Preview withheld"}</strong>
+        <button disabled={read.pending} onClick={read.refresh}>{read.pending ? "Checking…" : "Retry"}</button>
+      </div>
+      <dl>{audit.map(k=>{
+        const hits=p.membraneAudit?.[k];
+        return <><dt>{checks[k]}</dt><dd>{Array.isArray(hits) ? hits.length : "Unavailable"}</dd></>;
+      })}</dl>
+    </div>
+    {clean && <>
+      <h4>Current stakes</h4><Lines text={p.sections["cast-stakes"] || "No stakes supplied."}/>
+      <h4>Arrival</h4><Lines text={p.sections["z3.beat.0"] || "No arrival supplied."}/>
+    </>}
   </section>;
 }
 
 function Contents({actorId,complete,people}:{actorId:string;complete:boolean;people:readonly Person[]}) {
-  const {go}=useStage();
+  const {go,asOfTurnSeq,asOfStateSeq,readOnly}=useStage();
+  const at=asOfTurnSeq!=null ? asOfStateSeq : undefined;
   const memories=usePages(),claims=usePages();
   const [q,search]=useState("");
   const root="cast/"+enc(actorId);
   const read=useStageRead<Dossier>(query(root+"/mind-dossier",{peek:complete ? "true" : undefined,
+    asOfStateSeq:at,asOfTurnSeq:at==null ? asOfTurnSeq : undefined,
     cursor:memories.cursor,knowledgeCursor:claims.cursor,q:q.trim() || undefined,limit:20}),undefined,q ? 200 : 0);
   const d=read.data;
   const filter=complete && <input type="search" aria-label="Search memories and knowledge" placeholder="Search memories and knowledge"
     value={q} onInput={e=>{search(e.currentTarget.value);memories.reset();claims.reset();}}/>;
   if (!d) return <>{filter}<Status read={read} label="Mind dossier"/></>;
-  if (d.actorId!==actorId || complete!==("activeMind" in d)) return <p role="alert">This view changed. Reopen the character.</p>;
+  if (d.actorId!==actorId || complete!==("activeMind" in d) || at!=null && d.asOfStateSeq!==at)
+    return <p role="alert">This view changed. <button onClick={read.refresh}>Retry</button></p>;
   const full="activeMind" in d ? d : undefined;
   const identity=full?.identity,now=full?.activeMind;
   let self:Partial<Self>|undefined;
@@ -155,18 +165,18 @@ function Contents({actorId,complete,people}:{actorId:string;complete:boolean;peo
           <article><strong>{human(doc.docPath,"Private note")}</strong> <small>{doc.bytes.toLocaleString()} bytes</small></article>)}
         {!desk.length && <small>No private notes.</small>}</>}
     </section>
-    {full && <Waking root={root}/>}
+    {full && !readOnly && <Waking root={root}/>}
   </>;
 }
 
 export function CastMindDossier({actorId,people}:{actorId:string;people:readonly Person[]}) {
-  const {veilOpen,principalKind,readOnly}=useStage();
+  const {veilOpen,principalKind,readOnly,asOfTurnSeq}=useStage();
   const [peek,set]=useState(false);
-  const owner=principalKind==="owner" && !readOnly;
-  const complete=owner && (!!veilOpen || peek);
+  const owner=principalKind==="owner";
+  const complete=owner && (readOnly ? asOfTurnSeq!=null && !!veilOpen : !!veilOpen || peek);
   return <section class="mind-dossier stack">
     <header class="row"><strong>{complete ? "Complete Mind" : "As you know them"}</strong>
-      {owner && !veilOpen && <button aria-pressed={peek} onClick={()=>set(!peek)}>{peek ? "Return to POV" : "Peek Complete Mind"}</button>}
+      {owner && !readOnly && !veilOpen && <button aria-pressed={peek} onClick={()=>set(!peek)}>{peek ? "Return to POV" : "Peek Complete Mind"}</button>}
     </header>
     <Contents key={String(complete)} {...{actorId,people,complete}}/>
   </section>;

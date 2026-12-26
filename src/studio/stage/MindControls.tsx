@@ -2,9 +2,9 @@
 import { useState } from "preact/hooks";
 import type { CastBeliefRevision as Claim } from "../../kernel/types";
 import { Dialog } from "../components";
-import { clampSpeakerColorOklch, PALETTES } from "../tokens";
+import { castInk, clampSpeakerColorOklch, PALETTES, type Voice } from "../tokens";
 import { usePages,PageButtons,useRead, ReadStatus } from "../workshop/state";
-import { enc, query, type Page, type Person } from "./client";
+import { enc, query, type Page, type StageClient } from "./client";
 import { human, title, useStage, useStageRead, Status } from "./state";
 
 type Subject={root:string;head:number;actorId:string};
@@ -12,14 +12,16 @@ interface Collision {
   actorId:string;displayName:string;tier:string;inCurrentScene:boolean;deltaE:number;
 }
 type ColorCheck={ok:boolean;minDeltaE:number;thresholdPrincipal:15;thresholdSupporting:8;collisions:Collision[]};
-export function Swatch({actorId,person,save}:{actorId:string;person?:Person;save(hex:string):void}) {
+export function Swatch({actorId,speakerColor,save,busy,surfaceVoice,client,checkPath,epoch}:{
+  actorId:string; speakerColor?:string; save(hex:string):void; busy:boolean; surfaceVoice?:Voice;
+  client:Pick<StageClient,"write">; checkPath:string; epoch:number;
+}) {
   const [draft,set]=useState("");
-  const {busy,surfaceVoice,client,path,epoch}=useStage();
   const active=surfaceVoice ?? (typeof document==="undefined" ? undefined : document.querySelector<HTMLElement>(".studio[data-voice], [data-voice]")?.dataset.voice);
   const palette=active && Object.hasOwn(PALETTES,active) ? PALETTES[active as keyof typeof PALETTES] : PALETTES.parchment;
-  const color=draft || person?.speakerColor || palette.light["--accent"];
-  const check=useRead(async signal=>draft ? client.write<ColorCheck>(path("cast/color-check"),
-    {actorId,candidateHex:draft},signal) : undefined,[client,draft,actorId,epoch],draft ? 180 : 0);
+  const color=draft || castInk(speakerColor) || palette.light["--accent"];
+  const check=useRead(async signal=>draft ? client.write<ColorCheck>(checkPath,
+    {actorId,candidateHex:draft},signal) : undefined,[client,checkPath,draft,actorId,epoch],draft ? 180 : 0);
   const threshold=(c:Collision)=>c.inCurrentScene || c.tier==="principal" ? 15 : 8;
   const similar=check.data?.collisions.filter(c=>c.actorId!==actorId && c.deltaE<threshold(c))
     .sort((a,b)=>a.deltaE-b.deltaE)[0];

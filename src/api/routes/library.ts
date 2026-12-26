@@ -22,7 +22,7 @@ import { createProtectedUnknown, releaseProtectedUnknown, lockRevisions } from "
 import { listWikiTemplates, instantiateWikiTemplate } from "../../wiki/templates";
 import { shelf, inEnabledCollection, upsertWikiCollection, deleteWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
 import { previewWorldUpgrade, applyWorldUpgrade, resolveCanonProposal } from "../../wiki/proposals";
-import { deleteWikiArticle, currentArticle, safeNames, names, revisions, visibleDoc, visibleText } from "../../wiki/compiler/articles";
+import { deleteWikiArticle, currentArticle, entryEnabled, safeNames, names, revisions, visibleDoc, visibleText } from "../../wiki/compiler/articles";
 import { narrowedArticle } from "./shared-beliefs";
 import { perceivedRecord } from "./records";
 import { effective, lineage as kernelLineage } from "../../kernel/cow/read";
@@ -141,7 +141,7 @@ async function wiki(c: Context, q: Static<typeof read>) {
       collections as (${shelf(sql,s,"collection",true)}), latest as (${revisions(sql,s)}), visible as (
         select ${names(sql,v)},epistemic_tier,collection_id,state_seq,literary_turn_seq,tier3_scope,
           coalesce(native_activation->>'presencePolicy','reference_only') presence_policy,
-          (${inEnabledCollection(sql)} and coalesce(native_activation->>'presencePolicy','reference_only')<>'reference_only') enabled,
+          not ${entryEnabled(sql)} paused, ${inEnabledCollection(sql)} book_enabled,
           ceil(octet_length(${v.omniscient ? sql`markdown_template` : visibleText(sql,v)})/4.0)::int estimated_tokens,
           ${v.omniscient ? sql`array(select term from jsonb_array_elements_text(
             coalesce(native_activation#>'{customKeywordRule,terms}',case when legacy_trigger_facet->>'retired' is distinct from 'true'
@@ -151,7 +151,8 @@ async function wiki(c: Context, q: Static<typeof read>) {
             not coalesce((retcon_fence->>'retracted')::boolean,false)) as has_retcon` : sql``}
         from latest where ${visibleDoc(sql,v)}
       )
-      select * from visible where slug>${q.cursor ?? ""}
+      select *, (not paused and book_enabled and presence_policy<>'reference_only') enabled
+      from visible where slug>${q.cursor ?? ""}
         ${resolved ? sql`and (epistemic_tier<>'shared_belief' or slug=any(${[...resolved.keys()]}::text[]))` : sql``}
         ${q.tier ? sql`and epistemic_tier=${q.tier}` : sql``}
         ${q.collectionId ? sql`and collection_id=${q.collectionId}` : sql``}
@@ -510,7 +511,7 @@ export const library: Route[] = [
       latest as (${revisions(sql,s)}), counts as materialized (
         select latest.collection_id,count(*)::int entries,count(*) filter(where needs_public_review)::int reviews,
           count(*) filter(where needs_public_review and ${inEnabledCollection(sql)})::int enabled_reviews,
-          sum(ceil(octet_length(markdown_template)/4.0)) filter(where p.enabled and
+          sum(ceil(octet_length(markdown_template)/4.0)) filter(where p.enabled and ${entryEnabled(sql)} and
             native_activation->>'presencePolicy'<>'reference_only') tokens
         from latest left join page p using(collection_id)
         where not latest.deleted and (p.collection_id is not null or needs_public_review) group by latest.collection_id)

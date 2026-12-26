@@ -1,7 +1,7 @@
 // CORE §§7.2, 8.4. One row per seat and beat. Concurrent opens survive a late statistics update.
 import type { TransactionSql } from "postgres";
 import { applyContinuity, readRetconFences } from "../compiler/fences";
-import { revisions, suppressedLegacy, unboundLegacy, visibleDoc, worldBookDisclaimer } from "../compiler/articles";
+import { entryEnabled, revisions, suppressedLegacy, unboundLegacy, visibleDoc, worldBookDisclaimer } from "../compiler/articles";
 import { compileWikiArticle } from "../compiler";
 import { atomic, lineage, castRole, missing, seatKeys, SeatForbiddenError, viewer, visibleTier, type Db, type WikiScope } from "../search/scope";
 
@@ -83,7 +83,7 @@ export async function readCanonArticleForSeat(sql:Db,s:WikiScope,q:{
     const [info]=await tx`with ${lineage(tx,scope,lens,doc.asOfStateSeq)},
       latest as (${revisions(tx,scope,tx`a.slug=${doc.slug} or a.public_slug=${doc.slug}`)})
       select native_activation,legacy_trigger_facet,${suppressedLegacy(tx,scope)} suppressed
-      from latest where ${visibleDoc(tx,lens)}
+      from latest where ${visibleDoc(tx,lens)} and ${entryEnabled(tx)}
         ${trace ? tx`and ${visibleTier(tx,{...lens,seatRole:trace.seat_role})}` : tx``}
         and state_seq=${doc.stateSeq} and
         ${lens.omniscient ? tx`slug` : tx`coalesce(public_slug,slug)`}=${doc.slug} limit 1`;

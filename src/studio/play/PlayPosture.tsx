@@ -6,16 +6,17 @@ import { ReceiptPortal, Receipts, useReceipts } from "../shell/ReceiptPortal";
 import { ShowrunnerGateContext } from "../shell/lens";
 import { allPages } from "../library/client";
 import { Dialog } from "../components";
-import { useMode } from "../tokens";
+import { Swatch } from "../stage/MindControls";
+import { useMode, type Voice } from "../tokens";
 import { explain, StudioError, words } from "../workshop/http";
 import { ReadStatus, useAction, useRead } from "../workshop/state";
 import { mintClientOpId, type WaitingDecisionItem, type ResolveDecisionReply } from "../live-store";
-import { ChronicleCanvas, type SentInput, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
+import { ChronicleCanvas, type CastColorTarget, type SentInput, compileDisplayStyles, type DisplayStyle } from "./ChronicleCanvas";
 import { FiveChannelComposer } from "./FiveChannelComposer";
 import { PovFolioDrawer } from "./PovFolioDrawer";
 import { ReadingComfort, readComfort, type Settings, type Snippet } from "./ReadingComfort";
 import { RecoveryCard, useDesktop, type ActionHost } from "./TurnActions";
-import { createHttpPlayClient, encode, route, type PlayPostureProps, type TurnInput, type AuthorChannels } from "./client";
+import { createHttpPlayClient, encode, route, type PlayClient, type PlayPostureProps, type TurnInput, type AuthorChannels } from "./client";
 import { LiveTurnStage, NeedsYouNow } from "./LiveTurnStage";
 import { faultKey, useLiveTurn, usePlayStore, useSeatDecision } from "./liveTurn";
 import { ChangesTray, SceneBrief, SceneStrip, useSceneInfo, TableChip, type Round } from "./SceneTools";
@@ -27,6 +28,8 @@ interface ReaderProps extends PlayPostureProps {
   rememberPlay?(target?:PlayReturn):void;
   liveBeat?:number;
   povStatus?:import("preact").ComponentChildren;
+  colorTarget?:CastColorTarget;
+  onColorTarget?(target?:CastColorTarget):void;
   postureMode?: PlayPostureProps["defaultPostureMode"];
   asOfTurnSeq?: number;
   jumpFrom?: Anchor;
@@ -39,7 +42,66 @@ export function PlayPosture(props: ReaderProps) {
   return <Reader key={key} {...props} veilOpen={veilOpen} storageKey={key} />;
 }
 
-interface Actor { entityId: string; canonicalName: string; speakerColor?: string; portraitSha256?: string }
+function ColorEditor({target,client,voice,expectedHeadSeq,close,changed}:{
+  target:CastColorTarget; client:PlayClient; voice:Voice; expectedHeadSeq:number; close():void; changed():void;
+}) {
+  const {busy,error,run}=useAction();
+  const {actorId,color,name}=target;
+  return <Dialog title={"Change Cast Color · "+name} close={close} busy={busy}>
+    <Swatch {...{actorId,busy,client}} speakerColor={color} surfaceVoice={voice}
+      checkPath="/cast/color-check" epoch={expectedHeadSeq} save={speakerColorOklch=>void run(async()=>{
+        const saved=await client.write<{actorId:string;speakerColor:string}>("/cast/"+encode(actorId)+"/settings",
+          {speakerColorOklch,expectedHeadSeq},undefined,"PATCH");
+        if (saved.actorId!==actorId || saved.speakerColor!==speakerColorOklch)
+          throw Error("The saved color did not match your selection. Check the character and try again.");
+        changed();
+        close();
+      })}/>
+    {busy && <p role="status">Saving color…</p>}
+    {error && <p role="alert">{explain(error)}</p>}
+  </Dialog>;
+}
+
+interface Actor {
+  entityId:string; canonicalName:string; knownName?:string; known_name?:string;
+  speakerColor?:string; portraitSha256?:string; demeanor?:string; role?:string;
+}
+// The reader and the shell's empty-scene persona picker can request the same
+// roster. Each viewer-scoped client retains only its latest branch revision.
+type Roster={key:string;controller:AbortController;read:Promise<Map<string,Actor>>;readers:number;ready:boolean};
+const rosters=new WeakMap<PlayClient,Roster>();
+export async function playCast(client:PlayClient,worldId:string,branchId:string,at:number,signal:AbortSignal) {
+  signal.throwIfAborted();
+  const key=JSON.stringify([worldId,branchId,at]);
+  let roster=rosters.get(client);
+  if (roster?.key!==key) {
+    const controller=new AbortController();
+    // /cast puts the viewer's projected display name in canonicalName.
+    // Retain only dialogue fields from the larger Showrunner records.
+    const read=allPages<Actor>(client,"/cast?asOfStateSeq="+at+"&limit=200",controller.signal)
+      .then(rows=>new Map(rows.map(({entityId,canonicalName,known_name,knownName,speakerColor,portraitSha256,demeanor,role})=>
+        [entityId,{entityId,canonicalName,knownName:known_name ?? knownName ?? canonicalName,speakerColor,portraitSha256,demeanor,role}])));
+    roster={key,controller,read,readers:0,ready:false};
+    rosters.set(client,roster);
+  }
+  const entry=roster;
+  entry.readers++;
+  const release=()=>{
+    if (--entry.readers || entry.ready) return;
+    if (rosters.get(client)===entry) rosters.delete(client);
+    entry.controller.abort();
+  };
+  signal.addEventListener("abort",release,{once:true});
+  try {
+    const actors=await entry.read;
+    entry.ready=true;
+    return actors;
+  } finally {
+    signal.removeEventListener("abort",release);
+    if (!signal.aborted) release();
+  }
+}
+
 function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) {
   const { worldId, branchId, seatId, principalKind, veilOpen, storageKey, active = true, live } = props;
   const readOnly=!!props.readOnly || props.asOfTurnSeq!=null;
@@ -250,7 +312,10 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
     return result.values;
   }, [client, active]);
   const values = useMemo(() => ({ ...settings.data, ...overrides }), [settings.data, overrides]);
-  const reading = useMemo(() => readComfort(values), [values]);
+  const reading = useMemo(() => {
+    const preferences=readComfort(values);
+    return {...preferences,portraits:active && !!settings.data && preferences.portraits};
+  }, [values,active,!!settings.data]);
   const styles=useRead(async signal=>{
     if (!active || !settings.data || !reading.displayStyles || !page) return;
     const rules:DisplayStyle[]=[];
@@ -270,16 +335,13 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const system = useMode();
   const mode = reading.mode === "world" ? props.mode ?? "light" : reading.mode === "system" ? system : reading.mode;
   const voice = props.surfaceVoice ?? "parchment";
-  const actors = useRead(async signal => {
-    if (!active || !settings.data || !reading.portraits || !page) return;
-    const cut="?asOfStateSeq="+at;
-    const [cast, images] = await Promise.all([
-      allPages<Actor>(client,"/cast"+cut,signal),
-      allPages<{ targetKind: string; targetId: string; mediaSha256: string }>(client,"/media"+cut,signal),
-    ]);
-    const portraits = new Map(images.filter(m => m.targetKind === "entity_portrait").map(m => [m.targetId, m.mediaSha256]));
-    return new Map(cast.map(a => [a.entityId, { ...a, portraitSha256: portraits.get(a.entityId) }]));
-  }, [client, active, !!settings.data, reading.portraits, !!page, at]);
+  const actors=useRead(async signal=>active && page ? playCast(client,worldId,branchId,at,signal) : undefined,
+    [client,worldId,branchId,at,active,!!page]);
+  const portraits=useRead(async signal=>{
+    if (!page || !reading.portraits) return;
+    const images=await allPages<{targetKind:string;targetId:string;mediaSha256:string}>(client,"/media?asOfStateSeq="+at+"&limit=200",signal);
+    return new Map(images.filter(m=>m.targetKind==="entity_portrait").map(m=>[m.targetId,m.mediaSha256]));
+  },[client,reading.portraits,!!page,at]);
   const newest = page?.items.at(-1);
   const phase1 = live?.phaseB1Status ?? (newest?.turnSeq === latest ? newest.phaseB1Status : undefined);
   const phase2 = live?.phaseB2Status ?? (newest?.turnSeq === latest ? newest.phaseB2Status : undefined);
@@ -425,7 +487,9 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
         {stageMove && !seatId && <span>Choose a seat to stage a move.</span>}
         {waiting && seatId && <span>Waiting for the active seat.</span>}
         {table.error && <ReadStatus label="Table turn" {...table}/>}
-        {actors.error && <ReadStatus label="Portraits" {...actors}/>}
+        {(!folio || assistant) && props.povStatus}
+        {actors.error && <ReadStatus label="Cast" {...actors}/>}
+        {portraits.error && <ReadStatus label="Portraits" {...portraits}/>}
         {styles.error && <ReadStatus label="Display Styles" {...styles}/>}
 
         {pointOfView.error && <ReadStatus label="Point of view" {...pointOfView}/>}
@@ -448,6 +512,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
           refresh={() => void shelf.load(shelf.failure!.seek)} />}
       </div>
       {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, following, storageKey }} turns={page.items} target={target}
+        portraits={portraits.data} onSwitchPov={owner && active ? props.onSeatChange : undefined}
+        onChangeCastColor={owner && active ? props.onColorTarget : undefined}
         onOpenMind={openMind} povEntityId={props.explicitStepSeatId?.replace(/^(?:character|ensemble|understudy|player):/,"") ?? pointOfView.data?.activePovEntityId ?? undefined}
         onPinToCaseboard={pin=>client.write("/caseboard/pins",pin)}
         live={live && { ...live, parts, recovery, thinking: veilOpen && !work.current ? live.thinking : undefined,
@@ -501,6 +567,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
         <ReadStatus label="Reading settings" {...settings} />
       </Dialog>}
       {comfort && settings.data && <ReadingComfort reading={reading} save={save} close={() => adjust(false)} />}
+      {active && owner && veilOpen && props.colorTarget && <ColorEditor target={props.colorTarget}
+        {...{client,voice,expectedHeadSeq}} close={()=>props.onColorTarget?.()} changed={live?.refresh ?? refresh}/>}
     </div>
     {wide && active && (folio || assistant) && <aside class="play-folio" aria-label="Reading companion">
       <div class="play-dock-tabs">

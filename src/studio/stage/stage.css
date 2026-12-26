@@ -428,6 +428,10 @@
 .mind-ratio span:nth-child(4) { background:var(--accent); }
 .mind-zones { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr)); gap:8px; }
 .mind-zones small { display:block; font-variant-numeric:tabular-nums; }
+.mind-audit { padding-block:var(--space-3); border-block:1px solid var(--border-subtle); }
+.mind-audit .row { justify-content:space-between; }
+.mind-dossier .mind-audit dl { grid-template-columns:minmax(0,1fr) auto; margin-top:var(--space-2); }
+.mind-audit dd { text-align:end; font-variant-numeric:tabular-nums; }
 .st-stage :is(.cast-roster,.mind-dossier,.mind-matrix,.st-identity) :is(button,summary,input,select) {
   min-width:44px; min-height:44px; max-width:100%; white-space:normal;
 }

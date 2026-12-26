@@ -15,7 +15,7 @@ const triggers={...policies,graph_bound:"Scene connection",always_on:"Always Act
 const dropReasons: Record<string, string> = {
   outlet_only: "Included through a named outlet",
   inclusion_group: "Another article in the same group was chosen",
-  cooldown: "Waiting for cooldown",
+  cooldown: "Waiting for the next eligible turn",
   probability: "Skipped by chance roll",
 };
 interface Simulation {
@@ -30,19 +30,24 @@ export const defaultRule:Rule={presencePolicy:"when_connected_to_scene",boundEnt
   audienceLayers:["company","gm","narrator","public_cast"]};
 
 interface Access { base: string; lens: Lens }
-export function Subjects({ base, lens, selected, change,kinds }: Access & {
-  kinds?:string; selected: readonly string[]; change(ids: string[]): void;
+interface Subject { entityId:string;displayName:string }
+export function Subjects({ base, lens, selected, change,kinds,head,pickPlace }: Access & {
+  kinds?:string; selected: readonly string[]; change(ids: string[],item:Subject): void;
+  head?:number;pickPlace?:boolean;
 }) {
   const pages = usePages();
   const [q,find]=useState("");
-  const subjects=useRead(signal=>lens.get<KeysetPageReply<{entityId:string;displayName:string}>>(base+"/entities/picker"+
-    query({q,kinds,cursor:pages.cursor,limit:25}),signal),[base,pages.cursor,kinds,q],q ? 180 : 0);
+  const subjects=useRead(signal=>lens.get<KeysetPageReply<Subject>>(base+"/entities/picker"+
+    query({q,kinds,cursor:pages.cursor,limit:25,asOfStateSeq:head}),signal),[base,pages.cursor,kinds,q,head],q ? 180 : 0);
   return <div class="row">
-    <input type="search" aria-label="Search scene subjects" value={q} onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
+    <input type="search" aria-label={pickPlace ? "Search places" : "Search scene subjects"} value={q}
+      placeholder={pickPlace ? "Search places" : "Search scene subjects"} onInput={e=>{find(e.currentTarget.value);pages.reset();}}/>
     {!subjects.data ? <ReadStatus {...subjects} label="Scene subjects"/> : <>
-    {subjects.data.items.map(s => <label>
+    {subjects.data.items.map(s => pickPlace ?
+      <button type="button" key={s.entityId} aria-pressed={selected.includes(s.entityId)}
+        onClick={()=>change([s.entityId],s)}>{words(s.displayName,"Place")}</button> : <label key={s.entityId}>
       <input type="checkbox" checked={selected.includes(s.entityId)} onChange={e => change(e.currentTarget.checked ?
-        [...selected, s.entityId] : selected.filter(id => id !== s.entityId))} />
+        [...selected, s.entityId] : selected.filter(id => id !== s.entityId),s)} />
       {words(s.displayName, "World record")}
     </label>)}
     {!subjects.data.items.length && <p>No visible subjects on this page.</p>}
@@ -95,22 +100,30 @@ export function CollectionForm({ base, lens, item, save, busy }: Access & {
   </form>;
 }
 
+type Sample={sampleText:string;presentEntityIds:string[];place?:Subject;prior:string};
 export function WikiActivationSimulator({ base, lens, open, head, titles }: {
-  base: string; lens: Lens; open(slug: string): void; head: number;
+  base: string; lens: Lens; open(slug: string): void; head?: number;
   titles: ReadonlyMap<string, string>;
 }) {
   const pages = usePages();
-  const [beat, set] = useState("");
-  const [present, include] = useState<string[]>([]);
-  const [choosing, choose] = useState(false);
-  const [sample,test]=useState<{sampleText:string;presentEntityIds:string[]}>();
+  const [draft,set]=useState<Sample>({sampleText:"",presentEntityIds:[],prior:""});
+  const [choosing,choose]=useState<"place"|"present">();
+  const [submitted,test]=useState<Sample>();
   const [automatic,live]=useState(false);
-  function update(text:string,ids:string[],auto=automatic) {
+  function update(fields:Partial<Sample>) {
     pages.reset();
-    test(auto && text.trim() ? {sampleText:text,presentEntityIds:ids} : undefined);
+    set({...draft,...fields});
+    test(undefined);
   }
-  const matches=useRead(async signal=>sample && lens.post<Simulation>(base+"/wiki/simulate-activation",
-    {...sample,cursor:pages.cursor,limit:50,asOfStateSeq:head},signal),[sample,base,lens.full,lens.step,head,pages.cursor],automatic && !pages.cursor ? 350 : 0);
+  const sample=automatic && draft.sampleText.trim() ? draft : submitted;
+  const matches=useRead(async signal=>{
+    if (!sample || !lens.full || head==null) return;
+    const {sampleText,presentEntityIds,place,prior}=sample;
+    const priorTurns=prior.trim() ? prior.split(/\r?\n/).filter(line=>line.trim()) : undefined;
+    return lens.post<Simulation>(base+"/wiki/simulate-activation",
+      {sampleText,presentEntityIds,placeId:place?.entityId,priorTurns,cursor:pages.cursor,limit:50,asOfStateSeq:head},signal);
+  },[sample,base,lens.full,lens.step,head,pages.cursor],automatic && !pages.cursor ? 350 : 0);
+  if (!lens.full) return null;
   const result = matches.data;
   const excluded = result?.membraneExcludedSlugs;
   const overflow = (result?.dropped ?? []).filter(d => d.reason === "inline_budget");
@@ -119,13 +132,24 @@ export function WikiActivationSimulator({ base, lens, open, head, titles }: {
   return <section class="wiki-tester">
     <div class="stack wiki-card">
     <h3>Activation Tester</h3>
-    <label class="stack">Sample beat<textarea rows={8} value={beat} onInput={e => { set(e.currentTarget.value);update(e.currentTarget.value,present); }} /></label>
-    <button aria-expanded={choosing} onClick={() => choose(!choosing)}>Present in this beat ({present.length})</button>
-    {choosing && <Subjects base={base} lens={lens} selected={present}
-      change={ids => { include(ids);update(beat,ids); }} />}
-    <label><input type="checkbox" checked={automatic} onChange={e=>{live(e.currentTarget.checked);update(beat,present,e.currentTarget.checked);}}/>Update while typing</label>
-    <button class="primary" disabled={!beat.trim() || !!sample && !result && !matches.error} onClick={()=>{
-      pages.reset();test({ sampleText: beat, presentEntityIds: present });
+    <label class="stack">Sample beat<textarea rows={5} value={draft.sampleText} onInput={e=>update({sampleText:e.currentTarget.value})}/></label>
+    <div class="row">
+      <button aria-expanded={choosing==="place"} onClick={()=>choose(choosing==="place" ? undefined : "place")}>
+        {draft.place ? "Place · "+words(draft.place.displayName,"Selected place") : "Choose a place"}</button>
+      {draft.place && <button onClick={()=>update({place:undefined})}>Clear place</button>}
+    </div>
+    {choosing==="place" && head!=null && <Subjects {...{base,lens,head}} kinds="place" pickPlace
+      selected={draft.place ? [draft.place.entityId] : []} change={(_,place)=>{update({place});choose(undefined);}}/>}
+    <button aria-expanded={choosing==="present"} onClick={()=>choose(choosing==="present" ? undefined : "present")}>
+      Present in this beat ({draft.presentEntityIds.length})</button>
+    {choosing==="present" && head!=null && <Subjects {...{base,lens,head}} selected={draft.presentEntityIds}
+      change={presentEntityIds=>update({presentEntityIds})}/>}
+    <label class="stack">Prior turns<textarea rows={3} value={draft.prior} onInput={e=>update({prior:e.currentTarget.value})}/>
+      <small>One turn per line, newest first. Leave blank to use recent story turns.</small></label>
+    <label><input type="checkbox" checked={automatic} onChange={e=>{live(e.currentTarget.checked);test(undefined);pages.reset();}}/>Update while typing</label>
+    <button class="primary" disabled={head==null || !draft.sampleText.trim() || !!sample && !result && !matches.error} onClick={()=>{
+      if (sample && !pages.previous) matches.refresh();
+      else {pages.reset();test(draft);}
     }}>Test What Activates on This Beat</button></div>
     <div class="stack wiki-card"><h3>Ignited books &amp; entries</h3>
     {!sample ? <p>Enter a beat and run the tester to see which rules match and what fits the inline budget.</p> : !result ? <ReadStatus {...matches} label="Activation" /> : <div class="stack" aria-live="polite">

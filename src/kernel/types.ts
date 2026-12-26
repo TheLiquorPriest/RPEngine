@@ -181,7 +181,7 @@ export const tier3SharedBeliefScopeSchema = obj({ scopeKind: oneOf(["everyone", 
 export type Tier3SharedBeliefScope = Immutable<Static<typeof tier3SharedBeliefScopeSchema>>;
 export const nativePresencePolicySchema = oneOf(["always_active", "when_connected_to_scene", "reference_only"]);
 export type NativePresencePolicy = Static<typeof nativePresencePolicySchema>;
-export const nativeCanonActivationSchema = obj({ presencePolicy: nativePresencePolicySchema, boundEntityIds: ids,
+export const nativeCanonActivationSchema = obj({ presencePolicy: nativePresencePolicySchema, paused: opt(bool()), boundEntityIds: ids,
   customKeywordRule: opt(obj({ matchMode: oneOf(["any", "all", "re2"]), terms: arr(name, { minItems: 1 }),
     caseSensitive: bool(), wholeWord: bool() })), vectorSemanticEnabled: bool(),
   audienceLayers: arr(oneOf(["company", "narrator", "gm", "public_cast"])) });

@@ -7,6 +7,7 @@ import { ViewSpecRenderer, type ViewHost } from "../components";
 import { parcelScale, panelPath, usePanels, type Panel } from "../stage/StagePanels";
 import { useUnsavedChanges } from "../shell/SheetStack";
 import { SectionTabs } from "../shell/SectionTabs";
+import { useDesktop } from "../play/TurnActions";
 import { Activation, BookHeader, Books, enabled, Entries, tiers, useBookActions, views, type Entry, type View } from "./WorldBooks";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { collectionPage, type CollectionPage, explain, words } from "../workshop/http";
@@ -279,7 +280,7 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
     </div>
     <div class="wiki-strip">
       <strong>Activation &amp; Visibility</strong>
-      <Activation entry={{...a,presencePolicy:a.nativeActivation?.presencePolicy}}/>
+      <Activation entry={{...a,presencePolicy:a.nativeActivation?.presencePolicy,paused:a.nativeActivation?.paused}}/>
       {a.epistemicTier && <span>{tiers[a.epistemicTier]}</span>}
       {a.needsPublicReview && <span>Needs Public Review</span>}
     </div>
@@ -344,7 +345,7 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
   const [cut,travel]=useState<number>(),[compare,versus]=useState<number>();
   const [slug,select]=useState(p.focusId);
   const [zone,drill]=useState<"shelf"|"entries"|"reading">(p.focusId ? "reading" : retconTab() ? "entries" : "shelf");
-  const [tab,show]=useState(p.subRoute==="collections" ? 1 : p.subRoute==="governance" ? 2 : 0);
+  const [requested,show]=useState(p.subRoute==="collections" ? 1 : p.subRoute==="governance" ? 2 : 0);
   const [tool,setTool]=useState<string|undefined>(p.subRoute);
   const [popover,reveal]=useState<"lens"|"history">();
   const [wizard,bind]=useState(false);
@@ -357,6 +358,13 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
   },[]);
   const live=p.asOfTurnSeq==null && !p.readOnly && cut==null;
   const manage=live && lens.full;
+  const tabs=["World Books","Activation Tester","Proposals & Retcons"];
+  const visibleTabs=manage ? [0,1,2] : [0,2];
+  const tab=visibleTabs.includes(requested) ? requested : 0;
+  const activeTab=visibleTabs.indexOf(tab);
+  const desktop=useDesktop();
+  const testing=manage && tab===1;
+  const showShelf=testing ? desktop : tab===0 && (wide || zone==="shelf");
   const collectionId=selected?.collectionId;
   function reset() {pages.reset();select(undefined);setTool(undefined);}
   function browse(next:View,row?:Collection) {
@@ -371,7 +379,7 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
     ...lensQuery,asOfTurnSeq:p.asOfTurnSeq,limit:50}),signal),[base,p.asOfTurnSeq,mode]);
   const head=latest.data?.asOfTurnSeq,state=latest.data?.asOfStateSeq;
   const at=cut ?? head;
-  const booking=tab===0 && lens.full;
+  const booking=showShelf && lens.full;
   const collections=useRead(async signal=>booking ? collectionPage(await lens.get<CollectionPage<Collection>>(
     base+"/wiki/collections"+query({q:bookQuery.trim() || undefined,cursor:books.cursor,limit:50,asOfTurnSeq:cut ?? p.asOfTurnSeq}),
     signal)) : undefined,[booking,base,bookQuery,books.cursor,cut,p.asOfTurnSeq],bookQuery ? 180 : 0);
@@ -395,11 +403,11 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
   const label=currentBook?.title ?? views[view];
   const current=slug ?? data?.items[0]?.slug;
   const edit=(name:string)=>guard(()=>{setTool(name);drill("reading");reveal(undefined);show(0);});
-  const selectTab=(index:number)=>guard(()=>{show(index);reveal(undefined);setTool(undefined);});
+  const selectTab=(index:number)=>guard(()=>{show(visibleTabs[index]);reveal(undefined);setTool(undefined);});
   return <div class="wiki-workspace" ref={shelf}>
     <header class="wiki-header">
-      <SectionTabs id={id} label="World Books" titles={["World Books","Activation Tester","Proposals & Retcons"]}
-        active={tab} select={selectTab}/>
+      <SectionTabs id={id} label="World Books" titles={visibleTabs.map(i=>tabs[i])}
+        active={activeTab} select={selectTab}/>
       <div class="row">
         <button aria-expanded={popover==="lens"} onClick={()=>reveal(popover==="lens" ? undefined : "lens")}>Lens</button>
         <button aria-expanded={popover==="history"} onClick={()=>reveal(popover==="history" ? undefined : "history")}>
@@ -428,17 +436,15 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
     </header>
     {cut!=null && <p>Reading {turn(cut)} · Read only</p>}
     {wizard && manage && <BindingWizard {...ctx} collectionId={collectionId} close={()=>bind(false)}/>}
-    <div id={id} role="tabpanel" aria-labelledby={id+"-"+tab}>
-      {tab!==0 && state==null ? <ReadStatus {...latest} label="World Books"/> :
-        tab===1 ? reader.owner && live ? <WikiActivationSimulator {...ctx}/> :
-          <p>Activation Tester is available to the owner at the latest turn.</p> :
-        tab===2 ? manage ? <WikiGovernance {...ctx} retcons={()=>browse("retcons")}/> :
+    <div id={id} role="tabpanel" aria-labelledby={id+"-"+activeTab}>
+      {tab===2 ? state==null ? <ReadStatus {...latest} label="World Books"/> :
+        manage ? <WikiGovernance {...ctx} retcons={()=>browse("retcons")}/> :
           <p>Proposals and retcons require the owner’s open lens at the latest turn.</p> :
         <>
           {manage && actions.status}
           {!latest.data && <ReadStatus {...latest} label="World Books"/>}
-          <div class="wiki-zones">
-            {(wide || zone==="shelf") && <aside key="shelf" class="stack bookshelf">
+          <div class={testing ? "wiki-zones with-tester" : "wiki-zones"}>
+            {showShelf && <aside key="shelf" class="stack bookshelf">
               <h3>Smart Views</h3>
               {Object.entries(views).filter(([key])=>key==="all" || lens.full).map(([key,title])=>
                 <button key={key} aria-pressed={!selected && view===key} onClick={()=>browse(key as View)}>{title}</button>)}
@@ -457,7 +463,8 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
                 <button disabled={busy} onClick={()=>bind(true)}>Graph-Binding Wizard</button>
               </>}
             </aside>}
-            {(wide || zone==="entries") && <section class="stack book-entries" key="entries">
+            {testing && <WikiActivationSimulator key="tester" {...ctx} head={state}/>}
+            {!testing && (wide || zone==="entries") && <section class="stack book-entries" key="entries">
               {!wide && <button onClick={()=>guard(()=>drill("shelf"))}>← Back to Bookshelf</button>}
               <h2>{label}</h2>
               {currentBook && manage && state!=null && <BookHeader book={currentBook} actions={actions} key={collectionId}/>}
@@ -479,14 +486,14 @@ function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Rea
                 <PageButtons {...pages} next={data.nextCursor} move={cursor=>guard(()=>{pages.move(cursor);select(undefined);setTool(undefined);})}/>
               </>}
             </section>}
-            {(wide || zone==="reading") && <section class="stack book-reader" key="reader">
+            {!testing && (wide || zone==="reading") && <section class="stack book-reader" key="reader">
               {!wide && <button onClick={()=>guard(()=>{drill("entries");setTool(undefined);})}>← Back to {label}</button>}
               {state!=null && (tool==="templates" && manage ? <Templates {...ctx}/> :
                 tool==="create" && manage ? <EditArticle ctx={ctx}/> :
                 tool==="perspectives" && live ? <Perspectives ctx={ctx}/> :
                 current && data && at!=null ? <Reading key={current} ctx={ctx} slug={current} at={at} compare={compare}
                   realityId={data.realityId} lensQuery={lensQuery}/> :
-                data ? <p>Choose another book or change your search.</p> : !wide && <ReadStatus {...page} label="Entries"/>)}
+                data ? <div class="wiki-card"><p>Choose another book or change your search.</p></div> : !wide && <ReadStatus {...page} label="Entries"/>)}
             </section>}
           </div>
         </>}

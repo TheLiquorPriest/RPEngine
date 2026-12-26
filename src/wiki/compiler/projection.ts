@@ -15,7 +15,7 @@ import { omniscient } from "../../macros/evaluator/context";
 import { formatMacroValue } from "../../macros/evaluator/render";
 import { allowed, effectiveTwinAcl, invalid, lineage, noHiddenTwin, type Db, type Viewer, type WikiScope } from "../search/scope";
 import { expandLegacyOutlets, outletKeys } from "../activation/rules";
-import { revisions, safeNames, visibleDoc, visibleText } from "./articles";
+import { entryEnabled, revisions, safeNames, visibleDoc, visibleText } from "./articles";
 
 export function macroContext(s: WikiScope, v: Viewer, seq: number, site: string): MacroEvalContext {
   return {
@@ -83,7 +83,7 @@ export async function projectedTwins(sql: Db, s: WikiScope, v: Viewer, seq: numb
 // An explicit migration preview looks up only active read-only providers. Build
 // each audience's graph from its own visible fragments before following links.
 export function outletProvider(sql:Db) {
-  return sql`legacy_trigger_facet->>'readOnlyMigrationFacet'='true' and legacy_trigger_facet->>'retired'='false'
+  return sql`${entryEnabled(sql)} and legacy_trigger_facet->>'readOnlyMigrationFacet'='true' and legacy_trigger_facet->>'retired'='false'
     and (legacy_trigger_facet->>'fallbackOnlyWhenUnbound'<>'true' or jsonb_array_length(native_activation->'boundEntityIds')=0)
     and legacy_trigger_facet->>'outletName'<>''`;
 }

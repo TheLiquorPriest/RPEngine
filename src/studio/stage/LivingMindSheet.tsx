@@ -27,7 +27,7 @@ type Subject = { actorId: string; root: string; head: number };
 const tierNames = { principal: "Principal", ensemble_member: "Supporting Ensemble Group", extra: "Extra", parked: "Parked" };
 const lenses = ["Right Now", "What They Know", "What They Remember", "In the World","My Persona"] as const;
 function Identity({ subject, person, world, people }: { people:readonly Person[]; subject: Subject; person?: Person; world: Mind["inTheWorld"] }) {
-  const { save, busy, onStepIntoSeat, media, veilOpen, crystallize } = useStage();
+  const { save, busy, onStepIntoSeat, media, veilOpen, crystallize, client, path, epoch, surfaceVoice } = useStage();
   const { root, actorId, head } = subject;
   const photos = useStageRead<Page<{ targetKind: string; mediaSha256: string }>>(veilOpen && !person?.portraitMediaSha256 ?
     query("media", { targetId: actorId }) : undefined);
@@ -68,7 +68,8 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
           spirit:"Actions must follow your stated intent.",free:"The character acts during your delegated span."}[world.understudyMode]}</small>
       </label>}
     </div>
-    <Swatch person={person} actorId={actorId} save={speakerColorOklch=>void configure({speakerColorOklch})}/></>}
+    <Swatch {...{actorId,busy,client,epoch,surfaceVoice}} speakerColor={person?.speakerColor}
+      checkPath={path("cast/color-check")} save={speakerColorOklch=>void configure({speakerColorOklch})}/></>}
   </div>;
 }
 function Slot({ slot, subject }: { slot: Tier1WorkingSlot; subject: Subject }) {
@@ -319,9 +320,11 @@ export function LivingMindSheet() {
     <div class="row"><button onClick={()=>{edit(undefined);go("cast");}}>← Cast Roster</button>
       {!readOnly && (veilOpen || own) && <button aria-expanded={editing===id} onClick={()=>edit(editing===id ? undefined : id)}>
         {editing===id ? "View Dossier" : veilOpen ? "Character Settings & Editing" : "My Persona"}</button>}</div>
-    {(editing===id || readOnly) && head!=null ? !veilOpen && own && !readOnly ?
-      <SeatPersona key={id} actorId={id} head={head}/> : <Sheet people={people} head={head} key={id} actorId={id} person={person}/> :
-      !readOnly ? <CastMindDossier key={id} actorId={id} people={people}/> : <Status read={cast} label="Cast"/>}
+    {!readOnly && editing===id && (veilOpen || own) ?
+      head==null ? <Status read={cast} label="Cast"/> : veilOpen ?
+        <Sheet people={people} head={head} key={id} actorId={id} person={person}/> :
+        <SeatPersona key={id} actorId={id} head={head}/> :
+      <CastMindDossier key={id} actorId={id} people={people}/>}
   </section>;
   const groups=["In Current Scene","Principals","Supporting"];
   const seen=new Set<string>();

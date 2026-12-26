@@ -9,7 +9,7 @@ import { allPages, collectionPage, FirstRunOnboarding, TableJoinScreen, WorldLib
 import type { CampfireScene } from "../stage/client";
 import type { Settings } from "../play/ReadingComfort";
 import { ReadOnlyStory, useSceneInfo } from "../play/SceneTools";
-import { PlayPosture, running, type LiveStory, type ChroniclePage } from "../play";
+import { PlayPosture, playCast, running, type LiveStory, type ChroniclePage } from "../play";
 import { restoreAnchor, type Anchor } from "../play/window";
 import { StagePosture, type StageClient } from "../stage";
 import { recordChange, storyClient } from "./storyClient";
@@ -277,6 +277,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
   const home=worldId?"#/w/"+enc(worldId)+"/b/"+enc(branchId):"";
   const base=worldId?"/worlds/"+enc(worldId)+"/branches/"+enc(branchId):"";
   const [modal,dialog]=useState<Modal>();
+  const [colorTarget,editColor]=useState<import("../play/ChronicleCanvas").CastColorTarget>();
   const [dock,toggle]=useState(false);
   const close=()=>dialog(undefined);
   const [preview,step]=useState<{home:string;seat:Seat;from:string}>();
@@ -370,6 +371,9 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       if (at!=null && path.startsWith(base+"/")) {
         const [url,q]=path.split("?"),p=new URLSearchParams(q);
         if (turn!=null && url===base+"/chronicle") p.set("beforeTurnSeq",String(Math.min(turn+1,Number(p.get("beforeTurnSeq") ?? turn+1))));
+        // Historical POV comes from that turn unless a grant or Keyhole pins the viewer.
+        else if (turn!=null && url.endsWith("/mind-dossier"))
+          return requests({...identity,seatId:session.seatId ?? seat?.id},true).get<T>(path,signal);
         else if (url.endsWith("/mind-dossier") || url.endsWith("/waking-context-preview")) return client.get<T>(path,signal,step);
         else if (/^\/(entities|cast|places|viewspecs|belongings|story|decisions|staged-adjustments|media|pictures|play\/quests)(\/|$)/.test(url.slice(base.length))) {
           p.delete("asOfTurnSeq");
@@ -385,7 +389,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       return result;
     },
     watch:(_w,_b,refresh)=>catalog?.subscribe(()=>{if (!paused.current && turn==null) refresh();}) ?? (()=>{}),
-  }),[client,catalog,turn,at]);
+  }),[client,catalog,turn,at,seat?.id]);
   const latest=page?.items.at(-1);
   const interruption=(page?.scene?.recovery ?? page?.recovery)?.faultKind;
   const phase=turn!=null ? "Read-only" : !page ? "…" : running(page.scene?.activeTurn) ? "Working…" :
@@ -433,6 +437,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
   function exit() {step(undefined);go(preview?.from ?? home+"/play");}
   function lower() {
     guard(()=>{
+      editColor(undefined);
       step(undefined);
       veil.change(false);
       close();
@@ -440,6 +445,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     });
   }
   function keepDown() {
+    editColor(undefined);
     close();
     if (needsPeek) {retain(undefined);location.replace(home+(section==="stage"?"/stage/live":"/play"));}
   }
@@ -475,6 +481,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     if (home!==persona?.home) choosePersona(undefined);
     if (story && !restricted && !system) try {localStorage.setItem("studio:"+session.sessionId,hash);} catch { /* Private browsing */ }
     if (!tabChange) window.scrollTo(0,!utility && story ? offset.current : 0);
+    editColor(undefined);
     close();
   },[hash]);
   useEffect(()=>{if (section==="play") remember(readerEpoch);},[section,readerEpoch]);
@@ -565,9 +572,9 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
   const onStage=turn==null ? page?.scene?.onStage : undefined;
   const needCast=showPlay && turn==null && !restricted && !!page && !onStage?.length;
   const people=useRead(async signal=>{
-    if (!needCast) return;
-    const cast=await allPages<{entityId:string;canonicalName:string}>(pov,"/cast?asOfStateSeq="+at,signal);
-    return cast.map(a=>({seatId:a.entityId,name:a.canonicalName}));
+    if (!needCast || at==null) return;
+    const cast=await playCast(pov,worldId,branchId,at,signal);
+    return [...cast.values()].map(a=>({seatId:a.entityId,name:a.knownName ?? a.canonicalName}));
   },[pov,needCast,at]);
   const personas=onStage?.length ? onStage.map(a=>({seatId:a.seatId,name:a.displayName})) : people.data;
   const whispers=turn!=null ? undefined : page?.scene?.lines?.filter(line=>line.private && scope.seatId &&
@@ -624,6 +631,10 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       mode={mode} client={reading} povClient={pov} surfaceVoice={world.data?.surfaceVoice}
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
       onSeatChange={showPlay && !restricted && !readOnly ? selectPov : undefined} povStatus={povStatus}
+      colorTarget={colorTarget} onColorTarget={showPlay && !restricted && !readOnly ? target=>{
+        editColor(target);
+        if (target && !veilOpen) dialog("peek");
+      } : undefined}
       initialPage={showPlay && turn==null && !jump && !restoreAnchor(anchorKey) ? live.initial : undefined}
       live={turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,
         phaseB2Status:latest?.phaseB2Status,scene:page.scene,working:page.scene?.working,turnSeq:page.scene?.turnSeq,

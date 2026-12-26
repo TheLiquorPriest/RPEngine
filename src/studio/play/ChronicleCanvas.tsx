@@ -105,10 +105,14 @@ function displayBeat(beat:IllustratedBeat,rules:Rules|undefined,depth:number,liv
 }
 
 export type SentInput = { turnSeq: number; takeId: string; author: AuthorChannels; direct?: boolean };
+export type CastColorTarget = { actorId:string; name:string; color:string };
 export interface CanvasProps {
   povEntityId?:string;
   onPinToCaseboard?:PinArtifact;
   onOpenMind?(actorId:string):void;
+  onSwitchPov?(actorId:string):void;
+  onChangeCastColor?(target:CastColorTarget):void;
+  portraits?:ReadonlyMap<string,string>;
   sent?: SentInput;
   stagedMove?: string;
   rules?: Rules;
@@ -130,15 +134,16 @@ export interface CanvasProps {
   onOpenStage: PlayPostureProps["onOpenStage"];
   actors?: ReadonlyMap<string, { canonicalName: string; knownName?:string; known_name?:string; demeanor?:string; role?:string; speakerColor?: string; portraitSha256?: string }>;
 }
-type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors" | "rules" | "onOpenMind" | "onPinToCaseboard"> &
+type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors" | "portraits" | "rules" |
+  "onOpenMind" | "onPinToCaseboard" | "onSwitchPov" | "onChangeCastColor"> &
   { client: PlayClient; open:boolean; viewer?:string; colors:ReadonlyMap<string,string> };
 
 function Dialogue({speaker,text,style}:{speaker:Speaker;text:string;style:Style}) {
   const {reading,client,voice,mode}=style;
   const id=speaker.speakerEntityId,actor=style.actors?.get(id);
   const name=words(actor?.known_name ?? actor?.knownName ?? speaker.speakerName ?? (style.open?actor?.canonicalName:undefined) ?? "","Speaker");
-  const portrait=speaker.portraitSha256 ?? actor?.portraitSha256;
-  const color=castInk(speaker.speakerColor) ?? style.colors.get(id) ?? fallbackCastInk(id);
+  const portrait=reading.portraits ? speaker.portraitSha256 ?? style.portraits?.get(id) ?? actor?.portraitSha256 : undefined;
+  const color=castInk(actor?.speakerColor) ?? castInk(speaker.speakerColor) ?? style.colors.get(id) ?? fallbackCastInk(id);
   const ink=resolveDialogueStyle(color,PALETTES[voice][mode]["--bg-canvas"],reading.ink);
   const ref=useRef<HTMLSpanElement>(null),card=useRef<HTMLSpanElement>(null);
   const timer=useRef<number|undefined>(undefined);
@@ -173,7 +178,7 @@ function Dialogue({speaker,text,style}:{speaker:Speaker;text:string;style:Style}
       data-dialogue-voice={reading.dialogueVoice ?? "optical"} style={ink} onClick={()=>{
         window.clearTimeout(timer.current);if (!window.getSelection()?.toString()) set(true);
       }} onKeyDown={e=>{if(e.key==="Enter" || e.key===" "){e.preventDefault();set(!show);}}}>
-      {reading.portraits && portrait && <Illustration client={client} hash={portrait} portrait alt={name}/>}
+      {portrait && <Illustration client={client} hash={portrait} portrait alt={name}/>}
       {reading.ink==="subtle" && <span class="play-speaker">{name} </span>}
       {reading.ink==="vivid" && text.startsWith('"') && text.endsWith('"') && text.length>1?"“"+text.slice(1,-1)+"”":text}
     </span>
@@ -186,6 +191,8 @@ function Dialogue({speaker,text,style}:{speaker:Speaker;text:string;style:Style}
         if (style.onOpenMind) style.onOpenMind(id);
         else location.hash=location.hash.split("/play")[0]+"/world/cast/"+encodeURIComponent(id);
       }}>Open Mind →</button>
+      {style.onSwitchPov && <button onClick={()=>{hide();style.onSwitchPov?.(id);}}>Switch Active POV</button>}
+      {style.onChangeCastColor && <button onClick={()=>{hide();style.onChangeCastColor?.({actorId:id,name,color});}}>Change Cast Color</button>}
     </span>}
   </span>;
 }
@@ -348,7 +355,12 @@ export function ChronicleCanvas(canvas: CanvasProps) {
   const colors=useMemo(()=>allocateCastColorsOklch([...(canvas.actors?.keys() ?? [])],
     new Map([...(canvas.actors ?? [])].map(([id,a])=>[id,a.speakerColor ?? ""]))),[canvas.actors]);
   const pin:PinArtifact=canvas.onPinToCaseboard ?? (body=>host.client.write("/caseboard/pins",body));
-  const style = { colors,open:host.open,viewer:canvas.povEntityId ?? host.seatId?.replace(/^(?:character|ensemble|understudy|player):/,""),onOpenMind:canvas.onOpenMind,onPinToCaseboard:host.readOnly?undefined:pin,rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
+  const editable=host.owner && !host.readOnly;
+  const style:Style = { colors,open:host.open,viewer:canvas.povEntityId ?? host.seatId?.replace(/^(?:character|ensemble|understudy|player):/,""),
+    onOpenMind:canvas.onOpenMind,onPinToCaseboard:host.readOnly?undefined:pin,
+    onSwitchPov:editable ? canvas.onSwitchPov : undefined,onChangeCastColor:editable ? canvas.onChangeCastColor : undefined,
+    rules:canvas.reading.displayStyles ? canvas.rules : undefined,reading:canvas.reading,mode:canvas.mode,
+    voice:canvas.voice,client:host.client,actors:canvas.actors,portraits:canvas.portraits };
   const heights = useMemo(() => new Heights(turns.length), [turns]);
   const pending = useRef<Anchor | undefined>(undefined);
   const lastClientHeight = useRef(0);

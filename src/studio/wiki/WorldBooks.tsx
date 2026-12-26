@@ -1,15 +1,14 @@
 // UX §13.7 and API §13.1. A book and its switch are separate keyboard
 // stops. Entry changes preserve the complete activation rule at the read cut.
-import { useRef, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import type { NativeCanonActivation } from "../../kernel/types";
 import { explain, words } from "../workshop/http";
 import { useAction } from "../workshop/state";
 import { CollectionForm, type Collection } from "./WikiActivationSimulator";
 import { enc, query, type Lens } from "./reader";
 
-type Policy=NativeCanonActivation["presencePolicy"];
 export interface Entry {
-  slug:string;title:string;enabled?:boolean;presencePolicy?:string;estimatedTokens?:number;
+  slug:string;title:string;paused?:boolean;bookEnabled?:boolean;presencePolicy?:string;estimatedTokens?:number;
   keywords?:readonly string[];epistemicTier?:string;needsPublicReview?:boolean;collectionId?:string;
 }
 export const tiers={objective_truth:"Objective Truth",meta_secret:"Behind the Curtain",shared_belief:"Shared & Faction Belief"};
@@ -22,7 +21,8 @@ export function Activation({entry}:{entry:Entry}) {
     entry.presencePolicy==="always_active" ? ["info","● Always Active"] :
     entry.presencePolicy==="when_connected_to_scene" ? ["pos","◆ Keyword/Scene-Bound"] :
     entry.presencePolicy==="reference_only" ? ["muted","○ Reference Only"] : ["muted","Reader view"];
-  return <span class="wiki-trigger" data-mark={tone}>{label}</span>;
+  return <span class="wiki-trigger" data-mark={tone}>{label}
+    {entry.paused ? " · Entry paused" : entry.bookEnabled===false && " · Book off"}</span>;
 }
 
 function Switch({title,on,busy,toggle}:{title:string;on:boolean;busy:boolean;toggle():void}) {
@@ -64,7 +64,7 @@ export function Entries({rows,open,current,toggle,busy}:{
         </span>}
         {entry.estimatedTokens!=null && <small>~{entry.estimatedTokens.toLocaleString()} tokens</small>}
       </button>
-      {toggle && entry.enabled!=null && <Switch title={entry.title} on={entry.enabled} busy={busy} toggle={()=>toggle(entry)}/>}
+      {toggle && entry.paused!=null && <Switch title={entry.title} on={!entry.paused} busy={busy} toggle={()=>toggle(entry)}/>}
     </div>)}
     {!rows.length && <p>No visible entries match this view.</p>}
   </nav>;
@@ -74,7 +74,6 @@ export function useBookActions({base,head,lens,refresh}:{base:string;head:number
   const action=useAction();
   const [notice,report]=useState("");
   const path=base+"/wiki/collections";
-  const previous=useRef(new Map<string,Policy>());
   function triage(book:Collection,operation:"clear_review_queue"|"bulk_set_tier"|"enable_book"|"archive_book",tier?:string) {
     return action.run(async()=>{
       report("");
@@ -91,11 +90,9 @@ export function useBookActions({base,head,lens,refresh}:{base:string;head:number
       const {nativeActivation:rule}=await lens.get<{nativeActivation:NativeCanonActivation}>(
         url+query({lens:"omniscient",asOfStateSeq:head}),new AbortController().signal);
       if (!rule) throw Error("Cannot read this activation rule. Refresh the book.");
-      const presencePolicy=entry.enabled ? "reference_only" : previous.current.get(entry.slug) ?? "when_connected_to_scene";
-      await lens.post(url,{expectedHeadSeq:head,nativeActivation:{...rule,presencePolicy}},undefined,"PATCH");
-      if (entry.enabled) previous.current.set(entry.slug,rule.presencePolicy);
-      else previous.current.delete(entry.slug);
-      report(entry.title+(entry.enabled ? " is now reference only." : " can now activate."));
+      const paused=!rule.paused;
+      await lens.post(url,{expectedHeadSeq:head,nativeActivation:{...rule,paused}},undefined,"PATCH");
+      report(entry.title+(paused ? " is paused." : entry.bookEnabled===false ? " is enabled. Its book is off." : " is enabled."));
       refresh();
     });
   }

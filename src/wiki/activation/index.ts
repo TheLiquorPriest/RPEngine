@@ -4,7 +4,7 @@ import { Xoshiro128StarStar } from "../../kernel/sovereignty/prng";
 import { readCut } from "../../kernel/cow/read";
 import type { CanonActivationRule as Rule, NativeCanonActivation, LegacyTriggerFacetReadOnly,
   Tier3SharedBeliefScope, WikiEpistemicTier } from "../../kernel/types";
-import { suppressedLegacy, unboundLegacy, worldBookDisclaimer, names, revisions, visibleDoc, visibleText } from "../compiler/articles";
+import { entryEnabled, suppressedLegacy, unboundLegacy, worldBookDisclaimer, names, revisions, visibleDoc, visibleText } from "../compiler/articles";
 import { renderer, type MacroEvaluator } from "../compiler/markup";
 import { socialGraph, resolveTier3Scopes, readWikiPerspectives, type Attribution } from "../compiler/perspectives";
 import { applyContinuity, formatRetconFenceForSeat, readRetconFences } from "../compiler/fences";
@@ -265,7 +265,7 @@ async function run(sql:Db,initial:WikiScope,beat:BeatAsk,persist:boolean,allAudi
           ceil(octet_length(${visibleText(sql,v)})/4.0)::int tokens,
           branch_id||':'||state_seq::text as revision,
           (${visibleDoc(sql,v)} and (${v.omniscient && allAudiences} or native_activation->'audienceLayers' ? ${audience})) permitted
-        from latest where not deleted and ${inEnabledCollection(sql)}
+        from latest where not deleted and ${entryEnabled(sql)} and ${inEnabledCollection(sql)}
         order by id limit 200
       )
       select a.*,z.last_activated_turn_seq::float8 active,z.sticky_until_turn_seq::float8 until,

@@ -111,6 +111,12 @@ export function visibleDoc(sql: Db, v: Viewer) {
         case when public_title is null and public_slug is null then human_handle end]`)}`}`;
 }
 
+// CORE §8.3. A pause controls delivery, independently of the book switch,
+// presence policy and editorial visibility. Older entries start unpaused.
+export function entryEnabled(sql:Db) {
+  return sql`(native_activation->>'paused' is distinct from 'true')`;
+}
+
 export type StoredArticle = Article & { nativeActivation:NativeCanonActivation; retconFence?:RetconFence };
 export async function currentArticle(tx: Db, s: WikiScope, slug: string): Promise<StoredArticle | undefined> {
   const [row] = await tx`with ${lineage(tx, s, requireOwner(s, true))},
@@ -218,6 +224,8 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist")
     : undefined;
   let nativeActivation=imported?.nativeActivation ?? nativeRule(a);
+  if (nativeActivation.paused==null && before?.nativeActivation.paused)
+    nativeActivation={...nativeActivation,paused:true};
   let acl=a.membraneAcl ?? before?.membraneAcl ?? publicAcl;
   if (tier==="meta_secret" || needsReview) {
     const layers=nativeActivation.audienceLayers.filter(layer=>layer!=="public_cast");

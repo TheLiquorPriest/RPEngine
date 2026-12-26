@@ -64,7 +64,7 @@ export function ReadingComfort({ reading, save, close }: {
   const { run, busy, error } = useAction();
   const change = <K extends keyof Reading>(key: K, value: Reading[K]) => update(old => ({ ...old, [key]: value }));
   return <Dialog title="Reading Comfort" close={close} busy={busy}>
-    <form class="stack" onSubmit={e => {
+    <form class="stack reading-comfort" onSubmit={e => {
       e.preventDefault();
       void run(async () => {
         const { presentation, ...fields } = draft;
