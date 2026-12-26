@@ -1,6 +1,6 @@
 ---
 name: whisper_bid
-description: "Ask for a side exchange within the scene."
+description: "Ask for a quiet word or aside nearby."
 doing: "asking for a private word"
 ---
 Choose someone within reach in the room you share. Use the private exchange open to you both. Give the words you mean them to hear, in a tongue you speak. “Pay me now and I’ll forget I saw you.”

@@ -1,12 +1,12 @@
 ---
 name: write_reply
-description: "Draft one named movement of the reply from its played beats."
-doing: "writing a reply part"
+description: "Speak or set down the words for this moment."
+doing: "setting down the words"
 arguments:
-  part: "Stable part name from the brief."
-  beats: "Ordered beat references for this movement."
-  brief: "Viewpoint, voice, opening seam and last permitted action."
-  attach: "The permitted source material the writer needs."
+  part: "Stable label for this passage."
+  beats: "Ordered moments covered here."
+  brief: "Immediate setting, voice and boundaries for what happens."
+  attach: "Familiar details and records on hand."
 ---
 Write only the part entrusted to you. Keep the given point of view, exact opening seam and last permitted action. Continue after any supplied prefix. Use only the sources you are allowed to see. When given a single voice to speak, give only that person's own words. Leave the listener's response to them.
 

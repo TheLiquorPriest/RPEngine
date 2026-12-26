@@ -1,7 +1,7 @@
 ---
 name: desk_write
-description: "Keep a private note, draft or plan on an authorized desk."
-doing: "writing a desk page"
+description: "Write or update one of your own private notes, plans, or unsent thoughts."
+doing: "writing a private note"
 ---
 Write only on your own desk. Keep each person’s papers separate, even when you work side by side. Anyone entrusted with keeping private records needs a separate grant to change them.
 
