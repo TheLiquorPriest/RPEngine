@@ -1,8 +1,10 @@
 // UX §4.1 and API §4. Preserve the underlying workspace and its exact viewing cut.
-import { useEffect, useState } from "preact/hooks";
+import { useContext, useEffect, useState } from "preact/hooks";
 import type { FormArgs } from "../../blueprints/viewspec";
+import { PinToCaseboard } from "../graphs/PinToCaseboard";
+import { createHttpPlayClient } from "../play/client";
 import { words } from "../workshop/http";
-import { Dialog, type ViewHost } from "./interactive-primitives";
+import { Dialog, View, type ViewHost } from "./interactive-primitives";
 import { PermissionRequired, readPage } from "./reads";
 import { ViewSpecRenderer } from "./ViewSpecRenderer";
 import type { WorkspacePage } from "./workspace";
@@ -43,6 +45,7 @@ function fullRecord(host:ViewHost<FormArgs>,entityId:string,kind:string) {
 export function EntityQuickInspector({host,entityId,close,asOfStateSeq=host.asOfStateSeq}:{
   host:ViewHost<FormArgs>;entityId:string;close():void;asOfStateSeq?:number;
 }) {
+  const scope=useContext(View);
   const [attempt,retry]=useState(0),[data,show]=useState<Detail>(),[error,fail]=useState<unknown>();
   useEffect(()=>{
     const controller=new AbortController();
@@ -67,6 +70,10 @@ export function EntityQuickInspector({host,entityId,close,asOfStateSeq=host.asOf
           {!!data.perceivedStance?.length && <div><dt>Apparent stance</dt><dd>{data.perceivedStance.map(r=>
             <p><strong>{label(r.claimFacet)}</strong> · {words(r.claimMd,r.stance ? label(r.stance) : "Unknown")}</p>)}</dd></div>}
         </dl>
+        {scope && !scope.readOnly && host.worldId && host.branchId &&
+          <PinToCaseboard source={{sourceKind:"entity",sourceRef:entityId,title:data.displayName}}
+            client={createHttpPlayClient({worldId:host.worldId,branchId:host.branchId,seatId:host.seatId,
+              principalKind:host.veil==="open"?"owner":"seat_player",veilOpen:host.veil==="open"})}/>}
         {href ? <a class="full-record" href={href} onClick={close}>Open Full Record ↗</a> :
           <button onClick={()=>{close();host.openEntity(entityId);}}>Open Full Record ↗</button>}
         {Object.values(data.facets).flat().map(f=><section class="stack">

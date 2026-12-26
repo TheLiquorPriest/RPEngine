@@ -22,6 +22,7 @@ import { worldSurfaceVoiceSchema } from "../kernel/types";
 export * from "./starters";
 export * from "./packs";
 export * from "./viewspec";
+export * from "./artifacts";
 export * from "./sdk/schema";
 export * from "./sdk/query";
 export * from "./sdk/hydrate";

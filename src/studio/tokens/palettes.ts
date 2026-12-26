@@ -121,8 +121,81 @@ export function clampSpeakerColorOklch(speakerHex: string, bgCanvasHex: string, 
   }
   return result;
 }
-export function resolveDialogueStyle(speakerHex: string, bgCanvasHex: string, intensity: Ink) {
+// UX §13.2. Distances use Cartesian OKLab, in hundredths. Polar hue
+// differences alone cease to be meaningful near either end of the lightness axis.
+type Colour=ReturnType<typeof toOklch>;
+export function oklchDeltaE(a:Colour|string,b:Colour|string) {
+  const x=typeof a==="string"?toOklch(castInk(a) ?? a):a,y=typeof b==="string"?toOklch(castInk(b) ?? b):b;
+  return 100*Math.hypot(x.L-y.L,x.C*Math.cos(x.h)-y.C*Math.cos(y.h),x.C*Math.sin(x.h)-y.C*Math.sin(y.h));
+}
+export function castInk(value:string|undefined) {
+  if (!value) return;
+  if (/^#[\da-f]{6}$/i.test(value)) return value;
+  const match=/^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+([-\d.]+)(?:deg)?\s*\)$/i.exec(value);
+  if (!match) return;
+  const L=Number(match[1])/(match[2]?100:1),C=Number(match[3]),h=Number(match[4])*Math.PI/180;
+  if (L>=0 && L<=1 && C>=0 && C<=.5 && Number.isFinite(h)) return fromOklch({L,C,h});
+}
+const radians=Math.PI/180;
+const statusHues=Object.values(PALETTES).flatMap(v=>[v.light,v.dark]).flatMap(p=>
+  [p["--tone-neg"],p["--tone-warn"],p["--tone-pos"]].map(hex=>toOklch(hex).h));
+function reserved(h:number) {return statusHues.some(s=>Math.cos(h-s)>Math.cos(7*radians));}
+export function fallbackCastInk(id:string) {
+  let value=0;
+  for (let i=0;i<id.length;i++) value=(Math.imul(31,value)+id.charCodeAt(i))>>>0;
+  let h=(value%360)*radians;
+  while (reserved(h)) h+=137.508*radians;
+  return fromOklch({L:.61,C:.22,h});
+}
+export function allocateCastColorsOklch(ids:readonly string[],existing:ReadonlyMap<string,string>=new Map(),
+  onCollision?:(id:string,distance:number)=>void) {
+  const colors=new Map<string,string>(),used:Colour[]=[];
+  const order=[...new Set(ids)].sort();
+  for (const id of order) {
+    const ink=castInk(existing.get(id));
+    if (ink) {
+      const lab=toOklch(ink);
+      if (onCollision && used.length) {
+        const d=used.reduce((min,x)=>Math.min(min,oklchDeltaE(x,lab)),Infinity);
+        if (d<15) onCollision(id,d);
+      }
+      colors.set(id,ink);used.push(lab);
+    }
+  }
+  if (colors.size===order.length) return colors;
+  // Retain the largest available separation when a very large cast fills the
+  // display gamut. Report the measured collision to the picker before Apply.
+  const candidates:{ink:string;lab:Colour;distance:number}[]=[];
+  for (let i=0;i<180;i++) {
+    const h=(276+i*137.508)%360*radians;
+    if (reserved(h)) continue;
+    for (const L of [.57,.76,.38,.93,.21]) for (const C of [.27,.08]) {
+      const ink=fromOklch({L,C,h}),lab=toOklch(ink);
+      if (!reserved(lab.h)) candidates.push({ink,lab,distance:Infinity});
+    }
+  }
+  const include=(color:Colour)=>{
+    for (const c of candidates) c.distance=Math.min(c.distance,oklchDeltaE(c.lab,color));
+  };
+  used.forEach(include);
+  let index=0;
+  for (const id of order) if (!colors.has(id)) {
+    let best=candidates[index];
+    for (let i=0;i<candidates.length;i++) {
+      const c=candidates[(i+index)%candidates.length];
+      if (c.distance>best.distance) best=c;
+      if (best.distance>=15 && best.lab.C>.1) break;
+    }
+    if (best.distance<15) onCollision?.(id,best.distance);
+    colors.set(id,best.ink);
+    include(best.lab);
+    index=(index+10)%candidates.length;
+  }
+  return colors;
+}
+
+export function resolveDialogueStyle(speakerHex: string, bgCanvasHex: string, intensity: Ink="vivid") {
   const primary = "var(--fg-primary)";
-  const ink = intensity === "off" ? primary : clampSpeakerColorOklch(speakerHex, bgCanvasHex);
-  return { color: intensity === "vivid" ? ink : primary, borderInlineStartColor: intensity === "subtle" ? ink : "transparent", "--speaker": ink };
+  const ink = intensity === "off" ? primary : clampSpeakerColorOklch(castInk(speakerHex) ?? fallbackCastInk(speakerHex), bgCanvasHex);
+  return { ...(intensity==="vivid" && {fontWeight:480,letterSpacing:"0.005em"}),color: intensity === "vivid" ? ink : primary, borderInlineStartColor: intensity === "subtle" ? ink : "transparent", "--speaker": ink };
 }

@@ -4,7 +4,7 @@ import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Action, Args, FormArgs, Field, NodeOf, ViewNode } from "../../blueprints/viewspec";
 import { PermissionRequired, readPage } from "./reads";
-import { words } from "../workshop/http";
+import { explain, words } from "../workshop/http";
 import { isPlainViewText } from "../../blueprints/viewspec";
 
 export interface Receipt {
@@ -23,6 +23,10 @@ export interface ViewHost<Values extends FormArgs=Args> {
   veil?:"down"|"open";
   seatId?:string;
   entityId?:string;
+  povEntityId?:string;
+  actingAsOfficeId?:string;
+  specId?:string;
+  blueprintId?:string;
   get?<T>(branchPath:string,signal:AbortSignal,headers?:Record<string,string>):Promise<T>;
   refresh?():void | Promise<void>;
   forBlueprint?(blueprintId:string):ViewHost<Values>;
@@ -42,6 +46,7 @@ export interface ViewHost<Values extends FormArgs=Args> {
 export interface ViewContext {
   host: ViewHost<FormArgs>;
   readOnly?:boolean|string;
+  workspace?:boolean;
   composition?:import("./workspace").Composition;
   mobile: boolean;
   desktop: boolean;
@@ -125,8 +130,8 @@ function useChange() {
         setReceipt(undefined);
       }
       return true;
-    } catch {
-      setError(action ? "Couldn’t save this change. Review the values and try again." : "Couldn’t undo this change. Check for newer changes first.");
+    } catch (error) {
+      setError(action ? explain(error) : "Couldn’t undo this change. Check for newer changes first.");
       return false;
     } finally {
       running.current = false;
@@ -147,6 +152,13 @@ function useChange() {
 }
 
 export function ActionButton({ node }: { node: NodeOf<"ActionButton"> }) {
+  const {workspace}=useView();
+  if (workspace) return <ActionDrawer node={{type:"VerbForm",triggerLabel:node.label,title:node.confirm?.title ?? node.label,
+    inputSchemaRef:node.verb,verb:node.verb,audience:node.audience,fields:[],previewMode:"dry_run",submitLabel:node.label,
+    defaults:node.args}} description={node.confirm?.body}/>;
+  return <DirectButton node={node}/>;
+}
+function DirectButton({ node }: { node: NodeOf<"ActionButton"> }) {
   const [open, setOpen] = useState(false);
   const { busy, result, run, reason } = useChange();
   useEffect(()=>{if (reason) setOpen(false);},[reason]);
@@ -299,15 +311,67 @@ export function EntityQueryPicker({field,value,set,host:provided}:Input & {field
   </fieldset>;
 }
 
+// UX §13.3. Parse decimal strings directly, without a binary float round-trip.
+function HumanAmount({field,value,set}:Input & {field:Extract<Field,{kind:"currency"|"percent_bps"}>}) {
+  const percent=field.kind==="percent_bps";
+  const code=!percent && (field.currency ?? field.unit);
+  const currency=code && /^[A-Z]{3}$/.test(code) && Intl.supportedValuesOf("currency").includes(code)
+    ? new Intl.NumberFormat("en-US",{style:"currency",currency:code}):undefined;
+  const places=percent ? 2 : field.minorUnits ?? currency?.resolvedOptions().maximumFractionDigits ?? 2;
+  const unit=percent?"%":currency?.formatToParts(0).find(p=>p.type==="currency")?.value ?? (code || "$");
+  const format=(n:unknown)=>{
+    if (typeof n!=="number") return "";
+    const digits=Math.abs(n).toString().padStart(places+1,"0");
+    const whole=digits.slice(0,digits.length-places).replace(/\B(?=(\d{3})+(?!\d))/g,",");
+    const decimals=places ? "."+digits.slice(-places) : "";
+    return (n<0?"-":"")+(percent?"":unit+(unit.length>1?" ":""))+whole+decimals+(percent?"%":"");
+  };
+  const [raw,edit]=useState(()=>format(value));
+  const [bad,invalid]=useState(false);
+  return <label>{field.label} {!field.label.includes(unit) && "("+unit+")"}
+    <input type="text" inputMode="decimal" value={raw} required={field.required} aria-invalid={bad}
+      onBlur={()=>{if (!bad) edit(format(value));}} onInput={e=>{
+        const source=e.currentTarget.value.trim();
+        edit(e.currentTarget.value);
+        const signed=source.startsWith("-");
+        let s=signed ? source.slice(1).trim() : source;
+        if (percent && s.endsWith("%")) s=s.slice(0,-1).trim();
+        if (code && s.startsWith(code)) s=s.slice(code.length).trim();
+        else if (!percent && s.startsWith(unit)) s=s.slice(unit.length).trim();
+        const [whole,frac=""]=s.split(".");
+        const n=(signed?-1:1)*Number(whole.replaceAll(",","")+frac.padEnd(places,"0"));
+        const ok=/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?$/.test(s) && frac.length<=places && Number.isSafeInteger(n);
+        invalid(!ok && !!source);
+        e.currentTarget.setCustomValidity(!ok && source ? "Check the amount and decimal places." : "");
+        set(ok ? n : undefined);
+      }}/>
+    {bad && <small role="alert">Use up to {places} decimal places.</small>}
+  </label>;
+}
+function Duration({field,value,set}:Input & {field:Extract<Field,{kind:"duration"}>}) {
+  const units={seconds:1000,minutes:60000,hours:3600000,days:86400000};
+  const [unit,select]=useState<keyof typeof units>(field.unit ?? "minutes");
+  return <fieldset><legend>{field.label}</legend><div class="row">
+    <input type="number" min="0" step="any" aria-label={field.label} required={field.required}
+      value={typeof value==="number"?value/units[unit]:""} onInput={e=>set(e.currentTarget.value ? Math.round(e.currentTarget.valueAsNumber*units[unit]) : undefined)}/>
+    <select aria-label="Time unit" value={unit} onChange={e=>select(e.currentTarget.value as keyof typeof units)}>
+      {Object.keys(units).map(u=><option value={u}>{u}</option>)}</select></div></fieldset>;
+}
 function InputField({ field, value, set }: Input) {
   switch (field.kind) {
+    case "currency": case "percent_bps": return <HumanAmount {...{field,value,set}}/>;
+    case "duration": return <Duration {...{field,value,set}}/>;
+    case "date_story": return field.format==="story" ? <label>{field.label}<input required={field.required} value={String(value ?? "")} onInput={e=>set(e.currentTarget.value)}/></label> : <label>{field.label}<input required={field.required} type="date"
+      value={typeof value==="number"?new Date(value).toISOString().slice(0,10):String(value ?? "")}
+      onInput={e=>set(!e.currentTarget.value?undefined:field.format==="clock_ms"?e.currentTarget.valueAsNumber:e.currentTarget.value)}/></label>;
     case "entity":
     case "entity_query": return <EntityQueryPicker field={field} value={value} set={set} />;
     case "amount": return <AmountInput field={field} value={value} set={set} />;
     case "enum": return <fieldset><legend>{field.label}</legend><div class="row">
       {field.options.map(choice => <button type="button" aria-pressed={choice === value} onClick={() => set(choice)}>{choice}</button>)}
     </div></fieldset>;
-    case "toggle": return <button type="button" role="switch" aria-checked={!!value} onClick={() => set(!value)}>
+    case "toggle_pill":
+    case "toggle": return <button class="pill" type="button" role="switch" aria-checked={!!value} onClick={() => set(!value)}>
       {field.label} · {value ? "On" : "Off"}
     </button>;
     case "number": {
@@ -334,6 +398,7 @@ function ready(fields: Field[], args: FormArgs) {
     const v = args[f.key];
     if (v === undefined) return !f.required;
     switch (f.kind) {
+      case "currency": case "duration": case "percent_bps":
       case "amount":
       case "number": {
         if (f.kind === "amount" && typeof v === "object" && !Array.isArray(v) && v.kind === "vague") return !!v.prose.trim() && isPlainViewText(v.prose);
@@ -343,38 +408,51 @@ function ready(fields: Field[], args: FormArgs) {
       case "enum": return typeof v === "string" && f.options.includes(v);
       case "entity_query": return f.allowMultiple ? Array.isArray(v) && !!v.length : typeof v==="string" && !!v;
       case "entity": return f.options.some(o => o.id === v);
-      case "toggle": return typeof v === "boolean";
+      case "date_story": return f.format==="clock_ms" ? typeof v==="number" && Number.isFinite(v) : typeof v==="string" && !!v.trim();
+      case "toggle_pill": case "toggle": return typeof v === "boolean";
       case "text": return Array.isArray(v) ? !!v.length && /Ids$|_ids$/.test(f.key) : typeof v === "string" && (!f.required || !!v.trim());
     }
   });
 }
 
-export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
-  const { host } = useView();
+export function ActionDrawer({ node,description }: { node: NodeOf<"VerbForm">;description?:string }) {
+  const { host,workspace } = useView();
+  const defaults=()=>{
+    const values:FormArgs={...node.defaults};
+    for (const field of node.fields) {
+      if (field.kind==="toggle_pill" && values[field.key]===undefined) values[field.key]=false;
+      if (node.audience==="pov_actor" && host.povEntityId && ["actorEntityId","actorId","observerEntityId","senderEntityId"].includes(field.key))
+        values[field.key]=host.povEntityId;
+    }
+    return values;
+  };
   const [args, setArgs] = useState<FormArgs>(node.defaults ?? {});
   const [open, setOpen] = useState(false);
-  const [trial, setTrial] = useState<{ inputs: FormArgs; summary?: string }>();
+  const [trial, setTrial] = useState<{ inputs: FormArgs; summary?: string; key:string; error?:string }>();
   const change = useChange();
-  const dry = node.previewMode === "dry_run";
+  const dry = workspace || node.previewMode === "dry_run";
   const valid = ready(node.fields, args);
-  const current = trial?.inputs === args ? trial : undefined;
+  const key=JSON.stringify([host.worldId,host.branchId,host.realityId,host.povEntityId,host.actingAsOfficeId,host.asOfStateSeq,node.verb,node.defaults]);
+  const current = trial?.inputs === args && trial.key===key ? trial : undefined;
   useEffect(() => {
     if (change.reason) { setOpen(false); setTrial(undefined); return; }
     if (!open || !dry || !valid || change.receipt) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void host.preview(node, args, signal).then(summary => {
-      if (!signal.aborted) setTrial({ inputs: args, summary });
-    }).catch(() => {
-      if (!signal.aborted) setTrial({ inputs: args });
-    });
-    return () => controller.abort();
-  }, [open, host, args, node, dry, valid, change.receipt, change.reason]);
+    const timer=window.setTimeout(()=>{
+      void host.preview(node,args,signal).then(summary=>{
+        if (!signal.aborted) setTrial({inputs:args,summary,key});
+      }).catch(e=>{
+        if (!signal.aborted) setTrial({inputs:args,error:explain(e),key});
+      });
+    },150);
+    return ()=>{window.clearTimeout(timer);controller.abort();};
+  }, [open, host, args, node, key, dry, valid, change.receipt, change.reason]);
   const disabled = !!change.reason || change.busy || !valid || (dry && !current?.summary);
   return <div class="action">
     <button class="primary" disabled={!!change.reason || change.busy} title={change.reason} onClick={() => {
       change.begin();
-      setArgs(node.defaults ?? {});
+      setArgs(defaults());
       setTrial(undefined);
       setOpen(true);
     }}>{node.triggerLabel}</button>
@@ -386,8 +464,9 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
             if (ok && host.showReceipt) setOpen(false);
           });
         }}>
+          {description && <p>{description}</p>}
           <fieldset class="fields" disabled={change.busy}>
-            {node.fields.map(field => <InputField key={field.key} field={field} value={args[field.key]} set={v => {
+            {node.fields.filter(field=>!(node.audience==="pov_actor" && host.povEntityId && ["actorEntityId","actorId","observerEntityId","senderEntityId"].includes(field.key))).map(field => <InputField key={field.key} field={field} value={args[field.key]} set={v => {
               const next = { ...args };
               if (v === undefined) delete next[field.key];
               else next[field.key] = v;
@@ -395,9 +474,9 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
             }} />)}
           </fieldset>
           <footer>
-            {dry && <div role="status"><strong>Test Preview</strong>
+            {dry && <div role="status"><strong>Preview</strong>
               <p>{!valid ? "Check the required details to preview." : !current ? "Calculating…" :
-                current.summary ?? "The preview failed. Check the values and try again."}</p>
+                current.summary ?? current.error ?? "The preview failed. Check the values and try again."}</p>
             </div>}
             {change.result}
             <div class="row">
@@ -410,6 +489,8 @@ export function VerbForm({ node }: { node: NodeOf<"VerbForm"> }) {
     {!open && change.result}
   </div>;
 }
+
+export { ActionDrawer as VerbForm };
 
 export function ComparisonSplit({ node }: { node: NodeOf<"ComparisonSplit"> }) {
   const { mobile, render } = useView();

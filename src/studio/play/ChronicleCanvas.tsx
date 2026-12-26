@@ -3,7 +3,10 @@
 import { plainProse, thoughtRuns } from "./thought";
 import { compileLinearRegex, initLinearRegexWasm, replaceLinearRegex } from "rp-harness/helpers";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { PALETTES, resolveDialogueStyle, type Voice, type Mode } from "../tokens";
+import { PinToCaseboard } from "../graphs/PinToCaseboard";
+import { artifactRanges, DiegeticCard, type PinArtifact } from "../components/DiegeticCards";
+import type { DiegeticArtifact } from "../../blueprints/artifacts";
+import { castInk, fallbackCastInk, allocateCastColorsOklch, PALETTES, resolveDialogueStyle, type Voice, type Mode } from "../tokens";
 import { words } from "../workshop/http";
 import { Plate, Illustration } from "./Media";
 import { Heights, locate, saveAnchor, type Anchor } from "./window";
@@ -34,10 +37,29 @@ type Rules=Awaited<ReturnType<typeof compileDisplayStyles>>;
 // CORE §6.4 and UX §7.2. Source offsets always refer to the untouched literal.
 // Resolve structural markers and attribution before styling visible text, with
 // one cumulative expansion budget across the entire beat and all its rules.
-function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) {
+type IllustratedBeat=Beat & {artifacts?:readonly DiegeticArtifact[]};
+function displayBeat(beat:IllustratedBeat,rules:Rules|undefined,depth:number,live:boolean,source:string,open:boolean,viewer?:string) {
   const text=beat.proseLiteral,speakers=beat.speakerSpans ?? [];
   let index=0;
-  const runs=thoughtRuns(text).map(({start,end,thought})=>{
+  const cards=artifactRanges(text,source,live,beat.artifacts,open,viewer);
+  const parts:{start:number;end:number;thought:boolean;card?:DiegeticArtifact}[]=[];
+  let next=0,skip=0;
+  for (const run of thoughtRuns(text)) {
+    let left=Math.max(skip,run.start);
+    while (next<cards.length && cards[next].start<=run.end) {
+      const {start,end,artifact}=cards[next++];
+      if (left<start) parts.push({...run,start:left,end:start});
+      parts.push({start,end:start,thought:false,card:artifact});
+      skip=Math.max(skip,end);
+      left=Math.max(left,skip);
+    }
+    if (left<run.end) parts.push({...run,start:left});
+  }
+  while (next<cards.length) {
+    const {start,artifact}=cards[next++];
+    parts.push({start,end:start,thought:false,card:artifact});
+  }
+  const runs=parts.map(({start,end,thought,card})=>{
     let cursor=start;
     if (start>0) while (cursor<end && text[cursor]==="\n") cursor++;
     if (end<text.length) while (end>cursor && text[end-1]==="\n") end--;
@@ -53,7 +75,7 @@ function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) 
       index++;
     }
     if (cursor<end) pieces.push({raw:text.slice(cursor,end)});
-    return {start,thought,pieces};
+    return {start,thought,pieces,card};
   });
   const active=rules?.filter(rule=>(rule.placement.includes("prose") || live && rule.placement.includes("assistant_output")) &&
     depth>=(rule.minDepth ?? 0) && depth<=(rule.maxDepth ?? Infinity));
@@ -83,7 +105,10 @@ function displayBeat(beat:Beat,rules:Rules|undefined,depth:number,live:boolean) 
 }
 
 export type SentInput = { turnSeq: number; takeId: string; author: AuthorChannels; direct?: boolean };
-interface CanvasProps {
+export interface CanvasProps {
+  povEntityId?:string;
+  onPinToCaseboard?:PinArtifact;
+  onOpenMind?(actorId:string):void;
   sent?: SentInput;
   stagedMove?: string;
   rules?: Rules;
@@ -103,33 +128,81 @@ interface CanvasProps {
   later: boolean;
   load(edge: "older" | "newer"): void;
   onOpenStage: PlayPostureProps["onOpenStage"];
-  actors?: ReadonlyMap<string, { canonicalName: string; speakerColor?: string; portraitSha256?: string }>;
+  actors?: ReadonlyMap<string, { canonicalName: string; knownName?:string; known_name?:string; demeanor?:string; role?:string; speakerColor?: string; portraitSha256?: string }>;
 }
-type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors" | "rules"> & { client: PlayClient };
+type Style = Pick<CanvasProps, "reading" | "voice" | "mode" | "actors" | "rules" | "onOpenMind" | "onPinToCaseboard"> &
+  { client: PlayClient; open:boolean; viewer?:string; colors:ReadonlyMap<string,string> };
 
-function Prose({ beat, style, depth=0, live=false }: { beat: Beat; style: Style; depth?:number; live?:boolean }) {
-  const { reading, voice, mode, client } = style;
-  const {runs,capped}=useMemo(()=>displayBeat(beat,style.rules,depth,live),
-    [beat.proseLiteral,beat.speakerSpans,style.rules,depth,live]);
+function Dialogue({speaker,text,style}:{speaker:Speaker;text:string;style:Style}) {
+  const {reading,client,voice,mode}=style;
+  const id=speaker.speakerEntityId,actor=style.actors?.get(id);
+  const name=words(actor?.known_name ?? actor?.knownName ?? speaker.speakerName ?? (style.open?actor?.canonicalName:undefined) ?? "","Speaker");
+  const portrait=speaker.portraitSha256 ?? actor?.portraitSha256;
+  const color=castInk(speaker.speakerColor) ?? style.colors.get(id) ?? fallbackCastInk(id);
+  const ink=resolveDialogueStyle(color,PALETTES[voice][mode]["--bg-canvas"],reading.ink);
+  const ref=useRef<HTMLSpanElement>(null),card=useRef<HTMLSpanElement>(null);
+  const timer=useRef<number|undefined>(undefined);
+  const [show,set]=useState(false);
+  const hide=()=>{window.clearTimeout(timer.current);set(false);};
+  useEffect(()=>()=>window.clearTimeout(timer.current),[]);
+  useLayoutEffect(()=>{
+    if (!show || !card.current || !ref.current) return;
+    const el=card.current;
+    el.showPopover?.();
+    const position=()=>{
+      const r=ref.current!.getBoundingClientRect();
+      el.style.left=Math.max(8,Math.min(innerWidth-el.offsetWidth-8,r.left))+"px";
+      el.style.top=Math.max(8,Math.min(innerHeight-el.offsetHeight-8,r.bottom+el.offsetHeight+10<innerHeight?r.bottom+4:r.top-el.offsetHeight-4))+"px";
+    };
+    const outside=(e:Event)=>{if (!ref.current?.contains(e.target as Node)) hide();};
+    position();
+    document.addEventListener("pointerdown",outside,true);
+    window.addEventListener("resize",position);
+    document.addEventListener("scroll",position,true);
+    return ()=>{
+      document.removeEventListener("pointerdown",outside,true);
+      window.removeEventListener("resize",position);
+      document.removeEventListener("scroll",position,true);
+    };
+  },[show]);
+  return <span ref={ref} onMouseEnter={()=>{window.clearTimeout(timer.current);timer.current=window.setTimeout(()=>set(true),180);}}
+    onMouseLeave={()=>{window.clearTimeout(timer.current);if (!ref.current?.contains(document.activeElement)) timer.current=window.setTimeout(hide,220);}}
+    onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==="Escape")hide();}}
+    onFocusOut={e=>{if (!e.currentTarget.contains(e.relatedTarget as Node|null)) hide();}}>
+    <span role="button" tabIndex={0} aria-expanded={show} class="play-quote" data-ink={reading.ink}
+      data-dialogue-voice={reading.dialogueVoice ?? "optical"} style={ink} onClick={()=>{
+        window.clearTimeout(timer.current);if (!window.getSelection()?.toString()) set(true);
+      }} onKeyDown={e=>{if(e.key==="Enter" || e.key===" "){e.preventDefault();set(!show);}}}>
+      {reading.portraits && portrait && <Illustration client={client} hash={portrait} portrait alt={name}/>}
+      {reading.ink==="subtle" && <span class="play-speaker">{name} </span>}
+      {reading.ink==="vivid" && text.startsWith('"') && text.endsWith('"') && text.length>1?"“"+text.slice(1,-1)+"”":text}
+    </span>
+    {show && <span ref={card} class="speaker-glance" popover="manual" role="dialog" aria-label={name}>
+      <span class="speaker-avatar">{portrait?<Illustration client={client} hash={portrait} portrait alt={name}/>:Array.from(name)[0]}</span>
+      <span><strong><i style={{background:ink["--speaker"]}}/> {name}</strong>
+        <small>{words(actor?.demeanor ?? actor?.role ?? "","Speaking here")}</small></span>
+      <button onClick={()=>{
+        hide();
+        if (style.onOpenMind) style.onOpenMind(id);
+        else location.hash=location.hash.split("/play")[0]+"/world/cast/"+encodeURIComponent(id);
+      }}>Open Mind →</button>
+    </span>}
+  </span>;
+}
+
+function Prose({ beat, style, depth=0, live=false, source }: { beat: IllustratedBeat; style: Style; depth?:number; live?:boolean;source:string }) {
+  const { reading } = style;
+  const {runs,capped}=useMemo(()=>displayBeat(beat,style.rules,depth,live,source,style.open,style.viewer),
+    [source,style.open,style.viewer,beat.artifacts,beat.proseLiteral,beat.speakerSpans,style.rules,depth,live]);
   function piece({raw,styled,speaker}:typeof runs[number]["pieces"][number]) {
     const text=capped ? raw : styled ?? raw;
     if (!speaker) return reading.presentation.redactions ?
       text.split(/(\[redacted\])/gi).map(t=>/^\[redacted\]$/i.test(t) ? <span class="play-redacted">{t}</span> : t) : text;
-    const actor = style.actors?.get(speaker.speakerEntityId);
-    const name = words(speaker.speakerName ?? actor?.canonicalName ?? "", "");
-    const portrait = speaker.portraitSha256 ?? actor?.portraitSha256;
-    const hex = speaker.speakerColor ?? actor?.speakerColor ?? "";
-    const palette = PALETTES[voice][mode];
-    const color = /^#[a-f\d]{6}$/i.test(hex) ? hex : palette["--fg-primary"];
-    const ink = resolveDialogueStyle(color, palette["--bg-canvas"], reading.ink);
-    return <span class="play-quote" style={ink}>
-      {reading.portraits && portrait && <Illustration client={client} hash={portrait} portrait alt={name} />}
-      {reading.ink === "subtle" && name && <span class="play-speaker">{name} </span>}
-      {text}
-    </span>;
+    return <Dialogue speaker={speaker} style={style} text={text}/>;
   }
   return <>{capped && <small class="pill" data-tone="warn">Display Style too long · Showing original</small>}
-    {runs.map(({start,thought,pieces})=>{
+    {runs.map(({start,thought,pieces,card})=>{
+      if (card) return <DiegeticCard key={card.artifactId} card={card} pin={style.onPinToCaseboard} plain={reading.diegeticCards==="plain"}/>;
       if (!pieces.length) return null;
       const paragraph=<p class="play-prose" data-letter={reading.presentation.parchment && beat.title==="Letter"}>
         {pieces.map(piece)}
@@ -224,13 +297,17 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
           <small class="play-continuity">Continuity note · Turn #{beat.retconContinuityBadge.effectiveTurnSeq}</small>}
         {beat.playerChannel && <div class="eyebrow">{words(beat.authorName ?? turn.authorName ?? turn.authorChannelSummary?.authorName ?? "", "You")}
           {beat.playerChannel === "speech" ? " · Speech" : " · Action"}</div>}
-        <Prose beat={beat} style={style} depth={Math.max(0,host.latest-seq)} />
+        <Prose source={[seq,turn.activeTakeId,beat.beatIndex].join(":")} beat={beat} style={style} depth={Math.max(0,host.latest-seq)} />
       </div>
       {pill === i && <div class="play-beat-menu row">
         {host.open && <>
           <button onClick={() => onOpenStage(seq, beat.beatIndex, "stage")}>Inspect Stage</button>
           <button onClick={() => onOpenStage(seq, beat.beatIndex, "heard")}>Who Heard</button>
         </>}
+        {style.onPinToCaseboard && <PinToCaseboard onPinToCaseboard={style.onPinToCaseboard} source={{
+          sourceKind:"chronicle_beat",sourceRef:[seq,turn.activeTakeId,beat.beatIndex].join(":"),
+          title:beat.title || "Turn #"+seq+" · Beat "+(i+1),excerptMd:plainProse(beat.proseLiteral),
+        }}/>}
         {host.owner && <>
           <button onClick={() => { revise(i); reveal(undefined); }}>Revise From Beat #{i + 1}</button>
           {host.open && <>
@@ -251,9 +328,9 @@ function Chapter({ turn, canvas, style }: { turn: Turn; canvas: CanvasProps; sty
 function Draft({ live, style, beats }: { live: LiveStory; style: Style; beats: readonly Beat[] }) {
   const parts = [...(live.parts ?? [])].sort((a, b) => a.orderIndex - b.orderIndex);
   return <div class="play-draft" aria-label="Reply in progress">
-    {beats.map(beat => <Prose key={beat.beatIndex} style={style} live beat={beat} />)}
-    {!beats.length && parts.map(part => <Prose key={part.partName} style={style} live
-      beat={{ beatIndex: part.orderIndex, proseLiteral: part.prose, speakerSpans: part.speakerSpans }} />)}
+    {beats.map(beat => <Prose source={[live.activeTurn?.turnSeq,beat.beatIndex].join(":")} key={beat.beatIndex} style={style} live beat={beat} />)}
+    {!beats.length && parts.map(part => <Prose source={[live.activeTurn?.turnSeq,part.partName].join(":")} key={part.partName} style={style} live
+      beat={{ ...part, beatIndex: part.orderIndex, proseLiteral: part.prose, speakerSpans: part.speakerSpans }} />)}
     {live.thinking && <details><summary>Thinking…</summary><p>{live.thinking}</p></details>}
   </div>;
 }
@@ -268,7 +345,10 @@ export function ChronicleCanvas(canvas: CanvasProps) {
       .sort((a,b) => a.beatIndex - b.beatIndex) ?? [];
   }, [activeTurn?.completedBeats, activeTurn?.turnSeq, turns]);
   const container = useRef<HTMLDivElement>(null);
-  const style = { rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
+  const colors=useMemo(()=>allocateCastColorsOklch([...(canvas.actors?.keys() ?? [])],
+    new Map([...(canvas.actors ?? [])].map(([id,a])=>[id,a.speakerColor ?? ""]))),[canvas.actors]);
+  const pin:PinArtifact=canvas.onPinToCaseboard ?? (body=>host.client.write("/caseboard/pins",body));
+  const style = { colors,open:host.open,viewer:canvas.povEntityId ?? host.seatId?.replace(/^(?:character|ensemble|understudy|player):/,""),onOpenMind:canvas.onOpenMind,onPinToCaseboard:host.readOnly?undefined:pin,rules:canvas.reading.displayStyles ? canvas.rules : undefined, reading: canvas.reading, mode: canvas.mode, voice: canvas.voice, client: host.client, actors: canvas.actors };
   const heights = useMemo(() => new Heights(turns.length), [turns]);
   const pending = useRef<Anchor | undefined>(undefined);
   const lastClientHeight = useRef(0);

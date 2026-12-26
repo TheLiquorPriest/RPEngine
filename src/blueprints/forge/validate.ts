@@ -33,10 +33,11 @@ export function validatePanel(spec: BlueprintViewSpecTemplate, verbs: Record<str
   audiences: readonly BlueprintAudience[] = spec.audiences) {
   const {hostSlot,nodes,title,queries,workspace,$bind,$agg,readOnlyMode,readOnlyCopy} = spec;
   if ((queries || workspace) && spec.bindings?.length) throw new TypeError("Choose named bindings for this workspace");
-  const result = validateViewSpec({ hostSlot,...(queries && {queries}),...(workspace && {workspace}),...($bind && {$bind}),...($agg && {$agg}),
+  const result = validateViewSpec({ hostSlot,...(spec.version && {version:spec.version}),...(queries && {queries}),...(workspace && {workspace}),...($bind && {$bind}),...($agg && {$agg}),
     ...(readOnlyMode && {readOnlyMode}),...(readOnlyCopy && {readOnlyCopy}),nodes:[{type:"EmptyNotice",title,body:title},...nodes] },
-    { hostSlot,audiences,verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined });
+    { hostSlot,audiences,authoring:audiences===spec.audiences,verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined });
   if (!result.ok) throw new TypeError(result.errors.join(" "));
+  return result.value.nodes.slice(1);
 }
 
 function unique(ids: string[]) {
@@ -105,6 +106,10 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
     if (!target?.tables?.some(t=>t.tableId===ref.targetTableId)) throw new TypeError("Choose a declared reference target");
   }
   unique([...(b.tables ?? []).map(t=>t.tableId),...b.components.map(d=>d.componentId),...b.relations.map(d=>d.relationId)]);
+  unique((b.mapOverlayProjections ?? []).map(p=>p.layerId));
+  for (const overlay of b.mapOverlayProjections ?? []) if (!b.tables?.some(t=>t.tableId===overlay.tableId) ||
+    auditHumanCopy(overlay.label).length || [overlay.geometryField,overlay.placeRefField].some(p=>p?.split(".").some(k=>!k || ["__proto__","constructor","prototype"].includes(k))))
+    throw new TypeError("Choose a declared table, geometry field and readable map layer name.");
   unique(b.archetypes.map(a=>a.archetypeId));
   unique(b.verbs.map(v=>v.name));
   unique(b.hooks.map(h=>h.hookId));
@@ -120,6 +125,15 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
     if ((hook.event==="onClockTick" || hook.event==="onPeriodTick")!==!!hook.scheduleId) throw new TypeError("Clock hooks require a schedule");
   }
   for (const v of b.verbs) {
+    if (v.authorityTargets) {
+      unique(v.authorityTargets.map(t=>t.arg));
+      for (const t of v.authorityTargets) {
+        if (!Object.hasOwn(v.inputSchema.properties ?? {},t.arg) ||
+          t.blueprintId && (!t.tableId || t.blueprintId!==b.id && !b.dependencies?.includes(t.blueprintId)) ||
+          t.tableId && (!t.blueprintId || t.blueprintId===b.id) && !b.tables?.some(table=>table.tableId===t.tableId))
+          throw new TypeError("Declare the authority source on this verb and its owning table.");
+      }
+    }
     compile(v.inputSchema);
     compile(v.outputSchema);
   }
@@ -128,10 +142,10 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
   for (const spec of b.viewSpecs) {
     if (spec.audiences.some(a=>!HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a)))
       throw new TypeError("Audience outside host slot");
-    validatePanel(spec,verbs);
+    validatePanel(b.workspaceAppId ? {...spec,version:3} : spec,verbs);
     for (const [name,query] of Object.entries(spec.queries ?? {})) {
       const table=b.tables?.find(t=>t.tableId===query.tableId);
-      if (!/^[A-Za-z][\w-]*$/.test(name) || !table || table.audiences && spec.audiences.some(a=>!table.audiences!.includes(a)))
+      if (!/^[A-Za-z][\w-]*$/.test(name) || !table || table.audiences && spec.audiences.some(a=>(!query.veilOpenOnly || a!=="pov_actor") && !table.audiences!.includes(a)))
         throw new TypeError("Choose a table available to everyone who can see this panel");
     }
     for (const name of [spec.workspace?.query,spec.workspace?.detailQuery])

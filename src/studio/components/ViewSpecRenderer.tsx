@@ -6,12 +6,27 @@ import { Accordion, BadgeStrip, BoardView, MatrixGrid, Callout, EmptyNotice, Ent
 import { ActionButton, ComparisonSplit, TimelineList, VerbForm, View, type ViewHost } from "./interactive-primitives";
 import { Constellation, CycleDial, FolioCard, ParcelMap } from "./expressive-primitives";
 
+import { WorkspaceShell, PortfolioHeader, CardGrid, TabGroup, ToolbarActions, RowActions,
+  ClockAndTrackGrid, TransferAndSlotBoard, ThreadedChannelDeck } from "./WorkspaceShell";
+import { MapCanvas } from "../maps/MapCanvas";
+import { GraphCanvas } from "../graphs/GraphCanvas";
 import { EntityQuickInspector } from "./EntityQuickInspector";
 import { useWorkspace, type WorkspacePage } from "./workspace";
 import styles from "./workspace-studio.css" with { type: "text" };
 
 function primitive(node: ViewNode) {
   switch (node.type) {
+    case "WorkspaceShell": return <WorkspaceShell nodes={node.children}>{node.title && <h3>{node.title}</h3>}</WorkspaceShell>;
+    case "PortfolioHeader": return <PortfolioHeader node={node}/>;
+    case "ToolbarActions": return <ToolbarActions actions={node.actions}/>;
+    case "RowActions": return <RowActions actions={node.actions}/>;
+    case "CardGrid": return <CardGrid node={node}/>;
+    case "TabGroup": return <TabGroup node={node}/>;
+    case "TransferAndSlotBoard": return <TransferAndSlotBoard node={node}/>;
+    case "ClockAndTrackGrid": return <ClockAndTrackGrid node={node}/>;
+    case "ThreadedChannelDeck": return <ThreadedChannelDeck node={node}/>;
+    case "MapCanvas": return <MapCanvas node={node}/>;
+    case "GraphCanvas": return <GraphCanvas node={node}/>;
     case "MatrixGrid": return <MatrixGrid node={node} />;
     case "BoardView": return <BoardView node={node} />;
     case "MetricRow": return <MetricRow node={node} />;
@@ -71,19 +86,21 @@ export function ViewSpecRenderer(props: {
     if (document && typeof document==="object" && "spec" in document) return document as WorkspacePage;
     const {document:spec,host,scope,compact,...page}=props;
     return {...page,spec:spec as ViewSpecV2Document};
-  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.specId,props.entityId,props.items,props.realityId]);
+  },[document,props.extensions,props.extensionFaults,props.asOfStateSeq,props.nextCursor,props.blueprintId,props.specId,props.entityId,props.items,props.realityId,props.offices,props.povEntityId,props.actingAsOfficeId,props.wholeWorld]);
   const view=useWorkspace(input,host,scope);
-  const result=useMemo(()=>validateViewSpec(view.document,{...scope,runtimeBound:scope?.runtimeBound ?? true}),[view.document,scope]);
+  const result=useMemo(()=>validateViewSpec(view.document,{...scope,povEntityId:view.host.povEntityId,
+    audiences:host.veil==="down" ? ["pov_actor"] : scope?.audiences,runtimeBound:scope?.runtimeBound ?? true}),[view.document,scope,host.veil,view.host.povEntityId]);
   if (result.ok && !result.value.nodes.length || input.spec===null) return null;
   const workspace=result.ok && (result.value.workspace?.archetype ?? (result.value.nodes.some(n=>
     n.type==="MatrixGrid" || n.type==="BoardView" || n.type==="Constellation" && n.poolBar) ? "wide" : undefined));
+  const shell=result.ok && result.value.hostSlot==="world.systems.workspace";
   return <View.Provider value={{host:view.host,render,mobile:compact || small,desktop:!compact && large,
-    composition:view.composition,readOnly:scope?.readOnly || scope?.readOnlyCompanion}}>
+    workspace:shell,composition:view.composition,readOnly:scope?.readOnly || scope?.readOnlyCompanion}}>
     <style>{styles}</style>
     {result.ok ? <>
       {view.header}
       <div class="view stack" data-workspace={workspace} data-compact={compact} hidden={!!view.tab}>
-        {render(result.value.nodes)}
+        {shell ? <WorkspaceShell page={view.page} change={view.switchScope} nodes={result.value.nodes}/> : render(result.value.nodes)}
       </div>
       {view.tab}{view.dialog}
       {view.entity && <EntityQuickInspector key={JSON.stringify([view.entity,host.worldId,host.branchId,host.seatId,host.veil,view.host.asOfStateSeq,view.host.realityId])} host={view.host} entityId={view.entity} close={()=>view.inspect("")}/>}

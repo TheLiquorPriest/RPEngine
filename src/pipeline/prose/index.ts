@@ -2,7 +2,8 @@
 import { kernelValidators, type FiveChannelInput, type NewestInputMode } from "../../kernel/types";
 
 export type OocMode = "turn_direction" | "pure_ruling";
-export { sanitizeProseAndExtractSpeakers, type CastSpeaker, type SpeakerSpan } from "../../kernel/prose";
+import type { DiegeticArtifact } from "../../kernel/prose";
+export { extractProseArtifactsAndSpeakers, type DiegeticArtifact, type ArtifactSpec, sanitizeProseAndExtractSpeakers, type CastSpeaker, type SpeakerSpan } from "../../kernel/prose";
 
 export function parseFiveChannelInput(rawInput = "", explicitChannels: FiveChannelInput = {},
   oocMode?: OocMode, newestInputMode: NewestInputMode = "normal") {
@@ -145,7 +146,7 @@ export function extractAndStripThoughtSpans(prose: string, validSeatIds?: Readon
 // Map speaker ranges from the immutable literal onto the same visible slices
 // as the returned text. Never reveal hidden offsets or attribute thoughts.
 export function projectProse(prose:string, spans:readonly import("../../kernel/prose").SpeakerSpan[],
-  seat?:string, open=false) {
+  seat?:string, open=false, artifacts:readonly DiegeticArtifact[]=[],povEntityId?:string) {
   const view = scanThoughts(prose);
   const speakerSpans: import("../../kernel/prose").SpeakerSpan[] = [];
   let cursor=0,offset=0;
@@ -160,5 +161,19 @@ export function projectProse(prose:string, spans:readonly import("../../kernel/p
     }
     offset+=p.end-p.start;
   }
-  return {proseLiteral:view.renderForViewer(seat,open),speakerSpans};
+  const visible:DiegeticArtifact[]=[];
+  const viewer=(povEntityId ?? seat)?.replace(/^(?:character|ensemble|understudy|player):/,"");
+  let i=0,base=0;
+  for (const a of artifacts) {
+    if (!open && (!viewer || !a.participants.visibleToEntityIds.includes(viewer))) continue;
+    while (i<view.pieces.length && view.pieces[i].end<a.offset) {
+      const p=view.pieces[i++];
+      if (!p.seatId || open || p.seatId===seat) base+=p.end-p.start;
+    }
+    const p=view.pieces[i];
+    if (p && (a.offset<p.start || p.seatId && !open && seat!==p.seatId) || !p && a.offset!==prose.length) continue;
+    visible.push({...a,offset:base+(p ? a.offset-p.start : 0),participants:open ? a.participants :
+      {medium:a.participants.medium,visibleToEntityIds:[viewer!],recipientEntityIds:[]}});
+  }
+  return {proseLiteral:view.renderForViewer(seat,open),speakerSpans,artifacts:visible};
 }

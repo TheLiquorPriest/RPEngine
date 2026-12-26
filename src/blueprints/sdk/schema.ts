@@ -5,7 +5,7 @@ import {
   physicalParentEdgeSchema, competenceEnvelopeSchema, scalarAmountSchema, type ScalarAmount,
 } from "../../kernel/types";
 import { formatMacroValue } from "../../macros/evaluator/render";
-import { BlueprintAudienceSchema, VIEW_SPEC_V2_HOST_SLOTS, ViewNodeSchema, viewMetadata } from "../viewspec";
+import { WORKSPACE_APP_IDS, OFFICE_AUTHORITY_GRANTS, MapOverlayProjectionSchema, BlueprintAudienceSchema, VIEW_SPEC_V2_HOST_SLOTS, ViewNodeSchema, viewMetadata } from "../viewspec";
 
 export type { BlueprintGranularity, RuleBindingPolicy, ScalarAmount } from "../../kernel/types";
 export { scalarAmountSchema } from "../../kernel/types";
@@ -28,6 +28,8 @@ export const approvalPolicySchema = oneOf(["auto","preview_before_commit","owner
 export const BlueprintVerbSpecSchema = obj({
   name: id, title: text, description: text, inputSchema: schema, outputSchema: schema,
   audience: BlueprintAudienceSchema, approvalPolicy: approvalPolicySchema,
+  authorityGrant:opt(oneOf(OFFICE_AUTHORITY_GRANTS)),
+  authorityTargets:opt(arr(obj({arg:id,tableId:opt(id),blueprintId:opt(id)}),{minItems:1})),
   public:opt(bool()), wordedStepTemplate: opt(text), wordedReceiptTemplate: opt(text), handlerSource: text,
 });
 export type BlueprintVerbSpec = Static<typeof BlueprintVerbSpecSchema>;
@@ -61,6 +63,7 @@ export const BlueprintConfigSchema = obj({
 export type BlueprintConfig = Static<typeof BlueprintConfigSchema>;
 
 const creative = {
+  suiteId:opt(id),workspaceAppId:opt(oneOf(WORKSPACE_APP_IDS)),mapOverlayProjections:opt(arr(MapOverlayProjectionSchema)),
   id, semver, defaultGranularity: blueprintGranularitySchema,
   guidanceFragments: arr(obj({
     fragmentId: id, audiences, loadCondition: oneOf(["always_when_active","scene_entity_present","on_tool_search"]),
@@ -70,9 +73,6 @@ const creative = {
   competenceContributors: opt(arr(str({ pattern: "^[a-zA-Z][a-zA-Z0-9_.-]*$" }), { uniqueItems: true })),
   bestiaryTables: opt(arr(obj({ tableId: id, schemaRef: text }))),
 };
-export const BlueprintCreativeExportsSchema = obj({ ...creative, viewSpecs: arr(obj({ hostSlot, specAstRef: text })) });
-type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
-export type BlueprintCreativeExports = DeepReadonly<Static<typeof BlueprintCreativeExportsSchema>>;
 const indexMap = obj({
   ownerEntityId:opt(text),targetEntityId:opt(text),parentRecordId:opt(text),placeId:opt(text),statusKey:opt(text),
   sortNum:opt(text),sortText:opt(text),numA:opt(text),numB:opt(text),textA:opt(text),tags:opt(text),
@@ -106,6 +106,9 @@ export const ExtendsWorkspaceSchema = obj({
   badges:opt(arr(obj(slot),{maxItems:2})),detailSections:opt(arr(obj(slot))),
   rowActions:opt(arr(obj({...slot,verb:id}),{maxItems:1})),
 });
+export const BlueprintCreativeExportsSchema = obj({ ...creative, extendsWorkspace:opt(ExtendsWorkspaceSchema), viewSpecs: arr(obj({ hostSlot, specAstRef: text })) });
+type DeepReadonly<T> = { readonly [K in keyof T]: DeepReadonly<T[K]> };
+export type BlueprintCreativeExports = DeepReadonly<Static<typeof BlueprintCreativeExportsSchema>>;
 const definition = {
   tables:opt(arr(BlueprintTableSpecSchema)),extendsWorkspace:opt(ExtendsWorkspaceSchema),
   dependencyRanges:opt(map(text)),
@@ -140,7 +143,7 @@ export function defineBlueprint(definition: BlueprintDefinition): BlueprintBundl
 }
 export function creativeExports(b: BlueprintBundle): BlueprintCreativeExports {
   const { id, semver, defaultGranularity, guidanceFragments, salienceEmitters, competenceContributors, bestiaryTables } = b;
-  return { id, semver, defaultGranularity, guidanceFragments, salienceEmitters, competenceContributors,
+  return { extendsWorkspace:b.extendsWorkspace,suiteId:b.suiteId,workspaceAppId:b.workspaceAppId,mapOverlayProjections:b.mapOverlayProjections,id, semver, defaultGranularity, guidanceFragments, salienceEmitters, competenceContributors,
     bestiaryTables, viewSpecs: b.viewSpecs.map(({ hostSlot, specId }) => ({ hostSlot, specAstRef: specId })) };
 }
 

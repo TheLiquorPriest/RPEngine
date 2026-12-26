@@ -11,6 +11,8 @@ export interface Reading {
   leading: number;
   measure: number;
   ink: Ink;
+  dialogueVoice?:"optical"|"match"|"humanist";
+  diegeticCards?:"styled"|"plain";
   portraits: boolean;
   displayStyles: boolean;
   mode: Mode | "world" | "system";
@@ -19,7 +21,7 @@ export interface Reading {
 export interface Snippet { id: string; label: string; text: string }
 export type Settings = Record<string, unknown>;
 export const initialReading: Reading = {
-  font: "editorial", size: 16, leading: 1.65, measure: 66, ink: "subtle", mode: "world",
+  font: "editorial", size: 16, leading: 1.65, measure: 66, ink: "vivid", dialogueVoice:"optical", diegeticCards:"styled", mode: "world",
   portraits: true, displayStyles: true, presentation: { parchment: true, redactions: true },
 };
 
@@ -42,6 +44,8 @@ export function readComfort(values: Settings): Reading {
   }
   reading.font = pick("font", ["editorial", "serif", "ui", "dyslexia"], reading.font);
   reading.ink = pick("ink", ["off", "subtle", "vivid"], reading.ink);
+  reading.dialogueVoice=pick("dialogueVoice",["optical","match","humanist"] as const,"optical");
+  reading.diegeticCards=pick("diegeticCards",["styled","plain"] as const,"styled");
   reading.mode = pick("mode", ["world", "light", "dark", "system"], reading.mode);
   const portraits = values["ui.reading.portraits"];
   if (typeof portraits === "boolean") reading.portraits = portraits;
@@ -77,8 +81,14 @@ export function ReadingComfort({ reading, save, close }: {
         <label key={key}>{label} · {draft[key]}{unit}
           <input type="range" min={Math.min(min, reading[key])} max={Math.max(max, reading[key])} step={step} value={draft[key]} onInput={e => change(key, e.currentTarget.valueAsNumber)} />
         </label>)}
-      <label>Dialogue color<select value={draft.ink} onChange={e => change("ink", e.currentTarget.value as Ink)}>
-        <option value="off">Off</option><option value="subtle">Subtle</option><option value="vivid">Vivid</option>
+      <label>Dialogue<select value={draft.ink} onChange={e => change("ink", e.currentTarget.value as Ink)}>
+        <option value="vivid">Colored Dialogue</option><option value="subtle">Subtle Bar + Name</option><option value="off">Plain Narration</option>
+      </select></label>
+      <label>Dialogue Voice<select value={draft.dialogueVoice} onChange={e=>change("dialogueVoice",e.currentTarget.value as Reading["dialogueVoice"])}>
+        <option value="optical">Optical Serif Lift</option><option value="match">Match Narration</option><option value="humanist">Clean Humanist Sans</option>
+      </select></label>
+      <label>Diegetic Cards<select value={draft.diegeticCards} onChange={e=>change("diegeticCards",e.currentTarget.value as Reading["diegeticCards"])}>
+        <option value="styled">Styled Cards</option><option value="plain">Plain Transcript</option>
       </select></label>
       <label>Color mode<select value={draft.mode} onChange={e => change("mode", e.currentTarget.value as Reading["mode"])}>
         <option value="world">Follow world</option><option value="light">Light</option><option value="dark">Dark</option><option value="system">Follow system</option>

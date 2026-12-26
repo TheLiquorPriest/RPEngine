@@ -64,7 +64,10 @@
   border-inline-start: 3px double var(--border-control); padding-inline: var(--space-4);
 }
 .play-redacted { color: var(--fg-primary); background: currentColor; }
-.play-quote { border-inline-start: 2px solid; padding-inline-start: 6px; }
+.play-quote { cursor:pointer; }
+.play-quote[data-dialogue-voice="match"] { font:inherit; letter-spacing:inherit !important; font-weight:inherit !important; }
+.play-quote[data-dialogue-voice="humanist"] { font-family:var(--font-ui, system-ui),sans-serif; font-weight:500 !important; }
+.play-quote[data-ink="subtle"] { border-inline-start: 2px solid; padding-inline-start: 6px; }
 .play-speaker {
   color: var(--speaker); font: 600 var(--text-xs)/1.4 var(--font-ui);
   letter-spacing: .02em; margin-inline-end: 4px;
@@ -299,7 +302,7 @@
   min-height: 44px; min-width: 44px; width: fit-content; line-height: 44px; cursor: pointer;
 }
 .play-ooc { padding-block: var(--space-2); }
-.play-chapter [data-muted="true"], .play-chapter [data-muted="true"] .play-quote {
+.play-chapter [data-muted="true"] {
   color: var(--fg-secondary); border-inline-start-color: var(--border-control);
 }
 .play-exclusion { color: var(--fg-secondary); }
@@ -350,3 +353,32 @@
   .play .play-author { border-color: CanvasText; }
   .play-chapter [data-muted="true"] { border-inline-start: 3px dashed CanvasText; }
 }
+
+/* UX §§13.2, 13.4. All paper, glass and bubble surfaces inherit the reading theme. */
+.speaker-glance {
+  position:fixed; inset:auto; z-index:20; margin:0; box-sizing:border-box; width:min(19rem,100vw - 16px);
+  max-height:calc(100dvh - 16px); overflow:auto; padding:12px; border:1px solid var(--border-control);
+  background:var(--bg-elevated); color:var(--fg-primary); font:1rem/1.4 system-ui,sans-serif;
+  border-radius:14px; box-shadow:var(--shadow-popover); grid-template-columns:32px minmax(0,1fr); gap:10px;
+}
+.speaker-glance:popover-open { display:grid; }
+.speaker-avatar,.speaker-avatar img { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; background:var(--bg-canvas); object-fit:cover; }
+.speaker-glance i { display:inline-block; width:10px; height:10px; border-radius:50%; }
+.speaker-glance small,.speaker-glance strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.speaker-glance button,.artifact-card button { grid-column:1/-1; min-height:44px; white-space:normal; }
+.artifact-card { min-width:0; box-sizing:border-box; max-width:100%; margin:1.2em auto; overflow-wrap:anywhere; color:var(--fg-primary); }
+.artifact-card:not([data-plain="true"]) { background:var(--bg-surface); padding:clamp(.65rem,3vw,1.25rem);
+  border:1px solid var(--border-control); border-radius:12px; box-shadow:var(--shadow-card); font:1rem/1.5 system-ui,sans-serif; }
+.artifact-card :is(h4,p,blockquote,dd,ol) { margin:.45em 0; white-space:pre-wrap; }
+.artifact-card small,.artifact-card dt { color:var(--fg-secondary); }
+.artifact-card[data-kind="MessageThread"] { max-width:min(100%,30rem); }
+.artifact-thread { display:grid; gap:.65rem; margin:1rem 0; }
+.artifact-bubble { justify-self:start; max-width:90%; box-sizing:border-box; padding:.45em .9em; border-radius:14px 14px 14px 2px; background:var(--bg-canvas); }
+.artifact-bubble[data-outgoing="true"] { justify-self:end; border-radius:14px 14px 2px; background:var(--bg-elevated); border:1px solid var(--border-control); }
+.artifact-bubble p { margin:.1em 0; }
+.artifact-paper { font:1.12em/1.75 Georgia,serif; padding:.6em 0 1em; border-block:1px solid var(--border-control); }
+.artifact-paper em { display:block; text-align:end; }
+.artifact-pair { display:flex; flex-wrap:wrap; align-items:baseline; gap:.4em; justify-content:space-between; font-variant-numeric:tabular-nums; border-bottom:1px dashed var(--border-control); }
+.artifact-card[data-kind="TransmissionLog"] ol { font:1em/1.6 monospace; padding-inline-start:1.8em; }
+.artifact-card[data-kind="BroadcastClip"] blockquote { border-inline-start:3px solid currentColor; padding:.7em; }
+.artifact-card[data-kind="CaseExhibit"] dt { font-weight:bold; text-transform:capitalize; }

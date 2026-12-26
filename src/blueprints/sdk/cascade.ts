@@ -104,7 +104,7 @@ function selectedIds(q: Invocation) {
 
 async function povEntity(tx:TransactionSql,c:Cut,q:Invocation,ids:string[]) {
   const seat=q.actorSeat;
-  const prefix=/^(?:character|ensemble|understudy):/;
+  const prefix=/^(?:character|ensemble|understudy|player):/;
   if (prefix.test(seat)) return seat.replace(prefix,"");
   if (seat!=="owner") {
     // A grant ID identifies the request for approval and journaling. Only

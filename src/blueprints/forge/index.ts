@@ -4,6 +4,7 @@ import type { TransactionSql } from "postgres";
 import { obj, str } from "@earendil-works/pi-schema";
 import { atomic, type Cut, effective, json, readState, type Database, type Scope } from "../../kernel/cow/read";
 import { hydrateViewSpecAt, slotPanels, type Panel } from "../sdk/hydrate";
+import { projectMaps } from "../sdk/overlays";
 import { pinnedScope } from "../sdk/query";
 import { atReadCut } from "../sdk/store";
 import { blueprintRows } from "../../kernel/cow/projections";
@@ -109,7 +110,9 @@ async function bindPanel(sql:TransactionSql,c:Cut,q:HostSlotQuery,audiences:Blue
         if (value===undefined) return;
         bindValue(spec.nodes,binding.target,value);
       }
-      validatePanel(spec,verbs,spec.audiences.filter(a=>audiences.includes(a)));
+      nodes=validatePanel(spec,verbs,spec.audiences.filter(a=>audiences.includes(a)));
+      if (!nodes.length) return;
+      await projectMaps(sql,c,q.viewerMembrane,nodes);
     }
     return {blueprintId:row.blueprint_id,semver:row.semver,specId:spec.specId,hostSlot,title:spec.title,nodes,...additions};
   }

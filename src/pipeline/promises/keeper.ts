@@ -4,11 +4,13 @@ import { flightLog } from "../../kernel/log";
 import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
 import { positions, storedSeat, saveSeat } from "../../minds/tiers/seat";
 import { stageCastlife,settlementClaims } from "./castlife";
+import { effective, readCut } from "../../kernel/cow/read";
+import { artifactTranscript, syncArtifact, type DiegeticArtifact } from "../../blueprints/artifacts";
 import type { BlueprintExecutor } from "../../blueprints";
 import type { Sql, TransactionSql } from "postgres";
 import { consolidateSensoryInbox, sensory, type Perception, type Reflection } from "../../minds/membrane";
 import { getTier3Self, listTier1Slots } from "../../minds/tiers";
-import { lineage } from "../../minds/tiers/access";
+import { recordChanges, lineage } from "../../minds/tiers/access";
 import { extractAndStripThoughtSpans } from "../prose";
 import { BoundedLru } from "../../supervisor";
 import { localizeTurn, lockBranch, problem, receipt, turnAt, storedBeats, takeAt, visibleTurn,
@@ -205,6 +207,47 @@ function superseded(ref:SettlementRequest) {
   flightLog.info({...ref,area:"turn",event:"settlement.epoch_aborted",message:"Settlement path changed"});
   return {stage:"post_release_b2" as const,status:"superseded" as const,indexed:0};
 }
+// CORE §15.4. Resolve perception at the beat's receipt, not at the later
+// settlement head. Audio clarity alone never conveys the text of a document.
+type ArtifactBeat={beat_index:number;artifacts_jsonb:DiegeticArtifact[];place_id:string|null;
+  world_clock_ms:number;source_id:string;beat_seq:number};
+async function bindArtifacts(tx:TransactionSql,ref:TurnRef & {takeId:string;pathEpoch:number},
+  realityId:string,stateSeq:number,beat:ArtifactBeat) {
+  if (!beat.artifacts_jsonb.length) return;
+  const {worldId,branchId,turnSeq}=ref;
+  const cut=await readCut(tx,{worldId,branchId,realityId,asOfStateSeq:Number(beat.beat_seq)});
+  for (const a of beat.artifacts_jsonb) {
+    const actorIds=a.participants.visibleToEntityIds;
+    const rows=await tx`with ${lineage(tx,ref)}, people as not materialized (
+        select entity_id,place_id,state_json from (${effective(tx,cut,{kind:"person"})}) e where not deleted
+      ), observers as (
+        select i.actor_id from lineage l join rpe_v5.rpe_cast_sensory_inbox i
+          on i.world_id=l.wid and i.branch_id=l.bid and i.state_seq<=l.cap
+        where i.reality_id=${realityId} and i.literary_turn_seq=${turnSeq} and i.beat_index=${beat.beat_index}
+          and i.source_receipt_id=${beat.source_id} and i.clarity in ('visual_clear','visual_only')
+      ), witnesses as (
+        select entity_id from people where entity_id=any(${actorIds}::text[])
+        union select entity_id from people join observers on actor_id=entity_id
+          where place_id=${beat.place_id} and state_json->>'presence' is distinct from 'away'
+      ) insert into rpe_v5.rpe_cast_episode (episode_id,world_id,branch_id,reality_id,actor_id,
+        state_seq,literary_turn_seq,world_clock_ms,summary_md,emotional_charge,retention,source_receipt_ids,
+        mode,agenda_lens,sensory_fidelity,place_id,source_artifact_id)
+      select gen_random_uuid(),${worldId},${branchId},${realityId},w.entity_id,${stateSeq},${turnSeq},${beat.world_clock_ms},
+        ${artifactTranscript(a)},0,'standard',array[${beat.source_id}::uuid],'witnessed',w.entity_id,'vivid',
+        ${beat.place_id},${a.artifactId} from witnesses w
+      where not exists(select from lineage l join rpe_v5.rpe_cast_episode e
+        on e.world_id=l.wid and e.branch_id=l.bid and e.state_seq<=l.cap where e.reality_id=${realityId}
+        and e.actor_id=w.entity_id and e.source_artifact_id=${a.artifactId}
+        and e.source_receipt_ids @> array[${beat.source_id}::uuid] and e.struck_at_state_seq is null)
+      returning episode_id,actor_id`;
+    if (!rows.length) continue;
+    await recordChanges(tx,{...ref,realityId,literaryTurnSeq:turnSeq,callerRole:"Keeper"},"memory",stateSeq,
+      rows.map(r=>({id:r.episode_id,actorId:r.actor_id,previous:null,next:{episodeId:r.episode_id,sourceArtifactId:a.artifactId}})));
+    const sync=await syncArtifact(tx,{...ref,realityId,beatIndex:beat.beat_index,clockMs:beat.world_clock_ms},a);
+    flightLog.info({...ref,area:"turn",event:"keeper.witness_bound",message:"Artifact witnesses recorded",
+      data:{artifactId:a.artifactId,witnesses:rows.map(r=>r.actor_id),...sync}});
+  }
+}
 class EpochChanged extends Error {}
 async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch:number}, hooks: ConsolidationHooks, take: Awaited<ReturnType<typeof takeAt>>) {
   const { worldId, branchId, turnSeq } = ref;
@@ -239,14 +282,20 @@ async function consolidateTurn(sql: Sql, ref: TurnRef & {takeId:string;pathEpoch
         // is running. Only the speaker and witnesses of the full text can search it.
         let cursor=-1,indexed=0;
         for (;;) {
-          const page: {beat_index:number;prose_literal:string;place_id:string|null;total:number}[] = await tx`
+          const page: (ArtifactBeat & {prose_literal:string;total:number})[] = await tx`
             WITH ${lineage(tx,ref)}
-            SELECT b.beat_index,b.prose_literal,b.place_id,heard.total FROM (${storedBeats(tx,ref,turnSeq,takeId)}) b
+            SELECT b.beat_index,b.prose_literal,b.place_id,heard.total,b.artifacts_jsonb,b.world_clock_ms,
+              b.receipt_ids[1] source_id,r.state_seq beat_seq FROM (${storedBeats(tx,ref,turnSeq,takeId)}) b
+            LEFT JOIN rpe_v5.rpe_kernel_receipt r ON r.receipt_id=b.receipt_ids[1] AND r.world_id=b.world_id
             CROSS JOIN LATERAL (SELECT count(*)::int total FROM lineage s JOIN rpe_v5.rpe_cast_sensory_inbox i
               ON i.world_id=s.wid AND i.branch_id=s.bid AND i.state_seq<=s.cap AND i.reality_id=b.reality_id
               WHERE i.literary_turn_seq=b.turn_seq AND i.source_receipt_id=b.receipt_ids[1]) heard
             WHERE b.beat_index>${cursor} ORDER BY b.beat_index LIMIT 64`;
           if (!page.length) break;
+          for (const beat of page) if (beat.artifacts_jsonb?.length) {
+            if (!beat.beat_seq || !beat.source_id) throw problem("invalid_artifact",409);
+            await bindArtifacts(tx,ref,realityId,stateSeq,beat);
+          }
           const chunks=page.flatMap(b=>{
             const {publicProse,thoughts}=extractAndStripThoughtSpans(b.prose_literal);
             const hidden=b.place_id==null || b.total===0;

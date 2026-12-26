@@ -1,9 +1,10 @@
 // CORE §9.2, API ch. 7, UX §§4.1–4.3. Resolve the parent before any
 // contributors. Only page keys, never an extension predicate, cross the join.
 import type { TransactionSql } from "postgres";
-import { type Scope,type Database,type Cut } from "../../kernel/cow/read";
+import { projectMaps, scrubSupplement } from "./overlays";
+import { effective,type Scope,type Database,type Cut } from "../../kernel/cow/read";
 import { compositionOrder, lookupPath, validateExtension } from "../forge/validate";
-import { HOST_SLOT_ALLOWED_AUDIENCES, readOnlyView, validateViewSpec, type ViewSpecV2HostSlot, type BlueprintAudience,
+import { HOST_SLOT_ALLOWED_AUDIENCES, projectAudience, readOnlyView, validateViewSpec, type ViewSpecV2HostSlot, type BlueprintAudience,
   type DisplayValue, type NodeOf, type ViewNode } from "../viewspec";
 import { aggregateAt, joinedAt, pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
 import { atReadCut } from "./store";
@@ -13,7 +14,7 @@ import type { BlueprintBundle, BlueprintTableSpec, BlueprintViewSpecTemplate } f
 
 export interface HydrationRequest extends Scope {
   blueprintId:string;specId:string;hostSlot?:ViewSpecV2HostSlot;viewerMembrane:ViewerMembrane;
-  cursor?:string;limit?:number;q?:string;filters?:RecordQuery["filters"];selectedId?:string;readOnlyCompanion?:boolean;
+  portfolioId?:string;wholeWorld?:boolean;cursor?:string;limit?:number;q?:string;filters?:RecordQuery["filters"];selectedId?:string;readOnlyCompanion?:boolean;
 }
 type Template=BlueprintViewSpecTemplate;
 // A slot read only needs table permissions from the parent, never its guest source.
@@ -42,7 +43,7 @@ function permitted(viewer:ViewerMembrane,a:BlueprintAudience) {
 function access(spec:Template,viewer:ViewerMembrane) {
   return spec.audiences.some(a=>permitted(viewer,a) && HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a));
 }
-export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId">,b:QueryOwner,query:NamedQuery) {
+export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId"|"wholeWorld"|"portfolioId">,b:QueryOwner,query:NamedQuery) {
   const table=b.tables?.find(t=>t.tableId===query.tableId);
   if (!table || table.audiences && !table.audiences.some(a=>permitted(q.viewerMembrane,a))) throw new Error("Unavailable table");
   const filters={...query.filters};
@@ -52,8 +53,8 @@ export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"select
       filters[key]=q.selectedId;
     } else if (v==="$povEntityId") {
       const viewer=q.viewerMembrane;
-      if (viewer.veilState==="open" && viewer.audiences.some(a=>a!=="pov_actor")) delete filters[key];
-      else filters[key]=viewer.povEntityId ?? [];
+      if (q.wholeWorld && viewer.veilState==="open" && viewer.audiences.some(a=>a!=="pov_actor")) delete filters[key];
+      else filters[key]=q.portfolioId ?? viewer.povEntityId ?? [];
     }
   }
   return {...query,blueprintId:b.id,viewerMembrane:q.viewerMembrane,filters,
@@ -75,6 +76,9 @@ export function projectViewRows<T extends {data:unknown}>(rows:T[],fields:string
 // Only data fields may come from records. In particular a board cannot add
 // an action to a read-only view, even if its payload passes the node schema.
 const structured = {
+  MapCanvas:["maps"], GraphCanvas:["nodes","edges"], CardGrid:["cards"],
+  TransferAndSlotBoard:["items","slots","containers"], ClockAndTrackGrid:["tracks","clocks"],
+  ThreadedChannelDeck:["channels","messages"],
   ParcelMap:["floors","activeFloorId","geometryMode","hexMeta","routes","gridMeta","parcels","portals","tokens","lenses","focusOverlay"],
   CycleDial:["label","segments","filled","currentPhaseLabel","nextThresholdLabel","tone"],
   BoardView:["columns"],
@@ -86,7 +90,7 @@ const structured = {
 function dataOnly(value:unknown) {
   if (!value || typeof value!=="object") return;
   for (const [key,child] of Object.entries(value)) {
-    if (["actions","rowAction","primaryAction","batchActions","verbForm","interactiveVerb","verb"].includes(key))
+    if (["actions","rowAction","primaryAction","batchActions","verbForm","interactiveVerb","moveAction","compose","verb"].includes(key))
       throw new TypeError("Declare actions in the panel");
     dataOnly(child);
   }
@@ -127,6 +131,7 @@ function byCurrency(formats:CurrencyFormats,...terms:unknown[]) {
 function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregations:Record<string,unknown>,q:HydrationRequest,
   verbs:SlotPanel["verbs"]) {
   const resolve=(path:string,row?:Page["items"][number],rowQuery=primary)=>{
+    if (path==="$povEntityId") return q.viewerMembrane.povEntityId;
     if (path==="$selectedId") return q.selectedId;
     const [query,...parts]=path.split(".");
     const item=query===rowQuery && row ? row : pages[query]?.items[0];
@@ -230,12 +235,19 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
     return [fill(node)];
   }
   function fill(node:ViewNode,row?:Page["items"][number],name=primary):ViewNode {
+    if (node.type==="WorkspaceShell") return {...node,children:node.children.flatMap(expand)};
+    if (node.type==="TabGroup") return {...node,tabs:node.tabs.map(t=>({...t,children:t.children.flatMap(expand)}))};
     if (Object.hasOwn(structured,node.type)) {
       node={...node};
       for (const key of structured[node.type as keyof typeof structured]) {
         const path=spec.$bind?.[node.type+"."+key] ?? spec.$bind?.[key];
-        if (!path) continue;
-        const many=node.type==="Constellation" && (key==="nodes" || key==="edges") ||
+        if (!path) {
+          if (bindings.some(([k])=>k.startsWith(node.type+"."+key+".")) &&
+            ["MapCanvas","GraphCanvas","CardGrid","TransferAndSlotBoard","ClockAndTrackGrid","ThreadedChannelDeck"].includes(node.type))
+            Reflect.set(node,key,project(node.type+"."+key));
+          continue;
+        }
+        const many=["MapCanvas","GraphCanvas","CardGrid","TransferAndSlotBoard","ClockAndTrackGrid","ThreadedChannelDeck"].includes(node.type) || node.type==="Constellation" && (key==="nodes" || key==="edges") ||
           node.type==="MatrixGrid" || node.type==="FolioCard";
         if (!many && !pages[path.split(".")[0]]?.items.length)
           return {type:"EmptyNotice",title:spec.title,body:"No entries match this view."};
@@ -284,7 +296,7 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
       });
       return {...node,items,pagination:{...(page.nextCursor && {next:page.nextCursor})}};
     }
-    if (node.type==="MetricRow") return {...node,items:node.items.map(metric)};
+    if (node.type==="MetricRow" || node.type==="PortfolioHeader") return {...node,items:node.items.map(metric)};
     if (node.type==="KeyValueList") return {...node,entries:node.entries.map(metric)};
     return node;
   }
@@ -294,8 +306,10 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
   // Omit inaccessible controls before binding. Validation still checks the
   // complete document, including every nested action, against the active lens.
   const nodes=spec.nodes.filter(node=>node.type!=="VerbForm" && node.type!=="ActionButton" || allowed.includes(node.audience));
-  const result=validateViewSpec({...document,title,nodes:nodes.flatMap(expand)},{hostSlot:q.hostSlot,
-    audiences:allowed,runtimeBound:true,
+  const expanded=nodes.flatMap(expand);
+  if (!expanded.length) expanded.push({type:"EmptyNotice",title,body:"No entries match this view."});
+  const result=validateViewSpec({...document,title,nodes:expanded},{hostSlot:q.hostSlot,
+    audiences:allowed,povEntityId:q.viewerMembrane.povEntityId,runtimeBound:true,
     verbAudience:name=>Object.hasOwn(verbs,name) ? verbs[name] : undefined});
   if (!result.ok) throw new TypeError(result.errors.join(" "));
   return {...result.value,specId,title};
@@ -306,11 +320,9 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
     throw new Error("Workspace unavailable to this viewer");
   let spec=q.readOnlyCompanion ? readOnlyView(raw) : raw;
   if (!spec) return null;
-  if (!spec.audiences.some(a=>a!=="pov_actor" && permitted(q.viewerMembrane,a))) {
-    const queries=Object.fromEntries(Object.entries(spec.queries ?? {}).filter(([,query])=>!query.veilOpenOnly));
-    const $agg=Object.fromEntries(Object.entries(spec.$agg ?? {}).filter(([,name])=>Object.hasOwn(queries,name)));
-    spec={...spec,queries,$agg};
-  }
+  const allowed=spec.audiences.filter(a=>permitted(q.viewerMembrane,a));
+  spec=projectAudience(spec,allowed,q.viewerMembrane.povEntityId);
+  if (!spec.nodes.length) return null;
   const queries=Object.entries(spec.queries ?? {});
   const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate)?.[0];
   if (!primary || !spec.queries?.[primary] || queries.length>64) throw new TypeError("Choose a primary workspace query");
@@ -333,10 +345,16 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
     }));
     if (size(pages)+size(aggregations)>262144) throw new RangeError("Narrow the workspace selection");
   }
+  const down=!allowed.some(a=>a!=="pov_actor");
   const { [primary]:main,...related }=pages;
   const response={...main,spec:bind(spec,primary,pages,aggregations,q,verbs),related,aggregations,
     items:itemFields ? projectViewRows(main.items,itemFields) : main.items,
     extensions:Object.create(null) as Record<string,Contribution>,extensionFaults:[] as Fault[]};
+  await projectMaps(tx,c,q.viewerMembrane,response.spec.nodes);
+  if (down) {
+    scrubSupplement(response.items);
+    scrubSupplement(response.related);
+  }
   if (size(response)>262144) throw new RangeError("Narrow the workspace selection");
   return response;
 }
@@ -345,7 +363,10 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
   return tx.savepoint(async sub=>{
     validateExtension(b);
     const x=b.extendsWorkspace!;
-    const panels=b.viewSpecs.filter(s=>access(s,q.viewerMembrane) && (!q.readOnlyCompanion || s.readOnlyMode!=="omit_panel"));
+    const panels=b.viewSpecs.filter(s=>access(s,q.viewerMembrane) && (!q.readOnlyCompanion || s.readOnlyMode!=="omit_panel"))
+      .map(s=>projectAudience(s,s.audiences.filter(a=>permitted(q.viewerMembrane,a)),q.viewerMembrane.povEntityId))
+      .filter(s=>s.nodes.length);
+    if (!panels.length) return {status:"ok" as const,data:[],queries:{},slots:{target:x.target}};
     const spec=panels.find(s=>s.queries && (!x.query || Object.hasOwn(s.queries,x.query)));
     const queries=Object.entries(spec?.queries ?? {});
     if (!queries.length && x.tableId) queries.push(["rows",{tableId:x.tableId}]);
@@ -370,6 +391,7 @@ async function extension(tx:TransactionSql,c:Cut,b:BlueprintBundle,q:HydrationRe
         && b.verbs.some(v=>v.name===action.verb && permitted(q.viewerMembrane,v.audience)));
       if (!slots.rowActions.length) delete slots.rowActions;
     }
+    if (q.viewerMembrane.veilState==="down") scrubSupplement(data);
     const {[name]:rows,...other}=data;
     return {status:"ok" as const,data:rows,queries:other,slots};
   });
@@ -491,8 +513,14 @@ export async function hydrateViewSpecAt(tx:TransactionSql,c:Cut,panel:SlotPanel,
 }
 
 export async function hydrateViewSpecV2(sql:Database,input:HydrationRequest) {
-  const q=pinnedScope(input);
+  const q={...pinnedScope(input)};
   const {c,response,contributors}=await atReadCut(sql,q,async (tx,c)=>{
+    if (q.viewerMembrane.veilState==="down" && !q.viewerMembrane.povEntityId && q.viewerMembrane.audiences.includes("pov_actor")) {
+      const [row]=await tx`select active_pov_entity_id id from rpe_v5.rpe_branch where world_id=${c.worldId} and branch_id=${c.branchId}`;
+      const actor=row?.id ?? (await tx`select entity_id from (${effective(tx,c,{kind:"person"})}) e where not deleted
+        and state_json#>>'{attributes,pov}'='true' order by entity_id limit 1`)[0]?.entity_id;
+      if (actor) q.viewerMembrane={...q.viewerMembrane,povEntityId:actor,visibleEntityIds:[actor]};
+    }
     const {panels,extensions}=await slotPanels(tx,c,q,q.viewerMembrane.audiences);
     const row=panels[0];
     if (!row || panels.length!==1) throw new Error("Workspace unavailable to this viewer");
@@ -502,3 +530,5 @@ export async function hydrateViewSpecV2(sql:Database,input:HydrationRequest) {
   });
   return response && compose(sql,c,q,response,contributors);
 }
+
+export const hydrateViewSpecV3=hydrateViewSpecV2;

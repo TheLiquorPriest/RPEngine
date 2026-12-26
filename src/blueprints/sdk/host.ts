@@ -146,6 +146,8 @@ export function cursorHost(b:BlueprintBundle,name:string,records:RecordSession,b
     if (!frame.check(input)) throw new TypeError("Invalid host cursor");
     const {method,args}=input,[first,second,third]=args;
     if (method==="readEntity" || method==="queryRelations" || method==="authorityGrants" || method==="assignOffice" || method==="arrivalPose") {
+      if (restricted && method==="authorityGrants" && typeof first==="string" && first===viewer.povEntityId)
+        return kernel.grants(first,second ?? {},target);
       if (restricted || !viewer.audiences.includes("gm_steward")) throw new Error("Objective world data requires a steward");
       if (method==="queryRelations") return kernel.relations(first,target);
       if (method==="assignOffice") return kernel.assignOffice(first,target);

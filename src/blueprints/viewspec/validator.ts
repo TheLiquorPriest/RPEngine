@@ -24,6 +24,8 @@ export interface MountScope {
   readOnlyCompanion?:boolean;
   // Only the host may distinguish hydrated record text from authored panel copy.
   runtimeBound?: boolean;
+  povEntityId?:string;
+  authoring?:boolean;
   // Taken from the host's active veil / viewer membrane, never from Blueprint data.
   audiences?: readonly BlueprintAudience[];
   verbAudience?: (verb: string) => BlueprintAudience | undefined;
@@ -39,7 +41,7 @@ function unique(values: string[]) {
 function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: MountScope, errors: Set<string>) {
   if (node.type === "ActionButton" || node.type === "VerbForm") {
     if (!allowed.includes(node.audience) || (scope.verbAudience && scope.verbAudience(node.verb) !== node.audience)) {
-      errors.add("Choose an action available to this viewer in this panel, or move it to an authorized panel.");
+      errors.add("Match the action to its declared audience and panel.");
     }
     if (node.type === "VerbForm" && (!unique(node.fields.map(f => f.key)) || node.fields.some(f =>
       ["__proto__", "constructor", "prototype"].includes(f.key) ||
@@ -47,7 +49,7 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
       errors.add("Give each input its own name and check the minimum and maximum values.");
     }
   }
-  if (node.type === "MetricRow" && node.items.filter(item => item.mobilePriority).length > 3) {
+  if ((node.type === "MetricRow" || node.type==="PortfolioHeader") && node.items.filter(item => item.mobilePriority).length > 3) {
     errors.add("Choose at most three figures to show first on phones.");
   }
   if (node.type === "LedgerTable") {
@@ -81,6 +83,13 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
       errors.add("Give each point its own reference and connect only points on the chart.");
     }
   }
+  if (node.type==="MapCanvas" && (!unique(node.maps.map(m=>m.id)) ||
+    node.maps.some(m=>m.backing==="illustrated_underlay" && !m.imageMediaId || m.zoom!=null && m.zoom>26)))
+    errors.add("Give each map a unique name, an illustration when needed and a supported zoom.");
+  if (node.type==="GraphCanvas" && (!unique(node.nodes.map(n=>n.id)) || node.mode==="caseboard" &&
+    node.edges.some(e=>!["supports","contradicts","suspect","timeline"].includes(e.kind))))
+    errors.add("Check point names and the connection type on the board.");
+  if (node.type==="TabGroup" && !unique(node.tabs.map(t=>t.id))) errors.add("Give each tab its own name.");
   if (node.type === "ParcelMap") {
     const floors = node.floors?.map(f => f.id) ?? [];
     const rooms = node.parcels.map(p => p.id);
@@ -107,17 +116,17 @@ export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
     if (!value || typeof value!=="object") return;
     for (const [key,child] of Object.entries(value)) {
       if (["args","defaults","cells","metrics"].includes(key) && !Array.isArray(child)) continue;
-      if (["actions","batchActions","rowAction","primaryAction","verbForm","interactiveVerb"].includes(key)) {
+      if (["actions","batchActions","rowAction","primaryAction","verbForm","interactiveVerb","moveAction","compose"].includes(key)) {
         Reflect.deleteProperty(value,key);
       } else if (Array.isArray(child)) {
-        const kept=child.filter(v=>v?.type!=="ActionButton" && v?.type!=="VerbForm");
+        const kept=child.filter(v=>v?.type!=="ActionButton" && v?.type!=="VerbForm" && v?.type!=="RowActions" && v?.type!=="ToolbarActions");
         Reflect.set(value,key,kept);
         kept.forEach(strip);
       } else strip(child);
     }
   }
   strip(copy.nodes);
-  copy.nodes=copy.nodes.filter(n=>n.type!=="ActionButton" && n.type!=="VerbForm");
+  copy.nodes=copy.nodes.filter(n=>n.type!=="ActionButton" && n.type!=="VerbForm" && n.type!=="ToolbarActions" && n.type!=="RowActions");
   const fallback=copy.readOnlyCopy?.trim();
   const generic=!fallback || fallback==="Manage in Full Studio ↗" || fallback==="Manage these details in Full Studio.";
   if (generic) {
@@ -128,6 +137,87 @@ export function readOnlyView<T extends ViewSpecV2Document>(view:T):T|null {
     copy.nodes.push({type:"Callout",title:"Read only",tone:"info",body:fallback});
   }
   return copy.nodes.length ? copy : null;
+}
+
+// Project before executing named reads. Strip the reference as well as its
+// value, including the empty container left by a removed action or metric.
+export function projectAudience<T extends ViewSpecV2Document>(input:T,allowed:readonly BlueprintAudience[],pov?:string):T {
+  const view=structuredClone(input);
+  const down=!allowed.some(a=>a!=="pov_actor");
+  const hidden=new Set(Object.entries(view.queries ?? {}).filter(([,q])=>down && q.veilOpenOnly).map(([name])=>name));
+  const privateLabels=new Set<string>();
+  for (const bindings of [view.$agg,view.$bind]) for (const [key,path] of Object.entries(bindings ?? {})) {
+    if (hidden.has(path.split(".")[0])) {
+      privateLabels.add(key.replace(/\.(plus|minus)$/,""));
+      delete bindings![key];
+    }
+  }
+  for (const name of hidden) delete view.queries![name];
+  if (view.workspace?.detailQuery && hidden.has(view.workspace.detailQuery)) delete view.workspace.detailQuery;
+  if (view.workspace?.query && hidden.has(view.workspace.query)) view.nodes=[];
+  function keep(item:unknown):boolean {
+    if (!item || typeof item!=="object") return true;
+    const value=item as Record<string,unknown>;
+    if (down && value.veilOpenOnly || Array.isArray(value.audiences) && !value.audiences.some(a=>allowed.includes(a)) ||
+      value.audience && !allowed.includes(value.audience as BlueprintAudience)) return false;
+    if (typeof value.label==="string" && privateLabels.has(value.label)) return false;
+    for (const [key,child] of Object.entries(value)) {
+      if (key==="args" || key==="defaults") {
+        if (pov && child && typeof child==="object") for (const [k,v] of Object.entries(child))
+          if (v==="$povEntityId") Reflect.set(child,k,pov);
+        continue;
+      }
+      if (key==="cells" && !Array.isArray(child)) continue;
+      if (Array.isArray(child)) {
+        const result=[];
+        for (const member of child) {
+          if (down && member?.type==="ComparisonSplit" && member.rightVeilOpenOnly)
+            result.push(...projectAudience({hostSlot:view.hostSlot,nodes:member.left},allowed,pov).nodes);
+          else if (keep(member)) result.push(member);
+        }
+        value[key]=result;
+      } else if (!keep(child)) delete value[key];
+    }
+    if (value.type==="GraphCanvas" && down) {
+      const nodes=new Set((value.nodes as {id:string}[]).map(n=>n.id));
+      value.edges=(value.edges as {from:string;to:string}[]).filter(e=>nodes.has(e.from) && nodes.has(e.to));
+    }
+    if (value.type==="ComparisonSplit" && down && Array.isArray(value.right) && !value.right.length) {
+      const children=value.left;
+      for (const key of Object.keys(value)) delete value[key];
+      value.type="WorkspaceShell";value.children=children;
+    }
+    if (value.type==="LedgerTable" && value.rowAction && !Object.hasOwn(value.rowAction,"button")) delete value.rowAction;
+    if (value.type==="MetricRow" || value.type==="PortfolioHeader") return !!(value.items as unknown[]).length;
+    if (value.type==="RowActions" || value.type==="ToolbarActions") return !!(value.actions as unknown[]).length;
+    if (value.type==="TabGroup") return !!(value.tabs as unknown[]).length;
+    return !Array.isArray(value.children) || !!value.children.length;
+  }
+  const root={nodes:view.nodes};
+  keep(root);
+  view.nodes=root.nodes;
+  return view;
+}
+
+// Persisted v2 declarations keep their storage keys and defaults. Lift only
+// their human-facing numeric controls when opening an existing workspace.
+function humanFields(value:unknown,strict:boolean,errors:Set<string>) {
+  if (!value || typeof value!=="object") return;
+  if ("type" in value && value.type==="VerbForm") {
+    const form=value as Extract<ViewNode,{type:"VerbForm"}>;
+    form.fields=form.fields.flatMap((field):typeof form.fields=>{
+      if (field.kind!=="number" && field.kind!=="text" && field.kind!=="amount") return [field];
+      const percent=/(bps|basispoints)$/i.test(field.key) || /parts per ten thousand|\bbps\b/i.test(field.label);
+      if (!percent && !/(?:cents|minor(?:units)?)$/i.test(field.key) && !/smallest (?:currency )?unit|\bcents\b/i.test(field.label)) return [field];
+      if (strict) errors.add("Use a formatted amount or percentage for this input.");
+      if (field.key==="minorUnits") return [{...field,label:"Decimal places"}];
+      const label=field.label.replace(/ in (?:the smallest (?:currency )?unit|parts per ten thousand).*$/i,"").replace(/\b(cents|bps)\b/gi,"").trim();
+      const {key,required}=field;
+      const limits=field.kind==="number" ? {min:field.min,max:field.max,step:field.step} : {};
+      return [{key,required,...limits,kind:percent?"percent_bps":"currency",label:(label || (percent?"Share":"Amount"))+(percent?" (%)":"")}];
+    });
+  }
+  for (const v of Object.values(value)) humanFields(v,strict,errors);
 }
 
 export function validateViewSpec(input:unknown,scope:MountScope & {hostSlot:HostSlot}):ValidationResult<ViewSpecDocument>;
@@ -146,20 +236,23 @@ export function validateViewSpec(input: unknown, scope: MountScope = {}): Valida
       return { ok: false, errors: [...errors] };
     }
     const { hostSlot } = parsed.value;
-    const view=scope.readOnlyCompanion ? readOnlyView(parsed.value) : parsed.value;
+    const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
+    const viewer=scope.audiences ?? (hostSlot==="wiki.entity.infobox" || hostSlot==="world.atlas.lens" ||
+      hostSlot==="timeline.receipt.card" ? ["pov_actor"] : permissions);
+    const allowed=permissions.filter(a=>viewer.includes(a));
+    const projected=scope.authoring ? structuredClone(parsed.value) : projectAudience(parsed.value,allowed,scope.povEntityId);
+    humanFields(projected.nodes,projected.version===3,errors);
+    const view=scope.readOnlyCompanion ? readOnlyView(projected) : projected;
     if (!view) return scope.hostSlot && scope.hostSlot!==hostSlot ? {ok:false,errors:["Choose the correct panel."]} :
       {ok:true,value:{...parsed.value,nodes:[]},errors:[]};
     if ((view.workspace || view.queries) && !view.readOnlyMode) errors.add("Choose how this panel appears on a read-only screen.");
     for (const binding of [...Object.values(view.$bind ?? {}),...Object.values(view.$agg ?? {})]) {
       const [query]=binding.split(".");
-      if (/(^|\.)\d+(\.|$)/.test(binding) || query!=="$selectedId" && !Object.hasOwn(view.queries ?? {},query))
+      if (/(^|\.)\d+(\.|$)/.test(binding) || query!=="$selectedId" && query!=="$povEntityId" && !Object.hasOwn(view.queries ?? {},query))
         errors.add("Bind the panel to a named query without numbered positions.");
     }
     if (scope.hostSlot && hostSlot !== scope.hostSlot) errors.add("Choose a view made for this panel.");
-    const permissions = HOST_SLOT_ALLOWED_AUDIENCES[hostSlot];
-    const viewer = scope.audiences ?? (hostSlot === "wiki.entity.infobox" || hostSlot === "world.atlas.lens" ||
-      hostSlot === "timeline.receipt.card" ? ["pov_actor"] : permissions);
-    const allowed = permissions.filter(a => viewer.includes(a));
+
 
     function visit(value: unknown, key = "", recordText = false) {
       if (typeof value === "string") {

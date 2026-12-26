@@ -132,6 +132,9 @@ function visible(sql:Database,actor:string,field?:string|null,collective=true,pa
       OR EXISTS (SELECT FROM jsonb_array_elements(${grants}) g WHERE g->>'actorEntityId'=${actor} AND g->>'kind'='trustee'))
     AND (coalesce(${presumed},${data}#>>'{whoseOf,legalEntityId}',${data}->>'primaryHolderEntityId',
            ${owner},${data}->>'ownerEntityId',${data}->>'holderEntityId')=${actor}
+      OR ${data}->'signatoryEntityIds' ? ${actor}
+      OR ${data}->'visibleToEntityIds' ? ${actor} OR ${data}->>'custodianEntityId'=${actor}
+      OR ${data}->>'senderEntityId'=${actor} OR ${data}->'recipientEntityIds' ? ${actor}
       OR ${data}->>'trusteeEntityId'=${actor}
       OR (${data}->>'heldInTrustForEntityId'=${actor} AND ${data}->'trustRevealed'='true'::jsonb)
       OR ${tags} @> ARRAY[${actor}::text] OR ${data}->'tags' @> jsonb_build_array(${actor}::text)
@@ -144,7 +147,7 @@ function visible(sql:Database,actor:string,field?:string|null,collective=true,pa
       OR (${data} ? 'accountId' AND ${data} ? 'balanceMinor' AND EXISTS (
         SELECT FROM memberships m CROSS JOIN LATERAL jsonb_array_elements(m.attributes_jsonb->'authorityGrants') g
         WHERE m.relation_type='holds_office_in' AND m.to_entity_id=${group}
-          AND g->>'kind' IN ('inspect_ledgers','disburse_up_to')
+          AND coalesce(g->>'kind',g#>>'{}') IN ('inspect_ledgers','disburse_up_to','treasury_spend')
           AND (g->>'currency' IS NULL OR g->>'currency'=${data}->>'currency')
           AND (NOT g ? 'scopeEntityIds' OR g->'scopeEntityIds' ? ${group} OR g->'scopeEntityIds' ? ${id})))`}
       ${parent || field===null ? sql`` : sql`OR (p.parent_record_id IS NOT NULL AND EXISTS (

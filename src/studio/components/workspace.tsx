@@ -14,6 +14,8 @@ type Slots=NonNullable<BlueprintBundle["extendsWorkspace"]>;
 type Row={tableId?:string;recordId:string;parentRecordId?:string|null;data:unknown;aggregate?:number|null};
 type Extension={status:"ok";slots?:Slots;data?:Row[];queries?:Record<string,Row[]>}|{status:"faulted";error?:unknown};
 export interface WorkspacePage {
+  offices?:{id:string;label:string}[];
+  povEntityId?:string;wholeWorld?:boolean;actingAsOfficeId?:string;workspaceAppId?:string;suiteId?:string;
   liveStore?: ObservableLiveTurnStore;
   spec?:ViewSpecV2Document|null;
   asOfStateSeq?:number;
@@ -27,7 +29,7 @@ export interface WorkspacePage {
   extensionFaults?:{blueprintId:string;reason?:string}[];
 }
 type Part=NonNullable<Slots["subTabs"]>[number] & {blueprintId:string;verb?:string;value(id:string):string;tone(id:string):"info"|"neg"|"warn"|"pos"|undefined};
-type Filter={q:string;filters:Record<string,string>};
+type Filter={wholeWorld?:boolean;actingAsOfficeId?:string;q:string;filters:Record<string,string>};
 type Selection={part:Part;id?:string;parentTable?:string};
 export interface Composition {
   columns:Part[];
@@ -82,8 +84,10 @@ function combine(page:WorkspacePage) {
   return {columns,badges,sections,actions,tabs,faults};
 }
 function request(host:Host,specId:string,blueprintId:string|undefined,signal:AbortSignal,
-    {q,filters}:Filter, cursor?:string,selectedId?:string) {
+    {q,filters,wholeWorld,actingAsOfficeId}:Filter, cursor?:string,selectedId?:string) {
   const params=new URLSearchParams();
+  if (wholeWorld) params.set("scope","world");
+  if (actingAsOfficeId) params.set("actingAsOfficeId",actingAsOfficeId);
   if (blueprintId) params.set("blueprintId",blueprintId);
   if (q) params.set("q",q);
   if (Object.keys(filters).length) params.set("filters",JSON.stringify(filters));
@@ -214,9 +218,10 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
   const embedded=slot && slot!=="world.systems.workspace";
   const connected=!!source.get || !!branchBase(source);
   const remote=!!specId && connected && !scope?.readOnlyCompanion;
-  const host=useMemo(()=>({...source,entityId:page.entityId ?? source.entityId,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
+  const host=useMemo(()=>({...source,specId,blueprintId:page.blueprintId,povEntityId:page.povEntityId ?? source.povEntityId ?? source.seatId,
+    actingAsOfficeId:page.actingAsOfficeId,entityId:page.entityId ?? source.entityId,asOfStateSeq:page.asOfStateSeq ?? source.asOfStateSeq,
     realityId:page.realityId ?? source.realityId,...(connected && !scope?.readOnlyCompanion && {openEntity:inspect})}),
-    [source,page.entityId,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
+    [source,specId,page.blueprintId,page.povEntityId,page.actingAsOfficeId,page.entityId,page.asOfStateSeq,page.realityId,connected,scope?.readOnlyCompanion]);
   const parts=useMemo(()=>combine(page),[page]);
   const document=useMemo(()=>project(page),[page]);
   async function load(next:string[],search:Filter,extension?:string,wake=false) {
@@ -267,11 +272,15 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
     window.addEventListener("pageshow",wake);
     return ()=>{clearTimeout(timer);window.removeEventListener("pageshow",wake);globalThis.document.removeEventListener("visibilitychange",wake);};
   },[source,page,remote]);
-  const reader=useMemo(()=>({...host,page:(cursor:string)=>{
+  const reader=useMemo(()=>{
+    const bind=(a:{audience:string},args:FormArgs)=>page.actingAsOfficeId && a.audience==="pov_actor" ?
+      {...args,actingAsOfficeId:page.actingAsOfficeId} : args;
+    return {...host,preview:(a,args,signal)=>host.preview(a,bind(a,args),signal),
+      commit:(a,args)=>host.commit(a,bind(a,args)),page:(cursor:string)=>{
     if (!remote) return source.page(cursor,host.asOfStateSeq);
     const prev=trail.at(-2) ?? "";
     void load(trail.length && cursor===prev ? trail.slice(0,-1) : [...trail,cursor],filter);
-  }}),[host,current.page,remote,trail]);
+  }} satisfies Host;},[host,current.page,remote,trail]);
   const composition:Composition={...parts,select:(part,id)=>{
     const table=page.items?.find(item=>item.recordId===id)?.tableId;
     select({part,id,parentTable:table && page.blueprintId ? page.blueprintId+":"+table : undefined});
@@ -283,7 +292,7 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
       if (!result.spec) throw Error("Unavailable");
       return {...result.spec,nodes:result.spec.nodes.filter(n=>n.type!=="LedgerTable")};
     } : undefined,
-    search:remote && !embedded && page.spec?.workspace?.query ? search=>void load([],search) : undefined};
+    search:remote && !embedded && page.spec?.workspace?.query ? search=>void load([],{...filter,...search}) : undefined};
   async function retry(id:string) {
     try {
       if (source.retryExtension) await source.retryExtension(id,host.asOfStateSeq);
@@ -312,6 +321,9 @@ export function useWorkspace(input:WorkspacePage,source:Host,scope?:MountScope) 
     </nav>}
   </>;
   const panel=selection && <ExtensionView key={selection.part.key+selection.id} selection={selection} host={host} scope={scope}/>;
-  return {host:reader,composition,document,header,entity,inspect,tab:tab && panel,
+  return {host:reader,composition,document,header,entity,inspect,page,
+    switchScope:remote && !embedded && !pending ? (wholeWorld:boolean,actingAsOfficeId?:string)=>{
+      select(undefined);void load([],{...filter,wholeWorld,actingAsOfficeId});
+    } : undefined,tab:tab && panel,
     dialog:selection?.id && <Dialog drawer title={selection.part.label} close={()=>select(undefined)}>{panel}</Dialog>};
 }

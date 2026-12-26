@@ -5,3 +5,7 @@ export * from "./interactive-primitives";
 export * from "./expressive-primitives";
 export * from "./EntityQuickInspector";
 export type { WorkspacePage } from "./workspace";
+export * from "./WorkspaceShell";
+export { MapCanvas } from "../maps/MapCanvas";
+export { GraphCanvas } from "../graphs/GraphCanvas";
+export { PinToCaseboard, type CaseboardSource } from "../graphs/PinToCaseboard";

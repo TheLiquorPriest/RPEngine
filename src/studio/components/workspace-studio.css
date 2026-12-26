@@ -59,3 +59,59 @@
   margin:0; padding:var(--space-2) var(--space-3); border-inline-start:3px solid var(--tone-info);
   color:var(--tone-info); background:var(--bg-surface); font:var(--text-sm)/var(--leading-ui) var(--font-ui);
 }
+
+/* UX §13.3. All tracks shrink to their own panel, including in a 356px drawer. */
+.ws-shell,.ws-shell *,.ws-grid > *,.ws-inbox > * { min-inline-size:0; overflow-wrap:anywhere; }
+.ws-shell :is(button,select,summary,input:not([type="checkbox"])) { min-height:44px; min-width:min(44px,100%); max-width:100%; white-space:normal; }
+.ws-controls { justify-content:space-between; }
+.ws-controls label { flex:1 1 12rem; }
+.ws-tabs { display:flex; gap:6px; overflow:auto; scrollbar-width:thin; }
+.ws-tabs button { flex:0 0 auto; }
+.ws-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap:12px; }
+.ws-panel { padding:14px; background:var(--bg-surface); color:var(--fg-primary); border:1px solid var(--border-subtle); border-radius:var(--radius-md); }
+.ws-panel img { max-width:100%; object-fit:contain; }
+.ws-stat { font-size:1.45rem; font-variant-numeric:tabular-nums; }
+.ws-item { padding-block:8px; border-block-start:1px solid var(--border-subtle); justify-content:space-between; }
+.ws-item small { display:block; }
+.ws-inbox { display:grid; grid-template-columns:minmax(10rem,30%) minmax(0,1fr); align-items:start; gap:16px; }
+.ws-inbox[data-mobile="true"] { grid-template-columns:minmax(0,1fr); }
+.ws-inbox nav button { text-align:start; }
+.ws-thread { overflow:auto; max-height:58dvh; overscroll-behavior:contain; }
+.ws-thread article { width:fit-content; max-width:90%; }
+.ws-thread article[data-outgoing="true"] { margin-inline-start:auto; border-inline-end:3px solid var(--accent); }
+.ws-thread p { white-space:pre-wrap; }
+.ws-actions { gap:8px; }
+
+.ws-spatial { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+.ws-spatial :is(input,select,label,button) { max-width:100%; min-width:0; min-height:44px; white-space:normal; }
+.ws-spatial label { display:grid; gap:3px; }
+.ws-spatial .row { align-items:end; flex-wrap:wrap; gap:6px; }
+.ws-map,.ws-web { position:relative; isolation:isolate; border:1px solid var(--border-control); border-radius:var(--radius-md);
+  height:clamp(18rem,56dvh,52rem); width:100%; box-sizing:border-box; background:var(--bg-surface); }
+.ws-map { overflow:hidden; user-select:none; cursor:grab; }
+.ws-map:active { cursor:grabbing; }
+.ws-map[data-full="true"] { height:65dvh; }
+.ws-map > :is(svg,img,.ws-underlay,.ws-scale,.ws-crosshair) { position:absolute; pointer-events:none; max-width:none; max-height:none; }
+.ws-map > svg { inset:0; }
+.ws-underlay img { width:100%; height:100%; max-width:none; max-height:none; object-fit:fill; }
+.ws-map .ws-pin,.ws-web .ws-vertex { position:absolute; transform:translate(-50%,-50%); font-weight:600; text-align:center;
+  color:var(--fg-primary); background:var(--bg-elevated); border:2px solid var(--accent); box-shadow:var(--shadow-card); }
+.ws-map .ws-pin { width:44px; height:44px; border-radius:50%; padding:0; }
+.ws-scale { bottom:8px; left:8px; display:grid; gap:3px; color:var(--fg-primary); background:var(--bg-surface); padding:6px; }
+.ws-scale i { border:solid currentColor; border-width:0 2px 2px; height:5px; }
+.ws-crosshair { top:50%; left:50%; transform:translate(-50%,-50%); font-size:24px; background:var(--bg-surface); }
+.ws-half { max-height:48dvh; overflow:auto; }
+.ws-half label { min-height:44px; }
+.ws-web { overflow:auto; overscroll-behavior:contain; }
+.ws-web[data-mode="caseboard"] { background-image:radial-gradient(var(--border-control) 1px,transparent 1px); background-size:16px 16px; }
+.ws-web svg { position:absolute; max-width:none; pointer-events:none; }
+.ws-web text { fill:var(--fg-primary); stroke:var(--bg-surface); stroke-width:5px; paint-order:stroke; font-size:.85rem; }
+.ws-web .ws-vertex { min-height:54px; padding:8px; }
+.ws-vertex[aria-pressed="true"] { outline:3px solid var(--fg-primary); outline-offset:1px; }
+.ws-web .ws-vertex[data-drag="true"] { cursor:grab; touch-action:none; user-select:none; }
+.ws-web .ws-vertex[data-drag="true"]:active { cursor:grabbing; z-index:2; }
+.ws-vertex span { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+@media (max-width:767px) {
+  .ws-map,.ws-web { height:52dvh; }
+  .ws-spatial input[type="search"] { width:100%; }
+}
