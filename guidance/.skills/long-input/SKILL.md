@@ -2,12 +2,18 @@
 name: long-input
 description: "Separate one long message into its lived moments while preserving its whole intent."
 ---
-# Read the last line first again
+# Read the last line again
 
-Read through the end before deciding where the first beat stops. “All that is what I almost said” can turn a page of dialogue into private thought. Mark the five channels, exact player wording, conditional plans and the span entrusted to the telling. Preserve a late correction across the whole passage.
+“All that is what I almost said” can turn a page of dialogue into private thought. Read through the end before placing the first response. Keep exact wording, negatives, conditions, corrections, enclosures, names and amounts with their owners. Separate thought, speech, action, writing direction and OOC. Check who owns each Reply and where a Director's Note applies. Length on the page tells you little about the time entrusted to you.
 
-Split where the hour, company, place or possibility changes. “We ride to the mill, wait until dark and ask for the deed” has a road, an interval and an audience. Give each its own attending people and what they can hear. Keep the waiting long enough for the miller's shift to change if it is due.
+## Follow the conditions
 
-Trace dependencies in order. A lost horse changes the arrival. An unanswered question cannot be treated as a yes to reach the closing paragraph. Preserve later stated intent and tell the Author where the first unmade choice interrupts it. Use skip for a long span, told for uneventful passage and live play where wills collide.
+“We ride to the mill, wait until dark and ask for the deed. If she won't sell, I want to know why.”
 
-Read the ReplyDraft against the original, including enclosures, names, numbers and the final qualification. One telling can hold several movements. No repeated opening and no missing middle.
+Find the route, the wait, the audience and the conditional question. Ground place, hour and witnesses at each change. The miller's shift can end during the wait. The deed can belong to someone else. A road clear of incident takes a clean bridge. A remembered tune the player strains to hear, an unexpected overture from a companion or a messenger on the road deserves real time.
+
+Let the miller answer in her own words. Keep the exact terms in sight if she lays out a deed. A refusal opens the question the player already supplied. A counteroffer asking for a different price belongs back in the player's hands. Never treat an unanswered question as permission to reach the last stop.
+
+## Read forward again
+
+Give each distinct exchange its own movement where the action turns. Match their rhythm to the recent Chronicle, writing guidance and scoped direction. Leave out repeated starts. Check the actual middle against the request. Which part happened, which condition failed and which intention still waits? Hand Back After This Beat carries later possibilities onto the next-turn horizon. Neither a digest nor an eager transition can make them history.

@@ -1,17 +1,13 @@
 ---
 name: player-agency
-description: "Guard a human choice in an outline, a line of dialogue, a memory or a change of take."
+description: "Honor the exact words entrusted to you and leave each person's next choice in their hands."
 ---
 # Leave the latch in their hand
 
-Find the last verb the player actually supplied. “I reach for the latch” leaves room for resistance, withdrawal or a hand on the other side. A line of thought is private even when a gesture would make the writing easier. Preserve the Channel-1 Thought Firewall. Out-of-character direction never becomes an act.
+“I reach for the latch” leaves room for a hand on the other side. It also leaves room to draw back. Hold to the last act actually given. An intention can meet resistance. A condition can fail. A destination leaves choices along the way.
 
-## The narrower permission wins
+Keep the narrower permission when a standing invitation meets a limit for this moment. With no permission, leave even the smallest response alone. A smell in the air gives you no leave to say how someone feels about it. With permission to imagine a thought, keep it private. With exact words or an intention entrusted to you, stay inside them. With freedom to carry someone home, let them get as far as the unexpected offer on the doorstep. The answer is theirs.
 
-The rule in the unified understudy role (.agents/understudy/system-prompt.md) overrides D165. In off, no model plays the seat. In mind, keep the interior alone. Both leave the floor at @player for words and deeds. In spirit stay within the stated words and intent. In free carry only the span entrusted to you. Mark delegated play. A bound on this turn holds through every knot, summary, draft and memory.
+“I almost told her” keeps the secret. Don't put it in a whisper, a glance or a sudden flash of understanding in someone else. Give a person's actual words their full weight. A promise to try leaves the outcome open. A nod of greeting cannot sign a bargain. Stop for permission where money cannot be recovered, a blow might fall, a promise binds, a secret comes out or a relationship breaks, whenever that choice has been reserved.
 
-## Let the choice be felt
-
-Show enough of the cost for an informed gamble through what can be perceived. The rope has begun to fray. Give each possible approach equal care and leave room for an unexpected one. Keep the consequences distinct. A refusal can close a door, open a friendship or do both. Let it return at the scale the act deserves.
-
-When a player leaves the planned road, follow them. The village they left still has its own morning. Change the horizon. After a swipe, edit or deletion follow only the kept history. An abandoned answer cannot become an intuition.
+Let the fraying rope show the cost of the climb. Give the person time to see it. Leave the next word, choice or refusal in their hands. If they choose another road, go with them. Remember only the road taken.

@@ -233,6 +233,25 @@ function calendar(c, observances = []) {
     weekday:i=>c.weekdays?.[i] ?? (week===7 ? weekdays[i] : "Day "+(i+1)),payDays};
 }
 
+function visibility(known) {
+  return {hidden:!known,lens:known ? "presumed_self" : "legal_omniscient"};
+}
+function publicationFields(isPublic) {
+  return {...visibility(isPublic),visibility:isPublic ? "public" : "private",public:!!isPublic};
+}
+function normEntry(row) {
+  const fields=publicationFields(row.publicVisibility);
+  return {...row,...fields,publication:fields.visibility};
+}
+function evolveCalendar(row) {
+  switch (input.tableId) {
+    case "calendars": return {...row,...visibility(row.status==="observed" && !row.config)};
+    case "observances": return {...row,...publicationFields(!row.hidden)};
+    case "scheduled_events": return {...row,...visibility(row.hidden===false && !!row.ownerEntityId)};
+    case "cultural_norm_entries": return normEntry(row);
+    default: return row;
+  }
+}
 async function system(placeId,config) {
   const list = [];
   for await (const row of records("observances",{parentRecordId:placeId})) list.push(row.data);
@@ -247,10 +266,10 @@ async function source(placeId,optional=false) {
 async function publish(placeId,name,config,engine,date) {
   const cycleSummary = date.cycles.map(c=>c.name+" "+Math.floor(100*c.fraction)+"%").join(" · ") || "None";
   const data = {placeId,name,date,cycleSummary,localTime:engine.localTime(date.clockMs)};
-  await bp.put("calendars",placeId,{...data,ownerEntityId:placeId,status:"local",config});
+  await bp.put("calendars",placeId,{...data,ownerEntityId:placeId,status:"local",config,...visibility(false)});
   for (const id of config.observerEntityIds ?? []) {
     await requireEntity(id,"person");
-    await bp.put("calendars",keyFor("observer",id),{...data,ownerEntityId:id,status:"observed"});
+    await bp.put("calendars",keyFor("observer",id),{...data,ownerEntityId:id,status:"observed",...visibility(true)});
   }
   await bp.put("cultural_norms",placeId,{calendarId:placeId,name,placeId,
     workweek:engine.workweek.map(engine.weekday).join(", ") || "No workdays",payCycle:engine.payDays.join(", "),
@@ -277,14 +296,56 @@ async function projectDate() {
 }
 async function addObservance() {
   const {placeId,name} = args, settings = await source(placeId);
-  const output = {...args,calendarId:placeId};
+  const output = {...args,calendarId:placeId,...publicationFields(true)};
   await bp.put("observances",keyFor(placeId,name),output);
   const engine = await system(placeId,settings.config);
   await publish(placeId,settings.name,settings.config,engine,engine.projection(settings.date.clockMs));
   return {output,wordedSummary:"Calendar updated for "+name};
 }
-async function scheduleEvent() {
-  const {placeId,name,dueClockMs,hoursFromNow,...fields} = args;
+async function recordLanguageFluency() {
+  await requireEntity(args.actorEntityId,"person");
+  const id=keyFor(args.actorEntityId,args.languageId);
+  const prior=await bp.query("language_fluency",{filters:{uniqueKey:id},limit:1});
+  await bp.put("language_fluency",prior.items[0]?.recordId ?? id,args);
+  return {output:args,wordedSummary:args.languageName+" · "+args.fluencyLevel};
+}
+async function recordCulturalNorm() {
+  await requireEntity(args.placeId,"place");
+  if (args.collectiveEntityId) await requireEntity(args.collectiveEntityId,"collective");
+  const output=normEntry(args);
+  await bp.put("cultural_norm_entries",args.normId,output);
+  return {output,wordedSummary:"Recorded "+args.title};
+}
+async function check_language_fluency({actorId,languageId,medium}) {
+  const filters={ownerEntityId:actorId,parentRecordId:languageId};
+  const row=(await bp.query("language_fluency",{filters,limit:1})).items[0]?.data;
+  const fluencyLevel=row?.fluencyLevel ?? "unintelligible",literate=row?.literate ?? false;
+  const canComprehend=fluencyLevel!=="unintelligible" && (medium==="spoken" || literate);
+  const comprehension=!canComprehend ? "none" : ["native","fluent"].includes(fluencyLevel) ? "full" : "partial";
+  return {output:{fluencyLevel,literate,canComprehend,comprehension},
+    wordedSummary:canComprehend ? row.languageName+" · "+fluencyLevel : "You cannot understand this."};
+}
+async function check_local_etiquette({actorId,category,cursor,q}) {
+  const placeId=await physicalPlace(await requireEntity(actorId,"person"));
+  if (!placeId) throw Error("Choose a character at a known place.");
+  const filters={placeId,statusKey:"public",...(category && {parentRecordId:category})};
+  const page=await bp.query("cultural_norm_entries",{filters,cursor,q,sortBy:"sortText",limit:25});
+  const entries=page.items.flatMap(({data:n})=>n.publicVisibility && n.placeId===placeId ?
+    [{category:n.category,title:n.title,guidanceText:n.guidanceText}] : []);
+  return {output:{entries,nextCursor:page.nextCursor},wordedSummary:"Checked local customs."};
+}
+async function schedule_appointment_or_reminder({actorId,name,dueClockMs,description}) {
+  const observed=(await bp.get("calendars",keyFor("observer",actorId)))?.data;
+  if (observed?.ownerEntityId!==actorId || observed.status!=="observed")
+    throw Error("Choose a calendar you know.");
+  if (dueClockMs<clockMs) throw Error("Choose an upcoming date.");
+  await requireEntity(actorId,"person");
+  const result=await createEvent({placeId:observed.placeId,ownerEntityId:actorId,kind:"timeDue",name,dueClockMs,description},true);
+  return {...result,salienceSignals:[{actorId,emitterId:"appointment_due",text:result.output.title}]};
+}
+async function scheduleEvent() { return createEvent(args); }
+async function createEvent(request,personal=false) {
+  const {placeId,name,dueClockMs,hoursFromNow,...fields} = request;
   if ((dueClockMs===undefined)===(hoursFromNow===undefined)) throw Error("Choose one due date.");
   const settings = await source(placeId);
   const engine = await system(placeId,settings.config);
@@ -293,7 +354,7 @@ async function scheduleEvent() {
   const eventId = keyFor(placeId,name,due);
   if (await bp.get("scheduled_events",eventId)) throw Error("Already scheduled.");
   const title = name+" · "+engine.projection(due).localDate+" "+engine.localTime(due);
-  const output = {...fields,placeId,name,calendarId:placeId,eventId,dueClockMs:due,title,
+  const output = {...fields,...visibility(personal),placeId,name,calendarId:placeId,eventId,dueClockMs:due,title,
     body:fields.description ?? (fields.kind==="timeDue" ? "Decision needed when due" : "Standing action"),status:"scheduled"};
   await bp.put("scheduled_events",eventId,output);
   return {output,wordedSummary:title};
@@ -315,7 +376,7 @@ async function advanceCalendarDate() {
   for await (const {recordId,data} of records("scheduled_events",{parentRecordId:placeId,statusKey:"scheduled"},{sortBy:"sortNum"})) {
     if (data.dueClockMs>to) break;
     const decision = data.kind==="timeDue";
-    const next = {...data,status:decision ? "due" : "settled",body:(decision ? "Decision due · " : "Ran · ")+data.body};
+    const next = {...data,...visibility(data.hidden===false && !!data.ownerEntityId),status:decision ? "due" : "settled",body:(decision ? "Decision due · " : "Ran · ")+data.body};
     await bp.put("scheduled_events",recordId,next);
     if (decision) horizonUpdates.push({horizonId:"agenda."+recordId,kind:"horizon",title:data.name,payload:next,dueClockMs:data.dueClockMs});
     else crossed.emitEvents.push({type:"calendar.standingRun",entityId:data.ownerEntityId ?? placeId,periodKey:recordId,data:next});

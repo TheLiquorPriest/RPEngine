@@ -1,6 +1,34 @@
 // CORE §§3.3, 9.1–9.3. Guest arithmetic is integral until the final display.
 // The sender is credited and the recipient debited. A payable is credit-normal.
 export const books = `
+async function recordExtractedReceipt() {
+  const data=event.data;
+  if (data?.archetype!=="ReceiptLedger") return {};
+  const {sourceArtifactId,participants,title,payload,transcript,clockMs,turnSeq,beatIndex}=data;
+  const visible=participants?.visibleToEntityIds;
+  if (!Array.isArray(visible) || !visible.length) return {};
+  const text=value=>typeof value==="string" && value.trim() ? value : undefined;
+  if (!text(sourceArtifactId) || visible.some(id=>!text(id))) throw Error("Check the receipt and its witnesses.");
+  const summary=text(payload?.summary) ?? text(transcript) ?? text(payload?.memo) ?? text(title);
+  if (!summary) throw Error("The receipt needs a description.");
+  const facts={sourceArtifactId,title,summary,clockMs,turnSeq,beatIndex,accountId:text(payload?.accountId),
+    currency:text(payload?.currency),amountMinor:payload?.amountMinor == null ? undefined : safe(payload.amountMinor)};
+  const readers=[...new Set(visible)];
+  let copies=0;
+  for (let i=0;i<readers.length;i+=50) {
+    const owners=readers.slice(i,i+50);
+    const ids=owners.map(id=>JSON.stringify(["receipt",sourceArtifactId,id]));
+    const existing=new Set();
+    for await (const item of rows("receipt_evidence",{recordId:ids})) existing.add(item.receiptId);
+    for (const [index,ownerEntityId] of owners.entries()) {
+      const receiptId=ids[index];
+      if (existing.has(receiptId)) continue;
+      await bp.put("receipt_evidence",receiptId,{...facts,receiptId,ownerEntityId,visibleToEntityIds:[ownerEntityId]});
+      copies++;
+    }
+  }
+  return {output:{sourceArtifactId,copies},wordedSummary:"Receipt copies recorded · "+copies};
+}
 const system = a => a.kind === "clearing" || a.kind === "fx_clearing";
 const normal = a => a.kind === "payable" ? -1 : 1;
 const institution = a => a.collectiveEntityId ?? a.ownerEntityId;
@@ -50,13 +78,8 @@ function active(a) {
   return a;
 }
 async function grantsFor(actorEntityId) {
-  const grants = [];
-  let cursor;
-  do {
-    const page = await bp.authorityGrants(actorEntityId,{cursor});
-    grants.push(...page.items);
-    cursor=page.nextCursor;
-  } while (cursor);
+  const grants=[];
+  for await (const grant of officeGrants(actorEntityId)) grants.push(grant);
   return grants;
 }
 function officeCap(a,grants) {
@@ -66,7 +89,7 @@ function officeCap(a,grants) {
     const group=g.collectiveEntityId===institution(a);
     const scoped=g.scopeEntityIds?.some(id=>id===a.accountId || id===institution(a));
     if (estate(a) ? g.kind!=="executor" || !(scoped ?? group)
-                  : g.kind!=="disburse_up_to" || !group || scoped===false) continue;
+                  : !grantsPower(g,"treasury_spend") || !group || scoped===false) continue;
     cap=Math.max(cap,g.capMinorUnits ?? unlimited);
   }
   return cap;
@@ -102,9 +125,10 @@ function directCap(a,id,room) {
     (g.dailyCapMinorUnits ?? unlimited)-(room.spent.get(id) ?? 0))),0);
 }
 async function checkSigners(a,args,room,scheduled=false) {
-  if (args.amountMinor>room.limit) throw Error("This payment exceeds the account’s daily limit.");
+  if (args.amountMinor>room.limit) throw Error(input.callerVerb==="record_card_spend" ?
+    "The card was declined." : "This payment exceeds the account’s daily limit.");
   if (args.cardAuthorizationId!=null) {
-    if (input.callerBlueprintId!=="economy-modern-banking" || input.callerVerb!=="authorizeCardPayment" || a.status!=="active")
+    if (input.callerBlueprintId!=="economy-modern-banking" || !["authorizeCardPayment","record_card_spend"].includes(input.callerVerb) || a.status!=="active")
       throw Error("Authorize this payment through the card first.");
     return [];
   }
@@ -165,7 +189,7 @@ async function transfer(source,dest,args,allowOverdraft=false,scheduled=false) {
   if (args.tags?.some(tag=>tag.startsWith("spent:"))) throw Error("Choose a different payment tag.");
   if (!system(source)) args={...args,signatoryEntityIds:await checkSigners(source,args,await spendingRoom(source),scheduled)};
   if (!system(source) && source.kind!=="payable" && !allowOverdraft && amountMinor>source.balanceMinor-(source.holdsMinor ?? 0))
-    throw Error("There is not enough available money.");
+    throw Error(input.callerVerb==="record_card_spend" ? "The card was declined." : "There is not enough available money.");
   if (source.amountMode==="vague" || dest.amountMode==="vague") throw Error("Count the estimated balance before using this account.");
   const id=args.postingId ?? key("payment");
   const drift=Object.create(null);
@@ -490,7 +514,7 @@ async function actorEconomySummary({actorEntityId,lens="legal_omniscient"}) {
   const interests=[{ownerEntityId:actorEntityId},{tags:"trust_beneficiary:"+actorEntityId},{tags:"interest:"+actorEntityId}];
   for (const filter of interests) for await (const a of rows("accounts",filter)) await include(a);
   const groups=[...new Set([...(group ? [actorEntityId] : []),
-    ...grants.filter(g=>g.kind==="disburse_up_to").map(g=>g.collectiveEntityId)])];
+    ...grants.filter(g=>grantsPower(g,"treasury_spend")).map(g=>g.collectiveEntityId)])];
   for (let i=0;i<groups.length;i+=50) {
     const ids=groups.slice(i,i+50);
     for await (const a of rows("accounts",{targetEntityId:ids})) await include(a);
@@ -517,10 +541,95 @@ function materialPressure(summary) {
     const assets=summary.legalNetWorthByCurrency.find(w=>w.currency===b.currency);
     if (!assets || b.personalMinor>0 && assets.amountMinor>=0) continue;
     signals.push({actorId:summary.actorEntityId,emitterId:"material_pressure",
-      text:assets.amountMinor<0 ? "Debts exceed assets in "+b.currency+"." : "No personal funds available in "+b.currency+"."});
+      text:b.currency + (assets.amountMinor<0 ? " · negative_net_worth" : " · low_funds")});
     if (signals.length===3) break;
   }
   return signals;
+}
+// CORE §15.4. Only the pinned card guest may substitute an instrument
+// authorization for a signature. Do not expose the backing account in its receipt.
+async function presumedAccount(accountId,actorId,amount) {
+  const a=(await bp.get("accounts",accountId))?.data;
+  const unavailable="This account is unavailable.";
+  if (!a || system(a) || trust(a) && !a.trustRevealed) throw Error(unavailable);
+  const rights=access(a,actorId);
+  if (a.presumedHolderEntityId && a.presumedHolderEntityId!==actorId &&
+      !rights.some(g=>g.kind==="signatory" || g.kind==="trustee")) throw Error(unavailable);
+  // Establish standing before reading limits, counterparties or bill status.
+  // Holding a card alone confers no right to examine its funding account.
+  if (!directOwner(a,actorId) && !rights.length &&
+      !await holdsOfficeIn(actorId,institution(a),"treasury_spend",accountId,amount,a.currency))
+    throw Error(unavailable);
+  return active(a);
+}
+async function transfer_funds({actorId,channel,cardAuthorizationId,...request}) {
+  const card=input.callerBlueprintId==="economy-modern-banking" && input.callerVerb==="record_card_spend";
+  if (card ? !cardAuthorizationId || !channel : cardAuthorizationId!=null || channel!=null)
+    throw Error("Use the card to authorize this payment.");
+  const source=card ? (await bp.get("accounts",request.sourceAccountId))?.data :
+    await presumedAccount(request.sourceAccountId,actorId,request.amountMinor);
+  if (card && (source?.status!=="active" || source.amountMode==="vague" ||
+      !["checking","savings","cash_wallet","vault","trust_escrow"].includes(source.kind) ||
+      request.currency!=null && request.currency!==source.currency)) throw Error("The card was declined.");
+  if (system(source) || ["payable","receivable"].includes(source.kind))
+    throw Error("Choose a spending account.");
+  const dest=(await bp.get("accounts",request.destAccountId))?.data;
+  if (!dest || system(dest) || trust(dest) && !dest.trustRevealed ||
+      dest.kind==="payable" && institution(dest)!==actorId)
+    throw Error("Choose an available destination.");
+  return transfer(source,dest,{...request,actorEntityId:actorId,cardAuthorizationId,tags:card ? [channel] : []});
+}
+async function log_purchase_expense({actorId,...request}) {
+  const account=await presumedAccount(request.accountId,actorId,request.amountMinor);
+  if (["payable","receivable"].includes(account.kind)) throw Error("Choose a spending account.");
+  return transfer(account,await reserve(account),{...request,actorEntityId:actorId});
+}
+async function calibrate_vague_note({actorId,accountId,balanceMinor,memo}) {
+  const amountMinor=Math.max(1,Math.abs(balanceMinor));
+  const a=await presumedAccount(accountId,actorId,amountMinor);
+  await checkSigners(a,{actorEntityId:actorId,amountMinor},await spendingRoom(a));
+  const receipt=await calibrateVagueToExact({accountId,balanceMinor,memo});
+  return {...receipt,output:{accountId,balanceLabel:receipt.output.balanceLabel}};
+}
+async function obligationFor(actorId,flowId) {
+  const f=await find("recurring_flows",flowId);
+  const a=await presumedAccount(f.sourceAccountId,actorId,f.arrearsMinor || f.amountMinor);
+  if (f.payerEntityId!==institution(a) || f.status!=="active" || f.paidAhead)
+    throw Error("Choose an unpaid, active bill.");
+  return {a,f};
+}
+async function pay_obligation({actorId,flowId}) {
+  await obligationFor(actorId,flowId);
+  const receipt=await payFlow({flowId,actorEntityId:actorId});
+  const {status,paidAhead}=receipt.output;
+  return {...receipt,output:{flowId,status,paidAhead}};
+}
+async function dispute_obligation({actorId,flowId}) {
+  const {a,f}=await obligationFor(actorId,flowId);
+  await checkSigners(a,{actorEntityId:actorId,amountMinor:f.arrearsMinor || f.amountMinor},await spendingRoom(a));
+  const status="disputed";
+  await bp.put("recurring_flows",flowId,{...f,status,statusLabel:labelFor(status)});
+  return {output:{flowId,status},wordedSummary:"Disputed "+f.label};
+}
+async function sign_or_amend_contract({actorId,contractId,partyEntityId=actorId,partyEntityIds,terms}) {
+  const prior=contractId && await find("contracts",contractId);
+  if (prior ? partyEntityIds || ["expired","terminated"].includes(prior.status) || prior.expiryClockMs<=input.clockMs
+            : !terms || !partyEntityIds) throw Error("Choose an open contract or enter the parties and terms.");
+  const parties=prior?.partyEntityIds ?? partyEntityIds;
+  if (!parties.includes(partyEntityId)) throw Error("Only a party to this contract may sign.");
+  if (prior && terms)
+    await requireAuthority(actorId,partyEntityId,"treasury_spend",contractId,prior.valueMinor,prior.currency);
+  const next=terms ?? prior;
+  await requireAuthority(actorId,partyEntityId,"treasury_spend",contractId,next.valueMinor,next.currency);
+  if (next.expiryClockMs<=Math.max(input.clockMs,next.effectiveClockMs)) throw Error("Check the contract dates.");
+  if (!prior) for (const id of parties) await live(id,"person","collective");
+  const signed=new Set(terms ? [] : prior.signedPartyEntityIds ?? []);
+  if (signed.has(partyEntityId) || !terms && prior.status==="signed") throw Error("These terms are already signed.");
+  signed.add(partyEntityId);
+  const status=signed.size===parties.length ? "signed" : "proposed";
+  contractId ??= key("contract");
+  const output={...prior,...terms,contractId,partyEntityIds:parties,signedPartyEntityIds:[...signed],status};
+  return save("contracts",contractId,output,(terms ? "Proposed terms for " : "Signed ")+output.title);
 }
 async function pressureFor(actorEntityId) {
   const result=await actorEconomySummary({actorEntityId,lens:"presumed_self"});

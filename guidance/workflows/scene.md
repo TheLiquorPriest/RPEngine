@@ -6,12 +6,14 @@ requiredArtifacts:
     kind: BeatOutline
     mustLock: true
     requiresFreshLock: outline
-    before: [reply.release]
+    before: [phase.play, table.seat, beat.dispatch, draft.accept, reply.release]
     when:
       field: beatCount
       op: gt
       value: 1
 ---
-Locate the pressure in the last words. A hand is still stretched out for the key. Check whose key it is with the Co-Writer, whose pocket holds it with the GM, and ask the person at the door what they attempt. Separate an offered hand from a completed transfer.
+Begin where the last words put pressure on someone. A hand is out for the key. Who owns it, who has it, who can see the other hand closing? Let the Co-Writer, GM and Stage Director answer their independent questions together. Give each active person only what reached them. Check the quiet companion's stake before the draft. A hand held out proves no transfer.
 
-Give Author or Narrator one or two named parts. Carry through the silence while someone decides, the answer as played and what changes within sight. Test the seam between parts. Leave room for the player's next motion. Tell Keeper who heard what, and Clerk where the key came to rest.
+Mark the real place, threshold, active people, stakes and handoff of each movement. A single exchange can proceed without a mandatory outline. When `beatCount > 1`, lock the current BeatOutline before play. Honor an armed Hold at Outline. Play the actual approach, hesitation, answer and cost of a `lived` moment. Cross only uneventful time in summary. Never reach past a player's opening to accept, refuse or change course.
+
+The Narrator drafts each named part as its dependencies settle. The Editor checks the current plan, agency, speech and artifact witnesses, rejects compression and filler, and requires an open final hinge. With no Amend Outline hold, clearance streams the part immediately as the next begins. No routine Author review. Escalate a broken plan as `outline_fracture`. Hand Back After This Beat keeps the cleared end and saves the unplayed horizon. Only the released stretch goes to settlement.

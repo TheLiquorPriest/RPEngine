@@ -1,0 +1,47 @@
+{
+  "presetId": "noir_mystery",
+  "title": "Noir mystery",
+  "tagline": "A receipt puts your best witness across town at the wrong hour.",
+  "description": "Keep competing accounts side by side. Pin what you saw, mark what you heard secondhand and follow a lead through the streets before someone calls in a favor.",
+  "surfaceVoice": "noir",
+  "defaultPacingPosture": "adaptive",
+  "defaultGranularity": "detailed",
+  "blueprintIds": [
+    "travel-tactics",
+    "weather",
+    "economy-core",
+    "vehicles",
+    "outfits-edc",
+    "social-reputation",
+    "health-vitality",
+    "comms-media",
+    "investigations-mysteries",
+    "oaths-quests",
+    "calendar-culture"
+  ],
+  "eraVocabularySkins": {
+    "property": "Premises",
+    "income": "Fee",
+    "group": "Contacts",
+    "notice": "Bulletin",
+    "commitment": "Favor"
+  },
+  "enabledArtifactArchetypes": [
+    "CaseExhibit",
+    "PaperDocument",
+    "MessageThread",
+    "ReceiptLedger",
+    "BroadcastClip",
+    "TransmissionLog"
+  ],
+  "recommendedStarterWorkspaceOrder": [
+    "caseboard-vows-calendar",
+    "orgs-governance-people",
+    "comms-broadcasts",
+    "atlas-maps",
+    "belongings-wardrobe",
+    "fleet-transit",
+    "finances-holdings",
+    "character-vitality-endeavors"
+  ]
+}

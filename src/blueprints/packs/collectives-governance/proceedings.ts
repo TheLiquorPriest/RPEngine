@@ -17,14 +17,21 @@ async function adoptCharter(args) {
   if (!old) await fresh("charters",charterId);
   else if (charterId!==old.charterId) throw Error("This group already has a charter.");
   const charter={status:"active",voteBasis:"members",...old,...args,charterId};
-  if (charter.headquartersPlaceId && (await bp.readEntity(charter.headquartersPlaceId))?.kind!=="place")
-    throw Error("Choose a place for the headquarters.");
+  if (charter.headquartersPlaceId) {
+    const site=await live(charter.headquartersPlaceId,"place");
+    const previous=old?.headquartersPlaceId===site.entityId ? old.geometry : undefined;
+    charter.geometry=placePoint(site,args.geometry ?? previous,charter.label);
+  } else {
+    if (args.geometry) throw Error("Choose a place for the headquarters.");
+    delete charter.geometry;
+  }
   return save("charters",charterId,charter,"Adopted "+charter.label);
 }
+const officePower=g=>typeof g==="string" ? {kind:g} : g;
 async function installOffice(office) {
   await bp.assignOffice({officeId:office.officeId,collectiveEntityId:office.collectiveEntityId,
     holderEntityId:office.status==="filled" ? office.holderEntityId : null,officeTitle:office.title,
-    authorityGrants:office.authorityGrants,validUntilClockMs:office.validUntilClockMs});
+    authorityGrants:office.authorityGrants.map(officePower),validUntilClockMs:office.validUntilClockMs});
   await bp.put("offices",office.officeId,office);
 }
 function succession(office) {
@@ -42,15 +49,75 @@ async function assignOffice(args) {
     throw Error("Choose a holder for a filled office and leave a vacancy empty.");
   const holder=fields.holderEntityId && await bp.readEntity(fields.holderEntityId);
   if (fields.holderEntityId && (holder?.kind!=="person" || !holder.aliveOrIntact)) throw Error("Choose a living officer.");
-  const powers=(authorityGrants ?? old?.authorityGrants ?? []).map(g=>typeof g==="string" ? {kind:g} : g)
-    .filter(g=>!(spendingLimitMinor!=null && g.kind==="disburse_up_to" || canVote!=null && g.kind==="vote"));
+  const powers=(authorityGrants ?? old?.authorityGrants ?? []).map(officePower)
+    .filter(g=>!(spendingLimitMinor!=null && grantsPower(g,"treasury_spend") || canVote!=null && g.kind==="vote"));
   if (canVote) powers.push({kind:"vote"});
   if (currency && spendingLimitMinor==null) throw Error("Set a spending limit for this currency.");
   if (spendingLimitMinor!=null) powers.push({kind:"disburse_up_to",capMinorUnits:spendingLimitMinor,currency});
   const office={...fields,officeId,authorityGrants:powers,status,holderLabel:holder?.canonicalName ?? labelFor(status)};
   await installOffice(office);
+  const current=status==="filled" && (office.validUntilClockMs==null || office.validUntilClockMs>input.clockMs);
   return {output:office,wordedSummary:office.title+" · "+office.holderLabel,
+    ...(current && {salienceSignals:[{actorId:holder.entityId,emitterId:"office_duty",text:office.title}]}),
     ...(status==="vacant" || old?.status==="vacant" ? {horizonUpdates:[succession(office)]} : {})};
+}
+async function publishLaw(args) {
+  await activeCharter(args.collectiveEntityId);
+  const place=await live(args.placeId,"place");
+  const lawId=args.lawId ?? key("law");
+  const old=(await bp.get("jurisdiction_laws",lawId))?.data;
+  if (old && old.collectiveEntityId!==args.collectiveEntityId) throw Error("Select a law of this group.");
+  const previous=old?.placeId===place.entityId ? old.geometry : undefined;
+  const geometry=placePoint(place,args.geometry ?? previous,args.title);
+  return save("jurisdiction_laws",lawId,{...args,lawId,geometry},"Published "+args.title);
+}
+async function issue_office_directive({actorId,...fields}) {
+  const office=await find("offices",fields.officeId);
+  const group=office.collectiveEntityId;
+  if (office.holderEntityId!==actorId || office.status!=="filled" ||
+      office.validUntilClockMs!=null && office.validUntilClockMs<=input.clockMs ||
+      !office.authorityGrants.map(officePower).some(g=>grantsPower(g,"policy_directive") &&
+        appliesTo({...g,collectiveEntityId:group},group,office.officeId)) ||
+      !await holdsOfficeIn(actorId,group,"policy_directive",office.officeId))
+    throw Error("This office cannot issue directives.");
+  await activeCharter(group);
+  if (fields.dueClockMs!=null && fields.dueClockMs<input.clockMs) throw Error("Choose an upcoming deadline.");
+  const directiveId=key("directive");
+  return save("directives",directiveId,{...fields,directiveId,collectiveEntityId:group,issuerEntityId:actorId,
+    issuedClockMs:input.clockMs},"Issued "+fields.title);
+}
+async function memberCharter(actorId,group) {
+  let cursor;
+  do {
+    const page=await bp.queryRelations({rootEntityIds:[actorId],types:["member_of","holds_office_in"],cursor,limit:50});
+    if (page.items.some(r=>r.fromEntityId===actorId && r.toEntityId===group &&
+      (r.attributes.validUntilClockMs==null || r.attributes.validUntilClockMs>input.clockMs)))
+      return activeCharter(group);
+    cursor=page.nextCursor;
+  } while(cursor);
+  throw Error("Choose one of your groups.");
+}
+async function inspect_charter_and_laws({actorId,collectiveEntityId,cursor,q}) {
+  const {label,bylawsSummary,quorumBps,passThresholdBps,voteBasis}=await memberCharter(actorId,collectiveEntityId);
+  const page=await bp.query("jurisdiction_laws",{filters:{ownerEntityId:collectiveEntityId},cursor,q,sortBy:"sortText",limit:25});
+  return {output:{label,bylawsSummary,quorumBps,passThresholdBps,voteBasis,laws:page.items.map(r=>r.data),
+    nextCursor:page.nextCursor},wordedSummary:label};
+}
+async function propose_or_vote_motion({actorId,collectiveEntityId,motionId,vote,title,summary,dueClockMs}) {
+  await memberCharter(actorId,collectiveEntityId);
+  let result;
+  if (motionId) {
+    const motion=await find("motions",motionId);
+    if (motion.collectiveEntityId!==collectiveEntityId || !vote || title || summary || dueClockMs!=null)
+      throw Error("Choose an open vote in this group.");
+    result=await castVote({motionId,actorEntityId:actorId,vote});
+  } else {
+    if (vote || !title || !summary || dueClockMs!=null && dueClockMs<=input.clockMs)
+      throw Error("Describe a new motion and check the deadline.");
+    result=await proposeMotion({collectiveEntityId,proposerEntityId:actorId,title,summary,dueClockMs});
+  }
+  const m=result.output;
+  return {...result,output:{motionId:m.motionId,title:m.title,status:m.status,voteLabel:m.voteLabel}};
 }
 async function vacateOffices(id) {
   const horizonUpdates=[];

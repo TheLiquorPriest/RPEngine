@@ -6,10 +6,12 @@ requiredArtifacts:
     kind: BeatOutline
     mustLock: true
     requiresFreshLock: outline
-    before: [reply.release]
+    before: [phase.play, table.seat, beat.dispatch, draft.accept, reply.release]
 ---
-Build the Beat Outline back from the question the reply must leave open. Set each beat's people, place, hour, mode, dependencies and burden. The GM grounds the room, the Co-Writer traces obligations and the Stage Director seats the collision. Lock the current revision before dispatch. Give each participant only their view.
+Work back from the first decision that belongs to the player. Keep each entrusted stop distinct. The question at the gate, the notice on the wall and the meeting inside have different witnesses. Never assume the gate opens. Lay out `BeatOutline(Rev)` with `beatIndex`, `partName`, `placeId`, `thresholdClass`, `activeCastIds[]`, `stakesSummary` and `handoffHinge` for each movement. Inherit or name the real place. Record hour, dependencies and commitments. The Author locks before play. Honor Hold at Outline.
 
-Let campfire carry competing voices. Use tabletop when contested acts need an order. Take a lone answer as asked, a certain passage as told and a world decision as ruled. If play overturns the plan, record why, amend and lock again. Revisit dependent parts.
+Let the GM ground each hour, the Co-Writer trace obligations and the Stage Director seat collisions in parallel. Exclude Clerk, Keeper and the later Castlife pass from Phase A. Keep knots separate by hearing and attendance. Give a returning person their own earlier perceptions before they speak. Use `asked` for an independent answer, `campfire` for exchange, `tabletop` for contested acts and `ruled` for a world decision. Reserve `told` for settled passage. Every `lived` threshold plays in real time. Open `elastic` routine as soon as anyone engages, a material pressure fires or a relationship catches. Keep `transit` spare.
 
-Have the Narrator draft named ReplyDraft parts as their beats settle. Invite an Editor for a second reading of a hinge. Release in order under D64 with the current lock. Hand off consequences by witness and by changed thing.
+Once a movement's feeds close, the Narrator writes it. The Editor checks the lock, exact voices, artifact witnesses, agency and all three ODCF audits. With no amendment hold, clearance commits and streams `draft.beat_released(k)` while the Narrator begins the next part. Never wait for the rest or wake the Author for approval. Return local repairs directly. Only a genuine `outline_fracture` or live interruption that invalidates remaining play brings the Author back to amend and relock. Protect the released prefix.
+
+Leave the last movement on a live hinge. Hand Back After This Beat keeps the chosen landing, cuts off later work and carries unplayed intentions to the Author's next-turn desk without a wake. Let `run.released` unlock play. Settle only what was released.

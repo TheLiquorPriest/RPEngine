@@ -3,6 +3,7 @@
 import { arr, bool, int, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
+import { mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { BoardViewSchema } from "../../viewspec";
 import { companion, details, fieldsFor, ledger, ownerRef, pageSource, parentRef, person, place, placeRef, record, rules,
   steward, timeline, training, verb } from "../sheets/authoring";
@@ -36,7 +37,9 @@ const archetypes = [
 ];
 const match = { encounterId: text };
 const participant = { ...match, entityId: text };
-const battle = obj({ ...match, placeId: text, name: text, status: oneOf(["open","active","ended"]), regime: lit("micro_beat"),
+const location = { geometry: opt(mapGeometry), visibleToEntityIds: opt(arr(text,{uniqueItems:true})) };
+const battle = obj({ ...match, ...location, hidden: opt(bool()), lens: opt(oneOf(["presumed_self","legal_omniscient"])),
+  placeId: text, name: text, status: oneOf(["open","active","ended"]), regime: lit("micro_beat"),
   round: int({ minimum: 1 }), turnEntityId: opt(text), acting: text, sequence: natural });
 const fighter = obj({ ...match, ...health, placeId: text, ownerEntityId: text, label: text, encounterName: text, activeKey: opt(text),
   initiative: int(), bonus: int(), status: oneOf(["waiting","turn","ready","down","dead","ended"]), band: text,
@@ -44,7 +47,7 @@ const fighter = obj({ ...match, ...health, placeId: text, ownerEntityId: text, l
 const report = obj({ ...match, placeId: text, ownerEntityId: opt(text), title: text, body: text, sequence: int(),
   round: int(), band: opt(text), status: text, turnTags: opt(arr(text)) });
 const start = verb("startEncounter","Start encounter","Open a new encounter in Heartbeat time.","gm_steward",
-  obj({ placeId: text, name: text }), battle, "startEncounter");
+  obj({ placeId: text, name: text, ...location }), battle, "startEncounter");
 const join = verb("joinEncounter","Join encounter","Add a participant with a health track and initiative bonus.","gm_steward",
   obj({ ...participant, maxHealth: opt(int({ minimum: 1 })), armorClass: opt(int()), bonus: opt(int()),
     currentHealth: opt(natural), cover: opt(health.cover), stance: opt(health.stance) }),fighter,"joinEncounter");
@@ -81,23 +84,66 @@ const controls = [
   fieldsFor(next,[pick]),fieldsFor(finish,[pick]),
 ];
 const refs = [ownerRef,placeRef,parentRef("encounterId","encounters")];
-const indexMap = { placeId: "placeId", ownerEntityId: "ownerEntityId", parentRecordId: "encounterId", statusKey: "status" };
+const indexMap = { placeId: "placeId", ownerEntityId: "ownerEntityId", statusKey: "status" };
+const tacticalStance = oneOf(["standard","defensive","aggressive"]);
+const resource = oneOf(["action","reaction"]);
+const sight = { targetEntityId:text, placeId:text, posM:point, cover:health.cover, witnessedTurnSeq:natural,
+  woundBand:oneOf(["unhurt","grazed","bloodied","staggered"]) };
+const visibility = obj({ ...match, observerEntityId:text, targetEntityId:text, visible:bool() });
+export const combatV53Meta: PackV53Meta = {
+  workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  verbAuthority: {
+    declare_tactical_stance: { authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
+    commit_stakes_resource: { authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
+    inspect_cover_and_range: { readOnlyInspection: true, authorityTargets: [{ arg: "encounterId", tableId: "encounters" }] },
+  },
+  epistemicLenses: ["personal", "witnessed_only", "wound_band"], povAuthorityGrants: [],
+  hostEngines: ["WorkspaceShell", "ClockAndTrackGrid", "MapCanvas"],
+  artifactContracts: [],
+  mapOverlayProjections: [
+    {layerId:"tactical",label:"Visible combatants",tableId:"combat_sightings",geometryField:"geometry",
+      placeRefField:"placeId",fogPolicy:"witnessed_only"},
+  ],
+  pressureEmitters: [
+    {emitterId:"combat_wound",tableId:"combat_log",lens:"wound_band",templateKey:"combat_injury",fields:["band","round"]},
+    {emitterId:"combat_turn",tableId:"combatants",lens:"personal",templateKey:"combat_urgency",
+      fields:["status","actionsRemaining","reactionAvailable","stress"]},
+  ],
+};
+export { combatV53Meta as v53Meta };
+
 export const combatBlueprint: BlueprintBundle = defineBlueprint({
-  ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.0.0",
+  ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.1.0",
   archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
-  salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 }],
+  salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 },{ emitterId: "combat_turn", maxSlotsPerActor: 1 }],
   components: [{ componentId: "combatantState", schema: combatant },{ componentId: "combatEncounter", schema: encounter }],
   tables: [
-    defineBlueprintTable({ tableId: "encounters", schema: battle, audiences: steward, refs: [placeRef,
+    defineBlueprintTable({ tableId: "encounters", schema: battle, audiences: ["pov_actor","gm_steward"], refs: [placeRef,
       { field: "turnEntityId", targetKind: "entity", onDelete: "restrict" }],
-      indexMap: { placeId: "placeId", ownerEntityId: "turnEntityId", statusKey: "status", sortText: "name", sortNum: "round" },
+      indexMap: { placeId: "placeId", ownerEntityId: "turnEntityId", tags: "visibleToEntityIds", statusKey: "status", sortText: "name", sortNum: "round" },
       omnibarIndex: { label: "name", subtitle: "acting" } }),
     defineBlueprintTable({ tableId: "combatants", schema: fighter, audiences: steward, refs, uniqueBy: "activeKey",
-      indexMap: { ...indexMap, sortNum: "initiative", sortText: "label" }, omnibarIndex: { label: "label", subtitle: "encounterName" } }),
+      indexMap: { ...indexMap, parentRecordId: "encounterId", sortNum: "initiative", sortText: "label" }, omnibarIndex: { label: "label", subtitle: "encounterName" } }),
+    // Scope each sighting to one witness. An encounter's turn holder cannot
+    // inherit the other observers' sightings through a parent record.
+    defineBlueprintTable({ tableId:"combat_sightings", schema:obj({...match,...sight,ownerEntityId:text,geometry:opt(mapGeometry)}),
+      refs:[...refs,{field:"targetEntityId",targetKind:"entity",onDelete:"cascade"}],
+      uniqueBy:["encounterId","ownerEntityId","targetEntityId"],
+      indexMap:{ownerEntityId:"ownerEntityId",targetEntityId:"targetEntityId",placeId:"placeId",
+        sortNum:"witnessedTurnSeq",sortText:"encounterId"} }),
+    // A witnessed encounter does not grant its private injury reports.
     defineBlueprintTable({ tableId: "combat_log", schema: report, refs, indexMap: { ...indexMap, sortNum: "sequence", sortText: "title", tags: "turnTags" },
       omnibarIndex: { label: "title", subtitle: "body" } }),
   ],
-  verbs: [start,join,roll,harm,next,finish,stamp,act],
+  verbs: [start,join,roll,harm,next,finish,stamp,act,
+    verb("setCombatVisibility","Update sightline","Record or withdraw one witness’s view of a participant.",
+      "gm_steward",visibility,visibility,"setCombatVisibility"),
+    povVerb("declare_tactical_stance","Choose a stance","Set your approach for the current exchange.",
+      {...match,stance:tacticalStance},obj({stance:tacticalStance})),
+    povVerb("commit_stakes_resource","Commit a resource","Spend an available action or reaction on a declared purpose.",
+      {...match,resource,purpose:text},obj({resource,actionsRemaining:natural,reactionAvailable:bool()})),
+    povVerb("inspect_cover_and_range","Check cover and range","Measure from your position to a witnessed position.",
+      {...match,targetEntityId:opt(text)},obj({...sight,distanceMeters:num({minimum:0})}))],
   hooks: [{ hookId: "leaveInitiative", event: "onEntityDeath", priority: 0, minGranularity: "narrative", handlerSource: "death" },
     { hookId: "combat_round_advance", event: "onTurnClose", priority: 0, minGranularity: "detailed", handlerSource: "closeTurn" }],
   viewSpecs: [
@@ -128,8 +174,15 @@ export const combatBlueprint: BlueprintBundle = defineBlueprint({
         filters: { ownerEntityId: "$selectedId", statusKey: "condition" }, limit: 12 } },
       $bind: { Condition: "injuries.band" }, nodes: [details("Condition"),timeline("No injuries","Your condition appears here during an encounter.")] },
   ],
-  guestSource: training + pageSource + `
+  evolveState: 'row => input.tableId === "encounters" ? encounterVisibility(row) : row',
+  guestSource: training + pageSource + mapGuestHelper + `
 const patterns = ${JSON.stringify(archetypes)};
+function encounterVisibility(e) {
+  const visibleToEntityIds=e.visibleToEntityIds ?? e.geometry?.visibleToEntityIds ?? [];
+  const hidden=!visibleToEntityIds.length;
+  return {...e,visibleToEntityIds,hidden,lens:hidden ? "legal_omniscient" : "presumed_self",
+    geometry:e.geometry && {...e.geometry,visibleToEntityIds,lastKnownBy:visibleToEntityIds}};
+}
 async function encounter(id) {
   const row = await bp.get("encounters",id);
   if (!row || row.data.status==="ended") throw Error("Choose an open encounter.");
@@ -163,15 +216,17 @@ async function log(e,body,f) {
   const stepIndex = await bp.count("combat_log",{filters:{tags:turnTags}});
   const row = {encounterId:e.encounterId,placeId:e.placeId,round:e.round,title:e.name+" · Round "+e.round,
     sequence:turn*1000+stepIndex,turnTags,status:f ? "condition" : "exchange",ownerEntityId,body,band:f?.band};
+  e=encounterVisibility(e);
   await bp.put("encounters",e.encounterId,e);
   await bp.put("combat_log",keyFor(e.encounterId,sequence),row);
   return {output:e,wordedSummary:body};
 }
 async function startEncounter() {
   const {placeId,name} = args;
-  await requireEntity(placeId,"place");
+  const place=await requireEntity(placeId,"place");
+  const geometry=placePoint(place,args.geometry,name);
   const encounterId = keyFor(placeId,snapshot.asOfStateSeq+1);
-  return log({encounterId,placeId,name,regime:"micro_beat",round:1,status:"open",acting:"Awaiting initiative",sequence:0},
+  return log({encounterId,placeId,name,geometry,visibleToEntityIds:args.visibleToEntityIds,regime:"micro_beat",round:1,status:"open",acting:"Awaiting initiative",sequence:0},
     "Started "+name);
 }
 async function joinEncounter() { return enroll(); }
@@ -188,6 +243,7 @@ async function enroll(pattern) {
     label:actor.canonicalName,encounterName:e.name,activeKey:entityId,status:"waiting",bonus:args.bonus ?? 0,initiative:0,
     actionsRemaining:0,reactionAvailable:false});
   const wordedSummary = output.label+" joined "+e.name;
+  e.visibleToEntityIds = [...new Set([...(e.visibleToEntityIds ?? []), entityId])];
   await log(e,wordedSummary,output);
   const entityPatches = pattern ? [competencePatch(actor,pattern.competenceTags.map(k=>[k,"competent",pattern.label]))] : [];
   return {output,wordedSummary,entityPatches};
@@ -219,7 +275,16 @@ async function rollInitiative() {
   if (!count) throw Error("Add a new participant before rolling initiative.");
   e.status="active";
   if (!e.turnEntityId) await rotate(e);
-  return log(e,"Rolled initiative · "+e.acting+" acts first");
+  return turnLog(e,"Rolled initiative · "+e.acting+" acts first");
+}
+async function turnLog(e,summary) {
+  const result=await log(e,summary);
+  if (e.turnEntityId) {
+    const f=await fighter(e.encounterId,e.turnEntityId);
+    await requireEntity(e.turnEntityId,"person");
+    result.salienceSignals=[{actorId:e.turnEntityId,emitterId:"combat_turn",text:f.coverLabel+" · "+f.band}];
+  }
+  return result;
 }
 async function advance(id) {
   const e = await encounter(id);
@@ -227,16 +292,19 @@ async function advance(id) {
   const f = await fighter(id,e.turnEntityId);
   await write({...f,status:"ready",actionsRemaining:0});
   await rotate(e,f.ownerEntityId);
-  return log(e,"Round "+e.round+" · "+e.acting);
+  return turnLog(e,"Round "+e.round+" · "+e.acting);
 }
 async function advanceTurn() { return advance(args.encounterId); }
 async function closeTurn() {
-  const advanced = [];
+  const advanced = [],salienceSignals=[];
   for await (const {data:e} of records("encounters",{statusKey:"active"})) {
-    if (e.turnEntityId && (!event.entityId || event.entityId===e.placeId || event.entityId===e.turnEntityId))
-      advanced.push((await advance(e.encounterId)).output);
+    if (e.turnEntityId && (!event.entityId || event.entityId===e.placeId || event.entityId===e.turnEntityId)) {
+      const result=await advance(e.encounterId);
+      advanced.push(result.output);
+      salienceSignals.push(...result.salienceSignals ?? []);
+    }
   }
-  return {output:{advanced}};
+  return {output:{advanced},salienceSignals};
 }
 async function changeHealth(e,f,delta,reason,death=false) {
   if (f.status==="dead") throw Error("This participant has died.");
@@ -276,11 +344,103 @@ async function endEncounter() {
   for await (const {data:f} of records("combatants",{parentRecordId:e.encounterId})) {
     await write({...f,status:"ended",activeKey:undefined,actionsRemaining:0,reactionAvailable:false,stress:Math.max(0,f.stress-1)});
   }
+  for await (const row of records("combat_sightings",{sortText:e.encounterId}))
+    await bp.tombstone("combat_sightings",row.recordId);
   e.status="ended"; e.turnEntityId=undefined; e.acting="Encounter ended";
   return log(e,"Ended "+e.name);
 }
 function distance(a,b) {
   return Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
+}
+function requireActiveFighter(f,encounterId,actorId) {
+  if (f.ownerEntityId!==actorId || f.encounterId!==encounterId || !["turn","ready"].includes(f.status))
+    throw Error("Join this exchange before acting.");
+}
+async function personalTurn(encounterId,actorId) {
+  const f=await fighter(encounterId,actorId);
+  requireActiveFighter(f,encounterId,actorId);
+  const e=await encounter(encounterId);
+  if (e.status!=="active") throw Error("Wait for initiative.");
+  return {e,f};
+}
+async function declare_tactical_stance({actorId,encounterId,stance}) {
+  const {e,f}=await personalTurn(encounterId,actorId);
+  if (e.turnEntityId!==actorId || !f.actionsRemaining) throw Error("Choose a stance before acting on your turn.");
+  const next=await write({...f,stance});
+  const wordedSummary=words(stance)+" stance";
+  await log(e,wordedSummary,next);
+  return {output:{stance},wordedSummary};
+}
+async function commit_stakes_resource({actorId,encounterId,resource,purpose}) {
+  const {e,f}=await personalTurn(encounterId,actorId);
+  const reaction=resource==="reaction";
+  if (reaction ? !f.reactionAvailable || !e.turnEntityId || e.turnEntityId===actorId :
+      e.turnEntityId!==actorId || !f.actionsRemaining) throw Error("That resource is unavailable.");
+  const next=await write({...f,...(reaction ? {reactionAvailable:false} : {actionsRemaining:f.actionsRemaining-1})});
+  const wordedSummary="Committed "+resource+" · "+purpose;
+  await log(e,wordedSummary,next);
+  return {output:{resource,actionsRemaining:next.actionsRemaining,reactionAvailable:next.reactionAvailable},wordedSummary};
+}
+async function combatPose(id) {
+  const actor=await requireEntity(id,"person"),pose=actor.physicalParent?.pose;
+  if (!pose?.posM || actor.presence==="away" || pose.realityId!==snapshot.realityId)
+    throw Error("A local position is needed to measure range.");
+  return pose;
+}
+function sighting(f,pose) {
+  if (!["unhurt","grazed","bloodied","staggered"].includes(f.band)) throw Error("No current sighting.");
+  return {targetEntityId:f.ownerEntityId,placeId:pose.placeId,posM:pose.posM,cover:f.cover,
+    woundBand:f.band,witnessedTurnSeq:snapshot.asOfTurnSeq};
+}
+async function hasOtherSighting(encounterId,observerEntityId) {
+  for await (const {data} of records("combat_sightings",{ownerEntityId:observerEntityId,sortText:encounterId})) {
+    if (data.encounterId===encounterId && data.ownerEntityId===observerEntityId) return true;
+  }
+  return false;
+}
+async function setCombatVisibility() {
+  const {encounterId,observerEntityId,targetEntityId,visible}=args;
+  const key=keyFor(encounterId,observerEntityId,targetEntityId);
+  if (visible) {
+    const e=await encounter(encounterId);
+    if (e.status!=="active") throw Error("Wait for initiative.");
+    const obs=(await bp.get("combatants",keyFor(encounterId,observerEntityId)))?.data;
+    if (obs) requireActiveFighter(obs,encounterId,observerEntityId);
+    const f=await fighter(encounterId,targetEntityId);
+    const a=await combatPose(observerEntityId),b=await combatPose(targetEntityId);
+    if (a.placeId!==b.placeId || (!obs && a.placeId!==e.placeId)) throw Error("Choose a target within the local sightline.");
+    const geometry=mapPoint(b.posM,f.label,{entityId:targetEntityId,visibleToEntityIds:[observerEntityId]});
+    await bp.put("combat_sightings",key,{encounterId,ownerEntityId:observerEntityId,geometry,...sighting(f,b)});
+    e.visibleToEntityIds = [...new Set([...(e.visibleToEntityIds ?? []), observerEntityId])];
+    await bp.put("encounters",e.encounterId,encounterVisibility(e));
+  } else {
+    if (!await bp.get("combat_sightings",key)) throw Error("No current sighting.");
+    await bp.tombstone("combat_sightings",key);
+    const e=(await bp.get("encounters",encounterId))?.data;
+    if (e) {
+      const enrolled=!!(await bp.get("combatants",keyFor(encounterId,observerEntityId)));
+      if (!enrolled && !await hasOtherSighting(encounterId,observerEntityId)) {
+        e.visibleToEntityIds=(e.visibleToEntityIds ?? []).filter(id=>id!==observerEntityId);
+        await bp.put("encounters",e.encounterId,encounterVisibility(e));
+      }
+    }
+  }
+  return {output:args,wordedSummary:visible ? "Recorded a sighting" : "Sightline lost"};
+}
+async function inspect_cover_and_range({actorId,encounterId,targetEntityId=actorId}) {
+  const {f}=await personalTurn(encounterId,actorId),pose=await combatPose(actorId);
+  // Never fetch an opponent's live position or health on a player's read.
+  let seen;
+  if (targetEntityId===actorId) seen=sighting(f,pose);
+  else {
+    const row=(await bp.get("combat_sightings",keyFor(encounterId,actorId,targetEntityId)))?.data;
+    if (row?.ownerEntityId!==actorId || row.targetEntityId!==targetEntityId || row.encounterId!==encounterId ||
+        row.placeId!==pose.placeId || row.witnessedTurnSeq!==snapshot.asOfTurnSeq) throw Error("No current sighting.");
+    const {placeId,posM,cover,woundBand,witnessedTurnSeq}=row;
+    seen={targetEntityId,placeId,posM,cover,woundBand,witnessedTurnSeq};
+  }
+  const distanceMeters=distance(pose.posM,seen.posM);
+  return {output:{...seen,distanceMeters},wordedSummary:words(seen.cover)+" cover · "+seen.woundBand};
 }
 async function takeAction() {
   const {entityId,targetEntityId,encounterId,action,reaction,crossing,rangeMeters=1.5} = args;

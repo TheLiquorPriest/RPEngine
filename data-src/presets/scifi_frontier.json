@@ -1,0 +1,49 @@
+{
+  "presetId": "scifi_frontier",
+  "title": "Science fiction frontier",
+  "tagline": "The next supply ship arrives after the repair deadline.",
+  "description": "Keep a crew moving between far-flung settlements. Decide how to divide a dwindling stock of parts between a damaged vessel and the people at the next stop.",
+  "surfaceVoice": "editorial",
+  "defaultPacingPosture": "adaptive",
+  "defaultGranularity": "simulation",
+  "blueprintIds": [
+    "travel-tactics",
+    "properties-strongholds",
+    "economy-core",
+    "vehicles",
+    "outfits-edc",
+    "collectives-governance",
+    "castlife",
+    "sheets",
+    "health-vitality",
+    "combat",
+    "endeavors-crafting",
+    "comms-media",
+    "oaths-quests",
+    "calendar-culture"
+  ],
+  "eraVocabularySkins": {
+    "property": "Habitat",
+    "income": "Crew pay",
+    "group": "Crew",
+    "notice": "Transmission",
+    "commitment": "Assignment"
+  },
+  "enabledArtifactArchetypes": [
+    "TransmissionLog",
+    "MessageThread",
+    "BroadcastClip",
+    "ReceiptLedger",
+    "PaperDocument"
+  ],
+  "recommendedStarterWorkspaceOrder": [
+    "fleet-transit",
+    "atlas-maps",
+    "character-vitality-endeavors",
+    "comms-broadcasts",
+    "belongings-wardrobe",
+    "orgs-governance-people",
+    "finances-holdings",
+    "caseboard-vows-calendar"
+  ]
+}

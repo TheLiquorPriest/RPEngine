@@ -1,0 +1,49 @@
+{
+  "presetId": "contemporary_drama",
+  "title": "Contemporary drama",
+  "tagline": "You have two invitations, one free evening and a rent payment due.",
+  "description": "Follow the cost of keeping up with friends, work and home. A missed call can wait until morning. A lease renewal may need an answer tonight.",
+  "surfaceVoice": "editorial",
+  "defaultPacingPosture": "adaptive",
+  "defaultGranularity": "detailed",
+  "blueprintIds": [
+    "travel-tactics",
+    "properties-strongholds",
+    "weather",
+    "economy-core",
+    "economy-modern-banking",
+    "vehicles",
+    "outfits-edc",
+    "collectives-governance",
+    "castlife",
+    "social-reputation",
+    "health-vitality",
+    "comms-media",
+    "oaths-quests",
+    "calendar-culture"
+  ],
+  "eraVocabularySkins": {
+    "property": "Home",
+    "income": "Paycheck",
+    "group": "Organization",
+    "notice": "News alert",
+    "commitment": "Promise"
+  },
+  "enabledArtifactArchetypes": [
+    "MessageThread",
+    "PaperDocument",
+    "ReceiptLedger",
+    "BroadcastClip",
+    "TransmissionLog"
+  ],
+  "recommendedStarterWorkspaceOrder": [
+    "comms-broadcasts",
+    "orgs-governance-people",
+    "finances-holdings",
+    "caseboard-vows-calendar",
+    "atlas-maps",
+    "fleet-transit",
+    "belongings-wardrobe",
+    "character-vitality-endeavors"
+  ]
+}

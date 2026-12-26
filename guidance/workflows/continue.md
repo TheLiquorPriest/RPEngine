@@ -2,6 +2,8 @@
 situations: [continue]
 when: "The telling resumes at its last word."
 ---
-Read the last part and the beat it rests on. Keep the same tense, speaker, distance and unfinished syntax. If the line ends with a raised glass, begin with what follows the lift. Avoid a fresh introduction, a second toast or a summary of the first.
+Read the last kept part, its place, speaker, point of view and receipts. Append as `joined` to the same turn. Enter immediately after the final word, preserving tense, cadence and unfinished syntax. A raised glass needs what follows the lift. Leave out the second toast and the introduction to the room.
 
-Append as joined on the same turn. Ground any new place or contested consequence before writing it. Give Keeper and Clerk only the added beats, receipts and changes. A prior roll, payment or recollection stands once.
+Take earlier words, rolls, clocks, transfers and witness records as settled. An unplayed horizon is a possibility. Honor the player's present scope and stop before a decision they have yet to make. Ground a new place or contested act before writing it. Play live reactions in real time. Continue only the movement actually entrusted.
+
+For narrated prose the Narrator writes the addition and the Editor checks the seam against the current plan, the three craft audits, speaker tags, thoughts and artifact witnesses. Preserve the trusted speaker path for Line. Release the cleared addition without replaying the original. Send only new receipts and changes to settlement after release.

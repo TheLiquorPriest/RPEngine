@@ -5,6 +5,7 @@ import { authorityGrantKindSchema, authorityGrantSchema } from "../../../kernel/
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { bps, entity, guestTools, link, names, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
+import { mapGeometry, mapGuestHelper, OFFICE_AUTHORITY_GRANTS, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { governanceViews } from "./views";
 import { proceedings } from "./proceedings";
 
@@ -12,7 +13,7 @@ const charterFields = {
   collectiveEntityId:text,orgKind:oneOf(["organization","business","household","faction","trust","government","party"]),
   quorumBps:bps,passThresholdBps:int({minimum:1,maximum:10000}),signatoryThreshold:positive,
   label:text,bylawsSummary:opt(text),voteBasis:opt(oneOf(["members","trustees","shares"])),
-  primaryStoreId:link,headquartersPlaceId:link,
+  primaryStoreId:link,headquartersPlaceId:link,geometry:opt(mapGeometry),
   status:opt(oneOf(["active","suspended","dissolved"])),
 };
 const charter = obj({...charterFields,charterId:text});
@@ -20,7 +21,15 @@ const officeFields = {
   collectiveEntityId:text,holderEntityId:link,title:text,department:opt(text),validUntilClockMs:opt(num()),
   status:opt(oneOf(["filled","vacant","suspended"])),
 };
-const office = obj({...officeFields,officeId:text,authorityGrants:arr(authorityGrantSchema),holderLabel:text});
+const newKind = oneOf(OFFICE_AUTHORITY_GRANTS);
+const officeGrant = union([authorityGrantKindSchema, newKind, authorityGrantSchema, obj({
+  kind:newKind,scopeEntityIds:opt(names),
+  capMinorUnits:opt(natural),currency:opt(text),note:opt(text)})]);
+const office = obj({...officeFields,officeId:text,authorityGrants:arr(officeGrant),holderLabel:text});
+const directiveFields = {officeId:text,title:text,instruction:text,dueClockMs:opt(int())};
+const directive = obj({...directiveFields,directiveId:text,collectiveEntityId:text,issuerEntityId:text,issuedClockMs:num()});
+const lawFields = {collectiveEntityId:text,placeId:text,title:text,lawText:text,geometry:opt(mapGeometry)};
+const law = obj({...lawFields,lawId:text});
 // Store links are optional descriptions of the proposal, never an instruction
 // to move funds or a dependency on a mounted economy.
 const linkedTransfer = obj({sourceAccountId:text,destAccountId:text,currency:text,amountMinor:positive,memo:opt(text)});
@@ -36,12 +45,42 @@ const motion = obj({
   graphNodes:arr(point),graphEdges:arr(edge),voteLabel:text,
 });
 
+export const collectivesGovernanceV53Meta: PackV53Meta = {
+  workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
+  verbAuthority: {
+    issue_office_directive: { authorityGrant: "policy_directive", authorityTargets: [{ arg: "officeId", tableId: "offices" }] },
+    propose_or_vote_motion: { authorityTargets: [{ arg: "collectiveEntityId" }, { arg: "motionId", tableId: "motions" }] },
+    inspect_charter_and_laws: { readOnlyInspection: true, authorityTargets: [{ arg: "collectiveEntityId" }] },
+  },
+  epistemicLenses: ["active_office", "public_territory", "personal"], povAuthorityGrants: OFFICE_AUTHORITY_GRANTS,
+  hostEngines: ["WorkspaceShell", "GraphCanvas", "MapCanvas"],
+  artifactContracts: [],
+  mapOverlayProjections: [
+    {layerId:"jurisdiction",label:"Jurisdictions",tableId:"jurisdiction_laws",geometryField:"geometry",
+      placeRefField:"placeId",fogPolicy:"public_territory"},
+  ],
+  pressureEmitters: [
+    {emitterId:"office_duty",tableId:"offices",lens:"active_office",templateKey:"office_duty",fields:["title","status","validUntilClockMs"]},
+    {emitterId:"office_duty",tableId:"pending_votes",lens:"personal",templateKey:"vote_due",fields:["title","groupLabel"]},
+  ],
+  graphCanvas:{mode:"hierarchy",tableId:"offices",fromField:"collectiveEntityId",toField:"holderEntityId",labelField:"title"},
+};
+export { collectivesGovernanceV53Meta as v53Meta };
+
 export const collectivesGovernanceBlueprint = defineBlueprint({
-  id:"collectives-governance",semver:"2.0.0",title:"Collectives & Orgs",dependencies:[],
+  id:"collectives-governance",semver:"2.1.0",title:"Collectives & Orgs",dependencies:[],
   description:"Set voting rules, appoint officers and track decisions for a group.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
-  components:[],relations:[],archetypes:[],guidanceFragments:guidanceFragments("collectives-governance"),guestSource:guestTools+proceedings,
+  components:[],relations:[],archetypes:[],guidanceFragments:guidanceFragments("collectives-governance"),guestSource:guestTools+officeAuthorityGuestHelper+mapGuestHelper+proceedings,
+  salienceEmitters:[{emitterId:"office_duty",maxSlotsPerActor:2}],
   tables:[
+    defineBlueprintTable({tableId:"directives",schema:directive,uniqueBy:"directiveId",
+      indexMap:{ownerEntityId:"issuerEntityId",parentRecordId:"officeId",targetEntityId:"collectiveEntityId",
+        sortText:"title",sortNum:"issuedClockMs",numB:"dueClockMs"},
+      refs:[record("officeId","offices"),entity("collectiveEntityId"),entity("issuerEntityId")]}),
+    defineBlueprintTable({tableId:"jurisdiction_laws",schema:law,uniqueBy:"lawId",
+      indexMap:{ownerEntityId:"collectiveEntityId",placeId:"placeId",sortText:"title"},
+      refs:[entity("collectiveEntityId"),entity("placeId")]}),
     defineBlueprintTable({tableId:"charters",schema:charter,uniqueBy:"collectiveEntityId",
       indexMap:{ownerEntityId:"collectiveEntityId",statusKey:"status",sortText:"label",sortNum:"quorumBps"},
       refs:[entity("collectiveEntityId"),entity("headquartersPlaceId","set_null")],omnibarIndex:{label:"label",subtitle:"orgKind"}}),
@@ -60,10 +99,20 @@ export const collectivesGovernanceBlueprint = defineBlueprint({
       refs:[entity("actorEntityId","cascade"),record("motionId","motions","cascade")]}),
   ],
   verbs:[
+    verb("publishLaw","Publish a law","Record the public law in force at a place.",
+      obj({...lawFields,lawId:opt(text)}),law),
+    povVerb("issue_office_directive","Issue a directive","Give instructions under your current office.",
+      directiveFields,directive),
+    povVerb("propose_or_vote_motion","Propose or vote","Bring a question to your group or cast your own vote.",
+      {collectiveEntityId:text,motionId:opt(text),vote:opt(oneOf(["for","against"])),
+        title:opt(text),summary:opt(text),dueClockMs:opt(int())},obj({motionId:text,title:text,status:text,voteLabel:text})),
+    povVerb("inspect_charter_and_laws","Read charter and laws","Look up the rules of a group you belong to.",
+      {collectiveEntityId:text,cursor:opt(text),q:opt(text)},obj({label:text,bylawsSummary:opt(text),quorumBps:bps,
+        passThresholdBps:bps,voteBasis:charterFields.voteBasis,laws:arr(law),nextCursor:link})),
     verb("adoptCharter","Adopt a charter","Choose who votes and the quorum and approval needed.",
       obj({...charterFields,charterId:opt(text)}),charter),
     verb("assignOffice","Assign an office","Fill, suspend or vacate an office and update the powers attached to it.",
-      obj({...officeFields,officeId:opt(text),authorityGrants:opt(arr(union([authorityGrantKindSchema,authorityGrantSchema]))),
+      obj({...officeFields,officeId:opt(text),authorityGrants:opt(arr(officeGrant)),
         spendingLimitMinor:opt(natural),currency:opt(text),canVote:opt(bool())}),office),
     verb("proposeMotion","Propose a motion","Open a vote with the current electorate and charter rules.",
       obj({...proposal,dueClockMs:opt(natural),motionId:opt(text),eligibleActorIds:opt(names)}),motion),

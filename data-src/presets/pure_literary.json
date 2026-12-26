@@ -1,0 +1,24 @@
+{
+  "presetId": "pure_literary",
+  "title": "Pure literary",
+  "tagline": "The anniversary comes round. You remember what you said.",
+  "description": "Give a quiet story room to unfold. Keep the calendar, the texture of local customs and the promises that linger between visits.",
+  "surfaceVoice": "editorial",
+  "defaultPacingPosture": "adaptive",
+  "defaultGranularity": "narrative",
+  "blueprintIds": [
+    "oaths-quests",
+    "calendar-culture"
+  ],
+  "eraVocabularySkins": {
+    "commitment": "Promise",
+    "milestone": "Turning point",
+    "calendar": "Passing days"
+  },
+  "enabledArtifactArchetypes": [
+    "PaperDocument"
+  ],
+  "recommendedStarterWorkspaceOrder": [
+    "caseboard-vows-calendar"
+  ]
+}

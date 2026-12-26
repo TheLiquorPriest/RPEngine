@@ -2,7 +2,8 @@
 // arithmetic and bounded clocks run in the same guest transaction.
 import { arr, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
-import { castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
+import { povVerb, type PackV53Meta } from "../v53-domain";
+import { steward, castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
   record, rules, training, verb } from "./authoring";
 
 const numericFields = map(num()), textFields = map(str());
@@ -25,9 +26,10 @@ const summary = obj({ ...identity, label: text, templateTitle: text, numericFiel
   provenance: text, currentClock: opt(dial), clockSummary: text, clockCount: int(), traitCount: int() });
 const clock = obj({ ...parent, id: text, label: text, filled: int({ minimum: 0 }), segments: int({ minimum: 1 }),
   progress: text, phase: text });
+const note = obj({ ...parent, traitId: opt(text), label: text, body: text, turnSeq: int({minimum:0}) });
 const upsert = verb("upsertSheet", "Edit character sheet", "Set fields, calculations, clocks and traits.", "gm_steward",
   obj({ entityId: text, templateTitle: opt(text), numericFields: opt(numericFields), textFields: opt(textFields),
-    tags: opt(labels), conditions: opt(labels), formulas: opt(formulas), clocks: opt(clocks), traitBlocks: opt(traitBlocks),
+    tags: opt(labels), conditions: opt(labels), formulas: opt(formulas), clocks: opt(clocks), hiddenClocks: opt(clocks), traitBlocks: opt(traitBlocks),
     clockName: opt(text), segments: opt(int({ minimum: 1 })), trait: opt(text), description: opt(text) }), summary, "upsertSheet");
 const tick = verb("tickClock", "Adjust a clock", "Advance or rewind a named clock.", "pov_actor",
   obj({ entityId: text, clockId: text, delta: int() }), clock, "tickClock");
@@ -90,19 +92,46 @@ function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: strin
       ledger({ label: "Clock", progress: "Progress", phase: "Stage" }, "No clocks", "Add a clock on the character sheet.")] };
 }
 
+export const sheetsV53Meta: PackV53Meta = {
+  workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  verbAuthority: {
+    tickClock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
+    advance_personal_clock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
+    annotate_trait_or_note: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
+    invoke_signature_capability: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
+  },
+  epistemicLenses: ["personal"], povAuthorityGrants: [],
+  hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  artifactContracts: [],
+  mapOverlayProjections: [],
+  pressureEmitters: [],
+};
+export { sheetsV53Meta as v53Meta };
+
 export const sheetsBlueprint: BlueprintBundle = defineBlueprint({
-  ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.0.0",
+  ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.1.0",
   components: [{ componentId: "customSheet", schema: sheet }], competenceContributors: ["sheets.traits"],
   tables: [
     defineBlueprintTable({ tableId: "character_sheets", schema: summary, indexMap, uniqueBy: "ownerEntityId",
       refs: [ownerRef], omnibarIndex: { label: "label", subtitle: "templateTitle", tags: "tags" } }),
     defineBlueprintTable({ tableId: "sheet_clocks", schema: clock, indexMap: { ...indexMap, parentRecordId: "sheetId" },
       uniqueBy: ["sheetId","id"], refs, omnibarIndex: { label: "label", subtitle: "progress" } }),
+    // No public index or summary references a hidden clock, including its count.
+    defineBlueprintTable({ tableId: "hidden_clocks", schema: clock, audiences: steward, refs,
+      indexMap: { ...indexMap, parentRecordId: "sheetId" }, uniqueBy: ["sheetId","id"] }),
+    defineBlueprintTable({ tableId: "sheet_notes", schema: note, refs,
+      indexMap: { ...indexMap, parentRecordId: "sheetId", sortNum: "turnSeq" } }),
     defineBlueprintTable({ tableId: "sheet_traits", schema: obj({ ...parent, id: text, title: text, summary: text }),
       indexMap: { ...indexMap, parentRecordId: "sheetId", sortText: "title" }, uniqueBy: ["sheetId","id"], refs,
       omnibarIndex: { label: "title", subtitle: "summary" } }),
   ],
-  verbs: [upsert,tick,attribute,add,remove],
+  verbs: [upsert,tick,attribute,add,remove,
+    povVerb("advance_personal_clock","Advance a clock","Add progress to a personal clock.",
+      { clockId: text, delta: int({ minimum: 1 }) }, clock),
+    povVerb("annotate_trait_or_note","Add a note","Write on your sheet or beside a trait.",
+      { traitId: opt(text), note: text }, note),
+    povVerb("invoke_signature_capability","Use a trait","Apply one of your abilities to the current situation.",
+      { traitId: text, intent: text }, note)],
   viewSpecs: [dossier("world.systems.workspace","characters"), progress("world.systems.workspace","clocks"),
     dossier("cast.dossier.tab","traits"), progress("cast.dossier.tab","progress"),
     dossier("play.pov.folio","personal"), progress("play.pov.folio","personalClock")],
@@ -133,20 +162,21 @@ function calculate(fields, formulas) {
   return Object.fromEntries(values);
 }
 async function load() {
-  const id = args.entityId;
+  const id = args.entityId ?? args.actorId;
   const sheet = (await bp.get("character_sheets", id))?.data;
-  if (!sheet) throw Error("Create a sheet first.");
+  if (!sheet || sheet.ownerEntityId!==id) throw Error("Create a sheet first.");
   return sheet;
 }
 async function children(table) {
   const rows = [];
-  for await (const row of records(table, {parentRecordId:args.entityId})) rows.push(row.data);
+  for await (const row of records(table, {parentRecordId:args.entityId ?? args.actorId})) rows.push(row.data);
   return rows;
 }
 function clockData(c) {
   if (c.filled > c.segments) throw Error("Clock exceeds its segments.");
   const progress = c.filled + "/" + c.segments, phase = c.filled === c.segments ? "Complete" : c.filled ? "In progress" : "Not started";
-  return {...c, ownerEntityId:args.entityId, sheetId:args.entityId, status:phase, phase, progress};
+  const sheetId=args.entityId ?? args.actorId;
+  return {...c, ownerEntityId:sheetId, sheetId, status:phase, phase, progress};
 }
 function clockSummary(clocks,selected) {
   const active = selected ?? clocks.find(c=>c.filled<c.segments) ?? clocks[0];
@@ -176,8 +206,8 @@ async function replace(table, old, next) {
   }
 }
 async function upsertSheet() {
-  const {entityId, clockName, segments, trait, description, clocks, traitBlocks, ...change} = args;
-  if (!Object.keys(change).length && !clocks && !traitBlocks && !clockName && !trait) throw Error("Choose fields to change.");
+  const {entityId, clockName, segments, trait, description, clocks, hiddenClocks, traitBlocks, ...change} = args;
+  if (!Object.keys(change).length && !clocks && !hiddenClocks && !traitBlocks && !clockName && !trait) throw Error("Choose fields to change.");
   if (!!clockName !== !!segments || !!trait !== !!description) throw Error("Complete the clock or trait details.");
   const actor = await requireEntity(entityId,"person");
   const old = (await bp.get("character_sheets",entityId))?.data;
@@ -191,20 +221,50 @@ async function upsertSheet() {
     numericFields:{...old?.numericFields,...change.numericFields}, textFields:{...old?.textFields,...change.textFields},
     traitSummary:traits.map(t=>t.title+" — "+t.summary).join(" · ") || "No traits"});
   if (clocks || clockName) await replace("sheet_clocks",before,next);
+  if (hiddenClocks) await replace("hidden_clocks",await children("hidden_clocks"),hiddenClocks.map(clockData));
   if (traitBlocks || trait) await replace("sheet_traits",prior,traits);
   const patch = competencePatch(actor,traits.map(t=>[t.id,"competent",t.title+" — "+t.summary]));
   return {output,entityPatches:[patch],wordedSummary:actor.canonicalName+" · "+output.templateTitle+" · "+output.clockSummary};
 }
 async function tickClock() {
-  const sheet = await load();
-  const list = await children("sheet_clocks");
-  const found = list.find(c=>keyFor(args.entityId,c.id)===args.clockId) ?? list.find(c=>c.id===args.clockId);
+  const sheet = await load(), id=sheet.ownerEntityId;
+  const list = (await children("sheet_clocks")).filter(c=>c.ownerEntityId===id && c.sheetId===id &&
+    ["Not started","In progress","Complete"].includes(c.status));
+  const found = list.find(c=>keyFor(id,c.id)===args.clockId) ?? list.find(c=>c.id===args.clockId);
   if (!found || !args.delta) throw Error("Choose a clock on this sheet and a nonzero change.");
   const output = clockData({...found,filled:Math.max(0,Math.min(found.segments,found.filled+args.delta))});
   if (output.filled===found.filled) throw Error("The clock has reached its limit.");
-  await bp.put("sheet_clocks",keyFor(args.entityId,found.id),output);
-  await bp.put("character_sheets",args.entityId,{...sheet,...clockSummary(list.map(c=>c===found ? output : c),output)});
+  await bp.put("sheet_clocks",keyFor(id,found.id),output);
+  await bp.put("character_sheets",id,{...sheet,...clockSummary(list.map(c=>c===found ? output : c),output)});
   return {output,wordedSummary:output.label+" · "+output.progress};
+}
+async function advance_personal_clock() { return tickClock(); }
+async function personalEntry(actorId,traitId,status,body) {
+  const sheet=await load();
+  if (sheet.status!=="active") throw Error("Choose an active sheet.");
+  let trait;
+  if (traitId) {
+    trait=(await bp.get("sheet_traits",keyFor(actorId,traitId)))?.data ?? (await bp.get("sheet_traits",traitId))?.data;
+    if (trait?.ownerEntityId!==actorId || trait.sheetId!==actorId || trait.status!=="active")
+      throw Error("Choose an active trait on your sheet.");
+  }
+  if (status==="invoked") {
+    const actor=await requireEntity(actorId,"person");
+    if (!actor.aliveOrIntact || actor.presence==="away" || actor.competence?.hardLimitations?.includes(trait.id) ||
+        actor.competence?.domains?.[trait.id]?.tier==="untrained") throw Error("This ability is unavailable.");
+  }
+  const label=trait?.title ?? sheet.templateTitle;
+  const output={ownerEntityId:actorId,sheetId:actorId,traitId:trait?.id,status,label,body,turnSeq:input.asOfTurnSeq};
+  await bp.put("sheet_notes",keyFor(actorId,input.asOfStateSeq+1),output);
+  return {output,wordedSummary:(status==="invoked" ? "Used " : "Added a note to ")+label};
+}
+async function annotate_trait_or_note({actorId,traitId,note}) {
+  return personalEntry(actorId,traitId,"note",note);
+}
+async function invoke_signature_capability({actorId,traitId,intent}) {
+  const result=await personalEntry(actorId,traitId,"invoked",intent);
+  return {...result,emitEvents:[{type:"sheets.capability_invoked",entityId:actorId,phase:"onEvent",
+    data:{traitId:result.output.traitId,intent}}]};
 }
 async function updateAttribute() {
   const sheet = await load(), {attribute, value, description} = args;

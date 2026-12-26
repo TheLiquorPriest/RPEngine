@@ -1,0 +1,48 @@
+{
+  "presetId": "fantasy_intrigue",
+  "title": "Fantasy intrigue",
+  "tagline": "Two households expect your loyalty at the same feast.",
+  "description": "Weigh a whispered claim against an oath, prepare for a disputed journey and decide which house can be trusted with the keys. Track supplies and coin as the seasons change.",
+  "surfaceVoice": "parchment",
+  "defaultPacingPosture": "adaptive",
+  "defaultGranularity": "detailed",
+  "blueprintIds": [
+    "travel-tactics",
+    "properties-strongholds",
+    "weather",
+    "economy-core",
+    "vehicles",
+    "outfits-edc",
+    "collectives-governance",
+    "castlife",
+    "social-reputation",
+    "sheets",
+    "d20",
+    "health-vitality",
+    "combat",
+    "endeavors-crafting",
+    "oaths-quests",
+    "calendar-culture"
+  ],
+  "eraVocabularySkins": {
+    "property": "Hold",
+    "income": "Stipend",
+    "group": "House",
+    "notice": "Proclamation",
+    "commitment": "Oath"
+  },
+  "enabledArtifactArchetypes": [
+    "PaperDocument",
+    "ReceiptLedger",
+    "BroadcastClip"
+  ],
+  "recommendedStarterWorkspaceOrder": [
+    "orgs-governance-people",
+    "caseboard-vows-calendar",
+    "atlas-maps",
+    "character-vitality-endeavors",
+    "belongings-wardrobe",
+    "finances-holdings",
+    "fleet-transit"
+  ]
+}

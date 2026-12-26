@@ -1,6 +1,10 @@
 ---
 name: desk_write
-description: "Keep a private note, draft or plan on an authorized desk."
-doing: "writing a desk page"
+description: "Write or update one of your own private notes, plans, or unsent thoughts."
+doing: "writing a private note"
 ---
-Check the owner and latest text first. Preserve the writer's idiom, date and uncertainty. Keep an unfinished letter distinct from the message eventually sent. A cast seat writes only for itself, an ensemble only for its active member. Broader writes require explicit desk authority and an open Veil. Verify the saved page. This creates no delivery, memory in a reader or public fact.
+Write only on your own desk. Keep each person’s papers separate, even when you work side by side. Anyone entrusted with keeping private records needs a separate grant to change them.
+
+Read the latest page before revising it. Save the whole page in the writer’s words, including dates, doubts and unfinished business.
+
+Read the same page back at once, even in the same turn. If the save failed or the words differ, leave the matter open. A plan stays a plan. A draft sends no message and puts nothing in another person’s memory.

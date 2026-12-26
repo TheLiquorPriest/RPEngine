@@ -66,13 +66,112 @@ async function updateItemCondition({garmentId,condition}) {
   await live(g.itemEntityId,"item","container");
   return save("garments",garmentId,{...g,condition},g.label+" · "+labelFor(condition));
 }
+// An explicit reach checks physical custody. A note or a saved link
+// never refreshes a last-known parent or reveals who might now hold it.
+const linkId=(actorId,itemId)=>JSON.stringify([actorId,itemId]);
+async function storageRight(actorId,path,vehicleId) {
+  let cursor;
+  do {
+    const page=await bp.queryRelations({rootEntityIds:path,
+      types:["legal_owner","presumed_owner","granted_use","leased_to","held_in_trust_for"],cursor,limit:50});
+    for (const r of page.items) {
+      if (!path.includes(r.toEntityId)) continue;
+      if (r.fromEntityId===actorId || await holdsOfficeIn(actorId,r.fromEntityId,"property_access",r.toEntityId) ||
+          vehicleId && await holdsOfficeIn(actorId,r.fromEntityId,"fleet_dispatch",[r.toEntityId,vehicleId]))
+        return true;
+    }
+    cursor=page.nextCursor;
+  } while (cursor);
+  return false;
+}
+async function aboardStorageVehicle(actor,vehicleId) {
+  const edge=actor.physicalParent;
+  if (edge?.mode==="inside") return edge.parentEntityId===vehicleId;
+  if (edge?.mode!=="at_place") return false;
+  return (await bp.readEntity(edge.pose.placeId))?.place?.mobileFrameEntityId===vehicleId;
+}
+async function reachFor(item,actor,except) {
+  const path=[];
+  let root=item;
+  while (root && root.aliveOrIntact && root.presence!=="away" && !path.includes(root.entityId) &&
+    root.entityId!==except && (["item","container"].includes(root.kind) || path.length && root.kind==="vehicle")) {
+    if (path.length && root.attributes?.locked) break;
+    path.push(root.entityId);
+    const edge=root.physicalParent;
+    const vehicleId=root.kind==="vehicle" ? root.entityId : undefined;
+    const nearby=edge?.mode==="at_place" && edge.pose.placeId===actor.physicalParent?.pose?.placeId &&
+      edge.pose.realityId===actor.physicalParent.pose.realityId;
+    if ((nearby || vehicleId && await aboardStorageVehicle(actor,vehicleId)) &&
+        await storageRight(actor.entityId,path,vehicleId)) return "local";
+    if (edge?.mode!=="inside") break;
+    if (edge.parentEntityId===actor.entityId) return "held";
+    root=await bp.readEntity(edge.parentEntityId);
+  }
+  throw Error("You cannot reach that item here.");
+}
+async function remember(ownerEntityId,patch,restSpot=false) {
+  const {entityId:itemEntityId,physicalParent:{parentEntityId,slot}}=patch;
+  const data={ownerEntityId,itemEntityId,parentEntityId,slot,lastCheckedTurnSeq:input.asOfTurnSeq,restSpot};
+  await bp.put("container_links",linkId(ownerEntityId,itemEntityId),data);
+  return data;
+}
+async function swap_outfit_preset({actorId,loadoutId}) {
+  const set=await find("edc_loadouts",loadoutId);
+  if (set.ownerEntityId!==actorId) throw Error("Choose one of your own outfits.");
+  const result=await activate(set);
+  for (const patch of result.entityPatches) await remember(actorId,patch);
+  return result;
+}
+async function relocate(actorId,itemId,from,to,action) {
+  const actor=await live(actorId,"person"),item=await bp.readEntity(itemId);
+  const reach=await reachFor(item,actor),edge=item.physicalParent;
+  if (from && (edge.mode!=="inside" || edge.parentEntityId!==from) || action==="rest" && reach!=="held")
+    throw Error("Check the item where you last put it.");
+  if (to!==actorId) {
+    const target=await live(to,"container");
+    const location=await reachFor(target,actor,itemId);
+    if (target.attributes?.locked || action==="rest" && location!=="local") throw Error("Choose accessible local storage.");
+  }
+  const garment=(await bp.query("garments",{filters:{uniqueKey:itemId},limit:1})).items[0]?.data;
+  const slot=action==="equip" ? (garment ? "worn" : "ready") : "stowed";
+  if (edge.mode==="inside" && edge.parentEntityId===to && edge.slot===slot) throw Error("The item is already there.");
+  if (garment) {
+    if (garment.ownerEntityId!==actorId) throw Error("Choose your own clothing.");
+    if (slot==="worn") await checkLayers(actorId,[garment]);
+    await bp.put("garments",garment.garmentId,worn(garment,slot==="worn"));
+  }
+  const patch=move(itemId,to,slot);
+  const output=await remember(actorId,patch,action==="rest");
+  return {output,entityPatches:[patch],wordedSummary:labelFor(slot)+" · "+item.canonicalName};
+}
+async function transfer_item_between_containers({actorId,itemEntityId,fromContainerId,toContainerId}) {
+  if (fromContainerId===toContainerId) throw Error("Choose a different container.");
+  return relocate(actorId,itemEntityId,fromContainerId,toContainerId,"transfer");
+}
+async function equip_or_stow_edc({actorId,itemEntityId,action}) {
+  return relocate(actorId,itemEntityId,null,actorId,action);
+}
+async function put_away_at_rest_spot({actorId,itemEntityId,restSpotContainerId}) {
+  if (restSpotContainerId===actorId) throw Error("Choose a storage container at this stop.");
+  return relocate(actorId,itemEntityId,null,restSpotContainerId,"rest");
+}
+async function annotate_provenance({actorId,itemEntityId,note}) {
+  const known=await bp.get("container_links",linkId(actorId,itemEntityId)) ||
+    await bp.count("garments",{filters:{ownerEntityId:actorId,parentRecordId:itemEntityId}}) ||
+    await bp.count("edc_loadouts",{filters:{ownerEntityId:actorId,tags:[itemEntityId]}});
+  if (!known) await reachFor(await bp.readEntity(itemEntityId),await live(actorId,"person"));
+  const entryId=key("provenance");
+  return save("item_provenance",entryId,{entryId,ownerEntityId:actorId,itemEntityId,note,
+    recordedTurnSeq:input.asOfTurnSeq},"Added a provenance note");
+}
 async function inspectSet(set,activate) {
   const actor=await live(set.ownerEntityId,"person");
   const items=new Map(),garments=new Map();
   let grams=0;
   for (const itemId of set.itemEntityIds) {
     const item=await live(itemId,"item","container");
-    if (activate) await reachable(item,actor);
+    if (activate && args.actorId) await reachFor(item,actor);
+    else if (activate) await reachable(item,actor);
     items.set(itemId,item);
     grams+=1000*(item.physical?.massKg ?? 0)*(item.physical?.quantity ?? 1);
   }
