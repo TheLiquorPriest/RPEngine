@@ -373,8 +373,11 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   }
   const queries=Object.entries(spec.queries ?? {});
   const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate &&
-    !Object.values(v.filters ?? {}).some(f=>f==="$selectedId" || f==="$pageIds"))?.[0] ?? "";
-  if ((!primary && !spec.declarations || primary && !spec.queries?.[primary]) || queries.length>64)
+    !Object.values(v.filters ?? {}).some(f=>f==="$selectedId" || f==="$pageIds"))?.[0] ??
+    (q.selectedId ? queries.find(([,v])=>!v.aggregate && !Object.values(v.filters ?? {}).includes("$pageIds"))?.[0] : undefined) ?? "";
+  if ((queries.length>0 && !primary && !spec.declarations && !queries.every(([,v])=>v.aggregate ||
+      Object.values(v.filters ?? {}).some(f=>f==="$selectedId" || f==="$pageIds"))) ||
+    (primary && !spec.queries?.[primary]) || queries.length>64)
     throw new TypeError("Choose a primary workspace query");
   const relatedCursor=q.cursor ? cursorQuery(q.cursor) : undefined;
   if (relatedCursor && (relatedCursor===primary || !spec.queries?.[relatedCursor] || spec.queries[relatedCursor].aggregate))
