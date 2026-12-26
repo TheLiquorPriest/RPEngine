@@ -10,7 +10,7 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
@@ -29,8 +29,8 @@ const spend: ActionDrawerSpec = {
     { key: "amountMinor", label: "Amount", kind: "currency", minMajor: 0, required: true },
     { key: "channel", label: "Payment method", kind: "toggle_pill", required: true, options: [
       { id: "card_present", label: "In person" }, { id: "card_not_present", label: "Remote" },
-      { id: "account_transfer", label: "Account transfer" },
     ] },
+    { key: "atmWithdrawal", label: "Cash withdrawal", kind: "toggle" },
     { key: "memo", label: "Note", kind: "text" },
   ],
   submitLabel: "Record payment",
@@ -39,10 +39,7 @@ const freeze: ActionDrawerSpec = {
   ...edit, id: "freeze", label: "Freeze or unfreeze", title: "Freeze or unfreeze",
   verb: "freeze_or_unfreeze_card", inputSchemaRef: "freeze_or_unfreeze_card",
   recordArg: "cardId", when: { field: "status", equals: ["active", "frozen"] },
-  fields: [
-    actor, { key: "status", label: "Card access", kind: "toggle_pill", required: true,
-      options: [{ id: "frozen", label: "Freeze" }, { id: "active", label: "Unfreeze" }] },
-  ],
+  fields: [actor, { key: "frozen", label: "Freeze this card", kind: "toggle", required: true }],
   submitLabel: "Update access",
 };
 const adjust: ActionDrawerSpec = {
@@ -56,7 +53,7 @@ const authorize: ActionDrawerSpec = {
   ...edit, id: "authorize", label: "Manage card access", title: "Manage card access",
   verb: "manage_authorized_user", inputSchemaRef: "manage_authorized_user",
   fields: [
-    actor, card, { key: "authorizedEntityId", label: "Card user", kind: "entity_query", entityKinds: ["person"], required: true },
+    actor, card, { key: "userEntityId", label: "Card user", kind: "entity_query", entityKinds: ["person"], required: true },
     { key: "monthlyCapMinor", label: "Monthly spending limit", kind: "currency", minMajor: 0 },
     { key: "status", label: "Permission", kind: "toggle_pill", required: true,
       options: [{ id: "active", label: "Allow payments" }, { id: "revoked", label: "Revoke access" }] },
@@ -67,7 +64,7 @@ const autopay: ActionDrawerSpec = {
   ...edit, id: "autopay", label: "Automatic payments", title: "Automatic payments",
   verb: "set_autopay_preference", inputSchemaRef: "set_autopay_preference",
   fields: [
-    actor, account,
+    actor, { key: "facilityId", label: "Banking agreement", kind: "entity_query", blueprintTable: "economy-modern-banking:banking_facilities", required: true },
     { key: "autopayMode", label: "Each payment", kind: "toggle_pill", required: true, options: [
       { id: "off", label: "Off" }, { id: "minimum", label: "Minimum" }, { id: "full", label: "Full balance" },
     ] },
@@ -76,22 +73,22 @@ const autopay: ActionDrawerSpec = {
 };
 
 const mine = { ownerEntityId: "$povEntityId" };
-const cards = { tableId: "payment_cards", sortBy: "sortText", limit: 25 } as const;
-const active = { tableId: "payment_cards", aggregate: "count", filters: { ...mine, statusKey: "active" } } as const;
-const frozen = { tableId: "payment_cards", aggregate: "count", filters: { ...mine, statusKey: "frozen" } } as const;
+const cards = { tableId: "payment_cards", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 } as const;
+const active = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "active" } } as const;
+const frozen = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "frozen" } } as const;
 
 export const bankingViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "banking", title: "Cards & Access", hostSlot: "world.systems.workspace",
     audiences: ["pov_actor", "gm_steward", "author_horizon"],
-    extendsWorkspace: { target: "economy-core:money", tabId: "cards", priority: 10 },
+    extendsWorkspace: { target: "finances-holdings:money", tabId: "cards", priority: 10 },
     queries: {
       cards, active, frozen,
-      lines: { tableId: "credit_lines", sortBy: "sortText", limit: 25 },
-      credit: { tableId: "credit_lines", aggregate: "count", filters: { statusKey: "active" } },
-      users: { tableId: "authorized_users", sortBy: "sortText", limit: 25 },
-      terms: { tableId: "banking_facilities", sortBy: "sortText", limit: 25 },
-      payroll: { tableId: "payroll_profiles", sortBy: "sortText", limit: 25 },
+      lines: { tableId: "credit_lines", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      credit: { tableId: "credit_lines", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "active" } },
+      users: { tableId: "authorized_users", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      terms: { tableId: "banking_facilities", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      payroll: { tableId: "payroll_profiles", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
     },
     nodes: [{
       type: "WorkspaceShell", ...workspace,
@@ -157,7 +154,7 @@ export const bankingViewsV3: readonly ViewSpecV3Document[] = [
   }),
   defineViewSpecV3({
     ...base, specId: "myCards", title: "My cards", hostSlot: "play.pov.folio", audiences: ["pov_actor"],
-    queries: { cards: { ...cards, filters: mine, lens: "presumed_self" }, active, frozen },
+    queries: { cards, active, frozen },
     $agg: { active: "active", frozen: "frozen" },
     nodes: [{ type: "KeyValueList", dense: true, entries: [
       { label: "Active cards", valueBind: "active", format: "number" },

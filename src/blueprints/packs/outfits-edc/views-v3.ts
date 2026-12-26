@@ -10,7 +10,7 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
@@ -19,16 +19,17 @@ const slots = ["head", "outer", "mid", "base", "hands", "legs", "feet", "accesso
 const swap: ActionDrawerSpec = {
   ...edit, id: "swap", label: "Swap Outfit Preset", title: "Swap Outfit Preset", variant: "primary",
   verb: "swap_outfit_preset", inputSchemaRef: "swap_outfit_preset",
-  fields: [actor, { key: "presetId", kind: "entity_query", label: "Outfit", blueprintTable: "outfits-edc:outfit_preset", required: true }],
+  fields: [actor, { key: "loadoutId", kind: "entity_query", label: "Outfit", blueprintTable: "outfits-edc:edc_loadouts", required: true }],
   submitLabel: "Wear this outfit",
 };
+const container = { kind: "entity_query", required: true, entityKinds: ["person", "container"] } as const;
 const move: ActionDrawerSpec = {
   ...edit, id: "move", label: "Move to…", title: "Move a belonging",
   verb: "transfer_item_between_containers", inputSchemaRef: "transfer_item_between_containers",
   fields: [
     actor, item,
-    { key: "destinationContainerEntityId", kind: "entity_query", label: "Move to", required: true,
-      entityKinds: ["person", "container", "vehicle", "place"] },
+    { ...container, key: "fromContainerId", label: "Move from" },
+    { ...container, key: "toContainerId", label: "Move to" },
   ],
   submitLabel: "Move item",
 };
@@ -44,7 +45,7 @@ const equip: ActionDrawerSpec = {
 const rest: ActionDrawerSpec = {
   ...edit, id: "rest", label: "Put away", title: "Return an item to its usual place",
   verb: "put_away_at_rest_spot", inputSchemaRef: "put_away_at_rest_spot",
-  fields: [actor, item],
+  fields: [actor, item, { ...container, entityKinds: ["container"], key: "restSpotContainerId", label: "Storage at this stop" }],
   submitLabel: "Put away",
 };
 const note: ActionDrawerSpec = {
@@ -52,24 +53,23 @@ const note: ActionDrawerSpec = {
   verb: "annotate_provenance", inputSchemaRef: "annotate_provenance",
   fields: [
     actor, item, { key: "note", label: "Where did it come from?", kind: "text", multiline: true, required: true },
-    { key: "sourceEntityId", label: "Received from", kind: "entity_query", entityKinds: ["person", "collective"] },
   ],
   submitLabel: "Add note",
 };
 
-const worn = { tableId: "worn_slot_binding", lens: "presumed_self", sortBy: "sortNum", limit: 25 } as const;
+const mine = { ownerEntityId: "$povEntityId" };
+const layers = { tableId: "garments", filters: { ...mine, statusKey: "Wearing" }, lens: "presumed_self" } as const;
+const worn = { ...layers, sortBy: "sortNum", limit: 25 } as const;
 const carried = {
-  tableId: "edc_loadouts", lens: "presumed_self", filters: { ownerEntityId: "$povEntityId", statusKey: "Active" }, limit: 1,
+  tableId: "edc_loadouts", lens: "presumed_self", filters: { ...mine, statusKey: "Active" }, limit: 1,
 } as const;
-const layers = { tableId: "garments", filters: { ownerEntityId: "$povEntityId", statusKey: "Wearing" } } as const;
 const presumedLensNote = "Contents and weight reflect what you last saw here.";
 const person = {
   id: "on_person", label: "On person", query: "on_person", unit: "g", presumedLensNote,
   capacityUsedField: "currentCarryGrams", capacityMaxField: "maxCarryGrams",
 };
 const bags = {
-  id: "bags", label: "Bags", query: "bags", unit: "kg", presumedLensNote,
-  capacityUsedField: "massKg", capacityMaxField: "capacityKg",
+  id: "bags", label: "Bags", query: "bags", presumedLensNote,
 };
 const transfer = {
   type: "TransferAndSlotBoard", transferAction: move, itemActions: [equip, rest, note], mobileMoveSheetLabel: "Move to…",
@@ -86,12 +86,12 @@ export const outfitViewsV3: readonly ViewSpecV3Document[] = [
     audiences: ["pov_actor", "gm_steward", "author_horizon"],
     queries: {
       worn_slots: worn, on_person: carried,
-      outfit_presets: { tableId: "outfit_preset", sortBy: "sortText", limit: 25, lens: "presumed_self" },
-      bags: { tableId: "container_link", sortBy: "sortText", limit: 25, lens: "presumed_self" },
-      vehicle_trunks: { blueprintId: "vehicles", tableId: "compartments", sortBy: "sortText", limit: 25, lens: "presumed_self" },
-      property_stashes: { blueprintId: "properties-strongholds", tableId: "room_stash_link", sortBy: "sortText", limit: 25, lens: "presumed_self" },
-      history: { tableId: "item_provenance", sortBy: "sortNum", direction: "desc", limit: 25, lens: "witnessed_only" },
-      garments: { tableId: "garments", sortBy: "sortNum", limit: 25, lens: "presumed_self" },
+      outfit_presets: { tableId: "edc_loadouts", filters: mine, sortBy: "sortText", limit: 25, lens: "presumed_self" },
+      bags: { tableId: "container_links", filters: mine, sortBy: "sortNum", limit: 25, lens: "presumed_self" },
+      vehicle_trunks: { blueprintId: "vehicles", tableId: "vehicles:compartments", sortBy: "sortText", limit: 25, lens: "presumed_self" },
+      property_stashes: { blueprintId: "properties-strongholds", tableId: "properties-strongholds:room_stash_links", sortBy: "sortText", limit: 25, lens: "presumed_self" },
+      history: { tableId: "item_provenance", filters: mine, sortBy: "sortNum", direction: "desc", limit: 25, lens: "witnessed_only" },
+      garments: { tableId: "garments", filters: mine, sortBy: "sortNum", limit: 25, lens: "presumed_self" },
       layerCount: { ...layers, aggregate: "count", lens: "presumed_self" },
       warmth: { ...layers, aggregate: "sum", field: "numB", lens: "presumed_self" },
     },
@@ -108,6 +108,7 @@ export const outfitViewsV3: readonly ViewSpecV3Document[] = [
         scopeSwitcher: {
           enabled: true, povLabelTemplate: "My Belongings ($povName)", worldLabel: "Whole World", defaultScope: "pov",
         },
+        actingAs: { enabled: true, personalLabel: "Myself", grants: ["property_access", "fleet_dispatch"] },
         toolbarActions: [swap, move, equip, { kind: "navigate", id: "fleet", label: "Open Fleet", targetWorkspaceAppId: "fleet-transit" }],
       },
       quickDockTile: { tileId: "wardrobe", label: "Belongings", workspaceAppId: workspace.workspaceAppId,
@@ -127,15 +128,25 @@ export const outfitViewsV3: readonly ViewSpecV3Document[] = [
         { id: "carry", label: "On Person & Bags", nodes: [
           { ...transfer, containers: [person, bags],
             emptyNotice: { type: "EmptyNotice", title: "Nothing packed", body: "Move something into a bag or keep it ready.", primaryAction: move } },
-          { type: "TimelineList", query: "history", emptyNotice: { type: "EmptyNotice", title: "No item histories yet",
-            body: "Keep a note about a gift, loan or discovery.", primaryAction: note } },
+          { type: "LedgerTable", query: "history", primaryColumn: "note", secondaryColumn: "recordedTurnSeq",
+            columns: [
+              { key: "note", label: "Item history" },
+              { key: "recordedTurnSeq", label: "Turn", format: "number" },
+            ],
+            emptyNotice: { type: "EmptyNotice", title: "No item histories yet",
+              body: "Keep a note about a gift, loan or discovery.", primaryAction: note } },
         ] },
         { id: "storage", label: "Vehicles & Properties", nodes: [
-          { ...transfer, containers: [person, bags,
+          { ...transfer,
+            itemActions: [
+              ...transfer.itemActions,
+              { ...move, id: "moveCargo", label: "Move vehicle cargo", title: "Move vehicle cargo", requiredAuthorityGrant: "fleet_dispatch" },
+              { ...move, id: "moveStash", label: "Move stored items", title: "Move items at a property", requiredAuthorityGrant: "property_access" },
+            ],
+            containers: [person, bags,
               { id: "vehicle_trunks", label: "Vehicle trunks", query: "vehicle_trunks", capacityUsedField: "loadKg",
                 capacityMaxField: "capacityKg", unit: "kg", presumedLensNote },
-              { id: "property_stashes", label: "Property stashes", query: "property_stashes", capacityUsedField: "massKg",
-                capacityMaxField: "capacityKg", unit: "kg", presumedLensNote },
+              { id: "property_stashes", label: "Property stashes", query: "property_stashes", presumedLensNote },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No storage in view", body: "Accessible trunks and room stashes appear here." } },
         ] },
@@ -144,7 +155,7 @@ export const outfitViewsV3: readonly ViewSpecV3Document[] = [
   }),
   defineViewSpecV3({
     ...base, specId: "worn", title: "What I’m carrying", hostSlot: "play.pov.folio", audiences: ["pov_actor"],
-    queries: { on_person: carried, worn: { ...layers, sortBy: "sortNum", lens: "presumed_self", limit: 25 } },
+    queries: { on_person: carried, worn },
     nodes: [{ type: "KeyValueList", dense: true, entries: [
       { label: "Active set", valueBind: "on_person.title" },
       { label: "Carrying", valueBind: "on_person.itemLabel" },

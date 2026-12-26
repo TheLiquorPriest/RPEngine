@@ -1,5 +1,12 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Membership and offices remain useful even when nobody is voting.
-import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec, type GraphCanvasNode } from "../views-v3-contract";
+import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+
+export const territoryOverlay: MapOverlayProjection = {
+  layerId: "territories", label: "Territories", blueprintId: "collectives-governance", tableId: "charters",
+  geometryField: "headquartersPlaceId", placeRefField: "headquartersPlaceId", fogPolicy: "public_territory",
+  iconGlyph: "⬡", semanticToken: "--accent", defaultVisible: false,
+  scales: ["world_region", "settlement_compound"],
+};
 
 const workspace = { suiteId: "society-intrigue", workspaceAppId: "orgs-governance-people" } as const;
 const base = {
@@ -10,7 +17,7 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
@@ -23,7 +30,7 @@ const directive: ActionDrawerSpec = {
     actor, { key: "officeId", label: "Office", kind: "entity_query", blueprintTable: "collectives-governance:offices",
       autoBind: "$activeOfficeId", required: true },
     { key: "title", kind: "text", label: "Subject", required: true },
-    { key: "body", kind: "text", label: "Instructions", multiline: true, required: true },
+    { key: "instruction", kind: "text", label: "Instructions", multiline: true, required: true },
     { key: "dueClockMs", kind: "date_story", includeTime: true, label: "Due by" },
   ],
   submitLabel: "Issue directive",
@@ -31,7 +38,6 @@ const directive: ActionDrawerSpec = {
 const propose: ActionDrawerSpec = {
   ...edit, id: "propose", label: "+ Propose motion", title: "Propose a motion", variant: "primary",
   verb: "propose_or_vote_motion", inputSchemaRef: "propose_or_vote_motion",
-  defaults: { action: "propose" },
   fields: [
     actor, group, { key: "title", label: "Motion", kind: "text", required: true },
     { key: "summary", label: "What would change?", kind: "text", required: true, multiline: true },
@@ -42,9 +48,9 @@ const propose: ActionDrawerSpec = {
 const vote: ActionDrawerSpec = {
   ...edit, id: "vote", label: "Cast vote", title: "Cast vote",
   verb: "propose_or_vote_motion", inputSchemaRef: "propose_or_vote_motion",
-  defaults: { action: "vote" }, recordArg: "motionId", when: { field: "status", equals: "open" },
+  recordArg: "motionId", when: { field: "status", equals: "open" },
   fields: [
-    actor, { key: "vote", label: "My vote", kind: "toggle_pill", required: true,
+    actor, group, { key: "vote", label: "My vote", kind: "toggle_pill", required: true,
       options: [{ id: "for", label: "For" }, { id: "against", label: "Against" }] },
   ],
   submitLabel: "Cast vote",
@@ -76,18 +82,6 @@ const adopt: ActionDrawerSpec = {
 const openVotes = { tableId: "pending_votes", filters: { ownerEntityId: "$povEntityId", statusKey: "open" } } as const;
 const offices = { tableId: "offices", sortBy: "sortText", limit: 25 } as const;
 const headquarters = { kind: "jump_atlas", id: "headquarters", label: "Show headquarters", placeField: "headquartersPlaceId" } as const;
-const hierarchy: GraphCanvasNode = {
-  type: "GraphCanvas", mode: "hierarchy", layoutAlgorithm: "sugiyama", nodeQuery: "charters", edgeQuery: "offices",
-  nodeGrammars: [
-    { kind: "collective", label: "Organization", glyph: "◆", borderToken: "--accent", fillToken: "--bg-surface" },
-    { kind: "person", label: "Officer", glyph: "●", borderToken: "--tone-info", fillToken: "--bg-elevated" },
-  ],
-  edgeGrammars: [{ kind: "holds_office_in", label: "Holds office in", strokeStyle: "solid",
-    strokeToken: "--fg-muted", arrowHead: "target", polarity: "neutral" }],
-  mobileDefaultView: "list_grouped", fullscreenCanvasToggle: true, rovingTabIndex: true,
-  nodeInspectorActions: [headquarters], toolbarActions: [rules],
-  emptyNotice: { type: "EmptyNotice", title: "No appointments to show", body: "Officers appear here when a group fills an office." },
-};
 
 export const governanceViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
@@ -99,16 +93,11 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
       myOffices: { tableId: "offices", aggregate: "count", filters: { ownerEntityId: "$povEntityId", statusKey: "filled" } },
       pending: { ...openVotes, aggregate: "count" },
       motions: { tableId: "motions", sortBy: "sortText", limit: 25 },
-      directives: { tableId: "directive", sortBy: "sortNum", direction: "desc", limit: 25 },
-      laws: { tableId: "jurisdiction_law", sortBy: "sortText", limit: 25 },
-      agenda: { tableId: "institutional_agenda", sortBy: "sortNum", limit: 25, veilOpenOnly: true },
+      directives: { tableId: "directives", sortBy: "sortText", limit: 25 },
+      laws: { tableId: "jurisdiction_laws", sortBy: "sortText", limit: 25 },
+      agenda: { tableId: "motions", filters: { statusKey: "open" }, sortBy: "sortText", limit: 25, veilOpenOnly: true },
     },
-    mapOverlayProjections: [{
-      layerId: "territories", label: "Territories", blueprintId: "collectives-governance", tableId: "charters",
-      geometryField: "territory_polygon", placeRefField: "headquartersPlaceId", fogPolicy: "public_territory",
-      iconGlyph: "⚑", semanticToken: "--tone-info", defaultVisible: true,
-      scales: ["world_region", "settlement_compound"],
-    }],
+    mapOverlayProjections: [territoryOverlay],
     nodes: [{
       type: "WorkspaceShell", ...workspace,
       header: {
@@ -134,7 +123,6 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
               metrics: [{ label: "Voting rights", field: "voteBasis" }, { label: "Quorum", field: "quorumBps", format: "percent_bps" }],
               footerAction: headquarters },
             emptyNotice: { type: "EmptyNotice", title: "No organizations in view", body: "Households, groups and offices appear here as you join them." } },
-          hierarchy,
           { type: "LedgerTable", query: "offices", primaryColumn: "title", secondaryColumn: "holderLabel",
             columns: [
               { key: "title", label: "Office" },
@@ -168,10 +156,10 @@ export const governanceViewsV3: readonly ViewSpecV3Document[] = [
               { key: "passThresholdBps", label: "Approval (%)", format: "percent_bps" },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No charter in view", body: "Each group’s voting rules appear here." } },
-          { type: "LedgerTable", query: "laws", primaryColumn: "title", secondaryColumn: "summary",
+          { type: "LedgerTable", query: "laws", primaryColumn: "title", secondaryColumn: "lawText",
             columns: [
               { key: "title", label: "Law" },
-              { key: "summary", label: "Requirements" },
+              { key: "lawText", label: "Requirements" },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No local rules in view", body: "Local laws and customs appear here when known." } },
         ] },

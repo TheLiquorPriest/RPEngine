@@ -14,11 +14,12 @@ const actor = {
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
+const pov = { ...actor, key: "actorId" } as const;
 const clock = { key: "clockId", label: "Clock", kind: "entity_query", blueprintTable: "sheets:sheet_clocks", required: true } as const;
 const advance: ActionDrawerSpec = {
   ...edit, id: "advance", label: "Advance clock", title: "Advance clock", variant: "primary",
   verb: "advance_personal_clock", inputSchemaRef: "advance_personal_clock",
-  fields: [actor, clock],
+  fields: [pov, clock, { key: "delta", label: "Steps forward", kind: "number", min: 1, step: 1, required: true }],
   submitLabel: "Advance clock",
 };
 const adjust: ActionDrawerSpec = {
@@ -32,7 +33,7 @@ const annotate: ActionDrawerSpec = {
   ...edit, id: "annotate", label: "Add a note", title: "Add a note",
   verb: "annotate_trait_or_note", inputSchemaRef: "annotate_trait_or_note",
   fields: [
-    actor, { key: "traitId", label: "Related trait", kind: "entity_query", blueprintTable: "sheets:sheet_traits" },
+    pov, { key: "traitId", label: "Related trait", kind: "entity_query", blueprintTable: "sheets:sheet_traits" },
     { key: "note", label: "Note", kind: "text", multiline: true, required: true },
   ],
   submitLabel: "Save note",
@@ -41,8 +42,8 @@ const invoke: ActionDrawerSpec = {
   ...edit, id: "invoke", label: "Use a talent", title: "Use a talent",
   verb: "invoke_signature_capability", inputSchemaRef: "invoke_signature_capability",
   fields: [
-    actor, { key: "traitId", label: "Talent", kind: "entity_query", blueprintTable: "sheets:sheet_traits", required: true },
-    { key: "targetEntityId", label: "Target", kind: "entity_query", entityKinds: ["person", "item", "place", "collective"] },
+    pov, { key: "traitId", label: "Talent", kind: "entity_query", blueprintTable: "sheets:sheet_traits", required: true },
+    { key: "intent", label: "What are you trying to do?", kind: "text", multiline: true, required: true },
   ],
   submitLabel: "Use talent",
 };
@@ -67,7 +68,9 @@ export const sheetsViewsV3: readonly ViewSpecV3Document[] = [
     ...base, specId: "characters", title: "Character, Vitality & Endeavors", hostSlot: "world.systems.workspace",
     audiences: ["pov_actor", "gm_steward", "author_horizon"],
     queries: {
-      sheets, clocks, traits: { tableId: "sheet_traits", filters: mine, sortBy: "sortText", limit: 25 },
+      sheets, clocks,
+      notes: { tableId: "sheet_notes", filters: mine, sortBy: "sortNum", direction: "desc", limit: 25 },
+      traits: { tableId: "sheet_traits", filters: mine, sortBy: "sortText", limit: 25 },
     },
     nodes: [{
       type: "WorkspaceShell", ...workspace,
@@ -99,6 +102,9 @@ export const sheetsViewsV3: readonly ViewSpecV3Document[] = [
             titleField: "label", currentField: "filled", maxField: "segments",
             stageLabelField: "phase", subtitleField: "progress", stepActions: [adjust],
             emptyNotice: { type: "EmptyNotice", title: "No personal clocks", body: "Add a clock to a sheet to follow progress." } },
+          { type: "LedgerTable", query: "notes", primaryColumn: "label", secondaryColumn: "body",
+            columns: [{ key: "label", label: "Note" }, { key: "body", label: "Details" }],
+            emptyNotice: { type: "EmptyNotice", title: "No notes yet", body: "Notes and uses of your talents appear here.", primaryAction: annotate } },
           { type: "LedgerTable", query: "traits", primaryColumn: "title", secondaryColumn: "summary",
             columns: [
               { key: "title", label: "Trait" },

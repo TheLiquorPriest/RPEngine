@@ -1,5 +1,12 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Use witnessed reports under the veil. Exact initiative, wounds and cover stay backstage.
-import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+
+export const combatOverlay: MapOverlayProjection = {
+  layerId: "encounters", label: "Encounters", blueprintId: "combat", tableId: "encounters",
+  geometryField: "placeId", placeRefField: "placeId", fogPolicy: "witnessed_only",
+  iconGlyph: "◇", semanticToken: "--tone-neg", defaultVisible: false,
+  scales: ["settlement_compound", "interior_floorplan", "vehicle_vessel_interior"],
+};
 
 const workspace = { suiteId: "character-vitality", workspaceAppId: "character-vitality-endeavors" } as const;
 const base = {
@@ -10,7 +17,7 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
@@ -32,15 +39,16 @@ const commit: ActionDrawerSpec = {
   ...edit, id: "commit", label: "Commit a resource", title: "Commit a resource",
   verb: "commit_stakes_resource", inputSchemaRef: "commit_stakes_resource",
   fields: [
-    actor, encounter, { key: "itemEntityId", kind: "entity_query", label: "Resource", entityKinds: ["item"], required: true },
-    { key: "quantity", kind: "number", label: "Quantity", step: 1, min: 1, required: true },
+    actor, encounter, { key: "resource", label: "Resource", kind: "toggle_pill", required: true,
+      options: [{ id: "action", label: "Action" }, { id: "reaction", label: "Reaction" }] },
+    { key: "purpose", kind: "text", label: "What are you doing?", required: true },
   ],
   submitLabel: "Commit resource",
 };
 const range: ActionDrawerSpec = {
   ...inspect, id: "range", label: "Check range and cover", title: "Check range and cover",
   verb: "inspect_cover_and_range", inputSchemaRef: "inspect_cover_and_range",
-  fields: [actor, encounter, { key: "targetEntityId", label: "Target", kind: "entity_query", entityKinds: ["person"], required: true }],
+  fields: [actor, encounter, { key: "targetEntityId", label: "Target", kind: "entity_query", entityKinds: ["person"], helpText: "Leave blank to check your own position." }],
   submitLabel: "Show reach and cover",
 };
 
@@ -61,12 +69,7 @@ export const combatViewsV3: readonly ViewSpecV3Document[] = [
       fighters: { tableId: "combatants", sortBy: "sortNum", direction: "desc", limit: 25, veilOpenOnly: true,
         filters: { statusKey: ["waiting", "ready", "turn", "down"] } },
     },
-    mapOverlayProjections: [{
-      layerId: "encounters", label: "Tactical stakes", blueprintId: "combat", tableId: "combat_log",
-      geometryField: "place_centroid", placeRefField: "placeId", fogPolicy: "witnessed_only",
-      iconGlyph: "◇", semanticToken: "--tone-warn", defaultVisible: true,
-      scales: ["settlement_compound", "interior_floorplan", "vehicle_vessel_interior"],
-    }],
+    mapOverlayProjections: [combatOverlay],
     nodes: [{
       type: "WorkspaceShell", ...workspace,
       header: {

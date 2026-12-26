@@ -39,10 +39,11 @@ const save: ActionDrawerSpec = {
   ],
   submitLabel: "Roll saving throw",
 };
+const pov = { ...actor, key: "actorId" } as const;
 const prepare: ActionDrawerSpec = {
   ...edit, id: "prepare", label: "Prepare a trial", title: "Prepare a trial",
   verb: "prepare_trial_stance", inputSchemaRef: "prepare_trial_stance",
-  fields: [actor, { key: "stance", label: "Approach", kind: "text", required: true }],
+  fields: [pov, { key: "stance", label: "Approach", kind: "enum", options: ["normal", "advantage", "disadvantage"], required: true }],
   submitLabel: "Save approach",
 };
 const modifier: ActionDrawerSpec = {
@@ -50,9 +51,8 @@ const modifier: ActionDrawerSpec = {
   verb: "toggle_situational_modifier", inputSchemaRef: "toggle_situational_modifier",
   defaults: { enabled: true },
   fields: [
-    actor, { key: "source", label: "Source", kind: "text", required: true },
-    { key: "value", label: "Bonus or penalty", kind: "number", step: 1, required: true },
-    { key: "enabled", label: "Apply modifier", kind: "toggle" },
+    pov, { key: "modifierId", label: "Situational modifier", kind: "entity_query", blueprintTable: "d20:ability_profiles", required: true },
+    { key: "enabled", label: "Apply modifier", kind: "toggle", required: true },
   ],
   submitLabel: "Save modifier",
 };

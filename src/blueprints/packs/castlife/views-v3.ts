@@ -10,23 +10,18 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
 
 const companion = {
-  key: "memberEntityId", label: "Companion", kind: "entity_query", entityKinds: ["person"], required: true,
+  key: "retinueId", label: "Companion", kind: "entity_query", blueprintTable: "castlife:retinue_members", required: true,
 } as const;
-const place = { key: "placeId", label: "Place", kind: "entity_query", entityKinds: ["place"] } as const;
 const assign: ActionDrawerSpec = {
   ...edit, id: "assign", label: "+ Assign task", title: "Assign a task", variant: "primary",
   verb: "assign_retinue_task", inputSchemaRef: "assign_retinue_task", requiredAuthorityGrant: "roster_assign",
-  fields: [
-    actor, companion, { key: "label", label: "Task", kind: "text", required: true }, place,
-    { key: "dueClockMs", label: "Due by", kind: "date_story", includeTime: true },
-    { key: "alertHours", label: "Advance notice", kind: "duration", unit: "hours", min: 0 },
-  ],
+  fields: [actor, companion, { key: "assignment", label: "Task", kind: "text", required: true, multiline: true }],
   submitLabel: "Assign task",
 };
 const provisions: ActionDrawerSpec = {
@@ -43,11 +38,10 @@ const watch: ActionDrawerSpec = {
   ...edit, id: "watch", label: "Escort or watch", title: "Escort or watch",
   verb: "set_escort_or_watch", inputSchemaRef: "set_escort_or_watch", requiredAuthorityGrant: "roster_assign",
   fields: [
-    actor, companion, place,
-    { key: "duty", label: "Duty", kind: "toggle_pill", required: true, options: [
-      { id: "escort", label: "Escort" }, { id: "watch", label: "Watch" }, { id: "off", label: "Stand down" },
+    actor, companion,
+    { key: "status", label: "Duty", kind: "toggle_pill", required: true, options: [
+      { id: "escort", label: "Escort" }, { id: "on_watch", label: "Watch" }, { id: "active", label: "Stand down" },
     ] },
-    { key: "durationHours", label: "Shift length", kind: "duration", unit: "hours", min: 0 },
   ],
   submitLabel: "Update duty",
 };
@@ -70,12 +64,10 @@ export const castlifeViewsV3: readonly ViewSpecV3Document[] = [
     extendsWorkspace: { target: "orgs-governance-people:orgs", tabId: "companions", priority: 10 },
     queries: {
       latest, obligations,
-      crew: { tableId: "retinue_member", sortBy: "sortText", limit: 25 },
-      members: { tableId: "retinue_member", aggregate: "count" },
-      duties: { tableId: "assignment_roster", sortBy: "sortNum", limit: 25 },
-      status: { tableId: "companion_status", sortBy: "sortText", limit: 25, lens: "witnessed_only" },
+      crew: { tableId: "retinue_members", filters: mine, lens: "witnessed_only", sortBy: "sortText", limit: 25 },
+      members: { tableId: "retinue_members", filters: mine, lens: "witnessed_only", aggregate: "count" },
       scheduled: { tableId: "obligations", filters: obligations.filters, aggregate: "count" },
-      routines: { tableId: "routines", filters: { statusKey: "active" }, sortBy: "sortNum", limit: 25 },
+      routines: { tableId: "routines", filters: { ...mine, statusKey: "active" }, sortBy: "sortNum", limit: 25 },
     },
     nodes: [{
       type: "WorkspaceShell", ...workspace,
@@ -98,26 +90,10 @@ export const castlifeViewsV3: readonly ViewSpecV3Document[] = [
       tabs: { type: "TabGroup", defaultTabId: "companions", localHorizontalScroll: true, tabs: [
         { id: "companions", label: "Companions & Crew", nodes: [
           { type: "CardGrid", query: "crew", columns: { desktop: 3, tablet: 2, mobile: 1 },
-            card: { idField: "recordId", titleField: "label", subtitleField: "role", avatarEntityField: "memberEntityId",
+            card: { idField: "retinueId", titleField: "roleTitle", subtitleField: "assignment", avatarEntityField: "memberEntityId",
               badgeField: "status", footerAction: openMind, metrics: [{ label: "Wage", field: "wageMinor", format: "currency" },
-                { label: "Provisions", field: "provisions" }] },
+                { label: "Provisions", field: "provisions" }, { label: "Morale", field: "observedMorale" }] },
             emptyNotice: { type: "EmptyNotice", title: "No companions yet", body: "Companions appear here when they join you." } },
-          { type: "LedgerTable", query: "status", primaryColumn: "label", secondaryColumn: "statusSummary",
-            columns: [
-              { key: "label", label: "Companion" },
-              { key: "statusSummary", label: "Condition" },
-              { key: "currentRoutine", label: "Activity" },
-            ],
-            rowActions: [openMind],
-            emptyNotice: { type: "EmptyNotice", title: "No recent updates", body: "You’ll see how companions are doing when you hear from them." } },
-          { type: "LedgerTable", query: "duties", primaryColumn: "label", secondaryColumn: "memberLabel",
-            columns: [
-              { key: "label", label: "Assignment" },
-              { key: "memberLabel", label: "Assigned to" },
-              { key: "dueClockMs", label: "Due", format: "date_story" },
-              { key: "status", label: "Progress" },
-            ],
-            emptyNotice: { type: "EmptyNotice", title: "No assignments", body: "Choose a companion and a task to plan the next shift.", primaryAction: assign } },
           { type: "LedgerTable", query: "routines", primaryColumn: "title", secondaryColumn: "body",
             columns: [
               { key: "title", label: "Routine" },

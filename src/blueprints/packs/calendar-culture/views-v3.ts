@@ -10,22 +10,17 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 const inspect = { kind: "drawer", audience: "pov_actor", previewMode: "none", writesManualWorldEdit: false } as const;
 
-const place = { key: "placeId", kind: "entity_query", entityKinds: ["place"], label: "Place", autoBind: "$activePlaceId", required: true } as const;
 const remind: ActionDrawerSpec = {
   ...edit, id: "remind", label: "+ Add reminder", title: "Add an appointment or reminder", variant: "primary",
   verb: "schedule_appointment_or_reminder", inputSchemaRef: "schedule_appointment_or_reminder",
   fields: [
-    actor, place, { key: "name", label: "Name", kind: "text", required: true },
-    { key: "kind", label: "Type", kind: "toggle_pill", required: true, options: [
-      { id: "appointment", label: "Appointment" }, { id: "reminder", label: "Reminder" },
-    ] },
+    actor, { key: "name", label: "Name", kind: "text", required: true },
     { key: "dueClockMs", label: "When", kind: "date_story", includeTime: true, required: true },
-    { key: "alertMinutes", label: "Advance notice", kind: "duration", unit: "minutes", min: 0 },
     { key: "description", label: "Details", kind: "text", multiline: true },
   ],
   submitLabel: "Add to calendar",
@@ -39,19 +34,26 @@ const date: ActionDrawerSpec = {
 const etiquette: ActionDrawerSpec = {
   ...inspect, id: "etiquette", label: "Check local customs", title: "Check local customs", variant: "primary",
   verb: "check_local_etiquette", inputSchemaRef: "check_local_etiquette",
-  fields: [actor, place, { key: "topic", label: "Occasion or custom", kind: "text" }],
+  fields: [actor, { key: "q", label: "Search customs", kind: "text" },
+    { key: "category", label: "Topic", kind: "entity", options: [
+      { id: "etiquette", label: "Etiquette" }, { id: "honorific", label: "Forms of address" },
+      { id: "taboo", label: "Taboos" }, { id: "dress_code", label: "Dress" },
+      { id: "faith", label: "Faith" }, { id: "idiom", label: "Expressions" },
+    ] }],
   submitLabel: "Show customs",
 };
 const fluency: ActionDrawerSpec = {
   ...inspect, id: "fluency", label: "Check understanding", title: "Check understanding",
   verb: "check_language_fluency", inputSchemaRef: "check_language_fluency",
-  fields: [actor, { key: "language", label: "Language", kind: "text", required: true }],
+  fields: [actor,
+    { key: "languageId", label: "Language", kind: "entity_query", blueprintTable: "calendar-culture:language_fluency", required: true },
+    { key: "medium", label: "Form", kind: "enum", options: ["spoken", "written"], required: true }],
   submitLabel: "Show fluency",
 };
 
 const mine = { ownerEntityId: "$povEntityId" };
 const local = { tableId: "calendars", filters: { ...mine, statusKey: "observed" }, lens: "witnessed_only", limit: 1 } as const;
-const sky = { blueprintId: "weather", tableId: "sensory_conditions", filters: mine, lens: "witnessed_only", limit: 1 } as const;
+const sky = { blueprintId: "weather", tableId: "weather:sensory_conditions", filters: mine, lens: "witnessed_only", limit: 1 } as const;
 const events = {
   tableId: "scheduled_events", filters: { ...mine, statusKey: ["scheduled", "due"] },
   sortBy: "sortNum", lens: "witnessed_only", limit: 25,
@@ -122,7 +124,7 @@ export const calendarViewsV3: readonly ViewSpecV3Document[] = [
     queries: {
       fluency: { tableId: "language_fluency", filters: mine, lens: "presumed_self", sortBy: "sortText", limit: 25 },
       languages: { tableId: "language_fluency", filters: mine, aggregate: "count", lens: "presumed_self" },
-      norms: { tableId: "cultural_norm_entry", sortBy: "sortText", lens: "witnessed_only", limit: 25 },
+      norms: { tableId: "cultural_norm_entries", filters: { placeId: "$activePlaceId", statusKey: "public" }, sortBy: "sortText", lens: "witnessed_only", limit: 25 },
     },
     nodes: [{
       type: "WorkspaceShell", ...workspace,
@@ -131,7 +133,7 @@ export const calendarViewsV3: readonly ViewSpecV3Document[] = [
         hero: { label: "Languages", valueAgg: "languages", format: "number" },
         kpis: [
           { label: "Local custom", valueBind: "norms.title", mobilePriority: true },
-          { label: "Form of address", valueBind: "norms.honorific", mobilePriority: true },
+          { label: "Topic", valueBind: "norms.category", mobilePriority: true },
         ],
         scopeSwitcher: {
           enabled: true, povLabelTemplate: "My Languages ($povName)", worldLabel: "Whole World", defaultScope: "pov",
@@ -139,21 +141,21 @@ export const calendarViewsV3: readonly ViewSpecV3Document[] = [
         toolbarActions: [etiquette, fluency],
       },
       quickDockTile: { tileId: "culture", label: "Languages", workspaceAppId: workspace.workspaceAppId,
-        primaryBind: "fluency.language", secondaryBind: "fluency.fluencyLabel", icon: "languages" },
+        primaryBind: "fluency.languageName", secondaryBind: "fluency.fluencyLevel", icon: "languages" },
       tabs: { type: "TabGroup", defaultTabId: "culture", localHorizontalScroll: true, tabs: [
         { id: "culture", label: "Culture & Languages", nodes: [
-          { type: "LedgerTable", query: "fluency", primaryColumn: "language", secondaryColumn: "fluencyLabel",
+          { type: "LedgerTable", query: "fluency", primaryColumn: "languageName", secondaryColumn: "fluencyLevel",
             columns: [
-              { key: "language", label: "Language" },
-              { key: "fluencyLabel", label: "Fluency" },
-              { key: "comprehensionLabel", label: "What I understand" },
+              { key: "languageName", label: "Language" },
+              { key: "fluencyLevel", label: "Fluency" },
+              { key: "dialectNotes", label: "Dialect" },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No languages recorded", body: "Check a language to see what you understand.", primaryAction: fluency } },
-          { type: "LedgerTable", query: "norms", primaryColumn: "title", secondaryColumn: "etiquette",
+          { type: "LedgerTable", query: "norms", primaryColumn: "title", secondaryColumn: "guidanceText",
             columns: [
               { key: "title", label: "Custom" },
-              { key: "etiquette", label: "What to do" },
-              { key: "honorific", label: "Form of address" },
+              { key: "guidanceText", label: "What to do" },
+              { key: "category", label: "Topic" },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No customs in view", body: "Check what’s customary at your current location.", primaryAction: etiquette } },
         ] },

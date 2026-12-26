@@ -5,7 +5,6 @@ import { choice, form, ledger, metrics, numberField, panel, pick, words, type Pa
 
 const owner = pick("ownerEntityId","Wearer","person");
 const garment = pick("garmentId","Clothing","outfits-edc:garments");
-const condition = choice("condition","Condition",["pristine","worn","damaged","ruined"]);
 const layers = ledger({label:"Clothing",slotLabel:"Position",layerOrder:"Layer",condition:"Condition",
   concealmentLabel:"Visibility",wearStatus:"Use"},"No clothing here","Add garments from Belongings to arrange their layers.");
 const entries = {tableId:"garments",sortBy:"sortNum",limit:25} as const;
@@ -32,15 +31,8 @@ export const outfitViews: Panel[] = [
   panel("layers","Outfits & Layers","garments",[
     {type:"ComparisonSplit",leftLabel:"Clothing",rightLabel:"Wardrobe care",rightVeilOpenOnly:true,
       left:[layers],right:[
-        {type:"Accordion",summary:"Add clothing or record wear",defaultOpen:false,children:[
-          form("registerGarment","Add clothing",[
-            pick("itemEntityId","Item","item container"),owner,words("label","Name"),
-            choice("slot","Position",["head","outer","mid","base","hands","legs","feet","accessory","holster bag"]),
-            numberField("layerOrder","Layer from the inside"),condition,choice("concealment","Visibility",["visible","under layer","hidden"]),
-            numberField("warmthRating","Warmth"),
-          ],{condition:"pristine",concealment:"visible"}),
-          form("updateItemCondition","Update condition",[garment,condition]),
-        ]},
+        {type:"Callout",tone:"info",title:"Manage your wardrobe",
+          body:"Open Belongings in Full Studio to manage your wardrobe and move items between containers."},
       ],deltaSummary:"Clothing is listed from the innermost layer out."},
     form("wearOrRemoveGarment","Change clothing",[garment,choice("action","Change",["wear","remove"])]),
   ],{audiences:workspaceAudiences,workspace:{id:"layers",archetype:"dossier",query:"garments"},queries:{garments:entries}}),

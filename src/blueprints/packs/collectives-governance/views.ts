@@ -2,23 +2,13 @@
 // Vacancies and the desk queue each have their own keyset and search.
 import type { NodeOf } from "../../viewspec";
 import { workspaceAudiences } from "../sheets/authoring";
-import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
+import { choice, form, ledger, metrics, panel, pick, words, type Panel } from "../economy-core/authoring";
 
 const group = pick("collectiveEntityId","Group","collective");
-const charter = form("adoptCharter","Adopt a charter",[
-  group,words("label","Charter name"),choice("orgKind","Group type",["organization","business","household","faction","trust","government","party"]),
-  choice("voteBasis","Voting rights",["members","trustees","shares"]),
-  numberField("quorumBps","Quorum (%)",0,true,10000),
-  numberField("passThresholdBps","Approval (%)",1,true,10000),
-  numberField("signatoryThreshold","Signatures required",1),words("bylawsSummary","Rules",false),
-  pick("headquartersPlaceId","Headquarters","place",false),pick("primaryStoreId","Primary account","economy-core:accounts",false),
-],{voteBasis:"members"});
-const office = form("assignOffice","Assign an office",[
-  group,pick("officeId","Existing office","collectives-governance:offices",false),words("title","Office title"),
-  words("department","Department",false),pick("holderEntityId","Officer","person",false),
-  choice("status","Appointment",["filled","vacant","suspended"]),{kind:"toggle",key:"canVote",label:"May vote"},
-  numberField("spendingLimitMinor","Spending limit",0,false),words("currency","Currency",false),
-]);
+const manage = {
+  type:"Callout",tone:"info",title:"Manage organizations",
+  body:"Open Organizations in Full Studio to manage charters and offices.",
+} as const;
 const propose = form("proposeMotion","Propose a motion",[
   group,pick("proposerEntityId","Proposed by","person"),words("title","Motion title"),words("summary","What would change"),
   pick("eligibleActorIds","Voting members","person",false,true),
@@ -47,7 +37,7 @@ export const governanceViews: Panel[] = [
     ledger({label:"Organization or household",orgKind:"Group type",status:"Status",voteBasis:"Voting rights"},
       "No organizations yet","Groups you belong to appear here with their offices and voting rules."),
     {type:"KeyValueList",entries:[{label:"Charter rules",value:"—"},{label:"Signatures required",value:"—"}]},
-    charter,
+    manage,
   ],{
     audiences:workspaceAudiences,
     workspace:{id:"governance",archetype:"ledger",query:"charters",detailQuery:"selected"},
@@ -90,10 +80,10 @@ export const governanceViews: Panel[] = [
   ],{audiences:workspaceAudiences,
     queries:{entries:{tableId:"pending_votes",sortBy:"sortText",limit:25,filters:{statusKey:"open"}}}}),
   panel("offices","Offices & Succession","offices",[
-    ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),office],{audiences:workspaceAudiences}),
+    ledger({title:"Office",holderLabel:"Officer",status:"Appointment"},"No offices here","Assign an officer or record a vacancy."),manage],{audiences:workspaceAudiences}),
   panel("charters","Group charters","charters",[
     ledger({label:"Charter",bylawsSummary:"Rules",signatoryThreshold:"Signatures required",status:"Status"},
-      "No charters here","Set the rules for a group to start a vote."),charter],{audiences:workspaceAudiences}),
+      "No charters here","Set the rules for a group to start a vote."),manage],{audiences:workspaceAudiences}),
   panel("decisions","Pending Decisions","motions",[
     metrics("Open votes"),motions,vote,
   ],{hostSlot:"gm.desk.panel",queries:{entries:{tableId:"motions",sortBy:"sortText",limit:25,filters:{statusKey:"open"}},

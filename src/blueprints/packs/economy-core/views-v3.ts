@@ -10,7 +10,7 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
@@ -18,23 +18,21 @@ const account = (key: string, label: string): ViewSpecV3Field => ({
   key, label, kind: "entity_query", blueprintTable: "economy-core:accounts", required: true,
 });
 const from = account("sourceAccountId", "Pay from");
-const amount = { key: "amountMinor", label: "Amount", kind: "currency", minMajor: 0, required: true } as const;
+const amount = { key: "amountMinor", label: "Amount", kind: "currency", currencyKey: "currency", minMajor: 0, required: true } as const;
 const memo = { key: "memo", label: "Note", kind: "text" } as const;
-const signatures = {
-  key: "signatoryEntityIds", label: "Other signers", kind: "entity_query", entityKinds: ["person"], allowMultiple: true,
-} as const;
+const currency = { key: "currency", label: "Currency", kind: "text", helpText: "Leave blank to use the account currency." } as const;
 const transfer: ActionDrawerSpec = {
   ...edit, id: "transfer", label: "+ Transfer", title: "Transfer money", variant: "primary",
   verb: "transfer_funds", inputSchemaRef: "transfer_funds", requiredAuthorityGrant: "treasury_spend",
-  fields: [actor, from, account("destAccountId", "Pay into"), amount,
+  fields: [actor, from, account("destAccountId", "Pay into"), currency, amount,
     { key: "fxRate", label: "Exchange rate", kind: "number", min: 0, helpText: "Only for different currencies." },
-    memo, signatures],
+    memo],
   submitLabel: "Transfer money",
 };
 const expense: ActionDrawerSpec = {
   ...edit, id: "expense", label: "Log a purchase", title: "Record a purchase or expense",
   verb: "log_purchase_expense", inputSchemaRef: "log_purchase_expense", requiredAuthorityGrant: "treasury_spend",
-  fields: [actor, account("accountId", "Paid from"), amount, memo, signatures], submitLabel: "Record expense",
+  fields: [actor, account("accountId", "Paid from"), currency, amount, { ...memo, label: "Purchase description", required: true }], submitLabel: "Record expense",
 };
 const count: ActionDrawerSpec = {
   ...edit, id: "count", label: "Count balance", title: "Replace an estimate with a counted balance",
@@ -46,23 +44,20 @@ const count: ActionDrawerSpec = {
 const pay: ActionDrawerSpec = {
   ...edit, id: "pay", label: "Pay now", title: "Pay this installment", recordArg: "flowId",
   verb: "pay_obligation", inputSchemaRef: "pay_obligation", requiredAuthorityGrant: "treasury_spend",
-  when: { field: "statusLabel", equals: "Active" }, fields: [actor, signatures], submitLabel: "Make payment",
+  when: { field: "statusLabel", equals: "Active" }, fields: [actor], submitLabel: "Make payment",
 };
 const dispute: ActionDrawerSpec = {
   ...edit, id: "dispute", label: "Dispute payment", title: "Dispute a payment", recordArg: "flowId",
   verb: "dispute_obligation", inputSchemaRef: "dispute_obligation", when: { field: "status", equals: "active" },
-  fields: [actor, { key: "reason", label: "Reason for dispute", kind: "text", multiline: true, required: true }],
+  fields: [actor],
   submitLabel: "Open dispute",
 };
 const contract: ActionDrawerSpec = {
-  ...edit, id: "contract", label: "Sign or amend", title: "Sign or amend a contract",
-  verb: "sign_or_amend_contract", inputSchemaRef: "sign_or_amend_contract",
-  fields: [actor, { key: "contractId", label: "Existing contract", kind: "entity_query", blueprintTable: "economy-core:contract_record" },
-    { key: "label", label: "Contract name", kind: "text", required: true },
-    { key: "counterpartyEntityId", label: "Other party", kind: "entity_query", entityKinds: ["person", "collective"], required: true },
-    { key: "terms", label: "Terms", kind: "text", multiline: true, required: true },
-    { key: "flowId", label: "Linked payment", kind: "entity_query", blueprintTable: "economy-core:recurring_flows" },
-    { key: "dueAtClockMs", label: "Due on", kind: "date_story", includeTime: true }],
+  ...edit, id: "contract", label: "Sign contract", title: "Sign an existing agreement",
+  verb: "sign_or_amend_contract", inputSchemaRef: "sign_or_amend_contract", requiredAuthorityGrant: "treasury_spend",
+  fields: [actor, { key: "contractId", label: "Contract", kind: "entity_query", blueprintTable: "economy-core:contracts", required: true },
+    { key: "partyEntityId", label: "Signing for", kind: "entity_query", entityKinds: ["person", "collective"],
+      helpText: "Leave blank to sign for yourself." }],
   submitLabel: "Sign contract",
 };
 const holding: ActionDrawerSpec = {
@@ -93,8 +88,8 @@ const held = { ...mine, statusKey: ["active", "estate_frozen", "frozen_estate", 
 const legal = {
   ...byCurrency, tableId: "accounts", field: "sortNum", lens: "legal_omniscient", veilOpenOnly: true,
 } as const;
-const due = { tableId: "recurring_flows", filters: { ...mine, statusKey: "active" }, aggregate: "count" } as const;
-const accounts = { tableId: "accounts", lens: "presumed_self", filters: { tags: "Customer account" }, sortBy: "sortText", limit: 25 } as const;
+const due = { tableId: "recurring_flows", lens: "presumed_self", filters: { ...mine, statusKey: "active" }, aggregate: "count" } as const;
+const accounts = { tableId: "accounts", lens: "presumed_self", filters: { ...mine, tags: "Customer account" }, sortBy: "sortText", limit: 25 } as const;
 
 export const economyViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
@@ -102,15 +97,16 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
     audiences: ["pov_actor", "gm_steward", "author_horizon"],
     queries: {
       accounts, spendable, due,
-      active: { tableId: "accounts", aggregate: "count", filters: { tags: "Customer account", statusKey: "active" } },
-      frozen: { tableId: "accounts", aggregate: "count", filters: { statusKey: ["estate_frozen", "frozen_estate", "frozen"] } },
+      active: { tableId: "accounts", lens: "presumed_self", aggregate: "count", filters: { ...mine, tags: "Customer account", statusKey: "active" } },
+      frozen: { tableId: "accounts", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: ["estate_frozen", "frozen_estate", "frozen"] } },
       assets: { ...legal, filters: { ...held, tags: "Asset" } },
       liabilities: { ...legal, filters: { ...held, tags: "Debt" } },
       equity: { ...legal, tableId: "holdings", filters: { ...mine, tags: "Owned" } },
-      holdings: { tableId: "holdings", lens: "presumed_self", sortBy: "sortText", limit: 25 },
-      payments: { tableId: "recurring_flows", lens: "presumed_self", sortBy: "sortText", limit: 25 },
-      contracts: { tableId: "contract_record", sortBy: "sortText", limit: 25 },
-      journal: { tableId: "journal_postings", sortBy: "sortNum", direction: "desc", limit: 25, veilOpenOnly: true },
+      holdings: { tableId: "holdings", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      payments: { tableId: "recurring_flows", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      // Contracts index all parties by tag. There is no single owner.
+      contracts: { tableId: "contracts", lens: "presumed_self", filters: { tags: "$povEntityId" }, sortBy: "sortText", limit: 25 },
+      journal: { tableId: "journal_postings", lens: "legal_omniscient", sortBy: "sortNum", direction: "desc", limit: 25, veilOpenOnly: true },
     },
     $agg: { spendable: "spendable", netWorth: "assets", "netWorth.plus": "equity", "netWorth.minus": "liabilities" },
     nodes: [{
@@ -154,10 +150,12 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
               { key: "dueAtClockMs", label: "Due", format: "date_story" }, { key: "arrearsMinor", label: "Overdue", format: "currency" },
               { key: "statusLabel", label: "Status" }], rowActions: [pay, dispute],
             emptyNotice: { type: "EmptyNotice", title: "No scheduled payments", body: "Income and bills appear here with their due dates." } },
-          { type: "LedgerTable", query: "contracts", primaryColumn: "label", secondaryColumn: "terms",
-            columns: [{ key: "label", label: "Contract" }, { key: "terms", label: "Terms" },
-              { key: "dueAtClockMs", label: "Due", format: "date_story" }],
-            emptyNotice: { type: "EmptyNotice", title: "No contracts", body: "Record an agreement and link its payment.", primaryAction: contract } },
+          { type: "LedgerTable", query: "contracts", primaryColumn: "title", secondaryColumn: "termsSummary",
+            columns: [{ key: "title", label: "Contract" }, { key: "termsSummary", label: "Terms" },
+              { key: "valueMinor", label: "Value", format: "currency" }, { key: "status", label: "Status" },
+              { key: "effectiveClockMs", label: "Starts", format: "date_story" },
+              { key: "expiryClockMs", label: "Expires", format: "date_story" }],
+            emptyNotice: { type: "EmptyNotice", title: "No contracts", body: "Agreements you can sign or have signed appear here." } },
         ] },
         { id: "ledger", label: "Ledger & Receipts", nodes: [
           { type: "LedgerTable", query: "payments", primaryColumn: "label", secondaryColumn: "paidMinor",

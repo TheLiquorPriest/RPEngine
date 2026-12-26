@@ -1,5 +1,12 @@
 // CORE §15.4 and UX §§4, 13.3, 13.9. Each ride links back to the last place the viewer knew.
-import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
+
+export const fleetOverlay: MapOverlayProjection = {
+  layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "fleet_records",
+  geometryField: "position", placeRefField: "placeId", fogPolicy: "last_known_turn",
+  iconGlyph: "⚓", semanticToken: "--tone-info", defaultVisible: true,
+  scales: ["world_region", "settlement_compound", "interior_floorplan"],
+};
 
 const workspace = { suiteId: "material-economy", workspaceAppId: "fleet-transit" } as const;
 const base = {
@@ -10,11 +17,12 @@ const edit = {
   kind: "drawer", audience: "pov_actor", previewMode: "dry_run", writesManualWorldEdit: true,
 } as const;
 const actor = {
-  key: "actorEntityId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
+  key: "actorId", label: "Acting as", kind: "entity_query", entityKinds: ["person"],
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
 const vehicle = { kind: "entity_query", key: "vehicleRecordId", label: "Vehicle", blueprintTable: "vehicles:fleet_records", required: true } as const;
+const currentRide = { ...vehicle, required: false, helpText: "Leave blank to use your chosen ride." } as const;
 const destination = { kind: "entity_query", key: "destinationPlaceId", label: "Destination", entityKinds: ["place"], required: true } as const;
 const selectRide: ActionDrawerSpec = {
   ...edit, id: "selectRide", label: "Choose ride", title: "Choose ride", variant: "primary",
@@ -23,24 +31,33 @@ const selectRide: ActionDrawerSpec = {
   submitLabel: "Use this ride",
 };
 const board: ActionDrawerSpec = {
-  ...edit, id: "board", label: "Board or leave", title: "Board or leave",
+  ...edit, id: "board", label: "Board", title: "Board a vehicle", defaults: { action: "board" },
   verb: "board_or_disembark", inputSchemaRef: "board_or_disembark",
   fields: [
-    actor, vehicle,
-    { key: "action", kind: "toggle_pill", label: "Travel", required: true,
-      options: [{ id: "board", label: "Board" }, { id: "disembark", label: "Disembark" }] },
+    actor, currentRide,
     { key: "role", kind: "toggle_pill", label: "Role aboard", options: [
       { id: "driver", label: "Driver" }, { id: "crew", label: "Crew" }, { id: "passenger", label: "Passenger" },
     ] },
   ],
-  submitLabel: "Update passengers",
+  submitLabel: "Board",
 };
+const disembark: ActionDrawerSpec = {
+  ...edit, id: "disembark", label: "Disembark", title: "Leave a vehicle", defaults: { action: "disembark" },
+  verb: "board_or_disembark", inputSchemaRef: "board_or_disembark",
+  fields: [actor, currentRide],
+  submitLabel: "Disembark",
+};
+const journey = [
+  destination,
+  { key: "distanceKm", label: "Distance in kilometres", kind: "number", min: 0, required: true },
+  { key: "note", label: "Trip notes", kind: "text", multiline: true },
+] as const;
 const dispatch: ActionDrawerSpec = {
   ...edit, id: "dispatch", label: "Dispatch driver", title: "Dispatch driver",
   verb: "dispatch_driver", inputSchemaRef: "dispatch_driver", requiredAuthorityGrant: "fleet_dispatch",
   fields: [
-    actor, vehicle, { kind: "entity_query", key: "driverEntityId", label: "Driver", entityKinds: ["person"], required: true },
-    destination, { key: "departureClockMs", label: "Depart at", kind: "date_story", includeTime: true },
+    actor, currentRide, { kind: "entity_query", key: "driverEntityId", label: "Driver", entityKinds: ["person"], required: true },
+    ...journey,
   ],
   submitLabel: "Dispatch driver",
 };
@@ -51,20 +68,14 @@ const service: ActionDrawerSpec = {
   fields: [
     actor, { key: "action", kind: "toggle_pill", label: "Service", required: true,
       options: [{ id: "refuel", label: "Refuel or charge" }, { id: "repair", label: "Repair" }] },
-    { key: "amountPct", kind: "number", min: 0, max: 100, label: "Amount to restore (%)", required: true },
-    { key: "note", kind: "text", label: "Notes" },
+    { key: "amountPct", kind: "number", min: 1, max: 100, label: "Amount to restore (%)", required: true },
   ],
   submitLabel: "Record service",
 };
 const trip: ActionDrawerSpec = {
   ...edit, id: "trip", label: "Log trip", title: "Log trip",
   verb: "log_trip", inputSchemaRef: "log_trip",
-  fields: [
-    actor, vehicle, destination,
-    { key: "distanceKm", label: "Distance in kilometres", kind: "number", min: 0, required: true },
-    { key: "fuelUsedPct", label: "Fuel or charge used (%)", kind: "number", min: 0, max: 100 },
-    { key: "durationMinutes", label: "Travel time", kind: "duration", unit: "minutes", min: 0 },
-  ],
+  fields: [actor, currentRide, ...journey],
   submitLabel: "Log trip",
 };
 const cargo: ActionDrawerSpec = {
@@ -72,7 +83,7 @@ const cargo: ActionDrawerSpec = {
   verb: "stashInCompartment", inputSchemaRef: "stashInCompartment",
   audience: "gm_steward",
   fields: [
-    actor, { key: "itemEntityId", label: "Item", kind: "entity_query", entityKinds: ["item", "container"], required: true },
+    { ...actor, key: "actorEntityId" }, { key: "itemEntityId", label: "Item", kind: "entity_query", entityKinds: ["item", "container"], required: true },
     { key: "compartmentId", label: "Compartment", kind: "entity_query", blueprintTable: "vehicles:compartments", required: true },
   ],
   submitLabel: "Load cargo",
@@ -97,19 +108,14 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
       passengers: { tableId: "passengers", sortBy: "sortText", limit: 25, filters: { statusKey: "boarded" } },
       riders: { tableId: "passengers", aggregate: "count", filters: { statusKey: "boarded" } },
       compartments: { tableId: "compartments", sortBy: "sortText", limit: 25, lens: "presumed_self" },
-      trips: { tableId: "trip_log", sortBy: "sortNum", direction: "desc", limit: 25 },
+      trips: { tableId: "trip_logs", lens: "presumed_self", filters: { ownerEntityId: "$povEntityId" }, sortBy: "sortNum", direction: "desc", limit: 25 },
     },
-    mapOverlayProjections: [{
-      layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "fleet_records",
-      geometryField: "place_centroid", placeRefField: "placeId", fogPolicy: "last_known_turn",
-      iconGlyph: "◆", semanticToken: "--accent", defaultVisible: true,
-      scales: ["world_region", "settlement_compound", "interior_floorplan"],
-    }],
+    mapOverlayProjections: [fleetOverlay],
     nodes: [{
       type: "WorkspaceShell", ...workspace,
       header: {
         type: "PortfolioHeader",
-        hero: { label: "Active ride", valueBind: "aboard.vehicleLabel", format: "text" },
+        hero: { label: "On board", valueBind: "aboard.vehicleLabel", format: "text" },
         kpis: [
           { label: "Vehicles", valueAgg: "vehicles", mobilePriority: true },
           { label: "Parked", valueAgg: "parked", mobilePriority: true },
@@ -119,7 +125,7 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
           enabled: true, povLabelTemplate: "My Fleet ($povName)", worldLabel: "Whole World", defaultScope: "pov",
         },
         actingAs: { enabled: true, grants: ["fleet_dispatch"], personalLabel: "Myself" },
-        toolbarActions: [selectRide, board, dispatch, trip],
+        toolbarActions: [selectRide, board, disembark, dispatch, trip],
       },
       quickDockTile: { tileId: "ride", label: "Active ride", workspaceAppId: workspace.workspaceAppId,
         primaryBind: "aboard.vehicleLabel", secondaryBind: "aboard.placeLabel", icon: "route" },
@@ -128,7 +134,7 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
           { type: "CardGrid", query: "fleet", columns: { desktop: 3, tablet: 2, mobile: 1 },
             card: { idField: "vehicleRecordId", titleField: "label", subtitleField: "placeLabel", badgeField: "statusLabel",
               avatarEntityField: "vehicleEntityId", metrics: [
-                { label: "Driver", field: "driverLabel" }, { label: "Seats", field: "passengerSeatCount", format: "number" },
+                { label: "Type", field: "vehicleClass" }, { label: "Seats", field: "passengerSeatCount", format: "number" },
               ],
               gauges: [
                 { label: "Fuel or charge", currentField: "fuelPct", maxLiteral: 100, unit: "%",
@@ -158,7 +164,14 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
               { key: "placeLabel", label: "Location" },
             ],
             emptyNotice: { type: "EmptyNotice", title: "No one aboard", body: "Board a vehicle to see its passengers.", primaryAction: board } },
-          { type: "TimelineList", query: "trips", rowActions: [
+          { type: "LedgerTable", query: "trips", primaryColumn: "worldClockMs", secondaryColumn: "distanceKm",
+            columns: [
+              { key: "worldClockMs", label: "Travelled on", format: "date_story" },
+              { key: "distanceKm", label: "Distance (km)", format: "number" },
+              { key: "fuelUsedPct", label: "Fuel or charge used (%)", format: "number" },
+              { key: "note", label: "Notes" },
+            ],
+            rowActions: [
               { kind: "jump_atlas", id: "arrival", label: "Show destination", placeField: "destinationPlaceId" }],
             emptyNotice: { type: "EmptyNotice", title: "No trips yet", body: "Record a trip to trace your route.", primaryAction: trip } },
         ] },
