@@ -516,14 +516,14 @@ export interface ReplyDraftPart {
   readonly status: "drafting" | "ready" | "edited" | "released";
   readonly prose: string;
   readonly speakerSpans: readonly { start: number; end: number; speakerEntityId: string; source?: "tag" | "clause" | "alternation" | "sole" }[];
-  readonly artifacts?: readonly Record<string, unknown>[];
+  readonly artifacts?: readonly import("./prose").DiegeticArtifact[];
   readonly revision: number;
 }
 export const replyDraftPartSchema: Schema<ReplyDraftPart> = obj({
   partName: str(), orderIndex: seq, movementIndex: opt(seq), placeId: opt(str()), beatIds: arr(str()), authorSeatId: str(),
   status: oneOf(["drafting", "ready", "edited", "released"]), prose: str(),
   speakerSpans: arr(obj({ start: seq, end: seq, speakerEntityId: str(), source: opt(oneOf(["tag","clause","alternation","sole"])) })),
-  artifacts: opt(arr(map(unknown()))), revision: seq,
+  artifacts: opt(arr(unknown() as Schema<import("./prose").DiegeticArtifact>)), revision: seq,
 });
 
 export const canonActivationRuleSchema = obj({

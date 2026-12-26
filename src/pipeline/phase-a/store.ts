@@ -78,7 +78,7 @@ export function perceived(w:Witness) {
   return w.clarity==="muffled" || w.clarity==="indistinct" ? JSON.stringify(w.token ?? muffledToken(text)) : text;
 }
 export interface Beat {
-  artifacts?:readonly Record<string,unknown>[];
+  artifacts?:readonly import("../../kernel/prose").DiegeticArtifact[];
   filings?:import("../company/lanes").Filing[];
   reviewedObjections?:import("../company/lanes").ReviewedObjection[];
   sceneFocalizerActorId?:string;

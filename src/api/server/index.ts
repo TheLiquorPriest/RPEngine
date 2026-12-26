@@ -337,7 +337,7 @@ async function startRuntime(options:RpeV5Options) {
     const chord = bridge = await chordBridge(daemon, log,b=>turnsFor(daemon).activity(b),flightLog);
     const events={lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
-    const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir},auth.authenticate);
+    const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir,...events},auth.authenticate);
     type RequestMeta={area:"http";worldId?:string;branchId?:string;turnSeq?:number;data:{path:string;method:string}};
     async function fetch(req: Request, server: Bun.Server<Viewer>,meta:RequestMeta) {
       const url = effectiveRequestUrl(req, server), path = url.pathname, method = req.method;

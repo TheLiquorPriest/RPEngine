@@ -14,6 +14,7 @@ import { bindHandBack } from "./active-turns";
 import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
+import { atlasCaseboardRoutes } from "../routes/atlas-caseboard";
 import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
@@ -24,7 +25,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...hamfastRoutes,...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [...hamfastRoutes,...atlasCaseboardRoutes,...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
