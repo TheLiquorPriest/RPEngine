@@ -1,0 +1,78 @@
+// CORE §§9, 15.3–4 and UX §13.3. Firsthand impressions and heard claims live in the observer's own records.
+import { bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
+import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
+import { entity, guestTools, integer, names, panel } from "../economy-core/authoring";
+import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import type { BlueprintWorkspaceMeta } from "..";
+import { socialSource } from "./domain";
+
+const id = "social-reputation";
+export const v53Meta = {
+  suiteId: "reputation", workspaceAppId: "orgs-governance-people", mapOverlayProjections: [],
+  graphCanvas: { mode: "network", tableId: "relationship_impressions", fromField: "observerEntityId",
+    toField: "targetEntityId", labelField: "trustBand", polarityField: "affectionBand" },
+  artifactContracts: [{ archetype: "BroadcastClip", tableId: "press_items", witnessField: "visibleToEntityIds",
+    sourceField: "sourceArtifactId" }],
+  pressureEmitters: [
+    { emitterId: "reputation_change", tableId: "standing_tracks", actorField: "actorEntityId", field: "reputationLabel" },
+    { emitterId: "scandal", tableId: "rumor_waves", actorField: "observerEntityId", field: "headline" },
+  ],
+  povAuthorityGrants: [],
+} as const satisfies BlueprintWorkspaceMeta;
+
+const feelings = { targetEntityId: text, targetLabel: text, trustBand: text, affectionBand: text,
+  leverageNote: opt(text), privateSummary: text, introducedByEntityId: opt(text) };
+const impression = obj({ ...feelings, impressionId: text, observerEntityId: text, updatedClockMs: integer });
+const standingFields = { actorEntityId: text, collectiveOrPlaceId: text, label: text, standingScore: integer,
+  reputationLabel: text, publiclyKnown: bool() };
+const standing = obj({ ...standingFields, trackId: text, useGrants: names });
+const claim = { headline: text, claimText: text, status: oneOf(["circulating","disputed","fading"]), heardByEntityIds: names };
+const privateFacts = { ...claim, originEntityId: opt(text), veracity: oneOf(["true","distorted","false","unknown"]) };
+const truth = obj({ ...privateFacts, rumorId: text, lens: lit("legal_omniscient") });
+const personal = { observerEntityId: text, flagged: bool(), flagNote: opt(text) };
+const heard = obj({ ...claim, ...personal, rumorId: text });
+const article = { outletLabel: text, headline: text, summary: text, subjectEntityIds: names,
+  tone: text, visibleToEntityIds: names, sourceArtifactId: opt(text) };
+const press = obj({ ...article, ...personal, itemId: text, publishedClockMs: integer });
+const observer = { ownerEntityId: "observerEntityId" };
+
+export const socialReputationBlueprint = defineBlueprint({
+  ...rules(id,"Relationships and reputation","Keep personal impressions, trace introductions and follow reports."),
+  components: [], guestSource: guestTools + socialSource,
+  tables: [
+    defineBlueprintTable({ tableId: "relationship_impressions", schema: impression, uniqueBy: ["observerEntityId","targetEntityId"],
+      indexMap: { ...observer, targetEntityId: "targetEntityId", sortText: "targetLabel", statusKey: "trustBand", numA: "updatedClockMs" },
+      refs: [entity("observerEntityId"),entity("targetEntityId"),entity("introducedByEntityId")],
+      omnibarIndex: { label: "targetLabel", subtitle: "trustBand" } }),
+    defineBlueprintTable({ tableId: "standing_tracks", schema: standing, uniqueBy: ["actorEntityId","collectiveOrPlaceId","label"],
+      indexMap: { ownerEntityId: "actorEntityId", targetEntityId: "collectiveOrPlaceId", sortText: "label",
+        numA: "standingScore", tags: "useGrants" }, refs: [entity("actorEntityId"),entity("collectiveOrPlaceId")],
+      omnibarIndex: { label: "label", subtitle: "reputationLabel" } }),
+    defineBlueprintTable({ tableId: "rumor_waves", schema: union([truth,heard]), uniqueBy: "rumorId",
+      indexMap: { ...observer, sortText: "headline", statusKey: "status" }, refs: [entity("observerEntityId"),entity("originEntityId")],
+      omnibarIndex: { label: "headline", subtitle: "status" } }),
+    defineBlueprintTable({ tableId: "press_items", schema: press, uniqueBy: ["observerEntityId","sourceArtifactId"],
+      indexMap: { ...observer, sortText: "headline", numA: "publishedClockMs", statusKey: "tone" },
+      refs: [entity("observerEntityId")], omnibarIndex: { label: "headline", subtitle: "outletLabel" } }),
+  ],
+  verbs: [
+    verb("record_personal_impression","Note an impression","Keep your own account of a person you know.","pov_actor",
+      obj({ ...feelings, actorEntityId: text }),impression,"noteImpression"),
+    verb("trace_known_bridge","Trace an introduction","Follow the connection through someone you remember.","pov_actor",
+      obj({ actorEntityId: text, targetEntityId: text }),obj({ contact: text, through: text, introduction: text }),"traceBridge"),
+    verb("flag_rumor_or_press_item","Flag a report","Mark a claim you heard or an article you saw.","pov_actor",
+      obj({ actorEntityId: text, kind: oneOf(["rumor","press"]), recordId: text, flagged: bool(), note: opt(text) }),
+      obj({ headline: text, flagged: bool() }),"flagReport"),
+    verb("seed_rumor_wave","Start a rumor","Record a claim and who heard it, keeping its origin and truth private.","gm_steward",
+      obj({ ...privateFacts, rumorId: opt(text), scandalSubjectEntityId: opt(text) }),truth,"seedRumor"),
+    verb("publish_press_item","Publish a report","Place a report in the hands of its readers.","gm_steward",
+      obj(article),obj({ headline: text, readers: integer }),"publishPress"),
+    verb("update_standing_track","Update standing","Record standing and who knows it publicly.","gm_steward",
+      obj({ ...standingFields, visibleToEntityIds: opt(names) }),standing,"updateStanding"),
+  ],
+  salienceEmitters: v53Meta.pressureEmitters.map(({emitterId}) => ({emitterId, maxSlotsPerActor: 2})),
+  viewSpecs: [panel("relationships","Relationships and reputation","relationship_impressions",[
+    ledger({targetLabel:"Person",trustBand:"Trust",affectionBand:"Affection",privateSummary:"Impression"},
+      "No impressions here","Your impressions appear here as you get to know people."),
+  ], { audiences: workspaceAudiences })],
+});
