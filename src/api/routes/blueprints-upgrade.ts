@@ -549,6 +549,7 @@ export const blueprints:Route[]=[
     const {at,r,cut}=await head(c,q);
     const scope={...ref(c),asOfStateSeq:at,realityId:r};
     const [mounted,archetypes]=await Promise.all([readBlueprintMounts(c.sql,scope),readBlueprintArchetypes(c.sql,scope)]);
+    const upgradeAvailableCount=mounted.filter(m=>firstPartyUpgradeAvailable(m)).length;
     const catalog=new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b=>[b.id,b]));
     for (const m of mounted) if (m.bundle) catalog.set(m.blueprintId,m.bundle);
     const rank=(b:BlueprintBundle)=>(mounted.some(m=>m.blueprintId===b.id && m.bundle) ? "0":"1")+b.id;
@@ -558,7 +559,7 @@ export const blueprints:Route[]=[
       return card(b,m,m?.bundle ? archetypes.filter(a=>a.blueprintId===b.id) : b.archetypes,pinned.has(favoriteKey(b.id)));
     });
     return {...slice(cards,q.limit ?? 50,x=>(x.mounted ? "0":"1")+x.blueprintId,at,r),
-      asOfStateSeq:at,asOfTurnSeq:cut.asOfTurnSeq};
+      upgradeAvailableCount,asOfStateSeq:at,asOfTurnSeq:cut.asOfTurnSeq};
   }),
   route("POST",collection+"/upgrade-first-party","owner_any_veil",
     obj({...revision,blueprintIds:opt(arr(id,{uniqueItems:true}))}),async(c,q)=>{

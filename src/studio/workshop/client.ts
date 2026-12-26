@@ -108,7 +108,7 @@ export interface ForgeHost extends Pick<ViewHost, "worldId" | "branchId" | "veil
   openBlueprint(blueprintId: string): void;
 }
 export interface WorkshopForgeClient {
-  listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint>>;
+  listBlueprints(cursor?: string, signal?: AbortSignal): Promise<KeysetPageReply<Blueprint> & { upgradeAvailableCount?: number }>;
   upgradeFirstParty(): Promise<{
     upgraded: { blueprintId: string; fromSemver: string; toSemver: string; headSeq: number; receiptId?: string }[];
   }>;

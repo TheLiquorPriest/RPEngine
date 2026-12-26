@@ -104,7 +104,8 @@ function BranchForge({ client, host, initialBlueprintId }: WorkshopBlueprintForg
   if (entries) for (const item of saved.values()) {
     if (!entries.some(row => row.blueprintId === item.blueprintId)) entries.push(item);
   }
-  const hasUpdates = entries?.some(entry => entry.mounted && entry.upgradeAvailable === true);
+  const upgradeCount = list.data?.upgradeAvailableCount ?? 0;
+  const hasUpdates = upgradeCount > 0 || entries?.some(entry => entry.mounted && entry.upgradeAvailable === true);
   const find = (id: string) => entries?.find(item => item.blueprintId === id) ?? saved.get(id);
   const rule = selected ? find(selected) : entries?.[0];
   const editor = useMemo(() => rule && depth === "View Blueprint Code"
