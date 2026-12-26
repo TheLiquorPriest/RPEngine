@@ -33,9 +33,13 @@ async function sources(tx:Database,c:Cut,viewer:ViewerMembrane,layer?:string) {
 async function project(tx:Database,c:Cut,viewer:ViewerMembrane,{p,blueprint_id}:Overlay,cursor="",search="") {
   const actor=viewer.povEntityId,id=blueprint_id+":"+p.layerId;
   const known=open(viewer) || p.fogPolicy==="public_territory";
-  const last=p.fogPolicy==="last_known_turn" && actor ? tx`g->'lastKnownBy'->${actor}::text` : tx`null::jsonb`;
+  const last=p.fogPolicy==="last_known_turn" && actor ? tx`case
+    when jsonb_typeof(g->'lastKnownBy')='array' and g->'lastKnownBy' ? ${actor} then g
+    when jsonb_typeof(g->'lastKnownBy')='object' then g->'lastKnownBy'->${actor}::text end` : tx`null::jsonb`;
+  const turn=p.fogPolicy==="last_known_turn" ? tx`coalesce(point->'lastSeenTurn',r.data_jsonb->'lastSeenTurn',
+    r.data_jsonb->'lastKnownTurn',r.data_jsonb->'observedTurnSeq')` : tx`point->'lastSeenTurn'`;
   const rows=await tx`with input as (
-      select record_id,r.owner_entity_id=${actor ?? ""} as owned,data_jsonb#>${p.geometryField.split(".")}::text[] g,
+      select record_id,data_jsonb,r.owner_entity_id=${actor ?? ""} as owned,data_jsonb#>${p.geometryField.split(".")}::text[] g,
         ${p.placeRefField?tx`data_jsonb#>>${p.placeRefField.split(".")}::text[]`:tx`null::text`} place_id
       from (${blueprintRows(tx,c,"record",{blueprintId:blueprint_id,componentId:p.tableId})}) r
       where not deleted and record_id>${cursor}
@@ -43,13 +47,14 @@ async function project(tx:Database,c:Cut,viewer:ViewerMembrane,{p,blueprint_id}:
           ${p.tableId==="vehicle_sightings" ? tx`and coalesce(r.data_jsonb->>'observerEntityId',
             r.data_jsonb->>'observerId',r.owner_entity_id)=${actor ?? null}` : tx``}`}
     ), projected as (
-      select record_id,case when seen then g else ${last} end as point,case when seen then place_id end as place_id,seen
+      select record_id,data_jsonb,case when seen then g else ${last} end as point,case when seen then place_id end as place_id,seen
       from input cross join lateral (select coalesce(${known} or (${!!actor}
         and (owned or g->'visibleToEntityIds' ? ${actor ?? ""} or g->>'entityId'=${actor ?? ""})),false) as seen) v
     ) select record_id,point->'x' x,point->'y' y,point->>'label' label,point->>'detail' detail,
-      point->'lastSeenTurn' turn,coalesce(point->>'placeId',place_id) place_id
-    from projected where ${open(viewer) ? tx`` : tx`${revealedRow(tx,tx`point`)} and`} jsonb_typeof(point->'x')='number' and jsonb_typeof(point->'y')='number'
-      and (seen or jsonb_typeof(point->'lastSeenTurn')='number')
+      turn,coalesce(point->>'placeId',place_id) place_id
+    from projected r cross join lateral (select ${turn} as turn) t
+    where ${open(viewer) ? tx`` : tx`${revealedRow(tx,tx`point`)} and`} jsonb_typeof(point->'x')='number' and jsonb_typeof(point->'y')='number'
+      and (seen or jsonb_typeof(turn)='number')
       ${search?tx`and strpos(lower(coalesce(point->>'label',${p.label})),lower(${search}))>0`:tx``}
     order by record_id limit 51`;
   const pins:Pin[]=[];

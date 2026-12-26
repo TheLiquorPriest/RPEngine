@@ -257,7 +257,9 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
     if (table) return {arg,blueprintId:bundle.id,tableId:table.tableId};
     if (arg==="vehicleRecordId" && bundle.id==="vehicles") return {arg,tableId:"fleet_records"};
   }
-  const targets=spec.authorityTargets?.map(t=>t.tableId ? t : source(t.arg) ?? t) ?? Object.keys(args).flatMap<Target>(arg=>{
+  // bindPov has validated the matching input arm, including its required fields.
+  const targets=spec.authorityTargets?.filter(t=>args[t.arg]!=null)
+    .map(t=>t.tableId ? t : source(t.arg) ?? t) ?? Object.keys(args).flatMap<Target>(arg=>{
     if (typeof args[arg]!=="string" || !/Id$/.test(arg) ||
       /^(?:dest(?:ination)?|recipient|to[A-Z]|payee|target|counterparty|newOwner|newHolder|actor|sender|observer|proposer)/.test(arg)) return [];
     const target=source(arg);
@@ -271,7 +273,7 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   });
   if (targets.length>50) denied();
   const {sql}=c;
-  const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents ??
+  const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents ?? args.budgetMinor ??
     (args.amount && typeof args.amount==="object" ? Reflect.get(args.amount,"minorUnits") : args.amount);
   const assets:Asset[]=await Promise.all(targets.map(async t=>{
     const id=args[t.arg];
@@ -321,24 +323,27 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
       denied();
     return;
   }
-  const kind=grantFor(spec) ?? (declaredGrants.size===1 ? [...declaredGrants][0] : undefined);
+  const transfer=bundle.id==="outfits-edc" && spec.name==="transfer_item_between_containers";
+  const kind=grantFor(spec) ?? (transfer ? "property_access" : declaredGrants.size===1 ? [...declaredGrants][0] : undefined);
   const [office]=await heldOffices(c,cut,actor,actingAsOfficeId);
   if (!kind || !office || office.officeId!==actingAsOfficeId) denied();
   const subjects=assets.filter(a=>a.id!==actor);
   if (!subjects.length) denied();
   if (kind==="treasury_spend" && (!Number.isSafeInteger(amount) || Number(amount)<=0)) denied();
+  const kinds:OfficeAuthorityGrant[]=transfer && (kind==="property_access" || kind==="fleet_dispatch")
+    ? ["property_access","fleet_dispatch"] : [kind];
   for (const a of subjects) {
     const group=office.collectiveEntityId;
     if (![a.group ?? a.owner,a.id].includes(group)) denied();
-    const covers=(grant:Grant|string)=>{
+    const covers=(required:OfficeAuthorityGrant)=>(grant:Grant|string)=>{
       if (!grant) return false;
       const g=typeof grant==="string" ? {kind:grant} : grant;
-      return (kind===g.kind || legacy[kind].includes(g.kind)) &&
+      return (required===g.kind || legacy[required].includes(g.kind)) &&
         (!g.scopeEntityIds || Array.isArray(g.scopeEntityIds) && (g.scopeEntityIds.includes(a.id) || g.scopeEntityIds.includes(group))) &&
         (!g.currency || g.currency===(a.currency ?? args.currency)) &&
         (g.capMinorUnits==null || Number.isSafeInteger(g.capMinorUnits) && Number(amount)<=g.capMinorUnits);
     };
-    if (!office.authorityGrants.some(covers) || !office.relationGrants.some(covers)) denied();
+    if (!kinds.some(k=>office.authorityGrants.some(covers(k)) && office.relationGrants.some(covers(k)))) denied();
   }
 }
 export interface Invocation {

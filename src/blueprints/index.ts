@@ -5,8 +5,7 @@ import { AsyncDisposableHandle, defineAsyncOp, defineSyncOp } from "../superviso
 import { blueprintRows } from "../kernel/cow/projections";
 import type { TransactionSql } from "postgres";
 import { recordDelta } from "./sdk/records";
-import { revealedRow } from "./sdk/query";
-import { atomic,headers,type Cut, type Database } from "../kernel/cow/read";
+import { atomic, effective, type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
 import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
@@ -136,8 +135,8 @@ export function pairedUpgrade(m?:BlueprintMount) {
   return !!m?.bundle && (m.blueprintId===core || m.blueprintId===bank) && m.semver==="2.0.0" &&
     FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)?.semver==="2.1.0";
 }
-// CORE §15.4. Seed from the last owner-visible fleet cut, before the new
-// pack separates the legal record from observations. A fork inherits both.
+// CORE §15.4. The pack freezes the last visible observation and its audience
+// during evolution. Never seed a viewer from the legal fleet position.
 export function vehicleUpgrade(m?:BlueprintMount) {
   const next=FIRST_PARTY_BLUEPRINT_MAP.get("vehicles");
   return !!m?.bundle && m.blueprintId==="vehicles" && !m.bundle.tables?.some(t=>t.tableId==="vehicle_sightings") &&
@@ -150,26 +149,28 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
   const result=await commitBlueprintEvolution(tx,q,executor);
   if (!table || !prior?.bundle || prior.bundle.tables?.some(t=>t.tableId===table.tableId)) return result;
   const blueprintId="vehicles",tableId=table.tableId;
-  const fleet=blueprintRows(tx,{...cut,historical:true},"record",{blueprintId,componentId:"fleet_records",allRealities:true});
-  let cursor=["",""],seeded=0;
+  let cursor=["","",""],seeded=0;
   for (;;) {
     q.signal?.throwIfAborted();
     const current=await lockedCut(tx,{...q,expectedHeadSeq:result.headSeq});
-    const page=await tx`select f.reality_id,f.record_id,f.data_jsonb d,(h.header->>'clockEpochMs')::float8 as clock
-      from (${fleet}) f join (${headers(tx,cut)}) h using(reality_id)
-      where (f.reality_id,f.record_id)>(${cursor[0]},${cursor[1]})
-        and f.owner_entity_id is not null and f.place_id is not null
-        and ${revealedRow(tx,tx`f.data_jsonb`)}
-      order by f.reality_id,f.record_id limit 50`;
+    const fleet=blueprintRows(tx,current,"record",{blueprintId,componentId:"fleet_records",allRealities:true});
+    // Page by viewer as well as vehicle so one large grant list cannot fill a receipt.
+    const page=await tx`select f.reality_id,f.record_id,f.data_jsonb->>'vehicleEntityId' vehicle_id,
+        (f.data_jsonb->'initialSighting')-'visibleToEntityIds' d,v.viewer_id
+      from (${fleet}) f cross join lateral (
+        select distinct value viewer_id from jsonb_array_elements_text(f.data_jsonb#>'{initialSighting,visibleToEntityIds}')
+      ) v join (${effective(tx,current,true)}) e on e.reality_id=f.reality_id and e.entity_id=v.viewer_id
+      where (f.reality_id,f.record_id,v.viewer_id)>(${cursor[0]},${cursor[1]},${cursor[2]})
+        and not e.deleted and e.alive_or_intact
+      order by f.reality_id,f.record_id,v.viewer_id limit 50`;
     if (!page.length) break;
-    const batch=page.map(({d,record_id,reality_id,clock})=>{
-      const vehicleRecordId=d.vehicleRecordId ?? record_id,ownerEntityId=d.ownerEntityId;
-      const sightingId=JSON.stringify([vehicleRecordId,ownerEntityId]);
+    const batch=page.map(({d,record_id:vehicleRecordId,reality_id,vehicle_id:vehicleEntityId,viewer_id:viewerId})=>{
+      const sightingId=JSON.stringify([vehicleRecordId,viewerId]);
+      const {position:pos,...observation}=d,detail=d.observedPlaceLabel;
+      const geometry={x:pos?.x ?? 0,y:pos?.y ?? 0,label:d.label,...(detail ? {detail} : {}),
+        visibleToEntityIds:[viewerId],entityId:vehicleEntityId,lastKnownBy:[viewerId]};
       return recordDelta({...current,realityId:reality_id},{blueprintId,tableId,recordId:sightingId},table,{
-        sightingId,vehicleRecordId,ownerEntityId,vehicleEntityId:d.vehicleEntityId,label:d.label,propulsion:d.propulsion,
-        observedPlaceId:d.placeId,observedPlaceLabel:d.placeLabel || "Known location",
-        observedTurnSeq:d.lastKnownTurn ?? cut.asOfTurnSeq,observedClockMs:clock,fuelPct:d.fuelPct,
-        conditionPct:d.conditionPct,statusLabel:d.statusLabel,...(d.position && {geometry:d.position})});
+        ...observation,sightingId,vehicleRecordId,vehicleEntityId,ownerEntityId:viewerId,geometry,visibleToEntityIds:[viewerId]});
     });
     const existing=await tx`select reality_id,record_id from (${blueprintRows(tx,current,"record",{
       blueprintId,componentId:tableId,allRealities:true,entityIds:batch.map(r=>r.key.record_id)})}) s
@@ -182,7 +183,8 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
       seeded+=edits.length;
     }
     if (page.length<50) break;
-    cursor=[page.at(-1)!.reality_id,page.at(-1)!.record_id];
+    const last=page.at(-1)!;
+    cursor=[last.reality_id,last.record_id,last.viewer_id];
   }
   return {...result,seededSightings:seeded};
 }

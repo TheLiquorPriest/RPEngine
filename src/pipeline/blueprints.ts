@@ -158,6 +158,11 @@ async function materialAt(sql:TransactionSql,cut:Cut,entityIds:string[],clock:nu
 // Keep indexed ownership predicates on the pointers before fetching JSON.
 type Detail=Record<string,unknown>;
 type MaterialRow={blueprint_id:string;table_id:string;record_id:string;body:Detail;status_key:string;owner_entity_id:string};
+function activeMaterial(sql:Database) {
+  return sql`(v.blueprint_id<>'health-vitality' or v.table_id='condition_entries')
+    and coalesce(v.status_key,'') not in ('closed','resolved','recovered','archived','cancelled','fulfilled',
+      'expired','revoked','completed','broken','waived','complete')`;
+}
 function words(...values:unknown[]) {
   const value=values.find(v=>typeof v==="string" && v.trim() && !/^[{[]|^[\da-f]{8}-[\da-f-]{27}$|^(?:actor|entity|record):/i.test(v.trim()));
   return typeof value==="string" ? castText(value.replaceAll("_"," ")) : "";
@@ -192,7 +197,7 @@ export async function actorMaterial(sql:Database,cut:Cut,actorId:string) {
   while (person && relevant.length) {
     const page:MaterialRow[]=await sql`select blueprint_id,table_id,record_id,owner_entity_id,status_key,data_jsonb body
       from (${records}) v where blueprint_id=any(${relevant}::text[]) and (blueprint_id,table_id,record_id)>(${after[0]},${after[1]},${after[2]})
-      and coalesce(status_key,'') not in ('closed','resolved','recovered','archived','cancelled','fulfilled','expired','revoked','completed')
+      and ${activeMaterial(sql)}
       order by blueprint_id,table_id,record_id limit 128`;
     projection.apply(page);
     const last=page.at(-1);
@@ -241,8 +246,8 @@ function materialProjection(actorId:string,place:string|null,placeName:string,al
       else if (pack==="comms-media" && table==="channel_threads" && owner===actorId && !d.muted && status!=="muted")
         unreadComms+=Number.isSafeInteger(d.unreadCount) ? Math.max(0,Number(d.unreadCount)) :
           d.unread===true || status==="unread" ? 1:0;
-      else if (pack==="health-vitality" && owner===actorId)
-        health.add(words(d.sensation,d.sensorySummary,d.symptom,d.condition,d.label,d.title,d.kind));
+      else if (pack==="health-vitality" && table==="condition_entries" && owner===actorId)
+        health.add(words(d.subjectiveSensation,d.sensation,d.sensorySummary,d.symptom,d.condition,d.label,d.title,d.kind));
       else if (pack==="oaths-quests" && (d.obligorEntityId ?? owner)===actorId && d.urgent!==false)
         vows.add(words(d.title,d.label,d.promise,d.summary));
       else if (pack==="collectives-governance" && table==="offices" && (d.holderEntityId ?? owner)===actorId)
@@ -293,7 +298,7 @@ export async function currentDock(sql:Database,ref:BranchRef) {
         join rpe_v5.rpe_blueprint_record_rev v using(rev_id) join mounts using(blueprint_id)
         where v.blueprint_id in ('economy-core','economy-modern-banking','vehicles','health-vitality','comms-media',
           'oaths-quests','collectives-governance','weather')
-        and coalesce(status_key,'') not in ('closed','resolved','recovered','archived','cancelled','fulfilled','expired','revoked','completed')
+        and ${activeMaterial(sql)}
         order by blueprint_id,table_id,record_id limit 129
     )
     select f.*,array(select distinct workspace from mounts order by workspace) badges,

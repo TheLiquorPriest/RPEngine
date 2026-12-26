@@ -116,7 +116,7 @@ function inspect(node: ViewNode, allowed: readonly BlueprintAudience[], scope: M
     node.maps.some(m=>m.backing==="illustrated_underlay" && !m.imageMediaId || m.zoom!=null && m.zoom>26)))
     errors.add("Give each map a unique name, an illustration when needed and a supported zoom.");
   if (node.type==="GraphCanvas" && (!unique(node.nodes.map(n=>n.id)) || node.mode==="caseboard" &&
-    node.edges.some(e=>!["supports","contradicts","suspect","timeline"].includes(e.kind))))
+    node.edges.some(e=>!["supports","contradicts","suspect","alibi","motive","timeline"].includes(e.kind))))
     errors.add("Check point names and the connection type on the board.");
   if (node.type==="TabGroup" && !unique(node.tabs.map(t=>t.id))) errors.add("Give each tab its own name.");
   if (node.type === "ParcelMap") {

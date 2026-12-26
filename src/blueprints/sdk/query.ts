@@ -153,7 +153,9 @@ function visible(sql:Database,actor:string|Fragment,q:TableKey|null,field?:strin
       OR (${pack}='calendar-culture' AND ${table}='language_fluency' AND ${data}->>'actorEntityId'=${actor})
       OR ((${pack}='calendar-culture' AND ${table} IN ('calendars','observances','scheduled_events','cultural_norm_entries')
         OR ${pack}='weather' AND ${table}='forecasts' OR ${pack}='combat' AND ${table}='encounters')
-        AND (${data}->>'lens'='public' OR ${data}->'public'='true'::jsonb OR ${data}->>'visibility'='public'))
+        AND (${data}->>'lens'='public' OR ${data}->'public'='true'::jsonb OR ${data}->>'visibility'='public'
+          OR ${data}->'publicVisibility'='true'::jsonb OR ${data}->>'publication'='public'))
+      OR (${pack}='oaths-quests' AND ${data}->'publicVisibility'='true'::jsonb)
       OR ${data}->'signatoryEntityIds' ? ${actor}
       OR ${data}->'visibleToEntityIds' ? ${actor} OR ${data}->>'custodianEntityId'=${actor}
       OR ((${owner} IS NULL OR ${owner}=${actor}) AND

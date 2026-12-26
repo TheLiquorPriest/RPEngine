@@ -41,6 +41,7 @@ async function changePin(c:Context,q:Static<typeof pinInput>|{expectedHeadSeq?:n
   const input="sourceKind" in q?q:undefined;
   const existing=remove ? c.params.pinId : input?.pinId;
   if (remove && !existing) invalid();
+  const activePov=!remove && actorSeat==="owner" ? await pov(c,h.cut) : undefined;
   return c.sql.begin(async tx=>{
     const old=existing ? (await tx`select * from (${visible(tx,h.cut,actorSeat,"",existing)}) v limit 1`)[0] ?? missing() : undefined;
     const pinId=existing ?? crypto.randomUUID();
@@ -50,15 +51,38 @@ async function changePin(c:Context,q:Static<typeof pinInput>|{expectedHeadSeq?:n
     const createdBy=old?.created_by ?? actorSeat,createdAt=Number(old?.created_at ?? Date.now());
     const posX=input?.posX ?? old?.pos_x ?? 0,posY=input?.posY ?? old?.pos_y ?? 0;
     const data={pinId,sourceKind,sourceRef,title,excerptMd,boardId,posX,posY,createdBy,createdAt};
-    const blueprintId="investigations-mysteries",tableId="clue_pin";
+    const blueprintId="investigations-mysteries",tableId="clue_pins";
     const mounts=await mountsAt(tx,h.cut,blueprintId);
     const bundle=mounts.find(m=>m.enabled && m.granularity!=="off")?.bundle;
     let headSeq:number|undefined;
     if (bundle?.tables?.some(t=>t.tableId===tableId)) {
       const records=new RecordSession(tx,h.cut,mounts);
       const key={blueprintId,tableId,recordId:pinId};
-      if (!remove) await records.put(key,data);
-      else if (await records.get(key)) await records.tombstone(key);
+      const prior=existing ? await records.get(key) : null;
+      if (remove) {
+        if (prior) await records.tombstone(key);
+      } else if (prior) {
+        // A drag changes neither the witness nor the original story clock or archive status.
+        await records.put(key,{...prior.data as object,posX,posY});
+      } else {
+        const ownerEntityId=createdBy==="owner" ? activePov : createdBy.slice("player:".length);
+        if (!ownerEntityId) invalid("Choose a point of view before pinning a clue.");
+        const board={blueprintId,tableId:"case_boards",recordId:boardId};
+        let parent=await records.get(board);
+        // Parent visibility extends to its clues. Never attach a second seat's
+        // private shortcut to the first seat's default board.
+        if (boardId==="default" && parent && (parent.data as {ownerEntityId:string}).ownerEntityId!==ownerEntityId) {
+          board.recordId="default:"+ownerEntityId;
+          parent=await records.get(board);
+        }
+        if (!parent) {
+          if (boardId!=="default") missing();
+          await records.put(board,{boardId:board.recordId,ownerEntityId,title:"Caseboard",
+            focusQuestion:"How do these clues fit together?",status:"open",nextRow:0});
+        } else if ((parent.data as {ownerEntityId:string}).ownerEntityId!==ownerEntityId) denied();
+        await records.put(key,{pinId,boardId:board.recordId,ownerEntityId,sourceKind,sourceRef,title,
+          ...(excerptMd && {excerptMd}),posX,posY,createdClockMs:Math.trunc(h.clock),status:"active",visibleToEntityIds:[ownerEntityId]});
+      }
       if (records.edits.size) headSeq=(await persistDeltas(tx,h.cut,request,bundle,"blueprint.record",[...records.edits.values()])).headSeq;
     }
     headSeq ??= (await advance(tx,request)).seq;

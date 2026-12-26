@@ -247,7 +247,7 @@ async function bindArtifacts(tx:TransactionSql,ref:TurnRef & {takeId:string;path
         select i.actor_id from lineage l join rpe_v5.rpe_cast_sensory_inbox i
           on i.world_id=l.wid and i.branch_id=l.bid and i.state_seq<=l.cap
         where i.reality_id=${realityId} and i.literary_turn_seq=${turnSeq} and i.beat_index=${beat.beat_index}
-          and i.source_receipt_id=${beat.source_id} and i.clarity in ('visual_clear','visual_only')
+          and i.source_receipt_id=${beat.source_id} and i.clarity in ('clear','visual_only')
       ), witnesses as (
         select entity_id from people where entity_id=any(${actorIds}::text[])
         union select entity_id from people join observers on actor_id=entity_id
