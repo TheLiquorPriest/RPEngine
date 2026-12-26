@@ -20,11 +20,10 @@ import { socialReputationViewsV3 } from "./social-reputation/views-v3";
 import { travelTacticsViewsV3 } from "./travel-tactics/views-v3";
 import { vehicleViewsV3 } from "./vehicles/views-v3";
 import { weatherViewsV3 } from "./weather/views-v3";
-import {
-  WORKSPACE_APP_IDS,
-  type MapOverlayProjection,
-  type ViewSpecV3Document,
-  type WorkspaceAppId,
+import type {
+  MapOverlayProjection,
+  ViewSpecV3Document,
+  WorkspaceAppId,
 } from "./views-v3-contract";
 
 export const VIEWS_V3_BY_BLUEPRINT: Readonly<Record<string, readonly ViewSpecV3Document[]>> = {
@@ -51,13 +50,19 @@ export const VIEWS_V3_BY_BLUEPRINT: Readonly<Record<string, readonly ViewSpecV3D
 
 export const ALL_VIEWS_V3: readonly ViewSpecV3Document[] = Object.values(VIEWS_V3_BY_BLUEPRINT).flat();
 
-export const VIEWS_V3_BY_WORKSPACE_APP: Readonly<Record<WorkspaceAppId, readonly ViewSpecV3Document[]>> =
-  Object.fromEntries(
-    WORKSPACE_APP_IDS.map((appId) => [
-      appId,
-      ALL_VIEWS_V3.filter((doc) => doc.workspaceAppId === appId),
-    ]),
-  ) as Record<WorkspaceAppId, readonly ViewSpecV3Document[]>;
+const byApp = (appId: WorkspaceAppId): readonly ViewSpecV3Document[] =>
+  ALL_VIEWS_V3.filter((doc) => doc.workspaceAppId === appId);
+
+export const VIEWS_V3_BY_WORKSPACE_APP: Readonly<Record<WorkspaceAppId, readonly ViewSpecV3Document[]>> = {
+  "atlas-maps": byApp("atlas-maps"),
+  "finances-holdings": byApp("finances-holdings"),
+  "fleet-transit": byApp("fleet-transit"),
+  "belongings-wardrobe": byApp("belongings-wardrobe"),
+  "orgs-governance-people": byApp("orgs-governance-people"),
+  "character-vitality-endeavors": byApp("character-vitality-endeavors"),
+  "comms-broadcasts": byApp("comms-broadcasts"),
+  "caseboard-vows-calendar": byApp("caseboard-vows-calendar"),
+};
 
 export const ALL_MAP_OVERLAY_PROJECTIONS: readonly MapOverlayProjection[] = (() => {
   const seen = new Set<string>();
