@@ -1,4 +1,4 @@
-// CORE §§3.3, 9.2–9.3. Check physical custody at presentation. A digital
+// CORE §§3.3, 9.2–9.3, 15.6.6. Check physical custody at presentation. A digital
 // payment and a credit posting instead use the linked account directly.
 export const banking = `
 const getCard=id=>find("payment_cards",id);
@@ -200,10 +200,16 @@ async function upsertBankingFacility(args) {
   data.autopayLabel=labelFor(data.autopayMode);
   return save("banking_facilities",facilityId,data,"Updated banking terms for "+a.label);
 }
+function evolveBanking(state) {
+  if (input.tableId!=="payroll_profiles") return state;
+  const status=state.status ?? "active";
+  return {...state,status,statusLabel:state.statusLabel ?? labelFor(status)};
+}
 async function upsertPayrollProfile(args) {
   const profileId=args.profileId ?? key("payroll");
   const old=(await bp.get("payroll_profiles",profileId))?.data;
-  const data={...old,...args,profileId};
+  const data={...old,...args,profileId,status:old?.status ?? "active"};
+  data.statusLabel=labelFor(data.status);
   const employer=await bp.readEntity(data.employerEntityId),employee=await bp.readEntity(data.employeeEntityId);
   if (!["person","collective"].includes(employer?.kind) || employee?.kind!=="person" || employer.entityId===employee.entityId)
     throw Error("Choose an employer and an employee.");
@@ -217,6 +223,24 @@ async function upsertPayrollProfile(args) {
   data.withholdingLabel=data.withholdingBps==null ? "Unspecified" : data.withholdingBps/100+"%";
   data.matchLabel=data.employerMatchBps==null ? "Unspecified" : data.employerMatchBps/100+"%";
   return save("payroll_profiles",profileId,data,"Updated payroll for "+employee.canonicalName);
+}
+async function retire_payroll_profile({profileId,retireLinkedRecurringFlow,note}) {
+  const profile=await find("payroll_profiles",profileId);
+  if (profile.status==="retired") throw Error("This payroll profile is already retired.");
+  const next={...profile,status:"retired",statusLabel:"Retired",retiredNote:note};
+  // Payday runs from the core schedule. Stop it only when the steward requests it.
+  if (retireLinkedRecurringFlow===true && profile.flowId) {
+    const flow=(await bp.get("economy-core:recurring_flows",profile.flowId))?.data;
+    if (!flow) next.flowId=null;
+    else if (flow.status!=="closed") {
+      // Send only the required terms. Core keeps the splits, accruals and payment history.
+      const {flowId,payerEntityId,payeeEntityId,sourceAccountId,destAccountId,currency,amountMinor,scheduleId,label}=flow;
+      await bp.callVerb("economy-core","upsertRecurringFlow",{
+        flowId,payerEntityId,payeeEntityId,sourceAccountId,destAccountId,currency,amountMinor,scheduleId,label,status:"closed",
+      });
+    }
+  }
+  return save("payroll_profiles",profileId,next,"Retired payroll · "+next.label);
 }
 async function openCreditLine(args) {
   const lineId=args.lineId ?? key("line");

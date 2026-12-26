@@ -1,4 +1,4 @@
-// CORE §§3.3, 9.1–9.3. Guest arithmetic is integral until the final display.
+// CORE §§3.3, 9.1–9.3, 15.6.6. Guest arithmetic is integral until the final display.
 // The sender is credited and the recipient debited. A payable is credit-normal.
 export const books = `
 async function recordExtractedReceipt() {
@@ -211,6 +211,28 @@ async function transfer(source,dest,args,allowOverdraft=false,scheduled=false) {
     wordedSummary:(args.memo ?? "Transferred")+" · "+money(amountMinor,source)+
       (source.currency!==dest.currency ? " → "+money(receivedMinor,dest) : "")};
 }
+const generatedInterest = tag => tag.startsWith("trust_beneficiary:") || tag.startsWith("interest:");
+async function accountTags(a) {
+  const tags=new Set((a.tags ?? []).filter(tag=>!generatedInterest(tag)));
+  if (a.collectiveEntityId!=null && (await bp.readEntity(a.collectiveEntityId))?.kind!=="collective")
+    throw Error("Choose a group for this account.");
+  const parties=new Set();
+  if (a.heldInTrustForEntityId!=null) {
+    parties.add(a.heldInTrustForEntityId);
+    tags.add("trust_beneficiary:"+a.heldInTrustForEntityId);
+  }
+  if (a.presumedHolderEntityId!=null) {
+    parties.add(a.presumedHolderEntityId);
+    tags.add("interest:"+a.presumedHolderEntityId);
+  }
+  for (const g of a.accessGrants ?? []) {
+    parties.add(g.actorEntityId);
+    if (g.kind!=="bearer_access" && g.kind!=="view_only") tags.add("interest:"+g.actorEntityId);
+  }
+  for (const id of parties) if (id!==a.collectiveEntityId && !await bp.readEntity(id))
+    throw Error("Choose an existing person or group for this account.");
+  return [...tags];
+}
 async function createAccount(args) {
   args={...args,kind:args.kind.replace(" ","_")};
   const accountId=args.accountId ?? key("account");
@@ -218,10 +240,8 @@ async function createAccount(args) {
   if (system(args) || accountId.startsWith("economy.")) throw Error("The ledger manages reserve accounts.");
   const owner=await bp.readEntity(args.ownerEntityId);
   if (!owner || !["person","collective"].includes(owner.kind)) throw Error("Choose an account owner.");
-  if (args.collectiveEntityId && (await bp.readEntity(args.collectiveEntityId))?.kind!=="collective")
-    throw Error("Choose a group for this account.");
   const balance=args.balanceMinor ?? 0;
-  if (args.tags?.some(tag=>tag.startsWith("trust_beneficiary:") || tag.startsWith("interest:") || ["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
+  if (args.tags?.some(tag=>generatedInterest(tag) || ["Reserve","Estimate","Trust","Managed","Debt","Asset","Customer account"].includes(tag)))
     throw Error("Choose tags distinct from the account categories.");
   if (args.amountMode==="vague") {
     if (!args.vagueBand || !args.vagueProse || args.balanceMinor!=null || args.holdsMinor)
@@ -229,16 +249,21 @@ async function createAccount(args) {
   } else if (args.vagueBand || args.vagueProse) throw Error("Choose an estimated balance to describe an amount.");
   if (args.kind==="payable" && balance<0) throw Error("Enter the outstanding debt as a positive amount.");
   if ((args.holdsMinor ?? 0)>Math.max(0,balance)) throw Error("A hold cannot exceed the balance.");
-  const tags=new Set(args.tags ?? []);
-  if (args.heldInTrustForEntityId) tags.add("trust_beneficiary:"+args.heldInTrustForEntityId);
-  if (args.presumedHolderEntityId) tags.add("interest:"+args.presumedHolderEntityId);
-  for (const g of args.accessGrants ?? []) {
-    if (!(await bp.readEntity(g.actorEntityId))) throw Error("Choose an existing person or group for account access.");
-    if (!["bearer_access","view_only"].includes(g.kind)) tags.add("interest:"+g.actorEntityId);
-  }
-  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:[...tags],
+  const account={amountMode:"exact",...args,accountId,status:args.status ?? "active",balanceMinor:0,tags:await accountTags(args),
     ...(owner.kind==="collective" && !args.collectiveEntityId && {collectiveEntityId:owner.entityId})};
   return opening(account,balance,"Opening balance · "+args.label,"Opened ");
+}
+async function update_account({accountId,...changes}) {
+  const a=await find("accounts",accountId);
+  if (system(a) || accountId.startsWith("economy.")) throw Error("The ledger manages reserve accounts.");
+  if (!Object.keys(changes).length) throw Error("Choose at least one account detail to update.");
+  if (system(changes)) throw Error("A customer account cannot become a ledger reserve.");
+  if (changes.status==="closed" && (a.balanceMinor!==0 || (a.holdsMinor ?? 0)!==0))
+    throw Error("Bring the account balance and holds to zero before closing this account.");
+  const next={...a,...changes,kind:(changes.kind ?? a.kind).replace(" ","_")};
+  next.tags=await accountTags(next);
+  const output=await write(next);
+  return {output,wordedSummary:"Updated "+output.label+" · "+output.statusLabel};
 }
 async function calibrateVagueToExact({accountId,balanceMinor,memo}) {
   const a=active(await find("accounts",accountId));
@@ -317,6 +342,14 @@ async function amend_prior_ledger(args) {
 async function upsertRecurringFlow({actorEntityId,signatoryEntityIds,...args}) {
   const flowId=args.flowId ?? key("flow");
   const old=(await bp.get("recurring_flows",flowId))?.data;
+  // A dependent pack may stop an existing payroll payment, never rewrite its terms.
+  if (input.callerBlueprintId && input.callerBlueprintId!=="economy-core") {
+    if (input.callerBlueprintId!=="economy-modern-banking" || input.callerVerb!=="retire_payroll_profile" ||
+        !old || args.status!=="closed" || Object.keys(args).some(k=>k!=="status" && args[k]!==old[k]))
+      throw Error("Payroll can only stop its existing scheduled payment.");
+    // A frozen split account or a change of management must not prevent cancellation.
+    return save("recurring_flows",flowId,{...old,status:"closed",statusLabel:"Closed"},"Stopped scheduled payment · "+old.label);
+  }
   const source=await find("accounts",args.sourceAccountId),dest=await find("accounts",args.destAccountId);
   if (source.accountId===dest.accountId || system(source) || system(dest) ||
     institution(source)!==args.payerEntityId || institution(dest)!==args.payeeEntityId ||

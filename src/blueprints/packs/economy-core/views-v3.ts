@@ -1,4 +1,4 @@
-// CORE §15.4 and UX §§4, 13.3, 13.9. A balance stays in its own currency and lens.
+// CORE §§15.4, 15.6.6 and UX §§4, 13.3, 13.8–9. A balance stays in its own currency and lens.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec, type ViewSpecV3Field } from "../views-v3-contract";
 
 const workspace = { suiteId: "material-economy", workspaceAppId: "finances-holdings" } as const;
@@ -40,6 +40,21 @@ const count: ActionDrawerSpec = {
   when: { field: "amountMode", equals: "vague" },
   fields: [actor, { kind: "currency", key: "balanceMinor", label: "Counted balance", required: true }, memo],
   submitLabel: "Use counted balance",
+};
+const updateAccount: ActionDrawerSpec = {
+  ...edit, audience: "gm_steward", id: "updateAccount", label: "Edit account", title: "Update account",
+  verb: "update_account", inputSchemaRef: "update_account", recordArg: "accountId",
+  when: { field: "tableId", equals: "accounts" },
+  fields: [
+    { key: "label", label: "Account name", kind: "text", placeholder: "New account name" },
+    { key: "status", label: "Account status", kind: "toggle_pill", options: [
+      { id: "active", label: "Active" }, { id: "frozen", label: "Frozen" }, { id: "closed", label: "Closed" },
+    ], helpText: "To close the account, first bring its balance and holds to zero." },
+    { key: "collectiveEntityId", label: "Managing organization", kind: "entity_query", entityKinds: ["collective"] },
+    { key: "heldInTrustForEntityId", label: "Held in trust for", kind: "entity_query", entityKinds: ["person", "collective"] },
+    { key: "presumedHolderEntityId", label: "Presumed holder", kind: "entity_query", entityKinds: ["person", "collective"] },
+  ],
+  submitLabel: "Update account",
 };
 const pay: ActionDrawerSpec = {
   ...edit, id: "pay", label: "Pay now", title: "Pay this installment", recordArg: "flowId",
@@ -93,7 +108,7 @@ const accounts = { tableId: "accounts", lens: "presumed_self", filters: { ...min
 
 export const economyViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
-    ...base, specId: "money", title: "Finances, Banking & Holdings", hostSlot: "world.systems.workspace",
+    ...base, specId: "money", title: "Finances & Holdings", hostSlot: "world.systems.workspace",
     audiences: ["pov_actor", "gm_steward"],
     queries: {
       accounts, spendable, due,
@@ -135,7 +150,7 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
           type: "LedgerTable", query: "accounts", primaryColumn: "label", secondaryColumn: "balanceLabel",
           columns: [{ key: "label", label: "Account" }, { key: "balanceLabel", label: "Balance", align: "right" },
             { key: "statusLabel", label: "Status" }],
-          rowActions: [count],
+          rowActions: [count, updateAccount],
           emptyNotice: { type: "EmptyNotice", title: "No accounts in view", body: "Cash and accounts appear here as you gain access." },
         }] },
         { id: "holdings", label: "Investments, Trusts & Property", nodes: [{
@@ -174,7 +189,7 @@ export const economyViewsV3: readonly ViewSpecV3Document[] = [
           { label: "Balance", field: "balanceLabel" }, { label: "Holds", field: "holdsMinor", format: "currency" },
           { label: "Signatures required", field: "signatoryThreshold", format: "number" },
           { label: "Legal owner", field: "ownerEntityId", format: "entity_link", veilOpenOnly: true },
-        ] }], actions: [count] },
+        ] }], actions: [count, updateAccount] },
     }],
   }),
   defineViewSpecV3({

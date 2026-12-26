@@ -1,4 +1,4 @@
-// CORE §§3.3 and 9.3, UX §4.3. Cards grant a payment channel, never a
+// CORE §§3.3, 9.3, 15.6.6, UX §§4.3, 13.8. Cards grant a payment channel, never a
 // second balance. A draw or repayment posts to a paired payable in the ledger.
 import { arr, bool, int, lit, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { definePackV53 } from "../../sdk/declarations";
@@ -27,7 +27,8 @@ const facilityFields = {
 const bankingFacility = obj({...facilityFields,facilityId:text,ownerEntityId:opt(text),label:text,policyLabel:text,autopayLabel:text});
 const payrollFields = {employerEntityId:text,employeeEntityId:text,flowId:link,payBasis:text,
   withholdingBps:opt(bps),employerMatchBps:opt(bps),tipsPerHourMinorUnits:opt(natural)};
-const payrollProfile = obj({...payrollFields,profileId:text,label:text,basisLabel:text,withholdingLabel:text,matchLabel:text});
+const payrollProfile = obj({...payrollFields,profileId:text,label:text,basisLabel:text,withholdingLabel:text,matchLabel:text,
+  status:opt(oneOf(["active","retired"])),statusLabel:opt(text),retiredNote:opt(text)});
 const loanFields = {
   borrowerEntityId: text, lenderEntityId: link, currency: text, limitMinor: positive, aprBps: natural, label: text, accountId: text,
 };
@@ -71,11 +72,12 @@ export const economyModernBankingV53Meta: PackV53Meta = {
 export { economyModernBankingV53Meta as v53Meta };
 
 export const economyModernBankingBlueprint = definePackV53({
-  id: "economy-modern-banking", semver: "2.1.0", title: "Cards & Credit",
+  id: "economy-modern-banking", semver: "2.1.1", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
   dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
   defaultGranularity:"detailed", defaultRuleBindingPolicy:"log_and_reconcile",
   components:[], relations:[], archetypes:[], guidanceFragments:guidanceFragments("economy-modern-banking"), guestSource:guestTools+officeAuthorityGuestHelper+banking,
+  evolveState:"evolveBanking",
   salienceEmitters:[{emitterId:"card_pressure",maxSlotsPerActor:2}],
   tables:[
     defineBlueprintTable({tableId:"payment_cards",schema:card,uniqueBy:"cardId",
@@ -101,7 +103,7 @@ export const economyModernBankingBlueprint = definePackV53({
         account("pairedNoteStoreId"),entity("securedByEntityId","set_null")],
       omnibarIndex:{label:"label",subtitle:"policyLabel"}}),
     defineBlueprintTable({tableId:"payroll_profiles",schema:payrollProfile,uniqueBy:"profileId",
-      indexMap:{ownerEntityId:"employeeEntityId",targetEntityId:"employerEntityId",parentRecordId:"flowId",sortText:"label"},
+      indexMap:{ownerEntityId:"employeeEntityId",targetEntityId:"employerEntityId",parentRecordId:"flowId",sortText:"label",statusKey:"status"},
       refs:[entity("employerEntityId"),entity("employeeEntityId"),record("flowId","recurring_flows","set_null","economy-core")],
       omnibarIndex:{label:"label",subtitle:"basisLabel"}}),
   ],
@@ -134,6 +136,8 @@ export const economyModernBankingBlueprint = definePackV53({
       obj({...facilityFields,facilityId:opt(text)}),bankingFacility),
     verb("upsertPayrollProfile","Set payroll terms","Link an employee and pay schedule to withholding, tips and employer contributions.",
       obj({...payrollFields,profileId:opt(text)}),payrollProfile),
+    verb("retire_payroll_profile","Retire payroll profile","Remove a profile from active payroll and optionally stop its scheduled payment.",
+      obj({profileId:text,retireLinkedRecurringFlow:opt(bool()),note:opt(text)}),payrollProfile),
   ],
   hooks:[{hookId:"reviewCards",event:"onEntityDeath",priority:10,minGranularity:"narrative",
     handlerSource:"async (input, bp) => reviewCards(input.event.entityId)"}],

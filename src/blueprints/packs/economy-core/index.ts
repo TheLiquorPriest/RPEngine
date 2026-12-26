@@ -1,4 +1,4 @@
-// CORE §§3.3, 9.1–9.3. One currency and scale per account, with append-only
+// CORE §§3.3, 9.1–9.3, 15.6.6. One currency and scale per account, with append-only
 // paired postings and separate schedules and interests in property.
 import { arr, bool, int, map, nullable, num, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
 import { definePackV53 } from "../../sdk/declarations";
@@ -67,8 +67,14 @@ const transferFields = {
   ...signatures,
 };
 const transfer = obj({...transferFields,cardAuthorizationId:opt(text)});
-const openAccount = obj({ ...accountFields, kind:union([kind,oneOf(["cash wallet","trust escrow"])]),
+const accountKind = union([kind,oneOf(["cash wallet","trust escrow"])]);
+const openAccount = obj({ ...accountFields, kind:accountKind,
   accountId: opt(text), ownerEntityId: text, balanceMinor: opt(integer), status: opt(status), tags: opt(names) });
+const updateAccount = obj({
+  accountId:text, status:opt(oneOf(["active","frozen","closed"])), label:opt(text), kind:opt(accountKind),
+  collectiveEntityId:link, heldInTrustForEntityId:link, trustRevealed:opt(bool()),
+  presumedHolderEntityId:link, accessGrants:opt(arr(grant)),
+});
 const groupResult = obj({accounts:arr(account),centDrift:integer,driftByCurrency:map(integer)});
 const result = obj({ postingIds: names, amountMinor: positive, receivedMinor: positive, centDrift: integer,
   driftByCurrency: map(integer) });
@@ -128,7 +134,7 @@ export const economyCoreV53Meta: PackV53Meta = {
 export { economyCoreV53Meta as v53Meta };
 
 export const economyCoreBlueprint = definePackV53({
-  id: "economy-core", semver: "2.1.0", title: "Money & Property", dependencies: [],
+  id: "economy-core", semver: "2.1.1", title: "Money & Property", dependencies: [],
   description: "Track balances, payments, property and spending rights in each currency.",
   defaultGranularity: "detailed", defaultRuleBindingPolicy: "log_and_reconcile",
   components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + officeAuthorityGuestHelper + books,
@@ -198,13 +204,15 @@ export const economyCoreBlueprint = definePackV53({
       {flowId:text},flowReceipt),
     verb("createAccount","Open an account","Record an opening balance against the currency reserve.",
       openAccount,account,true),
+    verb("update_account","Update account","Change account details, access or status while keeping the payment history.",
+      updateAccount,account),
     verb("calibrateVagueToExact","Count an estimated balance","Replace an estimate with a counted balance and a matching entry.",
       obj({accountId:text,balanceMinor:integer,memo:opt(text)}),account),
     verb("postTransfer","Transfer money","Move money between accounts at the agreed exchange rate.",transfer,result,true),
     verb("recordIncomeOrExpense","Record income or an expense","Balance an outside payment against the currency reserve.",
       obj({ ...payment, accountId: text, direction: oneOf(["income","expense"]),...signatures }),result,true),
     verb("upsertRecurringFlow","Schedule a payment","Set or amend a salary, rent, allowance or other regular payment.",
-      obj({ ...flowFields, flowId: opt(text), ...signatures }),flow),
+      obj({ ...flowFields, flowId: opt(text), ...signatures }),flow,true),
     verb("upsertHolding","Record property","Update a share, lease, trust interest or debt.",
       obj({ ...holdingFields, holdingKind:union([holdingFields.holdingKind,oneOf(["trust beneficiary","debt note","royalty right","mineral interest"])]),
         holdingId: opt(text) }),holding),

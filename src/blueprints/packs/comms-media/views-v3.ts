@@ -1,4 +1,4 @@
-// CORE §15.4 and UX §§4, 13.3, 13.9. ThreadedChannelDeck owns the InboxSplit and its mobile back stack.
+// CORE §15.4 and UX §§4, 13.3, 13.8–9. ThreadedChannelDeck owns the InboxSplit and its mobile back stack.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec, type ThreadedChannelDeckNode } from "../views-v3-contract";
 
 const workspace = { suiteId: "society-intrigue", workspaceAppId: "comms-broadcasts" } as const;
@@ -55,7 +55,7 @@ const preference: ActionDrawerSpec = {
   submitLabel: "Update conversation",
 };
 const broadcast: ActionDrawerSpec = {
-  ...edit, id: "broadcast", label: "Broadcast notice", title: "Broadcast notice",
+  ...edit, id: "broadcast", label: "Broadcast notice", title: "Broadcast notice", variant: "secondary",
   verb: "broadcast_org_notice", inputSchemaRef: "broadcast_org_notice", requiredAuthorityGrant: "comms_broadcast",
   fields: [
     actor, { key: "collectiveEntityId", label: "Organization", kind: "entity_query", entityKinds: ["collective"], required: true },

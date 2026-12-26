@@ -1,4 +1,4 @@
-// CORE §15.4 and UX §§4, 13.3, 13.9. Cards are access to a balance, never a second source of funds.
+// CORE §§15.4, 15.6.6 and UX §§4, 13.3, 13.8–9. Cards are access to a balance, never a second source of funds.
 import { defineViewSpecV3, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
 const workspace = { suiteId: "material-economy", workspaceAppId: "finances-holdings" } as const;
@@ -71,8 +71,25 @@ const autopay: ActionDrawerSpec = {
   ],
   submitLabel: "Save preference",
 };
+const retirePayroll: ActionDrawerSpec = {
+  ...edit, audience: "gm_steward", id: "retirePayroll", label: "Retire payroll", title: "Retire payroll profile",
+  verb: "retire_payroll_profile", inputSchemaRef: "retire_payroll_profile", recordArg: "profileId",
+  when: { field: "status", equals: "active" },
+  fields: [
+    { key: "retireLinkedRecurringFlow", label: "Also stop the linked scheduled payment", kind: "toggle",
+      helpText: "Leave this off to keep the payment schedule unchanged." },
+    { key: "note", label: "Retirement note", kind: "text", multiline: true },
+  ],
+  submitLabel: "Retire payroll",
+};
 
 const mine = { ownerEntityId: "$povEntityId" };
+const payrollColumns = [
+  { key: "label", label: "Payroll" },
+  { key: "basisLabel", label: "Pay basis" },
+  { key: "withholdingLabel", label: "Withholding" },
+  { key: "matchLabel", label: "Employer match" },
+];
 const cards = { tableId: "payment_cards", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 } as const;
 const active = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "active" } } as const;
 const frozen = { tableId: "payment_cards", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "frozen" } } as const;
@@ -88,7 +105,7 @@ export const bankingViewsV3: readonly ViewSpecV3Document[] = [
       credit: { tableId: "credit_lines", lens: "presumed_self", aggregate: "count", filters: { ...mine, statusKey: "active" } },
       users: { tableId: "authorized_users", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
       terms: { tableId: "banking_facilities", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
-      payroll: { tableId: "payroll_profiles", lens: "presumed_self", filters: mine, sortBy: "sortText", limit: 25 },
+      payroll: { tableId: "payroll_profiles", lens: "presumed_self", filters: { ...mine, statusKey: "active" }, sortBy: "sortText", limit: 25 },
     },
     nodes: [{
       type: "WorkspaceShell", ...workspace,
@@ -141,15 +158,26 @@ export const bankingViewsV3: readonly ViewSpecV3Document[] = [
             ],
             emptyNotice: { type: "EmptyNotice", title: "No banking terms", body: "Payment preferences and rates appear alongside each account." } },
           { type: "LedgerTable", query: "payroll", primaryColumn: "label", secondaryColumn: "basisLabel",
-            columns: [
-              { key: "label", label: "Payroll" },
-              { key: "basisLabel", label: "Pay basis" },
-              { key: "withholdingLabel", label: "Withholding" },
-              { key: "matchLabel", label: "Employer match" },
-            ],
+            columns: payrollColumns,
+            rowActions: [retirePayroll],
             emptyNotice: { type: "EmptyNotice", title: "No payroll details", body: "Pay schedules and deductions appear here." } },
         ] },
       ] },
+    }],
+  }),
+  // Keep the history searchable on its own cursor without reading it on the active payroll page.
+  defineViewSpecV3({
+    ...base, specId: "payrollHistory", title: "Retired payroll", hostSlot: "world.systems.workspace",
+    audiences: ["gm_steward"],
+    extendsWorkspace: { target: "finances-holdings:money", tabId: "payrollHistory", priority: 20 },
+    queries: {
+      retiredPayroll: { tableId: "payroll_profiles", lens: "legal_omniscient", veilOpenOnly: true,
+        filters: { ...mine, statusKey: "retired" }, sortBy: "sortText", limit: 25 },
+    },
+    nodes: [{
+      type: "LedgerTable", query: "retiredPayroll", primaryColumn: "label", secondaryColumn: "basisLabel",
+      columns: [...payrollColumns, { key: "retiredNote", label: "Retirement note" }],
+      emptyNotice: { type: "EmptyNotice", title: "No retired payroll profiles", body: "Retired profiles and their notes appear here." },
     }],
   }),
   defineViewSpecV3({
