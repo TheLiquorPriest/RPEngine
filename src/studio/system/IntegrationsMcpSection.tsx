@@ -1,5 +1,5 @@
-// UX §9.11, API §12.2 and CORE §12. Separate downstream server consent from revocable client grants.
-import { useState } from "preact/hooks";
+// UX §§9.11,13.8, API §§12.2,13.2 and CORE §§12,15. Separate downstream server consent from revocable client grants.
+import { useEffect, useRef, useState } from "preact/hooks";
 import {collectionPage,type CollectionPage} from "../workshop/http";
 import { PageButtons,usePages,query,Action, Choice, Dialog, id, Problem, ReadStatus, stamp, StoryPicker, title, useAction, useGet, useWatch, words,
   type SectionProps, type StudioClient } from "./controls";
@@ -17,7 +17,7 @@ type Request = {
   requestId: string; sourceLabel: string; wordedPreview: string; worldId: string; branchId: string; branchLabel?: string;
   beforeAfterDiff?: { field: string; fieldLabel?: string; label?: string; before: unknown; after: unknown }[];
 };
-const policies = [["read_only", "Read-Only"], ["draft_only", "Draft-Only"], ["confirm_writes", "Confirmed Writes"]] as const;
+const policies = [["read_only", "Read Only"], ["draft_only", "Draft Preview Only"], ["confirm_writes", "Confirm Writes"]] as const;
 const roles = ["Assistant", "Workshop Architect", "GM", "Co-GM", "Author", "Clerk"];
 
 function Outbound({ client }: SectionProps) {
@@ -77,7 +77,8 @@ function Outbound({ client }: SectionProps) {
 function GrantRow({ client, grant, refresh }: { client: StudioClient; grant: Grant; refresh(): void }) {
   return <div class="sys-line row">
     <strong>{words(grant.label, "External client")}</strong>
-    <span>{title(grant.seatRole)} · {policies.find(([value]) => grant.writePolicy === value)?.[1]}</span>
+    <span>{title(grant.seatRole)}</span>
+    <span class="pill mcp-policy">{policies.find(([value]) => grant.writePolicy === value)?.[1]}</span>
     {grant.activeSessions != null && <span class="pill" data-tone={grant.activeSessions > 0 ? "pos" : undefined}>
       {grant.activeSessions ? grant.activeSessions + (grant.activeSessions === 1 ? " live session" : " live sessions") : "Offline"}</span>}
     {grant.lastSeenAt != null && <small>Last seen {stamp(grant.lastSeenAt)}</small>}
@@ -88,7 +89,166 @@ function GrantRow({ client, grant, refresh }: { client: StudioClient; grant: Gra
   </div>;
 }
 
-function Pair({ client, story, baseUrl = "", close, refresh, rows, error }: SectionProps & {
+type RpcReply = {
+  jsonrpc?: string; id?: number;
+  result?: { protocolVersion?: string; tools?: { name: string }[]; nextCursor?: string };
+  error?: { code?: string | number; message?: string };
+};
+
+// Exercise exactly the issued bearer grant, never the Studio owner session.
+// Keep the negotiated protocol and session local to this probe.
+async function verifyGrant(token: string, signal: AbortSignal) {
+  const headers = new Headers({ "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+    Authorization: "Bearer " + token });
+  const options: RequestInit = { headers, credentials: "omit", cache: "no-store", redirect: "error" };
+  const endpoint = window.location.origin + "/mcp";
+  const version = "2025-11-25";
+  let sequence = 0;
+  async function rpc(method: string, params: object, notify = false) {
+    const id = notify ? undefined : ++sequence;
+    const response = await fetch(endpoint, { ...options, method: "POST", signal,
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+    if (method === "initialize") {
+      const session = response.headers.get("Mcp-Session-Id");
+      if (session) headers.set("Mcp-Session-Id", session);
+      headers.set("MCP-Protocol-Version", response.headers.get("MCP-Protocol-Version") || version);
+    }
+    if (notify && response.status === 202) return {};
+    const status = "HTTP " + response.status;
+    const json = response.headers.get("content-type")?.includes("application/json");
+    const reply: RpcReply = json ? await response.json() : {};
+    if (reply?.error || !response.ok) {
+      const reason = [status, reply?.error?.code, reply?.error?.message].filter(v => v != null).join(" · ");
+      throw Error(reason);
+    }
+    if (reply?.jsonrpc !== "2.0" || notify || reply.id !== id || !reply.result) {
+      throw Error(status + " · Invalid " + method + " response");
+    }
+    return reply.result;
+  }
+  let count = 0, failed = false;
+  try {
+    const start = await rpc("initialize", { protocolVersion: version, capabilities: {},
+      clientInfo: { name: "RPE Studio", version: "1" } });
+    if (!headers.has("Mcp-Session-Id")) throw Error("Missing MCP session ID");
+    if (start.protocolVersion !== version) throw Error("Unsupported MCP protocol version");
+    headers.set("MCP-Protocol-Version", start.protocolVersion);
+    await rpc("notifications/initialized", {}, true);
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = await rpc("tools/list", { cursor });
+      if (!Array.isArray(page.tools) || page.tools.some(tool => !tool || typeof tool.name !== "string"))
+        throw Error("Invalid tool list");
+      count += page.tools.length;
+      cursor = page.nextCursor;
+      if (cursor !== undefined) {
+        if (typeof cursor !== "string" || !cursor || seen.has(cursor)) throw Error("Invalid tool list cursor");
+        seen.add(cursor);
+      }
+    } while (cursor);
+    return count;
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    if (headers.has("Mcp-Session-Id")) {
+      try {
+        const closed = await fetch(endpoint, { ...options, method: "DELETE", signal: AbortSignal.timeout(5000) });
+        if (!closed.ok) throw Error("HTTP " + closed.status + " · Couldn’t close the verification session");
+      } catch (error) {
+        // Preserve the original handshake error if the server also went offline during cleanup.
+        if (!failed) throw error;
+      }
+    }
+  }
+}
+
+function config(bridge: boolean, token: string) {
+  const origin = window.location.origin;
+  const rpengine = bridge ? {
+    command: "bun", args: ["dist/lumirpengine.js", "mcp"], env: { RPE_URL: origin, RPE_TOKEN: token },
+  } : { url: origin + "/mcp", headers: { Authorization: "Bearer " + token } };
+  return JSON.stringify({ mcpServers: { rpengine } }, null, 2);
+}
+
+function Copy({ label, value, done, transport }: { label: string; value(): string; done: string; transport?: string }) {
+  const [status, show] = useState("");
+  async function copy() {
+    show("");
+    try {
+      await navigator.clipboard.writeText(value());
+      show(done);
+    } catch {
+      show("Clipboard unavailable. Reveal the token and copy the text manually.");
+    }
+  }
+  return <div class="row">
+    <button type="button" aria-label={transport && label + " · " + transport} onClick={copy}>{label}</button>
+    <small role="status">{status}</small>
+  </div>;
+}
+
+function Connect({ token, policy }: { token: string; policy: string }) {
+  const [reveal, toggle] = useState(false);
+  const [testing, busy] = useState(false);
+  const [status, report] = useState("");
+  const probe = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    function hide() { if (document.hidden) toggle(false); }
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      probe.current?.abort();
+      probe.current = undefined;
+    };
+  }, []);
+  async function verify() {
+    if (probe.current) return;
+    const controller = probe.current = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    busy(true);
+    report("Connecting and checking tool access…");
+    try {
+      const count = await verifyGrant(token, signal);
+      signal.throwIfAborted();
+      report("Connected · " + count + (count === 1 ? " tool" : " tools"));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Couldn’t verify this grant.";
+      if (probe.current === controller) report(controller.signal.aborted ? "Verification cancelled." :
+        reason.replaceAll(token, "••••••").replace(/Bearer\s+\S+/gi, "Bearer ••••••"));
+    } finally {
+      if (probe.current === controller) {
+        probe.current = undefined;
+        busy(false);
+      }
+    }
+  }
+  return <section class="mcp-connect stack">
+    <div class="row"><h3>Connect Your Client</h3>
+      <span class="pill mcp-policy">{policies.find(([key]) => key === policy)?.[1]}</span></div>
+    <p>Copy one configuration into your client. Both copies include the secret token, even when hidden.
+      You can only copy it during this step.</p>
+    <div class="row">
+      <button type="button" aria-pressed={reveal} onClick={() => toggle(!reveal)}>{reveal ? "Hide" : "Reveal"} token</button>
+      <Copy label="Copy Scoped Token" value={() => token} done="Token copied" />
+    </div>
+    <div class="row">
+      <button type="button" onClick={() => testing ? probe.current?.abort() : void verify()}>
+        {testing ? "Cancel verification" : "Test / Verify Grant"}</button>
+      <span role="status">{status}</span>
+    </div>
+    <h4>Copy Client Config</h4>
+    {[false, true].map(bridge => <article key={String(bridge)} class="stack">
+      <strong>{bridge ? "Stdio Bridge (lumirpengine mcp)" : "Streamable HTTP"}</strong>
+      {bridge && <small>Run Bun from the RPE installation folder.</small>}
+      <pre>{config(bridge, reveal ? token : "••••••")}</pre>
+      <Copy label="Copy Config" transport={bridge ? "Stdio Bridge" : "Streamable HTTP"} value={() => config(bridge, token)} done={bridge ? "Bridge config copied" : "HTTP config copied"} />
+    </article>)}
+  </section>;
+}
+
+function Pair({ client, story, close, refresh, rows, error }: SectionProps & {
   close(): void; refresh(): void; rows?: Grant[]; error?: unknown;
 }) {
   const [scope, choose] = useState(story);
@@ -100,7 +260,7 @@ function Pair({ client, story, baseUrl = "", close, refresh, rows, error }: Sect
   const active = rows?.find(g => g.grantId === issued?.grantId);
   const step = !issued ? 1 : issued.token ? 2 : 3;
   return <Dialog drawer title="Pair an external client" close={close} busy={action.busy}>
-    <div class="fields">
+    <div class="fields mcp-pair">
       <small class="eyebrow">Step {step} of 3 · /mcp</small>
       {!issued ? <form class="stack" onSubmit={e => {
         e.preventDefault();
@@ -122,13 +282,8 @@ function Pair({ client, story, baseUrl = "", close, refresh, rows, error }: Sect
         <button type="submit" disabled={!scope || action.busy} class="primary">Create scoped token</button>
         <Problem error={action.error} />
       </form> : issued.token ? <>
-        <h3>Copy scoped token &amp; client config</h3>
-        <p>Use this only in the chosen client. Once you leave this step the token can’t be copied again.</p>
-        <Action done="Token copied" perform={() => navigator.clipboard.writeText(issued.token!)}>Copy Scoped Token</Action>
-        <Action done="Client config copied" perform={() => navigator.clipboard.writeText(JSON.stringify({
-          mcpServers: { studio: { url: new URL(baseUrl.replace(/\/+$/, "") + "/mcp", location.origin).href, headers: { Authorization: "Bearer " + issued.token } } },
-        }, null, 2))}>Copy Client Config</Action>
-        <button class="primary" onClick={() => { set({ grantId: issued.grantId }); refresh(); }}>Check session</button>
+        <Connect token={issued.token} policy={policy} />
+        <button class="primary" onClick={() => { set({ grantId: issued.grantId }); refresh(); }}>Finish setup and clear token</button>
       </> : <>
         <h3>Live Session Status</h3>
         {revoked ? <p role="status">Access revoked.</p> : error ? <ReadStatus label="Status" error={error} refresh={refresh} /> :
@@ -148,7 +303,28 @@ function value(v: unknown): string {
   return words(String(v), "See technical details");
 }
 
-function Review({ client, row, refresh }: { client: StudioClient; row: Request; refresh(): void }) {
+type ChangeReceipt = {
+  receiptId: string; wordedSummary: string; requestId: string;
+  undo?: { path: string; method: string; body: Record<string, unknown> };
+};
+
+function Saved({ client, saved, dismiss }: { client: StudioClient; saved: ChangeReceipt; dismiss(): void }) {
+  const { undo } = saved;
+  const [undone, mark] = useState(false);
+  return <div class="sys-line stack">
+    <p role="status">{undone ? "Undone" : "Approved"} · {words(saved.wordedSummary, "External change")}</p>
+    <div class="row">
+      {undo && !undone && <Action perform={async () => {
+        await client.write(undo.path, undo.body, undefined, undo.method);
+        mark(true);
+      }}>Undo</Action>}
+      <button onClick={dismiss}>Dismiss</button>
+    </div>
+    <details><summary>Receipt</summary><code>{saved.receiptId}</code></details>
+  </div>;
+}
+
+function Review({ client, row, refresh, record }: { client: StudioClient; row: Request; refresh(): void; record(r: ChangeReceipt): void }) {
   const action = useAction();
   const diffs = row.beforeAfterDiff;
   const branch = row.branchId?.replace(row.worldId + ":", "");
@@ -166,7 +342,8 @@ function Review({ client, row, refresh }: { client: StudioClient; row: Request; 
     <details><summary>Technical IDs</summary><pre>{JSON.stringify(diffs, null, 2)}</pre></details>
     <div class="row">{["approve", "deny"].map(choice => <button class={choice === "approve" ? "primary" : ""}
       disabled={action.busy || (choice === "approve" && !diffs?.length)} onClick={() => action.run(async () => {
-        await client.write(pending + "/" + id(row.requestId) + "/" + choice, {});
+        const receipt = await client.write<ChangeReceipt>(pending + "/" + id(row.requestId) + "/" + choice, {});
+        if (choice === "approve" && receipt?.receiptId) record(receipt);
         refresh();
       })}>{title(choice)}</button>)}</div>
     <Problem error={action.error} />
@@ -175,6 +352,7 @@ function Review({ client, row, refresh }: { client: StudioClient; row: Request; 
 
 export function IntegrationsMcpSection(props: SectionProps) {
   const { client } = props;
+  const [receipts, setReceipts] = useState<ChangeReceipt[]>([]);
   const [pair, show] = useState(false);
   const grantsPage=usePages(),pendingPage=usePages();
   const clients = useWatch<CollectionPage<Grant>>(client, grants+query({cursor:grantsPage.cursor}), 10000);
@@ -184,16 +362,19 @@ export function IntegrationsMcpSection(props: SectionProps) {
     <section class="sys-card stack">
       <div class="row"><h2>Pending External Requests</h2><button onClick={requests.refresh}>Refresh</button></div>
       <small>Review the proposed changes before granting a connected tool permission to apply them.</small>
+      {receipts.map(saved => <Saved key={saved.requestId} client={client} saved={saved}
+        dismiss={() => setReceipts(all => all.filter(r => r.requestId !== saved.requestId))} />)}
       {inbox ? <>
         {!inbox.items.length && <p>Requests for your approval will appear here.</p>}
-        {inbox.items.map(row => <Review key={row.requestId} client={client} row={row} refresh={requests.refresh} />)}
+        {inbox.items.map(row => <Review key={row.requestId} client={client} row={row} refresh={requests.refresh}
+          record={r => setReceipts(all => [r, ...all.filter(old => old.requestId !== r.requestId)])} />)}
         <PageButtons {...pendingPage} next={inbox.nextCursor}/>
         <Problem error={requests.error} />
       </> : <ReadStatus {...requests} label="Requests" />}
     </section>
     <section class="sys-card stack">
       <h2>Connected External Harnesses</h2>
-      <div class="row"><button class="primary" onClick={() => show(true)}>Pair a client · /mcp</button></div>
+      <div class="row"><button class="primary" onClick={() => { grantsPage.reset(); show(true); }}>Pair a client · /mcp</button></div>
       {approved ? <>
         {!approved.items.length && <p>Pair a client to give it access to one story.</p>}
         {approved.items.map(grant => <GrantRow key={grant.grantId} client={client} grant={grant} refresh={clients.refresh} />)}

@@ -1,31 +1,29 @@
-// API §12.2 and CORE §12. RPH owns the protocol, version, principal-bound sessions and cancellation.
+// API §§12.2,13.2 and CORE §§12,15. RPH owns the protocol, version, principal-bound sessions and cancellation.
 // A request sees one branch catalog. Changes invalidate discovery without mutating an in-flight registry.
 import { directory, directoryPage, position } from "../routes/collections";
 import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureAcpSchema } from "../acp/store";
 import { outbound, closeOutbound } from "./outbound";
-import { actorDiff, park, resolveRequest, type Scope } from "./approval";
+import { resolveRequest } from "./approval";
 import { registerDomains } from "./domains";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { McpActionRegistry, McpDispatcher, createMcpHttpHandler, mcpResult, type RphDaemonHandle } from "rp-harness";
-import { readBlueprintMounts, type BlueprintAudience } from "../../blueprints";
+import { flightLog } from "../../kernel/log";
+import { checkPolicy, EffortLocked, grantViewer, roles, type Args, type Scope } from "./actions";
+import { active, verbs } from "./blueprints";
 import { TrackedTimerRegistry } from "../../supervisor";
 import { seatRoleSchema, type SeatRole } from "../../kernel/types";
 import { loadBlueprintGuidance } from "../../pipeline/zones";
-import { invoke, inspections } from "../server/blueprint";
+import { inspections } from "../server/blueprint";
 import { ApiFault, branchKey, denied, empty, id, invalid, key, label, missing, one, required, route, shortId,
   wire, type Context, type Viewer, type Route } from "../server/wire";
 
 const grants="/integrations/mcp-grants",pending="/integrations/pending-requests";
 const digest=(token:string)=>createHash("sha256").update(token).digest("hex");
 const policy=oneOf(["read_only","draft_only","confirm_writes"]);
-const roles:Partial<Record<SeatRole,BlueprintAudience>>={
-  "Principal Character":"pov_actor",Ensemble:"pov_actor",Understudy:"pov_actor",GM:"gm_steward","Co-GM":"gm_steward",
-  Clerk:"gm_steward",Author:"author_horizon","Workshop Architect":"workshop_architect",Assistant:"gm_steward",
-};
 export const integrations:Route[]=[
   ...outbound,
   route("POST",grants,"owner",obj({worldId:id,branchId:opt(id),seatId:opt(id),seatRole:seatRoleSchema,
@@ -37,8 +35,10 @@ export const integrations:Route[]=[
       select ${grantId},${digest(token)},world_id,branch_id,${q.seatRole},${q.seatId ?? null},
         ${q.writePolicy ?? q.write_policy ?? "read_only"},${q.label},${Date.now()}
       from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b} and disposition='live' returning grant_id`);
+    (c.owner?.flightLog ?? flightLog).info({area:"http",event:"mcp.grant.created",worldId:c.w,branchId:c.b,
+      role:q.seatRole,message:"Created a scoped MCP grant.",data:{writePolicy:q.writePolicy ?? q.write_policy ?? "read_only"}});
     return {token,grantId};
-  }),
+  },"main"),
   route("GET",grants,"owner",directory,async({sql},q)=>{
     const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
     const rows=await sql`select grant_id,label,world_id,branch_id,seat_role,seat_id,write_policy,created_at
@@ -54,21 +54,53 @@ export const integrations:Route[]=[
     const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
     const rows=await sql`select p.request_id,p.world_id,p.branch_id,b.label as branch_label,
     p.source_protocol,coalesce(p.presentation->>'client',p.source_label) as source_label,p.action_name,
-    p.args_preview || coalesce(p.presentation-'client','{}'::jsonb) as args_preview,p.status,p.created_at
+    coalesce(p.presentation->'beforeAfterDiff',p.args_preview->'beforeAfterDiff') as before_after_diff,
+    coalesce(p.presentation->>'wordedPreview',p.args_preview->>'wordedPreview') as worded_preview,p.status,p.created_at
     from rpe_v5.rpe_pending_external_request p left join rpe_v5.rpe_branch b using(world_id,branch_id)
     where p.status='pending' ${after ? sql`and (p.created_at,p.request_id)>(${after.order},${after.id})` : sql``}
       ${q.q ? sql`and strpos(lower(concat_ws(' ',p.action_name,p.source_protocol,p.source_label,b.label,
         p.presentation->>'client')),lower(${q.q}))>0` : sql``}
     order by p.created_at,p.request_id limit ${limit+1}`;
-    return directoryPage(rows.map(row=>{
-      const r=wire(row);
-      return {...r,createdAt:r.createdAt,requestId:r.requestId,beforeAfterDiff:r.argsPreview.beforeAfterDiff,wordedPreview:r.argsPreview.wordedPreview};
-    }),limit,r=>r.createdAt+":"+r.requestId);
+    return directoryPage(rows.map(wire),limit,r=>r.createdAt+":"+r.requestId);
   }),
-  ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,c=>resolveRequest(c,action==="approve"))),
+  ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,c=>resolveRequest(c,action==="approve"),
+    action==="approve" ? "main":"actor")),
 ];
 
-type Registry=InstanceType<typeof McpActionRegistry>;
+// RPH has already authenticated the session here. Guard both forms of
+// tools/call before the domain validator can discard a protected field.
+class Registry extends McpActionRegistry {
+  forbidden=false;
+  scope!:Scope;
+  private readonly reads=new Set<string>();
+  override registerDomainActions(...[namespace,actions]:Parameters<McpActionRegistry["registerDomainActions"]>) {
+    super.registerDomainActions(namespace,actions);
+    for (const a of actions) if (a.annotations?.readOnlyHint) this.reads.add(namespace+"."+a.name);
+  }
+  override async callTool(...call:Parameters<McpActionRegistry["callTool"]>) {
+    const [name,input]=call, indirect=name==="rph_call";
+    const action=indirect ? input.action : name;
+    if (typeof action!=="string" || !indirect && action.startsWith("rph_")) return super.callTool(...call);
+    const args=(indirect ? input.arguments : input) as Args | undefined;
+    const {context:c,role}=this.scope;
+    const read=this.reads.has(action) || action==="blueprints.invoke_verb" && inspections.has(String(args?.verb));
+    if (this.inputSchema(action)) (c.owner?.flightLog ?? flightLog).info({
+      area:"http",event:"mcp.tool.called",message:"Received a scoped MCP call.",worldId:c.w,branchId:c.b,
+      role,tool:action,data:{readOnly:read,writePolicy:this.scope.writePolicy},
+    });
+    try {
+      if (!read) checkPolicy(this.scope,args ?? {});
+      const result=await super.callTool(...call);
+      const error=(result.structuredContent as {error?:Args} | undefined)?.error;
+      if (result.isError && (error?.code==="effort_locked" || error?.code==="seat_forbidden")) this.forbidden=true;
+      return result;
+    } catch (e) {
+      if (!(e instanceof EffortLocked || e instanceof ApiFault && e.code==="seat_forbidden")) throw e;
+      this.forbidden=true;
+      return {...mcpResult({error:{status:403,code:e.code,message:e.message}}),isError:true};
+    }
+  }
+}
 const current=new AsyncLocalStorage<Registry>();
 class Discovery extends McpDispatcher {
   override inputSchema(name:string) { return current.getStore()?.inputSchema(name); }
@@ -79,22 +111,21 @@ class Discovery extends McpDispatcher {
     return reply;
   }
 }
-const active=(c:Context)=>readBlueprintMounts(c.sql,{worldId:c.w,branchId:c.b}).then(ms=>ms.filter(m=>m.enabled && m.bundle && m.granularity!=="off"));
-function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
+function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>,routes:Route[]) {
   const {context:c,principal,role,writePolicy}=scope;
-  const audience=role && roles[role];
-  const tools=mounts.flatMap(m=>m.bundle!.verbs.filter(v=>(!role || audience && v.audience===audience) && !m.pausedVerbs.includes(v.name))
-    .map(v=>({m,v,name:m.blueprintId+"."+v.name})));
+  const tools=verbs(scope,mounts);
   const permitted=mounts.filter(m=>tools.some(t=>t.m===m));
   const state={worldId:c.w,branchId:shortId(c.b),seatRole:role ?? "owner",writePolicy,
     blueprints:permitted.map(m=>({id:m.blueprintId,title:m.bundle!.title,semver:m.semver}))};
-  const registry=new McpActionRegistry({
+  const registry=new Registry({
     bootstrap:()=>mcpResult(state),
     guidance:async()=>mcpResult({fragments:(await loadBlueprintGuidance(permitted,new Set(),c.owner!.providers.workspace,true))(role ?? "Author")}),
     resume:async()=>mcpResult({...state,...wire(one(await c.sql`select head_seq,active_reality_id from rpe_v5.rpe_branch
       where world_id=${c.w} and branch_id=${c.b} limit 1`))}),
-    approvalStatus:async()=>mcpResult({requests:(await c.sql`select request_id,status,action_name from rpe_v5.rpe_pending_external_request
-      where world_id=${c.w} and branch_id=${c.b} and args_preview->>'actorSeat'=${principal}
+    approvalStatus:async()=>mcpResult({requests:(await c.sql`select request_id,status,action_name,
+      coalesce(args_preview->'result',presentation->'result') as result from rpe_v5.rpe_pending_external_request
+      where world_id=${c.w} and branch_id=${c.b} and source_protocol in ('mcp','blueprint_verb')
+        and args_preview->>'actorSeat'=${principal}
       order by created_at desc limit 100`).map(wire)}),
     async listResources() { return {resources:permitted.map(m=>({key:m.blueprintId,revision:m.semver,name:m.bundle!.title}))}; },
     async readResource(pin) {
@@ -102,45 +133,8 @@ function catalog(scope:Scope,mounts:Awaited<ReturnType<typeof active>>) {
       return m && {...pin,text:m.bundle!.description,mimeType:"text/plain"};
     },
   },64);
-  registerDomains(registry,scope);
-  registry.registerDomainActions("bp",tools.map(({m,v,name})=>{
-    const approvalPolicy=m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
-    const read=inspections.has(v.name);
-    return {name,description:v.description,title:v.title,annotations:{readOnlyHint:read || writePolicy==="read_only"},
-      _meta:{approvalPolicy,audience:v.audience},inputSchema:v.inputSchema as {type:"object"},
-      async call(args,{signal}) {
-        const context={...c,signal};
-        const ask={blueprintId:m.blueprintId,verb:v.name,args};
-        const access={seat:principal,audience,expectedPolicy:approvalPolicy};
-        try {
-          if (!read && (writePolicy==="confirm_writes" || !writePolicy && approvalPolicy==="owner_confirm")) {
-            const preview=await invoke(context,{...ask,dryRun:true},access);
-            if (!preview.ok) return mcpResult(preview);
-            const proposed={...ask,expectedHeadSeq:preview.headSeq,realityId:preview.realityId};
-            const fields=c.viewer.principalKind==="seat_player"
-              ? await actorDiff(context,principal,proposed,v.inputSchema.properties) : preview.beforeAfterDiff;
-            const display={wordedPreview:preview.wordedPreview || v.title,
-              beforeAfterDiff:fields.length ? fields :
-                [{field:v.title,before:"Through turn "+preview.headSeq,after:preview.wordedPreview || v.title}]};
-            if (approvalPolicy==="owner_confirm") {
-              const response=await invoke(context,proposed,access);
-              if (!("pending" in response)) return mcpResult(response);
-              await c.sql`update rpe_v5.rpe_pending_external_request set presentation=
-                ${c.sql.json({...display,...scope.client && {client:scope.client}} as never)} where request_id=${response.requestId} and status='pending'`;
-              return mcpResult({...response,status:"pending",wordedPreview:display.wordedPreview});
-            }
-            const row=await park(scope,"bp."+name,{args,headSeq:preview.headSeq,semver:m.semver,realityId:preview.realityId,
-              approvalPolicy},display);
-            if (row.status!=="approved") return mcpResult({requestId:row.request_id,status:row.status,...preview});
-            return mcpResult(await invoke(context,proposed,{...access,approved:true}));
-          }
-          return mcpResult(await invoke(context,{...ask,dryRun:!!writePolicy || approvalPolicy!=="auto"},access));
-        } catch (e) {
-          if (e instanceof ApiFault) return {...mcpResult({error:{code:e.code,message:e.message,details:e.details}}),isError:true};
-          throw e;
-        }
-      }};
-  }));
+  registry.scope=scope;
+  registerDomains(registry,scope,routes,mounts,tools);
   return registry;
 }
 
@@ -160,9 +154,8 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
     const [grant]=await sql`select g.* from rpe_v5.rpe_mcp_grant g join rpe_v5.rpe_branch b using(world_id,branch_id)
       where g.token_sha256=${digest(token)} and g.revoked_at is null and b.disposition='live' limit 1`;
     const role=grant?.seat_role as SeatRole|undefined;
-    const viewer:Viewer=grant ? {authenticated:true,principalKind:roles[role!]==="pov_actor" ? "seat_player":"owner",
-      worldId:grant.world_id,branchId:shortId(grant.branch_id),seatId:roles[role!]==="pov_actor" ? grant.seat_id : undefined,veilPolicy:roles[role!]==="pov_actor" ? "down":"open",allowedPostures:["play"]} :
-      (await authenticate(request)).viewer;
+    const viewer:Viewer=grant ? grantViewer({world_id:grant.world_id,branch_id:grant.branch_id,
+      seat_id:grant.seat_id,seat_role:role!}) : (await authenticate(request)).viewer;
     if (!grant && (viewer.principalKind!=="owner" || viewer.veilPolicy!=="open")) denied();
     const params=new URL(request.url).searchParams;
     const world=params.get("worldId"),branch=params.get("branchId");
@@ -174,9 +167,11 @@ export async function mcp(daemon:RphDaemonHandle,owner:NonNullable<Context["owne
     if (world && w!==world || branch && b!==branchKey(w,branch)) denied();
     const principal=grant?.grant_id ?? viewer.sessionId ?? "owner";
     const c:Context={sql,connectionUrl,owner,supervisor:owner.kernel,viewer,w,b,params:{worldId:w,branchId:shortId(b)},signal:request.signal,embedQuery:owner.providers.embedding?.embedQuery};
-    const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy,client:grant?.label},await active(c));
+    const {routes}=await import("../server/operations");
+    const registry=catalog({context:c,principal,role,writePolicy:grant?.write_policy,client:grant?.label},await active(c),routes);
     handler ??=createMcpHttpHandler(new Discovery(registry));
     const reply=await current.run(registry,()=>handler!(request,principal+"@"+b));
+    if (registry.forbidden) return new Response(reply.body,{status:403,headers:reply.headers});
     const id=request.headers.get("mcp-session-id");
     if (id && request.method==="DELETE" && reply.ok) for (const s of streams) if (s.id===id) s.close();
     if (!id || reply.status!==405 || request.method!=="GET" || !request.headers.get("accept")?.includes("text/event-stream")) return reply;

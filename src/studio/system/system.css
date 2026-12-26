@@ -189,3 +189,39 @@
    tools from the perspective switch beside the connection controls. */
 .sys-main[data-safe-connections] > details.sys-card { display: none; }
 .sys-links h3 { padding: var(--space-3) var(--space-3) var(--space-1); color: var(--fg-muted); font-size: var(--text-xs); }
+
+/* UX §13.8. Keep both configurations readable inside the narrow pairing drawer. */
+.sys .mcp-pair, .sys .mcp-connect, .sys .mcp-connect article {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.sys .mcp-connect article {
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.sys .mcp-connect pre {
+  max-height: none;
+  padding: var(--space-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--fg-primary);
+  tab-size: 2;
+}
+.sys .mcp-pair .row { flex-wrap: wrap; }
+.sys .mcp-pair :where(.row > *, pre) { min-width: 0; max-width: 100%; }
+.sys .mcp-connect :is(small, [role="status"]), .sys .mcp-policy { color: var(--fg-primary); }
+.sys .mcp-policy { background: var(--bg-canvas); white-space: normal; }
+.sys .mcp-pair :is(button, select, input), .sys dialog:has(.mcp-pair) .dialog-head button {
+  min-width: 44px;
+  min-height: 44px;
+  white-space: normal;
+}
+@media (max-width: 440px) {
+  .sys .mcp-connect article, .sys .mcp-connect pre { padding: var(--space-2); }
+  .sys .mcp-connect .row > button { flex: 1 1 auto; }
+}
