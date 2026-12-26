@@ -2,8 +2,8 @@
 import { defineViewSpecV3, type MapOverlayProjection, type ViewSpecV3Document, type ActionDrawerSpec } from "../views-v3-contract";
 
 export const fleetOverlay: MapOverlayProjection = {
-  layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "fleet_records",
-  geometryField: "position", placeRefField: "placeId", fogPolicy: "last_known_turn",
+  layerId: "fleet", label: "Fleet", blueprintId: "vehicles", tableId: "vehicle_sightings",
+  geometryField: "geometry", placeRefField: "observedPlaceId", fogPolicy: "last_known_turn",
   iconGlyph: "⚓", semanticToken: "--tone-info", defaultVisible: true,
   scales: ["world_region", "settlement_compound", "interior_floorplan"],
 };
@@ -21,7 +21,7 @@ const actor = {
   autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 } as const;
 
-const vehicle = { kind: "entity_query", key: "vehicleRecordId", label: "Vehicle", blueprintTable: "vehicles:fleet_records", required: true } as const;
+const vehicle = { kind: "entity_query", key: "vehicleRecordId", label: "Vehicle", blueprintTable: "vehicles:vehicle_sightings", required: true } as const;
 const currentRide = { ...vehicle, required: false, helpText: "Leave blank to use your chosen ride." } as const;
 const destination = { kind: "entity_query", key: "destinationPlaceId", label: "Destination", entityKinds: ["place"], required: true } as const;
 const selectRide: ActionDrawerSpec = {
@@ -92,7 +92,10 @@ const cargo: ActionDrawerSpec = {
 const aboard = {
   tableId: "passengers", filters: { ownerEntityId: "$povEntityId", statusKey: "boarded" }, limit: 1,
 } as const;
-const fleet = { tableId: "fleet_records", sortBy: "sortText", limit: 25 } as const;
+const sightings = {
+  tableId: "vehicle_sightings", filters: { ownerEntityId: "$povEntityId" }, lens: "witnessed_only",
+} as const;
+const fleet = { ...sightings, sortBy: "sortText", limit: 25 } as const;
 const cargoLink = {
   kind: "navigate", id: "belongings", label: "Move belongings", targetWorkspaceAppId: "belongings-wardrobe", targetTabId: "storage",
 } as const;
@@ -100,11 +103,12 @@ const cargoLink = {
 export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "fleet", title: "Fleet & Transit", hostSlot: "world.systems.workspace",
-    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    audiences: ["pov_actor", "gm_steward"],
     queries: {
       fleet, aboard,
-      vehicles: { tableId: "fleet_records", aggregate: "count" },
-      parked: { tableId: "fleet_records", aggregate: "count", filters: { statusKey: "parked" } },
+      vehicles: { ...sightings, aggregate: "count" },
+      parked: { ...sightings, aggregate: "count", filters: { ...sightings.filters, statusKey: "Parked" } },
+      fleetRecords: { tableId: "fleet_records", lens: "legal_omniscient", veilOpenOnly: true, sortBy: "sortText", limit: 25 },
       passengers: { tableId: "passengers", sortBy: "sortText", limit: 25, filters: { statusKey: "boarded" } },
       riders: { tableId: "passengers", aggregate: "count", filters: { statusKey: "boarded" } },
       compartments: { tableId: "compartments", sortBy: "sortText", limit: 25, lens: "presumed_self" },
@@ -132,18 +136,18 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
       tabs: { type: "TabGroup", defaultTabId: "garage", localHorizontalScroll: true, tabs: [
         { id: "garage", label: "Garage / Fleet", nodes: [
           { type: "CardGrid", query: "fleet", columns: { desktop: 3, tablet: 2, mobile: 1 },
-            card: { idField: "vehicleRecordId", titleField: "label", subtitleField: "placeLabel", badgeField: "statusLabel",
+            card: { idField: "vehicleRecordId", titleField: "label", subtitleField: "observedPlaceLabel", badgeField: "statusLabel",
               avatarEntityField: "vehicleEntityId", metrics: [
-                { label: "Type", field: "vehicleClass" }, { label: "Seats", field: "passengerSeatCount", format: "number" },
+                { label: "Propulsion", field: "propulsion" }, { label: "Last seen turn", field: "observedTurnSeq", format: "number" },
               ],
               gauges: [
                 { label: "Fuel or charge", currentField: "fuelPct", maxLiteral: 100, unit: "%",
                   toneThresholds: [{ below: 10, tone: "neg" }, { below: 25, tone: "warn" }] },
                 { label: "Condition", currentField: "conditionPct", maxLiteral: 100, unit: "%",
                   toneThresholds: [{ below: 25, tone: "neg" }, { below: 50, tone: "warn" }] },
-              ], footerAction: { kind: "jump_atlas", id: "locate", label: "Show on Atlas", placeField: "placeId" } },
+              ], footerAction: { kind: "jump_atlas", id: "locate", label: "Show on Atlas", placeField: "observedPlaceId" } },
             rowActions: [service],
-            emptyNotice: { type: "EmptyNotice", title: "No vehicles in view", body: "Vehicles you own or have permission to use appear here." } },
+            emptyNotice: { type: "EmptyNotice", title: "No vehicles seen yet", body: "Vehicles appear here with their last known locations." } },
         ] },
         { id: "cargo", label: "Cargo & Trunks", nodes: [
           { type: "Callout", tone: "info", title: "Pack or unload",
@@ -176,31 +180,37 @@ export const vehicleViewsV3: readonly ViewSpecV3Document[] = [
             emptyNotice: { type: "EmptyNotice", title: "No trips yet", body: "Record a trip to trace your route.", primaryAction: trip } },
         ] },
       ] },
-      detailDrawer: { titleField: "label", subtitleField: "vehicleClass", sections: [
-        { id: "tripDetails", title: "Travel details", query: "fleet", fields: [
-          { label: "Location", field: "placeLabel" }, { label: "Power", field: "propulsion" },
+      detailDrawer: { titleField: "label", subtitleField: "statusLabel", sections: [
+        { id: "tripDetails", title: "Last sighting", query: "fleet", fields: [
+          { label: "Location", field: "observedPlaceLabel" }, { label: "Propulsion", field: "propulsion" },
+          { label: "Last seen turn", field: "observedTurnSeq", format: "number" },
+          { label: "Last seen at", field: "observedClockMs", format: "date_story" },
+        ] },
+        { id: "vehicleDetails", title: "Fleet record", query: "fleetRecords", veilOpenOnly: true, fields: [
+          { label: "Type", field: "vehicleClass" },
           { label: "Cargo capacity in kilograms", field: "cargoCapacityKg", format: "number" },
           { label: "Distance travelled in kilometres", field: "odometerKm", format: "number" },
           { label: "Registration", field: "registrationNote" },
+          { label: "Interior", field: "interiorPlaceId", format: "entity_link" },
         ] },
-      ], actions: [service, { kind: "jump_atlas", id: "interior", label: "View interior", placeField: "interiorPlaceId" }] },
+      ], actions: [service] },
     }],
   }),
   defineViewSpecV3({
     ...base, specId: "aboard", title: "My ride", hostSlot: "play.pov.folio", audiences: ["pov_actor"],
-    queries: { aboard, fleet: { ...fleet, filters: { ownerEntityId: "$povEntityId" }, lens: "presumed_self" } },
+    queries: { aboard, fleet },
     nodes: [{ type: "KeyValueList", dense: true, entries: [
       { label: "On board", valueBind: "aboard.vehicleLabel" },
       { label: "Location", valueBind: "aboard.placeLabel" },
       { label: "Role", valueBind: "aboard.role" },
     ] },
-      { type: "LedgerTable", query: "fleet", primaryColumn: "label", secondaryColumn: "placeLabel",
+      { type: "LedgerTable", query: "fleet", primaryColumn: "label", secondaryColumn: "observedPlaceLabel",
         columns: [
           { key: "label", label: "Vehicle" },
-          { key: "placeLabel", label: "Last location" },
+          { key: "observedPlaceLabel", label: "Last known location" },
           { key: "conditionPct", label: "Condition (%)" },
         ],
-        emptyNotice: { type: "EmptyNotice", title: "No vehicles here", body: "Your vehicles appear here with their last known locations." } },
+        emptyNotice: { type: "EmptyNotice", title: "No vehicles seen yet", body: "Vehicles appear here with their last known locations." } },
     ],
   }),
 ];
