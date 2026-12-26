@@ -104,7 +104,7 @@ export interface Witness {
   clarity: "clear" | "visual_only" | "muffled" | "indistinct";
 }
 export interface StoredBeat {
-  artifacts_jsonb:Record<string,unknown>[];
+  artifacts_jsonb:import("../../kernel/prose").DiegeticArtifact[];
   scene_focalizer_actor_id:string|null; membrane_acl:BeatMembraneAcl;
   beat_index: number; part_name: string; prose_literal: string; speaker_spans: SpeakerSpan[];
   world_clock_ms: number; reality_id: string; place_id: string | null; receipt_ids: string[]; take_id: string;
