@@ -1,8 +1,10 @@
 // CORE §§9, 15.3–4 and UX §13.3. A witnessed sign has no link back to a private diagnosis.
 import { bool, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, names, natural, panel, positive, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, names, natural, positive, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import type { PackV53Meta } from "../v53-domain";
 import { healthSource } from "./domain";
 
@@ -40,7 +42,7 @@ const refs = [record("conditionId","condition_entries","cascade"),entity("actorE
 const progress = { ...own, note: opt(text), nextCheckClockMs: opt(integer) };
 const result = obj({ logId: text, conditionId: text, status: text, filled: opt(natural) });
 
-export const healthVitalityBlueprint = defineBlueprint({
+export const healthVitalityBlueprint = definePackV53({
   ...rules(id, "Health and vitality", "Follow the signs you notice, the things you feel and the care you receive."),
   components: [], guestSource: guestTools + healthSource,
   evolveState: 'row => input.tableId === "condition_entries" && row.conditionId ? conditionVisibility(row) : row',
@@ -70,8 +72,5 @@ export const healthVitalityBlueprint = defineBlueprint({
       obj({ ...own, recovery: opt(obj(recovery)), subjectiveSensation: opt(text) }),condition,"revealCondition"),
   ],
   salienceEmitters: [{ emitterId: "felt_condition", maxSlotsPerActor: 3 }],
-  viewSpecs: [panel("vitality","Health and vitality","condition_entries",[
-    ledger({label:"Condition or sign",subjectiveSensation:"What you feel",visibleCue:"Visible signs",status:"Recovery"},
-      "No conditions recorded","Symptoms and signs appear here as you notice them."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

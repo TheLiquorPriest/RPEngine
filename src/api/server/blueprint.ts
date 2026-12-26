@@ -275,7 +275,7 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
   const {sql}=c;
   const amount=args.amountMinor ?? args.amountMinorUnits ?? args.amountCents ?? args.budgetMinor ??
     (args.amount && typeof args.amount==="object" ? Reflect.get(args.amount,"minorUnits") : args.amount);
-  const assets:Asset[]=await Promise.all(targets.map(async t=>{
+  async function resolveAsset(t:Target):Promise<Asset|undefined> {
     const id=args[t.arg];
     if (typeof id!=="string" || !id) denied();
     if (!t.tableId) {
@@ -299,7 +299,8 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
       where ${sighting || fluency || modifier ? revealedRow(sql,sql`r.data_jsonb`) : sql`true`}
         ${fluency ? sql`and coalesce(r.data_jsonb->>'actorEntityId',r.owner_entity_id)=${actor}
           and coalesce(r.data_jsonb->>'languageId',r.record_id)=${id}` : sql``} limit 2`;
-    if (!option || other) denied();
+    if (other) denied();
+    if (!option) return undefined;
     const domain=option.data_jsonb?.[t.arg];
     if ((sighting || fluency) && (typeof domain==="string" ? domain : option.record_id)!==id) denied();
     if (modifier && (option.owner_entity_id!==actor || !Array.isArray(option.data_jsonb.modifiers) ||
@@ -317,6 +318,14 @@ export async function authorizePovBlueprintVerb(c:Context,cut:Cut,bundle:Bluepri
     return {id,owner,group:d.collectiveEntityId,currency:d.currency,direct:owner===actor ||
       d.holderEntityId===actor || d.custodianEntityId===actor || d.primaryHolderEntityId===actor || signer ||
       Array.isArray(d.signatoryEntityIds) && d.signatoryEntityIds.includes(actor)};
+  }
+  // CORE §15.4. Different arguments each require authority. Alternative
+  // tables for one argument must resolve to exactly one record at this cut.
+  const sources=Map.groupBy(targets,t=>t.arg);
+  const assets=await Promise.all([...sources.values()].map(async candidates=>{
+    const matches=(await Promise.all(candidates.map(resolveAsset))).filter(a=>a!==undefined);
+    if (matches.length!==1) denied();
+    return matches[0];
   }));
   if (!actingAsOfficeId) {
     if (assets.length ? assets.some(a=>!a.direct) : !["entityId","actorEntityId","actorId","senderEntityId","observerEntityId"].some(k=>args[k]===actor))

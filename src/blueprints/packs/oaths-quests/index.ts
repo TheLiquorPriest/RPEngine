@@ -1,8 +1,10 @@
 // CORE §§9, 15.3–4 and UX §13.3. Private vows, favors and steward-held threads share the story clock.
 import { bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, link, panel, positive, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, link, positive, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { oathSource } from "./domain";
 
@@ -42,7 +44,7 @@ const own = { actorEntityId: text, commitmentId: text };
 const stage = { ordinal: positive, label: text, completed: bool(), note: opt(text) };
 const milestone = obj({ ...stage, milestoneId: text, commitmentId: text });
 
-export const oathsQuestsBlueprint = defineBlueprint({
+export const oathsQuestsBlueprint = definePackV53({
   ...rules(id,"Vows and quests","Remember terms, obligations, favors and progress toward long-held ambitions."),
   components: [], guestSource: guestTools + tickGuestHelper + mapGuestHelper + oathSource,
   evolveState: 'row => input.tableId === "commitment_records" ? projectVow(row) : row',
@@ -71,8 +73,5 @@ export const oathsQuestsBlueprint = defineBlueprint({
   hooks: [{ hookId: "commitment_deadline", scheduleId: "commitment_deadline", event: "onPeriodTick", priority: 40,
     minGranularity: "narrative", hookClass: "transactional", handlerSource: "deadlines" }],
   salienceEmitters: v53Meta.pressureEmitters.map(({emitterId}) => ({emitterId, maxSlotsPerActor: 1})),
-  viewSpecs: [panel("commitments","Vows and quests","commitment_records",[
-    ledger({title:"Promise",termsSummary:"Terms",weight:"Weight",status:"Status"},
-      "No promises recorded","Promises, favors and personal aims appear here when you take them on."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

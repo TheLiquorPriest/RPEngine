@@ -1,8 +1,10 @@
 // CORE §§9, 15.3–4 and UX §§13.3–4. A channel is a device owner's copy. Participants are never read grants.
 import { arr, bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, link, natural, panel, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, link, natural, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import { officeAuthorityGuestHelper, recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
 import { commsSource } from "./domain";
 
@@ -64,7 +66,7 @@ const incoming = { senderEntityId: text, body: text, visibleToEntityIds: witness
 const ownerIndex = { ownerEntityId: "ownerEntityId" };
 const deviceRef = record("deviceId","comm_devices","cascade");
 
-export const commsMediaBlueprint = defineBlueprint({
+export const commsMediaBlueprint = definePackV53({
   ...rules(id,"Messages and broadcasts","Keep contacts, send messages and follow the news on your devices."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + recipientBatchGuestHelper + commsSource,
   evolveState: "evolveInbox",
@@ -116,7 +118,5 @@ export const commsMediaBlueprint = defineBlueprint({
         obj({ broadcastId: text })]),master,"publish"),
   ],
   salienceEmitters: [{ emitterId: "unread_alert", maxSlotsPerActor: 3 }],
-  viewSpecs: [panel("inbox","Messages and broadcasts","channel_threads",[
-    ledger({title:"Conversation",medium:"Channel",unreadCount:"Unread"},"No conversations yet","Messages on your devices will appear here."),
-  ], { audiences: workspaceAudiences, queries: { entries: { tableId: "channel_threads", sortBy: "sortNum", direction: "desc", limit: 25 } } })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

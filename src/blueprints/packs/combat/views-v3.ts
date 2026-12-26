@@ -60,7 +60,7 @@ const injuries = {
 export const combatViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "tactics", title: "Tactical Stakes", hostSlot: "world.systems.workspace",
-    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    audiences: ["pov_actor", "gm_steward"],
     extendsWorkspace: { target: "character-vitality-endeavors:characters", tabId: "tactics", priority: 30 },
     queries: {
       injuries,

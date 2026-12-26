@@ -1,10 +1,11 @@
 // CORE §§3.3 and 9.3, UX §4.3. Cards grant a payment channel, never a
 // second balance. A draw or repayment posts to a paired payable in the ledger.
 import { arr, bool, int, lit, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { bps, entity, guestTools, integer, link, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
-import { bankingViews } from "./views";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { banking } from "./payments";
 
@@ -69,7 +70,7 @@ export const economyModernBankingV53Meta: PackV53Meta = {
 };
 export { economyModernBankingV53Meta as v53Meta };
 
-export const economyModernBankingBlueprint = defineBlueprint({
+export const economyModernBankingBlueprint = definePackV53({
   id: "economy-modern-banking", semver: "2.1.0", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
   dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
@@ -137,15 +138,10 @@ export const economyModernBankingBlueprint = defineBlueprint({
   hooks:[{hookId:"reviewCards",event:"onEntityDeath",priority:10,minGranularity:"narrative",
     handlerSource:"async (input, bp) => reviewCards(input.event.entityId)"}],
   extendsWorkspace:{
-    target:"economy-core:money",query:"cards",tableId:"payment_cards",
-    subTabs:[{key:"economy-modern-banking.banking",label:"Cards & Credit",specId:"banking"},
-      {key:"economy-modern-banking.terms",label:"Banking terms",specId:"facilities"},
-      {key:"economy-modern-banking.payroll",label:"Payroll",specId:"payroll"}],
+    target:"finances-holdings:money",query:"cards",tableId:"payment_cards",
     joinedColumns:[{key:"economy-modern-banking.card",label:"Card",field:"label",query:"cards",sortable:false}],
     badges:[{key:"economy-modern-banking.state",label:"Card status",field:"statusLabel",query:"cards"}],
-    detailSections:[{key:"economy-modern-banking.credit",label:"Credit lines",query:"creditLines",specId:"credit"},
-      {key:"economy-modern-banking.users",label:"Authorized users",specId:"users"}],
     rowActions:[{key:"economy-modern-banking.issue",label:"Issue a card",verb:"issuePaymentCard"}],
   },
-  viewSpecs:bankingViews,
-});
+  viewSpecs: packViews("economy-modern-banking"),
+}, economyModernBankingV53Meta);

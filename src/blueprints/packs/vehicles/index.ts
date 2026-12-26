@@ -1,7 +1,9 @@
 // CORE §§3.3, 9.3, 15.4, UX §§4.3, 6.2, 6.6. Fleet records own the mechanical
 // details. Motion uses the kernel vehicle edge and mobile interior frame.
 import { bool, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { entity, guestTools, link, names, natural, record, verb } from "../economy-core/authoring";
 import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { travel } from "./travel";
@@ -71,7 +73,7 @@ export const vehiclesV53Meta: PackV53Meta = {
 };
 export { vehiclesV53Meta as v53Meta };
 
-export const vehiclesBlueprint = defineBlueprint({
+export const vehiclesBlueprint = definePackV53({
   id:"vehicles",semver:"2.1.0",dependencies:[],title:"Fleet & Travel",
   description:"Manage travel, passengers, cargo, fuel and repairs.",
   defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+mapGuestHelper+travel,
@@ -147,5 +149,5 @@ export const vehiclesBlueprint = defineBlueprint({
   extendsWorkspace:{target:"kernel:belongings",tableId:"fleet_records",query:"owned",
     subTabs:[{key:"vehicles.owned",label:"Owned Vehicles",specId:"owned"}],
     detailSections:[{key:"vehicles.summary",label:"Open in Fleet & Travel ↗",specId:"owned",query:"owned"}]},
-  viewSpecs:vehicleViews,
-});
+  viewSpecs: [...packViews("vehicles"), ...vehicleViews],
+}, vehiclesV53Meta);

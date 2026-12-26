@@ -143,7 +143,13 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
   }
   for (const v of b.verbs) {
     if (v.authorityTargets) {
-      unique(v.authorityTargets.map(t=>t.arg));
+      // A record argument may name alternative tables. An unqualified
+      // entity target has no table identity and must stand alone.
+      for (const sources of Map.groupBy(v.authorityTargets,t=>t.arg).values()) {
+        if (sources.length===1) continue;
+        if (sources.some(t=>!t.tableId)) throw new TypeError("Name a table for every alternative authority source.");
+        unique(sources.map(t=>(t.blueprintId ?? b.id)+":"+t.tableId));
+      }
       for (const t of v.authorityTargets) {
         if (!declares(v.inputSchema,t.arg) ||
           t.blueprintId && (!t.tableId || t.blueprintId!==b.id && !b.dependencies?.includes(t.blueprintId)) ||

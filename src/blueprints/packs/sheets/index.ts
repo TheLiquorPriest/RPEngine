@@ -1,10 +1,12 @@
 // CORE §§3.3, 9.3 #9 and UX §4. Custom character fields, dependent
 // arithmetic and bounded clocks run in the same guest transaction.
 import { arr, int, map, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { povVerb, type PackV53Meta } from "../v53-domain";
-import { steward, castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
-  record, rules, training, verb } from "./authoring";
+import { steward, castAudiences, companion, details, ledger, metrics, ownerRef, pageSource, parentRef,
+  rules, training, verb } from "./authoring";
 
 const numericFields = map(num()), textFields = map(str());
 const clocks = arr(obj({ id: text, label: text, filled: int({ minimum: 0 }), segments: int({ minimum: 1 }) }));
@@ -39,50 +41,32 @@ const condition = (add: boolean) => verb(add ? "addCondition" : "removeCondition
   add ? "Add a condition" : "Remove a condition", "Change the effects listed on the sheet.", "gm_steward",
   obj({ entityId: text, condition: text }), summary, add ? "addCondition" : "removeCondition");
 const add = condition(true), remove = condition(false);
-const clockForm = form(tick, [record("clockId","Clock","sheets:sheet_clocks"),
-  { key: "delta", label: "Segments to add or remove", kind: "number", step: 1, required: true }], "Change progress");
-const sheetForms = [
-  form(upsert, [{ key: "templateTitle", label: "Sheet title", kind: "text" },
-    { key: "clockName", label: "New clock", kind: "text" },
-    { key: "segments", label: "Clock segments", kind: "number", step: 1, min: 1 },
-    { key: "trait", label: "Trait", kind: "text" }, { key: "description", label: "Trait description", kind: "text" }], "Save sheet"),
-  form(attribute, [{ key: "attribute", label: "Attribute", kind: "text", required: true },
-    { key: "value", label: "Number", kind: "number" }, { key: "description", label: "Text instead", kind: "text" }], "Save attribute"),
-  ...[add,remove].map(action => form(action, [{ key: "condition", label: "Condition", kind: "text", required: true }], action.title)),
-];
 const clockDial = { type: "CycleDial" as const, label: "Progress", segments: 1, filled: 0, currentPhaseLabel: "No clock selected" };
 function dialBindings(path: string) {
   return { "CycleDial.label": path+".label", "CycleDial.filled": path+".filled", "CycleDial.segments": path+".segments",
     "CycleDial.currentPhaseLabel": path+".phase" };
 }
-function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
-  const workspace = hostSlot === "world.systems.workspace", pov = hostSlot === "play.pov.folio";
-  const filters = workspace ? undefined : { ownerEntityId: "$selectedId" };
-  return { hostSlot, specId, title: pov ? "My sheet" : "Character sheets", ...companion,
-    audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : castAudiences,
-    workspace: { archetype: "dossier", query: "sheets", ...(workspace && {detailQuery:"selected"}) },
-    queries: { sheets: { tableId: "character_sheets", sortBy: "sortText", filters, limit: 12 },
-      clocks: { tableId:"sheet_clocks",sortBy:"sortText",limit:50,filters:{parentRecordId:"$pageIds"} },
-      ...(workspace && {selected: { tableId: "character_sheets", filters: { ownerEntityId: "$selectedId" } }}) },
-    $bind: { ...dialBindings("clocks"),
-      "FolioCard.cards.id":"sheets.recordId","FolioCard.cards.title":"sheets.label",
-      "FolioCard.cards.subtitle":"sheets.templateTitle","FolioCard.cards.body":"sheets.fieldSummary",
-      "FolioCard.cards.provenance":"sheets.provenance","FolioCard.cards.flavorCue":"sheets.traitSummary",
-      Attributes: "sheets.fieldSummary", Training: "sheets.traitSummary", Effects: "sheets.badgeLabel",
-      Calculations: "sheets.provenance", Progress: "sheets.clockSummary", Clocks: "sheets.clockCount", Traits: "sheets.traitCount",
-      ...(workspace && {"Selected sheet":"selected.templateTitle","Selected details":"selected.fieldSummary"}) },
-    nodes: [{type:"FolioCard",layout:"grid",cards:[],emptyNotice:{type:"EmptyNotice",
-      title:"No sheet to display",body:"Create a character sheet to see abilities and traits."}},
-      metrics("Traits","Clocks"), clockDial, details("Attributes","Training","Effects","Calculations","Progress"),
-      ledger({ label: "Character", templateTitle: "Sheet", badgeLabel: "Effects", clockSummary: "Clocks" },
-        "No character sheets", "Create a sheet to follow traits, abilities and progress."),
-      ...(workspace ? [details("Selected sheet","Selected details"), ...sheetForms] : pov ? [clockForm] : [])] };
-}
-function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
-  const workspace = hostSlot === "world.systems.workspace";
-  const filters = workspace ? undefined : { ownerEntityId: "$selectedId" };
-  return { hostSlot, specId, title: "Personal clocks", ...companion, audiences: workspace ? workspaceAudiences :
-    hostSlot === "play.pov.folio" ? ["pov_actor"] : castAudiences,
+const traits: BlueprintViewSpecTemplate = {
+  hostSlot: "cast.dossier.tab", specId: "traits", title: "Character sheets", ...companion, audiences: castAudiences,
+  workspace: { archetype: "dossier", query: "sheets" },
+  queries: { sheets: { tableId: "character_sheets", sortBy: "sortText", filters: { ownerEntityId: "$selectedId" }, limit: 12 },
+    clocks: { tableId:"sheet_clocks",sortBy:"sortText",limit:50,filters:{parentRecordId:"$pageIds"} } },
+  $bind: { ...dialBindings("clocks"),
+    "FolioCard.cards.id":"sheets.recordId","FolioCard.cards.title":"sheets.label",
+    "FolioCard.cards.subtitle":"sheets.templateTitle","FolioCard.cards.body":"sheets.fieldSummary",
+    "FolioCard.cards.provenance":"sheets.provenance","FolioCard.cards.flavorCue":"sheets.traitSummary",
+    Attributes: "sheets.fieldSummary", Training: "sheets.traitSummary", Effects: "sheets.badgeLabel",
+    Calculations: "sheets.provenance", Progress: "sheets.clockSummary", Clocks: "sheets.clockCount", Traits: "sheets.traitCount" },
+  nodes: [{type:"FolioCard",layout:"grid",cards:[],emptyNotice:{type:"EmptyNotice",
+    title:"No sheet to display",body:"Create a character sheet to see abilities and traits."}},
+    metrics("Traits","Clocks"), clockDial, details("Attributes","Training","Effects","Calculations","Progress"),
+    ledger({ label: "Character", templateTitle: "Sheet", badgeLabel: "Effects", clockSummary: "Clocks" },
+      "No character sheets", "Create a sheet to follow traits, abilities and progress.")],
+};
+function progress(hostSlot: "play.pov.folio" | "cast.dossier.tab", specId: string): BlueprintViewSpecTemplate {
+  const filters = { ownerEntityId: "$selectedId" };
+  return { hostSlot, specId, title: "Personal clocks", ...companion,
+    audiences: hostSlot === "play.pov.folio" ? ["pov_actor"] : castAudiences,
     workspace: { archetype: "dossier", query: "clocks" },
     // One clock per record, with the same cursor on dials and rows.
     queries: { clocks: { tableId: "sheet_clocks", sortBy: "sortText", limit: 20, filters },
@@ -108,7 +92,7 @@ export const sheetsV53Meta: PackV53Meta = {
 };
 export { sheetsV53Meta as v53Meta };
 
-export const sheetsBlueprint: BlueprintBundle = defineBlueprint({
+export const sheetsBlueprint: BlueprintBundle = definePackV53({
   ...rules("sheets", "Character sheets", "Skills, traits, personal clocks and calculated fields."), semver: "2.1.0",
   components: [{ componentId: "customSheet", schema: sheet }], competenceContributors: ["sheets.traits"],
   tables: [
@@ -132,9 +116,8 @@ export const sheetsBlueprint: BlueprintBundle = defineBlueprint({
       { traitId: opt(text), note: text }, note),
     povVerb("invoke_signature_capability","Use a trait","Apply one of your abilities to the current situation.",
       { traitId: text, intent: text }, note)],
-  viewSpecs: [dossier("world.systems.workspace","characters"), progress("world.systems.workspace","clocks"),
-    dossier("cast.dossier.tab","traits"), progress("cast.dossier.tab","progress"),
-    dossier("play.pov.folio","personal"), progress("play.pov.folio","personalClock")],
+  viewSpecs: [...packViews("sheets"), traits, progress("cast.dossier.tab","progress"),
+    progress("play.pov.folio","personalClock")],
   guestSource: training + pageSource + `
 function calculate(fields, formulas) {
   const definitions = new Map(), visiting = new Set(), values = new Map();
@@ -285,4 +268,4 @@ async function changeCondition(add) {
 async function addCondition() { return changeCondition(true); }
 async function removeCondition() { return changeCondition(false); }
 `,
-});
+}, sheetsV53Meta);

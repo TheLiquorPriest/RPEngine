@@ -1,11 +1,13 @@
 // CORE §§3.3, 6.1, 9.1–9.3 and UX §4. One agenda reducer for off-stage
 // clock ticks, intersecting actors and explicit stewardship. All times are world time.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { entity, natural } from "../economy-core/authoring";
 import { BoardViewSchema } from "../../viewspec";
-import { companion, workspaceAudiences, details, fieldsFor, kernelReads, storyTime, ledger, metrics, ownerRef, pageSource, person, place,
+import { companion, details, fieldsFor, kernelReads, storyTime, metrics, ownerRef, pageSource, person, place,
   placeRef, record, rules, steward, timeline, verb } from "../sheets/authoring";
 
 const position = obj({ x: num(), y: num(), z: num() });
@@ -74,11 +76,10 @@ const controls = [
     { kind: "toggle", key: "meal", label: "Had a meal" },{ kind: "number", key: "restHours", label: "Hours of rest", min: 0 },
     { kind: "number", key: "companyHours", label: "Hours with company", min: 0 }]),
 ];
-function schedule(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): BlueprintViewSpecTemplate {
+function schedule(hostSlot: "cast.dossier.tab" | "gm.desk.panel",specId: string): BlueprintViewSpecTemplate {
   const cast = hostSlot==="cast.dossier.tab";
   const filters = cast ? { ownerEntityId: "$selectedId" } : undefined;
-  return { hostSlot, specId, title: "Daily life", audiences: cast ? ["gm_steward","author_horizon"] :
-      hostSlot === "world.systems.workspace" ? workspaceAudiences : steward, ...companion,
+  return { hostSlot, specId, title: "Daily life", audiences: cast ? ["gm_steward","author_horizon"] : steward, ...companion,
     workspace: { archetype: "board", query: "duties", ...(!cast && { detailQuery: "selected" }) },
     queries: { duties: { tableId: "obligations", sortBy: "sortNum", limit: 20, filters },
       ...(!cast && { selected: { tableId: "obligations", filters: { recordId: "$selectedId" } } }),
@@ -125,7 +126,7 @@ export const castlifeV53Meta: PackV53Meta = {
 };
 export { castlifeV53Meta as v53Meta };
 
-export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
+export const castlifeBlueprint: BlueprintBundle = definePackV53({
   ...rules("castlife","Daily life","Routines, commitments, social and physical needs."),semver: "2.1.0",defaultGranularity: "narrative",
   components: [{ componentId: "routineAgenda", schema: agenda },{ componentId: "physicalNeeds", schema: needs }],
   tables: [
@@ -158,13 +159,7 @@ export const castlifeBlueprint: BlueprintBundle = defineBlueprint({
     { hookId: "cancelCommitments", event: "onEntityDeath", priority: 0,
       minGranularity: "narrative", handlerSource: "cancelCommitments" },
   ],
-  viewSpecs: [schedule("world.systems.workspace","commitments"),schedule("cast.dossier.tab","dailyLife"),
-    schedule("gm.desk.panel","schedule"),
-    { hostSlot: "play.pov.folio", specId: "myDay", title: "My day", audiences: ["pov_actor"], ...companion,
-      queries: { journal: { tableId: "offscreen_beats", filters: { ownerEntityId: "$selectedId" }, sortBy: "sortNum", direction: "desc" } },
-      $bind: { Condition: "journal.needs.statusSummary", "Next commitment": "journal.nextCommitment" },
-      nodes: [details("Condition","Next commitment"),ledger({ title: "Activity", body: "Update" },
-        "No recent activity","Your daily updates appear here.")] }],
+  viewSpecs: [...packViews("castlife"), schedule("cast.dossier.tab","dailyLife"), schedule("gm.desk.panel","schedule")],
   guestSource: kernelReads + pageSource + storyTime + officeAuthorityGuestHelper + `
 async function recordRetinueMember() {
   const {principalEntityId,memberEntityId,retinueId}=args;
@@ -383,4 +378,4 @@ async function simulateOffscreenBeat() {
   return {output,entityPatches,emitEvents,salienceSignals:signals,wordedSummary:output.title+" · "+output.body};
 }
 `,
-});
+}, castlifeV53Meta);

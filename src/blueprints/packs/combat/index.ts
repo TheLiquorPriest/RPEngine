@@ -2,10 +2,12 @@
 // Participants retain their own condition before and after the exchange.
 import { arr, bool, int, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema } from "../../../kernel/types";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintArchetype, type BlueprintBundle } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { BoardViewSchema } from "../../viewspec";
-import { companion, details, fieldsFor, ledger, ownerRef, pageSource, parentRef, person, place, placeRef, record, rules,
+import { companion, fieldsFor, ownerRef, pageSource, parentRef, person, place, placeRef, record, rules,
   steward, timeline, training, verb } from "../sheets/authoring";
 
 const natural = int({ minimum: 0 });
@@ -112,7 +114,7 @@ export const combatV53Meta: PackV53Meta = {
 };
 export { combatV53Meta as v53Meta };
 
-export const combatBlueprint: BlueprintBundle = defineBlueprint({
+export const combatBlueprint: BlueprintBundle = definePackV53({
   ...rules("combat","Encounters","Initiative, actions, protection and recovery in Heartbeat time."),semver: "2.1.0",
   archetypes, bestiaryTables: [{ tableId: "bestiary", schemaRef: "combatantState" }],
   salienceEmitters: [{ emitterId: "combat_wound", maxSlotsPerActor: 2 },{ emitterId: "combat_turn", maxSlotsPerActor: 1 }],
@@ -147,32 +149,10 @@ export const combatBlueprint: BlueprintBundle = defineBlueprint({
   hooks: [{ hookId: "leaveInitiative", event: "onEntityDeath", priority: 0, minGranularity: "narrative", handlerSource: "death" },
     { hookId: "combat_round_advance", event: "onTurnClose", priority: 0, minGranularity: "detailed", handlerSource: "closeTurn" }],
   viewSpecs: [
-    { hostSlot: "world.systems.workspace", specId: "initiative", title: "Encounters", audiences: steward, ...companion,
-      workspace: { archetype: "board", query: "fighters", detailQuery: "selected" },
-      queries: { fighters: { tableId: "combatants", sortBy: "sortNum", direction: "desc", limit: 24,
-        filters: { statusKey: ["waiting","ready","turn","down","dead"] } },
-        selected: { tableId: "combatants", filters: { recordId: "$selectedId" } },
-        acting: { tableId: "combatants", filters: { statusKey: "turn" }, sortBy: "sortNum", direction: "desc" } },
-      $bind: { "BoardView.columns": "acting.board.columns", "ProgressBar.current": "fighters.currentHealth",
-        "ProgressBar.max": "fighters.maxHealth", "Health of": "fighters.label", "Selected wounds": "selected.woundLabel",
-        "Selected cover": "selected.coverLabel", "Current turn": "acting.label" },
-      nodes: [{ type: "BoardView", columns: [], emptyNotice: { type: "EmptyNotice", title: "No active turn", body: "Roll initiative to begin." } },
-        details("Current turn","Health of"),{ type: "ProgressBar", label: "Health", current: 0, max: 1 },
-        ledger({ label: "Participant", initiative: "Initiative", encounterName: "Encounter", status: "Turn", vitality: "Health", stress: "Stress" },
-          "No participants","Start an encounter and choose who joins."),details("Selected wounds","Selected cover"),...controls] },
+    ...packViews("combat"),
     { hostSlot: "gm.desk.panel", specId: "bestiary", title: "Encounter log and bestiary", audiences: steward, ...companion,
       queries: { history: { tableId: "combat_log", sortBy: "sortNum", direction: "desc", limit: 16 } },
       nodes: [timeline("No encounters","Start an encounter to follow each exchange."),...controls] },
-    { ...companion, hostSlot: "world.systems.workspace", audiences: ["gm_steward", "pov_actor"],
-      specId: "encounterHistory", title: "Encounters",
-      workspace: { archetype: "timeline", query: "injuries" },
-      queries: { injuries: { tableId: "combat_log", sortBy: "sortNum", direction: "desc", filters: { statusKey: "condition" } } },
-      $bind: { Condition: "injuries.band" },
-      nodes: [details("Condition"),timeline("No injuries","Your condition appears here during an encounter.")] },
-    { hostSlot: "play.pov.folio", specId: "health", title: "My injuries", audiences: ["pov_actor"], ...companion,
-      queries: { injuries: { tableId: "combat_log", sortBy: "sortNum", direction: "desc",
-        filters: { ownerEntityId: "$selectedId", statusKey: "condition" }, limit: 12 } },
-      $bind: { Condition: "injuries.band" }, nodes: [details("Condition"),timeline("No injuries","Your condition appears here during an encounter.")] },
   ],
   evolveState: 'row => input.tableId === "encounters" ? encounterVisibility(row) : row',
   guestSource: training + pageSource + mapGuestHelper + `
@@ -478,4 +458,4 @@ async function takeAction() {
   return {output:{distanceMeters,attackRoll,total,defense,hit,damage,stress,clarity},wordedSummary,salienceSignals};
 }
 `,
-});
+}, combatV53Meta);

@@ -1,5 +1,5 @@
-// UX §§4.1–4.4 and 6.2. Belongings owns both editors. The folio and
-// dossier show the selected person's layers and active everyday items.
+// UX §§4.1–4.4 and 6.2. Belongings owns both editors. The cast
+// dossier shows the selected person's layers and active everyday items.
 import { castAudiences as workspaceAudiences } from "../sheets/authoring";
 import { choice, form, ledger, metrics, numberField, panel, pick, words, type Panel } from "../economy-core/authoring";
 
@@ -13,12 +13,13 @@ const daily = ledger({title:"Set",itemLabel:"Items",currentCarryGrams:"Weight in
 daily.rowAction={recordArg:"loadoutId",when:{field:"selection",equals:"Saved"},
   button:{type:"ActionButton",label:"Swap outfit",verb:"switchActiveLoadout",variant:"primary",audience:"gm_steward",
     confirm:{title:"Swap outfit?",body:"Wear this set and put away anything it replaces."}}};
-function wardrobe(hostSlot: Panel["hostSlot"],specId: string): Panel {
+function wardrobe(): Panel {
+  const specId = "wardrobe";
   const filters={ownerEntityId:"$selectedId",statusKey:"Wearing"};
   return panel(specId,"Clothing & Everyday Carry","garments",[
     metrics("Layers worn","Warmth"),layers,
     {type:"KeyValueList",entries:[{label:"Active set",value:"—"},{label:"Carrying",value:"—"},{label:"Weight in grams",value:"—"}]},
-  ],{hostSlot,audiences:hostSlot==="play.pov.folio" ? ["pov_actor"] : ["pov_actor","gm_steward","author_horizon"],
+  ],{hostSlot:"cast.dossier.tab",audiences:["pov_actor","gm_steward","author_horizon"],
     workspace:{archetype:"dossier",id:specId,query:"entries"},
     queries:{entries:{...entries,filters},count:{tableId:"garments",aggregate:"count",filters},
       warmth:{tableId:"garments",aggregate:"sum",field:"numB",filters},
@@ -43,5 +44,5 @@ export const outfitViews: Panel[] = [
       numberField("maxCarryGrams","Carry limit in grams"),words("notes","Notes",false),{kind:"toggle",key:"isActive",label:"Wear now"},
     ]),
   ],{audiences:workspaceAudiences}),
-  wardrobe("play.pov.folio","worn"),wardrobe("cast.dossier.tab","wardrobe"),
+  wardrobe(),
 ];

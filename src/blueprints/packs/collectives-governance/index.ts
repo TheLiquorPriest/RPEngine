@@ -2,7 +2,9 @@
 // Appointments project their powers into the kernel's office relations.
 import { arr, bool, int, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { authorityGrantKindSchema, authorityGrantSchema } from "../../../kernel/types";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { bps, entity, guestTools, link, names, natural, positive, record, verb } from "../economy-core/authoring";
 import { guidanceFragments } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, OFFICE_AUTHORITY_GRANTS, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
@@ -67,7 +69,7 @@ export const collectivesGovernanceV53Meta: PackV53Meta = {
 };
 export { collectivesGovernanceV53Meta as v53Meta };
 
-export const collectivesGovernanceBlueprint = defineBlueprint({
+export const collectivesGovernanceBlueprint = definePackV53({
   id:"collectives-governance",semver:"2.1.0",title:"Collectives & Orgs",dependencies:[],
   description:"Set voting rules, appoint officers and track decisions for a group.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
@@ -121,5 +123,5 @@ export const collectivesGovernanceBlueprint = defineBlueprint({
   ],
   hooks:[{hookId:"vacateOffices",event:"onEntityDeath",priority:0,minGranularity:"narrative",
     handlerSource:"async (input, bp) => vacateOffices(input.event.entityId)"}],
-  viewSpecs:governanceViews,
-});
+  viewSpecs: [...packViews("collectives-governance"), ...governanceViews],
+}, collectivesGovernanceV53Meta);

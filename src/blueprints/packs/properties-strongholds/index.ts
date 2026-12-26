@@ -1,8 +1,10 @@
 // CORE §§9, 15.4 and UX §13.3. Tenure, keys, maintenance and the link from a room to its storage.
 import { arr, bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, link, natural, panel, positive, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, link, natural, positive, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { propertySource } from "./domain";
 
@@ -49,7 +51,7 @@ const upkeep = obj({ ...upkeepFields, scheduleId: text, ownerEntityId: text, arr
 const management = { propertyId: text, actorEntityId: text };
 const propertyRef = record("propertyId", "property_records", "cascade");
 
-export const propertiesStrongholdsBlueprint = defineBlueprint({
+export const propertiesStrongholdsBlueprint = definePackV53({
   ...rules(id, "Properties and strongholds", "Manage deeds, leases, access, repairs and storage by room."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + mapGuestHelper + propertySource,
   evolveState: 'row => input.tableId === "property_records" ? projectProperty(row) : row',
@@ -88,7 +90,5 @@ export const propertiesStrongholdsBlueprint = defineBlueprint({
   hooks: [{ hookId: "property_upkeep", event: "onPeriodTick", scheduleId: "property_upkeep",
     priority: 20, minGranularity: "narrative", hookClass: "transactional", handlerSource: "accrueUpkeep" }],
   salienceEmitters: v53Meta.pressureEmitters.map(({emitterId}) => ({emitterId, maxSlotsPerActor: 1})),
-  viewSpecs: [panel("properties","Properties and strongholds","property_records",[
-    ledger({label:"Property",kind:"Kind",securityPosture:"Security"},"No properties here","Deeds and leases appear here when you acquire a property."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

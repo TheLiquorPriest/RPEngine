@@ -1,8 +1,10 @@
 // CORE §15.4, API §13.1 and UX §13.3. The board stores only its owner's notes and links.
 import { arr, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, natural, panel, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, natural, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import type { PackV53Meta } from "../v53-domain";
 import { investigationSource } from "./domain";
 
@@ -41,7 +43,7 @@ const hypothesis = obj({ ...parent, ...theory, hypothesisId: text });
 const refs = [record("boardId","case_boards","cascade"),entity("ownerEntityId")];
 const index = { ownerEntityId: "ownerEntityId", parentRecordId: "boardId" };
 
-export const investigationsMysteriesBlueprint = defineBlueprint({
+export const investigationsMysteriesBlueprint = definePackV53({
   ...rules(id,"Investigations","Pin clues, connect accounts and examine your own theories."),
   components: [], guestSource: guestTools + investigationSource,
   tables: [
@@ -71,7 +73,5 @@ export const investigationsMysteriesBlueprint = defineBlueprint({
       obj({ ...boardFields, boardId: opt(text) }),board,"openBoard"),
   ],
   salienceEmitters: [{ emitterId: "open_contradiction", maxSlotsPerActor: 1 }],
-  viewSpecs: [panel("cases","Investigations","case_boards",[
-    ledger({title:"Case",focusQuestion:"Your question",status:"Status"},"No cases here","Open questions appear here when you begin an investigation."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

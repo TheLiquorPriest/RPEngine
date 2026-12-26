@@ -1,8 +1,10 @@
 // CORE §§9, 15.4 and UX §13.3. Projects track resources set aside and spent, distinct from a bank transfer.
 import { arr, bool, lit, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, names, natural, panel, positive, record } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, names, natural, positive, record } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { endeavorSource } from "./domain";
 
@@ -49,7 +51,7 @@ const project = obj({
 const step = obj({ stepId: text, projectId: text, ordinal: positive, label: text, completed: bool(), note: opt(text) });
 const own = { projectId: text, actorEntityId: text };
 
-export const endeavorsCraftingBlueprint = defineBlueprint({
+export const endeavorsCraftingBlueprint = definePackV53({
   ...rules(id, "Projects and crafting", "Plan work, gather supplies, share tasks and see what remains."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + endeavorSource,
   tables: [
@@ -82,8 +84,5 @@ export const endeavorsCraftingBlueprint = defineBlueprint({
   hooks: [{ hookId: "endeavor_progress", scheduleId: "endeavor_progress", event: "onPeriodTick", priority: 30,
     minGranularity: "narrative", hookClass: "transactional", handlerSource: "periodProgress" }],
   salienceEmitters: v53Meta.pressureEmitters.map(({emitterId}) => ({emitterId, maxSlotsPerActor: 1})),
-  viewSpecs: [panel("projects","Projects and crafting","endeavor_projects",[
-    ledger({title:"Project",progress:"Progress",shortage:"Needed",goalSummary:"Goal"},
-      "No projects here","Work you start will appear here along with the supplies you still need."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

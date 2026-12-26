@@ -1,48 +1,16 @@
 // UX §§4.1–4.4, 6.2, 6.6. All changes live in Fleet & Travel. Belongings
 // and the story panels share its records but expose no vehicle editors.
-import { workspaceAudiences } from "../sheets/authoring";
-import { choice, form, ledger, metrics, numberField, panel, pick, type Panel } from "../economy-core/authoring";
+import { ledger, panel, type Panel } from "../economy-core/authoring";
 
-const vehicle = pick("vehicleRecordId","Vehicle","vehicles:fleet_records");
-const actor = pick("actorEntityId","Person","person");
-const driver = pick("driverEntityId","Driver","person",false);
-const board = form("boardPassenger","Board",[vehicle,actor,choice("role","Role",["driver","crew","passenger"])]);
-const cargo = form("stashInCompartment","Load cargo",[pick("compartmentId","Compartment","vehicles:compartments"),
-  pick("itemEntityId","Item","item container"),pick("actorEntityId","Carried by","person",false)]);
 const vehicles = ledger({label:"Vehicle",placeLabel:"Location",fuelPct:"Fuel or charge (%)",conditionPct:"Condition (%)",statusLabel:"Status"},
   "No vehicles here","Registered vehicles appear here with their location and condition.");
 const fleet = {tableId:"fleet_records",sortBy:"sortText",limit:25} as const;
-const occupants = ledger({vehicleLabel:"Vehicle",label:"Person",role:"Role",placeLabel:"Location",status:"Trip status"},
-  "No one aboard","Board a vehicle in Fleet & Travel to see the trip here.");
 
 export const vehicleViews: Panel[] = [
-  panel("fleet","Fleet & Travel","fleet_records",[
-    metrics("Vehicles","Parked","People aboard"),vehicles,
-    form("moveVehicle","Travel",[vehicle,driver,pick("destinationPlaceId","Destination","place"),
-      numberField("distanceKm","Distance in kilometres"),numberField("fuelUsedPct","Fuel or charge required (%)",0,false,100)]),
-  ],{audiences:workspaceAudiences,workspace:{id:"fleet",title:"Fleet & Travel",archetype:"ledger",query:"fleet",detailQuery:"selected"},
-    queries:{fleet,selected:{tableId:"fleet_records",filters:{recordId:"$selectedId"}},
-      total:{tableId:"fleet_records",aggregate:"count"},parked:{tableId:"fleet_records",aggregate:"count",filters:{statusKey:"parked"}},
-      aboard:{tableId:"passengers",aggregate:"count",filters:{statusKey:"boarded"}}},
-    $agg:{"Vehicles":"total","Parked":"parked","People aboard":"aboard"}}),
-  panel("care","Fleet Management","fleet_records",[
-    vehicles,
-    form("refuelOrCharge","Refuel or charge",[vehicle,numberField("amountPct","Amount to add (%)",1,true,100)]),
-    {type:"Callout",tone:"info",title:"Manage vehicles",
-      body:"Open Fleet & Transit in Full Studio to manage vehicles, passengers and cargo."},
-  ],{queries:{entries:fleet}}),
-  panel("cargo","Cargo spaces","compartments",[
-    ledger({label:"Compartment",itemLabel:"Contents",loadKg:"Load in kilograms",capacityKg:"Capacity in kilograms",lockLabel:"Access"},
-      "No cargo spaces","Choose a vehicle and add a compartment."),cargo],{audiences:workspaceAudiences}),
-  panel("passengers","People aboard","passengers",[occupants,board],{audiences:workspaceAudiences,
-    queries:{entries:{tableId:"passengers",sortBy:"sortText",limit:25,filters:{statusKey:"boarded"}}}}),
   panel("owned","Owned Vehicles","fleet_records",[
     vehicles,{type:"Callout",title:"Open in Fleet & Travel ↗",body:"Manage passengers, cargo and travel in World Systems.",tone:"info"},
   ],{audiences:["gm_steward","pov_actor","author_horizon"],workspace:{id:"owned",archetype:"ledger",query:"owned"},
     queries:{owned:fleet},readOnlyCopy:"Open in Fleet & Travel ↗"}),
-  panel("aboard","On board","passengers",[occupants],{
-    hostSlot:"play.pov.folio",audiences:["pov_actor"],
-    queries:{entries:{tableId:"passengers",filters:{ownerEntityId:"$selectedId",statusKey:"boarded"},limit:25}}}),
   panel("vehicle","Vehicle","fleet_records",[vehicles],{
     hostSlot:"wiki.entity.infobox",audiences:["pov_actor","gm_steward","author_horizon"],entityKindFilter:"vehicle",
     queries:{entries:{...fleet,filters:{targetEntityId:"$selectedId"}}}}),

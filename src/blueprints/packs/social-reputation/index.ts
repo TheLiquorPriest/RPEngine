@@ -1,8 +1,10 @@
 // CORE §§9, 15.3–4 and UX §13.3. Firsthand impressions and heard claims live in the observer's own records.
 import { bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, names, natural, panel } from "../economy-core/authoring";
-import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { entity, guestTools, integer, names, natural } from "../economy-core/authoring";
+import { rules, verb } from "../sheets/authoring";
 import { recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
 import { socialSource } from "./domain";
 
@@ -49,7 +51,7 @@ const publication = { ...article, itemId: text, publishedClockMs: integer };
 const press = union([obj({ ...publication, ...personal }),obj({ ...publication, ...delivery })]);
 const observer = { ownerEntityId: "observerEntityId" };
 
-export const socialReputationBlueprint = defineBlueprint({
+export const socialReputationBlueprint = definePackV53({
   ...rules(id,"Relationships and reputation","Keep personal impressions, trace introductions and follow reports."),
   components: [], guestSource: guestTools + recipientBatchGuestHelper + socialSource,
   tables: [
@@ -84,8 +86,5 @@ export const socialReputationBlueprint = defineBlueprint({
       obj({ ...standingFields, visibleToEntityIds: opt(names) }),standing,"updateStanding"),
   ],
   salienceEmitters: v53Meta.pressureEmitters.map(({emitterId}) => ({emitterId, maxSlotsPerActor: 2})),
-  viewSpecs: [panel("relationships","Relationships and reputation","relationship_impressions",[
-    ledger({targetLabel:"Person",trustBand:"Trust",affectionBand:"Affection",privateSummary:"Impression"},
-      "No impressions here","Your impressions appear here as you get to know people."),
-  ], { audiences: workspaceAudiences })],
-});
+  viewSpecs: packViews(id),
+}, v53Meta);

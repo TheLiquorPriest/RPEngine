@@ -1,7 +1,9 @@
 // CORE §§3.3, 9.3 and UX §§4.3, 6.2. Outfit records describe the same
 // physical items that appear under Belongings, including bags worn as layers.
 import { arr, bool, lit, obj, oneOf, opt, str, union } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { entity, guestTools, integer, natural, verb } from "../economy-core/authoring";
 import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { wardrobe } from "./wardrobe";
@@ -44,7 +46,7 @@ export const outfitsEdcV53Meta: PackV53Meta = {
 };
 export { outfitsEdcV53Meta as v53Meta };
 
-export const outfitsEdcBlueprint = defineBlueprint({
+export const outfitsEdcBlueprint = definePackV53({
   id:"outfits-edc",semver:"2.1.0",dependencies:[],title:"Outfits & Everyday Carry",
   description:"Arrange clothing in layers and save the items to carry together.",
   defaultGranularity:"detailed",defaultRuleBindingPolicy:"log_and_reconcile",
@@ -95,5 +97,5 @@ export const outfitsEdcBlueprint = defineBlueprint({
     joinedColumns:[{key:"outfits-edc.condition",label:"Condition",field:"condition",query:"garments",sortable:false},
       {key:"outfits-edc.concealment",label:"Concealment",field:"concealmentLabel",query:"garments",sortable:false}],
   },
-  viewSpecs:outfitViews,
-});
+  viewSpecs: [...outfitViews, ...packViews("outfits-edc")],
+}, outfitsEdcV53Meta);

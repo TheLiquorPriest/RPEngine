@@ -2,10 +2,12 @@
 // outdoor link's dry values. Only the current local sensation crosses to POV.
 import { arr, bool, int, lit, num, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { portalPermeabilitySchema, type PortalPermeability } from "../../../kernel/types";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { ParcelMapSchema, type NodeOf } from "../../viewspec";
-import { companion, details, fieldsFor, kernelReads, storyTime, metrics, ownerRef, pageSource, parentRef, place, placeRef,
+import { companion, details, kernelReads, storyTime, metrics, ownerRef, pageSource, parentRef, placeRef,
   rules, timeline, verb } from "../sheets/authoring";
 
 type Visual = PortalPermeability["visual"]["state"];
@@ -83,7 +85,6 @@ function skyMetrics() {
   row.items[2].unit = "m";
   return row;
 }
-const conditions = Object.keys(weatherConditions).map(id => ({ id, label: id.replaceAll("_"," ") }));
 const indexMap = { placeId: "placeId", statusKey: "condition", sortNum: "observedAt", sortText: "label" };
 const regionQuery = { tableId: "region_weather", sortBy: "sortNum", direction: "desc", limit: 10 } as const;
 const skyMap: NodeOf<"ParcelMap"> = {
@@ -114,7 +115,7 @@ export const weatherV53Meta: PackV53Meta = {
 };
 export { weatherV53Meta as v53Meta };
 
-export const weatherBlueprint: BlueprintBundle = defineBlueprint({
+export const weatherBlueprint: BlueprintBundle = definePackV53({
   ...rules("weather","Weather","Local skies, forecasts, outdoor visibility and sound."), semver: "2.1.0", defaultGranularity: "narrative",
   components: [{ componentId: "weatherState", schema: weatherState, audiences: [...steward] },
     { componentId: "localSky", schema: union([obj(current),obj({ observed: lit(false) })]) }],
@@ -140,22 +141,7 @@ export const weatherBlueprint: BlueprintBundle = defineBlueprint({
       minGranularity: "narrative", handlerSource: "arrivalSky" },
   ],
   viewSpecs: [
-    { hostSlot: "world.systems.workspace", specId: "weatherCourse", title: "Weather and forecasts",
-      audiences: ["gm_steward"], ...companion, workspace: { archetype: "timeline", query: "forecast" },
-      queries: { forecast: { tableId: "forecasts", sortBy: "sortNum", limit: 20, filters: { statusKey: "planned" } }, sky: regionQuery },
-      $bind: { ...skyBindings, "CycleDial.segments": "sky.courseLength", "CycleDial.filled": "sky.completed",
-        "CycleDial.currentPhaseLabel": "sky.phase" },
-      nodes: [skyMetrics(),details("Region","Sky","Background noise"),
-        { type: "CycleDial", label: "Weather course", segments: 1, filled: 0, currentPhaseLabel: "No forecast" },
-        timeline("No scheduled changes","Set a regional forecast or advance the weather with the seasons."),
-        fieldsFor(set,[place(),{ kind: "entity", key: "condition", label: "Sky", required: true,
-          options: conditions },
-          { kind: "number", key: "temperatureC", label: "Temperature in °C" },
-          { kind: "number", key: "windKph", label: "Wind in kilometers per hour", min: 0 },
-          { kind: "entity", key: "nextCondition", label: "Next sky", options: conditions },
-          { kind: "number", key: "hoursFromNow", label: "Hours until the change", min: 1 },
-          { kind: "entity_query", key: "observerEntityIds", label: "Observers", entityKinds: ["person"], allowMultiple: true }]),
-        fieldsFor(advance,[place()]),fieldsFor(apply,[place()])] },
+    ...packViews("weather"),
     { hostSlot: "world.atlas.lens", specId: "localWeather", title: "Regional weather", audiences: [...steward], ...companion,
       workspace: { archetype: "spatial_overlay", geometryMode: "node_route_map", query: "sky" },
       queries: { sky: regionQuery, mapped: { ...regionQuery, filters: { tags: "Mapped" }, limit: 1 } },
@@ -163,15 +149,6 @@ export const weatherBlueprint: BlueprintBundle = defineBlueprint({
         "ParcelMap.parcels": "mapped.map.parcels", "ParcelMap.gridMeta": "mapped.map.gridMeta" },
       nodes: [skyMetrics(),details("Region","Sky","Background noise","Unusual weather"),skyMap,
         timeline("No weather reports","Set local conditions to see their reach here.")] },
-    { ...companion, hostSlot: "world.systems.workspace", audiences: ["gm_steward", "pov_actor"],
-      specId: "observedWeather", title: "Local weather",
-      workspace: { archetype: "timeline", query: "sky" },
-      queries: { sky: { tableId: "sensory_conditions", sortBy: "sortNum", direction: "desc" } },
-      $bind: { ...skyBindings, title: "sky.label", body: "sky.sensorySummary" },
-      nodes: [skyMetrics(),details("Sky","Background noise"),timeline("No observations yet","Conditions appear here as you notice them.")] },
-    { hostSlot: "play.pov.folio", specId: "outside", title: "Outside", audiences: ["pov_actor"], ...companion,
-      queries: { sky: { tableId: "sensory_conditions", filters: { ownerEntityId: "$selectedId" } } },
-      $bind: skyBindings, nodes: [skyMetrics(),details("Sky","Background noise")] },
   ],
   evolveState: 'row => input.tableId === "forecasts" ? forecastVisibility(row) : row',
   guestSource: kernelReads + pageSource + storyTime + mapGuestHelper + `
@@ -350,4 +327,4 @@ async function applyPortalSensoryModifiers() {
   return {output:{portalModifiers},portalModifiers,wordedSummary:old.label+" · "+old.acousticSummary};
 }
 `,
-});
+}, weatherV53Meta);

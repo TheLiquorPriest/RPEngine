@@ -1,9 +1,11 @@
 // CORE §§3.3, 9.3 #10 and UX §4. The odds and the committed card share
 // a single calculation. Only a committed trial supplies a timeline projection.
 import { arr, bool, int, map, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { povVerb, type PackV53Meta } from "../v53-domain";
-import { castAudiences, companion, workspaceAudiences, details, form, ledger, metrics, ownerRef, pageSource, parentRef,
+import { castAudiences, companion, details, ledger, metrics, ownerRef, pageSource, parentRef,
   rules, timeline, training, verb } from "../sheets/authoring";
 
 const abilities = ["might", "agility", "stamina", "reason", "intuition", "presence"] as const;
@@ -51,38 +53,19 @@ const rest = verb("completeRest", "Complete rest", "Restore expended spell slots
   obj({ entityId: text }), obj({ restored: capacity, slotSummary: text }), "completeRest");
 const effect = verb("apply_condition", "Change a condition", "Add or remove a named modifier.", "gm_steward",
   obj({ entityId: text, condition: text, remove: opt(bool()), value: opt(int()), target: opt(text) }), profile, "condition");
-const trials = [check, resist].map(v => form(v, [
-  ...(v === resist ? [{ key: "save", label: "Saving throw", kind: "enum" as const, options: [...saves], required: true }] :
-    [{ key: "skill", label: "Skill", kind: "text" as const }, { key: "ability", label: "Ability", kind: "enum" as const, options: [...abilities] }]),
-  { key: "dc", label: "Difficulty", kind: "number", required: true, step: 1 },
-  { key: "advantage", label: "Advantage", kind: "toggle" }, { key: "disadvantage", label: "Disadvantage", kind: "toggle" },
-], "Roll"));
-function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string): BlueprintViewSpecTemplate {
-  const workspace = hostSlot === "world.systems.workspace", pov = hostSlot === "play.pov.folio";
-  return { hostSlot, specId, title: "Trials and training", ...companion,
-    audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : castAudiences,
-    workspace: { archetype: "dossier", query: "profiles" },
-    queries: { profiles: { tableId: "ability_profiles", sortBy: "sortText", limit: 16,
-      ...(!workspace && { filters: { ownerEntityId: "$selectedId" } }) } },
-    $bind: { Fortitude: "profiles.saves.fortitude", Reflex: "profiles.saves.reflex", Will: "profiles.saves.will",
-      Abilities: "profiles.abilitySummary", Skills: "profiles.skillSummary", Conditions: "profiles.conditionLabel",
-      "Spell slots": "profiles.slotSummary", Proficiency: "profiles.proficiencyBonus" },
-    nodes: [metrics("Fortitude","Reflex","Will"), details("Abilities","Skills","Conditions","Proficiency","Spell slots"),
-      ledger({ label: "Character", abilitySummary: "Abilities", skillSummary: "Skills", slotSummary: "Spell slots" },
-        "No training recorded", "Set ability scores to begin making checks."),
-      ...(pov ? [...trials, form(spend,[{ kind: "number", key: "level", label: "Spell level", min: 1, step: 1, required: true }],"Spend slot"),
-        form(rest,[],"Restore slots")] : workspace ? [
-        form(setup, [...abilities.map(key => ({ kind: "number" as const, key, label: key[0].toUpperCase()+key.slice(1), step: 1 })),
-          { kind: "number", key: "proficiencyBonus", label: "Proficiency bonus", min: 0, step: 1 },
-          { kind: "text", key: "skillName", label: "Skill" },
-          { kind: "enum", key: "skillAbility", label: "Ability for this skill", options: [...abilities] },
-          { kind: "number", key: "skillRank", label: "Skill rank", min: 0, step: 1 },
-          { kind: "number", key: "skillBonus", label: "Other training bonus", step: 1 },
-          { kind: "number", key: "slotLevel", label: "Spell level", min: 1, step: 1 },
-          { kind: "number", key: "slotCapacity", label: "Slots at this level", min: 0, step: 1 }],"Save training"),
-        form(effect,[{ kind: "text", key: "condition", label: "Condition", required: true },
-          { kind: "number", key: "value", label: "Modifier", step: 1 }, { kind: "toggle", key: "remove", label: "Remove" }],"Save effect")] : [])] };
-}
+
+const trainingPanel: BlueprintViewSpecTemplate = {
+  hostSlot: "cast.dossier.tab", specId: "training", title: "Trials and training", ...companion, audiences: castAudiences,
+  workspace: { archetype: "dossier", query: "profiles" },
+  queries: { profiles: { tableId: "ability_profiles", sortBy: "sortText", limit: 16,
+    filters: { ownerEntityId: "$selectedId" } } },
+  $bind: { Fortitude: "profiles.saves.fortitude", Reflex: "profiles.saves.reflex", Will: "profiles.saves.will",
+    Abilities: "profiles.abilitySummary", Skills: "profiles.skillSummary", Conditions: "profiles.conditionLabel",
+    "Spell slots": "profiles.slotSummary", Proficiency: "profiles.proficiencyBonus" },
+  nodes: [metrics("Fortitude","Reflex","Will"), details("Abilities","Skills","Conditions","Proficiency","Spell slots"),
+    ledger({ label: "Character", abilitySummary: "Abilities", skillSummary: "Skills", slotSummary: "Spell slots" },
+      "No training recorded", "Set ability scores to begin making checks.")],
+};
 
 export const d20V53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
@@ -103,7 +86,7 @@ export const d20V53Meta: PackV53Meta = {
 };
 export { d20V53Meta as v53Meta };
 
-export const d20Blueprint: BlueprintBundle = defineBlueprint({
+export const d20Blueprint: BlueprintBundle = definePackV53({
   ...rules("d20", "Trials and training", "Abilities, skills, saving throws and the odds of a trial."), semver: "2.1.0",
   competenceContributors: ["d20.skills"],
   components: [{ componentId: "d20Sheet", schema: sheet }, { componentId: "trialCard", schema: card }],
@@ -122,7 +105,7 @@ export const d20Blueprint: BlueprintBundle = defineBlueprint({
     povVerb("toggle_situational_modifier","Change circumstances","Apply or set aside an available situational modifier.",
       {modifierId:text,enabled:bool()},obj({modifierId:text,enabled:bool()})),
     verb("preview_odds", "Check the odds", "Chance of success with each contribution.", "pov_actor", trial, odds, "preview")],
-  viewSpecs: [dossier("world.systems.workspace","abilities"),dossier("cast.dossier.tab","training"),dossier("play.pov.folio","attempt"),
+  viewSpecs: [...packViews("d20"), trainingPanel,
     { hostSlot: "timeline.receipt.card", specId: "trial", title: "Trial results", audiences: castAudiences, ...companion,
       queries: { checks: { tableId: "skill_checks", sortBy: "sortNum", direction: "desc", limit: 12 } },
       $bind: { title: "checks.label", body: "checks.body", Modifiers: "checks.breakdown",
@@ -309,4 +292,4 @@ async function trialRoll(isSave) {
 async function rollCheck() { return trialRoll(false); }
 async function rollSavingThrow() { return trialRoll(true); }
 `,
-});
+}, d20V53Meta);

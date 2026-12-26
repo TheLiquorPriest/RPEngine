@@ -62,7 +62,7 @@ const events = {
 export const calendarViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "calendar", title: "Calendar & Weather", hostSlot: "world.systems.workspace",
-    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    audiences: ["pov_actor", "gm_steward"],
     extendsWorkspace: { target: "caseboard-vows-calendar:caseboard", tabId: "calendar", priority: 20 },
     queries: {
       local, sky, events,
@@ -119,7 +119,7 @@ export const calendarViewsV3: readonly ViewSpecV3Document[] = [
   }),
   defineViewSpecV3({
     ...base, specId: "culture", title: "Culture & Languages", hostSlot: "world.systems.workspace",
-    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    audiences: ["pov_actor", "gm_steward"],
     extendsWorkspace: { target: "caseboard-vows-calendar:caseboard", tabId: "culture", priority: 30 },
     queries: {
       fluency: { tableId: "language_fluency", filters: mine, lens: "presumed_self", sortBy: "sortText", limit: 25 },

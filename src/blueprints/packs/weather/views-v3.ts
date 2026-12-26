@@ -88,7 +88,7 @@ export const weatherViewsV3: readonly ViewSpecV3Document[] = [
   {
     ...identity, specId: "weather", title: "Weather", hostSlot: "world.systems.workspace",
     extendsWorkspace: { target: "atlas-maps:atlas", tabId: "weather", priority: 30 },
-    audiences: ["pov_actor", "gm_steward", "author_horizon"], mapOverlayProjections: [weatherOverlay],
+    audiences: ["pov_actor", "gm_steward"], mapOverlayProjections: [weatherOverlay],
     queries: {
       sky,
       outlook: { tableId: "forecasts", lens: "witnessed_only", filters: { placeId: "$activePlaceId" },

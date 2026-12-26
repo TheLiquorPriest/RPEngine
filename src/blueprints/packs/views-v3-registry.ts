@@ -1,5 +1,7 @@
 // CORE-LOGIC-SPEC §15.4, UX-SPEC §13.3. Canonical barrel indexing all 19 first-party
 // ViewSpec v3 pack view suites across the 8 Showcase POV Workspaces.
+import { validateDeclaration } from "../viewspec";
+import type { FirstPartyBlueprintId } from "./index";
 import { calendarViewsV3 } from "./calendar-culture/views-v3";
 import { castlifeViewsV3 } from "./castlife/views-v3";
 import { governanceGraphViewsV3 } from "./collectives-governance/views-graph";
@@ -26,7 +28,7 @@ import type {
   WorkspaceAppId,
 } from "./views-v3-contract";
 
-export const VIEWS_V3_BY_BLUEPRINT: Readonly<Record<string, readonly ViewSpecV3Document[]>> = {
+export const VIEWS_V3_BY_BLUEPRINT: Readonly<Record<FirstPartyBlueprintId, readonly ViewSpecV3Document[]>> = {
   "travel-tactics": travelTacticsViewsV3,
   "properties-strongholds": propertiesStrongholdsViewsV3,
   weather: weatherViewsV3,
@@ -47,6 +49,12 @@ export const VIEWS_V3_BY_BLUEPRINT: Readonly<Record<string, readonly ViewSpecV3D
   "oaths-quests": oathsViewsV3,
   "calendar-culture": calendarViewsV3,
 };
+
+// Validate authored, readonly documents against the host grammar before
+// including them in a bundle. Forge also checks the mounted verbs and peers.
+export function packViews(id: FirstPartyBlueprintId) {
+  return VIEWS_V3_BY_BLUEPRINT[id].map(view => validateDeclaration(view));
+}
 
 export const ALL_VIEWS_V3: readonly ViewSpecV3Document[] = Object.values(VIEWS_V3_BY_BLUEPRINT).flat();
 

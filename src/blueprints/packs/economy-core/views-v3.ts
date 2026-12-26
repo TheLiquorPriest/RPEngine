@@ -94,7 +94,7 @@ const accounts = { tableId: "accounts", lens: "presumed_self", filters: { ...min
 export const economyViewsV3: readonly ViewSpecV3Document[] = [
   defineViewSpecV3({
     ...base, specId: "money", title: "Finances, Banking & Holdings", hostSlot: "world.systems.workspace",
-    audiences: ["pov_actor", "gm_steward", "author_horizon"],
+    audiences: ["pov_actor", "gm_steward"],
     queries: {
       accounts, spendable, due,
       active: { tableId: "accounts", lens: "presumed_self", aggregate: "count", filters: { ...mine, tags: "Customer account", statusKey: "active" } },

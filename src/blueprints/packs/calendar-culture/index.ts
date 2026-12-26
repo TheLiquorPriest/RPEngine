@@ -1,8 +1,10 @@
 // CORE §9.1–9.3 #8, CR1.7 and UX §4. Cultural rules live over a reality's
 // clock. Only configuration and ticks publish a new head projection.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { defineBlueprint, defineBlueprintTable, id, text, type BlueprintBundle } from "../../sdk/schema";
-import { companion, details, fieldsFor, kernelReads, ownerRef, pageSource, parentRef, place, placeRef, rules as pack,
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, id, text, type BlueprintBundle } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
+import { companion, details, kernelReads, ownerRef, pageSource, parentRef, placeRef, rules as pack,
   steward, timeline, verb } from "../sheets/authoring";
 import { entity, link } from "../economy-core/authoring";
 import { povVerb, type PackV53Meta } from "../v53-domain";
@@ -90,7 +92,7 @@ export const calendarCultureV53Meta: PackV53Meta = {
 };
 export { calendarCultureV53Meta as v53Meta };
 
-export const calendarCultureBlueprint: BlueprintBundle = defineBlueprint({
+export const calendarCultureBlueprint: BlueprintBundle = definePackV53({
   ...pack("calendar-culture","Calendar and customs","Local dates, workdays, festivals and pay periods."),
   semver: "2.1.0", defaultGranularity: "narrative", guestSource: kernelReads + pageSource + calendarSource,
   evolveState: "evolveCalendar",
@@ -132,43 +134,9 @@ export const calendarCultureBlueprint: BlueprintBundle = defineBlueprint({
   hooks: [{ hookId: "calendar_day", event: "onPeriodTick", scheduleId: "calendar_day", priority: 0,
     minGranularity: "narrative", handlerSource: "advanceCalendarDate" }],
   viewSpecs: [
-    { ...companion, hostSlot: "world.systems.workspace", specId: "calendar", title: "Calendar and customs", audiences: steward,
-      workspace: { archetype: "timeline", query: "events", detailQuery: "selected" },
-      queries: { local, events: { tableId: "scheduled_events", sortBy: "sortNum", limit: 20 },
-        selected: { tableId: "scheduled_events", filters: { recordId: "$selectedId" } },
-        customs: { tableId: "cultural_norms", sortBy: "sortText" } },
-      $bind: { ...dateBindings, Workweek: "customs.workweek", "Pay cycle": "customs.payCycle", "Selected event": "selected.body" },
-      nodes: [...dateNodes(),details("Workweek","Pay cycle"),timeline("No events","Schedule a gathering or a recurring duty."),
-        details("Selected event"),
-        fieldsFor(configure,[place(),{ key: "name", kind: "text", label: "Calendar name" },
-          { key: "kind", kind: "entity", label: "Calendar", options: [{ id: "gregorian", label: "Gregorian" },
-            { id: "custom", label: "Existing custom calendar" }], required: true },
-          { key: "offsetMinutes", kind: "number", label: "Local offset in minutes", step: 1 },
-          { key: "observerEntityIds", kind: "entity_query", label: "Observers", entityKinds: ["person"], allowMultiple: true }]),
-        fieldsFor(observe,[place(),{ key: "name", kind: "text", label: "Name", required: true },
-          { key: "kind", kind: "entity", label: "Rule", required: true, options: [{ id: "fixed", label: "Fixed date" },
-            { id: "nth_weekday", label: "Weekday of the month" },{ id: "easter", label: "Easter" },{ id: "relative", label: "From another holiday" }] },
-          ...["Month","Day","Weekday","Nth"].map(label=>({ key: label.toLowerCase(), kind: "number" as const, label, step: 1 })),
-          { key: "relativeTo", kind: "text", label: "Other holiday name" },
-          { key: "offsetDays", kind: "number", label: "Days before or after", step: 1 }, { key: "holiday", kind: "toggle", label: "Day off" }]),
-        fieldsFor(schedule,[place(),{ key: "name", kind: "text", label: "Event name", required: true },
-          { key: "kind", kind: "entity", label: "When due", required: true, options: [{ id: "timeDue", label: "Request a decision" },
-            { id: "standingRun", label: "Run a standing action" }] },
-          { key: "ownerEntityId", kind: "entity_query", entityKinds: ["person"], label: "Character" },
-          { key: "description", kind: "text", label: "Details" },
-          { key: "hoursFromNow", kind: "number", label: "Hours from now", min: 0, required: true }]),
-        fieldsFor(advance,[place(),{ key: "days", kind: "number", label: "Days to advance", min: 1, step: 1 }])] },
+    ...packViews("calendar-culture"),
     { ...companion, hostSlot: "world.atlas.lens", specId: "localCalendar", title: "Local calendars", audiences: steward,
       queries: { local }, $bind: { ...dateBindings, title: "local.name", body: "local.date.localDate" },
       nodes: [...dateNodes(),timeline("No local calendars","Set a calendar for a place.")] },
-    { ...companion, hostSlot: "world.systems.workspace", audiences: ["gm_steward", "pov_actor"],
-      specId: "observedCalendar", title: "Calendar and customs",
-      workspace: { archetype: "timeline", query: "local" },
-      queries: { local: { tableId: "calendars", filters: { statusKey: "observed" }, sortBy: "sortText" } },
-      $bind: { ...dateBindings, title: "local.name", body: "local.date.localDate" },
-      nodes: [...dateNodes(),timeline("No dates yet","Local dates appear here as you learn them.")] },
-    { ...companion, hostSlot: "play.pov.folio", specId: "today", title: "Today", audiences: ["pov_actor"],
-      queries: { local: { tableId: "calendars", filters: { ownerEntityId: "$selectedId", statusKey: "observed" } } },
-      $bind: dateBindings, nodes: dateNodes() },
   ],
-});
+}, calendarCultureV53Meta);

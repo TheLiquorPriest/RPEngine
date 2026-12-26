@@ -3,9 +3,11 @@
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { MAP_BACKINGS, MAP_SCALES, mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { portalPermeabilitySchema } from "../../../kernel/types";
-import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
+import { definePackV53 } from "../../sdk/declarations";
+import { defineBlueprintTable, text, type BlueprintBundle } from "../../sdk/schema";
+import { packViews } from "../views-v3-registry";
 import { ParcelMapSchema, SpatialGeometryModeSchema as geometryMode } from "../../viewspec";
-import { companion, workspaceAudiences, details, fieldsFor, kernelReads, ledger, pageSource, parentRef, person, place, placeRef, record, rules, steward, verb } from "../sheets/authoring";
+import { kernelReads, pageSource, parentRef, placeRef, rules, verb } from "../sheets/authoring";
 
 const gridScaleMeters = oneOf([0.74, 1, 1.5]);
 const terrainKind = oneOf(["road", "cobble", "mud", "forest", "mountain", "interior"]);
@@ -44,48 +46,6 @@ const set = verb("setTacticalStance","Set stance","Project reach, light and post
 const resolve = verb("resolveEncounterDistance","Measure separation","Compare visibility and reach between two positions.",
   "gm_steward",obj({ actorEntityId: text, targetEntityId: text, routeId: opt(text) }),
   obj({ distanceMeters: distance, inReach: bool(), visible: bool(), geometryMode }),"resolveEncounterDistance");
-const modes = ["metric_grid","hex_grid","node_route_map"] as const;
-const geometry = { kind: "entity" as const, key: "geometryMode", label: "Map", required: true,
-  options: modes.map((id,i)=>({ id, label: ["Floor plan","Hexes","Route map"][i] })) };
-const actor = person("actorEntityId","Traveler"), route = record("routeId","Route","travel-tactics:routes");
-const controls = [
-  fieldsFor(plan,[actor,place("fromPlaceId","From"),place("toPlaceId","Destination"),geometry,
-    { key: "name", kind: "text", label: "Route name" },
-    { key: "pace", kind: "enum", label: "Pace", options: ["cautious","normal","forced"] },
-    { key: "terrainKind", kind: "enum", label: "Terrain", options: ["road","cobble","mud","forest","mountain","interior"] },
-    { key: "lightingLevel", kind: "enum", label: "Light", options: ["bright","dim","dark"] },
-    { key: "way", kind: "enum", label: "Travel by", options: ["walk","road","offroad","water","air"] },
-    { key: "distanceKm", kind: "number", label: "Distance in kilometers", required: true, min: 0 },
-    { key: "baseSpeedKph", kind: "number", label: "Kilometers per hour", min: 0 },
-    { key: "cost", kind: "number", label: "Travel cost", min: 0 },
-    { key: "weatherMultiplier", kind: "number", label: "Weather time multiplier", min: 0 },
-    { key: "daylightMultiplier", kind: "number", label: "Daylight time multiplier", min: 0 }]),
-  fieldsFor(advance,[actor,route]),
-  fieldsFor(set,[actor,geometry,{ key: "stance", label: "Stance", kind: "enum", required: true,
-    options: ["standing","crouched","prone","kneeling","mounted"] },
-    { key: "gridScaleMeters", label: "Meters per space", kind: "number" },
-    { key: "reachMeters", label: "Reach in meters", kind: "number", min: 0 },
-    { key: "q", label: "Hex column", kind: "number", step: 1 },{ key: "r", label: "Hex row", kind: "number", step: 1 },
-    { key: "lightingLevel", label: "Light", kind: "enum", options: ["bright","dim","dark"] }]),
-  fieldsFor(resolve,[actor,person("targetEntityId","Other character"),{ ...route, required: false }]),
-];
-const mapFields = ["geometryMode","parcels","routes","gridMeta","hexMeta","tokens","lenses","portals","focusOverlay"];
-function panel(hostSlot: BlueprintViewSpecTemplate["hostSlot"],specId: string): BlueprintViewSpecTemplate {
-  const workspace = hostSlot==="world.systems.workspace", pov = hostSlot==="play.pov.folio";
-  return { hostSlot, specId, ...companion, title: pov ? "My journey" : "Travel and tactics", audiences: workspace ? workspaceAudiences : pov ? ["pov_actor"] : steward,
-    workspace: { archetype: "spatial_overlay", geometryMode: "node_route_map", query: "routes", detailQuery: "waypoints" },
-    queries: { routes: { tableId: "routes", sortBy: "sortText", limit: 10,
-      ...(pov && { filters: { ownerEntityId: "$selectedId" } }) },
-      waypoints: { tableId: "waypoints", sortBy: "sortNum", filters: { parentRecordId: "$selectedId", statusKey: "ahead" } } },
-    $bind: { ...Object.fromEntries(mapFields.map(key=>["ParcelMap."+key,"routes.map."+key])),
-      "Next stop": "routes.nextStop", "Hours left": "routes.remainingHours", "Visibility in meters": "routes.sightlineMeters" },
-    nodes: [{ type: "ParcelMap", geometryMode: "node_route_map", hexMeta: { radius: 1, orientation: "pointy" }, routes: [],
-      gridMeta: { width: 16, height: 6, scaleMeters: 1 },
-      parcels: [{ id: "origin", label: "Choose a route", x: 1, y: 1, width: 14, height: 4, anchorZone: "Start" }],
-      portals: [], tokens: [], lenses: [] },details("Next stop","Hours left","Visibility in meters"),
-      ledger({ label: "Route", traveler: "Traveler", status: "Progress", remainingKm: "Kilometers left", totalCost: "Cost" },
-        "No journeys planned","Choose a traveler and a destination to estimate a route."),...(workspace ? controls : [])] };
-}
 const indexMap = { ownerEntityId: "actorEntityId", placeId: "placeId", statusKey: "status", sortText: "label" };
 const mapContext = {
   scale:oneOf(MAP_SCALES),backing:oneOf(MAP_BACKINGS),imageAssetId:opt(text),metersPerPixel:opt(positive),
@@ -117,7 +77,7 @@ export const travelTacticsV53Meta: PackV53Meta = {
 };
 export { travelTacticsV53Meta as v53Meta };
 
-export const travelTacticsBlueprint: BlueprintBundle = defineBlueprint({
+export const travelTacticsBlueprint: BlueprintBundle = definePackV53({
   ...rules("travel-tactics","Travel and tactics","Travel time, visibility and reach on three kinds of map."), semver: "2.1.0",
   components: [{ componentId: "tacticalGrid", schema: grid }],
   tables: [
@@ -144,7 +104,7 @@ export const travelTacticsBlueprint: BlueprintBundle = defineBlueprint({
       {layerId:text,visible:bool()},preferences),
     povVerb("set_active_travel_mode","Choose how to travel","Set your usual travel mode for new journeys.",{way},preferences),
   ],
-  viewSpecs: [panel("world.systems.workspace","journeys"),panel("world.atlas.lens","route"),panel("play.pov.folio","estimate")],
+  viewSpecs: packViews("travel-tactics"),
   evolveState: 'row => ["map_pins","fog_snapshots"].includes(input.tableId) ? pinGeometry(row) : row',
   guestSource: kernelReads + pageSource + mapGuestHelper + `
 function pinGeometry(row) {
@@ -373,4 +333,4 @@ async function resolveEncounterDistance() {
     wordedSummary:distanceMeters.toFixed(2)+" meters apart"};
 }
 `,
-});
+}, travelTacticsV53Meta);
