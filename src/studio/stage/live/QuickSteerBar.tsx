@@ -146,7 +146,7 @@ export function QuickSteerBar({desk,focus,intent,invoke,multiple,pending}:SteerP
   </section>;
 }
 
-const states:Record<CommandReceiptView["status"],string>={
+export const states:Record<CommandReceiptView["status"],string>={
   waiting_to_send:"Waiting to send",held_at_seat:"Held at seat",delivered_to_model:"Delivered to model",
   acted_on:"Acted on",verify_status:"Needs check",needs_check:"Needs check",rejected:"Rejected",
   withdrawn:"Withdrawn",applied:"Applied",resolved:"Resolved",

@@ -13,6 +13,7 @@ export interface Speaker {
   portraitSha256?: string;
 }
 export interface Beat {
+  artifacts?:readonly import("../../blueprints/artifacts").DiegeticArtifact[];
   playerChannel?: "action" | "speech";
   authorName?: string;
   beatIndex: number;
@@ -114,6 +115,7 @@ export interface ActiveTurnSnapshot {
   readonly canStop: boolean;
   readonly completedBeats: readonly {
     readonly beatIndex: number;
+    readonly artifacts?:readonly import("../../blueprints/artifacts").DiegeticArtifact[];
     readonly partName: string;
     readonly proseLiteral: string;
     readonly speakerSpans: readonly Speaker[];

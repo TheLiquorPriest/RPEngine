@@ -37,16 +37,29 @@ export function useViewport() {
 
 // Editors own their saved baseline. An in-flight save must finish before its
 // editor can be discarded, including on hardware Back and hash navigation.
+// Use the original submitter so validation, revision checks, errors and
+// the editor's success/close behavior stay with the owning form.
+function saveForm(form:HTMLFormElement|null) {
+  if (!form) return;
+  const buttons=Array.from(form.querySelectorAll<HTMLButtonElement>('button[type="submit"],button:not([type])'))
+    .filter(button=>button.form===form && /^save\b/i.test(button.textContent?.trim() ?? ""));
+  if (buttons.length!==1 || buttons[0].matches(":disabled")) return;
+  return ()=>{if (form.isConnected && !buttons[0].matches(":disabled")) form.requestSubmit(buttons[0]);};
+}
+
 type Switch = (next:()=>void)=>void;
 export function useTransitionGuard() {
-  const [pending,ask]=useState<{next:()=>void;busy:boolean}>();
+  const [pending,ask]=useState<{next:()=>void;busy:boolean;save?:()=>void}>();
   const registry=useMemo(()=>{
-    const editors=new Map<symbol,boolean>();
+    const editors=new Map<symbol,{busy:boolean;save?:()=>void}>();
     const inputs=new Set<HTMLElement>();
     const guard:Switch=next=>{
       for (const field of inputs) if (!field.isConnected) inputs.delete(field);
-      if (editors.size || inputs.size) ask({next,busy:[...editors.values()].some(Boolean)});
-      else next();
+      if (!editors.size && !inputs.size) return next();
+      const forms=new Set([...inputs].map(input=>input.closest("form")));
+      const owners=[...editors.values()];
+      const save=owners.length===1 ? owners[0].save : owners.length===0 && forms.size===1 ? saveForm([...forms][0]) : undefined;
+      ask({next,busy:owners.some(editor=>editor.busy),save});
     };
     return {editors,inputs,guard};
   },[]);
@@ -76,26 +89,28 @@ export function useTransitionGuard() {
     };
   },[registry]);
   const stay=()=>ask(undefined);
-  return {registry,dialog:pending && <Dialog title={pending.busy?"Saving edits":"Discard unsaved edits?"} close={stay}>
+  return {registry,dialog:pending && <Dialog title={pending.busy?"Saving edits":"Unsaved edits"} close={stay}>
     <p>{pending.busy?"Wait for the save to finish before switching.":"Switching will discard your unsaved changes."}</p>
-    <div class="row"><button onClick={stay}>Stay Here</button>
+    <div class="row">
+      {!pending.busy && pending.save && <button class="primary" onClick={()=>{stay();pending.save?.();}}>Save</button>}
+      <button onClick={stay}>Keep Draft</button>
       {!pending.busy && <button class="danger" onClick={()=>{
-        if ([...registry.editors.values()].some(Boolean)) return ask({...pending,busy:true});
+        if ([...registry.editors.values()].some(editor=>editor.busy)) return ask({...pending,busy:true});
         registry.inputs.clear();
         stay();
         pending.next();
-      }}>Discard &amp; Switch</button>}</div>
+      }}>Discard</button>}</div>
   </Dialog>};
 }
 export const TransitionContext=createContext<ReturnType<typeof useTransitionGuard>["registry"]|undefined>(undefined);
-export function useUnsavedChanges(changed:boolean,busy=false) {
+export function useUnsavedChanges(changed:boolean,busy=false,save?:()=>void) {
   const registry=useContext(TransitionContext);
   useLayoutEffect(()=>{
     if (!registry || !changed && !busy) return;
     const id=Symbol();
-    registry.editors.set(id,busy);
+    registry.editors.set(id,{busy,save});
     return ()=>registry.editors.delete(id);
-  },[registry,changed,busy]);
+  },[registry,changed,busy,save]);
   return registry?.guard ?? ((next:()=>void)=>next());
 }
 
@@ -126,9 +141,9 @@ export function useTabCentering() {
   },[]);
 }
 
-const dirty=new WeakSet<HTMLDialogElement>();
+const dirty=new WeakMap<HTMLDialogElement,HTMLFormElement|null>();
 export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
-  const [discard,ask]=useState<{close():void}>();
+  const [discard,ask]=useState<{close():void;save?:()=>void}>();
   const closer=':scope > .dialog-head :is([aria-label="Close"],[aria-label="Done"])';
   useLayoutEffect(()=>{
     const controller=new AbortController(),options={capture:true,signal:controller.signal};
@@ -157,7 +172,8 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       if (!sheets.some(sheet=>dirty.has(sheet))) close();
       else {
         if (hardware) push();
-        ask({close});
+        const changed=sheets.filter(sheet=>dirty.has(sheet));
+        ask({close,save:changed.length===1 ? saveForm(dirty.get(changed[0]) ?? null) : undefined});
       }
     }
     function discardSheet(sheet:HTMLDialogElement) {
@@ -171,6 +187,7 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       const depth=route ? Number(history.state.studioSheets) : 0;
       for (let i=stack.length-1;i>=0;i--) if (!stack[i].isConnected || !stack[i].open) stack.splice(i,1);
       for (const sheet of document.querySelectorAll<HTMLDialogElement>("dialog[open]")) {
+        if (dirty.get(sheet)?.isConnected===false) dirty.delete(sheet);
         if (stack.includes(sheet)) continue;
         stack.push(sheet);
         if (stack.length>depth) push();
@@ -221,7 +238,9 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       const input=e.target;
       if (!(input instanceof HTMLElement) || !input.matches("textarea,input:not([type=search]),select,[contenteditable]")) return;
       const sheet=input.closest("dialog");
-      if (sheet && !input.closest('[role="combobox"],.compose-wrap')) dirty.add(sheet);
+      if (!sheet || input.closest('[role="combobox"],.compose-wrap,[data-draft-owner]')) return;
+      const form=input.closest("form");
+      dirty.set(sheet,dirty.has(sheet) && dirty.get(sheet)!==form ? null : form);
     },options);
     function guard(e:Event) {
       const target=e.target;
@@ -240,7 +259,7 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
     window.addEventListener("popstate",back,options);
     const observer=new MutationObserver(records=>{
       if (records.some(r=>r.target instanceof HTMLDialogElement ||
-        [...r.addedNodes,...r.removedNodes].some(n=>n instanceof Element && (n.matches("dialog") || n.querySelector("dialog"))))) reconcile();
+        [...r.addedNodes,...r.removedNodes].some(n=>n instanceof Element && (n.matches("dialog,form") || n.querySelector("dialog,form"))))) reconcile();
     });
     observer.observe(document.body,{childList:true,subtree:true,attributeFilter:["open"]});
     reconcile();
@@ -249,9 +268,11 @@ export function SheetStack({onTop}:{onTop(sheet?:HTMLDialogElement):void}) {
       observer.disconnect();
     };
   },[onTop]);
-  return discard ? <Dialog title="Discard unsaved changes?" close={()=>ask(undefined)}>
+  return discard ? <Dialog title="Unsaved changes" close={()=>ask(undefined)}>
     <p class="sheet-discard">Keep the draft open to finish editing or save your work.</p>
-    <div class="row"><button onClick={()=>ask(undefined)}>Keep Draft</button>
+    <div class="row">
+      {discard.save && <button class="primary" onClick={()=>{ask(undefined);discard.save?.();}}>Save</button>}
+      <button onClick={()=>ask(undefined)}>Keep Draft</button>
       <button class="danger" onClick={()=>{ask(undefined);discard.close();}}>Discard</button></div>
   </Dialog> : null;
 }

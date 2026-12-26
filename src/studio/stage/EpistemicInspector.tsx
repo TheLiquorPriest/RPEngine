@@ -1,5 +1,6 @@
 // UX §§6.4–6.5, API §5, CORE §§3.1, 5.1–5.2. Objective anchors and possible
 // futures stay outside character testimony, including unlinked claims.
+import { useRead, usePages, PageButtons, ReadStatus } from "../workshop/state";
 import { useState } from "preact/hooks";
 import type { SensoryReceipt, Tier2KeystoneMemory } from "../../kernel/types";
 import { enc, query, type Chronicle, type PickerPerson } from "./client";
@@ -85,6 +86,7 @@ export function EpistemicInspector({beatKey}:{beatKey?:string}={}) {
             </button>)}
           </section>
         </div>
+        {data.anchor.receiptId && <WhoKnows fact={{receiptId:data.anchor.receiptId}} key={data.anchor.receiptId}/>}
         <h3>What Each Character Believes</h3>
         {(data.witnesses.length > 0 || data.outOfEarshotActorIds.length > 0) && <div class="row"><input type="search" aria-label="Find a witness" placeholder="Find a witness" value={q}
           onInput={e => {find(e.currentTarget.value); people.reset();}}/>{people.pagination}
@@ -112,4 +114,33 @@ export function EpistemicInspector({beatKey}:{beatKey?:string}={}) {
         </aside>}
       </>}
   </section>;
+}
+
+// UX §13.6. Only a concrete piece of evidence opens the cross-cast read.
+export type Evidence={receiptId:string}|{artifactId:string}|{wikiSlug:string}|{claimId:string};
+const dispositions=["Witnessed","Told","Suspects","Believes False Version","Unaware"] as const;
+type Matrix={items:{actorId:string;displayName:string;knowledge:typeof dispositions[number]}[];nextCursor:string|null};
+export function WhoKnows({fact}:{fact:Evidence}) {
+  const {client,path,principalKind,readOnly,go}=useStage();
+  const [open,show]=useState(false);
+  const pages=usePages();
+  const allowed=principalKind==="owner" && !readOnly;
+  const table=useRead(async signal=>allowed && open ? client.write<Matrix>(path("epistemics/who-knows?peek=true"),
+    {...fact,cursor:pages.cursor,limit:40},signal) : undefined,[allowed,client,open,pages.cursor,JSON.stringify(fact)]);
+  if (!allowed) return null;
+  const data=table.data;
+  const link=(row:Matrix["items"][number])=><button onClick={()=>go("cast",row.actorId)}>{human(row.displayName)}</button>;
+  return <div class="mind-matrix">
+    <button aria-expanded={open} onClick={()=>show(!open)}>Who Knows This?</button>
+    {open && (!data ? <ReadStatus label="Witnesses" {...table}/> : <>
+      <table><thead><tr><th>Character</th>{dispositions.map(k=><th scope="col">{k}</th>)}</tr></thead>
+        <tbody>{data.items.map(row=><tr key={row.actorId}><th scope="row">{link(row)}</th>
+          {dispositions.map(k=><td>{row.knowledge===k ? "✓" : "—"}</td>)}</tr>)}</tbody></table>
+      <div class="mind-groups">{dispositions.map(k=>{
+        const rows=data.items.filter(row=>row.knowledge===k);
+        return <section><h5>{k}</h5>{rows.length ? rows.map(link) : <small>None on this page</small>}</section>;
+      })}</div>
+      <PageButtons {...pages} next={data.nextCursor}/>
+    </>)}
+  </div>;
 }

@@ -12,7 +12,7 @@ interface Preview { changes: Change[]; headSeq: number; canonRev: number }
 const key = (c: Change) => c.kind + ":" + c.id;
 const name = (s: Slice) => words(s?.article?.title ?? s?.entity?.canonical_name ?? "", "New entry");
 
-export function WikiGovernance({ base, lens, refresh }: { base: string; lens: Lens; refresh(): void }) {
+export function WikiGovernance({ base, lens, refresh, retcons }: { base: string; lens: Lens; refresh(): void; retcons(): void }) {
   const [preview, show] = useState(false);
   const [pull, select] = useState(new Set<string>());
   const action = useAction();
@@ -25,7 +25,7 @@ export function WikiGovernance({ base, lens, refresh }: { base: string; lens: Le
   if (!lens.full) return null;
   const batch = upgrade.data;
   return <section class="stack wiki-card">
-    <h3>Canon Proposals Inbox</h3>
+    <div class="row"><h3>Canon Proposals Inbox</h3><button onClick={retcons}>Review Retcons</button></div>
     {!inbox.data ? <ReadStatus {...inbox} label="Proposals" /> : !inbox.data.items.length ?
       <p>No branch changes awaiting approval.</p> : inbox.data.items.map(p => <article class="stack wiki-card">
         <strong>{name(p.before)} → {name(p.after)}</strong>

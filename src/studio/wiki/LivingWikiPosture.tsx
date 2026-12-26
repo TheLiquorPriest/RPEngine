@@ -1,11 +1,13 @@
 // UX §§3.4, 4, 6.5, 8 and API §§2, 6–8. Every projection, including
 // historical comparisons and bound panels, belongs to one authenticated lens.
-import { useContext, useEffect, useId, useState } from "preact/hooks";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Receipts } from "../shell/ReceiptPortal";
 import type { NativeCanonActivation, Tier3SharedBeliefScope, RetconFence, LegacyTriggerFacetReadOnly, KeysetPageReply } from "../../kernel/types";
 import { ViewSpecRenderer, type ViewHost } from "../components";
 import { parcelScale, panelPath, usePanels, type Panel } from "../stage/StagePanels";
-import { useMobile } from "../workshop/StoryTree";
+import { useUnsavedChanges } from "../shell/SheetStack";
+import { SectionTabs } from "../shell/SectionTabs";
+import { Activation, BookHeader, Books, enabled, Entries, tiers, useBookActions, views, type Entry, type View } from "./WorldBooks";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { collectionPage, type CollectionPage, explain, words } from "../workshop/http";
 import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
@@ -16,13 +18,12 @@ import { WikiGovernance } from "./WikiGovernance";
 import { WithReader, ReceiptInspector, CharacterPicker, branchPath, enc, home, query, type Reader, type Person, type Lens, type StudioScope } from "./reader";
 import "./wiki.css";
 
-const tiers={objective_truth:"Objective Truth",meta_secret:"Behind the Curtain",shared_belief:"Shared & Faction Belief"};
 const tierVisibility: Record<keyof typeof tiers, string> = {
   meta_secret: "Active for Showrunner, GM, and Narrator. Hidden from characters and players under the Spoiler Veil.",
   objective_truth: "Active for the Narrator, GM, and players with the Spoiler Veil down. Inline secret blocks stay hidden.",
   shared_belief: "Active for the Narrator, GM, and matching groups, places, or origins.",
 };
-type Link = { slug: string; title: string; epistemicTier?:keyof typeof tiers;needsPublicReview?:boolean;collectionId?:string;
+type Link = Entry & { slug: string; title: string; epistemicTier?:keyof typeof tiers;needsPublicReview?:boolean;collectionId?:string;
   overriddenAtNarrowerScope?:boolean;
   attributions?:{header:string;hops:number;diamondConflict:boolean}[];diamondConflict?:boolean };
 interface Article extends Link {
@@ -36,6 +37,7 @@ interface Article extends Link {
 }
 interface Context {
   base: string; scope: LivingWikiPostureProps; reader: Reader; lens: Lens; head: number;latest:number;
+  collectionId?:string;
   titles: ReadonlyMap<string, string>;
   open(slug: string): void; refresh(slug?: string): void;
 }
@@ -180,14 +182,21 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
   const visibilityId = useId();
   const [audience,set]=useState<Tier3SharedBeliefScope>(article?.tier3Scope ?? {scopeKind:"everyone"});
   const [revision]=useState(ctx.head);
-  const [collection, group] = useState(article?.collectionId ?? "");
+  const [collection, group] = useState(article ? article.collectionId ?? "" : ctx.collectionId ?? "");
   const [valid, validate] = useState(false);
   const { lens, base, scope, reader, head, refresh } = ctx;
   const books=usePages();
   const collections = useRead(async signal => collectionPage(await lens.get<CollectionPage<Collection>>(
     base + "/wiki/collections"+query({limit:50,cursor:books.cursor}), signal)), [base,books.cursor]);
   const action = useAction();
-  return <form class="stack wiki-card" onSubmit={e => {
+  const [dirty,mark]=useState(false);
+  const form=useRef<HTMLFormElement>(null);
+  const disabled=!valid || !source || action.busy || !collections.data || head!==revision;
+  useUnsavedChanges(dirty,action.busy,disabled ? undefined : ()=>{
+    const button=form.current?.querySelector<HTMLButtonElement>("button[data-save]");
+    if (button) form.current?.requestSubmit(button);
+  });
+  return <form class="stack wiki-card" ref={form} onInput={()=>mark(true)} onSubmit={e => {
       if (!(e as SubmitEvent).submitter?.hasAttribute("data-save")) { e.preventDefault(); return; }
     e.preventDefault();
     if (!valid || !source || !collections.data) return;
@@ -239,13 +248,12 @@ function EditArticle({ ctx, article }: { ctx: Context; article?: Article }) {
     </select></label> : <ReadStatus {...collections} label="Collections" />}
     <PageButtons {...books} next={collections.data?.nextCursor ?? null}/>
     <MacroField {...scope} reader={reader} template={source} metadata={{ title, publicTitle, slug, humanHandle }}
-      migratedBook={migratedBook} onChange={value => { validate(false); change(value); }} onValidity={validate} />
+      migratedBook={migratedBook} onChange={value => { mark(true);validate(false); change(value); }} onValidity={validate} />
     <details><summary>Activation rules</summary>
       <ActivationControls base={base} lens={lens} rule={rule} save={save} />
     </details>
     {action.error && <p role="alert">{explain(action.error)}</p>}
-    <button data-save class="primary" disabled={!valid || !source || action.busy || !collections.data ||
-      head!==revision}>Save Article</button>
+    <button data-save class="primary" disabled={disabled}>Save Article</button>
   </form>;
 }
 
@@ -257,6 +265,7 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
   const read = useRead(signal => lens.get<Article>(base + "/wiki/articles/" + enc(slug) +
     query({ ...lensQuery, ...(at===latest ? {asOfStateSeq:head} : {asOfTurnSeq:at}), compareTurnSeq: compare, realityId }), signal), [slug, at, compare, realityId,head]);
   const [edit, editing] = useState(false);
+  const guard=useUnsavedChanges(false);
   const action = useAction();
   const a = read.data;
   if (!a) return <ReadStatus {...read} label="Article" />;
@@ -267,6 +276,14 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
   return <div class="stack">
     <div class="row">
       <h2>{words(a.title, "Wiki article")}</h2>
+    </div>
+    <div class="wiki-strip">
+      <strong>Activation &amp; Visibility</strong>
+      <Activation entry={{...a,presencePolicy:a.nativeActivation?.presencePolicy}}/>
+      {a.epistemicTier && <span>{tiers[a.epistemicTier]}</span>}
+      {a.needsPublicReview && <span>Needs Public Review</span>}
+    </div>
+    <div class="row">
       {editable && <>
         <button aria-pressed={!!lock} disabled={action.busy} onClick={() => void action.run(async () => {
           await lens.post(base + "/protected-unknowns" + (lock ? "/" + enc(lock.lockId) : ""), lock ?
@@ -274,13 +291,12 @@ function Reading({ ctx, slug, at, compare, realityId, lensQuery }: {
             undefined, lock ? "PATCH" : "POST");
           refresh();
         })}>{lock && "🔒 "}Protected Mystery (Do Not Resolve)</button>
-        {a.markdownTemplate !== undefined && <button aria-pressed={edit} onClick={() => editing(!edit)}>
+        {a.markdownTemplate !== undefined && <button aria-pressed={edit} onClick={() => guard(()=>editing(!edit))}>
           {edit ? "Close Editor" : "Edit Article"}</button>}
       </>}
     </div>
     {action.error && <p role="alert">{explain(action.error)}</p>}
     <div class="row">
-      {a.epistemicTier && <span class="pill">{tiers[a.epistemicTier]}</span>}
       {a.attributions?.map(t=><span class="pill">{t.hops>0 && "Inherited by · "}{words(t.header,"Origin")}</span>)}
       {a.diamondConflict && <span class="pill" data-tone="warn">Diamond Conflict</span>}
       {a.epistemicTier==="shared_belief" && a.overriddenAtNarrowerScope===true && <span class="pill">Overridden at narrower scope</span>}
@@ -315,126 +331,172 @@ export interface LivingWikiPostureProps extends StudioScope { focusId?: string; 
 function retconTab() {
   return typeof location!=="undefined" && new URLSearchParams(location.hash.split("?")[1]).get("tab")==="retcons";
 }
-function Library({ p, reader, mode }: { p: LivingWikiPostureProps; reader: Reader; mode: string }) {
-  const base = branchPath(p);
-  const lensQuery = { lens: mode.startsWith("character:") ? "character" : mode,
-    characterSeatId: mode.startsWith("character:") ? mode.slice(10) : undefined };
-  const lens = reader.lens(mode === "omniscient", lensQuery.characterSeatId);
-  const pages = usePages();
-  const [expanded,expand]=useState(true),[q,find]=useState(""),[tier,choose]=useState("");
-  const [collection,book]=useState(""),[retcons,filter]=useState(retconTab),[review,pending]=useState(false);
+function Library({p,reader,mode,chooseMode}:{p:LivingWikiPostureProps;reader:Reader;mode:string;chooseMode(mode:string):void}) {
+  const base=branchPath(p);
+  const lensQuery={lens:mode.startsWith("character:") ? "character" : mode,
+    characterSeatId:mode.startsWith("character:") ? mode.slice(10) : undefined};
+  const lens=reader.lens(mode==="omniscient",lensQuery.characterSeatId);
+  const pages=usePages(),books=usePages(),id=useId();
+  const guard=useUnsavedChanges(false);
+  const [q,find]=useState(""),[bookQuery,search]=useState(""),[tier,choose]=useState("");
+  const [selected,book]=useState<Collection>();
+  const [view,filter]=useState<View>(retconTab() ? "retcons" : "all");
+  const [cut,travel]=useState<number>(),[compare,versus]=useState<number>();
+  const [slug,select]=useState(p.focusId);
+  const [zone,drill]=useState<"shelf"|"entries"|"reading">(p.focusId ? "reading" : retconTab() ? "entries" : "shelf");
+  const [tab,show]=useState(p.subRoute==="collections" ? 1 : p.subRoute==="governance" ? 2 : 0);
+  const [tool,setTool]=useState<string|undefined>(p.subRoute);
+  const [popover,reveal]=useState<"lens"|"history">();
   const [wizard,bind]=useState(false);
-  const books=usePages();
-  const mobile=useMobile();
-  const live=p.asOfTurnSeq==null && !p.readOnly, manage=live && lens.full;
-  const collections=useRead(async signal=>manage && expanded ? collectionPage(await lens.get<CollectionPage<Collection>>(base+"/wiki/collections"+
-    query({limit:50,cursor:books.cursor}),signal)) : undefined,[expanded,lens.full,base,books.cursor]);
-  const [slug, select] = useState(p.focusId);
-  const [cut, travel] = useState<number>();
-  const [compare, versus] = useState<number>();
-  const [tab, show] = useState(p.subRoute ?? "read");
-  function reset() {pages.reset();select(undefined);}
+  const shelf=useRef<HTMLDivElement>(null);
+  const [wide,resize]=useState(false);
+  useLayoutEffect(()=>{
+    const observer=new ResizeObserver(([entry])=>resize(entry.contentRect.width>=920));
+    observer.observe(shelf.current!);
+    return ()=>observer.disconnect();
+  },[]);
+  const live=p.asOfTurnSeq==null && !p.readOnly && cut==null;
+  const manage=live && lens.full;
+  const collectionId=selected?.collectionId;
+  function reset() {pages.reset();select(undefined);setTool(undefined);}
+  function browse(next:View,row?:Collection) {
+    guard(()=>{book(row);filter(next);find("");choose("");reset();drill("entries");show(0);reveal(undefined);});
+  }
   useEffect(()=>{
-    const sync=()=>{filter(retconTab());pending(false);choose("");show("read");reset();};
+    const sync=()=>{if (retconTab()) browse("retcons");};
     window.addEventListener("hashchange",sync);
     return ()=>window.removeEventListener("hashchange",sync);
   },[]);
-  const list=(signal:AbortSignal,cursor?:string,asOfTurnSeq?:number,asOfStateSeq?:number)=>
-    lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+query({...lensQuery,cursor,asOfTurnSeq,asOfStateSeq,limit:50,
-      collectionId:collection || undefined,tier:tier || undefined,q:q.trim() || undefined,
-      retconsOnly:retcons ? "true" : undefined,needsPublicReview:review ? "true" : undefined}),signal);
-  const latest=useRead(signal=>list(signal,undefined,p.asOfTurnSeq),[base,p.asOfTurnSeq,collection,tier,q,retcons,review],q ? 180 : 0);
-  const head=latest.data?.asOfTurnSeq;
-  const state=latest.data?.asOfStateSeq;
-  const page=useRead(async signal=>head!==undefined && (pages.cursor || cut!=null) ?
-    list(signal,pages.cursor,cut,cut==null ? state : undefined) : latest.data,[latest.data,pages.cursor,cut],120);
-  const awaiting=useRead(async signal=>manage && expanded && !review ? lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+
-    query({...lensQuery,needsPublicReview:"true",collectionId:collection || undefined,limit:50}),signal) : undefined,
-    [base,lens.full,expanded,collection,state,review]);
-  const data=!pages.cursor && cut==null ? latest.data : page.data;
-  const reviewPage=review ? data : awaiting.data;
+  const latest=useRead(signal=>lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+query({
+    ...lensQuery,asOfTurnSeq:p.asOfTurnSeq,limit:50}),signal),[base,p.asOfTurnSeq,mode]);
+  const head=latest.data?.asOfTurnSeq,state=latest.data?.asOfStateSeq;
   const at=cut ?? head;
-  function open(id:string) {select(id);show("read");}
-  function refresh(id?:string) {
-    if (id) {open(id);choose("");book("");find("");filter(false);pending(false);}
-    pages.reset();travel(undefined);versus(undefined);latest.refresh();awaiting.refresh();
+  const booking=tab===0 && lens.full;
+  const collections=useRead(async signal=>booking ? collectionPage(await lens.get<CollectionPage<Collection>>(
+    base+"/wiki/collections"+query({q:bookQuery.trim() || undefined,cursor:books.cursor,limit:50,asOfTurnSeq:cut ?? p.asOfTurnSeq}),
+    signal)) : undefined,[booking,base,bookQuery,books.cursor,cut,p.asOfTurnSeq],bookQuery ? 180 : 0);
+  const currentBook=collections.data?.items.find(row=>row.collectionId===collectionId) ?? selected;
+  const filtered=!!(collectionId || tier || q || view!=="all" || pages.cursor || cut!=null);
+  const page=useRead(async signal=>filtered && state!=null && tab===0 ?
+    lens.get<KeysetPageReply<Link>>(base+"/wiki/articles"+query({...lensQuery,cursor:pages.cursor,
+      asOfTurnSeq:cut,asOfStateSeq:cut==null ? state : undefined,limit:50,collectionId,tier:tier || undefined,
+      q:q.trim() || undefined,retconsOnly:view==="retcons" ? "true" : undefined,needsPublicReview:view==="review" ? "true" : undefined}),signal) :
+    undefined,[base,state,pages.cursor,collectionId,tier,q,view,cut,tab],q ? 180 : 0);
+  const data=filtered ? page.data : latest.data;
+  function open(next:string) {guard(()=>{select(next);show(0);setTool(undefined);drill("reading");});}
+  function refresh(next?:string) {
+    if (next) {select(next);show(0);setTool(undefined);drill("reading");}
+    latest.refresh();collections.refresh();page.refresh();
   }
-  const ctx={base,reader,scope:p,lens,head:state ?? 0,latest:head ?? 0,open,refresh,titles:new Map(data?.items.map(a=>[a.slug,a.title]))};
+  const ctx:Context={base,reader,scope:p,lens,head:state ?? 0,latest:head ?? 0,open,refresh,
+    collectionId,titles:new Map(data?.items.map(a=>[a.slug,a.title]))};
+  const actions=useBookActions(ctx);
+  const busy=actions.busy || state==null;
+  const label=currentBook?.title ?? views[view];
   const current=slug ?? data?.items[0]?.slug;
-  const tabs = { read: "Articles", ...(live && reader.owner && { collections: "Live Activation Simulator" }),...((lens.full || lens.step) && {perspectives:"Character Perspectives"}),
-    ...(manage && { create: "New Article", templates: "Dossier Templates", governance: "Canon Proposals" }) };
-  const active = Object.hasOwn(tabs, tab) ? tab : "read";
-  return <div class="stack">
-    <nav class="row">{active==="read" && <button aria-expanded={expanded} onClick={()=>expand(!expanded)}>{expanded ? "Collapse" : "Show"} Explorer</button>}
-      {Object.entries(tabs).map(([key, label]) =>
-      <button aria-pressed={active===key} disabled={state==null && key!=="read"} onClick={()=>show(key)}>{label}</button>)}
-      {manage && <button onClick={()=>bind(true)}>Graph-Binding Wizard</button>}</nav>
-    {wizard && <BindingWizard {...ctx} collectionId={collection || undefined} close={()=>bind(false)}/>}
-    {active==="perspectives" && <Perspectives ctx={ctx}/>}
-    {active!=="read" && !latest.data && <ReadStatus {...latest} label="Wiki"/>}
-    {state!=null && active === "collections" && <WikiActivationSimulator {...ctx} />}
-    {state!=null && active === "templates" && <Templates {...ctx} />}
-    {state!=null && active === "create" && <EditArticle ctx={ctx} />}
-    {state!=null && active === "governance" && <WikiGovernance {...ctx} />}
-    {active==="read" && <>
-      <div class="wiki-explore" data-expanded={expanded}>
-        {expanded && <aside class="wiki-card stack">
-          <input type="search" placeholder="Search articles" aria-label="Search articles" value={q} onInput={e=>{find(e.currentTarget.value);reset();}}/>
-          {manage && <>
-            <button aria-pressed={retcons} onClick={()=>{filter(!retcons);pending(false);choose("");reset();}}>Retcons</button>
-            <button aria-pressed={review} onClick={()=>{pending(!review);filter(false);choose("");reset();}}>
-              Needs Public Review ({reviewPage?.items.length ?? "…"}{reviewPage?.nextCursor ? "+" : ""})</button>
-            {awaiting.error && <ReadStatus label="Public review" {...awaiting}/>}
-            <label>Book<select value={collection} onChange={e=>{book(e.currentTarget.value);reset();}}>
-              <option value="">All collections</option>
-              {collections.data?.items.map(c=><option value={c.collectionId}>{c.title}</option>)}
-            </select></label>
-            {collections.error && <ReadStatus label="Collections" {...collections}/>}
-            <PageButtons {...books} next={collections.data?.nextCursor ?? null}/>
-          </>}
-          <div class="stack">{Object.entries(tiers).filter(([k])=>lens.full || k!=="meta_secret").map(([k,v])=>
-            <button aria-pressed={tier===k} onClick={()=>{choose(k===tier ? "" : k);reset();pending(false);filter(false);}}>{v}</button>)}</div>
-          <nav class="stack wiki-links">{data?.items.map(a=><button aria-current={a.slug===current ? "page" : undefined}
-            onClick={()=>open(a.slug)}>{words(a.title,"Article")}</button>)}</nav>
-          <PageButtons {...pages} next={data?.nextCursor ?? null}/>
-        </aside>}
-        <div class="stack">
-        {head==null || at==null ? <ReadStatus label="Wiki" {...latest}/> : <>
-      <div class="row wiki-card">
-        <label>As of {turn(at)} <input type="range" value={at} min={0} max={head}
-          onInput={e => { pages.reset(); travel(Number(e.currentTarget.value)); }} /></label>
-        <button aria-pressed={compare != null} onClick={() =>
-          versus(compare == null ? Math.max(0, at - 1) : undefined)}>Compare Turns</button>
-        {compare != null && <label>Compare with {turn(compare)} <input type="range" min={0} max={head} value={compare}
-          onInput={e => versus(Number(e.currentTarget.value))} /></label>}
-        <button onClick={() => refresh()}>{live ? "Latest turn" : "Return to "+turn(head)}</button>
+  const edit=(name:string)=>guard(()=>{setTool(name);drill("reading");reveal(undefined);show(0);});
+  const selectTab=(index:number)=>guard(()=>{show(index);reveal(undefined);setTool(undefined);});
+  return <div class="wiki-workspace" ref={shelf}>
+    <header class="wiki-header">
+      <SectionTabs id={id} label="World Books" titles={["World Books","Activation Tester","Proposals & Retcons"]}
+        active={tab} select={selectTab}/>
+      <div class="row">
+        <button aria-expanded={popover==="lens"} onClick={()=>reveal(popover==="lens" ? undefined : "lens")}>Lens</button>
+        <button aria-expanded={popover==="history"} onClick={()=>reveal(popover==="history" ? undefined : "history")}>
+          History · {at==null ? "Loading…" : turn(at)} ▾</button>
       </div>
-      {!data ? <ReadStatus {...page} label="Articles" /> : <>
-        {review && lens.full && at===head && <ReviewPage key={data.asOfStateSeq+":"+pages.cursor} ctx={ctx} rows={data.items}/>}
-        {(!expanded || mobile) && <div class="row">
-          <label>Article <select value={current} onChange={e => open(e.currentTarget.value)}>
-            {!data.items.some(a => a.slug === current) && <option value={current}>Linked article</option>}
-            {data.items.map(a => <option value={a.slug}>{words(a.title, "Article")}</option>)}
-          </select></label><PageButtons {...pages} next={data.nextCursor} />
-        </div>}
-        {current ? <Reading key={current} ctx={ctx} slug={current} at={at} compare={compare}
-          realityId={data.realityId} lensQuery={lensQuery} /> : <p>No articles visible at this turn.</p>}
-      </>}
-      </>}</div></div>
-    </>}
+      {popover && <div class="wiki-popover wiki-card stack" onKeyDown={e=>{if (e.key==="Escape") reveal(undefined);}}>
+        {popover==="lens" ? <>
+          {reader.open && <button aria-pressed={mode==="omniscient"} onClick={()=>guard(()=>chooseMode("omniscient"))}>Omniscient Master Bible</button>}
+          <button aria-pressed={mode==="spoiler_safe"} onClick={()=>guard(()=>chooseMode("spoiler_safe"))}>Spoiler-Safe Reader View</button>
+          {reader.open && <CharacterPicker reader={reader} scope={p} label="As Known By" selected={lensQuery.characterSeatId}
+            choose={actor=>guard(()=>chooseMode("character:"+actor))}/>}
+          {(lens.full || lens.step) && live && <button onClick={()=>edit("perspectives")}>Character Perspectives</button>}
+        </> : at==null || head==null ? <ReadStatus label="History" {...latest}/> : <>
+          <label>As of {turn(at)}<input type="range" value={at} min={0} max={head} onInput={e=>{
+            const n=e.currentTarget.valueAsNumber;
+            guard(()=>{reset();travel(n===head ? undefined : n);books.reset();show(0);});
+          }}/></label>
+          <button aria-pressed={compare!=null} onClick={()=>versus(compare==null ? Math.max(0,at-1) : undefined)}>Compare Turns</button>
+          {compare!=null && <label>Compare with {turn(compare)}<input type="range" min={0} max={head} value={compare}
+            onInput={e=>versus(e.currentTarget.valueAsNumber)}/></label>}
+          <button onClick={()=>guard(()=>{travel(undefined);versus(undefined);pages.reset();books.reset();refresh();reveal(undefined);})}>
+            {p.asOfTurnSeq==null ? "Latest turn" : "Return to "+turn(head)}</button>
+        </>}
+        <button onClick={()=>reveal(undefined)}>Done</button>
+      </div>}
+    </header>
+    {cut!=null && <p>Reading {turn(cut)} · Read only</p>}
+    {wizard && manage && <BindingWizard {...ctx} collectionId={collectionId} close={()=>bind(false)}/>}
+    <div id={id} role="tabpanel" aria-labelledby={id+"-"+tab}>
+      {tab!==0 && state==null ? <ReadStatus {...latest} label="World Books"/> :
+        tab===1 ? reader.owner && live ? <WikiActivationSimulator {...ctx}/> :
+          <p>Activation Tester is available to the owner at the latest turn.</p> :
+        tab===2 ? manage ? <WikiGovernance {...ctx} retcons={()=>browse("retcons")}/> :
+          <p>Proposals and retcons require the owner’s open lens at the latest turn.</p> :
+        <>
+          {manage && actions.status}
+          {!latest.data && <ReadStatus {...latest} label="World Books"/>}
+          <div class="wiki-zones">
+            {(wide || zone==="shelf") && <aside key="shelf" class="stack bookshelf">
+              <h3>Smart Views</h3>
+              {Object.entries(views).filter(([key])=>key==="all" || lens.full).map(([key,title])=>
+                <button key={key} aria-pressed={!selected && view===key} onClick={()=>browse(key as View)}>{title}</button>)}
+              {booking && <>
+                <label>Find a book<input type="search" value={bookQuery} onInput={e=>{search(e.currentTarget.value);books.reset();}}/></label>
+                {!collections.data ? <ReadStatus {...collections} label="Books"/> : <>
+                  {(books.previous || collections.data.nextCursor) && <small>Counts on this page</small>}
+                  <Books rows={collections.data.items} current={collectionId} busy={busy} open={row=>browse("all",row)}
+                    toggle={manage ? row=>guard(()=>void actions.triage(row,enabled(row) ? "archive_book" : "enable_book")) : undefined}/>
+                  <PageButtons {...books} next={collections.data.nextCursor}/>
+                </>}
+              </>}
+              {manage && <>
+                {state!=null && <details><summary>New Book</summary>{actions.form()}</details>}
+                <button onClick={()=>edit("templates")}>Dossier Templates</button>
+                <button disabled={busy} onClick={()=>bind(true)}>Graph-Binding Wizard</button>
+              </>}
+            </aside>}
+            {(wide || zone==="entries") && <section class="stack book-entries" key="entries">
+              {!wide && <button onClick={()=>guard(()=>drill("shelf"))}>← Back to Bookshelf</button>}
+              <h2>{label}</h2>
+              {currentBook && manage && state!=null && <BookHeader book={currentBook} actions={actions} key={collectionId}/>}
+              <div class="row">
+                <input type="search" aria-label="Search entries" placeholder="Search entries" value={q} onInput={e=>{
+                  const next=e.currentTarget.value;guard(()=>{find(next);reset();});
+                }}/>
+                {manage && <button disabled={busy} onClick={()=>edit("create")}>New Article</button>}
+              </div>
+              <select aria-label="Visibility" value={tier} onChange={e=>{
+                const next=e.currentTarget.value;guard(()=>{choose(next);reset();});
+              }}><option value="">All visible tiers</option>
+                {Object.entries(tiers).filter(([k])=>lens.full || k!=="meta_secret").map(([k,v])=><option value={k}>{v}</option>)}
+              </select>
+              {!data ? latest.data && <ReadStatus {...page} label="Entries"/> : <>
+                {view==="review" && manage && <ReviewPage key={data.asOfStateSeq+":"+pages.cursor} ctx={ctx} rows={data.items}/>}
+                <Entries rows={data.items} current={current} busy={busy} open={open}
+                  toggle={manage ? entry=>guard(()=>void actions.toggle(entry)) : undefined}/>
+                <PageButtons {...pages} next={data.nextCursor} move={cursor=>guard(()=>{pages.move(cursor);select(undefined);setTool(undefined);})}/>
+              </>}
+            </section>}
+            {(wide || zone==="reading") && <section class="stack book-reader" key="reader">
+              {!wide && <button onClick={()=>guard(()=>{drill("entries");setTool(undefined);})}>← Back to {label}</button>}
+              {state!=null && (tool==="templates" && manage ? <Templates {...ctx}/> :
+                tool==="create" && manage ? <EditArticle ctx={ctx}/> :
+                tool==="perspectives" && live ? <Perspectives ctx={ctx}/> :
+                current && data && at!=null ? <Reading key={current} ctx={ctx} slug={current} at={at} compare={compare}
+                  realityId={data.realityId} lensQuery={lensQuery}/> :
+                data ? <p>Choose another book or change your search.</p> : !wide && <ReadStatus {...page} label="Entries"/>)}
+            </section>}
+          </div>
+        </>}
+    </div>
   </div>;
 }
-function Lenses({ p, reader }: { p: LivingWikiPostureProps; reader: Reader }) {
-  const [mode, choose] = useState(reader.open ? "omniscient" : "spoiler_safe");
-  return <section class="living-wiki stack">
-    <h2>Living World Wiki</h2>
-    <div class="row">
-      {reader.open && <button aria-pressed={mode === "omniscient"} onClick={() => choose("omniscient")}>Omniscient Master Bible</button>}
-      <button aria-pressed={mode === "spoiler_safe"} onClick={() => choose("spoiler_safe")}>Spoiler-Safe Reader View</button>
-      {reader.open && <CharacterPicker reader={reader} scope={p} label="As Known By"
-        selected={mode.startsWith("character:") ? mode.slice(10) : undefined} choose={id => choose("character:" + id)} />}
-    </div>
-    <Library key={JSON.stringify([mode, p.focusId, p.subRoute, p.asOfTurnSeq])} p={p} reader={reader} mode={mode} />
+function Lenses({p,reader}:{p:LivingWikiPostureProps;reader:Reader}) {
+  const [mode,choose]=useState(reader.open ? "omniscient" : "spoiler_safe");
+  return <section class="living-wiki">
+    <Library key={JSON.stringify([mode,p.focusId,p.subRoute,p.asOfTurnSeq])} p={p} reader={reader} mode={mode} chooseMode={choose}/>
   </section>;
 }
 export function LivingWikiPosture(p: LivingWikiPostureProps) {

@@ -22,7 +22,7 @@ function PerceivedRoom({room}:{room:NonNullable<SpoilerSafeSceneLiveView["roomFl
   </details>;
 }
 
-export function SpoilerSafeSceneView({store,view}:{store:Store;view:SpoilerSafeSceneLiveView}) {
+export function SpoilerSafeSceneView({store,view,embedded}:{store:Store;view:SpoilerSafeSceneLiveView;embedded?:boolean}) {
   const {onRequestShowrunner,readOnly}=useStage();
   const command=useCommand();
   const canSwitch=view.canSwitchToShowrunner && !!onRequestShowrunner && !readOnly;
@@ -35,8 +35,8 @@ export function SpoilerSafeSceneView({store,view}:{store:Store;view:SpoilerSafeS
   return <section class="stack live-safe">
     <header class="row st-heading"><h2>Live scene</h2><span class="pill">Veil DOWN</span>
       {view.settlementStatus==="updating" && <span role="status">World updating…</span>}
-      <button class="danger" disabled={!!readOnly || command.busy || !view.canStop}
-        onClick={()=>void command.run(stop)}>{command.busy ? "◼ Stopping…" : "■ Stop Turn"}</button>
+      {!embedded && <button class="danger" disabled={!!readOnly || command.busy || !view.canStop}
+        onClick={()=>void command.run(stop)}>{command.busy ? "◼ Stopping…" : "■ Stop Turn"}</button>}
     </header>
     {command.note && <p role="status">{command.note}</p>}
     {store.needsYouNow.length>0 && <NeedsYouNow store={store}/>}
@@ -52,8 +52,8 @@ export function SpoilerSafeSceneView({store,view}:{store:Store;view:SpoilerSafeS
       </article>) : <p>{view.canStop ? "The scene is unfolding…" : "Start a turn in Play to follow the scene here."}</p>}
       {view.roomFloorPlan && <PerceivedRoom room={view.roomFloorPlan}/>}
     </div>
-    <div class="row">
+    {!embedded && <div class="row">
       <button class="primary" disabled={!canSwitch} onClick={()=>onRequestShowrunner?.()}>Switch to Showrunner</button>
-    </div>
+    </div>}
   </section>;
 }

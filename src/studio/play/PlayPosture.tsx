@@ -21,7 +21,12 @@ import { faultKey, useLiveTurn, usePlayStore, useSeatDecision } from "./liveTurn
 import { ChangesTray, SceneBrief, SceneStrip, useSceneInfo, TableChip, type Round } from "./SceneTools";
 import { restoreAnchor, saveAnchor, useChronicle, usePlayerDraft, type Anchor } from "./window";
 
+export type PlayReturn={route:string;anchor?:Anchor;focus?:"folio"|"speaker";speaker?:{turn:string;index:number};lens:string;reality?:string};
 interface ReaderProps extends PlayPostureProps {
+  back?:PlayReturn;
+  rememberPlay?(target?:PlayReturn):void;
+  liveBeat?:number;
+  povStatus?:import("preact").ComponentChildren;
   postureMode?: PlayPostureProps["defaultPostureMode"];
   asOfTurnSeq?: number;
   jumpFrom?: Anchor;
@@ -50,7 +55,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
     createHttpPlayClient({ ...props, veilOpen: false }) : client), [client, props.povClient, seatId]);
   const jump=props.jumpTurnSeq ?? Number(new URLSearchParams(location.hash.split("?")[1]).get("turn"));
   const original=useMemo(()=>props.jumpFrom ?? restoreAnchor(storageKey),[storageKey,props.jumpFrom]);
-  const anchor=jump>0 ? {seq:jump,offset:0} : original;
+  const returning=props.back?.route===location.hash ? props.back : undefined;
+  const anchor=returning?.anchor ?? (jump>0 ? {seq:jump,offset:0} : original);
   const [back,remember]=useState(()=>{
     const prior=original && original.seq!==jump ? original : restoreAnchor(storageKey+":prior");
     return prior && jump>0 && prior.seq>jump ? {prior,jump} : undefined;
@@ -59,6 +65,107 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   const following = useRef(!anchor);
   const shelf = useChronicle(client, props.initialPage, active, position, Math.max(live?.headSeq ?? 0, store?.headStateSeq ?? 0), following);
   const { page } = shelf;
+  const reader=useRef<HTMLDivElement>(null);
+  const [jumpBeat,jumpLive]=useState<number>();
+  useLayoutEffect(()=>{
+    if (active && props.liveBeat!=null && !returning) jumpLive(props.liveBeat);
+  },[active,props.liveBeat]);
+  const wasActive=useRef(false);
+  const restored=useRef<{suppressTailFollow?:boolean;point?:Anchor;rows?:typeof page;focus?:PlayReturn["focus"];speaker?:PlayReturn["speaker"]}>({});
+  if (active && !wasActive.current && returning) {
+    following.current=false;
+    position.current=returning.anchor;
+    restored.current={suppressTailFollow:true,point:returning.anchor,rows:page,focus:returning.focus,speaker:returning.speaker};
+  }
+  wasActive.current=active;
+  const target=restored.current.rows===page ? restored.current.point ?? shelf.target : shelf.target;
+  // The canvas can receive a native scroll event for its own correction.
+  // Preserve a near-tail bookmark until the reader deliberately moves again.
+  useLayoutEffect(()=>{
+    if (!active || !restored.current.suppressTailFollow || !restored.current.point || !page) return;
+    const el=reader.current?.querySelector<HTMLElement>(".play-scroll");
+    if (!el) return;
+    const listeners=new AbortController(),{signal}=listeners;
+    const resume=()=>{restored.current.suppressTailFollow=false;listeners.abort();};
+    el.addEventListener("scroll",()=>{following.current=false;},{signal});
+    for (const type of ["wheel","keydown","touchstart","pointerdown"]) {
+      reader.current?.addEventListener(type,resume,{capture:true,passive:true,signal});
+    }
+    return ()=>listeners.abort();
+  },[active,!!page]);
+  const leave=(focus?:PlayReturn["focus"])=>{
+    following.current=false;
+    const point=position.current && {...position.current};
+    saveAnchor(storageKey,point);
+    const reality=new URLSearchParams(location.hash.split("?")[1]).get("realityId") ?? props.sceneInfo?.person?.data?.realityId;
+    const activeQuote=reader.current?.querySelector(".play-quote[aria-expanded=true]");
+    const chapter=activeQuote?.closest<HTMLElement>("[data-turn]");
+    const speaker=activeQuote && chapter?.dataset.turn ? {turn:chapter.dataset.turn,
+      index:Array.from(chapter.querySelectorAll(".play-quote")).indexOf(activeQuote)} : undefined;
+    props.rememberPlay?.({route:location.hash,anchor:point,focus,speaker,lens:storageKey,reality});
+  };
+  function worldLink(path:string) {
+    const query=new URLSearchParams();
+    const reality=new URLSearchParams(location.hash.split("?")[1]).get("realityId") ?? props.sceneInfo?.person?.data?.realityId;
+    if (reality) query.set("realityId",reality);
+    if (props.asOfTurnSeq!=null) query.set("asOfTurnSeq",String(props.asOfTurnSeq));
+    return route(props,"world/"+path)+(query.size ? "?"+query : "");
+  }
+  function world(path:string,focus:PlayReturn["focus"]) {
+    leave(focus);
+    props.onNavigate(worldLink(path));
+    if (!wide) open(false);
+  }
+  const openMind=(id:string)=>world("cast/"+encode(id),"speaker");
+  useLayoutEffect(()=>{
+    if (!active) return;
+    if (returning) props.rememberPlay?.();
+    const capture=(e:MouseEvent)=>{
+      const a=e.target instanceof Element && e.target.closest("a");
+      if (!a || !a.hash.startsWith(route(props,"world")) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      leave(a.closest(".my-world") ? "folio" : undefined);
+    };
+    document.addEventListener("click",capture);
+    return ()=>document.removeEventListener("click",capture);
+  },[active,storageKey,props.sceneInfo,wide]);
+  useLayoutEffect(()=>{
+    if (!active || !page) return;
+    const root=reader.current;
+    const focus=restored.current.focus;
+    if (focus) {
+      const destination=focus==="folio" ? ".play-tools [aria-expanded]" : ".play-scroll";
+      const speaker=restored.current.speaker;
+      const quote=speaker && root?.querySelectorAll<HTMLElement>('[data-turn="'+speaker.turn+'"] .play-quote')[speaker.index];
+      const el=quote ?? root?.querySelector<HTMLElement>(destination);
+      if (el) {el.tabIndex=0;el.focus({preventScroll:true});}
+      restored.current.focus=undefined;
+    }
+    if (!jumpBeat) return;
+    const row=root?.querySelector<HTMLElement>('[data-turn="'+jumpBeat+'"] .play-beat:not(.play-author),.play-draft[aria-label="Reply in progress"]');
+    if (row) {
+      following.current=false;
+      row.scrollIntoView({block:"start"});
+      jumpLive(undefined);
+    } else if (!shelf.loading && !shelf.failure && shelf.newer) void shelf.load("latest");
+    else if (!shelf.newer && root && page.items.length) {
+      // Reveal the last virtualized chapter before locating its first beat.
+      const el=root.querySelector(".play-scroll");
+      if (el) el.scrollTop=el.scrollHeight;
+    }
+  },[active,page,jumpBeat,shelf.loading,live?.activeTurn?.completedBeats.length]);
+  useLayoutEffect(()=>{
+    if (!active || !jumpBeat) return;
+    const root=reader.current;
+    if (!root) return;
+    const observer=new MutationObserver(()=>{
+      const beat=root.querySelector<HTMLElement>('[data-turn="'+jumpBeat+'"] .play-beat,.play-draft[aria-label="Reply in progress"]');
+      if (beat) {following.current=false;beat.scrollIntoView({block:"start"});jumpLive(undefined);observer.disconnect();}
+    });
+    observer.observe(root,{childList:true,subtree:true});
+    return ()=>observer.disconnect();
+  },[active,jumpBeat]);
+  const pointOfView=useRead(async signal=>active && !readOnly ?
+    client.get<{activePovEntityId:string|null}>("/pov",signal) : undefined,[client,active,readOnly,seatId]);
   const latest = page?.asOfTurnSeq ?? 0;
   const scene=live?.scene ?? page?.scene;
   const head = page?.headSeq ?? 0;
@@ -68,6 +175,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
     page?.items.at(-1)?.beats.findLast(b=>b.placeId)?.placeId ?? undefined);
   const info=props.sceneInfo ?? localInfo;
   const [folio, open] = useState(false);
+  useLayoutEffect(()=>{if (!active && !wide) open(false);},[active,wide]);
   const assistant=!!props.assistantOpen;
   const [visited,visit]=useState(false);
   useEffect(()=>{if (wide && assistant) visit(true);},[wide,assistant]);
@@ -299,14 +407,14 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
   }
   const closeDock=()=>{props.onCloseAssistant?.();open(false);};
   const showFolio=()=>{props.onCloseAssistant?.();briefing(false);open(true);};
-  const folioBody=<PovFolioDrawer {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
-    head={at} embedded={wide} outline={scene?.draft?.outline} client={pov} openClient={client}
+  const folioBody=<PovFolioDrawer visible={active && folio && !assistant} workspace={id=>worldLink("systems/"+encode(id))} {...{ worldId,branchId,seatId,owner,book,focalizer,focus,readOnly,info,veilOpen }}
+    povStatus={props.povStatus} head={at} embedded={wide} outline={scene?.draft?.outline} client={pov} openClient={client}
     personas={props.personas ?? []} createCharacter={owner ? props.createCharacter : undefined}
     onOpenReceipt={props.onOpenReceipt} onSeatChange={readOnly ? undefined : props.onSeatChange} whispers={props.whispers}
-    close={closeDock} onOpenWiki={props.onOpenWiki} changed={refresh} showReceipt={offer}/>;
+    close={closeDock} onOpenWiki={id=>world("wiki"+(id?"/"+encode(id):""),"folio")} changed={refresh} showReceipt={offer}/>;
   return <section class="play" aria-label="Play" data-voice={voice} data-mode={mode} hidden={!active}>
     {!portal && <ReceiptPortal {...local}/>}
-    <div class="play-reader">
+    <div class="play-reader" ref={reader}>
       {active && <SceneStrip {...{client,latest,book,info}} folio={folio && !assistant}
         place={props.place ?? info.place} date={props.storyDate ?? info.storyDate} weather={props.weather ?? info.weather}
         adjust={()=>adjust(true)} open={()=>folio && !assistant ? closeDock() : showFolio()} jump={host.seek}/>}
@@ -320,6 +428,7 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
         {actors.error && <ReadStatus label="Portraits" {...actors}/>}
         {styles.error && <ReadStatus label="Display Styles" {...styles}/>}
 
+        {pointOfView.error && <ReadStatus label="Point of view" {...pointOfView}/>}
         {session.error && <ReadStatus label="Draft sync" {...session}/>}
         {seat.error && <ReadStatus label="Character control" {...seat}/>}
         {playerQueue.error && <ReadStatus label="Waiting decisions" {...playerQueue}/>}
@@ -338,7 +447,9 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
         {shelf.failure && <ReadStatus label="Chronicle" error={shelf.failure.error}
           refresh={() => void shelf.load(shelf.failure!.seek)} />}
       </div>
-      {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, following, storageKey }} turns={page.items} target={shelf.target}
+      {page ? <ChronicleCanvas rules={styles.data} {...{ host, voice, mode, reading, position, following, storageKey }} turns={page.items} target={target}
+        onOpenMind={openMind} povEntityId={props.explicitStepSeatId?.replace(/^(?:character|ensemble|understudy|player):/,"") ?? pointOfView.data?.activePovEntityId ?? undefined}
+        onPinToCaseboard={pin=>client.write("/caseboard/pins",pin)}
         live={live && { ...live, parts, recovery, thinking: veilOpen && !work.current ? live.thinking : undefined,
           activeTurn: work.turn ?? (live.activeTurn?.status === "faulted" && recovery ? live.activeTurn : undefined) }}
         sent={sent} stagedMove={staged?.rawInput}
@@ -360,8 +471,8 @@ function Reader(props: ReaderProps & { storageKey: string; veilOpen: boolean }) 
             resolve={input => store ? store.resolveNeedsYouNow(decision.itemId,input) :
               client.write<ResolveDecisionReply>("/needs-you-now/"+encode(decision.itemId)+"/resolve",{...input,opId:mintClientOpId()})}
             refresh={() => { if (!store) playerQueue.refresh(); }}/> :
-          work.current ? <LiveTurnStage key={work.turn?.takeId ?? work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
-            visible={active} showrunner={veilOpen && owner} {...{board,store,onRequestShowrunner}} notice={announce}
+          work.current ? <LiveTurnStage key={work.current.turnSeq} current={work.current} turn={work.turn} owner={owner}
+            visible={active} showrunner={veilOpen && owner} {...{board,store}} mind={openMind} jump={jumpLive} sessionId={session.data} notice={announce}
             initiallyArmed={!!heldTake && heldTake===run?.takeId}
             direct={!!sent?.direct && sent.takeId===run?.takeId}
             holdNext={() => {setHold(true);announce("Hold at Outline is on for the next turn.");}}

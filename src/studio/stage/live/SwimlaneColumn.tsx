@@ -1,6 +1,7 @@
 // UX §6.7 S-CDO-1 and API §12.1. The store counts new calls by source
 // sequence. A component only owns its viewport and the row it is reading.
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { EventRows } from "../../play/LiveTurnSheet";
 import type { LiveSeat } from "../../live-store";
 import type { CampfireScene } from "../client";
 import { human, title } from "../state";
@@ -50,7 +51,7 @@ export function rowsBySource(store:Desk["store"]):Streams {
   }
   return streams;
 }
-export type ColumnProps={desk:Desk;column:Column;columnTake?:string;scene?:CampfireScene;focus?:Focus;
+export type ColumnProps={desk:Desk;typed?:Map<string,readonly import("../../live-store/watermark").ActorRow[]>;column:Column;columnTake?:string;scene?:CampfireScene;focus?:Focus;
   select(focus:Focus):void;inspect(focus:Focus):void;follow:number;sourceIds:Map<string,string>;streams:Streams};
 type Anchor={item:string|null;offset:number;top:number};
 function Seat({seat,props}:{seat:LiveSeat;props:ColumnProps}) {
@@ -60,8 +61,9 @@ function Seat({seat,props}:{seat:LiveSeat;props:ColumnProps}) {
   const detail=scene?.activeTurn?.seats.find(s=>s.seatId===id);
   const [collapsed,toggle]=useState(false);
   const rows=streams.get(sourceIds.get(id) ?? id) ?? streams.get(id);
+  const typed=props.typed ? props.typed.get(id) ?? [] : props.desk.store.actorEvents.rows(seat);
   const address={kind:"seat" as const,id};
-  const visible=active ? !collapsed : working(seat) || !!rows?.length;
+  const visible=active ? !collapsed : working(seat) || !!rows?.length || !!typed.length;
   const author=seatName(seat);
   return <article class="live-seat" data-anchor={id} data-selected={active}>
     <div class="row">
@@ -76,9 +78,9 @@ function Seat({seat,props}:{seat:LiveSeat;props:ColumnProps}) {
       {view.holds.standingPausedActorIds.includes(id) && <strong>Standing pause · across turns</strong>}
       {seat.currentToolLabel && <span class="pill">{human(seat.currentToolLabel,"Tool in progress")}</span>}
       {detail?.errorSummary && <p data-tone="warn">{human(detail.errorSummary,"Call interrupted")}</p>}
-      {rows?.length ? rows.map((r,i)=><div class="live-stream" data-anchor={r.key} key={r.key}>
+      {typed.length ? <div class="turn-events"><EventRows rows={typed} board={view}/></div> : rows?.length ? rows.map((r,i)=><div class="live-stream" data-anchor={r.key} key={r.key}>
         <small>Call {i+1}</small><p>{prose(r.text)}</p>
-      </div>) : detail?.thinkingPreview && <p class="live-stream">{prose(detail.thinkingPreview)}</p>}
+      </div>) : null}
     </div>}
   </article>;
 }
@@ -138,7 +140,7 @@ export function SwimlaneColumn(props:ColumnProps) {
       if (row) el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top-savedRow.offset;
       else el.scrollTop=savedRow.top;
     } else if (frozen) mark(anchor());
-    else if (ids.some(id=>props.streams.has(id))) el.scrollTop=el.scrollHeight;
+    else if (ids.some(id=>props.streams.has(id)) || view.seats.some(s=>ids.includes(s.seatId) && store.actorEvents.rows(s).length)) el.scrollTop=el.scrollHeight;
   },[key,follow,JSON.stringify(ids),store.headEventSeq,props.scene,frozen]);
   useLayoutEffect(()=>{
     const active=port.current?.querySelector<HTMLElement>("[data-selected=true]");

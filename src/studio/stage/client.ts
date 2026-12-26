@@ -9,6 +9,7 @@ export type StageRoute = "live" | "standing" | "campfire" | "map" | "conservatio
 export interface StagePostureProps {
   worldId: string;
   branchId: string;
+  ownerSessionId?: string;
   subRoute?: string;
   focusId?: string;
   onNavigate(route: StageRoute, focusId?: string): void;

@@ -33,14 +33,54 @@
   .wiki-card { padding: var(--space-3); }
 }
 
-.wiki-explore { display:grid; gap:var(--space-4); align-items:start; grid-template-columns:minmax(0,1fr); }
-.wiki-explore[data-expanded="true"] { grid-template-columns:280px minmax(0,1fr); }
-.wiki-explore :is(aside,div,article,label,select), .living-wiki .split > * { min-width:0; overflow-wrap:anywhere; }
-.wiki-explore .wiki-links { max-height:44dvh; overflow-y:auto; }
-.wiki-links button { text-align:start; }
-.wiki-links [aria-current="page"] { border-inline-start:4px solid var(--accent); }
-.living-wiki .split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-3); }
-@media (max-width:900px) {
-  .wiki-explore[data-expanded="true"], .living-wiki .split { grid-template-columns:minmax(0,1fr); }
-  .wiki-explore > aside { max-height:38dvh; overflow:auto; }
+
+/* UX §13.7. Base the drill-down on available width inside World, including
+   drawer and zoomed shells. Each desktop column keeps its own reading place. */
+.living-wiki { min-width:0; width:100%; overflow-wrap:anywhere; }
+.wiki-workspace { container-type:inline-size; width:100%; min-width:0; }
+.wiki-workspace :is(div,nav,article,section,aside,form,label,details,fieldset,h2,h3,span,small) { min-width:0; max-width:100%; }
+.wiki-workspace :is(button,select,input,textarea,summary) { min-height:44px; min-width:44px; }
+.wiki-workspace :is(button,summary,.pill) { white-space:normal; overflow-wrap:anywhere; }
+.wiki-workspace :is(input[type=search],select) { width:100%; }
+.wiki-workspace .row { flex-wrap:wrap; }
+.wiki-header { display:flex; align-items:center; flex-wrap:wrap; gap:8px; position:relative; justify-content:space-between; padding-block:8px; }
+.wiki-header .section-tabs { flex:1 1 29rem; }
+.wiki-header > .row { gap:6px; }
+.wiki-popover { position:absolute; inset:100% 0 auto auto; width:min(100%,25rem); z-index:5; max-height:65dvh; overflow:auto; }
+.wiki-popover input { display:block; width:100%; }
+.wiki-zones,.wiki-tester,.living-wiki .split { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); align-items:start; }
+.wiki-zones { font-variant-numeric:tabular-nums; }
+.wiki-zones :is(.bookshelf,.book-entries) { padding:10px; background:var(--bg-surface); border-radius:12px; gap:8px; }
+.wiki-zones summary { align-content:center; cursor:pointer; }
+.wiki-zones .book-row { display:grid; gap:5px; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  border-block-end:1px solid var(--border-subtle); padding-block:4px; }
+.book-row button:first-child { display:grid; justify-content:stretch; text-align:start; gap:5px; padding:8px;
+  background:transparent; border:1px solid transparent; color:var(--fg-primary); }
+.book-row button:first-child:is(:hover,[aria-current=page],[aria-pressed=true]) {
+  background:var(--bg-elevated); border-inline-start:3px solid var(--accent); }
+.book-row .wiki-switch { width:48px; height:44px; padding:0; font-size:0.875rem; }
+.wiki-strip { position:sticky; top:0; z-index:2; display:flex; flex-wrap:wrap; gap:8px; padding:10px;
+  background:var(--bg-elevated); color:var(--fg-primary); border-block:1px solid var(--border-subtle); }
+.wiki-strip strong { flex-basis:100%; }
+.wiki-workspace .wiki-trigger { display:block; color:var(--fg-primary); }
+.wiki-trigger[data-mark=info]::first-letter { color:var(--tone-info); }
+.wiki-trigger[data-mark=pos]::first-letter { color:var(--tone-pos); }
+.wiki-trigger[data-mark=warn]::first-letter { color:var(--tone-warn); }
+.wiki-trigger[data-mark=muted]::first-letter { color:var(--fg-muted); }
+.book-reader { container-type:inline-size; }
+@container (min-width:920px) {
+  .wiki-zones { grid-template-columns:260px clamp(320px,34%,380px) minmax(0,1fr); }
+  .wiki-zones > * { overflow:auto; max-height:calc(100dvh - 15rem); scrollbar-gutter:stable; }
+}
+@container (min-width:40rem) {
+  .wiki-tester,.living-wiki .split { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (max-width:42rem) {
+  .wiki-body:has(.wiki-rail) { grid-template-columns:minmax(0,1fr); }
+  .wiki-body > article,.wiki-rail { grid-area:auto; }
+  .wiki-card { padding:10px; }
+}
+
+@container (max-width:919px) {
+  .wiki-strip { top:calc(var(--bar-height) + var(--ribbon,0px) + 44px); }
 }

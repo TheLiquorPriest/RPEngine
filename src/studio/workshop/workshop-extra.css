@@ -112,3 +112,17 @@
   .workshop-posture nav.row > button { flex: 0 0 auto; min-height: 44px; }
   .company-compare { grid-template-columns: minmax(0,1fr); }
 }
+
+/* UX §13.8. Keep the archive readable for long paths and unbroken source. */
+.archive-banner { border-inline-start:3px solid var(--tone-info); background:var(--bg-surface); padding:12px; flex-wrap:wrap; }
+.archive-banner p { flex:1 1 26rem; }
+.archive-banner button, .archive-review :is(button,input) { min-width:44px; min-height:44px; max-width:100%; white-space:normal; }
+.shell dialog.drawer:has(.archive-review) { width:min(100%,60rem); max-width:100%; }
+.archive-review { container-type:inline-size; }
+.archive-review, .archive-review * { min-width:0; overflow-wrap:anywhere; }
+.archive-review nav { max-height:24dvh; overflow:auto; }
+.archive-review nav button { text-align:start; }
+.archive-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.archive-comparison pre { white-space:pre-wrap; color:var(--fg-primary); background:var(--bg-canvas); padding:12px; }
+.archive-comparison mark { color:inherit; background:var(--bg-elevated); border-bottom:2px solid var(--tone-info); }
+@container (max-width:32rem) { .archive-comparison { grid-template-columns:minmax(0,1fr); } }

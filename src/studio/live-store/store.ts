@@ -2,8 +2,8 @@
 // Reads coalesce. A lost acknowledgement only permits a receipt lookup.
 import { headers, mintClientOpId, type StudioTransport } from "../shell/transport";
 import { GatewayError, SignInRequired, StudioError, studioFetch, studioJson } from "../workshop/http";
-import { EventWatermark } from "./watermark";
-import type { CommandReceiptView, EventPage, LiveScope, LiveSnapshot, ObservableLiveTurnStore,
+import { ActorEvents, EventWatermark } from "./watermark";
+import type { CommandReceiptView, EventPage, HandBackReply, ShowrunnerLiveBoardView, LiveScope, LiveSnapshot, ObservableLiveTurnStore,
   TransportState, WaitingDecisionItem } from "./types";
 
 const enc=encodeURIComponent;
@@ -31,6 +31,20 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
   const listeners=new Set<()=>void>(),answered=new Set<string>();
   const commands=new Map<string,CommandReceiptView>(),pending=new Map<string,CommandReceiptView>();
   let mark=new EventWatermark(),snapshot:LiveSnapshot["view"]|null=null;
+  let sheet:AbortController|undefined,peek:ShowrunnerLiveBoardView|null=null,sheetError:unknown;
+  let actors=new ActorEvents(),actorCursor:number|undefined,actorTake:string|undefined;
+  let handing:Promise<HandBackReply>|undefined,cutoff:{take:string;reply:HandBackReply}|undefined;
+  function resetActors() {
+    actors=new ActorEvents();
+    actorTake=actorCursor=undefined;
+  }
+  function closeSheet() {
+    sheet?.abort();
+    sheet=undefined;
+    peek=null;
+    sheetError=undefined;
+    if (identity.down) resetActors();
+  }
   let decisions:readonly WaitingDecisionItem[]=[],pin:string|null=null;
   let transport:TransportState="reconnecting",revision=0,error:unknown;
   let polling:boolean|undefined;
@@ -56,6 +70,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
   }
   if (!switching) restorePending();
   function clearSeatView() {
+    closeSheet();resetActors();handing=cutoff=undefined;
     snapshot=null;
     decisions=[];
     commands.clear();pending.clear();answered.clear();
@@ -71,16 +86,18 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
   function receipt(value:CommandReceiptView,save=true) {
     const old=commands.get(value.opId);
     if (old && !pending.has(value.opId) && old.status!=="verify_status" && old.updatedAtMs>value.updatedAtMs) return;
+    if (identity.down) value={...value,targetLabel:""};
     commands.set(value.opId,value.status==="needs_check" ? {...value,status:"verify_status"} : value);
     if (save) persist();
   }
-  async function read<T>(path:string,method="GET",body?:object):Promise<T> {
+  async function read<T>(path:string,method="GET",body?:object,signal=controller.signal):Promise<T> {
     signal.throwIfAborted();
     const response=await studioFetch(base+path,{method,headers:headers({...connection.identity(),down:scope.veil==="down"}),signal,cache:"no-store",
       body:body && JSON.stringify(body)});
     if (response.status===401 || response.status===403) {
       if (response.status===401) clearLiveTurnStores(connection);
-      else store.clearAuthScopedState();
+      else if (!path.includes("peek=true")) store.clearAuthScopedState();
+      else {peek=null;resetActors();}
       throw new SignInRequired();
     }
     const data=await studioJson<T>(response,signal);
@@ -109,6 +126,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     headStateSeq=Math.max(headStateSeq,data.headStateSeq);
     headTurnSeq=data.headTurnSeq;
     snapshot=data.view;
+    if (snapshot.veil==="showrunner") bindActors(snapshot);
     if (snapshot.veil==="showrunner" && snapshot.commandReceipts) {
       for (const value of snapshot.commandReceipts) if (!pending.has(value.opId)) receipt(value,false);
       persist();
@@ -116,14 +134,60 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     for (const id of answered) if (!snapshot.needsYouNow.some(i=>i.itemId===id)) answered.delete(id);
     decisions=snapshot.needsYouNow.filter(i=>!answered.has(i.itemId)).sort((a,b)=>a.createdAtMs-b.createdAtMs);
   }
+  function bindActors(view:ShowrunnerLiveBoardView) {
+    const run=view.runEnvelope;
+    const take=run && JSON.stringify([run.turnSeq,run.pathEpoch,run.takeId]);
+    if (take && take!==actorTake) {
+      resetActors();
+      actorTake=take;
+      actorCursor=0;
+    }
+    if (!take && view.settlement.stage==="idle" && !sheet) resetActors();
+    actors.bind(view.seats);
+  }
+  // An open sheet is the sole owner of the extra down-lens projection.
+  // Never put it in snapshot, the decision queue, receipts or session storage.
+  async function readActors() {
+    const lease=sheet;
+    if (identity.down) {
+      if (!lease) return;
+      const data=await read<LiveSnapshot>("/live?peek=true","GET",undefined,lease.signal);
+      if (sheet!==lease) return;
+      if (data.view.veil!=="showrunner") throw Error("Live details are unavailable for this viewer.");
+      peek=data.view;
+      bindActors(peek);
+    }
+    const source=actors;
+    if (lease && identity.down && !document.hidden) publish();
+    while (actorCursor!=null && !document.hidden && listeners.size) {
+      const after=actorCursor;
+      const page=await read<EventPage>("/live/events?afterEventSeq="+after+"&limit=200"+(identity.down?"&peek=true":""),
+        "GET",undefined,identity.down ? lease!.signal : signal);
+      if (source!==actors || identity.down && lease!==sheet) return;
+      source.gap ||= page.gapDetected;
+      source.append(page.actorEvents ?? []);
+      const last=page.events.at(-1)?.eventSeq;
+      const next=last ?? page.headEventSeq;
+      if (next<=after || next>=page.headEventSeq || !identity.down && next>=mark.headEventSeq) {
+        actorCursor=identity.down ? Math.max(after,next) : undefined;
+        break;
+      }
+      actorCursor=next;
+      publish();
+    }
+  }
   // A late POV binding replaces the watermark while the store stays mounted.
   // Don't apply a page or snapshot requested for the previous seat.
   async function catchUp(start:EventWatermark) {
     let gap=false,emptyHead:number|undefined;
-    if (snapshot) {
+    if (snapshot && !(identity.down && sheet)) {
       const page=await read<EventPage>("/live/events?afterEventSeq="+mark.headEventSeq+"&limit=200");
       if (start!==mark) return;
       gap=page.gapDetected;
+      if (!identity.down && actorCursor==null) {
+        actors.gap ||= gap;
+        actors.append(page.actorEvents ?? []);
+      }
       if (!page.events.length) emptyHead=page.headEventSeq;
       let structural=gap;
       if (!structural) for (const event of page.events) {
@@ -145,7 +209,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
     if (!listeners.size || signal.aborted || document.hidden) return;
     const active=snapshot?.veil==="showrunner" ? snapshot.runEnvelope || snapshot.settlement.stage!=="idle"
       : snapshot?.settlementStatus==="updating";
-    if ((polling ?? active) || error) poll=setTimeout(refresh,error ? 5000 : 1500);
+    if ((polling ?? active) || sheet && peek?.runEnvelope || error || sheetError && sheet) poll=setTimeout(refresh,error || sheetError ? 5000 : 1500);
   }
   function refresh():Promise<void> {
     if (switching || signal.aborted || document.hidden) return Promise.resolve();
@@ -159,6 +223,16 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
           await catchUp(start);
           if (start!==mark) continue;
           error=undefined;
+          if (sheet || !identity.down && actorCursor!=null) {
+            const lease=sheet;
+            try {
+              await readActors();
+              if (lease===sheet) sheetError=undefined;
+            } catch (cause) {
+              if (signal.aborted) return;
+              if (lease===sheet && start===mark) sheetError=cause;
+            }
+          }
         } catch (cause) {
           if (signal.aborted) return;
           if (start!==mark) continue;
@@ -250,7 +324,7 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       else {
         const status=result && typeof result==="object" && "status" in result ? result.status : undefined;
         if (status==="preview" || input && "previewOnly" in input && input.previewOnly) commands.delete(opId);
-        else commands.set(opId,{...local,status:status==="target_changed" || status==="expired" ||
+        else commands.set(opId,{...local,status:result && typeof result==="object" && "ok" in result && result.ok===false || status==="target_changed" || status==="expired" ||
           status==="invalid_effort" ? "rejected" : "applied",updatedAtMs:Date.now()});
       }
       return result;
@@ -305,7 +379,32 @@ function createStore(scope:LiveScope,connection:StudioTransport,forget:()=>void)
       Object.assign(mark.column(id),{followMode:"live_following",anchorItemId:null,unreadCount:0});
       publish();
     },
-    sendSteer:input=>command("/live/steers",{...input,observedEventSeq:mark.headEventSeq},"POST",mintClientOpId(),true),
+    get sheetBoard(){return snapshot?.veil==="showrunner" ? snapshot : peek;},
+    get sheetError(){return sheetError;},
+    get actorEvents(){return actors;},
+    openLiveSheet() {
+      signal.throwIfAborted();
+      closeSheet();
+      const lease=sheet=new AbortController();
+      void refresh();
+      return ()=>{if (lease===sheet) closeSheet();};
+    },
+    get handBackPending(){return !!handing;},
+    handBack() {
+      const run=store.sheetBoard?.runEnvelope;
+      if (!run) return Promise.reject(Error("There is no active turn."));
+      if (handing) return handing;
+      if (cutoff?.take===run.takeId) return Promise.resolve(cutoff.reply);
+      const start=mark;
+      const task=command<HandBackReply>("/live/hand-back"+(identity.down ? "?peek=true" : ""),{turnSeq:run.turnSeq,takeId:run.takeId}).then(reply=>{
+        if (start===mark && reply.ok && reply.state!=="stale_target") cutoff={take:run.takeId,reply};
+        return reply;
+      }).finally(()=>{if (task===handing) {handing=undefined;publish();}});
+      handing=task;
+      publish();
+      return task;
+    },
+    sendSteer:input=>command("/live/steers"+(peek?"?peek=true":""),{...input,observedEventSeq:mark.headEventSeq},"POST",mintClientOpId(),true),
     editSteer:(id,text)=>command("/live/steers/"+enc(id),{text},"PATCH",id,true),
     withdrawSteer:id=>command("/live/steers/"+enc(id),undefined,"DELETE",id,true),
     wakeSteerNow:id=>command("/live/steers/"+enc(id)+"/wake",undefined,"POST",id,true),

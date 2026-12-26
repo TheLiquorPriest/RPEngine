@@ -2,11 +2,12 @@
 // Show only the matches and exclusion details the current lens can inspect.
 import { useState } from "preact/hooks";
 import type { NativeCanonActivation as Rule, KeysetPageReply } from "../../kernel/types";
-import { collectionPage, type CollectionPage, explain, words } from "../workshop/http";
-import { PageButtons, ReadStatus, useAction, usePages, useRead } from "../workshop/state";
-import { enc, query, type Lens, type Person } from "./reader";
+import { words } from "../workshop/http";
+import { PageButtons, ReadStatus, usePages, useRead } from "../workshop/state";
+import { query, type Lens } from "./reader";
 
-export interface Collection { collectionId: string; title: string; enabled: boolean }
+export interface Collection { collectionId: string; title: string; enabled: boolean;
+  archived?:boolean;entryCount:number;reviewCount:number;activeTokens:number }
 const policies={always_active:"Always Active",when_connected_to_scene:"When Connected to the Scene",reference_only:"Reference Only"};
 const triggers={...policies,graph_bound:"Scene connection",always_on:"Always Active",triggered:"Keyword",manual:"Reference Only",
   semantic_only:"Meaning",keyword:"Keyword",semantic:"Meaning",sticky_linger:"Legacy rule",recursive:"Linked article",
@@ -18,11 +19,11 @@ const dropReasons: Record<string, string> = {
   probability: "Skipped by chance roll",
 };
 interface Simulation {
-  activated: { slug: string; title: string; trigger: keyof typeof triggers; estimatedTokens: number; cacheZone: number }[];
+  activated: { slug: string; title: string; collectionId?:string;collectionTitle?:string;trigger: keyof typeof triggers; estimatedTokens: number; cacheZone: number }[];
   zone2Tokens: number;
   inlineTokenBudget?: number;
   membraneExcludedSlugs: string[] | number | null;
-  partial: boolean;
+  nextCursor:string|null;
   dropped?: { slug?: string; title: string; estimatedTokens?: number; reason: string }[];
 }
 export const defaultRule:Rule={presencePolicy:"when_connected_to_scene",boundEntityIds:[],vectorSemanticEnabled:true,
@@ -79,7 +80,7 @@ export function ActivationControls({base,lens,rule=defaultRule,save}:Access & {r
   </div>;
 }
 
-function CollectionForm({ base, lens, item, save, busy }: Access & {
+export function CollectionForm({ base, lens, item, save, busy }: Access & {
   item?: Collection; busy: boolean; save(fields: object): void;
 }) {
   return <form class="stack" onSubmit={e => {
@@ -88,78 +89,57 @@ function CollectionForm({ base, lens, item, save, busy }: Access & {
     const data = new FormData(e.currentTarget);
     save({ title: data.get("name"), enabled: data.has("active") });
   }}>
-    <label class="stack">Collection name<input required name="name" defaultValue={item?.title} /></label>
+    <label class="stack">Book name<input required name="name" defaultValue={item?.title} /></label>
     <label><input type="checkbox" name="active" defaultChecked={item?.enabled ?? true} /> Enabled in this branch</label>
-    <button data-save class="primary" disabled={busy}>{item ? "Save Collection" : "Create Collection"}</button>
+    <button data-save class="primary" disabled={busy}>{item ? "Save Book" : "Create Book"}</button>
   </form>;
 }
 
-export function WikiActivationSimulator({ base, lens, open, refresh, head, titles }: {
-  base: string; lens: Lens; open(slug: string): void; refresh(): void; head: number;
+export function WikiActivationSimulator({ base, lens, open, head, titles }: {
+  base: string; lens: Lens; open(slug: string): void; head: number;
   titles: ReadonlyMap<string, string>;
 }) {
   const pages = usePages();
-  const [editing, edit] = useState<string>();
-  const [filter, narrow] = useState("");
-  const [expanded, expand] = useState(false);
-  const path = base + "/wiki/collections";
-  const browse = lens.full && (expanded || editing !== undefined);
-  const list = useRead(async signal => browse ?
-    collectionPage(await lens.get<CollectionPage<Collection>>(path + query({ cursor: pages.cursor, limit: 50 }), signal)) : undefined,
-    [base, browse, pages.cursor, head]);
-  const shown = list.data?.items.filter(c => c.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
-  const change = useAction();
   const [beat, set] = useState("");
   const [present, include] = useState<string[]>([]);
   const [choosing, choose] = useState(false);
-  const [sample, test] = useState<{ sampleText: string; presentEntityIds?: string[] }>();
-  const matches = useRead(async signal => sample && lens.post<Simulation>(base + "/wiki/simulate-activation", sample, signal),
-    [sample, base, lens.full, lens.step, head]);
+  const [sample,test]=useState<{sampleText:string;presentEntityIds:string[]}>();
+  const [automatic,live]=useState(false);
+  function update(text:string,ids:string[],auto=automatic) {
+    pages.reset();
+    test(auto && text.trim() ? {sampleText:text,presentEntityIds:ids} : undefined);
+  }
+  const matches=useRead(async signal=>sample && lens.post<Simulation>(base+"/wiki/simulate-activation",
+    {...sample,cursor:pages.cursor,limit:50,asOfStateSeq:head},signal),[sample,base,lens.full,lens.step,head,pages.cursor],automatic && !pages.cursor ? 350 : 0);
   const result = matches.data;
   const excluded = result?.membraneExcludedSlugs;
   const overflow = (result?.dropped ?? []).filter(d => d.reason === "inline_budget");
   const otherDropped = (result?.dropped ?? []).filter(d => d.reason !== "inline_budget");
-  return <section class="stack wiki-card">
-    {lens.full && <>
-      <details onToggle={e => expand(e.currentTarget.open)}>
-        <summary>Wiki Collections</summary>
-        <label>Filter this page <input type="search" value={filter} onInput={e => narrow(e.currentTarget.value)} /></label>
-        {!list.data ? <ReadStatus {...list} label="Collections" /> : <div class="row">
-          <div class="row wiki-collections">
-            {!shown?.length && <small>No matching collections on this page.</small>}
-            {shown?.map(c => <button key={c.collectionId} aria-pressed={editing === c.collectionId}
-              onClick={() => edit(c.collectionId)}>{words(c.title, "Collection")} · {c.enabled ? "On" : "Off"}</button>)}
-          </div>
-          <PageButtons {...pages} next={list.data.nextCursor} />
-          <button onClick={() => edit("")}>New Collection</button>
-        </div>}
-      </details>
-      {editing !== undefined && list.data && (!editing || list.data.items.some(c => c.collectionId === editing)) &&
-        <CollectionForm base={base} lens={lens} key={editing} item={list.data.items.find(c => c.collectionId === editing)} busy={change.busy}
-          save={fields => void change.run(async () => {
-            await lens.post(path + (editing ? "/" + enc(editing) : ""), { ...fields, expectedHeadSeq: head },
-              undefined, editing ? "PATCH" : "POST");
-            edit(undefined); refresh();
-          })} />}
-      {change.error && <p role="alert">{explain(change.error)}</p>}
-    </>}
-    <h3>Live Activation Simulator</h3>
-    <label class="stack">Sample beat<textarea rows={3} value={beat} onInput={e => { set(e.currentTarget.value); test(undefined); }} /></label>
+  const books=new Map(result?.activated.filter(a=>a.collectionId && a.collectionTitle).map(a=>[a.collectionId,a.collectionTitle]));
+  return <section class="wiki-tester">
+    <div class="stack wiki-card">
+    <h3>Activation Tester</h3>
+    <label class="stack">Sample beat<textarea rows={8} value={beat} onInput={e => { set(e.currentTarget.value);update(e.currentTarget.value,present); }} /></label>
     <button aria-expanded={choosing} onClick={() => choose(!choosing)}>Present in this beat ({present.length})</button>
     {choosing && <Subjects base={base} lens={lens} selected={present}
-      change={ids => { include(ids); test(undefined); }} />}
-    <button class="primary" disabled={!beat.trim()} onClick={() =>
-      test({ sampleText: beat, presentEntityIds: present })}>Test What Activates on This Beat</button>
-    {sample && (!result ? <ReadStatus {...matches} label="Activation" /> : <div class="stack" aria-live="polite">
+      change={ids => { include(ids);update(beat,ids); }} />}
+    <label><input type="checkbox" checked={automatic} onChange={e=>{live(e.currentTarget.checked);update(beat,present,e.currentTarget.checked);}}/>Update while typing</label>
+    <button class="primary" disabled={!beat.trim() || !!sample && !result && !matches.error} onClick={()=>{
+      pages.reset();test({ sampleText: beat, presentEntityIds: present });
+    }}>Test What Activates on This Beat</button></div>
+    <div class="stack wiki-card"><h3>Ignited books &amp; entries</h3>
+    {!sample ? <p>Enter a beat and run the tester to see which rules match and what fits the inline budget.</p> : !result ? <ReadStatus {...matches} label="Activation" /> : <div class="stack" aria-live="polite">
       <strong>Active Canon · {result.zone2Tokens.toLocaleString("en-US")}
-        {result.inlineTokenBudget && result.inlineTokenBudget > 0 ? " / " + result.inlineTokenBudget.toLocaleString("en-US") : ""} tokens</strong>
+        {result.inlineTokenBudget && result.inlineTokenBudget > 0 ? " / " + result.inlineTokenBudget.toLocaleString("en-US") : " / unlimited"} tokens</strong>
+      {books.size>0 && <div class="row">{[...books].map(([id,name])=><span key={id} class="pill">{name}</span>)}</div>}
       {!result.activated.length && <p>No articles activated for this beat.</p>}
       {result.activated.map(a => <div class="row">
         {a.trigger === "perspective" ? <span>{words(a.title, "Belief")}</span> :
           <button type="button" onClick={() => open(a.slug)}>{words(a.title || titles.get(a.slug) || "", "Article")}</button>}
+        {a.collectionTitle && <small>{a.collectionTitle}</small>}
         <span class="pill">{triggers[a.trigger] ?? "Active"}</span>Zone {a.cacheZone} · {a.estimatedTokens.toLocaleString("en-US")} tokens
       </div>)}
-      {result.partial && <p>Showing the first {result.activated.length.toLocaleString("en-US")} matches.</p>}
+      <PageButtons {...pages} next={result.nextCursor}/>
       {overflow.length > 0 && <details class="stack">
         <summary>Available on request · {overflow.length.toLocaleString("en-US")} matched {overflow.length === 1 ? "article" : "articles"} over the inline budget</summary>
         <p>Matched by this beat, kept out of the inline prompt by your Inline canon budget, and placed first in Available on Request so the Narrator or GM can open them when needed.</p>
@@ -175,6 +155,6 @@ export function WikiActivationSimulator({ base, lens, open, refresh, head, title
       {excluded != null && <p>{(Array.isArray(excluded) ? excluded.length : excluded).toLocaleString("en-US")} excluded by the Spoiler Veil</p>}
       {lens.full && Array.isArray(excluded) && excluded.map((slug, i) =>
         <button type="button" key={slug} onClick={() => open(slug)}>{words(titles.get(slug) ?? "", "Review excluded article " + (i + 1))}</button>)}
-    </div>)}
+    </div>}</div>
   </section>;
 }

@@ -3,6 +3,8 @@
 // only the readers, commands and draft space it is entitled to use.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { CatalogClient } from "rp-harness/client";
+import { route, encode } from "../../play/client";
+import { LiveTurnSheet } from "../../play/LiveTurnSheet";
 import { Dialog } from "../../components";
 import { ReadStatus, useRead } from "../../workshop/state";
 import { plainProse } from "../../play/thought";
@@ -23,8 +25,17 @@ const connections={direct_ws:null,relay_fallback:null,offline:"Offline",reconnec
 const links=[["map","Atlas & Maps"],["cast","Cast dossiers"],["belongings","Belongings"],
   ["story","Story"],["story","Branches & Modules","branches"],["epistemics","Epistemics"]] as const;
 
+function PhoneSheet({store,sessionId,controls,select,released}:{store:Store;sessionId?:string;
+  controls:import("preact").ComponentChildren;select?(id:string):void;released?:number}) {
+  const stage=useStage();
+  const play=route({...stage,principalKind:"owner",veilOpen:!!stage.veilOpen});
+  return <LiveTurnSheet {...{store,sessionId,controls,select,released}} close={()=>location.replace(play)}
+    mind={id=>stage.go("cast",id)} jump={seq=>location.replace(play+"?liveBeat="+encode(String(seq)))}/>;
+}
+
 export function LiveBoardCanvas() {
-  const {live:store,veilOpen,onRequestShowrunner,go}=useStage();
+  const {live:store,veilOpen,onRequestShowrunner,go,readOnly,principalKind,ownerSessionId}=useStage();
+  const mobile=useNarrowScreen("(max-width: 767px)");
   const view=store?.snapshot;
   if (!store || !view || view.veil!==(veilOpen ? "showrunner" : "down")) {
     const signedOut=store?.transportState==="offline" && !store.error;
@@ -41,6 +52,8 @@ export function LiveBoardCanvas() {
       </div>
     </section>;
   }
+  if (mobile && !readOnly && principalKind==="owner" && view.veil==="down")
+    return <PhoneSheet store={store} sessionId={ownerSessionId} controls={<SpoilerSafeSceneView embedded {...{store,view}}/>}/>;
   return <>
     {store.error!=null && <div class="row callout" data-tone="warn" role="alert">
       <p>Showing the last connected view. Verify pending commands before continuing.</p>
@@ -54,12 +67,13 @@ export function LiveBoardCanvas() {
 }
 
 function AuthenticatedBoard({store,view}:{store:Store;view:Board}) {
-  const {client,worldId,branchId,connection}=useStage();
+  const {client,worldId,branchId,connection,ownerSessionId}=useStage();
   const session=useRead(async signal=>{
+    if (ownerSessionId) return ownerSessionId;
     const {sessionId}=await client.get<{sessionId:string}>("/auth/session",signal);
     if (!sessionId) throw Error("Sign in to reopen the board.");
     return sessionId;
-  },[connection,store]);
+  },[connection,store,ownerSessionId]);
   const memory="stage:live:"+JSON.stringify([session.data,worldId,branchId,store.scope.veil])+":";
   useLayoutEffect(()=>()=>{
     if (!store.snapshot && session.data) clearScope(memory);
@@ -68,7 +82,7 @@ function AuthenticatedBoard({store,view}:{store:Store;view:Board}) {
   if (!session.data) return <ReadStatus label="Studio session" {...session}/>;
   return <>
     {chronicle.error!=null && <ReadStatus label="Scene history" {...chronicle}/>}
-    <Canvas desk={{store,view,memory,sessionId:chronicle.data?.rphSessionId}} chronicle={chronicle.data}/>
+    <Canvas ownerSession={session.data} desk={{store,view,memory,sessionId:chronicle.data?.rphSessionId}} chronicle={chronicle.data}/>
   </>;
 }
 
@@ -91,9 +105,11 @@ function useSources({sessionId,view,store}:Desk) {
     const current=await connection.opened;
     signal.throwIfAborted();
     set(current);
+    const mapped=new Map(view.seats.flatMap(s=>s.conversationId ? [[s.seatId,s.conversationId] as const] : []));
+    if (mapped.size===view.seats.length) return mapped;
     const rows=sessionId && streaming ? await current.readActors({id:sessionId}) : [];
-    return new Map(rows.map(a=>[a.id,String(a.conversationId)]));
-  },[connection,sessionId,streaming,columnKey,JSON.stringify(view.seats.map(s=>s.seatId))]);
+    return new Map([...rows.map(a=>[a.id,String(a.conversationId)] as const),...mapped]);
+  },[connection,sessionId,streaming,columnKey,JSON.stringify(view.seats.map(s=>[s.seatId,s.conversationId]))]);
   const prior=useRef<{store:Store;sessionId:string;ids:Map<string,string>} | undefined>(undefined);
   useLayoutEffect(()=>{
     if (!streaming || !sessionId) prior.current=undefined;
@@ -204,14 +220,14 @@ function Scene({desk,chronicle,inspect,open}:{desk:Desk;chronicle?:Chronicle;ins
   </section>;
 }
 
-function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
+function Canvas({desk,chronicle,ownerSession}:{desk:Desk;chronicle?:Chronicle;ownerSession:string}) {
   const {memory,store,view}=desk;
   const {runEnvelope:run,settlement}=view;
   const stage=useStage();
   const root=useRef<HTMLElement>(null);
   const compact=useNarrowScreen("(max-width: 1199px)");
   const tablet=useNarrowScreen("(max-width: 959px)");
-  const phone=useNarrowScreen("(max-width: 639px)");
+  const phone=useNarrowScreen("(max-width: 767px)") && !stage.readOnly;
   const [sheet,show]=useState<Sheet>();
   const [modal,preview]=useState<Modal>();
   const [focus,select]=useRetained<Focus|undefined>(memory+"focus",undefined);
@@ -228,7 +244,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
   const command=useCommand();
   const editor=useOutline(desk);
   const {actors,streams,assistants,sourceIds,columnTake,columnKey}=useSources(desk);
-  const [savedRows,saveRows]=useState<typeof streams>();
+  const [savedRows,saveRows]=useState<{streams:typeof streams;typed:Map<string,readonly import("../../live-store/watermark").ActorRow[]>}>();
   const groups=columnGroups(view,onlyRun && (!!run || settlement.stage!=="idle"));
   const lanes=groups.flatMap(c=>c.lanes);
   const seats=lanes.flatMap(l=>l.seatIds.flatMap(id=>view.seats.filter(s=>s.seatId===id)));
@@ -272,7 +288,10 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
   }
   function update() {
     if (paused) jump();
-    else {saveRows(streams);pause(true);}
+    else {
+      const typed=new Map(view.seats.map(s=>[s.seatId,store.actorEvents.rows(s).map(row=>({...row}))]));
+      saveRows({streams,typed});pause(true);
+    }
   }
   function hold(which?:Focus,action?:"hold"|"resume") {
     const pin=target(view,which);
@@ -369,23 +388,23 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     <button disabled={!fault || !!run || busy} onClick={keys.r}>Retry</button>
     <button disabled={busy || !current || !!run || !!fault} onClick={()=>invoke("go")}>Continue · /go</button>
     <button disabled={busy || !run} onClick={keys.P}>{view.holds.sessionHeld ? "Resume" : "Pause"} run</button>
-    <button onClick={jump}>Follow</button>
-    <button aria-pressed={paused} onClick={update}>{paused ? "Resume Live Updates" : "Pause Live Updates"}</button>
-    <button onClick={()=>show("help")}>? Shortcuts</button>
+    {!phone && <><button onClick={jump}>Follow</button>
+    <button aria-pressed={paused} onClick={update}>{paused ? "Resume Live Updates" : "Pause Live Updates"}</button></>}
+    {!phone && <button onClick={()=>show("help")}>? Shortcuts</button>}
   </div>;
   const navigation=<div class="row live-navigation">
-    <button onClick={keys.g}>First seat</button>
+    {!phone && <><button onClick={keys.g}>First seat</button>
     <button onClick={keys.k}>Previous seat</button><button onClick={keys.j}>Next seat</button>
     <button onClick={keys.h}>Previous lane</button><button onClick={keys.l}>Next lane</button>
     <button onClick={keys.W}>Previous window</button><button onClick={keys.w}>Next window</button>
     <button onClick={jump}>Return Live</button>
-    <button onClick={()=>select(undefined)} disabled={!focus}>Clear selection</button>
+    <button onClick={()=>select(undefined)} disabled={!focus}>Clear selection</button></>}
     {links.map(([route,name,id])=><button onClick={()=>stage.go(route,id)}>{name}</button>)}
   </div>;
   const filters=<div class="row">
-    <button aria-pressed={!onlyRun} onClick={()=>filter(false)}>All</button>
+    {!phone && <><button aria-pressed={!onlyRun} onClick={()=>filter(false)}>All</button>
     <button aria-pressed={onlyRun} disabled={!run && settlement.stage==="idle"} onClick={()=>filter(true)}>Run</button>
-    {!onlyRun && assistants.map(s=><span class="pill">Assistant · {human(s.title,"Session")}</span>)}
+    {!onlyRun && assistants.map(s=><span class="pill">Assistant · {human(s.title,"Session")}</span>)}</>}
     {settlement.stage!=="idle" && <button onClick={()=>open("promises")}>{title(settlement.stage)} · {settlement.pendingWorldDetailsCount} pending</button>}
   </div>;
   const holdButton=<OutlineHold key={key} {...{desk,chronicle,editor}} open={()=>open("outline")}/>;
@@ -403,17 +422,23 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
   const lifecycle=run ? "Running · Turn #"+run.turnSeq : settlement.stage==="idle" ? "Idle" :
     settlement.settlingTurnSeq!=null ? "Settling · Turn #"+settlement.settlingTurnSeq : "Settling";
   return <section class="live-board" ref={root} aria-label="Live turn">
+    {phone ? <PhoneSheet store={store} sessionId={ownerSession} select={id=>choose({kind:"seat",id})}
+      released={chronicle?.scene?.activeTurn?.completedBeats.length}
+      controls={<>
+        <div class="row">{answer}<button onClick={toggleSide}>Panes</button>
+          <button onClick={()=>message("#")}>Steer a window</button></div>
+        {controls}{command.note && <p role="status">{command.note}</p>}
+        <Receipts store={store} pending={pending}/>
+      </>}/> : <>
     <header class="live-head stack">
       <div class="row">
         <h2>{lifecycle}</h2>
         {run && <span>Beat {run.beatIndex+1}</span>}
         {badge && <span class="pill">{badge}</span>}
-        {!phone && <>
-          {run && <strong>{human(chronicle?.scene?.activeTurn?.workflowLabel,title(run.workflowId))}</strong>}
+        {run && <strong>{human(chronicle?.scene?.activeTurn?.workflowLabel,title(run.workflowId))}</strong>}
           {run?.startedAtMs && <Elapsed since={run.startedAtMs}/>}
           {!!run && <small>{store.streams.size} streamed calls · {metrics.length ? metrics.reduce((a,b)=>a+b,0).toLocaleString()+" tokens" : "Tokens pending"}
             {spend ? " · $"+spend.currentUsd.toFixed(2) : " · Spend unreported"}</small>}
-        </>}
         {answer}
         <button class="danger" disabled={!all || frozen} onClick={keys.S}>■ Stop Turn</button>
         {tablet && <button onClick={()=>show("controls")}>Controls</button>}
@@ -431,7 +456,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
       {actors.error!=null && <div class="row" role="alert">{problem(actors.error)}<button onClick={actors.refresh}>Reconnect seats</button></div>}
       {!paused && <Announcer {...{view,streams}}/>}
     </header>
-    {tablet && !phone && <div class="row">
+    {tablet && <div class="row">
       <button aria-pressed={!operator} onClick={()=>operators(false)}>Scene</button>
       <button aria-pressed={operator} onClick={()=>operators(true)}>Operators</button>
       <button onClick={toggleSide}>Panes</button><button onClick={()=>message("")}>Quick Steer</button>
@@ -446,7 +471,7 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
             {!groups.length && <p>No active lanes. Choose All to inspect idle seats.</p>}
             {groups.map(column=>(!compact || column===shown) && <SwimlaneColumn
               key={columnKey+column.name} {...{desk,column,columnTake,focus,follow,inspect,sourceIds}} scene={chronicle?.scene}
-              select={choose} streams={paused && savedRows ? savedRows : streams}/>)}
+              select={choose} streams={paused && savedRows ? savedRows.streams : streams} typed={paused ? savedRows?.typed : undefined}/>)}
           </div>
         </div>}
         {!tablet && !hide && <>
@@ -458,14 +483,8 @@ function Canvas({desk,chronicle}:{desk:Desk;chronicle?:Chronicle}) {
     <footer class="live-footer stack">
       <div class="live-history stack"><Receipts store={store} pending={pending}/></div>
       {!tablet && <QuickSteerBar {...steerProps}/>}
-      {phone && <nav class="live-thumb" aria-label="Live tools">
-        <button aria-pressed={!operator} onClick={()=>operators(false)}>Scene</button>
-        <button onClick={toggleSide}>Panes</button>
-        <button onClick={keys.a}>Waiting ({queue.length})</button>
-        <button aria-pressed={operator} onClick={()=>operators(true)}>Operators</button>
-        <button class="primary" onClick={()=>message("")}>Quick Steer</button>
-      </nav>}
     </footer>
+    </>}
     {sheet==="help" && <Dialog title="Live shortcuts" close={close}><Help/></Dialog>}
     {sheet==="answer" && <Dialog drawer title="Answer" close={close} busy={!!store.pendingAnswerPin}>
       <NeedsYouNow store={store} done={close}/>

@@ -1,5 +1,6 @@
 // UX §§6.4–6.5, API §§4–5, CORE §5. The lens changes, the member entity
 // does not. Promotion leaves every tier and private document with its author.
+import { CastMindDossier } from "./CastMindDossier";
 import { useState } from "preact/hooks";
 import type { CompetenceEnvelope, Tier1WorkingSlot, Tier3GeologicalSelf, Tier3GrowthProposal, SeatTier, UnderstudyMode } from "../../kernel/types";
 import { enc, query, type Person, type Page } from "./client";
@@ -67,7 +68,7 @@ function Identity({ subject, person, world, people }: { people:readonly Person[]
           spirit:"Actions must follow your stated intent.",free:"The character acts during your delegated span."}[world.understudyMode]}</small>
       </label>}
     </div>
-    <Swatch person={person} people={people} save={speakerColorOklch=>void configure({speakerColorOklch})}/></>}
+    <Swatch person={person} actorId={actorId} save={speakerColorOklch=>void configure({speakerColorOklch})}/></>}
   </div>;
 }
 function Slot({ slot, subject }: { slot: Tier1WorkingSlot; subject: Subject }) {
@@ -112,9 +113,9 @@ function Now({ now, subject }: { now: Mind["rightNow"]; subject: Subject }) {
   return <div class="st-split">
     <section class="stack">
       <h3>Core Convictions &amp; Self</h3>
-      <p class="st-prose">{[tier3?.ideal, tier3?.voiceFingerprint, ...tier3?.coreConvictions ?? [],
-        ...tier3?.scarsAndTraumas ?? [], ...tier3?.instinctiveReflexes ?? []].filter(Boolean).map(t => human(t)).join(" · ") ||
-          "This character has no recorded convictions yet."}</p>
+      {[tier3?.ideal,tier3?.voiceFingerprint,...tier3?.coreConvictions ?? [],
+        ...tier3?.scarsAndTraumas ?? [],...tier3?.instinctiveReflexes ?? []].filter(Boolean)
+        .map(text=><p class="st-prose">{human(text)}</p>)}
       <h3>Active mind</h3>
       {now.slots.slice(0,12).map(slot => !veilOpen ? <p>{slot.text}</p> : <Slot key={slot.slotId} slot={slot} subject={subject} />)}
       {!now.slots.length && <p>No active stakes are recorded for this scene.</p>}
@@ -184,7 +185,7 @@ function Desk({ root }: { root: string }) {
   return <article class="st-panel stack">
     <h3>Private Desk</h3><small>Unsent letters &amp; journals · Private to this character</small>
     <div class="row">
-      {read.data.items.map(note => <button disabled={!!draft} aria-pressed={file === note.docPath}
+      {read.data.items.filter(note=>note.docPath!=="migration/v4.json").map(note => <button disabled={!!draft} aria-pressed={file === note.docPath}
         onClick={() => select(note.docPath)}>{human(note.docPath,"Private note")} · {note.bytes} bytes</button>)}
       {!draft && <button disabled={busy} onClick={() => { select(""); start("", ""); }}>New note</button>}{read.pagination}
     </div>
@@ -302,26 +303,51 @@ function Sheet({ actorId, person,people,head }: { actorId: string; person?: Pers
   </>;
 }
 
+type RosterPerson=Person & {inCurrentScene:boolean;placeName?:string;activeStakesBadge?:string};
 export function LivingMindSheet() {
-  const { focusId, go,veilOpen,seatId } = useStage();
-  const [q, find] = useState("");
-  const cast = useList<Person>("cast", { q: q.trim(), limit: 25 }, q ? 180 : 0);
-  const [choice, pick] = useState<Person>();
-  const people = cast.data?.items;
-  const id = focusId ?? (!veilOpen ? seatId : undefined) ?? people?.[0]?.entityId;
-  const person = people?.find(p => p.entityId === id) ?? (choice?.entityId === id ? choice : undefined);
-  return <section class="stack">
-    <div class="row st-heading"><h3>Living Mind Sheet</h3>
-      <input type="search" placeholder="Search cast" aria-label="Search cast" value={q} onInput={e => { find(e.currentTarget.value); cast.reset(); }} />
-      {people && <select aria-label="Character" value={id} onChange={e => {
-        const match = people.find(p => p.entityId === e.currentTarget.value);
-        if (match) { pick(match); go("cast", match.entityId); }
-      }}>{!people.some(p => p.entityId === id) && <option value={id}>{actorName(person)}</option>}
-        {people.map(p => <option value={p.entityId}>{actorName(p)}{veilOpen && p.seatTier && " · "+tierNames[p.seatTier]}</option>)}</select>}
-      {cast.pagination}
-    </div>
-    {!people ? <Status read={cast} label="Cast" /> : !id ?
-      !veilOpen ? <Empty>Choose your seat to view your character.</Empty> : <Empty action={<button onClick={() => go("desk")}>Create Person or Item</button>}>No matching character yet.</Empty> :
-      <Sheet people={people} head={cast.data!.asOfStateSeq} key={id} actorId={id} person={person} />}
+  const {focusId,go,veilOpen,seatId,media,readOnly,asOfStateSeq}=useStage();
+  const [q,find]=useState("");
+  const cast=useList<RosterPerson>("cast",{q:q.trim(),limit:50},q ? 180 : 0);
+  const [choice,pick]=useState<RosterPerson>();
+  const people=cast.data?.items ?? [];
+  const id=focusId;
+  const person=people.find(p=>p.entityId===id) ?? (choice?.entityId===id ? choice : undefined);
+  const head=cast.data?.asOfStateSeq ?? asOfStateSeq;
+  const own=!!seatId && (id===seatId || person?.seatId===seatId);
+  const [editing,edit]=useState<string>();
+  if (id) return <section class="stack">
+    <div class="row"><button onClick={()=>{edit(undefined);go("cast");}}>← Cast Roster</button>
+      {!readOnly && (veilOpen || own) && <button aria-expanded={editing===id} onClick={()=>edit(editing===id ? undefined : id)}>
+        {editing===id ? "View Dossier" : veilOpen ? "Character Settings & Editing" : "My Persona"}</button>}</div>
+    {(editing===id || readOnly) && head!=null ? !veilOpen && own && !readOnly ?
+      <SeatPersona key={id} actorId={id} head={head}/> : <Sheet people={people} head={head} key={id} actorId={id} person={person}/> :
+      !readOnly ? <CastMindDossier key={id} actorId={id} people={people}/> : <Status read={cast} label="Cast"/>}
+  </section>;
+  const groups=["In Current Scene","Principals","Supporting"];
+  const seen=new Set<string>();
+  return <section class="cast-roster stack">
+    <h2>Cast Roster</h2>
+    <input type="search" placeholder="Search cast" aria-label="Search cast" value={q}
+      onInput={e=>{find(e.currentTarget.value);cast.reset();}}/>
+    {!cast.data ? <Status read={cast} label="Cast"/> : !people.length ?
+      <Empty action={veilOpen && !readOnly && <button onClick={()=>go("desk")}>Create Person or Item</button>}>No matching characters.</Empty> :
+      groups.map((name,index)=>{
+        const matches=people.filter(p=>{
+          if (seen.has(p.entityId) || (index===0 ? !p.inCurrentScene : index===1 && p.seatTier!=="principal")) return false;
+          seen.add(p.entityId);
+          return true;
+        });
+        return matches.length ? <section key={name}><h3>{name}</h3>
+          <div class="cast-grid">{matches.map(p=><button key={p.entityId} onClick={()=>{pick(p);go("cast",p.entityId);}}>
+            {p.portraitMediaSha256 ? <img alt="" src={media(p.portraitMediaSha256)} loading="lazy"/> :
+              <span class="cast-initial">{Array.from(actorName(p))[0]}</span>}
+            <span><strong><i style={{background:p.speakerColor || "var(--accent)"}}/>{actorName(p)}</strong>
+              {p.placeName && <small class="pill">{human(p.placeName,"Location")}</small>}
+              {p.activeStakesBadge && <small class="pill" data-tone="info">{human(p.activeStakesBadge,"Active stakes")}</small>}
+            </span>
+          </button>)}</div>
+        </section> : null;
+      })}
+    {cast.pagination}
   </section>;
 }

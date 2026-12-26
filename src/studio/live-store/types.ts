@@ -60,6 +60,7 @@ export interface SettlementSummary {
   affectedWorkspaceIds:readonly string[];
 }
 export interface LiveSeat {
+  conversationId?:string; role?:string;
   seatId:string; executionRev:string; seatDisplayName:string; laneId:string;
   status:"thinking"|"writing"|"tool"|"listening"|"waiting"|"asking"|"paused"|"idle"|"failed"|"stopped"|"done";
   connectionName?:string; modelId?:string; effort?:string; zoneTokens?:readonly number[];
@@ -87,7 +88,20 @@ export interface LiveBoardStreamEvent {
   eventSeq:number; sourceId:string; sourceSeq:number; callId:string; kind:"delta"|"call_state"|"structural";
   deltaText?:string; columnId?:string; status?:string; receipt?:CommandReceiptView;
 }
-export interface EventPage {events:readonly LiveBoardStreamEvent[];headEventSeq:number;gapDetected:boolean}
+// CONTRACT §10.4. Conversation sequence and the branch ring cursor are independent.
+export type RphActorStreamEvent={conversationId:string;eventSeq:number;seatId?:string} & (
+  | {kind:"reasoning_delta"|"output_delta";callIndex:number;textDelta:string}
+  | {kind:"reasoning_done";callIndex:number;durationMs:number}
+  | {kind:"tool_call";callIndex:number;toolCallId:string;toolName:string;argsPreviewJson:string}
+  | {kind:"tool_result";callIndex:number;toolCallId:string;toolName:string;isError:boolean;durationMs:number;summaryText:string}
+  | {kind:"room_message";roomId:string;fromActorId:string;toActorIds?:string[];bodyPreview:string}
+  | {kind:"error";code:string;message:string;recoverable:boolean}
+);
+export interface HandBackReply {
+  ok:boolean; opId?:string; cutoffAfterBeatIndex:number; lastReleasedBeatIndex:number;
+  state:"cutoff_applied"|"already_released"|"stale_target"; runId?:string; tasksCancelled?:number;
+}
+export interface EventPage {actorEvents?:readonly RphActorStreamEvent[];events:readonly LiveBoardStreamEvent[];headEventSeq:number;gapDetected:boolean}
 export interface ColumnFollow {
   followMode:"live_following"|"user_frozen";anchorItemId:string|null;unreadCount:number;seenSourceSeq:Map<string,number>;
 }
@@ -125,6 +139,12 @@ export interface LiveTurnStore {
 }
 
 export interface ObservableLiveTurnStore extends LiveTurnStore {
+  readonly sheetBoard:ShowrunnerLiveBoardView|null;
+  readonly actorEvents:import("./watermark").ActorEvents;
+  readonly sheetError:unknown;
+  openLiveSheet():()=>void;
+  readonly handBackPending:boolean;
+  handBack():Promise<HandBackReply>;
   readonly headStateSeq:number;
   readonly headTurnSeq:number;
   readonly error:unknown;

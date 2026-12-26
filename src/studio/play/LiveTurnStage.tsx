@@ -1,11 +1,12 @@
 // UX §§2.3, 5.1, 11 and API §3. Only this clock redraws once per second.
 // The server owns actor visibility, work phases, elapsed time and released beats.
 import { useEffect, useState } from "preact/hooks";
+import { LiveTurnSheet } from "./LiveTurnSheet";
 import { Dialog } from "../components";
 import { useAction } from "../workshop/state";
 import type { ObservableLiveTurnStore, ResolveDecisionRequest, WaitingDecisionItem, ResolveDecisionReply } from "../live-store";
 import { explain, StudioError, words } from "../workshop/http";
-import type { ActiveTurnSeatSnapshot, ActiveTurnSnapshot } from "./client";
+import type { ActiveTurnSnapshot } from "./client";
 
 export interface StartingTurn {
   turnSeq: number;
@@ -14,53 +15,9 @@ export interface StartingTurn {
   reattaching?: boolean;
 }
 
-const seats = {
-  waiting: ["◔", "muted"], thinking: ["◐", "info"], writing: ["✎", "accent"],
-  ready: ["✓", "pos"], faulted: ["✕", "neg"],
-} as const;
-
-function Seat({ seat, showRole = false }: { seat: ActiveTurnSeatSnapshot; showRole?: boolean }) {
-  const [glyph, tone] = seats[seat.status];
-  const name = words(seat.displayName, seat.kind === "narrator" ? "Narrator" : "Character");
-  const role = showRole && seat.role && words(seat.role, "Role").replace(/\b(?:gm\b|[a-z])/gi, part => part.toUpperCase());
-  return <>
-    <span class="pill" data-tone={tone} title={name + " · " + seat.status}>
-      <span role="img" aria-label={seat.status}>{glyph}</span> {name}
-    </span>
-    {role && role.toLowerCase() !== name.toLowerCase() && <small>{role}</small>}
-  </>;
-}
-
 function clock(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
-}
-
-function Details({ turn }: { turn: ActiveTurnSnapshot }) {
-  return <div class="play-live-details stack">
-    <div class="play-live-cards">
-      {turn.seats.map(seat => <article class="stack" key={seat.seatId}>
-        <div class="row"><Seat seat={seat} showRole />
-          {seat.placeName && <span class="pill">{words(seat.placeName, "Location")}</span>}
-          {seat.elapsedMs != null && <small>{clock(seat.elapsedMs)}</small>}
-        </div>
-        <p>{[seat.connectionName, seat.modelId, seat.effort].filter(Boolean).map(s => words(s!, "Unavailable")).join(" · ")}</p>
-        {(seat.currentToolLabel || (seat.toolCount ?? 0) > 0) && <small>
-          {seat.currentToolLabel && words(seat.currentToolLabel, "Working")}
-          {seat.currentToolLabel && !!seat.toolCount && " · "}
-          {!!seat.toolCount && seat.toolCount + (seat.toolCount === 1 ? " tool call" : " tool calls")}
-        </small>}
-        {seat.thinkingPreview && <details><summary>Thinking preview</summary><p>{seat.thinkingPreview}</p></details>}
-        {seat.errorSummary && <p data-tone="neg">✕ {words(seat.errorSummary, "This call was interrupted.")}</p>}
-      </article>)}
-    </div>
-    {!!turn.activity?.length && <section><strong>Recent activity</strong>
-      <ol>{[...turn.activity].reverse().map((event, i) => <li key={event.atMs + ":" + i}>
-        <small>{clock(event.atMs - turn.startedAtMs)}</small>{" "}
-        {event.displayName && words(event.displayName, "Character") + " · "}{words(event.summary, "Activity recorded")}
-      </li>)}</ol>
-    </section>}
-  </div>;
 }
 
 function heading(current: StartingTurn, turn: ActiveTurnSnapshot | undefined, showrunner: boolean, stopping: boolean) {
@@ -221,11 +178,11 @@ function Outline({ store, turnSeq, holdNext, board, notice, initiallyArmed }: {
   </>;
 }
 
-export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop, board, error, visible, store, onRequestShowrunner,
+export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop, board, error, visible, store, mind, jump, sessionId,
   holdNext, notice, initiallyArmed, direct }: {
   current: StartingTurn; turn?: ActiveTurnSnapshot; owner: boolean; showrunner: boolean; stopping: boolean;
   direct: boolean; stop(): void; board(): void; error?: unknown; visible: boolean; store?: Store;
-  onRequestShowrunner?: () => void;
+  mind(actorId:string):void; jump(turn:number):void; sessionId?:string;
   holdNext(): void; notice(text: string): void; initiallyArmed: boolean;
 }) {
   const [expanded, expand] = useState(false);
@@ -244,24 +201,26 @@ export function LiveTurnStage({ current, turn, owner, showrunner, stopping, stop
     document.addEventListener("visibilitychange", resume);
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", resume); };
   }, [visible]);
+  useEffect(()=>{if (!visible) expand(false);},[visible]);
   const [glyph, tone, text] = heading(current, turn, showrunner, stopping);
-  const cast = turn?.seats.filter(seat => showrunner || seat.kind === "character" || seat.kind === "narrator") ?? [];
+
   const quiet = now - (turn?.lastEventAtMs ?? current.startedAtMs) >= 45000 && !stopping && !current.reattaching;
   return <section class="play-live-stage" aria-label="Live Turn Dock">
-    <div class="play-dock-line">
-      <strong class="play-one-line" data-tone={tone} title={text}><span aria-hidden="true">{glyph}</span> {quiet ? "Still working · Turn #" + current.turnSeq : text}</strong>
-      <span class="play-elapsed" aria-label="Elapsed time">{clock(now - current.startedAtMs)}</span>
-      {owner && <button class="danger" disabled={stopping} onClick={stop}>■ Stop Turn</button>}
-    </div>
-    <div class="play-dock-line play-live-controls">
-      {owner && <button onClick={board}>Live Board ↗</button>}
-      {owner && !showrunner && onRequestShowrunner && <button onClick={onRequestShowrunner}>Switch to Showrunner</button>}
-      {showrunner && !direct && store && <Outline {...{store, holdNext, notice, board, initiallyArmed}} turnSeq={current.turnSeq}/>}
-      {showrunner && turn && <button aria-expanded={expanded} onClick={() => expand(!expanded)}>Details {expanded ? "▴" : "▾"}</button>}
-      {quiet && <span class="play-reassurance">Longer scenes can take a minute.</span>}
-      {cast.map(seat => <Seat key={seat.seatId} seat={seat} />)}
+    <div class="turn-pill-row">
+      {owner && store ? <button class="turn-pill" aria-haspopup="dialog" aria-expanded={expanded}
+        title={text} onClick={()=>expand(true)}>
+        <span data-tone={tone}>{glyph} {quiet ? "Still working · Turn #"+current.turnSeq : text}</span>
+        <time>{clock(now-current.startedAtMs)}</time>
+      </button> : <strong>{text} · {clock(now-current.startedAtMs)}</strong>}
+      {owner && <button class="danger" disabled={stopping} onClick={stop}>{stopping ? "Stopping…" : "■ Stop Turn"}</button>}
     </div>
     {!!error && <p role="alert">{explain(error)}</p>}
-    {expanded && showrunner && turn && <Details turn={turn} />}
+    {expanded && store && visible && owner && <LiveTurnSheet {...{store,sessionId,stop,stopping}}
+      mind={id=>{expand(false);mind(id);}} stopError={error}
+      released={turn?.completedBeats.length} close={()=>expand(false)} jump={seq=>{expand(false);jump(seq);}}
+      controls={<div class="row">
+        <button onClick={()=>{expand(false);board();}}>Stage · Live ↗</button>
+        {showrunner && !direct && <Outline {...{store,holdNext,notice,board,initiallyArmed}} turnSeq={current.turnSeq}/>}
+      </div>}/>}
   </section>;
 }

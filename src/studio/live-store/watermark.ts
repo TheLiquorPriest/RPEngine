@@ -1,5 +1,5 @@
 // CONTRACT §8.8 and UX §6.7. A call is one row across all of its deltas and terminal updates.
-import type { ColumnFollow, LiveBoardStreamEvent } from "./types";
+import type { ColumnFollow, LiveBoardStreamEvent, LiveSeat, RphActorStreamEvent } from "./types";
 
 export class EventWatermark {
   headEventSeq=0;
@@ -64,5 +64,95 @@ export class EventWatermark {
     }
     this.headEventSeq=e.eventSeq;
     return "accepted";
+  }
+}
+
+// UX §13.5. Fold the arriving page once. Preserve tool arguments alongside
+// results and thought boundaries even when a tool interrupts the text.
+type EventOf<K extends string>=Extract<RphActorStreamEvent,{kind:K}>;
+export type ActorRow={key:string;seq:number} & (
+  | {kind:"thought";text:string;durationMs?:number}
+  | {kind:"output";text:string}
+  | {kind:"tool";name:string;args?:string;result?:EventOf<"tool_result">}
+  | EventOf<"room_message"|"error">
+);
+export class ActorEvents {
+  private heads=new Map<string,number>();
+  private seats=new Map<string,string>();
+  private feeds=new Map<string,ActorRow[]>();
+  private tools=new Map<string,Extract<ActorRow,{kind:"tool"}>>();
+  private thoughts=new Map<string,Extract<ActorRow,{kind:"thought"}>[]>();
+  private lastText=new Map<string,string>();
+  private seen=new Set<string>();
+  private counts=new Map<string,number>();
+  count(seat:LiveSeat) {
+    return this.counts.get(seat.conversationId ?? this.seats.get(seat.seatId) ?? seat.seatId) ?? 0;
+  }
+  gap=false;
+  bind(seats:readonly LiveSeat[]) {
+    for (const seat of seats) if (seat.conversationId) this.seats.set(seat.seatId,seat.conversationId);
+  }
+  rows(seat:LiveSeat):readonly ActorRow[] {
+    return this.feeds.get(seat.conversationId ?? this.seats.get(seat.seatId) ?? seat.seatId) ?? [];
+  }
+  append(page:readonly RphActorStreamEvent[]) {
+    for (const event of page) {
+      const {conversationId:id,eventSeq}=event;
+      if (!Number.isSafeInteger(eventSeq) || eventSeq<=(this.heads.get(id) ?? -1)) continue;
+      this.heads.set(id,eventSeq);
+      if (event.seatId) this.seats.set(event.seatId,id);
+      const rows=this.feeds.get(id) ?? [];
+      this.feeds.set(id,rows);
+      const key=JSON.stringify([id,eventSeq]);
+      const call=JSON.stringify([id,"callIndex" in event ? event.callIndex : event.kind+eventSeq]);
+      const fresh=!this.seen.has(call);
+      this.seen.add(call);
+      const seq=(this.counts.get(id) ?? 0)+Number(fresh);
+      this.counts.set(id,seq);
+      const prev=rows.at(-1);
+      const continues=this.lastText.get(id)===call;
+      this.lastText.delete(id);
+      switch (event.kind) {
+        case "reasoning_delta": {
+          const parts=this.thoughts.get(call) ?? [];
+          let thought=parts.at(-1);
+          if (!thought || !continues || thought!==prev) {
+            thought={key,seq,kind:"thought",text:""};
+            rows.push(thought);
+            parts.push(thought);
+            this.thoughts.set(call,parts);
+          }
+          thought.text+=event.textDelta;
+          this.lastText.set(id,call);
+          break;
+        }
+        case "reasoning_done": {
+          for (const thought of this.thoughts.get(call) ?? []) thought.durationMs=event.durationMs;
+          this.thoughts.delete(call);
+          break;
+        }
+        case "output_delta":
+          if (continues && prev?.kind==="output") prev.text+=event.textDelta;
+          else rows.push({key,seq,kind:"output",text:event.textDelta});
+          this.lastText.set(id,call);
+          break;
+        case "tool_call":
+        case "tool_result": {
+          const tool=JSON.stringify([id,event.toolCallId]);
+          let row=this.tools.get(tool);
+          if (!row) {
+            row={kind:"tool",key,seq,name:event.toolName};
+            this.tools.set(tool,row);
+            rows.push(row);
+          }
+          if (event.kind==="tool_call") row.args=event.argsPreviewJson;
+          else row.result=event;
+          break;
+        }
+        case "room_message":
+        case "error":
+          rows.push({...event,key,seq});
+      }
+    }
   }
 }

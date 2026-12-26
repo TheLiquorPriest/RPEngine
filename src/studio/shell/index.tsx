@@ -24,8 +24,8 @@ import { SystemPosture } from "../system";
 import { createHudClient, HudApp, hudFeed } from "../hud";
 import "../hud/hud.css";
 import { createHttpUpgradeClient, UpgradeCard, type BookSelection } from "../upgrade";
-import { PageButtons, usePages, ReadStatus, useRead } from "../workshop/state";
-import { StudioError, SignInRequired, studioRequests, words } from "../workshop/http";
+import { PageButtons, usePages, ReadStatus, useAction, useRead } from "../workshop/state";
+import { StudioError, SignInRequired, studioRequests, words, explain } from "../workshop/http";
 import { Omnibar, SearchPage, Shortcuts } from "./Omnibar";
 import { transport, type Transport, type Identity } from "./transport";
 import { getLiveTurnStore } from "../live-store";
@@ -370,6 +370,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       if (at!=null && path.startsWith(base+"/")) {
         const [url,q]=path.split("?"),p=new URLSearchParams(q);
         if (turn!=null && url===base+"/chronicle") p.set("beforeTurnSeq",String(Math.min(turn+1,Number(p.get("beforeTurnSeq") ?? turn+1))));
+        else if (url.endsWith("/mind-dossier") || url.endsWith("/waking-context-preview")) return client.get<T>(path,signal,step);
         else if (/^\/(entities|cast|places|viewspecs|belongings|story|decisions|staged-adjustments|media|pictures|play\/quests)(\/|$)/.test(url.slice(base.length))) {
           p.delete("asOfTurnSeq");
           p.set("asOfStateSeq",String(at));
@@ -513,10 +514,12 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     return requests({...identity,down:true}).get<WindowPage>(base+"/chronicle?limit=1",signal);
   },[base,solo,selected,veilOpen,!!page,needsPov]);
   const scope={worldId,branchId,asOfTurnSeq:turn,asOfStateSeq:at,readOnly:!!readOnly,
-    seatId:viewer ?? selected ?? page?.viewerSeatId ?? autoPov.data?.viewerSeatId,principalKind:session.principalKind,veilOpen,onNavigate:go};
+    seatId:viewer ?? selected ?? page?.viewerSeatId ?? autoPov.data?.viewerSeatId,principalKind:restricted ? "seat_player" as const : session.principalKind,veilOpen,onNavigate:go};
   useEffect(()=>{document.title=(home ? name+" · " : "")+"RPE Studio";},[home,name]);
   const readerKind=restricted ? "seat_player" : session.principalKind;
   const anchorKey=JSON.stringify(["play",worldId,branchId,readerKind,veilOpen,explicitStepSeatId,...turn==null ? [] : [turn]]);
+  const playPoint=useRef<import("../play/PlayPosture").PlayReturn|undefined>(undefined);
+  const previousPlay=playPoint.current?.lens===anchorKey ? playPoint.current : undefined;
   const target=Number(params.get("turn"));
   const jump=mounted==="play" && Number.isSafeInteger(target) && target>0 ? target : undefined;
   const requested=jump ? anchorKey+":"+jump : "";
@@ -536,6 +539,21 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     reading,[reading,scope.seatId]);
   const sceneInfo=useSceneInfo(pov,showPlay && (scope.seatId || veilOpen && !solo) ? at : undefined,
     scope.seatId,turn==null ? latest?.beats.findLast(b=>b.placeId)?.placeId ?? undefined : undefined);
+  const switchingPov=useAction();
+  function selectPov(id:string) {
+    if (restricted || readOnly || at==null || switchingPov.busy) return;
+    guard(()=>void switchingPov.run(async()=>{
+      // Switch the branch's own POV outside the temporary Step Into Seat lens.
+      const result=await requests({csrfToken:session.csrfToken,down:true}).write<{activePovEntityId:string}>(
+        base+"/pov",{activePovEntityId:id,expectedHeadSeq:at},undefined,"PATCH");
+      if (result.activePovEntityId!==id) throw Error("The selected character changed. Choose again.");
+      choosePersona({home,id});
+      live.refresh();
+      if (modal==="seats") close();
+    }));
+  }
+  const povStatus=switchingPov.busy ? <small role="status">Switching character…</small> :
+    switchingPov.error && <p role="alert">{explain(switchingPov.error)}</p>;
   async function createCharacter(canonicalName:string) {
     const author=requests({csrfToken:session.csrfToken,down:false});
     const result=await author.write<{entityId:string}>(base+"/entities",{
@@ -594,6 +612,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
     getLiveTurnStore({worldId,branchId,veil:veilOpen ? "showrunner" : "down"},manager.current) : undefined;
   const play=home && (showPlay || visited===readerEpoch) && jumped.key===requested &&
     <PlayPosture key={JSON.stringify([home,veilOpen,explicitStepSeatId,turn,requested])} {...scope}
+      back={previousPlay} rememberPlay={point=>{playPoint.current=point;}} liveBeat={numberParam(params.get("liveBeat"))}
       explicitStepSeatId={explicitStepSeatId} principalKind={readerKind} active={showPlay}
       connection={connectionState.manager.current} onRequestShowrunner={restricted ? undefined : showrunner.requestShowrunner}
       onOpenLiveBoard={()=>go(home+"/stage/live")}
@@ -604,7 +623,7 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
       createCharacter={solo && !restricted && !readOnly && !scope.seatId && (!veilOpen || !!autoPov.data) ? createCharacter : undefined}
       mode={mode} client={reading} povClient={pov} surfaceVoice={world.data?.surfaceVoice}
       personas={personas} whispers={whispers} onWhisper={showPlay && scope.seatId && !readOnly ? whisper : undefined}
-      onSeatChange={showPlay && !restricted && !readOnly ? id=>guard(()=>choosePersona({home,id})) : undefined}
+      onSeatChange={showPlay && !restricted && !readOnly ? selectPov : undefined} povStatus={povStatus}
       initialPage={showPlay && turn==null && !jump && !restoreAnchor(anchorKey) ? live.initial : undefined}
       live={turn==null && page ? {headSeq:page.headSeq,phaseB1Status:latest?.phaseB1Status,
         phaseB2Status:latest?.phaseB2Status,scene:page.scene,working:page.scene?.working,turnSeq:page.scene?.turnSeq,
@@ -647,11 +666,11 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
           {people.error && showPlay && <Panel {...people} home={home}/>}
           {mounted==="world" && home && <div hidden={section!=="world"}>{params.has("omnibar") ?
             <SearchPage {...searchProps} at={numberParam(params.get("asOfStateSeq")) ?? at} params={params} key={behind}/> :
-            <WorldRail scope={scope} client={client} worldClient={stage} liveStore={liveStore} at={at!} turn={turn} latest={page!.asOfTurnSeq}
+            <WorldRail backToPlay={()=>go(previousPlay?.route ?? home+"/play"+atTurn)} scope={scope} client={client} worldClient={stage} liveStore={liveStore} at={at!} turn={turn} latest={page!.asOfTurnSeq}
               refresh={live.refresh} live={returnLive} keyhole={seat?.name} readOnly={readOnly} params={params}
               sub={sub==="atlas"?"map":sub} focus={focus} specId={specId} recordId={recordId} enter={enter} jump={()=>dialog("search")} seat={()=>dialog("seats")}/>}</div>}
-          {mounted==="stage" && !restricted && (veilOpen || safeStage) && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage}
-            connection={connectionState.manager.current} onRequestShowrunner={()=>dialog("peek")}
+          {(section==="stage" || mounted==="stage" && !safeStage) && !restricted && (veilOpen || safeStage) && <div hidden={section!=="stage"}><StagePosture {...scope} client={stage}
+            connection={connectionState.manager.current} ownerSessionId={session.sessionId} onRequestShowrunner={()=>dialog("peek")}
             subRoute={sub==="forensics"?"turns":sub} focusId={focus}
             onNavigate={(route,id)=>go(worldRoute(home,route,id)+atTurn)} onStepIntoSeat={enter}/></div>}
           {section==="workshop" && veilOpen && <div ref={fileRoot} class="wrap shell-page">
@@ -692,13 +711,14 @@ function Shell({session,hash,signout,transition}:{session:Session;hash:string;si
               {modal==="confirm" ? "Switch to Showrunner" : "Continue"}</button>
           </div>
         </Dialog>}
-      {modal==="seats" && <Dialog title={veilOpen?"Step Into Seat":"Choose a character"} close={close}>
+      {modal==="seats" && <Dialog title={veilOpen?"Step Into Seat":"Choose a character"} close={close} busy={switchingPov.busy}>
+        {!veilOpen && povStatus}
         <input placeholder="Find a character" aria-label="Find a character" type="search" value={filter}
           onInput={e=>{find(e.currentTarget.value);castPages.reset();}}/>
         {!cast.data ? <Panel home={home} {...cast}/> : <>
           <div class="stack">{cast.data.items.map(a=><button onClick={()=>{
             if (veilOpen) enter(a.entityId,a.canonicalName);
-            else guard(()=>{choosePersona({home,id:a.entityId});close();});
+            else selectPov(a.entityId);
           }}>{words(a.canonicalName,"Character")}</button>)}</div>
           {!cast.data.items.length && (filter ? <p>No matches</p> :
             <button onClick={()=>go(home+"/world/cast")}>Create Your Character</button>)}

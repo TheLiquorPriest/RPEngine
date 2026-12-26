@@ -390,9 +390,6 @@
   .live-head > .row > .pill { margin-inline-end: 8px; }
   .live-board .live-footer { padding-block: 6px; max-height: none; overflow: visible; }
   .live-footer > .live-history { max-height: 15dvh; }
-  .live-thumb { display: grid; gap: 4px; grid-template-columns: repeat(4,minmax(0,1fr)); }
-  .live-thumb button { padding-inline: 3px; font-size: 13px; }
-  .live-thumb .primary { grid-column: 1/-1; font-size: var(--text-base); }
   .live-board :is(button,summary,select,input,textarea), .live-safe :is(button,summary) {
     min-width: 44px; min-height: 44px;
   }
@@ -400,4 +397,41 @@
   .live-steer { padding: 6px; }
   .live-board .live-scene { padding: 12px; gap: 14px; }
   .live-board .live-seat > .stack { padding-inline: 4px; }
+}
+
+/* UX §§13.2, 13.6. Roster navigation and evidence reflow inside the World rail. */
+.cast-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:8px; }
+.cast-grid button {
+  display:grid; grid-template-columns:40px minmax(0,1fr); align-items:center; text-align:start;
+  min-height:76px; gap:12px; padding:12px; border:1px solid var(--border-subtle); background:var(--bg-surface);
+}
+.cast-grid :is(img,.cast-initial) {
+  border-radius:50%; height:40px; width:40px; display:grid; place-items:center;
+  object-fit:cover; color:var(--fg-primary); background:var(--bg-elevated);
+}
+.cast-grid strong { display:block; }
+.cast-grid strong i { display:inline-block; width:10px; height:10px; border-radius:50%; margin-inline-end:8px; }
+.cast-grid .pill { margin:4px 4px 0 0; max-width:100%; white-space:normal; }
+.mind-dossier header { justify-content:space-between; }
+.mind-dossier dl { display:grid; grid-template-columns:auto 1fr; gap:6px 12px; }
+.mind-dossier dd { margin:0; }
+.mind-dossier :is(h4,h5) { margin:12px 0 6px; }
+.mind-dossier article { padding-block:10px; border-bottom:1px solid var(--border-subtle); }
+.mind-matrix,.mind-dossier { container-type:inline-size; }
+.mind-matrix table { table-layout:fixed; width:100%; text-align:center; }
+.mind-matrix td { font-variant-numeric:tabular-nums; }
+.mind-groups { display:none; }
+.mind-ratio { display:flex; height:16px; border-radius:8px; overflow:hidden; }
+.mind-ratio span { background:var(--tone-info); }
+.mind-ratio span:nth-child(2) { background:var(--tone-pos); }
+.mind-ratio span:nth-child(3) { background:var(--tone-warn); }
+.mind-ratio span:nth-child(4) { background:var(--accent); }
+.mind-zones { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr)); gap:8px; }
+.mind-zones small { display:block; font-variant-numeric:tabular-nums; }
+.st-stage :is(.cast-roster,.mind-dossier,.mind-matrix,.st-identity) :is(button,summary,input,select) {
+  min-width:44px; min-height:44px; max-width:100%; white-space:normal;
+}
+@container (max-width:660px) {
+  .mind-matrix table { display:none; }
+  .mind-groups { display:grid; }
 }

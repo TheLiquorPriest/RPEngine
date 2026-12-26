@@ -1,5 +1,6 @@
 // UX §§9.11,13.8, API §§12.2,13.2 and CORE §§12,15. Separate downstream server consent from revocable client grants.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
+import { SectionTabs } from "../shell/SectionTabs";
 import {collectionPage,type CollectionPage} from "../workshop/http";
 import { PageButtons,usePages,query,Action, Choice, Dialog, id, Problem, ReadStatus, stamp, StoryPicker, title, useAction, useGet, useWatch, words,
   type SectionProps, type StudioClient } from "./controls";
@@ -189,7 +190,12 @@ function Copy({ label, value, done, transport }: { label: string; value(): strin
   </div>;
 }
 
-function Connect({ token, policy }: { token: string; policy: string }) {
+function Connect({ token, policy, scope, seatRole }: {
+  token: string; policy: string; scope: {world:string;branch:string}; seatRole:string;
+}) {
+  const panel=useId();
+  const [transport,select]=useState(0);
+  const bridge=transport===1;
   const [reveal, toggle] = useState(false);
   const [testing, busy] = useState(false);
   const [status, report] = useState("");
@@ -225,10 +231,12 @@ function Connect({ token, policy }: { token: string; policy: string }) {
     }
   }
   return <section class="mcp-connect stack">
-    <div class="row"><h3>Connect Your Client</h3>
-      <span class="pill mcp-policy">{policies.find(([key]) => key === policy)?.[1]}</span></div>
-    <p>Copy one configuration into your client. Both copies include the secret token, even when hidden.
-      You can only copy it during this step.</p>
+    <h3>Connect Your Client</h3>
+    <strong>Grant Scope</strong>
+    <div class="row"><span class="pill mcp-policy">{scope.world} · {scope.branch} · {seatRole} · {policies.find(([key])=>key===policy)?.[1]}</span></div>
+    <strong>Endpoint URL</strong>
+    <code style={{overflowWrap:"anywhere"}}>{window.location.origin}/mcp</code>
+    <p>The copied configuration includes the secret token, even when hidden. You can only copy it during this step.</p>
     <div class="row">
       <button type="button" aria-pressed={reveal} onClick={() => toggle(!reveal)}>{reveal ? "Hide" : "Reveal"} token</button>
       <Copy label="Copy Scoped Token" value={() => token} done="Token copied" />
@@ -239,12 +247,13 @@ function Connect({ token, policy }: { token: string; policy: string }) {
       <span role="status">{status}</span>
     </div>
     <h4>Copy Client Config</h4>
-    {[false, true].map(bridge => <article key={String(bridge)} class="stack">
-      <strong>{bridge ? "Stdio Bridge (lumirpengine mcp)" : "Streamable HTTP"}</strong>
+    <SectionTabs id={panel} active={transport} select={i=>{toggle(false);select(i);}} label="Copy Client Config"
+      titles={["Streamable HTTP","Stdio Bridge (lumirpengine mcp)"]}/>
+    <div role="tabpanel" id={panel} aria-labelledby={panel+"-"+transport}><article key={transport} class="stack">
       {bridge && <small>Run Bun from the RPE installation folder.</small>}
       <pre>{config(bridge, reveal ? token : "••••••")}</pre>
       <Copy label="Copy Config" transport={bridge ? "Stdio Bridge" : "Streamable HTTP"} value={() => config(bridge, token)} done={bridge ? "Bridge config copied" : "HTTP config copied"} />
-    </article>)}
+    </article></div>
   </section>;
 }
 
@@ -252,6 +261,7 @@ function Pair({ client, story, close, refresh, rows, error }: SectionProps & {
   close(): void; refresh(): void; rows?: Grant[]; error?: unknown;
 }) {
   const [scope, choose] = useState(story);
+  const [names,nameScope]=useState<{world:string;branch:string}>();
   const [seatRole, setRole] = useState("Assistant");
   const [policy, setPolicy] = useState<string>("read_only");
   const [issued, set] = useState<{ grantId: string; token?: string }>();
@@ -267,6 +277,9 @@ function Pair({ client, story, close, refresh, rows, error }: SectionProps & {
         if (e.submitter && e.submitter.getAttribute("type") !== "submit") return;
         const label = new FormData(e.currentTarget).get("label");
         if (!scope) return;
+        const [world,branch]=e.currentTarget.querySelectorAll<HTMLSelectElement>(".sys-grid select");
+        nameScope({world:world?.value===scope.worldId ? world.selectedOptions[0].text : scope.worldId,
+          branch:branch?.value===scope.branchId ? branch.selectedOptions[0].text : scope.branchId});
         void action.run(async () => {
           const result = await client.write<{ grantId: string; token: string }>(grants,
             { ...scope, label, seatRole, writePolicy: policy });
@@ -282,7 +295,7 @@ function Pair({ client, story, close, refresh, rows, error }: SectionProps & {
         <button type="submit" disabled={!scope || action.busy} class="primary">Create scoped token</button>
         <Problem error={action.error} />
       </form> : issued.token ? <>
-        <Connect token={issued.token} policy={policy} />
+        <Connect token={issued.token} policy={policy} seatRole={seatRole} scope={names!} />
         <button class="primary" onClick={() => { set({ grantId: issued.grantId }); refresh(); }}>Finish setup and clear token</button>
       </> : <>
         <h3>Live Session Status</h3>

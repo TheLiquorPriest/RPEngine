@@ -2,32 +2,40 @@
 import { useState } from "preact/hooks";
 import type { CastBeliefRevision as Claim } from "../../kernel/types";
 import { Dialog } from "../components";
-import { clampSpeakerColorOklch, toOklch, PALETTES } from "../tokens";
+import { clampSpeakerColorOklch, PALETTES } from "../tokens";
 import { usePages,PageButtons,useRead, ReadStatus } from "../workshop/state";
 import { enc, query, type Page, type Person } from "./client";
-import { actorName, human, title, useStage, useStageRead, Status } from "./state";
+import { human, title, useStage, useStageRead, Status } from "./state";
 
 type Subject={root:string;head:number;actorId:string};
-function distance(a:string,b:string) {
-  const x=toOklch(a),y=toOklch(b);
-  return 100*Math.hypot(x.L-y.L,x.C*Math.cos(x.h)-y.C*Math.cos(y.h),x.C*Math.sin(x.h)-y.C*Math.sin(y.h));
+interface Collision {
+  actorId:string;displayName:string;tier:string;inCurrentScene:boolean;deltaE:number;
 }
-export function Swatch({person,people,save}:{person?:Person;people:readonly Person[];save(hex:string):void}) {
+type ColorCheck={ok:boolean;minDeltaE:number;thresholdPrincipal:15;thresholdSupporting:8;collisions:Collision[]};
+export function Swatch({actorId,person,save}:{actorId:string;person?:Person;save(hex:string):void}) {
   const [draft,set]=useState("");
-  const {busy,surfaceVoice}=useStage();
+  const {busy,surfaceVoice,client,path,epoch}=useStage();
   const active=surfaceVoice ?? (typeof document==="undefined" ? undefined : document.querySelector<HTMLElement>(".studio[data-voice], [data-voice]")?.dataset.voice);
   const palette=active && Object.hasOwn(PALETTES,active) ? PALETTES[active as keyof typeof PALETTES] : PALETTES.parchment;
   const color=draft || person?.speakerColor || palette.light["--accent"];
-  const similar=people.find(other=>other.entityId!==person?.entityId && other.speakerColor && distance(other.speakerColor,color)<12);
+  const check=useRead(async signal=>draft ? client.write<ColorCheck>(path("cast/color-check"),
+    {actorId,candidateHex:draft},signal) : undefined,[client,draft,actorId,epoch],draft ? 180 : 0);
+  const threshold=(c:Collision)=>c.inCurrentScene || c.tier==="principal" ? 15 : 8;
+  const similar=check.data?.collisions.filter(c=>c.actorId!==actorId && c.deltaE<threshold(c))
+    .sort((a,b)=>a.deltaE-b.deltaE)[0];
+  const invalid=check.data && !check.data.ok && !check.data.collisions.length;
   return <fieldset class="stack"><legend>Dialogue color</legend>
     <div class="row"><label>Speaker swatch<input type="color" disabled={busy} value={color} onInput={e=>set(e.currentTarget.value)}/></label>
       {(["light","dark"] as const).map(mode=>{
         const background=palette[mode]["--bg-canvas"];
         return <p class="st-panel" style={{background,color:clampSpeakerColorOklch(color,background)}}>{title(mode)} · “Listen to the rain.”</p>;
       })}
-      <button disabled={busy || !draft} onClick={()=>save(color)}>Apply color</button>
+      {draft && !check.data && <ReadStatus label="World color check" {...check}/>}
+      {similar && <p role="status" data-tone="warn">▲ Close to {human(similar.displayName)} with ΔE {similar.deltaE.toFixed(1)}
+        {" "}below {threshold(similar)} for {similar.inCurrentScene ? "this scene" : title(similar.tier)}.</p>}
+      {invalid && <p role="alert">The color check did not approve this swatch. Choose another color.</p>}
+      <button disabled={busy || !draft || !check.data || invalid} onClick={()=>save(color)}>Apply color</button>
     </div>
-    {similar && <small role="status" data-tone="warn">Similar to {actorName(similar)} · ΔE &lt; 12</small>}
   </fieldset>;
 }
 

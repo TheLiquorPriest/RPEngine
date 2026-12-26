@@ -11,6 +11,7 @@ import { PageButtons, useAction, usePages, useRead } from "../workshop/state";
 import { explain, words } from "../workshop/http";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { Panel, PermissionDenied, Unavailable, type Client } from "./lens";
+import { mountedWorkspace } from "../play/MyWorldQuickDock";
 import { tokenMove } from "../play/tokenMove";
 import { Receipts } from "./ReceiptPortal";
 
@@ -21,6 +22,7 @@ type Workspace=WorkspacePage & {asOfStateSeq:number};
 interface Props {
   scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;liveStore?:ObservableLiveTurnStore;sub?:string;focus?:string;at:number;turn?:number;latest:number;
   enter(id:string,name:string):void;jump():void;refresh():void;live():void;keyhole?:string;readOnly?:string;
+  backToPlay():void;
   seat():void;params:URLSearchParams;specId?:string;recordId?:string;
 }
 async function manifest(client:Client,base:string,at:number,cursor:string|undefined,signal:AbortSignal) {
@@ -67,7 +69,7 @@ export function WorldRail(props:Props) {
   const [blueprint,suffix]=focus?.split(":",2) ?? [];
   const specId=suffix || props.specId, recordId=suffix ? props.specId : props.recordId;
   const active=sub==="systems" ? (blueprint ? rail.find(item=>item.blueprintId===blueprint) ??
-    rail.find(item=>item.specId===focus) : rail[0]) : undefined;
+    mountedWorkspace(rail,blueprint) ?? rail.find(item=>item.specId===focus) : rail[0]) : undefined;
   const mounts=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     const container=mounts.current,link=container?.querySelector<HTMLElement>("[aria-current]");
@@ -114,7 +116,8 @@ export function WorldRail(props:Props) {
     core.some(([id])=>id===sub) ? <StagePosture {...scope} {...{readOnly:!!readOnly}} client={worldClient}
       subRoute={sub==="belongings"?"conservation":sub} focusId={focus} onStepIntoSeat={enter}
       onNavigate={(route,id)=>onNavigate(worldRoute(root,route,id)+query({asOfTurnSeq:turn}))}/> : null;
-  return <div class={"world-frame"+(sub?" selected":"")}>
+  return <><div class="world-return"><button onClick={props.backToPlay}>← Back to Play</button></div>
+  <div class={"world-frame"+(sub?" selected":"")}>
     {picker}
     {sub && <div class="world-body">
       <a class="world-up" href={root+"/world"+query({asOfTurnSeq:turn})}>← World · {words(active?.title ?? "",""+(core.find(([id])=>id===sub)?.[1] ?? "World Systems"))}</a>
@@ -122,7 +125,7 @@ export function WorldRail(props:Props) {
       {unbound && sub==="belongings" ? <Panel {...panel} seat={props.seat}/> :
         body}
     </div>}
-  </div>;
+  </div></>;
 }
 
 function Systems({client,scope,item,at,readOnly,params,refresh,...rest}:Props & {item:Summary}) {

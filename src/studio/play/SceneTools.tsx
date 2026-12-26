@@ -43,7 +43,7 @@ export function SceneStrip(p:{client:Client;info?:SceneInfo;place?:string;date?:
   const [info,show]=useState(false);
   const pact=useRead(async signal=>info ? p.client.get<{content:string}>("/table-pact",signal) : undefined,[p.client,info]);
   const label=[p.place || "Scene Info",p.date,p.weather].filter(Boolean).join(" · ");
-  const folio=p.book ? "Scene Roster & Focalizer" : "Story Folio";
+  const folio=p.book ? "Scene Roster & Focalizer" : "Story Folio · My World";
   return <div class="play-tools">
     <button class="play-scene" aria-label={"Scene Info & Jump · "+label} onClick={()=>show(true)}>{label}</button>
     <button aria-label="Reading Comfort" onClick={p.adjust}>Aa</button>

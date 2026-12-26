@@ -54,8 +54,8 @@ function Editor({p,url,finish,initial,person}:FileProps & {initial?:Document;per
   const address={path:base?.path ?? path,ownerSeatId};
   const changed=base ? content!==base.content || scope!==base.visibility ||
     housekeepingCheckpoint!==base.housekeepingCheckpoint : !!(path || content);
-  const guard=useUnsavedChanges(changed,action.busy);
   const valid=(!!base || relative(path)) && (!privateDesk || !!ownerSeatId);
+  const guard=useUnsavedChanges(changed,action.busy,valid && !deleting ? ()=>void save() : undefined);
   function save(remove=false) {
     return action.run(async ()=>{
       try {

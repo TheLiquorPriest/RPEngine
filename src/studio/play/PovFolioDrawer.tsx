@@ -1,5 +1,6 @@
 // UX §§3.4, 4.3, 5.4, 10–11 and API §§4–5, 7, 10. Request only the visible folio,
 // with the authenticated perspective on every read, image and Blueprint invocation.
+import { MyWorldQuickDock } from "./MyWorldQuickDock";
 import { useState } from "preact/hooks";
 import type { KeysetPageReply } from "../../kernel/types";
 import type { Args } from "../../blueprints/viewspec";
@@ -17,6 +18,9 @@ import { useDesktop } from "./TurnActions";
 import { PersonaEditor, FocalizerPicker, folioPath, type FolioView, type SceneInfo } from "./SceneTools";
 
 interface Props {
+  workspace(id:string):string;
+  visible:boolean;
+  povStatus?:import("preact").ComponentChildren;
   book?:boolean;
   worldId?:string;
   branchId?:string;
@@ -82,10 +86,11 @@ function Location(props: Props) {
     return client.get<KeysetPageReply<Person>>("/entities?"+query,signal);
   },[client,place,head,pages.cursor]);
   return <section class="stack">
-    {owner && onSeatChange && personas.length > 1 ? <label class="stack">Persona<select value={seatId}
+    {owner && onSeatChange && personas.length > 1 ? <label class="stack" data-draft-owner>Active POV<select value={seatId}
       onChange={e => onSeatChange(e.currentTarget.value)}>
       {personas.map(p => <option value={p.seatId} key={p.seatId}>{words(p.name, "Player character")}</option>)}
     </select></label> : <h3>{words(persona?.name ?? person?.data?.displayName ?? "", "Your character")}</h3>}
+    {props.povStatus}
     {persona?.outlets?.map((slot, i) => <small key={i}>{words(slot, "Persona detail")}</small>)}
     {seatId && person && !person.data ? <ReadStatus label="Character" {...person} /> : !place ?
       <p>No location has been revealed for this character.</p> : <>
@@ -248,6 +253,7 @@ export function PovFolioDrawer(props: Props) {
   const [persona,expand]=useState(false);
   const title=props.book ? "Scene Roster & Focalizer" : "Story Folio";
   const content = <div class="play-folio-body stack">
+    {props.visible && !props.readOnly && <MyWorldQuickDock client={props.client} head={props.head} href={props.workspace}/>}
     {props.createCharacter ? <CharacterLauncher {...props}/> : props.book ? <SceneRoster {...props}/> : <>
       <Location {...props} />
       {props.seatId && <details onToggle={e=>{if (e.currentTarget.open) expand(true);}}><summary>My Persona</summary>

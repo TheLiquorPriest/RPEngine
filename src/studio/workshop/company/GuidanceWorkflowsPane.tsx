@@ -4,6 +4,7 @@ import { useState } from "preact/hooks";
 import { AgentsProfilesSection, FilesSection, PromptStudioSection } from "../../system";
 import { branch, id, PageButtons, query, ReadStatus, Search, useGet, usePages, words, type Page } from "../../system/controls";
 import { home } from "../../wiki/reader";
+import { QuarantineBanner } from "./QuarantineBanner";
 import { References } from "../References";
 import type { Workspace } from "../WorkshopPosture";
 
@@ -39,6 +40,7 @@ export function GuidanceWorkflowsPane(p:Workspace) {
   const current=p.focusId && Object.hasOwn(panels,p.focusId) ? p.focusId : "workflows";
   return <section class="stack">
     <h2>Guidance &amp; Workflows</h2>
+    <QuarantineBanner {...p}/>
     <nav class="row" aria-label="Guidance & Workflows">{Object.entries(panels).map(([key,label])=>
       <button key={key} aria-pressed={current===key} onClick={()=>p.onNavigate(home(p)+"/workshop/guidance/"+key)}>
         {label}</button>)}</nav>

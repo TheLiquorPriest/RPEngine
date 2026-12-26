@@ -17,7 +17,7 @@ export function useShowrunnerGate(): ShowrunnerGate {
   return gate;
 }
 
-export const readingPath="/settings/values?keys="+["font","size","leading","measure","ink","mode","portraits","displayStyles"]
+export const readingPath="/settings/values?keys="+["font","size","leading","measure","ink","dialogueVoice","diegeticCards","mode","portraits","displayStyles"]
   .map(key=>"ui.reading."+key).concat("ui.presentationRules").join(",");
 
 export function requests(identity:Identity,readOnly=false) {
