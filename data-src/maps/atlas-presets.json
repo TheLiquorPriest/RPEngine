@@ -26,7 +26,7 @@
     },
     "illustrated_underlay": {
       "label": "Uploaded illustration",
-      "mediaField": "mediaId",
+      "mediaField": "imageAssetId",
       "calibrationField": "metersPerPixel",
       "features": ["pins", "overlays", "scale_bar", "ruler"]
     },
@@ -53,7 +53,8 @@
     "properties": { "label": "Properties", "iconGlyph": "⌂", "semanticToken": "--tone-pos", "fogPolicy": "last_known_turn" },
     "territories": { "label": "Territories", "iconGlyph": "⬡", "semanticToken": "--accent", "fogPolicy": "public_territory" },
     "weather": { "label": "Weather", "iconGlyph": "☁", "semanticToken": "--tone-info", "fogPolicy": "witnessed_only" },
-    "quests": { "label": "Quests & Pins", "iconGlyph": "⚑", "semanticToken": "--tone-warn", "fogPolicy": "last_known_turn" },
+    "quests": { "label": "Quests & Pins", "iconGlyph": "⚑", "semanticToken": "--tone-warn", "fogPolicy": "witnessed_only" },
+    "encounters": { "label": "Encounters", "iconGlyph": "◇", "semanticToken": "--tone-neg", "fogPolicy": "witnessed_only" },
     "sightlines": { "label": "Tactical Sightlines", "iconGlyph": "◉", "semanticToken": "--tone-neg", "fogPolicy": "witnessed_only" }
   },
   "weatherSymbols": {
@@ -104,7 +105,7 @@
         "world_region": "vector_geometry", "settlement_compound": "illustrated_underlay",
         "interior_floorplan": "vector_geometry", "vehicle_vessel_interior": "vector_geometry"
       },
-      "visibleLayers": ["fleet", "territories", "quests", "sightlines"]
+      "visibleLayers": ["fleet", "territories", "quests", "encounters", "sightlines"]
     },
     "noir_district": {
       "label": "Noir district",

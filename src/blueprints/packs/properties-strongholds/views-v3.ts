@@ -7,14 +7,14 @@ import type {
 
 export const propertyOverlay: MapOverlayProjection = {
   layerId: "properties", label: atlas.layers.properties.label, iconGlyph: atlas.layers.properties.iconGlyph,
-  blueprintId: "properties-strongholds", tableId: "property_record", geometryField: "placeId", placeRefField: "placeId",
+  blueprintId: "properties-strongholds", tableId: "property_records", geometryField: "geometry", placeRefField: "placeId",
   fogPolicy: "last_known_turn", semanticToken: "--tone-pos", defaultVisible: true,
   scales: ["world_region", "settlement_compound"],
 };
 
 const actor: ViewSpecV3Field = {
   kind: "entity_query", key: "actorEntityId", label: "Acting as", entityKinds: ["person"],
-  autoBind: "$povEntityId", required: true,
+  autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 };
 const access: ActionDrawerSpec = {
   kind: "drawer", id: "properties-strongholds.access", label: "Manage Access & Keys", title: "Manage Access & Keys",
@@ -22,29 +22,25 @@ const access: ActionDrawerSpec = {
   requiredAuthorityGrant: "property_access", recordArg: "propertyId", previewMode: "dry_run",
   fields: [
     actor,
-    { kind: "toggle_pill", key: "action", label: "Access", required: true, options: [
-      { id: "grant", label: "Grant" }, { id: "revoke", label: "Revoke" },
-    ] },
-    { kind: "entity_query", key: "granteeEntityId", label: "Person", entityKinds: ["person"],
-      helpText: "Choose a person or an office. Access granted to an office follows its holder." },
-    { kind: "entity_query", key: "officeId", label: "Office", blueprintTable: "collectives-governance:offices" },
-    { kind: "entity_query", key: "keyEntityId", label: "Key", entityKinds: ["item"] },
-    { kind: "entity_query", key: "roomPlaceId", label: "Limit to room", entityKinds: ["place"] },
-    { kind: "date_story", key: "validUntilClockMs", label: "Access ends", includeTime: true },
+    { kind: "entity_query", key: "holderEntityId", label: "Key holder", entityKinds: ["person"], required: true },
+    { kind: "text", key: "grantKind", label: "Type of access", required: true },
+    { kind: "text", key: "codeOrKeyLabel", label: "Code or key name", required: true },
+    { kind: "toggle", key: "active", label: "Allow access", required: true },
   ],
+  defaults: { active: true },
   submitLabel: "Update access", writesManualWorldEdit: true,
+};
+const securityPosture: ViewSpecV3Field = {
+  kind: "toggle_pill", key: "securityPosture", label: "Security", required: true, options: [
+    { id: "open", label: "Open" }, { id: "guarded", label: "Guarded" }, { id: "secured", label: "Secured" },
+    { id: "sealed", label: "Sealed" }, { id: "breached", label: "Breached" },
+  ],
 };
 const secure: ActionDrawerSpec = {
   kind: "drawer", id: "properties-strongholds.secure", label: "Update Security Posture", title: "Update Security Posture",
   verb: "update_security_posture", inputSchemaRef: "update_security_posture", audience: "pov_actor",
   requiredAuthorityGrant: "property_access", recordArg: "propertyId", previewMode: "dry_run",
-  fields: [
-    actor,
-    { kind: "toggle_pill", key: "posture", label: "Entry", required: true, options: [
-      { id: "open", label: "Open" }, { id: "restricted", label: "Restricted" }, { id: "locked", label: "Locked" },
-    ] },
-    { kind: "text", key: "note", label: "Security arrangements", multiline: true },
-  ],
+  fields: [actor, securityPosture],
   submitLabel: "Update security", writesManualWorldEdit: true,
 };
 const repair: ActionDrawerSpec = {
@@ -53,12 +49,7 @@ const repair: ActionDrawerSpec = {
   audience: "pov_actor", requiredAuthorityGrant: "property_access", recordArg: "propertyId", previewMode: "dry_run",
   fields: [
     actor,
-    { kind: "toggle_pill", key: "kind", label: "Type of work", required: true, options: [
-      { id: "repair", label: "Repair" }, { id: "upgrade", label: "Upgrade" },
-    ] },
-    { kind: "text", key: "description", label: "Work to authorize", required: true, multiline: true },
-    { kind: "currency", key: "amountMinor", label: "Amount", currencyKey: "currency", required: true,
-      minMajor: 0, helpText: "Use the currency shown on the deed or lease." },
+    { kind: "text", key: "repairOrder", label: "Work to authorize", required: true, multiline: true },
   ],
   submitLabel: "Authorize work", writesManualWorldEdit: true,
 };
@@ -68,7 +59,7 @@ const inspect: ActionDrawerSpec = {
   requiredAuthorityGrant: "property_access", recordArg: "propertyId", previewMode: "none",
   fields: [
     actor,
-    { kind: "entity_query", key: "stashId", label: "Room stash", blueprintTable: "properties-strongholds:room_stash_link",
+    { kind: "entity_query", key: "stashId", label: "Room stash", blueprintTable: "properties-strongholds:room_stash_links",
       required: true, helpText: "Open the linked container in Belongings to move items." },
   ],
   submitLabel: "Inspect stash", writesManualWorldEdit: false,
@@ -78,20 +69,38 @@ const register: ActionDrawerSpec = {
   verb: "register_property", inputSchemaRef: "register_property", audience: "gm_steward", previewMode: "dry_run",
   fields: [
     { kind: "text", key: "label", label: "Property name", required: true },
+    { kind: "text", key: "kind", label: "Property type", required: true },
+    { kind: "text", key: "deed", label: "Deed", multiline: true },
+    { kind: "text", key: "lease", label: "Lease", multiline: true },
     { kind: "entity_query", key: "placeId", label: "Location", entityKinds: ["place"], required: true },
-    { kind: "entity_query", key: "holderEntityId", label: "Held by", entityKinds: ["person", "collective"], required: true },
-    { kind: "toggle_pill", key: "tenure", label: "Tenure", required: true, options: [
-      { id: "deed", label: "Deed" }, { id: "lease", label: "Lease" },
-    ] },
-    { kind: "text", key: "terms", label: "Terms", multiline: true },
-    { kind: "date_story", key: "expiresAtClockMs", label: "Lease ends" },
-    { kind: "text", key: "currency", label: "Currency", required: true },
-    { kind: "currency", key: "valuationMinor", label: "Valuation", currencyKey: "currency", minMajor: 0 },
-    { kind: "currency", key: "upkeepMinor", label: "Upkeep per period", currencyKey: "currency", minMajor: 0 },
-    { kind: "duration", key: "upkeepIntervalDays", label: "Upkeep interval", unit: "days", min: 1 },
     { kind: "entity_query", key: "floorplanPlaceId", label: "Entrance floor", entityKinds: ["place"] },
+    { kind: "entity_query", key: "ownerEntityId", label: "Owner", entityKinds: ["person", "collective"], required: true },
+    { kind: "entity_query", key: "collectiveEntityId", label: "Organization", entityKinds: ["collective"] },
+    securityPosture,
+    { kind: "toggle_pill", key: "status", label: "Status", required: true, options: [
+      { id: "active", label: "Active" }, { id: "under_repair", label: "Under repair" },
+      { id: "vacant", label: "Vacant" }, { id: "retired", label: "Retired" },
+    ] },
   ],
   submitLabel: "Register property", writesManualWorldEdit: true,
+};
+const recordUpkeep: ActionDrawerSpec = {
+  kind: "drawer", id: "properties-strongholds.upkeepDue", label: "Schedule Upkeep", title: "Schedule upkeep",
+  verb: "record_upkeep_due", inputSchemaRef: "record_upkeep_due", audience: "gm_steward",
+  recordArg: "propertyId", previewMode: "dry_run",
+  fields: [
+    { kind: "text", key: "label", label: "Expense", required: true },
+    { kind: "text", key: "currency", label: "Currency", required: true },
+    { kind: "currency", key: "costMinor", label: "Cost", currencyKey: "currency", minMajor: 0, required: true },
+    { kind: "text", key: "cadence", label: "How often", required: true },
+    { kind: "duration", key: "intervalMs", label: "Time between payments", unit: "days", required: true },
+    { kind: "toggle_pill", key: "status", label: "Schedule", required: true, options: [
+      { id: "active", label: "Active" }, { id: "paused", label: "Paused" }, { id: "closed", label: "Closed" },
+    ] },
+    { kind: "date_story", key: "nextDueClockMs", label: "Next due", includeTime: true, required: true },
+    { kind: "currency", key: "arrearsMinor", label: "Past due", currencyKey: "currency", minMajor: 0 },
+  ],
+  submitLabel: "Save schedule", writesManualWorldEdit: true,
 };
 
 export const enterFloorplan: RowActionSpec = {
@@ -102,62 +111,63 @@ export const enterFloorplan: RowActionSpec = {
 export const propertySections: readonly DetailSectionSpec[] = [
   {
     id: "properties-strongholds.tenure", title: "Deed / Lease", fields: [
-      { label: "Held by", field: "holderEntityId", format: "entity_link" },
-      { label: "Tenure", field: "tenure" },
-      { label: "Terms", field: "terms" },
-      { label: "Lease ends", field: "expiresAtClockMs", format: "date_story" },
-      { label: "Valuation", field: "valuationMinor", format: "currency" },
-      { label: "Upkeep per period", field: "upkeepMinor", format: "currency" },
+      { label: "Owner", field: "ownerEntityId", format: "entity_link" },
+      { label: "Organization", field: "collectiveEntityId", format: "entity_link" },
+      { label: "Property type", field: "kind" },
+      { label: "Deed", field: "deed" },
+      { label: "Lease", field: "lease" },
     ],
   },
   {
     id: "properties-strongholds.upkeep", title: "Upkeep", query: "upkeep", fields: [
-      { label: "Work", field: "label" },
-      { label: "Amount", field: "amountMinor", format: "currency" },
-      { label: "Next due", field: "dueAtClockMs", format: "date_story" },
+      { label: "Expense", field: "label" },
+      { label: "Cost", field: "costMinor", format: "currency" },
+      { label: "How often", field: "cadence" },
+      { label: "Schedule", field: "status" },
+      { label: "Next due", field: "nextDueClockMs", format: "date_story" },
+      { label: "Past due", field: "arrearsMinor", format: "currency" },
     ],
   },
   {
     id: "properties-strongholds.keys", title: "Access & Keys", query: "keys", fields: [
-      { label: "Authorized person", field: "granteeEntityId", format: "entity_link" },
-      { label: "Authorized office", field: "officeTitle" },
-      { label: "Key", field: "keyEntityId", format: "entity_link" },
-      { label: "Room", field: "roomPlaceId", format: "entity_link" },
-      { label: "Until", field: "validUntilClockMs", format: "date_story" },
+      { label: "Key holder", field: "holderEntityId", format: "entity_link" },
+      { label: "Access", field: "grantKind" },
+      { label: "Code or key", field: "codeOrKeyLabel" },
+      { label: "Active", field: "active" },
     ],
   },
   {
     id: "properties-strongholds.stashes", title: "Room Stashes", query: "stashes", fields: [
+      { label: "Stash", field: "label" },
       { label: "Room", field: "roomPlaceId", format: "entity_link" },
       { label: "Open in Belongings", field: "containerEntityId", format: "entity_link" },
-      { label: "Last checked", field: "lastCheckedLabel" },
+      { label: "Restricted", field: "restricted" },
     ],
   },
   {
-    id: "properties-strongholds.security", title: "Security Posture", query: "security", fields: [
-      { label: "Entry", field: "posture" }, { label: "Arrangements", field: "note" },
+    id: "properties-strongholds.security", title: "Security Posture", fields: [
+      { label: "Security", field: "securityPosture" }, { label: "Authorized work", field: "repairOrder" },
     ],
   },
 ];
 
+const selectedProperty = { blueprintId: "properties-strongholds", filters: { parentRecordId: "$selectedId" }, limit: 25 } as const;
 export const propertyDetailQueries = {
-  keys: { tableId: "access_grant", filters: { parentRecordId: "$selectedId" }, lens: "witnessed_only", limit: 25 },
-  upkeep: { tableId: "upkeep_schedule", filters: { parentRecordId: "$selectedId" },
-    lens: "presumed_self", sortBy: "sortNum", limit: 25 },
-  stashes: { tableId: "room_stash_link", filters: { parentRecordId: "$selectedId" }, lens: "presumed_self", limit: 25 },
-  security: { tableId: "security_posture", filters: { parentRecordId: "$selectedId" }, lens: "witnessed_only", limit: 1 },
+  keys: { ...selectedProperty, tableId: "properties-strongholds:access_grants", lens: "witnessed_only", sortBy: "sortText" },
+  upkeep: { ...selectedProperty, tableId: "properties-strongholds:upkeep_schedules", lens: "presumed_self", sortBy: "sortNum" },
+  stashes: { ...selectedProperty, tableId: "properties-strongholds:room_stash_links", lens: "presumed_self", sortBy: "sortText" },
 } as const;
 
 export const propertiesStrongholdsViewsV3: readonly ViewSpecV3Document[] = [{
   version: 3, specId: "properties", blueprintId: "properties-strongholds", title: "Property Portfolio",
   workspaceAppId: "atlas-maps", suiteId: "space-world", hostSlot: "world.systems.workspace",
   extendsWorkspace: { target: "atlas-maps:atlas", tabId: "properties", priority: 20 },
-  audiences: ["pov_actor", "gm_steward"], partialAudienceStrip: true, readOnlyMode: "strip_with_fallback",
+  audiences: ["pov_actor", "gm_steward", "author_horizon"], partialAudienceStrip: true, readOnlyMode: "strip_with_fallback",
   readOnlyCopy: "Open a holding in Atlas & Maps to manage access, security and repairs.",
   mapOverlayProjections: [propertyOverlay],
   queries: {
-    holdings: { tableId: "property_record", lens: "presumed_self", sortBy: "sortText", limit: 25 },
-    count: { tableId: "property_record", lens: "presumed_self", aggregate: "count" },
+    holdings: { tableId: "property_records", lens: "presumed_self", sortBy: "sortText", limit: 25 },
+    count: { tableId: "property_records", lens: "presumed_self", aggregate: "count" },
     ...propertyDetailQueries,
   },
   nodes: [{
@@ -171,12 +181,11 @@ export const propertiesStrongholdsViewsV3: readonly ViewSpecV3Document[] = [{
     body: [{
       type: "CardGrid", query: "holdings", columns: { desktop: 3, tablet: 2, mobile: 1 },
       card: {
-        idField: "propertyId", titleField: "label", subtitleField: "tenure", badgeField: "securityLabel",
-        statusToneMap: { open: "pos", restricted: "warn", locked: "neg" },
+        idField: "propertyId", titleField: "label", subtitleField: "kind", badgeField: "securityPosture",
+        statusToneMap: { open: "info", guarded: "info", secured: "pos", sealed: "warn", breached: "neg" },
         metrics: [
-          { label: "Valuation", field: "valuationMinor", format: "currency" },
-          { label: "Upkeep", field: "upkeepMinor", format: "currency" },
-          { label: "Next due", field: "nextDueAtClockMs", format: "date_story" },
+          { label: "Status", field: "status" },
+          { label: "Authorized work", field: "repairOrder" },
         ],
         footerAction: enterFloorplan,
       },
@@ -184,8 +193,8 @@ export const propertiesStrongholdsViewsV3: readonly ViewSpecV3Document[] = [{
         body: "The places you own, lease or manage through an office will appear here." },
     }],
     detailDrawer: {
-      titleField: "label", subtitleField: "tenure", sections: propertySections,
-      actions: [enterFloorplan, access, secure, repair, inspect],
+      titleField: "label", subtitleField: "kind", sections: propertySections,
+      actions: [enterFloorplan, access, secure, repair, inspect, recordUpkeep],
     },
   }],
 }];

@@ -18,7 +18,7 @@ const sky: NamedQueryV3 = {
 };
 const observer: ViewSpecV3Field = {
   kind: "entity_query", key: "entityId", label: "Observer", entityKinds: ["person"],
-  autoBind: "$povEntityId", required: true,
+  autoBind: "$povEntityId", hiddenInVeilDown: true, required: true,
 };
 const region: ViewSpecV3Field = {
   kind: "entity_query", key: "placeId", label: "Region", entityKinds: ["place"], required: true,
@@ -36,14 +36,7 @@ const checkForecast: ActionDrawerSpec = {
   kind: "drawer", id: "weather.check", label: "Check Local Forecast", title: "What might change here?",
   verb: "check_local_forecast", inputSchemaRef: "check_local_forecast", audience: "pov_actor",
   icon: "☁", variant: "primary", previewMode: "none", writesManualWorldEdit: false,
-  fields: [
-    observer,
-    { kind: "duration", key: "horizonHours", label: "Look ahead", unit: "hours", min: 1, required: true },
-    { kind: "toggle_pill", key: "focus", label: "Show", required: true, options: [
-      { id: "sky", label: "Sky & wind" }, { id: "visibility", label: "Visibility" }, { id: "sound", label: "Earshot" },
-    ] },
-  ],
-  defaults: { focus: "sky" }, submitLabel: "Check forecast",
+  fields: [{ ...observer, key: "actorId" }], submitLabel: "Check forecast",
 };
 const setWeather: ActionDrawerSpec = {
   kind: "drawer", id: "weather.set", label: "Set Regional Weather", title: "Set Regional Weather",
@@ -95,10 +88,10 @@ export const weatherViewsV3: readonly ViewSpecV3Document[] = [
   {
     ...identity, specId: "weather", title: "Weather", hostSlot: "world.systems.workspace",
     extendsWorkspace: { target: "atlas-maps:atlas", tabId: "weather", priority: 30 },
-    audiences: ["pov_actor", "gm_steward"], mapOverlayProjections: [weatherOverlay],
+    audiences: ["pov_actor", "gm_steward", "author_horizon"], mapOverlayProjections: [weatherOverlay],
     queries: {
       sky,
-      outlook: { tableId: "place_weather_state", lens: "witnessed_only", filters: { ownerEntityId: "$povEntityId" },
+      outlook: { tableId: "forecasts", lens: "witnessed_only", filters: { placeId: "$activePlaceId" },
         sortBy: "sortNum", direction: "asc", limit: 12 },
       scheduled: { tableId: "forecasts", veilOpenOnly: true, filters: { statusKey: "planned" },
         sortBy: "sortNum", direction: "asc", limit: 25 },
@@ -118,11 +111,11 @@ export const weatherViewsV3: readonly ViewSpecV3Document[] = [
           { id: "local", label: "Local sky & forecast", nodes: [localSky, {
             type: "CardGrid", query: "outlook", columns: { desktop: 3, tablet: 2, mobile: 1 },
             card: {
-              idField: "recordId", titleField: "label", subtitleField: "forecastSummary", badgeField: "acousticSummary",
+              idField: "recordId", titleField: "title", subtitleField: "body", badgeField: "status",
               metrics: [
-                { label: "Expected", field: "forecastAtClockMs", format: "date_story" },
-                { label: "Temperature (°C / °F)", field: "temperature" },
-                { label: "Visibility (m)", field: "visibilityMeters", format: "number" },
+                { label: "Expected", field: "atClockMs", format: "date_story" },
+                { label: "Temperature (°C)", field: "temperatureC", format: "number" },
+                { label: "Wind (km/h)", field: "windKph", format: "number" },
               ],
             },
             emptyNotice: { type: "EmptyNotice", title: "No forecast in reach",
