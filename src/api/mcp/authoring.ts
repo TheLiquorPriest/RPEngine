@@ -12,6 +12,8 @@ import { change, checked, fields, inverse, protectEffort, schemaFor, usingRoute,
 export const artifacts = "/guidance/artifacts";
 export const content = artifacts + "/content";
 export const guidanceScope = (c: Context) => ({worldId:c.w,branchId:shortId(c.b)});
+export const guidanceLayer=oneOf(["branch","world","user_global","global"]);
+export const layerFor=(layer:unknown)=>layer==="global" || layer==="user_global" ? "user_global" : layer==="world" ? "world" : "branch";
 const mode = oneOf(["append","replace"]);
 const quarantine = "/guidance/quarantine/:artifactId/restore";
 const settings = "/cast/:actorId/settings";
@@ -26,38 +28,37 @@ async function optional<T>(read: Promise<T>) {
 
 export function guidanceWrites(routes: Route[]): Write[] {
   return [{
-    name:"guidance.upsert_supplement", description:"Save a branch Markdown supplement or full override. Agent effort is locked.",
-    schema:obj({path:label,content:str(),mode,expectedRevision:opt(id)}),
+    name:"guidance.upsert_supplement", description:"Save a Markdown supplement or full override. Agent effort is locked.",
+    schema:obj({path:label,content:str(),mode,layer:opt(guidanceLayer),expectedRevision:opt(id)}),
     async prepare(c,args) {
       const path = String(args.path);
       if (!safePath(path) || !path.endsWith(".md")) invalid("Choose a Markdown guidance file.");
-      const target = {...guidanceScope(c),layer:"branch" as const,path};
-      const prior = await optional(readScopedFile(c,target));
-      if (prior?.nextOffset!=null) invalid("Open this long override in the Workshop to review its full contents.");
+      const target = {...guidanceScope(c),layer:layerFor(args.layer) as ReturnType<typeof layerFor>,path};
+      const prior = await optional(readScopedFile(c,{...target,full:true}));
       if (args.expectedRevision && prior?.revision!==args.expectedRevision) conflict();
       const input = {...target,content:args.content,mode:args.mode,off:false,...prior && {expectedRevision:prior.revision}};
       const before = prior && {content:prior.content,mode:prior.mode,off:prior.off,revision:prior.revision,byteSize:prior.byteSize};
       return change((args.mode==="append" ? "Save a supplement to " : "Replace the effective text of ")+path+".",
-        path,before ?? "No branch override",args,checked(routes,c,content,input,"PUT"),
+        path,before ?? "No override",args,checked(routes,c,content,input,"PUT"),
         result=>({path:content,method:prior ? "PUT":"DELETE",
           body:{...target,expectedRevision:result.revision,...prior && {mode:prior.mode,off:prior.off,content:prior.content}}}));
     },
   },{
-    name:"guidance.restore_quarantined", description:"Restore archived guidance in its original branch with an explicit composition mode.",
+    name:"guidance.restore_quarantined", description:"Restore archived guidance at its original layer with an explicit composition mode.",
     schema:fields(schemaFor(routes,branch+quarantine,"POST",obj({mode})),{artifactId:id,mode}),
     async prepare(c,{artifactId,...input}) {
-      const [row] = await c.sql`select rel_path,content,off_flag,mode,quarantine_reason,md5(content) revision from rpe_v5.rpe_guidance_artifact
-        where artifact_id=${String(artifactId)} and world_id=${c.w} and branch_id=${c.b}
-        and layer='branch' and not deleted limit 1`;
+      const [row] = await c.sql`select layer,rel_path,content,off_flag,mode,quarantine_reason,md5(content) revision from rpe_v5.rpe_guidance_artifact
+        where artifact_id=${String(artifactId)} and (layer,world_id,branch_id) in
+          (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 for update`;
       if (!row) missing();
       protectEffort([row.rel_path,row.content]);
       if (!row.off_flag || row.quarantine_reason!=="legacy_v3_tool_override" || !safePath(row.rel_path) || !row.rel_path.endsWith(".md")) denied();
       const after = {mode:input.mode,content:row.content};
       const apply = checked(routes,c,branch+quarantine,input,"POST",{artifactId:String(artifactId)});
       return change("Restore "+row.rel_path+" as "+(input.mode==="append" ? "a supplement." : "a full override."),
-        row.rel_path,"Archived",after,apply,result=>{
+        row.rel_path,{layer:row.layer,mode:row.mode,revision:row.revision,archived:true},after,apply,result=>{
           const expectedRevision = result.revision ?? row.revision;
-          return {path:content,method:"PUT",body:{...guidanceScope(c),layer:"branch",path:row.rel_path,
+          return {path:content,method:"PUT",body:{...guidanceScope(c),layer:layerFor(row.layer),path:row.rel_path,
             off:true,mode:row.mode,expectedRevision}};
         });
     },
@@ -92,7 +93,7 @@ export function castWrites(routes: Route[], color: boolean, desk: boolean): Writ
       const old = await readPrivateDeskDoc(c.sql,{...ref(c),...params,asOfStateSeq:h.at,
         callerPrincipal:{...c.viewer,branchId:c.b},veilState:c.viewer.veilPolicy});
       const suffix = "/cast/"+actorId+"/desk/"+params.docPath.split("/").map(encodeURIComponent).join("/");
-      return change("Save "+docPath+" on the private desk of "+actorId+".","Desk note",old?.contentMd,contentMd,apply,
+      return change("Save "+docPath+" on the character’s private desk.","Desk note",old?.contentMd,contentMd,apply,
         (_,n)=>inverse(c,suffix,old ? "PUT":"DELETE",{expectedHeadSeq:n,realityId:h.r,...old && {contentMd:old.contentMd}}));
     },
   });

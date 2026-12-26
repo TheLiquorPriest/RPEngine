@@ -1,6 +1,6 @@
 // CORE §§7.1–7.2,12 and API §§3–6,12.2,13.2. Build discovery and execution from the
 // same grant. No user arguments select the branch, the principal or the recalling mind.
-import { arr, bool, int, obj, oneOf, opt, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, int, obj, oneOf, opt, str, union, type Schema } from "@earendil-works/pi-schema";
 import { mcpResult, type McpActionRegistry, type McpDomainAction } from "rp-harness";
 import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
 import { recallMemories, selfRow } from "../../minds/tiers";
@@ -13,10 +13,11 @@ import { directory } from "../routes/collections";
 import { isInspection } from "../server/blueprint";
 import { ApiFault, branch, bytes, conflict, denied, head, id, invalid, label, empty,
   page, ref, seq, shortId, wire, type Context, type Route } from "../server/wire";
-import { park } from "./approval";
-import { checkPolicy, checked, EffortLocked, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
-import { artifacts, castWrites, content, guidanceScope, guidanceWrites } from "./authoring";
-import { atlasLayers, invokeAsk, invokeVerb, queryAsk, records, spatialWrites, type active, type verbs } from "./blueprints";
+import { applyPlan, park, withWriteGrant } from "./approval";
+import { checkPolicy, checked, EffortLocked, presentation, fields, schemaFor, usingRoute, type Args, type Scope, type Write } from "./actions";
+import { stewardship } from "./stewardship";
+import { artifacts, castWrites, content, guidanceLayer, layerFor, guidanceScope, guidanceWrites } from "./authoring";
+import { atlasLayers, catalog, mountWrites, invokeAsk, invokeVerb, queryAsk, records, spatialWrites, type active, type verbs } from "./blueprints";
 import { forensicAsk, forensics, liveAsk, liveTurn, turnWrites } from "./turns";
 import { collections, wikiWrites } from "./wiki";
 
@@ -32,8 +33,9 @@ function tool<I>(name:string,input:Schema<I>,c:Context,run:Run<I>,writing=false)
         if (Buffer.byteLength(JSON.stringify(result))>bytes) invalid("Choose a smaller page.");
         return result;
       } catch(e) {
-        if (e instanceof ApiFault || e instanceof EffortLocked) {
-          const status=e instanceof EffortLocked || e.code==="seat_forbidden" ? 403 : undefined;
+        if (e instanceof ApiFault || e instanceof EffortLocked || e instanceof Error && "code" in e &&
+          (e.code==="player_agency_violation" || e.code==="effort_locked" || e.code==="seat_forbidden" || e.code==="schema_invalid")) {
+          const status=e instanceof EffortLocked || e.code==="effort_locked" || e.code==="seat_forbidden" || e.code==="player_agency_violation" ? 403 : undefined;
           return {...mcpResult({error:{code:e.code,message:e.message,status}}),isError:true};
         }
         throw e;
@@ -64,31 +66,45 @@ function access({role}: Scope) {
 // Rebuild from the current grant at approval, including the same seat ceilings.
 export function writes(s:Scope,routes:Route[]):Write[] {
   const {has,seat,story,guidance}=access(s);
+  const desk=!seat || seat.desk==="all_rw" || (seat.desk==="veil_open" && s.context.viewer.veilPolicy==="open");
   return [
+    ...story ? stewardship(routes,desk) : [],
     ...wikiWrites(routes,has("wiki_edit"),has("lore_propose") || s.role==="GM"),
     ...guidance ? guidanceWrites(routes) : [],
-    ...castWrites(routes,story,!seat || seat.desk==="all_rw"),
+    ...castWrites(routes,story,desk),
+    ...has("bp_invoke") && s.context.viewer.veilPolicy==="open" ? mountWrites(routes) : [],
     ...story || has("pose_move") ? spatialWrites(routes,has("pose_move") || s.role==="Assistant") : [],
     ...story ? turnWrites(routes) : [],
   ];
 }
 
-async function mutation(s:Scope,action:Write,args:Args) {
+async function mutation(s:Scope,action:Write,args:Args):Promise<Args> {
   const {context:c,writePolicy}=s;
   checkPolicy(s,args);
+  if (writePolicy==="allow_writes" && !action.name.startsWith("turns.") && !("savepoint" in c.sql)) {
+    const result=await withWriteGrant(s,context=>mutation({...s,context},action,args));
+    if (!result.dryRun) {
+      c.owner?.notifyBranch?.(c.b);
+      if (action.name.startsWith("blueprints.")) c.owner?.mcp?.changed(c.b);
+      if (result.guidanceRevision!=null) await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
+    }
+    return result;
+  }
   const h=await head(c,{realityId:args.realityId as string | undefined});
   if (args.expectedHeadSeq!=null && args.expectedHeadSeq!==h.n) conflict();
   const plan=await action.prepare(c,args,h);
-  const preview={wordedPreview:plan.wordedPreview,beforeAfterDiff:plan.beforeAfterDiff};
+  const preview={...presentation(plan),counts:plan.counts,collisionNotes:plan.collisionNotes};
   if (Buffer.byteLength(JSON.stringify(preview))>bytes/2-1024) invalid("Submit a smaller change.");
-  if (writePolicy==="draft_only") return {dryRun:true,...preview};
+  if (writePolicy==="draft_only" || args.dryRun===true) return {dryRun:true,headSeq:h.n,realityId:h.r,...preview};
   c.signal.throwIfAborted();
   if (writePolicy==="confirm_writes") {
     const match={args,headSeq:h.n,realityId:h.r,...plan.binding && {binding:plan.binding}};
     const row=await park(s,action.name,match,preview);
     return {requestId:row.request_id,status:row.status,...preview,...row.result};
   }
-  return plan.apply();
+  const result=writePolicy==="allow_writes" ? await applyPlan(c,action.name,plan,h) : await plan.apply();
+  if (writePolicy==="allow_writes" && action.name.startsWith("turns.")) c.owner?.notifyBranch?.(c.b);
+  return {...result,...preview};
 }
 
 export function registerDomains(registry:McpActionRegistry,s:Scope,routes:Route[],
@@ -107,6 +123,7 @@ export function registerDomains(registry:McpActionRegistry,s:Scope,routes:Route[
 
   if (has("bp_invoke")) {
     registry.registerDomainActions("blueprints",[
+      tool("list_catalog",empty,c,ctx=>catalog(ctx)),
       read("list_workspaces","/viewspecs/manifest"),
       read("read_pov_quick_dock","/pov/quick-dock","GET",undefined,empty),
       tool("query_records",queryAsk,c,(ctx,q)=>records(s,ctx,q)),
@@ -213,6 +230,7 @@ export function registerDomains(registry:McpActionRegistry,s:Scope,routes:Route[
   ]);
   if (company || has("wiki_edit")) registry.registerDomainActions("wiki",[
     tool("list_collections",schemaFor(routes,branch+"/wiki/collections"),c,(ctx,q)=>collections(routes,ctx,q as Args)),
+    read("preview_bind_wizard","/wiki/bind-wizard/preview","POST"),
     read("list_articles","/wiki/articles"),
     read("read_article","/wiki/articles/:slug","GET","slug"),
     read("simulate_activation","/wiki/simulate-activation","POST"),
@@ -220,11 +238,14 @@ export function registerDomains(registry:McpActionRegistry,s:Scope,routes:Route[
   if (guidance) {
     const scoped=(path:string)=>fields(schemaFor(routes,path),{},["worldId","branchId","layer","full"]);
     registry.registerDomainActions("guidance",[
-      tool("list_overrides",scoped(artifacts),c,(ctx,q)=>
-        checked(routes,ctx,artifacts,{...q as Args,...guidanceScope(ctx),layer:"branch"})()),
+      tool("list_overrides",obj({cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq,
+        asOfTurnSeq:page.asOfTurnSeq,layer:opt(guidanceLayer),q:opt(str())}),c,(ctx,{layer,...q})=>
+        checked(routes,ctx,artifacts,{...q,...guidanceScope(ctx),layer:layerFor(layer)})()),
       tool("read_effective_guidance",scoped(content),c,(ctx,q)=>
         checked(routes,ctx,content,{...q as Args,...guidanceScope(ctx)})()),
-      read("list_quarantined","/guidance/quarantine","GET",undefined,directory),
+      tool("list_quarantined",obj({limit:page.limit,cursor:page.cursor,q:opt(label),
+        includeContent:opt(union([bool(),oneOf(["true","false"])]))}),c,(ctx,{includeContent,...q})=>
+        usingRoute(routes,ctx,"/guidance/quarantine",{...q,...includeContent!=null && {includeContent:String(includeContent)}})),
       read("list_workflows","/guidance/workflows"),
     ]);
   }

@@ -13,6 +13,16 @@ BEGIN
   END IF;
 END $$;
 
+-- §15.6.4. A merge retains its source and every historical revision.
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='rpe_v5.rpe_entity_rev'::regclass
+      AND conname='rpe_entity_rev_standing_check' AND position('retired' IN pg_get_constraintdef(oid))=0) THEN
+    ALTER TABLE rpe_v5.rpe_entity_rev DROP CONSTRAINT rpe_entity_rev_standing_check,
+      ADD CONSTRAINT rpe_entity_rev_standing_check CHECK (standing IN ('provisional','established','canon','retired'));
+  END IF;
+END $$;
+
 -- 1. Active POV entity binding & qualitative ODCF pacing posture (0 numeric word quotas!) on branches:
 ALTER TABLE rpe_v5.rpe_branch
   ADD COLUMN IF NOT EXISTS active_pov_entity_id TEXT,

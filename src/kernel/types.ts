@@ -19,7 +19,7 @@ export type CrossRealityPortalKind = Static<typeof crossRealityPortalKindSchema>
 export const entityKindSchema = oneOf(["person", "place", "item", "container", "vehicle", "collective",
   "parcel", "phenomenon"]);
 export type EntityKind = Static<typeof entityKindSchema>;
-export const entityStandingSchema = oneOf(["provisional", "established", "canon"]);
+export const entityStandingSchema = oneOf(["provisional", "established", "canon", "retired"]);
 export type EntityStanding = Static<typeof entityStandingSchema>;
 export const sensoryClaritySchema = oneOf(["clear", "muffled", "visual_only", "indistinct", "inaudible"]);
 export type SensoryClarity = Static<typeof sensoryClaritySchema>;

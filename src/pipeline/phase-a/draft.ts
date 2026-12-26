@@ -72,7 +72,7 @@ export interface DraftOptions {
   validSeatIds?:ReadonlySet<string>;
   publish?:(beat:DraftBeat,index:number)=>Promise<void>;
   finalize?:(beat:Beat,index:number,original:Beat)=>Promise<void>;
-  pacing?: PacingPolicy;
+  pacing?: PacingPolicy | "stream_on_beat";
   cast?: readonly CastSpeaker[];
   prefix?: string;
   lineSeat?: string;
@@ -109,7 +109,7 @@ export function carryProse(before:string, prior:readonly DiegeticArtifact[], spa
 }
 
 export async function composeDraft(host: DraftHost, id: string, beats: AsyncIterable<Beat> | readonly Beat[], opts: DraftOptions) {
-  const streaming=!!(host.run?.movements.size && !host.run.retelling && opts.publish);
+  const streaming=!!(host.run?.movements.size && opts.publish && opts.pacing!=="full_table_before_release");
   const prior = opts.recovering && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
   const result = opts.completed;
   const movementIds=[...host.run?.movements.keys() ?? []];

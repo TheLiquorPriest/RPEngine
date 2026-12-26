@@ -33,7 +33,7 @@ export async function resolveAliasAtClock(sql: Database, q: Scope & {
   alias: string; clockMs: number; viewerSeatId?: string; viewerCollectiveIds?: readonly string[];
 }) {
   const c = await readCut(sql, q);
-  const rows = await sql`SELECT e.entity_id FROM (${effective(sql, c)}) e WHERE NOT deleted AND (
+  const rows = await sql`SELECT e.entity_id FROM (${effective(sql, c)}) e WHERE NOT deleted AND standing<>'retired' AND (
     lower(e.canonical_name)=lower(${q.alias}) OR lower(e.human_handle)=lower(${q.alias}) OR EXISTS (
       SELECT FROM jsonb_array_elements(e.state_json->'aliases') a WHERE lower(a->>'alias')=lower(${q.alias})
       AND coalesce((a->>'validFromClockMs')::float8,'-Infinity')<=${q.clockMs}
@@ -48,7 +48,7 @@ export async function resolveAliasAtClock(sql: Database, q: Scope & {
 
 async function checkIdentity(sql: Database, c: Cut, e: EntityState) {
   const keys = [e.canonicalName, e.humanHandle, ...e.aliases.map(a => a.alias)].filter(x => !!x).map(x => x!.trim().toLowerCase());
-  const [match] = await sql`SELECT entity_id FROM (${effective(sql, c)}) v WHERE NOT deleted
+  const [match] = await sql`SELECT entity_id FROM (${effective(sql, c)}) v WHERE NOT deleted AND standing<>'retired'
     AND entity_id<>${e.entityId} AND (lower(human_handle)=ANY(${keys}::text[]) OR
       (kind=${e.kind} AND (lower(canonical_name)=ANY(${keys}::text[]) OR EXISTS (
         SELECT FROM jsonb_array_elements(state_json->'aliases') a WHERE lower(a->>'alias')=ANY(${keys}::text[])))))
@@ -230,7 +230,7 @@ export function triageProvisionalEntity(sql: Database, q: WriteRequest & {
 }) {
   return mutate(sql, q, "entity.triage", async (tx, c) => {
     const e = await readState(tx, c, q.entityId);
-    if (!e || e.standing === "canon") throw new Error("Not a provisional or established entity");
+    if (!e || e.standing === "retired" || e.standing === "canon") throw new Error("Not a provisional or established entity");
     const rev = (s: EntityState) => revision(c, s);
     const removing = q.action === "merge" || q.action === "retract";
     const links = removing ? await entityTombstone(tx, c, e.entityId) : undefined;
@@ -303,7 +303,7 @@ export function fencedImproviseEntity(sql: Database, q: WriteRequest & {
     const hit = await checkProtectedUnknowns(tx, { ...q, proposedName: e.canonicalName });
     if (hit.verdict === "LOCKED_UNKNOWN") throw new ProtectedUnknownLockedError(hit.lockId);
     const old = await readState(tx, c, e.entityId);
-    if (old && (old.kind !== e.kind || old.canonicalName !== e.canonicalName || old.standing === "canon")) {
+    if (old && (old.kind !== e.kind || old.canonicalName !== e.canonicalName || old.standing === "retired" || old.standing === "canon")) {
       throw new Error("Contradicts existing identity");
     }
     await checkIdentity(tx, c, e);

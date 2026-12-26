@@ -7,10 +7,11 @@ import type { CompanyRun } from "./lanes";
 import { restoreTranscripts } from "./checkpoints";
 import { playerIntent, quotedSpeech, roster, agency, violation, type PlayerInput } from "./workflows";
 import { beatSlice, lockBranch, problem, takeAt, type Beat, type Data, type EntryPoints, type StoredBeat } from "../phase-a/store";
-import { extractAndStripThoughtSpans, inputForSeat, parseFiveChannelInput, type OocMode } from "../prose";
+import { effective, readCut } from "../../kernel/cow/read";
+import { extractAndStripThoughtSpans, literalBrackets, inputForSeat, parseFiveChannelInput, type OocMode } from "../prose";
 import type { FiveChannelInput, NewestInputMode } from "../../kernel/types";
 import { compileSeatPrompt, recordSeatPrompt } from "../zones";
-import { composeDraft } from "../phase-a/draft";
+import { composeDraft, type DraftBeat } from "../phase-a/draft";
 import { projectWitnesses } from "../phase-a/spatial";
 import { material } from "../blueprints";
 import { claimKeys } from "../claims";
@@ -108,7 +109,28 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   const recorded=rows.find(r=>playerId(r.part_name));
   const seatId=prior.provenance.playerSeatId ?? (recorded && playerId(recorded.part_name));
   const lineId=line ? suffix[0].speaker_spans[0]?.speakerEntityId : undefined;
+  const table=prior.provenance.tableSeats ?? [];
   const places=[...new Set(rows.flatMap(row=>row.place_id ? [row.place_id] : []))];
+  if (rows.some(r=>!r.place_id)) {
+    // CORE §15.6.2. An old take may have no recorded room. Resolve
+    // attendance at the replay cut, never against the present-day roster.
+    const cut=await readCut(sql,{...ref,asOfStateSeq:stateSeq,realityId:prior.provenance.realityId});
+    const [row]=await sql`with people as materialized (
+        select entity_id,place_id,state_json#>>'{attributes,pov}'='true' pov,alive_or_intact
+        from (${effective(sql,cut,{kind:"person"})}) p
+        where not deleted and place_id is not null and standing<>'retired')
+      select (select place_id from people where entity_id=${seatId ?? null}) seat,
+        coalesce((select place_id from people where entity_id=b.active_pov_entity_id),
+          (select place_id from people where alive_or_intact and pov order by entity_id limit 1)) pov
+      from rpe_v5.rpe_branch b where world_id=${worldId} and branch_id=${branchId}`;
+    const fallback=[...new Set([...table.flatMap(s=>s.placeId ? [s.placeId] : []),row?.seat,row?.pov]
+      .filter((v):v is string=>!!v))];
+    for (const id of fallback) if (!places.includes(id)) places.push(id);
+    for (const beat of rows) if (!beat.place_id) {
+      const actor=playerId(beat.part_name) ?? beat.scene_focalizer_actor_id;
+      beat.place_id=table.find(s=>s.seatId===actor)?.placeId ?? fallback[0] ?? places[0] ?? null;
+    }
+  }
   const points=prior.beat_actor_entry_points ?? {};
   const last=(p:Record<number,EntryPoints>)=>Object.values(p ?? {}).at(-1) ?? {};
   const prev=ref.turnSeq>1 ? last((await takeAt(sql,{...ref,turnSeq:ref.turnSeq-1})).beat_actor_entry_points):{};
@@ -120,7 +142,6 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     return {entryId:!continuing && Number(before)>0 ? Number(before) : undefined,
       conversationId:entries[actor]?.conversationId ?? first?.conversationId};
   };
-  const table=prior.provenance.tableSeats ?? [];
   const cast=await roster(sql,ref,places,[...table.map(p=>p.seatId),...seatId ? [seatId] : [],
     ...lineId ? [lineId] : []],stateSeq);
   const humans=cast.filter(p=>p.human);
@@ -197,20 +218,49 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     for (const part of parts) yield part;
     for await (const beat of await host.play(plan)) yield beat;
   }
-  const draft=await composeDraft(host,run.replyId,rewrite(),{workflow:plan.workflow,completed:[],cast,
-    pacing:"full_table_before_release",lineSeat:lineId && "character:"+lineId,verifyLine:host.verifyLine,
+  const completed:DraftBeat[]=[];
+  run.streamingRetell=!!swipe && !table.length && !!run.movements.size;
+  const draft=await composeDraft(host,run.replyId,rewrite(),{workflow:plan.workflow,completed,cast,
+    // The signed Pi artifact owns a swipe prefix. The Chronicle changes only
+    // when swipeTurn installs the new take, after archiving the prior one.
+    publish:run.streamingRetell ? async beat=>{
+      await run.claims?.acquire(claimKeys({entityIds:beat.entityIds,placeIds:beat.placeId?[beat.placeId]:[],
+        actorIds:beat.speakerSpans?.map(s=>s.speakerEntityId)}));
+      await sql.begin(async tx=>{
+        const current=await lockBranch(tx,ref,swipe!.expectedHeadSeq);
+        if (current.lastTurnActiveTake!==prior.take_id) throw problem("target_changed",409);
+        await run.claims?.assertOwned(tx);
+        host.context.abortSignal?.throwIfAborted();
+      });
+    } : undefined,
+    pacing:table.length ? "full_table_before_release" : "stream_on_beat",lineSeat:lineId && "character:"+lineId,verifyLine:host.verifyLine,
     validSeatIds:new Set(cast.map(p=>p.entityId)),
-    async finalize(beat,_,source) {
+    async finalize(beat,index,source) {
+      beat.placeId??=run.scenePlaceId ?? places[0];
+      beat.entryPoints??={...plan.entries};
+      beat.sceneFocalizerActorId??=plan.focalizer;
       if (source.playerSeatId && source.prose!==beat.prose) violation();
       if (lineActor && !beat.speakerSpans?.length)
         beat.speakerSpans=[{speakerEntityId:lineActor.entityId,start:0,end:beat.prose.length}];
       if (!source.playerSeatId) await run.checkMandates(beat,cast);
       agency(beat,cast,players,consulted,source.playerSeatId ? source : undefined,run.approved);
       beat.witnesses=await projectWitnesses(sql,ref,beat,stateSeq);
+      if (!source.playerSeatId) for (const result of plan.castResults) {
+        if (!result.mind || result.placeId!==beat.placeId) continue;
+        const actorId=result.actor.slice(10), marker="[[thought:"+actorId+"]]";
+        if (beat.prose.includes(marker) || completed.some((b,i)=>i!==index && b.prose.includes(marker))) continue;
+        const text=[result.mind.interiorThought,result.mind.sensoryReaction].filter(Boolean).join("\n");
+        if (!text) continue;
+        beat.prose+=marker+literalBrackets(text)+"[[/thought]]";
+        beat.inferredByUnderstudy=true;
+        beat.playedBy="understudy";
+      }
     }});
   draft.beats[0].trace=trace;
   if (run.reviewedObjections.length) draft.beats[0].reviewedObjections=run.reviewedObjections;
+  if (run.workflowId!=="auto") await run.fence();
   for (const filing of run.filings.values()) {
+    if (run.atCutoff && filing.beatIndex>run.cutoffAfterBeatIndex!) continue;
     const beat=draft.beats[filing.beatIndex];
     if (!beat) throw problem("invalid_promise");
     (beat.filings??=[]).push({...filing,beatIndex:filing.beatIndex+(continuing?suffix[0].beat_index+1:from)});

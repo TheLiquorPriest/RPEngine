@@ -183,7 +183,7 @@ export async function actorMaterial(sql:Database,cut:Cut,actorId:string) {
   ]);
   if (mounts.length>200) throw new RangeError("Blueprint snapshot exceeds the mount budget");
   const badges=mounts.map(m=>String(m.blueprint_id));
-  const projection=materialProjection(actorId,place,String(location[0]?.canonical_name ?? ""),person?.alive_or_intact,[...new Set(mounts.map(m=>String(m.workspace)))]);
+  const projection=materialProjection(actorId,place,String(location[0]?.canonical_name ?? ""),person?.alive_or_intact,[...new Set([...mounts.map(m=>String(m.workspace)),...badges.filter(b=>b==="economy-modern-banking")])]);
   let after=["","",""];
   const relevant=badges.filter(b=>["economy-core","economy-modern-banking","vehicles","health-vitality","comms-media",
     "oaths-quests","collectives-governance","weather"].includes(b));
@@ -301,7 +301,8 @@ export async function currentDock(sql:Database,ref:BranchRef) {
         and ${activeMaterial(sql)}
         order by blueprint_id,table_id,record_id limit 129
     )
-    select f.*,array(select distinct workspace from mounts order by workspace) badges,
+    select f.*,array(select workspace from mounts union
+      select blueprint_id from mounts where blueprint_id='economy-modern-banking' order by workspace) badges,
       (select jsonb_agg(c) from contents c) items from focus f limit 1`;
   if (!row || row.items?.length>128) return;
   const projection=materialProjection(row.actor_id,row.place_id,row.canonical_name ?? "",row.alive_or_intact,row.badges);

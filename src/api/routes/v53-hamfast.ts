@@ -1,6 +1,7 @@
 // API §13.1, CORE §§15.1–3. Branch controls and bounded projections.
 // Reading an actor's context never opens a standing conversation or a guest.
-import { obj, opt, oneOf, str } from "@earendil-works/pi-schema";
+import { arr, bool, nullable, obj, opt, oneOf, str } from "@earendil-works/pi-schema";
+import { guidanceRevision } from "../../guidance/revision";
 import { resolveArtifact, shipped } from "../../guidance/artifacts";
 import { castColorDistance } from "../../kernel/ddl/colors-v53";
 import { castRoster } from "./world-cast-wiki";
@@ -8,6 +9,7 @@ import { effective, visibleTurn, type Cut } from "../../kernel/cow/read";
 import { nativePresencePolicySchema, pacingPostureSchema, type PacingPosture } from "../../kernel/types";
 import { readFourLensMindSheet } from "../../minds/membrane";
 import { beliefRows, episodes } from "../../minds/tiers";
+import { mergeActor } from "../../minds/merge";
 import { storedSeat } from "../../minds/tiers/seat";
 import { lineage } from "../../minds/tiers/access";
 import { actorMaterial, currentDock } from "../../pipeline/blueprints";
@@ -16,8 +18,8 @@ import { materialize } from "../../pipeline/phase-a/material";
 import { roles } from "../../pipeline/phase-a/standing";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { auditCharacterMembrane } from "../../pipeline/zones";
-import { bulkTriage } from "../../wiki/compiler/triage";
-import { branch, change, denied, empty, head, id, invalid, missing, one, page, ref, route, seq, slice,
+import { batchTriage, bulkTriage } from "../../wiki/compiler/triage";
+import { branch, change, denied, empty, head, id, invalid, missing, one, page, ref, route, seq, slice, write,
   type Context, type Route } from "../server/wire";
 import { pov as initialPov } from "../server/blueprint";
 import { visibleEntities } from "./perception";
@@ -53,7 +55,7 @@ async function patchPov(c:Context,q:{activePovEntityId?:string;pacingPosture?:Pa
   return change(c,q,async tx=>{
     if (actor) {
       const {cut}=await head(c,{},tx);
-      one(await tx`select 1 from (${effective(tx,cut,{kind:"person"},actor)}) p where not deleted limit 1`);
+      one(await tx`select 1 from (${effective(tx,cut,{kind:"person"},actor)}) p where not deleted and standing<>'retired' limit 1`);
     }
     const result=one(await tx`update rpe_v5.rpe_branch set active_pov_entity_id=coalesce(${actor ?? null},active_pov_entity_id),
       pacing_posture=coalesce(${pacingPosture ?? null},pacing_posture) where world_id=${c.w} and branch_id=${c.b}
@@ -262,11 +264,31 @@ async function restore(c:Context,q:{mode:"append"|"replace"}) {
     // Keep the original timestamp as the explicit restoration marker.
     one(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,
       updated_at=${Date.now()} where artifact_id=${artifactId} and off_flag returning artifact_id`);
-    return {artifactId,relPath:row.rel_path,mode:q.mode,restored:true};
+    // The artifact trigger advances this counter exactly once per transaction.
+    return {artifactId,relPath:row.rel_path,mode:q.mode,restored:true,guidanceRevision:await guidanceRevision(tx)};
   });
 }
 
 export const hamfastRoutes:Route[]=[
+  route("POST",cast+"/merge-into/:targetActorId","owner_any_veil",obj({
+    dryRun:opt(bool()),expectedHeadSeq:opt(seq),realityId:opt(id),
+  }),async(c,q)=>{
+    const request=await write(c,q);
+    return mergeActor(c.sql,{...request,source:c.params.actorId,target:c.params.targetActorId,dryRun:q.dryRun},
+      {...ref(c),realityId:request.realityId!,principal:inspection(c),veilState:"open"});
+  },"actor"),
+  route("POST",branch+"/wiki/articles/batch-triage","owner_any_veil",obj({
+    slugs:arr(id,{minItems:1,maxItems:100,uniqueItems:true}),collectionId:opt(nullable(id)),
+    epistemicTier:opt(oneOf(["objective_truth","behind_the_curtain","character_perspective","retcon_fence","meta_secret","shared_belief"])),
+    tier2Subfacet:opt(oneOf(["atmosphere_voice","locked_mystery_twist"])),
+    tier3Scope:opt(obj({holderActorIds:opt(arr(id)),mode:opt(str())})),
+    presencePolicy:opt(oneOf(["always","on_stage","keyword","manual","always_active","when_connected_to_scene","reference_only"])),
+    boundEntityIds:opt(arr(id)),needsPublicReview:opt(bool()),retireLegacyTriggers:opt(bool()),expectedHeadSeq:opt(seq),realityId:opt(id),
+  }),async(c,q)=>{
+    const h=await head(c,q);
+    return batchTriage(c.sql,{...ref(c),realityId:h.r,principal:inspection(c),veilState:"open"},
+      {...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n,worldClockMs:h.clock});
+  },"actor"),
   route("GET",branch+"/pov","play",empty,branchPov),
   route("PATCH",branch+"/pov","play",obj({activePovEntityId:opt(id),pacingPosture:opt(pacingPostureSchema),expectedHeadSeq:opt(seq)}),patchPov),
   route("GET",branch+"/pov/quick-dock","play",empty,quickDock),

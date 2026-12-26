@@ -57,7 +57,7 @@ export class CompanyRun {
     if (this.publishing) await this.publishing;
     this.signal?.throwIfAborted();
     if (this.cutoffAfterBeatIndex===undefined) {
-      if (this.closed || this.direct || this.retelling || this.held || this.changing || !this.movements.size)
+      if (this.closed || this.direct || this.retelling && !this.streamingRetell || this.held || this.changing || !this.movements.size)
         throw problem("target_changed",409);
       this.cutoffAfterBeatIndex=Math.max(1,this.lastReleasedBeatIndex || this.currentDraftingBeatIndex);
       this.changed?.();
@@ -98,6 +98,7 @@ export class CompanyRun {
   }
   readonly filings=new Map<string,Filing>();
   retelling=false;
+  streamingRetell=false;
   readonly objections:Objection[]=[];
   readonly reviewedObjections:ReviewedObjection[]=[];
   readonly modelOverrides=new Map<string,Pick<Swap,"model"|"thinkingLevel"|"sampling">>();

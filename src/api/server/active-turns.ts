@@ -611,7 +611,7 @@ export async function abortTurn(c:Context,turnSeq:number,expected?:ActiveTurnSta
     // A visible movement is durable. Join any in-progress publication and
     // cut only the suffix. Do not abort its final Chronicle transaction.
     const run=t?.company;
-    if (t && !t.committed && run && !run.retelling && !run.direct && (run.lastReleasedBeatIndex || run.releasing)) {
+    if (t && !t.committed && run && (!run.retelling || run.streamingRetell) && !run.direct && (run.lastReleasedBeatIndex || run.releasing)) {
       if (run.holdingReply) await run.disposeAmendment();
       const cutoff=run.closed ? undefined : await run.handBack();
       if (!await t.literaryRelease.promise) conflict();

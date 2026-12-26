@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { openSessionClient, type SessionClient } from "rp-harness";
 import { compile } from "@earendil-works/pi-schema";
-import { isInspection, revealedRow, BlueprintBundleSchema, changedFields, blueprintValue as display, blueprintLabel as human, invokeBlueprintVerbOp, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience, type BlueprintBundle,
+import { isInspection, revealedRow, BlueprintBundleSchema, changedFields, blueprintValue as display, blueprintLabel as human, invokeBlueprintVerbOp, invokeBlueprintVerb, executeBlueprintGuestOp, type BlueprintInvocation, readBlueprintMounts, readBlueprintComponents, type BlueprintAudience, type BlueprintBundle,
   type BlueprintSuccess, type BlueprintVerbSpec, type OfficeAuthorityGrant } from "../../blueprints";
 import { flightLog } from "../../kernel/log";
 import { blueprintRows } from "../../kernel/cow/projections";
@@ -83,24 +83,36 @@ export function fieldRows(entityId:string,label:string,before:Record<string,unkn
   return changedFields(before,after).map(row=>({
     entityId,label,entityLabel:label,componentId:row.componentId,field:row.field,fieldLabel:human(row.field),
     before:display(row.before),after:display(row.after),
+    beforeDigest:new Bun.CryptoHasher("sha256").update(JSON.stringify([row.before===undefined,row.before])).digest("hex"),
   }));
 }
 export function changes(diff:BlueprintSuccess["beforeAfterDiff"]) {
-  const key=(k:{entity_id:string;blueprint_id:string;component_id:string})=>JSON.stringify([k.entity_id,k.blueprint_id,k.component_id]);
-  const prior=new Map((diff.before.blueprints ?? []).flatMap(item=>
-    item.kind==="component" ? [[key(item.key),item.value?.data_jsonb] as const] : []));
-  return (diff.after.blueprints ?? []).flatMap(item=>{
-    if (item.kind!=="component") return [];
-    const {entity_id:entityId,component_id:component}=item.key;
-    return fieldRows(entityId,diff.entityLabels[entityId],{[component]:prior.get(key(item.key))},{[component]:item.value?.data_jsonb});
+  const prior=diff.before.blueprints ?? [];
+  const rows=(diff.after.blueprints ?? []).flatMap(item=>{
+    if (item.kind!=="component" && item.kind!=="record") return [];
+    const prev=prior.find(p=>p.kind===item.kind && Bun.deepEquals(p.key,item.key));
+    const old=prev && (prev.kind==="component" || prev.kind==="record") ? prev.value?.data_jsonb : undefined;
+    const entityId=item.kind==="record"?item.key.record_id:item.key.entity_id;
+    const component=item.kind==="record"?item.key.table_id:item.key.component_id;
+    return fieldRows(entityId,diff.entityLabels[entityId] ?? human(component),{[component]:old},{[component]:item.value?.data_jsonb});
   });
+  return [...rows,...(["relations","revisions","portals","horizons"] as const).flatMap(k=>diff.after[k]?.length ?
+    [{field:k,fieldLabel:k==="relations"?"Relationships":k==="portals"?"Passages":k==="horizons"?"Story horizons":"World details",before:diff.before[k],after:diff.after[k]}] : [])];
+}
+
+export function dispatchVerb(c:Context,q:BlueprintInvocation) {
+  if ("savepoint" in c.sql) return invokeBlueprintVerb(c.sql,{...q,signal:c.signal},{execute:(call,opts)=>
+    c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})});
+  const {viewerMembrane:v,...ask}=q;
+  return c.supervisor.dispatch(invokeBlueprintVerbOp,{...ask,connectionUrl:c.connectionUrl,
+    viewerMembrane:v && {...v,audiences:[...v.audiences],visibleEntityIds:v.visibleEntityIds && [...v.visibleEntityIds]}},{signal:c.signal});
 }
 export async function pov(c:Context,cut:Cut) {
   if (c.viewer.seatId) return c.viewer.seatId.replace(/^(character|ensemble|understudy|player):/,"");
   if (c.viewer.principalKind==="seat_player") denied();
   const [branch]=await c.sql`select active_pov_entity_id from rpe_v5.rpe_branch where world_id=${c.w} and branch_id=${c.b}`;
   if (branch?.active_pov_entity_id) return String(branch.active_pov_entity_id);
-  const [row]=await c.sql`select entity_id from (${effective(c.sql,cut)}) e where not deleted and kind='person'
+  const [row]=await c.sql`select entity_id from (${effective(c.sql,cut)}) e where not deleted and standing<>'retired' and kind='person'
     and state_json#>>'{attributes,pov}'='true' order by entity_id limit 1`;
   return row?.entity_id as string|undefined;
 }
@@ -400,11 +412,10 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
     if (prior?.status==="approved") approvalRequestId=prior.request_id;
     if (prior?.status==="denied") denied();
   }
-  const result=await c.supervisor.dispatch(invokeBlueprintVerbOp,{...ref(c),connectionUrl:c.connectionUrl,blueprintId,verb,args,
+  const result=await dispatchVerb(c,{...ref(c),blueprintId,verb,args,
     actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:actor ? true : q.noteForNextTurn,
     viewerMembrane:actor ? {audiences:["pov_actor"],veilState:"down",povEntityId:actor,visibleEntityIds:[actor]} : undefined,
-    dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true},
-    {signal:c.signal});
+    dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true});
   if (!result.ok) {
     if (result.fault) throw new ApiFault("blueprint_budget_fault",result.fault.plainRemediation,{...result.fault});
     return result;

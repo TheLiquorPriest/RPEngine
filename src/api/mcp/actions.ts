@@ -14,6 +14,7 @@ export type Scope = {
 export type Presentation = { beforeAfterDiff: unknown; wordedPreview: string };
 export type Undo = { path: string; method: string; body: Args };
 export type Change = Presentation & {
+  counts?: unknown; collisionNotes?: string[];
   apply(): Promise<Args>;
   undo?: (result: Args, headSeq: number) => Undo | undefined;
   binding?: Args;
@@ -65,6 +66,7 @@ export function protectEffort(value: unknown) {
 export function checkPolicy(s: Scope, args: Args) {
   protectEffort(args);
   if (s.role === undefined && s.writePolicy === undefined) return; // authenticated owner bearer
+  if (s.writePolicy==="allow_writes" && s.role && roles[s.role] && roles[s.role]!=="pov_actor") return;
   if (s.writePolicy !== "draft_only" && s.writePolicy !== "confirm_writes") denied();
 }
 
@@ -94,6 +96,14 @@ export function checked(routes: Route[], c: Context, path: string, args: Args = 
   authorizeRequest(c.viewer, route.access, bound, args, route.path, method);
   route.parse(args);
   return async () => {
+    // A pending request executes on the branch transaction. Dispatching to
+    // another pool here would both lose its savepoint and wait on its own lock.
+    if ("savepoint" in c.sql && !path.includes("/live/") && !path.includes("/turns/")) {
+      const result=await route.run({...c,params:bound},args);
+      if (!(result instanceof Response)) return result as Args;
+      if (!result.ok) invalid("The change was refused.");
+      return await result.json() as Args;
+    }
     const owner = c.owner ?? invalid("Open Pending External Requests in System to apply this request.");
     const { execute } = await import("../server/operations");
     const result = await execute(owner.daemon, owner.kernel, owner.providers, owner.dataDir, {}, route, bound,
@@ -116,5 +126,62 @@ export function inverse(c: Context, suffix: string, method: string, body: Args):
 
 export function change(wordedPreview: string, field: string, before: unknown, after: unknown,
   apply: Change["apply"], undo?: Change["undo"]): Change {
-  return { wordedPreview, beforeAfterDiff:[{field, before, after}], apply, undo };
+  return { wordedPreview, beforeAfterDiff:[{field, fieldLabel:field, before, after}], apply, undo };
+}
+export function plain(value:string) {
+  return value.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig,"the selected record")
+    .replaceAll("_"," ")
+    .replace(/(\d+)\s*cents?\b/ig,(_,n)=>(Number(n)/100).toFixed(2))
+    .replace(/\d+\s*minor\s*units?\b/ig,"the specified amount")
+    .replace(/\s*\b(?:minor\s*units?|in the smallest currency unit|in parts per ten thousand)\b/ig,"")
+    .replace(/\bbps\b/ig,"rate").trim() || "Change";
+}
+
+// A template can interpolate raw amounts without naming the unit. A
+// currency’s scale belongs to its Blueprint, so use the action title if
+// the template exposes a storage integer without formatting it.
+export function verbWords(title:string,words:string|undefined,args:Args,output:unknown) {
+  const text=plain(words || title);
+  const amounts=new Set<string>(),pending:unknown[]=[args,output];
+  while (pending.length) {
+    const item=pending.pop();
+    if (item && typeof item==="object") for (const [k,v] of Object.entries(item)) {
+      if (v && typeof v==="object") pending.push(v);
+      else if (/(?:minor(?:_?units?)?|cents|bps)$/i.test(k) && /^-?\d+$/.test(String(v))) amounts.add(String(v));
+    }
+  }
+  for (const match of text.matchAll(/(?<![\w.,])-?\d+(?!\w|[.,]\d)/g))
+    if (amounts.has(match[0])) return plain(title);
+  return text;
+}
+
+// Keep the changed lines even for single-line documents. The digest covers
+// the complete original so two equal-looking excerpts never imply consent.
+function hunk(text:string,other:string,sign:string) {
+  let first=0;
+  while (first<text.length && text[first]===other[first]) first++;
+  let end=text.length;
+  while (end>first && other.length-text.length+end>first && text[end-1]===other[other.length-text.length+end-1]) end--;
+  const start=Math.max(text.lastIndexOf("\n",first-1)+1,first-160);
+  const line=text.slice(0,start).split("\n").length;
+  const snippet=text.slice(start,Math.min(end+160,start+1800)).split("\n").slice(0,16);
+  const omitted=Buffer.byteLength(text)-Buffer.byteLength(snippet.join("\n"));
+  return {hunk:"@@ "+sign+line+","+snippet.length+" @@\n"+snippet.map((s,i)=>sign+(line+i)+" "+s).join("\n")+
+    "\n… "+omitted+" bytes omitted.",digest:new Bun.CryptoHasher("sha256").update(text).digest("hex")};
+}
+function bounded(value:unknown,other:unknown,sign:string):unknown {
+  if (typeof value==="string" && Buffer.byteLength(value)>32768) return hunk(value,typeof other==="string"?other:"",sign);
+  if (!value || typeof value!=="object") return value;
+  if (Array.isArray(value)) return value.map((x,i)=>bounded(x,Array.isArray(other)?other[i]:undefined,sign));
+  return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,bounded(v,(other as Args)?.[k],sign)]));
+}
+export function presentation(plan:Presentation) {
+  const rows=Array.isArray(plan.beforeAfterDiff)?plan.beforeAfterDiff:[plan.beforeAfterDiff];
+  return {wordedPreview:plain(plan.wordedPreview),beforeAfterDiff:rows.map(row=>{
+    const {before,after}=row;
+    const label=String(row.fieldLabel ?? row.field ?? "Change").replace(/([a-z0-9])([A-Z])/g,"$1 $2")
+      .replaceAll("_"," ").trim().replace(/\s+minor(?:\s+units?)?$/i,"");
+    return {...row,fieldLabel:plain(label.replace(/^./,s=>s.toUpperCase())),
+      before:bounded(before,after,"-"),after:bounded(after,before,"+")};
+  })};
 }

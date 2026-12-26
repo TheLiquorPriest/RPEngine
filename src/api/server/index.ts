@@ -335,7 +335,7 @@ async function startRuntime(options:RpeV5Options) {
     await provisionBranchSessions(daemon);
     await finalizeCampaignSessions(daemon);
     const chord = bridge = await chordBridge(daemon, log,b=>turnsFor(daemon).activity(b),flightLog);
-    const events={lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
+    const events={mcp:{changed:(b:string)=>remote?.changed(b)},lifetimeSignal:lifetime.signal,flightLog,notifyBranch:(b:string)=>chord.changed(b)};
     const auth = authentication(pg.sql, secret, chord.disconnect, dataDir);
     const inbound=remote=await mcp(daemon,{daemon,kernel:supervisor,providers,dataDir,...events},auth.authenticate);
     type RequestMeta={area:"http";worldId?:string;branchId?:string;turnSeq?:number;data:{path:string;method:string}};
@@ -459,7 +459,7 @@ async function startRuntime(options:RpeV5Options) {
             const details=e.artifactId ? {...e.details,artifactId:e.artifactId,turnSeq:e.turnSeq} : e.details;
             return failure(new ApiFault(code,turnMessages[code],details),log);
           }
-          if (e instanceof LiveFault || e?.code==="player_agency_violation" && e.status===403 ||
+          if (e instanceof LiveFault ||
             ["target_changed","already_answered","already_delivered","movement_not_ready","workflow_obligation_pending",
               "turn_lead_stop_confirm_required","promise_epoch_conflict","promise_state_conflict"].includes(e?.code))
             return Response.json({error:{code:e.code,message:e instanceof LiveFault ? e.message :

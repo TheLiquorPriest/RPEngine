@@ -197,11 +197,27 @@ export function bareSecret(acl?:MembraneAcl) {
   return acl?.visibility==="secret" && !acl.knownSeatIds?.length && !acl.hiddenFromSeatIds?.length;
 }
 
+// CORE §15.6. Never widen a migrated entry with unresolved publication directives.
+export function reviewedText(title:string,text:string,retire:boolean) {
+  const result=retire ? text.replace(/\{\{\s*outlet\s*::[^{}]+\}\}/gi,"")
+    .replace(/<wi-exclude\b[^>]*>(?:(?!<\/?wi-exclude\b)[\s\S])*?<\/wi-exclude\s*>/gi,"") : text;
+  if (/\{\{\s*outlet\s*::|<\/?wi-exclude\b/i.test(result))
+    throw Object.assign(new Error("Remove or retire the legacy markup in “"+title+"” before clearing its review."),
+      {code:"schema_invalid",status:400,details:{badRequest:true}});
+  return result;
+}
+
 export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, a: Article, deleted = false,
-  createOnly = false, migrationAction?: "bind"|"retire"|"promote") {
+  createOnly = false, migrationAction?: "bind"|"retire"|"promote"|"undo") {
   rejectTimers(a);
   const before = await currentArticle(tx,s,a.slug);
   if (createOnly && before) throw new WikiError(409,"head_seq_conflict","Article already exists.");
+  const undo=migrationAction==="undo";
+  if (!undo && !deleted && (migrationAction==="retire" || migrationAction==="bind" && a.legacyTriggerFacet?.retired ||
+    before?.needsPublicReview && a.needsPublicReview===false)) {
+    const retire=!!migrationAction && !!a.legacyTriggerFacet?.retired;
+    a={...a,markdownTemplate:reviewedText(a.title,a.markdownTemplate,retire)};
+  }
   const tier=a.epistemicTier ?? "objective_truth";
   validateTier(tier,a.tier3Scope);
   if (!a.title.trim() || [a.slug,a.publicSlug,a.humanHandle].some(name=>name!=null &&
@@ -211,10 +227,10 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     throw new TypeError("Invalid native authoring of legacy triggers.");
   const imported=createOnly && a.layer===1 && a.activationRule && !a.nativeActivation
     ? importedTriggers(a.activationRule) : undefined;
-  const legacyTriggerFacet=imported?.legacyTriggerFacet ?? a.legacyTriggerFacet ?? before?.legacyTriggerFacet;
+  const legacyTriggerFacet=undo?a.legacyTriggerFacet:imported?.legacyTriggerFacet ?? a.legacyTriggerFacet ?? before?.legacyTriggerFacet;
   if (legacyTriggerFacet && !kernelValidators.legacyTriggerFacetReadOnly.check(legacyTriggerFacet))
     throw new TypeError("Invalid migration facet.");
-  if ((!legacyTriggerFacet || legacyTriggerFacet.retired && !imported && before?.markdownTemplate!==a.markdownTemplate) &&
+  if (!undo && (!legacyTriggerFacet || legacyTriggerFacet.retired && !imported && before?.markdownTemplate!==a.markdownTemplate) &&
     (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
     throw new TypeError("Invalid legacy directive in native article.");
   if (a.nativeActivation?.customKeywordRule) await prepareRegex();
@@ -224,10 +240,12 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist")
     : undefined;
   let nativeActivation=imported?.nativeActivation ?? nativeRule(a);
-  if (nativeActivation.paused==null && before?.nativeActivation.paused)
+  if (!undo && nativeActivation.paused==null && before?.nativeActivation.paused)
     nativeActivation={...nativeActivation,paused:true};
   let acl=a.membraneAcl ?? before?.membraneAcl ?? publicAcl;
-  if (tier==="meta_secret" || needsReview) {
+  if (undo && a.nativeActivation) {
+    nativeActivation=a.nativeActivation;
+  } else if (tier==="meta_secret" || needsReview) {
     const layers=nativeActivation.audienceLayers.filter(layer=>layer!=="public_cast");
     nativeActivation={...nativeActivation,audienceLayers:layers.includes("gm") && layers.includes("narrator")
       ? layers : ["company","gm","narrator"]};
@@ -242,7 +260,7 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
   }
   const old=before?.retconFence;
   const retract=deleted || a.retconFence===null;
-  const retconFence=retract && old ? {...old,retracted:true,revId:"retracted"} :
+  const retconFence=undo ? a.retconFence as RetconFence|undefined : retract && old ? {...old,retracted:true,revId:"retracted"} :
     !a.retconFence ? old : isDeepStrictEqual(old,a.retconFence) ? old : mintFence(a.retconFence,old);
   if (retconFence && tier!=="objective_truth") invalid("Only objective truth can carry a continuity change.");
   const markdownTemplate=deleted ? "" : a.markdownTemplate;

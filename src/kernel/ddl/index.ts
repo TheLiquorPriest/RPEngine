@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS rpe_v5.rpe_entity_rev (
   receipt_id UUID NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('person','place','item','container','vehicle','collective','parcel','phenomenon')),
   canonical_name TEXT NOT NULL, human_handle TEXT,
-  standing TEXT NOT NULL CHECK (standing IN ('provisional','established','canon')),
+  standing TEXT NOT NULL CHECK (standing IN ('provisional','established','canon','retired')),
   speaker_color TEXT, alive_or_intact BOOLEAN NOT NULL DEFAULT TRUE,
   is_public_baseline BOOLEAN NOT NULL DEFAULT FALSE, state_json JSONB NOT NULL,
   physical_parent JSONB, deleted BOOLEAN NOT NULL DEFAULT FALSE,

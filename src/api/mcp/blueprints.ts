@@ -1,14 +1,14 @@
 // CORE §§9, 12, 15.4 and API §§7, 13.2. The fixed invocation and the
 // mounted action share one audience, one dry run and one approval identity.
 import { arr, int, map, num, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
-import { pinnedScope, queryBlueprintRecords, readBlueprintMounts, type BlueprintMount, type ViewerMembrane } from "../../blueprints";
+import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, firstPartyUpgradeAvailable, firstPartyOrder, upgradeFirstParty, executeBlueprintGuestOp, pinnedScope, queryBlueprintRecords, readBlueprintMounts, type BlueprintMount, type ViewerMembrane } from "../../blueprints";
 import { poseSchema } from "../../kernel/types";
 import { readState } from "../../kernel/cow/read";
 import { isInspection, invoke } from "../server/blueprint";
 import { branch, conflict, denied, head, id, invalid, label, missing, page, ref, revision, type Context,
   type Route } from "../server/wire";
-import { atRevision, change, checked, checkPolicy, inverse, roles, schemaFor, type Args, type Scope, type Write } from "./actions";
-import { actorDiff, park } from "./approval";
+import { presentation, verbWords, fields, atRevision, change, checked, checkPolicy, inverse, roles, schemaFor, type Args, type Scope, type Write } from "./actions";
+import { actorDiff, park, undoPath, withWriteGrant } from "./approval";
 
 export const active = (c: Context) => readBlueprintMounts(c.sql,ref(c))
   .then(ms=>ms.filter(m=>m.enabled && m.bundle && m.granularity!=="off"));
@@ -94,32 +94,87 @@ export async function invokeVerb(s: Scope, tool: ReturnType<typeof verbs>[number
   const ask = {blueprintId:m.blueprintId,verb:v.name,args,expectedHeadSeq:cut.expectedHeadSeq,realityId:cut.realityId};
   if (isInspection(v)) return invoke(c,{...ask,dryRun:true},access);
   checkPolicy(s,args);
-  if (approved) {
+  const direct=writePolicy==="allow_writes" && approvalPolicy!=="owner_confirm";
+  if (approved || direct || !writePolicy && approvalPolicy==="auto") {
     if (approvalPolicy==="owner_confirm") denied();
-    return invoke(c,ask,{...access,approved:true});
+    const call=(ctx:Context)=>invoke(ctx,ask,{...access,approved:approved || direct});
+    const result=direct && !approved ? await withWriteGrant(s,call) : await call(c);
+    if (!result.ok) return result;
+    if (!approved && result.receiptId) c.owner?.notifyBranch?.(c.b);
+    const display=presentation({wordedPreview:verbWords(v.title,result.wordedPreview,args,result.output),beforeAfterDiff:result.beforeAfterDiff.length ?
+      result.beforeAfterDiff : [{field:v.title,before:null,after:args}]});
+    return {...result,...display,wordedSummary:display.wordedPreview,
+      undo:undoPath(c,result.receiptId,result.headSeq,result.realityId)};
   }
-  if (!writePolicy && approvalPolicy==="auto") return invoke(c,ask,access);
-  const preview = await invoke(c,{...ask,dryRun:true},access);
+  const preview=await invoke(c,{...ask,dryRun:true},access);
   if (!preview.ok) return preview;
-  const wordedPreview = preview.wordedPreview || v.title;
+  const wordedPreview=verbWords(v.title,preview.wordedPreview,args,preview.output);
+  const proposed={...ask,expectedHeadSeq:preview.headSeq,realityId:preview.realityId};
+  const review=presentation({wordedPreview,beforeAfterDiff:preview.beforeAfterDiff.length ?
+    preview.beforeAfterDiff : [{field:v.title,before:null,after:args}]});
   if (writePolicy==="draft_only" || !writePolicy && approvalPolicy!=="owner_confirm")
-    return {...preview,dryRun:true,wordedPreview};
-  const proposed = {...ask,expectedHeadSeq:preview.headSeq,realityId:preview.realityId};
-  const fields = c.viewer.principalKind==="seat_player" ?
+    return {...preview,...review,dryRun:true};
+  const fields=c.viewer.principalKind==="seat_player" ?
     await actorDiff(c,principal,proposed,v.inputSchema.properties) : preview.beforeAfterDiff;
-  const display = {wordedPreview,beforeAfterDiff:fields.length ? fields :
-    [{field:v.title,before:"Revision "+preview.headSeq,after:args}]};
+  const display=fields.length ? presentation({wordedPreview,beforeAfterDiff:fields}) : review;
+  const pin={expectedHeadSeq:cut.expectedHeadSeq};
   if (approvalPolicy==="owner_confirm") {
-    // The SDK requires its own exact args_preview and request ID under
-    // the branch lock. Never create a second request for the same action.
-    const response = await invoke(c,proposed,access);
+    const response=await invoke(c,proposed,access);
     if (!("pending" in response)) return response;
     await c.sql`update rpe_v5.rpe_pending_external_request set presentation=
-      ${c.sql.json({...display,...s.client && {client:s.client}} as never)}
+      ${c.sql.json({...display,...pin,approvalPolicy,...s.client && {client:s.client}} as never)}
       where request_id=${response.requestId} and status='pending'`;
-    return {...response,status:"pending",wordedPreview};
+    return {...response,status:"pending",...review};
   }
-  const row = await park(s,"bp."+name,{args,headSeq:preview.headSeq,semver:m.semver,
+  const row=await park(s,"bp."+name,{args,...pin,headSeq:preview.headSeq,semver:m.semver,
     realityId:preview.realityId,approvalPolicy},display);
-  return {requestId:row.request_id,status:row.status,...preview,...row.result};
+  return {requestId:row.request_id,status:row.status,...preview,...review,...row.result};
+}
+
+export async function catalog(c:Context) {
+  const mounts=await readBlueprintMounts(c.sql,ref(c));
+  const all=new Map(mounts.map(m=>[m.blueprintId,m]));
+  const ids=new Set([...ALL_FIRST_PARTY_BLUEPRINTS.map(b=>b.id),...all.keys()]);
+  return {items:[...ids].map(blueprintId=>{
+    const m=all.get(blueprintId),bundle=FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId);
+    return {blueprintId,title:bundle?.title ?? m?.bundle?.title,mounted:!!m?.bundle,
+      semver:m?.semver ?? null,currentSemver:m?.semver ?? null,latestSemver:bundle?.semver ?? m?.semver,
+      upgradeAvailable:firstPartyUpgradeAvailable(m),enabled:m?.enabled ?? false,granularity:m?.granularity ?? "off"};
+  })};
+}
+
+export function mountWrites(routes:Route[]):Write[] {
+  const path=branch+"/blueprints/:bpId/config",config=schemaFor(routes,path,"PATCH");
+  return [{
+    name:"blueprints.configure_mount",description:"Install a built-in Blueprint or change its settings.",
+    schema:fields(config,{blueprintId:id},["bundle","favoritePinned"]),
+    async prepare(c,{blueprintId,...args},h) {
+      const bpId=String(blueprintId);
+      const [m]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId:bpId,asOfStateSeq:h.n});
+      const title=m?.bundle?.title ?? FIRST_PARTY_BLUEPRINT_MAP.get(bpId)?.title ?? missing();
+      const apply=checked(routes,c,path,atRevision(config,{...(!m ? {enabled:true}:{}),...args},h),"PATCH",{bpId});
+      const {bundle,...before}=m ?? {};
+      return change((m?"Configure ":"Install ")+title+".","Blueprint settings",m?before:null,args,async()=>{
+        const {receiptId,headSeq,semver,enabled,granularity}=await apply();
+        return {blueprintId,receiptId,headSeq,semver,enabled,granularity};
+      });
+    },
+  },{
+    name:"blueprints.upgrade_first_party_mounts",description:"Upgrade installed built-in Blueprints and their dependencies.",
+    schema:obj({...revision,blueprintIds:opt(arr(id,{uniqueItems:true}))}),
+    async prepare(c,{blueprintIds},h) {
+      const mounts=await readBlueprintMounts(c.sql,{...ref(c),asOfStateSeq:h.n});
+      const ids=blueprintIds as string[] | undefined;
+      const before=firstPartyOrder(ids ?? mounts.map(m=>m.blueprintId)).flatMap(id=>{
+        const m=mounts.find(m=>m.blueprintId===id);
+        return m && firstPartyUpgradeAvailable(m)?[{blueprintId:id,title:m.bundle!.title,version:m.semver}]:[];
+      });
+      return change(before.length?"Upgrade "+before.map(m=>m.title).join(", ")+".":"The selected Blueprints are up to date.",
+        "Blueprint versions",before,before.map(m=>({...m,version:FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)!.semver})),async()=>{
+          const result=await upgradeFirstParty(c.sql,{...ref(c),blueprintIds:ids,realityId:h.r,actorSeat:"owner",
+            expectedHeadSeq:h.n,signal:c.signal},{execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})});
+          return {...result,receiptId:result.upgraded.at(-1)?.receiptId};
+        });
+    },
+  }];
 }

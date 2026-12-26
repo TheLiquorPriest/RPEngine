@@ -2,12 +2,13 @@
 // create. A toggle changes presence, preserving keywords and audience.
 import { bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { nativePresencePolicySchema, wikiEpistemicTierSchema } from "../../kernel/types";
+import { collectionView } from "../../wiki/modules";
 import { lockBranch } from "../../kernel/cow/write";
 import { currentArticle, revisions } from "../../wiki/compiler/articles";
 import { lineage, requireOwner } from "../../wiki/search/scope";
 import { createCanonProposal } from "../../wiki/proposals";
 import { scope } from "../server/template";
-import { branch, conflict, head, id, invalid, missing, revision, seq, type Context, type Route } from "../server/wire";
+import { branch, conflict, head, id, invalid, missing, revision, seq, shortId, type Context, type Head, type Route } from "../server/wire";
 import { atRevision, change, checked, fields, inverse, schemaFor, usingRoute, type Args, type Write } from "./actions";
 
 const articles = "/wiki/articles", article = articles + "/:slug", fence = article + "/retcon-fence";
@@ -39,6 +40,71 @@ export async function collections(routes: Route[], c: Context, q: Args) {
   })};
 }
 
+async function selection(c:Context,h:Head,slugs?:string[],books?:string[]) {
+  const {sql}=c,s=scope(c,h);
+  const [row]=await sql`with ${lineage(sql,s,requireOwner(s),h.at)}, latest as
+    (${revisions(sql,s,slugs ? sql`a.slug=any(${slugs}::text[])`:sql`true`)})
+    select count(*)::int as entries,md5(string_agg(jsonb_build_array(slug,branch_id,state_seq)::text,',' order by slug)) as revision
+    from latest where not deleted ${books ? sql`and (collection_id=any(${books}::text[])
+      or legacy_trigger_facet->'memberCollectionIds' ?| ${books}::text[])`:sql``}`;
+  if (slugs && row.entries!==slugs.length) missing();
+  return {entries:row.entries,revision:row.revision};
+}
+
+function curation(routes:Route[]):Write[] {
+  const writes:Write[]=[];
+  const create=schemaFor(routes,branch+books,"POST"),patch=schemaFor(routes,branch+book,"PATCH");
+  for (const remove of [false,true]) writes.push({
+    name:remove?"wiki.delete_collection":"wiki.upsert_collection",
+    description:remove?"Remove a World Book collection.":"Create or edit a World Book collection.",
+    schema:remove?obj({...revision,collectionId:id}):{...patch,properties:{...(patch as {properties:Args}).properties,collectionId:id}},
+    async prepare(c,{collectionId,...input},h) {
+      const s=scope(c,h),{sql}=c;
+      const [old]=collectionId ? await sql`with ${lineage(sql,s,requireOwner(s),h.at)}
+        select title,enabled,activation_rule from (${collectionView(sql,s)}) b where collection_id=${String(collectionId)} limit 1`:[];
+      if (!old && remove) missing();
+      const method=remove?"DELETE":old?"PATCH":"POST";
+      const args=atRevision(old?patch:create,{...input,...(!old && collectionId!=null ? {collectionId}:{})},h);
+      return change((remove?"Remove ":old?"Edit ":"Create ")+(input.title ?? old?.title ?? "a collection")+".",
+        "World Book collection",old ?? null,remove?null:input,checked(routes,c,branch+(old?book:books),args,method,
+          old?{collectionId:String(collectionId)}:{}));
+    },
+  });
+  for (const remove of [false,true]) writes.push({
+    name:remove?"wiki.delete_article":"wiki.retire_legacy_triggers",
+    description:remove?"Remove an article.":"Retire an article’s imported triggers.",
+    schema:obj({...revision,slug:id}),
+    async prepare(c,{slug},h) {
+      const old=await currentArticle(c.sql,scope(c,h),String(slug)) ?? missing();
+      return change((remove?"Remove “":"Retire imported triggers for “")+old.title+"”.","Article",old,
+        remove?null:"Native activation only",checked(routes,c,branch+article+(remove?"":"/retire-legacy-triggers"),
+          {expectedHeadSeq:h.n,realityId:h.r},remove?"DELETE":"POST",{slug:String(slug)}));
+    },
+  });
+  for (const [name,suffix,description] of [
+    ["wiki.triage_books","/upgrade/triage-books","Assign knowledge categories to books."],
+    ["wiki.apply_bind_wizard","/wiki/bind-wizard/apply","Apply reviewed article bindings."],
+    ["wiki.batch_triage_articles","/wiki/articles/batch-triage","Update selected World Book articles together."],
+  ]) {
+    const assign=name==="wiki.triage_books",path=assign?suffix:branch+suffix,schema=schemaFor(routes,path,"POST");
+    writes.push({name,description,schema:assign?fields(schema,{},["worldId","branchId"]):schema,
+      async prepare(c,args,h) {
+        const ids=(args.assignments as {collectionId:string}[] | undefined)?.map(a=>a.collectionId);
+        const slugs=(args.slugs as string[] | undefined) ?? (args.bindings as {slug:string}[] | undefined)?.map(b=>b.slug);
+        const prior=await selection(c,h,slugs,ids);
+        const s=scope(c,h),{sql}=c;
+        const books=ids && await sql`with ${lineage(sql,s,requireOwner(s),h.at)}
+          select collection_id,title,enabled,activation_rule from (${collectionView(sql,s)}) b
+          where collection_id=any(${ids}::text[]) order by collection_id limit ${ids.length}`;
+        if (ids && books?.length!==ids.length) missing();
+        const input=atRevision(schema,{...args,...assign && {worldId:c.w,branchId:shortId(c.b)}},h);
+        return change(description,"Selected articles",{...prior,books},args,checked(routes,c,path,input,"POST"));
+      },
+    });
+  }
+  return writes;
+}
+
 export function wikiWrites(routes: Route[], edit: boolean, propose: boolean) {
   const writes: Write[] = [];
   if (propose) writes.push({
@@ -59,6 +125,7 @@ export function wikiWrites(routes: Route[], edit: boolean, propose: boolean) {
     },
   });
   if (!edit) return writes;
+  writes.push(...curation(routes));
   const patch = schemaFor(routes,branch+article,"PATCH");
   const bulkSchema = schemaFor(routes,branch+bulk,"POST",obj({...revision,
     action:oneOf(["enable_book","archive_book","clear_review_queue","bulk_set_tier","bulk_set_presence_policy"]),
@@ -76,7 +143,7 @@ export function wikiWrites(routes: Route[], edit: boolean, propose: boolean) {
       const title = String(old.title);
       const apply = checked(routes,c,branch+(toggle ? book : bulk),
         atRevision(toggle ? schemaFor(routes,branch+book,"PATCH") : bulkSchema,input,h),toggle ? "PATCH":"POST",params);
-      return change(action.replaceAll("_"," ")+" · "+title, title, setting ? old.enabled : "Current entries at revision "+h.n,
+      return change(action.replaceAll("_"," ")+" · "+title, title, setting ? old.enabled : await selection(c,h,undefined,[params.collectionId]),
         setting ? action==="enable_book" : input, apply, setting ? (_,n)=>inverse(c,books+"/"+collectionId,"PATCH",
           {expectedHeadSeq:n,realityId:h.r,enabled:old.enabled}) : undefined);
     },
@@ -92,7 +159,7 @@ export function wikiWrites(routes: Route[], edit: boolean, propose: boolean) {
       const before = old && Object.fromEntries(changes.map(k=>[k,old[k as keyof typeof old]]));
       const apply = checked(routes,c,branch+(old ? article:articles),
         {...input,...!old && {slug},expectedHeadSeq:h.n,realityId:h.r},old ? "PATCH":"POST",old ? {slug:name}:{});
-      return change((old ? "Edit " : "Create ")+(input.title ?? old?.title)+".",name,before ?? "New article",input,apply,
+      return change((old ? "Edit " : "Create ")+(input.title ?? old?.title)+".","World Book article",before ?? "New article",input,apply,
         (_,n)=>inverse(c,articles+"/"+name,old ? "PATCH":"DELETE",{...before,expectedHeadSeq:n,realityId:h.r}));
     },
   },{

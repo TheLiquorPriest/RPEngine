@@ -177,7 +177,7 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
     nextOffset:full || offset+end===row.bytes ? null : offset+end};
 }
 type Action = "write"|"delete"|"merge"|"copy"|"notes";
-async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>,current:string|null,action:Action) {
+async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>,current:string|null,action:Action,stateSeq?:number) {
   const {layer,world,branch} = location(q);
   if (layer==="shipped") invalid("Choose an override layer.");
   if (branch) await lockBranch(tx,{worldId:world,branchId:branch});
@@ -239,7 +239,7 @@ async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof mer
     await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
       values('global','','',${"guidance-base:"+base},to_jsonb(${current}::text)) on conflict do nothing`;
   }
-  if (branch) await writeBranchArtifact(tx,world,branch,q.path,content,off,base,reset,mode);
+  if (branch) await writeBranchArtifact(tx,world,branch,q.path,content,off,base,reset,mode,stateSeq);
   else {
     const level=layer==="user_global" ? "global" : layer;
     await tx`delete from rpe_v5.rpe_guidance_artifact
@@ -310,7 +310,7 @@ async function listFiles(c:Context,q:Static<typeof list>,updates=false) {
 }
 export async function readScopedFile(c:Context,q:FileAsk,editor=false) {
   if (!safePath(q.path)) invalid();
-  const current=await shipped(await realpath(c.owner!.providers.workspace),q.path);
+  const current=await shipped(await realpath(c.owner?.providers.workspace ?? c.workspace ?? missing()),q.path);
   return c.sql.begin(async tx=>{
     c.signal.throwIfAborted();
     await tx`select pg_advisory_xact_lock_shared(7245013)`;
@@ -394,7 +394,25 @@ export const fileRequestOp = defineAsyncOp({
     });
   },
 });
+// Undo may restore a long prior supplement without routing its body through
+// a bounded browser response. Reuse the same writer and the Undo revision.
+export async function restoreSupplement(tx:TransactionSql,c:Context,method:string,body:Record<string,unknown>,seq:number) {
+  const q=body as Static<typeof write>;
+  if (!compile(method==="DELETE"?deleteAsk():write).check(body) || !safePath(q.path) ||
+      q.worldId!==c.w || branchKey(c.w,q.branchId ?? "main")!==c.b) invalid();
+  await tx`select pg_advisory_xact_lock_shared(7245013)`;
+  await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+  return update(tx,q,await shipped(await realpath(c.workspace ?? c.owner?.providers.workspace ?? missing()),q.path),
+    method==="DELETE"?"delete":"write",seq);
+}
 async function run(c:Context,action:Action,input:Record<string,unknown>) {
+  if ("savepoint" in c.sql && (action==="write" || action==="delete")) return c.sql.begin(async tx=>{
+    const q=input as Static<typeof write>;
+    if (!safePath(q.path)) invalid();
+    await tx`select pg_advisory_xact_lock_shared(7245013)`;
+    await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
+    return update(tx,q,await shipped(await realpath(c.owner?.providers.workspace ?? c.workspace ?? missing()),q.path),action);
+  });
   const result=await c.supervisor.dispatch(fileRequestOp,{connectionUrl:c.connectionUrl,root:c.owner!.providers.workspace,
     action,input},{signal:c.signal});
   if ("guidanceRevision" in result) await c.owner!.providers.invalidateGuidance(result.guidanceRevision);

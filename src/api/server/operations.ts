@@ -13,6 +13,7 @@ import { hudRoutes } from "../hud";
 import { bindHandBack } from "./active-turns";
 import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
+import { finishBatch } from "../mcp/approval";
 import { blueprints } from "../routes/blueprints-upgrade";
 import { atlasCaseboardRoutes } from "../routes/atlas-caseboard";
 import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
@@ -38,17 +39,17 @@ export interface RpeV5ServiceHooks {
 }
 
 const request = obj({ db: str(), path: str(), method: str(), params: map(str()), input: map(unknown()),
-  viewer: map(unknown()), w: str(), b: str(), session: opt(str()) });
+  workspace:opt(str()), viewer: map(unknown()), w: str(), b: str(), session: opt(str()) });
 function declare(plane: "worker-actor" | "worker-terminal") {
   return defineAsyncOp({
     name: "api." + plane, plane, inputSchema: request, moduleUrl: import.meta.url,
     memoryBudgetMiB: 128, timeoutMs: 30000, maxInputBytes: 256 * 1024,
-    async fn(ctx, { db, path, method, params, viewer, w, b, input, session }) {
+    async fn(ctx, { db, path, method, params, viewer, w, b, input, session, workspace }) {
       const route = routes.find(r => r.path === path && r.method === method) ?? missing();
       const batch = plane === "worker-terminal" && route.path === world + "/macros/evaluate";
       if (!batch && "worker-" + route.plane !== plane) invalid();
       await using sql = createPostgresPool(db, { max: 1 });
-      return await route.run({ sql,connectionUrl:db,supervisor:{ dispatch:ctx.dispatch },params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
+      return await route.run({ sql,workspace,connectionUrl:db,supervisor:{ dispatch:ctx.dispatch },params, w, b, signal: ctx.signal, viewer: viewer as unknown as Viewer, session }, route.parse(input));
     },
   });
 }
@@ -94,7 +95,7 @@ export function lookup(method: string, parts: string[]) {
 export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervisor, providers:import('./providers').Providers,
   dataDir:string, services: RpeV5ServiceHooks,
   route: Route, params: Record<string, string>, viewer: Viewer, raw: Record<string, unknown>, signal: AbortSignal, upload?: Request,
-  events?: Pick<NonNullable<Context["owner"]>,"lifetimeSignal" | "notifyBranch" | "flightLog">) {
+  events?: Pick<NonNullable<Context["owner"]>,"lifetimeSignal" | "notifyBranch" | "mcp" | "flightLog">) {
   const { path, method, plane } = route;
   if (path===branch+"/turns/send" && raw.role==="understudy")
     throw new ApiFault("player_agency_violation","A player must choose their own action.");
@@ -139,12 +140,16 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   try {
     const handBack=path===branch+"/live/hand-back" ? bindHandBack(c) : undefined;
     const dispatchWorker = (payload: Record<string, unknown>) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
-      { db: daemon.pg.connectionUrl, method, path, params, input: payload, w, b, viewer: { ...viewer }, session: c.session },
+      { db: daemon.pg.connectionUrl, method, path, params, input: payload, workspace:providers.workspace, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
     const result = plane === "main" || plane === "blueprint" ? await route.run(c,input) :
       method === "DELETE" && path === branch + "/turns/:turnSeq"
         ? await withTurnDeletion(c, input as { expectedHeadSeq?: number }, dispatchWorker)
         : await dispatchWorker(input);
+    if (path==="/integrations/pending-requests/batch-approve")
+      return await finishBatch(c,result as Parameters<typeof finishBatch>[1]);
+    if (path===branch+"/guidance/quarantine/:artifactId/restore")
+      await providers.invalidateGuidance((result as {guidanceRevision:string}).guidanceRevision);
     if (handBack) return await handBack(result);
     if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };

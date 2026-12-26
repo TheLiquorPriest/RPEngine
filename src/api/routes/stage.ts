@@ -5,8 +5,8 @@ import { lockBranch, mutate } from "../../kernel/cow/write";
 import { resolveGrowthProposal } from "../../minds/growth";
 import { lineage } from "../../minds/tiers/access";
 import { pendingDecisions, reviewable } from "./decisions";
+import { undoEditorial } from "./editorial-undo";
 import { resolveRequest } from "../mcp/approval";
-import { invokeBlueprintVerbOp, readBlueprintMounts } from "../../blueprints";
 import { triageProvisionalEntity } from "../../kernel/entities";
 import { resolveCanonProposal } from "../../wiki/proposals";
 import { upsertWikiArticle } from "../../wiki/compiler";
@@ -190,22 +190,7 @@ async function decide(c:Context,q:Static<typeof resolve>) {
       where request_id=${id} and world_id=${c.w} and branch_id=${c.b}
         and coalesce(args_preview->>'realityId',presentation->>'realityId',${wr.realityId!})=${wr.realityId!} limit 1`);
     const context={...c,params:{...c.params,requestId:id}};
-    if (decision==="deny" || row.source_protocol!=="blueprint_verb" || row.status==="approved")
-      return resolveRequest(context,decision==="approve");
-    const a=row.args_preview,match=/^bp\.(.+)\.([^.]+)$/.exec(row.action_name);
-    if (!match || a.headSeq!==wr.expectedHeadSeq || a.realityId!==wr.realityId) conflict();
-    const [,blueprintId,verb]=match;
-    const [mount]=await readBlueprintMounts(sql,{...ref(c),blueprintId,asOfStateSeq:a.headSeq});
-    const spec=mount?.bundle?.verbs.find(v=>v.name===verb);
-    if (!spec || !mount.enabled || mount.granularity==="off" || mount.semver!==a.semver ||
-      (mount.verbApprovalPolicies[verb] ?? spec.approvalPolicy)!=="owner_confirm") conflict();
-    const approval=await resolveRequest(context,true);
-    // The worker matches this original proposal under the branch lock.
-    const result=await c.supervisor.dispatch(invokeBlueprintVerbOp,{...ref(c),connectionUrl:c.connectionUrl,
-      blueprintId,verb,approvalRequestId:id,audience:spec.audience,actorSeat:a.actorSeat,entityIds:a.entityIds,
-      args:a.args,expectedHeadSeq:a.headSeq,realityId:a.realityId,clockMs:a.clockMs,
-      ...(a.seed!=null && {seed:BigInt(a.seed)}),pauseOnFault:true},{signal:c.signal});
-    return {...approval,...result};
+    return resolveRequest(context,decision==="approve",wr.expectedHeadSeq);
   }
   if (kind==="cast_growth" && actorId && (decision==="accept" || decision==="edit" || decision==="strike")) {
     return change(c,wr,(tx,turnSeq)=>resolveGrowthProposal(tx,{...ref(c),actorId,turnSeq,proposalId:id,decision,editedText,callerPrincipal:c.viewer,explicitShowrunnerEdit:true}));
@@ -269,6 +254,7 @@ async function undoChange(c:Context,q:Static<typeof undoAsk>) {
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=${params.receiptId} limit 1`).length) denied();
     const undo=await undoKernelReceipt(tx,{...wr,actorSeat:wr.callerRole==="owner" ? wr.actorSeat : rows[0].actor_seat,
       receiptId:rows[0]?.receipt_id ?? params.receiptId});
+    await undoEditorial(tx,c,rows[0]?.receipt_id ?? params.receiptId,undo.receiptId);
     if (undo.conservationGroupId) await tx`update rpe_v5.rpe_branch_staged_adjustment set undone=true
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=any(${undo.undoneReceiptIds}::uuid[])
         and consumed_by_turn_seq is null and not undone`;

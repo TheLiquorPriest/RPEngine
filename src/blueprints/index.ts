@@ -8,9 +8,9 @@ import { recordDelta } from "./sdk/records";
 import { atomic, effective, type Cut, type Database } from "../kernel/cow/read";
 import { deriveDeterministicSeed } from "../kernel/sovereignty/prng";
 import { BlueprintAudienceSchema, VIEW_SPEC_HOST_SLOTS } from "./viewspec";
-import { BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
+import { type BlueprintConfig, BlueprintConfigSchema as config, BlueprintBundleSchema, BlueprintDefinitionSchema, BlueprintEventSchema, creativeExports, id, text } from "./sdk/schema";
 import { hydrateViewSpecV2 } from "./sdk/hydrate";
-import { type BlueprintMount,configureBlueprint, lockedCut, mountBlueprint, mountsAt, persistDeltas } from "./sdk/store";
+import { type BlueprintMount, type BlueprintWrite,configureBlueprint, lockedCut, mountBlueprint, mountsAt, persistDeltas } from "./sdk/store";
 import { invokeBlueprintVerb, runBlueprintHooks } from "./sdk/cascade";
 import { runBlueprintCodemodeBatch } from "./sdk/codemode";
 import type { BlueprintExecutor } from "./sdk/runtime";
@@ -128,20 +128,30 @@ export const invokeBlueprintVerbOp = operation("blueprint.verb",worker,
 const hooks = obj({...options,events:arr(BlueprintEventSchema)});
 export const blueprintHooksOp = operation("blueprint.hooks",worker,hooks,runBlueprintHooks);
 export const blueprintGuardOp = operation("blueprint.guard",actor,hooks,runBlueprintHooks);
-// CORE §15.4. Stage the provider and dependent under one branch lock. A
-// preview uses the same evolution code and rolls both revisions back.
-const bank="economy-modern-banking",core="economy-core";
-export function pairedUpgrade(m?:BlueprintMount) {
-  return !!m?.bundle && (m.blueprintId===core || m.blueprintId===bank) && m.semver==="2.0.0" &&
-    FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)?.semver==="2.1.0";
+// CORE §15.6.6. The shipped catalog is the authority for every first-party version.
+export function firstPartyUpgradeAvailable(m?:BlueprintMount):boolean {
+  return !!m?.bundle && FIRST_PARTY_BLUEPRINT_MAP.has(m.blueprintId) &&
+    Bun.semver.order(FIRST_PARTY_BLUEPRINT_MAP.get(m.blueprintId)!.semver,m.semver)>0;
 }
-// CORE §15.4. The pack freezes the last visible observation and its audience
-// during evolution. Never seed a viewer from the legal fleet position.
-export function vehicleUpgrade(m?:BlueprintMount) {
-  const next=FIRST_PARTY_BLUEPRINT_MAP.get("vehicles");
-  return !!m?.bundle && m.blueprintId==="vehicles" && !m.bundle.tables?.some(t=>t.tableId==="vehicle_sightings") &&
-    !!next?.tables?.some(t=>t.tableId==="vehicle_sightings") && Bun.semver.order(next.semver,m.semver)>0;
+function dependencyIds(bundle:EvolutionRequest["bundle"]) {
+  return (bundle.dependencies ?? []).map(d=>typeof d==="string" ? d : d.blueprintId);
 }
+export function firstPartyOrder(ids:readonly string[]) {
+  const visiting=new Set<string>(),ordered=new Set<string>();
+  function visit(id:string) {
+    const bundle=FIRST_PARTY_BLUEPRINT_MAP.get(id);
+    if (!bundle || ordered.has(id)) return;
+    if (visiting.has(id)) throw new Error("Blueprint dependency cycle");
+    visiting.add(id);
+    for (const dep of dependencyIds(bundle)) visit(dep);
+    visiting.delete(id);
+    ordered.add(id);
+  }
+  ids.forEach(visit);
+  return [...ordered];
+}
+
+// Preserve each viewer's last observation when the sightings table first appears.
 async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHeadSeq:number},executor:BlueprintExecutor) {
   const cut=await lockedCut(tx,q);
   const table=q.bundle.tables?.find(t=>t.tableId==="vehicle_sightings");
@@ -188,25 +198,41 @@ async function evolveVehicles(tx:TransactionSql,q:EvolutionRequest & {expectedHe
   }
   return {...result,seededSightings:seeded};
 }
+export async function upgradeFirstParty(sql:Database,q:BlueprintWrite & {blueprintIds?:string[];conservationGroupId?:string},executor:BlueprintExecutor) {
+  return atomic(sql,async tx=>{
+    const cut=await lockedCut(tx,q);
+    let headSeq=cut.seq;
+    const mounts=new Map((await mountsAt(tx,cut)).map(m=>[m.blueprintId,m]));
+    const ids=q.blueprintIds ?? [...mounts.keys()].filter(id=>FIRST_PARTY_BLUEPRINT_MAP.has(id));
+    const conservationGroupId=q.conservationGroupId ?? crypto.randomUUID();
+    const upgraded:{blueprintId:string;fromSemver:string;toSemver:string;headSeq:number;receiptId:string}[]=[];
+    for (const blueprintId of firstPartyOrder(ids)) {
+      const m=mounts.get(blueprintId);
+      if (!m || !firstPartyUpgradeAvailable(m)) continue;
+      const bundle=FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId)!;
+      const evolve=blueprintId==="vehicles" ? evolveVehicles : commitBlueprintEvolution;
+      const request={...q,bundle,expectedHeadSeq:headSeq,oldVersion:m.semver,conservationGroupId};
+      const result=await evolve(tx,request,executor);
+      headSeq=result.headSeq;
+      upgraded.push({blueprintId,fromSemver:m.semver,toSemver:bundle.semver,headSeq,receiptId:result.receiptId});
+    }
+    return {upgraded,skipped:ids.filter(id=>!upgraded.some(u=>u.blueprintId===id)),headSeq};
+  });
+}
+
 async function evolvePair(sql:Database,q:EvolutionRequest,executor:BlueprintExecutor,preview:boolean) {
   return atomic(sql,tx=>tx.savepoint(async sub=>{
-    const cut=await lockedCut(sub,q);
-    let expectedHeadSeq=cut.seq;
-    if (q.bundle.id===bank && q.bundle.semver==="2.1.0") {
-      const [provider]=await mountsAt(sub,cut,core);
-      if (pairedUpgrade(provider)) {
-        const result=await commitBlueprintEvolution(sub,{worldId:q.worldId,branchId:q.branchId,realityId:q.realityId,
-          actorSeat:q.actorSeat,signal:q.signal,expectedHeadSeq,bundle:FIRST_PARTY_BLUEPRINT_MAP.get(core)!,oldVersion:provider.semver},executor);
-        expectedHeadSeq=result.headSeq;
-      }
-    }
-    const request={...q,expectedHeadSeq};
+    const cut=await lockedCut(sub,q),conservationGroupId=crypto.randomUUID();
+    const {headSeq:expectedHeadSeq}=await upgradeFirstParty(sub,{worldId:q.worldId,branchId:q.branchId,
+      realityId:q.realityId,actorSeat:q.actorSeat,signal:q.signal,expectedHeadSeq:cut.seq,
+      blueprintIds:dependencyIds(q.bundle),conservationGroupId},executor);
+    const request={...q,expectedHeadSeq,conservationGroupId};
     if (q.bundle.id==="vehicles" && q.bundle.tables?.some(t=>t.tableId==="vehicle_sightings")) {
       const result=await evolveVehicles(sub,request,executor);
       if (!preview) return result;
       const {receiptId,headSeq,stateSeq,turnSeq,literaryTurnSeq,realityId,...summary}=result;
       await sub.rollback();
-      return summary;
+      return {...summary,expectedHeadSeq:cut.seq};
     }
     const result=preview ? await previewBlueprintEvolution(sub,request,executor) : await commitBlueprintEvolution(sub,request,executor);
     if (preview) await sub.rollback();
@@ -255,35 +281,35 @@ export const instantiateStarterWorldOp = operation("blueprint.starter","worker-t
   (sql,q)=>instantiateStarterWorld(sql,{...q,availableBlueprints:ALL_FIRST_PARTY_BLUEPRINTS}));
 
 // Mount prerequisites in the same transaction. A rejected dependency leaves no partial catalog.
-export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({...write,blueprintId:id,config}),
-  (sql,q,executor)=>atomic(sql,async tx=>{
-    const cut = await lockedCut(tx,q);
-    const prior = new Map((await mountsAt(tx,cut)).filter(m=>m.bundle).map(m=>[m.blueprintId,m]));
-    const mounted = new Set([...prior.values()].filter(m=>m.enabled && m.granularity!=="off").map(m=>m.blueprintId));
-    let expectedHeadSeq = cut.seq;
-    async function install(key:string) {
-      const bundle = FIRST_PARTY_BLUEPRINT_MAP.get(key);
-      if (!bundle) throw new RangeError("Unknown Blueprint");
-      for (const dep of bundle.dependencies ?? []) if (!mounted.has(dep) ||
-          key===bank && bundle.semver==="2.1.0" && dep===core && pairedUpgrade(prior.get(dep))) await install(dep);
-      const existing=prior.get(key);
-      const settings=key===q.blueprintId ? q.config : {enabled:true,
+export function mountFirstParty(sql:Database,q:BlueprintWrite & {blueprintId:string;config:BlueprintConfig},executor:BlueprintExecutor) {
+  return atomic(sql,async tx=>{
+    const cut=await lockedCut(tx,q);
+    const group={...q,conservationGroupId:crypto.randomUUID()};
+    const prior=new Map((await mountsAt(tx,cut)).filter(m=>m.bundle).map(m=>[m.blueprintId,m]));
+    let expectedHeadSeq=cut.seq;
+    if (!FIRST_PARTY_BLUEPRINT_MAP.has(q.blueprintId)) throw new RangeError("Unknown Blueprint");
+    for (const key of firstPartyOrder([q.blueprintId])) {
+      const bundle=FIRST_PARTY_BLUEPRINT_MAP.get(key)!;
+      const existing=prior.get(key),root=key===q.blueprintId;
+      const enabled=existing?.enabled && existing.granularity!=="off";
+      const settings=root ? q.config : {enabled:true,
         ...(existing?.granularity==="off" && {granularity:existing.bundle!.defaultGranularity})};
-      if (existing && (pairedUpgrade(existing) || vehicleUpgrade(existing))) {
+      if (existing && firstPartyUpgradeAvailable(existing)) {
         const evolve=key==="vehicles" ? evolveVehicles : commitBlueprintEvolution;
-        const result=await evolve(tx,{...q,bundle,expectedHeadSeq,oldVersion:existing.semver},executor);
+        const result=await evolve(tx,{...group,bundle,expectedHeadSeq,oldVersion:existing.semver},executor);
         expectedHeadSeq=result.headSeq;
-        prior.set(key,{...existing,bundle,semver:bundle.semver});
-        if (mounted.has(key) && (key!==q.blueprintId || !Object.keys(settings).length)) return result;
+        if (root && !Object.keys(settings).length) return result;
       }
-      const request={...q,blueprintId:key,expectedHeadSeq,config:settings};
+      if (!root && enabled) continue;
+      const request={...group,blueprintId:key,expectedHeadSeq,config:settings};
       const result=existing ? await configureBlueprint(tx,request) : await mountBlueprint(tx,{...request,bundle},executor);
       expectedHeadSeq=result.headSeq;
-      mounted.add(key);
-      return result;
+      if (root) return result;
     }
-    return await install(q.blueprintId);
-  }));
+    throw new RangeError("Unknown Blueprint");
+  });
+}
+export const mountFirstPartyOp = operation("blueprint.firstParty",worker,obj({...write,blueprintId:id,config}),mountFirstParty);
 
 // A caller already holding the branch lock sends just the metered guest to the VM.
 export const executeBlueprintGuestOp = defineAsyncOp({

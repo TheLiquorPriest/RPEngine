@@ -23,7 +23,7 @@ type Proposal = Omit<Tier3GrowthProposal, "field"> & Evidence & {
   resolvedText?: string;
 };
 
-function proposal(row: Record<string, any>): Proposal {
+export function proposal(row: Record<string, any>): Proposal {
   // The TEXT justification holds the structured rationale. The UUID[] column
   // is exclusively for causal receipt IDs, never memory IDs.
   let evidence: Evidence & { decisionReason?: string };

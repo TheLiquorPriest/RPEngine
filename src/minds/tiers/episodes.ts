@@ -57,7 +57,7 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
         coalesce(shadow.retcon_disposition,e.retcon_disposition) as retcon_disposition`},
       coalesce((revision.state->>'struckAtStateSeq')::bigint,
         CASE WHEN revision.state->>'struck'='true' THEN revision.state_seq
-          WHEN e.struck_at_state_seq<=l.cap THEN e.struck_at_state_seq END) AS struck_at_state_seq,
+          WHEN revision.state->>'struck' IS DISTINCT FROM 'false' AND e.struck_at_state_seq<=l.cap THEN e.struck_at_state_seq END) AS struck_at_state_seq,
       coalesce(revision.state->>'retention',e.retention) AS retention,
       coalesce(revision.state->>'subjectiveText',e.summary_md) AS summary_md,
       CASE WHEN revision.state#>>'{provenance,fidelityState}' IN ('settled','faded')
@@ -86,10 +86,10 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
         AND h.actor_id=e.actor_id AND h.reality_id=e.reality_id
       ORDER BY x.hop DESC,h.state_seq DESC LIMIT 1
     ) shadow ON true`}
-    WHERE true ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
+    WHERE revision.state->>'undoneCopy' IS DISTINCT FROM 'true' ${actor == null ? sql`` : sql`AND e.actor_id=${actor}`}
     ${audit ? sql`` : sql`AND (e.retcon_fence_id IS NULL OR e.retcon_disposition='permitted_character_error')
       AND e.retcon_disposition IS DISTINCT FROM 'excised'
-      AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap)
+      AND (e.struck_at_state_seq IS NULL OR e.struck_at_state_seq>l.cap OR revision.state->>'struck'='false')
       AND revision.state->>'struck' IS DISTINCT FROM 'true' AND revision.state->>'struckAtStateSeq' IS NULL
       AND (shadow.retcon_fence_id IS NULL OR (shadow.struck IS NOT TRUE AND
         shadow.retcon_disposition IN ('aligned','permitted_character_error')))

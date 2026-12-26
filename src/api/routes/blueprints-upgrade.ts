@@ -8,7 +8,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MA
   blueprintLabel as human, blueprintValue as display, BlueprintAudienceSchema, BlueprintBundleSchema, BlueprintEventSchema, ViewSpecDocumentSchema, ViewSpecV3DocumentSchema,
   VIEW_SPEC_V2_HOST_SLOTS, queryRecordsAt,hydrateViewSpecV2, readOnlyView, pinnedScope, configureBlueprint,
   type ViewerMembrane, type ViewSpecV2HostSlot, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
-  mountBlueprintOp, mountFirstPartyOp,pairedUpgrade,vehicleUpgrade, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
+  mountBlueprintOp, mountFirstPartyOp,firstPartyUpgradeAvailable, mountFirstParty, executeBlueprintGuestOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
   type BlueprintConfig } from "../../blueprints";
 import { overlayPage } from "../../blueprints/sdk/overlays";
@@ -565,7 +565,7 @@ export const blueprints:Route[]=[
     if (install && install.id!==blueprintId) invalid();
     const catalog=FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId);
     const firstParty=!!install && !!catalog && Bun.deepEquals(install,JSON.parse(JSON.stringify(catalog)));
-    const upgrade=(pairedUpgrade(m) || vehicleUpgrade(m)) && (firstParty || !install && (fields.enabled===true || fields.granularity && fields.granularity!=="off"));
+    const upgrade=firstPartyUpgradeAvailable(m) && (firstParty || !install && (fields.enabled===true || fields.granularity && fields.granularity!=="off"));
     if (!upgrade && install && m?.bundle && !Bun.deepEquals(install,m.bundle)) invalid("Preview a rule amendment to change an installed rule.");
     const bundle=upgrade ? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId)! : m?.bundle ?? install ?? FIRST_PARTY_BLUEPRINT_MAP.get(blueprintId) ?? missing();
     const config:BlueprintConfig={...fields};
@@ -583,11 +583,12 @@ export const blueprints:Route[]=[
     const input={...ask,blueprintId,config};
     // Use the same branch transaction for a rule change and its rail preference.
     // New guest source is compiled and mounted on the Blueprint worker first.
-    const mounted=upgrade || install?.id==="economy-modern-banking" && !m?.bundle &&
-        firstParty ?
-      await c.supervisor.dispatch(mountFirstPartyOp,input,options(c)) : m?.bundle ? undefined : install ?
-      await c.supervisor.dispatch(mountBlueprintOp,{...ask,bundle,config},options(c)) :
-      await c.supervisor.dispatch(mountFirstPartyOp,input,options(c));
+    const useCatalog=upgrade || !m?.bundle && (firstParty || !install);
+    const mounted=useCatalog ? "savepoint" in c.sql ?
+      await mountFirstParty(c.sql,{...input,signal:c.signal},{execute:(call,opts)=>
+        c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})}) :
+      await c.supervisor.dispatch(mountFirstPartyOp,input,options(c)) : m?.bundle ? undefined :
+      await c.supervisor.dispatch(mountBlueprintOp,{...ask,bundle,config},options(c));
     const result=await c.sql.begin(async tx=>{
       const changed=mounted ?? await configureBlueprint(tx,{...input,signal:c.signal});
       if (favoritePinned!==undefined) {

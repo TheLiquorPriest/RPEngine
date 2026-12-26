@@ -5,11 +5,11 @@ import { closeAcp } from "../acp/driver";
 import { cancelSignIns } from "../acp/signin";
 import { ensureAcpSchema } from "../acp/store";
 import { outbound, closeOutbound } from "./outbound";
-import { resolveRequest } from "./approval";
+import { batchApprove, resolveRequest } from "./approval";
 import { registerDomains } from "./domains";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { arr, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { McpActionRegistry, McpDispatcher, createMcpHttpHandler, mcpResult, type RphDaemonHandle } from "rp-harness";
 import { flightLog } from "../../kernel/log";
 import { checkPolicy, EffortLocked, grantViewer, roles, type Args, type Scope } from "./actions";
@@ -23,12 +23,16 @@ import { ApiFault, branchKey, denied, empty, id, invalid, key, label, missing, o
 
 const grants="/integrations/mcp-grants",pending="/integrations/pending-requests";
 const digest=(token:string)=>createHash("sha256").update(token).digest("hex");
-const policy=oneOf(["read_only","draft_only","confirm_writes"]);
+const policy=oneOf(["read_only","draft_only","confirm_writes","allow_writes"]);
+function validateGrant(role:SeatRole,seat:string | undefined,policy:string) {
+  if (roles[role]==="pov_actor" && !seat || policy==="allow_writes" && (!roles[role] || roles[role]==="pov_actor")) denied();
+}
 export const integrations:Route[]=[
   ...outbound,
   route("POST",grants,"owner",obj({worldId:id,branchId:opt(id),seatId:opt(id),seatRole:seatRoleSchema,
     label,writePolicy:opt(policy),write_policy:opt(policy)}),async(c,q)=>{
-    if (roles[q.seatRole]==="pov_actor" && !q.seatId || q.writePolicy && q.write_policy && q.writePolicy!==q.write_policy) invalid();
+    if (q.writePolicy && q.write_policy && q.writePolicy!==q.write_policy) invalid();
+    validateGrant(q.seatRole,q.seatId,q.writePolicy ?? q.write_policy ?? "read_only");
     const token=randomBytes(32).toString("base64url"),grantId=key();
     one(await c.sql`insert into rpe_v5.rpe_mcp_grant
       (grant_id,token_sha256,world_id,branch_id,seat_role,seat_id,write_policy,label,created_at)
@@ -38,6 +42,26 @@ export const integrations:Route[]=[
     (c.owner?.flightLog ?? flightLog).info({area:"http",event:"mcp.grant.created",worldId:c.w,branchId:c.b,
       role:q.seatRole,message:"Created a scoped MCP grant.",data:{writePolicy:q.writePolicy ?? q.write_policy ?? "read_only"}});
     return {token,grantId};
+  },"main"),
+  route("PATCH",grants+"/:grantId","owner_any_veil",obj({label:opt(label),seatRole:opt(seatRoleSchema),
+    writePolicy:opt(policy),write_policy:opt(policy)}),async(c,q)=>{
+    if (!Object.keys(q).length || q.writePolicy && q.write_policy && q.writePolicy!==q.write_policy)
+      throw new ApiFault("schema_invalid","Choose a label, a seat or one write policy.",{badRequest:true});
+    const {grantId}=c.params;
+    const updated=await c.sql.begin(async tx=>{
+      const existing=one(await tx`select seat_role,seat_id,write_policy,label from rpe_v5.rpe_mcp_grant
+        where grant_id=${grantId} and revoked_at is null for update`);
+      const role=q.seatRole ?? existing.seat_role, next=q.writePolicy ?? q.write_policy ?? existing.write_policy;
+      validateGrant(role,existing.seat_id,next);
+      return one(await tx`update rpe_v5.rpe_mcp_grant set label=${q.label ?? existing.label},
+        seat_role=${role},write_policy=${next} where grant_id=${grantId} and revoked_at is null
+        returning grant_id,label,world_id,branch_id,seat_role,seat_id,write_policy,created_at`);
+    });
+    (c.owner?.flightLog ?? flightLog).info({area:"http",event:"mcp.grant.updated",worldId:updated.world_id,
+      branchId:updated.branch_id,role:updated.seat_role,message:"Updated a scoped MCP grant.",
+      data:{grantId,writePolicy:updated.write_policy}});
+    c.owner?.mcp?.changed(updated.branch_id);
+    return wire(updated);
   },"main"),
   route("GET",grants,"owner",directory,async({sql},q)=>{
     const after=q.cursor && position(q.cursor),limit=q.limit ?? 50;
@@ -63,6 +87,8 @@ export const integrations:Route[]=[
     order by p.created_at,p.request_id limit ${limit+1}`;
     return directoryPage(rows.map(wire),limit,r=>r.createdAt+":"+r.requestId);
   }),
+  route("POST",pending+"/batch-approve","owner_any_veil",obj({requestIds:arr(id,{minItems:1,maxItems:50,uniqueItems:true})}),
+    (c,q)=>batchApprove(c,q.requestIds),"actor"),
   ...["approve","deny"].map(action=>route("POST",pending+"/:requestId/"+action,"owner",empty,c=>resolveRequest(c,action==="approve"),
     action==="approve" ? "main":"actor")),
 ];
@@ -95,10 +121,12 @@ class Registry extends McpActionRegistry {
       role,tool:action,data:{readOnly:read,writePolicy:this.scope.writePolicy},
     });
     try {
+      if (action==="cast_mind.configure_seat" && Object.keys(args ?? {}).some(k=>/config|effort|thinking/i.test(k)))
+        throw new EffortLocked();
       if (!read) checkPolicy(this.scope,args ?? {});
       const result=await super.callTool(...call);
       const error=(result.structuredContent as {error?:Args} | undefined)?.error;
-      if (result.isError && (error?.code==="effort_locked" || error?.code==="seat_forbidden")) this.forbidden=true;
+      if (result.isError && (error?.code==="effort_locked" || error?.code==="seat_forbidden" || error?.code==="player_agency_violation")) this.forbidden=true;
       return result;
     } catch (e) {
       if (!(e instanceof EffortLocked || e instanceof ApiFault && e.code==="seat_forbidden")) throw e;

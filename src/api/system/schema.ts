@@ -13,7 +13,9 @@ export function opsRoute<I>(method:string,path:string,schema:Schema<I>,run:(c:Co
   const assistant=path==="/assistant/threads" || path==="/assistant/threads/:threadId";
   return route(method,path,assistant ? "play" : "owner",schema,async (c,q)=>{
     const bound=assistant && assistantScope(c.viewer,q as Record<string,unknown>);
-    await ensureSystemOpsSchema(c.sql,c.connectionUrl);
+    // The owner initializes system tables before accepting requests. A nested
+    // consent transaction already has that schema and holds the branch lock.
+    if (!("savepoint" in c.sql)) await ensureSystemOpsSchema(c.sql,c.connectionUrl);
     return await run(c,bound ? {...q,...bound} : q);
   },"main");
 }

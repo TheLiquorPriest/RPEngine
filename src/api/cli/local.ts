@@ -119,10 +119,14 @@ export function consent(dir: string, action: string, capability?: string, finger
 export async function localPg(dataDir: string, databaseUrl = "", maxConnections = 2) {
   const platform = (process.arch === "arm64" ? "aarch64" : "x86_64") +
     (process.platform === "darwin" ? "-apple-darwin" : "-unknown-linux-gnu");
-  const cached = join(homedir(), ".local/share/rpe/pg-bin", "17.12.0-" + platform, "bin");
-  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN ||
-    (await Bun.file(join(cached, "postgres")).exists() ? cached : undefined);
-  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir: join(dataDir, "pg-bin"), maxConnections };
+  const pgBinDir = process.env.RPE_PG_BIN || process.env.RPH_PG_BIN || undefined;
+  // CORE §15.6.1. Only an operator-selected installation bypasses portable
+  // companion provisioning. Prefer an existing installation-local cache.
+  const local = join(dataDir, "pg-bin"), shared = join(homedir(), ".local/share/rpe/pg-bin");
+  const binary = join("17.12.0-" + platform, "bin", "postgres");
+  const pgCacheDir = !pgBinDir && local !== shared && !await Bun.file(join(local,binary)).exists() &&
+    await Bun.file(join(shared,binary)).exists() ? shared : local;
+  const options = { dataDir, databaseUrl, pgBinDir, pgCacheDir, maxConnections };
   // The 4.1.1 installation owns "rpe". Earlier standalone v5 installations
   // used the harness default "rph". Never bootstrap over a populated sibling.
   const existing = !databaseUrl && await Bun.file(join(dataDir,"pg/data/PG_VERSION")).exists();

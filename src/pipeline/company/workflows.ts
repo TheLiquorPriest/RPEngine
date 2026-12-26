@@ -96,7 +96,9 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
   const cast:Participant[]=[];
   for (;;) {
   const rows=await sql`WITH ${lineage(sql,cut)}
-    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.player_persona,s.spirit_hard_halt_triggers,
+    SELECT e.entity_id,e.canonical_name,e.human_handle,e.place_id,s.speaker_color_oklch,s.seat_tier,s.spirit_hard_halt_triggers,
+      coalesce(s.player_persona,case when nullif(e.state_json#>>'{attributes,observableIdentity}','') is not null then
+        jsonb_build_object('observableIdentity',e.state_json#>>'{attributes,observableIdentity}','privateBackstory','') end) player_persona,
       coalesce(s.cast_line_trusted,false) AS cast_line_trusted,
       coalesce(s.understudy_mode,'off') AS mode,coalesce(e.state_json#>>'{attributes,pov}'='true',false)
       OR e.state_json#>>'{attributes,playing}'='user' OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'
@@ -104,7 +106,7 @@ export async function roster(sql:DB,ref:BranchRef,places:readonly string[],ids:r
         AND g.branch_id=ANY(${[ref.branchId,ref.branchId.slice(ref.branchId.indexOf(":")+1)]}::text[])
         AND g.seat_id=e.entity_id AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>${Date.now()})) AS human
     FROM (${effective(sql,cut,{kind:"person"})}) e LEFT JOIN LATERAL (${seatRow(sql,sql`e.entity_id`)}) s ON true
-    WHERE NOT e.deleted AND (e.place_id=ANY(${places}::text[]) OR e.entity_id=ANY(${ids}::text[]))
+    WHERE NOT e.deleted AND e.standing<>'retired' AND (e.place_id=ANY(${places}::text[]) OR e.entity_id=ANY(${ids}::text[]))
       AND e.entity_id>${cast.at(-1)?.entityId ?? ""}
     ORDER BY e.entity_id LIMIT 200`;
   cast.push(...rows.map((r):Participant=>({entityId:r.entity_id,canonicalName:r.canonical_name,humanHandle:r.human_handle,
@@ -118,7 +120,7 @@ export async function directiveDefault(sql:Sql,ref:BranchRef) {
   const [row]=await sql`WITH ${lineage(sql,cut)}
     SELECT w.default_posture_mode='book_showrun' OR NOT (EXISTS(
       SELECT 1 FROM (${effective(sql,cut,{kind:"person"})}) e LEFT JOIN LATERAL (${seatRow(sql,sql`e.entity_id`)}) s ON true
-      WHERE NOT e.deleted AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user'
+      WHERE NOT e.deleted AND e.standing<>'retired' AND (e.state_json#>>'{attributes,pov}'='true' OR e.state_json#>>'{attributes,playing}'='user'
         OR s.player_persona IS NOT NULL OR s.understudy_mode<>'off'))
       OR EXISTS(SELECT 1 FROM rpe_v5.rpe_seat_grant g WHERE g.world_id=w.world_id AND g.revoked_at IS NULL
         AND (g.expires_at IS NULL OR g.expires_at>${Date.now()}) AND g.branch_id=ANY(${[ref.branchId,
