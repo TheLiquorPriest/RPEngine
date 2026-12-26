@@ -3,6 +3,14 @@ import type { AcpProvenance } from "rp-harness";
 import type { OntologicalLayer, SeatRole, TurnWorkflowKind, UnderstudyMode } from "../../kernel/types";
 import { BoundedLru } from "../../supervisor";
 
+// CORE §15.2. A Stage Director can seat a live knot. Castlife is a separate pass.
+export const phaseASeats = ["lead","author","narrator","co-writer","gm","co-gm","stage-director","editor","referee"] as const;
+export const settlementPasses = [
+  {actor:"clerk",phase:"post_reply",stage:"post_release_b1"},
+  {actor:"keeper",phase:"post_reply",stage:"post_release_b2"},
+  {actor:"stage-director",phase:"post_reply",stage:"castlife"},
+] as const;
+
 type Desk = "all_rw" | "all_read" | "briefed" | "scene" | "self" | "member" | "veil_open" | "staging";
 type Room = "company" | "play" | "table" | "knot" | "desk" | "forge" | "ingestion";
 type Tier = "tier_a_analytic" | "tier_b_diegetic";
@@ -15,8 +23,8 @@ const gm = ["world_graph_query", "canon_check", "canon_read", "epistemic_query",
   "bp_invoke", "picture_draw", "friction", ...company];
 const cast = ["say", "listen", "recall", "canon_read", "whisper_bid", "desk_read", "desk_write", "cast_objection", "write_reply", "bp_invoke"];
 function seat(layers: readonly OntologicalLayer[], rooms: Room[], tools: string[], desk: Desk,
-  knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic") {
-  return Object.freeze({ layers: Object.freeze(layers), rooms: Object.freeze(rooms),
+  knots: "all" | "scene" | "own" | "none" = "none", outboundMcp = false, tier: Tier = "tier_b_diegetic", phase:"phase_a"|"post_reply"="phase_a") {
+  return Object.freeze({ phase,layers: Object.freeze(layers), rooms: Object.freeze(rooms),
     tools: Object.freeze(tools), desk, knots, outboundMcp, tier });
 }
 
@@ -31,8 +39,8 @@ export const SEAT_EPISTEMIC_MATRIX = Object.freeze({
   Editor: seat([1, 2, 3], ["company"], ["reply_edit", "chronicle_search", "canon_check", "canon_read", "friction", ...company],
     "briefed", "none", false, "tier_a_analytic"),
   Keeper: seat(all, ["company"], ["chronicle_search", "chronicle_span", "epistemic_query", "canon_read", "mind_consolidate",
-    "growth_propose", "delegate", "friction", ...company], "all_rw"),
-  Clerk: seat([1, 2], ["company"], ["world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction", ...company], "all_read"),
+    "growth_propose", "delegate", "friction", ...company], "all_rw","none",false,"tier_b_diegetic","post_reply"),
+  Clerk: seat([1, 2], ["company"], ["world_graph_query", "canon_check", "bp_invoke", "wiki_edit", "friction", ...company], "all_read","none",false,"tier_b_diegetic","post_reply"),
   "Stage Director": seat(all, ["company", "play", "knot"], ["epistemic_query", "pose_move", "portal_set",
     "promise_file", "delegate", "friction", ...company], "all_read", "all"),
   Referee: seat([1, 2, 3], ["table", "play", "knot"], ["trial_roll", "canon_check",

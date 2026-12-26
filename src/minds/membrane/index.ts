@@ -19,6 +19,18 @@ export function sensoryColumns(sql: MindSql) {
     clarity, perceived_text, encoding_state`;
 }
 
+// CORE §15.3. Acoustic tokens may carry an internal candidate identifier.
+// Only the audible features may cross into a wake.
+export function sensoryDescription(text:string,clarity:Perception["clarity"]) {
+  const value=redactMuffledSpeech(text,clarity,clarity==="visual_only").trim();
+  if (!value.startsWith("{")) return value;
+  try {
+    const token=JSON.parse(value);
+    return [token.durationBand,token.volumePitchBand,token.voiceFamiliarity,token.cadenceTag]
+      .filter(v=>typeof v==="string").map(v=>v.replaceAll("_"," ")).join(" · ");
+  } catch {return clarity==="clear" ? value : "…";}
+}
+
 export function perception(r: Record<string, any>): Perception {
   return {
     sensoryId: r.sensory_id, branchId: r.branch_id, realityId: r.reality_id, actorId: r.actor_id,

@@ -16,6 +16,7 @@ import { advanceSettingsRevision } from "../../guidance/revision";
 import { abortTurn,humanizeToolName,turnsFor,type ActiveTurnState } from "../server/active-turns";
 import { cast,projectActive } from "../server/scene";
 import { pov } from "../server/blueprint";
+import { movementFields } from "../../pipeline/company/workflows";
 import { branch,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
 import { graph } from "./world-cast-wiki";
 import { stage } from "./stage";
@@ -521,7 +522,7 @@ async function perception(c:Context,h:Head,t?:ActiveTurnState) {
   const ink=new Map(colors.map(p=>[p.entityId,p.speakerColor]));
   return {onStageSpeakers:onStage.map(p=>({knownName:p.displayName,speakerColor:ink.get(p.seatId)})),
     roomFloorPlan:plan ?? undefined,streamedBeats:(stream?.completedBeats ?? []).map(({beatIndex,partName,proseLiteral,speakerSpans})=>({
-      beatIndex,text:proseLiteral,partName,speakerSpans:speakerSpans?.map(({start,end,speakerEntityId})=>({start,end,speakerEntityId}))}))};
+      beatIndex,text:proseLiteral,partName,placeId:t?.completedBeats.find(p=>p.orderIndex===beatIndex)?.placeId,speakerSpans:speakerSpans?.map(({start,end,speakerEntityId,source})=>({start,end,speakerEntityId,source}))}))};
 }
 type Snapshot=ReturnType<SessionClient["getSnapshot"]>;
 function observeHead(c:Context,seq:number) {
@@ -639,7 +640,7 @@ async function events(c:Context,q:{afterEventSeq:number;limit?:number}) {
   return {...page,events:page.events.map(({text,state,...event})=>({...event,status:state,...text!==undefined && {deltaText:text}}))};
 }
 const amend=obj({action:oneOf(["begin","save_relock","cancel"]),expectedRevision:seq,
-  outlineDraft:opt(obj({beats:arr(obj({id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
+  outlineDraft:opt(obj({beats:arr(obj({...movementFields,id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
 export const liveControlRoutes:Route[]=[
   route("GET",live,"owner_any_veil",empty,board),
   route("GET",live+"/events","owner_any_veil",obj({afterEventSeq:seq,limit:page.limit}),events),
@@ -649,6 +650,10 @@ export const liveControlRoutes:Route[]=[
   route("POST",live+"/steers/:opId/wake","owner",empty,c=>updateSteer(c,"wake"),"main"),
   route("GET",live+"/receipts/:opId","owner_any_veil",empty,c=>receipt(c,c.params.opId)),
   route("POST",live+"/holds","owner",holdAsk,holds,"main"),
+  route("POST",live+"/hand-back","play",obj({turnSeq:opt(seq),takeId:opt(id)}),async(c,q)=>{
+    const {cut}=await head(c,{});
+    return {...q,sessionId:cut.rphSessionId};
+  },"actor"),
   route("POST",live+"/stop","owner_any_veil",stopAsk,stop,"main"),
   route("POST",live+"/hotswap","owner",swapAsk,swap,"main"),
   route("POST",live+"/outline-hold","owner",obj({armed:bool(),turnSeq:opt(seq)}),async(c,q)=>{

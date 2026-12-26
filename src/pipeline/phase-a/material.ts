@@ -11,86 +11,84 @@ import type { WikiScope } from "../../wiki/search/scope";
 import { recallMemories } from "../../minds/tiers";
 import { storedSeat } from "../../minds/tiers/seat";
 import { lineage } from "../../minds/tiers/access";
-import { listPendingSensoryReceipts } from "../../minds/membrane";
+import { actorMaterial, translateMaterialPressuresForActor } from "../blueprints";
+import { effective, readCut } from "../../kernel/cow/read";
+import { castText } from "../../guidance/world";
+import { renderCastStakes } from "../../minds/salience";
+import { readPrivateDeskDoc } from "../../minds/desk";
+import { listPendingSensoryReceipts, sensoryDescription, witnessedArrival } from "../../minds/membrane";
 import { extractAndStripThoughtSpans } from "../prose";
 import { compileSeatPrompt, type SeatPrompt } from "../zones";
+import { projectWitnesses } from "./spatial";
+import { witnessedMoves } from "./table";
 import { json, problem, storedBeats, visibleTurn, type BranchRef, type DB } from "./store";
 import type { Deliberation } from "./index";
 import type { RphHostOptions } from "../company/orchestrator";
 import type { Participant } from "../company/workflows";
 
-// CORE §§5.2, 8.3. Project only the stored self into the stable prefix.
-// Keep the original JSON byte-for-byte whenever it already fits.
-function formatTier3Self(geologicalSelf:CastSeatConfig["geologicalSelf"] | undefined,
-  fallbackName:string,config:CompileZonedPromptOptions) {
-  const fits=(content:string)=>compileZonedPrompt([{id:"z1.tier3",slot:"TIER3_SELF",role:"system",
-    content,zone:1,volatility:"session_stable"}],config).totalEstimatedTokens<=1150;
-  const original=JSON.stringify(geologicalSelf ?? {name:fallbackName});
-  if (fits(original)) return original;
-
-  function shorten(value:string,limit:number) {
-    if (value.length<=limit) return value;
-    let end=Math.max(0,limit-1);
-    while (end>0 && !/\s/u.test(value[end])) end--;
-    return value.slice(0,end).trimEnd()+"…";
+// Keep the voice, convictions and subjective relationships in human terms.
+// The full geological record stays in the dossier and personal memory.
+function formatTier3Self(self:CastSeatConfig["geologicalSelf"] | undefined,
+  name:string,config:CompileZonedPromptOptions) {
+  const lines=self ? [name,self.voiceFingerprint,self.ideal,...self.coreConvictions,...self.instinctiveReflexes,
+    ...self.scarsAndTraumas,...Object.values(self.standingGraph).flatMap(edge=>[edge.summary,edge.leverage])] : [name];
+  let content="";
+  for (const value of lines) {
+    if (!value) continue;
+    const next=[content,castText(value)].filter(Boolean).join("\n");
+    if (compileZonedPrompt([{id:"z1.tier3",slot:"TIER3_SELF",role:"system",
+      content:next,zone:1,volatility:"session_stable"}],config).totalEstimatedTokens>1150) break;
+    content=next;
   }
-  // Search serialized candidates so JSON escaping and array overhead count too.
-  function largest(size:number,render:(size:number)=>string) {
-    let low=0,high=size,best=render(0);
-    if (!fits(best)) return undefined;
-    while (low<high) {
-      const mid=Math.ceil((low+high)/2);
-      const candidate=render(mid);
-      if (fits(candidate)) {
-        best=candidate;
-        low=mid;
-      } else high=mid-1;
+  return content;
+}
+
+const sensation=(text:string)=>castText(extractAndStripThoughtSpans(text).publicProse.replace(/<\/?(?:span|s)\b[^>]*>/gi,""));
+export async function buildCastWakePayload(sql:Sql,ref:BranchRef & {actorId:string;realityId:string;turnSeq:number;
+  asOfStateSeq?:number},placeName:string,plan?:SeatRun) {
+  const past=await witnessedArrival(sql,ref);
+  const moves=[...plan?.parts ?? []];
+  // Line workflows do not archive player parts. Apply the same historical
+  // sensory envelope before letting their direct addressee hear the input.
+  if (plan?.lineActorId===ref.actorId && !moves.length) {
+    for (const p of plan.players ?? []) {
+      if (!p.placeId || p.seatId===ref.actorId) continue;
+      const prose=[p.channels.action,p.channels.speech].filter(Boolean).join("\n");
+      if (!prose) continue;
+      const part={partName:"player-line",authorSeatId:p.seatId,placeId:p.placeId,prose};
+      moves.push({...part,witnesses:await projectWitnesses(sql,ref,part,plan.stateSeq,undefined,p.seatId)});
     }
-    return best;
   }
-  const nameOnly=()=>largest(fallbackName.length,n=>JSON.stringify({name:shorten(fallbackName,n)}))
-    ?? JSON.stringify({name:"…"});
-  if (!geologicalSelf) return nameOnly();
-
-  const {pendingGrowthProposals,standingGraph,...identity}=geologicalSelf;
-  const graph=Object.fromEntries(Object.keys(standingGraph).sort().map(key=>{
-    const {trust,affection,summary}=standingGraph[key];
-    return [key,{trust,affection,summary:shorten(summary.trim(),80)}];
-  }));
-  const compact=JSON.stringify({...identity,standingGraph:graph});
-  if (fits(compact)) return compact;
-  const alone=JSON.stringify(identity);
-  if (fits(alone)) return alone;
-
-  const {voiceFingerprint,coreConvictions,scarsAndTraumas,instinctiveReflexes,...fixed}=identity;
-  const length=(items:readonly string[])=>items.reduce((n,item)=>n+item.length+1,0);
-  const convictions=length(coreConvictions),scars=length(scarsAndTraumas),reflexes=length(instinctiveReflexes);
-  const total=voiceFingerprint.length+convictions+scars+reflexes;
-  function prefix(items:readonly string[],remaining:number) {
-    const result:string[]=[];
-    for (const item of items) {
-      if (remaining<=item.length) {
-        result.push(shorten(item,Math.max(0,remaining-1)));
-        break;
-      }
-      result.push(item);
-      remaining-=item.length+1;
-    }
-    return result;
-  }
-  // Oversized metadata (including ideal or lens IDs) can itself exhaust the budget.
-  const project=(metadata:typeof fixed | {name:string})=>largest(total,n=>{
-    const share=(size:number)=>Math.floor(n/Math.max(1,total)*size);
-    return JSON.stringify({...metadata,voiceFingerprint:shorten(voiceFingerprint,share(voiceFingerprint.length)),
-      coreConvictions:prefix(coreConvictions,share(convictions)),scarsAndTraumas:prefix(scarsAndTraumas,share(scars)),
-      instinctiveReflexes:prefix(instinctiveReflexes,share(reflexes))});
-  });
-  return project(fixed) ?? project({name:shorten(fallbackName,80)}) ?? nameOnly();
+  const current=witnessedMoves(moves,ref.actorId).map(sensation).filter(Boolean);
+  const precedingDialogueLines=past.precedingDialogueLines.map(d=>({speakerName:sensation(d.speakerName),line:sensation(d.line)}))
+    .filter(d=>d.line);
+  const witnessedArtifacts=past.witnessedArtifacts.map(a=>({title:sensation(a.title),medium:sensation(a.medium),summary:sensation(a.summary)}));
+  return {placeName:sensation(placeName),witnessedPlayerAction:current.join("\n") || sensation(past.witnessedPlayerAction),
+    precedingDialogueLines,sensoryPerceptions:[...new Set([...past.sensoryPerceptions.map(sensation),...current].filter(Boolean))],
+    witnessedArtifacts};
+}
+function renderArrival(arrival:Awaited<ReturnType<typeof buildCastWakePayload>>) {
+  const {placeName,witnessedPlayerAction,precedingDialogueLines,sensoryPerceptions,witnessedArtifacts}=arrival;
+  const dialogue=precedingDialogueLines.map(d=>[d.speakerName,d.line].filter(Boolean).join(" · "));
+  return [...new Set([placeName,...sensoryPerceptions.filter(s=>!precedingDialogueLines.some(d=>s.includes(d.line))),
+    ...dialogue,...witnessedArtifacts.map(a=>[a.medium,a.title,a.summary].filter(Boolean).join(" · ")),witnessedPlayerAction]
+    .filter(Boolean))].join("\n");
+}
+// Only a seat's own submitted intention, interiority, steering and response
+// shape survive the company envelope. Direct speech must still be witnessed.
+function personalInput(text:string):string {
+  if (!text.trim().startsWith("{")) return "";
+  const q=JSON.parse(text);
+  const voice=[q.thought,typeof q.intent==="string" ? q.intent : q.intent?.speech,q.intent?.action,q.mode,
+    q.returnToSpeaker,q.outputSchema && JSON.stringify(q.outputSchema),
+    ...(Array.isArray(q.steers) ? q.steers.map((s:{text?:string})=>s.text) : [])];
+  if (typeof q.input==="string") voice.push(personalInput(q.input));
+  return voice.filter(v=>typeof v==="string").map(sensation).filter(Boolean).join("\n");
 }
 
 export type SeatRun=Pick<Deliberation,"worldId"|"branchId"|"turnSeq"|"takeId"|"stateSeq"|"cast"|"realityId"|
   "endClock"|"alerts"|"entries"|"callPayloads"|"recordExternal"|"consulted"> &
-  Partial<Pick<Deliberation,"preparePrompt"|"directPassThroughSeatId"|"workflowText">> & {historical?:boolean};
+  Partial<Pick<Deliberation,"preparePrompt"|"directPassThroughSeatId"|"workflowText"|"parts"|"lineActorId"|"players">> & {historical?:boolean};
 export async function canonRevisions(sql:DB,ref:BranchRef,slugs:readonly string[],fences:boolean) {
   const rows:import("postgres").Row[]=[];
   for (;;) {
@@ -177,7 +175,21 @@ export async function priorSensoryTurns(sql:DB,ref:BranchRef & {realityId:string
   return rows.map(r=>r.beats.map(text=>extractAndStripThoughtSpans(text).publicProse).join("\n"));
 }
 
-export async function materialize(sql:Sql,options:RphHostOptions,actor:string,role:string,text:string,stateless:boolean,
+async function sceneParticipants(sql:Sql,scope:BranchRef,place:string) {
+  const cut=await readCut(sql,scope),found:Pick<Participant,"entityId"|"canonicalName"|"persona">[]=[];
+  let after="";
+  for (;;) {
+    const rows:import("postgres").Row[]=await sql`select entity_id,canonical_name from (${effective(sql,cut,{kind:"person"})}) p
+      where place_id=${place} and entity_id>${after} and not deleted order by entity_id limit 200`;
+    for (const r of rows) {
+      after=r.entity_id;
+      found.push({entityId:after,canonicalName:r.canonical_name});
+    }
+    if (rows.length<200) return found;
+  }
+}
+
+export async function materialize(sql:Sql,options:Pick<RphHostOptions,"worldId"|"branchId"|"guidance"|"studio">,actor:string,role:string,text:string,stateless:boolean,
   tools:string[],toolSchema:string,
   plan?:SeatRun,person?:Participant,placeId?:string,beatIndex=0) {
   const {worldId,branchId}=options;
@@ -185,11 +197,11 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   const read=options.guidance ?? (async (path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
   const load=(file:string)=>read("chat-defaults/"+file+".md");
   const company=cast ? undefined : companyRole(role);
-  const pillar=(name:string)=>visibleDocument(name+".md",company,[]) ? load(name) : "";
+  const pillar=(name:string)=>!cast && visibleDocument(name+".md",company,[]) ? load(name) : "";
   const [roleGuidance,world,boundaries,writing,simulation,showrunnerNotes,closingCraftReminder]=await Promise.all([
-    read(".agents/"+role+"/system-prompt.md"),load("WORLD"),load("BOUNDARIES"),
+    read(".agents/"+role+"/system-prompt.md"),cast?"":load("WORLD"),cast?"":load("BOUNDARIES"),
     pillar("WRITING"),pillar("SIMULATION"),pillar("SHOWRUNNER_NOTES"),
-    options.studio ? options.studio.reminder : company==="narrator" ? read(reminderPath) : undefined]);
+    cast ? undefined : options.studio ? options.studio.reminder : company==="narrator" ? read(reminderPath) : undefined]);
   if (!roleGuidance) throw problem("seat_fault",502);
   const [branch]=await sql`SELECT b.active_reality_id,b.head_turn_seq,b.head_seq,r.clock_epoch_ms FROM rpe_v5.rpe_branch b
     LEFT JOIN rpe_v5.rpe_reality r ON r.world_id=b.world_id AND r.branch_id=b.branch_id AND r.reality_id=b.active_reality_id
@@ -197,15 +209,32 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   const realityId=plan?.realityId ?? branch.active_reality_id,worldClockMs=plan?.endClock ?? branch.clock_epoch_ms;
   const scope:WikiScope={...ref,realityId,seatRole:role,principal:{authenticated:true,principalKind:"owner",
     allowedPostures:["play"],veilPolicy:cast?"down":"open"},veilState:cast?"down":"open",viewerSeatId:cast ? actor : undefined};
-  const present=plan?.cast.filter(p=>p.placeId===placeId) ?? [];
-  const turnSeq=plan?.turnSeq ?? Number(branch.head_turn_seq);
+  const present=plan?.cast.filter(p=>p.placeId===placeId) ?? (person && placeId ?
+    await sceneParticipants(sql,ref,placeId) : []);
+  const turnSeq=plan?.turnSeq ?? Number(branch.head_turn_seq)+1;
   const context={...ref,realityId,callerSeatId:seat,actorId:seat!,asOfStateSeq:plan?.historical ? plan.stateSeq:undefined};
+  let arrival:string|undefined,pressures:string[]=[],template="";
+  if (person) {
+    const cut=await readCut(sql,context),projected=actorMaterial(sql,cut,person.entityId);
+    const [data,translated,stakes]=await Promise.all([projected,
+      translateMaterialPressuresForActor(sql,cut,person.entityId,projected),read(".prompts/cast-stakes.md")]);
+    const wake=await buildCastWakePayload(sql,{...context,turnSeq},data.placeName,plan);
+    pressures=translated;
+    template=stakes;
+    arrival=renderArrival(wake);
+    text=personalInput(text);
+  } else if (role==="author" && turnSeq>1) {
+    const note=await readPrivateDeskDoc(sql,{...context,actorId:"lead",callerRole:"Author",callerSeatId:"lead",
+      docPath:"layer-4/unplayed-horizon-"+(turnSeq-1)+".md"});
+    if (note) text=[text,note.contentMd].join("\n\n");
+  }
+  const sampleText=[arrival,text].filter(Boolean).join("\n");
   // Stateless calls need the complete working set. Standing actors use the
   // Wiki compiler's actual per-render hashes, including retraction tombstones.
   const previous=stateless ? {} : plan?.entries[actor]?.activeCanonRevs ?? {};
   const [self,memories,pending,history,revisions,wikiSettings]=await Promise.all([
     cast ? storedSeat(sql,context) : undefined,
-    cast ? recallMemories(sql,{...context,query:text,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
+    cast ? recallMemories(sql,{...context,query:sampleText,entityRefs:present.map(p=>p.entityId),limit:8}) : [],
     cast ? listPendingSensoryReceipts(sql,{...context,limit:32}) : [],
     plan && !cast ? chronicle(sql,plan,placeId) : {tail:[],digests:[]},
     cast ? [] : canonRevisions(sql,ref,[],true),readWikiSettings(sql,ref)]);
@@ -226,7 +255,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
   }
   const activate=plan && !plan.historical && turnSeq===Number(branch.head_turn_seq)+1 ? activateBeatCanon : simulateBeatActivation;
   const activation=await activate(sql,scope,{seatId:actor,seatRole:role,takeId:plan?.takeId,beatIndex,activeCanonRevs:previous,
-    sampleText:text,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
+    sampleText,turnSeq,worldClockMs,placeId,sceneId:placeId ?? realityId,presentEntityIds:present.map(p=>p.entityId),
     priorTurns,inlineTokenBudget,maxRecursionPasses,asOfStateSeq:context.asOfStateSeq,audience:cast ? "public_cast":undefined});
   const {activeCanonRevs,rememberedSlugs:remembered,availableOnRequest}=activation;
   const entered=[...new Set(activation.activated.map(a=>a.slug))];
@@ -236,10 +265,13 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     return [{id:a.slug,promptSlot:a.promptSlot,content:cast ? a.markdown : applyContinuity(a.markdown,fences)}];
   });
   const config={statelessWindow:stateless};
-  const input:SeatPrompt={role,seatId:seat,roleGuidance,toolSchemas:[toolSchema],guidanceFragments:[],boundaries,
+  if (person && !arrival) arrival=castText(self?.workingSlots.find(s=>s.kind==="scene_read")?.text ||
+    person.persona?.observableIdentity || self?.geologicalSelf.voiceFingerprint || person.canonicalName);
+  const castStakes=person ? renderCastStakes(template,person.canonicalName,self?.workingSlots ?? [],pressures) : undefined;
+  const input:SeatPrompt={role,seatId:seat,roleGuidance,arrival,castStakes,toolSchemas:cast ? tools.map(castText).filter(Boolean):[toolSchema],guidanceFragments:[],boundaries,
     publicWorld:world,showrunnerNotes,closingCraftReminder,studio:company ? options.studio?.config : undefined,
-    personas:present.flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
-    identity:cast ? {originLens:self?.geologicalSelf.originLensIds.join("\n") ?? "",
+    personas:(person?[person]:present).flatMap(p=>p.persona ? [{seatId:p.entityId,...p.persona}]:[]),
+    identity:cast ? {originLens:"",
       tier3Self:formatTier3Self(self?.geologicalSelf,person.canonicalName,config)} : {world,writing,simulation},
     competence:self?.competenceEnvelope,sceneFrame:JSON.stringify({placeId,realityId,
       present:present.map(p=>({id:p.entityId,name:p.canonicalName}))}),topology:placeId ?? "",
@@ -248,7 +280,7 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     verbatimTail:role==="narrator" ? history.tail.map(b=>({...b,text:applyContinuity(b.text,fences)})) : history.tail,
     tier2Memories:memories.map(m=>m.subjectiveText),
     tier1Slots:self?.workingSlots.map(s=>s.text) ?? [],salience:seat ? [plan?.alerts.get(seat) ?? ""] : [],
-    worldClockMs,sensoryReceipts:pending.map(r=>extractAndStripThoughtSpans(r.perceivedText).publicProse),newestBeat:!cast && plan?.workflowText ? plan.workflowText+"\n\n"+text:text};
+    worldClockMs,sensoryReceipts:pending.filter(r=>r.turnSeq>=turnSeq).map(r=>sensation(sensoryDescription(r.perceivedText,r.clarity))),newestBeat:!cast && plan?.workflowText ? plan.workflowText+"\n\n"+text:text};
   const prepared=plan?.preparePrompt?.(actor,input,config);
   const prompt=prepared?.prompt ?? compileSeatPrompt(input,config);
   const hashes=Object.fromEntries(prompt.breakdown.map(z=>[z.zone,z.prefixHash]));
@@ -271,5 +303,5 @@ export async function materialize(sql:Sql,options:RphHostOptions,actor:string,ro
     return cause;
   }
   await trace(0);
-  return {prompt,activeCanonRevs,trace,canon:{remembered,entered,unopened,withheld}};
+  return {prompt,arrival,castStakes,activeCanonRevs,trace,canon:{remembered,entered,unopened,withheld}};
 }

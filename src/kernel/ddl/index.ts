@@ -2,6 +2,7 @@
 import { probePgVector, type PgVectorProbeResult } from "rp-harness";
 import type { Sql, TransactionSql } from "postgres";
 import { upgradeCampaignRoles } from "./roles";
+import { v53Ddl } from "./v53";
 import { v52Ddl } from "./v52";
 import { verifyTableLifecycleRegistry } from "./registry";
 export * from "./registry";
@@ -763,6 +764,7 @@ export async function ensureRpeV5Schema(sql: Sql | TransactionSql, options: { al
       and to_regclass('rpe_v5.rpe_promise_ledger') is null as v51 limit 1`;
     await tx.unsafe(ddl).simple();
     await tx.unsafe(v52Ddl).simple();
+    await tx.unsafe(v53Ddl).simple();
     if (old.v51) await upgradeCampaignRoles(tx);
     await verifyTableLifecycleRegistry(tx,options);
     // RPH isolates a denied optional extension install in its own savepoint.

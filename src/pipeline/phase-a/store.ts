@@ -78,6 +78,7 @@ export function perceived(w:Witness) {
   return w.clarity==="muffled" || w.clarity==="indistinct" ? JSON.stringify(w.token ?? muffledToken(text)) : text;
 }
 export interface Beat {
+  artifacts?:readonly Record<string,unknown>[];
   filings?:import("../company/lanes").Filing[];
   reviewedObjections?:import("../company/lanes").ReviewedObjection[];
   sceneFocalizerActorId?:string;
@@ -103,6 +104,7 @@ export interface Witness {
   clarity: "clear" | "visual_only" | "muffled" | "indistinct";
 }
 export interface StoredBeat {
+  artifacts_jsonb:Record<string,unknown>[];
   scene_focalizer_actor_id:string|null; membrane_acl:BeatMembraneAcl;
   beat_index: number; part_name: string; prose_literal: string; speaker_spans: SpeakerSpan[];
   world_clock_ms: number; reality_id: string; place_id: string | null; receipt_ids: string[]; take_id: string;
@@ -212,9 +214,9 @@ export async function localizeTurn(tx: TransactionSql, ref: TurnRef, take: Take)
   for (;;) {
     const [page]: { take_id: string; beat_index: number; size: number }[] = await tx`WITH copied AS (INSERT INTO rpe_v5.rpe_chronicle_beat
       (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
-        speaker_spans,membrane_acl,receipt_ids)
+        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids)
       SELECT world_id,${branchId},turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,prose_literal,
-        speaker_spans,membrane_acl,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
+        speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids FROM rpe_v5.rpe_chronicle_beat b WHERE ${source}
         AND EXISTS (SELECT 1 FROM rpe_v5.rpe_chronicle_take k WHERE k.world_id=b.world_id AND k.branch_id=${branchId}
           AND k.turn_seq=b.turn_seq AND k.take_id=b.take_id LIMIT 1)
         ${last ? tx`AND (take_id,beat_index)>(${last.take_id},${last.beat_index})` : tx``}
@@ -277,6 +279,25 @@ export async function witness(tx: TransactionSql, ref: TurnRef, reality: string,
   return row.sensory_id as string;
 }
 
+// A released prefix is durable before the next movement starts. Until the
+// literary head CAS, only the live run can see it. Receipt and witness effects
+// belong to the final transaction. A retry must match the frozen prose.
+export async function persistMovement(tx:TransactionSql,ref:TakeRef,beat:Beat,index:number,clock:number,
+  realityId:string,spans:readonly SpeakerSpan[],receiptId?:string) {
+  const saved=await tx`INSERT INTO rpe_v5.rpe_chronicle_beat AS prior
+    (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,
+      membrane_acl,world_clock_ms,prose_literal,speaker_spans,artifacts_jsonb,receipt_ids)
+    VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${index},${beat.partName},${realityId},
+      ${beat.placeId ?? null},${beat.sceneFocalizerActorId ?? null},${json(tx,beatAudience(beat))},${clock},${beat.prose},
+      ${json(tx,spans)},${json(tx,beat.artifacts ?? [])},${receiptId?[receiptId]:[]}::uuid[])
+    ON CONFLICT (world_id,branch_id,turn_seq,take_id,beat_index) DO UPDATE SET receipt_ids=excluded.receipt_ids
+      WHERE cardinality(prior.receipt_ids)=0 AND prior.part_name=excluded.part_name
+        AND prior.prose_literal=excluded.prose_literal AND prior.place_id IS NOT DISTINCT FROM excluded.place_id
+        AND prior.speaker_spans=excluded.speaker_spans AND prior.artifacts_jsonb=excluded.artifacts_jsonb
+        AND prior.membrane_acl=excluded.membrane_acl`;
+  if (!saved.count) throw problem("head_seq_conflict",409);
+}
+
 export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, index: number, clock: number,
   realityId: string, spans: readonly SpeakerSpan[], kind = "beat", before?: Data) {
   const membraneAcl=beatAudience(beat);
@@ -284,10 +305,7 @@ export async function storeBeat(tx: TransactionSql, ref: TakeRef, beat: Beat, in
   const id = await receipt(tx, ref, { actor: beat.authorSeatId, kind, summary: prose,
     realityId, clock, index, placeId: beat.placeId, entityIds: beat.entityIds, before,
     after: { prose, membraneAcl, playedBy:beat.playedBy,inferredByUnderstudy:beat.inferredByUnderstudy, mode:beat.mode,beatId:beat.beatId,wake:false } });
-  await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
-    (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,membrane_acl,world_clock_ms,prose_literal,speaker_spans,receipt_ids)
-    VALUES (${ref.worldId},${ref.branchId},${ref.turnSeq},${ref.takeId},${index},${beat.partName},${realityId},
-      ${beat.placeId ?? null},${beat.sceneFocalizerActorId ?? null},${json(tx,membraneAcl)},${clock},${beat.prose},${json(tx,spans)},ARRAY[${id}::uuid])`;
+  await persistMovement(tx,ref,beat,index,clock,realityId,spans,id);
   const sensoryIds: string[] = [];
   for (const w of beat.witnesses ?? []) sensoryIds.push(await witness(tx, ref, realityId, index, id, w));
   return sensoryIds;

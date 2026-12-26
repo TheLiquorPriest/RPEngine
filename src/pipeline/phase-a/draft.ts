@@ -10,6 +10,7 @@ import { beatAudience, type BeatMembraneAcl, problem, type Beat, type TakeRef } 
 
 export type ReplyDraftPart=KernelPart & {membraneAcl:BeatMembraneAcl;sceneFocalizerActorId?:string;playedBy?:"understudy"};
 export interface DraftHost {
+  settlement?:()=>Promise<void>;
   run?:import("../company/lanes").CompanyRun;
   progress?: import("./progress").TurnProgress;
   session: Partial<Pick<Session,"commit">> & {
@@ -69,6 +70,7 @@ export async function lockOutline(host: DraftHost, id: string, outline: readonly
 export interface DraftOptions {
   workflow: string;
   validSeatIds?:ReadonlySet<string>;
+  publish?:(beat:DraftBeat,index:number)=>Promise<void>;
   finalize?:(beat:Beat,index:number,original:Beat)=>Promise<void>;
   pacing?: PacingPolicy;
   cast?: readonly CastSpeaker[];
@@ -82,17 +84,20 @@ export interface DraftOptions {
 export type DraftBeat = Beat & ReturnType<typeof sanitizeProseAndExtractSpeakers> & { partRevision: number };
 
 export async function composeDraft(host: DraftHost, id: string, beats: AsyncIterable<Beat> | readonly Beat[], opts: DraftOptions) {
+  const streaming=!!(host.run?.movements.size && !host.run.retelling && opts.publish);
   const prior = opts.recovering && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
   const result = opts.completed;
+  const movementIds=[...host.run?.movements.keys() ?? []];
   const parts: ReplyDraftPart[] = result.map((b,orderIndex) => ({
+    placeId:b.placeId,movementIndex:streaming ? movementIds.indexOf(b.partName)+1 : undefined,
     partName:b.partName, orderIndex, authorSeatId:b.authorSeatId, beatIds:[b.beatId!], status:"ready",
-    membraneAcl:beatAudience(b),sceneFocalizerActorId:b.sceneFocalizerActorId,playedBy:b.playedBy,revision:b.partRevision, prose:b.prose, speakerSpans:b.speakerSpans,
+    membraneAcl:beatAudience(b),sceneFocalizerActorId:b.sceneFocalizerActorId,playedBy:b.playedBy,revision:b.partRevision, prose:b.prose, speakerSpans:b.speakerSpans,artifacts:b.artifacts,
   }));
   // Restore the verified released prefix to the new live view without
   // repeating a room publication or granting an unreleased table beat.
   const released=prior ? prior.partOrder.indexOf(prior.releasedThroughPart ?? "")+1 : 0;
   if (released && prior && parts.slice(0,released).every((p,i)=>p.partName===prior.partOrder[i]))
-    host.progress?.onReleasedPrefix?.(parts.slice(0,released));
+    host.progress?.onReleasedPrefix?.(parts.slice(0,released).filter(p=>!streaming || host.run?.movements.has(p.partName)));
   if (opts.lockedRevision !== undefined) {
     if (!prior || !prior.locked || prior.revision !== opts.lockedRevision || !requireSignOff(prior,[host.author]).ok ||
       prior.partOrder.length !== opts.completed.length || prior.partOrder.some((p,i) => p !== opts.completed[i].partName))
@@ -105,7 +110,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
     membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.run && opts.workflow!=="line"?["editor"]:[]), ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
-  const early = opts.pacing !== "full_table_before_release" && (!host.run || host.run.direct);
+  const early = streaming || opts.pacing !== "full_table_before_release" && (!host.run || host.run.direct);
   const names = new Set(parts.map(p => p.partName));
   async function append(beat: Beat, authored?: Readonly<MuxArtifactPartDoc>) {
     host.context.abortSignal?.throwIfAborted();
@@ -141,6 +146,10 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
         part={...part,revision:current.revision,status:"edited"};
       }
     }
+    if (host.run?.superseded().some(m=>m.partId===partName)) {
+      names.delete(partName);
+      return;
+    }
     // Recovery compares the checkpoint with the stored part, including any prefill or hygiene changes.
     if (next !== part.prose) literal=clean(next);
     if (next !== part.prose || saved.content !== part.prose) {
@@ -162,22 +171,40 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
     final.proseLiteral=final.prose;
     final.membraneAcl=beatAudience(final);
     const metadata={beatIds,membraneAcl:final.membraneAcl,speakerSpans:[...final.speakerSpans],
+      artifacts:JSON.parse(JSON.stringify(final.artifacts ?? [])),
       ...(final.sceneFocalizerActorId && {sceneFocalizerActorId:final.sceneFocalizerActorId}),
       ...(final.playedBy && {playedBy:final.playedBy}),...final.inferredByUnderstudy && {inferredByUnderstudy:true}};
     const updated=await edit({action:"editPart",partId:partName,expectedPartRevision:part.revision,
       content:final.prose,metadata});
     final.partRevision=updated.part!.revision;
     part={...part,...metadata,prose:final.prose,revision:final.partRevision};
-    await host.run?.accept(partName);
-    result[index]=final;
-    parts[index]=part;
-    if (early) {
-      await host.run?.ready();
-      const { artifact } = await edit({ action: "releaseThrough", partId: partName });
-      await host.onRelease?.({ ...part, status: "released" }, artifact);
+    part={...part,artifacts:final.artifacts ?? []};
+    await host.run?.ready();
+    if (host.run?.superseded().some(m=>m.partId===partName)) {
+      names.delete(partName);
+      return;
     }
+    await host.run?.accept(partName);
+    const release=async()=>{
+      if (early && (!streaming || host.run!.movements.has(partName))) {
+        if (streaming) {
+          await host.run!.check("reply.release");
+          await opts.publish!(final,index);
+        }
+        const {artifact}=await edit({action:"releaseThrough",partId:partName});
+        result[index]=final;
+        parts[index]=part;
+        await host.onRelease?.({...part,placeId:final.placeId,movementIndex:streaming ? host.run!.lastReleasedBeatIndex+1 : undefined,status:"released"},artifact);
+      } else {
+        result[index]=final;
+        parts[index]=part;
+      }
+    };
+    if (streaming && host.run!.movements.has(partName)) await host.run!.publish(partName,release);
+    else await release();
   }
   for await (const beat of beats) {
+    try {
     // During play a seat can write several parts and return only a backstage handoff.
     const live = host.rph && await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
     if (live && edit.sync(live)) {
@@ -191,9 +218,17 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       if (authoredIds.length) continue;
     }
     await append(beat);
+    } catch (error) {
+      if (!host.run?.atCutoff || host.context.abortSignal?.aborted) throw error;
+    }
+  }
+  if (host.run?.atCutoff && host.rph) {
+    const current=await host.session.snapshot(MuxArtifactDocFamily,id,host.context);
+    if (!current || current.releasedThroughPart!==parts.at(-1)?.partName) throw problem("target_changed",409);
+    edit.sync(current);
   }
   if (!parts.length) throw problem("empty_reply");
-  if (prior && parts.length < prior.partOrder.length) throw problem("incomplete_reply");
+  if (prior && !host.run?.atCutoff && parts.length < prior.partOrder.length) throw problem("incomplete_reply");
   if (host.run && host.run.replyId===id && host.run.workflowId!=="auto") await host.run.fence();
   if (!early && released<parts.length) {
     await host.run?.ready();
@@ -210,6 +245,7 @@ export async function stageSettlement(host: DraftHost, ref: TakeRef) {
   const { worldId,branchId,turnSeq,takeId } = ref;
   const stages = [["post_release_b1", host.clerk], ["post_release_b2", host.keeper]] as const;
   if (host.rph) {
+    await host.settlement?.();
     for (const [stage, to] of stages) await host.rph.room.postMessage({ actorId: host.author, to,
       delivery: "staged", stage, text: JSON.stringify({ worldId,branchId,turnSeq,takeId }) });
     return;

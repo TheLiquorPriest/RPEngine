@@ -50,7 +50,7 @@ export function episodes(sql: MindSql, key: BranchCut, actor?: string, audit = f
       e.literary_turn_seq,e.undated,e.world_clock_ms,e.mode,e.rumor_hops,e.source_actor_id,e.source_episode_id,
       CASE WHEN revision.state ? 'sourceReceiptIds' THEN ARRAY(SELECT jsonb_array_elements_text(
         revision.state->'sourceReceiptIds')::uuid) ELSE e.source_receipt_ids END AS source_receipt_ids,
-      e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.root_claim_id,e.inferred_by_understudy,
+      e.source_artifact_id,e.source_receipt_ids AS indexed_receipt_ids,e.agenda_lens,e.emotional_charge,e.entity_refs,e.place_id,e.root_claim_id,e.inferred_by_understudy,
       ${audit ? sql`e.retcon_fence_id,e.retcon_disposition` : sql`
         case when shadow.retcon_disposition='permitted_character_error' then shadow.retcon_fence_id
           when shadow.retcon_disposition is null then e.retcon_fence_id end as retcon_fence_id,

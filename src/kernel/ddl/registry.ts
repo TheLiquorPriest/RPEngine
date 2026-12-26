@@ -2,7 +2,7 @@
 // Credentials, private minds, working sessions and import staging only travel in full backups.
 import type { Sql, TransactionSql } from "postgres";
 
-export const RPE_SCHEMA_VERSION = 52;
+export const RPE_SCHEMA_VERSION = 53;
 export const SUPERSEDED_V50_TABLES = [
   "rpe_blueprint_component",
   "rpe_cast_tier1_slot",
@@ -47,6 +47,7 @@ export const RPE_TABLE_LIFECYCLE_REGISTRY: readonly TableLifecycle[] = [
   table("rpe_chronicle_turn", "branch_cow", true, "world_id,branch_id,turn_seq", true, { turnSeqCol: "turn_seq" }),
   table("rpe_chronicle_take", "branch_cow", true, "world_id,branch_id,turn_seq,take_id", true, { turnSeqCol: "turn_seq" }),
   table("rpe_chronicle_beat", "branch_cow", true, "world_id,branch_id,turn_seq,take_id,beat_index", true, { turnSeqCol: "turn_seq" }),
+  table("rpe_caseboard_pin_shortcut", "branch_cow", true, "world_id,branch_id,pin_id,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_promise_ledger", "branch_cow", true, "world_id,branch_id,promise_id,state_seq", false, { stateSeqCol: "state_seq", turnSeqCol: "literary_turn_seq" }),
   table("rpe_workspace_artifact", "branch_cow", true, "world_id,branch_id,scope_kind,rel_path,state_seq", true, { stateSeqCol: "state_seq" }),
   table("rpe_window_cold_chunk", "world", true, "world_id,content_sha256,chunk_index", false),

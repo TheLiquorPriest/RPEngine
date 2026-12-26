@@ -3,6 +3,7 @@
 import type { TransactionSql } from "postgres";
 import { raiseCastObjection, resolveCastObjection } from "../../minds/growth";
 import { filePromise, type PromiseFiling } from "../promises";
+import { promiseUnit } from "../../kernel/promises";
 import { claimKeys } from "../claims";
 import { lockBranch, problem, receipt, type Beat, type Data, type TakeRef } from "../phase-a/store";
 import type { CompanyRun, Filing } from "./lanes";
@@ -19,42 +20,55 @@ export function filingFootprint(item:Filing|PromiseFiling) {
   return {entityIds,placeIds,actorIds:witnessSeatIds,promiseIds:[promiseId,...dependsOnIds ?? []],
     storeIds:reconciliationUnitKey?[reconciliationUnitKey]:[]};
 }
+function bad(field:string,reason:string):never {
+  throw Object.assign(problem("invalid_promise"),{message:field+" "+reason,details:{field,reason}});
+}
 function validate(value:unknown): asserts value is PromiseFiling["spec"] {
   const record=(v:unknown):v is Data=>!!v && typeof v==="object" && !Array.isArray(v);
   const id=(v:unknown)=>typeof v==="string" && !!v.trim();
-  if (!record(value) || !Object.keys(value).length || "promiseReceiptId" in value || "priorPostingReceiptId" in value ||
-    value.speculative!==undefined && typeof value.speculative!=="boolean" ||
-    value.enduringCanon!==undefined && (!record(value.enduringCanon) || !id(value.enduringCanon.receiptId)) ||
-    value.releasedProse!==undefined && (!record(value.releasedProse) || !id(value.releasedProse.quote)))
-    throw problem("invalid_promise");
-  for (const detail of [value,value.preReleasePlan,value.releasedProse]) {
+  if (!record(value) || !Object.keys(value).length) bad("spec","must be a non-empty object");
+  for (const key of ["promiseReceiptId","priorPostingReceiptId"]) if (key in value) bad("spec."+key,"is assigned by the kernel");
+  if (value.speculative!==undefined && typeof value.speculative!=="boolean") bad("spec.speculative","must be boolean");
+  if (value.enduringCanon!==undefined && (!record(value.enduringCanon) || !id(value.enduringCanon.receiptId)))
+    bad("spec.enduringCanon.receiptId","is required");
+  for (const key of ["","preReleasePlan","releasedProse"]) {
+    const detail=key ? value[key] : value,prefix=key ? "spec."+key : "spec";
     if (detail===undefined) continue;
-    if (!record(detail)) throw problem("invalid_promise");
+    if (!record(detail)) bad(prefix,"must be an object");
+    if (key==="releasedProse" && !id(detail.quote)) bad(prefix+".quote","is required");
     const {entities,posting,facts}=detail;
-    if (entities!==undefined && (!Array.isArray(entities) || !entities.length || entities.some(e=>
-      !record(e) || !id(e.entityId) || !id(e.canonicalName) || !id(e.kind))) ||
-      posting!==undefined && (!record(posting) || !id(posting.blueprintId) || !id(posting.verb) || !("args" in posting) ||
-        posting.entityIds!==undefined && (!Array.isArray(posting.entityIds) || !posting.entityIds.every(id))) ||
-      facts!==undefined && (!record(facts) || !Object.keys(facts).length) ||
-      !posting && !entities && !facts && (detail!==value || !value.enduringCanon && !value.preReleasePlan && !value.releasedProse))
-      throw problem("invalid_promise");
+    if (entities!==undefined) {
+      if (!Array.isArray(entities) || !entities.length) bad(prefix+".entities","must be a non-empty array");
+      for (const [i,e] of entities.entries()) for (const k of ["entityId","canonicalName","kind"])
+        if (!record(e) || !id(e[k])) bad(prefix+".entities["+i+"]."+k,"is required");
+    }
+    if (posting!==undefined) {
+      if (!record(posting)) bad(prefix+".posting","must be an object");
+      for (const k of ["blueprintId","verb"]) if (!id(posting[k])) bad(prefix+".posting."+k,"is required");
+      if (!("args" in posting)) bad(prefix+".posting.args","is required");
+      if (posting.entityIds!==undefined && (!Array.isArray(posting.entityIds) || !posting.entityIds.every(id)))
+        bad(prefix+".posting.entityIds","must be an array of identifiers");
+    }
+    if (facts!==undefined && (!record(facts) || !Object.keys(facts).length)) bad(prefix+".facts","must be a non-empty object");
+    if (!posting && !entities && !facts && (key || !value.enduringCanon && !value.preReleasePlan && !value.releasedProse))
+      bad(prefix,"needs facts, entities or a posting");
   }
 }
-export async function proposePromise(run:CompanyRun,actorSeat:string,q:Proposal) {
+export async function proposePromise(run:CompanyRun,actorSeat:string,q:Proposal,pole:PromiseFiling["sovereigntyPole"]) {
   const spec:unknown=q.spec;
   validate(spec);
-  if ((q.kind==="inventory_currency" || spec.posting || spec.preReleasePlan?.posting || spec.releasedProse?.posting)
-    && !q.reconciliationUnitKey) throw problem("missing_reconciliation_unit",409);
-  const promiseId=q.promiseId ?? "p-"+crypto.randomUUID();
-  if (q.dependsOnIds?.includes(promiseId)) throw problem("invalid_promise");
-  const item:Filing={...q,spec,actorSeat,promiseId,beatIndex:q.beatIndex ?? 0};
+  const promiseId=q.promiseId ?? "p-"+crypto.randomUUID(),beatIndex=q.beatIndex ?? run.currentDraftingBeatIndex;
+  if (!q.publicTitle.trim()) bad("publicTitle","must be non-empty");
+  if (q.dependsOnIds?.includes(promiseId)) bad("dependsOnIds","includes this promiseId");
+  const item:Filing={...q,spec,actorSeat,promiseId,beatIndex,sovereigntyPole:q.sovereigntyPole ?? pole,
+    reconciliationUnitKey:promiseUnit({...q,beatIndex})};
   const causalFootprint=filingFootprint(item);
   await run.claims?.acquire(claimKeys(causalFootprint));
   run.signal?.throwIfAborted();
   if (run.closed || run.workflowId==="ruling" || run.filings.has(promiseId)) throw problem("target_changed",409);
   run.filings.set(promiseId,item);
   return {promiseId,beatIndex:item.beatIndex,causalFootprint,canonicalTargetId:item.canonicalTargetId,
-    reconciliationUnitKey:item.reconciliationUnitKey,status:"pending_release"};
+    reconciliationUnitKey:item.reconciliationUnitKey,sovereigntyPole:item.sovereigntyPole,status:"pending_release"};
 }
 export async function commitFiling(tx:TransactionSql,ref:TakeRef,item:Filing|PromiseFiling,
   pole:PromiseFiling["sovereigntyPole"],realityId:string,clock:number,beat:Beat) {
@@ -63,7 +77,7 @@ export async function commitFiling(tx:TransactionSql,ref:TakeRef,item:Filing|Pro
     index:item.beatIndex,clock,realityId,summary:item.publicTitle,entityIds:causalFootprint.entityIds,placeId:beat.placeId,
     after:{promiseId:item.promiseId,canonicalTargetId:item.canonicalTargetId,reconciliationUnitKey:item.reconciliationUnitKey,
       causalFootprint,affectedWorkspaceIds:item.affectedWorkspaceIds}});
-  await filePromise(tx,ref,{...item,sovereigntyPole:"sovereigntyPole" in item?item.sovereigntyPole:pole,
+  await filePromise(tx,ref,{...item,sovereigntyPole:item.sovereigntyPole ?? pole,reconciliationUnitKey:promiseUnit(item),
     spec:{...item.spec,promiseReceiptId}});
 }
 export async function commitRetellFilings(tx:TransactionSql,ref:TakeRef,beats:readonly Beat[]) {

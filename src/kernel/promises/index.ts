@@ -136,11 +136,21 @@ async function checkCut(tx: TransactionSql, cut: Cut) {
 
 // Insert parents first. Edges are immutable thereafter, so a cycle cannot
 // enter even when several nodes share the same release transaction.
-export async function createPromise(tx: TransactionSql, c: Cut, p: PromiseDraft) {
+export function promisePole({master}:SovereigntyProfile):PromiseDraft["sovereigntyPole"] {
+  return master<=0.33 ? "cold_entropy" : master>=0.67 ? "story_defined" : "plausible_drama";
+}
+export function promiseUnit(p:Pick<PromiseDraft,"reconciliationUnitKey"|"canonicalTargetId"|"kind"|"beatIndex">) {
+  return p.reconciliationUnitKey ?? p.canonicalTargetId ?? p.kind+":"+p.beatIndex;
+}
+export async function createPromise(tx: TransactionSql, c: Cut, draft: Omit<PromiseDraft,"sovereigntyPole"> &
+  {sovereigntyPole?:PromiseDraft["sovereigntyPole"]}) {
+  const p={...draft,reconciliationUnitKey:promiseUnit(draft),sovereigntyPole:draft.sovereigntyPole ?? promisePole(c.sovereigntyProfile)};
   await checkCut(tx,c);
   if (!await isCurrentPromiseEpoch(tx,{...c,turnSeq:p.turnSeq,takeId:p.takeId,pathEpoch:p.pathEpoch})) return null;
-  if (!p.promiseId || !p.publicTitle.trim() || p.dependsOnIds.includes(p.promiseId) ||
-      p.kind==="inventory_currency" && !p.reconciliationUnitKey?.trim()) throw new TypeError("Invalid promise");
+  if (!p.promiseId?.trim()) throw new TypeError("promiseId must be non-empty");
+  if (!p.publicTitle?.trim()) throw new TypeError("publicTitle must be non-empty");
+  if (p.dependsOnIds.includes(p.promiseId)) throw new TypeError("dependsOnIds includes this promiseId");
+  if (!p.reconciliationUnitKey.trim()) throw new TypeError("reconciliationUnitKey must be non-empty");
   const [conflict]=await tx`with slices as materialized (${lineage(tx,c)})
     select exists(select from (${latest(tx,c,tx`${p.promiseId}`)}) prev) as duplicate,
     exists(select from unnest(${[...p.dependsOnIds]}::text[]) d(id)
@@ -154,7 +164,7 @@ export async function createPromise(tx: TransactionSql, c: Cut, p: PromiseDraft)
         (a.canonical_target_id=${p.canonicalTargetId ?? null} or a.reconciliation_unit_key=${p.reconciliationUnitKey ?? null})
         and exists (select from (${latest(tx,c,tx`a.promise_id`)}) w where not w.deleted
           and w.status not in ('superseded','dropped') and w.branch_id=a.branch_id and w.state_seq=a.state_seq)) as owned`;
-  if (conflict.missing) throw new RangeError("Missing promise dependency");
+  if (conflict.missing) throw new RangeError("dependsOnIds contains a missing or inactive promise");
   if (conflict.duplicate || conflict.owned) throw new HeadSeqConflictError(c.seq);
   return append(tx,c,p,"promised",Date.now());
 }

@@ -41,6 +41,10 @@ export const beatExecutionModeSchema = oneOf(["told", "asked", "campfire", "tabl
 export type BeatExecutionMode = Static<typeof beatExecutionModeSchema>;
 export const pacingPolicySchema = oneOf(["reply_first_stream_early", "full_table_before_release"]);
 export type PacingPolicy = Static<typeof pacingPolicySchema>;
+export const pacingPostureSchema = oneOf(["adaptive","unhurried","taut"]);
+export type PacingPosture = Static<typeof pacingPostureSchema>;
+export const thresholdClassSchema = oneOf(["lived","elastic","transit"]);
+export type ThresholdClass = Static<typeof thresholdClassSchema>;
 export const storySourceModeSchema = oneOf(["everyone", "replies"]);
 export type StorySourceMode = Static<typeof storySourceModeSchema>;
 export const newestInputModeSchema = oneOf(["normal", "directive", "leave_out"]);
@@ -505,17 +509,21 @@ export type CastSeatConfig = Immutable<Static<typeof castSeatConfigSchema>>;
 export interface ReplyDraftPart {
   readonly partName: string;
   readonly orderIndex: number;
+  readonly movementIndex?: number;
+  readonly placeId?: string;
   readonly beatIds: readonly string[];
   readonly authorSeatId: string;
   readonly status: "drafting" | "ready" | "edited" | "released";
   readonly prose: string;
-  readonly speakerSpans: readonly { start: number; end: number; speakerEntityId: string }[];
+  readonly speakerSpans: readonly { start: number; end: number; speakerEntityId: string; source?: "tag" | "clause" | "alternation" | "sole" }[];
+  readonly artifacts?: readonly Record<string, unknown>[];
   readonly revision: number;
 }
 export const replyDraftPartSchema: Schema<ReplyDraftPart> = obj({
-  partName: str(), orderIndex: seq, beatIds: arr(str()), authorSeatId: str(),
+  partName: str(), orderIndex: seq, movementIndex: opt(seq), placeId: opt(str()), beatIds: arr(str()), authorSeatId: str(),
   status: oneOf(["drafting", "ready", "edited", "released"]), prose: str(),
-  speakerSpans: arr(obj({ start: seq, end: seq, speakerEntityId: str() })), revision: seq,
+  speakerSpans: arr(obj({ start: seq, end: seq, speakerEntityId: str(), source: opt(oneOf(["tag","clause","alternation","sole"])) })),
+  artifacts: opt(arr(map(unknown()))), revision: seq,
 });
 
 export const canonActivationRuleSchema = obj({

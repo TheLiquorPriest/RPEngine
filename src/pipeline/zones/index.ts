@@ -7,11 +7,12 @@ import { resolve } from "node:path";
 import { extractAndStripThoughtSpans } from "../prose";
 import type { BlueprintAudience, BlueprintMount } from "../../blueprints";
 import type { CanonActivationRule, CompetenceEnvelope, RetconFence } from "../../kernel/types";
-import { publicWorld as stripWorldSecrets } from "../../guidance/world";
+import { castRole } from "../../wiki/search/scope";
+import { castText, auditCharacterMembrane, publicWorld as stripWorldSecrets } from "../../guidance/world";
 import { companyRole, seatStudio, visibleDocument, type StudioConfig } from "../../guidance/studio";
 import { applyContinuity, matchingRetcons, retconAnnotation } from "../../wiki/compiler/fences";
 
-export { stripWorldSecrets };
+export { stripWorldSecrets, auditCharacterMembrane };
 
 type Slot = CanonActivationRule["promptSlot"];
 export function promptSlotZone(slot: Slot): PromptCacheZone {
@@ -59,6 +60,8 @@ export interface SeatPrompt {
   tier1Slots: readonly string[];
   worldClockMs: number;
   sensoryReceipts: readonly string[];
+  castStakes?:string;
+  arrival?:string;
   newestBeat: string;
 }
 
@@ -115,13 +118,51 @@ export function formatAtHandCatalog(entries: NonNullable<SeatPrompt["availableOn
   return content;
 }
 
+// CORE §15.3. An allowlist, separate from the company Studio compiler.
+export function compileCharacterZones(input:SeatPrompt,options?:CompileZonedPromptOptions,
+  previous?:CompiledZonedPrompt | readonly PromptZoneBreakdown[]) {
+  if (!input.seatId || !("tier3Self" in input.identity)) throw new TypeError("Missing character identity");
+  const blocks:PromptZoneBlock[]=[],volatility=["static","session_stable","working_set","volatile"] as const;
+  const add=(zone:PromptCacheZone,slot:string,values:readonly (string | undefined)[])=>{
+    values.forEach((raw,i)=>{
+      const content=raw && castText(raw);
+      if (content) blocks.push({zone,id:"z"+zone+"."+slot+"."+i,slot,content,
+        role:slot==="beat"?"user":"system",volatility:volatility[zone]});
+    });
+  };
+  add(0,"role",[input.roleGuidance]);
+  add(0,"tools",input.toolSchemas);
+  add(1,"tier3",[input.identity.tier3Self]);
+  if (compileZonedPrompt(blocks.filter(b=>b.slot==="tier3"),options).totalEstimatedTokens>1200)
+    throw new RangeError(TIER3_BUDGET_ERROR);
+  const own=input.personas?.find(p=>p.seatId===input.seatId);
+  add(1,"identity",[own?.observableIdentity,own?.privateBackstory]);
+  const skill=input.competence;
+  if (skill) add(2,"competence",[...Object.values(skill.domains).map(d=>d.basis),...skill.hardLimitations,...skill.conditions ?? []]);
+  add(2,"wiki",input.wiki.filter(w=>!["CRAFT_VOICE","DIRECTOR_NOTE","POST_HISTORY_CRAFT","PERSONA"].includes(w.promptSlot)
+    && !/(?:retcon|protected.unknown|digest|persona|boundaries|world\.md)/i.test(w.id)).map(w=>w.content));
+  add(2,"tier2",input.tier2Memories);
+  add(3,"tier1",input.tier1Slots);
+  add(3,"cast-stakes",[input.castStakes]);
+  add(3,"inbox",input.sensoryReceipts);
+  add(3,"intent",[input.newestBeat]);
+  add(3,"beat",[input.arrival]);
+  const text=blocks.map(b=>b.content).join("\n");
+  const audit=auditCharacterMembrane(text,input.personas?.flatMap(p=>
+    p.seatId!==input.seatId && p.privateBackstory ? [p.privateBackstory]:[]));
+  if (!blocks.some(b=>b.slot==="beat") || Object.values(audit).some(h=>h.length))
+    throw new TypeError("Character perception failed the membrane audit");
+  const prompt=compileZonedPrompt(blocks,options);
+  return {...prompt,prefixBreak:previous ? diffPromptZoneBreakdowns(previous,prompt) : undefined};
+}
+
 export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromptOptions,
   previous?: CompiledZonedPrompt | readonly PromptZoneBreakdown[]) {
+  if (castRole(input.role) || "tier3Self" in input.identity) return compileCharacterZones(input,options,previous);
   const blocks: PromptZoneBlock[] = [];
   const volatility = ["static", "session_stable", "working_set", "volatile"] as const;
-  const cast = "tier3Self" in input.identity;
-  const role = companyRole(input.role) ?? input.role?.toLowerCase() ?? (cast ? "character" : "author");
-  const company=cast ? undefined : companyRole(role);
+  const role = companyRole(input.role) ?? input.role?.toLowerCase() ?? "author";
+  const company=companyRole(role);
   const studio=seatStudio(input.studio ?? {slots:[]},company,input.closingCraftReminder);
   const reminder=studio.closingCraftReminder.enabled ? studio.closingCraftReminder.roles : [];
   const visible=(name:string)=>visibleDocument(name,company,reminder);
@@ -140,41 +181,31 @@ export function compileSeatPrompt(input: SeatPrompt, options?: CompileZonedPromp
   }
   for (const zone of [1,2] as const) add(zone,"blueprint",[...fragments].filter(([,z])=>z===zone).map(([text])=>text));
   const identity = input.identity;
-  if ("tier3Self" in identity) {
-    add(1,"origin",[identity.originLens]);
-    add(1,"tier3",[identity.tier3Self]);
-    if (identity.tier3Self && compileZonedPrompt(blocks.slice(-1),options).totalEstimatedTokens > 1200)
-      throw new RangeError(TIER3_BUDGET_ERROR);
-  }
-  add(1,"pillars",["tier3Self" in identity ? stripWorldSecrets(input.publicWorld ?? "") : identity.world,
-    input.boundaries, !("tier3Self" in identity) && visible("WRITING.md") ? identity.writing : undefined,
-    !("tier3Self" in identity) && visible("SIMULATION.md") ? identity.simulation : undefined,
-    ...input.personas?.flatMap(p=>[p.observableIdentity,
-      !cast || role==="understudy" && p.seatId===input.seatId ? p.privateBackstory : undefined]) ?? []]);
+  add(1,"pillars",[identity.world,input.boundaries,visible("WRITING.md") ? identity.writing : undefined,
+    visible("SIMULATION.md") ? identity.simulation : undefined,
+    ...input.personas?.flatMap(p=>[p.observableIdentity,p.privateBackstory]) ?? []]);
   if (director) add(1,"director-note",[input.directorNotes?.branch]);
   if (input.competence) add(2,"competence",[JSON.stringify(input.competence)]);
   add(2,"scene",[input.sceneFrame,input.topology,director ? input.showrunnerNotes : undefined]);
   const fences=company ? (input.retconFences ?? []).filter(f=>!f.retracted) : [];
   const substitutions=fences.filter(f=>f.supersededClaim);
   const current=(text:string)=>company==="narrator" ? applyContinuity(text,substitutions) : text;
-  let memorySlots=8;
   for (const entry of input.wiki) {
-    if (cast && entry.id.startsWith("belief:") && memorySlots--<=0) continue;
-    if (!visible(entry.id) || cast && ["CRAFT_VOICE","DIRECTOR_NOTE","POST_HISTORY_CRAFT","PERSONA"].includes(entry.promptSlot)) continue;
+    if (!visible(entry.id)) continue;
     if (entry.promptSlot==="POST_HISTORY_CRAFT" && (!company || !reminder.includes(company)) || entry.promptSlot==="DIRECTOR_NOTE" && !director) continue;
     const zone = promptSlotZone(entry.promptSlot);
     const section=zone===1 ? "pillars.wiki" : zone===3 ? "closing-craft.wiki":"wiki";
     blocks.push({ zone, id:"z"+zone+"."+section+"."+encodeURIComponent(entry.id), slot:entry.promptSlot, role:"system",
-      content:cast ? stripWorldSecrets(entry.content) : current(entry.content), volatility:entry.volatility ?? volatility[zone] });
+      content:current(entry.content), volatility:entry.volatility ?? volatility[zone] });
   }
   add(2,"retcon",fences.map(f=>f.canonicalTruth));
   if (input.availableOnRequest?.length) {
     add(2,"at_hand",[formatAtHandCatalog(input.availableOnRequest,options)]);
   }
   const publicText = (text:string)=>current(extractAndStripThoughtSpans(text).publicProse);
-  if (director || (!cast && role==="clerk")) add(2,"digest",input.digests.map(part=>typeof part==="string" ? publicText(part) :
+  if (director || role==="clerk") add(2,"digest",input.digests.map(part=>typeof part==="string" ? publicText(part) :
     includeChronicleContext({...part,side:part.side ?? "both"},input.currentTurnSeq) ? publicText(part.text) : undefined));
-  add(2,"tier2",input.tier2Memories.slice(0,Math.max(0,memorySlots)));
+  add(2,"tier2",input.tier2Memories.slice(0,8));
   if (director) add(2,"director-note",[input.directorNotes?.chapter]);
   add(3,"tier1",input.tier1Slots.slice(0,12));
   add(3,"salience",input.salience ?? []);

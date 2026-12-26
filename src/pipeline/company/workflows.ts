@@ -1,6 +1,8 @@
 // CORE §§5.2–3, 6.1, 6.4. Declarative company plans, workflow obligations and player authority.
 import type { Sql } from "postgres";
-import { compile, obj, str, opt, arr, bool, num, oneOf } from "@earendil-works/pi-schema";
+import { phaseASeats } from "../seats";
+import { thresholdClassSchema } from "../../kernel/types";
+import { compile, obj, str, opt, arr, bool, num, int, oneOf } from "@earendil-works/pi-schema";
 import { parseFrontmatter } from "rp-harness";
 import { parseWorkflow, workflowPath as validPath } from "../../guidance/workflows";
 import { effective, readCut } from "../../kernel/cow/read";
@@ -213,19 +215,25 @@ export async function loadWorkflow(id:string,read:(path:string)=>Promise<string>
 
 // The Author names every movement and assigns its feeds. No host inference
 // from message length, punctuation, number of places or number of cast seats.
+export const movementFields={thresholdClass:opt(thresholdClassSchema),beatIndex:opt(int({minimum:0})),
+  partName:opt(name),activeCastIds:opt(arr(name)),stakesSummary:opt(str()),handoffHinge:opt(str())};
 export const companyPlanSchema=obj({workflowId:name,lineActorId:opt(name),answer:opt(name),
-  seats:arr(name),cast:arr(name),beats:arr(obj({id:name,content:name,placeId:opt(name),
+  seats:arr(oneOf([...phaseASeats])),cast:arr(name),beats:arr(obj({...movementFields,id:name,content:name,placeId:opt(name),
     acousticZoneId:opt(name),members:opt(arr(name))})),
-  movements:arr(obj({partId:name,writer:oneOf(["lead","narrator"]),feedsFromSectionIds:arr(name),
+  movements:arr(obj({...movementFields,partId:name,writer:oneOf(["narrator"]),feedsFromSectionIds:arr(name),
     commitments:arr(name),placeId:opt(name),sceneFocalizerActorId:opt(name)}))});
 const company=compile(companyPlanSchema);
 export function companyPlan(text:string) {
   const plan:unknown=JSON.parse(text);
+  // A recovered or standing Author may still name post-reply seats. They
+  // cannot be dispatched in Phase A or appear in its actor enum.
+  if (plan && typeof plan==="object" && "seats" in plan && Array.isArray(plan.seats))
+    plan.seats=plan.seats.filter(s=>!["keeper","clerk","castlife","stage-director:castlife"].includes(s));
   if (!company.check(plan) || plan.workflowId==="auto") throw problem("invalid_workflow",409);
   workflowPath(plan.workflowId);
   const beats=new Set(plan.beats.map(b=>b.id));
   if (beats.size!==plan.beats.length || new Set(plan.movements.map(m=>m.partId)).size!==plan.movements.length ||
-    plan.movements.some(m=>m.feedsFromSectionIds.some(id=>!beats.has(id)) || beats.size && !m.feedsFromSectionIds.length))
+    plan.movements.some(m=>/^player-(action|speech)-/.test(m.partId) || m.feedsFromSectionIds.some(id=>!beats.has(id)) || beats.size && !m.feedsFromSectionIds.length))
     throw problem("invalid_workflow",409);
   return plan;
 }

@@ -125,7 +125,7 @@ export function flightEvents(options: BranchRef & TurnProgress) {
     released(part:ReplyDraftPart) {
       options.onBeatReleased?.(part);
       log.info({...ref,area:"draft",event:"draft.beat_released",message:"Beat released.",
-        data:{beat:part.orderIndex,chars:part.prose.length}});
+        data:{beat:part.movementIndex ?? part.orderIndex,beatIndex:part.movementIndex ?? part.orderIndex,placeId:part.placeId,chars:part.prose.length}});
     },
   };
 }

@@ -6,7 +6,7 @@ import { openPostgresStorage, seatId, type RphDaemonHandle,
   type SessionClient, type RoomClient } from "rp-harness";
 import { flightEvents, seatFaultMessage, type SeatProgress, type TurnProgress } from "../phase-a/progress";
 import { resolveSeat as lookupSeat, identity, roles } from "../phase-a/standing";
-import { acousticCue } from "../phase-a/spatial";
+import { phaseASeats, settlementPasses } from "../seats";
 import { compile, obj, oneOf, bool, opt, str, arr } from "@earendil-works/pi-schema";
 import { getTier3Self } from "../../minds/tiers";
 import { resolveCastObjection } from "../../minds/growth";
@@ -14,6 +14,7 @@ import { flightLog } from "../../kernel/log";
 import { submit, openManagedSessionClient, type Observation } from "./session";
 export { openManagedSessionClient } from "./session";
 import { companyPlan, companyPlanSchema, loadWorkflow, skipTrial, skipTrialSchema, mindContract, mindReply, playerIntent, roster, violation, withinIntent, type Participant, type PlayerInput } from "./workflows";
+import { auditCharacterMembrane } from "../zones";
 import { materialize, type SeatRun } from "../phase-a/material";
 import { extractAndStripThoughtSpans, projectProse, sanitizeProseAndExtractSpeakers } from "../prose";
 import { recordSeatPrompt } from "../zones";
@@ -35,10 +36,10 @@ import { beatSlice, problem, takeAt, type BranchRef, type Beat, type TurnRef, ty
 const lineReviewSchema=obj({voiceTrue:bool(),spontaneousTransfer:bool(),bindingCommitment:bool(),
   clerkPromiseIds:arr(str({minLength:1})),returnToSpeaker:opt(str({minLength:1}))});
 const objectionSchema=obj({disposition:oneOf(["kept","ask","revise"]),reason:str({minLength:1})});
-const releaseSchema=obj({decision:oneOf(["release","revise"]),partIds:opt(arr(str({minLength:1}))),reason:opt(str())});
+const auditSchema=obj({decision:oneOf(["approve","revise","outline_fracture"]),antiCompression:bool(),antiFiller:bool(),openHinge:bool(),reason:opt(str())});
 const clerkEscalationSchema=obj({clerkPromiseIds:arr(str({minLength:1}),{minItems:1})});
 const validEscalation=compile(clerkEscalationSchema);
-const validLine=compile(lineReviewSchema),validObjection=compile(objectionSchema),validRelease=compile(releaseSchema);
+const validLine=compile(lineReviewSchema),validObjection=compile(objectionSchema),validAudit=compile(auditSchema);
 type Model = { provider: string; modelId: string };
 export interface RphTurnHost extends TurnHost, AsyncDisposable {
   retell: (ref: TurnRef, change: { operation: "swipe" | "revise" | "continue"; fromBeatIndex?: number;
@@ -79,7 +80,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
   close.defer(() => client.close());
   try {
     const author = "lead", narrator = "narrator", clerk = "clerk", keeper = "keeper", company = "company";
-    const members=[author,narrator,clerk,keeper,"co-writer","gm","co-gm","stage-director","editor"];
+    const members:string[]=phaseASeats.filter(s=>s!=="author" && s!=="referee");
     const events=flightEvents(options);
     const takeId=options.takeId ?? crypto.randomUUID(),turnSeq=options.turnSeq ?? 0;
     const [row]=turnSeq ? await sql`SELECT path_epoch FROM rpe_v5.rpe_chronicle_turn
@@ -128,7 +129,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           modelId:model.modelId,effort:seat.settings.thinkingLevel ?? undefined,fallbackConnectionId:undefined};
       }
       const actor=await sessionClient.ensureActor({...seat.settings,...systemPrompt && {systemPrompt},
-        tools:seat.disabled ? []:seat.tools});
+        tools:seat.disabled ? [] : seat.person ? seat.tools.filter(tool=>!auditCharacterMembrane(tool).fourthWallHits.length) : seat.tools});
       options.onConversation?.(actor.conversationId);
       return actor;
     });
@@ -157,7 +158,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           await room.addMember({actorId});
       } finally {await room.close();}
     }
-    await Promise.all(Object.entries(laneRoles).filter(([lane])=>lane!=="Cast").map(async ([lane,seats])=>{
+    await Promise.all(Object.entries(laneRoles).filter(([lane])=>lane!=="Cast" && lane!=="World").map(async ([lane,seats])=>{
       run.lanes.set(lane,seats);
       await channel("lane-"+lane.toLowerCase().replaceAll(" ","-"),seats);
     }));
@@ -169,14 +170,22 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
     for (const actorId of members) {
       if (!room.getSnapshot().room.members.includes(actorId)) await room.addMember({ actorId });
     }
-    let revision = room.getSnapshot().room.revision;
+    const settlement=async()=>{
+      for (const {actor} of settlementPasses) {
+        if (actor==="stage-director") continue;
+        await refresh(actor);
+        if (!room.getSnapshot().room.members.includes(seatId(actor))) await room.addMember({actorId:actor});
+      }
+      await channel("lane-world",laneRoles.World);
+      run.lanes.set("World",laneRoles.World);
+    };
     let readThrough=room.getSnapshot().room.messageCount;
-    async function authorMail(peek=false) {
+    async function authorMail() {
       const end=room.getSnapshot().room.messageCount;
       if (end<=readThrough) return [];
       const page=await room.listMessages({actorId:author,before:end+1,limit:end-readThrough});
       const messages=page.filter(m=>m.id>readThrough && m.actorId!==author && m.delivery!=="staged");
-      if (!peek || !messages.length) readThrough=end;
+      readThrough=end;
       return messages;
     }
     // A fresh read-only snapshot sees the worker's latest commit. All writes
@@ -203,7 +212,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
     };
     const speak=async (seat:Seat,text:string,callId:string,plan?:SeatRun & Pick<Partial<Deliberation>,"parts"|"anchorFor">,
       placeId?:string,index=0,sessionClient=client)=>{
-      const signal=context.abortSignal;
+      const signal=run.movements.size && !run.closed ? AbortSignal.any([run.cutoff.signal,...context.abortSignal?[context.abortSignal]:[]]) : context.abortSignal;
       signal?.throwIfAborted();
       const {actor,person,role}=seat;
       const {entryId:anchor,conversationId}=plan?.anchorFor?.(actor) ?? {};
@@ -227,6 +236,9 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const {prompt,trace,activeCanonRevs,canon}=await materialize(sql,options,actor,role,text,!!seat.external && !run.modelOverrides.has(actor),
           seat.tools,seat.toolSchema,plan,person,placeId,index);
         const join=(segments:typeof prompt.systemBlocks)=>segments.map(b=>b.text).join("\n\n");
+        if (person) audit("cast.membrane","Compiled witnessed arrival and personal stakes.",{
+          actorId:person.entityId,zoneTokens:prompt.breakdown.map(z=>z.estimatedTokens),
+          ...auditCharacterMembrane(prompt.blocks.map(b=>b.content).join("\n"))});
         const systemPrompt=join(prompt.systemBlocks.filter(b=>b.zone<2));
         const standing=await ensure(seat,systemPrompt,sessionClient);
         const {external,selected,info}=seat;
@@ -235,7 +247,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         let reply:string,record:Data,toolPayloads:unknown[]=[],ratio=0,weightedTokens=prompt.totalEstimatedTokens;
         if (external) {
           run.conversations.set(actor,standing.conversationId);
-          const result=await options.external!.speak({...host,rph:{client:sessionClient,room}},actor,join(prompt.systemBlocks),plan,role);
+          const result=await options.external!.speak({...host,rph:{client:sessionClient,room}},actor,join([...prompt.systemBlocks.filter(b=>b.zone<2),...prompt.workingSetBlocks,...prompt.volatileBlocks]),plan,role);
           reply=result.text;
           record={...result.provenance,source:"estimated"};
         } else {
@@ -312,7 +324,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       }
     };
     const host: RphTurnHost = {
-      author,narrator,clerk,keeper,company,context,session,progress:options,run,
+      author,narrator,clerk,keeper,company,context,session,progress:options,run,settlement,
       multiplex: { id }, rph: { client,room },
       async canonCheck(plan) {
         if (plan.worldId !== worldId || plan.branchId !== branchId) throw problem("seat_forbidden",403);
@@ -329,13 +341,25 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         if (!plan || !options.editor || !plan.company?.seats.includes("editor")) throw problem("seat_forbidden",403);
         run.editing=part.partName;
         try {
+          const movement=run.movements.get(part.partName);
+          const final=part.partName===[...run.movements.keys()].at(-1) || run.cutoffAfterBeatIndex===movement?.beatIndex && !!movement;
           await options.editor(part,{client,artifactId:run.replyId,input:plan.inputFor("Editor"),
             async review(request) {
-              const result=await speak(await resolveSeat("editor"),JSON.stringify(request),
+              const result=await speak(await resolveSeat("editor"),JSON.stringify({...request,movement,final,pacingPosture:run.pacingPosture,outputSchema:auditSchema}),
                 run.artifactKey+"/editor/"+part.partName+"/"+part.revision,plan,run.movements.get(part.partName)?.placeId,part.orderIndex);
               run.editorNotes.set(part.partName,result);
               return result;
             }});
+          const review:unknown=JSON.parse(run.editorNotes.get(part.partName) ?? "");
+          if (!validAudit.check(review)) throw problem("draft_unapproved",409);
+          if (review.decision==="outline_fracture") {
+            await speak(await resolveSeat(author),JSON.stringify({outline_fracture:review,part:part.partName,
+              outlineId:run.outlineId,lockedRevision:run.lockedRevision,sections:run.sections,messages:await authorMail()}),
+              run.artifactKey+"/fracture/"+part.partName+"/"+part.revision,plan);
+            if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+          }
+          if (review.decision!=="approve" || !review.antiCompression || !review.antiFiller || final && !review.openHinge)
+            run.redraft(part.partName);
           const live=await client.readArtifact({id:run.replyId});
           const edited=live?.parts?.find(p=>p.partId===part.partName);
           if (!edited) throw problem("target_changed",409);
@@ -344,17 +368,28 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
       },
       async onRelease(part,artifact) {
         events.released(part);
-        revision = Math.max(revision,room.getSnapshot().room.revision);
+        const revision=room.getSnapshot().room.revision;
         if (!await room.updatePart({ actorId: author, part: "released", revision,
           text: JSON.stringify({ artifactId: artifact.id, part: part.partName, revision: artifact.revision }) }))
           throw problem("head_seq_conflict",409);
-        revision++;
         const view=projectProse(part.prose,part.speakerSpans);
         await options.onRelease?.({...part,prose:view.proseLiteral,speakerSpans:view.speakerSpans},artifact);
       },
       async prepareCompany(plan) {
+        run.planStateSeq=plan.stateSeq;
         const read=options.guidance ?? ((path:string)=>Bun.file(resolve(import.meta.dir,"../../../guidance",path)).text());
         activePlan=plan;
+        const [scene]=await sql`SELECT pacing_posture,coalesce(h.place_id,last.place_id) place_id
+          FROM rpe_v5.rpe_branch b LEFT JOIN rpe_v5.rpe_kernel_head_ptr h ON h.world_id=b.world_id AND h.branch_id=b.branch_id
+            AND h.reality_id=b.active_reality_id AND h.entity_id=coalesce(b.active_pov_entity_id,b.scene_focalizer_actor_id)
+            AND NOT h.deleted
+          LEFT JOIN LATERAL (SELECT p.place_id FROM rpe_v5.rpe_chronicle_turn t JOIN rpe_v5.rpe_chronicle_beat p
+            USING(world_id,branch_id,turn_seq) WHERE t.world_id=b.world_id AND t.branch_id=b.branch_id AND t.turn_seq=b.head_turn_seq
+            AND p.take_id=t.active_take_id AND p.place_id IS NOT NULL ORDER BY p.beat_index DESC LIMIT 1) last ON true
+          WHERE b.world_id=${worldId} AND b.branch_id=${branchId} LIMIT 1`;
+        run.pacingPosture=scene.pacing_posture;
+        run.scenePlaceId=plan.places[0] ?? plan.parts.find(p=>p.placeId)?.placeId ?? (!plan.historical ? scene.place_id : undefined);
+        if (!plan.places.length && run.scenePlaceId) plan.places=[run.scenePlaceId];
         const requestedWorkflow=plan.workflow;
         const target=plan.directPassThroughSeatId;
         run.direct=!!target;
@@ -371,7 +406,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           const payload={
             runEpochId:runId,workflowId:requestedWorkflow,outline:plan.outline,lineActorId:plan.lineActorId,
             input:plan.inputFor("Author"),players:plan.players,places:plan.places,retelling:plan.retelling,
-            room:company,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
+            room:company,pacingPosture:run.pacingPosture,seats:[...members,"referee"],alerts:[...plan.alerts.keys()].filter(id=>plan.active.some(p=>p.entityId===id)),
             cast:plan.active.map(p=>({id:p.entityId,placeId:p.placeId,role:p.role,mode:p.mode,castLineTrusted:!!p.castLineTrusted})),
             ...requestedWorkflow==="auto" && {allowedWorkflows:lineEligible ? ["line",...withoutLine] : withoutLine},
             ...escalate && {escalationReason:"line_requires_cast_line_trusted_principal"},
@@ -397,6 +432,12 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           }
         }
         if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
+        if (selected && !["line","ruling"].includes(selected.workflowId)) {
+          selected.seats=selected.seats.filter(s=>phaseASeats.includes(s));
+          if (!selected.seats.includes("editor")) selected.seats.push("editor");
+          if (!options.editor) throw problem("draft_unapproved",409);
+          for (const m of selected.movements) m.writer="narrator";
+        }
         plan.company=selected;
         if (!selected?.seats.includes("editor") || !options.editor) host.editor=undefined;
         plan.workflow=target ? target==="narrator"?"scene":"line" : selected!.workflowId;
@@ -478,8 +519,8 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
         const seats=new Set(selected.seats.map(s=>s==="author"?author:s));
         if ([...seats].some(s=>![...members,"referee"].includes(s))) throw problem("seat_forbidden",403);
         // Narrator owns assigned movements. Editor receives only existing
-        // parts. The Author can confer in parallel before reading the seams.
-        const crew=[...seats].filter(s=>s!=="editor" && s!==narrator);
+        // parts. Only an objection or explicit fracture reopens Author work.
+        const crew=[...seats].filter(s=>s!==author && s!=="editor" && s!==narrator && members.concat("referee").includes(s));
         const requested=new Set(selected.cast.map(id=>id.replace(/^character:/,"")));
         const actors=plan.active.filter(p=>requested.has(p.entityId));
         if ([...requested].some(id=>!plan.cast.some(p=>p.entityId===id))) throw problem("seat_forbidden",403);
@@ -500,15 +541,7 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           const seat=await resolveSeat(actor,person),placeId=person?.placeId;
           const own=plan.players.find(p=>p.seatId===person?.entityId);
           const mind=person?.human && person.mode==="mind";
-          const memories=person && plan.historical ? await sql`SELECT i.clarity,i.perceived_text FROM rpe_v5.rpe_cast_sensory_inbox i
-            WHERE i.world_id=${worldId} AND i.branch_id=${branchId} AND i.actor_id=${person.entityId}
-              AND i.literary_turn_seq=${turnSeq} AND i.beat_index<${Number(plan.retelling?.fromBeatIndex ?? 0)}
-              AND i.state_seq<=${plan.stateSeq} ORDER BY i.beat_index,i.sensory_id LIMIT 32` : [];
-          const body=person ? {who:person.entityId,turnSeq,mode:person.human?person.mode:undefined,
-            preceding:memories.map(w=>w.clarity==="clear" ? extractAndStripThoughtSpans(w.perceived_text).publicProse:
-              w.clarity==="muffled" ? acousticCue(w.perceived_text):{visualOnly:true}),
-            perceptions:plan.parts.flatMap(b=>b.witnesses?.filter(w=>w.actorId===person.entityId).map(w=>({
-              clarity:w.clarity,token:w.token,text:w.token?undefined:extractAndStripThoughtSpans(w.perceivedText).publicProse})) ?? []),
+          const body=person ? {mode:person.human?person.mode:undefined,
             thought:own?.channels.thought,intent:own && {speech:own.channels.speech,action:own.channels.action},
             outputSchema:mind?mindContract:undefined} : {room:actor==="referee"?run.laneRoom("GM"):company,
             runEpochId:runId,beats:run.sections,lockedRevision:run.lockedRevision,outcomes:plan.outcomes,
@@ -541,23 +574,24 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
           return {bids,proseCommitments};
         };
         try {
-          const concurrentAuthor=requests.findIndex(r=>r.actor===author);
-          if (concurrentAuthor>=0) await jobs[concurrentAuthor];
-          if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
           run.closeFeeds([author,"author"]);
           for (const prior of selected.movements.slice(0,offset)) {await feeds(prior);await run.accept(prior.partId);}
-          const queue=selected.movements.slice(offset),notes=new Map<string,string>();
+          run.restorePrefix(selected.movements.slice(0,offset).map(m=>m.partId));
+          const queue=selected.movements.slice(offset);
           let pass=0;
           for (;;) {
             while (queue.length || run.superseded().length) {
-              const m=queue.shift() ?? run.superseded()[0];
+              if (run.atCutoff) break;
+              const m=run.superseded().find(p=>p.beatIndex===run.currentDraftingBeatIndex) ?? queue.shift() ?? run.superseded()[0];
               const movement=run.movements.get(m.partId)!;
               const index=inputCount+selected.movements.findIndex(item=>item.partId===m.partId);
-              let prose:string;
+              run.currentDraftingBeatIndex=index-inputCount+1;
+              let prose="";
               do {
                 const {bids,proseCommitments}=await feeds(m);
                 await respond(plan);
                 await run.ready();
+                if (run.atCutoff) break;
                 await run.check("draft.accept");
                 const writer=await resolveSeat(m.writer);
                 movement.readiness="drafting";
@@ -567,52 +601,37 @@ export async function createRphTurnHost(sql: Sql, options: RphHostOptions) {
                   commitments:proseCommitments,
                   expectedRevision:(await client.readArtifact({id:run.replyId}))?.revision,
                   input:plan.inputFor(roles[writer.role]),outcomes:plan.outcomes,retelling:plan.retelling,
-                  revisionNote:notes.get(m.partId),bids:bids.filter(b=>b.reply && (!b.placeId || b.placeId===m.placeId))
+                  movement,pacingPosture:run.pacingPosture,revisionNote:run.editorNotes.get(m.partId),bids:bids.filter(b=>b.reply && (!b.placeId || b.placeId===m.placeId))
                     .map(({actor,reply})=>({actor,reply}))};
                 run.writing=m.partId;
                 prose=await speak(writer,JSON.stringify(request),
-                  run.artifactKey+"/movement/"+m.partId+"/"+movement.revision+"/"+pass++,plan,m.placeId,index);
+                  run.artifactKey+"/movement/"+m.partId+"/"+movement.revision+"/"+pass++,plan,movement.placeId,index);
                 run.writing=undefined;
                 if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
                 await run.ready();
               } while (run.superseded().includes(movement));
-              yield {authorSeatId:m.writer,partName:m.partId,prose,placeId:m.placeId,sceneFocalizerActorId:m.sceneFocalizerActorId,
+              if (run.atCutoff) break;
+              yield {authorSeatId:m.writer,partName:m.partId,prose,placeId:movement.placeId,sceneFocalizerActorId:m.sceneFocalizerActorId,
                 entryPoints:{...plan.entries},mode:"asked" as const};
             }
-            // Finish independent calls even if the last movement did not
-            // depend on them. A late objection can still change the outline.
-            for (const result of await finished) if (result.status==="rejected") throw result.reason;
+            if (run.atCutoff) break;
+            for (const result of await finished) if (result.status==="rejected" && !run.atCutoff) throw result.reason;
+            if (run.atCutoff) break;
             await respond(plan);
             await run.ready();
-            if (run.superseded().length) continue;
-            const draft=await client.readArtifact({id:run.replyId});
-            if (!draft?.parts?.length) throw problem("empty_reply",409);
-            const lockedRevision=run.lockedRevision;
-            const messages=await authorMail();
-            run.reviewing=true;
-            run.releaseRequested=undefined;
-            let raw:string;
-            try {
-              raw=await speak(await resolveSeat(author),JSON.stringify({room:company,runEpochId:runId,
-                artifactId:run.replyId,expectedRevision:draft.revision,lockedRevision,messages,
-                parts:draft.parts.map(({partId,content})=>({partId,content,editor:run.editorNotes.get(partId)})),
-                input:plan.inputFor("Author"),outputSchema:releaseSchema}),run.artifactKey+"/release/"+pass++,plan);
-            } finally {run.reviewing=false;}
-            if (run.amendingByAuthor) throw problem("workflow_obligation_pending",409);
-            await run.ready();
-            if (lockedRevision!==run.lockedRevision || run.objections.length) continue;
-            if ((await authorMail(true)).length) continue;
-            if (run.releaseRequested) break;
-            const review:unknown=JSON.parse(raw);
-            if (!validRelease.check(review)) throw problem("draft_unapproved",409);
-            if (review.decision==="release") break;
-            if (!review.partIds?.length || !review.reason) throw problem("draft_unapproved",409);
-            for (const part of review.partIds) {
-              notes.set(part,review.reason);
-              run.redraft(part);
-            }
+            if (!run.superseded().length) break;
           }
-        } finally {run.writing=undefined;await finished;}
+        } catch (error) {
+          if (!run.atCutoff || context.abortSignal?.aborted) throw error;
+        } finally {
+          run.writing=undefined;
+          if (run.atCutoff) {
+            run.unplayedNote=run.unplayed.map(m=>[m.partId,...run.sections.filter(s=>m.feedsFromSectionIds.includes(s.id))
+              .map(s=>s.content)].join("\n")).join("\n\n");
+            await run.finishCutoff();
+          }
+          await finished;
+        }
       },
       postRelease(plan,beats) {
         const witnesses=takeIn(sql,plan,beats,async p=>{await refresh("character:"+p.entityId,p);},deliver);

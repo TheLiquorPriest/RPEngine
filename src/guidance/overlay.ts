@@ -10,7 +10,7 @@ import { artifactCut, artifactPage, logicalPath, overrides, resolveParts, safePa
 import { companyRole, filePins, pinnedText, pinRole, parseStudio, reminderPath, reminderRoles, seatStudio, studioPath, visibleDocument } from "./studio";
 import { guidanceRevision } from "./revision";
 import { workflowPath, parseWorkflow } from "./workflows";
-import { publicWorld } from "./world";
+import { castText, publicWorld } from "./world";
 import { castRole } from "../wiki/search/scope";
 
 export function overlayRevision(revision:string,worldId:string,branchId:string,actorRole?:string) {
@@ -87,14 +87,18 @@ export const guidanceOverlayOp = defineAsyncOp({
     for (const [path,part] of tree) {
       if (!part.off && workflowPath(path)) parseWorkflow(part.content,path.slice(10,-3));
       const roles=snapshot.pins.get(path);
-      const visible=!part.off && visibleDocument(path,role,reminder) && (!roles?.length || roles.includes(target));
-      if (visible && roles?.length) {
+      // Cast sees its own role and mechanical tool declaration. Global
+      // prompts, company rules, and pinned Studio text cannot enter by alias.
+      const cast=castRole(actorRole);
+      const allowed=!cast || !path.endsWith(".md") || path===".agents/"+target+"/system-prompt.md";
+      const visible=allowed && !part.off && visibleDocument(path,role,reminder) && (!roles?.length || roles.includes(target));
+      if (visible && !cast && roles?.length) {
         const text=pinnedText(path,part.content,target);
         if (text) additions.push(text);
       }
       // Never return previous drafts. Private notes and role-restricted
       // blocks must also be absent from the serialized Studio document.
-      const content=!visible ? "" : !role && (roles?.length || /(^|\/)world\.md$/i.test(path)) ? publicWorld(part.content) :
+      const content=!visible ? "" : cast && path.endsWith(".md") ? castText(part.content) : !role && (roles?.length || /(^|\/)world\.md$/i.test(path)) ? publicWorld(part.content) :
         path===studioPath ? JSON.stringify(seatStudio(config,actorRole,closing?.off ? null : closing?.content)) : part.content;
       for (const name of spellings(path)) files[name]={content,off:!visible,mode:visible ? part.mode : "replace"};
     }

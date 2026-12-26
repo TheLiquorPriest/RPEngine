@@ -37,3 +37,21 @@ export function publicWorld(content: string): string {
   const unresolved = result.search(/\{\{-?\s*#\s*secret/i);
   return unresolved < 0 ? result : result.slice(0, unresolved);
 }
+
+// CORE §15.3. Use the same vocabulary at compilation and at the standing
+// workspace boundary. Never expose a private section by deleting its label.
+const fourthWall=/\b(?:D165|D98|D49|ODCF|bids?|whisper_bid|scene turn|beats?|understudy|narrator|author|showrunner|co[- ]writer|gm|keeper|clerk|prompts?|LLMs?|roleplay|protagonist|turnSeq|beatIndex|retcon[ _-]?fences?|protected[ _-]?unknown[ _-]?locks?|your director['’]s note|(?:BOUNDARIES|WORLD|SHOWRUNNER_NOTES|WRITING|SIMULATION|TURN)\.md)\b/gi;
+const foreign=/\b(?:player_persona|privateBackstory)\b/gi;
+const macros=/\{\{[\s\S]*?\}\}|\{\{[^\n]*/g;
+export function auditCharacterMembrane(text:string,foreignPersonas:readonly string[]=[]) {
+  const hits=(pattern:RegExp)=>[...new Set(text.match(pattern) ?? [])];
+  return {fourthWallHits:hits(fourthWall),unexpandedMacros:hits(macros),
+    foreignPersonaHits:[...hits(foreign),...foreignPersonas.filter(t=>t.trim() && text.includes(t))]};
+}
+export function castText(value:string) {
+  const text=publicWorld(value).replace(macros,"").replace(/\[\[thought:[^\]]*\]\][\s\S]*?(?:\[\[\/thought\]\]|$)/gi,"");
+  return text.split(/\r?\n/).flatMap(line=>{
+    if (line.match(foreign) || line.match(/(?:director['’]s note|retcon[ _-]?fence|protected[ _-]?unknown|\.md\b)/i)) return [];
+    return line.split(/(?<=[.!?])\s+/).filter(sentence=>!sentence.match(fourthWall)).join(" ");
+  }).join("\n").trim();
+}

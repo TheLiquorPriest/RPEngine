@@ -115,7 +115,7 @@ export function overrides(sql:Database,w:string,cut?:Cut,path?:string|string[]) 
     select distinct on (layer,path) x.* from (
     select a.*,l.ord,${canonical} as path from (${levels}) l ${entries}
     ) x order by layer,path,ord desc,state_seq desc,updated_at desc,artifact_id desc
-  ) chosen where not deleted`;
+  ) chosen where not deleted and quarantine_reason is null`;
 }
 
 function mergeFields(base:Fields,patch:Fields):Fields {

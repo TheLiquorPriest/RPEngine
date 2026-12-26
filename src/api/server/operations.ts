@@ -10,10 +10,11 @@ import { importWorldRequest, systemOpsRoutes } from "../system";
 import { connectionsAcpRoutes } from "../acp";
 import { assistantBinding, askHud } from "../acp/live";
 import { hudRoutes } from "../hud";
-import { pov } from "./blueprint";
+import { bindHandBack } from "./active-turns";
 import { studioRoutes } from "./studio";
 import { integrations } from "../mcp";
 import { blueprints } from "../routes/blueprints-upgrade";
+import { hamfastRoutes, branchPov } from "../routes/v53-hamfast";
 import { promiseRoutes } from "../routes/promises";
 import { windowsWorkspaceRoutes } from "../routes/windows-workspace";
 import { history, withTurnDeletion } from "./history";
@@ -23,7 +24,7 @@ import { graph } from "../routes/world-cast-wiki";
 import { library } from "../routes/library";
 import { ApiFault, branch, branchKey, head, invalid, key, match, missing, one, world, type Context, type Viewer, type Route } from "./wire";
 
-export const routes: Route[] = [...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
+export const routes: Route[] = [...hamfastRoutes,...promiseRoutes,...windowsWorkspaceRoutes,...studioRoutes,...ingestionEpochRoutes,...systemOpsRoutes,...connectionsAcpRoutes,...hudRoutes,...integrations,...blueprints,...worlds, ...history, ...stage, ...graph, ...library];
 export type RpeV5Operation = (context: Context, input: Record<string, unknown>) => Promise<unknown>;
 export interface RpeV5ServiceHooks {
   evaluateMacros?: RpeV5Operation;
@@ -107,8 +108,10 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       }, { signal:this.signal });
     },
   };
-  if ([branch+"/chronicle",branch+"/media",branch+"/media/:sha256",branch+"/pictures",branch+"/whispers"].includes(route.path) && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
-    c.viewer=viewer={...viewer,seatId:await pov(c,(await head(c,{})).cut)};
+  if (([branch+"/chronicle",branch+"/media",branch+"/media/:sha256",branch+"/pictures",branch+"/whispers",branch+"/live",branch+"/turns/send",
+      branch+"/live/events",branch+"/scene",branch+"/cast",branch+"/entities"].includes(route.path)
+      || path.startsWith(branch+"/blueprints/") || path===branch+"/blueprints") && viewer.principalKind==="owner" && viewer.veilPolicy==="down" && !viewer.seatId) {
+    c.viewer=viewer={...viewer,seatId:(await branchPov(c)).activePovEntityId ?? undefined};
   }
   if (path==="/hud/assistant/ask") {
     const binding=await assistantBinding(c);
@@ -133,6 +136,7 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
   }
   if (create) c.session = await provision(c, daemon, input, path);
   try {
+    const handBack=path===branch+"/live/hand-back" ? bindHandBack(c) : undefined;
     const dispatchWorker = (payload: Record<string, unknown>) => supervisor.dispatch(plane === "terminal" ? apiTerminal : apiActor,
       { db: daemon.pg.connectionUrl, method, path, params, input: payload, w, b, viewer: { ...viewer }, session: c.session },
       { actorKey: b, signal });
@@ -140,6 +144,7 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
       method === "DELETE" && path === branch + "/turns/:turnSeq"
         ? await withTurnDeletion(c, input as { expectedHeadSeq?: number }, dispatchWorker)
         : await dispatchWorker(input);
+    if (handBack) return await handBack(result);
     if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };
       for (const id of archiveSessions) {

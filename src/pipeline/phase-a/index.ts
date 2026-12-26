@@ -22,6 +22,7 @@ import { compileSeatPrompt, recordSeatPrompt, type SeatPrompt } from "../zones";
 import type { CompileZonedPromptOptions, PromptZoneBreakdown } from "rp-harness";
 import { recordInterruptedTurn, recoverTurn, type CastResult, type Interruption, type RecoveryRequest, type ResumePoint } from "../situations/recovery";
 import { consolidate, filePromise, type Intersection, type PromiseFiling } from "../promises";
+import { persistMovement } from "./store";
 import { composeDraft, stageSettlement, type DraftHost } from "./draft";
 import { insertTake, json, lockBranch, problem, receipt, setClock, storeBeat,
   type Beat, type BranchHead, type BranchRef, type Data, type Schedule, type TakeRef } from "./store";
@@ -441,15 +442,24 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     const lockedRevision = recovery?.checkpoint?.lockedRevision;
     try {
       plan.stateSeq=expectedHeadSeq;
-      plan.places=input.placeIds ?? [];
+      if (input.placeIds?.length) plan.places=input.placeIds;
       const cast=[...plan.cast,...(input.cast ?? []).filter(s=>!plan.cast.some(p=>p.entityId===s.entityId))];
       const beats = lockedRevision === undefined ? await host.play(plan) : [];
       draft = await composeDraft(host, artifactId, beats, { workflow, cast, completed, recovering: !!recovery, lockedRevision,
         validSeatIds:new Set(cast.map(p=>p.entityId)),
+        async publish(beat,index) {
+          await sql.begin(async tx=>{
+            const current=await lockBranch(tx,ref);
+            checkPredecessor(current,barrier.head);
+            await run?.claims?.assertOwned(tx);
+            host.context.abortSignal?.throwIfAborted();
+            await persistMovement(tx,ref,beat,index,plan.endClock,realityId,beat.speakerSpans);
+          });
+        },
         async finalize(beat,index,original) {
           const submitted=plan.parts.includes(original) ? original : undefined;
           beat.sceneFocalizerActorId??=plan.focalizer;
-          beat.placeId??=plan.places.length===1 ? plan.places[0] : undefined;
+          beat.placeId??=run?.scenePlaceId ?? plan.places[0];
           beat.entryPoints??={...plan.entries};
           const source=submitted && sanitizeProseAndExtractSpeakers(submitted.prose,cast).proseLiteral;
           if (submitted && (index===0 && input.prefillPrefix ?
@@ -494,7 +504,8 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
     entityIds:draft?.beats.flatMap(b=>b.entityIds ?? [])})).catch(interrupt);
   const release=run && await checkpoint(sql,ref,sessionId,run.client).catch(interrupt);
   if (release) run?.audit?.("run.checkpoint","Saved the pre-release checkpoint.",{stage:"pre_release",seats:Object.keys(release.seats).length});
-  const filings=[...input.promiseFilings ?? [],...run?.filings.values() ?? []];
+  const filings=[...input.promiseFilings ?? [],...run?.filings.values() ?? []]
+    .filter(f=>!run?.atCutoff || f.beatIndex<=run.cutoffAfterBeatIndex!);
   const changed = [...new Set([...barrier.waypoints,...(input.changedEntities ?? []),
     ...draft?.beats.flatMap(b => b.entityIds ?? []) ?? [],...filings.flatMap(f=>filingFootprint(f).entityIds)])];
   const situations = [...new Set([input.situation ?? "new", workflow])];
@@ -562,9 +573,18 @@ async function executeTurn(sql: Sql, input: TurnInput, host: TurnHost, recovery?
         });
       }
       for (const filing of filings) {
-        const beat=draft!.beats[filing.beatIndex];
-        if (!beat) throw problem("invalid_promise");
-        await commitFiling(tx,ref,filing,pole,realityId,plan.endClock,beat);
+        const index=run && "actorSeat" in filing && filing.beatIndex>0 ? plan.parts.length+filing.beatIndex-1 : filing.beatIndex;
+        const beat=draft!.beats[index];
+        if (!beat) throw Object.assign(problem("invalid_promise"),{message:"beatIndex is outside the released outline",details:{field:"beatIndex"}});
+        await commitFiling(tx,ref,{...filing,beatIndex:index},pole,realityId,plan.endClock,beat);
+      }
+      if (run?.unplayedNote) {
+        const path="layer-4/unplayed-horizon-"+turnSeq+".md",body=run.unplayedNote;
+        await tx`INSERT INTO rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,
+          visibility,content_inline,byte_size,content_sha256,metadata_jsonb,updated_at)
+          VALUES(${worldId},${branchId},'window_desk',${path},${stateSeq},'lead','company',${body},
+            ${Buffer.byteLength(body)},${new Bun.CryptoHasher("sha256").update(body).digest("hex")},
+            ${json(tx,{windowName:"author-notebook",partName:path,turnSeq,takeId})},${Date.now()})`;
       }
       await setClock(tx, ref, realityId, plan.endClock);
     }

@@ -10,10 +10,12 @@ import type { HostToolCall,HostToolSpec } from "rp-harness/contracts";
 import { checkProtectedUnknowns, queryRelations } from "../../kernel/entities";
 import type { SeatRole } from "../../kernel/types";
 import { inspectEpistemicDivergence } from "../../minds/membrane";
-import { readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/desk";
+import { deskOwner, readPrivateDeskDoc, writePrivateDeskDoc } from "../../minds/desk";
 import { growthField, proposeTier3Growth, raiseCastObjection } from "../../minds/growth";
 import { recallMemories, selfRow } from "../../minds/tiers";
 import { assertSeatToolAllowed, SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
+import { promisePole } from "../../kernel/promises";
+import { movementFields } from "../../pipeline/company/workflows";
 import { proposePromise } from "../../pipeline/company/filings";
 import { lineage } from "../../minds/tiers/access";
 import { visibleTurn, storedBeats, promiseSuccessor } from "../../pipeline/phase-a/store";
@@ -67,19 +69,20 @@ const custom={
     beatIndex:opt(seq),
     canonicalTargetId:opt(id),
     reconciliationUnitKey:opt(id),
+    sovereigntyPole:opt(oneOf(["cold_entropy","plausible_drama","story_defined"])),
     dependsOnIds:opt(arr(id)),
     affectedWorkspaceIds:opt(arr(id)),
     witnessSeatIds:opt(arr(id)),
     spec:map(unknown()),
   }),
   outline_lock:obj({
-    beats:arr(obj({ id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) })),
+    beats:arr(obj({ ...movementFields,id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) })),
     expectedRevision:opt(seq),
   }),
   outline_amend:obj({
     action:oneOf(["begin","save_relock","cancel"]),
     expectedRevision:seq,
-    beats:opt(arr(obj({ id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) }))),
+    beats:opt(arr(obj({ ...movementFields,id:id,content:label,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id)) }))),
     reason:opt(label),
   }),
 };
@@ -138,7 +141,18 @@ async function delegation(d:RphDaemonHandle,call:HostToolCall,seatOfFork:(id:num
   }
 }
 function read<T>(schema:Schema<T>,args:unknown):T {
-  if (!compile(schema).check(args)) invalid();
+  if (!compile(schema).check(args)) {
+    if (schema===custom.promise_file) {
+      const shape=schema as {properties?:Record<string,Schema<unknown>>;required?:string[]};
+      const fields=shape.properties ?? {},values=args as Record<string,unknown>;
+      for (const name of shape.required ?? []) if (values?.[name]==null) invalid(name+" is required.");
+      for (const [field,value] of Object.entries(values ?? {})) {
+        if (!Object.hasOwn(fields,field)) invalid(field+" is not a promise field.");
+        if (!compile(fields[field]).check(value)) invalid(field+" must match "+JSON.stringify(fields[field]));
+      }
+    }
+    invalid();
+  }
   return args as T;
 }
 export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,kernel:KernelSupervisor,dataDir:string):
@@ -296,7 +310,7 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
     switch(name) {
       case "promise_file": {
         if (!live || live.closed || active?.committed) denied();
-        return proposePromise(live,call.actorId,read(custom.promise_file,args));
+        return proposePromise(live,call.actorId,read(custom.promise_file,args),promisePole(h.cut.sovereigntyProfile));
       }
       case "outline_lock": {
         if (!live || live.closed || role!=="Author" || call.actorId!=="lead") denied();
@@ -382,11 +396,18 @@ export async function hostTools(providers:Providers,daemon:()=>RphDaemonHandle,k
         callerPrincipal:{...c.viewer,branchId:b},veilState:c.viewer.veilPolicy,
         receiptId:read(custom.epistemic_query,args).factOrReceiptId});
       case "recall": return await recallMemories(c.sql,{ ...mind,...read(custom.recall,args) });
-      case "desk_read": return await readPrivateDeskDoc(c.sql,{ ...mind,...read(custom.desk_read,args) }) ?? missing();
+      case "desk_read": {
+        const q=read(custom.desk_read,args),ownerId=deskOwner(role,q.actorId),latest=live?.deskWrites.get(ownerId);
+        const at=live ? Math.max(live.asOfStateSeq ?? live.planStateSeq ?? h.at,latest?.stateSeq ?? 0) : asOfStateSeq;
+        return await readPrivateDeskDoc(c.sql,{...mind,...q,actorId:ownerId,branchId:latest?.branchId ?? b,asOfStateSeq:at}) ?? missing();
+      }
       case "desk_write": {
-        const target=await writable();
-        return await change(target,{expectedHeadSeq:target===c ? h.n : undefined},async (tx,turnSeq)=>
-          writePrivateDeskDoc(tx,{...mind,...ref(target),asOfStateSeq:undefined,...read(custom.desk_write,args),turnSeq}));
+        const q=read(custom.desk_write,args),ownerId=deskOwner(role,q.actorId),target=await writable();
+        const result=await change(target,{expectedHeadSeq:target===c ? h.n : undefined},async (tx,turnSeq)=>
+          writePrivateDeskDoc(tx,{...mind,...ref(target),asOfStateSeq:undefined,...q,actorId:ownerId,turnSeq}));
+        if (live && result.headSeq>=(live.deskWrites.get(ownerId)?.stateSeq ?? 0))
+          live.deskWrites.set(ownerId,{branchId:target.b,stateSeq:result.headSeq});
+        return result;
       }
       case "growth_propose": {
         const target=await writable();

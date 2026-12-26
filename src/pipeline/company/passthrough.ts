@@ -1,5 +1,7 @@
 // CORE §6.2. Explicit target identity and current physical presence are
 // preconditions for lending a single part. Cast never receive editorial input.
+import { sensoryDescription } from "../../minds/membrane";
+import { castText } from "../../guidance/world";
 import type { Sql } from "postgres";
 import type { SessionClient } from "rp-harness";
 import { advance } from "../../kernel/cow/write";
@@ -36,10 +38,12 @@ export async function takeIn(sql:Sql,plan:Deliberation,beats:Beat[],
     for (const witness of beat.witnesses ?? []) {
       const actor=witness.actorId;
       const part=known.has(actor)?projectProse(beat.prose,beat.speakerSpans ?? [],actor):
-        witness.clarity==="clear"?undefined:{clarity:witness.clarity,perceivedText:perceived(witness)};
+        witness.clarity==="clear"?undefined:{clarity:witness.clarity,perceivedText:sensoryDescription(perceived(witness),witness.clarity)};
       if (!part) continue;
       const box=inbox.get(actor) ?? [];
-      box.push(JSON.stringify({...part,partName:beat.partName,playedBy:beat.playedBy}));
+      const text=castText("proseLiteral" in part ? part.proseLiteral : part.perceivedText);
+      if (!text) continue;
+      box.push(text);
       inbox.set(actor,box);
     }
   }

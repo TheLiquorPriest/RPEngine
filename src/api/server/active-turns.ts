@@ -8,7 +8,7 @@ import { openManagedSessionClient } from "../../pipeline/company/orchestrator";
 import { humanizeToolName, type SeatProgress, type TurnProgress } from "../../pipeline/phase-a/progress";
 import type { ReplyDraftPart } from "../../pipeline/phase-a/draft";
 import { lockBranch } from "../../pipeline/phase-a/store";
-import { ApiFault, conflict, ref, type Context } from "./wire";
+import { ApiFault, conflict, denied, ref, type Context } from "./wire";
 import type { TurnSubmission } from "./history";
 
 export { humanizeToolName };
@@ -61,7 +61,7 @@ export interface ActiveTurnSnapshot {
     readonly beatIndex: number;
     readonly partName: string;
     readonly proseLiteral: string;
-    readonly speakerSpans: readonly { speakerEntityId: string; start: number; end: number; speakerName?: string; speakerColor?: string }[];
+    readonly speakerSpans: readonly { speakerEntityId: string; start: number; end: number; source?:"tag"|"clause"|"alternation"|"sole"; speakerName?: string; speakerColor?: string }[];
   }[];
   readonly seats: readonly ActiveTurnSeatSnapshot[];
   readonly activity?: readonly ActiveTurnActivityEvent[];
@@ -218,6 +218,23 @@ export function turnsFor(daemon:RphDaemonHandle) {
   if (!registry) registries.set(daemon,registry=new BranchTurnRegistry());
   return registry;
 }
+// API §13.1. Pin the exact run before crossing to the branch actor. A
+// queued request cannot cancel the next turn, even following a re-take.
+export function bindHandBack(c:Context) {
+  const registry=turnsFor(c.owner!.daemon),turn=registry.active.get(c.b);
+  if (!turn || !turn.company) conflict();
+  const run=turn.company;
+  if (c.viewer.principalKind!=="owner" && (turn.lastSubmission.kind!=="send" ||
+      !c.viewer.seatId || turn.lastSubmission.seatId!==c.viewer.seatId)) denied();
+  return async(result:unknown)=>{
+    const {turnSeq,takeId,sessionId}=result as Partial<TurnIdentity>;
+    if (turn!==registry.active.get(c.b) || turn.company!==run || turn.status!=="running" || turn.committed ||
+        sessionId!==turn.sessionId || turnSeq!==undefined && turnSeq!==turn.turnSeq ||
+        takeId!==undefined && takeId!==turn.takeId) conflict();
+    return {...await run.handBack(),turnSeq:turn.turnSeq,takeId:turn.takeId};
+  };
+}
+
 export async function drainTurns(daemon:RphDaemonHandle) {
   const {active,stops,settling,horizons,rewrites}=turnsFor(daemon);
   await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),
@@ -302,7 +319,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
     onSession(tasks) { t.tasks=tasks; },
     onReleasedPrefix(parts) {
       if (t.status!=="running") return;
-      t.completedBeats=parts.slice();
+      t.completedBeats=parts.map(p=>({...p,orderIndex:p.movementIndex ?? p.orderIndex}));
       update(c,t);
     },
     onCommitted() {
@@ -314,7 +331,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
       const group=registry.settling.get(c.b) ?? new Map<string,ActiveTurnState>();
       group.set(t.takeId,t);
       registry.settling.set(c.b,group);
-      log.info({...base,event:"run.released",message:"The story reply was saved."});
+      log.info({...base,event:"run.released",data:{beatIndex:t.company?.lastReleasedBeatIndex,cutoffAfterBeatIndex:t.company?.cutoffAfterBeatIndex},message:"The story reply was saved."});
       update(c,t);
     },
     onPhase(phase,beat) {
@@ -375,8 +392,8 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
     },
     onBeatReleased(part) {
       if (t.status!=="running") return;
-      t.completedBeats.push(part);
-      event("beat","Beat "+(part.orderIndex+1)+" ready");
+      t.completedBeats.push({...part,orderIndex:part.movementIndex ?? part.orderIndex});
+      event("beat","Beat "+(part.movementIndex ?? part.orderIndex+1)+" ready");
     },
     onSettledStage(stage) {
       log.info({...base,event:stage==="b1" ? "turn.b1_settled":"turn.b2_settled",message:stage==="b1" ? "World updated.":"Memories settled.",

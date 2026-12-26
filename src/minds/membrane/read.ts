@@ -6,7 +6,7 @@ import { redactMuffledSpeech } from "../../kernel/spatial/sensory";
 import { belongings } from "../../kernel/conservation";
 import { readCut, type Cut } from "../../kernel/cow/read";
 import { listPrivateDeskDocs, documents } from "../desk";
-import { sensory } from "./index";
+import { sensory, sensoryDescription } from "./index";
 import { listRealitiesForSeat } from "../../kernel/realities";
 import { kernelValidators, type CastBeliefRevision } from "../../kernel/types";
 import {
@@ -15,6 +15,44 @@ import {
 } from "../tiers";
 import { listPendingGrowthProposals } from "../growth";
 import { canInspect, seatRow, isOwnSeat, lineage, SeatForbiddenError, type MindKey, type MindSql, type Viewer } from "../tiers/access";
+
+// CORE §15.3. Begin with the listener's receipt and recheck its active
+// take. An omniscient Chronicle tail is never a fallback for missing sound.
+export async function witnessedArrival(sql:MindSql,input:MindKey & {realityId:string;turnSeq:number}) {
+  const rows=await sql`WITH ${lineage(sql,input)}
+    SELECT i.clarity,i.perceived_text,b.speaker_spans,b.artifacts_jsonb,b.prose_literal=i.perceived_text same_text,
+      b.membrane_acl->'knownSeatIds' ? ${input.actorId} known,b.part_name like 'player-%' player
+    FROM lineage l JOIN rpe_v5.rpe_cast_sensory_inbox i ON i.world_id=l.wid AND i.branch_id=l.bid AND i.state_seq<=l.cap
+    JOIN LATERAL (SELECT c.* FROM lineage x JOIN rpe_v5.rpe_chronicle_turn c ON c.world_id=x.wid AND c.branch_id=x.bid
+      WHERE c.turn_seq=i.literary_turn_seq AND c.committed_state_seq<=x.cap ORDER BY x.hop DESC LIMIT 1) t ON true
+    JOIN rpe_v5.rpe_chronicle_beat b ON b.world_id=t.world_id AND b.branch_id=t.branch_id AND b.turn_seq=t.turn_seq
+      AND b.take_id=t.active_take_id AND b.beat_index=i.beat_index AND i.source_receipt_id=ANY(b.receipt_ids)
+    WHERE i.reality_id=${input.realityId} AND i.actor_id=${input.actorId} AND i.literary_turn_seq<${input.turnSeq}
+      AND NOT CASE WHEN b.part_name LIKE 'player-%' OR b.membrane_acl->>'side'='player'
+        THEN t.exclude_player_input ELSE t.exclude_ai_reply END
+    ORDER BY i.literary_turn_seq DESC,i.beat_index DESC,i.state_seq DESC LIMIT 12`;
+  const precedingDialogueLines:{speakerName:string;line:string}[]=[],sensoryPerceptions:string[]=[],
+    witnessedArtifacts:{title:string;medium:string;summary:string}[]=[];
+  let witnessedPlayerAction="";
+  for (const row of rows.reverse()) {
+    const text=sensoryDescription(row.perceived_text,row.clarity);
+    if (row.player && text) witnessedPlayerAction=text;
+    if (text) sensoryPerceptions.push(text);
+    if (row.clarity==="clear" && row.known && row.same_text) for (const span of row.speaker_spans) {
+      const line=String(row.perceived_text).slice(span.start,span.end);
+      if (line && text.includes(line)) precedingDialogueLines.push({speakerName:span.speakerName ?? "",line});
+    }
+    for (const a of row.artifacts_jsonb) {
+      const audience=a?.participants?.visibleToEntityIds;
+      if (!(Array.isArray(audience) && audience.includes(input.actorId)) &&
+          !(row.known && (row.clarity==="visual_only" || row.clarity==="clear"))) continue;
+      const title=a?.title,medium=a?.participants?.medium,summary=a?.summary ?? a?.payload?.summary;
+      if (typeof title==="string") witnessedArtifacts.push({title,medium:typeof medium==="string"?medium:"",
+        summary:typeof summary==="string"?summary:title});
+    }
+  }
+  return {precedingDialogueLines,sensoryPerceptions,witnessedArtifacts,witnessedPlayerAction};
+}
 
 export type SheetInput = MindKey & Viewer & MemoryPage & {
   realityId?: string;

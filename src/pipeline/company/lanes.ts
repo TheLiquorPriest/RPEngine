@@ -20,14 +20,91 @@ type Movement=CompanyPlan["movements"][number] & {
 type Swap=Parameters<SessionClient["hotSwapModel"]>[0];
 type Objection=Awaited<ReturnType<typeof import("../../minds/growth").raiseCastObjection>>;
 export type ReviewedObjection=Omit<Objection,"disposition"> & {disposition:Exclude<Objection["disposition"],"pending">};
-export type Filing=Omit<PromiseFiling,"sovereigntyPole"> & {actorSeat:string};
+export type Filing=Omit<PromiseFiling,"sovereigntyPole"> & {actorSeat:string;sovereigntyPole?:PromiseFiling["sovereigntyPole"]};
 type Section=CompanyPlan["beats"][number];
 type Gate={itemId:string;runId:string;seatId:string;callId:string;revision:number;createdAtMs:number;
   kind:"outline_hold"|"player_question";promptText:string;choices?:string[];resolve:(answer:string)=>Promise<void>};
 export class CompanyRun {
   workflowId="auto";
+  planStateSeq?:number;
   asOfStateSeq?:number;
   replayBranch?:()=>Promise<string>;
+  readonly deskWrites=new Map<string,{branchId:string;stateSeq:number}>();
+  scenePlaceId?:string;
+  pacingPosture:import("../../kernel/types").PacingPosture="adaptive";
+  private published=new Set<string>();
+  lastReleasedBeatIndex=0;
+  currentDraftingBeatIndex=0;
+  cutoffAfterBeatIndex?:number;
+  private publishing?:Promise<void>;
+  readonly cutoff=new AbortController();
+  private cancelling?:Promise<void>;
+  get atCutoff() {return this.cutoffAfterBeatIndex!==undefined && this.lastReleasedBeatIndex>=this.cutoffAfterBeatIndex;}
+  get unplayed() {
+    return this.cutoffAfterBeatIndex===undefined ? [] : [...this.movements.values()].slice(this.cutoffAfterBeatIndex);
+  }
+  private async cancelSuffix() {
+    const actorIds=[...this.conversations.keys()];
+    const conversationIds=new Set(this.conversations.values());
+    this.cutoff.abort(problem("movement_not_ready",409));
+    const client=this.client as SessionClient & {cutoffActors?(q:{actorIds:string[];reason:string}):Promise<{ok?:boolean}>};
+    if (client.cutoffActors && actorIds.length) {
+      const result=await client.cutoffActors({actorIds,reason:"hand_back"});
+      if (result?.ok===false) throw problem("target_changed",409);
+    } else {
+      const aborted=await client.abortEpoch({runEpochId:this.runId,silent:true});
+      if (!aborted.ok) throw problem("target_changed",409);
+      for (const id of conversationIds) {
+        const child=await client.openChild(id);
+        try {await child.abort({});} finally {await child.close();}
+      }
+    }
+    this.audit?.("turn.hand_back","Stopped work beyond the released movement.",{
+      cutoffAfterBeatIndex:this.cutoffAfterBeatIndex,actors:actorIds.length});
+  }
+  async handBack() {
+    if (this.publishing) await this.publishing;
+    if (this.cutoffAfterBeatIndex!==undefined) {
+      await this.cancelling;
+      return {cutoffAfterBeatIndex:this.cutoffAfterBeatIndex};
+    }
+    if (this.closed || this.direct || this.retelling || this.held || this.changing || !this.movements.size)
+      throw problem("target_changed",409);
+    this.cutoffAfterBeatIndex=Math.max(1,this.lastReleasedBeatIndex || this.currentDraftingBeatIndex);
+    this.changed?.();
+    if (this.atCutoff) await (this.cancelling??=this.cancelSuffix());
+    return {cutoffAfterBeatIndex:this.cutoffAfterBeatIndex};
+  }
+  async finishCutoff() {
+    if (!this.atCutoff) return;
+    await (this.cancelling??=this.cancelSuffix());
+    for (const movement of this.unplayed) this.movements.delete(movement.partId);
+    this.changed?.();
+  }
+  unplayedNote?:string;
+  async publish(partId:string,write:()=>Promise<void>) {
+    await this.ready();
+    if (this.held || this.atCutoff || this.publishing) throw problem("movement_not_ready",409);
+    const movement=this.movements.get(partId);
+    if (movement && movement.readiness!=="anchored") throw problem("movement_not_ready",409);
+    this.publishing=write().then(()=>{
+      if (movement) {
+        this.published.add(partId);
+        this.lastReleasedBeatIndex=this.published.size;
+      }
+    });
+    try {await this.publishing;} finally {this.publishing=undefined;}
+  }
+  restorePrefix(ids:string[]) {
+    for (const id of ids) if (this.movements.has(id)) this.published.add(id);
+    this.lastReleasedBeatIndex=this.published.size;
+  }
+  normalizeSections(beats:Section[]) {
+    return beats.map((b,index):Section=>({...b,placeId:b.placeId ?? this.scenePlaceId,
+      beatIndex:b.beatIndex ?? index+1,partName:b.partName ?? b.id,
+      activeCastIds:b.activeCastIds ?? b.members ?? [],
+      thresholdClass:b.thresholdClass ?? (b.members?.length || b.activeCastIds?.length || b.stakesSummary ? "lived":"elastic")}));
+  }
   readonly filings=new Map<string,Filing>();
   retelling=false;
   readonly objections:Objection[]=[];
@@ -141,12 +218,13 @@ export class CompanyRun {
   }
   activeInputs=new Map<string,number>();
   async wait(promise:Promise<void>) {
-    this.signal?.throwIfAborted();
+    const signal=this.signal ? AbortSignal.any([this.signal,this.cutoff.signal]) : this.cutoff.signal;
+    signal.throwIfAborted();
     const stop=Promise.withResolvers<never>();
-    const abort=()=>stop.reject(this.signal?.reason);
-    this.signal?.addEventListener("abort",abort,{once:true});
+    const abort=()=>stop.reject(signal.reason);
+    signal.addEventListener("abort",abort,{once:true});
     try { await Promise.race([promise,stop.promise]); }
-    finally { this.signal?.removeEventListener("abort",abort); }
+    finally { signal.removeEventListener("abort",abort); }
   }
   async ask(kind:Gate["kind"],seatId:string,promptText:string,revision:number,decisionKey=promptText) {
     const itemId=createHash("sha256").update(JSON.stringify([this.runId,kind,seatId,decisionKey,revision])).digest("hex");
@@ -256,6 +334,7 @@ export class CompanyRun {
     this.workflow=workflow;
   }
   async lockOutline(beats:Section[],expectedRevision?:number,recovery=false) {
+    beats=this.normalizeSections(beats);
     if (this.closed || this.direct || this.lockBusy || this.lockedRevision || ["line","ruling"].includes(this.workflowId))
       throw problem("target_changed",409);
     if (!beats.length || beats.some(b=>!b.content.trim()) || new Set(beats.map(b=>b.id)).size!==beats.length)
@@ -271,7 +350,7 @@ export class CompanyRun {
         throw problem("target_changed",409);
       if (recovery && prior?.locked) {
         this.lockedRevision=prior.lockedRevision ?? prior.revision;
-        this.sections=(prior.parts ?? []).map(p=>({...beats.find(b=>b.id===p.partId),...p.metadata,id:p.partId,content:p.content}));
+        this.sections=this.normalizeSections((prior.parts ?? []).map(p=>({...beats.find(b=>b.id===p.partId),...p.metadata,id:p.partId,content:p.content})));
       } else {
         if (prior?.locked || prior?.lockState==="amending" || prior?.parts?.some((p,i)=>p.partId!==beats[i]?.id))
           throw problem("target_changed",409);
@@ -306,7 +385,7 @@ export class CompanyRun {
       if (this.workflow) await this.bind({...this.workflow,facts:{...this.workflow.facts,
         beatCount:this.sections.filter(s=>s.id!=="owner-note").length}});
       for (const m of this.movements.values()) {
-        if (this.released.has(m.partId) || m.partId===this.writing) this.redraft(m.partId);
+        if (!this.published.has(m.partId) && (this.released.has(m.partId) || m.partId===this.writing)) this.redraft(m.partId);
         m.revision=this.lockedRevision;
       }
       this.changed?.();
@@ -315,6 +394,7 @@ export class CompanyRun {
   }
   async prepare(plan:CompanyPlan,author:string,recovery=false) {
     if (author!=="lead") throw problem("seat_forbidden",403);
+    plan.beats=this.normalizeSections(plan.beats);
     const list=await this.client.listArtifacts({limit:1});
     const need=list.obligations.some(o=>o.active && o.kind==="BeatOutline");
     if (!this.lockedRevision && (need || this.armed && plan.beats.length || recovery && await this.client.readArtifact({id:this.outlineId})))
@@ -322,7 +402,17 @@ export class CompanyRun {
     if (!this.lockedRevision) this.sections=plan.beats;
     if (plan.movements.some(m=>m.feedsFromSectionIds.some(id=>!this.sections.some(s=>s.id===id))))
       throw problem("invalid_workflow",409);
-    for (const m of plan.movements) this.movements.set(m.partId,{...m,readiness:"drafting",revision:this.lockedRevision});
+    for (const [i,m] of plan.movements.entries()) {
+      const first=this.sections.find(b=>m.feedsFromSectionIds.includes(b.id));
+      m.placeId??=first?.placeId ?? this.scenePlaceId;
+      m.beatIndex=i+1;
+      m.partName??=m.partId;
+      m.stakesSummary??=first?.stakesSummary;
+      m.handoffHinge??=first?.handoffHinge;
+      m.activeCastIds??=first?.activeCastIds ?? first?.members ?? [];
+      m.thresholdClass??=first?.thresholdClass ?? (m.activeCastIds.length || m.stakesSummary ? "lived":"elastic");
+      this.movements.set(m.partId,{...m,readiness:"drafting",revision:this.lockedRevision});
+    }
     this.changed?.();
   }
   async check(stage:string) {
@@ -332,7 +422,7 @@ export class CompanyRun {
       (!o.before?.length || o.before.some(name=>normalize(name)===normalize(stage))))) throw problem("workflow_obligation_pending",409);
   }
   async amend(action:"begin"|"save_relock"|"cancel",expectedRevision:number,beats?:Section[],source:"author"|"owner"="owner",reason?:string) {
-    if (this.changing || this.closed || !this.lockedRevision) throw problem("target_changed",409);
+    if (this.changing || this.closed || this.publishing || this.atCutoff || !this.lockedRevision) throw problem("target_changed",409);
     this.changing=true;
     const artifactId=this.outlineId;
     const hold=async (action:"hold"|"resume")=>{
@@ -363,13 +453,15 @@ export class CompanyRun {
           [...this.movements.values()].some(m=>m.feedsFromSectionIds.some(id=>!beats!.some(b=>b.id===id)))))
           throw problem("schema_invalid",422);
         if (!cancel) {
-          beats=beats!.map(b=>({...this.sections.find(s=>s.id===b.id),...b}));
+          beats=this.normalizeSections(beats!.map(b=>({...this.sections.find(s=>s.id===b.id),...b})));
           const note=this.sections.find(b=>b.id==="owner-note");
           if (note && !beats.some(b=>b.id===note.id)) beats.splice(this.sections.indexOf(note),0,note);
           if (source==="author" && beats.find(b=>b.id==="owner-note")?.content!==note?.content) throw problem("seat_forbidden",403);
           if (this.sections.some((b,i)=>beats![i]?.id!==b.id)) throw problem("schema_invalid",422);
         }
         const changed=cancel?[]:beats!.filter(b=>JSON.stringify(b)!==JSON.stringify(this.sections.find(s=>s.id===b.id))).map(b=>b.id);
+        if ([...this.published].some(id=>this.movements.get(id)?.feedsFromSectionIds.some(s=>changed.includes(s))))
+          throw problem("target_changed",409);
         let draft=expectedRevision;
         if (!cancel) for (const b of beats!) if (changed.includes(b.id)) {
           const {id,content,...metadata}=b;
@@ -388,6 +480,12 @@ export class CompanyRun {
             lockedRevision:this.lockedRevision,changedSections:changed.length});
           for (const m of this.movements.values()) {
             if (changed.some(id=>m.feedsFromSectionIds.includes(id))) {
+              const section=this.sections.find(b=>m.feedsFromSectionIds.includes(b.id));
+              m.placeId=section?.placeId ?? m.placeId ?? this.scenePlaceId;
+              m.thresholdClass=section?.thresholdClass ?? m.thresholdClass;
+              m.activeCastIds=section?.activeCastIds ?? m.activeCastIds;
+              m.stakesSummary=section?.stakesSummary ?? m.stakesSummary;
+              m.handoffHinge=section?.handoffHinge ?? m.handoffHinge;
               m.readiness="superseded";
               if (this.released.delete(m.partId)) this.replacing.add(m.partId);
             } else if (m.readiness!=="drafting" && m.readiness!=="superseded") m.readiness="anchored";
@@ -418,7 +516,10 @@ export class CompanyRun {
   }
   superseded() {return [...this.movements.values()].filter(m=>m.readiness==="superseded");}
   closeFeeds(ids:string[]) { for (const id of ids) this.closedFeeds.add(id); }
-  async ready() { while (this.held) await this.wait(this.held.promise);this.signal?.throwIfAborted(); }
+  async ready() {
+    while (this.held) await this.wait(this.held.promise);
+    this.signal?.throwIfAborted();
+  }
   async accept(partId:string) {
     await this.ready();
     const m=this.movements.get(partId);
@@ -436,7 +537,7 @@ export class CompanyRun {
     if (this.closed) return;
     await this.ready();
     await this.check("reply.release");
-    if (this.held || this.changing || this.objections.length || [...this.movements.values()].some(m=>!this.released.has(m.partId) ||
+    if (this.held || this.changing || this.objections.some(o=>!this.atCutoff || o.beatIndex<=this.cutoffAfterBeatIndex!) || [...this.movements.values()].some(m=>!this.released.has(m.partId) ||
       m.readiness!=="anchored" || m.revision!==this.lockedRevision)) throw problem("movement_not_ready",409);
     this.closed=true;
   }

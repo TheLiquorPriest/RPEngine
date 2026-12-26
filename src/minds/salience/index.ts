@@ -4,6 +4,8 @@ import { contentText, type Api, type ClassifierApi, type ClassifierContext, type
   type ClassifierResult, type Model, type Models, type ModelsClassifierOptions, type ModelsSimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { compile, lit, map, obj, oneOf, str, union, type Static } from "@earendil-works/pi-schema";
+import { parseFrontmatter } from "rp-harness";
+import { castText } from "../../guidance/world";
 import { claimSensory, perception, sensory, sensoryColumns, type Perception } from "../membrane";
 import { beliefRows, episode, episodes, formatEpisodeForPrompt } from "../tiers";
 import { seatRow, type MindSql } from "../tiers/access";
@@ -26,6 +28,21 @@ export function formatPersonalStakes(slots: readonly Tier1WorkingSlot[], offices
   ].map(row => row.map(s => s.replace(/\s+/gu," ").trim()).join(" · "));
   return lines.some(Boolean) ? lines.join("\n") : "";
 }
+export function renderCastStakes(template:string,actorName:string,slots:readonly Tier1WorkingSlot[],pressures:readonly string[]) {
+  const field=(kind:Tier1WorkingSlot["kind"])=>slots.find(s=>s.kind===kind)?.text ?? null;
+  const immediateWant=field("active_want") ?? field("active_plan"),immediateFear=field("acute_fear"),
+    unspokenTension=field("unspoken_subtext");
+  const livedMaterialPressures=[...new Set([...pressures,...slots.filter(s=>s.kind==="material_pressure").map(s=>s.text)])];
+  const values:Record<string,string|null>={actorName,immediateWant,immediateFear,unspokenTension,
+    livedMaterialPressures:livedMaterialPressures.join("\n"),stakes:[immediateWant,immediateFear].filter(Boolean).join(" · "),
+    pressure:livedMaterialPressures.join("\n"),friction:unspokenTension};
+  const body=parseFrontmatter(template).body.replace(/\{\{([#^])(\w+)\}\}([\s\S]*?)\{\{\/\2\}\}/g,
+    (_,op,key,inside)=>op==="^" ? values[key] ? "" : inside : !values[key] ? "" :
+      key==="livedMaterialPressures" && inside.includes("{{.}}") ?
+        livedMaterialPressures.map(p=>inside.replaceAll("{{.}}",()=>p)).join("\n") : inside);
+  return castText(body.replace(/\{\{(\w+)\}\}/g,(_,k)=>values[k] ?? "")) || castText(actorName);
+}
+
 type Wake = { reason: "directly_addressed" | "stake"; receipt: Perception; frame: string };
 export const salienceDecisionSchema = union([
   obj({ decision: oneOf(["ignore", "store_only"]) }),

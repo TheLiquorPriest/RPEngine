@@ -2,8 +2,9 @@
 // Its successor and the literary turn commit under the same branch lock.
 import type { Sql, TransactionSql } from "postgres";
 import type { FiveChannelInput } from "../../kernel/types";
+import { sensoryDescription } from "../../minds/membrane";
 import { parseFiveChannelInput } from "../prose";
-import { json, lockBranch, problem, type BranchRef, type DB } from "./store";
+import { perceived, type Beat, json, lockBranch, problem, type BranchRef, type DB } from "./store";
 import { roster } from "../company/workflows";
 
 export type TableMode="free_form"|"turn_order"|"simultaneous_collect";
@@ -35,6 +36,13 @@ export async function readTable(sql:DB,ref:BranchRef):Promise<TableRound> {
 export function canStage(round:TableRound,seatId:string) {
   const order=round.turnOrderSeatIds;
   return round.mode!=="turn_order" || order.length>0 && order[(round.roundSeq-1)%order.length]===seatId;
+}
+
+// CORE §§6.3, 15.3. Preserve submission order at a simultaneous table.
+// Each listener gets only their personal sensory projection of each move.
+export function witnessedMoves(parts:readonly Beat[],actorId:string) {
+  return parts.flatMap(part=>(part.witnesses ?? []).filter(w=>w.actorId===actorId)
+    .map(w=>sensoryDescription(perceived(w),w.clarity))).filter(Boolean);
 }
 
 export function tableView(round:TableRound,open:boolean,seatId?:string) {

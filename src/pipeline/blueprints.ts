@@ -1,5 +1,9 @@
 // CORE §§6.1, 7.2 and 9.1. The branch transaction owns effects. Only guest evaluation crosses to QuickJS.
 import type { TransactionSql } from "postgres";
+import { resolve } from "node:path";
+import { parseFrontmatter } from "rp-harness";
+import { castText } from "../guidance/world";
+import { resolveArtifact, shipped } from "../guidance/artifacts";
 import { BlueprintWorkerPool } from "../supervisor";
 import { readBlueprintMounts, runBlueprintHooks, type BlueprintExecutor,
   type BlueprintEvent, type BlueprintMount, type BlueprintSuccess, type HookInvocation, type BlueprintBudgetFault } from "../blueprints";
@@ -160,4 +164,166 @@ async function materialAt(sql:TransactionSql,cut:Cut,entityIds:string[],clock:nu
     }
   }
   return {mounts,present,envelopes};
+}
+
+// CORE §15.3, API §13.1. This projection has no guest, executor or worker.
+// Keep indexed ownership predicates on the pointers before fetching JSON.
+type Detail=Record<string,unknown>;
+type MaterialRow={blueprint_id:string;table_id:string;record_id:string;body:Detail;status_key:string;owner_entity_id:string};
+function words(...values:unknown[]) {
+  const value=values.find(v=>typeof v==="string" && v.trim() && !/^[{[]|^[\da-f]{8}-[\da-f-]{27}$|^(?:actor|entity|record):/i.test(v.trim()));
+  return typeof value==="string" ? castText(value.replaceAll("_"," ")) : "";
+}
+function money(minor:bigint,units:number,currency:string) {
+  const digits=String(minor).padStart(units+1,"0");
+  return (units ? digits.slice(0,-units)+"."+digits.slice(-units) : digits)+" "+currency;
+}
+export async function actorMaterial(sql:Database,cut:Cut,actorId:string) {
+  const [person]=await sql`select place_id,canonical_name,alive_or_intact from (${effective(sql,cut,{kind:"person"},actorId)}) a
+    where not deleted limit 1`;
+  const place=person?.place_id ?? null;
+  const [location,mounts]=await Promise.all([
+    place ? sql`select canonical_name from (${effective(sql,cut,false,place)}) p where not deleted limit 1` : [],
+    sql`select blueprint_id,coalesce(bundle_jsonb->>'workspaceAppId',bundle_jsonb#>>'{manifest,workspaceAppId}',blueprint_id) workspace
+      from (${blueprintRows(sql,cut,"mount")}) m
+      where enabled and granularity<>'off' order by blueprint_id limit 201`,
+  ]);
+  if (mounts.length>200) throw new RangeError("Blueprint snapshot exceeds the mount budget");
+  const badges=mounts.map(m=>String(m.blueprint_id));
+  const projection=materialProjection(actorId,place,String(location[0]?.canonical_name ?? ""),person?.alive_or_intact,[...new Set(mounts.map(m=>String(m.workspace)))]);
+  let after=["","",""];
+  const relevant=badges.filter(b=>["economy-core","economy-modern-banking","vehicles","health-vitality","comms-media",
+    "oaths-quests","collectives-governance","weather"].includes(b));
+  const scope=sql`(p.owner_entity_id=${actorId} or p.target_entity_id=${actorId}
+    or (p.blueprint_id='weather' and p.table_id='region_weather' and p.place_id=${place})
+    or p.rev_id in (select rev_id from rpe_v5.rpe_blueprint_record_rev where world_id=${cut.worldId} and reality_id=${cut.realityId}
+      and blueprint_id='economy-core' and table_id='accounts' and data_jsonb->>'presumedHolderEntityId'=${actorId}))`;
+  const records=cut.historical || cut.parentBranchId ? sql`select p.* from (${blueprintRows(sql,cut,"record")}) p where ${scope}` :
+    sql`select p.*,r.data_jsonb from rpe_v5.rpe_blueprint_head_ptr p join rpe_v5.rpe_blueprint_record_rev r using(rev_id)
+      where p.world_id=${cut.worldId} and p.branch_id=${cut.branchId} and p.reality_id=${cut.realityId} and not p.deleted and ${scope}`;
+  while (person && relevant.length) {
+    const page:MaterialRow[]=await sql`select blueprint_id,table_id,record_id,owner_entity_id,status_key,data_jsonb body
+      from (${records}) v where blueprint_id=any(${relevant}::text[]) and (blueprint_id,table_id,record_id)>(${after[0]},${after[1]},${after[2]})
+      and coalesce(status_key,'') not in ('closed','resolved','recovered','archived','cancelled','fulfilled','expired','revoked','completed')
+      order by blueprint_id,table_id,record_id limit 128`;
+    projection.apply(page);
+    const last=page.at(-1);
+    if (!last || page.length<128) break;
+    after=[last.blueprint_id,last.table_id,last.record_id];
+  }
+  return projection.finish();
+}
+
+function materialProjection(actorId:string,place:string|null,placeName:string,alive:boolean,badges:string[]) {
+  const health=new Set<string>(),vows=new Set<string>(),office=new Set<string>();
+  const balances=new Map<string,{amount:bigint;units:number}>();
+  let weather="",cardAlert="",unreadComms=0,vehicle:{label:string;fuelPct?:number;conditionPct?:number}|undefined;
+  let localVehicle=false;
+  function apply(page:MaterialRow[]) {
+    for (const {blueprint_id:pack,table_id:table,body:d,status_key:status,owner_entity_id:owner} of page) {
+      if (d.hidden===true || d.revealed===false || d.visibility==="secret" || d.audience==="gm_steward") continue;
+      if (pack==="economy-core" && table==="accounts") {
+        if ((d.presumedHolderEntityId ?? owner)!==actorId || d.collectiveEntityId || d.kind==="trust_escrow" ||
+          d.heldInTrustForEntityId || d.holdingKind==="trust_beneficiary" || d.amountMode==="vague" ||
+          ["clearing","fx_clearing","payable","receivable"].includes(String(d.kind)) || status!=="active" ||
+          !alive || Number(d.signatoryThreshold ?? 1)>1) continue;
+        const currency=words(d.currency),units=Number(d.minorUnits);
+        if (!currency || !Number.isSafeInteger(units) || units<0 || units>20) continue;
+        const funds=Number(d.availableMinor ?? Number(d.balanceMinor)-Number(d.holdsMinor ?? 0));
+        if (!Number.isSafeInteger(funds)) continue;
+        const account=balances.get(currency) ?? {amount:0n,units};
+        account.amount+=BigInt(Math.max(0,funds));
+        balances.set(currency,account);
+      } else if (pack==="economy-modern-banking" && owner===actorId && ["lost","frozen"].includes(status))
+        cardAlert=[words(d.label),words(d.statusLabel,status)].filter(Boolean).join(" · ");
+      else if (pack==="vehicles" && table==="fleet_records" && owner===actorId && (!vehicle || !localVehicle && d.placeId===place)) {
+        vehicle={label:words(d.label,d.vehicleClass),fuelPct:typeof d.fuelPct==="number"?d.fuelPct:undefined,
+          conditionPct:typeof d.conditionPct==="number"?d.conditionPct:undefined};
+        localVehicle=d.placeId===place;
+      } else if (pack==="weather" && d.placeId===place && (table==="region_weather" && !weather ||
+          table==="sensory_conditions" && owner===actorId))
+        weather=words(d.sensorySummary,d.condition,d.label);
+      else if (pack==="comms-media" && (d.recipientEntityId ?? owner)===actorId)
+        unreadComms+=Number.isSafeInteger(d.unreadCount) ? Math.max(0,Number(d.unreadCount)) :
+          d.unread===true || status==="unread" ? 1:0;
+      else if (pack==="health-vitality" && owner===actorId)
+        health.add(words(d.sensation,d.sensorySummary,d.symptom,d.condition,d.label,d.title,d.kind));
+      else if (pack==="oaths-quests" && (d.obligorEntityId ?? owner)===actorId && d.urgent!==false)
+        vows.add(words(d.title,d.label,d.promise,d.summary));
+      else if (pack==="collectives-governance" && table==="offices" && (d.holderEntityId ?? owner)===actorId)
+        office.add(words(d.obligation,d.officeTitle,d.title,d.label));
+    }
+  }
+  function finish() {
+    const spendableCash=Array.from(balances,([currency,b])=>money(b.amount,b.units,currency)).join(" · ");
+    return {placeName,weather,spendableCash,cardAlert,vehicle,unreadComms,
+      conditions:[...health].filter(Boolean),urgentVows:[...vows].filter(Boolean),offices:[...office].filter(Boolean),badges};
+  }
+  return {apply,finish};
+}
+
+// The current root branch has complete covering pointers. Serve the common
+// dock in one snapshot and one round trip. Reuse the paged CoW reader when
+// ancestry, a different reality or a larger working set needs reconstruction.
+export async function currentDock(sql:Database,ref:BranchRef) {
+  const [row]=await sql`with focus as materialized (
+      select b.world_id,b.branch_id,b.active_reality_id reality_id,b.active_pov_entity_id actor_id,b.pacing_posture,
+        b.head_seq,r.clock_epoch_ms,p.alive_or_intact,p.place_id,place.canonical_name
+      from rpe_v5.rpe_branch b join rpe_v5.rpe_reality r on r.world_id=b.world_id and r.branch_id=b.branch_id
+        and r.reality_id=b.active_reality_id
+      join rpe_v5.rpe_kernel_head_ptr p on p.world_id=b.world_id and p.branch_id=b.branch_id
+        and p.reality_id=b.active_reality_id and p.entity_id=b.active_pov_entity_id and p.kind='person' and not p.deleted
+      left join rpe_v5.rpe_kernel_head_ptr place on place.world_id=p.world_id and place.branch_id=p.branch_id
+        and place.reality_id=p.reality_id and place.entity_id=p.place_id and not place.deleted
+      where b.world_id=${ref.worldId} and b.branch_id=${ref.branchId} and b.parent_branch_id is null and b.base_snapshot_id is null
+        and b.disposition in ('live','rehearsal')
+    ), mounts as materialized (
+      select blueprint_id,coalesce(bundle_jsonb->>'workspaceAppId',bundle_jsonb#>>'{manifest,workspaceAppId}',blueprint_id) workspace
+        from (select distinct on (m.blueprint_id) m.blueprint_id,m.enabled,m.granularity,m.deleted,m.bundle_jsonb
+        from focus f join rpe_v5.rpe_blueprint_mount m using(world_id,branch_id)
+        where m.state_seq<=f.head_seq order by m.blueprint_id,m.state_seq desc) m
+      where enabled and not deleted and granularity<>'off'
+    ), candidates as (
+      select p.rev_id from focus f join rpe_v5.rpe_blueprint_head_ptr p using(world_id,branch_id,reality_id)
+        where p.owner_entity_id=f.actor_id and not p.deleted
+      union select p.rev_id from focus f join rpe_v5.rpe_blueprint_head_ptr p using(world_id,branch_id,reality_id)
+        where p.target_entity_id=f.actor_id and not p.deleted
+      union select p.rev_id from focus f join rpe_v5.rpe_blueprint_head_ptr p using(world_id,branch_id,reality_id)
+        where p.place_id=f.place_id and p.blueprint_id='weather' and p.table_id='region_weather' and not p.deleted
+      union select p.rev_id from focus f join rpe_v5.rpe_blueprint_record_rev v using(world_id,reality_id)
+        join rpe_v5.rpe_blueprint_head_ptr p on p.rev_id=v.rev_id and p.branch_id=f.branch_id and not p.deleted
+        where v.blueprint_id='economy-core' and v.table_id='accounts' and v.data_jsonb->>'presumedHolderEntityId'=f.actor_id
+    ), contents as (
+      select v.blueprint_id,v.table_id,v.record_id,v.owner_entity_id,v.status_key,v.data_jsonb body from candidates
+        join rpe_v5.rpe_blueprint_record_rev v using(rev_id) join mounts using(blueprint_id)
+        where v.blueprint_id in ('economy-core','economy-modern-banking','vehicles','health-vitality','comms-media',
+          'oaths-quests','collectives-governance','weather')
+        and coalesce(status_key,'') not in ('closed','resolved','recovered','archived','cancelled','fulfilled','expired','revoked','completed')
+        order by blueprint_id,table_id,record_id limit 129
+    )
+    select f.*,array(select distinct workspace from mounts order by workspace) badges,
+      (select jsonb_agg(c) from contents c) items from focus f limit 1`;
+  if (!row || row.items?.length>128) return;
+  const projection=materialProjection(row.actor_id,row.place_id,row.canonical_name ?? "",row.alive_or_intact,row.badges);
+  projection.apply(row.items ?? []);
+  return {pov:{activePovEntityId:String(row.actor_id),pacingPosture:row.pacing_posture,headSeq:Number(row.head_seq)},
+    clock:Number(row.clock_epoch_ms),data:projection.finish()};
+}
+
+export async function translateMaterialPressuresForActor(sql:Database,cut:Cut,actorId:string,
+  projected?:ReturnType<typeof actorMaterial>) {
+  const data=await (projected ?? actorMaterial(sql,cut,actorId));
+  const groups={economy:[data.spendableCash,data.cardAlert],health:data.conditions,
+    comms:data.unreadComms ? [String(data.unreadComms)]:[],vows:data.urgentVows,office:data.offices,weather:[data.weather]};
+  const path=".prompts/material-pressures.md";
+  const root=resolve(import.meta.dir,import.meta.url.endsWith(".ts")?"../../guidance":"guidance");
+  const source=await resolveArtifact(sql,cut.worldId,cut,path,await shipped(root,path));
+  if (source?.off) return [];
+  const body=source ? parseFrontmatter(source.content).body : "";
+  const lines=Object.entries(groups).flatMap(([kind,values])=>{
+    const pattern=new RegExp("{{#"+kind+"}}([\\s\\S]*?){{/"+kind+"}}");
+    const phrase=pattern.exec(body)?.[1];
+    return values.filter(Boolean).map(value=>castText(phrase ? phrase.replaceAll("{{value}}",()=>value) : value));
+  });
+  return [...new Set(lines.filter(Boolean))];
 }

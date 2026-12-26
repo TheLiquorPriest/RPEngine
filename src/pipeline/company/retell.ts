@@ -81,9 +81,9 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   }
   const restored=change.operation==="swipe" && await restoreTranscripts(sql,{...ref,branchId:prior.branch_id},
     prior.take_id,id,client,change.mode==="afresh");
-  const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
+  const rows:Pick<StoredBeat,"beat_index"|"prose_literal"|"artifacts_jsonb"|"speaker_spans"|"part_name"|"place_id"|"scene_focalizer_actor_id">[]=[];
   for (;;) {
-    const page=await sql<typeof rows>`SELECT beat_index,part_name,place_id,scene_focalizer_actor_id,speaker_spans,
+    const page=await sql<typeof rows>`SELECT beat_index,part_name,place_id,scene_focalizer_actor_id,speaker_spans,artifacts_jsonb,
       CASE WHEN beat_index>=${from} THEN prose_literal ELSE '' END AS prose_literal
       FROM (${beatSlice(sql,ref,ref.turnSeq,prior.take_id)}) b WHERE beat_index>${rows.at(-1)?.beat_index ?? -1}
       ORDER BY beat_index LIMIT 32`;
@@ -148,9 +148,13 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   const parsed=parseFiveChannelInput(raw ?? "",explicit,oocMode,newestInputMode);
   const parts:Beat[]=continuing?[]:suffix.flatMap(row=>{
     const playerSeatId=playerId(row.part_name);
-    return playerSeatId ? [{playerSeatId,partName:row.part_name,prose:row.prose_literal,speakerSpans:row.speaker_spans,
+    return playerSeatId ? [{playerSeatId,partName:row.part_name,prose:row.prose_literal,speakerSpans:row.speaker_spans,artifacts:row.artifacts_jsonb,
       placeId:row.place_id ?? undefined,sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined,authorSeatId:host.author}]:[];
   });
+  // Reconstruct arrivals at the replay cut, before Cast sees the move.
+  await Promise.all(parts.map(async part=>{
+    part.witnesses=await projectWitnesses(sql,ref,part,stateSeq,undefined,part.playerSeatId);
+  }));
   const realityId=prior.provenance.realityId,startClock=prior.provenance.startClock;
   const resources=await material(sql,{...ref,placeIds:places,actorIds:players.map(p=>p.seatId)},
     {...head,headSeq:stateSeq,realityId,clock:startClock},host.guidanceRoot);

@@ -9,6 +9,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS } from "../../blueprints/packs";
 import { isV50 } from "../../kernel/migrate/legacy-compiler/backup";
 import { runOfflineV4Migration } from "../../kernel";
 import { configuredLumiverse } from "../../kernel/migrate/lumiverse-reader";
+import { runV53StartupHygiene } from "../../kernel/ddl/hygiene-v53";
 import { ensureRpeV5Schema, RPE_SCHEMA_VERSION } from "../../kernel/ddl";
 import { KernelSupervisor } from "../../supervisor";
 import { ensureAcpSchema, resolveConnectionModel } from "../acp";
@@ -277,17 +278,17 @@ async function startRuntime(options:RpeV5Options) {
     else {
       const schemaState = await readObject(dataDir, "pg/schema-state.json");
       const [existingV5] = await pg.sql`SELECT to_regclass('rpe_v5.rpe_world') IS NOT NULL AS has_v5,
-        to_regclass('rpe_v5.rpe_promise_ledger') IS NOT NULL AS has_v52`;
-      const needsPreV52Backup = existingV5?.has_v5 && (!existingV5.has_v52 ||
+        to_regclass('rpe_v5.rpe_caseboard_pin_shortcut') IS NOT NULL AS has_v53`;
+      const needsPreV53Backup = existingV5?.has_v5 && (!existingV5.has_v53 ||
         (typeof schemaState?.schemaVersion === "number" && schemaState.schemaVersion < RPE_SCHEMA_VERSION));
-      if (needsPreV52Backup) {
+      if (needsPreV53Backup) {
         const journal = await readObject(join(dataDir, "app"), "update.json");
         const paired = journal?.schemaPending && journal.stage === "unit-prestart" && journal.preUpgradeBackupId;
         const archive = await supervisor.dispatch(runOfflineV4Migration, {
           connectionUrl: pg.connectionUrl, dataDir, upgradeFromV50: false, sourceKind: "pg_v4", backupOnly: true,
           ...(paired && { backupId: paired, backupSha256: journal.backupSha256 }),
         });
-        if (!archive.summary.backupVerified) throw new Error("Pre-v52 backup verification failed");
+        if (!archive.summary.backupVerified) throw new Error("Pre-v53 backup verification failed");
       }
     }
     const pgvector = await ensureRpeV5Schema(pg.sql);
@@ -297,6 +298,7 @@ async function startRuntime(options:RpeV5Options) {
     await ensureAcpSchema(pg.sql);
     if (!upgradeFromV50) await migrateV4(pg, supervisor, dataDir, false);
     await migrateV4SystemState(pg.sql, dataDir, { supervisor,connectionUrl:pg.connectionUrl });
+    await runV53StartupHygiene(pg.sql,{flightLog});
     const providers = await createProviders(options.models,{sql:pg.sql,connectionUrl:pg.connectionUrl,
       supervisor,daemon:()=>rph,lifetime:lifetime.signal,log});
     const tools = providers.tools = await hostTools(providers,()=>rph!,supervisor,dataDir);
@@ -394,12 +396,22 @@ async function startRuntime(options:RpeV5Options) {
       if (upload || bundle || route.path.startsWith("/backups") || turn || stopTurn)
         server.timeout(req,0);
       if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{},route.path,method);
-      const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536);
+      const peekQuery=method==="POST" && route.path.endsWith("/epistemics/who-knows") && url.searchParams.has("peek");
+      const bodyUrl=peekQuery ? new URL(url):url;
+      if (peekQuery) {
+        if (url.searchParams.getAll("peek").length!==1 || !["true","false"].includes(url.searchParams.get("peek")!)) invalid();
+        bodyUrl.searchParams.delete("peek");
+      }
+      const input = upload ? {} : await readInput(req,bodyUrl,false,bundle || media ? 128*1024*1024 : 65536);
+      if (peekQuery) {
+        if ("peek" in input) invalid();
+        input.peek=url.searchParams.get("peek");
+      }
       if (turn && input.async===undefined && req.headers.get("prefer")?.split(",")
         .some(p=>p.trim().split(";")[0].trim().toLowerCase()==="respond-async")) input.async=true;
       // Play requests only the fixed reading preferences without query parameters.
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
-      if (reading) input.keys = ["font","size","leading","ink","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
+      if (reading) input.keys = ["font","size","leading","ink","dialogueVoice","diegeticCards","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
       if (method==="GET" && route.path.includes("/live/")) for (const k of ["afterEventSeq","revision","byteOffset"])
         if (typeof input[k]==="string" && /^\d+$/.test(input[k])) input[k]=Number(input[k]);
