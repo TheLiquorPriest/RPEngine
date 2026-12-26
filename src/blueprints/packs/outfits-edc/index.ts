@@ -30,6 +30,7 @@ export const outfitsEdcV53Meta: PackV53Meta = {
   workspaceAppId: "belongings-wardrobe", suiteId: "material_economy",
   epistemicLenses: ["presumed_still_there"], povAuthorityGrants: ["property_access"],
   hostEngines: ["WorkspaceShell", "TransferAndSlotBoard"],
+  artifactContracts: [],
   mapOverlayProjections: [],
   pressureEmitters: [],
 };

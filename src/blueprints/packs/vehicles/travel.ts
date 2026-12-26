@@ -1,10 +1,33 @@
-// CORE §§3.3, 9.3. Boarding changes a physical parent once. Occupants
+// CORE §§3.3, 9.3, 15.4. Boarding changes a physical parent once. Occupants
 // follow that parent or its mobile interior until a verified disembarkation.
 export const travel = `
 function describe(v) {
-  return {...v,statusLabel:v.seized ? "Seized" : labelFor(v.status)};
+  return {...v,lens:"legal_omniscient",statusLabel:v.seized ? "Seized" : labelFor(v.status)};
 }
-async function registerVehicle(args) {
+const sightingKey = (vehicleRecordId,actorId) => JSON.stringify([vehicleRecordId,actorId]);
+async function lastSighting(vehicleRecordId,actorId) {
+  const row=(await bp.get("vehicle_sightings",sightingKey(vehicleRecordId,actorId)))?.data;
+  if (row?.ownerEntityId===actorId && row.vehicleRecordId===vehicleRecordId) return row;
+}
+async function observe(v,observers,witnessedByEntityIds=[]) {
+  const people = new Set(observers);
+  for (const id of witnessedByEntityIds) if (!people.has(id)) {
+    await live(id,"person");
+    people.add(id);
+  }
+  if (!v.placeId) {
+    if (witnessedByEntityIds.length) throw Error("Place the vehicle before recording a sighting.");
+    return;
+  }
+  const {vehicleRecordId,vehicleEntityId,label,propulsion,fuelPct,conditionPct,statusLabel} = v;
+  for (const ownerEntityId of people) {
+    const sightingId = sightingKey(vehicleRecordId,ownerEntityId);
+    await bp.put("vehicle_sightings",sightingId,{sightingId,vehicleRecordId,vehicleEntityId,ownerEntityId,
+      label,propulsion,fuelPct,conditionPct,statusLabel,geometry:v.position,observedPlaceId:v.placeId,
+      observedPlaceLabel:v.placeLabel,observedTurnSeq:input.asOfTurnSeq,observedClockMs:clockMs});
+  }
+}
+async function registerVehicle({creatorEntityId,witnessedByEntityIds,...args}) {
   const vehicleRecordId=args.vehicleRecordId ?? key("vehicle");
   await fresh("fleet_records",vehicleRecordId);
   const vehicle=await live(args.vehicleEntityId,"vehicle");
@@ -17,15 +40,20 @@ async function registerVehicle(args) {
     if (cabin.place?.mobileFrameEntityId!==vehicle.entityId || cabin.place.parentPlaceIds.length || placeId===cabin.entityId)
       throw Error("Choose the mobile interior belonging to this vehicle.");
   }
-  if (args.ownerEntityId && !["person","collective"].includes((await bp.readEntity(args.ownerEntityId))?.kind))
+  const owner=args.ownerEntityId && await bp.readEntity(args.ownerEntityId);
+  if (args.ownerEntityId && !["person","collective"].includes(owner?.kind))
     throw Error("Select a person or group as owner.");
+  const observers=[];
+  if (owner?.kind==="person") observers.push(owner.entityId);
+  if (creatorEntityId) observers.push((await live(creatorEntityId,"person")).entityId);
   if (!here && placeId && vehicle.physicalParent) throw Error("Remove the vehicle from storage first.");
   const arrival=!here && placeId ? await bp.arrivalPose(vehicle.entityId,placeId) : undefined;
   const pose=arrival ?? vehicle.physicalParent?.pose;
   const data=describe({odometerKm:0,...args,vehicleRecordId,placeId,placeLabel:place?.canonicalName ?? "Unplaced",
-    position:pose?.posM,lastKnownTurn:pose && input.asOfTurnSeq,
+    position:pose?.posM,
     status:args.conditionPct===0 ? "disabled" : args.status ?? "parked",seized:false});
   const result=await save("fleet_records",vehicleRecordId,data,"Registered "+data.label);
+  await observe(data,observers,witnessedByEntityIds);
   if (arrival) result.entityPatches=[{entityId:vehicle.entityId,physicalParent:{mode:"at_place",pose:arrival}}];
   return result;
 }
@@ -35,11 +63,27 @@ async function vehicleAt(vehicleRecordId) {
   if (!v.placeId || entity.physicalParent?.pose?.placeId!==v.placeId) throw Error("Check the current location before continuing.");
   if (v.interiorPlaceId && (await live(v.interiorPlaceId,"place")).place?.mobileFrameEntityId!==v.vehicleEntityId)
     throw Error("Check the vehicle interior.");
-  return {...v,position:entity.physicalParent.pose.posM,lastKnownTurn:input.asOfTurnSeq};
+  return {...v,position:entity.physicalParent.pose.posM};
 }
 function aboard(v,person) {
   const p=person.physicalParent;
   return v.interiorPlaceId ? p?.pose?.placeId===v.interiorPlaceId : p?.mode==="inside" && p.parentEntityId===v.vehicleEntityId;
+}
+async function occupants(v,moving=false) {
+  const seats=[],observers=[];
+  for await (const seat of rows("passengers",{parentRecordId:v.vehicleRecordId,statusKey:"boarded"})) {
+    const actor=await bp.readEntity(seat.actorEntityId);
+    const here=actor?.kind==="person" && actor.aliveOrIntact && actor.presence!=="away" && aboard(v,actor);
+    // An inconsistent seat must be reconciled before travel. At a stop it
+    // still occupies capacity but cannot witness or prevent someone leaving.
+    if (here) observers.push(actor.entityId);
+    else if (moving) throw Error("Check the passenger list against the people aboard.");
+    seats.push({seat,actor});
+  }
+  return {seats,observers};
+}
+function present(v,actor) {
+  return aboard(v,actor) || !!v.placeId && actor.physicalParent?.pose?.placeId===v.placeId;
 }
 function moved(entityId) {
   return {type:"pose_move",phase:"onEvent",entityId};
@@ -61,7 +105,13 @@ async function authorizedRide(actorId,vehicleRecordId,leaving=false) {
 }
 async function select_active_ride({actorId,vehicleRecordId}) {
   const v=await authorizedRide(actorId,vehicleRecordId);
-  return save("active_rides",actorId,{ownerEntityId:actorId,vehicleRecordId},"Chose "+v.label);
+  const known=await lastSighting(vehicleRecordId,actorId);
+  if (!known) {
+    const actor=await live(actorId,"person");
+    if (!present(v,actor)) throw Error("Choose a vehicle you have seen or meet it at a stop.");
+    await observe(await vehicleAt(vehicleRecordId),[actorId]);
+  }
+  return save("active_rides",actorId,{ownerEntityId:actorId,vehicleRecordId},"Chose "+(known?.label ?? v.label));
 }
 async function board_or_disembark({actorId,vehicleRecordId,action,role}) {
   const leaving=action==="disembark";
@@ -76,11 +126,11 @@ async function refuel_or_maintain({actorId,vehicleRecordId,action,amountPct}) {
   const v=await authorizedRide(actorId,vehicleRecordId);
   vehicleRecordId=v.vehicleRecordId;
   const actor=await live(actorId,"person");
-  if (v.status==="in_transit" || !aboard(v,actor) && actor.physicalParent?.pose?.placeId!==v.placeId)
+  if (v.status==="in_transit" || !present(v,actor))
     throw Error("Meet the vehicle at a stop.");
   if (action==="repair" && v.conditionPct===100) throw Error("No repairs are needed.");
-  const result=action==="refuel" ? await refuelOrCharge({vehicleRecordId,amountPct}) :
-    await serviceVehicle({vehicleRecordId,action,amountPct});
+  const result=action==="refuel" ? await refuelOrCharge({vehicleRecordId,amountPct,actorEntityId:actorId}) :
+    await serviceVehicle({vehicleRecordId,action,amountPct,actorEntityId:actorId});
   const {fuelPct,conditionPct}=result.output;
   return {...result,output:{vehicleRecordId,fuelPct,conditionPct}};
 }
@@ -93,13 +143,28 @@ async function log_trip(request) {
 async function recordJourney({actorId,driverEntityId,vehicleRecordId,destinationPlaceId,distanceKm,note}) {
   const v=await authorizedRide(actorId,vehicleRecordId);
   vehicleRecordId=v.vehicleRecordId;
+  // A saved selection is not proof of presence. A remote dispatcher
+  // may send a driver from a known stop, but does not see the arrival.
+  const actor=await live(actorId,"person");
+  const riding=aboard(v,actor);
+  if (actorId===driverEntityId) {
+    if (!riding) throw Error("Take the driver's seat before logging this trip.");
+  } else if (!present(v,actor)) {
+    const known=await lastSighting(vehicleRecordId,actorId);
+    if (!known || known.observedPlaceId!==v.placeId) throw Error("Confirm the departure stop with the driver.");
+  } else if (!riding) {
+    await observe(await vehicleAt(vehicleRecordId),[actorId]);
+  }
   const result=await moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,driverEntityId});
   const tripId=key("trip");
   const output={tripId,vehicleRecordId,ownerEntityId:actorId,driverEntityId,fromPlaceId:v.placeId,destinationPlaceId,
-    distanceKm,odometerKm:result.output.odometerKm,fuelUsedPct:v.fuelPct-result.output.fuelPct,
-    worldClockMs:input.clockMs,turn:input.asOfTurnSeq,note};
+    distanceKm,worldClockMs:input.clockMs,turn:input.asOfTurnSeq,note};
+  if (riding) {
+    output.odometerKm=result.output.odometerKm;
+    output.fuelUsedPct=v.fuelPct-result.output.fuelPct;
+  }
   await bp.put("trip_logs",tripId,output);
-  return {...result,output};
+  return {...result,output,wordedSummary:riding ? result.wordedSummary : "Dispatched " + v.label};
 }
 async function mayDrive(v,actor) {
   if (v.useGrants?.length && actor.entityId!==v.ownerEntityId && !v.useGrants.includes(actor.entityId) &&
@@ -109,19 +174,16 @@ async function mayDrive(v,actor) {
   if (actor.competence?.domains?.[domain]?.tier==="untrained" || actor.competence?.hardLimitations?.includes(domain))
     throw Error("Choose a trained driver.");
 }
-async function boardPassenger(args) {
+async function boardPassenger({witnessedByEntityIds,...args}) {
   const {actorEntityId,vehicleRecordId,role}=args;
   const actor=await live(actorEntityId,"person"),v=await vehicleAt(vehicleRecordId);
   if (v.seized || v.status!=="parked" || actor.physicalParent?.pose?.placeId!==v.placeId || actor.attributes?.aboardVehicleId)
     throw Error("Meet the vehicle at its stop before boarding.");
   if (await bp.count("passengers",{filters:{ownerEntityId:actorEntityId,statusKey:"boarded"}}))
     throw Error("This person is already aboard.");
-  let count=0;
-  for await (const p of rows("passengers",{parentRecordId:vehicleRecordId,statusKey:"boarded"})) {
-    if (role==="driver" && p.role==="driver") throw Error("There is already a driver.");
-    count++;
-  }
-  if (count>=v.passengerSeatCount) throw Error("There is no more room aboard.");
+  const {seats,observers}=await occupants(v);
+  if (role==="driver" && seats.some(p=>p.seat.role==="driver")) throw Error("There is already a driver.");
+  if (seats.length>=v.passengerSeatCount) throw Error("There is no more room aboard.");
   if (role==="driver") await mayDrive(v,actor);
   const seatAssignmentId=args.seatAssignmentId ?? key("aboard");
   await fresh("passengers",seatAssignmentId);
@@ -129,40 +191,47 @@ async function boardPassenger(args) {
   const physicalParent=v.interiorPlaceId ?
     {mode:"at_place",pose:{...await bp.arrivalPose(actorEntityId,v.interiorPlaceId),posture:"seated",anchorZone:role}} :
     {mode:"inside",parentEntityId:v.vehicleEntityId,slot:role};
+  await observe(v,[actorEntityId,...observers],witnessedByEntityIds);
   return {...await save("passengers",seatAssignmentId,data,actor.canonicalName+" boarded "+v.label),
     entityPatches:[{entityId:actorEntityId,physicalParent,attributes:{aboardVehicleId:v.vehicleEntityId}}],emitEvents:[moved(actorEntityId)]};
 }
-async function disembarkPassenger({actorEntityId,vehicleRecordId}) {
+async function disembarkPassenger({actorEntityId,vehicleRecordId,witnessedByEntityIds}) {
   const actor=await live(actorEntityId,"person"),v=await vehicleAt(vehicleRecordId);
-  const filters={ownerEntityId:actorEntityId,parentRecordId:vehicleRecordId,statusKey:"boarded"};
-  const p=(await bp.query("passengers",{filters,limit:2})).items[0]?.data;
+  const {seats,observers}=await occupants(v);
+  const p=seats.find(p=>p.seat.actorEntityId===actorEntityId)?.seat;
   if (v.status==="in_transit" || !p || !aboard(v,actor)) throw Error("Disembark at the next stop.");
   const pose={...await bp.arrivalPose(actorEntityId,v.placeId),posture:"standing"};
   const data={...p,status:"disembarked",placeId:v.placeId,placeLabel:v.placeLabel};
+  await observe(v,observers,witnessedByEntityIds);
   return {...await save("passengers",p.seatAssignmentId,data,actor.canonicalName+" left "+v.label),
     entityPatches:[{entityId:actorEntityId,physicalParent:{mode:"at_place",pose},attributes:{aboardVehicleId:null}}],
     emitEvents:[moved(actorEntityId)]};
 }
-async function refuelOrCharge({vehicleRecordId,amountPct}) {
+async function serviceObservers(v,actorEntityId,witnessedByEntityIds) {
+  const {observers}=await occupants(v);
+  if (actorEntityId) {
+    if (!present(v,await live(actorEntityId,"person"))) throw Error("Meet the vehicle at a stop.");
+    observers.push(actorEntityId);
+  }
+  await observe(v,observers,witnessedByEntityIds);
+}
+async function refuelOrCharge({vehicleRecordId,amountPct,actorEntityId,witnessedByEntityIds}) {
   const v=await vehicleAt(vehicleRecordId);
   if (v.status==="in_transit" || v.propulsion==="sail" || v.fuelPct===100) throw Error("This vehicle cannot be refueled here.");
-  return save("fleet_records",vehicleRecordId,{...v,fuelPct:Math.min(100,v.fuelPct+amountPct)},
+  const data=describe({...v,fuelPct:Math.min(100,v.fuelPct+amountPct)});
+  await serviceObservers(data,actorEntityId,witnessedByEntityIds);
+  return save("fleet_records",vehicleRecordId,data,
     v.propulsion==="electric" ? "Charged "+v.label : "Refueled "+v.label);
 }
-async function moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,fuelUsedPct,driverEntityId}) {
+async function moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,fuelUsedPct,driverEntityId,witnessedByEntityIds}) {
   const v=await vehicleAt(vehicleRecordId);
   if (v.seized || !["parked","in_transit"].includes(v.status) || !v.conditionPct ||
     destinationPlaceId===v.placeId || destinationPlaceId===v.interiorPlaceId) throw Error("Check departure and destination.");
   const place=await live(destinationPlaceId,"place");
-  const people=[];
-  for await (const p of rows("passengers",{parentRecordId:vehicleRecordId,statusKey:"boarded"})) {
-    const actor=await live(p.actorEntityId,"person");
-    if (!aboard(v,actor)) throw Error("Check the passenger list against the people aboard.");
-    if (p.role==="driver") await mayDrive(v,actor);
-    people.push(p);
-  }
-  if (!people.some(p=>p.role==="driver" && (!driverEntityId || driverEntityId===p.actorEntityId)))
-    throw Error("A driver must be at the controls.");
+  const {seats,observers:riders}=await occupants(v,true);
+  const driver=seats.find(p=>p.seat.role==="driver" && (!driverEntityId || driverEntityId===p.seat.actorEntityId));
+  if (!driver) throw Error("A driver must be at the controls.");
+  await mayDrive(v,driver.actor);
   const rate=v.fuelPerKm ?? (v.propulsion==="electric" ? 0.18 : 0.09);
   const used=fuelUsedPct ?? (v.propulsion==="sail" ? 0 : 100*distanceKm*rate/(v.fuelCapacity ?? 100));
   const wear=distanceKm*(v.wearPerKm ?? 0.01);
@@ -171,13 +240,14 @@ async function moveVehicle({vehicleRecordId,destinationPlaceId,distanceKm,fuelUs
   const pose=await bp.arrivalPose(v.vehicleEntityId,destinationPlaceId);
   const placeLabel=place.canonicalName;
   const data=describe({...v,placeLabel,placeId:destinationPlaceId,fuelPct:v.fuelPct-used,
-    position:pose.posM,lastKnownTurn:input.asOfTurnSeq,
+    position:pose.posM,
     odometerKm:(v.odometerKm ?? 0)+distanceKm,conditionPct:v.conditionPct-wear,status:wear===v.conditionPct ? "disabled" : "parked"});
-  for (const p of people) await bp.put("passengers",p.seatAssignmentId,{...p,placeId:destinationPlaceId,placeLabel});
+  for (const {seat} of seats) await bp.put("passengers",seat.seatAssignmentId,{...seat,placeId:destinationPlaceId,placeLabel});
+  await observe(data,riders,witnessedByEntityIds);
   const time=v.cruiseSpeedKph ? " · "+Math.ceil(60*distanceKm/v.cruiseSpeedKph)+" minutes" : "";
   return {...await save("fleet_records",vehicleRecordId,data,v.label+" reached "+placeLabel+" · "+distanceKm+" km"+time),
     entityPatches:[{entityId:v.vehicleEntityId,physicalParent:{mode:"at_place",pose}}],
-    emitEvents:[moved(v.vehicleEntityId),...people.map(p=>moved(p.actorEntityId))]};
+    emitEvents:[moved(v.vehicleEntityId),...riders.map(moved)]};
 }
 async function setCompartment(args) {
   const compartmentId=args.compartmentId ?? key("compartment");
@@ -210,7 +280,7 @@ async function stashInCompartment({compartmentId,itemEntityId,actorEntityId}) {
   return {...await save("compartments",compartmentId,data,"Loaded "+item.canonicalName+" in "+c.label),
     entityPatches:[{entityId:itemEntityId,physicalParent:{mode:"inside",parentEntityId:v.vehicleEntityId,slot:"cargo"}}]};
 }
-async function serviceVehicle({vehicleRecordId,action,amountPct,buyerEntityId,note}) {
+async function serviceVehicle({vehicleRecordId,action,amountPct,buyerEntityId,note,actorEntityId,witnessedByEntityIds}) {
   const v=await vehicleAt(vehicleRecordId);
   if (action==="purchase") {
     await live(buyerEntityId,"person","collective");
@@ -225,7 +295,9 @@ async function serviceVehicle({vehicleRecordId,action,amountPct,buyerEntityId,no
     v.conditionPct=Math.min(100,Math.max(0,v.conditionPct+(action==="repair" ? amountPct : -amountPct)));
   }
   v.status=v.conditionPct && !v.seized ? "parked" : "disabled";
-  return save("fleet_records",vehicleRecordId,describe(v),labelFor(action)+" · "+v.label+(note ? " · "+note : ""));
+  const data=describe(v);
+  await serviceObservers(data,actorEntityId,witnessedByEntityIds);
+  return save("fleet_records",vehicleRecordId,data,labelFor(action)+" · "+v.label+(note ? " · "+note : ""));
 }
 async function maintain(event) {
   const v=(await bp.query("fleet_records",{filters:{uniqueKey:event.entityId},limit:2})).items[0]?.data;
@@ -236,11 +308,15 @@ async function maintain(event) {
   v.conditionPct=Math.max(0,v.conditionPct-days*0.1);
   if (!v.conditionPct) v.status="disabled";
   const salienceSignals=[];
-  if (v.ownerEntityId && (await bp.readEntity(v.ownerEntityId))?.kind==="person") {
-    const alert=text=>salienceSignals.push({actorId:v.ownerEntityId,emitterId:"vehicle_alert",text});
-    if (v.propulsion!=="sail" && v.fuelPct<=10) alert(v.label+" is almost out of power.");
-    if (v.conditionPct<=15) alert(v.label+" needs repairs.");
+  const data=describe(v);
+  const owner=v.ownerEntityId && await bp.readEntity(v.ownerEntityId);
+  if (owner?.kind==="person" && owner.aliveOrIntact && owner.presence!=="away" && aboard(v,owner)) {
+    const current=await vehicleAt(v.vehicleRecordId);
+    await observe({...data,position:current.position},[owner.entityId]);
+    const alert=state=>salienceSignals.push({actorId:owner.entityId,emitterId:"vehicle_alert",text:v.label+" · "+state});
+    if (v.propulsion!=="sail" && v.fuelPct<=10) alert("low_fuel");
+    if (v.conditionPct<=15) alert("vehicle_damage");
   }
-  return {...await save("fleet_records",v.vehicleRecordId,describe(v),"Daily wear · "+v.label),salienceSignals};
+  return {...await save("fleet_records",v.vehicleRecordId,data,"Daily wear · "+v.label),salienceSignals};
 }
 `;

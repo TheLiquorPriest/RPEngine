@@ -93,9 +93,10 @@ const skyMap: NodeOf<"ParcelMap"> = {
     { id: "wind", label: "Wind", metricKey: "wind" }, { id: "sound", label: "Background noise", metricKey: "sound" }],
 };
 export const weatherV53Meta: PackV53Meta = {
-  workspaceAppId: "atlas-maps", suiteId: "spatial_world",
+  workspaceAppId: "atlas-maps", secondaryWorkspaceAppIds: ["caseboard-vows-calendar"], suiteId: "spatial_world",
   epistemicLenses: ["witnessed_only", "public_territory"], povAuthorityGrants: [],
   hostEngines: ["MapCanvas"],
+  artifactContracts: [],
   mapOverlayProjections: [
     {layerId:"local_weather",label:"Local weather",tableId:"sensory_conditions",geometryField:"placeId",
       placeRefField:"placeId",fogPolicy:"public_territory"},

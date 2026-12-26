@@ -3,19 +3,21 @@ import { arr, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, natural, panel, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
+import type { PackV53Meta } from "../v53-domain";
 import { investigationSource } from "./domain";
 
 const id = "investigations-mysteries";
 export const v53Meta = {
+  epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "investigations", workspaceAppId: "caseboard-vows-calendar", mapOverlayProjections: [],
   graphCanvas: { mode: "caseboard", tableId: "clue_pins", edgeTableId: "evidence_edges",
     fromField: "fromPinId", toField: "toPinId", labelField: "label", xField: "posX", yField: "posY" },
   artifactContracts: [{ archetype: "CaseExhibit", tableId: "clue_pins", witnessField: "visibleToEntityIds", sourceField: "sourceRef" }],
   pressureEmitters: [{ emitterId: "open_contradiction", tableId: "working_hypotheses",
-    actorField: "ownerEntityId", field: "contradictionNote" }],
+    actorField: "ownerEntityId", lens: "personal", templateKey: "open_contradiction", fields: ["contradictionNote"],
+    requires: { contradictionNote: { present: true } } }],
   povAuthorityGrants: [],
-} as const satisfies BlueprintWorkspaceMeta;
+} as const satisfies PackV53Meta;
 
 const boardFields = { ownerEntityId: text, title: text, focusQuestion: text };
 const board = obj({ ...boardFields, boardId: text, status: oneOf(["open","closed"]), nextRow: natural });

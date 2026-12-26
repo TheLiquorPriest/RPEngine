@@ -54,7 +54,7 @@ export const economyModernBankingV53Meta: PackV53Meta = {
     { emitterId:"card_pressure",tableId:"banking_facilities",lens:"presumed_self",
       templateKey:"statement_due",fields:["label","statementDay","dueDay","autopayMode"] },
   ],
-  artifacts: [
+  artifactContracts: [
     { archetype:"ReceiptLedger",artifactKind:"card_decline",tableId:"payment_cards",fields:["network","last4","label"] },
     { archetype:"ReceiptLedger",artifactKind:"statement",tableId:"banking_facilities",
       fields:["institution","statementDay","dueDay","autopayLabel"] },

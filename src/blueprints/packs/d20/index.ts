@@ -88,6 +88,7 @@ export const d20V53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
   epistemicLenses: ["personal"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  artifactContracts: [],
   mapOverlayProjections: [],
   pressureEmitters: [],
 };

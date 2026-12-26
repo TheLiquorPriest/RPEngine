@@ -92,6 +92,7 @@ export const combatV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
   epistemicLenses: ["personal", "witnessed_only", "wound_band"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid", "MapCanvas"],
+  artifactContracts: [],
   mapOverlayProjections: [
     {layerId:"tactical",label:"Visible combatants",tableId:"combat_sightings",geometryField:"posM",
       placeRefField:"placeId",fogPolicy:"witnessed_only"},

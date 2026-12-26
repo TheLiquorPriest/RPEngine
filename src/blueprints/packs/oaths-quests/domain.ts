@@ -12,6 +12,9 @@ async function storeVow(c,summary) {
   if (c.geometry && !c.placeId) throw Error("Choose a place for the map marker.");
   if (c.kind.startsWith("favor_") && (!c.counterpartyEntityId || c.counterpartyEntityId === c.holderEntityId))
     throw Error("Choose who owes or holds this favor.");
+  c.pendingDueClockMs = c.status === "active" && !c.overdue ? c.dueClockMs : undefined;
+  c.pressureGroup = c.lens === "presumed_self" && c.status === "active" && c.dueClockMs != null
+    ? (c.kind.startsWith("favor_") ? "favor_due" : "vow_due") : undefined;
   const result = await save("commitment_records",c.commitmentId,c,summary);
   return {...result,horizonUpdates:[horizon(c)]};
 }
@@ -64,23 +67,21 @@ async function updateMilestone() {
 }
 async function deadlines() {
   const actorId = event.entityId;
-  const horizonUpdates = [], urgent = new Map();
-  for await (const c of rows("commitment_records",{ownerEntityId:actorId,statusKey:"active"})) {
-    if (c.dueClockMs == null) continue;
-    const due = c.dueClockMs <= clockMs;
-    if (due && !c.overdue) {
-      c.overdue = true;
-      await bp.put("commitment_records",c.commitmentId,c);
-      horizonUpdates.push(horizon(c));
-    }
-    if (c.lens !== "presumed_self") continue;
-    const emitterId = c.kind.startsWith("favor_") ? "favor_due" : "vow_due";
-    const prior = urgent.get(emitterId);
-    if (!prior || c.dueClockMs < prior.dueClockMs) urgent.set(emitterId,c);
+  const horizonUpdates = [], salienceSignals = [];
+  // A horizon update costs a second write in this same envelope.
+  for (const c of await dueBatch("commitment_records","pendingDueClockMs",16)) {
+    c.overdue = true;
+    delete c.pendingDueClockMs;
+    await bp.put("commitment_records",c.commitmentId,c);
+    horizonUpdates.push(horizon(c));
   }
-  const salienceSignals = Array.from(urgent,([emitterId,c]) => ({actorId,emitterId,
-    text:c.title + (c.overdue ? " is overdue. " : " is coming due. ") + c.termsSummary}));
-  return {horizonUpdates,salienceSignals,output:{newlyDue:horizonUpdates.length},
+  for (const emitterId of ["favor_due","vow_due"]) {
+    const c = await firstDeadline("commitment_records",emitterId);
+    if (c?.lens === "presumed_self") salienceSignals.push({actorId,emitterId,
+      text:c.title + " · " + (c.overdue ? "overdue" : "due")});
+  }
+  const hasMore = (await dueBatch("commitment_records","pendingDueClockMs",1)).length > 0;
+  return {horizonUpdates,salienceSignals,output:{newlyDue:horizonUpdates.length,hasMore},
     wordedSummary:"Commitments reaching their deadline · " + horizonUpdates.length};
 }
 `;

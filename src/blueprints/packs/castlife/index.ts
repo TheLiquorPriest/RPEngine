@@ -108,6 +108,7 @@ export const castlifeV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
   epistemicLenses: ["personal", "active_office", "witnessed_only"], povAuthorityGrants: ["roster_assign"],
   hostEngines: ["WorkspaceShell"],
+  artifactContracts: [],
   mapOverlayProjections: [],
   pressureEmitters: [
     {emitterId:"retinue_duty",tableId:"retinue_members",lens:"witnessed_only",templateKey:"retinue_duty",

@@ -31,6 +31,9 @@ async function channel(actor, create, receiving = false) {
   return {threadId,deviceId:d.deviceId,ownerEntityId:owner,title:args.title,medium:d.medium,
     participantEntityIds:participants,unreadCount:0,muted:false,pinned:false,lastMessageClockMs:clockMs};
 }
+async function recordWitnesses(messageId,visibleToEntityIds) {
+  await bp.put("message_witnesses",messageId,{messageId,lens:"legal_omniscient",visibleToEntityIds});
+}
 async function append(t, sender, visibleToEntityIds, incoming) {
   const {ownerEntityId,threadId,participantEntityIds} = t;
   if (!participantEntityIds.includes(sender) || !visibleToEntityIds.includes(ownerEntityId))
@@ -40,12 +43,14 @@ async function append(t, sender, visibleToEntityIds, incoming) {
   const unread = incoming && ownerEntityId !== sender;
   if (unread) t.unreadCount = safe(t.unreadCount + 1);
   await bp.put("channel_threads",threadId,{...t,lastMessageClockMs:clockMs});
-  const m = {threadId,threadTitle:t.title,messageId,ownerEntityId,senderEntityId:sender,visibleToEntityIds,clockMs,body:args.body,
+  const m = {threadId,threadTitle:t.title,messageId,ownerEntityId,senderEntityId:sender,
+    visibleToEntityIds:[ownerEntityId],clockMs,body:args.body,messageIndex:args.messageIndex ?? 0,
     sourceArtifactId:args.sourceArtifactId,status:incoming ? "delivered" : "queued",inboxState:unread ? "unread" : "outgoing"};
   const result = await save("message_records",messageId,m,(incoming ? "Delivered to " : "Queued for ") + t.title + ".");
+  if (incoming) await recordWitnesses(messageId,visibleToEntityIds);
   if (unread && !t.muted) {
     await bp.readEntity(ownerEntityId);
-    result.salienceSignals = [{actorId:ownerEntityId,emitterId:"unread_alert",text:t.title + " · A message is waiting for me."}];
+    result.salienceSignals = [{actorId:ownerEntityId,emitterId:"unread_alert",text:t.title + " · unread"}];
   }
   return result;
 }
@@ -58,9 +63,19 @@ async function deliver() {
     const m = await find("message_records",args.messageId);
     const states = ["queued","sent","delivered","read"];
     if (m.inboxState !== "outgoing" || states.indexOf(args.status) <= states.indexOf(m.status)
-        || m.sourceArtifactId && args.sourceArtifactId && m.sourceArtifactId !== args.sourceArtifactId)
+        || m.sourceArtifactId && (args.sourceArtifactId && m.sourceArtifactId !== args.sourceArtifactId ||
+          args.messageIndex != null && (m.messageIndex ?? 0) !== args.messageIndex))
       throw Error("Choose a later receipt for the same outgoing message.");
-    return save("message_records",m.messageId,{...m,...args},"Message " + args.status + ".");
+    const result = await save("message_records",m.messageId,{...m,status:args.status,
+      sourceArtifactId:m.sourceArtifactId ?? args.sourceArtifactId,messageIndex:args.messageIndex ?? m.messageIndex ?? 0,
+      visibleToEntityIds:[m.ownerEntityId]},"Message " + args.status + ".");
+    if (args.visibleToEntityIds) {
+      const prior = (await bp.get("message_witnesses",m.messageId))?.data;
+      const witnesses = new Set(prior?.visibleToEntityIds ?? m.visibleToEntityIds);
+      for (const id of args.visibleToEntityIds) witnesses.add(id);
+      await recordWitnesses(m.messageId,Array.from(witnesses));
+    }
+    return result;
   }
   const t = await channel(null,true,true);
   return append(t,args.senderEntityId,args.visibleToEntityIds,true);
@@ -73,7 +88,8 @@ async function markRead() {
   for (const {data:m} of page.items) {
     if (m.ownerEntityId !== t.ownerEntityId || !m.visibleToEntityIds.includes(t.ownerEntityId))
       throw Error("This message belongs to a different inbox.");
-    await bp.put("message_records",m.messageId,{...m,status:"read",inboxState:"read"});
+    await bp.put("message_records",m.messageId,{...m,messageIndex:m.messageIndex ?? 0,
+      visibleToEntityIds:[t.ownerEntityId],status:"read",inboxState:"read"});
   }
   t.unreadCount -= page.items.length;
   if ((t.unreadCount > 0) !== Boolean(page.nextCursor)) throw Error("Refresh the inbox to check the unread count.");
@@ -88,21 +104,37 @@ async function preferences() {
 }
 async function queueNotice() {
   const {actorEntityId,...notice} = args;
-  await requireOffice(actorEntityId,notice.collectiveEntityId,["comms_broadcast","speak_for"],[]);
+  if (!await holdsOfficeIn(actorEntityId,notice.collectiveEntityId,"comms_broadcast",notice.collectiveEntityId))
+    throw Error("You need permission to publish for this organization.");
   const broadcastId = key("notice");
   return save("broadcast_feeds",broadcastId,{...notice,broadcastId,ownerEntityId:actorEntityId,
     status:"queued",visibleToEntityIds:[actorEntityId]},"Queued " + notice.headline + " for publication.");
 }
 async function publish() {
   const old = args.broadcastId && await find("broadcast_feeds",args.broadcastId);
-  if (old) {
-    if (old.status !== "queued") throw Error("This notice has already been published.");
-    await requireOffice(old.ownerEntityId,old.collectiveEntityId,["comms_broadcast","speak_for"],[]);
-  }
+  const continuing = old?.lens === "legal_omniscient" && old.hasMore;
+  if (old && (args.visibleToEntityIds ? old.status !== "queued" : !continuing))
+    throw Error("Choose a queued notice or a publication awaiting delivery.");
   const broadcastId = args.broadcastId ?? key("broadcast");
-  const item = {...old,...args,broadcastId,status:"published",publishedClockMs:clockMs};
-  // The author of the queued copy isn't necessarily in the publication audience.
-  delete item.ownerEntityId;
-  return save("broadcast_feeds",broadcastId,item,"Published " + item.headline + ".");
+  const publisherEntityId = continuing ? old.publisherEntityId : old?.ownerEntityId;
+  if (old?.collectiveEntityId &&
+      !await holdsOfficeIn(publisherEntityId,old.collectiveEntityId,"comms_broadcast",old.collectiveEntityId))
+    throw Error("The publisher needs a current appointment with permission to publish.");
+  const visibleToEntityIds = continuing ? old.visibleToEntityIds : args.visibleToEntityIds;
+  const {recipients,nextRecipientIndex,hasMore} = recipientBatch(visibleToEntityIds,old?.nextRecipientIndex);
+  // Project from a fixed list of public fields. Neither the signer nor the
+  // delivery cursor nor any other witness belongs in a reader's copy.
+  const {outletLabel,medium,headline,body,audienceScope,collectiveEntityId} = old || args;
+  const publication = {outletLabel,medium,headline,body,audienceScope,collectiveEntityId,status:"published",
+    sourceArtifactId:old?.sourceArtifactId ?? args.sourceArtifactId,publishedClockMs:old?.publishedClockMs ?? clockMs};
+  const item = {...publication,broadcastId,lens:"legal_omniscient",copyScope:"master",publisherEntityId,
+    visibleToEntityIds,nextRecipientIndex,hasMore};
+  const result = await save("broadcast_feeds",broadcastId,item,hasMore ? "Delivery in progress · " + headline : "Published " + headline + ".");
+  for (const observerEntityId of recipients) {
+    const copy = key("broadcast");
+    await bp.put("broadcast_feeds",copy,{...publication,broadcastId:copy,copyScope:"reader:" + observerEntityId,
+      ownerEntityId:observerEntityId,visibleToEntityIds:[observerEntityId]});
+  }
+  return result;
 }
 `;

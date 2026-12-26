@@ -1,20 +1,23 @@
 // CORE §§9, 15.4 and UX §13.3. Projects track resources set aside and spent, distinct from a bank transfer.
-import { arr, bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { arr, bool, lit, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, names, natural, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
+import { tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { endeavorSource } from "./domain";
 
 const id = "endeavors-crafting";
 export const v53Meta = {
+  epistemicLenses: ["personal"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "endeavors", workspaceAppId: "character-vitality-endeavors",
   mapOverlayProjections: [], artifactContracts: [], povAuthorityGrants: [],
   pressureEmitters: [
-    { emitterId: "endeavor_deadline", tableId: "endeavor_projects", actorField: "ownerEntityId", field: "dueClockMs" },
-    { emitterId: "material_shortage", tableId: "endeavor_projects", actorField: "ownerEntityId", field: "shortage" },
+    { emitterId: "endeavor_deadline", tableId: "endeavor_projects", actorField: "ownerEntityId", lens: "personal",
+      templateKey: "endeavor_deadline", fields: ["title", "dueClockMs"], requires: { status: "active", dueClockMs: { present: true } } },
+    { emitterId: "material_shortage", tableId: "endeavor_projects", actorField: "ownerEntityId", lens: "personal",
+      templateKey: "material_shortage", fields: ["title", "shortage"], requires: { status: "active", shortage: { present: true } } },
   ],
-} as const satisfies BlueprintWorkspaceMeta;
+} as const satisfies PackV53Meta;
 
 const material = obj({ label: text, quantity: positive });
 const recipeFields = {
@@ -33,6 +36,7 @@ const project = obj({
   ...fields, projectId: text, ownerEntityId: text, filled: natural, segments: positive, collaboratorEntityIds: names,
   allocatedBudgetMinor: natural, spentMinor: natural, allocatedMaterials: arr(material), consumedMaterials: arr(material),
   requiredMaterials: arr(material), shortage: opt(text), nextStepClockMs: opt(integer),
+  pendingStepClockMs: opt(integer), remainingSteps: opt(natural), pressureGroup: opt(lit("material_shortage")),
   status: oneOf(["active","ready","completed"]), outputLabel: opt(text), outputEntityId: opt(text), progress: text,
 });
 const step = obj({ stepId: text, projectId: text, ordinal: positive, label: text, completed: bool(), note: opt(text) });
@@ -40,11 +44,11 @@ const own = { projectId: text, actorEntityId: text };
 
 export const endeavorsCraftingBlueprint = defineBlueprint({
   ...rules(id, "Projects and crafting", "Plan work, gather supplies, share tasks and see what remains."),
-  components: [], guestSource: guestTools + endeavorSource,
+  components: [], guestSource: guestTools + tickGuestHelper + endeavorSource,
   tables: [
     defineBlueprintTable({ tableId: "endeavor_projects", schema: project, uniqueBy: "projectId",
       indexMap: { ownerEntityId: "ownerEntityId", placeId: "workshopPlaceId", statusKey: "status",
-        sortText: "title", numA: "filled", numB: "nextStepClockMs" },
+        sortText: "title", parentRecordId: "pressureGroup", numA: "pendingStepClockMs", numB: "dueClockMs" },
       refs: [entity("ownerEntityId"),entity("workshopPlaceId"),entity("outputEntityId"),record("recipeId","recipes_blueprints")],
       omnibarIndex: { label: "title", subtitle: "progress" } }),
     defineBlueprintTable({ tableId: "recipes_blueprints", schema: knownRecipe, uniqueBy: "recipeId",

@@ -3,23 +3,24 @@ import { arr, bool, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, link, natural, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
-import { officeSource, propertySource } from "./domain";
+import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
+import { propertySource } from "./domain";
 
 const id = "properties-strongholds";
-const grants = ["property_access", "enter_restricted_place"] as const;
 export const v53Meta = {
+  epistemicLenses: ["last_known_turn", "personal", "active_office"], hostEngines: ["WorkspaceShell", "MapCanvas", "TransferAndSlotBoard"],
   suiteId: "properties", workspaceAppId: "atlas-maps",
   mapOverlayProjections: [{ layerId: "properties", label: "Properties", tableId: "property_records",
     geometryField: "geometry", placeRefField: "placeId", fogPolicy: "last_known_turn" }],
   artifactContracts: [],
   pressureEmitters: [
-    { emitterId: "property_upkeep", tableId: "upkeep_schedules", actorField: "ownerEntityId", field: "arrearsMinor" },
-    { emitterId: "security_breach", tableId: "property_records", actorField: "ownerEntityId",
-      field: "securityPosture", requires: { securityPosture: "breached" } },
+    { emitterId: "property_upkeep", tableId: "upkeep_schedules", actorField: "ownerEntityId", lens: "personal",
+      templateKey: "property_upkeep", fields: ["label", "arrearsMinor"], requires: { status: "active", arrearsMinor: { minValue: 1 } } },
+    { emitterId: "security_breach", tableId: "property_records", actorField: "ownerEntityId", lens: "personal",
+      templateKey: "security_breach", fields: ["label", "securityPosture"], requires: { securityPosture: "breached" } },
   ],
-  povAuthorityGrants: grants,
-} as const satisfies BlueprintWorkspaceMeta;
+  povAuthorityGrants: ["property_access"],
+} as const satisfies PackV53Meta;
 
 const posture = oneOf(["open","guarded","secured","sealed","breached"]);
 const fields = {
@@ -43,7 +44,7 @@ const propertyRef = record("propertyId", "property_records", "cascade");
 
 export const propertiesStrongholdsBlueprint = defineBlueprint({
   ...rules(id, "Properties and strongholds", "Manage deeds, leases, access, repairs and storage by room."),
-  components: [], guestSource: guestTools + officeSource + propertySource,
+  components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + propertySource,
   tables: [
     defineBlueprintTable({ tableId: "property_records", schema: property, uniqueBy: "propertyId",
       indexMap: { ownerEntityId: "ownerEntityId", targetEntityId: "collectiveEntityId", placeId: "placeId",
@@ -56,7 +57,7 @@ export const propertiesStrongholdsBlueprint = defineBlueprint({
       refs: [propertyRef,entity("ownerEntityId"),entity("holderEntityId")], omnibarIndex: { label: "codeOrKeyLabel", subtitle: "grantKind" } }),
     defineBlueprintTable({ tableId: "upkeep_schedules", schema: upkeep, uniqueBy: ["propertyId","label"],
       indexMap: { ownerEntityId: "ownerEntityId", parentRecordId: "propertyId", statusKey: "status", sortText: "label",
-        numA: "arrearsMinor", numB: "nextDueClockMs" },
+        numA: "nextDueClockMs", numB: "arrearsMinor" },
       refs: [propertyRef,entity("ownerEntityId")], omnibarIndex: { label: "label", subtitle: "cadence" } }),
     defineBlueprintTable({ tableId: "room_stash_links", schema: stash, uniqueBy: ["propertyId","roomPlaceId","containerEntityId"],
       indexMap: { parentRecordId: "propertyId", placeId: "roomPlaceId", targetEntityId: "containerEntityId", sortText: "label" },

@@ -513,7 +513,7 @@ function materialPressure(summary) {
     const assets=summary.legalNetWorthByCurrency.find(w=>w.currency===b.currency);
     if (!assets || b.personalMinor>0 && assets.amountMinor>=0) continue;
     signals.push({actorId:summary.actorEntityId,emitterId:"material_pressure",
-      text:assets.amountMinor<0 ? "Debts exceed assets in "+b.currency+"." : "No personal funds available in "+b.currency+"."});
+      text:b.currency + (assets.amountMinor<0 ? " · negative_net_worth" : " · low_funds")});
     if (signals.length===3) break;
   }
   return signals;

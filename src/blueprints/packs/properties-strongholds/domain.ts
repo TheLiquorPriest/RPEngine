@@ -1,26 +1,11 @@
-// CORE §§9.2, 15.4. Ask the kernel for active office powers, including the scope of each grant.
-// This source is shared at authoring time. Neither pack needs the other mounted.
-export const officeSource = `
-async function requireOffice(actor, collective, powers, scope) {
-  if (collective) {
-    let cursor;
-    do {
-      const page = await bp.authorityGrants(actor, {cursor});
-      if (page.items.some(g => g.collectiveEntityId === collective && powers.includes(g.kind)
-          && (!g.scopeEntityIds || g.scopeEntityIds.some(id => id === collective || scope.includes(id))))) return;
-      cursor = page.nextCursor;
-    } while (cursor);
-  }
-  throw Error("You need an active office with permission for this action.");
-}
-`;
-
+// CORE §§9.2, 15.4. A deed and the linked site are both valid scopes for access.
 export const propertySource = `
 async function managed() {
   const p = await find("property_records", args.propertyId);
   if (p.status === "retired") throw Error("This property is no longer in use.");
-  if (p.ownerEntityId !== args.actorEntityId)
-    await requireOffice(args.actorEntityId, p.collectiveEntityId, ["property_access","enter_restricted_place"], [p.propertyId,p.placeId]);
+  if (p.ownerEntityId !== args.actorEntityId &&
+      !await holdsOfficeIn(args.actorEntityId,p.collectiveEntityId ?? p.ownerEntityId,"property_access",[p.propertyId,p.placeId]))
+    throw Error("You need permission to manage this property.");
   return p;
 }
 async function manageAccess() {
@@ -40,7 +25,7 @@ async function changeSecurity() {
   const result = await save("property_records",p.propertyId,next,"Security at " + p.label + " is now " + next.securityPosture + ".");
   if (next.securityPosture === "breached" && p.securityPosture !== "breached") {
     await bp.readEntity(args.actorEntityId);
-    result.salienceSignals = [{actorId:args.actorEntityId,emitterId:"security_breach",text:p.label + " is no longer secure."}];
+    result.salienceSignals = [{actorId:args.actorEntityId,emitterId:"security_breach",text:p.label + " · security_breached"}];
   }
   return result;
 }
@@ -91,19 +76,25 @@ async function recordUpkeep() {
 async function accrueUpkeep() {
   const actorId = event.entityId;
   let charged = 0, first;
-  for await (const s of rows("upkeep_schedules",{ownerEntityId:actorId,statusKey:"active"})) {
-    if (s.nextDueClockMs > clockMs) continue;
+  const due = await dueBatch("upkeep_schedules","nextDueClockMs",32);
+  for (const s of due) {
     const p = await find("property_records",s.propertyId);
-    if (p.status === "retired") continue;
     const periods = safe(Math.floor(safe(clockMs - s.nextDueClockMs) / s.intervalMs) + 1);
-    const arrearsMinor = safe(s.arrearsMinor + safe(periods * s.costMinor));
     const nextDueClockMs = safe(s.nextDueClockMs + safe(periods * s.intervalMs));
+    // A retired site owes nothing for these intervals and cannot keep
+    // later schedules from reaching the front of the due index.
+    if (p.status === "retired") {
+      await bp.put("upkeep_schedules",s.scheduleId,{...s,nextDueClockMs});
+      continue;
+    }
+    const arrearsMinor = safe(s.arrearsMinor + safe(periods * s.costMinor));
     await bp.put("upkeep_schedules",s.scheduleId,{...s,arrearsMinor,nextDueClockMs});
     charged = safe(charged + periods);
     if (arrearsMinor && !first) first = s.label + " at " + p.label;
   }
   const salienceSignals = first && (await bp.readEntity(actorId))?.kind === "person"
-    ? [{actorId,emitterId:"property_upkeep",text:first + " is overdue."}] : [];
-  return {output:{charged},salienceSignals,wordedSummary:"Maintenance periods charged · " + charged};
+    ? [{actorId,emitterId:"property_upkeep",text:first + " · upkeep_overdue"}] : [];
+  const hasMore = (await dueBatch("upkeep_schedules","nextDueClockMs",1)).length > 0;
+  return {output:{charged,hasMore},salienceSignals,wordedSummary:"Maintenance periods charged · " + charged};
 }
 `;

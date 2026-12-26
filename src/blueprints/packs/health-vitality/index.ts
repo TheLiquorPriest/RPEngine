@@ -3,16 +3,18 @@ import { bool, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, names, natural, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
+import type { PackV53Meta } from "../v53-domain";
 import { healthSource } from "./domain";
 
 const id = "health-vitality";
 export const v53Meta = {
+  epistemicLenses: ["presumed_self", "wound_band"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "vitality", workspaceAppId: "character-vitality-endeavors",
   mapOverlayProjections: [], artifactContracts: [], povAuthorityGrants: [],
   pressureEmitters: [{ emitterId: "felt_condition", tableId: "condition_entries", actorField: "actorEntityId",
-    field: "subjectiveSensation", requires: { discoveredByPov: true, status: "active" } }],
-} as const satisfies BlueprintWorkspaceMeta;
+    lens: "presumed_self", templateKey: "felt_condition", fields: ["subjectiveSensation"],
+    requires: { discoveredByPov: true, status: ["active", "recovering"] } }],
+} as const satisfies PackV53Meta;
 
 const own = { actorEntityId: text, conditionId: text };
 const band = oneOf(["grazed","bloodied","staggered"]);

@@ -27,9 +27,18 @@ function needed(p) {
     if ((supplies.get(m.label) ?? 0) < m.quantity) return m.label;
   }
 }
+function stepsDue(p) {
+  if (p.nextStepClockMs == null || p.nextStepClockMs > clockMs) return 0;
+  return Math.min(p.segments - p.filled,Math.floor(safe(clockMs - p.nextStepClockMs) / p.periodMs) + 1);
+}
 async function storeProject(p,summary) {
   p.progress = p.filled + " of " + p.segments + " steps";
   p.shortage = needed(p);
+  // A shortage pauses work in the due index only. Keep the first unpaid
+  // step and all elapsed intervals intact when supplies run out mid-batch.
+  p.pendingStepClockMs = p.shortage ? undefined : p.nextStepClockMs;
+  p.remainingSteps = stepsDue(p);
+  p.pressureGroup = p.shortage ? "material_shortage" : undefined;
   return save("endeavor_projects",p.projectId,p,summary);
 }
 async function startProject() {
@@ -62,7 +71,6 @@ async function allocate() {
   if (args.budgetMinor && !p.currency) throw Error("Choose a currency for the budget.");
   p.allocatedBudgetMinor = safe(p.allocatedBudgetMinor + (args.budgetMinor ?? 0));
   p.allocatedMaterials = amounts([...p.allocatedMaterials,...args.materials ?? []]);
-  if (p.shortage && !needed(p) && p.periodMs) p.nextStepClockMs = safe(clockMs + p.periodMs);
   return storeProject(p,"Set aside supplies for " + p.title + ".");
 }
 async function assign() {
@@ -95,7 +103,8 @@ async function advance(p,label,note) {
 async function downtime() {
   const p = await activeProject();
   const output = await advance(p,args.label,args.note);
-  if (p.status === "active" && p.periodMs) p.nextStepClockMs = safe(clockMs + p.periodMs);
+  if (p.status === "active" && p.periodMs)
+    p.nextStepClockMs = safe((stepsDue(p) ? p.nextStepClockMs : clockMs) + p.periodMs);
   const result = await storeProject(p,p.title + " · " + output.label);
   return {...result,output};
 }
@@ -106,24 +115,31 @@ async function completeProject() {
 }
 async function periodProgress() {
   const actorId = event.entityId;
-  let advanced = 0, late, shortage;
-  for await (const p of rows("endeavor_projects",{ownerEntityId:actorId,statusKey:"active"})) {
-    const before = p.filled;
-    while (p.nextStepClockMs != null && p.nextStepClockMs <= clockMs && !needed(p)) {
+  let advanced = 0, writesLeft = 32;
+  for (const p of await dueBatch("endeavor_projects","pendingStepClockMs",32)) {
+    if (writesLeft < 2) break;
+    // Reserve the project write before spending any milestones. The next
+    // unpaid ordinal and its original clock advance together on commit.
+    writesLeft--;
+    const count = Math.min(stepsDue(p),writesLeft);
+    for (let i = 0; i < count && !needed(p); i++) {
       await advance(p,p.title + " · Step " + (p.filled + 1));
+      writesLeft--;
+      advanced++;
       if (p.status === "active") p.nextStepClockMs = safe(p.nextStepClockMs + p.periodMs);
     }
-    if (p.filled !== before) {
-      advanced += p.filled - before;
-      await storeProject(p,"Advanced " + p.title + ".");
-    }
-    if (p.status !== "active") continue;
-    if (p.dueClockMs != null && p.dueClockMs <= clockMs) late ??= p.title;
-    if (needed(p)) shortage ??= p.title + " · " + needed(p);
+    await storeProject(p,"Advanced " + p.title + ".");
   }
+  const [next] = await dueBatch("endeavor_projects","pendingStepClockMs",1);
+  const late = await firstDeadline("endeavor_projects");
+  const filters = {ownerEntityId:actorId,statusKey:"active",parentRecordId:"material_shortage"};
+  const blocked = (await bp.query("endeavor_projects",{filters,sortBy:"sortNum",limit:1})).items[0]?.data;
   const salienceSignals = [];
-  if (late) salienceSignals.push({actorId,emitterId:"endeavor_deadline",text:late + " is due."});
-  if (shortage) salienceSignals.push({actorId,emitterId:"material_shortage",text:shortage});
-  return {output:{advanced},salienceSignals,wordedSummary:"Project steps completed · " + advanced};
+  if (late && late.dueClockMs <= clockMs)
+    salienceSignals.push({actorId,emitterId:"endeavor_deadline",text:late.title + " · due"});
+  if (blocked) salienceSignals.push({actorId,emitterId:"material_shortage",
+    text:blocked.title + " · material_shortage"});
+  return {output:{advanced,hasMore:!!next,remainingSteps:next ? stepsDue(next) : 0},
+    salienceSignals,wordedSummary:"Project steps completed · " + advanced};
 }
 `;

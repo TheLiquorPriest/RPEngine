@@ -36,29 +36,48 @@ async function flagReport() {
   await bp.put(table,args.recordId,{...item,flagged:args.flagged,flagNote:args.note});
   return {output:{headline:item.headline,flagged:args.flagged},wordedSummary:(args.flagged ? "Flagged " : "Unflagged ") + item.headline + "."};
 }
+async function pendingDelivery(table,id) {
+  const master = await find(table,id);
+  if (master.lens !== "legal_omniscient" || !master.hasMore)
+    throw Error("Choose a report still awaiting delivery.");
+  return master;
+}
 async function seedRumor() {
-  const {scandalSubjectEntityId,rumorId = key("rumor"),...facts} = args;
-  await fresh("rumor_waves",rumorId);
-  const result = await save("rumor_waves",rumorId,{...facts,rumorId,lens:"legal_omniscient"},"Recorded a rumor.");
-  for (const observerEntityId of facts.heardByEntityIds) {
+  const rumorId = args.rumorId ?? key("rumor");
+  if (args.heardByEntityIds) await fresh("rumor_waves",rumorId);
+  const facts = args.heardByEntityIds ? args : await pendingDelivery("rumor_waves",rumorId);
+  const {recipients,nextRecipientIndex,hasMore} = recipientBatch(facts.heardByEntityIds,facts.nextRecipientIndex);
+  const result = await save("rumor_waves",rumorId,{...facts,rumorId,lens:"legal_omniscient",nextRecipientIndex,hasMore},
+    hasMore ? "Rumor still spreading." : "Recorded a rumor.");
+  for (const observerEntityId of recipients) {
     const copy = key("heard");
+    // No observer learns a hidden subject's identity from the pressure predicate.
+    const subject = observerEntityId === facts.scandalSubjectEntityId;
     await bp.put("rumor_waves",copy,{rumorId:copy,observerEntityId,heardByEntityIds:[observerEntityId],
-      headline:facts.headline,claimText:facts.claimText,status:facts.status,flagged:false});
-  }
-  if (scandalSubjectEntityId && facts.heardByEntityIds.includes(scandalSubjectEntityId)) {
-    await live(scandalSubjectEntityId,"person");
-    result.salienceSignals = [{actorId:scandalSubjectEntityId,emitterId:"scandal",text:facts.headline}];
+      headline:facts.headline,claimText:facts.claimText,status:facts.status,flagged:false,
+      scandalSubjectEntityId:subject ? observerEntityId : undefined});
+    if (subject) {
+      await live(observerEntityId,"person");
+      result.salienceSignals = [{actorId:observerEntityId,emitterId:"scandal",text:facts.headline}];
+    }
   }
   return result;
 }
 async function publishPress() {
-  if (!args.visibleToEntityIds.length) throw Error("Choose who has seen this report.");
-  for (const observerEntityId of args.visibleToEntityIds) {
-    const itemId = key("press");
-    await bp.put("press_items",itemId,{...args,visibleToEntityIds:[observerEntityId],observerEntityId,itemId,
-      publishedClockMs:clockMs,flagged:false});
+  const itemId = args.itemId ?? key("publication");
+  const facts = args.itemId ? await pendingDelivery("press_items",itemId) : args;
+  if (!facts.visibleToEntityIds.length) throw Error("Choose who has seen this report.");
+  const {recipients,nextRecipientIndex,hasMore} = recipientBatch(facts.visibleToEntityIds,facts.nextRecipientIndex);
+  const {outletLabel,headline,summary,subjectEntityIds,tone,sourceArtifactId,publishedClockMs = clockMs} = facts;
+  const article = {outletLabel,headline,summary,subjectEntityIds,tone,sourceArtifactId,publishedClockMs};
+  await bp.put("press_items",itemId,{...article,itemId,visibleToEntityIds:facts.visibleToEntityIds,
+    lens:"legal_omniscient",nextRecipientIndex,hasMore});
+  for (const observerEntityId of recipients) {
+    const copy = key("press");
+    await bp.put("press_items",copy,{...article,visibleToEntityIds:[observerEntityId],observerEntityId,itemId:copy,flagged:false});
   }
-  return {output:{headline:args.headline,readers:args.visibleToEntityIds.length},wordedSummary:"Published " + args.headline + "."};
+  return {output:{itemId,headline,readers:nextRecipientIndex,hasMore},
+    wordedSummary:hasMore ? "Delivery in progress · " + headline : "Published " + headline + "."};
 }
 async function updateStanding() {
   const {visibleToEntityIds = [],...fields} = args;

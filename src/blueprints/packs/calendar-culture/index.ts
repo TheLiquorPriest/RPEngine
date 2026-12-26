@@ -73,6 +73,7 @@ export const calendarCultureV53Meta: PackV53Meta = {
   workspaceAppId: "caseboard-vows-calendar", suiteId: "spatial_world",
   epistemicLenses: ["personal", "comprehension", "public_territory"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  artifactContracts: [],
   mapOverlayProjections: [],
   pressureEmitters: [
     {emitterId:"appointment_due",tableId:"scheduled_events",lens:"personal",templateKey:"upcoming_appointment",

@@ -90,6 +90,10 @@ export const economyCoreV53Meta: PackV53Meta = {
   epistemicLenses: ["presumed_self"], povAuthorityGrants: ["treasury_spend"],
   hostEngines: ["WorkspaceShell"],
   mapOverlayProjections: [],
+  artifactContracts: [
+    { archetype: "ReceiptLedger", artifactKind: "posting", tableId: "journal_postings",
+      fields: ["memo", "amountLabel", "currency", "worldClockMs"] },
+  ],
   pressureEmitters: [
     { emitterId: "material_pressure", lens: "presumed_self", templateKey: "money_strain",
       tableId: "accounts", fields: ["currency", "availableMinor", "holdsMinor"] },

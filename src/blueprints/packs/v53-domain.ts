@@ -35,22 +35,77 @@ export interface MaterialPressureDescriptor {
   readonly lens: Lens;
   readonly templateKey: string;
   readonly fields: readonly string[];
+  readonly actorField?: string;
+  // Each condition must hold. A list matches any member. Field comparisons
+  // require both values to be present on this same reader's record.
+  readonly requires?: Readonly<Record<string, string | boolean | readonly string[] |
+    { readonly minValue: number } | { readonly present: true } | { readonly equalsField: string }>>;
 }
+
+export type ArtifactContract = {
+  readonly tableId: string;
+} & ({
+  readonly archetype: "MessageThread" | "PaperDocument" | "TransmissionLog" | "BroadcastClip" | "CaseExhibit";
+  readonly witnessField: "visibleToEntityIds";
+  readonly sourceField: "sourceArtifactId" | "sourceRef";
+} | {
+  readonly archetype: "ReceiptLedger";
+  readonly artifactKind: string;
+  readonly fields: readonly string[];
+});
 
 export interface PackV53Meta {
   readonly workspaceAppId: V53WorkspaceAppId;
-  readonly suiteId: "material_economy" | "social_institutions" | "spatial_world" | "character_rules";
+  readonly secondaryWorkspaceAppIds?: readonly V53WorkspaceAppId[];
+  readonly suiteId: "material_economy" | "social_institutions" | "spatial_world" | "character_rules"
+    | "properties" | "vitality" | "endeavors" | "communications" | "reputation" | "investigations" | "commitments";
+  readonly artifactContracts: readonly ArtifactContract[];
   readonly mapOverlayProjections: readonly MapOverlayProjection[];
   readonly pressureEmitters: readonly MaterialPressureDescriptor[];
   readonly epistemicLenses: readonly Lens[];
   readonly povAuthorityGrants: readonly OfficeAuthorityGrant[];
   readonly hostEngines: readonly ("WorkspaceShell" | "TransferAndSlotBoard" | "ClockAndTrackGrid" |
     "ThreadedChannelDeck" | "MapCanvas" | "GraphCanvas")[];
-  readonly graph?: { readonly mode: "hierarchy" | "network" | "caseboard"; readonly tableId: string;
-    readonly fromField: string; readonly toField: string; readonly labelField: string };
-  readonly artifacts?: readonly { readonly archetype: "ReceiptLedger"; readonly artifactKind: string;
-    readonly tableId: string; readonly fields: readonly string[] }[];
+  readonly graphCanvas?: {
+    readonly mode: "hierarchy" | "network" | "caseboard";
+    readonly tableId: string;
+    readonly edgeTableId?: string;
+    readonly fromField: string;
+    readonly toField: string;
+    readonly labelField: string;
+    readonly polarityField?: string;
+    readonly xField?: string;
+    readonly yField?: string;
+  };
 }
+
+// CORE §§9.1–2. sortNum is the next pending clock, with unscheduled rows
+// last. Re-read the first pending row after writes. A host cursor is valid
+// only within its original state sequence, never on the following tick.
+export const tickGuestHelper = `
+async function dueBatch(table,field,limit) {
+  const filters = {ownerEntityId:event.entityId,statusKey:"active"};
+  const page = await bp.query(table,{filters,sortBy:"sortNum",direction:"asc",limit});
+  return page.items.map(row=>row.data).filter(item=>item[field] != null && item[field] <= clockMs);
+}
+async function firstDeadline(table,group) {
+  const filters = {ownerEntityId:event.entityId,statusKey:"active"};
+  if (group) filters.parentRecordId = group;
+  const due = await bp.aggregate(table,{filters,field:"numB",aggregate:"min"});
+  if (due == null) return;
+  return (await bp.query(table,{filters:{...filters,numB:due},limit:1})).items[0].data;
+}
+`;
+
+// CORE §9.2. Each continuation reads its position from the steward's
+// committed master. A retry cannot name an arbitrary page of recipients.
+export const recipientBatchGuestHelper = `
+function recipientBatch(ids, start = 0) {
+  const recipients = ids.slice(start, start + 40);
+  const nextRecipientIndex = start + recipients.length;
+  return {recipients,nextRecipientIndex,hasMore:nextRecipientIndex < ids.length};
+}
+`;
 
 // The invocation boundary binds actorId to the active POV. Other party,
 // instrument and destination selectors are never accepted as the signer.
@@ -76,8 +131,9 @@ function grantsPower(g,kind) {
   return g.kind===kind || (legacyOfficeKinds[kind]!==undefined && g.kind===legacyOfficeKinds[kind]);
 }
 function appliesTo(g,group,resource,amount,currency) {
+  const resources=Array.isArray(resource) ? resource : [resource];
   return g.collectiveEntityId===group &&
-    (!g.scopeEntityIds || g.scopeEntityIds.includes(group) || g.scopeEntityIds.includes(resource)) &&
+    (!g.scopeEntityIds || g.scopeEntityIds.includes(group) || resources.some(id=>g.scopeEntityIds.includes(id))) &&
     (g.currency==null || g.currency===currency) &&
     (g.capMinorUnits==null || (Number.isSafeInteger(amount) && amount>=0 && amount<=g.capMinorUnits));
 }

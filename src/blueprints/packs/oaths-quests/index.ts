@@ -3,22 +3,26 @@ import { bool, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, link, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
+import { tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { oathSource } from "./domain";
 
 const id = "oaths-quests";
 export const v53Meta = {
+  epistemicLenses: ["presumed_self", "witnessed_only"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid", "MapCanvas"],
   suiteId: "commitments", workspaceAppId: "caseboard-vows-calendar",
   mapOverlayProjections: [{ layerId: "vows", label: "Promises and quests", tableId: "commitment_records",
     geometryField: "geometry", placeRefField: "placeId", fogPolicy: "witnessed_only" }],
   artifactContracts: [], povAuthorityGrants: [],
   pressureEmitters: [
-    { emitterId: "vow_due", tableId: "commitment_records", actorField: "holderEntityId", field: "dueClockMs",
-      requires: { status: "active", lens: "presumed_self" } },
-    { emitterId: "favor_due", tableId: "commitment_records", actorField: "holderEntityId", field: "termsSummary",
-      requires: { status: "active", lens: "presumed_self" } },
+    { emitterId: "vow_due", tableId: "commitment_records", actorField: "holderEntityId", lens: "presumed_self",
+      templateKey: "vow_due", fields: ["title", "dueClockMs", "overdue"],
+      requires: { status: "active", lens: "presumed_self", dueClockMs: { present: true },
+        kind: ["spoken_promise", "blood_oath", "contractual_duty", "personal_ambition", "quest_thread"] } },
+    { emitterId: "favor_due", tableId: "commitment_records", actorField: "holderEntityId", lens: "presumed_self",
+      templateKey: "favor_due", fields: ["title", "dueClockMs", "overdue"],
+      requires: { status: "active", lens: "presumed_self", dueClockMs: { present: true }, kind: ["favor_owed", "favor_held"] } },
   ],
-} as const satisfies BlueprintWorkspaceMeta;
+} as const satisfies PackV53Meta;
 
 const terms = {
   kind: oneOf(["spoken_promise","blood_oath","favor_owed","favor_held","contractual_duty","personal_ambition","quest_thread"]),
@@ -28,18 +32,18 @@ const terms = {
 };
 const commitment = obj({ ...terms, commitmentId: text, holderEntityId: text,
   status: oneOf(["active","fulfilled","broken","waived"]), lens: oneOf(["legal_omniscient","presumed_self"]),
-  resolution: opt(text), overdue: bool() });
+  resolution: opt(text), overdue: bool(), pendingDueClockMs: opt(integer), pressureGroup: opt(oneOf(["favor_due","vow_due"])) });
 const own = { actorEntityId: text, commitmentId: text };
 const stage = { ordinal: positive, label: text, completed: bool(), note: opt(text) };
 const milestone = obj({ ...stage, milestoneId: text, commitmentId: text });
 
 export const oathsQuestsBlueprint = defineBlueprint({
   ...rules(id,"Vows and quests","Remember terms, obligations, favors and progress toward long-held ambitions."),
-  components: [], guestSource: guestTools + oathSource,
+  components: [], guestSource: guestTools + tickGuestHelper + oathSource,
   tables: [
     defineBlueprintTable({ tableId: "commitment_records", schema: commitment, uniqueBy: "commitmentId",
       indexMap: { ownerEntityId: "holderEntityId", targetEntityId: "counterpartyEntityId", placeId: "placeId",
-        statusKey: "status", numB: "dueClockMs", sortText: "title" },
+        statusKey: "status", parentRecordId: "pressureGroup", numA: "pendingDueClockMs", numB: "dueClockMs", sortText: "title" },
       refs: [entity("holderEntityId"),entity("counterpartyEntityId"),entity("placeId")],
       omnibarIndex: { label: "title", subtitle: "termsSummary" } }),
     defineBlueprintTable({ tableId: "milestone_entries", schema: milestone, uniqueBy: ["commitmentId","ordinal"],

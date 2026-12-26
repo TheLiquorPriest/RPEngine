@@ -1,24 +1,27 @@
 // CORE §§9, 15.3–4 and UX §13.3. Firsthand impressions and heard claims live in the observer's own records.
 import { bool, lit, obj, oneOf, opt, union } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, integer, names, panel } from "../economy-core/authoring";
+import { entity, guestTools, integer, names, natural, panel } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import type { BlueprintWorkspaceMeta } from "..";
+import { recipientBatchGuestHelper, type PackV53Meta } from "../v53-domain";
 import { socialSource } from "./domain";
 
 const id = "social-reputation";
 export const v53Meta = {
+  epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "reputation", workspaceAppId: "orgs-governance-people", mapOverlayProjections: [],
   graphCanvas: { mode: "network", tableId: "relationship_impressions", fromField: "observerEntityId",
     toField: "targetEntityId", labelField: "trustBand", polarityField: "affectionBand" },
   artifactContracts: [{ archetype: "BroadcastClip", tableId: "press_items", witnessField: "visibleToEntityIds",
     sourceField: "sourceArtifactId" }],
   pressureEmitters: [
-    { emitterId: "reputation_change", tableId: "standing_tracks", actorField: "actorEntityId", field: "reputationLabel" },
-    { emitterId: "scandal", tableId: "rumor_waves", actorField: "observerEntityId", field: "headline" },
+    { emitterId: "reputation_change", tableId: "standing_tracks", actorField: "actorEntityId", lens: "personal",
+      templateKey: "reputation_change", fields: ["label", "reputationLabel"] },
+    { emitterId: "scandal", tableId: "rumor_waves", actorField: "observerEntityId", lens: "witnessed_only",
+      templateKey: "scandal", fields: ["headline"], requires: { scandalSubjectEntityId: { equalsField: "observerEntityId" } } },
   ],
   povAuthorityGrants: [],
-} as const satisfies BlueprintWorkspaceMeta;
+} as const satisfies PackV53Meta;
 
 const feelings = { targetEntityId: text, targetLabel: text, trustBand: text, affectionBand: text,
   leverageNote: opt(text), privateSummary: text, introducedByEntityId: opt(text) };
@@ -28,17 +31,20 @@ const standingFields = { actorEntityId: text, collectiveOrPlaceId: text, label: 
 const standing = obj({ ...standingFields, trackId: text, useGrants: names });
 const claim = { headline: text, claimText: text, status: oneOf(["circulating","disputed","fading"]), heardByEntityIds: names };
 const privateFacts = { ...claim, originEntityId: opt(text), veracity: oneOf(["true","distorted","false","unknown"]) };
-const truth = obj({ ...privateFacts, rumorId: text, lens: lit("legal_omniscient") });
+const delivery = { lens: lit("legal_omniscient"), nextRecipientIndex: natural, hasMore: bool() };
+const subject = { scandalSubjectEntityId: opt(text) };
+const truth = obj({ ...privateFacts, ...subject, ...delivery, rumorId: text });
 const personal = { observerEntityId: text, flagged: bool(), flagNote: opt(text) };
-const heard = obj({ ...claim, ...personal, rumorId: text });
+const heard = obj({ ...claim, ...personal, ...subject, rumorId: text });
 const article = { outletLabel: text, headline: text, summary: text, subjectEntityIds: names,
   tone: text, visibleToEntityIds: names, sourceArtifactId: opt(text) };
-const press = obj({ ...article, ...personal, itemId: text, publishedClockMs: integer });
+const publication = { ...article, itemId: text, publishedClockMs: integer };
+const press = union([obj({ ...publication, ...personal }),obj({ ...publication, ...delivery })]);
 const observer = { ownerEntityId: "observerEntityId" };
 
 export const socialReputationBlueprint = defineBlueprint({
   ...rules(id,"Relationships and reputation","Keep personal impressions, trace introductions and follow reports."),
-  components: [], guestSource: guestTools + socialSource,
+  components: [], guestSource: guestTools + recipientBatchGuestHelper + socialSource,
   tables: [
     defineBlueprintTable({ tableId: "relationship_impressions", schema: impression, uniqueBy: ["observerEntityId","targetEntityId"],
       indexMap: { ...observer, targetEntityId: "targetEntityId", sortText: "targetLabel", statusKey: "trustBand", numA: "updatedClockMs" },
@@ -64,9 +70,9 @@ export const socialReputationBlueprint = defineBlueprint({
       obj({ actorEntityId: text, kind: oneOf(["rumor","press"]), recordId: text, flagged: bool(), note: opt(text) }),
       obj({ headline: text, flagged: bool() }),"flagReport"),
     verb("seed_rumor_wave","Start a rumor","Record a claim and who heard it, keeping its origin and truth private.","gm_steward",
-      obj({ ...privateFacts, rumorId: opt(text), scandalSubjectEntityId: opt(text) }),truth,"seedRumor"),
+      union([obj({ ...privateFacts, ...subject, rumorId: opt(text) }),obj({ rumorId: text })]),truth,"seedRumor"),
     verb("publish_press_item","Publish a report","Place a report in the hands of its readers.","gm_steward",
-      obj(article),obj({ headline: text, readers: integer }),"publishPress"),
+      union([obj(article),obj({ itemId: text })]),obj({ itemId: text, headline: text, readers: natural, hasMore: bool() }),"publishPress"),
     verb("update_standing_track","Update standing","Record standing and who knows it publicly.","gm_steward",
       obj({ ...standingFields, visibleToEntityIds: opt(names) }),standing,"updateStanding"),
   ],

@@ -1,16 +1,18 @@
 // CORE §§9.3, 15.4 and UX §13.3. Providers precede their extensions in the shared first-party catalog.
-import { economyCoreBlueprint } from "./economy-core";
-import { economyModernBankingBlueprint } from "./economy-modern-banking";
-import { collectivesGovernanceBlueprint } from "./collectives-governance";
-import { outfitsEdcBlueprint } from "./outfits-edc";
-import { vehiclesBlueprint } from "./vehicles";
-import { travelTacticsBlueprint } from "./travel-tactics";
-import { weatherBlueprint } from "./weather";
-import { calendarCultureBlueprint } from "./calendar-culture";
-import { sheetsBlueprint } from "./sheets";
-import { d20Blueprint } from "./d20";
-import { combatBlueprint } from "./combat";
-import { castlifeBlueprint } from "./castlife";
+import type { PackV53Meta, V53WorkspaceAppId } from "./v53-domain";
+export type { PackV53Meta, V53WorkspaceAppId } from "./v53-domain";
+import { economyCoreBlueprint, v53Meta as economyCoreMeta } from "./economy-core";
+import { economyModernBankingBlueprint, v53Meta as economyModernBankingMeta } from "./economy-modern-banking";
+import { collectivesGovernanceBlueprint, v53Meta as collectivesGovernanceMeta } from "./collectives-governance";
+import { outfitsEdcBlueprint, v53Meta as outfitsEdcMeta } from "./outfits-edc";
+import { vehiclesBlueprint, v53Meta as vehiclesMeta } from "./vehicles";
+import { travelTacticsBlueprint, v53Meta as travelTacticsMeta } from "./travel-tactics";
+import { weatherBlueprint, v53Meta as weatherMeta } from "./weather";
+import { calendarCultureBlueprint, v53Meta as calendarCultureMeta } from "./calendar-culture";
+import { sheetsBlueprint, v53Meta as sheetsMeta } from "./sheets";
+import { d20Blueprint, v53Meta as d20Meta } from "./d20";
+import { combatBlueprint, v53Meta as combatMeta } from "./combat";
+import { castlifeBlueprint, v53Meta as castlifeMeta } from "./castlife";
 import { propertiesStrongholdsBlueprint, v53Meta as propertiesStrongholdsMeta } from "./properties-strongholds";
 import { healthVitalityBlueprint, v53Meta as healthVitalityMeta } from "./health-vitality";
 import { endeavorsCraftingBlueprint, v53Meta as endeavorsCraftingMeta } from "./endeavors-crafting";
@@ -29,41 +31,46 @@ export {
   socialReputationBlueprint, investigationsMysteriesBlueprint, oathsQuestsBlueprint,
 };
 
-export const ALL_FIRST_PARTY_BLUEPRINTS = [
-  economyCoreBlueprint, economyModernBankingBlueprint, collectivesGovernanceBlueprint, outfitsEdcBlueprint,
-  vehiclesBlueprint, travelTacticsBlueprint, weatherBlueprint, calendarCultureBlueprint,
-  sheetsBlueprint, d20Blueprint, combatBlueprint, castlifeBlueprint,
-  propertiesStrongholdsBlueprint, healthVitalityBlueprint, endeavorsCraftingBlueprint, commsMediaBlueprint,
-  socialReputationBlueprint, investigationsMysteriesBlueprint, oathsQuestsBlueprint,
-] as const;
+// defineBlueprint validates a bundle at load time and returns a string ID.
+// Keep the literal catalog keys so an omitted domain is a compilation error.
+const catalog = {
+  "economy-core": economyCoreBlueprint,
+  "economy-modern-banking": economyModernBankingBlueprint,
+  "collectives-governance": collectivesGovernanceBlueprint,
+  "outfits-edc": outfitsEdcBlueprint,
+  "vehicles": vehiclesBlueprint,
+  "travel-tactics": travelTacticsBlueprint,
+  "weather": weatherBlueprint,
+  "calendar-culture": calendarCultureBlueprint,
+  "sheets": sheetsBlueprint,
+  "d20": d20Blueprint,
+  "combat": combatBlueprint,
+  "castlife": castlifeBlueprint,
+  "properties-strongholds": propertiesStrongholdsBlueprint,
+  "health-vitality": healthVitalityBlueprint,
+  "endeavors-crafting": endeavorsCraftingBlueprint,
+  "comms-media": commsMediaBlueprint,
+  "social-reputation": socialReputationBlueprint,
+  "investigations-mysteries": investigationsMysteriesBlueprint,
+  "oaths-quests": oathsQuestsBlueprint,
+} as const;
+export type FirstPartyBlueprintId = keyof typeof catalog;
+export const ALL_FIRST_PARTY_BLUEPRINTS = Object.freeze(Object.values(catalog));
 export const FIRST_PARTY_BLUEPRINT_MAP = new Map(ALL_FIRST_PARTY_BLUEPRINTS.map(b => [b.id, b]));
 
-export type BlueprintWorkspaceId = "atlas-maps" | "finances-holdings" | "fleet-transit" | "belongings-wardrobe"
-  | "orgs-governance-people" | "character-vitality-endeavors" | "comms-broadcasts" | "caseboard-vows-calendar";
-
-// Keep host projection metadata separate from the installed v2 bundle schema.
-export interface BlueprintWorkspaceMeta {
-  readonly suiteId: string;
-  readonly workspaceAppId: BlueprintWorkspaceId;
-  readonly mapOverlayProjections: readonly {
-    layerId: string; label: string; tableId: string; geometryField: string; placeRefField?: string;
-    fogPolicy: "witnessed_only" | "last_known_turn" | "public_territory";
-  }[];
-  readonly artifactContracts: readonly {
-    archetype: "MessageThread" | "PaperDocument" | "TransmissionLog" | "BroadcastClip" | "CaseExhibit" | "ReceiptLedger";
-    tableId: string; witnessField: "visibleToEntityIds"; sourceField: "sourceArtifactId" | "sourceRef";
-  }[];
-  readonly pressureEmitters: readonly {
-    emitterId: string; tableId: string; actorField: string; field: string; requires?: Readonly<Record<string, string | boolean>>;
-  }[];
-  readonly povAuthorityGrants: readonly ("property_access" | "enter_restricted_place" | "comms_broadcast" | "speak_for")[];
-  readonly graphCanvas?: {
-    mode: "network" | "caseboard"; tableId: string; edgeTableId?: string; fromField: string; toField: string;
-    labelField: string; polarityField?: string; xField?: string; yField?: string;
-  };
-}
-
-export const BLUEPRINT_DOMAIN_METADATA = {
+export const BLUEPRINT_DOMAIN_METADATA: Readonly<Record<FirstPartyBlueprintId, PackV53Meta>> = {
+  "economy-core": economyCoreMeta,
+  "economy-modern-banking": economyModernBankingMeta,
+  "collectives-governance": collectivesGovernanceMeta,
+  "outfits-edc": outfitsEdcMeta,
+  "vehicles": vehiclesMeta,
+  "travel-tactics": travelTacticsMeta,
+  "weather": weatherMeta,
+  "calendar-culture": calendarCultureMeta,
+  "sheets": sheetsMeta,
+  "d20": d20Meta,
+  "combat": combatMeta,
+  "castlife": castlifeMeta,
   "properties-strongholds": propertiesStrongholdsMeta,
   "health-vitality": healthVitalityMeta,
   "endeavors-crafting": endeavorsCraftingMeta,
@@ -71,26 +78,8 @@ export const BLUEPRINT_DOMAIN_METADATA = {
   "social-reputation": socialReputationMeta,
   "investigations-mysteries": investigationsMysteriesMeta,
   "oaths-quests": oathsQuestsMeta,
-} as const satisfies Record<string, BlueprintWorkspaceMeta>;
+};
 
-export const BLUEPRINT_WORKSPACE_REGISTRY = {
-  "travel-tactics": "atlas-maps",
-  "properties-strongholds": propertiesStrongholdsMeta.workspaceAppId,
-  weather: "atlas-maps",
-  "economy-core": "finances-holdings",
-  "economy-modern-banking": "finances-holdings",
-  vehicles: "fleet-transit",
-  "outfits-edc": "belongings-wardrobe",
-  "collectives-governance": "orgs-governance-people",
-  castlife: "orgs-governance-people",
-  "social-reputation": socialReputationMeta.workspaceAppId,
-  sheets: "character-vitality-endeavors",
-  d20: "character-vitality-endeavors",
-  "health-vitality": healthVitalityMeta.workspaceAppId,
-  combat: "character-vitality-endeavors",
-  "endeavors-crafting": endeavorsCraftingMeta.workspaceAppId,
-  "comms-media": commsMediaMeta.workspaceAppId,
-  "investigations-mysteries": investigationsMysteriesMeta.workspaceAppId,
-  "oaths-quests": oathsQuestsMeta.workspaceAppId,
-  "calendar-culture": "caseboard-vows-calendar",
-} as const satisfies Record<string, BlueprintWorkspaceId>;
+export const BLUEPRINT_WORKSPACE_REGISTRY = Object.fromEntries(
+  Object.entries(BLUEPRINT_DOMAIN_METADATA).map(([id, meta]) => [id, meta.workspaceAppId]),
+) as Readonly<Record<FirstPartyBlueprintId, V53WorkspaceAppId>>;

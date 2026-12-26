@@ -49,6 +49,7 @@ export const collectivesGovernanceV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
   epistemicLenses: ["active_office", "public_territory", "personal"], povAuthorityGrants: OFFICE_AUTHORITY_GRANTS,
   hostEngines: ["WorkspaceShell", "GraphCanvas", "MapCanvas"],
+  artifactContracts: [],
   mapOverlayProjections: [
     {layerId:"jurisdiction",label:"Jurisdictions",tableId:"jurisdiction_laws",geometryField:"placeId",
       placeRefField:"placeId",fogPolicy:"public_territory"},
@@ -57,7 +58,7 @@ export const collectivesGovernanceV53Meta: PackV53Meta = {
     {emitterId:"office_duty",tableId:"offices",lens:"active_office",templateKey:"office_duty",fields:["title","status","validUntilClockMs"]},
     {emitterId:"office_duty",tableId:"pending_votes",lens:"personal",templateKey:"vote_due",fields:["title","groupLabel"]},
   ],
-  graph:{mode:"hierarchy",tableId:"offices",fromField:"collectiveEntityId",toField:"holderEntityId",labelField:"title"},
+  graphCanvas:{mode:"hierarchy",tableId:"offices",fromField:"collectiveEntityId",toField:"holderEntityId",labelField:"title"},
 };
 export { collectivesGovernanceV53Meta as v53Meta };
 

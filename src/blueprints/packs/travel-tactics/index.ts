@@ -100,6 +100,7 @@ export const travelTacticsV53Meta: PackV53Meta = {
   workspaceAppId: "atlas-maps", suiteId: "spatial_world",
   epistemicLenses: ["witnessed_only", "last_known_turn"], povAuthorityGrants: [],
   hostEngines: ["MapCanvas"],
+  artifactContracts: [],
   mapOverlayProjections: [
     {layerId:"waypoints",label:"My pins",tableId:"map_pins",geometryField:"point",placeRefField:"placeId",fogPolicy:"witnessed_only"},
     {layerId:"fog",label:"Last seen",tableId:"fog_snapshots",geometryField:"observedPosition",placeRefField:"placeId",fogPolicy:"last_known_turn"},
