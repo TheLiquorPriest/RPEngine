@@ -16,7 +16,9 @@ import { isHumanActor, mergeMemory } from "./merge-memory";
 type Track=(value:unknown)=>void;
 const singular=["entityId","ownerEntityId","holderEntityId","presumedHolderEntityId","heldInTrustForEntityId",
   "collectiveEntityId","actorEntityId","subjectEntityId","targetEntityId","fromEntityId","senderEntityId"];
-const plural=["recipientEntityIds","visibleToEntityIds","signatoryEntityIds","memberEntityIds"];
+const plural=["recipientEntityIds","visibleToEntityIds","signatoryEntityIds","memberEntityIds",
+  "partyEntityIds","signedPartyEntityIds","collaboratorEntityIds","heardByEntityIds","knownByEntityIds",
+  "witnessedByEntityIds","observerEntityIds","participantEntityIds","subjectEntityIds","scopeEntityIds","paydayEntityIds"];
 function redirect(id:string,source:string,target:string) {
   return id===source?target:id;
 }
@@ -26,6 +28,11 @@ function replaceIds(ids:readonly string[],source:string,target:string) {
 
 async function records(tx:TransactionSql,c:Cut,source:string,target:string,track:Track) {
   const mounts=await readBlueprintMounts(tx,{worldId:c.worldId,branchId:c.branchId,asOfStateSeq:c.seq});
+  const tags=new Map(["trust_beneficiary:","interest:"].map(prefix=>[prefix+source,prefix+target]));
+  function redirectList(record:Record<string,unknown>,field:string) {
+    const ids=record[field];
+    if (Array.isArray(ids) && ids.includes(source)) record[field]=replaceIds(ids,source,target);
+  }
   // A custom reference path belongs only to the table that declared it.
   const bindings=mounts.flatMap(m=>(m.bundle?.tables ?? []).map(table=>{
     const fields=[table.indexMap?.ownerEntityId,table.indexMap?.targetEntityId,
@@ -45,6 +52,12 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
         or exists(select from unnest(t.paths) f(path) where data_jsonb #>> string_to_array(f.path,'.')=${source})
         or exists(select from unnest(${singular}::text[]) k where data_jsonb->>k=${source})
         or exists(select from unnest(${plural}::text[]) k where (data_jsonb->k) ? ${source})
+        or data_jsonb->'tags' ?| ${[...tags.keys()]}::text[]
+        or data_jsonb#>>'{geometry,entityId}'=${source}
+        or data_jsonb#>'{geometry,visibleToEntityIds}' ? ${source}
+        or data_jsonb#>'{geometry,lastKnownBy}' ? ${source}
+        or data_jsonb#>'{initialSighting,visibleToEntityIds}' ? ${source}
+        or data_jsonb->'authorityGrants' @> ${tx.json([{scopeEntityIds:[source]}])}
         or data_jsonb->'accessGrants' @> jsonb_build_array(jsonb_build_object('entityId',${source}::text))
         or data_jsonb->'accessGrants' @> jsonb_build_array(jsonb_build_object('actorEntityId',${source}::text)))
       and (blueprint_id,table_id,record_id)>(${last[0]},${last[1]},${last[2]})
@@ -61,7 +74,24 @@ async function records(tx:TransactionSql,c:Cut,source:string,target:string,track
         if (parent && typeof parent==="object" && Object.hasOwn(parent,key) && Reflect.get(parent,key)===source)
           Reflect.set(parent,key,target);
       }
-      for (const field of plural) if (Array.isArray(data[field])) data[field]=replaceIds(data[field],source,target);
+      for (const field of plural) redirectList(data,field);
+      if (Array.isArray(data.tags) && data.tags.some((tag:string)=>tags.has(tag)))
+        data.tags=[...new Set(data.tags.map((tag:string)=>tags.get(tag) ?? tag))];
+      const geometry=data.geometry;
+      if (geometry) {
+        if (geometry.entityId===source) geometry.entityId=target;
+        redirectList(geometry,"visibleToEntityIds");
+        redirectList(geometry,"lastKnownBy");
+        // An overlay can also store a separate last sighting per viewer.
+        const known=geometry.lastKnownBy;
+        if (known && typeof known==="object" && !Array.isArray(known) && Object.hasOwn(known,source)) {
+          if (!Object.hasOwn(known,target)) geometry.lastKnownBy={...known,[target]:known[source]};
+          delete geometry.lastKnownBy[source];
+        }
+      }
+      if (data.initialSighting) redirectList(data.initialSighting,"visibleToEntityIds");
+      if (Array.isArray(data.authorityGrants)) for (const grant of data.authorityGrants)
+        if (grant && typeof grant==="object") redirectList(grant,"scopeEntityIds");
       if (Array.isArray(data.accessGrants)) {
         const grants=data.accessGrants.map((g:Record<string,unknown>)=>({...g,
           ...g.entityId===source && {entityId:target},...g.actorEntityId===source && {actorEntityId:target}}));

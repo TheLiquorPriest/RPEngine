@@ -50,6 +50,7 @@ const mindAsk = obj({ ...page, q:opt(str({maxLength:512})), knowledgeCursor:page
 // GET query values arrive as strings. Resolve the latest seat (including
 // tombstones) before testing trust, and apply the cursor to eligible actors.
 const castAsk=obj({...page,kind:opt(entityKindSchema),standing:opt(entityStandingSchema),q:opt(label),placeId:opt(id),
+  includeRetired:opt(union([bool(),oneOf(["true","false"])])),
   trustedOnly:opt(union([bool(),oneOf(["true","false"])]))});
 // Resolve scene membership before seeking. The owner picker also includes
 // people in other realities, but only this reality can supply a scene mate.
@@ -85,7 +86,7 @@ export async function castRoster(c:Context,h:Head,world=false) {
         case seat_tier when 'principal' then 0 when 'ensemble_member' then 1 when 'extra' then 2 else 3 end tier_order
       from roster)`};
 }
-async function castPage(c:Context,{trustedOnly,...q}:Static<typeof castAsk>) {
+async function castPage(c:Context,{trustedOnly,includeRetired,...q}:Static<typeof castAsk>) {
   const {sql}=c,limit=q.limit ?? 50,h=await head(c,q);
   c=await playContext(c,h);
   const open=c.viewer.veilPolicy==="open",seat=c.viewer.seatId ?? "";
@@ -100,6 +101,7 @@ async function castPage(c:Context,{trustedOnly,...q}:Static<typeof castAsk>) {
           where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
           order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
     FROM ranked k WHERE true
+      ${q.standing==="retired" || includeRetired===true || includeRetired==="true" ? sql`` : sql`AND NOT k.retired`}
       ${q.cursor ? sql`AND (not k.in_current_scene,k.tier_order,lower(k.display_name),k.entity_id)>
         (SELECT not r.in_current_scene,r.tier_order,lower(r.display_name),r.entity_id FROM ranked r WHERE r.entity_id=${q.cursor} LIMIT 1)`:sql``}
       ${trustedOnly===true || trustedOnly==="true" ? sql`AND k.cast_line_trusted` : sql``}

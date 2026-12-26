@@ -197,6 +197,13 @@ export function bareSecret(acl?:MembraneAcl) {
   return acl?.visibility==="secret" && !acl.knownSeatIds?.length && !acl.hiddenFromSeatIds?.length;
 }
 
+// Stored articles carry the quarantine marker through unrelated edits.
+export function validateReviewFacet(needsReview:boolean,facet?:Tier2BackstageSubfacet) {
+  if (facet!==undefined && !tier2Subfacets.includes(facet)) invalid("Invalid Tier 2 subfacet.");
+  if (needsReview && facet!==undefined && facet!=="unreviewed_import_quarantine")
+    invalid("Complete public review before choosing a backstage category.");
+}
+
 // CORE §15.6. Never widen a migrated entry with unresolved publication directives.
 export function reviewedText(title:string,text:string,retire:boolean) {
   const result=retire ? text.replace(/\{\{\s*outlet\s*::[^{}]+\}\}/gi,"")
@@ -234,9 +241,9 @@ export async function writeArticle(tx: TransactionSql, s: WikiScope, at: Stamp, 
     (hasOutlets(a.markdownTemplate) || /<wi-exclude\b/i.test(a.markdownTemplate)))
     throw new TypeError("Invalid legacy directive in native article.");
   if (a.nativeActivation?.customKeywordRule) await prepareRegex();
-  const needsReview=a.needsPublicReview ?? false;
-  if (a.tier2Subfacet!==undefined && !tier2Subfacets.includes(a.tier2Subfacet)) invalid("Invalid Tier 2 subfacet.");
-  const tier2Subfacet=needsReview ? "unreviewed_import_quarantine" : tier==="meta_secret"
+  const needsReview=a.needsPublicReview ?? before?.needsPublicReview ?? false;
+  if (!undo) validateReviewFacet(needsReview,a.tier2Subfacet);
+  const tier2Subfacet=undo ? a.tier2Subfacet : needsReview ? "unreviewed_import_quarantine" : tier==="meta_secret"
     ? a.tier2Subfacet ?? before?.tier2Subfacet ?? (imported ? "unreviewed_import_quarantine" : "locked_mystery_twist")
     : undefined;
   let nativeActivation=imported?.nativeActivation ?? nativeRule(a);

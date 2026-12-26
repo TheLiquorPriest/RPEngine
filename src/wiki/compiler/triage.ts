@@ -3,7 +3,7 @@
 import { readWikiSettings, simulateBeatActivation } from "../activation";
 import { collectionView, saveCollection } from "../modules";
 import { advance, atomic, invalid, receipt, lineage, missing, requireOwner, type Db, type WikiScope } from "../search/scope";
-import { revisions, reviewedText, writeArticle, type StoredArticle } from "./articles";
+import { revisions, reviewedText, validateReviewFacet, writeArticle, type StoredArticle } from "./articles";
 import { effective, readCut } from "../../kernel/cow/read";
 import type { NativePresencePolicy } from "../../kernel/types";
 
@@ -109,8 +109,10 @@ function edited(doc:StoredArticle,q:ArticleTriage):StoredArticle {
   const tier=q.epistemicTier;
   const epistemicTier=tier==="behind_the_curtain"?"meta_secret":tier==="character_perspective"?"shared_belief":
     tier==="retcon_fence"?"objective_truth":tier ?? doc.epistemicTier;
+  const needsPublicReview=q.needsPublicReview ?? doc.needsPublicReview ?? false;
   if (tier==="retcon_fence" && !doc.retconFence) invalid("Add a continuity fence to “"+doc.title+"” first.");
   if (q.tier2Subfacet && epistemicTier!=="meta_secret") invalid("Choose a backstage entry for the backstage category.");
+  validateReviewFacet(needsPublicReview,q.tier2Subfacet);
   if (q.tier3Scope && epistemicTier!=="shared_belief") invalid("Choose a belief to set its audience.");
   const holders=q.tier3Scope?.holderActorIds;
   const mode=q.tier3Scope?.mode;
@@ -120,10 +122,11 @@ function edited(doc:StoredArticle,q:ArticleTriage):StoredArticle {
   // actors must not erase an existing place, collective or origin lens.
   const origin=mode==="everyone"?{scopeKind:"everyone" as const}:doc.tier3Scope;
   const restrict=holders!==undefined || tier==="character_perspective";
+  const resetAudience=mode==="everyone" || (epistemicTier==="objective_truth" && !needsPublicReview &&
+    (doc.epistemicTier==="meta_secret" || doc.epistemicTier==="shared_belief"));
   const policy=q.presencePolicy;
   const presencePolicy=policy==="always"?"always_active":policy==="manual"?"reference_only":
     policy==="on_stage" || policy==="keyword"?"when_connected_to_scene":policy ?? doc.nativeActivation.presencePolicy;
-  const needsPublicReview=q.needsPublicReview ?? doc.needsPublicReview;
   const stripped=q.retireLegacyTriggers || q.needsPublicReview===false ?
     reviewedText(doc.title,doc.markdownTemplate,!!q.retireLegacyTriggers):doc.markdownTemplate;
   const facet=doc.legacyTriggerFacet;
@@ -132,10 +135,11 @@ function edited(doc:StoredArticle,q:ArticleTriage):StoredArticle {
   if (policy==="keyword" && !keywords) invalid("Add keywords to “"+doc.title+"” first.");
   return {...doc,epistemicTier,needsPublicReview,markdownTemplate:stripped,
     collectionId:q.collectionId===undefined?doc.collectionId:q.collectionId ?? undefined,
-    tier2Subfacet:epistemicTier==="meta_secret"?q.tier2Subfacet ??
+    tier2Subfacet:epistemicTier==="meta_secret" && !needsPublicReview ? q.tier2Subfacet ??
       (doc.tier2Subfacet==="unreviewed_import_quarantine"?"locked_mystery_twist":doc.tier2Subfacet):undefined,
     tier3Scope:epistemicTier==="shared_belief"?origin ?? {scopeKind:"everyone"}:undefined,
-    membraneAcl:restrict ? {...doc.membraneAcl,visibility:"restricted",knownSeatIds:known}:doc.membraneAcl,
+    membraneAcl:resetAudience ? {visibility:"public",knownSeatIds:[],hiddenFromSeatIds:[]} :
+      restrict ? {...doc.membraneAcl,visibility:"restricted",knownSeatIds:known}:doc.membraneAcl,
     nativeActivation:{...doc.nativeActivation,presencePolicy,customKeywordRule:keywords,
       boundEntityIds:q.boundEntityIds?[...new Set(q.boundEntityIds)]:doc.nativeActivation.boundEntityIds},
     legacyTriggerFacet:facet && q.retireLegacyTriggers?{...facet,retired:true}:facet};

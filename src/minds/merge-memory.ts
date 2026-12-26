@@ -63,7 +63,8 @@ async function memories(tx:TransactionSql,c:Cut,source:string,target:string,trac
           summary_md,agenda_lens,emotional_charge,sensory_fidelity,retention,entity_refs,place_id,root_claim_id,
           inferred_by_understudy,source_artifact_id,retcon_fence_id,retcon_disposition)
           values(${id},${c.worldId},${c.branchId},${c.realityId},${target},${c.seq},${e.literary_turn_seq},${e.undated},
-          ${e.world_clock_ms},${e.mode},${e.rumor_hops},${e.source_actor_id},${e.source_episode_id ?? e.episode_id},
+          ${e.world_clock_ms},${e.mode},${e.rumor_hops},${e.source_actor_id===source?target:e.source_actor_id},
+          ${e.source_episode_id ?? e.episode_id},
           ${e.source_receipt_ids}::uuid[],${e.summary_md},${e.agenda_lens},${e.emotional_charge},${e.sensory_fidelity},
           ${e.retention},${refs}::text[],${e.place_id},${e.root_claim_id},${e.inferred_by_understudy},${e.source_artifact_id},
           ${e.retcon_fence_id},${e.retcon_disposition})`;
@@ -164,23 +165,31 @@ export async function mergeMemory(tx:TransactionSql,c:Cut,source:string,target:s
     await saveSeat(tx,key,c.seq,prior,{workingSlots:slots,geologicalSelf,speakerColorOklch,...!prior && {seatTier:"extra"}});
   const {copied,mapped}=await memories(tx,c,source,target,track);
   const collisionNotes:string[]=[];
+  // Read the pre-merge target on every page. A source can have the same
+  // facet about both actors, which becomes a single self-belief on copy.
+  const priorCut={...c,asOfStateSeq:c.seq-1};
+  const copiedSelf=new Set<string>();
   let last=["","",""],beliefs=0;
   for (;;) {
-    const rows=await tx`with ${lineage(tx,c)} select b.*,t.belief_rev_id as collision
+    const rows=await tx`with ${lineage(tx,priorCut)} select b.*,t.belief_rev_id as collision
       from (${beliefRows(tx,tx`${source}`)}) b left join (${beliefRows(tx,tx`${target}`)}) t
-      using(subject_kind,subject_id,claim_facet)
+      on b.subject_kind=t.subject_kind and b.claim_facet=t.claim_facet
+        and case when b.subject_id=${source} then ${target} else b.subject_id end=t.subject_id
       where (b.subject_kind,b.subject_id,b.claim_facet)>(${last[0]},${last[1]},${last[2]})
       order by b.subject_kind,b.subject_id,b.claim_facet limit 100`;
     for (const row of rows) {
       const b=belief(row,c.branchId,true);
       last=[b.subjectKind,b.subjectId,b.claimFacet];
       track([b.beliefRevId,row.collision]);
-      if (row.collision) {
+      const subjectId=b.subjectId===source?target:b.subjectId;
+      const selfKey=subjectId===target ? b.subjectKind+":"+b.claimFacet : undefined;
+      if (row.collision || selfKey && copiedSelf.has(selfKey)) {
         const facet=b.claimFacet.replaceAll("_"," ").replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/ig,"the selected subject");
         collisionNotes.push("Kept the existing belief about "+facet+" for this "+b.subjectKind.replaceAll("_"," ")+".");
         continue;
       }
-      await commitBelief(tx,key,undefined,{...b,actorId:target,beliefRevId:crypto.randomUUID(),stateSeq:c.seq,literaryTurnSeq:null,
+      if (selfKey) copiedSelf.add(selfKey);
+      await commitBelief(tx,key,undefined,{...b,actorId:target,subjectId,beliefRevId:crypto.randomUUID(),stateSeq:c.seq,literaryTurnSeq:null,
         supportingEpisodeIds:[...new Set(b.supportingEpisodeIds.flatMap(id=>mapped.has(id)?[mapped.get(id)!]:[]))]});
     }
     beliefs+=rows.length;
