@@ -80,7 +80,7 @@ function drawing(mode:Graph["mode"],vertices:Vertex[],links:Link[],focus?:string
   const points=new Map<string,Point>();
   if (mode==="caseboard") {
     const columns=Math.ceil(Math.sqrt(nodes.length));
-    nodes.forEach((v,i)=>points.set(v.id,v.posX || v.posY?{x:v.posX ?? 0,y:v.posY ?? 0}:
+    nodes.forEach((v,i)=>points.set(v.id,v.posX!=null || v.posY!=null?{x:v.posX ?? 0,y:v.posY ?? 0}:
       {x:i%columns*gap,y:Math.floor(i/columns)*step}));
     return points;
   }
@@ -117,6 +117,7 @@ function Board({node}:{node:Graph}) {
   const [local,layout]=useState<Record<string,Point>>({});
   const dragStart=useRef<{id:string;pointer:number;left:number;top:number;start:Point;point?:Point}>(undefined);
   const scroller=useRef<HTMLDivElement>(null);
+  const buttons=useRef(new Map<string,HTMLButtonElement>());
   const pages=usePages(),action=useAction();
   const {worldId,branchId,seatId,veil,realityId,asOfStateSeq}=host;
   const client=useMemo(()=>worldId && branchId ? createHttpPlayClient({worldId,branchId,seatId,
@@ -231,9 +232,22 @@ function Board({node}:{node:Graph}) {
               </g>;
             })}
           </svg>
-          {vertices.map(v=>{
+          {vertices.map((v,index)=>{
             const pos=centreOf(v.id),free=!busy && (node.mode==="network" || writable && saved.has(v.id));
-            return <button class="ws-vertex" key={v.id} aria-pressed={selected===v.id} data-drag={free}
+            const selected=current ? current.id===v.id : index===0;
+            return <button class="ws-vertex" key={v.id} aria-pressed={current?.id===v.id} data-drag={free}
+              ref={el=>{if (el) buttons.current.set(v.id,el);else buttons.current.delete(v.id);}}
+              tabIndex={selected ? 0 : -1} onKeyDown={event=>{
+                const count=vertices.length;
+                const next=event.key==="Home" ? 0 : event.key==="End" ? count-1 :
+                  event.key==="ArrowLeft" || event.key==="ArrowUp" ? (index+count-1)%count :
+                  event.key==="ArrowRight" || event.key==="ArrowDown" ? (index+1)%count : undefined;
+                if (next===undefined) return;
+                event.preventDefault();
+                const id=vertices[next].id;
+                go(id);
+                buttons.current.get(id)?.focus({preventScroll:true});
+              }}
               title={v.label} style={{left:pos.x,top:pos.y,width:Math.max(92,Math.min(160,scale*158))}}
               onClick={()=>select(v.id)}
               onPointerDown={e=>{

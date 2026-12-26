@@ -90,6 +90,7 @@ function sharedContract(file:string,target:string,node:ts.Node) {
   const only=(...allowed:string[])=>names.elements.every(item=>allowed.includes((item.propertyName ?? item.name).text));
   const module=target.replace(/\/index$/,"");
   if (file.startsWith("src/studio/")) {
+    if (module==="src/blueprints/packs/artifacts-registry") return only("ARTIFACT_SKIN_MAP","HISTORICAL_ARTIFACT_TOKEN_SKIN_MAP");
     if (module==="src/blueprints/viewspec/human-copy") return only("auditHumanCopy");
     if (module==="src/blueprints/viewspec") return names.elements.every(item=>item.isTypeOnly ||
       ["validateViewSpec","isPlainViewText","HOST_SLOT_ALLOWED_AUDIENCES","VIEW_SPEC_HOST_SLOTS","ScalarAmountSchema"]

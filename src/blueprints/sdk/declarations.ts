@@ -24,7 +24,7 @@ export interface PackV53Declarations {
   readonly mapOverlayProjections:readonly MapOverlayProjection[];
   readonly verbAuthority?:Readonly<Record<string,{
     readonly authorityGrant?:OfficeAuthorityGrant;
-    readonly authorityTargets?:readonly string[];
+    readonly authorityTargets?:readonly (string | {readonly arg:string;readonly tableId?:string;readonly blueprintId?:string})[];
     readonly readOnlyInspection?:boolean;
   }>>;
 }
@@ -34,7 +34,8 @@ export function definePackV53(definition:BlueprintDefinition,meta:PackV53Declara
   const verbs=definition.verbs.map((v):BlueprintVerbSpec=>{
     const rule=meta.verbAuthority?.[v.name];
     if (!rule) return v;
-    const targets=rule.authorityTargets?.map(arg=>v.authorityTargets?.find(t=>t.arg===arg) ?? {arg});
+    const targets=rule.authorityTargets?.map(target=>typeof target==="string" ?
+      v.authorityTargets?.find(t=>t.arg===target) ?? {arg:target} : {...target});
     return {...v,...rule.authorityGrant && {authorityGrant:rule.authorityGrant},
       ...targets?.length && {authorityTargets:targets},
       ...rule.readOnlyInspection!=null && {readOnly:rule.readOnlyInspection}};
@@ -52,6 +53,10 @@ type Scope={allowed:BlueprintAudience[];selectedId?:string;readOnly?:boolean;pri
 const get=(r:Row,k?:string)=>k && (lookupPath(r.data,k) ?? lookupPath(r,k));
 const str=(v:unknown)=>typeof v==="number" || typeof v==="string" && v.trim() ? String(v) : undefined;
 const label=(r:Row)=>str(get(r,"label") ?? get(r,"title") ?? get(r,"name")) ?? "Entry";
+const numberField=(r:Row,k:string)=>{
+  const value=get(r,k);
+  return typeof value==="number" && Number.isFinite(value) ? value : undefined;
+};
 function numeric(v:unknown) {
   if (typeof v!=="number" || !Number.isFinite(v)) throw new TypeError("Choose a numeric workspace field");
   return v;
@@ -178,29 +183,88 @@ export function bindDeclarations(nodes:ViewSpecV3Node[],ctx:Scope):ViewNode[] {
           actions:actions(n.stepActions,r)};
       })}];
       case "TransferAndSlotBoard": {
-        const deck=n.slotDeck,items=new Map<string,NodeOf<"TransferAndSlotBoard">["items"][number]>();
-        for (const c of [...n.containers,...(deck?[{id:undefined,query:deck.query}]:[])]) for (const r of rows(c.query))
-          items.set(r.recordId,{id:r.recordId,label:label(r),slotId:str(get(r,"slotId") ?? get(r,"slot")),
-            containerId:str(get(r,"containerId")) ?? c.id,actions:actions(n.itemActions,r),detail:str(get(r,"detail"))});
-        return [{type:n.type,slots:deck?.slots.map(id=>({id,label:id})) ?? [],items:[...items.values()],
-          containers:n.containers.map(c=>{const r=rows(c.query)[0];return {id:c.id,label:c.label,unit:c.unit,
-            used:r && c.capacityUsedField ? numeric(get(r,c.capacityUsedField)) : undefined,
-            capacity:r && c.capacityMaxField ? numeric(get(r,c.capacityMaxField)) : undefined};}),
-          moveAction:actions([n.transferAction])[0],itemArg:n.transferAction.recordArg,moveLabel:n.mobileMoveSheetLabel},
+        type Board=NodeOf<"TransferAndSlotBoard">;
+        const deck=n.slotDeck,items=new Map<string,Board["items"][number]>(),containers=new Map<string,Board["containers"][number]>();
+        const {itemActions}=n,fields=new Set(n.transferAction.fields.map(f=>f.key));
+        const itemArg=fields.has("itemEntityId") ? "itemEntityId" : n.transferAction.recordArg;
+        const destinationArg=fields.has("toContainerId") ? "toContainerId" : fields.has("compartmentId") ? "compartmentId" : undefined;
+        const actor=str(resolve("$povEntityId"));
+        function add(r:Row,containerId?:string) {
+          const ids=get(r,"itemEntityIds"),item=str(get(r,"itemEntityId"));
+          const contents=Array.isArray(ids) ? ids : item ? [item] : itemArg==="itemEntityId" ? [] : [r.recordId];
+          const labels=str(get(r,"itemLabel"))?.split(", ");
+          for (const [i,id] of contents.entries()) {
+            if (typeof id!=="string" || !id) continue;
+            const name=Array.isArray(ids) ? labels?.length===ids.length ? labels[i] : "Item "+(i+1) : str(get(r,"itemLabel")) ?? label(r);
+            const commands=actions(itemActions,r).map(action=>{
+              if (action.type!=="VerbForm" || !action.fields.some(f=>f.key==="itemEntityId")) return action;
+              const defaults:NonNullable<typeof action.defaults>={...action.defaults,itemEntityId:id};
+              if (containerId && action.fields.some(f=>f.key==="fromContainerId")) defaults.fromContainerId=containerId;
+              return {...action,defaults};
+            });
+            items.set(id,{id,label:name,slotId:str(get(r,"slotId") ?? get(r,"slot")),containerId,
+              actions:commands,detail:str(get(r,"detail")),quantity:numberField(r,"quantity")});
+          }
+        }
+        for (const c of n.containers) {
+          const group=rows(c.query);
+          if (!group.length && (c.id==="on_person" && actor || !destinationArg)) {
+            const id=c.id==="on_person" && actor || c.id;
+            containers.set(id,{id,label:c.label,unit:c.unit,presumedLensNote:c.presumedLensNote});
+          }
+          for (const r of group) {
+            const id=str(get(r,"containerEntityId") ?? get(r,"containerId") ?? get(r,"fromContainerId") ?? get(r,"compartmentId")) ??
+              (c.id==="on_person" ? str(get(r,"ownerEntityId")) ?? actor : undefined) ?? c.id;
+            const capacity=c.capacityMaxField && numberField(r,c.capacityMaxField);
+            containers.set(id,{id,label:str(get(r,"containerLabel")) ?? (get(r,"compartmentId") ? label(r) : c.label),
+              parentId:str(get(r,"parentContainerId")),unit:c.unit,presumedLensNote:c.presumedLensNote,
+              used:c.capacityUsedField ? numberField(r,c.capacityUsedField) : undefined,capacity:capacity && capacity>0 ? capacity : undefined});
+            add(r,id);
+          }
+        }
+        if (deck) for (const r of rows(deck.query)) add(r,str(get(r,"containerId") ?? get(r,"ownerEntityId")) ?? actor);
+        return [{type:n.type,slots:deck?.slots.map(id=>({id,label:id.replaceAll("_"," ")})) ?? [],items:[...items.values()],
+          containers:[...containers.values()],moveAction:actions([n.transferAction])[0],itemArg,destinationArg,moveLabel:n.mobileMoveSheetLabel},
           ...actions(deck?.swapPresetAction?[deck.swapPresetAction]:[]),...(!items.size?bind(n.emptyNotice):[])];
       }
       case "ThreadedChannelDeck": {
-        const devices=new Map(rows(n.deviceFilterQuery).map(r=>[r.recordId,label(r)]));
-        const channels=rows(n.threadsQuery).map(r=>({id:r.recordId,label:label(r),device:devices.get(String(get(r,"deviceId"))),
+        type Deck=NodeOf<"ThreadedChannelDeck">;
+        const {pinToCaseboardEnabled}=n;
+        const devices=new Map(rows(n.deviceFilterQuery).map(r=>[str(get(r,"deviceId")) ?? r.recordId,label(r)]));
+        const contacts=new Map(rows("contacts").map(r=>[str(get(r,"targetEntityId")),str(get(r,"displayName"))]));
+        const pov=resolve("$povEntityId");
+        const channels:Deck["channels"]=rows(n.threadsQuery).map(r=>({id:str(get(r,"threadId") ?? get(r,"channelId")) ?? r.recordId,
+          label:label(r),device:devices.get(String(get(r,"deviceId"))),unread:numberField(r,"unreadCount") ?? numberField(r,"unread"),
           actions:actions(n.markReadAction?[n.markReadAction]:[],r)}));
-        if (n.broadcastsQuery) channels.push({id:"broadcasts",label:"Broadcasts",actions:[],device:undefined});
-        return [{type:n.type,channels,backLabel:n.mobileBackLabel,messages:[...rows(n.messagesQuery),...n.broadcastsQuery?rows(n.broadcastsQuery):[]]
-          .map(r=>({id:r.recordId,channelId:str(get(r,"threadId") ?? get(r,"channelId")) ?? "broadcasts",
-            sender:show(get(r,"sender") ?? get(r,"senderName")),body:show(get(r,"body") ?? get(r,"text")),time:str(get(r,"time")),
-            outgoing:get(r,"outgoing")===true,queued:get(r,"queued")===true,
-            actions:n.pinToCaseboardEnabled ? actions([{id:"pin",label:"Pin to Caseboard",kind:"pin_to_caseboard",
-              sourceKind:"diegetic_artifact",recordArg:"artifactId"}],r) : undefined})),
-          compose:actions([n.composeAction])[0] as NodeOf<"VerbForm">|undefined,channelArg:n.composeAction.recordArg ?? "threadId"},
+        const selected=ctx.selectedId ?? channels[0]?.id;
+        const clock=new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"});
+        function message(r:Row,channelId:string):Deck["messages"][number] {
+          const from=str(get(r,"fromEntityId") ?? get(r,"senderEntityId"));
+          const outgoing=get(r,"outgoing")===true || get(r,"inboxState")==="outgoing" || !!from && from===pov;
+          const time=numberField(r,"clockMs") ?? numberField(r,"publishedClockMs");
+          const artifact=str(get(r,"sourceArtifactId")) ? "sourceArtifactId" : "artifactId";
+          return {id:r.recordId,channelId,outgoing,
+            sender:str(get(r,"senderName") ?? get(r,"sender") ?? get(r,"outletLabel")) ??
+              (outgoing ? "You" : from && contacts.get(from) || "Unknown sender"),
+            body:show(get(r,"body") ?? get(r,"text") ?? get(r,"headline")),
+            time:time==null ? str(get(r,"time")) : clock.format(time),
+            queued:get(r,"queued")===true || get(r,"messageState")==="queued" || get(r,"status")==="queued",
+            actions:pinToCaseboardEnabled && str(get(r,artifact)) ? actions([{id:"pin",label:"Pin to Caseboard",kind:"pin_to_caseboard",
+              sourceKind:"diegetic_artifact",recordArg:artifact}],r) : undefined};
+        }
+        const messages=rows(n.messagesQuery).flatMap(r=>{
+          const id=str(get(r,"threadId") ?? get(r,"channelId") ?? r.parentRecordId) ?? selected;
+          return id ? [message(r,id)] : [];
+        });
+        if (n.broadcastsQuery) {
+          channels.push({id:"broadcasts",label:"Broadcasts"});
+          messages.push(...rows(n.broadcastsQuery).map(r=>message(r,"broadcasts")));
+        }
+        const reply=nodes.flatMap(s=>s.type==="WorkspaceShell" ? s.header.toolbarActions : [])
+          .find(a=>a.kind==="drawer" && a.verb===n.composeAction.verb && a.fields.some(f=>f.key==="threadId"));
+        const compose=reply?.kind==="drawer" ? reply : n.composeAction;
+        return [{type:n.type,channels,backLabel:n.mobileBackLabel,messages,
+          compose:actions([compose])[0] as NodeOf<"VerbForm">|undefined,channelArg:compose.recordArg ?? "threadId"},
           ...actions(n.broadcastAction?[n.broadcastAction]:[]),...(!channels.length?bind(n.emptyNotice):[])];
       }
       case "MapCanvas": {
@@ -213,15 +277,42 @@ export function bindDeclarations(nodes:ViewSpecV3Node[],ctx:Scope):ViewNode[] {
           n.supportedBackings.includes(m.backing)).sort((a,b)=>Number(b.scale===n.defaultScale)-Number(a.scale===n.defaultScale))}];
       }
       case "GraphCanvas": {
-        const nodes=rows(n.nodeQuery).map(r=>({id:str(get(r,"id")) ?? r.recordId,label:label(r),summary:str(get(r,"summary")),
-          entityId:str(get(r,"entityId")),group:n.nodeGrammars.find(g=>g.kind===get(r,"kind"))?.label}));
-        const ids=new Set(nodes.map(v=>v.id));
+        type Vertex=NodeOf<"GraphCanvas">["nodes"][number];
+        const vertices=new Map<string,Vertex>(),aliases=new Map<string,string>();
+        const group=(kind:unknown)=>n.nodeGrammars.find(g=>g.kind===kind)?.label;
+        const pov=resolve("$povEntityId");
+        for (const r of rows(n.nodeQuery)) {
+          const source=str(get(r,"sourceKind")),target=str(get(r,"targetEntityId")),org=str(get(r,"collectiveEntityId"));
+          const entityId=str(get(r,"entityId")) ?? (source==="entity" ? str(get(r,"sourceRef")) : target ?? org);
+          const id=str(get(r,"pinId") ?? get(r,"id")) ?? (n.mode==="caseboard" ? r.recordId : target ?? org ?? entityId ?? r.recordId);
+          aliases.set(r.recordId,id);
+          if (entityId && n.mode!=="caseboard") aliases.set(entityId,id);
+          vertices.set(id,{id,entityId,label:str(get(r,"targetLabel")) ?? label(r),
+            summary:str(get(r,"excerptMd") ?? get(r,"summary") ?? get(r,"privateSummary")),
+            group:group(source ?? get(r,"kind") ?? (org ? "collective" : target ? "person" : undefined)),
+            posX:numberField(r,"posX"),posY:numberField(r,"posY")});
+        }
+        // Only projected office and impression rows can supply extra endpoints.
+        // Neither a dangling pin reference nor a missing charter invents a clue.
         const edges=rows(n.edgeQuery).flatMap(r=>{
-          const from=str(get(r,"from") ?? get(r,"fromEntityId")),to=str(get(r,"to") ?? get(r,"toEntityId"));
-          const kind=str(get(r,"kind")) ?? "Link",g=n.edgeGrammars.find(e=>e.kind===kind);
-          return from && to && ids.has(from) && ids.has(to) ? [{from,to,kind,label:g?.label,polarity:g?.polarity}] : [];
+          const holder=str(get(r,"holderEntityId")),observer=str(get(r,"observerEntityId"));
+          const a=str(get(r,"fromPinId") ?? get(r,"from") ?? get(r,"fromEntityId")) ?? holder ?? observer;
+          const b=str(get(r,"toPinId") ?? get(r,"to") ?? get(r,"toEntityId") ?? get(r,"collectiveEntityId") ?? get(r,"targetEntityId"));
+          if (!a || !b) return [];
+          const from=aliases.get(a) ?? a,to=aliases.get(b) ?? b;
+          if (!vertices.has(to)) return [];
+          if (!vertices.has(from) && (a===holder || a===observer)) {
+            const name=a===pov ? "You" : a===holder ? str(get(r,"holderLabel") ?? get(r,"title")) ?? "Officer" :
+              str(get(r,"observerLabel")) ?? "Observer";
+            vertices.set(from,{id:from,entityId:a,label:name,group:group(a===pov ? "pov" : "person")});
+          }
+          if (!vertices.has(from)) return [];
+          const kind=str(get(r,"relationKind")) ?? (holder ? "holds_office_in" : str(get(r,"kind")) ?? (observer ? "Impression" : "Link"));
+          const grammar=n.edgeGrammars.find(e=>e.kind===kind);
+          return [{from,to,kind,label:str(get(r,"label")) ?? grammar?.label,polarity:grammar?.polarity,tension:numberField(r,"tension")}];
         });
-        return [...actions(n.toolbarActions),{type:n.type,mode:n.mode,nodes,edges},
+        const nodes=[...vertices.values()];
+        return [...actions(n.toolbarActions),{type:n.type,mode:n.mode,nodes,edges,boardId:n.mode==="caseboard"?ctx.selectedId:undefined},
           ...(!nodes.length && n.mode!=="caseboard" ? bind(n.emptyNotice) : []),
           ...rows(n.nodeQuery).filter(r=>r.recordId===ctx.selectedId).flatMap(r=>actions(n.nodeInspectorActions,r))];
       }

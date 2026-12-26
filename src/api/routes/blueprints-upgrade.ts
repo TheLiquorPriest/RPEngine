@@ -12,6 +12,7 @@ import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MA
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
   type BlueprintConfig } from "../../blueprints";
 import { overlayPage } from "../../blueprints/sdk/overlays";
+import { VIEWS_V3_BY_BLUEPRINT } from "../../blueprints/packs/views-v3-registry";
 import { blueprintRows } from "../../kernel/cow/projections";
 import type { Cut } from "../../kernel/cow/read";
 import { scope } from "../server/template";
@@ -24,6 +25,14 @@ import { branch, denied, empty, head, id, invalid, label, missing, page, ref, re
 import { architectProposal, fieldRows, invoke, changes, heldOffices, bindPov, pov } from "../server/blueprint";
 
 const collection = branch+"/blueprints", bp = collection+"/:bpId";
+// CORE §15.4.1. Supply missing display metadata for existing mounts without
+// replacing their actual panels, permissions, verbs or versioned source.
+const showcases=new Map(Object.entries(VIEWS_V3_BY_BLUEPRINT).map(([id,views])=>
+  [id,views.find(v=>v.hostSlot==="world.systems.workspace")]));
+function workspaceIdentity(id:string,source:{workspaceAppId?:string;suiteId?:string}) {
+  const view=showcases.get(id);
+  return {workspaceAppId:source.workspaceAppId ?? view?.workspaceAppId,suiteId:source.suiteId ?? view?.suiteId};
+}
 const options = (c:Context)=>({signal:c.signal,actorKey:c.b});
 async function request(c:Context,q:{expectedHeadSeq?:number;realityId?:string}) {
   const h=await head(c,q);
@@ -34,7 +43,7 @@ function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes,favori
   const pausedHooks=m?.pausedHooks ?? [],pausedVerbs=m?.pausedVerbs ?? [];
   const approvalPolicy=Object.fromEntries(b.verbs.map(v=>[v.name,m?.verbApprovalPolicies[v.name] ?? v.approvalPolicy]));
   return {blueprintId:b.id,semver:b.semver,title:b.title,summary:b.description,description:b.description,
-    suiteId:b.suiteId,workspaceAppId:b.workspaceAppId,mapOverlayProjections:b.mapOverlayProjections,
+    ...workspaceIdentity(b.id,b),mapOverlayProjections:b.mapOverlayProjections,
     favoritePinned,dependencies:b.dependencies,extendsWorkspace:b.extendsWorkspace,source:JSON.stringify(b),mounted:!!m?.bundle,enabled:m?.enabled ?? false,
     granularity:m?.granularity ?? b.defaultGranularity,ruleBindingPolicy:m?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
     approvalPolicy,verbApprovalPolicies:approvalPolicy,pausedHooks,pausedVerbs,hookHealth:pausedHooks.length ? "paused" : "healthy",
@@ -170,18 +179,19 @@ async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blu
   const {sql}=c;
   const audience=viewer.audiences;
   // Never transfer guest code, full bundles or panel bodies for rail discovery.
-  return sql<Summary[]>`with mounts as materialized (
+  const rows=await sql<Summary[]>`with mounts as materialized (
     select blueprint_id,m.bundle_jsonb->>'suiteId' suite,m.bundle_jsonb->>'workspaceAppId' app, p."viewSpecs" specs,p."extendsWorkspace" ext
     from (${blueprintRows(sql,cut,"mount",{blueprintId})}) m
     cross join lateral jsonb_to_record(m.bundle_jsonb) p("viewSpecs" jsonb,"extendsWorkspace" jsonb)
     where enabled and granularity<>'off' and bundle_jsonb is not null
   ) select m.suite as "suiteId",m.app as "workspaceAppId",m.blueprint_id as "blueprintId",v->>'specId' as "specId",v->>'hostSlot' as slot,
     v->>'title' as title,v#>>'{workspace,archetype}' as archetype,v ? 'queries' as named,
-    m.ext->>'target' as target,coalesce(s.value='true'::jsonb,false) as "favoritePinned",
+    coalesce(v#>>'{extendsWorkspace,target}',m.ext->>'target') as target,coalesce(s.value='true'::jsonb,false) as "favoritePinned",
     ${specId ? sql`v->>'readOnlyMode' as "readOnlyMode",v->>'readOnlyCopy' as "readOnlyCopy",` : sql``}
-    (m.ext is not null and (not starts_with(m.ext->>'target','kernel:') or exists (
+    case when v ? 'partialAudienceStrip' then v ? 'extendsWorkspace' and v#>>'{extendsWorkspace,target}'<>'kernel:atlas'
+    else (m.ext is not null and (not starts_with(m.ext->>'target','kernel:') or exists (
       select from jsonb_array_elements(coalesce(m.ext->'subTabs','[]') || coalesce(m.ext->'detailSections','[]')) t
-      where t->>'specId'=v->>'specId'))) as extension
+      where t->>'specId'=v->>'specId'))) end as extension
     from mounts m cross join lateral jsonb_array_elements(m.specs) with ordinality a(v,i)
     left join rpe_v5.rpe_system_setting s on s.scope='branch' and s.world_id=${c.w} and s.branch_id=${c.b}
       and s.key=${favoriteKey("")}||m.blueprint_id
@@ -191,6 +201,7 @@ async function panels(c:Context,cut:Cut,viewer:ViewerMembrane,specId?:string,blu
       ${viewer.veilState==="down" ? sql`and v->>'hostSlot'<>'gm.desk.panel'` : sql``}
       ${specId ? sql`and v->>'specId'=${specId}` : sql``}
     order by "favoritePinned" desc,array_position(array(select jsonb_array_elements_text(preset.value->'recommendedStarterWorkspaceOrder')),m.app),m.blueprint_id,i limit ${specId ? 2 : 201}`;
+  return rows.map(row=>({...row,...workspaceIdentity(row.blueprintId,row)}));
 }
 
 async function manifest(c:Context,q:Static<typeof manifestAsk>) {
@@ -200,7 +211,7 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
     sql`with ${lineage(sql,s,requireOwner(s),h.at)}
       select coalesce(sum(n),0)::int n from (${reviewCounts(sql,s)}) reviewed` : undefined]);
   const slot="world.systems.workspace";
-  type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"> &
+  type Rail=Pick<Summary,"blueprintId"|"title"|"specId"|"archetype"|"favoritePinned"|"suiteId"|"workspaceAppId"> &
     {specIds:string[];specs:{specId:string;title:string}[];extensions?:string[]};
   const rail=new Map<string,Rail>();
   const hostSlotSpecs:Record<string,{specId:string;blueprintId?:string}[]>=
@@ -208,10 +219,19 @@ async function manifest(c:Context,q:Static<typeof manifestAsk>) {
   if (rows.length>200) invalid("Choose fewer active panels.");
   const seen=new Set<string>(),duplicate=new Set<string>();
   const contributors=new Map<string,Set<string>>();
+  const roots=rows.filter(r=>r.slot===slot && !r.extension);
+  const hosts=new Set(roots.flatMap(r=>[r.blueprintId+":"+r.specId,r.workspaceAppId+":"+r.specId]));
+  const owners=new Set(roots.map(r=>r.blueprintId));
   for (const r of rows) {
     if (seen.has(r.specId)) duplicate.add(r.specId);
     seen.add(r.specId);
     if (r.target && r.extension && r.slot===slot) {
+      // Without a visible host, keep independent panels reachable. This also
+      // covers the existing wardrobe whose only panels join kernel inventory.
+      if (r.workspaceAppId && !hosts.has(r.target) && (!r.target.startsWith("kernel:") || !owners.has(r.blueprintId))) {
+        r.extension=false;
+        continue;
+      }
       const id=r.target.split(":")[0];
       if (!contributors.has(id)) contributors.set(id,new Set());
       contributors.get(id)!.add(r.blueprintId);
@@ -308,7 +328,7 @@ async function hydrate(c:Context,q:Static<typeof viewAsk>,specId:string) {
       ...(match.readOnlyMode && {readOnlyMode:match.readOnlyMode}),...(match.readOnlyCopy && {readOnlyCopy:match.readOnlyCopy})};
     const projected=readOnlyCompanion ? readOnlyView(spec) : spec;
     if (!projected) return omitted;
-    return {...context,spec:projected,blueprintId:match.blueprintId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,
+    return {...context,...workspaceIdentity(match.blueprintId,match),spec:projected,blueprintId:match.blueprintId,asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,
       realityId:cut.realityId,items:[{...panel,nodes:projected.nodes}],nextCursor:null};
   }
   try {
@@ -609,7 +629,7 @@ export const blueprints:Route[]=[
       asOfStateSeq:cut.seq,realityId:cut.realityId,viewerMembrane};
     const views=await bindHostSlotViewSpecs(c.sql,request);
     const cards=views.map(v=>({
-      ...v,entityId:entityId ?? null,extensions:v.extensions ?? {},extensionFaults:v.extensionFaults ?? [],
+      ...v,...workspaceIdentity(v.blueprintId,{}),entityId:entityId ?? null,extensions:v.extensions ?? {},extensionFaults:v.extensionFaults ?? [],
       asOfStateSeq:cut.seq,asOfTurnSeq:cut.asOfTurnSeq,realityId:cut.realityId,
       viewSpec:{hostSlot:v.hostSlot,nodes:v.nodes},
     }));

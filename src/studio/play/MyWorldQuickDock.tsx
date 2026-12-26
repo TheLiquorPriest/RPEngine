@@ -10,12 +10,28 @@ interface Dock {
 }
 interface Destination { id:string; title:string; packs:string[]; summary(d:Dock):string }
 const join=(...values:(string|undefined)[])=>values.filter(Boolean).join(" · ");
+const currencies=new Set(Intl.supportedValuesOf?.("currency"));
+function cash(value:string) {
+  return value.split(" · ").map(balance=>{
+    const match=/^(-?\d+(?:\.(\d+))?) ([A-Z]{3})$/.exec(balance);
+    if (!match || !currencies.has(match[3])) return balance;
+    const [,amount,fraction="",currency]=match;
+    // The projector supplies major units as decimal text, including large
+    // balances. Keep story precision if it exceeds the ISO minor unit.
+    const format=new Intl.NumberFormat("en-US",{style:"currency",currency});
+    const digits=format.resolvedOptions().maximumFractionDigits ?? 2;
+    if (fraction.length>digits && /[1-9]/.test(fraction.slice(digits))) return balance;
+    const whole=amount.split(".")[0];
+    return format.formatToParts(whole==="-0" ? -0 : BigInt(whole))
+      .map(part=>part.type==="fraction" ? fraction.padEnd(digits,"0").slice(0,digits) : part.value).join("");
+  }).join(" · ");
+}
 const destinations:Destination[]=[
   {id:"atlas-maps",title:"Atlas & Maps",packs:["travel-tactics","properties-strongholds","weather"],
     summary:d=>join(d.location,d.weather,d.clockEpochMs!=null ? new Date(d.clockEpochMs).toLocaleString(undefined,
       {timeZone:"UTC",hour:"numeric",minute:"2-digit"}) : undefined)},
   {id:"finances-holdings",title:"Finances, Banking & Holdings",packs:["economy-core","economy-modern-banking"],
-    summary:d=>join(d.spendableCash,d.cardAlert)},
+    summary:d=>join(cash(d.spendableCash),d.cardAlert)},
   {id:"fleet-transit",title:"Fleet & Transit",packs:["vehicles"],summary:({vehicle:v})=>v ? join(v.label,
     v.fuelPct!=null ? v.fuelPct+"% fuel" : undefined,v.conditionPct!=null ? v.conditionPct+"% condition" : undefined) : "No active ride"},
   {id:"belongings-wardrobe",title:"Belongings, Wardrobe & Stashes",packs:["outfits-edc"],summary:()=>"View belongings"},
@@ -27,6 +43,9 @@ const destinations:Destination[]=[
   {id:"caseboard-vows-calendar",title:"Caseboard, Vows & Calendar",packs:["investigations-mysteries","oaths-quests","calendar-culture"],
     summary:d=>d.urgentVows.join(", ") || "No urgent vows"},
 ];
+export function showcaseFor(item:{blueprintId:string;workspaceAppId?:string}) {
+  return destinations.find(d=>item.workspaceAppId ? item.workspaceAppId===d.id : d.packs.includes(item.blueprintId));
+}
 export function mountedWorkspace<T extends {blueprintId:string;workspaceAppId?:string}>(rail:T[],id:string) {
   const app=destinations.find(d=>d.id===id);
   if (!app) return;

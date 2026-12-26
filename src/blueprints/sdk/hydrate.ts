@@ -5,7 +5,7 @@ import { bindDeclarations } from "./declarations";
 import { isInspection } from "./schema";
 import { projectMaps, scrubSupplement } from "./overlays";
 import { effective,type Scope,type Database,type Cut } from "../../kernel/cow/read";
-import { compositionOrder, lookupPath, validateExtension } from "../forge/validate";
+import { compositionOrder, lookupPath, queryTableId, validateExtension } from "../forge/validate";
 import { HOST_SLOT_ALLOWED_AUDIENCES, projectAudience, readOnlyView, validateViewSpec, type ViewSpecV2HostSlot, type BlueprintAudience,
   type ViewSpecV3Node,type OfficeAuthorityGrant,type DisplayValue, type NodeOf, type ViewNode } from "../viewspec";
 import { aggregateAt, joinedAt, cursorQuery,namedCursor,pinnedScope, queryRecordsAt, type RecordQuery, type ViewerMembrane } from "./query";
@@ -51,7 +51,8 @@ function access(spec:BlueprintViewSpecTemplate,viewer:ViewerMembrane) {
   return spec.audiences.some(a=>permitted(viewer,a) && HOST_SLOT_ALLOWED_AUDIENCES[spec.hostSlot].includes(a));
 }
 export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"selectedId"|"wholeWorld"|"portfolioId"|"activeOfficeId"|"activePlaceId">,b:QueryOwner,query:NamedQuery) {
-  const table=b.tables?.find(t=>t.tableId===query.tableId);
+  const tableId=queryTableId(b.id,query.tableId);
+  const table=b.tables?.find(t=>t.tableId===tableId);
   if (!table || table.audiences && !table.audiences.some(a=>permitted(q.viewerMembrane,a))) throw new Error("Unavailable table");
   const filters={...query.filters};
   for (const [key,v] of Object.entries(filters)) {
@@ -67,7 +68,7 @@ export function viewQuerySource(q:Pick<HydrationRequest,"viewerMembrane"|"select
     }
   }
   const viewerMembrane=query.lens && query.lens!=="legal_omniscient" ? {...q.viewerMembrane,veilState:"down" as const} : q.viewerMembrane;
-  return {...query,blueprintId:b.id,viewerMembrane,filters,
+  return {...query,tableId,blueprintId:b.id,viewerMembrane,filters,
     parentField:table.refs?.find(r=>r.targetKind==="blueprint_record" && r.field===table.indexMap?.parentRecordId)?.field ?? null,
     collective:Boolean(table.refs?.some(r=>r.field==="collectiveEntityId"))};
 }
@@ -358,6 +359,23 @@ function bind(spec:Template,primary:string,pages:Record<string,Page>,aggregation
   return {...result.value,specId,title,...(quickDockTile && {quickDockTile})};
 }
 
+// The database stores declarations as JSONB. Object key order cannot tell us
+// which collection supplies the selection for a nested inbox.
+function threadSource(nodes:ViewSpecV3Node[],allowed:BlueprintAudience[]):string|undefined {
+  for (const n of nodes) {
+    if (n.type==="ThreadedChannelDeck") return n.threadsQuery;
+    if (n.type==="WorkspaceShell") {
+      const source=threadSource([...(n.tabs ? [n.tabs] : []),...n.body ?? []],allowed);
+      if (source) return source;
+    }
+    if (n.type==="TabGroup") for (const t of n.tabs) {
+      if (t.veilOpenOnly && allowed.every(a=>a==="pov_actor") || t.audiences && !t.audiences.some(a=>allowed.includes(a))) continue;
+      const source=threadSource(t.nodes,allowed);
+      if (source) return source;
+    }
+  }
+}
+
 async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,raw:Template,verbs:SlotPanel["verbs"],itemFields?:string[]) {
   if (b.id!==q.blueprintId || raw.specId!==q.specId || !access(raw,q.viewerMembrane) || q.hostSlot && raw.hostSlot!==q.hostSlot)
     throw new Error("Workspace unavailable to this viewer");
@@ -367,12 +385,17 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   const allowed=spec.audiences.filter(a=>permitted(q.viewerMembrane,a));
   spec=projectAudience(spec,allowed,q.viewerMembrane.povEntityId);
   if (!spec.nodes.length && !spec.declarations?.length) return null;
-  if (!q.activePlaceId && q.viewerMembrane.povEntityId && JSON.stringify(spec).includes("$activePlaceId")) {
-    const [actor]=await tx`select place_id from (${effective(tx,c,false,q.viewerMembrane.povEntityId)}) e where not deleted limit 1`;
-    q={...q,activePlaceId:actor?.place_id ?? undefined};
+  let povName:string|undefined;
+  const showPov=q.viewerMembrane.veilState==="open" && allowed.some(a=>a!=="pov_actor") && spec.declarations?.some(n=>
+    n.type==="WorkspaceShell" && n.header.scopeSwitcher.enabled || n.type==="PortfolioHeader" && n.scopeSwitcher.enabled);
+  if (q.viewerMembrane.povEntityId && (showPov || !q.activePlaceId && JSON.stringify(spec).includes("$activePlaceId"))) {
+    const [actor]=await tx`select place_id,canonical_name from (${effective(tx,c,false,q.viewerMembrane.povEntityId)}) e where not deleted limit 1`;
+    if (showPov) povName=actor?.canonical_name;
+    q={...q,activePlaceId:q.activePlaceId ?? actor?.place_id ?? undefined};
   }
   const queries=Object.entries(spec.queries ?? {});
-  const primary=spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate &&
+  const threads=threadSource(spec.declarations ?? [],allowed);
+  const primary=threads ?? spec.workspace?.query ?? queries.find(([,v])=>!v.aggregate &&
     !Object.values(v.filters ?? {}).some(f=>f==="$selectedId" || f==="$pageIds"))?.[0] ??
     (q.selectedId ? queries.find(([,v])=>!v.aggregate && !Object.values(v.filters ?? {}).includes("$pageIds"))?.[0] : undefined) ?? "";
   if ((queries.length>0 && !primary && !spec.declarations && !queries.every(([,v])=>v.aggregate ||
@@ -383,24 +406,38 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   if (relatedCursor && (relatedCursor===primary || !spec.queries?.[relatedCursor] || spec.queries[relatedCursor].aggregate))
     throw new TypeError("Choose a visible collection");
   const owners=new Map<string,QueryOwner>([[b.id,b]]);
+  const optional=new Set<string>();
   const ids=[...new Set(queries.flatMap(([,v])=>v.blueprintId && v.blueprintId!==b.id ? [v.blueprintId] : []))];
   if (ids.length) {
-    const sources=await tx`select m.blueprint_id,m.bundle_jsonb->'tables' tables from (${blueprintRows(tx,c,"mount")}) m
-      where m.enabled and m.granularity<>'off' and m.blueprint_id=any(${ids}::text[])
-      and exists(select from (${blueprintRows(tx,c,"mount",{blueprintId:b.id})}) owner
-        where owner.bundle_jsonb->'dependencies' ? m.blueprint_id) limit 64`;
-    for (const r of sources) owners.set(r.blueprint_id,{id:r.blueprint_id,tables:r.tables});
+    const sources=await tx`select sibling.id,owner.bundle_jsonb->'dependencies' ? sibling.id as required,
+        m.blueprint_id,m.bundle_jsonb->'tables' tables
+      from (${blueprintRows(tx,c,"mount",{blueprintId:b.id})}) owner
+      cross join unnest(${ids}::text[]) as sibling(id)
+      left join (${blueprintRows(tx,c,"mount")}) m on m.blueprint_id=sibling.id and m.enabled and m.granularity<>'off'
+      limit 64`;
+    for (const r of sources) {
+      if (!r.required && !spec.declarations) continue;
+      if (r.blueprint_id) owners.set(r.id,{id:r.id,tables:r.tables});
+      else if (!r.required) optional.add(r.id);
+    }
   }
   function source(query:NamedQuery) {
+    if (query.blueprintId && optional.has(query.blueprintId)) return;
     const owner=owners.get(query.blueprintId ?? b.id);
     if (!owner) throw new TypeError("Unavailable query provider");
     return viewQuerySource(q,owner,query);
   }
   const ask=primary ? source(spec.queries![primary]) : undefined;
-  for (const key of Object.keys(q.filters ?? {})) if (!ask || Object.hasOwn(ask.filters,key)) throw new TypeError("Fixed filter");
+  for (const key of Object.keys(q.filters ?? {}))
+    if (!primary || Object.hasOwn(spec.queries![primary].filters ?? {},key)) throw new TypeError("Fixed filter");
+  const emptyPage=():Page=>({items:[],nextCursor:null,asOfStateSeq:c.seq,asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId});
   const page:Page=ask ? await queryRecordsAt(tx,c,{...ask,filters:{...ask.filters,...q.filters},q:q.q,
-    cursor:relatedCursor ? undefined : q.cursor,limit:q.limit ?? ask.limit}) :
-    {items:[],nextCursor:null,asOfStateSeq:c.seq,asOfTurnSeq:c.asOfTurnSeq,realityId:c.realityId};
+    cursor:relatedCursor ? undefined : q.cursor,limit:q.limit ?? ask.limit}) : emptyPage();
+  if (!q.selectedId && page.items.length && (threads===primary || spec.declarations && ask?.tableId==="case_boards")) {
+    const first=page.items[0],id=threads ? lookupPath(first.data,"threadId") ?? lookupPath(first.data,"channelId") :
+      lookupPath(first.data,"boardId");
+    q={...q,selectedId:typeof id==="string" && id || first.recordId};
+  }
   const pages:Record<string,Page>=Object.create(null),aggregations:Record<string,unknown>=Object.create(null);
   pages[primary]=page;
   // Pipeline independent named reads in small batches inside the same snapshot.
@@ -408,6 +445,11 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   for (let i=0;i<relatedQueries.length;i+=4) {
     await Promise.all(relatedQueries.slice(i,i+4).map(async ([name,query])=>{
       const request=source(query);
+      if (!request) {
+        if (query.aggregate) aggregations[name]=query.groupBy ? [] : query.aggregate==="count" ? 0 : null;
+        else pages[name]=emptyPage();
+        return;
+      }
       for (const [key,value] of Object.entries(request.filters))
         if (value==="$pageIds") request.filters[key]=q.selectedId ? [q.selectedId] : page.items.map(item=>item.recordId);
       if (query.aggregate) {
@@ -423,7 +465,7 @@ async function parent(tx:TransactionSql,c:Cut,q:HydrationRequest,b:QueryOwner,ra
   const down=!allowed.some(a=>a!=="pov_actor");
   const { [primary]:main,...related }=pages;
   const {quickDockTile,...bound}=bind(spec,primary,pages,aggregations,q,verbs);
-  const response={...main,selectedId:q.selectedId,activePlaceId:q.activePlaceId,spec:bound,related,aggregations,quickDockTile,
+  const response={...main,selectedId:q.selectedId,activePlaceId:q.activePlaceId,povName,spec:bound,related,aggregations,quickDockTile,
     items:itemFields ? projectViewRows(main.items,itemFields) : main.items,
     extensions:Object.create(null) as Record<string,Contribution>,extensionFaults:[] as Fault[]};
   await projectMaps(tx,c,q.viewerMembrane,response.spec.nodes);
@@ -530,10 +572,10 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
       FROM mounts m CROSS JOIN LATERAL jsonb_array_elements(m."viewSpecs") WITH ORDINALITY v(spec,i)
       WHERE ${q.hostSlot ? sql`v.spec->>'hostSlot'=${q.hostSlot} AND` : sql``} v.spec->'audiences' ?| ${audiences}::text[]
         ${q.blueprintId ? sql`AND m.blueprint_id=${q.blueprintId}` : sql``}
-        ${q.specId ? sql`AND v.spec->>'specId'=${q.specId}` : sql`AND NOT EXISTS (SELECT FROM jsonb_array_elements(
+        ${q.specId ? sql`AND v.spec->>'specId'=${q.specId}` : sql`AND (v.spec#>>'{extendsWorkspace,target}'='kernel:atlas' OR NOT EXISTS (SELECT FROM jsonb_array_elements(
           coalesce(m."extendsWorkspace"->'subTabs','[]'::jsonb) ||
           coalesce(m."extendsWorkspace"->'detailSections','[]'::jsonb)) tab
-          WHERE tab->>'specId'=v.spec->>'specId')`}
+          WHERE tab->>'specId'=v.spec->>'specId'))`}
       ORDER BY m.blueprint_id,v.i LIMIT 201
     ), grouped AS (
       SELECT blueprint_id,jsonb_agg(spec ORDER BY i) AS specs,bool_or(spec ? 'queries') AS named,
@@ -601,7 +643,7 @@ export async function slotPanels(sql:TransactionSql,c:Cut,q:{hostSlot?:ViewSpecV
   for (const {blueprint_id:id,spec} of panels) {
     const key=id+":"+(spec.workspace?.id ?? spec.specId);
     const targets=[key,id+":"+spec.specId,spec.workspaceAppId+":"+spec.specId];
-    grouped.set(key,[...new Set(targets.flatMap(t=>extensions.get(t) ?? []))].filter(b=>b.dependencies?.includes(id)));
+    grouped.set(key,[...new Set(targets.flatMap(t=>extensions.get(t) ?? []))]);
   }
   return {panels,extensions:grouped,bytes};
 }

@@ -11,7 +11,7 @@ import { PageButtons, useAction, usePages, useRead } from "../workshop/state";
 import { explain, words } from "../workshop/http";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { Panel, PermissionDenied, Unavailable, type Client } from "./lens";
-import { mountedWorkspace } from "../play/MyWorldQuickDock";
+import { mountedWorkspace,showcaseFor } from "../play/MyWorldQuickDock";
 import { tokenMove } from "../play/tokenMove";
 import { Receipts } from "./ReceiptPortal";
 
@@ -19,6 +19,21 @@ const slot="world.systems.workspace";
 const core=[["map","Atlas & Maps"],["belongings","Belongings"],["cast","Cast"],["story","Story"],["wiki","Wiki"]];
 type Legacy={items:Summary[];nextCursor:string|null;asOfStateSeq:number};
 type Workspace=WorkspacePage & {asOfStateSeq:number};
+// UX §13.3. Keep Blueprint and panel keys intact for reads, writes and old
+// bookmarks. Only their navigation is grouped by Showcase workspace.
+function workspaces(rows:Summary[]) {
+  const groups=new Map<string,Summary[]>();
+  for (const item of rows) {
+    const id=showcaseFor(item)?.id ?? "pack:"+item.blueprintId;
+    if (!groups.has(id)) groups.set(id,[]);
+    groups.get(id)!.push(item);
+  }
+  return [...groups].map(([id,members])=>{
+    const primary=mountedWorkspace(members,id) ?? members[0];
+    return {id,primary,members:[primary,...members.filter(m=>m!==primary)],
+      title:showcaseFor(primary)?.title ?? words(primary.title,"Workspace")};
+  });
+}
 interface Props {
   scope:StudioScope & {asOfTurnSeq?:number};client:Client;worldClient:StageClient;liveStore?:ObservableLiveTurnStore;sub?:string;focus?:string;at:number;turn?:number;latest:number;
   enter(id:string,name:string):void;jump():void;refresh():void;live():void;keyhole?:string;readOnly?:string;
@@ -65,11 +80,13 @@ export function WorldRail(props:Props) {
       set(next);
     }
   }
-  const rail=[...list.data?.rail ?? []].sort((a,b)=>Number(favorite(b))-Number(favorite(a)));
+  const rail=workspaces(list.data?.rail ?? []).sort((a,b)=>Number(favorite(b.primary))-Number(favorite(a.primary)));
   const [blueprint,suffix]=focus?.split(":",2) ?? [];
   const specId=suffix || props.specId, recordId=suffix ? props.specId : props.recordId;
-  const active=sub==="systems" ? (blueprint ? rail.find(item=>item.blueprintId===blueprint) ??
-    mountedWorkspace(rail,blueprint) ?? rail.find(item=>item.specId===focus) : rail[0]) : undefined;
+  const active=sub==="systems" ? (blueprint ? rail.find(group=>group.id===blueprint ||
+    group.members.some(m=>m.blueprintId===blueprint)) ?? rail.find(g=>g.members.some(m=>m.specId===focus)) : rail[0]) : undefined;
+  const item=active?.members.find(m=>m.blueprintId===blueprint) ??
+    active?.members.find(m=>siblings(m).some(s=>s.specId===(specId ?? focus))) ?? active?.primary;
   const mounts=useRef<HTMLDivElement>(null);
   useLayoutEffect(()=>{
     const container=mounts.current,link=container?.querySelector<HTMLElement>("[aria-current]");
@@ -77,8 +94,8 @@ export function WorldRail(props:Props) {
     const box=container.getBoundingClientRect(),row=link.getBoundingClientRect();
     if (row.bottom>box.bottom) container.scrollTop+=row.bottom-box.bottom;
     else if (row.top<box.top) container.scrollTop-=box.top-row.top;
-  },[active]);
-  const panelVisible=active && (!specId || siblings(active).some(s=>s.specId===specId));
+  },[active?.id,list.data]);
+  const panelVisible=item && (!specId || siblings(item).some(s=>s.specId===specId));
   const noSystems=!rail.length && !pages.previous && !list.data?.nextCursor;
   function link(path:string) {
     return root+"/world/"+path+query({asOfTurnSeq:turn,realityId:params.get("realityId") ?? undefined});
@@ -98,19 +115,19 @@ export function WorldRail(props:Props) {
     <div class="world-heading"><h2>World Systems</h2><button onClick={props.jump} aria-label="Jump to a world system">⌘K</button></div>
     {!list.data ? loading :
       noSystems ? empty :
-      <div ref={mounts} class="world-mounts">{rail.map(item=><div key={item.blueprintId}>
-        <a href={link("systems/"+enc(item.blueprintId)+"/"+enc(item.specId))} aria-current={active===item?"page":undefined}>
-          {words(item.title,"Workspace")}</a>
-        {!readOnly && <button class="ghost" aria-label={"Pin "+words(item.title,"workspace")}
-          aria-pressed={favorite(item)} disabled={pin.busy} onClick={()=>void pin.run(()=>toggle(item))}>
-          {favorite(item)?"★":"☆"}</button>}
+      <div ref={mounts} class="world-mounts">{rail.map(group=><div key={group.id}>
+        <a href={link("systems/"+enc(group.primary.blueprintId)+"/"+enc(group.primary.specId))} aria-current={active===group?"page":undefined}>
+          {group.title}</a>
+        {!readOnly && <button class="ghost" aria-label={"Pin "+group.title}
+          aria-pressed={favorite(group.primary)} disabled={pin.busy} onClick={()=>void pin.run(()=>toggle(group.primary))}>
+          {favorite(group.primary)?"★":"☆"}</button>}
       </div>)}</div>}
     {pin.error && <p role="alert">{explain(pin.error)}</p>}
     <PageButtons {...pages} next={list.data?.nextCursor ?? null}/>
   </nav>;
   const body=sub==="wiki" ? <LivingWikiPosture key={focus} {...scope} asOfTurnSeq={turn} focusId={focus}/> :
-    sub==="systems" ? !list.data ? null : active && panelVisible ?
-      <Systems key={JSON.stringify([active.blueprintId,specId,recordId,params.get("record")])} {...props} specId={specId} recordId={recordId} item={active}/> :
+    sub==="systems" ? !list.data ? null : active && item && panelVisible ?
+      <Systems key={JSON.stringify([item.blueprintId,specId,recordId,params.get("record")])} {...props} specId={specId} recordId={recordId} item={item} members={active.members}/> :
       noSystems ? empty :
       <Panel {...panel} missing/> :
     core.some(([id])=>id===sub) ? <StagePosture {...scope} {...{readOnly:!!readOnly}} client={worldClient}
@@ -128,12 +145,12 @@ export function WorldRail(props:Props) {
   </div></>;
 }
 
-function Systems({client,scope,item,at,readOnly,params,refresh,...rest}:Props & {item:Summary}) {
+function Systems({client,scope,item,members,at,readOnly,params,refresh,...rest}:Props & {item:Summary;members:Summary[]}) {
   const base=branchPath(scope),root=home(scope);
   const pages=usePages(),showReceipt=useContext(Receipts);
   const [term,search]=useState("");
   const [receipt,inspect]=useState<string>();
-  const tabs=siblings(item);
+  const tabs=members.flatMap(m=>siblings(m).map(tab=>({...tab,blueprintId:m.blueprintId})));
   const selected=rest.specId ?? item.specId;
   const strip=useRef<HTMLElement>(null);
   useLayoutEffect(()=>{
@@ -188,8 +205,8 @@ function Systems({client,scope,item,at,readOnly,params,refresh,...rest}:Props & 
   const ledger=result?.spec?.workspace && result.spec.nodes.some(node=>node.type==="LedgerTable");
   return <section class="stack" title={readOnly}>
     {tabs.length>1 && <nav ref={strip} class="world-siblings" aria-label={words(item.title,"Workspace")}>
-      {tabs.map(tab=><a key={tab.specId} aria-current={tab.specId===selected?"page":undefined}
-        href={root+"/world/systems/"+enc(item.blueprintId)+"/"+enc(tab.specId)+
+      {tabs.map(tab=><a key={tab.blueprintId+":"+tab.specId} aria-current={tab.blueprintId===item.blueprintId && tab.specId===selected?"page":undefined}
+        href={root+"/world/systems/"+enc(tab.blueprintId)+"/"+enc(tab.specId)+
           query({asOfTurnSeq:rest.turn,realityId:params.get("realityId") ?? undefined})}>{tab.title}</a>)}
     </nav>}
     <h1>{title}</h1>

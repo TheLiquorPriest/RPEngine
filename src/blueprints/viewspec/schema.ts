@@ -310,7 +310,7 @@ export const GraphCanvasSchema=obj({type:lit("GraphCanvas"),mode:oneOf(["hierarc
   edges:arr(obj({from:text,to:text,kind:text,label:opt(text),polarity:opt(oneOf(["positive","negative","neutral"])),
     tension:opt(num()),lens:opt(text),...visibility})),actions:opt(arr(action))});
 export const TransferAndSlotBoardSchema=obj({type:lit("TransferAndSlotBoard"),slots:arr(obj(identity)),
-  containers:arr(obj({...identity,parentId:opt(text),capacity:opt(positive),used:opt(num()),unit:opt(text)})),
+  containers:arr(obj({...identity,parentId:opt(text),capacity:opt(positive),used:opt(num()),unit:opt(text),presumedLensNote:opt(text)})),
   items:arr(obj({...identity,slotId:opt(text),actions:opt(arr(action)),containerId:opt(text),detail:opt(text),quantity:opt(num())})),
   moveAction:opt(action),moveLabel:opt(text),itemArg:opt(text),destinationArg:opt(text),slotArg:opt(text)});
 export const ClockAndTrackGridSchema=obj({type:lit("ClockAndTrackGrid"),pagination,clocks:opt(arr(CycleDialSchema)),

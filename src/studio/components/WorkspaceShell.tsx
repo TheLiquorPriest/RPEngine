@@ -5,19 +5,24 @@ import { validateViewSpec, type Action, type Args, type NodeOf, type ViewNode } 
 import { Dialog, useView } from "./interactive-primitives";
 import { MetricRow, ProgressBar } from "./core-primitives";
 import { CycleDial } from "./expressive-primitives";
+import { ReadStatus, useRead } from "../workshop/state";
 import type { WorkspacePage } from "./workspace";
 
 type Switch=(wholeWorld:boolean,office?:string)=>void;
 function portfolio(page:WorkspacePage) {
   return page.spec?.nodes.find((n):n is NodeOf<"PortfolioHeader">=>n.type==="PortfolioHeader");
 }
-export function ScopeSwitcher({page,change}:{page:WorkspacePage;change?:Switch}) {
+export function ScopeSwitcher({page,change}:{page:WorkspacePage & {povName?:string};change?:Switch}) {
   const {host}=useView();
   const scope=portfolio(page)?.scopeSwitcher;
   if (scope?.enabled===false || host.veil!=="open" || !page.povEntityId) return null;
+  const template=scope?.povLabelTemplate ?? "My {title}";
+  const name=page.povName?.trim();
+  const mine=template.replace(/\(\$povName\)|\$povName|\{title\}/g,token=>token==="{title}" ? page.spec?.title ?? "world" :
+    token.startsWith("(") ? name ? "("+name+")" : "" : name ?? "you").trim();
   return <label>Scope<select disabled={!change} value={page.wholeWorld?"world":"mine"}
     onChange={e=>change?.(e.currentTarget.value==="world")}>
-    <option value="mine">{scope?.povLabelTemplate.replace("{title}",page.spec?.title ?? "world") ?? ("My "+(page.spec?.title ?? "world"))}</option><option value="world">{scope?.worldLabel ?? "Whole World"}</option>
+    <option value="mine">{mine}</option><option value="world">{scope?.worldLabel ?? "Whole World"}</option>
   </select></label>;
 }
 export function ActingAs({page,change}:{page:WorkspacePage;change?:Switch}) {
@@ -125,6 +130,13 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
   const [moving,move]=useState<string>(),[query,search]=useState("");
   const chosen=node.items.find(i=>i.id===moving);
   const containers=new Map(node.containers.map(c=>[c.id,c]));
+  const transfer=node.destinationArg==="toContainerId";
+  function moveArgs(item:Board["items"][number],destination?:string,slot=false) {
+    const args:Args={[node.itemArg ?? "itemId"]:item.id};
+    if (transfer && item.containerId) args.fromContainerId=item.containerId;
+    if (destination) args[slot ? node.slotArg ?? "slotId" : node.destinationArg ?? "containerId"]=destination;
+    return args;
+  }
   const path=(id:string)=>{
     const names:string[]=[],seen=new Set<string>();
     let entry=containers.get(id);
@@ -140,7 +152,7 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
   </div>;
   const loose=node.items.filter(i=>!i.slotId && !containers.has(i.containerId ?? ""));
   return <section class="stack">
-    <h3>Equipped</h3>
+    {!!node.slots.length && <h3>Equipped</h3>}
     <div class="ws-grid">{node.slots.map(slot=>{
       const gear=node.items.filter(i=>i.slotId===slot.id);
       return <article class="ws-panel" key={slot.id}><h4>{slot.label}</h4>{gear.length?gear.map(item):<small>Free</small>}</article>;
@@ -150,6 +162,7 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
       {node.containers.map(c=>{
         const contents=node.items.filter(i=>!i.slotId && i.containerId===c.id);
         return <article class="ws-panel" key={c.id}><h4>{path(c.id).name}</h4>
+          {c.presumedLensNote && <small>{c.presumedLensNote}</small>}
           {c.capacity!=null && c.used!=null && <ProgressBar node={{type:"ProgressBar",label:"Capacity",current:c.used,max:c.capacity,unit:c.unit}}/>}
           {contents.length ? contents.map(item) : <small>Empty</small>}
         </article>;
@@ -157,12 +170,13 @@ export function TransferAndSlotBoard({node}:{node:Board}) {
     {chosen && node.moveAction && !readOnly && <Dialog drawer title={"Move "+chosen.label+" to…"} close={()=>move(undefined)}>
       <label>Find a destination<input type="search" value={query} onInput={e=>search(e.currentTarget.value)}/></label>
       <div class="stack">{[...node.containers.map(c=>({id:c.id,name:path(c.id).name,slot:false})),
-        ...node.slots.map(s=>({id:s.id,name:s.label,slot:true}))].filter(d=>d.name.toLowerCase().includes(query.toLowerCase()) &&
+        ...(!node.destinationArg || node.slotArg ? node.slots : []).map(s=>({id:s.id,name:s.label,slot:true}))].filter(d=>d.name.toLowerCase().includes(query.toLowerCase()) &&
           (d.slot ? chosen.slotId!==d.id : d.id!==chosen.containerId && !path(d.id).seen.has(chosen.id))).map(d=>{
-        const action=withArgs(node.moveAction!,{[node.itemArg ?? "itemId"]:chosen.id,
-          [d.slot ? node.slotArg ?? "slotId" : node.destinationArg ?? "containerId"]:d.id});
+        const action=withArgs(node.moveAction!,moveArgs(chosen,d.id,d.slot));
         return render([action.type==="VerbForm" ? {...action,triggerLabel:d.name} : {...action,label:d.name}]);
       })}</div>
+      {node.moveAction.type==="VerbForm" && node.destinationArg && render([withArgs({...node.moveAction,
+        triggerLabel:"Choose another destination…"},moveArgs(chosen))])}
     </Dialog>}
   </section>;
 }
@@ -179,13 +193,34 @@ export function ClockAndTrackGrid({node}:{node:NodeOf<"ClockAndTrackGrid">}) {
     </article>)}
   </section><PageControls pagination={node.pagination}/></>;
 }
-export function ThreadedChannelDeck({node}:{node:NodeOf<"ThreadedChannelDeck">}) {
-  const {mobile,render,readOnly}=useView();
-  const [device,filter]=useState(""),[id,open]=useState(""),[term,search]=useState("");
+type Deck=NodeOf<"ThreadedChannelDeck">;
+function findDeck(nodes:ViewNode[],id:string):Deck|undefined {
+  for (const node of nodes) {
+    if (node.type==="ThreadedChannelDeck" && node.channels.some(c=>c.id===id)) return node;
+    if (node.type==="WorkspaceShell" || node.type==="TabGroup") {
+      const deck=findDeck(node.type==="WorkspaceShell" ? node.children : node.tabs.flatMap(t=>t.children),id);
+      if (deck) return deck;
+    }
+  }
+}
+export function ThreadedChannelDeck({node}:{node:Deck}) {
+  const {mobile,render,readOnly,host,composition}=useView();
+  const [device,filter]=useState(""),[id,open]=useState(host.selectedId ?? ""),[term,search]=useState("");
   const devices=[...new Set(node.channels.flatMap(c=>c.device?[c.device]:[]))];
   const channels=node.channels.filter(c=>(!device || device===c.device) && c.label.toLowerCase().includes(term.toLowerCase()));
   const channel=channels.find(c=>c.id===id) ?? (!mobile && channels[0] || undefined);
-  const thread=node.messages.filter(m=>m.channelId===channel?.id);
+  const target=channel && channel.id!=="broadcasts" && channel.id!==host.selectedId && composition?.detail ? channel.id : undefined;
+  const read=useRead(async signal=>{
+    if (!target) return;
+    const spec=await composition!.detail!(target,signal);
+    const result=validateViewSpec(spec,{runtimeBound:true,povEntityId:host.povEntityId,
+      audiences:host.veil==="down" ? ["pov_actor"] : undefined});
+    const deck=result.ok && findDeck(result.value.nodes,target);
+    if (!deck) throw Error("Conversation unavailable.");
+    return deck;
+  },[target,host.asOfStateSeq,host.realityId,host.blueprintId,host.specId,host.povEntityId,host.actingAsOfficeId,host.veil,host.seatId]);
+  const deck=target ? read.data : node;
+  const thread=deck?.messages.filter(m=>m.channelId===channel?.id);
   return <div class="ws-inbox" data-mobile={mobile}>
     {(!mobile || !channel) && <nav class="stack" aria-label="Inbox">
       {!!devices.length && <label>Device<select value={device} onChange={e=>{filter(e.currentTarget.value);open("");}}>
@@ -198,10 +233,11 @@ export function ThreadedChannelDeck({node}:{node:NodeOf<"ThreadedChannelDeck">})
     {channel && <section class="stack" key={channel.id}>
       {mobile && <button onClick={()=>open("")}>{node.backLabel ?? "← Back to Inbox"}</button>}
       <h3>{channel.label}</h3><ToolbarActions actions={channel.actions ?? []}/>
+      {!thread ? <ReadStatus {...read} label="Messages"/> :
       <div class="ws-thread stack">{thread.map(m=><article key={m.id} class="ws-panel" data-outgoing={m.outgoing}>
         <strong>{m.sender}</strong> <small>{m.time} {m.queued && "Queued for next turn"}</small><p>{m.body}</p><RowActions actions={m.actions ?? []}/>
-      </article>)}{!thread.length && <p>No messages yet.</p>}</div>
-      {node.compose && !readOnly && render([withArgs(node.compose,{[node.channelArg ?? "channelId"]:channel.id})])}
+      </article>)}{!thread.length && <p>No messages yet.</p>}</div>}
+      {deck?.compose && channel.id!=="broadcasts" && !readOnly && render([withArgs(deck.compose,{[deck.channelArg ?? "channelId"]:channel.id})])}
     </section>}
   </div>;
 }

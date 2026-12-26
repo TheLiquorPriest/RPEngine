@@ -2,7 +2,7 @@
 // before allowing the batch arena to evaluate an otherwise inert declaration.
 import { auditHumanCopy } from "../viewspec/human-copy";
 import { compile } from "@earendil-works/pi-schema";
-import { validateDeclaration,HOST_SLOT_ALLOWED_AUDIENCES, validateViewSpec, type BlueprintAudience, type ViewNode } from "../viewspec";
+import { validateDeclaration,HOST_SLOT_ALLOWED_AUDIENCES, WORKSPACE_APP_IDS, validateViewSpec, type BlueprintAudience, type ViewNode } from "../viewspec";
 import { creativeExports, defineBlueprint, type BlueprintBundle, type BlueprintDefinition, type BlueprintViewSpecTemplate } from "../sdk/schema";
 import { compileGuest, topologicalRanks, type BlueprintExecutor } from "../sdk/runtime";
 
@@ -44,14 +44,24 @@ function unique(ids: string[]) {
   if (new Set(ids).size!==ids.length) throw new TypeError("Duplicate Blueprint definition");
 }
 
+// CORE §15.4.1. A qualified read can only name the table of its own provider.
+export function queryTableId(provider:string,tableId:string) {
+  const local=tableId.startsWith(provider+":") ? tableId.slice(provider.length+1) : tableId;
+  if (!/^[A-Za-z][\w-]*$/.test(local)) throw new TypeError("Choose a table from the named Blueprint");
+  return local;
+}
+
 export function validateExtension(b:BlueprintBundle,providers:readonly {id:string;workspaceAppId?:string;viewSpecs:Pick<BlueprintViewSpecTemplate,"specId"|"hostSlot">[]}[]=[]) {
   const x=b.extendsWorkspace;
   if (!x) return;
   const [owner,workspace,...extra]=x.target.split(":");
-  const match=providers.some(p=>p.workspaceAppId===owner && b.dependencies?.includes(p.id) &&
-    p.viewSpecs.some(s=>s.specId===workspace && s.hostSlot==="world.systems.workspace"));
-  if (!workspace || extra.length || owner!=="kernel" && !b.dependencies?.includes(owner) && !match)
-    throw new TypeError("Choose a workspace provided by a declared dependency");
+  // Workspace membership survives independent install order. A Blueprint can
+  // also contribute a tab to a workspace it hosts itself.
+  const app=WORKSPACE_APP_IDS.some(id=>id===owner && id===b.workspaceAppId);
+  const match=[b,...providers].some(p=>p.viewSpecs.some(s=>s.hostSlot==="world.systems.workspace" &&
+    (p.id===owner || p.workspaceAppId===owner && s.specId===workspace)));
+  if (!/^[A-Za-z][\w-]*$/.test(workspace ?? "") || extra.length || owner!=="kernel" && !app && !match)
+    throw new TypeError("Choose a valid workspace and panel");
   const slots=[...x.joinedColumns ?? [],...x.badges ?? [],...x.detailSections ?? [],...x.rowActions ?? [],...x.subTabs ?? []];
   unique(slots.map(s=>s.key));
   for (const s of slots) {
@@ -155,10 +165,13 @@ export async function validateBlueprintBundle(bundle: BlueprintDefinition, execu
       validateDeclaration(spec,verbs);
     } else validatePanel(b.workspaceAppId ? {...spec,version:3} : spec,verbs);
     for (const [name,query] of Object.entries(spec.queries ?? {})) {
-      const provider=query.blueprintId && query.blueprintId!==b.id ?
-        peers.find(p=>p.id===query.blueprintId && b.dependencies?.includes(p.id)) : b;
-      const table=provider?.tables?.find(t=>t.tableId===query.tableId);
-      if (!/^[A-Za-z][\w-]*$/.test(name) || !table || table.audiences && spec.audiences.some(a=>(!query.veilOpenOnly || a!=="pov_actor") && !table.audiences!.includes(a)))
+      const id=query.blueprintId ?? b.id,tableId=queryTableId(id,query.tableId);
+      const optional=spec.partialAudienceStrip && id!==b.id && !b.dependencies?.includes(id);
+      if (![name,id].every(key=>/^[A-Za-z][\w-]*$/.test(key))) throw new TypeError("Choose a valid query and provider name");
+      const provider=id===b.id ? b : peers.find(p=>p.id===id && (optional || b.dependencies?.includes(id)));
+      if (!provider && optional) continue;
+      const table=provider?.tables?.find(t=>t.tableId===tableId);
+      if (!table || table.audiences && spec.audiences.some(a=>(!query.veilOpenOnly || a!=="pov_actor") && !table.audiences!.includes(a)))
         throw new TypeError("Choose a table available to everyone who can see this panel");
     }
     for (const name of [spec.workspace?.query,spec.workspace?.detailQuery])
