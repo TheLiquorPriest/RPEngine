@@ -1,4 +1,4 @@
-// UX §§2.2, 5.4, 11 and API ch. 11. Reading preferences change only the displayed page.
+// UX §§2.2, 5.4, 11, 13.2, 13.8 and API ch. 11. Preview the draft without changing the reader.
 import { useState } from "preact/hooks";
 import { Dialog } from "../components";
 import { explain } from "../workshop/http";
@@ -57,6 +57,25 @@ export function readComfort(values: Settings): Reading {
   return reading;
 }
 
+export const dialogueLabels: Record<Ink, string> = {
+  vivid: "Colored Dialogue", subtle: "Subtle Bar + Name", off: "Plain Narration",
+};
+
+export function ReadingPreview({ reading, compact = false }: { reading: Reading; compact?: boolean }) {
+  const { ink, font, size, leading, measure, dialogueVoice } = reading;
+  return <article class={compact ? "reading-preview" : "reading-preview sys-line"} aria-label="Dialogue preview"
+    style={{ fontFamily: font === "serif" ? "serif" : "var(--font-" + font + ")",
+      fontSize: size + "px", lineHeight: leading, maxWidth: measure + "ch" }}>
+    {!compact && <p>A window on the hill still held the last light of the evening. The ferryman stopped winding the rope.</p>}
+    <span class="play-quote" data-ink={ink} data-dialogue-voice={ink === "off" ? undefined : dialogueVoice ?? "optical"}
+      style={{ "--speaker": "var(--accent)", color: ink === "vivid" ? "var(--accent)" : "var(--fg-primary)",
+        borderInlineStartColor: ink === "subtle" ? "var(--accent)" : "transparent",
+        ...(ink === "vivid" && { fontWeight: 480, letterSpacing: "0.005em" }) }}>
+      {ink === "subtle" && <span class="play-speaker">Ferryman </span>}“See that? Someone’s waiting for us.”
+    </span>
+  </article>;
+}
+
 export function ReadingComfort({ reading, save, close }: {
   reading: Reading; save(values: Settings): Promise<void>; close(): void;
 }) {
@@ -82,11 +101,12 @@ export function ReadingComfort({ reading, save, close }: {
           <input type="range" min={Math.min(min, reading[key])} max={Math.max(max, reading[key])} step={step} value={draft[key]} onInput={e => change(key, e.currentTarget.valueAsNumber)} />
         </label>)}
       <label>Dialogue<select value={draft.ink} onChange={e => change("ink", e.currentTarget.value as Ink)}>
-        <option value="vivid">Colored Dialogue</option><option value="subtle">Subtle Bar + Name</option><option value="off">Plain Narration</option>
+        {Object.entries(dialogueLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
       </select></label>
       <label>Dialogue Voice<select value={draft.dialogueVoice} onChange={e=>change("dialogueVoice",e.currentTarget.value as Reading["dialogueVoice"])}>
         <option value="optical">Optical Serif Lift</option><option value="match">Match Narration</option><option value="humanist">Clean Humanist Sans</option>
       </select></label>
+      <ReadingPreview reading={draft} compact />
       <label>Diegetic Cards<select value={draft.diegeticCards} onChange={e=>change("diegeticCards",e.currentTarget.value as Reading["diegeticCards"])}>
         <option value="styled">Styled Cards</option><option value="plain">Plain Transcript</option>
       </select></label>

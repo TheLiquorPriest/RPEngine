@@ -17,6 +17,10 @@
 .play-tools dialog form.row { display:flex; flex-flow:row wrap; }
 .play-tools dialog input[type="number"] { width:7em; }
 .reading-comfort { padding-bottom:var(--space-3); }
+.reading-comfort .reading-preview {
+  padding:var(--space-2) var(--space-3); background:var(--bg-canvas);
+  border-radius:var(--radius-sm); overflow-wrap:anywhere;
+}
 .play dialog:has(> .reading-comfort) {
   padding:0 0 calc(var(--space-4) + var(--safe-bottom)); max-height:min(86dvh, 720px); overflow-y:auto;
   width:min(95vw, 32rem); scroll-padding-block:var(--space-3);
@@ -41,7 +45,7 @@
   background: transparent; border-color: transparent; color: var(--accent); padding-inline: 8px;
 }
 .play-tools > button:hover, .play-options > button:hover { text-decoration: underline; }
-.play button[aria-pressed="true"], .play button[aria-expanded="true"]:not(.play-tick) {
+.play button[aria-pressed="true"], .play button[aria-expanded="true"]:not(.play-tick, .turn-pill) {
   background: var(--accent); border-color: var(--accent); color: var(--fg-on-accent);
 }
 .play button.danger { color: var(--tone-neg); border-color: currentColor; }
@@ -78,15 +82,16 @@
   border-inline-start: 3px double var(--border-control); padding-inline: var(--space-4);
 }
 .play-redacted { color: var(--fg-primary); background: currentColor; }
-.play-quote { cursor:pointer; border-inline-start:0; padding-inline-start:0; }
+.play-quote { border-inline-start:0; padding-inline-start:0; }
+.play-quote[role="button"] { cursor:pointer; }
 .play-quote, .play-chapter [data-muted="true"] .play-quote { opacity:1; }
 .play-quote[data-dialogue-voice="match"] { font:inherit; letter-spacing:inherit !important; font-weight:inherit !important; }
 .play-quote[data-dialogue-voice="humanist"] { font-family:var(--font-ui, system-ui),sans-serif; font-weight:500 !important; }
 .play-quote[data-ink="subtle"] { border-inline-start: 2px solid; padding-inline-start: 6px; }
 @media (color-gamut: p3) {
   @supports (color: oklch(from red l c h)) {
-    .play-quote[data-ink="vivid"] { color:oklch(from var(--speaker) l calc(c * 1.015) h) !important; }
-    .play-quote[data-ink="subtle"] { border-inline-start-color:oklch(from var(--speaker) l calc(c * 1.015) h) !important; }
+    .play-quote[role="button"][data-ink="vivid"] { color:oklch(from var(--speaker) l calc(c * 1.015) h) !important; }
+    .play-quote[role="button"][data-ink="subtle"] { border-inline-start-color:oklch(from var(--speaker) l calc(c * 1.015) h) !important; }
   }
 }
 .play-speaker {

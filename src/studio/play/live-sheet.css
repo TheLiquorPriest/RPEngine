@@ -8,7 +8,14 @@
   border:1px solid var(--border-control); color:var(--accent); background:var(--bg-elevated);
 }
 .turn-pill > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; line-height:1.2; }
-.turn-pill time { font-variant-numeric:tabular-nums; color:var(--fg-muted); }
+.turn-pill time { flex:none; font-variant-numeric:tabular-nums; color:var(--fg-muted); }
+/* UX §13.8. Keep the strongest text/canvas pair under the sheet's dark backdrop. */
+.play .turn-pill-row .turn-pill:is(:focus, :focus-visible, :active, [aria-expanded="true"]) {
+  color:var(--fg-primary); background:var(--bg-canvas); border-color:var(--accent);
+}
+.play .turn-pill-row .turn-pill:is(:focus, :focus-visible, :active, [aria-expanded="true"]) :is(span, [data-tone], time) {
+  color:inherit;
+}
 .turn-pill-row > .danger { padding-inline:8px; }
 .turn-sheet {
   flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain;

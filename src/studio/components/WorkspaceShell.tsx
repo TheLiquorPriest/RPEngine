@@ -1,4 +1,4 @@
-// UX §13.3. The same workspace and drawer controls serve authored and installed packs.
+// UX §§13.3, 13.8. The same workspace and drawer controls serve authored and installed packs.
 import { useEffect,useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { validateViewSpec, type Action, type Args, type NodeOf, type ViewNode } from "../../blueprints/viewspec";
@@ -37,12 +37,12 @@ export function ActingAs({page,change}:{page:WorkspacePage;change?:Switch}) {
     <option value="">{acting?.personalLabel ?? "Myself"}</option>{offices?.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
   </select></label>;
 }
-export function ToolbarActions({actions}:{actions:Action[]}) {
+export function ToolbarActions({actions,primaryFirst=true}:{actions:Action[];primaryFirst?:boolean}) {
   const {readOnly}=useView();
   return !readOnly && actions.length ? <div class="ws-toolbar" role="group" aria-label="Actions">
     {actions.map((node,index)=>node.type==="VerbForm" ?
-      <ActionDrawer key={node.verb+":"+node.triggerLabel} node={node} primary={index===0}/> :
-      <ActionButton key={node.verb+":"+node.label} node={node} primary={index===0}/>)}
+      <ActionDrawer key={node.verb+":"+node.triggerLabel} node={node} primary={primaryFirst && index===0}/> :
+      <ActionButton key={node.verb+":"+node.label} node={node} primary={primaryFirst && index===0}/>)}
   </div> : null;
 }
 export function RowActions({actions}:{actions:Action[]}) {
@@ -66,22 +66,29 @@ export function WorkspaceShell({page,change,nodes,children}:{page?:WorkspacePage
   </section>;
 }
 // Canvas toolbars arrive as adjacent action nodes inside the selected tab.
-// Group each run in place so a later action stays beside its own content.
-function tabContents(children:ViewNode[]) {
-  const result:ViewNode[]=[];
-  let actions:Action[]|undefined;
+// Only a leading toolbar gets a primary action. Keep adjacent content together
+// so the view renderer can still group clock dials.
+function tabContents(children:ViewNode[],render:(nodes:ViewNode[])=>ComponentChildren) {
+  const result:ComponentChildren[]=[];
+  let actions:Action[]=[],content:ViewNode[]=[];
+  function toolbar() {
+    if (!actions.length) return;
+    result.push(<ToolbarActions actions={actions} primaryFirst={result.length===0}/>);
+    actions=[];
+  }
   for (const child of children) {
-    if (child.type==="ActionButton" || child.type==="VerbForm") {
-      if (!actions) {
-        actions=[];
-        result.push({type:"ToolbarActions",actions});
-      }
-      actions.push(child);
+    if (child.type==="ActionButton" || child.type==="VerbForm" || child.type==="ToolbarActions") {
+      if (content.length) result.push(render(content));
+      content=[];
+      if (child.type==="ToolbarActions") actions.push(...child.actions);
+      else actions.push(child);
     } else {
-      actions=undefined;
-      result.push(child);
+      toolbar();
+      content.push(child);
     }
   }
+  toolbar();
+  if (content.length) result.push(render(content));
   return result;
 }
 export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
@@ -100,7 +107,7 @@ export function TabGroup({node}:{node:NodeOf<"TabGroup">}) {
         const b=e.currentTarget,bar=b.parentElement!;
         bar.scrollLeft+=b.getBoundingClientRect().left-bar.getBoundingClientRect().left-(bar.clientWidth-b.offsetWidth)/2;
       }}>{t.label}</button>)}</nav>
-    <div key={tab.id} class="stack">{render(tabContents(tab.children))}</div>
+    <div key={tab.id} class="stack">{tabContents(tab.children,render)}</div>
   </section>;
 }
 function PageControls({pagination}:{pagination:NodeOf<"CardGrid">["pagination"]}) {

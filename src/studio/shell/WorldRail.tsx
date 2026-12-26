@@ -11,7 +11,7 @@ import { PageButtons, useAction, usePages, useRead } from "../workshop/state";
 import { explain, words } from "../workshop/http";
 import type { ChangeReceipt, VerbPreview } from "../workshop/client";
 import { Panel, PermissionDenied, Unavailable, type Client } from "./lens";
-import { mountedWorkspace,showcaseFor } from "../play/MyWorldQuickDock";
+import { mountedWorkspace,showcaseFor,workspaceTitle } from "../play/MyWorldQuickDock";
 import { tokenMove } from "../play/tokenMove";
 import { Receipts } from "./ReceiptPortal";
 
@@ -30,8 +30,10 @@ function workspaces(rows:Summary[]) {
   }
   return [...groups].map(([id,members])=>{
     const primary=mountedWorkspace(members,id) ?? members[0],app=showcaseFor(primary);
+    // UX §13.8. The manifest folds attached banking panels into their host's extensions.
+    const banking=members.some(m=>m.blueprintId==="economy-modern-banking" || m.extensions?.includes("economy-modern-banking"));
     return {id,primary,members:[primary,...members.filter(m=>m!==primary)],
-      core:app?.core,title:app?.title ?? words(primary.title,"Workspace")};
+      core:app?.core,title:app ? workspaceTitle(app,banking) : words(primary.title,"Workspace")};
   });
 }
 interface Props {
@@ -166,7 +168,8 @@ export function WorldRail(props:Props) {
       if (!active && sub==="systems" && noSystems) return empty;
       if (!item || !panelVisible) return <Panel {...panel} missing/>;
       return <Systems key={JSON.stringify([item.blueprintId,selected,recordId,params.get("record"),params.get("tab")])}
-        {...props} specId={selected} recordId={recordId} item={item} panelLink={panelLink}/>;
+        {...props} specId={selected} recordId={recordId} item={item} panelLink={panelLink}
+        financesTitle={active?.id==="finances-holdings" ? active.title : undefined}/>;
     }
     if (paired && !fixed && !list.data && !list.error) return null;
     if (!core.some(([id])=>id===sub)) return null;
@@ -187,8 +190,8 @@ export function WorldRail(props:Props) {
   </div></>;
 }
 
-function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,...rest}:Props & {
-  item:Summary;panelLink(blueprintId:string,specId:string):string;
+function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,financesTitle,...rest}:Props & {
+  item:Summary;panelLink(blueprintId:string,specId:string):string;financesTitle?:string;
 }) {
   const base=branchPath(scope),root=home(scope);
   const pages=usePages(),showReceipt=useContext(Receipts);
@@ -238,7 +241,7 @@ function Systems({client,scope,item,panelLink,at,readOnly,params,refresh,...rest
   const workspace=result && <ViewSpecRenderer document={result.spec} {...{...result,liveStore:rest.liveStore,specId:selected,
     blueprintId:item.blueprintId,entityId:entityId ?? scope.seatId,asOfStateSeq:at,extensions:result.extensions,extensionFaults:result.extensionFaults}} host={hostFor(item.blueprintId)} scope={{hostSlot:slot,
     audiences:scope.veilOpen?["pov_actor","gm_steward","author_horizon","workshop_architect"]:["pov_actor"],readOnly:!!readOnly}}/>;
-  const title=words(result?.spec?.title ?? item.title,"World system");
+  const title=financesTitle ?? words(result?.spec?.title ?? item.title,"World system");
   const ledger=result?.spec?.workspace && result.spec.nodes.some(node=>node.type==="LedgerTable");
   return <section class="stack" title={readOnly}>
     <h1>{title}</h1>

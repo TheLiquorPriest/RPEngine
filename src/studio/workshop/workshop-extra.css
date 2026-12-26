@@ -118,7 +118,11 @@
 .archive-banner p { flex:1 1 26rem; }
 .archive-banner button, .archive-review :is(button,input) { min-width:44px; min-height:44px; max-width:100%; white-space:normal; }
 .shell dialog.drawer:has(.archive-review) { width:min(100%,60rem); max-width:100%; }
-.archive-review { container-type:inline-size; }
+.drawer .archive-review {
+  container-type:inline-size;
+  padding:var(--space-4) var(--space-4) calc(var(--space-4) + var(--safe-bottom));
+  min-height:0; overscroll-behavior:contain;
+}
 .archive-review, .archive-review * { min-width:0; overflow-wrap:anywhere; }
 .archive-review nav { max-height:24dvh; overflow:auto; }
 .archive-review nav button { text-align:start; }

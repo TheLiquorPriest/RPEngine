@@ -190,6 +190,9 @@
 .sys-main[data-safe-connections] > details.sys-card { display: none; }
 .sys-links h3 { padding: var(--space-3) var(--space-3) var(--space-1); color: var(--fg-muted); font-size: var(--text-xs); }
 
+/* UX §§13.2, 13.8. Use the reader's quote styling even in the System preview. */
+.sys .reading-preview > p { margin-block-end: var(--space-2); }
+
 /* UX §13.8. Keep both configurations readable inside the narrow pairing drawer. */
 .sys .mcp-pair, .sys .mcp-connect, .sys .mcp-connect article {
   min-width: 0;
@@ -215,13 +218,23 @@
 .sys .mcp-pair .row { flex-wrap: wrap; }
 .sys .mcp-pair :where(.row > *, pre) { min-width: 0; max-width: 100%; }
 .sys .mcp-connect :is(small, [role="status"]), .sys .mcp-policy { color: var(--fg-primary); }
-.sys .mcp-policy { background: var(--bg-canvas); white-space: normal; }
+.sys .mcp-policy { background: var(--bg-canvas); white-space: normal; max-width: 100%; }
+.sys .mcp-policy[data-tone="warn"] { color: var(--tone-warn); }
+.sys .mcp-policy[data-tone="ok"] { color: var(--tone-pos); }
+.sys .mcp-grant > .row, .sys .mcp-select, .sys .mcp-batch .primary { margin-inline-start: auto; }
+.sys .mcp-grant button, .sys .mcp-edit :is(input,select,button), .sys .mcp-inbox button, .sys label.mcp-select {
+  min-width: 44px; min-height: 44px;
+}
+.sys .mcp-select input[type=checkbox] { min-inline-size: 20px; min-block-size: 20px; padding: 0; }
+.sys .mcp-request .sys-comparison p { white-space: pre-wrap; }
 .sys .mcp-pair :is(button, select, input), .sys dialog:has(.mcp-pair) .dialog-head button {
   min-width: 44px;
   min-height: 44px;
   white-space: normal;
 }
 @media (max-width: 440px) {
+  .sys .mcp-batch .primary { flex-basis: 100%; }
+  .sys .mcp-batch button:not(.primary) { flex: 1 1 auto; }
   .sys .mcp-connect article, .sys .mcp-connect pre { padding: var(--space-2); }
   .sys .mcp-connect .row > button { flex: 1 1 auto; }
 }

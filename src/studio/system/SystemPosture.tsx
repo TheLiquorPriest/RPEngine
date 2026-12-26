@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { UpgradeCard, type UpgradeClient, type UpgradeReport } from "../upgrade";
 import { collectionPage,type CollectionPage } from "../workshop/http";
 import { useRevision } from "../workshop/state";
-import { ReadingComfort, readComfort } from "../play/ReadingComfort";
+import { dialogueLabels, ReadingComfort, ReadingPreview, readComfort } from "../play/ReadingComfort";
 import { readingPath } from "../shell/lens";
 import { ConnectionsSection } from "./ConnectionsSection";
 import { IntegrationsMcpSection } from "./IntegrationsMcpSection";
@@ -42,25 +42,17 @@ function Comfort({client,onReadingSaved}: SectionProps & Pick<SystemProps,"onRea
   const read = useGet<{values:Record<string,unknown>}>(client,readingPath);
   if (!read.data) return <ReadStatus {...read} label="Reading preferences" />;
   const reading = readComfort(read.data.values);
-  const fonts = { editorial:"var(--font-editorial)",serif:"Georgia, serif",ui:"var(--font-ui)",dyslexia:"OpenDyslexic, Verdana, sans-serif" };
   return <section class="sys-card stack">
     <h2>Reading defaults</h2>
     <p>Play uses the same preferences when you open Aa.</p>
     <div class="row">
       <span class="pill">{title(reading.font)} · {reading.size}px</span>
       <span class="pill">Line height {reading.leading} · {reading.measure}ch</span>
-      <span class="pill">Dialogue · {title(reading.ink)}</span>
+      <span class="pill">Dialogue · {dialogueLabels[reading.ink]}</span>
       <span class="pill">{reading.mode === "world" ? "Follow world" : title(reading.mode)}</span>
     </div>
     <h3>Preview</h3>
-    <article class="sys-line" data-mode={reading.mode} style={{fontFamily:fonts[reading.font],
-      fontSize:reading.size + "px",lineHeight:reading.leading,maxWidth:reading.measure + "ch"}}>
-      A window on the hill still held the last light of the evening. The ferryman stopped winding the rope.
-      <blockquote style={{color:reading.ink === "vivid" ? "var(--accent)" : "var(--fg-primary)",
-        borderInlineStart:reading.ink === "off" ? "none" : "3px solid var(--accent)",paddingInlineStart:"var(--space-3)"}}>
-        “See that? Someone’s waiting for us.”
-      </blockquote>
-    </article>
+    <ReadingPreview reading={reading} />
     <button class="primary" onClick={() => show(true)}>Edit reading defaults</button>
     {open && <ReadingComfort reading={reading} close={() => show(false)} save={async values => {
       await client.write("/settings/values",{scope:"global",values},undefined,"PUT");

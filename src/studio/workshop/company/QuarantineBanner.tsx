@@ -58,7 +58,7 @@ function ArchiveDrawer({client,path,close,refresh}:{client:StudioClient;path:str
     refresh();
   }
   return <Dialog drawer close={close} title="Review archive" busy={action.busy}>
-    <div class="archive-review stack">
+    <div class="archive-review fields stack">
       <label>Search overrides<input type="search" disabled={action.busy} value={q} onInput={e=>{
         search(e.currentTarget.value);pages.reset();select(undefined);
       }}/></label>
