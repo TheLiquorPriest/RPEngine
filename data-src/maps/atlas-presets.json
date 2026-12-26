@@ -1,0 +1,124 @@
+{
+  "version": 3,
+  "workspaceAppId": "atlas-maps",
+  "scales": {
+    "world_region": { "label": "World & Region", "glyph": "◎", "geometry": "node_route_map" },
+    "settlement_compound": { "label": "Settlement & Compound", "glyph": "⌂", "geometry": "node_route_map" },
+    "interior_floorplan": { "label": "Floorplan", "glyph": "▦", "geometry": "metric_grid" },
+    "vehicle_vessel_interior": { "label": "Vehicle & Vessel Interior", "glyph": "⚓", "geometry": "metric_grid" }
+  },
+  "backings": {
+    "vector_geometry": {
+      "label": "Vector map",
+      "geometryModes": ["node_route_map", "hex_grid", "metric_grid"],
+      "features": ["walls", "doors", "portals", "sightlines", "acoustics", "ruler", "scale_bar"],
+      "doorStates": {
+        "open": { "label": "Open", "glyph": "◯", "semanticToken": "--tone-pos" },
+        "closed": { "label": "Closed", "glyph": "▬", "semanticToken": "--border-control" },
+        "locked": { "label": "Locked", "glyph": "⚿", "semanticToken": "--tone-warn" },
+        "barred": { "label": "Barred", "glyph": "⊟", "semanticToken": "--tone-neg" },
+        "sealed": { "label": "Sealed", "glyph": "⊠", "semanticToken": "--tone-neg" }
+      },
+      "earshot": {
+        "clear": { "minDb": 38, "label": "Clear", "strokeStyle": "solid", "semanticToken": "--tone-info" },
+        "muffled": { "minDb": 24, "label": "Muffled", "strokeStyle": "dashed", "semanticToken": "--tone-warn" }
+      }
+    },
+    "illustrated_underlay": {
+      "label": "Uploaded illustration",
+      "mediaField": "imageAssetId",
+      "calibrationField": "metersPerPixel",
+      "features": ["pins", "overlays", "scale_bar", "ruler"]
+    },
+    "geographic_tiles": {
+      "label": "Local geographic tiles",
+      "offlineFormats": ["PMTiles", "MBTiles"],
+      "baseVector": "Natural Earth",
+      "tileSource": {
+        "originPolicy": "self",
+        "routeTemplate": "/api/v1/worlds/:w/branches/:b/atlas/tiles/:sourceId/:z/:x/:y",
+        "defaultSourceId": "natural-earth",
+        "fallbackBacking": "vector_geometry",
+        "externalProxyOptInOnly": true
+      }
+    }
+  },
+  "fogPolicy": {
+    "serverFiltered": true,
+    "visitedDimLabelTemplate": "Last seen Turn #$turnSeq",
+    "omitUnseenInVeilDown": true
+  },
+  "layers": {
+    "fleet": { "label": "Fleet", "iconGlyph": "⚓", "semanticToken": "--tone-info", "fogPolicy": "last_known_turn" },
+    "properties": { "label": "Properties", "iconGlyph": "⌂", "semanticToken": "--tone-pos", "fogPolicy": "last_known_turn" },
+    "territories": { "label": "Territories", "iconGlyph": "⬡", "semanticToken": "--accent", "fogPolicy": "public_territory" },
+    "weather": { "label": "Weather", "iconGlyph": "☁", "semanticToken": "--tone-info", "fogPolicy": "witnessed_only" },
+    "quests": { "label": "Quests & Pins", "iconGlyph": "⚑", "semanticToken": "--tone-warn", "fogPolicy": "witnessed_only" },
+    "encounters": { "label": "Encounters", "iconGlyph": "◇", "semanticToken": "--tone-neg", "fogPolicy": "witnessed_only" },
+    "sightlines": { "label": "Tactical Sightlines", "iconGlyph": "◉", "semanticToken": "--tone-neg", "fogPolicy": "witnessed_only" }
+  },
+  "weatherSymbols": {
+    "clear": { "label": "Clear", "glyph": "☼", "semanticToken": "--tone-pos" },
+    "overcast": { "label": "Overcast", "glyph": "☁", "semanticToken": "--tone-info" },
+    "fog": { "label": "Fog", "glyph": "≋", "semanticToken": "--tone-warn" },
+    "light_rain": { "label": "Light rain", "glyph": "☂", "semanticToken": "--tone-info" },
+    "heavy_rain": { "label": "Heavy rain", "glyph": "☔︎", "semanticToken": "--tone-warn" },
+    "storm": { "label": "Storm", "glyph": "ϟ", "semanticToken": "--tone-neg" },
+    "snow": { "label": "Snow", "glyph": "❄", "semanticToken": "--tone-info" },
+    "gale": { "label": "Gale", "glyph": "↝", "semanticToken": "--tone-warn" }
+  },
+  "presets": {
+    "contemporary_city": {
+      "label": "Contemporary city",
+      "defaultScale": "settlement_compound",
+      "scaleLabels": {
+        "world_region": "Region", "settlement_compound": "City",
+        "interior_floorplan": "Building", "vehicle_vessel_interior": "Cabin"
+      },
+      "backingByScale": {
+        "world_region": "geographic_tiles", "settlement_compound": "geographic_tiles",
+        "interior_floorplan": "vector_geometry", "vehicle_vessel_interior": "illustrated_underlay"
+      },
+      "visibleLayers": ["fleet", "properties", "weather", "quests"]
+    },
+    "fantasy_realm": {
+      "label": "Fantasy realm",
+      "defaultScale": "world_region",
+      "scaleLabels": {
+        "world_region": "Realm", "settlement_compound": "Stronghold",
+        "interior_floorplan": "Floor", "vehicle_vessel_interior": "Deck"
+      },
+      "backingByScale": {
+        "world_region": "illustrated_underlay", "settlement_compound": "illustrated_underlay",
+        "interior_floorplan": "vector_geometry", "vehicle_vessel_interior": "vector_geometry"
+      },
+      "visibleLayers": ["territories", "properties", "quests", "weather"]
+    },
+    "scifi_sector": {
+      "label": "Science fiction sector",
+      "defaultScale": "world_region",
+      "scaleLabels": {
+        "world_region": "Sector", "settlement_compound": "Station",
+        "interior_floorplan": "Level", "vehicle_vessel_interior": "Ship deck"
+      },
+      "backingByScale": {
+        "world_region": "vector_geometry", "settlement_compound": "illustrated_underlay",
+        "interior_floorplan": "vector_geometry", "vehicle_vessel_interior": "vector_geometry"
+      },
+      "visibleLayers": ["fleet", "territories", "quests", "encounters", "sightlines"]
+    },
+    "noir_district": {
+      "label": "Noir district",
+      "defaultScale": "settlement_compound",
+      "scaleLabels": {
+        "world_region": "City", "settlement_compound": "District",
+        "interior_floorplan": "Floor", "vehicle_vessel_interior": "Compartment"
+      },
+      "backingByScale": {
+        "world_region": "geographic_tiles", "settlement_compound": "illustrated_underlay",
+        "interior_floorplan": "vector_geometry", "vehicle_vessel_interior": "vector_geometry"
+      },
+      "visibleLayers": ["properties", "territories", "weather", "quests"]
+    }
+  }
+}
