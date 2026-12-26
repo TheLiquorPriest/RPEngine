@@ -75,9 +75,10 @@ const retirePayroll: ActionDrawerSpec = {
   ...edit, audience: "gm_steward", id: "retirePayroll", label: "Retire payroll", title: "Retire payroll profile",
   verb: "retire_payroll_profile", inputSchemaRef: "retire_payroll_profile", recordArg: "profileId",
   when: { field: "status", equals: "active" },
+  defaults: { retireLinkedRecurringFlow: true },
   fields: [
     { key: "retireLinkedRecurringFlow", label: "Also stop the linked scheduled payment", kind: "toggle",
-      helpText: "Leave this off to keep the payment schedule unchanged." },
+      helpText: "Turn this off to keep the scheduled payment running." },
     { key: "note", label: "Retirement note", kind: "text", multiline: true },
   ],
   submitLabel: "Retire payroll",

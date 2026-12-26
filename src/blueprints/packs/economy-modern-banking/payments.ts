@@ -228,8 +228,8 @@ async function retire_payroll_profile({profileId,retireLinkedRecurringFlow,note}
   const profile=await find("payroll_profiles",profileId);
   if (profile.status==="retired") throw Error("This payroll profile is already retired.");
   const next={...profile,status:"retired",statusLabel:"Retired",retiredNote:note};
-  // Payday runs from the core schedule. Stop it only when the steward requests it.
-  if (retireLinkedRecurringFlow===true && profile.flowId) {
+  // Payday runs from the core schedule. Stop it unless the steward opts out.
+  if (retireLinkedRecurringFlow!==false && profile.flowId) {
     const flow=(await bp.get("economy-core:recurring_flows",profile.flowId))?.data;
     if (!flow) next.flowId=null;
     else if (flow.status!=="closed") {

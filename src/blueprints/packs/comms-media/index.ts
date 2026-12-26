@@ -67,7 +67,7 @@ const ownerIndex = { ownerEntityId: "ownerEntityId" };
 const deviceRef = record("deviceId","comm_devices","cascade");
 
 export const commsMediaBlueprint = definePackV53({
-  ...rules(id,"Messages and broadcasts","Keep contacts, send messages and follow the news on your devices."), semver: "1.0.1",
+  ...rules(id,"Messages and broadcasts","Keep contacts, send messages and follow the news on your devices."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + recipientBatchGuestHelper + commsSource,
   evolveState: "evolveInbox",
   hooks: [{ hookId: "syncExtractedArtifact", event: "onEvent", eventFilter: "artifact.extracted",

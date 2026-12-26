@@ -258,9 +258,12 @@ async function update_account({accountId,...changes}) {
   if (system(a) || accountId.startsWith("economy.")) throw Error("The ledger manages reserve accounts.");
   if (!Object.keys(changes).length) throw Error("Choose at least one account detail to update.");
   if (system(changes)) throw Error("A customer account cannot become a ledger reserve.");
+  const nextKind=(changes.kind ?? a.kind).replace(" ","_");
+  if ((nextKind==="payable")!==(a.kind==="payable") && a.balanceMinor!==0)
+    throw Error("Bring the account balance to zero before changing an account between a payable debt and an asset account.");
   if (changes.status==="closed" && (a.balanceMinor!==0 || (a.holdsMinor ?? 0)!==0))
     throw Error("Bring the account balance and holds to zero before closing this account.");
-  const next={...a,...changes,kind:(changes.kind ?? a.kind).replace(" ","_")};
+  const next={...a,...changes,kind:nextKind};
   next.tags=await accountTags(next);
   const output=await write(next);
   return {output,wordedSummary:"Updated "+output.label+" · "+output.statusLabel};
