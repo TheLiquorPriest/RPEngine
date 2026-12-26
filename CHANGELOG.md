@@ -2,6 +2,36 @@
 
 What each published build of RPE added, changed and mended, newest first, in the terms of someone who plays with it. A build's number is `A.B.C.D.aa`: series, release, build and patch. Each entry names the build of the harness (RPH) it carries, and what to know before you press Update.
 
+## 4.1.1.8.00 "Hamfast" (alpha), 25 Dec 2026
+
+Paired with RPH `2.1.1.16.00` "Long Cleeve" and `pi-multiplex` `1.0.0`.
+
+Before you press Update: `4.1.1.8.00` automatically saves a verified pre-upgrade backup before upgrading your worlds, organizing your World Books and character cast, assigning readable dialogue colors across your cast, and indexing your chronicle for faster search. Your saved prose, worlds, and agent effort settings stay untouched. Any outdated tool overrides carried forward from `3.2.2` are safely moved to a reversible archive you can review or restore at any time from **Workshop → Company & Guidance**.
+
+### Added
+
+- **Progressive Beat Streaming & Hand Back After This Beat:** Multi-beat scenes now stream each finished beat into **Play** as soon as it clears review instead of holding the whole turn until the end. When you want to jump in early, click **Hand Back After This Beat** to let the current beat finish cleanly and unlock the composer right away without starting the remaining planned beats.
+- **One-Tap Live Turn Peek (While Play Stays Veil DOWN):** Click the active turn pill in **Play** to open a tall live turn sheet right over your story—starting on **Author** with collapsible thinking, live tool and room activity, **Hide Reasoning**, and a single bottom bar for **Steer**, **Stop**, and **Controls**—while keeping **Play** under **Veil DOWN** (`Peeking live turn · Play stays Veil DOWN`).
+- **Colored Dialogue & Speaker Popovers:** Character speech in **Play** now defaults to **Colored Dialogue**, automatically assigning distinct, high-contrast colors across your cast in both Light and Dark modes (including muted **Leave Out** turns, and staying active even when **Speaker portraits** are turned off). Hover or tap any colored line to open a quick speaker card with **Open Mind →**, **Switch Active POV**, and **Change Cast Color**—complete with similarity warnings before you apply a new swatch.
+- **In-World Story Cards & Historical Message Parity:** Text messages, letters, receipts, deeds, radio transcripts, broadcasts, and evidence clippings now render as styled in-world cards that inherit your world's voice and Light/Dark theme, with a one-click **Plain Transcript / Styled Cards** reading switch and **Pin to Caseboard** shortcut. Existing `[phone]`, `[imsg]`, and `[dcmsg]` exchanges from earlier turns display cleanly as styled one-on-one and group message threads without altering your saved prose.
+- **Eight Player-First World Workspaces & `Play → My World` Quick-Dock:** Open the **Story Folio** drawer in **Play** to jump straight into **My World** across eight workspaces—**Atlas & Maps** (multi-scale world, settlement, floorplan, and vehicle interior maps with offline local tiles and overlay toggles), **Finances, Banking & Holdings**, **Fleet & Transit**, **Belongings, Wardrobe & Stashes**, **Organizations, Governance & People**, **Character, Vitality & Endeavors**, **Comms, News & Broadcasts**, and **Caseboard, Vows & Calendar**—and return to your exact reading spot with **← Back to Play**.
+- **Book-First World Books & Side-by-Side Activation Tester:** **World → Wiki** now organizes entries by World Book with entry counts, active token totals, one-click **ON / OFF** book switches, a **History** turn picker, two-click review-queue clearing per book, and an **Activation Tester** right beside your active shelf to preview which books and entries ignite for a sample beat.
+- **Character Mind Dossier & Waking Context Preview:** Open any character's mind from **Play**, **Cast**, or a workspace card to read what your current focalizer knows, or use **Peek Complete Mind** to inspect their full beliefs, memories, active pressures, **Who Knows This?**, and a **Waking Context Preview** showing their exact prompt layers and zero-leak checks.
+- **Genre-Agnostic Starter Worlds:** Added five genre-tailored starter worlds—**Contemporary Drama**, **Fantasy Intrigue**, **Sci-Fi Frontier**, **Noir Mystery**, and **Pure Literary**—alongside the classic starters, each with its own visual voice, calendar style, and mounted world systems.
+- **External Tools (MCP) Client Pairing:** Connect external AI tools directly to your world from **System → External Tools (MCP)** with scoped read-only, draft-only, or confirmed-writes grants, masked credentials, a live **Test / Verify Grant** check, and one-click **Copy Client Config** snippets for both **Streamable HTTP** and the **Stdio Bridge** (`lumirpengine mcp`).
+
+### Changed
+
+- **Natural Scene Pacing & First-Person Character Minds:** Updated turn orchestration and character consciousness so brief exchanges settle quickly without filler, multi-beat turns no longer re-spin the **Author** between beats, and characters experience the scene strictly from what they have witnessed—never leaking backstage mechanics or another character's private knowledge.
+- **Cleaner World Navigation & Reading Comfort:** Deduplicated **Atlas & Maps** and **Belongings** under **Core World** in the **World** rail (with the six additional workspaces grouped cleanly under **World Systems**), simplified workspace toolbars to a single primary action with plain-language currency (`Amount ($)`), percentage (`Share (%)`), and story-date inputs, and added **Dialogue Voice**, **Diegetic Cards**, and improved spacing in **Reading Comfort**.
+- **Reversible Legacy Override Archive:** Outdated `3.2.2` tool overrides are archived non-destructively during upgrade with an inline banner in **Workshop → Company & Guidance** and a side-by-side **Review archive** diff drawer to inspect or restore them safely.
+
+### Mended
+
+- **Editor Guardrails & Clean Multi-Beat Stops:** Prevented narrative beats from stepping past player intent during multi-beat scenes and ensured stopping or handing back a turn leaves no stale spinners or leftover background tasks.
+- **Second-POV Caseboard & Character Knowledge Boundaries:** Fixed pins added under a secondary POV character staying synced when dragged, filtered, or removed on their personal caseboard, and kept unobserved vehicle movements, messages, and conditions hidden from absent characters under **Veil DOWN**.
+- **Consistent Multi-Viewport & Zoom Reflow:** Verified zero horizontal scrolling and clear touch targets across desktop (`1280×800`), tablet (`768×1024`), phone (`440×956` and `356×800`), Light and Dark themes, and `200%` text zoom, and brought the Showrunner **Activation Tester** button cleanly above the fold on laptop screens.
+
 ## 4.1.1.7.02 "Gorbadoc" (alpha), 25 Dec 2026
 
 Paired with RPH `2.1.1.15.01` "Hardbottle" and `pi-multiplex` `1.0.0`.
