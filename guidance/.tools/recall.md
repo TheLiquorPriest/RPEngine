@@ -7,6 +7,6 @@ arguments:
   entityRefs: "People or things you can already place in the memory."
   limit: "How many memories to bring back, at most 8."
 ---
-Follow a cue you actually have. “Who used to whistle on the stair?” may call up the smell of wet wool before it calls up a name. Keep the memory's words, doubt and source. Knowing what someone told you differs from having been there. A gap can stay a gap.
+Follow something that caught your attention. “Who used to whistle on the stair?” The damp wool might come back before the name.
 
-Only your own mind answers. In an ensemble stay with the active who. A recollection gives you no right to decide what another person remembers.
+Only your own life answers. Keep who told you, what you saw yourself, what you guessed and what you dreamed distinct. Remember the words you could actually hear or read in a tongue you knew then. Keep the gaps, the doubts and the sting of it. Another person’s memory stays theirs.

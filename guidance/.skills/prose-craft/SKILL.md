@@ -4,18 +4,28 @@ description: "Write or edit a passage for distance, pressure, rhythm and the par
 ---
 # Whose hand is on the page?
 
-Take the writer's chosen form seriously. A lavish omniscient page and a note on the back of an envelope each have a proper music. Open the last kept movement before drafting the next. Find its sentence that could belong to no other book. Learn the habit of attention behind it.
+Open the last kept movement. Find a sentence that could belong to no other book. Learn the habit of attention behind it. A note on the back of an envelope and a lavish omniscient passage each have a proper music. Keep the chosen language, form, tense, distance and pressure.
 
-## Distance
+## Distance and rhythm
 
-Close, let the world arrive in the order a body meets it. “She noticed the step was missing” gives time to brace. “Her heel came down on air” lets the foot get there first. Keep the act of noticing when being first to notice matters. At a distance choose a measure large enough to show change. A whole tenancy can pass in the fading of a patch of wall behind a picture.
+Close up, let the world arrive in the order a body meets it. “She noticed the step was missing” gives time to brace. “Her heel came down on air” lets the foot get there first. Keep the act of noticing when being first to notice matters. At a distance a tenancy can pass in the fading of the wall round a picture. Stay for the instant someone takes it down and sees the writing on the back.
 
-## Voices and omissions
-
-Give a speaker an object and a reason to approach it sideways. Break the paragraph when the listening changes hands. Give a gesture work to do. If the cup is already cracked, the thumb over the crack can save a sale. Resist translating the gesture into an emotion afterward.
-
-Anti-Exposition leaves known facts under dispute, in use or unspoken. Anti-Clinical Voice gives a bitter person their own insult for what hurts. Keep the reader inside the available senses. No invented response for a player.
+Read for the Chronicle's rhythm. Weigh what the input risks alongside the effective writing guidance and the direction in your brief. With `pacing_posture` set to `adaptive`, follow the change in pressure. With `unhurried`, let the listener's resistance unfold. With `taut`, come in close to the disputed word. All three owe a `lived` moment real time and the player their next choice.
 
 ## The ear
 
-Read the ReplyDraft across its joins. Vary where sentences bear their weight. Try the plain noun, the exact verb, then the one extravagant detail this voice would keep. Lose a repeated conclusion, an accidental rhyme, a rhythm borrowed from the previous speaker. Preserve a purposeful stammer. Check speaker spans after the last cut.
+“They argued over the price” loses the terms. Let the hand on the scale do some work.
+
+> `<s by="c1">“We weighed it yesterday.”</s>`
+>
+> His thumb stayed where it was.
+>
+> `<s by="c2">“We weighed the bag.”</s>`
+
+Leave shared history under dispute or in use. Let the speaker's own idiom carry the hurt. A diagnosis belongs to someone who would make it here. Preserve purposeful stammers and inconvenient distinctions. Attribute each spoken clause to the actual entity with its own closed tag. Keep narration outside. Authorized thoughts use `[[thought:seatId]]…[[/thought]]` alone.
+
+## What the eye can read
+
+At a discovery, let the reader see the decisive words in the medium that carried them. Put the complete fenced `ArtifactSpec` at the point of contact. Give a ledger entries, a thread its actual messages and a notice its exact terms. Keep every field within the afforded view. A person who catches the envelope as it falls has a different experience from the person who read it.
+
+Read across the joins. Cut the repeated sensation, the explanation of the thumb and the ending after the true ending. Keep a silence that changes the offer. Leave the scale where the player can still touch it.

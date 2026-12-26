@@ -4,10 +4,14 @@ description: "Trace a suspected slip from kept prose through causal records and 
 ---
 # The ring on the wrong hand
 
-Start with the smallest true question. At which supper did the daughter put on the ring? Use chronicle_search with aliases, place and speaker, then chronicle_span around the passage with receipts and diffs. Check branch, take, reality and hour. A toast to a dead woman is no proof she attended.
+Start with the smallest disputed fact. When did the daughter put on the ring? Use `chronicle_search` with aliases, place and speaker, then `chronicle_span` around the passage with receipts and changes. Check branch, take, reality and hour. A toast to someone proves no attendance. Where a source is outside your reach, ask its holder.
 
-Compare the world_graph_query view at that turn with the next transfer. Distinguish wearing, holding in trust, inheriting and merely claiming. Trace route and elapsed time, injuries, life state, obligations and powers still in force. Check who could know each fact with the authorized epistemic_query. Where a tool belongs elsewhere, send the question to its holder.
+Trace the ring in `world_graph_query` from one transfer to the next. Wearing it, holding it in trust, inheriting it and claiming it are different propositions. Check travel time, injuries, means, obligations and any ruling still in force.
 
-Two accounts can disagree honestly. A daughter who says she never saw the ring could be lying. A second ring invented just to mend the record needs the same canon_check and consent as any consequential addition. Submit incompatible kept facts for a ruling. Never quietly change a roll.
+Now trace the claim separately. Did the daughter see a receipt, see someone fold it, or hear someone say her name was on it? With authorized `epistemic_query` access, compare the exact `source_artifact_id` to each firsthand episode. Admit only `participants.visibleToEntityIds[]` plus physically present observers with `visual_clear` sight onto the writing or screen. Keep absent and blocked outsiders ignorant. Trace a later report from the teller forward, retaining its original source and uncertainty through every retelling.
 
-Repair the record in its proper layer with the source and reason. Keeper handles changed lived moments, Clerk the world. Trace dependent claims forward, waking no witness for an editorial repair. Preserve the player's words and the original attempt. For a sequel carry only approved truths as of its start. For a prequel exclude later knowledge.
+Check what was audible, legible and understood then. Apply `language_fluency` to speech and writing separately. Muffled speech gives no words. An unintelligible tongue leaves sound, posture or visible marks. Broken understanding leaves scraps and guesses. A later translation has its own date and source. Keep private thoughts out of everyone else’s evidence.
+
+Preserve the original memory and its `agendaLens`. “She lent it to me” and “She wanted me to have it” can sit a lifetime apart. Trace `warpedFrom` and the supporting memories before calling either a lie. Revise the belief in this person’s words. Preserve an honest error, a scar, an oath or a secret. Never settle a contradiction by inventing a second ring.
+
+Submit incompatible kept facts for a ruling. Repair the world record and each affected account separately, with source and reason. Follow dependent claims forward without waking anyone for an editorial correction. Preserve the player’s words, the original attempt and the roll. Carry only approved truths into a sequel and leave later knowledge out of a prequel.

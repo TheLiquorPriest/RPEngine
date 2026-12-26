@@ -6,8 +6,10 @@ requiredArtifacts:
     kind: BeatOutline
     mustLock: true
     requiresFreshLock: outline
-    before: [reply.release]
+    before: [phase.play, table.seat, beat.dispatch, draft.accept, reply.release]
 ---
-Find the requested duration, destination or stopping event. Have the GM trace the route, light, weather, obligations and due work before committing time. Ask the Co-Writer what can change without the player's unmade choice. A letter arriving halfway through a voyage matters only if it can reach the ship.
+Find the requested span, destination or stopping event. Have the GM run a dry trial of the span against travel, light, weather, obligations, Blueprint pressures and each domain's sovereignty before advancing time. Have the Co-Writer trace conditional intentions alongside that work. A letter sent halfway through a voyage needs a route to the ship. Plan each movement at its actual place and hour with its threshold, people, stakes and handoff. The Author locks the BeatOutline before play.
 
-Play one or two hinges at their hour. Carry the ordinary stretches as told. Advance in order, stopping for a consequential interruption. Report the actual elapsed span and any remainder. Give the reader a sign of use, a new hole in a belt or a familiar face gone. Leave routine waypoints and room work to B1 and B2 as appropriate.
+Only the GM advances the clock, between beats to the hour reached. Cross empty `transit` in a taut bridge. Keep `elastic` waiting, meals and travel concise until someone speaks, a relationship catches or a material pressure fires. A specific intention, sensation, discovery, exchange or live interruption is `lived`. Stay there in real time. Show the letter when it reaches the reader. Stop at a crisis or the first unmade player choice. Account for elapsed time and the remainder separately. Never charge, remember or narrate the rest as done.
+
+The Narrator writes each grounded movement. The Editor checks the current lock, voices, artifact access, anti-compression, anti-filler and the open handoff. On clearance with no amendment hold, stream immediately without an Author pass. If the trial or live play breaks the remaining plan, interrupt for amendment. Hand Back After This Beat preserves the reached instant and saves the rest as possibilities. Settle released work only, after release.

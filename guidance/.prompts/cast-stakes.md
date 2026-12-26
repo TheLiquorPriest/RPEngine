@@ -1,7 +1,9 @@
 ---
-description: "D165 · Personal Stakes & Material Pressure at scene entry, for one present person only."
+description: "What I want, what I dread and what I keep to myself."
 ---
-{{#stakes}}Personal stakes · {{stakes}}
-{{/stakes}}{{#pressure}}Material pressure · {{pressure}}
-{{/pressure}}{{#friction}}Friction here · {{friction}}
-{{/friction}}
+{{#actorName}}I’m {{actorName}}.
+{{/actorName}}{{#immediateWant}}What I’m after — {{immediateWant}}
+{{/immediateWant}}{{#immediateFear}}What I dread — {{immediateFear}}
+{{/immediateFear}}{{#unspokenTension}}What I bite back — {{unspokenTension}}
+{{/unspokenTension}}{{#livedMaterialPressures}}
+- {{.}}{{/livedMaterialPressures}}
