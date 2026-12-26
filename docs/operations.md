@@ -8,7 +8,7 @@ Each tool acts in the caller’s session and branch. Availability depends on the
 
 ### `bp_invoke`
 
-Use a verb offered by an active Blueprint within your authority.
+Take a practical action or check a standing record within your authority.
 
 Inputs — `blueprintId`, `verb`, `args`, `dryRun?`, `audience?`, `expectedHeadSeq?`
 
@@ -28,18 +28,18 @@ Inputs — `proposedName?`, `claimSummary`, `scopeTags?`, `kind?`, `placeId?`, `
 
 ### `canon_read`
 
-Open an available Living World Wiki article within your membrane.
+Look up a known record, place or common fact available to you.
 
 Inputs — `slug`, `asOfStateSeq?`
 
 | Field | Meaning |
 | --- | --- |
-| `slug` | Public slug or handle of the available article. |
-| `asOfStateSeq` | Optional branch state revision for historical inspection. |
+| `slug` | Known handle or title of the entry. |
+| `asOfStateSeq` | Optional earlier point to inspect. |
 
 ### `cast_objection`
 
-Challenge a told beat that put words or action on your account.
+Object when an account puts false words or impossible deeds to your name.
 
 Inputs — `turnSeq`, `beatIndex`, `reason`
 
@@ -96,13 +96,13 @@ Inputs — `action`, `slugs`, `reason?`
 
 ### `desk_read`
 
-Read a private working page you have authority to see.
+Read one of your own private notes or papers.
 
 Inputs — `actorId`, `docPath`
 
 ### `desk_write`
 
-Keep a private note, draft or plan on an authorized desk.
+Write or update one of your own private notes, plans, or unsent thoughts.
 
 Inputs — `actorId`, `docPath`, `contentMd`
 
@@ -316,16 +316,16 @@ Inputs — `rootEntityIds`, `types?`, `hops?`, `asOfTurnSeq?`, `realityId?`, `li
 
 ### `write_reply`
 
-Draft one named movement of the reply from its played beats.
+Speak or set down the words for this moment.
 
 Inputs — `artifactId?`, `part`, `content?`, `beats`, `brief?`, `attach?`, `expectedRevision?`
 
 | Field | Meaning |
 | --- | --- |
-| `part` | Stable part name from the brief. |
-| `beats` | Ordered beat references for this movement. |
-| `brief` | Viewpoint, voice, opening seam and last permitted action. |
-| `attach` | The permitted source material the writer needs. |
+| `part` | Stable label for this passage. |
+| `beats` | Ordered moments covered here. |
+| `brief` | Immediate setting, voice and boundaries for what happens. |
+| `attach` | Familiar details and records on hand. |
 
 ## Blueprint verbs
 
@@ -337,17 +337,26 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | --- | --- | --- | --- | --- |
 | `addObservance` | Set a festival or a nonworking day. | `gm_steward` | `auto` | `placeId`, `name`, `kind`, `month?`, `day?`, `nth?`, `weekday?`, `relativeTo?`, `offsetDays?`, `holiday?` |
 | `advanceCalendarDate` | Post due events and pay periods through the chosen date. | `gm_steward` | `auto` | `placeId`, `toClockMs?`, `days?` |
+| `check_language_fluency` | Check what you can understand in speech or writing. | `pov_actor` | `auto` | `languageId`, `medium`, `actorId` |
+| `check_local_etiquette` | Read public customs where you are. | `pov_actor` | `auto` | `actorId`, `category?`, `cursor?`, `q?` |
 | `configureCalendar` | Set the local date, sky, workweek and paydays. | `gm_steward` | `auto` | `placeId`, `kind`, `name?`, `eras?`, `months?`, `epochYear?`, `epochClockMs?`, `epochWeekday?`, `weekLength?`, `weekdays?`, `workweekDays?`, `offsetMinutes?`, `daylightSaving?`, `dayStartMinutes?`, `lunarCycleDays?`, `lunarAnchorClockMs?`, `astronomicalCycles?`, `festivals?`, `payCycle?`, `payDays?`, `payAdjustment?`, `scheduleId?`, `paydayEntityIds?`, `observerEntityIds?` |
 | `project_date` | Read the local date and sky. | `pov_actor` | `auto` | `entityId` |
+| `recordCulturalNorm` | Set the local practice and whether it is widely known. | `gm_steward` | `auto` | `normId`, `placeId`, `category`, `title`, `guidanceText`, `publicVisibility`, `collectiveEntityId?` |
+| `recordLanguageFluency` | Record speech and literacy separately. | `gm_steward` | `auto` | `actorEntityId`, `languageId`, `languageName`, `fluencyLevel`, `literate`, `dialectNotes?` |
 | `scheduleEvent` | Flag a decision or run a scheduled action when it falls due. | `gm_steward` | `auto` | `placeId`, `name`, `kind`, `ownerEntityId?`, `description?`, `dueClockMs?`, `hoursFromNow?` |
+| `schedule_appointment_or_reminder` | Add a personal appointment or reminder to your calendar. | `pov_actor` | `auto` | `name`, `dueClockMs`, `actorId`, `description?` |
 
 ### Daily life (`castlife`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
 | `addObligation` | Schedule a visit or duty and choose when to give notice. | `gm_steward` | `auto` | `entityId`, `placeId`, `label`, `anchorZone?`, `defaultPosM?`, `dueClockMs?`, `hoursFromNow?`, `alertHours?` |
+| `adjust_wages_or_provisions` | Update the terms agreed with a retainer. | `pov_actor` | `auto` | `retinueId`, `actorId`, `wageMinor?`, `currency?`, `provisions?` |
+| `assign_retinue_task` | Give a retainer a duty. | `pov_actor` | `auto` | `retinueId`, `assignment`, `actorId` |
 | `check_schedule` | Read the current routine and the next commitment. | `pov_actor` | `auto` | `entityId` |
 | `completeObligation` | Mark the selected duty as fulfilled. | `gm_steward` | `auto` | `entityId`, `obligationId` |
+| `recordRetinueMember` | Record the agreed role and observed morale of a retainer. | `gm_steward` | `auto` | `retinueId`, `principalEntityId`, `memberEntityId`, `roleTitle`, `assignment`, `observedMorale`, `status`, `wageMinor?`, `currency?`, `provisions?` |
+| `set_escort_or_watch` | Post someone on watch, request an escort or end a shift. | `pov_actor` | `auto` | `retinueId`, `status`, `actorId` |
 | `simulateOffscreenBeat` | Update needs and settle the next off-stage stop. | `gm_steward` | `auto` | `entityId`, `storyHold?`, `meal?`, `restHours?`, `strain?`, `companyHours?`, `rates?`, `hunger?`, `fatigue?`, `stress?`, `social?` |
 | `upsertRoutine` | Set a regular stop and its priority or put it on hold. | `gm_steward` | `auto` | `entityId`, `placeId`, `label`, `startHour`, `endHour`, `priority`, `anchorZone?`, `defaultPosM?`, `routineId?`, `storyHold?`, `offsetMinutes?`, `workingDays?`, `rates?` |
 
@@ -355,10 +364,14 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `status?`, `charterId?` |
+| `adoptCharter` | Choose who votes and the quorum and approval needed. | `gm_steward` | `auto` | `collectiveEntityId`, `orgKind`, `quorumBps`, `passThresholdBps`, `signatoryThreshold`, `label`, `bylawsSummary?`, `voteBasis?`, `primaryStoreId?`, `headquartersPlaceId?`, `geometry?`, `status?`, `charterId?` |
 | `assignOffice` | Fill, suspend or vacate an office and update the powers attached to it. | `gm_steward` | `auto` | `collectiveEntityId`, `title`, `holderEntityId?`, `department?`, `validUntilClockMs?`, `status?`, `officeId?`, `authorityGrants?`, `spendingLimitMinor?`, `currency?`, `canVote?` |
 | `castVote` | Count one eligible vote and update outstanding decisions. | `gm_steward` | `auto` | `motionId`, `actorEntityId`, `vote` |
+| `inspect_charter_and_laws` | Look up the rules of a group you belong to. | `pov_actor` | `auto` | `collectiveEntityId`, `actorId`, `cursor?`, `q?` |
+| `issue_office_directive` | Give instructions under your current office. | `pov_actor` | `auto` | `officeId`, `title`, `instruction`, `actorId`, `dueClockMs?` |
 | `proposeMotion` | Open a vote with the current electorate and charter rules. | `gm_steward` | `auto` | `collectiveEntityId`, `proposerEntityId`, `title`, `summary`, `dueClockMs?`, `linkedTransfer?`, `motionId?`, `eligibleActorIds?` |
+| `propose_or_vote_motion` | Bring a question to your group or cast your own vote. | `pov_actor` | `auto` | `collectiveEntityId`, `actorId`, `motionId?`, `vote?`, `title?`, `summary?`, `dueClockMs?` |
+| `publishLaw` | Record the public law in force at a place. | `gm_steward` | `auto` | `collectiveEntityId`, `placeId`, `title`, `lawText`, `geometry?`, `lawId?` |
 
 ### Encounters (`combat`)
 
@@ -366,12 +379,28 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | --- | --- | --- | --- | --- |
 | `advanceTurn` | Move to the next standing participant. | `gm_steward` | `auto` | `encounterId` |
 | `applyDamageOrHealing` | Apply harm or healing without erasing past injuries. | `gm_steward` | `auto` | `encounterId`, `entityId`, `kind`, `amount`, `wound?` |
+| `commit_stakes_resource` | Spend an available action or reaction on a declared purpose. | `pov_actor` | `auto` | `encounterId`, `resource`, `purpose`, `actorId` |
+| `declare_tactical_stance` | Set your approach for the current exchange. | `pov_actor` | `auto` | `encounterId`, `stance`, `actorId` |
 | `endEncounter` | Close the encounter and begin recovery. | `gm_steward` | `auto` | `encounterId` |
+| `inspect_cover_and_range` | Measure from your position to a witnessed position. | `pov_actor` | `auto` | `encounterId`, `actorId`, `targetEntityId?` |
 | `joinEncounter` | Add a participant with a health track and initiative bonus. | `gm_steward` | `auto` | `encounterId`, `entityId`, `maxHealth?`, `armorClass?`, `bonus?`, `currentHealth?`, `cover?`, `stance?` |
 | `rollInitiative` | Roll for new participants and begin the first turn. | `gm_steward` | `auto` | `encounterId` |
+| `setCombatVisibility` | Record or withdraw one witness’s view of a participant. | `gm_steward` | `auto` | `encounterId`, `observerEntityId`, `targetEntityId`, `visible` |
 | `stamp_archetype` | Apply a bestiary pattern to a new participant. | `gm_steward` | `auto` | `encounterId`, `entityId`, `archetypeId` |
-| `startEncounter` | Open a new encounter in Heartbeat time. | `gm_steward` | `auto` | `placeId`, `name` |
+| `startEncounter` | Open a new encounter in Heartbeat time. | `gm_steward` | `auto` | `placeId`, `name`, `geometry?`, `visibleToEntityIds?` |
 | `take_action` | Check reach, cover, action and reaction availability before a strike or maneuver. | `gm_steward` | `auto` | `encounterId`, `entityId`, `targetEntityId`, `action`, `rangeMeters?`, `reaction?`, `crossing?` |
+
+### Messages and broadcasts (`comms-media`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `broadcast_org_notice` | Prepare an announcement on behalf of your organization. | `pov_actor` | `auto` | `outletLabel`, `medium`, `headline`, `body`, `audienceScope`, `actorEntityId`, `collectiveEntityId` |
+| `deliver_incoming_message` | Deliver a witnessed message or record an outgoing receipt. | `gm_steward` | `auto` | `senderEntityId`, `body`, `visibleToEntityIds`, `threadId`, `sourceArtifactId?`, `messageId?`, `messageIndex?` **or** `senderEntityId`, `body`, `visibleToEntityIds`, `deviceId`, `title`, `participantEntityIds`, `sourceArtifactId?`, `messageId?`, `messageIndex?`, `threadId?` **or** `messageId`, `status`, `sourceArtifactId?`, `messageIndex?`, `visibleToEntityIds?` |
+| `draft_and_queue_message` | Keep the message on your device until it goes out. | `pov_actor` | `auto` | `actorEntityId`, `body`, `threadId?`, `deviceId?`, `title?`, `participantEntityIds?` |
+| `mark_thread_read` | Mark the next unread messages on this device as read. | `pov_actor` | `auto` | `actorEntityId`, `threadId` |
+| `mute_or_pin_channel` | Mute a conversation or pin it for quick access. | `pov_actor` | `auto` | `actorEntityId`, `threadId`, `muted?`, `pinned?` |
+| `publish_broadcast` | Publish a notice for the people who saw or heard it. | `gm_steward` | `auto` | `outletLabel`, `medium`, `headline`, `body`, `audienceScope`, `visibleToEntityIds`, `sourceArtifactId?` **or** `broadcastId`, `visibleToEntityIds`, `sourceArtifactId?` **or** `broadcastId` |
+| `register_device_or_contact` | Record a device or a contact in its address book. | `gm_steward` | `auto` | `ownerEntityId`, `medium`, `label`, `addressHandle`, `status`, `itemEntityId?`, `deviceId?` **or** `deviceId`, `targetEntityId`, `displayName`, `handle`, `notes?`, `contactId?` |
 
 ### Trials and training (`d20`)
 
@@ -379,11 +408,13 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | --- | --- | --- | --- | --- |
 | `apply_condition` | Add or remove a named modifier. | `gm_steward` | `auto` | `entityId`, `condition`, `remove?`, `value?`, `target?` |
 | `completeRest` | Restore expended spell slots. | `pov_actor` | `auto` | `entityId` |
+| `prepare_trial_stance` | Set your stance for the next roll. | `pov_actor` | `auto` | `stance`, `actorId` |
 | `preview_odds` | Chance of success with each contribution. | `pov_actor` | `auto` | `entityId`, `dc`, `ability?`, `skill?`, `save?`, `advantage?`, `disadvantage?` |
 | `rollCheck` | Try a skill or ability against a difficulty. | `pov_actor` | `auto` | `entityId`, `dc`, `advantage?`, `disadvantage?`, `ability?`, `skill?` |
 | `rollSavingThrow` | Resist an effect against a difficulty. | `pov_actor` | `auto` | `entityId`, `dc`, `save`, `advantage?`, `disadvantage?` |
 | `setAbilityScores` | Set ability scores and update training and spell slots. | `gm_steward` | `auto` | `entityId`, `abilities?`, `might?`, `agility?`, `stamina?`, `reason?`, `intuition?`, `presence?`, `skills?`, `saves?`, `proficiencyBonus?`, `modifiers?`, `conditions?`, `spellSlots?`, `skillName?`, `skillRank?`, `skillAbility?`, `skillBonus?`, `slotLevel?`, `slotCapacity?` |
 | `spendSpellSlot` | Use one spell slot at this level. | `pov_actor` | `auto` | `entityId`, `level` |
+| `toggle_situational_modifier` | Apply or set aside an available situational modifier. | `pov_actor` | `auto` | `modifierId`, `enabled`, `actorId` |
 
 ### Money & Property (`economy-core`)
 
@@ -392,14 +423,20 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | `actorEconomySummary` | Separate spending power from personal, institutional and trust assets. | `gm_steward` | `auto` | `actorEntityId`, `lens?` |
 | `amend_prior_ledger` | Post the difference without changing the original entry. | `gm_steward` | `auto` | `postingId`, `amountMinor`, `memo`, `actorEntityId?`, `signatoryEntityIds?` |
 | `calibrateVagueToExact` | Replace an estimate with a counted balance and a matching entry. | `gm_steward` | `auto` | `accountId`, `balanceMinor`, `memo?` |
+| `calibrate_vague_note` | Replace your estimate with a counted balance. | `pov_actor` | `auto` | `accountId`, `balanceMinor`, `actorId`, `memo?` |
 | `createAccount` | Record an opening balance against the currency reserve. | `gm_steward` | `auto` | `kind`, `currency`, `minorUnits`, `label`, `ownerEntityId`, `collectiveEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `amountMode?`, `vagueProse?`, `vagueBand?`, `holdsMinor?`, `signatoryThreshold?`, `presumedHolderEntityId?`, `bearerItemEntityId?`, `rollingDailyCapMinorUnits?`, `accessGrants?`, `accountId?`, `balanceMinor?`, `status?`, `tags?` |
+| `dispute_obligation` | Suspend collection and late fees while the bill is in dispute. | `pov_actor` | `auto` | `flowId`, `actorId` |
 | `fx_exchange` | Exchange funds through both currency reserves. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `fxRate`, `currency?`, `memo?`, `tags?`, `postingId?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `log_purchase_expense` | Record an outside expense against your account. | `pov_actor` | `auto` | `accountId`, `amountMinor`, `memo`, `actorId`, `currency?` |
 | `payFlow` | Pay this invoice or the next scheduled installment. | `gm_steward` | `auto` | `flowId`, `actorEntityId?`, `signatoryEntityIds?` |
+| `pay_obligation` | Pay the outstanding balance or next installment. | `pov_actor` | `auto` | `flowId`, `actorId` |
 | `postTransfer` | Move money between accounts at the agreed exchange rate. | `gm_steward` | `auto` | `amountMinor`, `sourceAccountId`, `destAccountId`, `currency?`, `memo?`, `tags?`, `postingId?`, `fxRate?`, `actorEntityId?`, `signatoryEntityIds?`, `cardAuthorizationId?` |
 | `reconcile_account_group` | Match each counted balance with an entry against its currency reserve. | `gm_steward` | `auto` | `accounts`, `memo`, `actorEntityId?`, `signatoryEntityIds?` |
 | `recordIncomeOrExpense` | Balance an outside payment against the currency reserve. | `gm_steward` | `auto` | `amountMinor`, `accountId`, `direction`, `currency?`, `memo?`, `tags?`, `postingId?`, `actorEntityId?`, `signatoryEntityIds?` |
 | `run_payday_cycle` | Pay outstanding obligations once for a given period. | `gm_steward` | `auto` | `payerEntityId`, `periodKey`, `scheduleId?`, `actorEntityId?`, `signatoryEntityIds?` |
 | `set_opening_baseline` | Open a group of accounts with balanced starting entries. | `gm_steward` | `auto` | `accounts` |
+| `sign_or_amend_contract` | Sign the current terms or propose revised terms for everyone to sign. | `pov_actor` | `auto` | `actorId`, `contractId?`, `partyEntityId?`, `partyEntityIds?`, `terms?` |
+| `transfer_funds` | Send money with your own or delegated spending rights. | `pov_actor` | `auto` | `sourceAccountId`, `destAccountId`, `amountMinor`, `actorId`, `currency?`, `memo?`, `fxRate?`, `cardAuthorizationId?`, `channel?` |
 | `upsertHolding` | Update a share, lease, trust interest or debt. | `gm_steward` | `auto` | `holderEntityId`, `assetLabel`, `holdingKind`, `valuationMinor`, `currency`, `assetEntityId?`, `heldInTrustForEntityId?`, `trustRevealed?`, `successionRequired?`, `accessGrants?`, `whoseOf?`, `costBasisMinorUnits?`, `shareClass?`, `totalShares?`, `percentBps?`, `votingWeightBps?`, `shareBps?`, `status?`, `holdingId?` |
 | `upsertRecurringFlow` | Set or amend a salary, rent, allowance or other regular payment. | `gm_steward` | `auto` | `payerEntityId`, `payeeEntityId`, `sourceAccountId`, `destAccountId`, `currency`, `amountMinor`, `scheduleId`, `label`, `status?`, `flowKind?`, `cadence?`, `dueAtClockMs?`, `invoiceRef?`, `shares?`, `splits?`, `lateFeeMinorUnits?`, `daysLate?`, `shortfallPolicy?`, `flowId?`, `actorEntityId?`, `signatoryEntityIds?` |
 
@@ -407,56 +444,145 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
+| `adjust_card_limit` | Set a purchase, daily spending or withdrawal limit. | `pov_actor` | `auto` | `cardId`, `actorId`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?` |
 | `authorizeCardPayment` | Check the user, payment limit and physical card when presented. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `destAccountId`, `amountMinor`, `channel`, `currency?`, `atmWithdrawal?`, `memo?`, `fxRate?` |
 | `drawCreditLine` | Transfer borrowed money into the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?`, `actorEntityId?`, `signatoryEntityIds?` |
+| `freeze_or_unfreeze_card` | Suspend card purchases or resume them. | `pov_actor` | `auto` | `cardId`, `frozen`, `actorId` |
 | `issuePaymentCard` | Link a new payment card to an active account. | `gm_steward` | `auto` | `accountId`, `holderEntityId`, `network`, `last4`, `label`, `itemEntityId?`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?`, `cardId?` |
+| `manage_authorized_user` | Grant or revoke spending rights on your card. | `pov_actor` | `auto` | `cardId`, `userEntityId`, `status`, `actorId`, `monthlyCapMinor?` |
 | `openCreditLine` | Link a borrowing limit and a debt account to the borrower. | `gm_steward` | `auto` | `borrowerEntityId`, `currency`, `limitMinor`, `aprBps`, `label`, `accountId`, `lenderEntityId?`, `lineId?` |
+| `record_card_spend` | Check the card, its spending limits and the payment channel. | `pov_actor` | `auto` | `cardId`, `destAccountId`, `amountMinor`, `channel`, `actorId`, `currency?`, `memo?`, `atmWithdrawal?` |
 | `repayCreditLine` | Reduce the outstanding debt from the linked account. | `gm_steward` | `auto` | `lineId`, `amountMinor`, `memo?`, `actorEntityId?`, `signatoryEntityIds?` |
 | `replacePaymentCard` | Retire the old card and link its replacement. | `gm_steward` | `auto` | `cardId`, `last4`, `newCardId?`, `itemEntityId?`, `label?`, `network?`, `spendingLimitMinor?`, `dailySpendLimitMinorUnits?`, `dailyAtmLimitMinorUnits?` |
 | `setAuthorizedUser` | Grant or withdraw permission to use a card. | `gm_steward` | `auto` | `cardId`, `actorEntityId`, `status`, `monthlyCapMinor?` |
 | `setCardStatus` | Report a loss, freeze, reactivate or cancel a card. | `gm_steward` | `auto` | `cardId`, `status` |
+| `set_autopay_preference` | Choose how to pay the statement. | `pov_actor` | `auto` | `facilityId`, `autopayMode`, `actorId` |
 | `upsertBankingFacility` | Record account rates, payment dates, collateral and overdraft terms. | `gm_steward` | `auto` | `accountId`, `accountClass`, `overdraftPolicy`, `autopayMode`, `institution?`, `overdraftLimitMinorUnits?`, `overdraftLinkStoreId?`, `aprBps?`, `apyBps?`, `penaltyAprBps?`, `creditLimitMinorUnits?`, `statementDay?`, `dueDay?`, `minPaymentBps?`, `securedByEntityId?`, `pairedNoteStoreId?`, `creditScore?`, `facilityId?` |
 | `upsertPayrollProfile` | Link an employee and pay schedule to withholding, tips and employer contributions. | `gm_steward` | `auto` | `employerEntityId`, `employeeEntityId`, `payBasis`, `flowId?`, `withholdingBps?`, `employerMatchBps?`, `tipsPerHourMinorUnits?`, `profileId?` |
+
+### Projects and crafting (`endeavors-crafting`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `allocate_materials_or_budget` | Add materials or funds to this project. | `pov_actor` | `auto` | `projectId`, `actorEntityId`, `materials?`, `budgetMinor?`, `currency?` |
+| `assign_collaborator` | Invite a person to help or end their assignment. | `pov_actor` | `auto` | `projectId`, `actorEntityId`, `collaboratorEntityId`, `assigned` |
+| `complete_endeavor_output` | Record the outcome of the completed work. | `gm_steward` | `auto` | `projectId`, `outputLabel`, `outputEntityId?` |
+| `log_downtime_step` | Record one completed step and use the supplies it needs. | `pov_actor` | `auto` | `projectId`, `actorEntityId`, `label`, `note?` |
+| `register_recipe_or_blueprint` | Specify the materials, work site and people who know this plan. | `gm_steward` | `auto` | `title`, `category`, `requiredMaterials`, `segments`, `knownByEntityIds`, `requiredPlaceKind?`, `recipeId?` |
+| `start_endeavor` | Set a goal and choose a known plan or a number of steps. | `pov_actor` | `auto` | `kind`, `title`, `goalSummary`, `actorEntityId`, `workshopPlaceId?`, `recipeId?`, `currency?`, `dueClockMs?`, `periodMs?`, `costPerStepMinor?`, `segments?` |
+
+### Health and vitality (`health-vitality`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `apply_treatment_or_medication` | Log the care you received and any progress you felt. | `pov_actor` | `auto` | `actorEntityId`, `conditionId`, `appliedByEntityId`, `treatmentLabel`, `note?`, `nextCheckClockMs?`, `steps?` |
+| `inflict_or_update_condition` | Separate felt symptoms from signs seen by witnesses. | `gm_steward` | `auto` | `actorEntityId`, `kind`, `severity`, `subjectiveSensation`, `discoveredByPov`, `status`, `visibleCue?`, `woundBand?`, `conditionId?`, `recovery?`, `witnessedByEntityIds?` |
+| `log_rest_or_recovery` | Add completed rest to your recovery. | `pov_actor` | `auto` | `actorEntityId`, `conditionId`, `steps`, `note?`, `nextCheckClockMs?` |
+| `record_self_check` | Keep a dated note of what you can feel. | `pov_actor` | `auto` | `actorEntityId`, `conditionId`, `subjectiveSensation` |
+| `reveal_hidden_condition` | Record a discovery and start recovery when appropriate. | `gm_steward` | `auto` | `actorEntityId`, `conditionId`, `recovery?`, `subjectiveSensation?` |
+
+### Investigations (`investigations-mysteries`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `archive_solved_lead` | Keep a solved lead with its original connections. | `pov_actor` | `auto` | `boardId`, `actorEntityId`, `pinId` |
+| `create_case_board` | Open an empty board for a question the investigator has raised. | `gm_steward` | `auto` | `ownerEntityId`, `title`, `focusQuestion`, `boardId?` |
+| `link_evidence_nodes` | Draw a connection between two open leads on this board. | `pov_actor` | `auto` | `boardId`, `actorEntityId`, `fromPinId`, `toPinId`, `label`, `relationKind` |
+| `log_hypothesis_or_contradiction` | Keep a theory and the facts you think count against it. | `pov_actor` | `auto` | `boardId`, `actorEntityId`, `statement`, `confidence`, `contradictionNote?`, `hypothesisId?` |
+| `pin_clue_to_caseboard` | Place your own excerpt or note on the board. | `pov_actor` | `auto` | `boardId`, `actorEntityId`, `sourceKind`, `title`, `sourceRef?`, `excerptMd?`, `posX?`, `posY?`, `pinId?` |
+
+### Vows and quests (`oaths-quests`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `mark_commitment_breached` | Record what broke the agreement. | `gm_steward` | `auto` | `commitmentId`, `resolution` |
+| `mark_favor_settled` | Record how a favor was returned or forgiven. | `pov_actor` | `auto` | `actorEntityId`, `commitmentId`, `outcome`, `resolution` |
+| `record_promise_or_vow` | Keep the words you gave and when they come due. | `pov_actor` | `auto` | `kind`, `title`, `termsSummary`, `weight`, `publicVisibility`, `actorEntityId`, `counterpartyEntityId?`, `placeId?`, `dueClockMs?`, `geometry?`, `storyPromiseId?` |
+| `register_hidden_plot_or_quest` | Keep the thread private until the holder discovers it. | `gm_steward` | `auto` | `kind`, `title`, `termsSummary`, `weight`, `publicVisibility`, `holderEntityId`, `counterpartyEntityId?`, `placeId?`, `dueClockMs?`, `geometry?`, `storyPromiseId?`, `commitmentId?`, `discoveredByHolder?` |
+| `update_ambition_milestone` | Record progress and whether this step completes your aim. | `pov_actor` | `auto` | `actorEntityId`, `commitmentId`, `ordinal`, `label`, `completed`, `note?`, `final?` |
 
 ### Outfits & Everyday Carry (`outfits-edc`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
+| `annotate_provenance` | Remember how a belonging came into your possession. | `pov_actor` | `auto` | `itemEntityId`, `note`, `actorId` |
+| `equip_or_stow_edc` | Keep an item ready, put on a layer or pack it away. | `pov_actor` | `auto` | `itemEntityId`, `action`, `actorId` |
+| `put_away_at_rest_spot` | Leave a carried item in storage at this stop. | `pov_actor` | `auto` | `itemEntityId`, `restSpotContainerId`, `actorId` |
 | `registerGarment` | Link an item to its layer, fit, condition and warmth. | `gm_steward` | `auto` | `itemEntityId`, `ownerEntityId`, `slot`, `layerOrder`, `condition`, `concealment`, `warmthRating`, `label`, `garmentId?` |
 | `saveEdcLoadout` | Weigh a set of items and save it for this person. | `gm_steward` | `auto` | `ownerEntityId`, `title`, `itemEntityIds`, `maxCarryGrams`, `notes?`, `loadoutId?`, `isActive?` |
+| `swap_outfit_preset` | Put on an available set and stow the previous layers. | `pov_actor` | `auto` | `loadoutId`, `actorId` |
 | `switchActiveLoadout` | Check custody, fit and weight before changing the active set. | `gm_steward` | `auto` | `loadoutId` |
+| `transfer_item_between_containers` | Move an item between two accessible containers. | `pov_actor` | `auto` | `itemEntityId`, `fromContainerId`, `toContainerId`, `actorId` |
 | `updateItemCondition` | Record damage, wear or repairs. | `gm_steward` | `auto` | `garmentId`, `condition` |
 | `wearOrRemoveGarment` | Wear an available layer or put it back in storage. | `gm_steward` | `auto` | `garmentId`, `action`, `concealment?` |
+
+### Properties and strongholds (`properties-strongholds`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `authorize_repair_upgrade` | Authorize a repair or improvement. | `pov_actor` | `auto` | `propertyId`, `actorEntityId`, `repairOrder` |
+| `inspect_room_stash` | Find a storage location in a room you manage. | `pov_actor` | `auto` | `propertyId`, `actorEntityId`, `stashId` |
+| `manage_access_key` | Issue or revoke access to this property. | `pov_actor` | `auto` | `propertyId`, `holderEntityId`, `grantKind`, `codeOrKeyLabel`, `active`, `actorEntityId` |
+| `record_upkeep_due` | Set the next charge and reconcile outstanding costs. | `gm_steward` | `auto` | `propertyId`, `label`, `costMinor`, `currency`, `cadence`, `intervalMs`, `status`, `nextDueClockMs`, `scheduleId?`, `arrearsMinor?` |
+| `register_property` | Record tenure and link the rooms that hold belongings. | `gm_steward` | `auto` | `label`, `kind`, `placeId`, `ownerEntityId`, `securityPosture`, `status`, `deed?`, `lease?`, `floorplanPlaceId?`, `collectiveEntityId?`, `geometry?`, `propertyId?`, `stashes?` |
+| `update_security_posture` | Record how the property is protected. | `pov_actor` | `auto` | `propertyId`, `actorEntityId`, `securityPosture` |
 
 ### Character sheets (`sheets`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
 | `addCondition` | Change the effects listed on the sheet. | `gm_steward` | `auto` | `entityId`, `condition` |
+| `advance_personal_clock` | Add progress to a personal clock. | `pov_actor` | `auto` | `clockId`, `delta`, `actorId` |
+| `annotate_trait_or_note` | Write on your sheet or beside a trait. | `pov_actor` | `auto` | `note`, `actorId`, `traitId?` |
+| `invoke_signature_capability` | Apply one of your abilities to the current situation. | `pov_actor` | `auto` | `traitId`, `intent`, `actorId` |
 | `removeCondition` | Change the effects listed on the sheet. | `gm_steward` | `auto` | `entityId`, `condition` |
 | `tickClock` | Advance or rewind a named clock. | `pov_actor` | `auto` | `entityId`, `clockId`, `delta` |
 | `updateAttribute` | Recalculate fields that use this value. | `gm_steward` | `auto` | `entityId`, `attribute`, `value?`, `description?` |
-| `upsertSheet` | Set fields, calculations, clocks and traits. | `gm_steward` | `auto` | `entityId`, `templateTitle?`, `numericFields?`, `textFields?`, `tags?`, `conditions?`, `formulas?`, `clocks?`, `traitBlocks?`, `clockName?`, `segments?`, `trait?`, `description?` |
+| `upsertSheet` | Set fields, calculations, clocks and traits. | `gm_steward` | `auto` | `entityId`, `templateTitle?`, `numericFields?`, `textFields?`, `tags?`, `conditions?`, `formulas?`, `clocks?`, `hiddenClocks?`, `traitBlocks?`, `clockName?`, `segments?`, `trait?`, `description?` |
+
+### Relationships and reputation (`social-reputation`)
+
+| Verb | Effect | Audience | Approval | Inputs |
+| --- | --- | --- | --- | --- |
+| `flag_rumor_or_press_item` | Mark a claim you heard or an article you saw. | `pov_actor` | `auto` | `actorEntityId`, `kind`, `recordId`, `flagged`, `note?` |
+| `publish_press_item` | Place a report in the hands of its readers. | `gm_steward` | `auto` | `outletLabel`, `headline`, `summary`, `subjectEntityIds`, `tone`, `visibleToEntityIds`, `sourceArtifactId?` **or** `itemId` |
+| `record_personal_impression` | Keep your own account of a person you know. | `pov_actor` | `auto` | `targetEntityId`, `targetLabel`, `trustBand`, `affectionBand`, `privateSummary`, `actorEntityId`, `leverageNote?`, `introducedByEntityId?` |
+| `seed_rumor_wave` | Record a claim and who heard it, keeping its origin and truth private. | `gm_steward` | `auto` | `headline`, `claimText`, `status`, `heardByEntityIds`, `veracity`, `originEntityId?`, `scandalSubjectEntityId?`, `rumorId?` **or** `rumorId` |
+| `trace_known_bridge` | Follow the connection through someone you remember. | `pov_actor` | `auto` | `actorEntityId`, `targetEntityId` |
+| `update_standing_track` | Record standing and who knows it publicly. | `gm_steward` | `auto` | `actorEntityId`, `collectiveOrPlaceId`, `label`, `standingScore`, `reputationLabel`, `publiclyKnown`, `visibleToEntityIds?` |
 
 ### Travel and tactics (`travel-tactics`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
 | `advanceJourney` | Move the traveler to the next waypoint. | `gm_steward` | `auto` | `routeId`, `actorEntityId` |
+| `annotate_known_place` | Write a note on one of your pins. | `pov_actor` | `auto` | `pinId`, `note`, `actorId` |
+| `drop_waypoint` | Mark a place on a map you know. | `pov_actor` | `auto` | `scale`, `backing`, `placeId`, `label`, `actorId`, `imageAssetId?`, `metersPerPixel?`, `tileSourceId?`, `point?`, `geometry?` |
+| `measure_route_eta` | Measure the time left on one of your journeys. | `pov_actor` | `auto` | `routeId`, `actorId` |
 | `planRoute` | Find the quickest open route and estimate travel time and cost. | `gm_steward` | `auto` | `actorEntityId`, `fromPlaceId`, `toPlaceId`, `geometryMode`, `name?`, `way?`, `pace?`, `distanceKm?`, `legs?`, `cost?`, `weatherMultiplier?`, `daylightMultiplier?`, `terrainKind?`, `lightingLevel?`, `baseSpeedKph?`, `loadSpeedMultiplier?`, `gridScaleMeters?`, `landing?`, `anchorZone?` |
 | `resolveEncounterDistance` | Compare visibility and reach between two positions. | `gm_steward` | `auto` | `actorEntityId`, `targetEntityId`, `routeId?` |
 | `setTacticalStance` | Project reach, light and posture at the current position. | `gm_steward` | `auto` | `actorEntityId`, `geometryMode`, `stance`, `q?`, `r?`, `gridScaleMeters?`, `reachMeters?`, `lightingLevel?` |
+| `set_active_travel_mode` | Set your usual travel mode for new journeys. | `pov_actor` | `auto` | `way`, `actorId` |
+| `toggle_overlay_layer` | Change the layers on your map. | `pov_actor` | `auto` | `layerId`, `visible`, `actorId` |
 
 ### Fleet & Travel (`vehicles`)
 
 | Verb | Effect | Audience | Approval | Inputs |
 | --- | --- | --- | --- | --- |
-| `boardPassenger` | Take an available place on a nearby vehicle. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId`, `role`, `seatAssignmentId?` |
-| `disembarkPassenger` | Leave at the current stop. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId` |
-| `moveVehicle` | Take the vehicle and everyone aboard to their destination. | `gm_steward` | `auto` | `vehicleRecordId`, `destinationPlaceId`, `distanceKm`, `fuelUsedPct?`, `driverEntityId?` |
-| `refuelOrCharge` | Replenish fuel or battery power as a percentage of capacity. | `gm_steward` | `auto` | `vehicleRecordId`, `amountPct` |
-| `registerVehicle` | Record the vehicle, its home, running costs and capacity. | `gm_steward` | `auto` | `vehicleEntityId`, `vehicleClass`, `propulsion`, `fuelPct`, `conditionPct`, `passengerSeatCount`, `cargoCapacityKg`, `label`, `ownerEntityId?`, `placeId?`, `status?`, `interiorPlaceId?`, `odometerKm?`, `registrationNote?`, `useGrants?`, `fuelCapacity?`, `fuelPerKm?`, `wearPerKm?`, `cruiseSpeedKph?`, `vehicleRecordId?` |
-| `serviceVehicle` | Record a purchase, damage, repair or seizure. | `gm_steward` | `auto` | `vehicleRecordId`, `action`, `amountPct?`, `buyerEntityId?`, `note?` |
+| `boardPassenger` | Take an available place on a nearby vehicle. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId`, `role`, `visibleToEntityIds?`, `witnessedByEntityIds?`, `seatAssignmentId?` |
+| `board_or_disembark` | Take a seat or leave at the current stop. | `pov_actor` | `auto` | `action`, `actorId`, `vehicleRecordId?`, `visibleToEntityIds?`, `role?` |
+| `disembarkPassenger` | Leave at the current stop. | `gm_steward` | `auto` | `vehicleRecordId`, `actorEntityId`, `visibleToEntityIds?`, `witnessedByEntityIds?` |
+| `dispatch_driver` | Send a vehicle with its driver to a destination. | `pov_actor` | `auto` | `destinationPlaceId`, `distanceKm`, `driverEntityId`, `actorId`, `vehicleRecordId?`, `note?`, `visibleToEntityIds?` |
+| `log_fuel_and_wear` | Record fuel used and wear you noticed at a stop. | `pov_actor` | `auto` | `actorId`, `vehicleRecordId?`, `visibleToEntityIds?`, `fuelUsedPct?`, `wearPct?` |
+| `log_trip` | Drive to a stop and record the journey and fuel used. | `pov_actor` | `auto` | `destinationPlaceId`, `distanceKm`, `actorId`, `vehicleRecordId?`, `note?`, `visibleToEntityIds?` |
+| `moveVehicle` | Take the vehicle and everyone aboard to their destination. | `gm_steward` | `auto` | `vehicleRecordId`, `destinationPlaceId`, `distanceKm`, `visibleToEntityIds?`, `witnessedByEntityIds?`, `position?`, `fuelUsedPct?`, `driverEntityId?` |
+| `record_vehicle_sighting` | Remember a vehicle at this stop or record a report you received. | `pov_actor` | `auto` | `vehicleRecordId`, `actorId`, `visibleToEntityIds?`, `position?`, `report?` |
+| `refuelOrCharge` | Replenish fuel or battery power as a percentage of capacity. | `gm_steward` | `auto` | `vehicleRecordId`, `amountPct`, `visibleToEntityIds?`, `witnessedByEntityIds?`, `actorEntityId?` |
+| `refuel_or_maintain` | Replenish fuel or repair damage at a stop. | `pov_actor` | `auto` | `action`, `amountPct`, `actorId`, `vehicleRecordId?`, `visibleToEntityIds?` |
+| `registerVehicle` | Record the vehicle, its home, running costs and capacity. | `gm_steward` | `auto` | `vehicleEntityId`, `vehicleClass`, `propulsion`, `fuelPct`, `conditionPct`, `passengerSeatCount`, `cargoCapacityKg`, `label`, `ownerEntityId?`, `placeId?`, `status?`, `interiorPlaceId?`, `odometerKm?`, `registrationNote?`, `useGrants?`, `fuelCapacity?`, `fuelPerKm?`, `wearPerKm?`, `cruiseSpeedKph?`, `visibleToEntityIds?`, `witnessedByEntityIds?`, `position?`, `vehicleRecordId?`, `creatorEntityId?` |
+| `request_vehicle_dispatch` | Send a driver from a known stop. | `pov_actor` | `auto` | `destinationPlaceId`, `distanceKm`, `driverEntityId`, `actorId`, `vehicleRecordId?`, `note?`, `visibleToEntityIds?` |
+| `select_active_ride` | Use this vehicle as your current ride. | `pov_actor` | `auto` | `vehicleRecordId`, `actorId` |
+| `serviceVehicle` | Record a purchase, damage, repair or seizure. | `gm_steward` | `auto` | `vehicleRecordId`, `action`, `visibleToEntityIds?`, `witnessedByEntityIds?`, `actorEntityId?`, `amountPct?`, `buyerEntityId?`, `note?` |
 | `setCompartment` | Add storage or adjust capacity and locks. | `gm_steward` | `auto` | `vehicleRecordId`, `label`, `capacityKg`, `locked`, `compartmentId?` |
 | `stashInCompartment` | Move an item into an unlocked compartment. | `gm_steward` | `auto` | `compartmentId`, `itemEntityId`, `actorEntityId?` |
 
@@ -466,5 +592,6 @@ Use `bp_invoke` with a mounted `blueprintId`, the verb name and an `args` object
 | --- | --- | --- | --- | --- |
 | `advanceWeatherFront` | Apply due forecasts or the next seasonal change. | `gm_steward` | `auto` | `placeId` |
 | `applyPortalSensoryModifiers` | Apply the sky to registered dry passages. | `gm_steward` | `auto` | `placeId`, `portals?`, `portalIds?` |
+| `check_local_forecast` | Compare local conditions to the seasonal almanac. | `pov_actor` | `auto` | `actorId` |
 | `read_sky` | Read the last observed sky. | `pov_actor` | `auto` | `entityId` |
-| `setRegionWeather` | Choose conditions, observers and the next weather changes. | `gm_steward` | `auto` | `placeId`, `condition?`, `temperatureC?`, `windKph?`, `seasonalBaseline?`, `stagedCourse?`, `abnormalOverride?`, `nextCondition?`, `hoursFromNow?`, `portals?`, `observerEntityIds?` |
+| `setRegionWeather` | Choose conditions, observers and the next weather changes. | `gm_steward` | `auto` | `placeId`, `geometry?`, `condition?`, `temperatureC?`, `windKph?`, `seasonalBaseline?`, `stagedCourse?`, `abnormalOverride?`, `nextCondition?`, `hoursFromNow?`, `portals?`, `observerEntityIds?` |

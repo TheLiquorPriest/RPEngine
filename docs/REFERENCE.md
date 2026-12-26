@@ -64,7 +64,7 @@ A question mark marks an optional field.
 | `memoryConfidence` | `certain`, `suspects`, `rationalizing` |
 | `memoryFidelity` | `vivid`, `settled`, `faded`, `warped` |
 | `memoryRetention` | `ephemeral`, `scar`, `oath`, `secret` |
-| `nativeCanonActivation` | `presencePolicy`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
+| `nativeCanonActivation` | `presencePolicy`, `paused?`, `boundEntityIds`, `customKeywordRule?`, `vectorSemanticEnabled`, `audienceLayers` |
 | `nativePresencePolicy` | `always_active`, `when_connected_to_scene`, `reference_only` |
 | `newestInputMode` | `normal`, `directive`, `leave_out` |
 | `ontologicalLayer` | `1`, `2`, `3`, `4` |
@@ -195,16 +195,16 @@ Local dates, workdays, festivals and pay periods.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `calendar-culture` `2.0.0` |
+| Identity | `calendar-culture` `2.1.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `calendarSystem`, `clockProjection` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `configureCalendar`, `addObservance`, `scheduleEvent`, `advanceCalendarDate`, `project_date` |
+| Verbs | `configureCalendar`, `addObservance`, `scheduleEvent`, `advanceCalendarDate`, `recordLanguageFluency`, `recordCulturalNorm`, `schedule_appointment_or_reminder`, `check_local_etiquette`, `check_language_fluency`, `project_date` |
 | Hooks | `calendar_day` on `onPeriodTick` |
-| Views | Calendar and customs (`world.systems.workspace`), Local calendars (`world.atlas.lens`), Calendar and customs (`world.systems.workspace`), Today (`play.pov.folio`) |
+| Views | Calendar & Weather (`world.systems.workspace`), Culture & Languages (`world.systems.workspace`), Today (`play.pov.folio`), Local calendars (`world.atlas.lens`) |
 
 ### Daily life
 
@@ -212,16 +212,16 @@ Routines, commitments, social and physical needs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `castlife` `2.0.0` |
+| Identity | `castlife` `2.1.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `routineAgenda`, `physicalNeeds` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `upsertRoutine`, `addObligation`, `completeObligation`, `simulateOffscreenBeat`, `check_schedule` |
+| Verbs | `upsertRoutine`, `addObligation`, `completeObligation`, `simulateOffscreenBeat`, `check_schedule`, `recordRetinueMember`, `assign_retinue_task`, `adjust_wages_or_provisions`, `set_escort_or_watch` |
 | Hooks | `castlife_waypoint_tick` on `onPeriodTick`, `castlife_intersection_settle` on `onEvent`, `cancelCommitments` on `onEntityDeath` |
-| Views | Daily life (`world.systems.workspace`), Daily life (`cast.dossier.tab`), Daily life (`gm.desk.panel`), My day (`play.pov.folio`) |
+| Views | Companions & Crew (`world.systems.workspace`), My day (`play.pov.folio`), Daily life (`cast.dossier.tab`), Daily life (`gm.desk.panel`) |
 
 ### Collectives & Orgs
 
@@ -229,16 +229,16 @@ Set voting rules, appoint officers and track decisions for a group.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `collectives-governance` `2.0.0` |
+| Identity | `collectives-governance` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
+| Verbs | `publishLaw`, `issue_office_directive`, `propose_or_vote_motion`, `inspect_charter_and_laws`, `adoptCharter`, `assignOffice`, `proposeMotion`, `castVote` |
 | Hooks | `vacateOffices` on `onEntityDeath` |
-| Views | Needs Your Decision (`play.pov.folio`), Collectives & Orgs (`world.systems.workspace`), Open Votes (`world.systems.workspace`), Offices & Succession (`world.systems.workspace`), Group charters (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
+| Views | Organizations, Governance & People (`world.systems.workspace`), My offices and votes (`play.pov.folio`), Offices & Authority (`world.systems.workspace`), Pending Decisions (`gm.desk.panel`) |
 
 ### Encounters
 
@@ -246,16 +246,33 @@ Initiative, actions, protection and recovery in Heartbeat time.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `combat` `2.0.0` |
+| Identity | `combat` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `combatantState`, `combatEncounter` |
 | Relations | — |
 | Archetypes | `harbor_watchman`, `dockside_cutthroat`, `iron_sentinel` |
-| Verbs | `startEncounter`, `joinEncounter`, `rollInitiative`, `applyDamageOrHealing`, `advanceTurn`, `endEncounter`, `stamp_archetype`, `take_action` |
+| Verbs | `startEncounter`, `joinEncounter`, `rollInitiative`, `applyDamageOrHealing`, `advanceTurn`, `endEncounter`, `stamp_archetype`, `take_action`, `setCombatVisibility`, `declare_tactical_stance`, `commit_stakes_resource`, `inspect_cover_and_range` |
 | Hooks | `leaveInitiative` on `onEntityDeath`, `combat_round_advance` on `onTurnClose` |
-| Views | Encounters (`world.systems.workspace`), Encounter log and bestiary (`gm.desk.panel`), Encounters (`world.systems.workspace`), My injuries (`play.pov.folio`) |
+| Views | Tactical Stakes (`world.systems.workspace`), My tactical situation (`play.pov.folio`), Encounter log and bestiary (`gm.desk.panel`) |
+
+### Messages and broadcasts
+
+Keep contacts, send messages and follow the news on your devices.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `comms-media` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `draft_and_queue_message`, `mark_thread_read`, `mute_or_pin_channel`, `broadcast_org_notice`, `register_device_or_contact`, `deliver_incoming_message`, `publish_broadcast` |
+| Hooks | `syncExtractedArtifact` on `onEvent` |
+| Views | Comms, News & Broadcasts (`world.systems.workspace`), My inbox (`play.pov.folio`) |
 
 ### Trials and training
 
@@ -263,16 +280,16 @@ Abilities, skills, saving throws and the odds of a trial.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `d20` `2.0.0` |
+| Identity | `d20` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `d20Sheet`, `trialCard` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `setAbilityScores`, `rollCheck`, `rollSavingThrow`, `spendSpellSlot`, `completeRest`, `apply_condition`, `preview_odds` |
+| Verbs | `setAbilityScores`, `rollCheck`, `rollSavingThrow`, `spendSpellSlot`, `completeRest`, `apply_condition`, `prepare_trial_stance`, `toggle_situational_modifier`, `preview_odds` |
 | Hooks | — |
-| Views | Trials and training (`world.systems.workspace`), Trials and training (`cast.dossier.tab`), Trials and training (`play.pov.folio`), Trial results (`timeline.receipt.card`) |
+| Views | Trials & Training (`world.systems.workspace`), My trials (`play.pov.folio`), Trials and training (`cast.dossier.tab`), Trial results (`timeline.receipt.card`) |
 
 ### Money & Property
 
@@ -280,16 +297,16 @@ Track balances, payments, property and spending rights in each currency.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-core` `2.0.0` |
+| Identity | `economy-core` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `payFlow`, `run_payday_cycle`, `fx_exchange` |
-| Hooks | `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
-| Views | Money & Property (`world.systems.workspace`), Payment history (`world.systems.workspace`), Invoices & Upcoming (`world.systems.workspace`), Property & Shares (`world.systems.workspace`), Money & Property (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
+| Verbs | `transfer_funds`, `pay_obligation`, `log_purchase_expense`, `sign_or_amend_contract`, `calibrate_vague_note`, `dispute_obligation`, `createAccount`, `calibrateVagueToExact`, `postTransfer`, `recordIncomeOrExpense`, `upsertRecurringFlow`, `upsertHolding`, `actorEconomySummary`, `set_opening_baseline`, `amend_prior_ledger`, `reconcile_account_group`, `payFlow`, `run_payday_cycle`, `fx_exchange` |
+| Hooks | `recordExtractedReceipt` on `onEvent`, `settleFlows` on `onPeriodTick`, `reviewEstate` on `onEntityDeath` |
+| Views | Finances, Banking & Holdings (`world.systems.workspace`), My finances (`play.pov.folio`), Money & Property (`cast.dossier.tab`), Money & Property (`wiki.entity.infobox`) |
 
 ### Cards & Credit
 
@@ -297,16 +314,84 @@ Manage cards, authorized users and borrowing alongside the accounts they use.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `economy-modern-banking` `2.0.0` |
+| Identity | `economy-modern-banking` `2.1.0` |
 | Dependencies | `economy-core` |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine`, `upsertBankingFacility`, `upsertPayrollProfile` |
+| Verbs | `freeze_or_unfreeze_card`, `adjust_card_limit`, `manage_authorized_user`, `set_autopay_preference`, `record_card_spend`, `issuePaymentCard`, `replacePaymentCard`, `setCardStatus`, `setAuthorizedUser`, `authorizeCardPayment`, `openCreditLine`, `drawCreditLine`, `repayCreditLine`, `upsertBankingFacility`, `upsertPayrollProfile` |
 | Hooks | `reviewCards` on `onEntityDeath` |
-| Views | Cards & Credit (`world.systems.workspace`), Credit lines (`world.systems.workspace`), Banking terms (`world.systems.workspace`), Payroll (`world.systems.workspace`), Authorized users (`world.systems.workspace`) |
+| Views | Cards & Access (`world.systems.workspace`), My cards (`play.pov.folio`) |
+
+### Projects and crafting
+
+Plan work, gather supplies, share tasks and see what remains.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `endeavors-crafting` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `start_endeavor`, `allocate_materials_or_budget`, `assign_collaborator`, `log_downtime_step`, `register_recipe_or_blueprint`, `complete_endeavor_output` |
+| Hooks | `endeavor_progress` on `onPeriodTick` |
+| Views | Projects & Crafting (`world.systems.workspace`), My projects (`play.pov.folio`) |
+
+### Health and vitality
+
+Follow the signs you notice, the things you feel and the care you receive.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `health-vitality` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `log_rest_or_recovery`, `apply_treatment_or_medication`, `record_self_check`, `inflict_or_update_condition`, `reveal_hidden_condition` |
+| Hooks | — |
+| Views | Health & Vitality (`world.systems.workspace`), My health (`play.pov.folio`) |
+
+### Investigations
+
+Pin clues, connect accounts and examine your own theories.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `investigations-mysteries` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `pin_clue_to_caseboard`, `link_evidence_nodes`, `log_hypothesis_or_contradiction`, `archive_solved_lead`, `create_case_board` |
+| Hooks | — |
+| Views | Caseboard, Vows & Calendar (`world.systems.workspace`), Active Caseboard (`play.pov.folio`) |
+
+### Vows and quests
+
+Remember terms, obligations, favors and progress toward long-held ambitions.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `oaths-quests` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `record_promise_or_vow`, `mark_favor_settled`, `update_ambition_milestone`, `register_hidden_plot_or_quest`, `mark_commitment_breached` |
+| Hooks | `commitment_deadline` on `onPeriodTick` |
+| Views | Vows, Debts & Quests (`world.systems.workspace`), My commitments (`play.pov.folio`) |
 
 ### Outfits & Everyday Carry
 
@@ -314,16 +399,33 @@ Arrange clothing in layers and save the items to carry together.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `outfits-edc` `2.0.0` |
+| Identity | `outfits-edc` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `registerGarment`, `wearOrRemoveGarment`, `saveEdcLoadout`, `switchActiveLoadout`, `updateItemCondition` |
+| Verbs | `swap_outfit_preset`, `transfer_item_between_containers`, `equip_or_stow_edc`, `put_away_at_rest_spot`, `annotate_provenance`, `registerGarment`, `wearOrRemoveGarment`, `saveEdcLoadout`, `switchActiveLoadout`, `updateItemCondition` |
 | Hooks | — |
-| Views | Outfits & Layers (`world.systems.workspace`), EDC Loadouts (`world.systems.workspace`), Clothing & Everyday Carry (`play.pov.folio`), Clothing & Everyday Carry (`cast.dossier.tab`) |
+| Views | Outfits & Layers (`world.systems.workspace`), Outfit presets (`world.systems.workspace`), Clothing & Everyday Carry (`cast.dossier.tab`), Belongings, Wardrobe & Stashes (`world.systems.workspace`), What I’m carrying (`play.pov.folio`) |
+
+### Properties and strongholds
+
+Manage deeds, leases, access, repairs and storage by room.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `properties-strongholds` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `manage_access_key`, `update_security_posture`, `authorize_repair_upgrade`, `inspect_room_stash`, `register_property`, `record_upkeep_due` |
+| Hooks | `property_upkeep` on `onPeriodTick` |
+| Views | Property Portfolio (`world.systems.workspace`) |
 
 ### Character sheets
 
@@ -331,16 +433,33 @@ Skills, traits, personal clocks and calculated fields.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `sheets` `2.0.0` |
+| Identity | `sheets` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `customSheet` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `upsertSheet`, `tickClock`, `updateAttribute`, `addCondition`, `removeCondition` |
+| Verbs | `upsertSheet`, `tickClock`, `updateAttribute`, `addCondition`, `removeCondition`, `advance_personal_clock`, `annotate_trait_or_note`, `invoke_signature_capability` |
 | Hooks | — |
-| Views | Character sheets (`world.systems.workspace`), Personal clocks (`world.systems.workspace`), Character sheets (`cast.dossier.tab`), Personal clocks (`cast.dossier.tab`), My sheet (`play.pov.folio`), Personal clocks (`play.pov.folio`) |
+| Views | Character, Vitality & Endeavors (`world.systems.workspace`), My sheet (`play.pov.folio`), Character sheets (`cast.dossier.tab`), Personal clocks (`cast.dossier.tab`), Personal clocks (`play.pov.folio`) |
+
+### Relationships and reputation
+
+Keep personal impressions, trace introductions and follow reports.
+
+| Feature | Shipped definition |
+| --- | --- |
+| Identity | `social-reputation` `1.0.0` |
+| Dependencies | — |
+| Granularity | `detailed` |
+| Binding policy | `log_and_reconcile` |
+| Components | — |
+| Relations | — |
+| Archetypes | — |
+| Verbs | `record_personal_impression`, `trace_known_bridge`, `flag_rumor_or_press_item`, `seed_rumor_wave`, `publish_press_item`, `update_standing_track` |
+| Hooks | — |
+| Views | Social & Reputation (`world.systems.workspace`) |
 
 ### Travel and tactics
 
@@ -348,16 +467,16 @@ Travel time, visibility and reach on three kinds of map.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `travel-tactics` `2.0.0` |
+| Identity | `travel-tactics` `2.1.0` |
 | Dependencies | — |
 | Granularity | `detailed` |
 | Binding policy | `log_and_reconcile` |
 | Components | `tacticalGrid` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `planRoute`, `advanceJourney`, `setTacticalStance`, `resolveEncounterDistance` |
+| Verbs | `planRoute`, `advanceJourney`, `setTacticalStance`, `resolveEncounterDistance`, `drop_waypoint`, `measure_route_eta`, `annotate_known_place`, `toggle_overlay_layer`, `set_active_travel_mode` |
 | Hooks | — |
-| Views | Travel and tactics (`world.systems.workspace`), Travel and tactics (`world.atlas.lens`), My journey (`play.pov.folio`) |
+| Views | Atlas & Maps (`world.systems.workspace`), Atlas layers (`world.atlas.lens`), Location & Atlas (`play.pov.folio`) |
 
 ### Fleet & Travel
 
@@ -365,16 +484,16 @@ Manage travel, passengers, cargo, fuel and repairs.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `vehicles` `2.0.0` |
+| Identity | `vehicles` `2.1.0` |
 | Dependencies | — |
 | Granularity | `simulation` |
 | Binding policy | `log_and_reconcile` |
 | Components | — |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `registerVehicle`, `boardPassenger`, `disembarkPassenger`, `refuelOrCharge`, `moveVehicle`, `setCompartment`, `stashInCompartment`, `serviceVehicle` |
+| Verbs | `select_active_ride`, `board_or_disembark`, `dispatch_driver`, `request_vehicle_dispatch`, `refuel_or_maintain`, `log_fuel_and_wear`, `record_vehicle_sighting`, `log_trip`, `registerVehicle`, `boardPassenger`, `disembarkPassenger`, `refuelOrCharge`, `moveVehicle`, `setCompartment`, `stashInCompartment`, `serviceVehicle` |
 | Hooks | `vehicleMaintenance` on `onPeriodTick` |
-| Views | Fleet & Travel (`world.systems.workspace`), Cargo spaces (`world.systems.workspace`), People aboard (`world.systems.workspace`), Owned Vehicles (`world.systems.workspace`), On board (`play.pov.folio`), Vehicle (`wiki.entity.infobox`) |
+| Views | Fleet & Transit (`world.systems.workspace`), My ride (`play.pov.folio`), Owned Vehicles (`world.systems.workspace`), Vehicle (`wiki.entity.infobox`) |
 
 ### Weather
 
@@ -382,18 +501,44 @@ Local skies, forecasts, outdoor visibility and sound.
 
 | Feature | Shipped definition |
 | --- | --- |
-| Identity | `weather` `2.0.0` |
+| Identity | `weather` `2.1.0` |
 | Dependencies | — |
 | Granularity | `narrative` |
 | Binding policy | `log_and_reconcile` |
 | Components | `weatherState`, `localSky` |
 | Relations | — |
 | Archetypes | — |
-| Verbs | `setRegionWeather`, `advanceWeatherFront`, `applyPortalSensoryModifiers`, `read_sky` |
+| Verbs | `setRegionWeather`, `advanceWeatherFront`, `applyPortalSensoryModifiers`, `check_local_forecast`, `read_sky` |
 | Hooks | `weather_course_tick` on `onPeriodTick`, `weather_arrival` on `onEvent` |
-| Views | Weather and forecasts (`world.systems.workspace`), Regional weather (`world.atlas.lens`), Local weather (`world.systems.workspace`), Outside (`play.pov.folio`) |
+| Views | Weather (`world.systems.workspace`), Local sky (`play.pov.folio`), Regional weather (`world.atlas.lens`) |
 
 ## Starter worlds
+
+### Contemporary drama
+
+You have two invitations, one free evening and a rent payment due.
+
+Follow the cost of keeping up with friends, work and home. A missed call can wait until morning. A lease renewal may need an answer tonight.
+
+- Starter ID `contemporary_drama`
+- Voice `editorial`
+- Blueprints `travel-tactics`, `properties-strongholds`, `weather`, `economy-core`, `economy-modern-banking`, `vehicles`, `outfits-edc`, `collectives-governance`, `castlife`, `social-reputation`, `health-vitality`, `comms-media`, `oaths-quests`, `calendar-culture`
+- Point of view `kit`
+- Origins Engine repair (`kit`), Sailing (`marin`), Bookkeeping (`jules`)
+- Openings A favor (`scene-1`), Closing time (`scene-2`)
+
+### Fantasy intrigue
+
+Two households expect your loyalty at the same feast.
+
+Weigh a whispered claim against an oath, prepare for a disputed journey and decide which house can be trusted with the keys. Track supplies and coin as the seasons change.
+
+- Starter ID `fantasy_intrigue`
+- Voice `parchment`
+- Blueprints `travel-tactics`, `properties-strongholds`, `weather`, `economy-core`, `vehicles`, `outfits-edc`, `collectives-governance`, `castlife`, `social-reputation`, `sheets`, `d20`, `health-vitality`, `combat`, `endeavors-crafting`, `oaths-quests`, `calendar-culture`
+- Point of view `rowan`
+- Origins Milling (`rowan`), Ferry work (`bryn`), Baking (`nella`)
+- Openings The first toll (`scene-1`), The short measure (`scene-2`)
 
 ### The Last Sack of Flour
 
@@ -433,3 +578,42 @@ Floodwater covers the causeway. The handwriting on the last line of the guest bo
 - Point of view `ren`
 - Origins Document repair (`ren`), Housekeeping (`ellis`), Medicine (`ada`)
 - Openings Wet ink (`scene-1`), The missing key (`scene-2`)
+
+### Noir mystery
+
+A receipt puts your best witness across town at the wrong hour.
+
+Keep competing accounts side by side. Pin what you saw, mark what you heard secondhand and follow a lead through the streets before someone calls in a favor.
+
+- Starter ID `noir_mystery`
+- Voice `noir`
+- Blueprints `travel-tactics`, `weather`, `economy-core`, `vehicles`, `outfits-edc`, `social-reputation`, `health-vitality`, `comms-media`, `investigations-mysteries`, `oaths-quests`, `calendar-culture`
+- Point of view `ren`
+- Origins Document repair (`ren`), Housekeeping (`ellis`), Medicine (`ada`)
+- Openings Wet ink (`scene-1`), The missing key (`scene-2`)
+
+### Pure literary
+
+The anniversary comes round. You remember what you said.
+
+Give a quiet story room to unfold. Keep the calendar, the texture of local customs and the promises that linger between visits.
+
+- Starter ID `pure_literary`
+- Voice `editorial`
+- Blueprints `oaths-quests`, `calendar-culture`
+- Point of view `viewpoint`
+- Origins Pure literary (`viewpoint`)
+- Openings Pure literary (`arrival`)
+
+### Science fiction frontier
+
+The next supply ship arrives after the repair deadline.
+
+Keep a crew moving between far-flung settlements. Decide how to divide a dwindling stock of parts between a damaged vessel and the people at the next stop.
+
+- Starter ID `scifi_frontier`
+- Voice `editorial`
+- Blueprints `travel-tactics`, `properties-strongholds`, `economy-core`, `vehicles`, `outfits-edc`, `collectives-governance`, `castlife`, `sheets`, `health-vitality`, `combat`, `endeavors-crafting`, `comms-media`, `oaths-quests`, `calendar-culture`
+- Point of view `viewpoint`
+- Origins Science fiction frontier (`viewpoint`)
+- Openings Science fiction frontier (`arrival`)
