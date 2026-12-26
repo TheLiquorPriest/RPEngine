@@ -7,8 +7,8 @@ audiences: [pov_actor]
 loadCondition: scene_entity_present
 markdownPath: .skills/blueprints/fragments/health-vitality-actor.md
 ---
-# Halfway up the stairs
+# What your body tells you
 
-You get halfway up and find your palm flat against the wall. The ache you could ignore sitting down has followed you here. Do you wave the others ahead, ask for a hand, or stop to look out the window until you can breathe easily again?
+Notice only the aches, fatigue, steadiness or strain you can actually feel right now. If your breath runs short on the stairs or an old hurt pulls when you reach, decide whether to wave the others ahead, ask for a hand, or stop until you can keep going.
 
-Someone else is holding a cup in both hands. You can see it tremble. You remember what they told you yesterday. How much do you trust your guess about the rest?
+Watch only the outward signs in front of you—a cup held in both hands, a favor on one leg, color draining from a face—and separate what you saw or were told from what you merely guess.

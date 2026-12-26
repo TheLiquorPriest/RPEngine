@@ -1,6 +1,6 @@
 ---
 name: cast_objection
-description: "Challenge a told beat that put words or action on your account."
+description: "Challenge a told passage that put words or action on your account."
 doing: "raising an objection"
 ---
 Point to the exact moment and the words or deed wrongly put to your name. Give the reason you had then, in your own words. “I asked what she wanted for it. I never said I’d pay.”

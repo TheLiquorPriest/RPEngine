@@ -7,8 +7,8 @@ audiences: [pov_actor]
 loadCondition: scene_entity_present
 markdownPath: .skills/blueprints/fragments/comms-media-actor.md
 ---
-# Still waiting
+# Words sent and unread
 
-You’ve gone over the last line so often that you can hear it in the other person’s voice. Is it the line you sent, or the one you crossed out?
+Remember only the messages you actually received, sent, or left as unsent drafts on your own device. Keep what you crossed out separate from what went out.
 
-A message is waiting. You can leave it where it is while the person beside you finishes speaking. If you answer for the whole group, whose word do you have that they’ll stand behind yours?
+If an unread message or alert is actually waiting for you, you decide whether to check it now or leave it in your pocket while the person beside you finishes speaking. Before answering for a whole group, know whose word backs yours.
