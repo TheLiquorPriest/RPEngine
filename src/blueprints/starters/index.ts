@@ -2,6 +2,7 @@
 // terminal plane. Only the server's prevalidated first-party registry supplies
 // executable bundles. Forge presets select IDs and data, never guest source.
 import { branch, commitKernelMutation, createOpening, createWorld, type EntityState } from "../../kernel/cow";
+import { allocateCastColors } from "../../kernel/ddl/colors-v53";
 import { atomic, readCut, type Database } from "../../kernel/cow/read";
 import { upsertRelation } from "../../kernel/entities";
 import { savePlaceFloorPlan, upsertPortal } from "../../kernel/spatial";
@@ -92,7 +93,11 @@ export async function instantiateStarterWorld(sql: Database, q: StarterWorldRequ
         where world_id=${worldId} and branch_id=${scope.branchId}`;
       await tx`insert into rpe_v5.rpe_system_setting(scope,world_id,branch_id,key,value)
         values('branch',${worldId},${scope.branchId},'starter.preset',${tx.json(m.preset)})`;
+    } else if (m.povEntityId) {
+      await tx`update rpe_v5.rpe_branch set active_pov_entity_id=${m.povEntityId}
+        where world_id=${worldId} and branch_id=${scope.branchId} and active_pov_entity_id is null`;
     }
+    await allocateCastColors(tx, worldId);
     for (const relation of m.initialRelations) {
       head = await upsertRelation(tx, { ...scope, expectedHeadSeq: head.headSeq, relation });
     }

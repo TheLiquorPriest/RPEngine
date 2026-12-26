@@ -6,6 +6,13 @@ A branch uses its own value first, then the world value, then the global value, 
 
 Use `GET /api/v1/settings/registry` to find a setting. Read specific keys with `GET /api/v1/settings/values`. Send `values` or a list of keys in `resetToDefault` to `PUT /api/v1/settings/values`.
 
+## atlas
+
+| Setting | Key | Default | Accepts |
+| --- | --- | --- | --- |
+| Enable external map tile proxy | `atlas.externalTileEnabled` | `false` | Boolean |
+| External map tile URL template | `atlas.externalTileProvider` | `""` | Text |
+
 ## Retention
 
 | Setting | Key | Default | Accepts |
@@ -71,10 +78,12 @@ Use `GET /api/v1/settings/registry` to find a setting. Read specific keys with `
 | Composer snippets | `ui.composerSnippets` | `[]` | List of objects with `id` (Text), `label` (Text), `text` (Text) |
 | Display transforms | `ui.presentationRules` | `{"parchment":true,"redactions":true}` | Object with `parchment` (Boolean), `redactions` (Boolean) |
 | Dialogue color strength | `ui.reading.dialogueIntensity` | `1` | Number from 0 to 1 inclusive |
+| Dialogue voice | `ui.reading.dialogueVoice` | `"optical"` | `optical`, `match`, `humanist` |
+| Diegetic cards | `ui.reading.diegeticCards` | `"styled"` | `styled`, `plain` |
 | Display Styles | `ui.reading.displayStyles` | `true` | Boolean |
 | Reading font | `ui.reading.font` | `"editorial"` | `editorial`, `serif`, `ui`, `dyslexia` |
 | Text size | `ui.reading.fontSize` | `16` | Number > 0 (px) |
-| Dialogue ink | `ui.reading.ink` | `"subtle"` | `off`, `subtle`, `vivid` |
+| Dialogue ink | `ui.reading.ink` | `"vivid"` | `off`, `subtle`, `vivid` |
 | Line spacing | `ui.reading.leading` | `1.65` | Number from 1.2 to 2.2 inclusive |
 | Line spacing | `ui.reading.lineHeight` | `1.65` | Number > 0 |
 | Line width | `ui.reading.measure` | `66` | Number from 52 to 82 inclusive (ch) |

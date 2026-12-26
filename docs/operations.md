@@ -82,6 +82,18 @@ Inputs — `elapsedMs`, `expectedHeadSeq?`, `realityId?`, `dryRun?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/gm/advance-clock`
 
+### `curate_activated_canon`
+
+Keep, drop to reference, or bring back activated World Book articles for this turn while preserving mandatory Rank-0 corrections.
+
+Inputs — `action`, `slugs`, `reason?`
+
+| Field | Meaning |
+| --- | --- |
+| `action` | One of keep, drop_to_ref, or bring_back. |
+| `slugs` | Ordered list of World Book article slugs to curate. |
+| `reason` | Optional brief note explaining the curation choice. |
+
 ### `desk_read`
 
 Read a private working page you have authority to see.
@@ -98,7 +110,7 @@ Inputs — `actorId`, `docPath`, `contentMd`
 
 Trace who could hear, who remembers and how an account changed hands.
 
-Inputs — `factOrReceiptId`
+Inputs — `factOrReceiptId`, `mode?`
 
 | Field | Meaning |
 | --- | --- |
@@ -205,7 +217,7 @@ Shared route `PUT /api/v1/worlds/:worldId/branches/:branchId/entities/:entityId/
 
 File a world detail promise to settle in topological order after release.
 
-Inputs — `promiseId?`, `kind`, `publicTitle`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec`
+Inputs — `promiseId?`, `kind`, `publicTitle`, `beatIndex?`, `canonicalTargetId?`, `reconciliationUnitKey?`, `sovereigntyPole?`, `dependsOnIds?`, `affectedWorkspaceIds?`, `witnessSeatIds?`, `spec`
 
 | Field | Meaning |
 | --- | --- |
@@ -252,7 +264,7 @@ Inputs — `query`, `entityRefs?`, `limit?`
 
 Patch a specific unreleased revision without replacing neighboring parts.
 
-Inputs — `artifactId`, `part`, `expectedRevision`, `patch`
+Inputs — `artifactId?`, `part`, `expectedRevision`, `patch`
 
 | Field | Meaning |
 | --- | --- |
@@ -264,7 +276,7 @@ Inputs — `artifactId`, `part`, `expectedRevision`, `patch`
 
 Let the reader see the finished parts in order.
 
-Inputs — `artifactId`, `through?`, `expectedRevision`
+Inputs — `artifactId?`, `through?`, `expectedRevision?`
 
 | Field | Meaning |
 | --- | --- |
@@ -277,12 +289,6 @@ Settle a consequential uncertainty with one recorded draw.
 Inputs — `notation`, `expectedHeadSeq?`, `realityId?`, `callIndex?`
 
 Shared route `POST /api/v1/worlds/:worldId/branches/:branchId/gm/trial`
-
-### `whisper_bid`
-
-Ask for a side exchange within the scene.
-
-Inputs — `roomId`, `to`, `text`
 
 ### `wiki_edit`
 
@@ -312,7 +318,7 @@ Inputs — `rootEntityIds`, `types?`, `hops?`, `asOfTurnSeq?`, `realityId?`, `li
 
 Draft one named movement of the reply from its played beats.
 
-Inputs — `artifactId`, `part`, `content`, `beats`, `expectedRevision`
+Inputs — `artifactId?`, `part`, `content?`, `beats`, `brief?`, `attach?`, `expectedRevision?`
 
 | Field | Meaning |
 | --- | --- |

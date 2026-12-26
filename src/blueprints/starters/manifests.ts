@@ -296,7 +296,8 @@ const original: StarterWorldManifest[] = [
 function genres() {
   const sources:unknown[]=[];
   function unavailable(e:unknown) {
-    if (!(e instanceof Error && "code" in e && (e.code==="MODULE_NOT_FOUND" || e.code==="ENOENT"))) throw e;
+    if (!(e instanceof Error && ("code" in e && (e.code==="MODULE_NOT_FOUND" || e.code==="ENOENT") ||
+      /^Cannot (?:find|require) module /.test(e.message)))) throw e;
   }
   // Keep each literal inside its own guarded load so missing optional files
   // do not prevent bundling, or hide malformed or unreadable presets.

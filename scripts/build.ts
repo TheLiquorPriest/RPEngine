@@ -175,6 +175,7 @@ export async function assemble(out: string, id: string, pages: boolean, identity
   await bundleServer(out, id);
   for (const [from, to] of [
     [join(ROOT, "guidance"), "guidance"], [join(HARNESS, "guidance"), "guidance-harness"],
+    [join(HARNESS, "dist/pgvector"), "pgvector"],
     [join(ROOT, "docs"), "ui/_docs/rpe"], [join(HARNESS, "docs"), "ui/_docs/rph"],
   ]) await cp(from, join(out, to), { recursive: true, filter: path => !path.endsWith(sep + ".DS_Store") });
   if (pages) {
@@ -201,7 +202,7 @@ export async function assemble(out: string, id: string, pages: boolean, identity
 // staged identity, but keep the extension that announces the digest outside it.
 async function statement(out: string, build: string, channel: string) {
   const paths = ["rpe.js", "update-public.pem"];
-  for (const dir of ["guidance", "guidance-harness", "ui", "workers"]) {
+  for (const dir of ["guidance", "guidance-harness", "pgvector", "ui", "workers"]) {
     for await (const path of new Bun.Glob("**/*").scan({ cwd: join(out, dir), dot: true, onlyFiles: true })) {
       paths.push(dir + "/" + path.split(sep).join("/"));
     }

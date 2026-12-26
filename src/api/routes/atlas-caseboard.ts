@@ -310,7 +310,7 @@ async function serveTile(c:Context) {
   }
   const step=4096/2**z;
   result ??= svg([x*step,y*step,step,step].join(" "),'<path fill="#d9d2b3" fill-rule="evenodd" d="'+land+'"/>',"#a6c7d3");
-  owner.flightLog?.debug({area:"http",event:"atlas.tile.served",message:"Atlas tile served",...ref(c),data:{via,z,x,y,bytes:result.body.length}});
+  owner.flightLog?.info({area:"http",event:"atlas.tile.served",message:"Atlas tile served",...ref(c),data:{via,z,x,y,bytes:result.body.length}});
   return new Response(Buffer.from(result.body),{headers:{"content-type":result.mime,"x-content-type-options":"nosniff",
     "x-atlas-source":via,"cache-control":via==="overview"?"private, max-age=30":"private, max-age=86400",
     "content-security-policy":"default-src 'none'"}});

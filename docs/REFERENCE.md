@@ -23,7 +23,7 @@ A question mark marks an optional field.
 | `apiErrorCode` | `auth_required`, `seat_forbidden`, `membrane_forbidden`, `veil_locked`, `owner_consent_required`, `not_found`, `head_seq_conflict`, `blueprint_unique_key_conflict`, `branch_job_active`, `protected_unknown_locked`, `conflicts_unresolved`, `blueprint_budget_fault`, `schema_invalid`, `provider_policy_refusal`, `seat_fault`, `player_agency_violation`, `ref_restrict_conflict`, `swipe_causal_conflict`, `schema_rollback_requires_backup`, `conservation_undo_conflict`, `referential_closure_conflict`, `target_changed`, `already_answered`, `already_delivered`, `turn_lead_stop_confirm_required`, `outline_free_workflow`, `workflow_obligation_pending`, `movement_not_ready`, `missing_reconciliation_unit`, `promise_epoch_conflict`, `promise_state_conflict`, `line_review_required`, `promise_dependency_conflict`, `promise_canon_conflict`, `promise_posting_conflict`, `missing_promise_delivery`, `line_scene_required`, `draft_unapproved`, `invalid_artifact`, `auto_mend_unavailable`, `missing_revision`, `confirmation_required`, `page_too_large`, `invalid_workflow`, `invalid_skip_span`, `invalid_promise`, `missing_outline`, `empty_reply`, `missing_outcomes`, `missing_turn_checkpoint`, `claim_schema_unavailable`, `internal_fault` |
 | `apiErrorEnvelope` | `error` |
 | `authPrincipal` | `authenticated`, `principalKind`, `worldId?`, `branchId?`, `seatId?`, `allowedPostures`, `veilPolicy` |
-| `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor` |
+| `authorityGrantKind` | `disburse_up_to`, `hire_or_dismiss`, `enter_restricted_place`, `speak_for`, `inspect_ledgers`, `vote`, `proxy`, `command`, `executor`, `treasury_spend`, `fleet_dispatch`, `property_access`, `roster_assign`, `policy_directive`, `comms_broadcast` |
 | `authorityGrant` | `kind`, `scopeEntityIds?`, `capMinorUnits?`, `currency?`, `note?` |
 | `beatExecutionMode` | `told`, `asked`, `campfire`, `tabletop`, `ruled` |
 | `beatMembraneAcl` | `visibility`, `knownSeatIds` |
@@ -69,6 +69,7 @@ A question mark marks an optional field.
 | `newestInputMode` | `normal`, `directive`, `leave_out` |
 | `ontologicalLayer` | `1`, `2`, `3`, `4` |
 | `pacingPolicy` | `reply_first_stream_early`, `full_table_before_release` |
+| `pacingPosture` | `adaptive`, `unhurried`, `taut` |
 | `physicalParentEdge` | `mode`, `pose` **or** `mode`, `parentEntityId`, `slot?` **or** `mode`, `surfaceEntityId`, `offsetM?` **or** `mode`, `hostEntityId`, `mountPoint?` |
 | `physicalScalars` | `massKg?`, `volumeL?`, `dimensionsM?`, `quantity`, `stackable` |
 | `playerPersona` | `observableIdentity`, `privateBackstory`, `outlets` |
@@ -79,7 +80,7 @@ A question mark marks an optional field.
 | `protectedUnknownLock` | `lockTier?`, `lockId`, `worldId`, `branchId`, `subject`, `scopeTags`, `forbiddenResolutionClaims`, `lockedBy`, `status`, `releasedAtStateSeq?`, `releasedAtTurnSeq?` |
 | `realityHeader` | `worldId`, `branchId`, `realityId`, `label`, `sourceKind`, `sourceWorldId`, `sourceRevisionId?`, `sourceTurnSeq?`, `clockEpochMs`, `clockRateRatio`, `activeScene`, `linkedWorldId?` |
 | `realityId` | `string` |
-| `replyDraftPart` | `partName`, `orderIndex`, `beatIds`, `authorSeatId`, `status`, `prose`, `speakerSpans`, `revision` |
+| `replyDraftPart` | `partName`, `orderIndex`, `movementIndex?`, `placeId?`, `beatIds`, `authorSeatId`, `status`, `prose`, `speakerSpans`, `artifacts?`, `revision` |
 | `retconDisposition` | `aligned`, `excised`, `permitted_character_error` |
 | `retconFence` | `fenceId`, `supersededClaim`, `canonicalTruth`, `effectiveTurnSeq`, `visibility`, `entityRefs`, `revId`, `retracted?` |
 | `ruleBindingPolicy` | `log_and_reconcile`, `hard_stop_before_release` |
@@ -94,7 +95,8 @@ A question mark marks an optional field.
 | `storySourceMode` | `everyone`, `replies` |
 | `surfaceMode` | `light`, `dark` |
 | `swipeMode` | `another_telling`, `afresh` |
-| `tier1WorkingSlot` | `slotId`, `slotIndex?`, `kind`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq` |
+| `thresholdClass` | `lived`, `elastic`, `transit` |
+| `tier1WorkingSlot` | `slotId`, `slotIndex?`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq`, `kind` **or** `slotId`, `slotIndex?`, `text`, `sourceBlueprintId?`, `updatedAtTurnSeq`, `kind`, `because` |
 | `tier2BackstageSubfacet` | `atmosphere_voice`, `unreviewed_import_quarantine`, `locked_mystery_twist` |
 | `tier2KeystoneMemory` | `memoryId`, `actorId`, `branchId`, `worldClockMs`, `turnSeq`, `subjectiveText`, `emotionalCharge`, `retention`, `provenance`, `entityRefs`, `placeId?` |
 | `tier3GeologicalSelf` | `actorId`, `voiceFingerprint`, `coreConvictions`, `scarsAndTraumas`, `instinctiveReflexes`, `originLensIds`, `standingGraph`, `pendingGrowthProposals` |
@@ -125,6 +127,7 @@ The `rpe_v5` schema includes these core tables.
 - `rpe_branch_snapshot`
 - `rpe_branch_staged_adjustment`
 - `rpe_canon_proposal`
+- `rpe_caseboard_pin_shortcut`
 - `rpe_cast_belief`
 - `rpe_cast_episode`
 - `rpe_cast_objection`

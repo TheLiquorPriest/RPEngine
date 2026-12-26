@@ -4,7 +4,7 @@ import { arr, int, map, num, obj, oneOf, opt, str, union, unknown, type Static }
 import { pinnedScope, queryBlueprintRecords, readBlueprintMounts, type BlueprintMount, type ViewerMembrane } from "../../blueprints";
 import { poseSchema } from "../../kernel/types";
 import { readState } from "../../kernel/cow/read";
-import { inspections, invoke } from "../server/blueprint";
+import { isInspection, invoke } from "../server/blueprint";
 import { branch, conflict, denied, head, id, invalid, label, missing, page, ref, revision, type Context,
   type Route } from "../server/wire";
 import { atRevision, change, checked, checkPolicy, inverse, roles, schemaFor, type Args, type Scope, type Write } from "./actions";
@@ -92,7 +92,7 @@ export async function invokeVerb(s: Scope, tool: ReturnType<typeof verbs>[number
   const approvalPolicy = m.verbApprovalPolicies[v.name] ?? v.approvalPolicy;
   const access = {seat:principal,audience:role && roles[role],expectedPolicy:approvalPolicy};
   const ask = {blueprintId:m.blueprintId,verb:v.name,args,expectedHeadSeq:cut.expectedHeadSeq,realityId:cut.realityId};
-  if (inspections.has(v.name)) return invoke(c,{...ask,dryRun:true},access);
+  if (isInspection(v)) return invoke(c,{...ask,dryRun:true},access);
   checkPolicy(s,args);
   if (approved) {
     if (approvalPolicy==="owner_confirm") denied();

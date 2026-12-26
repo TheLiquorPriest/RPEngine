@@ -10,7 +10,7 @@ import { promiseSuccessor, visibleTurn } from "../../pipeline/phase-a/store";
 import { SEAT_EPISTEMIC_MATRIX, assertSeatToolAllowed } from "../../pipeline/seats";
 import { readChronicleWindow } from "../../pipeline/situations";
 import { directory } from "../routes/collections";
-import { inspections } from "../server/blueprint";
+import { isInspection } from "../server/blueprint";
 import { ApiFault, branch, bytes, conflict, denied, head, id, invalid, label, empty,
   page, ref, seq, shortId, wire, type Context, type Route } from "../server/wire";
 import { park } from "./approval";
@@ -119,9 +119,10 @@ export function registerDomains(registry:McpActionRegistry,s:Scope,routes:Route[
     registry.registerDomainActions("bp",tools.map(target=>{
       const {m,v,name}=target;
       return {...tool(name,v.inputSchema as Schema<Args>,c,
-        (ctx,args)=>invokeVerb({...s,context:ctx},target,args),!inspections.has(v.name)),
+        (ctx,args)=>invokeVerb({...s,context:ctx},target,args),!isInspection(v)),
         title:v.title,description:v.description,
-        _meta:{approvalPolicy:m.verbApprovalPolicies[v.name] ?? v.approvalPolicy,audience:v.audience}};
+        _meta:{approvalPolicy:m.verbApprovalPolicies[v.name] ?? v.approvalPolicy,audience:v.audience,
+          blueprintId:m.blueprintId,verbName:v.name,readOnly:isInspection(v)}};
     }));
   }
   if (role && seat?.knots==="own") {

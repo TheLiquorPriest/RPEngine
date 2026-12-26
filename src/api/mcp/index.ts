@@ -73,9 +73,14 @@ class Registry extends McpActionRegistry {
   forbidden=false;
   scope!:Scope;
   private readonly reads=new Set<string>();
+  private readonly readVerbs=new Set<string>();
   override registerDomainActions(...[namespace,actions]:Parameters<McpActionRegistry["registerDomainActions"]>) {
     super.registerDomainActions(namespace,actions);
-    for (const a of actions) if (a.annotations?.readOnlyHint) this.reads.add(namespace+"."+a.name);
+    for (const a of actions) {
+      if (a.annotations?.readOnlyHint) this.reads.add(namespace+"."+a.name);
+      const meta=a._meta as {blueprintId?:string;verbName?:string;readOnly?:boolean} | undefined;
+      if (meta?.readOnly && meta.blueprintId && meta.verbName) this.readVerbs.add(meta.blueprintId+":"+meta.verbName);
+    }
   }
   override async callTool(...call:Parameters<McpActionRegistry["callTool"]>) {
     const [name,input]=call, indirect=name==="rph_call";
@@ -83,7 +88,8 @@ class Registry extends McpActionRegistry {
     if (typeof action!=="string" || !indirect && action.startsWith("rph_")) return super.callTool(...call);
     const args=(indirect ? input.arguments : input) as Args | undefined;
     const {context:c,role}=this.scope;
-    const read=this.reads.has(action) || action==="blueprints.invoke_verb" && inspections.has(String(args?.verb));
+    const read=this.reads.has(action) || action==="blueprints.invoke_verb" &&
+      (inspections.has(String(args?.verb)) || this.readVerbs.has(String(args?.blueprintId ?? "")+":"+String(args?.verb ?? "")));
     if (this.inputSchema(action)) (c.owner?.flightLog ?? flightLog).info({
       area:"http",event:"mcp.tool.called",message:"Received a scoped MCP call.",worldId:c.w,branchId:c.b,
       role,tool:action,data:{readOnly:read,writePolicy:this.scope.writePolicy},

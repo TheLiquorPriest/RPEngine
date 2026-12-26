@@ -148,7 +148,6 @@ export async function runV53StartupHygiene(sql:Sql,options:{nowMs?:number;flight
       ) UPDATE rpe_v5.rpe_story_horizon h SET deleted=true FROM ranked r WHERE r.rank>1
         AND (h.world_id,h.branch_id,h.reality_id,h.horizon_id,h.state_seq)=
         (r.world_id,r.branch_id,r.reality_id,r.horizon_id,r.state_seq)`;
-    const colors=await allocateCastColors(tx);
     const seeded=await tx`WITH candidates AS (
         SELECT b.world_id,b.branch_id,p.entity_id FROM rpe_v5.rpe_branch b CROSS JOIN LATERAL (
           SELECT h.entity_id FROM rpe_v5.rpe_kernel_head_ptr h JOIN rpe_v5.rpe_entity_rev e
@@ -174,6 +173,7 @@ export async function runV53StartupHygiene(sql:Sql,options:{nowMs?:number;flight
         AND concat_ws(' ',label,replace(pattern,chr(92),''),replacement_template) ~* ${'(\\[/?(phone|imsg)\\M|PHONE_MESSAGES_START)'}
         AND (engine_status='needs_craft_migration' OR replacement_template ~* '<[a-z]|style\\s*=|class\\s*=')`;
     const speakerBeats=await history(tx);
+    const colors=await allocateCastColors(tx);
     return {quarantined:quarantined.count,...archived,horizonsCompacted:compacted.count,...colors,
       povSeeded:seeded.count,displayRulesRetired:retired.count,speakerBeats,effortMutated:0};
   });

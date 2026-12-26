@@ -18,6 +18,12 @@ type Pin=CaseboardSource & {pinId:string;posX:number;posY:number;stateSeq:number
 type Page={items:Pin[];nextCursor:string|null;asOfStateSeq:number};
 const names:Record<string,string>={chronicle_beat:"Story",diegetic_artifact:"Evidence",entity:"People & places",wiki_article:"Wiki",manual:"Notes"};
 const path="/caseboard/pins";
+function clueRef() {
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  return [...bytes].map((n,i)=>([4,6,8,10].includes(i)?"-":"")+n.toString(16).padStart(2,"0")).join("");
+}
 const byId=(a:Vertex,b:Vertex)=>a.id<b.id?-1:a.id>b.id?1:0;
 const gap=184,step=122;
 function neighbours(nodes:Vertex[],links:Link[]) {
@@ -272,7 +278,7 @@ function Board({node}:{node:Graph}) {
     </aside>}
     {board && <PageButtons {...pages} next={pins.data?.nextCursor ?? null}/>}
     {editing && <Dialog drawer title="Add clue" busy={busy} close={()=>edit(false)}>
-      <form class="stack" onSubmit={e=>{e.preventDefault();save({sourceKind:"manual",sourceRef:crypto.randomUUID(),
+      <form class="stack" onSubmit={e=>{e.preventDefault();save({sourceKind:"manual",sourceRef:clueRef(),
         boardId:node.boardId,title:title.trim(),excerptMd:note});}}>
         <label>Title<input required maxLength={512} value={title} onInput={e=>name(e.currentTarget.value)}/></label>
         <label>Details<textarea rows={5} value={note} onInput={e=>write(e.currentTarget.value)}/></label>
