@@ -231,6 +231,19 @@ async function importConversation(device,data,messages,readers) {
   }
   return additions.length;
 }
+function normalizeDeviceMedium(raw,archetype) {
+  const medium = nonblank(raw)?.trim().replace(/\\s+/g," ").toLowerCase();
+  switch (medium) {
+    case "text message": case "sms": case "imsg": case "chat": case "group chat":
+    case "encrypted messenger": case "phone": return "phone";
+    case "console": case "terminal": return "terminal";
+    case "telegraph": case "wire": case "carrier": return "carrier";
+    case "radio": case "intercom": return medium;
+    case "mail": case "letter": case "post": return "mail";
+    case "courier": case "dispatch": return "courier";
+    default: return archetype === "MessageThread" ? "phone" : medium;
+  }
+}
 async function syncExtractedArtifact() {
   const data = event.data;
   if (!["MessageThread","TransmissionLog","BroadcastClip"].includes(data?.archetype)) return {};
@@ -250,12 +263,13 @@ async function syncExtractedArtifact() {
     return publishNotice(publication,data.clockMs,true);
   }
   const messages = orderedMessages(data);
+  const expectedMedium = normalizeDeviceMedium(participants.medium, archetype);
   let copies = 0;
   for (let i=0;i<readers.length;i+=50) {
     const ownerEntityId = readers.slice(i,i+50);
     for await (const device of rows("comm_devices",{ownerEntityId,statusKey:"active"})) {
       if (device.status !== "active" || !ownerEntityId.includes(device.ownerEntityId) ||
-          participants.medium && participants.medium !== device.medium) continue;
+          expectedMedium && expectedMedium !== device.medium) continue;
       copies += await importConversation(device,data,messages,readers);
     }
   }

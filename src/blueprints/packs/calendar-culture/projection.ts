@@ -236,13 +236,19 @@ function calendar(c, observances = []) {
 function visibility(known) {
   return {hidden:!known,lens:known ? "presumed_self" : "legal_omniscient"};
 }
+function publicationFields(isPublic) {
+  return {...visibility(isPublic),visibility:isPublic ? "public" : "private",public:!!isPublic};
+}
+function normEntry(row) {
+  const fields=publicationFields(row.publicVisibility);
+  return {...row,...fields,publication:fields.visibility};
+}
 function evolveCalendar(row) {
   switch (input.tableId) {
     case "calendars": return {...row,...visibility(row.status==="observed" && !row.config)};
-    case "observances": return {...row,...visibility(!row.hidden)};
+    case "observances": return {...row,...publicationFields(!row.hidden)};
     case "scheduled_events": return {...row,...visibility(row.hidden===false && !!row.ownerEntityId)};
-    case "cultural_norm_entries": return {...row,...visibility(row.publicVisibility),
-      publication:row.publicVisibility ? "public" : "private"};
+    case "cultural_norm_entries": return normEntry(row);
     default: return row;
   }
 }
@@ -290,7 +296,7 @@ async function projectDate() {
 }
 async function addObservance() {
   const {placeId,name} = args, settings = await source(placeId);
-  const output = {...args,calendarId:placeId,...visibility(true)};
+  const output = {...args,calendarId:placeId,...publicationFields(true)};
   await bp.put("observances",keyFor(placeId,name),output);
   const engine = await system(placeId,settings.config);
   await publish(placeId,settings.name,settings.config,engine,engine.projection(settings.date.clockMs));
@@ -306,7 +312,7 @@ async function recordLanguageFluency() {
 async function recordCulturalNorm() {
   await requireEntity(args.placeId,"place");
   if (args.collectiveEntityId) await requireEntity(args.collectiveEntityId,"collective");
-  const output={...args,...visibility(args.publicVisibility),publication:args.publicVisibility ? "public" : "private"};
+  const output=normEntry(args);
   await bp.put("cultural_norm_entries",args.normId,output);
   return {output,wordedSummary:"Recorded "+args.title};
 }

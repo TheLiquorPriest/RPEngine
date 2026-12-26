@@ -35,6 +35,7 @@ const projection = obj({
   activeFestivals: names, festivalDisplay: text, payPeriodKey: text, nextPayday: text, nextPeriodKey: text,
 });
 const privacy = { hidden: opt(bool()), lens: opt(oneOf(["legal_omniscient","presumed_self"])) };
+const publicationFields = { visibility: opt(oneOf(["public","private"])), public: opt(bool()) };
 const common = { placeId: text, name: text };
 const observance = { ...common, kind: oneOf(["fixed","nth_weekday","easter","relative"]), month: opt(positive),
   day: opt(positive), nth: opt(int()), weekday: opt(index), relativeTo: opt(text), offsetDays: opt(int()), holiday: opt(bool()) };
@@ -47,7 +48,7 @@ const scheduled = obj({ ...event, ...privacy, calendarId: text, eventId: text, d
 const configure = verb("configureCalendar","Set local calendar","Set the local date, sky, workweek and paydays.","gm_steward",
   obj({ placeId: text, name: opt(text), ...rules }),projection,"configureCalendar");
 const observe = verb("addObservance","Add an observance","Set a festival or a nonworking day.","gm_steward",
-  obj(observance),obj({ ...observance, ...privacy, calendarId: text }),"addObservance");
+  obj(observance),obj({ ...observance, ...privacy, ...publicationFields, calendarId: text }),"addObservance");
 const schedule = verb("scheduleEvent","Schedule an event","Flag a decision or run a scheduled action when it falls due.","gm_steward",
   obj({ ...event, dueClockMs: opt(int()), hoursFromNow: opt(num({ minimum: 0 })) }),scheduled,"scheduleEvent");
 const advance = verb("advanceCalendarDate","Advance the calendar","Post due events and pay periods through the chosen date.","gm_steward",
@@ -68,7 +69,7 @@ const fluencyLevel = oneOf(["native","fluent","conversational","broken","unintel
 const language = obj({actorEntityId:text,languageId:text,languageName:text,fluencyLevel,literate:bool(),dialectNotes:opt(text)});
 const category = oneOf(["etiquette","honorific","taboo","dress_code","faith","idiom"]);
 const custom = {normId:text,placeId:text,collectiveEntityId:opt(text),category,title:text,guidanceText:text,publicVisibility:bool()};
-const normEntry = obj({...custom,...privacy,publication:opt(oneOf(["public","private"]))});
+const normEntry = obj({...custom,...privacy,...publicationFields,publication:opt(oneOf(["public","private"]))});
 
 export const calendarCultureV53Meta: PackV53Meta = {
   workspaceAppId: "caseboard-vows-calendar", suiteId: "spatial_world",

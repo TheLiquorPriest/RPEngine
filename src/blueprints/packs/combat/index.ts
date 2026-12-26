@@ -243,6 +243,7 @@ async function enroll(pattern) {
     label:actor.canonicalName,encounterName:e.name,activeKey:entityId,status:"waiting",bonus:args.bonus ?? 0,initiative:0,
     actionsRemaining:0,reactionAvailable:false});
   const wordedSummary = output.label+" joined "+e.name;
+  e.visibleToEntityIds = [...new Set([...(e.visibleToEntityIds ?? []), entityId])];
   await log(e,wordedSummary,output);
   const entityPatches = pattern ? [competencePatch(actor,pattern.competenceTags.map(k=>[k,"competent",pattern.label]))] : [];
   return {output,wordedSummary,entityPatches};
@@ -351,10 +352,13 @@ async function endEncounter() {
 function distance(a,b) {
   return Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
 }
-async function personalTurn(encounterId,actorId) {
-  const f=await fighter(encounterId,actorId);
+function requireActiveFighter(f,encounterId,actorId) {
   if (f.ownerEntityId!==actorId || f.encounterId!==encounterId || !["turn","ready"].includes(f.status))
     throw Error("Join this exchange before acting.");
+}
+async function personalTurn(encounterId,actorId) {
+  const f=await fighter(encounterId,actorId);
+  requireActiveFighter(f,encounterId,actorId);
   const e=await encounter(encounterId);
   if (e.status!=="active") throw Error("Wait for initiative.");
   return {e,f};
@@ -388,19 +392,38 @@ function sighting(f,pose) {
   return {targetEntityId:f.ownerEntityId,placeId:pose.placeId,posM:pose.posM,cover:f.cover,
     woundBand:f.band,witnessedTurnSeq:snapshot.asOfTurnSeq};
 }
+async function hasOtherSighting(encounterId,observerEntityId) {
+  for await (const {data} of records("combat_sightings",{ownerEntityId:observerEntityId,sortText:encounterId})) {
+    if (data.encounterId===encounterId && data.ownerEntityId===observerEntityId) return true;
+  }
+  return false;
+}
 async function setCombatVisibility() {
   const {encounterId,observerEntityId,targetEntityId,visible}=args;
   const key=keyFor(encounterId,observerEntityId,targetEntityId);
   if (visible) {
-    await personalTurn(encounterId,observerEntityId);
+    const e=await encounter(encounterId);
+    if (e.status!=="active") throw Error("Wait for initiative.");
+    const obs=(await bp.get("combatants",keyFor(encounterId,observerEntityId)))?.data;
+    if (obs) requireActiveFighter(obs,encounterId,observerEntityId);
     const f=await fighter(encounterId,targetEntityId);
     const a=await combatPose(observerEntityId),b=await combatPose(targetEntityId);
-    if (a.placeId!==b.placeId) throw Error("Choose a target within the local sightline.");
+    if (a.placeId!==b.placeId || (!obs && a.placeId!==e.placeId)) throw Error("Choose a target within the local sightline.");
     const geometry=mapPoint(b.posM,f.label,{entityId:targetEntityId,visibleToEntityIds:[observerEntityId]});
     await bp.put("combat_sightings",key,{encounterId,ownerEntityId:observerEntityId,geometry,...sighting(f,b)});
+    e.visibleToEntityIds = [...new Set([...(e.visibleToEntityIds ?? []), observerEntityId])];
+    await bp.put("encounters",e.encounterId,encounterVisibility(e));
   } else {
     if (!await bp.get("combat_sightings",key)) throw Error("No current sighting.");
     await bp.tombstone("combat_sightings",key);
+    const e=(await bp.get("encounters",encounterId))?.data;
+    if (e) {
+      const enrolled=!!(await bp.get("combatants",keyFor(encounterId,observerEntityId)));
+      if (!enrolled && !await hasOtherSighting(encounterId,observerEntityId)) {
+        e.visibleToEntityIds=(e.visibleToEntityIds ?? []).filter(id=>id!==observerEntityId);
+        await bp.put("encounters",e.encounterId,encounterVisibility(e));
+      }
+    }
   }
   return {output:args,wordedSummary:visible ? "Recorded a sighting" : "Sightline lost"};
 }
