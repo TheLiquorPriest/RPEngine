@@ -11,7 +11,7 @@ import { triageProvisionalEntity } from "../../kernel/entities";
 import { resolveCanonProposal } from "../../wiki/proposals";
 import { upsertWikiArticle } from "../../wiki/compiler";
 import { scope } from "../server/template";
-import { invoke } from "../server/blueprint";
+import { invoke, pov } from "../server/blueprint";
 import { effective, readCut, storyRevisions } from "../../kernel/cow/read";
 import { commitKernelMutation, undoKernelReceipt, type StoryHorizon } from "../../kernel/cow";
 import { advanceRealityClock } from "../../kernel/realities";
@@ -233,17 +233,21 @@ async function decide(c:Context,q:Static<typeof resolve>) {
 }
 
 const tray=branch+"/staged-adjustments";
-function unsettled(c:Context,h:Awaited<ReturnType<typeof head>>) {
+async function unsettled(c:Context,h:Awaited<ReturnType<typeof head>>) {
   const {sql}=c;
-  return sql`a.world_id=${c.w} and a.branch_id=${c.b} and a.state_seq<=${h.at}
+  const open=c.viewer.authenticated && c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open" && !c.viewer.seatId;
+  const actor=open ? undefined : await pov(c,h.cut);
+  const seats=[c.viewer.seatId,actor && "player:"+actor].filter((id):id is string=>!!id);
+  // Keep the SQL fragment wrapped so the async function never executes it.
+  return {predicate:sql`a.world_id=${c.w} and a.branch_id=${c.b} and a.state_seq<=${h.at}
     and a.consumed_by_turn_seq is null and not a.undone and r.world_id=a.world_id and r.branch_id=a.branch_id
     and r.receipt_id=a.receipt_id and r.reality_id=${h.r} and r.superseded_by_receipt_id is null
-    ${c.viewer.veilPolicy==="open" ? sql`` : c.viewer.seatId ? sql`and r.actor_seat=${c.viewer.seatId}` : sql`and false`}`;
+    ${open ? sql`` : sql`and r.actor_seat=any(${seats}::text[])`}`};
 }
 async function adjustments(c:Context,q:Static<ReturnType<typeof storyPage>>) {
   const {sql}=c,h=await head(c,q),limit=q.limit ?? 25;
   const rows=await sql`with waiting as (select a.adjustment_id,a.receipt_id,a.worded_summary,a.include_in_next_turn,count(*) over() as total
-    from rpe_v5.rpe_branch_staged_adjustment a,rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)})
+    from rpe_v5.rpe_branch_staged_adjustment a,rpe_v5.rpe_kernel_receipt r where ${(await unsettled(c,h)).predicate})
     select * from waiting where adjustment_id::text>${q.cursor ?? ""} order by adjustment_id::text limit ${limit+1}`;
   return {...slice(rows.map(({total,...row})=>wire(row)),limit,x=>x.adjustmentId,h.at,h.r,h.cut.asOfTurnSeq),totalCount:Number(rows[0]?.total ?? 0)};
 }
@@ -253,14 +257,18 @@ async function adjustments(c:Context,q:Static<ReturnType<typeof storyPage>>) {
 async function undoChange(c:Context,q:Static<typeof undoAsk>) {
   const {sql,params}=c,h=await head(c,q);
   const wr=await write(c,{...q,expectedHeadSeq:q.expectedHeadSeq ?? h.n});
+  const {predicate}=await unsettled(c,h);
   return sql.begin(async tx=>{
     await lockBranch(tx,wr);
     const rows=await tx`update rpe_v5.rpe_branch_staged_adjustment a set undone=true
-      from rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)}
+      from rpe_v5.rpe_kernel_receipt r where ${predicate}
       and ${params.adjustmentId ? tx`a.adjustment_id=${params.adjustmentId}` : tx`a.receipt_id=${params.receiptId}`}
-      returning a.receipt_id`;
+      returning a.receipt_id,r.actor_seat`;
     if (!rows.length && (params.adjustmentId || wr.callerRole!=="owner")) denied();
-    const undo=await undoKernelReceipt(tx,{...wr,receiptId:rows[0]?.receipt_id ?? params.receiptId});
+    if (!rows.length && (await tx`select 1 from rpe_v5.rpe_branch_staged_adjustment
+      where world_id=${c.w} and branch_id=${c.b} and receipt_id=${params.receiptId} limit 1`).length) denied();
+    const undo=await undoKernelReceipt(tx,{...wr,actorSeat:wr.callerRole==="owner" ? wr.actorSeat : rows[0].actor_seat,
+      receiptId:rows[0]?.receipt_id ?? params.receiptId});
     if (undo.conservationGroupId) await tx`update rpe_v5.rpe_branch_staged_adjustment set undone=true
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=any(${undo.undoneReceiptIds}::uuid[])
         and consumed_by_turn_seq is null and not undone`;
@@ -271,14 +279,15 @@ const undoAsk=obj(revision);
 export const stage:Route[]=[
   ...homesRoutes,
   route("GET",branch+"/decisions","owner",decisionPage,decisions),
-  route("POST",branch+"/decisions/:kind/:id/resolve","owner",resolve,decide),
+  route("POST",branch+"/decisions/:kind/:id/resolve","owner",resolve,decide,"main"),
   route("GET",tray,"play",storyPage(),adjustments),
   route("PATCH",tray+"/:adjustmentId","play",obj({...revision,includeInNextTurn:bool()}),async(c,q)=>{
     const {sql}=c,h=await head(c,q);
+    const {predicate}=await unsettled(c,h);
     return sql.begin(async tx=>{
       await lockBranch(tx,ref(c));
       return wire(one(await tx`update rpe_v5.rpe_branch_staged_adjustment a set include_in_next_turn=${q.includeInNextTurn}
-      from rpe_v5.rpe_kernel_receipt r where ${unsettled(c,h)} and a.adjustment_id=${c.params.adjustmentId}
+      from rpe_v5.rpe_kernel_receipt r where ${predicate} and a.adjustment_id=${c.params.adjustmentId}
       and exists(select 1 from rpe_v5.rpe_branch b where b.world_id=a.world_id and b.branch_id=a.branch_id
         and b.head_seq=${q.expectedHeadSeq ?? h.n}) returning a.adjustment_id,a.include_in_next_turn`));
     });

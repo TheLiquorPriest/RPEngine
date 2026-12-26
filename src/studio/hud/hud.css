@@ -73,7 +73,7 @@
   border-inline-start: 3px solid currentColor; padding: var(--space-2); background: var(--bg-surface);
 }
 .hud .hud-now p { color: var(--fg-primary); white-space: pre-wrap; margin-block: var(--space-1); }
-.hud .hud-now small { display: block; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.hud .hud-now small { display: block; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .hud .hud-now .hud-link { max-width: 8rem; font-size: var(--text-sm); text-align: center; }
 .hud .hud-now:has(p) { grid-template-columns: minmax(0,1fr); }
 .hud .hud-now:has(p) .hud-link { max-width: 100%; justify-self: start; }

@@ -1,4 +1,4 @@
-// API §§4–5. Physical graph, cast memories and personal desks.
+// API §§4–5, 13. Physical graph, scene-first cast, memories and personal desks.
 import { bindHostSlotViewSpecs, pinnedScope } from "../../blueprints";
 import { arr, bool, int, num, map, obj, oneOf, opt, str, union, unknown, type Static } from "@earendil-works/pi-schema";
 import { crossRealityPortalKindSchema, entityKindSchema, entityStandingSchema, physicalParentEdgeSchema, portalPermeabilitySchema, poseSchema } from "../../kernel/types";
@@ -7,7 +7,7 @@ import { relationsAt } from "../../kernel/entities/relations";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { upsertEntity } from "../../kernel/entities";
 import { advance, mutate } from "../../kernel/cow/write";
-import { lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
+import { effective, lineage, readCut, readState, visibleTurn, type EntityState } from "../../kernel/cow/read";
 import { createCrossRealityPortal, transitCrossReality } from "../../kernel/realities";
 import { getPlaceFloorPlan, savePlaceFloorPlan, setEntityPose, portalAt, upsertPortal, deletePortal } from "../../kernel/spatial";
 import { belongings, transferPhysicalEntity } from "../../kernel/conservation";
@@ -28,6 +28,7 @@ import { knownName, knownPortals, liveOccupancy, observedRows, perceptible, play
 import { allowed, viewer as wikiViewer, lineage as wikiLineage } from "../../wiki/search/scope";
 import { names as wikiNames, revisions, visibleDoc } from "../../wiki/compiler/articles";
 import { scope } from "../server/template";
+import { pov } from "../server/blueprint";
 import { ref, write, change, branch, conflict, denied, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, type Context, type Head, type Route } from "../server/wire";
 import { ask, interaction, inventory, conservation, createEntity, createPlace, entity, list, patchEntity, save } from "../server/entities";
@@ -50,38 +51,63 @@ const mindAsk = obj({ ...page, q:opt(str({maxLength:512})), knowledgeCursor:page
 // tombstones) before testing trust, and apply the cursor to eligible actors.
 const castAsk=obj({...page,kind:opt(entityKindSchema),standing:opt(entityStandingSchema),q:opt(label),placeId:opt(id),
   trustedOnly:opt(union([bool(),oneOf(["true","false"])]))});
+// Resolve scene membership before seeking. The owner picker also includes
+// people in other realities, but only this reality can supply a scene mate.
+export async function castRoster(c:Context,h:Head,world=false) {
+  const {sql}=c,open=c.viewer.veilPolicy==="open",seat=c.viewer.seatId ?? "";
+  if (world && (!open || seat || c.viewer.principalKind!=="owner")) denied();
+  const focus=await pov(c,h.cut) ?? (open ? h.cut.sceneFocalizerActorId : null);
+  const {predicate}=await liveOccupancy(c,h);
+  const people=world ? sql`select e.*,e.canonical_name display_name from (${effective(sql,h.cut,true)}) e
+    where not e.deleted and e.kind='person'` : visibleEntities(c,h,undefined,"person");
+  return {cte:sql`${seatLineage(sql,{...ref(c),asOfStateSeq:h.at})}, people as not materialized (${people}),
+    focus as materialized (
+      select coalesce((select place_id from people where entity_id=${focus ?? ""} and reality_id=${h.r}
+        and state_json->>'presence' is distinct from 'away' limit 1),${open ? sql`
+        (select z.place_id from (${visibleTurn(sql,h.cut)}) t join rpe_v5.rpe_chronicle_beat z using(branch_id,turn_seq)
+          where z.world_id=${c.w} and z.take_id=t.active_take_id and z.reality_id=${h.r}
+            and z.place_id is not null order by z.beat_index desc limit 1),
+        (select place_id from people where reality_id=${h.r} and state_json->>'presence' in ('present','on_stage')
+          and place_id is not null order by state_seq desc,entity_id limit 1)`:sql`null::text`}) here
+    ), roster as (
+      select k.*,s.cast_line_trusted,coalesce(s.seat_tier,'extra') seat_tier,
+        coalesce(nullif(trim(s.speaker_color_oklch),''),k.state_json->>'speakerColor') speaker_color,
+        (${predicate}) observable, (k.standing in ('retired','archived') or k.entity_id ~ '_ret$'
+          or coalesce(k.state_json#>>'{attributes,retired}','false')='true'
+          or coalesce(k.state_json#>>'{attributes,archived}','false')='true') retired,
+        k.reality_id=${h.r} and k.state_json->>'presence' is distinct from 'away' and
+          case when here is null then coalesce(k.state_json->>'presence' in ('present','on_stage'),false)
+            else k.place_id is not distinct from here end co_present
+        ${open ? sql`,s.working_slots,s.ensemble_group_id,s.understudy_mode` : sql``}
+      from people k cross join focus left join lateral (${seatRow(sql,sql`k.entity_id`)}) s on true
+    ), ranked as (
+      select *,coalesce(observable and not retired and co_present,false) in_current_scene,
+        case seat_tier when 'principal' then 0 when 'ensemble_member' then 1 when 'extra' then 2 else 3 end tier_order
+      from roster)`};
+}
 async function castPage(c:Context,{trustedOnly,...q}:Static<typeof castAsk>) {
-  const {sql}=c,limit=q.limit ?? 50;
-  if (trustedOnly!==true && trustedOnly!=="true") {
-    const result=await list(c,{...q,kind:"person"},true);
-    if (!result.items.length) return result;
-    const people=result.items.map(p=>({...p,entityId:"entityId" in p ? p.entityId : missing()}));
-    const rows=await sql`WITH ${seatLineage(sql,{...ref(c),asOfStateSeq:result.asOfStateSeq})}
-      SELECT actor,s.cast_line_trusted FROM unnest(${people.map(p=>p.entityId)}::text[]) actor
-      CROSS JOIN LATERAL (${seatRow(sql,sql`actor`)}) s LIMIT ${limit}`;
-    const trust=new Map(rows.map(r=>[r.actor,r.cast_line_trusted]));
-    const enriched=slice(people.map(p=>({...p,castLineTrusted:Boolean(trust.get(p.entityId))})),
-      limit,p=>p.entityId,result.asOfStateSeq,result.realityId,result.asOfTurnSeq);
-    return {...enriched,nextCursor:enriched.nextCursor ?? result.nextCursor};
-  }
-  const h=await head(c,q);
+  const {sql}=c,limit=q.limit ?? 50,h=await head(c,q);
   c=await playContext(c,h);
   const open=c.viewer.veilPolicy==="open",seat=c.viewer.seatId ?? "";
-  const live=!open && q.placeId ? await liveOccupancy(c,h,q.placeId) : undefined;
+  const {cte}=await castRoster(c,h);
   const pattern=q.q && "%"+q.q.replace(/[\\%_]/g,ch=>"\\"+ch)+"%";
-  const rows=await sql`WITH ${seatLineage(sql,{...ref(c),asOfStateSeq:h.at})}, eligible AS (
+  const rows=await sql`WITH ${cte}, eligible AS (
     SELECT k.entity_id,k.display_name AS canonical_name,k.human_handle,k.kind,k.standing,k.reality_id,
-      k.literary_turn_seq AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} THEN k.place_id END place_id,
-      coalesce(s.speaker_color_oklch,k.state_json->>'speakerColor') speaker_color,s.seat_tier,s.cast_line_trusted
-      ${open ? sql`,s.ensemble_group_id,s.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq` : sql``}
-    FROM (${visibleEntities(c,h,undefined,"person")}) k
-    CROSS JOIN LATERAL (${seatRow(sql,sql`k.entity_id`)}) s
-    WHERE k.entity_id>${q.cursor ?? ""} AND coalesce(s.cast_line_trusted,false)=true
+      coalesce(k.literary_turn_seq,0) AS turn_seq,CASE WHEN ${open} OR k.entity_id=${seat} OR k.in_current_scene THEN k.place_id END place_id,
+      k.in_current_scene,k.tier_order,k.speaker_color,k.seat_tier,k.cast_line_trusted
+      ${open ? sql`,k.ensemble_group_id,k.understudy_mode,k.state_seq,k.receipt_id,k.literary_turn_seq,k.state_json,
+        (select w->>'text' from jsonb_array_elements(k.working_slots) w
+          where w->>'kind' in ('active_want','active_plan','acute_fear','material_pressure') and trim(w->>'text')<>''
+          order by (w->>'updatedAtTurnSeq')::bigint desc nulls last limit 1) active_stakes_badge` : sql``}
+    FROM ranked k WHERE true
+      ${q.cursor ? sql`AND (not k.in_current_scene,k.tier_order,lower(k.display_name),k.entity_id)>
+        (SELECT not r.in_current_scene,r.tier_order,lower(r.display_name),r.entity_id FROM ranked r WHERE r.entity_id=${q.cursor} LIMIT 1)`:sql``}
+      ${trustedOnly===true || trustedOnly==="true" ? sql`AND k.cast_line_trusted` : sql``}
       ${q.standing ? sql`AND k.standing=${q.standing}` : sql``}
-      ${q.placeId ? sql`AND k.place_id=${q.placeId}` : sql``} ${live ? sql`AND ${live.predicate}` : sql``}
+      ${q.placeId ? sql`AND k.place_id=${q.placeId} AND k.observable` : sql``}
       ${pattern ? sql`AND (k.display_name ILIKE ${pattern} OR k.human_handle ILIKE ${pattern})` : sql``}
-    ORDER BY k.entity_id LIMIT ${limit+1})
-    SELECT e.* ${open ? sql`,
+    ORDER BY k.in_current_scene DESC,k.tier_order,lower(k.display_name),k.entity_id LIMIT ${limit+1})
+    SELECT e.*,place.display_name place_name ${open ? sql`,
       (SELECT count(*)::int FROM lineage l JOIN rpe_v5.rpe_growth_proposal g
         ON g.world_id=l.wid AND g.branch_id=l.bid AND g.state_seq<=l.cap
         ${transition(sql,"growth",sql`g.proposal_id`,sql`g.actor_id`)}
@@ -90,8 +116,12 @@ async function castPage(c:Context,{trustedOnly,...q}:Static<typeof castAsk>) {
         ON o.world_id=l.wid AND o.branch_id=l.bid AND o.state_seq<=l.cap
         ${transition(sql,"objection",sql`o.objection_id`,sql`o.actor_id`)}
         WHERE o.actor_id=e.entity_id AND coalesce(revision.state->>'disposition',o.disposition)='pending') pending_objection_count` : sql``}
-    FROM eligible e ORDER BY e.entity_id LIMIT ${limit+1}`;
-  return slice(rows.map(r=>wire({...r,cast_line_trusted:Boolean(r.cast_line_trusted)})),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
+    FROM eligible e LEFT JOIN (${visibleEntities(c,h,undefined,"place")}) place ON place.entity_id=e.place_id
+    ORDER BY e.in_current_scene DESC,e.tier_order,lower(e.canonical_name),e.entity_id LIMIT ${limit+1}`;
+  return slice(rows.map(({state_json,tier_order,place_name,active_stakes_badge,...r})=>({
+    ...state_json,...wire(r),entityId:r.entity_id,castLineTrusted:Boolean(r.cast_line_trusted),
+    ...(place_name && {placeName:place_name}),...(active_stakes_badge && {activeStakesBadge:active_stakes_badge})
+  })),limit,p=>p.entityId,h.at,h.r,h.cut.asOfTurnSeq);
 }
 
 async function writePortal(c: Context, q: Static<typeof create> | Static<typeof patch>) {
@@ -656,13 +686,14 @@ export const graph: Route[] = [
       groupId:c.params.groupId,memberEntityId:c.params.memberEntityId }))),
   route("PATCH",actor+"/settings","owner",settings,configure),
   route("PATCH",actor+"/tier1/:slotId","owner",obj({ ...revision,slotIndex:opt(int({ minimum:1,maximum:12 })),
-    kind:opt(oneOf(["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure","active_plan"])),text:label }),
+    kind:opt(oneOf(["scene_read","active_want","acute_fear","unspoken_subtext","material_pressure","active_plan"])),text:label,because:opt(label) }),
     (c,q)=>change(c,q,async (tx,updatedAtTurnSeq)=>{
       const slotId = c.params.slotId,old = (await listTier1Slots(tx,author(c))).find(x=>x.slotId===slotId);
-      const slot = { ...old,slotId,updatedAtTurnSeq,text:q.text,slotIndex:q.slotIndex ?? old?.slotIndex ?? invalid(),
-        kind:q.kind ?? old?.kind ?? invalid() };
-      await upsertTier1Slot(tx,{ ...author(c),...slot });
-      return slot;
+      const kind=q.kind ?? old?.kind ?? invalid();
+      if (q.because!==undefined && kind!=="active_plan") invalid();
+      const slot = { ...old,slotId,updatedAtTurnSeq,text:q.text,slotIndex:q.slotIndex ?? old?.slotIndex ?? invalid(),kind,
+        ...(kind!=="active_plan" ? {because:undefined} : q.because!==undefined && {because:q.because}) };
+      return upsertTier1Slot(tx,{ ...author(c),...slot });
     })),
   route("PATCH",actor+"/memories/:memoryId","owner",obj({ ...revision,action:opt(oneOf(["hide_secret","strike"])),subjectiveText:opt(label),provenance:opt(cognitiveProvenanceSchema),
     emotionalCharge:opt(num()),retention:opt(memoryRetentionSchema),entityRefs:opt(arr(id)),placeId:opt(id) }),

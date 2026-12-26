@@ -37,43 +37,33 @@ export class CompanyRun {
   currentDraftingBeatIndex=0;
   cutoffAfterBeatIndex?:number;
   private publishing?:Promise<void>;
+  get releasing() {return !!this.publishing;}
   readonly cutoff=new AbortController();
-  private cancelling?:Promise<void>;
+  private cancelling?:Promise<number>;
   get atCutoff() {return this.cutoffAfterBeatIndex!==undefined && this.lastReleasedBeatIndex>=this.cutoffAfterBeatIndex;}
   get unplayed() {
     return this.cutoffAfterBeatIndex===undefined ? [] : [...this.movements.values()].slice(this.cutoffAfterBeatIndex);
   }
   private async cancelSuffix() {
     const actorIds=[...this.conversations.keys()];
-    const conversationIds=new Set(this.conversations.values());
     this.cutoff.abort(problem("movement_not_ready",409));
-    const client=this.client as SessionClient & {cutoffActors?(q:{actorIds:string[];reason:string}):Promise<{ok?:boolean}>};
-    if (client.cutoffActors && actorIds.length) {
-      const result=await client.cutoffActors({actorIds,reason:"hand_back"});
-      if (result?.ok===false) throw problem("target_changed",409);
-    } else {
-      const aborted=await client.abortEpoch({runEpochId:this.runId,silent:true});
-      if (!aborted.ok) throw problem("target_changed",409);
-      for (const id of conversationIds) {
-        const child=await client.openChild(id);
-        try {await child.abort({});} finally {await child.close();}
-      }
-    }
+    const result=await this.client.cutoffActors({actorIds,reason:"hand_back"});
+    if (!result.ok) throw problem("target_changed",409);
     this.audit?.("turn.hand_back","Stopped work beyond the released movement.",{
-      cutoffAfterBeatIndex:this.cutoffAfterBeatIndex,actors:actorIds.length});
+      cutoffAfterBeatIndex:this.cutoffAfterBeatIndex,actors:actorIds.length,tasksCancelled:result.tasksAborted});
+    return result.tasksAborted;
   }
   async handBack() {
     if (this.publishing) await this.publishing;
-    if (this.cutoffAfterBeatIndex!==undefined) {
-      await this.cancelling;
-      return {cutoffAfterBeatIndex:this.cutoffAfterBeatIndex};
+    this.signal?.throwIfAborted();
+    if (this.cutoffAfterBeatIndex===undefined) {
+      if (this.closed || this.direct || this.retelling || this.held || this.changing || !this.movements.size)
+        throw problem("target_changed",409);
+      this.cutoffAfterBeatIndex=Math.max(1,this.lastReleasedBeatIndex || this.currentDraftingBeatIndex);
+      this.changed?.();
     }
-    if (this.closed || this.direct || this.retelling || this.held || this.changing || !this.movements.size)
-      throw problem("target_changed",409);
-    this.cutoffAfterBeatIndex=Math.max(1,this.lastReleasedBeatIndex || this.currentDraftingBeatIndex);
-    this.changed?.();
-    if (this.atCutoff) await (this.cancelling??=this.cancelSuffix());
-    return {cutoffAfterBeatIndex:this.cutoffAfterBeatIndex};
+    const tasksCancelled=this.atCutoff ? await (this.cancelling??=this.cancelSuffix()) : undefined;
+    return {cutoffAfterBeatIndex:this.cutoffAfterBeatIndex,tasksCancelled};
   }
   async finishCutoff() {
     if (!this.atCutoff) return;
@@ -94,6 +84,7 @@ export class CompanyRun {
       }
     });
     try {await this.publishing;} finally {this.publishing=undefined;}
+    if (this.atCutoff) await (this.cancelling??=this.cancelSuffix());
   }
   restorePrefix(ids:string[]) {
     for (const id of ids) if (this.movements.has(id)) this.published.add(id);

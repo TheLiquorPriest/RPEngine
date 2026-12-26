@@ -12,7 +12,7 @@ import { denied, head, invalid, missing, ref, type Context, type Head } from "./
 import { enqueueSensoryReceipt } from "../../minds/membrane";
 import { roster } from "../../pipeline/company/workflows";
 import { projectWitnesses } from "../../pipeline/phase-a/spatial";
-import { literalBrackets, projectProse, type SpeakerSpan } from "../../pipeline/prose";
+import { literalBrackets, projectProse, type DiegeticArtifact, type SpeakerSpan } from "../../pipeline/prose";
 import { lockBranch } from "../../pipeline/phase-a/store";
 import { pov } from "./blueprint";
 import { knownName, liveOccupancy } from "../routes/perception";
@@ -212,11 +212,12 @@ async function draft(c:Context,h:Head,turn:Turn|undefined,activeTake?:string) {
         const acl=p.metadata?.membraneAcl as {visibility:string;knownSeatIds:string[]} | undefined;
         if (!open && (i>release || !seat || !acl || acl.visibility!=="public" &&
           !(acl.visibility==="restricted" && acl.knownSeatIds.includes(seat)))) return [];
-        const view=projectProse(p.content,(p.metadata?.speakerSpans ?? []) as SpeakerSpan[],seat,open);
+        const view=projectProse(p.content,(p.metadata?.speakerSpans ?? []) as SpeakerSpan[],seat,open,
+          (p.metadata?.artifacts ?? []) as unknown as DiegeticArtifact[],seat);
         return [{partName:p.partId,orderIndex:i,authorSeatId:p.authorSeatId,beatIds:p.metadata?.beatIds ?? [],
           status:i<=release?"released":p.revision>1?"edited":"ready",playedBy:p.metadata?.playedBy,
           sceneFocalizerActorId:p.metadata?.sceneFocalizerActorId,membraneAcl:open ? acl:undefined,
-          prose:view.proseLiteral,speakerSpans:view.speakerSpans,revision:p.revision}];
+          prose:view.proseLiteral,speakerSpans:view.speakerSpans,artifacts:view.artifacts,revision:p.revision}];
       })};
   } finally {await reader.close(BACKGROUND_CONTEXT);}
 }
@@ -309,14 +310,14 @@ export function projectActive(c:Context,t:ActiveTurnState|undefined,open:boolean
     const acl=part.membraneAcl;
     if (!open && acl.visibility!=="public" &&
       !(viewer && acl.visibility==="restricted" && acl.knownSeatIds.includes(viewer))) return [];
-    const view=projectProse(part.prose,part.speakerSpans,viewer,open);
-    if (!view.proseLiteral) return [];
+    const view=projectProse(part.prose,part.speakerSpans,viewer,open,part.artifacts,viewer);
+    if (!view.proseLiteral && !view.artifacts.length) return [];
     const speakerSpans=view.speakerSpans.flatMap(span=>{
       const person=onStage.get(span.speakerEntityId);
       return person ? [{...span,speakerName:person.displayName}] : open ? [span] : [];
     });
     const partName=!open && part.partName.startsWith("player-") ? "player-"+part.orderIndex:part.partName;
-    return [{beatIndex:part.orderIndex,partName,proseLiteral:view.proseLiteral,speakerSpans}];
+    return [{beatIndex:part.orderIndex,partName,proseLiteral:view.proseLiteral,speakerSpans,artifacts:view.artifacts}];
   });
   return {turnSeq:t.turnSeq,takeId:t.takeId,status:t.status,workflowLabel:t.workflowLabel,
     phase:t.phase,phaseLabel:phaseLabel(t,seats,open),startedAtMs:t.startedAtMs,elapsedMs:now-t.startedAtMs,

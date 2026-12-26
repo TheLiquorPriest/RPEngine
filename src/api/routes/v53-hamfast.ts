@@ -2,6 +2,8 @@
 // Reading an actor's context never opens a standing conversation or a guest.
 import { obj, opt, oneOf, str } from "@earendil-works/pi-schema";
 import { resolveArtifact, shipped } from "../../guidance/artifacts";
+import { castColorDistance } from "../../kernel/ddl/colors-v53";
+import { castRoster } from "./world-cast-wiki";
 import { effective } from "../../kernel/cow/read";
 import { nativePresencePolicySchema, pacingPostureSchema, type PacingPosture } from "../../kernel/types";
 import { readFourLensMindSheet } from "../../minds/membrane";
@@ -15,7 +17,7 @@ import { roles } from "../../pipeline/phase-a/standing";
 import { SEAT_EPISTEMIC_MATRIX } from "../../pipeline/seats";
 import { auditCharacterMembrane } from "../../pipeline/zones";
 import { bulkTriage } from "../../wiki/compiler/triage";
-import { branch, change, denied, empty, head, id, invalid, missing, one, page, ref, route, seq,
+import { branch, change, denied, empty, head, id, invalid, missing, one, page, ref, route, seq, slice,
   type Context, type Route } from "../server/wire";
 import { pov as initialPov } from "../server/blueprint";
 import { visibleEntities } from "./perception";
@@ -173,17 +175,56 @@ async function whoKnows(c:Context,q:{peek?:string;receiptId?:string;artifactId?:
 function quarantineScope({sql,w,b}:Context) {
   return sql`(layer,world_id,branch_id) in (('global','',''),('world',${w},''),('branch',${w},${b}))`;
 }
-async function quarantined(c:Context,q:{limit?:number;cursor?:string}) {
+async function quarantined(c:Context,q:{limit?:number;cursor?:string;q?:string;includeContent?:string}) {
   if (q.cursor && !uuid.test(q.cursor)) invalid("Invalid quarantine cursor.");
-  const limit=q.limit ?? 50;
-  const rows=await c.sql`select artifact_id,layer,rel_path,mode,quarantine_reason,quarantined_at,octet_length(content) bytes
-    from rpe_v5.rpe_guidance_artifact where ${quarantineScope(c)} and not deleted and off_flag
-      and quarantine_reason='legacy_v3_tool_override' and rel_path not like '.agents/%/config.yml'
-      and artifact_id>${q.cursor ?? "00000000-0000-0000-0000-000000000000"}::uuid order by artifact_id limit ${limit+1}`;
-  return {items:rows.slice(0,limit).map(r=>({artifactId:r.artifact_id,layer:r.layer,relPath:r.rel_path,mode:r.mode,
-    quarantineReason:r.quarantine_reason,quarantinedAt:Number(r.quarantined_at),bytes:r.bytes})),
-    nextCursor:rows.length>limit ? rows[limit-1].artifact_id : null};
+  const {sql}=c,h=await head(c,{}),limit=q.limit ?? 50,query=q.q?.trim(),include=q.includeContent==="true";
+  const rows=await sql`with matches as (
+    select artifact_id from rpe_v5.rpe_guidance_artifact where ${quarantineScope(c)} and not deleted and off_flag
+      and quarantine_reason='legacy_v3_tool_override' and rel_path !~* '^[.]agents/.*/config[.]ya?ml$'
+      ${query ? sql`and strpos(lower(concat_ws(' ',rel_path,layer,mode,quarantine_reason)),lower(${query}))>0` : sql``}
+    ), page as (select artifact_id from matches ${q.cursor ? sql`where artifact_id>${q.cursor}::uuid`:sql``}
+      order by artifact_id limit ${limit+1})
+    select total,a.artifact_id,a.layer,a.rel_path,a.mode,a.quarantine_reason,a.quarantined_at,octet_length(a.content) bytes
+      ${include ? sql`,a.content`:sql``}
+    from (select count(*)::int total from matches) n left join page p on true
+      left join rpe_v5.rpe_guidance_artifact a on a.artifact_id=p.artifact_id order by a.artifact_id limit ${limit+1}`;
+  const entries=await Promise.all(rows.filter(r=>r.artifact_id).map(async(r,i)=>{
+    const item={artifactId:r.artifact_id,layer:r.layer,relPath:r.rel_path,mode:r.mode,
+      quarantineReason:r.quarantine_reason,quarantinedAt:Number(r.quarantined_at),bytes:r.bytes};
+    if (!include || i>=limit) return item;
+    const shippedContent=await shipped(c.owner!.providers.workspace,r.rel_path);
+    return {...item,archivedContent:r.content,shippedContent,shippedMissing:shippedContent===null};
+  }));
+  const {items,nextCursor}=slice(entries,limit,r=>r.artifactId,h.at,h.r,h.cut.asOfTurnSeq);
+  return {total:rows[0].total,items,nextCursor};
 }
+
+async function colorCheck(c:Context,q:{actorId?:string;candidateHex:string}) {
+  const {sql}=c,h=await head(c,{}),thresholdPrincipal=15,thresholdSupporting=8;
+  const {cte}=await castRoster(c,h,true);
+  const collisions:{actorId:string;displayName:string;tier:string;inCurrentScene:boolean;deltaE:number}[]=[];
+  let after="",minDeltaE=Infinity;
+  for (;;) {
+    c.signal.throwIfAborted();
+    const page=await sql`with ${cte}
+      select distinct on (entity_id) entity_id,display_name,seat_tier,speaker_color,in_current_scene
+      from ranked where not retired and entity_id>${after} and entity_id<>${q.actorId ?? ""} and speaker_color is not null
+      order by entity_id,in_current_scene desc,(reality_id=${h.r}) desc,reality_id limit 200`;
+    for (const row of page) {
+      after=row.entity_id;
+      const deltaE=castColorDistance(q.candidateHex,row.speaker_color);
+      if (deltaE==null) continue;
+      minDeltaE=Math.min(minDeltaE,deltaE);
+      if (deltaE<(row.seat_tier==="principal" || row.in_current_scene ? thresholdPrincipal : thresholdSupporting))
+        collisions.push({actorId:row.entity_id,displayName:row.display_name,tier:row.seat_tier,
+          inCurrentScene:row.in_current_scene,deltaE});
+    }
+    if (page.length<200) break;
+  }
+  return {ok:!collisions.length,minDeltaE:Number.isFinite(minDeltaE) ? minDeltaE : 100,
+    thresholdPrincipal,thresholdSupporting,collisions:collisions.sort((a,b)=>a.deltaE-b.deltaE)};
+}
+
 async function restore(c:Context,q:{mode:"append"|"replace"}) {
   const {artifactId}=c.params;
   if (!uuid.test(artifactId)) invalid("Invalid artifactId.");
@@ -218,6 +259,8 @@ export const hamfastRoutes:Route[]=[
         {...q,collectionId:c.params.collectionId,expectedHeadSeq:q.expectedHeadSeq ?? h.at,
           worldClockMs:h.clock,turnSeq:h.cut.asOfTurnSeq+1,placeId:actor?.place_id});
     }),
-  route("GET",quarantine,"owner_any_veil",obj(paging),quarantined),
+  route("POST",branch+"/cast/color-check","owner",
+    obj({actorId:opt(id),candidateHex:str({pattern:"^#[a-fA-F0-9]{6}$"})}),colorCheck,"main"),
+  route("GET",quarantine,"owner_any_veil",obj({...paging,q:opt(str({maxLength:512})),includeContent:peek}),quarantined),
   route("POST",quarantine+"/:artifactId/restore","owner_any_veil",obj({mode:oneOf(["append","replace"])}),restore),
 ];

@@ -1,13 +1,14 @@
 // CORE §6.1 and API §§3, 12.1. One daemon owns each live turn until its
 // work and cancellation have drained. Only idle recovery records are evictable.
 import { ROOT_CONVERSATION_ID, type TaskGraph } from "@earendil-works/pi-durable";
+import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT, formatChordError, type RphDaemonHandle } from "rp-harness";
 import { flightLog, type FlightLogArea, type FlightLogFields, type FlightLogLevel, type FlightLogger } from "../../kernel/log";
 import { BoundedLru } from "../../supervisor";
 import { openManagedSessionClient } from "../../pipeline/company/orchestrator";
 import { humanizeToolName, type SeatProgress, type TurnProgress } from "../../pipeline/phase-a/progress";
 import type { ReplyDraftPart } from "../../pipeline/phase-a/draft";
-import { lockBranch } from "../../pipeline/phase-a/store";
+import { lockBranch, storedBeats } from "../../pipeline/phase-a/store";
 import { ApiFault, conflict, denied, ref, type Context } from "./wire";
 import type { TurnSubmission } from "./history";
 
@@ -61,6 +62,7 @@ export interface ActiveTurnSnapshot {
     readonly beatIndex: number;
     readonly partName: string;
     readonly proseLiteral: string;
+    readonly artifacts: readonly import("../../pipeline/prose").DiegeticArtifact[];
     readonly speakerSpans: readonly { speakerEntityId: string; start: number; end: number; source?:"tag"|"clause"|"alternation"|"sole"; speakerName?: string; speakerColor?: string }[];
   }[];
   readonly seats: readonly ActiveTurnSeatSnapshot[];
@@ -118,6 +120,8 @@ interface LiveSeat extends SeatProgress {
   errorSummary?:string;
 }
 export interface ActiveTurnState extends TurnIdentity {
+  startEventSeq?:number;
+  literaryRelease:PromiseWithResolvers<boolean>;
   supersededFrom?:number;
   workflowLabel:string;
   status:ActiveTurnStatus;
@@ -173,7 +177,8 @@ class BranchTurnRegistry {
   readonly settling=new Map<string,Map<string,ActiveTurnState>>();
   readonly active=new Map<string,ActiveTurnState>();
   readonly exclusive=new Set<string>();
-  readonly stops=new Map<string,{turnSeq:number;done:Promise<unknown>}>();
+  readonly stops=new Map<string,{turnSeq:number;turn?:ActiveTurnState;done:Promise<unknown>}>();
+  readonly handBacks=new Map<string,{digest:string;done:Promise<unknown>}>();
   readonly recovery=new BoundedLru<string,Recovery>({maxEntries:256,maxBytes:16*1024*1024});
   readonly rewrites=new Map<string,RewriteIntake>();
   requireIdle(b:string,intake?:RewriteIntake) {
@@ -221,24 +226,85 @@ export function turnsFor(daemon:RphDaemonHandle) {
 // API §13.1. Pin the exact run before crossing to the branch actor. A
 // queued request cannot cancel the next turn, even following a re-take.
 export function bindHandBack(c:Context) {
-  const registry=turnsFor(c.owner!.daemon),turn=registry.active.get(c.b);
-  if (!turn || !turn.company) conflict();
-  const run=turn.company;
-  if (c.viewer.principalKind!=="owner" && (turn.lastSubmission.kind!=="send" ||
-      !c.viewer.seatId || turn.lastSubmission.seatId!==c.viewer.seatId)) denied();
+  const registry=turnsFor(c.owner!.daemon),turn=registry.active.get(c.b) ??
+    [...registry.settling.get(c.b)?.values() ?? []].at(-1);
+  const run=turn?.company,owner=c.viewer.authenticated && c.viewer.principalKind==="owner";
   return async(result:unknown)=>{
-    const {turnSeq,takeId,sessionId}=result as Partial<TurnIdentity>;
-    if (turn!==registry.active.get(c.b) || turn.company!==run || turn.status!=="running" || turn.committed ||
-        sessionId!==turn.sessionId || turnSeq!==undefined && turnSeq!==turn.turnSeq ||
-        takeId!==undefined && takeId!==turn.takeId) conflict();
-    return {...await run.handBack(),turnSeq:turn.turnSeq,takeId:turn.takeId};
+    const {turnSeq,takeId,sessionId,opId,peek}=result as Partial<TurnIdentity> & {opId?:string;peek?:string};
+    if (!owner && (peek==="true" || !c.viewer.authenticated || c.viewer.principalKind!=="seat_player" || !c.viewer.seatId)) denied();
+    const digest=createHash("sha256").update(JSON.stringify([sessionId,turnSeq,takeId,peek==="true",
+      c.viewer.principalKind,c.viewer.grantId,c.viewer.seatId,c.viewer.veilPolicy])).digest("hex");
+    const stale={ok:false,opId,state:"stale_target",cutoffAfterBeatIndex:0,lastReleasedBeatIndex:0,composer:"refresh"};
+    async function apply() {
+      if (!turn && owner && turnSeq!==undefined && takeId) {
+        // The settlement handle may already have drained by the time the
+        // branch worker replies. Only acknowledge the exact committed take.
+        const [released]=await c.sql`select count(*)::int n from
+          (${storedBeats(c.sql,ref(c),turnSeq,takeId)}) z
+          join rpe_v5.rpe_chronicle_turn t using(world_id,branch_id,turn_seq)
+          where t.active_take_id=${takeId} and t.committed_state_seq is not null
+            and z.part_name !~ '^player-(action|speech)-'`;
+        if (released.n) return {ok:true,state:"already_released",opId,turnSeq,takeId,composer:"ready",
+          cutoffAfterBeatIndex:released.n,lastReleasedBeatIndex:released.n};
+      }
+      if (!turn || !run || turn.company!==run || sessionId!==turn.sessionId ||
+          turnSeq!==undefined && turnSeq!==turn.turnSeq || takeId!==undefined && takeId!==turn.takeId) return stale;
+      const identity={opId,turnSeq:turn.turnSeq,takeId:turn.takeId,
+        ...owner && (peek==="true" || c.viewer.veilPolicy==="open") && {runId:run.runId}};
+      if (run.closed && !turn.committed && run.lastReleasedBeatIndex) await turn.literaryRelease.promise;
+      if (turn.committed) return {...identity,ok:true,state:"already_released",composer:"ready",
+        cutoffAfterBeatIndex:run.cutoffAfterBeatIndex ?? run.lastReleasedBeatIndex,lastReleasedBeatIndex:run.lastReleasedBeatIndex};
+      if (turn!==registry.active.get(c.b) || turn.status!=="running" || registry.stops.has(c.b) && !run.atCutoff) return stale;
+      try {
+        const cutoff=await run.handBack();
+        return {...identity,...cutoff,ok:true,state:"cutoff_applied",lastReleasedBeatIndex:run.lastReleasedBeatIndex,
+          composer:turn.committed ? "ready" : run.atCutoff ? "releasing" : "finishing_beat"};
+      } catch (error) {
+        if (turn.controller.signal.aborted || (error as {code?:string})?.code==="target_changed" && !run.atCutoff) return stale;
+        throw error;
+      }
+    }
+    const allowed=owner || turn?.lastSubmission.kind==="send" && turn.lastSubmission.seatId===c.viewer.seatId;
+    async function record() {
+      const now=Date.now(),principal=c.viewer.principalKind;
+      // The reservation survives a lost response. A retry may recover the
+      // exact result after release, even if another turn now owns the branch.
+      const inserted=allowed && await c.sql`insert into rpe_v5.rpe_command_idempotency
+        (world_id,branch_id,op_id,op_kind,target_key,status,observed_rev_jsonb,created_at,updated_at)
+        values(${c.w},${c.b},${opId!},'hand_back','Turn','needs_check',
+          ${c.sql.json({digest,principal,runId:run?.runId ?? null})},${now},${now})
+        on conflict do nothing returning op_id`;
+      if (!inserted || !inserted.count) {
+        const [prior]=await c.sql`select status,response_jsonb from rpe_v5.rpe_command_idempotency
+          where world_id=${c.w} and branch_id=${c.b} and op_id=${opId!} and op_kind='hand_back'
+          and observed_rev_jsonb->>'digest'=${digest} limit 1`;
+        if (!allowed && !prior) denied();
+        if (!prior || prior.status==="needs_check") conflict();
+        return prior.response_jsonb;
+      }
+      const reply=await apply(),status=reply.ok ? "acted_on" : "rejected";
+      await c.sql`update rpe_v5.rpe_command_idempotency set status=${status},
+        response_jsonb=${JSON.stringify(reply)}::text::jsonb,updated_at=${Date.now()}
+        where world_id=${c.w} and branch_id=${c.b} and op_id=${opId!} and op_kind='hand_back'
+          and observed_rev_jsonb->>'digest'=${digest}`;
+      c.owner?.flightLog?.info({...ref(c),area:"turn",event:"control.receipt",message:"Recorded hand back.",
+        status,data:{opId,kind:"hand_back",state:reply.state,lastReleasedBeatIndex:reply.lastReleasedBeatIndex}});
+      return reply;
+    }
+    if (!opId) return allowed ? apply() : denied();
+    const key=JSON.stringify([c.b,opId]),pending=registry.handBacks.get(key);
+    if (pending) return pending.digest===digest ? pending.done : conflict();
+    const done=record().finally(()=>registry.handBacks.delete(key));
+    registry.handBacks.set(key,{digest,done});
+    return done;
   };
 }
 
 export async function drainTurns(daemon:RphDaemonHandle) {
-  const {active,stops,settling,horizons,rewrites}=turnsFor(daemon);
+  const {active,stops,settling,horizons,rewrites,handBacks}=turnsFor(daemon);
   await Promise.allSettled([...[...settling.values()].flatMap(group=>Array.from(group.values(),t=>t.promise)),
-    ...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done),...Array.from(rewrites.values(),r=>r.drained)]);
+    ...Array.from(active.values(),t=>t.promise),...Array.from(stops.values(),s=>s.done),...Array.from(handBacks.values(),h=>h.done),
+    ...Array.from(rewrites.values(),r=>r.drained)]);
   await Promise.allSettled([...horizons.values()].flatMap(group=>[...group.keys()]));
 }
 
@@ -315,7 +381,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
     turnSeq:t.turnSeq,takeId:t.takeId,flightLog:log,
     onConversation(id) { t.conversations.add(id); },
     changed(){update(c,t);},
-    onCompany(run){t.company=run;update(c,t);},
+    onCompany(run){t.company=run;t.startEventSeq=run.client.getSnapshot().headEventSeq;update(c,t);},
     onSession(tasks) { t.tasks=tasks; },
     onReleasedPrefix(parts) {
       if (t.status!=="running") return;
@@ -325,6 +391,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
     onCommitted() {
       if (t.committed) return;
       t.committed=true;
+      t.literaryRelease.resolve(true);
       t.restorableDraft=undefined;
       const registry=turnsFor(c.owner!.daemon);
       if (registry.active.get(c.b)===t) registry.active.delete(c.b);
@@ -361,7 +428,7 @@ export function progress(c:Context,t:ActiveTurnState):TurnProgress {
       if (s.status===next && !preview && !s.currentTool) return;
       s.status=next;
       s.currentTool=undefined;
-      if (preview) s.thinkingPreview=preview.slice(-480);
+      if (preview) s.thinkingPreview=preview;
       update(c,t);
     },
     onSeatTool(info,tool) {
@@ -445,6 +512,7 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
       if (respondAsync) return snapshot;
       throw error;
     } finally {
+      turn.literaryRelease.resolve(turn.committed);
       // Stop owns the branch through the entire sweep, even if the current
       // model acknowledged cancellation before other conversations closed.
       const group=registry.settling.get(c.b);
@@ -458,7 +526,7 @@ export function startTurn(c:Context,identity:TurnIdentity,respondAsync:boolean|u
   });
   const turn:ActiveTurnState={...identity,supersededFrom:intake?.from,promise,controller,startedAtMs:now,lastEventAtMs:now,
     status:"running",phase:"a0",workflowLabel:workflowLabels[workflowKind],committed:false,
-    seats:new Map(),completedBeats:[],activity:[],conversations:new Set()};
+    literaryRelease:Promise.withResolvers<boolean>(),seats:new Map(),completedBeats:[],activity:[],conversations:new Set()};
   registry.active.set(c.b,turn);
   registry.recovery.delete(c.b);
   log.info({...fields(c,turn),event:"turn.accepted",message:"Turn accepted.",
@@ -523,13 +591,14 @@ async function drainSettlementTurns(c:Context,pending:Set<ActiveTurnState>) {
   if (errors.length) throw new AggregateError(errors,"Could not confirm settlement cancellation.");
 }
 
-export async function abortTurn(c:Context,turnSeq:number) {
+export async function abortTurn(c:Context,turnSeq:number,expected?:ActiveTurnState) {
   const {daemon,notifyBranch,flightLog:log=flightLog}=c.owner!;
   const registry=turnsFor(daemon),pending=registry.stops.get(c.b);
-  if (pending) return pending.turnSeq===turnSeq ? pending.done : conflict();
+  if (pending) return pending.turnSeq===turnSeq && (!expected || pending.turn===expected) ? pending.done : conflict();
   if (registry.rewrites.has(c.b)) conflict();
   const live=registry.active.get(c.b);
   const t=live?.turnSeq===turnSeq ? live : [...registry.settling.get(c.b)?.values() ?? []].find(t=>t.turnSeq===turnSeq);
+  if (expected && t!==expected) conflict();
   if (live && !t) conflict();
   const start=Date.now();
   async function stop() {
@@ -539,6 +608,16 @@ export async function abortTurn(c:Context,turnSeq:number) {
     if (h && turnSeq===h.lastTurnSeq) return {aborted:false,turnSeq,committed:true};
     if (h && turnSeq!==h.lastTurnSeq+1) conflict();
     if (t && !t.committed && registry.active.get(c.b)!==t) conflict();
+    // A visible movement is durable. Join any in-progress publication and
+    // cut only the suffix. Do not abort its final Chronicle transaction.
+    const run=t?.company;
+    if (t && !t.committed && run && !run.retelling && !run.direct && (run.lastReleasedBeatIndex || run.releasing)) {
+      if (run.holdingReply) await run.disposeAmendment();
+      const cutoff=run.closed ? undefined : await run.handBack();
+      if (!await t.literaryRelease.promise) conflict();
+      return {aborted:true,turnSeq,committed:true,composer:"ready",lastReleasedBeatIndex:run.lastReleasedBeatIndex,
+        tasksCancelled:cutoff?.tasksCancelled,cutoffAfterBeatIndex:run.cutoffAfterBeatIndex ?? run.lastReleasedBeatIndex};
+    }
     const conversations=t?.conversations ?? new Set<number>(),tasks=new Set<number>();
     if (t) {
       if (t.tasks) captureTasks(t.tasks(),conversations,tasks);
@@ -557,7 +636,8 @@ export async function abortTurn(c:Context,turnSeq:number) {
       if (t) await Promise.allSettled([t.promise]);
       if (t?.committed) {
         log.info({...base,event:"settlement.epoch_aborted",message:"Post-release work stopped. The reply was kept."});
-        return {aborted:true,turnSeq:seq,committed:true};
+        return {aborted:true,turnSeq:seq,committed:true,tasksCancelled:tasksAborted,
+          lastReleasedBeatIndex:run?.lastReleasedBeatIndex,cutoffAfterBeatIndex:run?.cutoffAfterBeatIndex ?? run?.lastReleasedBeatIndex};
       }
       const recovery=registry.recovery.get(c.b);
       const saved=recovery?.snapshot.turnSeq===seq ? recovery:undefined;
@@ -566,7 +646,7 @@ export async function abortTurn(c:Context,turnSeq:number) {
         detail:"Nothing was saved to the story. Your draft is ready below."}});
       log.warn({...base,event:"turn.aborted",message:"Turn stopped by owner.",durationMs:Date.now()-start,
         data:{by:"owner",tasksAborted}});
-      return {aborted:true,turnSeq:seq,restorableDraft};
+      return {aborted:true,turnSeq:seq,restorableDraft,tasksCancelled:tasksAborted};
     } catch (error) {
       if (t) {
         await Promise.allSettled([t.promise]);
@@ -588,6 +668,6 @@ export async function abortTurn(c:Context,turnSeq:number) {
     registry.stops.delete(c.b);
     notifyBranch?.(c.b);
   });
-  registry.stops.set(c.b,{turnSeq,done});
+  registry.stops.set(c.b,{turnSeq,turn:t,done});
   return done;
 }

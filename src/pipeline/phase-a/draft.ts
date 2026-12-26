@@ -5,7 +5,7 @@ import { drainStage, mutateMuxArtifact, postChannelMessage, requireLocked, requi
   MuxArtifactPartDocFamily, type MuxFamily, type MuxArtifactAction, type MuxArtifactDoc, type MuxArtifactPartDoc } from "pi-multiplex";
 import { actorIdOf, seatId, type Multiplex, type SessionClient, type RoomClient } from "rp-harness";
 import type { PacingPolicy, ReplyDraftPart as KernelPart } from "../../kernel/types";
-import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
+import { extractAndStripThoughtSpans, extractProseArtifactsAndSpeakers, type CastSpeaker, type DiegeticArtifact, type SpeakerSpan } from "../prose";
 import { beatAudience, type BeatMembraneAcl, problem, type Beat, type TakeRef } from "./store";
 
 export type ReplyDraftPart=KernelPart & {membraneAcl:BeatMembraneAcl;sceneFocalizerActorId?:string;playedBy?:"understudy"};
@@ -81,7 +81,32 @@ export interface DraftOptions {
   recovering?: boolean;
   lockedRevision?: number;
 }
-export type DraftBeat = Beat & ReturnType<typeof sanitizeProseAndExtractSpeakers> & { partRevision: number };
+export type DraftBeat = Beat & ReturnType<typeof extractProseArtifactsAndSpeakers> & { partRevision: number };
+
+// The editor and the human revise the literal, which no longer contains the
+// fences or speaker tags. Keep anchors on unchanged text and attach a card
+// inside a replaced passage to the end of that passage (UTF-16 throughout).
+export function carryProse(before:string, prior:readonly DiegeticArtifact[], spans:readonly SpeakerSpan[],
+  next:ReturnType<typeof extractProseArtifactsAndSpeakers>) {
+  const after=next.proseLiteral;
+  let start=0,end=before.length,last=after.length;
+  while (start<end && start<last && before[start]===after[start]) start++;
+  while (end>start && last>start && before[end-1]===after[last-1]) {end--;last--;}
+  const artifacts=prior.map(a=>({...a,offset:a.offset<=start ? a.offset :
+    a.offset>=end ? a.offset+last-end : last})).concat(next.artifacts ?? []).sort((a,b)=>a.offset-b.offset);
+  const tags=next.speakerSpans.filter(s=>s.source==="tag");
+  let tag=0,index=0;
+  const kept=spans.flatMap(s=>s.end<=start ? [s] : s.start>=end ?
+    [{...s,start:s.start+last-end,end:s.end+last-end}] : []).filter(s=>{
+    while (tag<tags.length && tags[tag].end<=s.start) tag++;
+    return !tags[tag] || tags[tag].start>=s.end;
+  });
+  const fresh=next.speakerSpans.filter(s=>{
+    while (index<kept.length && kept[index].end<=s.start) index++;
+    return !kept[index] || kept[index].start>=s.end;
+  });
+  return {...next,artifacts,speakerSpans:kept.concat(fresh).sort((a,b)=>a.start-b.start)};
+}
 
 export async function composeDraft(host: DraftHost, id: string, beats: AsyncIterable<Beat> | readonly Beat[], opts: DraftOptions) {
   const streaming=!!(host.run?.movements.size && !host.run.retelling && opts.publish);
@@ -106,7 +131,7 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
   }
   const edit = artifactWriter(host, id, prior ? prior.revision : 0);
   const cast = opts.cast ?? [];
-  const clean = (s: string) => sanitizeProseAndExtractSpeakers(s, cast);
+  const clean = (s: string) => extractProseArtifactsAndSpeakers(s, cast);
   if (!prior) await edit({ action: "create", kind: "ReplyDraft",
     membrane: { allowSeats: [host.author, host.keeper, host.clerk, ...(host.run && opts.workflow!=="line"?["editor"]:[]), ...(host.narrator ? [host.narrator] : []), ...(opts.workflow === "line" && opts.lineSeat ? [seatId(opts.lineSeat)] : [])] } });
   else if (prior.locked || parts.some((p,i) => prior.partOrder[i] !== p.partName)) throw problem("head_seq_conflict",409);
@@ -122,16 +147,22 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       throw problem("head_seq_conflict",409);
     if (opts.workflow === "line" && (parts.length || authorSeatId !== opts.lineSeat)) throw problem("invalid_workflow");
     names.add(partName);
-    const prefix = !index && opts.prefix ? clean(opts.prefix).proseLiteral : "";
-    let literal = clean(prefix + beat.prose);
-    if (!literal.proseLiteral.trim()) throw problem("empty_part");
+    const prefill = !index && opts.prefix || "";
+    const prefix = prefill && clean(prefill).proseLiteral;
+    let literal = clean(prefill + beat.prose);
+    if (!authored && (beat.artifacts?.length || beat.speakerSpans?.length)) {
+      literal=carryProse(prefix+beat.prose,(beat.artifacts ?? []).map(a=>({...a,offset:a.offset+prefix.length})),
+        (beat.speakerSpans ?? []).map(s=>({...s,start:s.start+prefix.length,end:s.end+prefix.length})),literal);
+    }
+    if (!literal.proseLiteral.trim() && !literal.artifacts?.length) throw problem("empty_part");
     const links = authored?.metadata?.beatIds;
     const beatIds = Array.isArray(links) && links.length && links.every((id): id is string => typeof id === "string" && !!id.trim())
       ? links : [beat.beatId ?? crypto.randomUUID()];
     let saved = authored ?? (await edit({ action: "upsertPart", partId: partName, authorSeatId: seatId(authorSeatId),
       content: literal.proseLiteral, metadata: { beatIds } })).part!;
     let part: ReplyDraftPart = { partName, orderIndex: index, authorSeatId, beatIds, status: "ready",
-      membraneAcl:beatAudience(beat),sceneFocalizerActorId:beat.sceneFocalizerActorId,revision: saved.revision, prose: literal.proseLiteral, speakerSpans: literal.speakerSpans };
+      membraneAcl:beatAudience(beat),sceneFocalizerActorId:beat.sceneFocalizerActorId,revision: saved.revision,
+      prose:literal.proseLiteral,speakerSpans:literal.speakerSpans,artifacts:literal.artifacts };
     const review=host.editor && opts.workflow!=="line" && !beat.playerSeatId && !/^player-(action|speech)-/.test(partName);
     const next = review ? await host.editor!(part) : part.prose;
     // The Editor may have committed reply_edit through a separate client.
@@ -151,20 +182,18 @@ export async function composeDraft(host: DraftHost, id: string, beats: AsyncIter
       return;
     }
     // Recovery compares the checkpoint with the stored part, including any prefill or hygiene changes.
-    if (next !== part.prose) literal=clean(next);
+    if (next !== part.prose) literal=carryProse(part.prose,part.artifacts ?? [],part.speakerSpans,clean(next));
     if (next !== part.prose || saved.content !== part.prose) {
-      if (!literal.proseLiteral.startsWith(prefix) || !literal.proseLiteral.trim()) throw problem("invalid_edit");
+      if (!literal.proseLiteral.startsWith(prefix) || !literal.proseLiteral.trim() && !literal.artifacts?.length) throw problem("invalid_edit");
       const edited = await edit({ action: "editPart", partId: partName, expectedPartRevision: part.revision,
         content: literal.proseLiteral });
       part = { ...part, revision: edited.part!.revision, status: "edited", prose: literal.proseLiteral,
-        speakerSpans: literal.speakerSpans };
+        speakerSpans:literal.speakerSpans,artifacts:literal.artifacts };
     }
     await host.checkProse?.(part.prose);
     if (opts.workflow === "line" && !host.run?.direct && !await opts.verifyLine?.(part.prose))
       throw problem("line_review_required",409);
     const final={...beat,...literal,prose:part.prose,beatId:beatIds[0],partRevision:part.revision};
-    if (!authored && next===beat.prose && !literal.speakerSpans.length && beat.speakerSpans?.length)
-      final.speakerSpans=beat.speakerSpans;
     if (final.speakerSpans.some(s=>s.start<0 || s.start>=s.end || s.end>final.prose.length)) throw problem("schema_invalid");
     if (extractAndStripThoughtSpans(final.proseLiteral,opts.validSeatIds).malformed) throw problem("invalid_edit");
     await opts.finalize?.(final,index,beat);

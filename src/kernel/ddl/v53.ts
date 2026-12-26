@@ -1,5 +1,18 @@
 // CORE §§15.1, 15.4. Forward-only branch, Chronicle, witness and archive metadata.
 export const v53Ddl = `
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM pg_constraint
+    WHERE conrelid='rpe_v5.rpe_command_idempotency'::regclass
+      AND conname='rpe_command_idempotency_op_kind_check'
+      AND position('hand_back' IN pg_get_constraintdef(oid))=0) THEN
+    ALTER TABLE rpe_v5.rpe_command_idempotency
+      DROP CONSTRAINT rpe_command_idempotency_op_kind_check,
+      ADD CONSTRAINT rpe_command_idempotency_op_kind_check CHECK (op_kind IN
+        ('steer','edit_steer','withdraw_steer','wake_steer','hold','stop','hotswap','cas_resolve','hand_back'));
+  END IF;
+END $$;
+
 -- 1. Active POV entity binding & qualitative ODCF pacing posture (0 numeric word quotas!) on branches:
 ALTER TABLE rpe_v5.rpe_branch
   ADD COLUMN IF NOT EXISTS active_pov_entity_id TEXT,

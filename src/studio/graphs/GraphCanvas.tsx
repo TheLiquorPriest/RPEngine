@@ -213,7 +213,7 @@ function Board({node}:{node:Graph}) {
             {links.map(e=>{
               const a=centreOf(e.from),b=centreOf(e.to),hot=e.from===selected || e.to===selected;
               const stroke=e.kind==="contradicts" || e.polarity==="negative"?"var(--tone-neg)":
-                e.kind==="supports" || e.polarity==="positive"?"var(--tone-pos)":"var(--fg-secondary)";
+                e.kind==="supports" || e.polarity==="positive"?"var(--tone-pos)":"var(--fg-muted)";
               const x=(a.x+b.x)/2,y=(a.y+b.y)/2;
               return <g><title>{linkText(e)}</title>
                 <path d={"M"+a.x+" "+a.y+" L"+b.x+" "+b.y} stroke={stroke}

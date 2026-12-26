@@ -396,24 +396,14 @@ async function startRuntime(options:RpeV5Options) {
       if (upload || bundle || route.path.startsWith("/backups") || turn || stopTurn)
         server.timeout(req,0);
       if (upload || bundle || media) authorizeRequest(viewer,route.access,params,{},route.path,method);
-      const peekQuery=method==="POST" && route.path.endsWith("/epistemics/who-knows") && url.searchParams.has("peek");
-      const bodyUrl=peekQuery ? new URL(url):url;
-      if (peekQuery) {
-        if (url.searchParams.getAll("peek").length!==1 || !["true","false"].includes(url.searchParams.get("peek")!)) invalid();
-        bodyUrl.searchParams.delete("peek");
-      }
-      const input = upload ? {} : await readInput(req,bodyUrl,false,bundle || media ? 128*1024*1024 : 65536);
-      if (peekQuery) {
-        if ("peek" in input) invalid();
-        input.peek=url.searchParams.get("peek");
-      }
+      const input = upload ? {} : await readInput(req,url,false,bundle || media ? 128*1024*1024 : 65536,route.path);
       if (turn && input.async===undefined && req.headers.get("prefer")?.split(",")
         .some(p=>p.trim().split(";")[0].trim().toLowerCase()==="respond-async")) input.async=true;
       // Play requests only the fixed reading preferences without query parameters.
       const reading = method==="GET" && path==="/api/v1/settings/values" && !url.search;
       if (reading) input.keys = ["font","size","leading","ink","dialogueVoice","diegeticCards","mode","portraits","displayStyles","fontSize","lineHeight","measure","dialogueIntensity","theme","speakerColors"]
         .map(name=>"ui.reading."+name).concat(viewer.principalKind==="owner" ? ["ui.composerSnippets","ui.presentationRules"] : []).join(",");
-      if (method==="GET" && route.path.includes("/live/")) for (const k of ["afterEventSeq","revision","byteOffset"])
+      if (method==="GET" && route.path.includes("/live/")) for (const k of ["revision","byteOffset"])
         if (typeof input[k]==="string" && /^\d+$/.test(input[k])) input[k]=Number(input[k]);
       authorizeRequest(viewer,reading?"play":route.access,params,input,route.path,method);
       for (const [name, value] of Object.entries(params)) {

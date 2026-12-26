@@ -153,11 +153,14 @@ export function match(path: string, parts: string[]): Params | undefined {
   }
   if (pattern.length === parts.length) return params;
 }
-export async function readInput(request: Request, url: URL, relay = false, limit = relay ? bytes : 65536) {
+export async function readInput(request: Request, url: URL, relay = false, limit = relay ? bytes : 65536, routePath = "") {
   const input: Record<string, unknown> = Object.create(null);
+  const peek=request.method==="POST" && ["/epistemics/who-knows","/live/steers","/live/hand-back"]
+    .some(suffix=>routePath===branch+suffix);
   for (const [key, value] of url.searchParams) {
-    if (key in input || request.method !== "GET") invalid();
-    input[key] = /^(limit|asOfStateSeq|asOfTurnSeq|beforeTurnSeq|afterTurnSeq|turnSeq|beatIndex|focusTurnSeq|focusBeatIndex|compareTurnSeq)$/.test(key)
+    if (key in input || request.method !== "GET" && !(peek && key==="peek" && ["true","false"].includes(value))) invalid();
+    if (key==="afterEventSeq" && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) invalid();
+    input[key] = /^(limit|asOfStateSeq|asOfTurnSeq|beforeTurnSeq|afterTurnSeq|afterEventSeq|turnSeq|beatIndex|focusTurnSeq|focusBeatIndex|compareTurnSeq)$/.test(key)
       && /^\d+$/.test(value) ? Number(value) : value;
   }
   if (request.method === "GET" || !request.body) return input;
@@ -179,7 +182,8 @@ export async function readInput(request: Request, url: URL, relay = false, limit
   try {
     const body = await new Response(data).json();
     if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
-    return body as Record<string, unknown>;
+    if ("peek" in input && "peek" in body) invalid();
+    return {...body,...input} as Record<string, unknown>;
   } catch { invalid("Send a valid JSON object."); }
 }
 

@@ -11,7 +11,8 @@ import { archiveFromTurn } from "./truncate";
 import { preflightSwipe } from "./causal";
 import { projectWitnesses } from "../phase-a/spatial";
 import { beatAudience, json } from "../phase-a/store";
-import { extractAndStripThoughtSpans, sanitizeProseAndExtractSpeakers, type CastSpeaker } from "../prose";
+import { carryProse } from "../phase-a/draft";
+import { extractAndStripThoughtSpans, extractProseArtifactsAndSpeakers, type CastSpeaker } from "../prose";
 import { beatSlice, insertTake, localizeTurn, lockBranch, problem, receipt, setClock, storeBeat, storedBeats, takeAt, visibleTurn, witness,
   type Beat, type Data, type StoredBeat, type Take, type TakeRef, type TurnRef, type Witness } from "../phase-a/store";
 import { clearBeatIndex } from "../promises/clerk";
@@ -185,7 +186,7 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
       WHERE c.beat_index>${cursor} AND c.receipt_ids IS DISTINCT FROM o.receipt_ids ORDER BY c.beat_index LIMIT 32`;
     for (const row of page) {
       const beat:Beat={prose:extractAndStripThoughtSpans(row.prose_literal).publicProse,authorSeatId:"narrator",
-        placeId:row.place_id ?? undefined,partName:row.part_name,speakerSpans:row.speaker_spans,
+        placeId:row.place_id ?? undefined,partName:row.part_name,speakerSpans:row.speaker_spans,artifacts:row.artifacts_jsonb,
         sceneFocalizerActorId:row.scene_focalizer_actor_id ?? undefined};
       const projected=await projectWitnesses(tx,ref,beat,Number(previous.post_turn_state_seq));
       const heard=new Map(projected.map(w=>[w.actorId,w]));
@@ -261,14 +262,16 @@ async function syncLived(tx: TransactionSql, ref: TakeRef, previous: Take, from:
 }
 
 async function writeSuffix(tx: TransactionSql, ref: TakeRef, prior: Take, from: number,
-  beats: readonly Beat[], cast: readonly CastSpeaker[], kind: string, endClock=prior.provenance.endClock) {
+  beats: readonly Beat[], cast: readonly CastSpeaker[], kind: string, endClock=prior.provenance.endClock,anchor?:StoredBeat) {
   if (!beats.length || prior.workflow_kind === "ruling") throw problem("schema_invalid");
   const { realityId } = prior.provenance;
   for (const [offset, beat] of beats.entries()) {
-    const clean = sanitizeProseAndExtractSpeakers(beat.prose, cast);
-    if (!clean.proseLiteral.trim() || extractAndStripThoughtSpans(clean.proseLiteral).malformed) throw problem("schema_invalid");
-    await storeBeat(tx, ref, { ...beat, prose: clean.proseLiteral }, from + offset, endClock,
-      realityId, beat.speakerSpans ?? clean.speakerSpans, kind);
+    const clean = extractProseArtifactsAndSpeakers(beat.prose, cast);
+    const {proseLiteral:prose,artifacts,speakerSpans}=anchor && !offset ?
+      carryProse(anchor.prose_literal,anchor.artifacts_jsonb,anchor.speaker_spans,clean) :
+      carryProse(beat.prose,beat.artifacts ?? [],beat.speakerSpans ?? [],clean);
+    if (!prose.trim() && !artifacts.length || extractAndStripThoughtSpans(prose).malformed) throw problem("schema_invalid");
+    await storeBeat(tx,ref,{...beat,prose,artifacts},from+offset,endClock,realityId,speakerSpans,kind);
   }
 }
 
@@ -492,15 +495,16 @@ export async function reviseTurn(sql: Sql, ask: Revision) {
           ...Object.fromEntries(beats.flatMap((b,i)=>b.entryPoints ? [[i+from,b.entryPoints]]:[]))}, causalTake: old.provenance.causalTake ?? old.take_id,
         changedEntities: [...new Set([...(old.provenance.changedEntities ?? []),...beats.flatMap(b=>b.entityIds ?? [])])],
         prefix: from ? { takeId: old.take_id, before: from } : undefined });
-    await writeSuffix(tx,ref,old,from,beats,ask.cast ?? [],kept ? "kept_edit" : "revision_replace");
+    await writeSuffix(tx,ref,old,from,beats,ask.cast ?? [],kept ? "kept_edit" : "revision_replace",
+      old.provenance.endClock,kept ? anchor : undefined);
     if (kept && ask.fromBeatIndex !== undefined) {
       // Copy the trailing rows verbatim. Their evidence belongs to the original
       // receipts, so syncLived sees only the edited moment as changed.
       await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
         (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
-          prose_literal,speaker_spans,membrane_acl,receipt_ids)
+          prose_literal,speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids)
         SELECT world_id,branch_id,turn_seq,${ref.takeId},beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
-          prose_literal,speaker_spans,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,old.take_id)}) b
+          prose_literal,speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,old.take_id)}) b
         WHERE beat_index>${from} ORDER BY beat_index`;
     }
     const dropped = await syncLived(tx,ref,old,from);
@@ -559,8 +563,10 @@ export async function pruneUnstarredTakes(sql: Sql, ref: TurnRef & { confirmed: 
       if (!keep.length) break;
       for (const k of keep) {
         await tx`INSERT INTO rpe_v5.rpe_chronicle_beat
+          (world_id,branch_id,turn_seq,take_id,beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
+            prose_literal,speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids)
           SELECT world_id,branch_id,turn_seq,${k.take_id},beat_index,part_name,reality_id,place_id,scene_focalizer_actor_id,world_clock_ms,
-            prose_literal,speaker_spans,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,k.take_id)}) b
+            prose_literal,speaker_spans,artifacts_jsonb,membrane_acl,receipt_ids FROM (${storedBeats(tx,ref,turnSeq,k.take_id)}) b
           WHERE b.take_id<>${k.take_id}`;
         await tx`UPDATE rpe_v5.rpe_chronicle_take SET provenance=provenance-'prefix'
           WHERE world_id=${worldId} AND branch_id=${branchId} AND turn_seq=${turnSeq} AND take_id=${k.take_id}`;

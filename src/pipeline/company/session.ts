@@ -40,8 +40,8 @@ export async function submit(client: SessionClient, text: string, requestId: str
       lastEntry=entry.id;
       for (const m of entry.model ?? []) if (m.role==="assistant") for (const part of m.content) {
         if (part.type==="toolCall") tool(part.id,part.name);
-        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
-          preview=part.thinking.slice(-480);
+        if (part.type==="thinking" && part.thinking && preview!==part.thinking) {
+          preview=part.thinking;
           progress.thinking(preview,false);
         }
       }
@@ -55,8 +55,8 @@ export async function submit(client: SessionClient, text: string, requestId: str
       for (const slot of [...live.tools ?? [],...live.nestedTools ?? []]) tool(slot.callId,slot.name);
       for (const part of live.generation?.message?.content ?? []) {
         if (part.type==="toolCall") tool(part.id,part.name);
-        if (part.type==="thinking" && part.thinking && preview!==part.thinking.slice(-480)) {
-          preview=part.thinking.slice(-480);
+        if (part.type==="thinking" && part.thinking && preview!==part.thinking) {
+          preview=part.thinking;
           progress.thinking(preview,false);
         }
         if (part.type==="text" && part.text && written!==part.text.length) {

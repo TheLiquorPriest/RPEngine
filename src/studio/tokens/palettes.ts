@@ -1,4 +1,7 @@
 // UX-SPEC §2.1–2.2. The eight surface palettes and render-time speaker ink, in sRGB.
+import catalog from "../../../data-src/themes/cast-inks.json";
+
+const darkInks=new Map(catalog.swatches.map(s=>[s.light,s.dark]));
 export const VOICES = {
   parchment: "Parchment & Ink",
   arcane: "Arcane Slate",
@@ -105,6 +108,7 @@ export function clampSpeakerColorOklch(speakerHex: string, bgCanvasHex: string, 
     .find(colors => colors["--bg-canvas"] === bgCanvasHex.toUpperCase());
   const surfaces = palette ? [bgCanvasHex, palette["--bg-surface"], palette["--bg-elevated"]] : [bgCanvasHex];
   const ratio = (hex: string) => Math.min(...surfaces.map(bg => contrastRatio(hex, bg)));
+  if (luminance(bgCanvasHex)<.18) speakerHex=darkInks.get(speakerHex.toUpperCase()) ?? speakerHex;
   if (ratio(speakerHex) >= minRatio) return speakerHex;
   const { L, C, h } = toOklch(speakerHex);
   let pass = ratio("#FFFFFF") > ratio("#000000") ? 1 : 0, fail = L;
@@ -149,47 +153,46 @@ export function fallbackCastInk(id:string) {
 }
 export function allocateCastColorsOklch(ids:readonly string[],existing:ReadonlyMap<string,string>=new Map(),
   onCollision?:(id:string,distance:number)=>void) {
-  const colors=new Map<string,string>(),used:Colour[]=[];
-  const order=[...new Set(ids)].sort();
+  // The roster has already ranked its speakers. Preserve that order and the
+  // same two-mode maximin selection used for persisted seats.
+  const colors=new Map<string,string>(),order=[...new Set(ids)];
+  const pair=(hex:string)=>[toOklch(hex),toOklch(darkInks.get(hex.toUpperCase()) ?? hex)];
+  const distance=(x:Colour[],y:Colour[])=>Math.min(oklchDeltaE(x[0],y[0]),oklchDeltaE(x[1],y[1]));
+  const used:Colour[][]=[];
+  const nearest=(p:Colour[])=>used.reduce((d,x)=>Math.min(d,distance(x,p)),Infinity);
   for (const id of order) {
     const ink=castInk(existing.get(id));
-    if (ink) {
-      const lab=toOklch(ink);
-      if (onCollision && used.length) {
-        const d=used.reduce((min,x)=>Math.min(min,oklchDeltaE(x,lab)),Infinity);
-        if (d<15) onCollision(id,d);
-      }
-      colors.set(id,ink);used.push(lab);
+    if (!ink) continue;
+    const p=pair(ink);
+    if (onCollision) {
+      const d=nearest(p);
+      if (d<(used.length<11 ? 15 : 6.2)) onCollision(id,d);
     }
+    colors.set(id,ink);
+    used.push(p);
   }
   if (colors.size===order.length) return colors;
-  // Retain the largest available separation when a very large cast fills the
-  // display gamut. Report the measured collision to the picker before Apply.
-  const candidates:{ink:string;lab:Colour;distance:number}[]=[];
-  for (let i=0;i<180;i++) {
-    const h=(276+i*137.508)%360*radians;
-    if (reserved(h)) continue;
-    for (const L of [.57,.76,.38,.93,.21]) for (const C of [.27,.08]) {
-      const ink=fromOklch({L,C,h}),lab=toOklch(ink);
-      if (!reserved(lab.h)) candidates.push({ink,lab,distance:Infinity});
-    }
-  }
-  const include=(color:Colour)=>{
-    for (const c of candidates) c.distance=Math.min(c.distance,oklchDeltaE(c.lab,color));
+  const candidate=(ink:string)=>{
+    const p=pair(ink);
+    return {ink,p,distance:nearest(p)};
   };
-  used.forEach(include);
-  let index=0;
+  const choices=catalog.swatches.map(({light})=>candidate(light));
   for (const id of order) if (!colors.has(id)) {
-    let best=candidates[index];
-    for (let i=0;i<candidates.length;i++) {
-      const c=candidates[(i+index)%candidates.length];
-      if (c.distance>best.distance) best=c;
-      if (best.distance>=15 && best.lab.C>.1) break;
+    if (choices.length===catalog.swatches.length && !choices.some(c=>c.distance>0)) {
+      for (let i=0;i<360;i++) {
+        const h=(276+i*137.508)%360;
+        if (h>=6 && h<=40 || h>=51 && h<=99 || h>=131 && h<=172) continue;
+        for (const L of [.46,.36,.25,.52]) for (const C of [.19,.11,.06]) {
+          if (rgb(L,C,h*radians).every(v=>v>=0 && v<=1)) choices.push(candidate(fromOklch({L,C,h:h*radians})));
+        }
+      }
     }
-    if (best.distance<15) onCollision?.(id,best.distance);
+    const core=choices.slice(0,11).filter(c=>c.distance>=15);
+    const best=(core.length ? core : choices).reduce((a,b)=>a.distance>=b.distance?a:b);
+    if (best.distance<(used.length<11 ? 15 : 6.2)) onCollision?.(id,best.distance);
     colors.set(id,best.ink);
-    include(best.lab);
-    index=(index+10)%candidates.length;
+    used.push(best.p);
+    for (const c of choices) c.distance=Math.min(c.distance,distance(c.p,best.p));
   }
   return colors;
 }

@@ -1,5 +1,6 @@
 // Overhaul §10.3. Validate source mappings, raw templates and playable
 // starter manifests in memory. Both normal and --check runs are read-only.
+import { PALETTES, contrastRatio, oklchDeltaE, toOklch } from "../../src/studio/tokens/palettes";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isRecord, type DataTable, type JsonObject, type JsonValue, type TableMapping, type TableRow, type TableSource } from "./types";
@@ -147,18 +148,66 @@ export function buildTables(sources: Sources, mappings: readonly TableMapping[] 
   });
 }
 
+// V53 catalogs are consumed as JSON, not relational rows. Keep validation in
+// the same read-only build so an unknown catalog cannot hide a misspelled table.
+function checkCatalog(file: string) {
+  const data: unknown = JSON.parse(readFileSync(join(DATA_DIR, file), "utf8"));
+  function fail(detail: string): never { throw Error("Invalid data-src/" + file + " – " + detail); }
+  if (!isRecord(data)) return fail("expected a catalog object");
+  const text = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  const texts = (value: unknown) => Array.isArray(value) && value.every(text);
+  const record = (value: unknown, valid: (entry: JsonValue) => boolean) =>
+    isRecord(value) && Object.keys(value).length > 0 && Object.values(value).every(valid);
+  if (file === "themes/cast-inks.json") {
+    if (data.version !== 3 || !Array.isArray(data.swatches) || data.swatches.length < 60) return fail("expected 60 or more paired inks");
+    for (const mode of ["light","dark"] as const) {
+      const seen: string[] = [];
+      for (const entry of data.swatches) {
+        const hex = isRecord(entry) && entry[mode];
+        if (typeof hex !== "string" || !/^#[\da-f]{6}$/i.test(hex)) return fail("expected six-digit " + mode + " ink");
+        const hue = toOklch(hex).h, degrees = (hue * 180 / Math.PI + 360) % 360;
+        if (degrees >= 10 && degrees <= 36 || degrees >= 55 && degrees <= 95 || degrees >= 135 && degrees <= 165)
+          fail(hex + " falls in a reserved status arc");
+        for (const voice of Object.values(PALETTES)) {
+          for (const key of ["--tone-neg","--tone-pos","--tone-warn"] as const)
+            if (Math.cos(toOklch(voice[mode][key]).h - hue) > Math.cos(7 * Math.PI / 180)) fail(hex + " overlaps " + key);
+          for (const key of ["--bg-canvas","--bg-surface","--bg-elevated"] as const)
+            if (contrastRatio(hex, voice[mode][key]) < 4.5) fail(hex + " lacks contrast on " + voice[mode][key]);
+        }
+        for (const prior of seen)
+          if (oklchDeltaE(hex, prior) < (seen.length < 11 ? 15 : 6.2)) fail(hex + " collides with " + prior);
+        seen.push(hex);
+      }
+    }
+  } else if (file.startsWith("presets/")) {
+    const layout = data.version === 3 && record(data.presets, p =>
+      isRecord(p) && record(p.workspaceTabs, texts) && texts(p.quickDockTiles));
+    const genre = ["presetId","title","tagline","description","surfaceVoice","defaultPacingPosture","defaultGranularity"]
+      .every(k => text(data[k])) && texts(data.blueprintIds) && isRecord(data.eraVocabularySkins)
+      && Object.values(data.eraVocabularySkins).every(text) && texts(data.enabledArtifactArchetypes)
+      && texts(data.recommendedStarterWorkspaceOrder);
+    if (!layout && !genre) fail("expected a genre or v3 workspace preset");
+  } else if (file.startsWith("maps/")) {
+    if (data.version !== 3 || data.workspaceAppId !== "atlas-maps" || !record(data.scales, isRecord)
+      || !record(data.backings, isRecord)) fail("expected v3 atlas scales and backings");
+  } else if (!record(data.surfaceVoices, text) || !record(data.palettes, p =>
+    isRecord(p) && record(p.light, text) && record(p.dark, text))) fail("expected voices and light/dark palettes");
+}
+
 function main() {
+  let catalogs = 0;
   const sources = readSources();
   const templates: string[] = [];
   for (const file of [...new Bun.Glob("**/*.json").scanSync({ cwd: DATA_DIR })].sort()) {
     if (file.startsWith("templates/")) templates.push(file);
+    else if (/^(presets|themes|maps)\//.test(file)) { checkCatalog(file); catalogs++; }
     else if (!Object.hasOwn(sources, file)) throw new Error("No mapping for data-src/" + file);
   }
   const tables = buildTables(sources);
   const rows = tables.reduce((n, t) => n + Object.keys(t.rows).length, 0);
   checkTemplates(DATA_DIR, templates);
   const starters = checkStarters();
-  console.log(`Validated ${tables.length} tables (${rows} rows), ${templates.length} templates and ${starters} starter worlds.`);
+  console.log(`Validated ${tables.length} tables (${rows} rows), ${catalogs} catalogs, ${templates.length} templates and ${starters} starter worlds.`);
 }
 
 if (import.meta.main) {

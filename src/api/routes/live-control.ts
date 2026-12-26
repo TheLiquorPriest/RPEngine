@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { arr,bool,num,obj,oneOf,opt,str,type Static } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT,withAbortSignal } from "@earendil-works/chord/context";
-import { openSessionClient,type SessionClient } from "rp-harness";
+import { openSessionClient,type RphActorStreamEvent,type SessionClient } from "rp-harness";
 import { executeBlueprintGuestOp,type BlueprintExecutor } from "../../blueprints";
 import { runPhaseB1Settlement,runPhaseB2Consolidation } from "../../pipeline/promises";
 import type { ClaimHolder,ClaimVerb } from "../../pipeline/claims";
@@ -17,7 +17,7 @@ import { abortTurn,humanizeToolName,turnsFor,type ActiveTurnState } from "../ser
 import { cast,projectActive } from "../server/scene";
 import { pov } from "../server/blueprint";
 import { movementFields } from "../../pipeline/company/workflows";
-import { branch,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
+import { branch,bytes,change,denied,empty,head,id,invalid,missing,page,ref,route,seq,type Context,type Head,type Route } from "../server/wire";
 import { graph } from "./world-cast-wiki";
 import { stage } from "./stage";
 import { deskPane,deskRevisions } from "./windows-workspace";
@@ -29,6 +29,12 @@ const hash=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).dig
 const registry=(c:Context)=>turnsFor(c.owner!.daemon);
 const active=(c:Context)=>registry(c).active.get(c.b);
 const open=(c:Context)=>c.viewer.principalKind==="owner" && c.viewer.veilPolicy==="open";
+const peek=opt(oneOf(["true","false"]));
+function sheet(c:Context,peek?:string) {
+  if (peek!=="true") return c;
+  if (!c.viewer.authenticated || c.viewer.principalKind!=="owner") denied();
+  return {...c,viewer:{...c.viewer,seatId:undefined,veilPolicy:"open" as const}};
+}
 const requiredText=str({minLength:1,pattern:"\\S"});
 const panes=[
   ["author-notebook","Author Notebook","lead"],["gm-table","GM Table","gm"],
@@ -60,6 +66,8 @@ function matchActor(actors:readonly Actor[],id?:string) {
 function targetActor(run:CompanyRun,id?:string) {
   const actors=run.client.getSnapshot().actors;
   const members=new Set([...run.lanes.values()].flat());
+  members.add("lead");
+  for (const actor of run.conversations.keys()) members.add(actor);
   if (!run.lanes.has("Cast")) for (const actor of actors) {
     if (actor.id.startsWith("character:")) members.add(actor.id);
   }
@@ -92,7 +100,11 @@ async function receipt(c:Context,opId:string) {
     if (sent?.status==="placed" && active(c)?.company?.activeInputs.get(row.target_key)===Number(row.response.submissionId))
       row.status="delivered_to_model";
   }
-  return {...open(c) && row.response,opId,status:row.status,targetLabel:open(c)?row.response.targetLabel ?? row.target_key:"Turn",
+  const outcome=row.op_kind==="hand_back" && row.meta.principal==="owner" ? {
+    ok:row.response.ok,state:row.response.state,cutoffAfterBeatIndex:row.response.cutoffAfterBeatIndex,
+    lastReleasedBeatIndex:row.response.lastReleasedBeatIndex,composer:row.response.composer} : {};
+  return {...open(c) ? row.response : outcome,
+    opId,status:row.status,targetLabel:open(c)?row.response.targetLabel ?? row.target_key:"Turn",
     updatedAtMs:Number(row.updated_at)};
 }
 async function command(c:Context,opId:string,kind:Kind,target:string,input:unknown,
@@ -136,9 +148,11 @@ async function command(c:Context,opId:string,kind:Kind,target:string,input:unkno
     throw error;
   }
 }
-const steer=obj({opId:id,target:obj({kind:oneOf(["seat","window","run_default"]),id:opt(id)}),text:requiredText,
+const steer=obj({opId:id,peek,target:obj({kind:oneOf(["seat","window","run_default"]),id:opt(id)}),text:requiredText,
   delivery:oneOf(["urgent_next_request","follow_up"]),idlePolicy:oneOf(["leave_idle","explicit_wake"]),observedEventSeq:seq});
 async function steerSeat(c:Context,q:Static<typeof steer>) {
+  c=sheet(c,q.peek);
+  if (!open(c)) denied();
   const {run,client,t}=current(c),snap=client.getSnapshot();
   let target=q.target.id;
   if (q.target.kind==="run_default") {
@@ -256,8 +270,12 @@ async function stop(c:Context,q:Static<typeof stopAsk>) {
     }
     if (active(c)!==t && !t.committed) changed();
     if (lead || q.scope==="run_all") {
-      const result=await abortTurn(c,t.turnSeq);
-      return {...preview,...!open(c) && {affectedSeats:[],unaffectedSeats:[]},stopped:(result as {aborted:boolean}).aborted};
+      const result=await abortTurn(c,t.turnSeq,t) as {aborted:boolean;committed?:boolean;tasksCancelled?:number;
+        lastReleasedBeatIndex?:number;cutoffAfterBeatIndex?:number};
+      return {...preview,...!open(c) && {affectedSeats:[],unaffectedSeats:[]},stopped:result.aborted,
+        committed:!!result.committed,composer:result.committed?"ready":"restore_draft",
+        tasksCancelled:open(c)?result.tasksCancelled:undefined,
+        lastReleasedBeatIndex:result.lastReleasedBeatIndex,cutoffAfterBeatIndex:result.cutoffAfterBeatIndex};
     }
     await Promise.all(actors.filter(a=>affectedSeats.includes(a.id)).map(async a=>{
       const child=await run!.client.openChild(a.conversationId);
@@ -521,8 +539,9 @@ async function perception(c:Context,h:Head,t?:ActiveTurnState) {
   ]);
   const ink=new Map(colors.map(p=>[p.entityId,p.speakerColor]));
   return {onStageSpeakers:onStage.map(p=>({knownName:p.displayName,speakerColor:ink.get(p.seatId)})),
-    roomFloorPlan:plan ?? undefined,streamedBeats:(stream?.completedBeats ?? []).map(({beatIndex,partName,proseLiteral,speakerSpans})=>({
-      beatIndex,text:proseLiteral,partName,placeId:t?.completedBeats.find(p=>p.orderIndex===beatIndex)?.placeId,speakerSpans:speakerSpans?.map(({start,end,speakerEntityId,source})=>({start,end,speakerEntityId,source}))}))};
+    roomFloorPlan:plan ?? undefined,streamedBeats:(stream?.completedBeats ?? []).map(({beatIndex,partName,proseLiteral,speakerSpans,artifacts})=>({
+      beatIndex,text:proseLiteral,partName,artifacts,placeId:t?.completedBeats.find(p=>p.orderIndex===beatIndex)?.placeId,
+      speakerSpans:speakerSpans.map(s=>({...s,speakerColor:ink.get(s.speakerEntityId) ?? s.speakerColor}))}))};
 }
 type Snapshot=ReturnType<SessionClient["getSnapshot"]>;
 function observeHead(c:Context,seq:number) {
@@ -611,13 +630,18 @@ async function board(c:Context) {
       needsYouNow.some(d=>d.seatId===a.id)?"asking":s?.status==="faulted"?"failed":s?.status==="ready"?"done":
       s?.currentTool?"tool":s?.status ?? "idle";
     const laneId=lanes.find(l=>l.seatIds.includes(a.id))?.laneId;
-    return {seatId:a.id,laneId,seatDisplayName:a.name,role:a.role,status,executionRev:revs.get(a.id),standingPaused:a.standingPaused,
+    return {seatId:a.id,conversationId:String(run?.conversations.get(a.id) ?? a.conversationId),laneId,
+      seatDisplayName:a.name,role:a.role,status,executionRev:revs.get(a.id),standingPaused:a.standingPaused,
       connectionName:s?.connectionName ?? a.model?.provider,modelId:s?.modelId ?? a.model?.modelId,effort:s?.effort ?? a.thinkingLevel,
       currentToolLabel:s?.currentTool && humanizeToolName(s.currentTool),cacheHitRatio:metrics?.cacheHitRatio,
       zoneTokens:metrics && [0,1,2,3].map(i=>metrics.zoneTokens[i] ?? 0)};
-  }).filter(a=>a.laneId);
+  }).filter(a=>a.laneId || a.seatId==="lead" || t?.seats.has(a.seatId))
+    .sort((a,b)=>Number(b.seatId==="lead")-Number(a.seatId==="lead"));
+  const activeSeats=seats.filter(s=>!["idle","done"].includes(s.status));
   const waitEdges=Object.values(snap?.waitGraph?.edges ?? {}).map(e=>({fromNodeId:e.waiterNodeId,toNodeIds:e.targetNodeIds,kind:e.kind}));
-  return {...header,view:{veil:"showrunner",runEnvelope:t ? {turnSeq:t.turnSeq,takeId:t.takeId,beatIndex:t.beat ?? 0,
+  return {...header,view:{veil:"showrunner",activeSeatCount:activeSeats.length,activeSeats,author:seats.find(s=>s.seatId==="lead"),
+    runEnvelope:t ? {turnSeq:t.turnSeq,takeId:t.takeId,beatIndex:run?.currentDraftingBeatIndex || t.beat || 0,
+    lastReleasedBeatIndex:run?.lastReleasedBeatIndex ?? 0,cutoffAfterBeatIndex:run?.cutoffAfterBeatIndex,
     pathEpoch:run?.pathEpoch ?? 1,stateSeq:t.headSeq,workflowId:run?.workflowId ?? t.workflowKind,startedAtMs:t.startedAtMs,
     executionRev:groupRev("session",actors.map(a=>a.id),revs)} : null,lanes,seats,knots:run?.knots ?? [],waitEdges,
     obligations:run?.view() ?? null,panes:summaries,holds:scoped,needsYouNow,commandReceipts,settlement:summary}};
@@ -629,28 +653,51 @@ async function events(c:Context,q:{afterEventSeq:number;limit?:number}) {
     const {headEventSeq}=await passiveState(c,(await head(c,{})).cut.rphSessionId);
     return {events:[],headEventSeq,gapDetected:q.afterEventSeq!==headEventSeq};
   }
-  const result=await run.client.readEvents(q);
+  const input={afterEventSeq:q.afterEventSeq,limit:q.limit};
+  const [result,typed]=await Promise.all([run.client.readEvents(input),open(c)?run.client.readActorEvents(input):undefined]);
   const page={...result,headEventSeq:observeHead(c,result.headEventSeq)};
-  if (!open(c)) {
+  if (!typed) {
     const visible=await perception(c,await head(c,{}),t);
-    return {...page,events:page.events.filter(e=>e.kind==="structural").map(e=>({eventSeq:e.eventSeq,
+    return {...page,events:page.events.map(e=>({eventSeq:e.eventSeq,
       sourceId:"scene",sourceSeq:e.eventSeq,callId:"turn",kind:"structural",state:"changed"})),
       streamedBeats:visible.streamedBeats};
   }
-  return {...page,events:page.events.map(({text,state,...event})=>({...event,status:state,...text!==undefined && {deltaText:text}}))};
+  // RPH publishes both views on one watermark. A sparse actor page can
+  // reach beyond this generic page. Drain only their common, complete prefix.
+  const end=Math.min(typed.headEventSeq,page.events.at(-1)?.eventSeq ?? q.afterEventSeq);
+  const seats=new Map(run.client.getSnapshot().actors.map(a=>[String(a.conversationId),a.id]));
+  for (const [seat,id] of run.conversations) seats.set(String(id),seat);
+  const bySeq=new Map(typed.events.map(e=>[e.eventSeq,e]));
+  const actorEvents:(RphActorStreamEvent & {seatId?:string})[]=[],events=[];
+  let size=1024;
+  // Page at event boundaries only. A large tool result must never truncate
+  // either projection or advance the reader beyond an unseen actor delta.
+  for (const {text,state,...event} of page.events) {
+    if (event.eventSeq>end) break;
+    const generic={...event,status:state,...text!==undefined && {deltaText:text}};
+    const actor=event.eventSeq>(t?.startEventSeq ?? 0) ? bySeq.get(event.eventSeq) : undefined;
+    const typedEvent=actor && {...actor,seatId:seats.get(actor.conversationId)};
+    size+=Buffer.byteLength(JSON.stringify([generic,typedEvent]));
+    if (size>bytes && events.length) break;
+    events.push(generic);
+    if (typedEvent) actorEvents.push(typedEvent);
+  }
+  return {...page,gapDetected:page.gapDetected || typed.gapDetected,actorEvents,events};
 }
 const amend=obj({action:oneOf(["begin","save_relock","cancel"]),expectedRevision:seq,
   outlineDraft:opt(obj({beats:arr(obj({...movementFields,id,content:requiredText,placeId:opt(id),acousticZoneId:opt(id),members:opt(arr(id))}))}))});
 export const liveControlRoutes:Route[]=[
-  route("GET",live,"owner_any_veil",empty,board),
-  route("GET",live+"/events","owner_any_veil",obj({afterEventSeq:seq,limit:page.limit}),events),
-  route("POST",live+"/steers","owner",steer,steerSeat,"main"),
+  route("GET",live,"owner_any_veil",obj({peek}),(c,q)=>board(sheet(c,q.peek))),
+  route("GET",live+"/events","owner_any_veil",obj({afterEventSeq:seq,limit:page.limit,peek}),
+    (c,q)=>events(sheet(c,q.peek),q)),
+  route("POST",live+"/steers","owner_any_veil",steer,steerSeat,"main"),
   route("PATCH",live+"/steers/:opId","owner",obj({text:requiredText}),(c,q)=>updateSteer(c,"edit",q.text),"main"),
   route("DELETE",live+"/steers/:opId","owner",empty,c=>updateSteer(c,"withdraw"),"main"),
   route("POST",live+"/steers/:opId/wake","owner",empty,c=>updateSteer(c,"wake"),"main"),
   route("GET",live+"/receipts/:opId","owner_any_veil",empty,c=>receipt(c,c.params.opId)),
   route("POST",live+"/holds","owner",holdAsk,holds,"main"),
-  route("POST",live+"/hand-back","play",obj({turnSeq:opt(seq),takeId:opt(id)}),async(c,q)=>{
+  route("POST",live+"/hand-back","play",obj({opId:opt(id),turnSeq:opt(seq),takeId:opt(id),peek}),async(c,q)=>{
+    if (q.peek==="true" && (!c.viewer.authenticated || c.viewer.principalKind!=="owner")) denied();
     const {cut}=await head(c,{});
     return {...q,sessionId:cut.rphSessionId};
   },"actor"),

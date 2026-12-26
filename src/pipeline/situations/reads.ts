@@ -27,7 +27,7 @@ export interface ChronicleItem {
   turnSeq: number; createdAt: number; workflow: TurnWorkflowKind; activeTakeId: string; takeCount: number; starred: boolean;
   phaseB1Status: string; phaseB2Status: string; bookmarked: boolean; rulingAnswer: string | null;
   beats: { playerChannel?:"speech"|"action"; playerSeatId?:string; sceneFocalizerActorId?:string; playedBy?:string; beatIndex: number; proseLiteral: string; speakerSpans: SpeakerSpan[]; placeId: string | null;
-    realityId: string; worldClockMs: number }[];
+    artifacts: import("../prose").DiegeticArtifact[]; realityId: string; worldClockMs: number }[];
   takes?: readonly {takeId:string;starred:boolean}[];
   turnPictures: { mediaSha256: string; state: string }[];
 }
@@ -110,7 +110,7 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
         ${ask.includeExcluded ? sql`'excludePlayerInput',t.exclude_player_input,'excludeAiReply',t.exclude_ai_reply,
           'sendTimeLeaveOut',t.send_time_leave_out,` : sql``}
         'beats',coalesce((SELECT jsonb_agg(jsonb_build_object('beatIndex',b.beat_index,'proseLiteral',b.prose_literal,
-          'speakerSpans',b.speaker_spans,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
+          'speakerSpans',b.speaker_spans,'artifacts',b.artifacts_jsonb,'placeId',b.place_id,'worldClockMs',b.world_clock_ms,
           'sceneFocalizerActorId',b.scene_focalizer_actor_id,
           ${ask.reader ? sql`'playerSeatId',CASE WHEN ${player} OR jsonb_typeof(a.provenance->'tableSeats')='array'
             THEN substring(b.part_name from '^player-(?:action|speech)-(.+)$')
@@ -167,7 +167,8 @@ export async function readChronicleWindow(sql: Sql, ask: WindowAsk) {
   const items = rows.slice(0, limit).flatMap(r => r.item ? [r.item] : []);
   for (const turn of items) {
     if (!open && !(ask.includeExcluded && turn.workflow === "ruling")) turn.rulingAnswer=null;
-    for (const beat of turn.beats) Object.assign(beat,projectProse(beat.proseLiteral,beat.speakerSpans,seat,open));
+    for (const beat of turn.beats)
+      Object.assign(beat,projectProse(beat.proseLiteral,beat.speakerSpans,seat,open,beat.artifacts,ask.viewerSeatId));
   }
   const nextCursor = rows.length > items.length && items.length ? String(items.at(-1)!.turnSeq) : null;
   return { items, nextCursor, asOfTurnSeq: rows[0].latest, headSeq: rows[0].head, realityId, contextHorizonTurnSeq: rows[0].horizon };

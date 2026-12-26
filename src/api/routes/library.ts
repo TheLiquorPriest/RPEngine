@@ -1,4 +1,4 @@
-// API §§6, 8. Filter visibility in SQL before ranking, and render Wiki text through the same evaluator as previews.
+// API §§6, 8, 13. Filter visibility before ranking and project the winning book and article revisions.
 import { arr, bool, map, int, num, obj, oneOf, opt, str, type Schema, type Static } from "@earendil-works/pi-schema";
 import { nativeCanonActivationSchema, tier3SharedBeliefScopeSchema, wikiEpistemicTierSchema,
   lockTierSchema, canonActivationRuleSchema, sovereigntyProfileSchema, macroSurfaceSchema, ontologicalLayerSchema } from "../../kernel/types";
@@ -20,15 +20,15 @@ import { changeRetconFence, retconSweep } from "../../wiki/compiler/sweep";
 import { readWikiPerspectives, wikiAttributions } from "../../wiki/compiler/perspectives";
 import { createProtectedUnknown, releaseProtectedUnknown, lockRevisions } from "../../kernel/entities";
 import { listWikiTemplates, instantiateWikiTemplate } from "../../wiki/templates";
-import { listWikiCollections, upsertWikiCollection, deleteWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
+import { shelf, inEnabledCollection, upsertWikiCollection, deleteWikiCollection, collectionView, listBranchModules, upsertBranchModule, toggleBranchModule } from "../../wiki/modules";
 import { previewWorldUpgrade, applyWorldUpgrade, resolveCanonProposal } from "../../wiki/proposals";
-import { deleteWikiArticle, currentArticle, safeNames, names, revisions, visibleDoc } from "../../wiki/compiler/articles";
+import { deleteWikiArticle, currentArticle, safeNames, names, revisions, visibleDoc, visibleText } from "../../wiki/compiler/articles";
 import { narrowedArticle } from "./shared-beliefs";
 import { perceivedRecord } from "./records";
 import { effective, lineage as kernelLineage } from "../../kernel/cow/read";
 import { blueprintRows } from "../../kernel/cow/projections";
 import { pov } from "../server/blueprint";
-import { allowed, noHiddenTwin, seatKeys, lineage, viewer, tier2Subfacets } from "../../wiki/search/scope";
+import { allowed, noHiddenTwin, seatKeys, lineage, viewer, requireOwner, tier2Subfacets } from "../../wiki/search/scope";
 import { branch, write, head, id, invalid, key, label, missing, one, page, revision, route, seq,
   shortId, slice, wire, world, type Context, type Route } from "../server/wire";
 import { position } from "./collections";
@@ -138,8 +138,15 @@ async function wiki(c: Context, q: Static<typeof read>) {
     const resolved=(q.placeId || v.seat) && (!q.tier || q.tier==="shared_belief")
       ? await wikiAttributions(sql,s,v,h.at,scene) : undefined;
     const rows = await sql`with ${lineage(sql,s,v,h.at)},
-      latest as (${revisions(sql,s)}), visible as (
-        select ${names(sql,v)},epistemic_tier,collection_id,state_seq,literary_turn_seq,tier3_scope
+      collections as (${shelf(sql,s,"collection",true)}), latest as (${revisions(sql,s)}), visible as (
+        select ${names(sql,v)},epistemic_tier,collection_id,state_seq,literary_turn_seq,tier3_scope,
+          coalesce(native_activation->>'presencePolicy','reference_only') presence_policy,
+          (${inEnabledCollection(sql)} and coalesce(native_activation->>'presencePolicy','reference_only')<>'reference_only') enabled,
+          ceil(octet_length(${v.omniscient ? sql`markdown_template` : visibleText(sql,v)})/4.0)::int estimated_tokens,
+          ${v.omniscient ? sql`array(select term from jsonb_array_elements_text(
+            coalesce(native_activation#>'{customKeywordRule,terms}',case when legacy_trigger_facet->>'retired' is distinct from 'true'
+              then legacy_trigger_facet->'primaryKeys' end,'[]'::jsonb)) with ordinality k(term,n) order by n limit 3)`
+            : sql`array[]::text[]`} keywords
           ${v.omniscient ? sql`,tier2_subfacet,needs_public_review,(retcon_fence is not null and
             not coalesce((retcon_fence->>'retracted')::boolean,false)) as has_retcon` : sql``}
         from latest where ${visibleDoc(sql,v)}
@@ -210,7 +217,15 @@ async function activation(c: Context, q: Static<typeof simulate>) {
   const offset=q.cursor ? result.activated.findIndex(a=>key(a)===q.cursor)+1 : 0;
   if (q.cursor && !offset) invalid();
   const {items,...page}=slice(result.activated.slice(offset),q.limit ?? 200,key,h.at,h.r,h.cut.asOfTurnSeq);
-  const reply={ ...result,...page,activated:items,partial:!!page.nextCursor,delivery:curateActivatedCanon(turnSeq,items),
+  // Only the Showrunner may link a simulated hit to the private shelf. Resolve
+  // winning article and book revisions once for this returned window.
+  const books=v.omniscient && items.length ? await sql`with ${lineage(sql,s,v,h.at)},
+    hits as (${revisions(sql,s,sql`a.slug=any(${items.map(a=>a.slug)}::text[])`)})
+    select h.slug,b.collection_id,b.title from hits h join (${collectionView(sql,s)}) b using(collection_id)
+    where not h.deleted limit ${items.length}` : [];
+  const bySlug=new Map(books.map(b=>[b.slug,{collectionId:b.collection_id,collectionTitle:b.title}]));
+  const activated=items.map(a=>({...a,...bySlug.get(a.slug)}));
+  const reply={ ...result,...page,activated,partial:!!page.nextCursor,delivery:curateActivatedCanon(turnSeq,items),
     estimatedTokens:result.zone2Tokens };
   const replyLimit=220 * 1024;
   const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
@@ -219,7 +234,7 @@ async function activation(c: Context, q: Static<typeof simulate>) {
   // Keep the simulator's triggers and token counts while removing duplicate article bodies.
   const compact={
     ...reply,
-    activated:items.map(a=>({...a,markdown:""})),
+    activated:activated.map(a=>({...a,markdown:""})),
     delivery:curateActivatedCanon(turnSeq,items,Object.fromEntries(items.map(a=>[a.slug,"drop_to_ref" as const]))),
     availableOnRequest:result.availableOnRequest.slice(0,64),
   };
@@ -484,9 +499,29 @@ export const library: Route[] = [
     return { ...result,headSeq:result.turnSeq };
   }),
   route("GET",collections,"owner",obj({...page,q:opt(str({maxLength:512}))}),async(c,q)=>{
-    const h=await head(c,q);
-    return {...await listWikiCollections(c.sql,scope(c,h),q.cursor,q.limit,q.q,h.at),
-      asOfStateSeq:h.at,asOfTurnSeq:h.cut.asOfTurnSeq,realityId:h.r};
+    const {sql}=c,h=await head(c,q),s=scope(c,h),limit=q.limit ?? 50;
+    // Count only winning revisions. A moved or deleted child masks the parent
+    // before the book filter. Preserve the single global enabled review count.
+    const rows=await sql`with ${lineage(sql,s,requireOwner(s),h.at)},
+      collections as materialized (${shelf(sql,s,"collection",true)}),
+      page as materialized (select collection_id,title,enabled,activation_rule from collections
+        where not deleted and collection_id>${q.cursor ?? ""}
+          ${q.q ? sql`and strpos(lower(title),lower(${q.q}))>0` : sql``} order by collection_id limit ${limit+1}),
+      latest as (${revisions(sql,s)}), counts as materialized (
+        select latest.collection_id,count(*)::int entries,count(*) filter(where needs_public_review)::int reviews,
+          count(*) filter(where needs_public_review and ${inEnabledCollection(sql)})::int enabled_reviews,
+          sum(ceil(octet_length(markdown_template)/4.0)) filter(where p.enabled and
+            native_activation->>'presencePolicy'<>'reference_only') tokens
+        from latest left join page p using(collection_id)
+        where not latest.deleted and (p.collection_id is not null or needs_public_review) group by latest.collection_id)
+      select p.*,entries,reviews,enabled_reviews,tokens,total from
+        (select coalesce(sum(enabled_reviews),0)::int total from counts) totals
+        left join page p on true left join counts using(collection_id) order by p.collection_id limit ${limit+1}`;
+    const items=rows.filter(r=>r.collection_id!=null).map(r=>({collectionId:r.collection_id,title:r.title,
+      enabled:r.enabled,archived:!r.enabled,activationRule:r.activation_rule,entryCount:r.entries ?? 0,
+      needsPublicReviewCount:r.enabled_reviews ?? 0,reviewCount:r.reviews ?? 0,activeTokens:Number(r.tokens ?? 0),
+      activeZone2Tokens:Number(r.tokens ?? 0)}));
+    return {...slice(items,limit,r=>r.collectionId,h.at,h.r,h.cut.asOfTurnSeq),needsPublicReviewCount:rows[0].total};
   }),
   route("GET",collections+"/:collectionId","owner",obj({ realityId:opt(id) }),async (c,q)=>wire(await getCollection(c,q))),
   route("POST",collections,"owner",obj({ ...collection,collectionId:opt(id),title:label }),async (c,q)=>{
