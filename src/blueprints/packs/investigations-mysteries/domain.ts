@@ -34,7 +34,7 @@ async function pinClue() {
     posY = board.nextRow;
     await bp.put("case_boards",board.boardId,{...board,nextRow:safe(posY + 1)});
   }
-  const pin = {...parent,pinId,sourceKind,sourceRef,title,excerptMd:excerptMd ?? old?.excerptMd,
+  const pin = {...parent,pinId,createdClockMs:old?.createdClockMs ?? clockMs,sourceKind,sourceRef,title,excerptMd:excerptMd ?? old?.excerptMd,
     posX:args.posX ?? old?.posX ?? 0,posY,status:"active",visibleToEntityIds:[parent.ownerEntityId]};
   return save("clue_pins",pinId,pin,"Pinned " + title + ".");
 }

@@ -1,13 +1,20 @@
 // CORE §§9, 15.4 and UX §13.3. Tenure, keys, maintenance and the link from a room to its storage.
-import { arr, bool, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
+import { arr, bool, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, link, natural, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
+import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { propertySource } from "./domain";
 
 const id = "properties-strongholds";
 export const v53Meta = {
+  verbAuthority: {
+    manage_access_key: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
+    update_security_posture: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
+    authorize_repair_upgrade: { authorityGrant: "property_access", authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
+    inspect_room_stash: { readOnlyInspection: true, authorityGrant: "property_access",
+      authorityTargets: [{ arg: "propertyId", tableId: "property_records" }] },
+  },
   epistemicLenses: ["last_known_turn", "personal", "active_office"], hostEngines: ["WorkspaceShell", "MapCanvas", "TransferAndSlotBoard"],
   suiteId: "properties", workspaceAppId: "atlas-maps",
   mapOverlayProjections: [{ layerId: "properties", label: "Properties", tableId: "property_records",
@@ -27,7 +34,7 @@ const fields = {
   label: text, kind: text, deed: opt(text), lease: opt(text), placeId: text, floorplanPlaceId: link,
   ownerEntityId: text, collectiveEntityId: link, securityPosture: posture,
   status: oneOf(["active","under_repair","vacant","retired"]),
-  geometry: opt(obj({ x: num(), y: num() })),
+  geometry: opt(mapGeometry),
 };
 const property = obj({ ...fields, propertyId: text, repairOrder: opt(text), authorizedByEntityId: opt(text) });
 const stashFields = { roomPlaceId: text, containerEntityId: text, label: text, restricted: bool() };
@@ -44,7 +51,8 @@ const propertyRef = record("propertyId", "property_records", "cascade");
 
 export const propertiesStrongholdsBlueprint = defineBlueprint({
   ...rules(id, "Properties and strongholds", "Manage deeds, leases, access, repairs and storage by room."),
-  components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + propertySource,
+  components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + mapGuestHelper + propertySource,
+  evolveState: 'row => input.tableId === "property_records" ? projectProperty(row) : row',
   tables: [
     defineBlueprintTable({ tableId: "property_records", schema: property, uniqueBy: "propertyId",
       indexMap: { ownerEntityId: "ownerEntityId", targetEntityId: "collectiveEntityId", placeId: "placeId",

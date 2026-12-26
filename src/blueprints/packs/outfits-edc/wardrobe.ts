@@ -69,31 +69,40 @@ async function updateItemCondition({garmentId,condition}) {
 // An explicit reach checks physical custody. A note or a saved link
 // never refreshes a last-known parent or reveals who might now hold it.
 const linkId=(actorId,itemId)=>JSON.stringify([actorId,itemId]);
-async function storageRight(actorId,path) {
+async function storageRight(actorId,path,vehicleId) {
   let cursor;
   do {
     const page=await bp.queryRelations({rootEntityIds:path,
       types:["legal_owner","presumed_owner","granted_use","leased_to","held_in_trust_for"],cursor,limit:50});
     for (const r of page.items) {
       if (!path.includes(r.toEntityId)) continue;
-      if (r.fromEntityId===actorId || await holdsOfficeIn(actorId,r.fromEntityId,"property_access",r.toEntityId))
+      if (r.fromEntityId===actorId || await holdsOfficeIn(actorId,r.fromEntityId,"property_access",r.toEntityId) ||
+          vehicleId && await holdsOfficeIn(actorId,r.fromEntityId,"fleet_dispatch",[r.toEntityId,vehicleId]))
         return true;
     }
     cursor=page.nextCursor;
   } while (cursor);
   return false;
 }
+async function aboardStorageVehicle(actor,vehicleId) {
+  const edge=actor.physicalParent;
+  if (edge?.mode==="inside") return edge.parentEntityId===vehicleId;
+  if (edge?.mode!=="at_place") return false;
+  return (await bp.readEntity(edge.pose.placeId))?.place?.mobileFrameEntityId===vehicleId;
+}
 async function reachFor(item,actor,except) {
   const path=[];
   let root=item;
   while (root && root.aliveOrIntact && root.presence!=="away" && !path.includes(root.entityId) &&
-    root.entityId!==except && ["item","container"].includes(root.kind)) {
+    root.entityId!==except && (["item","container"].includes(root.kind) || path.length && root.kind==="vehicle")) {
     if (path.length && root.attributes?.locked) break;
     path.push(root.entityId);
     const edge=root.physicalParent;
-    if (edge?.mode==="at_place" && edge.pose.placeId===actor.physicalParent?.pose?.placeId &&
-        edge.pose.realityId===actor.physicalParent.pose.realityId &&
-        await storageRight(actor.entityId,path)) return "local";
+    const vehicleId=root.kind==="vehicle" ? root.entityId : undefined;
+    const nearby=edge?.mode==="at_place" && edge.pose.placeId===actor.physicalParent?.pose?.placeId &&
+      edge.pose.realityId===actor.physicalParent.pose.realityId;
+    if ((nearby || vehicleId && await aboardStorageVehicle(actor,vehicleId)) &&
+        await storageRight(actor.entityId,path,vehicleId)) return "local";
     if (edge?.mode!=="inside") break;
     if (edge.parentEntityId===actor.entityId) return "held";
     root=await bp.readEntity(edge.parentEntityId);

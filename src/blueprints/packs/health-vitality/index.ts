@@ -8,12 +8,18 @@ import { healthSource } from "./domain";
 
 const id = "health-vitality";
 export const v53Meta = {
-  epistemicLenses: ["presumed_self", "wound_band"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  verbAuthority: {
+    log_rest_or_recovery: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
+    apply_treatment_or_medication: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
+    record_self_check: { authorityTargets: [{ arg: "conditionId", tableId: "condition_entries" }] },
+  },
+  epistemicLenses: ["personal", "presumed_self", "wound_band"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "vitality", workspaceAppId: "character-vitality-endeavors",
   mapOverlayProjections: [], artifactContracts: [], povAuthorityGrants: [],
   pressureEmitters: [{ emitterId: "felt_condition", tableId: "condition_entries", actorField: "actorEntityId",
-    lens: "presumed_self", templateKey: "felt_condition", fields: ["subjectiveSensation"],
-    requires: { discoveredByPov: true, status: ["active", "recovering"] } }],
+    lens: "personal", templateKey: "felt_condition", fields: ["subjectiveSensation"],
+    requires: { discoveredByPov: true, hidden: false, revealed: true,
+      lens: ["personal", "presumed_self"], status: ["active", "recovering"] } }],
 } as const satisfies PackV53Meta;
 
 const own = { actorEntityId: text, conditionId: text };
@@ -23,7 +29,8 @@ const facts = {
   severity: oneOf(["mild","moderate","severe","critical"]), visibleCue: opt(text), woundBand: opt(band),
   subjectiveSensation: text, discoveredByPov: bool(), status: oneOf(["active","recovering","resolved"]),
 };
-const condition = obj({ ...facts, conditionId: text, lens: oneOf(["legal_omniscient","presumed_self"]),
+const condition = obj({ ...facts, conditionId: text, hidden: opt(bool()), revealed: opt(bool()),
+  lens: oneOf(["legal_omniscient","presumed_self","personal"]),
   clockId: opt(text), label: text });
 const sign = obj({ observedEntityId: text, visibleCue: text, woundBand: opt(band), useGrants: names, label: text, observedClockMs: integer });
 const recovery = { label: text, segments: positive, nextCheckClockMs: opt(integer) };
@@ -36,6 +43,7 @@ const result = obj({ logId: text, conditionId: text, status: text, filled: opt(n
 export const healthVitalityBlueprint = defineBlueprint({
   ...rules(id, "Health and vitality", "Follow the signs you notice, the things you feel and the care you receive."),
   components: [], guestSource: guestTools + healthSource,
+  evolveState: 'row => input.tableId === "condition_entries" && row.conditionId ? conditionVisibility(row) : row',
   tables: [
     defineBlueprintTable({ tableId: "condition_entries", schema: union([condition,sign]), uniqueBy: "conditionId",
       indexMap: { ownerEntityId: "actorEntityId", targetEntityId: "observedEntityId", sortText: "label",

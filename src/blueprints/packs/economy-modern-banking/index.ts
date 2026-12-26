@@ -23,7 +23,7 @@ const facilityFields = {
   statementDay:opt(day),dueDay:opt(day),minPaymentBps:opt(bps),securedByEntityId:link,pairedNoteStoreId:link,
   autopayMode:text,creditScore:opt(natural),
 };
-const bankingFacility = obj({...facilityFields,facilityId:text,label:text,policyLabel:text,autopayLabel:text});
+const bankingFacility = obj({...facilityFields,facilityId:text,ownerEntityId:opt(text),label:text,policyLabel:text,autopayLabel:text});
 const payrollFields = {employerEntityId:text,employeeEntityId:text,flowId:link,payBasis:text,
   withholdingBps:opt(bps),employerMatchBps:opt(bps),tipsPerHourMinorUnits:opt(natural)};
 const payrollProfile = obj({...payrollFields,profileId:text,label:text,basisLabel:text,withholdingLabel:text,matchLabel:text});
@@ -45,6 +45,13 @@ const account = (field:string) => record(field,"accounts","restrict","economy-co
 const cardReceipt = obj({cardId:text,status:text,...limits});
 export const economyModernBankingV53Meta: PackV53Meta = {
   workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  verbAuthority: {
+    freeze_or_unfreeze_card: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
+    adjust_card_limit: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
+    manage_authorized_user: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
+    set_autopay_preference: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "facilityId", tableId: "banking_facilities" }] },
+    record_card_spend: { authorityTargets: [{ arg: "cardId", tableId: "payment_cards" }] },
+  },
   epistemicLenses: ["presumed_self", "bearer_access"], povAuthorityGrants: ["treasury_spend"],
   hostEngines: ["WorkspaceShell"],
   mapOverlayProjections: [],
@@ -65,7 +72,7 @@ export { economyModernBankingV53Meta as v53Meta };
 export const economyModernBankingBlueprint = defineBlueprint({
   id: "economy-modern-banking", semver: "2.1.0", title: "Cards & Credit",
   description: "Manage cards, authorized users and borrowing alongside the accounts they use.",
-  dependencies: [{blueprintId:"economy-core",semverRange:"^2.1.0"}],
+  dependencies: [{blueprintId:"economy-core",semverRange:"^2.0.0"}],
   defaultGranularity:"detailed", defaultRuleBindingPolicy:"log_and_reconcile",
   components:[], relations:[], archetypes:[], guidanceFragments:guidanceFragments("economy-modern-banking"), guestSource:guestTools+officeAuthorityGuestHelper+banking,
   salienceEmitters:[{emitterId:"card_pressure",maxSlotsPerActor:2}],
@@ -88,7 +95,7 @@ export const economyModernBankingBlueprint = defineBlueprint({
       refs:[record("cardId","payment_cards","cascade"),entity("actorEntityId")],
     }),
     defineBlueprintTable({tableId:"banking_facilities",schema:bankingFacility,uniqueBy:"accountId",
-      indexMap:{parentRecordId:"accountId",targetEntityId:"securedByEntityId",statusKey:"overdraftPolicy",sortText:"label"},
+      indexMap:{ownerEntityId:"ownerEntityId",parentRecordId:"accountId",targetEntityId:"securedByEntityId",statusKey:"overdraftPolicy",sortText:"label"},
       refs:[record("accountId","accounts","cascade","economy-core"),account("overdraftLinkStoreId"),
         account("pairedNoteStoreId"),entity("securedByEntityId","set_null")],
       omnibarIndex:{label:"label",subtitle:"policyLabel"}}),

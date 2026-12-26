@@ -8,6 +8,12 @@ import { socialSource } from "./domain";
 
 const id = "social-reputation";
 export const v53Meta = {
+  verbAuthority: {
+    record_personal_impression: { authorityTargets: [{ arg: "actorEntityId" }] },
+    trace_known_bridge: { readOnlyInspection: true },
+    flag_rumor_or_press_item: { authorityTargets: [{ arg: "recordId", tableId: "rumor_waves" },
+      { arg: "recordId", tableId: "press_items" }] },
+  },
   epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "reputation", workspaceAppId: "orgs-governance-people", mapOverlayProjections: [],
   graphCanvas: { mode: "network", tableId: "relationship_impressions", fromField: "observerEntityId",
@@ -33,9 +39,10 @@ const claim = { headline: text, claimText: text, status: oneOf(["circulating","d
 const privateFacts = { ...claim, originEntityId: opt(text), veracity: oneOf(["true","distorted","false","unknown"]) };
 const delivery = { lens: lit("legal_omniscient"), nextRecipientIndex: natural, hasMore: bool() };
 const subject = { scandalSubjectEntityId: opt(text) };
-const truth = obj({ ...privateFacts, ...subject, ...delivery, rumorId: text });
+const updated = { updatedClockMs: opt(integer) };
+const truth = obj({ ...privateFacts, ...subject, ...updated, ...delivery, rumorId: text });
 const personal = { observerEntityId: text, flagged: bool(), flagNote: opt(text) };
-const heard = obj({ ...claim, ...personal, ...subject, rumorId: text });
+const heard = obj({ ...claim, ...personal, ...subject, ...updated, rumorId: text });
 const article = { outletLabel: text, headline: text, summary: text, subjectEntityIds: names,
   tone: text, visibleToEntityIds: names, sourceArtifactId: opt(text) };
 const publication = { ...article, itemId: text, publishedClockMs: integer };
@@ -55,7 +62,7 @@ export const socialReputationBlueprint = defineBlueprint({
         numA: "standingScore", tags: "useGrants" }, refs: [entity("actorEntityId"),entity("collectiveOrPlaceId")],
       omnibarIndex: { label: "label", subtitle: "reputationLabel" } }),
     defineBlueprintTable({ tableId: "rumor_waves", schema: union([truth,heard]), uniqueBy: "rumorId",
-      indexMap: { ...observer, sortText: "headline", statusKey: "status" }, refs: [entity("observerEntityId"),entity("originEntityId")],
+      indexMap: { ...observer, sortText: "headline", sortNum: "updatedClockMs", statusKey: "status" }, refs: [entity("observerEntityId"),entity("originEntityId")],
       omnibarIndex: { label: "headline", subtitle: "status" } }),
     defineBlueprintTable({ tableId: "press_items", schema: press, uniqueBy: ["observerEntityId","sourceArtifactId"],
       indexMap: { ...observer, sortText: "headline", numA: "publishedClockMs", statusKey: "tone" },

@@ -1,6 +1,6 @@
 // CORE §§9.2–9.3, 15.3–15.4 and UX §13.3. Workspace and pressure
 // declarations are separate from the stored v2 bundle and its stable ID.
-import { obj, type Schema } from "@earendil-works/pi-schema";
+import { arr, num, obj, opt, type Schema } from "@earendil-works/pi-schema";
 import type { AuthorityGrantKind } from "../../kernel/types";
 import { text, type BlueprintVerbSpec } from "../sdk/schema";
 
@@ -14,6 +14,26 @@ export type V53WorkspaceAppId =
 
 export const MAP_SCALES = ["world_region", "settlement_compound", "interior_floorplan", "vehicle_vessel_interior"] as const;
 export const MAP_BACKINGS = ["vector_geometry", "illustrated_underlay", "geographic_tiles"] as const;
+
+// CORE §15.4. Keep metric poses separate from the projected, reader-scoped pin.
+const readers = arr(text, { uniqueItems: true });
+export const mapGeometry = obj({
+  x: num(), y: num(), label: opt(text), detail: opt(text), visibleToEntityIds: opt(readers),
+  entityId: opt(text), lastKnownBy: opt(readers),
+});
+export const mapGuestHelper = `
+function mapPoint(point,label,scope) {
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return;
+  return {x:point.x,y:point.y,label,detail:point.detail,...scope};
+}
+function placePoint(place,geometry,label) {
+  const point=geometry ?? place.physicalParent?.pose?.posM;
+  return mapPoint(point,geometry?.label ?? label,{
+    entityId:geometry?.entityId ?? place.entityId,
+    visibleToEntityIds:geometry?.visibleToEntityIds,lastKnownBy:geometry?.lastKnownBy,
+  });
+}
+`;
 
 export interface MapOverlayProjection {
   readonly layerId: string;
@@ -50,6 +70,8 @@ export type ArtifactContract = {
   readonly sourceField: "sourceArtifactId" | "sourceRef";
 } | {
   readonly archetype: "ReceiptLedger";
+  readonly witnessField?: "visibleToEntityIds";
+  readonly sourceField?: "sourceArtifactId";
   readonly artifactKind: string;
   readonly fields: readonly string[];
 });
@@ -60,9 +82,19 @@ export interface PackV53Meta {
   readonly suiteId: "material_economy" | "social_institutions" | "spatial_world" | "character_rules"
     | "properties" | "vitality" | "endeavors" | "communications" | "reputation" | "investigations" | "commitments";
   readonly artifactContracts: readonly ArtifactContract[];
+  readonly artifacts?: readonly ArtifactContract[];
   readonly mapOverlayProjections: readonly MapOverlayProjection[];
   readonly pressureEmitters: readonly MaterialPressureDescriptor[];
   readonly epistemicLenses: readonly Lens[];
+  readonly verbAuthority?: Readonly<Record<string, {
+    readonly authorityGrant?: OfficeAuthorityGrant;
+    readonly authorityTargets?: readonly {
+      readonly arg: string;
+      readonly tableId?: string;
+      readonly blueprintId?: string;
+    }[];
+    readonly readOnlyInspection?: boolean;
+  }>>;
   readonly povAuthorityGrants: readonly OfficeAuthorityGrant[];
   readonly hostEngines: readonly ("WorkspaceShell" | "TransferAndSlotBoard" | "ClockAndTrackGrid" |
     "ThreadedChannelDeck" | "MapCanvas" | "GraphCanvas")[];

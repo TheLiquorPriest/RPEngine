@@ -33,7 +33,7 @@ async function flagReport() {
   const readers = rumor ? item.heardByEntityIds : item.visibleToEntityIds;
   if (item.observerEntityId !== args.actorEntityId || !readers.includes(args.actorEntityId))
     throw Error("Choose a report you have received.");
-  await bp.put(table,args.recordId,{...item,flagged:args.flagged,flagNote:args.note});
+  await bp.put(table,args.recordId,{...item,...(rumor && {updatedClockMs:clockMs}),flagged:args.flagged,flagNote:args.note});
   return {output:{headline:item.headline,flagged:args.flagged},wordedSummary:(args.flagged ? "Flagged " : "Unflagged ") + item.headline + "."};
 }
 async function pendingDelivery(table,id) {
@@ -47,13 +47,13 @@ async function seedRumor() {
   if (args.heardByEntityIds) await fresh("rumor_waves",rumorId);
   const facts = args.heardByEntityIds ? args : await pendingDelivery("rumor_waves",rumorId);
   const {recipients,nextRecipientIndex,hasMore} = recipientBatch(facts.heardByEntityIds,facts.nextRecipientIndex);
-  const result = await save("rumor_waves",rumorId,{...facts,rumorId,lens:"legal_omniscient",nextRecipientIndex,hasMore},
+  const result = await save("rumor_waves",rumorId,{...facts,rumorId,updatedClockMs:clockMs,lens:"legal_omniscient",nextRecipientIndex,hasMore},
     hasMore ? "Rumor still spreading." : "Recorded a rumor.");
   for (const observerEntityId of recipients) {
     const copy = key("heard");
     // No observer learns a hidden subject's identity from the pressure predicate.
     const subject = observerEntityId === facts.scandalSubjectEntityId;
-    await bp.put("rumor_waves",copy,{rumorId:copy,observerEntityId,heardByEntityIds:[observerEntityId],
+    await bp.put("rumor_waves",copy,{rumorId:copy,updatedClockMs:clockMs,observerEntityId,heardByEntityIds:[observerEntityId],
       headline:facts.headline,claimText:facts.claimText,status:facts.status,flagged:false,
       scandalSubjectEntityId:subject ? observerEntityId : undefined});
     if (subject) {

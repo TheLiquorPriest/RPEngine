@@ -94,6 +94,12 @@ function progress(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: strin
 
 export const sheetsV53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  verbAuthority: {
+    tickClock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
+    advance_personal_clock: { authorityTargets: [{ arg: "clockId", tableId: "sheet_clocks" }] },
+    annotate_trait_or_note: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
+    invoke_signature_capability: { authorityTargets: [{ arg: "traitId", tableId: "sheet_traits" }] },
+  },
   epistemicLenses: ["personal"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   artifactContracts: [],

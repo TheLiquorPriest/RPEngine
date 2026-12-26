@@ -58,13 +58,16 @@ async function startProject() {
     nextStepClockMs:fields.periodMs && safe(clockMs + fields.periodMs)};
   return storeProject(p,"Started " + p.title + ".");
 }
-async function activeProject() {
+async function activeProject(budgetMinor) {
   const p = await find("endeavor_projects",args.projectId);
-  if (p.ownerEntityId !== args.actorEntityId || p.status !== "active") throw Error("Choose an active project of your own.");
+  if (p.status !== "active" || p.ownerEntityId !== args.actorEntityId &&
+      (!budgetMinor || args.materials?.length || !await holdsOfficeIn(args.actorEntityId,p.ownerEntityId,
+        "treasury_spend",p.projectId,budgetMinor,p.currency ?? args.currency)))
+    throw Error("Choose an active project you can manage.");
   return p;
 }
 async function allocate() {
-  const p = await activeProject();
+  const p = await activeProject(args.budgetMinor);
   if (!args.materials?.length && !args.budgetMinor) throw Error("Choose materials or funds to set aside.");
   if (args.currency && p.currency && args.currency !== p.currency) throw Error("Use the project currency.");
   p.currency ??= args.currency;

@@ -28,7 +28,15 @@ const possessionRefs = [entity("ownerEntityId","cascade"),entity("itemEntityId",
 
 export const outfitsEdcV53Meta: PackV53Meta = {
   workspaceAppId: "belongings-wardrobe", suiteId: "material_economy",
-  epistemicLenses: ["presumed_still_there"], povAuthorityGrants: ["property_access"],
+  verbAuthority: {
+    swap_outfit_preset: { authorityTargets: [{ arg: "loadoutId", tableId: "edc_loadouts" }] },
+    transfer_item_between_containers: { authorityGrant: "property_access",
+      authorityTargets: [{ arg: "toContainerId" }, { arg: "fromContainerId" }] },
+    equip_or_stow_edc: { authorityTargets: [{ arg: "itemEntityId" }] },
+    put_away_at_rest_spot: { authorityGrant: "property_access", authorityTargets: [{ arg: "restSpotContainerId" }] },
+    annotate_provenance: { authorityTargets: [{ arg: "itemEntityId" }] },
+  },
+  epistemicLenses: ["presumed_still_there"], povAuthorityGrants: ["property_access", "fleet_dispatch"],
   hostEngines: ["WorkspaceShell", "TransferAndSlotBoard"],
   artifactContracts: [],
   mapOverlayProjections: [],

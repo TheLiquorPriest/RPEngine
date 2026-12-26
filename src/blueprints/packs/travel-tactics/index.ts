@@ -1,7 +1,7 @@
 // CORE §§3.3, 9.3 #6 and UX §4. The grid is a projection of the metric
 // position. Route costs use time multipliers for terrain and weather.
 import { arr, bool, int, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
-import { MAP_BACKINGS, MAP_SCALES, povVerb, type PackV53Meta } from "../v53-domain";
+import { MAP_BACKINGS, MAP_SCALES, mapGeometry, mapGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { portalPermeabilitySchema } from "../../../kernel/types";
 import { defineBlueprint, defineBlueprintTable, text, type BlueprintBundle, type BlueprintViewSpecTemplate } from "../../sdk/schema";
 import { ParcelMapSchema, SpatialGeometryModeSchema as geometryMode } from "../../viewspec";
@@ -92,18 +92,26 @@ const mapContext = {
   tileSourceId:opt(text),
 };
 const mapAnchor = {actorEntityId:text,placeId:text,lastKnownTurn:int({minimum:0}),...mapContext};
-const pinFields = {...mapContext,placeId:text,label:text,point:opt(point)};
-const pin = obj({...mapAnchor,pinId:text,label:text,point:opt(point),note:opt(text)});
-const fog = obj({...mapAnchor,anchorZone:opt(text),observedPosition:opt(point)});
+const waypoint = obj({x:num(),y:num(),z:opt(num())});
+const pinFields = {...mapContext,placeId:text,label:text,point:opt(waypoint),geometry:opt(mapGeometry)};
+const pin = obj({...mapAnchor,pinId:text,label:text,point:opt(waypoint),geometry:opt(mapGeometry),note:opt(text)});
+const fog = obj({...mapAnchor,anchorZone:opt(text),observedPosition:opt(point),geometry:opt(mapGeometry)});
 const preferences = obj({actorEntityId:text,way:opt(way),hiddenLayers:arr(text,{uniqueItems:true})});
 export const travelTacticsV53Meta: PackV53Meta = {
   workspaceAppId: "atlas-maps", suiteId: "spatial_world",
+  verbAuthority: {
+    drop_waypoint: { authorityTargets: [{ arg: "actorId" }] },
+    measure_route_eta: { readOnlyInspection: true, authorityTargets: [{ arg: "routeId", tableId: "routes" }] },
+    annotate_known_place: { authorityTargets: [{ arg: "pinId", tableId: "map_pins" }] },
+    toggle_overlay_layer: { authorityTargets: [{ arg: "actorId" }] },
+    set_active_travel_mode: { authorityTargets: [{ arg: "actorId" }] },
+  },
   epistemicLenses: ["witnessed_only", "last_known_turn"], povAuthorityGrants: [],
   hostEngines: ["MapCanvas"],
   artifactContracts: [],
   mapOverlayProjections: [
-    {layerId:"waypoints",label:"My pins",tableId:"map_pins",geometryField:"point",placeRefField:"placeId",fogPolicy:"witnessed_only"},
-    {layerId:"fog",label:"Last seen",tableId:"fog_snapshots",geometryField:"observedPosition",placeRefField:"placeId",fogPolicy:"last_known_turn"},
+    {layerId:"waypoints",label:"My pins",tableId:"map_pins",geometryField:"geometry",placeRefField:"placeId",fogPolicy:"witnessed_only"},
+    {layerId:"fog",label:"Last seen",tableId:"fog_snapshots",geometryField:"geometry",placeRefField:"placeId",fogPolicy:"last_known_turn"},
   ],
   pressureEmitters: [],
 };
@@ -137,14 +145,22 @@ export const travelTacticsBlueprint: BlueprintBundle = defineBlueprint({
     povVerb("set_active_travel_mode","Choose how to travel","Set your usual travel mode for new journeys.",{way},preferences),
   ],
   viewSpecs: [panel("world.systems.workspace","journeys"),panel("world.atlas.lens","route"),panel("play.pov.folio","estimate")],
-  guestSource: kernelReads + pageSource + `
+  evolveState: 'row => ["map_pins","fog_snapshots"].includes(input.tableId) ? pinGeometry(row) : row',
+  guestSource: kernelReads + pageSource + mapGuestHelper + `
+function pinGeometry(row) {
+  const readers=[row.actorEntityId];
+  const geometry=mapPoint(row.geometry ?? row.point ?? row.observedPosition,row.label ?? row.anchorZone ?? "Last seen",
+    {entityId:row.placeId,visibleToEntityIds:readers,lastKnownBy:readers});
+  return {...row,geometry};
+}
 const sight = light => ({bright:120,dim:30,dark:0})[light];
 async function traveler(id) {
   const actor = await requireEntity(id,"person");
   if (!actor.aliveOrIntact || actor.presence==="away" || !actor.physicalParent?.pose) throw Error("Choose a traveler on the map.");
   return actor;
 }
-async function drop_waypoint({actorId,placeId,label,point,...context}) {
+async function drop_waypoint({actorId,placeId,label,point,geometry,...context}) {
+  if (point && geometry) throw Error("Choose one location for the pin.");
   const {scale,backing,imageAssetId,metersPerPixel,tileSourceId}=context;
   if ((backing==="illustrated_underlay")!==!!imageAssetId || !!imageAssetId!==!!metersPerPixel ||
       (backing==="geographic_tiles")!==!!tileSourceId)
@@ -153,23 +169,24 @@ async function drop_waypoint({actorId,placeId,label,point,...context}) {
   const id=keyFor(actorId,placeId,scale,backing);
   let sighting=(await bp.get("fog_snapshots",id))?.data;
   if (pose.placeId===placeId) {
-    sighting={...context,actorEntityId:actorId,placeId,lastKnownTurn:snapshot.asOfTurnSeq,
-      anchorZone:pose.anchorZone,observedPosition:pose.posM};
+    sighting=pinGeometry({...context,actorEntityId:actorId,placeId,lastKnownTurn:snapshot.asOfTurnSeq,
+      anchorZone:pose.anchorZone,observedPosition:pose.posM});
     await bp.put("fog_snapshots",id,sighting);
   }
   if (sighting?.actorEntityId!==actorId || sighting.placeId!==placeId ||
       sighting.imageAssetId!==imageAssetId || sighting.tileSourceId!==tileSourceId)
     throw Error("Mark a place you have seen on this map.");
   const pinId=keyFor(actorId,snapshot.asOfStateSeq+1,Math.random());
-  const output={...context,pinId,placeId,label,point:point ?? sighting.observedPosition,actorEntityId:actorId,
-    lastKnownTurn:sighting.lastKnownTurn};
+  const position=geometry ? {x:geometry.x,y:geometry.y} : point ?? sighting.observedPosition;
+  const output=pinGeometry({...context,pinId,placeId,label,point:position,geometry,actorEntityId:actorId,
+    lastKnownTurn:sighting.lastKnownTurn});
   await bp.put("map_pins",pinId,output);
   return {output,wordedSummary:"Marked "+label};
 }
 async function annotate_known_place({actorId,pinId,note}) {
   const pin=(await bp.get("map_pins",pinId))?.data;
   if (pin?.actorEntityId!==actorId) throw Error("Choose a pin on your map.");
-  const output={...pin,note};
+  const output=pinGeometry({...pin,note});
   await bp.put("map_pins",pinId,output);
   return {output,wordedSummary:"Updated "+pin.label};
 }

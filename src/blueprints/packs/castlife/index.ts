@@ -106,6 +106,12 @@ const retinueMember = obj({
 });
 export const castlifeV53Meta: PackV53Meta = {
   workspaceAppId: "orgs-governance-people", suiteId: "social_institutions",
+  verbAuthority: {
+    assign_retinue_task: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
+    adjust_wages_or_provisions: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
+    set_escort_or_watch: { authorityGrant: "roster_assign", authorityTargets: [{ arg: "retinueId", tableId: "retinue_members" }] },
+    check_schedule: { readOnlyInspection: true, authorityTargets: [{ arg: "entityId" }] },
+  },
   epistemicLenses: ["personal", "active_office", "witnessed_only"], povAuthorityGrants: ["roster_assign"],
   hostEngines: ["WorkspaceShell"],
   artifactContracts: [],

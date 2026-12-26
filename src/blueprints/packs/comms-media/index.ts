@@ -7,8 +7,16 @@ import { officeAuthorityGuestHelper, recipientBatchGuestHelper, type PackV53Meta
 import { commsSource } from "./domain";
 
 const id = "comms-media";
+// Paper documents remain linkable to correspondence without an automatic inbox delivery.
 const archetypes = ["MessageThread","PaperDocument","TransmissionLog","BroadcastClip"] as const;
 export const v53Meta = {
+  verbAuthority: {
+    draft_and_queue_message: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" },
+      { arg: "deviceId", tableId: "comm_devices" }] },
+    mark_thread_read: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }] },
+    mute_or_pin_channel: { authorityTargets: [{ arg: "threadId", tableId: "channel_threads" }] },
+    broadcast_org_notice: { authorityGrant: "comms_broadcast", authorityTargets: [{ arg: "collectiveEntityId" }] },
+  },
   epistemicLenses: ["personal", "witnessed_only", "active_office"], hostEngines: ["WorkspaceShell", "ThreadedChannelDeck"],
   suiteId: "communications", workspaceAppId: "comms-broadcasts", mapOverlayProjections: [],
   artifactContracts: archetypes.map(archetype => ({
@@ -17,7 +25,7 @@ export const v53Meta = {
   })),
   pressureEmitters: [{ emitterId: "unread_alert", tableId: "channel_threads", actorField: "ownerEntityId",
     lens: "personal", templateKey: "unread_alert", fields: ["title", "unreadCount"],
-    requires: { muted: false, unreadCount: { minValue: 1 } } }],
+    requires: { threadStatus: "unread", muted: false, unreadCount: { minValue: 1 } } }],
   povAuthorityGrants: ["comms_broadcast"],
 } as const satisfies PackV53Meta;
 
@@ -33,12 +41,14 @@ const contactFields = { deviceId: text, targetEntityId: text, displayName: text,
 const contact = obj({ ...contactFields, ownerEntityId: text, contactId: text });
 const newThread = { deviceId: text, title: text, participantEntityIds: witnesses };
 const thread = obj({ ...newThread, threadId: text, ownerEntityId: text, medium,
-  unreadCount: natural, muted: bool(), pinned: bool(), lastMessageClockMs: integer });
+  unreadCount: natural, mutedUnreadCount: opt(natural), muted: bool(), pinned: bool(), lastMessageClockMs: integer,
+  threadStatus: oneOf(["muted","unread","clear"]), visibleToEntityIds: opt(onlyReader) });
 const delivery = oneOf(["queued","sent","delivered","read"]);
 const message = obj({
-  messageId: text, threadId: text, ownerEntityId: text, senderEntityId: text, visibleToEntityIds: onlyReader,
+  messageId: text, threadId: text, ownerEntityId: text, senderEntityId: opt(text), fromEntityId: opt(text), visibleToEntityIds: onlyReader,
   threadTitle: text, body: text, status: delivery, clockMs: integer, sourceArtifactId: opt(text), messageIndex: opt(natural),
-  inboxState: oneOf(["unread","read","outgoing"]),
+  inboxState: oneOf(["unread","read","outgoing"]), messageState: oneOf(["queued","unread","read","sent"]),
+  turnSeq: opt(natural), beatIndex: opt(natural),
 });
 const notice = { outletLabel: text, medium: text, headline: text, body: text, audienceScope: text };
 const published = { ...notice, broadcastId: text, collectiveEntityId: opt(text), status: lit("published"),
@@ -57,6 +67,9 @@ const deviceRef = record("deviceId","comm_devices","cascade");
 export const commsMediaBlueprint = defineBlueprint({
   ...rules(id,"Messages and broadcasts","Keep contacts, send messages and follow the news on your devices."),
   components: [], guestSource: guestTools + officeAuthorityGuestHelper + recipientBatchGuestHelper + commsSource,
+  evolveState: "evolveInbox",
+  hooks: [{ hookId: "syncExtractedArtifact", event: "onEvent", eventFilter: "artifact.extracted",
+    hookClass: "advisory", minGranularity: "narrative", priority: 20, handlerSource: "syncExtractedArtifact" }],
   tables: [
     defineBlueprintTable({ tableId: "comm_devices", schema: device, uniqueBy: "deviceId",
       indexMap: { ...ownerIndex, targetEntityId: "itemEntityId", sortText: "label", statusKey: "status" },
@@ -65,12 +78,12 @@ export const commsMediaBlueprint = defineBlueprint({
       indexMap: { ...ownerIndex, targetEntityId: "targetEntityId", parentRecordId: "deviceId", sortText: "displayName" },
       refs: [deviceRef,entity("ownerEntityId"),entity("targetEntityId")], omnibarIndex: { label: "displayName", subtitle: "handle" } }),
     defineBlueprintTable({ tableId: "channel_threads", schema: thread, uniqueBy: "threadId",
-      indexMap: { ...ownerIndex, parentRecordId: "deviceId", sortText: "title", numA: "lastMessageClockMs", numB: "unreadCount" },
+      indexMap: { ...ownerIndex, parentRecordId: "deviceId", sortText: "title", statusKey: "threadStatus", numA: "lastMessageClockMs", numB: "unreadCount" },
       refs: [deviceRef,entity("ownerEntityId")], omnibarIndex: { label: "title", subtitle: "medium" } }),
     defineBlueprintTable({ tableId: "message_records", schema: message, uniqueBy: ["threadId","sourceArtifactId","messageIndex"],
-      indexMap: { ...ownerIndex, parentRecordId: "threadId", targetEntityId: "senderEntityId", statusKey: "inboxState",
+      indexMap: { ...ownerIndex, parentRecordId: "threadId", statusKey: "messageState",
         numA: "clockMs", numB: "messageIndex", sortText: "threadTitle" },
-      refs: [record("threadId","channel_threads","cascade"),entity("ownerEntityId"),entity("senderEntityId")],
+      refs: [record("threadId","channel_threads","cascade"),entity("ownerEntityId"),entity("senderEntityId"),entity("fromEntityId")],
       omnibarIndex: { label: "threadTitle", subtitle: "status" } }),
     defineBlueprintTable({ tableId: "message_witnesses", audiences: ["gm_steward"], uniqueBy: "messageId",
       schema: obj({ messageId: text, lens: lit("legal_omniscient"), visibleToEntityIds: witnesses }),
@@ -82,7 +95,8 @@ export const commsMediaBlueprint = defineBlueprint({
   ],
   verbs: [
     verb("draft_and_queue_message","Queue a message","Keep the message on your device until it goes out.","pov_actor",
-      union([obj({ ...inThread, body: text }),obj({ ...newThread, actorEntityId: text, body: text })]),message,"queueMessage"),
+      obj({ actorEntityId: text, body: text, threadId: opt(text), deviceId: opt(text), title: opt(text),
+        participantEntityIds: opt(witnesses) }),message,"queueMessage"),
     verb("mark_thread_read","Mark as read","Mark the next unread messages on this device as read.","pov_actor",
       obj(inThread),thread,"markRead"),
     verb("mute_or_pin_channel","Change alerts","Mute a conversation or pin it for quick access.","pov_actor",

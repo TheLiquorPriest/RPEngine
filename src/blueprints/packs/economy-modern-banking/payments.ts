@@ -87,6 +87,7 @@ async function manageAccount(actorId,accountId) {
     throw Error("This account is unavailable.");
   // A capped mandate cannot authorize an open-ended limit or delegate new rights.
   await requireAuthority(actorId,a.collectiveEntityId ?? a.ownerEntityId,"treasury_spend",accountId,undefined,a.currency);
+  return a;
 }
 async function managedCard(actorId,cardId,holderOnly=false) {
   const card=await getCard(cardId);
@@ -118,10 +119,10 @@ async function manage_authorized_user({actorId,cardId,userEntityId,status,monthl
 }
 async function set_autopay_preference({actorId,facilityId,autopayMode}) {
   const terms=await find("banking_facilities",facilityId);
-  await manageAccount(actorId,terms.accountId);
+  const account=await manageAccount(actorId,terms.accountId);
   if (terms.autopayMode===autopayMode) throw Error("Choose a different payment preference.");
   const autopayLabel=labelFor(autopayMode);
-  await bp.put("banking_facilities",facilityId,{...terms,autopayMode,autopayLabel});
+  await bp.put("banking_facilities",facilityId,{...terms,ownerEntityId:account.ownerEntityId,autopayMode,autopayLabel});
   return {output:{facilityId,autopayMode},wordedSummary:"Automatic payments · "+autopayLabel};
 }
 async function record_card_spend({actorId,...payment}) {
@@ -185,7 +186,7 @@ async function upsertBankingFacility(args) {
   const facilityId=args.facilityId ?? old?.facilityId ?? key("facility");
   if (!old) await fresh("banking_facilities",facilityId);
   else if (facilityId!==old.facilityId) throw Error("Choose the existing terms for this account.");
-  const data={...old,...args,facilityId};
+  const data={...old,...args,facilityId,ownerEntityId:a.ownerEntityId};
   if (data.overdraftPolicy==="sweep" && !data.overdraftLinkStoreId) throw Error("Choose an account to cover overdrafts.");
   for (const id of [data.overdraftLinkStoreId,data.pairedNoteStoreId]) {
     if (!id) continue;

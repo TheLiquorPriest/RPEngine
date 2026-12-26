@@ -1,5 +1,11 @@
 // CORE §§9.2, 15.3–4. A deadline changes urgency. Only a witnessed outcome can settle a promise.
 export const oathSource = `
+function projectVow(c) {
+  const revealed = c.lens === "presumed_self";
+  const visibleToEntityIds = revealed ? [c.holderEntityId] : [];
+  const geometry = mapPoint(c.geometry,c.title,{entityId:c.placeId,visibleToEntityIds,lastKnownBy:visibleToEntityIds});
+  return {...c,hidden:!revealed,revealed,geometry};
+}
 function horizon(c) {
   const known = c.lens === "presumed_self";
   return {horizonId:"commitment:" + c.commitmentId,kind:c.kind === "quest_thread" ? "quest" : "thread",
@@ -12,6 +18,7 @@ async function storeVow(c,summary) {
   if (c.geometry && !c.placeId) throw Error("Choose a place for the map marker.");
   if (c.kind.startsWith("favor_") && (!c.counterpartyEntityId || c.counterpartyEntityId === c.holderEntityId))
     throw Error("Choose who owes or holds this favor.");
+  c = projectVow(c);
   c.pendingDueClockMs = c.status === "active" && !c.overdue ? c.dueClockMs : undefined;
   c.pressureGroup = c.lens === "presumed_self" && c.status === "active" && c.dueClockMs != null
     ? (c.kind.startsWith("favor_") ? "favor_due" : "vow_due") : undefined;
@@ -31,6 +38,9 @@ async function registerQuest() {
     throw Error("Choose a hidden commitment of this holder to reveal.");
   if (!discoveredByHolder && fields.publicVisibility) throw Error("Keep a hidden quest private.");
   if (old && old.dueClockMs !== fields.dueClockMs) throw Error("Preserve the original deadline on discovery.");
+  // Only a steward may derive a pin from a disclosed place. A personal
+  // promise cannot turn a place identifier into new spatial knowledge.
+  if (fields.placeId && !fields.geometry) fields.geometry = (await bp.readEntity(fields.placeId))?.physicalParent?.pose?.posM;
   // Only the explicitly disclosed terms cross into the holder's journal.
   return storeVow({...fields,commitmentId,status:old?.status ?? "active",overdue:old?.overdue ?? false,
     lens:discoveredByHolder ? "presumed_self" : "legal_omniscient"},
@@ -38,7 +48,7 @@ async function registerQuest() {
 }
 async function activeVow(personal) {
   const c = await find("commitment_records",args.commitmentId);
-  if (c.status !== "active" || personal && (c.holderEntityId !== args.actorEntityId || c.lens !== "presumed_self"))
+  if (c.status !== "active" || personal && (c.holderEntityId !== args.actorEntityId || c.hidden || c.revealed === false || c.lens !== "presumed_self"))
     throw Error("Choose an active commitment you hold.");
   return c;
 }
@@ -72,12 +82,12 @@ async function deadlines() {
   for (const c of await dueBatch("commitment_records","pendingDueClockMs",16)) {
     c.overdue = true;
     delete c.pendingDueClockMs;
-    await bp.put("commitment_records",c.commitmentId,c);
+    await bp.put("commitment_records",c.commitmentId,projectVow(c));
     horizonUpdates.push(horizon(c));
   }
   for (const emitterId of ["favor_due","vow_due"]) {
     const c = await firstDeadline("commitment_records",emitterId);
-    if (c?.lens === "presumed_self") salienceSignals.push({actorId,emitterId,
+    if (c?.lens === "presumed_self" && !c.hidden && c.revealed !== false) salienceSignals.push({actorId,emitterId,
       text:c.title + " · " + (c.overdue ? "overdue" : "due")});
   }
   const hasMore = (await dueBatch("commitment_records","pendingDueClockMs",1)).length > 0;

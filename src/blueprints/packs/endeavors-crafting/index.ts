@@ -3,14 +3,21 @@ import { arr, bool, lit, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, integer, names, natural, panel, positive, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
-import { tickGuestHelper, type PackV53Meta } from "../v53-domain";
+import { officeAuthorityGuestHelper, tickGuestHelper, type PackV53Meta } from "../v53-domain";
 import { endeavorSource } from "./domain";
 
 const id = "endeavors-crafting";
 export const v53Meta = {
-  epistemicLenses: ["personal"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
+  verbAuthority: {
+    start_endeavor: { authorityTargets: [{ arg: "actorEntityId" }] },
+    allocate_materials_or_budget: { authorityGrant: "treasury_spend",
+      authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
+    assign_collaborator: { authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
+    log_downtime_step: { authorityTargets: [{ arg: "projectId", tableId: "endeavor_projects" }] },
+  },
+  epistemicLenses: ["personal", "active_office"], hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   suiteId: "endeavors", workspaceAppId: "character-vitality-endeavors",
-  mapOverlayProjections: [], artifactContracts: [], povAuthorityGrants: [],
+  mapOverlayProjections: [], artifactContracts: [], povAuthorityGrants: ["treasury_spend"],
   pressureEmitters: [
     { emitterId: "endeavor_deadline", tableId: "endeavor_projects", actorField: "ownerEntityId", lens: "personal",
       templateKey: "endeavor_deadline", fields: ["title", "dueClockMs"], requires: { status: "active", dueClockMs: { present: true } } },
@@ -44,7 +51,7 @@ const own = { projectId: text, actorEntityId: text };
 
 export const endeavorsCraftingBlueprint = defineBlueprint({
   ...rules(id, "Projects and crafting", "Plan work, gather supplies, share tasks and see what remains."),
-  components: [], guestSource: guestTools + tickGuestHelper + endeavorSource,
+  components: [], guestSource: guestTools + officeAuthorityGuestHelper + tickGuestHelper + endeavorSource,
   tables: [
     defineBlueprintTable({ tableId: "endeavor_projects", schema: project, uniqueBy: "projectId",
       indexMap: { ownerEntityId: "ownerEntityId", placeId: "workshopPlaceId", statusKey: "status",

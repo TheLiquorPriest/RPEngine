@@ -3,7 +3,7 @@
 import { bool, lit, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
 import { entity, guestTools, link, names, natural, record, verb } from "../economy-core/authoring";
-import { officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
+import { mapGeometry, mapGuestHelper, officeAuthorityGuestHelper, povVerb, type PackV53Meta } from "../v53-domain";
 import { travel } from "./travel";
 import { vehicleViews } from "./views";
 
@@ -18,15 +18,20 @@ const vehicleFields = {
   interiorPlaceId:link,odometerKm:opt(capacity),registrationNote:opt(text),useGrants:opt(names),
   fuelCapacity:opt(positive),fuelPerKm:opt(positive),wearPerKm:opt(capacity),cruiseSpeedKph:opt(positive),
 };
-const coordinates = obj({x:num(),y:num(),z:num()});
-// The optional lens lets v52 records evolve without treating a grant as
-// evidence of having seen a vehicle. All objective writes carry this lens.
-const fleet = obj({...vehicleFields,vehicleRecordId:text,statusLabel:text,placeLabel:text,seized:bool(),
-  position:opt(coordinates),lastKnownTurn:opt(natural),lens:opt(lit("legal_omniscient"))});
-const sighting = obj({sightingId:text,vehicleRecordId:text,vehicleEntityId:text,ownerEntityId:text,
+const coordinates = obj({x:num(),y:num(),z:opt(num())});
+const observation = {
   label:text,propulsion:vehicleFields.propulsion,observedPlaceId:text,observedPlaceLabel:text,
-  observedTurnSeq:natural,observedClockMs:num(),fuelPct:pct,conditionPct:pct,statusLabel:text,geometry:opt(coordinates)});
-const witnessed = {witnessedByEntityIds:opt(names)};
+  observedTurnSeq:natural,observedClockMs:num(),fuelPct:pct,conditionPct:pct,statusLabel:text,
+};
+const sighting = obj({...observation,sightingId:text,vehicleRecordId:text,vehicleEntityId:text,ownerEntityId:text,
+  geometry:mapGeometry,visibleToEntityIds:names});
+// Evolve runs on one row at a time. Freeze the old projection before the
+// objective record moves. A later grant cannot inherit this observation.
+const initialSighting = obj({...observation,position:opt(coordinates),visibleToEntityIds:names});
+const fleet = obj({...vehicleFields,vehicleRecordId:text,statusLabel:text,placeLabel:text,seized:bool(),
+  position:opt(coordinates),lastKnownTurn:opt(natural),lens:opt(lit("legal_omniscient")),initialSighting:opt(initialSighting)});
+const witnesses = {visibleToEntityIds:opt(names)};
+const witnessed = {...witnesses,witnessedByEntityIds:opt(names)};
 const compartmentFields = {vehicleRecordId:text,label:text,capacityKg:capacity,locked:bool()};
 const compartment = obj({...compartmentFields,compartmentId:text,itemEntityIds:names,loadKg:capacity,lockLabel:text,itemLabel:text});
 const boarding = {vehicleRecordId:text,actorEntityId:text,role:oneOf(["driver","passenger","crew"])};
@@ -35,14 +40,22 @@ const passenger = obj({...boarding,seatAssignmentId:text,status:oneOf(["boarded"
 const vehicle = {vehicleRecordId:text};
 const fleetRef = record("vehicleRecordId","fleet_records","cascade");
 
+const fleetAuthority = { authorityGrant: "fleet_dispatch",
+  authorityTargets: [{ arg: "vehicleRecordId", tableId: "fleet_records" }] } as const;
 const ride = obj({...vehicle,ownerEntityId:text});
 const selectedRide = {vehicleRecordId:opt(text)};
+const serviceReceipt = obj({...vehicle,fuelPct:pct,conditionPct:pct});
 const tripFields = {...selectedRide,destinationPlaceId:text,distanceKm:positive,note:opt(text)};
 const trip = obj({...tripFields,...vehicle,tripId:text,ownerEntityId:text,driverEntityId:text,fromPlaceId:text,
   worldClockMs:num(),turn:natural,fuelUsedPct:opt(pct),odometerKm:opt(capacity)});
 export const vehiclesV53Meta: PackV53Meta = {
   workspaceAppId: "fleet-transit", suiteId: "spatial_world",
   epistemicLenses: ["last_known_turn", "active_office", "personal"], povAuthorityGrants: ["fleet_dispatch"],
+  verbAuthority: {
+    select_active_ride: fleetAuthority, board_or_disembark: fleetAuthority, dispatch_driver: fleetAuthority,
+    request_vehicle_dispatch: fleetAuthority, refuel_or_maintain: fleetAuthority, log_fuel_and_wear: fleetAuthority,
+    log_trip: fleetAuthority, record_vehicle_sighting: fleetAuthority,
+  },
   hostEngines: ["MapCanvas", "WorkspaceShell"],
   artifactContracts: [],
   mapOverlayProjections: [
@@ -61,8 +74,8 @@ export { vehiclesV53Meta as v53Meta };
 export const vehiclesBlueprint = defineBlueprint({
   id:"vehicles",semver:"2.1.0",dependencies:[],title:"Fleet & Travel",
   description:"Manage travel, passengers, cargo, fuel and repairs.",
-  defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+travel,
-  evolveState:'row => input.tableId === "fleet_records" ? {...row,lens:"legal_omniscient"} : row',
+  defaultGranularity:"simulation",defaultRuleBindingPolicy:"log_and_reconcile",guestSource:guestTools+officeAuthorityGuestHelper+mapGuestHelper+travel,
+  evolveState:"evolveVehicle",
   guidanceFragments:[
     {fragmentId:"vehicles-actor",audiences:["pov_actor"],loadCondition:"scene_entity_present",
       markdownPath:".skills/blueprints/fragments/vehicles-actor.md"},
@@ -101,27 +114,33 @@ export const vehiclesBlueprint = defineBlueprint({
   verbs:[
     povVerb("select_active_ride","Choose my ride","Use this vehicle as your current ride.",vehicle,ride),
     povVerb("board_or_disembark","Board or disembark","Take a seat or leave at the current stop.",
-      {...selectedRide,action:oneOf(["board","disembark"]),role:opt(boarding.role)},passenger),
+      {...selectedRide,...witnesses,action:oneOf(["board","disembark"]),role:opt(boarding.role)},passenger),
     povVerb("dispatch_driver","Dispatch a driver","Send a vehicle with its driver to a destination.",
-      {...tripFields,driverEntityId:text},trip),
+      {...tripFields,...witnesses,driverEntityId:text},trip),
+    povVerb("request_vehicle_dispatch","Request a driver","Send a driver from a known stop.",
+      {...tripFields,...witnesses,driverEntityId:text},trip),
     povVerb("refuel_or_maintain","Refuel or repair","Replenish fuel or repair damage at a stop.",
-      {...selectedRide,action:oneOf(["refuel","repair"]),amountPct:positive},obj({...vehicle,fuelPct:pct,conditionPct:pct})),
-    povVerb("log_trip","Log a trip","Drive to a stop and record the journey and fuel used.",tripFields,trip),
+      {...selectedRide,...witnesses,action:oneOf(["refuel","repair"]),amountPct:positive},serviceReceipt),
+    povVerb("log_fuel_and_wear","Log fuel and wear","Record fuel used and wear you noticed at a stop.",
+      {...selectedRide,...witnesses,fuelUsedPct:opt(pct),wearPct:opt(pct)},serviceReceipt),
+    povVerb("record_vehicle_sighting","Record a sighting","Remember a vehicle at this stop or record a report you received.",
+      {...vehicle,...witnesses,position:opt(coordinates),report:opt(obj(observation))},sighting),
+    povVerb("log_trip","Log a trip","Drive to a stop and record the journey and fuel used.",{...tripFields,...witnesses},trip),
     verb("registerVehicle","Register a vehicle","Record the vehicle, its home, running costs and capacity.",
-      obj({...vehicleFields,...witnessed,vehicleRecordId:opt(text),creatorEntityId:opt(text)}),fleet),
+      obj({...vehicleFields,...witnessed,position:opt(coordinates),vehicleRecordId:opt(text),creatorEntityId:opt(text)}),fleet),
     verb("boardPassenger","Board","Take an available place on a nearby vehicle.",
       obj({...boarding,...witnessed,seatAssignmentId:opt(text)}),passenger),
     verb("disembarkPassenger","Disembark","Leave at the current stop.",obj({...vehicle,...witnessed,actorEntityId:text}),passenger),
     verb("refuelOrCharge","Refuel or charge","Replenish fuel or battery power as a percentage of capacity.",
       obj({...vehicle,...witnessed,actorEntityId:opt(text),amountPct:positive}),fleet),
     verb("moveVehicle","Travel","Take the vehicle and everyone aboard to their destination.",
-      obj({...vehicle,...witnessed,destinationPlaceId:text,distanceKm:positive,fuelUsedPct:opt(pct),driverEntityId:opt(text)}),fleet),
+      obj({...vehicle,...witnessed,position:opt(coordinates),destinationPlaceId:text,distanceKm:positive,fuelUsedPct:opt(pct),driverEntityId:opt(text)}),fleet),
     verb("setCompartment","Manage cargo space","Add storage or adjust capacity and locks.",
       obj({...compartmentFields,compartmentId:opt(text)}),compartment),
     verb("stashInCompartment","Load cargo","Move an item into an unlocked compartment.",
       obj({compartmentId:text,itemEntityId:text,actorEntityId:opt(text)}),compartment),
     verb("serviceVehicle","Manage vehicle","Record a purchase, damage, repair or seizure.",
-      obj({...vehicle,...witnessed,action:oneOf(["purchase","damage","repair","seize"]),amountPct:opt(positive),buyerEntityId:opt(text),note:opt(text)}),fleet),
+      obj({...vehicle,...witnessed,actorEntityId:opt(text),action:oneOf(["purchase","damage","repair","seize"]),amountPct:opt(positive),buyerEntityId:opt(text),note:opt(text)}),fleet),
   ],
   hooks:[{hookId:"vehicleMaintenance",event:"onPeriodTick",priority:20,scheduleId:"vehicle_daily",
     minGranularity:"simulation",handlerSource:"async (input, bp) => maintain(input.event)"}],

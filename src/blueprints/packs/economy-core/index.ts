@@ -83,14 +83,36 @@ const contract_record = obj({
   contractId: text, partyEntityIds: parties, ...contractTerms, status: oneOf(["proposed","signed","expired","terminated"]),
   signedPartyEntityIds: opt(names),
 });
+// Receipt text is evidence of what someone saw. Its account reference
+// never joins a reader to an account, a posting or a balance.
+const receipt = obj({
+  receiptId: text, sourceArtifactId: text, ownerEntityId: text, visibleToEntityIds: arr(text,{minItems:1,maxItems:1}),
+  accountId: opt(text), title: text, currency: opt(text), amountMinor: opt(integer), summary: text,
+  clockMs: integer, turnSeq: natural, beatIndex: natural,
+});
+const receiptArtifact = { archetype: "ReceiptLedger", artifactKind: "receipt", tableId: "receipt_evidence",
+  witnessField: "visibleToEntityIds", sourceField: "sourceArtifactId",
+  fields: ["receiptId","sourceArtifactId","ownerEntityId","visibleToEntityIds","accountId","title","summary",
+    "currency","amountMinor","clockMs","turnSeq","beatIndex"] } as const;
 const flowReceipt = obj({ flowId: text, status: text, paidAhead: opt(bool()) });
 
 export const economyCoreV53Meta: PackV53Meta = {
   workspaceAppId: "finances-holdings", suiteId: "material_economy",
+  verbAuthority: {
+    transfer_funds: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "sourceAccountId", tableId: "accounts" }] },
+    pay_obligation: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "flowId", tableId: "recurring_flows" }] },
+    log_purchase_expense: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "accountId", tableId: "accounts" }] },
+    sign_or_amend_contract: { authorityGrant: "treasury_spend",
+      authorityTargets: [{ arg: "partyEntityId" }, { arg: "contractId", tableId: "contracts" }] },
+    calibrate_vague_note: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "accountId", tableId: "accounts" }] },
+    dispute_obligation: { authorityGrant: "treasury_spend", authorityTargets: [{ arg: "flowId", tableId: "recurring_flows" }] },
+  },
   epistemicLenses: ["presumed_self"], povAuthorityGrants: ["treasury_spend"],
   hostEngines: ["WorkspaceShell"],
   mapOverlayProjections: [],
+  artifacts: [receiptArtifact],
   artifactContracts: [
+    receiptArtifact,
     { archetype: "ReceiptLedger", artifactKind: "posting", tableId: "journal_postings",
       fields: ["memo", "amountLabel", "currency", "worldClockMs"] },
   ],
@@ -110,6 +132,12 @@ export const economyCoreBlueprint = defineBlueprint({
   components: [], relations: [], archetypes: [], guidanceFragments: guidanceFragments("economy-core"), guestSource: guestTools + officeAuthorityGuestHelper + books,
   salienceEmitters: [{emitterId:"material_pressure",maxSlotsPerActor:3}],
   tables: [
+    defineBlueprintTable({
+      tableId: "receipt_evidence", schema: receipt, uniqueBy: ["sourceArtifactId","ownerEntityId"],
+      audiences: ["pov_actor","gm_steward"], refs: [entity("ownerEntityId")],
+      indexMap: { ownerEntityId: "ownerEntityId", sortNum: "clockMs", sortText: "title" },
+      omnibarIndex: { label: "title", subtitle: "summary" },
+    }),
     defineBlueprintTable({
       tableId: "contracts", schema: contract_record, uniqueBy: "contractId",
       indexMap: { tags: "partyEntityIds", statusKey: "status", sortText: "title",
@@ -195,6 +223,8 @@ export const economyCoreBlueprint = defineBlueprint({
       obj({...transferFields,fxRate:num({exclusiveMinimum:0})}),result),
   ],
   hooks: [
+    { hookId:"recordExtractedReceipt", event:"onEvent", eventFilter:"artifact.extracted", hookClass:"advisory",
+      priority:20, minGranularity:"narrative", handlerSource:"recordExtractedReceipt" },
     { hookId:"settleFlows", event:"onPeriodTick", priority:0, scheduleId:"payday_1_15", minGranularity:"narrative",
       handlerSource:"async (input, bp) => settleFlows(input.event)" },
     { hookId:"reviewEstate", event:"onEntityDeath", priority:0, minGranularity:"narrative",

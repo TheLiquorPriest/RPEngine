@@ -1,12 +1,16 @@
 // CORE §§9.2, 15.4. A deed and the linked site are both valid scopes for access.
 export const propertySource = `
+function projectProperty(p) {
+  const readers = [p.ownerEntityId];
+  return {...p,geometry:mapPoint(p.geometry,p.label,{entityId:p.placeId,visibleToEntityIds:readers,lastKnownBy:readers})};
+}
 async function managed() {
   const p = await find("property_records", args.propertyId);
   if (p.status === "retired") throw Error("This property is no longer in use.");
   if (p.ownerEntityId !== args.actorEntityId &&
       !await holdsOfficeIn(args.actorEntityId,p.collectiveEntityId ?? p.ownerEntityId,"property_access",[p.propertyId,p.placeId]))
     throw Error("You need permission to manage this property.");
-  return p;
+  return projectProperty(p);
 }
 async function manageAccess() {
   const p = await managed();
@@ -46,11 +50,12 @@ async function registerProperty() {
   if (old && (fields.ownerEntityId !== old.ownerEntityId || fields.placeId !== old.placeId ||
       fields.collectiveEntityId !== old.collectiveEntityId))
     throw Error("Keep the same owner, group and site when updating a property.");
-  await live(fields.placeId,"place");
+  const place = await live(fields.placeId,"place");
   if (fields.floorplanPlaceId) await live(fields.floorplanPlaceId,"place");
   await live(fields.ownerEntityId,"person","collective");
   if (fields.collectiveEntityId) await live(fields.collectiveEntityId,"collective");
-  const property = {...fields,propertyId};
+  const geometry = fields.geometry ?? old?.geometry ?? place.physicalParent?.pose?.posM;
+  const property = projectProperty({...fields,propertyId,geometry});
   if (old?.repairOrder && fields.status === "under_repair") {
     property.repairOrder = old.repairOrder;
     property.authorizedByEntityId = old.authorizedByEntityId;

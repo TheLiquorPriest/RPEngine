@@ -1,6 +1,34 @@
 // CORE §§3.3, 9.1–9.3. Guest arithmetic is integral until the final display.
 // The sender is credited and the recipient debited. A payable is credit-normal.
 export const books = `
+async function recordExtractedReceipt() {
+  const data=event.data;
+  if (data?.archetype!=="ReceiptLedger") return {};
+  const {sourceArtifactId,participants,title,payload,transcript,clockMs,turnSeq,beatIndex}=data;
+  const visible=participants?.visibleToEntityIds;
+  if (!Array.isArray(visible) || !visible.length) return {};
+  const text=value=>typeof value==="string" && value.trim() ? value : undefined;
+  if (!text(sourceArtifactId) || visible.some(id=>!text(id))) throw Error("Check the receipt and its witnesses.");
+  const summary=text(payload?.summary) ?? text(transcript) ?? text(payload?.memo) ?? text(title);
+  if (!summary) throw Error("The receipt needs a description.");
+  const facts={sourceArtifactId,title,summary,clockMs,turnSeq,beatIndex,accountId:text(payload?.accountId),
+    currency:text(payload?.currency),amountMinor:payload?.amountMinor == null ? undefined : safe(payload.amountMinor)};
+  const readers=[...new Set(visible)];
+  let copies=0;
+  for (let i=0;i<readers.length;i+=50) {
+    const owners=readers.slice(i,i+50);
+    const ids=owners.map(id=>JSON.stringify(["receipt",sourceArtifactId,id]));
+    const existing=new Set();
+    for await (const item of rows("receipt_evidence",{recordId:ids})) existing.add(item.receiptId);
+    for (const [index,ownerEntityId] of owners.entries()) {
+      const receiptId=ids[index];
+      if (existing.has(receiptId)) continue;
+      await bp.put("receipt_evidence",receiptId,{...facts,receiptId,ownerEntityId,visibleToEntityIds:[ownerEntityId]});
+      copies++;
+    }
+  }
+  return {output:{sourceArtifactId,copies},wordedSummary:"Receipt copies recorded · "+copies};
+}
 const system = a => a.kind === "clearing" || a.kind === "fx_clearing";
 const normal = a => a.kind === "payable" ? -1 : 1;
 const institution = a => a.collectiveEntityId ?? a.ownerEntityId;

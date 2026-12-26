@@ -1,13 +1,19 @@
 // CORE §15.4, API §13.1 and UX §13.3. The board stores only its owner's notes and links.
 import { arr, num, obj, oneOf, opt } from "@earendil-works/pi-schema";
 import { defineBlueprint, defineBlueprintTable, text } from "../../sdk/schema";
-import { entity, guestTools, natural, panel, record } from "../economy-core/authoring";
+import { entity, guestTools, integer, natural, panel, record } from "../economy-core/authoring";
 import { ledger, rules, verb, workspaceAudiences } from "../sheets/authoring";
 import type { PackV53Meta } from "../v53-domain";
 import { investigationSource } from "./domain";
 
 const id = "investigations-mysteries";
 export const v53Meta = {
+  verbAuthority: {
+    pin_clue_to_caseboard: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
+    link_evidence_nodes: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
+    log_hypothesis_or_contradiction: { authorityTargets: [{ arg: "boardId", tableId: "case_boards" }] },
+    archive_solved_lead: { authorityTargets: [{ arg: "pinId", tableId: "clue_pins" }] },
+  },
   epistemicLenses: ["personal", "witnessed_only"], hostEngines: ["WorkspaceShell", "GraphCanvas"],
   suiteId: "investigations", workspaceAppId: "caseboard-vows-calendar", mapOverlayProjections: [],
   graphCanvas: { mode: "caseboard", tableId: "clue_pins", edgeTableId: "evidence_edges",
@@ -25,7 +31,7 @@ const own = { boardId: text, actorEntityId: text };
 const parent = { boardId: text, ownerEntityId: text };
 const clue = { sourceKind: oneOf(["chronicle_beat","diegetic_artifact","wiki_article","entity","manual"]),
   sourceRef: text, title: text, excerptMd: opt(text), posX: num(), posY: num() };
-const pin = obj({ ...parent, ...clue, pinId: text, status: oneOf(["active","archived"]),
+const pin = obj({ ...parent, ...clue, pinId: text, createdClockMs: opt(integer), status: oneOf(["active","archived"]),
   visibleToEntityIds: arr(text,{minItems:1,maxItems:1}) });
 const relation = { fromPinId: text, toPinId: text, label: text,
   relationKind: oneOf(["supports","contradicts","timeline","suspect","alibi","motive"]) };
@@ -43,7 +49,7 @@ export const investigationsMysteriesBlueprint = defineBlueprint({
       indexMap: { ownerEntityId: "ownerEntityId", statusKey: "status", sortText: "title" },
       refs: [entity("ownerEntityId")], omnibarIndex: { label: "title", subtitle: "focusQuestion" } }),
     defineBlueprintTable({ tableId: "clue_pins", schema: pin, uniqueBy: "pinId",
-      indexMap: { ...index, sortText: "title", statusKey: "status" }, refs, omnibarIndex: { label: "title" } }),
+      indexMap: { ...index, sortText: "title", sortNum: "createdClockMs", statusKey: "status" }, refs, omnibarIndex: { label: "title" } }),
     defineBlueprintTable({ tableId: "evidence_edges", schema: edge, uniqueBy: ["boardId","fromPinId","toPinId","relationKind"],
       indexMap: { ...index, sortText: "label", statusKey: "relationKind" },
       refs: [...refs,record("fromPinId","clue_pins","cascade"),record("toPinId","clue_pins","cascade")],

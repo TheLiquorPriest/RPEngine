@@ -86,6 +86,15 @@ function dossier(hostSlot: BlueprintViewSpecTemplate["hostSlot"], specId: string
 
 export const d20V53Meta: PackV53Meta = {
   workspaceAppId: "character-vitality-endeavors", suiteId: "character_rules",
+  verbAuthority: {
+    rollCheck: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+    rollSavingThrow: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+    spendSpellSlot: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+    completeRest: { authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+    prepare_trial_stance: { authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }] },
+    toggle_situational_modifier: { authorityTargets: [{ arg: "actorId", tableId: "ability_profiles" }] },
+    preview_odds: { readOnlyInspection: true, authorityTargets: [{ arg: "entityId", tableId: "ability_profiles" }] },
+  },
   epistemicLenses: ["personal"], povAuthorityGrants: [],
   hostEngines: ["WorkspaceShell", "ClockAndTrackGrid"],
   artifactContracts: [],

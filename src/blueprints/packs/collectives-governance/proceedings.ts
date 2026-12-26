@@ -17,8 +17,14 @@ async function adoptCharter(args) {
   if (!old) await fresh("charters",charterId);
   else if (charterId!==old.charterId) throw Error("This group already has a charter.");
   const charter={status:"active",voteBasis:"members",...old,...args,charterId};
-  if (charter.headquartersPlaceId && (await bp.readEntity(charter.headquartersPlaceId))?.kind!=="place")
-    throw Error("Choose a place for the headquarters.");
+  if (charter.headquartersPlaceId) {
+    const site=await live(charter.headquartersPlaceId,"place");
+    const previous=old?.headquartersPlaceId===site.entityId ? old.geometry : undefined;
+    charter.geometry=placePoint(site,args.geometry ?? previous,charter.label);
+  } else {
+    if (args.geometry) throw Error("Choose a place for the headquarters.");
+    delete charter.geometry;
+  }
   return save("charters",charterId,charter,"Adopted "+charter.label);
 }
 const officePower=g=>typeof g==="string" ? {kind:g} : g;
@@ -57,11 +63,13 @@ async function assignOffice(args) {
 }
 async function publishLaw(args) {
   await activeCharter(args.collectiveEntityId);
-  await live(args.placeId,"place");
+  const place=await live(args.placeId,"place");
   const lawId=args.lawId ?? key("law");
   const old=(await bp.get("jurisdiction_laws",lawId))?.data;
   if (old && old.collectiveEntityId!==args.collectiveEntityId) throw Error("Select a law of this group.");
-  return save("jurisdiction_laws",lawId,{...args,lawId},"Published "+args.title);
+  const previous=old?.placeId===place.entityId ? old.geometry : undefined;
+  const geometry=placePoint(place,args.geometry ?? previous,args.title);
+  return save("jurisdiction_laws",lawId,{...args,lawId,geometry},"Published "+args.title);
 }
 async function issue_office_directive({actorId,...fields}) {
   const office=await find("offices",fields.officeId);

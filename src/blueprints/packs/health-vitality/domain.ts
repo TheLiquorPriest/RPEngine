@@ -1,12 +1,18 @@
 // CORE §§9.1–2, 15.3. Hidden conditions have no visible child rows. Signs carry only the witnessed surface.
 export const healthSource = `
+function conditionVisibility(c) {
+  const revealed = c.discoveredByPov === true;
+  return {...c,hidden:!revealed,revealed,lens:revealed ? "personal" : "legal_omniscient"};
+}
 async function ownCondition(allowHidden) {
   const c = await find("condition_entries",args.conditionId);
-  if (!c.conditionId || c.actorEntityId !== args.actorEntityId || (!allowHidden && !c.discoveredByPov))
+  if (!c.conditionId || c.actorEntityId !== args.actorEntityId || (!allowHidden &&
+      (!c.discoveredByPov || c.hidden || c.revealed === false || c.lens === "legal_omniscient")))
     throw Error("Choose one of your known conditions.");
   return c;
 }
 async function writeCondition(c, recovery) {
+  c = conditionVisibility(c);
   if (recovery && !c.discoveredByPov) throw Error("Start recovery when the condition is discovered.");
   if (recovery || c.clockId) {
     const old = c.clockId && await find("recovery_clocks",c.clockId);
@@ -30,8 +36,7 @@ async function recordCondition() {
   const old = (await bp.get("condition_entries",conditionId))?.data;
   if (old && (!old.conditionId || old.actorEntityId !== facts.actorEntityId || old.discoveredByPov && !facts.discoveredByPov))
     throw Error("Keep the same person and preserve what they have learned.");
-  const c = {...facts,conditionId,label:labelFor(facts.kind),
-    lens:facts.discoveredByPov ? "presumed_self" : "legal_omniscient",clockId:old?.clockId};
+  const c = {...facts,conditionId,label:labelFor(facts.kind),clockId:old?.clockId};
   if (witnessedByEntityIds?.length && (!facts.discoveredByPov || !facts.visibleCue))
     throw Error("Only share a visible sign of a known condition.");
   // A later, unseen change cannot erase or update another person's last observation.
@@ -45,7 +50,7 @@ async function recordCondition() {
 async function revealCondition() {
   const c = await ownCondition(true);
   if (c.discoveredByPov) throw Error("This condition is already known.");
-  return writeCondition({...c,discoveredByPov:true,lens:"presumed_self",
+  return writeCondition({...c,discoveredByPov:true,
     subjectiveSensation:args.subjectiveSensation ?? c.subjectiveSensation},args.recovery);
 }
 async function recordCare(treatmentLabel,appliedByEntityId,steps,note,sensation) {
@@ -65,7 +70,7 @@ async function recordCare(treatmentLabel,appliedByEntityId,steps,note,sensation)
     if (steps) c.status = complete ? "resolved" : "recovering";
   }
   if (sensation) c.subjectiveSensation = sensation;
-  if (steps || sensation) await bp.put("condition_entries",c.conditionId,c);
+  if (steps || sensation) await bp.put("condition_entries",c.conditionId,conditionVisibility(c));
   const logId = key("care");
   await bp.put("treatment_logs",logId,{logId,conditionId:c.conditionId,actorEntityId:c.actorEntityId,
     treatmentLabel,appliedByEntityId,clockMs,note});
