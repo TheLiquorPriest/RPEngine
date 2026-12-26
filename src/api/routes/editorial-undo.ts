@@ -25,7 +25,7 @@ export async function undoEditorial(tx:TransactionSql,c:Context,receiptId:string
   }
   const inverse=parent.before_slice.undo;
   if (inverse?.path==="/guidance/artifacts/content")
-    await restoreSupplement(tx,c,inverse.method,inverse.body,h.n);
+    return restoreSupplement(tx,c,inverse.method,inverse.body,h.n,parent.before_slice.name);
   let cursor:string|undefined,canon=false;
   for (;;) {
     const rows:import("postgres").Row[]=await tx`select r.receipt_id,r.state_seq,r.op_kind,r.before_slice,r.after_slice,

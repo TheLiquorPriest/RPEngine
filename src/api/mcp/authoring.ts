@@ -47,7 +47,8 @@ export function guidanceWrites(routes: Route[]): Write[] {
     name:"guidance.restore_quarantined", description:"Restore archived guidance at its original layer with an explicit composition mode.",
     schema:fields(schemaFor(routes,branch+quarantine,"POST",obj({mode})),{artifactId:id,mode}),
     async prepare(c,{artifactId,...input}) {
-      const [row] = await c.sql`select layer,rel_path,content,off_flag,mode,quarantine_reason,md5(content) revision from rpe_v5.rpe_guidance_artifact
+      const [row] = await c.sql`select artifact_id,layer,rel_path,content,off_flag,mode,quarantine_reason,quarantined_at,
+        md5(content) revision from rpe_v5.rpe_guidance_artifact
         where artifact_id=${String(artifactId)} and (layer,world_id,branch_id) in
           (('global','',''),('world',${c.w},''),('branch',${c.w},${c.b})) and not deleted limit 1 for update`;
       if (!row) missing();
@@ -56,11 +57,10 @@ export function guidanceWrites(routes: Route[]): Write[] {
       const after = {mode:input.mode,content:row.content};
       const apply = checked(routes,c,branch+quarantine,input,"POST",{artifactId:String(artifactId)});
       return change("Restore "+row.rel_path+" as "+(input.mode==="append" ? "a supplement." : "a full override."),
-        row.rel_path,{layer:row.layer,mode:row.mode,revision:row.revision,archived:true},after,apply,result=>{
-          const expectedRevision = result.revision ?? row.revision;
-          return {path:content,method:"PUT",body:{...guidanceScope(c),layer:layerFor(row.layer),path:row.rel_path,
-            off:true,mode:row.mode,expectedRevision}};
-        });
+        row.rel_path,{layer:row.layer,mode:row.mode,revision:row.revision,archived:true},after,apply,
+        result=>({path:content,method:"PUT",body:{...guidanceScope(c),layer:layerFor(row.layer),path:row.rel_path,
+          off:true,mode:row.mode,expectedRevision:row.revision,undoRestore:{artifactId:row.artifact_id,
+            quarantinedAt:Number(row.quarantined_at),restoredAt:result.restoredAt,restoredMode:result.mode}}}));
     },
   }];
 }

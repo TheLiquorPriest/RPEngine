@@ -75,6 +75,8 @@ export function projectSystem(viewer:Viewer,path:string,data:unknown):unknown {
     return clean(result);
   }
   if (path.startsWith("/integrations/pending-requests")) {
+    if (Array.isArray(result.results))
+      return { approvedCount: result.approvedCount, conflictCount: result.conflictCount, results: result.results };
     const safe=(q:Record<string,unknown>)=>({requestId:q.requestId,status:q.status,createdAt:q.createdAt,
       sourceProtocol:q.sourceProtocol,actionName:"External request"});
     return Array.isArray(result.items)?{items:result.items.map(safe),nextCursor:result.nextCursor}:safe(result);

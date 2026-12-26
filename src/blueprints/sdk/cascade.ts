@@ -50,6 +50,26 @@ type Invocation = BlueprintInvocation | HookInvocation;
 type Active = BlueprintMount & { bundle: BlueprintBundle };
 type Journal = Omit<NonNullable<Delta["journal"]>,"result"> & { receiptId:string; audience:BlueprintAudience };
 
+// CORE §15.6.6. Only the complete JSON shipped in 2.1.0 and 2.0.0 may
+// delegate before an upgrade. PostgreSQL jsonb need not retain key order.
+const PRIOR_SHIPPED_FIRST_PARTY_DIGESTS = new Map([
+  ["economy-core", new Set([
+    "f13d57eef19569ce2748dea1134aaa6456e8f0f6703b511624b633b4305c418c",
+    "4dc986b0ba8dc8d9411db5003da937a8dfbdea099f5e8d0708d8f19eb49f6372",
+  ])],
+  ["economy-modern-banking", new Set([
+    "d68f6076aa9bf24484d9e248db2183ec22375eb7901eefa12ce8e8342916ed1c",
+    "5ba4f073f3e6b5de5808c35272d9fddf7b422e0a7154701e89ff814cbcc27d8a",
+  ])],
+]);
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(v => v === undefined ? "null" : canonicalJson(v)).join(",") + "]";
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).filter(k => rec[k] !== undefined).sort();
+  return "{" + keys.map(k => JSON.stringify(k) + ":" + canonicalJson(rec[k])).join(",") + "}";
+}
+
 const levels = { off:0,narrative:1,detailed:2,simulation:3 };
 const compare = (a: string,b: string)=>a<b ? -1 : a>b ? 1 : 0;
 function orderHooks(active: Active[]) {
@@ -147,7 +167,10 @@ async function execute(tx: TransactionSql, c: Cut, q: Invocation, all: Blueprint
   function firstParty(bundle:BlueprintBundle) {
     if (!verified.has(bundle)) {
       const shipped=FIRST_PARTY_BLUEPRINT_MAP.get(bundle.id);
-      verified.set(bundle,!!shipped && Bun.deepEquals(bundle,JSON.parse(JSON.stringify(shipped))));
+      const prior=PRIOR_SHIPPED_FIRST_PARTY_DIGESTS.get(bundle.id);
+      verified.set(bundle,!!shipped && Bun.deepEquals(bundle,JSON.parse(JSON.stringify(shipped))) ||
+        !!prior && prior.has(new Bun.CryptoHasher("sha256")
+          .update(canonicalJson(JSON.parse(JSON.stringify(bundle)))).digest("hex")));
     }
     return verified.get(bundle)!;
   }

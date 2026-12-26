@@ -148,8 +148,10 @@ export async function execute(daemon: RphDaemonHandle, supervisor: KernelSupervi
         : await dispatchWorker(input);
     if (path==="/integrations/pending-requests/batch-approve")
       return await finishBatch(c,result as Parameters<typeof finishBatch>[1]);
-    if (path===branch+"/guidance/quarantine/:artifactId/restore")
-      await providers.invalidateGuidance((result as {guidanceRevision:string}).guidanceRevision);
+    // The actor has committed before the owner tells live sessions to reload.
+    if ((path===branch+"/guidance/quarantine/:artifactId/restore" || path===branch+"/receipts/:receiptId/undo") &&
+        result && typeof result==="object" && "guidanceRevision" in result && result.guidanceRevision!=null)
+      await c.owner?.providers.invalidateGuidance(String(result.guidanceRevision));
     if (handBack) return await handBack(result);
     if (method === "DELETE" && (path === branch || path === world) || params.rehearsalId && method==="POST" && !create) {
       const { archiveSessions, ...reply } = result as { archiveSessions:string[] };

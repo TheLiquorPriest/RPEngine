@@ -456,6 +456,14 @@ export async function swipeTurn(sql: Sql, ask: Swipe) {
     if (carry) await syncLived(tx,target,previous,0);
     await activate(tx,target,"swipe",head.lastTurnSeq,carry ? 0 : undefined);
     await commitRetellFilings(tx,target,rewrite.beats);
+    if (scope.run?.unplayedNote) {
+      const path="layer-4/unplayed-horizon-"+turnSeq+".md",body=scope.run.unplayedNote;
+      await tx`INSERT INTO rpe_v5.rpe_workspace_artifact(world_id,branch_id,scope_kind,rel_path,state_seq,owner_seat_id,
+        visibility,content_inline,byte_size,content_sha256,metadata_jsonb,updated_at)
+        VALUES(${worldId},${branchId},'window_desk',${path},${head.stateSeq},'lead','company',${body},
+          ${Buffer.byteLength(body)},${new Bun.CryptoHasher("sha256").update(body).digest("hex")},
+          ${json(tx,{windowName:"author-notebook",partName:path,turnSeq,takeId:target.takeId})},${Date.now()})`;
+    }
     ask.signal?.throwIfAborted();
     return { ...target, prngSeed: seed, mode: carry ? "play_carry" : "afresh", outcomes, feedback };
   });

@@ -213,9 +213,9 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
     }};
   await run.claims?.acquire(claimKeys({placeIds:places,actorIds:players.map(p=>p.seatId)}));
   await host.prepareCompany!(plan);
-  if (continuing && !line && plan.company?.movements.length!==1) throw problem("invalid_workflow",409);
+  if (continuing && plan.workflow!=="line" && plan.company?.movements.length!==1) throw problem("invalid_workflow",409);
   async function* rewrite() {
-    for (const part of parts) yield part;
+    for (const part of plan.parts) yield part;
     for await (const beat of await host.play(plan)) yield beat;
   }
   const completed:DraftBeat[]=[];
@@ -233,15 +233,16 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
         host.context.abortSignal?.throwIfAborted();
       });
     } : undefined,
-    pacing:table.length ? "full_table_before_release" : "stream_on_beat",lineSeat:lineId && "character:"+lineId,verifyLine:host.verifyLine,
+    pacing:table.length ? "full_table_before_release" : "stream_on_beat",
+    lineSeat:plan.lineActorId && "character:"+plan.lineActorId,verifyLine:host.verifyLine,
     validSeatIds:new Set(cast.map(p=>p.entityId)),
     async finalize(beat,index,source) {
       beat.placeId??=run.scenePlaceId ?? places[0];
       beat.entryPoints??={...plan.entries};
       beat.sceneFocalizerActorId??=plan.focalizer;
       if (source.playerSeatId && source.prose!==beat.prose) violation();
-      if (lineActor && !beat.speakerSpans?.length)
-        beat.speakerSpans=[{speakerEntityId:lineActor.entityId,start:0,end:beat.prose.length}];
+      if (plan.workflow==="line" && plan.lineActorId && !beat.speakerSpans?.length)
+        beat.speakerSpans=[{speakerEntityId:plan.lineActorId,start:0,end:beat.prose.length}];
       if (!source.playerSeatId) await run.checkMandates(beat,cast);
       agency(beat,cast,players,consulted,source.playerSeatId ? source : undefined,run.approved);
       beat.witnesses=await projectWitnesses(sql,ref,beat,stateSeq);
@@ -261,9 +262,12 @@ export async function retell(sql:Sql,host:RphTurnHost,run:CompanyRun,worldId:str
   if (run.workflowId!=="auto") await run.fence();
   for (const filing of run.filings.values()) {
     if (run.atCutoff && filing.beatIndex>run.cutoffAfterBeatIndex!) continue;
-    const beat=draft.beats[filing.beatIndex];
+    // Movements start at one after the player parts. Keep the same offset
+    // for the draft lookup and the promise stored against the new take.
+    const index = filing.beatIndex > 0 ? plan.parts.length + filing.beatIndex - 1 : filing.beatIndex;
+    const beat=draft.beats[index];
     if (!beat) throw problem("invalid_promise");
-    (beat.filings??=[]).push({...filing,beatIndex:filing.beatIndex+(continuing?suffix[0].beat_index+1:from)});
+    (beat.filings??=[]).push({...filing,beatIndex:index+(continuing?suffix[0].beat_index+1:from)});
   }
   return draft.beats;
 }

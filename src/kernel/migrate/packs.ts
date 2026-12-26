@@ -38,6 +38,11 @@ function labelFor(status:string) {
   return status.charAt(0).toUpperCase()+status.slice(1).replaceAll("_"," ");
 }
 
+function payrollStatus(f:Doc) {
+  const status=String(f.status ?? "active");
+  return {status,statusLabel:status==="retired" ? "Retired" : "Active"};
+}
+
 function accountKind(raw:string) {
   if (raw==="business_checking") return "checking";
   if (raw==="money_market" || raw==="brokerage") return "savings";
@@ -257,7 +262,7 @@ export async function component(c:Scope,pack:string,kind:string,id:string,data:D
     placeLabel:f.placeLabel ?? f.place ?? f.placeId,status:f.status ?? "parked",seized:!!f.seized};
   else if (table==="payroll_profiles") {
     const basis=f.payBasis ?? f.pay_basis ?? f.cadence ?? f.schedule;
-    value={...value,profileId:id,employeeEntityId:text(f.employeeEntityId ?? f.workerEntityId ?? f.employee ?? f.worker) ?? owner,
+    value={...value,...payrollStatus(f),profileId:id,employeeEntityId:text(f.employeeEntityId ?? f.workerEntityId ?? f.employee ?? f.worker) ?? owner,
       employerEntityId:text(f.employerEntityId ?? f.employer ?? f.business),payBasis:basis,basisLabel:basis,
       withholdingBps:f.withholdingBps ?? f.withholding_bps,employerMatchBps:f.employerMatchBps ?? f.match_bps,
       tipsPerHourMinorUnits:f.tipsPerHourMinorUnits ?? f.tips_per_hour};
@@ -346,6 +351,8 @@ export async function projectRecords(tx:Tx,sample:()=>void) {
     last=r.rev_id;
     const d=r.data_jsonb, spec=catalog.get(r.blueprint_id+":"+r.table_id);
     // Native revisions restored from v50 bypass component().
+    if (!r.deleted && r.blueprint_id==="economy-modern-banking" && r.table_id==="payroll_profiles")
+      Object.assign(d,payrollStatus(d));
     if (!r.deleted && r.blueprint_id==="economy-modern-banking" && r.table_id==="payment_cards" && d.status)
       d.statusLabel ??= labelFor(d.status);
     if (!r.deleted && r.blueprint_id==="economy-core" &&

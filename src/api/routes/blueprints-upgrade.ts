@@ -8,7 +8,8 @@ import { ALL_FIRST_PARTY_BLUEPRINTS, FIRST_PARTY_BLUEPRINT_MAP, STARTER_WORLD_MA
   blueprintLabel as human, blueprintValue as display, BlueprintAudienceSchema, BlueprintBundleSchema, BlueprintEventSchema, ViewSpecDocumentSchema, ViewSpecV3DocumentSchema,
   VIEW_SPEC_V2_HOST_SLOTS, queryRecordsAt,hydrateViewSpecV2, readOnlyView, pinnedScope, configureBlueprint,
   type ViewerMembrane, type ViewSpecV2HostSlot, approvalPolicySchema, bindHostSlotViewSpecs, readBlueprintMounts, readBlueprintArchetypes,
-  mountBlueprintOp, mountFirstPartyOp,firstPartyUpgradeAvailable, mountFirstParty, executeBlueprintGuestOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
+  mountBlueprintOp, mountFirstPartyOp, firstPartyUpgradeAvailable, firstPartyOrder, upgradeFirstParty, mountFirstParty,
+  executeBlueprintGuestOp, validateBlueprintOp, blueprintSandboxOp, previewBlueprintEvolutionOp,
   commitBlueprintEvolutionOp, draftBlueprintChangeOp, seedBlueprintFromFrictionOp, type BlueprintBundle, type BlueprintMount,
   type BlueprintConfig } from "../../blueprints";
 import { overlayPage } from "../../blueprints/sdk/overlays";
@@ -43,6 +44,7 @@ function card(b:BlueprintBundle,m?:BlueprintMount,archetypes=b.archetypes,favori
   const pausedHooks=m?.pausedHooks ?? [],pausedVerbs=m?.pausedVerbs ?? [];
   const approvalPolicy=Object.fromEntries(b.verbs.map(v=>[v.name,m?.verbApprovalPolicies[v.name] ?? v.approvalPolicy]));
   return {blueprintId:b.id,semver:b.semver,title:b.title,summary:b.description,description:b.description,
+    upgradeAvailable:firstPartyUpgradeAvailable(m),latestSemver:FIRST_PARTY_BLUEPRINT_MAP.get(b.id)?.semver ?? b.semver,
     ...workspaceIdentity(b.id,b),mapOverlayProjections:b.mapOverlayProjections,
     favoritePinned,dependencies:b.dependencies,extendsWorkspace:b.extendsWorkspace,source:JSON.stringify(b),mounted:!!m?.bundle,enabled:m?.enabled ?? false,
     granularity:m?.granularity ?? b.defaultGranularity,ruleBindingPolicy:m?.ruleBindingPolicy ?? b.defaultRuleBindingPolicy,
@@ -558,6 +560,21 @@ export const blueprints:Route[]=[
     return {...slice(cards,q.limit ?? 50,x=>(x.mounted ? "0":"1")+x.blueprintId,at,r),
       asOfStateSeq:at,asOfTurnSeq:cut.asOfTurnSeq};
   }),
+  route("POST",collection+"/upgrade-first-party","owner_any_veil",
+    obj({...revision,blueprintIds:opt(arr(id,{uniqueItems:true}))}),async(c,q)=>{
+      const {expectedHeadSeq,realityId}=await request(c,q);
+      // CORE §15.6.6. Leave discovery of all mounts inside the branch lock.
+      // A selection also includes its prerequisites in the same receipt group.
+      const blueprintIds=q.blueprintIds && firstPartyOrder(q.blueprintIds);
+      const {upgraded,skipped}=await upgradeFirstParty(c.sql,{...ref(c),blueprintIds,realityId,actorSeat:"owner",
+        expectedHeadSeq,signal:c.signal},{execute:(call,opts)=>c.supervisor.dispatch(executeBlueprintGuestOp,call,{...opts,signal:c.signal})});
+      if (upgraded.length) {
+        c.owner?.notifyBranch?.(c.b);
+        c.owner?.mcp?.changed(c.b);
+      }
+      // MCP reports skipped selections in request order, excluding implicit dependencies.
+      return {upgraded,skipped:q.blueprintIds?.filter(id=>!upgraded.some(u=>u.blueprintId===id)) ?? skipped};
+    },"blueprint"),
   route("PATCH",bp+"/config","owner",config,async(c,q)=>{
     const blueprintId=c.params.bpId,ask=await request(c,q);
     const [m]=await readBlueprintMounts(c.sql,{...ref(c),blueprintId,asOfStateSeq:ask.expectedHeadSeq});

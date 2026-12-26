@@ -254,11 +254,11 @@ async function undoChange(c:Context,q:Static<typeof undoAsk>) {
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=${params.receiptId} limit 1`).length) denied();
     const undo=await undoKernelReceipt(tx,{...wr,actorSeat:wr.callerRole==="owner" ? wr.actorSeat : rows[0].actor_seat,
       receiptId:rows[0]?.receipt_id ?? params.receiptId});
-    await undoEditorial(tx,c,rows[0]?.receipt_id ?? params.receiptId,undo.receiptId);
+    const guidanceRevision=await undoEditorial(tx,c,rows[0]?.receipt_id ?? params.receiptId,undo.receiptId);
     if (undo.conservationGroupId) await tx`update rpe_v5.rpe_branch_staged_adjustment set undone=true
       where world_id=${c.w} and branch_id=${c.b} and receipt_id=any(${undo.undoneReceiptIds}::uuid[])
         and consumed_by_turn_seq is null and not undone`;
-    return undo;
+    return guidanceRevision==null ? undo : {...undo,guidanceRevision};
   });
 }
 const undoAsk=obj(revision);

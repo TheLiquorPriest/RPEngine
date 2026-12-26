@@ -25,7 +25,9 @@ const path = { ...scope,path:file,layer:opt(layer) };
 const list = obj({...scope,layer:opt(layer),q:opt(str()),cursor:page.cursor,limit:page.limit,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq});
 const mode = oneOf(["replace","append"]);
 const read = obj({...path,asOfStateSeq:page.asOfStateSeq,asOfTurnSeq:page.asOfTurnSeq,actorRole:opt(str()),offset:opt(union([int({minimum:0}),str({pattern:"^[0-9]+$"})])),full:opt(union([bool(),oneOf(["true","false"])]))});
-const write = obj({...path,layer,content:opt(str()),mode:opt(mode),off:opt(bool()),expectedRevision:opt(id)});
+const undoRestore = obj({artifactId:id,quarantinedAt:int(),restoredAt:int(),restoredMode:mode});
+const write = obj({...path,layer,content:opt(str()),mode:opt(mode),off:opt(bool()),expectedRevision:opt(id),
+  undoRestore:opt(undoRestore)});
 const merge = obj({...path,layer,action:oneOf(["auto_merge","take_shipped","keep_mine","apply_merged"]),
   content:opt(str()),expectedRevision:opt(id)});
 type FileAsk = Static<typeof read>;
@@ -177,11 +179,36 @@ async function getFile(tx:TransactionSql,q:FileAsk,current:string|null,context?:
     nextOffset:full || offset+end===row.bytes ? null : offset+end};
 }
 type Action = "write"|"delete"|"merge"|"copy"|"notes";
+// CORE §§15.1, 15.6.5. Both the returned PUT and the stored receipt undo the
+// restore on its original row. A normal file write would replace the UUID or
+// hide the archive under a new branch revision. Never accept archive metadata
+// from the caller as a replacement for the persisted restoration marker.
+async function reQuarantine(tx:TransactionSql,q:Static<typeof write>) {
+  const {layer,world,branch}=location(q),stamp=q.undoRestore;
+  if (layer==="shipped" || !q.path.endsWith(".md") || !q.mode || !q.expectedRevision ||
+      !q.off || q.content!==undefined) invalid();
+  const level=layer==="user_global" ? "global" : layer;
+  const rows=await tx`select artifact_id from rpe_v5.rpe_guidance_artifact
+    where (layer,world_id,branch_id,rel_path)=(${level},${world},${branch},${q.path})
+      and not deleted and not off_flag and quarantine_reason is null and quarantined_at is not null
+      ${stamp ? tx`and artifact_id=${stamp.artifactId} and quarantined_at=${stamp.quarantinedAt}
+        and updated_at=${stamp.restoredAt} and mode=${stamp.restoredMode}` : tx``}
+      and md5(content)=${q.expectedRevision} limit 2 for update`;
+  if (rows.length!==1) conflict();
+  await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=true,
+    quarantine_reason='legacy_v3_tool_override',updated_at=greatest(updated_at+1,${Date.now()})
+    where artifact_id=${rows[0].artifact_id}`;
+  return {artifactId:rows[0].artifact_id,path:q.path,layer,mode:q.mode,off:true,guidanceRevision:await guidanceRevision(tx)};
+}
 async function update(tx:TransactionSql,q:Static<typeof write>|Static<typeof merge>|Static<ReturnType<typeof deleteAsk>>,current:string|null,action:Action,stateSeq?:number) {
   const {layer,world,branch} = location(q);
   if (layer==="shipped") invalid("Choose an override layer.");
   if (branch) await lockBranch(tx,{worldId:world,branchId:branch});
   else if (world) one(await tx`select world_id from rpe_v5.rpe_world where world_id=${world} limit 1 for key share`);
+  if ("undoRestore" in q && q.undoRestore) {
+    if (action!=="write") invalid();
+    return reQuarantine(tx,q);
+  }
   const cut=await artifactCut(tx,world,branch);
   const [old] = await tx`select f.*,md5(content) as revision,s.value#>>'{}' as previous_shipped
     from (${overrides(tx,world,cut,q.path)}) f left join rpe_v5.rpe_system_setting s
@@ -396,14 +423,19 @@ export const fileRequestOp = defineAsyncOp({
 });
 // Undo may restore a long prior supplement without routing its body through
 // a bounded browser response. Reuse the same writer and the Undo revision.
-export async function restoreSupplement(tx:TransactionSql,c:Context,method:string,body:Record<string,unknown>,seq:number) {
+export async function restoreSupplement(tx:TransactionSql,c:Context,method:string,body:Record<string,unknown>,seq:number,name:string) {
   const q=body as Static<typeof write>;
   if (!compile(method==="DELETE"?deleteAsk():write).check(body) || !safePath(q.path) ||
       q.worldId!==c.w || branchKey(c.w,q.branchId ?? "main")!==c.b) invalid();
   await tx`select pg_advisory_xact_lock_shared(7245013)`;
   await tx`select pg_advisory_xact_lock(11,hashtext(${logicalPath(q.path)}))`;
-  return update(tx,q,await shipped(await realpath(c.workspace ?? c.owner?.providers.workspace ?? missing()),q.path),
+  // Earlier receipts have only the layer, path and content revision. Require
+  // a unique explicitly restored row when there is no artifact stamp.
+  if (name==="guidance.restore_quarantined") return (await reQuarantine(tx,q)).guidanceRevision;
+  const result=await update(tx,q,await shipped(await realpath(c.workspace ?? c.owner?.providers.workspace ?? missing()),q.path),
     method==="DELETE"?"delete":"write",seq);
+  if (!("guidanceRevision" in result)) conflict();
+  return result.guidanceRevision;
 }
 async function run(c:Context,action:Action,input:Record<string,unknown>) {
   if ("savepoint" in c.sql && (action==="write" || action==="delete")) return c.sql.begin(async tx=>{

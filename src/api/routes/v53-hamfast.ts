@@ -174,7 +174,7 @@ async function whoKnows(c:Context,q:{peek?:string;receiptId?:string;artifactId?:
   const direct=q.wikiSlug ? sql`b.subject_kind='wiki' and b.subject_id in (${q.wikiSlug},${"wiki:"+q.wikiSlug})` :
     q.claimId ? sql`b.root_claim_id=${q.claimId} or b.belief_rev_id::text=${q.claimId}` : sql`false`;
   const rows=await sql`with ${lineage(sql,key)}, people as materialized (
-      select entity_id,canonical_name from (${effective(sql,h.cut,{kind:"person"})}) p where not deleted
+      select entity_id,canonical_name from (${effective(sql,h.cut,{kind:"person"})}) p where not deleted and standing <> 'retired'
         and entity_id>${q.cursor ?? ""} order by entity_id limit ${limit+1}
     ), matching as materialized (
       select e.actor_id,e.mode,e.episode_id from (${episodes(sql,key)}) e join people p on p.entity_id=e.actor_id where ${evidence}
@@ -262,10 +262,11 @@ async function restore(c:Context,q:{mode:"append"|"replace"}) {
     if (/^\.agents\/.*\/config\.ya?ml$/i.test(row.rel_path)) denied();
     if (row.quarantine_reason!=="legacy_v3_tool_override") missing();
     // Keep the original timestamp as the explicit restoration marker.
-    one(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,
-      updated_at=${Date.now()} where artifact_id=${artifactId} and off_flag returning artifact_id`);
+    const restored=one(await tx`update rpe_v5.rpe_guidance_artifact set mode=${q.mode},off_flag=false,quarantine_reason=null,
+      updated_at=greatest(updated_at+1,${Date.now()}) where artifact_id=${artifactId} and off_flag returning updated_at`);
     // The artifact trigger advances this counter exactly once per transaction.
-    return {artifactId,relPath:row.rel_path,mode:q.mode,restored:true,guidanceRevision:await guidanceRevision(tx)};
+    return {artifactId,relPath:row.rel_path,mode:q.mode,restored:true,restoredAt:Number(restored.updated_at),
+      guidanceRevision:await guidanceRevision(tx)};
   });
 }
 
