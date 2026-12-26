@@ -412,10 +412,23 @@ export async function invoke(c:Context,q:Invocation,access:{ audience?:Blueprint
     if (prior?.status==="approved") approvalRequestId=prior.request_id;
     if (prior?.status==="denied") denied();
   }
-  const result=await dispatchVerb(c,{...ref(c),blueprintId,verb,args,
-    actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:actor ? true : q.noteForNextTurn,
-    viewerMembrane:actor ? {audiences:["pov_actor"],veilState:"down",povEntityId:actor,visibleEntityIds:[actor]} : undefined,
-    dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true});
+  let result:Awaited<ReturnType<typeof dispatchVerb>>;
+  try {
+    result=await dispatchVerb(c,{...ref(c),blueprintId,verb,args,
+      actorSeat,audience,realityId:r,entityIds,expectedHeadSeq:n,noteForNextTurn:actor ? true : q.noteForNextTurn,
+      viewerMembrane:actor ? {audiences:["pov_actor"],veilState:"down",povEntityId:actor,visibleEntityIds:[actor]} : undefined,
+      dryRun:!!q.dryRun || inspection,approved:!!access.approved,approvalRequestId,pauseOnFault:true});
+  } catch (error) {
+    if (c.signal?.aborted || !(error instanceof Error) || error instanceof ApiFault ||
+        error instanceof RangeError || error instanceof TypeError || error.name!=="Error") throw error;
+    if (!("rollbackConfirmed" in error) || error.rollbackConfirmed!==true || ("code" in error && error.code!=null)) throw error;
+
+    // QuickJS stringifies rejected errors. Keep typed failures and wire.ts lookup/conflict mappings intact.
+    const message=error.message.trim().replace(/^Error:(?:\s+|$)/,"");
+    if (!message || /^(?:Abort|Range|Type)Error:/.test(message) ||
+        /not found$|^Missing |^Branch id already|^Identity already|^Receipt has downstream|^Strike choices no longer match/i.test(message)) throw error;
+    throw new ApiFault("schema_invalid",message);
+  }
   if (!result.ok) {
     if (result.fault) throw new ApiFault("blueprint_budget_fault",result.fault.plainRemediation,{...result.fault});
     return result;
